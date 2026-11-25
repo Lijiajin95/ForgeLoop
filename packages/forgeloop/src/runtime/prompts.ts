@@ -1357,6 +1357,7 @@ export const LIBRARY_REBUILD_PROMPT_VERSION = 'library-rebuild-v1'
 
 export interface LibraryRebuildPromptInput {
   readonly materials: ReadonlyArray<{
+    readonly evidenceId: string
     readonly kind: string
     readonly ref: string
     readonly locator: string
@@ -1372,7 +1373,7 @@ export function libraryRebuildPrompt(input: LibraryRebuildPromptInput): string {
   const materials = input.materials
     .map((material) => {
       const time = material.time ? `｜时间 ${material.time}` : '｜时间未知'
-      return `### [${material.kind}] ${material.ref}｜${material.locator}${time}\n${material.text}`
+      return `### [${material.evidenceId}] [${material.kind}] ${material.ref}｜${material.locator}${time}\n${material.text}`
     })
     .join('\n\n')
   return `你是 ForgeLoop 的产品 Agent。你要从下面的项目证据里提炼可直接进入需求库的业务规则，供后续需求分析引用。输出会被程序解析、校验并写成 draft 条目；不要向用户提问，也不要声称已经得到所有者确认。
@@ -1400,7 +1401,7 @@ ${input.libraryIndex || '（库为空）'}
       "exceptions": ["异常、边界与拒绝路径"],
       "acceptance": ["用户可观察或可核对的验收条件，至少一条"],
       "evidence": [
-        { "kind": "doc、acceptance、git 或 source", "ref": "证据列表里的 ref", "locator": "章节或行号", "time": "证据时间或空串", "digest": "可留空" }
+        { "evidence_id": "证据列表开头的 EV- 编号，必须逐字来自本批材料", "kind": "doc、acceptance、git 或 source", "ref": "证据列表里的 ref", "locator": "章节或行号，与材料一致", "time": "证据时间或空串", "digest": "材料摘要，可留空", "excerpt": "从材料正文逐字摘录的 8-400 字原文" }
       ],
       "confidence": "low、medium 或 high",
       "gaps": ["证据无法确定的事项；没有就留空数组"]
@@ -1410,7 +1411,7 @@ ${input.libraryIndex || '（库为空）'}
 
 规则：
 - 每条候选只描述一条可独立复核的业务规则或目标；证据不足时输出 {"candidates": []}，不要编造。
-- 每条候选至少引用一条上面列出的证据，evidence.ref 必须逐字来自证据列表；验收至少一条且是用户可观察的结果。
+- 每条候选至少引用一条上面列出的证据：evidence_id 必须对应本批材料，locator、digest、excerpt 必须与材料一致；excerpt 必须逐字摘自材料正文。没有可核对证据时输出空候选，不要用推测补位。验收至少一条且是用户可观察的结果。
 - 用产品需求说明的表达：业务目标、角色、触发、预期行为、规则、例外与边界、可观察验收；不要写要改哪个文件、用什么库、怎么实现。
 - 不写测试数字、提交数、覆盖率、版本号或耗时；不把“已实现”写成“已确认”，也不要以所有者口吻作决定。
 - 现有索引已覆盖的规则不要重复生成；同主题规则发生变化时用新的 id，不要覆盖 confirmed 条目。

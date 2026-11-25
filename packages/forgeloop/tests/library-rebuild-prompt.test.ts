@@ -6,6 +6,7 @@ describe('library rebuild prompt', () => {
     const text = libraryRebuildPrompt({
       materials: [
         {
+          evidenceId: 'EV-67a46f1fd9b2',
           kind: 'doc',
           ref: 'docs/order.md',
           locator: '取消规则',

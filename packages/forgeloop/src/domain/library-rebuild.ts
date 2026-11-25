@@ -4,6 +4,7 @@ import {
   LIBRARY_MAX_SUMMARY_CHARS,
   type LibraryStatus,
 } from './library.js'
+import { createHash } from 'node:crypto'
 import { asRecord } from './json.js'
 import { errorMessage } from './errors.js'
 
@@ -32,11 +33,73 @@ export const REBUILD_ENTRY_DIR = 'docs/product/library'
 export const REBUILD_SOURCE_PREFIX = 'library-rebuild:'
 
 export interface RebuildEvidence {
+  readonly evidenceId: string
   readonly kind: RebuildSourceKind
   readonly ref: string
   readonly locator: string
   readonly time: string
   readonly digest: string
+  readonly excerpt: string
+}
+
+export interface EvidenceMaterial {
+  readonly kind: RebuildSourceKind
+  readonly ref: string
+  readonly locator: string
+  readonly time: string
+  readonly digest: string
+  readonly text: string
+}
+
+const EVIDENCE_ID_PATTERN = /^EV-[0-9a-f]{12}$/
+
+export function evidenceIdOf(material: {
+  readonly kind: RebuildSourceKind
+  readonly ref: string
+  readonly locator: string
+  readonly time: string
+  readonly digest: string
+}): string {
+  const payload = [
+    material.kind,
+    material.ref,
+    material.locator,
+    material.time,
+    material.digest,
+  ].join('|')
+  return `EV-${createHash('sha256').update(payload, 'utf8').digest('hex').slice(0, 12)}`
+}
+
+function normalizeExcerpt(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+export function validateCandidateEvidence(
+  candidate: RebuildCandidate,
+  materials: readonly EvidenceMaterial[],
+): { readonly ok: boolean; readonly reasons: readonly string[] } {
+  const byId = new Map(materials.map((item) => [evidenceIdOf(item), item]))
+  const reasons: string[] = []
+  for (const evidence of candidate.evidence) {
+    const material = byId.get(evidence.evidenceId)
+    if (!material) {
+      reasons.push(`证据 ${evidence.evidenceId} 不在本轮材料中`)
+      continue
+    }
+    if (evidence.kind !== material.kind || evidence.ref !== material.ref) {
+      reasons.push(`证据 ${evidence.evidenceId} 的来源与本轮材料不一致`)
+    }
+    if (evidence.locator !== material.locator) {
+      reasons.push(`证据 ${evidence.evidenceId} 的位置与本轮材料不一致`)
+    }
+    if (evidence.digest && evidence.digest !== material.digest) {
+      reasons.push(`证据 ${evidence.evidenceId} 的摘要与本轮材料不一致`)
+    }
+    if (!normalizeExcerpt(material.text).includes(normalizeExcerpt(evidence.excerpt))) {
+      reasons.push(`证据 ${evidence.evidenceId} 的摘录不在本轮材料中`)
+    }
+  }
+  return { ok: reasons.length === 0, reasons }
 }
 
 export interface RebuildCandidate {
@@ -160,12 +223,23 @@ function evidenceList(value: unknown): RebuildEvidence[] {
     if (time && !TIME_PATTERN.test(time)) {
       throw new RebuildError(`重建候选 evidence[${index}].time 必须是日期或 ISO 时间`)
     }
+    const evidenceId = nonEmpty(
+      record.evidence_id ?? record.evidenceId,
+      `evidence[${index}].evidence_id`,
+      20,
+    )
+    if (!EVIDENCE_ID_PATTERN.test(evidenceId)) {
+      throw new RebuildError(`重建候选 evidence[${index}].evidence_id 必须是 EV- 开头的 12 位编号`)
+    }
+    const excerpt = nonEmpty(record.excerpt, `evidence[${index}].excerpt`, 400)
     return {
+      evidenceId,
       kind: record.kind,
       ref: nonEmpty(record.ref, `evidence[${index}].ref`, 300),
       locator: nonEmpty(record.locator, `evidence[${index}].locator`, 300),
       time,
       digest: typeof record.digest === 'string' ? record.digest.trim().slice(0, 200) : '',
+      excerpt,
     }
   })
 }
@@ -225,7 +299,7 @@ export function orderEvidence(evidence: readonly RebuildEvidence[]): RebuildEvid
 }
 
 function canonicalEvidence(evidence: RebuildEvidence): string {
-  return `${evidence.kind}|${evidence.ref}|${evidence.locator}|${evidence.time}|${evidence.digest}`
+  return `${evidence.evidenceId}|${evidence.kind}|${evidence.ref}|${evidence.locator}|${evidence.time}|${evidence.digest}|${evidence.excerpt}`
 }
 
 export function candidateFingerprint(candidate: RebuildCandidate): string {
@@ -258,7 +332,7 @@ export function renderCandidateBody(candidate: RebuildCandidate): string {
     .map((item) => {
       const time = item.time ? ` · ${item.time}` : ''
       const digest = item.digest ? ` · ${item.digest}` : ''
-      return `- [${item.kind}] ${item.ref} · ${item.locator}${time}${digest}`
+      return `- [${item.evidenceId}] [${item.kind}] ${item.ref} · ${item.locator}${time}${digest}\n  摘录：${item.excerpt}`
     })
     .join('\n')
   return [

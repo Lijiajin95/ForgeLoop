@@ -20,11 +20,13 @@ const ID = 'rules.cancel-shipped-order'
 
 function evidence(overrides: Partial<RebuildEvidence> = {}): RebuildEvidence {
   return {
+    evidenceId: 'EV-67a46f1fd9b2',
     kind: 'doc',
     ref: 'docs/order.md',
     locator: '订单取消规则',
     time: '2026-11-01',
     digest: 'sha256:abc',
+    excerpt: '已发货订单在签收前可以取消',
     ...overrides,
   }
 }

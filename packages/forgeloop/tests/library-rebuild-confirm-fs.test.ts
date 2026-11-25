@@ -59,7 +59,17 @@ function setup() {
     rules: ['签收后不允许取消'],
     exceptions: ['已签收：拒绝取消'],
     acceptance: ['用户看到“已取消，退款处理中”'],
-    evidence: [{ kind: 'doc', ref: 'docs/order.md', locator: '取消规则', time: '', digest: '' }],
+    evidence: [
+      {
+        evidence_id: 'EV-67a46f1fd9b2',
+        kind: 'doc',
+        ref: 'docs/order.md',
+        locator: '取消规则',
+        time: '',
+        digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+        excerpt: '已发货订单在签收前可以取消',
+      },
+    ],
     confidence: 'high',
     gaps: [],
   }

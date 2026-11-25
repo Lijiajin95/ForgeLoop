@@ -30,7 +30,17 @@ function candidateJson(overrides: Record<string, unknown> = {}): Record<string, 
     rules: ['签收后不允许取消'],
     exceptions: ['已签收：拒绝取消'],
     acceptance: ['用户看到“已取消，退款处理中”'],
-    evidence: [{ kind: 'doc', ref: 'docs/order.md', locator: '取消规则', time: '', digest: '' }],
+    evidence: [
+      {
+        evidence_id: 'EV-67a46f1fd9b2',
+        kind: 'doc',
+        ref: 'docs/order.md',
+        locator: '取消规则',
+        time: '',
+        digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+        excerpt: '已发货订单在签收前可以取消',
+      },
+    ],
     confidence: 'high',
     gaps: [],
     ...overrides,
@@ -336,13 +346,31 @@ describe('library rebuild run', () => {
             candidateJson(),
             candidateJson({
               evidence: [
-                { kind: 'git', ref: 'abc1234', locator: 'docs/order.md', time: '', digest: '' },
+                {
+                  evidence_id: 'EV-67a46f1fd9b2',
+                  kind: 'doc',
+                  ref: 'docs/order.md',
+                  locator: '取消规则',
+                  time: '',
+                  digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+                  excerpt: '已发货订单在签收前可以取消',
+                },
+                {
+                  evidence_id: 'EV-8d9a5cc7af02',
+                  kind: 'doc',
+                  ref: 'docs/refund.md',
+                  locator: '退款规则',
+                  time: '',
+                  digest: 'sha256:948dd3a9c5cfadf5c885775e09d5c489',
+                  excerpt: '取消后进入退款处理。',
+                },
               ],
             }),
           ],
         }),
       ),
     )
+    writeFileSync(join(dir, 'docs/refund.md'), '# 退款规则\n\n取消后进入退款处理。\n', 'utf8')
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     const run = service.status()
@@ -351,7 +379,7 @@ describe('library rebuild run', () => {
       join(dir, 'docs/product/library/rules.cancel-shipped-order.md'),
       'utf8',
     )
-    expect(text).toContain('abc1234')
+    expect(text.split('- [EV-').length - 1).toBe(2)
   })
 
   it('reports a write failure without removing the previous file', async () => {

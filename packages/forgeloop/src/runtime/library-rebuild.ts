@@ -11,6 +11,7 @@ import {
   parseRebuildCandidates,
   planRebuild,
   summarizeRebuildPlan,
+  validateCandidateEvidence,
   type PreviousPublishedEntry,
   type RebuildCandidate,
   type RebuildEntrySnapshot,
@@ -193,7 +194,7 @@ export class LibraryRebuildService {
     )
     this.patch(runId, { batches: batches.length })
     const errors = [...materials.skipped]
-    const merged = await this.synthesize({
+    const { merged, invalid: invalidCandidates } = await this.synthesize({
       runId,
       projectPath,
       batches,
@@ -236,6 +237,7 @@ export class LibraryRebuildService {
       errors,
       materials,
       candidates,
+      invalidCandidates,
     })
     this.patch(runId, {
       status: 'done',
@@ -257,8 +259,12 @@ export class LibraryRebuildService {
     libraryIndex: string
     controller: AbortController
     errors: string[]
-  }): Promise<Map<string, RebuildCandidate>> {
+  }): Promise<{
+    merged: Map<string, RebuildCandidate>
+    invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }>
+  }> {
     const merged = new Map<string, RebuildCandidate>()
+    const invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }> = []
     const log: RebuildBatchLogEntry[] = []
     for (let index = 0; index < input.batches.length; index += 1) {
       try {
@@ -279,7 +285,13 @@ export class LibraryRebuildService {
       })
       const durationMs = Date.now() - startedAt
       if (result.error) input.errors.push(result.error)
-      if (result.candidates.length > 0) mergeCandidates(merged, result.candidates)
+      const valid: RebuildCandidate[] = []
+      for (const candidate of result.candidates) {
+        const check = validateCandidateEvidence(candidate, batch)
+        if (check.ok) valid.push(candidate)
+        else invalid.push({ candidate, reasons: [...check.reasons] })
+      }
+      if (valid.length > 0) mergeCandidates(merged, valid)
       log.push({
         index: index + 1,
         materials: batch.length,
@@ -294,7 +306,7 @@ export class LibraryRebuildService {
         batchLogJson: JSON.stringify(log),
       })
     }
-    return merged
+    return { merged, invalid }
   }
 
   private async runBatch(input: {
@@ -444,6 +456,7 @@ export class LibraryRebuildService {
     errors: readonly string[]
     materials: RebuildMaterials
     candidates: readonly RebuildCandidate[]
+    invalidCandidates: ReadonlyArray<{ candidate: RebuildCandidate; reasons: string[] }>
   }): string {
     const dir = join(projectDir(this.deps.config), 'library-rebuild', input.runId)
     mkdirSync(dir, { recursive: true })
@@ -455,6 +468,7 @@ export class LibraryRebuildService {
       skipped: input.materials.skipped,
       errors: input.errors,
       candidates: input.candidates,
+      invalidCandidates: input.invalidCandidates,
       reviews: input.plan.reviews,
       published: input.published,
       overflow: input.plan.overflow,
@@ -478,6 +492,13 @@ export class LibraryRebuildService {
       '',
       '## 跳过与失败',
       ...(input.errors.length > 0 ? input.errors.map((line) => `- ${line}`) : ['（无）']),
+      '',
+      '## 证据核对失败（未发布）',
+      ...(input.invalidCandidates.length > 0
+        ? input.invalidCandidates.map(
+            (item) => `- ${item.candidate.id}：${item.reasons.join('；')}`,
+          )
+        : ['（无）']),
       '',
       '## 冲突与未决',
       ...input.plan.reviews
