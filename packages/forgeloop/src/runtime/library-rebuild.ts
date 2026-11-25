@@ -10,8 +10,10 @@ import {
   candidateFingerprint,
   parseRebuildCandidates,
   planRebuild,
+  mergeCandidateConflicts,
   summarizeRebuildPlan,
   validateCandidateEvidence,
+  type RebuildCandidateConflict,
   type PreviousPublishedEntry,
   type RebuildCandidate,
   type RebuildEntrySnapshot,
@@ -150,21 +152,21 @@ export class LibraryRebuildService {
       : this.deps.store.latestDone(this.deps.config.project)
     if (!run) throw new RebuildError('没有可确认的重建运行')
     if (run.status !== 'done') throw new RebuildError('该重建尚未完成，不能确认草稿')
-    const ids = publishedIds(run.publishedJson)
+    const published = publishedEntries(run.publishedJson)
     const loaded = (this.deps.load ?? loadLibrary)(this.deps.config.projectPath)
     const byId = new Map(loaded.entries.map((item) => [item.entry.id, item.entry]))
     const confirmed: string[] = []
     const skipped: Array<{ id: string; reason: string }> = []
     const today = this.now().slice(0, 10)
-    for (const id of ids) {
-      const entry = byId.get(id)
+    for (const item of published) {
+      const entry = byId.get(item.id)
       if (!entry) {
-        skipped.push({ id, reason: '条目不存在' })
+        skipped.push({ id: item.id, reason: '条目不存在' })
         continue
       }
-      const outcome = confirmOne(entry, this.deps.config.projectPath, source, today)
-      if (outcome.done) confirmed.push(id)
-      else if (outcome.reason) skipped.push({ id, reason: outcome.reason })
+      const outcome = confirmOne(entry, this.deps.config.projectPath, source, today, item.sha256)
+      if (outcome.done) confirmed.push(item.id)
+      else if (outcome.reason) skipped.push({ id: item.id, reason: outcome.reason })
     }
     if (confirmed.length > 0) {
       const fresh = (this.deps.load ?? loadLibrary)(this.deps.config.projectPath)
@@ -194,6 +196,7 @@ export class LibraryRebuildService {
     )
     this.patch(runId, { batches: batches.length })
     const errors = [...materials.skipped]
+    const conflicts: RebuildCandidateConflict[] = []
     const { merged, invalid: invalidCandidates } = await this.synthesize({
       runId,
       projectPath,
@@ -201,6 +204,7 @@ export class LibraryRebuildService {
       libraryIndex,
       controller,
       errors,
+      conflicts,
     })
     try {
       controller.signal.throwIfAborted()
@@ -217,6 +221,7 @@ export class LibraryRebuildService {
       previous: this.previousPublished(),
       runId,
       updatedAt: this.now().slice(0, 10),
+      conflicts,
     })
     const summary = summarizeRebuildPlan(plan)
     try {
@@ -238,6 +243,7 @@ export class LibraryRebuildService {
       materials,
       candidates,
       invalidCandidates,
+      conflicts,
     })
     this.patch(runId, {
       status: 'done',
@@ -259,6 +265,7 @@ export class LibraryRebuildService {
     libraryIndex: string
     controller: AbortController
     errors: string[]
+    conflicts: RebuildCandidateConflict[]
   }): Promise<{
     merged: Map<string, RebuildCandidate>
     invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }>
@@ -291,7 +298,7 @@ export class LibraryRebuildService {
         if (check.ok) valid.push(candidate)
         else invalid.push({ candidate, reasons: [...check.reasons] })
       }
-      if (valid.length > 0) mergeCandidates(merged, valid)
+      if (valid.length > 0) mergeCandidateConflicts(merged, valid, input.conflicts)
       log.push({
         index: index + 1,
         materials: batch.length,
@@ -457,6 +464,7 @@ export class LibraryRebuildService {
     materials: RebuildMaterials
     candidates: readonly RebuildCandidate[]
     invalidCandidates: ReadonlyArray<{ candidate: RebuildCandidate; reasons: string[] }>
+    conflicts: readonly RebuildCandidateConflict[]
   }): string {
     const dir = join(projectDir(this.deps.config), 'library-rebuild', input.runId)
     mkdirSync(dir, { recursive: true })
@@ -469,6 +477,7 @@ export class LibraryRebuildService {
       errors: input.errors,
       candidates: input.candidates,
       invalidCandidates: input.invalidCandidates,
+      conflicts: input.conflicts,
       reviews: input.plan.reviews,
       published: input.published,
       overflow: input.plan.overflow,
@@ -492,6 +501,15 @@ export class LibraryRebuildService {
       '',
       '## 跳过与失败',
       ...(input.errors.length > 0 ? input.errors.map((line) => `- ${line}`) : ['（无）']),
+      '',
+      '## 同 id 冲突（未发布，保留两边）',
+      ...(input.conflicts.length > 0
+        ? input.conflicts.flatMap((item) => [
+            `- ${item.id}：${item.reason}`,
+            `  - 左边：${item.left.behavior}（证据 ${item.left.evidence.map((entry) => entry.evidenceId).join('、')}）`,
+            `  - 右边：${item.right.behavior}（证据 ${item.right.evidence.map((entry) => entry.evidenceId).join('、')}）`,
+          ])
+        : ['（无）']),
       '',
       '## 证据核对失败（未发布）',
       ...(input.invalidCandidates.length > 0
@@ -558,27 +576,6 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
   return chunks
 }
 
-function mergeCandidates(
-  target: Map<string, RebuildCandidate>,
-  incoming: readonly RebuildCandidate[],
-): void {
-  for (const candidate of incoming) {
-    const existing = target.get(candidate.id)
-    if (!existing) {
-      target.set(candidate.id, candidate)
-      continue
-    }
-    const seen = new Set(
-      existing.evidence.map((item) => `${item.kind}|${item.ref}|${item.locator}`),
-    )
-    const extra = candidate.evidence.filter(
-      (item) => !seen.has(`${item.kind}|${item.ref}|${item.locator}`),
-    )
-    if (extra.length === 0) continue
-    target.set(candidate.id, { ...existing, evidence: [...existing.evidence, ...extra] })
-  }
-}
-
 function snapshots(loaded: LoadedLibrary, projectPath: string): RebuildEntrySnapshot[] {
   return loaded.entries.map((item) => ({
     id: item.entry.id,
@@ -601,7 +598,7 @@ function sha256File(path: string): string {
   }
 }
 
-function publishedIds(json: string): string[] {
+function publishedEntries(json: string): Array<{ readonly id: string; readonly sha256: string }> {
   let parsed: unknown
   try {
     parsed = JSON.parse(json)
@@ -609,13 +606,15 @@ function publishedIds(json: string): string[] {
     return []
   }
   if (!Array.isArray(parsed)) return []
-  const ids: string[] = []
+  const entries: Array<{ id: string; sha256: string }> = []
   for (const item of parsed) {
     const record = asRecord(item)
-    const id = record && typeof record.id === 'string' ? record.id : ''
-    if (id) ids.push(id)
+    if (!record) continue
+    const id = typeof record.id === 'string' ? record.id : ''
+    if (!id) continue
+    entries.push({ id, sha256: typeof record.sha256 === 'string' ? record.sha256 : '' })
   }
-  return ids
+  return entries
 }
 
 function confirmOne(
@@ -623,6 +622,7 @@ function confirmOne(
   projectPath: string,
   source: string,
   today: string,
+  expectedSha: string,
 ): { readonly done: boolean; readonly reason: string } {
   if (entry.status === 'confirmed') return { done: false, reason: '' }
   if (entry.status !== 'draft') return { done: false, reason: '不是草稿' }
@@ -633,6 +633,9 @@ function confirmOne(
     text = readFileSync(full, 'utf8')
   } catch {
     return { done: false, reason: '条目不可读' }
+  }
+  if (expectedSha && sha256Of(text) !== expectedSha) {
+    return { done: false, reason: '草稿摘要已变化，需重新核对后再确认' }
   }
   const updated = headerConfirmed(text, source, today)
   if (!updated) return { done: false, reason: '无法识别条目头' }

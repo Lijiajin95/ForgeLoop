@@ -177,6 +177,57 @@ export interface RebuildPlan {
   readonly overflow: readonly string[]
 }
 
+export interface RebuildCandidateConflict {
+  readonly id: string
+  readonly left: RebuildCandidate
+  readonly right: RebuildCandidate
+  readonly reason: string
+}
+
+export function conclusionFingerprint(candidate: RebuildCandidate): string {
+  return JSON.stringify({
+    scope: candidate.scope,
+    goal: candidate.goal,
+    actors: [...candidate.actors],
+    trigger: candidate.trigger,
+    behavior: candidate.behavior,
+    rules: [...candidate.rules],
+    exceptions: [...candidate.exceptions],
+    acceptance: [...candidate.acceptance],
+  })
+}
+
+export function mergeCandidateConflicts(
+  target: Map<string, RebuildCandidate>,
+  incoming: readonly RebuildCandidate[],
+  conflicts: RebuildCandidateConflict[],
+): void {
+  for (const candidate of incoming) {
+    const conflicted = conflicts.some((item) => item.id === candidate.id)
+    if (conflicted) continue
+    const existing = target.get(candidate.id)
+    if (!existing) {
+      target.set(candidate.id, candidate)
+      continue
+    }
+    if (conclusionFingerprint(existing) !== conclusionFingerprint(candidate)) {
+      target.delete(candidate.id)
+      conflicts.push({
+        id: candidate.id,
+        left: existing,
+        right: candidate,
+        reason: '同 id 出现相反结论，保留两边内容与出处，暂不发布',
+      })
+      continue
+    }
+    const seen = new Set(existing.evidence.map((item) => item.evidenceId))
+    const extra = candidate.evidence.filter((item) => !seen.has(item.evidenceId))
+    if (extra.length > 0) {
+      target.set(candidate.id, { ...existing, evidence: [...existing.evidence, ...extra] })
+    }
+  }
+}
+
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const TIME_PATTERN = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/
 const MAX_TOPIC_CHARS = 64
@@ -425,6 +476,7 @@ export interface ReviewCandidatesInput {
   readonly runId: string
   readonly updatedAt: string
   readonly capacity?: number
+  readonly conflicts?: readonly RebuildCandidateConflict[]
 }
 
 function reviewOne(input: {
@@ -511,6 +563,14 @@ export function planRebuild(input: ReviewCandidatesInput): RebuildPlan {
         replacesSha: review.replacesSha,
       })
     }
+  }
+  for (const conflict of input.conflicts ?? []) {
+    reviews.push({
+      kind: 'conflict',
+      id: conflict.id,
+      candidate: conflict.left,
+      reason: conflict.reason,
+    })
   }
   return { reviews, publish, overflow }
 }
