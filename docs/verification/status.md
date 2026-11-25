@@ -11242,3 +11242,19 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
   同步 `service`、`mutation-gap-service-deep`、`coverage-execution-plan` 的断言。
 - 未完成：自动/显式 verify 共用黑盒执行（第一批第 3 项）、提交写入前复核（第 4 项）、
   构建与部署共用状态机（第 5 项）仍待后续批次；旧路径删除需真实模型全链验收后再做。
+
+## 310. 全链路收敛第一批（3/5）：单一验证执行路径核对（2026-11-26）
+
+来源：所有者要求自动验证与显式 verify 共用受限黑盒执行与业务终审，按同一需求版本和固定候选核对真实证据。
+
+- 核对结果：连续推进（`executeContinuousAdvance` → `verifyContinuousCandidate`）与显式 verify
+  （`executeVerificationBlackBox` → `verifyCandidateBlackBox`）都已调用
+  `LegacyVerification.verifyCandidate`，共用测试会话工具、命令执行、完整性核对、判定与
+  `runLegacyBusinessReview` 业务终审。
+- 材料管线 `VerificationPipeline.executeVerification` 现在只剩旧显式批准链路 `executeAdvance` 调用；
+  该链路在第二批随旧路径一起删除，删除后材料管线不再是验证入口。
+- self 分支保持原状：同一链路内证据充分时直接受控提交，不冒充独立验证，也不能凭自验打包。
+- 新增 `tests/single-pipeline-verification.test.ts` 2 项守护：连续路径不得调用材料执行器、
+  显式与自动共用黑盒执行与业务终审；架构说明同步收敛后的路径。
+- 未完成：提交写入前复核（第 4 项）、构建与部署共用状态机（第 5 项）；真实模型端到端验证与旧路径删除
+  仍等待授权的隔离 DSH 环境与证据，本批不以静态守护代替验收。
