@@ -461,6 +461,32 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
 
 天工页尚未调用 `intervention`，因此当前的人工处理区间只在端点和记录层可用；页面展示留给下一步。
 
+### 4.2.3 验证方法：逐项证据与复验完成判定（2026-11-26）
+
+- **测试设计前置**：测试 Agent 只依据同版本需求说明与已准入任务包设计用例，从业务要点（BP）、
+  验收项（AC）、验收样例（SMP）及适用的质量属性（QA）和数据要求（DATA）推导；研发前固定前置条件、
+  测试数据、操作、预期与观察点，候选固定后再通过公开接口补齐执行命令。输入分区与阈值用等价类与边界值，
+  权限/角色组合用判定表，停止、取消、恢复用状态迁移。缺可执行阈值或依据时指出具体条目并沿用澄清规则。
+- **逐场景校验**：`domain/verification.ts` 对结构化方案按必过场景校验：引用了验收项的必过场景
+  必须有自己的正向 acceptance 检查；每个必过验收项都要由必过场景引用并在该场景内有正向检查；
+  错误对照仍按对照覆盖规则逐场景核对。设计阶段（还没有命令）不做该检查，执行准备后缺检查即阻断。
+  无结构化引用时保留聚合判定，避免把纯回归场景强制成验收场景。
+- **可追溯矩阵**：`domain/verification.ts#verificationTraceability` 与
+  `domain/verification-record-trace.ts#traceabilityOfRecord` 把每个必过 AC 接到用例场景、计划检查、
+  实际执行结果与证据、候选摘要、需求版本、分析版本和验证报告摘要。需求详情新增
+  `verificationTraceability`：缺少本轮执行证据显示 `pending`；旧需求/旧分析/旧候选/旧报告显示
+  `stale` 并保留为历史；执行失败显示 `failed`。
+- **复验完成判定**：`domain/verification-outcome.ts#decideVerificationReuse` 统一两个验证入口的复用：
+  技术报告有效且业务验收也通过、并且两者绑定同一需求版本、候选和报告摘要时才可复用并返回完成；
+  只有技术通过时进入现有业务验收路径；业务阻断返回失败；业务证据引用旧摘要或材料失效走重新验收；
+  需求版本或候选变化、报告材料失效都不得复用旧结论。该判定接在连续推进、显式 `verify` 与兼容
+  `advance` 共用的 `VerificationPipeline` 复用入口。
+- **隔离试点**：`project-docs.ts` 的路径解析在读写前拒绝绝对路径、`..` 越界、`.git`/`node_modules`
+  与符号链接逃逸；每个工作区使用独立记录目录。`tests/workspace-isolation-pilot.test.ts` 用两个合成
+  工作区验证：本区可读写、跨区相对/绝对路径与符号链接被拒、拒绝后对方数据摘要不变、需求记录不跨库可见。
+  macOS 的 Colima `forgeloop-verify` profile 由现有 Docker 验收入口使用；无 Colima 的宿主改用本机
+  Docker 引擎运行同一测试，并在状态记录说明平台差异。
+
 ### 4.3 天工层级工作台（Web 只读事实 + 客户动作）
 
 - 入口仍是 `conversation.view` 的 `forgeloop` 视图（标签「天工」/Forge）。一级导航固定为

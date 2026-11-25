@@ -11139,3 +11139,49 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 - **未运行全量 `make check` / `commit-check`**：本机既有计时类不稳定测试仍在，未作为通过证据；
 - 满库/批次溢出专项样例未单独补测；
 - 首次重建的分域批次在无目录时按“未归类”执行，逐域覆盖按模型提案节点重算。
+
+## 307. 验证岗位方法：逐项证据、可追溯矩阵与复验完成判定（2026-11-26）
+
+来源：所有者要求把测试设计落实到逐项证据，让每个必过验收项都能追溯到固定候选上的实际断言和执行证据，
+并修正复验的完成判定；沿用测试 Agent、独立测试和业务验收两道判定。
+
+### 307.1 交付
+
+- **逐场景验收校验**（`domain/verification.ts`）：结构化方案中，引用验收项的必过场景必须有自己的正向
+  acceptance 检查；每个必过 AC 必须由必过场景引用并在该场景内被实际检查。设计阶段尚无命令时跳过，
+  执行准备后缺失即阻断；无结构化引用的旧方案保留聚合判定。
+- **测试设计**（`agents/verification-agent.ts`）：提示词加入 SMP/QA/DATA 推导、等价类与边界值、
+  判定表、状态迁移；缺阈值或依据时指出具体条目并沿用澄清规则；候选固定后再补执行命令。
+- **可追溯矩阵**（`domain/verification.ts`、`domain/verification-record-trace.ts`、`runtime/requirement-detail.ts`）：
+  AC → 用例场景 → 计划检查 → 实际结果与证据 → 候选/需求版本/分析版本/报告摘要；缺证据为 pending，
+  旧身份为 stale，执行失败为 failed，并在需求详情暴露 `verificationTraceability`。
+- **复验完成判定**（`domain/verification-outcome.ts`、`runtime/verification-pipeline.ts`）：复用技术报告
+  必须同时满足业务验收通过且绑定同一需求版本、候选和报告摘要；业务缺失进入现有业务复核路径，
+  业务阻断返回失败，旧摘要/失效材料走重新验收；需求或候选变化不复用。
+- **隔离试点**（`tests/workspace-isolation-pilot.test.ts`）：两个合成工作区、独立记录库与 DSH Home、
+  合成文档；断言本区可读写、跨区相对/绝对路径与符号链接被拒、拒绝后对方数据摘要不变、记录不跨库可见。
+
+### 307.2 验证
+
+- 新增/更新行为测试：`verification-evidence.test.ts`（8 项）、`verification-reuse.test.ts`（6 项）、
+  `workspace-isolation-pilot.test.ts`（4 项）；并更新 plan 分支、pipeline、gate、blackbox 与需求详情用例。
+- 本轮先失败后通过证据：逐场景校验与 `verificationTraceability` 在实现前分别失败于
+  `expected '' to contain '必过场景缺少本次验收（acceptance）检查：重复提交订单'` 与
+  `verificationTraceability is not a function`；`decideVerificationReuse` 实现前为 not a function。
+- 目标文件回归：`verification-evidence`、`verification-reuse`、`verification`、`coverage-pipeline-verification`、
+  `verification-blackbox-path`、`workspace-isolation-pilot` 共 121 项通过；随后全量容器 `make check` 见下。
+- **隔离试点实际执行**：本机为 Windows + Docker Desktop，没有 macOS Colima；用本机 Docker 引擎与同一
+  Linux `make check` 镜像运行试点测试。本工作区读写成功；`../workspace-b/docs/secret.md`、绝对路径与
+  符号链接逃逸均被拒，跨区文档摘要不变；两工作区需求记录互不可见。
+- 未使用真实模型或专用测试凭据：同一候选的独立测试与业务验收两份真实通过记录未产生，本轮仅以行为测试
+  覆盖绑定判定；按仓库要求如实记为未验证。
+
+### 307.3 未验证与边界
+
+- macOS Colima 专用 profile `forgeloop-verify` 未运行（宿主为 Windows）；Docker 验收入口改用 Docker Desktop，
+  平台差异不改变试点断言。
+- 旧验证记录或没有设计场景的候选在追踪矩阵中显示 pending；兼容材料管线的报告不保留命令输出，
+  抽查证据文本可能为空，只能依据场景 evidence 与日志路径，已在架构说明记录。
+- 复验进入业务验收时仍要求已授权任务包与已交付任务；材料不完整时失败关闭，不会返回完成。
+- `VerificationRecord` 仍没有独立的 `analysis_version` 列，分析版本绑定通过报告 JSON 的
+  `analysisVersion` 字段；旧记录缺该字段时按同需求版本推断，无法区分分析版本变化。
