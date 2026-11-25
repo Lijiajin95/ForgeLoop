@@ -200,6 +200,7 @@ function makeRuntime(runner: AgentLike): ForgeLoopRuntime {
       recordsRoot: join(project, '.forgeloop'),
       owner: 'owner',
       pollSeconds: 1,
+      autoAdvance: true,
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
       formalTestTimeoutSeconds: 30,
       maxTaskAttempts: 2,
@@ -266,7 +267,7 @@ describe('requirement pipeline gate', () => {
     expect((await runNext(first, 'analyze')).state).toBe('done')
     expect(runtime.repo.latestAdmission(first)?.decision).toBe('admit')
     expect(runtime.repo.planApproval(first, 1)).toBeNull()
-    expect(runtime.autoAdvanceRequests()).toEqual([first])
+    expect(runtime.autoQueueRequests()).toEqual([first])
 
     // 第一轮推进：阻断后自动修复并提交，不需要追加授权。
     const firstAttempt = await runNext(first, 'advance')
@@ -294,7 +295,7 @@ describe('requirement pipeline gate', () => {
     expect(runtime.requirementQueue.pending()).toEqual([])
     expect((await runNext(second, 'analyze')).state).toBe('done')
     expect(runtime.repo.latestAdmission(second)?.decision).toBe('admit')
-    expect(runtime.autoAdvanceRequests()).toEqual([second])
+    expect(runtime.autoQueueRequests()).toEqual([second])
     const secondRequirement = await runNext(second, 'advance')
     expect(secondRequirement.state, secondRequirement.detail).toBe('done')
     expect(runtime.repo.getRequirement(second)?.status).toBe(COMMITTED)

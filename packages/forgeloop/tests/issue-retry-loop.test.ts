@@ -210,6 +210,7 @@ function makeRuntime(runner: AgentLike = fakeRunner()): ForgeLoopRuntime {
       recordsRoot: join(project, '.forgeloop'),
       owner: 'owner',
       pollSeconds: 1,
+      autoAdvance: true,
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
       formalTestTimeoutSeconds: 30,
       maxTaskAttempts: 2,
@@ -251,7 +252,7 @@ async function analyzeRequirement(): Promise<string> {
   expect(submitted.ok, submitted.message).toBe(true)
   const reqId = (submitted.data as { reqId: string }).reqId
   expect((await runNext(reqId, 'analyze')).state).toBe('done')
-  runtime.autoAdvanceRequests()
+  runtime.autoQueueRequests()
   return reqId
 }
 
@@ -375,7 +376,7 @@ describe('verification failure issue loop', () => {
     expect(issues[3]?.status).toBe('open')
     expect(runtime.repo.failureRounds(reqId)).toHaveLength(4)
     expect(runtime.issues.latestOpen(reqId)?.attempt).toBe(4)
-    expect(runtime.autoAdvanceRequests()).toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
   })
 
@@ -392,7 +393,7 @@ describe('verification failure issue loop', () => {
     expect(issues).toHaveLength(1)
     expect(issues[0]?.status).toBe('open')
     expect(issues[0]?.evidence.blocking).toContain('测试命令失败：smoke（退出码 1）')
-    expect(runtime.autoAdvanceRequests()).toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
     expect(runtime.issues.latestOpen(reqId)?.issueId).toBe(issues[0]?.issueId)
   })
 })

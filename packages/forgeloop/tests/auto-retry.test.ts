@@ -31,6 +31,7 @@ function makeRuntime(overrides: RawConfig = {}): ForgeLoopRuntime {
       projectPath: dir,
       recordsRoot: join(dir, '.forgeloop'),
       pollSeconds: 1,
+      autoAdvance: true,
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
       ...overrides,
     },
@@ -105,21 +106,21 @@ afterEach(() => {
 describe('automatic retry of blocking failures', () => {
   it('requeues a retryable block only after the first backoff', () => {
     seedBlocked()
-    expect(runtime.autoRetryBlocked('2026-11-03T00:00:10.000Z')).toEqual([])
-    expect(runtime.autoRetryBlocked('2026-11-03T00:01:00.000Z')).toEqual([REQ])
+    expect(runtime.autoQueueRequests('2026-11-03T00:00:10.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-03T00:01:00.000Z')).toEqual([REQ])
     expect(pendingSource()).toBe(autoRetrySource(1))
   })
 
   it('backs off longer on consecutive automatic retries', () => {
     seedBlocked()
     clock = new Date('2026-11-03T00:01:00.000Z')
-    expect(runtime.autoRetryBlocked('2026-11-03T00:01:00.000Z')).toEqual([REQ])
+    expect(runtime.autoQueueRequests('2026-11-03T00:01:00.000Z')).toEqual([REQ])
     const claimed = runtime.repo.claimNextRequest('owner', '2026-11-03T00:01:01.000Z')
     runtime.repo.resolveRequest(claimed!.requestId, 'done', '', '2026-11-03T00:01:02.000Z')
     clock = new Date('2026-11-03T00:01:30.000Z')
-    expect(runtime.autoRetryBlocked('2026-11-03T00:01:30.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-03T00:01:30.000Z')).toEqual([])
     clock = new Date('2026-11-03T00:02:10.000Z')
-    expect(runtime.autoRetryBlocked('2026-11-03T00:02:10.000Z')).toEqual([REQ])
+    expect(runtime.autoQueueRequests('2026-11-03T00:02:10.000Z')).toEqual([REQ])
   })
 
   it('stops after the automatic retry limit', () => {
@@ -142,12 +143,12 @@ describe('automatic retry of blocking failures', () => {
         `2026-11-03T00:${String(attempt).padStart(2, '0')}:30.000Z`,
       )
     }
-    expect(runtime.autoRetryBlocked('2026-11-04T00:00:00.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-04T00:00:00.000Z')).toEqual([])
   })
 
   it('leaves blocks that need a business decision to the owner', () => {
     seedBlocked(FAILURE_USER_ACCEPTANCE)
-    expect(runtime.autoRetryBlocked('2026-11-04T00:00:00.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-04T00:00:00.000Z')).toEqual([])
   })
 
   it('leaves requirement disputes and clarifications out of automatic retry', () => {
@@ -156,7 +157,7 @@ describe('automatic retry of blocking failures', () => {
       '2026-11-03T00:00:00.000Z',
       '独立测试阻断（requirement_dispute）：范围不清',
     )
-    expect(runtime.autoRetryBlocked('2026-11-04T00:00:00.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-04T00:00:00.000Z')).toEqual([])
   })
 
   it('does not retry a stopped requirement', () => {
@@ -167,13 +168,13 @@ describe('automatic retry of blocking failures', () => {
       reason: '暂停',
       requestedAt: '2026-11-03T00:00:05.000Z',
     })
-    expect(runtime.autoRetryBlocked('2026-11-04T00:00:00.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-04T00:00:00.000Z')).toEqual([])
   })
 
   it('does not queue a second request while one is pending', () => {
     seedBlocked()
-    expect(runtime.autoRetryBlocked('2026-11-03T00:01:00.000Z')).toEqual([REQ])
-    expect(runtime.autoRetryBlocked('2026-11-03T00:05:00.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-03T00:01:00.000Z')).toEqual([REQ])
+    expect(runtime.autoQueueRequests('2026-11-03T00:05:00.000Z')).toEqual([])
   })
 })
 

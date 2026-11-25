@@ -245,7 +245,6 @@ export function apply(
     const coordinator = new Coordinator({
       runtime,
       pollSeconds: runtimeConfig.pollSeconds,
-      autoAdvance: runtimeConfig.autoAdvance,
     })
     return { runtime, coordinator }
   }

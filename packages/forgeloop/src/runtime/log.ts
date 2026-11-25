@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { EventEmitter } from 'node:events'
 import { gzipSync } from 'node:zlib'
 import pino, { type DestinationStream } from 'pino'
 import type { ForgeLoopConfig, LogLevel, LoggingConfig } from '../config.js'
@@ -418,6 +419,7 @@ export function createPluginLogger(
   }
   const destination =
     options.destination ?? (path ? openDestination(path, logging, options, now) : undefined)
+  if (destination instanceof EventEmitter) destination.on('error', () => undefined)
   const logger = pino(
     {
       level: logging.level,

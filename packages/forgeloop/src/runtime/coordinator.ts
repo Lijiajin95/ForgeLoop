@@ -1,6 +1,5 @@
 import { hostname } from 'node:os'
 import { errorMessage } from '../domain/errors.js'
-import { classifyFailure } from '../domain/failure-classification.js'
 import { staleActionMs } from '../domain/action-liveness.js'
 import { randomUUID } from 'node:crypto'
 import type { ForgeLoopRuntime } from './service.js'
@@ -12,7 +11,6 @@ import { reliabilitySample } from './reliability.js'
 export interface CoordinatorOptions {
   readonly runtime: ForgeLoopRuntime
   readonly pollSeconds: number
-  readonly autoAdvance: boolean
   readonly now?: () => number
 }
 
@@ -28,7 +26,6 @@ export interface CoordinatorSnapshot {
 export class Coordinator {
   private readonly runtime: ForgeLoopRuntime
   private readonly pollSeconds: number
-  private readonly autoAdvance: boolean
   readonly owner: string
   private readonly logger: PluginLogger
   private timer: NodeJS.Timeout | undefined
@@ -52,7 +49,6 @@ export class Coordinator {
     this.runtime = options.runtime
     this.logger = createPluginLogger(options.runtime.config)
     this.pollSeconds = options.pollSeconds
-    this.autoAdvance = options.autoAdvance
     this.now = options.now ?? (() => Date.now())
     this.owner = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`
   }
@@ -280,9 +276,8 @@ export class Coordinator {
 
   private async runOnce(): Promise<void> {
     try {
-      if (this.autoAdvance) this.ensureAutoAdvanceRequests()
+      this.runtime.autoQueueRequests(new Date(this.now()).toISOString())
       this.runtime.analysisQueue.autoRetry()
-      this.runtime.autoRetryBlocked()
       this.runtime.intakeQueuedRequirement()
       let request = this.runtime.repo.claimNextRequest(this.owner, new Date().toISOString())
       while (request && !this.stopped) {
@@ -297,10 +292,6 @@ export class Coordinator {
         error,
       })
     }
-  }
-
-  private ensureAutoAdvanceRequests(): void {
-    this.runtime.autoAdvanceRequests(new Date().toISOString())
   }
 
   private async execute(
@@ -372,14 +363,6 @@ export class Coordinator {
       })
       if (this.runtime.repo.finishActionIfStarted(actionId, 'failed', detail, finishedAt)) {
         this.runtime.repo.resolveRequestIfClaimed(request.requestId, 'failed', detail, finishedAt)
-        if (classifyFailure(reason) === 'transient') {
-          this.runtime.autoRetryTransientRequest({
-            reqId: request.reqId,
-            project: request.project,
-            planVersion: request.planVersion,
-            action: request.action,
-          })
-        }
       } else {
         this.logger.error(`[forgeloop] 迟到异常被忽略：${actionId} 已收口`, {
           event: 'coordinator.late-error',

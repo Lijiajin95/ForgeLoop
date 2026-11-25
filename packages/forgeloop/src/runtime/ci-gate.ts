@@ -26,8 +26,9 @@ export async function readGithubChecks(
   repo: string,
   sha: string,
   cwd: string,
+  run: typeof runCommand = runCommand,
 ): Promise<readonly CiCheck[]> {
-  const result = await runCommand(
+  const result = await run(
     'gh',
     ['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`],
     cwd,

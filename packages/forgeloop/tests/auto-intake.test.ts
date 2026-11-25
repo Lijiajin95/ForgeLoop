@@ -268,7 +268,7 @@ describe('requirement queue intake', () => {
     expect(runtime.repo.latestAdmission(reqId)?.decision).toBe('admit')
     expect(runtime.repo.planApproval(reqId, 1)).toBeNull()
     expect(runtime.repo.getRequirement(reqId)?.status).toBe(SPECIFIED)
-    expect(runtime.autoAdvanceRequests()).toContain(reqId)
+    expect(runtime.autoQueueRequests()).toContain(reqId)
 
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
@@ -304,7 +304,7 @@ describe('requirement queue intake', () => {
 
     const analyzedFirst = await runNext(first, 'analyze')
     expect(analyzedFirst.state, analyzedFirst.detail).toBe('done')
-    expect(runtime.autoAdvanceRequests()).toEqual([first])
+    expect(runtime.autoQueueRequests()).toEqual([first])
     // 队首仍在研发位，即使当前没有在途请求也不提前领取第二个需求。
     expect(runtime.intakeQueuedRequirement()).toBeNull()
     expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(first)
@@ -323,7 +323,7 @@ describe('requirement queue intake', () => {
     expect(runtime.repo.pendingRequests('demo').map((request) => request.reqId)).toEqual([second])
 
     await runNext(second, 'analyze')
-    expect(runtime.autoAdvanceRequests()).toEqual([second])
+    expect(runtime.autoQueueRequests()).toEqual([second])
     expect(runtime.intakeQueuedRequirement()).toBeNull()
     await runNext(second, 'advance')
     expect(runtime.repo.getRequirement(second)?.status).toBe(COMMITTED)
@@ -367,13 +367,13 @@ describe('requirement queue intake', () => {
     const second = submit('随后自动启动的需求')
 
     await runNext(first, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     await runNext(first, 'advance')
     expect(runtime.repo.getRequirement(first)?.status).toBe(COMMITTED)
     // 完成后的下一拍由协调器收口队首占用并领取第二个需求。
     expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(first)
 
-    const coordinator = new Coordinator({ runtime, pollSeconds: 60, autoAdvance: true })
+    const coordinator = new Coordinator({ runtime, pollSeconds: 60 })
     await coordinator.start()
     try {
       await coordinator.kick()

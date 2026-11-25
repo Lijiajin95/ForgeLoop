@@ -1,9 +1,6 @@
 import { asRecord } from '../domain/json.js'
 import { bestEffort } from './best-effort.js'
 import { randomUUID } from 'node:crypto'
-
-const AUTO_RETRY_SOURCE = 'auto-retry'
-const MAX_TRANSIENT_REQUEST_RETRIES = 3
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
@@ -31,14 +28,12 @@ import {
 import { candidateIdentityOf, sha256OfText } from '../domain/delivery.js'
 import { formatCommitMessage } from '../domain/commit-message.js'
 import { retryDecision } from '../domain/retry-policy.js'
+import { autoRetryAttempt, autoRetrySource } from '../domain/auto-retry.js'
 import {
-  MAX_AUTO_RETRIES,
-  autoRetryAttempt,
-  autoRetryDelayMs,
-  autoRetrySource,
-  humanBlockedReason,
-  retryableFailureStage,
-} from '../domain/auto-retry.js'
+  autoQueueDecision,
+  type AutoQueueDecision,
+  type AutoQueueFacts,
+} from '../domain/auto-queue.js'
 import {
   ACCEPTED,
   ACTION_VERIFY,
@@ -1154,37 +1149,115 @@ ${answer}`
     return Number.POSITIVE_INFINITY
   }
 
-  /** 对不需要业务判断的阻塞自动重排推进请求；每需求最多 20 次并指数退避。 */
-  autoRetryBlocked(now = this.now()): string[] {
-    const queued: string[] = []
+  /**
+   * 单一自动排队入口：正常推进、可安全重试的阻塞与瞬态失败共用候选判定、退避和请求身份。
+   */
+  autoQueueRequests(now = this.now()): string[] {
     const at = Date.parse(now)
+    const queued: string[] = []
     for (const requirement of this.repo.listRequirements(this.config.project)) {
-      if (requirement.status !== 'blocked') continue
-      if (this.repo.activeStop(requirement.reqId)) continue
-      if (humanBlockedReason(requirement.blockedReason)) continue
-      const rounds = this.repo.failureRounds(requirement.reqId)
-      const latest = rounds[rounds.length - 1]
-      if (!latest || !retryableFailureStage(latest.stage)) continue
-      const requests = this.repo.requestsFor(requirement.reqId)
-      if (requests.some((request) => ['pending', 'claimed'].includes(request.state))) continue
-      let attempts = 0
-      let lastAt = Date.parse(latest.occurredAt)
-      for (const request of requests) {
-        if (autoRetryAttempt(request.source) === null) break
-        attempts += 1
-        lastAt = Math.max(lastAt, Date.parse(request.createdAt))
-      }
-      if (attempts >= MAX_AUTO_RETRIES) continue
-      if (!Number.isFinite(at) || at < lastAt + autoRetryDelayMs(attempts)) continue
-      const outcome = this.requestOperation({
-        reqId: requirement.reqId,
-        action: 'advance',
-        by: 'system:auto-retry',
-        source: autoRetrySource(attempts + 1),
-      })
-      if (outcome.ok) queued.push(requirement.reqId)
+      const decision = autoQueueDecision(this.autoQueueFacts(requirement, at))
+      if (!decision) continue
+      if (this.recordAutoQueueRequest(requirement, decision, now)) queued.push(requirement.reqId)
     }
     return queued
+  }
+
+  private autoQueueFacts(requirement: Requirement, now: number): AutoQueueFacts {
+    const requests = this.repo.requestsFor(requirement.reqId)
+    const plan = this.repo.latestTaskPlan(requirement.reqId)
+    const rounds = this.repo.failureRounds(requirement.reqId)
+    const latestRound = rounds[rounds.length - 1]
+    const latest = requests[requests.length - 1]
+    let attempts = 0
+    let lastCreatedAt = 0
+    for (const request of requests) {
+      if (autoRetryAttempt(request.source) === null) continue
+      attempts += 1
+      lastCreatedAt = Math.max(lastCreatedAt, Date.parse(request.createdAt) || 0)
+    }
+    return {
+      autoAdvance: this.config.autoAdvance,
+      status: requirement.status,
+      blockedReason: requirement.blockedReason,
+      requirementVersion: requirement.versions.length,
+      versionCreatedAt: requirement.versions[requirement.versions.length - 1]?.createdAt ?? '',
+      terminal: isTerminal(requirement.status),
+      activeStop: this.repo.activeStop(requirement.reqId) !== null,
+      inFlight: requests.some((request) => ['pending', 'claimed'].includes(request.state)),
+      sideEffectPending: this.sideEffectPending(requirement.reqId),
+      sessionBusy:
+        requirement.status === AWAITING_DEV_SESSION &&
+        !this.sessionRouting.idleForRequirement(requirement.reqId, requirement.versions.length),
+      latestFailureStage: latestRound?.stage ?? null,
+      latestFailureAt: latestRound?.occurredAt ?? '',
+      lastActivityAt: this.lastActivityAt(requests, plan),
+      authorized: this.requirementAuthorization(requirement.reqId).status === 'authorized',
+      planVersion: plan?.planVersion ?? 0,
+      planCurrent: plan !== null && plan.requirementVersion === requirement.versions.length,
+      latestRequest: latest
+        ? {
+            action: latest.action,
+            state: latest.state,
+            detail: latest.detail,
+            resolvedAt: latest.resolvedAt,
+            planVersion: latest.planVersion,
+          }
+        : null,
+      retryAttempts: attempts,
+      lastRetryCreatedAt: lastCreatedAt,
+      now,
+    }
+  }
+
+  private sideEffectPending(reqId: string): boolean {
+    const pending = new Set([
+      'applying',
+      'applied_pending_verify',
+      'verifying',
+      'rolling_back',
+      'recovery_unknown',
+    ])
+    return this.repo.deploymentStore
+      .deploymentIntentsForRequirement(reqId, 50)
+      .some((intent) => pending.has(intent.state))
+  }
+
+  private lastActivityAt(
+    requests: readonly ServiceRequestRecord[],
+    plan: TaskPlan | null,
+  ): string | null {
+    let latest = ''
+    for (const request of requests) {
+      if (request.resolvedAt && request.resolvedAt > latest) latest = request.resolvedAt
+    }
+    if (!plan) return latest === '' ? null : latest
+    for (const run of this.repo.taskRuns(plan.requirementId, plan.planVersion)) {
+      if (run.updatedAt && run.updatedAt > latest) latest = run.updatedAt
+    }
+    return latest === '' ? null : latest
+  }
+
+  private recordAutoQueueRequest(
+    requirement: Requirement,
+    decision: AutoQueueDecision,
+    now: string,
+  ): boolean {
+    try {
+      this.repo.recordRequest({
+        requestId: `rq-${randomUUID()}`,
+        reqId: requirement.reqId,
+        project: this.config.project,
+        planVersion: decision.planVersion,
+        action: decision.action,
+        requestedBy: decision.retry ? 'system:auto-retry' : 'coordinator:auto-advance',
+        source: decision.retry ? autoRetrySource(decision.attempt) : 'auto-advance',
+        now,
+      })
+      return true
+    } catch {
+      return false
+    }
   }
 
   private admitRequirement(
@@ -1238,93 +1311,6 @@ ${answer}`
         : this.repo.latestPlanApproval(reqId),
       admission: this.repo.latestAdmission(reqId),
     })
-  }
-
-  autoRetryTransientRequest(input: {
-    reqId: string
-    project: string
-    planVersion: number
-    action: string
-  }): boolean {
-    const attempted = this.repo
-      .requestsFor(input.reqId)
-      .filter((request) => request.source === AUTO_RETRY_SOURCE).length
-    if (attempted >= MAX_TRANSIENT_REQUEST_RETRIES) return false
-    const recorded = this.repo.recordRequest({
-      requestId: `rq-${randomUUID()}`,
-      reqId: input.reqId,
-      project: input.project,
-      planVersion: input.planVersion,
-      action: input.action,
-      requestedBy: 'coordinator:auto-retry',
-      source: AUTO_RETRY_SOURCE,
-      now: this.now(),
-    })
-    return recorded.created
-  }
-
-  autoAdvanceRequests(now = this.now()): string[] {
-    const queued: string[] = []
-    for (const requirement of this.repo.listRequirements(this.config.project)) {
-      if (!this.autoQueueCandidate(requirement)) continue
-      if (
-        requirement.status === AWAITING_DEV_SESSION &&
-        !this.sessionRouting.idleForRequirement(requirement.reqId, requirement.versions.length)
-      ) {
-        continue
-      }
-      const admission = this.currentAdmission(requirement.reqId)
-      const plan = this.repo.latestTaskPlan(requirement.reqId)
-      const approval = plan ? this.repo.planApproval(requirement.reqId, plan.planVersion) : null
-      if (!admission && !approval) continue
-      if (plan && plan.requirementVersion !== requirement.versions.length) continue
-      if (!this.advanceAllowed(requirement, admission, plan)) continue
-      if (this.recordAutoAdvance(requirement, plan, now)) queued.push(requirement.reqId)
-    }
-    return queued
-  }
-
-  private autoQueueCandidate(requirement: Requirement): boolean {
-    if (isTerminal(requirement.status)) return false
-    if (this.repo.activeStop(requirement.reqId)) return false
-    return !this.repo
-      .requestsFor(requirement.reqId)
-      .some((request) => ['pending', 'claimed'].includes(request.state))
-  }
-
-  private advanceAllowed(
-    requirement: Requirement,
-    admission: ReturnType<ForgeLoopRuntime['currentAdmission']>,
-    plan: TaskPlan | null,
-  ): boolean {
-    if (requirement.status !== 'blocked') {
-      if (AUTO_ADVANCE_STATUSES.has(requirement.status)) return true
-      return (
-        requirement.status === APPROVED &&
-        admission !== null &&
-        this.remainingFailureRounds(requirement.reqId) > 0
-      )
-    }
-    if (!admission) return this.retryDecisionFor(requirement.reqId).allowed
-    return plan !== null && this.remainingFailureRounds(requirement.reqId) > 0
-  }
-
-  private recordAutoAdvance(requirement: Requirement, plan: TaskPlan | null, now: string): boolean {
-    try {
-      this.repo.recordRequest({
-        requestId: `rq-${randomUUID()}`,
-        reqId: requirement.reqId,
-        project: this.config.project,
-        planVersion: plan?.planVersion ?? 0,
-        action: 'advance',
-        requestedBy: 'coordinator:auto-advance',
-        source: 'auto-advance',
-        now,
-      })
-      return true
-    } catch {
-      return false
-    }
   }
 
   runVerificationCheck(

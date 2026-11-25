@@ -167,6 +167,15 @@ describe('plugin logger', () => {
     expect(linesOf(path)[0]?.message).toBe('[forgeloop] host ready')
   })
 
+  it('swallows destination stream errors instead of crashing the host', () => {
+    const root = tempDir()
+    const config = configOf(root)
+    const destination = pino.destination({ dest: pluginLogBase(config), sync: true, mkdir: true })
+    const logger = createPluginLogger(config, { now: () => new Date(ISO), destination })
+    expect(() => destination.emit('error', new Error('disk gone'))).not.toThrow()
+    expect(() => logger.info('after error')).not.toThrow()
+  })
+
   it('never throws when the log directory cannot be created', () => {
     const root = tempDir()
     const blocker = join(root, 'not-a-directory')

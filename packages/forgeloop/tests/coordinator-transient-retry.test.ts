@@ -20,6 +20,7 @@ function makeRuntime(): ForgeLoopRuntime {
       pollSeconds: 3600,
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30, maxTurnSeconds: 300 },
       formalTestTimeoutSeconds: 30,
+      autoAdvance: true,
     },
     dir,
   )
@@ -66,7 +67,6 @@ function startCoordinator(): Coordinator {
   const coordinator = new Coordinator({
     runtime,
     pollSeconds: 3600,
-    autoAdvance: false,
     now: () => clock,
   })
   coordinators.push(coordinator)
@@ -74,7 +74,7 @@ function startCoordinator(): Coordinator {
 }
 
 describe('coordinator transient request retry', () => {
-  it('requeues a transient execution failure automatically and stops after the bound', async () => {
+  it('requeues a transient execution failure after the backoff and stops at the bound', async () => {
     const reqId = submit('瞬态失败需求')
     queue(reqId, 'rq-transient')
     runtime.executeRequest = () => Promise.reject(new Error('socket hang up'))
@@ -82,10 +82,35 @@ describe('coordinator transient request retry', () => {
     await coordinator.start()
     await settle()
 
-    const requests = runtime.repo.requestsFor(reqId)
-    const retries = requests.filter((request) => request.source === 'auto-retry')
-    expect(retries).toHaveLength(3)
-    expect(retries.every((request) => request.action === 'analyze')).toBe(true)
+    let requests = runtime.repo.requestsFor(reqId)
+    expect(requests.filter((request) => request.state === 'pending')).toHaveLength(0)
+    expect(
+      requests.filter((request) => request.source.startsWith('system:auto-retry')),
+    ).toHaveLength(0)
+
+    clock += 31_000
+    expect(runtime.autoQueueRequests(new Date(clock).toISOString())).toEqual([reqId])
+    requests = runtime.repo.requestsFor(reqId)
+    const retries = requests.filter((request) => request.source.startsWith('system:auto-retry'))
+    expect(retries).toHaveLength(1)
+    expect(retries[0]?.source).toBe('system:auto-retry:1')
+    expect(retries[0]?.action).toBe('analyze')
+
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      runtime.repo.recordRequest({
+        requestId: `rq-bound-${attempt}`,
+        reqId,
+        project: 'testproj',
+        planVersion: 1,
+        action: 'analyze',
+        requestedBy: 'test',
+        source: `system:auto-retry:${attempt}`,
+        now: new Date(clock + attempt * 1000).toISOString(),
+      })
+    }
+    clock += 31 * 60_000
+    await coordinator.kick()
+    requests = runtime.repo.requestsFor(reqId)
     expect(requests.filter((request) => request.state === 'pending')).toHaveLength(0)
   })
 
