@@ -125,11 +125,9 @@ export class AnalysisStore {
       spec.data,
       spec.opportunities,
       spec.solutions,
-      ...(spec.problem ? [spec.problem] : []),
-      ...(spec.prototype ? [spec.prototype] : []),
-      ...(spec.scope.length > 0 ? [spec.scope] : []),
     ]
-    if (groups.every((group) => group.length === 0)) return
+    const hasBlocks = Boolean(spec.problem) || Boolean(spec.prototype) || spec.scope.length > 0
+    if (!hasBlocks && groups.every((group) => group.length === 0)) return
     this.db
       .prepare(
         `INSERT INTO requirement_analysis_specs (req_id, analysis_version, spec_json)
