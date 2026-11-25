@@ -11171,7 +11171,11 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 - 目标文件回归：`verification-evidence`、`verification-reuse`、`verification`、`coverage-pipeline-verification`、
   `verification-blackbox-path`、`workspace-isolation-pilot` 共 121 项通过。
 - 全量容器 `make check`（`node:26.13.0-bookworm`，镜像 `forgeloop-check:vm2`）：260 个测试文件、2788 通过、
-  1 跳过、0 失败。
+  1 跳过、0 失败。随后容器 `make commit-check`（镜像 `forgeloop-check:cc3`）：266 个测试文件、2805 通过、
+  1 跳过、0 失败，逐文件覆盖率门槛全部通过。
+- 为通过提交检查，补齐了当前 main 上并行提交遗留的覆盖率缺口（提交 `c0b1248`）：ci-gate 读取、
+  library-taxonomy 文件与分支、requirement-history 回退、运行时入口；并把“没有可核对检查”的追踪行
+  收口为待验证。
 - **隔离试点实际执行**：本机为 Windows + Docker Desktop，没有 macOS Colima；用本机 Docker 引擎与同一
   Linux `make check` 镜像运行试点测试。本工作区读写成功；`../workspace-b/docs/secret.md`、绝对路径与
   符号链接逃逸均被拒，跨区文档摘要不变；两工作区需求记录互不可见。
