@@ -1,5 +1,7 @@
 import { asRecord } from '../domain/json.js'
 import type { ForgeLoopConfig } from '../config.js'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { errorMessage } from '../domain/errors.js'
 import { parseReliabilityWindow } from '../domain/reliability.js'
 import { attentionView, BOARD_MAX_LIMIT } from './board.js'
@@ -10,6 +12,7 @@ import { grantFailureRounds } from './grants.js'
 import { resolveCommitment } from './commitment-decisions.js'
 import { buildIdentity } from './identity.js'
 import { loadLibrary } from './library-docs.js'
+import { loadTaxonomy } from './library-taxonomy.js'
 import { libraryRebuildOf } from './library-rebuild-registry.js'
 import { deliveryMetricsSnapshot, recordHumanIntervention } from './delivery-metrics.js'
 
@@ -357,27 +360,69 @@ function handleLibrary(context: BoardContext): Response {
   }
   try {
     const loaded = loadLibrary(projectPath)
+    const taxonomy = loadTaxonomy(projectPath)
+    const assignmentById = new Map(taxonomy.assignments.map((item) => [item.entryId, item]))
+    let rebuild: Record<string, unknown> | null = null
+    try {
+      const latest = context.runtime.repo.libraryRebuildStore.latestDone(context.config.project)
+      if (latest) rebuild = readRebuildReport(latest.reportPath)
+    } catch {
+      rebuild = null
+    }
     return boardResponse({
       ok: true,
       value: {
-        entries: loaded.entries.map((item) => ({
-          id: item.entry.id,
-          title: item.entry.title,
-          status: item.entry.status,
-          topics: item.entry.topics,
-          summary: item.entry.summary,
-          always: item.entry.always,
-          path: item.entry.path,
-          ref: item.entry.ref,
-          source: item.entry.source,
-          updatedAt: item.entry.updatedAt,
-          bytes: item.bytes,
-        })),
+        entries: loaded.entries.map((item) => {
+          const assignment = assignmentById.get(item.entry.id)
+          return {
+            id: item.entry.id,
+            title: item.entry.title,
+            status: item.entry.status,
+            topics: item.entry.topics,
+            summary: item.entry.summary,
+            always: item.entry.always,
+            path: item.entry.path,
+            ref: item.entry.ref,
+            source: item.entry.source,
+            updatedAt: item.entry.updatedAt,
+            bytes: item.bytes,
+            domain: assignment?.domain ?? '',
+            type: assignment?.type ?? '',
+            crossRefs: assignment?.crossRefs ?? [],
+          }
+        }),
         warnings: loaded.warnings,
+        taxonomy: {
+          nodes: taxonomy.nodes,
+          unclassified:
+            taxonomy.assignments.length < loaded.entries.length
+              ? loaded.entries.map((item) => item.entry.id).filter((id) => !assignmentById.has(id))
+              : [],
+        },
+        rebuild,
       },
     })
   } catch (error) {
     return boardResponse(boardFailure('bad_request', `需求库不可用：${errorMessage(error)}`), 400)
+  }
+}
+
+function readRebuildReport(reportPath: string): Record<string, unknown> | null {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(join(reportPath, 'run.json'), 'utf8'))
+    const record = asRecord(raw)
+    if (!record) return null
+    return {
+      runId: record.runId,
+      domains: record.domains,
+      mergeSuggestions: record.mergeSuggestions,
+      unclassifiedEntries: record.unclassifiedEntries,
+      invalidCandidates: Array.isArray(record.invalidCandidates)
+        ? record.invalidCandidates.length
+        : 0,
+    }
+  } catch {
+    return null
   }
 }
 

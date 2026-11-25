@@ -115,16 +115,36 @@ window.__ModuleLoader__.load({
      * 需求库条目筛选：标题/摘要搜索、状态与主题。
      * 默认只看当前条目；已被取代的条目要显式切到“全部”或“已被取代”才出现。
      */
+    function libraryDomains(entries) {
+      const values = new Set()
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (entry.domain) values.add(entry.domain)
+      }
+      return [...values].sort()
+    }
+
+    function libraryTypes(entries) {
+      const values = new Set()
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (entry.type) values.add(entry.type)
+      }
+      return [...values].sort()
+    }
+
     function filterLibraryEntries(entries, filter) {
       const query = String((filter && filter.query) || '')
         .trim()
         .toLowerCase()
       const status = (filter && filter.status) || 'current'
       const topic = (filter && filter.topic) || 'all'
+      const domain = (filter && filter.domain) || 'all'
+      const type = (filter && filter.type) || 'all'
       return (Array.isArray(entries) ? entries : []).filter((entry) => {
         if (status === 'current' && entry.status === 'superseded') return false
         if (status !== 'all' && status !== 'current' && entry.status !== status) return false
         if (topic !== 'all' && !(entry.topics || []).includes(topic)) return false
+        if (domain !== 'all' && entry.domain !== domain) return false
+        if (type !== 'all' && entry.type !== type) return false
         if (!query) return true
         return `${entry.title || ''}\n${entry.summary || ''}`.toLowerCase().includes(query)
       })
@@ -1609,6 +1629,9 @@ window.__ModuleLoader__.load({
       'product.bytes': '字节',
       'product.search': '搜索条目标题或摘要',
       'product.searchLabel': '搜索需求库',
+      'product.filter.domain': '领域',
+      'product.filter.type': '类型',
+      'product.suggestions': '归并建议',
       'product.filter.status': '状态',
       'product.filter.current': '当前条目',
       'product.filter.all': '全部条目',
@@ -2438,6 +2461,9 @@ window.__ModuleLoader__.load({
       'product.bytes': 'bytes',
       'product.search': 'Search entry titles or summaries',
       'product.searchLabel': 'Search the requirement library',
+      'product.filter.domain': 'Domain',
+      'product.filter.type': 'Type',
+      'product.suggestions': 'Merge suggestions',
       'product.filter.status': 'Status',
       'product.filter.current': 'Current entries',
       'product.filter.all': 'All entries',
@@ -8869,6 +8895,8 @@ window.__ModuleLoader__.load({
         const [query, setQuery] = React.useState('')
         const [status, setStatus] = React.useState('current')
         const [topic, setTopic] = React.useState('all')
+        const [domain, setDomain] = React.useState('all')
+        const [type, setType] = React.useState('all')
         const [openEntry, setOpenEntry] = React.useState('')
         const [rebuild, setRebuild] = React.useState(null)
         const [confirmState, setConfirmState] = React.useState(null)
@@ -8877,8 +8905,21 @@ window.__ModuleLoader__.load({
         const entries = Array.isArray(data.entries) ? data.entries : []
         const warnings = Array.isArray(data.warnings) ? data.warnings : []
         const topics = libraryTopics(entries)
-        const filteredEntries = filterLibraryEntries(entries, { query, status, topic })
-        const filterActive = query.trim() !== '' || status !== 'current' || topic !== 'all'
+        const domains = libraryDomains(entries)
+        const types = libraryTypes(entries)
+        const filteredEntries = filterLibraryEntries(entries, {
+          query,
+          status,
+          topic,
+          domain,
+          type,
+        })
+        const filterActive =
+          query.trim() !== '' ||
+          status !== 'current' ||
+          topic !== 'all' ||
+          domain !== 'all' ||
+          type !== 'all'
         const open = openEntry ? entries.find((entry) => entry.id === openEntry) || null : null
 
         React.useEffect(
@@ -9293,11 +9334,49 @@ window.__ModuleLoader__.load({
                   ),
                 ),
                 h(
+                  'label',
+                  { className: 'flb-library-status' },
+                  h('span', { className: 'flb-muted' }, t('product.filter.domain')),
+                  h(
+                    'select',
+                    { value: domain, onChange: (event) => setDomain(event.target.value) },
+                    h('option', { value: 'all' }, t('product.filter.all')),
+                    ...domains.map((value) => h('option', { value, key: value }, value)),
+                  ),
+                ),
+                h(
+                  'label',
+                  { className: 'flb-library-status' },
+                  h('span', { className: 'flb-muted' }, t('product.filter.type')),
+                  h(
+                    'select',
+                    { value: type, onChange: (event) => setType(event.target.value) },
+                    h('option', { value: 'all' }, t('product.filter.all')),
+                    ...types.map((value) => h('option', { value, key: value }, value)),
+                  ),
+                ),
+                h(
                   'span',
                   { className: 'flb-muted' },
                   t('product.count', { count: filteredEntries.length }),
                 ),
               ),
+              data.rebuild &&
+                Array.isArray(data.rebuild.mergeSuggestions) &&
+                data.rebuild.mergeSuggestions.length > 0
+                ? h(
+                    'div',
+                    { className: 'flb-block-warn' },
+                    h('div', { className: 'flb-label' }, t('product.suggestions')),
+                    ...data.rebuild.mergeSuggestions.map((item) =>
+                      h(
+                        'div',
+                        { className: 'flb-muted', key: `${item.id}-${item.matchedId}` },
+                        `${item.id} → ${item.matchedId} · ${item.kind}：${item.reason}`,
+                      ),
+                    ),
+                  )
+                : null,
               filteredEntries.length === 0
                 ? h(
                     'div',
@@ -9347,6 +9426,8 @@ window.__ModuleLoader__.load({
                             'span',
                             { className: 'flb-product-badge', 'data-status': entry.status },
                             t(`product.status.${entry.status}`),
+                            entry.domain ? ` · ${entry.domain}` : '',
+                            entry.type ? ` · ${entry.type}` : '',
                           ),
                           entry.always
                             ? h('span', { className: 'flb-product-badge' }, t('product.always'))
