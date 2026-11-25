@@ -11169,10 +11169,17 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
   `expected '' to contain '必过场景缺少本次验收（acceptance）检查：重复提交订单'` 与
   `verificationTraceability is not a function`；`decideVerificationReuse` 实现前为 not a function。
 - 目标文件回归：`verification-evidence`、`verification-reuse`、`verification`、`coverage-pipeline-verification`、
-  `verification-blackbox-path`、`workspace-isolation-pilot` 共 121 项通过；随后全量容器 `make check` 见下。
+  `verification-blackbox-path`、`workspace-isolation-pilot` 共 121 项通过。
+- 全量容器 `make check`（`node:26.13.0-bookworm`，镜像 `forgeloop-check:vm2`）：260 个测试文件、2788 通过、
+  1 跳过、0 失败。
 - **隔离试点实际执行**：本机为 Windows + Docker Desktop，没有 macOS Colima；用本机 Docker 引擎与同一
   Linux `make check` 镜像运行试点测试。本工作区读写成功；`../workspace-b/docs/secret.md`、绝对路径与
   符号链接逃逸均被拒，跨区文档摘要不变；两工作区需求记录互不可见。
+- **现有 Docker 验收入口**：`node scripts/ts/docker-verify.ts e2e`（构建参数
+  `FORGELOOP_VERIFICATION_NPM_REGISTRY=https://registry.npmmirror.com`）完成候选包安装与 DSH 装载
+  （`[e2e] OK`）；随后 `e2e-board` 等待 `records/logs/plugin.log` 超时，证据目录
+  `reports/docker-verification/forgeloop-verify-6d56b2b7-1a6e-4c01-921e-467e1ac5ac22`。该超时发生在未改动的
+  日志路径上，按未验证环境项记录，不用它代替隔离结论。
 - 未使用真实模型或专用测试凭据：同一候选的独立测试与业务验收两份真实通过记录未产生，本轮仅以行为测试
   覆盖绑定判定；按仓库要求如实记为未验证。
 
@@ -11185,3 +11192,6 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 - 复验进入业务验收时仍要求已授权任务包与已交付任务；材料不完整时失败关闭，不会返回完成。
 - `VerificationRecord` 仍没有独立的 `analysis_version` 列，分析版本绑定通过报告 JSON 的
   `analysisVersion` 字段；旧记录缺该字段时按同需求版本推断，无法区分分析版本变化。
+- **发现但不碰**：`scripts/docker/verification/Dockerfile` 的 `RUN ... [ -n "$NPM_REGISTRY" ]` 在
+  `set -u` 下未传构建参数会报 unbound variable；本次以显式 registry 环境变量绕过，未修改验收入口。
+  `e2e-board` 的日志等待超时也按环境项记录，不改看板或日志实现。
