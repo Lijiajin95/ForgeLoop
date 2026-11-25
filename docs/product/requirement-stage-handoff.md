@@ -1,6 +1,6 @@
 # 需求阶段产物归档、进展与自动移交研发
 
-> 说明版本 v1 · 2026-11-20（Asia/Shanghai）· 待实施。本文依据[需求阶段交付标准](requirement-stage-delivery.md)编制。
+> 说明版本 v1 · 2026-11-20（Asia/Shanghai）。本文依据[需求阶段交付标准](requirement-stage-delivery.md)编制，实施与验收进展见第 2 节。
 > 受理时由 ForgeLoop 分配需求身份和需求版本，本文的说明版本用于追踪文档修订。
 
 ## 1. 目标、用户与范围
@@ -29,10 +29,10 @@
 | [查证与前置验证标准](requirement-stage-delivery.md#2-查证与前置验证) | 查项目有效依据，必要时核对外部事实。先固定预期，再记录实测 | BP-2、BP-3 |
 | [天工 W2](tiangong-workspace.md#测试先行的验收样例) | 五种报告状态各有独立预期，用于小范围验收演练 | BP-3、BP-5 |
 
-当前代码已支持需求版本与文档快照、结构化分析、分析尝试、逐题澄清、准入、研发队列和部分历史详情。
-原文依据校验仍接收全部历史版本，项目约定主要校验路径，现有结构化说明缺少统一关联的固定样例与演练记录。
-本需求补齐有效依据、产物与进展的版本关联、失败后的安全移交，以及天工的可查视图。
-[记录结构](../../packages/forgeloop/src/records/db.ts) · [分析流程](../../packages/forgeloop/src/runtime/execution-plan.ts) · [规格校验](../../packages/forgeloop/src/domain/spec.ts) · [需求详情](../../packages/forgeloop/src/runtime/requirement-detail.ts)
+截至 2026-11-25，代码已保存需求版本、结构化分析、查证依据、功能地图和固定验收样例，并展示质量、数据、发现、评审、假设结果与部分追踪关联。
+当前原文依据仍接收历版文字，项目文档主要校验路径。原型和候选的逐样例执行证据、当前版本的完整链路及本需求的逐项验收仍待补齐。
+真实模型自动评审已经在简单文档需求中实跑，详细范围见[状态记录](../verification/status.md#292-真实模型验证analysis-v9-与自动评审2026-11-25)。
+下一步方案见[需求阶段方法与交付物增强设计](requirement-stage-methods.md)。
 
 ## 3. 业务要点
 
