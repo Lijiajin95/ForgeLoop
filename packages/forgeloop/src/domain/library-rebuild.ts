@@ -7,6 +7,12 @@ import {
 import { createHash } from 'node:crypto'
 import { asRecord } from './json.js'
 import { errorMessage } from './errors.js'
+import {
+  KNOWLEDGE_TYPES,
+  parseTaxonomyNodeList,
+  type KnowledgeType,
+  type TaxonomyNode,
+} from './library-taxonomy.js'
 
 export class RebuildError extends Error {
   constructor(message: string) {
@@ -102,8 +108,15 @@ export function validateCandidateEvidence(
   return { ok: reasons.length === 0, reasons }
 }
 
+export interface CandidatePlacement {
+  readonly domain: string
+  readonly type: KnowledgeType
+  readonly crossRefs: readonly string[]
+}
+
 export interface RebuildCandidate {
   readonly id: string
+  readonly placement?: CandidatePlacement | undefined
   readonly title: string
   readonly topics: readonly string[]
   readonly summary: string
@@ -368,6 +381,13 @@ export function candidateFingerprint(candidate: RebuildCandidate): string {
     exceptions: [...candidate.exceptions],
     acceptance: [...candidate.acceptance],
     evidence: [...candidate.evidence].map(canonicalEvidence).sort(),
+    placement: candidate.placement
+      ? {
+          domain: candidate.placement.domain,
+          type: candidate.placement.type,
+          crossRefs: [...candidate.placement.crossRefs],
+        }
+      : null,
     confidence: candidate.confidence,
     gaps: [...candidate.gaps],
   }
@@ -412,6 +432,16 @@ export function renderCandidateBody(candidate: RebuildCandidate): string {
     '',
     '## 适用范围与版本',
     candidate.scope,
+    '',
+    ...(candidate.placement
+      ? [
+          '## 业务归属与知识类型',
+          `${candidate.placement.domain} · ${candidate.placement.type}`,
+          ...(candidate.placement.crossRefs.length > 0
+            ? [`跨域引用：${candidate.placement.crossRefs.join('、')}`]
+            : []),
+        ]
+      : []),
     '',
     '## 证据',
     evidence,
@@ -603,6 +633,29 @@ export function summarizeRebuildPlan(plan: RebuildPlan): RebuildReviewSummary {
   return summary
 }
 
+function placementOf(
+  record: Record<string, unknown>,
+  index: number,
+): CandidatePlacement | undefined {
+  const raw = asRecord(record.placement)
+  const domain = raw ? raw.domain : record.domain
+  const type = raw ? raw.type : record.type
+  if (domain === undefined && type === undefined) return undefined
+  if (typeof domain !== 'string' || !domain.trim()) {
+    throw new RebuildError(`重建候选 candidates[${index}].domain 必须是非空字符串`)
+  }
+  const found = KNOWLEDGE_TYPES.find((candidate) => candidate === type)
+  if (!found) {
+    throw new RebuildError(
+      `重建候选 candidates[${index}].type 只能是 ${KNOWLEDGE_TYPES.join('、')}`,
+    )
+  }
+  const crossRaw = raw ? (raw.cross_refs ?? raw.crossRefs) : record.cross_refs
+  const crossRefs =
+    crossRaw === undefined ? [] : textList(crossRaw, `candidates[${index}].cross_refs`, 64)
+  return { domain: domain.trim(), type: found, crossRefs }
+}
+
 function candidateFromRecord(record: Record<string, unknown>, index: number): RebuildCandidate {
   const confidence = record.confidence
   if (confidence !== 'low' && confidence !== 'medium' && confidence !== 'high') {
@@ -611,8 +664,10 @@ function candidateFromRecord(record: Record<string, unknown>, index: number): Re
   if (!Array.isArray(record.topics)) {
     throw new RebuildError(`重建候选 candidates[${index}].topics 必须是数组`)
   }
+  const placement = placementOf(record, index)
   const candidate: RebuildCandidate = {
     id: nonEmpty(record.id, `candidates[${index}].id`, 64),
+    ...(placement ? { placement } : {}),
     title: nonEmpty(record.title, `candidates[${index}].title`, MAX_TITLE_CHARS),
     topics: record.topics.map((topic, topicIndex) =>
       nonEmpty(topic, `candidates[${index}].topics[${topicIndex}]`, MAX_TOPIC_CHARS),
@@ -632,6 +687,34 @@ function candidateFromRecord(record: Record<string, unknown>, index: number): Re
   }
   validateCandidate(candidate)
   return candidate
+}
+
+export function parseRebuildOutput(text: string): {
+  readonly candidates: RebuildCandidate[]
+  readonly nodes: TaxonomyNode[]
+} {
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+  let payload: unknown
+  try {
+    payload = JSON.parse(cleaned)
+  } catch (error) {
+    throw new RebuildError(`重建输出不是合法 JSON：${errorMessage(error)}`)
+  }
+  const record = asRecord(payload)
+  if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
+  const list = record.candidates
+  if (!Array.isArray(list)) throw new RebuildError('重建输出缺少 candidates 数组')
+  const nodes =
+    record.taxonomy_nodes === undefined ? [] : parseTaxonomyNodeList(record.taxonomy_nodes)
+  const candidates = list.map((item, index) => {
+    const candidate = asRecord(item)
+    if (!candidate) throw new RebuildError(`重建候选 candidates[${index}] 必须是对象`)
+    return candidateFromRecord(candidate, index)
+  })
+  return { candidates, nodes }
 }
 
 export function parseRebuildCandidates(text: string): RebuildCandidate[] {

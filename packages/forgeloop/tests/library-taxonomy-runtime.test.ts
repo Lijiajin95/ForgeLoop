@@ -1,0 +1,162 @@
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
+import { Database } from '../src/records/db.js'
+import { LibraryRebuildStore } from '../src/records/library-rebuild-store.js'
+import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
+import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
+import { loadLibrary } from '../src/runtime/library-docs.js'
+import { loadTaxonomy } from '../src/runtime/library-taxonomy.js'
+import type { AgentRunResult } from '../src/runtime/agent-runner.js'
+
+const NOW = '2026-11-16T10:00:00.000Z'
+
+function candidate(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'rules.cancel-shipped-order',
+    title: '已发货订单的取消',
+    topics: ['order.cancel'],
+    summary: '已发货订单在签收前可以取消。',
+    scope: '订单履约',
+    goal: '允许用户取消已发货订单。',
+    actors: ['下单用户'],
+    trigger: '订单已发货且未签收。',
+    behavior: '系统接受取消并生成退款。',
+    rules: ['签收后不允许取消'],
+    exceptions: ['已签收：拒绝取消'],
+    acceptance: ['用户看到“已取消，退款处理中”'],
+    domain: 'orders.cancel',
+    type: 'rule',
+    cross_refs: ['orders'],
+    evidence: [
+      {
+        evidence_id: 'EV-67a46f1fd9b2',
+        kind: 'doc',
+        ref: 'docs/order.md',
+        locator: '取消规则',
+        time: '',
+        digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+        excerpt: '已发货订单在签收前可以取消',
+      },
+    ],
+    confidence: 'high',
+    gaps: [],
+    ...overrides,
+  }
+}
+
+function completed(payload: unknown): AgentRunResult {
+  return {
+    status: 'completed',
+    text: JSON.stringify(payload),
+    sessionId: 'session',
+    reason: '',
+    transcriptPath: '',
+    durationMs: 0,
+    toolCalls: [],
+  }
+}
+
+function setup(runner: () => AgentRunResult) {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-taxonomy-run-'))
+  mkdirSync(join(dir, 'docs'), { recursive: true })
+  writeFileSync(join(dir, 'docs/order.md'), '# 取消规则\n\n已发货订单在签收前可以取消。\n', 'utf8')
+  const raw: RawConfig = {
+    project: 'p',
+    projectPath: dir,
+    recordsRoot: join(dir, 'records'),
+    owner: 'owner',
+    pollSeconds: 2,
+    autoAdvance: false,
+  }
+  const config = resolveConfig(raw, dir)
+  const db = Database.open(join(projectDir(config), 'records.sqlite'))
+  const store = new LibraryRebuildStore(db)
+  const service = new LibraryRebuildService({
+    config,
+    store,
+    runner: { run: async () => runner() },
+    load: loadLibrary,
+    collect: async (projectPath) => await collectRebuildMaterials(projectPath),
+    sync: () => undefined,
+    now: () => NOW,
+  })
+  return { dir, service }
+}
+
+const TAXONOMY_NODES = [
+  { id: 'orders', name: '订单', scope: '订单查询与取消', parent: '', aliases: ['order'] },
+  { id: 'orders.cancel', name: '取消', scope: '取消与退款', parent: 'orders', aliases: [] },
+]
+
+describe('rebuild taxonomy integration', () => {
+  it('writes the project taxonomy and assignment on the first run', async () => {
+    const { dir, service } = setup(() =>
+      completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] }),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+    expect(existsSync(join(dir, 'docs/product/library-index.md'))).toBe(true)
+    const taxonomy = loadTaxonomy(dir)
+    expect(taxonomy.nodes.map((node) => node.id)).toEqual(['orders', 'orders.cancel'])
+    expect(taxonomy.assignments).toEqual([
+      {
+        entryId: 'rules.cancel-shipped-order',
+        domain: 'orders.cancel',
+        type: 'rule',
+        crossRefs: ['orders'],
+      },
+    ])
+  })
+
+  it('keeps the assignment when a domain display name is renamed', async () => {
+    const { dir, service } = setup(() =>
+      completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] }),
+    )
+    await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const path = join(dir, 'docs/product/library-index.md')
+    writeFileSync(
+      path,
+      readFileSync(path, 'utf8').replace('"name": "取消"', '"name": "订单取消"'),
+      'utf8',
+    )
+    const taxonomy = loadTaxonomy(dir)
+    expect(taxonomy.nodes.find((node) => node.id === 'orders.cancel')?.name).toBe('订单取消')
+    expect(taxonomy.assignments[0]?.domain).toBe('orders.cancel')
+  })
+
+  it('reuses existing nodes and stays idempotent on rerun', async () => {
+    const { dir, service } = setup(() =>
+      completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] }),
+    )
+    const first = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(service.status(first.runId)).toMatchObject({ published: 1 })
+    const before = readFileSync(join(dir, 'docs/product/library-index.md'), 'utf8')
+    const second = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(service.status(second.runId)).toMatchObject({ published: 0 })
+    expect(readFileSync(join(dir, 'docs/product/library-index.md'), 'utf8')).toBe(before)
+  })
+
+  it('rejects an unknown domain and reports the candidate', async () => {
+    const { service } = setup(() =>
+      completed({
+        taxonomy_nodes: TAXONOMY_NODES,
+        candidates: [candidate({ domain: 'missing.domain' })],
+      }),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = service.status(runId)
+    expect(run).toMatchObject({ status: 'done', published: 0 })
+    const detail = JSON.parse(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')) as {
+      invalidCandidates?: Array<{ reasons: string[] }>
+    }
+    expect(detail.invalidCandidates?.[0]?.reasons.join('；')).toContain('分类目录')
+  })
+})

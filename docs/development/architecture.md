@@ -645,7 +645,7 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
   - 读取端用 `pluginLogPath`/`hostLogPath` 解析当前活动文件；运维只读工具通过内建制品
     `forgeloop-plugin` 的 `plugin` 日志读取**当前租户**项目日志尾部，无需 `ops.artifacts` 配置；
     显式配置同 id 时以配置为准。插件级宿主日志只作为磁盘运维证据，不通过工具暴露（其中含全部工作区身份）。
-- 表：需求与版本、需求文档快照（`requirement_documents`：每个需求版本一条，正文仍在需求版本原文）、分析、分析尝试（含 `stale` 迟到审计）、分析失效登记、结构化需求说明（`requirement_analysis_specs` JSON 旁置；除业务要点与验收项外还保存查证依据 `references`、功能地图 `ui_map` 与验收样例 `samples`，均绑定分析版本）、澄清问题与逐题回答（`requirement_clarification_question_answers`，旧格式只读回退）、业务背景变更草稿与应用记录、需求库索引（`library_entries`：`docs/product/library/` 条目的同步快照与缺失标记，正文仍在项目文档，不复制）、需求库重建运行（`library_rebuilds`：状态、阶段、材料／批次／发布计数、触发者与来源、报告路径与发布清单）、系统准入、需求队列、内建问题单、主动停止与恢复、任务包、历史任务包批准／实现前评审、
+- 表：需求与版本、需求文档快照（`requirement_documents`：每个需求版本一条，正文仍在需求版本原文）、分析、分析尝试（含 `stale` 迟到审计）、分析失效登记、结构化需求说明（`requirement_analysis_specs` JSON 旁置；除业务要点与验收项外还保存查证依据 `references`、功能地图 `ui_map` 与验收样例 `samples`，均绑定分析版本）、澄清问题与逐题回答（`requirement_clarification_question_answers`，旧格式只读回退）、业务背景变更草稿与应用记录、需求库索引（`library_entries`：`docs/product/library/` 条目的同步快照与缺失标记，正文仍在项目文档，不复制）、需求库重建按项目分类索引（`docs/product/library-index.md`）归属业务域与知识类型，重建报告与索引同步；需求库重建运行（`library_rebuilds`：状态、阶段、材料／批次／发布计数、触发者与来源、报告路径与发布清单）、系统准入、需求队列、内建问题单、主动停止与恢复、任务包、历史任务包批准／实现前评审、
   需求级代码候选、受控提交、独立测试（含追加式验证尝试）、业务验收、任务运行、任务产物、产物历史、工时、取消、证据路径、失败轮次、授权、候选包、
   候选构建、部署核对、可安装交付（`requirement_installable_deliveries`：六项材料身份、安装说明摘要、
   试装目标与包摘要、可用时间）、人工处理区间（`human_interventions`：执行者、原因、起止时刻与来源）、
