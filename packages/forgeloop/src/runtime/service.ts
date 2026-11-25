@@ -94,6 +94,7 @@ import { requirementDetailExtras } from './requirement-detail.js'
 import { reliabilityReport, type ReliabilityWindow } from './reliability.js'
 import { runFormalTest } from './formal-test.js'
 import { planReviewPrompt, requirementContext, requirementReviewPrompt } from './prompts.js'
+import { createCiGate, readGithubChecks } from './ci-gate.js'
 import { requestSource, requestView } from './execution-views.js'
 import { LegacyVerification } from './legacy-verification.js'
 import { TaskDelivery, type DeliverInput, type DeliverOutcome } from './task-delivery.js'
@@ -301,6 +302,12 @@ export class ForgeLoopRuntime {
       currentAdmission: (reqId) => this.currentAdmission(reqId),
       requireAuthorizedPlan: (reqId) => this.requireAuthorizedPlan(reqId),
       remainingFailureRounds: (reqId) => this.remainingFailureRounds(reqId),
+      ciGate: createCiGate({
+        ci: this.config.ci,
+        readChecks: (repo, sha) => readGithubChecks(repo, sha, this.config.projectPath),
+        now: () => Date.now(),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      }),
     })
     this.executionPlan = new ExecutionPlan({
       config: this.config,

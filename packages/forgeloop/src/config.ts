@@ -354,6 +354,41 @@ export interface RawAutonomyConfig {
   commitCheckCommand?: string[]
 }
 
+export interface CiConfig {
+  readonly enabled: boolean
+  readonly repo: string
+  readonly requiredChecks: readonly string[]
+  readonly timeoutSeconds: number
+  readonly pollSeconds: number
+}
+
+export interface RawCiConfig {
+  enabled?: boolean
+  repo?: string
+  requiredChecks?: string[]
+  timeoutSeconds?: number
+  pollSeconds?: number
+}
+
+function parseCiConfig(raw: RawCiConfig | undefined): CiConfig {
+  const source = raw ?? {}
+  const repo = textOr(source.repo, '').trim()
+  const requiredChecks = stringList(source.requiredChecks, 'ci.requiredChecks', [])
+  const enabled = source.enabled === true
+  if (enabled && (repo === '' || requiredChecks.length === 0)) {
+    throw new RuleViolationError(
+      '配置 ci.enabled=true 时必须提供 ci.repo（owner/name）与至少一项 ci.requiredChecks',
+    )
+  }
+  return {
+    enabled,
+    repo,
+    requiredChecks,
+    timeoutSeconds: positiveInteger(source.timeoutSeconds, 'ci.timeoutSeconds', 900),
+    pollSeconds: positiveInteger(source.pollSeconds, 'ci.pollSeconds', 15),
+  }
+}
+
 export interface ForgeLoopConfig {
   readonly recordsRoot: string
   readonly project: string
@@ -393,6 +428,7 @@ export interface ForgeLoopConfig {
   readonly autonomy: AutonomyConfig
   readonly ops: OpsConfig
   readonly deployments: DeploymentsConfig
+  readonly ci: CiConfig
   readonly logging: LoggingConfig
 }
 
@@ -424,6 +460,7 @@ export interface RawConfig {
   autonomy?: RawAutonomyConfig
   ops?: RawOpsConfig
   deployments?: RawDeploymentsConfig
+  ci?: RawCiConfig
   logging?: RawLoggingConfig
 }
 
@@ -1409,6 +1446,7 @@ function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig 
     autonomy: parseAutonomyConfig(raw.autonomy),
     ops: parseOpsConfig(raw.ops),
     deployments: parseDeployments(raw.deployments, deploymentRoot),
+    ci: parseCiConfig(raw.ci),
     logging: parseLogging(raw.logging),
   }
 }

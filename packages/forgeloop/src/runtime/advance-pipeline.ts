@@ -62,6 +62,7 @@ import { PLUGIN_VERSION } from './version.js'
 import { sha256OfText } from '../domain/delivery.js'
 import { exportCandidate, integrateCandidate, type CandidateFile } from './integration.js'
 import { git, headCommit, runCommand } from './workspace.js'
+import type { CiGate } from './ci-gate.js'
 import type { DeliverInput, DeliverOutcome } from './task-delivery.js'
 import type { VerificationRecord } from '../records/repository.js'
 import {
@@ -120,6 +121,7 @@ export interface AdvancePipelineDeps {
     | { ok: true; value: { plan: TaskPlan; authorizationSource: string } }
     | { ok: false; result: OperationResult }
   remainingFailureRounds: (reqId: string) => number
+  readonly ciGate: CiGate
 }
 
 export class AdvancePipeline {
@@ -1052,6 +1054,38 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     }
   }
 
+  private async restoreFreshWorkspace(input: {
+    reqId: string
+    plan: TaskPlan
+    workspace: string
+    baselineCommit: string
+    fresh: boolean
+  }): Promise<{ state: 'failed'; detail: string } | null> {
+    if (!input.fresh) return null
+    const restored = await this.deps.executionDev.restoreDeliveredArtifacts(
+      input.reqId,
+      input.plan,
+      input.workspace,
+      input.baselineCommit,
+    )
+    if (restored.ok) return null
+    this.deps.repo.setStatus(input.reqId, 'blocked', restored.reason)
+    return { state: 'failed', detail: restored.reason }
+  }
+
+  private async ciGateOutcome(input: {
+    reqId: string
+    workspace: string
+    signal: AbortSignal
+  }): Promise<{ state: 'failed'; detail: string } | null> {
+    if (!this.deps.config.ci.enabled) return null
+    const head = await runCommand('git', ['rev-parse', 'HEAD'], input.workspace)
+    const gate = await this.deps.ciGate.wait({ sha: head.stdout.trim(), signal: input.signal })
+    if (gate.ok) return null
+    this.deps.repo.setStatus(input.reqId, 'blocked', gate.detail)
+    return { state: 'failed', detail: gate.detail }
+  }
+
   private async developUnderVerification(input: {
     reqId: string
     requirement: Requirement
@@ -1074,18 +1108,14 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     const { signal } = input
     const workspace = workspaceInfo.workspace
     this.deps.repo.setStatus(reqId, DEVELOPING, '研发 Agent 在同一会话与工作区实现并自验')
-    if (workspaceInfo.fresh) {
-      const restored = await this.deps.executionDev.restoreDeliveredArtifacts(
-        reqId,
-        plan,
-        workspace,
-        workspaceInfo.baselineCommit,
-      )
-      if (!restored.ok) {
-        this.deps.repo.setStatus(reqId, 'blocked', restored.reason)
-        return { state: 'failed', detail: restored.reason }
-      }
-    }
+    const restoreBlocked = await this.restoreFreshWorkspace({
+      reqId,
+      plan,
+      workspace,
+      baselineCommit: workspaceInfo.baselineCommit,
+      fresh: workspaceInfo.fresh,
+    })
+    if (restoreBlocked) return restoreBlocked
     const developed = await this.developContinuousTasks({
       reqId,
       requirement,
@@ -1122,6 +1152,8 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       baselineCommit: workspaceInfo.baselineCommit,
       snapshotCommit: workspaceInfo.snapshotCommit,
     })
+    const ciBlocked = await this.ciGateOutcome({ reqId, workspace, signal })
+    if (ciBlocked) return ciBlocked
     const inputKind = inputKindOf(analysis)
     const diffAvailable = existsSync(candidate.diffPath)
     const diff = diffAvailable ? readFileSync(candidate.diffPath, 'utf8') : ''
