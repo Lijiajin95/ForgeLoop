@@ -116,6 +116,36 @@ export interface AcceptanceSample {
   readonly observeAt: string
 }
 
+export interface ProblemStatement {
+  readonly phenomenon: string
+  readonly impact: string
+  readonly repro: string
+  readonly fixCriteria: string
+  readonly observation: string
+}
+
+const PROBLEM_OPTIONAL_FIELDS = ['impact', 'repro', 'observation'] as const
+
+export function parseProblemStatement(value: unknown): ProblemStatement | undefined {
+  if (value === undefined || value === null) return undefined
+  const data = objectAt(value, 'problem')
+  const phenomenon = nonEmpty(data.phenomenon, 'problem.phenomenon')
+  const fixCriteria = nonEmpty(data.fix_criteria ?? data.fixCriteria, 'problem.fix_criteria')
+  const optional: Record<string, string> = {}
+  for (const field of PROBLEM_OPTIONAL_FIELDS) {
+    const raw = data[field]
+    if (raw === undefined || raw === null) optional[field] = ''
+    else optional[field] = typeof raw === 'string' ? raw.trim() : ''
+  }
+  return {
+    phenomenon,
+    impact: optional.impact ?? '',
+    repro: optional.repro ?? '',
+    fixCriteria,
+    observation: optional.observation ?? '',
+  }
+}
+
 export type OpportunityKind = 'interview' | 'ticket' | 'observation' | 'owner'
 
 const OPPORTUNITY_KINDS: readonly OpportunityKind[] = [
@@ -194,6 +224,7 @@ export interface DataRequirement {
 
 export interface AnalysisSpec {
   readonly scope: readonly string[]
+  readonly problem?: ProblemStatement | undefined
   readonly points: readonly BusinessPoint[]
   readonly acceptance: readonly AcceptanceCriterion[]
   readonly assumptions: readonly Assumption[]
@@ -225,6 +256,7 @@ export type SpecInput = Omit<
 /** 只需规格字段的分析投影；避免 domain/requirement 与 domain/spec 形成循环依赖。 */
 export interface SpecBearingAnalysis {
   readonly scope?: readonly string[] | undefined
+  readonly problem?: ProblemStatement | undefined
   readonly businessPoints?: readonly BusinessPoint[] | undefined
   readonly acceptanceItems?: readonly AcceptanceCriterion[] | undefined
   readonly assumptions?: readonly Assumption[] | undefined
@@ -644,6 +676,7 @@ function parseSolutions(raw: unknown): SolutionOption[] {
 
 export function parseSpecFields(data: Record<string, unknown>): ParsedSpecFields {
   const scope = stringList(data.scope, 'scope')
+  const problem = parseProblemStatement(data.problem)
   const rawPoints = data.business_points
   if (rawPoints !== undefined && !Array.isArray(rawPoints)) {
     throw new MalformedError('分析字段 business_points 必须是数组')
@@ -672,6 +705,7 @@ export function parseSpecFields(data: Record<string, unknown>): ParsedSpecFields
     uiMap,
     samples,
     scope,
+    ...(problem ? { problem } : {}),
     quality,
     data: dataRequirements,
     opportunities,
@@ -936,6 +970,7 @@ export type StageGapCode =
   | 'quality_attributes'
   | 'data_requirements'
   | 'assumption_tests'
+  | 'problem_statement'
   | 'discovery_evidence'
   | 'solution_comparison'
   | 'opportunity_shape'
@@ -964,6 +999,24 @@ const DATA_HINTS = ['数据', '字段', '表结构', '保留', '导出', '隐私
 
 function mentions(texts: readonly string[], hints: readonly string[]): boolean {
   return texts.some((text) => hints.some((hint) => text.includes(hint)))
+}
+
+function problemGaps(spec: AnalysisSpec, inputKind: 'requirement' | 'problem'): StageGap[] {
+  if (inputKind !== 'problem' || spec.problem) return []
+  return [{ code: 'problem_statement', detail: '问题输入缺少现象与修复判据的专用说明' }]
+}
+
+function assumptionGaps(spec: AnalysisSpec): StageGap[] {
+  const untested = spec.assumptions
+    .filter((assumption) => !assumption.testMethod || !assumption.successThreshold)
+    .map((assumption) => assumption.id)
+  if (untested.length === 0) return []
+  return [
+    {
+      code: 'assumption_tests',
+      detail: `假设缺少验证方法与通过阈值：${untested.join('、')}`,
+    },
+  ]
 }
 
 function discoveryGaps(spec: AnalysisSpec): StageGap[] {
@@ -1001,8 +1054,9 @@ function discoveryGaps(spec: AnalysisSpec): StageGap[] {
 export function requirementStageGaps(
   spec: AnalysisSpec,
   requirementTexts: readonly string[] = [],
+  inputKind: 'requirement' | 'problem' = 'requirement',
 ): StageGap[] {
-  const gaps: StageGap[] = []
+  const gaps: StageGap[] = [...problemGaps(spec, inputKind)]
   const references = spec.references
   const samples = spec.samples
   const uiMap = spec.uiMap
@@ -1046,15 +1100,7 @@ export function requirementStageGaps(
     })
   }
   gaps.push(...discoveryGaps(spec))
-  const untested = spec.assumptions
-    .filter((assumption) => !assumption.testMethod || !assumption.successThreshold)
-    .map((assumption) => assumption.id)
-  if (untested.length > 0) {
-    gaps.push({
-      code: 'assumption_tests',
-      detail: `假设缺少验证方法与通过阈值：${untested.join('、')}`,
-    })
-  }
+  gaps.push(...assumptionGaps(spec))
   return gaps
 }
 
@@ -1126,6 +1172,7 @@ export function validateSpec(input: SpecValidationInput): void {
     uiMap: input.spec.uiMap ?? [],
     samples: input.spec.samples ?? [],
     scope: input.spec.scope ?? [],
+    ...(input.spec.problem ? { problem: input.spec.problem } : {}),
     quality: input.spec.quality ?? [],
     data: input.spec.data ?? [],
     opportunities: input.spec.opportunities ?? [],
@@ -1134,6 +1181,9 @@ export function validateSpec(input: SpecValidationInput): void {
   if (inputKind === 'problem') {
     rejectProblemArtifacts(spec)
     return
+  }
+  if (spec.problem) {
+    throw new MalformedError('问题说明只用于问题输入；功能需求不要带 problem 块')
   }
   validateIds(spec, previous, input.historicalIds ?? [])
   validateReferences(spec)
@@ -1157,6 +1207,7 @@ function validateConflicts(spec: AnalysisSpec, input: SpecValidationInput): void
 export function analysisSpecOf(analysis: SpecBearingAnalysis): AnalysisSpec {
   return {
     scope: analysis.scope ?? [],
+    ...(analysis.problem ? { problem: analysis.problem } : {}),
     points: analysis.businessPoints ?? [],
     acceptance: analysis.acceptanceItems ?? [],
     assumptions: analysis.assumptions ?? [],
@@ -1302,6 +1353,9 @@ export function classifySpecChange(
   const unique = [...new Set(changed)]
   if (JSON.stringify(asSpec(latest).scope) !== JSON.stringify(asSpec(previous).scope)) {
     unique.push('scope')
+  }
+  if (JSON.stringify(asSpec(latest).problem) !== JSON.stringify(asSpec(previous).problem)) {
+    unique.push('problem')
   }
   return { kind: unique.length > 0 ? 'invalid' : 'none', changed: unique }
 }

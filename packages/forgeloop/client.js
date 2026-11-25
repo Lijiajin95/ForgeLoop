@@ -667,6 +667,7 @@ window.__ModuleLoader__.load({
       'kind.problem': '问题',
       'detail.analysisKind': '输入类型',
       'node.analysis.goal': '目标',
+      'node.analysis.problem': '问题说明',
       'node.analysis.scopeList': '本次范围内',
       'node.analysis.scenarios': '业务场景',
       'node.analysis.rules': '业务规则',
@@ -931,6 +932,7 @@ window.__ModuleLoader__.load({
       'kind.problem': 'Problem',
       'detail.analysisKind': 'Input type',
       'node.analysis.goal': 'Goal',
+      'node.analysis.problem': 'Problem statement',
       'node.analysis.scopeList': 'In scope',
       'node.analysis.scenarios': 'Scenarios',
       'node.analysis.rules': 'Business rules',
@@ -1052,6 +1054,11 @@ window.__ModuleLoader__.load({
       'detail.analysis': '分析结果',
       'detail.spec': '需求说明',
       'detail.specScope': '范围与待决定事项',
+      'detail.problemPhenomenon': '现象',
+      'detail.problemImpact': '影响',
+      'detail.problemRepro': '复现线索',
+      'detail.problemFix': '修复判据',
+      'detail.problemObservation': '观察位置',
       'detail.scope': '本次范围内',
       'detail.specPoints': '业务要点与验收',
       'detail.specAssumptions': '假设与依据',
@@ -1844,6 +1851,11 @@ window.__ModuleLoader__.load({
       'detail.analysis': 'Analysis',
       'detail.spec': 'Requirement specification',
       'detail.specScope': 'Scope and decisions needed',
+      'detail.problemPhenomenon': 'Phenomenon',
+      'detail.problemImpact': 'Impact',
+      'detail.problemRepro': 'Reproduction clues',
+      'detail.problemFix': 'Fix criteria',
+      'detail.problemObservation': 'Observation point',
       'detail.scope': 'In scope',
       'detail.specPoints': 'Business points and acceptance',
       'detail.specAssumptions': 'Assumptions and basis',
@@ -2766,6 +2778,13 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
+        data.problem
+          ? h(
+              'div',
+              { className: 'flb-flow-text' },
+              `${t('node.analysis.problem')}：${data.problem.phenomenon}；${data.problem.fixCriteria}`,
+            )
+          : null,
         h('div', { className: 'flb-flow-label' }, t('node.analysis.goal')),
         h('div', { className: 'flb-flow-text' }, data.goal || ''),
         listItems(t, t('node.analysis.scopeList'), data.scope, 'scope'),
@@ -4135,6 +4154,27 @@ window.__ModuleLoader__.load({
             ? `${t('detail.nonGoals')}：${analysis.nonGoals.join('；')}`
             : '—',
         ),
+        analysis.problem
+          ? h(
+              'div',
+              { key: 'problem' },
+              h('div', null, `${t('detail.problemPhenomenon')}：${analysis.problem.phenomenon}`),
+              analysis.problem.impact
+                ? h('div', null, `${t('detail.problemImpact')}：${analysis.problem.impact}`)
+                : null,
+              analysis.problem.repro
+                ? h('div', null, `${t('detail.problemRepro')}：${analysis.problem.repro}`)
+                : null,
+              h('div', null, `${t('detail.problemFix')}：${analysis.problem.fixCriteria}`),
+              analysis.problem.observation
+                ? h(
+                    'div',
+                    null,
+                    `${t('detail.problemObservation')}：${analysis.problem.observation}`,
+                  )
+                : null,
+            )
+          : null,
         analysis.conflicts && analysis.conflicts.length > 0
           ? h(
               'div',

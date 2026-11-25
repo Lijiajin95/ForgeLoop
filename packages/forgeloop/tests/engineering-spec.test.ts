@@ -326,6 +326,31 @@ describe('engineering spec artifacts', () => {
     expect(withPlan[0]?.taskIds).toEqual(['T-1'])
   })
 
+  it('parses problem statements and rejects them on requirement inputs', () => {
+    const problem = {
+      phenomenon: '订单列表加载后空白',
+      impact: '店长无法处理订单',
+      repro: '订单数超过 100 时必现',
+      fix_criteria: '订单列表显示全部订单且控制台无报错',
+      observation: '订单列表页面',
+    }
+    const fields = parsed({ problem })
+    expect(fields.problem).toMatchObject({
+      phenomenon: problem.phenomenon,
+      impact: problem.impact,
+      repro: problem.repro,
+      fixCriteria: problem.fix_criteria,
+      observation: problem.observation,
+    })
+    expect(() => parsed({ problem: { phenomenon: '空白', impact: '' } })).toThrow('fix_criteria')
+    expect(() => validate(specOf({ problem }))).toThrow('只用于问题输入')
+    const gaps = requirementStageGaps(specOf(), [], 'problem')
+    expect(gaps.map((gap) => gap.code)).toContain('problem_statement')
+    expect(
+      requirementStageGaps(specOf({ problem }), [], 'problem').map((gap) => gap.code),
+    ).not.toContain('problem_statement')
+  })
+
   it('parses the declared scope and compares it when classifying changes', () => {
     const fields = parsed({ scope: ['门店订单列表', '状态筛选'] })
     expect(fields.scope).toEqual(['门店订单列表', '状态筛选'])

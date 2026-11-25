@@ -11,11 +11,12 @@ import type {
   DataRequirement,
   EvidenceReference,
   Opportunity,
+  ProblemStatement,
   QualityAttribute,
   SolutionOption,
   UiMapEntry,
 } from './spec.js'
-import { parseSpecFields } from './spec.js'
+import { parseProblemStatement, parseSpecFields } from './spec.js'
 import { parseLibraryReview, type LibraryReview } from './library.js'
 
 export interface RequirementVersion {
@@ -105,6 +106,7 @@ export interface AnalysisDraft {
   readonly inputKind: InputKind
   readonly goal: string
   readonly scope: readonly string[]
+  readonly problem?: ProblemStatement | undefined
   readonly scenarios: readonly string[]
   readonly businessRules: readonly string[]
   readonly exceptions: readonly string[]
@@ -264,6 +266,7 @@ export function parseAnalysisDraft(raw: unknown): AnalysisDraft {
   const goal = typeof data.goal === 'string' ? data.goal.trim() : ''
   if (!goal) throw new MalformedError('分析缺少非空目标')
   const scope = listField(data, 'scope')
+  const problem = parseProblemStatement(data.problem)
   const scenarios = listField(data, 'scenarios')
   const businessRules = listField(data, 'business_rules')
   const exceptions = listField(data, 'exceptions')
@@ -287,6 +290,7 @@ export function parseAnalysisDraft(raw: unknown): AnalysisDraft {
     inputKind,
     goal,
     scope,
+    ...(problem ? { problem } : {}),
     scenarios,
     businessRules,
     exceptions,
