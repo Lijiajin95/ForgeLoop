@@ -29,8 +29,8 @@ afterEach(() => {
   rmSync(fixture, { recursive: true, force: true })
 })
 
-function check() {
-  return spawnSync(process.execPath, [join(fixture, 'scripts/ts/contracts.ts')], {
+function check(...args: string[]) {
+  return spawnSync(process.execPath, [join(fixture, 'scripts/ts/contracts.ts'), ...args], {
     cwd: fixture,
     encoding: 'utf8',
   })
@@ -72,13 +72,48 @@ describe('retired implementation admission', () => {
     expect(result.status, result.stderr).toBe(0)
   })
 
+  it('reports unique local dependencies and distinguishes cross-layer dependencies', () => {
+    const baseline = check('--metrics')
+    expect(baseline.status, baseline.stderr).toBe(0)
+    const before = JSON.parse(baseline.stdout) as {
+      moduleCount: number
+      dependencyCount: number
+      crossLayerDependencyCount: number
+    }
+
+    const domain = 'packages/forgeloop/src/domain/metrics-probe.ts'
+    const runtime = 'packages/forgeloop/src/runtime/metrics-probe.ts'
+    const workspace = 'packages/forgeloop/src/runtime/workspace.ts'
+    addFileContent(domain, 'export const probe = 1\n')
+    addFileContent(
+      runtime,
+      [
+        "export { probe } from '../domain/metrics-probe.js'",
+        "export const load = () => import('../domain/metrics-probe.ts')",
+        "export { git } from './workspace.js'",
+      ].join('\n'),
+    )
+    const result = check('--metrics')
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      moduleCount: before.moduleCount + 2,
+      dependencyCount: before.dependencyCount + 2,
+      crossLayerDependencyCount: before.crossLayerDependencyCount + 1,
+      modules: expect.arrayContaining([
+        { path: domain, layer: 'domain', dependsOn: [] },
+        { path: runtime, layer: 'runtime', dependsOn: [domain, workspace] },
+      ]),
+    })
+  })
+
   it('rejects a cross-layer import', () => {
     addFileContent(
       'packages/forgeloop/src/domain/bad-layer.ts',
       "import type { ForgeLoopRuntime } from '../runtime/service.js'\nexport type Bad = ForgeLoopRuntime\n",
     )
-    const result = check()
+    const result = check('--metrics')
     expect(result.status, result.stderr).toBe(1)
+    expect(result.stdout).toBe('')
     expect(result.stderr).toContain('domain')
     expect(result.stderr).toContain('runtime')
   })

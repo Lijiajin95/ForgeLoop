@@ -4,7 +4,7 @@
  *
  * 契约只描述稳定规则：分层、允许的依赖方向、外部表面、退役路径。
  * 源码文件、工具名和 Web 端点从实现自动发现，避免“新增文件先登记”的重复维护。
- * 用法：node scripts/ts/contracts.ts
+ * 用法：node scripts/ts/contracts.ts [--metrics]
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
@@ -171,11 +171,10 @@ function checkLayers(
 }
 
 function checkDependencies(
-  contract: any,
   sourceRoot: string,
   layers: Layer[],
   sourceFiles: string[],
-): void {
+): ReadonlyMap<string, readonly string[]> {
   const graph = new Map<string, string[]>()
   const used = new Set<string>()
   for (const file of sourceFiles) {
@@ -224,6 +223,7 @@ function checkDependencies(
     if (!used.has(layer.name)) fail(`分层 ${layer.name} 没有覆盖任何源码文件`)
   }
   detectCycles(graph)
+  return graph
 }
 
 function detectCycles(graph: Map<string, string[]>): void {
@@ -474,12 +474,13 @@ function checkNoPython(): void {
   }
 }
 
-function checkArchitecture(): void {
+function checkArchitecture():
+  { layers: readonly Layer[]; graph: ReadonlyMap<string, readonly string[]> } | undefined {
   const contract = readJson('contracts/architecture.json')
   if (contract.schema_version !== 3) fail('architecture.json schema_version 必须是 3')
   const layout = checkLayers(contract)
   if (!layout) return
-  checkDependencies(contract, layout.sourceRoot, layout.layers, layout.sourceFiles)
+  const graph = checkDependencies(layout.sourceRoot, layout.layers, layout.sourceFiles)
   checkPersistence(contract)
   checkModelSurface(contract)
   checkUiSurface(contract)
@@ -493,10 +494,35 @@ function checkArchitecture(): void {
       else if (existsSync(join(ROOT, path))) fail(`已退役路径不得重新进入工作树：${path}`)
     }
   }
+  return { layers: layout.layers, graph }
 }
 
+function measureDependencies(
+  layers: readonly Layer[],
+  graph: ReadonlyMap<string, readonly string[]>,
+) {
+  const modules = Array.from(graph, ([path, dependencies]) => ({
+    path,
+    layer: layerOf(path, layers)?.name ?? '',
+    dependsOn: [...new Set(dependencies.filter((target) => graph.has(target)))].sort(),
+  }))
+  const layerByPath = new Map(modules.map(({ path, layer }) => [path, layer]))
+  return {
+    moduleCount: modules.length,
+    dependencyCount: modules.reduce((total, module) => total + module.dependsOn.length, 0),
+    crossLayerDependencyCount: modules.reduce(
+      (total, module) =>
+        total +
+        module.dependsOn.filter((target) => layerByPath.get(target) !== module.layer).length,
+      0,
+    ),
+    modules,
+  }
+}
+
+let architecture: ReturnType<typeof checkArchitecture>
 try {
-  checkArchitecture()
+  architecture = checkArchitecture()
   checkNoPython()
 } catch (error) {
   fail(`契约校验异常：${(error as Error).message}`)
@@ -505,6 +531,8 @@ try {
 if (failures.length > 0) {
   for (const failure of failures) console.error(`[contracts] FAIL ${failure}`)
   process.exitCode = 1
+} else if (architecture && process.argv.includes('--metrics')) {
+  console.log(JSON.stringify(measureDependencies(architecture.layers, architecture.graph), null, 2))
 } else {
   console.log(
     '[contracts] OK：分层、依赖、循环、退役路径、工具、UI 与会话边界一致；活动代码未引用 Python',
