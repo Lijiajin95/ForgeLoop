@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import {
+  classifySpecChange,
   parseSpecFields,
   requirementStageGaps,
   specTraceability,
@@ -323,6 +324,17 @@ describe('engineering spec artifacts', () => {
 
     const withPlan = specTraceability(specOf(), [{ taskId: 'T-1', covers: ['BP-1'] }])
     expect(withPlan[0]?.taskIds).toEqual(['T-1'])
+  })
+
+  it('parses the declared scope and compares it when classifying changes', () => {
+    const fields = parsed({ scope: ['门店订单列表', '状态筛选'] })
+    expect(fields.scope).toEqual(['门店订单列表', '状态筛选'])
+    expect(() => parsed({ scope: '门店订单' })).toThrow('scope 必须是字符串数组')
+
+    const before = specOf()
+    const after = { ...specOf(), scope: ['只做门店订单'] }
+    expect(classifySpecChange(before, after)).toEqual({ kind: 'invalid', changed: ['scope'] })
+    expect(classifySpecChange(before, specOf()).kind).toBe('none')
   })
 
   it('parses opportunities and solution options with a single chosen option', () => {

@@ -94,6 +94,7 @@ export class AnalysisStore {
 
   private recordSpec(analysis: RequirementAnalysis & { reqId: string }): void {
     const spec: AnalysisSpec = {
+      scope: analysis.scope ?? [],
       points: analysis.businessPoints ?? [],
       acceptance: analysis.acceptanceItems ?? [],
       assumptions: analysis.assumptions ?? [],
@@ -130,6 +131,7 @@ export class AnalysisStore {
         analysis.reqId,
         analysis.analysisVersion,
         JSON.stringify({
+          scope: spec.scope,
           business_points: spec.points,
           acceptance_criteria: spec.acceptance.map((item) => ({
             id: item.id,
@@ -233,6 +235,7 @@ export class AnalysisStore {
         const data: unknown = JSON.parse(text(row, 'spec_json'))
         const parsed = parseSpecFields(asRecord(data) ?? {})
         const spec: AnalysisSpec = {
+          scope: parsed.scope,
           points: parsed.points,
           acceptance: parsed.acceptance,
           assumptions: parsed.assumptions,
@@ -282,6 +285,7 @@ export class AnalysisStore {
         acceptanceCriteria: parseStringList(text(row, 'acceptance_criteria')),
         ...(spec
           ? {
+              scope: spec.scope,
               businessPoints: spec.points,
               acceptanceItems: spec.acceptance,
               assumptions: spec.assumptions,

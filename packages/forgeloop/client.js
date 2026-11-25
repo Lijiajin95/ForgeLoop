@@ -667,6 +667,7 @@ window.__ModuleLoader__.load({
       'kind.problem': '问题',
       'detail.analysisKind': '输入类型',
       'node.analysis.goal': '目标',
+      'node.analysis.scopeList': '本次范围内',
       'node.analysis.scenarios': '业务场景',
       'node.analysis.rules': '业务规则',
       'node.analysis.exceptions': '异常与边界',
@@ -930,6 +931,7 @@ window.__ModuleLoader__.load({
       'kind.problem': 'Problem',
       'detail.analysisKind': 'Input type',
       'node.analysis.goal': 'Goal',
+      'node.analysis.scopeList': 'In scope',
       'node.analysis.scenarios': 'Scenarios',
       'node.analysis.rules': 'Business rules',
       'node.analysis.exceptions': 'Exceptions and boundaries',
@@ -1050,6 +1052,7 @@ window.__ModuleLoader__.load({
       'detail.analysis': '分析结果',
       'detail.spec': '需求说明',
       'detail.specScope': '范围与待决定事项',
+      'detail.scope': '本次范围内',
       'detail.specPoints': '业务要点与验收',
       'detail.specAssumptions': '假设与依据',
       'detail.specCheck': '规格校验',
@@ -1841,6 +1844,7 @@ window.__ModuleLoader__.load({
       'detail.analysis': 'Analysis',
       'detail.spec': 'Requirement specification',
       'detail.specScope': 'Scope and decisions needed',
+      'detail.scope': 'In scope',
       'detail.specPoints': 'Business points and acceptance',
       'detail.specAssumptions': 'Assumptions and basis',
       'detail.specCheck': 'Spec check',
@@ -2764,6 +2768,7 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'flb-flow-label' }, t('node.analysis.goal')),
         h('div', { className: 'flb-flow-text' }, data.goal || ''),
+        listItems(t, t('node.analysis.scopeList'), data.scope, 'scope'),
         listItems(t, t('node.analysis.scenarios'), data.scenarios, 'scenarios'),
         listItems(t, t('node.analysis.rules'), data.businessRules, 'business-rules'),
         listItems(t, t('node.analysis.exceptions'), data.exceptions, 'exceptions'),
@@ -4120,6 +4125,9 @@ window.__ModuleLoader__.load({
       const children = [
         h(Kv, { key: 'goal', label: t('detail.goal') }, analysis.goal),
         h('div', { className: 'flb-label', key: 'scope-label' }, t('detail.specScope')),
+        analysis.scope && analysis.scope.length > 0
+          ? h('div', { key: 'in-scope' }, `${t('detail.scope')}：${analysis.scope.join('；')}`)
+          : null,
         h(
           'div',
           { key: 'scope' },

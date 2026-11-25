@@ -193,6 +193,7 @@ export interface DataRequirement {
 }
 
 export interface AnalysisSpec {
+  readonly scope: readonly string[]
   readonly points: readonly BusinessPoint[]
   readonly acceptance: readonly AcceptanceCriterion[]
   readonly assumptions: readonly Assumption[]
@@ -209,8 +210,9 @@ export interface AnalysisSpec {
 /** 校验入口接受的规格：历史记录与调用方可能还没有本轮新增的产物。 */
 export type SpecInput = Omit<
   AnalysisSpec,
-  'references' | 'uiMap' | 'samples' | 'quality' | 'data' | 'opportunities' | 'solutions'
+  'references' | 'uiMap' | 'samples' | 'quality' | 'data' | 'opportunities' | 'solutions' | 'scope'
 > & {
+  readonly scope?: readonly string[] | undefined
   readonly references?: readonly EvidenceReference[] | undefined
   readonly uiMap?: readonly UiMapEntry[] | undefined
   readonly samples?: readonly AcceptanceSample[] | undefined
@@ -222,6 +224,7 @@ export type SpecInput = Omit<
 
 /** 只需规格字段的分析投影；避免 domain/requirement 与 domain/spec 形成循环依赖。 */
 export interface SpecBearingAnalysis {
+  readonly scope?: readonly string[] | undefined
   readonly businessPoints?: readonly BusinessPoint[] | undefined
   readonly acceptanceItems?: readonly AcceptanceCriterion[] | undefined
   readonly assumptions?: readonly Assumption[] | undefined
@@ -640,6 +643,7 @@ function parseSolutions(raw: unknown): SolutionOption[] {
 }
 
 export function parseSpecFields(data: Record<string, unknown>): ParsedSpecFields {
+  const scope = stringList(data.scope, 'scope')
   const rawPoints = data.business_points
   if (rawPoints !== undefined && !Array.isArray(rawPoints)) {
     throw new MalformedError('分析字段 business_points 必须是数组')
@@ -667,6 +671,7 @@ export function parseSpecFields(data: Record<string, unknown>): ParsedSpecFields
     references,
     uiMap,
     samples,
+    scope,
     quality,
     data: dataRequirements,
     opportunities,
@@ -1120,6 +1125,7 @@ export function validateSpec(input: SpecValidationInput): void {
     references: input.spec.references ?? [],
     uiMap: input.spec.uiMap ?? [],
     samples: input.spec.samples ?? [],
+    scope: input.spec.scope ?? [],
     quality: input.spec.quality ?? [],
     data: input.spec.data ?? [],
     opportunities: input.spec.opportunities ?? [],
@@ -1150,6 +1156,7 @@ function validateConflicts(spec: AnalysisSpec, input: SpecValidationInput): void
 
 export function analysisSpecOf(analysis: SpecBearingAnalysis): AnalysisSpec {
   return {
+    scope: analysis.scope ?? [],
     points: analysis.businessPoints ?? [],
     acceptance: analysis.acceptanceItems ?? [],
     assumptions: analysis.assumptions ?? [],
@@ -1191,6 +1198,7 @@ export function specChanges(
   latest: SpecBearingAnalysis | null,
 ): SpecChanges {
   const emptySpec = (): AnalysisSpec => ({
+    scope: [],
     points: [],
     acceptance: [],
     assumptions: [],
@@ -1292,6 +1300,9 @@ export function classifySpecChange(
     }
   }
   const unique = [...new Set(changed)]
+  if (JSON.stringify(asSpec(latest).scope) !== JSON.stringify(asSpec(previous).scope)) {
+    unique.push('scope')
+  }
   return { kind: unique.length > 0 ? 'invalid' : 'none', changed: unique }
 }
 

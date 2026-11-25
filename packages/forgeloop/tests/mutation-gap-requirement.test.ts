@@ -116,6 +116,7 @@ describe('analysis draft parsing', () => {
       inputKind: 'requirement',
       goal: '目标',
       scenarios: ['场景'],
+      scope: [],
       businessRules: [],
       exceptions: [],
       nonGoals: [],
