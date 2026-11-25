@@ -415,6 +415,35 @@ it('builds an admitted candidate without any plan approval or overall acceptance
     }),
     'utf8',
   )
+  const artifactSha = (build.data as { sha256: string }).sha256
+  const unaccepted = await runtime.verifyDeployment({
+    reqId,
+    targetProfile: 'admitted',
+    by: 'owner',
+    source: 'test',
+  })
+  expect(unaccepted.code).toBe('acceptance_required')
+  runtime.repo.recordAcceptance({
+    reqId,
+    acceptedBy: 'owner',
+    source: 'test',
+    fingerprint: 'f'.repeat(64),
+    now: new Date().toISOString(),
+  })
+  const staleAcceptance = await runtime.verifyDeployment({
+    reqId,
+    targetProfile: 'admitted',
+    by: 'owner',
+    source: 'test',
+  })
+  expect(staleAcceptance.code).toBe('acceptance_stale')
+  const accepted = runtime.accept({
+    reqId,
+    by: 'owner',
+    source: 'test',
+    artifactSha256: artifactSha,
+  })
+  expect(accepted.ok, accepted.message).toBe(true)
   const deploy = await runtime.verifyDeployment({
     reqId,
     targetProfile: 'admitted',
@@ -1312,7 +1341,15 @@ describe('candidate build and deployment checks', { timeout: 180_000 }, () => {
       ok: false,
       code: 'candidate_missing',
     })
-    expect((await runtime.buildCandidate({ reqId, by: 'owner' })).ok).toBe(true)
+    const built = await runtime.buildCandidate({ reqId, by: 'owner' })
+    expect(built.ok, built.message).toBe(true)
+    const accepted = runtime.accept({
+      reqId,
+      by: 'owner',
+      source: 'test',
+      artifactSha256: (built.data as { sha256: string }).sha256,
+    })
+    expect(accepted.ok, accepted.message).toBe(true)
     expect(
       await runtime.verifyDeployment({
         reqId,
@@ -1342,6 +1379,13 @@ describe('candidate build and deployment checks', { timeout: 180_000 }, () => {
     const reqId = await admittedRequirement()
     const built = await runtime.buildCandidate({ reqId, by: 'owner' })
     expect(built.ok, built.message).toBe(true)
+    const accepted = runtime.accept({
+      reqId,
+      by: 'owner',
+      source: 'test',
+      artifactSha256: (built.data as { sha256: string }).sha256,
+    })
+    expect(accepted.ok, accepted.message).toBe(true)
     const installed = installProfile('admitted-mismatch')
     extractTarball((built.data as { tarball: string }).tarball, installed)
     writeFileSync(
@@ -1450,6 +1494,13 @@ describe('candidate build and deployment checks', { timeout: 180_000 }, () => {
     const reqId = await admittedRequirement()
     const built = await runtime.buildCandidate({ reqId, by: 'owner' })
     expect(built.ok, built.message).toBe(true)
+    const accepted = runtime.accept({
+      reqId,
+      by: 'owner',
+      source: 'test',
+      artifactSha256: (built.data as { sha256: string }).sha256,
+    })
+    expect(accepted.ok, accepted.message).toBe(true)
     const installed = installProfile('admitted-version')
     extractTarball((built.data as { tarball: string }).tarball, installed)
     writeFileSync(
@@ -1478,7 +1529,7 @@ describe('candidate build and deployment checks', { timeout: 180_000 }, () => {
       }),
     ).toMatchObject({
       ok: false,
-      code: 'deployment_check_failed',
+      code: 'acceptance_stale',
     })
 
     runtime.repo.db.handle

@@ -45,14 +45,14 @@ export function expectedAcceptanceFingerprints(
   const plan = repo.taskPlan(reqId, build.planVersion)
   if (!plan) return []
   const artifacts = repo.taskArtifacts(reqId, build.planVersion)
-  let candidateSha256: string
+  let bindingIdentity: string
   try {
     const ordered = plan.tasks.map((task) => {
       const artifact = artifacts.find((candidate) => candidate.taskId === task.taskId)
       if (!artifact) throw new RuleViolationError(`任务 ${task.taskId} 缺少交付产物`)
       return artifact
     })
-    candidateSha256 = candidateIdentityOf({
+    bindingIdentity = candidateIdentityOf({
       planVersion: plan.planVersion,
       requirementVersion: plan.requirementVersion,
       baselineCommit: ordered[0]?.baselineCommit ?? '',
@@ -61,13 +61,15 @@ export function expectedAcceptanceFingerprints(
   } catch {
     return []
   }
-  if (candidateSha256 !== build.candidateSha256) return []
-  const verification = repo.verificationForCandidate(reqId, build.planVersion, candidateSha256)
-  const businessReview = repo.businessReviewForCandidate(reqId, build.planVersion, candidateSha256)
+  const identity = build.candidateSha256
+  const verification =
+    repo.verificationForCandidate(reqId, build.planVersion, identity) ??
+    repo.verification(reqId, build.planVersion)
+  const businessReview = repo.businessReviewForCandidate(reqId, build.planVersion, identity)
   if (!verification || !businessReview) return []
   const fingerprints = new Set<string>()
-  for (const digest of ['', artifactSha256]) {
-    try {
+  try {
+    for (const digest of ['', artifactSha256]) {
       fingerprints.add(
         sha256OfText(
           JSON.stringify(
@@ -77,14 +79,14 @@ export function expectedAcceptanceFingerprints(
               verification,
               businessReview,
               ...(digest ? { artifactSha256: digest } : {}),
-              candidateSha256,
+              candidateSha256: bindingIdentity,
             }),
           ),
         ),
       )
-    } catch {
-      return []
     }
+  } catch {
+    return []
   }
   return [...fingerprints]
 }

@@ -6,6 +6,7 @@ import { CandidatePipeline } from '../src/runtime/candidate-pipeline.js'
 import { candidatesDir, resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { sha256OfBytes, sha256OfText } from '../src/domain/delivery.js'
 import { PLUGIN_VERSION } from '../src/runtime/version.js'
+import { expectedAcceptanceFingerprints } from '../src/runtime/acceptance-binding.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import type { Requirement } from '../src/domain/requirement.js'
 import type {
@@ -460,6 +461,19 @@ function deploymentFixture(
   const verification = makeVerification(evidenceDir)
   const review = makeReview(evidenceDir, { verificationSha256: VERIFICATION_SHA })
   const build = makeBuild()
+  const artifacts = plan.tasks.map((task) => ({
+    requirementId: 'req-1',
+    planVersion: plan.planVersion,
+    taskId: task.taskId,
+    candidateSha256: candidate.candidateSha256,
+    testEvidenceSha256: VERIFICATION_SHA,
+    reviewSha256: 'r'.repeat(64),
+    acceptance: task.acceptance,
+    authorizationSource: 'test',
+    recordedAt: NOW,
+    baselineCommit: '',
+  }))
+  let repoRef: Record<string, unknown> | null = null
   const profileDir = join(root, 'profiles', 'prod')
   const installedRoot = join(profileDir, 'node_modules', 'forgeloop-dsh')
   if (options.withProfile !== false) mkdirSync(profileDir, { recursive: true })
@@ -488,13 +502,24 @@ function deploymentFixture(
       verificationForCandidate: () => verification,
       businessReviewForCandidate: () => review,
       commitForCandidate: () => makeCommit(),
-      taskArtifacts: () => [],
-      acceptance: () => ({ accepted_at: '' }),
+      taskArtifacts: () => artifacts,
+      taskPlan: () => plan,
+      latestCandidateBuild: () => build,
+      acceptance: () => ({
+        accepted_at: NOW,
+        accepted_by: 'owner',
+        acceptance_source: 'test',
+        acceptance_fingerprint: repoRef
+          ? (expectedAcceptanceFingerprints(repoRef as never, 'req-1', build.artifactSha256)[0] ??
+            '')
+          : '',
+      }),
       candidateBuild: () => build,
       candidateIdentity: () => AGGREGATE_SHA,
       recordDeployment,
     },
   })
+  repoRef = deps.repo
   return {
     deps,
     pipeline: new CandidatePipeline(deps as never),

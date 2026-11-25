@@ -15,7 +15,11 @@ import { sha256OfBytes, sha256OfText } from '../domain/delivery.js'
 import { errorMessage } from '../domain/errors.js'
 import { linkSharedModules, verificationBlocking } from './service-helpers.js'
 import type { Requirement } from '../domain/requirement.js'
-import { buildAcceptanceBinding, type AcceptanceBindingInput } from './acceptance-binding.js'
+import {
+  buildAcceptanceBinding,
+  expectedAcceptanceFingerprints,
+  type AcceptanceBindingInput,
+} from './acceptance-binding.js'
 import { requireGit, runCommand } from './workspace.js'
 import { clipText, loggerFor, redactText } from './log.js'
 import type { Repository, VerificationRecord, BusinessReviewRecord } from '../records/repository.js'
@@ -709,6 +713,38 @@ export class CandidatePipeline {
     return { ok: true, dir, source, packageVersion: versioned.packageVersion, protectedDigest }
   }
 
+  private profileRefusal(profileDir: string, installedRoot: string): OperationResult | null {
+    if (!existsSync(profileDir)) {
+      return fail('profile_missing', `目标 profile 不存在：${profileDir}`)
+    }
+    if (!existsSync(installedRoot)) {
+      return fail('not_installed', `目标 profile 尚未安装 forgeloop-dsh：${installedRoot}`)
+    }
+    return null
+  }
+
+  private acceptanceRefusal(
+    admitted: boolean,
+    reqId: string,
+    artifactSha256: string,
+  ): OperationResult | null {
+    const acceptance = this.deps.repo.acceptance(reqId)
+    if (!acceptance.accepted_at) {
+      return fail(
+        'acceptance_required',
+        admitted
+          ? '需求尚未通过所有者验收；研发准入不等于部署授权'
+          : '需求尚未通过整体验收；不能做上线核对',
+      )
+    }
+    if (!admitted) return null
+    const fingerprints = expectedAcceptanceFingerprints(this.deps.repo, reqId, artifactSha256)
+    if (!fingerprints.includes(acceptance.acceptance_fingerprint ?? '')) {
+      return fail('acceptance_stale', '验收绑定的候选材料已变化；旧验收不能用于本次部署')
+    }
+    return null
+  }
+
   private resolveDeploymentTarget(input: { reqId: string; targetProfile: string }):
     | {
         ok: true
@@ -766,23 +802,12 @@ export class CandidatePipeline {
         ),
       }
     }
-    if (!admitted && !this.deps.repo.acceptance(input.reqId).accepted_at) {
-      return {
-        ok: false,
-        result: fail('acceptance_required', '需求尚未通过整体验收；不能做上线核对'),
-      }
-    }
+    const acceptanceRefusal = this.acceptanceRefusal(admitted, input.reqId, build.artifactSha256)
+    if (acceptanceRefusal) return { ok: false, result: acceptanceRefusal }
     const profileDir = join(this.deps.config.dshProfilesRoot, input.targetProfile)
     const installedRoot = join(profileDir, 'node_modules', 'forgeloop-dsh')
-    if (!existsSync(profileDir)) {
-      return { ok: false, result: fail('profile_missing', `目标 profile 不存在：${profileDir}`) }
-    }
-    if (!existsSync(installedRoot)) {
-      return {
-        ok: false,
-        result: fail('not_installed', `目标 profile 尚未安装 forgeloop-dsh：${installedRoot}`),
-      }
-    }
+    const profileRefusal = this.profileRefusal(profileDir, installedRoot)
+    if (profileRefusal) return { ok: false, result: profileRefusal }
     const checks: Array<{ id: string; ok: boolean; detail: string }> = []
     const check = (id: string, ok: boolean, detail: string): void => {
       checks.push({ id, ok, detail })
