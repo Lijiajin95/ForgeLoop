@@ -20,6 +20,7 @@ import {
   expectedAcceptanceFingerprints,
   type AcceptanceBindingInput,
 } from './acceptance-binding.js'
+import { deploymentIntentDecision } from '../domain/deployment-intent-binding.js'
 import { requireGit, runCommand } from './workspace.js'
 import { clipText, loggerFor, redactText } from './log.js'
 import type { Repository, VerificationRecord, BusinessReviewRecord } from '../records/repository.js'
@@ -723,7 +724,7 @@ export class CandidatePipeline {
     return null
   }
 
-  private acceptanceRefusal(
+  private authorizationRefusal(
     admitted: boolean,
     reqId: string,
     artifactSha256: string,
@@ -736,6 +737,14 @@ export class CandidatePipeline {
           ? '需求尚未通过所有者验收；研发准入不等于部署授权'
           : '需求尚未通过整体验收；不能做上线核对',
       )
+    }
+    if (this.deps.config.deployments.enabled) {
+      const intent = deploymentIntentDecision({
+        enabled: true,
+        artifactSha256,
+        intents: this.deps.repo.deploymentStore.deploymentIntentsForRequirement(reqId, 50),
+      })
+      if (!intent.ok) return fail('deployment_intent_unverified', intent.detail)
     }
     if (!admitted) return null
     const fingerprints = expectedAcceptanceFingerprints(this.deps.repo, reqId, artifactSha256)
@@ -802,7 +811,7 @@ export class CandidatePipeline {
         ),
       }
     }
-    const acceptanceRefusal = this.acceptanceRefusal(admitted, input.reqId, build.artifactSha256)
+    const acceptanceRefusal = this.authorizationRefusal(admitted, input.reqId, build.artifactSha256)
     if (acceptanceRefusal) return { ok: false, result: acceptanceRefusal }
     const profileDir = join(this.deps.config.dshProfilesRoot, input.targetProfile)
     const installedRoot = join(profileDir, 'node_modules', 'forgeloop-dsh')

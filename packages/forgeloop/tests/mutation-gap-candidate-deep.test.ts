@@ -244,6 +244,7 @@ function makeDeps(overrides: Record<string, any> = {}): any {
     }),
     currentAdmission: () => null,
     candidateIdentity: () => AGGREGATE_SHA,
+    deploymentStore: { deploymentIntentsForRequirement: () => [] },
     statusBoard: () => ({ requirements: [] }),
     ...overrides,
     repo,

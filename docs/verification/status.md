@@ -11324,3 +11324,19 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
   全量 32 项通过；`deployment-gate` 3 项通过。
 - 未完成：profile 上线核对仍直接写 `deployments` 表，没有登记到部署意图状态机；该接入需要明确
   profile 与 intent 的对应关系后实施。运维修复回流与构建门禁已具备（§313）。
+
+## 315. 全链路收敛第一批（5/5）：上线核对绑定已登记的部署意图（2026-11-26）
+
+来源：所有者要求安装与启动核对共用已登记的部署意图状态机，`verified` 不能绕过 intent 的核对结论。
+
+- 启用部署且存在同一候选制品（`artifactSha256` 相同）的已登记意图时，需求 profile 上线核对要求
+  最新意图状态为 `verified`；`applying`、`applied_pending_verify`、`verifying`、`failed`、
+  `rolling_back` 等都返回 `deployment_intent_unverified` 并带出实际状态。没有匹配意图或部署未启用时
+  保持原有 profile 核对，不新增阻断。
+- 判定抽到 `domain/deployment-intent-binding.ts` 纯函数，按意图 ID 取最新一条；上线核对与部署意图
+  使用同一状态机结论，不再各自维护“是否已上线”的判断。
+- 测试：`deployment-intent-binding` 4 项（未启用/无匹配放行、verified 放行、未完成状态拒绝、多意图取最新），
+  `deployment-gate`、`mutation-gap-candidate-deep` 共 31 项通过。
+- 第一批五项至此全部落地：修订后同版任务包、单一自动排队入口、验证单路径、提交写入前复核、
+  构建门禁共用、运行包摘要、部署授权分离、运维回流、上线核对绑定部署意图。
+- 剩余：第二批旧路径删除仍等待授权隔离 DSH 环境的真实模型全链验收；历史数据保持只读。
