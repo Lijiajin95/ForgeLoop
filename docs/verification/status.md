@@ -10761,3 +10761,27 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
   `ci-gate`/`ci-config` 9 项与 `coverage-advance-self-verification` 15 项通过。
 - 未执行：真实 GitHub 运行（本机无推送权限）、required checks 与分支保护配置、全量覆盖率门禁；
   CI 生效需要在 profile 配置 `ci.enabled` 且本机 `gh` 已认证。
+
+## 295. 本地部署最新 ForgeLoop（2026-11-25）
+
+### 295.1 制品与安装
+
+- 制品：`forgeloop-dsh-0.0.2.tgz`，sha256 `fde374495a2bfd2096cf7ffa162db86792b8990347ed2c93b86e206af10ca4b8`，
+  463302 字节，gitHead `573ac24`，构建时工作树干净。版本号未变（0.0.2），以 sha256 识别制品。
+- 安装：插件管理器 `install_bundle` 指向 `file:D:/Project/ForgeLoop/packages/forgeloop/dist/forgeloop-dsh-0.0.2.tgz`，
+  结果 `application: applied`，pnpm 安装耗时 59.1 秒，日志在 profile 的 `.plugin-manager/logs/operation-KPjbN9/pnpm.log`。
+- profile 依赖已改为上述 file 路径；安装目录含本批新增 `lib/runtime/ci-gate.js` 与 `lib/domain/ci-status.js`。
+
+### 295.2 安装后核对
+
+- 运行身份 `pid=28652`，`startedAt=2026-11-25T08:48:26.379Z`；`indexSha256` 与 `serviceSha256`
+  与磁盘安装文件逐一匹配，说明当前加载的就是本次制品。
+- `plugin.start` 日志无错误，业务会话 preset 已注册；工作区绑定完成。
+- 宿主 `http://127.0.0.1:3080/` 返回 401（未带令牌），端口在监听，服务在线。
+- 回退制品保留：`~/.forgeloop/artifacts/forgeloop-dsh-0.0.2-20261123-1046.tgz`。
+
+### 295.3 未验证与后续
+
+- 未做页面与业务工具交互核对（需要浏览器令牌），也未重启宿主；本次通过插件管理器热加载生效。
+- `autoAdvance` 仍为 false，`ci` 配置未启用；启用前需确认 `gh` 认证与 required checks 名单。
+- 本次部署包含此前提交：命令解析接入、协调器瞬态重排、研发澄清计数、自验前置、CI 门禁（默认关闭）。
