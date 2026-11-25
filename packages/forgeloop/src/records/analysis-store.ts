@@ -17,6 +17,25 @@ import { num, oneOf, text, type Row } from './rows.js'
 const ANALYSIS_KINDS: readonly AnalysisMode[] = ['initial', 'auto', 'manual']
 const ANALYSIS_OUTCOMES: readonly AnalysisOutcome[] = ['done', 'failed', 'stale']
 
+function specFromAnalysis(analysis: RequirementAnalysis): AnalysisSpec {
+  return {
+    scope: analysis.scope ?? [],
+    ...(analysis.problem ? { problem: analysis.problem } : {}),
+    ...(analysis.prototype ? { prototype: analysis.prototype } : {}),
+    points: analysis.businessPoints ?? [],
+    acceptance: analysis.acceptanceItems ?? [],
+    assumptions: analysis.assumptions ?? [],
+    conflicts: analysis.conflicts ?? [],
+    references: analysis.references ?? [],
+    uiMap: analysis.uiMap ?? [],
+    samples: analysis.samples ?? [],
+    quality: analysis.quality ?? [],
+    data: analysis.data ?? [],
+    opportunities: analysis.opportunities ?? [],
+    solutions: analysis.solutions ?? [],
+  }
+}
+
 export class AnalysisStore {
   readonly clarifications: ClarificationStore
 
@@ -93,20 +112,7 @@ export class AnalysisStore {
   }
 
   private recordSpec(analysis: RequirementAnalysis & { reqId: string }): void {
-    const spec: AnalysisSpec = {
-      scope: analysis.scope ?? [],
-      points: analysis.businessPoints ?? [],
-      acceptance: analysis.acceptanceItems ?? [],
-      assumptions: analysis.assumptions ?? [],
-      conflicts: analysis.conflicts ?? [],
-      references: analysis.references ?? [],
-      uiMap: analysis.uiMap ?? [],
-      samples: analysis.samples ?? [],
-      quality: analysis.quality ?? [],
-      data: analysis.data ?? [],
-      opportunities: analysis.opportunities ?? [],
-      solutions: analysis.solutions ?? [],
-    }
+    const spec = specFromAnalysis(analysis)
     const groups = [
       spec.points,
       spec.acceptance,
@@ -119,6 +125,9 @@ export class AnalysisStore {
       spec.data,
       spec.opportunities,
       spec.solutions,
+      ...(spec.problem ? [spec.problem] : []),
+      ...(spec.prototype ? [spec.prototype] : []),
+      ...(spec.scope.length > 0 ? [spec.scope] : []),
     ]
     if (groups.every((group) => group.length === 0)) return
     this.db
@@ -132,6 +141,8 @@ export class AnalysisStore {
         analysis.analysisVersion,
         JSON.stringify({
           scope: spec.scope,
+          ...(spec.problem ? { problem: spec.problem } : {}),
+          ...(spec.prototype ? { prototype: spec.prototype } : {}),
           business_points: spec.points,
           acceptance_criteria: spec.acceptance.map((item) => ({
             id: item.id,
@@ -236,6 +247,8 @@ export class AnalysisStore {
         const parsed = parseSpecFields(asRecord(data) ?? {})
         const spec: AnalysisSpec = {
           scope: parsed.scope,
+          ...(parsed.problem ? { problem: parsed.problem } : {}),
+          ...(parsed.prototype ? { prototype: parsed.prototype } : {}),
           points: parsed.points,
           acceptance: parsed.acceptance,
           assumptions: parsed.assumptions,
@@ -286,6 +299,8 @@ export class AnalysisStore {
         ...(spec
           ? {
               scope: spec.scope,
+              ...(spec.problem ? { problem: spec.problem } : {}),
+              ...(spec.prototype ? { prototype: spec.prototype } : {}),
               businessPoints: spec.points,
               acceptanceItems: spec.acceptance,
               assumptions: spec.assumptions,

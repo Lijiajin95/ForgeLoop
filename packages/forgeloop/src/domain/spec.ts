@@ -116,6 +116,57 @@ export interface AcceptanceSample {
   readonly observeAt: string
 }
 
+export type PrototypeKind = 'none' | 'static' | 'interactive'
+
+export type PrototypeStatus = 'not_applicable' | 'pending' | 'executed'
+
+const PROTOTYPE_KINDS: readonly PrototypeKind[] = ['none', 'static', 'interactive']
+const PROTOTYPE_STATUSES: readonly PrototypeStatus[] = ['not_applicable', 'pending', 'executed']
+
+export interface PrototypePlan {
+  readonly kind: PrototypeKind
+  readonly status: PrototypeStatus
+  readonly locator: string
+  readonly version: string
+  readonly executedSamples: readonly string[]
+  readonly observed: string
+}
+
+export function parsePrototypePlan(value: unknown): PrototypePlan | undefined {
+  if (value === undefined || value === null) return undefined
+  const data = objectAt(value, 'prototype')
+  const kind = PROTOTYPE_KINDS.find((candidate) => candidate === data.kind)
+  if (!kind) throw new MalformedError('prototype.kind 必须是 none、static 或 interactive')
+  const status = PROTOTYPE_STATUSES.find((candidate) => candidate === data.status)
+  if (!status) {
+    throw new MalformedError('prototype.status 必须是 not_applicable、pending 或 executed')
+  }
+  const locator = typeof data.locator === 'string' ? data.locator.trim() : ''
+  const version = typeof data.version === 'string' ? data.version.trim() : ''
+  const executedSamples = stringList(data.executed_samples, 'prototype.executed_samples')
+  const observed = typeof data.observed === 'string' ? data.observed.trim() : ''
+  assertPrototypeConsistency({ kind, status, locator, executedSamples, observed })
+  return { kind, status, locator, version, executedSamples, observed }
+}
+
+function assertPrototypeConsistency(input: {
+  kind: PrototypeKind
+  status: PrototypeStatus
+  locator: string
+  executedSamples: readonly string[]
+  observed: string
+}): void {
+  if (input.kind === 'none' && input.status !== 'not_applicable') {
+    throw new MalformedError('prototype.kind=none 时状态只能是 not_applicable')
+  }
+  if (input.kind !== 'none' && input.status !== 'not_applicable' && !input.locator) {
+    throw new MalformedError('原型需要演练时必须给出 locator（原型或截图位置）')
+  }
+  if (input.status === 'executed' && (input.executedSamples.length === 0 || !input.observed)) {
+    throw new MalformedError('状态为 executed 时必须给出执行的样例与观察结果')
+  }
+}
+
 export interface ProblemStatement {
   readonly phenomenon: string
   readonly impact: string
@@ -225,6 +276,7 @@ export interface DataRequirement {
 export interface AnalysisSpec {
   readonly scope: readonly string[]
   readonly problem?: ProblemStatement | undefined
+  readonly prototype?: PrototypePlan | undefined
   readonly points: readonly BusinessPoint[]
   readonly acceptance: readonly AcceptanceCriterion[]
   readonly assumptions: readonly Assumption[]
@@ -257,6 +309,7 @@ export type SpecInput = Omit<
 export interface SpecBearingAnalysis {
   readonly scope?: readonly string[] | undefined
   readonly problem?: ProblemStatement | undefined
+  readonly prototype?: PrototypePlan | undefined
   readonly businessPoints?: readonly BusinessPoint[] | undefined
   readonly acceptanceItems?: readonly AcceptanceCriterion[] | undefined
   readonly assumptions?: readonly Assumption[] | undefined
@@ -677,6 +730,7 @@ function parseSolutions(raw: unknown): SolutionOption[] {
 export function parseSpecFields(data: Record<string, unknown>): ParsedSpecFields {
   const scope = stringList(data.scope, 'scope')
   const problem = parseProblemStatement(data.problem)
+  const prototype = parsePrototypePlan(data.prototype)
   const rawPoints = data.business_points
   if (rawPoints !== undefined && !Array.isArray(rawPoints)) {
     throw new MalformedError('分析字段 business_points 必须是数组')
@@ -706,6 +760,7 @@ export function parseSpecFields(data: Record<string, unknown>): ParsedSpecFields
     samples,
     scope,
     ...(problem ? { problem } : {}),
+    ...(prototype ? { prototype } : {}),
     quality,
     data: dataRequirements,
     opportunities,
@@ -929,6 +984,16 @@ function validateDiscovery(spec: AnalysisSpec): void {
   }
 }
 
+function optionalSpecBlocks(spec: SpecInput): {
+  problem?: ProblemStatement
+  prototype?: PrototypePlan
+} {
+  const blocks: { problem?: ProblemStatement; prototype?: PrototypePlan } = {}
+  if (spec.problem) blocks.problem = spec.problem
+  if (spec.prototype) blocks.prototype = spec.prototype
+  return blocks
+}
+
 function validateArtifacts(spec: AnalysisSpec, input: SpecValidationInput): void {
   const known = {
     points: new Set(spec.points.map((point) => point.id)),
@@ -971,6 +1036,7 @@ export type StageGapCode =
   | 'data_requirements'
   | 'assumption_tests'
   | 'problem_statement'
+  | 'prototype_status'
   | 'discovery_evidence'
   | 'solution_comparison'
   | 'opportunity_shape'
@@ -999,6 +1065,16 @@ const DATA_HINTS = ['数据', '字段', '表结构', '保留', '导出', '隐私
 
 function mentions(texts: readonly string[], hints: readonly string[]): boolean {
   return texts.some((text) => hints.some((hint) => text.includes(hint)))
+}
+
+function prototypeGaps(spec: AnalysisSpec): StageGap[] {
+  if (spec.uiMap.length === 0 || spec.prototype) return []
+  return [
+    {
+      code: 'prototype_status',
+      detail: '涉及界面但没有声明原型演练状态（待演练、已演练或不适用）',
+    },
+  ]
 }
 
 function problemGaps(spec: AnalysisSpec, inputKind: 'requirement' | 'problem'): StageGap[] {
@@ -1100,6 +1176,7 @@ export function requirementStageGaps(
     })
   }
   gaps.push(...discoveryGaps(spec))
+  gaps.push(...prototypeGaps(spec))
   gaps.push(...assumptionGaps(spec))
   return gaps
 }
@@ -1172,7 +1249,7 @@ export function validateSpec(input: SpecValidationInput): void {
     uiMap: input.spec.uiMap ?? [],
     samples: input.spec.samples ?? [],
     scope: input.spec.scope ?? [],
-    ...(input.spec.problem ? { problem: input.spec.problem } : {}),
+    ...optionalSpecBlocks(input.spec),
     quality: input.spec.quality ?? [],
     data: input.spec.data ?? [],
     opportunities: input.spec.opportunities ?? [],
@@ -1208,6 +1285,7 @@ export function analysisSpecOf(analysis: SpecBearingAnalysis): AnalysisSpec {
   return {
     scope: analysis.scope ?? [],
     ...(analysis.problem ? { problem: analysis.problem } : {}),
+    ...(analysis.prototype ? { prototype: analysis.prototype } : {}),
     points: analysis.businessPoints ?? [],
     acceptance: analysis.acceptanceItems ?? [],
     assumptions: analysis.assumptions ?? [],
@@ -1356,6 +1434,9 @@ export function classifySpecChange(
   }
   if (JSON.stringify(asSpec(latest).problem) !== JSON.stringify(asSpec(previous).problem)) {
     unique.push('problem')
+  }
+  if (JSON.stringify(asSpec(latest).prototype) !== JSON.stringify(asSpec(previous).prototype)) {
+    unique.push('prototype')
   }
   return { kind: unique.length > 0 ? 'invalid' : 'none', changed: unique }
 }

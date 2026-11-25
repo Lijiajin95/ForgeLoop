@@ -10883,3 +10883,41 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 - 问题输入的“复现线索”仍可写“暂无”，没有强制要求提供命令或日志；
 - 问题说明与既有验收标准（修复判据）之间未做一致性校验；
 - 未用真实模型验证 v9 提示词能稳定产出 `problem` 块。
+
+## 299. 原型演练状态与问题说明链路补齐（2026-11-25）
+
+交付标准要求原型演练按需求范围记录“待演练／已演练／不适用”，并展示实际适用状态；同时补上上一批问题说明
+只解析、未接入存储与提示词的缺口。
+
+### 299.1 新增与规则
+
+- 新增可选 `prototype` 块：`kind`（none/static/interactive）、`status`（not_applicable/pending/executed）、
+  `locator`、`version`、`executed_samples`、`observed`；
+- 硬约束：`kind=none` 只能配 `not_applicable`；需要演练时必须给 `locator`；
+  `executed` 必须给出执行的样例编号与观察结果；
+- 软缺口 `prototype_status`：涉及界面（有功能地图）但未声明原型演练状态时提示，不阻断；
+- 问题说明链路补齐：`problem` 现在进入执行链路、提示词与 `spec_json`，功能需求携带仍硬拒绝；
+  问题输入缺 `problem` 时产生 `problem_statement` 缺口；
+- 变更影响分类把 `prototype` 变化记为 `invalid`；
+- 提示词版本升至 `analysis-v10`（新增 problem 与 prototype 两个块）。
+
+### 299.2 实现
+
+- 解析、校验、存储（`spec_json`）、分析记录读取、执行链路、提示词、详情与节点视图同步；
+- 详情展示原型状态、位置与观察结果；节点视图显示摘要；
+- 存储写入条件纳入 scope/problem/prototype，避免只带这些块的记录被跳过；
+- 不新增表、不新增人工节点。
+
+### 299.3 验证
+
+- `tests/engineering-spec.test.ts` 新增原型用例并扩展记录往返：解析、非法组合拒绝、缺口两侧、
+  变更影响、scope/problem/prototype 往返；
+- 提示词版本断言与 e2e 期望更新为 `analysis-v10`；
+- 相关 10 个文件 99 项与 engineering-spec 17 项通过；
+- 已运行 typecheck、eslint、`make check-static`；未运行全量 `make commit-check`（本机既有计时类不稳定）。
+
+### 299.4 未完成
+
+- 真实模型验证仍停在 `analysis-v9`；`analysis-v10` 的 problem/prototype 产出未跑真实模型；
+- 原型 `executed` 与样例执行证据、截图摘要尚未绑定；
+- “涉及界面”用功能地图是否存在判断，未覆盖纯用户路径变化但未建功能地图的情况。

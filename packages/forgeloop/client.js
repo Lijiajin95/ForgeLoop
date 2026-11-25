@@ -667,6 +667,7 @@ window.__ModuleLoader__.load({
       'kind.problem': '问题',
       'detail.analysisKind': '输入类型',
       'node.analysis.goal': '目标',
+      'node.analysis.prototype': '原型演练',
       'node.analysis.problem': '问题说明',
       'node.analysis.scopeList': '本次范围内',
       'node.analysis.scenarios': '业务场景',
@@ -932,6 +933,7 @@ window.__ModuleLoader__.load({
       'kind.problem': 'Problem',
       'detail.analysisKind': 'Input type',
       'node.analysis.goal': 'Goal',
+      'node.analysis.prototype': 'Prototype run',
       'node.analysis.problem': 'Problem statement',
       'node.analysis.scopeList': 'In scope',
       'node.analysis.scenarios': 'Scenarios',
@@ -1054,6 +1056,12 @@ window.__ModuleLoader__.load({
       'detail.analysis': '分析结果',
       'detail.spec': '需求说明',
       'detail.specScope': '范围与待决定事项',
+      'detail.prototypeStatus': '原型演练',
+      'detail.prototypePending': '待演练',
+      'detail.prototypeExecuted': '已演练',
+      'detail.prototypeNotApplicable': '不适用',
+      'detail.prototypeLocator': '原型位置',
+      'detail.prototypeObserved': '观察结果',
       'detail.problemPhenomenon': '现象',
       'detail.problemImpact': '影响',
       'detail.problemRepro': '复现线索',
@@ -1851,6 +1859,12 @@ window.__ModuleLoader__.load({
       'detail.analysis': 'Analysis',
       'detail.spec': 'Requirement specification',
       'detail.specScope': 'Scope and decisions needed',
+      'detail.prototypeStatus': 'Prototype run',
+      'detail.prototypePending': 'pending',
+      'detail.prototypeExecuted': 'executed',
+      'detail.prototypeNotApplicable': 'not applicable',
+      'detail.prototypeLocator': 'Prototype location',
+      'detail.prototypeObserved': 'Observed result',
       'detail.problemPhenomenon': 'Phenomenon',
       'detail.problemImpact': 'Impact',
       'detail.problemRepro': 'Reproduction clues',
@@ -2778,6 +2792,19 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
+        data.prototype
+          ? h(
+              'div',
+              { className: 'flb-flow-note' },
+              `${t('node.analysis.prototype')}：${
+                data.prototype.status === 'pending'
+                  ? t('detail.prototypePending')
+                  : data.prototype.status === 'executed'
+                    ? t('detail.prototypeExecuted')
+                    : t('detail.prototypeNotApplicable')
+              }`,
+            )
+          : null,
         data.problem
           ? h(
               'div',
@@ -4172,6 +4199,29 @@ window.__ModuleLoader__.load({
                     null,
                     `${t('detail.problemObservation')}：${analysis.problem.observation}`,
                   )
+                : null,
+            )
+          : null,
+        analysis.prototype
+          ? h(
+              'div',
+              { key: 'prototype' },
+              h(
+                'div',
+                null,
+                `${t('detail.prototypeStatus')}：${
+                  analysis.prototype.status === 'pending'
+                    ? t('detail.prototypePending')
+                    : analysis.prototype.status === 'executed'
+                      ? t('detail.prototypeExecuted')
+                      : t('detail.prototypeNotApplicable')
+                }`,
+              ),
+              analysis.prototype.locator
+                ? h('div', null, `${t('detail.prototypeLocator')}：${analysis.prototype.locator}`)
+                : null,
+              analysis.prototype.observed
+                ? h('div', null, `${t('detail.prototypeObserved')}：${analysis.prototype.observed}`)
                 : null,
             )
           : null,

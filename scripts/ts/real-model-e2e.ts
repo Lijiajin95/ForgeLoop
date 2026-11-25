@@ -63,7 +63,7 @@ const BLOCKED_GRACE_MS = Number(process.env.FORGELOOP_REAL_MODEL_BLOCKED_GRACE_M
 /** 需求阶段允许分析失败后被协调器自动重排的观察窗口。 */
 const STAGE_RETRY_GRACE_MS = 420_000
 const REVIEW_WAIT_MS = 300_000
-const EXPECTED_ANALYSIS_PROMPT = 'analysis-v9'
+const EXPECTED_ANALYSIS_PROMPT = 'analysis-v10'
 /** 单回合上限：真实模型规划/实现可能超过 10 分钟，默认放宽到 30 分钟。 */
 const TURN_TIMEOUT_SECONDS = Number(process.env.FORGELOOP_REAL_MODEL_TURN_TIMEOUT_SECONDS ?? 1800)
 /**
@@ -948,7 +948,7 @@ async function main(): Promise<void> {
         ? stage.spec.clarifications.length
         : 0
       console.log(
-        `[real-model-e2e] OK：需求阶段完成（analysis-v9 结构化分析 + 自动评审）；产物 ${JSON.stringify(counts)}；待澄清 ${clarifications}；准入 ${stage.admission?.decision ?? '未发生'}`,
+        `[real-model-e2e] OK：需求阶段完成（analysis-v10 结构化分析 + 自动评审）；产物 ${JSON.stringify(counts)}；待澄清 ${clarifications}；准入 ${stage.admission?.decision ?? '未发生'}`,
       )
       return
     }

@@ -326,6 +326,50 @@ describe('engineering spec artifacts', () => {
     expect(withPlan[0]?.taskIds).toEqual(['T-1'])
   })
 
+  it('parses prototype plans and reports interface changes without one', () => {
+    const prototype = {
+      kind: 'static',
+      status: 'pending',
+      locator: 'docs/product/wireframe/order-list.png',
+      version: 'v1',
+      executed_samples: [],
+      observed: '',
+    }
+    const fields = parsed({ prototype })
+    expect(fields.prototype).toMatchObject({ kind: 'static', status: 'pending' })
+
+    expect(() => parsed({ prototype: { kind: 'none', status: 'pending' } })).toThrow(
+      'not_applicable',
+    )
+    expect(() =>
+      parsed({
+        prototype: { kind: 'static', status: 'executed', locator: 'x', executed_samples: [] },
+      }),
+    ).toThrow('executed')
+
+    const uiMap = [
+      {
+        id: 'UI-1',
+        pointIds: ['BP-1'],
+        acceptanceIds: ['AC-1'],
+        entry: '订单列表',
+        steps: ['打开列表'],
+        feedback: '筛选结果',
+        states: [],
+        prototype: '',
+      },
+    ]
+    const withUi = { ...specOf(), uiMap: uiMap as never }
+    expect(requirementStageGaps(withUi).map((gap) => gap.code)).toContain('prototype_status')
+    expect(
+      requirementStageGaps({ ...withUi, prototype: fields.prototype }).map((gap) => gap.code),
+    ).not.toContain('prototype_status')
+    expect(classifySpecChange(specOf(), { ...specOf(), prototype: fields.prototype })).toEqual({
+      kind: 'invalid',
+      changed: ['prototype'],
+    })
+  })
+
   it('parses problem statements and rejects them on requirement inputs', () => {
     const problem = {
       phenomenon: '订单列表加载后空白',
@@ -498,6 +542,15 @@ describe('engineering spec artifacts', () => {
           analysisVersion: 1,
           requirementVersion: 1,
           inputKind: 'requirement',
+          scope: ['订单页按状态筛选'],
+          prototype: {
+            kind: 'static',
+            status: 'pending',
+            locator: 'docs/wireframe/order-list.png',
+            version: 'v1',
+            executedSamples: [],
+            observed: '',
+          },
           goal: '订单筛选',
           scenarios: [],
           businessRules: [],
@@ -527,6 +580,50 @@ describe('engineering spec artifacts', () => {
       expect(latest?.quality?.[0]?.target).toBe('P95 ≤ 2 秒')
       expect(latest?.data?.[0]?.entity).toBe('订单')
       expect(latest?.data?.[0]?.fields?.[0]?.name).toBe('status')
+      expect(latest?.scope).toEqual(['订单页按状态筛选'])
+      expect(latest?.prototype?.status).toBe('pending')
+
+      repository.recordAnalysis(
+        {
+          reqId: 'req-1',
+          analysisVersion: 2,
+          requirementVersion: 1,
+          inputKind: 'problem',
+          goal: '订单页空白',
+          problem: {
+            phenomenon: '订单页加载后空白',
+            impact: '无法处理订单',
+            repro: '订单超过 100 条',
+            fixCriteria: '订单列表显示全部订单',
+            observation: '订单页',
+          },
+          scope: [],
+          scenarios: [],
+          businessRules: [],
+          exceptions: [],
+          nonGoals: [],
+          acceptanceCriteria: [],
+          businessPoints: [],
+          acceptanceItems: [],
+          assumptions: [],
+          conflicts: [],
+          references: [],
+          uiMap: [],
+          samples: [],
+          quality: [],
+          data: [],
+          clarifications: [],
+          model: 'test',
+          promptVersion: 'analysis-v10',
+          transcriptPath: '',
+          toolCalls: [],
+          createdAt: '2026-11-20T00:00:01.000Z',
+        },
+        { questions: [], updates: [] },
+      )
+      const second = repository.latestAnalysis('req-1')
+      expect(second?.problem?.phenomenon).toBe('订单页加载后空白')
+      expect(second?.problem?.fixCriteria).toBe('订单列表显示全部订单')
     } finally {
       database.close()
       rmSync(dir, { recursive: true, force: true })
