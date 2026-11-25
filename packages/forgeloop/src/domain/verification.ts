@@ -979,6 +979,9 @@ export function verificationTraceability(input: {
     } else if (!sameIdentity) {
       status = 'stale'
       detail = '证据对应旧需求、旧分析、旧候选或旧报告，仅作历史'
+    } else if (checks.length === 0) {
+      status = 'pending'
+      detail = '报告没有对应场景的可核对检查，保持待验证'
     } else if (evidence.verdict !== 'passed' || checks.some((check) => check.status !== 'pass')) {
       status = 'failed'
       detail = '执行证据显示验收未通过'
