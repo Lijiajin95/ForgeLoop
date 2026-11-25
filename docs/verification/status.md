@@ -10729,3 +10729,35 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 - 顺带修复 main 上 product-analysis.test.ts 的 3 项红测试：自动评审使用同一 product 角色（ ools: none），原断言把评审请求也算作分析请求；改为按 ools === 'default' 统计分析调用。
 - 补测 main 上的覆盖率缺口：`auto-retry`、`failure-classification`、`review`、`review-store` 的分支/函数此前未达逐文件门槛（80%/80%/75.67%/72.72%）；新增解析与边界用例后四个文件均为 100%（review-store 92.85% 分支）。
 - 已对 live 记录根执行一次维护（宿主 `records/logs` 与两个租户项目日志目录），结果见交付说明。
+
+## 294. CI 门禁简化与验证态 CI 接入（2026-11-25）
+
+### 294.1 工作流与仓库配置
+
+- `quality.yml`：push 只监听 main，PR 触发；`quality` 任务保留 `make check-fast` 与 `make format`；
+  新增 `full` 任务运行 `make commit-check`（静态 + 全量测试 + 逐文件覆盖率），并 always 上传
+  `packages/forgeloop/coverage/` 与 `packages/forgeloop/reports/junit.xml`；`reliability-advanced`
+  从 PR 移到 nightly，缩短反馈时间。
+- `local-win.yml`：增加 `pull_request` 触发；新增 Windows 行为测试子集（命令启动、正式测试、
+  工作区命令），补上 Windows 宿主差异的 CI 覆盖。
+- 新增 `.nvmrc`（24）与 `.github/dependabot.yml`（npm 与 github-actions 周更、minor+patch 分组）；
+  全部 workflow 的 Node 版本改为读取 `.nvmrc`。
+- `nightly.yml` 增加 `make sbom` 并上传 SBOM；`vitest` 增加 junit reporter。
+- 按要求不做 required checks、分支保护与 merge queue（P0-1）。
+
+### 294.2 验证态消费 CI 结论
+
+- 新增配置 `ci`（默认关闭）：`enabled`、`repo`、`requiredChecks`、`timeoutSeconds`、`pollSeconds`；
+  启用时必须给出 repo 与至少一项必需检查，否则装载期拒绝。
+- `domain/ci-status` 判定必需检查：未上报为 pending，完成但非 success（含 skipped）为 fail；
+  `runtime/ci-gate` 通过 `gh api .../check-runs` 轮询，超时或读取失败均不允许通过。
+- 研发完成并导出候选后，`ci.enabled` 时等待 CI 结论；失败、超时、不可读一律 `blocked`，
+  不进入自验提交或独立验证。默认关闭，现有流程不变。
+- 当前只做到"CI 失败阻断"；CI 通过后是否跳过本地独立验证尚未改变，本地验证仍是补充。
+
+### 294.3 验证与限制
+
+- 通过：tsc、ESLint、Prettier、`make check-static`、架构契约、预算与可靠性登记；
+  `ci-gate`/`ci-config` 9 项与 `coverage-advance-self-verification` 15 项通过。
+- 未执行：真实 GitHub 运行（本机无推送权限）、required checks 与分支保护配置、全量覆盖率门禁；
+  CI 生效需要在 profile 配置 `ci.enabled` 且本机 `gh` 已认证。
