@@ -664,8 +664,11 @@ export class ExecutionPlan {
       return { ok: false, outcome: { state: 'failed', detail: `未找到需求 ${reqId}` } }
     }
     const latestPlan = this.deps.repo.latestTaskPlan(reqId)
+    const currentPlan =
+      latestPlan !== null && latestPlan.requirementVersion === requirement.versions.length
     if (
       latestPlan &&
+      currentPlan &&
       this.deps.repo.planApproval(reqId, latestPlan.planVersion) &&
       !permittedPlanChange
     ) {

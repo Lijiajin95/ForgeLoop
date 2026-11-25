@@ -818,8 +818,8 @@ describe('requestOperation 守卫', () => {
       runtime.requestOperation({ reqId, action: 'advance', by: 'owner', source: 'test' }),
     ).toEqual({
       ok: false,
-      code: 'stale_requirement',
-      message: `任务包 v1 依据需求 v1，当前是 2；需要重新生成任务包`,
+      code: 'authorization_stale',
+      message: `需求 ${reqId} 的授权已过期：任务包依据需求 v1，当前是 v2；需要重新规划`,
     })
   })
 

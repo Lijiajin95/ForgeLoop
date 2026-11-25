@@ -179,7 +179,7 @@ describe('execution plan failure paths', () => {
   })
 
   it('rejects changing an approved plan without explicit permission', async () => {
-    latestPlan = { planVersion: 1 } as never
+    latestPlan = { planVersion: 1, requirementVersion: 1 } as never
     approved = true
     const outcome = await executionPlan().executeDevPlanning('req-1', new AbortController().signal)
     expect(outcome.detail).toContain('已批准并冻结')

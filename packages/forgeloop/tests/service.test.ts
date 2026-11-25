@@ -451,7 +451,7 @@ describe('requirement pipeline end to end with a deterministic agent', () => {
       source: 'test',
     })
     expect(afterRevise.ok).toBe(false)
-    expect(afterRevise.code).toBe('stale_requirement')
+    expect(afterRevise.code).toBe('authorization_stale')
 
     const staleApproval = runtime.approvePlan({
       reqId,

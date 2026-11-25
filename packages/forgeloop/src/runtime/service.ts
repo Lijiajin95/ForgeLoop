@@ -837,8 +837,13 @@ ${answer}`
     reason?: string
   }): OperationResult | null {
     if (input.action !== 'plan') return null
+    const requirement = this.repo.getRequirement(input.reqId)
     const latestPlan = this.repo.latestTaskPlan(input.reqId)
-    const frozen = latestPlan ? this.repo.planApproval(input.reqId, latestPlan.planVersion) : null
+    const current =
+      requirement !== null &&
+      latestPlan !== null &&
+      latestPlan.requirementVersion === requirement.versions.length
+    const frozen = current ? this.repo.planApproval(input.reqId, latestPlan.planVersion) : null
     if (!frozen) return null
     if (input.confirmPlanChange !== true) {
       return fail(
@@ -857,7 +862,9 @@ ${answer}`
     requirement: Requirement,
   ): { ok: true; planVersion: number } | { ok: false; result: OperationResult } {
     const latestPlan = this.repo.latestTaskPlan(input.reqId)
-    if (latestPlan && latestPlan.requirementVersion !== requirement.versions.length) {
+    const planCurrent =
+      latestPlan !== null && latestPlan.requirementVersion === requirement.versions.length
+    if (latestPlan && !planCurrent && input.action === ACTION_VERIFY) {
       return {
         ok: false,
         result: fail(
@@ -896,7 +903,7 @@ ${answer}`
         }
       }
     }
-    return { ok: true, planVersion: latestPlan?.planVersion ?? 0 }
+    return { ok: true, planVersion: planCurrent ? latestPlan.planVersion : 0 }
   }
 
   private missingDeliveryTasks(reqId: string, plan: TaskPlan): string[] {
