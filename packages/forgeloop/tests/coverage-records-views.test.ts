@@ -835,6 +835,7 @@ describe('requirement detail extras', () => {
       clarificationHistory: { questions: [], answers: [] },
       analysisActivity: [],
       verificationActivity: [],
+      verificationTraceability: [],
       devClarifications: [],
       devClarificationCount: 0,
       stageGaps: [],

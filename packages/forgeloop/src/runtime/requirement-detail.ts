@@ -9,6 +9,11 @@ import {
   type TraceabilityRow,
 } from '../domain/spec.js'
 import { analysisSpecOf, requirementStageGaps, type StageGap } from '../domain/spec.js'
+import { parsePlanReview } from '../domain/verification.js'
+import {
+  traceabilityOfRecord,
+  type AcceptanceEvidenceRow,
+} from '../domain/verification-record-trace.js'
 import type { RequirementReview } from '../domain/review.js'
 import type { AssumptionResult } from '../domain/assumption-result.js'
 import type { ChangeImpactRecord, SpecCheckRecord } from '../domain/requirement-history.js'
@@ -24,6 +29,8 @@ export interface RequirementDetailExtras {
   readonly changeImpact: SpecChangeImpact
   /** 需求阶段的追踪矩阵：每个业务要点到验收项、样例、依据、界面、质量与数据的关联。 */
   readonly traceability: readonly TraceabilityRow[]
+  /** 验证阶段的追踪：每个必过验收项到用例、检查、实际结果与证据、候选和报告身份。 */
+  readonly verificationTraceability: readonly AcceptanceEvidenceRow[]
   /** 需求评审记录，按版本排列；只展示，不改变准入。 */
   readonly reviews: readonly RequirementReview[]
   /** 假设验证结果，按分析版本与假设编号绑定。 */
@@ -96,6 +103,7 @@ export function requirementDetailExtras(
     traceability: latest
       ? specTraceability(analysisSpecOf(latest), repository.latestTaskPlan(reqId)?.tasks ?? [])
       : [],
+    verificationTraceability: verificationTraceabilityOf(repository, reqId, latest),
     reviews: repository.reviews(reqId),
     assumptionResults: repository.assumptionResults(reqId),
     changeImpactHistory: repository.requirementHistoryStore.changeImpacts(reqId),
@@ -137,5 +145,26 @@ export function requirementDetailExtras(
           requirement?.versions.map((version) => version.text) ?? [],
         )
       : [],
+  }
+}
+
+function verificationTraceabilityOf(
+  repository: Repository,
+  reqId: string,
+  analysis: ReturnType<Repository['latestAnalysis']>,
+): readonly AcceptanceEvidenceRow[] {
+  if (!analysis) return []
+  const plan = repository.latestTaskPlan(reqId)
+  if (!plan) return []
+  const review = repository.planReview(reqId, plan.planVersion)
+  if (!review) return []
+  try {
+    return traceabilityOfRecord({
+      analysis,
+      design: parsePlanReview(review.reportJson).verificationPlan,
+      record: repository.verification(reqId, plan.planVersion),
+    })
+  } catch {
+    return []
   }
 }

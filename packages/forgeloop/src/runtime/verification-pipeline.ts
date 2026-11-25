@@ -9,12 +9,13 @@ import type { PlanReview, VerificationReport } from '../domain/verification.js'
 import { validateScenarioEvidence, validateVerificationCoverage } from '../domain/verification.js'
 import { validateControlCoverage } from '../domain/verification-controls.js'
 import { classifyVerificationFailure } from '../domain/verification-failure.js'
+import { decideVerificationReuse } from '../domain/verification-outcome.js'
+import { verificationBlocking } from './service-helpers.js'
 import {
   parseBusinessReview,
   validateBusinessReview,
   type BusinessReview,
 } from '../domain/business-review.js'
-import { verificationBlocking } from './service-helpers.js'
 import { blockingOf, reviewFacts, runStatusLabel } from './review-facts.js'
 import { EXECUTING } from '../domain/status.js'
 import { AGENT_VERIFY } from '../domain/agents.js'
@@ -183,47 +184,63 @@ export class VerificationPipeline {
     return reportPath
   }
 
-  private existingVerificationOutcome(
+  private async applyVerificationReuse(
     reqId: string,
     plan: TaskPlan,
     candidateSha256: string,
-  ): { state: 'done' | 'failed'; detail: string } | null {
+    signal: AbortSignal,
+  ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string } | null> {
+    const reuse = this.verificationReuse(reqId, plan, candidateSha256)
+    this.verificationBudgetGuard(reqId, plan)
+    if (!reuse) return null
+    if (reuse.action === 'review') {
+      const review = await this.executeBusinessReview(reqId, signal)
+      if (review.state === 'done') this.deps.repo.setStatus(reqId, EXECUTING)
+      return review
+    }
+    if (reuse.action === 'reuse') return { state: 'done', detail: reuse.detail }
+    if (reuse.action === 'failed') return { state: 'failed', detail: reuse.detail }
+    return null
+  }
+  private verificationReuse(
+    reqId: string,
+    plan: TaskPlan,
+    candidateSha256: string,
+  ): ReturnType<typeof decideVerificationReuse> | null {
     const attempts = this.deps.repo.verificationAttemptsForCandidate(
       reqId,
       plan.planVersion,
       candidateSha256,
     )
     const latest = attempts[attempts.length - 1]
-    if (!latest) return null
-    if (latest.verdict === 'pass') {
-      if (!this.verificationMaterialValid(latest)) {
-        return { state: 'failed', detail: '独立测试报告文件缺失或摘要不一致；需重新验证' }
-      }
-      return {
-        state: 'done',
-        detail: `候选 ${candidateSha256.slice(0, 16)}… 已通过独立测试；等待验收`,
-      }
-    }
-    const retryableKinds = ['environment_error', 'test_error', 'insufficient_evidence']
-    const retryable =
-      retryableKinds.includes(latest.failureKind) &&
-      attempts.length < VerificationPipeline.MAX_SAME_CANDIDATE_ATTEMPTS
-    if (retryable) return null
-    return {
-      state: 'failed',
-      detail: `候选 ${candidateSha256.slice(0, 16)}… 的独立测试已阻断（尝试 ${latest.attemptNumber}，${latest.failureKind || '未分类'}）：${verificationBlocking(latest.reportJson)}；需修复后产生新候选再验证`,
-    }
-  }
-
-  private skipVerificationOutcome(
-    reqId: string,
-    plan: TaskPlan,
-    candidateSha256: string,
-  ): { state: 'done' | 'failed'; detail: string } | null {
-    return (
-      this.existingVerificationOutcome(reqId, plan, candidateSha256) ??
-      this.verificationBudgetGuard(reqId, plan)
-    )
+    const business = latest
+      ? this.deps.repo.businessReviewForCandidate(reqId, plan.planVersion, candidateSha256)
+      : null
+    return decideVerificationReuse({
+      attempts: attempts.length,
+      latest: latest
+        ? {
+            verdict: latest.verdict,
+            failureKind: latest.failureKind,
+            attemptNumber: latest.attemptNumber,
+            blocking: verificationBlocking(latest.reportJson),
+            reportSha256: latest.reportSha256,
+            requirementVersion: latest.requirementVersion,
+            candidateSha256: latest.candidateSha256,
+          }
+        : null,
+      current: { requirementVersion: plan.requirementVersion, candidateSha256 },
+      verificationMaterialValid: latest ? this.verificationMaterialValid(latest) : false,
+      business: business
+        ? {
+            verdict: business.verdict,
+            verificationSha256: business.verificationSha256,
+            materialValid: this.businessReviewMaterialValid(business),
+          }
+        : null,
+      maxAttempts: VerificationPipeline.MAX_SAME_CANDIDATE_ATTEMPTS,
+      retryableKinds: ['environment_error', 'test_error', 'insufficient_evidence'],
+    })
   }
 
   private verificationBudgetGuard(
@@ -458,6 +475,7 @@ export class VerificationPipeline {
     afterHead: string
     afterChanges: readonly string[]
     candidateContentSha256: string
+    analysisVersion: number
     materials: ReturnType<typeof verificationMaterials>
     attempt: { number: number; previousAttemptId: string; dir: string }
     controls: readonly { label: string; patch: string; expectedFailureOutput: string }[]
@@ -745,8 +763,8 @@ export class VerificationPipeline {
     const inputs = this.verificationInputs(reqId)
     if (!inputs.ok) return inputs.outcome
     const { requirement, analysis, plan, artifacts, candidateSha256 } = inputs
-    const skip = this.skipVerificationOutcome(reqId, plan, candidateSha256)
-    if (skip) return skip
+    const reused = await this.applyVerificationReuse(reqId, plan, candidateSha256, signal)
+    if (reused) return reused
     const planReview = this.deps.verificationBaseline(analysis)
     const baselineSha256 = sha256OfText(JSON.stringify(planReview))
     const attempt = this.attemptOf(reqId, plan, candidateSha256)
@@ -882,6 +900,7 @@ export class VerificationPipeline {
       afterHead,
       afterChanges,
       candidateContentSha256,
+      analysisVersion: analysis.analysisVersion,
       materials,
       attempt,
       controls,
@@ -897,8 +916,8 @@ export class VerificationPipeline {
     const inputs = this.verificationInputs(reqId)
     if (!inputs.ok) return inputs.outcome
     const { requirement, analysis, plan, artifacts, candidateSha256 } = inputs
-    const skip = this.skipVerificationOutcome(reqId, plan, candidateSha256)
-    if (skip) return skip
+    const reused = await this.applyVerificationReuse(reqId, plan, candidateSha256, signal)
+    if (reused) return reused
     const attempt = this.attemptOf(reqId, plan, candidateSha256)
     const prepared = await this.prepareVerificationWorkspace({
       reqId,

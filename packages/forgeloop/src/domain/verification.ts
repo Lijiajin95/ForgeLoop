@@ -517,12 +517,54 @@ function validateStructuredPlanCoverage(
 }
 
 function acceptanceCategoryIssues(plan: VerificationPlan): string[] {
-  const checks = plan.scenarios
-    .filter((scenario) => scenario.required)
-    .flatMap((scenario) => scenario.checks ?? [])
-  if (checks.length === 0) return []
-  if (checks.some((check) => (check.category ?? 'acceptance') === 'acceptance')) return []
-  return ['测试方案缺少本次验收（acceptance）检查']
+  const required = plan.scenarios.filter((scenario) => scenario.required)
+  if (!required.some((scenario) => (scenario.checks ?? []).length > 0)) return []
+  const structured = required.some((scenario) => (scenario.acceptanceIds ?? []).length > 0)
+  if (!structured) {
+    const checks = required.flatMap((scenario) => scenario.checks ?? [])
+    return checks.some(
+      (check) => (check.category ?? 'acceptance') === 'acceptance' && !check.expectFailure,
+    )
+      ? []
+      : ['测试方案缺少本次验收（acceptance）检查']
+  }
+  return required
+    .filter((scenario) => (scenario.acceptanceIds ?? []).length > 0)
+    .filter(
+      (scenario) =>
+        !(scenario.checks ?? []).some(
+          (check) => (check.category ?? 'acceptance') === 'acceptance' && !check.expectFailure,
+        ),
+    )
+    .map((scenario) => `必过场景缺少本次验收（acceptance）检查：${scenario.scenario}`)
+}
+
+function acceptanceItemCheckIssues(
+  plan: VerificationPlan,
+  items: readonly { readonly id: string }[],
+): string[] {
+  if (!plan.scenarios.some((scenario) => (scenario.checks ?? []).length > 0)) return []
+  const issues: string[] = []
+  for (const item of items) {
+    const scenarios = plan.scenarios.filter(
+      (scenario) => scenario.required && (scenario.acceptanceIds ?? []).includes(item.id),
+    )
+    const referenced = scenarios.filter((scenario) => (scenario.checks ?? []).length > 0)
+    if (referenced.length === 0) continue
+    if (
+      referenced.some((scenario) =>
+        (scenario.checks ?? []).some(
+          (check) => (check.category ?? 'acceptance') === 'acceptance' && !check.expectFailure,
+        ),
+      )
+    ) {
+      continue
+    }
+    issues.push(
+      `验收项 ${item.id} 缺少正向验收检查：${scenarios.map((scenario) => scenario.scenario).join('、')}`,
+    )
+  }
+  return issues
 }
 
 const BUILTIN_MODULES = new Set<string>(builtinModules)
@@ -596,6 +638,7 @@ export function validateRequirementVerificationPlan(
           verificationPlan: plan.scenarios,
         })
   issues.push(...acceptanceCategoryIssues(plan))
+  issues.push(...acceptanceItemCheckIssues(plan, items))
   for (const rule of analysis.businessRules ?? []) {
     if (!planReferences(plan, rule)) issues.push(`测试方案缺少业务规则：${rule}`)
   }
@@ -696,6 +739,7 @@ export interface VerificationCheckRun {
 
 export interface VerificationArtifact {
   readonly requirementVersion: number
+  readonly analysisVersion?: number
   readonly candidateSha256: string
   readonly workspace: string
 }
@@ -825,4 +869,131 @@ export function judgeVerificationResult(input: {
     environment: input.environment,
     finishedAt: input.finishedAt,
   }
+}
+
+export interface VerificationEvidenceRun {
+  readonly label: string
+  readonly expectFailure: boolean
+  readonly exitCode: number | null
+  readonly timedOut: boolean
+  readonly aborted: boolean
+  readonly output: string
+}
+
+export interface VerificationEvidence {
+  readonly requirementVersion: number
+  readonly analysisVersion: number
+  readonly candidateSha256: string
+  readonly reportSha256: string
+  readonly verdict: 'passed' | 'failed'
+  readonly runs: readonly VerificationEvidenceRun[]
+}
+
+export interface TraceabilityIdentity {
+  readonly requirementVersion: number
+  readonly analysisVersion: number
+  readonly candidateSha256: string
+  readonly reportSha256: string
+}
+
+export type AcceptanceEvidenceStatus = 'verified' | 'failed' | 'pending' | 'stale'
+
+export interface AcceptanceEvidenceCheck {
+  readonly label: string
+  readonly category: VerificationCheckCategory
+  readonly expectFailure: boolean
+  readonly status: 'pass' | 'fail' | 'missing'
+  readonly evidence: string
+}
+
+export interface AcceptanceEvidenceRow {
+  readonly acceptanceId: string
+  readonly criterion: string
+  readonly scenario: string
+  readonly checks: readonly AcceptanceEvidenceCheck[]
+  readonly status: AcceptanceEvidenceStatus
+  readonly detail: string
+  readonly requirementVersion: number
+  readonly analysisVersion: number
+  readonly candidateSha256: string
+  readonly reportSha256: string
+}
+
+export function verificationTraceability(input: {
+  readonly acceptanceItems: readonly {
+    readonly id: string
+    readonly given?: string | undefined
+    readonly when?: string | undefined
+    readonly then?: string | undefined
+  }[]
+  readonly plan: VerificationPlan
+  readonly evidence: VerificationEvidence | null
+  readonly current: TraceabilityIdentity
+}): AcceptanceEvidenceRow[] {
+  const { evidence, current } = input
+  const sameIdentity =
+    evidence !== null &&
+    evidence.requirementVersion === current.requirementVersion &&
+    evidence.analysisVersion === current.analysisVersion &&
+    evidence.candidateSha256 === current.candidateSha256 &&
+    evidence.reportSha256 === current.reportSha256
+  const runByLabel = new Map((evidence?.runs ?? []).map((run) => [run.label, run]))
+  return input.acceptanceItems.map((item) => {
+    const scenario = input.plan.scenarios.find(
+      (candidate) => candidate.required && (candidate.acceptanceIds ?? []).includes(item.id),
+    )
+    const checks = (scenario?.checks ?? []).map((check): AcceptanceEvidenceCheck => {
+      const run = runByLabel.get(check.label)
+      if (!run) {
+        return {
+          label: check.label,
+          category: check.category ?? 'acceptance',
+          expectFailure: check.expectFailure,
+          status: 'missing',
+          evidence: '',
+        }
+      }
+      const passed = check.expectFailure
+        ? !run.timedOut && !run.aborted && run.exitCode !== null && run.exitCode !== 0
+        : !run.timedOut && !run.aborted && run.exitCode === 0
+      return {
+        label: check.label,
+        category: check.category ?? 'acceptance',
+        expectFailure: check.expectFailure,
+        status: passed ? 'pass' : 'fail',
+        evidence: normalizeEvidence(run.output).slice(0, 200),
+      }
+    })
+    const criterion = [item.given, item.when, item.then].filter(Boolean).join('；')
+    const identity = evidence ?? {
+      requirementVersion: current.requirementVersion,
+      analysisVersion: current.analysisVersion,
+      candidateSha256: current.candidateSha256,
+      reportSha256: '',
+    }
+    let status: AcceptanceEvidenceStatus = 'verified'
+    let detail = '已关联执行证据'
+    if (!evidence) {
+      status = 'pending'
+      detail = '缺少本轮执行证据，保持待验证'
+    } else if (!sameIdentity) {
+      status = 'stale'
+      detail = '证据对应旧需求、旧分析、旧候选或旧报告，仅作历史'
+    } else if (evidence.verdict !== 'passed' || checks.some((check) => check.status !== 'pass')) {
+      status = 'failed'
+      detail = '执行证据显示验收未通过'
+    }
+    return {
+      acceptanceId: item.id,
+      criterion,
+      scenario: scenario?.scenario ?? '',
+      checks,
+      status,
+      detail,
+      requirementVersion: identity.requirementVersion,
+      analysisVersion: identity.analysisVersion,
+      candidateSha256: identity.candidateSha256,
+      reportSha256: identity.reportSha256,
+    }
+  })
 }

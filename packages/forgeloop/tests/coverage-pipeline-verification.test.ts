@@ -586,7 +586,7 @@ describe('executeVerification input gates', () => {
     })
   })
 
-  it('reuses a passing verification that still matches its evidence', async () => {
+  it('does not return complete on a technical pass without business acceptance', async () => {
     const built = setup()
     const identity = built.identity()
     const dir = verificationAttemptDir(built.config, {
@@ -613,8 +613,8 @@ describe('executeVerification input gates', () => {
       verifiedAt: NOW,
     })
     const outcome = await built.pipeline.executeVerification(REQ_ID, signal)
-    expect(outcome.state).toBe('done')
-    expect(outcome.detail).toBe(`候选 ${identity.slice(0, 16)}… 已通过独立测试；等待验收`)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('业务')
     expect(built.testCalls()).toBe(0)
   })
 

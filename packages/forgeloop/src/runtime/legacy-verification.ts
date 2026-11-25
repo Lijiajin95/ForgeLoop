@@ -1176,6 +1176,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       plan: verificationPlan,
       artifact: {
         requirementVersion: input.plan.requirementVersion,
+        analysisVersion: input.analysis.analysisVersion,
         candidateSha256: input.candidate.candidateSha256,
         workspace,
       },
