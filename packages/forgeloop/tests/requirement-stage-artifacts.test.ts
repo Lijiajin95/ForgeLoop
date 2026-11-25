@@ -237,6 +237,7 @@ describe('requirement stage artifacts', () => {
     )
     expect(gaps.map((gap) => gap.code).sort()).toEqual([
       'counter_example',
+      'prototype_status',
       'references',
       'sample_coverage',
       'samples',
