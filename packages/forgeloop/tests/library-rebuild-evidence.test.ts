@@ -100,9 +100,10 @@ describe('rebuild evidence identity', () => {
       ]).reasons.join('；'),
     ).toContain('摘要')
     expect(
-      validateCandidateEvidence(candidate({ evidence: [evidence({ excerpt: '这句话不在材料里' })] }), [
-        material(),
-      ]).reasons.join('；'),
+      validateCandidateEvidence(
+        candidate({ evidence: [evidence({ excerpt: '这句话不在材料里' })] }),
+        [material()],
+      ).reasons.join('；'),
     ).toContain('摘录')
   })
 
@@ -135,7 +136,11 @@ describe('rebuild evidence gate', () => {
   it('keeps invalid candidates in the report and publishes nothing', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'forgeloop-rebuild-evidence-'))
     mkdirSync(join(dir, 'docs'), { recursive: true })
-    writeFileSync(join(dir, 'docs/order.md'), '# 取消规则\n\n已发货订单在签收前可以取消。\n', 'utf8')
+    writeFileSync(
+      join(dir, 'docs/order.md'),
+      '# 取消规则\n\n已发货订单在签收前可以取消。\n',
+      'utf8',
+    )
     const raw: RawConfig = {
       project: 'p',
       projectPath: dir,

@@ -51,7 +51,13 @@ describe('library taxonomy', () => {
         taxonomy({
           nodes: [
             ...taxonomy().nodes,
-            { id: 'orders.cancel.late', name: '深度', scope: '', parent: 'orders.cancel', aliases: [] },
+            {
+              id: 'orders.cancel.late',
+              name: '深度',
+              scope: '',
+              parent: 'orders.cancel',
+              aliases: [],
+            },
           ],
         }),
       ),
