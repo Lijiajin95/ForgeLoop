@@ -164,7 +164,13 @@ export class LibraryRebuildService {
         skipped.push({ id: item.id, reason: '条目不存在' })
         continue
       }
-      const outcome = confirmOne(entry, this.deps.config.projectPath, source, today, item.sha256)
+      const outcome = confirmOne({
+        entry,
+        projectPath: this.deps.config.projectPath,
+        source,
+        today,
+        expectedSha: item.sha256,
+      })
       if (outcome.done) confirmed.push(item.id)
       else if (outcome.reason) skipped.push({ id: item.id, reason: outcome.reason })
     }
@@ -617,13 +623,14 @@ function publishedEntries(json: string): Array<{ readonly id: string; readonly s
   return entries
 }
 
-function confirmOne(
-  entry: { readonly path: string; readonly status: string; readonly source: string },
-  projectPath: string,
-  source: string,
-  today: string,
-  expectedSha: string,
-): { readonly done: boolean; readonly reason: string } {
+function confirmOne(input: {
+  readonly entry: { readonly path: string; readonly status: string; readonly source: string }
+  readonly projectPath: string
+  readonly source: string
+  readonly today: string
+  readonly expectedSha: string
+}): { readonly done: boolean; readonly reason: string } {
+  const { entry, projectPath, source, today, expectedSha } = input
   if (entry.status === 'confirmed') return { done: false, reason: '' }
   if (entry.status !== 'draft') return { done: false, reason: '不是草稿' }
   if (!entry.source.startsWith('library-rebuild:')) return { done: false, reason: '不是重建草稿' }
