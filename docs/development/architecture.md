@@ -361,10 +361,10 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    验证之后内容或版本变化形成新候选，必须重新验证；本地入口见
    `npm run candidate --workspace forgeloop-dsh`。
 8. **发布与上线核对**：发布使用独立授权。安装由外部受控机制完成；`deploy` 核对目标 profile 的安装
-   文件与包内内容逐一致、安装版本与实际运行版本、候选 diff 中本次需求源码模块随包加载、
-   看板/记录入口与业务验收/提交记录，并读取插件装载时写入的 `runtime-identity.json`，
-   校验存活 PID 与安装入口/服务摘要一致，写入 `deployments`。发布授权缺失只阻断安装与上线，
-   不回退已完成研发、验证和本地提交。
+   文件与包内内容逐一致、安装版本与实际运行版本、运行身份记录的包摘要与候选包摘要一致、
+   候选 diff 中本次需求源码模块随包加载、看板/记录入口与业务验收/提交记录，并读取插件装载时写入的
+   `runtime-identity.json`，校验存活 PID 与安装入口/服务摘要一致，写入 `deployments`。
+   发布授权缺失只阻断安装与上线，不回退已完成研发、验证和本地提交。
    部署执行与上面的“上线核对”分开：`deployment-intent` 经门禁与 preflight 后按 target 的
    `approval` 进入 `awaiting_approval` 或自动 apply；intent 可显式指定需求，省略时用 target 的
    默认需求，门禁按该需求校验当前版本、系统准入、候选、独立测试、业务终审与受控提交。

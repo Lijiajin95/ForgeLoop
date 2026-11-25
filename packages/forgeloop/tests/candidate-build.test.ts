@@ -411,6 +411,7 @@ it('builds an admitted candidate without any plan approval or overall acceptance
       startedAt: new Date().toISOString(),
       indexSha256: sha256OfBytes(readFileSync(join(installed, 'lib/index.js'))),
       serviceSha256: sha256OfBytes(readFileSync(join(installed, 'lib/runtime/service.js'))),
+      artifactSha256: (build.data as { sha256: string }).sha256,
     }),
     'utf8',
   )

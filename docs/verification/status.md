@@ -11275,3 +11275,20 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
   另有 8 个拒绝分支的纯函数测试。`integration`、`continuous-flow`、`requirement-detail-commit*`
   共 77 项回归通过。
 - 未完成：构建与部署共用状态机（第 5 项）；旧路径删除仍等待真实模型全链验收。
+
+## 312. 全链路收敛第一批（5/5）：运行包摘要核对（2026-11-26）
+
+来源：所有者要求 `verified` 之前核对实际运行包摘要，安装/启动核对与部署意图状态机共用判定。
+
+- `inspectRuntimeIdentity` 增加 `artifactSha256` 期望值：运行身份记录与实际候选包摘要不一致、
+  或运行身份缺少包摘要而候选包有摘要时，`running_identity` 检查不通过；两者都没有摘要的旧包
+  保持原行为，不伪造通过。`verifyDeployment` 传入候选构建摘要，摘要不一致时部署状态为 `failed`，
+  不会写入 `verified`。
+- 部署意图状态机（`deployments.verify`）本已核对工具返回的已安装制品摘要与运行中制品摘要；
+  本次补齐需求 profile 上线核对这一侧的同一摘要门槛。
+- 测试：`tests/single-pipeline-running-artifact.test.ts` 3 项（一致通过、不一致拒绝、旧版无摘要
+  不伪造通过），`mutation-gap-deploy-deep` 28 项通过，`candidate-build` 全量通过（含修正测试夹具
+  以写入真实包摘要）。
+- 未完成（同属第 5 项，仍待后续批次）：手动/自动构建共用候选门禁、`deploy` 与部署意图状态机的
+  统一登记（当前 profile 上线核对仍直接写 `deployments` 表）、研发准入与部署授权的显式分离、
+  运维修复回流并在部署后重跑原检查后自动关闭。旧路径删除仍等待真实模型全链验收。
