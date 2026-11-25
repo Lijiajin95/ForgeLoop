@@ -293,6 +293,7 @@ function makePipeline(
       devClarifications.push(input)
     },
     codeCandidates: () => codeCandidates,
+    latestCodeCandidate: () => (codeCandidateRecords.at(-1) as CandidateFile | undefined) ?? null,
     recordCodeCandidate: (record: Record<string, unknown>) => {
       codeCandidateRecords.push(record)
     },

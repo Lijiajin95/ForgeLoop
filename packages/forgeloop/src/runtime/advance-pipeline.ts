@@ -30,6 +30,7 @@ import {
   type TaskRunState,
 } from '../domain/status.js'
 import { attemptAllowed } from '../domain/limits.js'
+import { commitBindingDecision } from '../domain/commit-binding.js'
 import { FAILURE_PLANNING, FAILURE_VERIFICATION } from '../domain/counting.js'
 import { MAX_AUTO_RETRIES } from '../domain/auto-retry.js'
 
@@ -231,6 +232,30 @@ export class AdvancePipeline {
     return null
   }
 
+  private commitBindingGuard(input: {
+    reqId: string
+    plan: TaskPlan
+    candidate: CandidateFile
+  }): { ok: true } | { ok: false; detail: string } {
+    const requirement = this.deps.repo.getRequirement(input.reqId)
+    const authorized = this.deps.requireAuthorizedPlan(input.reqId)
+    return commitBindingDecision({
+      requirementExists: requirement !== null,
+      status: requirement?.status ?? '',
+      stopped: this.deps.repo.activeStop(input.reqId) !== null,
+      requirementVersion: requirement?.versions.length ?? 0,
+      planVersion: input.plan.planVersion,
+      planRequirementVersion: input.plan.requirementVersion,
+      candidateRequirementVersion: input.candidate.requirementVersion,
+      authorizedPlanVersion: authorized.ok ? authorized.value.plan.planVersion : null,
+      authorizationDetail: authorized.ok ? '' : authorized.result.message,
+      latestCandidateSha256:
+        this.deps.repo.latestCodeCandidate(input.reqId, input.plan.planVersion)?.candidateSha256 ??
+        null,
+      candidateSha256: input.candidate.candidateSha256,
+    })
+  }
+
   async commitCandidate(input: {
     reqId: string
     plan: TaskPlan
@@ -268,6 +293,7 @@ export class AdvancePipeline {
       ].join('\n'),
       evidenceDir: integrationDir(this.deps.config, input.reqId, input.candidate.candidateSha256),
       timeoutMs: this.deps.config.formalTestTimeoutSeconds * 1000,
+      preWrite: () => this.commitBindingGuard(input),
     })
     if (!commit.ok) return { ok: false, detail: commit.detail }
     this.deps.repo.recordCommit({
