@@ -139,6 +139,9 @@ export interface RebuildEntrySnapshot {
   readonly path: string
   readonly sha256: string
   readonly source: string
+  readonly title?: string
+  readonly topics?: readonly string[]
+  readonly summary?: string
 }
 
 export interface PreviousPublishedEntry {

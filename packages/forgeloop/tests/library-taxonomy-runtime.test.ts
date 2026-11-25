@@ -159,4 +159,30 @@ describe('rebuild taxonomy integration', () => {
     }
     expect(detail.invalidCandidates?.[0]?.reasons.join('；')).toContain('分类目录')
   })
+
+  it('reports per-domain batches and domains without matched materials', async () => {
+    const { service } = setup(() =>
+      completed({
+        taxonomy_nodes: [
+          ...TAXONOMY_NODES,
+          { id: 'payments', name: '支付', scope: '支付与退款', parent: '', aliases: [] },
+        ],
+        candidates: [candidate()],
+      }),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = service.status(runId)
+    const detail = JSON.parse(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')) as {
+      domains?: {
+        batches: Array<{ domainId: string; materials: number }>
+        materials: Array<{ domainId: string; count: number }>
+        insufficient: string[]
+      }
+      unclassifiedEntries?: string[]
+    }
+    expect(detail.domains?.materials.map((item) => item.domainId)).toContain('orders.cancel')
+    expect(detail.domains?.insufficient).toContain('payments')
+    expect(detail.unclassifiedEntries).toEqual([])
+  })
 })
