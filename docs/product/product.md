@@ -236,8 +236,6 @@ ForgeLoop 部署后，其自身配置变更必须取得客户明确批准；改�
 （[ADR 0013](../development/adr/0013-verification-baseline-from-analysis.md)、[状态记录 §273](../verification/status.md)）。
 2026-11-24 起，准入需求的研发推进不再需要任务包批准，规划不再以实现前评审为前置，失败轮次与工时也不再阻断；批准、评审与追加授权端点保留为历史记录兼容。部署、上线、验收与运维处置仍需所有者独立授权（[ADR 0014](../development/adr/0014-remove-dev-authorization-and-quota.md)、[状态记录](../verification/status.md)）。
 
-2026-11-25 所有者确认：正式发布前不保留两套可执行研发链路。先验证系统准入驱动的新链路，再退役旧执行与写入口，历史记录只读保留。实施规则、删除条件和 DSH 交接见 [ADR 0015](../development/adr/0015-single-development-pipeline.md)；不表示退役已完成。
-
 ### 5.3 角色权限
 
 - 采用**Agent 身份＋工具白名单＋工作区范围＋确定性动作入口**。身份只有五种，不得用新 profile、别名或提示词重新引入子角色。
