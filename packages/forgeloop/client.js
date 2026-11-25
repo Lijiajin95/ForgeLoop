@@ -1052,6 +1052,9 @@ window.__ModuleLoader__.load({
       'detail.specScope': '范围与待决定事项',
       'detail.specPoints': '业务要点与验收',
       'detail.specAssumptions': '假设与依据',
+      'detail.specCheck': '规格校验',
+      'detail.specCheckPass': '通过',
+      'detail.specImpactHistory': '变更影响归档',
       'detail.specChangeImpact': '变更影响',
       'detail.specChangeNone': '没有结构性变化，无需重新验证',
       'detail.specChangeInvalid': '需要重新验证',
@@ -1840,6 +1843,9 @@ window.__ModuleLoader__.load({
       'detail.specScope': 'Scope and decisions needed',
       'detail.specPoints': 'Business points and acceptance',
       'detail.specAssumptions': 'Assumptions and basis',
+      'detail.specCheck': 'Spec check',
+      'detail.specCheckPass': 'pass',
+      'detail.specImpactHistory': 'Archived change impact',
       'detail.specChangeImpact': 'Change impact',
       'detail.specChangeNone': 'No structural change; no revalidation needed',
       'detail.specChangeInvalid': 'Revalidation required',
@@ -4228,6 +4234,22 @@ window.__ModuleLoader__.load({
               }`,
             )
           : null,
+        data.specCheck
+          ? h(
+              'div',
+              { className: 'flb-muted', key: 'spec-check' },
+              `${t('detail.specCheck')}：${data.specCheck.findings.length === 0 ? t('detail.specCheckPass') : data.specCheck.findings.join('；')} · ${data.specCheck.checkedAt}`,
+            )
+          : null,
+        ...(data.changeImpactHistory || [])
+          .slice(-1)
+          .map((impact) =>
+            h(
+              'div',
+              { className: 'flb-muted', key: `impact-${impact.toAnalysisVersion}` },
+              `${t('detail.specImpactHistory')}：v${impact.fromAnalysisVersion}→v${impact.toAnalysisVersion} · ${impact.kind === 'none' ? t('detail.specChangeNone') : t('detail.specChangeInvalid')}（${(impact.changedGroups || []).join('、')}）`,
+            ),
+          ),
         specChangeView(t, data.specChanges, history.length > 1),
         clarificationHistoryView(t, data.clarificationHistory),
         history.length > 1

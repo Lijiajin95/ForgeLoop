@@ -11,6 +11,7 @@ import {
 import { analysisSpecOf, requirementStageGaps, type StageGap } from '../domain/spec.js'
 import type { RequirementReview } from '../domain/review.js'
 import type { AssumptionResult } from '../domain/assumption-result.js'
+import type { ChangeImpactRecord, SpecCheckRecord } from '../domain/requirement-history.js'
 
 export interface RequirementDetailExtras {
   readonly analysisHistory: ReturnType<Repository['analyses']>
@@ -27,6 +28,10 @@ export interface RequirementDetailExtras {
   readonly reviews: readonly RequirementReview[]
   /** 假设验证结果，按分析版本与假设编号绑定。 */
   readonly assumptionResults: readonly AssumptionResult[]
+  /** 已归档的变更影响，按分析版本递增。 */
+  readonly changeImpactHistory: readonly ChangeImpactRecord[]
+  /** 最新分析的规格校验归档。 */
+  readonly specCheck: SpecCheckRecord | null
   readonly businessContext: ReturnType<Repository['businessContextChanges']>
   readonly analysisInvalidations: ReturnType<Repository['analysisInvalidations']>
   readonly documents: ReturnType<Repository['documentsOf']>
@@ -93,6 +98,10 @@ export function requirementDetailExtras(
       : [],
     reviews: repository.reviews(reqId),
     assumptionResults: repository.assumptionResults(reqId),
+    changeImpactHistory: repository.requirementHistoryStore.changeImpacts(reqId),
+    specCheck: latest
+      ? repository.requirementHistoryStore.specCheck(reqId, latest.analysisVersion)
+      : null,
     businessContext: repository.businessContextChanges(reqId),
     analysisInvalidations: repository.analysisInvalidations(reqId),
     documents: repository.documentsOf(reqId),

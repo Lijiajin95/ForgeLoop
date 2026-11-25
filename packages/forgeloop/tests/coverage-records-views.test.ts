@@ -855,6 +855,8 @@ describe('requirement detail extras', () => {
       traceability: [],
       reviews: [],
       assumptionResults: [],
+      changeImpactHistory: [],
+      specCheck: null,
     })
   })
 
@@ -1047,6 +1049,7 @@ describe('requirement detail extras', () => {
       getRequirement: () => null,
       reviews: () => [],
       assumptionResults: () => [],
+      requirementHistoryStore: { changeImpacts: () => [], specCheck: () => null },
       latestTaskPlan: () => null,
       devClarifications: () => [],
       devClarificationCount: () => 0,

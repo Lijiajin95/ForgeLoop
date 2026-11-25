@@ -103,6 +103,25 @@ CREATE TABLE IF NOT EXISTS requirement_assumption_results (
     created_at TEXT NOT NULL,
     PRIMARY KEY (req_id, analysis_version, assumption_id)
 );
+CREATE TABLE IF NOT EXISTS requirement_change_impacts (
+    req_id TEXT NOT NULL,
+    to_analysis_version INTEGER NOT NULL,
+    from_analysis_version INTEGER NOT NULL,
+    from_requirement_version INTEGER NOT NULL,
+    to_requirement_version INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    changed_groups_json TEXT NOT NULL,
+    changes_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (req_id, to_analysis_version)
+);
+CREATE TABLE IF NOT EXISTS requirement_spec_checks (
+    req_id TEXT NOT NULL,
+    analysis_version INTEGER NOT NULL,
+    findings_json TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (req_id, analysis_version)
+);
 CREATE TABLE IF NOT EXISTS requirement_reviews (
     req_id TEXT NOT NULL,
     review_version INTEGER NOT NULL,

@@ -33,7 +33,13 @@ import {
 import { parseReviewDraft, REVIEW_PROMPT_VERSION } from '../domain/review.js'
 import { buildProjectFacts } from './board.js'
 import { sourceTrusted, type AdmissionDecision } from '../domain/admission.js'
-import { analysisSpecOf, planCoverageIssues, validateSpec } from '../domain/spec.js'
+import {
+  classifySpecChange,
+  specChanges,
+  analysisSpecOf,
+  planCoverageIssues,
+  validateSpec,
+} from '../domain/spec.js'
 import {
   renderLibraryDigest,
   renderLibraryIndex,
@@ -446,6 +452,31 @@ export class ExecutionPlan {
     }
   }
 
+  private recordAnalysisHistory(
+    previous: RequirementAnalysis | null,
+    analysis: RequirementAnalysis & { reqId: string },
+  ): void {
+    this.deps.repo.requirementHistoryStore.recordSpecCheck({
+      reqId: analysis.reqId,
+      analysisVersion: analysis.analysisVersion,
+      findings: [],
+      checkedAt: this.deps.now(),
+    })
+    if (!previous) return
+    const impact = classifySpecChange(previous, analysis)
+    this.deps.repo.requirementHistoryStore.recordChangeImpact({
+      reqId: analysis.reqId,
+      fromAnalysisVersion: previous.analysisVersion,
+      toAnalysisVersion: analysis.analysisVersion,
+      fromRequirementVersion: previous.requirementVersion,
+      toRequirementVersion: analysis.requirementVersion,
+      kind: impact.kind,
+      changedGroups: impact.changed,
+      changes: specChanges(previous, analysis),
+      createdAt: this.deps.now(),
+    })
+  }
+
   private async autoReview(
     requirement: Requirement,
     analysis: RequirementAnalysis & { reqId: string },
@@ -517,10 +548,12 @@ export class ExecutionPlan {
       businessContext: input.businessContext,
     })
     if (!applied.ok) return this.failAnalysis(input.attempt, applied.reason)
+    const previousAnalysis = this.deps.repo.latestAnalysis(reqId)
     this.deps.repo.recordAnalysis(analysis, {
       questions: input.newQuestions,
       updates: input.updates,
     })
+    this.recordAnalysisHistory(previousAnalysis, analysis)
     this.deps.repo.recordAnalysisAttempt({ ...input.attempt, outcome: 'done', detail: '' })
     if (applied.sha256) {
       this.deps.repo.markBusinessContextApplied({
