@@ -1631,6 +1631,10 @@ window.__ModuleLoader__.load({
       'reliability.compare.functions': '函数覆盖',
       'reliability.compare.branches': '分支覆盖',
       'reliability.compare.mutation': '变异得分',
+      'reliability.compare.gateDuration': '门禁总耗时',
+      'reliability.compare.testDuration': '测试耗时',
+      'reliability.compare.assertions': '断言预算',
+      'reliability.compare.tokensOverLimit': '超预算文件数',
       'reliability.compare.modules': '模块数',
       'reliability.compare.localEdges': '本地依赖边',
       'reliability.compare.crossLayerRatio': '跨层依赖占比',
@@ -2508,6 +2512,10 @@ window.__ModuleLoader__.load({
       'reliability.compare.functions': 'Function coverage',
       'reliability.compare.branches': 'Branch coverage',
       'reliability.compare.mutation': 'Mutation score',
+      'reliability.compare.gateDuration': 'Gate duration',
+      'reliability.compare.testDuration': 'Test duration',
+      'reliability.compare.assertions': 'Assertion budget',
+      'reliability.compare.tokensOverLimit': 'Files over token limit',
       'reliability.compare.modules': 'Modules',
       'reliability.compare.localEdges': 'Local dependency edges',
       'reliability.compare.crossLayerRatio': 'Cross-layer edge share',
@@ -10229,6 +10237,14 @@ window.__ModuleLoader__.load({
               if (key === 'coverage.functions') return coverage.functions ?? null
               if (key === 'coverage.branches') return coverage.branches ?? null
               if (key === 'mutation.score') return mutation.score ?? null
+              if (key === 'gates.durationMs') return point.gateDurationMs ?? null
+              if (key === 'tests.durationMs') return tests.durationMs ?? null
+              if (key === 'budgets.assertions') {
+                return point.budgets ? point.budgets.assertionsCurrent : null
+              }
+              if (key === 'budgets.tokensOverLimit') {
+                return point.budgets ? point.budgets.tokensOverLimit : null
+              }
               const architecture = point.architecture || null
               if (key === 'architecture.modules') return architecture?.modules ?? null
               if (key === 'architecture.localEdges') return architecture?.localEdges ?? null

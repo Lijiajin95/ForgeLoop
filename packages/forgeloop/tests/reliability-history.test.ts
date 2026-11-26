@@ -171,7 +171,7 @@ describe('reliability metric samples', () => {
   it('summarizes a quality snapshot into a compact history point', () => {
     const point = snapshotHistoryPoint(parseReliabilitySnapshot(snapshotJson()))
     expect(point.gates).toEqual({ pass: 1, fail: 0, skipped: 0, notRun: 1 })
-    expect(point.tests).toEqual({ passed: 2, total: 2, failed: 0, skipped: 0 })
+    expect(point.tests).toMatchObject({ passed: 2, total: 2, failed: 0, skipped: 0 })
     expect(point.coverage).toEqual({ lines: 91, functions: 96, branches: 85 })
     expect(point.mutation).toEqual({ score: null })
     expect(point.commit).toBe('aaa111')

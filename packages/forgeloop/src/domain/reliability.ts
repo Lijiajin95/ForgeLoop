@@ -883,6 +883,7 @@ export interface SnapshotHistoryPoint {
     readonly total: number | null
     readonly failed: number | null
     readonly skipped: number | null
+    readonly durationMs: number | null
   } | null
   readonly coverage: {
     readonly lines: number | null
@@ -891,6 +892,12 @@ export interface SnapshotHistoryPoint {
   } | null
   readonly mutation: { readonly score: number | null } | null
   readonly architecture: SnapshotArchitecture | null
+  readonly gateDurationMs: number | null
+  readonly budgets: {
+    readonly assertionsCurrent: number
+    readonly assertionsBaseline: number
+    readonly tokensOverLimit: number
+  } | null
 }
 
 export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHistoryPoint {
@@ -902,6 +909,17 @@ export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHis
     else gates.notRun += 1
   }
   return {
+    gateDurationMs: snapshot.gates.reduce(
+      (total, gate) => total + (gate.durationMs === null ? 0 : gate.durationMs),
+      0,
+    ),
+    budgets: snapshot.budgets
+      ? {
+          assertionsCurrent: snapshot.budgets.assertions.current,
+          assertionsBaseline: snapshot.budgets.assertions.baseline,
+          tokensOverLimit: snapshot.budgets.tokens.overLimit,
+        }
+      : null,
     architecture: snapshot.architecture
       ? {
           modules: snapshot.architecture.modules,
@@ -922,6 +940,7 @@ export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHis
           total: snapshot.tests.total,
           failed: snapshot.tests.failed,
           skipped: snapshot.tests.skipped,
+          durationMs: snapshot.tests.durationMs,
         }
       : null,
     coverage: snapshot.coverage
