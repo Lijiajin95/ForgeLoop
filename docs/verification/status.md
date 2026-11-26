@@ -11598,3 +11598,21 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 - 下一步：把需求收敛到单场景、可写出确定错误对照的最小改动，或先固化验证计划模板，
   让测试 Agent 每场景都能给出受控错误副本；通过后再进入构建、部署意图与上线核对。
 - 第二批删除继续暂停；旧路径与历史记录未动。
+
+## 325. 真实模型 E2E 第五次运行：验证计划校验反复拒绝模型产出（2026-11-26）
+
+- 需求收敛为“新建 `packages/forgeloop/src/marker.js` 与 `docs/real-model-e2e.md`，只改两个文件，
+  自测报告用 independent”。真实模型完成提交、准入、规划与实现，测试 Agent 黑盒验证 v1–v4。
+- 每次都被验证计划校验挡住，两类原因交替出现：
+  - “必过场景缺少本次验收（acceptance）检查”（`domain/verification.ts#acceptanceCategoryIssues`：
+    场景引用 `acceptance_ids` 时必须自带一条 `category=acceptance` 且 `expect_failure=false` 的检查）；
+  - “错误对照预期失败但命令成功 / 缺少敏感性对照 / 缺少自己的错误对照”。
+- 校验规则与提示词已存在（`agents/verification-agent.ts` 第 139、153 行明确要求 acceptance 检查与
+  每个必过场景的 acceptance check），属于模型产出未遵守规则，不是链路或校验缺陷。
+- 运行在 v4 失败后 harness 的 blocked 宽限到期退出；容器与测试 key 已清理。
+- 下一步（按代价从低到高）：
+  1. 在验证提示词中加入一个通过校验的最小 JSON few-shot（scenario + acceptance check + 错误对照），
+     并在执行准备提示词中给出同样结构；
+  2. 测试 Agent 角色改用更强的模型，研发/分析保持现模型；
+  3. 用 harness 的 `SCOPE=requirement` 先固定“需求阶段真实模型验收”证据，独立验证作为单独批次。
+- 第二批删除继续暂停；旧路径与历史记录未动。
