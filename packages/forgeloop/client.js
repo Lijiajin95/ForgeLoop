@@ -1641,6 +1641,9 @@ window.__ModuleLoader__.load({
       'reliability.compare.commit': '提交',
       'reliability.compare.generatedAt': '生成时间',
       'reliability.compare.missing': '未采集',
+      'reliability.compare.incomparable': '口径不可比',
+      'reliability.compare.incomparableHint':
+        '两份快照的 schemaVersion 不同，字段口径可能已变化；保留原值但不比较变化量。',
       'reliability.compare.sameSnapshot': '当前与基准是同一份快照',
       'reliability.compare.needTwo': '至少需要两份历史快照才能对比',
       'reliability.compare.gates': '门禁通过率',
@@ -2545,6 +2548,9 @@ window.__ModuleLoader__.load({
       'reliability.compare.commit': 'Commit',
       'reliability.compare.generatedAt': 'Generated at',
       'reliability.compare.missing': 'Not collected',
+      'reliability.compare.incomparable': 'Incomparable definition',
+      'reliability.compare.incomparableHint':
+        'The two snapshots use different schema versions; values are kept but deltas are not compared.',
       'reliability.compare.sameSnapshot': 'Current and baseline are the same snapshot',
       'reliability.compare.needTwo': 'At least two snapshots are required for comparison',
       'reliability.compare.gates': 'Gate pass rate',
@@ -10445,6 +10451,7 @@ window.__ModuleLoader__.load({
             const currentPoint = points[currentIndex]
             const baselinePoint = points[baselineIndex]
             const same = currentPoint === baselinePoint
+            const incomparable = currentPoint.schemaVersion !== baselinePoint.schemaVersion
             const valueOf = (point, key, unit) => {
               const gates = point.gates || {}
               const tests = point.tests || {}
@@ -10559,38 +10566,50 @@ window.__ModuleLoader__.load({
               ),
               same
                 ? h('div', { className: 'flb-rel-empty' }, t('reliability.compare.sameSnapshot'))
-                : h(
-                    'table',
-                    { className: 'flb-rel-table' },
-                    h(
-                      'thead',
-                      null,
+                : incomparable
+                  ? h(
+                      'div',
+                      { className: 'flb-rel-empty' },
+                      t('reliability.compare.incomparableHint'),
+                    )
+                  : h(
+                      'table',
+                      { className: 'flb-rel-table' },
                       h(
-                        'tr',
+                        'thead',
                         null,
-                        h('th', null, t('reliability.compare.metric')),
-                        h('th', null, t('reliability.compare.current')),
-                        h('th', null, t('reliability.compare.baseline')),
-                        h('th', null, t('reliability.compare.delta')),
+                        h(
+                          'tr',
+                          null,
+                          h('th', null, t('reliability.compare.metric')),
+                          h('th', null, t('reliability.compare.current')),
+                          h('th', null, t('reliability.compare.baseline')),
+                          h('th', null, t('reliability.compare.delta')),
+                        ),
+                      ),
+                      h(
+                        'tbody',
+                        null,
+                        rows.map((row) => {
+                          const current = valueOf(currentPoint, row.key, row.unit)
+                          const baseline = valueOf(baselinePoint, row.key, row.unit)
+                          return h(
+                            'tr',
+                            { key: row.key },
+                            h('td', null, row.label),
+                            h('td', null, show(current, row.unit)),
+                            h('td', null, show(baseline, row.unit)),
+                            h(
+                              'td',
+                              null,
+                              incomparable
+                                ? t('reliability.compare.incomparable')
+                                : delta(current, baseline, row.unit),
+                            ),
+                          )
+                        }),
                       ),
                     ),
-                    h(
-                      'tbody',
-                      null,
-                      rows.map((row) => {
-                        const current = valueOf(currentPoint, row.key, row.unit)
-                        const baseline = valueOf(baselinePoint, row.key, row.unit)
-                        return h(
-                          'tr',
-                          { key: row.key },
-                          h('td', null, row.label),
-                          h('td', null, show(current, row.unit)),
-                          h('td', null, show(baseline, row.unit)),
-                          h('td', null, delta(current, baseline, row.unit)),
-                        )
-                      }),
-                    ),
-                  ),
             )
           })(report.history && report.history.snapshots),
           qualityReady

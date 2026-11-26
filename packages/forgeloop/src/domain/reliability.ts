@@ -868,6 +868,7 @@ export interface SnapshotArchitecture {
 }
 
 export interface SnapshotHistoryPoint {
+  readonly schemaVersion: number
   readonly generatedAt: string
   readonly commit: string
   readonly branch: string
@@ -929,6 +930,7 @@ export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHis
           crossLayerRatio: snapshot.architecture.crossLayerRatio,
         }
       : null,
+    schemaVersion: snapshot.schemaVersion,
     generatedAt: snapshot.generatedAt,
     commit: snapshot.git.head,
     branch: snapshot.git.branch,
