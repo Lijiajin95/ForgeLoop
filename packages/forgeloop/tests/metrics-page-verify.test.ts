@@ -1,0 +1,146 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
+import { ReliabilityDashboard } from '../src/runtime/reliability.js'
+import type { ReliabilitySamplePayload } from '../src/domain/reliability.js'
+
+const PROJECT = 'forgeloop'
+const NOW = new Date('2026-11-26T10:00:00.000Z')
+
+let dir = ''
+let repository: Repository
+
+function snapshot(head: string, generatedAt: string): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    project: PROJECT,
+    generatedAt,
+    git: { head, branch: 'main', dirty: false },
+    package: { name: 'forgeloop-dsh', version: '0.0.2' },
+    gates: [
+      {
+        id: 'typecheck',
+        label: '类型检查',
+        status: 'pass',
+        command: 'make typecheck',
+        measured: 0,
+        unit: 'errors',
+        threshold: 0,
+        durationMs: 1000,
+        at: generatedAt,
+      },
+    ],
+    tests: { files: 1, total: 2, passed: 2, failed: 0, skipped: 0, durationMs: 500 },
+    coverage: { lines: 90, statements: 90, functions: 90, branches: 85 },
+    mutation: { score: 70 },
+    budgets: {
+      assertions: { current: 1, baseline: 1 },
+      tokens: { fileLimit: 1000, overLimit: 0, maxFile: 'a.ts', maxTokens: 100 },
+    },
+    suppressions: 0,
+    architecture: {
+      modules: 10,
+      layers: 3,
+      localEdges: 20,
+      crossLayerEdges: 5,
+      crossLayerRatio: 0.25,
+    },
+  }
+}
+
+function payload(
+  asOf: string,
+  overrides: Partial<ReliabilitySamplePayload> = {},
+): ReliabilitySamplePayload {
+  return {
+    asOf,
+    commit: 'aaa111',
+    verification: { pass: 1, total: 2, rate: 50 },
+    firstPassVerification: { pass: 1, total: 1, rate: 100 },
+    businessReview: { pass: 1, total: 2, rate: 50 },
+    deployment: { pass: 0, total: 1, rate: 0 },
+    failureRounds: { total: 2, requirements: 1 },
+    tasks: { total: 1, delivered: 1, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
+    ops: { opened: 1, closed: 0, recovered: 0, unresolved: 1, mttrSeconds: null },
+    candidateBuilds: 1,
+    deploymentIntents: { verified: 1, failed: 0, rolledBack: 0, pending: 0 },
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'forgeloop-metrics-verify-'))
+  repository = new Repository(Database.open(join(dir, 'records.sqlite')))
+  const history = join(dir, 'reports', 'reliability', 'history')
+  mkdirSync(history, { recursive: true })
+  writeFileSync(
+    join(history, '2026-11-20T09-00-00-aaa111.json'),
+    JSON.stringify(snapshot('aaa111', '2026-11-20T09:00:00.000Z')),
+  )
+  writeFileSync(
+    join(history, '2026-11-25T09-00-00-bbb222.json'),
+    JSON.stringify(snapshot('bbb222', '2026-11-25T09:00:00.000Z')),
+  )
+  writeFileSync(
+    join(dir, 'reports', 'reliability', 'latest.json'),
+    JSON.stringify(snapshot('bbb222', '2026-11-25T09:00:00.000Z')),
+  )
+  repository.recordReliabilitySample({
+    project: PROJECT,
+    sampledAt: '2026-11-20T09:00:00.000Z',
+    revision: 'aaa111',
+    payload: payload('2026-11-20T09:00:00.000Z'),
+  })
+  repository.recordReliabilitySample({
+    project: PROJECT,
+    sampledAt: '2026-11-25T09:00:00.000Z',
+    revision: 'bbb222',
+    payload: payload('2026-11-25T09:00:00.000Z', {
+      verification: { pass: 2, total: 2, rate: 100 },
+    }),
+  })
+})
+
+afterEach(() => {
+  repository.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+function dashboard(): ReliabilityDashboard {
+  return new ReliabilityDashboard({
+    repository,
+    project: PROJECT,
+    projectPath: dir,
+    now: () => NOW,
+    currentHead: () => 'bbb222',
+  })
+}
+
+describe('metrics page verification inputs', () => {
+  it('compares two quality snapshots and two runtime samples with visible missing states', async () => {
+    const view = await dashboard().report('all')
+    expect(view.dev.previous).not.toBeNull()
+    expect(view.dev.definitionVersion).toBe(1)
+    expect(view.dev.startup.state).toBe('not-run')
+    expect(
+      view.dispatch.some((row) => row.key === 'dispatch.duplicate' && row.current === null),
+    ).toBe(true)
+    expect(
+      view.scenarioCoverage.some(
+        (row) => row.key === 'scenarios.counterexample' && row.current === null,
+      ),
+    ).toBe(true)
+    expect(Array.isArray(view.delivery.groups)).toBe(true)
+    expect(view.snapshot).not.toBeUndefined()
+  })
+
+  it('keeps limited windows comparable through the previous window', async () => {
+    const view = await dashboard().report('30d')
+    const states = new Set(['measured', 'no-sample', 'not-run', 'stale', 'incomparable'])
+    expect(states.has(view.dev.startup.state)).toBe(true)
+    expect(view.dev.previous === null || states.has(view.dev.previous.startup.state)).toBe(true)
+  })
+})
