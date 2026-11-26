@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync, type Stats } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
+import { computeDevMetrics, previousWindow, type DevMetricsView } from '../domain/dev-metrics.js'
 import { asRecord } from '../domain/json.js'
 import {
   RELIABILITY_SAMPLE_HEARTBEAT_MS,
@@ -166,6 +167,7 @@ export interface ReliabilityReportView {
   readonly snapshot: ReliabilitySnapshotView
   readonly runtime: ReliabilityRuntimeView
   readonly history: ReliabilityHistoryView
+  readonly dev: DevMetricsView
   readonly warnings: readonly string[]
 }
 
@@ -277,6 +279,7 @@ export class ReliabilityDashboard {
     const core = this.runtimeCore(facts, range)
     const samples = this.repository.reliabilitySamples(this.project, this.sampleLimit)
     const snapshots = this.snapshotHistory()
+    const dev = this.devMetricsOf(window, range)
     const runtime: ReliabilityRuntimeView = {
       ...core,
       trend: weeklyReliability({
@@ -313,8 +316,26 @@ export class ReliabilityDashboard {
         sampleLimit: this.sampleLimit,
         snapshotHistoryLimit: this.snapshotHistoryLimit,
       },
+      dev,
       warnings,
     }
+  }
+
+  private devMetricsOf(
+    window: ReliabilityWindow,
+    range: ReturnType<typeof reliabilityWindowRange>,
+  ): DevMetricsView {
+    const bounded = {
+      key: window,
+      from: range.from?.toISOString() ?? null,
+      to: range.to.toISOString(),
+    }
+    return computeDevMetrics({
+      facts: this.repository.devMetricFacts(this.project),
+      window: bounded,
+      asOf: bounded.to,
+      previous: previousWindow({ from: bounded.from, to: bounded.to }),
+    })
   }
 
   async recordSampleIfDue(): Promise<boolean> {

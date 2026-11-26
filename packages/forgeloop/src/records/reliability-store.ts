@@ -12,6 +12,7 @@ import type {
 import { RELIABILITY_SAMPLE_HISTORY_LIMIT, parseReliabilitySample } from '../domain/reliability.js'
 import { OpsStore } from './ops-store.js'
 import { num, text, type Row } from './rows.js'
+import type { DevMetricFacts } from '../domain/dev-metrics.js'
 
 function parseChecks(value: string): unknown[] {
   try {
@@ -23,6 +24,109 @@ function parseChecks(value: string): unknown[] {
 }
 
 export class ReliabilityStore extends OpsStore {
+  devMetricFacts(project: string): DevMetricFacts {
+    const admissions = this.db
+      .prepare(
+        `SELECT a.req_id, a.requirement_version, a.created_at
+         FROM requirement_admissions a JOIN requirements r ON r.req_id = a.req_id
+         WHERE r.project = ? AND a.decision = 'admit'
+         ORDER BY a.created_at`,
+      )
+      .all(project)
+      .map((row: Row) => ({
+        reqId: text(row, 'req_id'),
+        requirementVersion: num(row, 'requirement_version'),
+        at: text(row, 'created_at'),
+      }))
+    const bindings = this.db
+      .prepare(
+        `SELECT d.req_id, d.requirement_version, d.assigned_at
+         FROM requirement_dev_sessions d JOIN requirements r ON r.req_id = d.req_id
+         WHERE r.project = ?
+         ORDER BY d.assigned_at`,
+      )
+      .all(project)
+      .map((row: Row) => ({
+        reqId: text(row, 'req_id'),
+        requirementVersion: num(row, 'requirement_version'),
+        at: text(row, 'assigned_at'),
+      }))
+    const candidates = this.db
+      .prepare(
+        `SELECT c.req_id, c.plan_version, c.candidate_version, c.candidate_sha256,
+                c.requirement_version, c.created_at
+         FROM requirement_code_candidates c JOIN requirements r ON r.req_id = c.req_id
+         WHERE r.project = ?
+         ORDER BY c.created_at`,
+      )
+      .all(project)
+      .map((row: Row) => ({
+        reqId: text(row, 'req_id'),
+        planVersion: num(row, 'plan_version'),
+        candidateVersion: num(row, 'candidate_version'),
+        candidateSha256: text(row, 'candidate_sha256'),
+        requirementVersion: num(row, 'requirement_version'),
+        at: text(row, 'created_at'),
+      }))
+    const commits = this.db
+      .prepare(
+        `SELECT m.req_id, m.plan_version, m.candidate_sha256, m.committed_at
+         FROM requirement_commits m JOIN requirements r ON r.req_id = m.req_id
+         WHERE r.project = ?
+         ORDER BY m.committed_at`,
+      )
+      .all(project)
+      .map((row: Row) => ({
+        reqId: text(row, 'req_id'),
+        planVersion: num(row, 'plan_version'),
+        candidateSha256: text(row, 'candidate_sha256'),
+        at: text(row, 'committed_at'),
+      }))
+    const attempts = this.db
+      .prepare(
+        `SELECT a.req_id, a.requirement_version, a.candidate_sha256, a.attempt_number,
+                a.verdict, a.failure_kind, a.verified_at
+         FROM requirement_verification_attempts a JOIN requirements r ON r.req_id = a.req_id
+         WHERE r.project = ?
+         ORDER BY a.verified_at`,
+      )
+      .all(project)
+      .map((row: Row) => ({
+        reqId: text(row, 'req_id'),
+        requirementVersion: num(row, 'requirement_version'),
+        candidateSha256: text(row, 'candidate_sha256'),
+        attemptNumber: num(row, 'attempt_number'),
+        verdict: text(row, 'verdict') === 'pass' ? ('pass' as const) : ('block' as const),
+        failureKind: text(row, 'failure_kind'),
+        at: text(row, 'verified_at'),
+      }))
+    const interventions = this.db
+      .prepare(
+        `SELECT req_id, started_at, ended_at, actor
+         FROM human_interventions WHERE project = ? ORDER BY started_at`,
+      )
+      .all(project)
+      .map((row: Row) => ({
+        reqId: text(row, 'req_id'),
+        startedAt: text(row, 'started_at'),
+        endedAt: text(row, 'ended_at') || null,
+        actor: text(row, 'actor'),
+      }))
+    const requirements = this.db
+      .prepare(
+        `SELECT req_id, status, blocked_reason, created_at FROM requirements
+         WHERE project = ? ORDER BY created_at`,
+      )
+      .all(project)
+      .map((row: Row) => ({
+        reqId: text(row, 'req_id'),
+        status: text(row, 'status'),
+        blockedReason: text(row, 'blocked_reason'),
+        createdAt: text(row, 'created_at'),
+      }))
+    return { admissions, bindings, candidates, commits, attempts, interventions, requirements }
+  }
+
   reliabilityVerifications(): VerificationFact[] {
     const rows = this.db
       .prepare(

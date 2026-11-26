@@ -1611,6 +1611,30 @@ window.__ModuleLoader__.load({
       'ops.obs.alert': '告警已发送',
       'ops.obs.alert_error': '告警失败',
       'reliability.title': '度量',
+      'reliability.dev.title': '研发过程',
+      'reliability.dev.metric': '指标',
+      'reliability.dev.current': '当前',
+      'reliability.dev.baseline': '基准',
+      'reliability.dev.delta': '变化',
+      'reliability.dev.samples': '样本',
+      'reliability.dev.state': '状态',
+      'reliability.dev.noBaseline': '无基准',
+      'reliability.dev.windowAll': '全部历史',
+      'reliability.dev.window': '窗口 {from} → {to}；基准 {base}',
+      'reliability.dev.startup': '准入后启动率',
+      'reliability.dev.startupWait': '启动等待',
+      'reliability.dev.commit': '受控提交率',
+      'reliability.dev.cycle': '研发周期',
+      'reliability.dev.firstPass': '首轮测试通过率',
+      'reliability.dev.manualRate': '人工介入率',
+      'reliability.dev.manualMinutes': '人工人分钟',
+      'reliability.dev.state.measured': '已测',
+      'reliability.dev.state.no-sample': '无样本',
+      'reliability.dev.state.not-run': '未运行',
+      'reliability.dev.state.stale': '数据过期',
+      'reliability.dev.state.incomparable': '口径不可比',
+      'reliability.dev.empty':
+        '当前窗口没有研发事实；判定需要准入、研发绑定、候选、提交与验证记录。',
       'product.title': '产品需求库',
       'product.subtitle': '当前项目的需求库条目：产品目标、已确认决策与指标口径',
       'product.loading': '正在读取需求库…',
@@ -2442,6 +2466,30 @@ window.__ModuleLoader__.load({
       'ops.obs.alert': 'Alert sent',
       'ops.obs.alert_error': 'Alert failed',
       'reliability.title': 'Metrics',
+      'reliability.dev.title': 'Development',
+      'reliability.dev.metric': 'Metric',
+      'reliability.dev.current': 'Current',
+      'reliability.dev.baseline': 'Baseline',
+      'reliability.dev.delta': 'Delta',
+      'reliability.dev.samples': 'Samples',
+      'reliability.dev.state': 'State',
+      'reliability.dev.noBaseline': 'No baseline',
+      'reliability.dev.windowAll': 'All history',
+      'reliability.dev.window': 'Window {from} → {to}; baseline {base}',
+      'reliability.dev.startup': 'Start rate after admission',
+      'reliability.dev.startupWait': 'Start wait',
+      'reliability.dev.commit': 'Controlled commit rate',
+      'reliability.dev.cycle': 'Development cycle',
+      'reliability.dev.firstPass': 'First-pass verification rate',
+      'reliability.dev.manualRate': 'Human intervention rate',
+      'reliability.dev.manualMinutes': 'Human minutes',
+      'reliability.dev.state.measured': 'Measured',
+      'reliability.dev.state.no-sample': 'No sample',
+      'reliability.dev.state.not-run': 'Not run',
+      'reliability.dev.state.stale': 'Stale',
+      'reliability.dev.state.incomparable': 'Incomparable definition',
+      'reliability.dev.empty':
+        'No development facts in this window; admission, binding, candidate, commit and verification records are required.',
       'product.title': 'Product requirement library',
       'product.subtitle':
         'Current project library entries: goals, confirmed decisions and metric definitions',
@@ -9913,6 +9961,191 @@ window.__ModuleLoader__.load({
                 ),
               )
             : null,
+          (function devSection(dev) {
+            if (!dev) return null
+            const percent = (value) =>
+              value === null || value === undefined ? '—' : `${Math.round(value * 1000) / 10}%`
+            const ratioText = (metric) =>
+              metric.denominator === 0
+                ? t('reliability.dev.state.no-sample')
+                : `${percent(metric.value)}（${metric.numerator}/${metric.denominator}）`
+            const quantileText = (metric) =>
+              metric.samples === 0
+                ? t('reliability.dev.state.no-sample')
+                : `P50 ${metric.p50Minutes} / P90 ${metric.p90Minutes} min`
+            const deltaText = (current, previous, unit) => {
+              if (current === null || current === undefined) return '—'
+              if (previous === null || previous === undefined)
+                return t('reliability.dev.noBaseline')
+              const diff = Math.round((current - previous) * 1000) / 10
+              if (diff === 0) return unit === 'pp' ? '0 pp' : '0 min'
+              return `${diff > 0 ? '+' : ''}${diff} ${unit}`
+            }
+            const baselineOf = (key) => (dev.previous ? dev.previous[key] : null)
+            const rows = [
+              {
+                key: 'startup',
+                label: t('reliability.dev.startup'),
+                current: dev.startup.started,
+                base: baselineOf('startup')?.started,
+                text: ratioText,
+                unit: 'pp',
+                metricKey: 'value',
+              },
+              {
+                key: 'startupWait',
+                label: t('reliability.dev.startupWait'),
+                current: dev.startup.waits,
+                base: baselineOf('startup')?.waits,
+                text: quantileText,
+                unit: 'min',
+                metricKey: 'p50Minutes',
+              },
+              {
+                key: 'commit',
+                label: t('reliability.dev.commit'),
+                current: dev.commit.completed,
+                base: baselineOf('commit')?.completed,
+                text: ratioText,
+                unit: 'pp',
+                metricKey: 'value',
+              },
+              {
+                key: 'cycle',
+                label: t('reliability.dev.cycle'),
+                current: dev.commit.cycle,
+                base: baselineOf('commit')?.cycle,
+                text: quantileText,
+                unit: 'min',
+                metricKey: 'p50Minutes',
+              },
+              {
+                key: 'firstPass',
+                label: t('reliability.dev.firstPass'),
+                current: dev.firstPass.passed,
+                base: baselineOf('firstPass')?.passed,
+                text: ratioText,
+                unit: 'pp',
+                metricKey: 'value',
+              },
+              {
+                key: 'manualRate',
+                label: t('reliability.dev.manualRate'),
+                current: dev.manual.rate,
+                base: baselineOf('manual')?.rate,
+                text: ratioText,
+                unit: 'pp',
+                metricKey: 'value',
+              },
+              {
+                key: 'manualMinutes',
+                label: t('reliability.dev.manualMinutes'),
+                current: {
+                  state: dev.manual.state,
+                  samples: dev.manual.samples,
+                  value: dev.manual.minutes,
+                },
+                base: baselineOf('manual')
+                  ? {
+                      state: dev.previous.manual.state,
+                      samples: dev.previous.manual.samples,
+                      value: dev.previous.manual.minutes,
+                    }
+                  : null,
+                text: (metric) =>
+                  metric.samples === 0
+                    ? t('reliability.dev.state.no-sample')
+                    : `${metric.value} min`,
+                unit: 'min',
+                metricKey: 'value',
+              },
+            ]
+            const windowFrom = report.window.from || t('reliability.dev.windowAll')
+            const windowMeta = t('reliability.dev.window', {
+              from: windowFrom,
+              to: report.window.to,
+              base: dev.previous ? dev.previous.window.to : t('reliability.dev.noBaseline'),
+            })
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.dev.title')),
+                h('span', { className: 'flb-rel-section-meta' }, windowMeta),
+              ),
+              dev.startup.state === 'not-run'
+                ? h('div', { className: 'flb-rel-empty' }, t('reliability.dev.empty'))
+                : h(
+                    'table',
+                    { className: 'flb-rel-table' },
+                    h(
+                      'thead',
+                      null,
+                      h(
+                        'tr',
+                        null,
+                        h('th', null, t('reliability.dev.metric')),
+                        h('th', null, t('reliability.dev.current')),
+                        h('th', null, t('reliability.dev.baseline')),
+                        h('th', null, t('reliability.dev.delta')),
+                        h('th', null, t('reliability.dev.samples')),
+                        h('th', null, t('reliability.dev.state')),
+                      ),
+                    ),
+                    h(
+                      'tbody',
+                      null,
+                      rows.map((row) =>
+                        h(
+                          'tr',
+                          { key: row.key },
+                          h('td', null, row.label),
+                          h('td', null, row.text(row.current)),
+                          h(
+                            'td',
+                            null,
+                            row.base ? row.text(row.base) : t('reliability.dev.noBaseline'),
+                          ),
+                          h(
+                            'td',
+                            null,
+                            deltaText(
+                              row.current?.[row.metricKey],
+                              row.base?.[row.metricKey],
+                              row.unit,
+                            ),
+                          ),
+                          h(
+                            'td',
+                            null,
+                            row.current?.samples === undefined
+                              ? String(row.current?.denominator ?? '—')
+                              : String(row.current.samples),
+                          ),
+                          h(
+                            'td',
+                            null,
+                            h(
+                              Chip,
+                              {
+                                tone:
+                                  row.current?.state === 'measured'
+                                    ? 'success'
+                                    : row.current?.state === 'not-run'
+                                      ? 'idle'
+                                      : 'warn',
+                              },
+                              t(`reliability.dev.state.${row.current?.state || 'no-sample'}`),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+            )
+          })(report.dev),
           qualityReady
             ? h(
                 'div',
