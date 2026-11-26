@@ -139,6 +139,17 @@ function launchArgs(profile: string, appArgs: string[]): string[] {
   return ['--profile', profile, ...(PATCH ? ['--patch', PATCH] : []), ...appArgs]
 }
 
+function headlessLaunchArgs(appArgs: string[]): string[] {
+  return [
+    '--profile',
+    HEADLESS_PROFILE,
+    ...(PATCH ? ['--patch', PATCH] : []),
+    '--patch',
+    join(ROOT, 'scripts/docker/verification/headless-presets.yml'),
+    ...appArgs,
+  ]
+}
+
 function waitForToken(child: ReturnType<typeof spawn>, timeoutMs: number): Promise<string> {
   let buffer = ''
   return new Promise((done, fail) => {
@@ -862,7 +873,7 @@ async function main(): Promise<void> {
     await waitForToken(child, 90_000)
     const resident = spawn(
       ...dshCommand(
-        launchArgs(HEADLESS_PROFILE, [
+        headlessLaunchArgs([
           '--json',
           '只做一件事：调用 shell 工具执行 sleep 3600 并等待它结束；命令结束前不要结束回合，也不要调用任何 forgeloop 工具。',
         ]),
@@ -878,9 +889,7 @@ async function main(): Promise<void> {
     residentHost = resident
 
     const startedAt = new Date().toISOString()
-    const [submitCommand, submitArgs] = dshCommand(
-      launchArgs(HEADLESS_PROFILE, ['--json', submitPrompt()]),
-    )
+    const [submitCommand, submitArgs] = dshCommand(headlessLaunchArgs(['--json', submitPrompt()]))
     const submitted = spawnSync(submitCommand, submitArgs, {
       cwd: ROOT,
       env,
