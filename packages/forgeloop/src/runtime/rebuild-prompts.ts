@@ -7,6 +7,7 @@ export interface LibraryRebuildPromptInput {
     readonly ref: string
     readonly locator: string
     readonly time: string
+    readonly digest?: string
     readonly text: string
   }>
   readonly libraryIndex: string
@@ -19,7 +20,8 @@ export function libraryRebuildPrompt(input: LibraryRebuildPromptInput): string {
   const materials = input.materials
     .map((material) => {
       const time = material.time ? `｜时间 ${material.time}` : '｜时间未知'
-      return `### [${material.evidenceId}] [${material.kind}] ${material.ref}｜${material.locator}${time}\n${material.text}`
+      const digest = material.digest ? `｜摘要 ${material.digest}` : ''
+      return `### [${material.evidenceId}] [${material.kind}] ${material.ref}｜${material.locator}${time}${digest}\n${material.text}`
     })
     .join('\n\n')
   return `你是 ForgeLoop 的产品 Agent。你要从下面的项目证据里提炼可直接进入需求库的业务规则，供后续需求分析引用。输出会被程序解析、校验并写成 draft 条目；不要向用户提问，也不要声称已经得到所有者确认。
