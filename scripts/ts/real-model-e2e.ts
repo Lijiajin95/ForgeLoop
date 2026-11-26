@@ -827,6 +827,7 @@ async function main(): Promise<void> {
   writeFileSync(configPath, `${JSON.stringify(configFor(projectDir, recordsRoot, deploy))}\n`)
   const env = { ...process.env, DSH_HOME: home, FORGELOOP_CONFIG: configPath }
   let child: ReturnType<typeof spawn> | undefined
+  let residentHost: ReturnType<typeof spawn> | undefined
   try {
     dshSync(['--profile', WEB_PROFILE, '--from-default-profile', 'web', '--dump-config'], env)
     dshSync(
@@ -859,11 +860,22 @@ async function main(): Promise<void> {
     })
     captureHostLog(child, join(ROOT, 'reports', 'real-model-web.log'))
     await waitForToken(child, 90_000)
+    const resident = spawn(
+      ...dshCommand(
+        launchArgs(HEADLESS_PROFILE, [
+          '--json',
+          '只做一件事：调用 shell 工具执行 sleep 3600 并等待它结束；命令结束前不要结束回合，也不要调用任何 forgeloop 工具。',
+        ]),
+      ),
+      { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    captureHostLog(resident, join(ROOT, 'reports', 'real-model-resident.log'))
     await waitForHostOwner(
       join(recordsRoot, 'projects', PROJECT, 'host.lock', 'owner.json'),
-      child.pid,
-      90_000,
+      resident.pid,
+      120_000,
     )
+    residentHost = resident
 
     const startedAt = new Date().toISOString()
     const [submitCommand, submitArgs] = dshCommand(
@@ -1021,6 +1033,7 @@ async function main(): Promise<void> {
       `[real-model-e2e] 记录：${dbPath}；项目：${projectDir}（默认在脚本结束时删除，FORGELOOP_REAL_MODEL_KEEP=1 保留）`,
     )
   } finally {
+    if (residentHost) await stopChild(residentHost)
     if (child) await stopChild(child)
     if (process.env.FORGELOOP_REAL_MODEL_KEEP === '1') {
       console.log(`[real-model-e2e] 保留现场：DSH_HOME=${home}；项目=${projectDir}；记录=${dbPath}`)
