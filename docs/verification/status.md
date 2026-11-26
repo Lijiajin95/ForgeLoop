@@ -11496,3 +11496,20 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
   `FORGELOOP_TEST_DEEPSEEK_API_KEY`（或 `FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY` + 测试补丁），
   且模型出站代理只允许 `api.deepseek.com` 与 Qwen Token Plan 域名；当前环境未设置这些变量，
   opencode-go 不在代理白名单内。因此真实模型全链验收尚未运行，第二批删除仍未执行。
+
+## 319. 第二批前置：Docker 真实模型 E2E 首次运行现场（2026-11-26）
+
+来源：所有者提供 Qwen Token Plan 测试凭据并授权 Docker 隔离环境验收。
+
+- 运行：`make real-model-e2e`（环境带 `FORGELOOP_REAL_MODEL_DEPLOY=1`、超时 90 分钟），
+  镜像构建与容器启动正常，模型提交需求成功（`source=dsh-tool:submit_requirement`）。
+- 失败现场：第 1 次产品分析失败，状态 `analysis_failed`，
+  `blocked_reason="产品分析失败（第 1 次）：Agent 回合因停止请求被取消；回合未正常完成"`。
+  分析会话 transcript 末尾为 `turn/end reason: aborted/disposed`，发生在首个步骤后约 1 秒；
+  数据库无 stop 记录，服务请求停在 `failed`，之后约 45 分钟没有新的 analyze 请求或自动重试。
+- 已知现象：容器内 web 进程仍在运行；`AnalysisQueue.autoRetry` 的准入条件（状态
+  `analysis_failed`、无 stop、无在途请求）看起来成立，但未观察到重排，需要单独定位
+  （coordinator 是否在该宿主模式启动、或 `turn/disposed` 是否让请求停在不可重排状态）。
+- 凭据处理：测试 key 只在本次命令环境与宿主临时文件使用，未写入仓库、日志或提交；运行结束后已删除临时文件。
+- 结论：真实模型全链验收**尚未通过**；第二批删除未执行。下一步先定位分析回合被 disposed 的原因
+  与自动重排缺口，再重跑 `real-model-e2e`（含部署）、`real-self-e2e`、`real-ops-e2e`。
