@@ -11584,3 +11584,17 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
     （例如改 `packages/forgeloop/src` 源码），下一轮用该类需求重跑；
   - self 分支不能打包的行为符合设计预期，不视为缺陷。
 - 第二批删除继续暂停。
+
+## 324. 真实模型 E2E 第四次运行：独立验证路径已触发（2026-11-26）
+
+- 需求改为源码类（新增 `packages/forgeloop/src/marker.js`、测试与 `docs/real-model-e2e.md`），
+  并显式要求任务自测选择 `independent`。
+- 真实模型实际走通：`draft → specified → developing（plans=1）→ developing → verifying`，
+  测试 Agent 进入黑盒验证尝试 v1–v5，`verifications` 持续增加；说明自动验证已切到独立路径。
+- 验证持续阻断在测试 Agent 生成的验证计划质量上，而非链路缺陷：
+  - “必过场景缺少敏感性对照”“错误对照预期失败但命令成功”“错误对照失败输出缺少预期片段”；
+  - “必过场景缺少本次验收（acceptance）检查”。
+- 运行在 v5 时停止（约 90 分钟窗口内未收敛），容器已删除；本轮未产生通过的全链证据。
+- 下一步：把需求收敛到单场景、可写出确定错误对照的最小改动，或先固化验证计划模板，
+  让测试 Agent 每场景都能给出受控错误副本；通过后再进入构建、部署意图与上线核对。
+- 第二批删除继续暂停；旧路径与历史记录未动。
