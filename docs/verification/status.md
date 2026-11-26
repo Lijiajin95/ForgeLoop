@@ -11656,3 +11656,19 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
   5. 旧部署核对回退分支 `candidate-pipeline.ts#verifyDeployment`（profile 独立核对）。
 - 每阶段保留旧记录读取与证据解析；删除只针对写入口与执行分支，不改历史数据。
 - 未验证项：独立黑盒验证、业务终审、候选构建、部署意图与上线核对在真实模型下的闭环。
+
+## 329. 收敛分阶段台账（截至第二批开始，2026-11-26）
+
+| 阶段                  | 保留                                                                    | 已删除/收敛                               | 证据                                                                                                               | 未验证                                       |
+| --------------------- | ----------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| 准入/修订与同版任务包 | 准入判定、修订需重新分析、当前版本任务包                                | 旧版准入旁路                              | 单测 `single-pipeline-revision.test.ts`、`auto-queue-convergence.test.ts`；真实模型 run `7f1a46a4…` 完成 specified | 无                                           |
+| 自动排队与退避        | 单一 `autoQueueRequests`、20 次退避、`autoAdvance=false` 全关           | 各阶段独立自动推进入口                    | `auto-queue-convergence.test.ts` 15 项                                                                             | 无                                           |
+| 自动/显式 verify 共用 | 黑盒 `LegacyVerification`、材料摘要、业务终审                           | 并行旧验证执行器仅留在旧 `executeAdvance` | `single-pipeline-verification.test.ts` 静态守卫                                                                    | 真实模型独立验证未通过（§327）               |
+| 提交写入前复核        | `preWriteRefusal` 两处校验                                              | 无                                        | `single-pipeline-commit.test.ts` 含真实临时 git                                                                    | 无                                           |
+| 构建/部署状态机共用   | `Deployments.verify` 工具身份摘要核对、验收绑定                         | 旧部署核对回退分支仍存在（阶段 5）        | `single-pipeline-running-artifact.test.ts`、`deployment-intent-binding.test.ts`                                    | 真实模型构建/部署未验证                      |
+| 运维修复回流          | 运维请求回流与巡检                                                      | 无                                        | 运维相关单测                                                                                                       | `real-ops-e2e` 未跑                          |
+| 真实模型验收          | 需求提交、分析、准入、规划、实现、self 自验、受控提交（`35085f5495a5`） | —                                         | run `forgeloop-verify-7f1a46a4…`                                                                                   | 独立验证、业务终审、构建、部署意图、上线核对 |
+
+- 第二批删除进度：阶段 1（旧 `plan`/`approve`/`grant-rounds`/`extend-budget` 写入口）尚未开始，
+  相关测试集中在 `board-route-contracts.test.ts`、`board-channel.test.ts`、`autonomy.test.ts`。
+- 删除顺序与验证方式见 §328；每阶段单独提交并运行 `make check`、涉及契约时 `make contracts`。
