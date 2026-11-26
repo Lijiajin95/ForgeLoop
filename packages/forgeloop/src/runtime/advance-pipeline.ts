@@ -232,6 +232,15 @@ export class AdvancePipeline {
     return null
   }
 
+  private needsInstallableDelivery(reqId: string): boolean {
+    const { enabled, targets } = this.deps.config.deployments
+    if (!enabled) return false
+    return targets.some(
+      (target) =>
+        target.requirementId === reqId || (target.requirementId === '' && target.autoDeliver),
+    )
+  }
+
   private commitBindingGuard(input: {
     reqId: string
     plan: TaskPlan
@@ -1188,6 +1197,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       reports: developed.reports.flatMap((item) => (item.report ? [item.report] : [])),
     })
     const selfMode =
+      !this.needsInstallableDelivery(reqId) &&
       diffAvailable &&
       diffGate.ok &&
       developed.reports.length === plan.tasks.length &&

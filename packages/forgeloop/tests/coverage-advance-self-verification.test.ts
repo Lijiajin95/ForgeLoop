@@ -245,9 +245,10 @@ function configWith(
     maxTaskAttempts?: number
     projectPath?: string
     recordsRoot?: string
+    deploymentTargetFor?: string
   } = {},
 ): ForgeLoopConfig {
-  return resolveConfig({
+  const config = resolveConfig({
     project: 'demo',
     projectPath: options.projectPath ?? root,
     recordsRoot: options.recordsRoot ?? join(root, '.forgeloop'),
@@ -259,6 +260,26 @@ function configWith(
       commitCheckCommand: ['node', '-e', 'process.exit(0)'],
     },
   })
+  if (!options.deploymentTargetFor) return config
+  return {
+    ...config,
+    deployments: {
+      ...config.deployments,
+      enabled: true,
+      targets: [
+        {
+          id: 'target-1',
+          toolId: 'tool-1',
+          requirementId: options.deploymentTargetFor === 'auto' ? '' : options.deploymentTargetFor,
+          params: {},
+          data: { volumes: [], migrations: [] },
+          approval: 'owner',
+          autoDeliver: options.deploymentTargetFor === 'auto',
+          rollback: { keep: 1 },
+        },
+      ],
+    },
+  }
 }
 
 function makePipeline(
@@ -561,6 +582,70 @@ describe('advance pipeline self verification and dev clarification', () => {
     expect(finished[0]?.outcome).toBe(
       `需求 req-1 已完成研发自验证与提交：${SHA.slice(0, 12)}（研发选择 self）`,
     )
+  })
+
+  it('forces independent verification when a deployment target applies to the requirement', async () => {
+    config = configWith({ deploymentTargetFor: 'req-1' })
+    devOutcomes = {
+      a: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+      b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+    }
+    writeFileSync(
+      join(root, 'candidate-1.diff'),
+      [
+        'diff --git a/docs/a.md b/docs/a.md',
+        '--- a/docs/a.md',
+        '+++ b/docs/a.md',
+        '@@ -1 +1 @@',
+        '-旧文档',
+        '+新文档',
+        '',
+      ].join('\n'),
+    )
+
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+      'request-self',
+    )
+
+    expect(outcome).toMatchObject({ state: 'done', detail: expect.stringContaining('独立测试') })
+    expect(verifyInputs).toHaveLength(1)
+    expect(commitCalls).toHaveLength(1)
+    expect(
+      existsSync(
+        join(candidatesDir(config, 'req-1', 1), `self-verification-${'1'.repeat(16)}.json`),
+      ),
+    ).toBe(false)
+  })
+
+  it('forces independent verification for auto-deliver targets without a fixed requirement', async () => {
+    config = configWith({ deploymentTargetFor: 'auto' })
+    devOutcomes = {
+      a: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+      b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+    }
+    writeFileSync(
+      join(root, 'candidate-1.diff'),
+      [
+        'diff --git a/docs/a.md b/docs/a.md',
+        '--- a/docs/a.md',
+        '+++ b/docs/a.md',
+        '@@ -1 +1 @@',
+        '-旧文档',
+        '+新文档',
+        '',
+      ].join('\n'),
+    )
+
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+      'request-self',
+    )
+
+    expect(outcome).toMatchObject({ state: 'done', detail: expect.stringContaining('独立测试') })
+    expect(verifyInputs).toHaveLength(1)
   })
 
   it('falls back to independent verification when the self report lacks evidence', async () => {
