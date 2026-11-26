@@ -17,6 +17,7 @@ import { linkSharedModules, verificationBlocking } from './service-helpers.js'
 import type { Requirement } from '../domain/requirement.js'
 import {
   buildAcceptanceBinding,
+  candidateAcceptanceBinding,
   expectedAcceptanceFingerprints,
   type AcceptanceBindingInput,
 } from './acceptance-binding.js'
@@ -1203,17 +1204,37 @@ export class CandidatePipeline {
         )
       }
     }
+    const admitted = this.deps.currentAdmission(input.reqId) !== null
     let binding
-    try {
-      binding = this.bindingOf({
-        plan: latestPlan,
-        artifacts,
-        verification,
-        businessReview,
+    if (admitted) {
+      const commit = this.deps.repo.commitForCandidate(
+        input.reqId,
+        latestPlan.planVersion,
+        inputs.identity,
+      )
+      if (!commit) {
+        return fail('not_committed', `需求 ${input.reqId} 尚无受控提交；不能验收`)
+      }
+      binding = candidateAcceptanceBinding({
+        requirementVersion: requirement.versions.length,
+        candidateSha256: inputs.identity,
+        verificationSha256: verification.reportSha256,
+        businessReviewSha256: businessReview.reportSha256,
+        commitSha: commit.commitSha,
         artifactSha256: input.artifactSha256,
       })
-    } catch (error) {
-      return fail('material_invalid', errorMessage(error))
+    } else {
+      try {
+        binding = this.bindingOf({
+          plan: latestPlan,
+          artifacts,
+          verification,
+          businessReview,
+          artifactSha256: input.artifactSha256,
+        })
+      } catch (error) {
+        return fail('material_invalid', errorMessage(error))
+      }
     }
     const fingerprint = sha256OfText(JSON.stringify(binding))
     this.deps.repo.recordAcceptance({

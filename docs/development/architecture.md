@@ -372,7 +372,9 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    候选 diff 中本次需求源码模块随包加载、看板/记录入口与业务验收/提交记录，并读取插件装载时写入的
    `runtime-identity.json`，校验存活 PID 与安装入口/服务摘要一致，写入 `deployments`。
    系统准入只授权研发，不等于部署授权：准入需求做上线核对前仍要求所有者整体验收，且验收指纹
-   必须绑定当前候选材料；验收缺失或材料变化返回 `acceptance_required` / `acceptance_stale`。
+   必须绑定当前需求版本、固定候选 SHA、独立测试与业务终审报告摘要、受控提交 SHA 与制品 SHA；
+   验收写入与部署门禁共用 `candidateAcceptanceBinding`；验收缺失或任一材料变化返回
+   `acceptance_required` / `acceptance_stale`。历史验收记录保留原样，材料变化后要求重新验收。
    发布授权缺失只阻断安装与上线，不回退已完成研发、验证和本地提交。
    部署执行与上面的“上线核对”分开：`deployment-intent` 经门禁与 preflight 后按 target 的
    `approval` 进入 `awaiting_approval` 或自动 apply；intent 可显式指定需求，省略时用 target 的

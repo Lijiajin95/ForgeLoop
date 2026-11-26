@@ -430,6 +430,7 @@ function acceptedGuardDeps() {
       planApproval: () => null,
       verification: () => verification,
       businessReviewForCandidate: () => review,
+      commitForCandidate: () => ({ commitSha: 'f'.repeat(40) }),
       candidate: () => null,
       acceptance: () => ({ accepted_at: '' }),
       recordAcceptance,
@@ -1111,6 +1112,8 @@ describe('acceptance guards', () => {
     expect(data.binding.verificationSha256).toBe(fixture.verification.reportSha256)
     expect(data.binding.businessReviewSha256).toBe(fixture.review.reportSha256)
     expect(data.binding.candidateSha256).toBe(CANDIDATE_SHA)
+    expect(data.binding.commitSha).toBe('f'.repeat(40))
+    expect(data.binding.mode).toBe('candidate')
     const fingerprint = sha256OfText(JSON.stringify(data.binding))
     expect(data.fingerprint).toBe(fingerprint)
     expect(fixture.recordAcceptance).toHaveBeenCalledWith({

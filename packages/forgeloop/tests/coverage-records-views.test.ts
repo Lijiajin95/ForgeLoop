@@ -614,6 +614,8 @@ describe('acceptance binding evidence', () => {
         sessionId: 'review-session',
         reviewedAt: '2026-11-01T01:30:00.000Z',
       }),
+      getRequirement: () => ({ versions: [{}] }) as never,
+      commitForCandidate: () => null,
     })
 
     expect(expectedAcceptanceFingerprints(stub, ACCEPT_REQ, ARTIFACT_SHA)).toEqual([])

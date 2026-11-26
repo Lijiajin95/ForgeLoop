@@ -35,7 +35,74 @@ export function buildAcceptanceBinding(input: AcceptanceBindingInput) {
   }
 }
 
+export interface CandidateAcceptanceInput {
+  readonly requirementVersion: number
+  readonly candidateSha256: string
+  readonly verificationSha256: string
+  readonly businessReviewSha256: string
+  readonly commitSha: string
+  readonly artifactSha256?: string | undefined
+}
+
+export function candidateAcceptanceBinding(input: CandidateAcceptanceInput) {
+  return {
+    mode: 'candidate',
+    requirementVersion: input.requirementVersion,
+    candidateSha256: input.candidateSha256,
+    verificationSha256: input.verificationSha256,
+    businessReviewSha256: input.businessReviewSha256,
+    commitSha: input.commitSha,
+    artifactSha256: input.artifactSha256 ?? '',
+  }
+}
+
+export function candidateAcceptanceFingerprints(
+  repo: Repository,
+  reqId: string,
+  artifactSha256: string,
+): string[] {
+  const build = repo.latestCandidateBuild(reqId)
+  if (!build) return []
+  const requirement = repo.getRequirement(reqId)
+  const verification = repo.verificationForCandidate(
+    reqId,
+    build.planVersion,
+    build.candidateSha256,
+  )
+  const businessReview = repo.businessReviewForCandidate(
+    reqId,
+    build.planVersion,
+    build.candidateSha256,
+  )
+  const commit = repo.commitForCandidate(reqId, build.planVersion, build.candidateSha256)
+  if (!requirement || !verification || !businessReview || !commit) return []
+  const base = {
+    requirementVersion: requirement.versions.length,
+    candidateSha256: build.candidateSha256,
+    verificationSha256: verification.reportSha256,
+    businessReviewSha256: businessReview.reportSha256,
+    commitSha: commit.commitSha,
+  }
+  const fingerprints = new Set<string>()
+  for (const digest of ['', artifactSha256]) {
+    fingerprints.add(
+      sha256OfText(JSON.stringify(candidateAcceptanceBinding({ ...base, artifactSha256: digest }))),
+    )
+  }
+  return [...fingerprints]
+}
+
 export function expectedAcceptanceFingerprints(
+  repo: Repository,
+  reqId: string,
+  artifactSha256: string,
+): string[] {
+  const candidate = candidateAcceptanceFingerprints(repo, reqId, artifactSha256)
+  if (candidate.length > 0) return candidate
+  return legacyAcceptanceFingerprints(repo, reqId, artifactSha256)
+}
+
+function legacyAcceptanceFingerprints(
   repo: Repository,
   reqId: string,
   artifactSha256: string,

@@ -664,7 +664,7 @@ describe('deployment gate acceptance evidence', () => {
     const artifact = { sha256: 'p'.repeat(64), path: '/artifact.tgz', version: '0.0.2' }
     expect(gate(target, artifact, reqId)).toMatchObject({
       ok: false,
-      reason: '无法复核验收所绑定的候选材料，不能继续部署',
+      reason: '验收所绑定的候选材料已变化，旧验收不能用于本次部署',
     })
     expect(gate(target, artifact, '')).toMatchObject({
       ok: false,
