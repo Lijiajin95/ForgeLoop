@@ -11548,3 +11548,22 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 - 下一步：让完整链路跑在具备 agentPresets 的宿主上（例如给 headless profile 增加 agentPresets 插件，
   或让 web 宿主以单项目模式启动），再重跑真实模型全链；随后才是 `real-self-e2e`、`real-ops-e2e`。
 - 第二批删除继续暂停；历史记录只读。
+
+## 322. 真实模型 E2E 研发阻塞定位：headless profile 缺 agent preset 声明（2026-11-26）
+
+对 §321 的 `agentPresets.mount` 阻塞继续只读定位：
+
+- 镜像内 DSH 包清单包含 `@deepseek-ai/dsh-agent-preset-registry`，但没有可离线安装的
+  `dsh-bundle-web-app`；`agent-preset-standard` 等声明来自 web bundle 的
+  `presets/standard.patch.yml`（`@deepseek-ai/dsh-agent-preset` 声明 standard 组合）。
+- headless 模板不含 registry 与 standard 声明，因此 ForgeLoop 开发 Agent 的
+  `agentPresets.mount(agentCtx, 'standard')` 必然失败；这与脚本“headless 只保证需求阶段”的注释一致。
+- 可行路径（下一步按序尝试）：
+  1. 在 `real-model-e2e` 创建的 headless profile 里追加
+     `agent-preset-registry`（config `default: standard`）与 standard 声明；registry 包已在镜像内，
+     声明需要把 web bundle 的 standard 插件列表带进验收上下文（可从构建上下文复制
+     `presets/standard.patch.yml` 到 profile patch）。
+  2. 若声明依赖的插件在 headless 不可用，退回到具备 presets 的 Web 宿主跑研发，
+     需求阶段继续用 headless 验证。
+  3. 两条路都不通时，真实模型全链验收改用现有 Web 宿主的人工验收路径。
+- 第二批删除继续暂停；旧路径与历史记录未动。
