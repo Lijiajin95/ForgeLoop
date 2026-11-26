@@ -11567,3 +11567,20 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
      需求阶段继续用 headless 验证。
   3. 两条路都不通时，真实模型全链验收改用现有 Web 宿主的人工验收路径。
 - 第二批删除继续暂停；旧路径与历史记录未动。
+
+## 323. 真实模型 E2E 第三次运行：研发、自验与受控提交通过（2026-11-26）
+
+- 运行：`make real-model-e2e`（Docker、Qwen Token Plan 测试凭据、`FORGELOOP_REAL_MODEL_DEPLOY=1`），
+  证据目录 `reports/docker-verification/forgeloop-verify-7f1a46a4-3285-4355-a7bd-ab6bdce82b79/`。
+- 新增 headless 验收 preset（`scripts/docker/verification/headless-presets.yml`，提交 `c488314`、`fc43164`），
+  真实模型研发不再被 `agentPresets.mount` 阻塞。
+- 真实模型实际走通：`draft → specified`（admissions=1）→ `developing`（plans=1，技术方案与任务拆解）
+  → `developing`（实现并自验）→ `committed`（commits=1，自验证证据已记录，提交 `35085f5495a5`）。
+- 验证路径为 **self**：需求是小的文档改动，满足自验条件；按设计 self 分支不产生独立验证与业务终审，
+  因此候选构建门禁拒绝构建，harness 在部署 leg 以“候选构建记录缺失”失败退出。
+- 结论：
+  - 真实模型已能完成提交、准入、规划、实现、自验与受控提交（self 分支）；
+  - 独立测试、业务终审、候选构建、部署意图与上线核对仍需要一条**不能走 self** 的需求
+    （例如改 `packages/forgeloop/src` 源码），下一轮用该类需求重跑；
+  - self 分支不能打包的行为符合设计预期，不视为缺陷。
+- 第二批删除继续暂停。
