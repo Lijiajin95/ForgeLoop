@@ -11404,3 +11404,35 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
   两份通过记录；本轮“双通过”证据是行为测试中的实际验证入口，不是真实业务验收。
 - `outputTail` 只用于抽查，不替代日志文件与摘要；超过 400 字符的输出需回查日志路径。
 - macOS Colima `forgeloop-verify` profile 仍未运行，平台差异同 §307.3。
+
+## 307. 真实模型验收：需求库重建（2026-11-26）
+
+所有者授权使用宿主真实模型进行验收。**command-goat 额度不可用**，改用宿主已配置的
+DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运行；两类结果都如实记录。
+
+### 307.1 实际执行
+
+- 探针：`dsh --profile accept --patch command-goat.patch.yml` 返回
+  `429 insufficient credits`，command-goat 未产生有效输出；
+- 改用同一 DSH 宿主默认 provider（DeepSeek）跑 headless 会话；
+- 两个独立临时项目：一个有产品文档（订单取消、退款），一个只有源码（`src/cancel.ts`）；
+- 流程：项目取证（doc/源码材料与 `EV-` 编号）→ 重建提示词 → 真实模型输出 →
+  `parseRebuildOutput` → 证据核对 → `planRebuild` 发布 → 分类索引写入；
+- 证据目录：`reports/real-model-library/2026-11-26T02-50-17-167Z/`（prompt、模型原始输出、report.json）。
+
+### 307.2 结果
+
+- 文档项目：材料 2 条，候选 3 条全部通过证据核对（无无效候选），发布 3 条草案；
+  节点 `orders`、`orders.cancel`、`refunds`；条目分别归属取消与退款域，跨域引用写入索引；
+- 纯源码项目：材料 1 条（`src/cancel.ts`），候选 2 条全部通过证据核对，发布 2 条草案；
+  节点 `orders`、`orders.cancel`；同主题条目与文档项目按项目隔离；
+- 真实产物改名核对：把 `orders.cancel` 显示名称改为“订单取消（改名）”后重新加载，
+  三条映射仍按条目 ID 回查，条目 ID 集合与映射集合一致（`rename-check.json`）。
+
+### 307.3 限制
+
+- 这是 DSH headless 真实模型运行，**不是 Web 产品页点击验收**；天工页面尚未真实点击；
+- command-goat 因额度 429 未参与，验收模型为宿主 DeepSeek provider；
+- 发布采用运行时组件执行，未经过完整 `LibraryRebuildService` 的重试/取消/冲突合并路径；
+  该路径已由受控行为测试覆盖；
+- 全量 `make check` / `commit-check` 仍未运行。
