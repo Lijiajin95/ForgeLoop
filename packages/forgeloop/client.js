@@ -1624,6 +1624,11 @@ window.__ModuleLoader__.load({
       'reliability.dispatch.earlyRequeue': '提前重排',
       'reliability.dispatch.duplicate': '重复派发',
       'reliability.dispatch.retryExhausted': '重试耗尽',
+      'reliability.scenario.total': '必过场景总数',
+      'reliability.scenario.passed': '场景通过数',
+      'reliability.scenario.executed': '有命令执行的场景数',
+      'reliability.scenario.attempts': '验证尝试数',
+      'reliability.scenario.counterexample': '关键反例检出',
       'reliability.delivery.title': '交付与准出',
       'reliability.delivery.accepted': '受理需求',
       'reliability.delivery.delivered': '可安装交付',
@@ -2531,6 +2536,11 @@ window.__ModuleLoader__.load({
       'reliability.dispatch.earlyRequeue': 'Early requeue',
       'reliability.dispatch.duplicate': 'Duplicate dispatch',
       'reliability.dispatch.retryExhausted': 'Retries exhausted',
+      'reliability.scenario.total': 'Required scenarios',
+      'reliability.scenario.passed': 'Scenarios passed',
+      'reliability.scenario.executed': 'Scenarios with commands',
+      'reliability.scenario.attempts': 'Verification attempts',
+      'reliability.scenario.counterexample': 'Counterexample detected',
       'reliability.delivery.title': 'Delivery and release',
       'reliability.delivery.accepted': 'Accepted requirements',
       'reliability.delivery.delivered': 'Installable deliveries',
@@ -10323,6 +10333,11 @@ window.__ModuleLoader__.load({
               'dispatch.earlyRequeue': t('reliability.dispatch.earlyRequeue'),
               'dispatch.duplicate': t('reliability.dispatch.duplicate'),
               'dispatch.retryExhausted': t('reliability.dispatch.retryExhausted'),
+              'scenarios.total': t('reliability.scenario.total'),
+              'scenarios.passed': t('reliability.scenario.passed'),
+              'scenarios.executed': t('reliability.scenario.executed'),
+              'scenarios.attempts': t('reliability.scenario.attempts'),
+              'scenarios.counterexample': t('reliability.scenario.counterexample'),
             }
             const show = (value) =>
               value === null || value === undefined
@@ -10371,7 +10386,7 @@ window.__ModuleLoader__.load({
                 ),
               ),
             )
-          })(report.dispatch),
+          })([].concat(report.dispatch || [], report.scenarioCoverage || [])),
           (function deliverySection(value) {
             if (!value) return null
             const groups = Array.isArray(value.groups) ? value.groups : []

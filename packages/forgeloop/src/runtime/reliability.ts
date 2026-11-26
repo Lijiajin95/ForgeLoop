@@ -184,6 +184,7 @@ export interface ReliabilityReportView {
   readonly delivery: DeliveryMetrics
   readonly failureStages: readonly FailureStageCount[]
   readonly dispatch: readonly DispatchCount[]
+  readonly scenarioCoverage: readonly DispatchCount[]
   readonly warnings: readonly string[]
 }
 
@@ -298,6 +299,7 @@ export class ReliabilityDashboard {
     const dev = this.devMetricsOf(window, range)
     const failureStages = this.failureStagesOf(facts.rounds, range)
     const dispatch = this.dispatchOf(range)
+    const scenarioCoverage = this.scenarioCoverageOf(range)
     const deliveryStore = this.repository.metricsStore
     const delivery = buildDeliveryMetrics({
       cutoff: asOf.toISOString(),
@@ -345,6 +347,7 @@ export class ReliabilityDashboard {
       delivery,
       failureStages,
       dispatch,
+      scenarioCoverage,
       warnings,
     }
   }
@@ -377,6 +380,40 @@ export class ReliabilityDashboard {
       previous: null,
     })
     return { ...current, previous: baseline }
+  }
+
+  private scenarioCoverageOf(range: ReliabilityWindowRange): readonly DispatchCount[] {
+    const reports = this.repository.scenarioReports(this.project)
+    const previousRange = previousWindow({
+      from: range.from?.toISOString() ?? null,
+      to: range.to.toISOString(),
+    })
+    const previousBounds = previousRange
+      ? { from: new Date(previousRange.from), to: new Date(previousRange.to) }
+      : null
+    const totals = { total: 0, passed: 0, executed: 0, attempts: 0 }
+    const previous = { total: 0, passed: 0, executed: 0, attempts: 0 }
+    for (const report of reports) {
+      const target = withinWindow(report.at, range.from, range.to)
+        ? totals
+        : previousBounds && withinWindow(report.at, previousBounds.from, previousBounds.to)
+          ? previous
+          : null
+      if (!target) continue
+      target.attempts += 1
+      for (const scenario of report.scenarios) {
+        target.total += 1
+        if (scenario.status === 'pass') target.passed += 1
+        if (scenario.commands > 0) target.executed += 1
+      }
+    }
+    return [
+      { key: 'scenarios.total', current: totals.total, previous: previous.total },
+      { key: 'scenarios.passed', current: totals.passed, previous: previous.passed },
+      { key: 'scenarios.executed', current: totals.executed, previous: previous.executed },
+      { key: 'scenarios.attempts', current: totals.attempts, previous: previous.attempts },
+      { key: 'scenarios.counterexample', current: null, previous: null },
+    ]
   }
 
   private dispatchOf(range: ReliabilityWindowRange): readonly DispatchCount[] {

@@ -12,6 +12,7 @@ import type {
 import { RELIABILITY_SAMPLE_HISTORY_LIMIT, parseReliabilitySample } from '../domain/reliability.js'
 import { OpsStore } from './ops-store.js'
 import { num, text, type Row } from './rows.js'
+import { asRecord } from '../domain/json.js'
 import type { DevMetricFacts } from '../domain/dev-metrics.js'
 
 function parseChecks(value: string): unknown[] {
@@ -24,6 +25,43 @@ function parseChecks(value: string): unknown[] {
 }
 
 export class ReliabilityStore extends OpsStore {
+  scenarioReports(project: string): Array<{
+    at: string
+    scenarios: Array<{ status: string; commands: number }>
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT a.verified_at, a.report_json
+         FROM requirement_verification_attempts a JOIN requirements r ON r.req_id = a.req_id
+         WHERE r.project = ? ORDER BY a.verified_at`,
+      )
+      .all(project)
+    const reports: Array<{ at: string; scenarios: Array<{ status: string; commands: number }> }> =
+      []
+    for (const row of rows) {
+      try {
+        const record = asRecord(JSON.parse(text(row, 'report_json'))) ?? {}
+        const scenarios = Array.isArray(record.scenarios) ? record.scenarios : []
+        reports.push({
+          at: text(row, 'verified_at'),
+          scenarios: scenarios.flatMap((item) => {
+            const scenario = asRecord(item)
+            if (!scenario) return []
+            return [
+              {
+                status: typeof scenario.status === 'string' ? scenario.status : 'unknown',
+                commands: Array.isArray(scenario.commands) ? scenario.commands.length : 0,
+              },
+            ]
+          }),
+        })
+      } catch {
+        continue
+      }
+    }
+    return reports
+  }
+
   dispatchFacts(project: string): Array<{
     source: string
     state: string
