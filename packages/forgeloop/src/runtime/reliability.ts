@@ -358,12 +358,25 @@ export class ReliabilityDashboard {
       from: range.from?.toISOString() ?? null,
       to: range.to.toISOString(),
     }
-    return computeDevMetrics({
-      facts: this.repository.devMetricFacts(this.project),
+    const facts = this.repository.devMetricFacts(this.project)
+    const current = computeDevMetrics({
+      facts,
       window: bounded,
       asOf: bounded.to,
       previous: previousWindow({ from: bounded.from, to: bounded.to }),
     })
+    if (window !== 'all') return current
+    const historical = this.repository
+      .reliabilitySamples(this.project, 2)
+      .find((sample) => Number.isFinite(Date.parse(sample.asOf)))
+    if (!historical) return current
+    const baseline = computeDevMetrics({
+      facts,
+      window: { key: 'all-historical', from: null, to: historical.asOf },
+      asOf: historical.asOf,
+      previous: null,
+    })
+    return { ...current, previous: baseline }
   }
 
   private dispatchOf(range: ReliabilityWindowRange): readonly DispatchCount[] {
