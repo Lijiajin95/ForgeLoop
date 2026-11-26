@@ -11639,3 +11639,20 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 - 未删除任何旧路径；历史记录保持只读；容器、测试 key 已清理。
 - 解除阻塞的候选动作（需用户决定）：测试/修复角色改用更强模型；或提供一份人工确认的验证计划模板；
   或接受“需求阶段 + self 提交”作为当前真实模型证据，独立验证另批次验收。
+
+## 328. 所有者决定：接受“需求阶段 + self 提交”证据，第二批删除按阶段推进（2026-11-26）
+
+- 所有者选择：接受 §323 的真实模型证据（提交、准入、规划、实现、self 自验与受控提交，
+  run `forgeloop-verify-7f1a46a4…`，提交 `35085f5495a5`）作为当前真实模型验收；
+  独立验证与构建/部署核对另批次验收，当前未通过，列为“未验证项”。
+- 据此第二批删除开始执行，按阶段独立提交，每阶段先补“旧入口被拒绝/只读”的行为测试：
+  1. 旧写动作 `plan`、`approve`、`grant-rounds`、`extend-budget`（`board-route.ts` 决策动作与处理函数、
+     `board.ts` 类型；历史决定保持只读可查）；
+  2. 旧 `executeAdvance` 与旧执行分派（`service.ts` 执行分支、`advance-pipeline.ts#executeAdvance`），
+     逐任务审查只保留历史读取；
+  3. 材料旧验证执行器 `verification-pipeline.ts#executeVerification`（保留黑盒 `LegacyVerification`；
+     `legacy-verification.ts` 内部旧执行器同批评估）；
+  4. 旧构建旁路 `candidate-pipeline.ts#legacyBuildGuard`/`prepareLegacyCandidate`；
+  5. 旧部署核对回退分支 `candidate-pipeline.ts#verifyDeployment`（profile 独立核对）。
+- 每阶段保留旧记录读取与证据解析；删除只针对写入口与执行分支，不改历史数据。
+- 未验证项：独立黑盒验证、业务终审、候选构建、部署意图与上线核对在真实模型下的闭环。
