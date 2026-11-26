@@ -65,6 +65,8 @@ export interface LegacyVerificationDeps {
   checks: VerificationCheckRegistry
 }
 
+export const PREPARATION_TURNS = 2
+
 export interface LegacyVerifyInput {
   reqId: string
   requirement: Requirement
@@ -1066,37 +1068,57 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     session: AgentSession
     signal: AbortSignal
   }): Promise<{ ok: true; plan: VerificationPlan } | { ok: false; detail: string }> {
-    const started = Date.now()
-    let run: Awaited<ReturnType<AgentSession['send']>>
-    try {
-      run = await input.session.send({
-        prompt: verificationPreparationPrompt({
-          reqId: input.reqId,
-          candidateSha256: input.candidateSha256,
-          plan: input.plan,
-          interfaceFacts: this.publicInterfaceFacts(input.workspace),
-        }),
-        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-        transcriptPath: join(input.dir, 'verification-prep.jsonl'),
-        signal: input.signal,
-      })
-    } finally {
-      this.deps.charge(input.reqId, started)
-    }
-    if (run.status !== 'completed') {
-      return { ok: false, detail: `测试执行准备未完成：${run.reason}` }
-    }
-    try {
-      const plan = parseVerificationCheckPreparation(run.text, input.plan)
-      const issues = validateRequirementVerificationPlan(input.analysis, plan)
-      if (issues.length > 0) {
-        return { ok: false, detail: `测试执行准备未通过校验：${issues.join('；')}` }
+    const basePrompt = verificationPreparationPrompt({
+      reqId: input.reqId,
+      candidateSha256: input.candidateSha256,
+      plan: input.plan,
+      interfaceFacts: this.publicInterfaceFacts(input.workspace),
+    })
+    let previousIssues = ''
+    const failures: string[] = []
+    for (let turn = 1; turn <= PREPARATION_TURNS; turn += 1) {
+      const started = Date.now()
+      let run: Awaited<ReturnType<AgentSession['send']>>
+      try {
+        run = await input.session.send({
+          prompt:
+            turn === 1
+              ? basePrompt
+              : `上一次测试执行准备未通过校验：\n${previousIssues}\n\n请只输出修正后的完整 JSON：` +
+                `每个 required 场景至少一条 category=acceptance 且 expect_failure=false 的检查；` +
+                `引用 acceptance_ids 的必过场景必须自带该正向检查；每个 required 场景至少一条 ` +
+                `expect_failure=true 的真实错误对照；场景原文不得改写。只输出 JSON。`,
+          timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+          transcriptPath: join(
+            input.dir,
+            turn === 1 ? 'verification-prep.jsonl' : `verification-prep-repair-${turn - 1}.jsonl`,
+          ),
+          signal: input.signal,
+        })
+      } finally {
+        this.deps.charge(input.reqId, started)
       }
-      writeFileSync(join(input.dir, 'verification-plan.json'), `${JSON.stringify(plan, null, 2)}\n`)
-      return { ok: true, plan }
-    } catch (error) {
-      return { ok: false, detail: `测试执行准备材料畸形：${errorMessage(error)}` }
+      if (run.status !== 'completed') {
+        return { ok: false, detail: `测试执行准备未完成：${run.reason}` }
+      }
+      try {
+        const plan = parseVerificationCheckPreparation(run.text, input.plan)
+        const issues = validateRequirementVerificationPlan(input.analysis, plan)
+        if (issues.length === 0) {
+          writeFileSync(
+            join(input.dir, 'verification-plan.json'),
+            `${JSON.stringify(plan, null, 2)}\n`,
+          )
+          return { ok: true, plan }
+        }
+        previousIssues = issues.join('；')
+        failures.push(previousIssues)
+      } catch (error) {
+        previousIssues = `测试执行准备材料畸形：${errorMessage(error)}`
+        failures.push(previousIssues)
+      }
     }
+    return { ok: false, detail: `测试执行准备未通过校验：${failures.join('；')}` }
   }
 
   private publicInterfaceFacts(workspace: string): string[] {

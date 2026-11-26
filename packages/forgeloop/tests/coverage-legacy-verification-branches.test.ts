@@ -84,6 +84,7 @@ let snapshot: {
 let sendStatus: 'completed' | 'aborted' | 'timeout' | 'error'
 let attemptNumber = 1
 let preparations: Array<Record<string, unknown>> = []
+let prompts: string[] = []
 let preparationUpdates: Array<[string, Record<string, unknown>]> = []
 let controlsMode: 'results' | 'null' = 'results'
 let responses: Array<{
@@ -295,7 +296,8 @@ function verify(planOverride?: VerificationPlan) {
     verification: {
       session: {
         sessionId: 'session-verify',
-        send: () => {
+        send: (turn: { prompt: string }) => {
+          prompts.push(turn.prompt)
           const next = responses.shift()
           return Promise.resolve({
             status: next?.status ?? sendStatus,
@@ -337,6 +339,7 @@ beforeEach(() => {
   attemptNumber = 1
   preparations = []
   preparationUpdates = []
+  prompts = []
   controlsMode = 'results'
   responses = []
   snapshot = { runs: [runRecord()], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
@@ -397,6 +400,19 @@ describe('legacy verification workspace failures', () => {
 })
 
 describe('legacy verification execution preparation', () => {
+  it('repairs the preparation plan after a validation failure instead of blocking', async () => {
+    responses = [
+      { status: 'completed', text: '{}' },
+      { status: 'completed', text: preparation([check]) },
+    ]
+    const outcome = await verify(designWithoutChecks)
+    expect(prompts.length).toBeGreaterThanOrEqual(2)
+    expect(prompts[0]).not.toContain('未通过校验')
+    expect(prompts[1]).toContain('未通过校验')
+    expect(prompts[1]).toContain('expect_failure')
+    expect(outcome.detail).not.toContain('测试执行准备未通过校验')
+  })
+
   it('records the attempt when the preparation turn does not complete', async () => {
     responses = [{ status: 'aborted', text: '', reason: 'prep stopped' }]
     const outcome = await verify(designWithoutChecks)
