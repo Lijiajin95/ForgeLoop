@@ -141,6 +141,12 @@ export interface ReliabilityRuntimeView {
 
 export type ReliabilityRuntimeCore = Omit<ReliabilityRuntimeView, 'trend' | 'recentEvents'>
 
+export interface FailureStageCount {
+  readonly stage: string
+  readonly current: number
+  readonly previous: number
+}
+
 export interface ReliabilityHistoryView {
   readonly samples: readonly ReliabilitySample[]
   readonly snapshots: readonly SnapshotHistoryPoint[]
@@ -170,6 +176,7 @@ export interface ReliabilityReportView {
   readonly history: ReliabilityHistoryView
   readonly dev: DevMetricsView
   readonly delivery: DeliveryMetrics
+  readonly failureStages: readonly FailureStageCount[]
   readonly warnings: readonly string[]
 }
 
@@ -282,6 +289,7 @@ export class ReliabilityDashboard {
     const samples = this.repository.reliabilitySamples(this.project, this.sampleLimit)
     const snapshots = this.snapshotHistory()
     const dev = this.devMetricsOf(window, range)
+    const failureStages = this.failureStagesOf(facts.rounds, range)
     const deliveryStore = this.repository.metricsStore
     const delivery = buildDeliveryMetrics({
       cutoff: asOf.toISOString(),
@@ -327,6 +335,7 @@ export class ReliabilityDashboard {
       },
       dev,
       delivery,
+      failureStages,
       warnings,
     }
   }
@@ -346,6 +355,38 @@ export class ReliabilityDashboard {
       asOf: bounded.to,
       previous: previousWindow({ from: bounded.from, to: bounded.to }),
     })
+  }
+
+  private failureStagesOf(
+    rounds: readonly FailureRoundFact[],
+    range: ReliabilityWindowRange,
+  ): readonly FailureStageCount[] {
+    const current = new Map<string, number>()
+    const previous = new Map<string, number>()
+    const previousRange = previousWindow({
+      from: range.from?.toISOString() ?? null,
+      to: range.to.toISOString(),
+    })
+    for (const round of rounds) {
+      const at = new Date(round.occurredAt)
+      if (!Number.isFinite(at.getTime())) continue
+      if (withinWindow(round.occurredAt, range.from, range.to)) {
+        current.set(round.stage, (current.get(round.stage) ?? 0) + 1)
+      } else if (
+        previousRange &&
+        withinWindow(round.occurredAt, new Date(previousRange.from), new Date(previousRange.to))
+      ) {
+        previous.set(round.stage, (previous.get(round.stage) ?? 0) + 1)
+      }
+    }
+    const stages = new Set([...current.keys(), ...previous.keys()])
+    return [...stages]
+      .map((stage) => ({
+        stage,
+        current: current.get(stage) ?? 0,
+        previous: previous.get(stage) ?? 0,
+      }))
+      .sort((left, right) => right.current - left.current || left.stage.localeCompare(right.stage))
   }
 
   async recordSampleIfDue(): Promise<boolean> {

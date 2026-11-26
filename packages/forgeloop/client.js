@@ -1668,6 +1668,8 @@ window.__ModuleLoader__.load({
       'reliability.dev.state.not-run': '未运行',
       'reliability.dev.state.stale': '数据过期',
       'reliability.dev.state.incomparable': '口径不可比',
+      'reliability.dev.failures': '失败阶段（当前 / 基准）',
+      'reliability.dev.failuresEmpty': '当前窗口没有失败轮次记录',
       'reliability.dev.empty':
         '当前窗口没有研发事实；判定需要准入、研发绑定、候选、提交与验证记录。',
       'product.title': '产品需求库',
@@ -2558,6 +2560,8 @@ window.__ModuleLoader__.load({
       'reliability.dev.state.not-run': 'Not run',
       'reliability.dev.state.stale': 'Stale',
       'reliability.dev.state.incomparable': 'Incomparable definition',
+      'reliability.dev.failures': 'Failure stages (current / baseline)',
+      'reliability.dev.failuresEmpty': 'No failure rounds in this window',
       'reliability.dev.empty':
         'No development facts in this window; admission, binding, candidate, commit and verification records are required.',
       'product.title': 'Product requirement library',
@@ -10218,6 +10222,65 @@ window.__ModuleLoader__.load({
                   ),
             )
           })(report.dev),
+          (function failureStages(stages) {
+            if (!Array.isArray(stages) || stages.length === 0) {
+              return h(
+                'section',
+                { className: 'flb-rel-section' },
+                h(
+                  'div',
+                  { className: 'flb-rel-section-head' },
+                  h('span', { className: 'flb-rel-section-title' }, t('reliability.dev.failures')),
+                ),
+                h('div', { className: 'flb-rel-empty' }, t('reliability.dev.failuresEmpty')),
+              )
+            }
+            const rows = stages.map((item) => ({
+              key: item.stage,
+              label: item.stage,
+              current: item.current,
+              previous: item.previous,
+            }))
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.dev.failures')),
+              ),
+              h(
+                'table',
+                { className: 'flb-rel-table' },
+                h(
+                  'thead',
+                  null,
+                  h(
+                    'tr',
+                    null,
+                    h('th', null, t('reliability.dev.metric')),
+                    h('th', null, t('reliability.dev.current')),
+                    h('th', null, t('reliability.dev.baseline')),
+                    h('th', null, t('reliability.dev.delta')),
+                  ),
+                ),
+                h(
+                  'tbody',
+                  null,
+                  rows.map((row) =>
+                    h(
+                      'tr',
+                      { key: row.key },
+                      h('td', null, row.label),
+                      h('td', null, String(row.current)),
+                      h('td', null, String(row.previous)),
+                      h('td', null, String(row.current - row.previous)),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          })(report.failureStages),
           (function deliverySection(value) {
             if (!value) return null
             const groups = Array.isArray(value.groups) ? value.groups : []
