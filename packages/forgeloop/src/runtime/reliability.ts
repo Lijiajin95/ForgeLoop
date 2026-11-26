@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
 import { computeDevMetrics, previousWindow, type DevMetricsView } from '../domain/dev-metrics.js'
+import { buildDeliveryMetrics, type DeliveryMetrics } from '../domain/delivery-metrics.js'
 import { asRecord } from '../domain/json.js'
 import {
   RELIABILITY_SAMPLE_HEARTBEAT_MS,
@@ -168,6 +169,7 @@ export interface ReliabilityReportView {
   readonly runtime: ReliabilityRuntimeView
   readonly history: ReliabilityHistoryView
   readonly dev: DevMetricsView
+  readonly delivery: DeliveryMetrics
   readonly warnings: readonly string[]
 }
 
@@ -280,6 +282,13 @@ export class ReliabilityDashboard {
     const samples = this.repository.reliabilitySamples(this.project, this.sampleLimit)
     const snapshots = this.snapshotHistory()
     const dev = this.devMetricsOf(window, range)
+    const deliveryStore = this.repository.metricsStore
+    const delivery = buildDeliveryMetrics({
+      cutoff: asOf.toISOString(),
+      requirements: deliveryStore.requirements(this.project),
+      deliveries: deliveryStore.deliveries(this.project),
+      interventions: deliveryStore.interventions(),
+    })
     const runtime: ReliabilityRuntimeView = {
       ...core,
       trend: weeklyReliability({
@@ -317,6 +326,7 @@ export class ReliabilityDashboard {
         snapshotHistoryLimit: this.snapshotHistoryLimit,
       },
       dev,
+      delivery,
       warnings,
     }
   }

@@ -1612,6 +1612,15 @@ window.__ModuleLoader__.load({
       'ops.obs.alert_error': '告警失败',
       'reliability.title': '度量',
       'reliability.dev.title': '研发过程',
+      'reliability.delivery.title': '交付与准出',
+      'reliability.delivery.accepted': '受理需求',
+      'reliability.delivery.delivered': '可安装交付',
+      'reliability.delivery.rate': '可安装交付率',
+      'reliability.delivery.duration': '受理到可用',
+      'reliability.delivery.pending': '未交付',
+      'reliability.delivery.noSample': '无样本',
+      'reliability.delivery.release': '正式研发准出',
+      'reliability.delivery.releasePending': '待接入',
       'reliability.compare.title': '质量与架构对比',
       'reliability.compare.current': '当前快照',
       'reliability.compare.baseline': '基准快照',
@@ -2493,6 +2502,15 @@ window.__ModuleLoader__.load({
       'ops.obs.alert_error': 'Alert failed',
       'reliability.title': 'Metrics',
       'reliability.dev.title': 'Development',
+      'reliability.delivery.title': 'Delivery and release',
+      'reliability.delivery.accepted': 'Accepted requirements',
+      'reliability.delivery.delivered': 'Installable deliveries',
+      'reliability.delivery.rate': 'Installable delivery rate',
+      'reliability.delivery.duration': 'Accepted to available',
+      'reliability.delivery.pending': 'Pending delivery',
+      'reliability.delivery.noSample': 'No sample',
+      'reliability.delivery.release': 'Formal development release',
+      'reliability.delivery.releasePending': 'Not connected',
       'reliability.compare.title': 'Quality and architecture comparison',
       'reliability.compare.current': 'Current snapshot',
       'reliability.compare.baseline': 'Baseline snapshot',
@@ -10200,6 +10218,66 @@ window.__ModuleLoader__.load({
                   ),
             )
           })(report.dev),
+          (function deliverySection(value) {
+            if (!value) return null
+            const groups = Array.isArray(value.groups) ? value.groups : []
+            const durations = value.durations || {}
+            const accepted = groups.reduce((sum, group) => sum + (group.accepted || 0), 0)
+            const delivered = groups.reduce((sum, group) => sum + (group.delivered || 0), 0)
+            const percent =
+              accepted === 0
+                ? t('reliability.delivery.noSample')
+                : `${Math.round((delivered / accepted) * 1000) / 10}%（${delivered}/${accepted}）`
+            const samples = durations.samples || 0
+            const p50 = durations.medianMinutes
+            const p90 = durations.p90Minutes
+            const durationText =
+              samples === 0
+                ? t('reliability.delivery.noSample')
+                : `P50 ${p50} / P90 ${p90} min（n=${samples}）`
+            const pending = Array.isArray(durations.pending) ? durations.pending.length : 0
+            const rows = [
+              {
+                key: 'accepted',
+                label: t('reliability.delivery.accepted'),
+                value: String(accepted),
+              },
+              {
+                key: 'delivered',
+                label: t('reliability.delivery.delivered'),
+                value: String(delivered),
+              },
+              { key: 'rate', label: t('reliability.delivery.rate'), value: percent },
+              { key: 'duration', label: t('reliability.delivery.duration'), value: durationText },
+              { key: 'pending', label: t('reliability.delivery.pending'), value: String(pending) },
+              {
+                key: 'release',
+                label: t('reliability.delivery.release'),
+                value: t('reliability.delivery.releasePending'),
+              },
+            ]
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.delivery.title')),
+                h('span', { className: 'flb-rel-section-meta' }, `asOf ${value.cutoff || '—'}`),
+              ),
+              h(
+                'table',
+                { className: 'flb-rel-table' },
+                h(
+                  'tbody',
+                  null,
+                  rows.map((row) =>
+                    h('tr', { key: row.key }, h('td', null, row.label), h('td', null, row.value)),
+                  ),
+                ),
+              ),
+            )
+          })(report.delivery),
           (function compareSection(points) {
             if (!Array.isArray(points) || points.length === 0) return null
             if (points.length < 2) {
