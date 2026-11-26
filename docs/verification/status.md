@@ -11513,3 +11513,23 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 - 凭据处理：测试 key 只在本次命令环境与宿主临时文件使用，未写入仓库、日志或提交；运行结束后已删除临时文件。
 - 结论：真实模型全链验收**尚未通过**；第二批删除未执行。下一步先定位分析回合被 disposed 的原因
   与自动重排缺口，再重跑 `real-model-e2e`（含部署）、`real-self-e2e`、`real-ops-e2e`。
+
+## 320. 真实模型 E2E 首次失败定位（2026-11-26）
+
+对 §319 现场继续只读定位，结论如下（未改代码）：
+
+- 分析会话 `req-20261126054401-27dcf0-v1-analyze-a1.jsonl` 首个 step 已产出部分分析 JSON，
+  约 1 秒后 `turn/end` 原因为 `aborted/disposed`；数据库无 stop 记录，服务请求已 `failed`，
+  状态 `analysis_failed`。
+- 容器内同一 `records/logs/plugin.*.log` 记录了两个宿主实例：先启动的 web 实例注册了业务 preset，
+  随后启动的 headless 实例报告“宿主没有 agentPresets 服务”。两者共享同一 DSH_HOME 与 records。
+- `AnalysisQueue.autoRetry()` 的准入条件（`analysis_failed`、无 stop、无在途请求、auto 次数未达上限）
+  在现场均满足，但 45 分钟内没有生成新的 analyze 请求；说明要么 coordinator 未在该宿主模式轮询，
+  要么会话被 dispose 后请求停在不可重排状态，需加日志确认。
+- 下一步（按顺序）：
+  1. 在 `agent-runner` 打开/关闭会话与 `AnalysisQueue.autoRetry` 分支加 debug 日志，
+     重跑 `real-model-e2e`，确认 dispose 的调用方与 `autoRetry` 是否被调用；
+  2. 若 dispose 来自 headless 宿主退出或双实例共享 DSH_HOME，调整验收启动顺序/隔离方式，
+     必要时让 headless 提交进程保持到需求终态；
+  3. 修复后重跑真实模型全链（含部署）与前一轮未跑的自验/运维场景。
+- 第二批删除继续暂停：真实模型全链仍未通过。
