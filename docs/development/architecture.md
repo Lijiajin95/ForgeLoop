@@ -495,8 +495,8 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
 - **隔离试点**：`project-docs.ts` 的路径解析在读写前拒绝绝对路径、`..` 越界、`.git`/`node_modules`
   与符号链接逃逸；每个工作区使用独立记录目录。`tests/workspace-isolation-pilot.test.ts` 用两个合成
   工作区验证：本区可读写、跨区相对/绝对路径与符号链接被拒、拒绝后对方数据摘要不变、需求记录不跨库可见。
-  macOS 的 Colima `forgeloop-verify` profile 由现有 Docker 验收入口使用；无 Colima 的宿主改用本机
-  Docker 引擎运行同一测试，并在状态记录说明平台差异。
+  Docker 验收入口使用本机 Docker 引擎运行同一测试；macOS 可用 Colima profile、Windows 用
+  Docker Desktop，两者都不是强制平台要求，平台差异只在状态记录中说明。
 
 ### 4.3 天工层级工作台（Web 只读事实 + 客户动作）
 

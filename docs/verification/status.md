@@ -11190,8 +11190,8 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 
 ### 307.3 未验证与边界
 
-- macOS Colima 专用 profile `forgeloop-verify` 未运行（宿主为 Windows）；Docker 验收入口改用 Docker Desktop，
-  平台差异不改变试点断言。
+- macOS 与 Colima `forgeloop-verify` profile 不是强制验证要求；Docker 验收入口在任何本机 Docker
+  引擎上运行同一测试。本机为 Windows + Docker Desktop，平台差异不改变试点断言。
 - 旧验证记录或没有设计场景的候选在追踪矩阵中显示 pending；兼容材料管线的报告现保留每个命令最多
   400 字符的 `outputTail` 作为抽查证据，日志路径与摘要仍是权威来源（见 §317）。
 - 复验进入业务验收时仍要求已授权任务包与已交付任务；材料不完整时失败关闭，不会返回完成。
@@ -11402,10 +11402,13 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 
 ### 317.3 未验证与边界
 
-- 仍无真实模型凭据（`DEEPSEEK_API_KEY`、`FORGELOOP_DSH_CLI` 均未设置），未产生真实模型的同候选
+- 真实模型凭据按进程注入、不写进仓库：本机未设置 `DEEPSEEK_API_KEY`（联网工具与 `verify-e2e`）
+  和 `FORGELOOP_TEST_DEEPSEEK_API_KEY`（Docker 真实模型验收入口），也未设置 `FORGELOOP_DSH_CLI`
+  （仅 `real-self`/`m1-seed` 等脚本需要，验证镜像内已用 ENV 固定），因此未产生真实模型的同候选
   两份通过记录；本轮“双通过”证据是行为测试中的实际验证入口，不是真实业务验收。
 - `outputTail` 只用于抽查，不替代日志文件与摘要；超过 400 字符的输出需回查日志路径。
-- macOS Colima `forgeloop-verify` profile 仍未运行，平台差异同 §307.3。
+- macOS 与 Colima `forgeloop-verify` profile 不是强制验证要求；Docker 验收入口可在 Windows
+  Docker Desktop 或任意本机 Docker 引擎运行，平台差异不改变结论。
 
 ## 307. 真实模型验收：需求库重建（2026-11-26）
 
