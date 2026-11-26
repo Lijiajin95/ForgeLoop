@@ -767,6 +767,24 @@ async function deployCommitted(input: {
   }
 }
 
+async function waitForHostOwner(
+  ownerFile: string,
+  pid: number | undefined,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const owner = JSON.parse(readFileSync(ownerFile, 'utf8')) as { pid?: number }
+      if (owner.pid === pid) return
+    } catch {
+      // 锁文件尚未写入或仍是旧宿主；继续等待。
+    }
+    await sleep(200)
+  }
+  throw new Error(`等待 web 宿主取得单消费者锁超时：${ownerFile}`)
+}
+
 async function main(): Promise<void> {
   if (process.env.FORGELOOP_REAL_MODEL !== '1') {
     console.log(
@@ -841,6 +859,11 @@ async function main(): Promise<void> {
     })
     captureHostLog(child, join(ROOT, 'reports', 'real-model-web.log'))
     await waitForToken(child, 90_000)
+    await waitForHostOwner(
+      join(recordsRoot, 'projects', PROJECT, 'host.lock', 'owner.json'),
+      child.pid,
+      90_000,
+    )
 
     const startedAt = new Date().toISOString()
     const [submitCommand, submitArgs] = dshCommand(
