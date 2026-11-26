@@ -344,7 +344,10 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
      重新排队；需求争议保留给所有者处置。自动重试不把分类当作放行，也不要求研发产生无意义 diff。
    - 每次验证尝试有独立 `attemptId`、序号与 `previousAttemptId`，证据目录为
      `verifications/<req>/v<plan>/<candidate 前 16 位>/attempt-<n>/`；`requirement_verification_attempts`
-     追加保存，`requirement_verifications` 只作为最新结果投影。同一候选只对已知非实现缺陷做有界复验
+     追加保存，`requirement_verifications` 只作为最新结果投影。独立测试在准备工作区前先把 `attemptId`
+     写入 `verification_attempt_preparations`，关联需求、版本、推进 `requestId`、候选 SHA 与测试会话；
+     准备失败、中断与首个失败命令的输出位置在该表可查，完成后再追加正式尝试记录。
+     同一候选只对已知非实现缺陷做有界复验
      （最多 3 次），旧报告、日志与结论不被覆盖；新候选不能沿用旧候选通过结果。
 6. **受控提交**：验证与业务验收通过后，主控用 `git rev-parse --path-format=absolute
 --git-common-dir` 定位仓库公共目录并取得仓库级提交锁（主工作树与 linked worktree 共用同一把锁；

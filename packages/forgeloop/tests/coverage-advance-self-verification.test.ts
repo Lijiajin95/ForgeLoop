@@ -674,6 +674,25 @@ describe('advance pipeline self verification and dev clarification', () => {
     ).toBe(false)
   })
 
+  it('passes the advance request id into independent verification', async () => {
+    devOutcomes = {
+      a: {
+        state: 'delivered',
+        reason: '',
+        selfVerification: selfVerification({ mode: 'independent' }),
+      },
+      b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+    }
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+      'request-abc',
+    )
+    expect(outcome.state).toBe('done')
+    expect(verifyInputs).toHaveLength(1)
+    expect(verifyInputs[0]?.requestId).toBe('request-abc')
+  })
+
   it('requires independent verification when any task reported independent mode', async () => {
     devOutcomes = {
       a: {

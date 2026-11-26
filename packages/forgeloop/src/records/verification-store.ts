@@ -2,8 +2,92 @@ import type { Database } from './db.js'
 import type { VerificationAttemptRecord, VerificationRecord } from './rows.js'
 import { num, text, verificationAttemptRow, verificationRow } from './rows.js'
 
+export interface VerificationPreparationInput {
+  readonly attemptId: string
+  readonly reqId: string
+  readonly planVersion: number
+  readonly candidateSha256: string
+  readonly attemptNumber: number
+  readonly requirementVersion: number
+  readonly requestId: string
+  readonly sessionId: string
+  readonly evidenceDir: string
+  readonly startedAt: string
+}
+
+export interface VerificationPreparationPatch {
+  readonly state: 'prepared' | 'failed'
+  readonly detail?: string
+  readonly firstFailurePath?: string
+  readonly firstFailureLabel?: string
+  readonly updatedAt: string
+}
+
 export class VerificationStore {
   constructor(private readonly db: Database) {}
+
+  beginPreparation(input: VerificationPreparationInput): void {
+    this.db
+      .prepare(
+        `INSERT INTO verification_attempt_preparations
+          (attempt_id, req_id, plan_version, candidate_sha256, attempt_number,
+           requirement_version, request_id, session_id, state, detail,
+           first_failure_path, first_failure_label, evidence_dir, started_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'preparing', '', '', '', ?, ?, ?)`,
+      )
+      .run(
+        input.attemptId,
+        input.reqId,
+        input.planVersion,
+        input.candidateSha256,
+        input.attemptNumber,
+        input.requirementVersion,
+        input.requestId,
+        input.sessionId,
+        input.evidenceDir,
+        input.startedAt,
+        input.startedAt,
+      )
+  }
+
+  updatePreparation(attemptId: string, patch: VerificationPreparationPatch): void {
+    this.db
+      .prepare(
+        `UPDATE verification_attempt_preparations
+         SET state = ?, detail = ?, first_failure_path = ?, first_failure_label = ?, updated_at = ?
+         WHERE attempt_id = ?`,
+      )
+      .run(
+        patch.state,
+        patch.detail ?? '',
+        patch.firstFailurePath ?? '',
+        patch.firstFailureLabel ?? '',
+        patch.updatedAt,
+        attemptId,
+      )
+  }
+
+  preparation(attemptId: string): {
+    readonly attemptId: string
+    readonly state: string
+    readonly requestId: string
+    readonly candidateSha256: string
+    readonly sessionId: string
+    readonly firstFailurePath: string
+  } | null {
+    const row = this.db
+      .prepare(`SELECT * FROM verification_attempt_preparations WHERE attempt_id = ?`)
+      .get(attemptId)
+    if (!row) return null
+    return {
+      attemptId: text(row, 'attempt_id'),
+      state: text(row, 'state'),
+      requestId: text(row, 'request_id'),
+      candidateSha256: text(row, 'candidate_sha256'),
+      sessionId: text(row, 'session_id'),
+      firstFailurePath: text(row, 'first_failure_path'),
+    }
+  }
 
   record(verification: VerificationRecord): void {
     const next = this.nextAttempt(

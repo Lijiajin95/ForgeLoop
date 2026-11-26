@@ -331,6 +331,10 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
   }
 
   const repo = {
+    verifications: {
+      beginPreparation: () => undefined,
+      updatePreparation: () => undefined,
+    },
     nextVerificationAttempt: () => ({ attemptNumber: 1, previousAttemptId: '' }),
     recordVerification: (value: Record<string, unknown>) => verifications.push(value),
     recordFailureRound: (_reqId: string, value: Record<string, unknown>) =>

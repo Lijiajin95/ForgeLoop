@@ -887,6 +887,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
 
   private async verifyContinuousCandidate(input: {
     reqId: string
+    requestId: string
     requirement: Requirement
     analysis: RequirementAnalysis
     plan: TaskPlan
@@ -935,6 +936,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       )
       const verification = await this.verifyCandidate({
         reqId,
+        requestId: input.requestId,
         requirement,
         analysis,
         plan,
@@ -1031,6 +1033,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     requirement: Requirement
     analysis: RequirementAnalysis
     authorizationSource: string
+    requestId: string
     workspaceInfo: {
       workspace: string
       baselineCommit: string
@@ -1075,6 +1078,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     try {
       return await this.developUnderVerification({
         reqId,
+        requestId: input.requestId,
         requirement,
         analysis,
         plan,
@@ -1123,6 +1127,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
 
   private async developUnderVerification(input: {
     reqId: string
+    requestId: string
     requirement: Requirement
     analysis: RequirementAnalysis
     plan: TaskPlan
@@ -1228,6 +1233,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     }
     return await this.verifyContinuousCandidate({
       reqId,
+      requestId: input.requestId,
       requirement,
       analysis,
       plan,
@@ -1281,6 +1287,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         requirement,
         analysis,
         authorizationSource,
+        requestId,
         workspaceInfo,
         session: acquired.session,
         planRef,

@@ -83,6 +83,8 @@ let snapshot: {
 } | null
 let sendStatus: 'completed' | 'aborted' | 'timeout' | 'error'
 let attemptNumber = 1
+let preparations: Array<Record<string, unknown>> = []
+let preparationUpdates: Array<[string, Record<string, unknown>]> = []
 let controlsMode: 'results' | 'null' = 'results'
 let responses: Array<{
   status: 'completed' | 'aborted' | 'timeout' | 'error'
@@ -169,6 +171,14 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     recordVerification: (value: unknown) => recorded.push(value),
     recordBusinessReview: (value: unknown) => businessReviews.push(value),
     recordFailureRound: (value: unknown) => failureRounds.push(value),
+    verifications: {
+      beginPreparation: (input: Record<string, unknown>) => {
+        preparations.push(input)
+      },
+      updatePreparation: (attemptId: string, patch: Record<string, unknown>) => {
+        preparationUpdates.push([attemptId, patch])
+      },
+    },
     nextVerificationAttempt: () => {
       const current = attemptNumber
       attemptNumber += 1
@@ -325,6 +335,8 @@ beforeEach(() => {
   failureRounds = []
   businessReviews = []
   attemptNumber = 1
+  preparations = []
+  preparationUpdates = []
   controlsMode = 'results'
   responses = []
   snapshot = { runs: [runRecord()], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
@@ -351,6 +363,27 @@ describe('legacy verification workspace failures', () => {
     const outcome = await verify()
     expect(outcome).toMatchObject({ state: 'block', blocking: ['候选 diff 无法应用'] })
     expect(outcome.detail).toContain('error: patch failed')
+  })
+
+  it('persists the attempt before workspace preparation and records the failed command output', async () => {
+    verification = buildVerification(['prepare-workspace'])
+    state.prepareCode = 3
+    const outcome = await verify()
+    expect(outcome.state).toBe('block')
+    expect(preparations).toHaveLength(1)
+    const begin = preparations[0] ?? {}
+    expect(begin).toMatchObject({
+      reqId: 'req-1',
+      candidateSha256: 'c'.repeat(64),
+      requirementVersion: 1,
+      sessionId: 'session-verify',
+    })
+    const last = preparationUpdates.at(-1)
+    expect(last?.[0]).toBe(begin.attemptId)
+    expect(last?.[1]).toMatchObject({ state: 'failed' })
+    const failurePath = String(last?.[1]?.firstFailurePath ?? '')
+    expect(failurePath).toContain('workspace-prepare.log')
+    expect(readFileSync(failurePath, 'utf8')).toContain('测试工作区准备命令失败')
   })
 
   it('prepares the workspace and continues after the preparation command succeeds', async () => {

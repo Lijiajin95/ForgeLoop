@@ -283,6 +283,23 @@ CREATE TABLE IF NOT EXISTS requirement_verification_attempts (
     verified_at TEXT NOT NULL,
     UNIQUE (req_id, plan_version, candidate_sha256, attempt_number)
 );
+CREATE TABLE IF NOT EXISTS verification_attempt_preparations (
+    attempt_id TEXT PRIMARY KEY,
+    req_id TEXT NOT NULL,
+    plan_version INTEGER NOT NULL,
+    candidate_sha256 TEXT NOT NULL,
+    attempt_number INTEGER NOT NULL,
+    requirement_version INTEGER NOT NULL,
+    request_id TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    first_failure_path TEXT NOT NULL DEFAULT '',
+    first_failure_label TEXT NOT NULL DEFAULT '',
+    evidence_dir TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS requirement_task_runs (
     req_id TEXT NOT NULL,
     plan_version INTEGER NOT NULL,
