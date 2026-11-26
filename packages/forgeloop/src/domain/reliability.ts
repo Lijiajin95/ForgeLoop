@@ -554,6 +554,7 @@ export interface ReliabilitySnapshot {
   readonly mutation: ReliabilityMutation | null
   readonly budgets: ReliabilityBudgets | null
   readonly suppressions: number
+  readonly architecture?: SnapshotArchitecture | null
   readonly artifacts: Readonly<Record<string, string>>
 }
 
@@ -792,6 +793,30 @@ export function parseReliabilitySample(value: unknown): ReliabilitySamplePayload
   }
 }
 
+function parseSnapshotArchitecture(value: unknown): SnapshotArchitecture | null {
+  const record = asRecord(value)
+  if (!record) return null
+  const number = (key: string): number | null => {
+    const value = record[key]
+    return typeof value === 'number' && Number.isFinite(value) ? value : null
+  }
+  const modules = number('modules')
+  const layers = number('layers')
+  const localEdges = number('localEdges')
+  const crossLayerEdges = number('crossLayerEdges')
+  const crossLayerRatio = number('crossLayerRatio')
+  if (
+    modules === null ||
+    layers === null ||
+    localEdges === null ||
+    crossLayerEdges === null ||
+    crossLayerRatio === null
+  ) {
+    return null
+  }
+  return { modules, layers, localEdges, crossLayerEdges, crossLayerRatio }
+}
+
 export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
   const record = requireRecord(value, 'root')
   if (record.schemaVersion !== 1) {
@@ -828,9 +853,18 @@ export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
     coverage: parseCoverage(record.coverage),
     mutation: parseMutation(record.mutation),
     budgets: parseBudgets(record.budgets),
+    architecture: parseSnapshotArchitecture(record.architecture),
     suppressions: numberValue(record.suppressions, 'suppressions') ?? 0,
     artifacts: Object.fromEntries(artifactEntries.map(([key, item]) => [key, stringValue(item)])),
   }
+}
+
+export interface SnapshotArchitecture {
+  readonly modules: number
+  readonly layers: number
+  readonly localEdges: number
+  readonly crossLayerEdges: number
+  readonly crossLayerRatio: number
 }
 
 export interface SnapshotHistoryPoint {
@@ -856,6 +890,7 @@ export interface SnapshotHistoryPoint {
     readonly branches: number | null
   } | null
   readonly mutation: { readonly score: number | null } | null
+  readonly architecture: SnapshotArchitecture | null
 }
 
 export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHistoryPoint {
@@ -867,6 +902,15 @@ export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHis
     else gates.notRun += 1
   }
   return {
+    architecture: snapshot.architecture
+      ? {
+          modules: snapshot.architecture.modules,
+          layers: snapshot.architecture.layers,
+          localEdges: snapshot.architecture.localEdges,
+          crossLayerEdges: snapshot.architecture.crossLayerEdges,
+          crossLayerRatio: snapshot.architecture.crossLayerRatio,
+        }
+      : null,
     generatedAt: snapshot.generatedAt,
     commit: snapshot.git.head,
     branch: snapshot.git.branch,

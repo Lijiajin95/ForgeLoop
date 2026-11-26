@@ -1631,6 +1631,9 @@ window.__ModuleLoader__.load({
       'reliability.compare.functions': '函数覆盖',
       'reliability.compare.branches': '分支覆盖',
       'reliability.compare.mutation': '变异得分',
+      'reliability.compare.modules': '模块数',
+      'reliability.compare.localEdges': '本地依赖边',
+      'reliability.compare.crossLayerRatio': '跨层依赖占比',
       'reliability.dev.metric': '指标',
       'reliability.dev.current': '当前',
       'reliability.dev.baseline': '基准',
@@ -2505,6 +2508,9 @@ window.__ModuleLoader__.load({
       'reliability.compare.functions': 'Function coverage',
       'reliability.compare.branches': 'Branch coverage',
       'reliability.compare.mutation': 'Mutation score',
+      'reliability.compare.modules': 'Modules',
+      'reliability.compare.localEdges': 'Local dependency edges',
+      'reliability.compare.crossLayerRatio': 'Cross-layer edge share',
       'reliability.dev.metric': 'Metric',
       'reliability.dev.current': 'Current',
       'reliability.dev.baseline': 'Baseline',
@@ -10223,6 +10229,12 @@ window.__ModuleLoader__.load({
               if (key === 'coverage.functions') return coverage.functions ?? null
               if (key === 'coverage.branches') return coverage.branches ?? null
               if (key === 'mutation.score') return mutation.score ?? null
+              const architecture = point.architecture || null
+              if (key === 'architecture.modules') return architecture?.modules ?? null
+              if (key === 'architecture.localEdges') return architecture?.localEdges ?? null
+              if (key === 'architecture.crossLayerRatio') {
+                return architecture ? Math.round(architecture.crossLayerRatio * 1000) / 10 : null
+              }
               return null
             }
             const show = (value, unit) =>
@@ -10259,6 +10271,21 @@ window.__ModuleLoader__.load({
                 unit: 'percent',
               },
               { key: 'mutation.score', label: t('reliability.compare.mutation'), unit: 'percent' },
+              {
+                key: 'architecture.modules',
+                label: t('reliability.compare.modules'),
+                unit: 'count',
+              },
+              {
+                key: 'architecture.localEdges',
+                label: t('reliability.compare.localEdges'),
+                unit: 'count',
+              },
+              {
+                key: 'architecture.crossLayerRatio',
+                label: t('reliability.compare.crossLayerRatio'),
+                unit: 'ratio',
+              },
             ]
             const select = (value, onChange) =>
               h(

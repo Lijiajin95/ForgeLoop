@@ -584,7 +584,17 @@ function main(): void {
   }
 
   const packageRow = record(JSON.parse(readFileSync(join(PKG_DIR, 'package.json'), 'utf8')))
-  const snapshot = {
+  function architectureMetrics(): unknown {
+  const result = run(process.execPath, ['scripts/ts/contracts.ts', '--metrics'], ROOT, 30_000)
+  if (!result.ok) return null
+  try {
+    return JSON.parse(result.stdout)
+  } catch {
+    return null
+  }
+}
+
+const snapshot = {
     schemaVersion: 1,
     project: 'ForgeLoop',
     generatedAt: new Date().toISOString(),
@@ -611,6 +621,7 @@ function main(): void {
       },
     },
     suppressions: suppressionCount(),
+    architecture: architectureMetrics(),
     artifacts: {
       vitest: 'reports/vitest.json',
       coverage: 'packages/forgeloop/coverage/coverage-summary.json',

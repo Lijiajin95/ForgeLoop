@@ -8,6 +8,7 @@
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -495,7 +496,112 @@ function checkArchitecture(): void {
   }
 }
 
+function gitOr(args: readonly string[]): string {
+  try {
+    return execFileSync('git', [...args], { cwd: ROOT, encoding: 'utf8' })
+  } catch {
+    return ''
+  }
+}
+
+function architectureMetrics(days: number): Record<string, unknown> {
+  const contract = readJson('contracts/architecture.json')
+  const packagePath = String(contract.runtime.package)
+  const sourceRoot = packagePath + '/src'
+  const layers = (contract.layers as any[]).map((raw) => ({
+    name: String(raw.name),
+    path: String(raw.path),
+    may_import: Array.isArray(raw.may_import) ? raw.may_import : [],
+  }))
+  const sourceFiles = filesUnder(sourceRoot)
+  const edges = new Set<string>()
+  let crossLayerEdges = 0
+  for (const file of sourceFiles) {
+    const from = layerOf(file, layers as any)
+    if (!from) continue
+    const text = readFileSync(join(ROOT, file), 'utf8')
+    for (const specifier of importSpecifiers(text)) {
+      const target = localImport(file, specifier)
+      if (!target) continue
+      if (!inside(join(ROOT, sourceRoot), join(ROOT, target))) continue
+      const key = file + '->' + target
+      if (edges.has(key)) continue
+      edges.add(key)
+      const to = layerOf(target, layers as any)
+      if (to && to.name !== from.name) crossLayerEdges += 1
+    }
+  }
+  const localEdges = edges.size
+  const since = String(days) + ' days ago'
+  const changed = gitOr(['log', '--since=' + since, '--name-only', '--pretty=format:'])
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(packagePath))
+  const hotspotMap = new Map<string, number>()
+  for (const file of changed) hotspotMap.set(file, (hotspotMap.get(file) || 0) + 1)
+  const hotspots = [...hotspotMap.entries()]
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, 10)
+    .map(([path, changes]) => ({ path, changes }))
+  const blocks = gitOr(['log', '--since=' + since, '--name-only', '--pretty=format:__COMMIT__'])
+    .split('__COMMIT__')
+    .map((block) =>
+      [
+        ...new Set(
+          block
+            .split('\n')
+            .map((line) => line.trim())
+            .filter((line) => line.startsWith(packagePath)),
+        ),
+      ].slice(0, 30),
+    )
+    .filter((files) => files.length > 1)
+  const pairMap = new Map<string, number>()
+  for (const files of blocks) {
+    for (let left = 0; left < files.length; left += 1) {
+      for (let right = left + 1; right < files.length; right += 1) {
+        const key = files[left] + ' | ' + files[right]
+        pairMap.set(key, (pairMap.get(key) || 0) + 1)
+      }
+    }
+  }
+  const coChanges = [...pairMap.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, 10)
+    .map(([pair, count]) => {
+      const parts = pair.split(' | ')
+      return { a: parts[0] || '', b: parts[1] || '', count }
+    })
+  return {
+    kind: 'architecture-metrics',
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    window: { days, since: new Date(Date.now() - days * 86400000).toISOString() },
+    git: {
+      head: gitOr(['rev-parse', 'HEAD']).trim(),
+      branch: gitOr(['rev-parse', '--abbrev-ref', 'HEAD']).trim(),
+      dirty: gitOr(['status', '--porcelain']).trim() !== '',
+    },
+    modules: sourceFiles.length,
+    layers: layers.length,
+    localEdges,
+    crossLayerEdges,
+    crossLayerRatio:
+      localEdges === 0 ? 0 : Math.round((crossLayerEdges / localEdges) * 1000) / 1000,
+    hotspots,
+    coChanges,
+  }
+}
+
 try {
+  if (process.argv.includes('--metrics')) {
+    const index = process.argv.indexOf('--days')
+    const raw = index >= 0 ? Number(process.argv[index + 1]) : 30
+    const days = Number.isFinite(raw) && raw > 0 ? raw : 30
+    console.log(JSON.stringify(architectureMetrics(days), null, 2))
+    process.exit(0)
+  }
   checkArchitecture()
   checkNoPython()
 } catch (error) {
