@@ -73,7 +73,12 @@ function parseReport(reportJson: string): {
             exitCode: typeof entry.exitCode === 'number' ? entry.exitCode : null,
             timedOut: entry.timedOut === true,
             aborted: entry.aborted === true,
-            output: typeof entry.output === 'string' ? entry.output : '',
+            output:
+              typeof entry.output === 'string'
+                ? entry.output
+                : typeof entry.outputTail === 'string'
+                  ? entry.outputTail
+                  : '',
           },
         ]
       })

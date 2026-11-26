@@ -96,3 +96,22 @@ describe('verification record trace fallbacks', () => {
     expect(artifact[0]?.analysisVersion).toBe(3)
   })
 })
+
+describe('canonical report evidence tail', () => {
+  it('uses the bounded outputTail as the check evidence', () => {
+    const rows = traceabilityOfRecord({
+      analysis,
+      design,
+      record: record(
+        JSON.stringify({
+          scenarios: [{ scenario: '正常更新', commands: ['ac1'] }],
+          commands: [
+            { label: 'ac1', exitCode: 0, timedOut: false, aborted: false, outputTail: 'ac1 ok' },
+          ],
+        }),
+      ),
+    })
+    expect(rows[0]?.checks[0]).toMatchObject({ label: 'ac1', status: 'pass', evidence: 'ac1 ok' })
+    expect(rows[0]?.status).toBe('verified')
+  })
+})

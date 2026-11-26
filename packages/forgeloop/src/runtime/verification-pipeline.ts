@@ -620,7 +620,10 @@ export class VerificationPipeline {
       findings: input.report.findings,
       blocking: conclusion.blocking,
       scenarios: input.report.scenarios,
-      commands: input.commandRuns.map(({ output: _output, ...rest }) => rest),
+      commands: input.commandRuns.map(({ output, ...rest }) => ({
+        ...rest,
+        outputTail: output.trim().slice(0, 400),
+      })),
       controls: input.controlRuns,
       candidateIntegrity: {
         head: input.afterHead,
