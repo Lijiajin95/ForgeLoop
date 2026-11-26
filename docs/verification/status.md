@@ -11396,7 +11396,9 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 - 目标文件：`coverage-pipeline-verification`、`verification-record-trace-branches`、`verification`、
   `verification-materials`、`verification-blackbox-path`、`verification-gates`、`verification-evidence`、
   `verification-reuse`、`mutation-gap-service`、`mutation-gap-prompts` 共 151 项通过。
-- 静态检查：tsc、ESLint、提交时全量 `make commit-check` 结果见下（本轮结束前补记）。
+- 静态检查：tsc、ESLint 通过。容器 `make commit-check`（`node:26.13.0-bookworm`，镜像
+  `forgeloop-check:ev2`，检查提交 `d6a3fd3`）：273 个测试文件、2860 通过、1 跳过、0 失败，
+  逐文件覆盖率门槛全部通过；其后 main 仅增加文档提交 `65a989d`。
 
 ### 317.3 未验证与边界
 
