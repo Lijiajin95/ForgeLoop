@@ -266,7 +266,12 @@ export function computeStartupMetric(input: {
   for (const [key, admission] of admissions) {
     if (!inWindow(admission.at, input.from, input.to)) continue
     inWindowAdmissions += 1
-    const outcome = startOutcome(admission, bindings.get(key), asOfMs, requirements.get(admission.reqId))
+    const outcome = startOutcome(
+      admission,
+      bindings.get(key),
+      asOfMs,
+      requirements.get(admission.reqId),
+    )
     if (outcome.started) {
       started += 1
       waits.push(outcome.minutes)
@@ -304,7 +309,8 @@ function validCommitOf(input: {
     .filter((commit) => {
       const candidate = candidates.find(
         (item) =>
-          item.planVersion === commit.planVersion && item.candidateSha256 === commit.candidateSha256,
+          item.planVersion === commit.planVersion &&
+          item.candidateSha256 === commit.candidateSha256,
       )
       if (!candidate) return false
       const commitMs = timeOf(commit.at)
