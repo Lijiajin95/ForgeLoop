@@ -11687,6 +11687,8 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 - make check：静态通过；行为测试 274 文件、2869 项通过、1 项跳过；唯一失败为度量空态快照，已更新（de0024f）。
 - make commit-check：静态 + 覆盖率门槛通过；277 文件、2877 项通过、1 项跳过，无覆盖率错误。
 
+- 隔离 worktree 复跑 make commit-check（b573cb4）：静态通过；280 文件、2884 项通过、1 项跳过；逐文件覆盖率门槛通过，EXIT=0。此前主工作树并发时的 unhandled errors／ENOENT 为环境争用，未复现。
+
 ### 330.3 未完成
 
 - 必过场景实际执行覆盖与关键反例检出（需场景/命令/证据关联）；真实运行与演练样本区分；页面实机核对（两份快照、两组运行记录、缺数据状态）。
