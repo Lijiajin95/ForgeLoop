@@ -604,6 +604,33 @@ exports[`runtime empty-state payloads > keeps status, reliability, ops, requests
       "total": 0,
     },
   },
+  "scenarioCoverage": [
+    {
+      "current": 0,
+      "key": "scenarios.total",
+      "previous": 0,
+    },
+    {
+      "current": 0,
+      "key": "scenarios.passed",
+      "previous": 0,
+    },
+    {
+      "current": 0,
+      "key": "scenarios.executed",
+      "previous": 0,
+    },
+    {
+      "current": 0,
+      "key": "scenarios.attempts",
+      "previous": 0,
+    },
+    {
+      "current": null,
+      "key": "scenarios.counterexample",
+      "previous": null,
+    },
+  ],
   "snapshot": {
     "ageSeconds": null,
     "availability": "missing",
