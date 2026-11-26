@@ -11533,3 +11533,18 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
      必要时让 headless 提交进程保持到需求终态；
   3. 修复后重跑真实模型全链（含部署）与前一轮未跑的自验/运维场景。
 - 第二批删除继续暂停：真实模型全链仍未通过。
+
+## 321. 真实模型 E2E 第二次运行：分析/准入通过，研发被宿主能力阻塞（2026-11-26）
+
+- 运行：`make real-model-e2e`，新增常驻 headless 宿主持有协调器（提交 `e21c817`），
+  证据目录 `reports/docker-verification/forgeloop-verify-cb6778ba-f9f2-4d27-9171-c9aa363caf23/`。
+- **真实模型完成需求提交、产品分析与系统准入**：状态 `draft → specified`，
+  `admissions=1`，准入原因“可信需求来源、有效授权与需求说明齐备；允许研发、验证并提交代码”。
+  分析不再被 disposed，说明常驻宿主保活修复有效。
+- **研发阶段阻塞**：状态 `blocked`，`blocked_reason="研发会话不可用：宿主没有 agentPresets.mount，
+无法为开发 Agent 组合编码工具"`。headless profile 缺少 agentPresets 服务，无法挂载编码工具。
+- 与脚本注释一致：headless 宿主只保证需求阶段；完整研发需要带 agent preset 的宿主（web profile）。
+  web 宿主在容器内进入工作区模式，不持有单项目协调器锁，因此常驻 headless 只能跑到准入。
+- 下一步：让完整链路跑在具备 agentPresets 的宿主上（例如给 headless profile 增加 agentPresets 插件，
+  或让 web 宿主以单项目模式启动），再重跑真实模型全链；随后才是 `real-self-e2e`、`real-ops-e2e`。
+- 第二批删除继续暂停；历史记录只读。
