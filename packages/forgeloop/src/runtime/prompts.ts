@@ -1185,6 +1185,11 @@ ${input.interfaceFacts.map((fact) => `- ${fact}`).join('\n') || '- （未发现 
 只输出一个 JSON 对象：
 {"scenarios":[{"scenario":"设计里的场景原文","checks":[{"label":"全局唯一标签","argv":["可执行程序","参数"],"expected_output":"输出中逐字出现的片段，可省略","category":"acceptance","expect_failure":false}]}]}
 
+通过校验的最小示例（仅示意结构，必须替换为真实命令）：
+{"scenarios":[{"scenario":"设计里的场景原文","checks":[
+{"label":"acceptance-main","argv":["node","verification/check.js"],"expected_output":"ok","category":"acceptance","expect_failure":false},
+{"label":"acceptance-main-counter","argv":["node","verification/check.js","--invalid"],"category":"regression","expect_failure":true}]}]}
+
 规则：
 - 每个场景必须原样返回，checks 覆盖该场景的预期；每个必过场景至少一条正向 acceptance 检查，并至少一条 \`expect_failure: true\` 的错误对照。错误对照用无效输入、缺失依赖或越权操作触发，必须真实非零退出；不得读取或修改源码来制造失败。
 - 命令总数 1 到 30 条，label 全局唯一；同一场景内合并同类检查，单场景不超过 5 条，避免为每个条目单独造命令。优先引用公开 scripts、bin 或已有测试入口，不按实现细节猜内部函数。
