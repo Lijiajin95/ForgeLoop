@@ -141,6 +141,12 @@ export interface ReliabilityRuntimeView {
 
 export type ReliabilityRuntimeCore = Omit<ReliabilityRuntimeView, 'trend' | 'recentEvents'>
 
+export interface DispatchCount {
+  readonly key: string
+  readonly current: number | null
+  readonly previous: number | null
+}
+
 export interface FailureStageCount {
   readonly stage: string
   readonly current: number
@@ -177,6 +183,7 @@ export interface ReliabilityReportView {
   readonly dev: DevMetricsView
   readonly delivery: DeliveryMetrics
   readonly failureStages: readonly FailureStageCount[]
+  readonly dispatch: readonly DispatchCount[]
   readonly warnings: readonly string[]
 }
 
@@ -290,6 +297,7 @@ export class ReliabilityDashboard {
     const snapshots = this.snapshotHistory()
     const dev = this.devMetricsOf(window, range)
     const failureStages = this.failureStagesOf(facts.rounds, range)
+    const dispatch = this.dispatchOf(range)
     const deliveryStore = this.repository.metricsStore
     const delivery = buildDeliveryMetrics({
       cutoff: asOf.toISOString(),
@@ -336,6 +344,7 @@ export class ReliabilityDashboard {
       dev,
       delivery,
       failureStages,
+      dispatch,
       warnings,
     }
   }
@@ -355,6 +364,53 @@ export class ReliabilityDashboard {
       asOf: bounded.to,
       previous: previousWindow({ from: bounded.from, to: bounded.to }),
     })
+  }
+
+  private dispatchOf(range: ReliabilityWindowRange): readonly DispatchCount[] {
+    const facts = this.repository.dispatchFacts(this.project)
+    const previousRange = previousWindow({
+      from: range.from?.toISOString() ?? null,
+      to: range.to.toISOString(),
+    })
+    const previousBounds = previousRange
+      ? { from: new Date(previousRange.from), to: new Date(previousRange.to) }
+      : null
+    const count = (predicate: (fact: { source: string; state: string; at: string }) => boolean) => {
+      let current = 0
+      let previous = 0
+      for (const fact of facts) {
+        if (withinWindow(fact.at, range.from, range.to) && predicate(fact)) current += 1
+        else if (
+          previousBounds &&
+          withinWindow(fact.at, previousBounds.from, previousBounds.to) &&
+          predicate(fact)
+        ) {
+          previous += 1
+        }
+      }
+      return { current, previous }
+    }
+    const resumed = this.repository.stopResumes(this.project)
+    let resumeCurrent = 0
+    let resumePrevious = 0
+    for (const at of resumed) {
+      if (withinWindow(at, range.from, range.to)) resumeCurrent += 1
+      else if (previousBounds && withinWindow(at, previousBounds.from, previousBounds.to)) {
+        resumePrevious += 1
+      }
+    }
+    const total = count(() => true)
+    return [
+      { key: 'requests.total', ...total },
+      { key: 'requests.autoAdvance', ...count((fact) => fact.source === 'auto-advance') },
+      { key: 'requests.autoRetry', ...count((fact) => fact.source === 'auto-retry') },
+      { key: 'requests.failed', ...count((fact) => fact.state === 'failed') },
+      { key: 'stops.resumed', current: resumeCurrent, previous: resumePrevious },
+      { key: 'dispatch.wait', current: null, previous: null },
+      { key: 'dispatch.earlyRequeue', current: null, previous: null },
+      { key: 'dispatch.duplicate', current: null, previous: null },
+      { key: 'dispatch.retryExhausted', current: null, previous: null },
+    ]
   }
 
   private failureStagesOf(

@@ -1612,6 +1612,18 @@ window.__ModuleLoader__.load({
       'ops.obs.alert_error': '告警失败',
       'reliability.title': '度量',
       'reliability.dev.title': '研发过程',
+      'reliability.dispatch.title': '派发与重试',
+      'reliability.dispatch.empty': '当前窗口没有派发记录',
+      'reliability.dispatch.notCollected': '未采集',
+      'reliability.dispatch.total': '派发请求',
+      'reliability.dispatch.autoAdvance': '自动推进（auto-advance）',
+      'reliability.dispatch.autoRetry': '自动重排（auto-retry）',
+      'reliability.dispatch.failed': '失败请求',
+      'reliability.dispatch.resumed': '显式恢复',
+      'reliability.dispatch.wait': '派发等待',
+      'reliability.dispatch.earlyRequeue': '提前重排',
+      'reliability.dispatch.duplicate': '重复派发',
+      'reliability.dispatch.retryExhausted': '重试耗尽',
       'reliability.delivery.title': '交付与准出',
       'reliability.delivery.accepted': '受理需求',
       'reliability.delivery.delivered': '可安装交付',
@@ -2504,6 +2516,18 @@ window.__ModuleLoader__.load({
       'ops.obs.alert_error': 'Alert failed',
       'reliability.title': 'Metrics',
       'reliability.dev.title': 'Development',
+      'reliability.dispatch.title': 'Dispatch and retries',
+      'reliability.dispatch.empty': 'No dispatch records in this window',
+      'reliability.dispatch.notCollected': 'Not collected',
+      'reliability.dispatch.total': 'Dispatch requests',
+      'reliability.dispatch.autoAdvance': 'Auto advance',
+      'reliability.dispatch.autoRetry': 'Auto retry',
+      'reliability.dispatch.failed': 'Failed requests',
+      'reliability.dispatch.resumed': 'Explicit resumes',
+      'reliability.dispatch.wait': 'Dispatch wait',
+      'reliability.dispatch.earlyRequeue': 'Early requeue',
+      'reliability.dispatch.duplicate': 'Duplicate dispatch',
+      'reliability.dispatch.retryExhausted': 'Retries exhausted',
       'reliability.delivery.title': 'Delivery and release',
       'reliability.delivery.accepted': 'Accepted requirements',
       'reliability.delivery.delivered': 'Installable deliveries',
@@ -10281,6 +10305,67 @@ window.__ModuleLoader__.load({
               ),
             )
           })(report.failureStages),
+          (function dispatchSection(rows) {
+            if (!Array.isArray(rows)) return null
+            const labels = {
+              'requests.total': t('reliability.dispatch.total'),
+              'requests.autoAdvance': t('reliability.dispatch.autoAdvance'),
+              'requests.autoRetry': t('reliability.dispatch.autoRetry'),
+              'requests.failed': t('reliability.dispatch.failed'),
+              'stops.resumed': t('reliability.dispatch.resumed'),
+              'dispatch.wait': t('reliability.dispatch.wait'),
+              'dispatch.earlyRequeue': t('reliability.dispatch.earlyRequeue'),
+              'dispatch.duplicate': t('reliability.dispatch.duplicate'),
+              'dispatch.retryExhausted': t('reliability.dispatch.retryExhausted'),
+            }
+            const show = (value) =>
+              value === null || value === undefined
+                ? t('reliability.dispatch.notCollected')
+                : String(value)
+            const delta = (row) =>
+              row.current === null || row.previous === null
+                ? '—'
+                : String(row.current - row.previous)
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.dispatch.title')),
+              ),
+              h(
+                'table',
+                { className: 'flb-rel-table' },
+                h(
+                  'thead',
+                  null,
+                  h(
+                    'tr',
+                    null,
+                    h('th', null, t('reliability.dev.metric')),
+                    h('th', null, t('reliability.dev.current')),
+                    h('th', null, t('reliability.dev.baseline')),
+                    h('th', null, t('reliability.dev.delta')),
+                  ),
+                ),
+                h(
+                  'tbody',
+                  null,
+                  rows.map((row) =>
+                    h(
+                      'tr',
+                      { key: row.key },
+                      h('td', null, labels[row.key] || row.key),
+                      h('td', null, show(row.current)),
+                      h('td', null, show(row.previous)),
+                      h('td', null, delta(row)),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          })(report.dispatch),
           (function deliverySection(value) {
             if (!value) return null
             const groups = Array.isArray(value.groups) ? value.groups : []

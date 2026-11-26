@@ -24,6 +24,32 @@ function parseChecks(value: string): unknown[] {
 }
 
 export class ReliabilityStore extends OpsStore {
+  dispatchFacts(project: string): Array<{
+    source: string
+    state: string
+    at: string
+  }> {
+    return this.db
+      .prepare('SELECT source, state, created_at FROM service_requests WHERE project = ?')
+      .all(project)
+      .map((row: Row) => ({
+        source: text(row, 'source'),
+        state: text(row, 'state'),
+        at: text(row, 'created_at'),
+      }))
+  }
+
+  stopResumes(project: string): string[] {
+    return this.db
+      .prepare(
+        `SELECT s.resumed_at FROM requirement_stops s
+         JOIN requirements r ON r.req_id = s.req_id
+         WHERE r.project = ? AND s.resumed_at != ''`,
+      )
+      .all(project)
+      .map((row: Row) => text(row, 'resumed_at'))
+  }
+
   devMetricFacts(project: string): DevMetricFacts {
     const admissions = this.db
       .prepare(
