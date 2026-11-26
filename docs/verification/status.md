@@ -11477,3 +11477,22 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 - 仍是 DSH headless 运行，**不是 Web 产品页点击验收**；
 - 发布由运行时组件执行，未走完整服务重试/取消路径（该路径由受控测试覆盖）；
 - 全量 `make check` / `commit-check` 未运行。
+
+## 318. 第二批前置：Docker 验收环境修复与无模型 E2E（2026-11-26）
+
+来源：所有者授权使用 Docker 隔离环境完成真实模型全链验收。先把 Docker 验收入口跑通。
+
+- **修复 1（`571fc7c`）**：`scripts/docker/verification/Dockerfile` 的 profile 预装步骤在 `set -u` 下
+  直接展开未设置的 `NPM_REGISTRY`，无自定义 registry 时镜像构建失败（`NPM_REGISTRY: parameter not set`）；
+  改为 `${NPM_REGISTRY:-}`。`node:26.13.0-bookworm-slim` 内复现旧写法报错。
+- **修复 2（`01dcdc0`）**：日志升级为滚动 `plugin*.log` 后，`e2e-board` 仍等待
+  `records/logs/plugin.log`，Docker 容器内 30 秒超时；改为等待并读取最新的 `plugin*.log`，
+  删除不再使用的 `waitForFile`。
+- **无模型 E2E 通过**：`make e2e`（Docker、`--network none`）两个脚本均通过：
+  `e2e` 安装隔离 profile 并核对 DSH 装载；`e2e-board` 校验看板租户、工作区标题与租户日志落盘。
+  证据：`reports/docker-verification/forgeloop-verify-244b6078-6c07-4430-8f81-0c6ff3c7fbd9/scenario.json`
+  （`e2e`、`e2e-board` 退出码均为 0）。
+- **真实模型仍缺凭据**：`real-model-e2e`/`real-self-e2e`/`real-ops-e2e` 需要专用
+  `FORGELOOP_TEST_DEEPSEEK_API_KEY`（或 `FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY` + 测试补丁），
+  且模型出站代理只允许 `api.deepseek.com` 与 Qwen Token Plan 域名；当前环境未设置这些变量，
+  opencode-go 不在代理白名单内。因此真实模型全链验收尚未运行，第二批删除仍未执行。
