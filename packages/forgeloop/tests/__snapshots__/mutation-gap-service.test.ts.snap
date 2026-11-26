@@ -326,6 +326,136 @@ exports[`runtime empty-state payloads > keeps status, reliability, ops, requests
 
 exports[`runtime empty-state payloads > keeps status, reliability, ops, requests and directory payloads stable > reliability-empty 1`] = `
 {
+  "delivery": {
+    "cutoff": "TIME",
+    "durations": {
+      "delivered": [],
+      "medianMinutes": null,
+      "p90Minutes": null,
+      "pending": [],
+      "samples": 0,
+    },
+    "groups": [],
+    "interventions": {
+      "requirements": [],
+      "totalMinutes": 0,
+      "totalRequirements": 0,
+      "unknownCount": 0,
+    },
+  },
+  "dev": {
+    "commit": {
+      "completed": {
+        "denominator": 0,
+        "numerator": 0,
+        "state": "not-run",
+        "value": null,
+      },
+      "cycle": {
+        "p50Minutes": null,
+        "p90Minutes": null,
+        "samples": 0,
+        "state": "not-run",
+      },
+      "pending": [],
+      "state": "not-run",
+    },
+    "definitionVersion": 1,
+    "firstPass": {
+      "environmentBlocked": 0,
+      "noResult": 0,
+      "passed": {
+        "denominator": 0,
+        "numerator": 0,
+        "state": "not-run",
+        "value": null,
+      },
+      "state": "not-run",
+    },
+    "manual": {
+      "minutes": 0,
+      "rate": {
+        "denominator": 0,
+        "numerator": 0,
+        "state": "not-run",
+        "value": null,
+      },
+      "requirements": [],
+      "samples": 0,
+      "state": "not-run",
+      "unknownDuration": 0,
+    },
+    "previous": null,
+    "startup": {
+      "notStarted": [],
+      "started": {
+        "denominator": 0,
+        "numerator": 0,
+        "state": "not-run",
+        "value": null,
+      },
+      "state": "not-run",
+      "waits": {
+        "p50Minutes": null,
+        "p90Minutes": null,
+        "samples": 0,
+        "state": "not-run",
+      },
+    },
+    "window": {
+      "from": null,
+      "key": "all",
+      "to": "TIME",
+    },
+  },
+  "dispatch": [
+    {
+      "current": 0,
+      "key": "requests.total",
+      "previous": 0,
+    },
+    {
+      "current": 0,
+      "key": "requests.autoAdvance",
+      "previous": 0,
+    },
+    {
+      "current": 0,
+      "key": "requests.autoRetry",
+      "previous": 0,
+    },
+    {
+      "current": 0,
+      "key": "requests.failed",
+      "previous": 0,
+    },
+    {
+      "current": 0,
+      "key": "stops.resumed",
+      "previous": 0,
+    },
+    {
+      "current": null,
+      "key": "dispatch.wait",
+      "previous": null,
+    },
+    {
+      "current": null,
+      "key": "dispatch.earlyRequeue",
+      "previous": null,
+    },
+    {
+      "current": null,
+      "key": "dispatch.duplicate",
+      "previous": null,
+    },
+    {
+      "current": null,
+      "key": "dispatch.retryExhausted",
+      "previous": null,
+    },
+  ],
+  "failureStages": [],
   "generatedAt": "TIME",
   "history": {
     "sampleLimit": 24,
