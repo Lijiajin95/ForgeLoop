@@ -243,7 +243,7 @@ describe('delivery independence', () => {
     runtime.deliveryHandoff = {
       tick: async () => {
         calls.push('tick')
-        return { built: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
+        return { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
       },
     } as unknown as typeof runtime.deliveryHandoff
     runtime.deployments = {

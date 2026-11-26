@@ -380,8 +380,10 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    `approval` 进入 `awaiting_approval` 或自动 apply；intent 可显式指定需求，省略时用 target 的
    默认需求，门禁按该需求校验当前版本、系统准入、候选、独立测试、业务终审与受控提交。
    人类验收只对 `approval: "owner"` 目标必需；`auto` 目标由 target 配置授权，不能用验收记录
-   替代系统交付判定。`autoDeliver` 目标在普通需求受控提交后由协调器自动构建、提议并（auto 时）
-   apply，再由协调器执行 `status` 核对；owner 目标停在 `awaiting_approval` 等真实决定。
+   替代系统交付判定。`autoDeliver` 目标在普通需求受控提交后由协调器自动构建：owner 目标构建成功后
+   先记为 `awaiting_acceptance`，收到与当前制品匹配的真实验收后才创建一次部署提议并进入
+   `awaiting_approval`，所有者批准后才安装；`auto` 目标直接提议并（auto 时）apply。两种目标都由
+   协调器在安装后执行 `status` 核对，核对通过登记可安装交付并触发原运维事件复核。
    `delivery_handoffs` 按需求+候选+target 持久化交接状态，重复轮询与宿主重启不重复构建/安装。
    `delivery_rechecks` 单独记录“原事件复核”，部署核对完成与复核完成互不覆盖：复核抛异常或宿主
    重启后仍会续跑，已完成的不会被重开。
