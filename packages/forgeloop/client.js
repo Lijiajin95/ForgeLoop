@@ -1612,6 +1612,25 @@ window.__ModuleLoader__.load({
       'ops.obs.alert_error': '告警失败',
       'reliability.title': '度量',
       'reliability.dev.title': '研发过程',
+      'reliability.compare.title': '质量与架构对比',
+      'reliability.compare.current': '当前快照',
+      'reliability.compare.baseline': '基准快照',
+      'reliability.compare.metric': '指标',
+      'reliability.compare.delta': '变化',
+      'reliability.compare.commit': '提交',
+      'reliability.compare.generatedAt': '生成时间',
+      'reliability.compare.missing': '未采集',
+      'reliability.compare.sameSnapshot': '当前与基准是同一份快照',
+      'reliability.compare.needTwo': '至少需要两份历史快照才能对比',
+      'reliability.compare.gates': '门禁通过率',
+      'reliability.compare.gatesFail': '门禁失败数',
+      'reliability.compare.testsPassed': '测试通过',
+      'reliability.compare.testsFailed': '测试失败',
+      'reliability.compare.testsSkipped': '测试跳过',
+      'reliability.compare.lines': '行覆盖',
+      'reliability.compare.functions': '函数覆盖',
+      'reliability.compare.branches': '分支覆盖',
+      'reliability.compare.mutation': '变异得分',
       'reliability.dev.metric': '指标',
       'reliability.dev.current': '当前',
       'reliability.dev.baseline': '基准',
@@ -2467,6 +2486,25 @@ window.__ModuleLoader__.load({
       'ops.obs.alert_error': 'Alert failed',
       'reliability.title': 'Metrics',
       'reliability.dev.title': 'Development',
+      'reliability.compare.title': 'Quality and architecture comparison',
+      'reliability.compare.current': 'Current snapshot',
+      'reliability.compare.baseline': 'Baseline snapshot',
+      'reliability.compare.metric': 'Metric',
+      'reliability.compare.delta': 'Delta',
+      'reliability.compare.commit': 'Commit',
+      'reliability.compare.generatedAt': 'Generated at',
+      'reliability.compare.missing': 'Not collected',
+      'reliability.compare.sameSnapshot': 'Current and baseline are the same snapshot',
+      'reliability.compare.needTwo': 'At least two snapshots are required for comparison',
+      'reliability.compare.gates': 'Gate pass rate',
+      'reliability.compare.gatesFail': 'Failed gates',
+      'reliability.compare.testsPassed': 'Tests passed',
+      'reliability.compare.testsFailed': 'Tests failed',
+      'reliability.compare.testsSkipped': 'Tests skipped',
+      'reliability.compare.lines': 'Line coverage',
+      'reliability.compare.functions': 'Function coverage',
+      'reliability.compare.branches': 'Branch coverage',
+      'reliability.compare.mutation': 'Mutation score',
       'reliability.dev.metric': 'Metric',
       'reliability.dev.current': 'Current',
       'reliability.dev.baseline': 'Baseline',
@@ -9581,6 +9619,8 @@ window.__ModuleLoader__.load({
       function ReliabilityPane(props) {
         const t = props.t
         const report = props.data
+        const [compareCurrent, setCompareCurrent] = React.useState(0)
+        const [compareBaseline, setCompareBaseline] = React.useState(1)
         if (!report) {
           return h(
             'main',
@@ -10146,6 +10186,144 @@ window.__ModuleLoader__.load({
                   ),
             )
           })(report.dev),
+          (function compareSection(points) {
+            if (!Array.isArray(points) || points.length === 0) return null
+            if (points.length < 2) {
+              return h(
+                'section',
+                { className: 'flb-rel-section' },
+                h(
+                  'div',
+                  { className: 'flb-rel-section-head' },
+                  h('span', { className: 'flb-rel-section-title' }, t('reliability.compare.title')),
+                ),
+                h('div', { className: 'flb-rel-empty' }, t('reliability.compare.needTwo')),
+              )
+            }
+            const currentIndex = Math.min(compareCurrent, points.length - 1)
+            const baselineIndex = Math.min(compareBaseline, points.length - 1)
+            const currentPoint = points[currentIndex]
+            const baselinePoint = points[baselineIndex]
+            const same = currentPoint === baselinePoint
+            const valueOf = (point, key, unit) => {
+              const gates = point.gates || {}
+              const tests = point.tests || {}
+              const coverage = point.coverage || {}
+              const mutation = point.mutation || {}
+              if (key === 'gates.rate') {
+                const pass = gates.pass || 0
+                const fail = gates.fail || 0
+                return pass + fail === 0 ? null : pass / (pass + fail)
+              }
+              if (key === 'gates.fail') return gates.fail ?? null
+              if (key === 'tests.passed') return tests.passed ?? null
+              if (key === 'tests.failed') return tests.failed ?? null
+              if (key === 'tests.skipped') return tests.skipped ?? null
+              if (key === 'coverage.lines') return coverage.lines ?? null
+              if (key === 'coverage.functions') return coverage.functions ?? null
+              if (key === 'coverage.branches') return coverage.branches ?? null
+              if (key === 'mutation.score') return mutation.score ?? null
+              return null
+            }
+            const show = (value, unit) =>
+              value === null || value === undefined
+                ? t('reliability.compare.missing')
+                : unit === 'ratio' || unit === 'percent'
+                  ? `${Math.round(value * 10) / 10}%`
+                  : String(value)
+            const delta = (current, baseline, unit) => {
+              if (current === null || baseline === null) return '—'
+              const diff =
+                unit === 'ratio'
+                  ? Math.round((current - baseline) * 1000) / 10
+                  : Math.round((current - baseline) * 10) / 10
+              if (diff === 0) return unit === 'count' ? '0' : '0 pp'
+              const suffix = unit === 'count' ? '' : ' pp'
+              return `${diff > 0 ? '+' : ''}${diff}${suffix}`
+            }
+            const rows = [
+              { key: 'gates.rate', label: t('reliability.compare.gates'), unit: 'ratio' },
+              { key: 'gates.fail', label: t('reliability.compare.gatesFail'), unit: 'count' },
+              { key: 'tests.passed', label: t('reliability.compare.testsPassed'), unit: 'count' },
+              { key: 'tests.failed', label: t('reliability.compare.testsFailed'), unit: 'count' },
+              { key: 'tests.skipped', label: t('reliability.compare.testsSkipped'), unit: 'count' },
+              { key: 'coverage.lines', label: t('reliability.compare.lines'), unit: 'percent' },
+              {
+                key: 'coverage.functions',
+                label: t('reliability.compare.functions'),
+                unit: 'percent',
+              },
+              {
+                key: 'coverage.branches',
+                label: t('reliability.compare.branches'),
+                unit: 'percent',
+              },
+              { key: 'mutation.score', label: t('reliability.compare.mutation'), unit: 'percent' },
+            ]
+            const select = (value, onChange) =>
+              h(
+                'select',
+                {
+                  className: 'flb-card-action',
+                  value: String(value),
+                  onChange: (event) => onChange(Number(event.target.value)),
+                },
+                points.map((point, index) =>
+                  h(
+                    'option',
+                    { key: index, value: String(index) },
+                    `${(point.commit || '').slice(0, 12) || '—'} · ${point.generatedAt}`,
+                  ),
+                ),
+              )
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.compare.title')),
+                h('span', { className: 'flb-rel-section-meta' }, t('reliability.compare.current')),
+                select(currentIndex, setCompareCurrent),
+                h('span', { className: 'flb-rel-section-meta' }, t('reliability.compare.baseline')),
+                select(baselineIndex, setCompareBaseline),
+              ),
+              same
+                ? h('div', { className: 'flb-rel-empty' }, t('reliability.compare.sameSnapshot'))
+                : h(
+                    'table',
+                    { className: 'flb-rel-table' },
+                    h(
+                      'thead',
+                      null,
+                      h(
+                        'tr',
+                        null,
+                        h('th', null, t('reliability.compare.metric')),
+                        h('th', null, t('reliability.compare.current')),
+                        h('th', null, t('reliability.compare.baseline')),
+                        h('th', null, t('reliability.compare.delta')),
+                      ),
+                    ),
+                    h(
+                      'tbody',
+                      null,
+                      rows.map((row) => {
+                        const current = valueOf(currentPoint, row.key, row.unit)
+                        const baseline = valueOf(baselinePoint, row.key, row.unit)
+                        return h(
+                          'tr',
+                          { key: row.key },
+                          h('td', null, row.label),
+                          h('td', null, show(current, row.unit)),
+                          h('td', null, show(baseline, row.unit)),
+                          h('td', null, delta(current, baseline, row.unit)),
+                        )
+                      }),
+                    ),
+                  ),
+            )
+          })(report.history && report.history.snapshots),
           qualityReady
             ? h(
                 'div',
