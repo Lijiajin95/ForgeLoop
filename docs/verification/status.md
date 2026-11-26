@@ -11716,3 +11716,15 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 - 阻塞判断：链路与门禁工作正常，卡在测试模型产出无法满足验证计划校验；当前可用模型为
   DeepSeek V4.1 Flash（Qwen Token Plan），未提供更强测试模型。
 - 未验证项：真实模型下独立验证通过、候选构建、部署批准与安装后核对、可安装交付登记与运维复核。
+
+## 332. 真实模型全链验收通过（2026-11-27）
+
+- 运行 `make real-model-e2e`（Docker 隔离、Qwen Token Plan 测试凭据、`FORGELOOP_REAL_MODEL_DEPLOY=1`），
+  证据 `reports/docker-verification/forgeloop-verify-e41f8908-76d8-4a16-a928-c7b486b5d2e0/`，
+  `scenario.json` 退出码 0。
+- 真实模型走通：需求提交 → 准入 → 规划 → 研发 → 独立验证 v1（verdict=pass）→ 受控提交
+  `c5d6254fd352` → 部署 `dep-3d6166a0-1a6a-4b18-aa3f-ba7fca6ecb27`（制品 `7185c3ccf6c2`）；
+  脚本输出“验证路径：independent；verdict=pass”“部署 OK”“完成准入、研发、验证与受控提交”。
+- 关键使能：`2ecc986` 在同一测试会话内对执行准备计划做一次校验反馈修复；配置部署目标后
+  `830e111` 强制独立验证，避免 self 提交后无法构建。
+- 未验证项：真实模型下的 owner 验收→待批准→安装流程（本次为 auto 目标部署核对）。
