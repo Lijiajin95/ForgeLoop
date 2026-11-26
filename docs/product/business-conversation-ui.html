@@ -1,0 +1,1713 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ForgeLoop · 业务对话设计稿</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --paper: #fff;
+        --canvas: #f3f6f8;
+        --ink: #202b36;
+        --muted: #586b7b;
+        --line: #dce4e8;
+        --accent: #006e63;
+        --accent-ink: #00584f;
+        --selected: #e7f3f0;
+        --warning: #82531b;
+        --warning-bg: #fff4e4;
+        --focus: #08796d;
+        font-family: 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+        font-size: 14px;
+        color: var(--ink);
+        background: var(--paper);
+      }
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      button,
+      select,
+      textarea,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:disabled {
+        cursor: default;
+      }
+      a {
+        color: var(--accent-ink);
+        text-underline-offset: 4px;
+      }
+      :focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 3px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      .app {
+        height: 100vh;
+        height: 100dvh;
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+      }
+      .topbar {
+        min-height: 64px;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        gap: 16px;
+        padding: 0 28px;
+        border-bottom: 1px solid var(--line);
+        background: var(--paper);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 17px;
+        white-space: nowrap;
+      }
+      .mark {
+        width: 28px;
+        height: 28px;
+        flex: none;
+        display: grid;
+        place-items: center;
+        border-radius: 8px;
+        background: #113c39;
+      }
+      .mark::before {
+        content: '';
+        width: 11px;
+        height: 13px;
+        border-top: 3px solid #fff;
+        border-bottom: 3px solid #fff;
+        transform: skewX(-25deg);
+      }
+      .navigation {
+        display: flex;
+        gap: 27px;
+        align-self: stretch;
+      }
+      .navigation > * {
+        display: flex;
+        align-items: center;
+        position: relative;
+        white-space: nowrap;
+        text-decoration: none;
+        color: var(--muted);
+      }
+      .navigation [aria-current] {
+        font-weight: 650;
+        color: var(--accent-ink);
+      }
+      .navigation [aria-current]::after {
+        position: absolute;
+        content: '';
+        inset: auto 0 -1px;
+        height: 2px;
+        background: var(--accent);
+      }
+      .top-tools {
+        justify-self: end;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .prototype {
+        font-size: 12px;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .action,
+      .quiet,
+      .primary,
+      .action-link {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-height: 34px;
+        padding: 5px 11px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--paper);
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .action:hover,
+      .quiet:hover,
+      .action-link:hover {
+        background: var(--canvas);
+      }
+      .quiet {
+        color: var(--muted);
+        border-color: transparent;
+        background: transparent;
+      }
+      .action-link {
+        color: var(--accent-ink);
+      }
+      .primary {
+        color: #fff;
+        border-color: var(--accent);
+        background: var(--accent);
+        min-width: 68px;
+      }
+      .primary:hover {
+        background: var(--accent-ink);
+      }
+      .primary:disabled {
+        border-color: #ccdedb;
+        background: #ccdedb;
+        color: #365b56;
+      }
+      .search-icon {
+        width: 13px;
+        height: 13px;
+        border: 1.5px solid;
+        border-radius: 50%;
+        position: relative;
+        flex: none;
+      }
+      .search-icon::after {
+        content: '';
+        width: 5px;
+        height: 1.5px;
+        position: absolute;
+        bottom: -2px;
+        right: -4px;
+        background: currentColor;
+        transform: rotate(45deg);
+      }
+      .workspace {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 49%);
+        min-height: 0;
+      }
+      .workspace:not(:has(.preview-sidebar:not([hidden]))) {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .conversation {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        min-width: 0;
+        min-height: 0;
+      }
+      .measure {
+        width: min(100% - 80px, 760px);
+        margin-inline: auto;
+      }
+      .thread-head {
+        padding-block: 28px 17px;
+        border-bottom: 1px solid var(--line);
+      }
+      .thread-head h1 {
+        margin: 0;
+        font-size: clamp(21px, 2.1vw, 28px);
+        font-weight: 700;
+        letter-spacing: -0.027em;
+      }
+      .thread-head .measure {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .task-link {
+        color: var(--muted);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .transcript {
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      .messages {
+        padding: 16px 0 4px;
+      }
+      .date {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        color: var(--muted);
+        font-size: 11px;
+        margin: 1px 0 19px 48px;
+      }
+      .date::after {
+        content: '';
+        height: 1px;
+        background: var(--line);
+        flex: 1;
+        opacity: 0.7;
+      }
+      .post {
+        display: grid;
+        grid-template-columns: 34px minmax(0, 1fr);
+        align-items: start;
+        gap: 14px;
+        padding-bottom: 21px;
+        border-radius: 5px;
+        scroll-margin-block: 14px;
+      }
+      .post.marked {
+        background: var(--selected);
+      }
+      .avatar {
+        width: 32px;
+        height: 32px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        font-size: 13px;
+        font-weight: 650;
+        color: #3d5466;
+        background: #eaf0f4;
+      }
+      .avatar.agent {
+        background: #113c39;
+        color: #fff;
+        font-family: 'Geist', system-ui, sans-serif;
+        font-size: 17px;
+      }
+      .byline {
+        display: flex;
+        align-items: baseline;
+        gap: 9px;
+        margin: 0 0 4px;
+        font-size: 13px;
+      }
+      .byline time {
+        color: var(--muted);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+      }
+      .body-text {
+        margin: 0;
+        font-size: 15px;
+        line-height: 1.75;
+        overflow-wrap: anywhere;
+      }
+      #added-messages .body-text {
+        white-space: pre-wrap;
+      }
+      .reference {
+        background: none;
+        border: 0;
+        border-block-end: 1px solid var(--line);
+        width: 100%;
+        min-height: 41px;
+        margin-top: 8px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 9px;
+        align-items: center;
+        padding: 6px 8px 6px 10px;
+        text-align: start;
+        color: var(--accent-ink);
+      }
+      .reference:hover,
+      .reference[aria-pressed='true'] {
+        background: var(--selected);
+      }
+      .reference[aria-pressed='true'] {
+        box-shadow: inset 2px 0 var(--accent);
+        border-color: transparent;
+        border-radius: 4px;
+      }
+      .filename {
+        font-weight: 620;
+        overflow-wrap: anywhere;
+      }
+      .file-icon {
+        width: 12px;
+        height: 15px;
+        border: 1px solid currentColor;
+        border-radius: 2px;
+        position: relative;
+        flex: none;
+      }
+      .file-icon::after {
+        content: '';
+        position: absolute;
+        inset: 4px 2px auto;
+        height: 1px;
+        background: currentColor;
+        box-shadow: 0 3px currentColor;
+      }
+      .file-meta {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .reference-cue {
+        margin-inline-start: auto;
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .question {
+        margin-top: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 12px;
+        color: var(--muted);
+        line-height: 1.55;
+      }
+      .text-button {
+        padding: 2px 0;
+        border: 0;
+        background: none;
+        color: var(--accent-ink);
+        text-decoration: underline;
+        text-underline-offset: 4px;
+        font-weight: 600;
+      }
+      .text-button:disabled {
+        color: var(--muted);
+        text-decoration: none;
+      }
+      .composer-area {
+        padding: 12px 0 18px;
+        background: var(--paper);
+        border-top: 1px solid var(--line);
+      }
+      .composer {
+        border: 1px solid #bfcdd2;
+        border-radius: 11px;
+        padding: 10px;
+        box-shadow: 0 3px 14px #1b3a4710;
+      }
+      .composer:focus-within {
+        border-color: #749e96;
+      }
+      .draft-context {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        line-height: 1.35;
+        background: var(--selected);
+        color: var(--accent-ink);
+        border-radius: 5px;
+        padding: 4px 7px 4px 10px;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      .draft-context + .draft-context {
+        margin-top: 5px;
+      }
+      .draft-context .quiet {
+        padding: 0 6px;
+        min-height: 27px;
+        color: inherit;
+        flex: none;
+      }
+      .composer textarea {
+        display: block;
+        width: 100%;
+        resize: none;
+        min-height: 51px;
+        padding: 7px 4px 4px;
+        margin: 0 0 3px;
+        border: 0;
+        background: transparent;
+        outline: none;
+        line-height: 1.6;
+      }
+      .composer textarea::placeholder {
+        color: var(--muted);
+      }
+      .composer-tools {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+      }
+      .composer-tools .quiet {
+        padding-inline: 4px;
+        font-weight: 550;
+      }
+      .composer-tools .primary {
+        margin-inline-start: auto;
+      }
+      .composer-tools select,
+      .pane-toolbar select {
+        border: 1px solid transparent;
+        background: var(--canvas);
+        border-radius: 6px;
+        padding: 6px;
+        font-size: 12px;
+        max-width: 100%;
+      }
+      .action-note {
+        margin: 6px 1px 0;
+        font-size: 12px;
+        color: var(--warning);
+      }
+      .preview-sidebar {
+        min-height: 0;
+        min-width: 0;
+        border-left: 1px solid var(--line);
+      }
+      .preview-pane {
+        height: 100%;
+        display: grid;
+        grid-template-rows: auto auto minmax(0, 1fr) auto;
+        min-height: 0;
+        background: var(--canvas);
+      }
+      .pane-head,
+      .pane-toolbar,
+      .pane-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        padding: 12px clamp(14px, 2.15vw, 30px);
+        background: var(--paper);
+        border-bottom: 1px solid var(--line);
+      }
+      .pane-head h2 {
+        margin: 0;
+        font-size: 16px;
+      }
+      .pane-head .quiet {
+        min-height: 29px;
+      }
+      .pane-toolbar {
+        padding-block: 11px;
+      }
+      .pane-title {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+      }
+      .pane-title strong {
+        font-size: 14px;
+        overflow-wrap: anywhere;
+      }
+      .pane-title small {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .pane-controls {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .segments {
+        display: inline-flex;
+        gap: 2px;
+        padding: 2px;
+        background: var(--canvas);
+        border-radius: 7px;
+      }
+      .segments button {
+        border: 0;
+        min-height: 29px;
+        padding: 3px 9px;
+        background: transparent;
+        border-radius: 5px;
+        color: var(--muted);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .segments button[aria-pressed='true'] {
+        color: var(--ink);
+        background: var(--paper);
+        box-shadow: 0 1px 3px #18334525;
+        font-weight: 650;
+      }
+      .preview-scroll {
+        padding: 27px clamp(14px, 2.15vw, 30px);
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      .sample,
+      .attachment-view {
+        background: var(--paper);
+        border: 1px solid #cbd7dc;
+        border-radius: 10px;
+        box-shadow: 0 4px 18px #22434d0f;
+        max-width: 720px;
+        margin-inline: auto;
+      }
+      .sample {
+        min-width: 465px;
+        overflow: hidden;
+      }
+      .sample[data-device='phone'] {
+        min-width: 0;
+        width: min(100%, 344px);
+      }
+      .mini-head {
+        background: #f9fbfc;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 11px 16px;
+      }
+      .mini-head .brand {
+        font-size: 14px;
+        gap: 7px;
+      }
+      .mini-head .mark {
+        width: 21px;
+        height: 21px;
+        border-radius: 5px;
+      }
+      .mini-head .mark::before {
+        transform: skewX(-25deg) scale(0.7);
+      }
+      .mini-head small {
+        color: var(--muted);
+      }
+      .mini-body {
+        padding: 17px 16px 18px;
+      }
+      .preview-nav {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding-bottom: 13px;
+        flex-wrap: wrap;
+      }
+      .preview-nav .text-button {
+        margin-inline-start: auto;
+        font-size: 12px;
+      }
+      .preview-nav .text-button[aria-pressed='true'] {
+        font-weight: 750;
+        text-decoration-thickness: 2px;
+      }
+      .req-line {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 14px;
+      }
+      .req-line strong {
+        font-size: 14px;
+        line-height: 1.45;
+      }
+      .state {
+        display: inline-block;
+        font-size: 11px;
+        line-height: 1.4;
+        color: #135582;
+        background: #e8f1f8;
+        padding: 3px 6px;
+        border-radius: 4px;
+        white-space: nowrap;
+      }
+      .state.ready {
+        color: var(--accent-ink);
+        background: var(--selected);
+      }
+      .state.waiting {
+        color: var(--warning);
+        background: var(--warning-bg);
+      }
+      .stage-strip {
+        display: none;
+        gap: 5px;
+        flex-wrap: wrap;
+        border-bottom: 1px solid var(--line);
+        padding-bottom: 9px;
+        margin-bottom: 10px;
+      }
+      .sample[data-version='v2'][data-device='phone'] .stage-strip {
+        display: flex;
+      }
+      .stage-strip button {
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        color: var(--muted);
+        font-size: 10px;
+        padding: 4px;
+      }
+      .stage-strip button[aria-pressed='true'] {
+        border-color: var(--accent);
+        color: var(--accent-ink);
+        background: var(--selected);
+      }
+      .stage-group {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .stage {
+        min-width: 0;
+        padding: 10px 9px;
+        border: 1px solid var(--line);
+        background: transparent;
+        font-size: 11px;
+        line-height: 1.5;
+        text-align: start;
+        color: var(--muted);
+      }
+      .stage + .stage {
+        margin-left: -1px;
+      }
+      .stage:first-child {
+        border-radius: 5px 0 0 5px;
+      }
+      .stage:last-child {
+        border-radius: 0 5px 5px 0;
+      }
+      .stage[aria-pressed='true'] {
+        border-color: var(--accent);
+        z-index: 1;
+        background: #f4fbf8;
+      }
+      .stage:hover {
+        background: var(--canvas);
+      }
+      .stage[aria-pressed='true']:hover {
+        background: #f4fbf8;
+      }
+      .stage-name {
+        display: block;
+        margin-bottom: 5px;
+        color: var(--ink);
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .stage-copy {
+        display: block;
+        margin-top: 9px;
+        overflow-wrap: anywhere;
+      }
+      .sample[data-device='phone'] .stage-group {
+        grid-template-columns: 1fr;
+      }
+      .sample[data-device='phone'] .stage {
+        border-radius: 5px;
+        margin: 0 0 5px;
+      }
+      .sample[data-device='phone'] .stage-name {
+        display: inline-block;
+        margin: 0 6px 0 0;
+      }
+      .sample[data-device='phone'] .stage-copy {
+        margin-top: 5px;
+      }
+      .preview-issue {
+        margin: 9px 0 0;
+        padding: 8px 10px;
+        border-left: 2px solid #c79143;
+        background: var(--warning-bg);
+        color: var(--warning);
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .stage-summary {
+        margin: 12px 0 0;
+        padding-block: 9px;
+        border-bottom: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.6;
+      }
+      .stage-summary strong {
+        color: var(--ink);
+        margin-inline-end: 8px;
+      }
+      .preview-list {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        font-size: 13px;
+      }
+      .preview-list li {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 10px;
+        justify-content: space-between;
+        align-items: center;
+        padding: 9px 0;
+        border-top: 1px solid var(--line);
+      }
+      .attachment-view {
+        padding: 12px;
+        overflow-wrap: anywhere;
+      }
+      .attachment-view img {
+        display: block;
+        max-width: 100%;
+        max-height: 68vh;
+        margin: auto;
+        object-fit: contain;
+      }
+      .attachment-view iframe {
+        display: block;
+        width: 100%;
+        height: min(63vh, 510px);
+        border: 0;
+      }
+      .attachment-view p {
+        margin: 0;
+        padding: 14px;
+      }
+      .pane-footer {
+        border-top: 1px solid var(--line);
+        border-bottom: 0;
+        min-height: 62px;
+      }
+      .pane-footer small {
+        display: block;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .pane-footer strong {
+        font-size: 13px;
+      }
+      dialog {
+        color: var(--ink);
+        background: var(--paper);
+        border: 1px solid var(--line);
+      }
+      dialog::backdrop {
+        background: #142b3850;
+      }
+      .preview-dialog {
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        max-height: none;
+        margin: 0;
+        border: 0;
+        padding: 0;
+      }
+      .search-dialog {
+        width: min(calc(100% - 28px), 560px);
+        border-radius: 12px;
+        box-shadow: 0 20px 76px #26394330;
+        padding: 19px;
+        max-height: 75vh;
+      }
+      .search-dialog header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }
+      .search-dialog h2 {
+        font-size: 18px;
+        margin: 0;
+      }
+      .search-dialog input {
+        display: block;
+        width: 100%;
+        padding: 9px 11px;
+        border: 1px solid #a8babf;
+        border-radius: 6px;
+        margin: 13px 0 5px;
+      }
+      .search-results > button {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        padding: 9px 4px;
+        border: 0;
+        border-bottom: 1px solid var(--line);
+        background: none;
+        gap: 4px;
+        text-align: start;
+        overflow-wrap: anywhere;
+      }
+      .search-results > button:hover {
+        background: var(--selected);
+      }
+      .search-results strong {
+        font-size: 12px;
+        color: var(--accent-ink);
+      }
+      .search-results span {
+        color: var(--muted);
+        line-height: 1.45;
+      }
+      @media (max-width: 1099px) {
+        .workspace {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .sample[data-device='desktop'] {
+          max-width: 760px;
+        }
+      }
+      @media (max-width: 570px) {
+        .topbar {
+          min-height: 56px;
+          padding-inline: 13px;
+          gap: 10px;
+        }
+        .brand {
+          font-size: 14px;
+          gap: 6px;
+        }
+        .mark {
+          width: 23px;
+          height: 23px;
+          border-radius: 6px;
+        }
+        .top-tools {
+          gap: 0;
+        }
+        .top-tools .action {
+          padding-inline: 5px;
+          border-color: transparent;
+          font-size: 12px;
+        }
+        .top-tools .search-icon,
+        .prototype {
+          display: none;
+        }
+        .navigation {
+          gap: 12px;
+        }
+        .measure {
+          width: calc(100% - 26px);
+        }
+        .thread-head {
+          padding-block: 17px 12px;
+        }
+        .thread-head .measure {
+          align-items: baseline;
+        }
+        .post {
+          grid-template-columns: 27px minmax(0, 1fr);
+          gap: 9px;
+          padding-bottom: 17px;
+        }
+        .avatar {
+          width: 26px;
+          height: 26px;
+          font-size: 12px;
+        }
+        .avatar.agent {
+          font-size: 14px;
+        }
+        .date {
+          margin-left: 36px;
+        }
+        .body-text {
+          font-size: 14px;
+        }
+        .composer-area {
+          padding-bottom: max(10px, env(safe-area-inset-bottom));
+        }
+        .composer {
+          padding: 7px;
+        }
+        .composer-tools {
+          gap: 4px;
+          flex-wrap: wrap;
+        }
+        .composer-tools .primary {
+          min-width: 56px;
+        }
+        .preview-scroll {
+          padding-block: 14px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand"><span class="mark" aria-hidden="true"></span>ForgeLoop</div>
+        <nav class="navigation" aria-label="项目导航">
+          <span aria-current="page">对话</span>
+          <a href="tiangong-workspace.html#work">天工</a>
+        </nav>
+        <div class="top-tools">
+          <span class="prototype">交互原型</span>
+          <button class="action" id="search-open" type="button">
+            <span class="search-icon" aria-hidden="true"></span>查找消息
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="conversation" aria-labelledby="thread-title">
+          <header class="thread-head">
+            <div class="measure">
+              <h1 id="thread-title">天工工作台改版</h1>
+              <a
+                class="task-link"
+                href="tiangong-workspace.html#work"
+                target="_blank"
+                rel="noopener"
+                >需求进展 ↗</a
+              >
+            </div>
+          </header>
+
+          <div class="transcript" tabindex="0" aria-label="对话记录">
+            <div class="messages measure" id="messages">
+              <div class="date"><time datetime="2026-11-26">11 月 26 日</time></div>
+
+              <article class="post" tabindex="-1" id="message-1">
+                <div class="avatar" aria-hidden="true">你</div>
+                <div>
+                  <div class="byline"><strong>你</strong><time>10:24</time></div>
+                  <p class="body-text">
+                    把工作台的产品、研发和验证放在一起。打开需求时，我想先看到验证结果和卡在哪里。
+                  </p>
+                </div>
+              </article>
+
+              <article class="post" tabindex="-1" id="message-2">
+                <div class="avatar agent" aria-hidden="true">F</div>
+                <div>
+                  <div class="byline"><strong>ForgeLoop</strong><time>10:26</time></div>
+                  <p class="body-text">
+                    我把三个阶段排在需求标题下面。点开这版，可以在需求、任务和待处理事项之间切换。
+                  </p>
+                  <button class="reference" type="button" data-open-version="v1">
+                    <span class="file-icon" aria-hidden="true"></span
+                    ><span class="filename">工作台改版.html</span> <span class="file-meta">v1</span
+                    ><span class="reference-cue">预览 ›</span>
+                  </button>
+                </div>
+              </article>
+
+              <article class="post" tabindex="-1" id="message-3">
+                <div class="avatar" aria-hidden="true">你</div>
+                <div>
+                  <div class="byline"><strong>你</strong><time>10:31</time></div>
+                  <p class="body-text">
+                    手机上也先露出验证状态。看见问题时，我想对着设计稿那个位置说怎么改。
+                  </p>
+                </div>
+              </article>
+
+              <article class="post" tabindex="-1" id="message-4">
+                <div class="avatar agent" aria-hidden="true">F</div>
+                <div>
+                  <div class="byline"><strong>ForgeLoop</strong><time>10:34</time></div>
+                  <p class="body-text">
+                    新版在手机上先显示阶段状态，验证区保留最近异常。可以选中一个区域，把位置带到回复里。
+                  </p>
+                  <button class="reference" type="button" data-open-version="v2">
+                    <span class="file-icon" aria-hidden="true"></span
+                    ><span class="filename">工作台改版.html</span> <span class="file-meta">v2</span
+                    ><span class="reference-cue">预览 ›</span>
+                  </button>
+                  <div class="question">
+                    <span id="question-text">手机上要把「需要处理」固定在顶部吗？</span>
+                    <button class="text-button" id="reply-question" type="button">
+                      回复此问题
+                    </button>
+                  </div>
+                </div>
+              </article>
+
+              <div id="added-messages"></div>
+            </div>
+          </div>
+
+          <section class="composer-area" aria-label="继续对话">
+            <form class="composer measure" id="composer">
+              <div class="draft-context" id="question-context" hidden>
+                <span>回复问题 · 手机上要把「需要处理」固定在顶部吗？</span>
+                <button class="quiet" id="clear-question" type="button" aria-label="取消回复问题">
+                  ×
+                </button>
+              </div>
+              <div class="draft-context" id="design-context" hidden>
+                <span id="design-context-label"></span>
+                <button
+                  class="quiet"
+                  id="remove-reference"
+                  type="button"
+                  aria-label="移除设计稿引用"
+                >
+                  ×
+                </button>
+              </div>
+              <label class="sr-only" for="draft">对话消息</label>
+              <textarea rows="2" id="draft" placeholder="继续讨论这条需求…"></textarea>
+              <div class="composer-tools">
+                <button class="quiet" id="attach" type="button">
+                  <span class="file-icon" aria-hidden="true"></span>添加设计稿
+                </button>
+                <input
+                  id="file-picker"
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.webp,.html,.htm"
+                  hidden
+                />
+                <select id="reply-mode" aria-label="消息用途">
+                  <option value="feedback">继续此需求</option>
+                  <option value="new">新需求</option>
+                  <option value="question" hidden>回复此问题</option>
+                </select>
+                <button class="primary" id="send" type="submit" disabled>发送</button>
+              </div>
+              <p class="action-note" id="file-error" role="alert" hidden></p>
+            </form>
+          </section>
+        </section>
+
+        <aside class="preview-sidebar" aria-label="设计稿预览" hidden>
+          <section class="preview-pane" id="preview" aria-labelledby="preview-heading">
+            <header class="pane-head">
+              <h2 id="preview-heading">设计稿</h2>
+              <button class="quiet" id="close-preview" type="button">关闭预览</button>
+            </header>
+            <div class="pane-toolbar">
+              <div class="pane-title">
+                <strong id="preview-title">工作台改版.html</strong>
+                <small id="preview-type">交互预览 · 示例数据</small>
+              </div>
+              <div class="pane-controls" id="sample-controls">
+                <select id="version" aria-label="设计稿版本">
+                  <option value="v2">v2</option>
+                  <option value="v1">v1</option>
+                </select>
+                <div class="segments" role="group" aria-label="画布尺寸">
+                  <button type="button" data-device="desktop">桌面</button>
+                  <button type="button" data-device="phone">手机</button>
+                </div>
+              </div>
+            </div>
+            <div class="preview-scroll" tabindex="0" aria-label="可操作的设计画布">
+              <div class="sample" id="workbench-sample">
+                <div class="mini-head">
+                  <span class="brand"><span class="mark" aria-hidden="true"></span>天工</span
+                  ><small>ForgeLoop</small>
+                </div>
+                <div class="mini-body">
+                  <div class="preview-nav" aria-label="原型内导航" role="group">
+                    <div class="segments">
+                      <button type="button" data-view="requirement">按需求</button>
+                      <button type="button" data-view="tasks">按任务</button>
+                    </div>
+                    <button class="text-button" type="button" data-view="queue">
+                      需要处理 2 项
+                    </button>
+                  </div>
+                  <div data-screen="requirement">
+                    <div class="req-line">
+                      <strong>统一度量页的导航名称</strong><span class="state">研发中</span>
+                    </div>
+                    <div class="stage-strip" role="group" aria-label="阶段状态">
+                      <button type="button" data-anchor="product">产品 · 已形成说明</button>
+                      <button type="button" data-anchor="dev">研发 · 执行中</button>
+                      <button type="button" data-anchor="verification">验证 · 尚无结论</button>
+                    </div>
+                    <div class="stage-group" role="group" aria-label="选择一个阶段">
+                      <button class="stage" type="button" data-anchor="product">
+                        <span class="stage-name">产品</span
+                        ><span class="state ready">已形成说明</span
+                        ><span class="stage-copy">页签与页面标题一致</span>
+                      </button>
+                      <button class="stage" type="button" data-anchor="dev">
+                        <span class="stage-name">研发</span><span class="state">执行中</span
+                        ><span class="stage-copy">0 / 1 个任务已交付</span>
+                      </button>
+                      <button class="stage" type="button" data-anchor="verification">
+                        <span class="stage-name">验证</span
+                        ><span class="state waiting">尚无结论</span
+                        ><span class="stage-copy">核对导航与无障碍名称</span>
+                      </button>
+                    </div>
+                    <p class="stage-summary" id="stage-summary">
+                      <strong id="stage-summary-label"></strong
+                      ><span id="stage-summary-text"></span>
+                    </p>
+                    <p class="preview-issue" id="sample-issue">最近异常　测试方案生成失败</p>
+                  </div>
+                  <div data-screen="tasks" hidden>
+                    <div class="req-line"><strong>研发任务</strong><small>1 个任务</small></div>
+                    <ul class="preview-list">
+                      <li>统一度量页的导航名称 <span class="state">执行中</span></li>
+                    </ul>
+                  </div>
+                  <div data-screen="queue" hidden>
+                    <div class="req-line"><strong>需要处理</strong><small>当前项目</small></div>
+                    <ul class="preview-list">
+                      <li>测试方案生成失败 <span class="state waiting">验证</span></li>
+                      <li>待明确周报统计范围 <span class="state waiting">产品</span></li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+              <div class="attachment-view" id="attachment-view" hidden></div>
+            </div>
+            <footer class="pane-footer">
+              <div><small>当前视图</small><strong id="preview-location">按需求 / 验证</strong></div>
+              <button class="action-link" id="quote-view" type="button">引用当前视图</button>
+            </footer>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <dialog class="preview-dialog" id="small-preview" aria-labelledby="preview-heading"></dialog>
+
+    <dialog class="search-dialog" id="message-search" aria-labelledby="search-heading">
+      <header>
+        <h2 id="search-heading">查找消息</h2>
+        <button class="quiet" id="search-close" type="button">关闭</button>
+      </header>
+      <label class="sr-only" for="search-text">搜索发言人或消息</label>
+      <input type="search" id="search-text" placeholder="搜索发言人或消息" autocomplete="off" />
+      <div class="search-results" id="search-results"></div>
+    </dialog>
+    <p class="sr-only" id="feedback-status" role="status"></p>
+
+    <script>
+      const byId = (id) => document.getElementById(id)
+      const storageKey = 'forgeloop-business-conversation-design-v1'
+      const designName = '工作台改版.html'
+      const projectThread = '天工工作台改版'
+      const articleList = byId('added-messages')
+      const transcript = document.querySelector('.transcript')
+      const composer = byId('composer')
+      const draft = byId('draft')
+      const send = byId('send')
+      const modeSelect = byId('reply-mode')
+      const questionAction = byId('reply-question')
+      const statusRegion = byId('feedback-status')
+      const pane = byId('preview')
+      const paneScroll = pane.querySelector('.preview-scroll')
+      const sidebar = document.querySelector('.preview-sidebar')
+      const mobilePreview = byId('small-preview')
+      const compact = matchMedia('(max-width: 1099px)')
+      const sample = byId('workbench-sample')
+      const attachmentView = byId('attachment-view')
+      const filePicker = byId('file-picker')
+      const fileError = byId('file-error')
+      const searchDialog = byId('message-search')
+      const searchText = byId('search-text')
+      const searchResults = byId('search-results')
+      const fileCache = new Map()
+      const viewNames = { requirement: '按需求', tasks: '按任务', queue: '需要处理' }
+      const anchorNames = { product: '产品', dev: '研发', verification: '验证' }
+      const stageDescriptions = {
+        product: ['验收条件', '页签、页面标题和无障碍名称一致。'],
+        dev: ['研发任务', '更新工作台显示名称。'],
+        verification: ['验证范围', '导航、页面标题与无障碍名称。'],
+      }
+      const allowedStaticTags = new Set(
+        'a article aside b blockquote br button caption code dd details div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img li main nav ol p pre section small span strong style summary table tbody td th thead time tr ul'.split(
+          ' ',
+        ),
+      )
+      const staticAttributes = [
+        'class',
+        'id',
+        'style',
+        'title',
+        'width',
+        'height',
+        'colspan',
+        'rowspan',
+        'open',
+        'alt',
+      ]
+
+      function readSaved() {
+        try {
+          return JSON.parse(localStorage.getItem(storageKey)) || {}
+        } catch {
+          return {}
+        }
+      }
+
+      function starterDesign(version = 'v2', device = compact.matches ? 'phone' : 'desktop') {
+        return {
+          kind: 'sample',
+          name: designName,
+          version,
+          device,
+          view: 'requirement',
+          anchor: version === 'v2' ? 'verification' : '',
+        }
+      }
+
+      const saved = readSaved()
+      const messages = Array.isArray(saved.messages) ? saved.messages : []
+      let replyMode = ['new', 'question'].includes(saved.replyMode) ? saved.replyMode : 'feedback'
+      let reference = saved.reference || null
+      let preview = saved.preview || starterDesign()
+      let previewOpen = saved.previewOpen ?? !compact.matches
+      let previewTrigger = null
+      let renderedFile = ''
+      let highlightedPost = null
+      let fileReadCount = 0
+      draft.value = typeof saved.draft === 'string' ? saved.draft : ''
+
+      function persist() {
+        try {
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({
+              messages,
+              replyMode,
+              reference,
+              preview,
+              previewOpen,
+              draft: draft.value,
+              scroll: transcript.scrollTop,
+            }),
+          )
+        } catch {
+          return
+        }
+      }
+
+      function announce(text) {
+        statusRegion.textContent = text
+      }
+
+      function describeLocation(item) {
+        if (item.kind !== 'sample') return item.kind === 'html' ? '静态预览' : '图片'
+        const location = viewNames[item.view]
+        if (item.view === 'requirement' && item.anchor)
+          return location + ' / ' + anchorNames[item.anchor]
+        return location
+      }
+
+      function describeReference(item) {
+        return [item.name, item.version, describeLocation(item)].filter(Boolean).join(' · ')
+      }
+
+      function missingReference() {
+        return Boolean(reference && reference.kind !== 'sample' && !fileCache.has(reference.id))
+      }
+
+      function updateSendButton() {
+        send.disabled = !draft.value.trim() || missingReference()
+      }
+
+      function updateComposer() {
+        const activeQuestion = replyMode === 'question'
+        modeSelect.querySelector('[value="question"]').hidden = !activeQuestion
+        modeSelect.value = replyMode
+        byId('question-context').hidden = !activeQuestion
+        byId('design-context').hidden = !reference
+        byId('design-context-label').textContent = reference
+          ? (missingReference() ? '请重新添加 · ' : '引用 · ') + describeReference(reference)
+          : ''
+        draft.placeholder = {
+          feedback: '继续讨论这条需求…',
+          new: '描述新的需求…',
+          question: '写下你对这个问题的回答…',
+        }[replyMode]
+        updateSendButton()
+        const questionAnswered = messages.some((message) => message.mode === 'question')
+        questionAction.disabled = questionAnswered
+        questionAction.textContent = questionAnswered ? '已回复' : '回复此问题'
+      }
+
+      function showPreviewLayout() {
+        const close = byId('close-preview')
+        if (compact.matches && previewOpen) {
+          sidebar.hidden = true
+          if (pane.parentElement !== mobilePreview) mobilePreview.append(pane)
+          close.textContent = '返回对话'
+          if (!mobilePreview.open) mobilePreview.showModal()
+        } else {
+          if (mobilePreview.open) mobilePreview.close()
+          if (pane.parentElement !== sidebar) sidebar.append(pane)
+          close.textContent = '关闭预览'
+          sidebar.hidden = !previewOpen
+        }
+      }
+
+      function renderAttachment() {
+        if (renderedFile === preview.id) return
+        renderedFile = preview.id
+        attachmentView.replaceChildren()
+        const file = fileCache.get(preview.id)
+        if (!file) {
+          const message = document.createElement('p')
+          message.textContent = '此页中没有该本地附件。可用「添加设计稿」重新选择文件。'
+          attachmentView.append(message)
+          return
+        }
+        if (preview.kind === 'image') {
+          const image = document.createElement('img')
+          image.alt = preview.name
+          image.src = file.url
+          attachmentView.append(image)
+        } else {
+          const frame = document.createElement('iframe')
+          frame.setAttribute('sandbox', '')
+          frame.title = preview.name + ' 的静态预览'
+          frame.srcdoc = file.document
+          attachmentView.append(frame)
+        }
+      }
+
+      function showSelection() {
+        if (!previewOpen) return
+        const builtIn = preview.kind === 'sample'
+        byId('preview-title').textContent = preview.name
+        byId('preview-type').textContent = builtIn
+          ? '交互预览 · 示例数据'
+          : preview.kind === 'html'
+            ? 'HTML 静态预览'
+            : '本地设计图片'
+        byId('sample-controls').hidden = !builtIn
+        sample.hidden = !builtIn
+        attachmentView.hidden = builtIn
+        byId('preview-location').textContent = describeLocation(preview)
+        byId('quote-view').disabled = !builtIn && !fileCache.has(preview.id)
+        if (builtIn) {
+          byId('version').value = preview.version
+          sample.dataset.version = preview.version
+          sample.dataset.device = preview.device
+          pane.querySelectorAll('button[data-device]').forEach((button) => {
+            button.setAttribute('aria-pressed', String(button.dataset.device === preview.device))
+          })
+          sample.querySelectorAll('[data-view]').forEach((button) => {
+            button.setAttribute('aria-pressed', String(button.dataset.view === preview.view))
+          })
+          sample.querySelectorAll('[data-screen]').forEach((screen) => {
+            screen.hidden = screen.dataset.screen !== preview.view
+          })
+          sample.querySelectorAll('[data-anchor]').forEach((button) => {
+            button.setAttribute('aria-pressed', String(button.dataset.anchor === preview.anchor))
+          })
+          const stage = stageDescriptions[preview.anchor]
+          byId('stage-summary').hidden = !stage
+          if (stage) {
+            byId('stage-summary-label').textContent = stage[0]
+            byId('stage-summary-text').textContent = stage[1]
+          }
+          byId('sample-issue').hidden = preview.anchor !== 'verification'
+        } else {
+          renderAttachment()
+        }
+      }
+
+      function renderPreview() {
+        showPreviewLayout()
+        showSelection()
+        document.querySelectorAll('[data-open-version]').forEach((button) => {
+          button.setAttribute(
+            'aria-pressed',
+            String(
+              previewOpen &&
+                preview.kind === 'sample' &&
+                preview.version === button.dataset.openVersion,
+            ),
+          )
+        })
+      }
+
+      function openPreview(item, trigger) {
+        preview = { ...item }
+        previewOpen = true
+        previewTrigger = trigger
+        renderPreview()
+        paneScroll.scrollTop = 0
+        paneScroll.scrollLeft = 0
+        persist()
+      }
+
+      function closePreview(returnFocus = previewTrigger || draft) {
+        previewOpen = false
+        renderPreview()
+        returnFocus.focus({ preventScroll: true })
+        persist()
+      }
+
+      function chooseView(change) {
+        preview = { ...preview, ...change }
+        renderPreview()
+        persist()
+      }
+
+      function appendMessage(message) {
+        const article = document.createElement('article')
+        article.className = 'post'
+        article.tabIndex = -1
+        const avatar = document.createElement('div')
+        avatar.className = 'avatar'
+        avatar.setAttribute('aria-hidden', 'true')
+        avatar.textContent = '你'
+        const content = document.createElement('div')
+        const head = document.createElement('div')
+        head.className = 'byline'
+        const author = document.createElement('strong')
+        author.textContent = '你'
+        const time = document.createElement('time')
+        const created = new Date(message.at)
+        time.dateTime = message.at
+        time.textContent = created.toLocaleTimeString('zh-CN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+        const target = document.createElement('span')
+        target.className = 'file-meta'
+        target.textContent = {
+          feedback: '回复 · ' + projectThread,
+          new: '新需求',
+          question: '回复澄清 · 窄屏待办入口',
+        }[message.mode]
+        head.append(author, time, target)
+        const body = document.createElement('p')
+        body.className = 'body-text'
+        body.textContent = message.text
+        content.append(head, body)
+        if (message.reference) {
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.className = 'reference message-reference'
+          button.textContent = describeReference(message.reference)
+          button.addEventListener('click', () => openPreview(message.reference, button))
+          content.append(button)
+        }
+        article.append(avatar, content)
+        articleList.append(article)
+      }
+
+      function renderSearch() {
+        searchResults.replaceChildren()
+        const query = searchText.value.trim().toLowerCase()
+        const items = Array.from(document.querySelectorAll('.post')).filter((article) =>
+          article.textContent.toLowerCase().includes(query),
+        )
+        if (items.length === 0) {
+          const empty = document.createElement('p')
+          empty.textContent = '没有匹配的消息。'
+          searchResults.append(empty)
+        }
+        for (const article of items) {
+          const result = document.createElement('button')
+          result.type = 'button'
+          const author = document.createElement('strong')
+          author.textContent = Array.from(
+            article.querySelector('.byline').children,
+            (node) => node.textContent,
+          ).join(' · ')
+          const excerpt = document.createElement('span')
+          const text = article.querySelector('.body-text').textContent
+          excerpt.textContent = text.length > 95 ? text.slice(0, 95) + '…' : text
+          result.append(author, excerpt)
+          result.addEventListener('click', () => {
+            searchDialog.close()
+            highlightedPost?.classList.remove('marked')
+            highlightedPost = article
+            article.classList.add('marked')
+            article.scrollIntoView({ block: 'center' })
+            article.focus({ preventScroll: true })
+          })
+          searchResults.append(result)
+        }
+      }
+
+      function staticCopy(source) {
+        if (source.nodeType === Node.TEXT_NODE) return document.createTextNode(source.textContent)
+        const tag = source.localName
+        if (!allowedStaticTags.has(tag)) return null
+        const node = document.createElement(tag)
+        for (const attribute of staticAttributes) {
+          if (source.hasAttribute(attribute))
+            node.setAttribute(attribute, source.getAttribute(attribute))
+        }
+        if (tag === 'img') {
+          const src = source.getAttribute('src') || ''
+          if (/^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(src)) node.setAttribute('src', src)
+        }
+        for (const child of source.childNodes) {
+          const copy = staticCopy(child)
+          if (copy) node.append(copy)
+        }
+        return node
+      }
+
+      function staticDocument(source) {
+        const inert = document.createElement('template')
+        inert.innerHTML = source
+        const container = document.createElement('div')
+        for (const child of inert.content.childNodes) {
+          const copy = staticCopy(child)
+          if (copy) container.append(copy)
+        }
+        const policy =
+          "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"
+        return (
+          '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
+          policy +
+          '"></head><body>' +
+          container.innerHTML +
+          '</body></html>'
+        )
+      }
+
+      messages.forEach(appendMessage)
+      updateComposer()
+      renderPreview()
+      transcript.scrollTop = Number(saved.scroll) || 0
+
+      document.querySelectorAll('[data-open-version]').forEach((button) => {
+        button.addEventListener('click', () =>
+          openPreview(starterDesign(button.dataset.openVersion, preview.device), button),
+        )
+      })
+      byId('version').addEventListener('change', (event) =>
+        chooseView({ version: event.target.value }),
+      )
+      pane.querySelectorAll('button[data-device]').forEach((button) => {
+        button.addEventListener('click', () => {
+          chooseView({ device: button.dataset.device })
+          paneScroll.scrollLeft = 0
+        })
+      })
+      sample.querySelectorAll('[data-view]').forEach((button) => {
+        button.addEventListener('click', () => chooseView({ view: button.dataset.view }))
+      })
+      sample.querySelectorAll('[data-anchor]').forEach((button) => {
+        button.addEventListener('click', () => {
+          chooseView({ anchor: button.dataset.anchor })
+          if (button.closest('.stage-strip')) {
+            sample
+              .querySelector('.stage[data-anchor="' + button.dataset.anchor + '"]')
+              .scrollIntoView({ block: 'nearest' })
+          }
+        })
+      })
+      byId('close-preview').addEventListener('click', () => closePreview())
+      mobilePreview.addEventListener('cancel', (event) => {
+        event.preventDefault()
+        closePreview()
+      })
+      sidebar.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') closePreview()
+      })
+      compact.addEventListener('change', renderPreview)
+      byId('quote-view').addEventListener('click', () => {
+        reference = { ...preview }
+        updateComposer()
+        if (compact.matches) closePreview(draft)
+        else draft.focus()
+        announce('已引用 ' + describeReference(reference))
+        persist()
+      })
+      byId('remove-reference').addEventListener('click', () => {
+        reference = null
+        updateComposer()
+        draft.focus()
+        persist()
+      })
+      questionAction.addEventListener('click', () => {
+        replyMode = 'question'
+        updateComposer()
+        draft.focus()
+        persist()
+      })
+      byId('clear-question').addEventListener('click', () => {
+        replyMode = 'feedback'
+        updateComposer()
+        draft.focus()
+        persist()
+      })
+      modeSelect.addEventListener('change', () => {
+        replyMode = modeSelect.value
+        updateComposer()
+        persist()
+      })
+      draft.addEventListener('input', () => {
+        updateSendButton()
+        persist()
+      })
+      draft.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229)
+          return
+        event.preventDefault()
+        if (!send.disabled) composer.requestSubmit()
+      })
+      composer.addEventListener('submit', (event) => {
+        event.preventDefault()
+        const text = draft.value
+        if (send.disabled) return
+        const message = { text, mode: replyMode, reference, at: new Date().toISOString() }
+        messages.push(message)
+        appendMessage(message)
+        replyMode = 'feedback'
+        reference = null
+        draft.value = ''
+        updateComposer()
+        transcript.scrollTop = transcript.scrollHeight
+        draft.focus({ preventScroll: true })
+        announce('消息已添加到示例对话')
+        persist()
+      })
+      byId('attach').addEventListener('click', () => filePicker.click())
+      filePicker.addEventListener('change', async () => {
+        const file = filePicker.files[0]
+        if (!file) return
+        const read = ++fileReadCount
+        filePicker.value = ''
+        fileError.hidden = true
+        const kind = /\.html?$/i.test(file.name)
+          ? 'html'
+          : /\.(?:png|jpe?g|webp)$/i.test(file.name)
+            ? 'image'
+            : ''
+        const maxBytes = (kind === 'html' ? 2 : 10) * 1024 * 1024
+        if (!kind || !file.size || file.size > maxBytes) {
+          fileError.textContent = '请选择可读取的图片（10 MB 内）或 HTML（2 MB 内）。'
+          fileError.hidden = false
+          return
+        }
+        try {
+          const id = crypto.randomUUID()
+          if (kind === 'image') {
+            const bitmap = await createImageBitmap(file)
+            bitmap.close()
+          }
+          const data = kind === 'image' ? null : { document: staticDocument(await file.text()) }
+          if (read !== fileReadCount) return
+          fileCache.set(id, data || { url: URL.createObjectURL(file) })
+          reference = { id, kind, name: file.name }
+          updateComposer()
+          openPreview(reference, byId('attach'))
+        } catch {
+          if (read !== fileReadCount) return
+          fileError.textContent = '设计稿读取失败，请重新选择文件。'
+          fileError.hidden = false
+        }
+      })
+      byId('search-open').addEventListener('click', () => {
+        searchText.value = ''
+        renderSearch()
+        searchDialog.showModal()
+        searchText.focus()
+      })
+      byId('search-close').addEventListener('click', () => searchDialog.close())
+      searchText.addEventListener('input', renderSearch)
+      window.addEventListener('pagehide', persist)
+    </script>
+  </body>
+</html>
