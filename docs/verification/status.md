@@ -11616,3 +11616,14 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
   2. 测试 Agent 角色改用更强的模型，研发/分析保持现模型；
   3. 用 harness 的 `SCOPE=requirement` 先固定“需求阶段真实模型验收”证据，独立验证作为单独批次。
 - 第二批删除继续暂停；旧路径与历史记录未动。
+
+## 326. 真实模型验证计划：执行准备提示词补最小示例（2026-11-26）
+
+- 针对 §325 的失败模式（必过场景缺 acceptance 正向检查、错误对照不成立），在
+  `verificationPreparationPrompt` 的 JSON 结构后加入一个通过校验的最小示例：
+  同一场景包含一条 `category=acceptance`、`expect_failure=false` 的正向检查，
+  以及一条 `expect_failure=true` 且在无效输入下真实非零退出的错误对照。
+- 只新增示例，不改变既有规则与校验；`prompts` 与 `verification-pipeline` 22 项测试通过。
+- 下一步：用同一最小需求重跑 `real-model-e2e`，观察模型是否按示例产出可通过校验的计划；
+  若仍不通过，测试 Agent 角色换更强模型，或先用 `SCOPE=requirement` 固化需求阶段证据。
+- 第二批删除继续暂停。
