@@ -344,7 +344,9 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
      `verifications/<req>/v<plan>/<candidate 前 16 位>/attempt-<n>/`；`requirement_verification_attempts`
      追加保存，`requirement_verifications` 只作为最新结果投影。同一候选只对已知非实现缺陷做有界复验
      （最多 3 次），旧报告、日志与结论不被覆盖；新候选不能沿用旧候选通过结果。
-6. **受控提交**：验证与业务验收通过后，主控取得仓库级提交锁，核对真实项目工作树干净、HEAD 与候选
+6. **受控提交**：验证与业务验收通过后，主控用 `git rev-parse --path-format=absolute
+--git-common-dir` 定位仓库公共目录并取得仓库级提交锁（主工作树与 linked worktree 共用同一把锁；
+   锁冲突、路径不可用与权限错误分别报告），核对真实项目工作树干净、HEAD 与候选
    基线一致，在临时工作树应用候选并运行 `autonomy.commitCheckCommand`；检查通过后重新核对工作树、
    暂存区与 HEAD，只暂存并提交该候选 diff，再核对暂存内容摘要。提交失败时反向应用候选并撤销本次
    暂存，不用 reset/clean 清空他人在途工作；提交成功记录 SHA、文件清单、检查命令与日志。

@@ -133,6 +133,56 @@ function failure(detail: string, extra: Partial<IntegrationResult> = {}): Integr
   }
 }
 
+export type CommitLockFailure = 'conflict' | 'permission' | 'path'
+
+export function classifyCommitLockError(error: unknown): CommitLockFailure {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : ''
+  if (code === 'EEXIST') return 'conflict'
+  if (code === 'EACCES' || code === 'EPERM') return 'permission'
+  return 'path'
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function gitCommonDir(
+  projectPath: string,
+): Promise<{ ok: true; dir: string } | IntegrationResult> {
+  const result = await runCommand(
+    'git',
+    ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+    projectPath,
+    30_000,
+  )
+  const dir = result.stdout.trim()
+  if (result.code !== 0 || !dir) {
+    return failure(
+      `无法定位 Git 公共目录：${result.stderr.trim() || result.stdout.trim() || 'git rev-parse 失败'}`,
+    )
+  }
+  return { ok: true, dir }
+}
+
+export function acquireCommitLock(lockPath: string): IntegrationResult | null {
+  try {
+    mkdirSync(lockPath)
+    return null
+  } catch (error) {
+    const kind = classifyCommitLockError(error)
+    if (kind === 'conflict') {
+      return failure('另一个 ForgeLoop 提交正在进行；保留双方现场，等待锁释放')
+    }
+    if (kind === 'permission') {
+      return failure(`提交锁目录不可写（权限错误）：${errorText(error)}`)
+    }
+    return failure(`提交锁路径不可用：${errorText(error)}`)
+  }
+}
+
 async function readCandidateDiff(input: {
   readonly candidateDiffPath: string
   readonly expectedDiffSha256: string
@@ -395,12 +445,11 @@ export async function integrateCandidate(
 ): Promise<IntegrationResult> {
   const diff = await readCandidateDiff(input)
   if (typeof diff !== 'string') return diff
-  const lockPath = join(input.projectPath, '.git', 'forgeloop-commit.lock')
-  try {
-    mkdirSync(lockPath)
-  } catch {
-    return failure('另一个 ForgeLoop 提交正在进行；保留双方现场，等待锁释放')
-  }
+  const common = await gitCommonDir(input.projectPath)
+  if (!('dir' in common)) return common
+  const lockPath = join(common.dir, 'forgeloop-commit.lock')
+  const held = acquireCommitLock(lockPath)
+  if (held) return held
   try {
     const preflight = await preflightProject(input)
     if (preflight) return preflight
