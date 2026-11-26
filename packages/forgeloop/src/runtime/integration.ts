@@ -386,6 +386,12 @@ async function commitInWorktree(input: {
     })
   }
   const commitSha = (await requireGit(worktree, ['rev-parse', 'HEAD'])).trim()
+  await runCommand(
+    'git',
+    ['update-ref', `refs/forgeloop/candidates/${commitSha}`, commitSha],
+    worktree,
+    30_000,
+  )
   return {
     ok: true,
     checkPassed: true,
@@ -426,6 +432,97 @@ async function fastForwardTarget(
   return null
 }
 
+function candidateTrailer(commitMessage: string): string {
+  const line = commitMessage
+    .split('\n')
+    .map((item) => item.trim())
+    .find((item) => item.startsWith('Candidate: '))
+  return line ? line.slice('Candidate: '.length).trim() : ''
+}
+
+async function findCandidateCommit(
+  projectPath: string,
+  commitMessage: string,
+): Promise<string | null> {
+  const trailer = candidateTrailer(commitMessage)
+  if (!trailer) return null
+  const found = await git(projectPath, [
+    'log',
+    '--all',
+    '--fixed-strings',
+    '--grep',
+    `Candidate: ${trailer}`,
+    '--format=%H',
+    '-n',
+    '1',
+  ])
+  if (found.code !== 0) return null
+  return found.stdout.trim() || null
+}
+
+async function commitFiles(projectPath: string, commitSha: string): Promise<string[]> {
+  const listed = await git(projectPath, ['show', '--name-only', '--pretty=format:', commitSha])
+  if (listed.code !== 0) return []
+  return listed.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+}
+
+async function commitMerged(projectPath: string, commitSha: string): Promise<boolean> {
+  const check = await git(projectPath, ['merge-base', '--is-ancestor', commitSha, 'HEAD'])
+  return check.code === 0
+}
+
+async function recoverExistingCommit(
+  input: IntegrateCandidateInput,
+  existing: string,
+  checkPath: string,
+  checkSha256: string,
+): Promise<IntegrationResult> {
+  const files = await commitFiles(input.projectPath, existing)
+  const dropRef = async (): Promise<void> => {
+    await runCommand(
+      'git',
+      ['update-ref', '-d', `refs/forgeloop/candidates/${existing}`],
+      input.projectPath,
+      30_000,
+    )
+  }
+  if (await commitMerged(input.projectPath, existing)) {
+    await dropRef()
+    return {
+      ok: true,
+      checkPassed: true,
+      commitSha: existing,
+      files,
+      checkLogPath: checkPath,
+      checkSha256,
+      detail: `候选已提交并已归并 ${existing.slice(0, 12)}（${files.length} 个文件）`,
+    }
+  }
+  const blocked = await fastForwardTarget(input, {
+    ok: true,
+    checkPassed: true,
+    commitSha: existing,
+    files,
+    checkLogPath: checkPath,
+    checkSha256,
+    detail: '',
+  })
+  if (blocked) return blocked
+  await dropRef()
+  return {
+    ok: true,
+    checkPassed: true,
+    commitSha: existing,
+    files,
+    checkLogPath: checkPath,
+    checkSha256,
+    detail: `候选提交已存在，已快进 ${existing.slice(0, 12)}（${files.length} 个文件）`,
+  }
+}
+
 export async function integrateCandidate(
   input: IntegrateCandidateInput,
 ): Promise<IntegrationResult> {
@@ -437,8 +534,11 @@ export async function integrateCandidate(
   const held = acquireCommitLock(lockPath)
   if (held) return held
   try {
-    const preflight = await preflightProject(input)
-    if (preflight) return preflight
+    const recoverable = await findCandidateCommit(input.projectPath, input.commitMessage)
+    if (!recoverable) {
+      const preflight = await preflightProject(input)
+      if (preflight) return preflight
+    }
     mkdirSync(input.evidenceDir, { recursive: true })
     const checkPath = join(input.evidenceDir, 'commit-check.log')
     const worktree = join(input.evidenceDir, 'check-worktree')
@@ -446,6 +546,10 @@ export async function integrateCandidate(
       const checked = await applyAndCheck(input, worktree, checkPath)
       if (!('checkOutput' in checked)) return checked
       const { checkOutput, checkSha256 } = checked
+      const existing = await findCandidateCommit(input.projectPath, input.commitMessage)
+      if (existing) {
+        return await recoverExistingCommit(input, existing, checkPath, checkSha256)
+      }
       const recheck = await recheckBeforeCommit(input, checkPath, checkOutput)
       if (recheck) return recheck
       const applies = await runCommand(
@@ -465,6 +569,12 @@ export async function integrateCandidate(
       if (!committed.ok) return committed
       const blocked = await fastForwardTarget(input, committed)
       if (blocked) return blocked
+      await runCommand(
+        'git',
+        ['update-ref', '-d', `refs/forgeloop/candidates/${committed.commitSha}`],
+        input.projectPath,
+        30_000,
+      )
       return {
         ...committed,
         detail: `已提交并快进 ${committed.commitSha.slice(0, 12)}（${files.length} 个文件）`,
