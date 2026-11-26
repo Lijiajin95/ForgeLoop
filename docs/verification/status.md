@@ -11192,8 +11192,8 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 
 - macOS Colima 专用 profile `forgeloop-verify` 未运行（宿主为 Windows）；Docker 验收入口改用 Docker Desktop，
   平台差异不改变试点断言。
-- 旧验证记录或没有设计场景的候选在追踪矩阵中显示 pending；兼容材料管线的报告不保留命令输出，
-  抽查证据文本可能为空，只能依据场景 evidence 与日志路径，已在架构说明记录。
+- 旧验证记录或没有设计场景的候选在追踪矩阵中显示 pending；兼容材料管线的报告现保留每个命令最多
+  400 字符的 `outputTail` 作为抽查证据，日志路径与摘要仍是权威来源（见 §317）。
 - 复验进入业务验收时仍要求已授权任务包与已交付任务；材料不完整时失败关闭，不会返回完成。
 - `VerificationRecord` 仍没有独立的 `analysis_version` 列，分析版本绑定通过报告 JSON 的
   `analysisVersion` 字段；旧记录缺该字段时按同需求版本推断，无法区分分析版本变化。
@@ -11377,3 +11377,30 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 - 真实模型在已授权隔离 DSH 环境完成独立测试与业务终审、受控提交、构建、安装与运行核对。
 - 真实 DSH 宿主产品页入口与客户端断开后的后台推进、决定后唤醒、重启恢复。
 - 因此第二批尚未删除任何旧入口；历史记录保持只读。
+
+## 317. 验证证据补全：命令输出尾部与同候选双通过复用（2026-11-26）
+
+承接 §307：追踪矩阵此前对兼容材料管线拿不到命令输出，只能显示场景 evidence；复验“技术+业务双通过”
+只有领域单测，没有走实际验证入口。本批补齐两点。
+
+### 317.1 交付
+
+- `runtime/verification-pipeline.ts` 的 canonical 报告为每条命令保留最多 400 字符 `outputTail`，
+  截断不改变退出码、日志路径与摘要；追踪矩阵优先读 `output`、其次读 `outputTail`。
+- `coverage-pipeline-verification.test.ts` 新增实际入口用例：同一候选的技术测试记录与业务验收记录
+  都通过且绑定同一报告摘要时，`executeVerification` 返回完成且不重跑测试；业务验收阻断时返回失败。
+- 追踪分支用例覆盖 canonical `outputTail` 证据。
+
+### 317.2 验证
+
+- 目标文件：`coverage-pipeline-verification`、`verification-record-trace-branches`、`verification`、
+  `verification-materials`、`verification-blackbox-path`、`verification-gates`、`verification-evidence`、
+  `verification-reuse`、`mutation-gap-service`、`mutation-gap-prompts` 共 151 项通过。
+- 静态检查：tsc、ESLint、提交时全量 `make commit-check` 结果见下（本轮结束前补记）。
+
+### 317.3 未验证与边界
+
+- 仍无真实模型凭据（`DEEPSEEK_API_KEY`、`FORGELOOP_DSH_CLI` 均未设置），未产生真实模型的同候选
+  两份通过记录；本轮“双通过”证据是行为测试中的实际验证入口，不是真实业务验收。
+- `outputTail` 只用于抽查，不替代日志文件与摘要；超过 400 字符的输出需回查日志路径。
+- macOS Colima `forgeloop-verify` profile 仍未运行，平台差异同 §307.3。
