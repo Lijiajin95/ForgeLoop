@@ -11728,3 +11728,28 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 - 关键使能：`2ecc986` 在同一测试会话内对执行准备计划做一次校验反馈修复；配置部署目标后
   `830e111` 强制独立验证，避免 self 提交后无法构建。
 - 未验证项：真实模型下的 owner 验收→待批准→安装流程（本次为 auto 目标部署核对）。
+
+## 333. 第二批真实模型验收与分阶段删除台账（2026-11-27）
+
+### 验收证据
+
+- 真实模型全链：`reports/docker-verification/forgeloop-verify-e41f8908-76d8-4a16-a928-c7b486b5d2e0/`
+  （`scenario.json` 退出码 0）。需求 `req-20261126223038-c9f5bc` 走通准入、规划、研发、
+  独立验证 v1（verdict=pass）、受控提交 `c5d6254fd352`、部署 `dep-3d6166a0-1a6a-4b18-aa3f-ba7fca6ecb27`
+  （制品 `7185c3ccf6c2`）；证据目录含容器日志、`real-model-*.log` 与 scenario 输入。
+- 使能提交：`830e111` 部署目标强制独立验证；`2ecc986` 执行准备校验失败后的同会话修复回合。
+
+### 分阶段删除
+
+| 阶段 | 已删除                                                                                                                                                                                  | 提交      | 保留                                                                                                                                             |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 需求 | 看板 `plan`/`approve`/`grant-rounds`/`extend-budget` 写端点与动作提示                                                                                                                   | `3ebb44e` | 请求与批准历史只读；`approvePlan`/`grant` 运行时方法（历史测试使用）                                                                             |
+| 研发 | `AdvancePipeline.executeAdvance` 及 `advanceInputs`/`advanceBudgetGuard`/`existingArtifactGuard`/`undeliveredOutcome`/`deliverTaskSafely`；`service.deliverTask` 与 `TaskDelivery` 装配 | `a6324b6` | 连续推进 `executeContinuousAdvance` 为唯一执行入口；未准入显式推进直接失败                                                                       |
+| 交付 | `CandidatePipeline.legacyBuildGuard`、`prepareLegacyCandidate`、`bindingOf`                                                                                                             | `a6324b6` | 准入候选构建与候选材料验收绑定                                                                                                                   |
+| 验证 | 未删除                                                                                                                                                                                  | —         | `VerificationPipeline.executeVerification`（材料管线）运行时已无调用方，仅由测试直接覆盖；显式 verify 走黑盒 `LegacyVerification`                |
+| 运维 | 未删除                                                                                                                                                                                  | —         | `deploy` 端点与 `CandidatePipeline.verifyDeployment`（profile 文件/版本/运行身份核对）仍在；安装后核对已由 `deploymentService.verify` 状态机承担 |
+
+### 检查与未验证项
+
+- `a6324b6` 通过 `make commit-check`（逐文件覆盖率）、`make contracts`、token 预算与断言审计；全量测试 2803 通过、1 跳过。
+- 未验证：真实模型下 owner 验收 → 待批准 → 安装 → 核对流程（本次 auto 目标部署）；验证/运维两阶段旧路径的最终删除与等价覆盖迁移。
