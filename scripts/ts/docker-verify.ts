@@ -174,13 +174,19 @@ async function modelNetwork(
       '--env',
       'FORGELOOP_MODEL_HOSTS',
       '--env',
+      'FORGELOOP_MODEL_EXTRA_HOSTS',
+      '--env',
       'FORGELOOP_MODEL_PROXY_PASSWORD',
       '--entrypoint',
       'node',
       image,
       'scripts/ts/verification-model-egress.ts',
     ],
-    { FORGELOOP_MODEL_HOSTS: hosts.join(','), FORGELOOP_MODEL_PROXY_PASSWORD: password },
+    {
+      FORGELOOP_MODEL_HOSTS: hosts.join(','),
+      FORGELOOP_MODEL_EXTRA_HOSTS: hosts.join(','),
+      FORGELOOP_MODEL_PROXY_PASSWORD: password,
+    },
   )
   docker.sync(['start', proxy])
   docker.sync(['network', 'connect', 'bridge', proxy])
