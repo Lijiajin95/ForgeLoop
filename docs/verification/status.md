@@ -11792,3 +11792,13 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 
 未验证：删除 `da5faec` 后尚未重跑真实模型全链（上一轮全链在删除前通过，其中部署核对已走
 `DeploymentService` 状态机）；建议后续以同一 Docker 入口复跑一次作为回归。
+
+## 336. 删除后真实模型回归（2026-11-28）
+
+- 目的：验证 `da5faec` 删除旧 `deploy`/profile 独立核对后，真实模型全链仍走部署状态机。
+- 命令：`make real-model-e2e`（Docker 隔离、`FORGELOOP_REAL_MODEL_DEPLOY=1`、opencode-go /
+  `deepseek-v4.1-flash`、`FORGELOOP_TEST_MODEL_PATCH`/`HOSTS`/`KEY_ENV`）。
+- 证据：`reports/docker-verification/forgeloop-verify-d47b5f7c-b343-4566-8c7f-2ec5dc87ce50/`，
+  `scenario.json` 退出码 0。需求 `req-20261127163807-409904` 完成准入、研发、独立验证 v1 pass、
+  受控提交 `dad9557d38dd`、部署 `dep-484ce53b-c75f-4266-9b2a-aa75b4bbf571`（制品 `13d4a661e151`）。
+- 结论：删除旧核对路径后部署核对由 `DeploymentService.verify` 正常完成；无旧 `deploy` 调用。
