@@ -1412,15 +1412,6 @@ ${answer}`
     return this.candidatePipeline.accept(input)
   }
 
-  async verifyDeployment(input: {
-    reqId: string
-    targetProfile: string
-    by: string
-    source: string
-  }): Promise<OperationResult> {
-    return await this.candidatePipeline.verifyDeployment(input)
-  }
-
   private candidateIdentity(
     plan: TaskPlan,
     artifacts: ReturnType<Repository['taskArtifacts']>,

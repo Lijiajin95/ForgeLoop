@@ -936,7 +936,7 @@ describe('status board', () => {
       evidenceDir: dir,
     })
     const deployView = board().requirements.find((item) => item.reqId === buildReq)!
-    expect(deployView.actions).toContain('deploy')
+    expect(deployView.actions).not.toContain('deploy')
     expect(deployView.actions).not.toContain('build')
     expect(deployView.candidate).toMatchObject({
       packageVersion: '0.1.0',
@@ -986,7 +986,7 @@ describe('status board', () => {
     expect(failedView.deployment?.failedChecks).toEqual([
       'installed_files：内容不一致 lib/index.js',
     ])
-    expect(failedView.actions).toContain('deploy')
+    expect(failedView.actions).not.toContain('deploy')
   })
 
   it('keeps a stored plan without inventing approval or regeneration actions', () => {

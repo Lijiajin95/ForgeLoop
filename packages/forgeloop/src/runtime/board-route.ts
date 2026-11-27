@@ -27,7 +27,6 @@ const BOARD_ENDPOINTS = [
   'retry-analysis',
   'resolve-commitment',
   'build',
-  'deploy',
   'deployments',
   'deployment',
   'deployment-intent',
@@ -611,25 +610,6 @@ async function handleBuild(body: BoardBody | null, context: BoardContext): Promi
     result.ok ? 200 : 409,
   )
 }
-async function handleDeploy(body: BoardBody | null, context: BoardContext): Promise<Response> {
-  const { runtime, config } = context
-  const reqId = text(body?.reqId)
-  const targetProfile = text(body?.targetProfile)
-  if (!reqId || !targetProfile) {
-    return boardResponse(boardFailure('bad_request', '上线核对需要 reqId 与 targetProfile'), 400)
-  }
-  const sessionId = text(body?.sessionId)
-  const result = await runtime.verifyDeployment({
-    reqId,
-    targetProfile,
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}:deploy`,
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
-}
 function readRetryInput(body: BoardBody | null): {
   reqId: string
   taskId: string
@@ -785,8 +765,6 @@ function handleLegacyWrite(
   if (endpoint === 'retry-analysis') return handleRetryAnalysis(body, context)
 
   if (endpoint === 'build') return handleBuild(body, context)
-
-  if (endpoint === 'deploy') return handleDeploy(body, context)
 
   if (endpoint === 'retry') return handleRetry(body, context)
 

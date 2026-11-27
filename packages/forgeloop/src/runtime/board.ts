@@ -77,7 +77,6 @@ export type BoardRequirementAction =
   | 'diagnose'
   | 'requeue'
   | 'build'
-  | 'deploy'
   | 'stop'
   | 'cancel'
 
@@ -1115,17 +1114,15 @@ function buildReleaseActions(context: ActionContext): BoardRequirementAction[] {
 }
 
 function committedActions(context: ActionContext): BoardRequirementAction[] {
-  const { requirement, candidateView, deploymentView, verificationView } = context
+  const { requirement, candidateView, verificationView } = context
   if (requirement.status !== 'committed') return []
   const actions: BoardRequirementAction[] = []
   if (candidateView === null && verificationView?.verdict === 'pass') actions.push('build')
-  if (candidateView !== null && deploymentView?.state !== 'verified') actions.push('deploy')
   return actions
 }
 
 function acceptedActions(context: ActionContext): BoardRequirementAction[] {
-  const { requirement, candidateView, deploymentView, verificationFresh, verificationView } =
-    context
+  const { requirement, candidateView, verificationFresh, verificationView } = context
   if (requirement.status !== 'accepted') return []
   const actions: BoardRequirementAction[] = []
   const verified = verificationFresh && verificationView?.verdict === 'pass'
@@ -1134,7 +1131,6 @@ function acceptedActions(context: ActionContext): BoardRequirementAction[] {
     context.businessReviewView?.fresh === true &&
     context.businessReviewView.verdict === 'pass'
   if (reviewed && candidateView === null) actions.push('build')
-  if (candidateView !== null && deploymentView?.state !== 'verified') actions.push('deploy')
   return actions
 }
 

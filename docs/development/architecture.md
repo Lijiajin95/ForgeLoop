@@ -371,10 +371,11 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    （`candidate-builds`）。准入需求不再要求旧任务包批准或整体验收；有旧批准/验收时仅作兼容。
    验证之后内容或版本变化形成新候选，必须重新验证；本地入口见
    `npm run candidate --workspace forgeloop-dsh`。
-8. **发布与上线核对**：发布使用独立授权。安装由外部受控机制完成；`deploy` 核对目标 profile 的安装
-   文件与包内内容逐一致、安装版本与实际运行版本、运行身份记录的包摘要与候选包摘要一致、
-   候选 diff 中本次需求源码模块随包加载、看板/记录入口与业务验收/提交记录，并读取插件装载时写入的
-   `runtime-identity.json`，校验存活 PID 与安装入口/服务摘要一致，写入 `deployments`。
+8. **发布与上线核对**：发布使用独立授权。安装由外部受控机制完成；安装只由部署状态机
+   `deployment-verify` 核对：目标 profile 的安装文件与包内内容逐一致、安装版本与实际运行版本、
+   运行身份记录的包摘要与候选包摘要一致、候选 diff 中本次需求源码模块随包加载、看板/记录入口与
+   业务验收/提交记录，并读取插件装载时写入的 `runtime-identity.json`，校验存活 PID 与安装入口/
+   服务摘要一致，写入 `deployments`。旧 `deploy` 端点及其 profile 独立核对路径已删除。
    系统准入只授权研发，不等于部署授权：准入需求做上线核对前仍要求所有者整体验收，且验收指纹
    必须绑定当前需求版本、固定候选 SHA、独立测试与业务终审报告摘要、受控提交 SHA 与制品 SHA；
    验收写入与部署门禁共用 `candidateAcceptanceBinding`；验收缺失或任一材料变化返回
@@ -410,7 +411,7 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    模型工具面没有部署、批准或回退参数，只有只读 `forgeloop_rollouts`。
 9. **查询与呈现**：影响摘要、看板和会话摘要共用权威记录；`submit`、`analyze`、`advance`、`retry`、
    `requeue`、`stop`、`cancel`、`deployment-intent/-approve/-reject/-verify/-rollback`
-   以及历史兼容的 `verify/build/deploy/accept` 组成写动作端点；`plan`/`approve`/`grant-rounds`/
+   以及历史兼容的 `verify/build/accept` 组成写动作端点；`plan`/`approve`/`grant-rounds`/
    `extend-budget` 端点已删除，旧请求与批准行只保留历史只读。准入需求的验收是所有者
    对交付物的显式记录，不再要求旧任务包批准；验收身份绑定最近一次代码候选，部署门禁再绑定制品摘要。
    普通需求展示 `specified/developing/verifying/committed` 与准入、候选、提交证据（含提交信息）；历史
@@ -462,7 +463,7 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
 `availableAt` 取六项材料时间中最晚的一项，是“受理到可用结果”的计时终点。
 
 登记入口只有确定性运行时：`DeliveryHandoff` 在部署核对通过后登记（自动交付与手工发起但落在
-auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `verifyDeployment` 在上线核对通过后登记。
+auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核对通过后登记。
 同一候选与同一包摘要重复登记不新增行；材料不齐或摘要不一致只返回明确失败，不写“看起来成功”的记录。
 缺少试装的原因与摘要不一致分开报告：摘要不同是“不成立”，不是“缺少记录”。
 
@@ -589,11 +590,11 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
   主动停止记录，不等于已经停稳。两者都不等于任务已经停稳或结果已经收口；中断的运维动作以 `interrupted` 记录，
   根因报告作为观测与证据展示，不是新的业务状态。
 - 需求级动作由服务端 `actions` 判定：`plan`、`advance`、`verify`、`requeue`、
-  `build`、`deploy`、`stop`、`cancel`；任务级 `retry` 仍由 `retryTask` 复核批准、任务顺序与
+  `build`、`stop`、`cancel`；任务级 `retry` 仍由 `retryTask` 复核批准、任务顺序与
   在途请求。准入需求在 `committed` 后即可 `build`；旧链路仍要求验收。`requeue` 在失败停在 blocked 后重新排队一次执行（与 `retry` 共用 `retryDecision`：
   在途请求、批准状态与终态都在判定里拦下，不新建任务包、不清零失败轮次）；协调器的
   `autoAdvance` 打开时，同一判定也会自动为 blocked 需求排队；`build` 对旧链路要求验收后构建，对准入链路要求验证、
-  业务验收、提交与候选齐全，且只从已测试工作区构建；`deploy` 只做安装后核对。批准入口还会按现行 `validateTaskPlan` 复校已落库
+  业务验收、提交与候选齐全，且只从已测试工作区构建；安装后核对只走 `deployment-verify`。批准入口还会按现行 `validateTaskPlan` 复校已落库
   任务包，旧规则下生成的任务包不会被放行。
 - **执行范围**：需求批准后，研发执行 Agent 使用 DSH 默认代码工具，权限 preset 为
   `workspace-write`（只允许写隔离工作副本）；文件范围是当前工作副本内的全部文件，只允许改动
@@ -805,7 +806,7 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
   与 `conversation.chat.node` 注册节点和渲染器。
 - Web 接缝（可选）：宿主半用 `ctx.inject(['connection'])` 注册 `ctx.connection.fetch.register`
   的认证路由 `/api/forgeloop/board`，端点 `board`、`detail`、`session`、`task`、`execution`、
-  `plan`、`advance`、`verify`、`requeue`、`build`、`deploy`、`retry`、`cancel`、`accept`、`stop`，
+  `plan`、`advance`、`verify`、`requeue`、`build`、`retry`、`cancel`、`accept`、`stop`，
   以及运维 `ops`、`ops-detail`、`ops-decide`、`ops-close`、`ops-request-fix`，和只读 `reliability`、
   需求库 `library`（条目索引与摘要）与 `library-entry`（按 id 读取单条正文，引用条目返回被引用文档），
   以及一键重建 `library-rebuild-run`（owner 写，在途时 409）、`library-rebuild-status`（只读）、

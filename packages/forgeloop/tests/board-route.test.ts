@@ -425,7 +425,6 @@ describe('board route', () => {
       { endpoint: 'requeue', reqId: 'r1' },
       { endpoint: 'retry-analysis', reqId: 'r1', sessionId: 's1' },
       { endpoint: 'build', reqId: 'r1' },
-      { endpoint: 'deploy', reqId: 'r1', targetProfile: 'p1' },
       { endpoint: 'retry', reqId: 'r1', taskId: 't1', planVersion: 1 },
       { endpoint: 'accept', reqId: 'r1' },
       { endpoint: 'cancel', reqId: 'r1' },
@@ -440,7 +439,6 @@ describe('board route', () => {
       by: 'owner',
       source: 'web-decision:s1',
     })
-    expect(calls.some((call) => call.method === 'verifyDeployment')).toBe(true)
   })
 
   it('rejects write endpoints missing required fields', async () => {
@@ -451,7 +449,6 @@ describe('board route', () => {
       { endpoint: 'requeue' },
       { endpoint: 'retry-analysis' },
       { endpoint: 'build' },
-      { endpoint: 'deploy', reqId: 'r1' },
       { endpoint: 'retry', reqId: 'r1', taskId: 't1' },
       { endpoint: 'accept' },
       { endpoint: 'cancel' },

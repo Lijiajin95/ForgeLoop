@@ -1674,34 +1674,12 @@ describe('continuous four-Agent flow', () => {
       ok: false,
       code: 'not_found',
     })
-    expect(
-      await runtime.verifyDeployment({
-        reqId: 'req-missing',
-        targetProfile: 'x',
-        by: 'owner',
-        source: 'dsh-session:sess-fault:msg-1',
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'not_found',
-    })
     const submitted = runtime.submit({
       text: '一个需求',
       by: 'owner',
       source: 'dsh-session:sess-fault:msg-1',
     })
     const reqId = (submitted.data as { reqId: string }).reqId
-    expect(
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'Bad!',
-        by: 'owner',
-        source: 'dsh-session:sess-fault:msg-1',
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'profile_invalid',
-    })
     await runtime.cancel({ reqId, by: 'owner', reason: 'test' })
     expect(runtime.retryDecisionFor(reqId).allowed).toBe(false)
   })

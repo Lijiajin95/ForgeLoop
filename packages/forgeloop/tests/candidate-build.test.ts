@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import { PLUGIN_VERSION } from '../src/runtime/version.js'
-import { sha256OfBytes, sha256OfText } from '../src/domain/delivery.js'
+import { sha256OfText } from '../src/domain/delivery.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import {
   structuredSpecOf,
@@ -17,7 +17,6 @@ import {
 } from './spec-fixture.js'
 import { runFormalTest } from '../src/runtime/formal-test.js'
 import { registerSmokeControl } from './control-fixture.js'
-import { extractTarball } from './tar-portable.js'
 
 /**
  * 可发布候选与上线核对：
@@ -361,115 +360,6 @@ async function runQueued(action: 'analyze' | 'plan' | 'advance' | 'verify', reqI
   return outcome
 }
 
-it('builds an admitted candidate without any plan approval or overall acceptance', async () => {
-  const submitted = runtime.submit({
-    text: '实现两个文档改动',
-    by: 'owner',
-    source: 'dsh-session:test-session:msg-1',
-  })
-  const reqId = (submitted.data as { reqId: string }).reqId
-  expect((await runQueued('analyze', reqId)).state).toBe('done')
-  expect(runtime.repo.latestAdmission(reqId)?.decision).toBe('admit')
-  expect(runtime.repo.planApproval(reqId, 1)).toBeNull()
-  const advance = await runQueued('advance', reqId)
-  expect(advance.state, advance.detail).toBe('done')
-  expect(runtime.repo.getRequirement(reqId)?.status).toBe('committed')
-  expect(runtime.repo.acceptance(reqId).accepted_at).toBe('')
-  const build = await runtime.buildCandidate({ reqId, by: 'owner' })
-  expect(build.ok, build.message).toBe(true)
-  expect((build.data as { candidateSha256: string }).candidateSha256).toHaveLength(64)
-  const installed = installProfile('admitted')
-  extractTarball((build.data as { tarball: string }).tarball, installed)
-  writeFileSync(
-    join(installed, 'package.json'),
-    JSON.stringify({ name: 'forgeloop-dsh', version: PLUGIN_VERSION }),
-    'utf8',
-  )
-  mkdirSync(join(installed, 'lib/runtime'), { recursive: true })
-  writeFileSync(join(installed, 'lib/runtime/service.js'), 'export const service = 1\n', 'utf8')
-  writeFileSync(
-    join(installed, 'runtime-identity.json'),
-    JSON.stringify({
-      kind: 'forgeloop-runtime-identity',
-      version: PLUGIN_VERSION,
-      pid: process.pid,
-      startedAt: new Date().toISOString(),
-      indexSha256: sha256OfBytes(readFileSync(join(installed, 'lib/index.js'))),
-      serviceSha256: sha256OfBytes(readFileSync(join(installed, 'lib/runtime/service.js'))),
-      artifactSha256: (build.data as { sha256: string }).sha256,
-    }),
-    'utf8',
-  )
-  const artifactSha = (build.data as { sha256: string }).sha256
-  const unaccepted = await runtime.verifyDeployment({
-    reqId,
-    targetProfile: 'admitted',
-    by: 'owner',
-    source: 'test',
-  })
-  expect(unaccepted.code).toBe('acceptance_required')
-  runtime.repo.recordAcceptance({
-    reqId,
-    acceptedBy: 'owner',
-    source: 'test',
-    fingerprint: 'f'.repeat(64),
-    now: new Date().toISOString(),
-  })
-  const staleAcceptance = await runtime.verifyDeployment({
-    reqId,
-    targetProfile: 'admitted',
-    by: 'owner',
-    source: 'test',
-  })
-  expect(staleAcceptance.code).toBe('acceptance_stale')
-  const accepted = runtime.accept({
-    reqId,
-    by: 'owner',
-    source: 'test',
-    artifactSha256: artifactSha,
-  })
-  expect(accepted.ok, accepted.message).toBe(true)
-  const deploy = await runtime.verifyDeployment({
-    reqId,
-    targetProfile: 'admitted',
-    by: 'owner',
-    source: 'test',
-  })
-  expect(deploy.ok, deploy.message).toBe(true)
-  expect((deploy.data as { checks: Array<{ id: string; ok: boolean }> }).checks).toEqual(
-    expect.arrayContaining([expect.objectContaining({ id: 'running_identity', ok: true })]),
-  )
-  const marker = JSON.parse(
-    readFileSync(join(installed, 'runtime-identity.json'), 'utf8'),
-  ) as Record<string, unknown>
-  writeFileSync(
-    join(installed, 'runtime-identity.json'),
-    JSON.stringify({ ...marker, pid: 0 }),
-    'utf8',
-  )
-  expect(
-    (
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'admitted',
-        by: 'owner',
-        source: 'test',
-      })
-    ).ok,
-  ).toBe(false)
-  writeFileSync(join(installed, 'runtime-identity.json'), '{not json', 'utf8')
-  expect(
-    (
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'admitted',
-        by: 'owner',
-        source: 'test',
-      })
-    ).ok,
-  ).toBe(false)
-})
-
 async function admittedRequirement(): Promise<string> {
   const submitted = runtime.submit({
     text: '实现两个文档改动',
@@ -482,14 +372,6 @@ async function admittedRequirement(): Promise<string> {
   expect(advance.state, advance.detail).toBe('done')
   expect(runtime.repo.getRequirement(reqId)?.status).toBe('committed')
   return reqId
-}
-
-function installProfile(name: string): string {
-  const profile = join(profilesRoot, name)
-  const installed = join(profile, 'node_modules', 'forgeloop-dsh')
-  rmSync(installed, { recursive: true, force: true })
-  mkdirSync(installed, { recursive: true })
-  return installed
 }
 
 beforeEach(async () => {
@@ -695,82 +577,6 @@ describe('candidate build and deployment checks', { timeout: 180_000 }, () => {
     })
   })
 
-  it('refuses deployment before an admitted build and when the target profile is missing', async () => {
-    const reqId = await admittedRequirement()
-    expect(
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'missing',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'candidate_missing',
-    })
-    const built = await runtime.buildCandidate({ reqId, by: 'owner' })
-    expect(built.ok, built.message).toBe(true)
-    const accepted = runtime.accept({
-      reqId,
-      by: 'owner',
-      source: 'test',
-      artifactSha256: (built.data as { sha256: string }).sha256,
-    })
-    expect(accepted.ok, accepted.message).toBe(true)
-    expect(
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'missing',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'profile_missing',
-    })
-    mkdirSync(join(profilesRoot, 'empty-profile'), { recursive: true })
-    expect(
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'empty-profile',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'not_installed',
-    })
-  })
-
-  it('fails an admitted deployment when installed content no longer matches the package', async () => {
-    const reqId = await admittedRequirement()
-    const built = await runtime.buildCandidate({ reqId, by: 'owner' })
-    expect(built.ok, built.message).toBe(true)
-    const accepted = runtime.accept({
-      reqId,
-      by: 'owner',
-      source: 'test',
-      artifactSha256: (built.data as { sha256: string }).sha256,
-    })
-    expect(accepted.ok, accepted.message).toBe(true)
-    const installed = installProfile('admitted-mismatch')
-    extractTarball((built.data as { tarball: string }).tarball, installed)
-    writeFileSync(
-      join(installed, 'package.json'),
-      JSON.stringify({ name: 'forgeloop-dsh', version: PLUGIN_VERSION }),
-      'utf8',
-    )
-    writeFileSync(join(installed, 'lib/index.js'), 'tampered\n', 'utf8')
-    const rejected = await runtime.verifyDeployment({
-      reqId,
-      targetProfile: 'admitted-mismatch',
-      by: 'owner',
-      source: 'test',
-    })
-    expect(rejected.ok).toBe(false)
-    expect(rejected.code).toBe('deployment_check_failed')
-  })
-
   it('reports admitted build prerequisites and candidate material failures explicitly', async () => {
     const noVerification = await admittedRequirement()
     runtime.repo.db.handle
@@ -856,64 +662,4 @@ describe('candidate build and deployment checks', { timeout: 180_000 }, () => {
     // 超过 120 秒。两个数字都是同一份业务断言，因此只提高该集成用例的时限到 240 秒，
     // 未改任何业务判定、也未下调覆盖率或超时门槛。
   }, 240_000)
-
-  it('fails admitted deployment when the installed version or business evidence is wrong', async () => {
-    const reqId = await admittedRequirement()
-    const built = await runtime.buildCandidate({ reqId, by: 'owner' })
-    expect(built.ok, built.message).toBe(true)
-    const accepted = runtime.accept({
-      reqId,
-      by: 'owner',
-      source: 'test',
-      artifactSha256: (built.data as { sha256: string }).sha256,
-    })
-    expect(accepted.ok, accepted.message).toBe(true)
-    const installed = installProfile('admitted-version')
-    extractTarball((built.data as { tarball: string }).tarball, installed)
-    writeFileSync(
-      join(installed, 'package.json'),
-      JSON.stringify({ name: 'forgeloop-dsh', version: '9.9.9' }),
-      'utf8',
-    )
-    expect(
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'admitted-version',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toMatchObject({ ok: false, code: 'deployment_check_failed' })
-
-    runtime.repo.db.handle
-      .prepare('DELETE FROM requirement_business_reviews WHERE req_id = ?')
-      .run(reqId)
-    expect(
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'admitted-version',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'acceptance_stale',
-    })
-
-    runtime.repo.db.handle
-      .prepare(
-        "UPDATE requirement_candidate_builds SET candidate_sha256 = 'stale' WHERE req_id = ?",
-      )
-      .run(reqId)
-    expect(
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'admitted-version',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'candidate_stale',
-    })
-  })
 })

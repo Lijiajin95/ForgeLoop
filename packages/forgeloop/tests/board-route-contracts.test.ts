@@ -543,7 +543,6 @@ describe('owner write endpoints', () => {
       { endpoint: 'requeue', reqId: 'r1' },
       { endpoint: 'retry-analysis', reqId: 'r1', sessionId: 's1' },
       { endpoint: 'build', reqId: 'r1' },
-      { endpoint: 'deploy', reqId: 'r1', targetProfile: 'p1' },
       { endpoint: 'retry', reqId: 'r1', taskId: 't1', planVersion: 1 },
       { endpoint: 'accept', reqId: 'r1' },
       { endpoint: 'cancel', reqId: 'r1' },
@@ -554,7 +553,7 @@ describe('owner write endpoints', () => {
 
   it('rejects removed legacy decision endpoints as unknown', async () => {
     const { fetch } = setup()
-    for (const endpoint of ['plan', 'approve', 'grant-rounds', 'extend-budget']) {
+    for (const endpoint of ['plan', 'approve', 'grant-rounds', 'extend-budget', 'deploy']) {
       const route = await post(fetch, { endpoint, reqId: 'r1' })
       expect(route.status, endpoint).toBe(404)
       expect(route.body).toMatchObject({

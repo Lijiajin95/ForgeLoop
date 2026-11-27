@@ -5,8 +5,6 @@ import { tmpdir } from 'node:os'
 import { CandidatePipeline } from '../src/runtime/candidate-pipeline.js'
 import { candidatesDir, resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { sha256OfBytes, sha256OfText } from '../src/domain/delivery.js'
-import { PLUGIN_VERSION } from '../src/runtime/version.js'
-import { expectedAcceptanceFingerprints } from '../src/runtime/acceptance-binding.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import type { Requirement } from '../src/domain/requirement.js'
 import type {
@@ -25,7 +23,6 @@ import type {
 const NOW = '2026-11-03T10:00:00.000Z'
 const CANDIDATE_SHA = 'c'.repeat(64)
 const VERIFICATION_SHA = 'r'.repeat(64)
-const ARTIFACT_SHA = 'a'.repeat(64)
 const AGGREGATE_SHA = 'g'.repeat(64)
 
 let root = ''
@@ -182,23 +179,6 @@ function makeAdmission(reqId = 'req-1') {
     policyVersion: 'policy-1',
     decidedBy: 'system',
     createdAt: NOW,
-  }
-}
-
-function makeBuild(overrides: Record<string, unknown> = {}) {
-  return {
-    reqId: 'req-1',
-    planVersion: 1,
-    candidateSha256: CANDIDATE_SHA,
-    verificationSha256: VERIFICATION_SHA,
-    packageVersion: PLUGIN_VERSION,
-    artifactSha256: ARTIFACT_SHA,
-    tarball: join(root, 'artifact.tgz'),
-    files: [] as string[],
-    gitHead: '',
-    builtAt: NOW,
-    evidenceDir: join(root, 'build-evidence'),
-    ...overrides,
   }
 }
 
@@ -444,96 +424,6 @@ function acceptedGuardDeps() {
     review,
     recordAcceptance,
     evidenceDir,
-  }
-}
-
-function deploymentFixture(
-  options: {
-    admitted?: boolean
-    withProfile?: boolean
-    withInstall?: boolean
-    installedVersion?: string
-  } = {},
-) {
-  const evidenceDir = join(root, 'deployment-evidence')
-  mkdirSync(evidenceDir, { recursive: true })
-  writeFileSync(join(evidenceDir, 'candidate.diff'), '', 'utf8')
-  const candidate = makeCandidate(join(evidenceDir, 'absent.diff'))
-  const plan = makePlan()
-  const verification = makeVerification(evidenceDir)
-  const review = makeReview(evidenceDir, { verificationSha256: VERIFICATION_SHA })
-  const build = makeBuild()
-  const artifacts = plan.tasks.map((task) => ({
-    requirementId: 'req-1',
-    planVersion: plan.planVersion,
-    taskId: task.taskId,
-    candidateSha256: candidate.candidateSha256,
-    testEvidenceSha256: VERIFICATION_SHA,
-    reviewSha256: 'r'.repeat(64),
-    acceptance: task.acceptance,
-    authorizationSource: 'test',
-    recordedAt: NOW,
-    baselineCommit: '',
-  }))
-  let repoRef: Record<string, unknown> | null = null
-  const profileDir = join(root, 'profiles', 'prod')
-  const installedRoot = join(profileDir, 'node_modules', 'forgeloop-dsh')
-  if (options.withProfile !== false) mkdirSync(profileDir, { recursive: true })
-  if (options.withProfile !== false && options.withInstall !== false) {
-    mkdirSync(installedRoot, { recursive: true })
-    writeFileSync(
-      join(installedRoot, 'package.json'),
-      JSON.stringify({
-        name: 'forgeloop-dsh',
-        version: options.installedVersion ?? PLUGIN_VERSION,
-      }),
-      'utf8',
-    )
-  }
-  const recordDeployment = vi.fn()
-  const localConfig = buildConfig({ dshProfilesRoot: join(root, 'profiles') })
-  const deps = makeDeps({
-    config: localConfig,
-    currentAdmission: () => (options.admitted === false ? null : makeAdmission()),
-    statusBoard: () => ({ requirements: [] }),
-    repo: {
-      getRequirement: () => makeRequirement(),
-      taskPlans: () => [plan],
-      latestTaskPlan: () => plan,
-      latestCodeCandidate: () => candidate,
-      verificationForCandidate: () => verification,
-      businessReviewForCandidate: () => review,
-      commitForCandidate: () => makeCommit(),
-      taskArtifacts: () => artifacts,
-      taskPlan: () => plan,
-      latestCandidateBuild: () => build,
-      acceptance: () => ({
-        accepted_at: NOW,
-        accepted_by: 'owner',
-        acceptance_source: 'test',
-        acceptance_fingerprint: repoRef
-          ? (expectedAcceptanceFingerprints(repoRef as never, 'req-1', build.artifactSha256)[0] ??
-            '')
-          : '',
-      }),
-      candidateBuild: () => build,
-      candidateIdentity: () => AGGREGATE_SHA,
-      recordDeployment,
-    },
-  })
-  repoRef = deps.repo
-  return {
-    deps,
-    pipeline: new CandidatePipeline(deps as never),
-    config: localConfig,
-    plan,
-    candidate,
-    verification,
-    review,
-    build,
-    profileDir,
-    installedRoot,
-    recordDeployment,
   }
 }
 
@@ -1123,139 +1013,5 @@ describe('acceptance guards', () => {
       fingerprint,
       now: NOW,
     })
-  })
-})
-
-describe('deployment checks', () => {
-  it('rejects an unknown requirement, an unsafe profile and missing delivery materials', async () => {
-    const fixture = deploymentFixture()
-    const request = {
-      reqId: 'req-1',
-      targetProfile: 'prod',
-      by: 'owner',
-      source: 'test',
-    }
-    expect(
-      await pipelineFrom(fixture.deps, { getRequirement: () => null }).verifyDeployment(request),
-    ).toMatchObject({ ok: false, code: 'not_found' })
-    expect(
-      await fixture.pipeline.verifyDeployment({ ...request, targetProfile: 'Bad/Profile' }),
-    ).toMatchObject({ ok: false, code: 'profile_invalid' })
-    expect(
-      await pipelineFrom(fixture.deps, { taskPlans: () => [] }).verifyDeployment(request),
-    ).toMatchObject({ ok: false, code: 'candidate_missing' })
-    expect(
-      await pipelineFrom(
-        fixture.deps,
-        { latestTaskPlan: () => null },
-        { currentAdmission: () => null },
-      ).verifyDeployment(request),
-    ).toMatchObject({ ok: false, code: 'plan_missing' })
-    expect(
-      await pipelineFrom(fixture.deps, { candidateBuild: () => null }).verifyDeployment(request),
-    ).toMatchObject({ ok: false, code: 'candidate_missing' })
-    expect(
-      await pipelineFrom(fixture.deps, {
-        candidateBuild: () => makeBuild({ candidateSha256: 'f'.repeat(64) }),
-      }).verifyDeployment(request),
-    ).toMatchObject({ ok: false, code: 'candidate_stale' })
-    expect(
-      await pipelineFrom(
-        fixture.deps,
-        {
-          acceptance: () => ({ accepted_at: '' }),
-          candidateBuild: () => makeBuild({ candidateSha256: AGGREGATE_SHA }),
-          candidateIdentity: () => AGGREGATE_SHA,
-        },
-        { currentAdmission: () => null },
-      ).verifyDeployment(request),
-    ).toMatchObject({ ok: false, code: 'acceptance_required' })
-  })
-
-  it('rejects a missing profile and a profile without an installed plugin', async () => {
-    const request = {
-      reqId: 'req-1',
-      targetProfile: 'prod',
-      by: 'owner',
-      source: 'test',
-    }
-    const withoutProfile = deploymentFixture({ withProfile: false })
-    expect(await withoutProfile.pipeline.verifyDeployment(request)).toMatchObject({
-      ok: false,
-      code: 'profile_missing',
-    })
-    const withoutInstall = deploymentFixture({ withInstall: false })
-    expect(await withoutInstall.pipeline.verifyDeployment(request)).toMatchObject({
-      ok: false,
-      code: 'not_installed',
-    })
-  })
-
-  it('records a failed deployment when the installed version differs, then verifies after the fix', async () => {
-    const fixture = deploymentFixture({ installedVersion: '0.0.1' })
-    const request = {
-      reqId: 'req-1',
-      targetProfile: 'prod',
-      by: 'owner',
-      source: 'test',
-    }
-    const failed = await fixture.pipeline.verifyDeployment(request)
-    expect(failed).toMatchObject({ ok: false, code: 'deployment_check_failed' })
-    expect(failed.message).toContain(
-      'installed_version：安装版本 0.0.1，候选包版本 ' + PLUGIN_VERSION,
-    )
-    const reportPath = join(
-      candidatesDir(fixture.config, 'req-1', 1),
-      'deployment',
-      'prod',
-      'deployment.json',
-    )
-    const failedReport = JSON.parse(readFileSync(reportPath, 'utf8')) as {
-      state: string
-      checks: Array<{ id: string; ok: boolean }>
-    }
-    expect(failedReport.state).toBe('failed')
-    expect(failedReport.checks).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: 'installed_version', ok: false }),
-        expect.objectContaining({ id: 'business_records', ok: true }),
-      ]),
-    )
-    expect(fixture.recordDeployment).toHaveBeenLastCalledWith(
-      expect.objectContaining({ state: 'failed', targetProfile: 'prod' }),
-    )
-
-    writeFileSync(
-      join(fixture.installedRoot, 'package.json'),
-      JSON.stringify({ name: 'forgeloop-dsh', version: PLUGIN_VERSION }),
-      'utf8',
-    )
-    const verified = await fixture.pipeline.verifyDeployment(request)
-    expect(verified.ok, verified.message).toBe(true)
-    const data = verified.data as {
-      state: string
-      runtimeVersion: string
-      checks: Array<{ id: string; ok: boolean }>
-    }
-    expect(data.state).toBe('verified')
-    expect(data.runtimeVersion).toBe(PLUGIN_VERSION)
-    expect(data.checks.map((entry) => entry.id)).toEqual([
-      'installed_version',
-      'installed_files',
-      'running_version',
-      'requirement_modules',
-      'key_entry',
-      'business_records',
-    ])
-    expect(data.checks.every((entry) => entry.ok)).toBe(true)
-    expect(fixture.recordDeployment).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        reqId: 'req-1',
-        targetProfile: 'prod',
-        state: 'verified',
-        recordedBy: 'owner',
-        source: 'test',
-      }),
-    )
   })
 })
