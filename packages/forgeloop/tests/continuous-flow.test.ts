@@ -2010,3 +2010,32 @@ describe('development session routing failures', () => {
     expect(runtime.repo.latestCommit(reqId)).toBeNull()
   })
 })
+
+describe('legacy execution removal', () => {
+  it('rejects an explicit advance for a requirement without admission', async () => {
+    const submitted = runtime.submit({
+      text: '未准入的需求',
+      by: 'owner',
+      source: 'dsh-session:sess-legacy:msg-1',
+    })
+    const reqId = (submitted.data as { reqId: string }).reqId
+    const now = new Date().toISOString()
+    const pending = runtime.repo.claimNextRequest('tester', now)
+    expect(pending).not.toBeNull()
+    runtime.repo.resolveRequest(pending!.requestId, 'failed', 'skip', now)
+    const recorded = runtime.repo.recordRequest({
+      requestId: 'rq-legacy-advance',
+      reqId,
+      project: 'demo',
+      planVersion: 0,
+      action: 'advance',
+      requestedBy: 'owner',
+      source: 'test',
+      now: new Date().toISOString(),
+    })
+    expect(recorded.created).toBe(true)
+    const outcome = await runtime.executeRequest(recorded.request, new AbortController().signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('需求未准入')
+  })
+})

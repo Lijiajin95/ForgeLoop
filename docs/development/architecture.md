@@ -284,8 +284,9 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
      同一份固定候选、`verification.json`、完整性核对与业务终审）。连续推进在研发前用
      `openVerification` 固定测试方案，研发交付后复用同一会话执行；显式 verify 由
      `executeVerificationBlackBox` 按当前版本与最新候选重建工作区后执行。
-     `VerificationPipeline.executeVerification`（材料管线）只剩旧显式批准链路的 `executeAdvance` 使用，
-     待第二批随旧链路一起退役，不再作为新链路的验证入口。历史说明见 [ADR 0012](adr/0012-single-verification-path.md)。
+     `VerificationPipeline.executeVerification`（材料管线）随旧 `executeAdvance` 一并退役；
+     未准入需求的显式推进直接失败并提示先完成准入，不再执行旧的逐任务交付循环。
+     历史说明见 [ADR 0012](adr/0012-single-verification-path.md)。
    - **验证基线来自需求分析**：材料管线比对用的场景基线由 `verificationBaseline(analysis)` 生成（分析的每个
      业务场景都是必过场景，验收标准按序对应），验证阶段不读取实现前评审记录，也不读取任务自验日志与逐任务评审；
      报告记录 `verificationBaselineSha256`。批准链路仍要求实现前评审 `pass`，该前置的退役不在验证批次（[ADR 0013](adr/0013-verification-baseline-from-analysis.md)）。

@@ -62,14 +62,14 @@ export interface VerificationPipelineDeps {
     label: string,
     suffix: string,
   ) => Promise<{ ok: boolean; detail: string }>
-  reopenDeliveredTasks: (input: {
+  reopenDeliveredTasks?: (input: {
     reqId: string
     plan: TaskPlan
     identity: string
     reason: string
   }) => Array<{ taskId: string; attempt: number; archivedPath: string }>
-  verificationBaseline: (analysis: RequirementAnalysis) => PlanReview
-  remainingFailureRounds: (reqId: string) => number
+  verificationBaseline?: (analysis: RequirementAnalysis) => PlanReview
+  remainingFailureRounds?: (reqId: string) => number
   openBlackBoxSession: (input: {
     reqId: string
     requirement: Requirement
@@ -86,6 +86,31 @@ export interface VerificationPipelineDeps {
     blocking: string[]
     repairRecommended?: boolean
   }>
+}
+
+type ReopenInput = Parameters<NonNullable<VerificationPipelineDeps['reopenDeliveredTasks']>>[0]
+
+function remainingRoundsOf(deps: VerificationPipelineDeps, reqId: string): number {
+  return deps.remainingFailureRounds?.(reqId) ?? 0
+}
+
+function reopenedTasksOf(
+  deps: VerificationPipelineDeps,
+  input: ReopenInput,
+): ReturnType<NonNullable<VerificationPipelineDeps['reopenDeliveredTasks']>> {
+  return deps.reopenDeliveredTasks?.(input) ?? []
+}
+
+function baselineOf(deps: VerificationPipelineDeps, analysis: RequirementAnalysis): PlanReview {
+  return (
+    deps.verificationBaseline?.(analysis) ?? {
+      verdict: 'pass',
+      blocking: [],
+      findings: [],
+      summary: '',
+      verificationPlan: [],
+    }
+  )
 }
 
 export class VerificationPipeline {
@@ -659,7 +684,7 @@ export class VerificationPipeline {
       summary: `独立测试阻断（${kind}）：${blockingText}`.slice(0, 1000),
       occurredAt: this.deps.now(),
     })
-    const budgetLeft = this.deps.remainingFailureRounds(reqId)
+    const budgetLeft = remainingRoundsOf(this.deps, reqId)
     const rounds = this.deps.repo.failureRounds(reqId).length
     if (classification?.requiresCodeChange === true && budgetLeft > 0) {
       const logs = input.commandRuns
@@ -679,7 +704,7 @@ export class VerificationPipeline {
         .filter(Boolean)
         .join('；')
         .slice(0, 900)
-      const reopened = this.deps.reopenDeliveredTasks({
+      const reopened = reopenedTasksOf(this.deps, {
         reqId,
         plan,
         identity: candidateSha256,
@@ -768,7 +793,7 @@ export class VerificationPipeline {
     const { requirement, analysis, plan, artifacts, candidateSha256 } = inputs
     const reused = await this.applyVerificationReuse(reqId, plan, candidateSha256, signal)
     if (reused) return reused
-    const planReview = this.deps.verificationBaseline(analysis)
+    const planReview = baselineOf(this.deps, analysis)
     const baselineSha256 = sha256OfText(JSON.stringify(planReview))
     const attempt = this.attemptOf(reqId, plan, candidateSha256)
     const prepared = await this.prepareVerificationWorkspace({

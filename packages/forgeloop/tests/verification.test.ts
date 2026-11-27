@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
-import { candidateIdentityOf, sha256OfText } from '../src/domain/delivery.js'
 import {
   judgeVerificationResult,
   parsePlanReview,
@@ -20,6 +19,7 @@ import {
   type VerificationPlan,
 } from '../src/domain/verification.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
+import { sha256OfText } from '../src/domain/delivery.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import {
@@ -413,24 +413,6 @@ function approve(reqId: string, planVersion = 1): void {
     approvedAt: '2026-10-29T00:00:03.000Z',
     source: 'test',
   })
-}
-
-async function runPipeline(): Promise<{
-  reqId: string
-  advance: Awaited<ReturnType<typeof runQueued>>
-}> {
-  const submitted = runtime.submit({ text: '实现两个文档改动', by: 'owner', source: 'test' })
-  const reqId = (submitted.data as { reqId: string }).reqId
-  expect((await runQueued('analyze', reqId)).state).toBe('done')
-  expect((await runQueued('plan', reqId)).state).toBe('done')
-  const approval = runtime.approvePlan({
-    reqId,
-    planVersion: 1,
-    by: 'owner',
-    source: 'dsh-command',
-  })
-  expect(approval.ok, approval.message).toBe(true)
-  return { reqId, advance: await runQueued('advance', reqId) }
 }
 
 beforeEach(async () => {
@@ -1334,99 +1316,6 @@ describe('independent verification gate', () => {
     expect((queued.data as { action: string }).action).toBe('verify')
   })
 
-  it('verifies the fixed candidate, records evidence and unlocks acceptance', async () => {
-    runtime.close()
-    runtime = makeRuntime(fakeRunner())
-    const { reqId, advance } = await runPipeline()
-    expect(advance.state, advance.detail).toBe('done')
-
-    const plan = runtime.repo.latestTaskPlan(reqId)!
-    const artifacts = runtime.repo.taskArtifacts(reqId, plan.planVersion)
-    const identity = candidateIdentityOf({
-      planVersion: plan.planVersion,
-      requirementVersion: plan.requirementVersion,
-      baselineCommit: artifacts[0]!.baselineCommit,
-      candidateHashes: artifacts.map((artifact) => artifact.candidateSha256),
-    })
-    const verification = runtime.repo.verification(reqId, plan.planVersion)!
-    expect(verification.verdict).toBe('pass')
-    expect(verification.candidateSha256).toBe(identity)
-    expect(verification.requirementVersion).toBe(1)
-    expect(verification.reportPath).toContain(identity.slice(0, 16))
-    expect(sha256OfText(readFileSync(verification.reportPath, 'utf8'))).toBe(
-      verification.reportSha256,
-    )
-    const report = parseVerificationReport(verification.reportJson)
-    expect(report.verdict).toBe('pass')
-    expect(report.scenarios[0]).toMatchObject({ scenario: SCENARIO, status: 'pass' })
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('executing')
-
-    const accepted = runtime.accept({ reqId, by: 'owner', source: 'test' })
-    expect(accepted.ok, accepted.message).toBe(true)
-    const binding = (accepted.data as { binding: Record<string, string> }).binding
-    expect(binding.verificationSha256).toBe(verification.reportSha256)
-    expect(binding.verificationCandidateSha256).toBe(identity)
-  })
-
-  it('runs the independent test agent with only the material tool', async () => {
-    let seen: AgentRunRequest | undefined
-    runtime.close()
-    runtime = makeRuntime(
-      fakeRunner({
-        onVerify: (request) => {
-          seen = request
-        },
-      }),
-    )
-    const { advance } = await runPipeline()
-    expect(advance.state, advance.detail).toBe('done')
-    // 黑盒边界（ADR 0012）：显式验证不给标准编码工具面，模型只能写 verification/ 材料。
-    expect(seen?.allowTools).toEqual(['forgeloop_write_verification_material'])
-    expect(seen?.tools).toBeUndefined()
-    expect(seen?.prompt).not.toContain('候选 diff：')
-    expect(seen?.prompt).toContain('forgeloop_write_verification_material')
-    expect(seen?.prompt).toContain('不得读取源码或候选 diff')
-  })
-
-  it('does not rerun verification for a candidate that already passed', async () => {
-    let verifyRuns = 0
-    runtime.close()
-    runtime = makeRuntime(fakeRunner({ onVerify: () => (verifyRuns += 1) }))
-    const { reqId } = await runPipeline()
-    expect(verifyRuns).toBe(1)
-
-    const again = await runQueued('verify', reqId)
-    expect(again.state, again.detail).toBe('done')
-    expect(again.detail).toContain('已通过独立测试')
-    expect(verifyRuns).toBe(1)
-  })
-
-  it('reports a failed verification agent without inventing a verdict', async () => {
-    runtime.close()
-    const base = fakeRunner()
-    const failing: AgentLike = {
-      async run(request) {
-        if (request.role === 'verify' && request.prompt.includes('独立测试 Agent'))
-          return result(request, '', 'error')
-        return base.run(request)
-      },
-    }
-    runtime = makeRuntime(failing)
-    const { reqId, advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('独立测试未取得可用结论')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-    expect(runtime.repo.verification(reqId, 1)).toBeNull()
-  })
-
-  it('fails closed on malformed verification materials', async () => {
-    runtime.close()
-    runtime = makeRuntime(fakeRunner({ workspace: { report: 'not json' } }))
-    const { advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('独立测试材料畸形')
-  })
-
   it('accepts a verify request after the candidate was already blocked', async () => {
     const submitted = runtime.submit({ text: '已验证失败后重试', by: 'owner', source: 'test' })
     const reqId = (submitted.data as { reqId: string }).reqId
@@ -1460,171 +1349,6 @@ describe('independent verification gate', () => {
       source: 'test',
     })
     expect(again.ok, again.message).toBe(true)
-  })
-
-  it('blocks on a failing verification command and counts a verification failure round', async () => {
-    runtime.close()
-    runtime = makeRuntime(
-      fakeRunner({ workspace: { commands: commandsOf(['node', '-e', 'process.exit(1)']) } }),
-    )
-    const { reqId, advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('测试命令失败')
-    const plan = runtime.repo.latestTaskPlan(reqId)!
-    expect(runtime.repo.verification(reqId, plan.planVersion)?.verdict).toBe('block')
-    expect(runtime.repo.failureRounds(reqId).some((round) => round.stage === 'verification')).toBe(
-      true,
-    )
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-    expect(runtime.accept({ reqId, by: 'owner', source: 'test' })).toMatchObject({
-      ok: false,
-      code: 'verification_blocked',
-    })
-  })
-
-  it('blocks when the required scenario lacks evidence even if every command passed', async () => {
-    runtime.close()
-    runtime = makeRuntime(
-      fakeRunner({ workspace: { report: verificationReportOf({ evidence: '' }) } }),
-    )
-    const { reqId, advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain(`必过场景缺少证据：${SCENARIO}`)
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-  })
-
-  it('rejects a verification agent that edits outside the verification directory', async () => {
-    runtime.close()
-    runtime = makeRuntime(fakeRunner({ workspace: { outside: 'docs/evil.md' } }))
-    const { advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('越出独立测试目录')
-  })
-
-  it('fails closed when the verification agent writes no materials', async () => {
-    runtime.close()
-    const runner = fakeRunner()
-    const silent: AgentLike = {
-      async run(request) {
-        if (request.role === 'verify' && request.prompt.includes('独立测试 Agent')) {
-          return result(request, verificationReportOf())
-        }
-        return runner.run(request)
-      },
-    }
-    runtime = makeRuntime(silent)
-    const { advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('未产出命令清单或逐场景报告')
-  })
-
-  it('rejects acceptance against a tampered report or a different candidate', async () => {
-    runtime.close()
-    runtime = makeRuntime(fakeRunner())
-    const { reqId } = await runPipeline()
-    const plan = runtime.repo.latestTaskPlan(reqId)!
-    const verification = runtime.repo.verification(reqId, plan.planVersion)!
-
-    writeFileSync(verification.reportPath, `${verification.reportJson}\n篡改\n`, 'utf8')
-    expect(runtime.accept({ reqId, by: 'owner', source: 'test' })).toMatchObject({
-      ok: false,
-      code: 'verification_invalid',
-    })
-
-    // 还原报告后，候选身份变化同样使旧验证失效。
-    writeFileSync(verification.reportPath, verification.reportJson, 'utf8')
-    const artifact = runtime.repo.taskArtifact(reqId, plan.planVersion, 'b')!
-    runtime.repo.recordTaskArtifact({ ...artifact, candidateSha256: 'f'.repeat(64) })
-    expect(runtime.accept({ reqId, by: 'owner', source: 'test' })).toMatchObject({
-      ok: false,
-      code: 'verification_stale',
-    })
-  })
-
-  it('blocks a report that cites a verification command that was never executed', async () => {
-    runtime.close()
-    runtime = makeRuntime(
-      fakeRunner({ workspace: { report: verificationReportOf({ commands: ['never-run'] }) } }),
-    )
-    const { reqId, advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('引用了未执行的测试命令：never-run')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-  })
-
-  it('blocks scenario evidence that cannot be checked against the executed output', async () => {
-    runtime.close()
-    runtime = makeRuntime(
-      fakeRunner({
-        workspace: {
-          commands: commandsOf(),
-          report: verificationReportOf({ evidence: '所有场景均已通过，无需复核' }),
-        },
-      }),
-    )
-    const { reqId, advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('证据无法在测试命令输出中核对')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-  })
-
-  it('blocks verification commands that change the fixed candidate', async () => {
-    runtime.close()
-    runtime = makeRuntime(
-      fakeRunner({
-        workspace: {
-          commands: commandsOf([
-            'node',
-            '-e',
-            `require('fs').appendFileSync('docs/a.md', 'tampered\\n'); console.log('${SMOKE_OUTPUT}')`,
-          ]),
-        },
-      }),
-    )
-    const { reqId, advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('测试命令修改了固定候选：docs/a.md')
-    expect(runtime.repo.verification(reqId, 1)?.verdict).toBe('block')
-    expect(runtime.accept({ reqId, by: 'owner', source: 'test' })).toMatchObject({
-      ok: false,
-      code: 'verification_blocked',
-    })
-  })
-
-  it('blocks verification commands that add unprotected files outside verification/', async () => {
-    runtime.close()
-    runtime = makeRuntime(
-      fakeRunner({
-        workspace: {
-          commands: commandsOf([
-            'node',
-            '-e',
-            `require('fs').mkdirSync('docs', { recursive: true }); require('fs').writeFileSync('docs/extra.md', 'x'); console.log('${SMOKE_OUTPUT}')`,
-          ]),
-        },
-      }),
-    )
-    const { advance } = await runPipeline()
-    expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('测试命令修改了固定候选：docs/extra.md')
-  })
-
-  it('allows ignored build output while the tracked candidate stays unchanged', async () => {
-    runtime.close()
-    runtime = makeRuntime(
-      fakeRunner({
-        workspace: {
-          commands: commandsOf([
-            'node',
-            '-e',
-            `require('fs').mkdirSync('coverage', { recursive: true }); require('fs').writeFileSync('coverage/out.txt', 'x'); console.log('${SMOKE_OUTPUT}')`,
-          ]),
-        },
-      }),
-    )
-    const { reqId, advance } = await runPipeline()
-    expect(advance.state, advance.detail).toBe('done')
-    expect(runtime.repo.verification(reqId, 1)?.verdict).toBe('pass')
   })
 })
 

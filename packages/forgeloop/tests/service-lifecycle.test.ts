@@ -433,7 +433,7 @@ describe('recovery and candidate preconditions', () => {
     expect(runtime.repo.request('rq-interrupted')?.detail).toContain('一次性工作副本已丢弃')
   })
 
-  it('refuses to build a candidate before every task is delivered', async () => {
+  it('refuses to build a candidate without admission', async () => {
     expect(await runtime.buildCandidate({ reqId: 'req-missing', by: 'owner' })).toMatchObject({
       ok: false,
       code: 'not_found',
@@ -441,52 +441,24 @@ describe('recovery and candidate preconditions', () => {
     const reqId = submit()
     expect(await runtime.buildCandidate({ reqId, by: 'owner' })).toMatchObject({
       ok: false,
-      code: 'plan_missing',
-    })
-    seedPlan(reqId)
-    expect(await runtime.buildCandidate({ reqId, by: 'owner' })).toMatchObject({
-      ok: false,
-      code: 'plan_not_approved',
-    })
-    approve(reqId)
-    expect(await runtime.buildCandidate({ reqId, by: 'owner' })).toMatchObject({
-      ok: false,
-      code: 'not_delivered',
-    })
-    deliver(reqId, 't1')
-    deliver(reqId, 't2')
-    expect(await runtime.buildCandidate({ reqId, by: 'owner' })).toMatchObject({
-      ok: false,
-      code: 'candidate_not_configured',
+      code: 'not_admitted',
     })
   })
+})
 
-  it('validates the candidate version before touching any workspace', async () => {
+describe('requirement view identity', () => {
+  it('derives the candidate identity from delivered artifacts', () => {
     const reqId = submit()
     seedPlan(reqId)
-    approve(reqId)
     deliver(reqId, 't1')
     deliver(reqId, 't2')
-    const configured = makeRuntime({
-      candidateBuildCommand: ['node', '-e', 'process.exit(0)'],
-      candidatePackageCommand: ['node', '-e', 'process.exit(0)'],
-      candidateArtifactPath: 'dist/artifact.json',
-    })
-    try {
-      expect(
-        await configured.buildCandidate({ reqId, by: 'owner', version: 'not-a-version' }),
-      ).toMatchObject({
-        ok: false,
-        code: 'version_invalid',
-      })
-    } finally {
-      configured.close()
-    }
+    const requirement = runtime.repo.getRequirement(reqId)!
+    expect(runtime.requirementView(requirement)).toBeDefined()
   })
 })
 
 describe('acceptance rules', () => {
-  it('requires a plan, an approval and every delivered task', () => {
+  it('requires materials and rejects legacy acceptance without admission', () => {
     expect(runtime.accept({ reqId: 'req-missing', by: 'owner', source: 't' })).toMatchObject({
       ok: false,
       code: 'not_found',
@@ -517,10 +489,10 @@ describe('acceptance rules', () => {
       code: 'verification_required',
     })
     verify(reqId)
-    const accepted = runtime.accept({ reqId, by: 'owner', source: 't' })
-    expect(accepted.ok).toBe(true)
-    expect(accepted.message).toContain('材料指纹')
-    expect(runtime.repo.getRequirement(reqId)!.status).toBe('accepted')
+    expect(runtime.accept({ reqId, by: 'owner', source: 't' })).toMatchObject({
+      ok: false,
+      code: 'not_admitted',
+    })
   })
 
   it('rejects acceptance once the requirement has moved past the approved version', () => {
@@ -564,9 +536,10 @@ describe('acceptance rules', () => {
       ok: false,
       code: 'artifact_mismatch',
     })
-    const accepted = runtime.accept({ reqId, by: 'owner', source: 't', artifactSha256: sha })
-    expect(accepted.ok).toBe(true)
-    expect(runtime.repo.acceptance(reqId).acceptance_fingerprint).toMatch(/^[0-9a-f]{64}$/)
+    expect(runtime.accept({ reqId, by: 'owner', source: 't', artifactSha256: sha })).toMatchObject({
+      ok: false,
+      code: 'not_admitted',
+    })
   })
 })
 

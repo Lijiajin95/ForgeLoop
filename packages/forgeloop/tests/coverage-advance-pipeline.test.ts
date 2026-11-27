@@ -248,39 +248,6 @@ describe('advance pipeline branch boundaries', () => {
     expect(await pipeline['continuousInputs']('req-1')).toMatchObject({ ok: true })
   })
 
-  it('does not block on an exhausted budget', () => {
-    const pipeline = makePipeline()
-    budget = { limit: 1, consumedSeconds: 1 }
-    expect(pipeline['advanceBudgetGuard']('req-1', plan)).toBeNull()
-
-    budget = { limit: 'unlimited', consumedSeconds: 100 }
-    expect(pipeline['advanceBudgetGuard']('req-1', plan)).toBeNull()
-  })
-
-  it('guards existing artifacts by authorization source', () => {
-    const pipeline = makePipeline()
-    expect(pipeline['existingArtifactGuard']('req-1', plan, 'a', 'source-1')).toBeNull()
-
-    artifact = { authorizationSource: 'source-1' }
-    expect(pipeline['existingArtifactGuard']('req-1', plan, 'a', 'source-1')).toEqual({ ok: true })
-
-    artifact = { authorizationSource: 'source-2' }
-    expect(pipeline['existingArtifactGuard']('req-1', plan, 'a', 'source-1')).toMatchObject({
-      ok: false,
-      detail: expect.stringContaining('需人工核对'),
-    })
-  })
-
-  it('turns a stop request into a blocked outcome', () => {
-    const pipeline = makePipeline()
-    expect(pipeline['advanceStopOutcome']('req-1', new AbortController().signal)).toBeNull()
-    expect(pipeline['advanceStopOutcome']('req-1', AbortSignal.abort())).toMatchObject({
-      state: 'failed',
-      detail: expect.stringContaining('收到停止请求'),
-    })
-    expect(statuses.at(-1)?.[1]).toBe('blocked')
-  })
-
   it('resolves routing from the model choice or the requirement binding', () => {
     const pipeline = makePipeline()
     expect(
@@ -305,71 +272,6 @@ describe('advance pipeline branch boundaries', () => {
       selectedSessionId: null,
       selectionReason: '',
       selectedBy: 'requirement-binding',
-    })
-  })
-
-  it('propagates the unified authorization decision and its source', async () => {
-    const pipeline = makePipeline()
-    authorizedPlanResult = {
-      ok: false,
-      result: { code: 'plan_not_approved', message: '任务包尚未获得授权' },
-    }
-    expect(await pipeline['advanceInputs']('req-1')).toMatchObject({
-      ok: false,
-      detail: '任务包尚未获得授权',
-    })
-    authorizedPlanResult = {
-      ok: true,
-      value: { plan, authorizationSource: 'system-admission:adm-1' },
-    }
-    expect(await pipeline['advanceInputs']('req-1')).toMatchObject({
-      ok: true,
-      authorizationSource: 'system-admission:adm-1',
-    })
-  })
-
-  it('records a failed task when delivery throws without an artifact', async () => {
-    const pipeline = makePipeline()
-    deliverThrows = true
-    const outcome = await pipeline['deliverTaskSafely']({
-      reqId: 'req-1',
-      requirement: requirementOf(),
-      plan,
-      taskId: 'a',
-      baseline: 'base',
-      authorizationSource: 'source-1',
-      signal: new AbortController().signal,
-      requestId: 'request-1',
-    })
-    expect(outcome).toMatchObject({
-      ok: false,
-      detail: expect.stringContaining('任务执行异常'),
-    })
-    expect(runs.at(-1)).toEqual([
-      'req-1',
-      plan,
-      plan.tasks[0],
-      { state: 'failed', reason: expect.stringContaining('任务执行异常') },
-    ])
-  })
-
-  it('keeps a delivered artifact when delivery throws after recording it', async () => {
-    const pipeline = makePipeline()
-    deliverThrows = true
-    artifact = { state: 'delivered' }
-    const outcome = await pipeline['deliverTaskSafely']({
-      reqId: 'req-1',
-      requirement: requirementOf(),
-      plan,
-      taskId: 'a',
-      baseline: 'base',
-      authorizationSource: 'source-1',
-      signal: new AbortController().signal,
-      requestId: 'request-1',
-    })
-    expect(outcome).toEqual({
-      ok: true,
-      outcome: { state: 'delivered', reason: '', requirementStatus: 'executing' },
     })
   })
 
@@ -711,24 +613,6 @@ describe('advance pipeline branch boundaries', () => {
     })
   })
 
-  it('reports a failed task even when the plan no longer contains it', async () => {
-    const pipeline = makePipeline()
-    deliverThrows = true
-    artifact = null
-    const outcome = await pipeline['deliverTaskSafely']({
-      reqId: 'req-1',
-      requirement: requirementOf(),
-      plan,
-      taskId: 'missing-task',
-      baseline: 'base',
-      authorizationSource: 'source-1',
-      signal: new AbortController().signal,
-      requestId: 'request-1',
-    })
-    expect(outcome).toMatchObject({ ok: false, detail: expect.stringContaining('任务执行异常') })
-    expect(runs).toHaveLength(0)
-  })
-
   it('blocks a failed business review repair', async () => {
     const pipeline = makePipeline()
     remainingRounds = 3
@@ -764,15 +648,6 @@ describe('advance pipeline branch boundaries', () => {
       }),
     )
     expect(outcome).toEqual({ state: 'failed', detail: '定向修复未完成：没有改动' })
-  })
-
-  it('reports an unauthorized plan message', () => {
-    const pipeline = makePipeline()
-    authorizedPlanResult = { ok: false, result: { message: 'plan not approved' } }
-    expect(pipeline['authorizedPlanOf']('req-1')).toEqual({
-      ok: false,
-      detail: 'plan not approved',
-    })
   })
 
   it('reads command evidence defensively from malformed verification reports', () => {

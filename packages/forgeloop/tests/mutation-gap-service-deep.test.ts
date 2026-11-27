@@ -1546,7 +1546,10 @@ describe('验证与执行入口', () => {
     })
     await expect(
       runtime.executeRequest(runtime.repo.request('rq-advance')!, signal),
-    ).resolves.toEqual({ state: 'failed', detail: `需求 ${advanceReq} 尚无任务包` })
+    ).resolves.toEqual({
+      state: 'failed',
+      detail: `需求未准入；旧逐任务执行已停用，请先完成系统准入`,
+    })
   })
 
   it('executeRequest 走系统准入链路时报告需求说明缺失', async () => {

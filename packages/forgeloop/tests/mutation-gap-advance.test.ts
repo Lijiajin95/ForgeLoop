@@ -14,13 +14,7 @@ import {
 } from '../src/domain/issue.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
-import {
-  AWAITING_DEV_SESSION,
-  COMMITTED,
-  DEVELOPING,
-  EXECUTING,
-  VERIFYING,
-} from '../src/domain/status.js'
+import { AWAITING_DEV_SESSION, COMMITTED, DEVELOPING, VERIFYING } from '../src/domain/status.js'
 import type { VerificationRecord } from '../src/records/rows.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
 import type { AcquireDevSessionResult } from '../src/runtime/dev-sessions.js'
@@ -80,7 +74,6 @@ let deliverOutcomeQueue: DeliverOutcome[]
 let deliverThrows: boolean
 let deliverCalls: unknown[]
 let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
-let verificationCalls: number
 let repairSend: (turn: { transcriptPath?: string }) => Promise<AgentRunResult>
 let repairSends: number
 
@@ -304,7 +297,6 @@ function makePipeline(
     },
     verificationPipeline: {
       executeVerification: async () => {
-        verificationCalls += 1
         return verificationOutcomes.shift() ?? { state: 'done', detail: '测试通过' }
       },
     },
@@ -463,7 +455,6 @@ beforeEach(() => {
   deliverThrows = false
   deliverCalls = []
   verificationOutcomes = []
-  verificationCalls = 0
   repairSend = async () => completedResult()
   repairSends = 0
 })
@@ -855,131 +846,6 @@ describe('advance pipeline mutation gaps', () => {
     expect(issueResolves).toEqual([['req-1', NOW]])
     expect(commitCalls).toEqual([])
     expect(finished).toHaveLength(1)
-  })
-
-  it('dispatches tasks even when the execution budget is exhausted', async () => {
-    const pipeline = makePipeline()
-    budget = { limit: 10, consumedSeconds: 10 }
-
-    const outcome = await pipeline.executeAdvance(
-      'req-1',
-      new AbortController().signal,
-      'request-1',
-    )
-
-    expect(outcome).toMatchObject({ state: 'done' })
-    expect(budgetEnsured).toEqual([['req-1', 1200]])
-    expect(deliverCalls).toHaveLength(2)
-    expect(verificationCalls).toBe(1)
-  })
-
-  it('turns a stop request into a blocked outcome before delivery', async () => {
-    const pipeline = makePipeline()
-
-    const outcome = await pipeline.executeAdvance('req-1', AbortSignal.abort(), 'request-1')
-
-    expect(outcome).toEqual({
-      state: 'failed',
-      detail: '收到停止请求：任务未交付，一次性工作副本会在下次执行时重建；可重新执行',
-    })
-    expect(statuses).toEqual([
-      ['req-1', EXECUTING, undefined],
-      ['req-1', 'blocked', '收到停止请求：任务未交付，一次性工作副本会在下次执行时重建'],
-    ])
-    expect(deliverCalls).toEqual([])
-    expect(budgetEnsured).toEqual([['req-1', 1200]])
-  })
-
-  it('fails an existing artifact whose authorization differs from the current approval', async () => {
-    const pipeline = makePipeline()
-    artifactsByTask.set('a', { authorizationSource: 'plan-approval:req-2:v1:owner' })
-
-    const outcome = await pipeline.executeAdvance(
-      'req-1',
-      new AbortController().signal,
-      'request-1',
-    )
-
-    expect(outcome).toEqual({
-      state: 'failed',
-      detail:
-        '任务 a 的既有交付绑定的是 plan-approval:req-2:v1:owner，与当前批准不一致；需人工核对',
-    })
-    expect(statuses).toEqual([['req-1', EXECUTING, undefined]])
-    expect(deliverCalls).toEqual([])
-  })
-
-  it('records a failed task run when delivery throws without an artifact', async () => {
-    const pipeline = makePipeline()
-    deliverThrows = true
-
-    const outcome = await pipeline.executeAdvance(
-      'req-1',
-      new AbortController().signal,
-      'request-1',
-    )
-
-    const reason = '任务执行异常：delivery exploded；任务未交付，可重新执行'
-    expect(outcome).toEqual({ state: 'failed', detail: reason })
-    expect(runs).toEqual([['req-1', plan, plan.tasks[0], { state: 'failed', reason }]])
-    expect(statuses).toEqual([
-      ['req-1', EXECUTING, undefined],
-      ['req-1', 'blocked', reason],
-    ])
-    expect(verificationCalls).toBe(0)
-  })
-
-  it('records an interrupted delivery round and returns an awaiting-user outcome', async () => {
-    const pipeline = makePipeline()
-    deliverOutcomeQueue = [
-      {
-        state: 'awaiting_user',
-        reason: '需要用户确认方案',
-        requirementStatus: 'awaiting_user',
-        interrupted: true,
-      },
-    ]
-
-    const outcome = await pipeline.executeAdvance(
-      'req-1',
-      new AbortController().signal,
-      'request-7',
-    )
-
-    expect(outcome).toEqual({ state: 'done', detail: '需要用户确认方案' })
-    expect(failureRounds).toEqual([
-      {
-        roundId: 'interrupted-request-7-a',
-        stage: 'interrupted',
-        summary: '需要用户确认方案',
-        occurredAt: NOW,
-      },
-    ])
-    expect(statuses).toEqual([
-      ['req-1', EXECUTING, undefined],
-      ['req-1', 'awaiting_user', '需要用户确认方案'],
-    ])
-    expect(deliverCalls).toHaveLength(1)
-    expect(verificationCalls).toBe(0)
-  })
-
-  it('reruns the verification loop on repair and then reports a failed verification', async () => {
-    const pipeline = makePipeline()
-    verificationOutcomes = [
-      { state: 'repair', detail: '需要再次验证' },
-      { state: 'failed', detail: '独立测试未通过' },
-    ]
-
-    const outcome = await pipeline.executeAdvance(
-      'req-1',
-      new AbortController().signal,
-      'request-1',
-    )
-
-    expect(outcome).toEqual({ state: 'failed', detail: '独立测试未通过' })
-    expect(verificationCalls).toBe(2)
-    expect(deliverCalls).toHaveLength(4)
-    expect(statuses).toEqual([['req-1', EXECUTING, undefined]])
   })
 
   it('retries repairCandidate and stops on stop, timeout, no change or success', async () => {

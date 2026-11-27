@@ -14,7 +14,7 @@ import { ISSUE_FIXED, type RequirementIssue } from '../src/domain/issue.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { SelfVerificationReport } from '../src/domain/self-verification.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
-import { COMMITTED, DEVELOPING, EXECUTING, VERIFYING } from '../src/domain/status.js'
+import { COMMITTED, DEVELOPING, VERIFYING } from '../src/domain/status.js'
 import type { RequirementDevSessionRecord, VerificationRecord } from '../src/records/rows.js'
 import type { AcquireDevSessionResult } from '../src/runtime/dev-sessions.js'
 import type { CandidateFile } from '../src/runtime/integration.js'
@@ -90,7 +90,6 @@ let codeCandidates: CandidateFile[]
 let codeCandidateRecords: Array<Record<string, unknown>>
 let deliverOutcomes: DeliverOutcome[]
 let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
-let verificationCalls: number
 
 function planOf(): TaskPlan {
   return {
@@ -357,7 +356,6 @@ function makePipeline(
     recordRun: () => undefined,
     verificationPipeline: {
       executeVerification: async () => {
-        verificationCalls += 1
         return verificationOutcomes.shift() ?? { state: 'done', detail: '测试通过' }
       },
     },
@@ -508,7 +506,6 @@ beforeEach(() => {
   codeCandidateRecords = []
   deliverOutcomes = []
   verificationOutcomes = []
-  verificationCalls = 0
 })
 
 afterEach(() => {
@@ -1116,28 +1113,5 @@ describe('advance pipeline self verification and dev clarification', () => {
       commitSha,
       at: NOW,
     })
-  })
-
-  it('reports missing requirements and succeeds when every artifact is already authorized', async () => {
-    const pipeline = makePipeline()
-
-    requirement = null
-    expect(
-      await pipeline.executeAdvance('req-1', new AbortController().signal, 'request-advance'),
-    ).toEqual({ state: 'failed', detail: '未找到需求 req-1' })
-
-    requirement = requirementOf()
-    artifactsByTask.set('a', { authorizationSource: 'plan-approval:req-1:v1:owner' })
-    artifactsByTask.set('b', { authorizationSource: 'plan-approval:req-1:v1:owner' })
-    verificationOutcomes = [{ state: 'done', detail: '测试通过' }]
-
-    expect(
-      await pipeline.executeAdvance('req-1', new AbortController().signal, 'request-advance'),
-    ).toEqual({
-      state: 'done',
-      detail: '任务包 v1 的 2 个任务已交付，测试通过',
-    })
-    expect(statuses).toEqual([['req-1', EXECUTING, undefined]])
-    expect(verificationCalls).toBe(1)
   })
 })

@@ -1,8 +1,8 @@
 import { asRecord } from '../domain/json.js'
 import { bestEffort } from './best-effort.js'
 import { randomUUID } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { evidenceDir, planReviewDir, recordsPath, sessionsDir, workspaceDir } from '../config.js'
 import { Database } from '../records/db.js'
@@ -92,7 +92,6 @@ import { planReviewPrompt, requirementContext, requirementReviewPrompt } from '.
 import { createCiGate, readGithubChecks } from './ci-gate.js'
 import { requestSource, requestView } from './execution-views.js'
 import { LegacyVerification } from './legacy-verification.js'
-import { TaskDelivery, type DeliverInput, type DeliverOutcome } from './task-delivery.js'
 import { TaskViews } from './task-views.js'
 import { VerificationPipeline } from './verification-pipeline.js'
 import { CandidatePipeline } from './candidate-pipeline.js'
@@ -147,7 +146,6 @@ export class ForgeLoopRuntime {
   private readonly candidatePipeline: CandidatePipeline
   private readonly verificationPipeline: VerificationPipeline
   private readonly taskViews: TaskViews
-  private readonly taskDelivery: TaskDelivery
   private readonly legacyVerification: LegacyVerification
   private readonly sessionRouting: SessionRouting
   private readonly verificationChecks: VerificationCheckRegistry
@@ -207,9 +205,7 @@ export class ForgeLoopRuntime {
       config: this.config,
       repo: this.repo,
       now: () => this.now(),
-      recordRun: (reqId, plan, task, outcome) => {
-        this.recordRun(reqId, plan, task, outcome)
-      },
+      recordRun: this.recordRun.bind(this),
       previousTaskFailure: (reqId, planVersion, taskId) =>
         this.previousTaskFailure(reqId, planVersion, taskId),
       formalTest: this.formalTest,
@@ -221,56 +217,33 @@ export class ForgeLoopRuntime {
     this.legacyVerification = new LegacyVerification({
       config: this.config,
       repo: this.repo,
-      now: () => this.now(),
-      charge: (reqId, started) => {
-        this.charge(reqId, started)
-      },
+      now: this.now.bind(this),
+      charge: this.charge.bind(this),
       openAgent: async (request) => await this.openAgent(request),
       checks: this.verificationChecks,
     })
     this.verificationPipeline = new VerificationPipeline({
       config: this.config,
       repo: this.repo,
-      now: () => this.now(),
-      charge: (reqId, started) => {
-        this.charge(reqId, started)
-      },
+      now: this.now.bind(this),
+      charge: this.charge.bind(this),
       runner: this.runner,
       formalTest: this.formalTest,
       ctx: this.ctx,
-      candidateIdentity: (plan, artifacts) => this.candidateIdentity(plan, artifacts),
-      requireAuthorizedPlan: (reqId) => this.requireAuthorizedPlan(reqId),
+      candidateIdentity: this.candidateIdentity.bind(this),
+      requireAuthorizedPlan: this.requireAuthorizedPlan.bind(this),
       applyDiffFile,
-      reopenDeliveredTasks: (input) => this.reopenDeliveredTasks(input),
-      verificationBaseline: (analysis) => this.verificationBaseline(analysis),
-      remainingFailureRounds: (reqId) => this.remainingFailureRounds(reqId),
-      openBlackBoxSession: (input) => this.legacyVerification.openVerification(input),
-      verifyCandidateBlackBox: (input) => this.legacyVerification.verifyCandidate(input),
+      openBlackBoxSession: this.legacyVerification.openVerification.bind(this.legacyVerification),
+      verifyCandidateBlackBox: this.legacyVerification.verifyCandidate.bind(
+        this.legacyVerification,
+      ),
     })
     this.taskViews = new TaskViews({
       config: this.config,
       repo: this.repo,
       now: () => this.now(),
-      remainingFailureRounds: (reqId) => this.remainingFailureRounds(reqId),
-      retryEligibility: (reqId, planVersion, taskId) =>
-        this.retryEligibility(reqId, planVersion, taskId),
-    })
-    this.taskDelivery = new TaskDelivery({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
-      charge: (reqId, started) => {
-        this.charge(reqId, started)
-      },
-      runner: this.runner,
-      formalTest: this.formalTest,
-      ctx: this.ctx,
-      recordRun: (reqId, plan, task, outcome) => {
-        this.recordRun(reqId, plan, task, outcome)
-      },
-      previousTaskFailure: (reqId, planVersion, taskId) =>
-        this.previousTaskFailure(reqId, planVersion, taskId),
-      applyDiffFile,
+      remainingFailureRounds: this.remainingFailureRounds.bind(this),
+      retryEligibility: this.retryEligibility.bind(this),
     })
     this.sessionRouting = new SessionRouting({
       config: this.config,
@@ -286,17 +259,14 @@ export class ForgeLoopRuntime {
       now: () => this.now(),
       issues: this.issues,
       executionDev: this.executionDev,
-      recordRun: (reqId, plan, task, outcome) => {
-        this.recordRun(reqId, plan, task, outcome)
-      },
+      recordRun: this.recordRun.bind(this),
       verificationPipeline: this.verificationPipeline,
       legacyVerification: this.legacyVerification,
-      deliverTask: async (input) => await this.deliverTask(input),
       devSessions: this.sessionRouting.devSessions,
       orchestrator: this.sessionRouting.orchestrator,
-      currentAdmission: (reqId) => this.currentAdmission(reqId),
-      requireAuthorizedPlan: (reqId) => this.requireAuthorizedPlan(reqId),
-      remainingFailureRounds: (reqId) => this.remainingFailureRounds(reqId),
+      currentAdmission: this.currentAdmission.bind(this),
+      requireAuthorizedPlan: this.requireAuthorizedPlan.bind(this),
+      remainingFailureRounds: this.remainingFailureRounds.bind(this),
       ciGate: createCiGate({
         ci: this.config.ci,
         readChecks: (repo, sha) => readGithubChecks(repo, sha, this.config.projectPath),
@@ -322,7 +292,6 @@ export class ForgeLoopRuntime {
       repo: this.repo,
       now: () => this.now(),
       validateBuildMaterials: (input) => this.buildMaterials.validateBuildMaterials(input),
-      requireAuthorizedPlan: (reqId) => this.requireAuthorizedPlan(reqId),
       currentAdmission: (reqId) => this.currentAdmission(reqId),
       candidateIdentity: (plan, artifacts) => this.candidateIdentity(plan, artifacts),
       statusBoard: (limit, query) => this.statusBoard(limit, query),
@@ -1021,48 +990,6 @@ ${answer}`
       delivered,
       total: plan?.tasks.length ?? 0,
     })
-  }
-
-  private reopenDeliveredTasks(input: {
-    reqId: string
-    plan: TaskPlan
-    identity: string
-    reason: string
-  }): Array<{ taskId: string; attempt: number; archivedPath: string }> {
-    const archived: Array<{ taskId: string; attempt: number; archivedPath: string }> = []
-    for (const task of input.plan.tasks) {
-      const artifact = this.repo.taskArtifact(input.reqId, input.plan.planVersion, task.taskId)
-      if (!artifact) continue
-      const evidence = this.repo.evidence(input.reqId, input.plan.planVersion, task.taskId)
-      const taskDir = evidence
-        ? dirname(evidence.candidatePath)
-        : evidenceDir(this.config, input.reqId, input.plan.planVersion, task.taskId)
-      const attempt =
-        this.repo.archivedArtifacts(input.reqId, input.plan.planVersion, task.taskId).length + 1
-      const archiveRoot = join(dirname(taskDir), `${task.taskId}.history`)
-      const archivedPath = join(
-        archiveRoot,
-        `attempt-${attempt}-${artifact.candidateSha256.slice(0, 12) || 'empty'}`,
-      )
-      if (existsSync(taskDir)) {
-        mkdirSync(archiveRoot, { recursive: true })
-        cpSync(taskDir, archivedPath, { recursive: true })
-      }
-      this.repo.recordArchivedArtifact({
-        artifact,
-        attempt,
-        archivedAt: this.now(),
-        archivedPath,
-        reason: input.reason,
-      })
-      this.repo.deleteTaskDeliveryRecords(input.reqId, input.plan.planVersion, task.taskId)
-      this.recordRun(input.reqId, input.plan, task, {
-        state: TASK_RUN_BLOCKED,
-        reason: `${input.reason}（旧候选 ${artifact.candidateSha256.slice(0, 12)}… 与材料已归档）`,
-      })
-      archived.push({ taskId: task.taskId, attempt, archivedPath })
-    }
-    return archived
   }
 
   private retryEligibility(
@@ -1782,17 +1709,29 @@ ${answer}`
         signal,
       )
       if (verification.state === 'repair') {
-        return this.currentAdmission(request.reqId)
-          ? this.advancePipeline.executeContinuousAdvance(request.reqId, signal, request.requestId)
-          : this.advancePipeline.executeAdvance(request.reqId, signal, request.requestId)
+        if (!this.currentAdmission(request.reqId)) {
+          return {
+            state: 'failed',
+            detail: '需求未准入；旧逐任务执行已停用，请先完成系统准入',
+          }
+        }
+        return this.advancePipeline.executeContinuousAdvance(
+          request.reqId,
+          signal,
+          request.requestId,
+        )
       }
       return verification.state === 'done'
         ? { state: 'done' as const, detail: verification.detail }
         : { state: verification.state, detail: verification.detail }
     }
-    return this.currentAdmission(request.reqId)
-      ? this.advancePipeline.executeContinuousAdvance(request.reqId, signal, request.requestId)
-      : this.advancePipeline.executeAdvance(request.reqId, signal, request.requestId)
+    if (!this.currentAdmission(request.reqId)) {
+      return {
+        state: 'failed',
+        detail: '需求未准入；旧逐任务执行已停用，请先完成系统准入',
+      }
+    }
+    return this.advancePipeline.executeContinuousAdvance(request.reqId, signal, request.requestId)
   }
 
   private async reviewPlan(
@@ -1923,32 +1862,11 @@ ${answer}`
     }
   }
 
-  private verificationBaseline(analysis: RequirementAnalysis): PlanReview {
-    const criteria = analysis.acceptanceCriteria
-    const scenarios = analysis.scenarios.map((scenario, index) => ({
-      scenario,
-      acceptanceCriterion: criteria[index] ?? criteria[0] ?? scenario,
-      method: '测试 Agent 在独立候选上设计并执行自动化测试，逐项核对业务结果与证据',
-      required: true,
-    }))
-    return {
-      verdict: 'pass',
-      blocking: [],
-      findings: [],
-      summary: '由产品 Agent 的需求说明生成验证基线；不构成对人类批准的替代',
-      verificationPlan: scenarios,
-    }
-  }
-
   private authorizedPlan(plan: TaskPlan, source: string): TaskPlan {
     return {
       ...plan,
       tasks: plan.tasks.map((task) => ({ ...task, authorizationSource: source })),
     }
-  }
-
-  private async deliverTask(input: DeliverInput): Promise<DeliverOutcome> {
-    return this.taskDelivery.deliver(input)
   }
 
   private previousTaskFailure(reqId: string, planVersion: number, taskId: string): string {

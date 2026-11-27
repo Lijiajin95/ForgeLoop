@@ -22,9 +22,6 @@ import {
   CANCELLED,
   COMMITTED,
   DEVELOPING,
-  EXECUTING,
-  TASK_RUN_DELIVERED,
-  TASK_RUN_FAILED,
   VERIFYING,
   isTerminal,
   type TaskRunState,
@@ -62,9 +59,8 @@ import type { OrchestratorChoice, SessionOrchestrator } from './orchestrator.js'
 import { PLUGIN_VERSION } from './version.js'
 import { sha256OfText } from '../domain/delivery.js'
 import { exportCandidate, integrateCandidate, type CandidateFile } from './integration.js'
-import { git, headCommit, runCommand } from './workspace.js'
+import { git, runCommand } from './workspace.js'
 import type { CiGate } from './ci-gate.js'
-import type { DeliverInput, DeliverOutcome } from './task-delivery.js'
 import type { VerificationRecord } from '../records/repository.js'
 import {
   buildRequirementIssue,
@@ -112,7 +108,6 @@ export interface AdvancePipelineDeps {
   ) => void
   verificationPipeline: VerificationPipeline
   legacyVerification: LegacyVerification
-  deliverTask: (input: DeliverInput) => Promise<DeliverOutcome>
   devSessions: DevSessionRegistry
   orchestrator: SessionOrchestrator
   currentAdmission: (reqId: string) => ReturnType<Repository['latestAdmission']>
@@ -1372,197 +1367,5 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       if (retried.ok || retried.state === 'busy') return retried
     }
     return acquire(null, { allowRebind: true })
-  }
-
-  private advanceBudgetGuard(
-    reqId: string,
-    plan: TaskPlan,
-  ): { state: 'failed'; detail: string } | null {
-    this.deps.repo.ensureBudget(reqId, planLimitSeconds(plan.tasks))
-    return null
-  }
-
-  private async deliverTaskSafely(input: {
-    reqId: string
-    requirement: Requirement
-    plan: TaskPlan
-    taskId: string
-    baseline: string
-    authorizationSource: string
-    signal: AbortSignal
-    requestId: string
-  }): Promise<{ ok: true; outcome: Awaited<DeliverOutcome> } | { ok: false; detail: string }> {
-    const { reqId, requirement, plan, taskId, baseline, authorizationSource, signal, requestId } =
-      input
-    let outcome: Awaited<DeliverOutcome>
-    try {
-      outcome = await this.deps.deliverTask({
-        requirement,
-        plan,
-        taskId,
-        baseline,
-        authorizationSource,
-        signal,
-        requestId,
-      })
-    } catch (error) {
-      // “还在跑”和“已经崩溃”。已落产物说明交付实际完成，不能改判失败。
-      const reason = `任务执行异常：${errorMessage(error)}；任务未交付，可重新执行`
-      const task = plan.tasks.find((candidate) => candidate.taskId === taskId)
-      const artifact = this.deps.repo.taskArtifact(reqId, plan.planVersion, taskId)
-      if (artifact && task) {
-        this.deps.recordRun(reqId, plan, task, { state: TASK_RUN_DELIVERED, reason: '' })
-        outcome = { state: 'delivered', reason: '', requirementStatus: EXECUTING }
-      } else if (task) {
-        this.deps.recordRun(reqId, plan, task, { state: TASK_RUN_FAILED, reason: reason })
-        this.deps.repo.setStatus(reqId, 'blocked', reason)
-        return { ok: false, detail: reason }
-      } else {
-        this.deps.repo.setStatus(reqId, 'blocked', reason)
-        return { ok: false, detail: reason }
-      }
-    }
-    return { ok: true, outcome }
-  }
-
-  private existingArtifactGuard(
-    reqId: string,
-    plan: TaskPlan,
-    taskId: string,
-    authorizationSource: string,
-  ): { ok: true } | { ok: false; detail: string } | null {
-    const existing = this.deps.repo.taskArtifact(reqId, plan.planVersion, taskId)
-    if (!existing) return null
-    if (existing.authorizationSource === authorizationSource) return { ok: true }
-    return {
-      ok: false,
-      detail: `任务 ${taskId} 的既有交付绑定的是 ${existing.authorizationSource || '未知授权'}，与当前批准不一致；需人工核对`,
-    }
-  }
-
-  private advanceStopOutcome(
-    reqId: string,
-    signal: AbortSignal,
-  ): { state: 'failed'; detail: string } | null {
-    if (!signal.aborted) return null
-    this.deps.repo.setStatus(
-      reqId,
-      'blocked',
-      '收到停止请求：任务未交付，一次性工作副本会在下次执行时重建',
-    )
-    return {
-      state: 'failed',
-      detail: '收到停止请求：任务未交付，一次性工作副本会在下次执行时重建；可重新执行',
-    }
-  }
-
-  private undeliveredOutcome(
-    reqId: string,
-    requestId: string,
-    taskId: string,
-    outcome: Awaited<DeliverOutcome>,
-  ): { state: 'done' | 'failed'; detail: string } {
-    if (outcome.interrupted) {
-      this.deps.repo.recordFailureRound(reqId, {
-        roundId: `interrupted-${requestId}-${taskId}`,
-        stage: 'interrupted',
-        summary: outcome.reason.slice(0, 200),
-        occurredAt: this.deps.now(),
-      })
-    }
-    this.deps.repo.setStatus(reqId, outcome.requirementStatus, outcome.reason)
-    return {
-      state: outcome.state === 'awaiting_user' ? 'done' : 'failed',
-      detail: outcome.reason,
-    }
-  }
-
-  private async advanceInputs(reqId: string): Promise<
-    | {
-        ok: true
-        requirement: Requirement
-        plan: TaskPlan
-        authorizationSource: string
-        baseline: string
-      }
-    | { ok: false; detail: string }
-  > {
-    const authorized = this.authorizedPlanOf(reqId)
-    if (!authorized.ok) return authorized
-    const requirement = this.deps.repo.getRequirement(reqId)
-    if (!requirement) return { ok: false, detail: `未找到需求 ${reqId}` }
-    const baseline = await headCommit(this.deps.config.projectPath)
-    return {
-      ok: true,
-      requirement,
-      plan: authorized.plan,
-      authorizationSource: authorized.authorizationSource,
-      baseline,
-    }
-  }
-
-  private authorizedPlanOf(
-    reqId: string,
-  ): { ok: true; plan: TaskPlan; authorizationSource: string } | { ok: false; detail: string } {
-    const authorized = this.deps.requireAuthorizedPlan(reqId)
-    return authorized.ok
-      ? {
-          ok: true,
-          plan: authorized.value.plan,
-          authorizationSource: authorized.value.authorizationSource,
-        }
-      : { ok: false, detail: authorized.result.message }
-  }
-
-  async executeAdvance(
-    reqId: string,
-    signal: AbortSignal,
-    requestId: string,
-  ): Promise<{ state: 'done' | 'failed'; detail: string }> {
-    const inputs = await this.advanceInputs(reqId)
-    if (!inputs.ok) return { state: 'failed', detail: inputs.detail }
-    const { requirement, plan, authorizationSource, baseline } = inputs
-
-    const budgetOutcome = this.advanceBudgetGuard(reqId, plan)
-    if (budgetOutcome) return budgetOutcome
-    this.deps.repo.setStatus(reqId, EXECUTING)
-
-    // 修复额度由失败轮次控制，用尽后停在 blocked，不再自动循环。
-    for (;;) {
-      for (const taskId of executionOrder(plan)) {
-        const stopped = this.advanceStopOutcome(reqId, signal)
-        if (stopped) return stopped
-        const existing = this.existingArtifactGuard(reqId, plan, taskId, authorizationSource)
-        if (existing && !existing.ok) {
-          return { state: 'failed', detail: existing.detail }
-        }
-        if (existing?.ok) continue
-        const delivered = await this.deliverTaskSafely({
-          reqId,
-          requirement,
-          plan,
-          taskId,
-          baseline,
-          authorizationSource,
-          signal,
-          requestId,
-        })
-        if (!delivered.ok) return { state: 'failed', detail: delivered.detail }
-        const outcome = delivered.outcome
-        if (outcome.state !== 'delivered') {
-          return this.undeliveredOutcome(reqId, requestId, taskId, outcome)
-        }
-      }
-      const artifacts = this.deps.repo.taskArtifacts(reqId, plan.planVersion)
-      const verification = await this.deps.verificationPipeline.executeVerification(reqId, signal)
-      if (verification.state === 'repair') continue
-      if (verification.state !== 'done') {
-        return { state: 'failed', detail: verification.detail }
-      }
-      return {
-        state: 'done',
-        detail: `任务包 v${plan.planVersion} 的 ${artifacts.length} 个任务已交付，${verification.detail}`,
-      }
-    }
   }
 }

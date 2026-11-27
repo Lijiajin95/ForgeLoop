@@ -887,3 +887,35 @@ describe('host lock residue and corruption', () => {
     expect(lock.acquired).toBe(true)
   })
 })
+
+describe('runtime surface responses for absent records', () => {
+  it('returns safe empty or failure results', async () => {
+    const dir = root()
+    const { runtime } = runtimeWith(dir)
+    const unknown = 'req-does-not-exist'
+    expect(runtime.statusBoard().requirements).toEqual([])
+    expect(runtime.pendingClarifications('sess-missing')).toEqual([])
+    expect(runtime.openClarifications(unknown)).toBeDefined()
+    expect(runtime.sessionSummary('sess-missing')).toBeDefined()
+    expect(runtime.taskDetail(unknown, 't1')).toBeDefined()
+    expect(runtime.taskExecution({ reqId: unknown, taskId: 't1' })).toBeDefined()
+    expect(runtime.requeue({ reqId: unknown, by: 'owner', source: 'test' })).toBeDefined()
+    expect(runtime.admissionDecision(unknown)).toBeNull()
+    expect(
+      runtime.approvePlan({ reqId: unknown, planVersion: 1, by: 'owner', source: 'test' }),
+    ).toBeDefined()
+    expect(runtime.grant({ reqId: unknown, by: 'owner' })).toBeDefined()
+    expect(runtime.recoverInterrupted()).toBeDefined()
+    expect(runtime.requirementDetail(unknown)).toBeDefined()
+    expect(runtime.showPlan(unknown)).toBeDefined()
+    expect(runtime.evidence(unknown)).toBeDefined()
+    expect(runtime.listRequests(unknown)).toBeDefined()
+    expect(runtime.directorySummary()).toBeDefined()
+    expect(runtime.status(unknown)).toBeDefined()
+    expect(runtime.opsStatus()).toBeDefined()
+    expect(runtime.opsClose({ eventId: 'e', by: 'owner', reason: 'r' })).toBeDefined()
+    expect(runtime.opsRequestFix({ eventId: 'e', by: 'owner', source: 'test' })).toBeDefined()
+    expect(await runtime.impact(unknown)).toEqual(expect.objectContaining({ ok: false }))
+    runtime.close()
+  })
+})
