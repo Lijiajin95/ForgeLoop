@@ -11753,3 +11753,17 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 
 - `a6324b6` 通过 `make commit-check`（逐文件覆盖率）、`make contracts`、token 预算与断言审计；全量测试 2803 通过、1 跳过。
 - 未验证：真实模型下 owner 验收 → 待批准 → 安装 → 核对流程（本次 auto 目标部署）；验证/运维两阶段旧路径的最终删除与等价覆盖迁移。
+
+## 334. opencode-go / DeepSeek V4.1 Flash 真实模型全链验收（2026-11-27）
+
+- 模型来源改为 DSH 配置的 `opencode-go` provider（`deepseek-v4.1-flash`），凭据从 DSH 凭据库
+  的 `OPENCODE_GO_API_KEY` 引用读取，仅在进程环境与容器内使用，未写入仓库或日志。
+- 验收命令：`make real-model-e2e`（Docker 隔离、`FORGELOOP_REAL_MODEL_DEPLOY=1`、
+  `FORGELOOP_TEST_MODEL_PATCH` / `FORGELOOP_TEST_MODEL_HOSTS=opencode.ai` /
+  `FORGELOOP_TEST_MODEL_KEY_ENV=OPENCODE_GO_API_KEY`）。
+- 证据：`reports/docker-verification/forgeloop-verify-9f589267-b226-45fc-92f2-8dbc2e0b8734/`，
+  `scenario.json` 退出码 0。需求 `req-20261127095255-8065eb` 走通准入、规划、研发、
+  独立验证 v1（verdict=pass）、受控提交 `745c86f7fa79`、部署
+  `dep-329bf2e0-638e-4040-96d2-4b12811cc008`（制品 `57d7e6059504`）。
+- 使能提交 `957a799`：Docker 验收支持模型补丁自行声明出站域名与密钥环境变量；模型代理仅放行
+  显式声明域名，DeepSeek/Qwen 原有路径不变。
