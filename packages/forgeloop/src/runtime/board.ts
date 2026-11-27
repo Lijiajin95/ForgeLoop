@@ -70,16 +70,12 @@ export interface BoardTaskView {
 }
 
 export type BoardRequirementAction =
-  | 'plan'
-  | 'approve'
   | 'advance'
   | 'verify'
   | 'retry-analysis'
   | 'recover'
   | 'diagnose'
   | 'requeue'
-  | 'extend-budget'
-  | 'grant-rounds'
   | 'build'
   | 'deploy'
   | 'stop'
@@ -1070,7 +1066,6 @@ function buildRequirementActions(context: ActionContext): BoardRequirementAction
 function buildFlowActions(context: ActionContext): BoardRequirementAction[] {
   const { progress, retry } = context
   const actions: BoardRequirementAction[] = []
-  applyPlanAction(actions, context)
   if (context.requirement.status === ANALYSIS_FAILED && !context.activeRequest) {
     actions.push('retry-analysis')
   }
@@ -1082,17 +1077,6 @@ function buildFlowActions(context: ActionContext): BoardRequirementAction[] {
   }
   actions.push('cancel')
   return actions
-}
-
-function applyPlanAction(actions: BoardRequirementAction[], context: ActionContext): void {
-  const { requirement, plan, progress } = context
-  if (plan !== null) return
-  const canPlan =
-    requirement.status === SPECIFIED &&
-    !context.activeRequest &&
-    progress.running === 0 &&
-    progress.awaitingInput === 0
-  if (canPlan) actions.push('plan')
 }
 
 function canAdvance(context: ActionContext): boolean {

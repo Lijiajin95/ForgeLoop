@@ -409,7 +409,8 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    模型工具面没有部署、批准或回退参数，只有只读 `forgeloop_rollouts`。
 9. **查询与呈现**：影响摘要、看板和会话摘要共用权威记录；`submit`、`analyze`、`advance`、`retry`、
    `requeue`、`stop`、`cancel`、`deployment-intent/-approve/-reject/-verify/-rollback`
-   以及历史兼容的 `plan/approve/verify/build/deploy/accept` 组成写动作端点。准入需求的验收是所有者
+   以及历史兼容的 `verify/build/deploy/accept` 组成写动作端点；`plan`/`approve`/`grant-rounds`/
+   `extend-budget` 端点已删除，旧请求与批准行只保留历史只读。准入需求的验收是所有者
    对交付物的显式记录，不再要求旧任务包批准；验收身份绑定最近一次代码候选，部署门禁再绑定制品摘要。
    普通需求展示 `specified/developing/verifying/committed` 与准入、候选、提交证据（含提交信息）；历史
    `plan_proposed/approved` 卡片保留给旧记录，不作为新需求的常规批准入口。停止会记录请求时间、人和原因，

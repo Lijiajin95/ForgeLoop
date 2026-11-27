@@ -609,12 +609,12 @@ describe('status board', () => {
     expect(view.actions).toContain('requeue')
   })
 
-  it('offers a plan action for a specified requirement with no task plan yet', () => {
+  it('does not offer a plan action; advance is the only explicit entry', () => {
     const reqId = submit('req-specified')
     repository.setStatus(reqId, 'specified')
 
     const requirement = board().requirements.find((item) => item.reqId === reqId)!
-    expect(requirement.actions).toEqual(['plan', 'cancel'])
+    expect(requirement.actions).toEqual(['cancel'])
     expect(requirement.actions).not.toContain('approve')
 
     repository.recordRequest({

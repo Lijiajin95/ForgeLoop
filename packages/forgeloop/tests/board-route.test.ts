@@ -420,8 +420,6 @@ describe('board route', () => {
   it('dispatches write endpoints with owner and web-decision source', async () => {
     const { fetch, calls, aborted } = setup()
     const bodies = [
-      { endpoint: 'plan', reqId: 'r1', sessionId: 's1' },
-      { endpoint: 'approve', reqId: 'r1', planVersion: 1 },
       { endpoint: 'advance', reqId: 'r1' },
       { endpoint: 'verify', reqId: 'r1' },
       { endpoint: 'requeue', reqId: 'r1' },
@@ -437,7 +435,6 @@ describe('board route', () => {
       expect((await post(fetch, body)).status, JSON.stringify(body)).toBe(200)
     }
     expect(aborted()).toBe(2)
-    expect(calls.some((call) => call.method === 'approvePlan')).toBe(true)
     expect(calls.find((call) => call.method === 'retryAnalysis')?.input).toMatchObject({
       reqId: 'r1',
       by: 'owner',
@@ -449,8 +446,6 @@ describe('board route', () => {
   it('rejects write endpoints missing required fields', async () => {
     const { fetch } = setup()
     for (const body of [
-      { endpoint: 'plan' },
-      { endpoint: 'approve', reqId: 'r1' },
       { endpoint: 'advance' },
       { endpoint: 'verify' },
       { endpoint: 'requeue' },
