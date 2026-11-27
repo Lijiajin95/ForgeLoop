@@ -11767,3 +11767,28 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
   `dep-329bf2e0-638e-4040-96d2-4b12811cc008`（制品 `57d7e6059504`）。
 - 使能提交 `957a799`：Docker 验收支持模型补丁自行声明出站域名与密钥环境变量；模型代理仅放行
   显式声明域名，DeepSeek/Qwen 原有路径不变。
+
+## 335. 第五阶段删除与全链路终态台账（2026-11-27）
+
+- 提交 `da5faec`：删除旧 `deploy` 端点、`CandidatePipeline.verifyDeployment`、`service.verifyDeployment`
+  及其专属辅助（`profileRefusal`、`authorizationRefusal`、`resolveDeploymentTarget`、`deploymentIdentity`、
+  `inspectBusinessRecords`）、看板 `deploy` 动作与旧部署测试；安装后核对只保留
+  `deployment-verify` 状态机与 `DeploymentService.verify`。契约测试断言 `deploy` 返回 404。
+- 检查：`make commit-check` 283 文件、2800 通过、1 跳过；`make contracts` 通过；工作树门禁通过。
+- 验证阶段复核：`legacy-verification.ts` 的 `executeVerification` 与 `verification-checks.ts` 的
+  `executeVerificationControls` 是自动 verify 与显式 verify 共用的同一实现，不是并行旧执行器；
+  早前批次已把材料管线收敛到该共享路径，故保留代码，不再另删。
+
+### 五阶段终态
+
+| 阶段      | 结论                                                                             | 提交／证据                         |
+| --------- | -------------------------------------------------------------------------------- | ---------------------------------- |
+| 准入/需求 | 删除 `plan`/`approve`/`grant-rounds`/`extend-budget` 写端点，历史只读            | `3ebb44e`                          |
+| 研发      | 删除旧 `executeAdvance`、逐任务交付与 `TaskDelivery`，连续推进为唯一入口         | `a6324b6`                          |
+| 交付      | 删除 `legacyBuildGuard`/`prepareLegacyCandidate` 旧构建旁路                      | `a6324b6`                          |
+| 验证      | 保留共享黑盒执行器；无独立并行旧执行器                                           | `da5faec` 复核                     |
+| 运维      | 删除旧 `deploy`/profile 独立核对回退，部署状态机唯一                             | `da5faec`                          |
+| 真实模型  | opencode-go / `deepseek-v4.1-flash` 全链通过（准入→研发→独立验证→提交→部署核对） | `forgeloop-verify-9f589267…`，§334 |
+
+未验证：删除 `da5faec` 后尚未重跑真实模型全链（上一轮全链在删除前通过，其中部署核对已走
+`DeploymentService` 状态机）；建议后续以同一 Docker 入口复跑一次作为回归。
