@@ -11802,3 +11802,42 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
   `scenario.json` 退出码 0。需求 `req-20261127163807-409904` 完成准入、研发、独立验证 v1 pass、
   受控提交 `dad9557d38dd`、部署 `dep-484ce53b-c75f-4266-9b2a-aa75b4bbf571`（制品 `13d4a661e151`）。
 - 结论：删除旧核对路径后部署核对由 `DeploymentService.verify` 正常完成；无旧 `deploy` 调用。
+
+## 337. 受控变异关键存活修复（2026-11-28）
+
+来源：本机对 `316f1ff` 跑受控变异（7 文件、852 变异体）。得分 93.72% 达到 break 80，
+但按门禁规则复算有 2 个关键不变量存活，status 应为 FAIL：
+
+- `src/domain/task-plan.ts:308` BlockStatement：`catch { parsed = undefined }` 是冗余赋值
+  （`let parsed: unknown` 的初值同为 undefined），属等价变异但未登记；
+- `src/domain/task-plan.ts:340` StringLiteral：`toStringList(task.covers, 'covers', true)` 的字段名
+  被替换为空串后没有测试失败，缺非法 covers 类型用例。
+
+代码在 worktree `fix/mutation-critical`。
+
+### 337.1 修复
+
+- `task-plan-covers` 新增用例：`covers` 为数字或含非字符串项时，报错必须包含 `covers` 字段名。
+  手工施加该变异后新用例失败，恢复源码后 passes。
+- `contracts/reliability.json` 登记 task-plan catch 块 BlockStatement 为等价变异，带
+  `snippet: "} catch {"` 与等价理由；门禁按「文件 + mutator + 源码行原文」匹配豁免。
+- `mutation-gap-config` 的默认路径断言改用 `os.homedir()`：Windows 未设 `HOME` 时不再必然失败，
+  变异干跑不再被该用例阻断。
+
+### 337.2 验证
+
+- 定向：`task-plan-covers`、`mutation-gap-config`、`task-plan-rules` 共 38 项通过。
+- 全量 `commit-check`（pre-commit，含逐文件覆盖率门槛）通过。
+- 变异重跑（受控 7 文件、`ignoreStatic`、并发 6、`HOME` 归一）：852 变异体、780 计分；
+  killed 726 / timeout 6 / survived 44 / no coverage 4 / excluded 72（静态）；得分 **93.85%**
+  （covered 94.33%）；按门禁规则复算豁免 19、live 29、**关键存活 0** → PASS。耗时 50m14s
+  （含 16m11s 干跑）。原 covers 变异已不再存活，catch 块等价变异由清单豁免。
+
+### 337.3 未完成与边界
+
+- 官方入口 `node scripts/ts/mutation-incremental.ts --scope controlled` 本机仍跑不完：
+  Stryker 进程上限 60 分钟，静态变异约占 73% 时间；本次验证跳过静态变异（72 个，占 9%），
+  官方数字需 CI/nightly 复跑。
+- 未处理的非关键 live 存活共 29 个，集中在 `acceptance-binding`（19）与 `autonomy-stats`（11）；
+  不在关键文件，本批未改。
+- 全量测试未设 `HOME` 时仍有其它平台假设风险；本次只修了已暴露的那一条断言，未逐一核查。
