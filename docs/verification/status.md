@@ -11841,3 +11841,23 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
 - 未处理的非关键 live 存活共 29 个，集中在 `acceptance-binding`（19）与 `autonomy-stats`（11）；
   不在关键文件，本批未改。
 - 全量测试未设 `HOME` 时仍有其它平台假设风险；本次只修了已暴露的那一条断言，未逐一核查。
+
+## 338. 受控变异非关键存活清理（2026-11-29）
+
+- 来源：§337 复跑后仍有 29 个非关键存活（`acceptance-binding` 18、`autonomy-stats` 11）；
+  不在关键文件内，但拖低受控变异得分。
+- 新增 `tests/acceptance-binding-identity.test.ts`：按文档契约断言 candidate / legacy 指纹的具体
+  JSON 与 sha256，覆盖无验证、无评审、无提交、无计划、缺产物、多任务顺序与基线提交。
+- 新增 `tests/autonomy-stats-mapping.test.ts`：覆盖失败与校验失败的部署意图、回滚、人工部署决定、
+  非 owner 请求、取消、提交记录与验证结论对自主率统计的影响。
+- `contracts/reliability.json` 登记 7 个等价变异，均以源码行原文匹配：119 行抛错被同层 catch 吞掉；
+  128 行去掉提前返回后缺产物错误由 155 行 catch 兜底；136 行空值提前返回被 155 行 catch 覆盖；
+  155 行 catch 在 128 行返回后不可达；113 行 plan 空指针在紧随其后的 try 内被同一 catch 捕获。
+- 验证：逐条施加 29 个存活变异并运行两个新测试文件，22 个被杀、7 个复算为等价；受控变异复跑
+  （7 文件、`ignoreStatic`、并发 6）得分 **96.67%**（covered 97.04%），killed 748 / timeout 6 /
+  survived 23 / no coverage 3，豁免 26、**live 0**、关键存活 0 → PASS；
+  `acceptance-binding` 76.84→88.42，`autonomy-stats` 85.53→100.00。
+- 官方口径（含静态变异、852 变异体）在 `2e3146b` 实测：得分 **94.59%**，killed 776 / timeout 29 /
+  survived 42 / no coverage 4 / errors 1，豁免 18、live 28、关键存活 0 → PASS，耗时 198m01s。
+  该口径需在合并后由 CI/nightly 复跑；本机单轮约 3.3 小时，脚本入口 60 分钟上限仍会中断。
+- 未完成：`ignoreStatic` 口径的 96.67% 只用于本地验证；官方静态变异数字以 CI/nightly 为准。
