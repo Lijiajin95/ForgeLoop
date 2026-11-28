@@ -37,6 +37,11 @@ describe('covers normalization', () => {
     expect(() => parseTaskPlanDraft(JSON.stringify(planWith(['XX-1'])), context)).toThrow(/BP-1/)
   })
 
+  it('names the covers field when the value is not a string array', () => {
+    expect(() => parseTaskPlanDraft(JSON.stringify(planWith(123)), context)).toThrow(/covers/)
+    expect(() => parseTaskPlanDraft(JSON.stringify(planWith([1])), context)).toThrow(/covers/)
+  })
+
   it('splits every separator shape the model emits', () => {
     const context2 = {
       requirementId: 'req-covers-2',
