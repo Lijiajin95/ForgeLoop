@@ -11861,3 +11861,24 @@ DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运�
   survived 42 / no coverage 4 / errors 1，豁免 18、live 28、关键存活 0 → PASS，耗时 198m01s。
   该口径需在合并后由 CI/nightly 复跑；本机单轮约 3.3 小时，脚本入口 60 分钟上限仍会中断。
 - 未完成：`ignoreStatic` 口径的 96.67% 只用于本地验证；官方静态变异数字以 CI/nightly 为准。
+
+## 339. 变异进程预算可配置与本机完整跑通（2026-11-29）
+
+- 背景：`scripts/ts/mutation-incremental.ts` 固定 60 分钟 Stryker 进程超时，而受控范围 852 个变异体
+  （含静态）在本机需约 2.8 小时，官方入口每次都被中断，只能绕过脚本直连 Stryker。
+- 改动（`14e4861`）：
+  - 新增 `scripts/ts/mutation-timeout.ts`，纯函数解析 `FORGELOOP_MUTATION_TIMEOUT_MINUTES`：
+    默认 60 分钟、上限 480 分钟，空白回退默认，非整数或越界退出 2 并给出原因；
+  - 脚本用该预算作为 Stryker 进程超时，日志打印 `timeout=<n>m concurrency=<n>`，报告记录 `timeoutMinutes`；
+  - `Makefile` 帮助注明变量；新增 4 项边界测试。break 仍不可下调，默认口径不变。
+- 验证：
+  - 单测 4/4 通过；`abc`、`0`、`999` 均退出 2，提示分别指向“正整数”和“1..480 分钟”；
+  - 1 分钟预算实测 61s 终止，报告 `timeoutMinutes=1, durationMs=60030`，证明预算真实作用在进程上；
+  - 未设置时日志 `timeout=60m concurrency=2`。
+- 本机完整官方口径：`FORGELOOP_MUTATION_TIMEOUT_MINUTES=300 STRYKER_CONCURRENCY=6 node
+  scripts/ts/mutation-incremental.ts --scope controlled`
+  - head `14e4861`、base `2fdb0d4`，耗时 **167.7 分钟**；
+  - **PASS：score 97.07%，分母 852**（killed 810 / timeout 17 / survived 22 / no coverage 3 /
+    excluded 0）；存活 0、关键存活 0、豁免 25；
+  - 报告 `reports/mutation-incremental.json`，日志 `.cache/mutation-official-timeout300.log`。
+- 边界：默认仍是 60 分钟，CI 口径不受影响；本机完整跑一轮需显式放大预算（300 分钟够用，480 为上限）。
