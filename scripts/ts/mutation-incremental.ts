@@ -12,11 +12,13 @@
  * - 受控范围：清单 mutation.controlled_scope（不排除业务源码，不降低 break）。
  * - 等价变异豁免只在清单登记（文件+行+mutator+理由），报告列出存活与豁免清单。
  * - 每次运行把选中文件内容与 base/head 写入 incremental 文件名，避免复用过期结果。
+ * - 进程预算：FORGELOOP_MUTATION_TIMEOUT_MINUTES（分钟，默认 60，上限 480）；break 不可调。
  */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { loadContract, PKG, REPORTS, ROOT, run, tail, writeJson } from './reliability-lib.ts'
+import { resolveMutationTimeoutMinutes } from './mutation-timeout.ts'
 
 // Windows 上 .bin/stryker 是 shell 包装脚本，直接 spawn 会 ENOENT/EINVAL；
 // 统一用当前 node 执行 Stryker 的 JS 入口，跨平台一致。
@@ -37,6 +39,12 @@ function argValue(flag: string): string | undefined {
 const scopeArg = argValue('--scope') ?? 'incremental'
 const baseArg = argValue('--base') ?? process.env.FORGELOOP_BASE ?? ''
 const breakValue = Number(process.env.FORGELOOP_MUTATION_BREAK ?? '')
+const timeoutBudget = resolveMutationTimeoutMinutes(process.env.FORGELOOP_MUTATION_TIMEOUT_MINUTES)
+if (!timeoutBudget.ok) {
+  console.error(`[mutation-incremental] FORGELOOP_MUTATION_TIMEOUT_MINUTES ${timeoutBudget.error}`)
+  process.exit(2)
+}
+const timeoutMs = timeoutBudget.minutes * 60_000
 
 const contract = loadContract()
 const breakThreshold = contract.mutation.break
@@ -178,8 +186,11 @@ console.log(`[mutation-incremental] mutate:\n  ${mutate.join('\n  ')}`)
 const concurrency = process.env.STRYKER_CONCURRENCY
 const strykerArgs = ['run', configPath]
 if (concurrency && /^\d+$/.test(concurrency)) strykerArgs.push('--concurrency', concurrency)
+console.log(
+  `[mutation-incremental] timeout=${timeoutBudget.minutes}m concurrency=${concurrency ?? '2'}`,
+)
 const started = Date.now()
-const result = run(STRYKER_BIN, [STRYKER_CLI, ...strykerArgs], { cwd: PKG, timeoutMs: 60 * 60_000 })
+const result = run(STRYKER_BIN, [STRYKER_CLI, ...strykerArgs], { cwd: PKG, timeoutMs })
 const durationMs = Date.now() - started
 const reportAbsolute = join(PKG, reportRelative)
 rmSync(configPath, { force: true })
@@ -194,6 +205,7 @@ if (!existsSync(reportAbsolute)) {
     reason: 'Stryker 未生成变异报告；不能判定为通过。',
     files: selected,
     break: breakThreshold,
+    timeoutMinutes: timeoutBudget.minutes,
     durationMs,
     output: tail(`${result.stdout}\n${result.stderr}`, 30),
   }
@@ -304,6 +316,7 @@ const report = {
   totals: { killed, timeout, survived, noCoverage, excluded },
   statuses: Object.fromEntries([...statuses.entries()].sort()),
   files: selected,
+  timeoutMinutes: timeoutBudget.minutes,
   durationMs,
   criticalSurvivors,
   survivors: liveSurvivors,

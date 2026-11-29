@@ -55,7 +55,7 @@ help:
 	@echo "make reliability-report-fast 同上但跳过变异测试，快照记录 not_run"
 	@echo "make reliability-registry  校验 contracts/reliability.json（已接入 check-static）"
 	@echo "make stability             登记的关键测试串行独立运行 3 次"
-	@echo "make mutation-incremental [SCOPE=incremental|controlled] [BASE=<ref>] 增量/受控变异（break 80）"
+	@echo "make mutation-incremental [SCOPE=incremental|controlled] [BASE=<ref>] 增量/受控变异（break 80；预算 FORGELOOP_MUTATION_TIMEOUT_MINUTES，默认 60 分钟）"
 	@echo "make reliability-advanced [SCOPE=...] 进阶门禁：清单+稳定性+属性+状态机+场景+回归+增量变异+报告"
 
 setup: hooks
