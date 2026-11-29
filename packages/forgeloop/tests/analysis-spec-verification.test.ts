@@ -86,6 +86,7 @@ function makeRuntime(root: string, text: string): ForgeLoopRuntime {
       projectPath: root,
       recordsRoot: join(root, '.forgeloop'),
       owner: 'owner',
+      autoAdvance: true,
       agent: { provider: 'fake', model: 'fake-model', timeoutSeconds: 30 },
     },
     root,
@@ -227,7 +228,7 @@ describe('commitment conflicts pause admission', () => {
     const admission = runtime.repo.admissionsFor(reqId).at(-1)
     expect(admission).toMatchObject({ decision: 'block' })
     expect(admission?.reason).toContain('需要所有者决定取舍')
-    expect(runtime.autoAdvanceRequests()).not.toContain(reqId)
+    expect(runtime.autoQueueRequests()).not.toContain(reqId)
     runtime.close()
   })
 

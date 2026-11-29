@@ -93,13 +93,19 @@ describe('retired implementation admission', () => {
         "export { git } from './workspace.js'",
       ].join('\n'),
     )
-    const result = check('--metrics')
+    const result = check('--metrics', '--days', '7')
     expect(result.status, result.stderr).toBe(0)
     expect(JSON.parse(result.stdout)).toMatchObject({
+      kind: 'architecture-metrics',
+      schemaVersion: 1,
+      window: { days: 7 },
+      modules: before.moduleCount + 2,
+      localEdges: before.dependencyCount + 2,
+      crossLayerEdges: before.crossLayerDependencyCount + 1,
       moduleCount: before.moduleCount + 2,
       dependencyCount: before.dependencyCount + 2,
       crossLayerDependencyCount: before.crossLayerDependencyCount + 1,
-      modules: expect.arrayContaining([
+      moduleGraph: expect.arrayContaining([
         { path: domain, layer: 'domain', dependsOn: [] },
         { path: runtime, layer: 'runtime', dependsOn: [domain, workspace] },
       ]),

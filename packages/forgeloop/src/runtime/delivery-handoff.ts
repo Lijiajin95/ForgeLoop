@@ -8,6 +8,7 @@ import type { Repository } from '../records/repository.js'
 import type { Deployments } from './deployments.js'
 import type { DeploymentService } from './deployment-service.js'
 import type { DeliveryHandoffState } from '../records/delivery-store.js'
+import { expectedAcceptanceFingerprints } from './acceptance-binding.js'
 import { safeInstallableDelivery } from './installable-delivery.js'
 
 export interface DeliveryHandoffDeps {
@@ -46,6 +47,7 @@ export function createDeliveryHandoff(
 
 export interface DeliveryTickResult {
   readonly built: number
+  readonly awaiting: number
   readonly proposed: number
   readonly applied: number
   readonly verified: number
@@ -72,7 +74,7 @@ export class DeliveryHandoff {
   constructor(private readonly deps: DeliveryHandoffDeps) {}
 
   async tick(): Promise<DeliveryTickResult> {
-    const result = { built: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
+    const result = { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
     await this.drainRechecks()
     for (const requirement of this.deps.repo.listRequirements(this.deps.config.project)) {
       const plan = this.deliveryPlan(requirement.reqId)
@@ -162,10 +164,21 @@ export class DeliveryHandoff {
     reqId: string,
     build: BuildRecord,
     target: DeploymentTargetConfig,
-    result: { proposed: number; applied: number; verified: number; failed: number },
+    result: {
+      awaiting: number
+      proposed: number
+      applied: number
+      verified: number
+      failed: number
+    },
   ): Promise<void> {
     const existing = this.deps.repo.deliveryStore.handoff(reqId, build.candidateSha256, target.id)
     if (existing && SKIP_STATES.has(existing.state)) return
+    if (target.approval === 'owner' && !this.ownerAccepted(reqId, build.artifactSha256)) {
+      this.record({ reqId, build, target }, 'awaiting_acceptance', '等待所有者对当前制品验收')
+      result.awaiting += 1
+      return
+    }
     const source = `auto-deliver:${reqId}:${target.id}:${build.artifactSha256}`
     const requested = await this.deps.deploymentService.request({
       targetId: target.id,
@@ -181,6 +194,24 @@ export class DeliveryHandoff {
       result.failed += 1
       return
     }
+    await this.handleIntentState({ reqId, build, target, intentId, state, result })
+  }
+
+  private async handleIntentState(input: {
+    readonly reqId: string
+    readonly build: BuildRecord
+    readonly target: DeploymentTargetConfig
+    readonly intentId: string
+    readonly state: string
+    readonly result: {
+      awaiting: number
+      proposed: number
+      applied: number
+      verified: number
+      failed: number
+    }
+  }): Promise<void> {
+    const { reqId, build, target, intentId, state, result } = input
     if (state === 'awaiting_approval') {
       this.record({ reqId, build, target }, 'proposed', `部署 ${intentId} 等待所有者批准`)
       result.proposed += 1
@@ -209,6 +240,13 @@ export class DeliveryHandoff {
       `部署 ${intentId} 状态 ${state || '未知'}`,
     )
     result.failed += 1
+  }
+
+  private ownerAccepted(reqId: string, artifactSha256: string): boolean {
+    const acceptance = this.deps.repo.acceptance(reqId)
+    if (!acceptance.accepted_at) return false
+    const fingerprints = expectedAcceptanceFingerprints(this.deps.repo, reqId, artifactSha256)
+    return fingerprints.includes(acceptance.acceptance_fingerprint ?? '')
   }
 
   private async verifyAndRecheck(

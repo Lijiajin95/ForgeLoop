@@ -83,6 +83,9 @@ let snapshot: {
 } | null
 let sendStatus: 'completed' | 'aborted' | 'timeout' | 'error'
 let attemptNumber = 1
+let preparations: Array<Record<string, unknown>> = []
+let prompts: string[] = []
+let preparationUpdates: Array<[string, Record<string, unknown>]> = []
 let controlsMode: 'results' | 'null' = 'results'
 let responses: Array<{
   status: 'completed' | 'aborted' | 'timeout' | 'error'
@@ -169,6 +172,14 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     recordVerification: (value: unknown) => recorded.push(value),
     recordBusinessReview: (value: unknown) => businessReviews.push(value),
     recordFailureRound: (value: unknown) => failureRounds.push(value),
+    verifications: {
+      beginPreparation: (input: Record<string, unknown>) => {
+        preparations.push(input)
+      },
+      updatePreparation: (attemptId: string, patch: Record<string, unknown>) => {
+        preparationUpdates.push([attemptId, patch])
+      },
+    },
     nextVerificationAttempt: () => {
       const current = attemptNumber
       attemptNumber += 1
@@ -285,7 +296,8 @@ function verify(planOverride?: VerificationPlan) {
     verification: {
       session: {
         sessionId: 'session-verify',
-        send: () => {
+        send: (turn: { prompt: string }) => {
+          prompts.push(turn.prompt)
           const next = responses.shift()
           return Promise.resolve({
             status: next?.status ?? sendStatus,
@@ -325,6 +337,9 @@ beforeEach(() => {
   failureRounds = []
   businessReviews = []
   attemptNumber = 1
+  preparations = []
+  preparationUpdates = []
+  prompts = []
   controlsMode = 'results'
   responses = []
   snapshot = { runs: [runRecord()], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
@@ -353,6 +368,27 @@ describe('legacy verification workspace failures', () => {
     expect(outcome.detail).toContain('error: patch failed')
   })
 
+  it('persists the attempt before workspace preparation and records the failed command output', async () => {
+    verification = buildVerification(['prepare-workspace'])
+    state.prepareCode = 3
+    const outcome = await verify()
+    expect(outcome.state).toBe('block')
+    expect(preparations).toHaveLength(1)
+    const begin = preparations[0] ?? {}
+    expect(begin).toMatchObject({
+      reqId: 'req-1',
+      candidateSha256: 'c'.repeat(64),
+      requirementVersion: 1,
+      sessionId: 'session-verify',
+    })
+    const last = preparationUpdates.at(-1)
+    expect(last?.[0]).toBe(begin.attemptId)
+    expect(last?.[1]).toMatchObject({ state: 'failed' })
+    const failurePath = String(last?.[1]?.firstFailurePath ?? '')
+    expect(failurePath).toContain('workspace-prepare.log')
+    expect(readFileSync(failurePath, 'utf8')).toContain('测试工作区准备命令失败')
+  })
+
   it('prepares the workspace and continues after the preparation command succeeds', async () => {
     verification = buildVerification(['prepare-workspace'])
     responses = [{ status: 'completed', text: '' }]
@@ -364,6 +400,19 @@ describe('legacy verification workspace failures', () => {
 })
 
 describe('legacy verification execution preparation', () => {
+  it('repairs the preparation plan after a validation failure instead of blocking', async () => {
+    responses = [
+      { status: 'completed', text: '{}' },
+      { status: 'completed', text: preparation([check]) },
+    ]
+    const outcome = await verify(designWithoutChecks)
+    expect(prompts.length).toBeGreaterThanOrEqual(2)
+    expect(prompts[0]).not.toContain('未通过校验')
+    expect(prompts[1]).toContain('未通过校验')
+    expect(prompts[1]).toContain('expect_failure')
+    expect(outcome.detail).not.toContain('测试执行准备未通过校验')
+  })
+
   it('records the attempt when the preparation turn does not complete', async () => {
     responses = [{ status: 'aborted', text: '', reason: 'prep stopped' }]
     const outcome = await verify(designWithoutChecks)

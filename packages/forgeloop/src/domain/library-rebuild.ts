@@ -4,8 +4,15 @@ import {
   LIBRARY_MAX_SUMMARY_CHARS,
   type LibraryStatus,
 } from './library.js'
+import { createHash } from 'node:crypto'
 import { asRecord } from './json.js'
 import { errorMessage } from './errors.js'
+import {
+  KNOWLEDGE_TYPES,
+  parseTaxonomyNodeList,
+  type KnowledgeType,
+  type TaxonomyNode,
+} from './library-taxonomy.js'
 
 export class RebuildError extends Error {
   constructor(message: string) {
@@ -32,15 +39,84 @@ export const REBUILD_ENTRY_DIR = 'docs/product/library'
 export const REBUILD_SOURCE_PREFIX = 'library-rebuild:'
 
 export interface RebuildEvidence {
+  readonly evidenceId: string
   readonly kind: RebuildSourceKind
   readonly ref: string
   readonly locator: string
   readonly time: string
   readonly digest: string
+  readonly excerpt: string
+}
+
+export interface EvidenceMaterial {
+  readonly kind: RebuildSourceKind
+  readonly ref: string
+  readonly locator: string
+  readonly time: string
+  readonly digest: string
+  readonly text: string
+}
+
+const EVIDENCE_ID_PATTERN = /^EV-[0-9a-f]{12}$/
+
+export function evidenceIdOf(material: {
+  readonly kind: RebuildSourceKind
+  readonly ref: string
+  readonly locator: string
+  readonly time: string
+  readonly digest: string
+}): string {
+  const payload = [
+    material.kind,
+    material.ref,
+    material.locator,
+    material.time,
+    material.digest,
+  ].join('|')
+  return `EV-${createHash('sha256').update(payload, 'utf8').digest('hex').slice(0, 12)}`
+}
+
+function normalizeExcerpt(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+export function validateCandidateEvidence(
+  candidate: RebuildCandidate,
+  materials: readonly EvidenceMaterial[],
+): { readonly ok: boolean; readonly reasons: readonly string[] } {
+  const byId = new Map(materials.map((item) => [evidenceIdOf(item), item]))
+  const reasons: string[] = []
+  for (const evidence of candidate.evidence) {
+    const material = byId.get(evidence.evidenceId)
+    if (!material) {
+      reasons.push(`证据 ${evidence.evidenceId} 不在本轮材料中`)
+      continue
+    }
+    if (evidence.kind !== material.kind || evidence.ref !== material.ref) {
+      reasons.push(`证据 ${evidence.evidenceId} 的来源与本轮材料不一致`)
+    }
+    if (evidence.locator !== material.locator) {
+      reasons.push(`证据 ${evidence.evidenceId} 的位置与本轮材料不一致`)
+    }
+    if (evidence.digest && evidence.digest !== material.digest) {
+      reasons.push(`证据 ${evidence.evidenceId} 的摘要与本轮材料不一致`)
+    }
+    if (!normalizeExcerpt(material.text).includes(normalizeExcerpt(evidence.excerpt))) {
+      reasons.push(`证据 ${evidence.evidenceId} 的摘录不在本轮材料中`)
+    }
+  }
+  return { ok: reasons.length === 0, reasons }
+}
+
+export interface CandidatePlacement {
+  readonly domain: string
+  readonly type: KnowledgeType
+  readonly crossRefs: readonly string[]
 }
 
 export interface RebuildCandidate {
   readonly id: string
+  readonly placement?: CandidatePlacement | undefined
   readonly title: string
   readonly topics: readonly string[]
   readonly summary: string
@@ -63,6 +139,9 @@ export interface RebuildEntrySnapshot {
   readonly path: string
   readonly sha256: string
   readonly source: string
+  readonly title?: string
+  readonly topics?: readonly string[]
+  readonly summary?: string
 }
 
 export interface PreviousPublishedEntry {
@@ -114,6 +193,57 @@ export interface RebuildPlan {
   readonly overflow: readonly string[]
 }
 
+export interface RebuildCandidateConflict {
+  readonly id: string
+  readonly left: RebuildCandidate
+  readonly right: RebuildCandidate
+  readonly reason: string
+}
+
+export function conclusionFingerprint(candidate: RebuildCandidate): string {
+  return JSON.stringify({
+    scope: candidate.scope,
+    goal: candidate.goal,
+    actors: [...candidate.actors],
+    trigger: candidate.trigger,
+    behavior: candidate.behavior,
+    rules: [...candidate.rules],
+    exceptions: [...candidate.exceptions],
+    acceptance: [...candidate.acceptance],
+  })
+}
+
+export function mergeCandidateConflicts(
+  target: Map<string, RebuildCandidate>,
+  incoming: readonly RebuildCandidate[],
+  conflicts: RebuildCandidateConflict[],
+): void {
+  for (const candidate of incoming) {
+    const conflicted = conflicts.some((item) => item.id === candidate.id)
+    if (conflicted) continue
+    const existing = target.get(candidate.id)
+    if (!existing) {
+      target.set(candidate.id, candidate)
+      continue
+    }
+    if (conclusionFingerprint(existing) !== conclusionFingerprint(candidate)) {
+      target.delete(candidate.id)
+      conflicts.push({
+        id: candidate.id,
+        left: existing,
+        right: candidate,
+        reason: '同 id 出现相反结论，保留两边内容与出处，暂不发布',
+      })
+      continue
+    }
+    const seen = new Set(existing.evidence.map((item) => item.evidenceId))
+    const extra = candidate.evidence.filter((item) => !seen.has(item.evidenceId))
+    if (extra.length > 0) {
+      target.set(candidate.id, { ...existing, evidence: [...existing.evidence, ...extra] })
+    }
+  }
+}
+
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const TIME_PATTERN = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/
 const MAX_TOPIC_CHARS = 64
@@ -160,12 +290,23 @@ function evidenceList(value: unknown): RebuildEvidence[] {
     if (time && !TIME_PATTERN.test(time)) {
       throw new RebuildError(`重建候选 evidence[${index}].time 必须是日期或 ISO 时间`)
     }
+    const evidenceId = nonEmpty(
+      record.evidence_id ?? record.evidenceId,
+      `evidence[${index}].evidence_id`,
+      20,
+    )
+    if (!EVIDENCE_ID_PATTERN.test(evidenceId)) {
+      throw new RebuildError(`重建候选 evidence[${index}].evidence_id 必须是 EV- 开头的 12 位编号`)
+    }
+    const excerpt = nonEmpty(record.excerpt, `evidence[${index}].excerpt`, 400)
     return {
+      evidenceId,
       kind: record.kind,
       ref: nonEmpty(record.ref, `evidence[${index}].ref`, 300),
       locator: nonEmpty(record.locator, `evidence[${index}].locator`, 300),
       time,
       digest: typeof record.digest === 'string' ? record.digest.trim().slice(0, 200) : '',
+      excerpt,
     }
   })
 }
@@ -225,7 +366,7 @@ export function orderEvidence(evidence: readonly RebuildEvidence[]): RebuildEvid
 }
 
 function canonicalEvidence(evidence: RebuildEvidence): string {
-  return `${evidence.kind}|${evidence.ref}|${evidence.locator}|${evidence.time}|${evidence.digest}`
+  return `${evidence.evidenceId}|${evidence.kind}|${evidence.ref}|${evidence.locator}|${evidence.time}|${evidence.digest}|${evidence.excerpt}`
 }
 
 export function candidateFingerprint(candidate: RebuildCandidate): string {
@@ -243,6 +384,13 @@ export function candidateFingerprint(candidate: RebuildCandidate): string {
     exceptions: [...candidate.exceptions],
     acceptance: [...candidate.acceptance],
     evidence: [...candidate.evidence].map(canonicalEvidence).sort(),
+    placement: candidate.placement
+      ? {
+          domain: candidate.placement.domain,
+          type: candidate.placement.type,
+          crossRefs: [...candidate.placement.crossRefs],
+        }
+      : null,
     confidence: candidate.confidence,
     gaps: [...candidate.gaps],
   }
@@ -258,7 +406,7 @@ export function renderCandidateBody(candidate: RebuildCandidate): string {
     .map((item) => {
       const time = item.time ? ` · ${item.time}` : ''
       const digest = item.digest ? ` · ${item.digest}` : ''
-      return `- [${item.kind}] ${item.ref} · ${item.locator}${time}${digest}`
+      return `- [${item.evidenceId}] [${item.kind}] ${item.ref} · ${item.locator}${time}${digest}\n  摘录：${item.excerpt}`
     })
     .join('\n')
   return [
@@ -287,6 +435,16 @@ export function renderCandidateBody(candidate: RebuildCandidate): string {
     '',
     '## 适用范围与版本',
     candidate.scope,
+    '',
+    ...(candidate.placement
+      ? [
+          '## 业务归属与知识类型',
+          `${candidate.placement.domain} · ${candidate.placement.type}`,
+          ...(candidate.placement.crossRefs.length > 0
+            ? [`跨域引用：${candidate.placement.crossRefs.join('、')}`]
+            : []),
+        ]
+      : []),
     '',
     '## 证据',
     evidence,
@@ -351,6 +509,7 @@ export interface ReviewCandidatesInput {
   readonly runId: string
   readonly updatedAt: string
   readonly capacity?: number
+  readonly conflicts?: readonly RebuildCandidateConflict[]
 }
 
 function reviewOne(input: {
@@ -438,6 +597,14 @@ export function planRebuild(input: ReviewCandidatesInput): RebuildPlan {
       })
     }
   }
+  for (const conflict of input.conflicts ?? []) {
+    reviews.push({
+      kind: 'conflict',
+      id: conflict.id,
+      candidate: conflict.left,
+      reason: conflict.reason,
+    })
+  }
   return { reviews, publish, overflow }
 }
 
@@ -469,6 +636,29 @@ export function summarizeRebuildPlan(plan: RebuildPlan): RebuildReviewSummary {
   return summary
 }
 
+function placementOf(
+  record: Record<string, unknown>,
+  index: number,
+): CandidatePlacement | undefined {
+  const raw = asRecord(record.placement)
+  const domain = raw ? raw.domain : record.domain
+  const type = raw ? raw.type : record.type
+  if (domain === undefined && type === undefined) return undefined
+  if (typeof domain !== 'string' || !domain.trim()) {
+    throw new RebuildError(`重建候选 candidates[${index}].domain 必须是非空字符串`)
+  }
+  const found = KNOWLEDGE_TYPES.find((candidate) => candidate === type)
+  if (!found) {
+    throw new RebuildError(
+      `重建候选 candidates[${index}].type 只能是 ${KNOWLEDGE_TYPES.join('、')}`,
+    )
+  }
+  const crossRaw = raw ? (raw.cross_refs ?? raw.crossRefs) : record.cross_refs
+  const crossRefs =
+    crossRaw === undefined ? [] : textList(crossRaw, `candidates[${index}].cross_refs`, 64)
+  return { domain: domain.trim(), type: found, crossRefs }
+}
+
 function candidateFromRecord(record: Record<string, unknown>, index: number): RebuildCandidate {
   const confidence = record.confidence
   if (confidence !== 'low' && confidence !== 'medium' && confidence !== 'high') {
@@ -477,8 +667,10 @@ function candidateFromRecord(record: Record<string, unknown>, index: number): Re
   if (!Array.isArray(record.topics)) {
     throw new RebuildError(`重建候选 candidates[${index}].topics 必须是数组`)
   }
+  const placement = placementOf(record, index)
   const candidate: RebuildCandidate = {
     id: nonEmpty(record.id, `candidates[${index}].id`, 64),
+    ...(placement ? { placement } : {}),
     title: nonEmpty(record.title, `candidates[${index}].title`, MAX_TITLE_CHARS),
     topics: record.topics.map((topic, topicIndex) =>
       nonEmpty(topic, `candidates[${index}].topics[${topicIndex}]`, MAX_TOPIC_CHARS),
@@ -498,6 +690,34 @@ function candidateFromRecord(record: Record<string, unknown>, index: number): Re
   }
   validateCandidate(candidate)
   return candidate
+}
+
+export function parseRebuildOutput(text: string): {
+  readonly candidates: RebuildCandidate[]
+  readonly nodes: TaxonomyNode[]
+} {
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+  let payload: unknown
+  try {
+    payload = JSON.parse(cleaned)
+  } catch (error) {
+    throw new RebuildError(`重建输出不是合法 JSON：${errorMessage(error)}`)
+  }
+  const record = asRecord(payload)
+  if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
+  const list = record.candidates
+  if (!Array.isArray(list)) throw new RebuildError('重建输出缺少 candidates 数组')
+  const nodes =
+    record.taxonomy_nodes === undefined ? [] : parseTaxonomyNodeList(record.taxonomy_nodes)
+  const candidates = list.map((item, index) => {
+    const candidate = asRecord(item)
+    if (!candidate) throw new RebuildError(`重建候选 candidates[${index}] 必须是对象`)
+    return candidateFromRecord(candidate, index)
+  })
+  return { candidates, nodes }
 }
 
 export function parseRebuildCandidates(text: string): RebuildCandidate[] {

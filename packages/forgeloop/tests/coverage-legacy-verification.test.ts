@@ -98,6 +98,10 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
   const repo = {
     recordVerification: (value: unknown) => recorded.push(value),
     recordFailureRound: (value: unknown) => failureRounds.push(value),
+    verifications: {
+      beginPreparation: () => undefined,
+      updatePreparation: () => undefined,
+    },
     nextVerificationAttempt: () => {
       const current = attemptNumber
       attemptNumber += 1

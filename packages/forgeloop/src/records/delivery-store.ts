@@ -3,6 +3,7 @@ import { text, type Row } from './rows.js'
 
 export type DeliveryHandoffState =
   | 'built'
+  | 'awaiting_acceptance'
   | 'build_failed'
   | 'proposed'
   | 'deployed'
@@ -21,6 +22,7 @@ export interface DeliveryHandoffRecord {
 
 const STATES: ReadonlySet<string> = new Set([
   'built',
+  'awaiting_acceptance',
   'build_failed',
   'proposed',
   'deployed',

@@ -107,7 +107,7 @@ function seedBuild(): void {
   })
 }
 
-function seedVerification(verdict: 'pass' | 'block' = 'pass'): void {
+function seedVerification(verdict: 'pass' | 'block' = 'pass', reportSha256 = 'r'.repeat(64)): void {
   repo.recordVerification({
     requirementId: REQ,
     planVersion: 1,
@@ -117,7 +117,7 @@ function seedVerification(verdict: 'pass' | 'block' = 'pass'): void {
     verdict,
     reportJson: '{}',
     reportPath: '/tmp/verification.json',
-    reportSha256: 'r'.repeat(64),
+    reportSha256,
     evidenceDir: '/tmp/verification',
     sessionId: 'session-1',
     verifiedAt: '2026-11-03T10:01:00.000Z',
@@ -191,6 +191,25 @@ describe('candidate deployment gate', () => {
       now: '2026-11-03T10:03:00.000Z',
     })
     expect(gate(target(), artifact())).toEqual({ ok: true, reason: '' })
+  })
+
+  it('binds acceptance to the candidate commit and report digests, and invalidates it on change', () => {
+    seedBuild()
+    seedVerification()
+    seedReview()
+    const fingerprints = expectedAcceptanceFingerprints(repo, REQ, ARTIFACT)
+    expect(fingerprints).toHaveLength(2)
+    repo.recordAcceptance({
+      reqId: REQ,
+      acceptedBy: 'owner',
+      source: 'test',
+      fingerprint: fingerprints[0] ?? '',
+      now: '2026-11-03T10:03:00.000Z',
+    })
+    const gate = candidateDeploymentGate(repo)
+    expect(gate(target(), artifact())).toEqual({ ok: true, reason: '' })
+    seedVerification('pass', 'z'.repeat(64))
+    expect(gate(target(), artifact()).reason).toContain('验收所绑定的候选材料已变化')
   })
 
   it('rejects an unknown requirement', () => {

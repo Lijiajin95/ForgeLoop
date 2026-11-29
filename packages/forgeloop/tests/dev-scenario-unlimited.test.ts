@@ -324,6 +324,7 @@ function makeRuntime(
       recordsRoot: join(project, '.forgeloop'),
       owner: 'owner',
       pollSeconds: 1,
+      autoAdvance: true,
       agent: { provider: 'fake', model: 'fake' },
       autonomy: {
         enabled: true,
@@ -377,7 +378,7 @@ async function submitAndAnalyze(): Promise<string> {
   const reqId = (submitted.data as { reqId: string }).reqId
   expect((await runNext(reqId, 'analyze')).state).toBe('done')
   // 系统准入后由自动推进队列排一次 advance（与协调器同一条路径）。
-  expect(runtime!.autoAdvanceRequests()).toContain(reqId)
+  expect(runtime!.autoQueueRequests()).toContain(reqId)
   return reqId
 }
 

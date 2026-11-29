@@ -115,16 +115,36 @@ window.__ModuleLoader__.load({
      * 需求库条目筛选：标题/摘要搜索、状态与主题。
      * 默认只看当前条目；已被取代的条目要显式切到“全部”或“已被取代”才出现。
      */
+    function libraryDomains(entries) {
+      const values = new Set()
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (entry.domain) values.add(entry.domain)
+      }
+      return [...values].sort()
+    }
+
+    function libraryTypes(entries) {
+      const values = new Set()
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (entry.type) values.add(entry.type)
+      }
+      return [...values].sort()
+    }
+
     function filterLibraryEntries(entries, filter) {
       const query = String((filter && filter.query) || '')
         .trim()
         .toLowerCase()
       const status = (filter && filter.status) || 'current'
       const topic = (filter && filter.topic) || 'all'
+      const domain = (filter && filter.domain) || 'all'
+      const type = (filter && filter.type) || 'all'
       return (Array.isArray(entries) ? entries : []).filter((entry) => {
         if (status === 'current' && entry.status === 'superseded') return false
         if (status !== 'all' && status !== 'current' && entry.status !== status) return false
         if (topic !== 'all' && !(entry.topics || []).includes(topic)) return false
+        if (domain !== 'all' && entry.domain !== domain) return false
+        if (type !== 'all' && entry.type !== type) return false
         if (!query) return true
         return `${entry.title || ''}\n${entry.summary || ''}`.toLowerCase().includes(query)
       })
@@ -667,6 +687,9 @@ window.__ModuleLoader__.load({
       'kind.problem': '问题',
       'detail.analysisKind': '输入类型',
       'node.analysis.goal': '目标',
+      'node.analysis.prototype': '原型演练',
+      'node.analysis.problem': '问题说明',
+      'node.analysis.scopeList': '本次范围内',
       'node.analysis.scenarios': '业务场景',
       'node.analysis.rules': '业务规则',
       'node.analysis.exceptions': '异常与边界',
@@ -930,6 +953,9 @@ window.__ModuleLoader__.load({
       'kind.problem': 'Problem',
       'detail.analysisKind': 'Input type',
       'node.analysis.goal': 'Goal',
+      'node.analysis.prototype': 'Prototype run',
+      'node.analysis.problem': 'Problem statement',
+      'node.analysis.scopeList': 'In scope',
       'node.analysis.scenarios': 'Scenarios',
       'node.analysis.rules': 'Business rules',
       'node.analysis.exceptions': 'Exceptions and boundaries',
@@ -1050,8 +1076,23 @@ window.__ModuleLoader__.load({
       'detail.analysis': '分析结果',
       'detail.spec': '需求说明',
       'detail.specScope': '范围与待决定事项',
+      'detail.prototypeStatus': '原型演练',
+      'detail.prototypePending': '待演练',
+      'detail.prototypeExecuted': '已演练',
+      'detail.prototypeNotApplicable': '不适用',
+      'detail.prototypeLocator': '原型位置',
+      'detail.prototypeObserved': '观察结果',
+      'detail.problemPhenomenon': '现象',
+      'detail.problemImpact': '影响',
+      'detail.problemRepro': '复现线索',
+      'detail.problemFix': '修复判据',
+      'detail.problemObservation': '观察位置',
+      'detail.scope': '本次范围内',
       'detail.specPoints': '业务要点与验收',
       'detail.specAssumptions': '假设与依据',
+      'detail.specCheck': '规格校验',
+      'detail.specCheckPass': '通过',
+      'detail.specImpactHistory': '变更影响归档',
       'detail.specChangeImpact': '变更影响',
       'detail.specChangeNone': '没有结构性变化，无需重新验证',
       'detail.specChangeInvalid': '需要重新验证',
@@ -1570,6 +1611,89 @@ window.__ModuleLoader__.load({
       'ops.obs.alert': '告警已发送',
       'ops.obs.alert_error': '告警失败',
       'reliability.title': '度量',
+      'reliability.dev.title': '研发过程',
+      'reliability.dispatch.title': '派发与重试',
+      'reliability.dispatch.empty': '当前窗口没有派发记录',
+      'reliability.dispatch.notCollected': '未采集',
+      'reliability.dispatch.total': '派发请求',
+      'reliability.dispatch.autoAdvance': '自动推进（auto-advance）',
+      'reliability.dispatch.autoRetry': '自动重排（auto-retry）',
+      'reliability.dispatch.failed': '失败请求',
+      'reliability.dispatch.resumed': '显式恢复',
+      'reliability.dispatch.wait': '派发等待',
+      'reliability.dispatch.earlyRequeue': '提前重排',
+      'reliability.dispatch.duplicate': '重复派发',
+      'reliability.dispatch.retryExhausted': '重试耗尽',
+      'reliability.scenario.total': '必过场景总数',
+      'reliability.scenario.passed': '场景通过数',
+      'reliability.scenario.executed': '有命令执行的场景数',
+      'reliability.scenario.attempts': '验证尝试数',
+      'reliability.scenario.counterexample': '关键反例检出',
+      'reliability.delivery.title': '交付与准出',
+      'reliability.delivery.accepted': '受理需求',
+      'reliability.delivery.delivered': '可安装交付',
+      'reliability.delivery.rate': '可安装交付率',
+      'reliability.delivery.duration': '受理到可用',
+      'reliability.delivery.pending': '未交付',
+      'reliability.delivery.noSample': '无样本',
+      'reliability.delivery.release': '正式研发准出',
+      'reliability.delivery.source': '样本来源',
+      'reliability.delivery.sourceUnmarked': '未标记（样本未记录真实/演练来源）',
+      'reliability.delivery.releasePending': '待接入',
+      'reliability.compare.title': '质量与架构对比',
+      'reliability.compare.current': '当前快照',
+      'reliability.compare.baseline': '基准快照',
+      'reliability.compare.metric': '指标',
+      'reliability.compare.delta': '变化',
+      'reliability.compare.commit': '提交',
+      'reliability.compare.generatedAt': '生成时间',
+      'reliability.compare.missing': '未采集',
+      'reliability.compare.incomparable': '口径不可比',
+      'reliability.compare.incomparableHint':
+        '两份快照的 schemaVersion 不同，字段口径可能已变化；保留原值但不比较变化量。',
+      'reliability.compare.sameSnapshot': '当前与基准是同一份快照',
+      'reliability.compare.needTwo': '至少需要两份历史快照才能对比',
+      'reliability.compare.gates': '门禁通过率',
+      'reliability.compare.gatesFail': '门禁失败数',
+      'reliability.compare.testsPassed': '测试通过',
+      'reliability.compare.testsFailed': '测试失败',
+      'reliability.compare.testsSkipped': '测试跳过',
+      'reliability.compare.lines': '行覆盖',
+      'reliability.compare.functions': '函数覆盖',
+      'reliability.compare.branches': '分支覆盖',
+      'reliability.compare.mutation': '变异得分',
+      'reliability.compare.gateDuration': '门禁总耗时',
+      'reliability.compare.testDuration': '测试耗时',
+      'reliability.compare.assertions': '断言预算',
+      'reliability.compare.tokensOverLimit': '超预算文件数',
+      'reliability.compare.modules': '模块数',
+      'reliability.compare.localEdges': '本地依赖边',
+      'reliability.compare.crossLayerRatio': '跨层依赖占比',
+      'reliability.dev.metric': '指标',
+      'reliability.dev.current': '当前',
+      'reliability.dev.baseline': '基准',
+      'reliability.dev.delta': '变化',
+      'reliability.dev.samples': '样本',
+      'reliability.dev.state': '状态',
+      'reliability.dev.noBaseline': '无基准',
+      'reliability.dev.windowAll': '全部历史',
+      'reliability.dev.window': '窗口 {from} → {to}；基准 {base}',
+      'reliability.dev.startup': '准入后启动率',
+      'reliability.dev.startupWait': '启动等待',
+      'reliability.dev.commit': '受控提交率',
+      'reliability.dev.cycle': '研发周期',
+      'reliability.dev.firstPass': '首轮测试通过率',
+      'reliability.dev.manualRate': '人工介入率',
+      'reliability.dev.manualMinutes': '人工人分钟',
+      'reliability.dev.state.measured': '已测',
+      'reliability.dev.state.no-sample': '无样本',
+      'reliability.dev.state.not-run': '未运行',
+      'reliability.dev.state.stale': '数据过期',
+      'reliability.dev.state.incomparable': '口径不可比',
+      'reliability.dev.failures': '失败阶段（当前 / 基准）',
+      'reliability.dev.failuresEmpty': '当前窗口没有失败轮次记录',
+      'reliability.dev.empty':
+        '当前窗口没有研发事实；判定需要准入、研发绑定、候选、提交与验证记录。',
       'product.title': '产品需求库',
       'product.subtitle': '当前项目的需求库条目：产品目标、已确认决策与指标口径',
       'product.loading': '正在读取需求库…',
@@ -1588,6 +1712,9 @@ window.__ModuleLoader__.load({
       'product.bytes': '字节',
       'product.search': '搜索条目标题或摘要',
       'product.searchLabel': '搜索需求库',
+      'product.filter.domain': '领域',
+      'product.filter.type': '类型',
+      'product.suggestions': '归并建议',
       'product.filter.status': '状态',
       'product.filter.current': '当前条目',
       'product.filter.all': '全部条目',
@@ -1838,8 +1965,23 @@ window.__ModuleLoader__.load({
       'detail.analysis': 'Analysis',
       'detail.spec': 'Requirement specification',
       'detail.specScope': 'Scope and decisions needed',
+      'detail.prototypeStatus': 'Prototype run',
+      'detail.prototypePending': 'pending',
+      'detail.prototypeExecuted': 'executed',
+      'detail.prototypeNotApplicable': 'not applicable',
+      'detail.prototypeLocator': 'Prototype location',
+      'detail.prototypeObserved': 'Observed result',
+      'detail.problemPhenomenon': 'Phenomenon',
+      'detail.problemImpact': 'Impact',
+      'detail.problemRepro': 'Reproduction clues',
+      'detail.problemFix': 'Fix criteria',
+      'detail.problemObservation': 'Observation point',
+      'detail.scope': 'In scope',
       'detail.specPoints': 'Business points and acceptance',
       'detail.specAssumptions': 'Assumptions and basis',
+      'detail.specCheck': 'Spec check',
+      'detail.specCheckPass': 'pass',
+      'detail.specImpactHistory': 'Archived change impact',
       'detail.specChangeImpact': 'Change impact',
       'detail.specChangeNone': 'No structural change; no revalidation needed',
       'detail.specChangeInvalid': 'Revalidation required',
@@ -2383,6 +2525,89 @@ window.__ModuleLoader__.load({
       'ops.obs.alert': 'Alert sent',
       'ops.obs.alert_error': 'Alert failed',
       'reliability.title': 'Metrics',
+      'reliability.dev.title': 'Development',
+      'reliability.dispatch.title': 'Dispatch and retries',
+      'reliability.dispatch.empty': 'No dispatch records in this window',
+      'reliability.dispatch.notCollected': 'Not collected',
+      'reliability.dispatch.total': 'Dispatch requests',
+      'reliability.dispatch.autoAdvance': 'Auto advance',
+      'reliability.dispatch.autoRetry': 'Auto retry',
+      'reliability.dispatch.failed': 'Failed requests',
+      'reliability.dispatch.resumed': 'Explicit resumes',
+      'reliability.dispatch.wait': 'Dispatch wait',
+      'reliability.dispatch.earlyRequeue': 'Early requeue',
+      'reliability.dispatch.duplicate': 'Duplicate dispatch',
+      'reliability.dispatch.retryExhausted': 'Retries exhausted',
+      'reliability.scenario.total': 'Required scenarios',
+      'reliability.scenario.passed': 'Scenarios passed',
+      'reliability.scenario.executed': 'Scenarios with commands',
+      'reliability.scenario.attempts': 'Verification attempts',
+      'reliability.scenario.counterexample': 'Counterexample detected',
+      'reliability.delivery.title': 'Delivery and release',
+      'reliability.delivery.accepted': 'Accepted requirements',
+      'reliability.delivery.delivered': 'Installable deliveries',
+      'reliability.delivery.rate': 'Installable delivery rate',
+      'reliability.delivery.duration': 'Accepted to available',
+      'reliability.delivery.pending': 'Pending delivery',
+      'reliability.delivery.noSample': 'No sample',
+      'reliability.delivery.release': 'Formal development release',
+      'reliability.delivery.source': 'Sample sources',
+      'reliability.delivery.sourceUnmarked': 'Unmarked (samples carry no real/drill flag)',
+      'reliability.delivery.releasePending': 'Not connected',
+      'reliability.compare.title': 'Quality and architecture comparison',
+      'reliability.compare.current': 'Current snapshot',
+      'reliability.compare.baseline': 'Baseline snapshot',
+      'reliability.compare.metric': 'Metric',
+      'reliability.compare.delta': 'Delta',
+      'reliability.compare.commit': 'Commit',
+      'reliability.compare.generatedAt': 'Generated at',
+      'reliability.compare.missing': 'Not collected',
+      'reliability.compare.incomparable': 'Incomparable definition',
+      'reliability.compare.incomparableHint':
+        'The two snapshots use different schema versions; values are kept but deltas are not compared.',
+      'reliability.compare.sameSnapshot': 'Current and baseline are the same snapshot',
+      'reliability.compare.needTwo': 'At least two snapshots are required for comparison',
+      'reliability.compare.gates': 'Gate pass rate',
+      'reliability.compare.gatesFail': 'Failed gates',
+      'reliability.compare.testsPassed': 'Tests passed',
+      'reliability.compare.testsFailed': 'Tests failed',
+      'reliability.compare.testsSkipped': 'Tests skipped',
+      'reliability.compare.lines': 'Line coverage',
+      'reliability.compare.functions': 'Function coverage',
+      'reliability.compare.branches': 'Branch coverage',
+      'reliability.compare.mutation': 'Mutation score',
+      'reliability.compare.gateDuration': 'Gate duration',
+      'reliability.compare.testDuration': 'Test duration',
+      'reliability.compare.assertions': 'Assertion budget',
+      'reliability.compare.tokensOverLimit': 'Files over token limit',
+      'reliability.compare.modules': 'Modules',
+      'reliability.compare.localEdges': 'Local dependency edges',
+      'reliability.compare.crossLayerRatio': 'Cross-layer edge share',
+      'reliability.dev.metric': 'Metric',
+      'reliability.dev.current': 'Current',
+      'reliability.dev.baseline': 'Baseline',
+      'reliability.dev.delta': 'Delta',
+      'reliability.dev.samples': 'Samples',
+      'reliability.dev.state': 'State',
+      'reliability.dev.noBaseline': 'No baseline',
+      'reliability.dev.windowAll': 'All history',
+      'reliability.dev.window': 'Window {from} → {to}; baseline {base}',
+      'reliability.dev.startup': 'Start rate after admission',
+      'reliability.dev.startupWait': 'Start wait',
+      'reliability.dev.commit': 'Controlled commit rate',
+      'reliability.dev.cycle': 'Development cycle',
+      'reliability.dev.firstPass': 'First-pass verification rate',
+      'reliability.dev.manualRate': 'Human intervention rate',
+      'reliability.dev.manualMinutes': 'Human minutes',
+      'reliability.dev.state.measured': 'Measured',
+      'reliability.dev.state.no-sample': 'No sample',
+      'reliability.dev.state.not-run': 'Not run',
+      'reliability.dev.state.stale': 'Stale',
+      'reliability.dev.state.incomparable': 'Incomparable definition',
+      'reliability.dev.failures': 'Failure stages (current / baseline)',
+      'reliability.dev.failuresEmpty': 'No failure rounds in this window',
+      'reliability.dev.empty':
+        'No development facts in this window; admission, binding, candidate, commit and verification records are required.',
       'product.title': 'Product requirement library',
       'product.subtitle':
         'Current project library entries: goals, confirmed decisions and metric definitions',
@@ -2402,6 +2627,9 @@ window.__ModuleLoader__.load({
       'product.bytes': 'bytes',
       'product.search': 'Search entry titles or summaries',
       'product.searchLabel': 'Search the requirement library',
+      'product.filter.domain': 'Domain',
+      'product.filter.type': 'Type',
+      'product.suggestions': 'Merge suggestions',
       'product.filter.status': 'Status',
       'product.filter.current': 'Current entries',
       'product.filter.all': 'All entries',
@@ -2756,8 +2984,29 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
+        data.prototype
+          ? h(
+              'div',
+              { className: 'flb-flow-note' },
+              `${t('node.analysis.prototype')}：${
+                data.prototype.status === 'pending'
+                  ? t('detail.prototypePending')
+                  : data.prototype.status === 'executed'
+                    ? t('detail.prototypeExecuted')
+                    : t('detail.prototypeNotApplicable')
+              }`,
+            )
+          : null,
+        data.problem
+          ? h(
+              'div',
+              { className: 'flb-flow-text' },
+              `${t('node.analysis.problem')}：${data.problem.phenomenon}；${data.problem.fixCriteria}`,
+            )
+          : null,
         h('div', { className: 'flb-flow-label' }, t('node.analysis.goal')),
         h('div', { className: 'flb-flow-text' }, data.goal || ''),
+        listItems(t, t('node.analysis.scopeList'), data.scope, 'scope'),
         listItems(t, t('node.analysis.scenarios'), data.scenarios, 'scenarios'),
         listItems(t, t('node.analysis.rules'), data.businessRules, 'business-rules'),
         listItems(t, t('node.analysis.exceptions'), data.exceptions, 'exceptions'),
@@ -4114,6 +4363,9 @@ window.__ModuleLoader__.load({
       const children = [
         h(Kv, { key: 'goal', label: t('detail.goal') }, analysis.goal),
         h('div', { className: 'flb-label', key: 'scope-label' }, t('detail.specScope')),
+        analysis.scope && analysis.scope.length > 0
+          ? h('div', { key: 'in-scope' }, `${t('detail.scope')}：${analysis.scope.join('；')}`)
+          : null,
         h(
           'div',
           { key: 'scope' },
@@ -4121,6 +4373,50 @@ window.__ModuleLoader__.load({
             ? `${t('detail.nonGoals')}：${analysis.nonGoals.join('；')}`
             : '—',
         ),
+        analysis.problem
+          ? h(
+              'div',
+              { key: 'problem' },
+              h('div', null, `${t('detail.problemPhenomenon')}：${analysis.problem.phenomenon}`),
+              analysis.problem.impact
+                ? h('div', null, `${t('detail.problemImpact')}：${analysis.problem.impact}`)
+                : null,
+              analysis.problem.repro
+                ? h('div', null, `${t('detail.problemRepro')}：${analysis.problem.repro}`)
+                : null,
+              h('div', null, `${t('detail.problemFix')}：${analysis.problem.fixCriteria}`),
+              analysis.problem.observation
+                ? h(
+                    'div',
+                    null,
+                    `${t('detail.problemObservation')}：${analysis.problem.observation}`,
+                  )
+                : null,
+            )
+          : null,
+        analysis.prototype
+          ? h(
+              'div',
+              { key: 'prototype' },
+              h(
+                'div',
+                null,
+                `${t('detail.prototypeStatus')}：${
+                  analysis.prototype.status === 'pending'
+                    ? t('detail.prototypePending')
+                    : analysis.prototype.status === 'executed'
+                      ? t('detail.prototypeExecuted')
+                      : t('detail.prototypeNotApplicable')
+                }`,
+              ),
+              analysis.prototype.locator
+                ? h('div', null, `${t('detail.prototypeLocator')}：${analysis.prototype.locator}`)
+                : null,
+              analysis.prototype.observed
+                ? h('div', null, `${t('detail.prototypeObserved')}：${analysis.prototype.observed}`)
+                : null,
+            )
+          : null,
         analysis.conflicts && analysis.conflicts.length > 0
           ? h(
               'div',
@@ -4228,6 +4524,22 @@ window.__ModuleLoader__.load({
               }`,
             )
           : null,
+        data.specCheck
+          ? h(
+              'div',
+              { className: 'flb-muted', key: 'spec-check' },
+              `${t('detail.specCheck')}：${data.specCheck.findings.length === 0 ? t('detail.specCheckPass') : data.specCheck.findings.join('；')} · ${data.specCheck.checkedAt}`,
+            )
+          : null,
+        ...(data.changeImpactHistory || [])
+          .slice(-1)
+          .map((impact) =>
+            h(
+              'div',
+              { className: 'flb-muted', key: `impact-${impact.toAnalysisVersion}` },
+              `${t('detail.specImpactHistory')}：v${impact.fromAnalysisVersion}→v${impact.toAnalysisVersion} · ${impact.kind === 'none' ? t('detail.specChangeNone') : t('detail.specChangeInvalid')}（${(impact.changedGroups || []).join('、')}）`,
+            ),
+          ),
         specChangeView(t, data.specChanges, history.length > 1),
         clarificationHistoryView(t, data.clarificationHistory),
         history.length > 1
@@ -8749,6 +9061,8 @@ window.__ModuleLoader__.load({
         const [query, setQuery] = React.useState('')
         const [status, setStatus] = React.useState('current')
         const [topic, setTopic] = React.useState('all')
+        const [domain, setDomain] = React.useState('all')
+        const [type, setType] = React.useState('all')
         const [openEntry, setOpenEntry] = React.useState('')
         const [rebuild, setRebuild] = React.useState(null)
         const [confirmState, setConfirmState] = React.useState(null)
@@ -8757,8 +9071,21 @@ window.__ModuleLoader__.load({
         const entries = Array.isArray(data.entries) ? data.entries : []
         const warnings = Array.isArray(data.warnings) ? data.warnings : []
         const topics = libraryTopics(entries)
-        const filteredEntries = filterLibraryEntries(entries, { query, status, topic })
-        const filterActive = query.trim() !== '' || status !== 'current' || topic !== 'all'
+        const domains = libraryDomains(entries)
+        const types = libraryTypes(entries)
+        const filteredEntries = filterLibraryEntries(entries, {
+          query,
+          status,
+          topic,
+          domain,
+          type,
+        })
+        const filterActive =
+          query.trim() !== '' ||
+          status !== 'current' ||
+          topic !== 'all' ||
+          domain !== 'all' ||
+          type !== 'all'
         const open = openEntry ? entries.find((entry) => entry.id === openEntry) || null : null
 
         React.useEffect(
@@ -9173,11 +9500,49 @@ window.__ModuleLoader__.load({
                   ),
                 ),
                 h(
+                  'label',
+                  { className: 'flb-library-status' },
+                  h('span', { className: 'flb-muted' }, t('product.filter.domain')),
+                  h(
+                    'select',
+                    { value: domain, onChange: (event) => setDomain(event.target.value) },
+                    h('option', { value: 'all' }, t('product.filter.all')),
+                    ...domains.map((value) => h('option', { value, key: value }, value)),
+                  ),
+                ),
+                h(
+                  'label',
+                  { className: 'flb-library-status' },
+                  h('span', { className: 'flb-muted' }, t('product.filter.type')),
+                  h(
+                    'select',
+                    { value: type, onChange: (event) => setType(event.target.value) },
+                    h('option', { value: 'all' }, t('product.filter.all')),
+                    ...types.map((value) => h('option', { value, key: value }, value)),
+                  ),
+                ),
+                h(
                   'span',
                   { className: 'flb-muted' },
                   t('product.count', { count: filteredEntries.length }),
                 ),
               ),
+              data.rebuild &&
+                Array.isArray(data.rebuild.mergeSuggestions) &&
+                data.rebuild.mergeSuggestions.length > 0
+                ? h(
+                    'div',
+                    { className: 'flb-block-warn' },
+                    h('div', { className: 'flb-label' }, t('product.suggestions')),
+                    ...data.rebuild.mergeSuggestions.map((item) =>
+                      h(
+                        'div',
+                        { className: 'flb-muted', key: `${item.id}-${item.matchedId}` },
+                        `${item.id} → ${item.matchedId} · ${item.kind}：${item.reason}`,
+                      ),
+                    ),
+                  )
+                : null,
               filteredEntries.length === 0
                 ? h(
                     'div',
@@ -9227,6 +9592,8 @@ window.__ModuleLoader__.load({
                             'span',
                             { className: 'flb-product-badge', 'data-status': entry.status },
                             t(`product.status.${entry.status}`),
+                            entry.domain ? ` · ${entry.domain}` : '',
+                            entry.type ? ` · ${entry.type}` : '',
                           ),
                           entry.always
                             ? h('span', { className: 'flb-product-badge' }, t('product.always'))
@@ -9332,6 +9699,8 @@ window.__ModuleLoader__.load({
       function ReliabilityPane(props) {
         const t = props.t
         const report = props.data
+        const [compareCurrent, setCompareCurrent] = React.useState(0)
+        const [compareBaseline, setCompareBaseline] = React.useState(1)
         if (!report) {
           return h(
             'main',
@@ -9712,6 +10081,561 @@ window.__ModuleLoader__.load({
                 ),
               )
             : null,
+          (function devSection(dev) {
+            if (!dev) return null
+            const percent = (value) =>
+              value === null || value === undefined ? '—' : `${Math.round(value * 1000) / 10}%`
+            const ratioText = (metric) =>
+              metric.denominator === 0
+                ? t('reliability.dev.state.no-sample')
+                : `${percent(metric.value)}（${metric.numerator}/${metric.denominator}）`
+            const quantileText = (metric) =>
+              metric.samples === 0
+                ? t('reliability.dev.state.no-sample')
+                : `P50 ${metric.p50Minutes} / P90 ${metric.p90Minutes} min`
+            const deltaText = (current, previous, unit) => {
+              if (current === null || current === undefined) return '—'
+              if (previous === null || previous === undefined)
+                return t('reliability.dev.noBaseline')
+              const diff = Math.round((current - previous) * 1000) / 10
+              if (diff === 0) return unit === 'pp' ? '0 pp' : '0 min'
+              return `${diff > 0 ? '+' : ''}${diff} ${unit}`
+            }
+            const baselineOf = (key) => (dev.previous ? dev.previous[key] : null)
+            const rows = [
+              {
+                key: 'startup',
+                label: t('reliability.dev.startup'),
+                current: dev.startup.started,
+                base: baselineOf('startup')?.started,
+                text: ratioText,
+                unit: 'pp',
+                metricKey: 'value',
+              },
+              {
+                key: 'startupWait',
+                label: t('reliability.dev.startupWait'),
+                current: dev.startup.waits,
+                base: baselineOf('startup')?.waits,
+                text: quantileText,
+                unit: 'min',
+                metricKey: 'p50Minutes',
+              },
+              {
+                key: 'commit',
+                label: t('reliability.dev.commit'),
+                current: dev.commit.completed,
+                base: baselineOf('commit')?.completed,
+                text: ratioText,
+                unit: 'pp',
+                metricKey: 'value',
+              },
+              {
+                key: 'cycle',
+                label: t('reliability.dev.cycle'),
+                current: dev.commit.cycle,
+                base: baselineOf('commit')?.cycle,
+                text: quantileText,
+                unit: 'min',
+                metricKey: 'p50Minutes',
+              },
+              {
+                key: 'firstPass',
+                label: t('reliability.dev.firstPass'),
+                current: dev.firstPass.passed,
+                base: baselineOf('firstPass')?.passed,
+                text: ratioText,
+                unit: 'pp',
+                metricKey: 'value',
+              },
+              {
+                key: 'manualRate',
+                label: t('reliability.dev.manualRate'),
+                current: dev.manual.rate,
+                base: baselineOf('manual')?.rate,
+                text: ratioText,
+                unit: 'pp',
+                metricKey: 'value',
+              },
+              {
+                key: 'manualMinutes',
+                label: t('reliability.dev.manualMinutes'),
+                current: {
+                  state: dev.manual.state,
+                  samples: dev.manual.samples,
+                  value: dev.manual.minutes,
+                },
+                base: baselineOf('manual')
+                  ? {
+                      state: dev.previous.manual.state,
+                      samples: dev.previous.manual.samples,
+                      value: dev.previous.manual.minutes,
+                    }
+                  : null,
+                text: (metric) =>
+                  metric.samples === 0
+                    ? t('reliability.dev.state.no-sample')
+                    : `${metric.value} min`,
+                unit: 'min',
+                metricKey: 'value',
+              },
+            ]
+            const windowFrom = report.window.from || t('reliability.dev.windowAll')
+            const windowMeta = t('reliability.dev.window', {
+              from: windowFrom,
+              to: report.window.to,
+              base: dev.previous ? dev.previous.window.to : t('reliability.dev.noBaseline'),
+            })
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.dev.title')),
+                h('span', { className: 'flb-rel-section-meta' }, windowMeta),
+              ),
+              dev.startup.state === 'not-run'
+                ? h('div', { className: 'flb-rel-empty' }, t('reliability.dev.empty'))
+                : h(
+                    'table',
+                    { className: 'flb-rel-table' },
+                    h(
+                      'thead',
+                      null,
+                      h(
+                        'tr',
+                        null,
+                        h('th', null, t('reliability.dev.metric')),
+                        h('th', null, t('reliability.dev.current')),
+                        h('th', null, t('reliability.dev.baseline')),
+                        h('th', null, t('reliability.dev.delta')),
+                        h('th', null, t('reliability.dev.samples')),
+                        h('th', null, t('reliability.dev.state')),
+                      ),
+                    ),
+                    h(
+                      'tbody',
+                      null,
+                      rows.map((row) =>
+                        h(
+                          'tr',
+                          { key: row.key },
+                          h('td', null, row.label),
+                          h('td', null, row.text(row.current)),
+                          h(
+                            'td',
+                            null,
+                            row.base ? row.text(row.base) : t('reliability.dev.noBaseline'),
+                          ),
+                          h(
+                            'td',
+                            null,
+                            deltaText(
+                              row.current?.[row.metricKey],
+                              row.base?.[row.metricKey],
+                              row.unit,
+                            ),
+                          ),
+                          h(
+                            'td',
+                            null,
+                            row.current?.samples === undefined
+                              ? String(row.current?.denominator ?? '—')
+                              : String(row.current.samples),
+                          ),
+                          h(
+                            'td',
+                            null,
+                            h(
+                              Chip,
+                              {
+                                tone:
+                                  row.current?.state === 'measured'
+                                    ? 'success'
+                                    : row.current?.state === 'not-run'
+                                      ? 'idle'
+                                      : 'warn',
+                              },
+                              t(`reliability.dev.state.${row.current?.state || 'no-sample'}`),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+            )
+          })(report.dev),
+          (function failureStages(stages) {
+            if (!Array.isArray(stages) || stages.length === 0) {
+              return h(
+                'section',
+                { className: 'flb-rel-section' },
+                h(
+                  'div',
+                  { className: 'flb-rel-section-head' },
+                  h('span', { className: 'flb-rel-section-title' }, t('reliability.dev.failures')),
+                ),
+                h('div', { className: 'flb-rel-empty' }, t('reliability.dev.failuresEmpty')),
+              )
+            }
+            const rows = stages.map((item) => ({
+              key: item.stage,
+              label: item.stage,
+              current: item.current,
+              previous: item.previous,
+            }))
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.dev.failures')),
+              ),
+              h(
+                'table',
+                { className: 'flb-rel-table' },
+                h(
+                  'thead',
+                  null,
+                  h(
+                    'tr',
+                    null,
+                    h('th', null, t('reliability.dev.metric')),
+                    h('th', null, t('reliability.dev.current')),
+                    h('th', null, t('reliability.dev.baseline')),
+                    h('th', null, t('reliability.dev.delta')),
+                  ),
+                ),
+                h(
+                  'tbody',
+                  null,
+                  rows.map((row) =>
+                    h(
+                      'tr',
+                      { key: row.key },
+                      h('td', null, row.label),
+                      h('td', null, String(row.current)),
+                      h('td', null, String(row.previous)),
+                      h('td', null, String(row.current - row.previous)),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          })(report.failureStages),
+          (function dispatchSection(rows) {
+            if (!Array.isArray(rows)) return null
+            const labels = {
+              'requests.total': t('reliability.dispatch.total'),
+              'requests.autoAdvance': t('reliability.dispatch.autoAdvance'),
+              'requests.autoRetry': t('reliability.dispatch.autoRetry'),
+              'requests.failed': t('reliability.dispatch.failed'),
+              'stops.resumed': t('reliability.dispatch.resumed'),
+              'dispatch.wait': t('reliability.dispatch.wait'),
+              'dispatch.earlyRequeue': t('reliability.dispatch.earlyRequeue'),
+              'dispatch.duplicate': t('reliability.dispatch.duplicate'),
+              'dispatch.retryExhausted': t('reliability.dispatch.retryExhausted'),
+              'scenarios.total': t('reliability.scenario.total'),
+              'scenarios.passed': t('reliability.scenario.passed'),
+              'scenarios.executed': t('reliability.scenario.executed'),
+              'scenarios.attempts': t('reliability.scenario.attempts'),
+              'scenarios.counterexample': t('reliability.scenario.counterexample'),
+            }
+            const show = (value) =>
+              value === null || value === undefined
+                ? t('reliability.dispatch.notCollected')
+                : String(value)
+            const delta = (row) =>
+              row.current === null || row.previous === null
+                ? '—'
+                : String(row.current - row.previous)
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.dispatch.title')),
+              ),
+              h(
+                'table',
+                { className: 'flb-rel-table' },
+                h(
+                  'thead',
+                  null,
+                  h(
+                    'tr',
+                    null,
+                    h('th', null, t('reliability.dev.metric')),
+                    h('th', null, t('reliability.dev.current')),
+                    h('th', null, t('reliability.dev.baseline')),
+                    h('th', null, t('reliability.dev.delta')),
+                  ),
+                ),
+                h(
+                  'tbody',
+                  null,
+                  rows.map((row) =>
+                    h(
+                      'tr',
+                      { key: row.key },
+                      h('td', null, labels[row.key] || row.key),
+                      h('td', null, show(row.current)),
+                      h('td', null, show(row.previous)),
+                      h('td', null, delta(row)),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          })([].concat(report.dispatch || [], report.scenarioCoverage || [])),
+          (function deliverySection(value) {
+            if (!value) return null
+            const groups = Array.isArray(value.groups) ? value.groups : []
+            const durations = value.durations || {}
+            const accepted = groups.reduce((sum, group) => sum + (group.accepted || 0), 0)
+            const delivered = groups.reduce((sum, group) => sum + (group.delivered || 0), 0)
+            const percent =
+              accepted === 0
+                ? t('reliability.delivery.noSample')
+                : `${Math.round((delivered / accepted) * 1000) / 10}%（${delivered}/${accepted}）`
+            const samples = durations.samples || 0
+            const p50 = durations.medianMinutes
+            const p90 = durations.p90Minutes
+            const durationText =
+              samples === 0
+                ? t('reliability.delivery.noSample')
+                : `P50 ${p50} / P90 ${p90} min（n=${samples}）`
+            const pending = Array.isArray(durations.pending) ? durations.pending.length : 0
+            const rows = [
+              {
+                key: 'accepted',
+                label: t('reliability.delivery.accepted'),
+                value: String(accepted),
+              },
+              {
+                key: 'delivered',
+                label: t('reliability.delivery.delivered'),
+                value: String(delivered),
+              },
+              { key: 'rate', label: t('reliability.delivery.rate'), value: percent },
+              { key: 'duration', label: t('reliability.delivery.duration'), value: durationText },
+              { key: 'pending', label: t('reliability.delivery.pending'), value: String(pending) },
+              {
+                key: 'source',
+                label: t('reliability.delivery.source'),
+                value: t('reliability.delivery.sourceUnmarked'),
+              },
+              {
+                key: 'release',
+                label: t('reliability.delivery.release'),
+                value: t('reliability.delivery.releasePending'),
+              },
+            ]
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.delivery.title')),
+                h('span', { className: 'flb-rel-section-meta' }, `asOf ${value.cutoff || '—'}`),
+              ),
+              h(
+                'table',
+                { className: 'flb-rel-table' },
+                h(
+                  'tbody',
+                  null,
+                  rows.map((row) =>
+                    h('tr', { key: row.key }, h('td', null, row.label), h('td', null, row.value)),
+                  ),
+                ),
+              ),
+            )
+          })(report.delivery),
+          (function compareSection(points) {
+            if (!Array.isArray(points) || points.length === 0) return null
+            if (points.length < 2) {
+              return h(
+                'section',
+                { className: 'flb-rel-section' },
+                h(
+                  'div',
+                  { className: 'flb-rel-section-head' },
+                  h('span', { className: 'flb-rel-section-title' }, t('reliability.compare.title')),
+                ),
+                h('div', { className: 'flb-rel-empty' }, t('reliability.compare.needTwo')),
+              )
+            }
+            const currentIndex = Math.min(compareCurrent, points.length - 1)
+            const baselineIndex = Math.min(compareBaseline, points.length - 1)
+            const currentPoint = points[currentIndex]
+            const baselinePoint = points[baselineIndex]
+            const same = currentPoint === baselinePoint
+            const incomparable = currentPoint.schemaVersion !== baselinePoint.schemaVersion
+            const valueOf = (point, key, unit) => {
+              const gates = point.gates || {}
+              const tests = point.tests || {}
+              const coverage = point.coverage || {}
+              const mutation = point.mutation || {}
+              if (key === 'gates.rate') {
+                const pass = gates.pass || 0
+                const fail = gates.fail || 0
+                return pass + fail === 0 ? null : pass / (pass + fail)
+              }
+              if (key === 'gates.fail') return gates.fail ?? null
+              if (key === 'tests.passed') return tests.passed ?? null
+              if (key === 'tests.failed') return tests.failed ?? null
+              if (key === 'tests.skipped') return tests.skipped ?? null
+              if (key === 'coverage.lines') return coverage.lines ?? null
+              if (key === 'coverage.functions') return coverage.functions ?? null
+              if (key === 'coverage.branches') return coverage.branches ?? null
+              if (key === 'mutation.score') return mutation.score ?? null
+              if (key === 'gates.durationMs') return point.gateDurationMs ?? null
+              if (key === 'tests.durationMs') return tests.durationMs ?? null
+              if (key === 'budgets.assertions') {
+                return point.budgets ? point.budgets.assertionsCurrent : null
+              }
+              if (key === 'budgets.tokensOverLimit') {
+                return point.budgets ? point.budgets.tokensOverLimit : null
+              }
+              const architecture = point.architecture || null
+              if (key === 'architecture.modules') return architecture?.modules ?? null
+              if (key === 'architecture.localEdges') return architecture?.localEdges ?? null
+              if (key === 'architecture.crossLayerRatio') {
+                return architecture ? Math.round(architecture.crossLayerRatio * 1000) / 10 : null
+              }
+              return null
+            }
+            const show = (value, unit) =>
+              value === null || value === undefined
+                ? t('reliability.compare.missing')
+                : unit === 'ratio' || unit === 'percent'
+                  ? `${Math.round(value * 10) / 10}%`
+                  : String(value)
+            const delta = (current, baseline, unit) => {
+              if (current === null || baseline === null) return '—'
+              const diff =
+                unit === 'ratio'
+                  ? Math.round((current - baseline) * 1000) / 10
+                  : Math.round((current - baseline) * 10) / 10
+              if (diff === 0) return unit === 'count' ? '0' : '0 pp'
+              const suffix = unit === 'count' ? '' : ' pp'
+              return `${diff > 0 ? '+' : ''}${diff}${suffix}`
+            }
+            const rows = [
+              { key: 'gates.rate', label: t('reliability.compare.gates'), unit: 'ratio' },
+              { key: 'gates.fail', label: t('reliability.compare.gatesFail'), unit: 'count' },
+              { key: 'tests.passed', label: t('reliability.compare.testsPassed'), unit: 'count' },
+              { key: 'tests.failed', label: t('reliability.compare.testsFailed'), unit: 'count' },
+              { key: 'tests.skipped', label: t('reliability.compare.testsSkipped'), unit: 'count' },
+              { key: 'coverage.lines', label: t('reliability.compare.lines'), unit: 'percent' },
+              {
+                key: 'coverage.functions',
+                label: t('reliability.compare.functions'),
+                unit: 'percent',
+              },
+              {
+                key: 'coverage.branches',
+                label: t('reliability.compare.branches'),
+                unit: 'percent',
+              },
+              { key: 'mutation.score', label: t('reliability.compare.mutation'), unit: 'percent' },
+              {
+                key: 'architecture.modules',
+                label: t('reliability.compare.modules'),
+                unit: 'count',
+              },
+              {
+                key: 'architecture.localEdges',
+                label: t('reliability.compare.localEdges'),
+                unit: 'count',
+              },
+              {
+                key: 'architecture.crossLayerRatio',
+                label: t('reliability.compare.crossLayerRatio'),
+                unit: 'ratio',
+              },
+            ]
+            const select = (value, onChange) =>
+              h(
+                'select',
+                {
+                  className: 'flb-card-action',
+                  value: String(value),
+                  onChange: (event) => onChange(Number(event.target.value)),
+                },
+                points.map((point, index) =>
+                  h(
+                    'option',
+                    { key: index, value: String(index) },
+                    `${(point.commit || '').slice(0, 12) || '—'} · ${point.generatedAt}`,
+                  ),
+                ),
+              )
+            return h(
+              'section',
+              { className: 'flb-rel-section' },
+              h(
+                'div',
+                { className: 'flb-rel-section-head' },
+                h('span', { className: 'flb-rel-section-title' }, t('reliability.compare.title')),
+                h('span', { className: 'flb-rel-section-meta' }, t('reliability.compare.current')),
+                select(currentIndex, setCompareCurrent),
+                h('span', { className: 'flb-rel-section-meta' }, t('reliability.compare.baseline')),
+                select(baselineIndex, setCompareBaseline),
+              ),
+              same
+                ? h('div', { className: 'flb-rel-empty' }, t('reliability.compare.sameSnapshot'))
+                : incomparable
+                  ? h(
+                      'div',
+                      { className: 'flb-rel-empty' },
+                      t('reliability.compare.incomparableHint'),
+                    )
+                  : h(
+                      'table',
+                      { className: 'flb-rel-table' },
+                      h(
+                        'thead',
+                        null,
+                        h(
+                          'tr',
+                          null,
+                          h('th', null, t('reliability.compare.metric')),
+                          h('th', null, t('reliability.compare.current')),
+                          h('th', null, t('reliability.compare.baseline')),
+                          h('th', null, t('reliability.compare.delta')),
+                        ),
+                      ),
+                      h(
+                        'tbody',
+                        null,
+                        rows.map((row) => {
+                          const current = valueOf(currentPoint, row.key, row.unit)
+                          const baseline = valueOf(baselinePoint, row.key, row.unit)
+                          return h(
+                            'tr',
+                            { key: row.key },
+                            h('td', null, row.label),
+                            h('td', null, show(current, row.unit)),
+                            h('td', null, show(baseline, row.unit)),
+                            h(
+                              'td',
+                              null,
+                              incomparable
+                                ? t('reliability.compare.incomparable')
+                                : delta(current, baseline, row.unit),
+                            ),
+                          )
+                        }),
+                      ),
+                    ),
+            )
+          })(report.history && report.history.snapshots),
           qualityReady
             ? h(
                 'div',

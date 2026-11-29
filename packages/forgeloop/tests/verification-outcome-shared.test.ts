@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import {
   candidateIntegrityFacts,
   decideVerificationOutcome,
 } from '../src/domain/verification-outcome.js'
-import { verificationVerdict } from '../src/runtime/verification-outcome.js'
+import { verificationIntegrity, verificationVerdict } from '../src/runtime/verification-outcome.js'
 import type { VerificationReport } from '../src/domain/verification.js'
 
 /**
@@ -110,6 +114,55 @@ describe('shared verification judgment', () => {
         evidenceIssues: ['场景 场景 引用了未执行的测试命令：ghost'],
       }).verdict,
     ).toBe('block')
+  })
+})
+
+describe('runtime integrity scan', () => {
+  it('reports no issues when only verification materials changed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-outcome-clean-'))
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: dir })
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir })
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir })
+      writeFileSync(join(dir, 'a.txt'), 'a\n')
+      execFileSync('git', ['add', '-A'], { cwd: dir })
+      execFileSync('git', ['commit', '-qm', 'base'], { cwd: dir })
+      const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim()
+      mkdirSync(join(dir, 'verification'))
+      writeFileSync(join(dir, 'verification', 'report.json'), '{}\n')
+      const outcome = await verificationIntegrity(dir, head)
+      expect(outcome.ok).toBe(true)
+      if (outcome.ok) {
+        expect(outcome.integrityIssues).toEqual([])
+        expect(outcome.candidateContentSha256).toHaveLength(64)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('returns changed paths outside the verification prefix with a content digest', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-outcome-'))
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: dir })
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir })
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir })
+      writeFileSync(join(dir, 'a.txt'), 'a\n')
+      execFileSync('git', ['add', '-A'], { cwd: dir })
+      execFileSync('git', ['commit', '-qm', 'base'], { cwd: dir })
+      const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim()
+      writeFileSync(join(dir, 'src.ts'), 'changed\n')
+      mkdirSync(join(dir, 'verification'))
+      writeFileSync(join(dir, 'verification', 'report.json'), '{}\n')
+      const outcome = await verificationIntegrity(dir, head)
+      expect(outcome.ok).toBe(true)
+      if (outcome.ok) {
+        expect(outcome.integrityIssues.join('')).toContain('src.ts')
+        expect(outcome.candidateContentSha256).toHaveLength(64)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

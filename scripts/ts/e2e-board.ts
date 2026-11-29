@@ -6,7 +6,15 @@
  * 校验返回的是该工作区租户、标题与摘要结构，并核对租户日志落盘。
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -72,15 +80,6 @@ async function waitForToken(child: ReturnType<typeof spawn>, timeoutMs: number):
   })
 }
 
-async function waitForFile(path: string, timeoutMs: number): Promise<string> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (existsSync(path)) return readFileSync(path, 'utf8')
-    await new Promise((done) => setTimeout(done, 200))
-  }
-  throw new Error(`等待日志超时：${path}`)
-}
-
 const workspace = mkdtempSync(join(tmpdir(), 'forgeloop-e2e-board-'))
 const home = join(workspace, 'dsh-home')
 const baseProject = join(workspace, 'base-project')
@@ -115,8 +114,22 @@ try {
     ...(web.spawnOptions ?? {}),
   })
   const tokenUrl = await waitForToken(child, 90_000)
-  const baseLog = join(recordsRoot, 'logs', 'plugin.log')
-  const baseText = await waitForFile(baseLog, 30_000)
+  const logDir = join(recordsRoot, 'logs')
+  const readBaseLog = (): string => {
+    if (!existsSync(logDir)) return ''
+    const latest = readdirSync(logDir)
+      .filter((name) => /^plugin.*\.log$/.test(name))
+      .sort()
+      .at(-1)
+    return latest ? readFileSync(join(logDir, latest), 'utf8') : ''
+  }
+  const logDeadline = Date.now() + 30_000
+  while (Date.now() < logDeadline && !readBaseLog()) {
+    await new Promise((done) => setTimeout(done, 200))
+  }
+  const baseLog = join(logDir, 'plugin*.log')
+  const baseText = readBaseLog()
+  if (!baseText) throw new Error(`等待日志超时：${baseLog}`)
   if (!baseText.includes('已加载 records=')) throw new Error('运行日志缺少启动记录')
   console.log(`[e2e-board] 运行日志已落盘：${baseLog}`)
 
@@ -146,11 +159,11 @@ try {
     const dbPath = join(tenantDir, 'records.sqlite')
     const bindDeadline = Date.now() + 30_000
     while (Date.now() < bindDeadline) {
-      const text = readFileSync(baseLog, 'utf8')
+      const text = readBaseLog()
       if (text.includes(`绑定项目 ${expectedProject}`) && existsSync(dbPath)) break
       await new Promise((done) => setTimeout(done, 200))
     }
-    if (!readFileSync(baseLog, 'utf8').includes(`绑定项目 ${expectedProject}`)) {
+    if (!readBaseLog().includes(`绑定项目 ${expectedProject}`)) {
       throw new Error(`基础日志缺少工作区绑定记录：${expectedProject}`)
     }
     if (!existsSync(dbPath)) throw new Error(`租户记录库未创建：${dbPath}`)

@@ -420,14 +420,11 @@ describe('board route', () => {
   it('dispatches write endpoints with owner and web-decision source', async () => {
     const { fetch, calls, aborted } = setup()
     const bodies = [
-      { endpoint: 'plan', reqId: 'r1', sessionId: 's1' },
-      { endpoint: 'approve', reqId: 'r1', planVersion: 1 },
       { endpoint: 'advance', reqId: 'r1' },
       { endpoint: 'verify', reqId: 'r1' },
       { endpoint: 'requeue', reqId: 'r1' },
       { endpoint: 'retry-analysis', reqId: 'r1', sessionId: 's1' },
       { endpoint: 'build', reqId: 'r1' },
-      { endpoint: 'deploy', reqId: 'r1', targetProfile: 'p1' },
       { endpoint: 'retry', reqId: 'r1', taskId: 't1', planVersion: 1 },
       { endpoint: 'accept', reqId: 'r1' },
       { endpoint: 'cancel', reqId: 'r1' },
@@ -437,26 +434,21 @@ describe('board route', () => {
       expect((await post(fetch, body)).status, JSON.stringify(body)).toBe(200)
     }
     expect(aborted()).toBe(2)
-    expect(calls.some((call) => call.method === 'approvePlan')).toBe(true)
     expect(calls.find((call) => call.method === 'retryAnalysis')?.input).toMatchObject({
       reqId: 'r1',
       by: 'owner',
       source: 'web-decision:s1',
     })
-    expect(calls.some((call) => call.method === 'verifyDeployment')).toBe(true)
   })
 
   it('rejects write endpoints missing required fields', async () => {
     const { fetch } = setup()
     for (const body of [
-      { endpoint: 'plan' },
-      { endpoint: 'approve', reqId: 'r1' },
       { endpoint: 'advance' },
       { endpoint: 'verify' },
       { endpoint: 'requeue' },
       { endpoint: 'retry-analysis' },
       { endpoint: 'build' },
-      { endpoint: 'deploy', reqId: 'r1' },
       { endpoint: 'retry', reqId: 'r1', taskId: 't1' },
       { endpoint: 'accept' },
       { endpoint: 'cancel' },

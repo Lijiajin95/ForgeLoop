@@ -241,7 +241,7 @@ describe('candidate export and controlled integration', () => {
       checkCommand: [
         'node',
         '-e',
-        `require('node:fs').writeFileSync(${JSON.stringify(join(project, '.git/index.lock'))}, '')`,
+        `const{execSync}=require('node:child_process');const fs=require('node:fs');const p=execSync('git rev-parse --git-path index.lock',{encoding:'utf8'}).trim();fs.writeFileSync(p,'')`,
       ],
       commitMessage: 'feat: test',
       evidenceDir: evidence(),
@@ -249,7 +249,6 @@ describe('candidate export and controlled integration', () => {
     })
     expect(result.ok).toBe(false)
     expect(result.detail).toContain('暂存候选失败')
-    rmSync(join(project, '.git/index.lock'), { force: true })
   })
 
   it('reports a diff read failure instead of exporting a broken candidate', async () => {

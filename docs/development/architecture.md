@@ -98,6 +98,9 @@ DSH 宿主（唯一常驻产品）
 
 `node scripts/ts/contracts.ts --metrics` 在契约检查通过后输出 JSON，包含源码模块数、直接依赖边数、跨层依赖边数
 以及每个模块所属层和直接依赖文件。模块和依赖沿用契约扫描口径，每对源文件和目标文件只计一条有向边。
+`modules` 保留模块总数，逐模块依赖明细位于 `moduleGraph`；定点比较可读取 `moduleCount`、
+`dependencyCount` 和 `crossLayerDependencyCount`。同一结果还提供 Git 热点与共同变更，窗口由
+`--days` 指定，默认 30 天。
 度量时用 `git rev-parse HEAD` 记录干净工作树的提交身份，比较候选前后使用同一版扫描脚本。
 首轮数据与 Git 变更频次见[研发阶段指标基线](../verification/status.md#294-研发阶段指标基线2026-11-25)。
 
@@ -253,6 +256,9 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    证据才是后续动作依据。研发会话不因任务结束而关闭：一轮工作结束时自动总结本轮会话内容与需求内容，
    与会话 ID、需求 ID 一并落库，供下次路由与回查。旧的 `plan`／`approve` 请求与批准行仅作为历史兼容
    路径保留，不再是普通需求的常规门禁（旧显式批准链路仍使用按需求 ID 的任务级工作区，不在会话复用范围）。
+   需求修订后，绑定旧版本的任务包、批准、候选与验证结果全部视为过期：过期任务包不再阻断重新规划，
+   也不再冻结新任务包；推进请求先按当前版本准入判定，显式验证仍要求存在当前版本的任务包。
+   新任务包按当前需求版本生成新的 `planVersion`，旧任务包、旧候选与旧验证报告只读保留、不参与后续判定。
 4. **系统准入**：分析完成且无待澄清项后，运行时按真实需求来源、所有者、授权策略、需求版本与
    分析版本做确定性判定，写入 `requirement_admissions`。准入与人类批准分开记录，不写
    `by=owner`／`approved=true`。准入通过后需求进入 `specified`，协调器自动排入 `advance`；
@@ -275,14 +281,20 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
      且自验证证据充分时跳过测试执行并直接进入受控提交，选择 `independent` 或证据不足时才使用该测试会话。
      判断 `self` 前必须读取**全部已交付任务**的持久化报告；任一任务缺报告、选择 independent 或证据不足，
      整份候选转独立测试，跨请求恢复同样适用。红灯/绿灯必须引用真实命令、基线/修复后代码身份、退出码与日志。
+     候选冻结时还要按可信交付目标决定验证方式：适用目标（目标需求匹配，或空需求且 `autoDeliver`）
+     需要可安装交付时强制 `independent`；`self` 只用于只提交代码的低风险需求，不得先 self 提交再补独立验证。
    - 测试材料在第一条命令执行时冻结摘要；之后脚本或输入被改写、摘要不一致，旧结果失效并阻断。
      每条命令记录冻结摘要，正向与错误对照必须复用同一份材料。
    - 任务交付、定向修复和受控提交都按实际 diff 校验 `activeRoots`：目录按路径边界匹配，文件按完整路径匹配；
      计划文件合法但实际改动越界同样阻断。
-   - **两条验证执行路径并存**：连续推进调用 `VerificationPipeline.executeVerification`（测试 Agent 只写
-     `verification/` 材料，命令由程序在固定候选上执行并判定）；显式“独立测试”请求调用
-     `executeVerificationBlackBox`，复用下文的黑盒会话（测试 Agent 只挂 check/material 工具，经工具逐条执行）。
-     两条路径共用候选身份、`verification.json` 与失败分类，材料形态与判定入口不同；收敛见 [ADR 0012](adr/0012-single-verification-path.md)。
+   - **单一验证执行路径（2026-11-26 收敛）**：连续推进与显式“独立测试”都调用
+     `LegacyVerification.verifyCandidate`（黑盒会话只挂 check/material 工具，逐条执行已登记命令，
+     同一份固定候选、`verification.json`、完整性核对与业务终审）。连续推进在研发前用
+     `openVerification` 固定测试方案，研发交付后复用同一会话执行；显式 verify 由
+     `executeVerificationBlackBox` 按当前版本与最新候选重建工作区后执行。
+     `VerificationPipeline.executeVerification`（材料管线）随旧 `executeAdvance` 一并退役；
+     未准入需求的显式推进直接失败并提示先完成准入，不再执行旧的逐任务交付循环。
+     历史说明见 [ADR 0012](adr/0012-single-verification-path.md)。
    - **验证基线来自需求分析**：材料管线比对用的场景基线由 `verificationBaseline(analysis)` 生成（分析的每个
      业务场景都是必过场景，验收标准按序对应），验证阶段不读取实现前评审记录，也不读取任务自验日志与逐任务评审；
      报告记录 `verificationBaselineSha256`。批准链路仍要求实现前评审 `pass`，该前置的退役不在验证批次（[ADR 0013](adr/0013-verification-baseline-from-analysis.md)）。
@@ -341,13 +353,24 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
      重新排队；需求争议保留给所有者处置。自动重试不把分类当作放行，也不要求研发产生无意义 diff。
    - 每次验证尝试有独立 `attemptId`、序号与 `previousAttemptId`，证据目录为
      `verifications/<req>/v<plan>/<candidate 前 16 位>/attempt-<n>/`；`requirement_verification_attempts`
-     追加保存，`requirement_verifications` 只作为最新结果投影。同一候选只对已知非实现缺陷做有界复验
+     追加保存，`requirement_verifications` 只作为最新结果投影。独立测试在准备工作区前先把 `attemptId`
+     写入 `verification_attempt_preparations`，关联需求、版本、推进 `requestId`、候选 SHA 与测试会话；
+     准备失败、中断与首个失败命令的输出位置在该表可查，完成后再追加正式尝试记录。
+     同一候选只对已知非实现缺陷做有界复验
      （最多 3 次），旧报告、日志与结论不被覆盖；新候选不能沿用旧候选通过结果。
-6. **受控提交**：验证与业务验收通过后，主控取得仓库级提交锁，核对真实项目工作树干净、HEAD 与候选
-   基线一致，在临时工作树应用候选并运行 `autonomy.commitCheckCommand`；检查通过后重新核对工作树、
-   暂存区与 HEAD，只暂存并提交该候选 diff，再核对暂存内容摘要。提交失败时反向应用候选并撤销本次
-   暂存，不用 reset/clean 清空他人在途工作；提交成功记录 SHA、文件清单、检查命令与日志。
+6. **受控提交**：验证与业务验收通过后，主控用 `git rev-parse --path-format=absolute
+--git-common-dir` 定位仓库公共目录并取得仓库级提交锁（主工作树与 linked worktree 共用同一把锁；
+   锁冲突、路径不可用与权限错误分别报告），核对真实项目工作树干净、HEAD 与候选
+   基线一致，在临时集成工作树应用候选并运行 `autonomy.commitCheckCommand`；检查通过后只暂存
+   候选文件、核对暂存 diff 摘要，并在同一工作树完整执行 Hook 创建提交，不注入任何跳过变量。
+   提交后重新核对目标工作树干净、HEAD 仍为候选基线，再以 `git merge --ff-only` 快进目标分支；
+   未归并的提交用 `refs/forgeloop/candidates/<sha>` 保留，恢复时按提交信息中的 `Candidate:` 标识
+   检索已有提交并只做快进，不重复提交；失败时保留已创建提交与双方现场。
+   不用 reset/clean 清空他人在途工作；提交成功记录 SHA、文件清单、检查命令与日志。
    不 push、不打 tag、不递增版本；锁被占用、现场变化或基线变化时阻断并保留双方现场。
+   检查结束后、写入前还要重读业务绑定：需求未取消、未停止、未处于终态，需求版本、任务包版本与
+   候选版本仍是当前值，授权仍有效，候选仍是该任务包的最新候选；任一项变化则不写工作树、不暂存、
+   不提交，也不把新版本记为已提交。暂存后、提交前再复核一次，失败时撤销本次暂存并反向应用候选。
 7. **候选包**：只从“已通过独立测试的那一份工作区”复制构建。构建前同时核对测试报告与业务验收
    文件摘要及规范字段、候选 diff 摘要与身份、测试工作区 HEAD 树/未提交改动、受控提交的实际
    文件集合与候选文件集合；任一缺失、被修改或互不关联都拒绝。构建副本对全部受版本控制的源码
@@ -356,17 +379,24 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    （`candidate-builds`）。准入需求不再要求旧任务包批准或整体验收；有旧批准/验收时仅作兼容。
    验证之后内容或版本变化形成新候选，必须重新验证；本地入口见
    `npm run candidate --workspace forgeloop-dsh`。
-8. **发布与上线核对**：发布使用独立授权。安装由外部受控机制完成；`deploy` 核对目标 profile 的安装
-   文件与包内内容逐一致、安装版本与实际运行版本、候选 diff 中本次需求源码模块随包加载、
-   看板/记录入口与业务验收/提交记录，并读取插件装载时写入的 `runtime-identity.json`，
-   校验存活 PID 与安装入口/服务摘要一致，写入 `deployments`。发布授权缺失只阻断安装与上线，
-   不回退已完成研发、验证和本地提交。
+8. **发布与上线核对**：发布使用独立授权。安装由外部受控机制完成；安装只由部署状态机
+   `deployment-verify` 核对：目标 profile 的安装文件与包内内容逐一致、安装版本与实际运行版本、
+   运行身份记录的包摘要与候选包摘要一致、候选 diff 中本次需求源码模块随包加载、看板/记录入口与
+   业务验收/提交记录，并读取插件装载时写入的 `runtime-identity.json`，校验存活 PID 与安装入口/
+   服务摘要一致，写入 `deployments`。旧 `deploy` 端点及其 profile 独立核对路径已删除。
+   系统准入只授权研发，不等于部署授权：准入需求做上线核对前仍要求所有者整体验收，且验收指纹
+   必须绑定当前需求版本、固定候选 SHA、独立测试与业务终审报告摘要、受控提交 SHA 与制品 SHA；
+   验收写入与部署门禁共用 `candidateAcceptanceBinding`；验收缺失或任一材料变化返回
+   `acceptance_required` / `acceptance_stale`。历史验收记录保留原样，材料变化后要求重新验收。
+   发布授权缺失只阻断安装与上线，不回退已完成研发、验证和本地提交。
    部署执行与上面的“上线核对”分开：`deployment-intent` 经门禁与 preflight 后按 target 的
    `approval` 进入 `awaiting_approval` 或自动 apply；intent 可显式指定需求，省略时用 target 的
    默认需求，门禁按该需求校验当前版本、系统准入、候选、独立测试、业务终审与受控提交。
    人类验收只对 `approval: "owner"` 目标必需；`auto` 目标由 target 配置授权，不能用验收记录
-   替代系统交付判定。`autoDeliver` 目标在普通需求受控提交后由协调器自动构建、提议并（auto 时）
-   apply，再由协调器执行 `status` 核对；owner 目标停在 `awaiting_approval` 等真实决定。
+   替代系统交付判定。`autoDeliver` 目标在普通需求受控提交后由协调器自动构建：owner 目标构建成功后
+   先记为 `awaiting_acceptance`，收到与当前制品匹配的真实验收后才创建一次部署提议并进入
+   `awaiting_approval`，所有者批准后才安装；`auto` 目标直接提议并（auto 时）apply。两种目标都由
+   协调器在安装后执行 `status` 核对，核对通过登记可安装交付并触发原运维事件复核。
    `delivery_handoffs` 按需求+候选+target 持久化交接状态，重复轮询与宿主重启不重复构建/安装。
    `delivery_rechecks` 单独记录“原事件复核”，部署核对完成与复核完成互不覆盖：复核抛异常或宿主
    重启后仍会续跑，已完成的不会被重开。
@@ -389,7 +419,8 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    模型工具面没有部署、批准或回退参数，只有只读 `forgeloop_rollouts`。
 9. **查询与呈现**：影响摘要、看板和会话摘要共用权威记录；`submit`、`analyze`、`advance`、`retry`、
    `requeue`、`stop`、`cancel`、`deployment-intent/-approve/-reject/-verify/-rollback`
-   以及历史兼容的 `plan/approve/verify/build/deploy/accept` 组成写动作端点。准入需求的验收是所有者
+   以及历史兼容的 `verify/build/accept` 组成写动作端点；`plan`/`approve`/`grant-rounds`/
+   `extend-budget` 端点已删除，旧请求与批准行只保留历史只读。准入需求的验收是所有者
    对交付物的显式记录，不再要求旧任务包批准；验收身份绑定最近一次代码候选，部署门禁再绑定制品摘要。
    普通需求展示 `specified/developing/verifying/committed` 与准入、候选、提交证据（含提交信息）；历史
    `plan_proposed/approved` 卡片保留给旧记录，不作为新需求的常规批准入口。停止会记录请求时间、人和原因，
@@ -440,7 +471,7 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
 `availableAt` 取六项材料时间中最晚的一项，是“受理到可用结果”的计时终点。
 
 登记入口只有确定性运行时：`DeliveryHandoff` 在部署核对通过后登记（自动交付与手工发起但落在
-auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `verifyDeployment` 在上线核对通过后登记。
+auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核对通过后登记。
 同一候选与同一包摘要重复登记不新增行；材料不齐或摘要不一致只返回明确失败，不写“看起来成功”的记录。
 缺少试装的原因与摘要不一致分开报告：摘要不同是“不成立”，不是“缺少记录”。
 
@@ -466,6 +497,32 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
 
 天工页尚未调用 `intervention`，因此当前的人工处理区间只在端点和记录层可用；页面展示留给下一步。
 
+### 4.2.3 验证方法：逐项证据与复验完成判定（2026-11-26）
+
+- **测试设计前置**：测试 Agent 只依据同版本需求说明与已准入任务包设计用例，从业务要点（BP）、
+  验收项（AC）、验收样例（SMP）及适用的质量属性（QA）和数据要求（DATA）推导；研发前固定前置条件、
+  测试数据、操作、预期与观察点，候选固定后再通过公开接口补齐执行命令。输入分区与阈值用等价类与边界值，
+  权限/角色组合用判定表，停止、取消、恢复用状态迁移。缺可执行阈值或依据时指出具体条目并沿用澄清规则。
+- **逐场景校验**：`domain/verification.ts` 对结构化方案按必过场景校验：引用了验收项的必过场景
+  必须有自己的正向 acceptance 检查；每个必过验收项都要由必过场景引用并在该场景内有正向检查；
+  错误对照仍按对照覆盖规则逐场景核对。设计阶段（还没有命令）不做该检查，执行准备后缺检查即阻断。
+  无结构化引用时保留聚合判定，避免把纯回归场景强制成验收场景。
+- **可追溯矩阵**：`domain/verification.ts#verificationTraceability` 与
+  `domain/verification-record-trace.ts#traceabilityOfRecord` 把每个必过 AC 接到用例场景、计划检查、
+  实际执行结果与证据、候选摘要、需求版本、分析版本和验证报告摘要。需求详情新增
+  `verificationTraceability`：缺少本轮执行证据显示 `pending`；旧需求/旧分析/旧候选/旧报告显示
+  `stale` 并保留为历史；执行失败显示 `failed`。
+- **复验完成判定**：`domain/verification-outcome.ts#decideVerificationReuse` 统一两个验证入口的复用：
+  技术报告有效且业务验收也通过、并且两者绑定同一需求版本、候选和报告摘要时才可复用并返回完成；
+  只有技术通过时进入现有业务验收路径；业务阻断返回失败；业务证据引用旧摘要或材料失效走重新验收；
+  需求版本或候选变化、报告材料失效都不得复用旧结论。该判定接在连续推进、显式 `verify` 与兼容
+  `advance` 共用的 `VerificationPipeline` 复用入口。
+- **隔离试点**：`project-docs.ts` 的路径解析在读写前拒绝绝对路径、`..` 越界、`.git`/`node_modules`
+  与符号链接逃逸；每个工作区使用独立记录目录。`tests/workspace-isolation-pilot.test.ts` 用两个合成
+  工作区验证：本区可读写、跨区相对/绝对路径与符号链接被拒、拒绝后对方数据摘要不变、需求记录不跨库可见。
+  Docker 验收入口使用本机 Docker 引擎运行同一测试；macOS 可用 Colima profile、Windows 用
+  Docker Desktop，两者都不是强制平台要求，平台差异只在状态记录中说明。
+
 ### 4.3 天工层级工作台（Web 只读事实 + 客户动作）
 
 - 入口仍是 `conversation.view` 的 `forgeloop` 视图（标签「天工」/Forge）。一级导航固定为
@@ -489,7 +546,7 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
   再给来源、引用与更新时间；读取失败或正文被截断时在原位置标明。重建进度与检索分开，运行中在列表
   上方显示阶段、批次与 Agent 过程，完成后先看本轮草案再确认；读取或重建失败仍可浏览已有条目。
 - 需求、任务与问题的详情从右侧窗口打开，关闭或按 Esc 返回，焦点回到发起控件；产品与验证阶段的
-  「Agent 执行过程」读取假设验证结果由工具记录并绑定分析版本（`requirement_assumption_results`）；独立评审默认在自主推进下自动触发（也可由工具手动触发），结果按需求与分析版本存入 `requirement_reviews`；需求详情新增的 `analysisActivity` / `verificationActivity` 投影
+  「Agent 执行过程」读取原型演练状态（`prototype`：待演练/已演练/不适用）随需求说明归档；问题输入使用专用 `problem` 块（现象/影响/复现线索/修复判据/观察位置）；需求说明包含目标、范围（`scope`）、非目标与业务要点；分析落库后归档规格校验与相邻分析的变更影响（`requirement_spec_checks`、`requirement_change_impacts`）；假设验证结果由工具记录并绑定分析版本（`requirement_assumption_results`）；独立评审默认在自主推进下自动触发（也可由工具手动触发），结果按需求与分析版本存入 `requirement_reviews`；需求详情新增的 `analysisActivity` / `verificationActivity` 投影
   （各最多 50 条，只有公开结果、工具名、结论、失败分类与尝试身份，不含推理与原始日志）。
 - 天工页挂载时以 `:has(.flb-root)` 隐藏宿主输入区（发送、附件、模型选择与 Token 统计），
   离开视图即恢复；草稿与附件仍由宿主持有，不因切换视图丢失。
@@ -541,11 +598,11 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
   主动停止记录，不等于已经停稳。两者都不等于任务已经停稳或结果已经收口；中断的运维动作以 `interrupted` 记录，
   根因报告作为观测与证据展示，不是新的业务状态。
 - 需求级动作由服务端 `actions` 判定：`plan`、`advance`、`verify`、`requeue`、
-  `build`、`deploy`、`stop`、`cancel`；任务级 `retry` 仍由 `retryTask` 复核批准、任务顺序与
+  `build`、`stop`、`cancel`；任务级 `retry` 仍由 `retryTask` 复核批准、任务顺序与
   在途请求。准入需求在 `committed` 后即可 `build`；旧链路仍要求验收。`requeue` 在失败停在 blocked 后重新排队一次执行（与 `retry` 共用 `retryDecision`：
   在途请求、批准状态与终态都在判定里拦下，不新建任务包、不清零失败轮次）；协调器的
   `autoAdvance` 打开时，同一判定也会自动为 blocked 需求排队；`build` 对旧链路要求验收后构建，对准入链路要求验证、
-  业务验收、提交与候选齐全，且只从已测试工作区构建；`deploy` 只做安装后核对。批准入口还会按现行 `validateTaskPlan` 复校已落库
+  业务验收、提交与候选齐全，且只从已测试工作区构建；安装后核对只走 `deployment-verify`。批准入口还会按现行 `validateTaskPlan` 复校已落库
   任务包，旧规则下生成的任务包不会被放行。
 - **执行范围**：需求批准后，研发执行 Agent 使用 DSH 默认代码工具，权限 preset 为
   `workspace-write`（只允许写隔离工作副本）；文件范围是当前工作副本内的全部文件，只允许改动
@@ -622,10 +679,15 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
 - **授权前置移除**：看板不再提供 `approve`、`grant-rounds`、`extend-budget` 动作；旧端点保留为兼容记录
   （批准仍写入 `owner-approval`），但准入需求无需批准即可 `advance`。系统准入仍是唯一必需的研发门禁；
   部署、上线、验收与运维处置仍需所有者独立授权。实现前评审改为只记录，不再阻断任务包生成。
-- **自动重试**：协调器每轮扫描 `blocked` 需求，若最近一次失败轮次属于实现修复类阶段
-  （规划、实现审查、正式测试、验证、业务验收、宿主中断）且无停止、无在途请求，则自动排入 `advance`。
-  每需求最多 20 次，指数退避 30 秒至 30 分钟；手动请求会重置连续计数。需求争议、澄清、承诺冲突、
-  部署授权与取消等需要人工判断的阻塞不自动重试。
+- **单一自动排队入口**：正常推进、`blocked` 重试与瞬态失败重排都由 `autoQueueRequests` 产生请求，
+  共用同一候选判定与退避。`autoAdvance=false` 时不产生任何自动请求。以下情况不自动推进：
+  已终态、活动停止、待澄清、需要人工判断的阻塞（需求争议、承诺冲突、部署授权、取消）、已有在途请求、
+  部署/上线等副作用尚未核对完成、研发会话仍被占用。重试按每需求连续次数指数退避 30 秒至 30 分钟，
+  最多 20 次；手动请求不重置失败记录，重试不清零累计失败轮次。
+- **自动重试范围**：`blocked` 需求若最近一次失败轮次属于实现修复类阶段
+  （规划、实现审查、正式测试、验证、业务验收、宿主中断），或该需求没有失败轮次记录（如研发回合超时），
+  则自动排入 `advance`；非法阶段（如正式验收类业务失败）不自动重试。上一请求以瞬态异常失败时，
+  由同一入口按其原动作重排。
 - **单次推进边界**：同一推进请求内自动修复最多 3 轮、同一修复动作最多 20 次 Agent 回合；达到上限后收口为
   `blocked`，由自动重试继续，避免模型无进展时无限循环。限额与失败记录继续按原表累计，不清零历史。
 
@@ -650,7 +712,7 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
   - 读取端用 `pluginLogPath`/`hostLogPath` 解析当前活动文件；运维只读工具通过内建制品
     `forgeloop-plugin` 的 `plugin` 日志读取**当前租户**项目日志尾部，无需 `ops.artifacts` 配置；
     显式配置同 id 时以配置为准。插件级宿主日志只作为磁盘运维证据，不通过工具暴露（其中含全部工作区身份）。
-- 表：需求与版本、需求文档快照（`requirement_documents`：每个需求版本一条，正文仍在需求版本原文）、分析、分析尝试（含 `stale` 迟到审计）、分析失效登记、结构化需求说明（`requirement_analysis_specs` JSON 旁置；除业务要点与验收项外还保存查证依据 `references`、功能地图 `ui_map` 与验收样例 `samples`，均绑定分析版本）、澄清问题与逐题回答（`requirement_clarification_question_answers`，旧格式只读回退）、业务背景变更草稿与应用记录、需求库索引（`library_entries`：`docs/product/library/` 条目的同步快照与缺失标记，正文仍在项目文档，不复制）、需求库重建运行（`library_rebuilds`：状态、阶段、材料／批次／发布计数、触发者与来源、报告路径与发布清单）、系统准入、需求队列、内建问题单、主动停止与恢复、任务包、历史任务包批准／实现前评审、
+- 表：需求与版本、需求文档快照（`requirement_documents`：每个需求版本一条，正文仍在需求版本原文）、分析、分析尝试（含 `stale` 迟到审计）、分析失效登记、结构化需求说明（`requirement_analysis_specs` JSON 旁置；除业务要点与验收项外还保存查证依据 `references`、功能地图 `ui_map` 与验收样例 `samples`，均绑定分析版本）、澄清问题与逐题回答（`requirement_clarification_question_answers`，旧格式只读回退）、业务背景变更草稿与应用记录、需求库索引（`library_entries`：`docs/product/library/` 条目的同步快照与缺失标记，正文仍在项目文档，不复制）、需求库重建按项目分类索引（`docs/product/library-index.md`）归属业务域与知识类型，重建报告与索引同步；需求库重建运行（`library_rebuilds`：状态、阶段、材料／批次／发布计数、触发者与来源、报告路径与发布清单）、系统准入、需求队列、内建问题单、主动停止与恢复、任务包、历史任务包批准／实现前评审、
   需求级代码候选、受控提交、独立测试（含追加式验证尝试）、业务验收、任务运行、任务产物、产物历史、工时、取消、证据路径、失败轮次、授权、候选包、
   候选构建、部署核对、可安装交付（`requirement_installable_deliveries`：六项材料身份、安装说明摘要、
   试装目标与包摘要、可用时间）、人工处理区间（`human_interventions`：执行者、原因、起止时刻与来源）、
@@ -752,7 +814,7 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
   与 `conversation.chat.node` 注册节点和渲染器。
 - Web 接缝（可选）：宿主半用 `ctx.inject(['connection'])` 注册 `ctx.connection.fetch.register`
   的认证路由 `/api/forgeloop/board`，端点 `board`、`detail`、`session`、`task`、`execution`、
-  `plan`、`advance`、`verify`、`requeue`、`build`、`deploy`、`retry`、`cancel`、`accept`、`stop`，
+  `plan`、`advance`、`verify`、`requeue`、`build`、`retry`、`cancel`、`accept`、`stop`，
   以及运维 `ops`、`ops-detail`、`ops-decide`、`ops-close`、`ops-request-fix`，和只读 `reliability`、
   需求库 `library`（条目索引与摘要）与 `library-entry`（按 id 读取单条正文，引用条目返回被引用文档），
   以及一键重建 `library-rebuild-run`（owner 写，在途时 409）、`library-rebuild-status`（只读）、
@@ -838,7 +900,7 @@ auto 目标的 intent 都走这里），`runtime/candidate-pipeline.ts` 的 `ver
   需求/任务编辑、草稿删除、问题补充说明、等待回答与完整重新规划仍无服务端入口，不能用按钮冒充。
 - 真实 Debian/生产宿主、容器隔离、多用户身份、远程访问未验证。
 - 运维 Agent 已接入协调器与天工视图，但真实线上事件、严重故障抢占研发与外部接管核对尚未验证；
-  当前只在本地命令与行为测试中验证，限制见[运维 Agent](ops-agent.md#9-首版限制如实保留)。
+  当前只在本地命令与行为测试中验证，限制见[运维 Agent](ops-agent.md#11-限制如实保留)。
 - 邮件／IM、自动发布／部署和跨版本升级兼容尚未形成当前完整能力。新首版的发布与运维要求见统一方案。
 - 候选安装仍由 `plugin_manager` 等外部机制完成；安装后的正式上线核对只在行为测试中验证，未在正式需求执行。
 - 验证、研发与业务终审 Agent 仍是宿主内会话与 `workspace-write`，不是 OS 隔离。

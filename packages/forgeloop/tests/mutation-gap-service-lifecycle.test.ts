@@ -98,16 +98,16 @@ describe('plan change guard', () => {
 
 describe('auto advance scanning', () => {
   it('queues nothing for a fresh project and ignores terminal requirements', async () => {
-    expect(runtime.autoAdvanceRequests(new Date('2026-11-06T00:00:00.000Z'))).toEqual([])
+    expect(runtime.autoQueueRequests(new Date('2026-11-06T00:00:00.000Z'))).toEqual([])
     const reqId = submit()
     await runtime.cancel({ reqId, by: 'owner', reason: '不需要' })
-    expect(runtime.autoAdvanceRequests(new Date('2026-11-06T00:00:00.000Z'))).toEqual([])
+    expect(runtime.autoQueueRequests(new Date('2026-11-06T00:00:00.000Z'))).toEqual([])
   })
 
   it('does not auto-advance a stopped requirement', () => {
     const reqId = submit()
     runtime.stop({ reqId, by: 'owner', reason: '暂停' })
-    expect(runtime.autoAdvanceRequests(new Date('2026-11-06T00:00:00.000Z'))).toEqual([])
+    expect(runtime.autoQueueRequests(new Date('2026-11-06T00:00:00.000Z'))).toEqual([])
   })
 })
 

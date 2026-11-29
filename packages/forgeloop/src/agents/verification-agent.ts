@@ -10,6 +10,55 @@ import {
   type VerificationPlan,
 } from '../domain/verification.js'
 
+function structuredPrompt(analysis: RequirementAnalysis): string {
+  const points = (analysis.businessPoints ?? [])
+    .map((point) => {
+      const exceptions =
+        point.exceptions.status === 'assessed'
+          ? point.exceptions.items.join('；') || '（已评估，无额外项目）'
+          : `${point.exceptions.status}：${point.exceptions.reason}`
+      return `- ${point.id}｜${point.actor}｜${point.trigger}｜${point.behavior}
+  规则：${point.rules.join('；') || '（无）'}；异常与边界：${exceptions}`
+    })
+    .join('\n')
+  if (!points) return ''
+  const acceptance = (analysis.acceptanceItems ?? [])
+    .map(
+      (item) =>
+        `- ${item.id}｜覆盖 ${item.pointIds.join('、')}｜给定 ${item.given}；当 ${item.when}；则 ${item.then}`,
+    )
+    .join('\n')
+  const samples = (analysis.samples ?? [])
+    .map(
+      (sample) =>
+        `- ${sample.id}｜${sample.kind}｜关联 ${sample.acceptanceIds.join('、')}｜数据：${sample.data}｜前置：${sample.precondition}｜步骤：${sample.steps.join(' → ')}｜预期：${sample.expected}｜观察点：${sample.observeAt}`,
+    )
+    .join('\n')
+  const quality = (analysis.quality ?? [])
+    .map(
+      (item) =>
+        `- ${item.id}｜${item.kind}｜指标 ${item.metric}｜目标 ${item.target}｜测量 ${item.measure}｜关联 ${item.pointIds.join('、')}/${item.acceptanceIds.join('、')}`,
+    )
+    .join('\n')
+  const data = (analysis.data ?? [])
+    .map(
+      (item) =>
+        `- ${item.id}｜实体 ${item.entity}｜字段 ${item.fields.map((field) => `${field.name}:${field.type}(${field.constraints})`).join('、')}｜保留 ${item.retention}｜PII ${item.pii ? '是' : '否'}｜关联 ${item.pointIds.join('、')}/${item.acceptanceIds.join('、')}`,
+    )
+    .join('\n')
+  return `
+结构化业务要点（验证必须按编号覆盖）：
+${points}
+可观察验收：
+${acceptance || '（无）'}
+验收样例（SMP，测试用例应复用其数据、前置、步骤、预期与观察点）：
+${samples || '（无）'}
+质量属性（QA，适用时必须给出可执行检查；不适用时在 method 说明理由）：
+${quality || '（无）'}
+数据要求（DATA，涉及实体、字段、保留期或个人信息时给出检查；不适用时说明理由）：
+${data || '（无）'}`
+}
+
 export interface VerificationSessionResult {
   readonly status: 'completed' | 'aborted' | 'timeout' | 'error'
   readonly text: string
@@ -45,28 +94,7 @@ export function verificationPlanPrompt(input: {
   const exceptions = input.analysis.exceptions ?? []
   const nonGoals = input.analysis.nonGoals ?? []
   const tasks = input.plan.tasks.map((task) => `- ${task.taskId}：${task.goal}`).join('\n')
-  const points = (input.analysis.businessPoints ?? [])
-    .map((point) => {
-      const exceptions =
-        point.exceptions.status === 'assessed'
-          ? point.exceptions.items.join('；') || '（已评估，无额外项目）'
-          : `${point.exceptions.status}：${point.exceptions.reason}`
-      return `- ${point.id}｜${point.actor}｜${point.trigger}｜${point.behavior}
-  规则：${point.rules.join('；') || '（无）'}；异常与边界：${exceptions}`
-    })
-    .join('\n')
-  const acceptance = (input.analysis.acceptanceItems ?? [])
-    .map(
-      (item) =>
-        `- ${item.id}｜覆盖 ${item.pointIds.join('、')}｜给定 ${item.given}；当 ${item.when}；则 ${item.then}`,
-    )
-    .join('\n')
-  const structured = points
-    ? `\n结构化业务要点（验证必须按编号覆盖）：
-${points}
-可观察验收：
-${acceptance || '（无）'}`
-    : ''
+  const structured = structuredPrompt(input.analysis)
   return `你是 ForgeLoop 的测试 Agent。现在只依据需求说明与已准入任务包的任务目标设计测试方案：不读取实现代码、不接触候选 diff，也不要调用任何工具。研发产物交付后，你会在同一个会话里通过工具执行这份方案并做业务验收。
 
 需求身份：${input.requirement.reqId}
@@ -108,8 +136,10 @@ ${tasks}
 
 规则：
 - 有结构化业务要点时，每个必过场景必须用 point_ids 和 acceptance_ids 明确引用它覆盖的要点与验收项；所有要点和验收项都必须至少被一个 required=true 的场景覆盖，编号必须真实存在。不要重排或编造编号。
-- 每条验收项（AC-*）都必须有一条带 acceptance_ids 的必过场景，并且该场景至少有一条命令真正核对验收项本身（例如产物文件存在且内容符合要求）；只引用编号但没有对应检查会被判“缺少本次验收检查”。
+- 每条验收项（AC-*）都必须由至少一个必过场景引用，且该场景自己至少有一条 category=acceptance 的正向检查（expect_failure=false）真正核对验收项本身；不同 AC 不能借别的场景的检查凑数，引用编号却没有自己的正向检查会被判“缺少本次验收检查”。
 - 方案还必须覆盖需求说明中的每条业务规则、每条异常与边界：把原文写进对应场景的 scenario、acceptance_criterion 或 method（可附带补充说明）。非目标不是验收项。
+- 用例设计方法：输入分区与阈值用等价类与边界值；权限、角色或状态组合用判定表；停止、取消、恢复用状态迁移；SMP 给出可复用数据、前置与观察点时直接复用；QA 转成带数值阈值与测量位置的检查；DATA 覆盖字段约束、保留期与 PII 处置。
+- 缺少可执行阈值或依据时，在 method 中明确指出具体 AC、QA 或 DATA 条目并沿用已有澄清规则，不要自行编造数值或编造依据。
 - 异常与边界必须可被命令观测，不能只写在 method 的文字里：如果异常描述某个命令应失败、应输出某个标记（例如“输出 missing”“退出码非零”），必须写一条命令显式制造并观测该分支，并在命令内部把“观测到的失败行为”转换为退出码 0 后打印该标记，把标记填进该命令的 expected_output。示例：在临时目录中不放目标文件，捕获失败并打印 missing，命令正常退出 0，expected_output 为 missing。
 - 这类异常断言命令必须自包含：用 \`mkdtemp\`/\`mktemp\`/\`tempfile\` 在临时目录里自建或删除输入，不要读取候选仓库当前状态；候选工作区在验证期间会写入 \`verification/\` 目录，任何“工作区只有目标文件被改动”的检查都必须排除该目录。
 - 异常断言可参考这个骨架（把 <被测命令> 换成需求给出的命令文本，断言成立才打印 expected_output）：

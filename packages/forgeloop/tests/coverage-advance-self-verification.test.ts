@@ -14,7 +14,7 @@ import { ISSUE_FIXED, type RequirementIssue } from '../src/domain/issue.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { SelfVerificationReport } from '../src/domain/self-verification.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
-import { COMMITTED, DEVELOPING, EXECUTING, VERIFYING } from '../src/domain/status.js'
+import { COMMITTED, DEVELOPING, VERIFYING } from '../src/domain/status.js'
 import type { RequirementDevSessionRecord, VerificationRecord } from '../src/records/rows.js'
 import type { AcquireDevSessionResult } from '../src/runtime/dev-sessions.js'
 import type { CandidateFile } from '../src/runtime/integration.js'
@@ -90,7 +90,6 @@ let codeCandidates: CandidateFile[]
 let codeCandidateRecords: Array<Record<string, unknown>>
 let deliverOutcomes: DeliverOutcome[]
 let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
-let verificationCalls: number
 
 function planOf(): TaskPlan {
   return {
@@ -245,9 +244,10 @@ function configWith(
     maxTaskAttempts?: number
     projectPath?: string
     recordsRoot?: string
+    deploymentTargetFor?: string
   } = {},
 ): ForgeLoopConfig {
-  return resolveConfig({
+  const config = resolveConfig({
     project: 'demo',
     projectPath: options.projectPath ?? root,
     recordsRoot: options.recordsRoot ?? join(root, '.forgeloop'),
@@ -259,6 +259,26 @@ function configWith(
       commitCheckCommand: ['node', '-e', 'process.exit(0)'],
     },
   })
+  if (!options.deploymentTargetFor) return config
+  return {
+    ...config,
+    deployments: {
+      ...config.deployments,
+      enabled: true,
+      targets: [
+        {
+          id: 'target-1',
+          toolId: 'tool-1',
+          requirementId: options.deploymentTargetFor === 'auto' ? '' : options.deploymentTargetFor,
+          params: {},
+          data: { volumes: [], migrations: [] },
+          approval: 'owner',
+          autoDeliver: options.deploymentTargetFor === 'auto',
+          rollback: { keep: 1 },
+        },
+      ],
+    },
+  }
 }
 
 function makePipeline(
@@ -293,6 +313,7 @@ function makePipeline(
       devClarifications.push(input)
     },
     codeCandidates: () => codeCandidates,
+    latestCodeCandidate: () => (codeCandidateRecords.at(-1) as CandidateFile | undefined) ?? null,
     recordCodeCandidate: (record: Record<string, unknown>) => {
       codeCandidateRecords.push(record)
     },
@@ -335,7 +356,6 @@ function makePipeline(
     recordRun: () => undefined,
     verificationPipeline: {
       executeVerification: async () => {
-        verificationCalls += 1
         return verificationOutcomes.shift() ?? { state: 'done', detail: '测试通过' }
       },
     },
@@ -486,7 +506,6 @@ beforeEach(() => {
   codeCandidateRecords = []
   deliverOutcomes = []
   verificationOutcomes = []
-  verificationCalls = 0
 })
 
 afterEach(() => {
@@ -562,6 +581,70 @@ describe('advance pipeline self verification and dev clarification', () => {
     )
   })
 
+  it('forces independent verification when a deployment target applies to the requirement', async () => {
+    config = configWith({ deploymentTargetFor: 'req-1' })
+    devOutcomes = {
+      a: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+      b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+    }
+    writeFileSync(
+      join(root, 'candidate-1.diff'),
+      [
+        'diff --git a/docs/a.md b/docs/a.md',
+        '--- a/docs/a.md',
+        '+++ b/docs/a.md',
+        '@@ -1 +1 @@',
+        '-旧文档',
+        '+新文档',
+        '',
+      ].join('\n'),
+    )
+
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+      'request-self',
+    )
+
+    expect(outcome).toMatchObject({ state: 'done', detail: expect.stringContaining('独立测试') })
+    expect(verifyInputs).toHaveLength(1)
+    expect(commitCalls).toHaveLength(1)
+    expect(
+      existsSync(
+        join(candidatesDir(config, 'req-1', 1), `self-verification-${'1'.repeat(16)}.json`),
+      ),
+    ).toBe(false)
+  })
+
+  it('forces independent verification for auto-deliver targets without a fixed requirement', async () => {
+    config = configWith({ deploymentTargetFor: 'auto' })
+    devOutcomes = {
+      a: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+      b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+    }
+    writeFileSync(
+      join(root, 'candidate-1.diff'),
+      [
+        'diff --git a/docs/a.md b/docs/a.md',
+        '--- a/docs/a.md',
+        '+++ b/docs/a.md',
+        '@@ -1 +1 @@',
+        '-旧文档',
+        '+新文档',
+        '',
+      ].join('\n'),
+    )
+
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+      'request-self',
+    )
+
+    expect(outcome).toMatchObject({ state: 'done', detail: expect.stringContaining('独立测试') })
+    expect(verifyInputs).toHaveLength(1)
+  })
+
   it('falls back to independent verification when the self report lacks evidence', async () => {
     devOutcomes = {
       a: {
@@ -586,6 +669,25 @@ describe('advance pipeline self verification and dev clarification', () => {
         join(candidatesDir(config, 'req-1', 1), `self-verification-${'1'.repeat(16)}.json`),
       ),
     ).toBe(false)
+  })
+
+  it('passes the advance request id into independent verification', async () => {
+    devOutcomes = {
+      a: {
+        state: 'delivered',
+        reason: '',
+        selfVerification: selfVerification({ mode: 'independent' }),
+      },
+      b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+    }
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+      'request-abc',
+    )
+    expect(outcome.state).toBe('done')
+    expect(verifyInputs).toHaveLength(1)
+    expect(verifyInputs[0]?.requestId).toBe('request-abc')
   })
 
   it('requires independent verification when any task reported independent mode', async () => {
@@ -1011,28 +1113,5 @@ describe('advance pipeline self verification and dev clarification', () => {
       commitSha,
       at: NOW,
     })
-  })
-
-  it('reports missing requirements and succeeds when every artifact is already authorized', async () => {
-    const pipeline = makePipeline()
-
-    requirement = null
-    expect(
-      await pipeline.executeAdvance('req-1', new AbortController().signal, 'request-advance'),
-    ).toEqual({ state: 'failed', detail: '未找到需求 req-1' })
-
-    requirement = requirementOf()
-    artifactsByTask.set('a', { authorizationSource: 'plan-approval:req-1:v1:owner' })
-    artifactsByTask.set('b', { authorizationSource: 'plan-approval:req-1:v1:owner' })
-    verificationOutcomes = [{ state: 'done', detail: '测试通过' }]
-
-    expect(
-      await pipeline.executeAdvance('req-1', new AbortController().signal, 'request-advance'),
-    ).toEqual({
-      state: 'done',
-      detail: '任务包 v1 的 2 个任务已交付，测试通过',
-    })
-    expect(statuses).toEqual([['req-1', EXECUTING, undefined]])
-    expect(verificationCalls).toBe(1)
   })
 })

@@ -8,6 +8,7 @@
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -520,6 +521,89 @@ function measureDependencies(
   }
 }
 
+function gitOr(args: readonly string[]): string {
+  try {
+    return execFileSync('git', [...args], { cwd: ROOT, encoding: 'utf8' })
+  } catch {
+    return ''
+  }
+}
+
+function architectureMetrics(
+  days: number,
+  layout: NonNullable<ReturnType<typeof checkArchitecture>>,
+): Record<string, unknown> {
+  const contract = readJson('contracts/architecture.json')
+  const packagePath = String(contract.runtime.package)
+  const dependencies = measureDependencies(layout.layers, layout.graph)
+  const localEdges = dependencies.dependencyCount
+  const crossLayerEdges = dependencies.crossLayerDependencyCount
+  const since = String(days) + ' days ago'
+  const changed = gitOr(['log', '--since=' + since, '--name-only', '--pretty=format:'])
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(packagePath))
+  const hotspotMap = new Map<string, number>()
+  for (const file of changed) hotspotMap.set(file, (hotspotMap.get(file) || 0) + 1)
+  const hotspots = [...hotspotMap.entries()]
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, 10)
+    .map(([path, changes]) => ({ path, changes }))
+  const blocks = gitOr(['log', '--since=' + since, '--name-only', '--pretty=format:__COMMIT__'])
+    .split('__COMMIT__')
+    .map((block) =>
+      [
+        ...new Set(
+          block
+            .split('\n')
+            .map((line) => line.trim())
+            .filter((line) => line.startsWith(packagePath)),
+        ),
+      ].slice(0, 30),
+    )
+    .filter((files) => files.length > 1)
+  const pairMap = new Map<string, number>()
+  for (const files of blocks) {
+    for (let left = 0; left < files.length; left += 1) {
+      for (let right = left + 1; right < files.length; right += 1) {
+        const key = files[left] + ' | ' + files[right]
+        pairMap.set(key, (pairMap.get(key) || 0) + 1)
+      }
+    }
+  }
+  const coChanges = [...pairMap.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, 10)
+    .map(([pair, count]) => {
+      const parts = pair.split(' | ')
+      return { a: parts[0] || '', b: parts[1] || '', count }
+    })
+  return {
+    kind: 'architecture-metrics',
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    window: { days, since: new Date(Date.now() - days * 86400000).toISOString() },
+    git: {
+      head: gitOr(['rev-parse', 'HEAD']).trim(),
+      branch: gitOr(['rev-parse', '--abbrev-ref', 'HEAD']).trim(),
+      dirty: gitOr(['status', '--porcelain']).trim() !== '',
+    },
+    modules: dependencies.moduleCount,
+    layers: layout.layers.length,
+    moduleCount: dependencies.moduleCount,
+    dependencyCount: localEdges,
+    crossLayerDependencyCount: crossLayerEdges,
+    moduleGraph: dependencies.modules,
+    localEdges,
+    crossLayerEdges,
+    crossLayerRatio:
+      localEdges === 0 ? 0 : Math.round((crossLayerEdges / localEdges) * 1000) / 1000,
+    hotspots,
+    coChanges,
+  }
+}
+
 let architecture: ReturnType<typeof checkArchitecture>
 try {
   architecture = checkArchitecture()
@@ -532,7 +616,10 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(`[contracts] FAIL ${failure}`)
   process.exitCode = 1
 } else if (architecture && process.argv.includes('--metrics')) {
-  console.log(JSON.stringify(measureDependencies(architecture.layers, architecture.graph), null, 2))
+  const index = process.argv.indexOf('--days')
+  const raw = index >= 0 ? Number(process.argv[index + 1]) : 30
+  const days = Number.isFinite(raw) && raw > 0 ? raw : 30
+  console.log(JSON.stringify(architectureMetrics(days, architecture), null, 2))
 } else {
   console.log(
     '[contracts] OK：分层、依赖、循环、退役路径、工具、UI 与会话边界一致；活动代码未引用 Python',

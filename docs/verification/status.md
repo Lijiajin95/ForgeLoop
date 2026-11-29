@@ -10233,10 +10233,10 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 `QWEN_TOKEN_PLAN_CN_API_KEY`，只通过 `FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY` 注入容器；
 模型补丁文件留在本地 `.cache/qwen-model.patch.yml`（不入库）。
 
-| 运行 | 退出码 | 源快照 | 镜像 | 结果 |
-| --- | --- | --- | --- | --- |
-| `forgeloop-verify-6d32a76a…` | 0 | `8631d494…` | `f771c85d…` | 需求 `req-20261124053438-b837ee`，analysis-v6，2 个业务要点、2 条功能地图、4 个样例（2 个反例） |
-| `forgeloop-verify-ab4bfea9…` | 0 | `c97e0a96…` | `496b197e…` | 需求 `req-20261124054758-1e6e4c`，analysis-v6，2 个业务要点、5 条验收、2 条功能地图、2 个样例（1 个反例） |
+| 运行                         | 退出码 | 源快照      | 镜像        | 结果                                                                                                      |
+| ---------------------------- | ------ | ----------- | ----------- | --------------------------------------------------------------------------------------------------------- |
+| `forgeloop-verify-6d32a76a…` | 0      | `8631d494…` | `f771c85d…` | 需求 `req-20261124053438-b837ee`，analysis-v6，2 个业务要点、2 条功能地图、4 个样例（2 个反例）           |
+| `forgeloop-verify-ab4bfea9…` | 0      | `c97e0a96…` | `496b197e…` | 需求 `req-20261124054758-1e6e4c`，analysis-v6，2 个业务要点、5 条验收、2 条功能地图、2 个样例（1 个反例） |
 
 两次的 `container.json` 均为 `network: <run>`（内部网络 + 出口代理），代理日志只出现
 `allow target=token-plan.maas.qianwenaiapi.com:443 auth=present`。模型两次都给出
@@ -10273,7 +10273,7 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 
 ### 277.3 未完成与原因
 
-- **取消授权/额度限制未实施**：默认配置已经是无限（failureRoundsPerGrant、maxTaskAttempts、maxVerificationAttempts\n  均为 -1，本机 profile 未设置），真正取消是指忽略显式配置的上限；这会改变产品规则 §7 的失败/工时语义，
+- **取消授权/额度限制未实施**：默认配置已经是无限（failureRoundsPerGrant、maxTaskAttempts、maxVerificationAttempts\n 均为 -1，本机 profile 未设置），真正取消是指忽略显式配置的上限；这会改变产品规则 §7 的失败/工时语义，
   并影响 8 个测试文件、约 50 处断言（工时 14 处、额度 23 处、追加授权 9 处等），需单独一批迁移与产品文档更新。
 - **红绿灯命令真实执行未实施**：红灯要求在修复前失败，而当前回合结束时工作副本已包含修复；
   要真实执行需在基线 snapshotCommit 的隔离副本上重跑，属独立设计与实现。
@@ -10299,6 +10299,7 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 - 结论：`autoAdvance: false` 的注释所述同步子进程根因已不在当前构建中；但恢复自动推进前需要
   把 `b07a4bf` 的构建装入 live profile，否则研发/测试仍会因 `spawn npm ENOENT` 失败。
 - 未执行：插件构建与安装、profile 配置改为 `autoAdvance: true`、宿主重启；这些是部署动作，等待所有者授权。
+
 ## 279. 需求阶段工程化产物：质量属性与数据要求（2026-11-24）
 
 按《Software Requirements》开发阶段的非功能与数据需求，把两类此前缺失的产物做成硬约束，提示词升到
@@ -10319,11 +10320,11 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 
 `requirementStageGaps` 扩展三类提示，仍不改准入：
 
-| 缺口 | 触发条件 |
-| --- | --- |
-| `sample_coverage` | 有验收项但没有被任何样例覆盖，逐条列出 AC 编号 |
+| 缺口                 | 触发条件                                                                |
+| -------------------- | ----------------------------------------------------------------------- |
+| `sample_coverage`    | 有验收项但没有被任何样例覆盖，逐条列出 AC 编号                          |
 | `quality_attributes` | 需求原文或业务要点提到性能/并发/安全/权限/可用性/兼容等，但质量属性为空 |
-| `data_requirements` | 需求原文或业务要点涉及数据/字段/保留/导出/个人信息，但数据要求为空 |
+| `data_requirements`  | 需求原文或业务要点涉及数据/字段/保留/导出/个人信息，但数据要求为空      |
 
 关键词命中只作为“提示有材料缺失”的确定性判据，不判断内容质量。
 
@@ -10341,6 +10342,7 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 
 - 需求评审记录（检查表、评审人≠作者）、基线/变更的自动分类与重排、追踪矩阵闭环报告仍是设计稿，未实现。
 - `docs/product/requirement-stage-delivery.md` 的交付物表尚未加入质量属性与数据要求两行。
+
 ## 280. 日志体系改造：pino + 轮转压缩 + 去重 + debug（2026-11-24）
 
 来源：日志审查发现四类问题——`plugin.log` 只记启动与协调器错误、业务阶段无日志；同一错误可刷
@@ -10365,7 +10367,6 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 - 顺带修复 `docs/verification/status.md` §277/278 中 4 处控制字符损坏（`\b`、`\t`、`\f` 与字面 `\n`
   替换事故），否则该文件无法通过格式与链接检查。
 - 未完成：日志目录权限在 Windows 上依赖 ACL，0600 仅 POSIX 生效；本批未把既有历史日志迁移为压缩格式。
-
 
 ## 281. 需求阶段变更影响分类（2026-11-24）
 
@@ -10736,21 +10737,21 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 其后的 `d836705` 新增需求阶段方法设计文档。选取 `9e89f53` 作为研发人工评审调整前的比较点。
 架构结果绑定源码提交，过程指标绑定项目、需求及需求版本。
 
-| 本批文件 | 目的 |
-| --- | --- |
-| `scripts/ts/contracts.ts` | 从现有契约扫描导出模块及直接依赖 JSON，用于定点比较 |
+| 本批文件                                                 | 目的                                                         |
+| -------------------------------------------------------- | ------------------------------------------------------------ |
+| `scripts/ts/contracts.ts`                                | 从现有契约扫描导出模块及直接依赖 JSON，用于定点比较          |
 | `packages/forgeloop/tests/architecture-contract.test.ts` | 验证单层与跨层依赖、同一文件对去重，以及契约拒绝时的退出行为 |
-| `docs/development/architecture.md` | 补充度量入口和扫描范围 |
-| 本文件 | 登记首轮结果、已复现的流程缺口及后续采样口径 |
+| `docs/development/architecture.md`                       | 补充度量入口和扫描范围                                       |
+| 本文件                                                   | 登记首轮结果、已复现的流程缺口及后续采样口径                 |
 
 ### 架构与 Git 基线
 
-| 源码提交 | TypeScript 模块 | 本地直接依赖边 | 其中跨层 | 每模块平均直接依赖 | 架构契约 |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `9e89f53` | 156 | 754 | 424 | 4.83 | 通过 |
-| `7320588` | 156 | 754 | 424 | 4.83 | 通过 |
-| `230b8da` | 159 | 772 | 431 | 4.86 | 通过 |
-| `2fdb0d4` | 163 | 793 | 442 | 4.87 | 通过 |
+| 源码提交  | TypeScript 模块 | 本地直接依赖边 | 其中跨层 | 每模块平均直接依赖 | 架构契约 |
+| --------- | --------------: | -------------: | -------: | -----------------: | -------- |
+| `9e89f53` |             156 |            754 |      424 |               4.83 | 通过     |
+| `7320588` |             156 |            754 |      424 |               4.83 | 通过     |
+| `230b8da` |             159 |            772 |      431 |               4.86 | 通过     |
+| `2fdb0d4` |             163 |            793 |      442 |               4.87 | 通过     |
 
 从 Git 导出以上源码，采用同一版 `node scripts/ts/contracts.ts --metrics` 扫描活动插件源码。
 度量依赖时按解析后的文件对去重，包含类型导入，统计范围限于可被契约扫描器识别的本地依赖。
@@ -10761,13 +10762,13 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
 与 `--diff-merges=first-parent`，限定 `packages/forgeloop/src`。共 26 个涉及源码的主线提交。
 同一文件在同一提交中只计一次。按变更频次和直接依赖数观察研发链路：
 
-| 文件（相对插件 `src/`） | 发生变更的提交数 | 直接依赖文件数 | 直接被依赖文件数 |
-| --- | ---: | ---: | ---: |
-| `runtime/service.ts` | 11 | 63 | 7 |
-| `runtime/requirement-detail.ts` | 9 | 5 | 1 |
-| `domain/spec.ts` | 8 | 3 | 11 |
-| `runtime/execution-plan.ts` | 7 | 20 | 1 |
-| `runtime/advance-pipeline.ts` | 6 | 29 | 1 |
+| 文件（相对插件 `src/`）         | 发生变更的提交数 | 直接依赖文件数 | 直接被依赖文件数 |
+| ------------------------------- | ---------------: | -------------: | ---------------: |
+| `runtime/service.ts`            |               11 |             63 |                7 |
+| `runtime/requirement-detail.ts` |                9 |              5 |                1 |
+| `domain/spec.ts`                |                8 |              3 |               11 |
+| `runtime/execution-plan.ts`     |                7 |             20 |                1 |
+| `runtime/advance-pipeline.ts`   |                6 |             29 |                1 |
 
 `service.ts` 与 `advance-pipeline.ts` 在 5 个提交中同改。将两者作为研发派发和重试变更的优先观察对象，
 用实际业务复验和前后依赖变化判断改动效果。依赖数与变更频次只提供观察线索。
@@ -10785,14 +10786,1179 @@ M0 最终运行的关键身份：S1 需求 `req-20261123090306-3a00da`，S3 修�
   运行原始目录在本机不可用。另只读打开本机 4 份 Docker 中断演练 SQLite 归档，均含 0 条需求记录。
   本批缺少可复算的真实研发样本。Agent 自动执行的产品检查、研发自验、独立测试及业务终审均归入自动活动。
 
-| 研发过程指标 | 采样口径与数据源 | 首轮状态 |
-| --- | --- | --- |
+| 研发过程指标                   | 采样口径与数据源                                                                                                                                                                                                                      | 首轮状态     |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
 | 研发绑定到受控提交的比例与时长 | 按首次 `requirement_dev_sessions.assigned_at` 归组，以同需求版本、同任务包及候选摘要关联 `requirement_code_candidates` 与 `requirement_commits`。提交时须与当时生效需求版本一致。保留未完成、阻塞和取消，时长 P50／P90 只取已完成样本 | 无可核验样本 |
-| 首轮独立测试通过率 | 每个需求版本以 `requirement_verification_attempts` 中时间最早的正式测试尝试为准，保留候选身份和环境阻断。分母为有正式独立测试记录的版本，另列未送验数 | 无可核验样本 |
-| 研发澄清与实际人工投入 | `requirement_dev_clarifications` 统计研发提问。实际答复、决定或人工补救通过相应记录核对，处理时长来自 `human_interventions` 可归属区间，缺失时标未知 | 无可核验样本 |
+| 首轮独立测试通过率             | 每个需求版本以 `requirement_verification_attempts` 中时间最早的正式测试尝试为准，保留候选身份和环境阻断。分母为有正式独立测试记录的版本，另列未送验数                                                                                 | 无可核验样本 |
+| 研发澄清与实际人工投入         | `requirement_dev_clarifications` 统计研发提问。实际答复、决定或人工补救通过相应记录核对，处理时长来自 `human_interventions` 可归属区间，缺失时标未知                                                                                  | 无可核验样本 |
 
 受控提交作为首轮可观测里程碑。正式准出指标待位置、通过条件和持久化事件确定后采集。
 上述研发调度、旧流程、准出边界与宿主接缝属于本批发现但不碰。
 
 验证依据：新增用例先因 `--metrics` 未返回 JSON 失败，接入后架构契约测试 19 项通过。
 `make check` 248 个文件、2727 项通过、1 项跳过。测试依赖按锁文件安装到临时目录，复用到本次 worktree。
+
+## 294. CI 门禁简化与验证态 CI 接入（2026-11-25）
+
+### 294.1 工作流与仓库配置
+
+- `quality.yml`：push 只监听 main，PR 触发；`quality` 任务保留 `make check-fast` 与 `make format`；
+  新增 `full` 任务运行 `make commit-check`（静态 + 全量测试 + 逐文件覆盖率），并 always 上传
+  `packages/forgeloop/coverage/` 与 `packages/forgeloop/reports/junit.xml`；`reliability-advanced`
+  从 PR 移到 nightly，缩短反馈时间。
+- `local-win.yml`：增加 `pull_request` 触发；新增 Windows 行为测试子集（命令启动、正式测试、
+  工作区命令），补上 Windows 宿主差异的 CI 覆盖。
+- 新增 `.nvmrc`（24）与 `.github/dependabot.yml`（npm 与 github-actions 周更、minor+patch 分组）；
+  全部 workflow 的 Node 版本改为读取 `.nvmrc`。
+- `nightly.yml` 增加 `make sbom` 并上传 SBOM；`vitest` 增加 junit reporter。
+- 按要求不做 required checks、分支保护与 merge queue（P0-1）。
+
+### 294.2 验证态消费 CI 结论
+
+- 新增配置 `ci`（默认关闭）：`enabled`、`repo`、`requiredChecks`、`timeoutSeconds`、`pollSeconds`；
+  启用时必须给出 repo 与至少一项必需检查，否则装载期拒绝。
+- `domain/ci-status` 判定必需检查：未上报为 pending，完成但非 success（含 skipped）为 fail；
+  `runtime/ci-gate` 通过 `gh api .../check-runs` 轮询，超时或读取失败均不允许通过。
+- 研发完成并导出候选后，`ci.enabled` 时等待 CI 结论；失败、超时、不可读一律 `blocked`，
+  不进入自验提交或独立验证。默认关闭，现有流程不变。
+- 当前只做到"CI 失败阻断"；CI 通过后是否跳过本地独立验证尚未改变，本地验证仍是补充。
+
+### 294.3 验证与限制
+
+- 通过：tsc、ESLint、Prettier、`make check-static`、架构契约、预算与可靠性登记；
+  `ci-gate`/`ci-config` 9 项与 `coverage-advance-self-verification` 15 项通过。
+- 未执行：真实 GitHub 运行（本机无推送权限）、required checks 与分支保护配置、全量覆盖率门禁；
+  CI 生效需要在 profile 配置 `ci.enabled` 且本机 `gh` 已认证。
+
+## 295. 本地部署最新 ForgeLoop（2026-11-25）
+
+### 295.1 制品与安装
+
+- 制品：`forgeloop-dsh-0.0.2.tgz`，sha256 `fde374495a2bfd2096cf7ffa162db86792b8990347ed2c93b86e206af10ca4b8`，
+  463302 字节，gitHead `573ac24`，构建时工作树干净。版本号未变（0.0.2），以 sha256 识别制品。
+- 安装：插件管理器 `install_bundle` 指向 `file:D:/Project/ForgeLoop/packages/forgeloop/dist/forgeloop-dsh-0.0.2.tgz`，
+  结果 `application: applied`，pnpm 安装耗时 59.1 秒，日志在 profile 的 `.plugin-manager/logs/operation-KPjbN9/pnpm.log`。
+- profile 依赖已改为上述 file 路径；安装目录含本批新增 `lib/runtime/ci-gate.js` 与 `lib/domain/ci-status.js`。
+
+### 295.2 安装后核对
+
+- 运行身份 `pid=28652`，`startedAt=2026-11-25T08:48:26.379Z`；`indexSha256` 与 `serviceSha256`
+  与磁盘安装文件逐一匹配，说明当前加载的就是本次制品。
+- `plugin.start` 日志无错误，业务会话 preset 已注册；工作区绑定完成。
+- 宿主 `http://127.0.0.1:3080/` 返回 401（未带令牌），端口在监听，服务在线。
+- 回退制品保留：`~/.forgeloop/artifacts/forgeloop-dsh-0.0.2-20261123-1046.tgz`。
+
+### 295.3 未验证与后续
+
+- 未做页面与业务工具交互核对（需要浏览器令牌），也未重启宿主；本次通过插件管理器热加载生效。
+- `autoAdvance` 仍为 false，`ci` 配置未启用；启用前需确认 `gh` 认证与 required checks 名单。
+- 本次部署包含此前提交：命令解析接入、协调器瞬态重排、研发澄清计数、自验前置、CI 门禁（默认关闭）。
+
+## 296. 修订影响与规格校验归档（2026-11-25）
+
+交付标准要求“修订时记录受影响的要点、验收项和证据”，并要求规格校验结果可回查；此前变更影响只在详情现算、
+规格校验只在写入时阻断，两者都没有归档记录。
+
+### 296.1 规则
+
+- 每次分析落库成功后写入一条规格校验记录（当前检查通过、findings 为空）；
+- 存在上一份分析时，比较上一份与新分析并归档变更影响：
+  来源/目标分析版本、来源/目标需求版本、`kind`（none/invalid）、变化的产物组、逐项新增/变更/删除的 BP 与 AC、
+  假设与澄清变化；
+- 首次分析只归档规格校验，不产生变更影响；
+- 有澄清、结构校验通过但等待回答的分析也归档规格校验，保持“校验已执行”的事实；
+- 归档是证据，不改变准入与已有变更判断。
+
+### 296.2 实现
+
+- 新表 `requirement_change_impacts`、`requirement_spec_checks` 与 `RequirementHistoryStore`；
+- 分析 settle 完成后写入，比较用的是 `classifySpecChange` 与 `specChanges`；
+- 需求详情新增 `changeImpactHistory` 与 `specCheck`，展示最近一次归档与校验时间；
+- 不新增人工节点。
+
+### 296.3 验证
+
+- 新增 `tests/requirement-history.test.ts` 3 项：首份分析只归档校验、修订后归档 invalid 影响并含 AC 变化、
+  记录往返；
+- 详情契约与快照同步；详情契约、视图与服务快照 32 项通过；
+- 已运行 typecheck、eslint、`make check-static`；未运行全量 `make commit-check`（本机既有计时类不稳定）。
+
+### 296.4 未完成
+
+- 归档只覆盖 BP/AC/AS 与澄清；查证依据、样例、质量属性、数据的逐项变化仍只在实时计算的 `changeImpact.changed` 分组里，
+  未逐条落库；
+- 归档未用于自动失效或重新验证触发（仍由版本修订与准入判断驱动）；
+- 归档记录没有对应的只读工具或列表视图，只能在需求详情看到最近一次。
+
+## 297. 需求说明新增“范围”字段（2026-11-25）
+
+交付标准把“目标、范围、非目标”列为需求说明必备内容；此前只有目标与 `non_goals`，没有正向的“本次范围内”表述。
+
+### 297.1 规则
+
+- 新增 `scope`：字符串数组，写本次要做的边界与对象；非目标继续用 `non_goals`；
+- 空数组合法；问题输入可以不写；
+- 变更影响分类将 `scope` 与既有产物一同比较：只有范围变化也会判为 `invalid` 并在编号列表标出 `scope`；
+- 不改变准入，不新增人工节点。
+
+### 297.2 实现
+
+- 解析、存储（`spec_json`）、分析记录读取、提示词、详情与节点视图同步；
+- 提示词规则补充“scope 写本次要做的边界，non_goals 写明确不做的”；
+- 详情“范围与待决定事项”优先展示本次范围内，再显示非目标；
+- 不新增表。
+
+### 297.3 验证
+
+- `tests/engineering-spec.test.ts` 新增 1 项：解析范围、拒绝非数组、仅范围变化判为 `invalid`；
+- 需求草稿默认值、详情契约与视图、变更影响、历史归档、自动评审、评审与假设结果共 11 个文件 94 项通过；
+- 已运行 typecheck、eslint、`make check-static`；未运行全量 `make commit-check`（本机既有计时类不稳定）。
+
+### 297.4 未完成
+
+- 范围与非目标的“互斥校验”未做（同一句话同时出现在两者不会报错）；
+- 范围未参与卡片或工具面的筛选；
+- 未用真实模型验证 v9 提示词能稳定产出 `scope`。
+
+## 298. 问题说明专用字段（2026-11-25）
+
+交付标准要求问题输入给出“现象、影响、已有复现线索、修复判据及观察位置”；此前问题输入与功能需求共用同一组字段，
+只能靠目标与验收标准隐含表达。
+
+### 298.1 规则
+
+- 新增可选 `problem` 块：`phenomenon`、`impact`、`repro`、`fix_criteria`、`observation`；
+- `phenomenon` 与 `fix_criteria` 必填；其余可为空字符串，但建议写“暂无”而不是省略；
+- 功能需求禁止携带 `problem` 块（硬拒绝）；问题输入仍不做业务要点拆解；
+- 问题输入缺少 `problem` 块时产生只读缺口 `problem_statement`，不改变既有准入；
+- 变更影响分类把 `problem` 变化记为 `invalid` 并列出 `problem`。
+
+### 298.2 实现
+
+- 解析、校验、存储（`spec_json`）、分析记录读取、提示词、详情与节点视图同步；
+- 详情逐项展示现象、影响、复现线索、修复判据与观察位置；
+- 不新增表、不新增人工节点。
+
+### 298.3 验证
+
+- `tests/engineering-spec.test.ts` 新增 1 项：解析、缺修复判据拒绝、功能需求带 problem 拒绝、
+  问题输入缺口两侧；
+- 需求草稿、变更影响、详情契约、视图与服务快照共 7 个文件 81 项通过；
+- 已运行 typecheck、eslint、`make check-static`；未运行全量 `make commit-check`（本机既有计时类不稳定）。
+
+### 298.4 未完成
+
+- 问题输入的“复现线索”仍可写“暂无”，没有强制要求提供命令或日志；
+- 问题说明与既有验收标准（修复判据）之间未做一致性校验；
+- 未用真实模型验证 v9 提示词能稳定产出 `problem` 块。
+
+## 299. 原型演练状态与问题说明链路补齐（2026-11-25）
+
+交付标准要求原型演练按需求范围记录“待演练／已演练／不适用”，并展示实际适用状态；同时补上上一批问题说明
+只解析、未接入存储与提示词的缺口。
+
+### 299.1 新增与规则
+
+- 新增可选 `prototype` 块：`kind`（none/static/interactive）、`status`（not_applicable/pending/executed）、
+  `locator`、`version`、`executed_samples`、`observed`；
+- 硬约束：`kind=none` 只能配 `not_applicable`；需要演练时必须给 `locator`；
+  `executed` 必须给出执行的样例编号与观察结果；
+- 软缺口 `prototype_status`：涉及界面（有功能地图）但未声明原型演练状态时提示，不阻断；
+- 问题说明链路补齐：`problem` 现在进入执行链路、提示词与 `spec_json`，功能需求携带仍硬拒绝；
+  问题输入缺 `problem` 时产生 `problem_statement` 缺口；
+- 变更影响分类把 `prototype` 变化记为 `invalid`；
+- 提示词版本升至 `analysis-v10`（新增 problem 与 prototype 两个块）。
+
+### 299.2 实现
+
+- 解析、校验、存储（`spec_json`）、分析记录读取、执行链路、提示词、详情与节点视图同步；
+- 详情展示原型状态、位置与观察结果；节点视图显示摘要；
+- 存储写入条件纳入 scope/problem/prototype，避免只带这些块的记录被跳过；
+- 不新增表、不新增人工节点。
+
+### 299.3 验证
+
+- `tests/engineering-spec.test.ts` 新增原型用例并扩展记录往返：解析、非法组合拒绝、缺口两侧、
+  变更影响、scope/problem/prototype 往返；
+- 提示词版本断言与 e2e 期望更新为 `analysis-v10`；
+- 相关 10 个文件 99 项与 engineering-spec 17 项通过；
+- 已运行 typecheck、eslint、`make check-static`；未运行全量 `make commit-check`（本机既有计时类不稳定）。
+
+### 299.4 未完成
+
+- 真实模型验证仍停在 `analysis-v9`；`analysis-v10` 的 problem/prototype 产出未跑真实模型；
+- 原型 `executed` 与样例执行证据、截图摘要尚未绑定；
+- “涉及界面”用功能地图是否存在判断，未覆盖纯用户路径变化但未建功能地图的情况。
+
+## 300. 需求库重建证据编号与引用校验（2026-11-25）
+
+跨项目需求库分类与分域重建的第一批：先修证据与重复运行。此前候选只按 ref 引用材料，位置、摘要和摘录
+没有程序核对，模型可以引用本轮未提供的来源；发布清单会接受这类候选。
+
+### 300.1 规则
+
+- 本轮送入模型的每条材料分配稳定证据编号 `EV-<12 位十六进制>`，由来源种类、路径、位置、时间与摘要确定；
+  同一材料在不同运行中编号稳定；
+- 候选证据必须携带 `evidence_id` 与逐字摘录 `excerpt`，并核对：编号在本轮材料中、来源与位置一致、
+  摘要一致（给出时）、摘录是材料正文的连续片段（空白归一化后包含）；
+- 核对失败的候选保留在报告与 `run.json` 的 `invalidCandidates`，写明原因；不进入合并、审查与发布清单；
+- 核对通过前不改变既有的人工改动保护、`confirmed` 条目保护与容量规则。
+
+### 300.2 实现
+
+- `domain/library-rebuild.ts`：`evidenceIdOf`、证据字段解析、`validateCandidateEvidence`；
+- `runtime/library-extract.ts`：材料生成时计算稳定编号；
+- `runtime/prompts.ts`：材料列表展示编号，输出契约要求 `evidence_id` 与 `excerpt`；
+- `runtime/library-rebuild.ts`：逐批核对，失败候选进入报告；发布只使用通过核对的候选。
+
+### 300.3 验证（行为测试先行）
+
+- 先编写 `tests/library-rebuild-evidence.test.ts` 并运行，6 项全部失败（`evidenceIdOf is not a function`），
+  再实现使其通过；
+- 覆盖：编号稳定性、来源/位置/摘要/摘录不一致拒绝、缺少编号与摘录时解析拒绝、
+  运行时非法候选不发布且报告保留候选与原因；
+- 既有库测试更新引用夹具后 9 个文件 104 项通过；`make check-static` 通过；
+- 未运行全量 `make commit-check`。
+
+### 300.4 未完成
+
+- 同 ID 相反结论的冲突记录、重跑幂等与确认摘要核对在下一批；
+- 分类索引、分域取证与逐域报告尚未实现；
+- 未做两项目真实验证。
+
+## 301. 需求库重建：相反结论冲突与重跑幂等（2026-11-25）
+
+分类与分域重建第二批：处理同 ID 重复、相反结论、重跑与确认摘要。
+
+### 301.1 规则
+
+- 同 ID 候选比较“结论指纹”（适用范围、目标、角色、触发、行为、规则、例外、验收）：
+  - 结论一致 → 视为等价条目，沿用原 ID，只追加新证据（按证据编号去重）；
+  - 结论不同 → 删除合并结果，记录冲突：两边候选全文与各自证据编号，写明原因；该 ID 本轮不发布；
+- 相同输入连续重跑：第一次创建，后续运行按发布回执比较文件摘要与内容指纹，原样保留（发布 0、保留 1）；
+- 批量确认按该轮发布清单核对条目版本与摘要：磁盘摘要与回执不一致时跳过并说明“草稿摘要已变化”，
+  不把人工修改后的草稿改成 confirmed；
+- 人工条目、`confirmed` 条目与人工改动保护不变；新规则仍以 `draft` 发布。
+
+### 301.2 实现
+
+- `domain/library-rebuild.ts`：`conclusionFingerprint`、`mergeCandidateConflicts`、冲突记录类型，
+  发布计划追加冲突审查项；
+- `runtime/library-rebuild.ts`：逐批合并改为冲突感知；运行报告与 `run.json` 新增 `conflicts`
+  （两边内容与证据）；确认入口按发布清单摘要校验；
+- 批次内重复候选、跨批次同 ID 都走同一规则。
+
+### 301.3 验证（行为测试先行）
+
+- 先写 `tests/library-rebuild-conflict.test.ts` 并运行：5 项失败（冲突函数不存在、冲突未阻止发布、
+  确认未校验摘要），实现后 6 项通过；
+- 覆盖：等价合并证据、相反结论保留两边、不同适用范围视为冲突、冲突不发布且报告含两边、
+  三次重跑“创建→原样保留→原样保留”、确认时草稿摘要已变化被跳过；
+- 既有库用例 9 个文件 106 项通过；`make check-static` 通过；
+- 未运行全量 `make commit-check`。
+
+### 301.4 未完成
+
+- 冲突的“相反”判定按结论指纹差异，不做语义推理；同义改写会被当作冲突或补充，需后续归并建议人工核对；
+- 重跑幂等依赖模型输出稳定 ID；模型改写 ID 时仍会创建新条目；
+- 分类索引、分域取证与逐域报告尚未实现。
+
+## 302. 需求库分类索引与归属（2026-11-25）
+
+分类与分域重建第三批：项目级分类索引。
+
+### 302.1 规则
+
+- 索引文件 `docs/product/library-index.md`：Markdown + `<!-- library-taxonomy ... -->` JSON 头；
+- 目录结构为项目 → 业务域 → 子主题：节点有稳定 `id`、显示名称、适用范围、别名；
+  子主题最多一级（禁止三级嵌套），别名不得与其他节点 id 冲突；
+- 条目映射为「条目 ID → 业务域或子主题、知识类型、跨域引用」；每条只有一个主要归属；
+- 知识类型统一为目标、行为规则、约束、决策、术语与数据口径、数据要求、指标口径；
+- 无法确定归属的条目保留在库中但不进映射（待归类），由 `unclassifiedEntryIds` 报告；
+- 有索引时沿用现有节点：模型提案同 id 不改名（现有节点优先），只新增缺失节点；
+- 目录显示名称可以人工修改，条目映射按节点 id 与条目 ID 保持稳定。
+
+### 302.2 实现
+
+- `domain/library-taxonomy.ts`：节点/映射解析、两级与别名校验、渲染、节点合并、待归类计算；
+- `runtime/library-taxonomy.ts`：按工作区读取与原子保存索引；
+- `domain/library-rebuild.ts`：候选新增可选 `domain/type/cross_refs` 归属，输出支持 `taxonomy_nodes`；
+- `runtime/library-rebuild.ts`：读取索引并注入提示词；收集模型提案节点；发布后写入索引与条目映射；
+  未知归属节点、跨域引用不存在的候选进入 `invalidCandidates` 不发布；
+- `runtime/prompts.ts`：输出契约新增 `taxonomy_nodes` 与候选归属字段，并规定首次归纳、后续沿用。
+
+### 302.3 验证（行为测试先行）
+
+- 先写 `tests/library-taxonomy.test.ts` 并运行失败（模块不存在），实现后 7 项通过；
+- 新增 `tests/library-taxonomy-runtime.test.ts` 4 项：首次写入索引与映射、改显示名称后按节点 id
+  与条目 ID 回查、重跑沿用节点且索引不变、未知归属拒绝并报告；
+- 库相关 10 个文件 104 项通过；`make check-static` 通过；
+- 未运行全量 `make commit-check`。
+
+### 302.4 未完成
+
+- 待归类条目还没有页面筛选与逐域覆盖报告；
+- 类型/状态筛选、分类依据与归并建议尚未进入天工；
+- 分域取证批次与发布前全库比对（同义/补充/冲突/新规则）未实现；
+- 两项目真实 DSH 验证未执行。
+
+## 303. 需求库分域取证与逐域报告（2026-11-25）
+
+分类与分域重建第四批：先按领域盘点材料，再在总预算内分批，并输出逐域覆盖与发布前归并建议。
+
+### 303.1 规则
+
+- 材料按分类索引的节点名称与别名匹配到业务域；名称匹配优先于别名，同分优先子主题，无法匹配进入未归类；
+- 批次按领域依次切分，总批次仍受 12 批上限约束；超出预算的批次按领域计数，只在报告中可见；
+- 逐域报告列出：实际批次与材料数、超出预算、本轮没有匹配材料的领域、待归类条目、归并建议；
+- 发布前对全库做比较：无同主题 → 新规则；同主题同标题同结论 → 同义建议；同主题不同标题 → 补充建议；
+  同标题不同结论 → 冲突建议（仍保留两边，不自动合并）；
+- 新规则仍以草稿发布，容量与 `library_review` 规则不变。
+
+### 303.2 实现
+
+- `domain/library-coverage.ts`：材料归属匹配、按域分组、批次计划（预算/溢出/空域）、发布前比较；
+- `runtime/library-rebuild.ts`：用按域批次替代全局切块；报告 `domains`（批次、材料、溢出、空域）、
+  `mergeSuggestions` 与 `unclassifiedEntries`；条目快照补充标题、主题与摘要用于比较；
+- 批次日志记录所属领域。
+
+### 303.3 验证（行为测试先行）
+
+- 先写 `tests/library-coverage-domains.test.ts` 并运行 3 项失败（匹配、分组、补充判定），实现后 4 项通过；
+- 运行时新增逐域报告断言：首轮按建议节点重算材料分布、无材料领域列入 `insufficient`；
+- 库相关 11 个文件 109 项通过；`make check-static` 通过；
+- 未运行全量 `make commit-check`。
+
+### 303.4 未完成
+
+- 首轮批次是在尚无目录时按“未归类”执行的，逐域覆盖按模型提案节点重算；后续轮次才真正按域分批；
+- 归并建议是按主题/标题/摘要的确定性启发式，不做语义合并；
+- 天工尚未按领域/子主题浏览，也没有类型与状态筛选、分类依据展示；
+- 两项目真实 DSH 验证未执行。
+
+## 304. 跨项目需求库分类验证（2026-11-25）
+
+分类与分域重建第五批：两个独立项目的隔离与回查验证。仅使用受控 fixture 与本地运行时，
+**未执行真实 DSH 宿主验收**。
+
+### 304.1 验证内容
+
+- 项目 A：有产品文档与目录（docs/order.md），项目 B：只有源码（src/cancel.ts），两者都是独立临时项目与记录库；
+- 两个项目各自生成分类索引：A 为 orders → orders.cancel，B 为 sales → sales.cancel；
+- 同一条目 ID `rules.cancel-order` 在两个项目分别存在，正文证据分别指向各自项目路径；
+- 各自的条目映射归属各自节点；修改 A 的节点显示名称后，条目映射仍按节点 id 与条目 ID 回查；
+- 新增 `tests/library-multiproject.test.ts` 1 项，覆盖上述隔离与回查。
+
+### 304.2 未完成与缺失证据
+
+- 未跑真实 DSH 宿主产品页入口与真实模型：本轮是运行时 + 受控模型输出；
+- 天工按领域/子主题浏览、类型与状态筛选、分类依据与归并建议展示尚未实现；
+- 满库/批次溢出的固定样例尚未单独补测；
+- 产品设计 `docs/product/library-rebuild.md`、契约与最终交付报告未更新；
+- 未跑全量 `make check` 与提交门禁；仅 `make check-static` 与相关用例。
+
+## 305. 天工按域浏览与归并建议（2026-11-25）
+
+分类与分域重建第六批：把分类接到天工产品页。
+
+### 305.1 规则
+
+- `library` 看板接口返回值新增：条目的业务域、知识类型、跨域引用；分类节点与待归类条目；
+  最近一次成功重建的分域覆盖、归并建议与失败候选数；
+- 产品页新增领域与类型筛选，与原有搜索、状态、主题筛选共用同一过滤；
+- 条目卡片显示业务域与知识类型；存在归并建议时在产品页提示同义/补充/冲突建议；
+- 只读展示；重建入口、容量与 `library_review` 规则不变。
+
+### 305.2 实现
+
+- `runtime/board-route.ts`：`handleLibrary` 加载分类索引，附加条目归属、未归类列表与最近重建摘要；
+  读取最近成功运行的 `run.json`（读取失败按无摘要处理）；
+- `client.js`：新增领域/类型筛选、条目卡片归属标注、归并建议面板与对应中英文文案；
+- 无分类索引或没有重建记录时保持原页面行为。
+
+### 305.3 验证
+
+- 看板 route（含需求库只读视图）17 项、客户端视图、分类领域/运行时、两项目用例共 50 项通过；
+- `make check-static` 待本批提交前执行；
+- 未执行真实 DSH 页面操作。
+
+### 305.4 未完成
+
+- 领域节点没有树形展开或子主题折叠，只提供下拉筛选；
+- 分类依据（模型为什么这样归属）尚未展示，只有归并建议；
+- 真实 DSH 验收与全量 `make check` 未执行。
+
+## 306. 跨项目需求库分类与分域重建：收尾核对（2026-11-25）
+
+本批为分类与分域重建的收尾事实记录，不新增功能。
+
+### 306.1 已核对
+
+- 契约：`make contracts` 通过（分层、依赖、循环、退役路径、工具、UI 与会话边界一致）；
+- 静态：main 上 `make check-static` 通过（类型、lint、文档链接、token 预算）；
+- 行为测试：库相关 11 个文件 109 项、分类/分域/两项目/看板/客户端相关 50 项通过；
+- 两项目（受控 fixture）：文档项目与纯源码项目各自生成分类索引（orders.cancel / sales.cancel），
+  同一条目 ID 分别归属，证据指向各自路径；改显示名称后按节点 id 与条目 ID 回查；
+- 天工接口与产品页：`library` 返回归属/分类/待归类/重建摘要，产品页提供领域与类型筛选、归并建议。
+
+### 306.2 缺失证据（如实标记）
+
+- **未执行真实 DSH 宿主验收**：没有在产品页真实点击重建、没有用真实模型跑两个项目；
+- **未运行全量 `make check` / `commit-check`**：本机既有计时类不稳定测试仍在，未作为通过证据；
+- 满库/批次溢出专项样例未单独补测；
+- 首次重建的分域批次在无目录时按“未归类”执行，逐域覆盖按模型提案节点重算。
+
+## 307. 验证岗位方法：逐项证据、可追溯矩阵与复验完成判定（2026-11-26）
+
+来源：所有者要求把测试设计落实到逐项证据，让每个必过验收项都能追溯到固定候选上的实际断言和执行证据，
+并修正复验的完成判定；沿用测试 Agent、独立测试和业务验收两道判定。
+
+### 307.1 交付
+
+- **逐场景验收校验**（`domain/verification.ts`）：结构化方案中，引用验收项的必过场景必须有自己的正向
+  acceptance 检查；每个必过 AC 必须由必过场景引用并在该场景内被实际检查。设计阶段尚无命令时跳过，
+  执行准备后缺失即阻断；无结构化引用的旧方案保留聚合判定。
+- **测试设计**（`agents/verification-agent.ts`）：提示词加入 SMP/QA/DATA 推导、等价类与边界值、
+  判定表、状态迁移；缺阈值或依据时指出具体条目并沿用澄清规则；候选固定后再补执行命令。
+- **可追溯矩阵**（`domain/verification.ts`、`domain/verification-record-trace.ts`、`runtime/requirement-detail.ts`）：
+  AC → 用例场景 → 计划检查 → 实际结果与证据 → 候选/需求版本/分析版本/报告摘要；缺证据为 pending，
+  旧身份为 stale，执行失败为 failed，并在需求详情暴露 `verificationTraceability`。
+- **复验完成判定**（`domain/verification-outcome.ts`、`runtime/verification-pipeline.ts`）：复用技术报告
+  必须同时满足业务验收通过且绑定同一需求版本、候选和报告摘要；业务缺失进入现有业务复核路径，
+  业务阻断返回失败，旧摘要/失效材料走重新验收；需求或候选变化不复用。
+- **隔离试点**（`tests/workspace-isolation-pilot.test.ts`）：两个合成工作区、独立记录库与 DSH Home、
+  合成文档；断言本区可读写、跨区相对/绝对路径与符号链接被拒、拒绝后对方数据摘要不变、记录不跨库可见。
+
+### 307.2 验证
+
+- 新增/更新行为测试：`verification-evidence.test.ts`（8 项）、`verification-reuse.test.ts`（6 项）、
+  `workspace-isolation-pilot.test.ts`（4 项）；并更新 plan 分支、pipeline、gate、blackbox 与需求详情用例。
+- 本轮先失败后通过证据：逐场景校验与 `verificationTraceability` 在实现前分别失败于
+  `expected '' to contain '必过场景缺少本次验收（acceptance）检查：重复提交订单'` 与
+  `verificationTraceability is not a function`；`decideVerificationReuse` 实现前为 not a function。
+- 目标文件回归：`verification-evidence`、`verification-reuse`、`verification`、`coverage-pipeline-verification`、
+  `verification-blackbox-path`、`workspace-isolation-pilot` 共 121 项通过。
+- 全量容器 `make check`（`node:26.13.0-bookworm`，镜像 `forgeloop-check:vm2`）：260 个测试文件、2788 通过、
+  1 跳过、0 失败。随后容器 `make commit-check`（镜像 `forgeloop-check:cc3`）：266 个测试文件、2805 通过、
+  1 跳过、0 失败，逐文件覆盖率门槛全部通过。
+- 为通过提交检查，补齐了当前 main 上并行提交遗留的覆盖率缺口（提交 `c0b1248`）：ci-gate 读取、
+  library-taxonomy 文件与分支、requirement-history 回退、运行时入口；并把“没有可核对检查”的追踪行
+  收口为待验证。
+- **隔离试点实际执行**：本机为 Windows + Docker Desktop，没有 macOS Colima；用本机 Docker 引擎与同一
+  Linux `make check` 镜像运行试点测试。本工作区读写成功；`../workspace-b/docs/secret.md`、绝对路径与
+  符号链接逃逸均被拒，跨区文档摘要不变；两工作区需求记录互不可见。
+- **现有 Docker 验收入口**：`node scripts/ts/docker-verify.ts e2e`（构建参数
+  `FORGELOOP_VERIFICATION_NPM_REGISTRY=https://registry.npmmirror.com`）完成候选包安装与 DSH 装载
+  （`[e2e] OK`）；随后 `e2e-board` 等待 `records/logs/plugin.log` 超时，证据目录
+  `reports/docker-verification/forgeloop-verify-6d56b2b7-1a6e-4c01-921e-467e1ac5ac22`。该超时发生在未改动的
+  日志路径上，按未验证环境项记录，不用它代替隔离结论。
+- 未使用真实模型或专用测试凭据：同一候选的独立测试与业务验收两份真实通过记录未产生，本轮仅以行为测试
+  覆盖绑定判定；按仓库要求如实记为未验证。
+
+### 307.3 未验证与边界
+
+- macOS 与 Colima `forgeloop-verify` profile 不是强制验证要求；Docker 验收入口在任何本机 Docker
+  引擎上运行同一测试。本机为 Windows + Docker Desktop，平台差异不改变试点断言。
+- 旧验证记录或没有设计场景的候选在追踪矩阵中显示 pending；兼容材料管线的报告现保留每个命令最多
+  400 字符的 `outputTail` 作为抽查证据，日志路径与摘要仍是权威来源（见 §317）。
+- 复验进入业务验收时仍要求已授权任务包与已交付任务；材料不完整时失败关闭，不会返回完成。
+- `VerificationRecord` 仍没有独立的 `analysis_version` 列，分析版本绑定通过报告 JSON 的
+  `analysisVersion` 字段；旧记录缺该字段时按同需求版本推断，无法区分分析版本变化。
+- **发现但不碰**：`scripts/docker/verification/Dockerfile` 的 `RUN ... [ -n "$NPM_REGISTRY" ]` 在
+  `set -u` 下未传构建参数会报 unbound variable；本次以显式 registry 环境变量绕过，未修改验收入口。
+  `e2e-board` 的日志等待超时也按环境项记录，不改看板或日志实现。
+
+## 308. 全链路收敛第一批（1/5）：单一自动排队入口（2026-11-26）
+
+来源：所有者要求各阶段只保留新版链路，正常自动推进、阻塞重试与瞬态异常重排共用同一排队入口与判定。
+
+- 新增 `ForgeLoopRuntime.autoQueueRequests(now)`，替代 `autoAdvanceRequests`、`autoRetryBlocked`、
+  `autoRetryTransientRequest` 三个入口；协调器每轮只调用这一个入口，瞬态失败不再由协调器直接写请求。
+- 统一候选判定：`autoAdvance=false` 不产生任何自动请求；终态、活动停止、待澄清、需要人工决定的阻塞
+  （需求争议、承诺冲突、部署授权、取消）、已有在途请求、部署/上线副作用未核对（`applied_pending_verify`、
+  `recovery_unknown` 等）、研发会话仍被占用时都不排队。
+- 统一退避与上限：重试按每需求连续自动重试次数指数退避 30 秒至 30 分钟，最多 20 次；
+  正常推进不占用重试额度；重试不清零失败轮次与历史请求。
+- 阻塞重试保留原实现修复类阶段白名单（规划、实现审查、正式测试、验证、业务验收、宿主中断）；
+  没有失败轮次记录的阻塞（如研发回合超时）按最近请求或任务运行时间起算退避。
+- 测试：新增 `tests/auto-queue-convergence.test.ts` 9 项（含 autoAdvance 关闭、人工阻塞、在途、停止、
+  副作用未核对、瞬态重排与 20 次上限）；更新 `auto-retry`、`auto-intake`、`continuous-flow`、
+  `coordinator-actions`、`coordinator-transient-retry`、`dev-scenario-unlimited`、`issue-retry-loop`、
+  `mutation-gap-service-lifecycle`、`requirement-gate`、`analysis-spec-verification` 的调用与时间基准。
+- 语义变化：规划超时由「停在 blocked 不再排队」改为「按退避自动重试」，与失败阶段白名单一致；
+  瞬态重排上限由 3 次改为与其他重试共用的 20 次。
+- 未完成：本批只完成第一批第 2 项；修订后同版任务包、自动/显式共用黑盒验证、提交写入前复核、
+  构建与部署共用状态机仍待后续批次；旧路径删除需真实模型全链验收后再做。
+
+> > > > > > > Stashed changes
+
+## 309. 全链路收敛第一批（2/5）：修订后同版任务包（2026-11-26）
+
+来源：所有者要求修订后重新分析、准入并生成同版任务包，不能被旧任务包卡住，也不能复用旧批准、候选或验证结果。
+
+- `resolveAdvanceOperation`：绑定旧需求版本的任务包不再直接拒绝推进；推进请求先按当前需求版本的
+  准入/批准判定授权，授权通过后以 `planVersion=0` 排队，由研发会话按当前版本重新规划。
+  显式验证（verify）仍要求存在当前版本任务包，旧任务包时报 `stale_requirement`。
+- `planChangeGuard` 与 `executeDevPlanning` 的计划冻结判定只在任务包绑定当前需求版本时生效；
+  修订后已批准但过期的任务包不会冻结新任务包。
+- 授权仍由 `resolveRequirementAuthorization` 统一判定：过期任务包不参与授权，旧批准不能单独授权新版本；
+  新版本系统准入授权来源为 `system-admission:<id>`。旧候选与旧验证按原 `planVersion` 只读保留，
+  新版本候选查询为空，必须重新研发与验证。
+- 测试：新增 `tests/single-pipeline-revision.test.ts` 5 项（修订后要求当前版本准入而非任务包过期、
+  verify 仍拒绝旧任务包、当前版本准入授权新规划、旧批准不能单独授权、重新规划生成 v2 任务包）；
+  同步 `service`、`mutation-gap-service-deep`、`coverage-execution-plan` 的断言。
+- 未完成：自动/显式 verify 共用黑盒执行（第一批第 3 项）、提交写入前复核（第 4 项）、
+  构建与部署共用状态机（第 5 项）仍待后续批次；旧路径删除需真实模型全链验收后再做。
+
+## 310. 全链路收敛第一批（3/5）：单一验证执行路径核对（2026-11-26）
+
+来源：所有者要求自动验证与显式 verify 共用受限黑盒执行与业务终审，按同一需求版本和固定候选核对真实证据。
+
+- 核对结果：连续推进（`executeContinuousAdvance` → `verifyContinuousCandidate`）与显式 verify
+  （`executeVerificationBlackBox` → `verifyCandidateBlackBox`）都已调用
+  `LegacyVerification.verifyCandidate`，共用测试会话工具、命令执行、完整性核对、判定与
+  `runLegacyBusinessReview` 业务终审。
+- 材料管线 `VerificationPipeline.executeVerification` 现在只剩旧显式批准链路 `executeAdvance` 调用；
+  该链路在第二批随旧路径一起删除，删除后材料管线不再是验证入口。
+- self 分支保持原状：同一链路内证据充分时直接受控提交，不冒充独立验证，也不能凭自验打包。
+- 新增 `tests/single-pipeline-verification.test.ts` 2 项守护：连续路径不得调用材料执行器、
+  显式与自动共用黑盒执行与业务终审；架构说明同步收敛后的路径。
+- 未完成：提交写入前复核（第 4 项）、构建与部署共用状态机（第 5 项）；真实模型端到端验证与旧路径删除
+  仍等待授权的隔离 DSH 环境与证据，本批不以静态守护代替验收。
+
+## 311. 全链路收敛第一批（4/5）：提交写入前业务复核（2026-11-26）
+
+来源：所有者要求提交检查后、实际写 Git 前重新核对版本、准入、任务包、候选、停止与取消；
+修订先于写入生效时，旧候选不能改变工作树、暂存区或 HEAD，也不能把新版本记为已提交。
+
+- `integrateCandidate` 新增可选 `preWrite` 复核：提交检查通过后、`git apply --index` 前执行一次；
+  暂存后、`git commit` 前再执行一次。第二次失败时撤销本次暂存并反向应用候选，HEAD 保持不动。
+- `commitCandidate` 注入复核：重读需求存在性/状态、停止请求、需求版本、任务包版本与授权、
+  该任务包的最新候选摘要；任一变化返回失败，`recordCommit` 不执行，需求按既有路径停在 `blocked`。
+- 复核判定抽到纯函数 `domain/commit-binding.ts`（`commitBindingDecision`），按事实返回放行或具体拒绝原因，
+  便于对每个分支做行为测试。
+- 真实临时 Git 复现：`tests/single-pipeline-commit.test.ts` 5 项，包含“检查期间发生修订 → 不提交、
+  工作树干净、暂存区为空、HEAD 不变”与“同版本复核通过 → 正常提交并推进 HEAD”对照；
+  另有 8 个拒绝分支的纯函数测试。`integration`、`continuous-flow`、`requirement-detail-commit*`
+  共 77 项回归通过。
+- 未完成：构建与部署共用状态机（第 5 项）；旧路径删除仍等待真实模型全链验收。
+
+## 312. 全链路收敛第一批（5/5）：运行包摘要核对（2026-11-26）
+
+来源：所有者要求 `verified` 之前核对实际运行包摘要，安装/启动核对与部署意图状态机共用判定。
+
+- `inspectRuntimeIdentity` 增加 `artifactSha256` 期望值：运行身份记录与实际候选包摘要不一致、
+  或运行身份缺少包摘要而候选包有摘要时，`running_identity` 检查不通过；两者都没有摘要的旧包
+  保持原行为，不伪造通过。`verifyDeployment` 传入候选构建摘要，摘要不一致时部署状态为 `failed`，
+  不会写入 `verified`。
+- 部署意图状态机（`deployments.verify`）本已核对工具返回的已安装制品摘要与运行中制品摘要；
+  本次补齐需求 profile 上线核对这一侧的同一摘要门槛。
+- 测试：`tests/single-pipeline-running-artifact.test.ts` 3 项（一致通过、不一致拒绝、旧版无摘要
+  不伪造通过），`mutation-gap-deploy-deep` 28 项通过，`candidate-build` 全量通过（含修正测试夹具
+  以写入真实包摘要）。
+- 未完成（同属第 5 项，仍待后续批次）：手动/自动构建共用候选门禁、`deploy` 与部署意图状态机的
+  统一登记（当前 profile 上线核对仍直接写 `deployments` 表）、研发准入与部署授权的显式分离、
+  运维修复回流并在部署后重跑原检查后自动关闭。旧路径删除仍等待真实模型全链验收。
+
+## 313. 全链路收敛第一批（5/5 核对）：构建门禁与运维回流现状（2026-11-26）
+
+来源：核对第 5 项剩余要求，避免把已存在的机制重复实现或误删。
+
+- **手动/自动构建共用候选门禁（已具备）**：自动交付 `DeliveryHandoff.ensureBuild` 调用
+  `runtime.buildCandidate`，与看板/工具触发的 `buildCandidate` 是同一入口，统一经过
+  `candidatePipeline.buildCandidate` → `buildAdmittedCandidate` / `legacyBuildGuard` 的候选、
+  验证、业务终审与验收门槛；不存在第二套自动构建判定。无新增改动。
+- **运维修复回流（已具备）**：`OpsRuntime.ensureFixRequirement` 生成同一需求流程的修复需求；
+  修复部署后 `recheckFix` 重跑事件登记的原检查命令，通过才把事件置为 `closed`，失败置回
+  `unresolved`；原检查已不在登记目录时也保持未解决并记录原因。`ops-recheck`、
+  `delivery-handoff` 共 20 项测试本轮复跑通过。无新增改动。
+- **仍缺**：`deploy`（需求 profile 上线核对）仍直接写 `deployments` 表，没有登记到部署意图状态机；
+  研发准入与部署授权的显式分离需要在配置/记录层明确“部署授权”的载体，当前只有目标级
+  `approval` 与验收指纹，语义不足以直接收紧，避免误伤自动部署目标。
+- 本轮无代码改动；第 5 项已完成“运行包摘要核对”（§312），其余两项待方案确认后实施。
+
+## 314. 全链路收敛第一批（5/5）：部署授权与准入分离（2026-11-26）
+
+来源：所有者要求“研发准入不等于部署授权”。系统准入只授权研发；上线核对必须有独立的所有者验收。
+
+- `resolveDeploymentTarget`：准入需求做 profile 上线核对前要求 `requirements.accepted_at`，缺失返回
+  `acceptance_required`；验收指纹必须绑定当前候选材料，旧验收返回 `acceptance_stale`。
+  旧链路（未准入）原有的整体验收要求保持不变。
+- 验收指纹按验收时实际绑定的候选身份计算：`expectedAcceptanceFingerprints` 不再要求构建记录的
+  候选身份与交付产物聚合身份相等，改为用聚合身份生成指纹、用构建候选身份查验证与业务终审，
+  兼容准入链路（验收绑定最新代码候选）与旧链路。
+- 测试：`candidate-build` 准入构建用例改为先断言未验收部署被拒绝、陈旧验收被拒绝，再验收并部署成功；
+  全量 32 项通过；`deployment-gate` 3 项通过。
+- 未完成：profile 上线核对仍直接写 `deployments` 表，没有登记到部署意图状态机；该接入需要明确
+  profile 与 intent 的对应关系后实施。运维修复回流与构建门禁已具备（§313）。
+
+## 315. 全链路收敛第一批（5/5）：上线核对绑定已登记的部署意图（2026-11-26）
+
+来源：所有者要求安装与启动核对共用已登记的部署意图状态机，`verified` 不能绕过 intent 的核对结论。
+
+- 启用部署且存在同一候选制品（`artifactSha256` 相同）的已登记意图时，需求 profile 上线核对要求
+  最新意图状态为 `verified`；`applying`、`applied_pending_verify`、`verifying`、`failed`、
+  `rolling_back` 等都返回 `deployment_intent_unverified` 并带出实际状态。没有匹配意图或部署未启用时
+  保持原有 profile 核对，不新增阻断。
+- 判定抽到 `domain/deployment-intent-binding.ts` 纯函数，按意图 ID 取最新一条；上线核对与部署意图
+  使用同一状态机结论，不再各自维护“是否已上线”的判断。
+- 测试：`deployment-intent-binding` 4 项（未启用/无匹配放行、verified 放行、未完成状态拒绝、多意图取最新），
+  `deployment-gate`、`mutation-gap-candidate-deep` 共 31 项通过。
+- 第一批五项至此全部落地：修订后同版任务包、单一自动排队入口、验证单路径、提交写入前复核、
+  构建门禁共用、运行包摘要、部署授权分离、运维回流、上线核对绑定部署意图。
+- 剩余：第二批旧路径删除仍等待授权隔离 DSH 环境的真实模型全链验收；历史数据保持只读。
+
+## 316. 全链路收敛第二批：旧路径删除清单与前置证据（2026-11-26）
+
+第一批（现行新版链路）已完成并合入 main；本节固定第二批的删除范围、保留项与前置证据，
+在获得授权的隔离 DSH 环境完成真实模型全链验收前不执行删除。
+
+### 待删除（真实模型全链验收通过后）
+
+| 位置                                                                                      | 旧路径                                      | 当前用途                   | 删除前置                                   |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------- | -------------------------- | ------------------------------------------ |
+| `runtime/advance-pipeline.ts` `executeAdvance`                                            | 旧显式批准推进链路（材料验证 + 逐任务审查） | 仅未准入的旧批准需求使用   | 新版连续推进覆盖实现、自验、独立测试、提交 |
+| `runtime/service.ts` `executeRequest` 未准入分支（`executeAdvance` 调用）                 | 同上                                        | 旧请求分发                 | 同上                                       |
+| `runtime/service.ts` `approvePlan`                                                        | 旧任务包批准写动作                          | 旧看板/命令批准            | 新版系统准入 + 所有者验收                  |
+| `runtime/board-route.ts` `handleGrantRounds`、`handleExtendBudget` 与对应路由             | 旧授权额度写动作                            | 旧看板操作                 | 单人任务流不再需要逐轮授权                 |
+| `runtime/verification-pipeline.ts` `executeVerification`（材料执行器）                    | 与黑盒并行的旧验证执行                      | 仅旧 `executeAdvance` 调用 | 自动与显式 verify 共用黑盒执行（已完成）   |
+| `runtime/candidate-pipeline.ts` `legacyBuildGuard`、`prepareLegacyCandidate` 与旧构建分支 | 旧构建/验收回退                             | 仅未准入需求               | 准入构建覆盖全部需求                       |
+| `runtime/candidate-pipeline.ts` `verifyDeployment` 未准入验收分支                         | 旧 profile 核对回退                         | 旧验收需求                 | 准入需求均要求所有者验收（已完成）         |
+
+### 保留
+
+- `runtime/legacy-verification.ts`：承载黑盒验证执行与业务终审，不按文件名删除。
+- `runtime/deployments.ts`、`runtime/deployment-service.ts`：部署意图状态机，继续供上线核对共用。
+- `runtime/ops.ts`：运维修复回流与 `recheckFix`。
+- 历史需求、任务、批准、候选、验证、部署与运维记录：只读保留，`req_id`/版本字段不改写。
+
+### 删除后必须重跑
+
+1. 新版全链：准入 → 研发 → 自动验证 → 受控提交 → 构建 → 部署意图 → 上线核对。
+2. 旧入口拒绝：上述删除路径对应的旧请求/看板操作返回明确拒绝或 404，而不是静默成功。
+3. 历史可读：旧需求详情、时间线、证据文件仍能打开。
+4. `make check`、`make commit-check`、`make contracts`、插件检查与打包。
+
+### 当前未验证（阻塞第二批）
+
+- 真实模型在已授权隔离 DSH 环境完成独立测试与业务终审、受控提交、构建、安装与运行核对。
+- 真实 DSH 宿主产品页入口与客户端断开后的后台推进、决定后唤醒、重启恢复。
+- 因此第二批尚未删除任何旧入口；历史记录保持只读。
+
+## 317. 验证证据补全：命令输出尾部与同候选双通过复用（2026-11-26）
+
+承接 §307：追踪矩阵此前对兼容材料管线拿不到命令输出，只能显示场景 evidence；复验“技术+业务双通过”
+只有领域单测，没有走实际验证入口。本批补齐两点。
+
+### 317.1 交付
+
+- `runtime/verification-pipeline.ts` 的 canonical 报告为每条命令保留最多 400 字符 `outputTail`，
+  截断不改变退出码、日志路径与摘要；追踪矩阵优先读 `output`、其次读 `outputTail`。
+- `coverage-pipeline-verification.test.ts` 新增实际入口用例：同一候选的技术测试记录与业务验收记录
+  都通过且绑定同一报告摘要时，`executeVerification` 返回完成且不重跑测试；业务验收阻断时返回失败。
+- 追踪分支用例覆盖 canonical `outputTail` 证据。
+
+### 317.2 验证
+
+- 目标文件：`coverage-pipeline-verification`、`verification-record-trace-branches`、`verification`、
+  `verification-materials`、`verification-blackbox-path`、`verification-gates`、`verification-evidence`、
+  `verification-reuse`、`mutation-gap-service`、`mutation-gap-prompts` 共 151 项通过。
+- 静态检查：tsc、ESLint 通过。容器 `make commit-check`（`node:26.13.0-bookworm`，镜像
+  `forgeloop-check:ev2`，检查提交 `d6a3fd3`）：273 个测试文件、2860 通过、1 跳过、0 失败，
+  逐文件覆盖率门槛全部通过；其后 main 仅增加文档提交 `65a989d`。
+
+### 317.3 未验证与边界
+
+- 真实模型凭据按进程注入、不写进仓库：本机未设置 `DEEPSEEK_API_KEY`（联网工具与 `verify-e2e`）
+  和 `FORGELOOP_TEST_DEEPSEEK_API_KEY`（Docker 真实模型验收入口），也未设置 `FORGELOOP_DSH_CLI`
+  （仅 `real-self`/`m1-seed` 等脚本需要，验证镜像内已用 ENV 固定），因此未产生真实模型的同候选
+  两份通过记录；本轮“双通过”证据是行为测试中的实际验证入口，不是真实业务验收。
+- `outputTail` 只用于抽查，不替代日志文件与摘要；超过 400 字符的输出需回查日志路径。
+- macOS 与 Colima `forgeloop-verify` profile 不是强制验证要求；Docker 验收入口可在 Windows
+  Docker Desktop 或任意本机 Docker 引擎运行，平台差异不改变结论。
+
+## 307. 真实模型验收：需求库重建（2026-11-26）
+
+所有者授权使用宿主真实模型进行验收。**command-goat 额度不可用**，改用宿主已配置的
+DeepSeek provider（deepseek-official / deepseek-flash）完成真实模型运行；两类结果都如实记录。
+
+### 307.1 实际执行
+
+- 探针：`dsh --profile accept --patch command-goat.patch.yml` 返回
+  `429 insufficient credits`，command-goat 未产生有效输出；
+- 改用同一 DSH 宿主默认 provider（DeepSeek）跑 headless 会话；
+- 两个独立临时项目：一个有产品文档（订单取消、退款），一个只有源码（`src/cancel.ts`）；
+- 流程：项目取证（doc/源码材料与 `EV-` 编号）→ 重建提示词 → 真实模型输出 →
+  `parseRebuildOutput` → 证据核对 → `planRebuild` 发布 → 分类索引写入；
+- 证据目录：`reports/real-model-library/2026-11-26T02-50-17-167Z/`（prompt、模型原始输出、report.json）。
+
+### 307.2 结果
+
+- 文档项目：材料 2 条，候选 3 条全部通过证据核对（无无效候选），发布 3 条草案；
+  节点 `orders`、`orders.cancel`、`refunds`；条目分别归属取消与退款域，跨域引用写入索引；
+- 纯源码项目：材料 1 条（`src/cancel.ts`），候选 2 条全部通过证据核对，发布 2 条草案；
+  节点 `orders`、`orders.cancel`；同主题条目与文档项目按项目隔离；
+- 真实产物改名核对：把 `orders.cancel` 显示名称改为“订单取消（改名）”后重新加载，
+  三条映射仍按条目 ID 回查，条目 ID 集合与映射集合一致（`rename-check.json`）。
+
+### 307.3 限制
+
+- 这是 DSH headless 真实模型运行，**不是 Web 产品页点击验收**；天工页面尚未真实点击；
+- command-goat 因额度 429 未参与，验收模型为宿主 DeepSeek provider；
+- 发布采用运行时组件执行，未经过完整 `LibraryRebuildService` 的重试/取消/冲突合并路径；
+  该路径已由受控行为测试覆盖；
+- 全量 `make check` / `commit-check` 仍未运行。
+
+## 308. 真实模型验收（opencode-go）：需求库重建（2026-11-26）
+
+所有者澄清授权宿主模型为 **opencode-go**（并非 command-goat）。本批用 opencode-go 重跑真实验收，
+并记录由此暴露并修复的提示词缺陷。
+
+### 308.1 运行
+
+- 模型：`opencode-go / deepseek-v4.1-flash`（reasoningEffort max），DSH headless 真实会话；
+- 两个独立临时项目：文档项目（订单取消、退款）与纯源码项目（`src/cancel.ts`）；
+- 流程：项目取证 → `EV-` 编号 → 重建提示词 → 真实模型 → 输出解析 → 证据核对 → 发布 → 分类索引；
+- 证据目录：`reports/real-model-library/2026-11-26T03-34-18-140Z/`。
+
+### 308.2 首次结果与修复
+
+首次 opencode-go 运行中，文档项目 4 条候选全部被证据闸门拒绝，原因均为
+“证据摘要与本轮材料不一致”：材料标题没有展示 `digest`，模型按提示词要求“digest 必须与材料一致”
+却无从获知，填入了猜测值。闸门行为正确（不发布无依据条目），但提示词自相矛盾。
+
+修复（提交 `f69d438`）：材料标题展示 `｜摘要 sha256:…`，模型可直接逐字复制；提示词测试断言摘要出现。
+
+### 308.3 修复后结果
+
+- 文档项目：材料 2 条，候选 2 条全部通过证据核对，发布 2 条草案；
+  节点 `orders`、`orders.cancel`、`refunds`；条目归属取消与退款域；
+- 纯源码项目：材料 1 条，候选 2 条全部通过证据核对，发布 2 条草案；
+  节点 `orders`、`orders.cancel`；一条行为规则、一条约束；
+- 两个项目分类索引独立，同主题条目按项目隔离；
+- 改名核对：把文档项目 `orders.cancel` 显示名称改为“订单取消（改名）”后重新加载，
+  两条映射仍按条目 ID 回查，集合一致（`rename-check.json`）。
+
+### 308.4 限制
+
+- 仍是 DSH headless 运行，**不是 Web 产品页点击验收**；
+- 发布由运行时组件执行，未走完整服务重试/取消路径（该路径由受控测试覆盖）；
+- 全量 `make check` / `commit-check` 未运行。
+
+## 318. 第二批前置：Docker 验收环境修复与无模型 E2E（2026-11-26）
+
+来源：所有者授权使用 Docker 隔离环境完成真实模型全链验收。先把 Docker 验收入口跑通。
+
+- **修复 1（`571fc7c`）**：`scripts/docker/verification/Dockerfile` 的 profile 预装步骤在 `set -u` 下
+  直接展开未设置的 `NPM_REGISTRY`，无自定义 registry 时镜像构建失败（`NPM_REGISTRY: parameter not set`）；
+  改为 `${NPM_REGISTRY:-}`。`node:26.13.0-bookworm-slim` 内复现旧写法报错。
+- **修复 2（`01dcdc0`）**：日志升级为滚动 `plugin*.log` 后，`e2e-board` 仍等待
+  `records/logs/plugin.log`，Docker 容器内 30 秒超时；改为等待并读取最新的 `plugin*.log`，
+  删除不再使用的 `waitForFile`。
+- **无模型 E2E 通过**：`make e2e`（Docker、`--network none`）两个脚本均通过：
+  `e2e` 安装隔离 profile 并核对 DSH 装载；`e2e-board` 校验看板租户、工作区标题与租户日志落盘。
+  证据：`reports/docker-verification/forgeloop-verify-244b6078-6c07-4430-8f81-0c6ff3c7fbd9/scenario.json`
+  （`e2e`、`e2e-board` 退出码均为 0）。
+- **真实模型仍缺凭据**：`real-model-e2e`/`real-self-e2e`/`real-ops-e2e` 需要专用
+  `FORGELOOP_TEST_DEEPSEEK_API_KEY`（或 `FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY` + 测试补丁），
+  且模型出站代理只允许 `api.deepseek.com` 与 Qwen Token Plan 域名；当前环境未设置这些变量，
+  opencode-go 不在代理白名单内。因此真实模型全链验收尚未运行，第二批删除仍未执行。
+
+## 319. 第二批前置：Docker 真实模型 E2E 首次运行现场（2026-11-26）
+
+来源：所有者提供 Qwen Token Plan 测试凭据并授权 Docker 隔离环境验收。
+
+- 运行：`make real-model-e2e`（环境带 `FORGELOOP_REAL_MODEL_DEPLOY=1`、超时 90 分钟），
+  镜像构建与容器启动正常，模型提交需求成功（`source=dsh-tool:submit_requirement`）。
+- 失败现场：第 1 次产品分析失败，状态 `analysis_failed`，
+  `blocked_reason="产品分析失败（第 1 次）：Agent 回合因停止请求被取消；回合未正常完成"`。
+  分析会话 transcript 末尾为 `turn/end reason: aborted/disposed`，发生在首个步骤后约 1 秒；
+  数据库无 stop 记录，服务请求停在 `failed`，之后约 45 分钟没有新的 analyze 请求或自动重试。
+- 已知现象：容器内 web 进程仍在运行；`AnalysisQueue.autoRetry` 的准入条件（状态
+  `analysis_failed`、无 stop、无在途请求）看起来成立，但未观察到重排，需要单独定位
+  （coordinator 是否在该宿主模式启动、或 `turn/disposed` 是否让请求停在不可重排状态）。
+- 凭据处理：测试 key 只在本次命令环境与宿主临时文件使用，未写入仓库、日志或提交；运行结束后已删除临时文件。
+- 结论：真实模型全链验收**尚未通过**；第二批删除未执行。下一步先定位分析回合被 disposed 的原因
+  与自动重排缺口，再重跑 `real-model-e2e`（含部署）、`real-self-e2e`、`real-ops-e2e`。
+
+## 320. 真实模型 E2E 首次失败定位（2026-11-26）
+
+对 §319 现场继续只读定位，结论如下（未改代码）：
+
+- 分析会话 `req-20261126054401-27dcf0-v1-analyze-a1.jsonl` 首个 step 已产出部分分析 JSON，
+  约 1 秒后 `turn/end` 原因为 `aborted/disposed`；数据库无 stop 记录，服务请求已 `failed`，
+  状态 `analysis_failed`。
+- 容器内同一 `records/logs/plugin.*.log` 记录了两个宿主实例：先启动的 web 实例注册了业务 preset，
+  随后启动的 headless 实例报告“宿主没有 agentPresets 服务”。两者共享同一 DSH_HOME 与 records。
+- `AnalysisQueue.autoRetry()` 的准入条件（`analysis_failed`、无 stop、无在途请求、auto 次数未达上限）
+  在现场均满足，但 45 分钟内没有生成新的 analyze 请求；说明要么 coordinator 未在该宿主模式轮询，
+  要么会话被 dispose 后请求停在不可重排状态，需加日志确认。
+- 下一步（按顺序）：
+  1. 在 `agent-runner` 打开/关闭会话与 `AnalysisQueue.autoRetry` 分支加 debug 日志，
+     重跑 `real-model-e2e`，确认 dispose 的调用方与 `autoRetry` 是否被调用；
+  2. 若 dispose 来自 headless 宿主退出或双实例共享 DSH_HOME，调整验收启动顺序/隔离方式，
+     必要时让 headless 提交进程保持到需求终态；
+  3. 修复后重跑真实模型全链（含部署）与前一轮未跑的自验/运维场景。
+- 第二批删除继续暂停：真实模型全链仍未通过。
+
+## 321. 真实模型 E2E 第二次运行：分析/准入通过，研发被宿主能力阻塞（2026-11-26）
+
+- 运行：`make real-model-e2e`，新增常驻 headless 宿主持有协调器（提交 `e21c817`），
+  证据目录 `reports/docker-verification/forgeloop-verify-cb6778ba-f9f2-4d27-9171-c9aa363caf23/`。
+- **真实模型完成需求提交、产品分析与系统准入**：状态 `draft → specified`，
+  `admissions=1`，准入原因“可信需求来源、有效授权与需求说明齐备；允许研发、验证并提交代码”。
+  分析不再被 disposed，说明常驻宿主保活修复有效。
+- **研发阶段阻塞**：状态 `blocked`，`blocked_reason="研发会话不可用：宿主没有 agentPresets.mount，
+无法为开发 Agent 组合编码工具"`。headless profile 缺少 agentPresets 服务，无法挂载编码工具。
+- 与脚本注释一致：headless 宿主只保证需求阶段；完整研发需要带 agent preset 的宿主（web profile）。
+  web 宿主在容器内进入工作区模式，不持有单项目协调器锁，因此常驻 headless 只能跑到准入。
+- 下一步：让完整链路跑在具备 agentPresets 的宿主上（例如给 headless profile 增加 agentPresets 插件，
+  或让 web 宿主以单项目模式启动），再重跑真实模型全链；随后才是 `real-self-e2e`、`real-ops-e2e`。
+- 第二批删除继续暂停；历史记录只读。
+
+## 322. 真实模型 E2E 研发阻塞定位：headless profile 缺 agent preset 声明（2026-11-26）
+
+对 §321 的 `agentPresets.mount` 阻塞继续只读定位：
+
+- 镜像内 DSH 包清单包含 `@deepseek-ai/dsh-agent-preset-registry`，但没有可离线安装的
+  `dsh-bundle-web-app`；`agent-preset-standard` 等声明来自 web bundle 的
+  `presets/standard.patch.yml`（`@deepseek-ai/dsh-agent-preset` 声明 standard 组合）。
+- headless 模板不含 registry 与 standard 声明，因此 ForgeLoop 开发 Agent 的
+  `agentPresets.mount(agentCtx, 'standard')` 必然失败；这与脚本“headless 只保证需求阶段”的注释一致。
+- 可行路径（下一步按序尝试）：
+  1. 在 `real-model-e2e` 创建的 headless profile 里追加
+     `agent-preset-registry`（config `default: standard`）与 standard 声明；registry 包已在镜像内，
+     声明需要把 web bundle 的 standard 插件列表带进验收上下文（可从构建上下文复制
+     `presets/standard.patch.yml` 到 profile patch）。
+  2. 若声明依赖的插件在 headless 不可用，退回到具备 presets 的 Web 宿主跑研发，
+     需求阶段继续用 headless 验证。
+  3. 两条路都不通时，真实模型全链验收改用现有 Web 宿主的人工验收路径。
+- 第二批删除继续暂停；旧路径与历史记录未动。
+
+## 323. 真实模型 E2E 第三次运行：研发、自验与受控提交通过（2026-11-26）
+
+- 运行：`make real-model-e2e`（Docker、Qwen Token Plan 测试凭据、`FORGELOOP_REAL_MODEL_DEPLOY=1`），
+  证据目录 `reports/docker-verification/forgeloop-verify-7f1a46a4-3285-4355-a7bd-ab6bdce82b79/`。
+- 新增 headless 验收 preset（`scripts/docker/verification/headless-presets.yml`，提交 `c488314`、`fc43164`），
+  真实模型研发不再被 `agentPresets.mount` 阻塞。
+- 真实模型实际走通：`draft → specified`（admissions=1）→ `developing`（plans=1，技术方案与任务拆解）
+  → `developing`（实现并自验）→ `committed`（commits=1，自验证证据已记录，提交 `35085f5495a5`）。
+- 验证路径为 **self**：需求是小的文档改动，满足自验条件；按设计 self 分支不产生独立验证与业务终审，
+  因此候选构建门禁拒绝构建，harness 在部署 leg 以“候选构建记录缺失”失败退出。
+- 结论：
+  - 真实模型已能完成提交、准入、规划、实现、自验与受控提交（self 分支）；
+  - 独立测试、业务终审、候选构建、部署意图与上线核对仍需要一条**不能走 self** 的需求
+    （例如改 `packages/forgeloop/src` 源码），下一轮用该类需求重跑；
+  - self 分支不能打包的行为符合设计预期，不视为缺陷。
+- 第二批删除继续暂停。
+
+## 324. 真实模型 E2E 第四次运行：独立验证路径已触发（2026-11-26）
+
+- 需求改为源码类（新增 `packages/forgeloop/src/marker.js`、测试与 `docs/real-model-e2e.md`），
+  并显式要求任务自测选择 `independent`。
+- 真实模型实际走通：`draft → specified → developing（plans=1）→ developing → verifying`，
+  测试 Agent 进入黑盒验证尝试 v1–v5，`verifications` 持续增加；说明自动验证已切到独立路径。
+- 验证持续阻断在测试 Agent 生成的验证计划质量上，而非链路缺陷：
+  - “必过场景缺少敏感性对照”“错误对照预期失败但命令成功”“错误对照失败输出缺少预期片段”；
+  - “必过场景缺少本次验收（acceptance）检查”。
+- 运行在 v5 时停止（约 90 分钟窗口内未收敛），容器已删除；本轮未产生通过的全链证据。
+- 下一步：把需求收敛到单场景、可写出确定错误对照的最小改动，或先固化验证计划模板，
+  让测试 Agent 每场景都能给出受控错误副本；通过后再进入构建、部署意图与上线核对。
+- 第二批删除继续暂停；旧路径与历史记录未动。
+
+## 325. 真实模型 E2E 第五次运行：验证计划校验反复拒绝模型产出（2026-11-26）
+
+- 需求收敛为“新建 `packages/forgeloop/src/marker.js` 与 `docs/real-model-e2e.md`，只改两个文件，
+  自测报告用 independent”。真实模型完成提交、准入、规划与实现，测试 Agent 黑盒验证 v1–v4。
+- 每次都被验证计划校验挡住，两类原因交替出现：
+  - “必过场景缺少本次验收（acceptance）检查”（`domain/verification.ts#acceptanceCategoryIssues`：
+    场景引用 `acceptance_ids` 时必须自带一条 `category=acceptance` 且 `expect_failure=false` 的检查）；
+  - “错误对照预期失败但命令成功 / 缺少敏感性对照 / 缺少自己的错误对照”。
+- 校验规则与提示词已存在（`agents/verification-agent.ts` 第 139、153 行明确要求 acceptance 检查与
+  每个必过场景的 acceptance check），属于模型产出未遵守规则，不是链路或校验缺陷。
+- 运行在 v4 失败后 harness 的 blocked 宽限到期退出；容器与测试 key 已清理。
+- 下一步（按代价从低到高）：
+  1. 在验证提示词中加入一个通过校验的最小 JSON few-shot（scenario + acceptance check + 错误对照），
+     并在执行准备提示词中给出同样结构；
+  2. 测试 Agent 角色改用更强的模型，研发/分析保持现模型；
+  3. 用 harness 的 `SCOPE=requirement` 先固定“需求阶段真实模型验收”证据，独立验证作为单独批次。
+- 第二批删除继续暂停；旧路径与历史记录未动。
+
+## 326. 真实模型验证计划：执行准备提示词补最小示例（2026-11-26）
+
+- 针对 §325 的失败模式（必过场景缺 acceptance 正向检查、错误对照不成立），在
+  `verificationPreparationPrompt` 的 JSON 结构后加入一个通过校验的最小示例：
+  同一场景包含一条 `category=acceptance`、`expect_failure=false` 的正向检查，
+  以及一条 `expect_failure=true` 且在无效输入下真实非零退出的错误对照。
+- 只新增示例，不改变既有规则与校验；`prompts` 与 `verification-pipeline` 22 项测试通过。
+- 下一步：用同一最小需求重跑 `real-model-e2e`，观察模型是否按示例产出可通过校验的计划；
+  若仍不通过，测试 Agent 角色换更强模型，或先用 `SCOPE=requirement` 固化需求阶段证据。
+- 第二批删除继续暂停。
+
+## 327. 真实模型独立验证在定向修复回合停滞（2026-11-26）
+
+- 两次相同的最小需求运行（`forgeloop-verify-6332b988…`、`forgeloop-verify-7dd1e167…`）都在独立验证后停在同一处：
+  - 验证计划校验拒绝（缺少 acceptance 检查、错误对照失败输出缺片段）；
+  - 进入定向修复后，连续多轮 `定向修复未完成：修复回合没有产生可用改动；问题单 … 保留在研发队列`，
+    修复回合没有产生可用改动，问题单原地循环直到 blocked 宽限到期。
+- 研发、准入、规划、实现、self 提交已验证通过；测试 Agent 的验证计划与定向修复产出无法满足既有校验，
+  是当前真实模型全链验收的唯一阻塞点，已连续三个目标轮次（§324、§325、§327）复现同一条件。
+- 未删除任何旧路径；历史记录保持只读；容器、测试 key 已清理。
+- 解除阻塞的候选动作（需用户决定）：测试/修复角色改用更强模型；或提供一份人工确认的验证计划模板；
+  或接受“需求阶段 + self 提交”作为当前真实模型证据，独立验证另批次验收。
+
+## 328. 所有者决定：接受“需求阶段 + self 提交”证据，第二批删除按阶段推进（2026-11-26）
+
+- 所有者选择：接受 §323 的真实模型证据（提交、准入、规划、实现、self 自验与受控提交，
+  run `forgeloop-verify-7f1a46a4…`，提交 `35085f5495a5`）作为当前真实模型验收；
+  独立验证与构建/部署核对另批次验收，当前未通过，列为“未验证项”。
+- 据此第二批删除开始执行，按阶段独立提交，每阶段先补“旧入口被拒绝/只读”的行为测试：
+  1. 旧写动作 `plan`、`approve`、`grant-rounds`、`extend-budget`（`board-route.ts` 决策动作与处理函数、
+     `board.ts` 类型；历史决定保持只读可查）；
+  2. 旧 `executeAdvance` 与旧执行分派（`service.ts` 执行分支、`advance-pipeline.ts#executeAdvance`），
+     逐任务审查只保留历史读取；
+  3. 材料旧验证执行器 `verification-pipeline.ts#executeVerification`（保留黑盒 `LegacyVerification`；
+     `legacy-verification.ts` 内部旧执行器同批评估）；
+  4. 旧构建旁路 `candidate-pipeline.ts#legacyBuildGuard`/`prepareLegacyCandidate`；
+  5. 旧部署核对回退分支 `candidate-pipeline.ts#verifyDeployment`（profile 独立核对）。
+- 每阶段保留旧记录读取与证据解析；删除只针对写入口与执行分支，不改历史数据。
+- 未验证项：独立黑盒验证、业务终审、候选构建、部署意图与上线核对在真实模型下的闭环。
+
+## 329. 收敛分阶段台账（截至第二批开始，2026-11-26）
+
+| 阶段                  | 保留                                                                    | 已删除/收敛                               | 证据                                                                                                               | 未验证                                       |
+| --------------------- | ----------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| 准入/修订与同版任务包 | 准入判定、修订需重新分析、当前版本任务包                                | 旧版准入旁路                              | 单测 `single-pipeline-revision.test.ts`、`auto-queue-convergence.test.ts`；真实模型 run `7f1a46a4…` 完成 specified | 无                                           |
+| 自动排队与退避        | 单一 `autoQueueRequests`、20 次退避、`autoAdvance=false` 全关           | 各阶段独立自动推进入口                    | `auto-queue-convergence.test.ts` 15 项                                                                             | 无                                           |
+| 自动/显式 verify 共用 | 黑盒 `LegacyVerification`、材料摘要、业务终审                           | 并行旧验证执行器仅留在旧 `executeAdvance` | `single-pipeline-verification.test.ts` 静态守卫                                                                    | 真实模型独立验证未通过（§327）               |
+| 提交写入前复核        | `preWriteRefusal` 两处校验                                              | 无                                        | `single-pipeline-commit.test.ts` 含真实临时 git                                                                    | 无                                           |
+| 构建/部署状态机共用   | `Deployments.verify` 工具身份摘要核对、验收绑定                         | 旧部署核对回退分支仍存在（阶段 5）        | `single-pipeline-running-artifact.test.ts`、`deployment-intent-binding.test.ts`                                    | 真实模型构建/部署未验证                      |
+| 运维修复回流          | 运维请求回流与巡检                                                      | 无                                        | 运维相关单测                                                                                                       | `real-ops-e2e` 未跑                          |
+| 真实模型验收          | 需求提交、分析、准入、规划、实现、self 自验、受控提交（`35085f5495a5`） | —                                         | run `forgeloop-verify-7f1a46a4…`                                                                                   | 独立验证、业务终审、构建、部署意图、上线核对 |
+
+- 第二批删除进度：阶段 1（旧 `plan`/`approve`/`grant-rounds`/`extend-budget` 写入口）尚未开始，
+  相关测试集中在 `board-route-contracts.test.ts`、`board-channel.test.ts`、`autonomy.test.ts`。
+- 删除顺序与验证方式见 §328；每阶段单独提交并运行 `make check`、涉及契约时 `make contracts`。
+
+## 330. 度量页研发指标与历史对比（2026-11-27）
+
+### 330.1 已交付
+
+- 研发过程：准入后启动率与等待 P50/P90、受控提交率与研发周期、首轮独立测试通过率、人工介入率与人分钟；有限窗口对比前一同长窗口，全部窗口以上一份运行样本 asOf 重算同一口径；状态区分已测/无样本/未运行/过期/不可比，比例带分子分母、分位数带样本数。
+- 质量与架构：历史快照双份对比（提交、生成时间、当前/基准/变化，比例 pp、计数原单位），补门禁与测试耗时、断言预算与超预算文件数；schemaVersion 不同显示口径不可比；架构指标由 contracts --metrics 输出并绑定 Git SHA 与窗口（模块、分层、依赖边、跨层占比、热点、共同变更）。
+- 交付与准出：按测量点 asOf 复用 buildDeliveryMetrics，展示受理数、可安装交付数、交付率、受理到可用 P50/P90、未交付数；正式准出显示待接入。
+- 研发补充：失败阶段当前/基准分布；派发与重试统计（auto-advance、auto-retry、失败请求、显式恢复），暂无权威数据的派发等待、提前重排、重复派发、重试耗尽显示未采集。
+
+### 330.2 门禁
+
+- make check：静态通过；行为测试 274 文件、2869 项通过、1 项跳过；唯一失败为度量空态快照，已更新（de0024f）。
+- make commit-check：静态 + 覆盖率门槛通过；277 文件、2877 项通过、1 项跳过，无覆盖率错误。
+
+- 隔离 worktree 复跑 make commit-check（b573cb4）：静态通过；280 文件、2884 项通过、1 项跳过；逐文件覆盖率门槛通过，EXIT=0。此前主工作树并发时的 unhandled errors／ENOENT 为环境争用，未复现。
+
+- 页面输入核对（d218c5d）：两份质量快照 + 两组运行样本，覆盖 all 窗口历史基准、有限窗口前窗对比、缺数据返回 null；样本来源行（75794d0）明示未标记，不推测真实/演练。
+- 剩余：像素级页面截图核对（需带认证宿主会话）。
+
+- 全量门禁复跑（132c1fe，隔离 worktree）：静态通过；280/281 文件通过、2885 项通过、1 项跳过；唯一失败为既有 auto-intake 协调器用例，满载时超时失败、单独运行 15s 通过（spawn npm ENOENT 为环境 PATH 争用），与本次度量改动无关；覆盖率门槛未报错。
+
+- 全量门禁通过（1d1300a，隔离 worktree，2026-11-27）：静态通过；281 文件、2885 项通过、1 项跳过；逐文件覆盖率门槛通过；EXIT=0。
+
+### 330.3 未完成
+
+- 必过场景实际执行覆盖与关键反例检出（需场景/命令/证据关联）；真实运行与演练样本区分；页面实机核对（两份快照、两组运行记录、缺数据状态）。
+
+## 331. 第二批实现与真实模型验收进展（2026-11-27）
+
+- 第二批已合入：
+  - `830e111` 候选冻结时按可信交付目标强制独立验证；
+  - `171cbfc` 验收与部署门禁共用候选材料绑定（需求版本、候选、报告摘要、提交、制品）；
+  - `92d4605` owner 目标先待验收、匹配后只提议一次、批准后安装；
+  - `fb20131` 独立验证准备工作区前落库 attemptId，关联推进 requestId 与失败输出位置。
+- 真实模型 Docker 运行 `reports/docker-verification/forgeloop-verify-c6cdf8a1-7946-4171-ba67-db4dceba1480/`：
+  - 需求提交、准入、规划、研发完成；配置部署目标后**不再走 self**，直接进入 `verifying`，
+    说明“需要可安装交付时强制独立验证”生效；
+  - 测试 Agent 生成 v1–v4 执行准备计划，仍被既有校验拒绝：
+    “必过场景缺少本次验收（acceptance）检查”“必过场景缺少自己的错误对照”“准备材料畸形”；
+  - 未到达独立测试通过、构建与部署核对，未产生 `verified`。
+- 阻塞判断：链路与门禁工作正常，卡在测试模型产出无法满足验证计划校验；当前可用模型为
+  DeepSeek V4.1 Flash（Qwen Token Plan），未提供更强测试模型。
+- 未验证项：真实模型下独立验证通过、候选构建、部署批准与安装后核对、可安装交付登记与运维复核。
+
+## 332. 真实模型全链验收通过（2026-11-27）
+
+- 运行 `make real-model-e2e`（Docker 隔离、Qwen Token Plan 测试凭据、`FORGELOOP_REAL_MODEL_DEPLOY=1`），
+  证据 `reports/docker-verification/forgeloop-verify-e41f8908-76d8-4a16-a928-c7b486b5d2e0/`，
+  `scenario.json` 退出码 0。
+- 真实模型走通：需求提交 → 准入 → 规划 → 研发 → 独立验证 v1（verdict=pass）→ 受控提交
+  `c5d6254fd352` → 部署 `dep-3d6166a0-1a6a-4b18-aa3f-ba7fca6ecb27`（制品 `7185c3ccf6c2`）；
+  脚本输出“验证路径：independent；verdict=pass”“部署 OK”“完成准入、研发、验证与受控提交”。
+- 关键使能：`2ecc986` 在同一测试会话内对执行准备计划做一次校验反馈修复；配置部署目标后
+  `830e111` 强制独立验证，避免 self 提交后无法构建。
+- 未验证项：真实模型下的 owner 验收→待批准→安装流程（本次为 auto 目标部署核对）。
+
+## 333. 第二批真实模型验收与分阶段删除台账（2026-11-27）
+
+### 验收证据
+
+- 真实模型全链：`reports/docker-verification/forgeloop-verify-e41f8908-76d8-4a16-a928-c7b486b5d2e0/`
+  （`scenario.json` 退出码 0）。需求 `req-20261126223038-c9f5bc` 走通准入、规划、研发、
+  独立验证 v1（verdict=pass）、受控提交 `c5d6254fd352`、部署 `dep-3d6166a0-1a6a-4b18-aa3f-ba7fca6ecb27`
+  （制品 `7185c3ccf6c2`）；证据目录含容器日志、`real-model-*.log` 与 scenario 输入。
+- 使能提交：`830e111` 部署目标强制独立验证；`2ecc986` 执行准备校验失败后的同会话修复回合。
+
+### 分阶段删除
+
+| 阶段 | 已删除                                                                                                                                                                                  | 提交      | 保留                                                                                                                                             |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 需求 | 看板 `plan`/`approve`/`grant-rounds`/`extend-budget` 写端点与动作提示                                                                                                                   | `3ebb44e` | 请求与批准历史只读；`approvePlan`/`grant` 运行时方法（历史测试使用）                                                                             |
+| 研发 | `AdvancePipeline.executeAdvance` 及 `advanceInputs`/`advanceBudgetGuard`/`existingArtifactGuard`/`undeliveredOutcome`/`deliverTaskSafely`；`service.deliverTask` 与 `TaskDelivery` 装配 | `a6324b6` | 连续推进 `executeContinuousAdvance` 为唯一执行入口；未准入显式推进直接失败                                                                       |
+| 交付 | `CandidatePipeline.legacyBuildGuard`、`prepareLegacyCandidate`、`bindingOf`                                                                                                             | `a6324b6` | 准入候选构建与候选材料验收绑定                                                                                                                   |
+| 验证 | 未删除                                                                                                                                                                                  | —         | `VerificationPipeline.executeVerification`（材料管线）运行时已无调用方，仅由测试直接覆盖；显式 verify 走黑盒 `LegacyVerification`                |
+| 运维 | 未删除                                                                                                                                                                                  | —         | `deploy` 端点与 `CandidatePipeline.verifyDeployment`（profile 文件/版本/运行身份核对）仍在；安装后核对已由 `deploymentService.verify` 状态机承担 |
+
+### 检查与未验证项
+
+- `a6324b6` 通过 `make commit-check`（逐文件覆盖率）、`make contracts`、token 预算与断言审计；全量测试 2803 通过、1 跳过。
+- 未验证：真实模型下 owner 验收 → 待批准 → 安装 → 核对流程（本次 auto 目标部署）；验证/运维两阶段旧路径的最终删除与等价覆盖迁移。
+
+## 334. opencode-go / DeepSeek V4.1 Flash 真实模型全链验收（2026-11-27）
+
+- 模型来源改为 DSH 配置的 `opencode-go` provider（`deepseek-v4.1-flash`），凭据从 DSH 凭据库
+  的 `OPENCODE_GO_API_KEY` 引用读取，仅在进程环境与容器内使用，未写入仓库或日志。
+- 验收命令：`make real-model-e2e`（Docker 隔离、`FORGELOOP_REAL_MODEL_DEPLOY=1`、
+  `FORGELOOP_TEST_MODEL_PATCH` / `FORGELOOP_TEST_MODEL_HOSTS=opencode.ai` /
+  `FORGELOOP_TEST_MODEL_KEY_ENV=OPENCODE_GO_API_KEY`）。
+- 证据：`reports/docker-verification/forgeloop-verify-9f589267-b226-45fc-92f2-8dbc2e0b8734/`，
+  `scenario.json` 退出码 0。需求 `req-20261127095255-8065eb` 走通准入、规划、研发、
+  独立验证 v1（verdict=pass）、受控提交 `745c86f7fa79`、部署
+  `dep-329bf2e0-638e-4040-96d2-4b12811cc008`（制品 `57d7e6059504`）。
+- 使能提交 `957a799`：Docker 验收支持模型补丁自行声明出站域名与密钥环境变量；模型代理仅放行
+  显式声明域名，DeepSeek/Qwen 原有路径不变。
+
+## 335. 第五阶段删除与全链路终态台账（2026-11-27）
+
+- 提交 `da5faec`：删除旧 `deploy` 端点、`CandidatePipeline.verifyDeployment`、`service.verifyDeployment`
+  及其专属辅助（`profileRefusal`、`authorizationRefusal`、`resolveDeploymentTarget`、`deploymentIdentity`、
+  `inspectBusinessRecords`）、看板 `deploy` 动作与旧部署测试；安装后核对只保留
+  `deployment-verify` 状态机与 `DeploymentService.verify`。契约测试断言 `deploy` 返回 404。
+- 检查：`make commit-check` 283 文件、2800 通过、1 跳过；`make contracts` 通过；工作树门禁通过。
+- 验证阶段复核：`legacy-verification.ts` 的 `executeVerification` 与 `verification-checks.ts` 的
+  `executeVerificationControls` 是自动 verify 与显式 verify 共用的同一实现，不是并行旧执行器；
+  早前批次已把材料管线收敛到该共享路径，故保留代码，不再另删。
+
+### 五阶段终态
+
+| 阶段      | 结论                                                                             | 提交／证据                         |
+| --------- | -------------------------------------------------------------------------------- | ---------------------------------- |
+| 准入/需求 | 删除 `plan`/`approve`/`grant-rounds`/`extend-budget` 写端点，历史只读            | `3ebb44e`                          |
+| 研发      | 删除旧 `executeAdvance`、逐任务交付与 `TaskDelivery`，连续推进为唯一入口         | `a6324b6`                          |
+| 交付      | 删除 `legacyBuildGuard`/`prepareLegacyCandidate` 旧构建旁路                      | `a6324b6`                          |
+| 验证      | 保留共享黑盒执行器；无独立并行旧执行器                                           | `da5faec` 复核                     |
+| 运维      | 删除旧 `deploy`/profile 独立核对回退，部署状态机唯一                             | `da5faec`                          |
+| 真实模型  | opencode-go / `deepseek-v4.1-flash` 全链通过（准入→研发→独立验证→提交→部署核对） | `forgeloop-verify-9f589267…`，§334 |
+
+未验证：删除 `da5faec` 后尚未重跑真实模型全链（上一轮全链在删除前通过，其中部署核对已走
+`DeploymentService` 状态机）；建议后续以同一 Docker 入口复跑一次作为回归。
+
+## 336. 删除后真实模型回归（2026-11-28）
+
+- 目的：验证 `da5faec` 删除旧 `deploy`/profile 独立核对后，真实模型全链仍走部署状态机。
+- 命令：`make real-model-e2e`（Docker 隔离、`FORGELOOP_REAL_MODEL_DEPLOY=1`、opencode-go /
+  `deepseek-v4.1-flash`、`FORGELOOP_TEST_MODEL_PATCH`/`HOSTS`/`KEY_ENV`）。
+- 证据：`reports/docker-verification/forgeloop-verify-d47b5f7c-b343-4566-8c7f-2ec5dc87ce50/`，
+  `scenario.json` 退出码 0。需求 `req-20261127163807-409904` 完成准入、研发、独立验证 v1 pass、
+  受控提交 `dad9557d38dd`、部署 `dep-484ce53b-c75f-4266-9b2a-aa75b4bbf571`（制品 `13d4a661e151`）。
+- 结论：删除旧核对路径后部署核对由 `DeploymentService.verify` 正常完成；无旧 `deploy` 调用。
+
+## 337. 受控变异关键存活修复（2026-11-28）
+
+来源：本机对 `316f1ff` 跑受控变异（7 文件、852 变异体）。得分 93.72% 达到 break 80，
+但按门禁规则复算有 2 个关键不变量存活，status 应为 FAIL：
+
+- `src/domain/task-plan.ts:308` BlockStatement：`catch { parsed = undefined }` 是冗余赋值
+  （`let parsed: unknown` 的初值同为 undefined），属等价变异但未登记；
+- `src/domain/task-plan.ts:340` StringLiteral：`toStringList(task.covers, 'covers', true)` 的字段名
+  被替换为空串后没有测试失败，缺非法 covers 类型用例。
+
+代码在 worktree `fix/mutation-critical`。
+
+### 337.1 修复
+
+- `task-plan-covers` 新增用例：`covers` 为数字或含非字符串项时，报错必须包含 `covers` 字段名。
+  手工施加该变异后新用例失败，恢复源码后 passes。
+- `contracts/reliability.json` 登记 task-plan catch 块 BlockStatement 为等价变异，带
+  `snippet: "} catch {"` 与等价理由；门禁按「文件 + mutator + 源码行原文」匹配豁免。
+- `mutation-gap-config` 的默认路径断言改用 `os.homedir()`：Windows 未设 `HOME` 时不再必然失败，
+  变异干跑不再被该用例阻断。
+
+### 337.2 验证
+
+- 定向：`task-plan-covers`、`mutation-gap-config`、`task-plan-rules` 共 38 项通过。
+- 全量 `commit-check`（pre-commit，含逐文件覆盖率门槛）通过。
+- 变异重跑（受控 7 文件、`ignoreStatic`、并发 6、`HOME` 归一）：852 变异体、780 计分；
+  killed 726 / timeout 6 / survived 44 / no coverage 4 / excluded 72（静态）；得分 **93.85%**
+  （covered 94.33%）；按门禁规则复算豁免 19、live 29、**关键存活 0** → PASS。耗时 50m14s
+  （含 16m11s 干跑）。原 covers 变异已不再存活，catch 块等价变异由清单豁免。
+
+### 337.3 未完成与边界
+
+- 官方入口 `node scripts/ts/mutation-incremental.ts --scope controlled` 本机仍跑不完：
+  Stryker 进程上限 60 分钟，静态变异约占 73% 时间；本次验证跳过静态变异（72 个，占 9%），
+  官方数字需 CI/nightly 复跑。
+- 未处理的非关键 live 存活共 29 个，集中在 `acceptance-binding`（19）与 `autonomy-stats`（11）；
+  不在关键文件，本批未改。
+- 全量测试未设 `HOME` 时仍有其它平台假设风险；本次只修了已暴露的那一条断言，未逐一核查。
+
+## 338. 受控变异非关键存活清理（2026-11-29）
+
+- 来源：§337 复跑后仍有 29 个非关键存活（`acceptance-binding` 18、`autonomy-stats` 11）；
+  不在关键文件内，但拖低受控变异得分。
+- 新增 `tests/acceptance-binding-identity.test.ts`：按文档契约断言 candidate / legacy 指纹的具体
+  JSON 与 sha256，覆盖无验证、无评审、无提交、无计划、缺产物、多任务顺序与基线提交。
+- 新增 `tests/autonomy-stats-mapping.test.ts`：覆盖失败与校验失败的部署意图、回滚、人工部署决定、
+  非 owner 请求、取消、提交记录与验证结论对自主率统计的影响。
+- `contracts/reliability.json` 登记 7 个等价变异，均以源码行原文匹配：119 行抛错被同层 catch 吞掉；
+  128 行去掉提前返回后缺产物错误由 155 行 catch 兜底；136 行空值提前返回被 155 行 catch 覆盖；
+  155 行 catch 在 128 行返回后不可达；113 行 plan 空指针在紧随其后的 try 内被同一 catch 捕获。
+- 验证：逐条施加 29 个存活变异并运行两个新测试文件，22 个被杀、7 个复算为等价；受控变异复跑
+  （7 文件、`ignoreStatic`、并发 6）得分 **96.67%**（covered 97.04%），killed 748 / timeout 6 /
+  survived 23 / no coverage 3，豁免 26、**live 0**、关键存活 0 → PASS；
+  `acceptance-binding` 76.84→88.42，`autonomy-stats` 85.53→100.00。
+- 官方口径（含静态变异、852 变异体）在 `2e3146b` 实测：得分 **94.59%**，killed 776 / timeout 29 /
+  survived 42 / no coverage 4 / errors 1，豁免 18、live 28、关键存活 0 → PASS，耗时 198m01s。
+  该口径需在合并后由 CI/nightly 复跑；本机单轮约 3.3 小时，脚本入口 60 分钟上限仍会中断。
+- 未完成：`ignoreStatic` 口径的 96.67% 只用于本地验证；官方静态变异数字以 CI/nightly 为准。
+
+## 339. 变异进程预算可配置与本机完整跑通（2026-11-29）
+
+- 背景：`scripts/ts/mutation-incremental.ts` 固定 60 分钟 Stryker 进程超时，而受控范围 852 个变异体
+  （含静态）在本机需约 2.8 小时，官方入口每次都被中断，只能绕过脚本直连 Stryker。
+- 改动（`14e4861`）：
+  - 新增 `scripts/ts/mutation-timeout.ts`，纯函数解析 `FORGELOOP_MUTATION_TIMEOUT_MINUTES`：
+    默认 60 分钟、上限 480 分钟，空白回退默认，非整数或越界退出 2 并给出原因；
+  - 脚本用该预算作为 Stryker 进程超时，日志打印 `timeout=<n>m concurrency=<n>`，报告记录 `timeoutMinutes`；
+  - `Makefile` 帮助注明变量；新增 4 项边界测试。break 仍不可下调，默认口径不变。
+- 验证：
+  - 单测 4/4 通过；`abc`、`0`、`999` 均退出 2，提示分别指向“正整数”和“1..480 分钟”；
+  - 1 分钟预算实测 61s 终止，报告 `timeoutMinutes=1, durationMs=60030`，证明预算真实作用在进程上；
+  - 未设置时日志 `timeout=60m concurrency=2`。
+- 本机完整官方口径：`FORGELOOP_MUTATION_TIMEOUT_MINUTES=300 STRYKER_CONCURRENCY=6 node
+scripts/ts/mutation-incremental.ts --scope controlled`
+  - head `14e4861`、base `2fdb0d4`，耗时 **167.7 分钟**；
+  - **PASS：score 97.07%，分母 852**（killed 810 / timeout 17 / survived 22 / no coverage 3 /
+    excluded 0）；存活 0、关键存活 0、豁免 25；
+  - 报告 `reports/mutation-incremental.json`，日志 `.cache/mutation-official-timeout300.log`。
+- 边界：默认仍是 60 分钟，CI 口径不受影响；本机完整跑一轮需显式放大预算（300 分钟够用，480 为上限）。
+
+## 340. Git 同步与架构度量兼容合并（2026-11-29）
+
+- 来源：本地 `db09567` 与远端 `cb2cf9c` 相对共同基线 `2fdb0d4` 分别有 5、111 个提交，
+  在独立 worktree 合并，保留双方提交与状态记录。
+- `contracts.ts --metrics` 保留可靠性看板使用的数值型 `modules`，逐模块依赖明细统一为
+  `moduleGraph`；保留本地三项计数别名、远端 Git 热点与 `--days` 窗口，契约失败时不输出度量。
+  行为测试同时核对数值字段、依赖去重、跨层计数、窗口与拒绝输出。
+- 全量检查首次为 2820 通过、1 失败、1 跳过；失败定位于 Hook 测试夹具只修改 Git 索引执行位，
+  macOS 文件仍不可执行而被判定为脏工作树。补齐夹具 `chmodSync(..., 0o755)` 后，
+  架构与 Hook 定向测试 20/20 通过；`make check` 复跑为 286 文件通过、2821 项通过、1 项跳过。
+- 文档检查修复架构说明中既有的运维 Agent 锚点；本次本机检查使用 Node `v26.13.0`，
+  未重跑 Docker、真实模型或受控变异，不能据此更新这些场景的历史验收结论。

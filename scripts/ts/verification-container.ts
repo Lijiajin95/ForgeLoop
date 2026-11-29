@@ -99,6 +99,14 @@ export function verificationSettings(
   const modelHosts: string[] = []
   const candidate = suite.candidate ? shell.FORGELOOP_CANDIDATE_TARBALL?.trim() : undefined
   const modelPatch = suite.model === 'either' ? shell.FORGELOOP_TEST_MODEL_PATCH?.trim() : undefined
+  const modelPatchHosts = (shell.FORGELOOP_TEST_MODEL_HOSTS ?? '')
+    .split(',')
+    .map((host) => host.trim())
+    .filter((host) => host.length > 0)
+  const modelPatchKeyEnv = (shell.FORGELOOP_TEST_MODEL_KEY_ENV ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name))
   if (suite.enable) env[suite.enable] = '1'
   for (const name of suite.options ?? []) {
     const value = shell[name]
@@ -108,9 +116,9 @@ export function verificationSettings(
     const deepseek = shell.FORGELOOP_TEST_DEEPSEEK_API_KEY?.trim()
     const qwen =
       suite.model === 'either' ? shell.FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY?.trim() : undefined
-    if (!deepseek && !qwen) {
+    if (!deepseek && !qwen && !modelPatch) {
       throw new Error(
-        '真实模型验收需要 FORGELOOP_TEST_DEEPSEEK_API_KEY 或本场景支持的专用 Qwen 测试凭据',
+        '真实模型验收需要 FORGELOOP_TEST_DEEPSEEK_API_KEY、专用 Qwen 测试凭据或 FORGELOOP_TEST_MODEL_PATCH',
       )
     }
     if (!deepseek && !modelPatch && target !== 'real-model-e2e') {
@@ -123,6 +131,16 @@ export function verificationSettings(
     if (qwen) {
       env.QWEN_TOKEN_PLAN_CN_API_KEY = qwen
       modelHosts.push(...QWEN_TOKEN_PLAN_CN_HOSTS)
+    }
+    if (modelPatch) {
+      if (modelPatchHosts.length === 0 && modelHosts.length === 0) {
+        throw new Error('仅靠模型补丁提供凭据时需要 FORGELOOP_TEST_MODEL_HOSTS 指明允许的模型域名')
+      }
+      modelHosts.push(...modelPatchHosts)
+      for (const name of modelPatchKeyEnv) {
+        const value = shell[name]?.trim()
+        if (value) env[name] = value
+      }
     }
   }
   return {

@@ -554,6 +554,7 @@ export interface ReliabilitySnapshot {
   readonly mutation: ReliabilityMutation | null
   readonly budgets: ReliabilityBudgets | null
   readonly suppressions: number
+  readonly architecture?: SnapshotArchitecture | null
   readonly artifacts: Readonly<Record<string, string>>
 }
 
@@ -792,6 +793,30 @@ export function parseReliabilitySample(value: unknown): ReliabilitySamplePayload
   }
 }
 
+function parseSnapshotArchitecture(value: unknown): SnapshotArchitecture | null {
+  const record = asRecord(value)
+  if (!record) return null
+  const number = (key: string): number | null => {
+    const value = record[key]
+    return typeof value === 'number' && Number.isFinite(value) ? value : null
+  }
+  const modules = number('modules')
+  const layers = number('layers')
+  const localEdges = number('localEdges')
+  const crossLayerEdges = number('crossLayerEdges')
+  const crossLayerRatio = number('crossLayerRatio')
+  if (
+    modules === null ||
+    layers === null ||
+    localEdges === null ||
+    crossLayerEdges === null ||
+    crossLayerRatio === null
+  ) {
+    return null
+  }
+  return { modules, layers, localEdges, crossLayerEdges, crossLayerRatio }
+}
+
 export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
   const record = requireRecord(value, 'root')
   if (record.schemaVersion !== 1) {
@@ -828,12 +853,22 @@ export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
     coverage: parseCoverage(record.coverage),
     mutation: parseMutation(record.mutation),
     budgets: parseBudgets(record.budgets),
+    architecture: parseSnapshotArchitecture(record.architecture),
     suppressions: numberValue(record.suppressions, 'suppressions') ?? 0,
     artifacts: Object.fromEntries(artifactEntries.map(([key, item]) => [key, stringValue(item)])),
   }
 }
 
+export interface SnapshotArchitecture {
+  readonly modules: number
+  readonly layers: number
+  readonly localEdges: number
+  readonly crossLayerEdges: number
+  readonly crossLayerRatio: number
+}
+
 export interface SnapshotHistoryPoint {
+  readonly schemaVersion: number
   readonly generatedAt: string
   readonly commit: string
   readonly branch: string
@@ -849,6 +884,7 @@ export interface SnapshotHistoryPoint {
     readonly total: number | null
     readonly failed: number | null
     readonly skipped: number | null
+    readonly durationMs: number | null
   } | null
   readonly coverage: {
     readonly lines: number | null
@@ -856,6 +892,13 @@ export interface SnapshotHistoryPoint {
     readonly branches: number | null
   } | null
   readonly mutation: { readonly score: number | null } | null
+  readonly architecture: SnapshotArchitecture | null
+  readonly gateDurationMs: number | null
+  readonly budgets: {
+    readonly assertionsCurrent: number
+    readonly assertionsBaseline: number
+    readonly tokensOverLimit: number
+  } | null
 }
 
 export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHistoryPoint {
@@ -867,6 +910,27 @@ export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHis
     else gates.notRun += 1
   }
   return {
+    gateDurationMs: snapshot.gates.reduce(
+      (total, gate) => total + (gate.durationMs === null ? 0 : gate.durationMs),
+      0,
+    ),
+    budgets: snapshot.budgets
+      ? {
+          assertionsCurrent: snapshot.budgets.assertions.current,
+          assertionsBaseline: snapshot.budgets.assertions.baseline,
+          tokensOverLimit: snapshot.budgets.tokens.overLimit,
+        }
+      : null,
+    architecture: snapshot.architecture
+      ? {
+          modules: snapshot.architecture.modules,
+          layers: snapshot.architecture.layers,
+          localEdges: snapshot.architecture.localEdges,
+          crossLayerEdges: snapshot.architecture.crossLayerEdges,
+          crossLayerRatio: snapshot.architecture.crossLayerRatio,
+        }
+      : null,
+    schemaVersion: snapshot.schemaVersion,
     generatedAt: snapshot.generatedAt,
     commit: snapshot.git.head,
     branch: snapshot.git.branch,
@@ -878,6 +942,7 @@ export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHis
           total: snapshot.tests.total,
           failed: snapshot.tests.failed,
           skipped: snapshot.tests.skipped,
+          durationMs: snapshot.tests.durationMs,
         }
       : null,
     coverage: snapshot.coverage

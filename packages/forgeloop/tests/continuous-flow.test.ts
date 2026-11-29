@@ -585,6 +585,7 @@ function makeRuntime(
       recordsRoot: join(project, '.forgeloop'),
       owner: 'owner',
       pollSeconds: 1,
+      autoAdvance: true,
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
       formalTestTimeoutSeconds: 30,
       maxTaskAttempts: 2,
@@ -645,12 +646,14 @@ describe('continuous four-Agent flow', () => {
     expect(analysis.state).toBe('done')
     expect(runtime.repo.latestAdmission(reqId)?.decision).toBe('admit')
     expect(runtime.repo.planApproval(reqId, 1)).toBeNull()
-    expect(runtime.autoAdvanceRequests()).toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
 
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe(COMMITTED)
-    expect(runtime.autoAdvanceRequests()).not.toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).not.toContain(
+      reqId,
+    )
     expect(runtime.repo.taskArtifacts(reqId, 1).map((artifact) => artifact.taskId)).toEqual([
       'a',
       'b',
@@ -716,7 +719,7 @@ describe('continuous four-Agent flow', () => {
     const reqId = (submitted.data as { reqId: string }).reqId
 
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
 
@@ -786,7 +789,7 @@ describe('continuous four-Agent flow', () => {
     const reqId = (submitted.data as { reqId: string }).reqId
 
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe(COMMITTED)
@@ -804,7 +807,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     // 在研发期间保留一个与本需求无关的在途改动。
     writeFileSync(join(project, 'README.md'), 'unrelated in-flight change\n')
     const advance = await runNext(reqId, 'advance')
@@ -823,7 +826,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('不允许代码提交')
@@ -841,7 +844,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('受控提交未完成')
@@ -887,7 +890,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('测试方案')
@@ -924,7 +927,9 @@ describe('continuous four-Agent flow', () => {
     expect(analysis.state).toBe('done')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('awaiting_clarification')
     expect(runtime.repo.latestAdmission(reqId)).toBeNull()
-    expect(runtime.autoAdvanceRequests()).not.toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).not.toContain(
+      reqId,
+    )
   })
 
   it('blocks when the development turn times out and keeps the workspace for recovery', async () => {
@@ -937,7 +942,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('现场保留')
@@ -955,7 +960,7 @@ describe('continuous four-Agent flow', () => {
       })
       const reqId = (submitted.data as { reqId: string }).reqId
       await runNext(reqId, 'analyze')
-      runtime.autoAdvanceRequests()
+      runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
       const advance = await runNext(reqId, 'advance')
       expect(advance.state).toBe('failed')
       expect(advance.detail).toMatch(/测试方案|测试命令修改了固定候选|业务终审/)
@@ -972,7 +977,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('业务验收材料畸形')
@@ -990,7 +995,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     const first = await runNext(reqId, 'advance')
     expect(first.state, first.detail).toBe('done')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe(COMMITTED)
@@ -1006,7 +1011,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('定向修复未完成')
@@ -1023,7 +1028,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('committed')
@@ -1039,7 +1044,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     expect((await runNext(reqId, 'advance')).state).toBe('failed')
     const sessionId = boundSessionId(reqId)
     const workspace = boundWorkspace(reqId)
@@ -1047,7 +1052,7 @@ describe('continuous four-Agent flow', () => {
     writeFileSync(join(workspace, 'docs', 'continued.txt'), 'continued\n')
     runtime.close()
     runtime = makeRuntime(fakeRunner())
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     expect(boundSessionId(reqId)).toBe(sessionId)
@@ -1071,7 +1076,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     const sessionId = boundSessionId(reqId)
@@ -1094,7 +1099,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     const claimed = runtime.repo.claimNextRequest('test-owner', new Date().toISOString())!
     const controller = new AbortController()
     controller.abort()
@@ -1120,7 +1125,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     const taskDir = evidenceDir(runtime.config, reqId, 1, 'a')
@@ -1140,7 +1145,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('model unavailable')
@@ -1157,7 +1162,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('测试 Agent 没有通过工具执行方案中的命令：smoke')
@@ -1178,7 +1183,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('business model unavailable')
@@ -1194,7 +1199,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     const plan = runtime.repo.latestTaskPlan(reqId)!
@@ -1203,7 +1208,7 @@ describe('continuous four-Agent flow', () => {
     )
   })
 
-  it('blocks when the planning turn times out', async () => {
+  it('records a blocked planning timeout that the auto queue retries after backoff', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ planTimeout: true }))
     const submitted = runtime.submit({
@@ -1213,12 +1218,13 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('技术方案未形成')
     expect(runtime.repo.failureRounds(reqId).length).toBe(1)
-    expect(runtime.autoAdvanceRequests()).not.toContain(reqId)
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
   })
 
   it('blocks when the repair turn times out', async () => {
@@ -1231,7 +1237,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('定向修复未完成')
@@ -1247,7 +1253,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('已尝试多次仍未通过自验')
@@ -1264,7 +1270,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('自动修复达到 3 轮上限')
@@ -1281,7 +1287,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('自动修复达到 3 轮上限')
@@ -1303,7 +1309,9 @@ describe('continuous four-Agent flow', () => {
         source: 'dsh-session:sess-fault:msg-1',
       }).ok,
     ).toBe(true)
-    expect(runtime.autoAdvanceRequests()).not.toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).not.toContain(
+      reqId,
+    )
   })
 
   it('retries a model error during planning before forming the plan', async () => {
@@ -1316,7 +1324,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     // 规划模型错误会反馈重试；第三次仍无有效方案时阻塞，而不是伪造成功。
     expect(advance.state).toBe('failed')
@@ -1333,10 +1341,10 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     expect((await runNext(reqId, 'advance')).state).toBe('failed')
     expect(runtime.repo.latestTaskPlan(reqId)).not.toBeNull()
-    expect(runtime.autoAdvanceRequests()).toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
     for (let index = 0; index < 3; index += 1) {
       runtime.repo.recordFailureRound(reqId, {
         roundId: `quota-${index}`,
@@ -1345,7 +1353,9 @@ describe('continuous four-Agent flow', () => {
         occurredAt: new Date().toISOString(),
       })
     }
-    expect(runtime.autoAdvanceRequests()).not.toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).not.toContain(
+      reqId,
+    )
   })
 
   it('records an aborted planning turn without creating a plan', async () => {
@@ -1358,7 +1368,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('技术方案未形成')
@@ -1375,7 +1385,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('verify aborted')
@@ -1391,13 +1401,13 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     expect((await runNext(reqId, 'advance')).state).toBe('failed')
     const sessionId = boundSessionId(reqId)
     rmSync(join(boundWorkspace(reqId), '.git'), { recursive: true, force: true })
     runtime.close()
     runtime = makeRuntime(fakeRunner())
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     expect(boundSessionId(reqId)).toBe(sessionId)
@@ -1413,7 +1423,7 @@ describe('continuous four-Agent flow', () => {
     })
     const firstId = (first.data as { reqId: string }).reqId
     await runNext(firstId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     expect((await runNext(firstId, 'advance')).state).toBe('done')
     const sessionId = boundSessionId(firstId)
     const workspace = boundWorkspace(firstId)
@@ -1437,15 +1447,15 @@ describe('continuous four-Agent flow', () => {
     })
     expect(runtime.repo.leaseDevSession(sessionId, 'other-request', now)).toBe(true)
 
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     const waiting = await runNext(secondId, 'advance')
     expect(waiting.state).toBe('done')
     expect(waiting.detail).toContain('等待')
     expect(runtime.repo.getRequirement(secondId)?.status).toBe('awaiting_dev_session')
-    expect(runtime.autoAdvanceRequests()).not.toContain(secondId)
+    expect(runtime.autoQueueRequests()).not.toContain(secondId)
 
     runtime.repo.releaseDevSession(sessionId, new Date().toISOString())
-    expect(runtime.autoAdvanceRequests()).toContain(secondId)
+    expect(runtime.autoQueueRequests()).toContain(secondId)
     const advance = await runNext(secondId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     expect(boundSessionId(secondId)).toBe(sessionId)
@@ -1461,14 +1471,14 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     expect((await runNext(reqId, 'advance')).state).toBe('failed')
     expect(runtime.repo.taskArtifacts(reqId, 1)).toHaveLength(2)
     const sessionId = boundSessionId(reqId)
     rmSync(boundWorkspace(reqId), { recursive: true, force: true })
     runtime.close()
     runtime = makeRuntime(fakeRunner())
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('committed')
@@ -1486,7 +1496,7 @@ describe('continuous four-Agent flow', () => {
     })
     const firstId = (first.data as { reqId: string }).reqId
     await runNext(firstId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     expect((await runNext(firstId, 'advance')).state).toBe('done')
     const sessionId = boundSessionId(firstId)
     const workspace = boundWorkspace(firstId)
@@ -1499,7 +1509,7 @@ describe('continuous four-Agent flow', () => {
     })
     const secondId = (second.data as { reqId: string }).reqId
     await runNext(secondId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     const advance = await runNext(secondId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     expect(boundSessionId(secondId)).toBe(sessionId)
@@ -1518,7 +1528,7 @@ describe('continuous four-Agent flow', () => {
     // 显式设一个已经用尽的 1 秒限额；额度只记录，不再阻断推进。
     runtime.repo.ensureBudget(reqId, 1)
     runtime.repo.chargeBudget(reqId, 1)
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')
     expect(runtime.repo.latestTaskPlan(reqId)).not.toBeNull()
@@ -1534,7 +1544,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('被停止')
@@ -1549,12 +1559,14 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    expect(runtime.autoAdvanceRequests()).toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
     const stopped = runtime.stop({ reqId, by: 'owner', reason: '暂停一下' })
     expect(stopped.ok).toBe(true)
     expect(runtime.repo.activeStop(reqId)?.requestedAt).toBeTruthy()
     expect(runtime.repo.activeStop(reqId)?.settledAt).toBeTruthy()
-    expect(runtime.autoAdvanceRequests()).not.toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).not.toContain(
+      reqId,
+    )
     expect(runtime.retryDecisionFor(reqId).allowed).toBe(false)
     const resumed = runtime.requestOperation({
       reqId,
@@ -1574,7 +1586,7 @@ describe('continuous four-Agent flow', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     const claimed = runtime.repo.claimNextRequest('owner', runtime.now())
     expect(claimed?.reqId).toBe(reqId)
     runtime.stop({ reqId, by: 'owner', reason: '在途时停止' })
@@ -1582,7 +1594,9 @@ describe('continuous four-Agent flow', () => {
     runtime.repo.resolveRequest(claimed!.requestId, 'failed', 'test', runtime.now())
     runtime.settleStopIfQuiet(reqId)
     expect(runtime.repo.activeStop(reqId)?.settledAt).not.toBe('')
-    expect(runtime.autoAdvanceRequests()).not.toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).not.toContain(
+      reqId,
+    )
   })
 
   it('records, settles, resumes and re-records a stop without losing audit fields', async () => {
@@ -1636,7 +1650,9 @@ describe('continuous four-Agent flow', () => {
       ok: false,
       code: 'terminal',
     })
-    expect(runtime.autoAdvanceRequests()).not.toContain(reqId)
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).not.toContain(
+      reqId,
+    )
     const other = runtime.submit({
       text: '另一个需求',
       by: 'owner',
@@ -1649,23 +1665,12 @@ describe('continuous four-Agent flow', () => {
       by: 'owner',
       source: 'dsh-session:sess-fault:msg-1',
     })
-    expect(runtime.autoAdvanceRequests()).not.toContain(otherId)
+    expect(runtime.autoQueueRequests()).not.toContain(otherId)
   })
 
   it('returns deterministic retry and build errors for missing requirements', async () => {
     expect(runtime.retryDecisionFor('req-missing')).toMatchObject({ allowed: false })
     expect(await runtime.buildCandidate({ reqId: 'req-missing', by: 'owner' })).toMatchObject({
-      ok: false,
-      code: 'not_found',
-    })
-    expect(
-      await runtime.verifyDeployment({
-        reqId: 'req-missing',
-        targetProfile: 'x',
-        by: 'owner',
-        source: 'dsh-session:sess-fault:msg-1',
-      }),
-    ).toMatchObject({
       ok: false,
       code: 'not_found',
     })
@@ -1675,17 +1680,6 @@ describe('continuous four-Agent flow', () => {
       source: 'dsh-session:sess-fault:msg-1',
     })
     const reqId = (submitted.data as { reqId: string }).reqId
-    expect(
-      await runtime.verifyDeployment({
-        reqId,
-        targetProfile: 'Bad!',
-        by: 'owner',
-        source: 'dsh-session:sess-fault:msg-1',
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'profile_invalid',
-    })
     await runtime.cancel({ reqId, by: 'owner', reason: 'test' })
     expect(runtime.retryDecisionFor(reqId).allowed).toBe(false)
   })
@@ -1705,7 +1699,7 @@ describe('continuous four-Agent flow', () => {
       })
       const reqId = (submitted.data as { reqId: string }).reqId
       await runNext(reqId, 'analyze')
-      runtime.autoAdvanceRequests()
+      runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
       const advance = await runNext(reqId, 'advance')
       expect(advance.state, advance.detail).toBe('done')
       const marker = join(
@@ -1746,7 +1740,7 @@ describe('continuous four-Agent flow', () => {
         })
         reqId = (submitted.data as { reqId: string }).reqId
         await runNext(reqId, 'analyze')
-        runtime.autoAdvanceRequests()
+        runtime.autoQueueRequests()
         await expect(runNext(reqId, 'advance')).rejects.toThrow()
         expect(runtime.repo.codeCandidates(reqId, 1)).toHaveLength(0)
       } finally {
@@ -1774,7 +1768,7 @@ describe('continuous four-Agent flow', () => {
       })
       const reqId = (submitted.data as { reqId: string }).reqId
       await runNext(reqId, 'analyze')
-      runtime.autoAdvanceRequests()
+      runtime.autoQueueRequests()
       expect((await runNext(reqId, 'advance')).state).toBe('done')
       const candidate = runtime.repo.codeCandidates(reqId, 1)[0]!
       expect(candidate.diffPath).toBeTruthy()
@@ -1830,7 +1824,7 @@ describe('development session routing failures', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
 
     expect(advance.state, advance.detail).toBe('done')
@@ -1850,7 +1844,7 @@ describe('development session routing failures', () => {
     expect(submitted.ok, submitted.message).toBe(true)
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
 
     expect(advance.state, advance.detail).toBe('done')
@@ -1873,7 +1867,7 @@ describe('development session routing failures', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
 
     expect(advance.state, advance.detail).toBe('done')
@@ -1899,7 +1893,7 @@ describe('development session routing failures', () => {
     })
     const firstReq = (first.data as { reqId: string }).reqId
     await runNext(firstReq, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     expect((await runNext(firstReq, 'advance')).state).toBe('done')
     const firstSession = boundSessionId(firstReq)
     const firstWorkspace = boundWorkspace(firstReq)
@@ -1916,7 +1910,7 @@ describe('development session routing failures', () => {
     })
     const secondReq = (second.data as { reqId: string }).reqId
     await runNext(secondReq, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     const advance = await runNext(secondReq, 'advance')
 
     expect(advance.state, advance.detail).toBe('done')
@@ -1947,7 +1941,7 @@ describe('development session routing failures', () => {
     })
     reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('已取消')
@@ -1966,7 +1960,7 @@ describe('development session routing failures', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('研发需要产品澄清')
@@ -1986,11 +1980,40 @@ describe('development session routing failures', () => {
     })
     const reqId = (submitted.data as { reqId: string }).reqId
     await runNext(reqId, 'analyze')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('实际改动越过活动工程范围：src/evil.ts')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
     expect(runtime.repo.latestCommit(reqId)).toBeNull()
+  })
+})
+
+describe('legacy execution removal', () => {
+  it('rejects an explicit advance for a requirement without admission', async () => {
+    const submitted = runtime.submit({
+      text: '未准入的需求',
+      by: 'owner',
+      source: 'dsh-session:sess-legacy:msg-1',
+    })
+    const reqId = (submitted.data as { reqId: string }).reqId
+    const now = new Date().toISOString()
+    const pending = runtime.repo.claimNextRequest('tester', now)
+    expect(pending).not.toBeNull()
+    runtime.repo.resolveRequest(pending!.requestId, 'failed', 'skip', now)
+    const recorded = runtime.repo.recordRequest({
+      requestId: 'rq-legacy-advance',
+      reqId,
+      project: 'demo',
+      planVersion: 0,
+      action: 'advance',
+      requestedBy: 'owner',
+      source: 'test',
+      now: new Date().toISOString(),
+    })
+    expect(recorded.created).toBe(true)
+    const outcome = await runtime.executeRequest(recorded.request, new AbortController().signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('需求未准入')
   })
 })

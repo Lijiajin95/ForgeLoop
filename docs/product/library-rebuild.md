@@ -149,3 +149,36 @@
 另用可控证据验证取证顺序、无日期处理、同规则原样保留、有差异及人工改动时记录冲突、
 模型或发布失败后的恢复、重复点击和跨项目拒绝。
 实施遵循行为测试先行，运行 `make check`、契约和文档链接检查，并核对真实 DSH 宿主的产品页入口。
+
+## 9. 跨项目分类与分域重建（2026-11-25 实施）
+
+本节记录对第 2、5、6 节口径的细化，已实现的证据与限制见[状态记录 §300–§305](../verification/status.md)；
+真实 DSH 验收与全量 `make check` 尚未完成，不能据此认定本节已验收。
+
+- **证据身份**：送入模型的每条材料分配稳定编号 `EV-<12 位>`（由来源、路径、位置、时间、摘要决定）；
+  候选必须给出编号与逐字摘录，程序核对来源、位置、摘要与摘录；核对失败的候选保留在报告
+  `invalidCandidates`，不进入合并与发布。
+- **重复与冲突**：同 ID 候选按结论指纹比较；结论一致视为等价并沿用 ID、追加新证据；结论不同保留两边
+  候选与证据，记为冲突且不发布。相同输入连续重跑按发布回执保持原样；批量确认前核对本轮发布摘要，
+  磁盘摘要已变化时跳过并说明。
+- **项目分类索引**：`docs/product/library-index.md` 保存项目→业务域→子主题节点与「条目 ID → 归属、
+  知识类型、跨域引用」映射。节点 id 稳定、显示名称可改；一个条目只有一个主要归属，无法归属的条目
+  保留为待归类。知识类型为目标、行为规则、约束、决策、术语与数据口径、数据要求、指标口径。
+  有索引时沿用现有节点与映射；首次重建从产品说明、用户任务或可定位业务入口归纳，归类依据随报告保留。
+- **分域取证与报告**：材料按节点名称/别名匹配领域（名称优先、子主题优先），按域切分批次并受总批次预算
+  约束；报告列出逐域材料数、超出预算、没有匹配材料的领域、待归类条目与发布前归并建议
+  （新规则/同义/补充/冲突）。新规则仍以 `draft` 发布。
+- **天工**：`library` 接口返回条目归属、分类节点、待归类与最近重建摘要；产品页提供领域与类型筛选，
+  条目显示归属，存在归并建议时提示。
+
+| 批次 | 文件范围 | 提交 |
+| --- | --- | --- |
+| 证据编号与校验 | `src/domain/library-rebuild.ts`、`src/runtime/library-extract.ts`、`src/runtime/prompts.ts`、`src/runtime/library-rebuild.ts`、`tests/library-rebuild-evidence.test.ts` | `2b9ddc8` |
+| 冲突、重跑与确认摘要 | 同域与运行时文件、`tests/library-rebuild-conflict.test.ts` | `254caab`、`dadcf45` |
+| 分类索引 | `src/domain/library-taxonomy.ts`、`src/runtime/library-taxonomy.ts`、`src/runtime/rebuild-prompts.ts`、测试两项 | `2ee0532` |
+| 分域报告与归并建议 | `src/domain/library-coverage.ts`、`src/runtime/library-rebuild.ts`、`tests/library-coverage-domains.test.ts` | `8787454` |
+| 两项目隔离（fixture） | `tests/library-multiproject.test.ts` | `f488884` |
+| 天工按域浏览 | `src/runtime/board-route.ts`、`client.js` | `e490160` |
+
+未完成：真实 DSH 产品页验收、真实模型两项目运行、满库/批次溢出专项样例、全量 `make check` 与提交门禁、
+领域树形浏览与分类依据展示。

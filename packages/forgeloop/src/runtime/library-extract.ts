@@ -1,16 +1,21 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { extname, join, relative, sep } from 'node:path'
-import type { RebuildSourceKind } from '../domain/library-rebuild.js'
+import { evidenceIdOf, type RebuildSourceKind } from '../domain/library-rebuild.js'
 import { git } from './workspace.js'
 
 export interface RebuildMaterial {
+  readonly evidenceId: string
   readonly kind: RebuildSourceKind
   readonly ref: string
   readonly locator: string
   readonly time: string
   readonly digest: string
   readonly text: string
+}
+
+function withEvidenceId(material: Omit<RebuildMaterial, 'evidenceId'>): RebuildMaterial {
+  return { ...material, evidenceId: evidenceIdOf(material) }
 }
 
 export interface RebuildMaterials {
@@ -206,19 +211,21 @@ function collectDocuments(input: {
       continue
     }
     const heading = text.split(/\r?\n/).find((line) => line.startsWith('#'))
-    materials.push({
-      kind: 'doc',
-      ref: relativePath,
-      locator: heading
-        ? heading
-            .replace(/^#+\s*/, '')
-            .trim()
-            .slice(0, 120)
-        : '全文',
-      time: input.times.get(relativePath) ?? '',
-      digest: digestOf(text),
-      text: redactSecrets(text.slice(0, input.bytes)),
-    })
+    materials.push(
+      withEvidenceId({
+        kind: 'doc',
+        ref: relativePath,
+        locator: heading
+          ? heading
+              .replace(/^#+\s*/, '')
+              .trim()
+              .slice(0, 120)
+          : '全文',
+        time: input.times.get(relativePath) ?? '',
+        digest: digestOf(text),
+        text: redactSecrets(text.slice(0, input.bytes)),
+      }),
+    )
   }
   return materials
 }
@@ -254,14 +261,16 @@ function collectAcceptance(input: {
         return materials
       }
       const title = redactSecrets((match[2] ?? '').trim())
-      materials.push({
-        kind: 'acceptance',
-        ref: relativePath,
-        locator: `L${index + 1}`,
-        time: input.times.get(relativePath) ?? '',
-        digest: digestOf(title),
-        text: title,
-      })
+      materials.push(
+        withEvidenceId({
+          kind: 'acceptance',
+          ref: relativePath,
+          locator: `L${index + 1}`,
+          time: input.times.get(relativePath) ?? '',
+          digest: digestOf(title),
+          text: title,
+        }),
+      )
     }
   }
   return materials
@@ -317,14 +326,16 @@ async function collectGit(input: {
   for (const chunk of result.stdout.split('\x01').slice(1)) {
     const parsed = parseGitChunk(chunk)
     if (!parsed) continue
-    materials.push({
-      kind: 'git',
-      ref: parsed.sha,
-      locator: parsed.paths.slice(0, 5).join(', ').slice(0, 300) || '（无文件变更）',
-      time: parsed.time,
-      digest: digestOf(`${parsed.sha}\n${parsed.text}`),
-      text: redactSecrets(parsed.text).slice(0, input.bytes),
-    })
+    materials.push(
+      withEvidenceId({
+        kind: 'git',
+        ref: parsed.sha,
+        locator: parsed.paths.slice(0, 5).join(', ').slice(0, 300) || '（无文件变更）',
+        time: parsed.time,
+        digest: digestOf(`${parsed.sha}\n${parsed.text}`),
+        text: redactSecrets(parsed.text).slice(0, input.bytes),
+      }),
+    )
     if (materials.length >= input.limit) {
       input.skipped.push(`Git 提交超过 ${input.limit} 条，只取前 ${input.limit} 条`)
       break
@@ -358,14 +369,16 @@ function collectSource(input: {
       continue
     }
     const lines = text.split(/\r?\n/).length
-    materials.push({
-      kind: 'source',
-      ref: relativePath,
-      locator: `L1-L${lines}`,
-      time: input.times.get(relativePath) ?? '',
-      digest: digestOf(text),
-      text: redactSecrets(text.slice(0, input.bytes)),
-    })
+    materials.push(
+      withEvidenceId({
+        kind: 'source',
+        ref: relativePath,
+        locator: `L1-L${lines}`,
+        time: input.times.get(relativePath) ?? '',
+        digest: digestOf(text),
+        text: redactSecrets(text.slice(0, input.bytes)),
+      }),
+    )
   }
   return materials
 }

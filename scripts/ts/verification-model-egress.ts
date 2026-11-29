@@ -24,7 +24,11 @@ export function egressLine(
 function start(): void {
   const hosts = (process.env.FORGELOOP_MODEL_HOSTS ?? '').split(',').filter(Boolean)
   const password = process.env.FORGELOOP_MODEL_PROXY_PASSWORD
-  const approved = new Set(['api.deepseek.com', ...QWEN_TOKEN_PLAN_CN_HOSTS])
+  const extra = (process.env.FORGELOOP_MODEL_EXTRA_HOSTS ?? '')
+    .split(',')
+    .map((host) => host.trim())
+    .filter(Boolean)
+  const approved = new Set(['api.deepseek.com', ...QWEN_TOKEN_PLAN_CN_HOSTS, ...extra])
   if (!password || hosts.length === 0 || hosts.some((host) => !approved.has(host))) {
     throw new Error('模型代理需要本轮授权令牌和已登记的模型域名')
   }

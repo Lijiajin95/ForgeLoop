@@ -63,7 +63,7 @@ const BLOCKED_GRACE_MS = Number(process.env.FORGELOOP_REAL_MODEL_BLOCKED_GRACE_M
 /** 需求阶段允许分析失败后被协调器自动重排的观察窗口。 */
 const STAGE_RETRY_GRACE_MS = 420_000
 const REVIEW_WAIT_MS = 300_000
-const EXPECTED_ANALYSIS_PROMPT = 'analysis-v9'
+const EXPECTED_ANALYSIS_PROMPT = 'analysis-v10'
 /** 单回合上限：真实模型规划/实现可能超过 10 分钟，默认放宽到 30 分钟。 */
 const TURN_TIMEOUT_SECONDS = Number(process.env.FORGELOOP_REAL_MODEL_TURN_TIMEOUT_SECONDS ?? 1800)
 /**
@@ -137,6 +137,17 @@ function dshSync(args: string[], env: NodeJS.ProcessEnv): void {
 /** 给一次启动拼上 profile 与可选的覆盖层；`--patch` 放在 `--profile` 之后、app 参数之前。 */
 function launchArgs(profile: string, appArgs: string[]): string[] {
   return ['--profile', profile, ...(PATCH ? ['--patch', PATCH] : []), ...appArgs]
+}
+
+function headlessLaunchArgs(appArgs: string[]): string[] {
+  return [
+    '--profile',
+    HEADLESS_PROFILE,
+    ...(PATCH ? ['--patch', PATCH] : []),
+    '--patch',
+    join(ROOT, 'scripts/docker/verification/headless-presets.yml'),
+    ...appArgs,
+  ]
 }
 
 function waitForToken(child: ReturnType<typeof spawn>, timeoutMs: number): Promise<string> {
@@ -767,6 +778,24 @@ async function deployCommitted(input: {
   }
 }
 
+async function waitForHostOwner(
+  ownerFile: string,
+  pid: number | undefined,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const owner = JSON.parse(readFileSync(ownerFile, 'utf8')) as { pid?: number }
+      if (owner.pid === pid) return
+    } catch {
+      // 锁文件尚未写入或仍是旧宿主；继续等待。
+    }
+    await sleep(200)
+  }
+  throw new Error(`等待 web 宿主取得单消费者锁超时：${ownerFile}`)
+}
+
 async function main(): Promise<void> {
   if (process.env.FORGELOOP_REAL_MODEL !== '1') {
     console.log(
@@ -809,6 +838,7 @@ async function main(): Promise<void> {
   writeFileSync(configPath, `${JSON.stringify(configFor(projectDir, recordsRoot, deploy))}\n`)
   const env = { ...process.env, DSH_HOME: home, FORGELOOP_CONFIG: configPath }
   let child: ReturnType<typeof spawn> | undefined
+  let residentHost: ReturnType<typeof spawn> | undefined
   try {
     dshSync(['--profile', WEB_PROFILE, '--from-default-profile', 'web', '--dump-config'], env)
     dshSync(
@@ -841,11 +871,25 @@ async function main(): Promise<void> {
     })
     captureHostLog(child, join(ROOT, 'reports', 'real-model-web.log'))
     await waitForToken(child, 90_000)
+    const resident = spawn(
+      ...dshCommand(
+        headlessLaunchArgs([
+          '--json',
+          '只做一件事：调用 shell 工具执行 sleep 3600 并等待它结束；命令结束前不要结束回合，也不要调用任何 forgeloop 工具。',
+        ]),
+      ),
+      { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    captureHostLog(resident, join(ROOT, 'reports', 'real-model-resident.log'))
+    await waitForHostOwner(
+      join(recordsRoot, 'projects', PROJECT, 'host.lock', 'owner.json'),
+      resident.pid,
+      120_000,
+    )
+    residentHost = resident
 
     const startedAt = new Date().toISOString()
-    const [submitCommand, submitArgs] = dshCommand(
-      launchArgs(HEADLESS_PROFILE, ['--json', submitPrompt()]),
-    )
+    const [submitCommand, submitArgs] = dshCommand(headlessLaunchArgs(['--json', submitPrompt()]))
     const submitted = spawnSync(submitCommand, submitArgs, {
       cwd: ROOT,
       env,
@@ -948,7 +992,7 @@ async function main(): Promise<void> {
         ? stage.spec.clarifications.length
         : 0
       console.log(
-        `[real-model-e2e] OK：需求阶段完成（analysis-v9 结构化分析 + 自动评审）；产物 ${JSON.stringify(counts)}；待澄清 ${clarifications}；准入 ${stage.admission?.decision ?? '未发生'}`,
+        `[real-model-e2e] OK：需求阶段完成（analysis-v10 结构化分析 + 自动评审）；产物 ${JSON.stringify(counts)}；待澄清 ${clarifications}；准入 ${stage.admission?.decision ?? '未发生'}`,
       )
       return
     }
@@ -998,6 +1042,7 @@ async function main(): Promise<void> {
       `[real-model-e2e] 记录：${dbPath}；项目：${projectDir}（默认在脚本结束时删除，FORGELOOP_REAL_MODEL_KEEP=1 保留）`,
     )
   } finally {
+    if (residentHost) await stopChild(residentHost)
     if (child) await stopChild(child)
     if (process.env.FORGELOOP_REAL_MODEL_KEEP === '1') {
       console.log(`[real-model-e2e] 保留现场：DSH_HOME=${home}；项目=${projectDir}；记录=${dbPath}`)

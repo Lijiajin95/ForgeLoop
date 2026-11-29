@@ -6,13 +6,14 @@ import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { Coordinator } from '../src/runtime/coordinator.js'
 import { resolveConfig } from '../src/config.js'
 import { projectDir } from '../src/config.js'
+import { autoRetrySource } from '../src/domain/auto-retry.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
 let coordinators: Coordinator[] = []
 
-function makeRuntime(): ForgeLoopRuntime {
+function makeRuntime(autoAdvance = false): ForgeLoopRuntime {
   const config = resolveConfig(
     {
       project: 'testproj',
@@ -26,14 +27,15 @@ function makeRuntime(): ForgeLoopRuntime {
       failureRoundsPerGrant: 3,
       // 这些用例验证未准入需求的排队与推进；放开来源会改变准入结论。
       autonomy: { allowAnySource: false },
+      autoAdvance,
     },
     dir,
   )
   return new ForgeLoopRuntime({ ctx: {}, config })
 }
 
-function makeCoordinator(autoAdvance: boolean): Coordinator {
-  const coordinator = new Coordinator({ runtime, pollSeconds: 3600, autoAdvance })
+function makeCoordinator(): Coordinator {
+  const coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
   coordinators.push(coordinator)
   return coordinator
 }
@@ -107,8 +109,8 @@ function deliverAll(reqId: string): void {
   }
 }
 
-function autoAdvanceScan(coordinator: Coordinator): void {
-  ;(coordinator as unknown as { ensureAutoAdvanceRequests(): void }).ensureAutoAdvanceRequests()
+function autoAdvanceScan(now?: string): void {
+  runtime.autoQueueRequests(now)
 }
 
 beforeEach(() => {
@@ -125,7 +127,7 @@ afterEach(async () => {
 
 describe('coordinator lifecycle', () => {
   it('acquires the single-consumer lock on start and releases it on stop', async () => {
-    const coordinator = makeCoordinator(false)
+    const coordinator = makeCoordinator()
     await coordinator.start()
     expect(coordinator.snapshot()).toMatchObject({ running: true, lock: { acquired: true } })
     expect(existsSync(join(projectDir(runtime.config), 'host.lock'))).toBe(true)
@@ -135,7 +137,7 @@ describe('coordinator lifecycle', () => {
   })
 
   it('keeps the first start idempotent instead of reacquiring or resetting recovery', async () => {
-    const coordinator = makeCoordinator(false)
+    const coordinator = makeCoordinator()
     await coordinator.start()
     const first = coordinator.snapshot()
     await coordinator.start()
@@ -145,7 +147,7 @@ describe('coordinator lifecycle', () => {
   })
 
   it('does not run an ops tick when ops is disabled', async () => {
-    const coordinator = makeCoordinator(false)
+    const coordinator = makeCoordinator()
     await expect(coordinator.kickOps()).resolves.toBeUndefined()
     await coordinator.start()
     await expect(coordinator.kickOps()).resolves.toBeUndefined()
@@ -153,9 +155,9 @@ describe('coordinator lifecycle', () => {
   })
 
   it('stays read-only when another live coordinator owns the lock', async () => {
-    const first = makeCoordinator(false)
+    const first = makeCoordinator()
     await first.start()
-    const second = makeCoordinator(false)
+    const second = makeCoordinator()
     await second.start()
     const snapshot = second.snapshot()
     expect(snapshot.running).toBe(false)
@@ -175,7 +177,7 @@ describe('coordinator lifecycle', () => {
       executedSeconds: 0,
       updatedAt: '2026-10-23T00:00:02.000Z',
     })
-    const coordinator = makeCoordinator(false)
+    const coordinator = makeCoordinator()
     await coordinator.start()
     const run = runtime.repo.taskRuns(reqId, 1)[0]!
     expect(run.state).toBe('blocked')
@@ -203,7 +205,7 @@ describe('coordinator lifecycle', () => {
       now: '2026-10-23T00:00:02.000Z',
     })
     runtime.repo.claimNextRequest('other-owner', '2026-10-23T00:00:03.000Z')
-    const coordinator = makeCoordinator(false)
+    const coordinator = makeCoordinator()
     await coordinator.start()
     expect(runtime.repo.request('rq-claimed')?.state).toBe('failed')
     const recovery = JSON.parse(runtime.repo.getMeta('last_recovery')!) as {
@@ -241,7 +243,7 @@ describe('delivery independence', () => {
     runtime.deliveryHandoff = {
       tick: async () => {
         calls.push('tick')
-        return { built: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
+        return { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
       },
     } as unknown as typeof runtime.deliveryHandoff
     runtime.deployments = {
@@ -255,7 +257,7 @@ describe('delivery independence', () => {
       },
     } as unknown as typeof runtime.deployments
 
-    const coordinator = makeCoordinator(false)
+    const coordinator = makeCoordinator()
     await coordinator.start()
     const running = coordinator.kick()
     while (!started) await new Promise((resolve) => setTimeout(resolve, 5))
@@ -272,6 +274,8 @@ describe('delivery independence', () => {
 
 describe('auto advance requests', () => {
   it('queues and runs an advance request for an approved, undelivered plan', async () => {
+    runtime.close()
+    runtime = makeRuntime(true)
     const reqId = submit()
     approveWithPlan(reqId)
     const executed: string[] = []
@@ -279,7 +283,7 @@ describe('auto advance requests', () => {
       executed.push(request.requestId)
       return { state: 'failed', detail: 'stub' }
     }
-    const coordinator = makeCoordinator(true)
+    const coordinator = makeCoordinator()
     await coordinator.start()
     await coordinator.kick()
     const requests = runtime.repo.requestsFor(reqId)
@@ -302,6 +306,9 @@ describe('auto advance requests', () => {
   })
 
   it('skips requirements without admission or approval and already queued ones', () => {
+    runtime.close()
+    runtime.close()
+    runtime = makeRuntime(true)
     const draftId = submit()
     const deliveredId = submit()
     approveWithPlan(deliveredId)
@@ -318,15 +325,17 @@ describe('auto advance requests', () => {
       source: 'test',
       now: '2026-10-23T00:00:05.000Z',
     })
-    const coordinator = makeCoordinator(true)
-    autoAdvanceScan(coordinator)
+    makeCoordinator()
+    autoAdvanceScan()
     expect(runtime.repo.requestsFor(draftId)).toHaveLength(0)
     expect(runtime.repo.requestsFor(deliveredId)).toHaveLength(1)
     expect(runtime.repo.requestsFor(queuedId)).toHaveLength(1)
   })
 
   it('auto-requeues blocked requirements whether or not a quota was configured', async () => {
-    const coordinator = makeCoordinator(true)
+    runtime.close()
+    runtime = makeRuntime(true)
+    makeCoordinator()
 
     const failedId = submit()
     approveWithPlan(failedId)
@@ -353,18 +362,18 @@ describe('auto advance requests', () => {
       })
     }
 
-    autoAdvanceScan(coordinator)
+    autoAdvanceScan()
     expect(runtime.repo.requestsFor(failedId)).toHaveLength(1)
-    expect(runtime.repo.requestsFor(failedId)[0]?.source).toBe('auto-advance')
+    expect(runtime.repo.requestsFor(failedId)[0]?.source).toBe(autoRetrySource(1))
     expect(runtime.repo.requestsFor(exhaustedId)).toHaveLength(1)
-    expect(runtime.repo.requestsFor(exhaustedId)[0]?.source).toBe('auto-advance')
+    expect(runtime.repo.requestsFor(exhaustedId)[0]?.source).toBe(autoRetrySource(1))
   })
 
   it('keeps the last error instead of crashing when a scan fails', async () => {
     runtime.repo.claimNextRequest = () => {
       throw new Error('claim failed')
     }
-    const coordinator = makeCoordinator(false)
+    const coordinator = makeCoordinator()
     await coordinator.start()
     await coordinator.kick()
     expect(coordinator.snapshot().lastError).toContain('claim failed')

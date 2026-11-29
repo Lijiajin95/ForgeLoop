@@ -1,15 +1,16 @@
 import { asRecord } from '../domain/json.js'
 import type { ForgeLoopConfig } from '../config.js'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { errorMessage } from '../domain/errors.js'
 import { parseReliabilityWindow } from '../domain/reliability.js'
 import { attentionView, BOARD_MAX_LIMIT } from './board.js'
 import type { Coordinator } from './coordinator.js'
 import type { ForgeLoopRuntime } from './service.js'
-import { extendWorkBudget } from './budget.js'
-import { grantFailureRounds } from './grants.js'
 import { resolveCommitment } from './commitment-decisions.js'
 import { buildIdentity } from './identity.js'
 import { loadLibrary } from './library-docs.js'
+import { loadTaxonomy } from './library-taxonomy.js'
 import { libraryRebuildOf } from './library-rebuild-registry.js'
 import { deliveryMetricsSnapshot, recordHumanIntervention } from './delivery-metrics.js'
 
@@ -20,17 +21,12 @@ const BOARD_ENDPOINTS = [
   'session',
   'task',
   'execution',
-  'plan',
-  'approve',
   'advance',
   'verify',
   'requeue',
-  'extend-budget',
-  'grant-rounds',
   'retry-analysis',
   'resolve-commitment',
   'build',
-  'deploy',
   'deployments',
   'deployment',
   'deployment-intent',
@@ -357,27 +353,69 @@ function handleLibrary(context: BoardContext): Response {
   }
   try {
     const loaded = loadLibrary(projectPath)
+    const taxonomy = loadTaxonomy(projectPath)
+    const assignmentById = new Map(taxonomy.assignments.map((item) => [item.entryId, item]))
+    let rebuild: Record<string, unknown> | null = null
+    try {
+      const latest = context.runtime.repo.libraryRebuildStore.latestDone(context.config.project)
+      if (latest) rebuild = readRebuildReport(latest.reportPath)
+    } catch {
+      rebuild = null
+    }
     return boardResponse({
       ok: true,
       value: {
-        entries: loaded.entries.map((item) => ({
-          id: item.entry.id,
-          title: item.entry.title,
-          status: item.entry.status,
-          topics: item.entry.topics,
-          summary: item.entry.summary,
-          always: item.entry.always,
-          path: item.entry.path,
-          ref: item.entry.ref,
-          source: item.entry.source,
-          updatedAt: item.entry.updatedAt,
-          bytes: item.bytes,
-        })),
+        entries: loaded.entries.map((item) => {
+          const assignment = assignmentById.get(item.entry.id)
+          return {
+            id: item.entry.id,
+            title: item.entry.title,
+            status: item.entry.status,
+            topics: item.entry.topics,
+            summary: item.entry.summary,
+            always: item.entry.always,
+            path: item.entry.path,
+            ref: item.entry.ref,
+            source: item.entry.source,
+            updatedAt: item.entry.updatedAt,
+            bytes: item.bytes,
+            domain: assignment?.domain ?? '',
+            type: assignment?.type ?? '',
+            crossRefs: assignment?.crossRefs ?? [],
+          }
+        }),
         warnings: loaded.warnings,
+        taxonomy: {
+          nodes: taxonomy.nodes,
+          unclassified:
+            taxonomy.assignments.length < loaded.entries.length
+              ? loaded.entries.map((item) => item.entry.id).filter((id) => !assignmentById.has(id))
+              : [],
+        },
+        rebuild,
       },
     })
   } catch (error) {
     return boardResponse(boardFailure('bad_request', `需求库不可用：${errorMessage(error)}`), 400)
+  }
+}
+
+function readRebuildReport(reportPath: string): Record<string, unknown> | null {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(join(reportPath, 'run.json'), 'utf8'))
+    const record = asRecord(raw)
+    if (!record) return null
+    return {
+      runId: record.runId,
+      domains: record.domains,
+      mergeSuggestions: record.mergeSuggestions,
+      unclassifiedEntries: record.unclassifiedEntries,
+      invalidCandidates: Array.isArray(record.invalidCandidates)
+        ? record.invalidCandidates.length
+        : 0,
+    }
+  } catch {
+    return null
   }
 }
 
@@ -459,44 +497,6 @@ function handleLibraryRebuildConfirm(body: BoardBody | null, context: BoardConte
   }
 }
 
-function handlePlan(body: BoardBody | null, context: BoardContext): Response {
-  const { runtime, config } = context
-  const reqId = text(body?.reqId)
-  if (!reqId) return boardResponse(boardFailure('bad_request', '重新生成任务包需要 reqId'), 400)
-  const sessionId = text(body?.sessionId)
-  const reason = text(body?.reason)
-  const result = runtime.requestOperation({
-    reqId,
-    action: 'plan',
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}:plan`,
-    ...(body?.confirmPlanChange === true ? { confirmPlanChange: true } : {}),
-    ...(reason ? { reason } : {}),
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
-}
-function handleApprove(body: BoardBody | null, context: BoardContext): Response {
-  const { runtime, config } = context
-  const reqId = text(body?.reqId)
-  const planVersion = typeof body?.planVersion === 'number' ? body.planVersion : Number.NaN
-  if (!reqId || !Number.isInteger(planVersion) || planVersion < 1) {
-    return boardResponse(boardFailure('bad_request', '批准需要 reqId 与正整数 planVersion'), 400)
-  }
-  const sessionId = text(body?.sessionId)
-  const result = runtime.approvePlan({
-    reqId,
-    planVersion,
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}:plan-v${planVersion}`,
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
-}
 function handleAdvance(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
   const reqId = text(body?.reqId)
@@ -529,22 +529,6 @@ function handleVerify(body: BoardBody | null, context: BoardContext): Response {
     result.ok ? 200 : 409,
   )
 }
-function handleGrantRounds(body: BoardBody | null, context: BoardContext): Response {
-  const { runtime, config } = context
-  const reqId = text(body?.reqId)
-  if (!reqId) return boardResponse(boardFailure('bad_request', '追加授权需要 reqId'), 400)
-  const sessionId = text(body?.sessionId)
-  const result = grantFailureRounds(runtime.repo, {
-    reqId,
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}:grant-rounds`,
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
-}
-
 function readCommitmentDecision(body: BoardBody | null): 'revise' | 'replace' | 'reject' | null {
   return body?.decision === 'revise' || body?.decision === 'replace' || body?.decision === 'reject'
     ? body.decision
@@ -575,24 +559,6 @@ function handleResolveCommitment(body: BoardBody | null, context: BoardContext):
       ...(textOrUndefined(body?.decisionId) ? { decisionId: text(body?.decisionId) } : {}),
     },
   )
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
-}
-
-function handleExtendBudget(body: BoardBody | null, context: BoardContext): Response {
-  const { runtime, config } = context
-  const reqId = text(body?.reqId)
-  if (!reqId) return boardResponse(boardFailure('bad_request', '延长工时需要 reqId'), 400)
-  const seconds = Number(body?.seconds)
-  const sessionId = text(body?.sessionId)
-  const result = extendWorkBudget(runtime.repo, {
-    reqId,
-    seconds,
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}:extend-budget`,
-  })
   return boardResponse(
     result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
     result.ok ? 200 : 409,
@@ -638,25 +604,6 @@ async function handleBuild(body: BoardBody | null, context: BoardContext): Promi
     reqId,
     by: config.owner,
     ...(version ? { version } : {}),
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
-}
-async function handleDeploy(body: BoardBody | null, context: BoardContext): Promise<Response> {
-  const { runtime, config } = context
-  const reqId = text(body?.reqId)
-  const targetProfile = text(body?.targetProfile)
-  if (!reqId || !targetProfile) {
-    return boardResponse(boardFailure('bad_request', '上线核对需要 reqId 与 targetProfile'), 400)
-  }
-  const sessionId = text(body?.sessionId)
-  const result = await runtime.verifyDeployment({
-    reqId,
-    targetProfile,
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}:deploy`,
   })
   return boardResponse(
     result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
@@ -809,25 +756,15 @@ function handleLegacyWrite(
   endpoint: unknown,
   context: BoardContext,
 ): Response | Promise<Response> | null {
-  if (endpoint === 'plan') return handlePlan(body, context)
-
-  if (endpoint === 'approve') return handleApprove(body, context)
-
   if (endpoint === 'advance') return handleAdvance(body, context)
 
   if (endpoint === 'verify') return handleVerify(body, context)
 
   if (endpoint === 'requeue') return handleRequeue(body, context)
 
-  if (endpoint === 'extend-budget') return handleExtendBudget(body, context)
-
-  if (endpoint === 'grant-rounds') return handleGrantRounds(body, context)
-
   if (endpoint === 'retry-analysis') return handleRetryAnalysis(body, context)
 
   if (endpoint === 'build') return handleBuild(body, context)
-
-  if (endpoint === 'deploy') return handleDeploy(body, context)
 
   if (endpoint === 'retry') return handleRetry(body, context)
 

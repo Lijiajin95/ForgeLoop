@@ -1,11 +1,8 @@
 import { asRecord } from '../domain/json.js'
 import { bestEffort } from './best-effort.js'
 import { randomUUID } from 'node:crypto'
-
-const AUTO_RETRY_SOURCE = 'auto-retry'
-const MAX_TRANSIENT_REQUEST_RETRIES = 3
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { evidenceDir, planReviewDir, recordsPath, sessionsDir, workspaceDir } from '../config.js'
 import { Database } from '../records/db.js'
@@ -31,14 +28,12 @@ import {
 import { candidateIdentityOf, sha256OfText } from '../domain/delivery.js'
 import { formatCommitMessage } from '../domain/commit-message.js'
 import { retryDecision } from '../domain/retry-policy.js'
+import { autoRetryAttempt, autoRetrySource } from '../domain/auto-retry.js'
 import {
-  MAX_AUTO_RETRIES,
-  autoRetryAttempt,
-  autoRetryDelayMs,
-  autoRetrySource,
-  humanBlockedReason,
-  retryableFailureStage,
-} from '../domain/auto-retry.js'
+  autoQueueDecision,
+  type AutoQueueDecision,
+  type AutoQueueFacts,
+} from '../domain/auto-queue.js'
 import {
   ACCEPTED,
   ACTION_VERIFY,
@@ -94,9 +89,9 @@ import { requirementDetailExtras } from './requirement-detail.js'
 import { reliabilityReport, type ReliabilityWindow } from './reliability.js'
 import { runFormalTest } from './formal-test.js'
 import { planReviewPrompt, requirementContext, requirementReviewPrompt } from './prompts.js'
+import { createCiGate, readGithubChecks } from './ci-gate.js'
 import { requestSource, requestView } from './execution-views.js'
 import { LegacyVerification } from './legacy-verification.js'
-import { TaskDelivery, type DeliverInput, type DeliverOutcome } from './task-delivery.js'
 import { TaskViews } from './task-views.js'
 import { VerificationPipeline } from './verification-pipeline.js'
 import { CandidatePipeline } from './candidate-pipeline.js'
@@ -151,7 +146,6 @@ export class ForgeLoopRuntime {
   private readonly candidatePipeline: CandidatePipeline
   private readonly verificationPipeline: VerificationPipeline
   private readonly taskViews: TaskViews
-  private readonly taskDelivery: TaskDelivery
   private readonly legacyVerification: LegacyVerification
   private readonly sessionRouting: SessionRouting
   private readonly verificationChecks: VerificationCheckRegistry
@@ -211,9 +205,7 @@ export class ForgeLoopRuntime {
       config: this.config,
       repo: this.repo,
       now: () => this.now(),
-      recordRun: (reqId, plan, task, outcome) => {
-        this.recordRun(reqId, plan, task, outcome)
-      },
+      recordRun: this.recordRun.bind(this),
       previousTaskFailure: (reqId, planVersion, taskId) =>
         this.previousTaskFailure(reqId, planVersion, taskId),
       formalTest: this.formalTest,
@@ -225,56 +217,33 @@ export class ForgeLoopRuntime {
     this.legacyVerification = new LegacyVerification({
       config: this.config,
       repo: this.repo,
-      now: () => this.now(),
-      charge: (reqId, started) => {
-        this.charge(reqId, started)
-      },
+      now: this.now.bind(this),
+      charge: this.charge.bind(this),
       openAgent: async (request) => await this.openAgent(request),
       checks: this.verificationChecks,
     })
     this.verificationPipeline = new VerificationPipeline({
       config: this.config,
       repo: this.repo,
-      now: () => this.now(),
-      charge: (reqId, started) => {
-        this.charge(reqId, started)
-      },
+      now: this.now.bind(this),
+      charge: this.charge.bind(this),
       runner: this.runner,
       formalTest: this.formalTest,
       ctx: this.ctx,
-      candidateIdentity: (plan, artifacts) => this.candidateIdentity(plan, artifacts),
-      requireAuthorizedPlan: (reqId) => this.requireAuthorizedPlan(reqId),
+      candidateIdentity: this.candidateIdentity.bind(this),
+      requireAuthorizedPlan: this.requireAuthorizedPlan.bind(this),
       applyDiffFile,
-      reopenDeliveredTasks: (input) => this.reopenDeliveredTasks(input),
-      verificationBaseline: (analysis) => this.verificationBaseline(analysis),
-      remainingFailureRounds: (reqId) => this.remainingFailureRounds(reqId),
-      openBlackBoxSession: (input) => this.legacyVerification.openVerification(input),
-      verifyCandidateBlackBox: (input) => this.legacyVerification.verifyCandidate(input),
+      openBlackBoxSession: this.legacyVerification.openVerification.bind(this.legacyVerification),
+      verifyCandidateBlackBox: this.legacyVerification.verifyCandidate.bind(
+        this.legacyVerification,
+      ),
     })
     this.taskViews = new TaskViews({
       config: this.config,
       repo: this.repo,
       now: () => this.now(),
-      remainingFailureRounds: (reqId) => this.remainingFailureRounds(reqId),
-      retryEligibility: (reqId, planVersion, taskId) =>
-        this.retryEligibility(reqId, planVersion, taskId),
-    })
-    this.taskDelivery = new TaskDelivery({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
-      charge: (reqId, started) => {
-        this.charge(reqId, started)
-      },
-      runner: this.runner,
-      formalTest: this.formalTest,
-      ctx: this.ctx,
-      recordRun: (reqId, plan, task, outcome) => {
-        this.recordRun(reqId, plan, task, outcome)
-      },
-      previousTaskFailure: (reqId, planVersion, taskId) =>
-        this.previousTaskFailure(reqId, planVersion, taskId),
-      applyDiffFile,
+      remainingFailureRounds: this.remainingFailureRounds.bind(this),
+      retryEligibility: this.retryEligibility.bind(this),
     })
     this.sessionRouting = new SessionRouting({
       config: this.config,
@@ -290,17 +259,20 @@ export class ForgeLoopRuntime {
       now: () => this.now(),
       issues: this.issues,
       executionDev: this.executionDev,
-      recordRun: (reqId, plan, task, outcome) => {
-        this.recordRun(reqId, plan, task, outcome)
-      },
+      recordRun: this.recordRun.bind(this),
       verificationPipeline: this.verificationPipeline,
       legacyVerification: this.legacyVerification,
-      deliverTask: async (input) => await this.deliverTask(input),
       devSessions: this.sessionRouting.devSessions,
       orchestrator: this.sessionRouting.orchestrator,
-      currentAdmission: (reqId) => this.currentAdmission(reqId),
-      requireAuthorizedPlan: (reqId) => this.requireAuthorizedPlan(reqId),
-      remainingFailureRounds: (reqId) => this.remainingFailureRounds(reqId),
+      currentAdmission: this.currentAdmission.bind(this),
+      requireAuthorizedPlan: this.requireAuthorizedPlan.bind(this),
+      remainingFailureRounds: this.remainingFailureRounds.bind(this),
+      ciGate: createCiGate({
+        ci: this.config.ci,
+        readChecks: (repo, sha) => readGithubChecks(repo, sha, this.config.projectPath),
+        now: () => Date.now(),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      }),
     })
     this.executionPlan = new ExecutionPlan({
       config: this.config,
@@ -320,7 +292,6 @@ export class ForgeLoopRuntime {
       repo: this.repo,
       now: () => this.now(),
       validateBuildMaterials: (input) => this.buildMaterials.validateBuildMaterials(input),
-      requireAuthorizedPlan: (reqId) => this.requireAuthorizedPlan(reqId),
       currentAdmission: (reqId) => this.currentAdmission(reqId),
       candidateIdentity: (plan, artifacts) => this.candidateIdentity(plan, artifacts),
       statusBoard: (limit, query) => this.statusBoard(limit, query),
@@ -835,8 +806,13 @@ ${answer}`
     reason?: string
   }): OperationResult | null {
     if (input.action !== 'plan') return null
+    const requirement = this.repo.getRequirement(input.reqId)
     const latestPlan = this.repo.latestTaskPlan(input.reqId)
-    const frozen = latestPlan ? this.repo.planApproval(input.reqId, latestPlan.planVersion) : null
+    const current =
+      requirement !== null &&
+      latestPlan !== null &&
+      latestPlan.requirementVersion === requirement.versions.length
+    const frozen = current ? this.repo.planApproval(input.reqId, latestPlan.planVersion) : null
     if (!frozen) return null
     if (input.confirmPlanChange !== true) {
       return fail(
@@ -855,7 +831,9 @@ ${answer}`
     requirement: Requirement,
   ): { ok: true; planVersion: number } | { ok: false; result: OperationResult } {
     const latestPlan = this.repo.latestTaskPlan(input.reqId)
-    if (latestPlan && latestPlan.requirementVersion !== requirement.versions.length) {
+    const planCurrent =
+      latestPlan !== null && latestPlan.requirementVersion === requirement.versions.length
+    if (latestPlan && !planCurrent && input.action === ACTION_VERIFY) {
       return {
         ok: false,
         result: fail(
@@ -894,7 +872,7 @@ ${answer}`
         }
       }
     }
-    return { ok: true, planVersion: latestPlan?.planVersion ?? 0 }
+    return { ok: true, planVersion: planCurrent ? latestPlan.planVersion : 0 }
   }
 
   private missingDeliveryTasks(reqId: string, plan: TaskPlan): string[] {
@@ -1014,48 +992,6 @@ ${answer}`
     })
   }
 
-  private reopenDeliveredTasks(input: {
-    reqId: string
-    plan: TaskPlan
-    identity: string
-    reason: string
-  }): Array<{ taskId: string; attempt: number; archivedPath: string }> {
-    const archived: Array<{ taskId: string; attempt: number; archivedPath: string }> = []
-    for (const task of input.plan.tasks) {
-      const artifact = this.repo.taskArtifact(input.reqId, input.plan.planVersion, task.taskId)
-      if (!artifact) continue
-      const evidence = this.repo.evidence(input.reqId, input.plan.planVersion, task.taskId)
-      const taskDir = evidence
-        ? dirname(evidence.candidatePath)
-        : evidenceDir(this.config, input.reqId, input.plan.planVersion, task.taskId)
-      const attempt =
-        this.repo.archivedArtifacts(input.reqId, input.plan.planVersion, task.taskId).length + 1
-      const archiveRoot = join(dirname(taskDir), `${task.taskId}.history`)
-      const archivedPath = join(
-        archiveRoot,
-        `attempt-${attempt}-${artifact.candidateSha256.slice(0, 12) || 'empty'}`,
-      )
-      if (existsSync(taskDir)) {
-        mkdirSync(archiveRoot, { recursive: true })
-        cpSync(taskDir, archivedPath, { recursive: true })
-      }
-      this.repo.recordArchivedArtifact({
-        artifact,
-        attempt,
-        archivedAt: this.now(),
-        archivedPath,
-        reason: input.reason,
-      })
-      this.repo.deleteTaskDeliveryRecords(input.reqId, input.plan.planVersion, task.taskId)
-      this.recordRun(input.reqId, input.plan, task, {
-        state: TASK_RUN_BLOCKED,
-        reason: `${input.reason}（旧候选 ${artifact.candidateSha256.slice(0, 12)}… 与材料已归档）`,
-      })
-      archived.push({ taskId: task.taskId, attempt, archivedPath })
-    }
-    return archived
-  }
-
   private retryEligibility(
     reqId: string,
     planVersion: number,
@@ -1147,37 +1083,115 @@ ${answer}`
     return Number.POSITIVE_INFINITY
   }
 
-  /** 对不需要业务判断的阻塞自动重排推进请求；每需求最多 20 次并指数退避。 */
-  autoRetryBlocked(now = this.now()): string[] {
-    const queued: string[] = []
+  /**
+   * 单一自动排队入口：正常推进、可安全重试的阻塞与瞬态失败共用候选判定、退避和请求身份。
+   */
+  autoQueueRequests(now = this.now()): string[] {
     const at = Date.parse(now)
+    const queued: string[] = []
     for (const requirement of this.repo.listRequirements(this.config.project)) {
-      if (requirement.status !== 'blocked') continue
-      if (this.repo.activeStop(requirement.reqId)) continue
-      if (humanBlockedReason(requirement.blockedReason)) continue
-      const rounds = this.repo.failureRounds(requirement.reqId)
-      const latest = rounds[rounds.length - 1]
-      if (!latest || !retryableFailureStage(latest.stage)) continue
-      const requests = this.repo.requestsFor(requirement.reqId)
-      if (requests.some((request) => ['pending', 'claimed'].includes(request.state))) continue
-      let attempts = 0
-      let lastAt = Date.parse(latest.occurredAt)
-      for (const request of requests) {
-        if (autoRetryAttempt(request.source) === null) break
-        attempts += 1
-        lastAt = Math.max(lastAt, Date.parse(request.createdAt))
-      }
-      if (attempts >= MAX_AUTO_RETRIES) continue
-      if (!Number.isFinite(at) || at < lastAt + autoRetryDelayMs(attempts)) continue
-      const outcome = this.requestOperation({
-        reqId: requirement.reqId,
-        action: 'advance',
-        by: 'system:auto-retry',
-        source: autoRetrySource(attempts + 1),
-      })
-      if (outcome.ok) queued.push(requirement.reqId)
+      const decision = autoQueueDecision(this.autoQueueFacts(requirement, at))
+      if (!decision) continue
+      if (this.recordAutoQueueRequest(requirement, decision, now)) queued.push(requirement.reqId)
     }
     return queued
+  }
+
+  private autoQueueFacts(requirement: Requirement, now: number): AutoQueueFacts {
+    const requests = this.repo.requestsFor(requirement.reqId)
+    const plan = this.repo.latestTaskPlan(requirement.reqId)
+    const rounds = this.repo.failureRounds(requirement.reqId)
+    const latestRound = rounds[rounds.length - 1]
+    const latest = requests[requests.length - 1]
+    let attempts = 0
+    let lastCreatedAt = 0
+    for (const request of requests) {
+      if (autoRetryAttempt(request.source) === null) continue
+      attempts += 1
+      lastCreatedAt = Math.max(lastCreatedAt, Date.parse(request.createdAt) || 0)
+    }
+    return {
+      autoAdvance: this.config.autoAdvance,
+      status: requirement.status,
+      blockedReason: requirement.blockedReason,
+      requirementVersion: requirement.versions.length,
+      versionCreatedAt: requirement.versions[requirement.versions.length - 1]?.createdAt ?? '',
+      terminal: isTerminal(requirement.status),
+      activeStop: this.repo.activeStop(requirement.reqId) !== null,
+      inFlight: requests.some((request) => ['pending', 'claimed'].includes(request.state)),
+      sideEffectPending: this.sideEffectPending(requirement.reqId),
+      sessionBusy:
+        requirement.status === AWAITING_DEV_SESSION &&
+        !this.sessionRouting.idleForRequirement(requirement.reqId, requirement.versions.length),
+      latestFailureStage: latestRound?.stage ?? null,
+      latestFailureAt: latestRound?.occurredAt ?? '',
+      lastActivityAt: this.lastActivityAt(requests, plan),
+      authorized: this.requirementAuthorization(requirement.reqId).status === 'authorized',
+      planVersion: plan?.planVersion ?? 0,
+      planCurrent: plan !== null && plan.requirementVersion === requirement.versions.length,
+      latestRequest: latest
+        ? {
+            action: latest.action,
+            state: latest.state,
+            detail: latest.detail,
+            resolvedAt: latest.resolvedAt,
+            planVersion: latest.planVersion,
+          }
+        : null,
+      retryAttempts: attempts,
+      lastRetryCreatedAt: lastCreatedAt,
+      now,
+    }
+  }
+
+  private sideEffectPending(reqId: string): boolean {
+    const pending = new Set([
+      'applying',
+      'applied_pending_verify',
+      'verifying',
+      'rolling_back',
+      'recovery_unknown',
+    ])
+    return this.repo.deploymentStore
+      .deploymentIntentsForRequirement(reqId, 50)
+      .some((intent) => pending.has(intent.state))
+  }
+
+  private lastActivityAt(
+    requests: readonly ServiceRequestRecord[],
+    plan: TaskPlan | null,
+  ): string | null {
+    let latest = ''
+    for (const request of requests) {
+      if (request.resolvedAt && request.resolvedAt > latest) latest = request.resolvedAt
+    }
+    if (!plan) return latest === '' ? null : latest
+    for (const run of this.repo.taskRuns(plan.requirementId, plan.planVersion)) {
+      if (run.updatedAt && run.updatedAt > latest) latest = run.updatedAt
+    }
+    return latest === '' ? null : latest
+  }
+
+  private recordAutoQueueRequest(
+    requirement: Requirement,
+    decision: AutoQueueDecision,
+    now: string,
+  ): boolean {
+    try {
+      this.repo.recordRequest({
+        requestId: `rq-${randomUUID()}`,
+        reqId: requirement.reqId,
+        project: this.config.project,
+        planVersion: decision.planVersion,
+        action: decision.action,
+        requestedBy: decision.retry ? 'system:auto-retry' : 'coordinator:auto-advance',
+        source: decision.retry ? autoRetrySource(decision.attempt) : 'auto-advance',
+        now,
+      })
+      return true
+    } catch {
+      return false
+    }
   }
 
   private admitRequirement(
@@ -1231,93 +1245,6 @@ ${answer}`
         : this.repo.latestPlanApproval(reqId),
       admission: this.repo.latestAdmission(reqId),
     })
-  }
-
-  autoRetryTransientRequest(input: {
-    reqId: string
-    project: string
-    planVersion: number
-    action: string
-  }): boolean {
-    const attempted = this.repo
-      .requestsFor(input.reqId)
-      .filter((request) => request.source === AUTO_RETRY_SOURCE).length
-    if (attempted >= MAX_TRANSIENT_REQUEST_RETRIES) return false
-    const recorded = this.repo.recordRequest({
-      requestId: `rq-${randomUUID()}`,
-      reqId: input.reqId,
-      project: input.project,
-      planVersion: input.planVersion,
-      action: input.action,
-      requestedBy: 'coordinator:auto-retry',
-      source: AUTO_RETRY_SOURCE,
-      now: this.now(),
-    })
-    return recorded.created
-  }
-
-  autoAdvanceRequests(now = this.now()): string[] {
-    const queued: string[] = []
-    for (const requirement of this.repo.listRequirements(this.config.project)) {
-      if (!this.autoQueueCandidate(requirement)) continue
-      if (
-        requirement.status === AWAITING_DEV_SESSION &&
-        !this.sessionRouting.idleForRequirement(requirement.reqId, requirement.versions.length)
-      ) {
-        continue
-      }
-      const admission = this.currentAdmission(requirement.reqId)
-      const plan = this.repo.latestTaskPlan(requirement.reqId)
-      const approval = plan ? this.repo.planApproval(requirement.reqId, plan.planVersion) : null
-      if (!admission && !approval) continue
-      if (plan && plan.requirementVersion !== requirement.versions.length) continue
-      if (!this.advanceAllowed(requirement, admission, plan)) continue
-      if (this.recordAutoAdvance(requirement, plan, now)) queued.push(requirement.reqId)
-    }
-    return queued
-  }
-
-  private autoQueueCandidate(requirement: Requirement): boolean {
-    if (isTerminal(requirement.status)) return false
-    if (this.repo.activeStop(requirement.reqId)) return false
-    return !this.repo
-      .requestsFor(requirement.reqId)
-      .some((request) => ['pending', 'claimed'].includes(request.state))
-  }
-
-  private advanceAllowed(
-    requirement: Requirement,
-    admission: ReturnType<ForgeLoopRuntime['currentAdmission']>,
-    plan: TaskPlan | null,
-  ): boolean {
-    if (requirement.status !== 'blocked') {
-      if (AUTO_ADVANCE_STATUSES.has(requirement.status)) return true
-      return (
-        requirement.status === APPROVED &&
-        admission !== null &&
-        this.remainingFailureRounds(requirement.reqId) > 0
-      )
-    }
-    if (!admission) return this.retryDecisionFor(requirement.reqId).allowed
-    return plan !== null && this.remainingFailureRounds(requirement.reqId) > 0
-  }
-
-  private recordAutoAdvance(requirement: Requirement, plan: TaskPlan | null, now: string): boolean {
-    try {
-      this.repo.recordRequest({
-        requestId: `rq-${randomUUID()}`,
-        reqId: requirement.reqId,
-        project: this.config.project,
-        planVersion: plan?.planVersion ?? 0,
-        action: 'advance',
-        requestedBy: 'coordinator:auto-advance',
-        source: 'auto-advance',
-        now,
-      })
-      return true
-    } catch {
-      return false
-    }
   }
 
   runVerificationCheck(
@@ -1483,15 +1410,6 @@ ${answer}`
     artifactSha256?: string
   }): OperationResult {
     return this.candidatePipeline.accept(input)
-  }
-
-  async verifyDeployment(input: {
-    reqId: string
-    targetProfile: string
-    by: string
-    source: string
-  }): Promise<OperationResult> {
-    return await this.candidatePipeline.verifyDeployment(input)
   }
 
   private candidateIdentity(
@@ -1782,17 +1700,29 @@ ${answer}`
         signal,
       )
       if (verification.state === 'repair') {
-        return this.currentAdmission(request.reqId)
-          ? this.advancePipeline.executeContinuousAdvance(request.reqId, signal, request.requestId)
-          : this.advancePipeline.executeAdvance(request.reqId, signal, request.requestId)
+        if (!this.currentAdmission(request.reqId)) {
+          return {
+            state: 'failed',
+            detail: '需求未准入；旧逐任务执行已停用，请先完成系统准入',
+          }
+        }
+        return this.advancePipeline.executeContinuousAdvance(
+          request.reqId,
+          signal,
+          request.requestId,
+        )
       }
       return verification.state === 'done'
         ? { state: 'done' as const, detail: verification.detail }
         : { state: verification.state, detail: verification.detail }
     }
-    return this.currentAdmission(request.reqId)
-      ? this.advancePipeline.executeContinuousAdvance(request.reqId, signal, request.requestId)
-      : this.advancePipeline.executeAdvance(request.reqId, signal, request.requestId)
+    if (!this.currentAdmission(request.reqId)) {
+      return {
+        state: 'failed',
+        detail: '需求未准入；旧逐任务执行已停用，请先完成系统准入',
+      }
+    }
+    return this.advancePipeline.executeContinuousAdvance(request.reqId, signal, request.requestId)
   }
 
   private async reviewPlan(
@@ -1923,32 +1853,11 @@ ${answer}`
     }
   }
 
-  private verificationBaseline(analysis: RequirementAnalysis): PlanReview {
-    const criteria = analysis.acceptanceCriteria
-    const scenarios = analysis.scenarios.map((scenario, index) => ({
-      scenario,
-      acceptanceCriterion: criteria[index] ?? criteria[0] ?? scenario,
-      method: '测试 Agent 在独立候选上设计并执行自动化测试，逐项核对业务结果与证据',
-      required: true,
-    }))
-    return {
-      verdict: 'pass',
-      blocking: [],
-      findings: [],
-      summary: '由产品 Agent 的需求说明生成验证基线；不构成对人类批准的替代',
-      verificationPlan: scenarios,
-    }
-  }
-
   private authorizedPlan(plan: TaskPlan, source: string): TaskPlan {
     return {
       ...plan,
       tasks: plan.tasks.map((task) => ({ ...task, authorizationSource: source })),
     }
-  }
-
-  private async deliverTask(input: DeliverInput): Promise<DeliverOutcome> {
-    return this.taskDelivery.deliver(input)
   }
 
   private previousTaskFailure(reqId: string, planVersion: number, taskId: string): string {

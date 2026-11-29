@@ -86,9 +86,16 @@ export async function verifyInstalledFiles(
     : { ok: false, detail: issues.join('；') }
 }
 
+function identityArtifact(recorded: unknown, expected: string): { ok: boolean; note: string } {
+  if (expected === '') return { ok: true, note: '' }
+  const actual = typeof recorded === 'string' ? recorded : ''
+  if (actual === expected) return { ok: true, note: '' }
+  return { ok: false, note: `；运行包摘要 ${actual || '未登记'} 与候选包 ${expected} 不一致` }
+}
+
 export async function inspectRuntimeIdentity(
   installedRoot: string,
-  build: { readonly packageVersion: string },
+  build: { readonly packageVersion: string; readonly artifactSha256?: string },
 ): Promise<{ id: string; ok: boolean; detail: string } | null> {
   const identityPath = join(installedRoot, 'runtime-identity.json')
   if (!existsSync(identityPath)) return null
@@ -98,6 +105,7 @@ export async function inspectRuntimeIdentity(
     const alive = processAlive(pid)
     const indexHash = sha256OfBytes(await readFile(join(installedRoot, 'lib/index.js')))
     const serviceHash = sha256OfBytes(await readFile(join(installedRoot, 'lib/runtime/service.js')))
+    const artifact = identityArtifact(identity.artifactSha256, build.artifactSha256 ?? '')
     return {
       id: 'running_identity',
       ok:
@@ -105,8 +113,9 @@ export async function inspectRuntimeIdentity(
         identity.version === build.packageVersion &&
         alive &&
         identity.indexSha256 === indexHash &&
-        identity.serviceSha256 === serviceHash,
-      detail: `运行身份 pid=${pid || '未知'}，入口摘要 ${typeof identity.indexSha256 === 'string' ? identity.indexSha256 : ''}，服务摘要 ${typeof identity.serviceSha256 === 'string' ? identity.serviceSha256 : ''}`,
+        identity.serviceSha256 === serviceHash &&
+        artifact.ok,
+      detail: `运行身份 pid=${pid || '未知'}，入口摘要 ${typeof identity.indexSha256 === 'string' ? identity.indexSha256 : ''}，服务摘要 ${typeof identity.serviceSha256 === 'string' ? identity.serviceSha256 : ''}${artifact.note}`,
     }
   } catch {
     return { id: 'running_identity', ok: false, detail: '运行身份文件无法解析' }

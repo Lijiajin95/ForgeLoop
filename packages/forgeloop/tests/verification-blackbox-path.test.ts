@@ -98,6 +98,10 @@ function harness(
     setStatus: (_reqId: string, status: string) => {
       statuses.push(status)
     },
+    verifications: {
+      beginPreparation: () => undefined,
+      updatePreparation: () => undefined,
+    },
     nextVerificationAttempt: () => ({ attemptNumber: 1, previousAttemptId: '' }),
   } as unknown as Repository
   const config = resolveConfig(

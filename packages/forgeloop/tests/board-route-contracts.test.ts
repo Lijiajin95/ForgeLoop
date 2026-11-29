@@ -535,148 +535,6 @@ describe('deployment actions', () => {
 })
 
 describe('owner write endpoints', () => {
-  it('rejects every action without its required identities with an exact message', async () => {
-    const { fetch } = setup()
-    const cases: Array<[Record<string, unknown>, string]> = [
-      [{ endpoint: 'plan' }, '重新生成任务包需要 reqId'],
-      [{ endpoint: 'advance' }, '推进需要 reqId'],
-      [{ endpoint: 'verify' }, '独立测试需要 reqId'],
-      [{ endpoint: 'requeue' }, '重新执行需要 reqId'],
-      [{ endpoint: 'retry-analysis' }, '重新分析需要 reqId'],
-      [{ endpoint: 'build' }, '构建候选需要 reqId'],
-      [{ endpoint: 'accept' }, '验收需要 reqId'],
-      [{ endpoint: 'cancel' }, '取消需要 reqId'],
-      [{ endpoint: 'stop' }, '停止需要 reqId'],
-      [{ endpoint: 'extend-budget' }, '延长工时需要 reqId'],
-      [{ endpoint: 'grant-rounds' }, '追加授权需要 reqId'],
-      [{ endpoint: 'deploy' }, '上线核对需要 reqId 与 targetProfile'],
-      [{ endpoint: 'deploy', reqId: 'r1' }, '上线核对需要 reqId 与 targetProfile'],
-      [{ endpoint: 'deploy', targetProfile: 'p1' }, '上线核对需要 reqId 与 targetProfile'],
-      [{ endpoint: 'approve', planVersion: 1 }, '批准需要 reqId 与正整数 planVersion'],
-      [{ endpoint: 'retry', planVersion: 1 }, '重试需要 reqId、taskId 与正整数 planVersion'],
-      [
-        { endpoint: 'retry', reqId: 'r1', planVersion: 1 },
-        '重试需要 reqId、taskId 与正整数 planVersion',
-      ],
-      [
-        { endpoint: 'retry', taskId: 't1', planVersion: 1 },
-        '重试需要 reqId、taskId 与正整数 planVersion',
-      ],
-    ]
-    for (const [body, message] of cases) {
-      expect(await post(fetch, body), JSON.stringify(body)).toEqual(
-        failure(400, 'bad_request', message),
-      )
-    }
-  })
-
-  it('rejects malformed plan versions for approve and retry', async () => {
-    const { fetch } = setup()
-    for (const planVersion of [0, 1.5, '1', undefined]) {
-      expect(
-        await post(fetch, { endpoint: 'approve', reqId: 'r1', planVersion }),
-        String(planVersion),
-      ).toEqual(failure(400, 'bad_request', '批准需要 reqId 与正整数 planVersion'))
-      expect(
-        await post(fetch, { endpoint: 'retry', reqId: 'r1', taskId: 't1', planVersion }),
-        String(planVersion),
-      ).toEqual(failure(400, 'bad_request', '重试需要 reqId、taskId 与正整数 planVersion'))
-    }
-  })
-
-  it('submits owner decisions with the plan action source', async () => {
-    const { fetch, callsOf } = setup()
-    expect(await post(fetch, { endpoint: 'plan', reqId: 'r1', sessionId: 's1' })).toEqual(ok())
-    expect(callsOf('requestOperation').at(-1)?.input).toEqual({
-      reqId: 'r1',
-      action: 'plan',
-      by: OWNER,
-      source: 'web-decision:s1:plan',
-    })
-    expect(
-      await post(fetch, {
-        endpoint: 'plan',
-        reqId: 'r1',
-        sessionId: 's1',
-        confirmPlanChange: true,
-        reason: '  范围变更  ',
-      }),
-    ).toEqual(ok())
-    expect(callsOf('requestOperation').at(-1)?.input).toEqual({
-      reqId: 'r1',
-      action: 'plan',
-      by: OWNER,
-      source: 'web-decision:s1:plan',
-      confirmPlanChange: true,
-      reason: '范围变更',
-    })
-    expect(
-      await post(fetch, {
-        endpoint: 'plan',
-        reqId: 'r1',
-        confirmPlanChange: false,
-        reason: '   ',
-      }),
-    ).toEqual(ok())
-    expect(callsOf('requestOperation').at(-1)?.input).toEqual({
-      reqId: 'r1',
-      action: 'plan',
-      by: OWNER,
-      source: 'web-decision:unknown-session:plan',
-    })
-  })
-
-  it('approves a plan with the plan version in the source', async () => {
-    const { fetch, callsOf } = setup()
-    expect((await post(fetch, { endpoint: 'approve', reqId: 'r1', planVersion: 2 })).status).toBe(
-      200,
-    )
-    expect(callsOf('approvePlan').at(-1)?.input).toEqual({
-      reqId: 'r1',
-      planVersion: 2,
-      by: OWNER,
-      source: 'web-decision:unknown-session:plan-v2',
-    })
-  })
-
-  it('maps write failures to 409 with the runtime code', async () => {
-    const { fetch } = setup({
-      results: {
-        requestOperation: { ok: false, code: 'admission_required', message: '缺少准入材料' },
-        approvePlan: { ok: false, code: 'conflict', message: '计划已冻结' },
-        retryAnalysis: { ok: false, code: 'busy', message: '正在执行' },
-        buildCandidate: { ok: false, code: 'not_ready', message: '尚未批准' },
-        verifyDeployment: { ok: false, code: 'bad_request', message: '缺少目标' },
-        retryTask: { ok: false, code: 'not_failed', message: '任务未失败' },
-        accept: { ok: false, code: 'not_delivered', message: '尚未交付' },
-        cancel: { ok: false, code: 'terminal', message: '已终止' },
-        stop: { ok: false, code: 'terminal', message: '已终止' },
-        requeue: { ok: false, code: 'busy', message: '正在执行' },
-      },
-    })
-    const cases: Array<[Record<string, unknown>, string, string]> = [
-      [{ endpoint: 'advance', reqId: 'r1' }, 'admission_required', '缺少准入材料'],
-      [{ endpoint: 'verify', reqId: 'r1' }, 'admission_required', '缺少准入材料'],
-      [{ endpoint: 'requeue', reqId: 'r1' }, 'busy', '正在执行'],
-      [{ endpoint: 'approve', reqId: 'r1', planVersion: 1 }, 'conflict', '计划已冻结'],
-      [{ endpoint: 'plan', reqId: 'r1' }, 'admission_required', '缺少准入材料'],
-      [{ endpoint: 'retry-analysis', reqId: 'r1' }, 'busy', '正在执行'],
-      [{ endpoint: 'build', reqId: 'r1' }, 'not_ready', '尚未批准'],
-      [{ endpoint: 'deploy', reqId: 'r1', targetProfile: 'p1' }, 'bad_request', '缺少目标'],
-      [
-        { endpoint: 'retry', reqId: 'r1', taskId: 't1', planVersion: 1 },
-        'not_failed',
-        '任务未失败',
-      ],
-      [{ endpoint: 'accept', reqId: 'r1' }, 'not_delivered', '尚未交付'],
-      [{ endpoint: 'cancel', reqId: 'r1' }, 'terminal', '已终止'],
-      [{ endpoint: 'stop', reqId: 'r1' }, 'terminal', '已终止'],
-    ]
-    for (const [body, code, message] of cases) {
-      expect(await post(fetch, body), JSON.stringify(body)).toEqual(failure(409, code, message))
-    }
-  })
-
   it('returns normalized success bodies for the remaining owner actions', async () => {
     const { fetch } = setup()
     for (const body of [
@@ -685,12 +543,22 @@ describe('owner write endpoints', () => {
       { endpoint: 'requeue', reqId: 'r1' },
       { endpoint: 'retry-analysis', reqId: 'r1', sessionId: 's1' },
       { endpoint: 'build', reqId: 'r1' },
-      { endpoint: 'deploy', reqId: 'r1', targetProfile: 'p1' },
       { endpoint: 'retry', reqId: 'r1', taskId: 't1', planVersion: 1 },
       { endpoint: 'accept', reqId: 'r1' },
       { endpoint: 'cancel', reqId: 'r1' },
     ]) {
       expect(await post(fetch, body), JSON.stringify(body)).toEqual(ok())
+    }
+  })
+
+  it('rejects removed legacy decision endpoints as unknown', async () => {
+    const { fetch } = setup()
+    for (const endpoint of ['plan', 'approve', 'grant-rounds', 'extend-budget', 'deploy']) {
+      const route = await post(fetch, { endpoint, reqId: 'r1' })
+      expect(route.status, endpoint).toBe(404)
+      expect(route.body).toMatchObject({
+        error: { code: 'not_found', message: `未知的看板端点 ${endpoint}` },
+      })
     }
   })
 
@@ -772,62 +640,6 @@ describe('owner write endpoints', () => {
       results: { stop: { ok: true, code: 'ok', message: 'ok', data: null } },
     })
     expect(await post(fetch, { endpoint: 'stop', reqId: 'r1' })).toEqual(ok({ aborted: true }))
-  })
-
-  it('extends the work budget and grants rounds through the repository', async () => {
-    const extensions: Array<Record<string, unknown>> = []
-    const repository = {
-      getRequirement: () => ({
-        reqId: 'r1',
-        status: 'blocked',
-        blockedReason: '执行工时已用尽；需要延长',
-      }),
-      budget: () => ({ limit: 100, consumedSeconds: 10 }),
-      extendBudget: (_reqId: string, seconds: number) => 100 + seconds,
-      recordBudgetExtension: (input: Record<string, unknown>) => {
-        extensions.push(input)
-      },
-      grantCount: () => 1,
-      appendGrant: () => 2,
-      setStatus: () => undefined,
-    }
-    const { fetch } = setup({ repo: repository })
-    expect(
-      await post(fetch, {
-        endpoint: 'extend-budget',
-        reqId: 'r1',
-        seconds: '3600',
-        sessionId: 's1',
-      }),
-    ).toEqual(ok({ limitSeconds: 3700, consumedSeconds: 10, extendedSeconds: 3600 }))
-    expect(extensions.at(-1)).toMatchObject({
-      reqId: 'r1',
-      seconds: 3600,
-      extendedBy: OWNER,
-      source: 'web-decision:s1:extend-budget',
-    })
-    expect(await post(fetch, { endpoint: 'extend-budget', reqId: 'r1', seconds: 60 })).toEqual(
-      ok({ limitSeconds: 160, consumedSeconds: 10, extendedSeconds: 60 }),
-    )
-    expect(extensions.at(-1)).toMatchObject({
-      reqId: 'r1',
-      seconds: 60,
-      extendedBy: OWNER,
-      source: 'web-decision:unknown-session:extend-budget',
-    })
-    expect(await post(fetch, { endpoint: 'grant-rounds', reqId: 'r1', sessionId: 's1' })).toEqual(
-      ok({ grantCount: 2, addedRounds: 3 }),
-    )
-  })
-
-  it('maps repository refusals for budget and grants to 409', async () => {
-    const { fetch } = setup({ repo: { getRequirement: () => null } })
-    expect(await post(fetch, { endpoint: 'extend-budget', reqId: 'r9', seconds: 60 })).toEqual(
-      failure(409, 'not_found', '未找到需求 r9'),
-    )
-    expect(await post(fetch, { endpoint: 'grant-rounds', reqId: 'r9' })).toEqual(
-      failure(409, 'not_found', '未找到需求 r9'),
-    )
   })
 })
 
@@ -978,90 +790,5 @@ describe('response and attribution contracts', () => {
     )
     expect(badResponse.status).toBe(400)
     expect(badResponse.headers.get('content-type')).toBe('application/json')
-  })
-
-  it('stamps the owner and a session-scoped source on every write action', async () => {
-    const cases: Array<[Record<string, unknown>, string, string, string]> = [
-      [
-        { endpoint: 'plan', reqId: 'r1' },
-        'requestOperation',
-        'web-decision:s1:plan',
-        'web-decision:unknown-session:plan',
-      ],
-      [
-        { endpoint: 'approve', reqId: 'r1', planVersion: 1 },
-        'approvePlan',
-        'web-decision:s1:plan-v1',
-        'web-decision:unknown-session:plan-v1',
-      ],
-      [
-        { endpoint: 'advance', reqId: 'r1' },
-        'requestOperation',
-        'web-decision:s1:advance',
-        'web-decision:unknown-session:advance',
-      ],
-      [
-        { endpoint: 'verify', reqId: 'r1' },
-        'requestOperation',
-        'web-decision:s1:verify',
-        'web-decision:unknown-session:verify',
-      ],
-      [
-        { endpoint: 'requeue', reqId: 'r1' },
-        'requeue',
-        'web-decision:s1',
-        'web-decision:unknown-session',
-      ],
-      [
-        { endpoint: 'retry-analysis', reqId: 'r1' },
-        'retryAnalysis',
-        'web-decision:s1',
-        'web-decision:unknown-session',
-      ],
-      [
-        { endpoint: 'deploy', reqId: 'r1', targetProfile: 'p1' },
-        'verifyDeployment',
-        'web-decision:s1:deploy',
-        'web-decision:unknown-session:deploy',
-      ],
-      [
-        { endpoint: 'retry', reqId: 'r1', taskId: 't1', planVersion: 1 },
-        'retryTask',
-        'web-decision:s1',
-        'web-decision:unknown-session',
-      ],
-      [
-        { endpoint: 'accept', reqId: 'r1' },
-        'accept',
-        'web-decision:s1:accept',
-        'web-decision:unknown-session:accept',
-      ],
-      [
-        { endpoint: 'ops-decide', eventId: 'e1', decision: 'approve' },
-        'opsDecide',
-        'web-decision:s1:ops-approve',
-        'web-decision:unknown-session:ops-approve',
-      ],
-      [
-        { endpoint: 'ops-request-fix', eventId: 'e1' },
-        'opsRequestFix',
-        'web-decision:s1:ops-fix',
-        'web-decision:unknown-session:ops-fix',
-      ],
-    ]
-    for (const [body, method, withSession, withoutSession] of cases) {
-      const first = setup()
-      expect((await post(first.fetch, { ...body, sessionId: 's1' })).status).toBe(200)
-      expect(first.callsOf(method).at(-1)?.input).toMatchObject({
-        by: OWNER,
-        source: withSession,
-      })
-      const second = setup()
-      expect((await post(second.fetch, body)).status).toBe(200)
-      expect(second.callsOf(method).at(-1)?.input).toMatchObject({
-        by: OWNER,
-        source: withoutSession,
-      })
-    }
   })
 })

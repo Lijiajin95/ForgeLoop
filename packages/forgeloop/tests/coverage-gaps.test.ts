@@ -664,7 +664,7 @@ describe('deployment gate acceptance evidence', () => {
     const artifact = { sha256: 'p'.repeat(64), path: '/artifact.tgz', version: '0.0.2' }
     expect(gate(target, artifact, reqId)).toMatchObject({
       ok: false,
-      reason: '无法复核验收所绑定的候选材料，不能继续部署',
+      reason: '验收所绑定的候选材料已变化，旧验收不能用于本次部署',
     })
     expect(gate(target, artifact, '')).toMatchObject({
       ok: false,
@@ -885,5 +885,37 @@ describe('host lock residue and corruption', () => {
     lock.release()
     lock.release()
     expect(lock.acquired).toBe(true)
+  })
+})
+
+describe('runtime surface responses for absent records', () => {
+  it('returns safe empty or failure results', async () => {
+    const dir = root()
+    const { runtime } = runtimeWith(dir)
+    const unknown = 'req-does-not-exist'
+    expect(runtime.statusBoard().requirements).toEqual([])
+    expect(runtime.pendingClarifications('sess-missing')).toEqual([])
+    expect(runtime.openClarifications(unknown)).toBeDefined()
+    expect(runtime.sessionSummary('sess-missing')).toBeDefined()
+    expect(runtime.taskDetail(unknown, 't1')).toBeDefined()
+    expect(runtime.taskExecution({ reqId: unknown, taskId: 't1' })).toBeDefined()
+    expect(runtime.requeue({ reqId: unknown, by: 'owner', source: 'test' })).toBeDefined()
+    expect(runtime.admissionDecision(unknown)).toBeNull()
+    expect(
+      runtime.approvePlan({ reqId: unknown, planVersion: 1, by: 'owner', source: 'test' }),
+    ).toBeDefined()
+    expect(runtime.grant({ reqId: unknown, by: 'owner' })).toBeDefined()
+    expect(runtime.recoverInterrupted()).toBeDefined()
+    expect(runtime.requirementDetail(unknown)).toBeDefined()
+    expect(runtime.showPlan(unknown)).toBeDefined()
+    expect(runtime.evidence(unknown)).toBeDefined()
+    expect(runtime.listRequests(unknown)).toBeDefined()
+    expect(runtime.directorySummary()).toBeDefined()
+    expect(runtime.status(unknown)).toBeDefined()
+    expect(runtime.opsStatus()).toBeDefined()
+    expect(runtime.opsClose({ eventId: 'e', by: 'owner', reason: 'r' })).toBeDefined()
+    expect(runtime.opsRequestFix({ eventId: 'e', by: 'owner', source: 'test' })).toBeDefined()
+    expect(await runtime.impact(unknown)).toEqual(expect.objectContaining({ ok: false }))
+    runtime.close()
   })
 })

@@ -614,6 +614,8 @@ describe('acceptance binding evidence', () => {
         sessionId: 'review-session',
         reviewedAt: '2026-11-01T01:30:00.000Z',
       }),
+      getRequirement: () => ({ versions: [{}] }) as never,
+      commitForCandidate: () => null,
     })
 
     expect(expectedAcceptanceFingerprints(stub, ACCEPT_REQ, ARTIFACT_SHA)).toEqual([])
@@ -835,6 +837,7 @@ describe('requirement detail extras', () => {
       clarificationHistory: { questions: [], answers: [] },
       analysisActivity: [],
       verificationActivity: [],
+      verificationTraceability: [],
       devClarifications: [],
       devClarificationCount: 0,
       stageGaps: [],
@@ -855,6 +858,8 @@ describe('requirement detail extras', () => {
       traceability: [],
       reviews: [],
       assumptionResults: [],
+      changeImpactHistory: [],
+      specCheck: null,
     })
   })
 
@@ -1047,6 +1052,7 @@ describe('requirement detail extras', () => {
       getRequirement: () => null,
       reviews: () => [],
       assumptionResults: () => [],
+      requirementHistoryStore: { changeImpacts: () => [], specCheck: () => null },
       latestTaskPlan: () => null,
       devClarifications: () => [],
       devClarificationCount: () => 0,

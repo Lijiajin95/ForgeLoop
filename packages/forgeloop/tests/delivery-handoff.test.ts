@@ -10,6 +10,7 @@ import { Deployments } from '../src/runtime/deployments.js'
 import { DeploymentService } from '../src/runtime/deployment-service.js'
 import { createDeliveryHandoff, DeliveryHandoff } from '../src/runtime/delivery-handoff.js'
 import { ok } from '../src/runtime/operation-result.js'
+import { expectedAcceptanceFingerprints } from '../src/runtime/acceptance-binding.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 
 const REQ = 'req-handoff-1'
@@ -269,13 +270,25 @@ describe('delivery handoff', () => {
     expect(restarted.deployments.list()).toHaveLength(1)
   })
 
-  it('waits for owner approval instead of applying an owner target', async () => {
+  it('waits for acceptance before proposing an owner target, then proposes once', async () => {
     config = resolveConfig(raw({ approval: 'owner', autoDeliver: true }), dir)
     const build = buildStub()
     const { handoff, deployments } = makeHandoff(build)
     await handoff.tick()
+    expect(deployments.list()).toHaveLength(0)
+    expect(repo.deliveryStore.handoff(REQ, CANDIDATE, 'auto')?.state).toBe('awaiting_acceptance')
+
+    repo.recordAcceptance({
+      reqId: REQ,
+      acceptedBy: 'owner',
+      source: 'test',
+      fingerprint: expectedAcceptanceFingerprints(repo, REQ, ARTIFACT)[0] ?? '',
+      now: '2026-11-05T10:00:00.000Z',
+    })
+    await handoff.tick()
     expect(deployments.list()).toHaveLength(1)
     expect(deployments.list()[0]?.state).toBe('awaiting_approval')
+    expect(repo.deliveryStore.handoff(REQ, CANDIDATE, 'auto')?.state).toBe('proposed')
     await handoff.tick()
     expect(deployments.list()).toHaveLength(1)
   })

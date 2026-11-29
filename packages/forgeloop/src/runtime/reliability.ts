@@ -3,6 +3,8 @@ import { readFileSync, readdirSync, statSync, type Stats } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
+import { computeDevMetrics, previousWindow, type DevMetricsView } from '../domain/dev-metrics.js'
+import { buildDeliveryMetrics, type DeliveryMetrics } from '../domain/delivery-metrics.js'
 import { asRecord } from '../domain/json.js'
 import {
   RELIABILITY_SAMPLE_HEARTBEAT_MS,
@@ -139,6 +141,18 @@ export interface ReliabilityRuntimeView {
 
 export type ReliabilityRuntimeCore = Omit<ReliabilityRuntimeView, 'trend' | 'recentEvents'>
 
+export interface DispatchCount {
+  readonly key: string
+  readonly current: number | null
+  readonly previous: number | null
+}
+
+export interface FailureStageCount {
+  readonly stage: string
+  readonly current: number
+  readonly previous: number
+}
+
 export interface ReliabilityHistoryView {
   readonly samples: readonly ReliabilitySample[]
   readonly snapshots: readonly SnapshotHistoryPoint[]
@@ -166,6 +180,11 @@ export interface ReliabilityReportView {
   readonly snapshot: ReliabilitySnapshotView
   readonly runtime: ReliabilityRuntimeView
   readonly history: ReliabilityHistoryView
+  readonly dev: DevMetricsView
+  readonly delivery: DeliveryMetrics
+  readonly failureStages: readonly FailureStageCount[]
+  readonly dispatch: readonly DispatchCount[]
+  readonly scenarioCoverage: readonly DispatchCount[]
   readonly warnings: readonly string[]
 }
 
@@ -277,6 +296,17 @@ export class ReliabilityDashboard {
     const core = this.runtimeCore(facts, range)
     const samples = this.repository.reliabilitySamples(this.project, this.sampleLimit)
     const snapshots = this.snapshotHistory()
+    const dev = this.devMetricsOf(window, range)
+    const failureStages = this.failureStagesOf(facts.rounds, range)
+    const dispatch = this.dispatchOf(range)
+    const scenarioCoverage = this.scenarioCoverageOf(range)
+    const deliveryStore = this.repository.metricsStore
+    const delivery = buildDeliveryMetrics({
+      cutoff: asOf.toISOString(),
+      requirements: deliveryStore.requirements(this.project),
+      deliveries: deliveryStore.deliveries(this.project),
+      interventions: deliveryStore.interventions(),
+    })
     const runtime: ReliabilityRuntimeView = {
       ...core,
       trend: weeklyReliability({
@@ -313,8 +343,156 @@ export class ReliabilityDashboard {
         sampleLimit: this.sampleLimit,
         snapshotHistoryLimit: this.snapshotHistoryLimit,
       },
+      dev,
+      delivery,
+      failureStages,
+      dispatch,
+      scenarioCoverage,
       warnings,
     }
+  }
+
+  private devMetricsOf(
+    window: ReliabilityWindow,
+    range: ReturnType<typeof reliabilityWindowRange>,
+  ): DevMetricsView {
+    const bounded = {
+      key: window,
+      from: range.from?.toISOString() ?? null,
+      to: range.to.toISOString(),
+    }
+    const facts = this.repository.devMetricFacts(this.project)
+    const current = computeDevMetrics({
+      facts,
+      window: bounded,
+      asOf: bounded.to,
+      previous: previousWindow({ from: bounded.from, to: bounded.to }),
+    })
+    if (window !== 'all') return current
+    const historical = this.repository
+      .reliabilitySamples(this.project, 2)
+      .find((sample) => Number.isFinite(Date.parse(sample.asOf)))
+    if (!historical) return current
+    const baseline = computeDevMetrics({
+      facts,
+      window: { key: 'all-historical', from: null, to: historical.asOf },
+      asOf: historical.asOf,
+      previous: null,
+    })
+    return { ...current, previous: baseline }
+  }
+
+  private scenarioCoverageOf(range: ReliabilityWindowRange): readonly DispatchCount[] {
+    const reports = this.repository.scenarioReports(this.project)
+    const previousRange = previousWindow({
+      from: range.from?.toISOString() ?? null,
+      to: range.to.toISOString(),
+    })
+    const previousBounds = previousRange
+      ? { from: new Date(previousRange.from), to: new Date(previousRange.to) }
+      : null
+    const totals = { total: 0, passed: 0, executed: 0, attempts: 0 }
+    const previous = { total: 0, passed: 0, executed: 0, attempts: 0 }
+    for (const report of reports) {
+      const target = withinWindow(report.at, range.from, range.to)
+        ? totals
+        : previousBounds && withinWindow(report.at, previousBounds.from, previousBounds.to)
+          ? previous
+          : null
+      if (!target) continue
+      target.attempts += 1
+      for (const scenario of report.scenarios) {
+        target.total += 1
+        if (scenario.status === 'pass') target.passed += 1
+        if (scenario.commands > 0) target.executed += 1
+      }
+    }
+    return [
+      { key: 'scenarios.total', current: totals.total, previous: previous.total },
+      { key: 'scenarios.passed', current: totals.passed, previous: previous.passed },
+      { key: 'scenarios.executed', current: totals.executed, previous: previous.executed },
+      { key: 'scenarios.attempts', current: totals.attempts, previous: previous.attempts },
+      { key: 'scenarios.counterexample', current: null, previous: null },
+    ]
+  }
+
+  private dispatchOf(range: ReliabilityWindowRange): readonly DispatchCount[] {
+    const facts = this.repository.dispatchFacts(this.project)
+    const previousRange = previousWindow({
+      from: range.from?.toISOString() ?? null,
+      to: range.to.toISOString(),
+    })
+    const previousBounds = previousRange
+      ? { from: new Date(previousRange.from), to: new Date(previousRange.to) }
+      : null
+    const count = (predicate: (fact: { source: string; state: string; at: string }) => boolean) => {
+      let current = 0
+      let previous = 0
+      for (const fact of facts) {
+        if (withinWindow(fact.at, range.from, range.to) && predicate(fact)) current += 1
+        else if (
+          previousBounds &&
+          withinWindow(fact.at, previousBounds.from, previousBounds.to) &&
+          predicate(fact)
+        ) {
+          previous += 1
+        }
+      }
+      return { current, previous }
+    }
+    const resumed = this.repository.stopResumes(this.project)
+    let resumeCurrent = 0
+    let resumePrevious = 0
+    for (const at of resumed) {
+      if (withinWindow(at, range.from, range.to)) resumeCurrent += 1
+      else if (previousBounds && withinWindow(at, previousBounds.from, previousBounds.to)) {
+        resumePrevious += 1
+      }
+    }
+    const total = count(() => true)
+    return [
+      { key: 'requests.total', ...total },
+      { key: 'requests.autoAdvance', ...count((fact) => fact.source === 'auto-advance') },
+      { key: 'requests.autoRetry', ...count((fact) => fact.source === 'auto-retry') },
+      { key: 'requests.failed', ...count((fact) => fact.state === 'failed') },
+      { key: 'stops.resumed', current: resumeCurrent, previous: resumePrevious },
+      { key: 'dispatch.wait', current: null, previous: null },
+      { key: 'dispatch.earlyRequeue', current: null, previous: null },
+      { key: 'dispatch.duplicate', current: null, previous: null },
+      { key: 'dispatch.retryExhausted', current: null, previous: null },
+    ]
+  }
+
+  private failureStagesOf(
+    rounds: readonly FailureRoundFact[],
+    range: ReliabilityWindowRange,
+  ): readonly FailureStageCount[] {
+    const current = new Map<string, number>()
+    const previous = new Map<string, number>()
+    const previousRange = previousWindow({
+      from: range.from?.toISOString() ?? null,
+      to: range.to.toISOString(),
+    })
+    for (const round of rounds) {
+      const at = new Date(round.occurredAt)
+      if (!Number.isFinite(at.getTime())) continue
+      if (withinWindow(round.occurredAt, range.from, range.to)) {
+        current.set(round.stage, (current.get(round.stage) ?? 0) + 1)
+      } else if (
+        previousRange &&
+        withinWindow(round.occurredAt, new Date(previousRange.from), new Date(previousRange.to))
+      ) {
+        previous.set(round.stage, (previous.get(round.stage) ?? 0) + 1)
+      }
+    }
+    const stages = new Set([...current.keys(), ...previous.keys()])
+    return [...stages]
+      .map((stage) => ({
+        stage,
+        current: current.get(stage) ?? 0,
+        previous: previous.get(stage) ?? 0,
+      }))
+      .sort((left, right) => right.current - left.current || left.stage.localeCompare(right.stage))
   }
 
   async recordSampleIfDue(): Promise<boolean> {

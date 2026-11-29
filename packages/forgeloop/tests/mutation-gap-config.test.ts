@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   defaultConfigPath,
@@ -62,8 +62,8 @@ describe('config file loading', () => {
     })
   })
 
-  it('derives the default path from HOME', () => {
-    expect(defaultConfigPath()).toBe(join(process.env.HOME ?? '', '.forgeloop', 'config.json'))
+  it('derives the default path from the OS home directory', () => {
+    expect(defaultConfigPath()).toBe(join(homedir(), '.forgeloop', 'config.json'))
   })
 })
 

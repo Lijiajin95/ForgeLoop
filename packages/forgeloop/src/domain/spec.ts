@@ -116,6 +116,87 @@ export interface AcceptanceSample {
   readonly observeAt: string
 }
 
+export type PrototypeKind = 'none' | 'static' | 'interactive'
+
+export type PrototypeStatus = 'not_applicable' | 'pending' | 'executed'
+
+const PROTOTYPE_KINDS: readonly PrototypeKind[] = ['none', 'static', 'interactive']
+const PROTOTYPE_STATUSES: readonly PrototypeStatus[] = ['not_applicable', 'pending', 'executed']
+
+export interface PrototypePlan {
+  readonly kind: PrototypeKind
+  readonly status: PrototypeStatus
+  readonly locator: string
+  readonly version: string
+  readonly executedSamples: readonly string[]
+  readonly observed: string
+}
+
+export function parsePrototypePlan(value: unknown): PrototypePlan | undefined {
+  if (value === undefined || value === null) return undefined
+  const data = objectAt(value, 'prototype')
+  const kind = PROTOTYPE_KINDS.find((candidate) => candidate === data.kind)
+  if (!kind) throw new MalformedError('prototype.kind 必须是 none、static 或 interactive')
+  const status = PROTOTYPE_STATUSES.find((candidate) => candidate === data.status)
+  if (!status) {
+    throw new MalformedError('prototype.status 必须是 not_applicable、pending 或 executed')
+  }
+  const locator = typeof data.locator === 'string' ? data.locator.trim() : ''
+  const version = typeof data.version === 'string' ? data.version.trim() : ''
+  const executedSamples = stringList(data.executed_samples, 'prototype.executed_samples')
+  const observed = typeof data.observed === 'string' ? data.observed.trim() : ''
+  assertPrototypeConsistency({ kind, status, locator, executedSamples, observed })
+  return { kind, status, locator, version, executedSamples, observed }
+}
+
+function assertPrototypeConsistency(input: {
+  kind: PrototypeKind
+  status: PrototypeStatus
+  locator: string
+  executedSamples: readonly string[]
+  observed: string
+}): void {
+  if (input.kind === 'none' && input.status !== 'not_applicable') {
+    throw new MalformedError('prototype.kind=none 时状态只能是 not_applicable')
+  }
+  if (input.kind !== 'none' && input.status !== 'not_applicable' && !input.locator) {
+    throw new MalformedError('原型需要演练时必须给出 locator（原型或截图位置）')
+  }
+  if (input.status === 'executed' && (input.executedSamples.length === 0 || !input.observed)) {
+    throw new MalformedError('状态为 executed 时必须给出执行的样例与观察结果')
+  }
+}
+
+export interface ProblemStatement {
+  readonly phenomenon: string
+  readonly impact: string
+  readonly repro: string
+  readonly fixCriteria: string
+  readonly observation: string
+}
+
+const PROBLEM_OPTIONAL_FIELDS = ['impact', 'repro', 'observation'] as const
+
+export function parseProblemStatement(value: unknown): ProblemStatement | undefined {
+  if (value === undefined || value === null) return undefined
+  const data = objectAt(value, 'problem')
+  const phenomenon = nonEmpty(data.phenomenon, 'problem.phenomenon')
+  const fixCriteria = nonEmpty(data.fix_criteria ?? data.fixCriteria, 'problem.fix_criteria')
+  const optional: Record<string, string> = {}
+  for (const field of PROBLEM_OPTIONAL_FIELDS) {
+    const raw = data[field]
+    if (raw === undefined || raw === null) optional[field] = ''
+    else optional[field] = typeof raw === 'string' ? raw.trim() : ''
+  }
+  return {
+    phenomenon,
+    impact: optional.impact ?? '',
+    repro: optional.repro ?? '',
+    fixCriteria,
+    observation: optional.observation ?? '',
+  }
+}
+
 export type OpportunityKind = 'interview' | 'ticket' | 'observation' | 'owner'
 
 const OPPORTUNITY_KINDS: readonly OpportunityKind[] = [
@@ -193,6 +274,9 @@ export interface DataRequirement {
 }
 
 export interface AnalysisSpec {
+  readonly scope: readonly string[]
+  readonly problem?: ProblemStatement | undefined
+  readonly prototype?: PrototypePlan | undefined
   readonly points: readonly BusinessPoint[]
   readonly acceptance: readonly AcceptanceCriterion[]
   readonly assumptions: readonly Assumption[]
@@ -209,8 +293,9 @@ export interface AnalysisSpec {
 /** 校验入口接受的规格：历史记录与调用方可能还没有本轮新增的产物。 */
 export type SpecInput = Omit<
   AnalysisSpec,
-  'references' | 'uiMap' | 'samples' | 'quality' | 'data' | 'opportunities' | 'solutions'
+  'references' | 'uiMap' | 'samples' | 'quality' | 'data' | 'opportunities' | 'solutions' | 'scope'
 > & {
+  readonly scope?: readonly string[] | undefined
   readonly references?: readonly EvidenceReference[] | undefined
   readonly uiMap?: readonly UiMapEntry[] | undefined
   readonly samples?: readonly AcceptanceSample[] | undefined
@@ -222,6 +307,9 @@ export type SpecInput = Omit<
 
 /** 只需规格字段的分析投影；避免 domain/requirement 与 domain/spec 形成循环依赖。 */
 export interface SpecBearingAnalysis {
+  readonly scope?: readonly string[] | undefined
+  readonly problem?: ProblemStatement | undefined
+  readonly prototype?: PrototypePlan | undefined
   readonly businessPoints?: readonly BusinessPoint[] | undefined
   readonly acceptanceItems?: readonly AcceptanceCriterion[] | undefined
   readonly assumptions?: readonly Assumption[] | undefined
@@ -640,6 +728,9 @@ function parseSolutions(raw: unknown): SolutionOption[] {
 }
 
 export function parseSpecFields(data: Record<string, unknown>): ParsedSpecFields {
+  const scope = stringList(data.scope, 'scope')
+  const problem = parseProblemStatement(data.problem)
+  const prototype = parsePrototypePlan(data.prototype)
   const rawPoints = data.business_points
   if (rawPoints !== undefined && !Array.isArray(rawPoints)) {
     throw new MalformedError('分析字段 business_points 必须是数组')
@@ -667,6 +758,9 @@ export function parseSpecFields(data: Record<string, unknown>): ParsedSpecFields
     references,
     uiMap,
     samples,
+    scope,
+    ...(problem ? { problem } : {}),
+    ...(prototype ? { prototype } : {}),
     quality,
     data: dataRequirements,
     opportunities,
@@ -890,6 +984,16 @@ function validateDiscovery(spec: AnalysisSpec): void {
   }
 }
 
+function optionalSpecBlocks(spec: SpecInput): {
+  problem?: ProblemStatement
+  prototype?: PrototypePlan
+} {
+  const blocks: { problem?: ProblemStatement; prototype?: PrototypePlan } = {}
+  if (spec.problem) blocks.problem = spec.problem
+  if (spec.prototype) blocks.prototype = spec.prototype
+  return blocks
+}
+
 function validateArtifacts(spec: AnalysisSpec, input: SpecValidationInput): void {
   const known = {
     points: new Set(spec.points.map((point) => point.id)),
@@ -931,6 +1035,8 @@ export type StageGapCode =
   | 'quality_attributes'
   | 'data_requirements'
   | 'assumption_tests'
+  | 'problem_statement'
+  | 'prototype_status'
   | 'discovery_evidence'
   | 'solution_comparison'
   | 'opportunity_shape'
@@ -959,6 +1065,34 @@ const DATA_HINTS = ['数据', '字段', '表结构', '保留', '导出', '隐私
 
 function mentions(texts: readonly string[], hints: readonly string[]): boolean {
   return texts.some((text) => hints.some((hint) => text.includes(hint)))
+}
+
+function prototypeGaps(spec: AnalysisSpec): StageGap[] {
+  if (spec.uiMap.length === 0 || spec.prototype) return []
+  return [
+    {
+      code: 'prototype_status',
+      detail: '涉及界面但没有声明原型演练状态（待演练、已演练或不适用）',
+    },
+  ]
+}
+
+function problemGaps(spec: AnalysisSpec, inputKind: 'requirement' | 'problem'): StageGap[] {
+  if (inputKind !== 'problem' || spec.problem) return []
+  return [{ code: 'problem_statement', detail: '问题输入缺少现象与修复判据的专用说明' }]
+}
+
+function assumptionGaps(spec: AnalysisSpec): StageGap[] {
+  const untested = spec.assumptions
+    .filter((assumption) => !assumption.testMethod || !assumption.successThreshold)
+    .map((assumption) => assumption.id)
+  if (untested.length === 0) return []
+  return [
+    {
+      code: 'assumption_tests',
+      detail: `假设缺少验证方法与通过阈值：${untested.join('、')}`,
+    },
+  ]
 }
 
 function discoveryGaps(spec: AnalysisSpec): StageGap[] {
@@ -996,8 +1130,9 @@ function discoveryGaps(spec: AnalysisSpec): StageGap[] {
 export function requirementStageGaps(
   spec: AnalysisSpec,
   requirementTexts: readonly string[] = [],
+  inputKind: 'requirement' | 'problem' = 'requirement',
 ): StageGap[] {
-  const gaps: StageGap[] = []
+  const gaps: StageGap[] = [...problemGaps(spec, inputKind)]
   const references = spec.references
   const samples = spec.samples
   const uiMap = spec.uiMap
@@ -1041,15 +1176,8 @@ export function requirementStageGaps(
     })
   }
   gaps.push(...discoveryGaps(spec))
-  const untested = spec.assumptions
-    .filter((assumption) => !assumption.testMethod || !assumption.successThreshold)
-    .map((assumption) => assumption.id)
-  if (untested.length > 0) {
-    gaps.push({
-      code: 'assumption_tests',
-      detail: `假设缺少验证方法与通过阈值：${untested.join('、')}`,
-    })
-  }
+  gaps.push(...prototypeGaps(spec))
+  gaps.push(...assumptionGaps(spec))
   return gaps
 }
 
@@ -1120,6 +1248,8 @@ export function validateSpec(input: SpecValidationInput): void {
     references: input.spec.references ?? [],
     uiMap: input.spec.uiMap ?? [],
     samples: input.spec.samples ?? [],
+    scope: input.spec.scope ?? [],
+    ...optionalSpecBlocks(input.spec),
     quality: input.spec.quality ?? [],
     data: input.spec.data ?? [],
     opportunities: input.spec.opportunities ?? [],
@@ -1128,6 +1258,9 @@ export function validateSpec(input: SpecValidationInput): void {
   if (inputKind === 'problem') {
     rejectProblemArtifacts(spec)
     return
+  }
+  if (spec.problem) {
+    throw new MalformedError('问题说明只用于问题输入；功能需求不要带 problem 块')
   }
   validateIds(spec, previous, input.historicalIds ?? [])
   validateReferences(spec)
@@ -1150,6 +1283,9 @@ function validateConflicts(spec: AnalysisSpec, input: SpecValidationInput): void
 
 export function analysisSpecOf(analysis: SpecBearingAnalysis): AnalysisSpec {
   return {
+    scope: analysis.scope ?? [],
+    ...(analysis.problem ? { problem: analysis.problem } : {}),
+    ...(analysis.prototype ? { prototype: analysis.prototype } : {}),
     points: analysis.businessPoints ?? [],
     acceptance: analysis.acceptanceItems ?? [],
     assumptions: analysis.assumptions ?? [],
@@ -1191,6 +1327,7 @@ export function specChanges(
   latest: SpecBearingAnalysis | null,
 ): SpecChanges {
   const emptySpec = (): AnalysisSpec => ({
+    scope: [],
     points: [],
     acceptance: [],
     assumptions: [],
@@ -1292,6 +1429,15 @@ export function classifySpecChange(
     }
   }
   const unique = [...new Set(changed)]
+  if (JSON.stringify(asSpec(latest).scope) !== JSON.stringify(asSpec(previous).scope)) {
+    unique.push('scope')
+  }
+  if (JSON.stringify(asSpec(latest).problem) !== JSON.stringify(asSpec(previous).problem)) {
+    unique.push('problem')
+  }
+  if (JSON.stringify(asSpec(latest).prototype) !== JSON.stringify(asSpec(previous).prototype)) {
+    unique.push('prototype')
+  }
   return { kind: unique.length > 0 ? 'invalid' : 'none', changed: unique }
 }
 

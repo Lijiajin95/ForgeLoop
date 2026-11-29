@@ -65,6 +65,8 @@ export interface LegacyVerificationDeps {
   checks: VerificationCheckRegistry
 }
 
+export const PREPARATION_TURNS = 2
+
 export interface LegacyVerifyInput {
   reqId: string
   requirement: Requirement
@@ -74,6 +76,7 @@ export interface LegacyVerifyInput {
   devWorkspace: string
   signal: AbortSignal
   verification: LegacyVerificationSession
+  requestId?: string
 }
 
 export interface LegacyVerificationSession {
@@ -755,6 +758,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     plan: TaskPlan
     candidate: CandidateFile
     devWorkspace: string
+    requestId?: string
+    sessionId?: string
   }): Promise<
     | {
         ok: true
@@ -782,6 +787,19 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     })
     const workspace = join(dir, 'workspace')
     mkdirSync(dir, { recursive: true })
+    const attemptId = `verification-v${input.plan.planVersion}-${input.candidate.candidateSha256.slice(0, 12)}-a${attempt.attemptNumber}`
+    this.deps.repo.verifications.beginPreparation({
+      attemptId,
+      reqId: input.reqId,
+      planVersion: input.plan.planVersion,
+      candidateSha256: input.candidate.candidateSha256,
+      attemptNumber: attempt.attemptNumber,
+      requirementVersion: input.plan.requirementVersion,
+      requestId: input.requestId ?? '',
+      sessionId: input.sessionId ?? '',
+      evidenceDir: dir,
+      startedAt: this.deps.now(),
+    })
     rmSync(workspace, { recursive: true, force: true })
     // 否则重试验证会永久卡在“丢失但已注册的工作区”。
     await runCommand(
@@ -798,11 +816,13 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       60_000,
     )
     if (added.code !== 0) {
+      const detail = `无法从研发现场创建独立测试工作区：${added.stderr.trim() || added.stdout.trim()}`
+      this.failPreparation({ attemptId, dir, detail, label: '独立测试工作区创建失败' })
       return {
         ok: false,
         result: {
           state: 'block',
-          detail: `无法从研发现场创建独立测试工作区：${added.stderr.trim() || added.stdout.trim()}`,
+          detail,
           blocking: ['独立测试工作区创建失败'],
           verification: null,
         },
@@ -815,11 +835,13 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       60_000,
     )
     if (applied.code !== 0) {
+      const detail = `候选 diff 无法应用到独立测试工作区：${applied.stderr.trim() || applied.stdout.trim()}`
+      this.failPreparation({ attemptId, dir, detail, label: '候选 diff 无法应用' })
       return {
         ok: false,
         result: {
           state: 'block',
-          detail: `候选 diff 无法应用到独立测试工作区：${applied.stderr.trim() || applied.stdout.trim()}`,
+          detail,
           blocking: ['候选 diff 无法应用'],
           verification: null,
         },
@@ -835,12 +857,14 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         this.deps.config.formalTestTimeoutSeconds * 1000,
       )
       if (prepare.code !== 0) {
+        const detail = `测试工作区准备命令失败（退出码 ${prepare.code}）`
+        this.failPreparation({ attemptId, dir, detail, label: '测试工作区准备命令失败' })
         return {
           ok: false,
           result: {
             state: 'block',
-            detail: `测试工作区准备命令失败（退出码 ${prepare.code}）`,
-            blocking: [`测试工作区准备命令失败（退出码 ${prepare.code}）`],
+            detail,
+            blocking: [detail],
             verification: null,
           },
         }
@@ -871,6 +895,10 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       )}\n`,
       'utf8',
     )
+    this.deps.repo.verifications.updatePreparation(attemptId, {
+      state: 'prepared',
+      updatedAt: this.deps.now(),
+    })
     return {
       ok: true,
       dir,
@@ -884,6 +912,23 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         dir,
       },
     }
+  }
+
+  private failPreparation(input: {
+    attemptId: string
+    dir: string
+    detail: string
+    label: string
+  }): void {
+    const logPath = join(input.dir, 'workspace-prepare.log')
+    writeFileSync(logPath, `${input.detail}\n`, 'utf8')
+    this.deps.repo.verifications.updatePreparation(input.attemptId, {
+      state: 'failed',
+      detail: input.detail,
+      firstFailurePath: logPath,
+      firstFailureLabel: input.label,
+      updatedAt: this.deps.now(),
+    })
   }
 
   private async candidateIntegrity(
@@ -1023,37 +1068,57 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     session: AgentSession
     signal: AbortSignal
   }): Promise<{ ok: true; plan: VerificationPlan } | { ok: false; detail: string }> {
-    const started = Date.now()
-    let run: Awaited<ReturnType<AgentSession['send']>>
-    try {
-      run = await input.session.send({
-        prompt: verificationPreparationPrompt({
-          reqId: input.reqId,
-          candidateSha256: input.candidateSha256,
-          plan: input.plan,
-          interfaceFacts: this.publicInterfaceFacts(input.workspace),
-        }),
-        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-        transcriptPath: join(input.dir, 'verification-prep.jsonl'),
-        signal: input.signal,
-      })
-    } finally {
-      this.deps.charge(input.reqId, started)
-    }
-    if (run.status !== 'completed') {
-      return { ok: false, detail: `测试执行准备未完成：${run.reason}` }
-    }
-    try {
-      const plan = parseVerificationCheckPreparation(run.text, input.plan)
-      const issues = validateRequirementVerificationPlan(input.analysis, plan)
-      if (issues.length > 0) {
-        return { ok: false, detail: `测试执行准备未通过校验：${issues.join('；')}` }
+    const basePrompt = verificationPreparationPrompt({
+      reqId: input.reqId,
+      candidateSha256: input.candidateSha256,
+      plan: input.plan,
+      interfaceFacts: this.publicInterfaceFacts(input.workspace),
+    })
+    let previousIssues = ''
+    const failures: string[] = []
+    for (let turn = 1; turn <= PREPARATION_TURNS; turn += 1) {
+      const started = Date.now()
+      let run: Awaited<ReturnType<AgentSession['send']>>
+      try {
+        run = await input.session.send({
+          prompt:
+            turn === 1
+              ? basePrompt
+              : `上一次测试执行准备未通过校验：\n${previousIssues}\n\n请只输出修正后的完整 JSON：` +
+                `每个 required 场景至少一条 category=acceptance 且 expect_failure=false 的检查；` +
+                `引用 acceptance_ids 的必过场景必须自带该正向检查；每个 required 场景至少一条 ` +
+                `expect_failure=true 的真实错误对照；场景原文不得改写。只输出 JSON。`,
+          timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+          transcriptPath: join(
+            input.dir,
+            turn === 1 ? 'verification-prep.jsonl' : `verification-prep-repair-${turn - 1}.jsonl`,
+          ),
+          signal: input.signal,
+        })
+      } finally {
+        this.deps.charge(input.reqId, started)
       }
-      writeFileSync(join(input.dir, 'verification-plan.json'), `${JSON.stringify(plan, null, 2)}\n`)
-      return { ok: true, plan }
-    } catch (error) {
-      return { ok: false, detail: `测试执行准备材料畸形：${errorMessage(error)}` }
+      if (run.status !== 'completed') {
+        return { ok: false, detail: `测试执行准备未完成：${run.reason}` }
+      }
+      try {
+        const plan = parseVerificationCheckPreparation(run.text, input.plan)
+        const issues = validateRequirementVerificationPlan(input.analysis, plan)
+        if (issues.length === 0) {
+          writeFileSync(
+            join(input.dir, 'verification-plan.json'),
+            `${JSON.stringify(plan, null, 2)}\n`,
+          )
+          return { ok: true, plan }
+        }
+        previousIssues = issues.join('；')
+        failures.push(previousIssues)
+      } catch (error) {
+        previousIssues = `测试执行准备材料畸形：${errorMessage(error)}`
+        failures.push(previousIssues)
+      }
     }
+    return { ok: false, detail: `测试执行准备未通过校验：${failures.join('；')}` }
   }
 
   private publicInterfaceFacts(workspace: string): string[] {
@@ -1090,7 +1155,11 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     failureKind?: string
     repairRecommended?: boolean
   }> {
-    const prepared = await this.prepareLegacyVerificationWorkspace(input)
+    const prepared = await this.prepareLegacyVerificationWorkspace({
+      ...input,
+      requestId: input.requestId ?? '',
+      sessionId: input.verification.sessionId,
+    })
     if (!prepared.ok) return prepared.result
     const { dir, workspace, workspaceSha256, workspaceHead, attempt } = prepared
     const verificationSession = input.verification
@@ -1176,6 +1245,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       plan: verificationPlan,
       artifact: {
         requirementVersion: input.plan.requirementVersion,
+        analysisVersion: input.analysis.analysisVersion,
         candidateSha256: input.candidate.candidateSha256,
         workspace,
       },

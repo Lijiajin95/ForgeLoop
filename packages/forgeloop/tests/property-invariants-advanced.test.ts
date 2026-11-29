@@ -143,6 +143,7 @@ describe('advanced property invariants', () => {
           references: [],
           uiMap: [],
           samples: [],
+          scope: [],
           quality: [],
           data: [],
           opportunities: [],

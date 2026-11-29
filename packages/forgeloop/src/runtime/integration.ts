@@ -3,6 +3,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { bestEffort } from './best-effort.js'
 import { join } from 'node:path'
 import { sha256OfText } from '../domain/delivery.js'
+import { changedPathsFromDiff } from '../domain/self-verification.js'
 import { RuleViolationError } from '../domain/errors.js'
 import { redactText } from './log.js'
 import { git, requireGit, runCommand } from './workspace.js'
@@ -133,6 +134,56 @@ function failure(detail: string, extra: Partial<IntegrationResult> = {}): Integr
   }
 }
 
+export type CommitLockFailure = 'conflict' | 'permission' | 'path'
+
+export function classifyCommitLockError(error: unknown): CommitLockFailure {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : ''
+  if (code === 'EEXIST') return 'conflict'
+  if (code === 'EACCES' || code === 'EPERM') return 'permission'
+  return 'path'
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function gitCommonDir(
+  projectPath: string,
+): Promise<{ ok: true; dir: string } | IntegrationResult> {
+  const result = await runCommand(
+    'git',
+    ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+    projectPath,
+    30_000,
+  )
+  const dir = result.stdout.trim()
+  if (result.code !== 0 || !dir) {
+    return failure(
+      `无法定位 Git 公共目录：${result.stderr.trim() || result.stdout.trim() || 'git rev-parse 失败'}`,
+    )
+  }
+  return { ok: true, dir }
+}
+
+export function acquireCommitLock(lockPath: string): IntegrationResult | null {
+  try {
+    mkdirSync(lockPath)
+    return null
+  } catch (error) {
+    const kind = classifyCommitLockError(error)
+    if (kind === 'conflict') {
+      return failure('另一个 ForgeLoop 提交正在进行；保留双方现场，等待锁释放')
+    }
+    if (kind === 'permission') {
+      return failure(`提交锁目录不可写（权限错误）：${errorText(error)}`)
+    }
+    return failure(`提交锁路径不可用：${errorText(error)}`)
+  }
+}
+
 async function readCandidateDiff(input: {
   readonly candidateDiffPath: string
   readonly expectedDiffSha256: string
@@ -247,7 +298,39 @@ async function applyAndCheck(
   return { ok: true, checkOutput, checkSha256 }
 }
 
-export async function integrateCandidate(input: {
+async function preWriteRefusal(
+  input: {
+    readonly projectPath: string
+    readonly candidateDiffPath: string
+    readonly preWrite?: () => { ok: true } | { ok: false; detail: string }
+  },
+  files: readonly string[],
+  checkLogPath: string,
+  checkSha256: string,
+): Promise<IntegrationResult | null> {
+  const guard = input.preWrite?.()
+  if (!guard || guard.ok) return null
+  if (files.length > 0) {
+    await runCommand('git', ['reset'], input.projectPath, 30_000)
+    await runCommand(
+      'git',
+      ['apply', '-R', '--binary', input.candidateDiffPath],
+      input.projectPath,
+      30_000,
+    )
+  }
+  return {
+    ok: false,
+    checkPassed: true,
+    commitSha: '',
+    files: [...files],
+    checkLogPath,
+    checkSha256,
+    detail: guard.detail,
+  }
+}
+
+export interface IntegrateCandidateInput {
   readonly projectPath: string
   readonly candidateDiffPath: string
   readonly candidateBaseline: string
@@ -256,19 +339,206 @@ export async function integrateCandidate(input: {
   readonly commitMessage: string
   readonly evidenceDir: string
   readonly timeoutMs: number
+  readonly preWrite?: () => { ok: true } | { ok: false; detail: string }
+}
+
+async function commitInWorktree(input: {
+  readonly input: IntegrateCandidateInput
+  readonly worktree: string
+  readonly files: readonly string[]
+  readonly checkPath: string
+  readonly checkSha256: string
 }): Promise<IntegrationResult> {
+  const { worktree, files, checkPath, checkSha256 } = input
+  const add = await runCommand('git', ['add', '--', ...files], worktree, 60_000)
+  if (add.code !== 0) {
+    return failure(`暂存候选失败：${add.stderr.trim() || add.stdout.trim()}`, {
+      checkPassed: true,
+      checkLogPath: checkPath,
+      checkSha256,
+    })
+  }
+  const stagedDiff = await git(worktree, ['diff', '--cached', '--binary'])
+  if (stagedDiff.code !== 0 || sha256OfText(stagedDiff.stdout) !== input.input.expectedDiffSha256) {
+    await runCommand('git', ['reset'], worktree, 30_000)
+    return failure('暂存内容与获准候选不一致；已撤销本次暂存，未提交', {
+      checkPassed: true,
+      files: [...files],
+      checkLogPath: checkPath,
+      checkSha256,
+    })
+  }
+  const target = { ...input.input, projectPath: worktree }
+  const earlyRefusal = await preWriteRefusal(target, [], checkPath, checkSha256)
+  if (earlyRefusal) return earlyRefusal
+  const lateRefusal = await preWriteRefusal(target, files, checkPath, checkSha256)
+  if (lateRefusal) return lateRefusal
+  const commit = await runCommand('git', ['commit', '-m', input.input.commitMessage], worktree, {
+    timeoutMs: 60_000,
+  })
+  if (commit.code !== 0) {
+    await runCommand('git', ['reset'], worktree, 30_000)
+    return failure(`创建提交失败：${commit.stderr.trim() || commit.stdout.trim()}`, {
+      checkPassed: true,
+      files: [...files],
+      checkLogPath: checkPath,
+      checkSha256,
+    })
+  }
+  const commitSha = (await requireGit(worktree, ['rev-parse', 'HEAD'])).trim()
+  await runCommand(
+    'git',
+    ['update-ref', `refs/forgeloop/candidates/${commitSha}`, commitSha],
+    worktree,
+    30_000,
+  )
+  return {
+    ok: true,
+    checkPassed: true,
+    commitSha,
+    files,
+    checkLogPath: checkPath,
+    checkSha256,
+    detail: `已提交 ${commitSha.slice(0, 12)}（${files.length} 个文件）`,
+  }
+}
+
+async function fastForwardTarget(
+  input: IntegrateCandidateInput,
+  result: IntegrationResult,
+): Promise<IntegrationResult | null> {
+  const status = await git(input.projectPath, ['status', '--porcelain=v1', '--untracked-files=all'])
+  const head = (await requireGit(input.projectPath, ['rev-parse', 'HEAD'])).trim()
+  if (status.code !== 0 || status.stdout.trim() || head !== input.candidateBaseline) {
+    return {
+      ...result,
+      ok: false,
+      detail: `提交 ${result.commitSha.slice(0, 12)} 已创建，但目标工作树或 HEAD 已变化；未归并，保留现场`,
+    }
+  }
+  const merge = await runCommand(
+    'git',
+    ['merge', '--ff-only', result.commitSha],
+    input.projectPath,
+    60_000,
+  )
+  if (merge.code !== 0) {
+    return {
+      ...result,
+      ok: false,
+      detail: `提交 ${result.commitSha.slice(0, 12)} 已创建，但目标分支快进失败：${merge.stderr.trim() || merge.stdout.trim()}`,
+    }
+  }
+  return null
+}
+
+function candidateTrailer(commitMessage: string): string {
+  const line = commitMessage
+    .split('\n')
+    .map((item) => item.trim())
+    .find((item) => item.startsWith('Candidate: '))
+  return line ? line.slice('Candidate: '.length).trim() : ''
+}
+
+async function findCandidateCommit(
+  projectPath: string,
+  commitMessage: string,
+): Promise<string | null> {
+  const trailer = candidateTrailer(commitMessage)
+  if (!trailer) return null
+  const found = await git(projectPath, [
+    'log',
+    '--all',
+    '--fixed-strings',
+    '--grep',
+    `Candidate: ${trailer}`,
+    '--format=%H',
+    '-n',
+    '1',
+  ])
+  if (found.code !== 0) return null
+  return found.stdout.trim() || null
+}
+
+async function commitFiles(projectPath: string, commitSha: string): Promise<string[]> {
+  const listed = await git(projectPath, ['show', '--name-only', '--pretty=format:', commitSha])
+  if (listed.code !== 0) return []
+  return listed.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+}
+
+async function commitMerged(projectPath: string, commitSha: string): Promise<boolean> {
+  const check = await git(projectPath, ['merge-base', '--is-ancestor', commitSha, 'HEAD'])
+  return check.code === 0
+}
+
+async function recoverExistingCommit(
+  input: IntegrateCandidateInput,
+  existing: string,
+  checkPath: string,
+  checkSha256: string,
+): Promise<IntegrationResult> {
+  const files = await commitFiles(input.projectPath, existing)
+  const dropRef = async (): Promise<void> => {
+    await runCommand(
+      'git',
+      ['update-ref', '-d', `refs/forgeloop/candidates/${existing}`],
+      input.projectPath,
+      30_000,
+    )
+  }
+  if (await commitMerged(input.projectPath, existing)) {
+    await dropRef()
+    return {
+      ok: true,
+      checkPassed: true,
+      commitSha: existing,
+      files,
+      checkLogPath: checkPath,
+      checkSha256,
+      detail: `候选已提交并已归并 ${existing.slice(0, 12)}（${files.length} 个文件）`,
+    }
+  }
+  const blocked = await fastForwardTarget(input, {
+    ok: true,
+    checkPassed: true,
+    commitSha: existing,
+    files,
+    checkLogPath: checkPath,
+    checkSha256,
+    detail: '',
+  })
+  if (blocked) return blocked
+  await dropRef()
+  return {
+    ok: true,
+    checkPassed: true,
+    commitSha: existing,
+    files,
+    checkLogPath: checkPath,
+    checkSha256,
+    detail: `候选提交已存在，已快进 ${existing.slice(0, 12)}（${files.length} 个文件）`,
+  }
+}
+
+export async function integrateCandidate(
+  input: IntegrateCandidateInput,
+): Promise<IntegrationResult> {
   const diff = await readCandidateDiff(input)
   if (typeof diff !== 'string') return diff
-  const lockPath = join(input.projectPath, '.git', 'forgeloop-commit.lock')
+  const common = await gitCommonDir(input.projectPath)
+  if (!('dir' in common)) return common
+  const lockPath = join(common.dir, 'forgeloop-commit.lock')
+  const held = acquireCommitLock(lockPath)
+  if (held) return held
   try {
-    mkdirSync(lockPath)
-  } catch {
-    return failure('另一个 ForgeLoop 提交正在进行；保留双方现场，等待锁释放')
-  }
-  try {
-    const preflight = await preflightProject(input)
-    if (preflight) return preflight
-
+    const recoverable = await findCandidateCommit(input.projectPath, input.commitMessage)
+    if (!recoverable) {
+      const preflight = await preflightProject(input)
+      if (preflight) return preflight
+    }
     mkdirSync(input.evidenceDir, { recursive: true })
     const checkPath = join(input.evidenceDir, 'commit-check.log')
     const worktree = join(input.evidenceDir, 'check-worktree')
@@ -276,101 +546,38 @@ export async function integrateCandidate(input: {
       const checked = await applyAndCheck(input, worktree, checkPath)
       if (!('checkOutput' in checked)) return checked
       const { checkOutput, checkSha256 } = checked
-      // 工作树与暂存区。任何他人在途改动都阻断，绝不 reset/clean 或覆盖。
+      const existing = await findCandidateCommit(input.projectPath, input.commitMessage)
+      if (existing) {
+        return await recoverExistingCommit(input, existing, checkPath, checkSha256)
+      }
       const recheck = await recheckBeforeCommit(input, checkPath, checkOutput)
       if (recheck) return recheck
-      const checkApply = await runCommand(
+      const applies = await runCommand(
         'git',
         ['apply', '--check', '--binary', input.candidateDiffPath],
         input.projectPath,
         30_000,
       )
-      if (checkApply.code !== 0) {
-        return {
-          ok: false,
-          checkPassed: true,
-          commitSha: '',
-          files: [],
-          checkLogPath: checkPath,
-          checkSha256,
-          detail: `提交前候选无法干净应用：${checkApply.stderr.trim() || checkApply.stdout.trim()}`,
-        }
-      }
-      const staged = await runCommand(
-        'git',
-        ['apply', '--index', '--binary', input.candidateDiffPath],
-        input.projectPath,
-        60_000,
-      )
-      if (staged.code !== 0) {
-        return {
-          ok: false,
-          checkPassed: true,
-          commitSha: '',
-          files: [],
-          checkLogPath: checkPath,
-          checkSha256,
-          detail: `暂存候选失败：${staged.stderr.trim() || staged.stdout.trim()}`,
-        }
-      }
-      const files = (await requireGit(input.projectPath, ['diff', '--cached', '--name-only']))
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-      const stagedDiff = await git(input.projectPath, ['diff', '--cached', '--binary'])
-      if (stagedDiff.code !== 0 || sha256OfText(stagedDiff.stdout) !== input.expectedDiffSha256) {
-        await runCommand('git', ['reset'], input.projectPath, 30_000)
-        return {
-          ok: false,
-          checkPassed: true,
-          commitSha: '',
-          files,
-          checkLogPath: checkPath,
-          checkSha256,
-          detail: '暂存内容与获准候选不一致；已撤销本次暂存，未提交',
-        }
-      }
-      // 该仓库的 pre-commit 钩子安装但缺少 .pre-commit-config.yaml；这不是候选缺陷。
-      // 有配置时正常跑钩子；没有配置时只允许钩子自身跳过，不执行任何检查绕过。
-      const commitEnv = existsSync(join(input.projectPath, '.pre-commit-config.yaml'))
-        ? {}
-        : { PRE_COMMIT_ALLOW_NO_CONFIG: '1' }
-      const commit = await runCommand(
-        'git',
-        ['commit', '-m', input.commitMessage],
-        input.projectPath,
-        {
-          timeoutMs: 60_000,
-          env: commitEnv,
-        },
-      )
-      if (commit.code !== 0) {
-        await runCommand('git', ['reset'], input.projectPath, 30_000)
-        await runCommand(
-          'git',
-          ['apply', '-R', '--binary', input.candidateDiffPath],
-          input.projectPath,
-          30_000,
+      if (applies.code !== 0) {
+        return failure(
+          `提交前候选无法干净应用：${applies.stderr.trim() || applies.stdout.trim()}`,
+          { checkPassed: true, checkLogPath: checkPath, checkSha256 },
         )
-        return {
-          ok: false,
-          checkPassed: true,
-          commitSha: '',
-          files,
-          checkLogPath: checkPath,
-          checkSha256,
-          detail: `创建提交失败：${commit.stderr.trim() || commit.stdout.trim()}`,
-        }
       }
-      const commitSha = (await requireGit(input.projectPath, ['rev-parse', 'HEAD'])).trim()
+      const files = changedPathsFromDiff(await readFile(input.candidateDiffPath, 'utf8'))
+      const committed = await commitInWorktree({ input, worktree, files, checkPath, checkSha256 })
+      if (!committed.ok) return committed
+      const blocked = await fastForwardTarget(input, committed)
+      if (blocked) return blocked
+      await runCommand(
+        'git',
+        ['update-ref', '-d', `refs/forgeloop/candidates/${committed.commitSha}`],
+        input.projectPath,
+        30_000,
+      )
       return {
-        ok: true,
-        checkPassed: true,
-        commitSha,
-        files,
-        checkLogPath: checkPath,
-        checkSha256,
-        detail: `已提交 ${commitSha.slice(0, 12)}（${files.length} 个文件）`,
+        ...committed,
+        detail: `已提交并快进 ${committed.commitSha.slice(0, 12)}（${files.length} 个文件）`,
       }
     } finally {
       await worktreeRemove(input.projectPath, worktree)

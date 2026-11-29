@@ -155,16 +155,13 @@ describe('verification plan coverage and structured references', () => {
 
   it('requires acceptance checks for required scenarios that have commands', () => {
     const plan: VerificationPlan = {
-      scenarios: [
-        scenarioOf([check({ category: 'regression' })]),
-        // 设计阶段还没有命令的必过场景不要求 acceptance 检查。
-        scenarioOf(),
-      ],
+      scenarios: [scenarioOf([check({ category: 'regression' })]), scenarioOf()],
     }
     const issues = validateRequirementVerificationPlan(
       { scenarios: ['完成改动'], acceptanceCriteria: ['改动可见'] },
       plan,
     )
+    // 无结构化引用时保持聚合判定：任一必过场景有正向验收检查即可。
     expect(issues).toContain('测试方案缺少本次验收（acceptance）检查')
   })
 

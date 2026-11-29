@@ -586,7 +586,7 @@ describe('executeVerification input gates', () => {
     })
   })
 
-  it('reuses a passing verification that still matches its evidence', async () => {
+  it('does not return complete on a technical pass without business acceptance', async () => {
     const built = setup()
     const identity = built.identity()
     const dir = verificationAttemptDir(built.config, {
@@ -613,8 +613,124 @@ describe('executeVerification input gates', () => {
       verifiedAt: NOW,
     })
     const outcome = await built.pipeline.executeVerification(REQ_ID, signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('业务')
+    expect(built.testCalls()).toBe(0)
+  })
+
+  it('returns complete only when business acceptance also passed for the same candidate and report', async () => {
+    const built = setup()
+    const identity = built.identity()
+    const dir = verificationAttemptDir(built.config, {
+      reqId: REQ_ID,
+      planVersion: 1,
+      candidateSha256: identity,
+      attemptNumber: 1,
+    })
+    mkdirSync(dir, { recursive: true })
+    const reportJson = verificationReportOf()
+    const reportPath = join(dir, 'verification.json')
+    writeFileSync(reportPath, reportJson, 'utf8')
+    repo.recordVerification({
+      requirementId: REQ_ID,
+      planVersion: 1,
+      candidateSha256: identity,
+      requirementVersion: 1,
+      workspaceSha256: 'tree',
+      verdict: 'pass',
+      reportJson,
+      reportPath,
+      reportSha256: sha256OfText(reportJson),
+      evidenceDir: dir,
+      sessionId: 'session',
+      verifiedAt: NOW,
+    })
+    const businessDir = join(dir, 'business-review')
+    mkdirSync(businessDir, { recursive: true })
+    const businessPath = join(businessDir, 'business-review.json')
+    const businessJson = `${JSON.stringify({
+      kind: 'business-review',
+      verdict: 'pass',
+      summary: '业务通过',
+      findings: [],
+      blocking: [],
+    })}\n`
+    writeFileSync(businessPath, businessJson, 'utf8')
+    repo.recordBusinessReview({
+      requirementId: REQ_ID,
+      planVersion: 1,
+      candidateSha256: identity,
+      requirementVersion: 1,
+      verificationSha256: sha256OfText(reportJson),
+      verdict: 'pass',
+      reportJson: businessJson,
+      reportPath: businessPath,
+      reportSha256: sha256OfText(businessJson),
+      sessionId: 'session-business',
+      reviewedAt: NOW,
+    })
+
+    const outcome = await built.pipeline.executeVerification(REQ_ID, signal)
     expect(outcome.state).toBe('done')
-    expect(outcome.detail).toBe(`候选 ${identity.slice(0, 16)}… 已通过独立测试；等待验收`)
+    expect(outcome.detail).toContain('业务验收已通过')
+    expect(built.testCalls()).toBe(0)
+  })
+
+  it('does not return complete when business acceptance blocked the same candidate', async () => {
+    const built = setup()
+    const identity = built.identity()
+    const dir = verificationAttemptDir(built.config, {
+      reqId: REQ_ID,
+      planVersion: 1,
+      candidateSha256: identity,
+      attemptNumber: 1,
+    })
+    mkdirSync(dir, { recursive: true })
+    const reportJson = verificationReportOf()
+    const reportPath = join(dir, 'verification.json')
+    writeFileSync(reportPath, reportJson, 'utf8')
+    repo.recordVerification({
+      requirementId: REQ_ID,
+      planVersion: 1,
+      candidateSha256: identity,
+      requirementVersion: 1,
+      workspaceSha256: 'tree',
+      verdict: 'pass',
+      reportJson,
+      reportPath,
+      reportSha256: sha256OfText(reportJson),
+      evidenceDir: dir,
+      sessionId: 'session',
+      verifiedAt: NOW,
+    })
+    const businessDir = join(dir, 'business-review')
+    mkdirSync(businessDir, { recursive: true })
+    const businessPath = join(businessDir, 'business-review.json')
+    const businessJson = `${JSON.stringify({
+      kind: 'business-review',
+      verdict: 'block',
+      summary: '业务不通过',
+      findings: [],
+      blocking: ['业务结果不符合预期'],
+    })}\n`
+    writeFileSync(businessPath, businessJson, 'utf8')
+    repo.recordBusinessReview({
+      requirementId: REQ_ID,
+      planVersion: 1,
+      candidateSha256: identity,
+      requirementVersion: 1,
+      verificationSha256: sha256OfText(reportJson),
+      verdict: 'block',
+      reportJson: businessJson,
+      reportPath: businessPath,
+      reportSha256: sha256OfText(businessJson),
+      sessionId: 'session-business',
+      reviewedAt: NOW,
+    })
+
+    const outcome = await built.pipeline.executeVerification(REQ_ID, signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('业务验收已阻断')
     expect(built.testCalls()).toBe(0)
   })
 
@@ -815,6 +931,7 @@ describe('completeVerification outcomes', () => {
     const verification = repo.verification(REQ_ID, 1)
     expect(verification?.verdict).toBe('pass')
     expect(JSON.parse(verification!.reportJson).commands[0].label).toBe(LABEL)
+    expect(JSON.parse(verification!.reportJson).commands[0].outputTail).toContain(OUTPUT)
     expect(
       JSON.parse(verification!.reportJson).candidateIntegrity.ignoredBuildOutputsExcluded,
     ).toBe(true)

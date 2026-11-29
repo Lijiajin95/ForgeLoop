@@ -44,9 +44,24 @@ M0 仍覆盖合成需求的研发、部署与运维链路。曾读取固定生�
 
 ## 5. Docker 验证
 
-每轮用一个一次性 Linux 容器同时运行 DSH Web、测试客户端和场景脚本。macOS 通过 Colima 的专用本地 profile 提供 Docker 引擎，Windows 通过 Docker Desktop 的 WSL2 后端提供本地命名管道（npipe）引擎；两者都必须连到本机引擎，不接受远端 Docker 主机。镜像沿用 Linux CI 的 DSH、Node、pnpm 与 Git 组合，固定版本并在构建阶段准备依赖。构建上下文只取已审阅的源码和锁文件。运行时按摘要接收单个只读候选包，在容器内创建测试 Git 仓库、DSH home 和记录库。宿主向容器提供的文件限于本轮测试输入，容器引擎套接字与宿主的生产目录、凭据和环境变量均排除在输入之外。验收结束后从本轮容器拷贝报告，再清理容器。 [Linux CI 入口](../../.github/workflows/quality.yml) · [Docker 只读挂载](https://docs.docker.com/engine/storage/bind-mounts/) · [Docker 拷贝文件](https://docs.docker.com/reference/cli/docker/container/cp/)
+每轮用一个一次性 Linux 容器同时运行 DSH Web、测试客户端和场景脚本。macOS 通过 Colima 的专用本地 profile 提供 Docker 引擎，Windows 通过 Docker Desktop 的 WSL2 后端提供本地命名管道（npipe）引擎；两者都必须连到本机引擎，不接受远端 Docker 主机。macOS 与 Colima profile 不是强制验证要求，任一本机 Docker 引擎均可运行同一组容器场景，平台差异只写入状态记录。镜像沿用 Linux CI 的 DSH、Node、pnpm 与 Git 组合，固定版本并在构建阶段准备依赖。构建上下文只取已审阅的源码和锁文件。运行时按摘要接收单个只读候选包，在容器内创建测试 Git 仓库、DSH home 和记录库。宿主向容器提供的文件限于本轮测试输入，容器引擎套接字与宿主的生产目录、凭据和环境变量均排除在输入之外。验收结束后从本轮容器拷贝报告，再清理容器。 [Linux CI 入口](../../.github/workflows/quality.yml) · [Docker 只读挂载](https://docs.docker.com/engine/storage/bind-mounts/) · [Docker 拷贝文件](https://docs.docker.com/reference/cli/docker/container/cp/)
 
 1. **先验证断网冒烟。** 运行时使用 `--network none`。Web 和测试客户端通过容器内的 `127.0.0.1` 通信，宿主侧无需发布端口。先验证依赖离线可用，再验证候选试装、工作区绑定、看板和 SQLite 落点。容器使用非 root 用户，保留默认 seccomp 策略，禁用特权模式。 [Docker none 网络](https://docs.docker.com/engine/network/drivers/none/)
 2. **再运行真实模型。** 使用相同候选包、镜像和测试材料开启新的容器。仅注入专用测试凭据，使用 IPv4 isolated 的内部网络，模型流量经本轮创建的 HTTPS CONNECT 代理转发到显式允许的模型服务器。无法创建或核对隔离网络时终止运行。
 
 验收时检查容器的挂载、网络模式、运行身份与包摘要。用合成宿主目录和模拟服务验证容器无法接触外部资源，从测试 SQLite 和封存报告回查完整证据。Linux 容器的成功只能证明对应的 Linux 场景。Windows 宿主性能仍按其目标平台单独取证。
+
+## 6. 验证相关环境变量
+
+这些变量只存在于运行进程的环境里，**不在仓库配置中声明**，也不会跨命令、跨容器持久化。每个 shell、DSH 宿主进程和容器都从自己的启动环境读取；某个命令里 `export` 不会带到下一条命令。测试会在进程内删除它们以验证缺凭据时失败关闭。
+
+| 变量 | 读取位置 | 用途 | 作用域 |
+| --- | --- | --- | --- |
+| `DEEPSEEK_API_KEY` | `runtime/web-tools.ts`、`scripts/ts/verify-e2e.ts` | 联网工具访问 DeepSeek；真实模型 E2E 的模型凭据 | 运行插件的宿主进程或执行脚本的 shell |
+| `FORGELOOP_TEST_DEEPSEEK_API_KEY` | `scripts/ts/verification-container.ts` | 真实模型容器验收专用凭据，注入容器后以 `DEEPSEEK_API_KEY` 使用；CI 从仓库 secret 映射 | CI 作业或本机执行验证命令的 shell |
+| `FORGELOOP_DSH_CLI` | `scripts/ts/m1-seed.ts`、`real-self-e2e.ts`、`real-model-e2e.ts` | 指向 `dsh` 的 `lib/bin.js`，用于在隔离 profile 安装并启动真实宿主 | 执行真实宿主脚本的 shell；验证镜像内由 Dockerfile `ENV` 固定 |
+| `DSH_HOME` | `scripts/ts/e2e*.ts`、`real-*.ts`、`verify-*.ts`、验证容器 | 每轮隔离的 DSH 配置与 profile 目录 | 脚本或容器内部，按轮创建 |
+| `FORGELOOP_VERIFY_COLIMA_PROFILE` | `scripts/ts/docker-verify.ts` | 仅在 macOS 选择 Colima profile，默认 `forgeloop-verify` | 可选；不设置时使用本机 Docker context |
+| `FORGELOOP_VERIFICATION_NPM_REGISTRY` / `FORGELOOP_VERIFICATION_APT_MIRROR` | `scripts/ts/docker-verify.ts` | 构建验证镜像时使用的 npm/apt 镜像 | 可选构建参数 |
+
+因此，同一台机器上不同终端、IDE、CI 作业、DSH 宿主和容器看到的环境可以不同；“未设置”只表示当前进程没有该变量，不代表仓库缺少配置。容器内的 `FORGELOOP_DSH_CLI` 由 `scripts/docker/verification/Dockerfile` 的 `ENV` 提供，无需宿主设置。

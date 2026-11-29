@@ -6,10 +6,12 @@ describe('library rebuild prompt', () => {
     const text = libraryRebuildPrompt({
       materials: [
         {
+          evidenceId: 'EV-67a46f1fd9b2',
           kind: 'doc',
           ref: 'docs/order.md',
           locator: '取消规则',
           time: '2026-11-01',
+          digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
           text: '已发货订单在签收前可以取消。',
         },
       ],
@@ -21,6 +23,7 @@ describe('library rebuild prompt', () => {
     expect(text).toContain('docs/order.md')
     expect(text).toContain('已发货订单在签收前可以取消。')
     expect(text).toContain('2026-11-01')
+    expect(text).toContain('sha256:8968cc9af11d9faf9c5cff57239cb184')
     expect(text).toContain('rules.existing')
     expect(text).toContain('"candidates"')
     expect(text).toContain('批次 1/2')

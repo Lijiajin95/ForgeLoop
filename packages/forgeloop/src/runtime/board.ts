@@ -70,18 +70,13 @@ export interface BoardTaskView {
 }
 
 export type BoardRequirementAction =
-  | 'plan'
-  | 'approve'
   | 'advance'
   | 'verify'
   | 'retry-analysis'
   | 'recover'
   | 'diagnose'
   | 'requeue'
-  | 'extend-budget'
-  | 'grant-rounds'
   | 'build'
-  | 'deploy'
   | 'stop'
   | 'cancel'
 
@@ -1070,7 +1065,6 @@ function buildRequirementActions(context: ActionContext): BoardRequirementAction
 function buildFlowActions(context: ActionContext): BoardRequirementAction[] {
   const { progress, retry } = context
   const actions: BoardRequirementAction[] = []
-  applyPlanAction(actions, context)
   if (context.requirement.status === ANALYSIS_FAILED && !context.activeRequest) {
     actions.push('retry-analysis')
   }
@@ -1082,17 +1076,6 @@ function buildFlowActions(context: ActionContext): BoardRequirementAction[] {
   }
   actions.push('cancel')
   return actions
-}
-
-function applyPlanAction(actions: BoardRequirementAction[], context: ActionContext): void {
-  const { requirement, plan, progress } = context
-  if (plan !== null) return
-  const canPlan =
-    requirement.status === SPECIFIED &&
-    !context.activeRequest &&
-    progress.running === 0 &&
-    progress.awaitingInput === 0
-  if (canPlan) actions.push('plan')
 }
 
 function canAdvance(context: ActionContext): boolean {
@@ -1131,17 +1114,15 @@ function buildReleaseActions(context: ActionContext): BoardRequirementAction[] {
 }
 
 function committedActions(context: ActionContext): BoardRequirementAction[] {
-  const { requirement, candidateView, deploymentView, verificationView } = context
+  const { requirement, candidateView, verificationView } = context
   if (requirement.status !== 'committed') return []
   const actions: BoardRequirementAction[] = []
   if (candidateView === null && verificationView?.verdict === 'pass') actions.push('build')
-  if (candidateView !== null && deploymentView?.state !== 'verified') actions.push('deploy')
   return actions
 }
 
 function acceptedActions(context: ActionContext): BoardRequirementAction[] {
-  const { requirement, candidateView, deploymentView, verificationFresh, verificationView } =
-    context
+  const { requirement, candidateView, verificationFresh, verificationView } = context
   if (requirement.status !== 'accepted') return []
   const actions: BoardRequirementAction[] = []
   const verified = verificationFresh && verificationView?.verdict === 'pass'
@@ -1150,7 +1131,6 @@ function acceptedActions(context: ActionContext): BoardRequirementAction[] {
     context.businessReviewView?.fresh === true &&
     context.businessReviewView.verdict === 'pass'
   if (reviewed && candidateView === null) actions.push('build')
-  if (candidateView !== null && deploymentView?.state !== 'verified') actions.push('deploy')
   return actions
 }
 

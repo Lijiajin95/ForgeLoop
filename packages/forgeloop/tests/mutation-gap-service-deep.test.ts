@@ -818,8 +818,8 @@ describe('requestOperation 守卫', () => {
       runtime.requestOperation({ reqId, action: 'advance', by: 'owner', source: 'test' }),
     ).toEqual({
       ok: false,
-      code: 'stale_requirement',
-      message: `任务包 v1 依据需求 v1，当前是 2；需要重新生成任务包`,
+      code: 'authorization_stale',
+      message: `需求 ${reqId} 的授权已过期：任务包依据需求 v1，当前是 v2；需要重新规划`,
     })
   })
 
@@ -1546,7 +1546,10 @@ describe('验证与执行入口', () => {
     })
     await expect(
       runtime.executeRequest(runtime.repo.request('rq-advance')!, signal),
-    ).resolves.toEqual({ state: 'failed', detail: `需求 ${advanceReq} 尚无任务包` })
+    ).resolves.toEqual({
+      state: 'failed',
+      detail: `需求未准入；旧逐任务执行已停用，请先完成系统准入`,
+    })
   })
 
   it('executeRequest 走系统准入链路时报告需求说明缺失', async () => {

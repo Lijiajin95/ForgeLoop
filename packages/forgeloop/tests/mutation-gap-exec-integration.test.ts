@@ -1037,7 +1037,7 @@ describe('candidate integration failure branches', () => {
     expect(result.detail).toBe('暂存内容与获准候选不一致；已撤销本次暂存，未提交')
     expect(await git(project.dir, ['rev-parse', 'HEAD'])).toBe(headBefore)
     expect(await git(project.dir, ['diff', '--cached', '--name-only'])).toBe('')
-    expect(readFileSync(join(project.dir, 'docs/a.md'), 'utf8')).toBe('change\n')
+    expect(existsSync(join(project.dir, 'docs/a.md'))).toBe(false)
     expect(result.checkSha256).toBe(sha256OfText(readFileSync(result.checkLogPath, 'utf8')))
     expect(existsSync(join(project.dir, '.git', 'forgeloop-commit.lock'))).toBe(false)
   })
@@ -1073,8 +1073,8 @@ describe('candidate integration failure branches', () => {
     expect(result.checkSha256).toBe(sha256OfText(readFileSync(result.checkLogPath, 'utf8')))
     expect(existsSync(join(evidence, 'check-worktree'))).toBe(false)
     expect(existsSync(join(project.dir, '.git', 'forgeloop-commit.lock'))).toBe(false)
-    // 仓库没有 .pre-commit-config.yaml 时只允许钩子以该变量自行跳过，钩子确实看到了绕过值。
-    expect(readFileSync(envFile, 'utf8')).toBe('1')
+    // 提交在集成 worktree 内执行；Hook 完整运行，不注入任何跳过变量。
+    expect(readFileSync(envFile, 'utf8')).toBe('')
 
     // 有配置时不得传入绕过变量，否则真实钩子会被静默跳过。
     const configuredDir = tempDir('forgeloop-gap-project-config-')

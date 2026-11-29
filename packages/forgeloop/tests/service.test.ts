@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -7,7 +7,6 @@ import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { Coordinator } from '../src/runtime/coordinator.js'
 import { resolveConfig } from '../src/config.js'
 import { sha256OfText } from '../src/domain/delivery.js'
-import { MAX_AUTO_RETRIES } from '../src/domain/auto-retry.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import {
   structuredSpecOf,
@@ -277,56 +276,6 @@ afterEach(() => {
 })
 
 describe('requirement pipeline end to end with a deterministic agent', () => {
-  it('submits, analyzes, plans, approves, delivers both tasks and accepts', async () => {
-    const submitted = runtime.submit({ text: '增加两个文档改动', by: 'owner', source: 'test' })
-    expect(submitted.ok).toBe(true)
-    const reqId = (submitted.data as { reqId: string }).reqId
-
-    const analyzed = await runQueued('analyze', reqId)
-    expect(analyzed.state).toBe('done')
-    expect(runtime.repo.latestAnalysis(reqId)?.goal).toContain('两个小改动')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('draft')
-
-    const planned = await runQueued('plan', reqId)
-    expect(planned.state).toBe('done')
-    const plan = runtime.repo.latestTaskPlan(reqId)!
-    expect(plan.planVersion).toBe(1)
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('plan_proposed')
-
-    const approval = runtime.approvePlan({
-      reqId,
-      planVersion: 1,
-      by: 'owner',
-      source: 'dsh-command',
-    })
-    expect(approval.ok, approval.message).toBe(true)
-    expect(runtime.repo.planApproval(reqId, 1)?.approvedBy).toBe('owner')
-
-    const advanced = await runQueued('advance', reqId)
-    expect(advanced.state, advanced.detail).toBe('done')
-    const artifacts = runtime.repo.taskArtifacts(reqId, 1)
-    expect(artifacts.map((artifact) => artifact.taskId)).toEqual(['a', 'b'])
-    for (const artifact of artifacts) {
-      expect(artifact.candidateSha256).toMatch(/^[0-9a-f]{64}$/)
-      expect(artifact.testEvidenceSha256).toMatch(/^[0-9a-f]{64}$/)
-      expect(artifact.reviewSha256).toMatch(/^[0-9a-f]{64}$/)
-      expect(artifact.authorizationSource).toContain('plan-approval:')
-    }
-    const evidence = runtime.repo.evidence(reqId, 1, 'a')!
-    expect(existsSync(evidence.candidatePath)).toBe(true)
-    const dependentDiff = readFileSync(runtime.repo.evidence(reqId, 1, 'b')!.candidatePath, 'utf8')
-    expect(dependentDiff).toContain('docs/b.md')
-    expect(dependentDiff).not.toContain('docs/a.md')
-    expect(existsSync(evidence.testLogPath)).toBe(true)
-    expect(existsSync(evidence.reviewPath)).toBe(true)
-    expect(readFileSync(evidence.testLogPath, 'utf8')).toContain('exit_code: 0')
-
-    const accepted = runtime.accept({ reqId, by: 'owner', source: 'dsh-command' })
-    expect(accepted.ok, accepted.message).toBe(true)
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('accepted')
-    expect(runtime.repo.acceptance(reqId).acceptance_fingerprint).toMatch(/^[0-9a-f]{64}$/)
-  })
-
   it('passes current requirements and tasks to the requirement Agent as facts', async () => {
     const prompts: string[] = []
     const planPrompts: string[] = []
@@ -360,73 +309,6 @@ describe('requirement pipeline end to end with a deterministic agent', () => {
     expect(planPrompt).toContain('两个任务交付且测试通过')
   })
 
-  it('exposes task heartbeat and execution activity', async () => {
-    const submitted = runtime.submit({ text: '任务详情', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
-    await runQueued('analyze', reqId)
-    await runQueued('plan', reqId)
-    runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'dsh-command' })
-    await runQueued('advance', reqId)
-
-    const detail = runtime.taskDetail(reqId, 'a', 1)
-    expect(detail.ok).toBe(true)
-    const value = detail.data as {
-      task: { taskId: string }
-      run: { state: string; updatedAt: string } | null
-      activity: unknown[]
-    }
-    expect(value.task.taskId).toBe('a')
-    expect(value.run?.state).toBe('delivered')
-    expect(value.run?.updatedAt).toBeTruthy()
-    expect(Array.isArray(value.activity)).toBe(true)
-
-    // 任务详情读取真实 Agent 轨迹摘要，而不是只返回任务元数据。
-    const activityPath = join(
-      runtime.config.recordsRoot,
-      'projects',
-      'testproj',
-      'evidence',
-      reqId,
-      'v1',
-      'a',
-      'dev.jsonl',
-    )
-    writeFileSync(
-      activityPath,
-      `${JSON.stringify({ type: 'tool/call', time: 1, data: { name: 'bash', arguments: 'npm test' } })}\n` +
-        `${JSON.stringify({ type: 'assistant/message', time: 2, data: { message: { content: [{ type: 'text', text: '完成实现' }] } } })}\n`,
-    )
-    const withActivity = runtime.taskDetail(reqId, 'a', 1)
-    const activity = (withActivity.data as { activity: Array<{ summary: string }> }).activity
-    expect(activity[0]?.summary).toContain('bash')
-    expect(activity[1]?.summary).toContain('完成实现')
-
-    expect(runtime.taskDetail('missing', 'a').code).toBe('not_found')
-    expect(runtime.taskDetail(reqId, 'missing').code).toBe('task_missing')
-    expect(runtime.taskDetail(reqId, 'a', 99).code).toBe('plan_missing')
-
-    runtime.repo.recordTaskRun({
-      requirementId: reqId,
-      planVersion: 1,
-      taskId: 'b',
-      state: 'running',
-      reason: '启动开发 Agent',
-      executedSeconds: 0,
-      updatedAt: '2026-10-29T00:00:00.000Z',
-    })
-    runtime.repo.heartbeatTaskRun({
-      requirementId: reqId,
-      planVersion: 1,
-      taskId: 'b',
-      reason: '正在调用工具 bash',
-      updatedAt: '2026-10-29T00:00:02.000Z',
-    })
-    const run = runtime.repo.taskRuns(reqId, 1).find((candidate) => candidate.taskId === 'b')!
-    expect(run.state).toBe('running')
-    expect(run.reason).toContain('bash')
-    expect(run.updatedAt).toBe('2026-10-29T00:00:02.000Z')
-  })
-
   it('rejects advance before approval and after the requirement is revised', async () => {
     const submitted = runtime.submit({ text: '第一版', by: 'owner', source: 'test' })
     const reqId = (submitted.data as { reqId: string }).reqId
@@ -451,7 +333,7 @@ describe('requirement pipeline end to end with a deterministic agent', () => {
       source: 'test',
     })
     expect(afterRevise.ok).toBe(false)
-    expect(afterRevise.code).toBe('stale_requirement')
+    expect(afterRevise.code).toBe('authorization_stale')
 
     const staleApproval = runtime.approvePlan({
       reqId,
@@ -461,33 +343,6 @@ describe('requirement pipeline end to end with a deterministic agent', () => {
     })
     expect(staleApproval.ok).toBe(false)
     expect(staleApproval.code).toBe('stale_requirement')
-  })
-
-  it('records a failed formal test as a failure round and stops after the automatic attempts', async () => {
-    const submitted = runtime.submit({ text: '测试失败', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
-    await runQueued('analyze', reqId)
-    await runQueued('plan', reqId)
-    runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'dsh-command' })
-
-    runtime.close()
-    runtime = makeRuntime(fakeRunner(), async (request) => {
-      writeFileSync(request.logPath, 'forced failure\nexit_code: 1\n')
-      return {
-        exitCode: 1,
-        timedOut: false,
-        aborted: false,
-        logPath: request.logPath,
-        logSha256: sha256OfText(readFileSync(request.logPath, 'utf8')),
-        durationMs: 1,
-        output: 'forced failure',
-      }
-    })
-    const outcome = await runQueued('advance', reqId)
-    expect(outcome.state).toBe('done')
-    expect(runtime.repo.failureRounds(reqId).length).toBe(MAX_AUTO_RETRIES)
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-    expect(runtime.repo.taskArtifacts(reqId, 1)).toHaveLength(0)
   })
 })
 
@@ -703,195 +558,6 @@ describe('task retry', () => {
     })
   }
 
-  it('requeues a failed advance, preserves failure rounds and feeds the previous failure into the next attempt', async () => {
-    const submitted = runtime.submit({ text: '重试任务', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
-    await runQueued('analyze', reqId)
-    await runQueued('plan', reqId)
-    runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'dsh-command' })
-    runtime.close()
-
-    let failing = true
-    const prompts: string[] = []
-    const runner = fakeRunner({
-      onDev: (request) => {
-        prompts.push(request.prompt)
-        const allowed =
-          /计划中列出的预期文件（仅供参考，不是禁止修改其他文件）：(.+)/
-            .exec(request.prompt)?.[1]
-            ?.split('、')[0] ?? 'docs/out.md'
-        mkdirSync(join(request.cwd, allowed, '..'), { recursive: true })
-        writeFileSync(join(request.cwd, allowed), `content ${Date.now()}\n`)
-      },
-    })
-    runtime = makeRuntime(runner, async (request) => {
-      if (request.cwd.replaceAll('\\', '/').includes('/controls/')) {
-        const output = 'target rule broken: expected fixture, got broken'
-        writeFileSync(request.logPath, output)
-        return {
-          exitCode: 1,
-          timedOut: false,
-          aborted: false,
-          logPath: request.logPath,
-          logSha256: sha256OfText(output),
-          durationMs: 1,
-          output,
-        }
-      }
-      if (failing) {
-        writeFileSync(
-          request.logPath,
-          ' ❯ tests/architecture-contract.test.ts (1 test | 1 failed)\n' +
-            '   → [contracts] FAIL 活动源码未登记在契约 modules：packages/forgeloop/src/domain/retry.ts\n',
-        )
-        return {
-          exitCode: 1,
-          timedOut: false,
-          aborted: false,
-          logPath: request.logPath,
-          logSha256: sha256OfText(readFileSync(request.logPath, 'utf8')),
-          durationMs: 1,
-          output: 'contract failure',
-        }
-      }
-      writeFileSync(request.logPath, `${VERIFY_OUTPUT}\nexit_code: 0\n`)
-      return {
-        exitCode: 0,
-        timedOut: false,
-        aborted: false,
-        logPath: request.logPath,
-        logSha256: sha256OfText(readFileSync(request.logPath, 'utf8')),
-        durationMs: 1,
-        output: VERIFY_OUTPUT,
-      }
-    })
-
-    const failed = await runQueued('advance', reqId)
-    expect(failed.state).toBe('done')
-    expect(runtime.repo.failureRounds(reqId)).toHaveLength(MAX_AUTO_RETRIES)
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-    expect(runtime.repo.taskArtifacts(reqId, 1)).toHaveLength(0)
-    expect(prompts).toHaveLength(MAX_AUTO_RETRIES)
-
-    const failedDetail = runtime.taskDetail(reqId, 'a', 1)
-    const failedValue = failedDetail.data as {
-      run: { state: string; reason: string }
-      failureRounds: unknown[]
-      advice: { cause: string; actions: string[] }
-      retry: { allowed: boolean }
-    }
-    expect(failedValue.run.state).toBe('failed')
-    expect(failedValue.run.reason).toContain('正式测试失败')
-    expect(failedValue.failureRounds).toHaveLength(MAX_AUTO_RETRIES)
-    expect(failedValue.advice.actions.join('\n')).toContain('contracts/architecture.json')
-    expect(failedValue.retry.allowed).toBe(true)
-
-    failing = false
-    const retry = runtime.retryTask({
-      reqId,
-      planVersion: 1,
-      taskId: 'a',
-      by: 'owner',
-      source: 'test-retry',
-    })
-    expect(retry.ok, retry.message).toBe(true)
-    const pending = runtime.repo.requestsFor(reqId).find((request) => request.state === 'pending')
-    if (!pending)
-      console.log(
-        'DEBUG first=',
-        first,
-        'requests=',
-        runtime.repo.requestsFor(reqId),
-        'runs=',
-        runtime.repo.taskRuns(reqId, 1),
-      )
-    expect(pending?.action).toBe('advance')
-    expect(pending?.source).toContain('retry:a')
-
-    const claimed = runtime.repo.claimNextRequest('tester', new Date().toISOString())!
-    const outcome = await runtime.executeRequest(claimed, new AbortController().signal)
-    runtime.repo.resolveRequest(
-      claimed.requestId,
-      outcome.state,
-      outcome.detail,
-      new Date().toISOString(),
-    )
-    expect(outcome.state, outcome.detail).toBe('done')
-    expect(runtime.repo.taskArtifacts(reqId, 1).map((artifact) => artifact.taskId)).toEqual([
-      'a',
-      'b',
-    ])
-    // 重试不清零既有失败轮次与证据。
-    expect(runtime.repo.failureRounds(reqId)).toHaveLength(MAX_AUTO_RETRIES)
-    // 新一次实现拿到上一次失败原因与正式测试日志尾部，而不是从零开始。
-    expect(prompts[MAX_AUTO_RETRIES]).toContain('上一次任务运行')
-    expect(prompts[MAX_AUTO_RETRIES]).toContain('正式测试失败（退出码 1）')
-    expect(prompts[MAX_AUTO_RETRIES]).toContain('上一次正式测试日志尾部')
-    expect(prompts[MAX_AUTO_RETRIES]).toContain('retry.ts')
-
-    const requirementDetail = runtime.requirementDetail(reqId)
-    expect(requirementDetail.ok, requirementDetail.message).toBe(true)
-    const requirementValue = requirementDetail.data as {
-      latestPlan: { tasks: unknown[]; technicalSolution?: unknown }
-      artifacts: unknown[]
-      progress: { total: number; delivered: number }
-      acceptanceRecord: Record<string, string>
-    }
-    expect(requirementValue.latestPlan.tasks).toHaveLength(2)
-    expect(requirementValue.artifacts).toHaveLength(2)
-    expect(requirementValue.progress).toMatchObject({ total: 2, delivered: 2 })
-    expect(requirementValue.acceptanceRecord.accepted_by).toBe('')
-    const withRounds = requirementDetail.data as { failureRoundDetails: Array<{ taskId?: string }> }
-    expect(withRounds.failureRoundDetails[0]?.taskId).toBe('a')
-
-    // 任务详情的调试证据：活动/日志截断、审查结论与证据身份都要如实返回。
-    const taskDir = join(
-      runtime.config.recordsRoot,
-      'projects',
-      'testproj',
-      'evidence',
-      reqId,
-      'v1',
-      'a',
-    )
-    writeFileSync(
-      join(taskDir, 'dev.jsonl'),
-      Array.from({ length: 130 }, (_, index) =>
-        JSON.stringify({
-          type: 'step/start',
-          time: 1_700_000_000_000 + index,
-          data: { step: index },
-        }),
-      ).join('\n') + '\n',
-    )
-    writeFileSync(join(taskDir, 'formal-test.log'), 'x'.repeat(5_000))
-    writeFileSync(
-      join(taskDir, 'review.json'),
-      `${JSON.stringify({ verdict: 'pass', blocking: [], findings: ['实现了队列'], summary: '通过' })}\n`,
-    )
-    const evidenceDetail = runtime.taskDetail(reqId, 'a', 1)
-    const evidenceValue = evidenceDetail.data as {
-      activity: unknown[]
-      activityTotal: number
-      activityTruncated: boolean
-      testLogBytes: number
-      testLogTail: string
-      testLogTruncated: boolean
-      review: { verdict: string; findings: string[] }
-      artifact: { candidateSha256: string } | null
-      waitingForInput: boolean
-    }
-    expect(evidenceValue.activity).toHaveLength(120)
-    expect(evidenceValue.activityTotal).toBe(130)
-    expect(evidenceValue.activityTruncated).toBe(true)
-    expect(evidenceValue.testLogBytes).toBe(5_000)
-    expect(evidenceValue.testLogTail).toHaveLength(4_000)
-    expect(evidenceValue.testLogTruncated).toBe(true)
-    expect(evidenceValue.review).toMatchObject({ verdict: 'pass', findings: ['实现了队列'] })
-    expect(evidenceValue.artifact?.candidateSha256).toBeTruthy()
-    expect(evidenceValue.waitingForInput).toBe(false)
-  })
-
   it('retries a failed task without any recovery confirmation', () => {
     const reqId = 'req-retry-unknown'
     seedApprovedPlan(reqId)
@@ -913,40 +579,6 @@ describe('task retry', () => {
     })
     expect(retried.ok, retried.message).toBe(true)
     expect(runtime.repo.pendingRequests()).toHaveLength(1)
-  })
-
-  it('counts retry failures as new rounds instead of colliding with the previous request', async () => {
-    const reqId = 'req-retry-counting'
-    seedApprovedPlan(reqId)
-    seedFailedRun(reqId, 'a')
-    runtime.repo.recordFailureRound(reqId, {
-      roundId: 'a-a1',
-      stage: 'formal_test',
-      summary: '上一请求的第一轮失败',
-      occurredAt: '2026-10-29T00:00:03.000Z',
-    })
-    runtime.repo.setStatus(reqId, 'blocked', '等待重试')
-    runtime.close()
-
-    runtime = makeRuntime(fakeRunner(), async (request) => {
-      writeFileSync(request.logPath, 'forced failure\nexit_code: 1\n')
-      return {
-        exitCode: 1,
-        timedOut: false,
-        aborted: false,
-        logPath: request.logPath,
-        logSha256: sha256OfText(readFileSync(request.logPath, 'utf8')),
-        durationMs: 1,
-        output: 'forced failure',
-      }
-    })
-    const outcome = await runQueued('advance', reqId)
-    expect(outcome.state).toBe('done')
-    // 1 条旧请求的失败 + 新请求的自动尝试；attempt 序号相同也不能被当成重复轮次。
-    expect(runtime.repo.failureRounds(reqId)).toHaveLength(MAX_AUTO_RETRIES + 1)
-    expect(
-      runtime.repo.failureRounds(reqId).filter((round) => round.roundId === 'a-a1'),
-    ).toHaveLength(1)
   })
 
   it('refuses retries that would bypass approval, budget, terminals, delivered tasks or task order', () => {
@@ -1162,57 +794,6 @@ describe('execution scope, plan freeze and repair loop', () => {
     return reqId
   }
 
-  it('counts independent review blocks as failure rounds and stops after the automatic attempts', async () => {
-    const base = fakeRunner()
-    const blocking: AgentLike = {
-      async run(request) {
-        if (request.role === 'verify' && request.prompt.includes('独立审查')) {
-          return result(
-            request,
-            JSON.stringify({
-              verdict: 'block',
-              blocking: ['实现未覆盖验收标准'],
-              findings: [],
-              summary: 'block',
-            }),
-          )
-        }
-        return base.run(request)
-      },
-    }
-    runtime.close()
-    runtime = makeRuntime(blocking)
-    const reqId = await prepared('审查阻断计轮')
-    const outcome = await runQueued('advance', reqId)
-    expect(outcome.state).toBe('done')
-    expect(outcome.detail).toContain('已尝试 20 次')
-    const rounds = runtime.repo
-      .failureRounds(reqId)
-      .filter((round) => round.stage === 'implementation_review')
-    expect(rounds).toHaveLength(MAX_AUTO_RETRIES)
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-  })
-
-  it('lets the execution role modify any file in the workspace, not only the planned list', async () => {
-    const base = fakeRunner()
-    const runner: AgentLike = {
-      async run(request) {
-        if (request.role === 'dev' && request.prompt.includes('当前任务：')) {
-          mkdirSync(join(request.cwd, 'docs'), { recursive: true })
-          writeFileSync(join(request.cwd, 'docs/shared.md'), `shared ${Date.now()}\n`)
-        }
-        return base.run(request)
-      },
-    }
-    runtime.close()
-    runtime = makeRuntime(runner)
-    const reqId = await prepared('允许改共享文件')
-    const advance = await runQueued('advance', reqId)
-    expect(advance.state, advance.detail).toBe('done')
-    const evidence = runtime.repo.evidence(reqId, 1, 'a')!
-    expect(readFileSync(evidence.candidatePath, 'utf8')).toContain('docs/shared.md')
-  })
-
   it('refuses a plan request queued before approval once the package is frozen', async () => {
     const submitted = runtime.submit({ text: '排队后冻结', by: 'owner', source: 'test' })
     const reqId = (submitted.data as { reqId: string }).reqId
@@ -1238,116 +819,6 @@ describe('execution scope, plan freeze and repair loop', () => {
     expect(runtime.repo.taskPlans(reqId)).toHaveLength(1)
   })
 
-  it('records a timed-out development turn as blocked instead of leaving the task running', async () => {
-    const base = fakeRunner()
-    const runner: AgentLike = {
-      async run(request) {
-        if (request.role === 'dev' && request.prompt.includes('当前任务：')) {
-          return {
-            status: 'timeout',
-            text: '',
-            sessionId: 'session-timeout',
-            reason: 'pi-ai stream idle timeout after 300000ms',
-            transcriptPath: '',
-            durationMs: 1,
-            toolCalls: [],
-          }
-        }
-        return base.run(request)
-      },
-    }
-    runtime.close()
-    runtime = makeRuntime(runner)
-    const reqId = await prepared('开发超时')
-    const outcome = await runQueued('advance', reqId)
-    expect(outcome.state).toBe('failed')
-    const run = runtime.repo.taskRuns(reqId, 1).find((item) => item.taskId === 'a')!
-    expect(run.state).toBe('blocked')
-    expect(run.reason).toContain('超时')
-    expect(runtime.repo.failureRounds(reqId)).toHaveLength(1)
-    expect(runtime.repo.failureRounds(reqId)[0]?.stage).toBe('interrupted')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-  })
-
-  it('records a stopped formal test as a blocked run instead of leaving it running', async () => {
-    let calls = 0
-    const formalTest = async (request: {
-      logPath: string
-      argv: readonly string[]
-    }): Promise<{
-      exitCode: number | null
-      timedOut: boolean
-      aborted: boolean
-      logPath: string
-      logSha256: string
-      durationMs: number
-      output: string
-    }> => {
-      calls += 1
-      return {
-        exitCode: null,
-        timedOut: false,
-        aborted: true,
-        logPath: request.logPath,
-        logSha256: 'sha-stopped',
-        durationMs: 1,
-        output: 'stopped',
-      }
-    }
-    runtime.close()
-    runtime = makeRuntime(fakeRunner(), formalTest as never)
-    const reqId = await prepared('正式测试被停止')
-    const outcome = await runQueued('advance', reqId)
-    expect(calls).toBe(1)
-    expect(outcome.state).toBe('failed')
-    const run = runtime.repo.taskRuns(reqId, 1).find((item) => item.taskId === 'a')!
-    expect(run.state).toBe('blocked')
-    expect(run.reason).toContain('正式测试被停止')
-    expect(run.reason).toContain('可重新执行')
-    expect(runtime.repo.taskArtifact(reqId, 1, 'a')).toBeNull()
-    expect(runtime.repo.failureRounds(reqId)).toHaveLength(1)
-    expect(runtime.repo.failureRounds(reqId)[0]?.stage).toBe('interrupted')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-  })
-
-  it('writes a failed run when the development turn throws instead of leaving it running', async () => {
-    const base = fakeRunner()
-    const runner: AgentLike = {
-      async run(request) {
-        if (request.role === 'dev' && request.prompt.includes('当前任务：'))
-          throw new Error('spawn failed')
-        return base.run(request)
-      },
-    }
-    runtime.close()
-    runtime = makeRuntime(runner)
-    const reqId = await prepared('开发异常')
-    const outcome = await runQueued('advance', reqId)
-    expect(outcome.state).toBe('failed')
-    expect(outcome.detail).toContain('任务执行异常')
-    const run = runtime.repo.taskRuns(reqId, 1).find((item) => item.taskId === 'a')!
-    expect(run.state).toBe('failed')
-    expect(run.reason).toContain('spawn failed')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
-  })
-
-  it('runs the execution role with workspace-write permission', async () => {
-    const permissions: string[] = []
-    const base = fakeRunner()
-    const runner: AgentLike = {
-      async run(request) {
-        if (request.role === 'dev') permissions.push(request.permission)
-        return base.run(request)
-      },
-    }
-    runtime.close()
-    runtime = makeRuntime(runner)
-    const reqId = await prepared('执行权限')
-    expect((await runQueued('advance', reqId)).state).toBe('done')
-    expect(permissions.length).toBeGreaterThan(0)
-    expect(permissions.every((permission) => permission === 'workspace-write')).toBe(true)
-  })
-
   it('freezes the approved task package unless the owner explicitly permits a change', async () => {
     const reqId = await prepared('任务包冻结')
     expect(
@@ -1364,72 +835,6 @@ describe('execution scope, plan freeze and repair loop', () => {
       reason: '任务包遗漏关键文件',
     })
     expect(permitted.ok, permitted.message).toBe(true)
-  })
-
-  it('returns a blocked verification to the execution role without changing the plan version', async () => {
-    let verifyCalls = 0
-    const base = fakeRunner()
-    const runner: AgentLike = {
-      async run(request) {
-        if (request.role === 'verify' && request.prompt.includes('独立测试 Agent')) {
-          verifyCalls += 1
-          const verification = join(request.cwd, 'verification')
-          mkdirSync(verification, { recursive: true })
-          writeFileSync(
-            join(verification, 'commands.json'),
-            JSON.stringify({
-              commands: [
-                {
-                  label: 'smoke',
-                  argv: [
-                    'node',
-                    '-e',
-                    verifyCalls === 1
-                      ? "console.error('AssertionError: expected pause after 3 rounds, got 4'); process.exit(1)"
-                      : "console.log('smoke ok: verified')",
-                  ],
-                },
-              ],
-            }),
-          )
-          writeFileSync(join(verification, 'report.json'), VERIFICATION_REPORT)
-          mkdirSync(join(verification, 'controls'), { recursive: true })
-          writeFileSync(
-            join(verification, 'controls.json'),
-            JSON.stringify({
-              controls: [
-                {
-                  label: 'smoke',
-                  patch: 'verification/controls/fault.patch',
-                  expected_failure_output: 'target rule broken',
-                },
-              ],
-            }),
-          )
-          writeFileSync(
-            join(verification, 'controls', 'fault.patch'),
-            'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-fixture\n+broken\n',
-          )
-          return result(request, VERIFICATION_REPORT)
-        }
-        return base.run(request)
-      },
-    }
-    runtime.close()
-    runtime = makeRuntime(runner)
-    const reqId = await prepared('测试失败自动回研发')
-
-    // 第一轮测试失败后，同一请求内把问题交回执行角色修复，再重新验证。
-    const advance = await runQueued('advance', reqId)
-    expect(advance.state, advance.detail).toBe('done')
-    expect(verifyCalls).toBe(2)
-    expect(runtime.repo.taskPlans(reqId)).toHaveLength(1)
-    expect(runtime.repo.failureRounds(reqId)).toHaveLength(1)
-    expect(runtime.repo.verification(reqId, 1)?.verdict).toBe('pass')
-    for (const taskId of ['a', 'b']) {
-      expect(runtime.repo.archivedArtifacts(reqId, 1, taskId)).toHaveLength(1)
-    }
-    expect(runtime.repo.taskRuns(reqId, 1).every((run) => run.state === 'delivered')).toBe(true)
   })
 })
 

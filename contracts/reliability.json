@@ -1530,6 +1530,60 @@
         "line": 365,
         "mutator": "StringLiteral",
         "reason": "该变异把 authorizationSource 的空字符串初值替换成空字符串，替换前后源码等价；Stryker 报告行号与当前源码相差 3 行，故按行号兜底登记。"
+      },
+      {
+        "file": "packages/forgeloop/src/domain/task-plan.ts",
+        "line": 308,
+        "mutator": "BlockStatement",
+        "reason": "catch 内的 parsed = undefined 与 let parsed: unknown 的初始值同为 undefined；把整个 catch 体替换成 {} 后 parsed 仍是 undefined，后续 parsed !== undefined 判断不变，任何行为测试都无法区分。",
+        "snippet": "} catch {"
+      },
+      {
+        "file": "packages/forgeloop/src/runtime/acceptance-binding.ts",
+        "line": 113,
+        "mutator": "ConditionalExpression",
+        "reason": "plan 为空时去掉提前返回，紧随其后的 plan.tasks 在 try 内抛 TypeError，被 128 行的 catch 捕获后仍返回 []；两处返回同一结果。",
+        "snippet": "if (!plan) return []"
+      },
+      {
+        "file": "packages/forgeloop/src/runtime/acceptance-binding.ts",
+        "line": 119,
+        "mutator": "ConditionalExpression",
+        "reason": "artifact 缺失时去掉抛出，ordered 里留下 undefined，candidateIdentityOf 的 candidateHashes.map 抛 TypeError；原实现抛 RuleViolationError 后被同一 catch 捕获，两者都返回 []。",
+        "snippet": "if (!artifact) throw new RuleViolationError(`任务 ${task.taskId} 缺少交付产物`)"
+      },
+      {
+        "file": "packages/forgeloop/src/runtime/acceptance-binding.ts",
+        "line": 119,
+        "mutator": "StringLiteral",
+        "reason": "该行的错误消息只在 legacy 绑定的内部 try 中抛出，随即被 128 行 catch 吞掉并返回 []，替换消息文本不改变任何可观察结果。",
+        "snippet": "if (!artifact) throw new RuleViolationError(`任务 ${task.taskId} 缺少交付产物`)"
+      },
+      {
+        "file": "packages/forgeloop/src/runtime/acceptance-binding.ts",
+        "line": 128,
+        "mutator": "BlockStatement",
+        "reason": "去掉 catch 里的 return [] 后，bindingIdentity 为 undefined 继续执行，但同一缺失产物的条件会让 buildAcceptanceBinding 再次抛错，被 155 行 catch 捕获并返回 []，结果不变。"
+      },
+      {
+        "file": "packages/forgeloop/src/runtime/acceptance-binding.ts",
+        "line": 136,
+        "mutator": "ConditionalExpression",
+        "reason": "去掉 verification/businessReview 的空值返回后，两者之一为空会在 buildAcceptanceBinding 读取 reportSha256 时抛 TypeError，被 155 行 catch 捕获并返回 []，与提前返回同一结果。",
+        "snippet": "if (!verification || !businessReview) return []"
+      },
+      {
+        "file": "packages/forgeloop/src/runtime/acceptance-binding.ts",
+        "line": 136,
+        "mutator": "LogicalOperator",
+        "reason": "把 || 改成 && 只改变空值判断的组合方式；任一为空仍会进入 buildAcceptanceBinding 并抛错，被 155 行 catch 捕获返回 []。",
+        "snippet": "if (!verification || !businessReview) return []"
+      },
+      {
+        "file": "packages/forgeloop/src/runtime/acceptance-binding.ts",
+        "line": 155,
+        "mutator": "BlockStatement",
+        "reason": "该 catch 只有在 buildAcceptanceBinding 抛错时才可达，而唯一会抛错的缺失产物情形已由 128 行 catch 提前返回 []，因此 155 行 catch 不可达。"
       }
     ],
     "note": "全量 92 源文件变异仍低于 80（2026-11 实测 56.28%）；本清单只声明今晚的受控范围，不改 stryker break，不排除业务源码。"

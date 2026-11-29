@@ -1,0 +1,103 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { exportCandidate, integrateCandidate } from '../src/runtime/integration.js'
+
+const dirs: string[] = []
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+}
+
+function temp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+
+async function repo(): Promise<string> {
+  const dir = temp('forgeloop-worktree-')
+  git(dir, ['init', '-q'])
+  git(dir, ['config', 'user.email', 'test@example.com'])
+  git(dir, ['config', 'user.name', 'Test'])
+  writeFileSync(join(dir, 'README.md'), 'base\n')
+  git(dir, ['add', '-A'])
+  git(dir, ['commit', '-qm', 'base'])
+  return dir
+}
+
+async function candidate(repoPath: string) {
+  const workspace = temp('forgeloop-worktree-candidate-')
+  const baseline = git(repoPath, ['rev-parse', 'HEAD'])
+  git(workspace, ['clone', '-q', repoPath, '.'])
+  git(workspace, ['config', 'user.email', 'test@example.com'])
+  git(workspace, ['config', 'user.name', 'Test'])
+  const snapshot = git(workspace, ['rev-parse', 'HEAD'])
+  mkdirSync(join(workspace, 'docs'), { recursive: true })
+  writeFileSync(join(workspace, 'docs/a.md'), 'change\n')
+  git(workspace, ['add', '-A'])
+  git(workspace, ['commit', '-qm', 'candidate'])
+  const record = await exportCandidate({
+    workspace,
+    snapshotCommit: snapshot,
+    baselineCommit: baseline,
+    reqId: 'req-1',
+    planVersion: 1,
+    requirementVersion: 1,
+    candidateVersion: 1,
+    outputPath: join(temp('forgeloop-worktree-evidence-'), 'candidate.diff'),
+    now: 'now',
+  })
+  return { record }
+}
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+describe('controlled commit in the integration worktree', () => {
+  it('runs pre-commit hooks inside the integration worktree', async () => {
+    const project = await repo()
+    const hookLog = join(temp('forgeloop-worktree-hook-'), 'hook.log')
+    const hooks = join(project, '.githooks')
+    mkdirSync(hooks, { recursive: true })
+    writeFileSync(
+      join(hooks, 'pre-commit'),
+      `#!/bin/sh\ngit rev-parse --show-toplevel >> "${hookLog.replaceAll('\\', '/')}"\n`,
+    )
+    chmodSync(join(hooks, 'pre-commit'), 0o755)
+    git(project, ['add', '.githooks/pre-commit'])
+    git(project, ['update-index', '--chmod=+x', '.githooks/pre-commit'])
+    git(project, ['commit', '-qm', 'hooks'])
+    git(project, ['config', 'core.hooksPath', '.githooks'])
+    const { record } = await candidate(project)
+    const evidenceDir = temp('forgeloop-worktree-evidence-')
+    const result = await integrateCandidate({
+      projectPath: project,
+      candidateDiffPath: record.diffPath,
+      candidateBaseline: record.baselineCommit,
+      expectedDiffSha256: record.diffSha256,
+      checkCommand: ['node', '-e', 'process.exit(0)'],
+      commitMessage: 'feat: worktree commit',
+      evidenceDir,
+      timeoutMs: 30_000,
+    })
+    expect(result.ok, result.detail).toBe(true)
+    expect(git(project, ['rev-parse', 'HEAD'])).toBe(result.commitSha)
+    expect(existsSync(join(project, 'docs/a.md'))).toBe(true)
+    const landings = readFileSync(hookLog, 'utf8').trim()
+    expect(landings).toContain(join(evidenceDir, 'check-worktree').replaceAll('\\', '/'))
+    expect(landings).not.toContain(project.replaceAll('\\', '/'))
+    expect(existsSync(join(evidenceDir, 'check-worktree'))).toBe(false)
+  })
+})
