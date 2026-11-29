@@ -32,7 +32,7 @@ jobs:
       - run: make check
       - run: make coverage
       - run: make sbom
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: nightly-coverage
@@ -64,7 +64,7 @@ jobs:
           FORGELOOP_STABILITY_ROUNDS: "5"
           # 用运行编号作 seed：失败信息会打印 seed，可原样复现；每日覆盖不同样本。
           FORGELOOP_PROPERTY_SEED: ${{ github.run_number }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: nightly-reliability-advanced
@@ -112,7 +112,7 @@ jobs:
       - run: make mutation-shard SHARD=${{ matrix.shard }}
         env:
           STRYKER_CONCURRENCY: "4"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: mutation-${{ matrix.shard }}
@@ -134,7 +134,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       # 阻断门禁：受控 6 文件变异必须 ≥80 且关键不变量无存活；当前 97.58%。
       - run: make mutation-incremental SCOPE=controlled
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: nightly-mutation-controlled
