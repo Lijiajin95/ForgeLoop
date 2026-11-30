@@ -1,4 +1,4 @@
-import type { ClarificationQuestion } from '../domain/analysis.js'
+import type { ClarificationAnswer, ClarificationQuestion } from '../domain/analysis.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
 import { AWAITING_CLARIFICATION } from '../domain/status.js'
 import type { Repository } from '../records/repository.js'
@@ -64,4 +64,33 @@ export function clarificationAnswerContext(input: {
   const targets = clarificationAnswerTargets(open, input.questionIds)
   if (!targets.ok) return { ok: false, code: 'invalid_question', message: targets.reason }
   return { ok: true, requirement, analysis, questions: targets.questions }
+}
+
+export function inlineClarificationSource(sessionId: string): string {
+  return `web-clarification:${sessionId}`
+}
+
+export function latestInlineClarification(
+  repository: Repository,
+  requirements: readonly Requirement[],
+  sessionId: string,
+):
+  | (Pick<ClarificationAnswer, 'reqId' | 'questionId' | 'requirementVersion' | 'answer'> & {
+      question: string
+    })
+  | null {
+  const source = inlineClarificationSource(sessionId)
+  const latest = requirements
+    .filter((requirement) => requirement.versions.some((version) => version.source === source))
+    .flatMap((requirement) => repository.clarificationAnswers(requirement.reqId))
+    .filter((answer) => answer.source === source)
+    .sort(
+      (a, b) => b.answeredAt.localeCompare(a.answeredAt) || b.answeredVersion - a.answeredVersion,
+    )[0]
+  if (!latest) return null
+  const { reqId, questionId, requirementVersion, answer } = latest
+  const question =
+    repository.clarificationQuestions(reqId).find((item) => item.questionId === questionId)?.text ??
+    ''
+  return { reqId, questionId, requirementVersion, question, answer }
 }

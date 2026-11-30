@@ -180,6 +180,8 @@ exports[`service operations on missing requirements > returns stable not-found/v
   },
   {
     "generatedAt": "TIME",
+    "latestInlineReply": null,
+    "pendingClarifications": [],
     "requirements": [],
     "sessionId": "missing",
   },
