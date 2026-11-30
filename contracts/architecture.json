@@ -73,7 +73,8 @@
     "slot": "conversation.view",
     "view_id": "forgeloop",
     "order": 20,
-    "data_path": "/api/forgeloop/board"
+    "data_path": "/api/forgeloop/board",
+    "clarification_answer_endpoint": "answer-clarification"
   },
   "retired_paths": [
     "legacy",

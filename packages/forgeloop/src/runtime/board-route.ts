@@ -13,12 +13,15 @@ import { loadLibrary } from './library-docs.js'
 import { loadTaxonomy } from './library-taxonomy.js'
 import { libraryRebuildOf } from './library-rebuild-registry.js'
 import { deliveryMetricsSnapshot, recordHumanIntervention } from './delivery-metrics.js'
+import { inlineClarificationSource } from './clarification-answer.js'
+import { ANALYSIS_FAILED } from '../domain/status.js'
 
 const BOARD_ENDPOINTS = [
   'board',
   'attention',
   'detail',
   'session',
+  'answer-clarification',
   'task',
   'execution',
   'advance',
@@ -698,11 +701,120 @@ function handleStop(body: BoardBody | null, context: BoardContext): Response {
   )
 }
 
+interface InlineAnswer {
+  readonly sessionId: string
+  readonly reqId: string
+  readonly questionId: string
+  readonly requirementVersion: number
+  readonly answer: string
+}
+
+function readInlineAnswer(body: BoardBody): InlineAnswer | null {
+  const sessionId = text(body.sessionId)
+  const reqId = text(body.reqId)
+  const questionId = text(body.questionId)
+  const requirementVersion = body.requirementVersion
+  const answer = text(body.answer)
+  if (!sessionId || !reqId || !/^Q\d+-\d+$/.test(questionId) || !answer) return null
+  if (
+    typeof requirementVersion !== 'number' ||
+    !Number.isSafeInteger(requirementVersion) ||
+    requirementVersion < 1
+  )
+    return null
+  return { sessionId, reqId, questionId, requirementVersion, answer }
+}
+
+function savedInlineAnswer(runtime: ForgeLoopRuntime, input: InlineAnswer) {
+  const source = inlineClarificationSource(input.sessionId)
+  return runtime.repo
+    .clarificationAnswers(input.reqId)
+    .find(
+      (item) =>
+        item.source === source &&
+        item.requirementVersion === input.requirementVersion &&
+        item.questionId === input.questionId,
+    )
+}
+
+function inlineAnswerReceipt(answeredVersion: number, analysisFailed: boolean): Response {
+  return boardResponse({ ok: true, value: { answeredVersion, analysisFailed } })
+}
+
+async function saveInlineAnswer(context: BoardContext, input: InlineAnswer): Promise<Response> {
+  const { runtime, config } = context
+  const { reqId, sessionId, answer, questionId } = input
+  const source = inlineClarificationSource(sessionId)
+  let result: Awaited<ReturnType<ForgeLoopRuntime['answerClarifications']>>
+  try {
+    result = await runtime.answerClarifications({
+      reqId,
+      answer,
+      by: config.owner,
+      source,
+      questionIds: [questionId],
+    })
+  } catch (error) {
+    const saved = savedInlineAnswer(runtime, input)
+    if (!saved) throw error
+    return inlineAnswerReceipt(saved.answeredVersion, true)
+  }
+  const saved = savedInlineAnswer(runtime, input)
+  if (!saved) return boardResponse(boardFailure(result.code, result.message), 409)
+  if (result.ok && result.analysis?.clarifications.length === 0)
+    runtime.analysisQueue.enqueue(reqId)
+  return inlineAnswerReceipt(saved.answeredVersion, !result.ok)
+}
+
+function handleAnswerClarification(
+  body: BoardBody | null,
+  context: BoardContext,
+): Response | Promise<Response> {
+  const input = readInlineAnswer(body ?? {})
+  if (!input)
+    return boardResponse(
+      boardFailure('bad_request', '回答需要当前对话、需求版本、问题与回答正文'),
+      400,
+    )
+  const { runtime, config } = context
+  const { reqId, sessionId, questionId, requirementVersion, answer } = input
+  const requirement = runtime.repo.getRequirement(reqId)
+  if (
+    requirement?.project !== config.project ||
+    !requirement.source.startsWith(`dsh-session:${sessionId}:`)
+  ) {
+    return boardResponse(boardFailure('not_found', '当前对话没有这条需求'), 404)
+  }
+
+  const previous = savedInlineAnswer(runtime, input)
+  const updatedQuestion = () =>
+    boardResponse(boardFailure('stale_clarification', '问题已更新，请查看当前问题后再提交。'), 409)
+  if (previous) {
+    if (previous.answer !== answer) return updatedQuestion()
+    return inlineAnswerReceipt(
+      previous.answeredVersion,
+      requirement.status === ANALYSIS_FAILED &&
+        requirement.versions.length === previous.answeredVersion,
+    )
+  }
+
+  const pending = runtime.pendingClarifications(sessionId).find((item) => item.reqId === reqId)
+  if (
+    pending?.requirementVersion !== requirementVersion ||
+    !pending.questionIds.includes(questionId)
+  ) {
+    return updatedQuestion()
+  }
+  return saveInlineAnswer(context, input)
+}
+
 function handleWrite(
   body: BoardBody | null,
   endpoint: unknown,
   context: BoardContext,
 ): Response | Promise<Response> | null {
+  if (endpoint === 'answer-clarification') return handleAnswerClarification(body, context)
+
   if (endpoint === 'deployment-intent') return handleDeploymentIntent(body, context)
 
   if (endpoint === 'library-rebuild-run') return handleLibraryRebuildRun(body, context)

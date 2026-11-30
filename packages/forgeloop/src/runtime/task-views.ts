@@ -6,6 +6,8 @@ import type { Repository } from '../records/repository.js'
 import type { PlannedTask, TaskPlan } from '../domain/task-plan.js'
 import type { Requirement } from '../domain/requirement.js'
 import type { TaskRun } from '../domain/work.js'
+import { pendingClarificationsOf, type PendingClarification } from './clarification-view.js'
+import { latestInlineClarification } from './clarification-answer.js'
 import { buildTaskFailureAdvice } from '../domain/failure-advice.js'
 import { parseFormalTestHeader, readActivity, readJson } from './service-helpers.js'
 import { latestFailureStage, taskIdOfFailureRound } from './board.js'
@@ -43,19 +45,27 @@ export class TaskViews {
     sessionId: string
     generatedAt: string
     requirements: SessionRequirementView[]
+    pendingClarifications: PendingClarification[]
+    latestInlineReply: ReturnType<typeof latestInlineClarification>
   } {
+    const { repo, config, now } = this.deps
     const prefix = `dsh-session:${sessionId}:`
-    const requirements = this.deps.repo
-      .listRequirements(this.deps.config.project)
+    const requirements = repo
+      .listRequirements(config.project)
       .filter((requirement) => requirement.source.startsWith(prefix))
-      .map((requirement) =>
-        sessionRequirementView(
-          this.deps.repo,
-          requirement,
-          this.deps.analysisProgress?.(requirement),
-        ),
-      )
-    return { sessionId, generatedAt: this.deps.now(), requirements }
+    return {
+      sessionId,
+      generatedAt: now(),
+      requirements: requirements.map((requirement) =>
+        sessionRequirementView(repo, requirement, this.deps.analysisProgress?.(requirement)),
+      ),
+      pendingClarifications: pendingClarificationsOf({
+        repository: repo,
+        project: config.project,
+        sessionId,
+      }),
+      latestInlineReply: latestInlineClarification(repo, requirements, sessionId),
+    }
   }
 
   taskDetail(reqId: string, taskId: string, planVersion?: number): OperationResult {

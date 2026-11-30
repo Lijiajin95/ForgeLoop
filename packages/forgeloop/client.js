@@ -778,12 +778,16 @@ window.__ModuleLoader__.load({
       'analysis.progress.kind.manual': '手动重试',
       'analysis.progress.staleRead': '刷新未成功，显示上次读取的进展。',
       'analysis.progress.previousSpec': '以下为历史需求 v{version} 的说明。',
-      'chat.reply': '回复这个问题',
-      'chat.replyChecking': '正在核对问题…',
-      'chat.reply.ready': '已在输入框填好回复对象，写下回答后发送。',
-      'chat.reply.manual': '可以把下方内容放到输入框开头，再写下回答。现有草稿已保留。',
-      'chat.reply.changed': '这个问题可能已更新，请查看最新提问。',
-      'chat.reply.failed': '暂时读不到这个问题，可以再试一次。',
+      'chat.answerLabel': '回答「{question}」',
+      'chat.answerPlaceholder': '在这里写下回答…',
+      'chat.answerSubmit': '提交回答',
+      'chat.answerSaving': '正在提交…',
+      'chat.answer.saved': '已收到你的回答。',
+      'chat.answer.analysisFailed': '回答已保存。产品分析稍后可以在天工重试。',
+      'chat.answer.failed': '暂时无法确认提交结果。回答已保留，可以重试。',
+      'chat.answer.stale': '问题已更新。回答已保留，请核对当前问题。',
+      'chat.answerRetained': '查看更新前保留的回答',
+      'chat.yourAnswer': '你的回答',
       'chat.newRequirement': '想提另一条需求时，在输入框以「新需求：」开头。',
       'node.plan.title': '研发方案已整理好。',
       'node.plan.summary': '我把这条需求拆成了 {count} 项研发任务。',
@@ -1053,12 +1057,16 @@ window.__ModuleLoader__.load({
       'analysis.progress.kind.manual': 'Manual retry',
       'analysis.progress.staleRead': 'Refresh failed. Showing the last recorded progress.',
       'analysis.progress.previousSpec': 'The specification below belongs to requirement v{version}.',
-      'chat.reply': 'Reply to this question',
-      'chat.replyChecking': 'Checking question…',
-      'chat.reply.ready': 'The reply target is in the message box. Add your answer before sending.',
-      'chat.reply.manual': 'Place the text below at the start of your message, then add your answer. Your draft is still there.',
-      'chat.reply.changed': 'This question may have changed. Check the latest questions.',
-      'chat.reply.failed': 'I couldn’t load this question. Please try again.',
+      'chat.answerLabel': 'Answer “{question}”',
+      'chat.answerPlaceholder': 'Write your answer here…',
+      'chat.answerSubmit': 'Submit answer',
+      'chat.answerSaving': 'Submitting…',
+      'chat.answer.saved': 'I received your answer.',
+      'chat.answer.analysisFailed': 'Your answer was saved. You can retry the analysis in Forge.',
+      'chat.answer.failed': 'Submission could not be confirmed. Your answer is still here and can be retried.',
+      'chat.answer.stale': 'The question changed. Your answer is still here. Check the latest question.',
+      'chat.answerRetained': 'View the saved draft for the earlier question',
+      'chat.yourAnswer': 'Your answer',
       'chat.newRequirement': 'To submit a separate requirement, start your message with “新需求:”.',
       'node.plan.title': 'The development plan is ready.',
       'node.plan.summary': 'I broke this requirement down into {count} development tasks.',
@@ -3018,7 +3026,13 @@ ${ANALYSIS_PROGRESS_CSS}
 .flb-conversation-action{display:inline-flex;align-items:center;margin-inline-start:5px;padding:4px 6px;border:0;background:none;font-family:inherit;text-decoration:underline;text-underline-offset:3px}
 .flb-conversation-action:disabled{opacity:.55;cursor:wait}
 .flb-conversation :is(summary,button):focus-visible{outline:2px solid currentColor;outline-offset:2px}
-.flb-conversation code{display:block;white-space:pre-wrap;user-select:all}
+.flb-clarification-form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;margin-block:6px 12px}
+.flb-clarification-form textarea{flex:1 1 230px;min-width:0;max-width:100%;padding:8px 10px;resize:vertical;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:transparent;color:inherit;font:inherit;line-height:1.5}
+.flb-clarification-form textarea:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
+.flb-clarification-submit{margin-inline-start:auto;min-height:36px;padding:6px 11px;border:1px solid currentColor;border-radius:6px;background:transparent;color:var(--dsw-alias-state-business-primary);font:inherit;font-size:13px;cursor:pointer}
+.flb-clarification-submit:disabled{opacity:.55;cursor:default}
+.flb-inline-answer{padding-inline-start:10px;margin-block:8px 14px;border-inline-start:2px solid var(--dsw-alias-border-l2)}
+@media(max-width:520px){.flb-clarification-form textarea{flex-basis:100%}}
 `
 
     function flowNodeDefinition(kind, eventType) {
@@ -3575,79 +3589,65 @@ ${ANALYSIS_PROGRESS_CSS}
       return turnNumber === latestTurn
     }
 
-    function latestReplyPrefix(detail, requirement, question) {
-      if (
-        !/^req-[A-Za-z0-9-]+$/.test(requirement.reqId) ||
-        detail?.reqId !== requirement.reqId ||
-        detail.status !== 'awaiting_clarification' ||
-        detail.versions?.at(-1)?.version !== requirement.version ||
-        detail.analysis?.requirementVersion !== requirement.version
-      ) {
-        return ''
-      }
-      const questions = detail.clarificationHistory?.questions
-      if (!Array.isArray(questions)) return ''
-      const matches = questions.filter(
-        (item) =>
-          item.reqId === requirement.reqId && item.status === 'open' && item.text === question,
-      )
-      if (matches.length !== 1 || !/^Q\d+-\d+$/.test(matches[0].questionId)) return ''
-      return `回答 ${requirement.reqId} [${matches[0].questionId}]：`
+    function inlineAnswerText(t, answer) {
+      return answer
+        ? h(
+            'div',
+            { className: 'flb-inline-answer' },
+            conversationMeta(t('chat.yourAnswer')),
+            conversationBody(answer),
+          )
+        : null
     }
 
-    function ConversationQuestion({ t, question, requirement, read, inputActions, draftRev }) {
-      const [reply, setReply] = React.useState({ phase: 'idle', prefix: '' })
-      const currentDraftRev = React.useRef(draftRev)
-      currentDraftRev.current = draftRev
-      const prepare = async (event) => {
-        const trigger = event.currentTarget
-        setReply({ phase: 'reading', prefix: '' })
-        try {
-          const detail = await read('detail', { reqId: requirement.reqId })
-          if (!trigger.isConnected) return
-          const prefix = latestReplyPrefix(detail, requirement, question)
-          if (!prefix) {
-            setReply({ phase: 'changed', prefix: '' })
-            return
-          }
-          const inserted =
-            typeof draftRev === 'number' &&
-            currentDraftRev.current === draftRev &&
-            inputActions?.insertText?.(prefix, { start: 0, end: 0, draftRev })
-          if (inserted) {
-            trigger
-              .closest('[data-conversation-content]')
-              ?.querySelector(
-                '[data-composer-seat] :is([role="textbox"][contenteditable="true"],textarea:not([disabled]))',
-              )
-              ?.focus()
-          }
-          setReply({ phase: inserted ? 'ready' : 'manual', prefix })
-        } catch {
-          if (trigger.isConnected) setReply({ phase: 'failed', prefix: '' })
-        }
-      }
-
+    function ConversationQuestion({
+      t,
+      question,
+      answer,
+      previousAnswer,
+      blocked,
+      onChange,
+      onSave,
+      feedback,
+    }) {
       return h(
         'li',
         null,
-        h('span', null, question),
+        conversationBody(question),
+        inlineAnswerText(t, previousAnswer),
         h(
-          'button',
+          'form',
           {
-            type: 'button',
-            className: 'flb-conversation-action',
-            disabled: reply.phase === 'reading',
-            onClick: prepare,
+            className: 'flb-clarification-form',
+            onSubmit: (event) => {
+              event.preventDefault()
+              if (answer.trim() && !blocked) return onSave()
+              return undefined
+            },
           },
-          t(reply.phase === 'reading' ? 'chat.replyChecking' : 'chat.reply'),
+          h('textarea', {
+            'aria-label': t('chat.answerLabel', { question }),
+            placeholder: t('chat.answerPlaceholder'),
+            rows: 2,
+            value: answer,
+            disabled: feedback === 'saving',
+            onChange: (event) => onChange(event.target.value),
+          }),
+          h(
+            'button',
+            {
+              className: 'flb-clarification-submit',
+              type: 'submit',
+              disabled: blocked || !answer.trim(),
+            },
+            t(feedback === 'saving' ? 'chat.answerSaving' : 'chat.answerSubmit'),
+          ),
         ),
-        reply.phase !== 'idle' && reply.phase !== 'reading'
+        feedback && feedback !== 'saving'
           ? h(
-              'div',
+              'p',
               { className: 'flb-conversation-meta', role: 'status' },
-              t(`chat.reply.${reply.phase}`),
-              reply.phase === 'manual' ? h('code', null, reply.prefix) : null,
+              t(`chat.answer.${feedback}`),
             )
           : null,
       )
@@ -3671,17 +3671,23 @@ ${ANALYSIS_PROGRESS_CSS}
         sessionId && shouldRenderSessionTail(preset, props.turn, latestTurn),
       )
       const [state, setState] = React.useState({ phase: 'idle', sessionId: '', data: null })
+      const [drafts, setDrafts] = React.useState({})
+      const [reply, setReply] = React.useState(null)
+      const inFlight = React.useRef(false)
+      const saving = reply?.phase === 'saving'
       React.useEffect(() => {
-        if (!visible) return undefined
+        if (!visible || saving) return undefined
         const controller = new AbortController()
         const reader = createReader(t, sessionId)
         let timer
         const tick = async () => {
           try {
             const value = await reader('session', {}, controller.signal)
-            if (!controller.signal.aborted) setState({ phase: 'ready', sessionId, data: value })
+            if (!controller.signal.aborted && !inFlight.current) {
+              setState({ phase: 'ready', sessionId, data: value })
+            }
           } catch {
-            if (!controller.signal.aborted) {
+            if (!controller.signal.aborted && !inFlight.current) {
               setState((previous) => ({
                 phase: 'error',
                 sessionId,
@@ -3697,7 +3703,7 @@ ${ANALYSIS_PROGRESS_CSS}
           controller.abort()
           clearTimeout(timer)
         }
-      }, [visible, sessionId, props.seq, t])
+      }, [visible, sessionId, props.seq, t, saving])
 
       if (!visible || state.sessionId !== sessionId) return null
       if (state.phase === 'error' && !state.data) {
@@ -3707,13 +3713,35 @@ ${ANALYSIS_PROGRESS_CSS}
         ? state.data.requirements
         : []
       if (!requirements.length) return null
-      const pending = requirements.filter(
-        (item) =>
-          item.status === 'awaiting_clarification' &&
-          Array.isArray(item.clarifications) &&
-          item.clarifications.length > 0,
-      )
-      const current = requirements.filter((item) => !pending.includes(item))
+      const pending = Array.isArray(state.data.pendingClarifications)
+        ? state.data.pendingClarifications
+        : []
+      const latestReply = state.data.latestInlineReply
+      const save = async (target, draftKey, question, answer) => {
+        if (inFlight.current) return
+        inFlight.current = true
+        const intent = { ...target, draftKey, question, answer }
+        setReply({ ...intent, phase: 'saving' })
+        try {
+          const read = createReader(t, sessionId)
+          const value = await read('answer-clarification', { ...target, answer })
+          setDrafts((previous) => ({ ...previous, [draftKey]: '' }))
+          setReply({
+            ...intent,
+            phase: value.analysisFailed ? 'analysisFailed' : 'saved',
+            answeredVersion: value.answeredVersion,
+          })
+        } catch (error) {
+          setReply({
+            ...intent,
+            phase: error.code === 'stale_clarification' ? 'stale' : 'failed',
+          })
+        } finally {
+          inFlight.current = false
+        }
+      }
+
+      const current = requirements.filter((item) => !pending.some((target) => target.reqId === item.reqId))
       const progressText = (item) => {
         const title = item.title || item.reqId
         const progress = unfinishedAnalysisStatus(t, item.analysisProgress)
@@ -3724,21 +3752,111 @@ ${ANALYSIS_PROGRESS_CSS}
         if (item.status === 'specified') return t('chat.specified', { title })
         return t('chat.progress', { title, status: statusLabel(t, item.status) })
       }
-      const clarification = pending.length
-        ? h(ConversationClarifications, {
-            t,
-            sessionId,
-            pending,
-            useInput: props.useInput,
-            inputActions: props.inputActions,
-          })
-        : null
+      const hasQuestion = (target) =>
+        target &&
+        pending.some(
+          (item) => item.reqId === target.reqId && item.questionIds.includes(target.questionId),
+        )
+      const recordedAfterError =
+        latestReply &&
+        reply &&
+        reply.reqId === latestReply.reqId &&
+        reply.questionId === latestReply.questionId &&
+        reply.requirementVersion === latestReply.requirementVersion &&
+        reply.answer === latestReply.answer
+      const retainedDraft =
+        reply &&
+        !hasQuestion(reply) &&
+        !recordedAfterError &&
+        (reply.phase === 'failed' || reply.phase === 'stale')
+          ? conversationDetails(
+              t('chat.answerRetained'),
+              conversationBody(reply.question),
+              conversationBody(drafts[reply.draftKey]),
+            )
+          : null
+      const receipt =
+        latestReply && !hasQuestion(latestReply)
+          ? h(
+              'div',
+              null,
+              conversationBody(latestReply.question),
+              inlineAnswerText(t, latestReply.answer),
+            )
+          : null
+      const completedNotice =
+        reply?.phase === 'analysisFailed' || reply?.phase === 'saved'
+          ? h(
+              'p',
+              { className: 'flb-conversation-meta', role: 'status' },
+              t(`chat.answer.${reply.phase}`),
+            )
+          : null
+
+      const clarification = pending.map((item) =>
+            h(
+              'div',
+              { key: item.reqId },
+              conversationBody(t('chat.clarify', { title: item.title || item.reqId })),
+              h(AnalysisProgressDetails, {
+                t,
+                progress: requirements.find((entry) => entry.reqId === item.reqId)?.analysisProgress,
+                key: item.requirementVersion,
+              }),
+              h(
+                'ol',
+                null,
+                item.questions.map((question, index) => {
+                  const questionId = item.questionIds[index]
+                  const target = {
+                    reqId: item.reqId,
+                    requirementVersion: item.requirementVersion,
+                    questionId,
+                  }
+                  const draftKey = `${sessionId}:${item.reqId}:${questionId}`
+                  const feedback =
+                    reply?.draftKey === draftKey && !recordedAfterError ? reply.phase : ''
+                  const waitingForRefresh =
+                    reply?.reqId === item.reqId &&
+                    reply.answeredVersion > item.requirementVersion
+                  return h(ConversationQuestion, {
+                    key: draftKey,
+                    t,
+                    question,
+                    previousAnswer:
+                      latestReply?.reqId === item.reqId && latestReply.questionId === questionId
+                        ? latestReply.answer
+                        : '',
+                    feedback:
+                      feedback === 'saved' || feedback === 'analysisFailed' ? '' : feedback,
+                    answer:
+                      recordedAfterError &&
+                      reply.draftKey === draftKey &&
+                      drafts[draftKey]?.trim() === reply.answer
+                        ? ''
+                        : drafts[draftKey] || '',
+                    blocked: saving || waitingForRefresh,
+                    onChange: (value) => {
+                      setDrafts((previous) => ({ ...previous, [draftKey]: value }))
+                      if (reply?.draftKey === draftKey && !saving && !waitingForRefresh)
+                        setReply(null)
+                    },
+                    onSave: () => save(target, draftKey, question, drafts[draftKey].trim()),
+                  })
+                }),
+              ),
+            ),
+          )
       const item = current[0]
 
       return conversationMessage(
         'progress',
         state.phase === 'error' ? conversationMeta(t('analysis.progress.staleRead')) : null,
+        receipt,
+        completedNotice,
+        retainedDraft,
         clarification,
+        pending.length ? conversationMeta(t('chat.newRequirement')) : null,
         item
           ? h('p', { className: 'flb-conversation-text', role: 'status' }, progressText(item))
           : null,
@@ -3783,48 +3901,6 @@ ${ANALYSIS_PROGRESS_CSS}
               ),
             )
           : null,
-      )
-    }
-
-    function ConversationClarifications(props) {
-      const t = props.t
-      const read = createReader(t, props.sessionId)
-      const draftRev =
-        typeof props.useInput === 'function'
-          ? props.useInput((input) =>
-              input?.phase === 'plain' &&
-              input.draft === '' &&
-              input.attachmentIds?.length === 0
-                ? input.draftRev
-                : null,
-            )
-          : null
-      return conversationMessage(
-        'progress',
-        props.pending.map((item) =>
-          h(
-            'div',
-            { key: item.reqId },
-            conversationBody(t('chat.clarify', { title: item.title || item.reqId })),
-            h(AnalysisProgressDetails, { t, progress: item.analysisProgress, key: item.version }),
-            h(
-              'ol',
-              null,
-              item.clarifications.map((question, index) =>
-                h(ConversationQuestion, {
-                  key: `${item.version}:${index}:${question}`,
-                  t,
-                  question,
-                  requirement: item,
-                  read,
-                  inputActions: props.inputActions,
-                  draftRev,
-                }),
-              ),
-            ),
-          ),
-        ),
-        conversationMeta(t('chat.newRequirement')),
       )
     }
 
