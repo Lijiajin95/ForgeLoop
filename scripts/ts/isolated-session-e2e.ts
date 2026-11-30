@@ -7,8 +7,9 @@
  * 需求状态与看板一致且只创建一条需求；`FORGELOOP_ISOLATED_FAILURE=1` 时改用缺失 provider
  * 强制分析失败，断言 `plugin:forgeloop/error`（kind=analysis）与失败原因。
  *
- * 需要显式 opt-in（`FORGELOOP_ISOLATED_E2E=1`）；成功路径还需要启动环境导出
- * `OPENCODE_GO_API_KEY`（隔离 profile 的默认模型固定为 opencode-go/deepseek-v4.1-flash）。
+ * 需要显式 opt-in（`FORGELOOP_ISOLATED_E2E=1`）。模型路由属于本机配置：用
+ * `FORGELOOP_ISOLATED_PATCH` 指向一个本地 patch 文件叠加到派生 profile；未指定时沿用
+ * 派生模板的默认模型。成功路径需要导出所用 provider 的 `apiKeyEnv` 对应密钥。
  * 只写系统临时目录，不读写正式 `DSH_HOME`、正式记录或本机 profile。
  */
 import { spawn, spawnSync } from 'node:child_process'
@@ -40,7 +41,17 @@ const REQUIREMENT =
 const FAILURE = process.env.FORGELOOP_ISOLATED_FAILURE === '1'
 const KEEP = process.env.FORGELOOP_ISOLATED_KEEP === '1'
 const TIMEOUT_MS = Number(process.env.FORGELOOP_ISOLATED_TIMEOUT_MS ?? 900_000)
-const KEY_ENV = 'OPENCODE_GO_API_KEY'
+const PATCH = process.env.FORGELOOP_ISOLATED_PATCH?.trim() ?? ''
+/** 派生模板兜底模型 deepseek-official/deepseek-flash 的密钥；有本地 patch 时按 patch 声明。 */
+const DEFAULT_KEY_ENV = 'DEEPSEEK_API_KEY'
+
+function requiredKeyEnvs(): string[] {
+  if (PATCH === '') return [DEFAULT_KEY_ENV]
+  const names = [
+    ...readFileSync(resolve(PATCH), 'utf8').matchAll(/apiKeyEnv:\s*([A-Z0-9_]+)/gu),
+  ].map((match) => match[1] as string)
+  return [...new Set(names)]
+}
 
 interface Check {
   readonly name: string
@@ -162,26 +173,6 @@ function writeProject(dir: string): void {
   )
 }
 
-const PROFILE_PATCH = `- id: llm-pi-ai
-  config:
-    providers:
-      opencode-go:
-        models:
-          - id: deepseek-v4.1-flash
-            name: DeepSeek V4.1 Flash
-            contextWindow: 1000000
-            maxTokens: 384000
-            input:
-              - text
-              - image
-        apiKeyEnv: OPENCODE_GO_API_KEY
-- id: agent-default-model
-  config:
-    provider: opencode-go
-    model: deepseek-v4.1-flash
-    reasoningEffort: max
-`
-
 function configFor(projectDir: string, recordsRoot: string): Record<string, unknown> {
   return {
     project: PROJECT,
@@ -260,11 +251,15 @@ async function main(): Promise<void> {
         (FAILURE ? '（失败路径不需要模型密钥）' : `成功路径还需要导出模型密钥 ${KEY_ENV}`),
     )
   }
-  if (!FAILURE && (process.env[KEY_ENV] ?? '').trim() === '') {
-    fail(
-      `隔离 web profile 的默认模型是 opencode-go/deepseek-v4.1-flash，需要启动环境导出 ${KEY_ENV}；` +
-        '只用于临时宿主进程，不写入配置或记录',
-    )
+  if (!FAILURE) {
+    const names = requiredKeyEnvs()
+    if (names.length > 0 && !names.some((name) => (process.env[name] ?? '').trim() !== '')) {
+      fail(
+        `隔离 profile 需要模型密钥：请导出 ${
+          names.length === 1 ? (names[0] as string) : `${names.join(' / ')} 之一`
+        }（派生模板或本地 patch 声明的 apiKeyEnv；只用于临时宿主进程，不写入配置或记录）`,
+      )
+    }
   }
   const pkg = packagePath()
   const root = mkdtempSync(join(tmpdir(), 'forgeloop-isolated-'))
@@ -272,11 +267,12 @@ async function main(): Promise<void> {
   const projectDir = join(root, 'project')
   const recordsRoot = join(root, 'records')
   const configPath = join(root, 'forgeloop-config.json')
-  const patchPath = join(root, 'model.patch.yml')
   mkdirSync(home, { recursive: true })
   mkdirSync(recordsRoot, { recursive: true })
   writeProject(projectDir)
-  writeFileSync(patchPath, PROFILE_PATCH)
+  if (PATCH !== '' && !existsSync(resolve(PATCH))) {
+    fail(`本地模型 patch 不存在：${resolve(PATCH)}（FORGELOOP_ISOLATED_PATCH）`)
+  }
   const projectRealPath = realpathSync(projectDir)
   writeFileSync(configPath, `${JSON.stringify(configFor(projectRealPath, recordsRoot))}\n`, {
     mode: 0o600,
@@ -295,8 +291,7 @@ async function main(): Promise<void> {
     const [command, argv] = dshCommand([
       '--profile',
       PROFILE,
-      '--patch',
-      patchPath,
+      ...(PATCH === '' ? [] : ['--patch', resolve(PATCH)]),
       '--port',
       String(port),
       '--no-open',
@@ -484,4 +479,9 @@ async function main(): Promise<void> {
   }
 }
 
-await main()
+main().catch((error: unknown) => {
+  process.stderr.write(
+    `[isolated-session-e2e] ${error instanceof Error ? error.message : String(error)}\n`,
+  )
+  process.exitCode = 1
+})

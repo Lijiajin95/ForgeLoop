@@ -246,12 +246,33 @@ npm run check --workspace forgeloop-dsh
 ### 隔离会话验证
 
 在隔离 `DSH_HOME`、临时项目和独立 web host 中安装候选包，用一条真实需求验证
-“受理 → 产品分析 → 会话事件 → 看板状态”，跑完删除临时现场；隔离 profile 的默认模型固定为
-`opencode-go/deepseek-v4.1-flash`，不读写正式 `DSH_HOME`、正式记录或本机 profile：
+“受理 → 产品分析 → 会话事件 → 看板状态”，跑完删除临时现场；不读写正式 `DSH_HOME`、
+正式记录或本机 profile。
+
+模型路由属于本机配置，不写进仓库。默认沿用派生模板的模型；需要换模型时用本地 patch
+（与 profile patch 同格式）叠加，密钥按 patch 里的 `apiKeyEnv` 从启动环境读取：
 
 ```sh
 make package
-export OPENCODE_GO_API_KEY=...                   # 隔离 profile 固定使用 opencode-go/deepseek-v4.1-flash
+cat > ~/.config/forgeloop/isolated-model.patch.yml <<'YAML'
+- id: llm-pi-ai
+  config:
+    providers:
+      <provider-id>:
+        models:
+          - id: <model-id>
+            name: <显示名>
+            contextWindow: 1000000
+            maxTokens: 384000
+            input: [text, image]
+        apiKeyEnv: <PROVIDER_API_KEY>
+- id: agent-default-model
+  config:
+    provider: <provider-id>
+    model: <model-id>
+YAML
+export FORGELOOP_ISOLATED_PATCH=~/.config/forgeloop/isolated-model.patch.yml
+export <PROVIDER_API_KEY>=...        # patch 声明的 apiKeyEnv
 FORGELOOP_ISOLATED_E2E=1 make isolated-session-e2e
 
 # 强制分析失败路径（验证 error 事件，不需要模型密钥）：
