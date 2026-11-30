@@ -17,11 +17,15 @@ export async function resolveHostSessionAppender(): Promise<SessionAppender | un
   try {
     const entry = process.argv[1] ? realpathSync(process.argv[1]) : ''
     const requireFromDsh = createRequire(entry)
-    const sessionModule: unknown = await import(
-      pathToFileURL(requireFromDsh.resolve('@deepseek-ai/dsh-session')).href
+    const sessionModule = asRecord(
+      await import(pathToFileURL(requireFromDsh.resolve('@deepseek-ai/dsh-session')).href),
     )
-    const candidate = asRecord(sessionModule)?.appendPluginRecord
-    return isSessionAppender(candidate) ? candidate : undefined
+    const candidate = sessionModule?.appendPluginRecord
+    const SessionConstructor = sessionModule?.Session
+    if (!isSessionAppender(candidate)) return undefined
+    if (typeof SessionConstructor !== 'function') return candidate
+    return (session, type, data) =>
+      session instanceof SessionConstructor ? candidate(session, type, data) : false
   } catch {
     return undefined
   }

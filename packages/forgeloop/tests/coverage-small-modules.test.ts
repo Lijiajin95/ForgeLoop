@@ -367,6 +367,22 @@ describe('session event append fallbacks', () => {
     }
   })
 
+  it('falls back to the session when the host appender declines it', () => {
+    const written: Array<{ type: string; data: Record<string, unknown> }> = []
+    const session = {
+      append(type: string, data: Record<string, unknown>) {
+        written.push({ type, data })
+      },
+    }
+    setSessionEventAppender(() => false)
+    try {
+      expect(appendSessionEvent(session, 'plugin:test', { a: 1 })).toBe(true)
+      expect(written).toEqual([{ type: 'plugin:test', data: { a: 1 } }])
+    } finally {
+      setSessionEventAppender(null)
+    }
+  })
+
   it('reports a session without append instead of throwing', () => {
     const messages: string[] = []
     expect(

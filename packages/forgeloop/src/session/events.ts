@@ -136,8 +136,7 @@ export function appendSessionEvent(
     const record = asRecord(data) ?? {}
     const appender = injectedAppender ?? hostAppender
     if (appender) {
-      appender(session, type, record)
-      return true
+      if (appender(session, type, record) !== false) return true
     }
     const append = asRecord(session)?.append
     if (typeof append !== 'function') {
