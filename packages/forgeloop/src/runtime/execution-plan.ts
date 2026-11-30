@@ -9,8 +9,11 @@ import { AGENT_DEV, AGENT_PRODUCT } from '../domain/agents.js'
 import { PLAN_PROPOSED, SPECIFIED, ANALYSIS_FAILED, isTerminal } from '../domain/status.js'
 import {
   ANALYSIS_PROMPT_VERSION,
+  MAX_ANALYSIS_MODEL_CALLS,
+  MAX_AUTO_ANALYSIS_RETRIES,
   PRODUCT_TOOL_ALLOWLIST,
   type AnalysisAttempt,
+  type AnalysisFailureKind,
   type AnalysisMode,
   type ClarificationQuestion,
   type ClarificationUpdate,
@@ -18,7 +21,12 @@ import {
 import { projectDocExists, readProjectDoc, writeProjectDoc } from './project-docs.js'
 import { sha256OfText } from '../domain/delivery.js'
 import { outsideActiveSource, unknownPackages } from '../domain/language.js'
-import { MalformedError, errorMessage } from '../domain/errors.js'
+import {
+  ForgeLoopError,
+  MalformedError,
+  errorMessage,
+  malformedFailureOf,
+} from '../domain/errors.js'
 import type { PlanReview } from '../domain/verification.js'
 import type { Repository } from '../records/repository.js'
 import type { AgentRunner } from './agent-runner.js'
@@ -49,6 +57,8 @@ import {
 import { loadLibrary } from './library-docs.js'
 
 type RecordedAnalysis = Omit<AnalysisAttempt, 'outcome' | 'detail'>
+
+type AnalysisCorrection = { code: string; path: string; message: string }
 
 const MAX_PLANNING_ATTEMPTS = 3
 
@@ -142,6 +152,157 @@ export class ExecutionPlan {
     return task
   }
 
+  private analysisBudget(
+    reqId: string,
+    version: number,
+    mode: AnalysisMode,
+  ): { maxCalls: number; exhaustedDetail: string } {
+    const attempts = this.deps.repo.analysisAttempts(reqId, version)
+    const autoUsed = attempts.filter((attempt) => attempt.kind === 'auto').length
+    const remaining =
+      mode === 'auto' ? Math.max(0, MAX_AUTO_ANALYSIS_RETRIES - autoUsed) : MAX_ANALYSIS_MODEL_CALLS
+    return {
+      maxCalls: Math.min(MAX_ANALYSIS_MODEL_CALLS, remaining),
+      exhaustedDetail:
+        `需求 ${reqId} v${version} 的自动分析调用已用完（${MAX_AUTO_ANALYSIS_RETRIES} 次）；` +
+        '自动排队结束，可从需求详情手动重新分析',
+    }
+  }
+
+  private async callAnalysis(input: {
+    reqId: string
+    requirement: Requirement
+    version: number
+    signal: AbortSignal
+    mode: AnalysisMode
+    library: ReturnType<ExecutionPlan['libraryContext']>
+    correction: AnalysisCorrection | null
+  }): Promise<{ recorded: RecordedAnalysis; result: Awaited<ReturnType<AgentRunner['run']>> }> {
+    const { reqId, requirement, version, signal, mode, library } = input
+    const attempt = this.deps.repo.analysisAttempts(reqId, version).length + 1
+    const started = Date.now()
+    // 不带版本号会让 v2/a1 覆盖 v1/a1 的历史证据。
+    const transcript = join(
+      sessionsDir(this.deps.config),
+      `${reqId}-v${version}-analyze-a${attempt}.jsonl`,
+    )
+    const result = await this.deps.runner.run({
+      role: AGENT_PRODUCT,
+      cwd: this.deps.config.projectPath,
+      prompt:
+        this.analysisPromptFor(reqId, requirement, library.index) +
+        correctionPromptNote(input.correction),
+      permission: 'workspace-write',
+      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+      transcriptPath: transcript,
+      signal,
+      tools: 'default',
+      allowTools: PRODUCT_TOOL_ALLOWLIST,
+    })
+    this.deps.charge(reqId, started)
+    const recorded = {
+      reqId,
+      requirementVersion: version,
+      attempt,
+      kind: mode,
+      model: this.deps.config.agent.model,
+      promptVersion: ANALYSIS_PROMPT_VERSION,
+      transcriptPath: transcript,
+      toolCalls: result.toolCalls,
+      libraryDigest: library.digest,
+      libraryWarnings: library.warnings,
+      createdAt: this.deps.now(),
+    }
+    return { recorded, result }
+  }
+
+  private validateAnalysisOutput(input: {
+    result: Awaited<ReturnType<AgentRunner['run']>>
+    reqId: string
+    requirement: Requirement
+    version: number
+    openQuestions: readonly ClarificationQuestion[]
+    previousAnalysis: RequirementAnalysis | null
+    historicalIds: readonly string[]
+    libraryEntries: readonly LibraryEntry[]
+  }):
+    | { ok: true; prepared: ReturnType<ExecutionPlan['validatedDraft']> }
+    | {
+        ok: false
+        detail: string
+        kind: AnalysisFailureKind
+        code: string
+        correction: AnalysisCorrection | null
+      } {
+    try {
+      const prepared = this.validatedDraft({
+        text: input.result.text,
+        reqId: input.reqId,
+        requirement: input.requirement,
+        version: input.version,
+        openQuestions: input.openQuestions,
+        previousAnalysis: input.previousAnalysis,
+        historicalIds: input.historicalIds,
+        libraryEntries: input.libraryEntries,
+      })
+      return { ok: true, prepared }
+    } catch (error) {
+      const failure = validationFailureOf(error)
+      const detail = failure
+        ? `结构校验未通过（${failure.code}${failure.path ? ` @ ${failure.path}` : ''}）：${failure.message}`
+        : errorMessage(error)
+      return {
+        ok: false,
+        detail,
+        kind: failure ? 'structural' : 'transient',
+        code: failure?.code ?? '',
+        correction: failure,
+      }
+    }
+  }
+
+  private async settleRun(input: {
+    reqId: string
+    requirement: Requirement
+    version: number
+    recorded: RecordedAnalysis
+    prepared: ReturnType<ExecutionPlan['validatedDraft']>
+    signal: AbortSignal
+  }): Promise<ExecuteAnalysisResult> {
+    const { reqId, requirement, version, recorded, prepared, signal } = input
+    const { draft, openAfter, analysisVersion } = prepared
+    const analysis = this.analysisOf({
+      reqId,
+      analysisVersion,
+      requirementVersion: version,
+      draft,
+      openAfter,
+      recorded,
+    })
+    const attemptWithReview = {
+      ...recorded,
+      libraryReview: draft.libraryReview ? JSON.stringify(draft.libraryReview) : '',
+    }
+    const settled = this.settleAnalysis({
+      requirement,
+      analysis,
+      attempt: attemptWithReview,
+      newQuestions: draft.clarifications,
+      updates: draft.clarificationUpdates,
+      businessContext: draft.businessContext,
+    })
+    if (
+      settled.state === 'done' &&
+      analysis.clarifications.length === 0 &&
+      this.deps.config.autoAdvance &&
+      this.deps.config.autoReview
+    ) {
+      const reviewed = await this.autoReview(requirement, analysis, signal)
+      return reviewed ? settled : { ...settled, detail: `${settled.detail}；自动评审未完成` }
+    }
+    return settled
+  }
+
   private async runAnalysis(input: {
     reqId: string
     requirement: Requirement
@@ -156,106 +317,57 @@ export class ExecutionPlan {
     } catch (error) {
       return { state: 'failed', detail: `需求库不可用：${errorMessage(error)}` }
     }
+    const budget = this.analysisBudget(reqId, version, mode)
+    if (budget.maxCalls === 0) return { state: 'failed', detail: budget.exhaustedDetail }
     const previousAnalysis = this.deps.repo.latestAnalysis(reqId)
     const openQuestions = this.deps.repo.openClarifications(reqId)
     const historicalIds = this.historicalSpecIds(reqId)
-    // 每次调用仍落独立尝试与轨迹，不能覆盖第一次失败证据。
-    const maxCalls = 2
-    let lastError = ''
-    for (let call = 0; call < maxCalls; call += 1) {
-      const attempt = this.deps.repo.analysisAttempts(reqId, version).length + 1
-      const started = Date.now()
-      // 不带版本号会让 v2/a1 覆盖 v1/a1 的历史证据。
-      const transcript = join(
-        sessionsDir(this.deps.config),
-        `${reqId}-v${version}-analyze-a${attempt}.jsonl`,
-      )
-      const result = await this.deps.runner.run({
-        role: AGENT_PRODUCT,
-        cwd: this.deps.config.projectPath,
-        prompt:
-          this.analysisPromptFor(reqId, requirement, library.index) + retryPromptNote(lastError),
-        permission: 'workspace-write',
-        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-        transcriptPath: transcript,
-        signal,
-        tools: 'default',
-        allowTools: PRODUCT_TOOL_ALLOWLIST,
-      })
-      this.deps.charge(reqId, started)
-      const recorded = {
+    // 每次调用仍落独立尝试与轨迹，不能覆盖第一次失败证据；轮内定向补正也计入自动额度。
+    let correction: AnalysisCorrection | null = null
+    for (let call = 0; call < budget.maxCalls; call += 1) {
+      const { recorded, result } = await this.callAnalysis({
         reqId,
-        requirementVersion: version,
-        attempt,
-        kind: mode,
-        model: this.deps.config.agent.model,
-        promptVersion: ANALYSIS_PROMPT_VERSION,
-        transcriptPath: transcript,
-        toolCalls: result.toolCalls,
-        libraryDigest: library.digest,
-        libraryWarnings: library.warnings,
-        createdAt: this.deps.now(),
-      }
+        requirement,
+        version,
+        signal,
+        mode,
+        library,
+        correction,
+      })
       // 不能更新需求状态、系统准入或业务背景。
       const stale = this.stalenessOf(reqId, version)
       if (stale) return this.recordStale(recorded, stale)
       if (result.status !== 'completed') {
-        return this.failAnalysis(recorded, result.reason)
+        return this.failAnalysis(recorded, `模型调用未完成：${result.reason}`, 'transient')
       }
-      let prepared: ReturnType<ExecutionPlan['validatedDraft']>
-      try {
-        prepared = this.validatedDraft({
-          text: result.text,
-          reqId,
-          requirement,
-          version,
-          openQuestions,
-          previousAnalysis,
-          historicalIds,
-          libraryEntries: library.entries,
-        })
-      } catch (error) {
-        const detail = errorMessage(error)
-        if (call + 1 < maxCalls) {
-          this.retryAttempt(recorded, detail)
-          lastError = detail
+      const prepared = this.validateAnalysisOutput({
+        result,
+        reqId,
+        requirement,
+        version,
+        openQuestions,
+        previousAnalysis,
+        historicalIds,
+        libraryEntries: library.entries,
+      })
+      if (!prepared.ok) {
+        if (call + 1 < budget.maxCalls) {
+          this.retryAttempt(recorded, prepared.detail, prepared.kind, prepared.code)
+          correction = prepared.correction
           continue
         }
-        return this.failAnalysis(recorded, detail)
+        return this.failAnalysis(recorded, prepared.detail, prepared.kind, prepared.code)
       }
-      const { draft, openAfter, analysisVersion } = prepared
-      const analysis = this.analysisOf({
+      return this.settleRun({
         reqId,
-        analysisVersion,
-        requirementVersion: version,
-        draft,
-        openAfter,
-        recorded,
-      })
-      const attemptWithReview = {
-        ...recorded,
-        libraryReview: draft.libraryReview ? JSON.stringify(draft.libraryReview) : '',
-      }
-      const settled = this.settleAnalysis({
         requirement,
-        analysis,
-        attempt: attemptWithReview,
-        newQuestions: draft.clarifications,
-        updates: draft.clarificationUpdates,
-        businessContext: draft.businessContext,
+        version,
+        recorded,
+        prepared: prepared.prepared,
+        signal,
       })
-      if (
-        settled.state === 'done' &&
-        analysis.clarifications.length === 0 &&
-        this.deps.config.autoAdvance &&
-        this.deps.config.autoReview
-      ) {
-        const reviewed = await this.autoReview(requirement, analysis, signal)
-        return reviewed ? settled : { ...settled, detail: `${settled.detail}；自动评审未完成` }
-      }
-      return settled
     }
-    return { state: 'failed', detail: lastError || '分析未完成' }
+    return { state: 'failed', detail: '分析未完成' }
   }
 
   private validatedDraft(input: {
@@ -343,6 +455,8 @@ export class ExecutionPlan {
       inputKind: draft.inputKind,
       goal: draft.goal,
       scope: draft.scope,
+      ...(draft.problem ? { problem: draft.problem } : {}),
+      ...(draft.prototype ? { prototype: draft.prototype } : {}),
       scenarios: draft.scenarios,
       businessRules: draft.businessRules,
       exceptions: draft.exceptions,
@@ -377,11 +491,18 @@ export class ExecutionPlan {
     return [...new Set(ids)]
   }
 
-  private retryAttempt(attempt: RecordedAnalysis, detail: string): void {
+  private retryAttempt(
+    attempt: RecordedAnalysis,
+    detail: string,
+    failureKind: AnalysisFailureKind,
+    failureCode: string,
+  ): void {
     this.deps.repo.recordAnalysisAttempt({
       ...attempt,
       outcome: 'failed',
-      detail: `校验未通过，准备重试：${detail}`,
+      detail: `校验未通过，准备定向补正：${detail}`,
+      failureKind,
+      failureCode,
     })
   }
 
@@ -553,7 +674,7 @@ export class ExecutionPlan {
       analysisVersion: analysis.analysisVersion,
       businessContext: input.businessContext,
     })
-    if (!applied.ok) return this.failAnalysis(input.attempt, applied.reason)
+    if (!applied.ok) return this.failAnalysis(input.attempt, applied.reason, 'transient')
     const previousAnalysis = this.deps.repo.latestAnalysis(reqId)
     this.deps.repo.recordAnalysis(analysis, {
       questions: input.newQuestions,
@@ -639,8 +760,16 @@ export class ExecutionPlan {
   private failAnalysis(
     recorded: RecordedAnalysis,
     detail: string,
+    failureKind: AnalysisFailureKind,
+    failureCode = '',
   ): { state: 'failed'; detail: string } {
-    this.deps.repo.recordAnalysisAttempt({ ...recorded, outcome: 'failed', detail })
+    this.deps.repo.recordAnalysisAttempt({
+      ...recorded,
+      outcome: 'failed',
+      detail,
+      failureKind,
+      failureCode,
+    })
     this.deps.repo.setStatus(
       recorded.reqId,
       ANALYSIS_FAILED,
@@ -780,7 +909,26 @@ export class ExecutionPlan {
   }
 }
 
-function retryPromptNote(error: string): string {
-  if (!error) return ''
-  return `\n\n## 上一次尝试未通过程序校验\n${error}\n请修正上述问题后重新输出完整 JSON；不要解释，只输出 JSON。`
+function validationFailureOf(
+  error: unknown,
+): { code: string; path: string; message: string } | null {
+  const malformed = malformedFailureOf(error)
+  if (malformed) return malformed
+  if (error instanceof ForgeLoopError) {
+    return { code: error.code, path: '', message: error.message }
+  }
+  return null
+}
+
+function correctionPromptNote(
+  failure: { code: string; path: string; message: string } | null,
+): string {
+  if (!failure) return ''
+  const location = failure.path ? `path=${failure.path}` : 'path=（未定位到字段）'
+  return (
+    `\n\n## 上一次输出未通过结构校验\n` +
+    `code=${failure.code} ${location}\n` +
+    `${failure.message}\n` +
+    '只修正上述字段与错误，重新输出完整 JSON；不要解释，不要输出代码围栏以外的内容。'
+  )
 }

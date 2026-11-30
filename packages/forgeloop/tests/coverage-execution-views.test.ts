@@ -134,6 +134,7 @@ describe('execution view fallbacks', () => {
     expect(view).toMatchObject({
       reqId: 'req-1',
       version: 1,
+      blockedReason: '',
       goal: '',
       scenarios: [],
       acceptanceCriteria: [],
@@ -143,6 +144,23 @@ describe('execution view fallbacks', () => {
       delivered: 0,
       taskCount: 0,
     })
+  })
+
+  it('keeps the failure reason on the session view', () => {
+    const repository = {
+      latestAnalysis: () => null,
+      latestTaskPlan: () => null,
+      planApproval: () => null,
+      taskArtifacts: () => [],
+    }
+    const view = sessionRequirementView(
+      repository as never,
+      {
+        ...(requirement() as object),
+        blockedReason: '产品分析失败（第 2 次）：问题输入必须提供 problem 块',
+      } as never,
+    )
+    expect(view.blockedReason).toContain('产品分析失败')
   })
 
   it('summarizes a requirement with analysis and a plan', () => {

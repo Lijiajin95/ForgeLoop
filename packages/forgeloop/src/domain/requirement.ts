@@ -17,7 +17,12 @@ import type {
   SolutionOption,
   UiMapEntry,
 } from './spec.js'
-import { parseProblemStatement, parsePrototypePlan, parseSpecFields } from './spec.js'
+import {
+  assertProblemFields,
+  parseProblemStatement,
+  parsePrototypePlan,
+  parseSpecFields,
+} from './spec.js'
 import { parseLibraryReview, type LibraryReview } from './library.js'
 
 export interface RequirementVersion {
@@ -257,6 +262,27 @@ function assertDraftCompleteness(input: {
   }
 }
 
+function assertProblemForKind(
+  inputKind: InputKind,
+  problem: ReturnType<typeof parseProblemStatement>,
+): void {
+  if (inputKind === 'requirement') {
+    if (!problem) return
+    throw new MalformedError(
+      '功能需求不应携带 problem 块；请删除该块（问题输入才需要现象与修复判据），' +
+        '或在输入分诊时判为 problem',
+      { code: 'problem.unexpected', path: 'problem' },
+    )
+  }
+  if (!problem) {
+    throw new MalformedError(
+      '问题输入必须提供 problem 块：给出可观察的现象（phenomenon）与可检查的修复判据（fix_criteria）',
+      { code: 'problem.missing', path: 'problem' },
+    )
+  }
+  assertProblemFields(problem)
+}
+
 export function parseAnalysisDraft(raw: unknown): AnalysisDraft {
   let payload = raw
   if (typeof payload === 'string') {
@@ -271,6 +297,7 @@ export function parseAnalysisDraft(raw: unknown): AnalysisDraft {
   if (!goal) throw new MalformedError('分析缺少非空目标')
   const scope = listField(data, 'scope')
   const problem = parseProblemStatement(data.problem)
+  assertProblemForKind(inputKind, problem)
   const prototype = parsePrototypePlan(data.prototype)
   const scenarios = listField(data, 'scenarios')
   const businessRules = listField(data, 'business_rules')

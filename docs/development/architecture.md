@@ -129,7 +129,11 @@ DSH 宿主（唯一常驻产品）
    `docs/product/library/` 的需求库条目，把 L0 索引注入提示词，要求库非空时先遍历全库并以
    `library_review` 给出缺口依据；所有者回答会按缺口回写为 `confirmed` 决策条目。这些内容只是背景事实，
    不构成授权；成功追加 `plugin:forgeloop/analysis`，失败追加
-   `plugin:forgeloop/error`。有待澄清项时再追加 `plugin:forgeloop/clarification-request`。
+   `plugin:forgeloop/error`（带 `kind` 区分受理/分析/评审，客户端显示对应标题、需求编号与真实原因；
+   「本会话需求」卡片同时显示失败原因）。有待澄清项时再追加 `plugin:forgeloop/clarification-request`。
+   会话事件经 DSH `appendPluginRecord` 追加：同一份 DSH 源码可能同时存在源码与构建产物两个模块实例，
+   插件按宿主入口选择与宿主 Session 同一实例的模块（tsx 源码宿主优先 `src/index.ts`，安装包宿主用
+   `lib/index.js`），Session 类身份不匹配时切换候选；仍失败写宿主日志，不静默丢事件。
    产品页的「重建需求库」是 owner 的独立动作：运行时扫描项目文档、验收用例、Git 与源码
    （`runtime/library-extract.ts`，按证据时间从新到旧、限额与凭据过滤），分批交给无工具的产品 Agent
    提炼业务规则候选；候选经 `domain/library-rebuild.ts` 的已有库审查后，只把 `draft` 写入
@@ -192,18 +196,31 @@ preset。文档工具只接受项目内 `.md` 路径（拒绝绝对路径、越�
 （记 `analysis_failed`、不落分析结论），因此“识别到新背景就必须同步文档”是确定性规则，
 不依赖模型遵守提示词；`forgeloop_write_project_doc` 对同一路径直接拒绝，运行时是唯一写入方。
 
-分析失败时需求进入 `analysis_failed` 并保留失败原因；协调器每拍扫描一次，对没有在途请求、
-没有主动停止且该版本 `auto` 尝试不足 3 次的失败需求排一次 `analyze`（来源
-`system:analysis-retry`）。自动次数用完后仍可由看板“重新分析”排一次人工重试（来源以
-`:analysis-retry` 结尾，记为 `manual`），不受 3 次上限约束。
+分析失败按类别处理并保留失败原因与失败码（`failure_kind` / `failure_code`）：
+**结构校验失败**（模型输出形状不符合解析器，含不可解析 JSON）在轮内做一次定向补正，把
+`code`、字段 `path` 与具体错误交给模型重出；补正仍失败就置 `analysis_failed`、保留两条尝试与
+轨迹并停止自动排队，只留看板“重新分析”的人工入口。**暂态故障**（模型调用超时/错误、
+业务背景文档写入失败等）进入自动重试：协调器每拍扫描，对没有在途请求、没有主动停止、
+该版本 `auto` 调用不足 20 次的失败需求排一次 `analyze`（来源 `system:analysis-retry`），
+按 30 秒至 30 分钟指数退避；轮内补正也计入这 20 次额度，额度不足时该轮只发一次调用。
+人工重试（来源以 `:analysis-retry` 结尾，记为 `manual`）不受该额度约束。
 
-**输入分诊。** 产品 Agent 先判定输入是需求还是问题，结论写入分析的 `input_kind`
+**输入分诊与字段契约。** 产品 Agent 先判定输入是需求还是问题，结论写入分析的 `input_kind`
 （`requirement` / `problem`，缺省按需求），旁置存放在 `requirement_analysis_input_kinds`；
 已有分析没有该记录时按需求处理。需求继续做场景、业务规则、验收标准等分析；问题不做需求拆解，
-只给出现象与可检查的修复判据，`clarifications` 必须为空——解析与落库都会拒绝带待澄清项的问题分析，
-所以问题不会停在待澄清，而是与分析通过的需求一样经过系统准入后由协调器直接排给研发；
-研发据 `input_kind` 按“复现定位根因 → 最小修复 → 按修复判据验证”拆任务。看板的需求详情与
-会话内的分析回复与可展开说明展示该类型。
+
+只给出现象（`problem.phenomenon`）与可检查的修复判据（`problem.fix_criteria`），
+`clarifications` 必须为空——解析与落库都会拒绝带待澄清项的问题分析，所以问题不会停在待澄清，
+而是与分析通过的需求一样经过系统准入后由协调器直接排给研发；研发据 `input_kind` 按
+“复现定位根因 → 最小修复 → 按修复判据验证”拆任务。字段契约按 `input_kind` 分支：
+功能需求省略 `problem` 块，空对象或已知字段全空白按缺省处理，携带实际问题内容或未知字段明确报错；
+问题输入缺少现象或修复判据明确报错。原型 `pending` 表示已有原型但未演练，必须给出真实
+`locator`；没有原型时普通界面需求用 `kind=none + status=not_applicable` 并照实写 `ui_map`，
+输入明确要求按原型实现而材料缺失时走既有澄清流程；`executed` 必须同时给出 `executed_samples`
+与 `observed`。分析规格落库统一写 snake_case（`fix_criteria`、`executed_samples`），
+读取兼容历史 camelCase 记录；落库对象必须保留 `problem` 与 `prototype`。
+看板的需求详情与会话内的分析回复与可展开说明展示该类型。
+
 
 ### 4.2 运行时内部操作
 

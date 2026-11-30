@@ -895,7 +895,7 @@ describe('ForgeLoop session intake failure paths', () => {
     )
     expect(session.events[0]?.data).toMatchObject({
       reqId: 'req-1',
-      message: '澄清回答异常：answer failed',
+      message: '澄清回答后的产品分析失败：answer failed',
     })
   })
 

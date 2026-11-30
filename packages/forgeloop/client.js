@@ -696,7 +696,9 @@ window.__ModuleLoader__.load({
       'node.analysis.acceptance': '验收标准',
       'node.analysis.clarifications': '待澄清',
       'node.analysis.meta': '模型 {model} · 提示词 {promptVersion}',
-      'node.error.title': '刚才这一步没有完成。',
+      'node.error.title': '需求受理失败。',
+      'node.error.analysisTitle': '产品分析失败。',
+      'node.error.reviewTitle': '评审失败。',
       'node.error.details': '查看关联需求',
       'node.error.req': '需求 {reqId}',
       'node.clarification.title': '查看当时提出的问题',
@@ -948,7 +950,9 @@ window.__ModuleLoader__.load({
       'node.analysis.acceptance': 'Acceptance criteria',
       'node.analysis.clarifications': 'Clarifications',
       'node.analysis.meta': 'Model {model} · prompt {promptVersion}',
-      'node.error.title': 'I couldn’t finish that step.',
+      'node.error.title': 'Requirement intake failed.',
+      'node.error.analysisTitle': 'Product analysis failed.',
+      'node.error.reviewTitle': 'Review failed.',
       'node.error.details': 'View related requirement',
       'node.error.req': 'Requirement {reqId}',
       'node.clarification.title': 'View the earlier questions',
@@ -2838,6 +2842,7 @@ window.__ModuleLoader__.load({
 .flb-conversation[data-kind=error] .flb-conversation-text:first-of-type{color:var(--dsw-alias-state-error-primary)}
 .flb-conversation-author{font-size:12px;font-weight:650}
 .flb-conversation-text{margin:0 0 5px;white-space:pre-wrap}
+.flb-conversation-text[data-tone=error]{color:var(--dsw-alias-state-error-primary)}
 .flb-conversation-meta{margin:4px 0;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .flb-conversation :is(ol,ul){margin:4px 0 8px;padding-inline-start:1.45em}
 .flb-conversation li{margin-block:3px}
@@ -2985,9 +2990,15 @@ window.__ModuleLoader__.load({
     function ErrorNodeView(props) {
       const t = props.t
       const data = props.node?.data || {}
+      const title =
+        data.kind === 'analysis'
+          ? 'node.error.analysisTitle'
+          : data.kind === 'review'
+            ? 'node.error.reviewTitle'
+            : 'node.error.title'
       return conversationMessage(
         'error',
-        conversationBody(t('node.error.title')),
+        conversationBody(t(title)),
         conversationBody(data.message),
         data.reqId
           ? conversationDetails(
@@ -3390,6 +3401,7 @@ window.__ModuleLoader__.load({
       return keys[endpoint] || 'cancelled'
     }
 
+
     function shouldRenderSessionTail(preset, turn, latestTurn) {
       if (preset !== 'forgeloop') return false
       const turnNumber = typeof turn === 'number' ? turn : turn?.turn
@@ -3548,6 +3560,13 @@ window.__ModuleLoader__.load({
       return conversationMessage(
         'progress',
         conversationBody(progressText(requirements[0])),
+        requirements[0].status === 'analysis_failed' && requirements[0].blockedReason
+          ? h(
+              'p',
+              { className: 'flb-conversation-text', 'data-tone': 'error' },
+              String(requirements[0].blockedReason),
+            )
+          : null,
         conversationMeta(t('chat.seeProgress')),
         requirements[0].goal
           ? conversationDetails(t('chat.currentSummary'), conversationBody(requirements[0].goal))

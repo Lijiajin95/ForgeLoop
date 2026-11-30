@@ -35,6 +35,10 @@ describe('input triage', () => {
     const analysis = parseAnalysisDraft({
       input_kind: 'problem',
       goal: '看板刷新后筛选条件丢失',
+      problem: {
+        phenomenon: '刷新后筛选条件丢失',
+        fix_criteria: '刷新后仍按当前筛选条件展示',
+      },
       acceptance_criteria: ['刷新后仍按当前筛选条件展示'],
       clarifications: [],
     })
@@ -55,6 +59,7 @@ describe('input triage', () => {
       parseAnalysisDraft({
         input_kind: 'problem',
         goal: 'g',
+        problem: { phenomenon: '现象', fix_criteria: '修复判据' },
         acceptance_criteria: ['a'],
         clarifications: ['怎么复现？'],
       }),

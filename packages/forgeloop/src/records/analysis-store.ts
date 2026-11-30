@@ -3,16 +3,21 @@ import type { RequirementAnalysis } from '../domain/requirement.js'
 import { DEFAULT_INPUT_KIND, INPUT_KINDS, inputKindOf } from '../domain/requirement.js'
 import type {
   AnalysisAttempt,
+  AnalysisFailureKind,
   AnalysisInvalidation,
   AnalysisMode,
   AnalysisOutcome,
 } from '../domain/analysis.js'
 import type { AnalysisSpec } from '../domain/spec.js'
-import { parseSpecFields } from '../domain/spec.js'
+import { parseSpecFields, problemToJson, prototypeToJson } from '../domain/spec.js'
 import { asRecord } from '../domain/json.js'
 import { ClarificationStore } from './clarification-store.js'
 import { RuleViolationError } from '../domain/errors.js'
 import { num, oneOf, text, type Row } from './rows.js'
+
+function analysisFailureKindOf(value: string): AnalysisFailureKind {
+  return value === 'structural' || value === 'transient' ? value : ''
+}
 
 const ANALYSIS_KINDS: readonly AnalysisMode[] = ['initial', 'auto', 'manual']
 const ANALYSIS_OUTCOMES: readonly AnalysisOutcome[] = ['done', 'failed', 'stale']
@@ -139,8 +144,8 @@ export class AnalysisStore {
         analysis.analysisVersion,
         JSON.stringify({
           scope: spec.scope,
-          ...(spec.problem ? { problem: spec.problem } : {}),
-          ...(spec.prototype ? { prototype: spec.prototype } : {}),
+          ...(spec.problem ? { problem: problemToJson(spec.problem) } : {}),
+          ...(spec.prototype ? { prototype: prototypeToJson(spec.prototype) } : {}),
           business_points: spec.points,
           acceptance_criteria: spec.acceptance.map((item) => ({
             id: item.id,
@@ -327,8 +332,9 @@ export class AnalysisStore {
       .prepare(
         `INSERT INTO requirement_analysis_attempts
           (req_id, requirement_version, attempt, kind, outcome, detail, model, prompt_version,
-           transcript_path, tool_calls, library_digest, library_review, library_warnings, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           transcript_path, tool_calls, library_digest, library_review, library_warnings,
+           failure_kind, failure_code, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         attempt.reqId,
@@ -344,6 +350,8 @@ export class AnalysisStore {
         attempt.libraryDigest ?? '',
         attempt.libraryReview ?? '',
         JSON.stringify(attempt.libraryWarnings ?? []),
+        attempt.failureKind ?? '',
+        attempt.failureCode ?? '',
         attempt.createdAt,
       )
   }
@@ -418,6 +426,8 @@ export class AnalysisStore {
       libraryDigest: text(row, 'library_digest'),
       libraryReview: text(row, 'library_review'),
       libraryWarnings: parseStringList(text(row, 'library_warnings')),
+      failureKind: analysisFailureKindOf(text(row, 'failure_kind')),
+      failureCode: text(row, 'failure_code'),
       createdAt: text(row, 'created_at'),
     }))
   }

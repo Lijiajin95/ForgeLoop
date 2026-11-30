@@ -16,6 +16,7 @@ import {
   MAX_AUTO_ANALYSIS_RETRIES,
   PRODUCT_TOOL_ALLOWLIST,
 } from '../src/domain/analysis.js'
+import { autoRetryDelayMs } from '../src/domain/auto-retry.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { SessionIntake } from '../src/session/intake.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
@@ -57,6 +58,10 @@ const ANSWERED = structuredSpecOf({
 const PROBLEM = JSON.stringify({
   input_kind: 'problem',
   goal: '看板刷新后筛选条件丢失',
+  problem: {
+    phenomenon: '在需求页选择“进行中”后刷新，筛选回到“全部”',
+    fix_criteria: '刷新后仍按当前筛选条件展示',
+  },
   scenarios: ['在需求页选择“进行中”后刷新，筛选回到“全部”'],
   acceptance_criteria: ['刷新后仍按当前筛选条件展示'],
   clarifications: [],
@@ -65,6 +70,10 @@ const PROBLEM = JSON.stringify({
 const PROBLEM_CLARIFY = JSON.stringify({
   input_kind: 'problem',
   goal: '看板刷新后筛选条件丢失',
+  problem: {
+    phenomenon: '刷新后筛选条件丢失',
+    fix_criteria: '刷新后仍按当前筛选条件展示',
+  },
   acceptance_criteria: ['刷新后仍按当前筛选条件展示'],
   clarifications: ['怎么复现？'],
 })
@@ -118,7 +127,17 @@ function runner(): AgentLike {
   }
 }
 
-function makeRuntime(options: { autoAdvance?: boolean } = {}): ForgeLoopRuntime {
+let clockMs = Date.parse('2026-11-30T00:00:00.000Z')
+
+function clock(): Date {
+  return new Date(clockMs)
+}
+
+function advance(ms: number): void {
+  clockMs += ms
+}
+
+function makeRuntime(options: { autoAdvance?: boolean; timed?: boolean } = {}): ForgeLoopRuntime {
   const config = resolveConfig(
     {
       project: 'demo',
@@ -131,7 +150,12 @@ function makeRuntime(options: { autoAdvance?: boolean } = {}): ForgeLoopRuntime 
     },
     project,
   )
-  return new ForgeLoopRuntime({ ctx: {}, config, runner: runner() })
+  return new ForgeLoopRuntime({
+    ctx: {},
+    config,
+    runner: runner(),
+    ...(options.timed ? { now: clock } : {}),
+  })
 }
 
 function submit(text = '门店按状态处理订单'): string {
@@ -301,16 +325,19 @@ describe('product analysis failure and retry', () => {
   })
 
   it('stops automatic retries after the configured attempts and keeps every transcript', async () => {
+    runtime = makeRuntime({ timed: true })
     next = script('', { status: 'error', reason: '模型超时' })
     const reqId = submit()
     await runtime.analyzeRequirement(reqId)
 
     for (let attempt = 0; attempt < MAX_AUTO_ANALYSIS_RETRIES; attempt += 1) {
+      advance(autoRetryDelayMs(attempt))
       expect(runtime.analysisQueue.autoRetry()).toEqual([reqId])
       const outcome = await drain(reqId)
       expect(outcome.state).toBe('failed')
       expect(runtime.repo.getRequirement(reqId)?.status).toBe(ANALYSIS_FAILED)
     }
+    advance(60 * 60 * 1000)
     expect(runtime.analysisQueue.autoRetry()).toEqual([])
     expect(runtime.repo.pendingRequests('demo')).toEqual([])
 
@@ -329,9 +356,11 @@ describe('product analysis failure and retry', () => {
   })
 
   it('retries nothing while a failure is still being processed', async () => {
+    runtime = makeRuntime({ timed: true })
     next = script('', { status: 'error', reason: '模型超时' })
     const reqId = submit()
     await runtime.analyzeRequirement(reqId)
+    advance(autoRetryDelayMs(0))
     expect(runtime.analysisQueue.autoRetry()).toEqual([reqId])
     // 已有一条待处理的分析请求：不叠加第二次重试。
     expect(runtime.analysisQueue.autoRetry()).toEqual([])
@@ -339,13 +368,16 @@ describe('product analysis failure and retry', () => {
   })
 
   it('queues a manual retry after automatic retries are exhausted, without resetting attempts', async () => {
+    runtime = makeRuntime({ timed: true })
     next = script('', { status: 'error', reason: '模型超时' })
     const reqId = submit()
     await runtime.analyzeRequirement(reqId)
     for (let attempt = 0; attempt < MAX_AUTO_ANALYSIS_RETRIES; attempt += 1) {
+      advance(autoRetryDelayMs(attempt))
       runtime.analysisQueue.autoRetry()
       await drain(reqId)
     }
+    advance(60 * 60 * 1000)
     expect(runtime.analysisQueue.autoRetry()).toEqual([])
 
     const queued = runtime.analysisQueue.retry({

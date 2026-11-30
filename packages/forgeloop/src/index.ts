@@ -331,7 +331,12 @@ export function apply(
         }
       })
       .catch(() => undefined)
-    const sessionSurface = installSessionSurface(ctx, { tenants: sessionTenants })
+    const sessionSurface = installSessionSurface(ctx, {
+      tenants: sessionTenants,
+      log: (message) => {
+        logger.info(message)
+      },
+    })
     void sessionSurface.ready.then((result) => {
       if (result.ok)
         logger.info('[forgeloop] 已注册业务会话 preset forgeloop', { event: 'session.preset' })

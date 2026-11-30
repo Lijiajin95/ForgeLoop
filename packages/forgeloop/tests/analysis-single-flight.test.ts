@@ -191,7 +191,7 @@ describe('analysis single flight', () => {
     const first = await waitForCall(pending)
     first.resolve('{"goal": ""}')
     const second = await waitForCall(pending, 1)
-    expect(second.request.prompt).toContain('上一次尝试未通过程序校验')
+    expect(second.request.prompt).toContain('上一次输出未通过结构校验')
     expect(second.request.prompt).toContain('分析缺少非空目标')
     second.resolve(analysisText())
     expect((await running).ok).toBe(true)

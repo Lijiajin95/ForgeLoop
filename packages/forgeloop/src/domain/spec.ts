@@ -122,6 +122,15 @@ export type PrototypeStatus = 'not_applicable' | 'pending' | 'executed'
 
 const PROTOTYPE_KINDS: readonly PrototypeKind[] = ['none', 'static', 'interactive']
 const PROTOTYPE_STATUSES: readonly PrototypeStatus[] = ['not_applicable', 'pending', 'executed']
+const PROTOTYPE_FIELDS = [
+  'kind',
+  'status',
+  'locator',
+  'version',
+  'executed_samples',
+  'executedSamples',
+  'observed',
+] as const
 
 export interface PrototypePlan {
   readonly kind: PrototypeKind
@@ -132,19 +141,62 @@ export interface PrototypePlan {
   readonly observed: string
 }
 
+function knownField(
+  data: Record<string, unknown>,
+  path: string,
+  allowed: readonly string[],
+  code: string,
+): void {
+  const unknown = Object.keys(data).find((key) => !allowed.includes(key))
+  if (unknown === undefined) return
+  throw new MalformedError(
+    `分析字段 ${path}.${unknown} 不是支持的字段；只允许 ${allowed.join('、')}`,
+    { code, path: `${path}.${unknown}` },
+  )
+}
+
+function optionalText(data: Record<string, unknown>, field: string): string {
+  const value = data[field]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function sampleList(data: Record<string, unknown>): string[] {
+  const snake = data.executed_samples
+  const camel = data.executedSamples
+  const chosen = Array.isArray(snake) && snake.length > 0 ? snake : camel
+  return stringList(chosen, 'prototype.executed_samples')
+}
+
 export function parsePrototypePlan(value: unknown): PrototypePlan | undefined {
   if (value === undefined || value === null) return undefined
   const data = objectAt(value, 'prototype')
+  knownField(data, 'prototype', PROTOTYPE_FIELDS, 'prototype.unknown_field')
+  const empty =
+    data.kind === undefined &&
+    data.status === undefined &&
+    optionalText(data, 'locator') === '' &&
+    optionalText(data, 'version') === '' &&
+    optionalText(data, 'observed') === '' &&
+    sampleList(data).length === 0
+  if (empty) return undefined
   const kind = PROTOTYPE_KINDS.find((candidate) => candidate === data.kind)
-  if (!kind) throw new MalformedError('prototype.kind 必须是 none、static 或 interactive')
+  if (!kind) {
+    throw new MalformedError('prototype.kind 必须是 none、static 或 interactive', {
+      code: 'prototype.kind',
+      path: 'prototype.kind',
+    })
+  }
   const status = PROTOTYPE_STATUSES.find((candidate) => candidate === data.status)
   if (!status) {
-    throw new MalformedError('prototype.status 必须是 not_applicable、pending 或 executed')
+    throw new MalformedError('prototype.status 必须是 not_applicable、pending 或 executed', {
+      code: 'prototype.status',
+      path: 'prototype.status',
+    })
   }
-  const locator = typeof data.locator === 'string' ? data.locator.trim() : ''
-  const version = typeof data.version === 'string' ? data.version.trim() : ''
-  const executedSamples = stringList(data.executed_samples, 'prototype.executed_samples')
-  const observed = typeof data.observed === 'string' ? data.observed.trim() : ''
+  const locator = optionalText(data, 'locator')
+  const version = optionalText(data, 'version')
+  const executedSamples = sampleList(data)
+  const observed = optionalText(data, 'observed')
   assertPrototypeConsistency({ kind, status, locator, executedSamples, observed })
   return { kind, status, locator, version, executedSamples, observed }
 }
@@ -157,13 +209,35 @@ function assertPrototypeConsistency(input: {
   observed: string
 }): void {
   if (input.kind === 'none' && input.status !== 'not_applicable') {
-    throw new MalformedError('prototype.kind=none 时状态只能是 not_applicable')
+    throw new MalformedError('prototype.kind=none 时状态只能是 not_applicable', {
+      code: 'prototype.status',
+      path: 'prototype.status',
+    })
   }
   if (input.kind !== 'none' && input.status !== 'not_applicable' && !input.locator) {
-    throw new MalformedError('原型需要演练时必须给出 locator（原型或截图位置）')
+    throw new MalformedError(
+      '原型状态为 pending 或 executed 表示已有原型：必须给出真实的 locator（原型或截图位置）；' +
+        '没有原型时普通界面需求用 kind=none + status=not_applicable，必须补原型时按澄清流程向所有者确认',
+      { code: 'prototype.locator.missing', path: 'prototype.locator' },
+    )
   }
   if (input.status === 'executed' && (input.executedSamples.length === 0 || !input.observed)) {
-    throw new MalformedError('状态为 executed 时必须给出执行的样例与观察结果')
+    throw new MalformedError(
+      '原型状态为 executed 时必须给出执行的样例（executed_samples）与观察结果（observed）',
+      { code: 'prototype.evidence.missing', path: 'prototype.executed_samples' },
+    )
+  }
+}
+
+/** 落库使用解析器契约的 snake_case；历史库里的 camelCase 由解析器兼容读取。 */
+export function prototypeToJson(prototype: PrototypePlan): Record<string, unknown> {
+  return {
+    kind: prototype.kind,
+    status: prototype.status,
+    locator: prototype.locator,
+    version: prototype.version,
+    executed_samples: [...prototype.executedSamples],
+    observed: prototype.observed,
   }
 }
 
@@ -175,25 +249,51 @@ export interface ProblemStatement {
   readonly observation: string
 }
 
-const PROBLEM_OPTIONAL_FIELDS = ['impact', 'repro', 'observation'] as const
+const PROBLEM_FIELDS = [
+  'phenomenon',
+  'impact',
+  'repro',
+  'fix_criteria',
+  'fixCriteria',
+  'observation',
+] as const
 
 export function parseProblemStatement(value: unknown): ProblemStatement | undefined {
   if (value === undefined || value === null) return undefined
   const data = objectAt(value, 'problem')
-  const phenomenon = nonEmpty(data.phenomenon, 'problem.phenomenon')
-  const fixCriteria = nonEmpty(data.fix_criteria ?? data.fixCriteria, 'problem.fix_criteria')
-  const optional: Record<string, string> = {}
-  for (const field of PROBLEM_OPTIONAL_FIELDS) {
-    const raw = data[field]
-    if (raw === undefined || raw === null) optional[field] = ''
-    else optional[field] = typeof raw === 'string' ? raw.trim() : ''
+  knownField(data, 'problem', PROBLEM_FIELDS, 'problem.unknown_field')
+  const phenomenon = optionalText(data, 'phenomenon')
+  const fixCriteria = optionalText(data, 'fix_criteria') || optionalText(data, 'fixCriteria')
+  const impact = optionalText(data, 'impact')
+  const repro = optionalText(data, 'repro')
+  const observation = optionalText(data, 'observation')
+  if (!phenomenon && !fixCriteria && !impact && !repro && !observation) return undefined
+  return { phenomenon, impact, repro, fixCriteria, observation }
+}
+
+/** 新分析的问题输入必须给出现象与修复判据；历史记录的读取不经过这里。 */
+export function assertProblemFields(problem: ProblemStatement): void {
+  if (!problem.phenomenon) {
+    throw new MalformedError('问题说明缺少可观察的现象（problem.phenomenon 不能为空）', {
+      code: 'problem.phenomenon.missing',
+      path: 'problem.phenomenon',
+    })
   }
+  if (!problem.fixCriteria) {
+    throw new MalformedError('问题说明缺少可检查的修复判据（problem.fix_criteria 不能为空）', {
+      code: 'problem.fix_criteria.missing',
+      path: 'problem.fix_criteria',
+    })
+  }
+}
+
+export function problemToJson(problem: ProblemStatement): Record<string, unknown> {
   return {
-    phenomenon,
-    impact: optional.impact ?? '',
-    repro: optional.repro ?? '',
-    fixCriteria,
-    observation: optional.observation ?? '',
+    phenomenon: problem.phenomenon,
+    impact: problem.impact,
+    repro: problem.repro,
+    fix_criteria: problem.fixCriteria,
+    observation: problem.observation,
   }
 }
 

@@ -761,7 +761,7 @@ describe('answerClarifications', () => {
     expect(result).toEqual({
       ok: false,
       code: 'analysis_failed',
-      message: '模型不可用',
+      message: '模型调用未完成：模型不可用',
       reqId,
       requirementVersion: 2,
     })

@@ -187,7 +187,7 @@ ${library || '（项目尚未建立需求库；本轮按无背景处理）'}
   "goal": "一句话目标；问题输入写一句话问题（现象与影响）",
   "scope": ["本次范围内要做的边界与对象；不写非目标；没有就留空数组"],
   "problem": {
-    "phenomenon": "仅问题输入填写：可观察的现象；功能需求省略整个 problem 块",
+    "phenomenon": "仅问题输入必填：可观察的现象；功能需求必须省略整个 problem 块（不要输出 {} 或空字段）",
     "impact": "影响范围与用户后果",
     "repro": "已有复现线索；没有就写“暂无”",
     "fix_criteria": "可检查的修复判据",
@@ -196,7 +196,7 @@ ${library || '（项目尚未建立需求库；本轮按无背景处理）'}
   "prototype": {
     "kind": "none、static 或 interactive；涉及界面时建议填写",
     "status": "not_applicable、pending 或 executed；未演练标 pending",
-    "locator": "原型或截图位置与版本；kind=none 时留空",
+    "locator": "已有原型的位置与版本；pending/executed 必填真实位置，kind=none 时留空",
     "version": "适用版本或内容摘要",
     "executed_samples": ["实际执行过的样例编号 SMP-n"],
     "observed": "观察到的行为与预期差异；未演练留空"
@@ -384,8 +384,9 @@ ${library || '（项目尚未建立需求库；本轮按无背景处理）'}
 - 假设必须可测试：每条 assumption 尽量给 category 与成对的 test_method／success_threshold；needs_confirmation=true 的假设仍会阻断准入，必须由所有者确认，不能写成已确认规则。
 - 重新分析时保留上一次结构化说明中仍然成立的编号与内容；不要重排 BP/AC/AS 编号，新编号必须大于历史最大编号。已回答或已解决的澄清不得被无依据推翻。
 - 从业务场景出发理解需求：先写清谁在什么情况下做什么、成功与失败分别意味着什么，再归纳业务规则、异常与边界、范围与非目标。
-- 问题输入必须填写 problem 块，至少给出 phenomenon 与 fix_criteria；功能需求不要带 problem 块。
-- 涉及界面或用户路径变化时填写 prototype 块：未演练用 status=pending，不适用用 kind=none + status=not_applicable；executed 必须给出样例与观察结果。scope 写本次要做的边界，non_goals 写明确不做的。
+- 按 input_kind 输出：功能需求省略 problem 键（不要写 {}、null 之外的空壳）；问题输入必须给出 problem.phenomenon 与 problem.fix_criteria，否则不能进入研发。
+- 涉及界面时同时写 prototype 与 ui_map：已有原型但未演练用 status=pending 并给出真实 locator；没有原型时普通界面需求用 kind=none + status=not_applicable，照实写 ui_map；输入明确要求按原型或设计稿实现而材料缺失时，用 library_review.gaps 与 clarifications 提问，不要编造 locator。executed 必须给出 executed_samples 与 observed。
+- 结构参考（字段名必须一致）：功能需求 prototype={"kind":"none","status":"not_applicable","locator":"","version":"","executed_samples":[],"observed":""}；已有原型待演练 prototype={"kind":"static","status":"pending","locator":"docs/product/reliability-dashboard.md#22-线框图","version":"v1","executed_samples":[],"observed":""}；问题输入新增 problem={"phenomenon":"…","impact":"…","repro":"暂无","fix_criteria":"…","observation":"…"}。
 - 识别行业与业务背景：如果需求暴露了新的行业、业务目标、术语、约束或假设，把归并后的完整文档放进 business_context.document 并置 changed=true（建议小节：行业与业务背景、业务目标与术语、约束与假设、更新记录）。没有变化时 changed=false 且 document 为空字符串。问题输入通常不带来新的业务背景，确实暴露新约束时才更新。
 - 业务背景文档由程序在校验通过后按 business_context 写入 ${businessContextDoc}；失败或仍有待澄清的分析只保留草稿，不写正式文档。不要用 forgeloop_write_project_doc 写这个文件。新增、修改、删除业务背景信息都必须在同一次运行内以 changed=true 给出完整文档和可回查的 reason。
 - changed=true 时 document 必须是整份文档，不是增量片段：程序会整份覆盖，缺内容等于删除；reason 必须指向具体依据（需求原文、回答或项目资料），不能只写“识别到背景”。

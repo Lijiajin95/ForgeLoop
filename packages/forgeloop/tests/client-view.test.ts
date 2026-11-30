@@ -576,6 +576,34 @@ describe('business conversation presentation', () => {
     expect(text).toContain('回复这个问题')
     expect(text).not.toContain('历史上问过的旧问题')
   })
+
+  it('keeps the recorded analysis failure reason in the latest reply', () => {
+    const update = renderLatestUpdate([
+      {
+        ...METRICS_REQUIREMENT,
+        status: 'analysis_failed',
+        blockedReason: '产品分析失败（第 2 次）：问题输入必须提供 problem 块',
+      },
+    ])
+    const text = conversationText(update)
+    expect(text).toContain('产品分析失败')
+    expect(text).toContain('问题输入必须提供 problem 块')
+  })
+
+  it('labels an analysis error by its stage', () => {
+    const message = renderConversation('forgeloop-error', {
+      node: {
+        data: {
+          kind: 'analysis',
+          reqId: METRICS_REQUIREMENT.reqId,
+          message: '问题输入必须提供 problem 块',
+        },
+      },
+    })
+    const text = conversationText(message)
+    expect(text).toContain('产品分析失败。')
+    expect(text).toContain('问题输入必须提供 problem 块')
+  })
 })
 
 describe('replying to a clarification from the conversation', () => {
