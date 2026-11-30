@@ -12005,3 +12005,57 @@ scripts/ts/mutation-incremental.ts --scope controlled`
     做页面级确认。
   - 未运行真实模型闭环（会产生模型费用），未做业务会话受理→分析→研发的真实链路验收；
     版本号未变（仍为 0.0.2）。安装回执不等于验收。
+
+## 342. 修复需求受理到产品分析链路（2026-11-30）
+
+- 来源：所有者要求修复 `req-20261130065054-481715` 暴露的链路缺陷：五轮分析交替失败、
+  第六次通过后原型未落库、安装包解析器回读 `executedSamples` / `executed_samples` 不一致、
+  会话缺少受理与错误事件。
+- 根因（源码核对）：
+  1. 解析器只把 `problem` 的缺失当作缺省；`{}`、已知字段全空白与空串占位都按必填失败。
+     提示词只写“功能需求省略整个 problem 块”，没有可解析示例，模型在“原型缺 locator”与
+     “problem 必填”两条校验之间来回震荡。
+  2. `prototype.status=pending` 的真实语义（已有原型但未演练）没有和校验对齐：
+     pending 也强制 locator，而没有原型的普通界面需求没有合法写法。
+  3. `analysisOf` 未把 `problem` / `prototype` 映射进分析对象；`recordSpec` 按 camelCase 写
+     `spec_json`，读取按 snake_case（`executed_samples`）解析，已演练原型回读会被判畸形。
+  4. 失败重试不分类：结构错误也按每拍自动重排，没有退避与预算；README 写“最多 3 次”，
+     代码是 20 次。
+  5. 会话事件在真实 DSH 中静默丢失；workspace 模式没有把 logger 传给会话表面，失败不可见。
+- 修复：
+  - 领域解析与提示词按 `input_kind` 分支：需求输入把空 `problem` 视作缺省，有实际内容或未知字段
+    报稳定错误码（`problem.unexpected` / `problem.unknown_field`）；问题输入要求现象与修复判据
+    （`problem.missing` 等）。
+  - 原型状态：`pending` 必须有真实 locator；没有原型用 `kind=none + status=not_applicable`；
+    `executed` 需要 `executed_samples` 与 `observed`；错误码覆盖 locator、样例与未知字段。
+  - 分析落库保留 `problem` / `prototype`；规格写 snake_case，读取兼容历史 camelCase。
+  - 重试：单次运行最多两次模型调用，结构失败把稳定错误码与字段路径交给模型定向补正；
+    补正仍失败保留 `analysis_failed`、失败证据与手动重新分析入口并停止自动排队。
+    暂态失败按同一版本 20 次自动调用（轮内补正计入）与 30 秒至 30 分钟退避；人工重试不受额度限制。
+  - 会话反馈：受理事件显示需求编号；分析失败事件带 `kind=analysis`、同一编号与真实原因，
+    客户端按阶段显示「产品分析失败」；「本会话需求」卡片补充失败原因。
+  - 会话事件追加：按宿主入口选择与宿主 Session 同一模块实例的 `appendPluginRecord`
+    （tsx 源码宿主优先 `src/index.ts`，安装包宿主用 `lib/index.js`），Session 类身份不匹配时切换候选；
+    失败写宿主日志，不再静默丢弃。
+- 验证：
+  - 新增 `tests/analysis-feedback-contract.test.ts` 10 项：空 `problem`、非法字段、问题必填、
+    原型规则、落库回读、历史 camelCase、结构失败一次补正后停止自动排队（推进 6 小时也不再调用）、
+    自动额度剩 1 次时只调用 1 次、暂态退避后恢复、问题输入端到端回读。
+  - `tests/coverage-session-events-host.test.ts` 新增候选模块顺序与品牌不匹配回退 3 项。
+  - 全量 `vitest run` 与逐文件覆盖率门槛通过（详见下方命令与结果）；`make check-static` 通过。
+  - 真实 DSH（`127.0.0.1:3080`，插件 `0.0.2`，tarball SHA-256 `5849335a3876e841fff7f508a833af5291df4d0c0c225edd29c5a301e911a855`）：
+    - 修复前：业务会话 `session-c3b76b76…` 没有任何 ForgeLoop 记录；探针会话日志出现
+      `写入会话事件 plugin:forgeloop/intake 失败（宿主 appendPluginRecord）：Receiver must be an instance of class Session`
+      （tsx 宿主加载 `packages/core/session/src/index.ts`，插件解析到 `lib/index.js`，两个 Session 类）。
+    - 修复后：`session-b1e75a99…` 写入 `plugin:forgeloop/intake` 与 `plugin:forgeloop/analysis`；
+      强制分析失败的 `session-9c2ab37a…` 写入 `intake` 与 `error`（`kind:"analysis"`、`reqId`、真实原因），
+      重开页面可见「本会话需求」卡片与「产品分析失败」与失败原因。
+    - 暂态重试实测：`req-20261130095919-0d6a40` 连续 3 次 `transient` 失败，重试间隔为 30 秒、60 秒。
+- 边界与未验证：
+  - `autoAdvance` 已显式设为 `false`：验证产生 4 条探针需求（`req-20261130091505-e6316e`、
+    `req-20261130092740-0c419f`、`req-20261130093557-468d32`、`req-20261130095919-0d6a40`），
+    避免自动进入研发；恢复自动推进前需先决定这四条需求的去留。
+  - 未运行真实模型全链研发（受理→研发→验证）；评审结果独立性只由既有用例覆盖，未在真实 DSH 单独核对。
+  - 生产安装包宿主（非 tsx 源码进程）未实测，只按候选顺序与 `lib` 路径推理。
+  - 发现但不碰：协调器对已准入 `specified` 需求未自动排 `advance`（与 §341 安装后观察相同），
+    不在本次修复范围。

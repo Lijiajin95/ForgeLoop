@@ -124,7 +124,17 @@ describe('advanced property invariants', () => {
     })
     fc.assert(
       fc.property(draft, (input) => {
-        const parsed = parseAnalysisDraft(JSON.stringify(input))
+        const problem =
+          input.input_kind === 'problem'
+            ? {
+                phenomenon: input.goal,
+                impact: '',
+                repro: '',
+                fix_criteria: input.goal,
+                observation: '',
+              }
+            : undefined
+        const parsed = parseAnalysisDraft(JSON.stringify({ ...input, problem }))
         expect(parsed).toEqual({
           inputKind: input.input_kind,
           goal: input.goal,
@@ -149,6 +159,17 @@ describe('advanced property invariants', () => {
           opportunities: [],
           solutions: [],
           businessContext: input.business_context,
+          ...(problem
+            ? {
+                problem: {
+                  phenomenon: problem.phenomenon,
+                  impact: '',
+                  repro: '',
+                  fixCriteria: problem.fix_criteria,
+                  observation: '',
+                },
+              }
+            : {}),
         })
         // 问题类输入不得携带待澄清项；这是载荷边界，不是可放宽的提示。
         expect(() =>

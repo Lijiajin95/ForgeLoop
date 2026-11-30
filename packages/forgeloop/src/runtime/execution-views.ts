@@ -169,6 +169,7 @@ export function sessionRequirementView(
     status: requirement.status,
     version: requirement.versions.length,
     updatedAt: fallback(latest?.createdAt, ''),
+    blockedReason: fallback(requirement.blockedReason, ''),
     goal: fallback(analysis?.goal, ''),
     scenarios: fallback(analysis?.scenarios, []),
     acceptanceCriteria: fallback(analysis?.acceptanceCriteria, []),
@@ -186,6 +187,8 @@ export interface SessionRequirementView {
   status: string
   version: number
   updatedAt: string
+  /** 失败阶段的实际原因；页面据此在状态旁显示，不用猜。 */
+  blockedReason: string
   goal: string
   scenarios: readonly string[]
   acceptanceCriteria: readonly string[]

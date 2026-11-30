@@ -150,6 +150,7 @@ describe('structured requirement spec parsing', () => {
   it('does not let a problem input carry business points', () => {
     const draft = parsed({
       input_kind: 'problem',
+      problem: { phenomenon: '现象', fix_criteria: '修复判据' },
       acceptance_criteria: [acceptance({ then: '打印当前筛选结果' })],
     })
     expect(draft.businessPoints).toHaveLength(1)

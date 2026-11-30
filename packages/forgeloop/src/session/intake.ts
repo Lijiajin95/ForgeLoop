@@ -498,7 +498,8 @@ export class SessionIntake {
     } catch (error) {
       this.appendError(session, `forgeloop:error:${reqId}`, {
         reqId: reqId,
-        message: `需求分析异常：${errorMessage(error)}`,
+        message: `产品分析失败：${errorMessage(error)}`,
+        kind: 'analysis',
         at: at,
       })
       return
@@ -507,6 +508,7 @@ export class SessionIntake {
       this.appendError(session, `forgeloop:error:${reqId}`, {
         reqId: reqId,
         message: outcome.message,
+        kind: 'analysis',
         at: at,
       })
       return
@@ -543,7 +545,8 @@ export class SessionIntake {
     } catch (error) {
       this.appendError(session, `forgeloop:error:${reqId}`, {
         reqId: reqId,
-        message: `澄清回答异常：${errorMessage(error)}`,
+        message: `澄清回答后的产品分析失败：${errorMessage(error)}`,
+        kind: 'analysis',
         at: at,
       })
       return
@@ -552,6 +555,7 @@ export class SessionIntake {
       this.appendError(session, `forgeloop:error:${reqId}`, {
         reqId: reqId,
         message: outcome.message,
+        kind: 'analysis',
         at: at,
       })
       return
@@ -630,10 +634,10 @@ export class SessionIntake {
   private appendError(
     session: SessionViewLike | undefined,
     eventId: string,
-    detail: { reqId: string; message: string; at: string },
+    detail: { reqId: string; message: string; at: string; kind?: 'intake' | 'analysis' | 'review' },
   ): void {
-    const { reqId, message, at } = detail
-    const data: ErrorEventData = { eventId, reqId, message, at }
+    const { reqId, message, at, kind } = detail
+    const data: ErrorEventData = { eventId, reqId, message, ...(kind ? { kind } : {}), at }
     appendSessionEvent(session, FORGELOOP_ERROR_EVENT, data, this.log)
   }
 

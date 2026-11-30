@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import { parseAnalysisDraft } from '../src/domain/requirement.js'
 import {
   classifySpecChange,
   parseSpecFields,
@@ -386,7 +387,14 @@ describe('engineering spec artifacts', () => {
       fixCriteria: problem.fix_criteria,
       observation: problem.observation,
     })
-    expect(() => parsed({ problem: { phenomenon: '空白', impact: '' } })).toThrow('fix_criteria')
+    expect(() =>
+      parseAnalysisDraft({
+        input_kind: 'problem',
+        goal: '订单列表空白',
+        problem: { phenomenon: '空白', impact: '' },
+        acceptance_criteria: ['列表显示全部订单'],
+      }),
+    ).toThrow('fix_criteria')
     expect(() => validate(specOf({ problem }))).toThrow('只用于问题输入')
     const gaps = requirementStageGaps(specOf(), [], 'problem')
     expect(gaps.map((gap) => gap.code)).toContain('problem_statement')

@@ -385,7 +385,7 @@ describe('session event append fallbacks', () => {
     expect(
       appendSessionEvent(session, 'plugin:test', { a: 1 }, (message) => messages.push(message)),
     ).toBe(false)
-    expect(messages[0]).toContain('写入会话事件 plugin:test 失败：disk full')
+    expect(messages[0]).toContain('写入会话事件 plugin:test 失败（session.append）：disk full')
   })
 
   it('normalises non-object event data to an empty record', () => {

@@ -119,6 +119,8 @@ export interface ErrorEventData {
   readonly eventId: string
   readonly reqId: string
   readonly message: string
+  /** 失败阶段：受理、产品分析或评审，客户端据此显示不同标题。 */
+  readonly kind?: 'intake' | 'analysis' | 'review'
   readonly at: string
 }
 
@@ -147,7 +149,9 @@ export function appendSessionEvent(
     Reflect.apply(append, session, [type, record])
     return true
   } catch (error) {
-    log(`写入会话事件 ${type} 失败：${errorMessage(error)}`)
+    const channel =
+      (injectedAppender ?? hostAppender) ? '宿主 appendPluginRecord' : 'session.append'
+    log(`写入会话事件 ${type} 失败（${channel}）：${errorMessage(error)}`)
     return false
   }
 }

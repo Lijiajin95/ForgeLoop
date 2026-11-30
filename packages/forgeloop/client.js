@@ -697,7 +697,9 @@ window.__ModuleLoader__.load({
       'node.analysis.acceptance': '验收标准',
       'node.analysis.clarifications': '待澄清',
       'node.analysis.meta': '模型 {model} · 提示词 {promptVersion}',
-      'node.error.title': 'ForgeLoop 受理失败',
+      'node.error.title': '需求受理失败',
+      'node.error.analysisTitle': '产品分析失败',
+      'node.error.reviewTitle': '评审失败',
       'node.error.req': '需求 {reqId}',
       'node.clarification.title': '需求等待澄清',
       'node.clarification.questions': '需要回答',
@@ -963,7 +965,9 @@ window.__ModuleLoader__.load({
       'node.analysis.acceptance': 'Acceptance criteria',
       'node.analysis.clarifications': 'Clarifications',
       'node.analysis.meta': 'Model {model} · prompt {promptVersion}',
-      'node.error.title': 'ForgeLoop intake failed',
+      'node.error.title': 'Requirement intake failed',
+      'node.error.analysisTitle': 'Product analysis failed',
+      'node.error.reviewTitle': 'Review failed',
       'node.error.req': 'Requirement {reqId}',
       'node.clarification.title': 'Requirement awaiting clarification',
       'node.clarification.questions': 'Questions to answer',
@@ -3036,7 +3040,17 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'flb-flow-head' },
-          h('span', { className: 'flb-flow-title' }, t('node.error.title')),
+          h(
+            'span',
+            { className: 'flb-flow-title' },
+            t(
+              data.kind === 'analysis'
+                ? 'node.error.analysisTitle'
+                : data.kind === 'review'
+                  ? 'node.error.reviewTitle'
+                  : 'node.error.title',
+            ),
+          ),
           data.reqId
             ? h('span', { className: 'flb-flow-meta' }, t('node.error.req', { reqId: data.reqId }))
             : null,
@@ -3571,6 +3585,7 @@ window.__ModuleLoader__.load({
 .flb-tail-card-title{font-weight:600;overflow-wrap:anywhere}
 .flb-tail-card-meta{font-size:11px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .flb-tail-card-goal{margin-top:2px;color:var(--dsw-alias-label-primary)}
+.flb-tail-card-reason{margin-top:2px;color:var(--dsw-alias-state-error-primary)}
 .flb-tail-questions{margin:2px 0 0;padding-left:18px;color:var(--dsw-alias-label-secondary)}
 .flb-tail-empty{padding:2px 0;color:var(--dsw-alias-label-secondary)}
 `
@@ -3661,6 +3676,9 @@ window.__ModuleLoader__.load({
               : null,
           ),
           item.goal ? h('div', { className: 'flb-tail-card-goal' }, item.goal) : null,
+          item.status === 'analysis_failed' && item.blockedReason
+            ? h('div', { className: 'flb-tail-card-reason' }, String(item.blockedReason))
+            : null,
           Array.isArray(item.clarifications) && item.clarifications.length > 0
             ? h(
                 'ul',

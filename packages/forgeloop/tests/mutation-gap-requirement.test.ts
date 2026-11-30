@@ -142,6 +142,7 @@ describe('analysis draft parsing', () => {
         JSON.stringify({
           input_kind: 'problem',
           goal: '问题',
+          problem: { phenomenon: '现象', fix_criteria: '修复判据' },
           acceptance_criteria: ['修复判据'],
           scenarios: [],
         }),
@@ -188,11 +189,13 @@ describe('analysis draft parsing', () => {
     ).toThrow('没有待澄清项时必须给出业务场景与验收标准')
     expect(() =>
       parseAnalysisDraft(
-        '{"input_kind":"problem","goal":"g","acceptance_criteria":["a"],"clarifications":["q"]}',
+        '{"input_kind":"problem","goal":"g","problem":{"phenomenon":"p","fix_criteria":"f"},"acceptance_criteria":["a"],"clarifications":["q"]}',
       ),
     ).toThrow('问题直接交研发处理，不能带待澄清项；需要澄清时按需求处理')
     expect(() =>
-      parseAnalysisDraft('{"input_kind":"problem","goal":"g","acceptance_criteria":[]}'),
+      parseAnalysisDraft(
+        '{"input_kind":"problem","goal":"g","problem":{"phenomenon":"p","fix_criteria":"f"},"acceptance_criteria":[]}',
+      ),
     ).toThrow('问题必须给出可检查的修复判据（acceptance_criteria）')
     expect(() => parseAnalysisDraft('{"goal":"g","input_kind":"other"}')).toThrow(
       '分析字段 input_kind 只能是 requirement 或 problem',

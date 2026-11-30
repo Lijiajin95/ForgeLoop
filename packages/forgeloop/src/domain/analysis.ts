@@ -1,7 +1,11 @@
 /** 分析提示词的版本号；提示词语义变化时必须递增并同步测试。 */
-export const ANALYSIS_PROMPT_VERSION = 'analysis-v10'
+export const ANALYSIS_PROMPT_VERSION = 'analysis-v11'
 
+/** 同一需求版本允许的自动分析调用总数（含轮内定向补正）。 */
 export const MAX_AUTO_ANALYSIS_RETRIES = 20
+
+/** 单次分析运行最多两次模型调用：首次输出 + 一次定向补正。 */
+export const MAX_ANALYSIS_MODEL_CALLS = 2
 
 export const BUSINESS_CONTEXT_DOC = 'docs/product/business-context.md'
 
@@ -16,6 +20,12 @@ export const PRODUCT_TOOL_ALLOWLIST: readonly string[] = [
 export type AnalysisMode = 'initial' | 'auto' | 'manual'
 
 export type AnalysisOutcome = 'done' | 'failed' | 'stale'
+
+/**
+ * 失败类别：structural 表示模型输出未通过结构校验（一次定向补正后仍失败就停止自动排队）；
+ * transient 表示可确认的暂态故障（沿用自动额度与退避）。
+ */
+export type AnalysisFailureKind = 'structural' | 'transient' | ''
 
 export interface AnalysisInvalidation {
   readonly reqId: string
@@ -40,6 +50,9 @@ export interface AnalysisAttempt {
   readonly libraryDigest?: string
   readonly libraryReview?: string
   readonly libraryWarnings?: readonly string[]
+  /** 空串表示成功、过期或历史记录未记录类别。 */
+  readonly failureKind?: AnalysisFailureKind
+  readonly failureCode?: string
   readonly createdAt: string
 }
 

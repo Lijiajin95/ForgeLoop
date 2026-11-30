@@ -157,6 +157,8 @@ CREATE TABLE IF NOT EXISTS requirement_analysis_attempts (
     library_digest TEXT NOT NULL DEFAULT '',
     library_review TEXT NOT NULL DEFAULT '',
     library_warnings TEXT NOT NULL DEFAULT '[]',
+    failure_kind TEXT NOT NULL DEFAULT '',
+    failure_code TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     PRIMARY KEY (req_id, requirement_version, attempt)
 );
@@ -927,6 +929,18 @@ export class Database {
         'requirement_analysis_attempts',
         'library_warnings',
         "TEXT NOT NULL DEFAULT '[]'",
+      )
+      ensureColumn(
+        handle,
+        'requirement_analysis_attempts',
+        'failure_kind',
+        "TEXT NOT NULL DEFAULT ''",
+      )
+      ensureColumn(
+        handle,
+        'requirement_analysis_attempts',
+        'failure_code',
+        "TEXT NOT NULL DEFAULT ''",
       )
       ensureColumn(handle, 'library_rebuilds', 'pid', 'INTEGER NOT NULL DEFAULT 0')
       ensureColumn(handle, 'library_rebuilds', 'batch_log_json', "TEXT NOT NULL DEFAULT '[]'")

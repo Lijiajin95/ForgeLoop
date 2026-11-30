@@ -56,6 +56,10 @@ function problemAnalysis(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     input_kind: 'problem',
     goal: '看板刷新后筛选条件丢失',
+    problem: {
+      phenomenon: '刷新后筛选条件丢失',
+      fix_criteria: '刷新后仍按当前筛选条件展示',
+    },
     scenarios: ['刷新后回到全部'],
     acceptance_criteria: ['刷新后仍按当前筛选条件展示'],
     business_points: [],

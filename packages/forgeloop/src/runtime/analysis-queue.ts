@@ -1,6 +1,7 @@
 import type { ForgeLoopConfig } from '../config.js'
 import { sourceTrusted } from '../domain/admission.js'
 import { MAX_AUTO_ANALYSIS_RETRIES, type AnalysisMode } from '../domain/analysis.js'
+import { autoRetryDelayMs } from '../domain/auto-retry.js'
 import type { Requirement } from '../domain/requirement.js'
 import type { RequirementQueue } from '../domain/requirement-queue.js'
 import { ANALYSIS_FAILED, isTerminal } from '../domain/status.js'
@@ -82,12 +83,22 @@ export class AnalysisQueue {
         requirement.reqId,
         requirement.versions.length,
       )
+      const latest = attempts[attempts.length - 1]
+      // 结构校验失败留给所有者手动重新分析；只有可确认的暂态故障才自动重排。
+      if (latest?.failureKind === 'structural') continue
       const auto = attempts.filter((attempt) => attempt.kind === 'auto').length
       if (auto >= MAX_AUTO_ANALYSIS_RETRIES) continue
       const active = this.deps.repo
         .requestsFor(requirement.reqId)
         .some((request) => ['pending', 'claimed'].includes(request.state))
       if (active) continue
+      const lastAt = latest ? Date.parse(latest.createdAt) : Number.NaN
+      if (
+        Number.isFinite(lastAt) &&
+        Date.parse(this.deps.now()) < lastAt + autoRetryDelayMs(auto)
+      ) {
+        continue
+      }
       const outcome = this.deps.requestOperation({
         reqId: requirement.reqId,
         action: 'analyze',
