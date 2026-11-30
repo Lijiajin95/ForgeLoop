@@ -3392,8 +3392,9 @@ window.__ModuleLoader__.load({
 
     function shouldRenderSessionTail(preset, turn, latestTurn) {
       if (preset !== 'forgeloop') return false
-      if (typeof turn !== 'number' || typeof latestTurn !== 'number') return true
-      return turn === latestTurn
+      const turnNumber = typeof turn === 'number' ? turn : turn?.turn
+      if (typeof turnNumber !== 'number' || typeof latestTurn !== 'number') return true
+      return turnNumber === latestTurn
     }
 
     function latestReplyPrefix(detail, requirement, question) {

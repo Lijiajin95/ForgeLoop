@@ -256,6 +256,8 @@ describe('terminal semantics', () => {
     const rules = exportsValue.__rules
     expect(rules.shouldRenderSessionTail('forgeloop', 3, 5)).toBe(false)
     expect(rules.shouldRenderSessionTail('forgeloop', 5, 5)).toBe(true)
+    expect(rules.shouldRenderSessionTail('forgeloop', { turn: 3 }, 5)).toBe(false)
+    expect(rules.shouldRenderSessionTail('forgeloop', { turn: 5 }, 5)).toBe(true)
     // 非 ForgeLoop 会话不显示。
     expect(rules.shouldRenderSessionTail('standard', 5, 5)).toBe(false)
     expect(rules.shouldRenderSessionTail(undefined, 5, 5)).toBe(false)
