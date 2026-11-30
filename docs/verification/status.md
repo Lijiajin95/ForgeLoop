@@ -12113,3 +12113,22 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   所有者决定。
 - 发现但不碰：DSH 凭据库的 `refs` 节点明文保存 provider key，排查时误将值打印到会话
   （未写入文件或配置），已停止使用并建议轮换。
+
+## 346. 本地部署：main 当前构建装入 web profile（2026-11-30）
+
+- 构建：`make package`（main HEAD `0b9a2c9`）→ `packages/forgeloop/dist/forgeloop-dsh-0.0.2.tgz`，
+  494,632 字节，SHA-256 `d82af518dc49aad80808115c5a44020f7cafe65321575228578e0acd31666f35`，
+  artifact `gitHead=0b9a2c91b0e6153f4abe909a2e59ac2894e779a0`、`gitStatus` 仅余未跟踪的探针原型文档。
+- 安装：`forgeloop-dsh` 先移除再安装该 tarball 到本机 `web` profile；插件管理器返回
+  `applied`，宿主在当前进程内重载插件（未重启 DSH）。
+- 运行身份：`~/.dsh/profiles/web/node_modules/forgeloop-dsh` 的 `runtime-identity.json`
+  版本 `0.0.2`、pid `13121`、startedAt `2026-11-30T12:38:32.036Z`；宿主日志同一时刻
+  `plugin.start`。
+- 客户端：安装包内 `client.js` SHA-256
+  `96e0c5e782c06eca8dfb7803426ca05f17423c4f65a2ea76e660cb9839673007`；浏览器刷新后加载
+  `/plugins/??…forgeloop-dsh/client.js&rev=d643661c9691`，页面呈现连续消息版业务对话
+  （“我先整理了一下你的需求”、查看需求说明/摘要、旧两栏不再出现）。
+- 服务端：`make web-auth` 校验通过（首页 200，看板端点无 `sessionId` 时按契约返回
+  `session_required`），说明插件与看板路由已加载。
+- 未做/待确认：未推送；`autoAdvance` 仍为 `false`，3 条探针需求仍是 `specified`；
+  未重跑真实模型全链研发与评审独立性的真实宿主核对。
