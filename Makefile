@@ -21,7 +21,8 @@ MUTATION_ENABLED := $(filter 1,$(MUTATION))
 	architecture-contract architecture-contract-check \
 	precommit web-auth web-smoke package worktree-start $(DOCKER_VERIFY_TARGETS) \
 	coverage mutation mutation-shard mutation-merge mutation-incremental audit security help \
-	reliability-report reliability-report-fast reliability-registry stability reliability-advanced
+	reliability-report reliability-report-fast reliability-registry stability reliability-advanced \
+	isolated-session-e2e
 
 help:
 	@echo "make hooks                 安装 pre-commit（check-static + format）"
@@ -41,6 +42,8 @@ help:
 	@echo "make assertions            类型断言预算（只减不增）"
 	@echo "make e2e                   Docker 内的 DSH 装载与 Web E2E（不依赖模型）"
 	@echo "make real-model-e2e        真实模型闭环 E2E（opt-in，会产生模型费用）"
+	@echo "make isolated-session-e2e  隔离 DSH_HOME/profile 装候选包，用真实需求验证受理与分析会话事件"
+	@echo "                            需要 FORGELOOP_ISOLATED_E2E=1；成功路径还需导出默认 web profile 的模型密钥"
 	@echo "make verify-plugin         Docker 内的真实模型工具冒烟（需测试凭据）"
 	@echo "make verify-e2e            Docker 内的候选包真实模型端到端验证（需测试凭据）"
 	@echo "Docker 验收目标           $(DOCKER_VERIFY_TARGETS)"
@@ -147,6 +150,11 @@ web-auth:
 
 web-smoke: web-auth
 	$(NODE) scripts/ts/web-ui-smoke.ts $(if $(filter 1,$(REQUIRE_SOURCE_MATCH)),--require-source-match,)
+
+# 隔离 DSH 会话验证：临时 home/profile 装候选包，用真实需求走受理→产品分析并断言会话事件；
+# 失败路径用 FORGELOOP_ISOLATED_FAILURE=1 强制分析失败。不读写正式 DSH_HOME 与记录。
+isolated-session-e2e:
+	$(NODE) scripts/ts/isolated-session-e2e.ts
 
 coverage:
 	$(NPM) run coverage --workspace forgeloop-dsh

@@ -243,6 +243,23 @@ Web 工作台：DSH Web 会话区「天工」页（与「对话」「轨迹」�
 npm run check --workspace forgeloop-dsh
 ```
 
+### 隔离会话验证
+
+在隔离 `DSH_HOME`、临时项目和独立 web host 中安装候选包，用一条真实需求验证
+“受理 → 产品分析 → 会话事件 → 看板状态”，跑完删除临时现场；不读写正式 `DSH_HOME`、
+正式记录或本机 profile：
+
+```sh
+make package
+export DEEPSEEK_API_KEY=...                      # 派生 web profile 默认模型的密钥
+FORGELOOP_ISOLATED_E2E=1 make isolated-session-e2e
+
+# 强制分析失败路径（验证 error 事件，不需要模型密钥）：
+FORGELOOP_ISOLATED_E2E=1 FORGELOOP_ISOLATED_FAILURE=1 make isolated-session-e2e
+```
+
+`FORGELOOP_ISOLATED_PACKAGE` 指定 tarball，`FORGELOOP_ISOLATED_KEEP=1` 保留临时现场。
+
 ## 本地候选包
 
 ```sh
