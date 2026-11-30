@@ -246,12 +246,12 @@ npm run check --workspace forgeloop-dsh
 ### 隔离会话验证
 
 在隔离 `DSH_HOME`、临时项目和独立 web host 中安装候选包，用一条真实需求验证
-“受理 → 产品分析 → 会话事件 → 看板状态”，跑完删除临时现场；不读写正式 `DSH_HOME`、
-正式记录或本机 profile：
+“受理 → 产品分析 → 会话事件 → 看板状态”，跑完删除临时现场；隔离 profile 的默认模型固定为
+`opencode-go/deepseek-v4.1-flash`，不读写正式 `DSH_HOME`、正式记录或本机 profile：
 
 ```sh
 make package
-export DEEPSEEK_API_KEY=...                      # 派生 web profile 默认模型的密钥
+export OPENCODE_GO_API_KEY=...                   # 隔离 profile 固定使用 opencode-go/deepseek-v4.1-flash
 FORGELOOP_ISOLATED_E2E=1 make isolated-session-e2e
 
 # 强制分析失败路径（验证 error 事件，不需要模型密钥）：

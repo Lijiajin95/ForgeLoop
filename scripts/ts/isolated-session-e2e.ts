@@ -7,9 +7,9 @@
  * 需求状态与看板一致且只创建一条需求；`FORGELOOP_ISOLATED_FAILURE=1` 时改用缺失 provider
  * 强制分析失败，断言 `plugin:forgeloop/error`（kind=analysis）与失败原因。
  *
- * 需要显式 opt-in（`FORGELOOP_ISOLATED_E2E=1`）；成功路径还需要启动环境导出派生 web profile
- * 默认模型的密钥（默认 DeepSeek：`DEEPSEEK_API_KEY`）。只写系统临时目录，不读写正式
- * `DSH_HOME`、正式记录或本机 profile。
+ * 需要显式 opt-in（`FORGELOOP_ISOLATED_E2E=1`）；成功路径还需要启动环境导出
+ * `OPENCODE_GO_API_KEY`（隔离 profile 的默认模型固定为 opencode-go/deepseek-v4.1-flash）。
+ * 只写系统临时目录，不读写正式 `DSH_HOME`、正式记录或本机 profile。
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
@@ -40,12 +40,7 @@ const REQUIREMENT =
 const FAILURE = process.env.FORGELOOP_ISOLATED_FAILURE === '1'
 const KEEP = process.env.FORGELOOP_ISOLATED_KEEP === '1'
 const TIMEOUT_MS = Number(process.env.FORGELOOP_ISOLATED_TIMEOUT_MS ?? 900_000)
-const KEY_ENVS = [
-  'DEEPSEEK_API_KEY',
-  'OPENCODE_GO_API_KEY',
-  'COMMAND_GOAT_API_KEY',
-  'QWEN_TOKEN_PLAN_CN_API_KEY',
-] as const
+const KEY_ENV = 'OPENCODE_GO_API_KEY'
 
 interface Check {
   readonly name: string
@@ -167,6 +162,26 @@ function writeProject(dir: string): void {
   )
 }
 
+const PROFILE_PATCH = `- id: llm-pi-ai
+  config:
+    providers:
+      opencode-go:
+        models:
+          - id: deepseek-v4.1-flash
+            name: DeepSeek V4.1 Flash
+            contextWindow: 1000000
+            maxTokens: 384000
+            input:
+              - text
+              - image
+        apiKeyEnv: OPENCODE_GO_API_KEY
+- id: agent-default-model
+  config:
+    provider: opencode-go
+    model: deepseek-v4.1-flash
+    reasoningEffort: max
+`
+
 function configFor(projectDir: string, recordsRoot: string): Record<string, unknown> {
   return {
     project: PROJECT,
@@ -242,16 +257,13 @@ async function main(): Promise<void> {
   if (process.env.FORGELOOP_ISOLATED_E2E !== '1') {
     fail(
       '隔离会话验证需要显式 opt-in：FORGELOOP_ISOLATED_E2E=1 make isolated-session-e2e；' +
-        (FAILURE
-          ? '（失败路径不需要模型密钥）'
-          : `成功路径还需要导出模型密钥：${KEY_ENVS.join(' / ')} 之一`),
+        (FAILURE ? '（失败路径不需要模型密钥）' : `成功路径还需要导出模型密钥 ${KEY_ENV}`),
     )
   }
-  const key = KEY_ENVS.find((name) => (process.env[name] ?? '').trim() !== '')
-  if (!FAILURE && key === undefined) {
+  if (!FAILURE && (process.env[KEY_ENV] ?? '').trim() === '') {
     fail(
-      '隔离 web profile 使用默认模型，需要启动环境导出模型密钥：' +
-        `${KEY_ENVS.join(' / ')} 之一；只用于临时宿主进程，不写入配置或记录`,
+      `隔离 web profile 的默认模型是 opencode-go/deepseek-v4.1-flash，需要启动环境导出 ${KEY_ENV}；` +
+        '只用于临时宿主进程，不写入配置或记录',
     )
   }
   const pkg = packagePath()
@@ -260,9 +272,11 @@ async function main(): Promise<void> {
   const projectDir = join(root, 'project')
   const recordsRoot = join(root, 'records')
   const configPath = join(root, 'forgeloop-config.json')
+  const patchPath = join(root, 'model.patch.yml')
   mkdirSync(home, { recursive: true })
   mkdirSync(recordsRoot, { recursive: true })
   writeProject(projectDir)
+  writeFileSync(patchPath, PROFILE_PATCH)
   const projectRealPath = realpathSync(projectDir)
   writeFileSync(configPath, `${JSON.stringify(configFor(projectRealPath, recordsRoot))}\n`, {
     mode: 0o600,
@@ -278,7 +292,15 @@ async function main(): Promise<void> {
     dshSync(['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], env)
     dshSync(['plugin', '--profile', PROFILE, 'add', '--offline', pkg], env)
     const port = await freePort()
-    const [command, argv] = dshCommand(['--profile', PROFILE, '--port', String(port), '--no-open'])
+    const [command, argv] = dshCommand([
+      '--profile',
+      PROFILE,
+      '--patch',
+      patchPath,
+      '--port',
+      String(port),
+      '--no-open',
+    ])
     child = spawn(command, argv, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] })
     const log: string[] = []
     const appendLog = (chunk: Buffer): void => {

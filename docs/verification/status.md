@@ -12094,7 +12094,9 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `FORGELOOP_ISOLATED_E2E=1` 显式 opt-in；可配 `FORGELOOP_ISOLATED_PACKAGE`、
   `FORGELOOP_ISOLATED_REQUIREMENT`、`FORGELOOP_ISOLATED_PROFILE`、`FORGELOOP_ISOLATED_KEEP=1`、
   `FORGELOOP_ISOLATED_TIMEOUT_MS` 与 `FORGELOOP_DSH_CLI`。
-- 实现：派生 profile 后安装候选包；用隔离 home 的 browser-session secret 铸造 Cookie；
+- 实现：派生 profile 后安装候选包；启动时用 `--patch` 固定默认模型为
+  `opencode-go/deepseek-v4.1-flash`（含 `llm-pi-ai` provider 的 models 与 `apiKeyEnv`），
+  `--dump-config` 核对生效；用隔离 home 的 browser-session secret 铸造 Cookie；
   经 RPC 建工作区与 `forgeloop` 会话并输入需求；轮询会话 JSONL 断言 `plugin:forgeloop/intake`
   与 `plugin:forgeloop/analysis`；失败模式断言 `plugin:forgeloop/error`（`kind=analysis`、
   同一编号、真实原因）；再读隔离 SQLite 与看板核对“一条需求、尝试绑定 v1、状态与原因一致”。
@@ -12102,9 +12104,8 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `FORGELOOP_ISOLATED_E2E=1 FORGELOOP_ISOLATED_FAILURE=1 make isolated-session-e2e`
   退出码 0；隔离会话写入 `intake` 与 `error`，数据库与看板均为 `analysis_failed` 且带真实原因；
   临时现场已删除，正式记录未新增。
-- 未验证：成功路径需要在启动环境导出派生 web profile 的默认模型密钥（默认
-  `deepseek-official/deepseek-flash`，`DEEPSEEK_API_KEY`）；本机 Agent shell 不持有该密钥，
-  尚未运行；成功路径与失败路径共用大部分断言逻辑，但仍需一次真实模型运行确认。
+- 未验证：成功路径需要在启动环境导出 `OPENCODE_GO_API_KEY`（隔离 profile 默认模型固定为
+  `opencode-go/deepseek-v4.1-flash`）；本机 Agent shell 不持有该密钥，尚未运行；
+  成功路径与失败路径共用大部分断言逻辑，但仍需一次真实模型运行确认。
 - 发现但不碰：DSH 凭据库的 `refs` 节点明文保存 provider key，排查时误将值打印到会话
-  （未写入文件或配置），已停止使用并建议轮换；隔离 web profile 使用官方默认模型，
-  不等同本机日常 profile 的自定义路由。
+  （未写入文件或配置），已停止使用并建议轮换。
