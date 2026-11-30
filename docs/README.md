@@ -14,6 +14,7 @@
 | 归档与自动移交的详细实施需求     | [需求阶段归档与自动移交](product/requirement-stage-handoff.md) |
 | 需求发现、验证和追踪的增强设计   | [需求阶段方法与交付物增强设计](product/requirement-stage-methods.md) |
 | 客户工作台、发布与运维           | [§8](product/product.md#8-客户入口发布与运维)                 |
+| ForgeLoop 业务对话改版与原型图   | [连续对话改版与原型图](product/business-conversation-ui.md#连续对话改版与原型图) |
 | 首版需求                         | [§9](product/product.md#9-首版需求与可观察结果细化稿)         |
 | 已收口的验证与评测方案           | [§10](product/product.md#10-首版验证与评测方案已收口)         |
 | 里程碑、场景、自主程度统计与证据 | [§11–§13](product/product.md#11-里程碑与验收路径细化稿)       |
