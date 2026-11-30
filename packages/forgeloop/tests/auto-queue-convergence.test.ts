@@ -350,6 +350,103 @@ describe('单一自动排队入口', () => {
     expect(pendingSources()).toEqual([autoRetrySource(1)])
   })
 
+  it('分析失败后重试成功时按最新请求自动派发研发', () => {
+    seed()
+    admit()
+    runtime.repo.setStatus(REQ, 'specified')
+    const { request: failed } = runtime.repo.recordRequest({
+      requestId: 'rq-analyze-failed',
+      reqId: REQ,
+      project: PROJECT,
+      planVersion: 0,
+      action: 'analyze',
+      requestedBy: 'system:analysis-retry',
+      source: 'system:analysis-retry',
+      now: '2026-11-30T06:59:29.095Z',
+    })
+    runtime.repo.resolveRequest(
+      failed.requestId,
+      'failed',
+      '分析结果畸形：分析字段 problem.phenomenon 必须是非空字符串',
+      '2026-11-30T07:07:47.125Z',
+    )
+    const { request: completed } = runtime.repo.recordRequest({
+      requestId: 'rq-analyze-done',
+      reqId: REQ,
+      project: PROJECT,
+      planVersion: 0,
+      action: 'analyze',
+      requestedBy: 'system:analysis-retry',
+      source: 'system:analysis-retry',
+      now: '2026-11-30T07:07:49.191Z',
+    })
+    runtime.repo.resolveRequest(
+      completed.requestId,
+      'done',
+      '分析 v1 完成；系统准入通过，等待协调器自动排入研发',
+      '2026-11-30T07:17:25.262Z',
+    )
+
+    expect(runtime.autoQueueRequests('2026-11-30T07:17:30.000Z')).toEqual([REQ])
+    const pending = runtime.repo.pendingRequests(PROJECT)
+    expect(pending).toHaveLength(1)
+    expect(pending[0]).toMatchObject({
+      action: 'advance',
+      source: 'auto-advance',
+      planVersion: 0,
+    })
+    expect(runtime.autoQueueRequests('2026-11-30T07:17:35.000Z')).toEqual([])
+    expect(runtime.repo.pendingRequests(PROJECT)).toHaveLength(1)
+    expect(runtime.repo.requestsFor(REQ)).toContainEqual(
+      expect.objectContaining({
+        requestId: failed.requestId,
+        state: 'failed',
+        detail: '分析结果畸形：分析字段 problem.phenomenon 必须是非空字符串',
+      }),
+    )
+  })
+
+  it('较新请求本身不可自动重试时仍阻断自动派发', () => {
+    seed()
+    admit()
+    runtime.repo.setStatus(REQ, 'specified')
+    const { request: completed } = runtime.repo.recordRequest({
+      requestId: 'rq-analyze-done',
+      reqId: REQ,
+      project: PROJECT,
+      planVersion: 0,
+      action: 'analyze',
+      requestedBy: 'system:analysis-retry',
+      source: 'system:analysis-retry',
+      now: '2026-11-30T06:59:29.095Z',
+    })
+    runtime.repo.resolveRequest(
+      completed.requestId,
+      'done',
+      '分析 v1 完成；系统准入通过，等待协调器自动排入研发',
+      '2026-11-30T07:07:47.125Z',
+    )
+    const { request: failed } = runtime.repo.recordRequest({
+      requestId: 'rq-analyze-failed',
+      reqId: REQ,
+      project: PROJECT,
+      planVersion: 0,
+      action: 'analyze',
+      requestedBy: 'system:analysis-retry',
+      source: 'system:analysis-retry',
+      now: '2026-11-30T07:07:49.191Z',
+    })
+    runtime.repo.resolveRequest(
+      failed.requestId,
+      'failed',
+      '分析结果畸形：分析字段 problem.phenomenon 必须是非空字符串',
+      '2026-11-30T07:17:25.262Z',
+    )
+
+    expect(runtime.autoQueueRequests('2026-11-30T07:17:30.000Z')).toEqual([])
+    expect(runtime.repo.pendingRequests(PROJECT)).toEqual([])
+  })
+
   it('副作用未核对完成时不自动推进', () => {
     seed()
     admit()

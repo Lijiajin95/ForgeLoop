@@ -1102,7 +1102,7 @@ ${answer}`
     const plan = this.repo.latestTaskPlan(requirement.reqId)
     const rounds = this.repo.failureRounds(requirement.reqId)
     const latestRound = rounds[rounds.length - 1]
-    const latest = requests[requests.length - 1]
+    const latest = requests[0]
     let attempts = 0
     let lastCreatedAt = 0
     for (const request of requests) {
