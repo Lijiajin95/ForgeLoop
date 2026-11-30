@@ -676,19 +676,18 @@ window.__ModuleLoader__.load({
       'detail.failures': '失败轮次',
       'detail.requests': '待处理请求',
       'detail.noRequests': '没有待处理请求',
-      'node.intake.title': '已进入 ForgeLoop 流程',
-      'node.intake.text': '原始输入',
       'node.intake.req': '需求 {reqId}',
-      'node.intake.status': '已受理，等待产品 Agent 分析',
-      'node.analysis.title': '产品 Agent 分析结果',
+      'node.intake.status': '已收到你的需求，我来梳理。',
+      'node.intake.duplicate': '这份需求已经收到，继续使用原来的记录。',
+      'node.intake.revised': '已收到修订，接着处理这条需求。',
+      'node.analysis.title': '我先整理了一下你的需求。',
+      'node.analysis.problemIntro': '我梳理了问题现象，以及怎么确认修好了。',
+      'node.analysis.details': '查看需求说明',
       'node.analysis.version': '分析 v{analysisVersion} · 需求 v{requirementVersion}',
-      'node.analysis.kind': '输入类型',
       'kind.requirement': '需求',
       'kind.problem': '问题',
       'detail.analysisKind': '输入类型',
-      'node.analysis.goal': '目标',
       'node.analysis.prototype': '原型演练',
-      'node.analysis.problem': '问题说明',
       'node.analysis.scopeList': '本次范围内',
       'node.analysis.scenarios': '业务场景',
       'node.analysis.rules': '业务规则',
@@ -697,56 +696,43 @@ window.__ModuleLoader__.load({
       'node.analysis.acceptance': '验收标准',
       'node.analysis.clarifications': '待澄清',
       'node.analysis.meta': '模型 {model} · 提示词 {promptVersion}',
-      'node.error.title': 'ForgeLoop 受理失败',
+      'node.error.title': '刚才这一步没有完成。',
+      'node.error.details': '查看关联需求',
       'node.error.req': '需求 {reqId}',
-      'node.clarification.title': '需求等待澄清',
+      'node.clarification.title': '查看当时提出的问题',
       'node.clarification.questions': '需要回答',
-      'node.clarification.hint':
-        '直接回复即按澄清回答处理；本会话有多条待澄清时用“回答 <需求编号>：<回答>”指定对象。提交独立需求请写成“新需求：<内容>”。',
-      'node.answer.title': '已提交澄清回答',
-      'node.answer.version': '需求 v{version}',
-      'tail.title': '本会话需求',
-      'tail.needs': '需要澄清',
-      'tail.clear': '不需要澄清',
-      'tail.empty': '暂无需求',
-      'tail.goal': '目标',
-      'tail.version': '需求 v{version}',
-      'tail.progress': '已交付 {delivered}/{total}',
-      'tail.approved': '已批准',
-      'node.plan.title': '研发 Agent 任务包',
+      'node.answer.title': '已收到你的回答。',
+      'chat.draft': '「{title}」在等候整理需求说明。',
+      'chat.specified': '「{title}」的需求说明已整理好。',
+      'chat.clarify': '关于「{title}」，我还想确认下面的问题。',
+      'chat.progress': '「{title}」当前进度为「{status}」。',
+      'chat.seeProgress': '可以在「天工」查看进展。',
+      'chat.currentSummary': '查看需求摘要',
+      'chat.otherProgress': '查看其他需求进展',
+      'chat.progressUnavailable': '暂时读不到需求进展，可以稍后再看。',
+      'chat.reply': '回复这个问题',
+      'chat.replyChecking': '正在核对问题…',
+      'chat.reply.ready': '已在输入框填好回复对象，写下回答后发送。',
+      'chat.reply.manual': '可以把下方内容放到输入框开头，再写下回答。现有草稿已保留。',
+      'chat.reply.changed': '这个问题可能已更新，请查看最新提问。',
+      'chat.reply.failed': '暂时读不到这个问题，可以再试一次。',
+      'chat.newRequirement': '想提另一条需求时，在输入框以「新需求：」开头。',
+      'node.plan.title': '研发方案已整理好。',
+      'node.plan.summary': '我把这条需求拆成了 {count} 项研发任务。',
+      'node.plan.details': '查看方案和任务',
       'node.plan.version': '任务包 v{planVersion} · 需求 v{requirementVersion}',
-      'node.plan.solution': '技术方案',
       'node.plan.approach': '实施方案',
       'node.plan.risks': '风险',
-      'node.plan.tasks': '任务包',
       'node.plan.files': '文件',
       'node.plan.depends': '依赖',
       'node.plan.verification': '验证任务',
-      'node.plan.approve': '批准任务包',
-      'node.plan.advance': '推进任务',
-      'node.plan.approved': '任务包已批准',
-      'node.plan.advanceAccepted': '已受理推进请求',
-      'node.plan.progress': '已交付 {delivered}/{total}',
       'node.plan.busy': '处理中…',
-      'node.plan.accept': '验收交付',
       'node.plan.stop': '停止需求',
-      'node.plan.accepted': '已验收',
       'node.plan.stopped': '已请求停止',
       'node.plan.candidate': '候选产物 SHA-256',
-      'node.plan.candidateHint': '已构建候选包，验收必须绑定该产物摘要',
       'node.plan.review': '实现前评审',
-      'node.plan.reviewMissing': '尚未取得实现前评审结论；不能批准，需重新生成任务包。',
-      'node.plan.reviewBlocked': '评审阻断',
-      'node.plan.reviewPassed': '评审通过；可以批准。',
-      'node.plan.regenerate': '重新生成任务包',
-      'node.plan.planRequested': '已受理重新生成任务包请求',
       'node.plan.verificationState': '独立验证',
       'node.plan.verificationMissing': '全部任务已交付，但尚未独立验证。',
-      'node.plan.verificationBlocked': '验证阻断',
-      'node.plan.verificationStale': '验证结论不绑定当前候选，需重新验证。',
-      'node.plan.verificationPassed': '验证通过；可以验收。',
-      'node.plan.verify': '独立验证',
-      'node.plan.verifyQueued': '已受理独立验证请求',
     }
 
     const en = {
@@ -942,19 +928,18 @@ window.__ModuleLoader__.load({
       'detail.failures': 'Failure rounds',
       'detail.requests': 'Pending requests',
       'detail.noRequests': 'No pending requests',
-      'node.intake.title': 'Entered the ForgeLoop flow',
-      'node.intake.text': 'Original input',
       'node.intake.req': 'Requirement {reqId}',
-      'node.intake.status': 'Accepted; the requirement agent is analyzing it',
-      'node.analysis.title': 'Requirement agent analysis',
+      'node.intake.status': 'I received your requirement and will review it.',
+      'node.intake.duplicate': 'I already have this requirement and will use the existing record.',
+      'node.intake.revised': 'I received your revision and will continue on this requirement.',
+      'node.analysis.title': 'I’ve summarized your requirement.',
+      'node.analysis.problemIntro': 'I’ve summarized the issue and how to tell when it’s fixed.',
+      'node.analysis.details': 'View requirement notes',
       'node.analysis.version': 'Analysis v{analysisVersion} · requirement v{requirementVersion}',
-      'node.analysis.kind': 'Input type',
       'kind.requirement': 'Requirement',
       'kind.problem': 'Problem',
       'detail.analysisKind': 'Input type',
-      'node.analysis.goal': 'Goal',
       'node.analysis.prototype': 'Prototype run',
-      'node.analysis.problem': 'Problem statement',
       'node.analysis.scopeList': 'In scope',
       'node.analysis.scenarios': 'Scenarios',
       'node.analysis.rules': 'Business rules',
@@ -963,60 +948,44 @@ window.__ModuleLoader__.load({
       'node.analysis.acceptance': 'Acceptance criteria',
       'node.analysis.clarifications': 'Clarifications',
       'node.analysis.meta': 'Model {model} · prompt {promptVersion}',
-      'node.error.title': 'ForgeLoop intake failed',
+      'node.error.title': 'I couldn’t finish that step.',
+      'node.error.details': 'View related requirement',
       'node.error.req': 'Requirement {reqId}',
-      'node.clarification.title': 'Requirement awaiting clarification',
+      'node.clarification.title': 'View the earlier questions',
       'node.clarification.questions': 'Questions to answer',
-      'node.clarification.hint':
-        'Reply directly to answer. With several pending items use "回答 <reqId>: <answer>"; start a separate requirement with "新需求: <text>".',
-      'node.answer.title': 'Clarification answer submitted',
-      'node.answer.version': 'Requirement v{version}',
-      'tail.title': 'Requirements in this session',
-      'tail.needs': 'Needs clarification',
-      'tail.clear': 'No clarification needed',
-      'tail.empty': 'No requirements yet',
-      'tail.goal': 'Goal',
-      'tail.version': 'Requirement v{version}',
-      'tail.progress': 'Delivered {delivered}/{total}',
-      'tail.approved': 'Approved',
-      'node.plan.title': 'Dev Agent task package',
+      'node.answer.title': 'I received your answer.',
+      'chat.draft': '“{title}” is waiting to be reviewed.',
+      'chat.specified': 'The requirement notes for “{title}” are ready.',
+      'chat.clarify': 'I have a few questions about “{title}”.',
+      'chat.progress': '“{title}” is currently marked “{status}”.',
+      'chat.seeProgress': 'You can follow its progress in Forge.',
+      'chat.currentSummary': 'View requirement summary',
+      'chat.otherProgress': 'View progress on other requirements',
+      'chat.progressUnavailable': 'Progress is temporarily unavailable. Check back in a moment.',
+      'chat.reply': 'Reply to this question',
+      'chat.replyChecking': 'Checking question…',
+      'chat.reply.ready': 'The reply target is in the message box. Add your answer before sending.',
+      'chat.reply.manual': 'Place the text below at the start of your message, then add your answer. Your draft is still there.',
+      'chat.reply.changed': 'This question may have changed. Check the latest questions.',
+      'chat.reply.failed': 'I couldn’t load this question. Please try again.',
+      'chat.newRequirement': 'To submit a separate requirement, start your message with “新需求:”.',
+      'node.plan.title': 'The development plan is ready.',
+      'node.plan.summary': 'I broke this requirement down into {count} development tasks.',
+      'node.plan.details': 'View plan and tasks',
       'node.plan.version': 'Plan v{planVersion} · Requirement v{requirementVersion}',
-      'node.plan.solution': 'Technical solution',
       'node.plan.approach': 'Approach',
       'node.plan.risks': 'Risks',
-      'node.plan.tasks': 'Task package',
       'node.plan.files': 'Files',
       'node.plan.depends': 'Depends on',
       'node.plan.verification': 'Verification task',
-      'node.plan.approve': 'Approve task package',
-      'node.plan.advance': 'Advance tasks',
-      'node.plan.approved': 'Task package approved',
-      'node.plan.advanceAccepted': 'Advance request accepted',
-      'node.plan.progress': 'Delivered {delivered}/{total}',
       'node.plan.busy': 'Working…',
-      'node.plan.accept': 'Accept delivery',
       'node.plan.stop': 'Stop requirement',
-      'node.plan.accepted': 'Accepted',
       'node.plan.stopped': 'Stop requested',
       'node.plan.candidate': 'Candidate artifact SHA-256',
-      'node.plan.candidateHint':
-        'A candidate package exists; acceptance must bind its artifact digest',
       'node.plan.review': 'Pre-implementation review',
-      'node.plan.reviewMissing':
-        'No pre-implementation review yet; approval is blocked and the package must be regenerated.',
-      'node.plan.reviewBlocked': 'Review blocked',
-      'node.plan.reviewPassed': 'Review passed; approval is allowed.',
-      'node.plan.regenerate': 'Regenerate task package',
-      'node.plan.planRequested': 'Regeneration request accepted',
       'node.plan.verificationState': 'Independent verification',
       'node.plan.verificationMissing':
         'Every task is delivered but no independent verification exists yet.',
-      'node.plan.verificationBlocked': 'Verification blocked',
-      'node.plan.verificationStale':
-        'The verification result is not bound to the current candidate; verify again.',
-      'node.plan.verificationPassed': 'Verification passed; acceptance is allowed.',
-      'node.plan.verify': 'Independent verification',
-      'node.plan.verifyQueued': 'Verification request accepted',
     }
 
     const workbenchZh = {
@@ -2862,29 +2831,23 @@ window.__ModuleLoader__.load({
 
     const ISSUE_TONES = { blocking: 'error', attention: 'warn' }
 
-    const FLOW_CSS = `
-.flb-flow{margin:8px 0;padding:10px 12px;border:.5px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary)}
-.flb-flow[data-kind=error]{border-color:var(--dsw-alias-state-error-primary)}
-.flb-flow-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:6px}
-.flb-flow-title{font-size:12px;font-weight:600}
-.flb-flow-tag{padding:0 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px}
-.flb-flow-tag[data-kind=problem]{color:var(--dsw-alias-state-warn-primary)}
-.flb-flow-meta{font-size:11px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.flb-flow-label{margin-top:6px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary);text-transform:uppercase;letter-spacing:.04em}
-.flb-flow-text{overflow-wrap:anywhere}
-.flb-flow-note{margin-top:6px;font-size:11px;color:var(--dsw-alias-label-secondary)}
-.flb-flow-list{margin:2px 0 0;padding-left:18px}
-.flb-flow-list li{margin:1px 0}
-.flb-flow-section{margin-top:6px}
-.flb-flow-item{padding:4px 0;border-top:.5px solid var(--dsw-alias-border-l1)}
-.flb-flow-item:first-of-type{border-top:none;padding-top:0}
-.flb-flow-item-title{font-weight:600;overflow-wrap:anywhere}
-.flb-flow-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
-.flb-flow-action{padding:3px 10px;border:.5px solid var(--dsw-alias-state-business-primary);border-radius:6px;background:transparent;color:var(--dsw-alias-state-business-primary);font-size:12px;cursor:pointer}
-.flb-flow-action:disabled{opacity:.5;cursor:default}
-.flb-flow-action-message{font-size:11px;color:var(--dsw-alias-label-secondary)}
-.flb-flow-input{width:100%;box-sizing:border-box;margin-top:3px;padding:4px 6px;border:.5px solid var(--dsw-alias-border-l2);border-radius:5px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:11px ui-monospace,SFMono-Regular,Menlo,monospace}
-.flb-flow-muted{color:var(--dsw-alias-label-secondary)}
+    const CONVERSATION_CSS = `
+.flb-conversation{margin:6px 0 14px;color:inherit;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+.flb-conversation[data-kind=receipt]{font-size:12px;color:var(--dsw-alias-label-secondary)}
+.flb-conversation[data-kind=progress]{margin-top:10px}
+.flb-conversation[data-kind=error] .flb-conversation-text:first-of-type{color:var(--dsw-alias-state-error-primary)}
+.flb-conversation-author{font-size:12px;font-weight:650}
+.flb-conversation-text{margin:0 0 5px;white-space:pre-wrap}
+.flb-conversation-meta{margin:4px 0;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.flb-conversation :is(ol,ul){margin:4px 0 8px;padding-inline-start:1.45em}
+.flb-conversation li{margin-block:3px}
+.flb-conversation details>section{margin-block:8px}
+.flb-conversation :is(summary,.flb-conversation-action){color:var(--dsw-alias-state-business-primary);cursor:pointer;font-size:12px}
+.flb-conversation summary{width:fit-content;max-width:100%;padding-block:3px}
+.flb-conversation-action{display:inline-flex;align-items:center;margin-inline-start:5px;padding:4px 6px;border:0;background:none;font-family:inherit;text-decoration:underline;text-underline-offset:3px}
+.flb-conversation-action:disabled{opacity:.55;cursor:wait}
+.flb-conversation :is(summary,button):focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.flb-conversation code{display:block;white-space:pre-wrap;user-select:all}
 `
 
     function flowNodeDefinition(kind, eventType) {
@@ -2913,435 +2876,307 @@ window.__ModuleLoader__.load({
             anchorSeq: context.start.event.seq,
             location: context.start.location,
             visibility: 'visible',
+            groupTree: 'turn',
             data: context.state || {},
           }
         },
       }
     }
 
-    function listItems(t, title, items, key) {
-      if (!Array.isArray(items) || items.length === 0) return null
+    function conversationMessage(kind, ...children) {
       return h(
         'div',
+        { className: 'flb-conversation', 'data-kind': kind },
+        h('style', null, CONVERSATION_CSS),
+        ...children,
+      )
+    }
+
+    function conversationDetails(title, ...children) {
+      return h('details', null, h('summary', null, title), ...children)
+    }
+
+    function conversationBody(text) {
+      return text ? h('p', { className: 'flb-conversation-text' }, text) : null
+    }
+
+    function conversationMeta(text) {
+      return text ? h('div', { className: 'flb-conversation-meta' }, text) : null
+    }
+
+    function listItems(title, items, key) {
+      if (!Array.isArray(items) || items.length === 0) return null
+      return h(
+        'section',
         { key },
-        h('div', { className: 'flb-flow-label' }, title),
+        h('strong', null, title),
         h(
           'ul',
-          { className: 'flb-flow-list' },
-          items.map((item, index) => h('li', { key: `${key}-${index}` }, String(item))),
+          null,
+          items.map((item, index) => h('li', { key: index }, String(item))),
         ),
       )
     }
 
     function IntakeNodeView(props) {
-      const t = props.t
-      const data = (props.node && props.node.data) || {}
-      return h(
-        'article',
-        { className: 'flb-flow', 'data-kind': 'intake' },
-        h('style', null, FLOW_CSS),
-        h(
-          'div',
-          { className: 'flb-flow-head' },
-          h('span', { className: 'flb-flow-title' }, t('node.intake.title')),
-          data.reqId
-            ? h('span', { className: 'flb-flow-meta' }, t('node.intake.req', { reqId: data.reqId }))
-            : null,
-        ),
-        h('div', { className: 'flb-flow-label' }, t('node.intake.text')),
-        h('div', { className: 'flb-flow-text' }, data.text || ''),
-        h('div', { className: 'flb-flow-note' }, t('node.intake.status')),
-      )
+      const data = props.node?.data || {}
+      const key =
+        data.status === 'duplicate'
+          ? 'node.intake.duplicate'
+          : data.document?.outcome === 'revised'
+            ? 'node.intake.revised'
+            : 'node.intake.status'
+      return conversationMessage('receipt', conversationBody(props.t(key)))
     }
 
     function AnalysisNodeView(props) {
       const t = props.t
-      const data = (props.node && props.node.data) || {}
-      return h(
-        'article',
-        { className: 'flb-flow', 'data-kind': 'analysis' },
-        h('style', null, FLOW_CSS),
-        h(
-          'div',
-          { className: 'flb-flow-head' },
-          h('span', { className: 'flb-flow-title' }, t('node.analysis.title')),
-          h(
-            'span',
-            { className: 'flb-flow-tag', 'data-kind': data.inputKind || 'requirement' },
-            t(`kind.${data.inputKind || 'requirement'}`),
+      const data = props.node?.data || {}
+      const problem = data.inputKind === 'problem' ? data.problem : null
+      const prototypeStatus = {
+        pending: 'detail.prototypePending',
+        executed: 'detail.prototypeExecuted',
+        not_applicable: 'detail.prototypeNotApplicable',
+      }[data.prototype?.status]
+      return conversationMessage(
+        'analysis',
+        h('strong', { className: 'flb-conversation-author' }, 'ForgeLoop'),
+        conversationBody(t(problem ? 'node.analysis.problemIntro' : 'node.analysis.title')),
+        conversationBody(problem?.phenomenon || data.goal),
+        conversationBody(problem?.fixCriteria),
+        conversationDetails(
+          t('node.analysis.details'),
+          conversationMeta(
+            [
+              t(data.inputKind === 'problem' ? 'kind.problem' : 'kind.requirement'),
+              data.reqId ? t('node.intake.req', { reqId: data.reqId }) : '',
+              data.analysisVersion
+                ? t('node.analysis.version', {
+                    analysisVersion: data.analysisVersion,
+                    requirementVersion: data.requirementVersion,
+                  })
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
           ),
-          data.reqId
-            ? h('span', { className: 'flb-flow-meta' }, t('node.intake.req', { reqId: data.reqId }))
+          prototypeStatus
+            ? conversationMeta([t('node.analysis.prototype'), t(prototypeStatus)].join(' · '))
             : null,
-          data.analysisVersion
-            ? h(
-                'span',
-                { className: 'flb-flow-meta' },
-                t('node.analysis.version', {
-                  analysisVersion: data.analysisVersion,
-                  requirementVersion: data.requirementVersion,
+          listItems(t('node.analysis.scopeList'), data.scope, 'scope'),
+          listItems(t('node.analysis.scenarios'), data.scenarios, 'scenarios'),
+          listItems(t('node.analysis.rules'), data.businessRules, 'business-rules'),
+          listItems(t('node.analysis.exceptions'), data.exceptions, 'exceptions'),
+          listItems(t('node.analysis.nonGoals'), data.nonGoals, 'non-goals'),
+          listItems(t('node.analysis.acceptance'), data.acceptanceCriteria, 'acceptance'),
+          listItems(t('node.analysis.clarifications'), data.clarifications, 'clarifications'),
+          data.model || data.promptVersion
+            ? conversationMeta(
+                t('node.analysis.meta', {
+                  model: data.model || '—',
+                  promptVersion: data.promptVersion || '—',
                 }),
               )
             : null,
         ),
-        data.prototype
-          ? h(
-              'div',
-              { className: 'flb-flow-note' },
-              `${t('node.analysis.prototype')}：${
-                data.prototype.status === 'pending'
-                  ? t('detail.prototypePending')
-                  : data.prototype.status === 'executed'
-                    ? t('detail.prototypeExecuted')
-                    : t('detail.prototypeNotApplicable')
-              }`,
-            )
-          : null,
-        data.problem
-          ? h(
-              'div',
-              { className: 'flb-flow-text' },
-              `${t('node.analysis.problem')}：${data.problem.phenomenon}；${data.problem.fixCriteria}`,
-            )
-          : null,
-        h('div', { className: 'flb-flow-label' }, t('node.analysis.goal')),
-        h('div', { className: 'flb-flow-text' }, data.goal || ''),
-        listItems(t, t('node.analysis.scopeList'), data.scope, 'scope'),
-        listItems(t, t('node.analysis.scenarios'), data.scenarios, 'scenarios'),
-        listItems(t, t('node.analysis.rules'), data.businessRules, 'business-rules'),
-        listItems(t, t('node.analysis.exceptions'), data.exceptions, 'exceptions'),
-        listItems(t, t('node.analysis.nonGoals'), data.nonGoals, 'non-goals'),
-        listItems(t, t('node.analysis.acceptance'), data.acceptanceCriteria, 'acceptance'),
-        listItems(t, t('node.analysis.clarifications'), data.clarifications, 'clarifications'),
-        data.model || data.promptVersion
-          ? h(
-              'div',
-              { className: 'flb-flow-note' },
-              t('node.analysis.meta', {
-                model: data.model || '—',
-                promptVersion: data.promptVersion || '—',
-              }),
-            )
-          : null,
       )
     }
 
     function ErrorNodeView(props) {
       const t = props.t
-      const data = (props.node && props.node.data) || {}
-      return h(
-        'article',
-        { className: 'flb-flow', 'data-kind': 'error' },
-        h('style', null, FLOW_CSS),
-        h(
-          'div',
-          { className: 'flb-flow-head' },
-          h('span', { className: 'flb-flow-title' }, t('node.error.title')),
-          data.reqId
-            ? h('span', { className: 'flb-flow-meta' }, t('node.error.req', { reqId: data.reqId }))
-            : null,
-        ),
-        h('div', { className: 'flb-flow-text' }, data.message || ''),
+      const data = props.node?.data || {}
+      return conversationMessage(
+        'error',
+        conversationBody(t('node.error.title')),
+        conversationBody(data.message),
+        data.reqId
+          ? conversationDetails(
+              t('node.error.details'),
+              conversationMeta(t('node.error.req', { reqId: data.reqId })),
+            )
+          : null,
       )
     }
 
     function ClarificationNodeView(props) {
+      const data = props.node?.data || {}
       const t = props.t
-      const data = (props.node && props.node.data) || {}
-      return h(
-        'article',
-        { className: 'flb-flow', 'data-kind': 'clarification' },
-        h('style', null, FLOW_CSS),
-        h(
-          'div',
-          { className: 'flb-flow-head' },
-          h('span', { className: 'flb-flow-title' }, t('node.clarification.title')),
-          data.reqId
-            ? h('span', { className: 'flb-flow-meta' }, t('node.intake.req', { reqId: data.reqId }))
-            : null,
+      return conversationMessage(
+        'receipt',
+        conversationDetails(
+          t('node.clarification.title'),
+          listItems(t('node.clarification.questions'), data.questions, 'questions'),
+          data.reqId ? conversationMeta(t('node.intake.req', { reqId: data.reqId })) : null,
         ),
-        listItems(t, t('node.clarification.questions'), data.questions, 'questions'),
-        h('div', { className: 'flb-muted' }, t('node.clarification.hint')),
       )
     }
 
     function AnswerNodeView(props) {
-      const t = props.t
-      const data = (props.node && props.node.data) || {}
-      return h(
-        'article',
-        { className: 'flb-flow', 'data-kind': 'answer' },
-        h('style', null, FLOW_CSS),
-        h(
-          'div',
-          { className: 'flb-flow-head' },
-          h('span', { className: 'flb-flow-title' }, t('node.answer.title')),
-          data.reqId
-            ? h('span', { className: 'flb-flow-meta' }, t('node.intake.req', { reqId: data.reqId }))
-            : null,
-          data.requirementVersion
-            ? h(
-                'span',
-                { className: 'flb-flow-meta' },
-                t('node.answer.version', { version: data.requirementVersion }),
-              )
-            : null,
-        ),
-        h('div', { className: 'flb-flow-text' }, data.answer || ''),
-      )
+      return conversationMessage('receipt', conversationBody(props.t('node.answer.title')))
     }
 
     function PlanNodeView(props) {
       const t = props.t
-      const data = (props.node && props.node.data) || {}
-      const solution = data.technicalSolution || null
+      const data = props.node?.data || {}
+      const solution = data.technicalSolution
       const tasks = Array.isArray(data.tasks) ? data.tasks : []
       const [detail, setDetail] = React.useState(null)
-      const [busy, setBusy] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
       const [message, setMessage] = React.useState('')
-      const [artifactSha, setArtifactSha] = React.useState('')
 
       const readDetail = React.useCallback(
-        (alive) => {
-          const reader = createReader(t, props.sessionId)
-          return reader('detail', { reqId: data.reqId })
-            .then((value) => {
-              if (alive()) setDetail(value)
-              return value
-            })
-            .catch((error) => {
-              if (alive()) setMessage((error && error.message) || '')
-              throw error
-            })
+        async (signal) => {
+          try {
+            const reader = createReader(t, props.sessionId)
+            const value = await reader('detail', { reqId: data.reqId }, signal)
+            if (!signal?.aborted) setDetail(value)
+          } catch (error) {
+            if (!signal?.aborted) setMessage(error.message || String(error))
+          }
         },
-        [data.reqId],
+        [data.reqId, props.sessionId, t],
       )
 
       React.useEffect(() => {
-        let active = true
-        readDetail(() => active).catch(() => undefined)
-        return () => {
-          active = false
-        }
-      }, [readDetail])
+        if (!data.reqId || !props.sessionId) return undefined
+        const controller = new AbortController()
+        readDetail(controller.signal)
+        return () => controller.abort()
+      }, [data.reqId, props.sessionId, readDetail])
 
-      React.useEffect(() => {
-        if (!artifactSha && detail && detail.candidate && detail.candidate.sha256) {
-          setArtifactSha(detail.candidate.sha256)
-        }
-      }, [detail, artifactSha])
-
-      const approved = Boolean(detail && detail.approval)
-      const delivered = detail && Array.isArray(detail.delivered) ? detail.delivered.length : 0
-      const accepted = Boolean(detail && detail.status === 'accepted')
-      const allDelivered = tasks.length > 0 && delivered >= tasks.length
-      const running =
-        detail && (detail.status === 'executing' || detail.status === 'approved') && !accepted
-      const review = detail && detail.planReview ? detail.planReview : null
-      const verification = detail && detail.verification ? detail.verification : null
-      const verificationPassed = Boolean(
-        verification && verification.verdict === 'pass' && verification.fresh,
-      )
+      const accepted = detail?.status === 'accepted'
+      const running = detail?.status === 'executing' || detail?.status === 'approved'
+      const review = detail?.planReview
+      const verification = detail?.verification
 
       React.useEffect(() => {
         if (!running) return undefined
-        let active = true
-        const timer = setInterval(() => {
-          readDetail(() => active).catch(() => undefined)
-        }, 3000)
+        const controller = new AbortController()
+        const timer = setInterval(() => readDetail(controller.signal), 3000)
         return () => {
-          active = false
+          controller.abort()
           clearInterval(timer)
         }
       }, [running, readDetail])
 
-      const act = (endpoint) => {
+      const stop = async () => {
         if (busy) return
-        setBusy(endpoint)
+        setBusy(true)
         setMessage('')
-        const reader = createReader(t, props.sessionId)
-        reader(endpoint, {
-          reqId: data.reqId,
-          planVersion: data.planVersion,
-          sessionId: props.sessionId,
-          ...(endpoint === 'accept' && artifactSha ? { artifactSha256: artifactSha } : {}),
-          ...(endpoint === 'stop' ? { reason: '从任务包卡片停止' } : {}),
-        })
-          .then((value) => {
-            setMessage(
-              endpoint === 'approve'
-                ? t('node.plan.approved')
-                : endpoint === 'accept'
-                  ? t('node.plan.accepted')
-                  : endpoint === 'plan'
-                    ? t('node.plan.planRequested')
-                    : endpoint === 'verify'
-                      ? t('node.plan.verifyQueued')
-                      : endpoint === 'stop'
-                        ? t('node.plan.stopped')
-                        : t('node.plan.advanceAccepted', {
-                            requestId: value && value.requestId ? value.requestId : '',
-                          }),
-            )
-            return readDetail(() => true)
+        try {
+          const reader = createReader(t, props.sessionId)
+          await reader('stop', {
+            reqId: data.reqId,
+            planVersion: data.planVersion,
+            reason: '从业务对话请求停止',
           })
-          .catch((error) => setMessage((error && error.message) || String(error)))
-          .finally(() => setBusy(''))
+          setMessage(t('node.plan.stopped'))
+          await readDetail()
+        } catch (error) {
+          setMessage(error.message || String(error))
+        } finally {
+          setBusy(false)
+        }
       }
 
-      return h(
-        'article',
-        { className: 'flb-flow', 'data-kind': 'plan' },
-        h('style', null, FLOW_CSS),
-        h(
-          'div',
-          { className: 'flb-flow-head' },
-          h('span', { className: 'flb-flow-title' }, t('node.plan.title')),
-          data.reqId
-            ? h('span', { className: 'flb-flow-meta' }, t('node.intake.req', { reqId: data.reqId }))
-            : null,
-          h(
-            'span',
-            { className: 'flb-flow-meta' },
-            t('node.plan.version', {
-              planVersion: data.planVersion || 0,
-              requirementVersion: data.requirementVersion || 0,
-            }),
-          ),
+      return conversationMessage(
+        'plan',
+        conversationBody(
+          t(tasks.length ? 'node.plan.summary' : 'node.plan.title', { count: tasks.length }),
         ),
-        solution
-          ? h(
-              'div',
-              { className: 'flb-flow-section' },
-              h('div', { className: 'flb-flow-label' }, t('node.plan.solution')),
-              h('div', { className: 'flb-flow-text' }, solution.summary || ''),
-              listItems(t, t('node.plan.approach'), solution.approach, 'approach'),
-              listItems(t, t('node.plan.risks'), solution.risks, 'risks'),
-            )
-          : null,
-        tasks.length > 0
-          ? h(
-              'div',
-              { className: 'flb-flow-section' },
-              h('div', { className: 'flb-flow-label' }, t('node.plan.tasks')),
-              h(
-                'div',
-                { className: 'flb-flow-list' },
+        conversationBody(solution?.summary),
+        conversationDetails(
+          t('node.plan.details'),
+          conversationMeta(
+            [
+              data.reqId ? t('node.intake.req', { reqId: data.reqId }) : '',
+              t('node.plan.version', {
+                planVersion: data.planVersion || 0,
+                requirementVersion: data.requirementVersion || 0,
+              }),
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          ),
+          listItems(t('node.plan.approach'), solution?.approach, 'approach'),
+          listItems(t('node.plan.risks'), solution?.risks, 'risks'),
+          tasks.length
+            ? h(
+                'ol',
+                null,
                 tasks.map((task, index) =>
                   h(
-                    'div',
-                    { className: 'flb-flow-item', key: `${task.taskId}:${index}` },
-                    h(
-                      'div',
-                      { className: 'flb-flow-item-title' },
-                      `${task.taskId} · ${task.goal}`,
-                      task.verification ? ` · ${t('node.plan.verification')}` : '',
-                    ),
+                    'li',
+                    { key: index },
+                    `${task.taskId} · ${task.goal}`,
+                    task.verification ? ` · ${t('node.plan.verification')}` : '',
                     Array.isArray(task.files) && task.files.length
-                      ? h(
-                          'div',
-                          { className: 'flb-flow-meta' },
-                          `${t('node.plan.files')}: ${task.files.join(', ')}`,
-                        )
+                      ? conversationMeta(`${t('node.plan.files')} · ${task.files.join(', ')}`)
                       : null,
                     Array.isArray(task.dependsOn) && task.dependsOn.length
-                      ? h(
-                          'div',
-                          { className: 'flb-flow-meta' },
-                          `${t('node.plan.depends')}: ${task.dependsOn.join(', ')}`,
+                      ? conversationMeta(
+                          `${t('node.plan.depends')} · ${task.dependsOn.join(', ')}`,
                         )
                       : null,
                   ),
                 ),
-              ),
-            )
-          : null,
-        detail
-          ? h(
-              'div',
-              { className: 'flb-flow-section' },
-              review ? h('div', { className: 'flb-flow-label' }, t('node.plan.review')) : null,
-              review
-                ? h(
-                    'div',
-                    { className: 'flb-flow-text' },
-                    `${t(`detail.verdict.${review.verdict}`)} · ${review.summary || '—'}`,
-                  )
-                : null,
-              review && Array.isArray(review.blocking) && review.blocking.length > 0
-                ? listItems(t, t('detail.blocking'), review.blocking, 'review-blocking')
-                : null,
-              h('div', { className: 'flb-flow-label' }, t('node.plan.verificationState')),
-              verification
-                ? h(
-                    'div',
-                    { className: 'flb-flow-text' },
-                    [
-                      t(`detail.verdict.${verification.verdict}`),
-                      verification.fresh
-                        ? t('detail.verificationFresh')
-                        : t('detail.verificationStale'),
-                      verification.summary || '—',
-                    ].join(' · '),
-                  )
-                : h('div', { className: 'flb-flow-meta' }, t('node.plan.verificationMissing')),
-              verification &&
-                Array.isArray(verification.blocking) &&
-                verification.blocking.length > 0
-                ? listItems(t, t('detail.blocking'), verification.blocking, 'verification-blocking')
-                : null,
-              verification &&
-                Array.isArray(verification.scenarios) &&
-                verification.scenarios.length > 0
-                ? h(
-                    'div',
-                    { className: 'flb-flow-meta' },
-                    `${t('detail.scenarios')}: ${verification.scenarios
-                      .map((scenario) => `${scenario.scenario}（${scenario.status}）`)
-                      .join('；')}`,
-                  )
-                : null,
-            )
-          : null,
-        detail && detail.candidate
-          ? h(
-              'div',
-              { className: 'flb-flow-section' },
-              h('label', { className: 'flb-flow-label' }, t('node.plan.candidate')),
-              h('div', { className: 'flb-flow-meta' }, t('node.plan.candidateHint')),
-              h('input', {
-                className: 'flb-flow-input',
-                type: 'text',
-                value: artifactSha,
-                spellCheck: false,
-                onChange: (event) => setArtifactSha(event.target.value.trim()),
-              }),
-            )
-          : null,
-        h(
-          'div',
-          { className: 'flb-flow-actions' },
+              )
+            : null,
+          review
+            ? conversationMeta(
+                [t('node.plan.review'), t(`detail.verdict.${review.verdict}`), review.summary]
+                  .filter(Boolean)
+                  .join(' · '),
+              )
+            : null,
+          listItems(t('detail.blocking'), review?.blocking, 'review-blocking'),
           detail
-            ? h(
-                'span',
-                { className: 'flb-flow-meta' },
-                t('node.plan.progress', { delivered, total: tasks.length }),
+            ? conversationMeta(
+                verification
+                  ? [
+                      t('node.plan.verificationState'),
+                      t(`detail.verdict.${verification.verdict}`),
+                      t(
+                        verification.fresh
+                          ? 'detail.verificationFresh'
+                          : 'detail.verificationStale',
+                      ),
+                      verification.summary,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : t('node.plan.verificationMissing'),
               )
             : null,
-          approved && !accepted
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'flb-flow-action',
-                  disabled: Boolean(busy),
-                  onClick: () => act('stop'),
-                },
-                busy === 'stop' ? t('node.plan.busy') : t('node.plan.stop'),
-              )
+          listItems(t('detail.blocking'), verification?.blocking, 'verification-blocking'),
+          listItems(
+            t('detail.scenarios'),
+            Array.isArray(verification?.scenarios)
+              ? verification.scenarios.map(
+                  (scenario) => `${scenario.scenario}（${scenario.status}）`,
+                )
+              : null,
+            'verification-scenarios',
+          ),
+          detail?.candidate?.sha256
+            ? conversationMeta(`${t('node.plan.candidate')} · ${detail.candidate.sha256}`)
             : null,
-          message ? h('span', { className: 'flb-flow-action-message' }, message) : null,
         ),
+        detail?.approval && !accepted
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'flb-conversation-action',
+                disabled: busy,
+                onClick: stop,
+              },
+              busy ? t('node.plan.busy') : t('node.plan.stop'),
+            )
+          : null,
+        message
+          ? h('p', { className: 'flb-conversation-meta', role: 'status' }, message)
+          : null,
       )
     }
 
@@ -3555,154 +3390,220 @@ window.__ModuleLoader__.load({
       return keys[endpoint] || 'cancelled'
     }
 
-    const TAIL_CSS = `
-.flb-tail{margin:12px 0 4px;padding:10px 12px;border:.5px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary)}
-.flb-tail-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
-.flb-tail-title{font-size:12px;font-weight:600}
-.flb-tail-count{font-size:11px;color:var(--dsw-alias-label-secondary)}
-.flb-tail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-@media (max-width:640px){.flb-tail-grid{grid-template-columns:minmax(0,1fr)}}
-.flb-tail-col{min-width:0;border:.5px solid var(--dsw-alias-border-l1);border-radius:6px;padding:8px}
-.flb-tail-col[data-kind=needs]{border-color:var(--dsw-alias-state-warning-primary)}
-.flb-tail-col-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin-bottom:6px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary);text-transform:uppercase;letter-spacing:.04em}
-.flb-tail-card{padding:6px 0;border-top:.5px solid var(--dsw-alias-border-l1)}
-.flb-tail-card:first-of-type{border-top:none;padding-top:0}
-.flb-tail-card-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}
-.flb-tail-card-title{font-weight:600;overflow-wrap:anywhere}
-.flb-tail-card-meta{font-size:11px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.flb-tail-card-goal{margin-top:2px;color:var(--dsw-alias-label-primary)}
-.flb-tail-questions{margin:2px 0 0;padding-left:18px;color:var(--dsw-alias-label-secondary)}
-.flb-tail-empty{padding:2px 0;color:var(--dsw-alias-label-secondary)}
-`
-
-    /**
-     * “本会话需求”只挂在最新一轮：turn tail 每轮都会渲染，而数据是当前会话需求，
-     * 历史轮次一并渲染会让同一需求在每一轮重复出现。轮次未知时保留显示。
-     */
     function shouldRenderSessionTail(preset, turn, latestTurn) {
       if (preset !== 'forgeloop') return false
       if (typeof turn !== 'number' || typeof latestTurn !== 'number') return true
       return turn === latestTurn
     }
 
+    function latestReplyPrefix(detail, requirement, question) {
+      if (
+        !/^req-[A-Za-z0-9-]+$/.test(requirement.reqId) ||
+        detail?.reqId !== requirement.reqId ||
+        detail.status !== 'awaiting_clarification' ||
+        detail.versions?.at(-1)?.version !== requirement.version ||
+        detail.analysis?.requirementVersion !== requirement.version
+      ) {
+        return ''
+      }
+      const questions = detail.clarificationHistory?.questions
+      if (!Array.isArray(questions)) return ''
+      const matches = questions.filter(
+        (item) =>
+          item.reqId === requirement.reqId && item.status === 'open' && item.text === question,
+      )
+      if (matches.length !== 1 || !/^Q\d+-\d+$/.test(matches[0].questionId)) return ''
+      return `回答 ${requirement.reqId} [${matches[0].questionId}]：`
+    }
+
+    function ConversationQuestion({ t, question, requirement, read, inputActions, draftRev }) {
+      const [reply, setReply] = React.useState({ phase: 'idle', prefix: '' })
+      const currentDraftRev = React.useRef(draftRev)
+      currentDraftRev.current = draftRev
+      const prepare = async (event) => {
+        const trigger = event.currentTarget
+        setReply({ phase: 'reading', prefix: '' })
+        try {
+          const detail = await read('detail', { reqId: requirement.reqId })
+          if (!trigger.isConnected) return
+          const prefix = latestReplyPrefix(detail, requirement, question)
+          if (!prefix) {
+            setReply({ phase: 'changed', prefix: '' })
+            return
+          }
+          const inserted =
+            typeof draftRev === 'number' &&
+            currentDraftRev.current === draftRev &&
+            inputActions?.insertText?.(prefix, { start: 0, end: 0, draftRev })
+          if (inserted) {
+            trigger
+              .closest('[data-conversation-content]')
+              ?.querySelector(
+                '[data-composer-seat] :is([role="textbox"][contenteditable="true"],textarea:not([disabled]))',
+              )
+              ?.focus()
+          }
+          setReply({ phase: inserted ? 'ready' : 'manual', prefix })
+        } catch {
+          if (trigger.isConnected) setReply({ phase: 'failed', prefix: '' })
+        }
+      }
+
+      return h(
+        'li',
+        null,
+        h('span', null, question),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'flb-conversation-action',
+            disabled: reply.phase === 'reading',
+            onClick: prepare,
+          },
+          t(reply.phase === 'reading' ? 'chat.replyChecking' : 'chat.reply'),
+        ),
+        reply.phase !== 'idle' && reply.phase !== 'reading'
+          ? h(
+              'div',
+              { className: 'flb-conversation-meta', role: 'status' },
+              t(`chat.reply.${reply.phase}`),
+              reply.phase === 'manual' ? h('code', null, reply.prefix) : null,
+            )
+          : null,
+      )
+    }
+
     function RequirementsTail(props) {
       const t = props.t
+      const sessionId = props.sessionId
       const preset =
-        typeof props.useProjection === 'function' ? props.useProjection('agentPreset') : undefined
+        typeof props.useProjection === 'function'
+          ? props.useProjection('agentPreset')
+          : undefined
       const latestTurn =
         typeof props.useChat === 'function'
           ? props.useChat((snapshot) => {
-              const order = snapshot && snapshot.timeline && snapshot.timeline.turnOrder
-              return Array.isArray(order) && order.length > 0 ? order[order.length - 1] : null
+              const order = snapshot?.timeline?.turnOrder
+              return Array.isArray(order) ? order.at(-1) : undefined
             })
-          : null
-      const [state, setState] = React.useState({ phase: 'idle', data: null })
+          : undefined
+      const visible = Boolean(
+        sessionId && shouldRenderSessionTail(preset, props.turn, latestTurn),
+      )
+      const [state, setState] = React.useState({ phase: 'idle', sessionId: '', data: null })
       React.useEffect(() => {
-        // 历史轮次既然不渲染，也不再轮询当前需求，避免每个旧 turn 各留一个 4 秒定时器。
-        if (!shouldRenderSessionTail(preset, props.turn, latestTurn) || !props.sessionId)
-          return undefined
-        let alive = true
-        const reader = createReader(t, props.sessionId)
-        const tick = () => {
-          reader('session', { sessionId: props.sessionId }, undefined)
-            .then((value) => {
-              if (alive) setState({ phase: 'ready', data: value })
-            })
-            .catch(() => {
-              if (alive) setState({ phase: 'error', data: null })
-            })
+        if (!visible) return undefined
+        const controller = new AbortController()
+        const reader = createReader(t, sessionId)
+        let timer
+        const tick = async () => {
+          try {
+            const value = await reader('session', {}, controller.signal)
+            if (!controller.signal.aborted) setState({ phase: 'ready', sessionId, data: value })
+          } catch {
+            if (!controller.signal.aborted) setState({ phase: 'error', sessionId, data: null })
+          } finally {
+            if (!controller.signal.aborted) timer = setTimeout(tick, 4000)
+          }
         }
         tick()
-        const timer = setInterval(tick, 4000)
         return () => {
-          alive = false
-          clearInterval(timer)
+          controller.abort()
+          clearTimeout(timer)
         }
-      }, [preset, props.sessionId, props.seq, props.turn, latestTurn])
-      if (!shouldRenderSessionTail(preset, props.turn, latestTurn)) return null
-      const requirements = (state.data && state.data.requirements) || []
-      if (requirements.length === 0) return null
-      const needs = requirements.filter(
-        (item) => Array.isArray(item.clarifications) && item.clarifications.length > 0,
-      )
-      const clear = requirements.filter(
-        (item) => !Array.isArray(item.clarifications) || item.clarifications.length === 0,
-      )
+      }, [visible, sessionId, props.seq, t])
 
-      const card = (item, index) =>
-        h(
-          'article',
-          { className: 'flb-tail-card', key: `${item.reqId}:${index}` },
-          h(
-            'div',
-            { className: 'flb-tail-card-head' },
-            h('span', { className: 'flb-tail-card-title' }, item.title || item.reqId),
-            h('span', { className: 'flb-tail-card-meta' }, item.reqId),
-            h(
-              'span',
-              { className: 'flb-tail-card-meta' },
-              t('tail.version', { version: item.version }),
-            ),
-            h(
-              'span',
-              { className: 'flb-tail-card-meta' },
-              item.status === 'accepted'
-                ? statusLabel(t, item.status)
-                : item.approved
-                  ? t('tail.approved')
-                  : statusLabel(t, item.status),
-            ),
-            item.taskCount
-              ? h(
-                  'span',
-                  { className: 'flb-tail-card-meta' },
-                  t('tail.progress', { delivered: item.delivered || 0, total: item.taskCount }),
-                )
-              : null,
-          ),
-          item.goal ? h('div', { className: 'flb-tail-card-goal' }, item.goal) : null,
-          Array.isArray(item.clarifications) && item.clarifications.length > 0
-            ? h(
+      if (!visible || state.sessionId !== sessionId) return null
+      if (state.phase === 'error') {
+        return conversationMessage('receipt', conversationBody(t('chat.progressUnavailable')))
+      }
+      const requirements = Array.isArray(state.data?.requirements)
+        ? state.data.requirements
+        : []
+      if (!requirements.length) return null
+      const pending = requirements.filter(
+        (item) =>
+          item.status === 'awaiting_clarification' &&
+          Array.isArray(item.clarifications) &&
+          item.clarifications.length > 0,
+      )
+      const progressText = (item) => {
+        const title = item.title || item.reqId
+        if (item.status === 'draft') return t('chat.draft', { title })
+        if (item.status === 'specified') return t('chat.specified', { title })
+        return t('chat.progress', { title, status: statusLabel(t, item.status) })
+      }
+      if (pending.length) {
+        return h(ConversationClarifications, {
+          t,
+          sessionId,
+          pending,
+          useInput: props.useInput,
+          inputActions: props.inputActions,
+        })
+      }
+
+      return conversationMessage(
+        'progress',
+        conversationBody(progressText(requirements[0])),
+        conversationMeta(t('chat.seeProgress')),
+        requirements[0].goal
+          ? conversationDetails(t('chat.currentSummary'), conversationBody(requirements[0].goal))
+          : null,
+        requirements.length > 1
+          ? conversationDetails(
+              t('chat.otherProgress'),
+              h(
                 'ul',
-                { className: 'flb-tail-questions' },
-                item.clarifications.map((question, questionIndex) =>
-                  h('li', { key: `${item.reqId}-q-${questionIndex}` }, String(question)),
-                ),
-              )
-            : null,
-        )
+                null,
+                requirements
+                  .slice(1)
+                  .map((item) => h('li', { key: item.reqId }, progressText(item))),
+              ),
+            )
+          : null,
+      )
+    }
 
-      const column = (kind, title, items) =>
-        h(
-          'section',
-          { className: 'flb-tail-col', 'data-kind': kind },
+    function ConversationClarifications(props) {
+      const t = props.t
+      const read = createReader(t, props.sessionId)
+      const draftRev =
+        typeof props.useInput === 'function'
+          ? props.useInput((input) =>
+              input?.phase === 'plain' &&
+              input.draft === '' &&
+              input.attachmentIds?.length === 0
+                ? input.draftRev
+                : null,
+            )
+          : null
+      return conversationMessage(
+        'progress',
+        props.pending.map((item) =>
           h(
             'div',
-            { className: 'flb-tail-col-head' },
-            h('span', null, title),
-            h('span', { className: 'flb-tail-count' }, String(items.length)),
+            { key: item.reqId },
+            conversationBody(t('chat.clarify', { title: item.title || item.reqId })),
+            h(
+              'ol',
+              null,
+              item.clarifications.map((question, index) =>
+                h(ConversationQuestion, {
+                  key: `${item.version}:${index}:${question}`,
+                  t,
+                  question,
+                  requirement: item,
+                  read,
+                  inputActions: props.inputActions,
+                  draftRev,
+                }),
+              ),
+            ),
           ),
-          items.length === 0
-            ? h('div', { className: 'flb-tail-empty' }, t('tail.empty'))
-            : items.map(card),
-        )
-
-      return h(
-        'section',
-        { className: 'flb-tail' },
-        h('style', null, TAIL_CSS),
-        h(
-          'div',
-          { className: 'flb-tail-head' },
-          h('span', { className: 'flb-tail-title' }, t('tail.title')),
-          h('span', { className: 'flb-tail-count' }, String(requirements.length)),
         ),
-        h(
-          'div',
-          { className: 'flb-tail-grid' },
-          column('needs', t('tail.needs'), needs),
-          column('clear', t('tail.clear'), clear),
-        ),
+        conversationMeta(t('chat.newRequirement')),
       )
     }
 

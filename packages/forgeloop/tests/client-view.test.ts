@@ -1,11 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest'
-
-/**
- * 客户端注册测试：在没有浏览器的情况下执行 `client.js` 的模块体与 apply，
- * 验证它向 `conversation.view` 注册了正确的槽位身份与顺序。
- * 这里不渲染 React 组件（浏览器负责），只固定页面入口这一层契约，
- * 避免重启宿主后才发现标签没有注册。
- */
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 interface Registered {
   id: string
@@ -61,9 +54,19 @@ function interpolate(template: string, params?: Record<string, unknown>): string
   )
 }
 
+interface ElementNode {
+  type: string | ((props: Record<string, unknown>) => unknown)
+  props: Record<string, unknown>
+  children: unknown[]
+}
+
 const fakeReact = {
-  createElement: () => null,
-  useState: () => [undefined, () => {}],
+  createElement: (
+    type: ElementNode['type'],
+    props: ElementNode['props'] | null,
+    ...children: unknown[]
+  ): ElementNode => ({ type, props: props ?? {}, children }),
+  useState: (initial: unknown) => [initial, () => {}],
   useEffect: () => {},
   useCallback: (callback: () => unknown) => callback,
   useRef: () => ({ current: null }),
@@ -345,9 +348,10 @@ describe('client conversation view', () => {
       id: 'forgeloop:intake:s:m',
       start: { event: intakeEvent, location: { kind: 'turn', turn: {} } },
       state: intakeEvent.data,
-    }) as { kind: string; data: Record<string, unknown>; visibility: string }
+    }) as { kind: string; data: Record<string, unknown>; visibility: string; groupTree: string }
     expect(node.kind).toBe('forgeloop-intake')
     expect(node.visibility).toBe('visible')
+    expect(node.groupTree).toBe('turn')
     expect(node.data.text).toBe('加过滤')
 
     const analysisEvent = {
@@ -383,7 +387,7 @@ describe('client conversation view', () => {
     expect(dicts!.zh['action.retryAnalysisQueued']).toBe('已受理重新分析')
   })
 
-  it('labels the input triage on analysis cards and requirement details', () => {
+  it('labels the input triage in requirement details', () => {
     const dicts = dictionaries.get('forgeloop-board')
     expect(dicts!.zh['kind.requirement']).toBe('需求')
     expect(dicts!.zh['kind.problem']).toBe('问题')
@@ -432,6 +436,248 @@ describe('client conversation view', () => {
     for (const key of removed) {
       expect(dicts!.zh[key], key).toBeUndefined()
       expect(dicts!.en[key], key).toBeUndefined()
+    }
+  })
+})
+
+function conversationText(node: unknown, expanded = false): string {
+  if (Array.isArray(node)) return node.map((child) => conversationText(child, expanded)).join(' ')
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (typeof node !== 'object' || !node || !('type' in node) || !('children' in node)) return ''
+  const element = node as ElementNode
+  if (element.type === 'style') return ''
+  if (typeof element.type === 'function') {
+    return conversationText(
+      element.type({ ...element.props, children: element.children }),
+      expanded,
+    )
+  }
+  return conversationText(
+    element.type === 'details' && !expanded ? element.children[0] : element.children,
+    expanded,
+  )
+}
+
+function replyButton(node: unknown): ElementNode | undefined {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const button = replyButton(child)
+      if (button) return button
+    }
+    return undefined
+  }
+  if (typeof node !== 'object' || !node || !('type' in node) || !('children' in node))
+    return undefined
+  const element = node as ElementNode
+  if (element.type === 'button' && conversationText(element) === '回复这个问题') return element
+  return replyButton(
+    typeof element.type === 'function'
+      ? element.type({ ...element.props, children: element.children })
+      : element.children,
+  )
+}
+
+function renderConversation(name: string, props: Record<string, unknown>) {
+  const registration = registrations.find((entry) => entry.key === name || entry.id === name)!
+  const labels = dictionaries.get('forgeloop-board')!.zh
+  return registration.component({
+    ...props,
+    t: (key: string, params?: Record<string, unknown>) => interpolate(labels[key] ?? key, params),
+  })
+}
+
+const METRICS_REQUIREMENT = {
+  reqId: 'req-20261130065054-481715',
+  title: '度量页支持历史数据对比',
+  version: 1,
+  status: 'specified',
+  goal: '用折线图查看同一指标的变化',
+  clarifications: [],
+}
+
+function renderLatestUpdate(requirements: unknown[], input: Record<string, unknown> = {}) {
+  const sessionId = 'session-chat'
+  vi.spyOn(fakeReact, 'useState').mockReturnValueOnce([
+    { phase: 'ready', sessionId, data: { requirements } },
+    vi.fn(),
+  ])
+  return renderConversation('forgeloop-requirements', {
+    sessionId,
+    turn: 7,
+    useProjection: () => 'forgeloop',
+    ...input,
+  })
+}
+
+describe('business conversation presentation', () => {
+  it('acknowledges a submitted requirement and a clarification answer without echoing either message', () => {
+    const received = conversationText(
+      renderConversation('forgeloop-intake', {
+        node: {
+          data: { reqId: METRICS_REQUIREMENT.reqId, text: '我想对比历史指标', status: 'accepted' },
+        },
+      }),
+    )
+    expect(received).toContain('已收到你的需求')
+    expect(received).not.toContain('我想对比历史指标')
+    expect(received).not.toContain(METRICS_REQUIREMENT.reqId)
+
+    const answered = conversationText(
+      renderConversation('forgeloop-answer', {
+        node: { data: { reqId: METRICS_REQUIREMENT.reqId, answer: '先用最近三十天' } },
+      }),
+    )
+    expect(answered).toContain('已收到你的回答')
+    expect(answered).not.toContain('先用最近三十天')
+  })
+
+  it('keeps the goal in the reply and moves technical analysis to an optional disclosure', () => {
+    const message = renderConversation('forgeloop-analysis', {
+      node: {
+        data: {
+          reqId: METRICS_REQUIREMENT.reqId,
+          goal: METRICS_REQUIREMENT.goal,
+          businessRules: ['每条曲线采用对应指标口径'],
+          model: 'internal-model',
+        },
+      },
+    })
+    expect(conversationText(message)).toContain(METRICS_REQUIREMENT.goal)
+    expect(conversationText(message)).toContain('查看需求说明')
+    expect(conversationText(message)).not.toContain('internal-model')
+    expect(conversationText(message, true)).toContain('每条曲线采用对应指标口径')
+  })
+
+  it('summarizes the clarified requirement in a sentence without an empty clarification column', () => {
+    const update = renderLatestUpdate([METRICS_REQUIREMENT])
+    const reply = conversationText(update)
+    expect(reply).toContain('「度量页支持历史数据对比」的需求说明已整理好')
+    expect(reply).toContain('天工')
+    expect(reply).not.toMatch(/本会话需求|不需要澄清|暂无需求|用折线图查看/)
+    expect(reply).toContain('查看需求摘要')
+    expect(conversationText(update, true)).toContain(METRICS_REQUIREMENT.goal)
+  })
+
+  it('shows open questions first and keeps earlier questions from finished requirements out of the reply', () => {
+    const update = renderLatestUpdate([
+      { ...METRICS_REQUIREMENT, status: 'cancelled', clarifications: ['历史上问过的旧问题'] },
+      {
+        ...METRICS_REQUIREMENT,
+        reqId: 'req-2',
+        title: '交付趋势',
+        status: 'awaiting_clarification',
+        clarifications: ['哪些结果需要比较？'],
+      },
+    ])
+    const text = conversationText(update)
+    expect(text).toContain('还想确认')
+    expect(text).toContain('交付趋势')
+    expect(text).toContain('哪些结果需要比较？')
+    expect(text).toContain('回复这个问题')
+    expect(text).not.toContain('历史上问过的旧问题')
+  })
+})
+
+describe('replying to a clarification from the conversation', () => {
+  const draftQuestion = '对比哪段时间？'
+  const requirement = {
+    ...METRICS_REQUIREMENT,
+    status: 'awaiting_clarification',
+    clarifications: [draftQuestion],
+  }
+  const detail = {
+    reqId: requirement.reqId,
+    status: requirement.status,
+    versions: [{ version: 1 }],
+    analysis: { requirementVersion: 1 },
+    clarificationHistory: {
+      questions: [
+        { reqId: requirement.reqId, questionId: 'Q1-1', text: '使用哪张图？', status: 'open' },
+        { reqId: requirement.reqId, questionId: 'Q1-4', text: draftQuestion, status: 'open' },
+        { reqId: requirement.reqId, questionId: 'Q1-2', text: draftQuestion, status: 'resolved' },
+      ],
+    },
+  }
+
+  it.each([
+    {
+      title: 'targets the current question in an empty draft',
+      draft: '',
+      value: detail,
+      applies: true,
+    },
+    { title: 'keeps a preexisting draft', draft: '另一个草稿', value: detail, applies: false },
+    {
+      title: 'keeps an attachment-only draft',
+      draft: '',
+      attachmentIds: ['attachment'],
+      value: detail,
+      applies: false,
+    },
+    {
+      title: 'rejects a newer requirement version',
+      draft: '',
+      value: { ...detail, versions: [{ version: 2 }] },
+      applies: false,
+    },
+    {
+      title: 'rejects a question that is no longer open',
+      draft: '',
+      value: {
+        ...detail,
+        clarificationHistory: { questions: [detail.clarificationHistory.questions[2]] },
+      },
+      applies: false,
+    },
+  ])('$title', async ({ draft, attachmentIds, value, applies }) => {
+    const fetch = vi.fn(async () => Response.json({ ok: true, value }))
+    const insertText = vi.fn(() => true)
+    const submit = vi.fn()
+    const useInput = (select: (snapshot: unknown) => unknown) =>
+      select({ draft, draftRev: 9, phase: 'plain', attachmentIds: attachmentIds ?? [] })
+    const button = replyButton(
+      renderLatestUpdate([requirement], {
+        inputActions: { insertText, submit },
+        useInput,
+      }),
+    )
+    expect(button).toBeDefined()
+    const focus = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const click = button?.props.onClick
+      if (typeof click !== 'function') throw new Error('缺少回复入口')
+      await click({
+        currentTarget: {
+          isConnected: true,
+          closest: () => ({ querySelector: () => ({ focus }) }),
+        },
+      })
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/forgeloop/board',
+        expect.objectContaining({
+          body: JSON.stringify({
+            endpoint: 'detail',
+            sessionId: 'session-chat',
+            reqId: requirement.reqId,
+          }),
+        }),
+      )
+      if (applies) {
+        expect(insertText).toHaveBeenCalledWith('回答 req-20261130065054-481715 [Q1-4]：', {
+          start: 0,
+          end: 0,
+          draftRev: 9,
+        })
+        expect(focus).toHaveBeenCalledOnce()
+      } else {
+        expect(insertText).not.toHaveBeenCalled()
+        expect(focus).not.toHaveBeenCalled()
+      }
+      expect(submit).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 })
