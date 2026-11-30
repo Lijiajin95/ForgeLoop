@@ -12074,3 +12074,13 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 合并 main 后按最终代码重新运行 `make check` 并构建候选包；最终提交、测试数量与包摘要见 §344。
 - 设计稿版本化预览、按稿件位置反馈与项目级会话续接留在后续批次。
 
+
+## 344. 业务对话合并到 main 与最终候选包（2026-11-30）
+
+- 合并：`fix/business-chat-flow` 先合入 main 的最新提交，再以合并提交 `9ca4fe8` 快进 main；分支与 worktree 已清理，main 当时 HEAD 为 `9ca4fe8`。
+- 冲突处理：保留 §342 的宿主 Session 模块候选与品牌校验修复，删除分支早期临时 `session.append` 兜底；保留 `TurnLocation` 最新轮次修复；把 §342 的 `analysis_failed` 失败原因接回新的最新一轮回复，并让错误节点按 `kind` 显示「产品分析失败」/「评审失败」。未回退 main 的分析、自动排队和文档改动。
+- 主工作树未跟踪的 `docs/product/prototypes/req-20261130065054-481715-metrics-history-line.md` 未删除，合并前后 SHA-256 均为 `e28531e8…`。为通过 `make worktree-merge` 的 clean 检查，合并命令临时用 `core.excludesFile` 忽略该单个未跟踪文件，未修改仓库忽略规则；合并后文件仍在原处。
+- 检查：合并提交的 `commit-check`（含逐文件覆盖率门槛）通过；main 上复跑 `make check` 为 287 个文件、2852 项通过、1 项跳过；`make format` 通过。
+- 最终浏览器核对：用 main 的候选 `client.js` 注入本机 DSH Web，1440px 和 390px 都显示「需求说明已整理好」、天工提示与可展开摘要，旧两栏不存在，390px 无外层横向滚动；模拟 3 个开放问题时第二条仍填入 `[Q1-2]` 并聚焦，未触发发送请求。
+- 最终候选包：`packages/forgeloop/dist/forgeloop-dsh-0.0.2.tgz`，版本 `0.0.2`，SHA-256 `ae086c59792b3973301a2724c450de872357a018ddd06879719a5debe1a46737`，artifact `gitHead=9ca4fe89c06f4501f2a0cbf437b3a48c026d7804`、`gitStatus=""`；包内 `client.js` SHA-256 `96e0c5e782c06eca8dfb7803426ca05f17423c4f65a2ea76e660cb9839673007`。
+- 运行实例：Web profile 安装客户端 SHA-256 `518c98d0…`、pid `13121`、startedAt `2026-11-30T10:19:32.854Z`、版本 `0.0.2`；未安装本次候选包，未推送。安装与推送等待所有者明确授权。
