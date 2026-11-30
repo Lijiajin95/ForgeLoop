@@ -12042,8 +12042,10 @@ scripts/ts/mutation-incremental.ts --scope controlled`
     原型规则、落库回读、历史 camelCase、结构失败一次补正后停止自动排队（推进 6 小时也不再调用）、
     自动额度剩 1 次时只调用 1 次、暂态退避后恢复、问题输入端到端回读。
   - `tests/coverage-session-events-host.test.ts` 新增候选模块顺序与品牌不匹配回退 3 项。
-  - 全量 `vitest run` 与逐文件覆盖率门槛通过（详见下方命令与结果）；`make check-static` 通过。
-  - 真实 DSH（`127.0.0.1:3080`，插件 `0.0.2`，tarball SHA-256 `5849335a3876e841fff7f508a833af5291df4d0c0c225edd29c5a301e911a855`）：
+  - 全量 `vitest run` 与逐文件覆盖率门槛通过（提交前 `commit-check`，含逐文件覆盖率）；`make check-static` 通过。
+  - 本批 rebase 到 `a133f1a`（自动排队修复）后合并；合并后 `make check` 复跑为 287 文件、
+    2841 项通过、1 项跳过，静态检查通过；此后在 `main` 重新构建并安装最终包。
+  - 真实 DSH（`127.0.0.1:3080`，插件 `0.0.2`，tarball SHA-256 `bf7e44c58c6145a621ce655579b214a4e67b8550429d99dfa5e11fc673a602b3`，由合并后 `main` `e198d7d` 构建）：
     - 修复前：业务会话 `session-c3b76b76…` 没有任何 ForgeLoop 记录；探针会话日志出现
       `写入会话事件 plugin:forgeloop/intake 失败（宿主 appendPluginRecord）：Receiver must be an instance of class Session`
       （tsx 宿主加载 `packages/core/session/src/index.ts`，插件解析到 `lib/index.js`，两个 Session 类）。
