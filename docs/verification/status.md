@@ -12022,3 +12022,16 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   都读取到实际需求进展与可展开摘要，旧两栏已移除。受测历史会话只呈现当前需求投影；
   另外在浏览器内替换为模拟澄清数据，核对宿主原输入框可填入确切问题、聚焦并保留已写草稿。
 - 候选界面核对独立于运行 profile 的安装。设计稿的版本化预览、按稿件位置反馈与项目级会话续接留在[后续批次](../product/business-conversation-ui.md#5-实现接缝与建议批次)。
+
+## 343. 业务对话候选复核与两处修复（2026-11-30）
+
+- 范围：复核提交 `23f99a3` 的连续对话实现与 `4f32696` 合并，并修复代码审查与浏览器核对发现的两处问题；产品行为仍按[业务对话设计](../product/business-conversation-ui.md#连续对话改版与原型图)。
+- `fix(chat)`：DSH `conversation.chat.turnTail` 的 owner 传入 `TurnLocation`，原实现按数字比较，导致每个已完成轮次都显示同一份最新需求进展。改为读取 `turn.turn` 后，旧轮次不再重复；新增对象入参的回归用例。
+- `fix(session)`：当前 DSH `appendPluginRecord` 只接受真实 `Session` 实例，测试替身或旧宿主会被拒绝。宿主 appender 现在先判断实例身份，不匹配时交回会话 `append` 兜底；补“appender 拒绝后走兜底”和“只对宿主 Session 实例生效”两个行为用例。
+- 工程检查：`make check` 通过，286 个文件、2831 项通过、1 项跳过；两次提交前 `make commit-check` 均通过含逐文件覆盖率门槛的检查，`make format` 通过。
+- 浏览器核对：独立 Chrome 上下文向本机 DSH Web 注入 `fix/business-chat-flow` 的 `client.js`，只读打开真实会话 `session-c3b76b76-5fc4-40ac-a0e7-67c8f4f81dff`。
+  - 1440px 与 390px 都显示「需求说明已整理好」正文、「可以在天工查看进展」和可展开的「查看需求摘要」，旧「本会话需求／需要澄清／不需要澄清／暂无需求」两栏均不存在；390px 文档、页面与正文宽度均为 390，无外层横向滚动。
+  - 以响应替换模拟 2 条需求共 3 个开放问题：逐条渲染问题；点击第二条后原输入框填入 `回答 req-20261130065054-481715 [Q1-2]：` 并获得焦点，问题绑定正确，未触发发送请求。
+  - 已有草稿时入口只显示可复制格式并保留原草稿；模拟需求版本升到 v2 或问题已关闭时只提示「这个问题可能已更新」，不写入草稿。仅附件草稿、空草稿与问题编号绑定另有客户端行为用例覆盖；浏览器未实际添加附件。
+- 候选包：`packages/forgeloop/dist/forgeloop-dsh-0.0.2.tgz`，版本 `0.0.2`，SHA-256 `58d14779ee332f15d3b9b0e77f42d3bc9a613ca8abede8c911e545df3db7347b`，artifact `gitHead=b1f32574b0fa187f7fccd10d3eb413d229c4d195`；包内 `client.js` SHA-256 `7d35e814116d01bf010e8e2f18b381efd01264b5651e4a80128800c27f5e89a1`。
+- 合并与安装：主工作树存在其他 Agent 的未跟踪文件 `docs/product/prototypes/req-20261130065054-481715-metrics-history-line.md`，`make worktree-merge` 要求 main 干净，因此保留 `fix/business-chat-flow` 分支与 worktree 并报告合并阻塞；未删除该文件。当前运行实例仍是旧客户端（`clientSha256=90d3157a…`），未安装候选包，未推送。
