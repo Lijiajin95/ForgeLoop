@@ -4,6 +4,7 @@ import type { ForgeLoopConfig } from '../config.js'
 import { evidenceDir } from '../config.js'
 import type { Repository } from '../records/repository.js'
 import type { PlannedTask, TaskPlan } from '../domain/task-plan.js'
+import type { Requirement } from '../domain/requirement.js'
 import type { TaskRun } from '../domain/work.js'
 import { buildTaskFailureAdvice } from '../domain/failure-advice.js'
 import { parseFormalTestHeader, readActivity, readJson } from './service-helpers.js'
@@ -16,6 +17,7 @@ import {
   buildExecutionTest,
   loadExecutionPage,
   sessionRequirementView,
+  type AnalysisProgressView,
   type SessionRequirementView,
 } from './execution-views.js'
 
@@ -23,6 +25,7 @@ export interface TaskViewsDeps {
   config: ForgeLoopConfig
   repo: Repository
   now: () => string
+  analysisProgress?: (requirement: Requirement) => AnalysisProgressView
   remainingFailureRounds: (reqId: string) => number
   retryEligibility: (
     reqId: string,
@@ -45,7 +48,13 @@ export class TaskViews {
     const requirements = this.deps.repo
       .listRequirements(this.deps.config.project)
       .filter((requirement) => requirement.source.startsWith(prefix))
-      .map((requirement) => sessionRequirementView(this.deps.repo, requirement))
+      .map((requirement) =>
+        sessionRequirementView(
+          this.deps.repo,
+          requirement,
+          this.deps.analysisProgress?.(requirement),
+        ),
+      )
     return { sessionId, generatedAt: this.deps.now(), requirements }
   }
 

@@ -127,6 +127,10 @@ export class ExecutionPlan {
 
   constructor(private readonly deps: ExecutionPlanDeps) {}
 
+  isAnalyzing(reqId: string, requirementVersion: number): boolean {
+    return this.inflight.has(`${reqId}:${requirementVersion}`)
+  }
+
   async executeAnalysis(
     reqId: string,
     signal: AbortSignal,

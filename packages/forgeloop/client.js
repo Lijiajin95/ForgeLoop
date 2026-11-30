@@ -168,9 +168,11 @@ window.__ModuleLoader__.load({
     }
 
     /** 需求焦点：把状态、动作与阻断归纳成一句话，放在标题下方。 */
-    function requirementFocus(t, requirement) {
+    function requirementFocus(t, requirement, analysisProgress) {
       const status = requirement.status
-      if (status === 'cancelled') return null
+      if (status === 'cancelled' || (analysisProgress && analysisProgress.phase !== 'ready')) {
+        return null
+      }
       const actions = Array.isArray(requirement.actions) ? requirement.actions : []
       if (actions.includes('plan')) return { tone: 'brand', text: t('focus.plan') }
       if (actions.includes('approve')) return { tone: 'brand', text: t('focus.approve') }
@@ -246,6 +248,47 @@ window.__ModuleLoader__.load({
      * 三列阶段状态：只根据已有记录判读，读取中、失败与无记录分别呈现。
      * 状态词与颜色由同一 tone 决定，不把未采集写成通过。
      */
+    const ANALYSIS_PROGRESS_TONES = {
+      waiting: 'idle',
+      queued: 'warn',
+      analyzing: 'brand',
+      awaiting_retry: 'warn',
+      retry_queued: 'warn',
+      retrying: 'brand',
+      failed: 'error',
+      awaiting_clarification: 'warn',
+      ready: 'success',
+      stopped: 'idle',
+      cancelled: 'idle',
+    }
+    const ACTIVE_ANALYSIS_PHASES = new Set([
+      'queued',
+      'analyzing',
+      'awaiting_retry',
+      'retry_queued',
+      'retrying',
+    ])
+
+    function analysisProgressStatus(t, progress) {
+      const tone = ANALYSIS_PROGRESS_TONES[progress?.phase]
+      return typeof tone === 'string'
+        ? {
+            tone,
+            label: t(`analysis.progress.${progress.phase}`, { attempt: progress.activeAttempt }),
+          }
+        : null
+    }
+
+    function unfinishedAnalysisStatus(t, progress) {
+      return progress?.phase === 'ready' ? null : analysisProgressStatus(t, progress)
+    }
+
+    function requirementActions(actions, progress) {
+      return arrayOf(actions).filter(
+        (action) => action !== 'retry-analysis' || !progress || progress.phase === 'failed',
+      )
+    }
+
     function stageStatuses(t, requirement, tasks, detail) {
       const phase = detail && detail.phase ? detail.phase : 'idle'
       const data = (detail && detail.data) || {}
@@ -266,16 +309,18 @@ window.__ModuleLoader__.load({
       const analysis = data.analysis || null
       const activity = Array.isArray(data.analysisActivity) ? data.analysisActivity : []
       const latestAttempt = activity[activity.length - 1] || null
-      const product = (() => {
-        if (analysis) return { tone: 'success', label: t('stage.product.ready') }
-        if (requirement && requirement.status === 'awaiting_clarification') {
-          return { tone: 'warn', label: t('stage.product.clarify') }
-        }
-        if (latestAttempt && latestAttempt.outcome === 'failed') {
-          return { tone: 'error', label: t('stage.product.failed') }
-        }
-        return { tone: 'idle', label: t('stage.product.empty') }
-      })()
+      const product =
+        analysisProgressStatus(t, data.analysisProgress) ||
+        (() => {
+          if (analysis) return { tone: 'success', label: t('stage.product.ready') }
+          if (requirement && requirement.status === 'awaiting_clarification') {
+            return { tone: 'warn', label: t('stage.product.clarify') }
+          }
+          if (latestAttempt && latestAttempt.outcome === 'failed') {
+            return { tone: 'error', label: t('stage.product.failed') }
+          }
+          return { tone: 'idle', label: t('stage.product.empty') }
+        })()
       const development = (() => {
         if (requirement && requirement.status === 'cancelled') {
           return { tone: 'idle', label: t('stage.dev.cancelled') }
@@ -697,7 +742,7 @@ window.__ModuleLoader__.load({
       'node.analysis.clarifications': '待澄清',
       'node.analysis.meta': '模型 {model} · 提示词 {promptVersion}',
       'node.error.title': '需求受理失败。',
-      'node.error.analysisTitle': '产品分析失败。',
+      'node.error.analysisTitle': '本轮产品分析未完成。',
       'node.error.reviewTitle': '评审失败。',
       'node.error.details': '查看关联需求',
       'node.error.req': '需求 {reqId}',
@@ -712,6 +757,27 @@ window.__ModuleLoader__.load({
       'chat.currentSummary': '查看需求摘要',
       'chat.otherProgress': '查看其他需求进展',
       'chat.progressUnavailable': '暂时读不到需求进展，可以稍后再看。',
+      'analysis.progress.waiting': '等待分析',
+      'analysis.progress.queued': '分析已排队',
+      'analysis.progress.analyzing': '正在分析（第 {attempt} 次）',
+      'analysis.progress.awaiting_retry': '等待自动重试',
+      'analysis.progress.retry_queued': '重试已排队',
+      'analysis.progress.retrying': '正在重试（第 {attempt} 次分析）',
+      'analysis.progress.failed': '分析失败，需手动重试',
+      'analysis.progress.awaiting_clarification': '等待澄清',
+      'analysis.progress.ready': '已形成说明',
+      'analysis.progress.stopped': '已停止',
+      'analysis.progress.cancelled': '已取消',
+      'analysis.progress.reason': '最近失败原因',
+      'analysis.progress.stopReason': '停止原因',
+      'analysis.progress.retryAt': '最早可重试时间 {time}',
+      'analysis.progress.history': '分析记录（{count} 次）',
+      'analysis.progress.recentHistory': '分析记录（最近 {shown} 次，共 {count} 次）',
+      'analysis.progress.kind.initial': '初次分析',
+      'analysis.progress.kind.auto': '自动重试',
+      'analysis.progress.kind.manual': '手动重试',
+      'analysis.progress.staleRead': '刷新未成功，显示上次读取的进展。',
+      'analysis.progress.previousSpec': '以下为历史需求 v{version} 的说明。',
       'chat.reply': '回复这个问题',
       'chat.replyChecking': '正在核对问题…',
       'chat.reply.ready': '已在输入框填好回复对象，写下回答后发送。',
@@ -951,7 +1017,7 @@ window.__ModuleLoader__.load({
       'node.analysis.clarifications': 'Clarifications',
       'node.analysis.meta': 'Model {model} · prompt {promptVersion}',
       'node.error.title': 'Requirement intake failed.',
-      'node.error.analysisTitle': 'Product analysis failed.',
+      'node.error.analysisTitle': 'This round of product analysis did not complete.',
       'node.error.reviewTitle': 'Review failed.',
       'node.error.details': 'View related requirement',
       'node.error.req': 'Requirement {reqId}',
@@ -966,6 +1032,27 @@ window.__ModuleLoader__.load({
       'chat.currentSummary': 'View requirement summary',
       'chat.otherProgress': 'View progress on other requirements',
       'chat.progressUnavailable': 'Progress is temporarily unavailable. Check back in a moment.',
+      'analysis.progress.waiting': 'Waiting for analysis',
+      'analysis.progress.queued': 'Analysis queued',
+      'analysis.progress.analyzing': 'Analyzing (attempt {attempt})',
+      'analysis.progress.awaiting_retry': 'Waiting for automatic retry',
+      'analysis.progress.retry_queued': 'Retry queued',
+      'analysis.progress.retrying': 'Retrying (attempt {attempt})',
+      'analysis.progress.failed': 'Analysis failed. Retry manually.',
+      'analysis.progress.awaiting_clarification': 'Waiting for clarification',
+      'analysis.progress.ready': 'Spec ready',
+      'analysis.progress.stopped': 'Stopped',
+      'analysis.progress.cancelled': 'Cancelled',
+      'analysis.progress.reason': 'Latest failure',
+      'analysis.progress.stopReason': 'Reason for stopping',
+      'analysis.progress.retryAt': 'Eligible for retry from {time}',
+      'analysis.progress.history': 'Analysis history ({count} attempts)',
+      'analysis.progress.recentHistory': 'Analysis history (latest {shown} of {count} attempts)',
+      'analysis.progress.kind.initial': 'Initial analysis',
+      'analysis.progress.kind.auto': 'Automatic retry',
+      'analysis.progress.kind.manual': 'Manual retry',
+      'analysis.progress.staleRead': 'Refresh failed. Showing the last recorded progress.',
+      'analysis.progress.previousSpec': 'The specification below belongs to requirement v{version}.',
       'chat.reply': 'Reply to this question',
       'chat.replyChecking': 'Checking question…',
       'chat.reply.ready': 'The reply target is in the message box. Add your answer before sending.',
@@ -2835,7 +2922,86 @@ window.__ModuleLoader__.load({
 
     const ISSUE_TONES = { blocking: 'error', attention: 'warn' }
 
+    const ANALYSIS_PROGRESS_CSS = `
+.flb-analysis-progress{margin:4px 0;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.flb-analysis-progress summary{width:fit-content;max-width:100%;cursor:pointer;color:var(--dsw-alias-state-business-primary)}
+.flb-analysis-progress summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.flb-analysis-progress p{margin:4px 0;white-space:pre-wrap}
+.flb-analysis-progress ol{margin:4px 0 0;padding-inline-start:1.45em}
+.flb-analysis-progress li+li{margin-top:6px}
+.flb-analysis-progress time,.flb-analysis-note{color:var(--dsw-alias-label-secondary)}
+.flb-stagecol[data-stage=product] .flb-stagecol-head{flex-wrap:wrap}
+.flb-stagecol[data-stage=product] .flb-stagecol-head [role=status]{min-width:0;max-width:100%}
+.flb-stagecol[data-stage=product] .flb-stagecol-head .flb-chip{box-sizing:border-box;height:auto;max-width:100%;white-space:normal}
+`
+
+    function AnalysisProgressDetails({ t, progress }) {
+      if (!progress) return null
+      const attempts = progress.attempts || []
+      if (!progress.reason && !progress.retryNotBefore && !attempts.length) return null
+      const count = progress.attemptCount ?? attempts.length
+      return h(
+        'div',
+        { className: 'flb-analysis-progress' },
+        progress.reason
+          ? h(
+              'p',
+              null,
+              h(
+                'strong',
+                null,
+                t(progress.phase === 'stopped' ? 'analysis.progress.stopReason' : 'analysis.progress.reason'),
+              ),
+              ' · ',
+              progress.reason,
+            )
+          : null,
+        progress.retryNotBefore
+          ? h(
+              'p',
+              { className: 'flb-analysis-note' },
+              t('analysis.progress.retryAt', { time: formatMoment(progress.retryNotBefore) }),
+            )
+          : null,
+        attempts.length
+          ? h(
+              'details',
+              null,
+              h(
+                'summary',
+                null,
+                t(
+                  count > attempts.length
+                    ? 'analysis.progress.recentHistory'
+                    : 'analysis.progress.history',
+                  { count, shown: attempts.length },
+                ),
+              ),
+              h(
+                'ol',
+                null,
+                attempts.map((attempt) =>
+                  h(
+                    'li',
+                    { key: attempt.attempt },
+                    h('strong', null, t('stage.activity.attempt', { attempt: attempt.attempt })),
+                    ' · ',
+                    t(`analysis.progress.kind.${attempt.kind}`),
+                    ' · ',
+                    t(`stage.activity.outcome.${attempt.outcome}`),
+                    ' · ',
+                    h('time', { dateTime: attempt.createdAt }, formatMoment(attempt.createdAt)),
+                    attempt.detail ? h('p', null, attempt.detail) : null,
+                  ),
+                ),
+              ),
+            )
+          : null,
+      )
+    }
+
     const CONVERSATION_CSS = `
+${ANALYSIS_PROGRESS_CSS}
 .flb-conversation{margin:6px 0 14px;color:inherit;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
 .flb-conversation[data-kind=receipt]{font-size:12px;color:var(--dsw-alias-label-secondary)}
 .flb-conversation[data-kind=progress]{margin-top:10px}
@@ -3515,7 +3681,13 @@ window.__ModuleLoader__.load({
             const value = await reader('session', {}, controller.signal)
             if (!controller.signal.aborted) setState({ phase: 'ready', sessionId, data: value })
           } catch {
-            if (!controller.signal.aborted) setState({ phase: 'error', sessionId, data: null })
+            if (!controller.signal.aborted) {
+              setState((previous) => ({
+                phase: 'error',
+                sessionId,
+                data: previous.sessionId === sessionId ? previous.data : null,
+              }))
+            }
           } finally {
             if (!controller.signal.aborted) timer = setTimeout(tick, 4000)
           }
@@ -3528,7 +3700,7 @@ window.__ModuleLoader__.load({
       }, [visible, sessionId, props.seq, t])
 
       if (!visible || state.sessionId !== sessionId) return null
-      if (state.phase === 'error') {
+      if (state.phase === 'error' && !state.data) {
         return conversationMessage('receipt', conversationBody(t('chat.progressUnavailable')))
       }
       const requirements = Array.isArray(state.data?.requirements)
@@ -3541,45 +3713,73 @@ window.__ModuleLoader__.load({
           Array.isArray(item.clarifications) &&
           item.clarifications.length > 0,
       )
+      const current = requirements.filter((item) => !pending.includes(item))
       const progressText = (item) => {
         const title = item.title || item.reqId
+        const progress = unfinishedAnalysisStatus(t, item.analysisProgress)
+        if (progress) {
+          return t('chat.progress', { title, status: progress.label })
+        }
         if (item.status === 'draft') return t('chat.draft', { title })
         if (item.status === 'specified') return t('chat.specified', { title })
         return t('chat.progress', { title, status: statusLabel(t, item.status) })
       }
-      if (pending.length) {
-        return h(ConversationClarifications, {
-          t,
-          sessionId,
-          pending,
-          useInput: props.useInput,
-          inputActions: props.inputActions,
-        })
-      }
+      const clarification = pending.length
+        ? h(ConversationClarifications, {
+            t,
+            sessionId,
+            pending,
+            useInput: props.useInput,
+            inputActions: props.inputActions,
+          })
+        : null
+      const item = current[0]
 
       return conversationMessage(
         'progress',
-        conversationBody(progressText(requirements[0])),
-        requirements[0].status === 'analysis_failed' && requirements[0].blockedReason
+        state.phase === 'error' ? conversationMeta(t('analysis.progress.staleRead')) : null,
+        clarification,
+        item
+          ? h('p', { className: 'flb-conversation-text', role: 'status' }, progressText(item))
+          : null,
+        item?.analysisProgress
+          ? h(AnalysisProgressDetails, {
+              t,
+              progress: item.analysisProgress,
+              key: `${item.reqId}:${item.version}`,
+            })
+          : null,
+        !item?.analysisProgress && item?.status === 'analysis_failed' && item.blockedReason
           ? h(
               'p',
               { className: 'flb-conversation-text', 'data-tone': 'error' },
-              String(requirements[0].blockedReason),
+              String(item.blockedReason),
             )
           : null,
         conversationMeta(t('chat.seeProgress')),
-        requirements[0].goal
-          ? conversationDetails(t('chat.currentSummary'), conversationBody(requirements[0].goal))
+        item?.goal
+          ? conversationDetails(t('chat.currentSummary'), conversationBody(item.goal))
           : null,
-        requirements.length > 1
+        current.length > 1
           ? conversationDetails(
               t('chat.otherProgress'),
               h(
                 'ul',
                 null,
-                requirements
+                current
                   .slice(1)
-                  .map((item) => h('li', { key: item.reqId }, progressText(item))),
+                  .map((other) =>
+                    h(
+                      'li',
+                      { key: other.reqId },
+                      progressText(other),
+                      h(AnalysisProgressDetails, {
+                        t,
+                        progress: other.analysisProgress,
+                        key: other.version,
+                      }),
+                    ),
+                  ),
               ),
             )
           : null,
@@ -3606,6 +3806,7 @@ window.__ModuleLoader__.load({
             'div',
             { key: item.reqId },
             conversationBody(t('chat.clarify', { title: item.title || item.reqId })),
+            h(AnalysisProgressDetails, { t, progress: item.analysisProgress, key: item.version }),
             h(
               'ol',
               null,
@@ -4588,6 +4789,19 @@ window.__ModuleLoader__.load({
       )
 
       const specSection = requirementSpecSection(t, data, analysis)
+      if (
+        analysis &&
+        data.analysisProgress &&
+        analysis.requirementVersion !== data.analysisProgress.requirementVersion
+      ) {
+        sections.push(
+          h(
+            'p',
+            { key: 'previous-spec', className: 'flb-muted' },
+            t('analysis.progress.previousSpec', { version: analysis.requirementVersion }),
+          ),
+        )
+      }
       if (specSection) sections.push(specSection)
 
       sections.push(
@@ -5881,6 +6095,7 @@ window.__ModuleLoader__.load({
     }
 
     const BOARD_CSS = `
+${ANALYSIS_PROGRESS_CSS}
 .flb-root{box-sizing:border-box;min-height:100%;display:flex;flex-direction:column;overflow:visible;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:20px}
 .flb-head{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px 0;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
 .flb-head-main{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;min-width:0}
@@ -8288,6 +8503,11 @@ window.__ModuleLoader__.load({
         ]
         const title = task ? task.goal : issue ? issue.title : requirement.title
         const state = task ? task.state : issue ? issue.kind : requirement.status
+        const requirementData =
+          props.reqDetail?.reqId === requirement.reqId ? props.reqDetail.data : null
+        const productProgress = requirementData?.analysisProgress
+        const requirementStatus = requirementData?.status ?? requirement.status
+        const productStatus = unfinishedAnalysisStatus(t, productProgress)
         const executionTask = task || issueTask
         const stateChip = task
           ? h(Chip, { tone: wbStateTone(task.state) }, wbStateLabel(t, task.state))
@@ -8299,8 +8519,8 @@ window.__ModuleLoader__.load({
               )
             : h(
                 Chip,
-                { tone: REQUIREMENT_TONES[requirement.status] || 'idle' },
-                statusLabel(t, requirement.status),
+                { tone: productStatus?.tone ?? REQUIREMENT_TONES[requirementStatus] ?? 'idle' },
+                productStatus?.label ?? statusLabel(t, requirementStatus),
               )
         return h(
           'aside',
@@ -8360,6 +8580,13 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('h2', { className: 'flb-hier-title' }, title),
+          kind === 'requirement'
+            ? h(AnalysisProgressDetails, {
+                t,
+                progress: productProgress,
+                key: productProgress?.requirementVersion,
+              })
+            : null,
           props.actionMessage
             ? h(
                 'div',
@@ -8373,7 +8600,7 @@ window.__ModuleLoader__.load({
                 { className: 'flb-detail-actions' },
                 h(ActionButtons, {
                   t,
-                  actions: requirement.actions,
+                  actions: requirementActions(requirement.actions, productProgress),
                   busy: props.busy,
                   onAction: (action) => props.onAction(requirement, action),
                 }),
@@ -11665,7 +11892,11 @@ window.__ModuleLoader__.load({
         const requirement = props.requirement
         const detail = props.detail || { phase: 'idle', data: null, error: '' }
         const data = detail.data || {}
-        const analysis = data.analysis || null
+        const productProgress = data.analysisProgress
+        const analysis =
+          !productProgress || data.analysis?.requirementVersion === productProgress.requirementVersion
+            ? data.analysis || null
+            : null
         const plan = data.latestPlan || null
         const planTasks = plan && Array.isArray(plan.tasks) ? plan.tasks : []
         const boardTasks = Array.isArray(props.tasks) ? props.tasks : []
@@ -11766,7 +11997,21 @@ window.__ModuleLoader__.load({
               : h(
                   'div',
                   { className: 'flb-stage-list' },
-                  points.rows.length === 0 && !unlinked
+                  detail.error
+                    ? h(
+                        'div',
+                        { className: 'flb-muted', role: 'status' },
+                        t('analysis.progress.staleRead'),
+                      )
+                    : null,
+                  h(AnalysisProgressDetails, {
+                    t,
+                    progress: productProgress,
+                    key: productProgress?.requirementVersion,
+                  }),
+                  points.rows.length === 0 &&
+                  !unlinked &&
+                  (!productProgress || productProgress.phase === 'ready')
                     ? h('div', { className: 'flb-muted' }, t('stage.noPoints'))
                     : null,
                   ...pointRows,
@@ -11966,7 +12211,11 @@ window.__ModuleLoader__.load({
                 'header',
                 { className: 'flb-stagecol-head' },
                 h('h3', { className: 'flb-stagecol-title' }, t('stage.product')),
-                h(Chip, { tone: statuses.product.tone }, statuses.product.label),
+                h(
+                  'span',
+                  { role: 'status' },
+                  h(Chip, { tone: statuses.product.tone }, statuses.product.label),
+                ),
               ),
               productBody,
               h(
@@ -12090,7 +12339,6 @@ window.__ModuleLoader__.load({
         const [product, setProduct] = React.useState({ phase: 'idle', data: null, error: '' })
         const [productNonce, setProductNonce] = React.useState(0)
         const inflight = React.useRef(null)
-        const reqInflight = React.useRef(null)
         const taskInflight = React.useRef(null)
         const lastFocus = React.useRef(null)
 
@@ -12168,8 +12416,15 @@ window.__ModuleLoader__.load({
             ? requirements.find((requirement) => requirement.reqId === activeTask.reqId) || null
             : null)
         const stageBarTarget = activeRequirement || visible[0] || null
+        const stageDetail =
+          reqDetail.reqId === stageBarTarget?.reqId
+            ? reqDetail
+            : { phase: 'loading', data: null, error: '' }
+        const selectedAnalysisProgress = stageDetail.data?.analysisProgress
+        const selectedActions = requirementActions(stageBarTarget?.actions, selectedAnalysisProgress)
+        const stageBarActions = stageActionsFor(selectedActions, 'all')
         const stageBar =
-          stageBarTarget !== null && stageActionsFor(stageBarTarget.actions, 'all').length > 0
+          stageBarTarget !== null && stageBarActions.length > 0
             ? h(
                 'div',
                 { className: 'flb-stagebar' },
@@ -12177,7 +12432,7 @@ window.__ModuleLoader__.load({
                 h(StageActions, {
                   t,
                   stage: 'all',
-                  actions: stageBarTarget.actions,
+                  actions: stageBarActions,
                   busy: action.busy,
                   onAction: (endpoint) => runAction(stageBarTarget, endpoint),
                 }),
@@ -12208,31 +12463,50 @@ window.__ModuleLoader__.load({
           })
         }, [visibleKey, selection.reqId])
 
+        const detailReqId = activeRequirement?.reqId
+        const detailReqVersion = activeRequirement?.version
+        const pollDetail = auto && view === 'hierarchy' && mode === 'requirement'
         React.useEffect(() => {
-          if (!activeRequirement) return
-          if (reqDetail.reqId === activeRequirement.reqId && reqDetail.phase === 'ready') return
-          if (reqInflight.current) reqInflight.current.abort()
-          const controller = typeof AbortController === 'function' ? new AbortController() : null
-          reqInflight.current = controller
-          setReqDetail({ phase: 'loading', reqId: activeRequirement.reqId, data: null, error: '' })
-          read(
-            'detail',
-            { reqId: activeRequirement.reqId },
-            controller ? controller.signal : undefined,
+          if (!detailReqId) return undefined
+          const controller = new AbortController()
+          let timer
+          let interval = 4000
+          setReqDetail((previous) =>
+            previous.reqId === detailReqId &&
+            previous.phase === 'ready' &&
+            previous.data?.analysisProgress?.requirementVersion === detailReqVersion
+              ? previous
+              : { phase: 'loading', reqId: detailReqId, data: null, error: '' },
           )
-            .then((data) =>
-              setReqDetail({ phase: 'ready', reqId: activeRequirement.reqId, data, error: '' }),
-            )
-            .catch((error) => {
-              if (controller && controller.signal.aborted) return
-              setReqDetail({
-                phase: 'error',
-                reqId: activeRequirement.reqId,
-                data: null,
+          const refreshDetail = async () => {
+            try {
+              const data = await read('detail', { reqId: detailReqId }, controller.signal)
+              if (controller.signal.aborted) return
+              const progressPhase = data.analysisProgress?.phase
+              interval =
+                progressPhase === 'waiting' || ACTIVE_ANALYSIS_PHASES.has(progressPhase)
+                  ? 4000
+                  : 15000
+              setReqDetail({ phase: 'ready', reqId: detailReqId, data, error: '' })
+            } catch (error) {
+              if (controller.signal.aborted) return
+              setReqDetail((previous) => ({
+                ...previous,
+                phase: previous.phase === 'ready' ? 'ready' : 'error',
                 error: error.message || String(error),
-              })
-            })
-        }, [activeRequirement && activeRequirement.reqId, detailNonce])
+              }))
+            } finally {
+              if (pollDetail && !controller.signal.aborted) {
+                timer = setTimeout(refreshDetail, interval)
+              }
+            }
+          }
+          refreshDetail()
+          return () => {
+            controller.abort()
+            clearTimeout(timer)
+          }
+        }, [read, detailReqId, detailReqVersion, detailNonce, pollDetail])
 
         React.useEffect(() => {
           const task = activeTask
@@ -12606,7 +12880,10 @@ window.__ModuleLoader__.load({
           else if (mode === 'issues') {
             load()
             setQueueNonce((value) => value + 1)
-          } else load()
+          } else {
+            load()
+            setDetailNonce((value) => value + 1)
+          }
         }
         const refreshing = state.phase === 'loading' || state.phase === 'refreshing'
         const pageReadAt =
@@ -12646,8 +12923,24 @@ window.__ModuleLoader__.load({
 
         /** 按需求：需求选择器与总状态同一行，详情入口就在旁边。 */
         const requirementPicker = () => {
-          const current = activeRequirement || visible[0] || null
-          const focus = current ? requirementFocus(t, current) : null
+          const current = stageBarTarget
+          const currentStatus = stageDetail.data?.status ?? current?.status
+          const currentAnalysis = unfinishedAnalysisStatus(t, selectedAnalysisProgress)
+          const pendingAnalysisRead =
+            currentStatus === 'analysis_failed' && stageDetail.phase === 'loading'
+          const focus =
+            current && !pendingAnalysisRead
+              ? requirementFocus(
+                  t,
+                  { ...current, status: currentStatus, actions: selectedActions },
+                  selectedAnalysisProgress,
+                )
+              : null
+          const displayStatus = (requirement) => {
+            if (requirement.reqId !== current?.reqId) return statusLabel(t, requirement.status)
+            if (pendingAnalysisRead) return t('stage.loading')
+            return currentAnalysis?.label ?? statusLabel(t, currentStatus)
+          }
           return h(
             'div',
             { className: 'flb-reqpick' },
@@ -12669,20 +12962,23 @@ window.__ModuleLoader__.load({
                   h(
                     'option',
                     { value: requirement.reqId, key: requirement.reqId },
-                    `${requirement.title} · ${statusLabel(t, requirement.status)}`,
+                    `${requirement.title} · ${displayStatus(requirement)}`,
                   ),
                 ),
               ),
             ),
             h('span', { className: 'flb-muted' }, t('selector.count', { count: visible.length })),
-            current && showsLegacyGateWarnings(current.status)
+            current &&
+            !currentAnalysis &&
+            !pendingAnalysisRead &&
+            showsLegacyGateWarnings(currentStatus)
               ? h(
                   Chip,
-                  { tone: REQUIREMENT_TONES[current.status] || 'idle' },
-                  statusLabel(t, current.status),
+                  { tone: REQUIREMENT_TONES[currentStatus] || 'idle' },
+                  statusLabel(t, currentStatus),
                 )
               : null,
-            focus && showsLegacyGateWarnings(current.status)
+            focus && showsLegacyGateWarnings(currentStatus)
               ? h('span', { className: 'flb-focus', 'data-tone': focus.tone }, focus.text)
               : null,
             current
@@ -12877,7 +13173,7 @@ window.__ModuleLoader__.load({
             requirement: stageRequirement,
             tasks: stageRequirement ? wbTasksOf(allTasks, stageRequirement) : [],
             issues: stageRequirement ? requirementIssues(stageRequirement.reqId) : [],
-            detail: reqDetail,
+            detail: stageDetail,
             selectedPoint,
             onSelectPoint: setSelectedPoint,
             onOpenTask: (taskId, nextTab) => openTask(stageRequirement.reqId, taskId, nextTab),

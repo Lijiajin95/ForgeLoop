@@ -1,6 +1,10 @@
 import type { ForgeLoopConfig } from '../config.js'
 import { sourceTrusted } from '../domain/admission.js'
-import { MAX_AUTO_ANALYSIS_RETRIES, type AnalysisMode } from '../domain/analysis.js'
+import {
+  MAX_AUTO_ANALYSIS_RETRIES,
+  type AnalysisAttempt,
+  type AnalysisMode,
+} from '../domain/analysis.js'
 import { autoRetryDelayMs } from '../domain/auto-retry.js'
 import type { Requirement } from '../domain/requirement.js'
 import type { RequirementQueue } from '../domain/requirement-queue.js'
@@ -14,6 +18,15 @@ export function analysisModeOf(source: string): AnalysisMode {
   if (source.startsWith(ANALYSIS_RETRY_SOURCE)) return 'auto'
   if (source.endsWith(':analysis-retry')) return 'manual'
   return 'initial'
+}
+
+export function analysisRetryNotBefore(attempts: readonly AnalysisAttempt[]): number | null {
+  const latest = attempts.at(-1)
+  if (latest?.failureKind === 'structural') return null
+  const auto = attempts.filter((attempt) => attempt.kind === 'auto').length
+  if (auto >= MAX_AUTO_ANALYSIS_RETRIES) return null
+  const lastAt = Date.parse(latest?.createdAt ?? '')
+  return Number.isFinite(lastAt) ? lastAt + autoRetryDelayMs(auto) : 0
 }
 
 export interface AnalysisQueueDeps {
@@ -83,22 +96,13 @@ export class AnalysisQueue {
         requirement.reqId,
         requirement.versions.length,
       )
-      const latest = attempts[attempts.length - 1]
-      // 结构校验失败留给所有者手动重新分析；只有可确认的暂态故障才自动重排。
-      if (latest?.failureKind === 'structural') continue
-      const auto = attempts.filter((attempt) => attempt.kind === 'auto').length
-      if (auto >= MAX_AUTO_ANALYSIS_RETRIES) continue
+      const notBefore = analysisRetryNotBefore(attempts)
+      if (notBefore === null) continue
       const active = this.deps.repo
         .requestsFor(requirement.reqId)
         .some((request) => ['pending', 'claimed'].includes(request.state))
       if (active) continue
-      const lastAt = latest ? Date.parse(latest.createdAt) : Number.NaN
-      if (
-        Number.isFinite(lastAt) &&
-        Date.parse(this.deps.now()) < lastAt + autoRetryDelayMs(auto)
-      ) {
-        continue
-      }
+      if (Date.parse(this.deps.now()) < notBefore) continue
       const outcome = this.deps.requestOperation({
         reqId: requirement.reqId,
         action: 'analyze',

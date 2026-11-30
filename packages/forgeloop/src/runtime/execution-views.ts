@@ -2,11 +2,13 @@ import { asRecord } from '../domain/json.js'
 import { readFileSync } from 'node:fs'
 import type { Repository, ServiceRequestRecord } from '../records/repository.js'
 import type { TaskPlan } from '../domain/task-plan.js'
-import { TASK_RUN_DELIVERED } from '../domain/status.js'
+import { ACTION_ANALYZE, ANALYSIS_FAILED, CANCELLED, TASK_RUN_DELIVERED } from '../domain/status.js'
+import type { AnalysisAttempt } from '../domain/analysis.js'
 import { parseTaskExecution } from './task-execution.js'
 import { parseFormalTestHeader } from './service-helpers.js'
-import type { Requirement } from '../domain/requirement.js'
+import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
 import { requirementTitle } from './board.js'
+import { analysisRetryNotBefore } from './analysis-queue.js'
 
 export function loadExecutionPage(
   input: { offset?: number | undefined; limit?: number | undefined },
@@ -154,12 +156,130 @@ export function buildExecutionStages(input: {
   ]
 }
 
+type AnalysisPhase =
+  | 'waiting'
+  | 'queued'
+  | 'analyzing'
+  | 'awaiting_retry'
+  | 'retry_queued'
+  | 'retrying'
+  | 'failed'
+  | 'awaiting_clarification'
+  | 'ready'
+  | 'stopped'
+  | 'cancelled'
+
+type AnalysisProgressAttempt = Pick<
+  AnalysisAttempt,
+  'attempt' | 'kind' | 'outcome' | 'detail' | 'createdAt' | 'failureKind'
+>
+
+function analysisForVersion(
+  analysis: RequirementAnalysis | null,
+  version: number | undefined,
+): RequirementAnalysis | null {
+  return version === undefined || analysis?.requirementVersion === version ? analysis : null
+}
+
+function unfinishedAnalysisProgress(
+  requirement: Requirement,
+  attempts: readonly AnalysisAttempt[],
+  running: boolean,
+  queued: boolean,
+): Pick<AnalysisProgressView, 'phase' | 'activeAttempt' | 'retryNotBefore' | 'reason'> {
+  const lastAttempt = attempts.at(-1)
+  const failed = lastAttempt?.outcome === 'failed'
+  const retry = failed || requirement.status === ANALYSIS_FAILED
+  const reason = failed ? lastAttempt.detail : requirement.blockedReason
+  const base = { activeAttempt: null, retryNotBefore: null, reason }
+  if (running) {
+    return {
+      ...base,
+      phase: retry ? 'retrying' : 'analyzing',
+      activeAttempt: (lastAttempt?.attempt ?? 0) + 1,
+    }
+  }
+  if (queued) return { ...base, phase: retry ? 'retry_queued' : 'queued' }
+  if (requirement.status !== ANALYSIS_FAILED) return { ...base, phase: 'waiting' }
+  const notBefore = analysisRetryNotBefore(attempts)
+  if (notBefore === null) return { ...base, phase: 'failed' }
+  return {
+    ...base,
+    phase: 'awaiting_retry',
+    retryNotBefore: notBefore ? new Date(notBefore).toISOString() : null,
+  }
+}
+
+export interface AnalysisProgressView {
+  readonly requirementVersion: number
+  readonly phase: AnalysisPhase
+  readonly activeAttempt: number | null
+  readonly retryNotBefore: string | null
+  readonly reason: string
+  readonly attemptCount: number
+  readonly attempts: readonly AnalysisProgressAttempt[]
+}
+
+export function analysisProgressView(
+  repository: Repository,
+  requirement: Requirement,
+  running: boolean,
+  queued: boolean,
+): AnalysisProgressView {
+  const { reqId, status, versions } = requirement
+  const requirementVersion = versions.length
+  const attempts = repository.analysisAttempts(reqId, requirementVersion)
+  const base = {
+    requirementVersion,
+    activeAttempt: null,
+    retryNotBefore: null,
+    reason: '',
+    attemptCount: attempts.length,
+    attempts: attempts
+      .slice(-12)
+      .map(({ attempt, kind, outcome, detail, createdAt, failureKind = '' }) => ({
+        attempt,
+        kind,
+        outcome,
+        detail,
+        createdAt,
+        failureKind,
+      })),
+  }
+  if (status === CANCELLED) return { ...base, phase: 'cancelled' }
+  const stop = repository.activeStop(reqId)
+  if (stop) return { ...base, phase: 'stopped', reason: stop.reason }
+  const analysis = analysisForVersion(repository.latestAnalysis(reqId), requirementVersion)
+  if (analysis) {
+    return { ...base, phase: analysis.clarifications.length ? 'awaiting_clarification' : 'ready' }
+  }
+  const acceptedAt = versions.at(-1)?.createdAt ?? ''
+  const pending =
+    queued ||
+    repository
+      .requestsFor(reqId)
+      .some(
+        (request) =>
+          request.action === ACTION_ANALYZE &&
+          request.state === 'pending' &&
+          request.createdAt >= acceptedAt,
+      )
+  return {
+    ...base,
+    ...unfinishedAnalysisProgress(requirement, attempts, running, pending),
+  }
+}
+
 export function sessionRequirementView(
   repository: Repository,
   requirement: Requirement,
+  analysisProgress?: AnalysisProgressView,
 ): SessionRequirementView {
   const latest = requirement.versions[requirement.versions.length - 1]
-  const analysis = repository.latestAnalysis(requirement.reqId)
+  const analysis = analysisForVersion(
+    repository.latestAnalysis(requirement.reqId),
+    analysisProgress?.requirementVersion,
+  )
   const plan = repository.latestTaskPlan(requirement.reqId)
   const approval = plan ? repository.planApproval(requirement.reqId, plan.planVersion) : null
   const artifacts = plan ? repository.taskArtifacts(requirement.reqId, plan.planVersion) : []
@@ -174,10 +294,11 @@ export function sessionRequirementView(
     scenarios: fallback(analysis?.scenarios, []),
     acceptanceCriteria: fallback(analysis?.acceptanceCriteria, []),
     clarifications: fallback(analysis?.clarifications, []),
-    planVersion: plan?.planVersion ?? null,
+    planVersion: fallback(plan?.planVersion, null),
     approved: approval !== null,
     delivered: artifacts.length,
     taskCount: plan?.tasks.length ?? 0,
+    ...(analysisProgress ? { analysisProgress } : {}),
   }
 }
 
@@ -197,6 +318,7 @@ export interface SessionRequirementView {
   approved: boolean
   delivered: number
   taskCount: number
+  analysisProgress?: AnalysisProgressView
 }
 
 function fallback<T>(value: T | null | undefined, otherwise: T): T {
