@@ -12264,3 +12264,22 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   绑定同一 publisher，实测重启后原业务会话收到 `plugin:forgeloop/analysis`。
 - 仍未验证：评审子 Agent 的重启续跑端到端（分析已验）；“先连接再断开”的对照与宿主停止/
   取消在真实会话上的端到端行为。
+
+## 354. 内联分析恢复合并与最终部署（2026-12-01）
+
+- 合并：`feat/startup-reconcile` 快进 main 到 `c936d29`（协调器启动核对、publisher 回放、
+  `analysisEventData` 抽取；工作区租户与单项目共用恢复回放）。
+- 干净构建（`c936d29`，`gitStatus` 为空）：`forgeloop-dsh-0.0.2.tgz` 504,431 字节，
+  SHA-256 `d4f24690039c8f5556f2e442a1a87a5266ce80ad2ff1ba1adc3d4f58aa06953d`，
+  `gitHead=c936d29`。
+- 重新安装：`~/.dsh/profiles/web` 热重载（`plugin.start` `2026-12-01T06:56:01.636Z`），
+  运行身份版本 `0.0.2`、pid `13121`、startedAt `2026-12-01T06:56:01.634Z`；
+  `client.js` SHA-256 仍为 `96e0c5e7…`。
+- 端到端证据（隔离 profile，DSH 凭据库的 opencode-go 密钥仅注入子进程）：
+  - 成功路径：`intake` + `analysis` 写入、需求 `specified`，全程无客户端；
+  - 宿主重启：子 Agent 出现后 SIGKILL，重启同一 `DSH_HOME`；重启后第一次尝试
+    `interrupted`（暂态失败、保留子会话 ID），第二次尝试完成，运行账本
+    `interrupted → completed`，原业务会话收到 `analysis` 事件，需求 `specified`。
+- `make check`：293 文件、2909 项通过、1 跳过，覆盖率门槛通过。
+- 未验证：评审子 Agent 的重启续跑端到端；“先连接再断开”的对照；宿主停止/取消在真实
+  会话上的端到端行为。
