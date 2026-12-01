@@ -12373,6 +12373,17 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   - 无来源运维：事件 `ops-20261201113049-6dbb27`，根父会话
     `session-fl-parent-a389d335d9e191f587b3`，运维子会话 `session-fl-ops-549b2e9373531f6bd149`；
     再次 tick 未变化。
+- 独立验证有效执行（2026-12-01 22:52–23:15，最终包 `41e4…`，无 30/90 分钟主动停止）：
+  需求 `req-20261201145516-2cb915`，业务父会话 `session-36d6bbc1-967a-4c12-a78e-978762dc4fad`；产品
+  `session-fl-product-b127e0d16cd22a89a1c3`、评审 `session-fl-product-391516acad6a2ad241d8`、研发
+  `session-fl-dev-8a924ddd-f946-4f77-a821-4a6d287d3fad`、验证
+  `session-fl-verify-5d40617414faa0d3d99d`。验证子会话实际执行方案内 21 条命令，其中
+  `s1-suite`、`s1-add-probe`、`s2-inventory-digest`、`s3-counterexample-fails` 等验收检查通过；
+  `requirement_verifications` 记录 `verdict='block'`、`failureKind='implementation_defect'`，阻断项为
+  `错误对照的失败不是目标业务断言：s4-missing-module-control`。这是验证方案把“模块缺失”作为错误
+  对照、被目标断言守卫拒绝，属于验证设计问题而非候选实现通过；需求随后因定向修复未完成停在
+  `blocked`（`issue-20261201150932-280d3c`）。本轮的 block 是真实执行结论，不再等同于上一次因宿主停止
+  导致的 `test_error`。
 - 未完成/未验证：`make verify-plugin` 需 Docker 验证容器，当前未在该容器内运行；会话“忙”拒绝与
   跨工作区/跨父树误用的真实模型拒绝场景仅有自动化测试，未在隔离宿主逐项演练；正式 profile 安装未执行。
   真实重启、超时与停止已在本批用真实模型演练，见上。
