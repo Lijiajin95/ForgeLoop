@@ -251,6 +251,12 @@ describe('tool surface', () => {
     expect(refused.ok).toBe(false)
     expect(refused.text).toContain('由程序在分析结束时同步')
     expect(refused.text).toContain('business_context')
+    for (const path of ['docs/product/LIBRARY/rule.md', 'docs/product/library-index.md']) {
+      expect(await call('forgeloop_write_project_doc', { path, content: 'x' })).toMatchObject({
+        ok: false,
+        text: expect.stringContaining('受控发布'),
+      })
+    }
     // 大小写不敏感的文件系统上，换个写法也不能绕过。
     expect(
       (

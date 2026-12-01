@@ -163,6 +163,7 @@ type AnalysisPhase =
   | 'awaiting_retry'
   | 'retry_queued'
   | 'retrying'
+  | 'blocked_dependency'
   | 'failed'
   | 'awaiting_clarification'
   | 'ready'
@@ -264,6 +265,10 @@ export function analysisProgressView(
           request.state === 'pending' &&
           request.createdAt >= acceptedAt,
       )
+  const preparation = repository.analysisStore.preparation(reqId, requirementVersion)
+  if (!running && !pending && preparation?.outcome === 'blocked') {
+    return { ...base, phase: 'blocked_dependency', reason: preparation.detail }
+  }
   return {
     ...base,
     ...unfinishedAnalysisProgress(requirement, attempts, running, pending),

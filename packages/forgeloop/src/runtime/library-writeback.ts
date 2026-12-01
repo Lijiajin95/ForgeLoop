@@ -1,8 +1,11 @@
 import { LIBRARY_DOC_DIR, parseLibraryReview, type LibraryGap } from '../domain/library.js'
 import { bestEffort } from './best-effort.js'
 import type { LibrarySyncEntry } from '../records/library-store.js'
-import { loadLibrary } from './library-docs.js'
-import { writeProjectDoc } from './project-docs.js'
+import {
+  publishLibraryDocuments,
+  type LibraryDocumentChange,
+  type LoadedLibrary,
+} from './library-docs.js'
 
 export interface AnswerDecisionInput {
   readonly projectPath: string
@@ -78,7 +81,7 @@ function headerOf(input: {
   )
 }
 
-export function writeAnswerDecision(input: {
+function answerDecision(input: {
   projectPath: string
   reqId: string
   now: string
@@ -86,7 +89,7 @@ export function writeAnswerDecision(input: {
   question: string
   answer: string
   topic: string
-}): string {
+}): LibraryDocumentChange {
   const id = decisionId(input.reqId, input.questionId)
   const path = `${LIBRARY_DOC_DIR}/decisions/${id}.md`
   const body = [
@@ -109,12 +112,19 @@ export function writeAnswerDecision(input: {
     questionId: input.questionId,
     updatedAt: input.now.slice(0, 10),
   })}\n-->\n\n${body}\n`
-  const written = writeProjectDoc(input.projectPath, path, content)
-  if (!written.ok) throw new Error(`决策条目写入失败：${written.reason}`)
-  return path
+  return { path, content }
 }
 
-export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecisionResult {
+export function writeAnswerDecision(input: Parameters<typeof answerDecision>[0]): string {
+  const change = answerDecision(input)
+  publishLibraryDocuments(input.projectPath, [change])
+  return change.path
+}
+
+export function writeAnswerDecisions(
+  input: AnswerDecisionInput,
+  sync?: (library: LoadedLibrary) => void,
+): AnswerDecisionResult {
   const confirmed = new Set<string>()
   for (const entry of input.existing) {
     if (entry.status !== 'confirmed') continue
@@ -122,6 +132,7 @@ export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecision
   }
   const written: string[] = []
   const skipped: string[] = []
+  const documents: LibraryDocumentChange[] = []
   for (const answer of input.answers) {
     const gap = input.gaps.find((item) => item.question === answer.question)
     if (!gap) {
@@ -133,18 +144,21 @@ export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecision
       skipped.push(`${answer.questionId}：主题 ${gap.topic} 已有 confirmed 结论`)
       continue
     }
-    writeAnswerDecision({
-      projectPath: input.projectPath,
-      reqId: input.reqId,
-      now: input.now,
-      questionId: answer.questionId,
-      question: answer.question,
-      answer: answer.answer,
-      topic: gap.topic,
-    })
+    documents.push(
+      answerDecision({
+        projectPath: input.projectPath,
+        reqId: input.reqId,
+        now: input.now,
+        questionId: answer.questionId,
+        question: answer.question,
+        answer: answer.answer,
+        topic: gap.topic,
+      }),
+    )
     confirmed.add(key)
     written.push(answer.questionId)
   }
+  if (documents.length) publishLibraryDocuments(input.projectPath, documents, sync)
   return { written, skipped }
 }
 
@@ -167,21 +181,22 @@ export function writeBackClarificationAnswers(input: {
   readonly answer: string
 }): void {
   bestEffort(() => {
-    const result = writeAnswerDecisions({
-      projectPath: input.projectPath,
-      reqId: input.reqId,
-      now: input.now,
-      answers: input.questions.map((question) => ({
-        questionId: question.questionId,
-        question: question.text,
-        answer: input.answer,
-      })),
-      gaps: gapsFromReviewText(input.repo.latestLibraryReview(input.reqId)),
-      existing: input.repo.libraryEntries(),
-    })
-    if (result.written.length > 0) {
-      const loaded = loadLibrary(input.projectPath)
-      input.repo.syncLibrary(loaded.entries, input.now)
-    }
+    writeAnswerDecisions(
+      {
+        projectPath: input.projectPath,
+        reqId: input.reqId,
+        now: input.now,
+        answers: input.questions.map((question) => ({
+          questionId: question.questionId,
+          question: question.text,
+          answer: input.answer,
+        })),
+        gaps: gapsFromReviewText(input.repo.latestLibraryReview(input.reqId)),
+        existing: input.repo.libraryEntries(),
+      },
+      (loaded) => {
+        input.repo.syncLibrary(loaded.entries, input.now)
+      },
+    )
   })
 }

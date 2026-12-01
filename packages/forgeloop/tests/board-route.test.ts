@@ -6,6 +6,8 @@ import { createBoardFetch } from '../src/runtime/board-route.js'
 import type { Coordinator } from '../src/runtime/coordinator.js'
 import type { ForgeLoopRuntime } from '../src/runtime/service.js'
 import type { ForgeLoopConfig } from '../src/config.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
 
 function setup(
   overrides: Record<string, unknown> = {},
@@ -198,6 +200,7 @@ describe('board route', () => {
 
   it('serves the current requirement library as a read-only view', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'forgeloop-board-library-'))
+    const db = Database.open(join(dir, 'records.sqlite'))
     try {
       mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
       writeFileSync(
@@ -214,7 +217,7 @@ describe('board route', () => {
         'utf8',
       )
       writeFileSync(join(dir, 'docs/product/library/README.md'), '# 说明\n', 'utf8')
-      const { fetch } = setup({}, { projectPath: dir })
+      const { fetch } = setup({ repo: new Repository(db) }, { projectPath: dir })
       const response = await post(fetch, { endpoint: 'library' })
       expect(response.status).toBe(200)
       expect(response.body.value.entries).toEqual([
@@ -233,6 +236,7 @@ describe('board route', () => {
         '跳过非条目文档：docs/product/library/README.md',
       ])
     } finally {
+      db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
@@ -246,6 +250,7 @@ describe('board route', () => {
 
   it('serves one library entry body on demand', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'forgeloop-board-library-entry-'))
+    const db = Database.open(join(dir, 'records.sqlite'))
     try {
       mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
       writeFileSync(
@@ -276,7 +281,7 @@ describe('board route', () => {
         'utf8',
       )
       writeFileSync(join(dir, 'docs/ref.md'), '# 引用正文\n\n细节\n', 'utf8')
-      const { fetch } = setup({}, { projectPath: dir })
+      const { fetch } = setup({ repo: new Repository(db) }, { projectPath: dir })
 
       const body = await post(fetch, { endpoint: 'library-entry', entryId: 'a' })
       expect(body.status).toBe(200)
@@ -293,6 +298,7 @@ describe('board route', () => {
         404,
       )
     } finally {
+      db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })

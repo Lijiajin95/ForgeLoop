@@ -5,7 +5,9 @@ import type { ForgeLoopConfig } from './config.js'
 import { readProjectDoc, resolveProjectDoc, writeProjectDoc } from './runtime/project-docs.js'
 import { fetchWeb, searchWeb, WEB_KEY_NOTE } from './runtime/web-tools.js'
 import { errorMessage } from './domain/errors.js'
-import { loadLibrary } from './runtime/library-docs.js'
+import { readLibraryDocument } from './runtime/library-docs.js'
+import { LIBRARY_DOC_DIR } from './domain/library.js'
+import { TAXONOMY_PATH } from './domain/library-taxonomy.js'
 import {
   VERIFICATION_CHECK_TOOL,
   VERIFICATION_MATERIAL_TOOL,
@@ -489,6 +491,10 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         if (typeof args.content !== 'string') return { ok: false, text: 'content is required' }
         // 路径比较忽略大小写，避免在大小写不敏感的文件系统上换一种写法绕过。
         const target = resolveProjectDoc(config.projectPath, path)
+        const relative = target.ok ? target.relative.toLowerCase() : ''
+        if (relative.startsWith(`${LIBRARY_DOC_DIR}/`) || relative === TAXONOMY_PATH) {
+          return { ok: false, text: '需求库与分类索引由项目内的受控发布流程写入' }
+        }
         if (
           target.ok &&
           target.relative.toLowerCase() === config.businessContextDoc.toLowerCase()
@@ -708,24 +714,17 @@ function libraryEntryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
     async run(args, scope) {
       const id = stringArg(args, 'id')
       if (!id) return { ok: false, text: 'id is required' }
-      let library
+      let found
       try {
-        library = loadLibrary(scope.config.projectPath)
+        found = readLibraryDocument(scope.config.projectPath, id, scope.runtime.repo)
       } catch (error) {
         return { ok: false, text: `需求库不可用：${errorMessage(error)}` }
       }
-      const found = library.entries.find((item) => item.entry.id === id)
       if (!found) return { ok: false, text: `需求库没有条目 ${id}` }
-      let content = found.entry.body
-      if (found.entry.ref) {
-        const read = readProjectDoc(scope.config.projectPath, found.entry.ref)
-        if (!read.ok) return { ok: false, text: read.reason }
-        content = read.content
-      }
       return {
         ok: true,
         text: `已读取需求库条目 ${id}`,
-        data: { id, status: found.entry.status, content },
+        data: { id, status: found.entry.status, content: found.content },
       }
     },
   })

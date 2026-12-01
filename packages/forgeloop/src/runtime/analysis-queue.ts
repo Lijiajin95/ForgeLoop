@@ -92,6 +92,11 @@ export class AnalysisQueue {
     for (const requirement of this.deps.repo.listRequirements(this.deps.config.project)) {
       if (requirement.status !== ANALYSIS_FAILED) continue
       if (this.deps.repo.activeStop(requirement.reqId)) continue
+      if (
+        this.deps.repo.analysisStore.preparation(requirement.reqId, requirement.versions.length)
+          ?.outcome === 'blocked'
+      )
+        continue
       const attempts = this.deps.repo.analysisAttempts(
         requirement.reqId,
         requirement.versions.length,
@@ -120,7 +125,12 @@ export class AnalysisQueue {
     if (isTerminal(requirement.status)) {
       return fail('terminal', `需求 ${input.reqId} 已处于终态 ${requirement.status}，不能重试`)
     }
-    if (requirement.status !== ANALYSIS_FAILED) {
+    const preparation = this.deps.repo.analysisStore.preparation(
+      input.reqId,
+      requirement.versions.length,
+    )
+    const blocked = preparation?.outcome === 'blocked' && !this.deps.repo.activeStop(input.reqId)
+    if (requirement.status !== ANALYSIS_FAILED && !blocked) {
       return fail(
         'not_failed',
         `需求 ${input.reqId} 当前状态 ${requirement.status}，没有失败的产品分析`,

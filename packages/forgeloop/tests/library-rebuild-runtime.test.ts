@@ -1,4 +1,11 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -12,7 +19,7 @@ import {
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
-import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
+import { collectRebuildMaterials, type RebuildMaterials } from '../src/runtime/library-extract.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
 
@@ -69,6 +76,7 @@ function setup(
     sync?: (entries: readonly LibrarySyncEntry[], now: string) => void
     omitSync?: boolean
     seed?: (store: LibraryRebuildStore) => void
+    collect?: (projectPath: string) => Promise<RebuildMaterials>
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'forgeloop-rebuild-run-'))
@@ -97,7 +105,7 @@ function setup(
       },
     },
     load: loadLibrary,
-    collect: async (projectPath) => await collectRebuildMaterials(projectPath),
+    collect: options.collect ?? collectRebuildMaterials,
     ...(options.omitSync ? {} : { sync: options.sync ?? (() => undefined) }),
     now: () => NOW,
   })
@@ -105,6 +113,36 @@ function setup(
 }
 
 describe('library rebuild run', () => {
+  it('resumes with the evidence that did not fit in the first twelve batches', async () => {
+    const materials = Array.from({ length: 193 }, (_, i) => ({
+      evidenceId: `EV-${i.toString(16).padStart(12, '0')}`,
+      kind: 'doc' as const,
+      ref: 'docs/order.md',
+      locator: `Line ${i + 1}`,
+      time: NOW,
+      digest: String(i),
+      text: `Evidence ${i + 1}`,
+    }))
+    const { service, calls } = setup(async () => completed('{"candidates":[]}'), {
+      collect: async () => ({
+        materials,
+        counts: { doc: 193, acceptance: 0, git: 0, source: 0, library: 0 },
+        skipped: [],
+      }),
+    })
+    const first = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(calls).toHaveLength(12)
+    const second = await service.start({ by: 'owner', source: 'test', resumeFrom: first.runId })
+    await service.whenIdle()
+    expect(calls).toHaveLength(13)
+    expect(service.status(second.runId)).toMatchObject({ status: 'done', materials: 1, batches: 1 })
+    expect(calls.at(-1)?.prompt).toContain(materials[192]?.evidenceId)
+    await expect(
+      service.start({ by: 'owner', source: 'test', resumeFrom: 'unknown' }),
+    ).rejects.toThrow('本项目')
+  })
+
   it('publishes a draft from model candidates and writes a report', async () => {
     const { dir, service, store, entryPath } = setup(async () =>
       completed(JSON.stringify({ candidates: [candidateJson()] })),
@@ -262,7 +300,7 @@ describe('library rebuild run', () => {
     await service.whenIdle()
   })
 
-  it('keeps published entries when the index refresh fails', async () => {
+  it('keeps the prior library when publication cannot refresh the index', async () => {
     const { dir, service } = setup(
       async () => completed(JSON.stringify({ candidates: [candidateJson()] })),
       {
@@ -274,9 +312,9 @@ describe('library rebuild run', () => {
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     const run = service.status()
-    expect(run).toMatchObject({ status: 'done', published: 1 })
-    expect(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')).toContain('索引刷新失败')
-    expect(loadLibrary(dir).entries[0]?.entry.status).toBe('draft')
+    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')).toContain('index down')
+    expect(loadLibrary(dir).entries).toEqual([])
   })
 
   it('keeps a rebuild draft without a previous publication record unresolved', async () => {
@@ -392,7 +430,7 @@ describe('library rebuild run', () => {
 
     const run = service.status()
     expect(run).toMatchObject({ status: 'done', published: 0 })
-    expect(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')).toContain('写入失败')
+    expect(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')).toContain('发布失败')
     expect(loadLibrary(dir).entries).toEqual([])
   })
 
@@ -470,7 +508,7 @@ describe('library rebuild run', () => {
     expect(service.status()).toMatchObject({ status: 'done', published: 1 })
   })
 
-  it('reports overflow when the library is already at capacity', async () => {
+  it('publishes a verified draft alongside 64 existing entries', async () => {
     const { service, entryPath } = setup(async () =>
       completed(JSON.stringify({ candidates: [candidateJson()] })),
     )
@@ -494,8 +532,8 @@ describe('library rebuild run', () => {
     await service.whenIdle()
 
     const run = service.status()
-    expect(run).toMatchObject({ status: 'done', published: 0 })
-    expect(readFileSync(join(run!.reportPath, 'report.md'), 'utf8')).toContain('整库容量已满')
+    expect(run).toMatchObject({ status: 'done', published: 1 })
+    expect(readdirSync(entryPath).filter((file) => file.endsWith('.md'))).toHaveLength(65)
   })
 
   it('marks the run failed when the library cannot be read', async () => {

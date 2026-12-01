@@ -150,9 +150,9 @@ describe('library collection', () => {
     expect(() => validateLibrary([entry({ id: 'a' }), entry({ id: 'a' })])).toThrowError('id 重复')
   })
 
-  it('rejects libraries over the entry cap', () => {
+  it('accepts more than 64 distinct entries', () => {
     const many = Array.from({ length: 65 }, (_, index) => entry({ id: `entry-${index}` }))
-    expect(() => validateLibrary(many)).toThrowError('超过 64 条')
+    expect(() => validateLibrary(many)).not.toThrow()
   })
 
   it('renders a stable index without bodies and skips empty libraries', () => {

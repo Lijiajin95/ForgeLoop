@@ -103,6 +103,7 @@ export function messageText(message: UserMessageLike): string {
 
 export type IntakeDirective =
   | { readonly kind: 'new'; readonly text: string }
+  | { readonly kind: 'invalid_answer'; readonly reqId: string }
   | {
       readonly kind: 'answer'
       readonly reqId: string
@@ -124,11 +125,15 @@ function questionIdsOf(bracket: string | undefined, repeated: string | undefined
 export function parseIntakeDirective(text: string): IntakeDirective {
   const answer = ANSWER_TARGET_PREFIX.exec(text)
   if (answer) {
+    const remainder = text.slice(answer[0].length).trim()
+    if (remainder.split(/\r?\n/).some((line) => ANSWER_TARGET_PREFIX.test(line))) {
+      return { kind: 'invalid_answer', reqId: answer[1] ?? '' }
+    }
     return {
       kind: 'answer',
       reqId: answer[1] ?? '',
       questionIds: questionIdsOf(answer[2], answer[3]),
-      text: text.slice(answer[0].length).trim(),
+      text: remainder,
     }
   }
   const next = NEW_REQUIREMENT_PREFIX.exec(text)
@@ -212,6 +217,14 @@ export class SessionIntake {
     }
 
     const directive = parseIntakeDirective(text)
+    if (directive.kind === 'invalid_answer') {
+      this.appendError(session, `forgeloop:error:${dedupeKey}`, {
+        reqId: directive.reqId,
+        message: '发现多条澄清回答。请在对应问题下逐题提交，或每条消息回复一个问题。',
+        at,
+      })
+      return
+    }
     const pending = this.runtime.pendingClarifications(sessionId)
     const target = { session, sessionId, messageId, turn: input.turn, signal: input.signal, at }
     if (directive.kind === 'new') {

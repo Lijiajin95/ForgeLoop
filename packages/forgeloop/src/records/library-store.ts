@@ -34,8 +34,8 @@ export class LibraryStore {
 
   sync(entries: readonly LibrarySyncEntry[], now: string): void {
     this.db.transaction(() => {
+      this.db.prepare('UPDATE library_entries SET missing = 1 WHERE missing = 0').run()
       for (const item of entries) this.upsert(item, now)
-      this.markMissing(entries.map((item) => item.entry.id))
     })
   }
 
@@ -89,17 +89,6 @@ export class LibraryStore {
         entry.updatedAt,
         now,
       )
-  }
-
-  private markMissing(ids: readonly string[]): void {
-    if (ids.length === 0) {
-      this.db.prepare('UPDATE library_entries SET missing = 1').run()
-      return
-    }
-    const placeholders = ids.map(() => '?').join(', ')
-    this.db
-      .prepare(`UPDATE library_entries SET missing = 1 WHERE id NOT IN (${placeholders})`)
-      .run(...ids)
   }
 }
 

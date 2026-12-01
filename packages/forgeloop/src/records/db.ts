@@ -162,6 +162,16 @@ CREATE TABLE IF NOT EXISTS requirement_analysis_attempts (
     created_at TEXT NOT NULL,
     PRIMARY KEY (req_id, requirement_version, attempt)
 );
+CREATE TABLE IF NOT EXISTS requirement_analysis_preparations (
+    seq INTEGER PRIMARY KEY,
+    req_id TEXT NOT NULL,
+    requirement_version INTEGER NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('blocked', 'ready')),
+    detail TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS analysis_preparation_latest
+ON requirement_analysis_preparations(req_id, requirement_version, seq DESC);
 -- 补列：已有库按 CREATE TABLE IF NOT EXISTS 建立，不做迁移或 ALTER；缺行按需求处理。
 CREATE TABLE IF NOT EXISTS requirement_analysis_input_kinds (
     req_id TEXT NOT NULL,
