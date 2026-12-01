@@ -12325,6 +12325,22 @@ scripts/ts/mutation-incremental.ts --scope controlled`
     `session-fl-product-def16805c4d2da278700` 为 `aborted`，新尝试子会话
     `session-fl-product-6229b0852adb5151d7e0` 已创建并写入 `request/header`，无名称冲突、无第二个父会话；
     `work_parents` 仍只有该需求的稳定父会话。
+- 空闲窗口复跑（15:16–15:22，`load1=1.50`，无其它 DSH profile 进程；同一最终包）：
+  - 分析：需求 `req-20261201071635-79cfca`，父会话 `session-11134bc3-28ad-4b2f-8eea-0dd71298a064`；
+    第 1 次分析因结构校验未通过记 `malformed`（子会话 `session-fl-product-db912cc3c3b8eb21e5c4`），
+    第 2 次成功（子会话 `session-fl-product-c407c50cbdd6779b3734`），需求 `specified`。
+  - 超时：需求 `req-20261201071807-8daa20`，父会话 `session-26cea7fa-a1ec-4a95-8989-259b1bf35f3e`，
+    产品子会话 `session-fl-product-d699d0cc81e7593742f9`；`session_links.state='timeout'`，需求
+    `analysis_failed`，原因“超过 1 秒上限，已取消”。
+  - 重启：需求 `req-20261201072017-7613dc`，父会话 `session-14619699-2f7f-44e4-97d6-97a46238245d`；
+    旧子会话 `session-fl-product-72e1fdf76802d9d54987` 收口 `aborted`，新尝试子会话
+    `session-fl-product-707e3e65e580bc92fc0f` 已创建并写入 `request/header`，无名称冲突、无第二个父会话
+    （`work_parents` 未出现重复）。宿主仍处 `analysis_failed` 第 1 次的重试窗口，未等到第 2 次完成。
+  - 运维：事件 `ops-20261201072152-5a4b74`，根父会话 `session-fl-parent-69390cfc0799809e9c96`，运维子会话
+    `session-fl-ops-69695b3829589206a024`（`forgeloop-ops`）；再次 tick 后事件与诊断子会话不变，
+    `work_parents` 仍只有一条 `ops-event:` 记录。
+  - 停止：本轮用文档需求在分析子会话完成后才发出看板 `stop`，响应 `aborted:0`，需求进入 `blocked`；
+    运行中停止的有效证据仍是前一次研发子会话演练（`aborted:1`）。本轮未把 `aborted:0` 当作活动取消成功。
 - 未完成/未验证：`make verify-plugin` 需 Docker 验证容器，当前未在该容器内运行；会话“忙”拒绝与
   跨工作区/跨父树误用的真实模型拒绝场景仅有自动化测试，未在隔离宿主逐项演练；正式 profile 安装未执行。
   真实重启、超时与停止已在本批用真实模型演练，见上。
