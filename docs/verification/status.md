@@ -12341,6 +12341,20 @@ scripts/ts/mutation-incremental.ts --scope controlled`
     `work_parents` 仍只有一条 `ops-event:` 记录。
   - 停止：本轮用文档需求在分析子会话完成后才发出看板 `stop`，响应 `aborted:0`，需求进入 `blocked`；
     运行中停止的有效证据仍是前一次研发子会话演练（`aborted:1`）。本轮未把 `aborted:0` 当作活动取消成功。
+- 独立验证环境新一轮真实演练（2026-12-01 19:29–20:57，`opencode-go/deepseek-v4.1-flash`，最终包
+  `41e4…`）：先观测到提供方暂时无响应——分析在 1200 秒上限被取消，另一轮研发在 600 秒上限被取消并保留
+  `checkpoint-a1.diff`；随后 180 秒单场景分析恢复，说明是提供方/长回合暂时性问题，未归因于子 Agent
+  父子解析。恢复后完整链路需求 `req-20261201125129-bf48aa` 在业务父会话
+  `session-389f7908-769d-4e91-bff3-3b76b864ade7` 下完成：产品分析子会话
+  `session-fl-product-91e3406526f04bcb5e0c`、评审子会话
+  `session-fl-product-17cd3f4dedb320be50b6`、研发子会话
+  `session-fl-dev-b06fef44-23c9-4c8e-80d3-c10fd2cd8a0b`（`standard`，3 次 turn/start、2 次完成，同一
+  身份）与验证子会话 `session-fl-verify-4fbd9a714bc048d931fd`（`forgeloop-verify`，1 回合、未调用检查
+  工具）；需求最终 `committed`，提交 `e8fe5d90bccf`，候选 `7ca10af1…`。该需求研发选择自验证，未生成
+  `requirement_verifications`，因此本轮不把验证子会话的存在等同于独立验证通过；独立验证子会话实际执行
+  检查的证据仍见前次 `session-fl-verify-464bbe…`（结论 `block`）。无来源运维同轮事件
+  `ops-20261201113049-6dbb27`，根父会话 `session-fl-parent-a389d335d9e191f587b3`，运维子会话
+  `session-fl-ops-549b2e9373531f6bd149`；再次 tick 后未变化。
 - 未完成/未验证：`make verify-plugin` 需 Docker 验证容器，当前未在该容器内运行；会话“忙”拒绝与
   跨工作区/跨父树误用的真实模型拒绝场景仅有自动化测试，未在隔离宿主逐项演练；正式 profile 安装未执行。
   真实重启、超时与停止已在本批用真实模型演练，见上。
