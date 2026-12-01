@@ -12283,3 +12283,19 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - `make check`：293 文件、2909 项通过、1 跳过，覆盖率门槛通过。
 - 未验证：评审子 Agent 的重启续跑端到端；“先连接再断开”的对照；宿主停止/取消在真实
   会话上的端到端行为。
+
+## 355. 评审启动恢复合并与最终部署（2026-12-01）
+
+- 合并：`feat/review-startup-recovery` 快进 main 到 `946e48e`（协调器启动核对覆盖未收口的
+  评审 run；新增 `recoverInterruptedReview`）。
+- 干净构建（`946e48e`，`gitStatus` 为空）：`forgeloop-dsh-0.0.2.tgz` 504,708 字节，
+  SHA-256 `c58754a66e033131635870311ca25e5a549f0dc6bddbf0259a44bfde4c0183ae`，
+  `gitHead=946e48e`。
+- 重新安装：`~/.dsh/profiles/web` 热重载，运行身份版本 `0.0.2`、pid `13121`、
+  startedAt `2026-12-01T07:14:35.505Z`。
+- 验证：`make check` 293 文件、2911 项通过、1 跳过，覆盖率门槛通过；分析重启端到端见 §354。
+- 评审重启端到端尝试：使用“门店订单列表支持按状态筛选”作为需求时，模型产出待澄清问题，
+  需求进入 `awaiting_clarification`，按设计不触发自动评审，因此未观察到评审子 Agent；
+  评审启动恢复仅有单元/计划级用例（复用已完成评审、不可恢复转新评审、版本递增）。
+- 仍未验证：评审子 Agent 的真实重启续跑；“先连接再断开”的对照；宿主停止/取消在真实
+  会话上的端到端行为。
