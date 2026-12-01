@@ -12245,7 +12245,7 @@ scripts/ts/mutation-incremental.ts --scope controlled`
     新子 Agent，保留旧身份并记录 `handoff_from`。
   - 迁移入口：分析/自动评审、主控路由、旧规划、研发会话、连续推进修复、显式/连续验证、业务复审、
     手动评审、计划评审、影响推断、运维诊断/中断复盘/主动监控、需求库重建、旧任务包研发/评审。
-- 自动化检查：`make check` 通过 297 个测试文件、3003 项通过、2 项跳过；`npx vitest run --coverage`
+- 自动化检查：`make check` 通过 297 个测试文件、3004 项通过、2 项跳过；`npx vitest run --coverage`
   退出码 0，逐文件覆盖率达到门禁；`make contracts` 通过并新增
   `subagent_surface` 校验 provider、delivery、父会话前缀、角色 preset 与持久表；新增
   `tests/native-agent-runner.test.ts`、`native-agent-runner-extra.test.ts`、`parent-session.test.ts`、
@@ -12253,7 +12253,7 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `requirement-lineage.test.ts`、`role-guard.test.ts`，并保留 §347/§348 的执行器与运行账本文件用于既有恢复用例；新派发统一经 `AgentRunner`。
   覆盖率逐文件门槛通过；`make package` 生成最终候选包
   `packages/forgeloop/dist/forgeloop-dsh-0.0.2.tgz`，SHA-256
-  `37d245260db52e2176bf2b3caa776d843545bec5249d3079e0b212de28752f65`。
+  `41e41859e02f96488eca48d43854a391555d789bb3c62481d5c11145e09b64cf`。
 - 真实 DSH · 分析：候选 tarball SHA-256
   `38f1e4487d5a749457a9eaa37c4a9c37f6dec9cde9f2f457cf7d65a7ee0aa80b`；隔离 `DSH_HOME` 中复制 web
   profile 后启动，真实模型 `opencode-go/deepseek-v4.1-flash`。业务父会话
@@ -12294,17 +12294,37 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `work_parents` 没有第二个 `ops-event:` 根，`session_links` 只有一条该 event 的运维子会话。运维诊断
   产生的修复需求随后以 `requirement:<reqId>` 工作键自动建立第二个根父会话，并在其下派生产品分析子会话，
   与“无来源工作按稳定工作键建父会话”一致。
-- 最终候选包复验（合并后的干净构建）：SHA-256
-  `37d245260db52e2176bf2b3caa776d843545bec5249d3079e0b212de28752f65`。分析：业务父会话
-  `session-46e3277c-9bb4-44aa-aa4f-e88336efd026`，需求 `req-20261201060924-5fd10b`，产品子会话
-  `session-fl-product-a970789471a8720895ce`（`parentSession` 指向父会话、`origin=subagent`），需求
-  `specified`。运维：失败检查产生 `ops-20261201061024-7688cb`，自动根父会话
-  `session-fl-parent-0f0963d8aca318d36846`，运维子会话
-  `session-fl-ops-d2e004dbfcdeb87ff8f6`（`forgeloop-ops`，实际读取 `forgeloop_ops_artifact`）；再次
-  tick 35 秒后同一事件、同一父会话与同一诊断子会话，`work_parents` 与 `session_links` 各只有一条。
+- 最终候选包复验（含重启名称修复的干净构建）：SHA-256
+  `41e41859e02f96488eca48d43854a391555d789bb3c62481d5c11145e09b64cf`。分析：业务父会话
+  `session-e17b6d99-7530-479c-b64d-57118a7d07d0`，需求 `req-20261201064824-d24a1b`，产品子会话
+  `session-fl-product-7cf0b443ff5da68a8958`（`parentSession` 指向父会话、`origin=subagent`），需求
+  `specified`。运维：失败检查产生 `ops-20261201064924-262334`，自动根父会话
+  `session-fl-parent-bb9fa182c0103fd827d7`，运维子会话
+  `session-fl-ops-1817ca848720be679086`（`forgeloop-ops`，实际读取 `forgeloop_ops_artifact`）；再次
+  tick 35 秒后同一事件、同一父会话与同一诊断子会话；运维诊断产生的修复需求在
+  `session-fl-parent-0d7aea01d5a236cf89a4` 下派生产品分析子会话，`work_parents` 与 `session_links`
+  未见重复根或重复子会话。
 - 交付状态：以上实现与证据在分支 `feat/native-subagents`（基于 `de93217`）上提交；main 同时有并行
   的分析/评审恢复提交（`0dd832b`…），为避免覆盖在途改动，本分支尚未合并到 main，待并行工作收口后
   由主工作树合并。
-- 未完成/未验证：`make verify-plugin` 需 Docker 验证容器，当前未在该容器内运行；真实宿主重启恢复、
-  会话忙/超时/取消的完整链路、正式 profile 安装均未在本批执行；跨工作区/跨父树误用的真实模型拒绝场景
-  仅有自动化测试，未在隔离宿主逐项演练。
+- 真实 DSH 模型 `opencode-go/deepseek-v4.1-flash` 失败与重启演练：
+  - 超时（包 `37d245…`）：需求 `req-20261201063144-421701`，业务父会话
+    `session-cbe63d38-cb16-481c-88d6-89bb05d0efb8`，产品子会话
+    `session-fl-product-a0c4c49618a9ed2de2f8`；`agent.timeoutSeconds=1`，子会话 `turn/end` 原因为
+    `aborted/parent`，`session_links.state='timeout'`，需求 `analysis_failed`，原因
+    “原生子 Agent 超过 1 秒上限，已取消”。
+  - 停止（包 `37d245…`）：需求 `req-20261201063625-bd6536`，父会话
+    `session-4fbd7add-ced2-475d-86fb-e59d6efdcd8a`；在研发子会话
+    `session-fl-dev-12c07409-3ebf-42eb-8712-9f00bbfbb251` 运行期间经看板 `stop`，响应
+    `aborted:1`，需求进入 `blocked`（原因“技术方案未形成：原生子 Agent 因停止请求被取消”），
+    子会话与父会话身份均保持不变。
+  - 重启（修复前包 `37d245…`）：需求 `req-20261201063629-8a3dae`，宿主在分析子会话运行中
+    SIGKILL 后重启；旧子会话 `session-fl-product-20f0f0e44f7c30169eb3` 收口 `aborted`，重试尝试
+    因激活名称 `forgeloop-product-analysis` 已被占用而失败（`analysis_failed` 第 2 次），暴露真实缺陷。
+    修复后（包 `41e4…`）需求 `req-20261201063912-6a1c67` 在同一父会话重试：旧子会话
+    `session-fl-product-def16805c4d2da278700` 为 `aborted`，新尝试子会话
+    `session-fl-product-6229b0852adb5151d7e0` 已创建并写入 `request/header`，无名称冲突、无第二个父会话；
+    `work_parents` 仍只有该需求的稳定父会话。
+- 未完成/未验证：`make verify-plugin` 需 Docker 验证容器，当前未在该容器内运行；会话“忙”拒绝与
+  跨工作区/跨父树误用的真实模型拒绝场景仅有自动化测试，未在隔离宿主逐项演练；正式 profile 安装未执行。
+  真实重启、超时与停止已在本批用真实模型演练，见上。
