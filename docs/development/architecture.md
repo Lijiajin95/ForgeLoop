@@ -1,7 +1,7 @@
 # ForgeLoop 架构（TypeScript 原生 DSH 插件）
 
 编写日期：2026-10-22；文档适用性与缺口说明更新：2026-10-29（同日增补运维 Agent 首版）。本文描述**当前活动实现**。
-新方案的主控／独立子运行时、角色权限和全新存储见[产品与首版方案](../product/product.md#5-宿主协调与多-agent-流程)，尚不能视为当前实现。
+新方案的主控、任务来源父会话、原生子 Agent 与角色权限见[产品与首版方案](../product/product.md#5-宿主协调与多-agent-流程)；本批已接入原生子 Agent 委派，真实 DSH 逐场景验证见[状态记录 §348](../verification/status.md#348-全部角色原生子-agent-迁移2026-12-01)。
 旧 Python／Web／serve 路线由 [ADR 0008](adr/0008-typescript-native-dsh-plugin.md) 取代，
 退役代码快照已按 [ADR 0009](adr/0009-remove-retired-implementation.md) 删除；源码和旧文档从 Git 历史回查。
 2026-10-28 又按 [ADR 0010](adr/0010-remove-command-surface-legacy-compat-and-commit-policy.md)
@@ -40,11 +40,14 @@ DSH 宿主（唯一常驻产品）
 │   ├── session/    ForgeLoop 业务会话：preset、agent/pre-step 输入接管、自定义会话事件
 │   ├── tools.ts    模型只读工具 + 需求受理（不能批准、推进或验收）
 │   └── client.js   Web 会话区「天工」页 + ForgeLoop 受理/分析自定义 Chat 节点
-├── DSH Agent（宿主内独立会话）
-│   ├── 产品分析：仅项目 Markdown 读写与联网检索工具，结果按 JSON 校验
-│   ├── 规划 / 审查：无工具，纯推理，结果按 JSON 校验
-│   ├── 运维评审与诊断：只有两个只读工具（制品状态与登记日志），另读取有界监控快照或检查输出，提出已登记动作
-│   └── 实现：有工具，在独立快照副本中工作
+├── DSH 父子会话树
+│   ├── 父会话：业务会话 / 无来源工作的持久根会话
+│   └── 原生子 Agent（spawn，caller 结果交付；角色 preset 固定工具面）
+│       ├── 产品分析：仅项目 Markdown 读写与联网检索工具，结果按 JSON 校验
+│       ├── 主控 / 评审：无工具，纯推理，结果按 JSON 校验
+│       ├── 独立验证：只暴露登记检查与材料工具，同一子身份完成设计、执行与业务复审
+│       ├── 运维诊断：只读取登记制品与日志，提出已登记动作
+│       └── 研发：按工作区工作，在同一子身份完成规划、实现、自验与定向修复
 └── 项目现场：git 仓库、SQLite、证据、候选包
 ```
 
@@ -69,7 +72,7 @@ DSH 宿主（唯一常驻产品）
 | domain  | `src/domain/`                                  | 无                              | 不可变事实与纯判定；不直接接触文件、数据库或模型实现；影响推断只经注入的无工具 Agent 窄接口                             |
 | agents  | `src/agents/`                                  | domain                          | 测试 Agent 的会话内方案阶段：仅凭需求说明与任务目标生成测试方案；执行由运行时工具记录，判定只依赖真实退出码、输出与日志 |
 | records | `src/records/`                                 | domain                          | SQLite 权威表读写；事务领取；不读取或修补旧业务库                                                                       |
-| runtime | `src/runtime/`                                 | domain、agents、records、config | 编排、Agent、测试、快照、打包、运维巡检与主动监控、状态看板事实与任务重试准入                                           |
+| runtime | `src/runtime/`                                 | domain、agents、records、config | 编排、原生子 Agent 委派、父会话解析、测试、快照、打包、运维巡检与主动监控、状态看板事实与任务重试准入                   |
 | entry   | `src/index.ts`、`tools.ts`、`session/`、`cli/` | 以上全部                        | 插件接入、工具表面与业务会话输入接管                                                                                    |
 
 任务包授权由 `domain/task-plan.ts` 判定，运行时与记录层保存批准及验收材料指纹；
@@ -79,6 +82,10 @@ DSH 宿主（唯一常驻产品）
 `runtime/monitor.ts` 的 `OpsMonitorProvider.collect` 是提供方的采集接口，`PROVIDER_IMPLEMENTATIONS`
 登记实现；未登记描述符或未实现 `collect` 的提供方都不会被使用，
 `domain/failure-advice.ts` 把失败原因、正式测试日志与审查结论整理成确定性的下一步建议。
+`runtime/agent-runner.ts` 是唯一角色执行入口：按角色选择 preset，经 `ctx.subagents.startActivation`
+创建父 Agent 下的原生子 Agent，用 `sendMessage` 续发同一子身份；`runtime/parent-session.ts` 解析
+业务来源父会话、按稳定工作键建立/复用根父会话，并区分“没有发起会话”与“已知父会话暂不可用”；
+`records/session-lineage-store.ts` 保存工作父会话与父子会话证据。
 `domain/design-document.ts` 定义文档入口解析、快照摘要与标题，`runtime/design-document-intake.ts`
 负责读取项目文档、去重与修订版本；`domain/installable-delivery.ts` 定义可安装交付的六项材料判定与安装说明文本，
 `runtime/installable-delivery.ts` 负责按记录事实判定、写说明并登记。
@@ -136,8 +143,8 @@ DSH 宿主（唯一常驻产品）
    `ctx.subagents.startActivation` 以 `provider:'spawn'`、`agentPreset:'forgeloop-product'`、
    `delivery:'caller'` 启动，子会话由宿主写入 `parentSession` 与 `origin:'subagent'`，
    从创建起不进入普通侧栏；工具白名单由产品 preset 的守卫插件限制为 ForgeLoop 只读业务工具。
-   分析尝试与评审记录保存子会话 ID，子会话日志即原始轨迹；非业务会话来源或没有子 Agent
-   能力的旧宿主保留原有 runner 兼容路径。有待澄清项时再追加 `plugin:forgeloop/clarification-request`。
+   分析尝试与评审记录保存子会话 ID，子会话日志即原始轨迹；没有业务父会话时按需求工作键自动建立
+   根父会话，没有原生子 Agent 能力时失败关闭，不再回退到顶层角色会话。有待澄清项时再追加 `plugin:forgeloop/clarification-request`。
    会话事件经 DSH `appendPluginRecord` 追加：同一份 DSH 源码可能同时存在源码与构建产物两个模块实例，
    插件按宿主入口选择与宿主 Session 同一实例的模块（tsx 源码宿主优先 `src/index.ts`，安装包宿主用
    `lib/index.js`），Session 类身份不匹配时切换候选；仍失败写宿主日志，不静默丢事件。
@@ -234,7 +241,7 @@ preset。文档工具只接受项目内 `.md` 路径（拒绝绝对路径、越�
 模型工具只读查询、受理需求、写项目内 Markdown 文档、联网检索或执行测试方案：`forgeloop_submit_requirement`
 先落库，返回稳定需求身份与版本 1；`forgeloop_write_project_doc` 只写项目内 `.md`，不能写代码，
 也不能写由运行时维护的业务背景文档；`forgeloop_web_search`/`forgeloop_web_fetch` 只读检索；
-`forgeloop_run_verification_check` 与 `forgeloop_write_verification_material` 是测试会话专用入口：
+`forgeloop_run_verification_check` 与 `forgeloop_write_verification_material` 是验证子 Agent 专用入口：
 分别执行方案命令、写入 `verification/` 下的测试脚本；前者执行当前候选测试方案里已登记的
 label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`forgeloop_ops_logs` 是运维会话专用的
 只读入口，只能读 `ops.artifacts` 登记的制品状态与日志尾部；其余工具只读查询。`/fl` 人类命令表面已删除。普通需求的推进由系统准入与协调器自动完成，
@@ -247,7 +254,7 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    与版本 1。两者都提供客户端幂等键：同键同内容复用、内容不同拒绝。可信来源的受理同时写入
    需求队列并记录提出时间；协调器只在没有在研需求与未收口请求时领取队首并为其排队 `analyze`，
    研发忙时新需求只入队等待、不并发启动；同一时间最多一个需求在研，队列为空时领取返回空。
-2. **分析**：运行时排队 `analyze`；协调器领取后创建无工具 Agent，校验结构化分析
+2. **分析**：运行时排队 `analyze`；协调器领取后按需求来源派发产品原生子 Agent，校验结构化分析
    （目标、场景、验收标准、待澄清项）并按版本保存。有待澄清项时等待人工。产品分析阶段的确定性约束：
    - 同一需求版本的并发 `analyze` 只发起一次模型调用，其余调用共享同一结果；模型返回后先核对需求是否
      仍是发起时的版本、是否被停止/取消或已有结论。迟到结果只追加一条 `stale` 分析尝试（独立轨迹），
@@ -266,22 +273,22 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
      会话输入支持“回答 <reqId> [Q1-1]：…”只回答指定问题。
    - 需求修订会登记 `requirement_analysis_invalidations`，旧分析保留可回查但不再作为当前版本依据；
      详情只展示当前需求版本的准入记录。业务要点/验收编号一旦在任何历史分析中使用过即退役，不得复用。
-3. **研发会话路由与规划（研发 Agent 工作记录）**：系统准入后可自动排队 `advance`。运行时先把需求
-   说明与已有研发会话清单（会话 ID、最近总结、忙闲、最后需求）交给无工具的主控 Agent，由它选出一个
-   最合适的既有会话并给出理由；清单为空或选择不合法时新建会话。工作区随会话：一个研发会话绑定一个
-   固定工作区，复用会话就在原工作区继续，需求与会话、工作区的对应关系记在新表里。选中的会话正被占用时，
-   需求停在 `awaiting_dev_session`，协调器等该会话空闲后把同一需求重新排队并入，不并发插队，也不把
+3. **研发子 Agent 路由与规划（研发 Agent 工作记录）**：系统准入后可自动排队 `advance`。运行时先把需求
+   说明与已有研发子 Agent 清单（子会话 ID、最近总结、忙闲、最后需求）交给无工具的主控 Agent，由它选出一个
+   最合适的既有子会话并给出理由；清单为空或选择不合法时新建。工作区随子 Agent：一个研发子 Agent 绑定一个
+   固定工作区，复用子 Agent 就在原工作区继续，需求与子会话、工作区的对应关系记在新表里。选中的子 Agent 正被占用时，
+   需求停在 `awaiting_dev_session`，协调器等该子 Agent 空闲后把同一需求重新排队并入，不并发插队，也不把
    等待判为失败。路由的异常路径都由程序收口：候选为空不调用模型；候选数量与最近总结长度有上限；
    调用前后各查一次停止请求；模型返回畸形 JSON、非字符串 ID、不存在的会话或未完成回合都回退为新建，
    并把原因写进需求详情；选中的会话在真正占用时失效（工作区被删、有未提交现场、宿主恢复失败）时，
    按主控给出的备选顺序继续尝试，全部不可用才改派新会话并更新需求绑定，旧会话记录与工作区保留。
-   进入会话后由研发 Agent 读取代码并形成技术方案与任务拆解。任务包按实际业务成果拆成一个或多个任务，
+   进入子会话后由研发 Agent 读取代码并形成技术方案与任务拆解。任务包按实际业务成果拆成一个或多个任务，
    依赖只表达真实前置关系；每个任务必须声明 `covers` 需求条目 ID，且覆盖分析中的全部场景、业务规则、
    异常与边界和验收标准。文件清单在 TypeScript 工程内、测试命令为真实 argv；不得引用 Python、旧 `.venv`、
    旧 `forgeloop` CLI 或并行的第二个插件包。违规时在同一会话带拒绝原因重试，仍不合规即阻塞。任务包
    落库后不再做独立的实现前评审批次，也不再要求所有者批准；技术方案是研发工作记录，系统准入与验证
-   证据才是后续动作依据。研发会话不因任务结束而关闭：一轮工作结束时自动总结本轮会话内容与需求内容，
-   与会话 ID、需求 ID 一并落库，供下次路由与回查。旧的 `plan`／`approve` 请求与批准行仅作为历史兼容
+   证据才是后续动作依据。研发子 Agent 不因任务结束而关闭：一轮工作结束时自动总结本轮工作内容与需求内容，
+   与父/子会话 ID、需求 ID 一并落库，供下次路由与回查。旧的 `plan`／`approve` 请求与批准行仅作为历史兼容
    路径保留，不再是普通需求的常规门禁（旧显式批准链路仍使用按需求 ID 的任务级工作区，不在会话复用范围）。
    需求修订后，绑定旧版本的任务包、批准、候选与验证结果全部视为过期：过期任务包不再阻断重新规划，
    也不再冻结新任务包；推进请求先按当前版本准入判定，显式验证仍要求存在当前版本的任务包。
@@ -291,9 +298,9 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    `by=owner`／`approved=true`。准入通过后需求进入 `specified`，协调器自动排入 `advance`；
    未通过则停在 `blocked` 并说明原因。可信来源前缀与是否允许代码提交由 `autonomy` 配置控制。
 5. **连续推进**：一个 `advance` 请求完成方案、实现、自验、独立测试、定向修复和受控提交：
-   - 在绑定的研发会话工作区里工作（工作区随会话，保留在途改动）；工作区缺失、Git 元数据损坏或基线
-     为空时按当前项目 HEAD 重建并更新绑定，旧现场保留。研发会话跨请求复用，不在任务结束时关闭。
-   - 研发 Agent 在同一会话与工作区中按依赖执行任务；每任务完成后由程序采集增量 diff、运行正式测试、
+   - 在绑定的研发子 Agent 工作区里工作（工作区随子 Agent，保留在途改动）；工作区缺失、Git 元数据损坏或基线
+     为空时按当前项目 HEAD 重建并更新绑定，旧现场保留。研发子 Agent 跨请求复用，不在任务结束时关闭。
+   - 研发 Agent 在同一子身份与工作区中按依赖执行任务；每任务完成后由程序采集增量 diff、运行正式测试、
      记录自验与产物，并把候选提交到工作区 Git（临时快照基线提交不是产品提交）。
    - 研发自验失败留在现场继续修，不形成正式失败轮；显式配置的任务尝试上限、无进展看门狗与回合超时
      才会阻塞，停止请求始终有效。默认三者都为 `-1`（不限，页面显示 MAX），只记录过程与时长。
@@ -305,16 +312,17 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
      改动必须提供“修复前失败、修复后通过”证据；低风险文档改动可按影响选择。运行时把每次尝试的
      报告、命令、退出码、日志摘要与代码身份保存在独立 `attempts/` 目录，不覆盖历史。
    - 研发根据代码 diff 自行决定是否进入独立测试：测试方案仍按下一段在研发前准备；选择 `self`
-     且自验证证据充分时跳过测试执行并直接进入受控提交，选择 `independent` 或证据不足时才使用该测试会话。
+     且自验证证据充分时跳过测试执行并直接进入受控提交，选择 `independent` 或证据不足时才派发验证子 Agent。
      判断 `self` 前必须读取**全部已交付任务**的持久化报告；任一任务缺报告、选择 independent 或证据不足，
      整份候选转独立测试，跨请求恢复同样适用。红灯/绿灯必须引用真实命令、基线/修复后代码身份、退出码与日志。
      候选冻结时还要按可信交付目标决定验证方式：适用目标（目标需求匹配，或空需求且 `autoDeliver`）
      需要可安装交付时强制 `independent`；`self` 只用于只提交代码的低风险需求，不得先 self 提交再补独立验证。
+   - 独立验证使用单独的验证子 Agent；同次推进的方案设计、适用检查与业务复审续发同一子身份。
    - 测试材料在第一条命令执行时冻结摘要；之后脚本或输入被改写、摘要不一致，旧结果失效并阻断。
      每条命令记录冻结摘要，正向与错误对照必须复用同一份材料。
    - 任务交付、定向修复和受控提交都按实际 diff 校验 `activeRoots`：目录按路径边界匹配，文件按完整路径匹配；
      计划文件合法但实际改动越界同样阻断。
-   - **单一验证执行路径（2026-11-26 收敛）**：连续推进与显式“独立测试”都调用
+   - **单一验证执行路径（2026-11-26 收敛）**：连续推进与显式“独立测试”都在任务来源父会话下的原生验证子 Agent 中执行，并调用
      `LegacyVerification.verifyCandidate`（黑盒会话只挂 check/material 工具，逐条执行已登记命令，
      同一份固定候选、`verification.json`、完整性核对与业务终审）。连续推进在研发前用
      `openVerification` 固定测试方案，研发交付后复用同一会话执行；显式 verify 由
@@ -325,7 +333,7 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    - **验证基线来自需求分析**：材料管线比对用的场景基线由 `verificationBaseline(analysis)` 生成（分析的每个
      业务场景都是必过场景，验收标准按序对应），验证阶段不读取实现前评审记录，也不读取任务自验日志与逐任务评审；
      报告记录 `verificationBaselineSha256`。批准链路仍要求实现前评审 `pass`，该前置的退役不在验证批次（[ADR 0013](adr/0013-verification-baseline-from-analysis.md)）。
-   - **准入后、研发开始前**为测试 Agent 新开一个会话并保持到本次推进结束：该会话只挂
+   - **准入后、研发开始前**在任务来源父会话下为测试 Agent 建立单独的验证子 Agent，并保持到本次推进结束：该子 Agent 只挂
      `forgeloop_run_verification_check`、`forgeloop_write_verification_material` 两个工具
      （`allowTools`），cwd 是真实项目目录。测试 Agent 是独立黑盒测试人员：不读取源码、不接触候选 diff、
      不使用源码变异工具；以需求、产品可见行为、工具形态、系统与环境约束为依据，参考等价类、边界值、
@@ -338,10 +346,10 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    - 独立测试方案要求每个必过场景同时包含正向检查与错误对照（`expect_failure: true`）；正向必须成功、
      对照必须失败，缺少任一或对照返回 0 都判阻断。错误对照来自无效输入、缺失依赖、越权操作或环境故障，
      以黑盒可观察行为为准；不要求也不允许读取源码或生成源码补丁。
-   - 研发前的方案只固定场景、`BP`/`AC`、输入、预期与反例，不写命令；候选固定后在同一测试会话里
+   - 研发前的方案只固定场景、`BP`/`AC`、输入、预期与反例，不写命令；候选固定后在同一验证子身份里
      依据只读公开接口准备命令，再合并回设计并校验覆盖。旧方案已带命令时跳过该准备步骤。
    - 研发产物交付后，运行时按固定快照建立**独立测试工作区**并应用候选 diff，只允许写 `verification/`；
-     随后在**同一个测试会话**里投递执行提示词，由模型逐条调用
+     随后在**同一个验证子 Agent**里投递执行提示词，由模型逐条调用
      `forgeloop_run_verification_check(req_id, label)`。运行时只接受当前候选测试方案中已登记的
      label，其他会话、方案外命令、猜写的命令一律拒绝；同一 label 在一个候选上幂等，重复调用返回
      上一次的真实结果。工具调用必须携带宿主注入的 `session_id`／`attempt_id`，与当前执行上下文不一致
@@ -360,13 +368,13 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
      覆盖完整且候选未被改动才判通过；模型在文本里声称“已执行/已通过”不构成证据。
    - 每条测试命令按 `acceptance`／`regression`／`integration`／`artifact` 标注证据类别，必过场景至少
      一条 acceptance；报告按类别汇总计数。同一候选的复验各自保留 attempt 报告与命令日志，旧尝试不被覆盖。
-   - 测试通过后，**同一个测试会话**继续按原始需求做业务验收（方案、执行、验收同一 `sessionId`）；
+   - 测试通过后，**同一个验证子 Agent**继续按原始需求做业务验收（方案、执行、验收同一子会话身份）；
      有结构化要点时报告逐条给出 `points` 与 `acceptance` 的编号结果，旧分析仍覆盖业务场景、验收标准、
      业务规则与异常边界；逐项引用实际执行的命令标签与可在输出中核对的原文。结论绑定候选、验证摘要与需求版本，阻断计入 `stage=business_review`。终审证据只取
      工具记录的命令输出，并同时保留开头与末尾两段（中间可省略）；只截尾部会把开头打印的前置证据
      误判为不可核对。
    - 测试阻断时创建关联需求 ID 的 ForgeLoop 内建问题单：固化本次验证的命令、退出码、日志路径、
-     运行环境与状态。同一推进请求内先按问题单在**同一研发会话与工作区**定向修复并重新验证；
+     运行环境与状态。同一推进请求内先按问题单在**同一研发子 Agent 与工作区**定向修复并重新验证；
      单次推进最多自动修复 3 轮；`maxVerificationAttempts` 仍可配置但不再阻断，
      修复 3 轮仍失败就收口为 `blocked`，由协调器自动重试排队
      下一次修复与验证。跨请求重试同样默认不设轮次上限，attempt 与验证历史持续累积，不归档全部
@@ -381,7 +389,7 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    - 每次验证尝试有独立 `attemptId`、序号与 `previousAttemptId`，证据目录为
      `verifications/<req>/v<plan>/<candidate 前 16 位>/attempt-<n>/`；`requirement_verification_attempts`
      追加保存，`requirement_verifications` 只作为最新结果投影。独立测试在准备工作区前先把 `attemptId`
-     写入 `verification_attempt_preparations`，关联需求、版本、推进 `requestId`、候选 SHA 与测试会话；
+     写入 `verification_attempt_preparations`，关联需求、版本、推进 `requestId`、候选 SHA 与验证子会话；
      准备失败、中断与首个失败命令的输出位置在该表可查，完成后再追加正式尝试记录。
      同一候选只对已知非实现缺陷做有界复验
      （最多 3 次），旧报告、日志与结论不被覆盖；新候选不能沿用旧候选通过结果。
@@ -649,7 +657,7 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
 
 - **绑定键**：每个 DSH Workspace 一个租户，租户键取工作区 id，记录目录
   `<recordsRoot>/projects/ws-<workspaceId>`；工作区路径本身就是该租户的 `projectPath`。
-  同一工作区内的业务会话、研发会话、验证会话共享同一份记录，不同工作区之间不共享
+  同一工作区内的业务会话、研发子 Agent、验证子 Agent 共享同一份记录，不同工作区之间不共享
   SQLite、工作区、证据、候选、集成、部署记录、运维事件与日志。
 - **模式判定**：装载后等待宿主 `workspaceRegistry` 就绪再判定，而不是在 `apply` 时读一次——
   工作区服务与 Web 服务都可能晚于本插件注册。判定过程中**每轮重新检查 Web 能力**：一旦看到
@@ -657,7 +665,7 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   拒绝以单项目模式继续读写；只有 10 秒观察窗口内始终没有 Web 服务和工作区服务，才按单项目兼容
   （headless profile）。判定完成前不创建记录库或协调器，工具、看板、业务会话与协调器等待同一个判定。
   单项目模式只是没有工作区身份可绑定时兼容路径，不是跨工作区回退。
-- **会话身份**：业务会话取 `session.header.cwd`；研发/验证/运维子会话的 cwd 在租户记录目录内。
+- **会话身份**：业务会话取 `session.header.cwd`；研发/验证/运维子 Agent 的 cwd 在租户记录目录或其固定工作区内，父会话 ID 由宿主目录事实决定。
   解析顺序是先比较工作区路径，再判断是否位于某租户记录目录内（按路径边界，不做字符串前缀匹配）。
   未归属任何工作区的会话在受理、工具与看板三处都失败关闭，不落到默认项目。
 - **工具入口**：模型工具按 `exec.agent.session.header.cwd` 解析租户，只调用该租户的运行时；
@@ -687,7 +695,7 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   准入，需求来源与提交者在 `requirements`/`requirement_versions` 完整记录；收紧时显式设置
   `allowAnySource=false` 并维护 `trustedSources`。运维事件在 `awaiting_decision` 状态也可生成
   修复需求，来源记为 `ops:<event>`，可进入产品分析后转研发。
-- **真实模型验证**：测试会话在研发前生成方案，产物交付后在独立候选工作区逐条执行真实命令并做
+- **真实模型验证**：验证子 Agent 在研发前生成方案，产物交付后在独立候选工作区逐条执行真实命令并做
   业务验收；测试阻断回到研发定向修复，默认不限轮次，但失败记录、问题单与验证历史继续累积。
   `make real-model-e2e`（opt-in）用真实模型走通提交→准入→研发→验证→受控提交。
 - **研发不可部署**：研发 Agent 只有 `workspace-write` 与普通代码工具，任务拆解与执行提示词都
@@ -709,7 +717,7 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
 - **单一自动排队入口**：正常推进、`blocked` 重试与瞬态失败重排都由 `autoQueueRequests` 产生请求，
   共用同一候选判定与退避。`autoAdvance=false` 时不产生任何自动请求。以下情况不自动推进：
   已终态、活动停止、待澄清、需要人工判断的阻塞（需求争议、承诺冲突、部署授权、取消）、已有在途请求、
-  部署/上线等副作用尚未核对完成、研发会话仍被占用。重试按每需求连续次数指数退避 30 秒至 30 分钟，
+  部署/上线等副作用尚未核对完成、研发子 Agent 仍被占用。重试按每需求连续次数指数退避 30 秒至 30 分钟，
   最多 20 次；手动请求不重置失败记录，重试不清零累计失败轮次。
 - **自动重试范围**：`blocked` 需求若最近一次失败轮次属于实现修复类阶段
   （规划、实现审查、正式测试、验证、业务验收、宿主中断），或该需求没有失败轮次记录（如研发回合超时），
@@ -744,11 +752,13 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   候选构建、部署核对、可安装交付（`requirement_installable_deliveries`：六项材料身份、安装说明摘要、
   试装目标与包摘要、可用时间）、人工处理区间（`human_interventions`：执行者、原因、起止时刻与来源）、
   持久请求、动作身份、运行元信息，研发会话、需求与会话绑定、研发会话总结（`dev_sessions`、
-  `requirement_dev_sessions`、`dev_session_summaries`），以及运维事件、运维观测与运维动作 attempt；
+  `requirement_dev_sessions`、`dev_session_summaries`，研发会话另有 `session_kind`/`parent_session_id`/`handoff_from`），
+  工作父会话映射（`work_parents`：稳定工作键→根父会话）与父子会话证据（`session_links`：父/子会话、角色、需求版本、尝试、
+  工作键、候选、模型、轨迹、状态与原因），以及运维事件、运维观测与运维动作 attempt；
   权威 Schema 在 `records/db.ts`，契约只固定 SQLite 驱动、数据库路径与单库边界，不复制表清单。
 - 新库从空库按当前结构建立；不承担旧业务库兼容、补列、迁移或只读历史查询。
   旧记录和证据按历史保留，但不进入当前产品承诺。
-- 证据：`workspaces/dev-sessions/<session>/` 保存研发会话工作区（一个会话一个固定工作区，`dev-meta.json`
+- 证据：`workspaces/dev-sessions/<session>/` 保存研发子 Agent 工作区（一个会话一个固定工作区，`dev-meta.json`
   与其父目录记录基线和需求版本，元数据不进入候选），`sessions/dev-sessions/<session>/` 保存同会话的轨迹；
   `workspaces/<req>/dev/` 只为旧显式批准链路与问题单证据保留；`evidence/<req>/v<plan>/<task>/` 保存每任务 `candidate.diff`、`formal-test.log`、
   `review.json`、`dev-a*.jsonl`；需求级候选在 `candidates/<req>/v<plan>/candidate-<n>.diff`；
@@ -757,6 +767,7 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   命令日志、敏感性对照副本与日志、`verification.json`、`business-review/`）；提交检查在
   `integrations/<req>/<candidate 前 16 位>/`；
   产品分析每次尝试的 Agent 轨迹在 `sessions/<reqId>-v<需求版本>-analyze-a<n>.jsonl`（不覆盖历史尝试）；
+  原生子会话日志由宿主按 child session ID 保存，`session_links` 记录父子身份与轨迹路径；
   可安装交付的安装说明在 `candidates/<req>/v<plan>/delivery/<包摘要前 16 位>/INSTALL.md`（同一包摘要只一份）；
   运维证据在 `ops/<事件>/`。
 
@@ -782,6 +793,8 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
 - 宿主启动时：`claimed` 请求改为 `failed`（执行者已不在，结果按“未交付”收口），丢弃该任务包
   的一次性工作副本，`started` 动作改为 `interrupted`，仍为 `running` 的任务运行标为 `blocked`
   （任务未交付，副本会在下次执行时重建）；恢复摘要（含丢弃的工作副本）写入 `runtime_meta`。
+  进程内原生子 Agent 随宿主退出而消失；重启后按 `work_parents`/`session_links` 和子会话日志核对既有执行。
+  已有完成回合的派发复用其结果；已有派发但回合未收口的记录标为 `pending_reconcile`，失败关闭等待核对，不重复派发。
 - 停止：需求级操作撤销待执行请求并记录状态；当前在途 Agent 的取消接在协调器整体停止路径，
   需求级取消未落实。中断的任务按未交付收口，可重新执行。
 - 运维：动作先写 running 意图；宿主启动时把未收口的动作标为 `interrupted`，事件按 `unresolved`
@@ -816,26 +829,28 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   服务端推进/验证入口、候选与验证流水线、看板动作都调用同一判定，不再各自比对批准记录；
   人工批准仍是旧流程的冻结依据，但不作为唯一授权。
   不能把工具参数、消息角色标签或模型转述当作所有者决定；动作身份使用本机 owner 配置。
-- **Agent**：身份只有产品、主控、研发、验证、运维五种。主控 Agent 只做研发会话路由（无工具，只输出
-  会话 ID 与理由），不推进流程、不验收；研发 Agent 在绑定的研发会话工作区连续工作并自验，会话不主动
-  删除，结束时留下与会话 ID 关联的总结；测试 Agent 在研发前新开测试会话生成方案，交付后在同一会话通过
-  运行时工具执行方案命令，再按原始需求做业务验收，命令由运行时按方案 label 执行并核对候选完整性，
-  测试会话收尾即关闭；运维 Agent 只在登记目录内诊断和处置。模型自评、消息投递回执与工具退出码
-  都不是验收证据。系统准入、候选身份、验证绑定、提交检查与停止/恢复由运行时执行，页面与工具只展示
+- **Agent**：身份只有产品、主控、研发、验证、运维五种，身份是执行角色而不是顶层会话。协调器按任务来源
+  确定父会话，统一用 `ctx.subagents.startActivation` 创建原生子 Agent：主控只做研发子 Agent 路由（无工具，只输出
+  子会话 ID 与理由），不推进流程、不验收；研发在绑定的子 Agent 工作区连续工作并自验，子 Agent 不主动删除，
+  结束时留下与父/子会话 ID 关联的总结；测试 Agent 使用单独验证子 Agent 生成方案、执行命令并按原始需求做
+  业务验收，同次推进续发同一子身份；运维 Agent 只在登记目录内诊断和处置。父会话只提供生命周期和树根，
+  不能扩大子角色工具面或沙箱。模型自评、消息投递回执与工具退出码都不是验收证据。系统准入、候选身份、验证绑定、提交检查与停止/恢复由运行时执行，页面与工具只展示
   服务端判定，不能提交 `by=owner` 或 `approved=true`。
-- 已知边界：审查的“受控访问”是独立会话＋无工具＋固定 diff，不是 OS/容器级隔离；宿主插件
+- 已知边界：审查的“受控访问”是独立子 Agent＋无工具＋固定 diff，不是 OS/容器级隔离；宿主插件
   本身拥有比普通工作区工具更宽的文件权限，必须继续按动作检查授权。
   当前实现 Agent 请求 `danger-full-access`，副本与事后 diff 校验没有落实副本外写入的预防性限制。
 
 ## 8. DSH 接缝与版本
 
-- 宿主服务：`ctx.agents`（创建/驱动/恢复会话：`create`、`resume`）、`ctx.tools`、`ctx.subprocess`、
-  `ctx.permissionPresets`（可选）、`agentDefaultModel`（可选）、`ctx.agentPresets`（可选，
-  业务会话 preset 注册）。影响摘要的推断复用 `ctx.agents`，只在显式 `--explain`/`explain=true`
-  时创建无工具会话。
-- 研发会话恢复只依赖 `ctx.agents.resume`：宿主缺这个接口、恢复超时、宿主报错或返回空/残缺句柄时明确失败，
-  不新建同名会话冒充恢复；需求随后改派新会话并更新绑定，旧会话记录与工作区保留。恢复等待有上限
-  （默认 60 秒，`resumeTimeoutMs` 可覆盖），超时后晚到的句柄会被释放，避免泄漏。
+- 宿主服务：`ctx.agents`（恢复父会话与建立无来源工作的根会话）、`ctx.subagents`（`startActivation`、
+  `sendMessage`、`interrupt`、`listDescendants`）、`ctx.sessionQuery`（观察父子会话身份与日志）、`ctx.tools`、
+  `ctx.subprocess`、`ctx.permissionPresets`（可选）、`agentDefaultModel`（可选）、`ctx.agentPresets`（可选，
+  业务会话与角色 preset 注册）、`ctx.sessionController`（可选，优先解析/恢复父会话）。影响摘要的推断复用
+  `ctx.agents`，只在显式 `--explain`/`explain=true` 时派发无工具子 Agent。
+- 父会话解析优先复用活 Agent，其次 `sessionController.resolveAgent`，最后 `ctx.agents.resume`；恢复超时、
+  宿主报错、返回空/残缺句柄或身份不一致时明确失败，不新建同名父会话。研发子 Agent 的续发与冷恢复走
+  `ctx.subagents.sendMessage`，不直接 `agents.resume` 子会话；历史顶层研发会话继续时建立新子 Agent 并记录交接。
+  恢复与派发等待有上限（默认 60 秒，`resumeTimeoutMs`/`parentTimeoutMs` 可覆盖）。
 - `agent/pre-step` waterfall 负责业务会话输入接管；`ctx.on` 的监听器随插件 effect 释放。
   业务会话事件使用 `session.append` 追加自定义事件，客户端用 `uiConversation.events.register`
   与 `conversation.chat.node` 注册节点和渲染器。
@@ -853,8 +868,8 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   profile 不提供连接服务时不激活，headless profile 的装载不受影响。
 - 不用 `ctx.connection.rpc.handle()`：DSH 0.2.1-rc.2 中它以 Connection 插件自身的上下文为注册
   owner，该上下文没有注入 `webServer`，注册即抛错；Fetch 路由是同一认证层的宿主功能入口。
-- 已验证本机版本：DSH `0.2.1-rc.4`、Node `26.11.1`、TypeScript `5.9`、SQLite 通过
-  `node:sqlite`。参考源码版本见 ADR 0008。
+- 已验证本机版本：DSH `0.2.3-alpha.2`、Node `26.13.0`、TypeScript `5.9`、SQLite 通过
+  `node:sqlite`。参考源码版本见 ADR 0008 与 ADR 0016；实际加载组合与原生子 Agent 能力仍需按目标 profile 实测。
 - 插件以 npm bundle 发布：`dsh.bundle.patch` 插入 `forgeloop-dsh` 行；`engines.dsh` 限定范围。
 
 自动化真实宿主验收从 [Docker 启动器](../../scripts/ts/docker-verify.ts) 执行。镜像固定 Linux 工具链，宿主只提供 Git 暂存快照、可选的只读候选包和专用测试输入。测试 DSH、工作区、SQLite、安装器和 Web 客户端都在容器内运行。无模型场景使用无网络模式。模型场景仅通过隔离网络中的代理访问登记的模型域名。结果从容器导出到 `reports/docker-verification/`。生产上线的只读核对见[安装后检查](deployment.md#6-安装后检查)。
@@ -920,12 +935,14 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
 
 ## 10. 未验证与后续
 
-- 五种 Agent 的连续闭环（含主控 Agent 的研发会话路由）、系统准入、需求级候选、独立测试/业务验收、定向修复与受控提交已实现；
+- 五种 Agent 的连续闭环（含主控 Agent 的研发子 Agent 路由与任务来源父会话）、系统准入、需求级候选、独立测试/业务验收、定向修复与受控提交已实现；
   真实 DSH + DeepSeek v4.1 Flash 已跑通一条需求（`req-20261030155523-5939e5`，提交
   `667cf99b31a8`）。层级工作台保留停止、取消、恢复、构建与上线动作；旧批准/实现前评审/验收
   按钮已从客户端操作区移除，历史记录只读展示。
   需求/任务编辑、草稿删除、问题补充说明、等待回答与完整重新规划仍无服务端入口，不能用按钮冒充。
 - 真实 Debian/生产宿主、容器隔离、多用户身份、远程访问未验证。
+- 原生子 Agent 的父子目录、关闭页面后推进、宿主重启后的既有执行核对与跨工作区隔离需在隔离 DSH 中逐场景验证；
+  DSH 容量限制不等同于业务排队，根父会话的自动建立只覆盖确实没有发起会话的工作。
 - 运维 Agent 已接入协调器与天工视图，但真实线上事件、严重故障抢占研发与外部接管核对尚未验证；
   当前只在本地命令与行为测试中验证，限制见[运维 Agent](ops-agent.md#11-限制如实保留)。
 - 邮件／IM、自动发布／部署和跨版本升级兼容尚未形成当前完整能力。新首版的发布与运维要求见统一方案。

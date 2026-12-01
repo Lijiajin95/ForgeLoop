@@ -12135,6 +12135,9 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 
 ## 347. 产品分析与独立评审迁移到原生子 Agent（2026-12-01，进行中）
 
+> 历史记录：本节描述的 `subagent-executor.ts` 与“旧宿主保留 runner 兼容路径”已在 §348 收敛为
+> `AgentRunner` 单一原生入口；保留本节原文用于追溯当时的分析与评审迁移。
+
 - 来源：所有者要求业务会话发起的后台产品分析与自动独立评审改用 DSH 原生本地子 Agent；
   后台子会话从创建起不进入普通侧栏或「未分组」，执行记录仍可追溯。
 - 现场核对（DSH `0.2.3-alpha.2`）：`ctx.subagents.startActivation` 要求传入精确的活父
