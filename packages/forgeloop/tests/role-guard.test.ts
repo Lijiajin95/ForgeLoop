@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import { apply } from '../src/index.js'
+
+function fake() {
+  const registered: string[] = []
+  const restricted: Array<{ deny: string[] }> = []
+  const listeners: Array<(payload: unknown) => void> = []
+  const appended: Array<{ type: string; data: unknown }> = []
+  const ctx = {
+    get: (name: string) =>
+      name === 'tools'
+        ? {
+            schemas: () => [
+              { name: 'forgeloop_read_project_doc' },
+              { name: 'forgeloop_web_search' },
+              { name: 'forgeloop_submit_requirement' },
+            ],
+            restrict: (filter: { deny: string[] }) => {
+              restricted.push(filter)
+              return () => undefined
+            },
+            register: (definition: { name: string }) => {
+              registered.push(definition.name)
+              return () => undefined
+            },
+          }
+        : undefined,
+    on: (event: string, listener: (payload: unknown) => void) => {
+      if (event !== 'agent/created') return () => undefined
+      listeners.push(listener)
+      return () => undefined
+    },
+    effect: (callback: () => unknown) => callback(),
+  }
+  const session = {
+    append: (type: string, data: unknown) => {
+      appended.push({ type, data })
+    },
+  }
+  return { ctx, restricted, listeners, appended, session, registered }
+}
+
+describe('role guard preset', () => {
+  it('denies every host tool outside the role allowlist', () => {
+    const fakeCtx = fake()
+    apply(
+      fakeCtx.ctx as never,
+      {
+        roleGuard: {
+          allow: ['forgeloop_read_project_doc', 'forgeloop_web_search'],
+        },
+      } as never,
+    )
+    expect(fakeCtx.restricted).toEqual([{ deny: ['forgeloop_submit_requirement'] }])
+  })
+
+  it('keeps the product guard alias on the product allowlist', () => {
+    const fakeCtx = fake()
+    apply(fakeCtx.ctx as never, { productGuard: true } as never)
+    expect(fakeCtx.restricted[0]?.deny).toContain('forgeloop_submit_requirement')
+    expect(fakeCtx.restricted[0]?.deny).not.toContain('forgeloop_read_project_doc')
+  })
+
+  it('caps the child sandbox at workspace-write when the host exposes agent creation', () => {
+    const fakeCtx = fake()
+    apply(fakeCtx.ctx as never, { roleGuard: { allow: [] } } as never)
+    expect(fakeCtx.listeners).toHaveLength(1)
+    fakeCtx.listeners[0]?.({ agent: { session: fakeCtx.session } })
+    expect(fakeCtx.appended).toEqual([
+      { type: 'sandbox/mode', data: { mode: 'workspace-write', source: 'delegation' } },
+    ])
+  })
+
+  it('skips the sandbox cap when the host has no agent event seam', () => {
+    const fakeCtx = fake()
+    const ctx = { ...fakeCtx.ctx, on: undefined }
+    expect(() => apply(ctx as never, { roleGuard: { allow: [] } } as never)).not.toThrow()
+    expect(fakeCtx.restricted).toHaveLength(1)
+  })
+
+  it('fails loudly when the host cannot restrict tools', () => {
+    expect(() =>
+      apply({ get: () => ({}) } as never, { roleGuard: { allow: [] } } as never),
+    ).toThrow('tools.schemas')
+  })
+})

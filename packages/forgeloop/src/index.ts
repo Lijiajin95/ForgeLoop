@@ -223,12 +223,12 @@ function workspaceBoardSource(active: WorkspaceTenants): BoardScopeSource {
  */
 export const inject = ['agents', 'agentLoop', 'tools']
 
-function applyProductGuard(ctx: AnyRecord): void {
+function applyRoleGuard(ctx: AnyRecord, allow: readonly string[]): void {
   const tools = serviceOf(ctx, 'tools')
   const schemas = tools?.schemas
   const restrict = tools?.restrict
   if (typeof schemas !== 'function' || typeof restrict !== 'function') {
-    throw new Error('ForgeLoop 产品分析守卫需要宿主 tools.schemas 与 tools.restrict')
+    throw new Error('ForgeLoop 子 Agent 守卫需要宿主 tools.schemas 与 tools.restrict')
   }
   const definitions: unknown = Reflect.apply(schemas, tools, [])
   const names = Array.isArray(definitions)
@@ -236,8 +236,55 @@ function applyProductGuard(ctx: AnyRecord): void {
         .map((definition) => asRecord(definition)?.name)
         .filter((name): name is string => typeof name === 'string')
     : []
-  const deny = names.filter((name) => !PRODUCT_TOOL_ALLOWLIST.includes(name))
+  const deny = names.filter((name) => !allow.includes(name))
   if (deny.length > 0) Reflect.apply(restrict, tools, [{ deny }])
+}
+
+function capChildSandbox(ctx: AnyRecord): void {
+  const on = ctx.on
+  if (typeof on !== 'function') return
+  Reflect.apply(on, ctx, [
+    'agent/created',
+    (payload: unknown) => {
+      const agent = asRecord(asRecord(payload)?.agent)
+      const session = asRecord(agent?.session)
+      const append = session?.append
+      if (typeof append !== 'function') return
+      Reflect.apply(append, session, [
+        'sandbox/mode',
+        { mode: 'workspace-write', source: 'delegation' },
+      ])
+    },
+  ])
+}
+
+function roleGuardOf(raw: AnyRecord): readonly string[] | undefined {
+  if (raw.productGuard === true) return PRODUCT_TOOL_ALLOWLIST
+  const guard = asRecord(raw.roleGuard)
+  if (!guard || !Array.isArray(guard.allow)) return undefined
+  return guard.allow.filter((name): name is string => typeof name === 'string')
+}
+
+function toolScopeFor(
+  exec: AnyRecord,
+  runtime: { readonly runtime: ForgeLoopRuntime; readonly config: ForgeLoopConfig },
+): {
+  runtime: ForgeLoopRuntime
+  config: ForgeLoopConfig
+  sessionId?: string
+  subagent?: boolean
+} {
+  const agent = asRecord(exec.agent)
+  const session = asRecord(agent?.session)
+  const header = asRecord(session?.header) ?? {}
+  return {
+    runtime: runtime.runtime,
+    config: runtime.config,
+    ...(typeof session?.id === 'string' ? { sessionId: session.id } : {}),
+    ...(header.origin === 'subagent' || typeof header.parentSession === 'string'
+      ? { subagent: true }
+      : {}),
+  }
 }
 
 export function apply(
@@ -245,8 +292,11 @@ export function apply(
   rawConfig: RawConfig = {},
   options: { readonly modeWait?: HostModeWaitOptions } = {},
 ): void {
-  if (asRecord(rawConfig)?.productGuard === true) {
-    applyProductGuard(ctx)
+  const raw = asRecord(rawConfig) ?? {}
+  const guard = roleGuardOf(raw)
+  if (guard !== undefined) {
+    applyRoleGuard(ctx, guard)
+    capChildSandbox(ctx)
     return
   }
   const loaded = loadConfigOrThrow(rawConfig)
@@ -317,9 +367,12 @@ export function apply(
 
   const definitions = buildScopedTools(async (exec) => {
     const mode = await modePromise
-    if (mode.kind === 'single') return { ok: true, scope: { runtime: mode.runtime, config } }
-    const agent = asRecord(exec.agent)
-    const cwd = asRecord(asRecord(agent?.session)?.header)?.cwd
+    if (mode.kind === 'single') {
+      return { ok: true, scope: toolScopeFor(exec, { runtime: mode.runtime, config }) }
+    }
+    const session = asRecord(asRecord(exec.agent)?.session)
+    const header = asRecord(session?.header) ?? {}
+    const cwd = header.cwd
     if (typeof cwd !== 'string' || !cwd) {
       return {
         ok: false,
@@ -330,7 +383,7 @@ export function apply(
     if (!tenant) {
       return { ok: false, text: '当前会话没有绑定 DSH 工作区；ForgeLoop 不跨工作区读写' }
     }
-    return { ok: true, scope: { runtime: tenant.runtime, config: tenant.config } }
+    return { ok: true, scope: toolScopeFor(exec, tenant) }
   })
   const disposers = registerTools(tools, definitions)
 
@@ -343,8 +396,14 @@ export function apply(
   }
 
   effect(() => {
-    void modePromise
-      .then(async (mode) => {
+    const sessionSurface = installSessionSurface(ctx, {
+      tenants: sessionTenants,
+      log: (message) => {
+        logger.info(message)
+      },
+    })
+    void Promise.all([modePromise, sessionSurface.ready])
+      .then(async ([mode]) => {
         if (mode.kind === 'workspace') {
           await mode.tenants.preload()
           mode.tenants.startReconcile()
@@ -353,12 +412,6 @@ export function apply(
         }
       })
       .catch(() => undefined)
-    const sessionSurface = installSessionSurface(ctx, {
-      tenants: sessionTenants,
-      log: (message) => {
-        logger.info(message)
-      },
-    })
     void sessionSurface.ready.then((result) => {
       if (result.ok)
         logger.info('[forgeloop] 已注册业务会话 preset forgeloop', { event: 'session.preset' })

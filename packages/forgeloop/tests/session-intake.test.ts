@@ -362,7 +362,7 @@ describe('session preset registration', () => {
     })
     const ready = await surface.ready
     expect(ready.ok).toBe(true)
-    expect(registrations).toHaveLength(2)
+    expect(registrations).toHaveLength(6)
     expect(registrations).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: 'forgeloop', name: 'ForgeLoop 业务会话', plugins: [] }),
@@ -381,7 +381,15 @@ describe('session preset registration', () => {
     expect(runtime.repo.listRequirements('testproj')).toHaveLength(1)
 
     await surface.dispose()
-    expect(disposed.sort()).toEqual(['listener', 'preset', 'preset'])
+    expect(disposed.sort()).toEqual([
+      'listener',
+      'preset',
+      'preset',
+      'preset',
+      'preset',
+      'preset',
+      'preset',
+    ])
     runtime.close()
   })
 })

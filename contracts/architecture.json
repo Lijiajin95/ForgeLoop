@@ -84,5 +84,27 @@
   "session_surface": {
     "preset_id": "forgeloop",
     "interception": "agent/pre-step"
+  },
+  "subagent_surface": {
+    "provider": "spawn",
+    "delivery": "caller",
+    "auto_parent_prefix": "session-fl-parent-",
+    "source_prefixes": [
+      "dsh-session:",
+      "web-decision:",
+      "dsh-tool:"
+    ],
+    "presets": {
+      "product": "forgeloop-product",
+      "review": "forgeloop-review",
+      "router": "forgeloop-router",
+      "verify": "forgeloop-verify",
+      "ops": "forgeloop-ops",
+      "dev": "standard"
+    },
+    "tables": [
+      "work_parents",
+      "session_links"
+    ]
   }
 }

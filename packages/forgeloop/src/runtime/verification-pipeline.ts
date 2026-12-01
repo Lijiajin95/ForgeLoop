@@ -219,7 +219,11 @@ export class VerificationPipeline {
     this.verificationBudgetGuard(reqId, plan)
     if (!reuse) return null
     if (reuse.action === 'review') {
-      const review = await this.executeBusinessReview(reqId, signal)
+      const review = await this.executeBusinessReview(
+        reqId,
+        signal,
+        this.deps.repo.verification(reqId, plan.planVersion)?.sessionId,
+      )
       if (review.state === 'done') this.deps.repo.setStatus(reqId, EXECUTING)
       return review
     }
@@ -535,7 +539,11 @@ export class VerificationPipeline {
       return this.blockedVerificationOutcome({ ...input, blocking, classification, reportPath })
     }
 
-    const businessReview = await this.executeBusinessReview(input.reqId, input.signal)
+    const businessReview = await this.executeBusinessReview(
+      input.reqId,
+      input.signal,
+      input.run.sessionId,
+    )
     if (businessReview.state !== 'done') return businessReview
     this.deps.repo.setStatus(input.reqId, EXECUTING)
     return {
@@ -751,24 +759,39 @@ export class VerificationPipeline {
     const { reqId, requirement, analysis, plan, planReview, candidateSha256 } = input
     const { workspaceSha256, workspace, dir, signal } = input
     const started = Date.now()
-    const run = await this.deps.runner.run({
-      role: AGENT_VERIFY,
-      cwd: workspace,
-      prompt: verificationPrompt({
-        requirement,
-        analysis,
-        plan,
-        planReview,
+    let run: Awaited<ReturnType<AgentRunner['run']>>
+    try {
+      run = await this.deps.runner.run({
+        role: AGENT_VERIFY,
+        cwd: workspace,
+        prompt: verificationPrompt({
+          requirement,
+          analysis,
+          plan,
+          planReview,
+          candidateSha256,
+          workspaceSha256,
+          workspacePath: workspace,
+        }),
+        permission: 'workspace-write',
+        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+        transcriptPath: join(dir, 'verify.jsonl'),
+        signal,
+        allowTools: [VERIFICATION_MATERIAL_TOOL],
+        source: requirement.source,
+        workKey: `verify:${reqId}:v${plan.planVersion}:${candidateSha256}`,
+        attempt: 1,
+        phase: 'verify',
         candidateSha256,
-        workspaceSha256,
-        workspacePath: workspace,
-      }),
-      permission: 'workspace-write',
-      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-      transcriptPath: join(dir, 'verify.jsonl'),
-      signal,
-      allowTools: [VERIFICATION_MATERIAL_TOOL],
-    })
+        reqId,
+      })
+    } catch (error) {
+      this.deps.repo.setStatus(reqId, 'blocked', `独立测试未取得可用结论：${errorMessage(error)}`)
+      return {
+        ok: false,
+        outcome: { state: 'failed', detail: `独立测试未取得可用结论：${errorMessage(error)}` },
+      }
+    }
     this.deps.charge(reqId, started)
     if (run.status !== 'completed') {
       this.deps.repo.setStatus(
@@ -1111,6 +1134,7 @@ export class VerificationPipeline {
   async executeBusinessReview(
     reqId: string,
     signal: AbortSignal,
+    sessionId?: string,
   ): Promise<{ state: 'done' | 'failed'; detail: string }> {
     const inputs = this.businessReviewInputs(reqId)
     if (!inputs.ok) return { state: 'failed', detail: inputs.detail }
@@ -1124,22 +1148,35 @@ export class VerificationPipeline {
     const dir = join(verification.evidenceDir, 'business-review')
     mkdirSync(dir, { recursive: true })
     const started = Date.now()
-    const run = await this.deps.runner.run({
-      role: AGENT_VERIFY,
-      cwd: dir,
-      prompt: businessReviewPrompt({
-        requirement,
-        analysis,
-        plan,
+    let run: Awaited<ReturnType<AgentRunner['run']>>
+    try {
+      run = await this.deps.runner.run({
+        role: AGENT_VERIFY,
+        cwd: dir,
+        prompt: businessReviewPrompt({
+          requirement,
+          analysis,
+          plan,
+          candidateSha256,
+          commands: facts,
+        }),
+        permission: 'workspace-write',
+        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+        transcriptPath: join(dir, 'business-review.jsonl'),
+        signal,
+        tools: 'none',
+        source: requirement.source,
+        workKey: `business-review:${reqId}:v${plan.planVersion}:${candidateSha256}`,
+        attempt: 1,
+        phase: 'business-review',
+        childSessionId: sessionId ?? verification.sessionId,
         candidateSha256,
-        commands: facts,
-      }),
-      permission: 'workspace-write',
-      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-      transcriptPath: join(dir, 'business-review.jsonl'),
-      signal,
-      tools: 'none',
-    })
+        reqId,
+      })
+    } catch (error) {
+      this.deps.repo.setStatus(reqId, 'blocked', `业务终审未取得结论：${errorMessage(error)}`)
+      return { state: 'failed', detail: `业务终审未取得结论：${errorMessage(error)}` }
+    }
     this.deps.charge(reqId, started)
     if (run.status !== 'completed') {
       this.deps.repo.setStatus(

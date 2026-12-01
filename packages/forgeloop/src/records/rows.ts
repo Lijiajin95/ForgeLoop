@@ -239,6 +239,9 @@ export interface DevSessionRecord {
   readonly summaryPath: string
   readonly lastReqId: string
   readonly leaseRequestId: string
+  readonly sessionKind: 'native' | 'legacy'
+  readonly parentSessionId: string
+  readonly handoffFrom: string
   readonly createdAt: string
   readonly updatedAt: string
 }

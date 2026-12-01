@@ -548,7 +548,7 @@ describe('session surface wiring', () => {
     const disposing = surface.dispose()
     release?.()
     await disposing
-    expect(disposed).toBe(2)
+    expect(disposed).toBe(6)
   })
 
   it('uses the live composed preset and releases listeners and presets', async () => {
@@ -579,6 +579,6 @@ describe('session surface wiring', () => {
     expect(decision).toEqual({ kind: 'reject' })
     await surface.dispose()
     expect(unsubscribed).toBe(1)
-    expect(disposed).toBe(2)
+    expect(disposed).toBe(6)
   })
 })

@@ -1,0 +1,1119 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { resolveConfig } from '../src/config.js'
+import {
+  AGENT_DEV,
+  AGENT_OPS,
+  AGENT_ORCHESTRATOR,
+  AGENT_PRODUCT,
+  AGENT_VERIFY,
+  type AgentIdentity,
+} from '../src/domain/agents.js'
+import {
+  AgentRunner,
+  restrictToolNames,
+  type AgentRunRequest,
+} from '../src/runtime/agent-runner.js'
+import { ParentSessionError } from '../src/runtime/parent-session.js'
+import type {
+  SessionLineageStore,
+  SessionLinkRecord,
+} from '../src/records/session-lineage-store.js'
+
+type AnyRecord = Record<string, unknown>
+
+function fakeAgent(id: string): AnyRecord {
+  return {
+    id,
+    session: { id, header: { id }, seq: 0, snapshotEvents: () => [] },
+    followup: () => undefined,
+    whenIdle: async () => undefined,
+    cancel: () => undefined,
+  }
+}
+
+function fakeLineage(): SessionLineageStore {
+  const parents = new Map<string, string>()
+  const links = new Map<string, SessionLinkRecord>()
+  return {
+    workParent: (workKey: string) => {
+      const parent = parents.get(workKey)
+      return parent
+        ? { workKey, project: 'demo', parentSessionId: parent, createdAt: '', updatedAt: '' }
+        : null
+    },
+    recordWorkParent: (input: { workKey: string; parentSessionId: string }) => {
+      parents.set(input.workKey, input.parentSessionId)
+      return {
+        workKey: input.workKey,
+        project: 'demo',
+        parentSessionId: input.parentSessionId,
+        createdAt: '',
+        updatedAt: '',
+      }
+    },
+    sessionLink: (childSessionId: string) => links.get(childSessionId) ?? null,
+    sessionLinkForWork: () => null,
+    recordSessionLink: (input: AnyRecord) => {
+      const record = {
+        childSessionId: String(input.childSessionId),
+        parentSessionId: String(input.parentSessionId),
+        project: 'demo',
+        role: String(input.role),
+        reqId: String(input.reqId ?? ''),
+        requirementVersion: Number(input.requirementVersion ?? 0),
+        attempt: Number(input.attempt ?? 0),
+        phase: String(input.phase ?? ''),
+        workKey: String(input.workKey ?? ''),
+        candidateSha256: String(input.candidateSha256 ?? ''),
+        provider: 'p',
+        model: 'm',
+        transcriptPath: String(input.transcriptPath ?? ''),
+        state: input.state,
+        detail: String(input.detail ?? ''),
+        createdAt: '',
+        settledAt: '',
+      } as SessionLinkRecord
+      links.set(record.childSessionId, record)
+      return record
+    },
+    settleSessionLink: (input: { childSessionId: string; state: SessionLinkRecord['state'] }) => {
+      const current = links.get(input.childSessionId)
+      if (current) links.set(input.childSessionId, { ...current, state: input.state })
+    },
+  } as unknown as SessionLineageStore
+}
+
+function promptEvent(text: string): AnyRecord {
+  return { type: 'user/message', data: { content: [{ type: 'text', text }] } }
+}
+
+function textEvent(text: string): AnyRecord {
+  return { type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } }
+}
+
+function turnEndEvent(kind = 'completed', message?: string): AnyRecord {
+  return {
+    type: 'turn/end',
+    data: { reason: { kind, ...(message ? { error: { message } } : {}) } },
+  }
+}
+
+function toolCallEvent(name: string): AnyRecord {
+  return { type: 'tool/call', data: { name } }
+}
+
+interface HostHelpers {
+  readonly sessions: Map<string, AnyRecord[]>
+  readonly disposed: string[]
+  readonly starts: AnyRecord[]
+  readonly emit: (childId: string, event: AnyRecord) => void
+}
+
+interface HostOptions {
+  readonly liveParent?: string
+  readonly parentResume?: 'ok' | 'fail' | 'owned' | 'none'
+  readonly parentDisposeThrows?: boolean
+  readonly existingChildren?: readonly string[]
+  readonly withSubagents?: boolean
+  readonly withSessionQuery?: boolean
+  readonly withSendMessage?: boolean
+  readonly withoutOn?: boolean
+  readonly eventsShape?: 'nonarray'
+  readonly headerId?: (id: string) => string
+  readonly observeDisposeThrows?: boolean
+  readonly interruptThrows?: boolean
+  readonly subagentsProvider?: 'spawn' | 'fork'
+  readonly sendMessage?:
+    'throw' | ((childId: string, content: AnyRecord[], emit: (event: AnyRecord) => void) => void)
+  readonly sendResult?: string
+  readonly activationResult?: (spec: AnyRecord, events: AnyRecord[]) => Promise<AnyRecord>
+  readonly activationFactory?: (spec: AnyRecord, helpers: HostHelpers) => Promise<unknown>
+  readonly activationDisposeThrows?: boolean
+}
+
+function host(options: HostOptions = {}) {
+  const parents = new Map<string, AnyRecord>()
+  const sessions = new Map<string, AnyRecord[]>()
+  const listeners = new Set<(session: unknown, event: unknown) => void>()
+  const starts: AnyRecord[] = []
+  const sends: Array<{ childId: string; content: AnyRecord[] }> = []
+  const creations: AnyRecord[] = []
+  const resumed: AnyRecord[] = []
+  const disposed: string[] = []
+  const interrupts: unknown[][] = []
+  let childSeq = 0
+
+  if (options.liveParent) {
+    parents.set(options.liveParent, fakeAgent(options.liveParent))
+    sessions.set(options.liveParent, [turnEndEvent()])
+  }
+  if (options.parentResume) sessions.set('session-biz', [turnEndEvent()])
+  for (const id of options.existingChildren ?? []) {
+    if (!sessions.has(id)) sessions.set(id, [])
+  }
+
+  const emit = (childId: string, event: AnyRecord): void => {
+    const list = sessions.get(childId) ?? []
+    const seq = typeof event.seq === 'number' && event.seq > 0 ? event.seq : list.length + 1
+    const record = { ...event, seq }
+    list.push(record)
+    sessions.set(childId, list)
+    for (const listener of listeners) listener(fakeAgent(childId), record)
+  }
+
+  const agents: AnyRecord = {
+    get: (id: string) => parents.get(id),
+    create: async (spec: AnyRecord) => {
+      creations.push(spec)
+      const id = String(spec.sessionId)
+      const agent = fakeAgent(id)
+      parents.set(id, agent)
+      return { agent, dispose: async () => disposed.push(id) }
+    },
+    ...(options.parentResume === 'none'
+      ? {}
+      : {
+          resume: async (spec: AnyRecord) => {
+            resumed.push(spec)
+            if (options.parentResume === 'fail') throw new Error('resume failed')
+            const id = String(spec.resumeSessionId)
+            const agent = fakeAgent(id)
+            parents.set(id, agent)
+            if (!sessions.has(id)) sessions.set(id, [turnEndEvent()])
+            return {
+              agent,
+              ...(options.parentResume === 'owned'
+                ? {
+                    dispose: async () => {
+                      disposed.push(id)
+                      if (options.parentDisposeThrows) throw new Error('parent dispose failed')
+                    },
+                  }
+                : {}),
+            }
+          },
+        }),
+  }
+
+  const sessionQuery = {
+    observeSession: async (id: string) => {
+      if (!sessions.has(id)) throw new Error('missing session')
+      return {
+        header: { id: options.headerId ? options.headerId(id) : id },
+        events: options.eventsShape === 'nonarray' ? null : [...(sessions.get(id) ?? [])],
+        dispose: async () => {
+          if (options.observeDisposeThrows) throw new Error('observe dispose failed')
+        },
+      }
+    },
+  }
+
+  const subagents: AnyRecord = {
+    provider: options.subagentsProvider ?? 'spawn',
+    startActivation: async (spec: AnyRecord) => {
+      starts.push(spec)
+      childSeq += 1
+      const childId = String(spec.childId)
+      if (options.activationFactory) {
+        return await options.activationFactory(spec, { sessions, disposed, starts, emit })
+      }
+      const events: AnyRecord[] = [promptEvent(String((spec.prompt as AnyRecord[])[0]?.text ?? ''))]
+      sessions.set(childId, events)
+      const result: Promise<AnyRecord> = options.activationResult
+        ? options.activationResult(spec, events)
+        : Promise.resolve({
+            output: [{ type: 'text', text: `child-${childSeq}` }],
+            stopReason: 'completed',
+          })
+      void result.then(
+        (value) => {
+          emit(
+            childId,
+            textEvent(String((value.output as AnyRecord[] | undefined)?.[0]?.text ?? '')),
+          )
+          emit(childId, turnEndEvent(value.stopReason === 'aborted' ? 'aborted' : 'completed'))
+        },
+        () => undefined,
+      )
+      return {
+        childId,
+        name: 'agent-1',
+        messageId: `m-${childSeq}`,
+        result,
+        dispose: async () => {
+          disposed.push(childId)
+          if (options.activationDisposeThrows) throw new Error('activation dispose failed')
+        },
+      }
+    },
+    ...(options.withSendMessage === false
+      ? {}
+      : {
+          sendMessage: async (_parent: unknown, childId: string, content: AnyRecord[]) => {
+            sends.push({ childId, content })
+            if (options.sendMessage === 'throw') throw new Error('send failed')
+            if (typeof options.sendMessage === 'function') {
+              options.sendMessage(childId, content, (event) => emit(childId, event))
+              return 'message-1'
+            }
+            emit(childId, promptEvent(String(content[0]?.text ?? '')))
+            emit(childId, textEvent(options.sendResult ?? `followup-${sends.length}`))
+            emit(childId, turnEndEvent())
+            return 'message-1'
+          },
+        }),
+    interrupt: (...args: unknown[]) => {
+      interrupts.push(args)
+      if (options.interruptThrows) throw new Error('interrupt failed')
+    },
+  }
+
+  const services: AnyRecord = {
+    agents,
+    permissionPresets: { set: () => undefined },
+    ...(options.withSessionQuery === false ? {} : { sessionQuery }),
+    ...(options.withSubagents === false ? {} : { subagents }),
+  }
+  const ctx: AnyRecord = {
+    get: (name: string) => services[name],
+    ...(options.withoutOn
+      ? {}
+      : {
+          on: (event: string, listener: (session: unknown, payload: unknown) => void) => {
+            if (event !== 'session/event') return () => undefined
+            listeners.add(listener)
+            return () => listeners.delete(listener)
+          },
+        }),
+  }
+  return { ctx, starts, sends, creations, resumed, disposed, interrupts, emit, sessions, parents }
+}
+
+let root = ''
+let config: ReturnType<typeof resolveConfig>
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'forgeloop-native-extra-'))
+  config = resolveConfig(
+    {
+      project: 'demo',
+      projectPath: root,
+      recordsRoot: join(root, '.forgeloop'),
+      owner: 'owner',
+      agent: { provider: 'p', model: 'm', timeoutSeconds: 30 },
+    },
+    root,
+  )
+})
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true })
+})
+
+function transcriptPath(name: string): string {
+  return join(root, 'sessions', `${name}.jsonl`)
+}
+
+function runner(fake: ReturnType<typeof host>, lineage?: SessionLineageStore): AgentRunner {
+  return new AgentRunner({
+    ctx: fake.ctx,
+    agent: config.agent,
+    config,
+    ...(lineage ? { lineage } : {}),
+  })
+}
+
+function runRequest(overrides: Partial<AgentRunRequest> = {}): AgentRunRequest {
+  return {
+    role: AGENT_PRODUCT,
+    cwd: root,
+    prompt: '分析需求',
+    permission: 'workspace-write',
+    transcriptPath: transcriptPath('analysis'),
+    source: 'dsh-session:session-biz:m-1',
+    workKey: 'analysis:req-1:v1',
+    attempt: 1,
+    phase: 'analysis',
+    reqId: 'req-1',
+    ...overrides,
+  }
+}
+
+function sendRequest(overrides: Partial<AgentRunRequest> = {}): AgentRunRequest {
+  return runRequest({ childSessionId: 'child-send', ...overrides })
+}
+
+describe('AgentRunner model selection', () => {
+  it('uses the host default model when the agent config leaves it empty', () => {
+    const runner = new AgentRunner({
+      ctx: {
+        defaultModel: { currentSelection: () => ({ provider: 'host', model: 'host-model' }) },
+      },
+      agent: { provider: '', model: '', timeoutSeconds: 30 },
+    })
+    expect(runner.resolveSelection()).toEqual({ provider: 'host', model: 'host-model' })
+  })
+
+  it('rejects when neither the config nor the host provides a model', () => {
+    const runner = new AgentRunner({
+      ctx: {},
+      agent: { provider: '', model: '', timeoutSeconds: 30 },
+    })
+    expect(() => runner.resolveSelection()).toThrow(/模型选择/)
+  })
+})
+
+describe('restrictToolNames', () => {
+  it('denies every registered tool when no allowlist is given', () => {
+    const restrict = vi.fn(() => () => undefined)
+    restrictToolNames(
+      { tools: { restrict } },
+      { schemas: () => [{ name: 'bash' }, { name: 'fs' }, {}] },
+    )
+    expect(restrict).toHaveBeenCalledWith({ deny: ['bash', 'fs'] })
+  })
+
+  it('keeps allowlisted tools and skips the host call when nothing is denied', () => {
+    const restrict = vi.fn(() => () => undefined)
+    restrictToolNames(
+      { tools: { restrict } },
+      { schemas: () => [{ name: 'bash' }, { name: 'fs' }] },
+      ['bash'],
+    )
+    expect(restrict).toHaveBeenCalledWith({ deny: ['fs'] })
+
+    restrict.mockClear()
+    restrictToolNames({ tools: { restrict } }, { schemas: () => [{ name: 'bash' }] }, ['bash'])
+    expect(restrict).not.toHaveBeenCalled()
+  })
+
+  it('refuses to run when the host has no restrict service', () => {
+    expect(() => restrictToolNames({}, { schemas: () => [{ name: 'bash' }] })).toThrow(
+      '工具限制服务',
+    )
+  })
+})
+
+describe('AgentRunner explicit child sessions', () => {
+  it('rejects an explicit child that does not exist instead of creating one', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    await expect(
+      runner(fake).run(runRequest({ childSessionId: 'session-fl-product-missing' })),
+    ).rejects.toThrow('不存在或不可续发')
+    expect(fake.starts).toHaveLength(0)
+    expect(fake.creations).toHaveLength(0)
+  })
+
+  it('sends a follow-up to an existing explicit child', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['session-fl-product-existing'],
+    })
+    const result = await runner(fake).run(
+      runRequest({ childSessionId: 'session-fl-product-existing' }),
+    )
+    expect(result.status).toBe('completed')
+    expect(result.text).toBe('followup-1')
+    expect(fake.sends[0]?.childId).toBe('session-fl-product-existing')
+    expect(fake.starts).toHaveLength(0)
+  })
+
+  it('treats a mismatched observed identity as a missing child', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-x'],
+      headerId: (id) => `other-${id}`,
+    })
+    await expect(runner(fake).run(runRequest({ childSessionId: 'child-x' }))).rejects.toThrow(
+      '不存在或不可续发',
+    )
+  })
+
+  it('ignores observation disposal failures when checking a child', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-y'],
+      observeDisposeThrows: true,
+    })
+    const result = await runner(fake).run(runRequest({ childSessionId: 'child-y' }))
+    expect(result.status).toBe('completed')
+  })
+
+  it('sends follow-up turns to an existing child opened with allowCreate', async () => {
+    const fake = host({ liveParent: 'session-biz', existingChildren: ['child-open'] })
+    const session = await runner(fake).open({
+      role: AGENT_DEV,
+      cwd: root,
+      permission: 'workspace-write',
+      sessionId: 'child-open',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    const result = await session.send({
+      prompt: 'again',
+      transcriptPath: transcriptPath('open-existing'),
+    })
+    expect(result.status).toBe('completed')
+    expect(fake.starts).toHaveLength(0)
+    expect(fake.sends).toHaveLength(1)
+  })
+})
+
+describe('AgentRunner reconciliation', () => {
+  it('marks an existing child without the dispatch marker as pending', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const lineage = fakeLineage()
+    const r = runner(fake, lineage)
+    const request = runRequest()
+    await r.run(request)
+    const childId = String(fake.starts[0]?.childId)
+    fake.sessions.set(childId, [])
+    const result = await r.run({
+      ...request,
+      transcriptPath: transcriptPath('reconcile'),
+    })
+    expect(result.status).toBe('error')
+    expect(result.reason).toContain('已存在但没有本次派发记录')
+    expect(fake.starts).toHaveLength(1)
+    expect(lineage.sessionLink(childId)?.state).toBe('pending_reconcile')
+  })
+
+  it('marks an unfinished dispatch as pending without replaying it', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationResult: () => new Promise(() => undefined),
+    })
+    const lineage = fakeLineage()
+    const r = runner(fake, lineage)
+    const request = runRequest({ timeoutMs: 20 })
+    const first = await r.run(request)
+    expect(first.status).toBe('timeout')
+    const childId = String(fake.starts[0]?.childId)
+    const second = await r.run({ ...request, transcriptPath: transcriptPath('unfinished') })
+    expect(second.status).toBe('error')
+    expect(second.reason).toContain('已有同一派发但回合未收口')
+    expect(fake.starts).toHaveLength(1)
+    expect(lineage.sessionLink(childId)?.state).toBe('pending_reconcile')
+  })
+})
+
+describe('AgentRunner follow-up results', () => {
+  it('maps an aborted child turn to aborted', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      sendMessage: (_childId, _content, emit) => {
+        emit(textEvent('partial'))
+        emit(turnEndEvent('aborted'))
+      },
+    })
+    const lineage = fakeLineage()
+    const result = await runner(fake, lineage).run(sendRequest())
+    expect(result.status).toBe('aborted')
+    expect(result.reason).toContain('被取消')
+    expect(lineage.sessionLink('child-send')?.state).toBe('aborted')
+  })
+
+  it('maps a provider error turn end to error with its detail', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      sendMessage: (_childId, _content, emit) => {
+        emit(textEvent('partial'))
+        emit(turnEndEvent('error', 'provider down'))
+      },
+    })
+    const lineage = fakeLineage()
+    const result = await runner(fake, lineage).run(sendRequest())
+    expect(result.status).toBe('error')
+    expect(result.reason).toContain('provider down')
+    expect(lineage.sessionLink('child-send')?.state).toBe('failed')
+  })
+
+  it('reports a completed turn with no text instead of success', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      sendMessage: (_childId, _content, emit) => emit(turnEndEvent('completed')),
+    })
+    const lineage = fakeLineage()
+    const result = await runner(fake, lineage).run(sendRequest())
+    expect(result.status).toBe('error')
+    expect(result.reason).toContain('没有产出可用文本')
+    expect(lineage.sessionLink('child-send')?.state).toBe('failed')
+  })
+
+  it('reports a host that cannot send follow-ups', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      withSendMessage: false,
+    })
+    await expect(runner(fake).run(sendRequest())).rejects.toThrow('没有 subagents.sendMessage')
+  })
+
+  it('wraps sendMessage failures instead of hanging', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      sendMessage: 'throw',
+    })
+    await expect(runner(fake).run(sendRequest())).rejects.toThrow('续发子 Agent child-send 失败')
+  })
+})
+
+describe('AgentRunner activation failures', () => {
+  it('rejects when the host returns no activation', async () => {
+    const fake = host({ liveParent: 'session-biz', activationFactory: async () => undefined })
+    await expect(runner(fake).run(runRequest({ workKey: 'activation-missing' }))).rejects.toThrow(
+      '没有返回 activation',
+    )
+    expect(fake.starts).toHaveLength(1)
+  })
+
+  it('wraps a generic startActivation failure', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationFactory: async () => {
+        throw new Error('host exploded')
+      },
+    })
+    await expect(runner(fake).run(runRequest({ workKey: 'activation-throw' }))).rejects.toThrow(
+      '启动原生子 Agent 失败：host exploded',
+    )
+  })
+
+  it('reports a duplicate child on a resumed session as a start failure', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationFactory: async () => {
+        throw new Error('child already exists')
+      },
+    })
+    const session = await runner(fake).resume({
+      role: AGENT_DEV,
+      sessionId: 'child-duplicate',
+      permission: 'workspace-write',
+      parentSessionId: 'session-biz',
+    })
+    await expect(
+      session.send({ prompt: 'resume', transcriptPath: transcriptPath('duplicate') }),
+    ).rejects.toThrow('启动原生子 Agent 失败：child already exists')
+  })
+})
+
+describe('AgentRunner activation results without child events', () => {
+  function activationOnlyFactory(
+    result: () => Promise<AnyRecord>,
+  ): NonNullable<HostOptions['activationFactory']> {
+    return async (spec) => ({
+      childId: String(spec.childId),
+      name: 'agent-1',
+      messageId: 'm-1',
+      result: result(),
+      dispose: async () => undefined,
+    })
+  }
+
+  it('uses the activation result output when no child events are observable', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationFactory: activationOnlyFactory(async () => ({
+        output: [{ type: 'text', text: 'from-result' }],
+        stopReason: 'completed',
+      })),
+    })
+    const path = transcriptPath('synthetic')
+    const result = await runner(fake).run(
+      runRequest({ workKey: 'synthetic-1', transcriptPath: path }),
+    )
+    expect(result.status).toBe('completed')
+    expect(result.text).toBe('from-result')
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it('maps a rejected activation result to an error', async () => {
+    const rejected = Promise.reject(new Error('activation failed'))
+    rejected.catch(() => undefined)
+    const fake = host({
+      liveParent: 'session-biz',
+      activationFactory: activationOnlyFactory(() => rejected),
+    })
+    const path = transcriptPath('synthetic-error')
+    const result = await runner(fake).run(
+      runRequest({ workKey: 'synthetic-2', transcriptPath: path }),
+    )
+    expect(result.status).toBe('error')
+    expect(result.reason).toContain('未正常完成：error')
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it('treats non-array session events as empty and falls back to the result', async () => {
+    const fake = host({ liveParent: 'session-biz', eventsShape: 'nonarray' })
+    const path = transcriptPath('synthetic-nonarray')
+    const result = await runner(fake).run(
+      runRequest({ workKey: 'synthetic-3', transcriptPath: path }),
+    )
+    expect(result.status).toBe('completed')
+    expect(result.text).toBe('child-1')
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it('reports a completed turn that never emitted a turn end', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationFactory: async (spec, helpers) => {
+        helpers.sessions.set(String(spec.childId), [promptEvent('child prompt')])
+        return {
+          childId: String(spec.childId),
+          name: 'agent-1',
+          messageId: 'm-1',
+          result: undefined,
+          dispose: async () => undefined,
+        }
+      },
+    })
+    const path = transcriptPath('no-turn-end')
+    const result = await runner(fake).run(
+      runRequest({
+        workKey: 'no-turn-end',
+        transcriptPath: path,
+        timeoutMs: 5_000,
+        idleTimeoutMs: 5_000,
+      }),
+    )
+    expect(result.status).toBe('error')
+    expect(result.reason).toContain('未给出结束原因')
+    expect(readFileSync(path, 'utf8')).toContain('user/message')
+  })
+
+  it('aborts while the activation is still being started', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationFactory: async (spec, helpers) => {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        return {
+          childId: String(spec.childId),
+          name: 'agent-1',
+          messageId: 'm-1',
+          result: new Promise(() => undefined),
+          dispose: async () => helpers.disposed.push(String(spec.childId)),
+        }
+      },
+    })
+    const controller = new AbortController()
+    const pending = runner(fake).run(
+      runRequest({
+        workKey: 'abort-activation',
+        signal: controller.signal,
+        timeoutMs: 5_000,
+      }),
+    )
+    setTimeout(() => controller.abort(), 10)
+    const result = await pending
+    expect(result.status).toBe('aborted')
+    expect(fake.disposed.length).toBeGreaterThan(0)
+  })
+
+  it('idles out an activation that makes no progress', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationResult: () => new Promise(() => undefined),
+    })
+    const result = await runner(fake).run(
+      runRequest({ workKey: 'idle-activation', idleTimeoutMs: 30 }),
+    )
+    expect(result.status).toBe('timeout')
+    expect(fake.disposed.length).toBeGreaterThan(0)
+  })
+
+  it('ignores activation disposal failures on timeout', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationResult: () => new Promise(() => undefined),
+      activationDisposeThrows: true,
+    })
+    const result = await runner(fake).run(runRequest({ timeoutMs: 20 }))
+    expect(result.status).toBe('timeout')
+    expect(fake.disposed.length).toBeGreaterThan(0)
+  })
+
+  it('collects tool calls from the child event stream', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationResult: async (_spec, events) => {
+        events.push(toolCallEvent('bash'))
+        return { output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }
+      },
+    })
+    const result = await runner(fake).run(
+      runRequest({ workKey: 'tool-calls', transcriptPath: transcriptPath('tool-calls') }),
+    )
+    expect(result.status).toBe('completed')
+    expect(result.toolCalls).toEqual(['bash'])
+  })
+})
+
+describe('AgentRunner waitForTurn paths', () => {
+  it('polls child events when the host has no event subscription', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-poll'],
+      withoutOn: true,
+    })
+    const result = await runner(fake).run(runRequest({ childSessionId: 'child-poll' }))
+    expect(result.status).toBe('completed')
+    expect(result.text).toBe('followup-1')
+  })
+
+  it('times out a follow-up that never ends and interrupts the child', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      interruptThrows: true,
+      sendMessage: (_childId, _content, emit) => emit(promptEvent('no end')),
+    })
+    const lineage = fakeLineage()
+    const result = await runner(fake, lineage).run(sendRequest({ timeoutMs: 20 }))
+    expect(result.status).toBe('timeout')
+    expect(result.reason).toContain('秒上限')
+    expect(fake.interrupts).toHaveLength(1)
+    expect(lineage.sessionLink('child-send')?.state).toBe('timeout')
+  })
+
+  it('aborts a follow-up when the caller stops', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      sendMessage: (_childId, _content, emit) => emit(promptEvent('no end')),
+    })
+    const controller = new AbortController()
+    const pending = runner(fake).run(sendRequest({ signal: controller.signal, timeoutMs: 5_000 }))
+    setTimeout(() => controller.abort(), 10)
+    const result = await pending
+    expect(result.status).toBe('aborted')
+    expect(fake.interrupts.length).toBeGreaterThan(0)
+  })
+
+  it('starts a follow-up that is already aborted', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      sendMessage: (_childId, _content, emit) => emit(promptEvent('no end')),
+    })
+    const controller = new AbortController()
+    controller.abort()
+    const result = await runner(fake).run(
+      sendRequest({ signal: controller.signal, timeoutMs: 5_000 }),
+    )
+    expect(result.status).toBe('aborted')
+  })
+
+  it('idles out a follow-up that keeps the child silent', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      sendMessage: (_childId, _content, emit) => emit(promptEvent('no end')),
+    })
+    const result = await runner(fake).run(sendRequest({ idleTimeoutMs: 30, timeoutMs: 5_000 }))
+    expect(result.status).toBe('timeout')
+    expect(fake.interrupts).toHaveLength(1)
+  })
+
+  it('survives an activity callback that throws', async () => {
+    const fake = host({ liveParent: 'session-biz', existingChildren: ['child-send'] })
+    const result = await runner(fake).run(
+      sendRequest({
+        onActivity: () => {
+          throw new Error('activity callback failed')
+        },
+      }),
+    )
+    expect(result.status).toBe('completed')
+  })
+})
+
+describe('AgentRunner activation activity', () => {
+  it('streams activity snapshots and tolerates callback failures', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      activationFactory: async (spec, helpers) => {
+        helpers.sessions.set(String(spec.childId), [promptEvent('child prompt')])
+        return {
+          childId: String(spec.childId),
+          name: 'agent-1',
+          messageId: 'm-1',
+          result: new Promise(() => undefined),
+          dispose: async () => undefined,
+        }
+      },
+    })
+    const snapshots: number[] = []
+    const result = await runner(fake).run(
+      runRequest({
+        workKey: 'activity-1',
+        timeoutMs: 1_100,
+        onActivity: (events) => {
+          snapshots.push(events.length)
+          throw new Error('activity callback failed')
+        },
+      }),
+    )
+    expect(result.status).toBe('timeout')
+    expect(snapshots.length).toBeGreaterThan(0)
+  })
+
+  it('skips empty activity snapshots', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      eventsShape: 'nonarray',
+      activationFactory: async (spec, helpers) => {
+        helpers.sessions.set(String(spec.childId), [promptEvent('child prompt')])
+        return {
+          childId: String(spec.childId),
+          name: 'agent-1',
+          messageId: 'm-1',
+          result: new Promise(() => undefined),
+          dispose: async () => undefined,
+        }
+      },
+    })
+    const snapshots: number[] = []
+    const result = await runner(fake).run(
+      runRequest({
+        workKey: 'activity-2',
+        timeoutMs: 1_100,
+        onActivity: (events) => snapshots.push(events.length),
+      }),
+    )
+    expect(result.status).toBe('timeout')
+    expect(snapshots).toHaveLength(0)
+  })
+})
+
+describe('AgentRunner open and resume requests', () => {
+  it('derives a deterministic child identity when open has no session id', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const r = runner(fake)
+    const withKey = await r.open({
+      role: AGENT_DEV,
+      cwd: root,
+      permission: 'workspace-write',
+      workKey: 'dev:open',
+      phase: 'implement',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    expect(withKey.sessionId).toMatch(/^session-fl-dev-[0-9a-f]{20}$/)
+    await withKey.send({ prompt: 'first', transcriptPath: transcriptPath('open-a') })
+    expect(fake.starts[0]?.childId).toBe(withKey.sessionId)
+
+    const noKey = await r.open({
+      role: AGENT_PRODUCT,
+      cwd: root,
+      permission: 'workspace-write',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    expect(noKey.sessionId).toMatch(/^session-fl-product-[0-9a-f]{20}$/)
+    await noKey.send({ prompt: 'second', transcriptPath: transcriptPath('open-b') })
+  })
+
+  it('resumes without a cwd using the configured project path', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const session = await runner(fake).resume({
+      role: AGENT_DEV,
+      sessionId: 'session-fl-dev-resume-a',
+      permission: 'workspace-write',
+      parentSessionId: 'session-biz',
+      workKey: 'dev:resume-a',
+      attempt: 2,
+      phase: 'implement',
+      candidateSha256: 'sha-a',
+      reqId: 'req-resume-a',
+    })
+    expect(session.sessionId).toBe('session-fl-dev-resume-a')
+    const result = await session.send({
+      prompt: 'resume',
+      transcriptPath: transcriptPath('resume-a'),
+    })
+    expect(result.status).toBe('completed')
+    expect(fake.starts[0]?.cwd).toBe(root)
+    expect(fake.starts[0]?.agentPreset).toBe('standard')
+    expect((session as unknown as { parentSessionId: string }).parentSessionId).toBe('session-biz')
+  })
+
+  it('honours an explicit cwd and preset when resuming', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const session = await runner(fake).resume({
+      role: AGENT_PRODUCT,
+      sessionId: 'child-resume-b',
+      permission: 'danger-full-access',
+      cwd: root,
+      presetId: 'custom-preset',
+      tools: 'none',
+      parentSessionId: 'session-biz',
+    })
+    await session.send({ prompt: 'resume', transcriptPath: transcriptPath('resume-b') })
+    expect(fake.starts[0]?.agentPreset).toBe('custom-preset')
+    expect(fake.starts[0]?.cwd).toBe(root)
+  })
+
+  it('falls back to the process cwd when no config offers a project path', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const r = new AgentRunner({
+      ctx: fake.ctx,
+      agent: { provider: 'p', model: 'm', timeoutSeconds: 5 },
+    })
+    const session = await r.resume({
+      role: AGENT_DEV,
+      sessionId: 'child-resume-c',
+      permission: 'workspace-write',
+      parentSessionId: 'session-biz',
+    })
+    await session.send({ prompt: 'resume', transcriptPath: transcriptPath('resume-c') })
+    expect(fake.starts[0]?.cwd).toBe(process.cwd())
+  })
+})
+
+describe('AgentRunner presets and names', () => {
+  it('maps every role to its native preset', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const r = runner(fake)
+    const roles: Array<{ role: AgentIdentity; tools?: 'none' | 'default' }> = [
+      { role: AGENT_ORCHESTRATOR },
+      { role: AGENT_PRODUCT },
+      { role: AGENT_PRODUCT, tools: 'none' },
+      { role: AGENT_DEV },
+      { role: AGENT_VERIFY },
+      { role: AGENT_OPS },
+    ]
+    for (const [index, entry] of roles.entries()) {
+      await r.run(
+        runRequest({
+          role: entry.role,
+          ...(entry.tools ? { tools: entry.tools } : {}),
+          workKey: `preset-${index}`,
+          transcriptPath: transcriptPath(`preset-${index}`),
+        }),
+      )
+    }
+    expect(fake.starts.map((start) => start.agentPreset)).toEqual([
+      'forgeloop-router',
+      'forgeloop-product',
+      'forgeloop-review',
+      'standard',
+      'forgeloop-verify',
+      'forgeloop-ops',
+    ])
+  })
+
+  it('sanitizes and bounds activation names', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const r = runner(fake)
+    await r.run(
+      runRequest({
+        role: AGENT_PRODUCT,
+        phase: 'review_阶段!',
+        workKey: 'name-1',
+        transcriptPath: transcriptPath('name-1'),
+      }),
+    )
+    const name = String(fake.starts[0]?.name)
+    expect(name).toMatch(/^[a-z0-9-]+$/)
+    expect(name.length).toBeLessThanOrEqual(32)
+
+    await r.run(
+      runRequest({
+        role: AGENT_DEV,
+        phase: 'x'.repeat(40),
+        workKey: 'name-2',
+        transcriptPath: transcriptPath('name-2'),
+      }),
+    )
+    expect(String(fake.starts[1]?.name)).toHaveLength(32)
+  })
+})
+
+describe('NativeSubagentSession lifecycle', () => {
+  it('closes idempotently and rejects further turns', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const session = await runner(fake).open({
+      role: AGENT_DEV,
+      cwd: root,
+      permission: 'workspace-write',
+      sessionId: 'child-close',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    await session.close()
+    await session.close()
+    const result = await session.send({
+      prompt: 'after close',
+      transcriptPath: transcriptPath('closed'),
+    })
+    expect(result.status).toBe('error')
+    expect(result.reason).toBe('会话已结束，不能继续投递回合')
+  })
+
+  it('resolves and releases the parent on ensureReady', async () => {
+    const fake = host({ parentResume: 'owned' })
+    const session = await runner(fake).open({
+      role: AGENT_DEV,
+      cwd: root,
+      permission: 'workspace-write',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    expect(session.ensureReady).toBeTypeOf('function')
+    await session.ensureReady?.()
+    expect(fake.resumed).toHaveLength(1)
+    expect(fake.disposed).toContain('session-biz')
+    expect(fake.starts).toHaveLength(0)
+  })
+
+  it('rejects ensureReady when the parent cannot be restored', async () => {
+    const fake = host({ parentResume: 'fail' })
+    const session = await runner(fake).open({
+      role: AGENT_DEV,
+      cwd: root,
+      permission: 'workspace-write',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    await expect(session.ensureReady?.()).rejects.toBeInstanceOf(ParentSessionError)
+  })
+
+  it('rejects ensureReady when the session has no originating parent', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const session = await runner(fake).open({
+      role: AGENT_DEV,
+      cwd: root,
+      permission: 'workspace-write',
+    })
+    await expect(session.ensureReady?.()).rejects.toMatchObject({ code: 'parent_missing' })
+  })
+
+  it('releases a resumed parent even when its dispose fails', async () => {
+    const fake = host({ parentResume: 'owned', parentDisposeThrows: true })
+    const result = await runner(fake).run(runRequest())
+    expect(result.status).toBe('completed')
+    expect(fake.disposed).toContain('session-biz')
+  })
+})
+
+describe('AgentRunner host surface variants', () => {
+  it('runs without a sessionQuery service', async () => {
+    const fake = host({ liveParent: 'session-biz', withSessionQuery: false })
+    const result = await runner(fake).run(
+      runRequest({ workKey: 'no-session-query', transcriptPath: transcriptPath('no-query') }),
+    )
+    expect(result.status).toBe('completed')
+    expect(result.text).toBe('child-1')
+  })
+
+  it('runs without a lineage store', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const result = await runner(fake).run(
+      runRequest({ workKey: 'no-lineage', transcriptPath: transcriptPath('no-lineage') }),
+    )
+    expect(result.status).toBe('completed')
+  })
+})

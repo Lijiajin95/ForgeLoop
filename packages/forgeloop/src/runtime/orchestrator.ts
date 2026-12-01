@@ -94,6 +94,11 @@ export class SessionOrchestrator {
         ),
         signal: input.signal,
         tools: 'none',
+        source: input.requirement.source,
+        workKey: `router:${input.requirement.reqId}`,
+        reqId: input.requirement.reqId,
+        attempt: 1,
+        phase: 'routing',
       })
     } catch (error) {
       return {

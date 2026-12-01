@@ -355,6 +355,9 @@ export class OpsMonitor {
         timeoutMs: this.config.agent.timeoutSeconds * 1000,
         transcriptPath,
         allowTools: OPS_ARTIFACT_TOOL_NAMES,
+        workKey: `ops-monitor:${this.config.project}:${stamp(started)}`,
+        attempt: 1,
+        phase: 'ops-monitor',
         ...(signal ? { signal } : {}),
       })
     } catch (error) {

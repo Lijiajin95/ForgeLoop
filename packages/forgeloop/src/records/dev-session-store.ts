@@ -18,16 +18,27 @@ export class DevSessionStore extends ReliabilityStore {
     project: string
     workspace: string
     now: string
+    sessionKind?: 'native' | 'legacy' | undefined
+    handoffFrom?: string | undefined
   }): DevSessionRecord {
     this.db
       .prepare(
-        `INSERT INTO dev_sessions (session_id, project, workspace, state, created_at, updated_at)
-         VALUES (?, ?, ?, 'idle', ?, ?)
+        `INSERT INTO dev_sessions
+           (session_id, project, workspace, state, session_kind, handoff_from, created_at, updated_at)
+         VALUES (?, ?, ?, 'idle', ?, ?, ?, ?)
          ON CONFLICT(session_id) DO UPDATE SET
            workspace = excluded.workspace,
            updated_at = excluded.updated_at`,
       )
-      .run(input.sessionId, input.project, input.workspace, input.now, input.now)
+      .run(
+        input.sessionId,
+        input.project,
+        input.workspace,
+        input.sessionKind ?? 'native',
+        input.handoffFrom ?? '',
+        input.now,
+        input.now,
+      )
     const session = this.devSession(input.sessionId)
     if (!session) throw new RuleViolationError(`研发会话 ${input.sessionId} 写入后不可读`)
     return session
@@ -56,6 +67,7 @@ export class DevSessionStore extends ReliabilityStore {
       summaryPath?: string
       lastReqId?: string
       leaseRequestId?: string
+      parentSessionId?: string
       updatedAt: string
     },
   ): void {
@@ -68,6 +80,7 @@ export class DevSessionStore extends ReliabilityStore {
       ['summary_path', patch.summaryPath],
       ['last_req_id', patch.lastReqId],
       ['lease_request_id', patch.leaseRequestId],
+      ['parent_session_id', patch.parentSessionId],
     ] as const) {
       if (value === undefined) continue
       fields.push(`${column} = ?`)
@@ -265,6 +278,9 @@ function devSessionFromRow(row: Row): DevSessionRecord {
     summaryPath: text(row, 'summary_path'),
     lastReqId: text(row, 'last_req_id'),
     leaseRequestId: text(row, 'lease_request_id'),
+    sessionKind: text(row, 'session_kind') === 'native' ? 'native' : 'legacy',
+    parentSessionId: text(row, 'parent_session_id'),
+    handoffFrom: text(row, 'handoff_from'),
     createdAt: text(row, 'created_at'),
     updatedAt: text(row, 'updated_at'),
   }

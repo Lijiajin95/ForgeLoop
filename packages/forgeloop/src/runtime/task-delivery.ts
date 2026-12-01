@@ -229,6 +229,11 @@ export class TaskDelivery {
       timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
       transcriptPath: join(taskDir, 'dev.jsonl'),
       signal,
+      source: requirement.source,
+      workKey: `legacy-task:${requirement.reqId}:v${plan.planVersion}:${task.taskId}`,
+      attempt: 1,
+      reqId: requirement.reqId,
+      phase: 'legacy-dev',
       onActivity: (events) => {
         this.deps.repo.heartbeatTaskRun({
           requirementId: requirement.reqId,
@@ -328,6 +333,11 @@ export class TaskDelivery {
       transcriptPath: join(taskDir, 'review.jsonl'),
       signal,
       tools: 'none',
+      source: requirement.source,
+      workKey: `legacy-review:${requirement.reqId}:v${plan.planVersion}:${task.taskId}`,
+      attempt: 1,
+      reqId: requirement.reqId,
+      phase: 'legacy-review',
     })
     this.deps.charge(requirement.reqId, reviewStarted)
     if (reviewRun.status !== 'completed') {

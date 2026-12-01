@@ -124,13 +124,25 @@ export class LegacyVerification {
   > {
     const dir = verificationPlanDir(this.deps.config, input.reqId, input.plan.planVersion)
     mkdirSync(dir, { recursive: true })
-    const session = await this.deps.openAgent({
-      role: AGENT_VERIFY,
-      cwd: this.deps.config.projectPath,
-      permission: 'workspace-write',
-      allowTools: [VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL],
-      reqId: input.reqId,
-    })
+    let session: AgentSession
+    try {
+      session = await this.deps.openAgent({
+        role: AGENT_VERIFY,
+        cwd: this.deps.config.projectPath,
+        permission: 'workspace-write',
+        allowTools: [VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL],
+        reqId: input.reqId,
+        source: input.requirement.source,
+        workKey: `verify-session:${input.reqId}:v${input.plan.planVersion}`,
+        phase: 'verify',
+      })
+    } catch (error) {
+      const detail = `测试方案未取得可用结果：${errorMessage(error)}`
+      return {
+        ok: false,
+        result: { state: 'block', detail, blocking: [detail], verification: null },
+      }
+    }
     const started = Date.now()
     let plan: VerificationPlan
     try {

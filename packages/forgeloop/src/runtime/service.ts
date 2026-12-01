@@ -71,7 +71,6 @@ import { SqliteRequirementQueueStore } from '../records/requirement-queue.js'
 import { IssueStore } from '../records/issues.js'
 import {
   AgentRunner,
-  sessionFromRunner,
   type AgentOpenRequest,
   type AgentResumeRequest,
   type AgentSession,
@@ -113,25 +112,16 @@ export interface AgentLike {
   resume?(request: AgentResumeRequest): Promise<AgentSession>
 }
 
-function hasService(ctx: Record<string, unknown>, name: string): boolean {
-  const getter = ctx.get
-  const value: unknown =
-    typeof getter === 'function' ? Reflect.apply(getter, ctx, [name]) : ctx[name]
-  return value !== undefined && value !== null
-}
-
 export interface RuntimeOptions {
   readonly ctx: Record<string, unknown>
   readonly config: ForgeLoopConfig
   readonly now?: () => Date
   readonly runner?: AgentLike
-  readonly subagent?: SubagentExecutor
   readonly formalTest?: typeof runFormalTest
 }
 
 import { directorySummaryOf, existingPackageNames, planReviewBlocking } from './service-helpers.js'
 
-import { DshSubagentExecutor, type SubagentExecutor } from './subagent-executor.js'
 import { AnalysisQueue, analysisModeOf } from './analysis-queue.js'
 
 export class ForgeLoopRuntime {
@@ -143,7 +133,6 @@ export class ForgeLoopRuntime {
    */
   coordinatorOwner = true
   readonly runner: AgentLike
-  readonly subagent: SubagentExecutor | undefined
   readonly ops: OpsRuntime
   readonly requirementQueue: RequirementQueue
   readonly analysisQueue: AnalysisQueue
@@ -196,12 +185,12 @@ export class ForgeLoopRuntime {
     this.issues = new IssueStore(this.repo.db)
     this.runner =
       options.runner ??
-      new AgentRunner({ ctx: options.ctx, agent: this.config.agent, config: this.config })
-    this.subagent =
-      options.subagent ??
-      (hasService(options.ctx, 'subagents')
-        ? new DshSubagentExecutor({ ctx: options.ctx })
-        : undefined)
+      new AgentRunner({
+        ctx: options.ctx,
+        agent: this.config.agent,
+        config: this.config,
+        lineage: this.repo.lineage,
+      })
     this.ops = new OpsRuntime({
       config: this.config,
       repo: this.repo,
@@ -298,24 +287,6 @@ export class ForgeLoopRuntime {
         this.charge(reqId, started)
       },
       runner: this.runner,
-      ...(this.subagent === undefined ? {} : { subagent: this.subagent }),
-      selection: () => {
-        const agent = this.config.agent
-        if (agent.provider && agent.model) {
-          return { provider: agent.provider, model: agent.model }
-        }
-        const resolve: unknown = Reflect.get(this.runner, 'resolveSelection')
-        if (typeof resolve === 'function') {
-          const resolved: unknown = Reflect.apply(resolve, this.runner, [])
-          const record = asRecord(resolved)
-          if (typeof record?.provider === 'string' && typeof record.model === 'string') {
-            return { provider: record.provider, model: record.model }
-          }
-        }
-        throw new Error(
-          '没有可用的模型选择：请在插件配置 agent.provider/agent.model 指定，或确保宿主提供默认模型',
-        )
-      },
       existingPackages: () => this.existingPackages(),
       reviewPlan: async (requirement, analysis, plan, signal) =>
         await this.reviewPlan(requirement, analysis, plan, signal),
@@ -726,19 +697,29 @@ ${answer}`
       )
     }
     const reviewVersion = this.repo.nextReviewVersion(input.reqId)
-    const result = await this.runner.run({
-      role: AGENT_PRODUCT,
-      cwd: this.config.projectPath,
-      prompt: requirementReviewPrompt(requirement, analysis),
-      permission: 'workspace-write',
-      timeoutMs: this.config.agent.timeoutSeconds * 1000,
-      transcriptPath: join(
-        sessionsDir(this.config),
-        `${input.reqId}-v${analysis.analysisVersion}-review-r${reviewVersion}.jsonl`,
-      ),
-      tools: 'none',
-      ...(input.signal ? { signal: input.signal } : {}),
-    })
+    let result: Awaited<ReturnType<AgentRunner['run']>>
+    try {
+      result = await this.runner.run({
+        role: AGENT_PRODUCT,
+        cwd: this.config.projectPath,
+        prompt: requirementReviewPrompt(requirement, analysis),
+        permission: 'workspace-write',
+        timeoutMs: this.config.agent.timeoutSeconds * 1000,
+        transcriptPath: join(
+          sessionsDir(this.config),
+          `${input.reqId}-v${analysis.analysisVersion}-review-r${reviewVersion}.jsonl`,
+        ),
+        tools: 'none',
+        source: requirement.source,
+        workKey: `review:manual:${input.reqId}`,
+        attempt: reviewVersion,
+        phase: 'review',
+        reqId: input.reqId,
+        ...(input.signal ? { signal: input.signal } : {}),
+      })
+    } catch (error) {
+      return fail('review_failed', `需求评审未完成：${errorMessage(error)}`)
+    }
     if (result.status !== 'completed') {
       return fail('review_failed', `需求评审未完成：${result.reason}`)
     }
@@ -1295,10 +1276,10 @@ ${answer}`
 
   readonly progress = new ProgressTracker()
   private async openAgent(request: AgentOpenRequest): Promise<AgentSession> {
-    const session =
-      typeof this.runner.open === 'function'
-        ? await this.runner.open(request)
-        : sessionFromRunner(this.runner, request)
+    if (typeof this.runner.open !== 'function') {
+      throw new Error('宿主运行器没有原生子 Agent open 入口；拒绝用顶层角色会话冒充研发会话')
+    }
+    const session = await this.runner.open(request)
     return withProgressTracking(session, request.reqId, this.progress)
   }
 
@@ -1530,21 +1511,37 @@ ${answer}`
   private impactExplainAgent(reqId: string): ImpactExplainAgent {
     return {
       run: async (request): Promise<ImpactExplainAgentResponse> => {
-        const result = await this.runner.run({
-          role: AGENT_PRODUCT,
-          cwd: this.config.projectPath,
-          prompt: request.prompt,
-          permission: 'workspace-write',
-          timeoutMs: this.config.agent.timeoutSeconds * 1000,
-          transcriptPath: join(sessionsDir(this.config), `${reqId}-impact-${randomUUID()}.jsonl`),
-          tools: 'none',
-        })
-        return {
-          status: result.status,
-          text: result.text,
-          reason: result.reason,
-          sessionId: result.sessionId,
-          toolCalls: result.toolCalls,
+        const requirement = this.repo.getRequirement(reqId)
+        try {
+          const result = await this.runner.run({
+            role: AGENT_PRODUCT,
+            cwd: this.config.projectPath,
+            prompt: request.prompt,
+            permission: 'workspace-write',
+            timeoutMs: this.config.agent.timeoutSeconds * 1000,
+            transcriptPath: join(sessionsDir(this.config), `${reqId}-impact-${randomUUID()}.jsonl`),
+            tools: 'none',
+            ...(requirement?.source ? { source: requirement.source } : {}),
+            workKey: `impact:${reqId}`,
+            attempt: 1,
+            phase: 'impact',
+            reqId,
+          })
+          return {
+            status: result.status,
+            text: result.text,
+            reason: result.reason,
+            sessionId: result.sessionId,
+            toolCalls: result.toolCalls,
+          }
+        } catch (error) {
+          return {
+            status: 'error',
+            text: '',
+            reason: errorMessage(error),
+            sessionId: '',
+            toolCalls: [],
+          }
         }
       },
     }
@@ -1802,6 +1799,11 @@ ${answer}`
         transcriptPath: transcript,
         signal,
         tools: 'none',
+        source: requirement.source,
+        workKey: `plan-review:${requirement.reqId}:v${plan.planVersion}`,
+        attempt,
+        phase: 'plan-review',
+        reqId: requirement.reqId,
       })
       this.charge(requirement.reqId, started)
       if (result.status !== 'completed') {

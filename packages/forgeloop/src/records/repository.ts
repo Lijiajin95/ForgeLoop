@@ -19,6 +19,7 @@ import { BusinessContextStore } from './business-context-store.js'
 import { LibraryStore, type LibrarySyncEntry } from './library-store.js'
 import { LibraryRebuildStore } from './library-rebuild-store.js'
 import { ClarificationStore } from './clarification-store.js'
+import { SessionLineageStore } from './session-lineage-store.js'
 import type { TaskPlan, TaskPlanApproval } from '../domain/task-plan.js'
 import { validateTaskPlan } from '../domain/task-plan.js'
 import type { FailureRound } from '../domain/counting.js'
@@ -101,6 +102,7 @@ export class Repository extends DevSessionStore {
   readonly libraryStore = new LibraryStore(this.db)
   readonly libraryRebuildStore = new LibraryRebuildStore(this.db)
   readonly clarificationStore = new ClarificationStore(this.db)
+  readonly lineage = new SessionLineageStore(this.db)
 
   close(): void {
     this.db.close()

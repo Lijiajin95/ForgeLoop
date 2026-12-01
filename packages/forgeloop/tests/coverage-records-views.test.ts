@@ -857,6 +857,7 @@ describe('requirement detail extras', () => {
       changeImpact: { kind: 'none', changed: [] },
       traceability: [],
       reviews: [],
+      sessionLineage: [],
       assumptionResults: [],
       changeImpactHistory: [],
       specCheck: null,
@@ -1065,6 +1066,7 @@ describe('requirement detail extras', () => {
       installableDeliveryStore: { latest: () => null },
       analysisAttempts: () => [],
       verificationAttempts: () => [],
+      lineage: { sessionLinksForRequirement: () => [] },
     })
 
     const extras = requirementDetailExtras(stub, 'req-gap')

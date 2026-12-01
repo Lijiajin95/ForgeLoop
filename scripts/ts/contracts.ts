@@ -438,6 +438,55 @@ function checkSessionSurface(contract: any): void {
   for (const event of clientEvents) {
     if (!events.includes(event)) fail(`client.js 注册了 events.ts 未声明的事件 ${event}`)
   }
+  checkSubagentSurface(contract)
+}
+
+function checkSubagentSurface(contract: any): void {
+  const surface = contract?.subagent_surface
+  if (typeof surface !== 'object' || surface === null) {
+    fail('subagent_surface 缺失')
+    return
+  }
+  const runner = readFileSync(join(ROOT, 'packages/forgeloop/src/runtime/agent-runner.ts'), 'utf8')
+  const parent = readFileSync(
+    join(ROOT, 'packages/forgeloop/src/runtime/parent-session.ts'),
+    'utf8',
+  )
+  const agents = readFileSync(join(ROOT, 'packages/forgeloop/src/domain/agents.ts'), 'utf8')
+  const db = readFileSync(join(ROOT, 'packages/forgeloop/src/records/db.ts'), 'utf8')
+  if (typeof surface.provider !== 'string' || !runner.includes(`'${surface.provider}'`)) {
+    fail(`subagent_surface.provider 未出现在 agent-runner.ts：${String(surface.provider)}`)
+  }
+  if (typeof surface.delivery !== 'string' || !runner.includes(`delivery: '${surface.delivery}'`)) {
+    fail(`subagent_surface.delivery 未出现在 agent-runner.ts：${String(surface.delivery)}`)
+  }
+  if (
+    typeof surface.auto_parent_prefix !== 'string' ||
+    !parent.includes(`session-fl-parent-`) ||
+    !parent.includes(surface.auto_parent_prefix)
+  ) {
+    fail('subagent_surface.auto_parent_prefix 与 parent-session.ts 不一致')
+  }
+  if (!Array.isArray(surface.source_prefixes)) fail('subagent_surface.source_prefixes 缺失')
+  for (const prefix of surface.source_prefixes) {
+    if (typeof prefix !== 'string' || !parent.includes(prefix.replace(/-$/, ''))) {
+      fail(`subagent_surface.source_prefixes 与 parent-session.ts 不一致：${String(prefix)}`)
+    }
+  }
+  if (typeof surface.presets !== 'object' || surface.presets === null) {
+    fail('subagent_surface.presets 缺失')
+  }
+  for (const [role, preset] of Object.entries(surface.presets)) {
+    if (typeof preset !== 'string' || !agents.includes(`'${preset}'`)) {
+      fail(`subagent_surface.presets.${role} 未出现在 domain/agents.ts：${String(preset)}`)
+    }
+  }
+  if (!Array.isArray(surface.tables)) fail('subagent_surface.tables 缺失')
+  for (const table of surface.tables) {
+    if (typeof table !== 'string' || !db.includes(`CREATE TABLE IF NOT EXISTS ${table}`)) {
+      fail(`subagent_surface.tables 未出现在 db.ts：${String(table)}`)
+    }
+  }
 }
 
 /**

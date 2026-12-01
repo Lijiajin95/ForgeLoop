@@ -7,7 +7,6 @@ import { BUSINESS_CONTEXT_DOC } from '../src/domain/analysis.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { ParentSessionError } from '../src/runtime/parent-session.js'
-import type { SubagentRunRequest, SubagentRunResult } from '../src/runtime/subagent-executor.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
 
 const SOURCE = 'dsh-session:session-business-1:message-1'
@@ -37,18 +36,13 @@ const REVIEW = JSON.stringify({
 let project = ''
 const roots: string[] = []
 
-interface FakeSubagent {
-  runs: SubagentRunRequest[]
-  failed: number
+interface FakeRunner {
+  runs: AgentRunRequest[]
 }
 
-function runtimeWith(
-  subagentFailure = false,
-  options: { recoverText?: string; script?: Array<'invalid' | 'aborted'> } = {},
-): {
+function runtimeWith(runnerFailure = ''): {
   runtime: ForgeLoopRuntime
-  subagent: FakeSubagent & { recovered: string[] }
-  runnerCalls: AgentRunRequest[]
+  runner: FakeRunner
 } {
   project = mkdtempSync(join(tmpdir(), 'forgeloop-subagent-analysis-'))
   roots.push(project)
@@ -66,79 +60,28 @@ function runtimeWith(
     },
     project,
   )
-  const runs: SubagentRunRequest[] = []
-  let failed = 0
-  const recovered: string[] = []
-  const subagent = {
-    async recover(input: { childSessionId: string }): Promise<SubagentRunResult | undefined> {
-      recovered.push(input.childSessionId)
-      if (options.recoverText === undefined) return undefined
-      return {
-        status: 'completed',
-        text: options.recoverText,
-        childSessionId: input.childSessionId,
-        provider: '',
-        model: '',
-        reason: '',
-        durationMs: 0,
-        toolCalls: [],
-      }
-    },
-    async run(request: SubagentRunRequest): Promise<SubagentRunResult> {
+  const runs: AgentRunRequest[] = []
+  const runner = {
+    async run(request: AgentRunRequest): Promise<AgentRunResult> {
       runs.push(request)
-      request.onStart?.(`session-fl-product-${request.phase}-${request.attempt}`)
-      if (subagentFailure) {
-        failed += 1
-        throw new ParentSessionError('parent_unavailable', '原业务会话当前没有活 Agent')
+      if (runnerFailure) {
+        throw new ParentSessionError('parent_unavailable', runnerFailure)
       }
-      const step = request.phase === 'analysis' ? options.script?.shift() : undefined
-      if (step === 'aborted') {
-        return {
-          status: 'aborted',
-          text: '',
-          childSessionId: `session-fl-product-analysis-${request.attempt}`,
-          provider: request.provider,
-          model: request.model,
-          reason: '后台子 Agent 因停止请求被取消；回合未正常完成',
-          durationMs: 1,
-          toolCalls: [],
-        }
-      }
-      const text =
-        request.phase === 'review'
-          ? REVIEW
-          : step === 'invalid'
-            ? '{"goal":"缺少结构化规格"}'
-            : withPromptRequirementSource(request.prompt, ANALYSIS)
+      const phase = request.phase ?? ''
       return {
         status: 'completed',
-        text,
-        childSessionId: `session-fl-product-${request.phase}-${request.attempt}`,
-        provider: request.provider,
-        model: request.model,
+        text: phase === 'review' ? REVIEW : withPromptRequirementSource(request.prompt, ANALYSIS),
+        sessionId: `session-fl-product-${phase}-${request.attempt ?? 1}`,
         reason: '',
+        transcriptPath: request.transcriptPath,
         durationMs: 1,
         toolCalls: [],
       }
     },
   }
-  const runnerCalls: AgentRunRequest[] = []
-  const runner = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      runnerCalls.push(request)
-      throw new Error('业务会话来源不应再使用顶层 runner')
-    },
-  }
   return {
-    runtime: new ForgeLoopRuntime({ ctx: {}, config, runner, subagent }),
-    subagent: {
-      runs,
-      recovered,
-      get failed() {
-        return failed
-      },
-    },
-    runnerCalls,
+    runtime: new ForgeLoopRuntime({ ctx: {}, config, runner }),
+    runner: { runs },
   }
 }
 
@@ -174,29 +117,28 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-describe('business-session analysis uses native subagents', () => {
-  it('runs analysis and independent review as caller-delivery children and records both child ids', async () => {
-    const { runtime, subagent, runnerCalls } = runtimeWith()
+describe('business-session analysis delegates to the native runner', () => {
+  it('passes the originating session, work key and attempt to analysis and review', async () => {
+    const { runtime, runner } = runtimeWith()
     const reqId = submit(runtime)
     const outcome = await drain(runtime, reqId)
 
     expect(outcome.state).toBe('done')
-    expect(runnerCalls).toHaveLength(0)
-    expect(subagent.runs.map((run) => run.phase)).toEqual(['analysis', 'review'])
-    expect(subagent.runs[0]).toMatchObject({
-      parentSessionId: 'session-business-1',
-      reqId,
-      requirementVersion: 1,
+    expect(runner.runs).toHaveLength(2)
+    expect(runner.runs[0]).toMatchObject({
+      role: 'product',
+      source: SOURCE,
+      workKey: `analysis:${reqId}:v1`,
       attempt: 1,
       phase: 'analysis',
-      provider: 'opencode-go',
-      model: 'deepseek-v4.1-flash',
     })
-    expect(subagent.runs[1]).toMatchObject({
-      parentSessionId: 'session-business-1',
-      reqId,
+    expect(runner.runs[1]).toMatchObject({
+      role: 'product',
+      source: SOURCE,
       phase: 'review',
+      tools: 'none',
     })
+    expect(runner.runs[1]?.workKey).toContain(`review:auto:${reqId}:v1`)
     const attempts = runtime.repo.analysisAttempts(reqId, 1)
     expect(attempts).toHaveLength(1)
     expect(attempts[0]?.childSessionId).toBe('session-fl-product-analysis-1')
@@ -207,109 +149,16 @@ describe('business-session analysis uses native subagents', () => {
   })
 
   it('keeps the request and the concrete reason when the parent session is unavailable', async () => {
-    const { runtime, subagent, runnerCalls } = runtimeWith(true)
+    const { runtime, runner } = runtimeWith('原业务会话当前没有活 Agent')
     const reqId = submit(runtime)
     const outcome = await drain(runtime, reqId)
 
     expect(outcome.state).toBe('failed')
-    expect(subagent.failed).toBe(1)
-    expect(runnerCalls).toHaveLength(0)
+    expect(runner.runs).toHaveLength(1)
     const requirement = runtime.repo.getRequirement(reqId)
     expect(requirement?.status).toBe('analysis_failed')
     expect(requirement?.blockedReason ?? '').toContain('原业务会话当前没有活 Agent')
     expect(runtime.repo.analysisAttempts(reqId, 1)).toHaveLength(1)
     expect(runtime.repo.analysisAttempts(reqId, 1)[0]?.failureKind).toBe('transient')
-  })
-})
-
-describe('host restart recovery', () => {
-  it('reuses a completed child result instead of calling the model again', async () => {
-    const recoveredPrompt = '### 版本 1（owner）\n门店订单列表支持按状态筛选\n\n'
-    const { runtime, subagent, runnerCalls } = runtimeWith(false, {
-      recoverText: withPromptRequirementSource(recoveredPrompt, ANALYSIS),
-    })
-    const reqId = submit(runtime)
-    runtime.repo.subagentRuns.start({
-      runId: 'session-fl-product-recovered',
-      reqId,
-      requirementVersion: 1,
-      phase: 'analysis',
-      attempt: 1,
-      parentSessionId: 'session-business-1',
-      provider: 'opencode-go',
-      model: 'deepseek-v4.1-flash',
-      startedAt: new Date().toISOString(),
-    })
-    const outcome = await drain(runtime, reqId)
-    expect(outcome.state).toBe('done')
-    expect(subagent.recovered).toEqual(['session-fl-product-recovered'])
-    expect(subagent.runs.filter((run) => run.phase === 'analysis')).toHaveLength(0)
-    expect(runnerCalls).toHaveLength(0)
-    const attempts = runtime.repo.analysisAttempts(reqId, 1)
-    expect(attempts).toHaveLength(1)
-    expect(attempts[0]?.childSessionId).toBe('session-fl-product-recovered')
-    expect(runtime.repo.subagentRuns.list(reqId)[0]?.status).toBe('recovered')
-  })
-
-  it('marks an unrecoverable child interrupted and records the retry attempt', async () => {
-    const { runtime, subagent } = runtimeWith(false, {})
-    const reqId = submit(runtime)
-    runtime.repo.subagentRuns.start({
-      runId: 'session-fl-product-crashed',
-      reqId,
-      requirementVersion: 1,
-      phase: 'analysis',
-      attempt: 1,
-      parentSessionId: 'session-business-1',
-      provider: 'opencode-go',
-      model: 'deepseek-v4.1-flash',
-      startedAt: new Date().toISOString(),
-    })
-    const outcome = await drain(runtime, reqId)
-    expect(outcome.state).toBe('done')
-    expect(subagent.recovered).toEqual(['session-fl-product-crashed'])
-    expect(subagent.runs.length).toBeGreaterThan(0)
-    const runs = runtime.repo.subagentRuns.list(reqId)
-    expect(runs[0]?.status).toBe('interrupted')
-    const attempts = runtime.repo.analysisAttempts(reqId, 1)
-    expect(attempts[0]?.outcome).toBe('failed')
-    expect(attempts[0]?.failureKind).toBe('transient')
-  })
-
-  it('requeues a claimed analysis request after a host restart', async () => {
-    const { runtime } = runtimeWith()
-    const reqId = submit(runtime)
-    const claimed = runtime.repo.claimNextRequest('dead-host', new Date().toISOString())
-    expect(claimed?.action).toBe('analyze')
-    runtime.recoverInterrupted(new Date().toISOString())
-    const requirement = runtime.repo.getRequirement(reqId)
-    expect(requirement?.status).toBe('analysis_failed')
-    expect(requirement?.blockedReason ?? '').toContain('待核对')
-  })
-})
-
-describe('directed correction and cancel through the native subagent path', () => {
-  it('corrects a structural failure once and then settles', async () => {
-    const { runtime, subagent } = runtimeWith(false, { script: ['invalid'] })
-    const reqId = submit(runtime)
-    const outcome = await drain(runtime, reqId)
-    expect(outcome.state).toBe('done')
-    const analysisRuns = subagent.runs.filter((run) => run.phase === 'analysis')
-    expect(analysisRuns).toHaveLength(2)
-    expect(analysisRuns[1]?.prompt).toContain('上一次输出')
-    const attempts = runtime.repo.analysisAttempts(reqId, 1)
-    expect(attempts).toHaveLength(2)
-    expect(attempts[0]?.outcome).toBe('failed')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('specified')
-  })
-
-  it('records a cancelled child as a transient analysis failure', async () => {
-    const { runtime } = runtimeWith(false, { script: ['aborted'] })
-    const reqId = submit(runtime)
-    const outcome = await drain(runtime, reqId)
-    expect(outcome.state).toBe('failed')
-    const requirement = runtime.repo.getRequirement(reqId)
-    expect(requirement?.status).toBe('analysis_failed')
-    expect(requirement?.blockedReason ?? '').toContain('取消')
   })
 })

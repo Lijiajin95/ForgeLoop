@@ -47,6 +47,8 @@ export interface RequirementDetailExtras {
   readonly analysisActivity: readonly AnalysisAttemptView[]
   /** 验证阶段：按候选与尝试排列的验证记录，含结论、失败分类与阻塞原因。 */
   readonly verificationActivity: readonly VerificationAttemptView[]
+  /** 原生子 Agent 的父／子会话、角色、尝试与执行状态。 */
+  readonly sessionLineage: readonly SessionLineageView[]
   /** 研发阶段每次请求产品澄清的记录，含对应的需求版本。 */
   readonly devClarifications: ReturnType<Repository['devClarifications']>
   readonly devClarificationCount: number
@@ -66,6 +68,19 @@ export interface AnalysisAttemptView {
   readonly model: string
   readonly toolCalls: readonly string[]
   readonly createdAt: string
+}
+
+export interface SessionLineageView {
+  readonly childSessionId: string
+  readonly parentSessionId: string
+  readonly role: string
+  readonly attempt: number
+  readonly phase: string
+  readonly workKey: string
+  readonly state: string
+  readonly detail: string
+  readonly createdAt: string
+  readonly settledAt: string
 }
 
 export interface VerificationAttemptView {
@@ -136,6 +151,18 @@ export function requirementDetailExtras(
       reason: attempt.reason,
       sessionId: attempt.sessionId,
       verifiedAt: attempt.verifiedAt,
+    })),
+    sessionLineage: repository.lineage.sessionLinksForRequirement(reqId).map((link) => ({
+      childSessionId: link.childSessionId,
+      parentSessionId: link.parentSessionId,
+      role: link.role,
+      attempt: link.attempt,
+      phase: link.phase,
+      workKey: link.workKey,
+      state: link.state,
+      detail: link.detail,
+      createdAt: link.createdAt,
+      settledAt: link.settledAt,
     })),
     devClarifications: repository.devClarifications(reqId),
     devClarificationCount: repository.devClarificationCount(reqId),

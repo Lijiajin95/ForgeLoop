@@ -1,13 +1,15 @@
 import type { AgentSession } from './agent-runner.js'
 import type { ProgressTracker } from '../domain/progress.js'
 
+type TrackedSession = Omit<AgentSession, 'parentSessionId'> & { parentSessionId?: string }
+
 export function withProgressTracking(
   session: AgentSession,
   reqId: string | undefined,
   tracker: ProgressTracker,
 ): AgentSession {
   if (!reqId) return session
-  return {
+  const wrapped: TrackedSession = {
     sessionId: session.sessionId,
     send: (turn) =>
       session.send({
@@ -19,4 +21,12 @@ export function withProgressTracking(
       }),
     close: () => session.close(),
   }
+  if (session.parentSessionId) wrapped.parentSessionId = session.parentSessionId
+  if (session.ensureReady) {
+    wrapped.ensureReady = async () => {
+      if (session.ensureReady) await session.ensureReady()
+      if (session.parentSessionId) wrapped.parentSessionId = session.parentSessionId
+    }
+  }
+  return wrapped
 }

@@ -34,6 +34,8 @@ interface ToolDefinitionLike {
 export interface ToolScope {
   readonly runtime: ForgeLoopRuntime
   readonly config: ForgeLoopConfig
+  readonly sessionId?: string
+  readonly subagent?: boolean
 }
 
 export type ToolScopeResolution =
@@ -589,11 +591,19 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         const { runtime, config } = scope
         const text = stringArg(args, 'text')
         if (!text) return { ok: false, text: 'text is required' }
+        if (scope.subagent === true) {
+          return {
+            ok: false,
+            text: '子 Agent 会话不能提交新需求；需求必须来自 ForgeLoop 业务会话的真实人类输入',
+          }
+        }
         const clientKey = stringArg(args, 'client_key') ?? `tool-${randomUUID()}`
         const outcome = runtime.submit({
           text,
           by: `agent:${config.owner}`,
-          source: 'dsh-tool:submit_requirement',
+          source: scope.sessionId
+            ? `dsh-session:${scope.sessionId}:tool`
+            : 'dsh-tool:submit_requirement',
           clientKey,
         })
         return { ok: outcome.ok, text: outcome.message, data: outcome.data }
