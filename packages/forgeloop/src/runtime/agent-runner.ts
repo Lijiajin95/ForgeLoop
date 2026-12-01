@@ -780,7 +780,7 @@ class NativeSubagentSession implements AgentSession {
     return {
       provider: 'spawn',
       label: `forgeloop ${this.options.role} ${this.options.phase ?? ''}`.trim(),
-      name: nameFor(this.options.role, this.options.phase ?? ''),
+      name: `${nameFor(this.options.role, this.options.phase ?? '').slice(0, 23)}-${this.sessionId.slice(-8)}`,
       childId: this.sessionId,
       parent: input.parent.agent,
       prompt: [{ type: 'text', text: input.prompt }],

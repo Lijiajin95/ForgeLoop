@@ -1008,6 +1008,18 @@ describe('AgentRunner presets and names', () => {
     ])
   })
 
+  it('keeps activation names unique across child identities', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const r = runner(fake)
+    await r.run(runRequest({ role: AGENT_PRODUCT, phase: 'analysis', workKey: 'unique-a' }))
+    await r.run(runRequest({ role: AGENT_PRODUCT, phase: 'analysis', workKey: 'unique-b' }))
+    const first = String(fake.starts[0]?.name)
+    const second = String(fake.starts[1]?.name)
+    expect(first).not.toBe(second)
+    expect(first.length).toBeLessThanOrEqual(32)
+    expect(second.length).toBeLessThanOrEqual(32)
+  })
+
   it('sanitizes and bounds activation names', async () => {
     const fake = host({ liveParent: 'session-biz' })
     const r = runner(fake)
