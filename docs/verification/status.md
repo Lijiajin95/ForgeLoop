@@ -12154,8 +12154,15 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 验证：新增 `tests/subagent-executor.test.ts`、`tests/subagent-coverage.test.ts`、
   `tests/subagent-analysis-wiring.test.ts`；`make check` 通过 290 文件、2886 项、1 跳过；
   覆盖率门槛按新增文件补测。
+- 隔离实测（候选包 `6f797499a6de1a389d201d4962ed16e200eff5fc835182263c342e9c31f9a710`，
+  500,450 字节，`gitHead=0f8eefd`；隔离 web profile，失败路径）：业务会话 preset `forgeloop`，
+  后台子会话 `session-fl-product-…` 的会话头为 `parentSession=<业务会话>`、
+  `origin:'subagent'`、`delegationDepth:1`、`agentPreset:'forgeloop-product'`；
+  业务会话写入 `plugin:forgeloop/intake` 与 `plugin:forgeloop/error`，`analysis_failed`；
+  子会话无 ForgeLoop 业务事件。说明子 Agent 由宿主以原生父子关系创建，具备侧栏过滤所需的
+  `origin/parentSession` 元数据。
 - 未完成：子 Agent 运行账本与宿主重启恢复（先核对已接受子任务与结果再恢复或重试）；
-  取消/停止的真实链路；隔离 DSH Web profile 实测（运行中/结束后/刷新后侧栏新增 0、
-  原会话反馈、断开客户端与重启宿主续跑）；`make package` 与隔离会话验证；提交。
-- 未验证：真实宿主侧栏计数与断连续跑；产品 preset 里 `forgeloop-dsh` 守卫行在真实
-  profile 的加载结果（隔离环境待实测）。
+  取消/停止的真实链路；隔离 DSH Web 浏览器的侧栏计数（运行中/结束后/刷新后新增 0）与
+  断开客户端、重启宿主续跑；成功路径的隔离会话验证（需模型密钥）与最终交付。
+- 未验证：侧栏 UI 实际计数（目前只验证了会话头的 `origin/parentSession` 元数据）；
+  断开/重启续跑；产品 preset 中 `forgeloop-dsh` 守卫行在真实 profile 的加载副作用。
