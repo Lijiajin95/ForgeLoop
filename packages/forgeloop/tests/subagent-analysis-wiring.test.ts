@@ -475,3 +475,45 @@ describe('startup reconciliation publishes the result to the business session', 
     expect(published).toEqual([{ reqId, state: 'done' }])
   })
 })
+
+describe('startup reconciliation for reviews', () => {
+  function seedReviewRun(runtime: ForgeLoopRuntime, reqId: string, runId: string): void {
+    runtime.repo.subagentRuns.start({
+      runId,
+      reqId,
+      requirementVersion: 1,
+      phase: 'review',
+      attempt: 2,
+      parentSessionId: 'session-business-1',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      startedAt: new Date().toISOString(),
+    })
+  }
+
+  it('recovers an interrupted review from its child session', async () => {
+    const { runtime, subagent } = runtimeWith(false, { recoverText: REVIEW })
+    const reqId = submit(runtime)
+    await drain(runtime, reqId)
+    expect(runtime.repo.reviews(reqId)).toHaveLength(1)
+    seedReviewRun(runtime, reqId, 'session-fl-product-review-startup')
+    const recovered = await runtime.recoverInterruptedSubagentAnalyses()
+    expect(recovered).toEqual([`${reqId}:review:done`])
+    expect(runtime.repo.reviews(reqId)).toHaveLength(2)
+    expect(subagent.runs.filter((run) => run.phase === 'review')).toHaveLength(1)
+    expect(runtime.repo.subagentRuns.list(reqId).find((run) => run.attempt === 2)?.status).toBe(
+      'recovered',
+    )
+  })
+
+  it('retries the review when the child cannot be recovered', async () => {
+    const { runtime, subagent } = runtimeWith()
+    const reqId = submit(runtime)
+    await drain(runtime, reqId)
+    seedReviewRun(runtime, reqId, 'session-fl-product-review-startup-broken')
+    const recovered = await runtime.recoverInterruptedSubagentAnalyses()
+    expect(recovered).toEqual([`${reqId}:review:done`])
+    expect(runtime.repo.reviews(reqId)).toHaveLength(2)
+    expect(subagent.runs.filter((run) => run.phase === 'review')).toHaveLength(2)
+  })
+})

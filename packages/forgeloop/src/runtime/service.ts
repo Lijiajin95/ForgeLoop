@@ -1462,7 +1462,32 @@ ${answer}`
       if (isTerminal(requirement.status)) continue
       const version = requirement.versions.length
       const runs = this.repo.subagentRuns.running(requirement.reqId, version, 'analysis')
-      if (runs.length === 0) continue
+      if (runs.length === 0) {
+        const reviewRuns = this.repo.subagentRuns.running(requirement.reqId, version, 'review')
+        if (reviewRuns.length === 0) continue
+        const analysis = this.repo.latestAnalysis(requirement.reqId)
+        if (analysis === null || analysis.requirementVersion !== version) {
+          for (const run of reviewRuns) {
+            this.repo.subagentRuns.finish(
+              run.runId,
+              'interrupted',
+              '分析缺失，评审子任务无法恢复',
+              this.now(),
+            )
+          }
+          continue
+        }
+        try {
+          const reviewed = await this.executionPlan.recoverInterruptedReview(
+            requirement.reqId,
+            signal,
+          )
+          recovered.push(`${requirement.reqId}:review:${reviewed ? 'done' : 'failed'}`)
+        } catch (error) {
+          recovered.push(`${requirement.reqId}:review:error:${errorMessage(error)}`)
+        }
+        continue
+      }
       const latest = this.repo.latestAnalysis(requirement.reqId)
       if (latest !== null && latest.requirementVersion === version) {
         for (const run of runs) {

@@ -924,6 +924,14 @@ export class ExecutionPlan {
     }
   }
 
+  /** 宿主重启后恢复未收口的评审子任务：先尝试复用，否则重试一次评审。 */
+  async recoverInterruptedReview(reqId: string, signal: AbortSignal): Promise<boolean> {
+    const requirement = this.deps.repo.getRequirement(reqId)
+    const analysis = this.deps.repo.latestAnalysis(reqId)
+    if (!requirement || analysis === null) return false
+    return await this.autoReview(requirement, { ...analysis, reqId }, signal)
+  }
+
   private async autoReview(
     requirement: Requirement,
     analysis: RequirementAnalysis & { reqId: string },
