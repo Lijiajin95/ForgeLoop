@@ -12200,3 +12200,26 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 未验证：运行中断开客户端后的续跑、宿主重启后的端到端恢复（需要可用模型密钥）；
   成功路径的隔离分析/评审（同样受密钥限制）。侧栏本批只验证“执行结束后的新页面加载”，
   运行中与刷新后的计数一致性由同一过滤元数据推断，未单独计时采样。
+
+## 350. 原生子 Agent 迁移最终交付（2026-12-01）
+
+- 合并：`feat/analysis-recovery` 快进 main 到 `e226d8f`，包含
+  `0dd832b`（子 Agent 运行账本与宿主重启恢复）、`edbef81`（定向补正/取消用例）、
+  `e226d8f`（隔离侧栏证据）。main 未推送。
+- 干净构建：在 `e226d8f` 的 detached worktree 中 `make package`（`gitStatus` 为空），
+  `forgeloop-dsh-0.0.2.tgz` 502,610 字节，SHA-256
+  `f347ddcb9f4ddc1d909ac6977f79167156b51b72c057989b5bfac55f463b69a0`；该 tarball 已放回主工作树
+  `packages/forgeloop/dist/`。
+- 本机安装：装入 `~/.dsh/profiles/web`，插件热重载（宿主日志 `plugin.start`
+  `2026-12-01T05:51:39.349Z`），运行身份版本 `0.0.2`、pid `13121`、startedAt
+  `2026-12-01T05:51:39.347Z`；安装包 `client.js` SHA-256
+  `96e0c5e782c06eca8dfb7803426ca05f17423c4f65a2ea76e660cb9839673007`。
+- 验收证据：隔离失败路径中业务会话与子会话（`origin:'subagent'`、
+  `parentSessionId=业务会话`、`agentPreset:'forgeloop-product'`）并存，业务会话写入
+  `intake`/`error`，侧栏只显示业务会话（`.cache/web-auth/iso-sidebar-hidden-2026-12-01.png`，
+  本机缓存不提交）；干净树 `make check` 291 文件、2896 项通过、1 跳过，逐文件覆盖率门槛通过。
+- 未验证：运行中断开客户端、宿主重启后的端到端续跑（需要可用模型密钥）；成功路径的隔离分析/评审；
+  评审子 Agent 的结果恢复（账本已记录、恢复目前只接分析）；宿主停止/取消在真实会话上的端到端行为。
+- 发现但不碰：main 工作树仍有另一 Agent 的未跟踪文件（`docs/product/library/*`、
+  `packages/forgeloop/src/records/session-lineage-store.ts` 与两个新测试文件），本次合并未覆盖、
+  未回退；`make package` 的干净产物来自不含这些文件的 `e226d8f` 快照。
