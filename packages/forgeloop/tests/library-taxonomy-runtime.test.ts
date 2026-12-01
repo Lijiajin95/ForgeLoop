@@ -3,12 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
+import { validateTaxonomy } from '../src/domain/library-taxonomy.js'
 import { Database } from '../src/records/db.js'
 import { LibraryRebuildStore } from '../src/records/library-rebuild-store.js'
 import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
 import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
-import { loadTaxonomy } from '../src/runtime/library-taxonomy.js'
+import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
@@ -92,6 +93,38 @@ const TAXONOMY_NODES = [
 ]
 
 describe('rebuild taxonomy integration', () => {
+  it('loads the built-in Chinese hierarchy for the ForgeLoop project without an index file', () => {
+    const { dir } = setup(() => completed({ candidates: [] }))
+    writeFileSync(join(dir, 'package.json'), '{"name":"forgeloop-workspace"}')
+
+    const taxonomy = loadTaxonomy(dir)
+    expect(() => validateTaxonomy(taxonomy)).not.toThrow()
+    expect(taxonomy.nodes).toContainEqual(
+      expect.objectContaining({ id: 'engineering', name: '研发与推进', parent: '' }),
+    )
+    expect(taxonomy.nodes).toContainEqual(
+      expect.objectContaining({ id: 'admission', name: '系统准入', parent: 'engineering' }),
+    )
+    expect(taxonomy.assignments).toHaveLength(92)
+    expect(taxonomy.assignments).toContainEqual(
+      expect.objectContaining({
+        entryId: 'rules.admission-analysis-ready',
+        domain: 'admission',
+      }),
+    )
+  })
+
+  it('keeps explicit project indexes authoritative and leaves unrelated projects unclassified', () => {
+    const { dir } = setup(() => completed({ candidates: [] }))
+    writeFileSync(join(dir, 'package.json'), '{"name":"inventory-app"}')
+    expect(loadTaxonomy(dir)).toEqual({ nodes: [], assignments: [] })
+
+    writeFileSync(join(dir, 'package.json'), '{"name":"forgeloop-workspace"}')
+    const override = { nodes: TAXONOMY_NODES, assignments: [] }
+    saveTaxonomy(dir, override)
+    expect(loadTaxonomy(dir)).toEqual(override)
+  })
+
   it('writes the project taxonomy and assignment on the first run', async () => {
     const { dir, service } = setup(() =>
       completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] }),

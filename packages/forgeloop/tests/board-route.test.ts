@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBoardFetch } from '../src/runtime/board-route.js'
+import { saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { Coordinator } from '../src/runtime/coordinator.js'
 import type { ForgeLoopRuntime } from '../src/runtime/service.js'
 import type { ForgeLoopConfig } from '../src/config.js'
@@ -214,6 +215,10 @@ describe('board route', () => {
         'utf8',
       )
       writeFileSync(join(dir, 'docs/product/library/README.md'), '# 说明\n', 'utf8')
+      saveTaxonomy(dir, {
+        nodes: [{ id: 'orders', name: '订单', parent: '', scope: '订单规则', aliases: [] }],
+        assignments: [{ entryId: 'archived', domain: 'orders', type: 'rule', crossRefs: [] }],
+      })
       const { fetch } = setup({}, { projectPath: dir })
       const response = await post(fetch, { endpoint: 'library' })
       expect(response.status).toBe(200)
@@ -232,6 +237,7 @@ describe('board route', () => {
       expect(response.body.value.warnings).toEqual([
         '跳过非条目文档：docs/product/library/README.md',
       ])
+      expect(response.body.value.taxonomy.unclassified).toEqual(['a'])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

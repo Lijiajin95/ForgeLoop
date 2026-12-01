@@ -387,10 +387,9 @@ function handleLibrary(context: BoardContext): Response {
         warnings: loaded.warnings,
         taxonomy: {
           nodes: taxonomy.nodes,
-          unclassified:
-            taxonomy.assignments.length < loaded.entries.length
-              ? loaded.entries.map((item) => item.entry.id).filter((id) => !assignmentById.has(id))
-              : [],
+          unclassified: loaded.entries
+            .map((item) => item.entry.id)
+            .filter((id) => !assignmentById.has(id)),
         },
         rebuild,
       },
