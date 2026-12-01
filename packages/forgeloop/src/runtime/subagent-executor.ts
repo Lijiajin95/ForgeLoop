@@ -25,6 +25,8 @@ export interface SubagentRunRequest {
   readonly timeoutMs?: number | undefined
   readonly signal?: AbortSignal | undefined
   readonly transcriptPath: string
+  /** 子 Agent 真正启动前回调预留的子会话 ID，供执行账本先落盘。 */
+  readonly onStart?: ((childId: string) => void) | undefined
 }
 
 export interface SubagentRunResult {
@@ -38,8 +40,19 @@ export interface SubagentRunResult {
   readonly toolCalls: readonly string[]
 }
 
+export interface SubagentRecoveryInput {
+  readonly childSessionId: string
+  readonly parentSessionId: string
+  readonly reqId: string
+  readonly requirementVersion: number
+  readonly attempt: number
+  readonly phase: SubagentPhase
+}
+
 export interface SubagentExecutor {
   run(request: SubagentRunRequest): Promise<SubagentRunResult>
+  /** 宿主重启后从已接受的子会话恢复结果；无法恢复返回 undefined。 */
+  recover?(input: SubagentRecoveryInput): Promise<SubagentRunResult | undefined>
 }
 
 const PRODUCT_PRESET_ID = 'forgeloop-product'
@@ -73,6 +86,51 @@ function toolCallsOf(events: readonly AnyRecord[]): string[] {
     if (typeof name === 'string') names.push(name)
   }
   return names
+}
+
+function isAcceptedChild(record: AnyRecord | undefined, input: SubagentRecoveryInput): boolean {
+  const header = asRecord((record ?? {}).header)
+  if (header === undefined) return false
+  return header.parentSession === input.parentSessionId && header.origin === 'subagent'
+}
+
+function recoveredResult(
+  events: readonly AnyRecord[],
+  childSessionId: string,
+): SubagentRunResult | undefined {
+  const lastEnd = [...events].reverse().find((event) => event.type === 'turn/end')
+  if (lastEnd === undefined) return undefined
+  const reason = asRecord(asRecord(lastEnd.data)?.reason)
+  if (reason?.kind !== 'completed') return undefined
+  const text = extractAssistantText(events)
+  if (text === '') return undefined
+  return {
+    status: 'completed',
+    text,
+    childSessionId,
+    provider: '',
+    model: '',
+    reason: '',
+    durationMs: 0,
+    toolCalls: toolCallsOf(events),
+  }
+}
+
+function extractAssistantText(events: readonly AnyRecord[]): string {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'assistant/message') continue
+    const content = asRecord(asRecord(event.data)?.message)?.content
+    if (!Array.isArray(content)) continue
+    const text = content
+      .filter(isRecord)
+      .filter((block) => block.type === 'text' && typeof block.text === 'string')
+      .map((block) => String(block.text))
+      .join('\n')
+      .trim()
+    if (text !== '') return text
+  }
+  return ''
 }
 
 /** 子 Agent 的会话日志就是原始轨迹：结果落定后按需抄一份 JSONL，记录子会话身份。 */
@@ -192,6 +250,7 @@ export class DshSubagentExecutor implements SubagentExecutor {
       throw new Error('宿主没有 subagents.startActivation；无法以原生子 Agent 执行后台分析')
     }
     const childId = `session-fl-${request.role}-${randomUUID()}`
+    request.onStart?.(childId)
     const controller = new AbortController()
     const onAbort = (): void => {
       controller.abort()
@@ -222,6 +281,33 @@ export class DshSubagentExecutor implements SubagentExecutor {
       throw new Error(`启动后台子 Agent 失败：${errorMessage(error)}`, { cause: error })
     } finally {
       callerSignal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  async recover(input: SubagentRecoveryInput): Promise<SubagentRunResult | undefined> {
+    const query = asRecord(serviceOf(this.ctx, 'sessionQuery'))
+    const observe = query?.observeSession
+    if (typeof observe !== 'function') return undefined
+    let observation: unknown
+    try {
+      observation = await Reflect.apply(observe, query, [input.childSessionId, {}])
+    } catch {
+      return undefined
+    }
+    try {
+      const record = asRecord(observation)
+      if (!isAcceptedChild(record, input)) return undefined
+      const events = Array.isArray(record?.events) ? record.events.filter(isRecord) : []
+      return recoveredResult(events, input.childSessionId)
+    } finally {
+      const dispose = asRecord(observation)?.dispose
+      if (typeof dispose === 'function') {
+        try {
+          await Reflect.apply(dispose, observation, [])
+        } catch {
+          // 释放观察句柄失败不影响恢复结果。
+        }
+      }
     }
   }
 

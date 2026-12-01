@@ -135,6 +135,22 @@ CREATE TABLE IF NOT EXISTS requirement_reviews (
     created_at TEXT NOT NULL,
     PRIMARY KEY (req_id, review_version)
 );
+CREATE TABLE IF NOT EXISTS requirement_subagent_runs (
+    run_id TEXT PRIMARY KEY,
+    req_id TEXT NOT NULL,
+    requirement_version INTEGER NOT NULL,
+    phase TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS requirement_subagent_runs_req
+    ON requirement_subagent_runs (req_id, requirement_version, phase);
 CREATE TABLE IF NOT EXISTS requirement_analysis_invalidations (
     req_id TEXT NOT NULL,
     analysis_version INTEGER NOT NULL,

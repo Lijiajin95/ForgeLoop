@@ -12166,3 +12166,20 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   断开客户端、重启宿主续跑；成功路径的隔离会话验证（需模型密钥）与最终交付。
 - 未验证：侧栏 UI 实际计数（目前只验证了会话头的 `origin/parentSession` 元数据）；
   断开/重启续跑；产品 preset 中 `forgeloop-dsh` 守卫行在真实 profile 的加载副作用。
+
+## 348. 子 Agent 运行账本与宿主重启恢复（2026-12-01）
+
+- 新增 `requirement_subagent_runs`：按 `req_id + requirement_version + phase + attempt` 记录
+  预留子会话 ID、父会话、provider/model、开始/结束与状态；执行器在 `startActivation` 前
+  回调落盘，结果返回后收口；宿主中断留下的 `running` 行是恢复依据。
+- 分析恢复：`ExecutionPlan` 在每次分析的首轮先找未收口的子会话，经 `subagent.recover`
+  读取子会话日志，只有父会话身份匹配、最后一轮 `completed` 且有助手文本才复用；
+  成功则按原尝试号写回并标记 `recovered`，否则标记 `interrupted` 并记录一次暂态失败后重试。
+- 重启接线：`recoverInterrupted` 对中断的 `analyze` 请求把需求标为 `analysis_failed`
+  （原因“分析子 Agent 结果待核对”）并重新排队；协调器起来后先走恢复再决定是否重新调用模型。
+- 验证：新增 `tests/subagent-run-store.test.ts` 与恢复分支用例，`host restart recovery`
+  覆盖“复用已完成子会话、不重新调用模型”“不可恢复则记中断并重试”“重启后重新排队”；
+  `make check` 291 文件、2894 项通过、1 跳过；`tests/mutation-gap-service-deep.test.ts` 的
+  中断请求预期同步为 `analysis_failed` 与“待核对”。
+- 未验证：真实宿主重启后的端到端恢复（隔离环境待跑）；浏览器侧栏计数与断开客户端续跑；
+  子 Agent 评审结果的恢复（目前账本记录评审 run，恢复只接分析）。

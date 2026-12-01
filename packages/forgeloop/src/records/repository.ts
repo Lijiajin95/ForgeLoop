@@ -10,6 +10,7 @@ import type { AnalysisAttempt, ClarificationQuestion } from '../domain/analysis.
 import { clarificationQuestionId } from '../domain/analysis.js'
 import { AnalysisStore } from './analysis-store.js'
 import { ReviewStore } from './review-store.js'
+import { SubagentRunStore } from './subagent-run-store.js'
 import { AssumptionResultStore } from './assumption-result-store.js'
 import { RequirementHistoryStore } from './requirement-history-store.js'
 import type { AssumptionResult } from '../domain/assumption-result.js'
@@ -93,6 +94,7 @@ export class Repository extends DevSessionStore {
   readonly metricsStore = new MetricsStore(this.db)
   readonly analysisStore = new AnalysisStore(this.db)
   readonly reviewStore = new ReviewStore(this.db)
+  readonly subagentRuns = new SubagentRunStore(this.db)
   readonly assumptionResultStore = new AssumptionResultStore(this.db)
   readonly requirementHistoryStore = new RequirementHistoryStore(this.db)
   readonly businessContextStore = new BusinessContextStore(this.db)

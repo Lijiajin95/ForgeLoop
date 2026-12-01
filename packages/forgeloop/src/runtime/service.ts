@@ -38,6 +38,7 @@ import {
   ACCEPTED,
   ACTION_VERIFY,
   APPROVED,
+  ANALYSIS_FAILED,
   AWAITING_DEV_SESSION,
   AUTO_ADVANCE_STATUSES,
   CANCELLED,
@@ -1407,6 +1408,24 @@ ${answer}`
     const requests = this.repo.failClaimedOnRestart(now)
     const discarded: string[] = []
     for (const request of requests) {
+      if (request.action === 'analyze') {
+        const requirement = this.repo.getRequirement(request.reqId)
+        if (requirement && !isTerminal(requirement.status)) {
+          this.repo.setStatus(
+            request.reqId,
+            ANALYSIS_FAILED,
+            `宿主中断：分析子 Agent 结果待核对（${now}）`,
+          )
+          this.requestOperation({
+            reqId: request.reqId,
+            action: 'analyze',
+            by: 'system:recovery',
+            source: 'system:analysis-recovery',
+            reason: '宿主中断后核对已接受的子 Agent 结果',
+          })
+        }
+        continue
+      }
       const plan = this.repo.latestTaskPlan(request.reqId)
       if (!plan) continue
       for (const task of plan.tasks) {

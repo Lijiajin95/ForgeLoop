@@ -1466,7 +1466,8 @@ describe('recoverInterrupted', () => {
     expect(runtime.repo.getRequirement(planned)?.blockedReason).toBe(
       `上一次执行被宿主中断（${NOW}）：一次性工作副本已丢弃，可重新执行`,
     )
-    expect(runtime.repo.getRequirement(withoutPlan)?.status).toBe('draft')
+    expect(runtime.repo.getRequirement(withoutPlan)?.status).toBe('analysis_failed')
+    expect(runtime.repo.getRequirement(withoutPlan)?.blockedReason).toContain('待核对')
     expect(runtime.repo.request('rq-claimed-2')?.state).toBe('failed')
     expect(runtime.repo.request('rq-claimed-1')?.detail).toBe(
       `宿主中断：执行未完成（${NOW}）；一次性工作副本已丢弃，可重新执行`,

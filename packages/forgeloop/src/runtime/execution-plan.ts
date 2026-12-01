@@ -175,6 +175,102 @@ export class ExecutionPlan {
     }
   }
 
+  private async takeRecoveredAnalysis(
+    reqId: string,
+    version: number,
+    library: ReturnType<ExecutionPlan['libraryContext']>,
+    mode: AnalysisMode,
+  ): Promise<
+    { recorded: RecordedAnalysis; result: Awaited<ReturnType<AgentRunner['run']>> } | undefined
+  > {
+    const runs = this.deps.repo.subagentRuns.running(reqId, version, 'analysis')
+    const run = runs[runs.length - 1]
+    if (!run) return undefined
+    const executor = this.deps.subagent
+    let recovered: Awaited<ReturnType<NonNullable<SubagentExecutor['recover']>>> | undefined
+    if (executor?.recover !== undefined) {
+      try {
+        recovered = await executor.recover({
+          childSessionId: run.runId,
+          parentSessionId: run.parentSessionId,
+          reqId,
+          requirementVersion: version,
+          attempt: run.attempt,
+          phase: 'analysis',
+        })
+      } catch {
+        recovered = undefined
+      }
+    }
+    if (recovered?.status === 'completed') {
+      this.deps.repo.subagentRuns.finish(
+        run.runId,
+        'recovered',
+        '从已接受的子会话恢复结果',
+        this.deps.now(),
+      )
+      return {
+        recorded: {
+          reqId,
+          requirementVersion: version,
+          attempt: run.attempt,
+          kind: mode,
+          model: run.model,
+          promptVersion: ANALYSIS_PROMPT_VERSION,
+          transcriptPath: join(
+            sessionsDir(this.deps.config),
+            `${reqId}-v${version}-analyze-a${run.attempt}.jsonl`,
+          ),
+          toolCalls: recovered.toolCalls,
+          childSessionId: run.runId,
+          libraryDigest: library.digest,
+          libraryWarnings: library.warnings,
+          createdAt: this.deps.now(),
+        },
+        result: {
+          status: 'completed',
+          text: recovered.text,
+          sessionId: run.runId,
+          reason: '',
+          transcriptPath: join(
+            sessionsDir(this.deps.config),
+            `${reqId}-v${version}-analyze-a${run.attempt}.jsonl`,
+          ),
+          durationMs: 0,
+          toolCalls: recovered.toolCalls,
+        },
+      }
+    }
+    this.deps.repo.subagentRuns.finish(
+      run.runId,
+      'interrupted',
+      '宿主中断：未能从子会话恢复可用结果，转入重试',
+      this.deps.now(),
+    )
+    this.deps.repo.recordAnalysisAttempt({
+      reqId,
+      requirementVersion: version,
+      attempt: run.attempt,
+      kind: mode,
+      model: run.model,
+      promptVersion: ANALYSIS_PROMPT_VERSION,
+      transcriptPath: join(
+        sessionsDir(this.deps.config),
+        `${reqId}-v${version}-analyze-a${run.attempt}.jsonl`,
+      ),
+      toolCalls: [],
+      childSessionId: run.runId,
+      libraryDigest: library.digest,
+      libraryWarnings: library.warnings,
+      outcome: 'failed',
+      detail: '宿主中断：已接受的子任务未能恢复结果，重新调用模型',
+      failureKind: 'transient',
+      failureCode: '',
+      createdAt: this.deps.now(),
+    })
+    return undefined
+  }
+
   private async callAnalysis(input: {
     reqId: string
     requirement: Requirement
@@ -278,7 +374,26 @@ export class ExecutionPlan {
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
         transcriptPath: transcript,
         signal,
+        onStart: (childId) => {
+          this.deps.repo.subagentRuns.start({
+            runId: childId,
+            reqId,
+            requirementVersion: version,
+            phase: 'analysis',
+            attempt,
+            parentSessionId,
+            provider: selection.provider,
+            model: selection.model,
+            startedAt: this.deps.now(),
+          })
+        },
       })
+      this.deps.repo.subagentRuns.finish(
+        run.childSessionId,
+        run.status,
+        run.reason,
+        this.deps.now(),
+      )
       return {
         childSessionId: run.childSessionId,
         result: {
@@ -445,15 +560,19 @@ export class ExecutionPlan {
     // 每次调用仍落独立尝试与轨迹，不能覆盖第一次失败证据；轮内定向补正也计入自动额度。
     let correction: AnalysisCorrection | null = null
     for (let call = 0; call < budget.maxCalls; call += 1) {
-      const { recorded, result } = await this.callAnalysis({
-        reqId,
-        requirement,
-        version,
-        signal,
-        mode,
-        library,
-        correction,
-      })
+      const recovered =
+        call === 0 ? await this.takeRecoveredAnalysis(reqId, version, library, mode) : undefined
+      const { recorded, result } =
+        recovered ??
+        (await this.callAnalysis({
+          reqId,
+          requirement,
+          version,
+          signal,
+          mode,
+          library,
+          correction,
+        }))
       // 不能更新需求状态、系统准入或业务背景。
       const stale = this.stalenessOf(reqId, version)
       if (stale) return this.recordStale(recorded, stale)
@@ -756,7 +875,26 @@ export class ExecutionPlan {
           timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
           transcriptPath,
           signal,
+          onStart: (childId) => {
+            this.deps.repo.subagentRuns.start({
+              runId: childId,
+              reqId: analysis.reqId,
+              requirementVersion: analysis.requirementVersion,
+              phase: 'review',
+              attempt: reviewVersion,
+              parentSessionId,
+              provider: selection.provider,
+              model: selection.model,
+              startedAt: this.deps.now(),
+            })
+          },
         })
+        this.deps.repo.subagentRuns.finish(
+          run.childSessionId,
+          run.status,
+          run.reason,
+          this.deps.now(),
+        )
         childSessionId = run.childSessionId
         result = {
           status: run.status,

@@ -442,3 +442,62 @@ describe('observation disposal and default loggers', () => {
     await expect(registerForgeLoopProductPreset(failing)).resolves.toMatchObject({ ok: false })
   })
 })
+
+describe('subagent recovery', () => {
+  const input = {
+    childSessionId: 'session-fl-product-x',
+    parentSessionId: 'session-biz',
+    reqId: 'req-1',
+    requirementVersion: 1,
+    attempt: 1,
+    phase: 'analysis' as const,
+  }
+
+  function recoveryCtx(events: unknown[], header: AnyRecord = {}): AnyRecord {
+    return ctxWith({
+      sessionQuery: {
+        observeSession: async () => ({
+          header: { parentSession: parent.id, origin: 'subagent', ...header },
+          events,
+        }),
+      },
+    })
+  }
+
+  it('returns the completed assistant text from an accepted child session', async () => {
+    const events = [
+      {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: 'hello' }] } },
+      },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const result = await new DshSubagentExecutor({ ctx: recoveryCtx(events) }).recover(input)
+    expect(result).toMatchObject({ status: 'completed', text: 'hello' })
+  })
+
+  it('rejects children from another parent, unfinished turns and empty text', async () => {
+    const other = recoveryCtx([], { parentSession: 'other' })
+    expect(await new DshSubagentExecutor({ ctx: other }).recover(input)).toBeUndefined()
+    const aborted = recoveryCtx([
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'x' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'aborted' } } },
+    ])
+    expect(await new DshSubagentExecutor({ ctx: aborted }).recover(input)).toBeUndefined()
+    const empty = recoveryCtx([{ type: 'turn/end', data: { reason: { kind: 'completed' } } }])
+    expect(await new DshSubagentExecutor({ ctx: empty }).recover(input)).toBeUndefined()
+  })
+
+  it('returns undefined without a query or when the observation fails', async () => {
+    const noQuery = ctxWith({})
+    expect(await new DshSubagentExecutor({ ctx: noQuery }).recover(input)).toBeUndefined()
+    const failing = ctxWith({
+      sessionQuery: {
+        observeSession: async () => {
+          throw new Error('gone')
+        },
+      },
+    })
+    expect(await new DshSubagentExecutor({ ctx: failing }).recover(input)).toBeUndefined()
+  })
+})

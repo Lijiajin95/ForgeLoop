@@ -42,9 +42,12 @@ interface FakeSubagent {
   failed: number
 }
 
-function runtimeWith(subagentFailure = false): {
+function runtimeWith(
+  subagentFailure = false,
+  options: { recoverText?: string } = {},
+): {
   runtime: ForgeLoopRuntime
-  subagent: FakeSubagent
+  subagent: FakeSubagent & { recovered: string[] }
   runnerCalls: AgentRunRequest[]
 } {
   project = mkdtempSync(join(tmpdir(), 'forgeloop-subagent-analysis-'))
@@ -65,9 +68,25 @@ function runtimeWith(subagentFailure = false): {
   )
   const runs: SubagentRunRequest[] = []
   let failed = 0
+  const recovered: string[] = []
   const subagent = {
+    async recover(input: { childSessionId: string }): Promise<SubagentRunResult | undefined> {
+      recovered.push(input.childSessionId)
+      if (options.recoverText === undefined) return undefined
+      return {
+        status: 'completed',
+        text: options.recoverText,
+        childSessionId: input.childSessionId,
+        provider: '',
+        model: '',
+        reason: '',
+        durationMs: 0,
+        toolCalls: [],
+      }
+    },
     async run(request: SubagentRunRequest): Promise<SubagentRunResult> {
       runs.push(request)
+      request.onStart?.(`session-fl-product-${request.phase}-${request.attempt}`)
       if (subagentFailure) {
         failed += 1
         throw new ParentSessionError('parent_unavailable', '原业务会话当前没有活 Agent')
@@ -97,6 +116,7 @@ function runtimeWith(subagentFailure = false): {
     runtime: new ForgeLoopRuntime({ ctx: {}, config, runner, subagent }),
     subagent: {
       runs,
+      recovered,
       get failed() {
         return failed
       },
@@ -182,5 +202,71 @@ describe('business-session analysis uses native subagents', () => {
     expect(requirement?.blockedReason ?? '').toContain('原业务会话当前没有活 Agent')
     expect(runtime.repo.analysisAttempts(reqId, 1)).toHaveLength(1)
     expect(runtime.repo.analysisAttempts(reqId, 1)[0]?.failureKind).toBe('transient')
+  })
+})
+
+describe('host restart recovery', () => {
+  it('reuses a completed child result instead of calling the model again', async () => {
+    const recoveredPrompt = '### 版本 1（owner）\n门店订单列表支持按状态筛选\n\n'
+    const { runtime, subagent, runnerCalls } = runtimeWith(false, {
+      recoverText: withPromptRequirementSource(recoveredPrompt, ANALYSIS),
+    })
+    const reqId = submit(runtime)
+    runtime.repo.subagentRuns.start({
+      runId: 'session-fl-product-recovered',
+      reqId,
+      requirementVersion: 1,
+      phase: 'analysis',
+      attempt: 1,
+      parentSessionId: 'session-business-1',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      startedAt: new Date().toISOString(),
+    })
+    const outcome = await drain(runtime, reqId)
+    expect(outcome.state).toBe('done')
+    expect(subagent.recovered).toEqual(['session-fl-product-recovered'])
+    expect(subagent.runs.filter((run) => run.phase === 'analysis')).toHaveLength(0)
+    expect(runnerCalls).toHaveLength(0)
+    const attempts = runtime.repo.analysisAttempts(reqId, 1)
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]?.childSessionId).toBe('session-fl-product-recovered')
+    expect(runtime.repo.subagentRuns.list(reqId)[0]?.status).toBe('recovered')
+  })
+
+  it('marks an unrecoverable child interrupted and records the retry attempt', async () => {
+    const { runtime, subagent } = runtimeWith(false, {})
+    const reqId = submit(runtime)
+    runtime.repo.subagentRuns.start({
+      runId: 'session-fl-product-crashed',
+      reqId,
+      requirementVersion: 1,
+      phase: 'analysis',
+      attempt: 1,
+      parentSessionId: 'session-business-1',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      startedAt: new Date().toISOString(),
+    })
+    const outcome = await drain(runtime, reqId)
+    expect(outcome.state).toBe('done')
+    expect(subagent.recovered).toEqual(['session-fl-product-crashed'])
+    expect(subagent.runs.length).toBeGreaterThan(0)
+    const runs = runtime.repo.subagentRuns.list(reqId)
+    expect(runs[0]?.status).toBe('interrupted')
+    const attempts = runtime.repo.analysisAttempts(reqId, 1)
+    expect(attempts[0]?.outcome).toBe('failed')
+    expect(attempts[0]?.failureKind).toBe('transient')
+  })
+
+  it('requeues a claimed analysis request after a host restart', async () => {
+    const { runtime } = runtimeWith()
+    const reqId = submit(runtime)
+    const claimed = runtime.repo.claimNextRequest('dead-host', new Date().toISOString())
+    expect(claimed?.action).toBe('analyze')
+    runtime.recoverInterrupted(new Date().toISOString())
+    const requirement = runtime.repo.getRequirement(reqId)
+    expect(requirement?.status).toBe('analysis_failed')
+    expect(requirement?.blockedReason ?? '').toContain('待核对')
   })
 })
