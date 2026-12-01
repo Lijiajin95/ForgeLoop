@@ -12183,3 +12183,20 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   中断请求预期同步为 `analysis_failed` 与“待核对”。
 - 未验证：真实宿主重启后的端到端恢复（隔离环境待跑）；浏览器侧栏计数与断开客户端续跑；
   子 Agent 评审结果的恢复（目前账本记录评审 run，恢复只接分析）。
+
+## 349. 原生子 Agent 的隔离侧栏验证（2026-12-01）
+
+- 目的：在隔离 DSH Web profile 用真实业务会话输入，验证后台分析与评审的子会话从创建起不进入
+  普通侧栏/「未分组」，同时原会话仍显示需求与失败反馈。
+- 方法：临时 `DSH_HOME` + 派生 web profile + 候选包（`f347ddcb…`，`gitHead=0dd832b`）；
+  RPC 创建业务会话（preset `forgeloop`）并提交需求，分析因缺失 provider 失败；随后用隔离
+  Cookie 打开 Web GUI（预览弹窗关闭后），读取侧栏 `treeitem` 与会话列表。
+- 结果：宿主创建业务会话 `session-e9d47ed2…` 与子会话 `session-fl-product-…`；`session/list`
+  返回两条，子会话 `origin:'subagent'`、`parentSessionId=业务会话`、`agentPreset:'forgeloop-product'`。
+  侧栏只显示工作区、客户端「新会话」草稿与一条业务会话（未命名）；子会话没有对应行，
+  页面正文也不含子 Agent 标识。业务会话写入 `intake` 与 `error`（`analysis_failed`）。
+  截图：`.cache/web-auth/iso-sidebar-hidden-2026-12-01.png`（本机缓存，不提交）。
+- `make check`：291 文件、2896 项通过、1 跳过。
+- 未验证：运行中断开客户端后的续跑、宿主重启后的端到端恢复（需要可用模型密钥）；
+  成功路径的隔离分析/评审（同样受密钥限制）。侧栏本批只验证“执行结束后的新页面加载”，
+  运行中与刷新后的计数一致性由同一过滤元数据推断，未单独计时采样。
