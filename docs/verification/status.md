@@ -12355,6 +12355,24 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   检查的证据仍见前次 `session-fl-verify-464bbe…`（结论 `block`）。无来源运维同轮事件
   `ops-20261201113049-6dbb27`，根父会话 `session-fl-parent-a389d335d9e191f587b3`，运维子会话
   `session-fl-ops-549b2e9373531f6bd149`；再次 tick 后未变化。
+- 继续真实验证（2026-12-01 21:10–21:53）：
+  - 独立验证：需求 `req-20261201131034-7669ba`，业务父会话
+    `session-5b735bfd-5f38-4a12-acbe-d2af18c10b56`；产品分析
+    `session-fl-product-b808279eb69a155c8ff2`、评审
+    `session-fl-product-8f55f2b7bc7398f657fc`、研发
+    `session-fl-dev-29264b74-19e4-4bd4-8be4-c32b2888003d`、验证
+    `session-fl-verify-9624923b3527f9c15c36`。验证子会话实际调用
+    `forgeloop_write_verification_material`；`requirement_verifications` 因宿主在 30 分钟等待窗口结束时被
+    验证脚本停止，记录 `verdict='block'`、`failureKind='test_error'`、详情“测试执行准备未完成：原生子
+    Agent 因停止请求被取消”。这是脚本超时导致的非有效测试结论，未把该 `block` 当成真实业务验证结果；
+    需求停在 `verifying`。
+  - 跨工作区隔离：工作区 A 会话 `session-43e7d129-9338-4a9d-9f93-8ab473f70670` 的需求
+    `req-20261201131109-84086e` 经 A 看板详情返回 200；工作区 B 会话
+    `session-3f272a5e-8fa3-4bb7-9d52-9478dfdc5e0e` 对同一需求请求详情返回 404、请求 `stop` 返回 409
+    （`not_found`），A 的需求保持 `draft` 且其产品子会话仍在 A 父会话下。跨工作区读写被拒绝。
+  - 无来源运维：事件 `ops-20261201113049-6dbb27`，根父会话
+    `session-fl-parent-a389d335d9e191f587b3`，运维子会话 `session-fl-ops-549b2e9373531f6bd149`；
+    再次 tick 未变化。
 - 未完成/未验证：`make verify-plugin` 需 Docker 验证容器，当前未在该容器内运行；会话“忙”拒绝与
   跨工作区/跨父树误用的真实模型拒绝场景仅有自动化测试，未在隔离宿主逐项演练；正式 profile 安装未执行。
   真实重启、超时与停止已在本批用真实模型演练，见上。
