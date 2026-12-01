@@ -88,14 +88,15 @@ describe('subagent preset roster', () => {
     ])
   })
 
-  it('keeps the legacy product entry point registering the full roster', async () => {
+  it('keeps the legacy product entry point registering only the product preset', async () => {
     const fake = fakeRegistry()
     const result = await registerForgeLoopProductPreset({
       agentPresets: { register: fake.register },
     })
 
     expect(result.ok).toBe(true)
-    expect(fake.definitions).toHaveLength(5)
+    expect(fake.definitions).toHaveLength(1)
+    expect(fake.definitions[0]?.id).toBe(FORGELOOP_PRODUCT_PRESET)
   })
 
   it('disposes every registration in reverse order', async () => {

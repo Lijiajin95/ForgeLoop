@@ -1,4 +1,5 @@
 import { RuleViolationError } from '../domain/errors.js'
+import { SessionLineageStore } from './session-lineage-store.js'
 import { CommitmentStore } from './commitment-store.js'
 import { ReliabilityStore } from './reliability-store.js'
 import {
@@ -11,6 +12,7 @@ import {
 } from './rows.js'
 
 export class DevSessionStore extends ReliabilityStore {
+  readonly lineage = new SessionLineageStore(this.db)
   readonly commitments = new CommitmentStore(this.db)
 
   upsertDevSession(input: {

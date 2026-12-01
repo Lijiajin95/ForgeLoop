@@ -73,6 +73,7 @@ function stringOf(value: unknown): string | undefined {
 }
 
 interface ObservationLike {
+  readonly available: boolean
   readonly header: { readonly id?: string } | undefined
   readonly preset: string | undefined
   dispose: (() => Promise<void>) | undefined
@@ -86,12 +87,12 @@ async function observeParent(
   const query = asRecord(serviceOf(ctx, 'sessionQuery'))
   const observe = query?.observeSession
   if (typeof observe !== 'function')
-    return { header: undefined, preset: undefined, dispose: undefined }
+    return { available: false, header: undefined, preset: undefined, dispose: undefined }
   let observation: unknown
   try {
     observation = await Reflect.apply(observe, query, [sessionId, { signal }])
   } catch {
-    return { header: undefined, preset: undefined, dispose: undefined }
+    return { available: true, header: undefined, preset: undefined, dispose: undefined }
   }
   const record = asRecord(observation)
   const dispose = record?.dispose
@@ -107,6 +108,7 @@ async function observeParent(
       : undefined
   const id = stringOf(asRecord(record?.header)?.id)
   return {
+    available: true,
     header: id === undefined ? undefined : { id },
     preset: stringOf(asRecord(asRecord(record?.projections)?.values)?.agentPreset),
     dispose: ownedDispose,
@@ -225,7 +227,7 @@ export class ParentSessions {
     const sourceSessionId =
       request.source === undefined ? undefined : parseSourceSessionId(request.source)
     const known = explicit || sourceSessionId
-    if (known) return await this.resolveExisting(known, request.signal)
+    if (known) return await this.resolveExisting(known, request.signal, true)
     const workKey = request.workKey?.trim()
     if (!workKey) {
       throw new ParentSessionError(
@@ -236,7 +238,11 @@ export class ParentSessions {
     return await this.resolveWorkParent(workKey, request.cwd, request.signal)
   }
 
-  async resolveExisting(sessionId: string, signal?: AbortSignal): Promise<ResolvedParent> {
+  async resolveExisting(
+    sessionId: string,
+    signal?: AbortSignal,
+    allowUnobservedResume = false,
+  ): Promise<ResolvedParent> {
     if (!sessionId) {
       throw new ParentSessionError('parent_missing', '父会话身份为空')
     }
@@ -251,7 +257,7 @@ export class ParentSessions {
     if (typeof controller?.resolveAgent === 'function') {
       return await this.resolveViaController(controller, sessionId)
     }
-    return await this.resolveViaResume(agents, sessionId, signal)
+    return await this.resolveViaResume(agents, sessionId, signal, allowUnobservedResume)
   }
 
   private async resolveViaController(
@@ -283,7 +289,8 @@ export class ParentSessions {
   private async resolveViaResume(
     agents: AnyRecord,
     sessionId: string,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    allowUnobservedResume: boolean,
   ): Promise<ResolvedParent> {
     const observed = await observeParent(
       this.ctx,
@@ -295,6 +302,12 @@ export class ParentSessions {
         throw new ParentSessionError(
           'parent_mismatch',
           `父会话身份不一致：期望 ${sessionId}，宿主返回 ${observed.header.id}`,
+        )
+      }
+      if (!allowUnobservedResume && observed.available && observed.header === undefined) {
+        throw new ParentSessionError(
+          'parent_unavailable',
+          `父会话 ${sessionId} 不存在或无法观察；保留请求等待恢复或重试`,
         )
       }
       if (typeof agents.resume !== 'function') {
@@ -460,5 +473,5 @@ export async function resolveParentAgent(
     resolveSelection: () => ({ provider: '', model: '' }),
     timeoutMs,
   })
-  return await parents.resolveExisting(sessionId, signal)
+  return await parents.resolveExisting(sessionId, signal, true)
 }

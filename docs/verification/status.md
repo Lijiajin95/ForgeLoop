@@ -12135,7 +12135,7 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 
 ## 347. 产品分析与独立评审迁移到原生子 Agent（2026-12-01，进行中）
 
-> 历史记录：本节描述的 `subagent-executor.ts` 与“旧宿主保留 runner 兼容路径”已在 §348 收敛为
+> 历史记录：本节描述的 `subagent-executor.ts` 与“旧宿主保留 runner 兼容路径”已在 §351 收敛为
 > `AgentRunner` 单一原生入口；保留本节原文用于追溯当时的分析与评审迁移。
 
 - 来源：所有者要求业务会话发起的后台产品分析与自动独立评审改用 DSH 原生本地子 Agent；
@@ -12226,3 +12226,82 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 发现但不碰：main 工作树仍有另一 Agent 的未跟踪文件（`docs/product/library/*`、
   `packages/forgeloop/src/records/session-lineage-store.ts` 与两个新测试文件），本次合并未覆盖、
   未回退；`make package` 的干净产物来自不含这些文件的 `e226d8f` 快照。
+
+## 351. 全部角色原生子 Agent 迁移（2026-12-01）
+
+- 来源：所有者要求产品分析、主控路由、研发、独立验证、评审与运维统一使用 DSH 原生子 Agent；
+  父会话按任务来源确定，取消为每个角色创建顶层会话。§347 只覆盖分析与自动评审，本批扩展到全部角色并
+  取代其执行入口；§347 的历史描述保留。
+- 实现：
+  - `runtime/agent-runner.ts` 成为唯一角色执行入口：`run/open/resume` 均经
+    `ctx.subagents.startActivation`（`provider:'spawn'`、`delivery:'caller'`），父 Agent 必须是在线
+    真实会话；`sendMessage` 续发同一子身份；结果与父子 ID、角色、尝试、候选、模型、轨迹写入
+    `work_parents`/`session_links`，分析尝试与评审保留 `child_session_id`。
+  - `runtime/parent-session.ts`：业务/工具/web 来源优先定位原会话（`sessionController.resolveAgent`，
+    其次 `agents.resume`）；确实无来源的工作按稳定工作键建立并复用根父会话；已知父会话不可用时保留身份
+    和具体原因，不新建父会话；并发同工作键只建立一个根。
+  - 各角色 preset：产品/评审/主控/验证/运维分别绑定只读、零工具、检查工具、运维工具白名单；研发使用宿主
+    `standard`；子 Agent 沙箱捕获为 `workspace-write`。旧顶层 `session-fl-*` 研发会话继续时在原工作区建立
+    新子 Agent，保留旧身份并记录 `handoff_from`。
+  - 迁移入口：分析/自动评审、主控路由、旧规划、研发会话、连续推进修复、显式/连续验证、业务复审、
+    手动评审、计划评审、影响推断、运维诊断/中断复盘/主动监控、需求库重建、旧任务包研发/评审。
+- 自动化检查：`make check` 通过 297 个测试文件、3003 项通过、2 项跳过；`npx vitest run --coverage`
+  退出码 0，逐文件覆盖率达到门禁；`make contracts` 通过并新增
+  `subagent_surface` 校验 provider、delivery、父会话前缀、角色 preset 与持久表；新增
+  `tests/native-agent-runner.test.ts`、`native-agent-runner-extra.test.ts`、`parent-session.test.ts`、
+  `session-lineage-store.test.ts`、`preset-roster.test.ts`、`agent-progress-extra.test.ts`、
+  `requirement-lineage.test.ts`、`role-guard.test.ts`，并保留 §347/§348 的执行器与运行账本文件用于既有恢复用例；新派发统一经 `AgentRunner`。
+  覆盖率逐文件门槛通过；`make package` 生成最终候选包
+  `packages/forgeloop/dist/forgeloop-dsh-0.0.2.tgz`，SHA-256
+  `37d245260db52e2176bf2b3caa776d843545bec5249d3079e0b212de28752f65`。
+- 真实 DSH · 分析：候选 tarball SHA-256
+  `38f1e4487d5a749457a9eaa37c4a9c37f6dec9cde9f2f457cf7d65a7ee0aa80b`；隔离 `DSH_HOME` 中复制 web
+  profile 后启动，真实模型 `opencode-go/deepseek-v4.1-flash`。业务父会话
+  `session-6e111045-5d81-4b0b-9918-14c5fd83c8d7`，需求 `req-20261201044953-e27e70`；DSH 目录中的
+  产品子会话 `session-fl-product-97e77b091d23307d55ef` 头部记录
+  `parentSession=session-6e111045-5d81-4b0b-9918-14c5fd83c8d7`、`origin=subagent`、`delegationDepth=1`、
+  `agentPreset=forgeloop-product`、`cwd=<隔离项目>`；descriptor 记录 `provider=spawn`、模型
+  `deepseek-v4.1-flash`；父会话写入 `subagent/catalog` 与 `plugin:forgeloop/analysis`，子会话轨迹以
+  `turn/end completed` 收口。分析事件 `analysisVersion=1`、工具调用
+  `forgeloop_read_project_doc` 两次，需求状态 `specified`。
+- 真实 DSH · 用户发起的完整链路（`autoAdvance=true`）：候选 tarball SHA-256
+  `6ebb927399089a6fe0cb9e050c34b515c7fca54656aaa45a463636e1d5601eed`；业务父会话
+  `session-eb769fa0-9b8d-4446-a3d0-2eb8c3edcc85`，需求 `req-20261201045455-7c7a44` 最终
+  `committed`（提交 `95badf6d2b7f`）。同一父会话下的子会话：
+  `session-fl-product-9babc105ec4b2c065c4e`（`forgeloop-product`，1 回合）、
+  `session-fl-product-db80b51bbd76358dc4a3`（`forgeloop-review`，零工具）、
+  `session-fl-dev-3e496e98-919a-4376-acc5-332fd1849ee6`（`standard`，3 次 turn/start、2 次完成，
+  同一子身份跨规划/实现/修复/总结）与
+  `session-fl-verify-d3272182e9686c47cec4`（`forgeloop-verify`，与研发子会话分开）；父会话写
+  `subagent/catalog`，各子会话头均记录 `parentSession`、`origin=subagent`、`delegationDepth=1` 与固定
+  `cwd`。该需求为文档改动且研发选择 `self`，因此验证子 Agent 未执行检查命令；独立验证的真实执行见下一条。
+- 真实 DSH · 独立验证（代码改动，`autoAdvance=true`）：候选 tarball SHA-256
+  `8f2eb76c2d9a5e36322b01a21f4b7cb1fde98a75bc324417fad8cedf93b44803`；业务父会话
+  `session-afab709c-329d-4760-8ae1-286584945c8a`，需求 `req-20261201045922-f571e3`。研发子会话
+  `session-fl-dev-eca50b87-75f9-424a-97b6-ec6e245156fb` 完成实现；独立验证子会话
+  `session-fl-verify-464bbeab25fbd1e350d9`（`forgeloop-verify`）实际执行方案与命令，
+  `requirement_verifications.session_id` 记录该子会话，结论 `block`（`test_error`：错误对照失败不是
+  目标业务断言），证据 `verification/req-20261201045922-f571e3/v1/<candidate>/attempt-1/verification.json`。
+  验证阻断后需求未提交，符合失败关闭；研发与验证子身份不同且都挂在同一业务父会话下。
+- 真实 DSH · 无来源定时运维：同一候选 tarball；隔离 web profile 配置一个每 30 秒执行的失败检查
+  （`node -e '...; process.exit(1)'`），不创建任何业务会话。协调器自动建立根父会话
+  `session-fl-parent-bfe5fd0054f056d77b72`，`work_parents` 记录
+  `ops-event:ops-20261201051703-8c0cca → session-fl-parent-bfe5fd0054f056d77b72`；运维子会话
+  `session-fl-ops-ea93719be5c2dbad09e5` 头部记录 `parentSession=session-fl-parent-bfe5fd0054f056d77b72`、
+  `origin=subagent`、`agentPreset=forgeloop-ops`、`cwd=<隔离项目>`，实际调用
+  `forgeloop_ops_artifact` 三次，`turn/end completed`；`ops_events.diagnosis_session` 绑定该子会话，
+  事件进入 `awaiting_decision`。等待再次 tick 35 秒后，事件 ID、父会话与诊断子会话均未变化，
+  `work_parents` 没有第二个 `ops-event:` 根，`session_links` 只有一条该 event 的运维子会话。运维诊断
+  产生的修复需求随后以 `requirement:<reqId>` 工作键自动建立第二个根父会话，并在其下派生产品分析子会话，
+  与“无来源工作按稳定工作键建父会话”一致。
+- 最终候选包复验（合并后的干净构建）：SHA-256
+  `37d245260db52e2176bf2b3caa776d843545bec5249d3079e0b212de28752f65`。分析：业务父会话
+  `session-46e3277c-9bb4-44aa-aa4f-e88336efd026`，需求 `req-20261201060924-5fd10b`，产品子会话
+  `session-fl-product-a970789471a8720895ce`（`parentSession` 指向父会话、`origin=subagent`），需求
+  `specified`。运维：失败检查产生 `ops-20261201061024-7688cb`，自动根父会话
+  `session-fl-parent-0f0963d8aca318d36846`，运维子会话
+  `session-fl-ops-d2e004dbfcdeb87ff8f6`（`forgeloop-ops`，实际读取 `forgeloop_ops_artifact`）；再次
+  tick 35 秒后同一事件、同一父会话与同一诊断子会话，`work_parents` 与 `session_links` 各只有一条。
+- 未完成/未验证：`make verify-plugin` 需 Docker 验证容器，当前未在该容器内运行；真实宿主重启恢复、
+  会话忙/超时/取消的完整链路、正式 profile 安装均未在本批执行；跨工作区/跨父树误用的真实模型拒绝场景
+  仅有自动化测试，未在隔离宿主逐项演练。
