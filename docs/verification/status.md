@@ -12245,3 +12245,22 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `client.js` SHA-256 `96e0c5e7…` 未变。
 - 验证：`make check` 291 文件、2900 项通过、1 跳过，覆盖率门槛通过。
 - 仍未验证：真实宿主重启后的分析/评审续跑、断开客户端续跑、成功路径隔离分析（均需可用模型密钥）。
+
+## 353. 成功路径与宿主重启的隔离端到端（2026-12-01）
+
+- 凭据：使用 DSH 凭据库中的 opencode-go 密钥（仅注入隔离子进程环境，不打印、不写文件）；
+  隔离 profile 通过本地 patch 固定 `opencode-go/deepseek-v4.1-flash`。
+- 成功路径：隔离脚本成功模式退出码 0；业务会话写入 `plugin:forgeloop/intake` 与
+  `plugin:forgeloop/analysis`，需求 `specified`，子会话带 `origin:'subagent'`。该过程全程没有
+  客户端连接，后台执行不依赖浏览器。
+- 宿主重启续跑：创建业务会话并提交需求，子 Agent 会话出现后 SIGKILL 宿主，再用同一
+  `DSH_HOME` 启动新宿主。重启后协调器核对未收口子任务：第一次尝试标记 `interrupted`
+  （保留子会话 ID，按暂态失败记录），随后重新调用模型完成第二次尝试；运行账本
+  `interrupted → completed`，原业务会话收到 `analysis` 事件，需求 `specified`。
+- 修复：会话内联分析没有 `service_request` 可恢复的问题，新增
+  `recoverInterruptedSubagentAnalyses` 在协调器启动时扫描运行中子任务并恢复/重试；
+  恢复结果通过会话表面注册的 publisher 回放到原业务会话（`analysisEventData` 复用事件构造），
+  runtime 层不反向依赖 session 层（契约检查通过）。工作区模式下每个租户 runtime 在创建时
+  绑定同一 publisher，实测重启后原业务会话收到 `plugin:forgeloop/analysis`。
+- 仍未验证：评审子 Agent 的重启续跑端到端（分析已验）；“先连接再断开”的对照与宿主停止/
+  取消在真实会话上的端到端行为。

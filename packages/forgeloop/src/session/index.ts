@@ -3,6 +3,7 @@ import { errorMessage } from '../domain/errors.js'
 import type { ForgeLoopRuntime } from '../runtime/service.js'
 import { createPluginLogger } from '../runtime/log.js'
 import { FORGELOOP_ERROR_EVENT, appendSessionEvent } from './events.js'
+import { installRecoveredPublisher } from './recovery.js'
 import {
   SessionIntake,
   isForgeLoopSession,
@@ -63,6 +64,10 @@ export function installSessionSurface(
   const presetOf = registry?.composedPreset
     ? (agent: AgentViewLike) => registry.composedPreset?.(agent.ctx)
     : undefined
+  if (options.runtime !== undefined) {
+    installRecoveredPublisher(ctx, options.runtime)
+  }
+
   const intake =
     options.runtime !== undefined && options.config !== undefined
       ? new SessionIntake({

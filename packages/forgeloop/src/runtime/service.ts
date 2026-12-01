@@ -144,6 +144,13 @@ export class ForgeLoopRuntime {
   coordinatorOwner = true
   readonly runner: AgentLike
   readonly subagent: SubagentExecutor | undefined
+  /** 由会话表面注册：恢复完成后的结果回放到原业务会话。 */
+  recoveredAnalysisPublisher:
+    | ((
+        requirement: Requirement,
+        outcome: { state: 'done' | 'failed'; detail: string },
+      ) => Promise<void>)
+    | undefined
   readonly ops: OpsRuntime
   readonly requirementQueue: RequirementQueue
   readonly analysisQueue: AnalysisQueue
@@ -337,7 +344,7 @@ export class ForgeLoopRuntime {
     this.repo.close()
   }
 
-  private now(): string {
+  now(): string {
     return this.clock().toISOString()
   }
 
@@ -1445,6 +1452,44 @@ ${answer}`
       migratedUnknown,
       discardedWorkspaces: discarded,
     }
+  }
+
+  /** 宿主重启后核对内联分析留下的运行中子 Agent：能恢复则复用，否则按中断重试。 */
+  async recoverInterruptedSubagentAnalyses(): Promise<string[]> {
+    const recovered: string[] = []
+    const signal = new AbortController().signal
+    for (const requirement of this.repo.listRequirements(this.config.project)) {
+      if (isTerminal(requirement.status)) continue
+      const version = requirement.versions.length
+      const runs = this.repo.subagentRuns.running(requirement.reqId, version, 'analysis')
+      if (runs.length === 0) continue
+      const latest = this.repo.latestAnalysis(requirement.reqId)
+      if (latest !== null && latest.requirementVersion === version) {
+        for (const run of runs) {
+          this.repo.subagentRuns.finish(
+            run.runId,
+            'interrupted',
+            '分析已完成，子任务无需恢复',
+            this.now(),
+          )
+        }
+        continue
+      }
+      try {
+        const outcome = await this.executionPlan.executeAnalysis(requirement.reqId, signal, 'auto')
+        if (this.recoveredAnalysisPublisher) {
+          await this.recoveredAnalysisPublisher(requirement, outcome).catch(() => undefined)
+        }
+        recovered.push(`${requirement.reqId}:${outcome.state}`)
+      } catch (error) {
+        this.repo.setStatus(
+          requirement.reqId,
+          ANALYSIS_FAILED,
+          `宿主重启后恢复分析失败：${errorMessage(error)}`,
+        )
+      }
+    }
+    return recovered
   }
 
   async buildCandidate(input: {

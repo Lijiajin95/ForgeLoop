@@ -8,6 +8,8 @@ export const FORGELOOP_PLAN_EVENT = 'plugin:forgeloop/plan'
 export const FORGELOOP_ERROR_EVENT = 'plugin:forgeloop/error'
 
 import { asRecord } from '../domain/json.js'
+import { inputKindOf } from '../domain/requirement.js'
+import type { RequirementAnalysis } from '../domain/requirement.js'
 import type { InputKind } from '../domain/requirement.js'
 import { errorMessage } from '../domain/errors.js'
 import { resolveHostSessionAppender, type SessionAppender } from './host-appender.js'
@@ -65,6 +67,31 @@ export interface AnalysisEventData {
   readonly promptVersion: string
   readonly toolCalls: readonly string[]
   readonly at: string
+}
+
+export function analysisEventData(
+  reqId: string,
+  analysis: RequirementAnalysis,
+  at: string,
+): AnalysisEventData {
+  return {
+    eventId: `forgeloop:analysis:${reqId}:v${analysis.analysisVersion}`,
+    reqId,
+    analysisVersion: analysis.analysisVersion,
+    requirementVersion: analysis.requirementVersion,
+    inputKind: inputKindOf(analysis),
+    goal: analysis.goal,
+    scenarios: analysis.scenarios,
+    businessRules: analysis.businessRules ?? [],
+    exceptions: analysis.exceptions ?? [],
+    nonGoals: analysis.nonGoals ?? [],
+    acceptanceCriteria: analysis.acceptanceCriteria,
+    clarifications: analysis.clarifications,
+    model: analysis.model ?? '',
+    promptVersion: analysis.promptVersion ?? '',
+    toolCalls: analysis.toolCalls ?? [],
+    at,
+  }
 }
 
 export interface ClarificationEventData {

@@ -82,6 +82,20 @@ export class Coordinator {
     this.stopped = false
     const now = new Date().toISOString()
     const recovery = this.runtime.recoverInterrupted(now)
+    void this.runtime
+      .recoverInterruptedSubagentAnalyses()
+      .then((recovered) => {
+        if (recovered.length > 0) {
+          this.logger.info(`[forgeloop] 重启后恢复 ${recovered.length} 条内联分析`, {
+            event: 'analysis.recovered',
+          })
+        }
+      })
+      .catch((error: unknown) => {
+        this.logger.error(`[forgeloop] 重启后恢复内联分析失败：${errorMessage(error)}`, {
+          event: 'analysis.recovered',
+        })
+      })
     const interrupted = this.runtime.repo.markStartedActionsInterrupted(now)
     const migratedOpsUnknown = this.runtime.repo.migrateLegacyOpsUnknown(now)
     const interruptedOps = this.runtime.repo.markRunningOpsActionsInterrupted(now)

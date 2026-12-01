@@ -5,7 +5,6 @@ import { documentDirectiveOf, documentIntakeResultOf } from '../domain/design-do
 import { designDocumentIntakeOf } from '../runtime/design-document-intake.js'
 import type { OperationResult } from '../runtime/operation-result.js'
 import type { RequirementAnalysis } from '../domain/requirement.js'
-import { inputKindOf } from '../domain/requirement.js'
 import type { ForgeLoopRuntime } from '../runtime/service.js'
 import {
   FORGELOOP_ANALYSIS_EVENT,
@@ -13,8 +12,8 @@ import {
   FORGELOOP_CLARIFICATION_EVENT,
   FORGELOOP_ERROR_EVENT,
   FORGELOOP_INTAKE_EVENT,
+  analysisEventData,
   appendSessionEvent,
-  type AnalysisEventData,
   type AnswerEventData,
   type ClarificationEventData,
   type ErrorEventData,
@@ -610,24 +609,7 @@ export class SessionIntake {
     analysis: RequirementAnalysis,
     at: string,
   ): void {
-    const data: AnalysisEventData = {
-      eventId: `forgeloop:analysis:${reqId}:v${analysis.analysisVersion}`,
-      reqId,
-      analysisVersion: analysis.analysisVersion,
-      requirementVersion: analysis.requirementVersion,
-      inputKind: inputKindOf(analysis),
-      goal: analysis.goal,
-      scenarios: analysis.scenarios,
-      businessRules: analysis.businessRules ?? [],
-      exceptions: analysis.exceptions ?? [],
-      nonGoals: analysis.nonGoals ?? [],
-      acceptanceCriteria: analysis.acceptanceCriteria,
-      clarifications: analysis.clarifications,
-      model: analysis.model ?? '',
-      promptVersion: analysis.promptVersion ?? '',
-      toolCalls: analysis.toolCalls ?? [],
-      at,
-    }
+    const data = analysisEventData(reqId, analysis, at)
     appendSessionEvent(session, FORGELOOP_ANALYSIS_EVENT, data, this.log)
   }
 

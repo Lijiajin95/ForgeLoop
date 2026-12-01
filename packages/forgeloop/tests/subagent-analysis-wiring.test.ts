@@ -44,7 +44,11 @@ interface FakeSubagent {
 
 function runtimeWith(
   subagentFailure = false,
-  options: { recoverText?: string; script?: Array<'invalid' | 'aborted'> } = {},
+  options: {
+    recoverText?: string
+    script?: Array<'invalid' | 'aborted'>
+    ctx?: Record<string, unknown>
+  } = {},
 ): {
   runtime: ForgeLoopRuntime
   subagent: FakeSubagent & { recovered: string[] }
@@ -130,7 +134,7 @@ function runtimeWith(
     },
   }
   return {
-    runtime: new ForgeLoopRuntime({ ctx: {}, config, runner, subagent }),
+    runtime: new ForgeLoopRuntime({ ctx: options.ctx ?? {}, config, runner, subagent }),
     subagent: {
       runs,
       recovered,
@@ -417,5 +421,57 @@ describe('review recovery edge cases', () => {
     await drain(runtime, reqId)
     expect(subagent.runs.filter((run) => run.phase === 'review')).toHaveLength(1)
     expect(runtime.repo.reviews(reqId)).toHaveLength(1)
+  })
+})
+
+describe('startup reconciliation for inline analyses', () => {
+  it('recovers an inline analysis left running by a host crash', async () => {
+    const { runtime, subagent } = runtimeWith()
+    const reqId = submit(runtime)
+    runtime.repo.subagentRuns.start({
+      runId: 'session-fl-product-inline-crashed',
+      reqId,
+      requirementVersion: 1,
+      phase: 'analysis',
+      attempt: 1,
+      parentSessionId: 'session-business-1',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      startedAt: new Date().toISOString(),
+    })
+    const recovered = await runtime.recoverInterruptedSubagentAnalyses()
+    expect(recovered).toEqual([`${reqId}:done`])
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('specified')
+    expect(subagent.runs.filter((run) => run.phase === 'analysis')).toHaveLength(1)
+    const runs = runtime.repo.subagentRuns.list(reqId)
+    expect(runs[0]?.status).toBe('interrupted')
+    const attempts = runtime.repo.analysisAttempts(reqId, 1)
+    expect(attempts.length).toBeGreaterThanOrEqual(2)
+    expect(attempts[0]?.outcome).toBe('failed')
+    expect(runtime.repo.latestAnalysis(reqId)?.requirementVersion).toBe(1)
+  })
+})
+
+describe('startup reconciliation publishes the result to the business session', () => {
+  it('invokes the registered publisher after recovery', async () => {
+    const published: Array<{ reqId: string; state: string }> = []
+    const { runtime } = runtimeWith()
+    runtime.recoveredAnalysisPublisher = async (requirement, outcome) => {
+      published.push({ reqId: requirement.reqId, state: outcome.state })
+    }
+    const reqId = submit(runtime)
+    runtime.repo.subagentRuns.start({
+      runId: 'session-fl-product-inline-recover',
+      reqId,
+      requirementVersion: 1,
+      phase: 'analysis',
+      attempt: 1,
+      parentSessionId: 'session-business-1',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      startedAt: new Date().toISOString(),
+    })
+    await runtime.recoverInterruptedSubagentAnalyses()
+    expect(published).toEqual([{ reqId, state: 'done' }])
   })
 })

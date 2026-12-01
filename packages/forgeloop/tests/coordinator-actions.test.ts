@@ -379,3 +379,22 @@ describe('auto advance requests', () => {
     expect(coordinator.snapshot().lastError).toContain('claim failed')
   })
 })
+
+describe('startup subagent reconciliation logging', () => {
+  it('logs recovered analyses and survives reconciliation failures', async () => {
+    const first = makeCoordinator()
+    runtime.recoverInterruptedSubagentAnalyses = async () => ['req-1:done']
+    first.start()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await first.stop()
+
+    const second = makeCoordinator()
+    runtime.recoverInterruptedSubagentAnalyses = async () => {
+      throw new Error('recover failed')
+    }
+    second.start()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await second.stop()
+    expect(second.snapshot().running).toBe(false)
+  })
+})

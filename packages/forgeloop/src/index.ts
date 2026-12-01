@@ -12,6 +12,7 @@ import {
   type BoardScopeSource,
 } from './runtime/board-route.js'
 import { installSessionSurface, type SessionTenantSource } from './session/index.js'
+import { installRecoveredPublisher } from './session/recovery.js'
 import {
   WorkspaceTenants,
   type LegacyProject,
@@ -264,6 +265,7 @@ export function apply(
   // 判定前不创建任何记录库或协调器；Web 宿主等服务缺失时失败关闭，不回退单项目。
   const createTenant = (runtimeConfig: ForgeLoopConfig) => {
     const runtime = new ForgeLoopRuntime({ ctx, config: runtimeConfig })
+    installRecoveredPublisher(ctx, runtime)
     const coordinator = new Coordinator({
       runtime,
       pollSeconds: runtimeConfig.pollSeconds,
