@@ -23,6 +23,16 @@ afterEach(() => {
 })
 
 describe('project profile', () => {
+  it('defaults the active library to 100 entries and validates a project override', () => {
+    const root = projectDir()
+    const input = { project: 'demo', projectPath: root }
+    expect(resolveConfig(input, root).libraryMaxEntries).toBe(100)
+    writeProfile(root, { libraryMaxEntries: 25 })
+    expect(resolveConfig(input, root).libraryMaxEntries).toBe(25)
+    writeProfile(root, { libraryMaxEntries: 0 })
+    expect(() => resolveConfig(input, root)).toThrow(/libraryMaxEntries.*正整数/)
+  })
+
   it('takes the client entry and package allowance from the profile', () => {
     const root = projectDir()
     writeProfile(root, { clientEntryFile: 'src/main.ts', allowNewPackages: true })

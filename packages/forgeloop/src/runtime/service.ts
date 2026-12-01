@@ -514,6 +514,7 @@ ${answer}`
     }
     writeBackClarificationAnswers({
       projectPath: this.config.projectPath,
+      libraryMaxEntries: this.config.libraryMaxEntries,
       repo: this.repo,
       now: this.now(),
       reqId: input.reqId,

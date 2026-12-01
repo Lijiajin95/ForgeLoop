@@ -305,7 +305,7 @@ describe('board route', () => {
     expect(started.body.value).toEqual({ runId: 'run-1', status: {} })
     expect(calls.at(-1)).toEqual({
       method: 'libraryRebuildStart',
-      input: { by: 'owner', source: 'web-decision:s1:library-rebuild' },
+      input: { by: 'owner', source: 'web-decision:s1:library-rebuild', archiveExisting: true },
     })
 
     const status = await post(fetch, { endpoint: 'library-rebuild-status', runId: 'run-1' })
@@ -357,7 +357,7 @@ describe('board route', () => {
   it('returns 409 when a rebuild is already running and 404 for unknown status', async () => {
     const running = setup({
       libraryRebuild: {
-        start: () => {
+        start: async () => {
           throw new Error('已有重建在运行')
         },
         status: () => null,

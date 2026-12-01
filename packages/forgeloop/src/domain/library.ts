@@ -5,7 +5,7 @@ export const LIBRARY_DOC_DIR = 'docs/product/library'
 
 export const LIBRARY_HEADER = '<!-- library'
 
-export const LIBRARY_MAX_ENTRIES = 64
+export const LIBRARY_MAX_ENTRIES = 100
 export const LIBRARY_MAX_SUMMARY_CHARS = 240
 export const LIBRARY_MAX_BODY_BYTES = 64 * 1024
 
@@ -154,9 +154,12 @@ function updatedAtOf(value: unknown, path: string): string {
   return value.trim()
 }
 
-export function validateLibrary(entries: readonly LibraryEntry[]): void {
-  if (entries.length > LIBRARY_MAX_ENTRIES) {
-    throw new LibraryError(`需求库条目超过 ${LIBRARY_MAX_ENTRIES} 条，请按主题拆分`)
+export function validateLibrary(
+  entries: readonly LibraryEntry[],
+  limit = LIBRARY_MAX_ENTRIES,
+): void {
+  if (entries.length > limit) {
+    throw new LibraryError(`需求库条目超过 ${limit} 条（当前 ${entries.length} 条），可重建需求库`)
   }
   const seen = new Set<string>()
   for (const entry of entries) {

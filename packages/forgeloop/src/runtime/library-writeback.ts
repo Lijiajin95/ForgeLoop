@@ -1,11 +1,19 @@
-import { LIBRARY_DOC_DIR, parseLibraryReview, type LibraryGap } from '../domain/library.js'
+import {
+  LIBRARY_DOC_DIR,
+  LIBRARY_MAX_ENTRIES,
+  LibraryError,
+  parseLibraryEntry,
+  parseLibraryReview,
+  type LibraryGap,
+} from '../domain/library.js'
 import { bestEffort } from './best-effort.js'
 import type { LibrarySyncEntry } from '../records/library-store.js'
 import { loadLibrary } from './library-docs.js'
-import { writeProjectDoc } from './project-docs.js'
+import { MAX_DOC_READ_BYTES, writeProjectDoc } from './project-docs.js'
 
 export interface AnswerDecisionInput {
   readonly projectPath: string
+  readonly libraryMaxEntries?: number | undefined
   readonly reqId: string
   readonly now: string
   readonly answers: ReadonlyArray<{
@@ -49,6 +57,10 @@ function decisionId(reqId: string, questionId: string): string {
   return `decision.${reqId}.${questionId}`.toLowerCase().replace(/[^a-z0-9._-]/g, '-')
 }
 
+function decisionPath(id: string): string {
+  return `${LIBRARY_DOC_DIR}/decisions/${id}.md`
+}
+
 function oneLine(text: string, max: number): string {
   const collapsed = text.replace(/\s+/g, ' ').trim()
   return collapsed.length > max ? `${collapsed.slice(0, max - 1)}…` : collapsed
@@ -80,6 +92,7 @@ function headerOf(input: {
 
 export function writeAnswerDecision(input: {
   projectPath: string
+  libraryMaxEntries?: number | undefined
   reqId: string
   now: string
   questionId: string
@@ -87,8 +100,22 @@ export function writeAnswerDecision(input: {
   answer: string
   topic: string
 }): string {
+  const limit = input.libraryMaxEntries ?? LIBRARY_MAX_ENTRIES
+  const current = loadLibrary(input.projectPath, limit)
   const id = decisionId(input.reqId, input.questionId)
-  const path = `${LIBRARY_DOC_DIR}/decisions/${id}.md`
+  const previous = current.entries.find(({ entry }) => entry.id === id)
+  if (previous && previous.entry.path !== decisionPath(id)) {
+    throw new LibraryError(`决策条目 id 已在其他位置：${id}`)
+  }
+  if (current.entries.length >= limit && !previous) {
+    throw new LibraryError(`需求库已达 ${limit} 条，澄清回答已保留在需求记录`)
+  }
+  return saveAnswerDecision(input)
+}
+
+function saveAnswerDecision(input: Parameters<typeof writeAnswerDecision>[0]): string {
+  const id = decisionId(input.reqId, input.questionId)
+  const path = decisionPath(id)
   const body = [
     `# 决策：${oneLine(input.question, 80)}`,
     '',
@@ -109,12 +136,19 @@ export function writeAnswerDecision(input: {
     questionId: input.questionId,
     updatedAt: input.now.slice(0, 10),
   })}\n-->\n\n${body}\n`
+  if (Buffer.byteLength(content, 'utf8') > MAX_DOC_READ_BYTES) {
+    throw new LibraryError(`决策条目超过读取上限：${path}`)
+  }
+  parseLibraryEntry(content, path)
   const written = writeProjectDoc(input.projectPath, path, content)
   if (!written.ok) throw new Error(`决策条目写入失败：${written.reason}`)
   return path
 }
 
 export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecisionResult {
+  const limit = input.libraryMaxEntries ?? LIBRARY_MAX_ENTRIES
+  const active = loadLibrary(input.projectPath, limit)
+  const paths = new Map(active.entries.map(({ entry }) => [entry.id, entry.path]))
   const confirmed = new Set<string>()
   for (const entry of input.existing) {
     if (entry.status !== 'confirmed') continue
@@ -133,7 +167,17 @@ export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecision
       skipped.push(`${answer.questionId}：主题 ${gap.topic} 已有 confirmed 结论`)
       continue
     }
-    writeAnswerDecision({
+    const id = decisionId(input.reqId, answer.questionId)
+    const existingPath = paths.get(id)
+    if (existingPath && existingPath !== decisionPath(id)) {
+      skipped.push(`${answer.questionId}：决策条目 id 已在其他位置`)
+      continue
+    }
+    if (!existingPath && paths.size >= limit) {
+      skipped.push(`${answer.questionId}：需求库已达 ${limit} 条`)
+      continue
+    }
+    saveAnswerDecision({
       projectPath: input.projectPath,
       reqId: input.reqId,
       now: input.now,
@@ -142,6 +186,7 @@ export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecision
       answer: answer.answer,
       topic: gap.topic,
     })
+    paths.set(id, decisionPath(id))
     confirmed.add(key)
     written.push(answer.questionId)
   }
@@ -160,6 +205,7 @@ export interface LibraryWriteBackRepo {
 
 export function writeBackClarificationAnswers(input: {
   readonly projectPath: string
+  readonly libraryMaxEntries?: number | undefined
   readonly repo: LibraryWriteBackRepo
   readonly now: string
   readonly reqId: string
@@ -169,6 +215,7 @@ export function writeBackClarificationAnswers(input: {
   bestEffort(() => {
     const result = writeAnswerDecisions({
       projectPath: input.projectPath,
+      libraryMaxEntries: input.libraryMaxEntries,
       reqId: input.reqId,
       now: input.now,
       answers: input.questions.map((question) => ({
@@ -180,7 +227,7 @@ export function writeBackClarificationAnswers(input: {
       existing: input.repo.libraryEntries(),
     })
     if (result.written.length > 0) {
-      const loaded = loadLibrary(input.projectPath)
+      const loaded = loadLibrary(input.projectPath, input.libraryMaxEntries)
       input.repo.syncLibrary(loaded.entries, input.now)
     }
   })

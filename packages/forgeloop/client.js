@@ -1711,6 +1711,7 @@ window.__ModuleLoader__.load({
       'product.rebuild.failed': '重建失败',
       'product.rebuild.cancelled': '已取消重建',
       'product.rebuild.cancel': '取消重建',
+      'product.rebuild.stage.archive': '归档原库',
       'product.rebuild.stage.collect': '取证',
       'product.rebuild.stage.synthesize': '提炼',
       'product.rebuild.stage.review': '核对',
@@ -2628,6 +2629,7 @@ window.__ModuleLoader__.load({
       'product.rebuild.failed': 'Rebuild failed',
       'product.rebuild.cancelled': 'Rebuild cancelled',
       'product.rebuild.cancel': 'Cancel rebuild',
+      'product.rebuild.stage.archive': 'Archive previous library',
       'product.rebuild.stage.collect': 'collect',
       'product.rebuild.stage.synthesize': 'synthesize',
       'product.rebuild.stage.review': 'review',
@@ -9051,8 +9053,10 @@ window.__ModuleLoader__.load({
                   run.status === 'cancelled'
                 ) {
                   clearRebuildTimer()
-                  if (run.status === 'done' && typeof props.onRebuildDone === 'function') {
-                    props.onRebuildDone()
+                  if (run.status === 'done') {
+                    setBodies({})
+                    setOpenEntry('')
+                    if (typeof props.onRebuildDone === 'function') props.onRebuildDone()
                   }
                 }
               })
@@ -9214,32 +9218,7 @@ window.__ModuleLoader__.load({
           )
         }
 
-        if (!props.data) {
-          return h(
-            'main',
-            { className: 'flb-main-pane flb-product-pane' },
-            props.error
-              ? h(
-                  'div',
-                  { className: 'flb-product-error' },
-                  t('product.error'),
-                  '：',
-                  props.error,
-                  props.onRetry
-                    ? h(
-                        'button',
-                        { type: 'button', className: 'flb-card-action', onClick: props.onRetry },
-                        t('product.retry'),
-                      )
-                    : null,
-                )
-              : h('div', { className: 'flb-empty' }, t('product.loading')),
-          )
-        }
-        return h(
-          'main',
-          { className: 'flb-product-pane' },
-          h(
+        const rebuildHeader = h(
             'div',
             { className: 'flb-product-head' },
             h(
@@ -9329,7 +9308,34 @@ window.__ModuleLoader__.load({
                     )
                   : null,
             ),
-          ),
+          )
+        if (!props.data) {
+          return h(
+            'main',
+            { className: 'flb-main-pane flb-product-pane' },
+            rebuildHeader,
+            props.error
+              ? h(
+                  'div',
+                  { className: 'flb-product-error' },
+                  t('product.error'),
+                  '：',
+                  props.error,
+                  props.onRetry
+                    ? h(
+                        'button',
+                        { type: 'button', className: 'flb-card-action', onClick: props.onRetry },
+                        t('product.retry'),
+                      )
+                    : null,
+                )
+              : h('div', { className: 'flb-empty' }, t('product.loading')),
+          )
+        }
+        return h(
+          'main',
+          { className: 'flb-product-pane' },
+          rebuildHeader,
           warnings.length > 0
             ? h(
                 'div',

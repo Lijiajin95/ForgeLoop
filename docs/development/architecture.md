@@ -143,10 +143,12 @@ DSH 宿主（唯一常驻产品）
    `lib/index.js`），Session 类身份不匹配时切换候选；仍失败写宿主日志，不静默丢事件。
    产品页的「重建需求库」是 owner 的独立动作：运行时扫描项目文档、验收用例、Git 与源码
    （`runtime/library-extract.ts`，按证据时间从新到旧、限额与凭据过滤），分批交给无工具的产品 Agent
-   提炼业务规则候选；候选经 `domain/library-rebuild.ts` 的已有库审查后，只把 `draft` 写入
-   `docs/product/library/`，`confirmed` 与人工修改只记冲突；发布前核对文件摘要并原子写入，
-   报告与发布清单落在 `records/projects/<project>/library-rebuild/<runId>/`。重建不产生
-   `confirmed`，澄清闸门仍只认所有者确认的条目。
+   提炼业务规则候选。天工在需求库读取失败时仍展示该动作。入口先逐文件归档原库与分类索引，跳过旧库的
+   内容校验与配额判断。活跃库默认 100 条，项目级 `libraryMaxEntries` 正整数覆盖读取、重建发布和澄清回写。
+   候选经 `domain/library-rebuild.ts` 审查后在同一文件系统校验 `draft` 替换集。
+   原库摘要仍一致时才切换和更新 SQLite 索引，更新失败则还原本轮文件移动。
+   报告和原库归档落在 `records/projects/<project>/library-rebuild/<runId>/`，
+   归档保留已确认状态，新库草稿沿用已有确认入口。
 5. 消息归属由确定性入口决定，不让模型猜：会话只有一个待澄清需求时，直接回复按澄清回答处理；
    多条待澄清时必须写“回答 <需求编号>：<回答>”指定对象；任何需要独立受理的新输入写
    “新需求：<内容>”，即使有需求待澄清也不会并入回答；写“文档：<项目内 .md 路径>”

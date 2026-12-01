@@ -710,7 +710,7 @@ function libraryEntryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       if (!id) return { ok: false, text: 'id is required' }
       let library
       try {
-        library = loadLibrary(scope.config.projectPath)
+        library = loadLibrary(scope.config.projectPath, scope.config.libraryMaxEntries)
       } catch (error) {
         return { ok: false, text: `需求库不可用：${errorMessage(error)}` }
       }

@@ -13,9 +13,11 @@ export const LIBRARY_REBUILD_STATUSES: readonly LibraryRebuildStatus[] = [
   'cancelled',
 ]
 
-export type LibraryRebuildStage = 'collect' | 'synthesize' | 'review' | 'publish' | 'done'
+export type LibraryRebuildStage =
+  'archive' | 'collect' | 'synthesize' | 'review' | 'publish' | 'done'
 
 export const LIBRARY_REBUILD_STAGES: readonly LibraryRebuildStage[] = [
+  'archive',
   'collect',
   'synthesize',
   'review',
