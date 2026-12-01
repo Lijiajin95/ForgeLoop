@@ -44,7 +44,7 @@ interface FakeSubagent {
 
 function runtimeWith(
   subagentFailure = false,
-  options: { recoverText?: string } = {},
+  options: { recoverText?: string; script?: Array<'invalid' | 'aborted'> } = {},
 ): {
   runtime: ForgeLoopRuntime
   subagent: FakeSubagent & { recovered: string[] }
@@ -91,8 +91,25 @@ function runtimeWith(
         failed += 1
         throw new ParentSessionError('parent_unavailable', '原业务会话当前没有活 Agent')
       }
+      const step = request.phase === 'analysis' ? options.script?.shift() : undefined
+      if (step === 'aborted') {
+        return {
+          status: 'aborted',
+          text: '',
+          childSessionId: `session-fl-product-analysis-${request.attempt}`,
+          provider: request.provider,
+          model: request.model,
+          reason: '后台子 Agent 因停止请求被取消；回合未正常完成',
+          durationMs: 1,
+          toolCalls: [],
+        }
+      }
       const text =
-        request.phase === 'review' ? REVIEW : withPromptRequirementSource(request.prompt, ANALYSIS)
+        request.phase === 'review'
+          ? REVIEW
+          : step === 'invalid'
+            ? '{"goal":"缺少结构化规格"}'
+            : withPromptRequirementSource(request.prompt, ANALYSIS)
       return {
         status: 'completed',
         text,
@@ -268,5 +285,31 @@ describe('host restart recovery', () => {
     const requirement = runtime.repo.getRequirement(reqId)
     expect(requirement?.status).toBe('analysis_failed')
     expect(requirement?.blockedReason ?? '').toContain('待核对')
+  })
+})
+
+describe('directed correction and cancel through the native subagent path', () => {
+  it('corrects a structural failure once and then settles', async () => {
+    const { runtime, subagent } = runtimeWith(false, { script: ['invalid'] })
+    const reqId = submit(runtime)
+    const outcome = await drain(runtime, reqId)
+    expect(outcome.state).toBe('done')
+    const analysisRuns = subagent.runs.filter((run) => run.phase === 'analysis')
+    expect(analysisRuns).toHaveLength(2)
+    expect(analysisRuns[1]?.prompt).toContain('上一次输出')
+    const attempts = runtime.repo.analysisAttempts(reqId, 1)
+    expect(attempts).toHaveLength(2)
+    expect(attempts[0]?.outcome).toBe('failed')
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('specified')
+  })
+
+  it('records a cancelled child as a transient analysis failure', async () => {
+    const { runtime } = runtimeWith(false, { script: ['aborted'] })
+    const reqId = submit(runtime)
+    const outcome = await drain(runtime, reqId)
+    expect(outcome.state).toBe('failed')
+    const requirement = runtime.repo.getRequirement(reqId)
+    expect(requirement?.status).toBe('analysis_failed')
+    expect(requirement?.blockedReason ?? '').toContain('取消')
   })
 })
