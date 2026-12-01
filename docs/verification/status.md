@@ -12223,3 +12223,13 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 发现但不碰：main 工作树仍有另一 Agent 的未跟踪文件（`docs/product/library/*`、
   `packages/forgeloop/src/records/session-lineage-store.ts` 与两个新测试文件），本次合并未覆盖、
   未回退；`make package` 的干净产物来自不含这些文件的 `e226d8f` 快照。
+
+## 351. 评审子 Agent 的恢复补齐（2026-12-01）
+
+- 背景：§348 的恢复只接分析；台账已记录评审子 Agent，但宿主中断后仍会重新调用模型。
+- 实现：`autoReview` 先检查该需求/版本未收口的评审子会话，经 `subagent.recover` 校验父会话与
+  完成态；可复用则按原评审版本写回并标记 `recovered`（已存在记录时只收口）；不可恢复或结果
+  不可解析则标记 `interrupted`，并用 `max(nextReviewVersion, 上次评审尝试+1)` 避免复用中断尝试号。
+- 测试：新增“复用已完成评审不重调模型”“已有记录只收口”“不可恢复转新评审且版本递增”
+  “恢复文本不可解析转新评审”；`make check` 291 文件、2900 项通过、1 跳过。
+- 未验证：真实宿主重启后的评审续跑（需模型密钥）；断开客户端场景同 §349。

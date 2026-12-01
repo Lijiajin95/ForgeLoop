@@ -843,13 +843,102 @@ export class ExecutionPlan {
     })
   }
 
+  private async takeRecoveredReview(
+    requirement: Requirement,
+    analysis: RequirementAnalysis & { reqId: string },
+  ): Promise<boolean> {
+    const runs = this.deps.repo.subagentRuns.running(
+      analysis.reqId,
+      analysis.requirementVersion,
+      'review',
+    )
+    const run = runs[runs.length - 1]
+    if (!run) return false
+    const existing = this.deps.repo
+      .reviews(analysis.reqId)
+      .some((review) => review.reviewVersion === run.attempt)
+    if (existing) {
+      this.deps.repo.subagentRuns.finish(
+        run.runId,
+        'recovered',
+        '评审结果已在记录中',
+        this.deps.now(),
+      )
+      return true
+    }
+    const parentSessionId = parseParentSessionId(requirement.source)
+    const executor = this.deps.subagent
+    let recovered: Awaited<ReturnType<NonNullable<SubagentExecutor['recover']>>> | undefined
+    if (executor?.recover !== undefined && parentSessionId !== undefined) {
+      try {
+        recovered = await executor.recover({
+          childSessionId: run.runId,
+          parentSessionId,
+          reqId: analysis.reqId,
+          requirementVersion: analysis.requirementVersion,
+          attempt: run.attempt,
+          phase: 'review',
+        })
+      } catch {
+        recovered = undefined
+      }
+    }
+    if (recovered?.status !== 'completed') {
+      this.deps.repo.subagentRuns.finish(
+        run.runId,
+        'interrupted',
+        '宿主中断：未能从评审子会话恢复可用结果，转入重试',
+        this.deps.now(),
+      )
+      return false
+    }
+    try {
+      const draft = parseReviewDraft(recovered.text)
+      this.deps.repo.recordReview({
+        reqId: analysis.reqId,
+        reviewVersion: run.attempt,
+        analysisVersion: analysis.analysisVersion,
+        reviewer: 'agent:auto',
+        verdict: draft.verdict,
+        summary: draft.summary,
+        checks: draft.checks,
+        promptVersion: REVIEW_PROMPT_VERSION,
+        childSessionId: run.runId,
+        createdAt: this.deps.now(),
+      })
+      this.deps.repo.subagentRuns.finish(
+        run.runId,
+        'recovered',
+        '从已接受的评审子会话恢复结果',
+        this.deps.now(),
+      )
+      return true
+    } catch {
+      this.deps.repo.subagentRuns.finish(
+        run.runId,
+        'interrupted',
+        '宿主中断：评审子会话结果不可解析，转入重试',
+        this.deps.now(),
+      )
+      return false
+    }
+  }
+
   private async autoReview(
     requirement: Requirement,
     analysis: RequirementAnalysis & { reqId: string },
     signal: AbortSignal,
   ): Promise<boolean> {
     try {
-      const reviewVersion = this.deps.repo.nextReviewVersion(analysis.reqId)
+      if (await this.takeRecoveredReview(requirement, analysis)) return true
+      const lastRunAttempt = this.deps.repo.subagentRuns
+        .list(analysis.reqId)
+        .filter((run) => run.phase === 'review')
+        .reduce((max, run) => Math.max(max, run.attempt), 0)
+      const reviewVersion = Math.max(
+        this.deps.repo.nextReviewVersion(analysis.reqId),
+        lastRunAttempt + 1,
+      )
       const transcriptPath = join(
         sessionsDir(this.deps.config),
         `${analysis.reqId}-v${analysis.analysisVersion}-review-auto-r${reviewVersion}.jsonl`,

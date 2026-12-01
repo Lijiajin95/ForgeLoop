@@ -313,3 +313,109 @@ describe('directed correction and cancel through the native subagent path', () =
     expect(requirement?.blockedReason ?? '').toContain('取消')
   })
 })
+
+describe('review recovery after host restart', () => {
+  it('reuses a completed review child without calling the model again', async () => {
+    const { runtime, subagent } = runtimeWith(false, { recoverText: REVIEW })
+    const reqId = submit(runtime)
+    runtime.repo.subagentRuns.start({
+      runId: 'session-fl-product-review-recovered',
+      reqId,
+      requirementVersion: 1,
+      phase: 'review',
+      attempt: 1,
+      parentSessionId: 'session-business-1',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      startedAt: new Date().toISOString(),
+    })
+    const outcome = await drain(runtime, reqId)
+    expect(outcome.state).toBe('done')
+    expect(subagent.runs.filter((run) => run.phase === 'review')).toHaveLength(0)
+    const reviews = runtime.repo.reviews(reqId)
+    expect(reviews).toHaveLength(1)
+    expect(reviews[0]?.reviewVersion).toBe(1)
+    expect(reviews[0]?.childSessionId).toBe('session-fl-product-review-recovered')
+    expect(
+      runtime.repo.subagentRuns.list(reqId).find((run) => run.phase === 'review')?.status,
+    ).toBe('recovered')
+  })
+
+  it('falls back to a new review call when the child cannot be recovered', async () => {
+    const { runtime, subagent } = runtimeWith()
+    const reqId = submit(runtime)
+    runtime.repo.subagentRuns.start({
+      runId: 'session-fl-product-review-crashed',
+      reqId,
+      requirementVersion: 1,
+      phase: 'review',
+      attempt: 1,
+      parentSessionId: 'session-business-1',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      startedAt: new Date().toISOString(),
+    })
+    const outcome = await drain(runtime, reqId)
+    expect(outcome.state).toBe('done')
+    expect(subagent.runs.filter((run) => run.phase === 'review')).toHaveLength(1)
+    const reviews = runtime.repo.reviews(reqId)
+    expect(reviews).toHaveLength(1)
+    expect(reviews[0]?.reviewVersion).toBe(2)
+    expect(
+      runtime.repo.subagentRuns.list(reqId).find((run) => run.phase === 'review')?.status,
+    ).toBe('interrupted')
+  })
+})
+
+describe('review recovery edge cases', () => {
+  it('marks the run recovered when the review record already exists', async () => {
+    const { runtime, subagent } = runtimeWith(false, { recoverText: REVIEW })
+    const reqId = submit(runtime)
+    runtime.repo.subagentRuns.start({
+      runId: 'session-fl-product-review-existing',
+      reqId,
+      requirementVersion: 1,
+      phase: 'review',
+      attempt: 1,
+      parentSessionId: 'session-business-1',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      startedAt: new Date().toISOString(),
+    })
+    runtime.repo.recordReview({
+      reqId,
+      reviewVersion: 1,
+      analysisVersion: 1,
+      reviewer: 'agent:auto',
+      verdict: 'pass',
+      summary: '已有记录',
+      checks: [],
+      promptVersion: 'review-v1',
+      createdAt: new Date().toISOString(),
+    })
+    await drain(runtime, reqId)
+    expect(subagent.runs.filter((run) => run.phase === 'review')).toHaveLength(0)
+    expect(
+      runtime.repo.subagentRuns.list(reqId).find((run) => run.phase === 'review')?.status,
+    ).toBe('recovered')
+  })
+
+  it('falls back when the recovered review text is not parseable', async () => {
+    const { runtime, subagent } = runtimeWith(false, { recoverText: 'not json' })
+    const reqId = submit(runtime)
+    runtime.repo.subagentRuns.start({
+      runId: 'session-fl-product-review-broken',
+      reqId,
+      requirementVersion: 1,
+      phase: 'review',
+      attempt: 1,
+      parentSessionId: 'session-business-1',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      startedAt: new Date().toISOString(),
+    })
+    await drain(runtime, reqId)
+    expect(subagent.runs.filter((run) => run.phase === 'review')).toHaveLength(1)
+    expect(runtime.repo.reviews(reqId)).toHaveLength(1)
+  })
+})
