@@ -1,0 +1,186 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { resolveConfig } from '../src/config.js'
+import { BUSINESS_CONTEXT_DOC } from '../src/domain/analysis.js'
+import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
+import { ForgeLoopRuntime } from '../src/runtime/service.js'
+import { ParentSessionError } from '../src/runtime/parent-session.js'
+import type { SubagentRunRequest, SubagentRunResult } from '../src/runtime/subagent-executor.js'
+import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+
+const SOURCE = 'dsh-session:session-business-1:message-1'
+
+const ANALYSIS = structuredSpecOf({
+  goal: '门店订单列表支持按状态筛选',
+  scenarios: ['店长打开订单列表按状态筛选'],
+  acceptance_criteria: ['筛选后只显示匹配状态的订单'],
+  clarifications: [],
+})
+
+const REVIEW = JSON.stringify({
+  verdict: 'pass',
+  summary: '分析与需求一致',
+  checks: [
+    { check: 'goal', status: 'pass' },
+    { check: 'acceptance', status: 'pass' },
+    { check: 'evidence', status: 'pass' },
+    { check: 'samples', status: 'pass' },
+    { check: 'quality', status: 'pass' },
+    { check: 'data', status: 'pass' },
+    { check: 'assumptions', status: 'pass' },
+    { check: 'discovery', status: 'pass' },
+  ],
+})
+
+let project = ''
+const roots: string[] = []
+
+interface FakeSubagent {
+  runs: SubagentRunRequest[]
+  failed: number
+}
+
+function runtimeWith(subagentFailure = false): {
+  runtime: ForgeLoopRuntime
+  subagent: FakeSubagent
+  runnerCalls: AgentRunRequest[]
+} {
+  project = mkdtempSync(join(tmpdir(), 'forgeloop-subagent-analysis-'))
+  roots.push(project)
+  mkdirSync(join(project, 'docs/product'), { recursive: true })
+  writeFileSync(join(project, BUSINESS_CONTEXT_DOC), '# 业务背景\n\n门店订单管理。\n')
+  const config = resolveConfig(
+    {
+      project: 'demo',
+      projectPath: project,
+      recordsRoot: join(project, '.forgeloop'),
+      owner: 'owner',
+      pollSeconds: 1,
+      autoAdvance: true,
+      agent: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', timeoutSeconds: 30 },
+    },
+    project,
+  )
+  const runs: SubagentRunRequest[] = []
+  let failed = 0
+  const subagent = {
+    async run(request: SubagentRunRequest): Promise<SubagentRunResult> {
+      runs.push(request)
+      if (subagentFailure) {
+        failed += 1
+        throw new ParentSessionError('parent_unavailable', '原业务会话当前没有活 Agent')
+      }
+      const text =
+        request.phase === 'review' ? REVIEW : withPromptRequirementSource(request.prompt, ANALYSIS)
+      return {
+        status: 'completed',
+        text,
+        childSessionId: `session-fl-product-${request.phase}-${request.attempt}`,
+        provider: request.provider,
+        model: request.model,
+        reason: '',
+        durationMs: 1,
+        toolCalls: [],
+      }
+    },
+  }
+  const runnerCalls: AgentRunRequest[] = []
+  const runner = {
+    async run(request: AgentRunRequest): Promise<AgentRunResult> {
+      runnerCalls.push(request)
+      throw new Error('业务会话来源不应再使用顶层 runner')
+    },
+  }
+  return {
+    runtime: new ForgeLoopRuntime({ ctx: {}, config, runner, subagent }),
+    subagent: {
+      runs,
+      get failed() {
+        return failed
+      },
+    },
+    runnerCalls,
+  }
+}
+
+function submit(runtime: ForgeLoopRuntime, source = SOURCE): string {
+  const submitted = runtime.submit({
+    text: '门店订单列表支持按状态筛选',
+    by: 'owner',
+    source,
+  })
+  expect(submitted.ok, submitted.message).toBe(true)
+  return (submitted.data as { reqId: string }).reqId
+}
+
+async function drain(runtime: ForgeLoopRuntime, reqId: string) {
+  const claimed = runtime.repo.claimNextRequest('test-owner', new Date().toISOString())
+  expect(claimed, '应当有一条排队请求').not.toBeNull()
+  expect(claimed?.reqId).toBe(reqId)
+  const outcome = await runtime.executeRequest(claimed!, new AbortController().signal)
+  runtime.repo.resolveRequest(
+    claimed!.requestId,
+    outcome.state,
+    outcome.detail,
+    new Date().toISOString(),
+  )
+  return outcome
+}
+
+beforeEach(() => {
+  roots.length = 0
+})
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+describe('business-session analysis uses native subagents', () => {
+  it('runs analysis and independent review as caller-delivery children and records both child ids', async () => {
+    const { runtime, subagent, runnerCalls } = runtimeWith()
+    const reqId = submit(runtime)
+    const outcome = await drain(runtime, reqId)
+
+    expect(outcome.state).toBe('done')
+    expect(runnerCalls).toHaveLength(0)
+    expect(subagent.runs.map((run) => run.phase)).toEqual(['analysis', 'review'])
+    expect(subagent.runs[0]).toMatchObject({
+      parentSessionId: 'session-business-1',
+      reqId,
+      requirementVersion: 1,
+      attempt: 1,
+      phase: 'analysis',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+    })
+    expect(subagent.runs[1]).toMatchObject({
+      parentSessionId: 'session-business-1',
+      reqId,
+      phase: 'review',
+    })
+    const attempts = runtime.repo.analysisAttempts(reqId, 1)
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]?.childSessionId).toBe('session-fl-product-analysis-1')
+    const reviews = runtime.repo.reviews(reqId)
+    expect(reviews).toHaveLength(1)
+    expect(reviews[0]?.childSessionId).toBe('session-fl-product-review-1')
+    expect(runtime.repo.listRequirements('demo')).toHaveLength(1)
+  })
+
+  it('keeps the request and the concrete reason when the parent session is unavailable', async () => {
+    const { runtime, subagent, runnerCalls } = runtimeWith(true)
+    const reqId = submit(runtime)
+    const outcome = await drain(runtime, reqId)
+
+    expect(outcome.state).toBe('failed')
+    expect(subagent.failed).toBe(1)
+    expect(runnerCalls).toHaveLength(0)
+    const requirement = runtime.repo.getRequirement(reqId)
+    expect(requirement?.status).toBe('analysis_failed')
+    expect(requirement?.blockedReason ?? '').toContain('原业务会话当前没有活 Agent')
+    expect(runtime.repo.analysisAttempts(reqId, 1)).toHaveLength(1)
+    expect(runtime.repo.analysisAttempts(reqId, 1)[0]?.failureKind).toBe('transient')
+  })
+})

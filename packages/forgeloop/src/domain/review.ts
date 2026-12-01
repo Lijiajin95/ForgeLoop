@@ -86,5 +86,7 @@ export interface RequirementReview {
   readonly summary: string
   readonly checks: readonly ReviewCheckResult[]
   readonly promptVersion: string
+  /** 自动独立评审使用的原生子会话身份；人工或其他来源的评审为空。 */
+  readonly childSessionId?: string
   readonly createdAt: string
 }

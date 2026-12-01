@@ -11,7 +11,12 @@ import {
   type PreStepNext,
   type PreStepPayloadLike,
 } from './intake.js'
-import { presetRegistryOf, registerForgeLoopPreset, type PresetRegistration } from './preset.js'
+import {
+  presetRegistryOf,
+  registerForgeLoopPreset,
+  registerForgeLoopProductPreset,
+  type PresetRegistration,
+} from './preset.js'
 
 type AnyRecord = Record<string, unknown>
 
@@ -130,6 +135,14 @@ export function installSessionSurface(
 
   let cancelled = false
   let presetDispose: (() => Promise<void>) | undefined
+  let productPresetDispose: (() => Promise<void>) | undefined
+  const productReady = registerForgeLoopProductPreset(ctx, log).then(async (result) => {
+    if (result.ok && result.dispose) {
+      if (cancelled) await result.dispose()
+      else productPresetDispose = result.dispose
+    }
+    return result
+  })
   const ready = registerForgeLoopPreset(ctx, log)
     .then(async (result) => {
       if (result.ok && result.dispose) {
@@ -156,8 +169,11 @@ export function installSessionSurface(
         }
       }
       await ready.catch(() => undefined)
+      await productReady.catch(() => undefined)
       await presetDispose?.().catch(() => undefined)
       presetDispose = undefined
+      await productPresetDispose?.().catch(() => undefined)
+      productPresetDispose = undefined
     },
   }
 }

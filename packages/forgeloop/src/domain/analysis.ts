@@ -53,6 +53,8 @@ export interface AnalysisAttempt {
   /** 空串表示成功、过期或历史记录未记录类别。 */
   readonly failureKind?: AnalysisFailureKind
   readonly failureCode?: string
+  /** 原生子 Agent 的子会话身份；历史记录或旧宿主路径为空。 */
+  readonly childSessionId?: string
   readonly createdAt: string
 }
 

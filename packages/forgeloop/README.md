@@ -76,6 +76,7 @@ Linux/Windows 都可用）；`["npm","run","check:repo"]` 仍等于 `make check`
 - 验证通过（或研发自验证 `self` 证据充分）后，主控在真实项目干净且基线一致时应用候选、运行
   `commitCheckCommand`、只提交本需求改动并记录提交 SHA；配置为空时拒绝提交；不 push、不打 tag、
   不递增版本、不混合其他在途改动；
+- 业务会话发起的后台产品分析与自动独立评审在 DSH 原生本地子 Agent 中执行：绑定原业务会话、`delivery: 'caller'`，子会话从创建起不进入普通侧栏；分析尝试与评审记录保存子会话 ID。
 - 聊天区显示 intake／analysis／clarification／plan／error 等节点；受理成功显示需求编号，error 节点按阶段显示“需求受理失败”或“产品分析失败”并带同一编号与真实原因，「本会话需求」卡片也显示失败原因；需求状态使用
   `specified/developing/verifying/committed`，旧记录的 `plan_proposed/approved` 仍可回看；
 - 天工页只保留停止、取消、恢复、追加授权、构建候选包、发布/部署与运维处置入口；旧批准、实现前评审

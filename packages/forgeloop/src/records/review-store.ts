@@ -41,8 +41,8 @@ export class ReviewStore {
       .prepare(
         `INSERT INTO requirement_reviews
           (req_id, review_version, analysis_version, reviewer, verdict, summary, checks_json,
-           prompt_version, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           prompt_version, child_session_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         review.reqId,
@@ -53,6 +53,7 @@ export class ReviewStore {
         review.summary,
         JSON.stringify(review.checks),
         review.promptVersion,
+        review.childSessionId ?? '',
         review.createdAt,
       )
   }
@@ -73,6 +74,9 @@ export class ReviewStore {
         summary: text(row, 'summary'),
         checks: parseChecks(text(row, 'checks_json')),
         promptVersion: text(row, 'prompt_version'),
+        ...(text(row, 'child_session_id') === ''
+          ? {}
+          : { childSessionId: text(row, 'child_session_id') }),
         createdAt: text(row, 'created_at'),
       }))
   }

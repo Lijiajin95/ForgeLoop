@@ -112,16 +112,25 @@ export interface AgentLike {
   resume?(request: AgentResumeRequest): Promise<AgentSession>
 }
 
+function hasService(ctx: Record<string, unknown>, name: string): boolean {
+  const getter = ctx.get
+  const value: unknown =
+    typeof getter === 'function' ? Reflect.apply(getter, ctx, [name]) : ctx[name]
+  return value !== undefined && value !== null
+}
+
 export interface RuntimeOptions {
   readonly ctx: Record<string, unknown>
   readonly config: ForgeLoopConfig
   readonly now?: () => Date
   readonly runner?: AgentLike
+  readonly subagent?: SubagentExecutor
   readonly formalTest?: typeof runFormalTest
 }
 
 import { directorySummaryOf, existingPackageNames, planReviewBlocking } from './service-helpers.js'
 
+import { DshSubagentExecutor, type SubagentExecutor } from './subagent-executor.js'
 import { AnalysisQueue, analysisModeOf } from './analysis-queue.js'
 
 export class ForgeLoopRuntime {
@@ -133,6 +142,7 @@ export class ForgeLoopRuntime {
    */
   coordinatorOwner = true
   readonly runner: AgentLike
+  readonly subagent: SubagentExecutor | undefined
   readonly ops: OpsRuntime
   readonly requirementQueue: RequirementQueue
   readonly analysisQueue: AnalysisQueue
@@ -186,6 +196,11 @@ export class ForgeLoopRuntime {
     this.runner =
       options.runner ??
       new AgentRunner({ ctx: options.ctx, agent: this.config.agent, config: this.config })
+    this.subagent =
+      options.subagent ??
+      (hasService(options.ctx, 'subagents')
+        ? new DshSubagentExecutor({ ctx: options.ctx })
+        : undefined)
     this.ops = new OpsRuntime({
       config: this.config,
       repo: this.repo,
@@ -282,6 +297,24 @@ export class ForgeLoopRuntime {
         this.charge(reqId, started)
       },
       runner: this.runner,
+      ...(this.subagent === undefined ? {} : { subagent: this.subagent }),
+      selection: () => {
+        const agent = this.config.agent
+        if (agent.provider && agent.model) {
+          return { provider: agent.provider, model: agent.model }
+        }
+        const resolve: unknown = Reflect.get(this.runner, 'resolveSelection')
+        if (typeof resolve === 'function') {
+          const resolved: unknown = Reflect.apply(resolve, this.runner, [])
+          const record = asRecord(resolved)
+          if (typeof record?.provider === 'string' && typeof record.model === 'string') {
+            return { provider: record.provider, model: record.model }
+          }
+        }
+        throw new Error(
+          '没有可用的模型选择：请在插件配置 agent.provider/agent.model 指定，或确保宿主提供默认模型',
+        )
+      },
       existingPackages: () => this.existingPackages(),
       reviewPlan: async (requirement, analysis, plan, signal) =>
         await this.reviewPlan(requirement, analysis, plan, signal),

@@ -12132,3 +12132,30 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `session_required`），说明插件与看板路由已加载。
 - 未做/待确认：未推送；`autoAdvance` 仍为 `false`，3 条探针需求仍是 `specified`；
   未重跑真实模型全链研发与评审独立性的真实宿主核对。
+
+## 347. 产品分析与独立评审迁移到原生子 Agent（2026-12-01，进行中）
+
+- 来源：所有者要求业务会话发起的后台产品分析与自动独立评审改用 DSH 原生本地子 Agent；
+  后台子会话从创建起不进入普通侧栏或「未分组」，执行记录仍可追溯。
+- 现场核对（DSH `0.2.3-alpha.2`）：`ctx.subagents.startActivation` 要求传入精确的活父
+  Agent（`agents.get(parent.id) !== parent` 即拒绝）；本地子会话由宿主写入
+  `parentSession` 与 `origin:'subagent'`；工具白名单只能由 Agent Preset 组合。
+- 已实现：
+  - `src/runtime/parent-session.ts`：解析 `dsh-session:<sessionId>:<messageId>`；优先复用活
+    Agent，否则按会话记录的 preset 走 `agents.resume` 并持有/释放句柄；父缺失与不可用
+    分别给出稳定错误。
+  - `src/runtime/subagent-executor.ts`：以 `provider:'spawn'`、`agentPreset:'forgeloop-product'`、
+    `delivery:'caller'`、预留 `childId` 启动；超时/取消 `dispose` 收口；子会话日志抄为原始轨迹，
+    返回 `childSessionId`。
+  - `ExecutionPlan` 的分析与自动评审在业务会话来源下改走该执行器；记录表与评审表新增
+    `child_session_id`（含迁移），按需求版本与尝试号可回查。
+  - 注册 `forgeloop-product` preset 与工具白名单守卫；非业务会话来源或没有子 Agent 能力的
+    旧宿主保留原 runner 兼容路径。
+- 验证：新增 `tests/subagent-executor.test.ts`、`tests/subagent-coverage.test.ts`、
+  `tests/subagent-analysis-wiring.test.ts`；`make check` 通过 290 文件、2886 项、1 跳过；
+  覆盖率门槛按新增文件补测。
+- 未完成：子 Agent 运行账本与宿主重启恢复（先核对已接受子任务与结果再恢复或重试）；
+  取消/停止的真实链路；隔离 DSH Web profile 实测（运行中/结束后/刷新后侧栏新增 0、
+  原会话反馈、断开客户端与重启宿主续跑）；`make package` 与隔离会话验证；提交。
+- 未验证：真实宿主侧栏计数与断连续跑；产品 preset 里 `forgeloop-dsh` 守卫行在真实
+  profile 的加载结果（隔离环境待实测）。

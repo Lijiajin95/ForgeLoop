@@ -30,6 +30,8 @@ import {
 import type { PlanReview } from '../domain/verification.js'
 import type { Repository } from '../records/repository.js'
 import type { AgentRunner } from './agent-runner.js'
+import type { SubagentExecutor } from './subagent-executor.js'
+import { parseParentSessionId } from './parent-session.js'
 import {
   analysisHistoryContext,
   analysisPrompt,
@@ -104,6 +106,10 @@ export interface ExecutionPlanDeps {
   now: () => string
   charge: (reqId: string, started: number) => void
   runner: { run: AgentRunner['run'] }
+  /** 宿主支持原生子 Agent 时，业务会话来源的分析与评审走这里。 */
+  subagent?: SubagentExecutor | undefined
+  /** 子 Agent 的模型路由；由运行时用默认模型服务解析。 */
+  selection?: (() => { provider: string; model: string }) | undefined
   existingPackages: () => string[]
   admitRequirement: (
     reqId: string,
@@ -186,20 +192,133 @@ export class ExecutionPlan {
       sessionsDir(this.deps.config),
       `${reqId}-v${version}-analyze-a${attempt}.jsonl`,
     )
-    const result = await this.deps.runner.run({
-      role: AGENT_PRODUCT,
-      cwd: this.deps.config.projectPath,
-      prompt:
-        this.analysisPromptFor(reqId, requirement, library.index) +
-        correctionPromptNote(input.correction),
-      permission: 'workspace-write',
-      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-      transcriptPath: transcript,
+    const prompt =
+      this.analysisPromptFor(reqId, requirement, library.index) +
+      correctionPromptNote(input.correction)
+    const parentSessionId = parseParentSessionId(requirement.source)
+    const subagent = parentSessionId === undefined ? undefined : this.deps.subagent
+    const selection = subagent === undefined ? undefined : this.deps.selection?.()
+    try {
+      const outcome = await this.runAnalysisCall({
+        subagent,
+        parentSessionId,
+        selection,
+        reqId,
+        version,
+        attempt,
+        prompt,
+        transcript,
+        signal,
+      })
+      return this.finishAnalysisCall({
+        reqId,
+        version,
+        attempt,
+        mode,
+        library,
+        transcript,
+        result: outcome.result,
+        ...(outcome.childSessionId === undefined ? {} : { childSessionId: outcome.childSessionId }),
+      })
+    } catch (error) {
+      return this.finishAnalysisCall({
+        reqId,
+        version,
+        attempt,
+        mode,
+        library,
+        transcript,
+        result: {
+          status: 'error',
+          text: '',
+          sessionId: '',
+          reason: errorMessage(error),
+          transcriptPath: transcript,
+          durationMs: Date.now() - started,
+          toolCalls: [],
+        },
+      })
+    }
+  }
+
+  private async runAnalysisCall(input: {
+    subagent: SubagentExecutor | undefined
+    parentSessionId: string | undefined
+    selection: { provider: string; model: string } | undefined
+    reqId: string
+    version: number
+    attempt: number
+    prompt: string
+    transcript: string
+    signal: AbortSignal
+  }): Promise<{ result: Awaited<ReturnType<AgentRunner['run']>>; childSessionId?: string }> {
+    const {
+      subagent,
+      parentSessionId,
+      selection,
+      reqId,
+      version,
+      attempt,
+      prompt,
+      transcript,
       signal,
-      tools: 'default',
-      allowTools: PRODUCT_TOOL_ALLOWLIST,
-    })
-    this.deps.charge(reqId, started)
+    } = input
+    if (subagent !== undefined && parentSessionId !== undefined && selection !== undefined) {
+      const run = await subagent.run({
+        role: AGENT_PRODUCT,
+        parentSessionId,
+        reqId,
+        requirementVersion: version,
+        attempt,
+        phase: 'analysis',
+        prompt,
+        cwd: this.deps.config.projectPath,
+        provider: selection.provider,
+        model: selection.model,
+        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+        transcriptPath: transcript,
+        signal,
+      })
+      return {
+        childSessionId: run.childSessionId,
+        result: {
+          status: run.status,
+          text: run.text,
+          sessionId: run.childSessionId,
+          reason: run.reason,
+          transcriptPath: transcript,
+          durationMs: run.durationMs,
+          toolCalls: run.toolCalls,
+        },
+      }
+    }
+    return {
+      result: await this.deps.runner.run({
+        role: AGENT_PRODUCT,
+        cwd: this.deps.config.projectPath,
+        prompt,
+        permission: 'workspace-write',
+        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+        transcriptPath: transcript,
+        signal,
+        tools: 'default',
+        allowTools: PRODUCT_TOOL_ALLOWLIST,
+      }),
+    }
+  }
+
+  private finishAnalysisCall(input: {
+    reqId: string
+    version: number
+    attempt: number
+    mode: AnalysisMode
+    library: ReturnType<ExecutionPlan['libraryContext']>
+    transcript: string
+    result: Awaited<ReturnType<AgentRunner['run']>>
+    childSessionId?: string
+  }): { recorded: RecordedAnalysis; result: Awaited<ReturnType<AgentRunner['run']>> } {
+    const { reqId, version, attempt, mode, library, transcript, result, childSessionId } = input
+    this.deps.charge(reqId, Date.now())
     const recorded = {
       reqId,
       requirementVersion: version,
@@ -209,6 +328,7 @@ export class ExecutionPlan {
       promptVersion: ANALYSIS_PROMPT_VERSION,
       transcriptPath: transcript,
       toolCalls: result.toolCalls,
+      ...(childSessionId !== undefined ? { childSessionId } : {}),
       libraryDigest: library.digest,
       libraryWarnings: library.warnings,
       createdAt: this.deps.now(),
@@ -611,19 +731,54 @@ export class ExecutionPlan {
   ): Promise<boolean> {
     try {
       const reviewVersion = this.deps.repo.nextReviewVersion(analysis.reqId)
-      const result = await this.deps.runner.run({
-        role: AGENT_PRODUCT,
-        cwd: this.deps.config.projectPath,
-        prompt: requirementReviewPrompt(requirement, analysis),
-        permission: 'workspace-write',
-        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-        transcriptPath: join(
-          sessionsDir(this.deps.config),
-          `${analysis.reqId}-v${analysis.analysisVersion}-review-auto-r${reviewVersion}.jsonl`,
-        ),
-        signal,
-        tools: 'none',
-      })
+      const transcriptPath = join(
+        sessionsDir(this.deps.config),
+        `${analysis.reqId}-v${analysis.analysisVersion}-review-auto-r${reviewVersion}.jsonl`,
+      )
+      const prompt = requirementReviewPrompt(requirement, analysis)
+      const parentSessionId = parseParentSessionId(requirement.source)
+      const subagent = parentSessionId === undefined ? undefined : this.deps.subagent
+      const selection = subagent === undefined ? undefined : this.deps.selection?.()
+      let result: Awaited<ReturnType<AgentRunner['run']>>
+      let childSessionId: string | undefined
+      if (subagent !== undefined && parentSessionId !== undefined && selection !== undefined) {
+        const run = await subagent.run({
+          role: AGENT_PRODUCT,
+          parentSessionId,
+          reqId: analysis.reqId,
+          requirementVersion: analysis.requirementVersion,
+          attempt: reviewVersion,
+          phase: 'review',
+          prompt,
+          cwd: this.deps.config.projectPath,
+          provider: selection.provider,
+          model: selection.model,
+          timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+          transcriptPath,
+          signal,
+        })
+        childSessionId = run.childSessionId
+        result = {
+          status: run.status,
+          text: run.text,
+          sessionId: run.childSessionId,
+          reason: run.reason,
+          transcriptPath,
+          durationMs: run.durationMs,
+          toolCalls: run.toolCalls,
+        }
+      } else {
+        result = await this.deps.runner.run({
+          role: AGENT_PRODUCT,
+          cwd: this.deps.config.projectPath,
+          prompt,
+          permission: 'workspace-write',
+          timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+          transcriptPath,
+          signal,
+          tools: 'none',
+        })
+      }
       if (result.status !== 'completed') return false
       const draft = parseReviewDraft(result.text)
       this.deps.repo.recordReview({
@@ -635,6 +790,7 @@ export class ExecutionPlan {
         summary: draft.summary,
         checks: draft.checks,
         promptVersion: REVIEW_PROMPT_VERSION,
+        ...(childSessionId === undefined ? {} : { childSessionId }),
         createdAt: this.deps.now(),
       })
       return true

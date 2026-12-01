@@ -130,7 +130,14 @@ DSH 宿主（唯一常驻产品）
    `library_review` 给出缺口依据；所有者回答会按缺口回写为 `confirmed` 决策条目。这些内容只是背景事实，
    不构成授权；成功追加 `plugin:forgeloop/analysis`，失败追加
    `plugin:forgeloop/error`（带 `kind` 区分受理/分析/评审，客户端显示对应标题、需求编号与真实原因；
-   「本会话需求」卡片同时显示失败原因）。有待澄清项时再追加 `plugin:forgeloop/clarification-request`。
+   「本会话需求」卡片同时显示失败原因）。后台分析与自动独立评审以 DSH 原生本地子 Agent 执行：
+   从需求来源 `dsh-session:<sessionId>:<messageId>` 定位原业务会话，优先复用其活 Agent，
+   Agent 不在时按会话记录的业务 preset 走 `agents.resume` 恢复；子 Agent 经
+   `ctx.subagents.startActivation` 以 `provider:'spawn'`、`agentPreset:'forgeloop-product'`、
+   `delivery:'caller'` 启动，子会话由宿主写入 `parentSession` 与 `origin:'subagent'`，
+   从创建起不进入普通侧栏；工具白名单由产品 preset 的守卫插件限制为 ForgeLoop 只读业务工具。
+   分析尝试与评审记录保存子会话 ID，子会话日志即原始轨迹；非业务会话来源或没有子 Agent
+   能力的旧宿主保留原有 runner 兼容路径。有待澄清项时再追加 `plugin:forgeloop/clarification-request`。
    会话事件经 DSH `appendPluginRecord` 追加：同一份 DSH 源码可能同时存在源码与构建产物两个模块实例，
    插件按宿主入口选择与宿主 Session 同一实例的模块（tsx 源码宿主优先 `src/index.ts`，安装包宿主用
    `lib/index.js`），Session 类身份不匹配时切换候选；仍失败写宿主日志，不静默丢事件。

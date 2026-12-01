@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS requirement_reviews (
     summary TEXT NOT NULL,
     checks_json TEXT NOT NULL,
     prompt_version TEXT NOT NULL,
+    child_session_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     PRIMARY KEY (req_id, review_version)
 );
@@ -159,6 +160,7 @@ CREATE TABLE IF NOT EXISTS requirement_analysis_attempts (
     library_warnings TEXT NOT NULL DEFAULT '[]',
     failure_kind TEXT NOT NULL DEFAULT '',
     failure_code TEXT NOT NULL DEFAULT '',
+    child_session_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     PRIMARY KEY (req_id, requirement_version, attempt)
 );
@@ -942,6 +944,13 @@ export class Database {
         'failure_code',
         "TEXT NOT NULL DEFAULT ''",
       )
+      ensureColumn(
+        handle,
+        'requirement_analysis_attempts',
+        'child_session_id',
+        "TEXT NOT NULL DEFAULT ''",
+      )
+      ensureColumn(handle, 'requirement_reviews', 'child_session_id', "TEXT NOT NULL DEFAULT ''")
       ensureColumn(handle, 'library_rebuilds', 'pid', 'INTEGER NOT NULL DEFAULT 0')
       ensureColumn(handle, 'library_rebuilds', 'batch_log_json', "TEXT NOT NULL DEFAULT '[]'")
     }

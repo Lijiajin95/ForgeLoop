@@ -333,8 +333,8 @@ export class AnalysisStore {
         `INSERT INTO requirement_analysis_attempts
           (req_id, requirement_version, attempt, kind, outcome, detail, model, prompt_version,
            transcript_path, tool_calls, library_digest, library_review, library_warnings,
-           failure_kind, failure_code, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           failure_kind, failure_code, child_session_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         attempt.reqId,
@@ -352,6 +352,7 @@ export class AnalysisStore {
         JSON.stringify(attempt.libraryWarnings ?? []),
         attempt.failureKind ?? '',
         attempt.failureCode ?? '',
+        attempt.childSessionId ?? '',
         attempt.createdAt,
       )
   }
@@ -428,6 +429,9 @@ export class AnalysisStore {
       libraryWarnings: parseStringList(text(row, 'library_warnings')),
       failureKind: analysisFailureKindOf(text(row, 'failure_kind')),
       failureCode: text(row, 'failure_code'),
+      ...(text(row, 'child_session_id') === ''
+        ? {}
+        : { childSessionId: text(row, 'child_session_id') }),
       createdAt: text(row, 'created_at'),
     }))
   }

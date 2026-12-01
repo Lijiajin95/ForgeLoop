@@ -3,6 +3,7 @@ import { errorMessage } from './domain/errors.js'
 import { asRecord } from './domain/json.js'
 import { loadConfigOrThrow, resolveConfig, type ForgeLoopConfig, type RawConfig } from './config.js'
 import { buildScopedTools, registerTools } from './tools.js'
+import { PRODUCT_TOOL_ALLOWLIST } from './domain/analysis.js'
 import { Coordinator } from './runtime/coordinator.js'
 import { ForgeLoopRuntime } from './runtime/service.js'
 import {
@@ -222,11 +223,32 @@ function workspaceBoardSource(active: WorkspaceTenants): BoardScopeSource {
  */
 export const inject = ['agents', 'agentLoop', 'tools']
 
+function applyProductGuard(ctx: AnyRecord): void {
+  const tools = serviceOf(ctx, 'tools')
+  const schemas = tools?.schemas
+  const restrict = tools?.restrict
+  if (typeof schemas !== 'function' || typeof restrict !== 'function') {
+    throw new Error('ForgeLoop 产品分析守卫需要宿主 tools.schemas 与 tools.restrict')
+  }
+  const definitions: unknown = Reflect.apply(schemas, tools, [])
+  const names = Array.isArray(definitions)
+    ? definitions
+        .map((definition) => asRecord(definition)?.name)
+        .filter((name): name is string => typeof name === 'string')
+    : []
+  const deny = names.filter((name) => !PRODUCT_TOOL_ALLOWLIST.includes(name))
+  if (deny.length > 0) Reflect.apply(restrict, tools, [{ deny }])
+}
+
 export function apply(
   ctx: AnyRecord,
   rawConfig: RawConfig = {},
   options: { readonly modeWait?: HostModeWaitOptions } = {},
 ): void {
+  if (asRecord(rawConfig)?.productGuard === true) {
+    applyProductGuard(ctx)
+    return
+  }
   const loaded = loadConfigOrThrow(rawConfig)
   const config = resolveConfig(loaded)
   setBuildSourcePath(config.projectPath, config.clientEntryFile)
