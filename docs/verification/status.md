@@ -12302,6 +12302,9 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `session-fl-parent-0f0963d8aca318d36846`，运维子会话
   `session-fl-ops-d2e004dbfcdeb87ff8f6`（`forgeloop-ops`，实际读取 `forgeloop_ops_artifact`）；再次
   tick 35 秒后同一事件、同一父会话与同一诊断子会话，`work_parents` 与 `session_links` 各只有一条。
+- 交付状态：以上实现与证据在分支 `feat/native-subagents`（基于 `de93217`）上提交；main 同时有并行
+  的分析/评审恢复提交（`0dd832b`…），为避免覆盖在途改动，本分支尚未合并到 main，待并行工作收口后
+  由主工作树合并。
 - 未完成/未验证：`make verify-plugin` 需 Docker 验证容器，当前未在该容器内运行；真实宿主重启恢复、
   会话忙/超时/取消的完整链路、正式 profile 安装均未在本批执行；跨工作区/跨父树误用的真实模型拒绝场景
   仅有自动化测试，未在隔离宿主逐项演练。
