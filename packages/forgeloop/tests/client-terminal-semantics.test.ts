@@ -90,7 +90,23 @@ interface ClientExports {
       }>,
       filter: { query?: string; status?: string; topic?: string },
     ) => Array<{ id: string }>
-    libraryTopics: (entries: Array<{ topics?: readonly string[] }>) => string[]
+    libraryTopicDirectory: (
+      entries: Array<{ domain?: string; topics?: readonly string[] }>,
+      nodes: Array<{ id: string; name: string; parent: string }>,
+    ) => {
+      roots: Array<{
+        id: string
+        name: string
+        count: number
+        children: Array<{ id: string; name: string; count: number }>
+      }>
+      unclassified: number
+    }
+    filterLibraryTopic: (
+      entries: Array<{ id: string; domain?: string }>,
+      nodes: Array<{ id: string; name: string; parent: string }>,
+      selected: string,
+    ) => Array<{ id: string }>
     stageStatuses: (
       t: (key: string) => string,
       requirement: { status: string } | null,
@@ -678,10 +694,42 @@ describe('需求库筛选', () => {
     expect(rules.filterLibraryEntries(entries, { query: '不存在' })).toEqual([])
   })
 
-  it('derives the topic directory from the entries rather than a fixed list', () => {
-    expect(exportsValue.__rules.libraryTopics(entries)).toEqual(['交付', '工作台'])
-    expect(
-      exportsValue.__rules.libraryTopics([{ topics: ['b'] }, { topics: ['a', 'b'] }, {}]),
-    ).toEqual(['a', 'b'])
+  it('counts descendants under the named parent and filters parents, leaves and unclassified entries', () => {
+    const rules = exportsValue.__rules
+    const nodes = [
+      { id: 'delivery', name: '交付与上线', parent: '' },
+      { id: 'admission', name: '系统准入', parent: 'engineering' },
+      { id: 'engineering', name: '研发与推进', parent: '' },
+      { id: 'planning', name: '规划与执行', parent: 'engineering' },
+    ]
+    const classified = [
+      { id: 'a', domain: 'admission', topics: ['admission.analysis'] },
+      { id: 'b', domain: 'engineering', topics: ['admission.analysis'] },
+      { id: 'c', domain: 'planning' },
+      { id: 'd', domain: 'delivery' },
+      { id: 'e', domain: 'stale-domain' },
+      { id: 'f' },
+    ]
+    expect(rules.libraryTopicDirectory(classified, nodes)).toMatchObject({
+      roots: [
+        { id: 'delivery', name: '交付与上线', count: 1, children: [] },
+        {
+          id: 'engineering',
+          name: '研发与推进',
+          count: 3,
+          children: [
+            { id: 'admission', name: '系统准入', count: 1 },
+            { id: 'planning', name: '规划与执行', count: 1 },
+          ],
+        },
+      ],
+      unclassified: 2,
+    })
+    const ids = (selected: string) =>
+      rules.filterLibraryTopic(classified, nodes, selected).map(({ id }) => id)
+    expect(ids('engineering')).toEqual(['a', 'b', 'c'])
+    expect(ids('admission')).toEqual(['a'])
+    expect(ids('')).toEqual(['e', 'f'])
+    expect(ids('*')).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
   })
 })

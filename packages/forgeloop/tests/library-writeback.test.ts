@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -35,6 +35,64 @@ const gap = {
 }
 
 describe('answer write-back', () => {
+  it('leaves the current library readable when there is no capacity for a decision', () => {
+    writeAnswerDecision({
+      projectPath: root,
+      reqId: 'req-1',
+      now: '2026-11-14T00:00:00.000Z',
+      ...answer,
+      topic: gap.topic,
+    })
+    const result = writeAnswerDecisions({
+      projectPath: root,
+      libraryMaxEntries: 1,
+      reqId: 'req-2',
+      now: '2026-11-14T00:00:00.000Z',
+      answers: [answer],
+      gaps: [{ ...gap, topic: 'reliability.another-rule' }],
+      existing: [],
+    })
+    expect(result).toEqual({ written: [], skipped: ['Q1-1：需求库已达 1 条'] })
+    expect(loadLibrary(root, 1).entries.map(({ entry }) => entry.id)).toEqual([
+      'decision.req-1.q1-1',
+    ])
+    const input = {
+      projectPath: root,
+      libraryMaxEntries: 1,
+      now: '2026-11-14T00:00:00.000Z',
+      ...answer,
+      topic: gap.topic,
+    }
+    expect(() => writeAnswerDecision({ ...input, reqId: 'req-2' })).toThrow('需求库已达 1 条')
+    const path = writeAnswerDecision({ ...input, reqId: 'req-1' })
+    expect(loadLibrary(root, 1).entries).toHaveLength(1)
+    renameSync(join(root, path), join(root, 'docs/product/library/moved.md'))
+    expect(() => writeAnswerDecision({ ...input, reqId: 'req-1' })).toThrow('id 已在其他位置')
+    expect(
+      writeAnswerDecisions({
+        ...input,
+        reqId: 'req-1',
+        answers: [answer],
+        gaps: [gap],
+        existing: [],
+      }),
+    ).toEqual({ written: [], skipped: ['Q1-1：决策条目 id 已在其他位置'] })
+  })
+
+  it('rejects an oversized decision before writing the current library', () => {
+    expect(() =>
+      writeAnswerDecision({
+        projectPath: root,
+        reqId: 'req-1',
+        now: '2026-11-14T00:00:00.000Z',
+        ...answer,
+        topic: gap.topic,
+        answer: '原文'.repeat(40_000),
+      }),
+    ).toThrow('决策条目超过读取上限')
+    expect(loadLibrary(root).entries).toEqual([])
+  })
+
   it('writes a confirmed decision entry that the library can reload', () => {
     const path = writeAnswerDecision({
       projectPath: root,

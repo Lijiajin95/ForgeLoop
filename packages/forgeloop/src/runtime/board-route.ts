@@ -352,7 +352,7 @@ function handleLibrary(context: BoardContext): Response {
     return boardResponse(boardFailure('bad_request', '项目路径未配置，无法读取需求库'), 400)
   }
   try {
-    const loaded = loadLibrary(projectPath)
+    const loaded = loadLibrary(projectPath, context.config.libraryMaxEntries)
     const taxonomy = loadTaxonomy(projectPath)
     const assignmentById = new Map(taxonomy.assignments.map((item) => [item.entryId, item]))
     let rebuild: Record<string, unknown> | null = null
@@ -387,10 +387,9 @@ function handleLibrary(context: BoardContext): Response {
         warnings: loaded.warnings,
         taxonomy: {
           nodes: taxonomy.nodes,
-          unclassified:
-            taxonomy.assignments.length < loaded.entries.length
-              ? loaded.entries.map((item) => item.entry.id).filter((id) => !assignmentById.has(id))
-              : [],
+          unclassified: loaded.entries
+            .map((item) => item.entry.id)
+            .filter((id) => !assignmentById.has(id)),
         },
         rebuild,
       },
@@ -430,7 +429,7 @@ function handleLibraryEntry(body: BoardBody | null, context: BoardContext): Resp
   }
   let loaded
   try {
-    loaded = loadLibrary(projectPath)
+    loaded = loadLibrary(projectPath, context.config.libraryMaxEntries)
   } catch (error) {
     return boardResponse(boardFailure('bad_request', `需求库不可用：${errorMessage(error)}`), 400)
   }
@@ -461,12 +460,16 @@ function handleLibraryRebuildStatus(body: BoardBody | null, context: BoardContex
   )
 }
 
-function handleLibraryRebuildRun(body: BoardBody | null, context: BoardContext): Response {
+async function handleLibraryRebuildRun(
+  body: BoardBody | null,
+  context: BoardContext,
+): Promise<Response> {
   const sessionId = text(body?.sessionId)
   try {
-    const started = libraryRebuildOf(context.runtime).start({
+    const started = await libraryRebuildOf(context.runtime).start({
       by: context.config.owner,
       source: `web-decision:${sessionId || 'unknown-session'}:library-rebuild`,
+      archiveExisting: true,
     })
     return boardResponse({ ok: true, value: started })
   } catch (error) {

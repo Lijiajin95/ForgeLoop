@@ -111,18 +111,6 @@ window.__ModuleLoader__.load({
       }))
     }
 
-    /**
-     * 需求库条目筛选：标题/摘要搜索、状态与主题。
-     * 默认只看当前条目；已被取代的条目要显式切到“全部”或“已被取代”才出现。
-     */
-    function libraryDomains(entries) {
-      const values = new Set()
-      for (const entry of Array.isArray(entries) ? entries : []) {
-        if (entry.domain) values.add(entry.domain)
-      }
-      return [...values].sort()
-    }
-
     function libraryTypes(entries) {
       const values = new Set()
       for (const entry of Array.isArray(entries) ? entries : []) {
@@ -150,13 +138,37 @@ window.__ModuleLoader__.load({
       })
     }
 
-    /** 主题目录由实际条目生成：去重并按名称排序，不发明没有条目的主题。 */
-    function libraryTopics(entries) {
-      const topics = new Set()
-      for (const entry of Array.isArray(entries) ? entries : []) {
-        for (const topic of entry.topics || []) topics.add(topic)
+    function libraryTopicDirectory(entries, nodes) {
+      const counts = new Map(nodes.map((node) => [node.id, 0]))
+      let unclassified = 0
+      for (const entry of entries) {
+        if (counts.has(entry.domain)) counts.set(entry.domain, counts.get(entry.domain) + 1)
+        else unclassified += 1
       }
-      return [...topics].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+      const roots = nodes.filter((node) => !node.parent).map((node) => {
+        const children = nodes.filter((child) => child.parent === node.id).map((child) => ({
+          ...child,
+          count: counts.get(child.id),
+        }))
+        return {
+          ...node,
+          children,
+          count: children.reduce((count, child) => count + child.count, counts.get(node.id)),
+        }
+      })
+      return { roots, unclassified }
+    }
+
+    function filterLibraryTopic(entries, nodes, selected) {
+      if (selected === '*') return entries
+      if (selected === '') {
+        const assigned = new Set(nodes.map((node) => node.id))
+        return entries.filter((entry) => !assigned.has(entry.domain))
+      }
+      const included = new Set(nodes
+        .filter((node) => node.id === selected || node.parent === selected)
+        .map((node) => node.id))
+      return entries.filter((entry) => included.has(entry.domain))
     }
 
     /** 小于 5 个样本时不把比率判成红/绿，统一标为“样本不足”。 */
@@ -1693,6 +1705,19 @@ window.__ModuleLoader__.load({
       'product.filter.all': '全部条目',
       'product.filter.topicAll': '全部主题',
       'product.topicsTitle': '主题目录',
+      'product.topicSelector': '主题',
+      'product.subtopicSelector': '子主题',
+      'product.subtopicsAll': '全部子主题',
+      'product.unclassified': '待归类',
+      'product.topicOption': '{name}（{count}）',
+      'product.rawTopics': '原始标签',
+      'product.kind.goal': '目标',
+      'product.kind.rule': '行为规则',
+      'product.kind.constraint': '约束',
+      'product.kind.decision': '决策',
+      'product.kind.glossary': '术语与数据口径',
+      'product.kind.data': '数据要求',
+      'product.kind.metric': '指标口径',
       'product.count': '{count} 条',
       'product.noMatch': '没有匹配当前条件的条目',
       'product.clear': '清除筛选',
@@ -1711,6 +1736,7 @@ window.__ModuleLoader__.load({
       'product.rebuild.failed': '重建失败',
       'product.rebuild.cancelled': '已取消重建',
       'product.rebuild.cancel': '取消重建',
+      'product.rebuild.stage.archive': '归档原库',
       'product.rebuild.stage.collect': '取证',
       'product.rebuild.stage.synthesize': '提炼',
       'product.rebuild.stage.review': '核对',
@@ -2608,6 +2634,19 @@ window.__ModuleLoader__.load({
       'product.filter.all': 'All entries',
       'product.filter.topicAll': 'All topics',
       'product.topicsTitle': 'Topics',
+      'product.topicSelector': 'Theme',
+      'product.subtopicSelector': 'Subtopic',
+      'product.subtopicsAll': 'All subtopics',
+      'product.unclassified': 'Unclassified',
+      'product.topicOption': '{name} ({count})',
+      'product.rawTopics': 'Original tags',
+      'product.kind.goal': 'Goal',
+      'product.kind.rule': 'Behavior rule',
+      'product.kind.constraint': 'Constraint',
+      'product.kind.decision': 'Decision',
+      'product.kind.glossary': 'Glossary',
+      'product.kind.data': 'Data requirement',
+      'product.kind.metric': 'Metric definition',
       'product.count': '{count} entries',
       'product.noMatch': 'No entry matches the current filters',
       'product.clear': 'Clear filters',
@@ -2628,6 +2667,7 @@ window.__ModuleLoader__.load({
       'product.rebuild.failed': 'Rebuild failed',
       'product.rebuild.cancelled': 'Rebuild cancelled',
       'product.rebuild.cancel': 'Cancel rebuild',
+      'product.rebuild.stage.archive': 'Archive previous library',
       'product.rebuild.stage.collect': 'collect',
       'product.rebuild.stage.synthesize': 'synthesize',
       'product.rebuild.stage.review': 'review',
@@ -6166,6 +6206,12 @@ window.__ModuleLoader__.load({
 .flb-library-topic:hover{background:var(--dsw-alias-bg-layer-2)}
 .flb-library-topic[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);font-weight:600}
 .flb-library-topic span{overflow-wrap:anywhere}
+.flb-library-topic-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.flb-library-topic-list .flb-library-topic{width:100%}
+.flb-library-topic-children{margin:2px 0 4px 12px;padding-left:8px;border-left:.5px solid var(--dsw-alias-border-l1)}
+.flb-library-topic-name{display:flex;align-items:flex-start;gap:4px;min-width:0}
+.flb-library-topic-caret{flex:none;color:var(--dsw-alias-label-secondary)}
+.flb-library-topic:focus-visible,.flb-library-topic-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .flb-library-topic-count{flex:none;font-size:10px;color:var(--dsw-alias-label-secondary)}
 .flb-library-topic-select{display:none}
 .flb-library-main{display:flex;flex-direction:column;gap:8px;min-width:0}
@@ -6181,7 +6227,7 @@ window.__ModuleLoader__.load({
 @media (max-width:819px){
   .flb-library{display:block}
   .flb-library-topics{display:block;border-right:0;padding-right:0;margin-bottom:8px}
-  .flb-library-topics-title,.flb-library-topic{display:none}
+  .flb-library-topics-title,.flb-library-topic-list{display:none}
   .flb-library-topic-select{display:block;width:100%;margin-bottom:8px}
   .flb-library-search{flex:1 1 100%}
 }
@@ -8974,6 +9020,86 @@ window.__ModuleLoader__.load({
         )
       }
 
+      function LibraryTopicNavigation({ t, directory, total, selected, selectedParent, parent, onSelect }) {
+        const all = { id: '*', name: t('product.filter.topicAll'), count: total }
+        const unclassified = { id: '', name: t('product.unclassified'), count: directory.unclassified }
+        const showUnclassified = unclassified.count > 0 || selected === unclassified.id
+        const button = (topic) => {
+          const expanded = topic.children?.length ? selectedParent === topic.id : undefined
+          return h(
+            'button',
+            {
+              type: 'button',
+              className: 'flb-library-topic',
+              'aria-pressed': selected === topic.id,
+              'aria-expanded': expanded,
+              onClick: () => onSelect(expanded && selected === topic.id ? all.id : topic.id),
+            },
+            h(
+              'span',
+              { className: 'flb-library-topic-name' },
+              expanded !== undefined
+                ? h('span', { className: 'flb-library-topic-caret', 'aria-hidden': 'true' }, expanded ? '▾' : '▸')
+                : null,
+              h('span', null, topic.name),
+            ),
+            h('span', { className: 'flb-library-topic-count' }, String(topic.count)),
+          )
+        }
+        const option = (topic) =>
+          h('option', { value: topic.id, key: topic.id }, t('product.topicOption', topic))
+        return h(
+          'aside',
+          { className: 'flb-library-topics', 'aria-label': t('product.topicsTitle') },
+          h('div', { className: 'flb-library-topics-title' }, t('product.topicsTitle')),
+          h(
+            'ul',
+            { className: 'flb-library-topic-list' },
+            h('li', null, button(all)),
+            ...directory.roots.map((topic) =>
+              h(
+                'li',
+                { key: topic.id },
+                button(topic),
+                selectedParent === topic.id && topic.children.length
+                  ? h(
+                      'ul',
+                      { className: 'flb-library-topic-list flb-library-topic-children' },
+                      ...topic.children.map((child) => h('li', { key: child.id }, button(child))),
+                    )
+                  : null,
+              ),
+            ),
+            showUnclassified ? h('li', null, button(unclassified)) : null,
+          ),
+          h(
+            'select',
+            {
+              className: 'flb-library-topic-select',
+              value: selectedParent,
+              'aria-label': t('product.topicSelector'),
+              onChange: (event) => onSelect(event.target.value),
+            },
+            option(all),
+            ...directory.roots.map(option),
+            showUnclassified ? option(unclassified) : null,
+          ),
+          parent?.children.length
+            ? h(
+                'select',
+                {
+                  className: 'flb-library-topic-select',
+                  value: selected,
+                  'aria-label': t('product.subtopicSelector'),
+                  onChange: (event) => onSelect(event.target.value),
+                },
+                h('option', { value: parent.id }, t('product.subtopicsAll')),
+                ...parent.children.map(option),
+              )
+            : null,
+        )
+      }
+
       /** 产品视图：只读展示当前需求库条目；默认只给摘要，正文按需展开。 */
       function ProductPane(props) {
         const t = props.t
@@ -8981,8 +9107,7 @@ window.__ModuleLoader__.load({
         const [bodies, setBodies] = React.useState({})
         const [query, setQuery] = React.useState('')
         const [status, setStatus] = React.useState('current')
-        const [topic, setTopic] = React.useState('all')
-        const [domain, setDomain] = React.useState('all')
+        const [domain, setDomain] = React.useState('*')
         const [type, setType] = React.useState('all')
         const [openEntry, setOpenEntry] = React.useState('')
         const [rebuild, setRebuild] = React.useState(null)
@@ -8991,21 +9116,29 @@ window.__ModuleLoader__.load({
         const data = props.data || {}
         const entries = Array.isArray(data.entries) ? data.entries : []
         const warnings = Array.isArray(data.warnings) ? data.warnings : []
-        const topics = libraryTopics(entries)
-        const domains = libraryDomains(entries)
         const types = libraryTypes(entries)
-        const filteredEntries = filterLibraryEntries(entries, {
+        const nodes = Array.isArray(data.taxonomy?.nodes) ? data.taxonomy.nodes : []
+        const nodesById = new Map(nodes.map((node) => [node.id, node]))
+        const currentTopic = !domain || nodesById.has(domain) ? domain : '*'
+        const currentParent = nodesById.get(currentTopic)?.parent || currentTopic
+        const matchingEntries = filterLibraryEntries(entries, {
           query,
           status,
-          topic,
-          domain,
           type,
         })
+        const directory = libraryTopicDirectory(matchingEntries, nodes)
+        const selectedParent = directory.roots.find((node) => node.id === currentParent)
+        const filteredEntries = filterLibraryTopic(matchingEntries, nodes, currentTopic)
+        const topicPath = (entry) => {
+          const node = nodesById.get(entry.domain)
+          return node
+            ? [nodesById.get(node.parent)?.name, node.name].filter(Boolean).join(' / ')
+            : t('product.unclassified')
+        }
         const filterActive =
           query.trim() !== '' ||
           status !== 'current' ||
-          topic !== 'all' ||
-          domain !== 'all' ||
+          currentTopic !== '*' ||
           type !== 'all'
         const open = openEntry ? entries.find((entry) => entry.id === openEntry) || null : null
 
@@ -9051,8 +9184,10 @@ window.__ModuleLoader__.load({
                   run.status === 'cancelled'
                 ) {
                   clearRebuildTimer()
-                  if (run.status === 'done' && typeof props.onRebuildDone === 'function') {
-                    props.onRebuildDone()
+                  if (run.status === 'done') {
+                    setBodies({})
+                    setOpenEntry('')
+                    if (typeof props.onRebuildDone === 'function') props.onRebuildDone()
                   }
                 }
               })
@@ -9214,32 +9349,7 @@ window.__ModuleLoader__.load({
           )
         }
 
-        if (!props.data) {
-          return h(
-            'main',
-            { className: 'flb-main-pane flb-product-pane' },
-            props.error
-              ? h(
-                  'div',
-                  { className: 'flb-product-error' },
-                  t('product.error'),
-                  '：',
-                  props.error,
-                  props.onRetry
-                    ? h(
-                        'button',
-                        { type: 'button', className: 'flb-card-action', onClick: props.onRetry },
-                        t('product.retry'),
-                      )
-                    : null,
-                )
-              : h('div', { className: 'flb-empty' }, t('product.loading')),
-          )
-        }
-        return h(
-          'main',
-          { className: 'flb-product-pane' },
-          h(
+        const rebuildHeader = h(
             'div',
             { className: 'flb-product-head' },
             h(
@@ -9329,7 +9439,34 @@ window.__ModuleLoader__.load({
                     )
                   : null,
             ),
-          ),
+          )
+        if (!props.data) {
+          return h(
+            'main',
+            { className: 'flb-main-pane flb-product-pane' },
+            rebuildHeader,
+            props.error
+              ? h(
+                  'div',
+                  { className: 'flb-product-error' },
+                  t('product.error'),
+                  '：',
+                  props.error,
+                  props.onRetry
+                    ? h(
+                        'button',
+                        { type: 'button', className: 'flb-card-action', onClick: props.onRetry },
+                        t('product.retry'),
+                      )
+                    : null,
+                )
+              : h('div', { className: 'flb-empty' }, t('product.loading')),
+          )
+        }
+        return h(
+          'main',
+          { className: 'flb-product-pane' },
+          rebuildHeader,
           warnings.length > 0
             ? h(
                 'div',
@@ -9342,51 +9479,15 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'flb-library' },
-            h(
-              'aside',
-              { className: 'flb-library-topics', 'aria-label': t('product.topicsTitle') },
-              h('div', { className: 'flb-library-topics-title' }, t('product.topicsTitle')),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'flb-library-topic',
-                  'aria-pressed': topic === 'all',
-                  onClick: () => setTopic('all'),
-                },
-                t('product.filter.topicAll'),
-                h('span', { className: 'flb-library-topic-count' }, String(entries.length)),
-              ),
-              ...topics.map((name) =>
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    key: name,
-                    className: 'flb-library-topic',
-                    'aria-pressed': topic === name,
-                    onClick: () => setTopic(name),
-                  },
-                  name,
-                  h(
-                    'span',
-                    { className: 'flb-library-topic-count' },
-                    String(entries.filter((entry) => (entry.topics || []).includes(name)).length),
-                  ),
-                ),
-              ),
-              h(
-                'select',
-                {
-                  className: 'flb-library-topic-select',
-                  value: topic,
-                  'aria-label': t('product.topicsTitle'),
-                  onChange: (event) => setTopic(event.target.value),
-                },
-                h('option', { value: 'all' }, t('product.filter.topicAll')),
-                ...topics.map((name) => h('option', { value: name, key: name }, name)),
-              ),
-            ),
+            h(LibraryTopicNavigation, {
+              t,
+              directory,
+              total: matchingEntries.length,
+              selected: currentTopic,
+              selectedParent: currentParent,
+              parent: selectedParent,
+              onSelect: setDomain,
+            }),
             h(
               'div',
               { className: 'flb-library-main' },
@@ -9423,23 +9524,12 @@ window.__ModuleLoader__.load({
                 h(
                   'label',
                   { className: 'flb-library-status' },
-                  h('span', { className: 'flb-muted' }, t('product.filter.domain')),
-                  h(
-                    'select',
-                    { value: domain, onChange: (event) => setDomain(event.target.value) },
-                    h('option', { value: 'all' }, t('product.filter.all')),
-                    ...domains.map((value) => h('option', { value, key: value }, value)),
-                  ),
-                ),
-                h(
-                  'label',
-                  { className: 'flb-library-status' },
                   h('span', { className: 'flb-muted' }, t('product.filter.type')),
                   h(
                     'select',
                     { value: type, onChange: (event) => setType(event.target.value) },
                     h('option', { value: 'all' }, t('product.filter.all')),
-                    ...types.map((value) => h('option', { value, key: value }, value)),
+                    ...types.map((value) => h('option', { value, key: value }, t(`product.kind.${value}`))),
                   ),
                 ),
                 h(
@@ -9478,7 +9568,8 @@ window.__ModuleLoader__.load({
                             onClick: () => {
                               setQuery('')
                               setStatus('current')
-                              setTopic('all')
+                              setDomain('*')
+                              setType('all')
                             },
                           },
                           t('product.clear'),
@@ -9513,8 +9604,7 @@ window.__ModuleLoader__.load({
                             'span',
                             { className: 'flb-product-badge', 'data-status': entry.status },
                             t(`product.status.${entry.status}`),
-                            entry.domain ? ` · ${entry.domain}` : '',
-                            entry.type ? ` · ${entry.type}` : '',
+                            entry.type ? ` · ${t(`product.kind.${entry.type}`)}` : '',
                           ),
                           entry.always
                             ? h('span', { className: 'flb-product-badge' }, t('product.always'))
@@ -9524,11 +9614,7 @@ window.__ModuleLoader__.load({
                         h(
                           'div',
                           { className: 'flb-product-meta' },
-                          `${
-                            entry.topics && entry.topics.length > 0
-                              ? entry.topics.join('、')
-                              : t('product.noTopic')
-                          } · ${t('product.updatedAt')} ${entry.updatedAt}`,
+                          `${topicPath(entry)} · ${t('product.updatedAt')} ${entry.updatedAt}`,
                         ),
                         h(
                           'div',
@@ -9596,13 +9682,17 @@ window.__ModuleLoader__.load({
                     h(
                       'div',
                       { className: 'flb-product-meta' },
-                      `${
-                        open.topics && open.topics.length > 0
-                          ? open.topics.join('、')
-                          : t('product.noTopic')
-                      } · ${t('product.updatedAt')} ${open.updatedAt} · ${t('product.source')} ${open.source}`,
+                      `${topicPath(open)} · ${t('product.updatedAt')} ${open.updatedAt} · ${t('product.source')} ${open.source}`,
                     ),
                     bodyBlock(open),
+                    open.topics?.length
+                      ? h(
+                          'details',
+                          { className: 'flb-product-meta' },
+                          h('summary', null, t('product.rawTopics')),
+                          open.topics.join('、'),
+                        )
+                      : null,
                     open.ref
                       ? h(
                           'div',
@@ -13214,7 +13304,8 @@ window.__ModuleLoader__.load({
         stageActionsFor,
         STAGE_ACTIONS,
         filterLibraryEntries,
-        libraryTopics,
+        libraryTopicDirectory,
+        filterLibraryTopic,
         businessPointRows,
         stageStatuses,
         verificationAnomaly,

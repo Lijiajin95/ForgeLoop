@@ -25,7 +25,7 @@ export interface LoadedLibrary {
   readonly warnings: readonly string[]
 }
 
-export function loadLibrary(projectPath: string): LoadedLibrary {
+export function loadLibrary(projectPath: string, limit?: number): LoadedLibrary {
   const entries: LoadedLibraryEntry[] = []
   const warnings: string[] = []
   for (const path of markdownFiles(projectPath)) {
@@ -46,7 +46,10 @@ export function loadLibrary(projectPath: string): LoadedLibrary {
       content,
     })
   }
-  validateLibrary(entries.map((item) => item.entry))
+  validateLibrary(
+    entries.map((item) => item.entry),
+    limit,
+  )
   return {
     entries,
     digest: {

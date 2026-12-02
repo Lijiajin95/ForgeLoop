@@ -25,6 +25,7 @@ export interface RebuildMaterials {
 }
 
 export interface CollectOptions {
+  readonly recordsRoot?: string | undefined
   readonly docFiles?: number
   readonly docBytes?: number
   readonly acceptanceFiles?: number
@@ -122,6 +123,7 @@ function readText(path: string): string | undefined {
 
 interface WalkOptions {
   readonly root: string
+  readonly recordsRoot?: string | undefined
   readonly match: (relativePath: string, name: string) => boolean
   readonly limit: number
 }
@@ -141,7 +143,7 @@ function walkFiles(options: WalkOptions): { files: string[]; exceeded: boolean }
       if (entry.isSymbolicLink()) continue
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) continue
+        if (IGNORED_DIRS.has(entry.name) || full === options.recordsRoot) continue
         visit(full)
         continue
       }
@@ -189,6 +191,7 @@ async function gitPathTimes(projectPath: string, limit: number): Promise<Map<str
 
 function collectDocuments(input: {
   projectPath: string
+  recordsRoot?: string | undefined
   times: Map<string, string>
   limit: number
   bytes: number
@@ -196,10 +199,12 @@ function collectDocuments(input: {
 }): RebuildMaterial[] {
   const { files, exceeded } = walkFiles({
     root: input.projectPath,
+    recordsRoot: input.recordsRoot,
     limit: input.limit,
     match: (relativePath, name) =>
       name.toLowerCase().endsWith('.md') &&
       !relativePath.startsWith('docs/product/library/') &&
+      relativePath !== 'docs/product/library-index.md' &&
       !relativePath.split('/').some((segment) => IGNORED_DIRS.has(segment)),
   })
   if (exceeded) input.skipped.push(`项目文档超过 ${input.limit} 个，只取前 ${input.limit} 个`)
@@ -431,6 +436,7 @@ export async function collectRebuildMaterials(
   const times = await gitPathTimes(projectPath, limits.commits)
   const documents = collectDocuments({
     projectPath,
+    recordsRoot: options.recordsRoot,
     times,
     limit: limits.docFiles,
     bytes: limits.docBytes,

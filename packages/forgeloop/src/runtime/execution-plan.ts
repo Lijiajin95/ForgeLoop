@@ -807,7 +807,7 @@ export class ExecutionPlan {
     digest: string
     warnings: readonly string[]
   } {
-    const loaded = loadLibrary(this.deps.config.projectPath)
+    const loaded = loadLibrary(this.deps.config.projectPath, this.deps.config.libraryMaxEntries)
     this.deps.repo.syncLibrary(loaded.entries, this.deps.now())
     const entries = loaded.entries.map((item) => item.entry)
     return {

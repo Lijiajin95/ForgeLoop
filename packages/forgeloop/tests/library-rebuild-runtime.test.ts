@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -11,7 +19,9 @@ import {
 } from '../src/records/library-rebuild-store.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
+import { archiveLibrary } from '../src/runtime/library-archive.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
+import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
@@ -69,6 +79,7 @@ function setup(
     sync?: (entries: readonly LibrarySyncEntry[], now: string) => void
     omitSync?: boolean
     seed?: (store: LibraryRebuildStore) => void
+    libraryMaxEntries?: number
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'forgeloop-rebuild-run-'))
@@ -81,6 +92,9 @@ function setup(
     owner: 'owner',
     pollSeconds: 2,
     autoAdvance: false,
+    ...(options.libraryMaxEntries === undefined
+      ? {}
+      : { libraryMaxEntries: options.libraryMaxEntries }),
   }
   const config = resolveConfig(raw, dir)
   const db = Database.open(join(projectDir(config), 'records.sqlite'))
@@ -97,7 +111,7 @@ function setup(
       },
     },
     load: loadLibrary,
-    collect: async (projectPath) => await collectRebuildMaterials(projectPath),
+    collect: collectRebuildMaterials,
     ...(options.omitSync ? {} : { sync: options.sync ?? (() => undefined) }),
     now: () => NOW,
   })
@@ -105,6 +119,170 @@ function setup(
 }
 
 describe('library rebuild run', () => {
+  it('archives an over-limit library before synthesis and replaces it with the fresh drafts', async () => {
+    const { dir, service, entryPath } = setup(async () =>
+      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    )
+    mkdirSync(entryPath, { recursive: true })
+    for (let index = 0; index < 1001; index += 1) {
+      writeFileSync(
+        join(entryPath, `old-${index}.md`),
+        `<!-- library\n${JSON.stringify({
+          id: `old-${index}`,
+          title: '原条目',
+          status: 'confirmed',
+          topics: ['legacy.rule'],
+          summary: '原库的依据',
+          source: 'owner',
+          updatedAt: '2026-11-16',
+        })}\n-->\n\n原文\n`,
+      )
+    }
+    writeFileSync(join(entryPath, 'README.md'), '# 项目说明\n')
+    if (process.platform !== 'win32') symlinkSync('README.md', join(entryPath, 'readme-link.md'))
+    saveTaxonomy(dir, {
+      nodes: [{ id: 'legacy', name: '旧业务域', parent: '', scope: '历史规则', aliases: [] }],
+      assignments: [{ entryId: 'old-1000', domain: 'legacy', type: 'rule', crossRefs: [] }],
+    })
+    const prior = readFileSync(join(entryPath, 'old-1000.md'), 'utf8')
+    expect(() => loadLibrary(dir)).toThrow('超过 1000 条')
+    const { runId } = await service.start({ by: 'owner', source: 'test', archiveExisting: true })
+    await service.whenIdle()
+
+    const result = service.status(runId)
+    expect(result).toMatchObject({ status: 'done', published: 1 })
+    expect(
+      readFileSync(join(result!.reportPath, 'archive', 'library', 'old-1000.md'), 'utf8'),
+    ).toBe(prior)
+    expect(readFileSync(join(entryPath, 'README.md'), 'utf8')).toBe('# 项目说明\n')
+    if (process.platform !== 'win32') {
+      expect(readlinkSync(join(result!.reportPath, 'archive', 'library', 'readme-link.md'))).toBe(
+        'README.md',
+      )
+    }
+    expect(readFileSync(join(result!.reportPath, 'archive', 'library-index.md'), 'utf8')).toContain(
+      'old-1000',
+    )
+    expect(loadTaxonomy(dir).assignments).toEqual([])
+    expect(loadLibrary(dir).entries.map(({ entry }) => entry.id)).toEqual([
+      'rules.cancel-shipped-order',
+    ])
+  })
+
+  it('keeps the original bytes if a rebuild from an unreadable library cannot publish', async () => {
+    const { dir, service, entryPath } = setup(async () => failed('模型不可用'))
+    mkdirSync(entryPath, { recursive: true })
+    const original = '<!-- library\n{broken}\n-->\n'
+    writeFileSync(join(entryPath, 'broken.md'), original)
+    const { runId } = await service.start({ by: 'owner', source: 'test', archiveExisting: true })
+    await service.whenIdle()
+
+    const result = service.status(runId)
+    expect(result).toMatchObject({ status: 'failed', published: 0 })
+    expect(readFileSync(join(entryPath, 'broken.md'), 'utf8')).toBe(original)
+    expect(readFileSync(join(result!.reportPath, 'archive', 'library', 'broken.md'), 'utf8')).toBe(
+      original,
+    )
+    expect(() => loadLibrary(dir)).toThrow('不是合法 JSON')
+  })
+
+  it('replaces an unreadable library and reports excess candidates under the configured limit', async () => {
+    const { dir, service, entryPath } = setup(
+      async () =>
+        completed(
+          JSON.stringify({
+            candidates: [candidateJson(), candidateJson({ id: 'rules.shipping' })],
+          }),
+        ),
+      { libraryMaxEntries: 1 },
+    )
+    mkdirSync(entryPath, { recursive: true })
+    writeFileSync(join(entryPath, 'broken.md'), '<!-- library\n{broken}\n-->\n')
+    const { runId } = await service.start({ by: 'owner', source: 'test', archiveExisting: true })
+    await service.whenIdle()
+    const result = service.status(runId)
+    expect(result).toMatchObject({ status: 'done', published: 1 })
+    expect(loadLibrary(dir, 1).entries.map(({ entry }) => entry.id)).toEqual([
+      'rules.cancel-shipped-order',
+    ])
+    const report = JSON.parse(readFileSync(join(result!.reportPath, 'run.json'), 'utf8'))
+    expect(report).toMatchObject({ libraryMaxEntries: 1, overflow: ['rules.shipping'] })
+    expect(existsSync(join(result!.reportPath, 'archive', 'library', 'broken.md'))).toBe(true)
+  })
+
+  it('restores the active library and taxonomy if updating the index fails', async () => {
+    const { dir, service, entryPath } = setup(
+      async () => completed(JSON.stringify({ candidates: [candidateJson()] })),
+      {
+        sync: () => {
+          throw new Error('索引写入失败')
+        },
+      },
+    )
+    mkdirSync(entryPath, { recursive: true })
+    const original = '<!-- library\n{broken}\n-->\n'
+    writeFileSync(join(entryPath, 'broken.md'), original)
+    saveTaxonomy(dir, { nodes: [], assignments: [] })
+    const taxonomy = readFileSync(join(dir, 'docs/product/library-index.md'), 'utf8')
+    const { runId } = await service.start({ by: 'owner', source: 'test', archiveExisting: true })
+    await service.whenIdle()
+    const result = service.status(runId)
+    expect(result).toMatchObject({ status: 'failed', published: 0, error: '索引写入失败' })
+    expect(readFileSync(join(entryPath, 'broken.md'), 'utf8')).toBe(original)
+    expect(readFileSync(join(dir, 'docs/product/library-index.md'), 'utf8')).toEqual(taxonomy)
+    expect(existsSync(join(entryPath, 'rules.cancel-shipped-order.md'))).toBe(false)
+  })
+
+  it('protects edits made to the original files after the archive was taken', async () => {
+    const { service, entryPath } = setup(async () => {
+      writeFileSync(join(entryPath, 'README.md'), '# 并行编辑\n')
+      return completed(JSON.stringify({ candidates: [candidateJson()] }))
+    })
+    mkdirSync(entryPath, { recursive: true })
+    writeFileSync(join(entryPath, 'README.md'), '# 原说明\n')
+    const { runId } = await service.start({ by: 'owner', source: 'test', archiveExisting: true })
+    await service.whenIdle()
+    const result = service.status(runId)
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('重建期间需求库已修改'),
+    })
+    expect(readFileSync(join(entryPath, 'README.md'), 'utf8')).toBe('# 并行编辑\n')
+    expect(readFileSync(join(result!.reportPath, 'archive', 'library', 'README.md'), 'utf8')).toBe(
+      '# 原说明\n',
+    )
+  })
+
+  it('publishes a first library when there was nothing to archive', async () => {
+    const { dir, service } = setup(async () =>
+      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test', archiveExisting: true })
+    await service.whenIdle()
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+    expect(loadLibrary(dir).entries.map(({ entry }) => entry.id)).toEqual([
+      'rules.cancel-shipped-order',
+    ])
+  })
+
+  it('rejects an archive location that would be scanned as part of the active library', () => {
+    const { dir, entryPath } = setup(async () => completed(''))
+    expect(() => archiveLibrary(dir, join(entryPath, 'reports'))).toThrow('活跃库目录外')
+    expect(existsSync(join(entryPath, 'reports'))).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'checks the project boundary before archiving a linked library',
+    () => {
+      const { dir, entryPath } = setup(async () => completed(''))
+      mkdirSync(join(dir, 'docs/product'), { recursive: true })
+      const outside = mkdtempSync(join(tmpdir(), 'forgeloop-outside-library-'))
+      symlinkSync(outside, entryPath)
+      expect(() => archiveLibrary(dir, join(dir, 'reports'))).toThrow('需求库路径超出项目范围')
+      expect(existsSync(join(dir, 'reports'))).toBe(false)
+    },
+  )
+
   it('publishes a draft from model candidates and writes a report', async () => {
     const { dir, service, store, entryPath } = setup(async () =>
       completed(JSON.stringify({ candidates: [candidateJson()] })),
@@ -475,7 +653,7 @@ describe('library rebuild run', () => {
       completed(JSON.stringify({ candidates: [candidateJson()] })),
     )
     mkdirSync(entryPath, { recursive: true })
-    for (let index = 0; index < 64; index += 1) {
+    for (let index = 0; index < 1000; index += 1) {
       writeFileSync(
         join(entryPath, `rules.existing-${index}.md`),
         `<!-- library\n${JSON.stringify({
