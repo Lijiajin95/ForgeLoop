@@ -75,7 +75,10 @@ export function isForgeLoopSession(
   if (header.origin === 'subagent') return false
   if (typeof header.parentSession === 'string' && header.parentSession !== '') return false
   const current = presetOf?.(agent)
-  if (current !== undefined) return current === FORGELOOP_PRESET_ID
+  if (current === FORGELOOP_PRESET_ID) return true
+  // 宿主可能因 preset 未组合出插件而回退到标准组合；创建时声明的业务 preset 仍应接管输入。
+  if (header.agentPreset === FORGELOOP_PRESET_ID && current === 'standard') return true
+  if (current !== undefined) return false
   return header.agentPreset === FORGELOOP_PRESET_ID
 }
 

@@ -129,6 +129,18 @@ export class SessionLineageStore extends ReliabilityStore {
     return row ? linkFromRow(row) : null
   }
 
+  pendingLinks(project: string): SessionLinkRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM session_links
+          WHERE project = ? AND req_id <> ''
+            AND state IN ('dispatching', 'running', 'pending_reconcile')
+          ORDER BY created_at`,
+      )
+      .all(project)
+    return rows.map(linkFromRow)
+  }
+
   sessionLinksForRequirement(reqId: string): SessionLinkRecord[] {
     const rows = this.db
       .prepare('SELECT * FROM session_links WHERE req_id = ? ORDER BY created_at')

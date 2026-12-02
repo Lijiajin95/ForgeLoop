@@ -64,6 +64,17 @@ function runtimeWith(runnerFailure = ''): {
   const runner = {
     async run(request: AgentRunRequest): Promise<AgentRunResult> {
       runs.push(request)
+      if (request.signal?.aborted) {
+        return {
+          status: 'aborted',
+          text: '',
+          sessionId: 'session-fl-product-aborted',
+          reason: '已取消',
+          transcriptPath: request.transcriptPath,
+          durationMs: 0,
+          toolCalls: [],
+        }
+      }
       if (runnerFailure) {
         throw new ParentSessionError('parent_unavailable', runnerFailure)
       }
@@ -160,5 +171,93 @@ describe('business-session analysis delegates to the native runner', () => {
     expect(requirement?.blockedReason ?? '').toContain('原业务会话当前没有活 Agent')
     expect(runtime.repo.analysisAttempts(reqId, 1)).toHaveLength(1)
     expect(runtime.repo.analysisAttempts(reqId, 1)[0]?.failureKind).toBe('transient')
+  })
+})
+
+describe('native lineage requests', () => {
+  it('passes requirement version and phase to analysis and review', async () => {
+    const { runtime, runner } = runtimeWith()
+    const reqId = submit(runtime)
+    await drain(runtime, reqId)
+    expect(runner.runs).toHaveLength(2)
+    expect(runner.runs[0]).toMatchObject({ requirementVersion: 1, phase: 'analysis' })
+    expect(runner.runs[1]).toMatchObject({ requirementVersion: 1, phase: 'review' })
+  })
+})
+
+describe('startup reconciliation over native lineage', () => {
+  it('reconciles a pending analysis link instead of leaving it running', async () => {
+    const { runtime, runner } = runtimeWith()
+    const reqId = submit(runtime)
+    runtime.repo.lineage.recordSessionLink({
+      childSessionId: 'session-fl-product-pending-1',
+      parentSessionId: 'session-business-1',
+      project: 'demo',
+      role: 'product',
+      reqId,
+      requirementVersion: 1,
+      attempt: 1,
+      phase: 'analysis',
+      state: 'pending_reconcile',
+      now: new Date().toISOString(),
+    })
+    const recovered = await runtime.recoverInterruptedSubagentAnalyses()
+    expect(recovered).toEqual([`${reqId}:done`])
+    expect(runner.runs[0]).toMatchObject({ phase: 'analysis', requirementVersion: 1 })
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('specified')
+  })
+
+  it('reconciles a pending review link after the analysis exists', async () => {
+    const { runtime, runner } = runtimeWith()
+    const reqId = submit(runtime)
+    await drain(runtime, reqId)
+    const runsAfterDrain = runner.runs.length
+    runtime.repo.lineage.recordSessionLink({
+      childSessionId: 'session-fl-product-pending-review',
+      parentSessionId: 'session-business-1',
+      project: 'demo',
+      role: 'product',
+      reqId,
+      requirementVersion: 1,
+      attempt: 2,
+      phase: 'review',
+      state: 'pending_reconcile',
+      now: new Date().toISOString(),
+    })
+    const recovered = await runtime.recoverInterruptedSubagentAnalyses()
+    expect(recovered).toEqual([`${reqId}:review:done`])
+    expect(runner.runs.length).toBe(runsAfterDrain + 1)
+    expect(runner.runs[runsAfterDrain]).toMatchObject({ phase: 'review', attempt: 2 })
+    const reviews = runtime.repo.reviews(reqId)
+    expect(reviews).toHaveLength(2)
+    expect(reviews.map((review) => review.reviewVersion).sort()).toEqual([1, 2])
+  })
+})
+
+describe('parent availability and cancellation at the analysis seam', () => {
+  it('keeps the requirement with a concrete reason when the parent session is gone', async () => {
+    const { runtime, runner } = runtimeWith('父会话 session-business-1 不存在')
+    const reqId = submit(runtime)
+    const outcome = await drain(runtime, reqId)
+    expect(outcome.state).toBe('failed')
+    expect(runner.runs).toHaveLength(1)
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_failed')
+    expect(runtime.repo.getRequirement(reqId)?.blockedReason).toContain('父会话')
+    const attempts = runtime.repo.analysisAttempts(reqId, 1)
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]?.failureKind).not.toBe('')
+  })
+
+  it('fails an already aborted analysis without dispatching twice', async () => {
+    const { runtime, runner } = runtimeWith()
+    const reqId = submit(runtime)
+    const claimed = runtime.repo.claimNextRequest('test-owner', new Date().toISOString())
+    expect(claimed).not.toBeNull()
+    const controller = new AbortController()
+    controller.abort()
+    const outcome = await runtime.executeRequest(claimed!, controller.signal)
+    expect(outcome.state).toBe('failed')
+    expect(runner.runs).toHaveLength(1)
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_failed')
   })
 })

@@ -23,10 +23,11 @@ function fakeAgent(id: string): AnyRecord {
   }
 }
 
-function fakeLineage(): SessionLineageStore {
+function fakeLineage(): SessionLineageStore & { links: Map<string, SessionLinkRecord> } {
   const parents = new Map<string, string>()
   const links = new Map<string, SessionLinkRecord>()
   return {
+    links,
     workParent: (workKey: string) => {
       const parent = parents.get(workKey)
       return parent
@@ -350,6 +351,22 @@ describe('AgentRunner native delegation', () => {
     expect(String(spec.childId)).toMatch(/^session-fl-product-/)
     expect(String(spec.prompt?.[0]?.text)).toContain('forgeloop-dispatch:')
     expect(readFileSync(join(root, 'sessions', 'analysis.jsonl'), 'utf8')).toContain('turn/end')
+  })
+
+  it('records the requirement version and attempt on the child lineage link', async () => {
+    const lineage = fakeLineage()
+    const fake = host({ liveParent: 'session-biz' })
+    await runner(fake, lineage).run(
+      runRequest({ requirementVersion: 1, attempt: 2, phase: 'analysis' }),
+    )
+    const childId = String(fake.starts[0]?.childId)
+    expect(lineage.links.get(childId)).toMatchObject({
+      reqId: 'req-1',
+      requirementVersion: 1,
+      attempt: 2,
+      phase: 'analysis',
+      state: 'completed',
+    })
   })
 
   it('uses the standard preset and workspace for dev children', async () => {

@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest'
+import type { Requirement } from '../src/domain/requirement.js'
+import type { Repository } from '../src/records/repository.js'
+import type { SessionLinkRecord } from '../src/records/session-lineage-store.js'
+import type { ExecutionPlan } from '../src/runtime/execution-plan.js'
+import {
+  recoverInterruptedSubagents,
+  type SubagentRecoveryDeps,
+} from '../src/runtime/subagent-recovery.js'
+import { resolveConfig } from '../src/config.js'
+
+const requirement = {
+  reqId: 'req-1',
+  status: 'draft',
+  source: 'dsh-session:session-biz:m1',
+  versions: [{ version: 1, text: '需求', at: '', revisedBy: 'owner', source: 'test' }],
+} as unknown as Requirement
+
+function link(overrides: Partial<SessionLinkRecord> = {}): SessionLinkRecord {
+  return {
+    childSessionId: 'session-fl-product-1',
+    parentSessionId: 'session-biz',
+    project: 'demo',
+    role: 'product',
+    reqId: 'req-1',
+    requirementVersion: 1,
+    attempt: 1,
+    phase: 'analysis',
+    workKey: 'analysis:req-1:v1',
+    candidateSha256: '',
+    provider: 'p',
+    model: 'm',
+    transcriptPath: '',
+    state: 'pending_reconcile',
+    detail: '',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    settledAt: '',
+    ...overrides,
+  }
+}
+
+interface Fixture {
+  deps: SubagentRecoveryDeps
+  settled: Array<{ childSessionId: string; state: string; detail: string }>
+  statuses: Array<{ reqId: string; status: string; reason: string }>
+  executed: number
+  reviewed: number
+  published: number
+}
+
+function fixture(
+  options: {
+    links?: SessionLinkRecord[]
+    analysis?: { requirementVersion: number } | null
+    execute?: () => Promise<{ state: 'done' | 'failed'; detail: string }>
+    review?: () => Promise<boolean>
+    publisher?: boolean
+    requirement?: Requirement | null
+  } = {},
+): Fixture {
+  const settled: Fixture['settled'] = []
+  const statuses: Fixture['statuses'] = []
+  const state = { executed: 0, reviewed: 0, published: 0 }
+  const config = resolveConfig(
+    {
+      project: 'demo',
+      projectPath: '/tmp/demo',
+      recordsRoot: '/tmp/demo/.forgeloop',
+      pollSeconds: 1,
+      agent: { provider: 'p', model: 'm', timeoutSeconds: 30 },
+    },
+    '/tmp/demo',
+  )
+  const repo = {
+    lineage: {
+      pendingLinks: () => options.links ?? [],
+      settleSessionLink: (input: { childSessionId: string; state: string; detail: string }) => {
+        settled.push(input)
+      },
+    },
+    getRequirement: () => (options.requirement === undefined ? requirement : options.requirement),
+    latestAnalysis: () => options.analysis ?? null,
+    setStatus: (reqId: string, status: string, reason: string) => {
+      statuses.push({ reqId, status, reason })
+    },
+  } as unknown as Repository
+  const executionPlan = {
+    executeAnalysis: async () => {
+      state.executed += 1
+      return options.execute ? await options.execute() : { state: 'done', detail: '' }
+    },
+    recoverInterruptedReview: async () => {
+      state.reviewed += 1
+      return options.review ? await options.review() : true
+    },
+  } as unknown as ExecutionPlan
+  const deps: SubagentRecoveryDeps = {
+    repo,
+    config,
+    executionPlan,
+    publisher:
+      options.publisher === false
+        ? undefined
+        : async () => {
+            state.published += 1
+            if (options.publisher === Promise.reject) throw new Error('publish failed')
+          },
+    now: () => '2026-12-01T00:00:00.000Z',
+  }
+  return {
+    deps,
+    settled,
+    statuses,
+    get executed() {
+      return state.executed
+    },
+    get reviewed() {
+      return state.reviewed
+    },
+    get published() {
+      return state.published
+    },
+  } as Fixture & { executed: number; reviewed: number; published: number }
+}
+
+describe('recoverInterruptedSubagents', () => {
+  it('does nothing without pending links', async () => {
+    const fixtureState = fixture()
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual([])
+  })
+
+  it('settles an analysis link whose analysis already exists', async () => {
+    const fixtureState = fixture({ links: [link()], analysis: { requirementVersion: 1 } })
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual([])
+    expect(fixtureState.settled[0]).toMatchObject({ state: 'completed' })
+    expect(fixtureState.executed).toBe(0)
+  })
+
+  it('re-executes an analysis link and reports the outcome', async () => {
+    const fixtureState = fixture({ links: [link()] })
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:done'])
+    expect(fixtureState.published).toBe(1)
+  })
+
+  it('records a concrete failure when recovery throws', async () => {
+    const fixtureState = fixture({
+      links: [link()],
+      execute: async () => {
+        throw new Error('父会话不可用')
+      },
+    })
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual([])
+    expect(fixtureState.statuses[0]).toMatchObject({ reqId: 'req-1', status: 'analysis_failed' })
+    expect(fixtureState.statuses[0]?.reason).toContain('父会话不可用')
+  })
+
+  it('fails a review link when the analysis is missing', async () => {
+    const fixtureState = fixture({ links: [link({ phase: 'review' })], analysis: null })
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual([])
+    expect(fixtureState.settled[0]).toMatchObject({ state: 'failed' })
+  })
+
+  it('recovers or fails a review link from its original attempt', async () => {
+    const recovered = fixture({
+      links: [link({ phase: 'review' })],
+      analysis: { requirementVersion: 1 },
+    })
+    expect(await recoverInterruptedSubagents(recovered.deps)).toEqual(['req-1:review:done'])
+    const failed = fixture({
+      links: [link({ phase: 'review' })],
+      analysis: { requirementVersion: 1 },
+      review: async () => false,
+    })
+    expect(await recoverInterruptedSubagents(failed.deps)).toEqual(['req-1:review:failed'])
+  })
+
+  it('reports review recovery exceptions without throwing', async () => {
+    const fixtureState = fixture({
+      links: [link({ phase: 'review' })],
+      analysis: { requirementVersion: 1 },
+      review: async () => {
+        throw new Error('恢复失败')
+      },
+    })
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual([
+      'req-1:review:error:恢复失败',
+    ])
+  })
+
+  it('skips terminal or missing requirements', async () => {
+    expect(
+      await recoverInterruptedSubagents(
+        fixture({
+          links: [link()],
+          requirement: { ...requirement, status: 'cancelled' } as Requirement,
+        }).deps,
+      ),
+    ).toEqual([])
+    expect(
+      await recoverInterruptedSubagents(fixture({ links: [link()], requirement: null }).deps),
+    ).toEqual([])
+  })
+
+  it('swallows publisher failures', async () => {
+    const fixtureState = fixture({ links: [link()], publisher: Promise.reject })
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:done'])
+  })
+})

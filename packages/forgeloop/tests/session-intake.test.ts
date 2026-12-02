@@ -576,6 +576,25 @@ describe('session intake failure paths', () => {
     ).toBe(false)
   })
 
+  it('keeps intercepting when the host falls back to the standard composition', () => {
+    expect(
+      isForgeLoopSession(
+        {
+          session: { header: { agentPreset: 'forgeloop' } },
+        },
+        () => 'standard',
+      ),
+    ).toBe(true)
+    expect(
+      isForgeLoopSession(
+        {
+          session: { header: { agentPreset: 'forgeloop' } },
+        },
+        () => 'other-preset',
+      ),
+    ).toBe(false)
+  })
+
   it('uses the live preset selection rather than the session creation header', async () => {
     const root = mkdtempSync(join(tmpdir(), 'forgeloop-intake-'))
     roots.push(root)
@@ -602,7 +621,7 @@ describe('session intake failure paths', () => {
     const standard = new SessionIntake({
       runtime,
       config: runtime.config,
-      presetOf: () => 'standard',
+      presetOf: () => 'other-preset',
     })
     const nextStandard = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
     expect(

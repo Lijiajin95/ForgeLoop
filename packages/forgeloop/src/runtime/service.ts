@@ -7,6 +7,7 @@ import type { ForgeLoopConfig } from '../config.js'
 import { evidenceDir, planReviewDir, recordsPath, sessionsDir, workspaceDir } from '../config.js'
 import { Database } from '../records/db.js'
 import { Repository, type ServiceRequestRecord } from '../records/repository.js'
+import { recoverInterruptedSubagents } from './subagent-recovery.js'
 import { ProgressTracker } from '../domain/progress.js'
 import { writeBackClarificationAnswers } from './library-writeback.js'
 import { withProgressTracking } from './agent-progress.js'
@@ -1448,67 +1449,14 @@ ${answer}`
     }
   }
 
-  /** 宿主重启后核对内联分析留下的运行中子 Agent：能恢复则复用，否则按中断重试。 */
   async recoverInterruptedSubagentAnalyses(): Promise<string[]> {
-    const recovered: string[] = []
-    const signal = new AbortController().signal
-    for (const requirement of this.repo.listRequirements(this.config.project)) {
-      if (isTerminal(requirement.status)) continue
-      const version = requirement.versions.length
-      const runs = this.repo.subagentRuns.running(requirement.reqId, version, 'analysis')
-      if (runs.length === 0) {
-        const reviewRuns = this.repo.subagentRuns.running(requirement.reqId, version, 'review')
-        if (reviewRuns.length === 0) continue
-        const analysis = this.repo.latestAnalysis(requirement.reqId)
-        if (analysis === null || analysis.requirementVersion !== version) {
-          for (const run of reviewRuns) {
-            this.repo.subagentRuns.finish(
-              run.runId,
-              'interrupted',
-              '分析缺失，评审子任务无法恢复',
-              this.now(),
-            )
-          }
-          continue
-        }
-        try {
-          const reviewed = await this.executionPlan.recoverInterruptedReview(
-            requirement.reqId,
-            signal,
-          )
-          recovered.push(`${requirement.reqId}:review:${reviewed ? 'done' : 'failed'}`)
-        } catch (error) {
-          recovered.push(`${requirement.reqId}:review:error:${errorMessage(error)}`)
-        }
-        continue
-      }
-      const latest = this.repo.latestAnalysis(requirement.reqId)
-      if (latest !== null && latest.requirementVersion === version) {
-        for (const run of runs) {
-          this.repo.subagentRuns.finish(
-            run.runId,
-            'interrupted',
-            '分析已完成，子任务无需恢复',
-            this.now(),
-          )
-        }
-        continue
-      }
-      try {
-        const outcome = await this.executionPlan.executeAnalysis(requirement.reqId, signal, 'auto')
-        if (this.recoveredAnalysisPublisher) {
-          await this.recoveredAnalysisPublisher(requirement, outcome).catch(() => undefined)
-        }
-        recovered.push(`${requirement.reqId}:${outcome.state}`)
-      } catch (error) {
-        this.repo.setStatus(
-          requirement.reqId,
-          ANALYSIS_FAILED,
-          `宿主重启后恢复分析失败：${errorMessage(error)}`,
-        )
-      }
-    }
-    return recovered
+    return await recoverInterruptedSubagents({
+      repo: this.repo,
+      config: this.config,
+      executionPlan: this.executionPlan,
+      publisher: this.recoveredAnalysisPublisher,
+      now: () => this.now(),
+    })
   }
 
   async buildCandidate(input: {

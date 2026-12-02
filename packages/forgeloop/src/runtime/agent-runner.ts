@@ -35,6 +35,7 @@ export interface AgentRunRequest {
   readonly candidateSha256?: string | undefined
   readonly dispatchKey?: string | undefined
   readonly reqId?: string | undefined
+  readonly requirementVersion?: number | undefined
 }
 
 export interface AgentOpenRequest {
@@ -53,6 +54,7 @@ export interface AgentOpenRequest {
   readonly phase?: string | undefined
   readonly presetId?: string | undefined
   readonly candidateSha256?: string | undefined
+  readonly requirementVersion?: number | undefined
 }
 
 export interface AgentResumeRequest {
@@ -71,6 +73,7 @@ export interface AgentResumeRequest {
   readonly presetId?: string | undefined
   readonly candidateSha256?: string | undefined
   readonly reqId?: string | undefined
+  readonly requirementVersion?: number | undefined
 }
 
 export interface AgentTurnRequest {
@@ -322,7 +325,7 @@ export class AgentRunner {
       project: this.config?.project ?? '',
       role: input.request.role,
       reqId: input.request.reqId,
-      requirementVersion: input.request.attempt ?? 0,
+      requirementVersion: input.request.requirementVersion ?? 0,
       attempt: input.request.attempt ?? 0,
       phase: input.request.phase ?? '',
       workKey: input.request.workKey ?? '',
@@ -358,6 +361,7 @@ export class AgentRunner {
     readonly allowCreate: boolean
     readonly workKey?: string | undefined
     readonly reqId?: string | undefined
+    readonly requirementVersion?: number | undefined
     readonly attempt?: number | undefined
     readonly phase?: string | undefined
     readonly candidateSha256?: string | undefined
@@ -373,6 +377,9 @@ export class AgentRunner {
       allowCreate: input.allowCreate,
       ...(input.workKey ? { workKey: input.workKey } : {}),
       ...(input.reqId ? { reqId: input.reqId } : {}),
+      ...(input.requirementVersion === undefined
+        ? {}
+        : { requirementVersion: input.requirementVersion }),
       ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
       ...(input.phase ? { phase: input.phase } : {}),
       ...(input.candidateSha256 ? { candidateSha256: input.candidateSha256 } : {}),
@@ -421,6 +428,9 @@ export class AgentRunner {
         allowCreate: true,
         ...(request.workKey ? { workKey: request.workKey } : {}),
         ...(request.reqId ? { reqId: request.reqId } : {}),
+        ...(request.requirementVersion === undefined
+          ? {}
+          : { requirementVersion: request.requirementVersion }),
         ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
         ...(request.phase ? { phase: request.phase } : {}),
         ...(request.candidateSha256 ? { candidateSha256: request.candidateSha256 } : {}),
@@ -442,6 +452,9 @@ export class AgentRunner {
         allowCreate: true,
         ...(request.workKey ? { workKey: request.workKey } : {}),
         ...(request.reqId ? { reqId: request.reqId } : {}),
+        ...(request.requirementVersion === undefined
+          ? {}
+          : { requirementVersion: request.requirementVersion }),
         ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
         ...(request.phase ? { phase: request.phase } : {}),
         ...(request.candidateSha256 ? { candidateSha256: request.candidateSha256 } : {}),
@@ -462,6 +475,9 @@ export class AgentRunner {
         allowCreate: !request.childSessionId,
         ...(request.workKey ? { workKey: request.workKey } : {}),
         ...(request.reqId ? { reqId: request.reqId } : {}),
+        ...(request.requirementVersion === undefined
+          ? {}
+          : { requirementVersion: request.requirementVersion }),
         ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
         ...(request.phase ? { phase: request.phase } : {}),
         ...(request.candidateSha256 ? { candidateSha256: request.candidateSha256 } : {}),
@@ -531,6 +547,7 @@ interface NativeSessionOptions {
   readonly mode: 'reconcile' | 'continue'
   readonly allowCreate: boolean
   readonly reqId?: string
+  readonly requirementVersion?: number
   readonly workKey?: string
   readonly attempt?: number
   readonly phase?: string
@@ -673,6 +690,9 @@ class NativeSubagentSession implements AgentSession {
       ...(this.options.attempt === undefined ? {} : { attempt: this.options.attempt }),
       ...(this.options.phase ? { phase: this.options.phase } : {}),
       ...(this.options.reqId ? { reqId: this.options.reqId } : {}),
+      ...(this.options.requirementVersion === undefined
+        ? {}
+        : { requirementVersion: this.options.requirementVersion }),
     }
   }
 

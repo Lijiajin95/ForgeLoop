@@ -12698,3 +12698,21 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   Chrome 冒烟在天工页脚观察到客户端 `a8e7b441ab003ba4`，与候选一致。
 - 在用项目工作区的源码仍在原主线，首批分类索引随修复分支保存。实际查询的分类节点数为 0。
   本次验收范围为本地安装、热重载和只读检查，历史需求的真实模型重分析待执行。
+## 372. 原生子 Agent 执行接缝的轨迹与恢复补齐（2026-12-02）
+
+- 先失败回归：在现有原生 runner 接缝新增“链接携带需求版本”“启动核对未收口分析/评审链接”
+  三类用例，初始失败；补“宿主回退标准组合时业务会话仍接管输入”后，另有两处旧断言与新语义冲突，
+  已改为“只有监听到其他 preset 才放行”。
+- 实现：`AgentRunRequest` 增加 `requirementVersion` 并写入 `session_links`；`session_links` 新增
+  `pendingLinks(project)`；`runtime/subagent-recovery.ts` 在协调器启动时按链接核对：
+  已完成分析只收口、未完成按原尝试重执行、评审链接按原尝试复用或转新评审、分析缺失的评审链接标失败；
+  业务 preset 在宿主组合回退到 `standard` 时仍按创建头接管输入（切换到其他 preset 则放行）。
+- `make commit-check`：303 文件、3066 项通过、1 跳过（修复一处旧断言后重跑）；覆盖率门槛见提交。
+- 隔离实测（DSH `0.2.3-alpha.2`，候选包 `12b1eb4c…`，opencode-go 密钥仅注入子进程）：
+  - 成功路径：`plugin:forgeloop/intake` 与 `plugin:forgeloop/analysis` 写入原会话，需求 `specified`；
+    左侧普通侧栏只有业务会话一行（子 Agent 仅出现在右侧「环境 → 子智能体」面板），
+    运行中、结束后与刷新后一致；截图 `.cache/web-auth/acceptance-sidebar-2026-12-02.png`。
+  - 重启：在子会话结束前后 `SIGKILL`，重启同 `DSH_HOME`；链接保持 `pending_reconcile`，
+    需求写明“子会话已存在但没有本次派发记录；保留现场等待核对，不重复派发”，未重复派发。
+  - 未达成：子会话已完成且带派发标记时，重启后仍未自动复用结果（冷会话读取未命中标记），
+    因此“重启后自动续跑”只完成核对与保留，没有完成复用；需后续补冷会话读取或恢复路径。

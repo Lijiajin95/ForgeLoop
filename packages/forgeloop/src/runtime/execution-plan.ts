@@ -218,6 +218,7 @@ export class ExecutionPlan {
         allowTools: PRODUCT_TOOL_ALLOWLIST,
         source: requirement.source,
         workKey: `analysis:${reqId}:v${version}`,
+        requirementVersion: version,
         attempt,
         phase: 'analysis',
         reqId,
@@ -663,12 +664,70 @@ export class ExecutionPlan {
     })
   }
 
-  /** 宿主重启后恢复未收口的评审子任务：先尝试复用，否则重试一次评审。 */
+  /** 宿主重启后恢复未收口的评审子任务：先按原尝试复用子会话，无法复用时再重试。 */
   async recoverInterruptedReview(reqId: string, signal: AbortSignal): Promise<boolean> {
     const requirement = this.deps.repo.getRequirement(reqId)
     const analysis = this.deps.repo.latestAnalysis(reqId)
     if (!requirement || analysis === null) return false
-    return await this.autoReview(requirement, { ...analysis, reqId }, signal)
+    const pending = this.deps.repo.lineage
+      .sessionLinksForRequirement(reqId)
+      .filter(
+        (link) =>
+          link.phase === 'review' &&
+          (link.state === 'dispatching' ||
+            link.state === 'running' ||
+            link.state === 'pending_reconcile'),
+      )
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+    const link = pending[pending.length - 1]
+    if (link === undefined)
+      return await this.autoReview(requirement, { ...analysis, reqId }, signal)
+    const transcriptPath =
+      link.transcriptPath ||
+      join(
+        sessionsDir(this.deps.config),
+        `${reqId}-v${analysis.analysisVersion}-review-auto-r${link.attempt}.jsonl`,
+      )
+    const result = await this.deps.runner.run({
+      role: AGENT_PRODUCT,
+      cwd: this.deps.config.projectPath,
+      prompt: requirementReviewPrompt(requirement, analysis),
+      permission: 'workspace-write',
+      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+      transcriptPath,
+      signal,
+      tools: 'none',
+      source: requirement.source,
+      workKey: `review:auto:${reqId}:v${analysis.analysisVersion}`,
+      requirementVersion: analysis.requirementVersion,
+      attempt: link.attempt,
+      phase: 'review',
+      reqId,
+    })
+    if (result.status !== 'completed') return false
+    const draft = parseReviewDraft(result.text)
+    if (!this.deps.repo.reviews(reqId).some((review) => review.reviewVersion === link.attempt)) {
+      this.deps.repo.recordReview({
+        reqId,
+        reviewVersion: link.attempt,
+        analysisVersion: analysis.analysisVersion,
+        reviewer: 'agent:auto',
+        verdict: draft.verdict,
+        summary: draft.summary,
+        checks: draft.checks,
+        promptVersion: REVIEW_PROMPT_VERSION,
+        childSessionId: result.sessionId,
+        createdAt: this.deps.now(),
+      })
+    }
+    this.deps.repo.lineage.settleSessionLink({
+      childSessionId: link.childSessionId,
+      state: 'completed',
+      detail: '从已接受的评审子会话恢复结果',
+      transcriptPath,
+      now: this.deps.now(),
+    })
+    return true
   }
 
   private async autoReview(
@@ -677,10 +736,10 @@ export class ExecutionPlan {
     signal: AbortSignal,
   ): Promise<boolean> {
     try {
-      const lastRunAttempt = this.deps.repo.subagentRuns
-        .list(analysis.reqId)
-        .filter((run) => run.phase === 'review')
-        .reduce((max, run) => Math.max(max, run.attempt), 0)
+      const lastRunAttempt = this.deps.repo.lineage
+        .sessionLinksForRequirement(analysis.reqId)
+        .filter((link) => link.phase === 'review')
+        .reduce((max, link) => Math.max(max, link.attempt), 0)
       const reviewVersion = Math.max(
         this.deps.repo.nextReviewVersion(analysis.reqId),
         lastRunAttempt + 1,
@@ -700,6 +759,7 @@ export class ExecutionPlan {
         tools: 'none',
         source: requirement.source,
         workKey: `review:auto:${analysis.reqId}:v${analysis.analysisVersion}`,
+        requirementVersion: analysis.requirementVersion,
         attempt: reviewVersion,
         phase: 'review',
         reqId: analysis.reqId,

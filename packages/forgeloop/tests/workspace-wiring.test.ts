@@ -626,7 +626,7 @@ describe('business session intake with workspaces', () => {
       {
         agent: {
           session: { id: 'chat', header: { agentPreset: 'forgeloop' } },
-          ctx: { preset: 'standard' },
+          ctx: { preset: 'other-preset' },
         },
         messages: [
           { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '聊天' }] },
