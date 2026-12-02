@@ -552,6 +552,22 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   Docker 验收入口使用本机 Docker 引擎运行同一测试；macOS 可用 Colima profile、Windows 用
   Docker Desktop，两者都不是强制平台要求，平台差异只在状态记录中说明。
 
+### 4.2.4 等待边界、验证分层与回合预算（2026-12-02）
+
+- **等待原语登记**：`contracts/architecture.json#wait_primitives` 登记 `src/runtime` 下每个
+  `setInterval` 轮询点与 `sleep` 循环，逐项写明用途与边界；`scripts/ts/contracts.ts` 用
+  `domain/wait-primitives.ts` 比对源码数量与登记，未登记、数量漂移或缺少边界即 `make contracts` 失败。
+  新增轮询必须先声明截止时间或收敛条件，避免再出现“固定间隔短轮询直到完成”。Agent 回合仍由
+  `whenIdle()` 单次等待加超时与空闲看门狗收口，没有新增轮询。
+- **验证分层**：研发任务只跑任务级 `testCommand`（定向）；独立验证只执行测试方案里登记的定向命令；
+  提交门 `autonomy.commitCheckCommand` 是全量命令的唯一执行点。准入在
+  `domain/task-plan.ts#parseTaskPlanDraft`：任务测试命令等于全量命令即判任务包不合规；
+  `runtime/verification-checks.ts#run` 拒绝执行全量命令；`runtime/advance-pipeline.ts#commitCandidate`
+  先查 `requirement_commits`，同一候选已提交时直接返回，不再重复执行全量检查。
+- **回合预算**：`agent.maxToolCallsPerTurn` 限制单回合工具调用数（`-1` 不限）。`AgentRunner` 在活动
+  快照里增量计数 `tool/call`，超过上限即取消回合并返回 `error`，理由写明实际次数与上限；结果里的
+  `toolCalls` 保留完整调用名。默认 `-1` 先度量，避免用拍脑袋的阈值掐死正常任务。
+
 ### 4.3 天工层级工作台（Web 只读事实 + 客户动作）
 
 - 入口仍是 `conversation.view` 的 `forgeloop` 视图（标签「天工」/Forge）。一级导航固定为

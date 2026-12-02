@@ -12371,3 +12371,30 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 行为测试先复现旧的 100 条限制，核对默认接受 1000 条并拒绝第 1001 条。现有服务测试同时核对
   1000 条时发布配额已满、1001 条的原库可归档和替换，以及项目自定义配额。
 - 全量 `make check` 通过，293 个测试文件、2924 项通过，1 项跳过。
+
+## 362. 等待边界、验证分层与回合预算（2026-12-02）
+
+- 起因：复盘 `目标与架构` 会话（`session-a945dca8-eeb1-42eb-91ef-695abe6b4392`）的轨迹。
+  活跃墙钟 6h18m 中约 37% 在等后台作业、42% 在模型往返、17% 在同步命令；单轮最多 470 步，
+  单步平均约 38 万 token 上下文，16 次全量 vitest 与 5 次带 hook 提交合计约 33 分钟。
+  本批只落地可确定性约束的三项；模型批量行为与子 Agent 自身轮询只度量，不冒充强制。
+- 等待原语：`contracts/architecture.json` 新增 `wait_primitives`，登记 runtime 下 4 个文件的
+  10 个 `setInterval`（coordinator 6、agent-runner 2、log 1、workspace-tenants 1）与 `ci-gate`
+  的 sleep 循环，逐项写明用途与边界。`domain/wait-primitives.ts` 校验数量漂移、未登记轮询与
+  缺失边界；`make contracts` 已能拒绝（实测把 coordinator 登记改成 5 会失败）。提交 `77c7d91`。
+- 验证分层：任务包准入拒绝“任务测试命令等于提交门全量命令”；独立验证执行器拒绝全量命令；
+  提交门按 `requirement_commits` 幂等，同一候选已提交时不再重复执行全量检查。提交 `15a1a2e`。
+- 回合预算：新增 `agent.maxToolCallsPerTurn`（默认 `-1` 先度量）。`AgentRunner.run` 与会话续发
+  在活动快照里增量计数 `tool/call`，超限取消回合并返回 `error`（写明实际次数与上限），
+  结果保留完整 `toolCalls`。提交 `c9bfed6`。
+- 测试：`tests/wait-primitives.test.ts`、`tests/verification-layers.test.ts`、
+  `tests/agent-runner.test.ts`（预算通过/拒绝/中途取消）、
+  `tests/coverage-verification-checks.test.ts`（全量命令拒绝）、
+  `tests/coverage-advance-self-verification.test.ts`（同候选二次提交不重复集成）。
+  共用 no-op 命令的测试夹具改为“全量命令 ≠ 任务命令”，否则夹具会掩盖规则。
+  `make check` 通过：295 个文件、2941 项通过、2 项跳过；`make coverage` 逐文件门槛通过；
+  `make contracts` 通过。
+- 未落实/未验证：模型“读一个文件一步”的批量行为只能靠预算与度量，未强制；子 Agent 自己用
+  `job_output` 短轮询无法禁止（`bash` 60 秒自动转后台）；三项都没有在真实模型宿主里演练；
+  每候选只跑一次只覆盖已提交候选，提交失败或中断后的重试仍会重新执行全量检查
+  （有意不复用失败或中断结果）。
