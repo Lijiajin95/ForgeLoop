@@ -104,13 +104,15 @@ describe('library rebuild confirm write failures', () => {
     fsState.failRename = true
     const failed = await service.confirm(runId, 'owner-confirm:test')
     expect(failed.confirmed).toEqual([])
-    expect(failed.skipped).toEqual([{ id: 'rules.cancel-shipped-order', reason: '写入失败' }])
+    expect(failed.skipped).toEqual([
+      { id: 'rules.cancel-shipped-order', reason: '写入失败：rename blocked' },
+    ])
     expect(loadLibrary(dir).entries[0]?.entry.status).toBe('draft')
 
     fsState.failRename = true
     fsState.failRm = true
     expect((await service.confirm(runId, 'owner-confirm:test')).skipped).toEqual([
-      { id: 'rules.cancel-shipped-order', reason: '写入失败' },
+      { id: 'rules.cancel-shipped-order', reason: expect.stringContaining('写入失败') },
     ])
     fsState.failRename = false
     fsState.failRm = false

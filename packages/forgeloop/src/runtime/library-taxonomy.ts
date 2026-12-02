@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { asRecord } from '../domain/json.js'
 import { FORGELOOP_LIBRARY_TAXONOMY } from '../domain/forgeloop-library-taxonomy.js'
+import { renderLibraryIndex, type LibraryEntry } from '../domain/library.js'
 import {
   parseTaxonomy,
   renderTaxonomy,
@@ -33,4 +34,71 @@ export function saveTaxonomy(projectPath: string, taxonomy: LibraryTaxonomy): vo
     rmSync(temporary, { force: true })
     throw new Error('分类索引写入失败')
   }
+}
+
+export function domainDescendants(taxonomy: LibraryTaxonomy, id: string): Set<string> {
+  const found = new Set([id])
+  let size = 0
+  while (size !== found.size) {
+    size = found.size
+    for (const node of taxonomy.nodes) if (found.has(node.parent)) found.add(node.id)
+  }
+  return found
+}
+
+const ANALYSIS_LIBRARY_BATCH = 16
+
+function appearsIn(text: string, terms: readonly string[]): boolean {
+  return terms.some((term) => term.length >= 2 && text.includes(term.toLocaleLowerCase()))
+}
+
+export function applicableLibraryEntries(
+  entries: readonly LibraryEntry[],
+  taxonomy: LibraryTaxonomy,
+  requirementText: string,
+): LibraryEntry[] {
+  const active = entries.filter((entry) => entry.status !== 'superseded')
+  if (active.length <= ANALYSIS_LIBRARY_BATCH) return active
+  const text = requirementText.toLocaleLowerCase()
+  const scopes = new Set(
+    taxonomy.nodes
+      .filter((node) => appearsIn(text, [node.name, node.id, ...node.aliases]))
+      .flatMap((node) => [...domainDescendants(taxonomy, node.id)]),
+  )
+  const relevant = new Set(
+    taxonomy.assignments
+      .filter((assignment) => scopes.has(assignment.domain))
+      .flatMap((assignment) => [assignment.entryId, ...assignment.crossRefs]),
+  )
+  const classified = new Set(taxonomy.assignments.map(({ entryId }) => entryId))
+  const matches = active.filter(
+    (entry) =>
+      entry.always ||
+      (entry.status === 'confirmed' && !classified.has(entry.id)) ||
+      relevant.has(entry.id) ||
+      appearsIn(text, [entry.id, entry.title, ...entry.topics]),
+  )
+  return [
+    ...matches.filter((entry) => entry.status === 'confirmed'),
+    ...matches.filter((entry) => entry.status === 'draft').slice(0, ANALYSIS_LIBRARY_BATCH),
+  ]
+}
+
+export function renderAnalysisLibraryBatches(entries: readonly LibraryEntry[]): string {
+  if (entries.length <= ANALYSIS_LIBRARY_BATCH) return renderLibraryIndex(entries)
+  const rest = entries.slice(ANALYSIS_LIBRARY_BATCH)
+  const batches: string[] = []
+  for (let start = 0; start < rest.length; start += ANALYSIS_LIBRARY_BATCH) {
+    batches.push(
+      rest
+        .slice(start, start + ANALYSIS_LIBRARY_BATCH)
+        .map((entry) => entry.id)
+        .join('、'),
+    )
+  }
+  return [
+    renderLibraryIndex(entries.slice(0, ANALYSIS_LIBRARY_BATCH)),
+    '后续批次同样属于本次范围。逐批按 ID 读取，再提交覆盖所有批次的 library_review。',
+    ...batches.map((batch, index) => `第 ${index + 2} 批：${batch}`),
+  ].join('\n')
 }

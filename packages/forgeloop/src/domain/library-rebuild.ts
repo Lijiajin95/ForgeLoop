@@ -1,9 +1,4 @@
-import {
-  LIBRARY_MAX_BODY_BYTES,
-  LIBRARY_MAX_ENTRIES,
-  LIBRARY_MAX_SUMMARY_CHARS,
-  type LibraryStatus,
-} from './library.js'
+import { LIBRARY_MAX_BODY_BYTES, LIBRARY_MAX_SUMMARY_CHARS, type LibraryStatus } from './library.js'
 import { createHash } from 'node:crypto'
 import { asRecord } from './json.js'
 import { errorMessage } from './errors.js'
@@ -550,7 +545,7 @@ function reviewOne(input: {
 }
 
 export function planRebuild(input: ReviewCandidatesInput): RebuildPlan {
-  const capacity = input.capacity ?? LIBRARY_MAX_ENTRIES
+  const capacity = input.capacity ?? Number.POSITIVE_INFINITY
   const existingById = new Map(input.existing.map((entry) => [entry.id, entry]))
   const ordered = orderCandidates(input.candidates)
   const reviews: RebuildReview[] = []

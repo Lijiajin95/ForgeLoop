@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
@@ -164,6 +164,52 @@ function webReplies(runtime: ForgeLoopRuntime) {
 }
 
 describe('inline answers in the authenticated business conversation', () => {
+  it('lets the current conversation correct a saved answer after analysis preparation is blocked', async () => {
+    const { runtime, root } = makeHarness([TWO_QUESTIONS, PARTIAL_Q2])
+    try {
+      const reqId = submit(runtime)
+      expect((await runtime.analyzeRequirement(reqId)).ok).toBe(true)
+      const folder = join(root, 'docs/product/library')
+      mkdirSync(folder, { recursive: true })
+      const broken = join(folder, 'broken.md')
+      writeFileSync(broken, '<!-- library\n{broken}\n-->')
+      const post = webReplies(runtime)
+      const result = await post({
+        reqId,
+        requirementVersion: 1,
+        questionId: 'Q1-1',
+        answer: '第一次的回答',
+      })
+      expect(await result.json()).toMatchObject({
+        ok: true,
+        value: { answeredVersion: 2, analysisFailed: true },
+      })
+      expect(runtime.sessionSummary(SESSION).pendingClarifications[0]).toMatchObject({
+        reqId,
+        requirementVersion: 2,
+        questionIds: ['Q1-1', 'Q1-2'],
+      })
+      rmSync(broken)
+      const corrected = await post({
+        reqId,
+        requirementVersion: 2,
+        questionId: 'Q1-2',
+        answer: '按取消时间筛选',
+      })
+      expect(corrected.status).toBe(200)
+      expect(runtime.repo.clarificationAnswers(reqId)).toEqual([
+        expect.objectContaining({ questionId: 'Q1-1', answeredVersion: 2, answer: '第一次的回答' }),
+        expect.objectContaining({
+          questionId: 'Q1-2',
+          answeredVersion: 3,
+          answer: '按取消时间筛选',
+        }),
+      ])
+    } finally {
+      runtime.close()
+    }
+  })
+
   it('reads stable open question targets and records only the chosen answer', async () => {
     const { runtime } = makeHarness([TWO_QUESTIONS, PARTIAL_Q2])
     try {

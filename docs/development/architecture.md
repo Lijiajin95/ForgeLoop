@@ -133,8 +133,9 @@ DSH 宿主（唯一常驻产品）
    （标题、状态、创建／更新时间、任务包版本与批准状态、任务状态与最近活动），已结束需求只给数量，
    与当前原文相关的少量历史要求（含已结束需求，按词面重合度有界查询并给出命中词）、
    上一次结构化说明与结构化澄清问答（问题编号、原文、所有者回答、解决结论）；分析前还会扫描
-   `docs/product/library/` 的需求库条目，把 L0 索引注入提示词，要求库非空时先遍历全库并以
-   `library_review` 给出缺口依据；所有者回答会按缺口回写为 `confirmed` 决策条目。这些内容只是背景事实，
+   `docs/product/library/` 的需求库条目。以分类和跨域引用定位本次范围，加入项目必查及未归类的已确认规则，
+   每 16 条分组，使用 `library_review` 核对本轮范围和缺口依据。逐题澄清写入需求记录，项目级决定走独立发布。
+   依赖加载失败追加同版本的准备受阻记录，模型调用次数按实际调用统计。这些内容只是背景事实，
    不构成授权；成功追加 `plugin:forgeloop/analysis`，失败追加
    `plugin:forgeloop/error`（带 `kind` 区分受理/分析/评审，客户端显示对应标题、需求编号与真实原因；
    「本会话需求」卡片同时显示失败原因）。后台分析与自动独立评审以 DSH 原生本地子 Agent 执行：
@@ -150,12 +151,11 @@ DSH 宿主（唯一常驻产品）
    `lib/index.js`），Session 类身份不匹配时切换候选；仍失败写宿主日志，不静默丢事件。
    产品页的「重建需求库」是 owner 的独立动作：运行时扫描项目文档、验收用例、Git 与源码
    （`runtime/library-extract.ts`，按证据时间从新到旧、限额与凭据过滤），分批交给无工具的产品 Agent
-   提炼业务规则候选。天工在需求库读取失败时仍展示该动作。入口先逐文件归档原库与分类索引，跳过旧库的
-   内容校验与配额判断。活跃库默认 1000 条，项目级 `libraryMaxEntries` 正整数覆盖读取、重建发布和澄清回写。
-   候选经 `domain/library-rebuild.ts` 审查后在同一文件系统校验 `draft` 替换集。
-   原库摘要仍一致时才切换和更新 SQLite 索引，更新失败则还原本轮文件移动。
-   报告和原库归档落在 `records/projects/<project>/library-rebuild/<runId>/`，
-   归档保留已确认状态，新库草稿沿用已有确认入口。
+   提炼业务规则候选；候选经 `domain/library-rebuild.ts` 的已有库审查后，只把 `draft` 写入
+   `docs/product/library/`，`confirmed` 与人工修改只记冲突。发布按项目取得锁，校验完整候选批次后写入，
+   索引失败时核对摘要并恢复本批文件；续跑沿用报告中已处理的证据身份，
+   报告与发布清单落在 `records/projects/<project>/library-rebuild/<runId>/`。重建不产生
+   `confirmed`，澄清闸门仍只认所有者确认的条目。
 5. 消息归属由确定性入口决定，不让模型猜：会话只有一个待澄清需求时，直接回复按澄清回答处理；
    多条待澄清时必须写“回答 <需求编号>：<回答>”指定对象；任何需要独立受理的新输入写
    “新需求：<内容>”，即使有需求待澄清也不会并入回答；写“文档：<项目内 .md 路径>”
@@ -753,7 +753,8 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   （规划、实现审查、正式测试、验证、业务验收、宿主中断），或该需求没有失败轮次记录（如研发回合超时），
   在当前版本具备执行授权时才自动排入 `advance`；非法阶段（如正式验收类业务失败）不自动重试。
   上一请求以瞬态异常失败时，由同一入口按其原动作重排。
-  产品分析在模型调用前遇到需求库加载错误时，写入本版本的失败原因和 `analysis_failed`，可沿同一需求版本重新分析。
+  产品分析在模型调用前遇到需求库加载错误时，记录本版本的准备受阻（`blocked`）及原因，状态保持待分析，
+  可沿同一需求版本重新分析；不写入失败尝试。
 - **单次推进边界**：同一推进请求内自动修复最多 3 轮、同一修复动作最多 20 次 Agent 回合；达到上限后收口为
   `blocked`，由自动重试继续，避免模型无进展时无限循环。限额与失败记录继续按原表累计，不清零历史。
 
@@ -889,8 +890,9 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   的认证路由 `/api/forgeloop/board`，端点 `board`、`detail`、`session`、`task`、`execution`、
   `plan`、`advance`、`verify`、`requeue`、`build`、`retry`、`cancel`、`accept`、`stop`，
   以及运维 `ops`、`ops-detail`、`ops-decide`、`ops-close`、`ops-request-fix`，和只读 `reliability`、
-  需求库 `library`（条目索引与摘要）与 `library-entry`（按 id 读取单条正文，引用条目返回被引用文档），
-  以及一键重建 `library-rebuild-run`（owner 写，在途时 409）、`library-rebuild-status`（只读）、
+  需求库 `library`（用 `query`、`status`、`domain`、`type`、`topic` 筛选，`offset`、`limit` 分页，
+  默认 20、最大 100，上次有效索引带 `stale` 与诊断）与 `library-entry`（按 id 点读正文并核对索引），
+  以及一键重建 `library-rebuild-run`（owner 写，在途时 409，可用 `resumeFrom` 从同项目报告续跑）、`library-rebuild-status`（只读）、
   `library-rebuild-cancel`（owner 写）、`library-rebuild-confirm`（owner 写，整批确认某轮草稿）；
   `board` 支持 `query`/`limit` 搜索，`detail` 返回需求原文/任务包/交付/验收材料，`task` 返回运行、日志截断、审查与证据身份。
   浏览器半是 `dsh.client` 模块，经 `ctx.slots.inject('conversation.view')` 注册「天工」工作台（英文 Forge），

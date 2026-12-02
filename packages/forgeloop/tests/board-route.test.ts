@@ -3,10 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBoardFetch } from '../src/runtime/board-route.js'
-import { saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { Coordinator } from '../src/runtime/coordinator.js'
 import type { ForgeLoopRuntime } from '../src/runtime/service.js'
 import type { ForgeLoopConfig } from '../src/config.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
 
 function setup(
   overrides: Record<string, unknown> = {},
@@ -199,6 +200,7 @@ describe('board route', () => {
 
   it('serves the current requirement library as a read-only view', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'forgeloop-board-library-'))
+    const db = Database.open(join(dir, 'records.sqlite'))
     try {
       mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
       writeFileSync(
@@ -215,11 +217,7 @@ describe('board route', () => {
         'utf8',
       )
       writeFileSync(join(dir, 'docs/product/library/README.md'), '# 说明\n', 'utf8')
-      saveTaxonomy(dir, {
-        nodes: [{ id: 'orders', name: '订单', parent: '', scope: '订单规则', aliases: [] }],
-        assignments: [{ entryId: 'archived', domain: 'orders', type: 'rule', crossRefs: [] }],
-      })
-      const { fetch } = setup({}, { projectPath: dir })
+      const { fetch } = setup({ repo: new Repository(db) }, { projectPath: dir })
       const response = await post(fetch, { endpoint: 'library' })
       expect(response.status).toBe(200)
       expect(response.body.value.entries).toEqual([
@@ -239,6 +237,7 @@ describe('board route', () => {
       ])
       expect(response.body.value.taxonomy.unclassified).toEqual(['a'])
     } finally {
+      db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
@@ -252,6 +251,7 @@ describe('board route', () => {
 
   it('serves one library entry body on demand', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'forgeloop-board-library-entry-'))
+    const db = Database.open(join(dir, 'records.sqlite'))
     try {
       mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
       writeFileSync(
@@ -282,7 +282,7 @@ describe('board route', () => {
         'utf8',
       )
       writeFileSync(join(dir, 'docs/ref.md'), '# 引用正文\n\n细节\n', 'utf8')
-      const { fetch } = setup({}, { projectPath: dir })
+      const { fetch } = setup({ repo: new Repository(db) }, { projectPath: dir })
 
       const body = await post(fetch, { endpoint: 'library-entry', entryId: 'a' })
       expect(body.status).toBe(200)
@@ -299,6 +299,7 @@ describe('board route', () => {
         404,
       )
     } finally {
+      db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
@@ -311,7 +312,7 @@ describe('board route', () => {
     expect(started.body.value).toEqual({ runId: 'run-1', status: {} })
     expect(calls.at(-1)).toEqual({
       method: 'libraryRebuildStart',
-      input: { by: 'owner', source: 'web-decision:s1:library-rebuild', archiveExisting: true },
+      input: { by: 'owner', source: 'web-decision:s1:library-rebuild', resumeFrom: undefined },
     })
 
     const status = await post(fetch, { endpoint: 'library-rebuild-status', runId: 'run-1' })

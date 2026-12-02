@@ -1039,6 +1039,7 @@ function progressKey(state: BoardTaskState): keyof BoardProgress {
 
 interface ActionContext {
   readonly requirement: Requirement
+  readonly preparationBlocked: boolean
   readonly terminal: boolean
   readonly plan: TaskPlan | null
   readonly authorization: ReturnType<typeof authorizePlan> | null
@@ -1501,8 +1502,13 @@ function buildRequirementChunk(
     total: progress.total,
   })
 
+  const preparationBlocked =
+    !stopRequested &&
+    repository.analysisStore.preparation(requirement.reqId, requirement.versions.length)
+      ?.outcome === 'blocked'
   const actions = buildRequirementActions({
     requirement,
+    preparationBlocked,
     terminal,
     plan,
     authorization,
@@ -1514,7 +1520,7 @@ function buildRequirementChunk(
     remainingRounds,
     activeRequest,
     analysisRetry:
-      canRetryAnalysis(requirement.status) &&
+      (canRetryAnalysis(requirement.status) || preparationBlocked) &&
       !activeRequest &&
       !stopRequested &&
       latestAnalysis?.requirementVersion !== requirement.versions.length,

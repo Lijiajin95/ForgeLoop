@@ -6,6 +6,7 @@ import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import {
   ANALYSIS_FAILED,
+  ANALYSIS_PENDING,
   AWAITING_CLARIFICATION,
   CANCELLED,
   SPECIFIED,
@@ -291,16 +292,11 @@ describe('product analysis run', () => {
     expect(answer).toMatchObject({ ok: false, requirementVersion: 2 })
     expect(requests).toHaveLength(callsBeforeAnswer)
     expect(runtime.repo.getRequirement(reqId)).toMatchObject({
-      status: ANALYSIS_FAILED,
-      blockedReason: expect.stringContaining('需求库不可用'),
+      status: ANALYSIS_PENDING,
+      blockedReason: '',
     })
-    expect(runtime.repo.analysisAttempts(reqId, 2)).toMatchObject([
-      {
-        outcome: 'failed',
-        failureCode: 'library.unavailable',
-        transcriptPath: '',
-      },
-    ])
+    expect(runtime.repo.analysisStore.preparation(reqId, 2)?.outcome).toBe('blocked')
+    expect(runtime.repo.analysisAttempts(reqId, 2)).toEqual([])
     expect(runtime.analysisQueue.autoRetry()).toEqual([])
     rmSync(broken)
     next = script(ANSWERED)
@@ -308,10 +304,7 @@ describe('product analysis run', () => {
     expect((await drain(reqId)).state).toBe('done')
     expect(runtime.repo.latestAnalysis(reqId)?.requirementVersion).toBe(2)
     expect(runtime.repo.getRequirement(reqId)?.status).toBe(SPECIFIED)
-    expect(runtime.repo.analysisAttempts(reqId, 2).map(({ outcome }) => outcome)).toEqual([
-      'failed',
-      'done',
-    ])
+    expect(runtime.repo.analysisAttempts(reqId, 2).map(({ outcome }) => outcome)).toEqual(['done'])
   })
 
   it('writes the business context document from the analysis result, not from a tool call', async () => {

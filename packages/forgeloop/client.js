@@ -262,6 +262,7 @@ window.__ModuleLoader__.load({
       awaiting_retry: 'warn',
       retry_queued: 'warn',
       retrying: 'brand',
+      blocked_dependency: 'error',
       failed: 'error',
       awaiting_clarification: 'warn',
       ready: 'success',
@@ -292,7 +293,7 @@ window.__ModuleLoader__.load({
 
     function requirementActions(actions, progress) {
       return arrayOf(actions).filter(
-        (action) => action !== 'retry-analysis' || !progress || progress.phase === 'failed',
+        (action) => action !== 'retry-analysis' || !progress || ['failed', 'blocked_dependency'].includes(progress.phase),
       )
     }
 
@@ -780,6 +781,8 @@ window.__ModuleLoader__.load({
       'analysis.progress.awaiting_retry': '等待自动重试',
       'analysis.progress.retry_queued': '重试已排队',
       'analysis.progress.retrying': '正在重试（第 {attempt} 次分析）',
+      'analysis.progress.blocked_dependency': '分析准备受阻',
+      'analysis.progress.dependencyReason': '本轮尚未调用模型',
       'analysis.progress.failed': '分析失败，需手动重试',
       'analysis.progress.awaiting_clarification': '等待澄清',
       'analysis.progress.ready': '已形成说明',
@@ -796,12 +799,16 @@ window.__ModuleLoader__.load({
       'analysis.progress.kind.manual': '手动重试',
       'analysis.progress.staleRead': '刷新未成功，显示上次读取的进展。',
       'analysis.progress.previousSpec': '以下为历史需求 v{version} 的说明。',
-      'chat.reply': '回复这个问题',
-      'chat.replyChecking': '正在核对问题…',
-      'chat.reply.ready': '已在输入框填好回复对象，写下回答后发送。',
-      'chat.reply.manual': '可以把下方内容放到输入框开头，再写下回答。现有草稿已保留。',
-      'chat.reply.changed': '这个问题可能已更新，请查看最新提问。',
-      'chat.reply.failed': '暂时读不到这个问题，可以再试一次。',
+      'chat.answerLabel': '回答「{question}」',
+      'chat.answerPlaceholder': '在这里写下回答…',
+      'chat.answerSubmit': '提交回答',
+      'chat.answerSaving': '正在提交…',
+      'chat.answer.saved': '已收到你的回答。',
+      'chat.answer.analysisFailed': '回答已保存。产品分析稍后可以在天工重试。',
+      'chat.answer.failed': '暂时无法确认提交结果。回答已保留，可以重试。',
+      'chat.answer.stale': '问题已更新。回答已保留，请核对当前问题。',
+      'chat.answerRetained': '查看更新前保留的回答',
+      'chat.yourAnswer': '你的回答',
       'chat.newRequirement': '想提另一条需求时，在输入框以「新需求：」开头。',
       'node.plan.title': '研发方案已整理好。',
       'node.plan.summary': '我把这条需求拆成了 {count} 项研发任务。',
@@ -1066,6 +1073,8 @@ window.__ModuleLoader__.load({
       'analysis.progress.awaiting_retry': 'Waiting for automatic retry',
       'analysis.progress.retry_queued': 'Retry queued',
       'analysis.progress.retrying': 'Retrying (attempt {attempt})',
+      'analysis.progress.blocked_dependency': 'Analysis preparation blocked',
+      'analysis.progress.dependencyReason': 'No model call started for this run',
       'analysis.progress.failed': 'Analysis failed. Retry manually.',
       'analysis.progress.awaiting_clarification': 'Waiting for clarification',
       'analysis.progress.ready': 'Spec ready',
@@ -1082,12 +1091,16 @@ window.__ModuleLoader__.load({
       'analysis.progress.kind.manual': 'Manual retry',
       'analysis.progress.staleRead': 'Refresh failed. Showing the last recorded progress.',
       'analysis.progress.previousSpec': 'The specification below belongs to requirement v{version}.',
-      'chat.reply': 'Reply to this question',
-      'chat.replyChecking': 'Checking question…',
-      'chat.reply.ready': 'The reply target is in the message box. Add your answer before sending.',
-      'chat.reply.manual': 'Place the text below at the start of your message, then add your answer. Your draft is still there.',
-      'chat.reply.changed': 'This question may have changed. Check the latest questions.',
-      'chat.reply.failed': 'I couldn’t load this question. Please try again.',
+      'chat.answerLabel': 'Answer “{question}”',
+      'chat.answerPlaceholder': 'Write your answer here…',
+      'chat.answerSubmit': 'Submit answer',
+      'chat.answerSaving': 'Submitting…',
+      'chat.answer.saved': 'I received your answer.',
+      'chat.answer.analysisFailed': 'Your answer was saved. You can retry the analysis in Forge.',
+      'chat.answer.failed': 'Submission could not be confirmed. Your answer is still here and can be retried.',
+      'chat.answer.stale': 'The question changed. Your answer is still here. Check the latest question.',
+      'chat.answerRetained': 'View the saved draft for the earlier question',
+      'chat.yourAnswer': 'Your answer',
       'chat.newRequirement': 'To submit a separate requirement, start your message with “新需求:”.',
       'node.plan.title': 'The development plan is ready.',
       'node.plan.summary': 'I broke this requirement down into {count} development tasks.',
@@ -1822,6 +1835,22 @@ window.__ModuleLoader__.load({
       'product.kind.data': '数据要求',
       'product.kind.metric': '指标口径',
       'product.count': '{count} 条',
+      'product.page': '第 {from}–{to} 条，共 {total} 条',
+      'product.previousPage': '上一页',
+      'product.nextPage': '下一页',
+      'product.unclassified': '待归类',
+      'product.indexSummary': '已确认 {confirmed} · 草稿 {draft} · 历史 {superseded}',
+      'product.indexStale': '需求库刷新受阻，显示上次有效索引。',
+      'product.rebuild.resume': '续跑 {count} 条材料',
+      'product.rebuild.report': '本轮覆盖与发布记录',
+      'product.rebuild.materials': '{domain} · {count} 条材料',
+      'product.kind.goal': '目标',
+      'product.kind.rule': '行为规则',
+      'product.kind.constraint': '约束',
+      'product.kind.decision': '决策',
+      'product.kind.glossary': '术语与数据口径',
+      'product.kind.data': '数据要求',
+      'product.kind.metric': '指标口径',
       'product.noMatch': '没有匹配当前条件的条目',
       'product.clear': '清除筛选',
       'product.noTopic': '未分主题',
@@ -2750,6 +2779,22 @@ window.__ModuleLoader__.load({
       'product.kind.data': 'Data requirement',
       'product.kind.metric': 'Metric definition',
       'product.count': '{count} entries',
+      'product.page': '{from}–{to} of {total}',
+      'product.previousPage': 'Previous page',
+      'product.nextPage': 'Next page',
+      'product.unclassified': 'Unclassified',
+      'product.indexSummary': '{confirmed} confirmed · {draft} drafts · {superseded} superseded',
+      'product.indexStale': 'The library could not refresh. Showing the last valid index.',
+      'product.rebuild.resume': 'Continue with {count} sources',
+      'product.rebuild.report': 'Coverage and publication record',
+      'product.rebuild.materials': '{domain} · {count} sources',
+      'product.kind.goal': 'Goal',
+      'product.kind.rule': 'Behavior rule',
+      'product.kind.constraint': 'Constraint',
+      'product.kind.decision': 'Decision',
+      'product.kind.glossary': 'Glossary',
+      'product.kind.data': 'Data requirement',
+      'product.kind.metric': 'Metric definition',
       'product.noMatch': 'No entry matches the current filters',
       'product.clear': 'Clear filters',
       'product.noTopic': 'No topic',
@@ -2995,6 +3040,9 @@ window.__ModuleLoader__.load({
       const attempts = progress.attempts || []
       if (!progress.reason && !progress.retryNotBefore && !attempts.length) return null
       const count = progress.attemptCount ?? attempts.length
+      const reasonLabel = progress.phase === 'stopped' ? 'analysis.progress.stopReason'
+        : progress.phase === 'blocked_dependency' ? 'analysis.progress.dependencyReason'
+        : 'analysis.progress.reason'
       return h(
         'div',
         { className: 'flb-analysis-progress' },
@@ -3005,7 +3053,7 @@ window.__ModuleLoader__.load({
               h(
                 'strong',
                 null,
-                t(progress.phase === 'stopped' ? 'analysis.progress.stopReason' : 'analysis.progress.reason'),
+                t(reasonLabel),
               ),
               ' · ',
               progress.reason,
@@ -3953,7 +4001,6 @@ ${ANALYSIS_PROGRESS_CSS}
           : null,
       )
     }
-
 
     function isFailureState(state) {
       return state === 'failed' || state === 'blocked' || state === 'awaiting_user'
@@ -6517,6 +6564,11 @@ ${ANALYSIS_PROGRESS_CSS}
 .flb-library-topic-count{flex:none;font-size:10px;color:var(--dsw-alias-label-secondary)}
 .flb-library-topic-select{display:none}
 .flb-library-main{display:flex;flex-direction:column;gap:8px;min-width:0}
+.flb-library[data-reading=true]{grid-template-columns:clamp(132px,16vw,190px) minmax(220px,1fr) minmax(300px,1.25fr)}
+.flb-library-detail{min-width:0;overflow-wrap:anywhere;border-left:.5px solid var(--dsw-alias-border-l1);padding-left:16px}
+.flb-library-pagination{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.flb-product-card[data-selected=true]{border-color:var(--dsw-alias-brand-primary)}
+.flb-library :is(button,select):focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .flb-library-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .flb-library-search{flex:1 1 240px;min-width:0;max-width:none}
 .flb-library-status{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary)}
@@ -6528,6 +6580,8 @@ ${ANALYSIS_PROGRESS_CSS}
 .flb-product-window .flb-product-body-text{max-height:none}
 @media (max-width:819px){
   .flb-library{display:block}
+  .flb-library[data-reading=true] :is(.flb-library-topics,.flb-library-main){display:none}
+  .flb-library-detail{border:0;padding:0}
   .flb-library-topics{display:block;border-right:0;padding-right:0;margin-bottom:8px}
   .flb-library-topics-title,.flb-library-topic-list{display:none}
   .flb-library-topic-select{display:block;width:100%;margin-bottom:8px}
@@ -9420,9 +9474,11 @@ ${ANALYSIS_PROGRESS_CSS}
         const read = props.read
         const [bodies, setBodies] = React.useState({})
         const [query, setQuery] = React.useState('')
-        const [status, setStatus] = React.useState('current')
-        const [domain, setDomain] = React.useState('*')
+        const [status, setStatus] = React.useState('confirmed')
+        const [topic, setTopic] = React.useState('all')
+        const [domain, setDomain] = React.useState('all')
         const [type, setType] = React.useState('all')
+        const [offset, setOffset] = React.useState(0)
         const [openEntry, setOpenEntry] = React.useState('')
         const [rebuild, setRebuild] = React.useState(null)
         const [confirmState, setConfirmState] = React.useState(null)
@@ -9430,31 +9486,43 @@ ${ANALYSIS_PROGRESS_CSS}
         const data = props.data || {}
         const entries = Array.isArray(data.entries) ? data.entries : []
         const warnings = Array.isArray(data.warnings) ? data.warnings : []
-        const types = libraryTypes(entries)
-        const nodes = Array.isArray(data.taxonomy?.nodes) ? data.taxonomy.nodes : []
-        const nodesById = new Map(nodes.map((node) => [node.id, node]))
-        const currentTopic = !domain || nodesById.has(domain) ? domain : '*'
-        const currentParent = nodesById.get(currentTopic)?.parent || currentTopic
-        const matchingEntries = filterLibraryEntries(entries, {
-          query,
-          status,
-          type,
-        })
-        const directory = libraryTopicDirectory(matchingEntries, nodes)
-        const selectedParent = directory.roots.find((node) => node.id === currentParent)
-        const filteredEntries = filterLibraryTopic(matchingEntries, nodes, currentTopic)
-        const topicPath = (entry) => {
-          const node = nodesById.get(entry.domain)
-          return node
-            ? [nodesById.get(node.parent)?.name, node.name].filter(Boolean).join(' / ')
-            : t('product.unclassified')
-        }
+        const topics = data.facets?.topics ?? libraryTopics(entries)
+        const types = data.facets?.types ?? libraryTypes(entries)
+        const nodes = data.taxonomy?.nodes ?? []
+        const domains = (parent, depth = 0) => nodes
+          .filter((node) => node.parent === parent)
+          .flatMap((node) => [{ ...node, depth }, ...domains(node.id, depth + 1)])
+        const domainOptions = [
+          { id: 'all', name: t('product.filter.all'), depth: 0 },
+          ...domains(''),
+          ...(data.taxonomy?.unclassified?.length
+            ? [{ id: 'unclassified', name: t('product.unclassified'), depth: 0 }] : []),
+        ]
+        const domainName = (id) => domainOptions.find((option) => option.id === id)?.name ?? id
+        const total = data.total ?? entries.length
+        const limit = data.limit ?? 20
+        const pageOffset = data.offset ?? 0
         const filterActive =
           query.trim() !== '' ||
-          status !== 'current' ||
-          currentTopic !== '*' ||
+          status !== 'confirmed' ||
+          topic !== 'all' ||
+          domain !== 'all' ||
           type !== 'all'
         const open = openEntry ? entries.find((entry) => entry.id === openEntry) || null : null
+
+        React.useEffect(() => {
+          if (typeof props.onQuery !== 'function') return undefined
+          const timer = setTimeout(() => {
+            props.onQuery({ query, status, topic, domain, type, offset, limit: 20 })
+          }, 180)
+          return () => clearTimeout(timer)
+        }, [query, status, topic, domain, type, offset, props.onQuery])
+
+        const updateFilter = (setter, value) => {
+          setOffset(0)
+          setOpenEntry('')
+          setter(value)
+        }
 
         React.useEffect(
           () => () => {
@@ -9498,10 +9566,8 @@ ${ANALYSIS_PROGRESS_CSS}
                   run.status === 'cancelled'
                 ) {
                   clearRebuildTimer()
-                  if (run.status === 'done') {
-                    setBodies({})
-                    setOpenEntry('')
-                    if (typeof props.onRebuildDone === 'function') props.onRebuildDone()
+                  if (run.status === 'done' && typeof props.onRebuildDone === 'function') {
+                    props.onRebuildDone()
                   }
                 }
               })
@@ -9514,10 +9580,10 @@ ${ANALYSIS_PROGRESS_CSS}
           rebuildTimer.current = setInterval(tick, 2000)
         }
 
-        const startRebuild = () => {
+        const startRebuild = (resumeFrom) => {
           if (typeof read !== 'function') return
           setRebuild({ phase: 'starting' })
-          read('library-rebuild-run', {})
+          read('library-rebuild-run', resumeFrom ? { resumeFrom } : {})
             .then((started) => {
               setRebuild({ runId: started.runId, run: started.status })
               pollRebuild(started.runId)
@@ -9663,13 +9729,41 @@ ${ANALYSIS_PROGRESS_CSS}
           )
         }
 
-        const rebuildHeader = h(
+        if (!props.data) {
+          return h(
+            'main',
+            { className: 'flb-main-pane flb-product-pane' },
+            props.error
+              ? h(
+                  'div',
+                  { className: 'flb-product-error' },
+                  t('product.error'),
+                  '：',
+                  props.error,
+                  props.onRetry
+                    ? h(
+                        'button',
+                        { type: 'button', className: 'flb-card-action', onClick: props.onRetry },
+                        t('product.retry'),
+                      )
+                    : null,
+                )
+              : h('div', { className: 'flb-empty' }, t('product.loading')),
+          )
+        }
+        return h(
+          'main',
+          { className: 'flb-product-pane' },
+          h(
             'div',
             { className: 'flb-product-head' },
             h(
               'div',
               { className: 'flb-product-head-text' },
               h('h2', { className: 'flb-product-title' }, t('product.title')),
+              data.facets ? h('p', { className: 'flb-muted' }, t('product.indexSummary', data.facets)) : null,
+              data.facets?.updatedAt ? h('div', { className: 'flb-product-meta' },
+                t('product.updatedAt') + ' ' + formatMoment(data.facets.updatedAt)) : null,
               h('div', { className: 'flb-muted' }, t('product.subtitle')),
             ),
             h(
@@ -9681,10 +9775,18 @@ ${ANALYSIS_PROGRESS_CSS}
                   type: 'button',
                   className: 'flb-card-action',
                   disabled: rebuild !== null && rebuild.phase === 'starting',
-                  onClick: rebuildRunning ? cancelRebuild : startRebuild,
+                  onClick: rebuildRunning ? cancelRebuild : () => startRebuild(),
                 },
                 rebuildRunning ? t('product.rebuild.cancel') : t('product.rebuild.start'),
               ),
+              !rebuildRunning && data.rebuild?.runId && data.rebuild.remainingMaterials > 0
+                ? h('button', {
+                    type: 'button',
+                    className: 'flb-card-action',
+                    disabled: rebuild?.phase === 'starting',
+                    onClick: () => startRebuild(data.rebuild.runId),
+                  }, t('product.rebuild.resume', { count: data.rebuild.remainingMaterials }))
+                : null,
               rebuildStatusText
                 ? h('div', { className: 'flb-product-rebuild-status' }, rebuildStatusText)
                 : null,
@@ -9753,34 +9855,8 @@ ${ANALYSIS_PROGRESS_CSS}
                     )
                   : null,
             ),
-          )
-        if (!props.data) {
-          return h(
-            'main',
-            { className: 'flb-main-pane flb-product-pane' },
-            rebuildHeader,
-            props.error
-              ? h(
-                  'div',
-                  { className: 'flb-product-error' },
-                  t('product.error'),
-                  '：',
-                  props.error,
-                  props.onRetry
-                    ? h(
-                        'button',
-                        { type: 'button', className: 'flb-card-action', onClick: props.onRetry },
-                        t('product.retry'),
-                      )
-                    : null,
-                )
-              : h('div', { className: 'flb-empty' }, t('product.loading')),
-          )
-        }
-        return h(
-          'main',
-          { className: 'flb-product-pane' },
-          rebuildHeader,
+          ),
+          data.stale ? h('p', { className: 'flb-product-warnings', role: 'status' }, t('product.indexStale')) : null,
           warnings.length > 0
             ? h(
                 'div',
@@ -9792,16 +9868,35 @@ ${ANALYSIS_PROGRESS_CSS}
             : null,
           h(
             'div',
-            { className: 'flb-library' },
-            h(LibraryTopicNavigation, {
-              t,
-              directory,
-              total: matchingEntries.length,
-              selected: currentTopic,
-              selectedParent: currentParent,
-              parent: selectedParent,
-              onSelect: setDomain,
-            }),
+            { className: 'flb-library', 'data-reading': Boolean(open) },
+            h(
+              'aside',
+              { className: 'flb-library-topics', 'aria-label': t('product.filter.domain') },
+              h('div', { className: 'flb-library-topics-title' }, t('product.filter.domain')),
+              ...domainOptions.map((option) =>
+                h('button', {
+                  type: 'button',
+                  key: option.id,
+                  className: 'flb-library-topic',
+                  'aria-pressed': domain === option.id,
+                  style: { paddingInlineStart: 8 + option.depth * 12 },
+                  onClick: () => updateFilter(setDomain, option.id),
+                }, h('span', null, option.name)),
+              ),
+              h(
+                'select',
+                {
+                  className: 'flb-library-topic-select',
+                  value: domain,
+                  'aria-label': t('product.filter.domain'),
+                  onChange: (event) => updateFilter(setDomain, event.target.value),
+                },
+                ...domainOptions.map((option) =>
+                  h('option', { value: option.id, key: option.id },
+                    option.depth ? '　'.repeat(option.depth) + option.name : option.name),
+                ),
+              ),
+            ),
             h(
               'div',
               { className: 'flb-library-main' },
@@ -9816,7 +9911,7 @@ ${ANALYSIS_PROGRESS_CSS}
                     value: query,
                     placeholder: t('product.search'),
                     'aria-label': t('product.searchLabel'),
-                    onChange: (event) => setQuery(event.target.value),
+                    onChange: (event) => updateFilter(setQuery, event.target.value),
                   }),
                 ),
                 h(
@@ -9825,7 +9920,7 @@ ${ANALYSIS_PROGRESS_CSS}
                   h('span', { className: 'flb-muted' }, t('product.filter.status')),
                   h(
                     'select',
-                    { value: status, onChange: (event) => setStatus(event.target.value) },
+                    { value: status, onChange: (event) => updateFilter(setStatus, event.target.value) },
                     ...[
                       ['current', t('product.filter.current')],
                       ['all', t('product.filter.all')],
@@ -9838,10 +9933,21 @@ ${ANALYSIS_PROGRESS_CSS}
                 h(
                   'label',
                   { className: 'flb-library-status' },
+                  h('span', { className: 'flb-muted' }, t('product.topicsTitle')),
+                  h(
+                    'select',
+                    { value: topic, onChange: (event) => updateFilter(setTopic, event.target.value) },
+                    h('option', { value: 'all' }, t('product.filter.topicAll')),
+                    ...topics.map((value) => h('option', { value, key: value }, value)),
+                  ),
+                ),
+                h(
+                  'label',
+                  { className: 'flb-library-status' },
                   h('span', { className: 'flb-muted' }, t('product.filter.type')),
                   h(
                     'select',
-                    { value: type, onChange: (event) => setType(event.target.value) },
+                    { value: type, onChange: (event) => updateFilter(setType, event.target.value) },
                     h('option', { value: 'all' }, t('product.filter.all')),
                     ...types.map((value) => h('option', { value, key: value }, t(`product.kind.${value}`))),
                   ),
@@ -9849,9 +9955,22 @@ ${ANALYSIS_PROGRESS_CSS}
                 h(
                   'span',
                   { className: 'flb-muted' },
-                  t('product.count', { count: filteredEntries.length }),
+                  t('product.count', { count: total }),
                 ),
               ),
+              data.rebuild?.runId
+                ? h('details', { className: 'flb-product-rebuild-record' },
+                    h('summary', null, t('product.rebuild.report')),
+                    h('ul', null, ...(data.rebuild.domains?.materials ?? []).map(({ domainId, count }) =>
+                      h('li', { key: domainId }, t('product.rebuild.materials', {
+                        domain: domainName(domainId) || t('product.unclassified'), count,
+                      })),
+                    )),
+                    ...(data.rebuild.errors ?? []).map((error, index) =>
+                      h('p', { key: index, className: 'flb-product-warnings' }, error),
+                    ),
+                  )
+                : null,
               data.rebuild &&
                 Array.isArray(data.rebuild.mergeSuggestions) &&
                 data.rebuild.mergeSuggestions.length > 0
@@ -9868,7 +9987,7 @@ ${ANALYSIS_PROGRESS_CSS}
                     ),
                   )
                 : null,
-              filteredEntries.length === 0
+              entries.length === 0
                 ? h(
                     'div',
                     { className: 'flb-empty' },
@@ -9881,9 +10000,11 @@ ${ANALYSIS_PROGRESS_CSS}
                             className: 'flb-card-action',
                             onClick: () => {
                               setQuery('')
-                              setStatus('current')
-                              setDomain('*')
+                              setStatus('confirmed')
+                              setTopic('all')
+                              setDomain('all')
                               setType('all')
+                              setOffset(0)
                             },
                           },
                           t('product.clear'),
@@ -9893,12 +10014,13 @@ ${ANALYSIS_PROGRESS_CSS}
                 : h(
                     'div',
                     { className: 'flb-product-list' },
-                    ...filteredEntries.map((entry) =>
+                    ...entries.map((entry) =>
                       h(
                         'article',
                         {
                           key: entry.id,
                           className: 'flb-product-card',
+                          'data-selected': open?.id === entry.id,
                           title: t('product.dblclick'),
                           onDoubleClick: () => openWindow(entry),
                         },
@@ -9918,6 +10040,7 @@ ${ANALYSIS_PROGRESS_CSS}
                             'span',
                             { className: 'flb-product-badge', 'data-status': entry.status },
                             t(`product.status.${entry.status}`),
+                            entry.domain ? ` · ${domainName(entry.domain)}` : '',
                             entry.type ? ` · ${t(`product.kind.${entry.type}`)}` : '',
                           ),
                           entry.always
@@ -9928,7 +10051,11 @@ ${ANALYSIS_PROGRESS_CSS}
                         h(
                           'div',
                           { className: 'flb-product-meta' },
-                          `${topicPath(entry)} · ${t('product.updatedAt')} ${entry.updatedAt}`,
+                          `${
+                            entry.topics && entry.topics.length > 0
+                              ? entry.topics.join('、')
+                              : t('product.noTopic')
+                          } · ${t('product.updatedAt')} ${entry.updatedAt}`,
                         ),
                         h(
                           'div',
@@ -9946,24 +10073,28 @@ ${ANALYSIS_PROGRESS_CSS}
                       ),
                     ),
                   ),
+              total > limit
+                ? h('nav', { className: 'flb-library-pagination', 'aria-label': t('product.count', { count: total }) },
+                    h('button', {
+                      className: 'flb-card-action', type: 'button', disabled: pageOffset === 0,
+                      onClick: () => { setOpenEntry(''); setOffset(Math.max(0,pageOffset - limit)) },
+                    }, t('product.previousPage')),
+                    h('span', { role: 'status', className: 'flb-muted' },
+                      t('product.page', { from: pageOffset + 1, to: Math.min(total,pageOffset+limit), total })),
+                    h('button', {
+                      className: 'flb-card-action', type: 'button', disabled: pageOffset + limit >= total,
+                      onClick: () => { setOpenEntry(''); setOffset(pageOffset + limit) },
+                    }, t('product.nextPage')),
+                  )
+                : null,
             ),
-          ),
-          open
-            ? h(
-                'div',
-                {
-                  className: 'flb-overlay',
-                  role: 'dialog',
-                  'aria-modal': 'true',
-                  'aria-label': t('product.detail'),
-                  onClick: (event) => {
-                    if (event.detail > 1) return
-                    if (event.target === event.currentTarget) closeWindow()
-                  },
-                },
+            open
+              ? h(
+                  'aside',
+                  { className: 'flb-library-detail', 'aria-label': t('product.detail') },
                 h(
                   'div',
-                  { className: 'flb-overlay-panel' },
+                  { className: 'flb-library-detail-panel' },
                   h(
                     'div',
                     { className: 'flb-overlay-head' },
@@ -9996,17 +10127,13 @@ ${ANALYSIS_PROGRESS_CSS}
                     h(
                       'div',
                       { className: 'flb-product-meta' },
-                      `${topicPath(open)} · ${t('product.updatedAt')} ${open.updatedAt} · ${t('product.source')} ${open.source}`,
+                      `${
+                        open.topics && open.topics.length > 0
+                          ? open.topics.join('、')
+                          : t('product.noTopic')
+                      } · ${t('product.updatedAt')} ${open.updatedAt} · ${t('product.source')} ${open.source}`,
                     ),
                     bodyBlock(open),
-                    open.topics?.length
-                      ? h(
-                          'details',
-                          { className: 'flb-product-meta' },
-                          h('summary', null, t('product.rawTopics')),
-                          open.topics.join('、'),
-                        )
-                      : null,
                     open.ref
                       ? h(
                           'div',
@@ -10018,6 +10145,7 @@ ${ANALYSIS_PROGRESS_CSS}
                 ),
               )
             : null,
+          ),
         )
       }
       /** 代码可靠性视图：质量快照 + 只读运行记录；没有快照时局部降级，不清空整页。 */
@@ -12514,6 +12642,7 @@ ${ANALYSIS_PROGRESS_CSS}
         const reliabilityRevision = React.useRef('')
         const [reliabilityNonce, setReliabilityNonce] = React.useState(0)
         const [product, setProduct] = React.useState({ phase: 'idle', data: null, error: '' })
+        const [productQuery, setProductQuery] = React.useState({ status: 'confirmed', offset: 0, limit: 20 })
         const [productNonce, setProductNonce] = React.useState(0)
         const inflight = React.useRef(null)
         const taskInflight = React.useRef(null)
@@ -12823,7 +12952,7 @@ ${ANALYSIS_PROGRESS_CSS}
         React.useEffect(() => {
           if (view !== 'product') return undefined
           let alive = true
-          read('library', {}, undefined)
+          read('library', productQuery, undefined)
             .then((value) => {
               if (!alive) return
               setProduct({ phase: 'ready', data: value, error: '' })
@@ -12840,7 +12969,7 @@ ${ANALYSIS_PROGRESS_CSS}
           return () => {
             alive = false
           }
-        }, [view, productNonce])
+        }, [view, productNonce, productQuery, read])
 
         // 进入待办队列时读取服务端聚合：分页、优先程度筛选与入口计数同源。
         React.useEffect(() => {
@@ -13253,6 +13382,7 @@ ${ANALYSIS_PROGRESS_CSS}
               t,
               data: product.data,
               error: product.error,
+              onQuery: setProductQuery,
               read,
               onRetry: () => setProductNonce((value) => value + 1),
               onRebuildDone: () => setProductNonce((value) => value + 1),

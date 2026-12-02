@@ -22,6 +22,12 @@ function analysisFailureKindOf(value: string): AnalysisFailureKind {
 const ANALYSIS_KINDS: readonly AnalysisMode[] = ['initial', 'auto', 'manual']
 const ANALYSIS_OUTCOMES: readonly AnalysisOutcome[] = ['done', 'failed', 'stale']
 
+interface AnalysisPreparation {
+  readonly outcome: 'blocked' | 'ready'
+  readonly detail: string
+  readonly createdAt: string
+}
+
 function specFromAnalysis(analysis: RequirementAnalysis): AnalysisSpec {
   return {
     scope: analysis.scope ?? [],
@@ -46,6 +52,35 @@ export class AnalysisStore {
 
   constructor(readonly db: Database) {
     this.clarifications = new ClarificationStore(db)
+  }
+
+  preparation(reqId: string, version: number): AnalysisPreparation | null {
+    const row = this.db
+      .prepare(
+        `SELECT outcome, detail, created_at FROM requirement_analysis_preparations
+       WHERE req_id = ? AND requirement_version = ? ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(reqId, version)
+    return row
+      ? {
+          outcome: oneOf(
+            text(row, 'outcome'),
+            ['blocked', 'ready'],
+            'analysis preparation outcome',
+          ),
+          detail: text(row, 'detail'),
+          createdAt: text(row, 'created_at'),
+        }
+      : null
+  }
+
+  recordPreparation(reqId: string, version: number, input: AnalysisPreparation): void {
+    this.db
+      .prepare(
+        `INSERT INTO requirement_analysis_preparations
+       (req_id, requirement_version, outcome, detail, created_at) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(reqId, version, input.outcome, input.detail, input.createdAt)
   }
 
   nextVersion(reqId: string): number {

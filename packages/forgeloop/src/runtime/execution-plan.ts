@@ -56,11 +56,16 @@ import {
 } from '../domain/spec.js'
 import {
   renderLibraryDigest,
-  renderLibraryIndex,
+  LibraryError,
   validateLibraryReview,
   type LibraryEntry,
 } from '../domain/library.js'
-import { loadLibrary } from './library-docs.js'
+import { refreshLibraryIndex } from './library-docs.js'
+import {
+  applicableLibraryEntries,
+  loadTaxonomy,
+  renderAnalysisLibraryBatches,
+} from './library-taxonomy.js'
 
 type RecordedAnalysis = Omit<AnalysisAttempt, 'outcome' | 'detail'>
 
@@ -126,6 +131,7 @@ export interface ExecuteAnalysisResult {
   readonly state: 'done' | 'failed'
   readonly detail: string
   readonly stale?: boolean
+  readonly code?: 'library_unavailable'
 }
 
 export class ExecutionPlan {
@@ -342,27 +348,22 @@ export class ExecutionPlan {
     const { reqId, requirement, version, signal, mode } = input
     let library: ReturnType<ExecutionPlan['libraryContext']>
     try {
-      library = this.libraryContext()
+      library = this.libraryContext(requirement)
     } catch (error) {
-      const recorded: RecordedAnalysis = {
-        reqId,
-        requirementVersion: version,
-        attempt: this.deps.repo.analysisAttempts(reqId, version).length + 1,
-        kind: mode,
-        model: '',
-        promptVersion: ANALYSIS_PROMPT_VERSION,
-        transcriptPath: '',
-        toolCalls: [],
+      const detail = `需求库不可用：${errorMessage(error)}`
+      this.deps.repo.analysisStore.recordPreparation(reqId, version, {
+        outcome: 'blocked',
+        detail,
         createdAt: this.deps.now(),
-      }
-      const stale = this.stalenessOf(reqId, version)
-      if (stale) return this.recordStale(recorded, stale)
-      return this.failAnalysis(
-        recorded,
-        `需求库不可用：${errorMessage(error)}`,
-        'structural',
-        'library.unavailable',
-      )
+      })
+      return { state: 'failed', code: 'library_unavailable', detail }
+    }
+    if (this.deps.repo.analysisStore.preparation(reqId, version)?.outcome === 'blocked') {
+      this.deps.repo.analysisStore.recordPreparation(reqId, version, {
+        outcome: 'ready',
+        detail: '',
+        createdAt: this.deps.now(),
+      })
     }
     const budget = this.analysisBudget(reqId, version, mode)
     if (budget.maxCalls === 0) return { state: 'failed', detail: budget.exhaustedDetail }
@@ -609,19 +610,30 @@ export class ExecutionPlan {
     })
   }
 
-  private libraryContext(): {
+  private libraryContext(requirement: Requirement): {
     entries: readonly LibraryEntry[]
     index: string
     digest: string
     warnings: readonly string[]
   } {
-    const loaded = loadLibrary(this.deps.config.projectPath, this.deps.config.libraryMaxEntries)
-    this.deps.repo.syncLibrary(loaded.entries, this.deps.now())
-    const entries = loaded.entries.map((item) => item.entry)
+    const loaded = refreshLibraryIndex(
+      this.deps.config.projectPath,
+      this.deps.repo,
+      this.deps.now(),
+    )
+    const taxonomy = loadTaxonomy(this.deps.config.projectPath)
+    const entries = applicableLibraryEntries(
+      loaded.entries.map((item) => item.entry),
+      taxonomy,
+      requirement.versions.at(-1)?.text ?? '',
+    )
+    const applicable = new Set(entries.map((entry) => entry.id))
     return {
       entries,
-      index: renderLibraryIndex(entries),
-      digest: renderLibraryDigest(loaded.digest),
+      index: renderAnalysisLibraryBatches(entries),
+      digest: renderLibraryDigest({
+        entries: loaded.digest.entries.filter((entry) => applicable.has(entry.id)),
+      }),
       warnings: loaded.warnings,
     }
   }
@@ -988,6 +1000,9 @@ function validationFailureOf(
 ): { code: string; path: string; message: string } | null {
   const malformed = malformedFailureOf(error)
   if (malformed) return malformed
+  if (error instanceof LibraryError) {
+    return { code: 'library_review.invalid', path: 'library_review', message: error.message }
+  }
   if (error instanceof ForgeLoopError) {
     return { code: error.code, path: '', message: error.message }
   }

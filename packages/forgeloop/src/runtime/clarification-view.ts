@@ -1,6 +1,7 @@
 import type { Repository } from '../records/repository.js'
-import { AWAITING_CLARIFICATION } from '../domain/status.js'
+import { ANALYSIS_PENDING, AWAITING_CLARIFICATION } from '../domain/status.js'
 import { requirementTitle } from './board.js'
+import { canAnswerClarificationVersion } from './clarification-answer.js'
 
 export interface PendingClarification {
   readonly reqId: string
@@ -21,10 +22,11 @@ export function pendingClarificationsOf(input: {
   const result: PendingClarification[] = []
   for (const requirement of input.repository.listRequirements(input.project)) {
     if (!requirement.source.startsWith(prefix)) continue
-    if (requirement.status !== AWAITING_CLARIFICATION) continue
+    if (requirement.status !== AWAITING_CLARIFICATION && requirement.status !== ANALYSIS_PENDING)
+      continue
     const analysis = input.repository.latestAnalysis(requirement.reqId)
     if (!analysis) continue
-    if (analysis.requirementVersion !== requirement.versions.length) continue
+    if (!canAnswerClarificationVersion(input.repository, requirement, analysis)) continue
     const open = input.repository.openClarifications(requirement.reqId)
     if (open.length === 0) continue
     const latest = requirement.versions[requirement.versions.length - 1]

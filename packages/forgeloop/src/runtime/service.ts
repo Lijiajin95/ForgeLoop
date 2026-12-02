@@ -8,9 +8,9 @@ import { evidenceDir, planReviewDir, recordsPath, sessionsDir, workspaceDir } fr
 import { Database } from '../records/db.js'
 import { Repository, type ServiceRequestRecord } from '../records/repository.js'
 import { ProgressTracker } from '../domain/progress.js'
+import { writeBackClarificationAnswers } from './library-writeback.js'
 import { withProgressTracking } from './agent-progress.js'
 import { RuleViolationError, errorMessage } from '../domain/errors.js'
-import { writeBackClarificationAnswers } from './library-writeback.js'
 import { type Requirement, type RequirementAnalysis } from '../domain/requirement.js'
 import {
   resolveRequirementAuthorization,
@@ -489,7 +489,6 @@ ${answer}`
     }
     writeBackClarificationAnswers({
       projectPath: this.config.projectPath,
-      libraryMaxEntries: this.config.libraryMaxEntries,
       repo: this.repo,
       now: this.now(),
       reqId: input.reqId,
@@ -596,7 +595,7 @@ ${answer}`
     const refreshed = this.repo.getRequirement(reqId)
     const analysis = this.repo.latestAnalysis(reqId)
     if (outcome.state !== 'done' || !analysis) {
-      const code = outcome.stale === true ? 'analysis_stale' : 'analysis_failed'
+      const code = outcome.stale === true ? 'analysis_stale' : (outcome.code ?? 'analysis_failed')
       return {
         ...fail(code, outcome.detail || '需求分析未完成'),
         requirement: refreshed ? this.requirementView(refreshed) : null,

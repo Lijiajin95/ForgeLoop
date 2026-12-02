@@ -92,6 +92,11 @@ export class AnalysisQueue {
     for (const requirement of this.deps.repo.listRequirements(this.deps.config.project)) {
       if (requirement.status !== ANALYSIS_FAILED) continue
       if (this.deps.repo.activeStop(requirement.reqId)) continue
+      if (
+        this.deps.repo.analysisStore.preparation(requirement.reqId, requirement.versions.length)
+          ?.outcome === 'blocked'
+      )
+        continue
       const attempts = this.deps.repo.analysisAttempts(
         requirement.reqId,
         requirement.versions.length,
@@ -120,13 +125,20 @@ export class AnalysisQueue {
     if (isTerminal(requirement.status)) {
       return fail('terminal', `需求 ${input.reqId} 已处于终态 ${requirement.status}，不能重试`)
     }
-    if (!canRetryAnalysis(requirement.status)) {
+    const preparation = this.deps.repo.analysisStore.preparation(
+      input.reqId,
+      requirement.versions.length,
+    )
+    const preparationBlocked =
+      preparation?.outcome === 'blocked' && !this.deps.repo.activeStop(input.reqId)
+    if (!canRetryAnalysis(requirement.status) && !preparationBlocked) {
       return fail('not_failed', `需求 ${input.reqId} 当前状态 ${requirement.status}，不能重新分析`)
     }
     if (this.deps.repo.activeStop(input.reqId)) {
       return fail('stopped', `需求 ${input.reqId} 已停止`)
     }
     if (
+      !preparationBlocked &&
       this.deps.repo.latestAnalysis(input.reqId)?.requirementVersion === requirement.versions.length
     ) {
       return fail('already_analyzed', `需求 ${input.reqId} 的当前版本已有产品分析`)

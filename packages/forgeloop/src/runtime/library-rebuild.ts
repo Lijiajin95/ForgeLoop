@@ -5,7 +5,6 @@ import { dirname, join } from 'node:path'
 import { projectDir, sessionsDir, type ForgeLoopConfig } from '../config.js'
 import { AGENT_PRODUCT } from '../domain/agents.js'
 import { errorMessage } from '../domain/errors.js'
-import { renderLibraryIndex } from '../domain/library.js'
 import {
   candidateFingerprint,
   parseRebuildOutput,
@@ -26,7 +25,12 @@ import {
   type TaxonomyAssignment,
   type TaxonomyNode,
 } from '../domain/library-taxonomy.js'
-import { loadTaxonomy, saveTaxonomy } from './library-taxonomy.js'
+import {
+  applicableLibraryEntries,
+  loadTaxonomy,
+  renderAnalysisLibraryBatches,
+  saveTaxonomy,
+} from './library-taxonomy.js'
 import {
   compareToLibrary,
   groupMaterialsByDomain,
@@ -35,11 +39,14 @@ import {
 import { unclassifiedEntryIds } from '../domain/library-taxonomy.js'
 import { RebuildError } from '../domain/library-rebuild.js'
 import { asRecord } from '../domain/json.js'
-import { loadLibrary, type LoadedLibrary } from './library-docs.js'
-import { archiveLibrary, publishRebuiltLibrary, type LibraryArchive } from './library-archive.js'
+import {
+  loadLibrary,
+  publishLibraryDocuments,
+  type LibraryDocumentChange,
+  type LoadedLibrary,
+} from './library-docs.js'
 import {
   collectRebuildMaterials,
-  type CollectOptions,
   type RebuildMaterial,
   type RebuildMaterials,
 } from './library-extract.js'
@@ -60,11 +67,8 @@ export interface LibraryRebuildDeps {
   readonly store: LibraryRebuildStore
   readonly runner: LibraryRebuildRunner
   readonly now?: () => string
-  readonly load?: (projectPath: string, limit?: number) => LoadedLibrary
-  readonly collect?: (
-    projectPath: string,
-    options?: CollectOptions,
-  ) => RebuildMaterials | Promise<RebuildMaterials>
+  readonly load?: (projectPath: string) => LoadedLibrary
+  readonly collect?: (projectPath: string) => RebuildMaterials
   readonly sync?: (entries: readonly LibrarySyncEntry[], now: string) => void
 }
 
@@ -129,9 +133,10 @@ export class LibraryRebuildService {
   async start(input: {
     readonly by: string
     readonly source: string
-    readonly archiveExisting?: boolean
+    readonly resumeFrom?: string | undefined
   }): Promise<LibraryRebuildStartResult> {
     if (this.active) throw new RebuildError('已有重建在运行；请等待完成或先取消')
+    const completedEvidence = this.resumeEvidence(input.resumeFrom)
     const runId = `lrb-${stamp(this.now())}-${randomUUID().slice(0, 8)}`
     const record = emptyRun({
       runId,
@@ -143,7 +148,7 @@ export class LibraryRebuildService {
     this.deps.store.save(record)
     const controller = new AbortController()
     this.active = { runId, controller }
-    this.completion = this.execute(record, controller, input.archiveExisting === true)
+    this.completion = this.execute(record, controller, completedEvidence)
       .catch((error: unknown) => {
         this.fail(runId, error)
       })
@@ -152,6 +157,19 @@ export class LibraryRebuildService {
       })
     void this.completion
     return { runId, status: this.deps.store.get(runId) ?? record }
+  }
+
+  private resumeEvidence(runId: string | undefined): Set<string> {
+    if (!runId) return new Set()
+    const run = this.deps.store.get(runId)
+    if (run?.project !== this.deps.config.project || run.status !== 'done' || !run.reportPath) {
+      throw new RebuildError('续跑需要本项目已完成的重建报告')
+    }
+    const saved = asRecord(JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8')))
+    if (!Array.isArray(saved?.completedEvidence)) throw new RebuildError('重建报告没有续跑记录')
+    return new Set(
+      saved.completedEvidence.filter((value): value is string => typeof value === 'string'),
+    )
   }
 
   status(runId?: string): LibraryRebuildRun | null {
@@ -173,9 +191,9 @@ export class LibraryRebuildService {
     if (!run) throw new RebuildError('没有可确认的重建运行')
     if (run.status !== 'done') throw new RebuildError('该重建尚未完成，不能确认草稿')
     const published = publishedEntries(run.publishedJson)
-    const loaded = this.loadActiveLibrary()
+    const loaded = (this.deps.load ?? loadLibrary)(this.deps.config.projectPath)
     const byId = new Map(loaded.entries.map((item) => [item.entry.id, item.entry]))
-    const confirmed: string[] = []
+    const planned: Array<{ id: string; change: LibraryDocumentChange }> = []
     const skipped: Array<{ id: string; reason: string }> = []
     const today = this.now().slice(0, 10)
     for (const item of published) {
@@ -191,75 +209,78 @@ export class LibraryRebuildService {
         today,
         expectedSha: item.sha256,
       })
-      if (outcome.done) confirmed.push(item.id)
+      if (outcome.change) planned.push({ id: item.id, change: outcome.change })
       else if (outcome.reason) skipped.push({ id: item.id, reason: outcome.reason })
     }
-    if (confirmed.length > 0) {
-      const fresh = this.loadActiveLibrary()
-      this.deps.sync?.(fresh.entries, this.now())
+    if (planned.length) {
+      try {
+        publishLibraryDocuments(
+          this.deps.config.projectPath,
+          planned.map(({ change }) => change),
+          (library) => this.deps.sync?.(library.entries, this.now()),
+        )
+      } catch (error) {
+        const reason = `写入失败：${errorMessage(error)}`
+        return {
+          confirmed: [],
+          skipped: [...skipped, ...planned.map(({ id }) => ({ id, reason }))],
+        }
+      }
     }
-    return { confirmed, skipped }
+    return { confirmed: planned.map(({ id }) => id), skipped }
   }
 
   async whenIdle(): Promise<void> {
     await this.completion
   }
 
-  private loadActiveLibrary(): LoadedLibrary {
-    const { projectPath, libraryMaxEntries } = this.deps.config
-    return (this.deps.load ?? loadLibrary)(projectPath, libraryMaxEntries)
-  }
-
-  private archiveRun(runId: string): LibraryArchive {
-    const reportPath = join(projectDir(this.deps.config), 'library-rebuild', runId)
-    this.patch(runId, { status: 'running', stage: 'archive', reportPath })
-    return archiveLibrary(this.deps.config.projectPath, reportPath)
-  }
-
   private async execute(
     initial: LibraryRebuildRun,
     controller: AbortController,
-    archiveExisting: boolean,
+    completedEvidence: Set<string>,
   ): Promise<void> {
-    const { config } = this.deps
-    const projectPath = config.projectPath
+    const projectPath = this.deps.config.projectPath
     const runId = initial.runId
-    const archive = archiveExisting ? this.archiveRun(runId) : null
     this.patch(runId, { status: 'running', stage: 'collect' })
 
     const taxonomyErrors: string[] = []
-    const savedTaxonomy = this.readTaxonomy(projectPath, taxonomyErrors)
-    const taxonomy = {
-      nodes: savedTaxonomy.nodes,
-      assignments: archive ? [] : savedTaxonomy.assignments,
-    }
-    const taxonomyText = taxonomyTextOf(taxonomy)
-    const loaded = archive ? null : this.loadActiveLibrary()
-    const existing = loaded ? snapshots(loaded, projectPath) : []
-    const libraryIndex = renderLibraryIndex(loaded?.entries.map((item) => item.entry) ?? [])
-    const materials = await (this.deps.collect ?? collectRebuildMaterials)(projectPath, {
-      recordsRoot: config.recordsRoot,
-    })
-    this.patch(runId, { materials: materials.materials.length, stage: 'synthesize' })
-    const domainPlan = planDomainBatches(materials.materials, taxonomy.nodes, {
+    const taxonomy = this.readTaxonomy(projectPath, taxonomyErrors)
+    const loaded = (this.deps.load ?? loadLibrary)(projectPath)
+    const existing = snapshots(loaded, projectPath)
+    const libraryEntries = loaded.entries.map(({ entry }) => entry)
+    const materials = await (this.deps.collect ?? collectRebuildMaterials)(projectPath)
+    const remaining = materials.materials.filter(
+      ({ evidenceId }) => !completedEvidence.has(evidenceId),
+    )
+    this.patch(runId, { materials: remaining.length, stage: 'synthesize' })
+    const domainPlan = planDomainBatches(remaining, taxonomy.nodes, {
       perBatch: REBUILD_MATERIALS_PER_BATCH,
       maxBatches: REBUILD_MAX_BATCHES,
     })
-    const batches = domainPlan.batches
-    this.patch(runId, { batches: batches.length })
+    this.patch(runId, { batches: domainPlan.batches.length })
     const errors = [...materials.skipped, ...taxonomyErrors]
     const conflicts: RebuildCandidateConflict[] = []
     const {
       merged,
       invalid: invalidCandidates,
       nodes: proposedNodes,
-      failedBatches,
+      processedEvidence,
     } = await this.synthesize({
       runId,
       projectPath,
-      batches,
-      libraryIndex,
-      taxonomyText,
+      batches: domainPlan.batches,
+      libraryIndex: (domainId, batch) =>
+        renderAnalysisLibraryBatches(
+          applicableLibraryEntries(
+            libraryEntries,
+            taxonomy,
+            [
+              taxonomy.nodes.find((node) => node.id === domainId)?.name,
+              ...batch.map((item) => item.text),
+            ].join('\n'),
+          ),
+        ),
+      taxonomyText: taxonomyTextOf(taxonomy),
       controller,
       errors,
       conflicts,
@@ -277,7 +298,7 @@ export class LibraryRebuildService {
       candidates,
       existing,
       taxonomy,
-      entryIds: existing.map(({ id }) => id),
+      entryIds: loaded.entries.map((item) => item.entry.id),
       nodes,
       materials: materials.materials,
     })
@@ -285,11 +306,10 @@ export class LibraryRebuildService {
     const plan = planRebuild({
       candidates,
       existing,
-      previous: archive ? new Map() : this.previousPublished(),
+      previous: this.previousPublished(),
       runId,
       updatedAt: this.now().slice(0, 10),
       conflicts,
-      capacity: config.libraryMaxEntries,
     })
     const summary = summarizeRebuildPlan(plan)
     try {
@@ -300,14 +320,16 @@ export class LibraryRebuildService {
     }
 
     this.patch(runId, { stage: 'publish' })
-    const assignments = mergeAssignments(taxonomy.assignments, candidates)
-    const published = this.publishRun({
-      plan,
-      taxonomy: { nodes, assignments },
-      archive,
-      failedBatches,
-      errors,
-    })
+    const published = this.publish(projectPath, plan, errors)
+    if (published.length === plan.publish.length) {
+      for (const id of processedEvidence) completedEvidence.add(id)
+    }
+    const publishedIds = new Set(published.map(({ id }) => id))
+    const assignments = mergeAssignments(
+      taxonomy.assignments,
+      candidates.filter(({ id }) => publishedIds.has(id)),
+    )
+    this.saveTaxonomyIfNeeded(projectPath, nodes, assignments, errors)
     const reportPath = this.writeReport({
       runId,
       plan,
@@ -330,7 +352,12 @@ export class LibraryRebuildService {
       },
       mergeSuggestions: comparison.mergeSuggestions,
       unclassifiedEntries: comparison.unclassifiedEntries,
-      archived: archive !== null,
+      completedEvidence: materials.materials
+        .filter(({ evidenceId }) => completedEvidence.has(evidenceId))
+        .map(({ evidenceId }) => evidenceId),
+      remainingMaterials: materials.materials.filter(
+        ({ evidenceId }) => !completedEvidence.has(evidenceId),
+      ).length,
     })
     this.patch(runId, {
       status: 'done',
@@ -343,60 +370,6 @@ export class LibraryRebuildService {
       reportPath,
       publishedJson: JSON.stringify(published),
     })
-  }
-
-  private publishRun({
-    plan,
-    taxonomy,
-    archive,
-    failedBatches,
-    errors,
-  }: {
-    plan: RebuildPlan
-    taxonomy: LibraryTaxonomy
-    archive: LibraryArchive | null
-    failedBatches: number
-    errors: string[]
-  }): PublishedEntry[] {
-    const { projectPath, libraryMaxEntries } = this.deps.config
-    if (!archive) {
-      const published = this.publish(projectPath, plan, errors)
-      this.refreshIndex(published.length, errors)
-      this.saveTaxonomyIfNeeded(projectPath, taxonomy.nodes, taxonomy.assignments, errors)
-      return published
-    }
-    if (failedBatches > 0 || plan.publish.length === 0) {
-      const reason = failedBatches ? `${failedBatches} 个取证批次失败` : '本轮没有可发布条目'
-      throw new RebuildError(`需求库未切换：${reason}。归档及原库已保留。${errors.join('，')}`)
-    }
-    const ids = new Set(plan.publish.map(({ id }) => id))
-    const activeTaxonomy = {
-      ...taxonomy,
-      assignments: taxonomy.assignments.filter(({ entryId }) => ids.has(entryId)),
-    }
-    publishRebuiltLibrary(
-      {
-        snapshot: archive,
-        items: plan.publish,
-        taxonomy: activeTaxonomy,
-        limit: libraryMaxEntries,
-      },
-      (library) => {
-        this.deps.sync?.(library.entries, this.now())
-      },
-    )
-    const fingerprints = new Map(
-      plan.reviews.flatMap((review) =>
-        review.kind === 'create'
-          ? [[review.candidate.id, candidateFingerprint(review.candidate)] as const]
-          : [],
-      ),
-    )
-    return plan.publish.map((item) => ({
-      id: item.id,
-      sha256: sha256Of(item.content),
-      fingerprint: fingerprints.get(item.id) ?? '',
-    }))
   }
 
   private compareBeforePublish(input: {
@@ -482,7 +455,7 @@ export class LibraryRebuildService {
       readonly domainId: string
       readonly materials: readonly RebuildMaterial[]
     }>
-    libraryIndex: string
+    libraryIndex: (domainId: string, batch: readonly RebuildMaterial[]) => string
     taxonomyText: string
     controller: AbortController
     errors: string[]
@@ -491,12 +464,13 @@ export class LibraryRebuildService {
     merged: Map<string, RebuildCandidate>
     invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }>
     nodes: TaxonomyNode[]
-    failedBatches: number
+    processedEvidence: string[]
   }> {
     const merged = new Map<string, RebuildCandidate>()
     const invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }> = []
     const nodes: TaxonomyNode[] = []
     const log: RebuildBatchLogEntry[] = []
+    const processedEvidence: string[] = []
     for (let index = 0; index < input.batches.length; index += 1) {
       try {
         input.controller.signal.throwIfAborted()
@@ -513,7 +487,7 @@ export class LibraryRebuildService {
         domainId: plan.domainId,
         index,
         total: input.batches.length,
-        libraryIndex: input.libraryIndex,
+        libraryIndex: input.libraryIndex(plan.domainId, batch),
         taxonomyText: input.taxonomyText,
         controller: input.controller,
       })
@@ -527,6 +501,9 @@ export class LibraryRebuildService {
         else invalid.push({ candidate, reasons: [...check.reasons] })
       }
       if (valid.length > 0) mergeCandidateConflicts(merged, valid, input.conflicts)
+      if (!result.error && valid.length === result.candidates.length) {
+        processedEvidence.push(...batch.map(({ evidenceId }) => evidenceId))
+      }
       log.push({
         index: index + 1,
         domain: plan.domainId,
@@ -542,12 +519,7 @@ export class LibraryRebuildService {
         batchLogJson: JSON.stringify(log),
       })
     }
-    return {
-      merged,
-      invalid,
-      nodes,
-      failedBatches: log.filter(({ status }) => status === 'failed').length,
-    }
+    return { merged, invalid, nodes, processedEvidence }
   }
 
   private async runBatch(input: {
@@ -588,9 +560,6 @@ export class LibraryRebuildService {
         transcriptPath,
         signal: input.controller.signal,
         tools: 'none',
-        workKey: `library-rebuild:${input.runId}`,
-        attempt: input.index + 1,
-        phase: 'library-rebuild',
       })
     } catch (error) {
       return {
@@ -677,6 +646,7 @@ export class LibraryRebuildService {
       }
     }
     const published: PublishedEntry[] = []
+    const changes: LibraryDocumentChange[] = []
     for (const item of plan.publish) {
       const full = join(projectPath, item.path)
       if (item.action === 'update' && item.replacesSha) {
@@ -685,10 +655,11 @@ export class LibraryRebuildService {
           continue
         }
       }
-      if (!writeAtomic(full, item.content)) {
-        errors.push(`${item.id}：条目写入失败，已保留原文件`)
-        continue
-      }
+      changes.push({
+        path: item.path,
+        content: item.content,
+        expectedSha256: item.replacesSha || undefined,
+      })
       const candidate = candidates.get(item.id)
       published.push({
         id: item.id,
@@ -696,16 +667,15 @@ export class LibraryRebuildService {
         fingerprint: candidate ? candidateFingerprint(candidate) : '',
       })
     }
-    return published
-  }
-
-  private refreshIndex(publishedCount: number, errors: string[]): void {
-    if (publishedCount === 0) return
+    if (!changes.length) return []
     try {
-      const reloaded = this.loadActiveLibrary()
-      this.deps.sync?.(reloaded.entries, this.now())
+      publishLibraryDocuments(projectPath, changes, (library) =>
+        this.deps.sync?.(library.entries, this.now()),
+      )
+      return published
     } catch (error) {
-      errors.push(`需求库索引刷新失败：${errorMessage(error)}`)
+      errors.push(`需求库发布失败：${errorMessage(error)}`)
+      return []
     }
   }
 
@@ -728,7 +698,8 @@ export class LibraryRebuildService {
     }
     mergeSuggestions: ReadonlyArray<{ id: string; kind: string; matchedId: string; reason: string }>
     unclassifiedEntries: readonly string[]
-    archived: boolean
+    completedEvidence: readonly string[]
+    remainingMaterials: number
   }): string {
     const dir = join(projectDir(this.deps.config), 'library-rebuild', input.runId)
     mkdirSync(dir, { recursive: true })
@@ -736,8 +707,6 @@ export class LibraryRebuildService {
       runId: input.runId,
       project: this.deps.config.project,
       generatedAt: this.now(),
-      archivePath: input.archived ? join(dir, 'archive') : '',
-      libraryMaxEntries: this.deps.config.libraryMaxEntries,
       materials: input.materials.counts,
       skipped: input.materials.skipped,
       errors: input.errors,
@@ -748,6 +717,8 @@ export class LibraryRebuildService {
       domains: input.domains,
       mergeSuggestions: input.mergeSuggestions,
       unclassifiedEntries: input.unclassifiedEntries,
+      completedEvidence: input.completedEvidence,
+      remainingMaterials: input.remainingMaterials,
       reviews: input.plan.reviews,
       published: input.published,
       overflow: input.plan.overflow,
@@ -758,7 +729,6 @@ export class LibraryRebuildService {
       `# 需求库重建报告 ${input.runId}`,
       '',
       `- 项目：${this.deps.config.project}`,
-      ...(input.archived ? [`- 原库归档：${join(dir, 'archive')}`] : []),
       `- 材料：${Object.entries(input.materials.counts)
         .map(([kind, count]) => `${kind} ${count}`)
         .join('、')}`,
@@ -934,26 +904,27 @@ function confirmOne(input: {
   readonly source: string
   readonly today: string
   readonly expectedSha: string
-}): { readonly done: boolean; readonly reason: string } {
+}): { readonly change?: LibraryDocumentChange; readonly reason: string } {
   const { entry, projectPath, source, today, expectedSha } = input
-  if (entry.status === 'confirmed') return { done: false, reason: '' }
-  if (entry.status !== 'draft') return { done: false, reason: '不是草稿' }
-  if (!entry.source.startsWith('library-rebuild:')) return { done: false, reason: '不是重建草稿' }
+  if (entry.status === 'confirmed') return { reason: '' }
+  if (entry.status !== 'draft') return { reason: '不是草稿' }
+  if (!entry.source.startsWith('library-rebuild:')) return { reason: '不是重建草稿' }
   const full = join(projectPath, entry.path)
   let text: string
   try {
     text = readFileSync(full, 'utf8')
   } catch {
-    return { done: false, reason: '条目不可读' }
+    return { reason: '条目不可读' }
   }
   if (expectedSha && sha256Of(text) !== expectedSha) {
-    return { done: false, reason: '草稿摘要已变化，需重新核对后再确认' }
+    return { reason: '草稿摘要已变化，需重新核对后再确认' }
   }
   const updated = headerConfirmed(text, source, today)
-  if (!updated) return { done: false, reason: '无法识别条目头' }
-  return writeAtomic(full, updated)
-    ? { done: true, reason: '' }
-    : { done: false, reason: '写入失败' }
+  if (!updated) return { reason: '无法识别条目头' }
+  return {
+    reason: '',
+    change: { path: entry.path, content: updated, expectedSha256: sha256Of(text) },
+  }
 }
 
 function headerConfirmed(text: string, source: string, today: string): string | undefined {

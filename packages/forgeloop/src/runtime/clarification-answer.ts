@@ -1,6 +1,6 @@
 import type { ClarificationAnswer, ClarificationQuestion } from '../domain/analysis.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
-import { AWAITING_CLARIFICATION } from '../domain/status.js'
+import { ANALYSIS_PENDING, AWAITING_CLARIFICATION } from '../domain/status.js'
 import type { Repository } from '../records/repository.js'
 
 export type ClarificationAnswerContext =
@@ -32,6 +32,31 @@ export function clarificationAnswerTargets(
   return { ok: true, questions }
 }
 
+export function canAnswerClarificationVersion(
+  repository: Repository,
+  requirement: Requirement,
+  analysis: RequirementAnalysis,
+): boolean {
+  const version = requirement.versions.length
+  if (requirement.status === AWAITING_CLARIFICATION) return analysis.requirementVersion === version
+  if (
+    requirement.status !== ANALYSIS_PENDING ||
+    analysis.requirementVersion >= version ||
+    repository.activeStop(requirement.reqId) ||
+    repository.analysisStore.preparation(requirement.reqId, version)?.outcome !== 'blocked'
+  )
+    return false
+  const source = requirement.versions.at(-1)?.source
+  return repository
+    .clarificationAnswers(requirement.reqId)
+    .some(
+      (answer) =>
+        answer.answeredVersion === version &&
+        answer.analysisVersion === analysis.analysisVersion &&
+        answer.source === source,
+    )
+}
+
 export function clarificationAnswerContext(input: {
   repository: Repository
   reqId: string
@@ -41,7 +66,7 @@ export function clarificationAnswerContext(input: {
   if (!requirement) {
     return { ok: false, code: 'not_found', message: `未找到需求 ${input.reqId}` }
   }
-  if (requirement.status !== AWAITING_CLARIFICATION) {
+  if (requirement.status !== AWAITING_CLARIFICATION && requirement.status !== ANALYSIS_PENDING) {
     return {
       ok: false,
       code: 'no_clarification',
@@ -50,11 +75,19 @@ export function clarificationAnswerContext(input: {
   }
   const analysis = input.repository.latestAnalysis(input.reqId)
   const open = input.repository.openClarifications(input.reqId)
-  if (
-    !analysis ||
-    analysis.requirementVersion !== requirement.versions.length ||
-    open.length === 0
-  ) {
+  const answerable =
+    analysis !== null && canAnswerClarificationVersion(input.repository, requirement, analysis)
+  if (!answerable) {
+    return {
+      ok: false,
+      code: 'no_clarification',
+      message:
+        requirement.status === AWAITING_CLARIFICATION
+          ? `需求 ${input.reqId} 没有与当前版本对应的待澄清项`
+          : `需求 ${input.reqId} 当前不在待澄清状态`,
+    }
+  }
+  if (open.length === 0) {
     return {
       ok: false,
       code: 'no_clarification',

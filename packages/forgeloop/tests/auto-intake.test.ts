@@ -248,7 +248,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(project, { recursive: true, force: true })
+  rmSync(project, { recursive: true, force: true, maxRetries: 5 })
 })
 
 describe('requirement queue intake', () => {

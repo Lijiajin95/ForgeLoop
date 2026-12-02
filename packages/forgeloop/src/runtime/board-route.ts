@@ -9,8 +9,8 @@ import type { Coordinator } from './coordinator.js'
 import type { ForgeLoopRuntime } from './service.js'
 import { resolveCommitment } from './commitment-decisions.js'
 import { buildIdentity } from './identity.js'
-import { loadLibrary } from './library-docs.js'
-import { loadTaxonomy } from './library-taxonomy.js'
+import { readLibraryDocument, refreshLibraryIndex } from './library-docs.js'
+import { domainDescendants, loadTaxonomy } from './library-taxonomy.js'
 import { libraryRebuildOf } from './library-rebuild-registry.js'
 import { deliveryMetricsSnapshot, recordHumanIntervention } from './delivery-metrics.js'
 import { inlineClarificationSource } from './clarification-answer.js'
@@ -199,7 +199,7 @@ function handleRead(
 
   if (endpoint === 'reliability') return handleReliability(body, context)
 
-  if (endpoint === 'library') return handleLibrary(context)
+  if (endpoint === 'library') return handleLibrary(body, context)
 
   if (endpoint === 'library-entry') return handleLibraryEntry(body, context)
 
@@ -349,15 +349,86 @@ function handleReliability(body: BoardBody | null, context: BoardContext): Respo
   return boardResponse({ ok: true, value: context.runtime.reliability(window) })
 }
 
-function handleLibrary(context: BoardContext): Response {
+function hasLibraryStatus(status: string, selected: string): boolean {
+  if (!selected || selected === 'all') return true
+  return selected === 'current' ? status !== 'superseded' : status === selected
+}
+
+function libraryPage(body: BoardBody | null, context: BoardContext) {
+  const { runtime, config } = context
+  const repository = runtime.repo
+  let warnings: readonly string[] = []
+  let stale = false
+  try {
+    warnings = refreshLibraryIndex(
+      config.projectPath,
+      repository,
+      new Date().toISOString(),
+    ).warnings
+  } catch (error) {
+    if (!repository.libraryEntries().some((entry) => !entry.missing)) throw error
+    stale = true
+    warnings = [errorMessage(error)]
+  }
+  let taxonomy: ReturnType<typeof loadTaxonomy> = { nodes: [], assignments: [] }
+  try {
+    taxonomy = loadTaxonomy(config.projectPath)
+  } catch (error) {
+    warnings = [...warnings, errorMessage(error)]
+  }
+  const assignments = new Map(
+    taxonomy.assignments.map((assignment) => [assignment.entryId, assignment]),
+  )
+  const entries = repository
+    .libraryEntries()
+    .filter((entry) => !entry.missing)
+    .map((entry) => {
+      const assignment = assignments.get(entry.id)
+      return {
+        ...entry,
+        updatedAt: entry.declaredAt,
+        domain: assignment?.domain ?? '',
+        type: assignment?.type ?? '',
+        crossRefs: assignment?.crossRefs ?? [],
+      }
+    })
+  const selectedDomain = text(body?.domain)
+  const branch =
+    selectedDomain && selectedDomain !== 'all' ? domainDescendants(taxonomy, selectedDomain) : null
+  const selectedType = text(body?.type)
+  const selectedTopic = text(body?.topic)
+  const search = text(body?.query).toLocaleLowerCase()
+  const status = text(body?.status)
+  const filtered = entries.filter(
+    (entry) =>
+      hasLibraryStatus(entry.status, status) &&
+      (!branch || branch.has(entry.domain || 'unclassified')) &&
+      (!selectedType || selectedType === 'all' || selectedType === entry.type) &&
+      (!selectedTopic || selectedTopic === 'all' || entry.topics.includes(selectedTopic)) &&
+      [entry.id, entry.title, entry.summary, ...entry.topics].some((value) =>
+        value.toLocaleLowerCase().includes(search),
+      ),
+  )
+  return { entries, filtered, taxonomy, warnings, stale }
+}
+
+function handleLibrary(body: BoardBody | null, context: BoardContext): Response {
   const projectPath = context.config.projectPath
   if (typeof projectPath !== 'string' || !projectPath) {
     return boardResponse(boardFailure('bad_request', '项目路径未配置，无法读取需求库'), 400)
   }
+  const offset = body?.offset ?? 0
+  const limit = body?.limit ?? 20
+  if (
+    typeof offset !== 'number' ||
+    !integerAtLeast(offset, 0) ||
+    typeof limit !== 'number' ||
+    !validPageSize(limit)
+  ) {
+    return boardResponse(boardFailure('bad_request', '需求库分页需要合法的 offset 和 limit'), 400)
+  }
   try {
-    const loaded = loadLibrary(projectPath, context.config.libraryMaxEntries)
-    const taxonomy = loadTaxonomy(projectPath)
-    const assignmentById = new Map(taxonomy.assignments.map((item) => [item.entryId, item]))
+    const { entries, filtered, taxonomy, warnings, stale } = libraryPage(body, context)
     let rebuild: Record<string, unknown> | null = null
     try {
       const latest = context.runtime.repo.libraryRebuildStore.latestDone(context.config.project)
@@ -368,31 +439,27 @@ function handleLibrary(context: BoardContext): Response {
     return boardResponse({
       ok: true,
       value: {
-        entries: loaded.entries.map((item) => {
-          const assignment = assignmentById.get(item.entry.id)
-          return {
-            id: item.entry.id,
-            title: item.entry.title,
-            status: item.entry.status,
-            topics: item.entry.topics,
-            summary: item.entry.summary,
-            always: item.entry.always,
-            path: item.entry.path,
-            ref: item.entry.ref,
-            source: item.entry.source,
-            updatedAt: item.entry.updatedAt,
-            bytes: item.bytes,
-            domain: assignment?.domain ?? '',
-            type: assignment?.type ?? '',
-            crossRefs: assignment?.crossRefs ?? [],
-          }
-        }),
-        warnings: loaded.warnings,
+        entries: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+        offset,
+        limit,
+        stale,
+        warnings,
+        facets: {
+          total: entries.length,
+          confirmed: entries.filter((entry) => entry.status === 'confirmed').length,
+          draft: entries.filter((entry) => entry.status === 'draft').length,
+          superseded: entries.filter((entry) => entry.status === 'superseded').length,
+          topics: [...new Set(entries.flatMap((entry) => entry.topics))].sort(),
+          types: [...new Set(entries.map((entry) => entry.type).filter(Boolean))].sort(),
+          updatedAt: entries.reduce(
+            (latest, entry) => (entry.syncedAt > latest ? entry.syncedAt : latest),
+            '',
+          ),
+        },
         taxonomy: {
           nodes: taxonomy.nodes,
-          unclassified: loaded.entries
-            .map((item) => item.entry.id)
-            .filter((id) => !assignmentById.has(id)),
+          unclassified: entries.filter((entry) => !entry.domain).map((entry) => entry.id),
         },
         rebuild,
       },
@@ -412,6 +479,10 @@ function readRebuildReport(reportPath: string): Record<string, unknown> | null {
       domains: record.domains,
       mergeSuggestions: record.mergeSuggestions,
       unclassifiedEntries: record.unclassifiedEntries,
+      remainingMaterials: record.remainingMaterials,
+      errors: Array.isArray(record.errors)
+        ? record.errors.filter((item) => typeof item === 'string')
+        : [],
       invalidCandidates: Array.isArray(record.invalidCandidates)
         ? record.invalidCandidates.length
         : 0,
@@ -430,13 +501,12 @@ function handleLibraryEntry(body: BoardBody | null, context: BoardContext): Resp
   if (!entryId) {
     return boardResponse(boardFailure('bad_request', '读取需求库正文需要 entryId'), 400)
   }
-  let loaded
+  let found
   try {
-    loaded = loadLibrary(projectPath, context.config.libraryMaxEntries)
+    found = readLibraryDocument(projectPath, entryId, context.runtime.repo)
   } catch (error) {
     return boardResponse(boardFailure('bad_request', `需求库不可用：${errorMessage(error)}`), 400)
   }
-  const found = loaded.entries.find((item) => item.entry.id === entryId)
   if (!found) {
     return boardResponse(boardFailure('not_found', `需求库没有条目 ${entryId}`), 404)
   }
@@ -472,7 +542,7 @@ async function handleLibraryRebuildRun(
     const started = await libraryRebuildOf(context.runtime).start({
       by: context.config.owner,
       source: `web-decision:${sessionId || 'unknown-session'}:library-rebuild`,
-      archiveExisting: true,
+      resumeFrom: text(body?.resumeFrom) || undefined,
     })
     return boardResponse({ ok: true, value: started })
   } catch (error) {
@@ -796,7 +866,9 @@ function handleAnswerClarification(
     if (previous.answer !== answer) return updatedQuestion()
     return inlineAnswerReceipt(
       previous.answeredVersion,
-      requirement.status === ANALYSIS_FAILED &&
+      (requirement.status === ANALYSIS_FAILED ||
+        runtime.repo.analysisStore.preparation(reqId, previous.answeredVersion)?.outcome ===
+          'blocked') &&
         requirement.versions.length === previous.answeredVersion,
     )
   }
