@@ -92,7 +92,7 @@ import { reliabilityReport, type ReliabilityWindow } from './reliability.js'
 import { runFormalTest } from './formal-test.js'
 import { planReviewPrompt, requirementContext, requirementReviewPrompt } from './prompts.js'
 import { createCiGate, readGithubChecks } from './ci-gate.js'
-import { requestSource, requestView } from './execution-views.js'
+import { analysisProgressView, requestSource, requestView } from './execution-views.js'
 import { LegacyVerification } from './legacy-verification.js'
 import { TaskViews } from './task-views.js'
 import { VerificationPipeline } from './verification-pipeline.js'
@@ -266,6 +266,7 @@ export class ForgeLoopRuntime {
       config: this.config,
       repo: this.repo,
       now: () => this.now(),
+      analysisProgress: this.analysisProgress.bind(this),
       remainingFailureRounds: this.remainingFailureRounds.bind(this),
       retryEligibility: this.retryEligibility.bind(this),
     })
@@ -577,6 +578,15 @@ ${answer}`
 
   sessionSummary(sessionId: string) {
     return this.taskViews.sessionSummary(sessionId)
+  }
+
+  private analysisProgress(req: Requirement) {
+    return analysisProgressView(
+      this.repo,
+      req,
+      this.executionPlan.isAnalyzing(req.reqId, req.versions.length),
+      this.requirementQueue.pending().some((entry) => entry.requirementId === req.reqId),
+    )
   }
 
   taskDetail(reqId: string, taskId: string, planVersion?: number) {
@@ -1709,6 +1719,7 @@ ${answer}`
     return ok(`需求 ${reqId} 详情`, {
       ...view,
       ...requirementDetailExtras(this.repo, reqId),
+      analysisProgress: this.analysisProgress(requirement),
       latestPlan: plan,
       artifacts,
       admission: evidence.admission,

@@ -4,6 +4,7 @@ import type { ForgeLoopConfig } from '../config.js'
 import { evidenceDir } from '../config.js'
 import type { Repository } from '../records/repository.js'
 import type { PlannedTask, TaskPlan } from '../domain/task-plan.js'
+import type { Requirement } from '../domain/requirement.js'
 import type { TaskRun } from '../domain/work.js'
 import { pendingClarificationsOf, type PendingClarification } from './clarification-view.js'
 import { latestInlineClarification } from './clarification-answer.js'
@@ -18,6 +19,7 @@ import {
   buildExecutionTest,
   loadExecutionPage,
   sessionRequirementView,
+  type AnalysisProgressView,
   type SessionRequirementView,
 } from './execution-views.js'
 
@@ -25,6 +27,7 @@ export interface TaskViewsDeps {
   config: ForgeLoopConfig
   repo: Repository
   now: () => string
+  analysisProgress?: (requirement: Requirement) => AnalysisProgressView
   remainingFailureRounds: (reqId: string) => number
   retryEligibility: (
     reqId: string,
@@ -53,7 +56,9 @@ export class TaskViews {
     return {
       sessionId,
       generatedAt: now(),
-      requirements: requirements.map((requirement) => sessionRequirementView(repo, requirement)),
+      requirements: requirements.map((requirement) =>
+        sessionRequirementView(repo, requirement, this.deps.analysisProgress?.(requirement)),
+      ),
       pendingClarifications: pendingClarificationsOf({
         repository: repo,
         project: config.project,

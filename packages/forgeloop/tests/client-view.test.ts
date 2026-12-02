@@ -610,7 +610,49 @@ describe('business conversation presentation', () => {
     expect(text).toContain('问题输入必须提供 problem 块')
   })
 
-  it('labels an analysis error by its stage', () => {
+  it('announces the active retry and retains its history after the specification is saved', () => {
+    const previous = {
+      attempt: 1,
+      kind: 'initial',
+      outcome: 'failed',
+      createdAt: '2026-11-30T06:56:23Z',
+      detail: '缺少原型位置',
+    }
+    const retry = renderLatestUpdate([
+      {
+        ...METRICS_REQUIREMENT,
+        status: 'analysis_failed',
+        blockedReason: '旧的静态失败说明',
+        analysisProgress: {
+          phase: 'retrying',
+          activeAttempt: 2,
+          reason: previous.detail,
+          attempts: [previous],
+        },
+      },
+    ])
+    expect(conversationText(retry)).toContain('正在重试（第 2 次分析）')
+    expect(conversationText(retry)).toContain('缺少原型位置')
+    expect(conversationText(retry)).not.toContain('旧的静态失败说明')
+    const ready = renderLatestUpdate([
+      {
+        ...METRICS_REQUIREMENT,
+        analysisProgress: {
+          phase: 'ready',
+          attempts: [
+            previous,
+            { ...previous, attempt: 2, kind: 'auto', outcome: 'done', detail: '说明已落库' },
+          ],
+        },
+      },
+    ])
+    expect(conversationText(ready)).toContain('的需求说明已整理好')
+    expect(conversationText(ready)).not.toContain('缺少原型位置')
+    expect(conversationText(ready, true)).toContain('说明已落库')
+    expect(conversationText(ready, true)).toContain('缺少原型位置')
+  })
+
+  it('labels a historical analysis error as one incomplete round', () => {
     const message = renderConversation('forgeloop-error', {
       node: {
         data: {
@@ -621,7 +663,7 @@ describe('business conversation presentation', () => {
       },
     })
     const text = conversationText(message)
-    expect(text).toContain('产品分析失败。')
+    expect(text).toContain('本轮产品分析未完成。')
     expect(text).toContain('问题输入必须提供 problem 块')
   })
 })
