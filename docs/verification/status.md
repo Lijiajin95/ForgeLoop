@@ -12314,3 +12314,15 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   持久化刷盘竞态，未取得稳定的“关闭后事件列表”，该对照标记未验证。
 - 结论：评审子 Agent 的真实重启恢复已验证；剩余未验证项为“先连接再断开”的事件级对照、
   宿主停止/取消在真实会话上的端到端行为。
+
+## 357. 最新代码本地部署（2026-12-02）
+
+- 部署源：main `719d83c`；在 detached worktree 干净构建（`gitStatus` 为空）。
+  代码内容与上次部署的 `946e48e` 相同（其后仅文档提交），tarball SHA-256 仍为
+  `c58754a66e033131635870311ca25e5a549f0dc6bddbf0259a44bfde4c0183ae`，504,708 字节，
+  `gitHead=719d83c`。
+- 安装：`~/.dsh/profiles/web` 热重载，`plugin.start` `2026-12-02T03:06:09.420Z`；
+  运行身份版本 `0.0.2`、pid `13121`、startedAt `2026-12-02T03:06:09.418Z`，
+  `indexSha256=1a770b89…`、`serviceSha256=533eecd3…`；`client.js` 未变
+  （`96e0c5e7…`）。
+- 说明：main 未推送；未改变版本号。
