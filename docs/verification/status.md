@@ -12745,3 +12745,15 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 安装：`~/.dsh/profiles/web` 热重载，版本 `0.0.2`、pid `13121`（见运行身份）。
 - 仍未验证：澄清回答后的重分析（本次回答后仍为 `awaiting_clarification`，且出现两条同 attempt 完成记录待查）；
   评审子 Agent 的重启续跑；“先连接再断开”事件级对照。
+
+## 375. 澄清后重分析与评审重启实测（2026-12-03）
+
+- 澄清后重分析：业务会话提交后分析给出 2 个待澄清问题（v1 attempt 1 done，子会话
+  `session-fl-product-3e31edf8f1f67e595b21`）；按题下格式回答 Q1-1 后，写入
+  `decision.req-20261202161526-de3dbf.q1-1` 库条目，需求升到 v2 并重新分析
+  （v2 attempt 1 done，子会话 `session-fl-product-e2083de177c7bcd2ed4b`），仍因新问题处于待澄清；
+  说明“澄清 → 版本递增 → 重新分析”沿用原生子 Agent，且分析与评审上下文独立。
+- 评审重启：用无澄清的文档需求（autoAdvance=true）在评审子会话刚启动时 `SIGKILL` 并重启；
+  重启后分析链接 `completed`、评审链接保持 `dispatching`、评审记录为空，未重复派发；
+  本次未自动完成评审续跑（子会话未收口时保留现场）。
+- 未验证：评审子会话已完成时的重启复用；断开客户端的事件级对照；评审自动重试。
