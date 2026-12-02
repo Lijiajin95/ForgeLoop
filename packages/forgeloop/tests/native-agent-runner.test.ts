@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { zstdCompressSync } from 'node:zlib'
 import { resolveConfig } from '../src/config.js'
 import { AGENT_DEV, AGENT_OPS, AGENT_PRODUCT, AGENT_VERIFY } from '../src/domain/agents.js'
 import { AgentRunner, type AgentRunRequest } from '../src/runtime/agent-runner.js'
@@ -224,6 +227,7 @@ function host(options: HostOptions = {}) {
   }
   return {
     ctx,
+    services,
     starts,
     sends,
     creations,
@@ -494,6 +498,52 @@ describe('AgentRunner native delegation', () => {
     expect(fake.starts).toHaveLength(1)
     expect(fake.starts[0]?.childId).toBe(first.childId)
     expect(lineage.sessionLink(String(first.childId))?.state).toBe('completed')
+  })
+
+  it('reuses a completed dispatch from the persisted session after a restart', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const r = runner(fake, fakeLineage())
+    const request = runRequest()
+    const first = await r.run(request)
+    expect(first.status).toBe('completed')
+    const childId = String(fake.starts[0]?.childId)
+    const promptText = String(fake.starts[0]?.prompt?.[0]?.text ?? '')
+    ;(fake.services.sessionQuery as { observeSession: unknown }).observeSession = async (
+      id: string,
+    ) => ({
+      header: { id },
+      events: [],
+      dispose: async () => undefined,
+    })
+    const home = mkdtempSync(join(tmpdir(), 'forgeloop-cold-home-'))
+    const dir = join(home, 'sessions', '--cold--', childId)
+    mkdirSync(dir, { recursive: true })
+    const lines = [
+      { type: 'user/message', data: { content: [{ type: 'text', text: promptText }] } },
+      {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: 'cold-reuse' }] } },
+      },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    writeFileSync(
+      join(dir, 'session.v4.jsonl.zstd'),
+      zstdCompressSync(Buffer.from(lines.map((line) => JSON.stringify(line)).join('\n'))),
+    )
+    const previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+    try {
+      const second = await r.run({
+        ...request,
+        transcriptPath: join(root, 'sessions', 'cold.jsonl'),
+      })
+      expect(fake.starts).toHaveLength(1)
+      expect(second.status).toBe('completed')
+      expect(second.text).toBe('cold-reuse')
+    } finally {
+      if (previousHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousHome
+    }
   })
 
   it('marks an unclosed dispatch pending instead of replaying it', async () => {

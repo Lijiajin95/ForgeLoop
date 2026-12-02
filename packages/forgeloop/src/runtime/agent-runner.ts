@@ -1,7 +1,9 @@
 import { asRecord } from '../domain/json.js'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { errorMessage } from '../domain/errors.js'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { zstdDecompressSync } from 'node:zlib'
 import type { AgentConfig, ForgeLoopConfig } from '../config.js'
 import type { AgentIdentity } from '../domain/agents.js'
 import { presetForRole } from '../domain/agents.js'
@@ -1238,10 +1240,34 @@ async function readChildEvents(ctx: AnyRecord, childId: string): Promise<readonl
         // 观察句柄释放失败不影响已取得的轨迹。
       }
     }
-    return events
+    if (events.length > 0) return events
+  } catch {
+    // 冷会话或观察失败时继续读持久化轨迹。
+  }
+  return readPersistedChildEvents(childId)
+}
+
+/** 宿主重启后子会话不在内存：从 DSH 会话目录读取已落盘事件，供派发标记核对。 */
+function readPersistedChildEvents(childId: string): readonly AnyRecord[] {
+  if (!/^[A-Za-z0-9_-]+$/u.test(childId)) return []
+  const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+  const root = join(home, 'sessions')
+  if (!existsSync(root)) return []
+  try {
+    for (const workspace of readdirSync(root, { withFileTypes: true })) {
+      if (!workspace.isDirectory()) continue
+      const file = join(root, workspace.name, childId, 'session.v4.jsonl.zstd')
+      if (!existsSync(file)) continue
+      const text = zstdDecompressSync(readFileSync(file)).toString('utf8')
+      return text
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line) as AnyRecord)
+    }
   } catch {
     return []
   }
+  return []
 }
 
 async function disposeActivation(activation: AnyRecord | undefined): Promise<void> {
