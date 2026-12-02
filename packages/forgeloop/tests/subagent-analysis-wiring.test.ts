@@ -40,7 +40,10 @@ interface FakeRunner {
   runs: AgentRunRequest[]
 }
 
-function runtimeWith(runnerFailure = ''): {
+function runtimeWith(
+  runnerFailure = '',
+  options: { failReviewAttempt?: number } = {},
+): {
   runtime: ForgeLoopRuntime
   runner: FakeRunner
 } {
@@ -79,6 +82,17 @@ function runtimeWith(runnerFailure = ''): {
         throw new ParentSessionError('parent_unavailable', runnerFailure)
       }
       const phase = request.phase ?? ''
+      if (phase === 'review' && request.attempt === options.failReviewAttempt) {
+        return {
+          status: 'error',
+          text: '',
+          sessionId: `session-fl-product-review-${request.attempt}`,
+          reason: '旧评审子会话未收口',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      }
       return {
         status: 'completed',
         text: phase === 'review' ? REVIEW : withPromptRequirementSource(request.prompt, ANALYSIS),
@@ -260,4 +274,29 @@ describe('parent availability and cancellation at the analysis seam', () => {
     expect(runner.runs).toHaveLength(1)
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_failed')
   })
+})
+
+it('retries the review as a new attempt when the interrupted child cannot be reconciled', async () => {
+  const { runtime, runner } = runtimeWith('', { failReviewAttempt: 2 })
+  const reqId = submit(runtime)
+  await drain(runtime, reqId)
+  runtime.repo.lineage.recordSessionLink({
+    childSessionId: 'session-fl-product-review-pending',
+    parentSessionId: 'session-business-1',
+    project: 'demo',
+    role: 'product',
+    reqId,
+    requirementVersion: 1,
+    attempt: 2,
+    phase: 'review',
+    state: 'dispatching',
+    now: new Date().toISOString(),
+  })
+  const recovered = await runtime.recoverInterruptedSubagentAnalyses()
+  expect(recovered).toEqual([`${reqId}:review:done`])
+  const reviews = runtime.repo.reviews(reqId)
+  expect(reviews.map((review) => review.reviewVersion).sort()).toEqual([1, 3])
+  expect(runner.runs.filter((run) => run.phase === 'review').map((run) => run.attempt)).toEqual([
+    1, 2, 3,
+  ])
 })

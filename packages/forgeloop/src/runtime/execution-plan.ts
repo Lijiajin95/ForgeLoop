@@ -704,7 +704,9 @@ export class ExecutionPlan {
       phase: 'review',
       reqId,
     })
-    if (result.status !== 'completed') return false
+    if (result.status !== 'completed') {
+      return await this.autoReview(requirement, { ...analysis, reqId }, signal)
+    }
     const draft = parseReviewDraft(result.text)
     if (!this.deps.repo.reviews(reqId).some((review) => review.reviewVersion === link.attempt)) {
       this.deps.repo.recordReview({
