@@ -12730,3 +12730,18 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   重启保留未收口子会话并写明原因、不重复派发。
 - 未验证：已完成且带派发标记的冷子会话在重启后自动复用（当前仍保留现场等待核对）；
   “先连接再断开”的事件级对照；评审子 Agent 的重启端到端续跑。
+
+## 374. 冷子会话重启复用与合并部署（2026-12-03）
+
+- 先失败回归：重启后子会话不在内存时无法读到派发标记，复用退化为“保留现场”。新增
+  “从持久化会话复用已完成派发”用例，初始失败。
+- 修复：`agent-runner` 在 `sessionQuery` 观察不到事件时回退读取 `$DSH_HOME/sessions/<workspace>/<child>/session.v4.jsonl.zstd`，
+  校验派发标记与 `turn/end` 完成态；命中则按原派发复用结果，不重新调用模型。
+- 隔离实测（候选包 `3450c499…`，opencode-go）：子会话结束前后 SIGKILL，重启同一 `DSH_HOME`；
+  链接变为 `completed`、分析尝试 `attempt 1 done`、子会话数保持 1，未重复派发（需求因该次分析产出澄清而
+  进入 `awaiting_clarification`，复用本身已生效）。
+- 合并：main `0eea072`；干净构建 529,764 字节，SHA-256
+  `3450c49976316cc39f1bdf41703c9119f47042665ac3b2f8427e8e53afa088fd`，`gitHead=0eea072`。
+- 安装：`~/.dsh/profiles/web` 热重载，版本 `0.0.2`、pid `13121`（见运行身份）。
+- 仍未验证：澄清回答后的重分析（本次回答后仍为 `awaiting_clarification`，且出现两条同 attempt 完成记录待查）；
+  评审子 Agent 的重启续跑；“先连接再断开”事件级对照。
