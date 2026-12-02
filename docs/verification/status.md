@@ -12716,3 +12716,17 @@ scripts/ts/mutation-incremental.ts --scope controlled`
     需求写明“子会话已存在但没有本次派发记录；保留现场等待核对，不重复派发”，未重复派发。
   - 未达成：子会话已完成且带派发标记时，重启后仍未自动复用结果（冷会话读取未命中标记），
     因此“重启后自动续跑”只完成核对与保留，没有完成复用；需后续补冷会话读取或恢复路径。
+
+## 373. 原生子 Agent 接缝补丁的合并与部署（2026-12-03）
+
+- 合并：`feat/native-subagent-acceptance` 快进 main 到 `a3fda93`（session_links 版本轨迹、启动核对、
+  业务 preset 回退接管）。
+- 干净构建（`a3fda93`，`gitStatus` 为空）：`forgeloop-dsh-0.0.2.tgz` 529,321 字节，
+  SHA-256 `6a68bd81ee36dd10ffe1fe09acce907f0c50b1be6b9783446d37eb1f712955f7`，`gitHead=a3fda93`。
+- 安装：`~/.dsh/profiles/web` 热重载；版本 `0.0.2`、pid `13121`、
+  startedAt `2026-12-02T16:04:26.192Z`；`client.js` SHA-256 `11f7c279…`。
+- 验证：合并前 `make check` 304 文件、3068 项通过、1 跳过，契约与 token 预算通过；
+  隔离实测证据见 §372：成功路径 `intake`/`analysis` 事件、需求 `specified`、普通侧栏只有业务会话；
+  重启保留未收口子会话并写明原因、不重复派发。
+- 未验证：已完成且带派发标记的冷子会话在重启后自动复用（当前仍保留现场等待核对）；
+  “先连接再断开”的事件级对照；评审子 Agent 的重启端到端续跑。
