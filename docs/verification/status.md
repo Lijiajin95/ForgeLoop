@@ -12771,3 +12771,18 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 安装：`~/.dsh/profiles/web` 热重载（运行身份见 profile）。
 - 下一步：把启动核对调度到宿主服务就绪/激活的租户上下文，再重跑评审重启用例；仍未验证
   评审重启完成、断开客户端事件级对照、评审自动重试端到端。
+
+## 377. 评审重启从持久化日志恢复与部署（2026-12-03）
+
+- 先失败回归：旧评审子会话已完成、父会话不可 resume 时，恢复仍依赖父会话而失败。新增
+  “无父会话 resume 也能从持久化日志复用已完成评审”用例，初始失败。
+- 实现：`recoverInterruptedReview` 先读 `session_links` 指向的子会话 zstd 日志，校验 `turn/end`
+  完成态并解析评审草稿；命中即按原尝试落库并收口链接，未命中才回退新评审尝试。
+- 隔离实测（候选包 `42cede52…`）：评审子会话 turn/end 后 `SIGKILL`，重启同一 `DSH_HOME`；
+  重启后评审链接 `completed`、`review_version 1` 落库、子会话数保持 2，无新增派发
+  （需求因自动推进中断显示 `blocked`，与评审恢复无关）。
+- 合并：main `fcce741`；干净构建 530,015 字节，SHA-256
+  `42cede52c47222e246235a9ec1460b1f4304c4d6e276db33e8f1309acae1cb37`，`gitHead=fcce741`。
+- 安装：`~/.dsh/profiles/web` 热重载（运行身份见 profile）。
+- 仍未验证：“先连接浏览器再断开”的事件级对照；评审自动重试的独立端到端；启动核对在未收口
+  子会话上的父会话 resume（inactive context）仍受限。
