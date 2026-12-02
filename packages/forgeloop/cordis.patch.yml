@@ -7,4 +7,3 @@
       config:
         project: forgeloop
         pollSeconds: 5
-        autoAdvance: false

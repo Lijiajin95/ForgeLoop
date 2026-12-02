@@ -239,7 +239,7 @@ describe('web board host wiring', () => {
     }
     expect(foundBody.ok).toBe(true)
     expect(foundBody.value.reqId).toBe('req-detail-1')
-    expect(foundBody.value.status).toBe('draft')
+    expect(foundBody.value.status).toBe('analysis_pending')
     expect(foundBody.value.analysis).toBeNull()
 
     const badTask = await route.fetch(

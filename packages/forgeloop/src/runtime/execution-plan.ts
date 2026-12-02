@@ -6,7 +6,13 @@ import { parseAnalysisDraft, statusForAnalysis } from '../domain/requirement.js'
 import type { TaskPlan } from '../domain/task-plan.js'
 import { parseTaskPlanDraft } from '../domain/task-plan.js'
 import { AGENT_DEV, AGENT_PRODUCT } from '../domain/agents.js'
-import { PLAN_PROPOSED, SPECIFIED, ANALYSIS_FAILED, isTerminal } from '../domain/status.js'
+import {
+  ANALYSIS_FAILED,
+  AWAITING_CLARIFICATION,
+  BLOCKED,
+  PLAN_PROPOSED,
+  isTerminal,
+} from '../domain/status.js'
 import {
   ANALYSIS_PROMPT_VERSION,
   MAX_ANALYSIS_MODEL_CALLS,
@@ -550,7 +556,25 @@ export class ExecutionPlan {
     try {
       library = this.libraryContext()
     } catch (error) {
-      return { state: 'failed', detail: `需求库不可用：${errorMessage(error)}` }
+      const recorded: RecordedAnalysis = {
+        reqId,
+        requirementVersion: version,
+        attempt: this.deps.repo.analysisAttempts(reqId, version).length + 1,
+        kind: mode,
+        model: '',
+        promptVersion: ANALYSIS_PROMPT_VERSION,
+        transcriptPath: '',
+        toolCalls: [],
+        createdAt: this.deps.now(),
+      }
+      const stale = this.stalenessOf(reqId, version)
+      if (stale) return this.recordStale(recorded, stale)
+      return this.failAnalysis(
+        recorded,
+        `需求库不可用：${errorMessage(error)}`,
+        'structural',
+        'library.unavailable',
+      )
     }
     const budget = this.analysisBudget(reqId, version, mode)
     if (budget.maxCalls === 0) return { state: 'failed', detail: budget.exhaustedDetail }
@@ -1044,17 +1068,14 @@ export class ExecutionPlan {
   }): { state: 'done' | 'failed'; detail: string } {
     const { requirement, analysis } = input
     const reqId = analysis.reqId
-    if (analysis.clarifications.length > 0) {
+    const status = statusForAnalysis(analysis)
+    if (status === AWAITING_CLARIFICATION) {
       this.deps.repo.recordAnalysis(analysis, {
         questions: input.newQuestions,
         updates: input.updates,
       })
       this.deps.repo.recordAnalysisAttempt({ ...input.attempt, outcome: 'done', detail: '' })
-      this.deps.repo.setStatus(
-        reqId,
-        statusForAnalysis(analysis),
-        `待澄清：${analysis.clarifications.join('；')}`,
-      )
+      this.deps.repo.setStatus(reqId, status, `待澄清：${analysis.clarifications.join('；')}`)
       return {
         state: 'done',
         detail: `分析 v${analysis.analysisVersion} 完成，有 ${analysis.clarifications.length} 条待澄清；等待人工回答后修订需求`,
@@ -1089,29 +1110,31 @@ export class ExecutionPlan {
         detail: `分析 v${analysis.analysisVersion} 完成；${conflict}；等待所有者决定后修订需求`,
       }
     }
-    this.deps.repo.setStatus(reqId, statusForAnalysis(analysis), '')
     const trusted =
       this.deps.config.autonomy.enabled &&
       sourceTrusted(requirement.source, this.deps.config.autonomy)
     if (!trusted) {
+      const reason = `需求来源 ${requirement.source || '（空）'} 未获得系统准入，等待所有者授权`
+      this.deps.repo.setStatus(reqId, BLOCKED, reason)
       return {
         state: 'done',
-        detail: `分析 v${analysis.analysisVersion} 完成；需求来源 ${requirement.source || '（空）'} 不在系统准入范围，等待所有者决定`,
+        detail: `分析 v${analysis.analysisVersion} 完成；${reason}`,
       }
     }
     const admission = this.deps.admitRequirement(reqId)
     if (!admission.ok) return { state: 'failed', detail: admission.message }
     if (!admission.admitted) {
-      this.deps.repo.setStatus(reqId, 'blocked', `系统准入未通过：${admission.decision.reason}`)
+      this.deps.repo.setStatus(reqId, BLOCKED, `系统准入未通过：${admission.decision.reason}`)
       return {
         state: 'done',
         detail: `分析 v${analysis.analysisVersion} 完成；系统准入未通过：${admission.decision.reason}`,
       }
     }
-    this.deps.repo.setStatus(reqId, SPECIFIED, admission.decision.reason)
+    this.deps.repo.setStatus(reqId, status, admission.decision.reason)
+    const handoff = this.deps.config.autoAdvance ? '等待协调器自动排入研发' : '自动推进已关闭'
     return {
       state: 'done',
-      detail: `分析 v${analysis.analysisVersion} 完成；系统准入通过，等待协调器自动排入研发`,
+      detail: `分析 v${analysis.analysisVersion} 完成；系统准入通过，${handoff}`,
     }
   }
 

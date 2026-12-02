@@ -1,6 +1,6 @@
 import { asRecord } from './json.js'
 import { MalformedError, RuleViolationError, errorMessage } from './errors.js'
-import { AWAITING_CLARIFICATION, DRAFT } from './status.js'
+import { AWAITING_CLARIFICATION, SPECIFIED } from './status.js'
 import type { ClarificationUpdate } from './analysis.js'
 import type {
   AcceptanceCriterion,
@@ -369,8 +369,10 @@ export function parseJsonLoose(text: string, what: string): unknown {
   }
 }
 
-export function statusForAnalysis(analysis: Pick<RequirementAnalysis, 'clarifications'>): string {
-  return analysis.clarifications.length > 0 ? AWAITING_CLARIFICATION : DRAFT
+export function statusForAnalysis(
+  analysis: Pick<RequirementAnalysis, 'clarifications'>,
+): typeof AWAITING_CLARIFICATION | typeof SPECIFIED {
+  return analysis.clarifications.length > 0 ? AWAITING_CLARIFICATION : SPECIFIED
 }
 
 export function inputKindOf(analysis: Pick<RequirementAnalysis, 'inputKind'>): InputKind {

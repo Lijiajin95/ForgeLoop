@@ -97,6 +97,7 @@ function seed(reqId = REQ): void {
 
 function seedBlocked(reason = '正式测试失败'): void {
   seed()
+  admit()
   recordPlan()
   runtime.repo.recordFailureRound(REQ, {
     roundId: 'round-1',
@@ -230,6 +231,9 @@ describe('自动排队判定（纯函数）', () => {
 
   it('正常推进要求已授权，过期任务包按无任务包处理', () => {
     expect(autoQueueDecision(factsOf({ authorized: false }))).toBeNull()
+    expect(
+      autoQueueDecision(factsOf({ status: 'blocked', authorized: false, now: NOW_MS + 31_000 })),
+    ).toBeNull()
     expect(autoQueueDecision(factsOf({ planCurrent: false, planVersion: 2 }))).toMatchObject({
       action: 'advance',
       retry: false,

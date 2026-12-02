@@ -99,7 +99,7 @@ describe('analysis validation', () => {
   })
 
   it('derives status from clarifications and defaults input kind', () => {
-    expect(statusForAnalysis({ clarifications: [] })).toBe('draft')
+    expect(statusForAnalysis({ clarifications: [] })).toBe('specified')
     expect(statusForAnalysis({ clarifications: ['q'] })).toBe('awaiting_clarification')
   })
 })

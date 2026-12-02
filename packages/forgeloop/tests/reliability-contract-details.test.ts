@@ -33,6 +33,7 @@ import {
   ACTOR_AGENT,
   ACTOR_USER,
   ANALYSIS_FAILED,
+  ANALYSIS_PENDING,
   AWAITING_CLARIFICATION,
   AWAITING_DEV_SESSION,
   ACCEPTED,
@@ -42,7 +43,6 @@ import {
   CANCELLED,
   COMMITTED,
   DEVELOPING,
-  DRAFT,
   EXECUTING,
   PLAN_PROPOSED,
   REJECTED,
@@ -121,7 +121,7 @@ function draft(overrides: Record<string, unknown> = {}): Record<string, unknown>
 describe('status vocabulary literals', () => {
   it('keeps the persisted vocabulary stable and observable', () => {
     expect([
-      DRAFT,
+      ANALYSIS_PENDING,
       ANALYSIS_FAILED,
       AWAITING_CLARIFICATION,
       BLOCKED,
@@ -137,7 +137,7 @@ describe('status vocabulary literals', () => {
       REJECTED,
       CANCELLED,
     ]).toEqual([
-      'draft',
+      'analysis_pending',
       'analysis_failed',
       'awaiting_clarification',
       'blocked',

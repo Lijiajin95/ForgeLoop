@@ -268,6 +268,52 @@ describe('product analysis run', () => {
     expect(runtime.repo.analysisAttempts(reqId).at(-1)?.detail).toContain('待澄清')
   })
 
+  it('keeps a clarification revision retryable when library loading fails before model dispatch', async () => {
+    runtime.close()
+    runtime = makeRuntime({ autoAdvance: false })
+    next = script(CLARIFY)
+    const reqId = submit()
+    expect((await runtime.analyzeRequirement(reqId)).ok).toBe(true)
+    const callsBeforeAnswer = requests.length
+    const library = join(project, 'docs/product/library')
+    mkdirSync(library)
+    const broken = join(library, 'broken.md')
+    writeFileSync(broken, '<!-- library\n{}\n-->\n')
+
+    const answer = await runtime.answerClarifications({
+      reqId,
+      by: 'owner',
+      source: SOURCE,
+      answer: '退款需要店长二次确认',
+      questionIds: ['Q1-1'],
+    })
+
+    expect(answer).toMatchObject({ ok: false, requirementVersion: 2 })
+    expect(requests).toHaveLength(callsBeforeAnswer)
+    expect(runtime.repo.getRequirement(reqId)).toMatchObject({
+      status: ANALYSIS_FAILED,
+      blockedReason: expect.stringContaining('需求库不可用'),
+    })
+    expect(runtime.repo.analysisAttempts(reqId, 2)).toMatchObject([
+      {
+        outcome: 'failed',
+        failureCode: 'library.unavailable',
+        transcriptPath: '',
+      },
+    ])
+    expect(runtime.analysisQueue.autoRetry()).toEqual([])
+    rmSync(broken)
+    next = script(ANSWERED)
+    expect(runtime.analysisQueue.retry({ reqId, by: 'owner', source: SOURCE }).ok).toBe(true)
+    expect((await drain(reqId)).state).toBe('done')
+    expect(runtime.repo.latestAnalysis(reqId)?.requirementVersion).toBe(2)
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe(SPECIFIED)
+    expect(runtime.repo.analysisAttempts(reqId, 2).map(({ outcome }) => outcome)).toEqual([
+      'failed',
+      'done',
+    ])
+  })
+
   it('writes the business context document from the analysis result, not from a tool call', async () => {
     next = script(analysisWithBusiness(NEW_BUSINESS))
     const reqId = submit()
@@ -403,7 +449,27 @@ describe('product analysis failure and retry', () => {
     })
   })
 
-  it('refuses a manual retry unless the analysis failed', async () => {
+  it('resumes a stranded legacy requirement without adding a new version', async () => {
+    const reqId = submit()
+    runtime.repo.setStatus(reqId, 'draft')
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_pending')
+    const retried = runtime.analysisQueue.retry({ reqId, by: 'owner', source: SOURCE })
+    expect(retried.ok, retried.message).toBe(true)
+    expect((await drain(reqId)).state).toBe('done')
+    expect(runtime.repo.latestAnalysis(reqId)?.requirementVersion).toBe(1)
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe(SPECIFIED)
+  })
+
+  it('keeps a revised requirement stopped when it is awaiting analysis', () => {
+    const reqId = submit()
+    expect(runtime.stop({ reqId, by: 'owner', reason: '暂停用例' }).ok).toBe(true)
+    expect(runtime.revise({ reqId, text: '修订说明', by: 'owner', source: SOURCE }).ok).toBe(true)
+    expect(runtime.analysisQueue.retry({ reqId, by: 'owner', source: SOURCE }).code).toBe('stopped')
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+    expect(runtime.repo.pendingRequests('demo')).toEqual([])
+  })
+
+  it('refuses a manual retry after the current version passed admission', async () => {
     const reqId = submit()
     await runtime.analyzeRequirement(reqId)
     const refused = runtime.analysisQueue.retry({
@@ -413,6 +479,11 @@ describe('product analysis failure and retry', () => {
     })
     expect(refused.ok).toBe(false)
     expect(refused.code).toBe('not_failed')
+    runtime.repo.setStatus(reqId, 'draft')
+    expect(runtime.analysisQueue.retry({ reqId, by: 'owner', source: SOURCE }).code).toBe(
+      'already_analyzed',
+    )
+    expect(runtime.statusBoard().requirements[0]?.actions).not.toContain('retry-analysis')
     expect(
       runtime.analysisQueue.retry({ reqId: 'req-missing', by: 'owner', source: 'x' }).code,
     ).toBe('not_found')

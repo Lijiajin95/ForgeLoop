@@ -224,6 +224,7 @@ function makeRuntime(
       projectPath: dir,
       recordsRoot: join(dir, '.forgeloop'),
       pollSeconds: 1,
+      autoAdvance: false,
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
       formalTestTimeoutSeconds: 30,
       maxTaskAttempts: 2,
@@ -296,7 +297,7 @@ describe('requirement pipeline end to end with a deterministic agent', () => {
 
     const prompt = prompts[prompts.length - 1]!
     expect(prompt).toContain('当前项目需求与任务')
-    expect(prompt).toContain(`- ${secondId}（当前需求）｜状态 draft`)
+    expect(prompt).toContain(`- ${secondId}（当前需求）｜状态 analysis_pending`)
     expect(prompt).toContain(`- ${firstId}｜状态 plan_proposed`)
     expect(prompt).toContain('任务包 v1（未批准）')
     expect(prompt).toContain('任务（列出 2/2）')

@@ -1401,7 +1401,7 @@ function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig 
     ...(Array.isArray(raw.activeRoots) ? { activeRoots } : {}),
     owner: textOr(raw.owner, 'local-owner'),
     pollSeconds,
-    autoAdvance: raw.autoAdvance === true,
+    autoAdvance: raw.autoAdvance === true || raw.autoAdvance === undefined,
     autoReview: raw.autoReview !== false,
     libraryMaxEntries: positiveInteger(
       raw.libraryMaxEntries,

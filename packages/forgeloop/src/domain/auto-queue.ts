@@ -86,6 +86,7 @@ function dueRetry(facts: AutoQueueFacts, intent: AutoQueueDecision): boolean {
 }
 
 function blockedRetry(facts: AutoQueueFacts): AutoQueueDecision | null {
+  if (!facts.authorized) return null
   if (facts.latestFailureStage !== null && !retryableFailureStage(facts.latestFailureStage)) {
     return null
   }

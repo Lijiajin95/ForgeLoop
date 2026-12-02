@@ -53,18 +53,13 @@ window.__ModuleLoader__.load({
 
     function filterRequirements(requirements, filter, issues) {
       if (filter === 'active')
-        return requirements.filter(
-          (requirement) => !isTerminalStatus(requirement.status) && requirement.status !== 'draft',
-        )
+        return requirements.filter((requirement) => !isTerminalStatus(requirement.status))
       if (filter === 'attention') {
         return requirements.filter(
           (requirement) =>
             ['plan_proposed', 'blocked', 'executing'].includes(requirement.status) ||
             issues.some((issue) => issue.reqId === requirement.reqId),
         )
-      }
-      if (filter === 'draft') {
-        return requirements.filter((requirement) => requirement.status === 'draft')
       }
       return requirements
     }
@@ -604,7 +599,7 @@ window.__ModuleLoader__.load({
       'summary.delivered': '已交付 {count}',
       'summary.issues': '问题 {count}',
       'summary.blocking': '阻断 {count}',
-      'status.draft': '草稿',
+      'status.analysis_pending': '待分析',
       'status.analysis_failed': '产品分析失败',
       'status.awaiting_clarification': '待澄清',
       'status.blocked': '阻塞',
@@ -716,7 +711,7 @@ window.__ModuleLoader__.load({
       'node.clarification.title': '查看当时提出的问题',
       'node.clarification.questions': '需要回答',
       'node.answer.title': '已收到你的回答。',
-      'chat.draft': '「{title}」在等候整理需求说明。',
+      'chat.analysisPending': '「{title}」已受理，等待产品分析。',
       'chat.specified': '「{title}」的需求说明已整理好。',
       'chat.clarify': '关于「{title}」，我还想确认下面的问题。',
       'chat.progress': '「{title}」当前进度为「{status}」。',
@@ -860,7 +855,7 @@ window.__ModuleLoader__.load({
       'summary.delivered': 'Delivered {count}',
       'summary.issues': 'Issues {count}',
       'summary.blocking': 'Blocking {count}',
-      'status.draft': 'Draft',
+      'status.analysis_pending': 'Analysis pending',
       'status.analysis_failed': 'Product analysis failed',
       'status.awaiting_clarification': 'Awaiting answers',
       'status.blocked': 'Blocked',
@@ -974,7 +969,7 @@ window.__ModuleLoader__.load({
       'node.clarification.title': 'View the earlier questions',
       'node.clarification.questions': 'Questions to answer',
       'node.answer.title': 'I received your answer.',
-      'chat.draft': '“{title}” is waiting to be reviewed.',
+      'chat.analysisPending': '“{title}” was received and is waiting for product analysis.',
       'chat.specified': 'The requirement notes for “{title}” are ready.',
       'chat.clarify': 'I have a few questions about “{title}”.',
       'chat.progress': '“{title}” is currently marked “{status}”.',
@@ -1302,7 +1297,6 @@ window.__ModuleLoader__.load({
       'filter.requirement.all': '全部',
       'filter.requirement.active': '进行中',
       'filter.requirement.attention': '需处理',
-      'filter.requirement.draft': '草稿',
       'task.failureAction': '下一步',
       'task.noTestLog': '尚未记录正式测试日志。',
       'wb.hierarchy': '工作台',
@@ -2221,7 +2215,6 @@ window.__ModuleLoader__.load({
       'filter.requirement.all': 'All',
       'filter.requirement.active': 'Active',
       'filter.requirement.attention': 'Attention',
-      'filter.requirement.draft': 'Draft',
       'task.failureAction': 'Next step',
       'task.noTestLog': 'No formal test log recorded yet.',
       'wb.hierarchy': 'Workbench',
@@ -2854,7 +2847,7 @@ window.__ModuleLoader__.load({
     Object.assign(en, workbenchEn)
 
     const REQUIREMENT_TONES = {
-      draft: 'idle',
+      analysis_pending: 'idle',
       analysis_failed: 'error',
       awaiting_clarification: 'warn',
       blocked: 'error',
@@ -3617,7 +3610,7 @@ window.__ModuleLoader__.load({
 
       const progressText = (item) => {
         const title = item.title || item.reqId
-        if (item.status === 'draft') return t('chat.draft', { title })
+        if (item.status === 'analysis_pending') return t('chat.analysisPending', { title })
         if (item.status === 'specified') return t('chat.specified', { title })
         return t('chat.progress', { title, status: statusLabel(t, item.status) })
       }
@@ -13160,7 +13153,7 @@ window.__ModuleLoader__.load({
               ? h(
                   'div',
                   { className: 'flb-toolbar' },
-                  ['all', 'active', 'attention', 'draft'].map((key) =>
+                  ['all', 'active', 'attention'].map((key) =>
                     h(
                       'button',
                       {

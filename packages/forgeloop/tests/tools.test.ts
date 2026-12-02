@@ -372,7 +372,7 @@ describe('requirement intake tool', () => {
     expect(record.submittedBy).toBe('agent:owner')
     expect(record.source).toBe('dsh-tool:submit_requirement')
     expect(record.versions[0]!.source).toBe('dsh-tool:submit_requirement')
-    expect(record.status).toBe('draft')
+    expect(record.status).toBe('analysis_pending')
   })
 
   it('reuses a client key for the same text and rejects a different one', async () => {

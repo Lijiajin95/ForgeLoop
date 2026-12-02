@@ -253,7 +253,8 @@ describe('status board', () => {
     const view = board()
     expect(view.requirements).toHaveLength(1)
     const requirement = view.requirements[0]!
-    expect(requirement.status).toBe('draft')
+    expect(requirement.status).toBe('analysis_pending')
+    expect(view.summary.active).toBe(1)
     expect(requirement.planVersion).toBeNull()
     expect(requirement.approval).toBe('none')
     expect(requirement.progress.total).toBe(0)
@@ -1311,8 +1312,8 @@ it('keeps a fully populated board payload stable', () => {
   expect(board()).toMatchSnapshot()
 })
 
-it('counts only non-draft, non-terminal requirements as active', () => {
-  const draft = submit('req-draft-active')
+it('counts every non-terminal requirement as active', () => {
+  submit('req-analysis-pending')
   const active = submit('req-live-active')
   database.handle
     .prepare("UPDATE requirements SET status = 'specified' WHERE req_id = ?")
@@ -1322,8 +1323,7 @@ it('counts only non-draft, non-terminal requirements as active', () => {
 
   const view = board()
   expect(view.summary.requirements).toBe(3)
-  expect(view.summary.active).toBe(1)
-  expect(draft).toBe('req-draft-active')
+  expect(view.summary.active).toBe(2)
 })
 
 it('carries the build identity into the read-only board payload', () => {

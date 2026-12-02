@@ -194,7 +194,7 @@ function makeRuntime(
       recordsRoot: join(project, '.forgeloop'),
       owner: 'owner',
       pollSeconds: 1,
-      autoAdvance: options.autoAdvance ?? true,
+      ...(options.autoAdvance === undefined ? {} : { autoAdvance: options.autoAdvance }),
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
       formalTestTimeoutSeconds: 30,
       maxTaskAttempts: 2,
@@ -253,37 +253,33 @@ afterEach(() => {
 
 describe('requirement queue intake', () => {
   it('starts an idle queued requirement without any human approval', async () => {
-    const reqId = submit('实现一个可验证的小功能')
+    const coordinator = new Coordinator({ runtime, pollSeconds: 60 })
+    coordinator.start()
+    try {
+      const reqId = submit('实现一个可验证的小功能')
+      expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_pending')
+      expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(reqId)
+      expect(runtime.repo.pendingRequests('demo').map((request) => request.action)).toEqual([
+        'analyze',
+      ])
 
-    // 入队即被领取，且只排了一条分析请求；没有规划、批准或验证的人工请求。
-    expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(reqId)
-    expect(runtime.requirementQueue.pending()).toEqual([])
-    expect(runtime.repo.pendingRequests('demo').map((request) => request.action)).toEqual([
-      'analyze',
-    ])
+      await coordinator.kick()
+      expect(runtime.repo.latestAdmission(reqId)?.decision).toBe('admit')
+      expect(runtime.repo.getRequirement(reqId)?.status).toBe(SPECIFIED)
 
-    const analysis = await runNext(reqId, 'analyze')
-    expect(analysis.state, analysis.detail).toBe('done')
-    // 自动准入，不需要任务包批准；分析后停在可自动推进的 specified。
-    expect(runtime.repo.latestAdmission(reqId)?.decision).toBe('admit')
-    expect(runtime.repo.planApproval(reqId, 1)).toBeNull()
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe(SPECIFIED)
-    expect(runtime.autoQueueRequests()).toContain(reqId)
-
-    const advance = await runNext(reqId, 'advance')
-    expect(advance.state, advance.detail).toBe('done')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe(COMMITTED)
-    expect(runtime.repo.latestCommit(reqId)).not.toBeNull()
-    expect(runtime.repo.planApproval(reqId, 1)).toBeNull()
-    expect(
-      runtime.repo
-        .requestsFor(reqId)
-        .every((request) => request.action === 'analyze' || request.action === 'advance'),
-    ).toBe(true)
-
-    // 需求离开研发链路后，队列占用被收口，不会阻塞后续需求。
-    expect(runtime.intakeQueuedRequirement()).toBeNull()
-    expect(runtime.requirementQueue.inFlight()).toBeNull()
+      await coordinator.kick()
+      expect(runtime.repo.requestsFor(reqId)).toMatchObject([
+        { action: 'advance', source: 'auto-advance', state: 'done' },
+        { action: 'analyze', state: 'done' },
+      ])
+      expect(runtime.repo.getRequirement(reqId)?.status).toBe(COMMITTED)
+      expect(runtime.repo.latestCommit(reqId)).not.toBeNull()
+      expect(runtime.repo.planApproval(reqId, 1)).toBeNull()
+      await coordinator.kick()
+      expect(runtime.requirementQueue.inFlight()).toBeNull()
+    } finally {
+      await coordinator.stop()
+    }
   })
 
   it('queues new requirements while development is busy and starts them in submission order', async () => {

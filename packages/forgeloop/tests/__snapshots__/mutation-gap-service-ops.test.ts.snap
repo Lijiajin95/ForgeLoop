@@ -26,7 +26,7 @@ exports[`service operation sequences > revises, cancels and refuses terminal mut
       "reqId": "req-fixed",
       "runs": [],
       "source": "test",
-      "status": "draft",
+      "status": "analysis_pending",
       "submittedBy": "owner",
       "verification": null,
       "versions": [
@@ -44,7 +44,7 @@ exports[`service operation sequences > revises, cancels and refuses terminal mut
         },
       ],
     },
-    "message": "已追加需求 req-fixed 版本 2；既有任务包与批准对该版本过期，需重新分析与规划",
+    "message": "已追加需求 req-fixed 版本 2；既有任务包与批准对该版本过期，需重新分析与规划；已加入自动推进队列，等待协调器重新分析",
     "ok": true,
   },
   {

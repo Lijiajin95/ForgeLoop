@@ -292,15 +292,15 @@ describe('terminal semantics', () => {
     }
   })
 
-  it('excludes drafts and all terminal states from the active filter', () => {
+  it('includes submitted requirements awaiting analysis in the active filter', () => {
     const requirements = [
-      { reqId: 'draft', status: 'draft' },
+      { reqId: 'received', status: 'analysis_pending' },
       { reqId: 'specified', status: 'specified' },
       { reqId: 'committed', status: 'committed' },
       { reqId: 'cancelled', status: 'cancelled' },
     ]
     const active = exportsValue.__rules.filterRequirements(requirements, 'active', [])
-    expect(active.map((item) => item.reqId)).toEqual(['specified'])
+    expect(active.map((item) => item.reqId)).toEqual(['received', 'specified'])
   })
 
   it('keeps cancelled tasks out of the progress denominator', () => {

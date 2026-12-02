@@ -44,6 +44,7 @@ function makeHarness(responses: readonly string[]): Harness {
       projectPath: root,
       recordsRoot: join(root, '.forgeloop'),
       owner: 'owner',
+      autoReview: false,
       agent: { provider: 'fake', model: 'fake-model', timeoutSeconds: 30 },
     },
     root,
@@ -218,7 +219,7 @@ describe('revision invalidation', () => {
       },
     ])
     expect(runtime.repo.analyses(reqId)).toHaveLength(1)
-    expect(detail.status).toBe('draft')
+    expect(detail.status).toBe('analysis_pending')
     expect(detail.admission?.decision).not.toBe('admit')
     runtime.close()
   })

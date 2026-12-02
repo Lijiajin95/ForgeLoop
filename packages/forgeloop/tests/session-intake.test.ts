@@ -22,6 +22,7 @@ function configFor(root: string) {
       project: 'testproj',
       projectPath: root,
       recordsRoot: join(root, '.forgeloop'),
+      autoAdvance: false,
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
     },
     root,

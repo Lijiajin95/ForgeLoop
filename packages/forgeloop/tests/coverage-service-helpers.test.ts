@@ -235,7 +235,7 @@ describe('directory summary', () => {
       database: string
     }
     expect(summary.agent).toEqual({ provider: 'fake', model: 'fake' })
-    expect(summary.autoAdvance).toBe(false)
+    expect(summary.autoAdvance).toBe(true)
     expect(summary.projectDir).toContain('testproj')
     expect(summary.database).toContain('records.sqlite')
   })

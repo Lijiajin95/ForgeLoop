@@ -139,7 +139,10 @@ function requirementsOf(db: DatabaseSync): RequirementSample[] {
       source: String(row.source),
       interventions: interventionsOf(facts),
       success: isAutonomousSuccess(facts),
-      unknown: facts.versions <= 1 && !facts.committed && facts.status === 'draft',
+      unknown:
+        facts.versions <= 1 &&
+        !facts.committed &&
+        ['analysis_pending', 'draft'].includes(facts.status),
     }
   })
 }

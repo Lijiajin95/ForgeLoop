@@ -1,4 +1,4 @@
-export const DRAFT = 'draft'
+export const ANALYSIS_PENDING = 'analysis_pending'
 export const ANALYSIS_FAILED = 'analysis_failed'
 export const AWAITING_CLARIFICATION = 'awaiting_clarification'
 export const BLOCKED = 'blocked'
@@ -13,6 +13,10 @@ export const COMMITTED = 'committed'
 export const ACCEPTED = 'accepted'
 export const REJECTED = 'rejected'
 export const CANCELLED = 'cancelled'
+
+export function requirementStatusOf(storedStatus: string): string {
+  return storedStatus === '' || storedStatus === 'draft' ? ANALYSIS_PENDING : storedStatus
+}
 
 export const AUTO_ADVANCE_STATUSES: ReadonlySet<string> = new Set([
   SPECIFIED,
@@ -32,6 +36,10 @@ export const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
 
 export function isTerminal(status: string): boolean {
   return TERMINAL_STATUSES.has(status)
+}
+
+export function canRetryAnalysis(status: string): boolean {
+  return status === ANALYSIS_PENDING || status === ANALYSIS_FAILED
 }
 
 export const TASK_RUN_RUNNING = 'running'

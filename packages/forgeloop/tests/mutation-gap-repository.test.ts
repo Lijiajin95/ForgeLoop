@@ -102,10 +102,10 @@ describe('submission and versions', () => {
     expect(repository.requirementByClientKey('key-1')?.reqId).toBe('req-1')
   })
 
-  it('falls back to draft when the stored status is empty', () => {
+  it('treats historical empty status as awaiting analysis', () => {
     submit()
     database.handle.prepare("UPDATE requirements SET status = '' WHERE req_id = 'req-1'").run()
-    expect(repository.getRequirement('req-1')?.status).toBe('draft')
+    expect(repository.getRequirement('req-1')?.status).toBe('analysis_pending')
     expect(repository.getRequirement('missing')).toBeNull()
   })
 
@@ -152,7 +152,7 @@ describe('submission and versions', () => {
       source: 'cmd',
       now: '2026-11-04T00:02:00.000Z',
     })
-    expect(updated.status).toBe('draft')
+    expect(updated.status).toBe('analysis_pending')
     expect(updated.versions[1]?.text).toBe('second')
   })
 
