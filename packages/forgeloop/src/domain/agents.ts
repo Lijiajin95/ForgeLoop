@@ -51,3 +51,26 @@ export type AgentPhase =
   | typeof PHASE_REPAIR
   | typeof PHASE_VERIFY
   | typeof PHASE_BUSINESS_ACCEPTANCE
+
+/** 原生子 Agent 的 preset 身份；业务会话 preset `forgeloop` 仍只标记输入入口。 */
+export const FORGELOOP_PRODUCT_PRESET = 'forgeloop-product'
+export const FORGELOOP_REVIEW_PRESET = 'forgeloop-review'
+export const FORGELOOP_ROUTER_PRESET = 'forgeloop-router'
+export const FORGELOOP_VERIFY_PRESET = 'forgeloop-verify'
+export const FORGELOOP_OPS_PRESET = 'forgeloop-ops'
+export const DSH_STANDARD_PRESET = 'standard'
+
+export function presetForRole(
+  role: AgentIdentity,
+  options: {
+    readonly tools?: 'none' | 'default' | undefined
+    readonly presetId?: string | undefined
+  } = {},
+): string {
+  if (options.presetId) return options.presetId
+  if (role === AGENT_DEV) return DSH_STANDARD_PRESET
+  if (role === AGENT_ORCHESTRATOR) return FORGELOOP_ROUTER_PRESET
+  if (role === AGENT_VERIFY) return FORGELOOP_VERIFY_PRESET
+  if (role === AGENT_OPS) return FORGELOOP_OPS_PRESET
+  return options.tools === 'none' ? FORGELOOP_REVIEW_PRESET : FORGELOOP_PRODUCT_PRESET
+}

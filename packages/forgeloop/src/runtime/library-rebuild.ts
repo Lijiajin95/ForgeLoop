@@ -588,6 +588,9 @@ export class LibraryRebuildService {
         transcriptPath,
         signal: input.controller.signal,
         tools: 'none',
+        workKey: `library-rebuild:${input.runId}`,
+        attempt: input.index + 1,
+        phase: 'library-rebuild',
       })
     } catch (error) {
       return {

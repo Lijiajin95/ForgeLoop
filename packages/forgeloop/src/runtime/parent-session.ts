@@ -1,5 +1,7 @@
 import { asRecord } from '../domain/json.js'
 import { errorMessage } from '../domain/errors.js'
+import { sha256OfText } from '../domain/delivery.js'
+import type { SessionLineageStore } from '../records/session-lineage-store.js'
 
 type AnyRecord = Record<string, unknown>
 
@@ -15,11 +17,25 @@ export class ParentSessionError extends Error {
   }
 }
 
-const SESSION_SOURCE = /^dsh-session:([^:\s]+):(.+)$/u
+const DSH_SESSION_SOURCE = /^dsh-session:([^:\s]+):(.+)$/u
 
-/** 业务会话来源形如 `dsh-session:<sessionId>:<messageId>`；其他来源没有可绑定的父会话。 */
+/** 业务会话来源形如 `dsh-session:<sessionId>:<messageId>`。 */
 export function parseParentSessionId(source: string): string | undefined {
-  return SESSION_SOURCE.exec(source.trim())?.[1]
+  return DSH_SESSION_SOURCE.exec(source.trim())?.[1]
+}
+
+/**
+ * 能定位真实 DSH 会话的来源：人类业务消息与工具调用。`web-decision` 的会话身份由
+ * 看板路由按工作区校验，仍必须解析成宿主里的真实会话后才能作为父会话。
+ */
+export function parseSourceSessionId(source: string): string | undefined {
+  const trimmed = source.trim()
+  const direct = parseParentSessionId(trimmed)
+  if (direct) return direct
+  const match = /^web-decision:([^:\s]+)(?::|$)/u.exec(trimmed)
+  if (match?.[1]) return match[1]
+  const tool = /^dsh-tool:(session-[^:\s]+)(?::|$)/u.exec(trimmed)
+  return tool?.[1]
 }
 
 function serviceOf(ctx: AnyRecord, name: string): unknown {
@@ -29,9 +45,27 @@ function serviceOf(ctx: AnyRecord, name: string): unknown {
 }
 
 export interface ResolvedParent {
+  readonly sessionId: string
   readonly agent: unknown
   /** 仅当本进程恢复了该会话时存在；子 Agent 结束后必须释放，避免长期占用业务会话。 */
   readonly owned?: { dispose(): Promise<void> } | undefined
+}
+
+export interface ParentResolveRequest {
+  readonly parentSessionId?: string | undefined
+  readonly source?: string | undefined
+  readonly workKey?: string | undefined
+  readonly cwd: string
+  readonly signal?: AbortSignal | undefined
+}
+
+export interface ParentSessionOptions {
+  readonly ctx: AnyRecord
+  readonly project: string
+  readonly lineage?: SessionLineageStore | undefined
+  readonly agent: { readonly provider?: string | undefined; readonly model?: string | undefined }
+  readonly resolveSelection: () => { provider: string; model: string }
+  readonly timeoutMs?: number
 }
 
 function stringOf(value: unknown): string | undefined {
@@ -39,12 +73,12 @@ function stringOf(value: unknown): string | undefined {
 }
 
 interface ObservationLike {
+  readonly available: boolean
   readonly header: { readonly id?: string } | undefined
   readonly preset: string | undefined
   dispose: (() => Promise<void>) | undefined
 }
 
-/** 只读取会话身份与 preset；观察句柄无论成败都释放。 */
 async function observeParent(
   ctx: AnyRecord,
   sessionId: string,
@@ -53,12 +87,12 @@ async function observeParent(
   const query = asRecord(serviceOf(ctx, 'sessionQuery'))
   const observe = query?.observeSession
   if (typeof observe !== 'function')
-    return { header: undefined, preset: undefined, dispose: undefined }
+    return { available: false, header: undefined, preset: undefined, dispose: undefined }
   let observation: unknown
   try {
     observation = await Reflect.apply(observe, query, [sessionId, { signal }])
   } catch {
-    return { header: undefined, preset: undefined, dispose: undefined }
+    return { available: true, header: undefined, preset: undefined, dispose: undefined }
   }
   const record = asRecord(observation)
   const dispose = record?.dispose
@@ -74,6 +108,7 @@ async function observeParent(
       : undefined
   const id = stringOf(asRecord(record?.header)?.id)
   return {
+    available: true,
     header: id === undefined ? undefined : { id },
     preset: stringOf(asRecord(asRecord(record?.projections)?.values)?.agentPreset),
     dispose: ownedDispose,
@@ -117,7 +152,7 @@ async function resumeParent(agents: AnyRecord, input: ResumeInput): Promise<unkn
       reject(
         new ParentSessionError(
           'parent_unavailable',
-          `恢复业务会话 ${sessionId} 超过 ${timeoutMs}ms；保留请求等待重试`,
+          `恢复父会话 ${sessionId} 超过 ${timeoutMs}ms；保留请求等待重试`,
         ),
       )
     }, timeoutMs)
@@ -125,7 +160,7 @@ async function resumeParent(agents: AnyRecord, input: ResumeInput): Promise<unkn
   })
   const resume = agents.resume
   if (typeof resume !== 'function') {
-    throw new ParentSessionError('parent_unavailable', '宿主没有 agents.resume，无法恢复业务会话')
+    throw new ParentSessionError('parent_unavailable', '宿主没有 agents.resume，无法恢复父会话')
   }
   const pending: unknown = Reflect.apply(resume, agents, [
     { resumeSessionId: sessionId, signal, ...(setup ? { setup } : {}) },
@@ -136,66 +171,307 @@ async function resumeParent(agents: AnyRecord, input: ResumeInput): Promise<unkn
     if (error instanceof ParentSessionError) throw error
     throw new ParentSessionError(
       'parent_unavailable',
-      `恢复业务会话 ${sessionId} 失败：${errorMessage(error)}`,
+      `恢复父会话 ${sessionId} 失败：${errorMessage(error)}`,
     )
   } finally {
     if (timer) clearTimeout(timer)
   }
 }
 
+function permissionService(
+  ctx: AnyRecord,
+): { set(session: unknown, preset: string): void } | undefined {
+  const service = asRecord(serviceOf(ctx, 'permissionPresets'))
+  const set = service?.set
+  if (typeof set !== 'function') return undefined
+  return {
+    set: (session, preset) => {
+      Reflect.apply(set, service, [session, preset])
+    },
+  }
+}
+
+function failureReason(record: AnyRecord | undefined): string {
+  const failure = asRecord(record?.error)
+  if (typeof failure?.message === 'string') return failure.message
+  if (typeof failure?.code === 'string') return failure.code
+  return '宿主未返回 Agent'
+}
+
+export function autoParentSessionId(project: string, workKey: string): string {
+  return `session-fl-parent-${sha256OfText(`${project}\u0000${workKey}`).slice(0, 20)}`
+}
+
 /**
- * 取得业务会话的精确活 Agent：优先复用宿主里已挂载的 Agent；浏览器关闭等导致 Agent
- * 不在时，按会话记录的 preset 走宿主恢复路径。恢复出的句柄由调用方释放。
+ * 解析任务来源的真实父 Agent。业务会话与工具调用来源必须恢复原会话；已知父会话恢复
+ * 失败时保留身份和具体原因。只有完全没有发起会话的工作才按 workKey 自动建立根会话。
  */
+export class ParentSessions {
+  private readonly ctx: AnyRecord
+  private readonly project: string
+  private readonly lineage: SessionLineageStore | undefined
+  private readonly resolveSelection: () => { provider: string; model: string }
+  private readonly timeoutMs: number
+  private readonly pendingWork = new Map<string, Promise<ResolvedParent>>()
+
+  constructor(options: ParentSessionOptions) {
+    this.ctx = options.ctx
+    this.project = options.project
+    this.lineage = options.lineage
+    this.resolveSelection = options.resolveSelection
+    this.timeoutMs = options.timeoutMs ?? 60_000
+  }
+
+  async resolve(request: ParentResolveRequest): Promise<ResolvedParent> {
+    const explicit = request.parentSessionId?.trim()
+    const sourceSessionId =
+      request.source === undefined ? undefined : parseSourceSessionId(request.source)
+    const known = explicit || sourceSessionId
+    if (known) return await this.resolveExisting(known, request.signal, true)
+    const workKey = request.workKey?.trim()
+    if (!workKey) {
+      throw new ParentSessionError(
+        'parent_missing',
+        '这项工作没有可定位的发起会话，也没有工作键；拒绝创建无法归属的顶层角色会话',
+      )
+    }
+    return await this.resolveWorkParent(workKey, request.cwd, request.signal)
+  }
+
+  async resolveExisting(
+    sessionId: string,
+    signal?: AbortSignal,
+    allowUnobservedResume = false,
+  ): Promise<ResolvedParent> {
+    if (!sessionId) {
+      throw new ParentSessionError('parent_missing', '父会话身份为空')
+    }
+    const agents = asRecord(serviceOf(this.ctx, 'agents'))
+    if (!agents || typeof agents.get !== 'function') {
+      throw new ParentSessionError('parent_unavailable', '宿主没有 agents 服务，无法解析父会话')
+    }
+    const live: unknown = Reflect.apply(agents.get, agents, [sessionId])
+    if (live !== undefined && live !== null) return { sessionId, agent: live }
+
+    const controller = asRecord(serviceOf(this.ctx, 'sessionController'))
+    if (typeof controller?.resolveAgent === 'function') {
+      return await this.resolveViaController(controller, sessionId)
+    }
+    return await this.resolveViaResume(agents, sessionId, signal, allowUnobservedResume)
+  }
+
+  private async resolveViaController(
+    controller: AnyRecord,
+    sessionId: string,
+  ): Promise<ResolvedParent> {
+    const resolveAgent = controller.resolveAgent
+    if (typeof resolveAgent !== 'function') {
+      throw new ParentSessionError('parent_unavailable', '宿主没有 sessionController.resolveAgent')
+    }
+    let resolved: unknown
+    try {
+      resolved = await Reflect.apply(resolveAgent, controller, [sessionId])
+    } catch (error) {
+      throw new ParentSessionError(
+        'parent_unavailable',
+        `恢复父会话 ${sessionId} 失败：${errorMessage(error)}`,
+      )
+    }
+    const record = asRecord(resolved)
+    const agent = record?.agent
+    if (agent !== undefined && agent !== null) return { sessionId, agent }
+    throw new ParentSessionError(
+      'parent_unavailable',
+      `父会话 ${sessionId} 当前不可用：${failureReason(record)}；保留请求等待恢复或重试`,
+    )
+  }
+
+  private async resolveViaResume(
+    agents: AnyRecord,
+    sessionId: string,
+    signal: AbortSignal | undefined,
+    allowUnobservedResume: boolean,
+  ): Promise<ResolvedParent> {
+    const observed = await observeParent(
+      this.ctx,
+      sessionId,
+      signal ?? new AbortController().signal,
+    )
+    try {
+      if (observed.header?.id !== undefined && observed.header.id !== sessionId) {
+        throw new ParentSessionError(
+          'parent_mismatch',
+          `父会话身份不一致：期望 ${sessionId}，宿主返回 ${observed.header.id}`,
+        )
+      }
+      if (!allowUnobservedResume && observed.available && observed.header === undefined) {
+        throw new ParentSessionError(
+          'parent_unavailable',
+          `父会话 ${sessionId} 不存在或无法观察；保留请求等待恢复或重试`,
+        )
+      }
+      if (typeof agents.resume !== 'function') {
+        throw new ParentSessionError(
+          'parent_unavailable',
+          `父会话 ${sessionId} 当前没有活 Agent，且宿主不支持 agents.resume；保留请求等待重试`,
+        )
+      }
+      const presets = asRecord(serviceOf(this.ctx, 'agentPresets'))
+      const handle = await resumeParent(agents, {
+        sessionId,
+        signal: signal ?? new AbortController().signal,
+        timeoutMs: this.timeoutMs,
+        setup: resumeSetup(presets, observed.preset),
+      })
+      const agent = asRecord(handle)?.agent
+      if (agent === undefined || agent === null) {
+        throw new ParentSessionError(
+          'parent_unavailable',
+          `宿主恢复了父会话 ${sessionId} 但没有返回 Agent；保留请求等待重试`,
+        )
+      }
+      const owned = ownedHandle(handle)
+      return { sessionId, agent, ...(owned ? { owned } : {}) }
+    } finally {
+      if (observed.dispose) await observed.dispose()
+    }
+  }
+
+  private async resolveWorkParent(
+    workKey: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<ResolvedParent> {
+    const pending = this.pendingWork.get(workKey)
+    if (pending) return await pending
+    const task = this.doResolveWorkParent(workKey, cwd, signal)
+    this.pendingWork.set(workKey, task)
+    try {
+      return await task
+    } finally {
+      if (this.pendingWork.get(workKey) === task) this.pendingWork.delete(workKey)
+    }
+  }
+
+  private async doResolveWorkParent(
+    workKey: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<ResolvedParent> {
+    const recorded = this.lineage?.workParent(workKey)
+    if (recorded) {
+      try {
+        return await this.resolveExisting(recorded.parentSessionId, signal)
+      } catch (error) {
+        if (error instanceof ParentSessionError && error.code === 'parent_unavailable') {
+          throw new ParentSessionError(
+            'parent_unavailable',
+            `工作 ${workKey} 的父会话 ${recorded.parentSessionId} 暂时无法恢复：${error.message}；保留原身份，不新建父会话`,
+          )
+        }
+        throw error
+      }
+    }
+    const sessionId = autoParentSessionId(this.project, workKey)
+    const existing = await this.tryResolveExisting(sessionId, signal)
+    if (existing) {
+      this.lineage?.recordWorkParent({
+        workKey,
+        project: this.project,
+        parentSessionId: existing.sessionId,
+        now: new Date().toISOString(),
+      })
+      return existing
+    }
+    const created = await this.createRoot(sessionId, cwd)
+    this.lineage?.recordWorkParent({
+      workKey,
+      project: this.project,
+      parentSessionId: created.sessionId,
+      now: new Date().toISOString(),
+    })
+    return created
+  }
+
+  private async tryResolveExisting(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<ResolvedParent | null> {
+    try {
+      return await this.resolveExisting(sessionId, signal)
+    } catch (error) {
+      if (error instanceof ParentSessionError && error.code === 'parent_unavailable') return null
+      throw error
+    }
+  }
+
+  private async createRoot(sessionId: string, cwd: string): Promise<ResolvedParent> {
+    const agents = asRecord(serviceOf(this.ctx, 'agents'))
+    const create = agents?.create
+    if (!agents || typeof create !== 'function') {
+      throw new ParentSessionError(
+        'parent_unavailable',
+        '宿主没有 agents.create；无法为无来源工作建立父会话',
+      )
+    }
+    const selection = this.resolveSelection()
+    let handle: unknown
+    try {
+      handle = await Reflect.apply(create, agents, [
+        {
+          sessionId,
+          meta: { cwd },
+          agentOptions: { provider: selection.provider, model: selection.model },
+        },
+      ])
+    } catch (error) {
+      const raced = await this.tryResolveExisting(sessionId)
+      if (raced) return raced
+      throw new ParentSessionError(
+        'parent_unavailable',
+        `建立父会话 ${sessionId} 失败：${errorMessage(error)}`,
+      )
+    }
+    const record = asRecord(handle)
+    const agent = record?.agent
+    if (agent === undefined || agent === null) {
+      throw new ParentSessionError(
+        'parent_unavailable',
+        `宿主建立父会话 ${sessionId} 后没有返回 Agent`,
+      )
+    }
+    const session = asRecord(asRecord(agent)?.session)
+    try {
+      permissionService(this.ctx)?.set(session, 'workspace-write')
+    } catch (error) {
+      throw new ParentSessionError(
+        'parent_unavailable',
+        `父会话 ${sessionId} 建立后无法设置工作区权限：${errorMessage(error)}`,
+      )
+    }
+    const owned = ownedHandle(handle)
+    return { sessionId, agent, ...(owned ? { owned } : {}) }
+  }
+
+  async release(parent: ResolvedParent | null | undefined): Promise<void> {
+    if (!parent?.owned) return
+    await parent.owned.dispose().catch(() => undefined)
+  }
+}
+
+/** 兼容旧调用点：解析一个明确的父会话，不自动建立根会话。 */
 export async function resolveParentAgent(
   ctx: AnyRecord,
   sessionId: string,
   signal: AbortSignal,
   timeoutMs = 60_000,
 ): Promise<ResolvedParent> {
-  if (!sessionId) {
-    throw new ParentSessionError(
-      'parent_missing',
-      '需求来源没有 DSH 业务会话；后台分析与评审必须绑定原业务会话，不能静默创建顶层会话',
-    )
-  }
-  const agents = asRecord(serviceOf(ctx, 'agents'))
-  if (!agents || typeof agents.get !== 'function') {
-    throw new ParentSessionError('parent_unavailable', '宿主没有 agents 服务，无法解析原业务会话')
-  }
-  const live: unknown = Reflect.apply(agents.get, agents, [sessionId])
-  if (live !== undefined && live !== null) return { agent: live }
-  if (typeof agents.resume !== 'function') {
-    throw new ParentSessionError(
-      'parent_unavailable',
-      `原业务会话 ${sessionId} 当前没有活 Agent，且宿主不支持 agents.resume；保留请求等待重试`,
-    )
-  }
-  const observed = await observeParent(ctx, sessionId, signal)
-  try {
-    if (observed.header?.id !== undefined && observed.header.id !== sessionId) {
-      throw new ParentSessionError(
-        'parent_mismatch',
-        `业务会话身份不一致：期望 ${sessionId}，宿主返回 ${observed.header.id}`,
-      )
-    }
-    const presets = asRecord(serviceOf(ctx, 'agentPresets'))
-    const handle = await resumeParent(agents, {
-      sessionId,
-      signal,
-      timeoutMs,
-      setup: resumeSetup(presets, observed.preset),
-    })
-    const agent = asRecord(handle)?.agent
-    if (agent === undefined) {
-      throw new ParentSessionError(
-        'parent_unavailable',
-        `宿主恢复了业务会话 ${sessionId} 但没有返回 Agent；保留请求等待重试`,
-      )
-    }
-    const owned = ownedHandle(handle)
-    return { agent, ...(owned ? { owned } : {}) }
-  } finally {
-    if (observed.dispose) await observed.dispose()
-  }
+  const parents = new ParentSessions({
+    ctx,
+    project: '',
+    agent: {},
+    resolveSelection: () => ({ provider: '', model: '' }),
+    timeoutMs,
+  })
+  return await parents.resolveExisting(sessionId, signal, true)
 }

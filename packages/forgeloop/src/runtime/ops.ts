@@ -1010,6 +1010,9 @@ export class OpsRuntime {
       transcriptPath,
       signal,
       allowTools: OPS_ARTIFACT_TOOL_NAMES,
+      workKey: `ops-event:${event.eventId}`,
+      attempt: attempts + 1,
+      phase: 'ops-diagnosis',
     })
     if (result.status !== 'completed') {
       this.recordDiagnosisError(event, `诊断未完成：${result.reason || result.status}`)
@@ -1390,6 +1393,9 @@ export class OpsRuntime {
         timeoutMs: this.config.agent.timeoutSeconds * 1000,
         transcriptPath: join(evidenceDir, 'interruption-report.jsonl'),
         allowTools: OPS_ARTIFACT_TOOL_NAMES,
+        workKey: `ops-event:${event.eventId}`,
+        attempt: 1,
+        phase: 'ops-interruption',
       })
     } catch (error) {
       this.repo.appendOpsObservation({

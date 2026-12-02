@@ -90,7 +90,7 @@ OpenTelemetry、SigNoz、Alertmanager 等外部工具，也暂缓增强运维 Ag
 
 扫描结果：
 
-- 证据写入 `<recordsRoot>/projects/<project>/ops/monitor/monitor-<时间>.json`（快照＋报告＋会话），
+- 证据写入 `<recordsRoot>/projects/<project>/ops/monitor/monitor-<时间>.json`（快照＋报告＋父/子会话），
   每个新事件另有 `ops/<事件>/monitor-<时间>.json`（该问题的诊断与来源）。
 - `runtime_meta` 写 `ops_monitor_at`（到期判定）与 `ops_monitor_last`
   （时间、状态、摘要、主机指标、来源计数、问题数、错误与 `collection.errors`）。
@@ -293,7 +293,9 @@ OpenTelemetry、SigNoz、Alertmanager 等外部工具，也暂缓增强运维 Ag
 
 证据目录：
 
-- `<recordsRoot>/projects/<project>/ops/monitor/`：`monitor-<时间>.json`（快照、报告、会话）与同名 `.jsonl` 轨迹。
+- `<recordsRoot>/projects/<project>/ops/monitor/`：`monitor-<时间>.json`（快照、报告、父/子会话）与同名 `.jsonl` 轨迹。
+- 定时运维没有发起会话：协调器按事件/扫描的稳定工作键建立并持久化根父会话，再派发运维原生子 Agent；
+  诊断与中断报告保存子会话 ID，重复 tick/领取复用同一工作父会话。
 - `<recordsRoot>/projects/<project>/ops/<事件>/`：`check-<n>.log`、`monitor-<时间>.json`、
   `diagnosis-<n>.json(l)`、`action-<n>.log`、`recovery-<n>.log`、`interruption-report.jsonl`
   与 `interruption-<attempt>.json`。

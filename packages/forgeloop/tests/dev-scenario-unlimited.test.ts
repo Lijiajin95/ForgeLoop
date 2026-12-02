@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os'
 import { controlAwareFormalTest, registerSmokeControl } from './control-fixture.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig, type RawConfig } from '../src/config.js'
-import {
-  AgentRunner,
-  type AgentOpenRequest,
-  type AgentRunRequest,
-  type AgentRunResult,
+import type {
+  AgentOpenRequest,
+  AgentRunRequest,
+  AgentRunResult,
+  AgentSession,
+  AgentTurnRequest,
 } from '../src/runtime/agent-runner.js'
 import { COMMITTED } from '../src/domain/status.js'
 import {
@@ -239,6 +240,96 @@ function devHost(options: {
   return { ctx, turns, attempts: () => taskAttempts }
 }
 
+/** 研发会话适配脚本化宿主：保留回合超时、取消与轨迹，不改变业务流水线。 */
+function nativeDevRunner(host: ReturnType<typeof devHost>): {
+  open(request: AgentOpenRequest): Promise<AgentSession>
+  resume(request: AgentOpenRequest): Promise<AgentSession>
+} {
+  const sessionFor = (request: AgentOpenRequest): AgentSession => {
+    let agent: Record<string, unknown> | undefined
+    return {
+      sessionId: request.sessionId ?? 'session-fl-dev-scenario',
+      async send(turn: AgentTurnRequest): Promise<AgentRunResult> {
+        if (!agent) {
+          const handle = (await host.ctx.agents.create({
+            sessionId: request.sessionId,
+            meta: { cwd: request.cwd },
+          })) as { agent: Record<string, unknown> }
+          agent = handle.agent
+        }
+        const target = agent
+        let timedOut = false
+        let aborted = false
+        const timer =
+          (turn.timeoutMs ?? -1) > 0
+            ? setTimeout(() => {
+                timedOut = true
+                ;(target.cancel as () => void)()
+              }, turn.timeoutMs)
+            : undefined
+        const onAbort = (): void => {
+          aborted = true
+          ;(target.cancel as () => void)()
+        }
+        turn.signal?.addEventListener('abort', onAbort, { once: true })
+        try {
+          ;(target.followup as (message: unknown) => void)({
+            id: 'test-turn',
+            role: 'user',
+            content: [{ type: 'text', text: turn.prompt }],
+          })
+          await (target.whenIdle as () => Promise<void>)()
+        } finally {
+          if (timer) clearTimeout(timer)
+          turn.signal?.removeEventListener('abort', onAbort)
+        }
+        const session = target.session as {
+          seq: number
+          snapshotEvents(from: number, to: number): Array<Record<string, unknown>>
+        }
+        const events = session.snapshotEvents(0, session.seq)
+        const text = events
+          .filter((event) => event.type === 'assistant/message')
+          .map((event) => {
+            const data = event.data as { message?: { content?: Array<{ text?: string }> } }
+            return (data.message?.content ?? []).map((part) => part.text ?? '').join('')
+          })
+          .join('\n')
+        const end = [...events].reverse().find((event) => event.type === 'turn/end')
+        const reason = (end?.data as { reason?: { kind?: string } } | undefined)?.reason?.kind
+        const status = timedOut
+          ? 'timeout'
+          : aborted
+            ? 'aborted'
+            : reason === 'completed' && text
+              ? 'completed'
+              : 'error'
+        return {
+          status,
+          text,
+          sessionId: request.sessionId ?? 'session-fl-dev-scenario',
+          reason:
+            status === 'timeout'
+              ? `Agent 回合超过 ${Math.round((turn.timeoutMs ?? 0) / 1000)} 秒上限，已取消`
+              : status === 'aborted'
+                ? 'Agent 回合因停止请求被取消；回合未正常完成'
+                : '',
+          transcriptPath: turn.transcriptPath,
+          durationMs: 0,
+          toolCalls: [],
+        }
+      },
+      async close() {
+        // 脚本化宿主不持有额外资源。
+      },
+    }
+  }
+  return {
+    open: async (request) => sessionFor(request),
+    resume: async (request) => sessionFor(request),
+  }
+}
+
 /** 非研发身份：产品分析、测试方案、工具执行与业务验收都用确定性脚本回答。 */
 function otherRoles(runtimeOf: () => ForgeLoopRuntime): AgentLike {
   const reply = (
@@ -335,7 +426,7 @@ function makeRuntime(
     },
     project,
   )
-  const real = new AgentRunner({ ctx: host.ctx as never, agent: config.agent })
+  const real = nativeDevRunner(host)
   const holder: { current?: ForgeLoopRuntime } = {}
   const fake = otherRoles(() => holder.current!)
   const runner: AgentLike = {

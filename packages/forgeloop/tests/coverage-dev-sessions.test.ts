@@ -156,8 +156,36 @@ describe('dev session registry edge paths', () => {
     expect(result).toMatchObject({
       ok: false,
       state: 'unavailable',
-      detail: expect.stringContaining('宿主不支持恢复研发会话'),
+      detail: expect.stringContaining('宿主没有原生子 Agent 续发入口'),
     })
+  })
+
+  it('hands a historical top-level session to a new native child in the same workspace', async () => {
+    submit()
+    const legacyWorkspace = join(root, 'legacy-workspace')
+    repo.upsertDevSession({
+      sessionId: 'session-fl-dev-legacy',
+      project: 'demo',
+      workspace: legacyWorkspace,
+      now: NOW,
+      sessionKind: 'legacy',
+    })
+    bind('req-1', 1, 'session-fl-dev-legacy')
+    let opened: string | undefined
+    registry = buildRegistry(async (request) => {
+      opened = request.sessionId
+      return session(request.sessionId)
+    })
+    const result = await acquire('req-1')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.sessionId).not.toBe('session-fl-dev-legacy')
+    expect(opened).toBe(result.sessionId)
+    expect(result.workspace).toBe(legacyWorkspace)
+    expect(prepareCalls).toBe(0)
+    expect(repo.devSession('session-fl-dev-legacy')).not.toBeNull()
+    expect(repo.devSession(result.sessionId)?.handoffFrom).toBe('session-fl-dev-legacy')
+    expect(repo.requirementDevSession('req-1', 1)?.sessionId).toBe(result.sessionId)
   })
 
   it('refuses to silently switch away from a missing bound session', async () => {

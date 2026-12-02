@@ -99,9 +99,9 @@
       {
         "file": "agent-runner.ts",
         "kind": "setInterval",
-        "count": 2,
-        "purpose": "回合活动快照与空闲看门狗计时",
-        "bound": "随回合结束清理；回合本身受 agent.timeoutSeconds 与 agent.idleTimeoutSeconds 约束"
+        "count": 3,
+        "purpose": "回合活动快照与宿主无事件订阅时的轮询兜底",
+        "bound": "活动快照与轮询随回合结束清理；回合本身受 agent.timeoutSeconds 与 agent.idleTimeoutSeconds 约束，超限即中断子会话"
       },
       {
         "file": "log.ts",
@@ -124,6 +124,28 @@
         "purpose": "外部 CI 检查轮询",
         "bound": "以 ci.timeoutSeconds 为截止时间，最多 ceil(timeoutSeconds / pollSeconds) + 1 次"
       }
+    ]
+  },
+  "subagent_surface": {
+    "provider": "spawn",
+    "delivery": "caller",
+    "auto_parent_prefix": "session-fl-parent-",
+    "source_prefixes": [
+      "dsh-session:",
+      "web-decision:",
+      "dsh-tool:"
+    ],
+    "presets": {
+      "product": "forgeloop-product",
+      "review": "forgeloop-review",
+      "router": "forgeloop-router",
+      "verify": "forgeloop-verify",
+      "ops": "forgeloop-ops",
+      "dev": "standard"
+    },
+    "tables": [
+      "work_parents",
+      "session_links"
     ]
   }
 }

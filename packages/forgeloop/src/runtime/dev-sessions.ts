@@ -70,11 +70,16 @@ export class DevSessionRegistry {
     return this.live.get(sessionId)
   }
 
-  private async sessionFor(sessionId: string, workspace: string): Promise<AgentSession> {
+  private async sessionFor(
+    sessionId: string,
+    workspace: string,
+    requirementSource?: string,
+    parentSessionId?: string,
+  ): Promise<AgentSession> {
     const existing = this.live.get(sessionId)
     if (existing) return existing
     if (!this.deps.resumeAgent) {
-      throw new Error('宿主不支持恢复研发会话（agents.resume）；不能新建同名会话冒充恢复')
+      throw new Error('宿主没有原生子 Agent 续发入口；不能新建同名会话冒充恢复')
     }
     let resumed: AgentSession | undefined
     try {
@@ -84,12 +89,22 @@ export class DevSessionRegistry {
         permission: 'workspace-write',
         tools: 'default',
         cwd: workspace,
+        ...(parentSessionId ? { parentSessionId } : {}),
+        ...(requirementSource ? { source: requirementSource } : {}),
+        workKey: `dev-session:${sessionId}`,
       })
     } catch (error) {
       throw new Error(
         `研发会话 ${sessionId} 无法从宿主恢复：${errorMessage(error)}；记录与工作区保留，不冒充恢复`,
         { cause: error },
       )
+    }
+    await resumed.ensureReady?.()
+    if (resumed.parentSessionId) {
+      this.deps.repo.updateDevSession(sessionId, {
+        parentSessionId: resumed.parentSessionId,
+        updatedAt: this.deps.now(),
+      })
     }
     this.live.set(sessionId, resumed)
     return resumed
@@ -120,6 +135,9 @@ export class DevSessionRegistry {
   ): Promise<AcquireDevSessionResult> {
     const record = this.deps.repo.devSession(input.sessionId)
     const recover = input.allowRebind === true
+    if (record && record.sessionKind === 'legacy') {
+      return await this.handoffLegacy(input, record)
+    }
     if (!record) {
       if (input.binding && !recover) {
         return {
@@ -154,6 +172,26 @@ export class DevSessionRegistry {
       ...input,
       selectedBy: 'recovery',
       reason: reason.length > 500 ? reason.slice(0, 500) : reason,
+    })
+  }
+
+  private async handoffLegacy(
+    input: AcquireRequest & {
+      binding: RequirementDevSessionRecord | null
+      sessionId: string
+      selectedBy: string
+      reason: string
+    },
+    record: { workspace: string },
+  ): Promise<AcquireDevSessionResult> {
+    const reason = `历史顶层研发会话 ${input.sessionId} 保留原身份；在父会话下建立新的原生子 Agent，工作区与候选继续沿用`
+    return await this.createFresh({
+      ...input,
+      selectedBy: 'recovery',
+      reason,
+      workspace: record.workspace,
+      handoffFrom: input.sessionId,
+      reuseWorkspace: true,
     })
   }
 
@@ -204,7 +242,13 @@ export class DevSessionRegistry {
         reason: input.reason,
         now,
       })
-      const session = await this.sessionFor(input.sessionId, input.workspace)
+      const requirement = this.deps.repo.getRequirement(input.reqId)
+      const session = await this.sessionFor(
+        input.sessionId,
+        input.workspace,
+        requirement?.source,
+        this.deps.repo.devSession(input.sessionId)?.parentSessionId,
+      )
       return {
         ok: true,
         session,
@@ -234,16 +278,31 @@ export class DevSessionRegistry {
     reason: string
     requestId: string
     signal: AbortSignal
+    workspace?: string | undefined
+    handoffFrom?: string | undefined
+    reuseWorkspace?: boolean | undefined
   }): Promise<AcquireDevSessionResult> {
     const sessionId = `session-fl-dev-${randomUUID()}`
-    const workspace = devSessionWorkspaceDir(this.deps.config, sessionId)
+    const workspace = input.workspace ?? devSessionWorkspaceDir(this.deps.config, sessionId)
     try {
-      const prepared = await this.deps.executionDev.prepareDevWorkspace(workspace)
+      const prepared = input.reuseWorkspace
+        ? {
+            baselineCommit:
+              this.deps.repo.requirementDevSession(input.reqId, input.requirementVersion)
+                ?.baselineCommit ?? (await this.deps.executionDev.workspaceStatus(workspace)).head,
+            snapshotCommit:
+              this.deps.repo.requirementDevSession(input.reqId, input.requirementVersion)
+                ?.snapshotCommit ?? (await this.deps.executionDev.workspaceStatus(workspace)).head,
+            workspace,
+          }
+        : await this.deps.executionDev.prepareDevWorkspace(workspace)
       this.deps.repo.upsertDevSession({
         sessionId,
         project: this.deps.config.project,
         workspace,
         now: this.deps.now(),
+        sessionKind: 'native',
+        ...(input.handoffFrom ? { handoffFrom: input.handoffFrom } : {}),
       })
       if (!this.deps.repo.leaseDevSession(sessionId, input.requestId, this.deps.now())) {
         throw new Error(`新建研发会话 ${sessionId} 后无法占用`)
@@ -259,6 +318,7 @@ export class DevSessionRegistry {
         reason: input.reason,
         now: this.deps.now(),
       })
+      const requirement = this.deps.repo.getRequirement(input.reqId)
       const session = await this.deps.openAgent({
         role: AGENT_DEV,
         cwd: workspace,
@@ -266,7 +326,16 @@ export class DevSessionRegistry {
         tools: 'default',
         sessionId,
         reqId: input.reqId,
+        workKey: `dev-session:${sessionId}`,
+        ...(requirement?.source ? { source: requirement.source } : {}),
       })
+      await session.ensureReady?.()
+      if (session.parentSessionId) {
+        this.deps.repo.updateDevSession(sessionId, {
+          parentSessionId: session.parentSessionId,
+          updatedAt: this.deps.now(),
+        })
+      }
       this.live.set(sessionId, session)
       return {
         ok: true,
@@ -341,6 +410,7 @@ export class DevSessionRegistry {
       lastReqId: input.reqId,
       state: 'idle',
       leaseRequestId: '',
+      ...(input.session.parentSessionId ? { parentSessionId: input.session.parentSessionId } : {}),
       updatedAt: now,
     })
     this.deps.repo.releaseRequirementDevSession(input.reqId, input.requirementVersion, now)

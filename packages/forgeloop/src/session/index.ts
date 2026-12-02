@@ -15,7 +15,7 @@ import {
 import {
   presetRegistryOf,
   registerForgeLoopPreset,
-  registerForgeLoopProductPreset,
+  registerForgeLoopSubagentPresets,
   type PresetRegistration,
 } from './preset.js'
 
@@ -141,7 +141,7 @@ export function installSessionSurface(
   let cancelled = false
   let presetDispose: (() => Promise<void>) | undefined
   let productPresetDispose: (() => Promise<void>) | undefined
-  const productReady = registerForgeLoopProductPreset(ctx, log).then(async (result) => {
+  const subagentReady = registerForgeLoopSubagentPresets(ctx, log).then(async (result) => {
     if (result.ok && result.dispose) {
       if (cancelled) await result.dispose()
       else productPresetDispose = result.dispose
@@ -174,7 +174,7 @@ export function installSessionSurface(
         }
       }
       await ready.catch(() => undefined)
-      await productReady.catch(() => undefined)
+      await subagentReady.catch(() => undefined)
       await presetDispose?.().catch(() => undefined)
       presetDispose = undefined
       await productPresetDispose?.().catch(() => undefined)

@@ -457,10 +457,44 @@ CREATE TABLE IF NOT EXISTS dev_sessions (
     summary_path TEXT NOT NULL DEFAULT '',
     last_req_id TEXT NOT NULL DEFAULT '',
     lease_request_id TEXT NOT NULL DEFAULT '',
+    session_kind TEXT NOT NULL DEFAULT 'legacy',
+    parent_session_id TEXT NOT NULL DEFAULT '',
+    handoff_from TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS dev_sessions_by_project ON dev_sessions(project, state, updated_at);
+
+CREATE TABLE IF NOT EXISTS work_parents (
+    work_key TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_parents_by_parent ON work_parents(parent_session_id);
+
+CREATE TABLE IF NOT EXISTS session_links (
+    child_session_id TEXT PRIMARY KEY,
+    parent_session_id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    role TEXT NOT NULL,
+    req_id TEXT NOT NULL DEFAULT '',
+    requirement_version INTEGER NOT NULL DEFAULT 0,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    phase TEXT NOT NULL DEFAULT '',
+    work_key TEXT NOT NULL DEFAULT '',
+    candidate_sha256 TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    transcript_path TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    settled_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS session_links_by_parent ON session_links(parent_session_id, created_at);
+CREATE INDEX IF NOT EXISTS session_links_by_work ON session_links(work_key, attempt);
 
 CREATE TABLE IF NOT EXISTS requirement_dev_sessions (
     req_id TEXT NOT NULL,
@@ -970,6 +1004,9 @@ export class Database {
       ensureColumn(handle, 'requirement_reviews', 'child_session_id', "TEXT NOT NULL DEFAULT ''")
       ensureColumn(handle, 'library_rebuilds', 'pid', 'INTEGER NOT NULL DEFAULT 0')
       ensureColumn(handle, 'library_rebuilds', 'batch_log_json', "TEXT NOT NULL DEFAULT '[]'")
+      ensureColumn(handle, 'dev_sessions', 'session_kind', "TEXT NOT NULL DEFAULT 'legacy'")
+      ensureColumn(handle, 'dev_sessions', 'parent_session_id', "TEXT NOT NULL DEFAULT ''")
+      ensureColumn(handle, 'dev_sessions', 'handoff_from', "TEXT NOT NULL DEFAULT ''")
     }
     return new Database(handle, path)
   }
