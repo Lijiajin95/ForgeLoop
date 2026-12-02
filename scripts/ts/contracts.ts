@@ -384,6 +384,14 @@ function checkUiSurface(contract: any): void {
   if (endpoints.length === 0) fail('BOARD_ENDPOINTS 不能为空')
   if (new Set(endpoints).size !== endpoints.length) fail('BOARD_ENDPOINTS 存在重复项')
   if (!endpoints.includes('board')) fail('BOARD_ENDPOINTS 必须包含 board 默认端点')
+  const answerEndpoint = ui.clarification_answer_endpoint
+  if (
+    typeof answerEndpoint !== 'string' ||
+    !endpoints.includes(answerEndpoint) ||
+    !client.includes(`read('${answerEndpoint}',`)
+  ) {
+    fail('ui_surface.clarification_answer_endpoint 必须连接客户端与注册的看板端点')
+  }
   for (const endpoint of endpoints) {
     if (!/^[a-z][a-z0-9_-]*$/.test(endpoint)) fail(`BOARD_ENDPOINTS 端点名不合法：${endpoint}`)
   }

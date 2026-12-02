@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { SessionIntake } from '../src/session/intake.js'
+import { createScopedBoardFetch } from '../src/runtime/board-route.js'
+import { Coordinator } from '../src/runtime/coordinator.js'
 import { resolveConfig } from '../src/config.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
@@ -144,6 +146,131 @@ function fakeSession() {
     },
   }
 }
+
+function webReplies(runtime: ForgeLoopRuntime) {
+  const coordinator = new Coordinator({ runtime, pollSeconds: 1 })
+  const fetch = createScopedBoardFetch(async () => ({
+    runtime,
+    config: runtime.config,
+    coordinator,
+  }))
+  return (body: Record<string, unknown>) =>
+    fetch(
+      new Request('http://localhost/api/forgeloop/board', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint: 'answer-clarification', sessionId: SESSION, ...body }),
+      }),
+    )
+}
+
+describe('inline answers in the authenticated business conversation', () => {
+  it('reads stable open question targets and records only the chosen answer', async () => {
+    const { runtime } = makeHarness([TWO_QUESTIONS, PARTIAL_Q2])
+    try {
+      const reqId = submit(runtime)
+      await runtime.analyzeRequirement(reqId)
+      const post = webReplies(runtime)
+      const view = await post({ endpoint: 'session' })
+      expect(await view.json()).toMatchObject({
+        ok: true,
+        value: {
+          pendingClarifications: [
+            {
+              reqId,
+              requirementVersion: 1,
+              questionIds: ['Q1-1', 'Q1-2'],
+              questions: ['是否包含已取消订单？', '取消订单是否按取消时间筛选？'],
+            },
+          ],
+        },
+      })
+      const body = { reqId, questionId: 'Q1-2', requirementVersion: 1, answer: '按取消时间筛选' }
+      const result = await post({ ...body, by: 'spoofed-owner' })
+      expect(result.status).toBe(200)
+      expect(await result.json()).toMatchObject({ ok: true, value: { answeredVersion: 2 } })
+      expect(runtime.repo.clarificationAnswers(reqId)).toEqual([
+        expect.objectContaining({
+          questionId: 'Q1-2',
+          answer: '按取消时间筛选',
+          answeredVersion: 2,
+        }),
+      ])
+      expect(runtime.repo.getRequirement(reqId)?.versions.at(-1)?.revisedBy).toBe('owner')
+      const updated = await post({ endpoint: 'session' })
+      expect(await updated.json()).toMatchObject({
+        ok: true,
+        value: {
+          pendingClarifications: [{ reqId, requirementVersion: 2, questionIds: ['Q1-1'] }],
+          latestInlineReply: { question: '取消订单是否按取消时间筛选？', answer: '按取消时间筛选' },
+        },
+      })
+      expect((await post(body)).status).toBe(200)
+      expect((await post({ ...body, answer: '按创建时间' })).status).toBe(409)
+      expect(runtime.repo.latestVersionNumber(reqId)).toBe(2)
+      expect(runtime.repo.clarificationAnswers(reqId)).toHaveLength(1)
+    } finally {
+      runtime.close()
+    }
+  })
+
+  it('rejects empty, stale, unrelated-session and unknown-question submissions before writing', async () => {
+    const { runtime } = makeHarness([TWO_QUESTIONS])
+    try {
+      const reqId = submit(runtime)
+      await runtime.analyzeRequirement(reqId)
+      const post = webReplies(runtime)
+      const body = { reqId, questionId: 'Q1-1', requirementVersion: 1, answer: '包含已取消订单' }
+      expect((await post({ ...body, answer: '  ' })).status).toBe(400)
+      expect((await post({ ...body, requirementVersion: 2 })).status).toBe(409)
+      expect((await post({ ...body, sessionId: 'another-session' })).status).toBe(404)
+      expect((await post({ ...body, questionId: 'Q9-9' })).status).toBe(409)
+      expect(runtime.repo.clarificationAnswers(reqId)).toEqual([])
+      expect(runtime.repo.latestVersionNumber(reqId)).toBe(1)
+    } finally {
+      runtime.close()
+    }
+  })
+
+  it('accepts only one answer when two requests target the same requirement version', async () => {
+    const { runtime } = makeHarness([TWO_QUESTIONS, KEEP_OPEN])
+    try {
+      const reqId = submit(runtime)
+      await runtime.analyzeRequirement(reqId)
+      const post = webReplies(runtime)
+      const body = { reqId, requirementVersion: 1 }
+      const [first, second] = await Promise.all([
+        post({ ...body, questionId: 'Q1-1', answer: '包含已取消订单' }),
+        post({ ...body, questionId: 'Q1-2', answer: '按取消时间筛选' }),
+      ])
+      expect([first.status, second.status].sort()).toEqual([200, 409])
+      expect(runtime.repo.latestVersionNumber(reqId)).toBe(2)
+      expect(runtime.repo.clarificationAnswers(reqId)).toHaveLength(1)
+    } finally {
+      runtime.close()
+    }
+  })
+
+  it('preserves one saved answer when reanalysis fails and a browser retries', async () => {
+    const { runtime } = makeHarness([TWO_QUESTIONS])
+    try {
+      const reqId = submit(runtime)
+      await runtime.analyzeRequirement(reqId)
+      const post = webReplies(runtime)
+      const body = { reqId, questionId: 'Q1-1', requirementVersion: 1, answer: '包含已取消订单' }
+      const result = await post(body)
+      expect(result.status).toBe(200)
+      expect(await result.json()).toMatchObject({
+        ok: true,
+        value: { answeredVersion: 2, analysisFailed: true },
+      })
+      expect((await post(body)).status).toBe(200)
+      expect(runtime.repo.clarificationAnswers(reqId)).toHaveLength(1)
+      expect(runtime.repo.latestVersionNumber(reqId)).toBe(2)
+    } finally {
+      runtime.close()
+    }
+  })
+})
 
 describe('per-question clarification binding', () => {
   it('binds an answer to one question and keeps the other open', async () => {
