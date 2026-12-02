@@ -596,7 +596,11 @@ function makeRuntime(
       autonomy: {
         enabled: true,
         allowCodeCommit: autonomy.allowCodeCommit ?? true,
-        commitCheckCommand: autonomy.commitCheckCommand ?? ['node', '-e', 'process.exit(0)'],
+        commitCheckCommand: autonomy.commitCheckCommand ?? [
+          'node',
+          '-e',
+          'console.log("full-suite")',
+        ],
       },
     },
     project,
@@ -836,7 +840,7 @@ describe('continuous four-Agent flow', () => {
 
   it('blocks without committing when the configured commit check fails', async () => {
     runtime.close()
-    runtime = makeRuntime(fakeRunner(), { commitCheckCommand: ['node', '-e', 'process.exit(1)'] })
+    runtime = makeRuntime(fakeRunner(), { commitCheckCommand: ['node', '-e', 'process.exit(2)'] })
     const submitted = runtime.submit({
       text: '实现一个可验证的小功能',
       by: 'owner',

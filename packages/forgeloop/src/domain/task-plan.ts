@@ -279,6 +279,10 @@ function parseTechnicalSolution(value: unknown): TechnicalSolution {
   }
 }
 
+function sameArgv(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((part, index) => part === right[index])
+}
+
 export function parseTaskPlanDraft(
   raw: unknown,
   context: {
@@ -287,6 +291,7 @@ export function parseTaskPlanDraft(
     planVersion: number
     requirementVersion: number
     now: string
+    fullSuiteCommand?: readonly string[]
   },
 ): TaskPlan {
   let payload = raw
@@ -340,6 +345,19 @@ export function parseTaskPlanDraft(
         : { covers: normalizeCovers(toStringList(task.covers, 'covers', true)) }),
     } satisfies PlannedTask
   })
+  const fullSuite = (context.fullSuiteCommand ?? [])
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+  if (fullSuite.length > 0) {
+    for (const task of tasks) {
+      const command = task.testCommand.map((part) => part.trim())
+      if (sameArgv(command, fullSuite)) {
+        throw new MalformedError(
+          `任务 ${task.taskId} 的测试命令等于提交门全量命令 ${JSON.stringify(fullSuite)}；研发阶段只能跑定向测试，全量命令只在提交门执行`,
+        )
+      }
+    }
+  }
   const solution =
     data.technical_solution === undefined
       ? undefined

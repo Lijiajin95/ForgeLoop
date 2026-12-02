@@ -1844,6 +1844,7 @@ describe('verification check registry', () => {
     const plan = parseRequirementVerificationPlan(normalized)
     const registry = new VerificationCheckRegistry({
       ctx: {},
+      config: { autonomy: { commitCheckCommand: [] }, logging: { level: 'info' } } as never,
       formalTest: options.formalTest ?? runFormalTest,
       now: () => '2026-10-31T03:00:00.000Z',
     })

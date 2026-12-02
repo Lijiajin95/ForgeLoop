@@ -242,6 +242,7 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
 
   const checks = new VerificationCheckRegistry({
     ctx: {} as never,
+    config: { autonomy: { commitCheckCommand: [] }, logging: { level: 'info' } } as never,
     formalTest: runFormalTest,
     now: () => NOW,
   })

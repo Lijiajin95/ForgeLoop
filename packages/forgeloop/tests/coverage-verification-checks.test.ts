@@ -95,6 +95,7 @@ interface HarnessOptions {
   signal?: AbortSignal
   reqId?: string
   dir?: string
+  config?: Record<string, unknown>
 }
 
 async function harness(options: HarnessOptions = {}) {
@@ -103,6 +104,10 @@ async function harness(options: HarnessOptions = {}) {
   const formalTest = options.formalTest ?? ((request: TestRunRequest) => testResult(request))
   const registry = new VerificationCheckRegistry({
     ctx: {} as never,
+    config: (options.config ?? {
+      autonomy: { commitCheckCommand: [] },
+      logging: { level: 'info' },
+    }) as never,
     formalTest: formalTest as unknown as typeof runFormalTest,
     now: () => NOW,
   })
@@ -423,5 +428,29 @@ describe('missing verification materials', () => {
     expect(runs[0]?.output).toContain('验证脚本未创建')
     expect(runs[0]?.output).toContain('verification/not-written.js')
     expect(runs[0]?.exitCode).toBe(1)
+  })
+})
+
+describe('verification layer boundary', () => {
+  it('refuses the commit-gate full command while allowing a targeted check', async () => {
+    const config = { autonomy: { commitCheckCommand: ['make', 'commit-check'] } }
+    const full = await harness({
+      plan: planWith('full', { argv: ['make', 'commit-check'] }),
+      config,
+    })
+    const refused = await full.registry.run(full.reqId, 'full')
+    expect(refused.ok).toBe(false)
+    expect(refused.text).toBe(
+      '命令 full 是提交门全量命令，不能在验证阶段执行；请改用定向验收命令。',
+    )
+    expect(full.registry.snapshot(full.reqId, full.handle.token)?.runs).toEqual([])
+
+    const targeted = await harness({
+      plan: planWith('targeted', { argv: ['node', '-e', 'process.exit(0)'] }),
+      config,
+      reqId: 'req-check-targeted',
+    })
+    const ran = await targeted.registry.run(targeted.reqId, 'targeted')
+    expect(ran.ok, ran.text).toBe(true)
   })
 })

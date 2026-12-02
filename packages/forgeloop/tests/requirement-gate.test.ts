@@ -210,7 +210,7 @@ function makeRuntime(runner: AgentLike): ForgeLoopRuntime {
       autonomy: {
         enabled: true,
         allowCodeCommit: true,
-        commitCheckCommand: ['node', '-e', 'process.exit(0)'],
+        commitCheckCommand: ['node', '-e', 'console.log("full-suite")'],
       },
     },
     project,

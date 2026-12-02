@@ -281,6 +281,12 @@ export class AdvancePipeline {
     if (outside.length > 0) {
       return { ok: false, detail: `候选越过活动工程范围：${outside.join('、')}` }
     }
+    const existing = this.deps.repo.commitForCandidate(
+      input.reqId,
+      input.plan.planVersion,
+      input.candidate.candidateSha256,
+    )
+    if (existing) return { ok: true, commitSha: existing.commitSha }
     const commit = await integrateCandidate({
       projectPath: this.deps.config.projectPath,
       candidateDiffPath: input.candidate.diffPath,

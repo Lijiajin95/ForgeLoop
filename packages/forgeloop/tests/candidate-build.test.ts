@@ -326,7 +326,7 @@ function makeRuntime(): ForgeLoopRuntime {
       // 这些用例验证旧的门禁顺序，不让系统准入把来源 test 直接放行。
       autonomy: {
         allowAnySource: false,
-        commitCheckCommand: ['node', '-e', 'process.exit(0)'],
+        commitCheckCommand: ['node', '-e', 'console.log("full-suite")'],
       },
       failureRoundsPerGrant: 3,
       maxVerificationAttempts: 3,

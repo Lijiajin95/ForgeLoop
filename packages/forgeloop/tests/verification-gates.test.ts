@@ -62,6 +62,7 @@ function harness(
   const dir = options.workspace ?? project()
   const registry = new VerificationCheckRegistry({
     ctx: {},
+    config: { autonomy: { commitCheckCommand: [] }, logging: { level: 'info' } } as never,
     formalTest:
       options.formalTest ??
       (async (request) => {

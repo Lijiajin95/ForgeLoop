@@ -93,6 +93,14 @@ function planChecks(plan: VerificationPlan): VerificationCheckPlan[] {
   return plan.scenarios.flatMap((scenario) => scenario.checks ?? [])
 }
 
+function sameArgv(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((part, index) => part === right[index])
+}
+
+function isFullSuiteCommand(argv: readonly string[], fullSuite: readonly string[]): boolean {
+  return fullSuite.length > 0 && sameArgv(argv, fullSuite)
+}
+
 export function verificationMaterialsDigest(workspace: string): string {
   const root = join(workspace, VERIFICATION_MATERIAL_DIR)
   if (!existsSync(root)) return ''
@@ -240,6 +248,12 @@ export class VerificationCheckRegistry {
       return {
         ok: false,
         text: `命令 ${label} 不在当前测试方案中；只能执行方案里已经列出的 label。`,
+      }
+    }
+    if (isFullSuiteCommand(check.argv, this.deps.config.autonomy.commitCheckCommand)) {
+      return {
+        ok: false,
+        text: `命令 ${label} 是提交门全量命令，不能在验证阶段执行；请改用定向验收命令。`,
       }
     }
     const existing = context.runs.get(label)

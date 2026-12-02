@@ -1261,6 +1261,7 @@ export class ExecutionPlan {
           planVersion: this.deps.repo.nextPlanVersion(reqId),
           requirementVersion: requirement.versions.length,
           now: this.deps.now(),
+          fullSuiteCommand: this.deps.config.autonomy.commitCheckCommand,
         })
       } catch (error) {
         lastError = `任务包不合规：${errorMessage(error)}`

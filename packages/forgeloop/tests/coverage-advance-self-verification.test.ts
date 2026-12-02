@@ -15,7 +15,11 @@ import type { Requirement, RequirementAnalysis } from '../src/domain/requirement
 import type { SelfVerificationReport } from '../src/domain/self-verification.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import { COMMITTED, DEVELOPING, VERIFYING } from '../src/domain/status.js'
-import type { RequirementDevSessionRecord, VerificationRecord } from '../src/records/rows.js'
+import type {
+  RequirementCommitRecord,
+  RequirementDevSessionRecord,
+  VerificationRecord,
+} from '../src/records/rows.js'
 import type { AcquireDevSessionResult } from '../src/runtime/dev-sessions.js'
 import type { CandidateFile } from '../src/runtime/integration.js'
 import type { DeliverOutcome } from '../src/runtime/task-delivery.js'
@@ -320,6 +324,13 @@ function makePipeline(
     recordCommit: (record: Record<string, unknown>) => {
       commitRecords.push(record)
     },
+    commitForCandidate: (reqId: string, planVersion: number, candidateSha256: string) =>
+      (commitRecords.find(
+        (record) =>
+          record.requirementId === reqId &&
+          record.planVersion === planVersion &&
+          record.candidateSha256 === candidateSha256,
+      ) as RequirementCommitRecord | undefined) ?? null,
     activeStop: () => null,
     cancellation: () => null,
   }
@@ -1113,5 +1124,14 @@ describe('advance pipeline self verification and dev clarification', () => {
       commitSha,
       at: NOW,
     })
+
+    const again = await pipeline.commitCandidate({
+      reqId: 'req-1',
+      plan,
+      candidate,
+      requirementTitle: '实现改动',
+    })
+    expect(again).toEqual({ ok: true, commitSha })
+    expect(commitRecords).toHaveLength(1)
   })
 })
