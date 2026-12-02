@@ -12398,3 +12398,26 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `job_output` 短轮询无法禁止（`bash` 60 秒自动转后台）；三项都没有在真实模型宿主里演练；
   每候选只跑一次只覆盖已提交候选，提交失败或中断后的重试仍会重新执行全量检查
   （有意不复用失败或中断结果）。
+
+## 363. 独立环境真实需求验证：等待边界、验证分层与回合预算（2026-12-02）
+
+- 环境：隔离 `DSH_HOME`（复制 web profile，替换为候选包 `forgeloop-dsh-0.0.2.tgz`，
+  SHA-256 `05ac3b63f53dade7a9c29ccd64d8e00ef95ae081df4edaa7f893f1116f9612d8`，gitHead `0dec9e2`），
+  临时 Git 项目与临时 records，真实模型 `opencode-go/deepseek-v4.1-flash`；未读写正式 profile、
+  未部署、未 push。
+- 宿主机限制：本机 `sandbox-exec` 返回 `Operation not permitted`，workspace-write 后端不可用。
+  首次演练因此停在 bash 升级审批（`approval/asked` 等待 900 秒后 `cancelled`），需求 blocked。
+  隔离 profile 用 `--patch` 把 workspace-write 预设映射到 danger-full-access 并设
+  `defaultPreset`，仅作用于临时项目；正式环境未改。
+- 完整链路（第三次演练）：需求 `req-20261202111958-be3bc9`，父会话
+  `session-a7d32ea7-d317-4f8b-982e-6e0818a1b19c`，产品分析 `session-fl-product-e0f6de6f…`、
+  评审 `session-fl-product-5726b40f…`、研发 `session-fl-dev-15ffabee…`（4 个回合，最后一次为
+  会话收口 dispose）、验证 `session-fl-verify-e4924599…`（2 个回合）。需求最终 `committed`，
+  提交 `4459eb48d0831849cf98df9011bb35d77e88c40c`，候选 `e8d49861…`。
+- 验证分层：任务测试命令 `["node","--test","test/add.test.js"]` 与提交门 `["npm","test"]` 不同，
+  准入通过；提交门检查日志记录 1 个用例通过；自验证证据 `self-verification-e8d49861….json`
+  记录定向命令、`git status` 与边界值调用。
+- 回合预算（独立演练）：`agent.maxToolCallsPerTurn=2`，需求 `req-20261202112350-63af14` 以
+  `blocked` 结束，原因“技术方案未形成：Agent 回合工具调用 3 次，超过上限 2 次；已取消”。
+- 未验证：验证执行器拒绝全量命令、提交门同候选幂等只有自动化测试，未在真实模型下触发；
+  本机沙箱后端不可用属于环境限制，未据此调整生产权限。
