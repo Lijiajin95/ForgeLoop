@@ -35,6 +35,7 @@ import {
 } from '../domain/errors.js'
 import type { PlanReview } from '../domain/verification.js'
 import type { Repository } from '../records/repository.js'
+import { readPersistedChildEvents, completedTurnText } from './agent-runner.js'
 import type { AgentRunner } from './agent-runner.js'
 import {
   analysisHistoryContext,
@@ -688,6 +689,32 @@ export class ExecutionPlan {
         sessionsDir(this.deps.config),
         `${reqId}-v${analysis.analysisVersion}-review-auto-r${link.attempt}.jsonl`,
       )
+    const persistedText = completedTurnText(readPersistedChildEvents(link.childSessionId))
+    if (persistedText !== undefined) {
+      const draft = parseReviewDraft(persistedText)
+      if (!this.deps.repo.reviews(reqId).some((review) => review.reviewVersion === link.attempt)) {
+        this.deps.repo.recordReview({
+          reqId,
+          reviewVersion: link.attempt,
+          analysisVersion: analysis.analysisVersion,
+          reviewer: 'agent:auto',
+          verdict: draft.verdict,
+          summary: draft.summary,
+          checks: draft.checks,
+          promptVersion: REVIEW_PROMPT_VERSION,
+          childSessionId: link.childSessionId,
+          createdAt: this.deps.now(),
+        })
+      }
+      this.deps.repo.lineage.settleSessionLink({
+        childSessionId: link.childSessionId,
+        state: 'completed',
+        detail: '从已完成的评审子会话日志恢复结果',
+        transcriptPath,
+        now: this.deps.now(),
+      })
+      return true
+    }
     const result = await this.deps.runner.run({
       role: AGENT_PRODUCT,
       cwd: this.deps.config.projectPath,

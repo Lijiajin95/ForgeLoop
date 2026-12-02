@@ -1225,6 +1225,13 @@ function nameFor(role: AgentIdentity, phase: string): string {
   return `forgeloop-${role}${suffix}`.replace(/[^a-z0-9-]/gu, '-').slice(0, 32)
 }
 
+export function completedTurnText(events: readonly AnyRecord[]): string | undefined {
+  const turn = turnEndOf(events)
+  if (turn.kind !== 'completed') return undefined
+  const text = extractAssistantText(events)
+  return text.trim() === '' ? undefined : text
+}
+
 async function readChildEvents(ctx: AnyRecord, childId: string): Promise<readonly AnyRecord[]> {
   const query = asRecord(serviceOf(ctx, 'sessionQuery'))
   const observe = query?.observeSession
@@ -1248,7 +1255,7 @@ async function readChildEvents(ctx: AnyRecord, childId: string): Promise<readonl
 }
 
 /** 宿主重启后子会话不在内存：从 DSH 会话目录读取已落盘事件，供派发标记核对。 */
-function readPersistedChildEvents(childId: string): readonly AnyRecord[] {
+export function readPersistedChildEvents(childId: string): readonly AnyRecord[] {
   if (!/^[A-Za-z0-9_-]+$/u.test(childId)) return []
   const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
   const root = join(home, 'sessions')
