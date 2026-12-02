@@ -84,5 +84,45 @@
   "session_surface": {
     "preset_id": "forgeloop",
     "interception": "agent/pre-step"
+  },
+  "wait_primitives": {
+    "scan_root": "packages/forgeloop/src/runtime",
+    "sites": [
+      {
+        "file": "coordinator.ts",
+        "kind": "setInterval",
+        "count": 6,
+        "purpose": "协调器 tick、看门狗、交付、可靠性采样、运维与 action 心跳",
+        "bound": "每个定时器只做一次有界 tick；执行中的动作由 Agent 超时与看门狗收口，action 结束后清理心跳"
+      },
+      {
+        "file": "agent-runner.ts",
+        "kind": "setInterval",
+        "count": 2,
+        "purpose": "回合活动快照与空闲看门狗计时",
+        "bound": "随回合结束清理；回合本身受 agent.timeoutSeconds 与 agent.idleTimeoutSeconds 约束"
+      },
+      {
+        "file": "log.ts",
+        "kind": "setInterval",
+        "count": 1,
+        "purpose": "日志按天维护与压缩",
+        "bound": "固定维护周期；进程退出时清理"
+      },
+      {
+        "file": "workspace-tenants.ts",
+        "kind": "setInterval",
+        "count": 1,
+        "purpose": "工作区租约对账",
+        "bound": "固定周期只做一次对账；停止时清理"
+      },
+      {
+        "file": "ci-gate.ts",
+        "kind": "sleep-loop",
+        "count": 1,
+        "purpose": "外部 CI 检查轮询",
+        "bound": "以 ci.timeoutSeconds 为截止时间，最多 ceil(timeoutSeconds / pollSeconds) + 1 次"
+      }
+    ]
   }
 }

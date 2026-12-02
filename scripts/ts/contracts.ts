@@ -10,6 +10,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { waitPrimitiveIssues } from '../../packages/forgeloop/src/domain/wait-primitives.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const failures: string[] = []
@@ -458,6 +459,21 @@ const PYTHON_TOOL_REFERENCE_FILES = new Set([
   'scripts/ts/real-self-e2e.ts',
 ])
 
+function checkWaitPrimitives(contract: any): void {
+  const spec = contract.wait_primitives
+  const scanRoot = typeof spec?.scan_root === 'string' ? spec.scan_root : ''
+  if (!scanRoot) {
+    fail('architecture.json 缺少 wait_primitives.scan_root')
+    return
+  }
+  const sources = new Map<string, string>()
+  for (const file of filesUnder(scanRoot)) {
+    const name = relative(join(ROOT, scanRoot), join(ROOT, file)).split(sep).join('/')
+    sources.set(name, readFileSync(join(ROOT, file), 'utf8'))
+  }
+  for (const issue of waitPrimitiveIssues(spec, sources)) fail(issue)
+}
+
 function checkNoPython(): void {
   const files = [
     ...filesUnder('packages/forgeloop/src'),
@@ -486,6 +502,7 @@ function checkArchitecture():
   checkModelSurface(contract)
   checkUiSurface(contract)
   checkSessionSurface(contract)
+  checkWaitPrimitives(contract)
 
   if (!Array.isArray(contract.retired_paths) || contract.retired_paths.length === 0) {
     fail('retired_paths 不能为空')
