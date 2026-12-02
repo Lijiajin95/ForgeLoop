@@ -1,6 +1,5 @@
 import { asRecord } from './domain/json.js'
 import { BUSINESS_CONTEXT_DOC } from './domain/analysis.js'
-import { LIBRARY_MAX_ENTRIES } from './domain/library.js'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { errorMessage } from './domain/errors.js'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -419,7 +418,6 @@ export interface ForgeLoopConfig {
   readonly candidateVersionFile: string
   /** 业务背景文档路径（项目内相对路径）；默认沿用 ForgeLoop 自身布局，可被项目级配置覆盖。 */
   readonly businessContextDoc: string
-  readonly libraryMaxEntries: number
   /** 前端入口文件（项目内相对路径），用于源码摘要比对；空字符串表示不比对。 */
   readonly clientEntryFile: string
   /** 是否允许计划里出现尚不存在的 packages/<name> 包；默认 false（只改已存在的包）。 */
@@ -456,7 +454,6 @@ export interface RawConfig {
   candidateArtifactPath?: string
   candidateVersionFile?: string
   businessContextDoc?: string
-  libraryMaxEntries?: number
   clientEntryFile?: string
   allowNewPackages?: boolean
   engineeringFacts?: string[]
@@ -502,7 +499,6 @@ export const PROJECT_PROFILE_KEYS = [
   'candidateArtifactPath',
   'candidateVersionFile',
   'businessContextDoc',
-  'libraryMaxEntries',
   'clientEntryFile',
   'allowNewPackages',
   'engineeringFacts',
@@ -1403,11 +1399,6 @@ function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig 
     pollSeconds,
     autoAdvance: raw.autoAdvance === true || raw.autoAdvance === undefined,
     autoReview: raw.autoReview !== false,
-    libraryMaxEntries: positiveInteger(
-      raw.libraryMaxEntries,
-      'libraryMaxEntries',
-      LIBRARY_MAX_ENTRIES,
-    ),
     agent: {
       provider: agentProvider,
       model: agentModel,

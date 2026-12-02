@@ -45,7 +45,6 @@ describe('answer write-back', () => {
     })
     const result = writeAnswerDecisions({
       projectPath: root,
-      libraryMaxEntries: 1,
       reqId: 'req-2',
       now: '2026-11-14T00:00:00.000Z',
       answers: [answer],
@@ -63,7 +62,6 @@ describe('answer write-back', () => {
     )
     const input = {
       projectPath: root,
-      libraryMaxEntries: 1,
       now: '2026-11-14T00:00:00.000Z',
       ...answer,
       topic: gap.topic,

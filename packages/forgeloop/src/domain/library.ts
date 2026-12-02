@@ -5,7 +5,6 @@ export const LIBRARY_DOC_DIR = 'docs/product/library'
 
 export const LIBRARY_HEADER = '<!-- library'
 
-export const LIBRARY_MAX_ENTRIES = 1000
 export const LIBRARY_MAX_SUMMARY_CHARS = 240
 export const LIBRARY_MAX_BODY_BYTES = 64 * 1024
 
