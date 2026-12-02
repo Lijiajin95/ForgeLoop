@@ -12786,3 +12786,12 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 安装：`~/.dsh/profiles/web` 热重载（运行身份见 profile）。
 - 仍未验证：“先连接浏览器再断开”的事件级对照；评审自动重试的独立端到端；启动核对在未收口
   子会话上的父会话 resume（inactive context）仍受限。
+
+## 378. 断开客户端后继续执行与刷新侧栏复核（2026-12-03）
+
+- 隔离实测（候选包 `42cede52…`）：连接 GUI 后提交需求，3 秒后关闭浏览器；
+  后台仍完成分析与澄清产出（`plugin:forgeloop/intake`、`analysis`、`clarification-request`），
+  需求进入 `awaiting_clarification`，全程无客户端参与执行。
+- 重新打开页面（刷新）后左侧普通侧栏仍只有业务会话一行（另有客户端「新会话」草稿），
+  子 Agent 不出现在左栏；子会话数 1，需求编号与结果可在原会话回看。
+- 结论：断开客户端后后台继续执行、刷新后侧栏零新增均已实测通过。
