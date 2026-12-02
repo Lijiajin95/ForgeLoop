@@ -18,6 +18,7 @@ describe('configuration defaults', () => {
       timeoutSeconds: -1,
       maxTurnSeconds: -1,
       idleTimeoutSeconds: -1,
+      maxToolCallsPerTurn: -1,
     })
     expect(config.formalTestTimeoutSeconds).toBe(-1)
     expect(config.maxTaskAttempts).toBe(-1)

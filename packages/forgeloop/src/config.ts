@@ -38,6 +38,8 @@ export interface AgentConfig {
   readonly maxTurnSeconds?: number
   /** 回合连续无新进展的上限；超时取消；-1 表示不启用看门狗。 */
   readonly idleTimeoutSeconds?: number
+  /** 单个回合的工具调用上限；超过即取消；-1 表示不限。 */
+  readonly maxToolCallsPerTurn?: number
 }
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const
@@ -1414,6 +1416,11 @@ function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig 
       idleTimeoutSeconds: limitNumber(
         raw.agent?.idleTimeoutSeconds,
         'agent.idleTimeoutSeconds',
+        -1,
+      ),
+      maxToolCallsPerTurn: limitInteger(
+        raw.agent?.maxToolCallsPerTurn,
+        'agent.maxToolCallsPerTurn',
         -1,
       ),
     },

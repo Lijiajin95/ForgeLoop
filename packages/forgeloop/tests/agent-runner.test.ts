@@ -10,12 +10,13 @@ function event(type: string, data: unknown) {
 
 function fakeContext(options: {
   events: unknown[]
-  behavior?: 'complete' | 'hang' | 'throw'
+  behavior?: 'complete' | 'hang' | 'throw' | 'manual'
   onCancel?: () => void
   onMount?: (id: string) => void
   onDeny?: (names: string[]) => void
 }) {
   let cancelled = false
+  let release: (() => void) | undefined
   const agent = {
     id: 'session-fake',
     session: {
@@ -29,6 +30,11 @@ function fakeContext(options: {
     followup: vi.fn(),
     whenIdle: () => {
       if (options.behavior === 'throw') return Promise.reject(new Error('boom'))
+      if (options.behavior === 'manual') {
+        return new Promise<void>((resolve) => {
+          release = resolve
+        })
+      }
       if (options.behavior === 'hang') {
         return new Promise<void>((resolve) => {
           setTimeout(() => resolve(), 60_000).unref?.()
@@ -49,6 +55,7 @@ function fakeContext(options: {
     },
   }
   return {
+    release: () => release?.(),
     ctx: {
       agents: {
         create: async (createOptions: Record<string, unknown>) => {
@@ -217,6 +224,78 @@ describe('AgentRunner result extraction', () => {
         agent: { provider: 'x', model: 'y', timeoutSeconds: 60 },
       }).resolveSelection(),
     ).toEqual({ provider: 'x', model: 'y' })
+  })
+})
+
+describe('AgentRunner tool-call budget', () => {
+  function budgetEvents(): unknown[] {
+    return [
+      event('turn/start', { turn: 1 }),
+      event('tool/call', { name: 'bash' }),
+      event('tool/call', { name: 'bash' }),
+      event('tool/call', { name: 'bash' }),
+      event('assistant/message', { message: { content: [{ type: 'text', text: 'done' }] } }),
+      event('turn/end', { reason: { kind: 'completed' } }),
+    ]
+  }
+
+  it('fails a turn that exceeds the tool-call budget and keeps the count', async () => {
+    const { ctx } = fakeContext({ events: budgetEvents() })
+    const runner = new AgentRunner({
+      ctx: ctx as never,
+      agent: { provider: '', model: '', timeoutSeconds: 60, maxToolCallsPerTurn: 2 },
+    })
+    const result = await runner.run(request())
+    expect(result.status).toBe('error')
+    expect(result.reason).toBe('Agent 回合工具调用 3 次，超过上限 2 次；已取消')
+    expect(result.toolCalls).toEqual(['bash', 'bash', 'bash'])
+  })
+
+  it('fails a session turn that exceeds the budget and allows an unlimited default', async () => {
+    const over = fakeContext({ events: budgetEvents() })
+    const runner = new AgentRunner({
+      ctx: over.ctx as never,
+      agent: { provider: '', model: '', timeoutSeconds: 60, maxToolCallsPerTurn: 2 },
+    })
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-agent-'))
+    const session = await runner.open({ role: 'dev', cwd: dir, permission: 'workspace-write' })
+    const failed = await session.send({
+      prompt: 'p',
+      timeoutMs: 5_000,
+      transcriptPath: join(dir, 'session.jsonl'),
+    })
+    expect(failed.status).toBe('error')
+    expect(failed.reason).toContain('超过上限 2 次')
+
+    const unlimited = fakeContext({ events: budgetEvents() })
+    const free = new AgentRunner({
+      ctx: unlimited.ctx as never,
+      agent: { provider: '', model: '', timeoutSeconds: 60, maxToolCallsPerTurn: -1 },
+    })
+    const passed = await free.run(request())
+    expect(passed.status).toBe('completed')
+  })
+
+  it('cancels the turn as soon as the budget is crossed', async () => {
+    vi.useFakeTimers()
+    const cancelled: string[] = []
+    const fake = fakeContext({
+      events: budgetEvents(),
+      behavior: 'manual',
+      onCancel: () => cancelled.push('cancel'),
+    })
+    const runner = new AgentRunner({
+      ctx: fake.ctx as never,
+      agent: { provider: '', model: '', timeoutSeconds: 60, maxToolCallsPerTurn: 1 },
+    })
+    const pending = runner.run(request())
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(cancelled).toEqual(['cancel'])
+    fake.release()
+    const result = await pending
+    expect(result.status).toBe('error')
+    expect(result.reason).toContain('超过上限 1 次')
+    vi.useRealTimers()
   })
 })
 

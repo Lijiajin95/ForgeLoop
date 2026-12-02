@@ -253,6 +253,19 @@ function toolCallsOf(events: readonly AnyRecord[]): string[] {
   return names
 }
 
+function toolCallCounter(): { scan: (events: readonly AnyRecord[]) => number } {
+  let index = 0
+  let count = 0
+  return {
+    scan(events) {
+      for (; index < events.length; index += 1) {
+        if (events[index]?.type === 'tool/call') count += 1
+      }
+      return count
+    },
+  }
+}
+
 const DEBUG_TEXT_LIMIT = 8_000
 
 function clipDebug(value: unknown): string {
@@ -297,6 +310,19 @@ function runResult(
   return { status, reason, ...base }
 }
 
+function budgetFailure(input: {
+  readonly toolCalls: readonly string[]
+  readonly toolLimit: number
+  readonly exceeded: boolean
+}): { status: 'error'; reason: string } | null {
+  if (input.toolLimit <= 0) return null
+  if (!input.exceeded && input.toolCalls.length <= input.toolLimit) return null
+  return {
+    status: 'error',
+    reason: `Agent 回合工具调用 ${input.toolCalls.length} 次，超过上限 ${input.toolLimit} 次；已取消`,
+  }
+}
+
 function runOutcome(input: {
   readonly timedOut: boolean
   readonly idleTimedOut: boolean
@@ -306,6 +332,9 @@ function runOutcome(input: {
   readonly turn: ReturnType<typeof extractTurnEnd>
   readonly text: string
   readonly timeoutMs: number
+  readonly toolCalls: readonly string[]
+  readonly toolLimit: number
+  readonly budgetExceeded: boolean
 }): { status: AgentRunResult['status']; reason: string } {
   if (input.timedOut || input.idleTimedOut) {
     return {
@@ -315,6 +344,12 @@ function runOutcome(input: {
         : `Agent 回合超过 ${Math.round(input.timeoutMs / 1000)} 秒上限，已取消`,
     }
   }
+  const budget = budgetFailure({
+    toolCalls: input.toolCalls,
+    toolLimit: input.toolLimit,
+    exceeded: input.budgetExceeded,
+  })
+  if (budget) return budget
   if (input.aborted) {
     return { status: 'aborted', reason: 'Agent 回合因停止请求被取消；回合未正常完成' }
   }
@@ -389,12 +424,14 @@ export class AgentRunner {
   private logger: PluginLogger | null = null
 
   private readonly resumeTimeoutMs: number
+  private readonly toolLimit: number
 
   constructor(options: AgentRunnerOptions) {
     this.ctx = options.ctx
     this.agent = options.agent
     this.config = options.config
     this.resumeTimeoutMs = options.resumeTimeoutMs ?? DEFAULT_RESUME_TIMEOUT_MS
+    this.toolLimit = options.agent.maxToolCallsPerTurn ?? -1
   }
 
   private debugLog(message: string, context: Record<string, unknown>): void {
@@ -566,6 +603,7 @@ export class AgentRunner {
   }
 
   private wrapSession(handle: SessionHandle, sessionId: string): AgentSession {
+    const budgetLimit = this.toolLimit
     let dead = false
     let disposed = false
     const startTurnWatch = (
@@ -639,8 +677,18 @@ export class AgentRunner {
         if (dead) return closedSessionResult(sessionId, turn.transcriptPath)
         const watch = startTurnWatch(turn)
         const transcript = transcriptOf(handle.agent.session, turn.transcriptPath)
+        const budgetState = { exceeded: false }
+        const calls = toolCallCounter()
         const activityTimer = setInterval(() => {
           flushActivity(turn, watch, transcript)
+          if (
+            !budgetState.exceeded &&
+            budgetLimit > 0 &&
+            calls.scan(transcript.events) > budgetLimit
+          ) {
+            budgetState.exceeded = true
+            handle.agent.cancel({ kind: 'user' })
+          }
         }, 1_500)
         activityTimer.unref()
         let whenIdleError = ''
@@ -676,6 +724,12 @@ export class AgentRunner {
               : `Agent 回合超过 ${Math.round((turn.timeoutMs ?? -1) / 1000)} 秒上限，已取消`,
           }
         }
+        const budget = budgetFailure({
+          toolCalls: base.toolCalls,
+          toolLimit: budgetLimit,
+          exceeded: budgetState.exceeded,
+        })
+        if (budget) return { ...base, ...budget }
         if (watch.isAborted()) {
           dead = true
           return {
@@ -772,9 +826,15 @@ export class AgentRunner {
 
     mkdirSync(dirname(request.transcriptPath), { recursive: true })
     const transcript = transcriptOf(handle.agent.session, request.transcriptPath)
+    const budgetState = { exceeded: false }
+    const calls = toolCallCounter()
     const flushActivity = (): void => {
       const events = transcript.flushQuietly()
       idle.touch(events.length)
+      if (!budgetState.exceeded && this.toolLimit > 0 && calls.scan(events) > this.toolLimit) {
+        budgetState.exceeded = true
+        handle.agent.cancel({ kind: 'user' })
+      }
       bestEffort(() => {
         request.onActivity?.(events)
       })
@@ -824,6 +884,9 @@ export class AgentRunner {
       turn: extractTurnEnd(events),
       text,
       timeoutMs,
+      toolCalls: base.toolCalls,
+      toolLimit: this.toolLimit,
+      budgetExceeded: budgetState.exceeded,
     })
     this.logTurn({ request, selection, sessionId, events, outcome, base })
     return runResult(outcome.status, outcome.reason, base)
