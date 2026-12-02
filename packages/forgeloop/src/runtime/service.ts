@@ -39,6 +39,7 @@ import {
   ACTION_VERIFY,
   APPROVED,
   ANALYSIS_FAILED,
+  ANALYSIS_PENDING,
   AWAITING_DEV_SESSION,
   AUTO_ADVANCE_STATUSES,
   CANCELLED,
@@ -392,8 +393,10 @@ export class ForgeLoopRuntime {
   }
 
   private startQueuedRequirement(requirement: Requirement): boolean {
+    if (this.repo.activeStop(requirement.reqId)) return false
     const analysis = this.repo.latestAnalysis(requirement.reqId)
     if (analysis && analysis.requirementVersion === requirement.versions.length) return true
+    if (requirement.status !== ANALYSIS_PENDING) return false
     const queued = this.requestOperation({
       reqId: requirement.reqId,
       action: 'analyze',

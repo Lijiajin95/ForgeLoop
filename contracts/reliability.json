@@ -683,9 +683,9 @@
       "title": "需求状态与守卫",
       "module": "packages/forgeloop/src/domain/status.ts",
       "enforcement": "状态词表与终态集合在 domain/status.ts；写入入口在 service/execution-plan/advance-pipeline/grants/budget，入口先查 isTerminal，终态拒绝分析/规划/推进/修订/取消/停止；committed 冻结但允许最终验收落 accepted。",
-      "initial": "draft",
+      "initial": "analysis_pending",
       "states": [
-        "draft",
+        "analysis_pending",
         "analysis_failed",
         "awaiting_clarification",
         "blocked",
@@ -715,85 +715,85 @@
       "transition_rule": "explicit",
       "transitions": [
         {
-          "from": "draft",
-          "to": "draft",
-          "via": "revise：追加版本后状态回到 draft",
+          "from": "analysis_pending",
+          "to": "analysis_pending",
+          "via": "revise：追加版本后进入待分析",
           "tested": true
         },
         {
           "from": "analysis_failed",
-          "to": "draft",
-          "via": "revise：追加版本后状态回到 draft",
+          "to": "analysis_pending",
+          "via": "revise：追加版本后进入待分析",
           "tested": true
         },
         {
           "from": "awaiting_clarification",
-          "to": "draft",
+          "to": "analysis_pending",
           "via": "revise/分析完成",
           "tested": true
         },
         {
           "from": "blocked",
-          "to": "draft",
-          "via": "revise：追加版本后状态回到 draft",
+          "to": "analysis_pending",
+          "via": "revise：追加版本后进入待分析",
           "tested": true
         },
         {
           "from": "specified",
-          "to": "draft",
+          "to": "analysis_pending",
           "via": "revise",
           "tested": true
         },
         {
           "from": "plan_proposed",
-          "to": "draft",
+          "to": "analysis_pending",
           "via": "revise",
           "tested": true
         },
         {
           "from": "approved",
-          "to": "draft",
+          "to": "analysis_pending",
           "via": "revise",
           "tested": true
         },
         {
           "from": "developing",
-          "to": "draft",
+          "to": "analysis_pending",
           "via": "revise",
           "tested": true
         },
         {
           "from": "executing",
-          "to": "draft",
+          "to": "analysis_pending",
           "via": "revise",
           "tested": true
         },
         {
           "from": "verifying",
-          "to": "draft",
+          "to": "analysis_pending",
           "via": "revise",
           "tested": true
         },
         {
           "from": "awaiting_dev_session",
-          "to": "draft",
+          "to": "analysis_pending",
           "via": "revise",
           "tested": true
         },
         {
-          "from": "draft",
+          "from": "analysis_pending",
           "to": "analysis_failed",
           "via": "产品分析失败",
           "tested": false
         },
         {
-          "from": "draft",
+          "from": "analysis_pending",
           "to": "awaiting_clarification",
           "via": "分析产有待澄清项",
           "tested": false
         },
         {
-          "from": "draft",
+          "from": "analysis_pending",
           "to": "specified",
           "via": "系统准入通过",
           "tested": false
@@ -871,7 +871,7 @@
           "tested": false
         },
         {
-          "from": "draft",
+          "from": "analysis_pending",
           "to": "cancelled",
           "via": "cancel",
           "tested": true
@@ -937,7 +937,7 @@
           "tested": true
         },
         {
-          "from": "draft",
+          "from": "analysis_pending",
           "to": "blocked",
           "via": "stop/准入失败/计划失败/工时用尽",
           "tested": true

@@ -443,7 +443,7 @@ describe('需求只读视图', () => {
     const data = expectOk(runtime.status(reqId))
     expect(data).toMatchObject({
       reqId,
-      status: 'draft',
+      status: 'analysis_pending',
       delivered: ['t1'],
       grants: 3,
       failureRounds: 1,

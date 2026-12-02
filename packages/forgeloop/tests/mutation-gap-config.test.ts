@@ -78,7 +78,7 @@ describe('resolveConfig', () => {
       recordsRoot: join(projectPath, '.forgeloop'),
       owner: 'local-owner',
       pollSeconds: 5,
-      autoAdvance: false,
+      autoAdvance: true,
       agent: {
         provider: '',
         model: '',

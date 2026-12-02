@@ -117,7 +117,7 @@ exports[`runtime empty-state payloads > keeps a submitted requirement view stabl
     },
     "specCheck": null,
     "stageGaps": [],
-    "status": "draft",
+    "status": "analysis_pending",
     "stopRequested": false,
     "submittedBy": "owner",
     "traceability": [],
@@ -163,7 +163,7 @@ exports[`runtime empty-state payloads > keeps a submitted requirement view stabl
     "reqId": "req-fixed",
     "runs": [],
     "source": "test",
-    "status": "draft",
+    "status": "analysis_pending",
     "submittedBy": "owner",
     "verification": null,
     "versions": [
@@ -175,7 +175,7 @@ exports[`runtime empty-state payloads > keeps a submitted requirement view stabl
       },
     ],
   },
-  "message": "需求 req-fixed 状态：draft",
+  "message": "需求 req-fixed 状态：analysis_pending",
   "ok": true,
 }
 `;
@@ -205,7 +205,7 @@ exports[`runtime empty-state payloads > keeps a submitted requirement view stabl
     "reqId": "req-fixed",
     "runs": [],
     "source": "test",
-    "status": "draft",
+    "status": "analysis_pending",
     "submittedBy": "owner",
     "verification": null,
     "versions": [
@@ -228,7 +228,7 @@ exports[`runtime empty-state payloads > keeps status, reliability, ops, requests
     "model": "demo",
     "provider": "demo",
   },
-  "autoAdvance": false,
+  "autoAdvance": true,
   "database": "/tmp/ws/.forgeloop/projects/demo/records.sqlite",
   "projectDir": "/tmp/ws/.forgeloop/projects/demo",
   "projectPath": "/tmp/ws",

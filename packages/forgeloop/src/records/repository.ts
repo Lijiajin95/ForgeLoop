@@ -31,6 +31,7 @@ import {
   type WorkLimit,
 } from '../domain/budget.js'
 import type { AdmissionBasis, AdmissionDecision } from '../domain/admission.js'
+import { ANALYSIS_PENDING, requirementStatusOf } from '../domain/status.js'
 
 export type { CommitmentResolutionRecord, CustomerDecisionRecord } from './commitment-store.js'
 
@@ -133,7 +134,7 @@ export class Repository extends DevSessionStore {
       this.db.handle
         .prepare(
           `INSERT INTO requirements (req_id, project, created_at, status, submitted_by, source, client_key)
-           VALUES (?, ?, ?, 'draft', ?, ?, ?)`,
+           VALUES (?, ?, ?, '${ANALYSIS_PENDING}', ?, ?, ?)`,
         )
         .run(input.reqId, input.project, input.now, input.submittedBy, input.source, clientKey)
       this.db.handle
@@ -180,7 +181,7 @@ export class Repository extends DevSessionStore {
     const requirement: Requirement = {
       reqId,
       project: text(row, 'project'),
-      status: text(row, 'status') || 'draft',
+      status: requirementStatusOf(text(row, 'status')),
       blockedReason: text(row, 'blocked_reason'),
       versions,
       submittedBy: text(row, 'submitted_by'),
@@ -240,8 +241,8 @@ export class Repository extends DevSessionStore {
         now: input.now,
       })
       this.db.handle
-        .prepare("UPDATE requirements SET status = 'draft', blocked_reason = '' WHERE req_id = ?")
-        .run(input.reqId)
+        .prepare("UPDATE requirements SET status = ?, blocked_reason = '' WHERE req_id = ?")
+        .run(ANALYSIS_PENDING, input.reqId)
     })
     const updated = this.getRequirement(input.reqId)
     if (!updated) throw new RuleViolationError(`需求 ${input.reqId} 修订后不可读`)

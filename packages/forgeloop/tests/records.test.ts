@@ -153,7 +153,7 @@ describe('requirement records', () => {
       source: 'cmd',
       now: 'now',
     })
-    expect(repository.getRequirement('req-1')?.status).toBe('draft')
+    expect(repository.getRequirement('req-1')?.status).toBe('analysis_pending')
   })
 })
 

@@ -999,7 +999,7 @@ describe('requirement views on real records', () => {
 
     expect(view.reqId).toBe('req-1')
     expect(view.project).toBe('demo')
-    expect(view.status).toBe('draft')
+    expect(view.status).toBe('analysis_pending')
     expect(view.blockedReason).toBe('')
     expect(view.source).toBe('test')
     expect(view.submittedBy).toBe('owner')
@@ -1329,7 +1329,7 @@ describe('task views on real records and evidence files', () => {
     expect(data.planVersion).toBe(1)
     expect(data.generatedAt).toBe('2026-11-05T00:00:00.000Z')
     expect(data.requirement).toEqual({
-      status: 'draft',
+      status: 'analysis_pending',
       blockedReason: '',
       stopRequested: true,
     })
@@ -1551,7 +1551,7 @@ describe('task views on real records and evidence files', () => {
     const data = dataOf(outcome)
     expect(outcome.message).toBe('任务 t1 执行过程')
     expect(data.task).toMatchObject({ taskId: 't1', planVersion: 1 })
-    expect(data.requirement).toEqual({ version: 1, status: 'draft', blockedReason: '' })
+    expect(data.requirement).toEqual({ version: 1, status: 'analysis_pending', blockedReason: '' })
     expect(data.session).toEqual({
       dev: 'sess-dev',
       review: 'sess-review',
@@ -1684,7 +1684,7 @@ describe('task views on real records and evidence files', () => {
     expect(summary.requirements.map((item) => item.reqId).sort()).toEqual(['req-s1', 'req-s3'])
     expect(summary.requirements.find((item) => item.reqId === 'req-s1')).toMatchObject({
       title: '需求 req-s1：给看板加过滤',
-      status: 'draft',
+      status: 'analysis_pending',
       version: 1,
       updatedAt: '2026-11-01T00:00:00.000Z',
       goal: '看板可过滤',

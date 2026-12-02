@@ -45,7 +45,7 @@ describe('input triage', () => {
     expect(analysis.inputKind).toBe('problem')
     expect(analysis.scenarios).toEqual([])
     // 问题不做产品侧澄清，直接进入研发；状态不是待澄清。
-    expect(statusForAnalysis(analysis)).toBe('draft')
+    expect(statusForAnalysis(analysis)).toBe('specified')
   })
 
   it('rejects a problem without a fix criterion', () => {
@@ -113,7 +113,7 @@ describe('analysis payload parsing', () => {
       acceptance_criteria: ['a'],
       clarifications: [],
     })
-    expect(statusForAnalysis(analysis)).toBe('draft')
+    expect(statusForAnalysis(analysis)).toBe('specified')
   })
 
   it('waits for clarification when clarifications are present', () => {

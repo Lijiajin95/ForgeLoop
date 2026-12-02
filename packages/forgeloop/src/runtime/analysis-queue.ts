@@ -4,7 +4,7 @@ import { MAX_AUTO_ANALYSIS_RETRIES, type AnalysisMode } from '../domain/analysis
 import { autoRetryDelayMs } from '../domain/auto-retry.js'
 import type { Requirement } from '../domain/requirement.js'
 import type { RequirementQueue } from '../domain/requirement-queue.js'
-import { ANALYSIS_FAILED, isTerminal } from '../domain/status.js'
+import { ANALYSIS_FAILED, canRetryAnalysis, isTerminal } from '../domain/status.js'
 import type { Repository } from '../records/repository.js'
 import { fail, ok, type OperationResult } from './operation-result.js'
 
@@ -116,11 +116,16 @@ export class AnalysisQueue {
     if (isTerminal(requirement.status)) {
       return fail('terminal', `需求 ${input.reqId} 已处于终态 ${requirement.status}，不能重试`)
     }
-    if (requirement.status !== ANALYSIS_FAILED) {
-      return fail(
-        'not_failed',
-        `需求 ${input.reqId} 当前状态 ${requirement.status}，没有失败的产品分析`,
-      )
+    if (!canRetryAnalysis(requirement.status)) {
+      return fail('not_failed', `需求 ${input.reqId} 当前状态 ${requirement.status}，不能重新分析`)
+    }
+    if (this.deps.repo.activeStop(input.reqId)) {
+      return fail('stopped', `需求 ${input.reqId} 已停止`)
+    }
+    if (
+      this.deps.repo.latestAnalysis(input.reqId)?.requirementVersion === requirement.versions.length
+    ) {
+      return fail('already_analyzed', `需求 ${input.reqId} 的当前版本已有产品分析`)
     }
     const queued = this.deps.requestOperation({
       reqId: input.reqId,

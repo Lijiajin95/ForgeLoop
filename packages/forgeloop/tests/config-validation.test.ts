@@ -11,7 +11,8 @@ describe('configuration defaults', () => {
     expect(config.project).toBe('forgeloop')
     expect(config.owner).toBe('local-owner')
     expect(config.pollSeconds).toBe(5)
-    expect(config.autoAdvance).toBe(false)
+    expect(config.autoAdvance).toBe(true)
+    expect(resolveConfig({ autoAdvance: false }, cwd).autoAdvance).toBe(false)
     expect(config.agent).toEqual({
       provider: '',
       model: '',
@@ -83,7 +84,7 @@ describe('configuration defaults', () => {
     expect(resolveConfig({ recordsRoot: '~/data' }, cwd).recordsRoot).toBe(join(homedir(), 'data'))
   })
 
-  it('trims blank optional values and enables auto advance only when true', () => {
+  it('trims blank optional values and rejects non-boolean auto advance values', () => {
     const config = resolveConfig(
       { owner: '  owner-x  ', candidateArtifactPath: '   ', autoAdvance: true },
       cwd,

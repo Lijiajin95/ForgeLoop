@@ -98,10 +98,10 @@ exports[`keeps a fully populated board payload stable 1`] = `
       "reqId": "req-snapshot",
       "retry": {
         "allowed": false,
-        "reason": "需求状态 draft 不能重新执行",
+        "reason": "需求状态 analysis_pending 不能重新执行",
       },
       "source": "test",
-      "status": "draft",
+      "status": "analysis_pending",
       "stopRequested": false,
       "submittedBy": "owner",
       "title": "状态看板",
@@ -111,7 +111,7 @@ exports[`keeps a fully populated board payload stable 1`] = `
     },
   ],
   "summary": {
-    "active": 0,
+    "active": 1,
     "attention": 1,
     "blocking": 0,
     "delivered": 0,

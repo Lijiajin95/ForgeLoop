@@ -1,13 +1,14 @@
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { ANALYSIS_PENDING } from '../domain/status.js'
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS requirements (
     req_id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'draft',
+    status TEXT NOT NULL DEFAULT '${ANALYSIS_PENDING}',
     blocked_reason TEXT NOT NULL DEFAULT '',
     submitted_by TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT '',

@@ -308,7 +308,7 @@ describe('requirement detail evidence contract', () => {
 
       withRepository((repository) => {
         const requirement = repository.getRequirement('req-old-route')!
-        expect(requirement.status).toBe('draft')
+        expect(requirement.status).toBe('analysis_pending')
         expect(requirement.versions).toHaveLength(1)
         expect(repository.admissionsFor('req-old-route')).toEqual([])
         expect(repository.commitsFor('req-old-route')).toEqual([])

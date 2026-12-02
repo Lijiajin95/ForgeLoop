@@ -26,13 +26,12 @@ import {
   ACTION_PLAN,
   ACTION_ADVANCE,
   ACTION_VERIFY,
-  ANALYSIS_FAILED,
   APPROVED,
-  DRAFT,
   EXECUTING,
   REQUEST_FAILED,
   PLAN_PROPOSED,
   SPECIFIED,
+  canRetryAnalysis,
   isTerminal,
   TASK_RUN_AWAITING_USER,
   TASK_RUN_BLOCKED,
@@ -423,7 +422,7 @@ export function buildStatusBoard(input: BuildStatusBoardInput): StatusBoardView 
     summary: {
       requirements: needle ? matched.length : all.length,
       active: (needle ? matched.map((chunk) => chunk.requirement) : all).filter(
-        (requirement) => !isTerminal(requirement.status) && requirement.status !== DRAFT,
+        (requirement) => !isTerminal(requirement.status),
       ).length,
       tasks: tasks.length,
       delivered: tasks.filter((task) => task.state === BOARD_TASK_DELIVERED).length,
@@ -1050,6 +1049,7 @@ interface ActionContext {
   readonly retry: ReturnType<typeof retryDecision>
   readonly remainingRounds: number
   readonly activeRequest: boolean
+  readonly analysisRetry: boolean
   readonly verificationFresh: boolean
   readonly verificationView: BoardVerificationView | null
   readonly candidateView: BoardCandidateView | null
@@ -1065,9 +1065,7 @@ function buildRequirementActions(context: ActionContext): BoardRequirementAction
 function buildFlowActions(context: ActionContext): BoardRequirementAction[] {
   const { progress, retry } = context
   const actions: BoardRequirementAction[] = []
-  if (context.requirement.status === ANALYSIS_FAILED && !context.activeRequest) {
-    actions.push('retry-analysis')
-  }
+  if (context.analysisRetry) actions.push('retry-analysis')
   if (canAdvance(context)) actions.push('advance')
   if (retry.allowed) actions.push('requeue')
   if (canVerify(context)) actions.push('verify')
@@ -1515,6 +1513,11 @@ function buildRequirementChunk(
     retry,
     remainingRounds,
     activeRequest,
+    analysisRetry:
+      canRetryAnalysis(requirement.status) &&
+      !activeRequest &&
+      !stopRequested &&
+      latestAnalysis?.requirementVersion !== requirement.versions.length,
     verificationFresh,
     verificationView,
     candidateView,

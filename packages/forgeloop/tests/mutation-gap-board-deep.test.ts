@@ -119,19 +119,19 @@ describe('board query matching', () => {
     ).toHaveLength(0)
   })
 
-  it('counts only non-terminal, non-draft requirements as active', () => {
-    submit('req-draft', '草稿需求')
+  it('counts every non-terminal requirement as active', () => {
+    submit('req-analysis-pending', '待分析需求')
     submit('req-blocked', '阻塞需求')
     repository.setStatus('req-blocked', 'blocked', '等批准')
     submit('req-done', '完成需求')
     repository.setStatus('req-done', 'accepted')
     const board = buildStatusBoard({ repository, project: PROJECT, now: NOW, limit: 10 })
     expect(board.summary.requirements).toBe(3)
-    expect(board.summary.active).toBe(1)
+    expect(board.summary.active).toBe(2)
     expect(board.requirements.map((item) => item.reqId).sort()).toEqual([
+      'req-analysis-pending',
       'req-blocked',
       'req-done',
-      'req-draft',
     ])
     const filtered = buildStatusBoard({ repository, project: PROJECT, now: NOW, query: '阻塞' })
     expect(filtered.summary.requirements).toBe(1)

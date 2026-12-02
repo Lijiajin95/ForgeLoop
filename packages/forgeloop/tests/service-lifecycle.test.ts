@@ -588,7 +588,7 @@ describe('execution guards and directory summary', () => {
     expect(summary.recordsRoot).toBe(config.recordsRoot)
     expect(summary.database).toContain('records.sqlite')
     expect(summary.projectPath).toBe(dir)
-    expect(summary.autoAdvance).toBe(false)
+    expect(summary.autoAdvance).toBe(true)
     expect(summary.agent).toEqual({ provider: 'fake', model: 'fake' })
   })
 })

@@ -315,7 +315,7 @@ describe('P0 boundary and failure scenarios', () => {
         throw new Error('模拟事务中途失败')
       }),
     ).toThrow('模拟事务中途失败')
-    expect(repo.getRequirement('req-db-1')?.status).toBe('draft')
+    expect(repo.getRequirement('req-db-1')?.status).toBe('analysis_pending')
     expect(
       Number(
         (db.prepare('SELECT COUNT(*) AS count FROM requirements').get() as { count: number }).count,
@@ -335,7 +335,7 @@ describe('P0 boundary and failure scenarios', () => {
     runtime.close()
     expect(() => runtime.close()).not.toThrow()
     const reopened = runtimeOf()
-    expect(reopened.repo.getRequirement(reqId)?.status).toBe('draft')
+    expect(reopened.repo.getRequirement(reqId)?.status).toBe('analysis_pending')
     reopened.close()
   })
 
@@ -415,7 +415,7 @@ describe('P0 boundary and failure scenarios', () => {
     expect(() => runtime.revise({ reqId, text: '   ', by: 'owner', source: 'test' })).toThrow(
       '需求修订原文不能为空',
     )
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('draft')
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_pending')
     expect(runtime.repo.getRequirement(reqId)?.versions).toHaveLength(1)
 
     const toolDir = join(dir, '.forgeloop', 'projects', 'testproj', 'deployments', 'tools')

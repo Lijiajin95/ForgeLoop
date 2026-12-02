@@ -58,7 +58,7 @@ describe('dev metric fact queries', () => {
     expect(facts.attempts).toEqual([])
     expect(facts.interventions).toEqual([])
     expect(facts.requirements).toEqual([
-      expect.objectContaining({ reqId: 'req-a', status: 'draft', createdAt: NOW }),
+      expect.objectContaining({ reqId: 'req-a', status: 'analysis_pending', createdAt: NOW }),
     ])
     expect(repository.devMetricFacts('other').admissions).toHaveLength(0)
 

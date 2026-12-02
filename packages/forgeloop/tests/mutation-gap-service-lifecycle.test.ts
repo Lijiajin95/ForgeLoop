@@ -130,7 +130,7 @@ describe('views', () => {
       recordsRoot: join(dir, '.forgeloop'),
       projectPath: dir,
       agent: { provider: 'demo', model: 'demo' },
-      autoAdvance: false,
+      autoAdvance: true,
     })
     expect(summary.database).toContain('records.sqlite')
   })

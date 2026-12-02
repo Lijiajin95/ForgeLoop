@@ -361,7 +361,7 @@ describe('deployment state machine', () => {
 
 describe('requirement state machine', () => {
   const NON_TERMINAL = [
-    'draft',
+    'analysis_pending',
     'analysis_failed',
     'awaiting_clarification',
     'blocked',
@@ -437,7 +437,11 @@ describe('requirement state machine', () => {
     for (const from of NON_TERMINAL) {
       reqId = await submitRequirement(runtime)
       runtime.repo.setStatus(reqId, from)
-      check(from, 'draft', runtime.revise({ reqId, text: '修订一次', by: 'owner', source: 'test' }))
+      check(
+        from,
+        'analysis_pending',
+        runtime.revise({ reqId, text: '修订一次', by: 'owner', source: 'test' }),
+      )
 
       reqId = await submitRequirement(runtime)
       runtime.repo.setStatus(reqId, from)
@@ -464,7 +468,7 @@ describe('requirement state machine', () => {
 
     // 重复取消：终态后再次取消必须被拒绝且状态不变。
     reqId = await submitRequirement(runtime)
-    runtime.repo.setStatus(reqId, 'draft')
+    runtime.repo.setStatus(reqId, 'analysis_pending')
     expect((await runtime.cancel({ reqId, by: 'owner', reason: '取消' })).ok).toBe(true)
     const again = await runtime.cancel({ reqId, by: 'owner', reason: '再取消' })
     expect(again.ok).toBe(false)

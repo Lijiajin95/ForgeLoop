@@ -63,6 +63,7 @@ function makeRuntime(runner: AgentLike): { runtime: ForgeLoopRuntime; root: stri
       recordsRoot: join(root, '.forgeloop'),
       owner: 'owner',
       pollSeconds: 1,
+      autoReview: false,
       agent: { provider: 'fake', model: 'fake-model', timeoutSeconds: 30 },
     },
     root,
@@ -134,7 +135,7 @@ describe('analysis single flight', () => {
     expect(outcome.ok).toBe(false)
     expect(outcome.code).toBe('analysis_stale')
     expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('draft')
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_pending')
     const attempts = runtime.repo.analysisAttempts(reqId)
     expect(attempts).toHaveLength(1)
     expect(attempts[0]).toMatchObject({ outcome: 'stale', attempt: 1 })
