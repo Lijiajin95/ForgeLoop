@@ -12757,3 +12757,17 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   重启后分析链接 `completed`、评审链接保持 `dispatching`、评审记录为空，未重复派发；
   本次未自动完成评审续跑（子会话未收口时保留现场）。
 - 未验证：评审子会话已完成时的重启复用；断开客户端的事件级对照；评审自动重试。
+
+## 376. 评审重试补丁与启动核对上下文问题（2026-12-03）
+
+- 先失败回归：评审链接在原尝试无法收口时，恢复流程直接返回失败，评审静默缺失。新增
+  “未收口评审转新尝试”用例，初始失败；实现后 `recoverInterruptedReview` 在原尝试失败时转入
+  `autoReview` 新尝试（评审版本递增），用例通过。
+- 隔离实测中进一步定位：启动核对在宿主启动阶段调用 `agents` 服务时报
+  `cannot get required service "agents" in inactive context`（临时调试日志确认，已移除），
+  因此评审链接保持 `dispatching`、评审记录为空；这是启动时机/上下文问题，不是重试逻辑问题。
+- 合并：main `f972dee`；干净构建 529,771 字节，SHA-256
+  `4cc2e3b3b0d78ea7cffe3567f553e8fcb5a163b484d419001fe6c51dca6b71f9`，`gitHead=f972dee`。
+- 安装：`~/.dsh/profiles/web` 热重载（运行身份见 profile）。
+- 下一步：把启动核对调度到宿主服务就绪/激活的租户上下文，再重跑评审重启用例；仍未验证
+  评审重启完成、断开客户端事件级对照、评审自动重试端到端。
