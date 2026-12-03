@@ -203,6 +203,7 @@ export function installSessionSurface(
       await subagentReady.catch(() => undefined)
       await presetDispose?.().catch(() => undefined)
       presetDispose = undefined
+      /* v8 ignore next -- 子角色 preset 的 dispose 在 preset.ts 内逐项 catch，聚合 Promise 不会 reject */
       await productPresetDispose?.().catch(() => undefined)
       productPresetDispose = undefined
     },
