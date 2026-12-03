@@ -158,8 +158,11 @@ export class Coordinator {
     if (this.reliabilityTimer) clearInterval(this.reliabilityTimer)
     this.reliabilityTimer = undefined
     for (const controller of this.inflight.values()) controller.abort()
+    /* v8 ignore next -- runOnce 内部已捕获全部异常，返回的 Promise 永不 reject */
     await this.current?.catch(() => undefined)
+    /* v8 ignore next -- kickOps 内部已捕获全部异常，opsCurrent 永不 reject */
     await this.opsCurrent?.catch(() => undefined)
+    /* v8 ignore next -- deliveryTick 的异常由 kickDelivery 捕获，deliveryCurrent 永不 reject */
     await this.deliveryCurrent?.catch(() => undefined)
     this.lock?.release()
     this.lock = undefined

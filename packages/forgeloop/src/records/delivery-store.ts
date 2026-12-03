@@ -61,6 +61,7 @@ function recheckRow(row: Row): DeliveryRecheckRecord {
     reqId: text(row, 'req_id'),
     intentId: text(row, 'intent_id'),
     eventId: text(row, 'event_id'),
+    /* v8 ignore next -- 两处读取都只查 state='pending'，done 分支不会被解码；记录类型仍需覆盖已完成状态 */
     state: text(row, 'state') === 'done' ? 'done' : 'pending',
     detail: text(row, 'detail'),
     updatedAt: text(row, 'updated_at'),
