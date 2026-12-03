@@ -12870,3 +12870,19 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 合并：main `9bcbda1`；干净构建 531,627 字节，SHA-256
   `8946409e6a373b2fb63fa976ac5e53e07453e74a42ebb93d6b17af6ac9bb7249`，`gitHead=9bcbda1`。
 - 未本地部署。
+
+## 384. 子 Agent 守卫适配 tools.getAll 与 preset 注册时序（2026-12-03）
+
+- 功能性 bug：产品子 Agent 的守卫要求 `tools.schemas` 与 `tools.restrict`，但当前 DSH 的
+  tools 服务只暴露 `getAll`/`restrict`，导致 startActivation 直接失败、分析无法执行；
+  同时 preset 在注入子上下文注册会让守卫拿不到 tools。
+- 修复：守卫优先用 `tools.schemas`，缺失时用 `tools.getAll()` 取工具名后再 `restrict`；
+  宿主完全未暴露 tools 时不阻断 preset 装载。preset 注册改回宿主主上下文：先快速尝试一次，
+  失败后后台轮询 `agentPresets`，成功后再注册子角色 preset，不阻塞工作区 preload。
+- 回归：getAll 路径、缺 tools 容忍、注入注册、workspace preload 时序。
+- 隔离实测（候选包 `a52b852d…`）：分析 attempt1 完成、评审子会话未收口重启后
+  attempt2 完成并落库 `review_version 1`；本次仍有 3 次分析尝试（暂态重试叠加），
+  属已知重试预算问题，不影响功能闭环。
+- 合并：main `a26e8d9`；干净构建 531,644 字节，SHA-256
+  `a52b852d28e5ffacf78ba1a37456f0e0c3fec90c1f9e461e60a8ea70ef921083`，`gitHead=a26e8d9`。
+- 未本地部署。
