@@ -1,5 +1,6 @@
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
+import { asRecord } from '../domain/json.js'
 import type { ForgeLoopRuntime } from '../runtime/service.js'
 import { createPluginLogger } from '../runtime/log.js'
 import { FORGELOOP_ERROR_EVENT, appendSessionEvent } from './events.js'
@@ -141,25 +142,64 @@ export function installSessionSurface(
   let cancelled = false
   let presetDispose: (() => Promise<void>) | undefined
   let productPresetDispose: (() => Promise<void>) | undefined
-  const subagentReady = registerForgeLoopSubagentPresets(ctx, log).then(async (result) => {
-    if (result.ok && result.dispose) {
-      if (cancelled) await result.dispose()
-      else productPresetDispose = result.dispose
-    }
-    return result
-  })
-  const ready = registerForgeLoopPreset(ctx, log)
-    .then(async (result) => {
+  const registerAll = (
+    context: AnyRecord,
+  ): { business: Promise<PresetRegistration>; product: Promise<PresetRegistration> } => {
+    const product = registerForgeLoopSubagentPresets(context, log).then(async (result) => {
       if (result.ok && result.dispose) {
         if (cancelled) await result.dispose()
-        else presetDispose = result.dispose
+        else productPresetDispose = result.dispose
       }
       return result
     })
-    .catch((error: unknown) => ({
-      ok: false,
-      reason: `preset 注册异常：${errorMessage(error)}`,
-    }))
+    const business = registerForgeLoopPreset(context, log)
+      .then(async (result) => {
+        if (result.ok && result.dispose) {
+          if (cancelled) await result.dispose()
+          else presetDispose = result.dispose
+        }
+        return result
+      })
+      .catch((error: unknown) => ({
+        ok: false,
+        reason: `preset 注册异常：${errorMessage(error)}`,
+      }))
+    return { business, product }
+  }
+  let subagentReady: Promise<PresetRegistration>
+  let ready: Promise<PresetRegistration>
+  const inject = asRecord(ctx)?.inject
+  if (typeof inject === 'function') {
+    ready = new Promise((resolve) => {
+      let settled = false
+      const settle = (context: AnyRecord): void => {
+        if (settled) return
+        settled = true
+        const registered = registerAll(context)
+        subagentReady = registered.product
+        resolve(registered.business)
+      }
+      const timer = setTimeout(() => {
+        settle(ctx)
+      }, 120_000)
+      try {
+        Reflect.apply(inject, ctx, [
+          ['agentPresets'],
+          (child: AnyRecord) => {
+            clearTimeout(timer)
+            settle(child)
+          },
+        ])
+      } catch {
+        clearTimeout(timer)
+        settle(ctx)
+      }
+    })
+  } else {
+    const registered = registerAll(ctx)
+    ready = registered.business
+    subagentReady = registered.product
+  }
 
   return {
     intake,

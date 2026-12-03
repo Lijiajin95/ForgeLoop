@@ -40,3 +40,29 @@ describe('session surface recovery publisher', () => {
     await surface.dispose()
   })
 })
+
+describe('preset registration through host injection', () => {
+  it('registers presets in the injected context when the host exposes inject', async () => {
+    let registrations = 0
+    const registry = {
+      register: async () => {
+        registrations += 1
+        return async () => undefined
+      },
+      composedPreset: () => 'forgeloop',
+    }
+    const child = { get: (name: string) => (name === 'agentPresets' ? registry : undefined) }
+    const ctx = {
+      inject: (_deps: readonly string[], callback: (scope: unknown) => void) => {
+        callback(child)
+        return {}
+      },
+      on: () => () => undefined,
+    }
+    const surface = installSessionSurface(ctx, { tenants: { forCwd: async () => undefined } })
+    const ready = await surface.ready
+    expect(ready.ok).toBe(true)
+    expect(registrations).toBeGreaterThanOrEqual(1)
+    await surface.dispose()
+  })
+})

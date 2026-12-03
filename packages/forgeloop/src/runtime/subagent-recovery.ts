@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { errorMessage } from '../domain/errors.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
 import type { ForgeLoopConfig } from '../config.js'
@@ -8,7 +7,7 @@ import type { ExecutionPlan } from './execution-plan.js'
 import { ANALYSIS_FAILED, BLOCKED, SPECIFIED, isTerminal } from '../domain/status.js'
 
 const retriedAnalyses = new Set<string>()
-export const SESSION_RECOVERY_OWNER = randomUUID()
+export const SESSION_RECOVERY_OWNER = String(process.pid)
 
 export interface SubagentRecoveryDeps {
   readonly repo: Repository
