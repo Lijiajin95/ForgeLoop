@@ -364,3 +364,19 @@ it('processes each requirement once per process during startup recovery', async 
   expect(await runtime.recoverInterruptedSubagentAnalyses()).toEqual([])
   expect(runner.runs.filter((run) => run.phase === 'analysis')).toHaveLength(1)
 })
+
+it('requeues automatic advance once after a restart-blocked requirement recovered', async () => {
+  const { runtime } = runtimeWith()
+  const reqId = submit(runtime)
+  await drain(runtime, reqId)
+  runtime.repo.setStatus(
+    reqId,
+    'blocked',
+    '上一次执行被宿主中断（2026-12-03T00:00:00Z）：可重新执行',
+  )
+  expect(runtime.requeueBlockedRecoveredAdvances()).toEqual([reqId])
+  expect(runtime.repo.getRequirement(reqId)?.status).toBe('specified')
+  expect(runtime.requeueBlockedRecoveredAdvances()).toEqual([])
+  const claimed = runtime.repo.claimNextRequest('tester', new Date().toISOString())
+  expect(claimed?.action).toBe('advance')
+})

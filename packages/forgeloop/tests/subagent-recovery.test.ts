@@ -62,7 +62,7 @@ function fixture(
 ): Fixture {
   const settled: Fixture['settled'] = []
   const statuses: Fixture['statuses'] = []
-  const state = { executed: 0, reviewed: 0, published: 0 }
+  const state = { executed: 0, reviewed: 0, published: 0, requeued: 0 }
   const config = resolveConfig(
     {
       project: 'demo',
@@ -114,6 +114,9 @@ function fixture(
             if (options.publisher === Promise.reject) throw new Error('publish failed')
           },
     now: () => '2026-12-01T00:00:00.000Z',
+    requeueAdvance: () => {
+      state.requeued += 1
+    },
   }
   return {
     deps,
@@ -127,6 +130,9 @@ function fixture(
     },
     get published() {
       return state.published
+    },
+    get requeued() {
+      return state.requeued
     },
   } as Fixture & { executed: number; reviewed: number; published: number }
 }
@@ -235,5 +241,22 @@ describe('recoverInterruptedSubagents', () => {
     })
     expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:failed'])
     expect(fixtureState.executed).toBe(1)
+  })
+
+  it('requeues automatic advance after a recovered requirement was blocked by the restart', async () => {
+    const fixtureState = fixture({
+      links: [link()],
+      analysis: { requirementVersion: 1 },
+      autoAdvance: true,
+      requirement: {
+        ...requirement,
+        status: 'blocked',
+        blockedReason:
+          '上一次执行被宿主中断（2026-12-03T00:00:00Z）：一次性工作副本已丢弃，可重新执行',
+      } as Requirement,
+    })
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:advance:requeued'])
+    expect(fixtureState.statuses.at(-1)).toMatchObject({ reqId: 'req-1', status: 'specified' })
+    expect(fixtureState.requeued).toBe(1)
   })
 })

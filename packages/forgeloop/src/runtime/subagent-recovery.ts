@@ -4,7 +4,7 @@ import type { ForgeLoopConfig } from '../config.js'
 import type { Repository } from '../records/repository.js'
 import type { SessionLinkRecord } from '../records/session-lineage-store.js'
 import type { ExecutionPlan } from './execution-plan.js'
-import { ANALYSIS_FAILED, isTerminal } from '../domain/status.js'
+import { ANALYSIS_FAILED, BLOCKED, SPECIFIED, isTerminal } from '../domain/status.js'
 
 const retriedAnalyses = new Set<string>()
 
@@ -19,6 +19,7 @@ export interface SubagentRecoveryDeps {
       ) => Promise<void>)
     | undefined
   now(): string
+  readonly requeueAdvance?: (reqId: string) => void
 }
 
 /** 宿主重启后核对原生子 Agent 留下的未收口链接：能复用则复用，否则按中断处理。 */
@@ -42,6 +43,17 @@ export async function recoverInterruptedSubagents(deps: SubagentRecoveryDeps): P
     const input = { deps, requirement, links, version, signal }
     recovered.push(...(await recoverAnalysisLinks(input)))
     recovered.push(...(await recoverReviewLinks(input)))
+    const current = deps.repo.getRequirement(reqId)
+    if (
+      current !== null &&
+      current.status === BLOCKED &&
+      current.blockedReason.includes('宿主中断') &&
+      deps.config.autoAdvance
+    ) {
+      deps.repo.setStatus(reqId, SPECIFIED, '宿主重启后已恢复，自动推进重新排队')
+      deps.requeueAdvance?.(reqId)
+      recovered.push(`${reqId}:advance:requeued`)
+    }
   }
   return recovered
 }

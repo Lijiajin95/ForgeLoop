@@ -43,6 +43,7 @@ import {
   ANALYSIS_PENDING,
   AWAITING_DEV_SESSION,
   AUTO_ADVANCE_STATUSES,
+  BLOCKED,
   CANCELLED,
   SPECIFIED,
   isTerminal,
@@ -1449,6 +1450,31 @@ ${answer}`
     }
   }
 
+  private readonly requeuedAdvances = new Set<string>()
+
+  /** 重启恢复后把被宿主中断的自动推进重新排队，避免状态停在 blocked。 */
+  requeueBlockedRecoveredAdvances(): string[] {
+    if (!this.config.autoAdvance) return []
+    const requeued: string[] = []
+    for (const requirement of this.repo.listRequirements(this.config.project)) {
+      if (requirement.status !== BLOCKED || !requirement.blockedReason.includes('宿主中断'))
+        continue
+      if (this.requeuedAdvances.has(requirement.reqId)) continue
+      if (this.repo.latestAnalysis(requirement.reqId) === null) continue
+      this.requeuedAdvances.add(requirement.reqId)
+      this.repo.setStatus(requirement.reqId, SPECIFIED, '宿主重启后已恢复，自动推进重新排队')
+      this.requestOperation({
+        reqId: requirement.reqId,
+        action: 'advance',
+        by: 'system:recovery',
+        source: 'system:recovery-advance',
+        reason: '宿主重启恢复后重新排队自动推进',
+      })
+      requeued.push(requirement.reqId)
+    }
+    return requeued
+  }
+
   async recoverInterruptedSubagentAnalyses(): Promise<string[]> {
     return await recoverInterruptedSubagents({
       repo: this.repo,
@@ -1456,6 +1482,15 @@ ${answer}`
       executionPlan: this.executionPlan,
       publisher: this.recoveredAnalysisPublisher,
       now: () => this.now(),
+      requeueAdvance: (reqId) => {
+        this.requestOperation({
+          reqId,
+          action: 'advance',
+          by: 'system:recovery',
+          source: 'system:recovery-advance',
+          reason: '宿主重启恢复后重新排队自动推进',
+        })
+      },
     })
   }
 

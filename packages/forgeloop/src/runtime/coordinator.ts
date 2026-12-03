@@ -82,6 +82,7 @@ export class Coordinator {
     this.stopped = false
     const now = new Date().toISOString()
     const recovery = this.runtime.recoverInterrupted(now)
+    this.runtime.requeueBlockedRecoveredAdvances()
     void this.runtime
       .recoverInterruptedSubagentAnalyses()
       .then((recovered) => {
