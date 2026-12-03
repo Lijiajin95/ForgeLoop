@@ -409,6 +409,11 @@ export function apply(
         if (mode.kind === 'workspace') {
           await mode.tenants.preload()
           mode.tenants.startReconcile()
+          setTimeout(() => {
+            for (const tenant of mode.tenants.list()) {
+              void tenant.runtime.recoverInterruptedSubagentAnalyses().catch(() => undefined)
+            }
+          }, 3000)
         } else {
           mode.coordinator.start()
         }

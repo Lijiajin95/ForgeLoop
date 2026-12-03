@@ -64,7 +64,13 @@ async function recoverAnalysisLinks(input: LinkRecoveryInput): Promise<string[]>
   try {
     const outcome = await deps.executionPlan.executeAnalysis(requirement.reqId, signal, 'auto')
     if (deps.publisher) await deps.publisher(requirement, outcome).catch(() => undefined)
-    return [`${requirement.reqId}:${outcome.state}`]
+    if (outcome.state === 'done') return [`${requirement.reqId}:done`]
+    const attempts = deps.repo.analysisAttempts(requirement.reqId, version)
+    const last = attempts[attempts.length - 1]
+    if (last?.failureKind !== 'transient') return [`${requirement.reqId}:${outcome.state}`]
+    const retried = await deps.executionPlan.executeAnalysis(requirement.reqId, signal, 'auto')
+    if (deps.publisher) await deps.publisher(requirement, retried).catch(() => undefined)
+    return [`${requirement.reqId}:${retried.state}`]
   } catch (error) {
     deps.repo.setStatus(
       requirement.reqId,

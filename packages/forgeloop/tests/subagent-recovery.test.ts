@@ -53,6 +53,8 @@ function fixture(
     links?: SessionLinkRecord[]
     analysis?: { requirementVersion: number } | null
     execute?: () => Promise<{ state: 'done' | 'failed'; detail: string }>
+    executeSequence?: Array<{ state: 'done' | 'failed'; detail: string }>
+    attempts?: Array<{ failureKind: string }>
     review?: () => Promise<boolean>
     publisher?: boolean
     requirement?: Requirement | null
@@ -80,6 +82,7 @@ function fixture(
     },
     getRequirement: () => (options.requirement === undefined ? requirement : options.requirement),
     latestAnalysis: () => options.analysis ?? null,
+    analysisAttempts: () => options.attempts ?? [],
     setStatus: (reqId: string, status: string, reason: string) => {
       statuses.push({ reqId, status, reason })
     },
@@ -87,6 +90,11 @@ function fixture(
   const executionPlan = {
     executeAnalysis: async () => {
       state.executed += 1
+      const sequence = options.executeSequence
+      if (sequence) {
+        const next = sequence[Math.min(state.executed - 1, sequence.length - 1)]!
+        return next
+      }
       return options.execute ? await options.execute() : { state: 'done', detail: '' }
     },
     recoverInterruptedReview: async () => {
@@ -204,5 +212,28 @@ describe('recoverInterruptedSubagents', () => {
   it('swallows publisher failures', async () => {
     const fixtureState = fixture({ links: [link()], publisher: Promise.reject })
     expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:done'])
+  })
+
+  it('retries a transient analysis failure once at startup', async () => {
+    const fixtureState = fixture({
+      links: [link()],
+      executeSequence: [
+        { state: 'failed', detail: '子会话未收口，保留现场' },
+        { state: 'done', detail: '' },
+      ],
+      attempts: [{ failureKind: 'transient' }],
+    })
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:done'])
+    expect(fixtureState.executed).toBe(2)
+  })
+
+  it('does not retry a non-transient analysis failure', async () => {
+    const fixtureState = fixture({
+      links: [link()],
+      executeSequence: [{ state: 'failed', detail: '父会话不可用' }],
+      attempts: [{ failureKind: 'fatal' }],
+    })
+    expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:failed'])
+    expect(fixtureState.executed).toBe(1)
   })
 })
