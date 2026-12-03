@@ -27,7 +27,10 @@ const VITEST_REPORT = join(ROOT, 'reports', 'vitest.json')
 const COVERAGE_REPORT = join(PKG_DIR, 'coverage', 'coverage-summary.json')
 const MUTATION_REPORT = join(PKG_DIR, 'reports', 'mutation.json')
 const HISTORY_LIMIT = 30
-const VITEST_BIN = fileURLToPath(import.meta.resolve('vitest/vitest.mjs'))
+const VITEST_BIN = join(
+  dirname(fileURLToPath(import.meta.resolve('vitest/package.json'))),
+  'vitest.mjs',
+)
 
 function argValue(flag: string): string | null {
   const index = process.argv.indexOf(flag)

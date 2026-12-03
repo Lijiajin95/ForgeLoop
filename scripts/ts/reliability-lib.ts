@@ -4,14 +4,17 @@
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const ROOT = resolve(import.meta.dirname, '../..')
 export const PKG = join(ROOT, 'packages', 'forgeloop')
 export const REPORTS = join(ROOT, 'reports')
 export const CONTRACT_PATH = join(ROOT, 'contracts', 'reliability.json')
-export const VITEST_BIN = fileURLToPath(import.meta.resolve('vitest/vitest.mjs'))
+export const VITEST_BIN = join(
+  dirname(fileURLToPath(import.meta.resolve('vitest/package.json'))),
+  'vitest.mjs',
+)
 
 export interface PropertyTest {
   readonly file: string

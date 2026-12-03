@@ -32,7 +32,7 @@
   },
   "engines": {
     "dsh": ">=0.2.1-rc.2 <0.3.0",
-    "node": ">=22.5"
+    "node": "^24.22.3 || >=26.13.1"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -46,10 +46,10 @@
     "mutation": "stryker run"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0",
+    "@types/node": "^22.20.1",
     "playwright-core": "^1.49.1",
-    "typescript": "^5.9.2",
-    "vitest": "^3.2.7"
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.11"
   },
   "bin": {
     "forgeloop-pack": "./lib/cli/pack.js"
