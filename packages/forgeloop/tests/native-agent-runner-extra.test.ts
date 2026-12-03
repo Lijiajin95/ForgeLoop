@@ -19,10 +19,23 @@ import {
 import { ParentSessionError } from '../src/runtime/parent-session.js'
 import type {
   SessionLineageStore,
+  SessionLinkInput,
   SessionLinkRecord,
 } from '../src/records/session-lineage-store.js'
 
 type AnyRecord = Record<string, unknown>
+
+function isRecord(value: unknown): value is AnyRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function firstText(value: unknown): string {
+  if (!Array.isArray(value)) return ''
+  const first: unknown = value[0]
+  if (!isRecord(first)) return ''
+  const text = first['text']
+  return typeof text === 'string' ? text : ''
+}
 
 function fakeAgent(id: string): AnyRecord {
   return {
@@ -56,26 +69,26 @@ function fakeLineage(): SessionLineageStore {
     },
     sessionLink: (childSessionId: string) => links.get(childSessionId) ?? null,
     sessionLinkForWork: () => null,
-    recordSessionLink: (input: AnyRecord) => {
-      const record = {
-        childSessionId: String(input.childSessionId),
-        parentSessionId: String(input.parentSessionId),
+    recordSessionLink: (input: SessionLinkInput) => {
+      const record: SessionLinkRecord = {
+        childSessionId: input.childSessionId,
+        parentSessionId: input.parentSessionId,
         project: 'demo',
-        role: String(input.role),
-        reqId: String(input.reqId ?? ''),
-        requirementVersion: Number(input.requirementVersion ?? 0),
-        attempt: Number(input.attempt ?? 0),
-        phase: String(input.phase ?? ''),
-        workKey: String(input.workKey ?? ''),
-        candidateSha256: String(input.candidateSha256 ?? ''),
+        role: input.role,
+        reqId: input.reqId ?? '',
+        requirementVersion: input.requirementVersion ?? 0,
+        attempt: input.attempt ?? 0,
+        phase: input.phase ?? '',
+        workKey: input.workKey ?? '',
+        candidateSha256: input.candidateSha256 ?? '',
         provider: 'p',
         model: 'm',
-        transcriptPath: String(input.transcriptPath ?? ''),
+        transcriptPath: input.transcriptPath ?? '',
         state: input.state,
-        detail: String(input.detail ?? ''),
+        detail: input.detail ?? '',
         createdAt: '',
         settledAt: '',
-      } as SessionLinkRecord
+      }
       links.set(record.childSessionId, record)
       return record
     },
@@ -157,7 +170,8 @@ function host(options: HostOptions = {}) {
 
   const emit = (childId: string, event: AnyRecord): void => {
     const list = sessions.get(childId) ?? []
-    const seq = typeof event.seq === 'number' && event.seq > 0 ? event.seq : list.length + 1
+    const seq =
+      typeof event['seq'] === 'number' && event['seq'] > 0 ? event['seq'] : list.length + 1
     const record = { ...event, seq }
     list.push(record)
     sessions.set(childId, list)
@@ -168,7 +182,7 @@ function host(options: HostOptions = {}) {
     get: (id: string) => parents.get(id),
     create: async (spec: AnyRecord) => {
       creations.push(spec)
-      const id = String(spec.sessionId)
+      const id = String(spec['sessionId'])
       const agent = fakeAgent(id)
       parents.set(id, agent)
       return { agent, dispose: async () => disposed.push(id) }
@@ -179,7 +193,7 @@ function host(options: HostOptions = {}) {
           resume: async (spec: AnyRecord) => {
             resumed.push(spec)
             if (options.parentResume === 'fail') throw new Error('resume failed')
-            const id = String(spec.resumeSessionId)
+            const id = String(spec['resumeSessionId'])
             const agent = fakeAgent(id)
             parents.set(id, agent)
             if (!sessions.has(id)) sessions.set(id, [turnEndEvent()])
@@ -216,11 +230,11 @@ function host(options: HostOptions = {}) {
     startActivation: async (spec: AnyRecord) => {
       starts.push(spec)
       childSeq += 1
-      const childId = String(spec.childId)
+      const childId = String(spec['childId'])
       if (options.activationFactory) {
         return await options.activationFactory(spec, { sessions, disposed, starts, emit })
       }
-      const events: AnyRecord[] = [promptEvent(String((spec.prompt as AnyRecord[])[0]?.text ?? ''))]
+      const events: AnyRecord[] = [promptEvent(firstText(spec['prompt']))]
       sessions.set(childId, events)
       const result: Promise<AnyRecord> = options.activationResult
         ? options.activationResult(spec, events)
@@ -230,11 +244,8 @@ function host(options: HostOptions = {}) {
           })
       void result.then(
         (value) => {
-          emit(
-            childId,
-            textEvent(String((value.output as AnyRecord[] | undefined)?.[0]?.text ?? '')),
-          )
-          emit(childId, turnEndEvent(value.stopReason === 'aborted' ? 'aborted' : 'completed'))
+          emit(childId, textEvent(firstText(value['output'])))
+          emit(childId, turnEndEvent(value['stopReason'] === 'aborted' ? 'aborted' : 'completed'))
         },
         () => undefined,
       )
@@ -259,7 +270,7 @@ function host(options: HostOptions = {}) {
               options.sendMessage(childId, content, (event) => emit(childId, event))
               return 'message-1'
             }
-            emit(childId, promptEvent(String(content[0]?.text ?? '')))
+            emit(childId, promptEvent(firstText(content)))
             emit(childId, textEvent(options.sendResult ?? `followup-${sends.length}`))
             emit(childId, turnEndEvent())
             return 'message-1'
@@ -468,7 +479,7 @@ describe('AgentRunner reconciliation', () => {
     const r = runner(fake, lineage)
     const request = runRequest()
     await r.run(request)
-    const childId = String(fake.starts[0]?.childId)
+    const childId = String(fake.starts[0]?.['childId'])
     fake.sessions.set(childId, [])
     const result = await r.run({
       ...request,
@@ -490,7 +501,7 @@ describe('AgentRunner reconciliation', () => {
     const request = runRequest({ timeoutMs: 20 })
     const first = await r.run(request)
     expect(first.status).toBe('timeout')
-    const childId = String(fake.starts[0]?.childId)
+    const childId = String(fake.starts[0]?.['childId'])
     const second = await r.run({ ...request, transcriptPath: transcriptPath('unfinished') })
     expect(second.status).toBe('error')
     expect(second.reason).toContain('已有同一派发但回合未收口')
@@ -609,7 +620,7 @@ describe('AgentRunner activation results without child events', () => {
     result: () => Promise<AnyRecord>,
   ): NonNullable<HostOptions['activationFactory']> {
     return async (spec) => ({
-      childId: String(spec.childId),
+      childId: String(spec['childId']),
       name: 'agent-1',
       messageId: 'm-1',
       result: result(),
@@ -665,9 +676,9 @@ describe('AgentRunner activation results without child events', () => {
     const fake = host({
       liveParent: 'session-biz',
       activationFactory: async (spec, helpers) => {
-        helpers.sessions.set(String(spec.childId), [promptEvent('child prompt')])
+        helpers.sessions.set(String(spec['childId']), [promptEvent('child prompt')])
         return {
-          childId: String(spec.childId),
+          childId: String(spec['childId']),
           name: 'agent-1',
           messageId: 'm-1',
           result: undefined,
@@ -695,11 +706,11 @@ describe('AgentRunner activation results without child events', () => {
       activationFactory: async (spec, helpers) => {
         await new Promise((resolve) => setTimeout(resolve, 50))
         return {
-          childId: String(spec.childId),
+          childId: String(spec['childId']),
           name: 'agent-1',
           messageId: 'm-1',
           result: new Promise(() => undefined),
-          dispose: async () => helpers.disposed.push(String(spec.childId)),
+          dispose: async () => helpers.disposed.push(String(spec['childId'])),
         }
       },
     })
@@ -840,9 +851,9 @@ describe('AgentRunner activation activity', () => {
     const fake = host({
       liveParent: 'session-biz',
       activationFactory: async (spec, helpers) => {
-        helpers.sessions.set(String(spec.childId), [promptEvent('child prompt')])
+        helpers.sessions.set(String(spec['childId']), [promptEvent('child prompt')])
         return {
-          childId: String(spec.childId),
+          childId: String(spec['childId']),
           name: 'agent-1',
           messageId: 'm-1',
           result: new Promise(() => undefined),
@@ -870,9 +881,9 @@ describe('AgentRunner activation activity', () => {
       liveParent: 'session-biz',
       eventsShape: 'nonarray',
       activationFactory: async (spec, helpers) => {
-        helpers.sessions.set(String(spec.childId), [promptEvent('child prompt')])
+        helpers.sessions.set(String(spec['childId']), [promptEvent('child prompt')])
         return {
-          childId: String(spec.childId),
+          childId: String(spec['childId']),
           name: 'agent-1',
           messageId: 'm-1',
           result: new Promise(() => undefined),
@@ -907,7 +918,7 @@ describe('AgentRunner open and resume requests', () => {
     })
     expect(withKey.sessionId).toMatch(/^session-fl-dev-[0-9a-f]{20}$/)
     await withKey.send({ prompt: 'first', transcriptPath: transcriptPath('open-a') })
-    expect(fake.starts[0]?.childId).toBe(withKey.sessionId)
+    expect(fake.starts[0]?.['childId']).toBe(withKey.sessionId)
 
     const noKey = await r.open({
       role: AGENT_PRODUCT,
@@ -938,8 +949,8 @@ describe('AgentRunner open and resume requests', () => {
       transcriptPath: transcriptPath('resume-a'),
     })
     expect(result.status).toBe('completed')
-    expect(fake.starts[0]?.cwd).toBe(root)
-    expect(fake.starts[0]?.agentPreset).toBe('standard')
+    expect(fake.starts[0]?.['cwd']).toBe(root)
+    expect(fake.starts[0]?.['agentPreset']).toBe('standard')
     expect((session as unknown as { parentSessionId: string }).parentSessionId).toBe('session-biz')
   })
 
@@ -955,8 +966,8 @@ describe('AgentRunner open and resume requests', () => {
       parentSessionId: 'session-biz',
     })
     await session.send({ prompt: 'resume', transcriptPath: transcriptPath('resume-b') })
-    expect(fake.starts[0]?.agentPreset).toBe('custom-preset')
-    expect(fake.starts[0]?.cwd).toBe(root)
+    expect(fake.starts[0]?.['agentPreset']).toBe('custom-preset')
+    expect(fake.starts[0]?.['cwd']).toBe(root)
   })
 
   it('falls back to the process cwd when no config offers a project path', async () => {
@@ -972,7 +983,7 @@ describe('AgentRunner open and resume requests', () => {
       parentSessionId: 'session-biz',
     })
     await session.send({ prompt: 'resume', transcriptPath: transcriptPath('resume-c') })
-    expect(fake.starts[0]?.cwd).toBe(process.cwd())
+    expect(fake.starts[0]?.['cwd']).toBe(process.cwd())
   })
 })
 
@@ -998,7 +1009,7 @@ describe('AgentRunner presets and names', () => {
         }),
       )
     }
-    expect(fake.starts.map((start) => start.agentPreset)).toEqual([
+    expect(fake.starts.map((start) => start['agentPreset'])).toEqual([
       'forgeloop-router',
       'forgeloop-product',
       'forgeloop-review',
@@ -1013,8 +1024,8 @@ describe('AgentRunner presets and names', () => {
     const r = runner(fake)
     await r.run(runRequest({ role: AGENT_PRODUCT, phase: 'analysis', workKey: 'unique-a' }))
     await r.run(runRequest({ role: AGENT_PRODUCT, phase: 'analysis', workKey: 'unique-b' }))
-    const first = String(fake.starts[0]?.name)
-    const second = String(fake.starts[1]?.name)
+    const first = String(fake.starts[0]?.['name'])
+    const second = String(fake.starts[1]?.['name'])
     expect(first).not.toBe(second)
     expect(first.length).toBeLessThanOrEqual(32)
     expect(second.length).toBeLessThanOrEqual(32)
@@ -1031,7 +1042,7 @@ describe('AgentRunner presets and names', () => {
         transcriptPath: transcriptPath('name-1'),
       }),
     )
-    const name = String(fake.starts[0]?.name)
+    const name = String(fake.starts[0]?.['name'])
     expect(name).toMatch(/^[a-z0-9-]+$/)
     expect(name.length).toBeLessThanOrEqual(32)
 
@@ -1043,7 +1054,7 @@ describe('AgentRunner presets and names', () => {
         transcriptPath: transcriptPath('name-2'),
       }),
     )
-    expect(String(fake.starts[1]?.name)).toHaveLength(32)
+    expect(String(fake.starts[1]?.['name'])).toHaveLength(32)
   })
 })
 
@@ -1075,7 +1086,7 @@ describe('NativeSubagentSession lifecycle', () => {
       permission: 'workspace-write',
       source: 'dsh-session:session-biz:m-1',
     })
-    expect(session.ensureReady).toBeTypeOf('function')
+    expect(typeof session.ensureReady).toBe('function')
     await session.ensureReady?.()
     expect(fake.resumed).toHaveLength(1)
     expect(fake.disposed).toContain('session-biz')

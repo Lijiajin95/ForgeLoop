@@ -16,8 +16,8 @@ import { requireVerificationContainer, verificationCandidate } from './verificat
 requireVerificationContainer()
 
 const ROOT = resolve(import.meta.dirname, '../..')
-const PROFILE = process.env.FORGELOOP_E2E_PROFILE ?? 'forgeloop-e2e'
-const DSH = process.env.FORGELOOP_DSH ?? 'dsh'
+const PROFILE = process.env['FORGELOOP_E2E_PROFILE'] ?? 'forgeloop-e2e'
+const DSH = process.env['FORGELOOP_DSH'] ?? 'dsh'
 const home = mkdtempSync(join(tmpdir(), 'forgeloop-e2e-'))
 const failures: string[] = []
 

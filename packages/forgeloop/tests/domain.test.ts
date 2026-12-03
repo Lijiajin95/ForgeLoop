@@ -82,7 +82,7 @@ describe('task plan rules', () => {
 
   it('rejects a plan that carries its own authorization source', () => {
     const payload = planPayload()
-    ;(payload.tasks[0] as Record<string, unknown>).authorization_source = 'plan-approval:fake'
+    ;(payload.tasks[0] as Record<string, unknown>)['authorization_source'] = 'plan-approval:fake'
     expect(() => parseTaskPlanDraft(payload, context)).toThrow(MalformedError)
   })
 

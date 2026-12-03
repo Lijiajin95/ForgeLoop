@@ -17,6 +17,17 @@ const NOW = '2026-10-29T10:00:00.000Z'
 let dir = ''
 let repository: Repository
 
+type OpsEventPatchInput = Parameters<Repository['updateOpsEvent']>[1]
+
+function isOpsEventPatch(value: unknown): value is OpsEventPatchInput {
+  return typeof value === 'object' && value !== null
+}
+
+function opsEventPatch(value: unknown): OpsEventPatchInput {
+  if (!isOpsEventPatch(value)) throw new Error('ops event patch fixture must be an object')
+  return value
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'forgeloop-ops-'))
   repository = new Repository(Database.open(join(dir, 'records.sqlite')))
@@ -174,10 +185,10 @@ describe('ops action attempts', () => {
 describe('ops store defensive paths', () => {
   it('rejects unknown patch fields, empty patches and missing events', () => {
     event()
-    expect(() => repository.updateOpsEvent('ops-1', { unknown: 'x' } as never)).toThrow(
+    expect(() => repository.updateOpsEvent('ops-1', opsEventPatch({ unknown: 'x' }))).toThrow(
       '运维事件不支持更新字段 unknown',
     )
-    expect(() => repository.updateOpsEvent('ops-1', { state: undefined })).toThrow(
+    expect(() => repository.updateOpsEvent('ops-1', opsEventPatch({ state: undefined }))).toThrow(
       '运维事件更新至少需要一个字段',
     )
     expect(() => repository.updateOpsEvent('ops-missing', { state: 'closed' })).toThrow(

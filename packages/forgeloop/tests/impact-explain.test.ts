@@ -252,7 +252,7 @@ describe('impact explanation with --explain', () => {
 describe('impact explanation serialization and empty responses', () => {
   it('reports unserialisable facts without calling the Agent', async () => {
     const circular: Record<string, unknown> = { ...facts(), reqId: 'req-circular' }
-    circular.self = circular
+    circular['self'] = circular
     const recorder = recordingAgent({ status: 'completed', text: 'unused' })
 
     const result = await explainImpactFacts(circular as never, {

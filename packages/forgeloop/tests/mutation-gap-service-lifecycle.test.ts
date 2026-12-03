@@ -8,6 +8,12 @@ import { ForgeLoopRuntime } from '../src/runtime/service.js'
 let dir = ''
 let runtime: ForgeLoopRuntime
 
+const SCAN_AT = '2026-11-06T00:00:00.000Z'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'forgeloop-service-lifecycle-'))
   const config = resolveConfig(
@@ -98,16 +104,16 @@ describe('plan change guard', () => {
 
 describe('auto advance scanning', () => {
   it('queues nothing for a fresh project and ignores terminal requirements', async () => {
-    expect(runtime.autoQueueRequests(new Date('2026-11-06T00:00:00.000Z'))).toEqual([])
+    expect(runtime.autoQueueRequests(SCAN_AT)).toEqual([])
     const reqId = submit()
     await runtime.cancel({ reqId, by: 'owner', reason: '不需要' })
-    expect(runtime.autoQueueRequests(new Date('2026-11-06T00:00:00.000Z'))).toEqual([])
+    expect(runtime.autoQueueRequests(SCAN_AT)).toEqual([])
   })
 
   it('does not auto-advance a stopped requirement', () => {
     const reqId = submit()
     runtime.stop({ reqId, by: 'owner', reason: '暂停' })
-    expect(runtime.autoQueueRequests(new Date('2026-11-06T00:00:00.000Z'))).toEqual([])
+    expect(runtime.autoQueueRequests(SCAN_AT)).toEqual([])
   })
 })
 
@@ -125,19 +131,20 @@ describe('intake and clarifications', () => {
 
 describe('views', () => {
   it('summarises the directory with an explicit agent selection', () => {
-    const summary = runtime.directorySummary() as Record<string, unknown>
+    const summary = runtime.directorySummary()
+    if (!isRecord(summary)) throw new Error('directorySummary 未返回对象')
     expect(summary).toMatchObject({
       recordsRoot: join(dir, '.forgeloop'),
       projectPath: dir,
       agent: { provider: 'demo', model: 'demo' },
       autoAdvance: true,
     })
-    expect(summary.database).toContain('records.sqlite')
+    expect(summary['database']).toContain('records.sqlite')
   })
 
   it('reports board and reliability payloads', async () => {
     expect(runtime.statusBoard()).toMatchObject({ project: 'demo' })
     expect(await runtime.reliability('7d')).toMatchObject({ window: { key: '7d' } })
-    expect(runtime.opsStatus()).toMatchObject({ ok: expect.any(Boolean) })
+    expect(runtime.opsStatus()).toMatchObject({ ok: true })
   })
 })

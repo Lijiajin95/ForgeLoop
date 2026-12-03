@@ -18,8 +18,27 @@ function fail(message: string): void {
   failures.push(message)
 }
 
-function readJson(path: string): any {
-  return JSON.parse(readFileSync(join(ROOT, path), 'utf8'))
+type JsonObject = Record<string, unknown>
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null
+}
+
+function field(value: unknown, key: string): unknown {
+  return isObject(value) ? value[key] : undefined
+}
+
+function isArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value)
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function readJson(path: string): unknown {
+  const parsed: unknown = JSON.parse(readFileSync(join(ROOT, path), 'utf8'))
+  return parsed
 }
 
 function filesUnder(path: string): string[] {
@@ -103,9 +122,9 @@ function importSpecifiers(source: string): string[] {
 }
 
 function checkLayers(
-  contract: any,
+  contract: unknown,
 ): { sourceRoot: string; layers: Layer[]; sourceFiles: string[] } | null {
-  const packagePath = contract?.runtime?.package
+  const packagePath = field(field(contract, 'runtime'), 'package')
   if (typeof packagePath !== 'string' || !packagePath) {
     fail('runtime.package 缺失')
     return null
@@ -115,49 +134,48 @@ function checkLayers(
     fail(`活动源码目录不存在：${sourceRoot}`)
     return null
   }
-  if (!Array.isArray(contract.layers) || contract.layers.length === 0) {
+  const rawLayers = field(contract, 'layers')
+  if (!isArray(rawLayers) || rawLayers.length === 0) {
     fail('layers 不能为空')
     return null
   }
   const layers: Layer[] = []
   const names = new Set<string>()
   const paths = new Set<string>()
-  for (const raw of contract.layers as any[]) {
-    if (typeof raw?.name !== 'string' || !raw.name.trim()) {
+  for (const raw of rawLayers) {
+    const name = field(raw, 'name')
+    if (typeof name !== 'string' || !name.trim()) {
       fail('layers.name 必须是非空字符串')
       continue
     }
-    if (typeof raw?.path !== 'string' || !raw.path.trim()) {
-      fail(`分层 ${raw.name} 缺少 path`)
+    const layerPath = field(raw, 'path')
+    if (typeof layerPath !== 'string' || !layerPath.trim()) {
+      fail(`分层 ${name} 缺少 path`)
       continue
     }
-    if (names.has(raw.name)) fail(`分层名称重复：${raw.name}`)
-    if (paths.has(raw.path)) fail(`分层路径重复：${raw.path}`)
-    names.add(raw.name)
-    paths.add(raw.path)
-    if (
-      !Array.isArray(raw.may_import) ||
-      raw.may_import.some((item: unknown) => typeof item !== 'string')
-    ) {
-      fail(`分层 ${raw.name} 的 may_import 必须是字符串数组`)
+    if (names.has(name)) fail(`分层名称重复：${name}`)
+    if (paths.has(layerPath)) fail(`分层路径重复：${layerPath}`)
+    names.add(name)
+    paths.add(layerPath)
+    const mayImport = field(raw, 'may_import')
+    if (!isStringArray(mayImport)) {
+      fail(`分层 ${name} 的 may_import 必须是字符串数组`)
       continue
     }
-    const absolute = join(ROOT, raw.path)
-    if (!existsSync(absolute)) fail(`分层路径不存在：${raw.path}`)
+    const absolute = join(ROOT, layerPath)
+    if (!existsSync(absolute)) fail(`分层路径不存在：${layerPath}`)
     if (!inside(join(ROOT, sourceRoot), absolute))
-      fail(`分层路径必须位于 ${sourceRoot} 内：${raw.path}`)
-    const forbidden = raw.forbidden_modules
-    if (
-      forbidden !== undefined &&
-      (!Array.isArray(forbidden) || forbidden.some((item: unknown) => typeof item !== 'string'))
-    ) {
-      fail(`分层 ${raw.name} 的 forbidden_modules 必须是字符串数组`)
+      fail(`分层路径必须位于 ${sourceRoot} 内：${layerPath}`)
+    const forbiddenField = field(raw, 'forbidden_modules')
+    const forbidden = isStringArray(forbiddenField) ? forbiddenField : undefined
+    if (forbiddenField !== undefined && !forbidden) {
+      fail(`分层 ${name} 的 forbidden_modules 必须是字符串数组`)
       continue
     }
     layers.push({
-      name: raw.name,
-      path: raw.path,
-      may_import: raw.may_import,
+      name,
+      path: layerPath,
+      may_import: mayImport,
       ...(forbidden ? { forbidden_modules: forbidden } : {}),
     })
   }
@@ -255,9 +273,9 @@ function detectCycles(graph: Map<string, string[]>): void {
   }
 }
 
-function checkPersistence(contract: any): void {
-  const persistence = contract?.persistence
-  if (typeof persistence !== 'object' || persistence === null) {
+function checkPersistence(contract: unknown): void {
+  const persistence = field(contract, 'persistence')
+  if (!isObject(persistence)) {
     fail('persistence 缺失')
     return
   }
@@ -266,13 +284,12 @@ function checkPersistence(contract: any): void {
       fail(`persistence.${key} 必须是非空字符串`)
   }
   const dbSource = readFileSync(join(ROOT, 'packages/forgeloop/src/records/db.ts'), 'utf8')
-  if (typeof persistence.driver === 'string' && !dbSource.includes(`'${persistence.driver}'`)) {
-    fail(`db.ts 未使用 persistence.driver：${persistence.driver}`)
+  const driver = persistence['driver']
+  if (typeof driver === 'string' && !dbSource.includes(`'${driver}'`)) {
+    fail(`db.ts 未使用 persistence.driver：${driver}`)
   }
-  if (
-    typeof persistence.database === 'string' &&
-    !persistence.database.includes('records.sqlite')
-  ) {
+  const database = persistence['database']
+  if (typeof database === 'string' && !database.includes('records.sqlite')) {
     fail('persistence.database 必须指向 records.sqlite')
   }
   const configSource = readFileSync(join(ROOT, 'packages/forgeloop/src/config.ts'), 'utf8')
@@ -281,8 +298,8 @@ function checkPersistence(contract: any): void {
   }
 }
 
-function checkModelSurface(contract: any): void {
-  const prefix = contract?.model_surface?.prefix
+function checkModelSurface(contract: unknown): void {
+  const prefix = field(field(contract, 'model_surface'), 'prefix')
   if (typeof prefix !== 'string' || !prefix) {
     fail('model_surface.prefix 缺失')
     return
@@ -300,20 +317,21 @@ function checkModelSurface(contract: any): void {
   if (mutation) fail(`模型工具不得调用决定入口：${mutation[1]}`)
 }
 
-function checkUiSurface(contract: any): void {
-  const ui = contract?.ui_surface
-  if (typeof ui !== 'object' || ui === null) {
+function checkUiSurface(contract: unknown): void {
+  const ui = field(contract, 'ui_surface')
+  if (!isObject(ui)) {
     fail('ui_surface 缺失')
     return
   }
   for (const key of ['slot', 'view_id', 'data_path'] as const) {
     if (typeof ui[key] !== 'string' || !ui[key]) fail(`ui_surface.${key} 必须是非空字符串`)
   }
-  if (!Number.isInteger(ui.order)) fail('ui_surface.order 必须是整数')
+  if (!Number.isInteger(ui['order'])) fail('ui_surface.order 必须是整数')
 
   const pkg = readJson('packages/forgeloop/package.json')
-  if (pkg.dsh?.client?.platform !== 'web') fail('package.json 的 dsh.client.platform 必须是 web')
-  const clientRel = pkg.exports?.['./client']
+  if (field(field(field(pkg, 'dsh'), 'client'), 'platform') !== 'web')
+    fail('package.json 的 dsh.client.platform 必须是 web')
+  const clientRel = field(field(pkg, 'exports'), './client')
   if (typeof clientRel !== 'string') {
     fail('package.json 未导出 ./client')
     return
@@ -327,10 +345,10 @@ function checkUiSurface(contract: any): void {
   // esbuild 统一输出双引号；契约只关心字符串身份，不绑定引号风格。
   const clientText = client.replace(/"/g, "'")
   const expected: Array<[string, string]> = [
-    ['槽位', `name: '${ui.slot}'`],
-    ['视图身份', `id: '${ui.view_id}'`],
-    ['排序', `order: ${ui.order}`],
-    ['客户端数据路径', `BOARD_PATH = '${ui.data_path}'`],
+    ['槽位', `name: '${String(ui['slot'])}'`],
+    ['视图身份', `id: '${String(ui['view_id'])}'`],
+    ['排序', `order: ${String(ui['order'])}`],
+    ['客户端数据路径', `BOARD_PATH = '${String(ui['data_path'])}'`],
   ]
   for (const [label, needle] of expected) {
     if (!clientText.includes(needle)) fail(`client.js 与 ui_surface 不一致：缺少${label} ${needle}`)
@@ -343,7 +361,7 @@ function checkUiSurface(contract: any): void {
     if (!clientText.includes(`'${surface}'`)) fail(`client.js 未注册会话表面 ${surface}`)
   }
 
-  const files = (pkg.files as string[] | undefined) ?? []
+  const files = (field(pkg, 'files') ?? []) as readonly string[]
   const clientFile = clientRel.replace(/^\.\//, '')
   for (const required of [clientFile, 'icon.svg', 'locale/*.json']) {
     if (!files.includes(required)) fail(`package.json files 未包含 ${required}`)
@@ -359,10 +377,11 @@ function checkUiSurface(contract: any): void {
       continue
     }
     try {
-      const parsed = JSON.parse(readFileSync(localePath, 'utf8'))
+      const parsed: unknown = JSON.parse(readFileSync(localePath, 'utf8'))
+      const meta = field(parsed, 'meta')
       if (
-        typeof parsed?.meta?.title !== 'string' ||
-        typeof parsed?.meta?.description !== 'string'
+        typeof field(meta, 'title') !== 'string' ||
+        typeof field(meta, 'description') !== 'string'
       ) {
         fail(`locale/${locale}.json 缺少 meta.title/description`)
       }
@@ -373,7 +392,7 @@ function checkUiSurface(contract: any): void {
 
   const entry = readFileSync(join(ROOT, 'packages/forgeloop/src/index.ts'), 'utf8')
   const route = readFileSync(join(ROOT, 'packages/forgeloop/src/runtime/board-route.ts'), 'utf8')
-  if (!entry.includes(`BOARD_HTTP_PATH = '${ui.data_path}'`)) {
+  if (!entry.includes(`BOARD_HTTP_PATH = '${String(ui['data_path'])}'`)) {
     fail('index.ts 的看板路径与 ui_surface.data_path 不一致')
   }
   const arrayMatch = /const BOARD_ENDPOINTS\s*=\s*\[([\s\S]*?)\]/.exec(route)
@@ -408,29 +427,26 @@ function clientSource(): string {
     .join('\n')
 }
 
-function checkSessionSurface(contract: any): void {
-  const session = contract?.session_surface
-  if (typeof session !== 'object' || session === null) {
+function checkSessionSurface(contract: unknown): void {
+  const session = field(contract, 'session_surface')
+  if (!isObject(session)) {
     fail('session_surface 缺失')
     return
   }
-  if (typeof session.preset_id !== 'string' || !session.preset_id)
-    fail('session_surface.preset_id 缺失')
-  if (typeof session.interception !== 'string' || !session.interception)
-    fail('session_surface.interception 缺失')
+  const presetId = session['preset_id']
+  const interception = session['interception']
+  if (typeof presetId !== 'string' || !presetId) fail('session_surface.preset_id 缺失')
+  if (typeof interception !== 'string' || !interception) fail('session_surface.interception 缺失')
 
   const intake = readFileSync(join(ROOT, 'packages/forgeloop/src/session/intake.ts'), 'utf8')
   const surface = readFileSync(join(ROOT, 'packages/forgeloop/src/session/index.ts'), 'utf8')
   const eventsSource = readFileSync(join(ROOT, 'packages/forgeloop/src/session/events.ts'), 'utf8')
   const client = clientSource()
-  if (
-    typeof session.preset_id === 'string' &&
-    !intake.includes(`FORGELOOP_PRESET_ID = '${session.preset_id}'`)
-  ) {
-    fail(`session_surface.preset_id 与 intake.ts 不一致：${session.preset_id}`)
+  if (typeof presetId === 'string' && !intake.includes(`FORGELOOP_PRESET_ID = '${presetId}'`)) {
+    fail(`session_surface.preset_id 与 intake.ts 不一致：${presetId}`)
   }
-  if (typeof session.interception === 'string' && !surface.includes(`'${session.interception}'`)) {
-    fail(`session_surface.interception 与 session/index.ts 不一致：${session.interception}`)
+  if (typeof interception === 'string' && !surface.includes(`'${interception}'`)) {
+    fail(`session_surface.interception 与 session/index.ts 不一致：${interception}`)
   }
   if (!intake.includes(`role === 'user'`) && !intake.includes(`role'] === 'user'`))
     fail("intake.ts 必须只处理 role === 'user' 的人类输入")
@@ -490,7 +506,7 @@ function checkNoPython(): void {
 function checkArchitecture():
   { layers: readonly Layer[]; graph: ReadonlyMap<string, readonly string[]> } | undefined {
   const contract = readJson('contracts/architecture.json')
-  if (contract.schema_version !== 3) fail('architecture.json schema_version 必须是 3')
+  if (field(contract, 'schema_version') !== 3) fail('architecture.json schema_version 必须是 3')
   const layout = checkLayers(contract)
   if (!layout) return
   const graph = checkDependencies(layout.sourceRoot, layout.layers, layout.sourceFiles)
@@ -499,10 +515,11 @@ function checkArchitecture():
   checkUiSurface(contract)
   checkSessionSurface(contract)
 
-  if (!Array.isArray(contract.retired_paths) || contract.retired_paths.length === 0) {
+  const retiredPaths = field(contract, 'retired_paths')
+  if (!isArray(retiredPaths) || retiredPaths.length === 0) {
     fail('retired_paths 不能为空')
   } else {
-    for (const path of contract.retired_paths as string[]) {
+    for (const path of retiredPaths) {
       if (typeof path !== 'string' || !path) fail('retired_paths 只能包含非空字符串')
       else if (existsSync(join(ROOT, path))) fail(`已退役路径不得重新进入工作树：${path}`)
     }
@@ -546,7 +563,7 @@ function architectureMetrics(
   layout: NonNullable<ReturnType<typeof checkArchitecture>>,
 ): Record<string, unknown> {
   const contract = readJson('contracts/architecture.json')
-  const packagePath = String(contract.runtime.package)
+  const packagePath = String(field(field(contract, 'runtime'), 'package'))
   const dependencies = measureDependencies(layout.layers, layout.graph)
   const localEdges = dependencies.dependencyCount
   const crossLayerEdges = dependencies.crossLayerDependencyCount

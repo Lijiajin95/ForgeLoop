@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { ExecutionDev } from '../src/runtime/execution-dev.js'
-import type { AgentSession, AgentTurnResult } from '../src/runtime/agent-runner.js'
+import { ExecutionDev, type ExecutionDevDeps } from '../src/runtime/execution-dev.js'
+import type { AgentRunResult, AgentSession } from '../src/runtime/agent-runner.js'
 import type { Requirement } from '../src/domain/requirement.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import { classifyFailure } from '../src/domain/failure-classification.js'
@@ -74,7 +74,7 @@ function configWith(overrides: Record<string, unknown> = {}): ForgeLoopConfig {
 }
 
 function sessionReturning(
-  results: readonly AgentTurnResult[],
+  results: readonly AgentRunResult[],
 ): AgentSession & { prompts: string[] } {
   const queue = [...results]
   const prompts: string[] = []
@@ -99,7 +99,7 @@ function sessionReturning(
   }
 }
 
-function completed(text: string): AgentTurnResult {
+function completed(text: string): AgentRunResult {
   return {
     status: 'completed',
     text,
@@ -111,7 +111,7 @@ function completed(text: string): AgentTurnResult {
   }
 }
 
-function failed(reason: string): AgentTurnResult {
+function failed(reason: string): AgentRunResult {
   return {
     status: 'error',
     text: '',
@@ -125,7 +125,10 @@ function failed(reason: string): AgentTurnResult {
 
 function devWith(
   config: ForgeLoopConfig,
-  options: { formalTest?: unknown; sleep?: (ms: number) => Promise<void> } = {},
+  options: {
+    formalTest?: ExecutionDevDeps['formalTest']
+    sleep?: ExecutionDevDeps['sleep']
+  } = {},
 ): ExecutionDev {
   return new ExecutionDev({
     config,
@@ -133,16 +136,17 @@ function devWith(
     now: () => NOW,
     recordRun: () => undefined,
     previousTaskFailure: () => '',
-    formalTest: (options.formalTest ??
+    formalTest:
+      options.formalTest ??
       (() => {
         throw new Error('formal test must not run')
-      })) as never,
+      }),
     existingPackages: () => [],
     ctx: {},
     authorizedPlan: (value) => value,
-    applyDiffFile: () => ({ ok: true, detail: '' }),
+    applyDiffFile: async () => ({ ok: true, detail: '' }),
     ...(options.sleep ? { sleep: options.sleep } : {}),
-  } as never)
+  })
 }
 
 describe('dev clarification counting', () => {

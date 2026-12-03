@@ -19,7 +19,7 @@ import {
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
-import { collectRebuildMaterials, type RebuildMaterials } from '../src/runtime/library-extract.js'
+import type { RebuildMaterials } from '../src/runtime/library-extract.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
 
@@ -76,7 +76,7 @@ function setup(
     sync?: (entries: readonly LibrarySyncEntry[], now: string) => void
     omitSync?: boolean
     seed?: (store: LibraryRebuildStore) => void
-    collect?: (projectPath: string) => Promise<RebuildMaterials>
+    collect?: (projectPath: string) => RebuildMaterials
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'forgeloop-rebuild-run-'))
@@ -105,7 +105,7 @@ function setup(
       },
     },
     load: loadLibrary,
-    collect: options.collect ?? collectRebuildMaterials,
+    ...(options.collect ? { collect: options.collect } : {}),
     ...(options.omitSync ? {} : { sync: options.sync ?? (() => undefined) }),
     now: () => NOW,
   })
@@ -124,7 +124,7 @@ describe('library rebuild run', () => {
       text: `Evidence ${i + 1}`,
     }))
     const { service, calls } = setup(async () => completed('{"candidates":[]}'), {
-      collect: async () => ({
+      collect: () => ({
         materials,
         counts: { doc: 193, acceptance: 0, git: 0, source: 0, library: 0 },
         skipped: [],

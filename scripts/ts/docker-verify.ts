@@ -35,7 +35,7 @@ function git(args: readonly string[]): string {
 }
 
 function dockerFile(): string {
-  const configured = process.env.FORGELOOP_DOCKER_CLI?.trim()
+  const configured = process.env['FORGELOOP_DOCKER_CLI']?.trim()
   if (configured) return configured
   const brewDocker = '/opt/homebrew/bin/docker'
   return process.platform === 'darwin' && existsSync(brewDocker) ? brewDocker : 'docker'
@@ -43,7 +43,7 @@ function dockerFile(): string {
 
 function dockerHost(file: string): string {
   if (process.platform === 'darwin') {
-    const profile = process.env.FORGELOOP_VERIFY_COLIMA_PROFILE?.trim() || 'forgeloop-verify'
+    const profile = process.env['FORGELOOP_VERIFY_COLIMA_PROFILE']?.trim() || 'forgeloop-verify'
     if (!/^[a-z][a-z0-9-]*$/.test(profile)) throw new Error('Colima profile 名称无效')
     const socket = join(homedir(), '.colima', profile, 'docker.sock')
     if (!existsSync(socket)) {
@@ -54,7 +54,7 @@ function dockerHost(file: string): string {
     return `unix://${socket}`
   }
   return (
-    process.env.DOCKER_HOST?.trim() ||
+    process.env['DOCKER_HOST']?.trim() ||
     execFileSync(file, ['context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'], {
       cwd: ROOT,
       encoding: 'utf8',
@@ -68,8 +68,8 @@ function dockerClient(config: string) {
   assertLocalDockerHost(endpoint)
   const base = ['--config', config, '--host', endpoint]
   const env: NodeJS.ProcessEnv = { ...process.env }
-  delete env.DOCKER_CONTEXT
-  delete env.DOCKER_HOST
+  delete env['DOCKER_CONTEXT']
+  delete env['DOCKER_HOST']
 
   function sync(
     args: readonly string[],
@@ -266,8 +266,8 @@ async function verify(target: VerificationTarget): Promise<number> {
     try {
       const sourceSha256 = snapshot(context)
       const imageId = join(pending, 'image-id')
-      const npmRegistry = process.env.FORGELOOP_VERIFICATION_NPM_REGISTRY?.trim()
-      const aptMirror = process.env.FORGELOOP_VERIFICATION_APT_MIRROR?.trim()
+      const npmRegistry = process.env['FORGELOOP_VERIFICATION_NPM_REGISTRY']?.trim()
+      const aptMirror = process.env['FORGELOOP_VERIFICATION_APT_MIRROR']?.trim()
       const buildArgs = [
         ...(npmRegistry ? ['--build-arg', `NPM_REGISTRY=${npmRegistry}`] : []),
         ...(aptMirror ? ['--build-arg', `APT_MIRROR=${aptMirror}`] : []),
@@ -289,22 +289,22 @@ async function verify(target: VerificationTarget): Promise<number> {
     if (settings.candidate) {
       const candidate = stageInput(settings.candidate, pending, 'candidate.tgz')
       mounts.push('--mount', fileMount(candidate, '/tmp/verification-candidate.tgz'))
-      env.FORGELOOP_CANDIDATE_TARBALL = '/tmp/verification-candidate.tgz'
+      env['FORGELOOP_CANDIDATE_TARBALL'] = '/tmp/verification-candidate.tgz'
       identity.candidateSha256 = sha256(candidate)
-      env.FORGELOOP_CANDIDATE_SHA256 = identity.candidateSha256
+      env['FORGELOOP_CANDIDATE_SHA256'] = identity.candidateSha256
     }
     if (settings.modelPatch) {
       const patch = stageInput(settings.modelPatch, pending, 'model.patch.yml')
       mounts.push('--mount', fileMount(patch, '/tmp/verification-model.patch.yml'))
-      env.FORGELOOP_REAL_MODEL_PATCH = '/tmp/verification-model.patch.yml'
+      env['FORGELOOP_REAL_MODEL_PATCH'] = '/tmp/verification-model.patch.yml'
     }
     if (usesModel) {
       const password = randomUUID()
       await modelNetwork(docker, network, proxy, identity.image, settings.modelHosts, password)
-      env.HTTPS_PROXY = `http://forge:${password}@${proxy}:8123`
-      env.HTTP_PROXY = env.HTTPS_PROXY
-      env.NO_PROXY = 'localhost,127.0.0.1,::1'
-      env.NODE_USE_ENV_PROXY = '1'
+      env['HTTPS_PROXY'] = `http://forge:${password}@${proxy}:8123`
+      env['HTTP_PROXY'] = env['HTTPS_PROXY']
+      env['NO_PROXY'] = 'localhost,127.0.0.1,::1'
+      env['NODE_USE_ENV_PROXY'] = '1'
     }
 
     docker.sync(

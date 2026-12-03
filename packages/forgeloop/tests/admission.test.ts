@@ -181,12 +181,12 @@ describe('system admission reasons (mutation-kill)', () => {
   it('reports each terminal status with its own text', () => {
     for (const status of ['accepted', 'rejected', 'cancelled', 'committed']) {
       const decision = decideAdmission(facts({ requirementStatus: status }), POLICY)
-      expect(decision).toEqual({
+      expect(decision).toMatchObject({
         admit: false,
         code: 'terminal',
         reason: `需求已处于终态 ${status}`,
-        basis: expect.anything(),
       })
+      expect(decision.basis.policyVersion).toBe(ADMISSION_POLICY_VERSION)
     }
   })
 

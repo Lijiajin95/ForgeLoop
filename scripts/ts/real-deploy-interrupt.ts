@@ -19,7 +19,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Database } from '../../packages/forgeloop/lib/records/db.js'
 import { Repository } from '../../packages/forgeloop/lib/records/repository.js'
 import { Deployments } from '../../packages/forgeloop/lib/runtime/deployments.js'
-import { resolveConfig } from '../../packages/forgeloop/lib/config.js'
+import { loadConfigFile, resolveConfig } from '../../packages/forgeloop/lib/config.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
 
@@ -159,7 +159,7 @@ function dbPathOf(site: Site): string {
 }
 
 function openDeployments(site: Site): { deployments: Deployments; close: () => void } {
-  const config = resolveConfig(JSON.parse(readFileSync(site.configPath, 'utf8')), site.project)
+  const config = resolveConfig(loadConfigFile(site.configPath), site.project)
   mkdirSync(join(site.records, 'projects', PROJECT), { recursive: true })
   const repo = new Repository(Database.open(dbPathOf(site)))
   const deployments = new Deployments({
@@ -333,11 +333,11 @@ async function main(): Promise<void> {
   try {
     const applied = await scenario({ name: '副作用可确认', loseSideEffect: false })
     results.push(applied)
-    const appliedState = (applied.after as { state: { state: string } }).state.state
+    const appliedState = (applied['after'] as { state: { state: string } }).state.state
     if (appliedState !== 'applied_pending_verify' && appliedState !== 'verified') {
       failures.push(`可确认场景没有收口为待核对/已验证：${appliedState}`)
     }
-    if ((applied.after as { installs: number }).installs !== 1) {
+    if ((applied['after'] as { installs: number }).installs !== 1) {
       failures.push('可确认场景发生了重复安装')
     }
   } catch (error) {
@@ -346,11 +346,12 @@ async function main(): Promise<void> {
   try {
     const unknown = await scenario({ name: '副作用无法确认', loseSideEffect: true })
     results.push(unknown)
-    const unknownState = (unknown.after as { state: { state: string; decisions: string[] } }).state
+    const unknownState = (unknown['after'] as { state: { state: string; decisions: string[] } })
+      .state
     if (!unknownState.decisions.includes('recovery_unknown')) {
       failures.push('无法确认场景没有记录 recovery_unknown')
     }
-    if ((unknown.after as { installs: number }).installs !== 1) {
+    if ((unknown['after'] as { installs: number }).installs !== 1) {
       failures.push('无法确认场景发生了重复安装')
     }
   } catch (error) {
@@ -385,10 +386,11 @@ async function main(): Promise<void> {
     ].join('\n'),
   )
   for (const item of results) {
-    const site = String(item.site ?? '')
+    const site = item['site']
+    if (typeof site !== 'string') continue
     const db = join(site, 'records', 'projects', PROJECT, 'records.sqlite')
     if (!existsSync(db)) continue
-    const target = join(dir, `records-${String(item.scenario)}.sqlite`)
+    const target = join(dir, `records-${String(item['scenario'])}.sqlite`)
     const source = new DatabaseSync(db, { readOnly: true })
     try {
       source.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`)

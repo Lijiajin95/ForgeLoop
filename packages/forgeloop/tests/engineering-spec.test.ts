@@ -12,6 +12,8 @@ import {
   specTraceability,
   validateSpec,
   type AnalysisSpec,
+  type ProblemStatement,
+  type UiMapEntry,
 } from '../src/domain/spec.js'
 
 const point = (overrides: Record<string, unknown> = {}) => ({
@@ -67,6 +69,7 @@ const parsed = (overrides: Record<string, unknown> = {}) =>
 function specOf(overrides: Partial<AnalysisSpec> = {}): AnalysisSpec {
   const fields = parsed()
   return {
+    scope: [],
     points: fields.points,
     acceptance: fields.acceptance,
     assumptions: [],
@@ -348,19 +351,20 @@ describe('engineering spec artifacts', () => {
       }),
     ).toThrow('executed')
 
-    const uiMap = [
+    const uiMap: readonly UiMapEntry[] = [
       {
         id: 'UI-1',
         pointIds: ['BP-1'],
         acceptanceIds: ['AC-1'],
         entry: '订单列表',
-        steps: ['打开列表'],
+        path: '',
         feedback: '筛选结果',
         states: [],
-        prototype: '',
+        prototypeRef: '',
+        prototypeVersion: '',
       },
     ]
-    const withUi = { ...specOf(), uiMap: uiMap as never }
+    const withUi: AnalysisSpec = { ...specOf(), uiMap }
     expect(requirementStageGaps(withUi).map((gap) => gap.code)).toContain('prototype_status')
     expect(
       requirementStageGaps({ ...withUi, prototype: fields.prototype }).map((gap) => gap.code),
@@ -379,6 +383,13 @@ describe('engineering spec artifacts', () => {
       fix_criteria: '订单列表显示全部订单且控制台无报错',
       observation: '订单列表页面',
     }
+    const statement: ProblemStatement = {
+      phenomenon: problem.phenomenon,
+      impact: problem.impact,
+      repro: problem.repro,
+      fixCriteria: problem.fix_criteria,
+      observation: problem.observation,
+    }
     const fields = parsed({ problem })
     expect(fields.problem).toMatchObject({
       phenomenon: problem.phenomenon,
@@ -395,11 +406,11 @@ describe('engineering spec artifacts', () => {
         acceptance_criteria: ['列表显示全部订单'],
       }),
     ).toThrow('fix_criteria')
-    expect(() => validate(specOf({ problem }))).toThrow('只用于问题输入')
+    expect(() => validate(specOf({ problem: statement }))).toThrow('只用于问题输入')
     const gaps = requirementStageGaps(specOf(), [], 'problem')
     expect(gaps.map((gap) => gap.code)).toContain('problem_statement')
     expect(
-      requirementStageGaps(specOf({ problem }), [], 'problem').map((gap) => gap.code),
+      requirementStageGaps(specOf({ problem: statement }), [], 'problem').map((gap) => gap.code),
     ).not.toContain('problem_statement')
   })
 

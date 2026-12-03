@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { BuildMaterialValidator, type BuildMaterialsInput } from '../src/runtime/build-materials.js'
+import {
+  BuildMaterialValidator,
+  type BuildMaterialsInput,
+  type BuildMaterialsResult,
+} from '../src/runtime/build-materials.js'
 import { sha256OfText } from '../src/domain/delivery.js'
 import { candidateIdentity } from '../src/runtime/integration.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
@@ -140,6 +144,17 @@ function rewriteVerification(text: string): void {
   }
 }
 
+async function expectRejection(
+  materials: Promise<BuildMaterialsResult>,
+  code: string,
+  messagePart: string,
+): Promise<void> {
+  const result = await materials
+  if (result.ok) throw new Error(`期望构建材料被拒绝（${code}），实际通过`)
+  expect(result.code).toBe(code)
+  expect(result.message).toContain(messagePart)
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'forgeloop-materials-'))
   project = join(dir, 'project')
@@ -206,110 +221,106 @@ describe('build material validation', () => {
 
   it('requires the verification report file', async () => {
     verification = { ...verification, reportPath: join(dir, 'missing.json') }
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'verification_invalid',
-      message: expect.stringContaining('文件缺失'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'verification_invalid',
+      '文件缺失',
+    )
   })
 
   it('rejects a verification report whose digest changed', async () => {
     write(verification.reportPath, verificationReport({ verdict: 'block' }))
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'verification_invalid',
-      message: expect.stringContaining('摘要'),
-    })
+    await expectRejection(validator.validateBuildMaterials(input()), 'verification_invalid', '摘要')
   })
 
   it('rejects a verification report that is not JSON', async () => {
     const text = '{not json'
     write(verification.reportPath, text)
     verification = { ...verification, reportSha256: sha256OfText(text) }
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'verification_invalid',
-      message: expect.stringContaining('不是可解析 JSON'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'verification_invalid',
+      '不是可解析 JSON',
+    )
   })
 
   it('rejects a verification report with a mismatched identity', async () => {
     const text = verificationReport({ verdict: 'block' })
     write(verification.reportPath, text)
     verification = { ...verification, reportSha256: sha256OfText(text) }
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'verification_invalid',
-      message: expect.stringContaining('身份不一致'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'verification_invalid',
+      '身份不一致',
+    )
   })
 
   it('requires the business review file', async () => {
     review = { ...review, reportPath: join(dir, 'missing-review.json') }
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'business_review_invalid',
-      message: expect.stringContaining('文件缺失'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'business_review_invalid',
+      '文件缺失',
+    )
   })
 
   it('rejects a business review whose digest changed', async () => {
     write(review.reportPath, businessReview({ verdict: 'block' }))
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'business_review_invalid',
-      message: expect.stringContaining('摘要'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'business_review_invalid',
+      '摘要',
+    )
   })
 
   it('rejects a business review that is not JSON', async () => {
     const text = '{not json'
     write(review.reportPath, text)
     review = { ...review, reportSha256: sha256OfText(text) }
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'business_review_invalid',
-      message: expect.stringContaining('不是可解析 JSON'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'business_review_invalid',
+      '不是可解析 JSON',
+    )
   })
 
   it('rejects a business review with a mismatched identity', async () => {
     const text = businessReview({ candidateSha256: 'd'.repeat(64) })
     write(review.reportPath, text)
     review = { ...review, reportSha256: sha256OfText(text) }
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'business_review_invalid',
-      message: expect.stringContaining('身份不一致'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'business_review_invalid',
+      '身份不一致',
+    )
   })
 
   it('rejects a missing candidate diff file', async () => {
     candidate = { ...candidate, diffPath: join(dir, 'missing.diff') }
     rmSync(join(dir, 'candidate.diff'))
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'candidate_content_mismatch',
-      message: expect.stringContaining('候选 diff 文件缺失'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'candidate_content_mismatch',
+      '候选 diff 文件缺失',
+    )
   })
 
   it('rejects a candidate diff whose digest changed', async () => {
     write(candidate.diffPath, `${DIFF_TEXT}+more\n`)
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'candidate_content_mismatch',
-      message: expect.stringContaining('摘要'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'candidate_content_mismatch',
+      '摘要',
+    )
   })
 
   it('rejects a candidate whose identity no longer matches', async () => {
     candidate = { ...candidate, candidateSha256: 'e'.repeat(64) }
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'candidate_identity_mismatch',
-      message: expect.stringContaining('候选身份'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'candidate_identity_mismatch',
+      '候选身份',
+    )
   })
 
   it('rejects a candidate bound to another plan version', async () => {
@@ -340,13 +351,11 @@ describe('build material validation', () => {
       files: ['a.ts'],
       committedAt: '2026-01-01T00:00:00.000Z',
     }
-    expect(
-      await validator.validateBuildMaterials(input({ requireCommit: true, commit })),
-    ).toMatchObject({
-      ok: false,
-      code: 'commit_identity_mismatch',
-      message: expect.stringContaining('当前候选'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input({ requireCommit: true, commit })),
+      'commit_identity_mismatch',
+      '当前候选',
+    )
   })
 
   it('rejects a commit that the project does not contain', async () => {
@@ -363,13 +372,11 @@ describe('build material validation', () => {
       files: ['a.ts'],
       committedAt: '2026-01-01T00:00:00.000Z',
     }
-    expect(
-      await validator.validateBuildMaterials(input({ requireCommit: true, commit })),
-    ).toMatchObject({
-      ok: false,
-      code: 'commit_identity_mismatch',
-      message: expect.stringContaining('不存在'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input({ requireCommit: true, commit })),
+      'commit_identity_mismatch',
+      '不存在',
+    )
   })
 
   it('rejects a commit whose actual file list differs', async () => {
@@ -386,13 +393,11 @@ describe('build material validation', () => {
       files: ['a.ts'],
       committedAt: '2026-01-01T00:00:00.000Z',
     }
-    expect(
-      await validator.validateBuildMaterials(input({ requireCommit: true, commit })),
-    ).toMatchObject({
-      ok: false,
-      code: 'commit_identity_mismatch',
-      message: expect.stringContaining('实际文件'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input({ requireCommit: true, commit })),
+      'commit_identity_mismatch',
+      '实际文件',
+    )
   })
 
   it('rejects a commit whose files differ from the candidate diff', async () => {
@@ -427,13 +432,11 @@ describe('build material validation', () => {
       code: 0,
       stdout: candidate.diffSha256 === '' ? '' : `${DIFF_TEXT}+++ b/b.ts\n+export const b = 2\n`,
     }
-    expect(
-      await validator.validateBuildMaterials(input({ requireCommit: true, commit })),
-    ).toMatchObject({
-      ok: false,
-      code: 'commit_identity_mismatch',
-      message: expect.stringContaining('候选 diff 文件'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input({ requireCommit: true, commit })),
+      'commit_identity_mismatch',
+      '候选 diff 文件',
+    )
   })
 
   it('accepts a controlled commit that matches the candidate', async () => {
@@ -474,29 +477,29 @@ describe('build material validation', () => {
 
   it('rejects protected changes left in the verification workspace', async () => {
     state.statusOutput = ' M a.ts\n?? verification/raw.txt\n'
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'candidate_content_mismatch',
-      message: expect.stringContaining('受保护改动'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'candidate_content_mismatch',
+      '受保护改动',
+    )
   })
 
   it('rejects a candidate workspace diff that cannot be read', async () => {
     state.candidateDiff = { code: 1, stdout: '' }
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'candidate_content_mismatch',
-      message: expect.stringContaining('候选内容'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'candidate_content_mismatch',
+      '候选内容',
+    )
   })
 
   it('rejects a candidate workspace diff with another digest', async () => {
     state.candidateDiff = { code: 0, stdout: 'other\n' }
-    expect(await validator.validateBuildMaterials(input())).toMatchObject({
-      ok: false,
-      code: 'candidate_content_mismatch',
-      message: expect.stringContaining('候选内容'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input()),
+      'candidate_content_mismatch',
+      '候选内容',
+    )
   })
 
   it('accepts a legacy verification workspace with matching protected content', async () => {
@@ -514,11 +517,11 @@ describe('build material validation', () => {
       candidateIntegrity: { candidateContentSha256: 'z'.repeat(64) },
     })
     rewriteVerification(text)
-    expect(await validator.validateBuildMaterials(input({ candidate: null }))).toMatchObject({
-      ok: false,
-      code: 'candidate_content_mismatch',
-      message: expect.stringContaining('受保护内容'),
-    })
+    await expectRejection(
+      validator.validateBuildMaterials(input({ candidate: null })),
+      'candidate_content_mismatch',
+      '受保护内容',
+    )
   })
 
   it('accepts a legacy verification workspace without recorded content', async () => {

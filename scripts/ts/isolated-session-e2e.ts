@@ -33,15 +33,15 @@ import { zstdDecompressSync } from 'node:zlib'
 import { mintSessionCookie, readBrowserSecret } from './web-credential.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
-const PROFILE = process.env.FORGELOOP_ISOLATED_PROFILE?.trim() || 'forgeloop-isolated'
+const PROFILE = process.env['FORGELOOP_ISOLATED_PROFILE']?.trim() || 'forgeloop-isolated'
 const PROJECT = 'forgeloop-isolated'
 const REQUIREMENT =
-  process.env.FORGELOOP_ISOLATED_REQUIREMENT?.trim() ||
+  process.env['FORGELOOP_ISOLATED_REQUIREMENT']?.trim() ||
   '度量标签页的指标增加支持历史数据对比，支持使用折线图查看历史数据变化'
-const FAILURE = process.env.FORGELOOP_ISOLATED_FAILURE === '1'
-const KEEP = process.env.FORGELOOP_ISOLATED_KEEP === '1'
-const TIMEOUT_MS = Number(process.env.FORGELOOP_ISOLATED_TIMEOUT_MS ?? 900_000)
-const PATCH = process.env.FORGELOOP_ISOLATED_PATCH?.trim() ?? ''
+const FAILURE = process.env['FORGELOOP_ISOLATED_FAILURE'] === '1'
+const KEEP = process.env['FORGELOOP_ISOLATED_KEEP'] === '1'
+const TIMEOUT_MS = Number(process.env['FORGELOOP_ISOLATED_TIMEOUT_MS'] ?? 900_000)
+const PATCH = process.env['FORGELOOP_ISOLATED_PATCH']?.trim() ?? ''
 /** 派生模板兜底模型 deepseek-official/deepseek-flash 的密钥；有本地 patch 时按 patch 声明。 */
 const DEFAULT_KEY_ENV = 'DEEPSEEK_API_KEY'
 
@@ -80,14 +80,14 @@ function freePort(): Promise<number> {
 }
 
 function dshCommand(args: string[]): [string, string[]] {
-  const explicit = process.env.FORGELOOP_DSH_CLI?.trim()
+  const explicit = process.env['FORGELOOP_DSH_CLI']?.trim()
   if (explicit) return [process.execPath, [explicit, ...args]]
-  const install = process.env.DSH_INSTALL_DIR?.trim()
+  const install = process.env['DSH_INSTALL_DIR']?.trim()
   if (install) {
     const built = join(install, 'lib', 'bin.js')
     if (existsSync(built)) return [process.execPath, [built, ...args]]
   }
-  return [process.env.FORGELOOP_DSH?.trim() || 'dsh', args]
+  return [process.env['FORGELOOP_DSH']?.trim() || 'dsh', args]
 }
 
 function dshSync(args: string[], env: NodeJS.ProcessEnv): void {
@@ -138,7 +138,7 @@ function stopChild(child: ReturnType<typeof spawn>): Promise<void> {
 }
 
 function packagePath(): string {
-  const explicit = process.env.FORGELOOP_ISOLATED_PACKAGE?.trim()
+  const explicit = process.env['FORGELOOP_ISOLATED_PACKAGE']?.trim()
   if (explicit) {
     const path = resolve(explicit)
     if (!existsSync(path)) fail(`候选包不存在：${path}`)
@@ -211,6 +211,10 @@ interface RecordedEvent {
   readonly data?: Record<string, unknown>
 }
 
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
 function readEvents(file: string): RecordedEvent[] {
   const text = zstdDecompressSync(readFileSync(file)).toString('utf8')
   return text
@@ -245,10 +249,12 @@ async function waitForTurnEnd(home: string, sessionId: string): Promise<Recorded
 }
 
 async function main(): Promise<void> {
-  if (process.env.FORGELOOP_ISOLATED_E2E !== '1') {
+  if (process.env['FORGELOOP_ISOLATED_E2E'] !== '1') {
     fail(
       '隔离会话验证需要显式 opt-in：FORGELOOP_ISOLATED_E2E=1 make isolated-session-e2e；' +
-        (FAILURE ? '（失败路径不需要模型密钥）' : `成功路径还需要导出模型密钥 ${KEY_ENV}`),
+        (FAILURE
+          ? '（失败路径不需要模型密钥）'
+          : `成功路径还需要导出模型密钥 ${requiredKeyEnvs().join(' / ') || DEFAULT_KEY_ENV}`),
     )
   }
   if (!FAILURE) {
@@ -363,7 +369,7 @@ async function main(): Promise<void> {
     const events = await waitForTurnEnd(home, sessionId)
     const intake = events.find((event) => event.type === 'plugin:forgeloop/intake')
     check('intake 事件写入会话', intake !== undefined, '缺少 plugin:forgeloop/intake')
-    const reqId = String(intake?.data?.reqId ?? '')
+    const reqId = textOf(intake?.data?.['reqId'])
     check('intake 事件带需求编号', reqId !== '', '事件没有 reqId')
     if (FAILURE) {
       const error = events.find((event) => event.type === 'plugin:forgeloop/error')
@@ -371,19 +377,19 @@ async function main(): Promise<void> {
       check('分析失败写入错误事件', error !== undefined, '缺少 plugin:forgeloop/error')
       check(
         '错误事件属于分析阶段',
-        error?.data?.kind === 'analysis',
-        `kind=${String(error?.data?.kind)}`,
+        error?.data?.['kind'] === 'analysis',
+        `kind=${String(error?.data?.['kind'])}`,
       )
-      check('错误事件带同一需求编号', String(error?.data?.reqId ?? '') === reqId, 'reqId 不一致')
-      check('错误事件带真实原因', String(error?.data?.message ?? '').trim() !== '', '原因为空')
+      check('错误事件带同一需求编号', textOf(error?.data?.['reqId']) === reqId, 'reqId 不一致')
+      check('错误事件带真实原因', textOf(error?.data?.['message']).trim() !== '', '原因为空')
       check('失败时不追加成功分析事件', analysis === undefined, '同时存在 analysis 事件')
     } else {
       const analysis = events.find((event) => event.type === 'plugin:forgeloop/analysis')
       check('分析事件写入会话', analysis !== undefined, '缺少 plugin:forgeloop/analysis')
       check(
         '分析事件绑定同一需求',
-        String(analysis?.data?.reqId ?? '') === reqId,
-        `reqId=${String(analysis?.data?.reqId)}`,
+        textOf(analysis?.data?.['reqId']) === reqId,
+        `reqId=${String(analysis?.data?.['reqId'])}`,
       )
     }
     const projectsRoot = join(recordsRoot, 'projects')

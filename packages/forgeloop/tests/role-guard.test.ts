@@ -43,20 +43,17 @@ function fake() {
 describe('role guard preset', () => {
   it('denies every host tool outside the role allowlist', () => {
     const fakeCtx = fake()
-    apply(
-      fakeCtx.ctx as never,
-      {
-        roleGuard: {
-          allow: ['forgeloop_read_project_doc', 'forgeloop_web_search'],
-        },
-      } as never,
-    )
+    apply(fakeCtx.ctx, {
+      roleGuard: {
+        allow: ['forgeloop_read_project_doc', 'forgeloop_web_search'],
+      },
+    } as never)
     expect(fakeCtx.restricted).toEqual([{ deny: ['forgeloop_submit_requirement'] }])
   })
 
   it('keeps the product guard alias on the product allowlist', () => {
     const fakeCtx = fake()
-    apply(fakeCtx.ctx as never, { productGuard: true } as never)
+    apply(fakeCtx.ctx, { productGuard: true } as never)
     expect(fakeCtx.restricted[0]?.deny).toContain('forgeloop_submit_requirement')
     expect(fakeCtx.restricted[0]?.deny).not.toContain('forgeloop_read_project_doc')
   })
@@ -79,16 +76,16 @@ describe('role guard preset', () => {
           : undefined,
       on: () => () => undefined,
     }
-    apply(ctx as never, { productGuard: true } as never)
+    apply(ctx, { productGuard: true } as never)
     expect(restricted[0]?.deny).toEqual(['forgeloop_submit_requirement'])
   })
   it('does not fail the role guard when the host has not exposed tools yet', () => {
     const ctx = { get: () => undefined, on: () => () => undefined }
-    expect(() => apply(ctx as never, { productGuard: true } as never)).not.toThrow()
+    expect(() => apply(ctx, { productGuard: true } as never)).not.toThrow()
   })
   it('caps the child sandbox at workspace-write when the host exposes agent creation', () => {
     const fakeCtx = fake()
-    apply(fakeCtx.ctx as never, { roleGuard: { allow: [] } } as never)
+    apply(fakeCtx.ctx, { roleGuard: { allow: [] } } as never)
     expect(fakeCtx.listeners).toHaveLength(1)
     fakeCtx.listeners[0]?.({ agent: { session: fakeCtx.session } })
     expect(fakeCtx.appended).toEqual([
@@ -99,13 +96,13 @@ describe('role guard preset', () => {
   it('skips the sandbox cap when the host has no agent event seam', () => {
     const fakeCtx = fake()
     const ctx = { ...fakeCtx.ctx, on: undefined }
-    expect(() => apply(ctx as never, { roleGuard: { allow: [] } } as never)).not.toThrow()
+    expect(() => apply(ctx, { roleGuard: { allow: [] } } as never)).not.toThrow()
     expect(fakeCtx.restricted).toHaveLength(1)
   })
 
   it('fails loudly when the host cannot restrict tools', () => {
-    expect(() =>
-      apply({ get: () => ({}) } as never, { roleGuard: { allow: [] } } as never),
-    ).toThrow('tools.restrict')
+    expect(() => apply({ get: () => ({}) }, { roleGuard: { allow: [] } } as never)).toThrow(
+      'tools.restrict',
+    )
   })
 })

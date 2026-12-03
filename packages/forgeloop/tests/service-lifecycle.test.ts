@@ -8,6 +8,8 @@ import { grantFailureRounds } from '../src/runtime/grants.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { candidateIdentityOf, sha256OfText } from '../src/domain/delivery.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import type { OperationResult } from '../src/runtime/operation-result.js'
+import type { ServiceRequestRecord } from '../src/records/rows.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -49,7 +51,31 @@ afterEach(() => {
 function submit(): string {
   const result = runtime.submit({ text: '生命周期测试', by: 'owner', source: 'test' })
   expect(result.ok, result.message).toBe(true)
-  return (result.data as { reqId: string }).reqId
+  return submittedReqId(result)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function recordOf(value: unknown, label: string): Record<string, unknown> {
+  if (!isRecord(value)) throw new Error(`${label}数据不可用`)
+  return value
+}
+
+function arrayOf(value: unknown, label: string): readonly unknown[] {
+  if (!Array.isArray(value)) throw new Error(`${label}不是数组`)
+  return value
+}
+
+function submittedReqId(result: OperationResult): string {
+  const reqId = recordOf(result.data, '提交结果')['reqId']
+  if (typeof reqId !== 'string') throw new Error('提交结果缺少需求编号')
+  return reqId
+}
+
+function requestsOf(result: OperationResult): readonly unknown[] {
+  return arrayOf(recordOf(result.data, '请求列表')['requests'], '请求列表')
 }
 
 function plan(
@@ -228,7 +254,7 @@ describe('requirement lifecycle commands', () => {
     const reqId = submit()
     const revised = runtime.revise({ reqId, text: '修订后的需求', by: 'owner', source: 'test' })
     expect(revised.ok).toBe(true)
-    expect((revised.data as { versions: unknown[] }).versions).toHaveLength(2)
+    expect(recordOf(revised.data, '修订结果')['versions']).toHaveLength(2)
 
     expect(
       runtime.revise({ reqId: 'req-missing', text: 'x', by: 'owner', source: 'test' }),
@@ -267,9 +293,9 @@ describe('requirement lifecycle commands', () => {
     const reqId = submit()
     const stopped = runtime.stop({ reqId, by: 'owner', reason: '先暂停' })
     expect(stopped.ok).toBe(true)
-    const view = runtime.status(reqId).data as { status: string; blockedReason: string }
-    expect(view.status).toBe('blocked')
-    expect(view.blockedReason).toContain('先暂停')
+    const view = recordOf(runtime.status(reqId).data, '状态')
+    expect(view['status']).toBe('blocked')
+    expect(view['blockedReason']).toContain('先暂停')
     expect(runtime.stop({ reqId, by: 'owner', reason: '' }).ok).toBe(true)
     expect(runtime.stop({ reqId: 'req-missing', by: 'owner', reason: '' })).toMatchObject({
       ok: false,
@@ -376,15 +402,12 @@ describe('plan, evidence and request queries', () => {
 
     seedPlan(reqId)
     approve(reqId)
-    const view = runtime.showPlan(reqId).data as {
-      plan: { planVersion: number }
-      authorization: { status: string }
-    }
-    expect(view.plan.planVersion).toBe(1)
-    expect(view.authorization.status).toBe('approved')
+    const view = recordOf(runtime.showPlan(reqId).data, '任务包')
+    expect(recordOf(view['plan'], '任务包')['planVersion']).toBe(1)
+    expect(recordOf(view['authorization'], '授权')['status']).toBe('approved')
     seedPlan(reqId, 2)
-    const specific = runtime.showPlan(reqId, 1).data as { plan: { planVersion: number } }
-    expect(specific.plan.planVersion).toBe(1)
+    const specific = recordOf(runtime.showPlan(reqId, 1).data, '任务包')
+    expect(recordOf(specific['plan'], '任务包')['planVersion']).toBe(1)
     expect(runtime.showPlan(reqId, 9)).toMatchObject({ ok: false, code: 'plan_missing' })
   })
 
@@ -394,22 +417,21 @@ describe('plan, evidence and request queries', () => {
     expect(runtime.evidence('req-missing')).toMatchObject({ ok: false, code: 'not_found' })
     seedPlan(reqId)
     deliver(reqId, 't1')
-    const view = runtime.evidence(reqId).data as {
-      evidence: Array<{ taskId: string; artifact: { taskId: string } | null }>
-    }
-    expect(view.evidence).toHaveLength(2)
-    expect(view.evidence[0]!.artifact?.taskId).toBe('t1')
-    expect(view.evidence[1]!.artifact).toBeNull()
+    const view = recordOf(runtime.evidence(reqId).data, '交付证据')
+    const evidence = arrayOf(view['evidence'], '交付证据明细')
+    expect(evidence).toHaveLength(2)
+    expect(recordOf(recordOf(evidence[0], '第一条证据')['artifact'], '第一条制品')['taskId']).toBe(
+      't1',
+    )
+    expect(recordOf(evidence[1], '第二条证据')['artifact']).toBeNull()
   })
 
   it('lists requests for one requirement or the whole project', () => {
     const reqId = submit()
     runtime.requestOperation({ reqId, action: 'analyze', by: 'owner', source: 't' })
-    expect((runtime.listRequests(reqId).data as { requests: unknown[] }).requests).toHaveLength(1)
-    expect((runtime.listRequests().data as { requests: unknown[] }).requests).toHaveLength(1)
-    expect(
-      (runtime.listRequests('req-missing').data as { requests: unknown[] }).requests,
-    ).toHaveLength(0)
+    expect(requestsOf(runtime.listRequests(reqId))).toHaveLength(1)
+    expect(requestsOf(runtime.listRequests())).toHaveLength(1)
+    expect(requestsOf(runtime.listRequests('req-missing'))).toHaveLength(0)
   })
 })
 
@@ -545,16 +567,17 @@ describe('acceptance rules', () => {
 
 describe('execution guards and directory summary', () => {
   it('refuses to execute work for unknown or terminal requirements', async () => {
-    const missing = runtime.repo.request('nope') ?? {
+    const missing: ServiceRequestRecord = runtime.repo.request('nope') ?? {
       requestId: 'rq-x',
       reqId: 'req-missing',
       project: 'testproj',
       planVersion: 0,
-      action: 'analyze' as const,
-      state: 'pending' as const,
+      action: 'analyze',
+      state: 'pending',
       requestedBy: 'owner',
       source: 'test',
       createdAt: '2026-10-23T00:00:00.000Z',
+      resolvedAt: '',
       detail: '',
       owner: '',
       claimedAt: '',
@@ -578,18 +601,12 @@ describe('execution guards and directory summary', () => {
   })
 
   it('summarizes the records layout and the resolved agent selection', () => {
-    const summary = runtime.directorySummary() as {
-      recordsRoot: string
-      database: string
-      projectPath: string
-      autoAdvance: boolean
-      agent: { provider: string; model: string }
-    }
-    expect(summary.recordsRoot).toBe(config.recordsRoot)
-    expect(summary.database).toContain('records.sqlite')
-    expect(summary.projectPath).toBe(dir)
-    expect(summary.autoAdvance).toBe(true)
-    expect(summary.agent).toEqual({ provider: 'fake', model: 'fake' })
+    const summary = recordOf(runtime.directorySummary(), '目录摘要')
+    expect(summary['recordsRoot']).toBe(config.recordsRoot)
+    expect(summary['database']).toContain('records.sqlite')
+    expect(summary['projectPath']).toBe(dir)
+    expect(summary['autoAdvance']).toBe(true)
+    expect(summary['agent']).toEqual({ provider: 'fake', model: 'fake' })
   })
 })
 

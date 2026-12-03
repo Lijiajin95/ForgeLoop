@@ -29,8 +29,16 @@ requireVerificationContainer()
 const ROOT = resolve(import.meta.dirname, '../..')
 const PROFILE = 'm1-seed'
 const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-const DSH_CLI = process.env.FORGELOOP_DSH_CLI?.trim() ?? ''
-const PATCH = process.env.FORGELOOP_REAL_MODEL_PATCH?.trim() ?? ''
+const DSH_CLI = process.env['FORGELOOP_DSH_CLI']?.trim() ?? ''
+const PATCH = process.env['FORGELOOP_REAL_MODEL_PATCH']?.trim() ?? ''
+
+function textOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') {
+    return String(value)
+  }
+  return ''
+}
 
 interface Site {
   readonly root: string
@@ -46,7 +54,7 @@ interface Site {
 function dshCommand(args: string[]): {
   file: string
   args: string[]
-  spawnOptions?: { shell: true }
+  spawnOptions?: { shell: boolean }
 } {
   return DSH_CLI
     ? { file: process.execPath, args: [DSH_CLI, ...args] }
@@ -168,27 +176,27 @@ async function main(): Promise<void> {
     const identity = existsSync(identityPath)
       ? (JSON.parse(readFileSync(identityPath, 'utf8')) as Record<string, unknown>)
       : {}
-    if (String(identity.version ?? '') !== site.version) {
-      failures.push(`运行身份版本与安装包不一致：${String(identity.version)} != ${site.version}`)
+    if (textOf(identity['version']) !== site.version) {
+      failures.push(`运行身份版本与安装包不一致：${String(identity['version'])} != ${site.version}`)
     }
-    if (Number(identity.pid ?? 0) !== Number(host.child.pid ?? 0)) {
+    if (Number(identity['pid'] ?? 0) !== Number(host.child.pid ?? 0)) {
       failures.push(
-        `运行身份 pid 与宿主进程不一致：${String(identity.pid)} != ${String(host.child.pid)}`,
+        `运行身份 pid 与宿主进程不一致：${String(identity['pid'])} != ${String(host.child.pid)}`,
       )
     }
     try {
-      process.kill(Number(identity.pid ?? host.child.pid ?? 0), 0)
+      process.kill(Number(identity['pid'] ?? host.child.pid ?? 0), 0)
     } catch {
       failures.push('运行身份记录的进程已不在运行')
     }
-    const startedAt = Date.parse(String(identity.startedAt ?? ''))
+    const startedAt = Date.parse(textOf(identity['startedAt']))
     if (!Number.isFinite(startedAt)) failures.push('运行身份缺少可信启动时间')
     for (const field of ['indexSha256', 'serviceSha256', 'clientSha256']) {
-      if (!/^[0-9a-f]{64}$/.test(String(identity[field] ?? ''))) {
+      if (!/^[0-9a-f]{64}$/.test(textOf(identity[field]))) {
         failures.push(`运行身份缺少 ${field}`)
       }
     }
-    if (!/^[0-9a-f]{64}$/.test(String(identity.artifactSha256 ?? ''))) {
+    if (!/^[0-9a-f]{64}$/.test(textOf(identity['artifactSha256']))) {
       failures.push('运行身份缺少本次制品摘要（artifact.sha256 未写入）')
     }
 

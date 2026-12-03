@@ -87,9 +87,13 @@ function actionButton(node: unknown): VNode | undefined {
   )
 }
 
+function isHandler(value: unknown): value is (event?: unknown) => unknown {
+  return typeof value === 'function'
+}
+
 function clickButton(button: VNode | undefined, event?: unknown): unknown {
   const onClick = button?.props['onClick']
-  if (typeof onClick !== 'function') throw new Error('缺少可点击的按钮')
+  if (!isHandler(onClick)) throw new Error('缺少可点击的按钮')
   return onClick(event)
 }
 
@@ -164,6 +168,10 @@ interface FetchMock {
   calls: number
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function installFetch(
   handler: (
     body: Record<string, unknown>,
@@ -171,11 +179,10 @@ function installFetch(
   ) => Response | Promise<Response>,
 ): FetchMock {
   const state: FetchMock = { calls: 0 }
-  const mock = vi.fn((url: string, init?: FetchInit) => {
+  const mock = vi.fn((_url: string, init?: FetchInit) => {
     state.calls += 1
     const parsed: unknown = init?.body ? JSON.parse(init.body) : {}
-    const body =
-      typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {}
+    const body = isRecord(parsed) ? parsed : {}
     return handler(body, init)
   })
   vi.stubGlobal('fetch', mock)
@@ -238,12 +245,30 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+interface WorkbenchDictionary {
+  readonly 'nav.overview': string
+  readonly 'nav.label': string
+}
+
+function isWorkbenchDictionary(value: unknown): value is WorkbenchDictionary {
+  if (typeof value !== 'object' || value === null) return false
+  if (!('nav.overview' in value) || !('nav.label' in value)) return false
+  return typeof value['nav.overview'] === 'string' && typeof value['nav.label'] === 'string'
+}
+
+function requireWorkbenchDictionary(value: unknown): WorkbenchDictionary {
+  if (!isWorkbenchDictionary(value)) throw new Error('字典缺少工作台导航条目')
+  return value
+}
+
 describe('part-03 dictionaries and constants', () => {
   it('merges the workbench dictionaries into both locales', () => {
     initDictionaries()
-    expect(zh['nav.overview']).toBe('总览')
-    expect(en['nav.overview']).toBe('Overview')
-    expect(en['nav.label']).toBe('Forge pages')
+    const zhDictionary = requireWorkbenchDictionary(zh)
+    const enDictionary = requireWorkbenchDictionary(en)
+    expect(zhDictionary['nav.overview']).toBe('总览')
+    expect(enDictionary['nav.overview']).toBe('Overview')
+    expect(enDictionary['nav.label']).toBe('Forge pages')
     expect(Object.keys(workbenchEn).length).toBeGreaterThan(100)
     expect(CONVERSATION_CSS).toContain('.flb-conversation')
     expect(REQUIREMENT_TONES['awaiting_clarification']).toBe('warn')
@@ -333,6 +358,7 @@ describe('part-03 flow node definition', () => {
 describe('part-03 conversation primitives', () => {
   it('wraps children in a conversation block with the shared styles', () => {
     const tree = conversationMessage('analysis', 'child')
+    if (!isVNode(tree)) throw new Error('会话块不是 VNode')
     expect(tree.type).toBe('div')
     expect(tree.props['className']).toBe('flb-conversation')
     expect(tree.props['data-kind']).toBe('analysis')
@@ -988,7 +1014,12 @@ describe('part-03 board project label', () => {
 })
 
 describe('part-03 action requests', () => {
-  const requirement = { reqId: 'req-1', planVersion: 3 }
+  const requirement: RequirementView = {
+    reqId: 'req-1',
+    status: 'executing',
+    version: 1,
+    planVersion: 3,
+  }
 
   function withPrompt(value: string | null): void {
     vi.stubGlobal('window', { prompt: () => value })
@@ -1208,7 +1239,7 @@ describe('part-03 conversation question', () => {
   const reqId = 'req-20261203120000-a0b4bc'
   const requirement = { reqId, version: 3 }
   const question = '需要确认范围吗？'
-  const matchingDetail = {
+  const matchingDetail: DetailView = {
     reqId,
     status: 'awaiting_clarification',
     versions: [{ version: 3 }],
@@ -1218,25 +1249,49 @@ describe('part-03 conversation question', () => {
     },
   }
 
-  function readerFor(value: unknown): { detail: () => Promise<unknown> } {
+  function unavailableReaderMethod(): Promise<never> {
+    return Promise.reject(new Error('reader 桩未实现'))
+  }
+
+  function readerFor(value: Error | DetailView): Reader {
     return {
+      read: unavailableReaderMethod,
       detail: async () => {
         if (value instanceof Error) throw value
         return value
       },
+      execution: unavailableReaderMethod,
+      task: unavailableReaderMethod,
+      session: unavailableReaderMethod,
+      board: unavailableReaderMethod,
+      queue: unavailableReaderMethod,
+      attention: unavailableReaderMethod,
+      ops: unavailableReaderMethod,
+      opsDetail: unavailableReaderMethod,
+      reliability: unavailableReaderMethod,
+      product: unavailableReaderMethod,
+      library: unavailableReaderMethod,
+      libraryEntry: unavailableReaderMethod,
+      libraryRebuildStatus: unavailableReaderMethod,
+      libraryRebuildRun: unavailableReaderMethod,
+      libraryRebuildCancel: unavailableReaderMethod,
+      libraryRebuildConfirm: unavailableReaderMethod,
+      retry: unavailableReaderMethod,
     }
   }
 
   function renderQuestion(reply: unknown, props: Record<string, unknown>): VNode {
     resetRender()
     queueStates(reply)
-    return ConversationQuestion({
+    const tree = ConversationQuestion({
       t,
       question,
       requirement,
       read: readerFor(matchingDetail),
       ...props,
     })
+    if (!isVNode(tree)) throw new Error('问题视图不是 VNode')
+    return tree
   }
 
   it('renders idle and reading states with the right label', () => {
@@ -1533,13 +1588,13 @@ describe('part-03 requirements tail', () => {
 })
 
 describe('part-03 clarification list', () => {
-  const pending = [
+  const pending: readonly ItemView[] = [
     {
       reqId: 'req-1',
       title: 'clarify title',
       version: 2,
       status: 'awaiting_clarification',
-      clarifications: [{ questionId: 'Q1', text: 'text question' }, 'plain question'],
+      clarifications: [{ questionId: 'Q1', text: 'text question' }],
     },
   ]
 

@@ -25,7 +25,7 @@ const policy = {
   trustedSources: ['dsh-session:'],
   allowAnySource: false,
   requireOwner: true,
-} as const
+}
 
 describe('admission facts and decisions', () => {
   const base = {
@@ -84,7 +84,7 @@ describe('admission facts and decisions', () => {
     })
     // 旧调用方可能没有摘要字段：口径必须与“无摘要”一致，不能拼出空冒号。
     const decision = decideAdmission(
-      { ...facts, conflicts: 1, conflictSummaries: undefined } as unknown as typeof facts,
+      { ...facts, conflicts: 1, conflictSummaries: undefined },
       policy,
     )
     expect(decision).toMatchObject({ admit: false, code: 'commitment_conflict' })
@@ -99,7 +99,15 @@ describe('admission facts and decisions', () => {
         analysisVersion: 1,
         requirementVersion: 2,
         clarifications: [],
-        conflicts: [{ existingReqId: 'req-9', conflict: '共享入口', options: ['保留', '替换'] }],
+        conflicts: [
+          {
+            existingReqId: 'req-9',
+            commitment: '订单入口保持单一',
+            conflict: '共享入口',
+            options: ['保留', '替换'],
+            decisionNeeded: '由所有者决定保留还是替换入口',
+          },
+        ],
       },
     })
     const decision = decideAdmission(facts, policy)

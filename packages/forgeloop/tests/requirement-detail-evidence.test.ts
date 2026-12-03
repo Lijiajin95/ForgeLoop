@@ -37,6 +37,44 @@ interface RequirementDetailView {
 let dir = ''
 let runtime: ForgeLoopRuntime
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isAdmissionEvidenceView(value: unknown): value is AdmissionEvidenceView {
+  return (
+    isRecord(value) &&
+    (value['decision'] === 'admit' || value['decision'] === 'block') &&
+    typeof value['code'] === 'string' &&
+    typeof value['reason'] === 'string' &&
+    typeof value['createdAt'] === 'string'
+  )
+}
+
+function isCommitEvidenceView(value: unknown): value is CommitEvidenceView {
+  if (!isRecord(value)) return false
+  const files = value['files']
+  return (
+    typeof value['commitSha'] === 'string' &&
+    typeof value['commitMessage'] === 'string' &&
+    Array.isArray(files) &&
+    files.every((file: unknown) => typeof file === 'string') &&
+    typeof value['committedAt'] === 'string'
+  )
+}
+
+function isRequirementDetailView(value: unknown): value is RequirementDetailView {
+  if (!isRecord(value)) return false
+  const admission = value['admission']
+  const commit = value['commit']
+  return (
+    (admission === null || isAdmissionEvidenceView(admission)) &&
+    (commit === null || isCommitEvidenceView(commit)) &&
+    'latestPlan' in value &&
+    Array.isArray(value['artifacts'])
+  )
+}
+
 function makeRuntime(): ForgeLoopRuntime {
   const config = resolveConfig(
     {
@@ -58,13 +96,17 @@ function makeRuntime(): ForgeLoopRuntime {
 function submitRequirement(): string {
   const submitted = runtime.submit({ text: '需求详情证据', by: 'owner', source: 'test' })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  if (!isRecord(submitted.data) || typeof submitted.data['reqId'] !== 'string') {
+    throw new Error('提交需求未返回需求 ID')
+  }
+  return submitted.data['reqId']
 }
 
 function detail(reqId: string): RequirementDetailView {
   const result = runtime.requirementDetail(reqId)
   expect(result.ok, result.message).toBe(true)
-  return result.data as RequirementDetailView
+  if (!isRequirementDetailView(result.data)) throw new Error('需求详情数据结构不符')
+  return result.data
 }
 
 function admissionDecision(admit: boolean, code: string, reason: string): AdmissionDecision {
@@ -82,6 +124,8 @@ function admissionDecision(admit: boolean, code: string, reason: string): Admiss
       requirementVersion: 1,
       analysisVersion: 1,
       trustedSource: true,
+      allowAnySource: false,
+      requireOwner: true,
       codeCommitAllowed: admit,
     },
   }

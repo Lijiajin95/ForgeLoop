@@ -488,7 +488,7 @@ function deploymentRaw(overrides: { enabled?: boolean; resource?: string } = {})
           ...(overrides.resource ? { params: { resource: overrides.resource } } : {}),
         },
       ],
-    } as never,
+    },
   }
 }
 

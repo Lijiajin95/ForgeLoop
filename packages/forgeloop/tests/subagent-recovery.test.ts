@@ -46,6 +46,7 @@ interface Fixture {
   executed: number
   reviewed: number
   published: number
+  requeued: number
 }
 
 function fixture(
@@ -56,7 +57,8 @@ function fixture(
     executeSequence?: Array<{ state: 'done' | 'failed'; detail: string }>
     attempts?: Array<{ failureKind: string }>
     review?: () => Promise<boolean>
-    publisher?: boolean
+    publisher?: 'default' | 'reject' | 'none'
+    autoAdvance?: boolean
     requirement?: Requirement | null
   } = {},
 ): Fixture {
@@ -69,6 +71,7 @@ function fixture(
       projectPath: '/tmp/demo',
       recordsRoot: '/tmp/demo/.forgeloop',
       pollSeconds: 1,
+      ...(options.autoAdvance === undefined ? {} : { autoAdvance: options.autoAdvance }),
       agent: { provider: 'p', model: 'm', timeoutSeconds: 30 },
     },
     '/tmp/demo',
@@ -107,11 +110,11 @@ function fixture(
     config,
     executionPlan,
     publisher:
-      options.publisher === false
+      options.publisher === 'none'
         ? undefined
         : async () => {
             state.published += 1
-            if (options.publisher === Promise.reject) throw new Error('publish failed')
+            if (options.publisher === 'reject') throw new Error('publish failed')
           },
     now: () => '2026-12-01T00:00:00.000Z',
     requeueAdvance: () => {
@@ -135,7 +138,7 @@ function fixture(
     get requeued() {
       return state.requeued
     },
-  } as Fixture & { executed: number; reviewed: number; published: number }
+  }
 }
 
 describe('recoverInterruptedSubagents', () => {
@@ -207,7 +210,7 @@ describe('recoverInterruptedSubagents', () => {
       await recoverInterruptedSubagents(
         fixture({
           links: [link()],
-          requirement: { ...requirement, status: 'cancelled' } as Requirement,
+          requirement: { ...requirement, status: 'cancelled' },
         }).deps,
       ),
     ).toEqual([])
@@ -217,7 +220,7 @@ describe('recoverInterruptedSubagents', () => {
   })
 
   it('swallows publisher failures', async () => {
-    const fixtureState = fixture({ links: [link()], publisher: Promise.reject })
+    const fixtureState = fixture({ links: [link()], publisher: 'reject' })
     expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:done'])
   })
 
@@ -254,7 +257,7 @@ describe('recoverInterruptedSubagents', () => {
         status: 'blocked',
         blockedReason:
           '上一次执行被宿主中断（2026-12-03T00:00:00Z）：一次性工作副本已丢弃，可重新执行',
-      } as Requirement,
+      },
     })
     expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:advance:requeued'])
     expect(fixtureState.statuses.at(-1)).toMatchObject({ reqId: 'req-1', status: 'specified' })

@@ -18,6 +18,7 @@ beforeEach(() => {
       projectPath: dir,
       recordsRoot: join(dir, '.forgeloop'),
       pollSeconds: 3600,
+      autoAdvance: false,
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
       formalTestTimeoutSeconds: 30,
       autonomy: { allowAnySource: true },
@@ -33,21 +34,21 @@ afterEach(() => {
 })
 
 describe('coordinator ownership', () => {
-  it('starts background work in a host that owns the single-consumer lock', () => {
+  it('starts background work in a host that owns the single-consumer lock', async () => {
     expect(runtime.coordinatorOwner).toBe(true)
-    const coordinator = new Coordinator({ runtime, pollSeconds: 3600, autoAdvance: false })
+    const coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
     coordinator.start()
     try {
       expect(runtime.coordinatorOwner).toBe(true)
     } finally {
-      coordinator.stop()
+      await coordinator.stop()
     }
   })
 
   it('only queues intake when another host owns the lock', () => {
     const holder = acquireHostLock(projectDir(runtime.config), 'other-host')
     try {
-      const coordinator = new Coordinator({ runtime, pollSeconds: 3600, autoAdvance: false })
+      const coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
       coordinator.start()
       expect(runtime.coordinatorOwner).toBe(false)
       const result = runtime.submit({

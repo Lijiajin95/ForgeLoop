@@ -16,6 +16,7 @@ import {
 } from '../src/domain/ops.js'
 import type { AgentLike } from '../src/runtime/service.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
+import type { OpsEventRecord } from '../src/records/rows.js'
 
 const PROJECT = 'forgeloop'
 
@@ -93,7 +94,7 @@ function makeOps(monitorEnabled = false): { ops: OpsRuntime; config: ForgeLoopCo
   const runner: AgentLike = {
     run(request) {
       if (runnerBehavior === 'throw') return Promise.reject(new Error('runner exploded'))
-      if (runnerBehavior === 'failed') return Promise.resolve(runnerResult(request, 'failed'))
+      if (runnerBehavior === 'failed') return Promise.resolve(runnerResult(request, 'error'))
       return Promise.resolve({
         ...runnerResult(request, 'completed'),
         text: JSON.stringify({
@@ -106,6 +107,18 @@ function makeOps(monitorEnabled = false): { ops: OpsRuntime; config: ForgeLoopCo
     },
   }
   return { ops: new OpsRuntime({ config, repo: repository, runner, now: () => clock }), config }
+}
+
+function eventRecord(eventId: string): OpsEventRecord {
+  const record = repository.opsEvent(eventId)
+  if (!record) throw new Error(`运维事件 ${eventId} 不存在`)
+  return record
+}
+
+function catalogAction(ops: OpsRuntime, actionId: string): OpsAction {
+  const action = ops['action'](actionId)
+  if (!action) throw new Error(`处置动作 ${actionId} 未登记`)
+  return action
 }
 
 function seedEvent(
@@ -135,10 +148,10 @@ function seedEvent(
     updatedAt: at,
   })
   const update: Record<string, string> = {}
-  if (input.diagnosisJson) update.diagnosisJson = input.diagnosisJson
-  if (input.decision) update.decision = input.decision
-  if (input.decisionBy) update.decisionBy = input.decisionBy
-  if (input.decisionSource) update.decisionSource = input.decisionSource
+  if (input.diagnosisJson) update['diagnosisJson'] = input.diagnosisJson
+  if (input.decision) update['decision'] = input.decision
+  if (input.decisionBy) update['decisionBy'] = input.decisionBy
+  if (input.decisionSource) update['decisionSource'] = input.decisionSource
   if (Object.keys(update).length > 0) repository.updateOpsEvent(eventId, update)
   return eventId
 }
@@ -164,13 +177,11 @@ describe('ops branch boundaries', () => {
   it('ignores missing and malformed diagnoses', () => {
     const { ops } = makeOps()
     const missing = seedEvent()
-    expect(ops['readDiagnosis'](repository.opsEvent(missing))).toBeNull()
+    expect(ops['readDiagnosis'](eventRecord(missing))).toBeNull()
     const malformed = seedEvent({ diagnosisJson: '{not json' })
-    expect(ops['readDiagnosis'](repository.opsEvent(malformed))).toBeNull()
+    expect(ops['readDiagnosis'](eventRecord(malformed))).toBeNull()
     const valid = seedEvent({ diagnosisJson: diagnosisText() })
-    expect(ops['readDiagnosis'](repository.opsEvent(valid))?.proposedAction?.actionId).toBe(
-      'restart-web',
-    )
+    expect(ops['readDiagnosis'](eventRecord(valid))?.proposedAction?.actionId).toBe('restart-web')
   })
 
   it('orders active events by severity and skips closed ones', () => {
@@ -191,20 +202,16 @@ describe('ops branch boundaries', () => {
 
   it('derives authorization only from the catalog and the recorded human decision', () => {
     const { ops } = makeOps()
-    const action = ops['action']('restart-web') as OpsAction
-    const manual = ops['action']('manual-web') as OpsAction
+    const action = catalogAction(ops, 'restart-web')
+    const manual = catalogAction(ops, 'manual-web')
 
     expect(
-      ops['authorizationFor'](
-        repository.opsEvent(seedEvent({ decision: '' })),
-        action,
-        diagnosis(),
-      ),
+      ops['authorizationFor'](eventRecord(seedEvent({ decision: '' })), action, diagnosis()),
     ).toBeNull()
 
     expect(
       ops['authorizationFor'](
-        repository.opsEvent(
+        eventRecord(
           seedEvent({ decision: 'approved', decisionBy: 'alice', decisionSource: 'owner-ui' }),
         ),
         action,
@@ -214,21 +221,19 @@ describe('ops branch boundaries', () => {
 
     expect(
       ops['authorizationFor'](
-        repository.opsEvent(seedEvent({ decision: 'approved', decisionBy: '' })),
+        eventRecord(seedEvent({ decision: 'approved', decisionBy: '' })),
         action,
         diagnosis(),
       ),
     ).toBeNull()
 
     const autoEvent = seedEvent({ decision: 'auto' })
-    expect(ops['authorizationFor'](repository.opsEvent(autoEvent), action, diagnosis())).toContain(
+    expect(ops['authorizationFor'](eventRecord(autoEvent), action, diagnosis())).toContain(
       'ops-action',
     )
 
     const manualEvent = seedEvent({ decision: 'auto' })
-    expect(
-      ops['authorizationFor'](repository.opsEvent(manualEvent), manual, diagnosis()),
-    ).toBeNull()
+    expect(ops['authorizationFor'](eventRecord(manualEvent), manual, diagnosis())).toBeNull()
     expect(repository.opsObservations(manualEvent).at(-1)?.summary).toContain('自动授权已不成立')
   })
 
@@ -250,7 +255,7 @@ describe('ops branch boundaries', () => {
     const { ops } = makeOps()
     const eventId = seedEvent({ state: OPS_RECOVERING })
     const action = {
-      ...(ops['action']('restart-web') as OpsAction),
+      ...catalogAction(ops, 'restart-web'),
       verifyCheckId: 'missing-check',
     }
     const outcome = await ops['verifyAfterAction'](eventId, action, diagnosis(), 1)
@@ -273,7 +278,7 @@ describe('ops branch boundaries', () => {
       evidencePath: join(dir, 'missing.log'),
     })
     runnerBehavior = 'throw'
-    await ops['reportInterruption'](repository.opsEvent(eventId))
+    await ops['reportInterruption'](eventRecord(eventId))
     expect(
       repository.opsObservations(eventId).some((item) => item.kind === 'interruption_error'),
     ).toBe(true)
@@ -294,7 +299,7 @@ describe('ops branch boundaries', () => {
       evidencePath: join(dir, 'missing.log'),
     })
     runnerBehavior = 'failed'
-    await ops['reportInterruption'](repository.opsEvent(eventId))
+    await ops['reportInterruption'](eventRecord(eventId))
     expect(repository.opsObservations(eventId).at(-1)?.summary).toContain('未完成')
   })
 
@@ -309,7 +314,7 @@ describe('ops branch boundaries', () => {
       authorizationSource: 'ops-action:auto:restart-web',
       startedAt: clock.toISOString(),
     })
-    expect(await ops['verifyEvent'](repository.opsEvent(noDiagnosis))).toBe('unresolved')
+    expect(await ops['verifyEvent'](eventRecord(noDiagnosis))).toBe('unresolved')
     expect(repository.opsEvent(noDiagnosis)?.state).toBe(OPS_UNRESOLVED)
 
     const noAction = seedEvent({ state: OPS_RECOVERING, diagnosisJson: diagnosisText() })
@@ -321,7 +326,7 @@ describe('ops branch boundaries', () => {
       authorizationSource: 'ops-action:auto:missing-action',
       startedAt: clock.toISOString(),
     })
-    expect(await ops['verifyEvent'](repository.opsEvent(noAction))).toBe('unresolved')
+    expect(await ops['verifyEvent'](eventRecord(noAction))).toBe('unresolved')
   })
 
   it('closes an aborted action as unresolved without replaying it', async () => {
@@ -332,7 +337,7 @@ describe('ops branch boundaries', () => {
       decisionBy: 'alice',
       diagnosisJson: diagnosisText(),
     })
-    const outcome = await ops['executeEvent'](repository.opsEvent(eventId), AbortSignal.abort())
+    const outcome = await ops['executeEvent'](eventRecord(eventId), AbortSignal.abort())
     expect(outcome).toBe('unresolved')
     expect(repository.opsEvent(eventId)?.state).toBe(OPS_UNRESOLVED)
     expect(repository.opsActionAttempts(eventId)[0]?.detail).toContain('宿主停止')

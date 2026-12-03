@@ -32,15 +32,15 @@ const state = vi.hoisted(() => ({
 
 vi.mock('../src/runtime/workspace.js', async () => {
   const { mkdirSync, writeFileSync: write } = await import('node:fs')
-  const { join: joinPath } = await import('node:path')
+  const pathModule = await import('node:path')
   const seedWorkspace = (workspace: string): void => {
     if (state.packageJson !== null) {
       mkdirSync(workspace, { recursive: true })
-      write(joinPath(workspace, 'package.json'), state.packageJson)
+      write(pathModule.join(workspace, 'package.json'), state.packageJson)
     }
     if (state.controls !== null) {
-      mkdirSync(joinPath(workspace, 'verification'), { recursive: true })
-      write(joinPath(workspace, 'verification', 'controls.json'), state.controls)
+      mkdirSync(pathModule.join(workspace, 'verification'), { recursive: true })
+      write(pathModule.join(workspace, 'verification', 'controls.json'), state.controls)
     }
   }
   return {
@@ -382,9 +382,10 @@ describe('legacy verification workspace failures', () => {
       sessionId: 'session-verify',
     })
     const last = preparationUpdates.at(-1)
-    expect(last?.[0]).toBe(begin.attemptId)
+    expect(last?.[0]).toBe(begin['attemptId'])
     expect(last?.[1]).toMatchObject({ state: 'failed' })
-    const failurePath = String(last?.[1]?.firstFailurePath ?? '')
+    const recordedFailurePath = last?.[1]?.['firstFailurePath']
+    const failurePath = typeof recordedFailurePath === 'string' ? recordedFailurePath : ''
     expect(failurePath).toContain('workspace-prepare.log')
     expect(readFileSync(failurePath, 'utf8')).toContain('测试工作区准备命令失败')
   })

@@ -37,7 +37,7 @@ let requirement: Requirement | null
 let analysis: RequirementAnalysis | null
 let admission: unknown
 let budget: { limit: number | 'unlimited'; consumedSeconds: number }
-let statuses: Array<[string, string, string?]>
+let statuses: Array<[string, string, string | undefined]>
 let failureRounds: Array<Record<string, unknown>>
 let runs: unknown[]
 let approval: unknown
@@ -339,7 +339,7 @@ function makePipeline(
   const pipeline = new AdvancePipeline(deps as never)
   pipeline['finalizeCandidate'] = (input: Parameters<AdvancePipeline['finalizeCandidate']>[0]) => {
     finalizeCalls.push(input)
-    return candidateFor(finalizeCalls.length)
+    return Promise.resolve(candidateFor(finalizeCalls.length))
   }
   if (options.stubRepair !== false) {
     pipeline['repairCandidate'] = (input: Parameters<AdvancePipeline['repairCandidate']>[0]) => {
@@ -494,7 +494,7 @@ describe('advance pipeline mutation gaps', () => {
   it('blocks stale requirements with recorded status', async () => {
     const pipeline = makePipeline()
 
-    analysis = { ...analysisOf(), requirementVersion: 2 } as never
+    analysis = { ...analysisOf(), requirementVersion: 2 }
     expect(await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)).toEqual({
       state: 'failed',
       detail: '需求说明缺失或已过期',
@@ -554,7 +554,7 @@ describe('advance pipeline mutation gaps', () => {
       summary: '技术方案未形成：任务包缺少 task_id',
       occurredAt: NOW,
     })
-    expect(String(failureRounds[0]?.roundId)).toMatch(/^planning-/)
+    expect(String(failureRounds[0]?.['roundId'])).toMatch(/^planning-/)
     expect(openCalls).toBe(0)
     expect(devCalls).toEqual([])
     expect(finished).toHaveLength(1)
@@ -586,7 +586,7 @@ describe('advance pipeline mutation gaps', () => {
       stage: FAILURE_VERIFICATION,
       summary: '测试方案未取得可用结果：测试 Agent 超时',
     })
-    expect(String(failureRounds[0]?.roundId)).toMatch(/^verification-plan-/)
+    expect(String(failureRounds[0]?.['roundId'])).toMatch(/^verification-plan-/)
     expect(budgetEnsured).toEqual([['req-1', 1200]])
     expect(openCalls).toBe(1)
     expect(devCalls).toEqual([])
@@ -636,7 +636,7 @@ describe('advance pipeline mutation gaps', () => {
       summary: '独立测试报告无法生成',
       occurredAt: NOW,
     })
-    expect(String(failureRounds[0]?.roundId)).toMatch(/^verification-prep-/)
+    expect(String(failureRounds[0]?.['roundId'])).toMatch(/^verification-prep-/)
     expect(finalizeCalls).toHaveLength(1)
     expect(issueRecords).toEqual([])
     expect(finished).toHaveLength(1)
@@ -766,7 +766,9 @@ describe('advance pipeline mutation gaps', () => {
     expect(repairCalls).toHaveLength(1)
     expect(repairCalls[0]).toMatchObject({ round: 1 })
     expect(verifyInputs).toHaveLength(2)
-    expect((verifyInputs[1]?.candidate as { candidateVersion: number }).candidateVersion).toBe(2)
+    expect((verifyInputs[1]?.['candidate'] as { candidateVersion: number }).candidateVersion).toBe(
+      2,
+    )
     expect(finalizeCalls).toHaveLength(2)
     expect(commitCalls).toHaveLength(1)
     expect(commitCalls[0]?.candidate.candidateVersion).toBe(2)

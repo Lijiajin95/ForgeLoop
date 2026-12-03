@@ -290,15 +290,15 @@ describe('latency probes', () => {
       ],
     })
     const result = await snapshot(config)
-    expect(result.latency[0]).toEqual({
+    expect(result.latency[0]).toMatchObject({
       id: 'health',
       resourceId: 'web',
       url: 'http://example.test/health',
       ok: true,
       status: 200,
-      ms: expect.any(Number),
       error: '',
     })
+    expect(result.latency[0]?.ms).toBeTypeOf('number')
     expect(result.errors).toEqual([])
   })
 
@@ -420,7 +420,7 @@ describe('log facts', () => {
         logs: [{ id: 'missing', resourceId: 'web', path: missing, errorPattern: 'ERROR' }],
       }),
     )
-    expect(result.logs[0]).toEqual({
+    expect(result.logs[0]).toMatchObject({
       id: 'missing',
       resourceId: 'web',
       path: missing,
@@ -428,8 +428,8 @@ describe('log facts', () => {
       matches: 0,
       samples: [],
       tail: [],
-      error: expect.stringContaining('ENOENT'),
     })
+    expect(result.logs[0]?.error).toContain('ENOENT')
   })
 
   it('reports missing files and invalid patterns without failing the round', async () => {
@@ -699,10 +699,14 @@ describe('check and event facts', () => {
 describe('snapshot composition', () => {
   it('returns the bounded cancelled snapshot when the host already aborted', async () => {
     const result = await snapshot(collectorConfig({}), { signal: AbortSignal.abort() })
+    const provider = result.providers[0]
+    expect(provider?.id).toBe('builtin')
+    expect(provider?.kind).toBe('builtin')
+    expect(provider?.version).toBeTypeOf('string')
     expect(result).toEqual({
       at: clock.toISOString(),
       project: PROJECT,
-      providers: [{ id: 'builtin', kind: 'builtin', version: expect.any(String) }],
+      providers: [provider],
       host: {
         load1: 0,
         load5: 0,

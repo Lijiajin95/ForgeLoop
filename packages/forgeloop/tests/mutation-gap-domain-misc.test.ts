@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import { AGENT_PRODUCT } from '../src/domain/agents.js'
 import { outsideActiveSource, unknownPackages } from '../src/domain/language.js'
 import {
   parseBusinessReview,
@@ -17,6 +18,7 @@ import {
   INFERENCE_TITLE,
   explainImpactFacts,
   type ImpactExplainAgent,
+  type ImpactExplainOptions,
 } from '../src/domain/impact-explain.js'
 
 function plan(tasks: Array<{ taskId: string; files: string[]; testCommand?: string[] }>): TaskPlan {
@@ -35,7 +37,7 @@ function plan(tasks: Array<{ taskId: string; files: string[]; testCommand?: stri
 }
 
 describe('language boundaries', () => {
-  it('does not prohibit any file type or interpreter inside the active project', () => {
+  it('does not prohibit file types or interpreters inside the active project', () => {
     const candidate = plan([
       {
         taskId: 't1',
@@ -389,8 +391,12 @@ describe('impact explain', () => {
 
   it('does not call an agent unless explain is literally true', async () => {
     const run = vi.fn()
-    for (const explain of [undefined, false, 'true' as unknown as boolean]) {
-      const result = await explainImpactFacts(facts, { explain, agent: { run } })
+    const scenarios: unknown[] = [undefined, false, 'true']
+    for (const explain of scenarios) {
+      const options: ImpactExplainOptions = { agent: { run } }
+      // 静态契约是 boolean；运行时注入非布尔值，验证守卫只接受 true。
+      Object.defineProperty(options, 'explain', { value: explain })
+      const result = await explainImpactFacts(facts, options)
       expect(result.explainRequested).toBe(false)
       expect(result.inference).toBeNull()
       expect(result.sections).toHaveLength(1)
@@ -424,7 +430,7 @@ describe('impact explain', () => {
       reason: '推断 Agent 调用失败：agent down；事实区不受影响。',
     })
     const cyclic: Record<string, unknown> = { kind: 'facts', reqId: 'req-2' }
-    cyclic.self = cyclic
+    cyclic['self'] = cyclic
     const serialization = await explainImpactFacts(cyclic as never, {
       explain: true,
       agent: { run: async () => ({ status: 'completed', text: 'x' }) },
@@ -464,7 +470,7 @@ describe('impact explain', () => {
       },
     })
     expect(calls).toHaveLength(1)
-    expect(calls[0]).toMatchObject({ role: expect.anything(), tools: 'none' })
+    expect(calls[0]).toMatchObject({ role: AGENT_PRODUCT, tools: 'none' })
     expect((calls[0] as { prompt: string }).prompt).toContain('确定性事实 JSON')
     expect((calls[0] as { prompt: string }).prompt).toContain('"reqId":"req-1"')
     expect(result.inference).toMatchObject({

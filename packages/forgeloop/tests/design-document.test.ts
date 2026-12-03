@@ -357,12 +357,12 @@ describe('design document session intake', () => {
     ])
     const intakeEvent = session.events[0]!.data
     expect(intakeEvent).toMatchObject({
-      reqId: expect.stringMatching(/^req-/),
       status: 'accepted',
       sessionId: 'session-forgeloop-1',
       document: { path: 'docs/product/feature.md', title: '可安装交付' },
     })
-    const reqId = String(intakeEvent.reqId)
+    const reqId = String(intakeEvent['reqId'])
+    expect(reqId).toMatch(/^req-/)
     expect(runtime.repo.getRequirement(reqId)?.versions[0]?.text).toBe(DOC)
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('specified')
     runtime.close()
@@ -404,7 +404,7 @@ describe('design document session intake', () => {
     )
 
     expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
-    expect(String(session.events[0]!.data.message)).toContain('docs/missing.md')
+    expect(String(session.events[0]!.data['message'])).toContain('docs/missing.md')
     expect(runtime.repo.listRequirements('testproj')).toEqual([])
     runtime.close()
   })
@@ -500,7 +500,7 @@ describe('design document unusable inputs', () => {
       next,
     )
     expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
-    expect(String(session.events[0]!.data.message)).toContain('Markdown 路径')
+    expect(String(session.events[0]!.data['message'])).toContain('Markdown 路径')
     runtime.close()
   })
 })

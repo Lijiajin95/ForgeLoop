@@ -227,12 +227,12 @@ function option(name: string): string | undefined {
 }
 
 function defaultCredentialsPath(): string {
-  const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+  const home = process.env['DSH_HOME']?.trim() || join(homedir(), '.dsh')
   return join(home, '.credentials.yaml')
 }
 
 async function main(): Promise<void> {
-  const baseUrl = option('--url') ?? process.env.DSH_WEB_URL?.trim() ?? 'http://127.0.0.1:3080'
+  const baseUrl = option('--url') ?? process.env['DSH_WEB_URL']?.trim() ?? 'http://127.0.0.1:3080'
   const outDir = resolve(option('--out') ?? DEFAULT_OUT)
   const credentialsPath = resolve(option('--credentials') ?? defaultCredentialsPath())
   const days = Number(option('--days') ?? 7)
@@ -264,9 +264,9 @@ async function main(): Promise<void> {
     }
   }
 
-  const sessionFlag = option('--session') ?? process.env.FORGELOOP_WEB_SESSION?.trim()
+  const sessionFlag = option('--session') ?? process.env['FORGELOOP_WEB_SESSION']?.trim()
   const check = await checkWebSession(session, sessionFlag ? { sessionId: sessionFlag } : {})
-  session = { ...session, build: check.build }
+  if (check.build !== undefined) session = { ...session, build: check.build }
   writeSession(outDir, session)
   console.log(
     JSON.stringify(

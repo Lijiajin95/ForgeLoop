@@ -24,7 +24,7 @@ function baseServices(overrides: Record<string, unknown> = {}): Record<string, u
     },
     subagents: {
       startActivation: async (spec: AnyRecord) => ({
-        childId: spec.childId,
+        childId: spec['childId'],
         messageId: 'm',
         name: 'agent-1',
         result: Promise.resolve({
@@ -71,7 +71,7 @@ describe('subagent executor failure branches', () => {
       baseServices({
         subagents: {
           startActivation: async (spec: AnyRecord) => ({
-            childId: spec.childId,
+            childId: spec['childId'],
             result: new Promise(() => undefined),
             dispose: async () => {
               disposed += 1
@@ -95,7 +95,7 @@ describe('subagent executor failure branches', () => {
       baseServices({
         subagents: {
           startActivation: async (spec: AnyRecord) => ({
-            childId: spec.childId,
+            childId: spec['childId'],
             result: Promise.resolve(results.shift()),
             dispose: async () => undefined,
           }),
@@ -116,7 +116,7 @@ describe('subagent executor failure branches', () => {
       baseServices({
         subagents: {
           startActivation: async (spec: AnyRecord) => ({
-            childId: spec.childId,
+            childId: spec['childId'],
             result: outputs.shift(),
             dispose: async () => undefined,
           }),
@@ -252,7 +252,7 @@ describe('subagent transcript and disposal edge cases', () => {
       baseServices({
         subagents: {
           startActivation: async (spec: AnyRecord) => ({
-            childId: spec.childId,
+            childId: spec['childId'],
             result: new Promise(() => undefined),
             dispose: async () => {
               throw new Error('teardown failed')
@@ -270,7 +270,7 @@ describe('subagent transcript and disposal edge cases', () => {
       baseServices({
         subagents: {
           startActivation: async (spec: AnyRecord) => ({
-            childId: spec.childId,
+            childId: spec['childId'],
             result: Promise.resolve({ output: [] }),
             dispose: async () => undefined,
           }),
@@ -299,7 +299,7 @@ describe('product preset success path', () => {
     const ctx = ctxWith({
       agentPresets: {
         register: async (definition: AnyRecord) => {
-          expect(definition.id).toBe('forgeloop-product')
+          expect(definition['id']).toBe('forgeloop-product')
           return async () => {
             disposed += 1
           }
@@ -320,7 +320,7 @@ describe('remaining branch coverage', () => {
       agents: {
         get: () => undefined,
         resume: async (input: AnyRecord) => {
-          const setup = input.setup
+          const setup = input['setup']
           if (typeof setup === 'function') await Reflect.apply(setup, undefined, [{}])
           return { agent: parent }
         },
@@ -367,7 +367,7 @@ describe('remaining branch coverage', () => {
       baseServices({
         subagents: {
           startActivation: async (spec: AnyRecord) => ({
-            childId: spec.childId,
+            childId: spec['childId'],
             result: Promise.resolve({
               output: [{ type: 'text', text: 'late' }],
               stopReason: 'completed',
@@ -388,7 +388,7 @@ describe('remaining branch coverage', () => {
     const withoutResult = ctxWith(
       baseServices({
         subagents: {
-          startActivation: async (spec: AnyRecord) => ({ childId: spec.childId }),
+          startActivation: async (spec: AnyRecord) => ({ childId: spec['childId'] }),
         },
       }),
     )

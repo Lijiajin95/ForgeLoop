@@ -108,6 +108,10 @@ function record(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+function text(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback
+}
+
 function num(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
@@ -115,7 +119,7 @@ function num(value: unknown, fallback = 0): number {
 function pct(value: unknown): number | null {
   const row = record(value)
   if (!row) return null
-  return typeof row.pct === 'number' && Number.isFinite(row.pct) ? row.pct : null
+  return typeof row['pct'] === 'number' && Number.isFinite(row['pct']) ? row['pct'] : null
 }
 
 function run(command: string, args: readonly string[], cwd: string, timeoutMs: number): RunResult {
@@ -203,13 +207,13 @@ function parseTests(since: number): TestsSummary | null {
     const raw: unknown = JSON.parse(readFileSync(VITEST_REPORT, 'utf8'))
     const row = record(raw)
     if (!row) return null
-    const files = Array.isArray(row.testResults) ? row.testResults.length : 0
+    const files = Array.isArray(row['testResults']) ? row['testResults'].length : 0
     return {
       files,
-      total: num(row.numTotalTests),
-      passed: num(row.numPassedTests),
-      failed: num(row.numFailedTests),
-      skipped: num(row.numPendingTests),
+      total: num(row['numTotalTests']),
+      passed: num(row['numPassedTests']),
+      failed: num(row['numFailedTests']),
+      skipped: num(row['numPendingTests']),
       durationMs: 0,
     }
   } catch {
@@ -223,7 +227,7 @@ function parseCoverage(since: number): CoverageSummary | null {
     const raw: unknown = JSON.parse(readFileSync(COVERAGE_REPORT, 'utf8'))
     const row = record(raw)
     if (!row) return null
-    const total = record(row.total)
+    const total = record(row['total'])
     const thresholdsRow = record(config.test?.coverage?.thresholds) ?? {}
     const files: CoverageFileRow[] = []
     for (const [absolute, value] of Object.entries(row)) {
@@ -235,23 +239,23 @@ function parseCoverage(since: number): CoverageSummary | null {
       if (!metrics) continue
       files.push({
         path: rel.split(sep).join('/'),
-        lines: pct(metrics.lines),
-        statements: pct(metrics.statements),
-        functions: pct(metrics.functions),
-        branches: pct(metrics.branches),
+        lines: pct(metrics['lines']),
+        statements: pct(metrics['statements']),
+        functions: pct(metrics['functions']),
+        branches: pct(metrics['branches']),
       })
     }
     files.sort((left, right) => left.path.localeCompare(right.path))
     return {
-      lines: pct(total?.lines),
-      statements: pct(total?.statements),
-      functions: pct(total?.functions),
-      branches: pct(total?.branches),
+      lines: pct(total?.['lines']),
+      statements: pct(total?.['statements']),
+      functions: pct(total?.['functions']),
+      branches: pct(total?.['branches']),
       thresholds: {
-        lines: num(thresholdsRow.lines, 90),
-        statements: num(thresholdsRow.statements, 90),
-        functions: num(thresholdsRow.functions, 95),
-        branches: num(thresholdsRow.branches, 85),
+        lines: num(thresholdsRow['lines'], 90),
+        statements: num(thresholdsRow['statements'], 90),
+        functions: num(thresholdsRow['functions'], 95),
+        branches: num(thresholdsRow['branches'], 85),
       },
       files: files.slice(0, 200),
     }
@@ -271,9 +275,9 @@ function coveragePasses(coverage: CoverageSummary | null): boolean {
   const configured = record(keyThresholds)
   if (!configured) return true
   const defaults = {
-    lines: num(configured.lines, 90),
-    functions: num(configured.functions, 95),
-    branches: num(configured.branches, 85),
+    lines: num(configured['lines'], 90),
+    functions: num(configured['functions'], 95),
+    branches: num(configured['branches'], 85),
   }
   const overrides = new Map<string, typeof defaults>()
   for (const [path, expectedValue] of Object.entries(configured)) {
@@ -291,20 +295,20 @@ function coveragePasses(coverage: CoverageSummary | null): boolean {
       file.lines === null ||
       file.branches === null ||
       file.functions === null ||
-      file.lines < num(expected.lines) ||
-      file.branches < num(expected.branches) ||
-      file.functions < num(expected.functions)
+      file.lines < num(expected['lines']) ||
+      file.branches < num(expected['branches']) ||
+      file.functions < num(expected['functions'])
     ) {
       return false
     }
     overrides.set(file.path, {
-      lines: num(expected.lines, defaults.lines),
-      functions: num(expected.functions, defaults.functions),
-      branches: num(expected.branches, defaults.branches),
+      lines: num(expected['lines'], defaults.lines),
+      functions: num(expected['functions'], defaults.functions),
+      branches: num(expected['branches'], defaults.branches),
     })
   }
   // 配置开启 perFile 时，每个源文件都要达到默认门槛，快照必须与真实门禁一致。
-  if (configured.perFile === true) {
+  if (configured['perFile'] === true) {
     for (const file of coverage.files) {
       const expected = overrides.get(file.path) ?? defaults
       if (
@@ -328,16 +332,16 @@ function parseMutation(since: number): MutationSummary | null {
     const raw: unknown = JSON.parse(readFileSync(MUTATION_REPORT, 'utf8'))
     const row = record(raw)
     if (!row) return null
-    const files = record(row.files) ?? {}
+    const files = record(row['files']) ?? {}
     let killed = 0
     let survived = 0
     let timeout = 0
     let noCoverage = 0
     for (const value of Object.values(files)) {
       const file = record(value)
-      const mutants = Array.isArray(file?.mutants) ? file.mutants : []
+      const mutants = Array.isArray(file?.['mutants']) ? file['mutants'] : []
       for (const mutant of mutants) {
-        const status = record(mutant)?.status
+        const status = record(mutant)?.['status']
         if (status === 'Killed') killed += 1
         else if (status === 'Survived') survived += 1
         else if (status === 'Timeout') timeout += 1
@@ -345,7 +349,7 @@ function parseMutation(since: number): MutationSummary | null {
       }
     }
     const denominator = killed + timeout + survived + noCoverage
-    const thresholds = record(row.thresholds) ?? {}
+    const thresholds = record(row['thresholds']) ?? {}
     return {
       score:
         denominator === 0 ? null : Math.round(((killed + timeout) / denominator) * 10000) / 100,
@@ -354,9 +358,9 @@ function parseMutation(since: number): MutationSummary | null {
       timeout,
       noCoverage,
       thresholds: {
-        break: num(thresholds.break, 80),
-        low: num(thresholds.low, 85),
-        high: num(thresholds.high, 95),
+        break: num(thresholds['break'], 80),
+        low: num(thresholds['low'], 85),
+        high: num(thresholds['high'], 95),
       },
     }
   } catch {
@@ -435,18 +439,18 @@ function writeSnapshot(snapshot: Record<string, unknown>, outPath: string): void
   mkdirSync(dirname(outPath), { recursive: true })
   const historyDir = join(dirname(outPath), 'history')
   mkdirSync(historyDir, { recursive: true })
-  const text = `${JSON.stringify(snapshot, null, 2)}\n`
-  writeFileSync(outPath, text, 'utf8')
-  const generatedAt = String(snapshot.generatedAt ?? new Date().toISOString())
+  const content = `${JSON.stringify(snapshot, null, 2)}\n`
+  writeFileSync(outPath, content, 'utf8')
+  const generatedAt = text(snapshot['generatedAt'], new Date().toISOString())
   const stamp = generatedAt.replace(/[:.]/g, '-')
-  const headValue = record(snapshot.git)?.head
+  const headValue = record(snapshot['git'])?.['head']
   const head = typeof headValue === 'string' ? headValue.slice(0, 7) : ''
-  writeFileSync(join(historyDir, `${stamp}-${head || 'nogit'}.json`), text, 'utf8')
+  writeFileSync(join(historyDir, `${stamp}-${head || 'nogit'}.json`), content, 'utf8')
   pruneHistory(historyDir)
 }
 
 function gateListOf(snapshot: Record<string, unknown>): readonly GateRow[] {
-  const gates = snapshot.gates
+  const gates = snapshot['gates']
   return Array.isArray(gates) ? (gates as GateRow[]) : []
 }
 
@@ -461,11 +465,13 @@ function reportFromCi(dir: string): void {
   const failed = gates.filter((item) => item.status === 'fail')
   const passed = gates.filter((item) => item.status === 'pass')
   const skipped = gates.filter((item) => item.status === 'skipped' || item.status === 'not_run')
-  const ci = record(built.snapshot.ci) ?? {}
+  const ci = record(built.snapshot['ci']) ?? {}
+  const workflow = text(ci['workflow'], 'ci')
+  const runId = text(ci['runId'])
   console.log(
     `[reliability] 已从 CI 工件生成快照 ${relative(ROOT, target)}；` +
-      `来源 ${String(ci.workflow ?? 'ci')}${ci.runId ? `#${String(ci.runId)}` : ''} ` +
-      `提交 ${String(ci.head ?? '').slice(0, 7) || '未知'}；` +
+      `来源 ${workflow}${runId ? `#${runId}` : ''} ` +
+      `提交 ${text(ci['head']).slice(0, 7) || '未知'}；` +
       `门禁 ${passed.length}/${passed.length + failed.length} 通过` +
       `${failed.length > 0 ? `，失败：${failed.map((item) => item.label).join('、')}` : ''}` +
       `${skipped.length > 0 ? `，未包含：${skipped.map((item) => item.label).join('、')}` : ''}`,
@@ -607,8 +613,8 @@ function main(): void {
       dirty: dirtyStatus(),
     },
     package: {
-      name: typeof packageRow?.name === 'string' ? packageRow.name : 'forgeloop-dsh',
-      version: typeof packageRow?.version === 'string' ? packageRow.version : '',
+      name: typeof packageRow?.['name'] === 'string' ? packageRow['name'] : 'forgeloop-dsh',
+      version: typeof packageRow?.['version'] === 'string' ? packageRow['version'] : '',
     },
     gates,
     tests: testsSummary ? { ...testsSummary, durationMs: tests.durationMs } : null,

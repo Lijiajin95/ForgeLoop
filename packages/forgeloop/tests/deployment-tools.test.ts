@@ -69,14 +69,14 @@ describe('deployment tool invocation', () => {
     expect(deploymentToolArgv(tool({ kind: 'shell' }), 'rollback', planPath).command).toBe(
       '/bin/sh',
     )
-    process.env.FORGELOOP_DEPLOY_TEST = 'yes'
+    process.env['FORGELOOP_DEPLOY_TEST'] = 'yes'
     try {
       expect(deploymentToolEnv(tool({ env: ['FORGELOOP_DEPLOY_TEST'] }))).toMatchObject({
         FORGELOOP_DEPLOY_TEST: 'yes',
       })
       expect(deploymentToolEnv(tool())).not.toHaveProperty('FORGELOOP_DEPLOY_TEST')
     } finally {
-      delete process.env.FORGELOOP_DEPLOY_TEST
+      delete process.env['FORGELOOP_DEPLOY_TEST']
     }
   })
 

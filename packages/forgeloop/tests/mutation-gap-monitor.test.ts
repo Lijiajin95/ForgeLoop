@@ -31,8 +31,9 @@ function stable(value: unknown): unknown {
   }
   if (Array.isArray(value)) return value.map(stable)
   if (value && typeof value === 'object') {
+    const entries: Array<[string, unknown]> = Object.entries(value)
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => {
+      entries.map(([key, item]) => {
         if (key === 'host' && item && typeof item === 'object' && !Array.isArray(item)) {
           return [key, Object.fromEntries(Object.keys(item).map((hostKey) => [hostKey, 'N']))]
         }

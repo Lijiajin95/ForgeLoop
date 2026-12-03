@@ -74,7 +74,7 @@ describe('Docker verification inputs', () => {
       FORGELOOP_TEST_MODEL_PATCH: '/test/provider.yml',
       FORGELOOP_REAL_MODEL_SCOPE: 'requirement',
     })
-    expect(settings.env.FORGELOOP_REAL_MODEL_SCOPE).toBe('requirement')
+    expect(settings.env['FORGELOOP_REAL_MODEL_SCOPE']).toBe('requirement')
   })
 
   it('refuses to fall back to ordinary model credentials or inspect production records', () => {

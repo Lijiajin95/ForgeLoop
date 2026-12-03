@@ -1,5 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import type { ElementType } from 'react'
+
 import { BoardView } from '../src/client/parts/part-apply-05'
 import { setT } from '../src/client/parts/part-apply-01'
 import { AllTasksPane, DetailPane, QueuePane } from '../src/client/parts/part-apply-01'
@@ -9,8 +11,6 @@ import { OpsPane, StageBoard } from '../src/client/parts/part-apply-04'
 import { StageActivity } from '../src/client/parts/part-01'
 import { ActionButtons, StageActions } from '../src/client/parts/part-04'
 import { Chip } from '../src/client/parts/shared'
-
-type ElementType = string | ((props: Record<string, unknown>) => unknown)
 
 interface ElementNode {
   type: ElementType
@@ -426,7 +426,7 @@ type FetchHandler = (call: EndpointCall) => unknown
 
 function stubFetch(handlers: Record<string, FetchHandler> = {}): EndpointCall[] {
   const calls: EndpointCall[] = []
-  vi.stubGlobal('fetch', (input: unknown, init?: unknown) => {
+  vi.stubGlobal('fetch', (_input: unknown, init?: unknown) => {
     const call = parseCall(init)
     calls.push(call)
     const handler = handlers[call.endpoint]
@@ -756,10 +756,13 @@ describe('board shell', () => {
       }),
     )
     const tabs = byClass(node, 'flb-tab')
-    invoke(tabs[2], 'onClick')
+    const reliabilityTab = tabs[2]
+    const opsTab = tabs[3]
+    if (!reliabilityTab || !opsTab) throw new Error('missing board tabs')
+    invoke(reliabilityTab, 'onClick')
     expect(stateOf('view')).toBe('reliability')
     expect(stateOf('overlay')).toBe('')
-    invoke(tabs[3], 'onClick')
+    invoke(opsTab, 'onClick')
     expect(stateOf('view')).toBe('ops')
   })
 })

@@ -95,8 +95,22 @@ function plan(overrides: Partial<TaskPlan> = {}): TaskPlan {
   return { ...base, ...overrides }
 }
 
-function draft(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
+interface DraftTask {
+  readonly task_id: string
+  readonly goal: string
+  readonly files: readonly string[]
+  readonly acceptance: string
+  readonly test_command: readonly string[]
+  readonly depends_on?: readonly string[]
+}
+
+interface DraftPayload {
+  readonly tasks: readonly [DraftTask, DraftTask]
+  readonly technical_solution?: unknown
+}
+
+function draft(overrides: Partial<DraftPayload> = {}): DraftPayload {
+  const base: DraftPayload = {
     tasks: [
       {
         task_id: 't0',
@@ -114,8 +128,8 @@ function draft(overrides: Record<string, unknown> = {}): Record<string, unknown>
         depends_on: ['t0'],
       },
     ],
-    ...overrides,
   }
+  return { ...base, ...overrides }
 }
 
 describe('status vocabulary literals', () => {
@@ -270,13 +284,13 @@ describe('task plan validation messages', () => {
     )
     expect(() =>
       parseTaskPlanDraft(
-        { tasks: [{ ...(draft().tasks[0] as object), files: ['x', 7] }, draft().tasks[1]] },
+        { tasks: [{ ...draft().tasks[0], files: ['x', 7] }, draft().tasks[1]] },
         CONTEXT,
       ),
     ).toThrow('任务包字段 files 只能包含非空字符串')
     expect(() =>
       parseTaskPlanDraft(
-        { tasks: [{ ...(draft().tasks[0] as object), files: ['x', '   '] }, draft().tasks[1]] },
+        { tasks: [{ ...draft().tasks[0], files: ['x', '   '] }, draft().tasks[1]] },
         CONTEXT,
       ),
     ).toThrow('任务包字段 files 只能包含非空字符串')
@@ -460,7 +474,7 @@ describe('task plan draft parsing details', () => {
     expect(() =>
       parseTaskPlanDraft(
         {
-          tasks: [{ ...(draft().tasks[0] as object), authorization_source: 'x' }, draft().tasks[1]],
+          tasks: [{ ...draft().tasks[0], authorization_source: 'x' }, draft().tasks[1]],
         },
         CONTEXT,
       ),
@@ -472,38 +486,35 @@ describe('task plan draft parsing details', () => {
       ),
     ).toThrow('任务包字段 task_id 必须是非空字符串')
     expect(() =>
-      parseTaskPlanDraft(
-        { tasks: [{ ...(draft().tasks[0] as object), goal: '' }, draft().tasks[1]] },
-        CONTEXT,
-      ),
+      parseTaskPlanDraft({ tasks: [{ ...draft().tasks[0], goal: '' }, draft().tasks[1]] }, CONTEXT),
     ).toThrow('任务包字段 goal 必须是非空字符串')
     expect(() =>
       parseTaskPlanDraft(
-        { tasks: [{ ...(draft().tasks[0] as object), files: 'x' }, draft().tasks[1]] },
+        { tasks: [{ ...draft().tasks[0], files: 'x' }, draft().tasks[1]] },
         CONTEXT,
       ),
     ).toThrow('任务包字段 files 必须是字符串数组')
     expect(() =>
       parseTaskPlanDraft(
-        { tasks: [{ ...(draft().tasks[0] as object), files: [] }, draft().tasks[1]] },
+        { tasks: [{ ...draft().tasks[0], files: [] }, draft().tasks[1]] },
         CONTEXT,
       ),
     ).toThrow('任务包字段 files 不能为空')
     expect(() =>
       parseTaskPlanDraft(
-        { tasks: [{ ...(draft().tasks[0] as object), acceptance: '' }, draft().tasks[1]] },
+        { tasks: [{ ...draft().tasks[0], acceptance: '' }, draft().tasks[1]] },
         CONTEXT,
       ),
     ).toThrow('任务包字段 acceptance 必须是非空字符串')
     expect(() =>
       parseTaskPlanDraft(
-        { tasks: [{ ...(draft().tasks[0] as object), test_command: [] }, draft().tasks[1]] },
+        { tasks: [{ ...draft().tasks[0], test_command: [] }, draft().tasks[1]] },
         CONTEXT,
       ),
     ).toThrow('任务包字段 test_command 不能为空')
     expect(() =>
       parseTaskPlanDraft(
-        { tasks: [{ ...(draft().tasks[0] as object), depends_on: ['x', 'x'] }, draft().tasks[1]] },
+        { tasks: [{ ...draft().tasks[0], depends_on: ['x', 'x'] }, draft().tasks[1]] },
         CONTEXT,
       ),
     ).toThrow('任务包字段 depends_on 不能包含重复项')
@@ -543,14 +554,14 @@ describe('task plan draft parsing details', () => {
     const noLimits = parseTaskPlanDraft(draft(), CONTEXT)
     expect(noLimits.tasks[0]?.limits).toEqual({ limitSeconds: -1, maxFailureRounds: -1 })
     const nullLimits = parseTaskPlanDraft(
-      { tasks: [{ ...(draft().tasks[0] as object), limits: null }, draft().tasks[1]] },
+      { tasks: [{ ...draft().tasks[0], limits: null }, draft().tasks[1]] },
       CONTEXT,
     )
     expect(nullLimits.tasks[0]?.limits).toEqual({ limitSeconds: -1, maxFailureRounds: -1 })
     const explicitLimits = parseTaskPlanDraft(
       {
         tasks: [
-          { ...(draft().tasks[0] as object), limits: { limit_seconds: 60, max_failure_rounds: 2 } },
+          { ...draft().tasks[0], limits: { limit_seconds: 60, max_failure_rounds: 2 } },
           draft().tasks[1],
         ],
       },
@@ -575,10 +586,7 @@ describe('task plan draft parsing details', () => {
       ],
     ] as const) {
       expect(() =>
-        parseTaskPlanDraft(
-          { tasks: [{ ...(draft().tasks[0] as object), limits }, draft().tasks[1]] },
-          CONTEXT,
-        ),
+        parseTaskPlanDraft({ tasks: [{ ...draft().tasks[0], limits }, draft().tasks[1]] }, CONTEXT),
       ).toThrow(message)
     }
   })
@@ -587,7 +595,7 @@ describe('task plan draft parsing details', () => {
     expect(() =>
       parseTaskPlanDraft(
         {
-          tasks: [{ ...(draft().tasks[0] as object), files: [] }, draft().tasks[1]],
+          tasks: [{ ...draft().tasks[0], files: [] }, draft().tasks[1]],
         },
         CONTEXT,
       ),

@@ -43,6 +43,24 @@ function config() {
   )
 }
 
+interface DirectorySummary {
+  agent: { provider: string; model: string }
+  autoAdvance: boolean
+  projectDir: string
+  database: string
+}
+
+function isDirectorySummary(value: unknown): value is DirectorySummary {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'agent' in value &&
+    'autoAdvance' in value &&
+    'projectDir' in value &&
+    'database' in value
+  )
+}
+
 describe('activity summaries', () => {
   it('summarises each known event type from the newest event first', () => {
     expect(summarizeActivity([{ type: 'tool/result' }])).toBe('工具返回结果')
@@ -56,7 +74,7 @@ describe('activity summaries', () => {
     expect(summarizeActivity([{ type: 'turn/start' }])).toBe('回合开始')
     expect(summarizeActivity([{ type: 'turn/end' }])).toBe('回合结束')
     expect(summarizeActivity([{ type: 'unknown' }])).toBe('等待 Agent 活动')
-    expect(summarizeActivity([{ type: 42 }, null])).toBe('等待 Agent 活动')
+    expect(summarizeActivity([{ type: 42 }, {}])).toBe('等待 Agent 活动')
   })
 
   it('reads valid activity lines, drops corrupt lines and reports truncation', () => {
@@ -228,12 +246,8 @@ describe('formal test headers', () => {
 
 describe('directory summary', () => {
   it('reports the configured agent when the runner is not an AgentRunner', () => {
-    const summary = directorySummaryOf(config(), {}) as {
-      agent: { provider: string; model: string }
-      autoAdvance: boolean
-      projectDir: string
-      database: string
-    }
+    const summary = directorySummaryOf(config(), {})
+    if (!isDirectorySummary(summary)) throw new Error('expected a directory summary')
     expect(summary.agent).toEqual({ provider: 'fake', model: 'fake' })
     expect(summary.autoAdvance).toBe(true)
     expect(summary.projectDir).toContain('testproj')

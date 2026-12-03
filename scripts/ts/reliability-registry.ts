@@ -119,10 +119,18 @@ function findArchitectureKeys(value: unknown, path: string, hits: string[]): voi
   }
 }
 
+function strykerBreakThreshold(value: unknown): number | undefined {
+  if (!isRecord(value)) return undefined
+  const thresholds = value['thresholds']
+  if (!isRecord(thresholds)) return undefined
+  const breakValue = thresholds['break']
+  return typeof breakValue === 'number' ? breakValue : undefined
+}
+
 const args = process.argv.slice(2)
 const registryFlag = args.indexOf('--registry')
-const registryPath =
-  registryFlag >= 0 && args[registryFlag + 1] ? args[registryFlag + 1] : DEFAULT_REGISTRY
+const registryArg = registryFlag >= 0 ? args[registryFlag + 1] : undefined
+const registryPath = typeof registryArg === 'string' && registryArg ? registryArg : DEFAULT_REGISTRY
 const registryAbsolute = resolve(ROOT, registryPath)
 
 if (!existsSync(registryAbsolute)) {
@@ -141,7 +149,7 @@ try {
 }
 
 const root = record(raw, 'registry')
-const schemaVersion = root.schema_version
+const schemaVersion = root['schema_version']
 check('schema', schemaVersion === 1, 'registry.schema_version', '必须是 1')
 
 const architectureHits: string[] = []
@@ -154,13 +162,13 @@ check(
 )
 
 // ---------------------------------------------------------------- 门禁目录
-const gates = record(root.gates, 'registry.gates')
+const gates = record(root['gates'], 'registry.gates')
 const gateIds = new Set(Object.keys(gates))
 check('gates-present', gateIds.size > 0, 'registry.gates', '至少要登记一个门禁')
 for (const id of gateIds) {
   const gate = record(gates[id], `registry.gates.${id}`)
-  nonEmpty(gate.command, `registry.gates.${id}.command`)
-  nonEmpty(gate.description, `registry.gates.${id}.description`)
+  nonEmpty(gate['command'], `registry.gates.${id}.command`)
+  nonEmpty(gate['description'], `registry.gates.${id}.description`)
 }
 const requireGates = (value: unknown, where: string): string[] => {
   const ids = strings(value, where)
@@ -170,27 +178,27 @@ const requireGates = (value: unknown, where: string): string[] => {
   return ids.filter(Boolean)
 }
 const gateOrNa = (entry: Record<string, unknown>, where: string, ids: string[]): void => {
-  const na = typeof entry.na_reason === 'string' ? entry.na_reason.trim() : ''
+  const na = typeof entry['na_reason'] === 'string' ? entry['na_reason'].trim() : ''
   if (ids.length === 0 && !na) {
     fail(where, '必须至少登记一个门禁，或给出非空 na_reason')
   }
 }
 
 // ---------------------------------------------------------------- 模块
-const modules = list(root.modules, 'registry.modules')
+const modules = list(root['modules'], 'registry.modules')
 const moduleIds = new Set<string>()
 modules.forEach((item, index) => {
   const where = `registry.modules[${index}]`
   const entry = record(item, where)
-  const id = nonEmpty(entry.id, `${where}.id`)
+  const id = nonEmpty(entry['id'], `${where}.id`)
   if (id && moduleIds.has(id)) fail(`${where}.id`, `模块 id 重复：${id}`)
   moduleIds.add(id)
-  const path = nonEmpty(entry.path, `${where}.path`)
+  const path = nonEmpty(entry['path'], `${where}.path`)
   if (path) requireFile(path, `${where}.path`)
-  strings(entry.tests, `${where}.tests`).forEach((file, testIndex) => {
+  strings(entry['tests'], `${where}.tests`).forEach((file, testIndex) => {
     if (file) requireFile(file, `${where}.tests[${testIndex}]`)
   })
-  if (entry.critical !== undefined && typeof entry.critical !== 'boolean') {
+  if (entry['critical'] !== undefined && typeof entry['critical'] !== 'boolean') {
     fail(`${where}.critical`, '必须是布尔值')
   }
 })
@@ -203,35 +211,35 @@ const requireModuleIds = (value: unknown, where: string): void => {
 }
 
 // ---------------------------------------------------------------- 不变量
-const invariants = list(root.invariants, 'registry.invariants')
+const invariants = list(root['invariants'], 'registry.invariants')
 const invariantIds = new Set<string>()
 invariants.forEach((item, index) => {
   const where = `registry.invariants[${index}]`
   const entry = record(item, where)
-  const id = nonEmpty(entry.id, `${where}.id`)
+  const id = nonEmpty(entry['id'], `${where}.id`)
   if (id && invariantIds.has(id)) fail(`${where}.id`, `不变量 id 重复：${id}`)
   invariantIds.add(id)
-  nonEmpty(entry.title, `${where}.title`)
-  nonEmpty(entry.statement, `${where}.statement`)
-  requireModuleIds(entry.modules, `${where}.modules`)
-  const tests = strings(entry.tests, `${where}.tests`)
+  nonEmpty(entry['title'], `${where}.title`)
+  nonEmpty(entry['statement'], `${where}.statement`)
+  requireModuleIds(entry['modules'], `${where}.modules`)
+  const tests = strings(entry['tests'], `${where}.tests`)
   tests.forEach((file, testIndex) => {
     if (file) requireFile(file, `${where}.tests[${testIndex}]`)
   })
-  const gateOrChecks = requireGates(entry.gates, `${where}.gates`)
+  const gateOrChecks = requireGates(entry['gates'], `${where}.gates`)
   gateOrNa(entry, where, gateOrChecks)
 
-  const property = entry.property_test
+  const property = entry['property_test']
   if (property === undefined) {
-    const na = typeof entry.na_reason === 'string' ? entry.na_reason.trim() : ''
+    const na = typeof entry['na_reason'] === 'string' ? entry['na_reason'].trim() : ''
     if (!na) fail(where, '不变量必须登记 property_test；没有属性测试时给出 na_reason')
     return
   }
   const propertyWhere = `${where}.property_test`
   const propertyEntry = record(property, propertyWhere)
-  const file = nonEmpty(propertyEntry.file, `${propertyWhere}.file`)
-  const title = nonEmpty(propertyEntry.title, `${propertyWhere}.title`)
-  const minRuns = propertyEntry.min_runs
+  const file = nonEmpty(propertyEntry['file'], `${propertyWhere}.file`)
+  const title = nonEmpty(propertyEntry['title'], `${propertyWhere}.title`)
+  const minRuns = propertyEntry['min_runs']
   check(
     `${id || index}-property-runs`,
     typeof minRuns === 'number' && Number.isInteger(minRuns) && minRuns >= 200,
@@ -249,30 +257,30 @@ invariants.forEach((item, index) => {
 check('invariants-present', invariants.length > 0, 'registry.invariants', '至少要登记一个不变量')
 
 // ---------------------------------------------------------------- 状态机
-const machines = list(root.state_machines, 'registry.state_machines')
+const machines = list(root['state_machines'], 'registry.state_machines')
 const machineIds = new Set<string>()
 machines.forEach((item, index) => {
   const where = `registry.state_machines[${index}]`
   const entry = record(item, where)
-  const id = nonEmpty(entry.id, `${where}.id`)
+  const id = nonEmpty(entry['id'], `${where}.id`)
   if (id && machineIds.has(id)) fail(`${where}.id`, `状态机 id 重复：${id}`)
   machineIds.add(id)
-  nonEmpty(entry.title, `${where}.title`)
-  nonEmpty(entry.module, `${where}.module`)
-  if (typeof entry.module === 'string' && entry.module) {
-    requireFile(entry.module, `${where}.module`)
+  nonEmpty(entry['title'], `${where}.title`)
+  nonEmpty(entry['module'], `${where}.module`)
+  if (typeof entry['module'] === 'string' && entry['module']) {
+    requireFile(entry['module'], `${where}.module`)
   }
-  nonEmpty(entry.enforcement, `${where}.enforcement`)
-  const states = strings(entry.states, `${where}.states`)
+  nonEmpty(entry['enforcement'], `${where}.enforcement`)
+  const states = strings(entry['states'], `${where}.states`)
   const stateSet = new Set(states.filter(Boolean))
   if (stateSet.size !== states.filter(Boolean).length) {
     fail(`${where}.states`, '状态不能重复')
   }
-  const initial = nonEmpty(entry.initial, `${where}.initial`)
+  const initial = nonEmpty(entry['initial'], `${where}.initial`)
   if (initial && !stateSet.has(initial))
     fail(`${where}.initial`, `初始状态不在 states 中：${initial}`)
-  const terminal = strings(entry.terminal, `${where}.terminal`)
-  const frozen = strings(entry.frozen, `${where}.frozen`)
+  const terminal = strings(entry['terminal'], `${where}.terminal`)
+  const frozen = strings(entry['frozen'], `${where}.frozen`)
   for (const state of [...terminal, ...frozen]) {
     if (state && !stateSet.has(state)) fail(where, `终态/冻结态不在 states 中：${state}`)
   }
@@ -280,7 +288,7 @@ machines.forEach((item, index) => {
     if (frozen.includes(state)) fail(where, `状态 ${state} 不能同时是终态与冻结态`)
   }
 
-  const rule = entry.transition_rule ?? 'explicit'
+  const rule = entry['transition_rule'] ?? 'explicit'
   check(
     `${id || index}-transition-rule`,
     rule === 'explicit' || rule === 'complete',
@@ -288,16 +296,16 @@ machines.forEach((item, index) => {
     'transition_rule 只能是 explicit 或 complete',
   )
 
-  const transitions = list(entry.transitions, `${where}.transitions`)
+  const transitions = list(entry['transitions'], `${where}.transitions`)
   const edges = new Set<string>()
   for (const [edgeIndex, edgeValue] of transitions.entries()) {
     const edgeWhere = `${where}.transitions[${edgeIndex}]`
     const edge = record(edgeValue, edgeWhere)
-    const from = nonEmpty(edge.from, `${edgeWhere}.from`)
-    const to = nonEmpty(edge.to, `${edgeWhere}.to`)
+    const from = nonEmpty(edge['from'], `${edgeWhere}.from`)
+    const to = nonEmpty(edge['to'], `${edgeWhere}.to`)
     if (from && !stateSet.has(from)) fail(edgeWhere, `起点不在 states 中：${from}`)
     if (to && !stateSet.has(to)) fail(edgeWhere, `终点不在 states 中：${to}`)
-    nonEmpty(edge.via, `${edgeWhere}.via`)
+    nonEmpty(edge['via'], `${edgeWhere}.via`)
     if (from && to) {
       const key = `${from}->${to}`
       if (edges.has(key)) fail(edgeWhere, `迁移边重复：${key}`)
@@ -307,7 +315,7 @@ machines.forEach((item, index) => {
       fail(edgeWhere, `终态 ${from} 不允许有出边（终态不回退）`)
     }
     if (frozen.includes(from) && !(rule === 'complete')) {
-      const exceptions = strings(entry.frozen_exceptions ?? [], `${where}.frozen_exceptions`)
+      const exceptions = strings(entry['frozen_exceptions'] ?? [], `${where}.frozen_exceptions`)
       if (!exceptions.includes(to)) {
         fail(edgeWhere, `冻结态 ${from} 只允许登记在 frozen_exceptions 中的例外边：${to}`)
       }
@@ -321,13 +329,13 @@ machines.forEach((item, index) => {
   }
 
   // 可达性：从 initial 出发；声明在 unreachable 中的状态必须写理由。
-  const unreachable = list(entry.unreachable ?? [], `${where}.unreachable`)
+  const unreachable = list(entry['unreachable'] ?? [], `${where}.unreachable`)
   const unreachableStates = new Set<string>()
   for (const [unreachableIndex, value] of unreachable.entries()) {
     const unreachableWhere = `${where}.unreachable[${unreachableIndex}]`
     const item = record(value, unreachableWhere)
-    const state = nonEmpty(item.state, `${unreachableWhere}.state`)
-    nonEmpty(item.reason, `${unreachableWhere}.reason`)
+    const state = nonEmpty(item['state'], `${unreachableWhere}.state`)
+    nonEmpty(item['reason'], `${unreachableWhere}.reason`)
     if (state) unreachableStates.add(state)
   }
   if (rule === 'explicit' && initial) {
@@ -354,11 +362,11 @@ machines.forEach((item, index) => {
     if (state === initial) fail(`${where}.unreachable`, '初始状态不能标记为不可达')
   }
 
-  const tests = strings(entry.tests, `${where}.tests`)
+  const tests = strings(entry['tests'], `${where}.tests`)
   tests.forEach((file, testIndex) => {
     if (file) requireFile(file, `${where}.tests[${testIndex}]`)
   })
-  gateOrNa(entry, where, requireGates(entry.gates, `${where}.gates`))
+  gateOrNa(entry, where, requireGates(entry['gates'], `${where}.gates`))
 })
 check(
   'state-machines-present',
@@ -368,21 +376,21 @@ check(
 )
 
 // ---------------------------------------------------------------- 场景
-const scenarios = list(root.scenarios, 'registry.scenarios')
+const scenarios = list(root['scenarios'], 'registry.scenarios')
 const scenarioIds = new Set<string>()
 scenarios.forEach((item, index) => {
   const where = `registry.scenarios[${index}]`
   const entry = record(item, where)
-  const id = nonEmpty(entry.id, `${where}.id`)
+  const id = nonEmpty(entry['id'], `${where}.id`)
   if (id && scenarioIds.has(id)) fail(`${where}.id`, `场景 id 重复：${id}`)
   scenarioIds.add(id)
-  nonEmpty(entry.title, `${where}.title`)
-  const na = typeof entry.na_reason === 'string' ? entry.na_reason.trim() : ''
-  const tests = strings(entry.tests, `${where}.tests`)
+  nonEmpty(entry['title'], `${where}.title`)
+  const na = typeof entry['na_reason'] === 'string' ? entry['na_reason'].trim() : ''
+  const tests = strings(entry['tests'], `${where}.tests`)
   if (tests.length === 0 && !na) {
     fail(where, '场景必须有自动化测试，或给出非空 na_reason')
   }
-  const titles = strings(entry.test_titles ?? [], `${where}.test_titles`)
+  const titles = strings(entry['test_titles'] ?? [], `${where}.test_titles`)
   if (tests.length > 0 && titles.length !== tests.length) {
     fail(`${where}.test_titles`, 'test_titles 必须与 tests 一一对应')
   }
@@ -392,20 +400,20 @@ scenarios.forEach((item, index) => {
     const title = titles[testIndex]
     if (title) requireTestTitle(file, title, `${where}.tests[${testIndex}]`)
   })
-  gateOrNa(entry, where, requireGates(entry.gates, `${where}.gates`))
+  gateOrNa(entry, where, requireGates(entry['gates'], `${where}.gates`))
 })
 check('scenarios-present', scenarios.length > 0, 'registry.scenarios', '至少要登记一个 P0 场景')
 
 // ---------------------------------------------------------------- 稳定性
-const stability = record(root.stability, 'registry.stability')
-const rounds = stability.rounds
+const stability = record(root['stability'], 'registry.stability')
+const rounds = stability['rounds']
 check(
   'stability-rounds',
   typeof rounds === 'number' && Number.isInteger(rounds) && rounds >= 3,
   'registry.stability.rounds',
   '关键测试每项至少独立运行 3 次',
 )
-const stabilityTests = list(stability.tests, 'registry.stability.tests')
+const stabilityTests = list(stability['tests'], 'registry.stability.tests')
 check(
   'stability-tests',
   stabilityTests.length > 0,
@@ -415,43 +423,41 @@ check(
 stabilityTests.forEach((item, index) => {
   const where = `registry.stability.tests[${index}]`
   const entry = record(item, where)
-  const file = nonEmpty(entry.file, `${where}.file`)
-  nonEmpty(entry.reason, `${where}.reason`)
+  const file = nonEmpty(entry['file'], `${where}.file`)
+  nonEmpty(entry['reason'], `${where}.reason`)
   if (file) requireFile(file, `${where}.file`)
-  if (entry.env !== undefined && !isRecord(entry.env)) fail(`${where}.env`, '必须是对象')
+  if (entry['env'] !== undefined && !isRecord(entry['env'])) fail(`${where}.env`, '必须是对象')
 })
 
 // ---------------------------------------------------------------- 变异
-const mutation = record(root.mutation, 'registry.mutation')
-const stryker = JSON.parse(readFileSync(repoFile(STRYBER_CONFIG), 'utf8')) as {
-  thresholds?: { break?: number }
-}
-const strykerBreak = stryker.thresholds?.break
+const mutation = record(root['mutation'], 'registry.mutation')
+const strykerConfig: unknown = JSON.parse(readFileSync(repoFile(STRYBER_CONFIG), 'utf8'))
+const strykerBreak = strykerBreakThreshold(strykerConfig)
 check(
   'mutation-break-matches-stryker',
-  typeof mutation.break === 'number' && mutation.break === strykerBreak,
+  typeof mutation['break'] === 'number' && mutation['break'] === strykerBreak,
   'registry.mutation.break',
   `必须与 stryker.config.json 的 thresholds.break 一致（${String(strykerBreak)}）；不得自行下调`,
 )
-const scope = strings(mutation.controlled_scope, 'registry.mutation.controlled_scope')
+const scope = strings(mutation['controlled_scope'], 'registry.mutation.controlled_scope')
 check('mutation-scope', scope.length > 0, 'registry.mutation.controlled_scope', '受控范围不能为空')
 scope.forEach((file, index) => {
   if (file) requireFile(file, `registry.mutation.controlled_scope[${index}]`)
 })
-const criticalFiles = strings(mutation.critical_files, 'registry.mutation.critical_files')
+const criticalFiles = strings(mutation['critical_files'], 'registry.mutation.critical_files')
 criticalFiles.forEach((file, index) => {
   if (file && !scope.includes(file)) {
     fail(`registry.mutation.critical_files[${index}]`, `关键文件必须在受控范围内：${file}`)
   }
 })
-const exemptions = list(mutation.equivalent_mutants, 'registry.mutation.equivalent_mutants')
+const exemptions = list(mutation['equivalent_mutants'], 'registry.mutation.equivalent_mutants')
 exemptions.forEach((item, index) => {
   const where = `registry.mutation.equivalent_mutants[${index}]`
   const entry = record(item, where)
-  const file = nonEmpty(entry.file, `${where}.file`)
-  const mutator = nonEmpty(entry.mutator, `${where}.mutator`)
-  nonEmpty(entry.reason, `${where}.reason`)
-  const line = entry.line
+  const file = nonEmpty(entry['file'], `${where}.file`)
+  const mutator = nonEmpty(entry['mutator'], `${where}.mutator`)
+  nonEmpty(entry['reason'], `${where}.reason`)
+  const line = entry['line']
   if (typeof line !== 'number' || !Number.isInteger(line) || line <= 0) {
     fail(`${where}.line`, '必须是正整数行号')
   }
@@ -462,10 +468,10 @@ exemptions.forEach((item, index) => {
 // ---------------------------------------------------------------- 静态状态字面量校验
 // 需求状态写入只允许出现在登记的状态集合中；实现里的字面量直接从源码抽取。
 const requirementMachine = machines.find(
-  (item) => isRecord(item) && item.id === 'requirement-status',
+  (item) => isRecord(item) && item['id'] === 'requirement-status',
 )
 if (requirementMachine && isRecord(requirementMachine)) {
-  const known = new Set(strings(requirementMachine.states, 'requirement-status.states'))
+  const known = new Set(strings(requirementMachine['states'], 'requirement-status.states'))
   const sources = ['packages/forgeloop/src/runtime', 'packages/forgeloop/src/records']
   const literalPattern = /setStatus\(\s*[^,]+,\s*(?:'([^']+)'|"([^"]+)")/g
   const constantPattern = /setStatus\(\s*[^,]+,\s*([A-Z][A-Z0-9_]*)\b/g

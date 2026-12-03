@@ -18,6 +18,6 @@ function runCli(): void {
 try {
   runCli()
 } catch (error) {
-  console.error(`[evidence-archive] ${(error as Error).message}`)
+  console.error(`[evidence-archive] ${error instanceof Error ? error.message : String(error)}`)
   process.exit(1)
 }

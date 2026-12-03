@@ -13,6 +13,10 @@ import { INFERENCE_NOT_REQUESTED_NOTICE } from '../src/domain/impact-explain.js'
 const T0 = '2026-10-22T00:00:00.000Z'
 const T1 = '2026-10-22T00:10:00.000Z'
 
+function anyString(): unknown {
+  return expect.any(String)
+}
+
 interface ImpactReason {
   readonly code: string
   readonly message: string
@@ -365,14 +369,14 @@ describe('forgeloop_impact: requirement revision is stale', () => {
     expect(facts.requirementVersions).toEqual([
       {
         version: 1,
-        createdAt: expect.any(String),
+        createdAt: anyString(),
         revisedBy: 'owner',
         source: 'test',
         latest: false,
       },
       {
         version: 2,
-        createdAt: expect.any(String),
+        createdAt: anyString(),
         revisedBy: 'owner',
         source: 'test-revise',
         latest: true,

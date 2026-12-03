@@ -71,6 +71,10 @@ function isVNode(value: unknown): value is VNode {
   return typeof value === 'object' && value !== null && 'type' in value && 'props' in value
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
 /** 递归展开函数组件，得到只有原生元素的渲染树。 */
 function renderVNode(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(renderVNode)
@@ -136,7 +140,7 @@ function editableIn(node: unknown): VNode[] {
     ) {
       found.push(current)
     }
-    if (current.props.contentEditable === true || current.props.contentEditable === 'true') {
+    if (current.props['contentEditable'] === true || current.props['contentEditable'] === 'true') {
       found.push(current)
     }
   })
@@ -189,13 +193,16 @@ function detailData(overrides: Partial<DetailData> = {}): DetailData {
   }
 }
 
-function renderDetail(data: DetailData): VNode {
+function renderDetail(data: unknown): VNode {
+  if (!isRecord(data)) throw new Error('需求详情数据格式不符')
+  const reqId = data['reqId']
+  if (typeof reqId !== 'string') throw new Error('需求详情数据缺少 reqId')
   const Component = exportsValue.__components.RequirementDetail
   const rendered = renderVNode({
     type: Component,
     props: {
       t,
-      detail: { phase: 'ready', reqId: data.reqId, data, error: '' },
+      detail: { phase: 'ready', reqId, data, error: '' },
       tasks: [],
       onOpenTask: () => {},
     },
@@ -252,7 +259,9 @@ beforeAll(async () => {
 
   const dictionary = dictionaries.get('forgeloop-board')
   expect(dictionary).toBeDefined()
-  t = (key, params) => interpolate(dictionary!.zh[key] ?? key, params)
+  if (!dictionary) throw new Error('forgeloop-board 字典未注册')
+  const zh = dictionary['zh']
+  t = (key, params) => interpolate(zh?.[key] ?? key, params)
 })
 
 describe('requirement detail evidence view', () => {
@@ -371,7 +380,7 @@ describe('requirement detail evidence view', () => {
 
       const committedResult = runtime.requirementDetail(committedId)
       expect(committedResult.ok, committedResult.message).toBe(true)
-      const committedPage = renderDetail(committedResult.data as unknown as DetailData)
+      const committedPage = renderDetail(committedResult.data)
       const commitBlock = findByAttr(committedPage, 'data-evidence', 'commit')!
       expect(textOf(commitBlock)).toContain('feat: 端到端提交信息')
       expect(buttonsIn(commitBlock)).toEqual([])
@@ -383,7 +392,7 @@ describe('requirement detail evidence view', () => {
       const oldResult = runtime.requirementDetail(oldId)
       expect(oldResult.ok, oldResult.message).toBe(true)
       expect((oldResult.data as { commit: unknown }).commit).toBeNull()
-      const oldPage = renderDetail(oldResult.data as unknown as DetailData)
+      const oldPage = renderDetail(oldResult.data)
       expect(textOf(findByAttr(oldPage, 'data-evidence-empty', 'commit')!)).toBe('没有受控提交记录')
     } finally {
       runtime.close()
@@ -457,7 +466,7 @@ describe('requirement detail evidence view', () => {
       expect((emptyResult.data as { commit: { commitMessage: string } }).commit.commitMessage).toBe(
         '无提交信息',
       )
-      const emptyPage = renderDetail(emptyResult.data as unknown as DetailData)
+      const emptyPage = renderDetail(emptyResult.data)
       const emptyBlock = findByAttr(emptyPage, 'data-evidence', 'commit')!
       expect(textOf(emptyBlock)).toContain('提交信息: 无提交信息')
       expect(textOf(emptyBlock)).not.toContain('—')
@@ -470,7 +479,7 @@ describe('requirement detail evidence view', () => {
       expect(
         (whitespaceResult.data as { commit: { commitMessage: string } }).commit.commitMessage,
       ).toBe('无提交信息')
-      const whitespacePage = renderDetail(whitespaceResult.data as unknown as DetailData)
+      const whitespacePage = renderDetail(whitespaceResult.data)
       const whitespaceBlock = findByAttr(whitespacePage, 'data-evidence', 'commit')!
       expect(textOf(whitespaceBlock)).toContain('提交信息: 无提交信息')
       expect(textOf(whitespaceBlock)).not.toContain('—')
@@ -480,7 +489,7 @@ describe('requirement detail evidence view', () => {
       record('candidate-original-message', 'fix: 保留原始提交信息', '2026-10-31T03:00:00.000Z')
       const originalResult = runtime.requirementDetail(reqId)
       expect(originalResult.ok, originalResult.message).toBe(true)
-      const originalPage = renderDetail(originalResult.data as unknown as DetailData)
+      const originalPage = renderDetail(originalResult.data)
       const originalBlock = findByAttr(originalPage, 'data-evidence', 'commit')!
       expect(textOf(originalBlock)).toContain('提交信息: fix: 保留原始提交信息')
       expect(textOf(originalBlock)).not.toContain('无提交信息')

@@ -47,6 +47,7 @@ beforeEach(() => {
     nonGoals: [],
     acceptanceCriteria: ['导出文件包含当前列表'],
     clarifications: [],
+    createdAt: NOW,
   }
 })
 
@@ -71,13 +72,13 @@ function devWith(engineeringFacts: readonly string[]): ExecutionDev {
     now: () => NOW,
     recordRun: () => undefined,
     previousTaskFailure: () => '',
-    formalTest: (() => {
+    formalTest: () => {
       throw new Error('planning must not run a formal test')
-    }) as never,
+    },
     existingPackages: () => [],
     ctx: {},
     authorizedPlan: (plan) => plan,
-    applyDiffFile: () => ({ ok: true, detail: '' }),
+    applyDiffFile: async () => ({ ok: true, detail: '' }),
   })
 }
 

@@ -109,7 +109,7 @@ describe('execution view fallbacks', () => {
       sessionId: '',
       review: null,
       reviewSession: '',
-      evidence: null as never,
+      evidence: null,
       reviewPath: '',
       testLog: '',
       testLogPath: '',

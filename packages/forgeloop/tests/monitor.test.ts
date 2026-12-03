@@ -355,15 +355,15 @@ describe('monitor snapshot collection', () => {
       { processes: [{ id: 'node', resourceId: 'web', match: 'node' }] },
       { resources: [{ id: 'web', kind: 'app', label: '天工页面' }] },
     )
-    const previous = process.env.PATH
-    process.env.PATH = ''
+    const previous = process.env['PATH']
+    process.env['PATH'] = ''
     try {
       const snapshot = await collectMonitorSnapshot({ config, repo: repository, now: clock })
       expect(snapshot.processes[0]?.error).not.toBe('')
       expect(snapshot.errors.some((error) => error.includes('进程采集失败'))).toBe(true)
     } finally {
-      if (previous === undefined) delete process.env.PATH
-      else process.env.PATH = previous
+      if (previous === undefined) delete process.env['PATH']
+      else process.env['PATH'] = previous
     }
   })
 
@@ -423,7 +423,7 @@ describe('monitor snapshot collection', () => {
   })
 
   it('records which monitoring provider produced the snapshot', async () => {
-    const config = collectorConfig()
+    const config = collectorConfig({})
     const snapshot = await collectMonitorSnapshot({ config, repo: repository, now: clock })
     expect(snapshot.providers).toEqual([
       { id: 'builtin', kind: 'builtin', version: OPS_PROVIDER_VERSION },
@@ -438,7 +438,7 @@ describe('monitor snapshot collection', () => {
   })
 
   it('reports a provider it cannot resolve instead of inventing facts', async () => {
-    const config = collectorConfig()
+    const config = collectorConfig({})
     const forged: ForgeLoopConfig = {
       ...config,
       ops: {

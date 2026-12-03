@@ -42,7 +42,7 @@ describe('host lock', () => {
     const second = acquireHostLock(dir, 'owner-b')
     expect(second.acquired).toBe(false)
     expect(second.reason).toContain('另一个宿主正在消费同一记录根')
-    expect(second.release).toBeTypeOf('function')
+    expect(typeof second.release).toBe('function')
     second.release()
     expect(existsSync(lockDir())).toBe(true)
     first.release()

@@ -30,7 +30,6 @@ function serviceFor(dir: string, runner: () => Promise<AgentRunResult>): Library
     store: new LibraryRebuildStore(db),
     runner: { run: runner },
     load: loadLibrary,
-    collect: async (projectPath) => await collectRebuildMaterials(projectPath),
     sync: () => undefined,
     now: () => NOW,
   })

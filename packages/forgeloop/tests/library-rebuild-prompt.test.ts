@@ -42,7 +42,14 @@ describe('library rebuild prompt', () => {
   it('marks unknown evidence time and keeps source kinds visible', () => {
     const text = libraryRebuildPrompt({
       materials: [
-        { kind: 'git', ref: 'abc1234', locator: 'docs/order.md', time: '', text: '提交说明' },
+        {
+          evidenceId: 'EV-abc1234',
+          kind: 'git',
+          ref: 'abc1234',
+          locator: 'docs/order.md',
+          time: '',
+          text: '提交说明',
+        },
       ],
       libraryIndex: '',
       batch: 1,

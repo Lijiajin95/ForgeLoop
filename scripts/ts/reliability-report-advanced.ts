@@ -55,8 +55,8 @@ function gitText(args: readonly string[]): string {
 }
 
 function resolveBase(): string {
-  if (process.env.FORGELOOP_BASE) {
-    const resolved = gitText(['rev-parse', process.env.FORGELOOP_BASE])
+  if (process.env['FORGELOOP_BASE']) {
+    const resolved = gitText(['rev-parse', process.env['FORGELOOP_BASE']])
     if (resolved) return resolved
   }
   for (const candidate of ['origin/main', 'main', 'HEAD~1']) {
@@ -93,30 +93,31 @@ function runGateScript(
   if (options.reportPath && existsSync(join(ROOT, options.reportPath))) {
     const parsed = readJson<Record<string, unknown>>(join(ROOT, options.reportPath))
     if (parsed) {
-      if (typeof parsed.status === 'string') {
-        const reported = parsed.status as Status
+      if (typeof parsed['status'] === 'string') {
+        const reported = parsed['status'] as Status
         if (reported === 'ERROR') status = 'ERROR'
         else if (reported === 'FAIL') status = 'FAIL'
         else if (reported === 'NOT_APPLICABLE' && status === 'PASS') status = 'NOT_APPLICABLE'
         if (reported !== 'PASS' && status === 'PASS') status = reported
       }
-      const counts = parsed.counts as Record<string, unknown> | undefined
-      if (counts && typeof counts.total === 'number') {
-        numerator = typeof counts.passed === 'number' ? counts.passed : null
-        denominator = counts.total
+      const counts = parsed['counts'] as Record<string, unknown> | undefined
+      if (counts && typeof counts['total'] === 'number') {
+        numerator = typeof counts['passed'] === 'number' ? counts['passed'] : null
+        denominator = counts['total']
       }
-      if (typeof parsed.reason === 'string') detail.push(parsed.reason)
-      if (typeof parsed.detail === 'string' && parsed.detail.trim()) detail.push(parsed.detail)
-      if (typeof parsed.score === 'number' || parsed.score === null) {
-        const totals = parsed.totals as { killed?: number; timeout?: number } | undefined
+      if (typeof parsed['reason'] === 'string') detail.push(parsed['reason'])
+      if (typeof parsed['detail'] === 'string' && parsed['detail'].trim())
+        detail.push(parsed['detail'])
+      if (typeof parsed['score'] === 'number' || parsed['score'] === null) {
+        const totals = parsed['totals'] as { killed?: number; timeout?: number } | undefined
         numerator =
           typeof totals?.killed === 'number' && typeof totals.timeout === 'number'
             ? totals.killed + totals.timeout
             : null
-        denominator = typeof parsed.denominator === 'number' ? parsed.denominator : null
-        if (typeof parsed.score === 'number') detail.push(`有效变异得分 ${parsed.score}%`)
-        if (Array.isArray(parsed.criticalSurvivors)) {
-          detail.push(`关键存活 ${parsed.criticalSurvivors.length}`)
+        denominator = typeof parsed['denominator'] === 'number' ? parsed['denominator'] : null
+        if (typeof parsed['score'] === 'number') detail.push(`有效变异得分 ${parsed['score']}%`)
+        if (Array.isArray(parsed['criticalSurvivors'])) {
+          detail.push(`关键存活 ${parsed['criticalSurvivors'].length}`)
         }
       }
     }
@@ -173,8 +174,8 @@ const properties = runGateScript(
   {
     unit: 'property tests',
     scope: `${contract.invariants.length} invariants, seed ${
-      process.env.FORGELOOP_PROPERTY_SEED || contract.stability.seed
-    }, runs>=${process.env.FORGELOOP_PROPERTY_RUNS || 200}`,
+      process.env['FORGELOOP_PROPERTY_SEED'] || contract.stability.seed
+    }, runs>=${process.env['FORGELOOP_PROPERTY_RUNS'] || 200}`,
     reportPath: 'reports/reliability-properties-tests.json',
   },
 )
@@ -212,7 +213,7 @@ const regressionOutcome = runVitestFiles(
   {
     group: 'regression-seed-61697261',
     env: {
-      FORGELOOP_PROPERTY_RUNS: process.env.FORGELOOP_PROPERTY_RUNS ?? '200',
+      FORGELOOP_PROPERTY_RUNS: process.env['FORGELOOP_PROPERTY_RUNS'] ?? '200',
       FORGELOOP_PROPERTY_SEED: '61697261',
     },
   },
@@ -242,22 +243,21 @@ let stabilityDetail: string
 let stabilityNumerator: number | null = null
 let stabilityDenominator: number | null = null
 if (stabilityReport) {
-  const reported = String(stabilityReport.status ?? '')
+  const rawStatus = stabilityReport['status']
+  const reported = typeof rawStatus === 'string' ? rawStatus : ''
   stabilityStatus =
-    reported === 'PASS' || reported === 'FAIL' || reported === 'ERROR'
-      ? (reported as Status)
-      : 'ERROR'
-  const tests = Array.isArray(stabilityReport.tests) ? stabilityReport.tests : []
+    reported === 'PASS' || reported === 'FAIL' || reported === 'ERROR' ? reported : 'ERROR'
+  const tests = Array.isArray(stabilityReport['tests']) ? stabilityReport['tests'] : []
   stabilityDenominator = tests.length
   stabilityNumerator = tests.filter(
-    (test) => (test as Record<string, unknown>).status === 'PASS',
+    (test) => (test as Record<string, unknown>)['status'] === 'PASS',
   ).length
   const attempts = tests.flatMap((test) =>
-    Array.isArray((test as Record<string, unknown>).attempts)
-      ? ((test as Record<string, unknown>).attempts as unknown[])
+    Array.isArray((test as Record<string, unknown>)['attempts'])
+      ? ((test as Record<string, unknown>)['attempts'] as unknown[])
       : [],
   )
-  stabilityDetail = `${tests.length} 个文件 × ${String(stabilityReport.rounds)} 轮，共 ${attempts.length} 次；失败 ${
+  stabilityDetail = `${tests.length} 个文件 × ${String(stabilityReport['rounds'])} 轮，共 ${attempts.length} 次；失败 ${
     stabilityRun.ok ? 0 : 1
   }`
 } else {
@@ -346,9 +346,9 @@ function coverageSection(): Section {
   }
   const configured = (vitestConfig.test?.coverage?.thresholds ?? {}) as Record<string, unknown>
   const defaults = {
-    lines: typeof configured.lines === 'number' ? configured.lines : 90,
-    functions: typeof configured.functions === 'number' ? configured.functions : 95,
-    branches: typeof configured.branches === 'number' ? configured.branches : 85,
+    lines: typeof configured['lines'] === 'number' ? configured['lines'] : 90,
+    functions: typeof configured['functions'] === 'number' ? configured['functions'] : 95,
+    branches: typeof configured['branches'] === 'number' ? configured['branches'] : 85,
   }
   const files: Array<{
     path: string

@@ -30,8 +30,8 @@ import { requireVerificationContainer, verificationCandidate } from './verificat
 requireVerificationContainer()
 
 const ROOT = resolve(import.meta.dirname, '../..')
-const DSH = process.env.FORGELOOP_DSH ?? 'dsh'
-const TIMEOUT_MS = positiveInt(process.env.FORGELOOP_E2E_TIMEOUT_MS, 15 * 60 * 1000)
+const DSH = process.env['FORGELOOP_DSH'] ?? 'dsh'
+const TIMEOUT_MS = positiveInt(process.env['FORGELOOP_E2E_TIMEOUT_MS'], 15 * 60 * 1000)
 const WEB_PROFILE = 'forgeloop-e2e-web'
 const PROJECT = 'forgeloop-e2e'
 const TOKEN = `E2E-${Date.now().toString(36).toUpperCase()}`
@@ -51,7 +51,7 @@ function log(message: string): void {
 }
 
 function requireCredential(): void {
-  if (!process.env.DEEPSEEK_API_KEY?.trim()) {
+  if (!process.env['DEEPSEEK_API_KEY']?.trim()) {
     throw new Error(
       '缺少 DEEPSEEK_API_KEY；真实 DSH + 真实模型 E2E 必须显式提供，不能跳过或伪造成功',
     )
@@ -158,11 +158,11 @@ async function waitForRequirement(context: APIRequestContext, sessionId: string)
   const deadline = Date.now() + TIMEOUT_MS
   while (Date.now() < deadline) {
     const value = await readBoard(context, { endpoint: 'board', limit: 5, sessionId })
-    const requirements = Array.isArray(value.requirements) ? value.requirements : []
+    const requirements = Array.isArray(value['requirements']) ? value['requirements'] : []
     const first: unknown = requirements[0]
     const record =
       typeof first === 'object' && first !== null ? (first as Record<string, unknown>) : {}
-    if (typeof record.reqId === 'string' && record.reqId) return record.reqId
+    if (typeof record['reqId'] === 'string' && record['reqId']) return record['reqId']
     await new Promise((done) => setTimeout(done, 1000))
   }
   throw new Error(`等待需求出现在工作区看板超时（${TIMEOUT_MS}ms）`)
@@ -177,7 +177,7 @@ async function pollCommitted(
   let lastStatus = ''
   while (Date.now() < deadline) {
     const detail = await readBoard(context, { endpoint: 'detail', reqId, sessionId })
-    const status = typeof detail.status === 'string' ? detail.status : ''
+    const status = typeof detail['status'] === 'string' ? detail['status'] : ''
     if (status !== lastStatus) {
       log(`需求 ${reqId} 状态：${status || '(unknown)'}`)
       lastStatus = status
@@ -191,10 +191,10 @@ async function pollCommitted(
 }
 
 function assertDelivered(detail: Record<string, unknown>): void {
-  const commit = detail.commit
+  const commit = detail['commit']
   if (typeof commit !== 'object' || commit === null)
     throw new Error('需求已 committed 但没有受控提交记录')
-  const sha = (commit as Record<string, unknown>).commitSha
+  const sha = (commit as Record<string, unknown>)['commitSha']
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) {
     throw new Error(`受控提交摘要异常：${JSON.stringify(sha)}`)
   }
@@ -207,9 +207,9 @@ function assertDelivered(detail: Record<string, unknown>): void {
   }
   const content = git(['show', `${sha}:docs/e2e-proof.md`], PROJECT_DIR)
   if (!content.includes(TOKEN)) throw new Error('受控提交中的证明文件缺少 E2E 标记')
-  const plan = detail.latestPlan
+  const plan = detail['latestPlan']
   if (typeof plan !== 'object' || plan === null) throw new Error('需求完成但没有任务包记录')
-  const artifacts = detail.artifacts
+  const artifacts = detail['artifacts']
   if (!Array.isArray(artifacts) || artifacts.length === 0)
     throw new Error('需求完成但没有任务交付记录')
   log(`受控提交 ${sha.slice(0, 12)} 包含 docs/e2e-proof.md，任务交付 ${artifacts.length} 个`)
@@ -288,7 +288,8 @@ try {
   const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')) as {
     version?: unknown
   }
-  log(`profile ${profile} 已从 tarball 安装 forgeloop-dsh@${String(manifest.version ?? '?')}`)
+  const version = typeof manifest.version === 'string' ? manifest.version : '?'
+  log(`profile ${profile} 已从 tarball 安装 forgeloop-dsh@${version}`)
 
   const port = await freePort()
   const web = launch(DSH, ['--profile', WEB_PROFILE, '--port', String(port), '--no-open'])
@@ -309,7 +310,7 @@ try {
   const project = `ws-${workspaceView.id}`
   const dbPath = join(RECORDS, 'projects', project, 'records.sqlite')
   const board = await readBoard(context, { endpoint: 'board', sessionId: businessSession })
-  if (board.project !== project || !existsSync(dbPath)) {
+  if (board['project'] !== project || !existsSync(dbPath)) {
     throw new Error('测试需求提交前，未核对到本轮工作区与隔离记录库')
   }
   await promptSession(context, businessSession, REQUIREMENT)
@@ -323,7 +324,7 @@ try {
   mkdirSync(reports, { recursive: true })
   writeFileSync(
     join(reports, 'verify-e2e.json'),
-    `${JSON.stringify({ candidateSha256: candidate.sha256, pid: child.pid, port, project, dbPath, reqId, commit: detail.commit }, null, 2)}\n`,
+    `${JSON.stringify({ candidateSha256: candidate.sha256, pid: child.pid, port, project, dbPath, reqId, commit: detail['commit'] }, null, 2)}\n`,
   )
   log(`OK：真实 DSH + 真实模型 + 工作区隔离的端到端主路径通过（${reqId}）`)
 } catch (error) {

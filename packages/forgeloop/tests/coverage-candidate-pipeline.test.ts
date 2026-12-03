@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { CandidatePipeline } from '../src/runtime/candidate-pipeline.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
+import { parseJsonObject } from '../src/domain/json.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type { CodeCandidateRecord, VerificationRecord } from '../src/records/rows.js'
 
@@ -137,9 +138,10 @@ describe('candidate pipeline defensive paths', () => {
     )
     expect(await pipeline['patchCandidateVersion'](dir, undefined)).toBeNull()
     expect(await pipeline['patchCandidateVersion'](dir, '1.2.3')).toBeNull()
-    expect(
-      JSON.parse(readFileSync(join(dir, 'packages/forgeloop/package.json'), 'utf8')).version,
-    ).toBe('1.2.3')
+    const manifest = parseJsonObject(
+      readFileSync(join(dir, 'packages/forgeloop/package.json'), 'utf8'),
+    )
+    expect(manifest['version']).toBe('1.2.3')
   })
 
   it('rejects a version patch when the package manifest is missing', async () => {

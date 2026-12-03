@@ -11,9 +11,10 @@ import {
   validateScenarioEvidence,
   validateVerificationCoverage,
   type PlanReview,
-  type VerificationCommandRun,
   type VerificationPlan,
+  type VerificationCheckRun,
   type VerificationReport,
+  type VerificationScenarioResult,
 } from '../src/domain/verification.js'
 
 const scenario = {
@@ -52,6 +53,10 @@ function report(overrides: Record<string, unknown> = {}): string {
   })
 }
 
+function reportWith(scenarios: readonly VerificationScenarioResult[]): VerificationReport {
+  return { ...parseVerificationReport(report()), scenarios }
+}
+
 function parsedPlan(): VerificationPlan {
   return {
     scenarios: [
@@ -62,15 +67,25 @@ function parsedPlan(): VerificationPlan {
         required: true,
         pointIds: [],
         acceptanceIds: [],
-        checks: [{ label: 'smoke', argv: ['node', '-e', 'exit 0'], expectedOutput: 'login ok' }],
+        checks: [
+          {
+            label: 'smoke',
+            argv: ['node', '-e', 'exit 0'],
+            expectedOutput: 'login ok',
+            expectFailure: false,
+          },
+        ],
       },
     ],
   }
 }
 
-function run(overrides: Partial<VerificationCommandRun> = {}): VerificationCommandRun {
+function run(overrides: Partial<VerificationCheckRun> = {}): VerificationCheckRun {
   return {
     label: 'smoke',
+    argv: ['node', '-e', 'exit 0'],
+    expectFailure: false,
+    durationMs: 1,
     exitCode: 0,
     timedOut: false,
     aborted: false,
@@ -287,20 +302,20 @@ describe('coverage validation', () => {
 
   it('rejects missing required results, non-pass status and empty evidence', () => {
     const plan = parsedReview.verificationPlan
-    expect(validateVerificationCoverage(plan, { ...JSON.parse(report()), scenarios: [] })).toEqual([
+    expect(validateVerificationCoverage(plan, reportWith([]))).toEqual([
       '缺少必过场景的验证结果：用户登录成功',
     ])
     expect(
-      validateVerificationCoverage(plan, {
-        ...JSON.parse(report()),
-        scenarios: [{ scenario: '用户登录成功', status: 'fail', evidence: 'x', commands: [] }],
-      }),
+      validateVerificationCoverage(
+        plan,
+        reportWith([{ scenario: '用户登录成功', status: 'fail', evidence: 'x', commands: [] }]),
+      ),
     ).toEqual(['必过场景未通过：用户登录成功（fail）'])
     expect(
-      validateVerificationCoverage(plan, {
-        ...JSON.parse(report()),
-        scenarios: [{ scenario: '用户登录成功', status: 'pass', evidence: '', commands: [] }],
-      }),
+      validateVerificationCoverage(
+        plan,
+        reportWith([{ scenario: '用户登录成功', status: 'pass', evidence: '', commands: [] }]),
+      ),
     ).toEqual(['必过场景缺少证据：用户登录成功'])
   })
 
@@ -310,7 +325,7 @@ describe('coverage validation', () => {
     expect(matchesCommandOutput('  hello   world  ', 'hello world')).toBe(true)
     expect(matchesCommandOutput('hello world', '')).toBe(false)
     const plan = parsedReview.verificationPlan
-    const ok: VerificationReport = { ...JSON.parse(report()) }
+    const ok = parseVerificationReport(report())
     expect(validateScenarioEvidence(plan, ok, [])).toEqual([
       '场景 用户登录成功 引用了未执行的测试命令：smoke',
     ])
@@ -323,12 +338,9 @@ describe('coverage validation', () => {
     expect(
       validateScenarioEvidence(
         plan,
-        {
-          ...JSON.parse(report()),
-          scenarios: [
-            { scenario: '用户登录成功', status: 'pass', evidence: 'login ok', commands: [] },
-          ],
-        },
+        reportWith([
+          { scenario: '用户登录成功', status: 'pass', evidence: 'login ok', commands: [] },
+        ]),
         [run()],
       ),
     ).toEqual(['必过场景没有关联测试命令：用户登录成功'])
@@ -458,7 +470,7 @@ describe('verification judge', () => {
   })
 
   it('fails on missing, aborted, timed out, failed and mismatched checks', () => {
-    const cases: Array<[VerificationCommandRun[], string]> = [
+    const cases: Array<[VerificationCheckRun[], string]> = [
       [[], '缺少测试命令执行结果：smoke'],
       [[run({ aborted: true })], '测试命令被中止：smoke'],
       [[run({ timedOut: true })], '测试命令超时：smoke'],
@@ -490,8 +502,8 @@ describe('verification judge', () => {
           method: 'm',
           required: true,
           checks: [
-            { label: 'a', argv: ['x'], expectedOutput: 'alpha' },
-            { label: 'b', argv: ['y'], expectedOutput: 'needle' },
+            { label: 'a', argv: ['x'], expectedOutput: 'alpha', expectFailure: false },
+            { label: 'b', argv: ['y'], expectedOutput: 'needle', expectFailure: false },
           ],
         },
       ],

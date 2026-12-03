@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
+import type { OperationResult } from '../src/runtime/operation-result.js'
 
 /**
  * 需求详情中受控提交信息的只读界面展示：
- * 在没有浏览器的情况下执行 client.js，直接渲染 RequirementDetail 组件，覆盖
+ * 在没有浏览器的情况下执行客户端入口模块，直接渲染 RequirementDetail 组件，覆盖
  * - 非空提交信息显示原文；
  * - 空串/纯空白提交信息显示“无提交信息”，且不出现“—”；
  * - 没有提交记录时仍保持空态；
@@ -32,6 +33,21 @@ interface ClientExports {
   inject: string[]
   apply: (ctx: unknown) => void
   __components: { RequirementDetail: (props: Record<string, unknown>) => unknown }
+}
+
+interface DetailVersion {
+  version: number
+  text: string
+  createdAt: string
+  revisedBy: string
+}
+
+interface DetailProgress {
+  total: number
+  delivered: number
+  failed: number
+  running: number
+  awaitingInput: number
 }
 
 const dictionaries = new Map<string, Record<string, Record<string, string>>>()
@@ -76,13 +92,21 @@ function isVNode(value: unknown): value is VNode {
   return typeof value === 'object' && value !== null && 'type' in value && 'props' in value
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isComponentType(value: unknown): value is (props: Record<string, unknown>) => unknown {
+  return typeof value === 'function'
+}
+
 /** 递归展开函数组件，得到只有原生元素的渲染树。 */
 function renderVNode(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(renderVNode)
   if (!isVNode(value)) return value
-  if (typeof value.type === 'function') {
+  if (isComponentType(value.type)) {
     const children = value.children.length <= 1 ? value.children[0] : value.children
-    const rendered = (value.type as (props: Record<string, unknown>) => unknown)({
+    const rendered = value.type({
       ...value.props,
       children,
     })
@@ -123,6 +147,12 @@ function findByAttr(root: unknown, attribute: string, value: string): VNode | nu
   return found
 }
 
+function requireByAttr(root: unknown, attribute: string, value: string): VNode {
+  const found = findByAttr(root, attribute, value)
+  if (!found) throw new Error(`缺少 ${attribute}=${value} 节点`)
+  return found
+}
+
 function buttonsIn(node: unknown): VNode[] {
   const found: VNode[] = []
   walk(node, (current) => {
@@ -141,7 +171,7 @@ function editableIn(node: unknown): VNode[] {
     ) {
       found.push(current)
     }
-    if (current.props.contentEditable === true || current.props.contentEditable === 'true') {
+    if (current.props['contentEditable'] === true || current.props['contentEditable'] === 'true') {
       found.push(current)
     }
   })
@@ -150,24 +180,61 @@ function editableIn(node: unknown): VNode[] {
 
 interface DetailData {
   reqId: string
-  versions: Array<{ version: number; text: string; createdAt: string; revisedBy: string }>
-  analysis: null
-  latestPlan: null
+  versions: DetailVersion[]
+  analysis: unknown
+  latestPlan: unknown
   artifacts: unknown[]
   failureRoundDetails: unknown[]
   pendingRequests: unknown[]
-  progress: {
-    total: number
-    delivered: number
-    failed: number
-    running: number
-    awaitingInput: number
-  }
-  acceptanceRecord: null
-  planReview: null
-  verification: null
+  progress: DetailProgress
+  acceptanceRecord: unknown
+  planReview: unknown
+  verification: unknown
   admission?: unknown
   commit?: unknown
+}
+
+function isDetailVersion(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value['version'] === 'number' &&
+    typeof value['text'] === 'string' &&
+    typeof value['createdAt'] === 'string' &&
+    typeof value['revisedBy'] === 'string'
+  )
+}
+
+function isDetailData(value: unknown): value is DetailData {
+  if (!isRecord(value)) return false
+  const versions = value['versions']
+  return (
+    typeof value['reqId'] === 'string' &&
+    Array.isArray(versions) &&
+    versions.every(isDetailVersion) &&
+    Array.isArray(value['artifacts']) &&
+    Array.isArray(value['failureRoundDetails']) &&
+    Array.isArray(value['pendingRequests']) &&
+    isRecord(value['progress'])
+  )
+}
+
+function detailDataOf(result: OperationResult): DetailData {
+  if (!isDetailData(result.data)) throw new Error('需求详情数据结构不符')
+  return result.data
+}
+
+function reqIdOf(result: OperationResult): string {
+  if (!isRecord(result.data) || typeof result.data['reqId'] !== 'string') {
+    throw new Error('提交需求未返回需求 ID')
+  }
+  return result.data['reqId']
+}
+
+function commitMessageOf(data: DetailData): string {
+  if (!isRecord(data.commit) || typeof data.commit['commitMessage'] !== 'string') {
+    throw new Error('需求详情缺少受控提交信息')
+  }
+  return data.commit['commitMessage']
 }
 
 function detailData(overrides: Partial<DetailData> = {}): DetailData {
@@ -222,9 +289,7 @@ function renderDetail(data: DetailData): VNode {
 
 function commitBlock(data: DetailData): VNode {
   const page = renderDetail(data)
-  const block = findByAttr(page, 'data-evidence', 'commit')
-  if (!block) throw new Error('需求详情没有渲染受控提交证据块')
-  return block
+  return requireByAttr(page, 'data-evidence', 'commit')
 }
 
 /** 证据块只读：没有按钮、可编辑控件，也没有批准/推进/验收动作文案。 */
@@ -234,22 +299,28 @@ function expectReadOnlyEvidence(block: VNode): void {
   expect(textOf(block)).not.toMatch(/批准|推进|验收|approve|advance|accept/i)
 }
 
-beforeAll(async () => {
-  ;(globalThis as { window?: unknown }).window = {
-    __ModuleLoader__: {
-      load(options: {
-        id: string
-        factory: (require: (name: string) => unknown) => ClientExports
-      }) {
-        exportsValue = options.factory((name) => {
-          if (name === 'react') return fakeReact
-          throw new Error(`client.js 只允许 require('react')，收到 ${name}`)
-        })
-        registered = { id: options.id }
-      },
-    },
+const fakeWindow: {
+  __ModuleLoader__: {
+    load(options: {
+      id: string
+      factory: (require: (name: string) => unknown) => ClientExports
+    }): void
   }
-  await import('../client.js')
+} = {
+  __ModuleLoader__: {
+    load(options) {
+      exportsValue = options.factory((name) => {
+        if (name === 'react') return fakeReact
+        throw new Error(`client.js 只允许 require('react')，收到 ${name}`)
+      })
+      registered = { id: options.id }
+    },
+  },
+}
+
+beforeAll(async () => {
+  Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true })
+  await import('../src/client/parts/zzzz-register.ts')
   expect(registered.id).toBe('forgeloop-dsh')
 
   const ctx = {
@@ -280,8 +351,11 @@ beforeAll(async () => {
   exportsValue.apply(ctx)
 
   const dictionary = dictionaries.get('forgeloop-board')
-  expect(dictionary).toBeDefined()
-  t = (key, params) => interpolate(dictionary!.zh[key] ?? key, params)
+  expect(dictionary, 'forgeloop-board 词典未注册').toBeDefined()
+  if (!dictionary) throw new Error('forgeloop-board 词典未注册')
+  const zh = dictionary['zh']
+  if (!zh) throw new Error('forgeloop-board 缺少中文词典')
+  t = (key, params) => interpolate(zh[key] ?? key, params)
 })
 
 describe('requirement detail commit message view', () => {
@@ -307,8 +381,8 @@ describe('requirement detail commit message view', () => {
 
   it('keeps the null empty state when there is no controlled commit record', () => {
     const page = renderDetail(detailData({ commit: null }))
-    const empty = findByAttr(page, 'data-evidence-empty', 'commit')!
-    const block = findByAttr(page, 'data-evidence', 'commit')!
+    const empty = requireByAttr(page, 'data-evidence-empty', 'commit')
+    const block = requireByAttr(page, 'data-evidence', 'commit')
 
     expect(textOf(empty)).toBe('没有受控提交记录')
     expect(textOf(block)).not.toContain('提交信息')
@@ -340,7 +414,7 @@ describe('requirement detail commit message view', () => {
         source: 'test',
       })
       expect(submitted.ok, submitted.message).toBe(true)
-      const reqId = (submitted.data as { reqId: string }).reqId
+      const reqId = reqIdOf(submitted)
       const record = (
         candidateSha256: string,
         commitMessage: string,
@@ -363,10 +437,9 @@ describe('requirement detail commit message view', () => {
       record('candidate-assembled-empty', '', '2026-10-31T01:00:00.000Z')
       const emptyResult = runtime.requirementDetail(reqId)
       expect(emptyResult.ok, emptyResult.message).toBe(true)
-      expect((emptyResult.data as { commit: { commitMessage: string } }).commit.commitMessage).toBe(
-        '无提交信息',
-      )
-      const emptyBlock = commitBlock(emptyResult.data as unknown as DetailData)
+      const emptyData = detailDataOf(emptyResult)
+      expect(commitMessageOf(emptyData)).toBe('无提交信息')
+      const emptyBlock = commitBlock(emptyData)
       expect(textOf(emptyBlock)).toContain('提交信息: 无提交信息')
       expect(textOf(emptyBlock)).not.toContain('—')
       expectReadOnlyEvidence(emptyBlock)
@@ -374,7 +447,7 @@ describe('requirement detail commit message view', () => {
       record('candidate-assembled-original', 'feat: 组装后的提交原文', '2026-10-31T02:00:00.000Z')
       const originalResult = runtime.requirementDetail(reqId)
       expect(originalResult.ok, originalResult.message).toBe(true)
-      const originalBlock = commitBlock(originalResult.data as unknown as DetailData)
+      const originalBlock = commitBlock(detailDataOf(originalResult))
       expect(textOf(originalBlock)).toContain('提交信息: feat: 组装后的提交原文')
       expect(textOf(originalBlock)).not.toContain('无提交信息')
       expectReadOnlyEvidence(originalBlock)
@@ -385,13 +458,14 @@ describe('requirement detail commit message view', () => {
         source: 'test',
       })
       expect(old.ok, old.message).toBe(true)
-      const oldId = (old.data as { reqId: string }).reqId
+      const oldId = reqIdOf(old)
       const oldResult = runtime.requirementDetail(oldId)
       expect(oldResult.ok, oldResult.message).toBe(true)
-      expect((oldResult.data as { commit: unknown }).commit).toBeNull()
-      const oldPage = renderDetail(oldResult.data as unknown as DetailData)
-      const oldEmpty = findByAttr(oldPage, 'data-evidence-empty', 'commit')!
-      const oldBlock = findByAttr(oldPage, 'data-evidence', 'commit')!
+      const oldData = detailDataOf(oldResult)
+      expect(oldData.commit).toBeNull()
+      const oldPage = renderDetail(oldData)
+      const oldEmpty = requireByAttr(oldPage, 'data-evidence-empty', 'commit')
+      const oldBlock = requireByAttr(oldPage, 'data-evidence', 'commit')
       expect(textOf(oldEmpty)).toBe('没有受控提交记录')
       expect(textOf(oldBlock)).not.toContain('提交信息')
       expectReadOnlyEvidence(oldBlock)

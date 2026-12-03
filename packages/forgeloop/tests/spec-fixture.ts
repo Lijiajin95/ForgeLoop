@@ -17,6 +17,22 @@ function parse(raw: string): Json | null {
   }
 }
 
+function isJson(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function textOf(value: unknown, fallback: string): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value)
+  }
+  return fallback
+}
+
+function arrayOf(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
 function strings(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
@@ -27,13 +43,13 @@ function strings(value: unknown): string[] {
 export function withStructuredSpec(raw: string): string {
   const data = parse(raw)
   if (!data) return raw
-  if (data.business_points !== undefined) return raw
-  if (data.input_kind === 'problem') return raw
-  const criteria = strings(data.acceptance_criteria)
+  if (data['business_points'] !== undefined) return raw
+  if (data['input_kind'] === 'problem') return raw
+  const criteria = strings(data['acceptance_criteria'])
   if (criteria.length === 0) return raw
-  const scenarios = strings(data.scenarios)
-  const rules = strings(data.business_rules)
-  const exceptions = strings(data.exceptions)
+  const scenarios = strings(data['scenarios'])
+  const rules = strings(data['business_rules'])
+  const exceptions = strings(data['exceptions'])
   return JSON.stringify({
     ...data,
     business_points: [
@@ -43,7 +59,7 @@ export function withStructuredSpec(raw: string): string {
         source: '需求原文（测试夹具）',
         actor: '业务用户',
         trigger: '使用该能力时',
-        behavior: String(data.goal ?? '需求目标'),
+        behavior: textOf(data['goal'], '需求目标'),
         rules,
         exceptions:
           exceptions.length > 0
@@ -65,14 +81,14 @@ export function withStructuredSpec(raw: string): string {
 /** 给任务包补 covers，使结构化分析下的覆盖校验可通过。 */
 export function withStructuredPlan(raw: string): string {
   const data = parse(raw)
-  if (!data || !Array.isArray(data.tasks)) return raw
+  if (!data) return raw
+  const tasks = data['tasks']
+  if (!Array.isArray(tasks)) return raw
   return JSON.stringify({
     ...data,
-    tasks: data.tasks.map((item) => {
-      if (typeof item !== 'object' || item === null || Array.isArray(item)) return item
-      const task = item as Json
-      return task.covers === undefined ? { ...task, covers: ['BP-1'] } : task
-    }),
+    tasks: tasks.map((item: unknown) =>
+      isJson(item) && item['covers'] === undefined ? { ...item, covers: ['BP-1'] } : item,
+    ),
   })
 }
 
@@ -82,51 +98,50 @@ export function withStructuredVerificationPlan(raw: string): string {
   if (!data) return raw
   const withIds = (items: unknown): unknown => {
     if (!Array.isArray(items)) return items
-    return items.map((item) => {
-      if (typeof item !== 'object' || item === null || Array.isArray(item)) return item
-      const entry = item as Json
-      return {
-        ...entry,
-        point_ids: entry.point_ids ?? ['BP-1'],
-        acceptance_ids: entry.acceptance_ids ?? ['AC-1'],
-      }
-    })
+    return items.map((item: unknown) =>
+      isJson(item)
+        ? {
+            ...item,
+            point_ids: item['point_ids'] ?? ['BP-1'],
+            acceptance_ids: item['acceptance_ids'] ?? ['AC-1'],
+          }
+        : item,
+    )
   }
   return JSON.stringify({
     ...data,
-    ...(data.scenarios === undefined ? {} : { scenarios: withIds(data.scenarios) }),
-    ...(data.verification_plan === undefined
+    ...(data['scenarios'] === undefined ? {} : { scenarios: withIds(data['scenarios']) }),
+    ...(data['verification_plan'] === undefined
       ? {}
-      : { verification_plan: withIds(data.verification_plan) }),
+      : { verification_plan: withIds(data['verification_plan']) }),
   })
 }
 
 /** 给业务终审报告补业务要点结果；证据沿用首条场景/验收的实际命令记录。 */
 export function withStructuredBusinessReview(raw: string): string {
   const data = parse(raw)
-  if (!data || data.points !== undefined) return raw
-  const first = Array.isArray(data.scenarios)
-    ? data.scenarios[0]
-    : Array.isArray(data.acceptance)
-      ? data.acceptance[0]
+  if (!data || data['points'] !== undefined) return raw
+  const first: unknown = Array.isArray(data['scenarios'])
+    ? data['scenarios'][0]
+    : Array.isArray(data['acceptance'])
+      ? data['acceptance'][0]
       : undefined
-  if (typeof first !== 'object' || first === null || Array.isArray(first)) return raw
-  const item = first as Json
-  const acceptance = Array.isArray(data.acceptance)
-    ? data.acceptance.map((entry) => {
-        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return entry
-        return (entry as Json).id === undefined ? { ...(entry as Json), id: 'AC-1' } : entry
-      })
-    : data.acceptance
+  if (!isJson(first)) return raw
+  const item = first
+  const acceptance: unknown = Array.isArray(data['acceptance'])
+    ? data['acceptance'].map((entry: unknown) =>
+        isJson(entry) && entry['id'] === undefined ? { ...entry, id: 'AC-1' } : entry,
+      )
+    : data['acceptance']
   return JSON.stringify({
     ...data,
     ...(acceptance === undefined ? {} : { acceptance }),
     points: [
       {
         id: 'BP-1',
-        status: item.status ?? (data.verdict === 'pass' ? 'pass' : 'fail'),
-        evidence: item.evidence ?? '',
-        commands: Array.isArray(item.commands) ? item.commands : [],
+        status: item['status'] ?? (data['verdict'] === 'pass' ? 'pass' : 'fail'),
+        evidence: item['evidence'] ?? '',
+        commands: Array.isArray(item['commands']) ? item['commands'] : [],
       },
     ],
   })
@@ -169,14 +184,10 @@ export function withPromptRequirementSource(prompt: string, raw: string): string
   const data = parse(raw)
   if (!data) return raw
   const text = requirementTextFromPrompt(prompt)
-  const points = Array.isArray(data.business_points) ? data.business_points : []
+  const points = arrayOf(data['business_points'])
   if (!text || points.length === 0) return raw
   return JSON.stringify({
     ...data,
-    business_points: points.map((point) =>
-      typeof point === 'object' && point !== null && !Array.isArray(point)
-        ? { ...(point as Json), source: text }
-        : point,
-    ),
+    business_points: points.map((point) => (isJson(point) ? { ...point, source: text } : point)),
   })
 }

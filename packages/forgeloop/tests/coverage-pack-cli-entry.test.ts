@@ -9,7 +9,7 @@ vi.mock('node:child_process', () => ({
 }))
 
 afterEach(() => {
-  if (originalArgv === undefined) delete process.argv[1]
+  if (originalArgv === undefined) process.argv.splice(1, 1)
   else process.argv[1] = originalArgv
   process.exitCode = originalExitCode
   vi.restoreAllMocks()

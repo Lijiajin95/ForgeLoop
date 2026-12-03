@@ -144,6 +144,8 @@ describe('artifact logs', () => {
             id: 'forgeloop-plugin',
             label: 'custom',
             profile: '',
+            package: 'forgeloop-dsh',
+            entryFiles: [],
             logs: [{ id: 'plugin', path: join(dir, 'logs', 'host.log'), errorPattern: '' }],
           },
         ],

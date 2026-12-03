@@ -27,6 +27,10 @@ import type { DeliverOutcome } from '../src/runtime/task-delivery.js'
 const NOW = '2026-11-03T10:00:00.000Z'
 const SHA = 'a'.repeat(40)
 
+function stringContaining(value: string): unknown {
+  return expect.stringContaining(value)
+}
+
 interface VerifyOutcome {
   state: 'pass' | 'block'
   detail: string
@@ -42,12 +46,13 @@ let requirement: Requirement | null
 let analysis: RequirementAnalysis | null
 let admission: unknown
 let budget: { limit: number | 'unlimited'; consumedSeconds: number }
-let statuses: Array<[string, string, string?]>
+let statuses: Array<[string, string, string | undefined]>
 let failureRounds: Array<Record<string, unknown>>
 let approval: unknown
 let remainingRounds: number
 let authorizedPlanResult:
-  { ok: true; value: { plan: TaskPlan } } | { ok: false; result: { message: string } }
+  | { ok: true; value: { plan: TaskPlan; authorizationSource: string } }
+  | { ok: false; result: { message: string } }
 let plan: TaskPlan
 let latestPlan: TaskPlan | null
 let planOutcome: { ok: true; plan: TaskPlan } | { ok: false; code: string; reason: string }
@@ -180,6 +185,14 @@ function selfVerification(overrides: Partial<SelfVerificationReport> = {}): Self
       failingBefore: false,
       passingAfter: false,
       evidence: '',
+      failingCommand: '',
+      baselineIdentity: '',
+      failingExitCode: null,
+      failingLog: '',
+      passingCommand: '',
+      fixedIdentity: '',
+      passingExitCode: null,
+      passingLog: '',
     },
     reason: '低风险改动，自验证证据充分',
     ...overrides,
@@ -327,9 +340,9 @@ function makePipeline(
     commitForCandidate: (reqId: string, planVersion: number, candidateSha256: string) =>
       (commitRecords.find(
         (record) =>
-          record.requirementId === reqId &&
-          record.planVersion === planVersion &&
-          record.candidateSha256 === candidateSha256,
+          record['requirementId'] === reqId &&
+          record['planVersion'] === planVersion &&
+          record['candidateSha256'] === candidateSha256,
       ) as RequirementCommitRecord | undefined) ?? null,
     activeStop: () => null,
     cancellation: () => null,
@@ -413,7 +426,7 @@ function makePipeline(
   if (options.stubFinalize !== false) {
     pipeline.finalizeCandidate = (input: Parameters<AdvancePipeline['finalizeCandidate']>[0]) => {
       finalizeCalls.push(input)
-      return candidateFor(finalizeCalls.length)
+      return Promise.resolve(candidateFor(finalizeCalls.length))
     }
   }
   if (options.stubRepair !== false) {
@@ -587,7 +600,7 @@ describe('advance pipeline self verification and dev clarification', () => {
       )}\n`,
     )
     expect(finished).toHaveLength(1)
-    expect(finished[0]?.outcome).toBe(
+    expect(finished[0]?.['outcome']).toBe(
       `需求 req-1 已完成研发自验证与提交：${SHA.slice(0, 12)}（研发选择 self）`,
     )
   })
@@ -617,7 +630,7 @@ describe('advance pipeline self verification and dev clarification', () => {
       'request-self',
     )
 
-    expect(outcome).toMatchObject({ state: 'done', detail: expect.stringContaining('独立测试') })
+    expect(outcome).toMatchObject({ state: 'done', detail: stringContaining('独立测试') })
     expect(verifyInputs).toHaveLength(1)
     expect(commitCalls).toHaveLength(1)
     expect(
@@ -652,7 +665,7 @@ describe('advance pipeline self verification and dev clarification', () => {
       'request-self',
     )
 
-    expect(outcome).toMatchObject({ state: 'done', detail: expect.stringContaining('独立测试') })
+    expect(outcome).toMatchObject({ state: 'done', detail: stringContaining('独立测试') })
     expect(verifyInputs).toHaveLength(1)
   })
 
@@ -698,7 +711,7 @@ describe('advance pipeline self verification and dev clarification', () => {
     )
     expect(outcome.state).toBe('done')
     expect(verifyInputs).toHaveLength(1)
-    expect(verifyInputs[0]?.requestId).toBe('request-abc')
+    expect(verifyInputs[0]?.['requestId']).toBe('request-abc')
   })
 
   it('requires independent verification when any task reported independent mode', async () => {
@@ -714,7 +727,7 @@ describe('advance pipeline self verification and dev clarification', () => {
 
     const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
 
-    expect(outcome).toMatchObject({ state: 'done', detail: expect.stringContaining('独立测试') })
+    expect(outcome).toMatchObject({ state: 'done', detail: stringContaining('独立测试') })
     expect(verifyInputs).toHaveLength(1)
     expect(commitCalls).toHaveLength(1)
   })
@@ -761,7 +774,7 @@ describe('advance pipeline self verification and dev clarification', () => {
     ])
     expect(verifyInputs).toEqual([])
     expect(closed).toEqual(['verify-1'])
-    expect(finished[0]?.outcome).toBe(
+    expect(finished[0]?.['outcome']).toBe(
       '研发需要产品澄清：选 A 还是 B？；已追加需求版本，等待回答后重新分析',
     )
   })
@@ -1019,7 +1032,7 @@ describe('advance pipeline self verification and dev clarification', () => {
     ).rejects.toThrow('planning exploded')
 
     expect(finished).toHaveLength(1)
-    expect(finished[0]?.outcome).toBe('研发请求异常：planning exploded')
+    expect(finished[0]?.['outcome']).toBe('研发请求异常：planning exploded')
     expect(openCalls).toBe(0)
   })
 
@@ -1090,8 +1103,10 @@ describe('advance pipeline self verification and dev clarification', () => {
       requirementTitle: '实现改动',
     })
 
-    expect(committed).toEqual({ ok: true, commitSha: expect.stringMatching(/^[0-9a-f]{40}$/) })
-    const commitSha = (committed as { ok: true; commitSha: string }).commitSha
+    expect(committed.ok).toBe(true)
+    if (!committed.ok) throw new Error(committed.detail)
+    expect(committed.commitSha).toMatch(/^[0-9a-f]{40}$/)
+    const commitSha = committed.commitSha
     expect(
       execFileSync('git', ['rev-parse', 'HEAD'], { cwd: projectPath, encoding: 'utf8' }).trim(),
     ).toBe(commitSha)

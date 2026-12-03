@@ -12,14 +12,14 @@ import {
 
 function catalog(overrides: Partial<OpsCatalog> = {}): OpsCatalog {
   return {
-    resources: [{ id: 'web', kind: 'app' as never, label: '页面' }],
+    resources: [{ id: 'web', kind: 'app', label: '页面' }],
     checks: [
       {
         id: 'health',
         resourceId: 'web',
         command: ['true'],
         timeoutSeconds: 10,
-        severity: 'major' as never,
+        severity: 'major',
       },
     ],
     actions: [
@@ -48,9 +48,7 @@ describe('ops catalog validation', () => {
 
   it('rejects invalid resources', () => {
     expect(() =>
-      validateOpsCatalog(
-        catalog({ resources: [{ id: 'bad id', kind: 'app' as never, label: 'x' }] }),
-      ),
+      validateOpsCatalog(catalog({ resources: [{ id: 'bad id', kind: 'app', label: 'x' }] })),
     ).toThrow('资源身份只能使用字母、数字、下划线和连字符："bad id"')
     expect(() =>
       validateOpsCatalog(
@@ -58,14 +56,14 @@ describe('ops catalog validation', () => {
       ),
     ).toThrow('资源 web 的类型不受支持：nope')
     expect(() =>
-      validateOpsCatalog(catalog({ resources: [{ id: 'web', kind: 'app' as never, label: ' ' }] })),
+      validateOpsCatalog(catalog({ resources: [{ id: 'web', kind: 'app', label: ' ' }] })),
     ).toThrow('资源 web 缺少展示名称')
     expect(() =>
       validateOpsCatalog(
         catalog({
           resources: [
-            { id: 'web', kind: 'app' as never, label: 'a' },
-            { id: 'web', kind: 'app' as never, label: 'b' },
+            { id: 'web', kind: 'app', label: 'a' },
+            { id: 'web', kind: 'app', label: 'b' },
           ],
         }),
       ),

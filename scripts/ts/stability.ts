@@ -23,16 +23,16 @@ import {
 } from './reliability-lib.ts'
 
 const contract = loadContract()
-const configuredRounds = Number(process.env.FORGELOOP_STABILITY_ROUNDS ?? '')
+const configuredRounds = Number(process.env['FORGELOOP_STABILITY_ROUNDS'] ?? '')
 const rounds =
   Number.isInteger(configuredRounds) && configuredRounds >= 3
     ? configuredRounds
     : Math.max(3, contract.stability.rounds)
 const seed =
-  process.env.FORGELOOP_PROPERTY_SEED && process.env.FORGELOOP_PROPERTY_SEED !== ''
-    ? process.env.FORGELOOP_PROPERTY_SEED
+  process.env['FORGELOOP_PROPERTY_SEED'] && process.env['FORGELOOP_PROPERTY_SEED'] !== ''
+    ? process.env['FORGELOOP_PROPERTY_SEED']
     : String(contract.stability.seed)
-const runs = Math.max(200, Number(process.env.FORGELOOP_PROPERTY_RUNS ?? 200) || 200)
+const runs = Math.max(200, Number(process.env['FORGELOOP_PROPERTY_RUNS'] ?? 200) || 200)
 const tmpRoot = join(REPORTS, 'stability-tmp')
 mkdirSync(tmpRoot, { recursive: true })
 

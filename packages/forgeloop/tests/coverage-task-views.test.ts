@@ -163,7 +163,7 @@ describe('execution views fallbacks', () => {
     expect(page.offset).toBe(2)
     expect(page.limit).toBe(5)
     const attempts = buildExecutionAttempts({
-      plan: plan as never,
+      plan,
       task: { taskId: 't1' },
       run: null,
       artifact: null,
@@ -178,9 +178,17 @@ describe('execution views fallbacks', () => {
       reason: '执行记录文件存在，但没有可公开事件',
     })
     const missing = buildExecutionAttempts({
-      plan: plan as never,
+      plan,
       task: { taskId: 't1' },
-      run: { taskId: 't1', state: 'running', reason: '', updatedAt: '2026-11-01T01:00:00.000Z' },
+      run: {
+        requirementId: 'req-1',
+        planVersion: 1,
+        taskId: 't1',
+        state: 'running',
+        reason: '',
+        executedSeconds: 0,
+        updatedAt: '2026-11-01T01:00:00.000Z',
+      },
       artifact: null,
       page: { ...page, total: 0 },
       hasDev: false,
@@ -235,7 +243,7 @@ describe('execution views fallbacks', () => {
         versions: [],
         submittedBy: 'owner',
         source: 'test',
-      } as never,
+      },
     )
     expect(view).toMatchObject({
       version: 0,

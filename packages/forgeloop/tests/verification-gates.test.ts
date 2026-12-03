@@ -14,6 +14,8 @@ import { execFileSync } from 'node:child_process'
 import { VerificationCheckRegistry } from '../src/runtime/verification-checks.js'
 import type { VerificationControlSpec } from '../src/domain/verification-controls.js'
 import { sha256OfText } from '../src/domain/delivery.js'
+import type { SelfVerificationReport } from '../src/domain/self-verification.js'
+import { parseRequirementVerificationPlan } from '../src/domain/verification.js'
 
 /**
  * 连续推进的验证门禁：同版测试材料、对照有效性、会话身份与符号链接越界。
@@ -101,7 +103,7 @@ function harness(
     workspace: dir,
     dir: join(dir, '.attempt-1'),
     head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim(),
-    plan: JSON.parse(planText),
+    plan: parseRequirementVerificationPlan(planText),
     signal: new AbortController().signal,
     timeoutMs: 30_000,
     sessionId: 'session-verify',
@@ -164,7 +166,7 @@ describe('verification material freeze', () => {
       workspace: dir,
       dir: mkdtempSync(join(tmpdir(), 'forgeloop-attempt-')),
       head: 'head',
-      plan: JSON.parse(planText),
+      plan: parseRequirementVerificationPlan(planText),
       signal: new AbortController().signal,
       timeoutMs: 1000,
       sessionId: 'session-null',
@@ -213,12 +215,25 @@ describe('verification tool identity and path confinement', () => {
 })
 
 describe('self-verification diff gate', () => {
-  const report = (overrides: Record<string, unknown> = {}) => ({
-    mode: 'self' as const,
-    risk: 'low' as const,
+  const report = (overrides: Partial<SelfVerificationReport> = {}): SelfVerificationReport => ({
+    mode: 'self',
+    risk: 'low',
     whiteBox: ['npm test'],
     blackBox: [],
-    redGreen: { required: false, failingBefore: false, passingAfter: false, evidence: '' },
+    redGreen: {
+      required: false,
+      failingBefore: false,
+      passingAfter: false,
+      evidence: '',
+      failingCommand: '',
+      baselineIdentity: '',
+      failingExitCode: null,
+      failingLog: '',
+      passingCommand: '',
+      fixedIdentity: '',
+      passingExitCode: null,
+      passingLog: '',
+    },
     reason: '',
     ...overrides,
   })
@@ -270,8 +285,8 @@ describe('verification check categories', () => {
         ],
       }),
     )
-    expect(plan.scenarios[0]?.checks[0]?.category).toBe('acceptance')
-    expect(plan.scenarios[1]?.checks[0]?.category).toBe('regression')
+    expect(plan.scenarios[0]?.checks?.[0]?.category).toBe('acceptance')
+    expect(plan.scenarios[1]?.checks?.[0]?.category).toBe('regression')
     const noAcceptance = parseRequirementVerificationPlan(
       JSON.stringify({
         scenarios: [

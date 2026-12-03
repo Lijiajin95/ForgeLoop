@@ -26,7 +26,7 @@ if (files.length === 0) {
 const eslint = new ESLint({ overrideConfigFile: 'eslint.client.config.ts' })
 const results = await eslint.lintFiles(files)
 const formatter = await eslint.loadFormatter('stylish')
-const text = formatter.format(results)
+const text = await formatter.format(results)
 if (text) process.stdout.write(text)
 const errors = results.reduce((sum, result) => sum + result.errorCount, 0)
 if (errors > 0) {

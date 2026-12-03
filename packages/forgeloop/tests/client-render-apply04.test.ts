@@ -96,7 +96,7 @@ function boardProps(overrides: Partial<BoardProps>): BoardProps {
   }
 }
 
-function opsEvent(overrides: Record<string, unknown>): Record<string, unknown> {
+function opsEvent(overrides: Partial<OpsEventView>): OpsEventView {
   return {
     eventId: 'ops-1',
     state: 'open',
@@ -175,8 +175,15 @@ function nthClass(node: unknown, className: string, index: number): ElementNode 
   return found
 }
 
-function propText(element: ElementNode, name: string): string {
-  const value = element.props[name]
+function nthItem<T>(items: readonly T[], index: number): T {
+  const item = items[index]
+  if (item === undefined) throw new Error(`缺少第 ${index} 项`)
+  return item
+}
+
+function propText(node: unknown, name: string): string {
+  if (!isElement(node)) throw new Error('缺少元素')
+  const value = node.props[name]
   if (typeof value === 'string') return value
   if (typeof value === 'boolean') return String(value)
   return ''
@@ -190,9 +197,13 @@ function buttonByText(node: unknown, label: string): ElementNode {
   return found
 }
 
+function isClickHandler(value: unknown): value is () => void {
+  return typeof value === 'function'
+}
+
 function clickElement(element: ElementNode): void {
   const handler = element.props['onClick']
-  if (typeof handler !== 'function') throw new Error('元素缺少 onClick')
+  if (!isClickHandler(handler)) throw new Error('元素缺少 onClick')
   handler()
 }
 
@@ -231,6 +242,21 @@ describe('ops pane', () => {
     const onAction = vi.fn()
     const onFilter = vi.fn()
     const onSelect = vi.fn()
+    const awaitingDiagnosis = {
+      proposedAction: { actionId: 'restart', params: { target: 'db' } },
+      summary: '连接池占满',
+      facts: ['连接数高', '慢查询'],
+      hypotheses: [
+        {
+          title: '连接泄漏',
+          status: 'open',
+          reqId: 'ops-await',
+          clarifications: [],
+          statement: '连接泄漏',
+          confidence: 0.8,
+        },
+      ],
+    } satisfies OpsDiagnosisView
     const awaiting = opsEvent({
       eventId: 'ops-await',
       state: 'awaiting_decision',
@@ -240,12 +266,7 @@ describe('ops pane', () => {
       checkId: 'check-latency',
       impact: '看板延迟',
       humanInvolved: true,
-      diagnosis: {
-        proposedAction: { actionId: 'restart', params: { target: 'db' } },
-        summary: '连接池占满',
-        facts: ['连接数高', '慢查询'],
-        hypotheses: [{ statement: '连接泄漏', confidence: 0.8 }],
-      },
+      diagnosis: awaitingDiagnosis,
     })
     const recovered = opsEvent({
       eventId: 'ops-recovered',
@@ -270,7 +291,7 @@ describe('ops pane', () => {
       eventId: 'ops-await',
       error: '',
       data: {
-        diagnosis: awaiting['diagnosis'],
+        diagnosis: awaitingDiagnosis,
         resource: { label: 'db-main-primary' },
         attempts: [
           {
@@ -370,8 +391,8 @@ describe('ops pane', () => {
 
     const cards = matchingClass(node, 'flb-ops-card')
     expect(cards).toHaveLength(3)
-    expect(propText(cards[0], 'data-selected')).toBe('true')
-    expect(propText(cards[1], 'data-selected')).toBe('false')
+    expect(propText(nthItem(cards, 0), 'data-selected')).toBe('true')
+    expect(propText(nthItem(cards, 1), 'data-selected')).toBe('false')
     expect(textOf(cards[0])).toContain('待决定')
     expect(textOf(cards[1])).toContain('磁盘已恢复')
 
@@ -398,11 +419,11 @@ describe('ops pane', () => {
 
     const actions = matchingClass(detailPane, 'flb-card-action')
     expect(actions.map((item) => textOf(item))).toEqual(['ops.approve', 'ops.decline', 'ops.close'])
-    clickElement(actions[0])
+    clickElement(nthItem(actions, 0))
     expect(onAction).toHaveBeenCalledWith(awaiting, 'ops-decide', { decision: 'approve' })
-    clickElement(actions[1])
+    clickElement(nthItem(actions, 1))
     expect(onAction).toHaveBeenCalledWith(awaiting, 'ops-decide', { decision: 'decline' })
-    clickElement(actions[2])
+    clickElement(nthItem(actions, 2))
     expect(onAction).toHaveBeenCalledWith(awaiting, 'ops-close', {})
 
     const filterBar = oneClass(node, 'flb-toolbar')
@@ -411,7 +432,7 @@ describe('ops pane', () => {
     clickElement(buttonByText(filterBar, 'ops.active'))
     expect(onFilter).toHaveBeenCalledWith('active')
 
-    clickElement(cards[1])
+    clickElement(nthItem(cards, 1))
     expect(onSelect).toHaveBeenCalledWith('ops-recovered')
   })
 
@@ -464,6 +485,7 @@ describe('ops pane', () => {
 
   it('offers a fix request for a recovered event and no action for a closed event', () => {
     const onAction = vi.fn()
+    const recoveredDiagnosis = { summary: '自动恢复' } satisfies OpsDiagnosisView
     const recovered = opsEvent({
       eventId: 'ops-recovered',
       state: 'recovered',
@@ -471,7 +493,7 @@ describe('ops pane', () => {
       title: '已恢复',
       recoveredAt: '2026-12-01T10:00:00Z',
       humanInvolved: true,
-      diagnosis: { summary: '自动恢复' },
+      diagnosis: recoveredDiagnosis,
     })
     const node = OpsPane(
       opsProps({
@@ -481,7 +503,7 @@ describe('ops pane', () => {
           phase: 'ready',
           eventId: 'ops-recovered',
           error: '',
-          data: { diagnosis: recovered['diagnosis'] },
+          data: { diagnosis: recoveredDiagnosis },
         },
         onAction,
       }),
@@ -497,7 +519,7 @@ describe('ops pane', () => {
     expect(textOf(detailPane)).toContain('ops.humanNote：')
     const actions = matchingClass(detailPane, 'flb-card-action')
     expect(actions.map((item) => textOf(item))).toEqual(['ops.close', 'ops.requestFix'])
-    clickElement(actions[1])
+    clickElement(nthItem(actions, 1))
     expect(onAction).toHaveBeenCalledWith(recovered, 'ops-request-fix', {})
 
     const fallbackNode = OpsPane(
@@ -874,8 +896,8 @@ describe('stage board', () => {
     const product = stageColumn(node, 'product')
     const points = matchingClass(product, 'flb-point')
     expect(points).toHaveLength(2)
-    expect(propText(points[0], 'aria-pressed')).toBe('true')
-    expect(propText(points[1], 'aria-pressed')).toBe('false')
+    expect(propText(nthItem(points, 0), 'aria-pressed')).toBe('true')
+    expect(propText(nthItem(points, 1), 'aria-pressed')).toBe('false')
     expect(textOf(points[0])).toContain('BP-1')
     expect(textOf(points[0])).toContain('展示告警')
     expect(textOf(points[0])).toContain('stage.acceptance：告警可见')
@@ -883,9 +905,9 @@ describe('stage board', () => {
     expect(textOf(points[1])).toContain('stage.noCovers')
     expect(textOf(points[1])).not.toContain('stage.acceptance')
     expect(textOf(oneClass(product, 'flb-stage-unlinked'))).toContain('未关联验收')
-    clickElement(points[1])
+    clickElement(nthItem(points, 1))
     expect(onSelectPoint).toHaveBeenCalledWith('BP-2')
-    clickElement(points[0])
+    clickElement(nthItem(points, 0))
     expect(onSelectPoint).toHaveBeenCalledWith('')
 
     const development = stageColumn(node, 'development')
@@ -893,8 +915,8 @@ describe('stage board', () => {
     expect(progressWidth(development)).toBe('50%')
     const rows = matchingClass(development, 'flb-stage-task')
     expect(rows).toHaveLength(2)
-    expect(propText(rows[0], 'data-dim')).toBe('false')
-    expect(propText(rows[1], 'data-dim')).toBe('true')
+    expect(propText(nthItem(rows, 0), 'data-dim')).toBe('false')
+    expect(propText(nthItem(rows, 1), 'data-dim')).toBe('true')
     expect(propText(oneClass(rows[0], 'flb-chip'), 'data-tone')).toBe('success')
     expect(propText(oneClass(rows[1], 'flb-chip'), 'data-tone')).toBe('warn')
     expect(textOf(rows[0])).toContain('task.delivered')
@@ -1068,7 +1090,16 @@ describe('stage task row', () => {
         taskId: 't-10',
         goal: '任务十',
         covers: ['BP-1'],
-        run: { state: 'awaiting_user', failureReason: '等待答复' },
+        run: {
+          taskId: 't-10',
+          reqId: 'req-1',
+          planVersion: 1,
+          state: 'awaiting_user',
+          goal: '任务十',
+          dependsOn: [],
+          files: [],
+          failureReason: '等待答复',
+        },
       },
       selected: 'BP-9',
       onOpenTask: () => undefined,

@@ -465,7 +465,7 @@ describe('单一自动排队入口', () => {
       artifactPath: '/tmp/app.tgz',
       artifactVersion: '1.0.0',
       source: 'test',
-      approval: '',
+      approval: 'auto',
       state: 'applied_pending_verify',
       createdAt: T0,
       updatedAt: T0,

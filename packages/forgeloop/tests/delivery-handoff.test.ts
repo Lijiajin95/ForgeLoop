@@ -1,15 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { resolveConfig, type ForgeLoopConfig, type RawConfig } from '../src/config.js'
+import {
+  resolveConfig,
+  type ForgeLoopConfig,
+  type RawConfig,
+  type RawDeploymentsConfig,
+  type RawDeploymentTarget,
+} from '../src/config.js'
 import { Deployments } from '../src/runtime/deployments.js'
 import { DeploymentService } from '../src/runtime/deployment-service.js'
 import { createDeliveryHandoff, DeliveryHandoff } from '../src/runtime/delivery-handoff.js'
-import { ok } from '../src/runtime/operation-result.js'
+import { ok, type OperationResult } from '../src/runtime/operation-result.js'
 import { expectedAcceptanceFingerprints } from '../src/runtime/acceptance-binding.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 
@@ -24,7 +30,19 @@ let repo: Repository
 let script = ''
 let config: ForgeLoopConfig
 
-function raw(overrides: Record<string, unknown> = {}): RawConfig {
+interface FixtureDeploymentTarget extends RawDeploymentTarget {
+  autoDeliver?: boolean
+}
+
+interface FixtureDeploymentsConfig extends Omit<RawDeploymentsConfig, 'targets'> {
+  targets?: FixtureDeploymentTarget[]
+}
+
+interface FixtureRawConfig extends Omit<RawConfig, 'deployments'> {
+  deployments?: FixtureDeploymentsConfig
+}
+
+function raw(overrides: Partial<FixtureDeploymentTarget> = {}): FixtureRawConfig {
   return {
     project: 'testproj',
     projectPath: dir,
@@ -51,7 +69,7 @@ function raw(overrides: Record<string, unknown> = {}): RawConfig {
           ...overrides,
         },
       ],
-    } as never,
+    },
   }
 }
 
@@ -186,8 +204,8 @@ function seedRequirement(): void {
   repo.setStatus(REQ, 'committed', '已提交')
 }
 
-function buildStub(): ReturnType<typeof vi.fn> {
-  return vi.fn((reqId: string) => {
+function buildStub(): Mock<(reqId: string) => Promise<OperationResult>> {
+  return vi.fn(async (reqId: string) => {
     repo.recordCandidateBuild({
       reqId,
       planVersion: 1,
@@ -206,12 +224,12 @@ function buildStub(): ReturnType<typeof vi.fn> {
 }
 
 function makeHandoff(
-  buildCandidate: (reqId: string) => unknown,
-  recheckImpl?: () => Promise<void>,
+  buildCandidate: (reqId: string) => Promise<OperationResult>,
+  recheckImpl?: (eventId: string, intentId: string) => Promise<void>,
 ): {
   handoff: DeliveryHandoff
   deployments: Deployments
-  recheck: ReturnType<typeof vi.fn>
+  recheck: Mock<(eventId: string, intentId: string) => Promise<void>>
 } {
   const deployments = new Deployments({
     config,
@@ -221,12 +239,14 @@ function makeHandoff(
     alert: async () => ({ ok: true, error: '' }),
   })
   const service = new DeploymentService({ config, repo, deployments })
-  const recheck = vi.fn(recheckImpl ?? (async () => {}))
+  const recheck = vi.fn<(eventId: string, intentId: string) => Promise<void>>(
+    recheckImpl ?? (async () => {}),
+  )
   const handoff = new DeliveryHandoff({
     config,
     repo,
     now: () => '2026-11-05T10:00:00.000Z',
-    buildCandidate: buildCandidate as never,
+    buildCandidate,
     deployments,
     deploymentService: service,
     ops: { recheckFix: recheck },
@@ -308,7 +328,11 @@ describe('delivery handoff', () => {
   })
 
   it('records a build failure and does not retry the same candidate forever', async () => {
-    const build = vi.fn(() => ({ ok: false, code: 'candidate_build_failed', message: 'boom' }))
+    const build = vi.fn(async () => ({
+      ok: false,
+      code: 'candidate_build_failed',
+      message: 'boom',
+    }))
     const { handoff, deployments } = makeHandoff(build)
     await handoff.tick()
     await handoff.tick()
@@ -347,15 +371,16 @@ describe('delivery handoff', () => {
     const { handoff, recheck } = makeHandoff(build)
     await handoff.tick()
     expect(recheck).toHaveBeenCalledTimes(1)
-    expect(recheck).toHaveBeenCalledWith(event.eventId, expect.any(String))
+    const recheckCall = recheck.mock.calls[0]
+    if (!recheckCall) throw new Error('未调用复核')
+    expect(recheckCall[0]).toBe(event.eventId)
+    expect(typeof recheckCall[1]).toBe('string')
   })
 
   it('records a deployment failure and does not retry the same target', async () => {
     const cfg = raw()
-    const deploymentsConfig = cfg.deployments as {
-      targets: Array<Record<string, unknown>>
-    }
-    deploymentsConfig.targets.push({
+    if (!cfg.deployments?.targets) throw new Error('夹具配置缺少部署目标')
+    cfg.deployments.targets.push({
       id: 'fail',
       toolId: 't',
       approval: 'auto',
@@ -383,7 +408,7 @@ describe('delivery handoff', () => {
     })
     const service = new DeploymentService({ config, repo, deployments })
     const build = buildStub()
-    build(REQ)
+    await build(REQ)
     const requested = await service.request({
       targetId: 'auto',
       by: 'owner',
@@ -399,7 +424,7 @@ describe('delivery handoff', () => {
       config,
       repo,
       now: () => '2026-11-05T10:00:00.000Z',
-      buildCandidate: build as never,
+      buildCandidate: build,
       deployments,
       deploymentService: service,
       ops: { recheckFix: async () => {} },
@@ -487,7 +512,7 @@ describe('delivery handoff', () => {
   })
 
   it('records a failure when a successful build yields no build record', async () => {
-    const build = vi.fn(() => ({ ok: true, code: 'ok', message: 'ok' }))
+    const build = vi.fn(async () => ({ ok: true, code: 'ok', message: 'ok' }))
     const { handoff, deployments } = makeHandoff(build)
     await handoff.tick()
     expect(build).toHaveBeenCalledTimes(1)

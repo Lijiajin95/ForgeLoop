@@ -8,6 +8,7 @@ import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig, type RawConfig } from '../src/config.js'
 import type {
   AgentOpenRequest,
+  AgentResumeRequest,
   AgentRunRequest,
   AgentRunResult,
   AgentSession,
@@ -140,7 +141,7 @@ function devHost(options: {
   const ctx = {
     agents: {
       create: async (createOptions: Record<string, unknown>) => {
-        const cwd = String((createOptions.meta as { cwd?: string } | undefined)?.cwd ?? '')
+        const cwd = String((createOptions['meta'] as { cwd?: string } | undefined)?.cwd ?? '')
         const events: Array<Record<string, unknown>> = []
         let settle: (() => void) | undefined
         let finished = true
@@ -242,10 +243,11 @@ function devHost(options: {
 
 /** 研发会话适配脚本化宿主：保留回合超时、取消与轨迹，不改变业务流水线。 */
 function nativeDevRunner(host: ReturnType<typeof devHost>): {
+  run(request: AgentRunRequest): Promise<AgentRunResult>
   open(request: AgentOpenRequest): Promise<AgentSession>
-  resume(request: AgentOpenRequest): Promise<AgentSession>
+  resume(request: AgentResumeRequest): Promise<AgentSession>
 } {
-  const sessionFor = (request: AgentOpenRequest): AgentSession => {
+  const sessionFor = (request: AgentOpenRequest | AgentResumeRequest): AgentSession => {
     let agent: Record<string, unknown> | undefined
     return {
       sessionId: request.sessionId ?? 'session-fl-dev-scenario',
@@ -264,39 +266,39 @@ function nativeDevRunner(host: ReturnType<typeof devHost>): {
           (turn.timeoutMs ?? -1) > 0
             ? setTimeout(() => {
                 timedOut = true
-                ;(target.cancel as () => void)()
+                ;(target['cancel'] as () => void)()
               }, turn.timeoutMs)
             : undefined
         const onAbort = (): void => {
           aborted = true
-          ;(target.cancel as () => void)()
+          ;(target['cancel'] as () => void)()
         }
         turn.signal?.addEventListener('abort', onAbort, { once: true })
         try {
-          ;(target.followup as (message: unknown) => void)({
+          ;(target['followup'] as (message: unknown) => void)({
             id: 'test-turn',
             role: 'user',
             content: [{ type: 'text', text: turn.prompt }],
           })
-          await (target.whenIdle as () => Promise<void>)()
+          await (target['whenIdle'] as () => Promise<void>)()
         } finally {
           if (timer) clearTimeout(timer)
           turn.signal?.removeEventListener('abort', onAbort)
         }
-        const session = target.session as {
+        const session = target['session'] as {
           seq: number
           snapshotEvents(from: number, to: number): Array<Record<string, unknown>>
         }
         const events = session.snapshotEvents(0, session.seq)
         const text = events
-          .filter((event) => event.type === 'assistant/message')
+          .filter((event) => event['type'] === 'assistant/message')
           .map((event) => {
-            const data = event.data as { message?: { content?: Array<{ text?: string }> } }
+            const data = event['data'] as { message?: { content?: Array<{ text?: string }> } }
             return (data.message?.content ?? []).map((part) => part.text ?? '').join('')
           })
           .join('\n')
-        const end = [...events].reverse().find((event) => event.type === 'turn/end')
-        const reason = (end?.data as { reason?: { kind?: string } } | undefined)?.reason?.kind
+        const end = [...events].reverse().find((event) => event['type'] === 'turn/end')
+        const reason = (end?.['data'] as { reason?: { kind?: string } } | undefined)?.reason?.kind
         const status = timedOut
           ? 'timeout'
           : aborted
@@ -325,6 +327,19 @@ function nativeDevRunner(host: ReturnType<typeof devHost>): {
     }
   }
   return {
+    run: async (request) => {
+      const turn = sessionFor({
+        role: request.role,
+        cwd: request.cwd,
+        permission: request.permission,
+      })
+      return await turn.send({
+        prompt: request.prompt,
+        transcriptPath: request.transcriptPath,
+        ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+        ...(request.signal === undefined ? {} : { signal: request.signal }),
+      })
+    },
     open: async (request) => sessionFor(request),
     resume: async (request) => sessionFor(request),
   }

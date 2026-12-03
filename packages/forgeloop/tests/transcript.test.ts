@@ -45,7 +45,7 @@ function sourceOf(events: readonly TranscriptEvent[], startSeq = 0) {
   return {
     source,
     reads,
-    commit(count: number) {
+    commit(this: void, count: number) {
       committed = count
     },
   }

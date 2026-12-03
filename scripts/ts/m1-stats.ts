@@ -23,6 +23,14 @@ import {
 
 const ROOT = process.cwd()
 
+function textOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') {
+    return String(value)
+  }
+  return ''
+}
+
 /** 兼容外部调用：空分母带出分子分母，便于看清样本量。 */
 export function formatRate(numerator: number, denominator: number): string {
   if (denominator === 0) return `${numerator}/${denominator} = 无样本`
@@ -88,10 +96,10 @@ function requirementsOf(db: DatabaseSync): RequirementSample[] {
     .prepare('SELECT req_id, project, status, source FROM requirements ORDER BY created_at')
     .all() as Array<Record<string, unknown>>
   return rows.map((row) => {
-    const reqId = String(row.req_id)
+    const reqId = String(row['req_id'])
     const facts: RequirementFacts = {
       reqId,
-      status: String(row.status),
+      status: String(row['status']),
       versions: count(db, 'SELECT COUNT(*) AS n FROM requirement_versions WHERE req_id = ?', reqId),
       grants: count(db, 'SELECT COUNT(*) AS n FROM requirement_grants WHERE req_id = ?', reqId),
       budgetExtensions: count(
@@ -135,8 +143,8 @@ function requirementsOf(db: DatabaseSync): RequirementSample[] {
     }
     return {
       ...facts,
-      project: String(row.project),
-      source: String(row.source),
+      project: String(row['project']),
+      source: String(row['source']),
       interventions: interventionsOf(facts),
       success: isAutonomousSuccess(facts),
       unknown:
@@ -157,14 +165,14 @@ function eventsOf(db: DatabaseSync, project: string): Array<OpsEventFacts & { pr
     .all() as Array<Record<string, unknown>>
   return rows.map((row) => ({
     project,
-    eventId: String(row.event_id),
-    resourceId: String(row.resource_id ?? ''),
-    checkId: String(row.check_id ?? ''),
-    fixRequirementId: String(row.fix_requirement_id ?? ''),
-    state: String(row.state),
-    humanInvolved: Number(row.human_involved ?? 0) === 1,
-    closedAt: String(row.closed_at ?? ''),
-    recoveredAt: String(row.recovered_at ?? ''),
+    eventId: String(row['event_id']),
+    resourceId: textOf(row['resource_id']),
+    checkId: textOf(row['check_id']),
+    fixRequirementId: textOf(row['fix_requirement_id']),
+    state: String(row['state']),
+    humanInvolved: Number(row['human_involved'] ?? 0) === 1,
+    closedAt: textOf(row['closed_at']),
+    recoveredAt: textOf(row['recovered_at']),
   }))
 }
 

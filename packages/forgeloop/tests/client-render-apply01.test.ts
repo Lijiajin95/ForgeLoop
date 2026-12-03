@@ -38,10 +38,8 @@ import { Chip } from '../src/client/parts/shared'
 
 type Translate = (key: string, params?: Readonly<Record<string, string | number>>) => string
 
-type ElementType = string | ((props: Record<string, unknown>) => unknown)
-
 interface ElementNode {
-  type: ElementType
+  type: unknown
   props: Record<string, unknown>
   children: unknown[]
 }
@@ -117,7 +115,7 @@ function useCallback(callback: unknown): unknown {
 }
 
 function createElement(
-  type: ElementType,
+  type: unknown,
   props: Record<string, unknown> | null,
   ...children: unknown[]
 ): ElementNode {
@@ -280,11 +278,22 @@ function first(root: unknown, predicate: (node: ElementNode) => boolean): Elemen
   return findAll(root, predicate)[0]
 }
 
-function byClass(root: unknown, className: string): ElementNode[] {
-  return findAll(root, (node) => node.props.className === className)
+function propValue(node: unknown, key: string): unknown {
+  if (typeof node !== 'object' || node === null || !('props' in node)) return undefined
+  const props = node['props']
+  return isRecord(props) ? props[key] : undefined
 }
 
-function byType(root: unknown, type: ElementType): ElementNode[] {
+function required<T>(value: T | undefined, name: string): T {
+  if (value === undefined) throw new Error(`missing fixture field: ${name}`)
+  return value
+}
+
+function byClass(root: unknown, className: string): ElementNode[] {
+  return findAll(root, (node) => node.props['className'] === className)
+}
+
+function byType(root: unknown, type: unknown): ElementNode[] {
   return findAll(root, (node) => node.type === type)
 }
 
@@ -308,13 +317,25 @@ function chipWithText(root: unknown, label: string): ElementNode | undefined {
   return first(root, (node) => node.type === Chip && textOf(node) === label)
 }
 
+type ComponentFunction = (props: Record<string, unknown>) => unknown
+
+function isComponentFunction(value: unknown): value is ComponentFunction {
+  return typeof value === 'function'
+}
+
 function renderComponent(node: ElementNode | undefined): unknown {
-  if (!node || typeof node.type !== 'function') throw new Error('missing component element')
+  if (!node || !isComponentFunction(node.type)) throw new Error('missing component element')
   return node.type(node.props)
 }
 
-function renderedOfType(root: unknown, type: ElementType): unknown[] {
+function renderedOfType(root: unknown, type: unknown): unknown[] {
   return byType(root, type).map((node) => renderComponent(node))
+}
+
+type VersionPanelArgs = Parameters<typeof VersionPanel>[0]
+
+function isVersionPanelArgs(value: unknown): value is VersionPanelArgs {
+  return isRecord(value)
 }
 
 function firstComponentWithProp(root: unknown, prop: string): ElementNode | undefined {
@@ -322,7 +343,7 @@ function firstComponentWithProp(root: unknown, prop: string): ElementNode | unde
 }
 
 function kvValue(root: unknown, label: string): string | undefined {
-  const node = first(root, (element) => element.type === Kv && element.props.label === label)
+  const node = first(root, (element) => element.type === Kv && element.props['label'] === label)
   return node ? textOf(node) : undefined
 }
 
@@ -379,7 +400,7 @@ function stubClipboardWrite(write: () => Promise<void>): void {
   stubClipboard({ writeText: write })
 }
 
-function makeTask(overrides: Record<string, unknown> = {}) {
+function makeTask(overrides: Partial<TaskView> = {}): TaskView {
   return {
     taskId: 'task-1',
     reqId: 'req-001',
@@ -395,7 +416,7 @@ function makeTask(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function makeRequirement(overrides: Record<string, unknown> = {}) {
+function makeRequirement(overrides: Partial<RequirementView> = {}): RequirementView {
   return {
     reqId: 'req-001',
     status: 'draft',
@@ -407,7 +428,7 @@ function makeRequirement(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function makeIssue(overrides: Record<string, unknown> = {}) {
+function makeIssue(overrides: Partial<IssueView> = {}): IssueView {
   return {
     issueId: 'issue-1',
     reqId: 'req-001',
@@ -420,7 +441,13 @@ function makeIssue(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function makeDetailState(overrides: Record<string, unknown> = {}) {
+function makeRetry(overrides: Partial<RetryView> = {}): RetryView {
+  return { key: 'retry', busy: false, message: '', ...overrides }
+}
+
+type DetailStateFixture = Omit<DetailStateView, 'reqId'> & { reqId?: string }
+
+function makeDetailState(overrides: Partial<DetailStateFixture> = {}): DetailStateFixture {
   return { phase: 'ready', reqId: 'req-001', data: {}, error: '', ...overrides }
 }
 
@@ -456,10 +483,10 @@ describe('client workbench state copy', () => {
 describe('client workbench lookups', () => {
   it('finds the issue that belongs to both the requirement and the task', () => {
     const issue = makeIssue()
-    const tasks = [makeTask()]
-    expect(wbIssueFor([issue, makeIssue({ taskId: 'task-9' })], tasks[0])).toBe(issue)
-    expect(wbIssueFor([makeIssue({ reqId: 'req-999' })], tasks[0])).toBeUndefined()
-    expect(wbIssueFor([], tasks[0])).toBeUndefined()
+    const task = makeTask()
+    expect(wbIssueFor([issue, makeIssue({ taskId: 'task-9' })], task)).toBe(issue)
+    expect(wbIssueFor([makeIssue({ reqId: 'req-999' })], task)).toBeUndefined()
+    expect(wbIssueFor([], task)).toBeUndefined()
   })
 
   it('keeps only tasks of the requirement plan version', () => {
@@ -540,7 +567,7 @@ describe('client task row', () => {
   const successor = makeTask({ taskId: 'task-9', state: 'pending', dependsOn: ['task-1'] })
   const issue = makeIssue({ taskId: 'task-1' })
 
-  function renderRow(overrides: Record<string, unknown> = {}) {
+  function renderRow(overrides: Partial<Parameters<typeof TaskRow>[0]> = {}) {
     return TaskRow({
       t: translate,
       task,
@@ -562,7 +589,7 @@ describe('client task row', () => {
     expect(node.props['data-selected']).toBe('true')
     expect(textOf(node)).toContain('task-1')
     expect(textOf(node)).toContain('实现任务行')
-    expect(chipWithText(node, translate('task.failed'))?.props.tone).toBe('error')
+    expect(chipWithText(node, translate('task.failed'))?.props['tone']).toBe('error')
     expect(textOf(node)).toContain(translate('wb.lastActivity') + ':')
     expect(textOf(node)).toContain('task-0 · ' + translate('task.delivered'))
     expect(textOf(node)).toContain(translate('wb.successors') + ': task-9')
@@ -594,9 +621,8 @@ describe('client task row', () => {
       taskId: 'task-5',
       state: 'pending',
       goal: '等待中的任务',
-      lastActivity: undefined,
+      lastActivity: '',
       dependsOn: ['ghost'],
-      failureReason: undefined,
     })
     const node = renderRow({
       task: bare,
@@ -686,8 +712,8 @@ describe('client relations panel', () => {
 
 describe('client task overview', () => {
   function renderOverview(
-    detail: Record<string, unknown>,
-    overrides: Record<string, unknown> = {},
+    detail: DetailStateView,
+    overrides: Partial<Parameters<typeof TaskOverview>[0]> = {},
   ) {
     return TaskOverview({
       t: translate,
@@ -714,25 +740,25 @@ describe('client task overview', () => {
     const staleAt = new Date(Date.now() - 120_000).toISOString()
     const detail = makeDetailState({
       data: {
-        run: { state: 'running', reason: '', updatedAt: staleAt },
+        run: makeTask({ state: 'running', reason: '', updatedAt: staleAt }),
         waitingForInput: true,
-        requirement: { stopRequested: true },
+        requirement: makeRequirement({ stopRequested: true }),
         advice: { cause: '找不到模块', actions: ['补充依赖', '重跑测试'] },
-        retry: { allowed: true, reason: '' },
+        retry: makeRetry({ allowed: true, reason: '' }),
       },
     })
     const node = TaskOverview({
       t: translate,
       task,
       detail,
-      retry: { busy: true, message: '重试已提交' },
+      retry: makeRetry({ busy: true, message: '重试已提交' }),
       onOpenExecution,
       onRetry,
       onOpenRequirement,
     })
 
-    expect(chipWithText(node, translate('task.running'))?.props.tone).toBe('warn')
-    expect(chipWithText(node, translate('task.heartbeatStale'))?.props.tone).toBe('warn')
+    expect(chipWithText(node, translate('task.running'))?.props['tone']).toBe('warn')
+    expect(chipWithText(node, translate('task.heartbeatStale'))?.props['tone']).toBe('warn')
     expect(textOf(node)).toContain(translate('task.waitingInputBanner'))
     expect(textOf(node)).toContain(translate('task.stopBanner'))
     expect(textOf(node)).toContain('找不到模块')
@@ -751,7 +777,7 @@ describe('client task overview', () => {
     ).toBe('重试已提交')
 
     const retryButton = buttonByText(actions, translate('task.retrying'))
-    expect(retryButton?.props.disabled).toBe(true)
+    expect(retryButton?.props['disabled']).toBe(true)
     invoke(retryButton, 'onClick')
     expect(onRetry).toHaveBeenCalledWith(task)
 
@@ -764,25 +790,27 @@ describe('client task overview', () => {
   it('explains why retry is unavailable instead of rendering a button', () => {
     const node = renderOverview(
       makeDetailState({
-        data: { retry: { allowed: false, reason: '等待前序交付' } },
+        data: { retry: makeRetry({ allowed: false, reason: '等待前序交付' }) },
       }),
     )
     const actions = renderComponent(firstComponentWithProp(node, 'onOpenExecution'))
     expect(buttonByText(actions, translate('task.retry'))).toBeUndefined()
     expect(textOf(actions)).toContain(translate('task.retryNotAllowed', { reason: '等待前序交付' }))
 
-    const noReason = renderOverview(makeDetailState({ data: { retry: { allowed: false } } }))
+    const noReason = renderOverview(
+      makeDetailState({ data: { retry: makeRetry({ allowed: false }) } }),
+    )
     const idleActions = renderComponent(firstComponentWithProp(noReason, 'onOpenExecution'))
     expect(buttonByText(idleActions, translate('task.retry'))).toBeUndefined()
     expect(textOf(idleActions)).not.toContain(translate('task.retryNotAllowed', { reason: '' }))
   })
 
   it('renders fallbacks for missing commands, advice cause and retry data', () => {
-    const task = makeTask({ testCommand: undefined, acceptance: undefined })
+    const task = makeTask({ testCommand: [], acceptance: '' })
     const node = TaskOverview({
       t: translate,
       task,
-      detail: makeDetailState({ data: { advice: { actions: [], cause: undefined } } }),
+      detail: makeDetailState({ data: { advice: { actions: [] } } }),
       onOpenExecution: vi.fn(),
       onRetry: vi.fn(),
       onOpenRequirement: vi.fn(),
@@ -796,7 +824,7 @@ describe('client task overview', () => {
     const withoutData = TaskOverview({
       t: translate,
       task,
-      detail: makeDetailState({ data: undefined }),
+      detail: makeDetailState({ data: null }),
       onOpenExecution: vi.fn(),
       onRetry: vi.fn(),
       onOpenRequirement: vi.fn(),
@@ -808,9 +836,9 @@ describe('client task overview', () => {
     const recent = new Date().toISOString()
     const staleAt = new Date(Date.now() - 120_000).toISOString()
     const variants = [
-      makeDetailState({ data: { run: { state: 'delivered', updatedAt: staleAt } } }),
+      makeDetailState({ data: { run: makeTask({ state: 'delivered', updatedAt: staleAt }) } }),
       makeDetailState({ data: { run: null, waitingForInput: true } }),
-      makeDetailState({ data: { run: { state: 'running', updatedAt: recent } } }),
+      makeDetailState({ data: { run: makeTask({ state: 'running', updatedAt: recent }) } }),
       makeDetailState({ data: null }),
     ]
     for (const detail of variants) {
@@ -820,7 +848,7 @@ describe('client task overview', () => {
     }
   })
 
-  it('renders loading and error states before any data exists', () => {
+  it('renders loading and error states before data exists', () => {
     for (const phase of ['loading', 'idle']) {
       const node = renderOverview({ phase, reqId: 'req-001', data: null, error: '' })
       expect(node.props.className).toBe('flb-side-empty')
@@ -832,17 +860,20 @@ describe('client task overview', () => {
       data: null,
       error: '读取失败',
     })
-    expect(failed.props.role).toBe('alert')
+    expect(propValue(failed, 'role')).toBe('alert')
     expect(textOf(failed)).toBe('读取失败')
     const fallback = renderOverview({ phase: 'error', reqId: 'req-001', data: null, error: '' })
     expect(textOf(fallback)).toBe(translate('wb.error'))
   })
 
   it('renders the retry label according to the busy flag', () => {
-    const detail = makeDetailState({ data: { retry: { allowed: true } } })
-    const idle = renderOverview(detail, { retry: { busy: false, message: '' }, onRetry: vi.fn() })
+    const detail = makeDetailState({ data: { retry: makeRetry({ allowed: true }) } })
+    const idle = renderOverview(detail, {
+      retry: makeRetry({ busy: false, message: '' }),
+      onRetry: vi.fn(),
+    })
     const actions = renderComponent(firstComponentWithProp(idle, 'onOpenExecution'))
-    expect(buttonByText(actions, translate('task.retry'))?.props.disabled).toBe(false)
+    expect(buttonByText(actions, translate('task.retry'))?.props['disabled']).toBe(false)
   })
 })
 
@@ -858,11 +889,11 @@ describe('client issue overview', () => {
       onOpenRequirement: vi.fn(),
       onOpenTask,
     })
-    expect(chipWithText(node, translate('issue.severity.blocking'))?.props.tone).toBe('error')
+    expect(chipWithText(node, translate('issue.severity.blocking'))?.props['tone']).toBe('error')
     expect(textOf(node)).toContain('issue.blocking')
     expect(textOf(node)).toContain(issue.issueId)
     expect(textOf(node)).toContain(issue.title)
-    expect(textOf(node)).toContain(issue.detail)
+    expect(textOf(node)).toContain(required(issue.detail, 'detail'))
     expect(textOf(node)).toContain(translate('wb.related'))
     expect(textOf(node)).toContain(translate('wb.attemptNote'))
 
@@ -873,7 +904,7 @@ describe('client issue overview', () => {
   })
 
   it('falls back to the requirement action when no task is linked', () => {
-    const issue = makeIssue({ severity: 'odd', kind: undefined, detail: undefined })
+    const issue = makeIssue({ severity: 'odd', kind: '', detail: '' })
     const onOpenRequirement = vi.fn()
     const node = IssueOverview({
       t: translate,
@@ -882,7 +913,7 @@ describe('client issue overview', () => {
       onOpenRequirement,
       onOpenTask: vi.fn(),
     })
-    expect(chipWithText(node, translate('issue.severity.odd'))?.props.tone).toBe('warn')
+    expect(chipWithText(node, translate('issue.severity.odd'))?.props['tone']).toBe('warn')
     expect(textOf(node)).toContain('—')
     expect(buttonByText(node, translate('wb.openExecution'))).toBeUndefined()
     invoke(buttonByText(node, translate('wb.openRequirement') + ' ' + issue.reqId), 'onClick')
@@ -903,7 +934,7 @@ describe('client issue overview', () => {
 
 describe('client tests panel', () => {
   const busyData = {
-    task: { testCommand: ['npm', 'test'] },
+    task: makeTask({ testCommand: ['npm', 'test'] }),
     testLogPath: '/tmp/test.log',
     testLogBytes: 2048,
     testExitCode: 0,
@@ -934,9 +965,9 @@ describe('client tests panel', () => {
       devSession: 'dev-session',
       reviewSession: 'review-session',
     },
-  }
+  } satisfies DetailDataView
 
-  function renderTestsPanel(detail: Record<string, unknown>, message = '') {
+  function renderTestsPanel(detail: Parameters<typeof TestsPanel>[0]['detail'], message = '') {
     beginMount([message])
     return TestsPanel({ t: translate, detail })
   }
@@ -990,7 +1021,7 @@ describe('client tests panel', () => {
     const node = renderTestsPanel(
       makeDetailState({
         data: {
-          task: {},
+          task: makeTask({ testCommand: [] }),
           testExitCode: null,
           testDurationMs: null,
           testLogTruncated: false,
@@ -1023,7 +1054,7 @@ describe('client tests panel', () => {
 
   it('renders review, artifact and evidence fallbacks for empty sections', () => {
     const node = renderTestsPanel(
-      makeDetailState({ data: { review: {}, artifact: {}, evidence: {} } }),
+      makeDetailState({ data: { review: {}, artifact: { taskId: 'task-1' }, evidence: {} } }),
     )
     expect(kvValue(node, translate('task.reviewVerdict'))).toBe('—')
     expect(kvValue(node, translate('task.reviewSummary'))).toBe('—')
@@ -1052,14 +1083,14 @@ describe('client tests panel', () => {
       expect(textOf(node)).toBe(translate('wb.loading'))
     }
     const failed = renderTestsPanel({ phase: 'error', data: null, error: '读取失败' })
-    expect(failed.props.role).toBe('alert')
+    expect(propValue(failed, 'role')).toBe('alert')
     expect(textOf(failed)).toBe('读取失败')
     const fallback = renderTestsPanel({ phase: 'error', data: null, error: '' })
     expect(textOf(fallback)).toBe(translate('wb.error'))
   })
 })
 
-function makeExecutionData(overrides: Record<string, unknown> = {}) {
+function makeExecutionData(overrides: Partial<ExecutionDataView> = {}): ExecutionDataView {
   return {
     attempts: [{ attemptId: 'a1', label: '第一次尝试', available: true }],
     events: [],
@@ -1082,8 +1113,21 @@ function makeExecutionData(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function makeToolEvent(overrides: Record<string, unknown> = {}) {
-  return {
+function isActivityEvent(value: unknown): value is ActivityEvent {
+  return isRecord(value) && typeof value['id'] === 'string' && typeof value['kind'] === 'string'
+}
+
+function isStageView(value: unknown): value is StageView {
+  return isRecord(value) && typeof value['id'] === 'string' && typeof value['label'] === 'string'
+}
+
+function stageView(value: unknown): StageView {
+  if (!isStageView(value)) throw new Error('invalid stage fixture')
+  return value
+}
+
+function makeToolEvent(overrides: Partial<ActivityEvent> = {}): ActivityEvent {
+  const event: unknown = {
     id: 'event-tool',
     kind: 'tool',
     at: '2026-11-30T08:01:00.000Z',
@@ -1097,10 +1141,12 @@ function makeToolEvent(overrides: Record<string, unknown> = {}) {
     },
     ...overrides,
   }
+  if (!isActivityEvent(event)) throw new Error('invalid tool event fixture')
+  return event
 }
 
-function makeTextEvent(overrides: Record<string, unknown> = {}) {
-  return {
+function makeTextEvent(overrides: Partial<ActivityEvent> = {}): ActivityEvent {
+  const event: unknown = {
     id: 'event-text',
     kind: 'message',
     at: '2026-11-30T08:02:00.000Z',
@@ -1108,26 +1154,52 @@ function makeTextEvent(overrides: Record<string, unknown> = {}) {
     text: '进展正常',
     ...overrides,
   }
+  if (!isActivityEvent(event)) throw new Error('invalid text event fixture')
+  return event
 }
 
-interface ReadStub {
-  calls: Array<Record<string, unknown>>
-  execution: (body: Record<string, unknown>) => Promise<Record<string, unknown>>
+interface ReadStub extends Reader {
+  readonly calls: Array<Record<string, unknown>>
 }
 
-function stubRead(results: Array<() => Promise<Record<string, unknown>>> = []): ReadStub {
+function unusedRead(): Promise<never> {
+  return Promise.reject(new Error('unexpected reader call'))
+}
+
+function stubRead(results: Array<() => Promise<ExecutionDataView>> = []): ReadStub {
   const calls: Array<Record<string, unknown>> = []
   return {
     calls,
+    read: unusedRead,
+    detail: unusedRead,
     execution(body) {
-      calls.push(body)
+      calls.push(body ?? {})
       const next = results.shift()
-      return next ? next() : new Promise<Record<string, unknown>>(() => undefined)
+      return next ? next() : new Promise<ExecutionDataView>(() => undefined)
     },
+    task: unusedRead,
+    session: unusedRead,
+    board: unusedRead,
+    queue: unusedRead,
+    attention: unusedRead,
+    ops: unusedRead,
+    opsDetail: unusedRead,
+    reliability: unusedRead,
+    product: unusedRead,
+    library: unusedRead,
+    libraryEntry: unusedRead,
+    libraryRebuildStatus: unusedRead,
+    libraryRebuildRun: unusedRead,
+    libraryRebuildCancel: unusedRead,
+    libraryRebuildConfirm: unusedRead,
+    retry: unusedRead,
   }
 }
 
-function executionProps(read: ReadStub, overrides: Record<string, unknown> = {}) {
+function executionProps(
+  read: ReadStub,
+  overrides: Partial<Parameters<typeof ExecutionProcess>[0]> = {},
+): Parameters<typeof ExecutionProcess>[0] {
   return { t: translate, task: makeTask(), active: false, read, ...overrides }
 }
 
@@ -1141,7 +1213,7 @@ function refField(index: number, key: string): unknown {
 }
 
 function stageTexts(root: unknown): string[] {
-  return findAll(root, (node) => node.props.className === 'flb-exec-stage-text').map((node) =>
+  return findAll(root, (node) => node.props['className'] === 'flb-exec-stage-text').map((node) =>
     textOf(node),
   )
 }
@@ -1156,7 +1228,7 @@ describe('client execution process', () => {
 
     beginMount([{ phase: 'error', data: null, error: '执行记录读取失败' }])
     const failed = ExecutionProcess(executionProps(read))
-    expect(failed.props.role).toBe('alert')
+    expect(propValue(failed, 'role')).toBe('alert')
     expect(textOf(failed)).toBe('执行记录读取失败')
 
     beginMount([{ phase: 'idle', data: null, error: '' }])
@@ -1200,7 +1272,7 @@ describe('client execution process', () => {
     expect(kvValue(node, translate('wb.lastActivity'))).not.toBeUndefined()
 
     const select = first(node, (element) => element.type === 'select')
-    expect(select?.props.value).toBe('a1')
+    expect(select?.props['value']).toBe('a1')
     expect(select?.props['aria-label']).toBe(translate('wb.attempt'))
     expect(byType(node, 'option').map((option) => textOf(option))).toEqual([
       '第一次',
@@ -1233,13 +1305,13 @@ describe('client execution process', () => {
         { id: 'review', label: '审查', available: false },
         { id: 'review', label: '审查二', available: true },
         { id: 'formal_test', label: '正式测试', available: false },
-        {
+        stageView({
           id: 'formal_test',
           label: '正式测试二',
           available: true,
           exitCode: null,
           durationMs: null,
-        },
+        }),
         { id: 'custom', label: '其他', delivered: false },
       ],
       test: undefined,
@@ -1287,15 +1359,20 @@ describe('client execution process', () => {
         id: 'tool-pending',
         tool: { name: 'wait', status: 'queued', outputTruncated: true },
       }),
-      { id: 'phase', kind: 'phase', at: '2026-11-30T08:03:00.000Z', title: '分析阶段' },
-      {
+      makeTextEvent({
+        id: 'phase',
+        kind: 'phase',
+        at: '2026-11-30T08:03:00.000Z',
+        title: '分析阶段',
+        text: '',
+      }),
+      makeTextEvent({
         id: 'user',
-        kind: 'message',
         role: 'user',
         at: '2026-11-30T08:04:00.000Z',
         text: '请继续执行',
         textTruncated: true,
-      },
+      }),
       makeTextEvent(),
       makeTextEvent({ id: 'long', text: longText }),
       makeTextEvent({ id: 'empty', text: '' }),
@@ -1337,7 +1414,10 @@ describe('client execution process', () => {
     expect(textOf(node)).toContain('请继续执行')
     expect(textOf(node)).toContain('x'.repeat(80))
 
-    const statuses = findAll(node, (element) => element.props.className === 'flb-exec-tool-status')
+    const statuses = findAll(
+      node,
+      (element) => element.props['className'] === 'flb-exec-tool-status',
+    )
     expect(statuses[1]?.props['data-error']).toBe('true')
     expect(statuses[0]?.props['data-error']).toBeUndefined()
 
@@ -1664,7 +1744,7 @@ describe('client execution process', () => {
       () => Promise.resolve(incoming),
       () => Promise.resolve(merged),
       () => Promise.reject(new Error('poll failed')),
-      () => new Promise<Record<string, unknown>>(() => undefined),
+      () => new Promise<ExecutionDataView>(() => undefined),
     ])
     beginMount([{ phase: 'ready', data: initial, error: '' }, 'a1', false, null, ''])
     const node = ExecutionProcess(executionProps(read, { active: true }))
@@ -1763,8 +1843,8 @@ describe('client requirement activity', () => {
     expect(textOf(node)).toContain('task-1')
     expect(textOf(node)).toContain('失败任务')
     expect(textOf(node)).toContain('等待任务')
-    expect(chipWithText(node, translate('task.failed'))?.props.tone).toBe('error')
-    expect(chipWithText(node, translate('task.pending'))?.props.tone).toBe('idle')
+    expect(chipWithText(node, translate('task.failed'))?.props['tone']).toBe('error')
+    expect(chipWithText(node, translate('task.pending'))?.props['tone']).toBe('idle')
     const executionButtons = findAll(
       node,
       (element) => element.type === 'button' && textOf(element) === translate('wb.openExecution'),
@@ -1797,6 +1877,7 @@ describe('client version panel', () => {
       data: {
         failureRounds: [
           {
+            taskId: 'task-1',
             roundId: 'round-1',
             stage: 'verification',
             occurredAt: '2026-11-30T08:00:00.000Z',
@@ -1835,7 +1916,7 @@ describe('client version panel', () => {
     for (const item of cases) {
       const node = VersionPanel({
         t: translate,
-        requirement: makeRequirement({ approval: item.approval }),
+        requirement: makeRequirement({ approval: item.approval ?? '' }),
         reqDetail: versions,
       })
       expect(kvValue(node, translate('wb.approval')), String(item.approval)).toBe(item.expected)
@@ -1878,14 +1959,7 @@ describe('client version panel', () => {
   })
 
   it('falls back to missing labels when rows have no evidence', () => {
-    const sparse = makeRequirement({
-      approval: undefined,
-      planReview: undefined,
-      verification: undefined,
-      businessReview: undefined,
-      candidate: undefined,
-      deployment: undefined,
-    })
+    const sparse = makeRequirement({ approval: '' })
     const node = VersionPanel({ t: translate, requirement: sparse, reqDetail: versions })
     expect(kvValue(node, translate('wb.planReview'))).toBe(
       translate('requirement.planReviewMissing'),
@@ -1924,11 +1998,13 @@ describe('client version panel', () => {
       reqDetail: { phase: 'loading', reqId: 'req-001', data: null, error: '' },
     })
     expect(textOf(empty)).toContain(translate('wb.loading'))
-    const noRequirement = VersionPanel({
+    const missingRequirement: unknown = {
       t: translate,
       requirement: null,
       reqDetail: { phase: 'loading', reqId: 'req-001', data: null, error: '' },
-    })
+    }
+    if (!isVersionPanelArgs(missingRequirement)) throw new Error('invalid VersionPanel props')
+    const noRequirement = VersionPanel(missingRequirement)
     expect(textOf(noRequirement)).toBe('')
     expect(byClass(noRequirement, 'flb-section')).toHaveLength(1)
   })
@@ -2051,7 +2127,9 @@ describe('client requirement tests', () => {
 })
 
 describe('client detail pane', () => {
-  function detailProps(overrides: Record<string, unknown> = {}) {
+  function detailProps(
+    overrides: Partial<Parameters<typeof DetailPane>[0]> = {},
+  ): Parameters<typeof DetailPane>[0] {
     return {
       t: translate,
       selection: { kind: 'requirement', reqId: 'req-001', taskId: 'task-1', issueId: 'issue-1' },
@@ -2096,9 +2174,9 @@ describe('client detail pane', () => {
     )
 
     expect(node.type).toBe('aside')
-    expect(node.props['aria-label']).toBe(translate('wb.requirement'))
+    expect(propValue(node, 'aria-label')).toBe(translate('wb.requirement'))
     const message = byClass(node, 'flb-card-action-message')[0]
-    expect(message?.props.role).toBe('status')
+    expect(message?.props['role']).toBe('status')
     expect(textOf(message)).toBe('已批准')
     expect(textOf(node)).toContain(translate('wb.requirement'))
     expect(textOf(byClass(node, 'flb-hier-title')[0])).toBe(requirement.title)
@@ -2126,8 +2204,8 @@ describe('client detail pane', () => {
     expect(onTab).toHaveBeenCalledWith('relations')
 
     const actionsNode = first(node, (element) => element.type === ActionButtons)
-    expect(actionsNode?.props.actions).toEqual(['plan', 'approve'])
-    const renderedActions = ActionButtons(actionsNode.props)
+    expect(actionsNode?.props['actions']).toEqual(['plan', 'approve'])
+    const renderedActions = renderComponent(actionsNode)
     invoke(buttonByText(renderedActions, translate('action.plan')), 'onClick', domEvent())
     expect(onAction).toHaveBeenCalledWith(requirement, 'plan')
   })
@@ -2149,7 +2227,7 @@ describe('client detail pane', () => {
         tab: 'changes',
       }),
     )
-    expect(node.props['aria-label']).toBe(translate('wb.requirement'))
+    expect(propValue(node, 'aria-label')).toBe(translate('wb.requirement'))
     expect(buttonByText(node, translate('wb.backWorkbench'))).toBeDefined()
     expect(first(node, (element) => element.type === VersionPanel)).toBeDefined()
   })
@@ -2160,10 +2238,10 @@ describe('client detail pane', () => {
     const taskDetail = {
       phase: 'ready',
       reqId: task.reqId,
-      data: { retry: { allowed: true, reason: '' } },
+      data: { retry: makeRetry({ allowed: true, reason: '' }) },
       error: '',
     }
-    const retry = { busy: true, message: '' }
+    const retry = makeRetry({ busy: true, message: '' })
     const onRetry = vi.fn()
     const onOpenTask = vi.fn()
     const node = DetailPane(
@@ -2178,7 +2256,7 @@ describe('client detail pane', () => {
         tab: 'activity',
       }),
     )
-    expect(node.props['aria-label']).toBe(translate('wb.task'))
+    expect(propValue(node, 'aria-label')).toBe(translate('wb.task'))
     expect(
       first(node, (element) => element.type === 'span' && textOf(element) === '›'),
     ).toBeDefined()
@@ -2187,12 +2265,12 @@ describe('client detail pane', () => {
     invoke(buttonByText(node, translate('wb.openExecution')), 'onClick')
     expect(onOpenTask).toHaveBeenCalledWith('req-001', 'task-1', 'activity')
     const retryButton = buttonByText(node, translate('task.retrying'))
-    expect(retryButton?.props.disabled).toBe(true)
+    expect(retryButton?.props['disabled']).toBe(true)
     invoke(retryButton, 'onClick')
     expect(onRetry).toHaveBeenCalledWith(task)
     const execution = first(node, (element) => element.type === ExecutionProcess)
-    expect(execution?.props.active).toBe(true)
-    expect(execution?.props.task).toBe(task)
+    expect(execution?.props['active']).toBe(true)
+    expect(execution?.props['task']).toBe(task)
     expect(byClass(node, 'flb-exec-slot')).toHaveLength(1)
 
     const overviewNode = DetailPane(
@@ -2207,8 +2285,8 @@ describe('client detail pane', () => {
       }),
     )
     const overview = first(overviewNode, (element) => element.type === TaskOverview)
-    expect(overview?.props.retry).toBe(retry)
-    expect(overview?.props.detail).toMatchObject({ phase: 'ready' })
+    expect(overview?.props['retry']).toBe(retry)
+    expect(overview?.props['detail']).toMatchObject({ phase: 'ready' })
     expect(byClass(overviewNode, 'flb-hidden')).toHaveLength(1)
   })
 
@@ -2218,7 +2296,7 @@ describe('client detail pane', () => {
     const taskDetail = {
       phase: 'ready',
       reqId: task.reqId,
-      data: { retry: { allowed: false } },
+      data: { retry: makeRetry({ allowed: false }) },
       error: '',
     }
     const node = DetailPane(
@@ -2233,7 +2311,7 @@ describe('client detail pane', () => {
     expect(buttonByText(node, translate('task.retry'))).toBeUndefined()
     expect(buttonByText(node, translate('task.retrying'))).toBeUndefined()
     const relations = first(node, (element) => element.type === RelationsPanel)
-    expect(relations?.props.current).toBe(task)
+    expect(relations?.props['current']).toBe(task)
   })
 
   it('guards task actions when the selected task is missing', () => {
@@ -2244,13 +2322,18 @@ describe('client detail pane', () => {
         requirement: makeRequirement(),
         task: null,
         selection: { kind: 'task', reqId: '', taskId: '', issueId: '' },
-        taskDetail: { phase: 'ready', reqId: '', data: { retry: { allowed: true } }, error: '' },
+        taskDetail: {
+          phase: 'ready',
+          reqId: '',
+          data: { retry: makeRetry({ allowed: true }) },
+          error: '',
+        },
         onRetry,
         onOpenTask,
       }),
     )
     const retryButton = buttonByText(node, translate('task.retry'))
-    expect(retryButton?.props.disabled).toBe(false)
+    expect(retryButton?.props['disabled']).toBe(false)
     invoke(retryButton, 'onClick')
     expect(onRetry).not.toHaveBeenCalled()
     invoke(buttonByText(node, translate('wb.openExecution')), 'onClick')
@@ -2279,7 +2362,7 @@ describe('client detail pane', () => {
         tab: 'overview',
       }),
     )
-    expect(node.props['aria-label']).toBe(translate('wb.issue'))
+    expect(propValue(node, 'aria-label')).toBe(translate('wb.issue'))
     expect(textOf(node)).toContain('› ' + issue.issueId)
     invoke(buttonByText(node, translate('wb.openRequirement')), 'onClick')
     expect(onOpenRequirement).toHaveBeenCalledWith(issue.reqId)
@@ -2289,8 +2372,8 @@ describe('client detail pane', () => {
     invoke(buttonByText(node, issue.reqId), 'onClick')
     expect(onOpenRequirement).toHaveBeenCalledTimes(2)
     const issueOverview = first(node, (element) => element.type === IssueOverview)
-    expect(issueOverview?.props.issue).toBe(issue)
-    expect(issueOverview?.props.task).toBe(task)
+    expect(issueOverview?.props['issue']).toBe(issue)
+    expect(issueOverview?.props['task']).toBe(task)
   })
 
   it('falls back to the requirement shortcut when the issue is missing', () => {
@@ -2333,18 +2416,18 @@ describe('client detail pane', () => {
   })
 
   it('renders requirement and issue chips through their tone fallbacks', () => {
-    const requirement = makeRequirement({ status: '', actions: undefined })
+    const requirement = makeRequirement({ status: '', actions: [] })
     const requirementNode = DetailPane(detailProps({ requirement }))
     const requirementChip = first(requirementNode, (element) => element.type === Chip)
-    expect(requirementChip?.props.tone).toBe('idle')
+    expect(requirementChip?.props['tone']).toBe('idle')
     expect(textOf(requirementChip)).toBe('—')
     const actions = first(requirementNode, (element) => element.type === ActionButtons)
-    expect(actions?.props.actions).toEqual([])
+    expect(actions?.props['actions']).toEqual([])
 
     const issue = makeIssue({ severity: 'odd' })
     const selection = { kind: 'issue', reqId: issue.reqId, taskId: '', issueId: issue.issueId }
     const issueNode = DetailPane(detailProps({ requirement: makeRequirement(), issue, selection }))
-    expect(first(issueNode, (element) => element.type === Chip)?.props.tone).toBe('warn')
+    expect(first(issueNode, (element) => element.type === Chip)?.props['tone']).toBe('warn')
   })
 
   it('derives a loading detail for a task without task detail state', () => {
@@ -2353,7 +2436,7 @@ describe('client detail pane', () => {
     const selection = { kind: 'task', reqId: task.reqId, taskId: task.taskId, issueId: '' }
     const node = DetailPane(detailProps({ requirement, task, selection, tab: 'overview' }))
     const overview = first(node, (element) => element.type === TaskOverview)
-    expect(overview?.props.detail).toEqual({
+    expect(overview?.props['detail']).toEqual({
       phase: 'loading',
       reqId: 'req-001',
       data: null,
@@ -2394,7 +2477,9 @@ describe('client detail pane', () => {
         tab: 'relations',
       }),
     )
-    expect(first(relations, (element) => element.type === RelationsPanel)?.props.current).toBeNull()
+    expect(
+      first(relations, (element) => element.type === RelationsPanel)?.props['current'],
+    ).toBeNull()
     const tests = DetailPane(
       detailProps({ requirement, selection: requirementSelection, tab: 'tests' }),
     )
@@ -2426,14 +2511,16 @@ describe('client detail pane', () => {
         tab: 'relations',
       }),
     )
-    expect(first(issueRelations, (element) => element.type === RelationsPanel)?.props.current).toBe(
-      task,
-    )
+    expect(
+      first(issueRelations, (element) => element.type === RelationsPanel)?.props['current'],
+    ).toBe(task)
   })
 })
 
 describe('client all tasks pane', () => {
-  function allTasksProps(overrides: Record<string, unknown> = {}) {
+  function allTasksProps(
+    overrides: Partial<Parameters<typeof AllTasksPane>[0]> = {},
+  ): Parameters<typeof AllTasksPane>[0] {
     return {
       t: translate,
       requirements: [],
@@ -2475,11 +2562,11 @@ describe('client all tasks pane', () => {
     expect(textOf(node)).toContain(translate('overview.searchScope', { limit: 100 }))
     const rows = byType(node, TaskRow)
     expect(rows).toHaveLength(2)
-    expect(rows[0]?.props.selected).toBe(true)
-    expect(rows[0]?.props.issue).toBe(issue)
-    expect(rows[1]?.props.selected).toBe(false)
+    expect(rows[0]?.props['selected']).toBe(true)
+    expect(rows[0]?.props['issue']).toBe(issue)
+    expect(rows[1]?.props['selected']).toBe(false)
     expect(textOf(node)).toContain(translate('wb.noExecutionHint'))
-    invoke(buttonByText(node, requirement.title), 'onClick')
+    invoke(buttonByText(node, required(requirement.title, 'title')), 'onClick')
     expect(onOpenRequirement).toHaveBeenCalledWith('req-001')
   })
 
@@ -2513,7 +2600,9 @@ describe('client queue pane', () => {
     },
   ]
 
-  function queueProps(overrides: Record<string, unknown> = {}) {
+  function queueProps(
+    overrides: Partial<Parameters<typeof QueuePane>[0]> = {},
+  ): Parameters<typeof QueuePane>[0] {
     return {
       t: translate,
       rows,
@@ -2554,7 +2643,7 @@ describe('client queue pane', () => {
     expect(onBack).toHaveBeenCalled()
 
     const checkbox = first(node, (element) => element.type === 'input')
-    expect(checkbox?.props.checked).toBe(true)
+    expect(checkbox?.props['checked']).toBe(true)
     invoke(checkbox, 'onChange', domEvent({ checked: false }))
     expect(onBlockedOnly).toHaveBeenCalledWith(false)
 
@@ -2569,13 +2658,13 @@ describe('client queue pane', () => {
     ])
     expect(byClass(node, 'flb-queue-table')).toHaveLength(1)
     expect(byType(node, 'tr')).toHaveLength(3)
-    expect(chipWithText(node, '高')?.props.tone).toBe('error')
+    expect(chipWithText(node, '高')?.props['tone']).toBe('error')
     expect(textOf(node)).toContain('测试失败原因')
     invoke(buttonByText(node, '查看'), 'onClick')
     expect(onOpen).toHaveBeenCalledWith(rows[0])
 
     const more = buttonByText(node, translate('queue.more'))
-    expect(more?.props.disabled).toBe(false)
+    expect(more?.props['disabled']).toBe(false)
     invoke(more, 'onClick')
     expect(onLoadMore).toHaveBeenCalled()
   })
@@ -2583,10 +2672,10 @@ describe('client queue pane', () => {
   it('renders the error line, loading states and disabled pagination', () => {
     const node = QueuePane(queueProps({ phase: 'loading', error: '队列读取失败', hasMore: true }))
     const error = byClass(node, 'flb-error')[0]
-    expect(error?.props.role).toBe('alert')
+    expect(error?.props['role']).toBe('alert')
     expect(textOf(error)).toBe('队列读取失败')
     expect(textOf(node)).toContain(translate('queue.loading'))
-    expect(buttonByText(node, translate('queue.more'))?.props.disabled).toBe(true)
+    expect(buttonByText(node, translate('queue.more'))?.props['disabled']).toBe(true)
 
     const loadingEmpty = QueuePane(queueProps({ rows: [], phase: 'refreshing' }))
     expect(textOf(loadingEmpty)).toContain(translate('queue.loading'))
@@ -2596,11 +2685,11 @@ describe('client queue pane', () => {
     expect(textOf(readyEmpty)).toContain(translate('queue.empty'))
 
     const requirementScope = QueuePane(
-      queueProps({ rows: [], phase: 'ready', from: undefined, hasMore: false }),
+      queueProps({ rows: [], phase: 'ready', from: '', hasMore: false }),
     )
     expect(buttonByText(requirementScope, translate('queue.back.requirement'))).toBeDefined()
     expect(byClass(requirementScope, 'flb-queue-more')).toHaveLength(0)
-    expect(first(requirementScope, (element) => element.type === 'input')?.props.checked).toBe(
+    expect(first(requirementScope, (element) => element.type === 'input')?.props['checked']).toBe(
       false,
     )
   })

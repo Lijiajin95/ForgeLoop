@@ -45,9 +45,9 @@ function host(
   const tools: RegisteredTool[] = []
   const routes: RegisteredRoute[] = []
   const services: Record<string, unknown> = {}
-  if (options.webServer) services.webServer = { getOrigin: () => 'http://localhost' }
+  if (options.webServer) services['webServer'] = { getOrigin: () => 'http://localhost' }
   const installRegistry = () => {
-    services.workspaceRegistry = {
+    services['workspaceRegistry'] = {
       list: () => [...options.workspaces!],
       resolveByPath: async (path: string) => {
         if (options.byPathThrows) throw new Error('ENOENT')
@@ -59,14 +59,14 @@ function host(
     if (options.registryDelayMs) setTimeout(installRegistry, options.registryDelayMs)
     else installRegistry()
   }
-  services.sessions = {
+  services['sessions'] = {
     get: (sessionId: string) => {
       const cwd = options.sessions?.[sessionId]
       return cwd ? { header: { cwd } } : undefined
     },
   }
   if (options.readSession) {
-    services.sessionQuery = { readSession: options.readSession }
+    services['sessionQuery'] = { readSession: options.readSession }
   }
   const ctx: Record<string, unknown> = {
     agents: {},
@@ -189,14 +189,14 @@ describe('plugin wiring with DSH workspaces', () => {
 
     const missing = await call(hosted.routes[0]!, { endpoint: 'board' })
     expect(missing.status).toBe(400)
-    expect((missing.payload.error as { code: string }).code).toBe('session_required')
+    expect((missing.payload['error'] as { code: string }).code).toBe('session_required')
 
     const unbound = await call(hosted.routes[0]!, {
       endpoint: 'board',
       sessionId: 'session-unknown',
     })
     expect(unbound.status).toBe(403)
-    expect((unbound.payload.error as { code: string }).code).toBe('workspace_unbound')
+    expect((unbound.payload['error'] as { code: string }).code).toBe('workspace_unbound')
 
     const unboundTool = (await status!.execute(
       {},
@@ -216,7 +216,7 @@ describe('plugin wiring with DSH workspaces', () => {
     const board = await call(hosted.routes[0]!, { endpoint: 'board', sessionId: 'session-cold' })
 
     expect(board.status).toBe(200)
-    expect((board.payload.value as { project: string }).project).toBe('ws-a')
+    expect((board.payload['value'] as { project: string }).project).toBe('ws-a')
   })
 
   it('rejects a session whose persisted lookup fails or records no cwd', async () => {
@@ -253,17 +253,17 @@ describe('plugin wiring with DSH workspaces', () => {
     const board = await call(hosted.routes[0]!, { endpoint: 'board', sessionId: 'session-x' })
 
     expect(board.status).toBe(403)
-    expect((board.payload.error as { code: string }).code).toBe('workspace_unbound')
+    expect((board.payload['error'] as { code: string }).code).toBe('workspace_unbound')
   })
 
   it('refuses business input from a session outside every workspace', async () => {
     const hosted = host({ workspaces: [workspace('a')] })
     let listener: ((payload: unknown, next: () => Promise<unknown>) => Promise<unknown>) | undefined
-    hosted.ctx.on = (_event: string, handler: typeof listener) => {
+    hosted.ctx['on'] = (_event: string, handler: typeof listener) => {
       listener = handler
       return () => undefined
     }
-    hosted.ctx.agentPresets = {
+    hosted.ctx['agentPresets'] = {
       register: async () => async () => undefined,
       composedPreset: () => 'forgeloop',
     }
@@ -308,7 +308,7 @@ describe('plugin wiring with DSH workspaces', () => {
 
     const board = await call(hosted.routes[0]!, { endpoint: 'board', sessionId: 'session-a' })
     expect(board.status).toBe(200)
-    const value = board.payload.value as {
+    const value = board.payload['value'] as {
       project: string
       workspace?: { id: string; title: string; path: string }
     }
@@ -345,11 +345,11 @@ describe('plugin wiring with DSH workspaces', () => {
   it('routes a bound business session through its workspace tenant', async () => {
     const hosted = host({ workspaces: [workspace('a')] })
     let listener: ((payload: unknown, next: () => Promise<unknown>) => Promise<unknown>) | undefined
-    hosted.ctx.on = (_event: string, handler: typeof listener) => {
+    hosted.ctx['on'] = (_event: string, handler: typeof listener) => {
       listener = handler
       return () => undefined
     }
-    hosted.ctx.agentPresets = {
+    hosted.ctx['agentPresets'] = {
       register: async () => async () => undefined,
       composedPreset: () => 'forgeloop',
     }
@@ -468,7 +468,7 @@ describe('plugin wiring without a workspace service', () => {
 
     const board = await call(hosted.routes[0]!, { endpoint: 'board' })
     expect(board.status).toBe(200)
-    expect((board.payload.value as { project: string }).project).toBe('legacy')
+    expect((board.payload['value'] as { project: string }).project).toBe('legacy')
   })
 })
 

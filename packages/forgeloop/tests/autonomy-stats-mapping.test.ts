@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { buildAutonomyStats } from '../src/runtime/autonomy-stats.js'
+import type { DeploymentAttemptState } from '../src/domain/deployment.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 
 const PROJECT = 'autostatsproj'
@@ -48,7 +49,7 @@ function plan(reqId: string): TaskPlan {
   }
 }
 
-function verification(reqId: string, verdict: 'pass' | 'fail'): void {
+function verification(reqId: string, verdict: 'pass' | 'block'): void {
   repo.recordTaskPlan(plan(reqId))
   repo.recordVerification({
     requirementId: reqId,
@@ -97,7 +98,11 @@ function build(reqId: string): void {
   })
 }
 
-function intent(reqId: string, state: string, artifactSha256 = 'artifact-1'): string {
+function intent(
+  reqId: string,
+  state: DeploymentAttemptState,
+  artifactSha256 = 'artifact-1',
+): string {
   const intentId = `dep-${reqId}`
   repo.deploymentStore.recordDeploymentIntent({
     intentId,
@@ -202,7 +207,7 @@ describe('requirement facts', () => {
 
   it('does not count a requirement whose verification failed as autonomous success', () => {
     submit('req-verdict-fail')
-    verification('req-verdict-fail', 'fail')
+    verification('req-verdict-fail', 'block')
     commit('req-verdict-fail')
     repo.setStatus('req-verdict-fail', 'committed')
     build('req-verdict-fail')

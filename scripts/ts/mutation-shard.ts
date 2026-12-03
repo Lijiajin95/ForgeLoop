@@ -26,7 +26,7 @@ const STRYKER_BIN =
     join(ROOT, 'node_modules', '.bin', 'stryker'),
     join(PKG, 'node_modules', '.bin', 'stryker'),
   ].find((path) => existsSync(path)) ?? join(ROOT, 'node_modules', '.bin', 'stryker')
-const CONCURRENCY = process.env.STRYKER_CONCURRENCY
+const CONCURRENCY = process.env['STRYKER_CONCURRENCY']
 
 function filesUnder(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -156,7 +156,7 @@ const base = JSON.parse(readFileSync(join(PKG, 'stryker.config.json'), 'utf8')) 
 }
 // 全量测试配置能显著提高 runtime 杀伤，但单分片 2–4 小时；nightly 默认仍用快速配置，
 // 需要完整测量时显式设置 FORGELOOP_MUTATION_FULL=1。
-const fullMutation = process.env.FORGELOOP_MUTATION_FULL === '1'
+const fullMutation = process.env['FORGELOOP_MUTATION_FULL'] === '1'
 const vitestConfig =
   fullMutation && requested.startsWith('runtime-')
     ? 'vitest.mutation.config.ts'

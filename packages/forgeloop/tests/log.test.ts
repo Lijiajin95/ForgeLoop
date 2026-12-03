@@ -84,13 +84,13 @@ describe('plugin logger', () => {
       error: new Error('provider failed sk-live-1234567890'),
     })
     const record = linesOf(path)[0] ?? {}
-    expect(record.event).toBe('coordinator.tick')
-    expect(record.reqId).toBe('req-1')
-    expect(record.taskId).toBe('task-a')
-    expect(record.actionId).toBe('act-1')
-    expect(record.message).toContain('Bearer [REDACTED]')
-    expect(record.message).toContain('api_key=[REDACTED]')
-    const error = record.error as { name: string; message: string; stack: string }
+    expect(record['event']).toBe('coordinator.tick')
+    expect(record['reqId']).toBe('req-1')
+    expect(record['taskId']).toBe('task-a')
+    expect(record['actionId']).toBe('act-1')
+    expect(record['message']).toContain('Bearer [REDACTED]')
+    expect(record['message']).toContain('api_key=[REDACTED]')
+    const error = record['error'] as { name: string; message: string; stack: string }
     expect(error.message).toBe('provider failed sk-[REDACTED]')
     expect(error.name).toBe('Error')
     expect(error.stack).toContain('sk-[REDACTED]')
@@ -102,14 +102,14 @@ describe('plugin logger', () => {
     const config = configOf(root)
     const { logger, path } = jsonLogger(config)
     logger.warn('plain failure', { error: 'disk full' })
-    expect(linesOf(path)[0]?.error).toEqual({ name: 'Error', message: 'disk full', stack: '' })
+    expect(linesOf(path)[0]?.['error']).toEqual({ name: 'Error', message: 'disk full', stack: '' })
   })
 
   it('keeps debug messages only when the level allows them', () => {
     const quiet = jsonLogger(configOf(tempDir(), { level: 'info' }))
     quiet.logger.debug('hidden detail')
     quiet.logger.info('kept')
-    expect(linesOf(quiet.path).map((line) => line.level)).toEqual(['INFO'])
+    expect(linesOf(quiet.path).map((line) => line['level'])).toEqual(['INFO'])
 
     const verbose = jsonLogger(configOf(tempDir(), { level: 'debug' }))
     verbose.logger.debug('agent.turn', { event: 'agent.turn', role: 'dev' })
@@ -164,7 +164,7 @@ describe('plugin logger', () => {
     const destination = pino.destination({ dest: path, sync: true, mkdir: true })
     const logger = createHostLogger(config, { destination })
     logger.info('[forgeloop] host ready')
-    expect(linesOf(path)[0]?.message).toBe('[forgeloop] host ready')
+    expect(linesOf(path)[0]?.['message']).toBe('[forgeloop] host ready')
   })
 
   it('swallows destination stream errors instead of crashing the host', () => {

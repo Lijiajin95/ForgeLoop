@@ -103,7 +103,7 @@ async function harness(options: HarnessOptions = {}) {
   const plan = options.plan ?? planWith('smoke')
   const formalTest = options.formalTest ?? ((request: TestRunRequest) => testResult(request))
   const registry = new VerificationCheckRegistry({
-    ctx: {} as never,
+    ctx: {},
     config: (options.config ?? {
       autonomy: { commitCheckCommand: [] },
       logging: { level: 'info' },
@@ -388,14 +388,14 @@ describe('verification check execution integrity', () => {
     })
     const outcome = await registry.run(reqId, 'smoke')
     expect(outcome.ok).toBe(true)
-    const issues = (outcome.data?.integrityIssues ?? []) as string[]
+    const issues = (outcome.data?.['integrityIssues'] ?? []) as string[]
     expect(issues).toContain('无法读取候选提交；测试工作区可能已损坏')
     expect(issues.some((issue) => issue.startsWith('无法核对候选完整性：'))).toBe(true)
   })
 
   it('returns null for controls when the requirement or token no longer matches', async () => {
     const { registry, reqId, handle, plan } = await harness()
-    const commands = plan.scenarios.flatMap((scenario) => scenario.checks)
+    const commands = plan.scenarios.flatMap((scenario) => scenario.checks ?? [])
     expect(
       await registry.executeControls('req-missing', handle.token, { commands, controls: [] }),
     ).toBeNull()
@@ -413,15 +413,7 @@ describe('verification check execution integrity', () => {
 
 describe('missing verification materials', () => {
   it('fails the command with an actionable message instead of a module resolution error', async () => {
-    const plan = planWith('needs-script')
-    plan.scenarios[0]!.checks = [
-      {
-        label: 'needs-script',
-        argv: ['node', 'verification/not-written.js'],
-        expectedOutput: '',
-        expectFailure: false,
-      },
-    ]
+    const plan = planWith('needs-script', { argv: ['node', 'verification/not-written.js'] })
     const built = await harness({ plan })
     await built.registry.run(built.reqId, 'needs-script')
     const runs = built.registry.snapshot(built.reqId, built.handle.token)?.runs ?? []

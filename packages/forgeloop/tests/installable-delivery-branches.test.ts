@@ -68,7 +68,7 @@ function projectRoot(): string {
 
 function submitRequirement(runtime: ForgeLoopRuntime, text = '需求'): string {
   const submitted = runtime.submit({ text, by: 'owner', source: 'test', analyze: false })
-  const reqId = asRecord(submitted.data)?.reqId
+  const reqId = asRecord(submitted.data)?.['reqId']
   if (typeof reqId !== 'string') throw new Error('测试需求没有身份')
   return reqId
 }

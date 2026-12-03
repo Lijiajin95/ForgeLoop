@@ -41,7 +41,7 @@ export async function webRpc(
   if (body.result?.ok !== true) {
     const error = body.result?.error
     throw new Error(
-      `RPC ${endpoint} 失败：${String(error?.code ?? 'unknown')} ${String(error?.message ?? '')}`,
+      `RPC ${endpoint} 失败：${textOf(error?.code ?? 'unknown')} ${textOf(error?.message ?? '')}`,
     )
   }
   return body.result.value
@@ -51,16 +51,22 @@ function recordOf(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
 }
 
+function textOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  return ''
+}
+
 /** 注册或复用工作区；返回稳定 id 与标题。 */
 export async function ensureWorkspace(
   context: APIRequestContext,
   path: string,
 ): Promise<{ id: string; title: string }> {
   const value = recordOf(await webRpc(context, 'workspace/create', { request: { path } }))
-  const workspace = recordOf(value.workspace)
-  const id = typeof workspace.workspaceId === 'string' ? workspace.workspaceId : ''
+  const workspace = recordOf(value['workspace'])
+  const id = typeof workspace['workspaceId'] === 'string' ? workspace['workspaceId'] : ''
   if (!id) throw new Error(`workspace/create 没有返回工作区 id：${JSON.stringify(value)}`)
-  return { id, title: typeof workspace.title === 'string' ? workspace.title : path }
+  return { id, title: typeof workspace['title'] === 'string' ? workspace['title'] : path }
 }
 
 /** 在工作区内建会话；preset 省略时使用宿主默认 Agent。 */
@@ -70,9 +76,9 @@ export async function createWorkspaceSession(
   agentPreset?: string,
 ): Promise<string> {
   const request: Record<string, unknown> = { workspaceId }
-  if (agentPreset) request.agentPreset = agentPreset
+  if (agentPreset) request['agentPreset'] = agentPreset
   const value = recordOf(await webRpc(context, 'session/create', { request }))
-  const sessionId = typeof value.sessionId === 'string' ? value.sessionId : ''
+  const sessionId = typeof value['sessionId'] === 'string' ? value['sessionId'] : ''
   if (!sessionId) throw new Error(`session/create 没有返回会话 id：${JSON.stringify(value)}`)
   return sessionId
 }
@@ -100,11 +106,11 @@ export async function readBoard(
 ): Promise<Record<string, unknown>> {
   const response = await context.post('/api/forgeloop/board', { data: body })
   const parsed = recordOf(await response.json())
-  if (response.status() !== 200 || parsed.ok !== true) {
-    const error = recordOf(parsed.error)
+  if (response.status() !== 200 || parsed['ok'] !== true) {
+    const error = recordOf(parsed['error'])
     throw new Error(
-      `看板 ${String(body.endpoint)} 返回异常：HTTP ${response.status()} ${String(error.code ?? '')} ${String(error.message ?? '')}`,
+      `看板 ${String(body['endpoint'])} 返回异常：HTTP ${response.status()} ${textOf(error['code'])} ${textOf(error['message'])}`,
     )
   }
-  return recordOf(parsed.value)
+  return recordOf(parsed['value'])
 }

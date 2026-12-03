@@ -36,7 +36,7 @@ function resolver(
   source: WorkspaceTenants,
 ): (exec: Record<string, unknown>) => Promise<ToolScopeResolution> {
   return async (exec) => {
-    const agent = exec.agent as { session?: { header?: { cwd?: string } } } | undefined
+    const agent = exec['agent'] as { session?: { header?: { cwd?: string } } } | undefined
     const cwd = agent?.session?.header?.cwd
     if (typeof cwd !== 'string' || !cwd) {
       return {
@@ -215,14 +215,18 @@ describe('workspace board isolation', () => {
     const boardB = await call(fetch, { endpoint: 'board', sessionId: 'session-b' })
 
     expect(boardA.status).toBe(200)
-    expect(boardA.payload.ok).toBe(true)
+    expect(boardA.payload['ok']).toBe(true)
     expect(JSON.stringify(boardA.payload)).toContain(reqId)
     expect(boardB.status).toBe(200)
     expect(JSON.stringify(boardB.payload)).not.toContain(reqId)
-    expect((boardA.payload.value as { project: string }).project).toBe(workspaceProjectName('a'))
-    expect((boardB.payload.value as { project: string }).project).toBe(workspaceProjectName('b'))
-    expect((boardA.payload.value as { workspace?: { title?: string } }).workspace?.title).toBe('a')
-    expect((boardB.payload.value as { workspace?: { title?: string } }).workspace?.title).toBe('b')
+    expect((boardA.payload['value'] as { project: string }).project).toBe(workspaceProjectName('a'))
+    expect((boardB.payload['value'] as { project: string }).project).toBe(workspaceProjectName('b'))
+    expect((boardA.payload['value'] as { workspace?: { title?: string } }).workspace?.title).toBe(
+      'a',
+    )
+    expect((boardB.payload['value'] as { workspace?: { title?: string } }).workspace?.title).toBe(
+      'b',
+    )
   })
 
   it('rejects a detail request from another workspace', async () => {
@@ -243,7 +247,7 @@ describe('workspace board isolation', () => {
 
     expect(own.status).toBe(200)
     expect(foreign.status).toBe(404)
-    expect((foreign.payload.error as { code: string }).code).toBe('not_found')
+    expect((foreign.payload['error'] as { code: string }).code).toBe('not_found')
   })
 
   it('rejects a request without a session or with an unbound session', async () => {
@@ -253,8 +257,8 @@ describe('workspace board isolation', () => {
     const unbound = await call(fetch, { endpoint: 'board', sessionId: 'session-unknown' })
 
     expect(missing.status).toBe(400)
-    expect((missing.payload.error as { code: string }).code).toBe('session_required')
+    expect((missing.payload['error'] as { code: string }).code).toBe('session_required')
     expect(unbound.status).toBe(403)
-    expect((unbound.payload.error as { code: string }).code).toBe('workspace_unbound')
+    expect((unbound.payload['error'] as { code: string }).code).toBe('workspace_unbound')
   })
 })

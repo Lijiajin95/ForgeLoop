@@ -42,10 +42,36 @@ interface ConversationDefinition {
   buildViewNode(context: unknown): unknown
 }
 
-const dictionaries = new Map<string, Record<string, Record<string, string>>>()
+type BoardDictionaries = Record<'zh' | 'en', Record<string, string>>
+
+const dictionaries = new Map<string, BoardDictionaries>()
 const registrations: SlotRegistration[] = []
 const definitions: ConversationDefinition[] = []
 let registered: Registered
+
+function boardDictionaries(): BoardDictionaries {
+  const dicts = dictionaries.get('forgeloop-board')
+  if (!dicts) throw new Error('forgeloop-board 字典未注册')
+  return dicts
+}
+
+function registeredSlot(name: string): SlotRegistration {
+  const registration = registrations.find((entry) => entry.name === name)
+  if (!registration) throw new Error(`slot ${name} 未注册`)
+  return registration
+}
+
+function conversationRegistration(name: string): SlotRegistration {
+  const registration = registrations.find((entry) => entry.key === name || entry.id === name)
+  if (!registration) throw new Error(`conversation 组件 ${name} 未注册`)
+  return registration
+}
+
+function conversationDefinition(kind: string): ConversationDefinition {
+  const definition = definitions.find((entry) => entry.kind === kind)
+  if (!definition) throw new Error(`conversation definition ${kind} 未注册`)
+  return definition
+}
 
 function interpolate(template: string, params?: Record<string, unknown>): string {
   if (!params) return template
@@ -60,6 +86,52 @@ interface ElementNode {
   children: unknown[]
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isElementNode(value: unknown): value is ElementNode {
+  return (
+    isRecord(value) &&
+    (typeof value['type'] === 'string' || typeof value['type'] === 'function') &&
+    isRecord(value['props']) &&
+    Array.isArray(value['children'])
+  )
+}
+
+interface ReplyClickEvent {
+  currentTarget: {
+    isConnected: boolean
+    closest: () => { querySelector: () => { focus: () => void } }
+  }
+}
+
+function isReplyClick(value: unknown): value is (event: ReplyClickEvent) => unknown {
+  return typeof value === 'function'
+}
+
+interface FlowViewNode {
+  kind: string
+  data: Record<string, unknown>
+  visibility: string
+  groupTree: string
+}
+
+function isFlowViewNode(value: unknown): value is FlowViewNode {
+  return (
+    isRecord(value) &&
+    typeof value['kind'] === 'string' &&
+    typeof value['visibility'] === 'string' &&
+    typeof value['groupTree'] === 'string' &&
+    isRecord(value['data'])
+  )
+}
+
+function flowViewNode(value: unknown): FlowViewNode {
+  if (!isFlowViewNode(value)) throw new Error('buildViewNode 未返回会话视图节点')
+  return value
+}
+
 const fakeReact = {
   createElement: (
     type: ElementNode['type'],
@@ -72,23 +144,30 @@ const fakeReact = {
   useRef: () => ({ current: null }),
 }
 
-beforeAll(async () => {
-  ;(globalThis as { window?: unknown }).window = {
-    __ModuleLoader__: {
-      load(options: {
-        id: string
-        factory: (require: (name: string) => unknown) => Registered['exports']
-      }) {
-        registered = {
-          id: options.id,
-          exports: options.factory((name) => {
-            if (name === 'react') return fakeReact
-            throw new Error(`client.js 只允许 require('react')，收到 ${name}`)
-          }),
-        }
-      },
-    },
+const fakeWindow: {
+  __ModuleLoader__: {
+    load(options: {
+      id: string
+      factory: (require: (name: string) => unknown) => Registered['exports']
+    }): void
   }
+  prompt?: (message: string, initial?: string) => string | null
+} = {
+  __ModuleLoader__: {
+    load(options) {
+      registered = {
+        id: options.id,
+        exports: options.factory((name) => {
+          if (name === 'react') return fakeReact
+          throw new Error(`client.js 只允许 require('react')，收到 ${name}`)
+        }),
+      }
+    },
+  },
+}
+
+beforeAll(async () => {
+  Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true })
   await import('../src/client/parts/zzzz-register.ts')
 
   const ctx = {
@@ -97,14 +176,14 @@ beforeAll(async () => {
       return () => {}
     },
     locale: {
-      register: (namespace: string, dicts: Record<string, Record<string, string>>) => {
+      register: (namespace: string, dicts: BoardDictionaries) => {
         dictionaries.set(namespace, dicts)
         return () => {}
       },
       bind: (namespace: string) => {
         const dicts = dictionaries.get(namespace)
         return (key: string, params?: Record<string, unknown>) =>
-          interpolate(dicts?.zh?.[key] ?? key, params)
+          interpolate(dicts?.['zh']?.[key] ?? key, params)
       },
     },
     slots: {
@@ -137,13 +216,15 @@ describe('client conversation view', () => {
   })
 
   it('registers the 天工 view beside 对话 and 轨迹', () => {
-    const view = registrations.find((entry) => entry.name === 'conversation.view')
+    const view = registeredSlot('conversation.view')
     expect(view).toBeDefined()
-    expect(view!.id).toBe('forgeloop')
-    expect(view!.order).toBe(20)
-    expect(view!.locale).toBe('forgeloop-board')
-    expect(view!.label()).toBe('天工')
-    expect(typeof view!.component).toBe('function')
+    expect(view.id).toBe('forgeloop')
+    expect(view.order).toBe(20)
+    expect(view.locale).toBe('forgeloop-board')
+    const label = view.label
+    if (!label) throw new Error('conversation.view 未提供 label')
+    expect(label()).toBe('天工')
+    expect(typeof view.component).toBe('function')
   })
 
   it('registers the four top-level pages in the fixed order', () => {
@@ -151,9 +232,9 @@ describe('client conversation view', () => {
   })
 
   it('ships product labels in both locales', () => {
-    const dicts = dictionaries.get('forgeloop-board')
-    expect(dicts!.zh['nav.product']).toBe('产品')
-    expect(dicts!.en['nav.product']).toBe('Product')
+    const dicts = boardDictionaries()
+    expect(dicts['zh']['nav.product']).toBe('产品')
+    expect(dicts['en']['nav.product']).toBe('Product')
     for (const key of [
       'product.title',
       'product.subtitle',
@@ -200,16 +281,16 @@ describe('client conversation view', () => {
       'product.detail',
       'product.open',
     ]) {
-      expect(dicts!.zh[key], key).toBeTruthy()
-      expect(dicts!.en[key], key).toBeTruthy()
+      expect(dicts['zh'][key], key).toBeTruthy()
+      expect(dicts['en'][key], key).toBeTruthy()
     }
   })
 
   it('ships reliability labels in both locales', () => {
-    const dicts = dictionaries.get('forgeloop-board')
+    const dicts = boardDictionaries()
     expect(dicts).toBeDefined()
-    expect(dicts!.zh['nav.reliability']).toBe('度量')
-    expect(dicts!.en['nav.reliability']).toBe('Metrics')
+    expect(dicts['zh']['nav.reliability']).toBe('度量')
+    expect(dicts['en']['nav.reliability']).toBe('Metrics')
     const keys = [
       'reliability.title',
       'reliability.window.all',
@@ -233,17 +314,17 @@ describe('client conversation view', () => {
       'reliability.footnote',
     ]
     for (const key of keys) {
-      expect(dicts!.zh[key], key).toBeTruthy()
-      expect(dicts!.en[key], key).toBeTruthy()
+      expect(dicts['zh'][key], key).toBeTruthy()
+      expect(dicts['en'][key], key).toBeTruthy()
     }
   })
 
   it('labels the four pages and the workbench browsing modes in both locales', () => {
-    const dicts = dictionaries.get('forgeloop-board')
-    expect(dicts!.zh['wb.hierarchy']).toBe('工作台')
-    expect(dicts!.en['wb.hierarchy']).toBe('Workbench')
-    expect(dicts!.zh['wb.mode.requirement']).toBe('按需求')
-    expect(dicts!.en['wb.mode.tasks']).toBe('By task')
+    const dicts = boardDictionaries()
+    expect(dicts['zh']['wb.hierarchy']).toBe('工作台')
+    expect(dicts['en']['wb.hierarchy']).toBe('Workbench')
+    expect(dicts['zh']['wb.mode.requirement']).toBe('按需求')
+    expect(dicts['en']['wb.mode.tasks']).toBe('By task')
     for (const key of [
       'nav.product',
       'nav.reliability',
@@ -292,8 +373,8 @@ describe('client conversation view', () => {
       'overlay.close',
       'overlay.detail',
     ]) {
-      expect(dicts!.zh[key], key).toBeTruthy()
-      expect(dicts!.en[key], key).toBeTruthy()
+      expect(dicts['zh'][key], key).toBeTruthy()
+      expect(dicts['en'][key], key).toBeTruthy()
     }
   })
 
@@ -323,18 +404,18 @@ describe('client conversation view', () => {
       'forgeloop-plan',
     ])
     expect(definitions.every((definition) => definition.target === 'chat')).toBe(true)
-    const tail = registrations.find((entry) => entry.name === 'conversation.chat.turnTail')
+    const tail = registeredSlot('conversation.chat.turnTail')
     expect(tail).toMatchObject({
       id: 'forgeloop-requirements',
       order: 80,
       locale: 'forgeloop-board',
     })
-    expect(typeof tail!.component).toBe('function')
+    expect(typeof tail.component).toBe('function')
   })
 
   it('folds ForgeLoop intake and analysis events into chat nodes', () => {
-    const intake = definitions.find((definition) => definition.kind === 'forgeloop-intake')!
-    const analysis = definitions.find((definition) => definition.kind === 'forgeloop-analysis')!
+    const intake = conversationDefinition('forgeloop-intake')
+    const analysis = conversationDefinition('forgeloop-analysis')
     const intakeEvent = {
       type: 'plugin:forgeloop/intake',
       seq: 3,
@@ -343,16 +424,18 @@ describe('client conversation view', () => {
     expect(intake.match(intakeEvent)).toEqual({ id: 'forgeloop:intake:s:m', role: 'start' })
     expect(intake.match({ type: 'plugin:forgeloop/analysis', seq: 4, data: {} })).toBeNull()
 
-    const node = intake.buildViewNode({
-      key: 'forgeloop-intake:forgeloop:intake:s:m',
-      id: 'forgeloop:intake:s:m',
-      start: { event: intakeEvent, location: { kind: 'turn', turn: {} } },
-      state: intakeEvent.data,
-    }) as { kind: string; data: Record<string, unknown>; visibility: string; groupTree: string }
+    const node = flowViewNode(
+      intake.buildViewNode({
+        key: 'forgeloop-intake:forgeloop:intake:s:m',
+        id: 'forgeloop:intake:s:m',
+        start: { event: intakeEvent, location: { kind: 'turn', turn: {} } },
+        state: intakeEvent.data,
+      }),
+    )
     expect(node.kind).toBe('forgeloop-intake')
     expect(node.visibility).toBe('visible')
     expect(node.groupTree).toBe('turn')
-    expect(node.data.text).toBe('加过滤')
+    expect(node.data['text']).toBe('加过滤')
 
     const analysisEvent = {
       type: 'plugin:forgeloop/analysis',
@@ -371,51 +454,51 @@ describe('client conversation view', () => {
   })
 
   it('ships both locales for every visible label', () => {
-    const dicts = dictionaries.get('forgeloop-board')
+    const dicts = boardDictionaries()
     expect(dicts).toBeDefined()
-    expect(Object.keys(dicts!.zh).sort()).toEqual(Object.keys(dicts!.en).sort())
-    expect(dicts!.zh['view.label']).toBe('天工')
-    expect(dicts!.en['view.label']).toBe('Forge')
+    expect(Object.keys(dicts['zh']).sort()).toEqual(Object.keys(dicts['en']).sort())
+    expect(dicts['zh']['view.label']).toBe('天工')
+    expect(dicts['en']['view.label']).toBe('Forge')
   })
 
   it('labels a failed product analysis and the retry action in both locales', () => {
-    const dicts = dictionaries.get('forgeloop-board')
-    expect(dicts!.zh['status.analysis_failed']).toBe('产品分析失败')
-    expect(dicts!.en['status.analysis_failed']).toBe('Product analysis failed')
-    expect(dicts!.zh['action.retryAnalysis']).toBe('重新分析')
-    expect(dicts!.en['action.retryAnalysis']).toBe('Retry analysis')
-    expect(dicts!.zh['action.retryAnalysisQueued']).toBe('已受理重新分析')
+    const dicts = boardDictionaries()
+    expect(dicts['zh']['status.analysis_failed']).toBe('产品分析失败')
+    expect(dicts['en']['status.analysis_failed']).toBe('Product analysis failed')
+    expect(dicts['zh']['action.retryAnalysis']).toBe('重新分析')
+    expect(dicts['en']['action.retryAnalysis']).toBe('Retry analysis')
+    expect(dicts['zh']['action.retryAnalysisQueued']).toBe('已受理重新分析')
   })
 
   it('labels the input triage in requirement details', () => {
-    const dicts = dictionaries.get('forgeloop-board')
-    expect(dicts!.zh['kind.requirement']).toBe('需求')
-    expect(dicts!.zh['kind.problem']).toBe('问题')
-    expect(dicts!.en['kind.requirement']).toBe('Requirement')
-    expect(dicts!.en['kind.problem']).toBe('Problem')
-    expect(dicts!.zh['detail.analysisKind']).toBe('输入类型')
-    expect(dicts!.en['detail.analysisKind']).toBe('Input type')
+    const dicts = boardDictionaries()
+    expect(dicts['zh']['kind.requirement']).toBe('需求')
+    expect(dicts['zh']['kind.problem']).toBe('问题')
+    expect(dicts['en']['kind.requirement']).toBe('Requirement')
+    expect(dicts['en']['kind.problem']).toBe('Problem')
+    expect(dicts['zh']['detail.analysisKind']).toBe('输入类型')
+    expect(dicts['en']['detail.analysisKind']).toBe('Input type')
   })
 
   it('ships failure-reason, solution and retry labels for failed task cards', () => {
-    const dicts = dictionaries.get('forgeloop-board')
-    expect(dicts!.zh['task.failureReason']).toBe('失败原因')
-    expect(dicts!.zh['task.solution']).toBe('解决方案')
-    expect(dicts!.zh['task.retry']).toBe('重试任务')
-    expect(dicts!.en['task.failureReason']).toBe('Failure reason')
-    expect(dicts!.en['task.retry']).toBe('Retry task')
+    const dicts = boardDictionaries()
+    expect(dicts['zh']['task.failureReason']).toBe('失败原因')
+    expect(dicts['zh']['task.solution']).toBe('解决方案')
+    expect(dicts['zh']['task.retry']).toBe('重试任务')
+    expect(dicts['en']['task.failureReason']).toBe('Failure reason')
+    expect(dicts['en']['task.retry']).toBe('Retry task')
   })
 
   it('ships autonomy rate labels and the no-sample fallback in both locales', () => {
-    const dicts = dictionaries.get('forgeloop-board')
-    expect(dicts!.zh['overview.autonomyTitle']).toBe('自主率统计')
-    expect(dicts!.en['overview.autonomyTitle']).toBe('Autonomy rates')
-    expect(dicts!.zh['overview.autonomy.noSample']).toBe('无样本')
-    expect(dicts!.en['overview.autonomy.devSuccess']).toBe('Dev autonomous success')
+    const dicts = boardDictionaries()
+    expect(dicts['zh']['overview.autonomyTitle']).toBe('自主率统计')
+    expect(dicts['en']['overview.autonomyTitle']).toBe('Autonomy rates')
+    expect(dicts['zh']['overview.autonomy.noSample']).toBe('无样本')
+    expect(dicts['en']['overview.autonomy.devSuccess']).toBe('Dev autonomous success')
   })
 
   it('has no unknown-state labels left in either locale', () => {
-    const dicts = dictionaries.get('forgeloop-board')
+    const dicts = boardDictionaries()
     const removed = [
       'status.unknown',
       'task.retryConfirm',
@@ -434,8 +517,8 @@ describe('client conversation view', () => {
       'wb.treeToggle',
     ]
     for (const key of removed) {
-      expect(dicts!.zh[key], key).toBeUndefined()
-      expect(dicts!.en[key], key).toBeUndefined()
+      expect(dicts['zh'][key], key).toBeUndefined()
+      expect(dicts['en'][key], key).toBeUndefined()
     }
   })
 })
@@ -443,8 +526,8 @@ describe('client conversation view', () => {
 function conversationText(node: unknown, expanded = false): string {
   if (Array.isArray(node)) return node.map((child) => conversationText(child, expanded)).join(' ')
   if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (typeof node !== 'object' || !node || !('type' in node) || !('children' in node)) return ''
-  const element = node as ElementNode
+  if (!isElementNode(node)) return ''
+  const element = node
   if (element.type === 'style') return ''
   if (typeof element.type === 'function') {
     return conversationText(
@@ -466,9 +549,8 @@ function replyButton(node: unknown): ElementNode | undefined {
     }
     return undefined
   }
-  if (typeof node !== 'object' || !node || !('type' in node) || !('children' in node))
-    return undefined
-  const element = node as ElementNode
+  if (!isElementNode(node)) return undefined
+  const element = node
   if (element.type === 'button' && conversationText(element) === '回复这个问题') return element
   return replyButton(
     typeof element.type === 'function'
@@ -478,8 +560,8 @@ function replyButton(node: unknown): ElementNode | undefined {
 }
 
 function renderConversation(name: string, props: Record<string, unknown>) {
-  const registration = registrations.find((entry) => entry.key === name || entry.id === name)!
-  const labels = dictionaries.get('forgeloop-board')!.zh
+  const registration = conversationRegistration(name)
+  const labels = boardDictionaries()['zh']
   return registration.component({
     ...props,
     t: (key: string, params?: Record<string, unknown>) => interpolate(labels[key] ?? key, params),
@@ -673,8 +755,8 @@ describe('replying to a clarification from the conversation', () => {
     const focus = vi.fn()
     vi.stubGlobal('fetch', fetch)
     try {
-      const click = button?.props.onClick
-      if (typeof click !== 'function') throw new Error('缺少回复入口')
+      const click = button?.props['onClick']
+      if (!isReplyClick(click)) throw new Error('缺少回复入口')
       await click({
         currentTarget: {
           isConnected: true,
@@ -713,10 +795,14 @@ describe('replying to a clarification from the conversation', () => {
 describe('client action request', () => {
   const t = (key: string) => key
   const requirement = { reqId: 'req-1', planVersion: 3 }
-  const actions = () => registered.exports.__actions!
+  const actions = () => {
+    const exports = registered.exports.__actions
+    if (!exports) throw new Error('client module 未导出 __actions')
+    return exports
+  }
 
   function withPrompt(value: string | null): void {
-    ;(globalThis as { window: { prompt?: () => string | null } }).window.prompt = () => value
+    fakeWindow.prompt = () => value
   }
 
   it('converts hours to seconds for extend-budget instead of sending hours', () => {

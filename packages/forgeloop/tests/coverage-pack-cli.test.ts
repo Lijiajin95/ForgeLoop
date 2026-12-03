@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { main } from '../src/cli/pack.js'
+import { parseJsonObject } from '../src/domain/json.js'
 
 const control = vi.hoisted(() => ({
   packOutput: null as string | null,
@@ -93,7 +94,7 @@ describe('candidate package cli', () => {
     writeFileSync(join(packageDir, 'notes.txt'), 'dirty\n', 'utf8')
 
     expect(main(packageDir)).toBe(0)
-    const artifact = JSON.parse(readFileSync(join(packageDir, 'dist/artifact.json'), 'utf8'))
+    const artifact = parseJsonObject(readFileSync(join(packageDir, 'dist/artifact.json'), 'utf8'))
     expect(artifact).toMatchObject({
       name: 'forgeloop-test',
       version: '1.2.3',
@@ -101,8 +102,8 @@ describe('candidate package cli', () => {
       gitHead: head,
       gitStatus: '?? notes.txt',
     })
-    expect(artifact.sha256).toHaveLength(64)
-    expect(artifact.tarball).toContain('forgeloop-test-1.2.3.tgz')
+    expect(artifact['sha256']).toHaveLength(64)
+    expect(artifact['tarball']).toContain('forgeloop-test-1.2.3.tgz')
     const packArgs = control.npmArgs.at(-1) ?? []
     expect(packArgs).toContain('--cache')
     expect(packArgs[packArgs.indexOf('--cache') + 1]).toMatch(/[\\/]\.cache[\\/]npm-cache$/)

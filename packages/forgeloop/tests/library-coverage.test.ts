@@ -102,7 +102,13 @@ describe('requirement library loading edge branches', () => {
 })
 
 describe('library writeback edge branches', () => {
-  const gap = { question: 'Q?', topic: 'topic', reason: '缺少结论', blocking: 'scope' as const }
+  const gap = {
+    question: 'Q?',
+    topic: 'topic',
+    searched: [],
+    reason: '缺少结论',
+    blocking: 'scope' as const,
+  }
   const answers = [
     {
       question: 'Q?',

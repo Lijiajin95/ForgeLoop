@@ -18,6 +18,7 @@ import {
   taskRunSummary,
   unresolvedOpsAsOf,
   weeklyReliability,
+  type CoverageFile,
 } from '../src/domain/reliability.js'
 
 const NOW = new Date('2026-11-03T10:00:00.000Z')
@@ -319,8 +320,8 @@ describe('failure stage coverage', () => {
       'business_review',
       'user_acceptance',
     ].map((stage) => ({ reqId: 'a', stage, occurredAt: '2026-11-01T00:00:00.000Z' }))
-    facts.push({ reqId: 'a', stage: 'unknown' as never, occurredAt: '2026-11-01T00:00:00.000Z' })
-    const summary = failureSummary(facts as never)
+    facts.push({ reqId: 'a', stage: 'unknown', occurredAt: '2026-11-01T00:00:00.000Z' })
+    const summary = failureSummary(facts)
     expect(summary.total).toBe(8)
     expect(summary.byStage).toMatchObject({
       planning: 1,
@@ -357,11 +358,7 @@ describe('snapshot freshness', () => {
 
 describe('snapshot freshness invalid timestamps', () => {
   it('marks an unparseable generatedAt as stale', () => {
-    const result = snapshotStaleness(
-      snapshot({ generatedAt: 'not-a-date' }) as never,
-      'abc123',
-      NOW,
-    )
+    const result = snapshotStaleness(snapshot({ generatedAt: 'not-a-date' }), 'abc123', NOW)
     expect(result.stale).toBe(true)
     expect(result.ageSeconds).toBeNull()
     expect(result.reasons).toContain('快照生成时间无效')
@@ -380,16 +377,18 @@ describe('key coverage', () => {
   })
 
   it('requires every key file to be present and above all three thresholds', () => {
-    const files = Object.entries(KEY_COVERAGE_THRESHOLDS).map(([path, thresholds]) => ({
-      path: `packages/forgeloop/${path}`,
-      lines: thresholds.lines,
-      statements: thresholds.lines,
-      functions: thresholds.functions,
-      branches: thresholds.branches,
-    }))
+    const files: CoverageFile[] = Object.entries(KEY_COVERAGE_THRESHOLDS).map(
+      ([path, thresholds]) => ({
+        path: `packages/forgeloop/${path}`,
+        lines: thresholds.lines,
+        statements: thresholds.lines,
+        functions: thresholds.functions,
+        branches: thresholds.branches,
+      }),
+    )
     expect(keyCoverage(files)).toMatchObject({ total: 6, passed: 6 })
-    files[0] = { ...files[0]!, functions: 0 }
-    expect(keyCoverage(files)).toMatchObject({ total: 6, passed: 5 })
+    const degraded = files.map((file, index) => (index === 0 ? { ...file, functions: 0 } : file))
+    expect(keyCoverage(degraded)).toMatchObject({ total: 6, passed: 5 })
   })
 })
 
@@ -403,7 +402,9 @@ describe('key coverage gaps', () => {
   })
 
   it('reports a file with null metrics as not passed', () => {
-    const [path, thresholds] = Object.entries(KEY_COVERAGE_THRESHOLDS)[0]!
+    const first = Object.entries(KEY_COVERAGE_THRESHOLDS)[0]
+    if (!first) throw new Error('缺少关键文件覆盖率阈值')
+    const [path, thresholds] = first
     const summary = keyCoverage([
       {
         path: `packages/forgeloop/${path}`,

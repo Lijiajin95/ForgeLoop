@@ -11,6 +11,7 @@ import { candidateDeploymentGate } from '../src/runtime/deployment-gate.js'
 import { expectedAcceptanceFingerprints } from '../src/runtime/acceptance-binding.js'
 import { candidateIdentityOf } from '../src/domain/delivery.js'
 import type { DeploymentGate } from '../src/runtime/deployment-gate.js'
+import type { DeploymentOutcome } from '../src/runtime/deployments.js'
 import type { DeploymentArtifact } from '../src/domain/deployment.js'
 import { createTarball } from './tar-portable.js'
 
@@ -31,6 +32,32 @@ function writeArtifact(content: string): DeploymentArtifact {
     path,
     version: '1.0.0',
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function intentIdOf(outcome: DeploymentOutcome): string {
+  const data = outcome.data
+  if (!isRecord(data) || typeof data['intentId'] !== 'string') {
+    throw new Error('部署结果里没有 intentId')
+  }
+  return data['intentId']
+}
+
+function first<T>(items: readonly T[]): T {
+  const [item] = items
+  if (item === undefined) throw new Error('部署列表为空')
+  return item
+}
+
+function isIdentity(value: unknown): value is { pid: number; artifactSha256: string } {
+  return (
+    isRecord(value) &&
+    typeof value['pid'] === 'number' &&
+    typeof value['artifactSha256'] === 'string'
+  )
 }
 
 function deploymentRaw(extra: Record<string, unknown> = {}): RawConfig {
@@ -125,7 +152,7 @@ function deploymentRaw(extra: Record<string, unknown> = {}): RawConfig {
         },
       ],
       ...extra,
-    } as never,
+    },
   }
 }
 
@@ -241,7 +268,7 @@ describe('deployment coordinator', () => {
       source: 'owner',
     })
     expect(requested.ok).toBe(true)
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     expect(deployments.detail(intentId)?.intent.state).toBe('awaiting_approval')
 
     const approved = await deployments.approve(intentId)
@@ -264,7 +291,7 @@ describe('deployment coordinator', () => {
       source: 'auto',
     })
     expect(requested.ok).toBe(true)
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     expect(deployments.detail(intentId)?.intent.state).toBe('applied_pending_verify')
   })
 
@@ -276,7 +303,7 @@ describe('deployment coordinator', () => {
       source: 'ops',
     })
     expect(requested).toMatchObject({ ok: false, code: 'preflight_failed' })
-    const intentId = deployments.list()[0]!.intentId
+    const intentId = first(deployments.list()).intentId
     expect(deployments.detail(intentId)?.intent.state).toBe('preflight_failed')
     expect(deployments.detail(intentId)?.attempts[0]?.detail).toContain('独立测试未通过')
   })
@@ -288,13 +315,13 @@ describe('deployment coordinator', () => {
       artifact: ARTIFACT,
       source: 'owner',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     await deployments.approve(intentId)
     const verified = await deployments.verify(intentId)
     expect(verified).toMatchObject({ ok: false, code: 'verify_failed' })
     expect(deployments.detail(intentId)?.intent.state).toBe('verify_failed')
     expect(alerts).toHaveLength(1)
-    expect(alerts[0]?.body.message).toContain('9.9.9')
+    expect(alerts[0]?.body['message']).toContain('9.9.9')
   })
 
   it('rejects, forbids invalid transitions and requires a restore point for data rollback', async () => {
@@ -304,7 +331,7 @@ describe('deployment coordinator', () => {
       artifact: ARTIFACT,
       source: 'owner',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     expect(deployments.reject(intentId, '不需要').ok).toBe(true)
     expect(await deployments.approve(intentId)).toMatchObject({ code: 'invalid_state' })
     expect(deployments.reject('missing', 'x')).toMatchObject({ code: 'not_found' })
@@ -375,7 +402,7 @@ describe('deployment coordinator', () => {
       source: 'evidence',
     })
     expect(requested).toMatchObject({ code: 'preflight_failed' })
-    const attempt = deployments.list()[0]!.intentId
+    const attempt = first(deployments.list()).intentId
     const record = deployments.detail(attempt)?.attempts[0]
     expect(JSON.parse(record?.resultJson ?? '{}')).toMatchObject({
       exitCode: 2,
@@ -394,7 +421,7 @@ describe('deployment coordinator', () => {
       artifact: ARTIFACT,
       source: 'alert-sent',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     await deployments.approve(intentId)
     expect((await deployments.verify(intentId)).ok).toBe(false)
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -428,7 +455,7 @@ describe('deployment coordinator', () => {
       artifact: ARTIFACT,
       source: 'x',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     expect(await deployments.approve(intentId)).toMatchObject({ code: 'tool_failed' })
     expect(deployments.detail(intentId)?.intent.state).toBe('failed')
   })
@@ -486,7 +513,7 @@ describe('deployment coordinator', () => {
             },
           ],
           targets: [{ id: 'owner', toolId: 't', requirementId: 'req-1', approval: 'owner' }],
-        } as never,
+        },
       },
       dir,
     )
@@ -506,7 +533,7 @@ describe('deployment coordinator', () => {
       artifact: ARTIFACT,
       source: 'x',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     expect(await deployments.verify(intentId)).toMatchObject({ code: 'invalid_state' })
     await deployments.approve(intentId)
     expect(await deployments.verify(intentId)).toMatchObject({ code: 'verify_failed' })
@@ -534,13 +561,13 @@ describe('deployment coordinator', () => {
       artifact: ARTIFACT,
       source: 'owner',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     const reloaded = resolveConfig(
       {
         project: 'testproj',
         projectPath: dir,
         recordsRoot: join(dir, '.forgeloop'),
-        deployments: { enabled: true } as never,
+        deployments: { enabled: true },
       },
       dir,
     )
@@ -555,10 +582,7 @@ describe('deployment coordinator', () => {
   })
 
   it('refuses when deployments are disabled or the target is unknown', async () => {
-    const disabled = resolveConfig(
-      { ...deploymentRaw(), deployments: { enabled: false } as never },
-      dir,
-    )
+    const disabled = resolveConfig({ ...deploymentRaw(), deployments: { enabled: false } }, dir)
     const deployments = new Deployments({
       config: disabled,
       store: repo.deploymentStore,
@@ -582,7 +606,7 @@ describe('deployment coordinator', () => {
       source: 'unbound-source',
     })
     expect(requested.ok).toBe(true)
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     expect(deployments.detail(intentId)?.intent.requirementId).toBe('req-9')
     expect(deployments.detail(intentId)?.intent.state).toBe('awaiting_approval')
   })
@@ -604,7 +628,7 @@ describe('deployment verify timeout', () => {
       artifact: ARTIFACT,
       source: 'owner',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     await deployments.approve(intentId)
     expect(deployments.detail(intentId)?.intent.state).toBe('applied_pending_verify')
 
@@ -615,7 +639,7 @@ describe('deployment verify timeout', () => {
     expect(deployments.expireStale()).toBe(1)
     expect(deployments.detail(intentId)?.intent.state).toBe('verify_failed')
     expect(alerts).toHaveLength(1)
-    expect(alerts[0]?.body.message).toContain('未完成核对')
+    expect(alerts[0]?.body['message']).toContain('未完成核对')
   })
 
   it('does nothing when deployments are disabled or already verified', async () => {
@@ -626,7 +650,7 @@ describe('deployment verify timeout', () => {
       artifact: ARTIFACT,
       source: 'owner',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     await deployments.approve(intentId)
     await deployments.verify(intentId)
     now = '2026-11-03T12:00:00.000Z'
@@ -639,7 +663,7 @@ describe('deployment verify timeout', () => {
           project: 'testproj',
           projectPath: dir,
           recordsRoot: join(dir, '.forgeloop'),
-          deployments: { enabled: false } as never,
+          deployments: { enabled: false },
         },
         dir,
       ),
@@ -651,17 +675,18 @@ describe('deployment verify timeout', () => {
   })
 
   it('rejects a running process that started before the install or exposes no start time', async () => {
-    for (const [targetId, expected] of [
+    const staleCases = [
       ['stale-process', '启动时间早于本次安装'],
       ['no-started-at', '未提供运行进程启动时间'],
-    ] as const) {
+    ] satisfies ReadonlyArray<readonly [string, string]>
+    for (const [targetId, expected] of staleCases) {
       const deployments = build()
       const requested = await deployments.request({
         targetId,
         artifact: ARTIFACT,
         source: `freshness-${targetId}`,
       })
-      const intentId = (requested.data as { intentId: string }).intentId
+      const intentId = intentIdOf(requested)
       await deployments.approve(intentId)
       const verified = await deployments.verify(intentId)
       expect(verified.ok).toBe(false)
@@ -671,18 +696,19 @@ describe('deployment verify timeout', () => {
   })
 
   it('fails verification when installed or running identity does not match', async () => {
-    for (const [targetId, expected] of [
+    const identityCases = [
       ['wrong-install', '已安装制品摘要'],
       ['old-running', '运行中制品摘要'],
       ['no-identity', '未提供'],
-    ] as const) {
+    ] satisfies ReadonlyArray<readonly [string, string]>
+    for (const [targetId, expected] of identityCases) {
       const deployments = build()
       const requested = await deployments.request({
         targetId,
         artifact: ARTIFACT,
         source: `identity-${targetId}`,
       })
-      const intentId = (requested.data as { intentId: string }).intentId
+      const intentId = intentIdOf(requested)
       await deployments.approve(intentId)
       const verified = await deployments.verify(intentId)
       expect(verified.ok).toBe(false)
@@ -771,6 +797,7 @@ describe('deployment approval revalidation', () => {
       reviewSha256: 'r'.repeat(64),
       acceptance: '存在',
       authorizationSource: 'test',
+      baselineCommit: '',
       recordedAt: '2026-11-05T09:02:30.000Z',
     })
     repo.recordCandidateBuild({
@@ -848,7 +875,7 @@ describe('deployment approval revalidation', () => {
       source: 'owner-g1',
     })
     expect(requested.ok).toBe(true)
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     expect(deployments.detail(intentId)?.intent.state).toBe('awaiting_approval')
 
     repo.recordStop({
@@ -876,7 +903,7 @@ describe('deployment approval revalidation', () => {
       artifact: ARTIFACT,
       source: 'owner-resume',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     repo.recordStop({
       requirementId: REQ,
       requestedBy: 'owner',
@@ -904,7 +931,7 @@ describe('deployment approval revalidation', () => {
       artifact: ARTIFACT,
       source: 'owner-drift',
     })
-    const intentId = (first.data as { intentId: string }).intentId
+    const intentId = intentIdOf(first)
 
     // 需求版本变化：准入/任务包绑定的版本过期，部署必须拒绝。
     repo.appendVersion({
@@ -931,7 +958,7 @@ describe('deployment approval revalidation', () => {
       artifact: ARTIFACT,
       source: 'owner-drift-build',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     repo.recordTaskArtifact({
       requirementId: REQ,
       planVersion: 1,
@@ -941,6 +968,7 @@ describe('deployment approval revalidation', () => {
       reviewSha256: 'r'.repeat(64),
       acceptance: '存在',
       authorizationSource: 'test',
+      baselineCommit: '',
       recordedAt: '2026-11-05T09:02:30.000Z',
     })
     repo.recordCandidateBuild({
@@ -1191,7 +1219,7 @@ createServer((req, res) => {
     const deployments = build()
     const requested = await deployments.request({ targetId: 'real', artifact, source: 'interrupt' })
     expect(requested.ok, requested.message).toBe(true)
-    const firstId = (requested.data as { intentId: string }).intentId
+    const firstId = intentIdOf(requested)
     await deployments.approve(firstId)
     expect((await deployments.verify(firstId)).ok).toBe(true)
 
@@ -1274,7 +1302,7 @@ createServer((req, res) => {
       source: 'real-install',
     })
     expect(requested.ok, requested.message).toBe(true)
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     const approved = await deployments.approve(intentId)
     expect(approved.ok, approved.message).toBe(true)
     const verified = await deployments.verify(intentId)
@@ -1283,10 +1311,9 @@ createServer((req, res) => {
 
     // 运行进程自己报告的 pid 与介质摘要，不是安装工具的自述。
     const port = Number(readFileSync(join(targetDir, 'port'), 'utf8').trim())
-    const identity = (await (await fetch(`http://127.0.0.1:${port}/identity`)).json()) as {
-      pid: number
-      artifactSha256: string
-    }
+    const fetched: unknown = await (await fetch(`http://127.0.0.1:${port}/identity`)).json()
+    if (!isIdentity(fetched)) throw new Error('身份接口返回不可用')
+    const identity = fetched
     const toolPid = Number(readFileSync(join(targetDir, 'process.pid'), 'utf8').trim())
     expect(identity.pid).toBe(toolPid)
     expect(identity.artifactSha256).toBe(artifact.sha256)

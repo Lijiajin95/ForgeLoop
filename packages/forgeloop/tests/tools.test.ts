@@ -59,7 +59,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-async function submitRequirement(text = '工具面测试'): string {
+async function submitRequirement(text = '工具面测试'): Promise<string> {
   const submitted = await runtime.submit({ text, by: 'owner', source: 'test' })
   return (submitted.data as { reqId: string }).reqId
 }
@@ -252,10 +252,9 @@ describe('tool surface', () => {
     expect(refused.text).toContain('由程序在分析结束时同步')
     expect(refused.text).toContain('business_context')
     for (const path of ['docs/product/LIBRARY/rule.md', 'docs/product/library-index.md']) {
-      expect(await call('forgeloop_write_project_doc', { path, content: 'x' })).toMatchObject({
-        ok: false,
-        text: expect.stringContaining('受控发布'),
-      })
+      const denied = await call('forgeloop_write_project_doc', { path, content: 'x' })
+      expect(denied.ok).toBe(false)
+      expect(denied.text).toContain('受控发布')
     }
     // 大小写不敏感的文件系统上，换个写法也不能绕过。
     expect(
@@ -417,8 +416,8 @@ describe('requirement intake tool', () => {
   })
 
   it('explains the key requirement without a DeepSeek key, and never stores the key', async () => {
-    const saved = process.env.DEEPSEEK_API_KEY
-    delete process.env.DEEPSEEK_API_KEY
+    const saved = process.env['DEEPSEEK_API_KEY']
+    delete process.env['DEEPSEEK_API_KEY']
     try {
       const search = await call('forgeloop_web_search', { query: '本地生活服务' })
       expect(search.ok).toBe(false)
@@ -432,19 +431,19 @@ describe('requirement intake tool', () => {
       expect(tool('forgeloop_web_search').description).toContain('DEEPSEEK_API_KEY')
       expect(tool('forgeloop_web_search').description).toContain('never written into DSH')
       expect(tool('forgeloop_web_fetch').description).toContain('DEEPSEEK_API_KEY')
-      expect(process.env.DEEPSEEK_API_KEY).toBeUndefined()
+      expect(process.env['DEEPSEEK_API_KEY']).toBeUndefined()
     } finally {
-      if (saved !== undefined) process.env.DEEPSEEK_API_KEY = saved
+      if (saved !== undefined) process.env['DEEPSEEK_API_KEY'] = saved
     }
     expect((await call('forgeloop_web_search', {})).text).toContain('query is required')
     expect((await call('forgeloop_web_fetch', {})).text).toContain('url is required')
   })
 
   it('states the key requirement on successful calls and keeps the key out of the result', async () => {
-    const savedKey = process.env.DEEPSEEK_API_KEY
-    const savedBase = process.env.FORGELOOP_WEB_BASE_URL
-    process.env.DEEPSEEK_API_KEY = 'tool-test-key'
-    process.env.FORGELOOP_WEB_BASE_URL = 'http://127.0.0.1:9'
+    const savedKey = process.env['DEEPSEEK_API_KEY']
+    const savedBase = process.env['FORGELOOP_WEB_BASE_URL']
+    process.env['DEEPSEEK_API_KEY'] = 'tool-test-key'
+    process.env['FORGELOOP_WEB_BASE_URL'] = 'http://127.0.0.1:9'
     const answer = {
       results: [
         {
@@ -470,13 +469,13 @@ describe('requirement intake tool', () => {
       expect(search.text).toContain('DEEPSEEK_API_KEY')
       expect(search.text).not.toContain('tool-test-key')
       expect(JSON.stringify(search.data)).not.toContain('tool-test-key')
-      expect(process.env.DEEPSEEK_API_KEY).toBe('tool-test-key')
+      expect(process.env['DEEPSEEK_API_KEY']).toBe('tool-test-key')
     } finally {
       vi.unstubAllGlobals()
-      if (savedKey === undefined) delete process.env.DEEPSEEK_API_KEY
-      else process.env.DEEPSEEK_API_KEY = savedKey
-      if (savedBase === undefined) delete process.env.FORGELOOP_WEB_BASE_URL
-      else process.env.FORGELOOP_WEB_BASE_URL = savedBase
+      if (savedKey === undefined) delete process.env['DEEPSEEK_API_KEY']
+      else process.env['DEEPSEEK_API_KEY'] = savedKey
+      if (savedBase === undefined) delete process.env['FORGELOOP_WEB_BASE_URL']
+      else process.env['FORGELOOP_WEB_BASE_URL'] = savedBase
     }
   })
 
@@ -537,10 +536,10 @@ describe('requirement intake tool', () => {
   })
 
   it('formats search fallbacks and fetches pages with and without a title', async () => {
-    const savedKey = process.env.DEEPSEEK_API_KEY
-    const savedBase = process.env.FORGELOOP_WEB_BASE_URL
-    process.env.DEEPSEEK_API_KEY = 'tool-test-key'
-    process.env.FORGELOOP_WEB_BASE_URL = 'http://127.0.0.1:9'
+    const savedKey = process.env['DEEPSEEK_API_KEY']
+    const savedBase = process.env['FORGELOOP_WEB_BASE_URL']
+    process.env['DEEPSEEK_API_KEY'] = 'tool-test-key'
+    process.env['FORGELOOP_WEB_BASE_URL'] = 'http://127.0.0.1:9'
     const responses = [
       { results: [{ url: 'https://example.com/a', snippet: '片段摘要' }] },
       { results: [{ url: 'https://example.com/b', title: '有标题' }] },
@@ -568,18 +567,18 @@ describe('requirement intake tool', () => {
       expect(long.text).toContain('内容超过 20000 字符已截断')
     } finally {
       vi.unstubAllGlobals()
-      if (savedKey === undefined) delete process.env.DEEPSEEK_API_KEY
-      else process.env.DEEPSEEK_API_KEY = savedKey
-      if (savedBase === undefined) delete process.env.FORGELOOP_WEB_BASE_URL
-      else process.env.FORGELOOP_WEB_BASE_URL = savedBase
+      if (savedKey === undefined) delete process.env['DEEPSEEK_API_KEY']
+      else process.env['DEEPSEEK_API_KEY'] = savedKey
+      if (savedBase === undefined) delete process.env['FORGELOOP_WEB_BASE_URL']
+      else process.env['FORGELOOP_WEB_BASE_URL'] = savedBase
     }
   })
 
   it('reports a failed page fetch without a page payload', async () => {
-    const savedKey = process.env.DEEPSEEK_API_KEY
-    const savedBase = process.env.FORGELOOP_WEB_BASE_URL
-    process.env.DEEPSEEK_API_KEY = 'tool-test-key'
-    process.env.FORGELOOP_WEB_BASE_URL = 'http://127.0.0.1:9'
+    const savedKey = process.env['DEEPSEEK_API_KEY']
+    const savedBase = process.env['FORGELOOP_WEB_BASE_URL']
+    process.env['DEEPSEEK_API_KEY'] = 'tool-test-key'
+    process.env['FORGELOOP_WEB_BASE_URL'] = 'http://127.0.0.1:9'
     vi.stubGlobal('fetch', async () => ({
       ok: false,
       status: 500,
@@ -591,10 +590,10 @@ describe('requirement intake tool', () => {
       expect(outcome.text).toContain('HTTP 500')
     } finally {
       vi.unstubAllGlobals()
-      if (savedKey === undefined) delete process.env.DEEPSEEK_API_KEY
-      else process.env.DEEPSEEK_API_KEY = savedKey
-      if (savedBase === undefined) delete process.env.FORGELOOP_WEB_BASE_URL
-      else process.env.FORGELOOP_WEB_BASE_URL = savedBase
+      if (savedKey === undefined) delete process.env['DEEPSEEK_API_KEY']
+      else process.env['DEEPSEEK_API_KEY'] = savedKey
+      if (savedBase === undefined) delete process.env['FORGELOOP_WEB_BASE_URL']
+      else process.env['FORGELOOP_WEB_BASE_URL'] = savedBase
     }
   })
 })

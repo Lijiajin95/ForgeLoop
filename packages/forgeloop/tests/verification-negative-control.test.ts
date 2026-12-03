@@ -9,30 +9,36 @@ import type {
 } from '../src/domain/verification.js'
 
 const artifact: VerificationArtifact = {
-  snapshotCommit: 'c'.repeat(40),
-  workspaceSha256: 'w'.repeat(64),
-  candidateSha256: 'k'.repeat(64),
   requirementVersion: 1,
-  planVersion: 1,
+  analysisVersion: 1,
+  candidateSha256: 'k'.repeat(64),
+  workspace: '/tmp/demo-workspace',
 }
 
 const environment: VerificationEnvironment = {
-  project: 'demo',
-  node: 'v24',
   platform: 'linux',
-  cwd: '/tmp/demo',
+  nodeVersion: 'v24',
+  startedAt: '2026-11-08T03:59:00.000Z',
 }
 
 function positive(label: string, expectedOutput = 'ok'): VerificationCheckPlan {
-  return { label, argv: ['node', '-e', '0'], expectedOutput, expectFailure: false, required: true }
+  return { label, argv: ['node', '-e', '0'], expectedOutput, expectFailure: false }
 }
 
 function negative(label: string, expectedOutput = ''): VerificationCheckPlan {
-  return { label, argv: ['node', '-e', '1'], expectedOutput, expectFailure: true, required: true }
+  return { label, argv: ['node', '-e', '1'], expectedOutput, expectFailure: true }
 }
 
 function run(overrides: Partial<VerificationCheckRun> & { label: string }): VerificationCheckRun {
-  return { exitCode: 0, timedOut: false, aborted: false, output: 'ok', durationMs: 1, ...overrides }
+  return {
+    argv: ['node', '-e', '0'],
+    exitCode: 0,
+    timedOut: false,
+    aborted: false,
+    output: 'ok',
+    durationMs: 1,
+    ...overrides,
+  }
 }
 
 function plan(checks: VerificationCheckPlan[]): VerificationPlan {

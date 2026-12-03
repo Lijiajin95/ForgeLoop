@@ -10,8 +10,8 @@ let originalInstallDir: string | undefined
 afterEach(() => {
   vi.resetModules()
   if (originalArgv) process.argv[1] = originalArgv
-  if (originalInstallDir === undefined) delete process.env.DSH_INSTALL_DIR
-  else process.env.DSH_INSTALL_DIR = originalInstallDir
+  if (originalInstallDir === undefined) delete process.env['DSH_INSTALL_DIR']
+  else process.env['DSH_INSTALL_DIR'] = originalInstallDir
   originalInstallDir = undefined
   if (dir) rmSync(dir, { recursive: true, force: true })
   dir = ''
@@ -22,8 +22,8 @@ afterEach(() => {
 describe('host session append record', () => {
   it('uses the DSH appendPluginRecord when the host module resolves', async () => {
     dir = mkdtempSync(join(tmpdir(), 'forgeloop-events-'))
-    originalInstallDir = process.env.DSH_INSTALL_DIR
-    delete process.env.DSH_INSTALL_DIR
+    originalInstallDir = process.env['DSH_INSTALL_DIR']
+    delete process.env['DSH_INSTALL_DIR']
     originalArgv = process.argv[1] ?? ''
     const entry = join(dir, 'entry.mjs')
     writeFileSync(entry, '', 'utf8')
@@ -55,7 +55,7 @@ describe('host session append record', () => {
 
   it('falls back to session.append when the host entry is unknown', async () => {
     originalArgv = process.argv[1] ?? ''
-    delete process.argv[1]
+    process.argv.splice(1, 1)
     vi.resetModules()
     const events = await import('../src/session/events.js')
     const appended: unknown[] = []
@@ -67,8 +67,8 @@ describe('host session append record', () => {
 
   it('ignores a host module that does not export appendPluginRecord', async () => {
     dir = mkdtempSync(join(tmpdir(), 'forgeloop-events-'))
-    originalInstallDir = process.env.DSH_INSTALL_DIR
-    delete process.env.DSH_INSTALL_DIR
+    originalInstallDir = process.env['DSH_INSTALL_DIR']
+    delete process.env['DSH_INSTALL_DIR']
     originalArgv = process.argv[1] ?? ''
     const entry = join(dir, 'entry.mjs')
     writeFileSync(entry, '', 'utf8')
@@ -159,22 +159,22 @@ describe('host appender guards', () => {
   it('returns no appender when the entry is missing or outside the DSH installation', async () => {
     const { resolveHostSessionAppender } = await import('../src/session/host-appender.js')
     const originalArgv = process.argv[1]
-    const originalInstall = process.env.DSH_INSTALL_DIR
+    const originalInstall = process.env['DSH_INSTALL_DIR']
     const root = mkdtempSync(join(tmpdir(), 'forgeloop-guard-'))
     try {
       const install = join(root, 'install')
       mkdirSync(install)
-      process.env.DSH_INSTALL_DIR = install
+      process.env['DSH_INSTALL_DIR'] = install
       process.argv[1] = join(root, 'entry.mjs')
       writeFileSync(process.argv[1], '', 'utf8')
       expect(await resolveHostSessionAppender()).toBeUndefined()
       process.argv[1] = join(root, 'missing-entry.mjs')
       expect(await resolveHostSessionAppender()).toBeUndefined()
     } finally {
-      if (originalArgv === undefined) delete process.argv[1]
+      if (originalArgv === undefined) process.argv.splice(1, 1)
       else process.argv[1] = originalArgv
-      if (originalInstall === undefined) delete process.env.DSH_INSTALL_DIR
-      else process.env.DSH_INSTALL_DIR = originalInstall
+      if (originalInstall === undefined) delete process.env['DSH_INSTALL_DIR']
+      else process.env['DSH_INSTALL_DIR'] = originalInstall
       rmSync(root, { recursive: true, force: true })
     }
   })

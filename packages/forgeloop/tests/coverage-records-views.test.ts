@@ -16,8 +16,9 @@ import { candidateIdentityOf } from '../src/domain/delivery.js'
 import { AWAITING_CLARIFICATION } from '../src/domain/status.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type { RequirementAnalysis } from '../src/domain/requirement.js'
-import type { VerificationRecord } from '../src/records/rows.js'
+import type { BusinessReviewRecord, VerificationRecord } from '../src/records/rows.js'
 import type { Requirement } from '../src/domain/requirement.js'
+import type { BusinessPoint } from '../src/domain/spec.js'
 
 /**
  * 记录层验证尝试与运行时视图的补充行为测试。
@@ -359,6 +360,7 @@ function seedDeliverable(
       reviewSha256: `r${index}`.repeat(32),
       acceptance: `${taskId} 可观察`,
       authorizationSource: 'test',
+      baselineCommit,
       recordedAt: '2026-11-01T01:10:00.000Z',
     })
     if (baselineCommit) {
@@ -427,12 +429,39 @@ function seedAcceptRequirement(): void {
 
 type StubRepository = Record<string, unknown>
 
+function isRepositoryStub(value: unknown): value is Repository {
+  return typeof value === 'object' && value !== null
+}
+
 function stubRepository(overrides: StubRepository): Repository {
-  return overrides as unknown as Repository
+  if (!isRepositoryStub(overrides)) throw new Error('仓储桩必须是对象')
+  return overrides
+}
+
+function required<T>(value: T | null, label: string): T {
+  if (value === null) throw new Error(`${label} 未写入`)
+  return value
+}
+
+function businessReviewRecord(overrides: Partial<BusinessReviewRecord> = {}): BusinessReviewRecord {
+  return {
+    requirementId: ACCEPT_REQ,
+    planVersion: 1,
+    candidateSha256: '',
+    requirementVersion: 1,
+    verificationSha256: '',
+    verdict: 'pass',
+    reportJson: '{}',
+    reportPath: '/tmp/review.json',
+    reportSha256: 's'.repeat(64),
+    sessionId: 'review-session',
+    reviewedAt: '2026-11-01T01:30:00.000Z',
+    ...overrides,
+  }
 }
 
 describe('acceptance binding evidence', () => {
-  it('returns no fingerprints before any candidate build exists', () => {
+  it('returns no fingerprints before a candidate build exists', () => {
     seedAcceptRequirement()
     expect(expectedAcceptanceFingerprints(repository, ACCEPT_REQ, ARTIFACT_SHA)).toEqual([])
   })
@@ -463,10 +492,10 @@ describe('acceptance binding evidence', () => {
     expect(plan).not.toBeNull()
     expect(() =>
       buildAcceptanceBinding({
-        plan: plan!,
+        plan: required(plan, '任务计划'),
         artifacts: repository.taskArtifacts(ACCEPT_REQ, 1),
         verification: verificationRecord({ requirementId: ACCEPT_REQ }),
-        businessReview: { reportSha256: 's'.repeat(64) } as never,
+        businessReview: businessReviewRecord(),
         candidateSha256: 'c'.repeat(64),
       }),
     ).toThrow(new RuleViolationError('任务 t2 缺少交付产物'))
@@ -514,28 +543,34 @@ describe('acceptance binding evidence', () => {
     expect(expectedAcceptanceFingerprints(repository, ACCEPT_REQ, 'a'.repeat(64))).toHaveLength(2)
 
     const binding = buildAcceptanceBinding({
-      plan: repository.taskPlan(ACCEPT_REQ, 1)!,
+      plan: required(repository.taskPlan(ACCEPT_REQ, 1), '任务计划'),
       artifacts: repository.taskArtifacts(ACCEPT_REQ, 1),
-      verification: repository.verificationForCandidate(
-        ACCEPT_REQ,
-        1,
-        candidateIdentityOf({
-          planVersion: 1,
-          requirementVersion: 1,
-          baselineCommit: 'base-commit-1',
-          candidateHashes: ['cand-t1'],
-        }),
-      )!,
-      businessReview: repository.businessReviewForCandidate(
-        ACCEPT_REQ,
-        1,
-        candidateIdentityOf({
-          planVersion: 1,
-          requirementVersion: 1,
-          baselineCommit: 'base-commit-1',
-          candidateHashes: ['cand-t1'],
-        }),
-      )!,
+      verification: required(
+        repository.verificationForCandidate(
+          ACCEPT_REQ,
+          1,
+          candidateIdentityOf({
+            planVersion: 1,
+            requirementVersion: 1,
+            baselineCommit: 'base-commit-1',
+            candidateHashes: ['cand-t1'],
+          }),
+        ),
+        '验证记录',
+      ),
+      businessReview: required(
+        repository.businessReviewForCandidate(
+          ACCEPT_REQ,
+          1,
+          candidateIdentityOf({
+            planVersion: 1,
+            requirementVersion: 1,
+            baselineCommit: 'base-commit-1',
+            candidateHashes: ['cand-t1'],
+          }),
+        ),
+        '业务评审',
+      ),
       artifactSha256: 'artifact-sha',
       candidateSha256: candidateIdentityOf({
         planVersion: 1,
@@ -614,7 +649,7 @@ describe('acceptance binding evidence', () => {
         sessionId: 'review-session',
         reviewedAt: '2026-11-01T01:30:00.000Z',
       }),
-      getRequirement: () => ({ versions: [{}] }) as never,
+      getRequirement: () => ({ versions: [{}] }),
       commitForCandidate: () => null,
     })
 
@@ -730,10 +765,11 @@ describe('pending clarification view', () => {
   })
 
   it('sorts pending clarifications by the latest requirement version time', () => {
-    for (const [reqId, source, now] of [
+    const versions = [
       ['req-older', `dsh-session:${CLARITY_SESSION}:m-old`, '2026-11-01T02:00:00.000Z'],
       ['req-newer', `dsh-session:${CLARITY_SESSION}:m-new`, '2026-11-01T03:00:00.000Z'],
-    ] as const) {
+    ] satisfies ReadonlyArray<readonly [string, string, string]>
+    for (const [reqId, source, now] of versions) {
       submitRequirement(reqId, { source, now })
       seedAnalysis(reqId, { createdAt: now })
       repository.setStatus(reqId, AWAITING_CLARIFICATION)
@@ -756,7 +792,7 @@ describe('pending clarification view', () => {
       versions: [],
       status: AWAITING_CLARIFICATION,
       source: `dsh-session:${CLARITY_SESSION}:m-legacy`,
-    } as unknown as Requirement
+    }
     const stub = stubRepository({
       listRequirements: () => [legacy],
       latestAnalysis: () => ({
@@ -926,15 +962,15 @@ describe('requirement detail extras', () => {
 
   it('diffs a later analysis against its previous version', () => {
     submitRequirement('req-diff', { text: '差异需求' })
-    const point = (id: string, behavior: string) => ({
+    const point = (id: string, behavior: string): BusinessPoint => ({
       id,
-      basis: 'user_requirement' as const,
+      basis: 'user_requirement',
       source: '需求原文',
       actor: '业务用户',
       trigger: '打开页面时',
       behavior,
-      rules: [] as string[],
-      exceptions: { status: 'not_applicable' as const, items: [] as string[], reason: '无' },
+      rules: [],
+      exceptions: { status: 'not_applicable', items: [], reason: '无' },
     })
     repository.recordAnalysis(
       analysisOf('req-diff', 1, 1, {
@@ -956,6 +992,8 @@ describe('requirement detail extras', () => {
             source: '分析推断',
             impact: '影响范围一',
             needsConfirmation: false,
+            testMethod: '历史订单抽样核对',
+            successThreshold: '抽样 20 单全部符合假设',
           },
         ],
         clarifications: ['保留的问题', '已解决的问题'],
@@ -996,6 +1034,8 @@ describe('requirement detail extras', () => {
             source: '分析推断',
             impact: '影响范围二',
             needsConfirmation: false,
+            testMethod: '修订后回归核对',
+            successThreshold: '回归用例全部通过',
           },
         ],
         clarifications: ['保留的问题', '新问题'],

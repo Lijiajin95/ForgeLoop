@@ -20,6 +20,143 @@ function translate(key: string): string {
   return key
 }
 
+function requirementView(overrides: Partial<RequirementView>): RequirementView {
+  return { reqId: 'req-1', status: 'draft', version: 1, planVersion: null, ...overrides }
+}
+
+function taskView(overrides: Partial<TaskView>): TaskView {
+  return {
+    taskId: 't1',
+    reqId: 'req-1',
+    planVersion: 1,
+    state: 'pending',
+    goal: '实现告警',
+    dependsOn: [],
+    files: [],
+    ...overrides,
+  }
+}
+
+function libraryEntry(overrides: Partial<LibraryEntryView>): LibraryEntryView {
+  return { id: 'entry-1', title: '条目', domain: 'domain', ...overrides }
+}
+
+function detailState(overrides: Partial<DetailStateView>): DetailStateView {
+  return { phase: 'ready', data: null, error: '', ...overrides }
+}
+
+function reliabilityGate(
+  status: ReliabilityContract.ReliabilityGate['status'],
+): ReliabilityContract.ReliabilityGate {
+  return {
+    id: status,
+    label: status,
+    status,
+    command: 'npm test',
+    measured: null,
+    unit: '',
+    threshold: null,
+    durationMs: null,
+    at: '2026-12-03T00:00:00.000Z',
+  }
+}
+
+function reliabilityReport(
+  snapshot: Partial<ReliabilityContract.ReliabilitySnapshotView>,
+): ReliabilityContract.ReliabilityReportView {
+  const at = '2026-12-03T00:00:00.000Z'
+  const rate: ReliabilityContract.ReliabilityRateView = { pass: 0, total: 0, rate: null }
+  const ratio: ReliabilityContract.RatioValue = {
+    state: 'no-sample',
+    numerator: 0,
+    denominator: 0,
+    value: null,
+  }
+  const quantile: ReliabilityContract.QuantileValue = {
+    state: 'no-sample',
+    samples: 0,
+    p50Minutes: null,
+    p90Minutes: null,
+  }
+  return {
+    project: 'forgeloop',
+    generatedAt: at,
+    revision: 'abcdef0',
+    measurement: { asOf: at, commit: 'abcdef0', branch: 'main', source: 'snapshot' },
+    window: { key: 'all', from: null, to: at },
+    snapshot: {
+      availability: 'fresh',
+      path: '.forgeloop/reliability.json',
+      generatedAt: at,
+      commit: 'abcdef0',
+      branch: 'main',
+      dirty: false,
+      behindCommits: 0,
+      ageSeconds: 0,
+      packageVersion: '0.1.0',
+      gates: [],
+      tests: null,
+      coverage: null,
+      keyCoverage: null,
+      mutation: null,
+      budgets: null,
+      suppressions: 0,
+      error: '',
+      warnings: [],
+      ...snapshot,
+    },
+    runtime: {
+      verification: rate,
+      firstPassVerification: rate,
+      businessReview: rate,
+      deployment: rate,
+      failureRounds: { total: 0, requirements: 0, perRequirement: null, byStage: {} },
+      tasks: { total: 0, delivered: 0, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
+      ops: { opened: 0, closed: 0, recovered: 0, unresolved: 0, mttrSeconds: null },
+      candidateBuilds: 0,
+      deploymentFailures: [],
+      deploymentIntents: {
+        verified: 0,
+        failed: 0,
+        rolledBack: 0,
+        pending: 0,
+        total: 0,
+        rate,
+        byState: {},
+      },
+      trend: [],
+      recentEvents: [],
+    },
+    history: { samples: [], snapshots: [], sampleLimit: 0, snapshotHistoryLimit: 0 },
+    dev: {
+      definitionVersion: 0,
+      window: { key: 'all', from: null, to: at },
+      previous: null,
+      startup: { state: 'no-sample', started: ratio, waits: quantile, notStarted: [] },
+      commit: { state: 'no-sample', completed: ratio, cycle: quantile, pending: [] },
+      firstPass: { state: 'no-sample', passed: ratio, environmentBlocked: 0, noResult: 0 },
+      manual: {
+        state: 'no-sample',
+        rate: ratio,
+        minutes: null,
+        samples: 0,
+        unknownDuration: 0,
+        requirements: [],
+      },
+    },
+    delivery: {
+      cutoff: at,
+      groups: [],
+      durations: { samples: 0, medianMinutes: null, p90Minutes: null, delivered: [], pending: [] },
+      interventions: { requirements: [], totalRequirements: 0, totalMinutes: 0, unknownCount: 0 },
+    },
+    failureStages: [],
+    dispatch: [],
+    scenarioCoverage: [],
+    warnings: [],
+  }
+}
+
 describe('client value normalization', () => {
   it('keeps only string entries from arrays', () => {
     expect(stringList(['a', 1, null, undefined, true, 'b', { text: 'c' }])).toEqual(['a', 'b'])
@@ -77,16 +214,24 @@ describe('client stage action filtering', () => {
 
 describe('client requirement filters', () => {
   const requirements = [
-    { reqId: 'draft', status: 'draft' },
-    { reqId: 'specified', status: 'specified' },
-    { reqId: 'planned', status: 'plan_proposed' },
-    { reqId: 'blocked', status: 'blocked' },
-    { reqId: 'running', status: 'executing' },
-    { reqId: 'done', status: 'committed' },
-    { reqId: 'cancelled', status: 'cancelled' },
-    { reqId: 'draft-with-issue', status: 'draft' },
+    requirementView({ reqId: 'draft', status: 'draft' }),
+    requirementView({ reqId: 'specified', status: 'specified' }),
+    requirementView({ reqId: 'planned', status: 'plan_proposed' }),
+    requirementView({ reqId: 'blocked', status: 'blocked' }),
+    requirementView({ reqId: 'running', status: 'executing' }),
+    requirementView({ reqId: 'done', status: 'committed' }),
+    requirementView({ reqId: 'cancelled', status: 'cancelled' }),
+    requirementView({ reqId: 'draft-with-issue', status: 'draft' }),
   ]
-  const issues = [{ reqId: 'draft-with-issue' }, { reqId: 'not-required' }]
+  const issues = [
+    {
+      issueId: 'issue-draft-with-issue',
+      reqId: 'draft-with-issue',
+      title: '草稿需要补充输入',
+      severity: 'blocking',
+    },
+    { issueId: 'issue-not-required', reqId: 'not-required', title: '无关问题', severity: 'info' },
+  ]
 
   it('keeps active work without drafts or terminal requirements', () => {
     expect(
@@ -113,7 +258,7 @@ describe('client search scope copy', () => {
   it('asks for the default board limit and honors an explicit limit', () => {
     const calls: Array<{ key: string; params?: Readonly<Record<string, string | number>> }> = []
     const t = (key: string, params?: Readonly<Record<string, string | number>>): string => {
-      calls.push({ key, params })
+      calls.push(params === undefined ? { key } : { key, params })
       return 'scope'
     }
     expect(searchScopeText(t)).toBe('scope')
@@ -135,12 +280,12 @@ describe('client requirement short ids', () => {
 describe('client library type list', () => {
   it('returns distinct non-empty types in sorted order', () => {
     const entries = [
-      { id: 'a', type: 'guide' },
-      { id: 'b', type: 'rule' },
-      { id: 'c', type: 'guide' },
-      { id: 'd', type: '' },
-      { id: 'e' },
-      { id: 'f', type: 'analysis' },
+      libraryEntry({ id: 'a', title: '指南', type: 'guide' }),
+      libraryEntry({ id: 'b', title: '规则', type: 'rule' }),
+      libraryEntry({ id: 'c', title: '指南二', type: 'guide' }),
+      libraryEntry({ id: 'd', title: '空类型', type: '' }),
+      libraryEntry({ id: 'e', title: '无类型' }),
+      libraryEntry({ id: 'f', title: '分析', type: 'analysis' }),
     ]
     expect(libraryTypes(entries)).toEqual(['analysis', 'guide', 'rule'])
     expect(libraryTypes([])).toEqual([])
@@ -168,32 +313,45 @@ describe('client reliability rate tone', () => {
 
 describe('client requirement focus', () => {
   it('prefers requeue and retry actions over the status fallback', () => {
-    expect(requirementFocus(translate, { status: 'executing', actions: ['requeue'] })).toEqual({
+    expect(
+      requirementFocus(translate, requirementView({ status: 'executing', actions: ['requeue'] })),
+    ).toEqual({
       tone: 'warn',
       text: 'focus.requeue',
     })
     expect(
-      requirementFocus(translate, { status: 'analysis_failed', actions: ['retry-analysis'] }),
+      requirementFocus(
+        translate,
+        requirementView({ status: 'analysis_failed', actions: ['retry-analysis'] }),
+      ),
     ).toEqual({ tone: 'warn', text: 'focus.analyze' })
   })
 
   it('falls back to status words when no action is available', () => {
-    expect(requirementFocus(translate, { status: 'accepted', actions: [] })).toEqual({
+    expect(
+      requirementFocus(translate, requirementView({ status: 'accepted', actions: [] })),
+    ).toEqual({
       tone: 'success',
       text: 'focus.accepted',
     })
-    expect(requirementFocus(translate, { status: 'analysis_failed', actions: [] })).toEqual({
+    expect(
+      requirementFocus(translate, requirementView({ status: 'analysis_failed', actions: [] })),
+    ).toEqual({
       tone: 'warn',
       text: 'focus.needsInput',
     })
-    expect(requirementFocus(translate, { status: 'specified', actions: [] })).toEqual({
+    expect(
+      requirementFocus(translate, requirementView({ status: 'specified', actions: [] })),
+    ).toEqual({
       tone: 'idle',
       text: 'focus.running',
     })
   })
 
   it('hides the focus line for cancelled requirements', () => {
-    expect(requirementFocus(translate, { status: 'cancelled', actions: ['cancel'] })).toBeNull()
+    expect(
+      requirementFocus(translate, requirementView({ status: 'cancelled', actions: ['cancel'] })),
+    ).toBeNull()
   })
 })
 
@@ -201,8 +359,11 @@ describe('client reliability verdict', () => {
   it('reports missing or invalid snapshots without inventing a verdict', () => {
     expect(reliabilityVerdict(null)).toEqual({ tone: 'idle', code: 'missing' })
     expect(reliabilityVerdict(undefined)).toEqual({ tone: 'idle', code: 'missing' })
-    expect(reliabilityVerdict({})).toEqual({ tone: 'idle', code: 'missing' })
-    expect(reliabilityVerdict({ snapshot: { availability: 'invalid' } })).toEqual({
+    expect(reliabilityVerdict(reliabilityReport({ availability: 'missing' }))).toEqual({
+      tone: 'idle',
+      code: 'missing',
+    })
+    expect(reliabilityVerdict(reliabilityReport({ availability: 'invalid' }))).toEqual({
       tone: 'error',
       code: 'invalid',
     })
@@ -210,29 +371,57 @@ describe('client reliability verdict', () => {
 
   it('counts every failing gate, test and coverage rule in one verdict', () => {
     expect(
-      reliabilityVerdict({
-        snapshot: {
+      reliabilityVerdict(
+        reliabilityReport({
           availability: 'fresh',
-          gates: [{ status: 'fail' }, { status: 'fail' }, { status: 'pass' }],
-          tests: { failed: 3 },
-          coverage: { lines: 80, branches: 70, thresholds: { lines: 90, branches: 85 } },
-        },
-      }),
+          gates: [reliabilityGate('fail'), reliabilityGate('fail'), reliabilityGate('pass')],
+          tests: {
+            files: null,
+            total: null,
+            passed: null,
+            failed: 3,
+            skipped: null,
+            durationMs: null,
+          },
+          coverage: {
+            lines: 80,
+            statements: 95,
+            functions: 95,
+            branches: 70,
+            thresholds: { lines: 90, statements: 90, functions: 90, branches: 85 },
+            files: [],
+          },
+        }),
+      ),
     ).toEqual({ tone: 'error', code: 'failed', failedGates: 2, failedTests: 3, lowCoverage: 2 })
   })
 
   it('passes only when gates, tests and coverage are all clean', () => {
     expect(
-      reliabilityVerdict({
-        snapshot: {
+      reliabilityVerdict(
+        reliabilityReport({
           availability: 'fresh',
-          gates: [{ status: 'pass' }],
-          tests: { failed: 0 },
-          coverage: { lines: 95, thresholds: { lines: 90 } },
-        },
-      }),
+          gates: [reliabilityGate('pass')],
+          tests: {
+            files: null,
+            total: null,
+            passed: null,
+            failed: 0,
+            skipped: null,
+            durationMs: null,
+          },
+          coverage: {
+            lines: 95,
+            statements: 95,
+            functions: 95,
+            branches: 95,
+            thresholds: { lines: 90, statements: 90, functions: 90, branches: 90 },
+            files: [],
+          },
+        }),
+      ),
     ).toEqual({ tone: 'success', code: 'pass' })
-    expect(reliabilityVerdict({ snapshot: { availability: 'stale', gates: [] } })).toEqual({
+    expect(reliabilityVerdict(reliabilityReport({ availability: 'stale', gates: [] }))).toEqual({
       tone: 'warn',
       code: 'stale',
     })
@@ -241,19 +430,23 @@ describe('client reliability verdict', () => {
 
 describe('client stage statuses', () => {
   it('renders reading and error phases for all three stages', () => {
-    const loading = stageStatuses(translate, { status: 'executing' }, [], {
-      phase: 'loading',
-      data: null,
-    })
+    const loading = stageStatuses(
+      translate,
+      requirementView({ status: 'executing' }),
+      [],
+      detailState({ phase: 'loading', data: null }),
+    )
     expect(loading).toEqual({
       product: { tone: 'idle', label: 'stage.loading' },
       development: { tone: 'idle', label: 'stage.loading' },
       verification: { tone: 'idle', label: 'stage.loading' },
     })
-    const failed = stageStatuses(translate, { status: 'executing' }, [], {
-      phase: 'error',
-      data: null,
-    })
+    const failed = stageStatuses(
+      translate,
+      requirementView({ status: 'executing' }),
+      [],
+      detailState({ phase: 'error', data: null }),
+    )
     expect(failed).toEqual({
       product: { tone: 'error', label: 'wb.error' },
       development: { tone: 'error', label: 'wb.error' },
@@ -262,10 +455,12 @@ describe('client stage statuses', () => {
   })
 
   it('asks for clarification instead of reading an empty product stage', () => {
-    const statuses = stageStatuses(translate, { status: 'awaiting_clarification' }, [], {
-      phase: 'ready',
-      data: {},
-    })
+    const statuses = stageStatuses(
+      translate,
+      requirementView({ status: 'awaiting_clarification' }),
+      [],
+      detailState({ phase: 'ready', data: {} }),
+    )
     expect(statuses.product).toEqual({ tone: 'warn', label: 'stage.product.clarify' })
     expect(statuses.development).toEqual({ tone: 'idle', label: 'stage.dev.planning' })
     expect(statuses.verification).toEqual({ tone: 'idle', label: 'stage.verify.none' })
@@ -274,57 +469,65 @@ describe('client stage statuses', () => {
   it('derives the development tone from delivered, failed and pending tasks', () => {
     const delivered = stageStatuses(
       translate,
-      { status: 'executing' },
-      [{ state: 'delivered' }, { state: 'delivered' }],
-      { phase: 'ready', data: {} },
+      requirementView({ status: 'executing' }),
+      [taskView({ state: 'delivered' }), taskView({ state: 'delivered' })],
+      detailState({ phase: 'ready', data: {} }),
     )
     expect(delivered.development).toEqual({ tone: 'success', label: 'stage.dev.delivered' })
 
     const failed = stageStatuses(
       translate,
-      { status: 'executing' },
-      [{ state: 'delivered' }, { state: 'failed' }],
-      { phase: 'ready', data: {} },
+      requirementView({ status: 'executing' }),
+      [taskView({ state: 'delivered' }), taskView({ state: 'failed' })],
+      detailState({ phase: 'ready', data: {} }),
     )
     expect(failed.development).toEqual({ tone: 'error', label: 'stage.dev.failed' })
 
-    const pending = stageStatuses(translate, { status: 'executing' }, [{ state: 'pending' }], {
-      phase: 'ready',
-      data: {},
-    })
+    const pending = stageStatuses(
+      translate,
+      requirementView({ status: 'executing' }),
+      [taskView({ state: 'pending' })],
+      detailState({ phase: 'ready', data: {} }),
+    )
     expect(pending.development).toEqual({ tone: 'idle', label: 'stage.dev.pending' })
   })
 })
 
 describe('client verification anomaly', () => {
   it('returns nothing without recorded verification activity', () => {
-    expect(verificationAnomaly({ phase: 'ready', data: null })).toBeNull()
-    expect(verificationAnomaly({ phase: 'ready', data: { verificationActivity: [] } })).toBeNull()
+    expect(verificationAnomaly(detailState({ phase: 'ready', data: null }))).toBeNull()
+    expect(
+      verificationAnomaly(detailState({ phase: 'ready', data: { verificationActivity: [] } })),
+    ).toBeNull()
   })
 
   it('keeps unknown failure details empty instead of guessing', () => {
     expect(
-      verificationAnomaly({
-        phase: 'ready',
-        data: { verificationActivity: [{ candidateSha256: 'sha-b' }] },
-      }),
+      verificationAnomaly(
+        detailState({
+          phase: 'ready',
+          data: { verificationActivity: [{ attemptNumber: 1, candidateSha256: 'sha-b' }] },
+        }),
+      ),
     ).toEqual({ blocking: [], failureKind: '', verifiedAt: '' })
   })
 })
 
 describe('client verification scenario rows', () => {
   it('maps recorded scenarios and defaults missing evidence to an empty string', () => {
-    const rows = verificationScenarioRows({
-      phase: 'ready',
-      data: {
-        verification: {
-          scenarios: [
-            { scenario: '核对名称', status: 'pass' },
-            { status: 'fail', evidence: '断言失败' },
-          ],
+    const rows = verificationScenarioRows(
+      detailState({
+        phase: 'ready',
+        data: {
+          verification: {
+            scenarios: [
+              { scenario: '核对名称', status: 'pass' },
+              { status: 'fail', evidence: '断言失败' },
+            ],
+          },
         },
-      },
-    })
+      }),
+    )
     expect(rows).toHaveLength(2)
     expect(rows[0]?.name).toBe('核对名称')
     expect(rows[0]?.evidence).toBe('')
@@ -333,7 +536,9 @@ describe('client verification scenario rows', () => {
   })
 
   it('returns an empty list without verification data', () => {
-    expect(verificationScenarioRows({ phase: 'ready', data: null })).toEqual([])
-    expect(verificationScenarioRows({ phase: 'ready', data: { verification: {} } })).toEqual([])
+    expect(verificationScenarioRows(detailState({ phase: 'ready', data: null }))).toEqual([])
+    expect(
+      verificationScenarioRows(detailState({ phase: 'ready', data: { verification: {} } })),
+    ).toEqual([])
   })
 })

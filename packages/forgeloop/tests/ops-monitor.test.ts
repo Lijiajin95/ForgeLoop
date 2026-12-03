@@ -78,7 +78,7 @@ function diagnosisText(): string {
 
 function monitorText(
   issues: Array<Record<string, unknown>>,
-  status = issues.some((item) => item.severity === 'critical') ? 'critical' : 'degraded',
+  status = issues.some((item) => item['severity'] === 'critical') ? 'critical' : 'degraded',
 ): string {
   return JSON.stringify({
     status: issues.length === 0 ? 'healthy' : status,
@@ -275,10 +275,10 @@ describe('ops active monitoring', () => {
     expect(detail.diagnosis?.proposedAction?.actionId).toBe('restart-web')
 
     expect(received).toHaveLength(1)
-    expect(received[0]?.eventId).toBe(event.eventId)
-    expect(received[0]?.severity).toBe('major')
-    expect(received[0]?.source).toBe('monitor')
-    expect(received[0]?.title).toBe('天工页面响应变慢')
+    expect(received[0]?.['eventId']).toBe(event.eventId)
+    expect(received[0]?.['severity']).toBe('major')
+    expect(received[0]?.['source']).toBe('monitor')
+    expect(received[0]?.['title']).toBe('天工页面响应变慢')
   })
 
   it('merges a repeated issue into the active event without a second event or alert', async () => {
@@ -390,9 +390,9 @@ describe('ops active monitoring', () => {
     expect(event.checkId).toBe('web-health')
     expect(outcome.alerted).toBe(1)
     expect(received).toHaveLength(1)
-    expect(received[0]?.source).toBe('check:web-health')
-    expect(received[0]?.eventId).toBe(event.eventId)
-    expect(received[0]?.title).toContain('检查失败')
+    expect(received[0]?.['source']).toBe('check:web-health')
+    expect(received[0]?.['eventId']).toBe(event.eventId)
+    expect(received[0]?.['title']).toContain('检查失败')
 
     const checkStatus = repository.getMeta('ops_check_last:web-health')
     expect(checkStatus).not.toBeNull()
@@ -413,7 +413,7 @@ describe('ops active monitoring', () => {
   it('records model failure, thrown errors and cancellation without opening events', async () => {
     const failedRunner: AgentLike = {
       async run(request) {
-        return result(request, '', 'failed')
+        return result(request, '', 'error')
       },
     }
     const { ops } = makeOps(opsRaw(), failedRunner)

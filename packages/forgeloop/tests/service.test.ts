@@ -360,7 +360,7 @@ describe('durable coordinator behaviour', () => {
     const requestId = (queued.data as { requestId: string }).requestId
     runtime.repo.claimNextRequest('previous-host', new Date().toISOString())
 
-    const coordinator = new Coordinator({ runtime, pollSeconds: 60, autoAdvance: false })
+    const coordinator = new Coordinator({ runtime, pollSeconds: 60 })
     await coordinator.start()
     const recovered = runtime.repo.request(requestId)
     expect(recovered?.state).toBe('failed')
@@ -400,7 +400,7 @@ describe('durable coordinator behaviour', () => {
       source: 'test',
     })
     const requestId = (queued.data as { requestId: string }).requestId
-    const coordinator = new Coordinator({ runtime, pollSeconds: 60, autoAdvance: false })
+    const coordinator = new Coordinator({ runtime, pollSeconds: 60 })
     await coordinator.start()
     const running = coordinator.kick()
     await new Promise((resolve) => setTimeout(resolve, 100))
@@ -417,12 +417,12 @@ describe('durable coordinator behaviour', () => {
     const submitted = runtime.submit({ text: '锁', by: 'owner', source: 'test' })
     const reqId = (submitted.data as { reqId: string }).reqId
     runtime.requestOperation({ reqId, action: 'analyze', by: 'owner', source: 'test' })
-    const first = new Coordinator({ runtime, pollSeconds: 60, autoAdvance: false })
+    const first = new Coordinator({ runtime, pollSeconds: 60 })
     await first.start()
     expect(first.snapshot().lock.acquired).toBe(true)
 
     const secondRuntime = makeRuntime()
-    const second = new Coordinator({ runtime: secondRuntime, pollSeconds: 60, autoAdvance: false })
+    const second = new Coordinator({ runtime: secondRuntime, pollSeconds: 60 })
     await second.start()
     expect(second.snapshot().lock.acquired).toBe(false)
     expect(second.snapshot().running).toBe(false)
@@ -433,7 +433,7 @@ describe('durable coordinator behaviour', () => {
     )
 
     await first.stop()
-    const third = new Coordinator({ runtime: secondRuntime, pollSeconds: 60, autoAdvance: false })
+    const third = new Coordinator({ runtime: secondRuntime, pollSeconds: 60 })
     await third.start()
     expect(third.snapshot().lock.acquired).toBe(true)
     await third.stop()
@@ -450,7 +450,7 @@ describe('durable coordinator behaviour', () => {
       join(lockDir, 'owner.json'),
       JSON.stringify({ owner: 'dead', pid: 999999, acquiredAt: 'x' }),
     )
-    const coordinator = new Coordinator({ runtime, pollSeconds: 60, autoAdvance: false })
+    const coordinator = new Coordinator({ runtime, pollSeconds: 60 })
     await coordinator.start()
     expect(coordinator.snapshot().lock.acquired).toBe(true)
     void coordinator.stop()
@@ -559,7 +559,7 @@ describe('task retry', () => {
     })
   }
 
-  it('retries a failed task without any recovery confirmation', () => {
+  it('retries a failed task without recovery confirmation', () => {
     const reqId = 'req-retry-unknown'
     seedApprovedPlan(reqId)
     seedFailedRun(reqId, 'a')

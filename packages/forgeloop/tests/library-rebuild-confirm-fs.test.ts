@@ -25,7 +25,6 @@ const { Database } = await import('../src/records/db.js')
 const { LibraryRebuildStore } = await import('../src/records/library-rebuild-store.js')
 const { LibraryRebuildService } = await import('../src/runtime/library-rebuild.js')
 const { loadLibrary } = await import('../src/runtime/library-docs.js')
-const { collectRebuildMaterials } = await import('../src/runtime/library-extract.js')
 
 const NOW = '2026-11-16T10:00:00.000Z'
 
@@ -88,7 +87,6 @@ function setup() {
       }),
     },
     load: loadLibrary,
-    collect: async (projectPath) => await collectRebuildMaterials(projectPath),
     sync: () => undefined,
     now: () => NOW,
   })
@@ -111,9 +109,10 @@ describe('library rebuild confirm write failures', () => {
 
     fsState.failRename = true
     fsState.failRm = true
-    expect((await service.confirm(runId, 'owner-confirm:test')).skipped).toEqual([
-      { id: 'rules.cancel-shipped-order', reason: expect.stringContaining('写入失败') },
-    ])
+    const retried = await service.confirm(runId, 'owner-confirm:test')
+    expect(retried.skipped).toHaveLength(1)
+    expect(retried.skipped[0]?.id).toBe('rules.cancel-shipped-order')
+    expect(retried.skipped[0]?.reason).toContain('写入失败')
     fsState.failRename = false
     fsState.failRm = false
   })

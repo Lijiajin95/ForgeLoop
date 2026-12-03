@@ -59,6 +59,10 @@ function currentMount(): MountState {
   return activeMount
 }
 
+function isStateUpdater(value: unknown): value is (previous: unknown) => unknown {
+  return typeof value === 'function'
+}
+
 function useState(initial: unknown): [unknown, (next: unknown) => void] {
   const mount = currentMount()
   const index = mount.index
@@ -67,7 +71,7 @@ function useState(initial: unknown): [unknown, (next: unknown) => void] {
   const set = (next: unknown): void => {
     const slot = mount.slots[index]
     if (slot === undefined || !mount.alive) return
-    slot.value = typeof next === 'function' ? next(slot.value) : next
+    slot.value = isStateUpdater(next) ? next(slot.value) : next
     mount.render()
   }
   const slot = mount.slots[index]
@@ -111,15 +115,20 @@ function isElementNode(value: unknown): value is ElementNode {
     value !== null &&
     'type' in value &&
     'props' in value &&
+    'children' in value &&
     Array.isArray(value.children)
   )
+}
+
+function isComponent(value: unknown): value is (props: Record<string, unknown>) => unknown {
+  return typeof value === 'function'
 }
 
 /** 递归展开函数组件，得到只有原生元素的渲染树。 */
 function renderVNode(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(renderVNode)
   if (!isElementNode(value)) return value
-  if (typeof value.type === 'function') {
+  if (isComponent(value.type)) {
     return renderVNode(value.type(value.props))
   }
   return { type: value.type, props: value.props, children: value.children.map(renderVNode) }
@@ -197,6 +206,10 @@ interface FakeEvent {
   preventDefault(): void
 }
 
+function isEventHandler(value: unknown): value is (event: FakeEvent) => void {
+  return typeof value === 'function'
+}
+
 function fakeEvent(value = '', detail = 1): FakeEvent {
   const target = { value }
   return {
@@ -210,12 +223,12 @@ function fakeEvent(value = '', detail = 1): FakeEvent {
 
 function click(node: ElementNode, event: FakeEvent = fakeEvent()): void {
   const handler = node.props['onClick']
-  if (typeof handler === 'function') handler(event)
+  if (isEventHandler(handler)) handler(event)
 }
 
 function change(node: ElementNode, value: string): void {
   const handler = node.props['onChange']
-  if (typeof handler === 'function') handler(fakeEvent(value))
+  if (isEventHandler(handler)) handler(fakeEvent(value))
 }
 
 function mountProductPane(props: Record<string, unknown>): MountedPane {
@@ -234,7 +247,7 @@ function mountProductPane(props: Record<string, unknown>): MountedPane {
     mount.index = 0
     activeMount = mount
     try {
-      mount.tree = renderVNode(ProductPane(props))
+      mount.tree = renderVNode({ type: ProductPane, props, children: [] })
     } finally {
       activeMount = null
     }
@@ -508,7 +521,7 @@ interface NavOptions {
   total: number
   selected: string
   selectedParent: string
-  parent?: TopicSpec
+  parent?: TopicSpec | undefined
   onSelect: (topic: string) => void
 }
 
@@ -724,7 +737,7 @@ function createReader(routes: Record<string, ReaderRoute>): ReaderFake {
     try {
       return Promise.resolve(route({ method, body, index }))
     } catch (error) {
-      return Promise.reject(error)
+      return Promise.reject(error instanceof Error ? error : new Error('reader route failed'))
     }
   }
   return {
@@ -787,7 +800,7 @@ function doneStatus(overrides: Record<string, unknown> = {}): Record<string, unk
 
 function doubleClick(node: ElementNode): void {
   const handler = node.props['onDoubleClick']
-  if (typeof handler === 'function') handler(fakeEvent())
+  if (isEventHandler(handler)) handler(fakeEvent())
 }
 
 const productEntries: EntrySpec[] = [
@@ -911,7 +924,7 @@ describe('client product pane', () => {
 
   it('shows the loading placeholder before product data arrives', async () => {
     const reader = createReader({ libraryRebuildStatus: () => doneStatus() })
-    const pane = mountPane({ reader, data: undefined })
+    const pane = mountPane({ reader })
     await settle()
     expect(textOf(firstByClass(pane.tree, 'flb-empty'))).toBe('加载中')
   })

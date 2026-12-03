@@ -28,14 +28,14 @@ if (files.length === 0) {
 
 const runs = Math.max(
   200,
-  Number.isInteger(Number(process.env.FORGELOOP_PROPERTY_RUNS))
-    ? Number(process.env.FORGELOOP_PROPERTY_RUNS)
+  Number.isInteger(Number(process.env['FORGELOOP_PROPERTY_RUNS']))
+    ? Number(process.env['FORGELOOP_PROPERTY_RUNS'])
     : 200,
 )
 const seed =
   group === 'properties'
-    ? process.env.FORGELOOP_PROPERTY_SEED && process.env.FORGELOOP_PROPERTY_SEED !== ''
-      ? process.env.FORGELOOP_PROPERTY_SEED
+    ? process.env['FORGELOOP_PROPERTY_SEED'] && process.env['FORGELOOP_PROPERTY_SEED'] !== ''
+      ? process.env['FORGELOOP_PROPERTY_SEED']
       : String(contract.stability.seed)
     : undefined
 

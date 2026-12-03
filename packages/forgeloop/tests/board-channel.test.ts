@@ -105,7 +105,7 @@ function fakeHost(options: { withFetch?: boolean; agentText?: string } = {}) {
 }
 
 function start(host: ReturnType<typeof fakeHost>) {
-  apply(host.ctx as never, {
+  apply(host.ctx, {
     recordsRoot: join(dir, '.forgeloop'),
     project: 'testproj',
     projectPath: dir,
@@ -404,7 +404,7 @@ describe('web board host wiring', () => {
     expect(detailBody.value.latestPlan.technicalSolution.summary).toContain('工作台')
     expect(detailBody.value.artifacts).toEqual([])
     expect(detailBody.value.progress).toMatchObject({ total: 2, delivered: 0 })
-    expect(detailBody.value.acceptanceRecord.accepted_by).toBe('')
+    expect(detailBody.value.acceptanceRecord['accepted_by']).toBe('')
     // 详情页必须能看到实现前评审结论；没有独立测试时明确为空，而不是伪造“已通过”。
     expect(detailBody.value.planReview).toMatchObject({ verdict: 'pass' })
     expect(detailBody.value.verification).toBeNull()

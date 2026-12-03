@@ -88,7 +88,7 @@ export function verificationSettings(
   target: VerificationTarget,
   shell: NodeJS.ProcessEnv,
 ): VerificationSettings {
-  if (target === 'm0-loop-e2e' && shell.FORGELOOP_M0_REAL_ARTIFACT === '1') {
+  if (target === 'm0-loop-e2e' && shell['FORGELOOP_M0_REAL_ARTIFACT'] === '1') {
     throw new Error('M0 容器验收只使用合成数据，禁止读取生产记录和制品')
   }
   const suite: VerificationSuite = VERIFICATION_TARGETS[target]
@@ -97,13 +97,14 @@ export function verificationSettings(
   }
   const env: Record<string, string> = {}
   const modelHosts: string[] = []
-  const candidate = suite.candidate ? shell.FORGELOOP_CANDIDATE_TARBALL?.trim() : undefined
-  const modelPatch = suite.model === 'either' ? shell.FORGELOOP_TEST_MODEL_PATCH?.trim() : undefined
-  const modelPatchHosts = (shell.FORGELOOP_TEST_MODEL_HOSTS ?? '')
+  const candidate = suite.candidate ? shell['FORGELOOP_CANDIDATE_TARBALL']?.trim() : undefined
+  const modelPatch =
+    suite.model === 'either' ? shell['FORGELOOP_TEST_MODEL_PATCH']?.trim() : undefined
+  const modelPatchHosts = (shell['FORGELOOP_TEST_MODEL_HOSTS'] ?? '')
     .split(',')
     .map((host) => host.trim())
     .filter((host) => host.length > 0)
-  const modelPatchKeyEnv = (shell.FORGELOOP_TEST_MODEL_KEY_ENV ?? '')
+  const modelPatchKeyEnv = (shell['FORGELOOP_TEST_MODEL_KEY_ENV'] ?? '')
     .split(',')
     .map((name) => name.trim())
     .filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name))
@@ -113,9 +114,11 @@ export function verificationSettings(
     if (value !== undefined) env[name] = value
   }
   if (suite.model !== 'none') {
-    const deepseek = shell.FORGELOOP_TEST_DEEPSEEK_API_KEY?.trim()
+    const deepseek = shell['FORGELOOP_TEST_DEEPSEEK_API_KEY']?.trim()
     const qwen =
-      suite.model === 'either' ? shell.FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY?.trim() : undefined
+      suite.model === 'either'
+        ? shell['FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY']?.trim()
+        : undefined
     if (!deepseek && !qwen && !modelPatch) {
       throw new Error(
         '真实模型验收需要 FORGELOOP_TEST_DEEPSEEK_API_KEY、专用 Qwen 测试凭据或 FORGELOOP_TEST_MODEL_PATCH',
@@ -125,11 +128,11 @@ export function verificationSettings(
       throw new Error('此场景使用 Qwen 测试凭据时需要 FORGELOOP_TEST_MODEL_PATCH')
     }
     if (deepseek) {
-      env.DEEPSEEK_API_KEY = deepseek
+      env['DEEPSEEK_API_KEY'] = deepseek
       modelHosts.push('api.deepseek.com')
     }
     if (qwen) {
-      env.QWEN_TOKEN_PLAN_CN_API_KEY = qwen
+      env['QWEN_TOKEN_PLAN_CN_API_KEY'] = qwen
       modelHosts.push(...QWEN_TOKEN_PLAN_CN_HOSTS)
     }
     if (modelPatch) {
@@ -161,7 +164,7 @@ export function requireVerificationContainer(): void {
   if (
     process.platform !== 'linux' ||
     process.getuid?.() === 0 ||
-    process.env.FORGELOOP_VERIFICATION_CONTAINER !== '1' ||
+    process.env['FORGELOOP_VERIFICATION_CONTAINER'] !== '1' ||
     !existsSync('/.dockerenv')
   ) {
     throw new Error(
@@ -171,7 +174,7 @@ export function requireVerificationContainer(): void {
 }
 
 export function verificationCandidate(root: string): { path: string; sha256: string } {
-  const input = process.env.FORGELOOP_CANDIDATE_TARBALL?.trim()
+  const input = process.env['FORGELOOP_CANDIDATE_TARBALL']?.trim()
   const dist = join(root, 'packages', 'forgeloop', 'dist')
   const packed = existsSync(dist)
     ? readdirSync(dist)
@@ -182,7 +185,7 @@ export function verificationCandidate(root: string): { path: string; sha256: str
   const path = input ? resolve(root, input) : packed ? join(dist, packed) : ''
   if (!path || !existsSync(path)) throw new Error('容器内没有可验证的候选 tarball')
   const sha256 = createHash('sha256').update(readFileSync(path)).digest('hex')
-  const expected = process.env.FORGELOOP_CANDIDATE_SHA256
+  const expected = process.env['FORGELOOP_CANDIDATE_SHA256']
   if (expected && expected !== sha256) throw new Error('容器内候选 tarball 摘要与本轮输入不一致')
   return { path, sha256 }
 }

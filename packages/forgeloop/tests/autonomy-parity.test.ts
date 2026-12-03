@@ -9,6 +9,7 @@ import { isAutonomousSuccess, type RequirementFacts } from '../src/domain/m1-sta
 /** 同一组事实分别喂给看板（autonomy）与复算脚本（m1-stats）的判定，口径必须一致。 */
 function facts(deployed: boolean, verification: string, interventions = 0) {
   const scriptFacts: RequirementFacts = {
+    reqId: 'req-parity',
     status: 'committed',
     versions: 1 + interventions,
     grants: 0,

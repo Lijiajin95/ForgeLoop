@@ -197,7 +197,7 @@ export function runVitestFiles(
       ],
       {
         cwd: PKG,
-        env: options.env,
+        ...(options.env === undefined ? {} : { env: options.env }),
         timeoutMs: options.timeoutMsPerFile ?? 600_000,
       },
     )
@@ -249,11 +249,11 @@ function parseVitestJson(path: string): TestCounts | null {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
     const num = (value: unknown): number => (typeof value === 'number' ? value : 0)
     return {
-      files: Array.isArray(raw.testResults) ? raw.testResults.length : 0,
-      total: num(raw.numTotalTests),
-      passed: num(raw.numPassedTests),
-      failed: num(raw.numFailedTests),
-      skipped: num(raw.numPendingTests),
+      files: Array.isArray(raw['testResults']) ? raw['testResults'].length : 0,
+      total: num(raw['numTotalTests']),
+      passed: num(raw['numPassedTests']),
+      failed: num(raw['numFailedTests']),
+      skipped: num(raw['numPendingTests']),
     }
   } catch {
     return null

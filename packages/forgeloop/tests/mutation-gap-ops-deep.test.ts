@@ -608,7 +608,7 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
   })
 
   it('keeps an existing impact and escalates only after three diagnosis attempts', async () => {
-    const runner = runnerOf((request) => agentResult(request, '', 'failed'))
+    const runner = runnerOf((request) => agentResult(request, '', 'error'))
     const { ops } = makeOps(runner)
     const eventId = seedEvent({ impact: '历史影响保留' })
     for (let attempt = 1; attempt <= 2; attempt += 1) {

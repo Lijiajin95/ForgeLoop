@@ -72,6 +72,10 @@ function isVNode(value: unknown): value is VNode {
   return Array.isArray(children)
 }
 
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value)
+}
+
 function renderTree(node: unknown): unknown {
   if (Array.isArray(node)) return node.map((child) => renderTree(child))
   if (!isVNode(node)) return node
@@ -111,7 +115,7 @@ function directChildrenByTag(node: unknown, tag: string): VNode[] {
   if (!isVNode(node)) return []
   const children: unknown[] = []
   for (const child of node.children) {
-    if (Array.isArray(child)) children.push(...child)
+    if (isUnknownArray(child)) children.push(...child)
     else children.push(child)
   }
   return children.filter((child): child is VNode => isVNode(child) && child.type === tag)
@@ -129,10 +133,99 @@ function ids(entries: readonly { id: string }[]): string[] {
   return entries.map((entry) => entry.id)
 }
 
+function vnodeOf(node: unknown): VNode {
+  if (!isVNode(node)) throw new Error('expected a rendered element')
+  return node
+}
+
+function isReactModule(value: unknown): value is typeof import('react') {
+  return typeof value === 'object' && value !== null && 'createElement' in value
+}
+
+function fakeReactModule(): typeof import('react') {
+  const module: unknown = fakeReact
+  if (!isReactModule(module)) throw new Error('fake React module must expose createElement')
+  return module
+}
+
+function requirementView(
+  reqId: string,
+  status: string,
+  actions?: readonly string[],
+): RequirementView {
+  return {
+    reqId,
+    status,
+    version: 1,
+    planVersion: null,
+    ...(actions ? { actions } : {}),
+  }
+}
+
+function taskView(
+  taskId: string,
+  overrides: { readonly state?: string; readonly covers?: readonly string[] } = {},
+): TaskView {
+  return {
+    taskId,
+    reqId: 'req-1',
+    planVersion: 1,
+    state: overrides.state ?? 'pending',
+    goal: '',
+    dependsOn: [],
+    files: [],
+    ...(overrides.covers ? { covers: overrides.covers } : {}),
+  }
+}
+
+function tasksInState(...states: readonly string[]): TaskView[] {
+  return states.map((state, index) => taskView(`task-${String(index + 1)}`, { state }))
+}
+
+function issueView(reqId: string): IssueView {
+  return { issueId: `issue-${reqId}`, reqId, title: '', severity: 'attention' }
+}
+
+function libraryEntryView(id: string, domain: string): LibraryEntryView {
+  return { id, title: '', domain }
+}
+
+function acceptanceItem(overrides: {
+  readonly pointIds?: readonly string[]
+  readonly then?: string
+  readonly when?: string
+}): ItemView {
+  return {
+    title: '',
+    status: '',
+    reqId: '',
+    clarifications: [],
+    ...overrides,
+  }
+}
+
+function isReliabilityReport(value: unknown): value is ReliabilityContract.ReliabilityReportView {
+  return typeof value === 'object' && value !== null
+}
+
+function reliabilityReport(value: unknown): ReliabilityContract.ReliabilityReportView {
+  if (!isReliabilityReport(value)) throw new Error('reliability report fixture must be an object')
+  return value
+}
+
+function isDetailState(value: unknown): value is DetailStateView {
+  return typeof value === 'object' && value !== null
+}
+
+function malformedDetail(value: unknown): DetailStateView {
+  if (!isDetailState(value)) throw new Error('detail fixture must be an object')
+  return value
+}
+
 const COVERAGE_THRESHOLDS = { lines: 90, statements: 90, functions: 95, branches: 85 }
 
 beforeAll(() => {
-  initReactRuntime(() => fakeReact)
+  initReactRuntime(() => fakeReactModule())
 })
 
 describe('client value normalization', () => {
@@ -195,16 +288,16 @@ describe('client stage actions', () => {
 
 describe('client requirement filters', () => {
   const requirements = [
-    { reqId: 'draft', status: 'draft' },
-    { reqId: 'specified', status: 'specified' },
-    { reqId: 'planned', status: 'plan_proposed' },
-    { reqId: 'blocked', status: 'blocked' },
-    { reqId: 'running', status: 'executing' },
-    { reqId: 'done', status: 'committed' },
-    { reqId: 'cancelled', status: 'cancelled' },
-    { reqId: 'draft-with-issue', status: 'draft' },
+    requirementView('draft', 'draft'),
+    requirementView('specified', 'specified'),
+    requirementView('planned', 'plan_proposed'),
+    requirementView('blocked', 'blocked'),
+    requirementView('running', 'executing'),
+    requirementView('done', 'committed'),
+    requirementView('cancelled', 'cancelled'),
+    requirementView('draft-with-issue', 'draft'),
   ]
-  const issues = [{ reqId: 'draft-with-issue' }, { reqId: 'not-required' }]
+  const issues = [issueView('draft-with-issue'), issueView('not-required')]
 
   it('keeps active work without drafts or terminal requirements', () => {
     expect(
@@ -227,9 +320,9 @@ describe('client requirement filters', () => {
   })
 
   it('keeps cancelled requirements out of delivered progress and hides their gate warnings', () => {
-    const tasks = [{ taskId: 'task-1' }, { taskId: 'task-2' }]
-    expect(tasksForProgress({ reqId: 'req-1', status: 'executing' }, tasks)).toBe(tasks)
-    expect(tasksForProgress({ reqId: 'req-1', status: 'cancelled' }, tasks)).toEqual([])
+    const tasks = [taskView('task-1'), taskView('task-2')]
+    expect(tasksForProgress(requirementView('req-1', 'executing'), tasks)).toBe(tasks)
+    expect(tasksForProgress(requirementView('req-1', 'cancelled'), tasks)).toEqual([])
     expect(showsLegacyGateWarnings('accepted')).toBe(false)
     expect(showsLegacyGateWarnings('cancelled')).toBe(false)
     expect(showsLegacyGateWarnings('executing')).toBe(true)
@@ -238,7 +331,10 @@ describe('client requirement filters', () => {
 
 describe('client search scope and short ids', () => {
   it('asks for the board limit and honors an explicit limit', () => {
-    const calls: Array<{ key: string; params?: Readonly<Record<string, string | number>> }> = []
+    const calls: Array<{
+      key: string
+      params?: Readonly<Record<string, string | number>> | undefined
+    }> = []
     const record: Translate = (key, params) => {
       calls.push({ key, params })
       return 'scope'
@@ -403,12 +499,12 @@ describe('client library filters', () => {
     ]
     const directory = libraryTopicDirectory(
       [
-        { id: 'e1', domain: 'product-ui' },
-        { id: 'e2', domain: 'product-ui' },
-        { id: 'e3', domain: 'product' },
-        { id: 'e4', domain: 'dev' },
-        { id: 'e5', domain: 'misc' },
-        { id: 'e6', domain: '' },
+        libraryEntryView('e1', 'product-ui'),
+        libraryEntryView('e2', 'product-ui'),
+        libraryEntryView('e3', 'product'),
+        libraryEntryView('e4', 'dev'),
+        libraryEntryView('e5', 'misc'),
+        libraryEntryView('e6', ''),
       ],
       nodes,
     )
@@ -430,10 +526,10 @@ describe('client library filters', () => {
       { id: 'dev', name: '研发' },
     ]
     const scoped = [
-      { id: 'in-product', domain: 'product' },
-      { id: 'in-product-ui', domain: 'product-ui' },
-      { id: 'in-dev', domain: 'dev' },
-      { id: 'outside', domain: 'misc' },
+      libraryEntryView('in-product', 'product'),
+      libraryEntryView('in-product-ui', 'product-ui'),
+      libraryEntryView('in-dev', 'dev'),
+      libraryEntryView('outside', 'misc'),
     ]
     expect(filterLibraryTopic(scoped, nodes, '*')).toBe(scoped)
     expect(ids(filterLibraryTopic(scoped, nodes, ''))).toEqual(['outside'])
@@ -469,88 +565,89 @@ describe('client reliability rate tone', () => {
 
 describe('client requirement focus', () => {
   it('prefers the next action over the status fallback', () => {
-    expect(requirementFocus(translate, { status: 'executing', actions: ['plan'] })).toEqual({
+    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['plan']))).toEqual({
       tone: 'brand',
       text: 'focus.plan',
     })
-    expect(requirementFocus(translate, { status: 'executing', actions: ['approve'] })).toEqual({
-      tone: 'brand',
-      text: 'focus.approve',
-    })
-    expect(requirementFocus(translate, { status: 'executing', actions: ['advance'] })).toEqual({
-      tone: 'brand',
-      text: 'focus.advance',
-    })
-    expect(requirementFocus(translate, { status: 'executing', actions: ['verify'] })).toEqual({
+    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['approve']))).toEqual(
+      { tone: 'brand', text: 'focus.approve' },
+    )
+    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['advance']))).toEqual(
+      { tone: 'brand', text: 'focus.advance' },
+    )
+    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['verify']))).toEqual({
       tone: 'brand',
       text: 'focus.verify',
     })
-    expect(requirementFocus(translate, { status: 'executing', actions: ['deploy'] })).toEqual({
+    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['deploy']))).toEqual({
       tone: 'success',
       text: 'focus.deploy',
     })
-    expect(requirementFocus(translate, { status: 'executing', actions: ['build'] })).toEqual({
+    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['build']))).toEqual({
       tone: 'brand',
       text: 'focus.build',
     })
-    expect(requirementFocus(translate, { status: 'executing', actions: ['requeue'] })).toEqual({
-      tone: 'warn',
-      text: 'focus.requeue',
-    })
+    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['requeue']))).toEqual(
+      { tone: 'warn', text: 'focus.requeue' },
+    )
     expect(
-      requirementFocus(translate, { status: 'analysis_failed', actions: ['retry-analysis'] }),
+      requirementFocus(translate, requirementView('req-1', 'analysis_failed', ['retry-analysis'])),
     ).toEqual({ tone: 'warn', text: 'focus.analyze' })
   })
 
   it('follows the documented action priority', () => {
     expect(
-      requirementFocus(translate, { status: 'blocked', actions: ['requeue', 'verify'] }),
+      requirementFocus(translate, requirementView('req-1', 'blocked', ['requeue', 'verify'])),
     ).toEqual({ tone: 'brand', text: 'focus.verify' })
   })
 
   it('falls back to status words when no action is available', () => {
-    expect(requirementFocus(translate, { status: 'accepted', actions: [] })).toEqual({
+    expect(requirementFocus(translate, requirementView('req-1', 'accepted', []))).toEqual({
       tone: 'success',
       text: 'focus.accepted',
     })
-    expect(requirementFocus(translate, { status: 'committed' })).toEqual({
+    expect(requirementFocus(translate, requirementView('req-1', 'committed'))).toEqual({
       tone: 'success',
       text: 'focus.committed',
     })
-    expect(requirementFocus(translate, { status: 'blocked', actions: [] })).toEqual({
+    expect(requirementFocus(translate, requirementView('req-1', 'blocked', []))).toEqual({
       tone: 'error',
       text: 'focus.blocked',
     })
-    expect(requirementFocus(translate, { status: 'analysis_failed', actions: [] })).toEqual({
+    expect(requirementFocus(translate, requirementView('req-1', 'analysis_failed', []))).toEqual({
       tone: 'warn',
       text: 'focus.needsInput',
     })
-    expect(requirementFocus(translate, { status: 'awaiting_clarification', actions: [] })).toEqual({
+    expect(
+      requirementFocus(translate, requirementView('req-1', 'awaiting_clarification', [])),
+    ).toEqual({
       tone: 'warn',
       text: 'focus.needsInput',
     })
-    expect(requirementFocus(translate, { status: 'executing', actions: [] })).toEqual({
+    expect(requirementFocus(translate, requirementView('req-1', 'executing', []))).toEqual({
       tone: 'idle',
       text: 'focus.running',
     })
   })
 
   it('hides the focus line for cancelled requirements', () => {
-    expect(requirementFocus(translate, { status: 'cancelled', actions: ['plan'] })).toBeNull()
+    expect(requirementFocus(translate, requirementView('req-1', 'cancelled', ['plan']))).toBeNull()
   })
 })
 
 describe('client reliability verdict', () => {
+  const verdictOf = (report: unknown) => reliabilityVerdict(reliabilityReport(report))
+
   it('reports missing or invalid snapshots without inventing a verdict', () => {
     expect(reliabilityVerdict(null)).toEqual({ tone: 'idle', code: 'missing' })
     expect(reliabilityVerdict(undefined)).toEqual({ tone: 'idle', code: 'missing' })
-    expect(reliabilityVerdict({})).toEqual({ tone: 'idle', code: 'missing' })
-    expect(reliabilityVerdict({ snapshot: null })).toEqual({ tone: 'idle', code: 'missing' })
-    expect(reliabilityVerdict({ snapshot: { availability: 'missing', gates: [] } })).toEqual({
+    expect(verdictOf({})).toEqual({ tone: 'idle', code: 'missing' })
+    expect(verdictOf({ snapshot: null })).toEqual({ tone: 'idle', code: 'missing' })
+    expect(verdictOf({ snapshot: { availability: 'missing', gates: [] } })).toEqual({
       tone: 'idle',
       code: 'missing',
     })
-    expect(reliabilityVerdict({ snapshot: { availability: 'invalid', gates: [] } })).toEqual({
+    expect(verdictOf({ snapshot: { availability: 'invalid', gates: [] } })).toEqual({
       tone: 'error',
       code: 'invalid',
     })
@@ -558,7 +655,7 @@ describe('client reliability verdict', () => {
 
   it('counts failing gates, tests and coverage in one verdict', () => {
     expect(
-      reliabilityVerdict({
+      verdictOf({
         snapshot: {
           availability: 'fresh',
           gates: [{ status: 'fail' }, { status: 'pass' }, { status: 'fail' }],
@@ -577,7 +674,7 @@ describe('client reliability verdict', () => {
 
   it('reports failures from tests alone and from coverage alone', () => {
     expect(
-      reliabilityVerdict({
+      verdictOf({
         snapshot: {
           availability: 'fresh',
           gates: [{ status: 'pass' }],
@@ -587,7 +684,7 @@ describe('client reliability verdict', () => {
       }),
     ).toEqual({ tone: 'error', code: 'failed', failedGates: 0, failedTests: 1, lowCoverage: 0 })
     expect(
-      reliabilityVerdict({
+      verdictOf({
         snapshot: {
           availability: 'fresh',
           gates: [],
@@ -606,7 +703,7 @@ describe('client reliability verdict', () => {
 
   it('passes only when gates, tests and coverage are all clean', () => {
     expect(
-      reliabilityVerdict({
+      verdictOf({
         snapshot: {
           availability: 'fresh',
           gates: [{ status: 'pass' }],
@@ -621,7 +718,7 @@ describe('client reliability verdict', () => {
         },
       }),
     ).toEqual({ tone: 'success', code: 'pass' })
-    expect(reliabilityVerdict({ snapshot: { availability: 'stale', gates: [] } })).toEqual({
+    expect(verdictOf({ snapshot: { availability: 'stale', gates: [] } })).toEqual({
       tone: 'warn',
       code: 'stale',
     })
@@ -634,18 +731,18 @@ describe('client business point rows', () => {
       {
         businessPoints: [{ id: 'BP-1', behavior: '导出结果可读' }, { id: 'BP-2' }],
         acceptanceItems: [
-          { pointIds: ['BP-1'], then: 'then-1' },
-          { pointIds: ['BP-1'], when: 'when-1' },
-          { pointIds: ['BP-2'] },
-          { then: 'then-2' },
-          { when: 'when-2' },
-          {},
+          acceptanceItem({ pointIds: ['BP-1'], then: 'then-1' }),
+          acceptanceItem({ pointIds: ['BP-1'], when: 'when-1' }),
+          acceptanceItem({ pointIds: ['BP-2'] }),
+          acceptanceItem({ then: 'then-2' }),
+          acceptanceItem({ when: 'when-2' }),
+          acceptanceItem({}),
         ],
       },
       [
-        { taskId: 'task-1', covers: ['BP-1'] },
-        { taskId: 'task-2' },
-        { taskId: 'task-3', covers: ['BP-2'] },
+        taskView('task-1', { covers: ['BP-1'] }),
+        taskView('task-2'),
+        taskView('task-3', { covers: ['BP-2'] }),
       ],
     )
     expect(result).toEqual({
@@ -664,7 +761,7 @@ describe('client business point rows', () => {
 })
 
 describe('client stage statuses', () => {
-  const requirement = { reqId: 'req-1', status: 'executing' }
+  const requirement = requirementView('req-1', 'executing')
 
   it('shows the reading and error phases for all three stages', () => {
     const idlePhase = stageStatuses(translate, requirement, [], {
@@ -712,7 +809,7 @@ describe('client stage statuses', () => {
 
     const clarify = stageStatuses(
       translate,
-      { reqId: 'req-1', status: 'awaiting_clarification' },
+      requirementView('req-1', 'awaiting_clarification'),
       [],
       { phase: 'ready', data: {}, error: '' },
     )
@@ -720,15 +817,24 @@ describe('client stage statuses', () => {
 
     const attemptFailed = stageStatuses(
       translate,
-      { reqId: 'req-1', status: 'analysis_failed' },
+      requirementView('req-1', 'analysis_failed'),
       [],
-      { phase: 'ready', data: { analysisActivity: [{ outcome: 'failed' }] }, error: '' },
+      {
+        phase: 'ready',
+        data: { analysisActivity: [{ attempt: 1, outcome: 'failed' }] },
+        error: '',
+      },
     )
     expect(attemptFailed.product).toEqual({ tone: 'error', label: 'stage.product.failed' })
 
-    const retried = stageStatuses(translate, { reqId: 'req-1', status: 'analysis_failed' }, [], {
+    const retried = stageStatuses(translate, requirementView('req-1', 'analysis_failed'), [], {
       phase: 'ready',
-      data: { analysisActivity: [{ outcome: 'failed' }, { outcome: 'completed' }] },
+      data: {
+        analysisActivity: [
+          { attempt: 1, outcome: 'failed' },
+          { attempt: 2, outcome: 'completed' },
+        ],
+      },
       error: '',
     })
     expect(retried.product).toEqual({ tone: 'idle', label: 'stage.product.empty' })
@@ -738,8 +844,8 @@ describe('client stage statuses', () => {
     const ready = { phase: 'ready', data: {}, error: '' }
     const cancelled = stageStatuses(
       translate,
-      { reqId: 'req-1', status: 'cancelled' },
-      [{ state: 'delivered' }],
+      requirementView('req-1', 'cancelled'),
+      tasksInState('delivered'),
       ready,
     )
     expect(cancelled.development).toEqual({ tone: 'idle', label: 'stage.dev.cancelled' })
@@ -747,23 +853,18 @@ describe('client stage statuses', () => {
     const delivered = stageStatuses(
       translate,
       requirement,
-      [{ state: 'delivered' }, { state: 'delivered' }],
+      tasksInState('delivered', 'delivered'),
       ready,
     )
     expect(delivered.development).toEqual({ tone: 'success', label: 'stage.dev.delivered' })
 
-    const failed = stageStatuses(
-      translate,
-      requirement,
-      [{ state: 'delivered' }, { state: 'failed' }],
-      ready,
-    )
+    const failed = stageStatuses(translate, requirement, tasksInState('delivered', 'failed'), ready)
     expect(failed.development).toEqual({ tone: 'error', label: 'stage.dev.failed' })
 
     const blocked = stageStatuses(
       translate,
       requirement,
-      [{ state: 'delivered' }, { state: 'blocked' }],
+      tasksInState('delivered', 'blocked'),
       ready,
     )
     expect(blocked.development).toEqual({ tone: 'error', label: 'stage.dev.blocked' })
@@ -771,12 +872,12 @@ describe('client stage statuses', () => {
     const running = stageStatuses(
       translate,
       requirement,
-      [{ state: 'delivered' }, { state: 'running' }],
+      tasksInState('delivered', 'running'),
       ready,
     )
     expect(running.development).toEqual({ tone: 'brand', label: 'stage.dev.running' })
 
-    const pending = stageStatuses(translate, requirement, [{ state: 'pending' }], ready)
+    const pending = stageStatuses(translate, requirement, tasksInState('pending'), ready)
     expect(pending.development).toEqual({ tone: 'idle', label: 'stage.dev.pending' })
   })
 
@@ -826,7 +927,7 @@ describe('client verification anomaly', () => {
         error: '',
         data: {
           verification: { candidateSha256: 'sha-b' },
-          verificationActivity: [{ candidateSha256: 'sha-b' }],
+          verificationActivity: [{ attemptNumber: 1, candidateSha256: 'sha-b' }],
         },
       }),
     ).toBeNull()
@@ -841,6 +942,7 @@ describe('client verification anomaly', () => {
           verification: { candidateSha256: 'sha-current' },
           verificationActivity: [
             {
+              attemptNumber: 1,
               candidateSha256: 'sha-old',
               blocking: ['场景失败'],
               failureKind: 'assertion',
@@ -858,7 +960,7 @@ describe('client verification anomaly', () => {
       verificationAnomaly({
         phase: 'ready',
         error: '',
-        data: { verificationActivity: [{ candidateSha256: 'sha-old' }] },
+        data: { verificationActivity: [{ attemptNumber: 1, candidateSha256: 'sha-old' }] },
       }),
     ).toEqual({ blocking: [], failureKind: '', verifiedAt: '' })
   })
@@ -1008,7 +1110,7 @@ describe('client stage activity', () => {
       StageActivity({
         t: translate,
         stage: 'product',
-        detail: { phase: 'ready', error: '', data: { analysisActivity: null } },
+        detail: malformedDetail({ phase: 'ready', error: '', data: { analysisActivity: null } }),
       }),
     )
     expect(byClass(product, 'flb-stage-activity-empty')).toHaveLength(1)
@@ -1016,7 +1118,11 @@ describe('client stage activity', () => {
       StageActivity({
         t: translate,
         stage: 'verification',
-        detail: { phase: 'ready', error: '', data: { verificationActivity: null } },
+        detail: malformedDetail({
+          phase: 'ready',
+          error: '',
+          data: { verificationActivity: null },
+        }),
       }),
     )
     expect(byClass(verification, 'flb-stage-activity-empty')).toHaveLength(1)
@@ -1042,7 +1148,7 @@ describe('client stage activity', () => {
 
 describe('client analysis attempt row', () => {
   it('renders a failed attempt with detail, tool calls and model', () => {
-    const row = renderTree(
+    const rendered = renderTree(
       AnalysisAttemptRow({
         t: translate,
         attempt: {
@@ -1057,6 +1163,7 @@ describe('client analysis attempt row', () => {
         },
       }),
     )
+    const row = vnodeOf(rendered)
     expect(row?.props['className']).toBe('flb-activity-row')
     expect(row?.props['data-tone']).toBe('error')
     expect(textOf(row)).toContain('第 2 次')
@@ -1072,12 +1179,13 @@ describe('client analysis attempt row', () => {
   })
 
   it('marks stale attempts and omits absent sections', () => {
-    const row = renderTree(
+    const rendered = renderTree(
       AnalysisAttemptRow({
         t: translate,
         attempt: { attempt: 1, requirementVersion: 4, kind: 'revised', outcome: 'stale' },
       }),
     )
+    const row = vnodeOf(rendered)
     expect(row?.props['data-tone']).toBe('warn')
     expect(byClass(row, 'flb-activity-text')).toHaveLength(0)
     expect(byClass(row, 'flb-activity-tools')).toHaveLength(0)
@@ -1090,7 +1198,7 @@ describe('client analysis attempt row', () => {
   it('uses the translated outcome label and skips an empty tool list', () => {
     const translated: Translate = (key, params) =>
       key === 'stage.activity.outcome.passed' ? '通过' : translate(key, params)
-    const row = renderTree(
+    const rendered = renderTree(
       AnalysisAttemptRow({
         t: translated,
         attempt: {
@@ -1102,6 +1210,7 @@ describe('client analysis attempt row', () => {
         },
       }),
     )
+    const row = vnodeOf(rendered)
     expect(row?.props['data-tone']).toBe('success')
     expect(textOf(byClass(row, 'flb-chip')[0])).toBe('通过')
     expect(byClass(row, 'flb-activity-tools')).toHaveLength(0)
@@ -1110,7 +1219,7 @@ describe('client analysis attempt row', () => {
 
 describe('client verification attempt row', () => {
   it('renders a blocked attempt with failure kind, blocking reasons and session', () => {
-    const row = renderTree(
+    const rendered = renderTree(
       VerificationAttemptRow({
         t: translate,
         attempt: {
@@ -1125,6 +1234,7 @@ describe('client verification attempt row', () => {
         },
       }),
     )
+    const row = vnodeOf(rendered)
     expect(row?.props['data-tone']).toBe('error')
     expect(textOf(row)).toContain('第 2 次')
     expect(textOf(row)).toContain('v3')
@@ -1140,12 +1250,13 @@ describe('client verification attempt row', () => {
   })
 
   it('renders a passing attempt without failure details', () => {
-    const row = renderTree(
+    const rendered = renderTree(
       VerificationAttemptRow({
         t: translate,
         attempt: { attemptNumber: 1, planVersion: 1, verdict: 'pass' },
       }),
     )
+    const row = vnodeOf(rendered)
     expect(row?.props['data-tone']).toBe('success')
     expect(textOf(row)).toContain('v1')
     expect(textOf(row)).toContain('—')

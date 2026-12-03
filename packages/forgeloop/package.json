@@ -13,6 +13,7 @@
   "files": [
     "lib",
     "client.js",
+    "client.d.ts",
     "locale/*.json",
     "icon.svg",
     "cordis.patch.yml",
@@ -40,7 +41,7 @@
     "build:client": "node --experimental-strip-types scripts/build-client.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "test": "vitest run",
-    "check": "tsc -p tsconfig.json --noEmit && vitest run",
+    "check": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit && tsc -p ../../tsconfig.tests.json --noEmit && vitest run",
     "candidate": "npm run build && node lib/cli/pack.js",
     "coverage": "vitest run --coverage",
     "test:fast": "vitest run --config vitest.fast.config.ts",
@@ -48,7 +49,8 @@
     "mutation": "stryker run",
     "pretest": "npm run build:client",
     "pretest:coverage": "npm run build:client",
-    "pretest:test:fast": "npm run build:client"
+    "pretest:test:fast": "npm run build:client",
+    "typecheck:tests": "tsc -p ../../tsconfig.tests.json --noEmit"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",

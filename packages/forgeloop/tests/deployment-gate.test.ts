@@ -9,6 +9,7 @@ import { expectedAcceptanceFingerprints } from '../src/runtime/acceptance-bindin
 import { candidateIdentityOf } from '../src/domain/delivery.js'
 import type { DeploymentArtifact } from '../src/domain/deployment.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import type { DeploymentTargetConfig } from '../src/config.js'
 
 let dir = ''
 let database: Database
@@ -29,7 +30,7 @@ function artifact(overrides: Partial<DeploymentArtifact> = {}): DeploymentArtifa
   return { sha256: ARTIFACT, path: TARBALL, version: '1.0.0', ...overrides }
 }
 
-function target(approval: 'owner' | 'auto' = 'owner') {
+function target(approval: 'owner' | 'auto' = 'owner'): DeploymentTargetConfig {
   return {
     id: 'web',
     toolId: 't',
@@ -37,6 +38,7 @@ function target(approval: 'owner' | 'auto' = 'owner') {
     params: {},
     data: { volumes: [], migrations: [] },
     approval,
+    autoDeliver: false,
     rollback: { keep: 1 },
   }
 }
@@ -73,6 +75,7 @@ function seedPlan(): void {
     acceptance: '存在',
     authorizationSource: 'test',
     recordedAt: '2026-11-03T09:40:00.000Z',
+    baselineCommit: '',
   })
 }
 

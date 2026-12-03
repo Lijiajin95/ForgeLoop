@@ -73,36 +73,34 @@ function binding(overrides: Partial<CommitBindingFacts> = {}): CommitBindingFact
   }
 }
 
+function blockedDetail(facts: CommitBindingFacts): string {
+  const decision = commitBindingDecision(facts)
+  if (decision.ok) throw new Error('expected the commit binding to be rejected')
+  return decision.detail
+}
+
 describe('提交写入前的业务复核判定', () => {
   it('同一版本、同一候选且已授权时放行', () => {
     expect(commitBindingDecision(binding()).ok).toBe(true)
   })
 
   it('需求消失、取消、终态或收到停止时拒绝', () => {
-    expect(commitBindingDecision(binding({ requirementExists: false })).detail).toContain('不存在')
-    expect(commitBindingDecision(binding({ status: 'cancelled' })).detail).toContain('已取消')
-    expect(commitBindingDecision(binding({ status: 'committed' })).detail).toContain('终态')
-    expect(commitBindingDecision(binding({ stopped: true })).detail).toContain('停止')
+    expect(blockedDetail(binding({ requirementExists: false }))).toContain('不存在')
+    expect(blockedDetail(binding({ status: 'cancelled' }))).toContain('已取消')
+    expect(blockedDetail(binding({ status: 'committed' }))).toContain('终态')
+    expect(blockedDetail(binding({ stopped: true }))).toContain('停止')
   })
 
   it('版本变化、授权失效、任务包被替换或候选被更新时拒绝', () => {
-    expect(commitBindingDecision(binding({ planRequirementVersion: 1 })).detail).toContain(
-      '需求版本已变化',
-    )
-    expect(commitBindingDecision(binding({ candidateRequirementVersion: 1 })).detail).toContain(
-      '需求版本已变化',
-    )
+    expect(blockedDetail(binding({ planRequirementVersion: 1 }))).toContain('需求版本已变化')
+    expect(blockedDetail(binding({ candidateRequirementVersion: 1 }))).toContain('需求版本已变化')
     expect(
-      commitBindingDecision(
-        binding({ authorizedPlanVersion: null, authorizationDetail: '准入已过期' }),
-      ).detail,
+      blockedDetail(binding({ authorizedPlanVersion: null, authorizationDetail: '准入已过期' })),
     ).toContain('准入已过期')
-    expect(commitBindingDecision(binding({ authorizedPlanVersion: 3 })).detail).toContain(
-      '已被新版本替换',
+    expect(blockedDetail(binding({ authorizedPlanVersion: 3 }))).toContain('已被新版本替换')
+    expect(blockedDetail(binding({ latestCandidateSha256: 'd'.repeat(64) }))).toContain(
+      '已有更新的候选',
     )
-    expect(
-      commitBindingDecision(binding({ latestCandidateSha256: 'd'.repeat(64) })).detail,
-    ).toContain('已有更新的候选')
   })
 })
 

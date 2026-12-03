@@ -7,14 +7,15 @@ import { AdvancePipeline } from '../src/runtime/advance-pipeline.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
-import type { CodeCandidateRecord } from '../src/records/rows.js'
+import type { CandidateFile } from '../src/runtime/integration.js'
+import type { VerificationRecord } from '../src/records/rows.js'
 
 const NOW = '2026-11-03T10:00:00.000Z'
 
 let root = ''
 let config: ForgeLoopConfig
 let requirement: Requirement | null
-let analysis: RequirementAnalysis | null
+let analysis: RequirementAnalysis
 let admission: unknown
 let budget: { limit: number | 'unlimited'; consumedSeconds: number }
 let statuses: Array<[string, string, string?]>
@@ -24,12 +25,15 @@ let artifact: unknown
 let approval: unknown
 let remainingRounds: number
 let authorizedPlanResult:
-  { ok: true; value: { plan: TaskPlan } } | { ok: false; result: { message: string } }
+  | { ok: true; value: { plan: TaskPlan; authorizationSource: string } }
+  | { ok: false; result: { message: string } }
 let verifyResults: Array<{
   state: 'pass' | 'block'
   detail: string
   blocking: string[]
-  verification: unknown
+  verification: VerificationRecord | null
+  failureKind?: string
+  repairRecommended?: boolean
 }>
 let commitResult: { ok: true; commitSha: string } | { ok: false; detail: string }
 let finishThrows: boolean
@@ -74,16 +78,18 @@ function requirementOf(): Requirement {
     reqId: 'req-1',
     project: 'demo',
     status: 'specified',
+    blockedReason: '',
+    versions: [
+      { version: 1, text: '实现改动', createdAt: NOW, revisedBy: 'owner', source: 'test' },
+    ],
     source: 'test',
     submittedBy: 'owner',
-    createdAt: NOW,
-    versions: [{ version: 1, text: '实现改动', at: NOW, revisedBy: 'owner', source: 'test' }],
-  } as never
+  }
 }
 
-function candidate(): CodeCandidateRecord {
+function candidate(): CandidateFile {
   return {
-    requirementId: 'req-1',
+    reqId: 'req-1',
     planVersion: 1,
     candidateVersion: 1,
     candidateSha256: 'c'.repeat(64),
@@ -96,12 +102,29 @@ function candidate(): CodeCandidateRecord {
   }
 }
 
+function verificationRecordOf(verdict: 'pass' | 'block'): VerificationRecord {
+  return {
+    requirementId: 'req-1',
+    planVersion: 1,
+    candidateSha256: 'c'.repeat(64),
+    requirementVersion: 1,
+    workspaceSha256: 'w'.repeat(64),
+    verdict,
+    reportJson: JSON.stringify({ verdict }),
+    reportPath: join(root, 'verification.json'),
+    reportSha256: 'r'.repeat(64),
+    evidenceDir: join(root, 'verification'),
+    sessionId: 'v',
+    verifiedAt: NOW,
+  }
+}
+
 function makePipeline(): AdvancePipeline {
   const repo = {
     getRequirement: () => requirement,
     latestAnalysis: () => analysis,
     setStatus: (reqId: string, status: string, detail?: string) => {
-      statuses.push([reqId, status, detail])
+      statuses.push(detail === undefined ? [reqId, status] : [reqId, status, detail])
     },
     budget: () => budget,
     ensureBudget: () => undefined,
@@ -154,8 +177,12 @@ function makePipeline(): AdvancePipeline {
   return new AdvancePipeline(deps as never)
 }
 
-function continuousInput(input: Parameters<AdvancePipeline['verifyContinuousCandidate']>[0]) {
-  return input
+type ContinuousVerificationInput = Parameters<AdvancePipeline['verifyContinuousCandidate']>[0]
+
+function continuousInput(
+  input: Omit<ContinuousVerificationInput, 'requestId'>,
+): ContinuousVerificationInput {
+  return { requestId: 'req-1', ...input }
 }
 
 beforeEach(() => {
@@ -174,15 +201,14 @@ beforeEach(() => {
   })
   requirement = requirementOf()
   analysis = {
-    reqId: 'req-1',
     analysisVersion: 1,
     requirementVersion: 1,
     goal: '实现改动',
     scenarios: ['完成'],
     acceptanceCriteria: ['通过'],
     clarifications: [],
-    at: NOW,
-  } as never
+    createdAt: NOW,
+  }
   admission = { admissionId: 'admission-1' }
   budget = { limit: 'unlimited', consumedSeconds: 0 }
   statuses = []
@@ -229,7 +255,7 @@ describe('advance pipeline branch boundaries', () => {
     })
 
     admission = { admissionId: 'admission-1' }
-    analysis = { ...analysis, requirementVersion: 0 } as never
+    analysis = { ...analysis, requirementVersion: 0 }
     expect(await pipeline['continuousInputs']('req-1')).toMatchObject({
       ok: false,
       outcome: { detail: '需求说明缺失或已过期' },
@@ -240,7 +266,7 @@ describe('advance pipeline branch boundaries', () => {
       '需求说明缺失或已过期；需要产品 Agent 重新澄清',
     ])
 
-    analysis = { ...analysis, requirementVersion: 1 } as never
+    analysis = { ...analysis, requirementVersion: 1 }
     budget = { limit: 10, consumedSeconds: 10 }
     expect(await pipeline['continuousInputs']('req-1')).toMatchObject({ ok: true })
 
@@ -255,6 +281,7 @@ describe('advance pipeline branch boundaries', () => {
         sessionId: 'session-model',
         reason: '同模块',
         source: 'model',
+        alternatives: [],
       }),
     ).toEqual({
       selectedSessionId: 'session-model',
@@ -265,7 +292,8 @@ describe('advance pipeline branch boundaries', () => {
       pipeline['routingSelection'](null, {
         sessionId: null,
         reason: '新建',
-        source: 'new',
+        source: 'fallback',
+        alternatives: [],
       }),
     ).toMatchObject({ selectedBy: 'orchestrator:new' })
     expect(pipeline['routingSelection'](null, null)).toEqual({
@@ -298,7 +326,7 @@ describe('advance pipeline branch boundaries', () => {
       continuousInput({
         reqId: 'req-1',
         requirement: requirementOf(),
-        analysis: analysis as never,
+        analysis,
         plan,
         candidate: candidate(),
         workspace: root,
@@ -328,14 +356,14 @@ describe('advance pipeline branch boundaries', () => {
         state: 'pass',
         detail: 'ok',
         blocking: [],
-        verification: { verdict: 'pass' },
+        verification: verificationRecordOf('pass'),
       })
     pipeline['commitCandidate'] = () => Promise.resolve({ ok: false, detail: 'not allowed' })
     const outcome = await pipeline['verifyContinuousCandidate'](
       continuousInput({
         reqId: 'req-1',
         requirement: requirementOf(),
-        analysis: analysis as never,
+        analysis,
         plan,
         candidate: candidate(),
         workspace: root,
@@ -373,7 +401,7 @@ describe('advance pipeline branch boundaries', () => {
         state: 'block',
         detail: 'verification failed',
         blocking: ['命令失败'],
-        verification: { verdict: 'block' },
+        verification: verificationRecordOf('block'),
       })
     pipeline['recordVerificationIssue'] = () => ({ issueId: 'issue-1', attempt: 1 }) as never
     pipeline['repairCandidate'] = () => {
@@ -384,7 +412,7 @@ describe('advance pipeline branch boundaries', () => {
       continuousInput({
         reqId: 'req-1',
         requirement: requirementOf(),
-        analysis: analysis as never,
+        analysis,
         plan,
         candidate: candidate(),
         workspace: root,
@@ -404,29 +432,36 @@ describe('advance pipeline branch boundaries', () => {
       }),
     )
     expect(repairs).toBe(1)
-    expect(outcome).toMatchObject({
-      state: 'failed',
-      detail: expect.stringContaining('定向修复未完成'),
-    })
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('定向修复未完成')
     expect(statuses.at(-1)?.[1]).toBe('blocked')
   })
 
   it('repairs a verified defect and re-verifies the new candidate', async () => {
     const pipeline = makePipeline()
     verifyResults = [
-      { state: 'block', detail: 'failed', blocking: ['缺陷'], verification: { verdict: 'block' } },
-      { state: 'pass', detail: 'ok', blocking: [], verification: { verdict: 'pass' } },
+      {
+        state: 'block',
+        detail: 'failed',
+        blocking: ['缺陷'],
+        verification: verificationRecordOf('block'),
+      },
+      { state: 'pass', detail: 'ok', blocking: [], verification: verificationRecordOf('pass') },
     ]
-    pipeline['verifyCandidate'] = () => Promise.resolve(verifyResults.shift() as never)
+    pipeline['verifyCandidate'] = () => {
+      const next = verifyResults.shift()
+      if (next === undefined) throw new Error('没有剩余的验证结果夹具')
+      return Promise.resolve(next)
+    }
     pipeline['recordVerificationIssue'] = () => ({ issueId: 'issue-1', attempt: 1 }) as never
     pipeline['repairCandidate'] = () => Promise.resolve({ ok: true })
-    pipeline['finalizeCandidate'] = () => candidate()
+    pipeline['finalizeCandidate'] = () => Promise.resolve(candidate())
     pipeline['commitCandidate'] = () => Promise.resolve(commitResult)
     const outcome = await pipeline['verifyContinuousCandidate'](
       continuousInput({
         reqId: 'req-1',
         requirement: requirementOf(),
-        analysis: analysis as never,
+        analysis,
         plan,
         candidate: candidate(),
         workspace: root,
@@ -456,7 +491,7 @@ describe('advance pipeline branch boundaries', () => {
         state: 'block',
         detail: 'failed',
         blocking: ['缺陷'],
-        verification: { verdict: 'block' },
+        verification: verificationRecordOf('block'),
       })
     pipeline['recordVerificationIssue'] = () => ({ issueId: 'issue-1', attempt: 1 }) as never
     pipeline['repairCandidate'] = () => Promise.resolve({ ok: false, reason: '没有改动' })
@@ -464,7 +499,7 @@ describe('advance pipeline branch boundaries', () => {
       continuousInput({
         reqId: 'req-1',
         requirement: requirementOf(),
-        analysis: analysis as never,
+        analysis,
         plan,
         candidate: candidate(),
         workspace: root,
@@ -497,7 +532,7 @@ describe('advance pipeline branch boundaries', () => {
         state: 'block',
         detail: 'business failed',
         blocking: ['业务验收未过'],
-        verification: { verdict: 'pass' },
+        verification: verificationRecordOf('pass'),
       })
     pipeline['repairCandidate'] = () =>
       Promise.resolve({ ok: false, reason: '修复回合没有产生可用改动' })
@@ -505,7 +540,7 @@ describe('advance pipeline branch boundaries', () => {
       continuousInput({
         reqId: 'req-1',
         requirement: requirementOf(),
-        analysis: analysis as never,
+        analysis,
         plan,
         candidate: candidate(),
         workspace: root,
@@ -524,10 +559,8 @@ describe('advance pipeline branch boundaries', () => {
         signal: new AbortController().signal,
       }),
     )
-    expect(outcome).toMatchObject({
-      state: 'failed',
-      detail: expect.stringContaining('定向修复未完成'),
-    })
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('定向修复未完成')
   })
 
   it('fails a repair when there is no usable change', async () => {
@@ -538,8 +571,9 @@ describe('advance pipeline branch boundaries', () => {
       candidateSha256: 'c'.repeat(64),
       evidence: { blocking: ['缺陷'] },
     }
-    ;(pipeline as never as { deps: { issues: Record<string, unknown> } }).deps.issues.latestOpen =
-      () => issue
+    ;(pipeline as never as { deps: { issues: Record<string, unknown> } }).deps.issues[
+      'latestOpen'
+    ] = () => issue
     pipeline['repairCandidate'] = () => Promise.resolve({ ok: false, reason: '没有改动' })
     const outcome = await pipeline['repairOpenIssue']({
       reqId: 'req-1',
@@ -555,13 +589,13 @@ describe('advance pipeline branch boundaries', () => {
 
   it('fails development when a fresh workspace cannot restore artifacts', async () => {
     const pipeline = makePipeline()
-    ;(
-      pipeline as never as { deps: { executionDev: Record<string, unknown> } }
-    ).deps.executionDev.restoreDeliveredArtifacts = () => ({ ok: false, reason: 'artifacts lost' })
+    ;(pipeline as never as { deps: { executionDev: Record<string, unknown> } }).deps.executionDev[
+      'restoreDeliveredArtifacts'
+    ] = () => ({ ok: false, reason: 'artifacts lost' })
     const outcome = await pipeline['developUnderVerification']({
       reqId: 'req-1',
       requirement: requirementOf(),
-      analysis: analysis as never,
+      analysis,
       authorizationSource: 'source-1',
       workspaceInfo: {
         workspace: root,
@@ -570,7 +604,8 @@ describe('advance pipeline branch boundaries', () => {
         fresh: true,
       },
       session: { sessionId: 'session-1' } as never,
-      planRef: { plan },
+      requestId: 'req-1',
+      plan,
       verification: {
         session: { sessionId: 'v' },
         sessionId: 'v',
@@ -621,14 +656,14 @@ describe('advance pipeline branch boundaries', () => {
         state: 'block',
         detail: 'business failed',
         blocking: ['业务验收未过'],
-        verification: { verdict: 'pass' },
+        verification: verificationRecordOf('pass'),
       })
     pipeline['repairCandidate'] = () => Promise.resolve({ ok: false, reason: '没有改动' })
     const outcome = await pipeline['verifyContinuousCandidate'](
       continuousInput({
         reqId: 'req-1',
         requirement: requirementOf(),
-        analysis: analysis as never,
+        analysis,
         plan,
         candidate: candidate(),
         workspace: root,

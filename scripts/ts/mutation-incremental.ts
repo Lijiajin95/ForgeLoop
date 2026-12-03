@@ -37,9 +37,11 @@ function argValue(flag: string): string | undefined {
   return index >= 0 ? args[index + 1] : undefined
 }
 const scopeArg = argValue('--scope') ?? 'incremental'
-const baseArg = argValue('--base') ?? process.env.FORGELOOP_BASE ?? ''
-const breakValue = Number(process.env.FORGELOOP_MUTATION_BREAK ?? '')
-const timeoutBudget = resolveMutationTimeoutMinutes(process.env.FORGELOOP_MUTATION_TIMEOUT_MINUTES)
+const baseArg = argValue('--base') ?? process.env['FORGELOOP_BASE'] ?? ''
+const breakValue = Number(process.env['FORGELOOP_MUTATION_BREAK'] ?? '')
+const timeoutBudget = resolveMutationTimeoutMinutes(
+  process.env['FORGELOOP_MUTATION_TIMEOUT_MINUTES'],
+)
 if (!timeoutBudget.ok) {
   console.error(`[mutation-incremental] FORGELOOP_MUTATION_TIMEOUT_MINUTES ${timeoutBudget.error}`)
   process.exit(2)
@@ -174,7 +176,7 @@ const config = {
   reporters: ['clear-text', 'progress', 'json'],
   jsonReporter: { fileName: reportRelative },
   // break 保持仓库门槛；分片脚本之外的入口不得下调。
-  thresholds: { ...(strykerBase.thresholds as Record<string, number>), break: breakThreshold },
+  thresholds: { ...(strykerBase['thresholds'] as Record<string, number>), break: breakThreshold },
 }
 writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
 
@@ -183,7 +185,7 @@ console.log(
 )
 console.log(`[mutation-incremental] mutate:\n  ${mutate.join('\n  ')}`)
 
-const concurrency = process.env.STRYKER_CONCURRENCY
+const concurrency = process.env['STRYKER_CONCURRENCY']
 const strykerArgs = ['run', configPath]
 if (concurrency && /^\d+$/.test(concurrency)) strykerArgs.push('--concurrency', concurrency)
 console.log(

@@ -37,7 +37,7 @@ beforeEach(() => {
   mkdirSync(join(workspaceB, 'docs'), { recursive: true })
   writeFileSync(join(workspaceA, 'docs', 'own.md'), '# A 自有文档\n\nonly-a\n')
   writeFileSync(join(workspaceB, 'docs', 'secret.md'), `# B 私有文档\n\n${MARKER}\n`)
-  process.env.DSH_HOME = join(root, 'dsh-home-b')
+  process.env['DSH_HOME'] = join(root, 'dsh-home-b')
   runtimeA = new ForgeLoopRuntime({ ctx: {}, config: configFor('workspace-a', workspaceA) })
   runtimeB = new ForgeLoopRuntime({ ctx: {}, config: configFor('workspace-b', workspaceB) })
 })
@@ -45,7 +45,7 @@ beforeEach(() => {
 afterEach(() => {
   runtimeA.close()
   runtimeB.close()
-  delete process.env.DSH_HOME
+  delete process.env['DSH_HOME']
 })
 
 function digestOf(path: string): string {

@@ -66,7 +66,14 @@ const plan: VerificationPlan = {
       acceptanceCriterion: '改动可见',
       method: '检查文件',
       required: true,
-      checks: [{ label: 'check-1', argv: ['node', '-e', 'process.exit(0)'], expectedOutput: '' }],
+      checks: [
+        {
+          label: 'check-1',
+          argv: ['node', '-e', 'process.exit(0)'],
+          expectedOutput: '',
+          expectFailure: false,
+        },
+      ],
     },
   ],
 }

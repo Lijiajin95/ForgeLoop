@@ -570,7 +570,7 @@ describe('OpsRuntime views and stats', () => {
 
 describe('OpsRuntime diagnosis failures', () => {
   it('records an incomplete diagnosis and leaves the event open', async () => {
-    const runner = runnerOf((request) => agentResult(request, '', 'failed'))
+    const runner = runnerOf((request) => agentResult(request, '', 'error'))
     const { ops } = makeOps(runner, { checkCommand: FAILING_CHECK })
 
     const outcome = await ops.tick()

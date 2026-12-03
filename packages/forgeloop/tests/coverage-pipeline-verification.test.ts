@@ -16,10 +16,11 @@ import {
   type VerificationPipelineDeps,
 } from '../src/runtime/verification-pipeline.js'
 import { applyDiffFile } from '../src/runtime/diff-apply.js'
-import type { TestRunRequest, TestRunResult, runFormalTest } from '../src/runtime/formal-test.js'
+import type { TestRunRequest, TestRunResult } from '../src/runtime/formal-test.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import { candidateIdentityOf, sha256OfText } from '../src/domain/delivery.js'
+import { asRecord, parseJsonObject } from '../src/domain/json.js'
 import { EXECUTING } from '../src/domain/status.js'
 import type { PlanReview } from '../src/domain/verification.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
@@ -241,7 +242,11 @@ interface SetupOptions {
 }
 
 function setup(options: SetupOptions = {}) {
-  const config = configOf({ worktreePrepareCommand: options.worktreePrepareCommand })
+  const config = configOf(
+    options.worktreePrepareCommand === undefined
+      ? {}
+      : { worktreePrepareCommand: options.worktreePrepareCommand },
+  )
   const plan = options.plan ?? planOf()
 
   if (!repo.getRequirement(REQ_ID)) {
@@ -409,8 +414,8 @@ function setup(options: SetupOptions = {}) {
       charges.push(started)
     },
     runner,
-    formalTest: formalTest as unknown as typeof runFormalTest,
-    ctx: {} as never,
+    formalTest,
+    ctx: {},
     candidateIdentity: identityOf,
     requireAuthorizedPlan: options.authorize ?? (() => ({ ok: true, value: { plan } }) as const),
     applyDiffFile,
@@ -422,6 +427,12 @@ function setup(options: SetupOptions = {}) {
     },
     verificationBaseline: () => baselineOf(),
     remainingFailureRounds: () => options.remainingRounds ?? 2,
+    openBlackBoxSession: async () => {
+      throw new Error('这组用例不经过黑盒验证会话')
+    },
+    verifyCandidateBlackBox: async () => {
+      throw new Error('这组用例不经过黑盒候选验证')
+    },
   }
 
   return {
@@ -506,7 +517,7 @@ describe('executeVerification input gates', () => {
     expect(outcome.detail).toBe('任务 b 缺少交付证据；不能验证')
   })
 
-  it('verifies without any implementation-before review, using the analysis baseline', async () => {
+  it('verifies with no implementation-before review, using the analysis baseline', async () => {
     const built = setup({ planReview: null })
     const outcome = await built.pipeline.executeVerification(REQ_ID, signal)
     expect(outcome.state).toBe('done')
@@ -773,9 +784,8 @@ describe('executeVerification candidate assembly', () => {
     const record = repo.verificationForCandidate(REQ_ID, 1, built.identity())
     expect(record?.verdict).toBe('block')
     expect(existsSync(record!.reportPath)).toBe(true)
-    expect(JSON.parse(readFileSync(record!.reportPath, 'utf8')).summary).toBe(
-      '候选无法在当前基线组装，未执行测试命令',
-    )
+    const report = parseJsonObject(readFileSync(record!.reportPath, 'utf8'))
+    expect(report['summary']).toBe('候选无法在当前基线组装，未执行测试命令')
     expect(repo.failureRounds(REQ_ID)).toHaveLength(1)
     expect(repo.failureRounds(REQ_ID)[0]?.stage).toBe('verification')
     expect(statusOf()).toBe('blocked')
@@ -814,9 +824,8 @@ describe('executeVerification candidate assembly', () => {
     })
     expect(readFileSync(join(dir, 'workspace-prepare.log'), 'utf8')).toContain('exit_code: 0')
     expect(readFileSync(join(dir, 'candidate.diff'), 'utf8')).toBe('')
-    expect(JSON.parse(readFileSync(join(dir, 'candidate.json'), 'utf8')).candidateSha256).toBe(
-      identity,
-    )
+    const candidate = parseJsonObject(readFileSync(join(dir, 'candidate.json'), 'utf8'))
+    expect(candidate['candidateSha256']).toBe(identity)
   })
 })
 
@@ -930,11 +939,12 @@ describe('completeVerification outcomes', () => {
 
     const verification = repo.verification(REQ_ID, 1)
     expect(verification?.verdict).toBe('pass')
-    expect(JSON.parse(verification!.reportJson).commands[0].label).toBe(LABEL)
-    expect(JSON.parse(verification!.reportJson).commands[0].outputTail).toContain(OUTPUT)
-    expect(
-      JSON.parse(verification!.reportJson).candidateIntegrity.ignoredBuildOutputsExcluded,
-    ).toBe(true)
+    const report = parseJsonObject(verification!.reportJson)
+    const commands: unknown = report['commands']
+    const firstCommand = Array.isArray(commands) ? asRecord(commands[0]) : undefined
+    expect(firstCommand?.['label']).toBe(LABEL)
+    expect(firstCommand?.['outputTail']).toContain(OUTPUT)
+    expect(asRecord(report['candidateIntegrity'])?.['ignoredBuildOutputsExcluded']).toBe(true)
     expect(repo.failureRounds(REQ_ID)).toEqual([])
     expect(reqStatus()).toBe(EXECUTING)
 

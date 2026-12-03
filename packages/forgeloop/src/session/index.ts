@@ -197,6 +197,7 @@ export function installSessionSurface(
           continue
         }
       }
+      /* v8 ignore next -- registerBusiness 内部已捕获注册失败，ready 不会 reject */
       await ready.catch(() => undefined)
       await subagentReady.catch(() => undefined)
       await presetDispose?.().catch(() => undefined)

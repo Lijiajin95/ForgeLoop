@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { asRecord, parseJsonObject } from '../src/domain/json.js'
 
 const ROOT = resolve(import.meta.dirname, '../../..')
 const SRC = resolve(ROOT, 'packages/forgeloop/src')
@@ -21,7 +22,9 @@ function printConfig(path: string): Record<string, unknown> {
     cwd: ROOT,
     encoding: 'utf8',
   })
-  return JSON.parse(result.stdout).rules as Record<string, unknown>
+  const rules = asRecord(parseJsonObject(result.stdout)['rules'])
+  if (rules === undefined) throw new Error('eslint --print-config 未返回 rules 对象')
+  return rules
 }
 
 describe('type assertion policy', () => {

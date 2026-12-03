@@ -376,7 +376,7 @@ async function admittedRequirement(): Promise<string> {
 
 beforeEach(async () => {
   // 故障注入只由用例显式开启，避免宿主进程的外部环境变量污染临时夹具。
-  delete process.env.FORGELOOP_FAULT_INJECT
+  delete process.env['FORGELOOP_FAULT_INJECT']
   dir = await makeProject()
   profilesRoot = mkdtempSync(join(tmpdir(), 'forgeloop-profiles-'))
   runtime = makeRuntime()
@@ -434,7 +434,7 @@ describe('candidate build and deployment checks', { timeout: 180_000 }, () => {
       string,
       unknown
     >
-    canonical.candidateSha256 = '0'.repeat(64)
+    canonical['candidateSha256'] = '0'.repeat(64)
     const text = `${JSON.stringify(canonical, null, 2)}\n`
     writeFileSync(verification.reportPath, text, 'utf8')
     runtime.repo.db.handle

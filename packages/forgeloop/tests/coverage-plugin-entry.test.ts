@@ -52,10 +52,10 @@ function host(
     },
   }
   if (options.inject !== false) {
-    ctx.inject = (_deps: readonly string[], callback: (scope: unknown) => void) => {
+    ctx['inject'] = (_deps: readonly string[], callback: (scope: unknown) => void) => {
       const scope: Record<string, unknown> = {}
       if (options.connection !== false) {
-        scope.connection = {
+        scope['connection'] = {
           fetch: {
             register: (route: unknown) => {
               registered.push(route)
@@ -68,7 +68,7 @@ function host(
         }
       }
       if (options.effect !== false) {
-        scope.effect = (callback: () => unknown) => {
+        scope['effect'] = (callback: () => unknown) => {
           const cleanup = callback()
           if (typeof cleanup === 'function') cleanups.push(cleanup as () => Promise<void>)
           return () => undefined

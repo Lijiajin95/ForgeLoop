@@ -97,12 +97,12 @@ describe('CI artifact ingestion', () => {
   it('maps a nightly artifact directory into the snapshot schema', () => {
     const built = buildCiSnapshot({ dir: seedNightly() })
     const snapshot = built.snapshot
-    expect(snapshot.source).toBe('ci')
-    expect((snapshot.git as { head: string }).head).toBe('abc1234def5678')
-    expect((snapshot.ci as { runId: string }).runId).toBe('43132824985')
-    expect((snapshot.ci as { workflow: string }).workflow).toBe('Nightly quality')
+    expect(snapshot['source']).toBe('ci')
+    expect((snapshot['git'] as { head: string }).head).toBe('abc1234def5678')
+    expect((snapshot['ci'] as { runId: string }).runId).toBe('43132824985')
+    expect((snapshot['ci'] as { workflow: string }).workflow).toBe('Nightly quality')
 
-    const gates = snapshot.gates as { id: string; status: string; measured: number | null }[]
+    const gates = snapshot['gates'] as { id: string; status: string; measured: number | null }[]
     const byId = new Map(gates.map((item) => [item.id, item]))
     // 静态门禁不在 artifact 里：标 skipped，不计入通过率，也不伪造为 pass。
     for (const id of [
@@ -120,7 +120,7 @@ describe('CI artifact ingestion', () => {
     expect(byId.get('coverage')).toMatchObject({ status: 'pass', measured: 98.5 })
     expect(byId.get('mutation')).toMatchObject({ status: 'pass', measured: 95.1 })
 
-    const coverage = snapshot.coverage as {
+    const coverage = snapshot['coverage'] as {
       lines: number
       files: { path: string }[]
     }
@@ -129,7 +129,7 @@ describe('CI artifact ingestion', () => {
     expect(coverage.files.map((file) => file.path)).toEqual([
       'packages/forgeloop/src/domain/work.ts',
     ])
-    const mutation = snapshot.mutation as { killed: number; survived: number }
+    const mutation = snapshot['mutation'] as { killed: number; survived: number }
     expect(mutation.killed).toBe(790)
     expect(mutation.survived).toBe(39)
     expect(built.warnings.join('；')).toContain('coverage 段推断')
@@ -146,12 +146,16 @@ describe('CI artifact ingestion', () => {
       testResults: [{}, {}],
     })
     const built = buildCiSnapshot({ dir })
-    const gates = built.snapshot.gates as { id: string; status: string; measured: number | null }[]
+    const gates = built.snapshot['gates'] as {
+      id: string
+      status: string
+      measured: number | null
+    }[]
     expect(gates.find((item) => item.id === 'tests')).toMatchObject({
       status: 'fail',
       measured: 2,
     })
-    expect(built.snapshot.tests).toMatchObject({ files: 2, failed: 2, total: 100 })
+    expect(built.snapshot['tests']).toMatchObject({ files: 2, failed: 2, total: 100 })
   })
 
   it('marks missing reports as not_run and rejects an empty directory', () => {
@@ -169,7 +173,7 @@ describe('CI artifact ingestion', () => {
       reason: 'Stryker 未生成变异报告',
     })
     const built = buildCiSnapshot({ dir })
-    const gates = built.snapshot.gates as { id: string; status: string }[]
+    const gates = built.snapshot['gates'] as { id: string; status: string }[]
     expect(gates.find((item) => item.id === 'mutation')?.status).toBe('fail')
   })
 
@@ -195,6 +199,6 @@ describe('CI artifact ingestion', () => {
     expect(findArtifactFile(dir, 'coverage-summary.json')).toContain('nightly-coverage')
     const summary = coverageSummaryOf(COVERAGE)
     expect(summary).not.toBeNull()
-    expect((summary?.files as { path: string }[]).length).toBe(1)
+    expect((summary?.['files'] as { path: string }[]).length).toBe(1)
   })
 })

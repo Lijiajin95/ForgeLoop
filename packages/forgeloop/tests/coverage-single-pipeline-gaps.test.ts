@@ -17,6 +17,7 @@ import { resolveConfig } from '../src/config.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { RequirementAnalysis } from '../src/domain/requirement.js'
+import type { VerificationScenarioPlan } from '../src/domain/verification.js'
 
 const NOW = '2026-11-26T00:00:00.000Z'
 
@@ -32,6 +33,10 @@ function validTaxonomy(): LibraryTaxonomy {
     ],
     assignments: [{ entryId: 'rules.cancel', domain: 'orders', type: 'rule', crossRefs: [] }],
   }
+}
+
+function design(): VerificationScenarioPlan[] {
+  return [{ scenario: '取消订单', acceptanceCriterion: '', method: '', required: false }]
 }
 
 describe('分类索引解析的拒绝分支', () => {
@@ -135,7 +140,6 @@ describe('分类索引运行时的写入失败回滚', () => {
 describe('追溯矩阵对畸形报告的容错', () => {
   function analysis(): RequirementAnalysis {
     return {
-      reqId: 'req-1',
       requirementVersion: 1,
       analysisVersion: 1,
       goal: '目标',
@@ -143,16 +147,19 @@ describe('追溯矩阵对畸形报告的容错', () => {
       businessRules: [],
       exceptions: [],
       nonGoals: [],
-      acceptanceItems: [{ id: 'AC-1', given: '已下单', when: '取消', then: '订单取消' }],
+      acceptanceCriteria: [],
+      acceptanceItems: [
+        { id: 'AC-1', pointIds: [], given: '已下单', when: '取消', then: '订单取消' },
+      ],
       clarifications: [],
       createdAt: NOW,
-    } as unknown as RequirementAnalysis
+    }
   }
 
   function trace(reportJson: string) {
     return traceabilityOfRecord({
       analysis: analysis(),
-      design: [{ scenario: '取消订单' }],
+      design: design(),
       record: {
         requirementVersion: 1,
         candidateSha256: 'a'.repeat(64),
@@ -160,7 +167,7 @@ describe('追溯矩阵对畸形报告的容错', () => {
         verdict: 'pass',
         reportJson,
       },
-    } as never)
+    })
   }
 
   it('非 JSON、非对象与畸形条目都降级为空结果', () => {
@@ -189,7 +196,6 @@ describe('追溯矩阵对畸形报告的容错', () => {
 describe('追溯矩阵的匹配与版本回退', () => {
   function baseAnalysis(): RequirementAnalysis {
     return {
-      reqId: 'req-1',
       requirementVersion: 1,
       analysisVersion: 2,
       goal: '目标',
@@ -197,26 +203,27 @@ describe('追溯矩阵的匹配与版本回退', () => {
       businessRules: [],
       exceptions: [],
       nonGoals: [],
-      acceptanceItems: [{ id: 'AC-1', given: 'a', when: 'b', then: 'c' }],
+      acceptanceCriteria: [],
+      acceptanceItems: [{ id: 'AC-1', pointIds: [], given: 'a', when: 'b', then: 'c' }],
       clarifications: [],
       createdAt: NOW,
-    } as unknown as RequirementAnalysis
+    }
   }
 
   it('无记录时仍生成未验证的追溯行', () => {
     const rows = traceabilityOfRecord({
       analysis: baseAnalysis(),
-      design: [{ scenario: '取消订单' }],
+      design: design(),
       record: null,
-    } as never)
+    })
     expect(rows.length).toBeGreaterThan(0)
-    expect(rows.every((row) => row.verdict !== 'passed')).toBe(true)
+    expect(rows.every((row) => row.status !== 'verified')).toBe(true)
   })
 
   it('前缀匹配场景、保留超时与中止标记、版本不一致记为 -1', () => {
     const rows = traceabilityOfRecord({
       analysis: baseAnalysis(),
-      design: [{ scenario: '取消订单' }],
+      design: design(),
       record: {
         requirementVersion: 2,
         candidateSha256: 'a'.repeat(64),
@@ -227,7 +234,7 @@ describe('追溯矩阵的匹配与版本回退', () => {
           commands: [{ label: 'smoke', exitCode: null, timedOut: true, aborted: true }],
         }),
       },
-    } as never)
+    })
     expect(rows.length).toBeGreaterThan(0)
     expect(JSON.stringify(rows)).toContain('AC-1')
   })
@@ -239,7 +246,13 @@ describe('CI 门禁的等待分支', () => {
     let calls = 0
     const sleeps: number[] = []
     const gate = createCiGate({
-      ci: { repo: 'owner/repo', requiredChecks: ['quality'], timeoutSeconds: 10, pollSeconds: 1 },
+      ci: {
+        enabled: true,
+        repo: 'owner/repo',
+        requiredChecks: ['quality'],
+        timeoutSeconds: 10,
+        pollSeconds: 1,
+      },
       readChecks: async () => {
         calls += 1
         return calls === 1
@@ -260,7 +273,13 @@ describe('CI 门禁的等待分支', () => {
     const { createCiGate } = await import('../src/runtime/ci-gate.js')
     let clock = 0
     const gate = createCiGate({
-      ci: { repo: 'owner/repo', requiredChecks: ['quality'], timeoutSeconds: 1, pollSeconds: 1 },
+      ci: {
+        enabled: true,
+        repo: 'owner/repo',
+        requiredChecks: ['quality'],
+        timeoutSeconds: 1,
+        pollSeconds: 1,
+      },
       readChecks: async () => [],
       now: () => clock,
       sleep: async () => {
@@ -380,18 +399,16 @@ describe('CI 检查读取', () => {
 
   it('信号未中止或已中止都可判定', async () => {
     const { createCiGate } = await import('../src/runtime/ci-gate.js')
+    const controller = new AbortController()
     const gate = createCiGate({
-      ci: { repo: 'r', requiredChecks: ['q'], timeoutSeconds: 1, pollSeconds: 1 },
+      ci: { enabled: true, repo: 'r', requiredChecks: ['q'], timeoutSeconds: 1, pollSeconds: 1 },
       readChecks: async () => [{ name: 'q', status: 'completed', conclusion: 'success' }],
       now: () => 0,
       sleep: async () => undefined,
     })
-    expect((await gate.wait({ sha: 's', signal: { aborted: false } as AbortSignal })).state).toBe(
-      'pass',
-    )
-    expect((await gate.wait({ sha: 's', signal: { aborted: true } as AbortSignal })).state).toBe(
-      'unavailable',
-    )
+    expect((await gate.wait({ sha: 's', signal: controller.signal })).state).toBe('pass')
+    controller.abort()
+    expect((await gate.wait({ sha: 's', signal: controller.signal })).state).toBe('unavailable')
   })
 
   it('gh 失败时抛出说明信息', async () => {

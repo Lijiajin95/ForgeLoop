@@ -46,7 +46,7 @@ export interface CandidatePipelineDeps {
 export class CandidatePipeline {
   constructor(private readonly deps: CandidatePipelineDeps) {}
 
-  private admittedDelivery(reqId: string): {
+  admittedDelivery(reqId: string): {
     plan: TaskPlan
     candidate: ReturnType<Repository['latestCodeCandidate']>
     verification: ReturnType<Repository['verificationForCandidate']>
@@ -78,7 +78,7 @@ export class CandidatePipeline {
     return null
   }
 
-  private protectedFileHashes(root: string, files: readonly string[]): Map<string, string> {
+  protectedFileHashes(root: string, files: readonly string[]): Map<string, string> {
     const hashes = new Map<string, string>()
     for (const file of files) {
       const path = join(root, file)
@@ -91,7 +91,7 @@ export class CandidatePipeline {
     return hashes
   }
 
-  private protectedFilesChanged(
+  protectedFilesChanged(
     root: string,
     before: ReadonlyMap<string, string>,
     ignored: readonly string[],
@@ -107,10 +107,7 @@ export class CandidatePipeline {
     return changed
   }
 
-  private buildReadiness(
-    delivery: AdmittedDelivery,
-    version: string | undefined,
-  ): OperationResult | null {
+  buildReadiness(delivery: AdmittedDelivery, version: string | undefined): OperationResult | null {
     const { candidate, verification, review } = delivery
     if (!candidate || !verification || verification.verdict !== 'pass') {
       return fail('verification_required', '候选没有通过的独立测试；不能构建')
@@ -253,7 +250,7 @@ export class CandidatePipeline {
     return { ok: true, packageVersion }
   }
 
-  private async prepareCandidateBuild(
+  async prepareCandidateBuild(
     input: { reqId: string; version?: string },
     context: {
       plan: TaskPlan
@@ -344,7 +341,7 @@ export class CandidatePipeline {
     return { ok: true, dir, source, packageVersion, log: log.join('\n') }
   }
 
-  private readCandidateArtifact(
+  readCandidateArtifact(
     dir: string,
     packageVersion: string,
   ):

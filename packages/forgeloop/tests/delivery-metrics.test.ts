@@ -236,7 +236,7 @@ function runtimeWith(root: string) {
 
 function submit(runtime: ForgeLoopRuntime, text: string): string {
   const result = runtime.submit({ text, by: 'owner', source: 'test', analyze: false })
-  const reqId = asRecord(result.data)?.reqId
+  const reqId = asRecord(result.data)?.['reqId']
   if (typeof reqId !== 'string') throw new Error('测试需求没有身份')
   return reqId
 }
@@ -499,7 +499,8 @@ describe('delivery metrics board endpoints', () => {
     const response = await fetch(
       new Request('http://127.0.0.1/board', { method: 'POST', body: JSON.stringify(body) }),
     )
-    return { status: response.status, body: await response.json() }
+    const payload: unknown = await response.json()
+    return { status: response.status, body: payload }
   }
 
   it('serves the delivery metrics snapshot and validates the cutoff', async () => {
@@ -509,7 +510,10 @@ describe('delivery metrics board endpoints', () => {
       cutoff: '2026-11-16T10:00:00.000Z',
     })
     expect(ok.status).toBe(200)
-    expect(ok.body.value).toMatchObject({ cutoff: '2026-11-16T10:00:00.000Z', groups: [] })
+    expect(asRecord(ok.body)?.['value']).toMatchObject({
+      cutoff: '2026-11-16T10:00:00.000Z',
+      groups: [],
+    })
     expect((await post(fetch, { endpoint: 'delivery-metrics', cutoff: 'not-a-time' })).status).toBe(
       400,
     )

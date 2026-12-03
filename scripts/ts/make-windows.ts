@@ -194,7 +194,7 @@ const targets: Record<string, Step> = {
   'worktree-start': () =>
     node('worktree-start.ts', [
       required('TASK', 'worktree-start TASK=<task>'),
-      ...(param('BRANCH') ? [param('BRANCH')!] : []),
+      ...(param('BRANCH') ? [param('BRANCH')] : []),
     ]),
   'worktree-merge': () =>
     node('worktree-merge.ts', [required('BRANCH', 'worktree-merge BRANCH=<branch>')]),

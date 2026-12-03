@@ -6,26 +6,28 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
-import { parseReviewDraft } from '../src/domain/review.js'
+import { parseReviewDraft, type ReviewCheckResult } from '../src/domain/review.js'
 
 const roots: string[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
+const PASSING_CHECKS: readonly ReviewCheckResult[] = [
+  { check: 'goal', status: 'pass', detail: '' },
+  { check: 'acceptance', status: 'pass', detail: '' },
+  { check: 'evidence', status: 'pass', detail: '' },
+  { check: 'samples', status: 'pass', detail: '' },
+  { check: 'quality', status: 'na', detail: '没有非功能约束' },
+  { check: 'data', status: 'na', detail: '没有数据变化' },
+  { check: 'assumptions', status: 'pass', detail: '' },
+  { check: 'discovery', status: 'na', detail: '没有发现层材料' },
+]
+
 const PASSING = JSON.stringify({
   verdict: 'pass',
   summary: '可以直接进入研发',
-  checks: [
-    { check: 'goal', status: 'pass', detail: '' },
-    { check: 'acceptance', status: 'pass', detail: '' },
-    { check: 'evidence', status: 'pass', detail: '' },
-    { check: 'samples', status: 'pass', detail: '' },
-    { check: 'quality', status: 'na', detail: '没有非功能约束' },
-    { check: 'data', status: 'na', detail: '没有数据变化' },
-    { check: 'assumptions', status: 'pass', detail: '' },
-    { check: 'discovery', status: 'na', detail: '没有发现层材料' },
-  ],
+  checks: PASSING_CHECKS,
 })
 
 function makeRuntime(reviewText: string): { runtime: ForgeLoopRuntime; root: string } {
@@ -140,7 +142,7 @@ describe('requirement review', () => {
         JSON.stringify({
           verdict: 'pass',
           summary: '矛盾',
-          checks: JSON.parse(PASSING).checks.map((check: { check: string }) =>
+          checks: PASSING_CHECKS.map((check) =>
             check.check === 'goal' ? { ...check, status: 'fail', detail: '目标不清' } : check,
           ),
         }),
@@ -151,7 +153,7 @@ describe('requirement review', () => {
         JSON.stringify({
           verdict: 'fail',
           summary: '失败',
-          checks: JSON.parse(PASSING).checks.map((check: { check: string }) =>
+          checks: PASSING_CHECKS.map((check) =>
             check.check === 'goal' ? { ...check, status: 'fail', detail: '' } : check,
           ),
         }),
@@ -162,7 +164,7 @@ describe('requirement review', () => {
         JSON.stringify({
           verdict: 'fail',
           summary: '失败',
-          checks: JSON.parse(PASSING).checks,
+          checks: PASSING_CHECKS,
         }),
       ),
     ).toThrow('必须至少有一个 fail 检查项')

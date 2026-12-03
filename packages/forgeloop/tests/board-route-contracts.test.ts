@@ -31,7 +31,7 @@ interface SetupOptions {
 
 interface Route {
   readonly status: number
-  readonly body: any
+  readonly body: unknown
 }
 
 const OWNER = 'owner'

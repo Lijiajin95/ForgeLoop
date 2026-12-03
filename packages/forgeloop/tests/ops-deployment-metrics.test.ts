@@ -198,7 +198,13 @@ describe('deployment and ops metrics recomputation', () => {
   })
 
   it('keeps deployment intents separate from legacy deployment checks and windows them', async () => {
-    for (const state of ['verified', 'failed', 'rolled_back', 'awaiting_approval'] as const) {
+    const states: readonly DeploymentAttemptState[] = [
+      'verified',
+      'failed',
+      'rolled_back',
+      'awaiting_approval',
+    ]
+    for (const state of states) {
       intent({
         intentId: `dep-${state}`,
         reqId: 'req-window',
@@ -250,7 +256,7 @@ describe('deployment and ops metrics recomputation', () => {
       project: PROJECT,
       projectPath: dir,
       now: () => NOW,
-      currentHead: () => null,
+      currentHead: async () => null,
     })
     const recent = (await dashboard.report('30d')).runtime
     expect(recent.deploymentIntents).toMatchObject({

@@ -27,8 +27,8 @@ import { requireVerificationContainer, verificationCandidate } from './verificat
 requireVerificationContainer()
 
 const ROOT = resolve(import.meta.dirname, '../..')
-const PROFILE = process.env.FORGELOOP_E2E_PROFILE ?? 'forgeloop-e2e'
-const DSH = process.env.FORGELOOP_DSH ?? 'dsh'
+const PROFILE = process.env['FORGELOOP_E2E_PROFILE'] ?? 'forgeloop-e2e'
+const DSH = process.env['FORGELOOP_DSH'] ?? 'dsh'
 const PROJECT = 'forgeloop-e2e'
 
 function freePort(): Promise<number> {
@@ -141,10 +141,10 @@ try {
     const expectedProject = `ws-${ws.id}`
     const sessionId = await createWorkspaceSession(context, ws.id)
     const value = await readBoard(context, { endpoint: 'board', limit: 3, sessionId })
-    if (value.project !== expectedProject) {
-      throw new Error(`看板租户不符：${String(value.project)}（期望 ${expectedProject}）`)
+    if (value['project'] !== expectedProject) {
+      throw new Error(`看板租户不符：${String(value['project'])}（期望 ${expectedProject}）`)
     }
-    const workspaceView = value.workspace
+    const workspaceView = value['workspace']
     if (
       typeof workspaceView !== 'object' ||
       workspaceView === null ||
@@ -152,7 +152,7 @@ try {
     ) {
       throw new Error(`看板缺少工作区标题：${JSON.stringify(workspaceView)}`)
     }
-    if (typeof value.summary !== 'object' || value.summary === null) {
+    if (typeof value['summary'] !== 'object' || value['summary'] === null) {
       throw new Error('看板缺少 summary')
     }
     const tenantDir = join(recordsRoot, 'projects', expectedProject)

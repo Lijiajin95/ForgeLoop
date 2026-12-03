@@ -4,10 +4,18 @@ import {
   resolutionCovers,
   resolutionRejections,
   unresolvedCommitments,
+  type CommitmentResolution,
   type CustomerDecision,
+  type ResolutionCheck,
 } from '../src/domain/commitment-resolution.js'
 
-const conflict = { existingReqId: 'req-old', conflict: '共享入口', options: ['保留旧承诺', '替换'] }
+const conflict = {
+  existingReqId: 'req-old',
+  commitment: '旧需求承诺保留共享入口',
+  conflict: '共享入口',
+  options: ['保留旧承诺', '替换'],
+  decisionNeeded: '选择保留或替换',
+}
 const OWNER = 'owner'
 
 function decision(overrides: Partial<CustomerDecision> = {}): CustomerDecision {
@@ -25,7 +33,7 @@ function decision(overrides: Partial<CustomerDecision> = {}): CustomerDecision {
   }
 }
 
-function resolution(overrides: Record<string, unknown> = {}) {
+function resolution(overrides: Partial<CommitmentResolution> = {}): CommitmentResolution {
   const base = decision()
   return {
     reqId: base.reqId,
@@ -40,7 +48,7 @@ function resolution(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function check(overrides: Record<string, unknown> = {}) {
+function check(overrides: Partial<ResolutionCheck> = {}): ResolutionCheck {
   return {
     requirementVersion: 3,
     conflicts: [conflict],
@@ -48,6 +56,13 @@ function check(overrides: Record<string, unknown> = {}) {
     owner: OWNER,
     ...overrides,
   }
+}
+
+type ResolutionVerdict = ReturnType<typeof resolutionCovers>
+
+function rejectionReason(verdict: ResolutionVerdict): string {
+  if (verdict.ok) throw new Error('期望承诺冲突被拒绝，实际已通过')
+  return verdict.reason
 }
 
 describe('commitment resolution evidence', () => {
@@ -74,33 +89,43 @@ describe('commitment resolution evidence', () => {
   })
 
   it('requires a recorded customer decision instead of a trusted-looking source', () => {
-    const verdict = resolutionCovers(resolution({ decisionId: '' }), check())
-    expect(verdict.ok).toBe(false)
-    expect(verdict).toMatchObject({ reason: expect.stringContaining('没有引用已记录的客户决定') })
+    expect(rejectionReason(resolutionCovers(resolution({ decisionId: '' }), check()))).toContain(
+      '没有引用已记录的客户决定',
+    )
   })
 
   it('rejects forged sources, wrong identity, expired decisions and cross-requirement reuse', () => {
     expect(
-      resolutionCovers(
-        resolution(),
-        check({ decisions: [decision({ decisionSource: 'agent:model' })] }),
+      rejectionReason(
+        resolutionCovers(
+          resolution(),
+          check({ decisions: [decision({ decisionSource: 'agent:model' })] }),
+        ),
       ),
-    ).toMatchObject({ ok: false, reason: expect.stringContaining('来源不可信') })
+    ).toContain('来源不可信')
     expect(
-      resolutionCovers(resolution(), check({ decisions: [decision({ decidedBy: 'intruder' })] })),
-    ).toMatchObject({ ok: false, reason: expect.stringContaining('与配置所有者不一致') })
-    expect(
-      resolutionCovers(resolution(), check({ decisions: [decision({ requirementVersion: 2 })] })),
-    ).toMatchObject({ ok: false, reason: expect.stringContaining('已过期') })
-    expect(
-      resolutionCovers(resolution(), check({ decisions: [decision({ reqId: 'req-other' })] })),
-    ).toMatchObject({ ok: false, reason: expect.stringContaining('不能解除需求') })
-    expect(
-      resolutionCovers(
-        resolution(),
-        check({ decisions: [decision({ existingReqId: 'req-third' })] }),
+      rejectionReason(
+        resolutionCovers(resolution(), check({ decisions: [decision({ decidedBy: 'intruder' })] })),
       ),
-    ).toMatchObject({ ok: false, reason: expect.stringContaining('不一致') })
+    ).toContain('与配置所有者不一致')
+    expect(
+      rejectionReason(
+        resolutionCovers(resolution(), check({ decisions: [decision({ requirementVersion: 2 })] })),
+      ),
+    ).toContain('已过期')
+    expect(
+      rejectionReason(
+        resolutionCovers(resolution(), check({ decisions: [decision({ reqId: 'req-other' })] })),
+      ),
+    ).toContain('不能解除需求')
+    expect(
+      rejectionReason(
+        resolutionCovers(
+          resolution(),
+          check({ decisions: [decision({ existingReqId: 'req-third' })] }),
+        ),
+      ),
+    ).toContain('不一致')
   })
 
   it('collects the concrete reason for every unresolvable commitment', () => {
@@ -161,7 +186,13 @@ describe('commitment resolution evidence', () => {
   })
 
   it('adds newly reported conflicts that have no resolution yet', () => {
-    const fresh = { existingReqId: 'req-second', conflict: '重复通知', options: ['合并', '保留'] }
+    const fresh = {
+      existingReqId: 'req-second',
+      commitment: '旧需求会重复通知',
+      conflict: '重复通知',
+      options: ['合并', '保留'],
+      decisionNeeded: '选择合并或保留',
+    }
     expect(
       unresolvedCommitments({
         previousConflicts: [],

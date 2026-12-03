@@ -39,7 +39,7 @@ function fakeCtx(options: {
   const parent = options.liveParent
   const services: Record<string, unknown> = {
     agents: {
-      get: (id: string) => (parent && (parent as AnyRecord).id === id ? parent : undefined),
+      get: (id: string) => (parent && (parent as AnyRecord)['id'] === id ? parent : undefined),
       ...(options.resume
         ? {
             resume: async (input: AnyRecord) => {
@@ -54,7 +54,7 @@ function fakeCtx(options: {
       startActivation: async (spec: AnyRecord) => {
         starts.push(spec)
         const activation = options.activation?.(spec) ?? {
-          childId: String(spec.childId),
+          childId: String(spec['childId']),
           messageId: 'msg-1',
           name: 'agent-1',
           result: Promise.resolve({
@@ -154,8 +154,8 @@ describe('parent agent resolution', () => {
     expect(resolved.agent).toBe(parent)
     expect(resolved.owned).toBeDefined()
     expect(fake.resumed).toHaveLength(1)
-    expect(fake.resumed[0]?.resumeSessionId).toBe('session-biz')
-    expect(typeof fake.resumed[0]?.setup).toBe('function')
+    expect(fake.resumed[0]?.['resumeSessionId']).toBe('session-biz')
+    expect(typeof fake.resumed[0]?.['setup']).toBe('function')
   })
 
   it('fails with a parent_missing code when the source has no session', async () => {
@@ -178,17 +178,17 @@ describe('DshSubagentExecutor', () => {
 
     expect(fake.starts).toHaveLength(1)
     const spec = fake.starts[0] as AnyRecord
-    expect(spec.parent).toBe(parent)
-    expect(spec.provider).toBe('spawn')
-    expect(spec.delivery).toBe('caller')
-    expect(spec.agentPreset).toBe('forgeloop-product')
-    expect(String(spec.childId)).toMatch(/^session-fl-product-/)
-    expect(asRecordLocal(spec.agentOptions)).toMatchObject({
+    expect(spec['parent']).toBe(parent)
+    expect(spec['provider']).toBe('spawn')
+    expect(spec['delivery']).toBe('caller')
+    expect(spec['agentPreset']).toBe('forgeloop-product')
+    expect(String(spec['childId'])).toMatch(/^session-fl-product-/)
+    expect(asRecordLocal(spec['agentOptions'])).toMatchObject({
       provider: 'opencode-go',
       model: 'deepseek-v4.1-flash',
     })
     expect(result.status).toBe('completed')
-    expect(result.childSessionId).toBe(String(spec.childId))
+    expect(result.childSessionId).toBe(String(spec['childId']))
   })
 
   it('never starts a child without a resolvable parent', async () => {

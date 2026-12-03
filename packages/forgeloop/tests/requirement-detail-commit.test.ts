@@ -138,7 +138,7 @@ describe('requirement detail commit message', () => {
 
     for (const field of ACTION_FIELDS) expect(view).not.toHaveProperty(field)
     expect(view).not.toHaveProperty('actions')
-    expect(Object.keys(view.commit as object).sort()).toEqual([
+    expect(Object.keys(view['commit'] as object).sort()).toEqual([
       'commitMessage',
       'commitSha',
       'committedAt',

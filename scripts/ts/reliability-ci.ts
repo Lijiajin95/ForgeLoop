@@ -57,9 +57,13 @@ function num(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
+function text(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback
+}
+
 function pct(value: unknown): number | null {
   const row = record(value)
-  const valueNum = row ? row.pct : undefined
+  const valueNum = row ? row['pct'] : undefined
   return typeof valueNum === 'number' && Number.isFinite(valueNum) ? valueNum : null
 }
 
@@ -116,16 +120,16 @@ function coverageThresholds(): {
 } {
   const configured = record(config.test?.coverage?.thresholds) ?? {}
   return {
-    lines: num(configured.lines, 90),
-    statements: num(configured.statements, 90),
-    functions: num(configured.functions, 95),
-    branches: num(configured.branches, 85),
+    lines: num(configured['lines'], 90),
+    statements: num(configured['statements'], 90),
+    functions: num(configured['functions'], 95),
+    branches: num(configured['branches'], 85),
   }
 }
 
 /** istanbul 汇总 → 快照覆盖率结构；把 CI 绝对路径归一成 packages/forgeloop/...。 */
 export function coverageSummaryOf(raw: Record<string, unknown>): Record<string, unknown> | null {
-  const total = record(raw.total)
+  const total = record(raw['total'])
   if (!total) return null
   const files: Record<string, unknown>[] = []
   for (const [absolute, value] of Object.entries(raw)) {
@@ -140,18 +144,18 @@ export function coverageSummaryOf(raw: Record<string, unknown>): Record<string, 
     if (!metrics) continue
     files.push({
       path: relativePath,
-      lines: pct(metrics.lines),
-      statements: pct(metrics.statements),
-      functions: pct(metrics.functions),
-      branches: pct(metrics.branches),
+      lines: pct(metrics['lines']),
+      statements: pct(metrics['statements']),
+      functions: pct(metrics['functions']),
+      branches: pct(metrics['branches']),
     })
   }
-  files.sort((left, right) => String(left.path).localeCompare(String(right.path)))
+  files.sort((left, right) => String(left['path']).localeCompare(String(right['path'])))
   return {
-    lines: pct(total.lines),
-    statements: pct(total.statements),
-    functions: pct(total.functions),
-    branches: pct(total.branches),
+    lines: pct(total['lines']),
+    statements: pct(total['statements']),
+    functions: pct(total['functions']),
+    branches: pct(total['branches']),
     thresholds: coverageThresholds(),
     files: files.slice(0, 200),
   }
@@ -159,34 +163,34 @@ export function coverageSummaryOf(raw: Record<string, unknown>): Record<string, 
 
 function coveragePasses(coverage: Record<string, unknown> | null): boolean {
   if (!coverage) return false
-  const thresholds = record(coverage.thresholds) ?? {}
-  const lines = coverage.lines
-  const functions = coverage.functions
-  const branches = coverage.branches
+  const thresholds = record(coverage['thresholds']) ?? {}
+  const lines = coverage['lines']
+  const functions = coverage['functions']
+  const branches = coverage['branches']
   if (typeof lines !== 'number' || typeof functions !== 'number' || typeof branches !== 'number') {
     return false
   }
   return (
-    lines >= num(thresholds.lines, 90) &&
-    functions >= num(thresholds.functions, 95) &&
-    branches >= num(thresholds.branches, 85)
+    lines >= num(thresholds['lines'], 90) &&
+    functions >= num(thresholds['functions'], 95) &&
+    branches >= num(thresholds['branches'], 85)
   )
 }
 
 export function mutationSummaryOf(raw: Record<string, unknown>): Record<string, unknown> | null {
-  const totals = record(raw.totals)
-  const statuses = record(raw.statuses)
+  const totals = record(raw['totals'])
+  const statuses = record(raw['statuses'])
   if (!totals && !statuses) return null
   return {
-    score: typeof raw.score === 'number' ? raw.score : null,
-    killed: num(totals?.killed ?? statuses?.Killed),
-    survived: num(totals?.survived ?? statuses?.Survived),
-    timeout: num(totals?.timeout ?? statuses?.Timeout),
-    noCoverage: num(totals?.noCoverage ?? statuses?.NoCoverage),
+    score: typeof raw['score'] === 'number' ? raw['score'] : null,
+    killed: num(totals?.['killed'] ?? statuses?.['Killed']),
+    survived: num(totals?.['survived'] ?? statuses?.['Survived']),
+    timeout: num(totals?.['timeout'] ?? statuses?.['Timeout']),
+    noCoverage: num(totals?.['noCoverage'] ?? statuses?.['NoCoverage']),
     thresholds: {
-      break: num(raw.break, 80),
-      low: num(raw.low, 85),
-      high: num(raw.high, 95),
+      break: num(raw['break'], 80),
+      low: num(raw['low'], 85),
+      high: num(raw['high'], 95),
     },
   }
 }
@@ -209,10 +213,10 @@ function sectionOf(
   advanced: Record<string, unknown> | null,
   id: string,
 ): Record<string, unknown> | null {
-  const sections = Array.isArray(advanced?.sections) ? advanced?.sections : []
+  const sections = Array.isArray(advanced?.['sections']) ? advanced?.['sections'] : []
   for (const item of sections) {
     const row = record(item)
-    if (row && row.id === id) return row
+    if (row && row['id'] === id) return row
   }
   return null
 }
@@ -241,7 +245,7 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
   const coverage = coverageRaw ? coverageSummaryOf(coverageRaw) : null
   const mutation = mutationRaw ? mutationSummaryOf(mutationRaw) : null
   const coverageSection = sectionOf(advanced, 'coverage')
-  const head = typeof advanced?.head === 'string' ? advanced.head : ''
+  const head = typeof advanced?.['head'] === 'string' ? advanced['head'] : ''
   if (!head) warnings.push('artifact 里没有提交身份（head），快照会按过期处理')
 
   const gates: Record<string, unknown>[] = STATIC_GATES.map((item) =>
@@ -260,16 +264,16 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
 
   let tests: Record<string, unknown> | null = null
   if (vitestRaw) {
-    const files = Array.isArray(vitestRaw.testResults) ? vitestRaw.testResults.length : 0
+    const files = Array.isArray(vitestRaw['testResults']) ? vitestRaw['testResults'].length : 0
     tests = {
       files,
-      total: num(vitestRaw.numTotalTests),
-      passed: num(vitestRaw.numPassedTests),
-      failed: num(vitestRaw.numFailedTests),
-      skipped: num(vitestRaw.numPendingTests),
-      durationMs: num(vitestRaw.durationMs),
+      total: num(vitestRaw['numTotalTests']),
+      passed: num(vitestRaw['numPassedTests']),
+      failed: num(vitestRaw['numFailedTests']),
+      skipped: num(vitestRaw['numPendingTests']),
+      durationMs: num(vitestRaw['durationMs']),
     }
-    const failed = num(vitestRaw.numFailedTests)
+    const failed = num(vitestRaw['numFailedTests'])
     gates.push(
       gate({
         id: 'tests',
@@ -279,12 +283,12 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
         measured: failed,
         unit: 'failed tests',
         threshold: 0,
-        durationMs: num(vitestRaw.durationMs) || null,
+        durationMs: num(vitestRaw['durationMs']) || null,
         at: generatedAt,
       }),
     )
   } else if (coverageSection) {
-    const passed = coverageSection.status === 'PASS'
+    const passed = coverageSection['status'] === 'PASS'
     gates.push(
       gate({
         id: 'tests',
@@ -295,8 +299,8 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
         unit: 'failed tests',
         threshold: 0,
         durationMs:
-          typeof coverageSection.durationMs === 'number' ? coverageSection.durationMs : null,
-        at: typeof coverageSection.at === 'string' ? coverageSection.at : generatedAt,
+          typeof coverageSection['durationMs'] === 'number' ? coverageSection['durationMs'] : null,
+        at: typeof coverageSection['at'] === 'string' ? coverageSection['at'] : generatedAt,
       }),
     )
     if (!vitestRaw) {
@@ -325,9 +329,9 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
           label: '覆盖率',
           status: coveragePasses(coverage) ? 'pass' : 'fail',
           command: 'CI: make coverage',
-          measured: typeof coverage.lines === 'number' ? coverage.lines : null,
+          measured: typeof coverage['lines'] === 'number' ? coverage['lines'] : null,
           unit: '% lines',
-          threshold: num(record(coverage.thresholds)?.lines, 90),
+          threshold: num(record(coverage['thresholds'])?.['lines'], 90),
           durationMs: null,
           at: generatedAt,
         })
@@ -350,16 +354,17 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
           id: 'mutation',
           label: '变异测试',
           status:
-            mutationRaw?.status === 'PASS' &&
-            typeof mutation.score === 'number' &&
-            mutation.score >= num(record(mutation.thresholds)?.break, 80)
+            mutationRaw?.['status'] === 'PASS' &&
+            typeof mutation['score'] === 'number' &&
+            mutation['score'] >= num(record(mutation['thresholds'])?.['break'], 80)
               ? 'pass'
               : 'fail',
-          command: `CI: mutation-incremental（${String(mutationRaw?.scope ?? 'unknown')}）`,
-          measured: typeof mutation.score === 'number' ? mutation.score : null,
+          command: `CI: mutation-incremental（${text(mutationRaw?.['scope'], 'unknown')}）`,
+          measured: typeof mutation['score'] === 'number' ? mutation['score'] : null,
           unit: '% score',
-          threshold: num(record(mutation.thresholds)?.break, 80),
-          durationMs: typeof mutationRaw?.durationMs === 'number' ? mutationRaw.durationMs : null,
+          threshold: num(record(mutation['thresholds'])?.['break'], 80),
+          durationMs:
+            typeof mutationRaw?.['durationMs'] === 'number' ? mutationRaw['durationMs'] : null,
           at: generatedAt,
         })
       : gate({

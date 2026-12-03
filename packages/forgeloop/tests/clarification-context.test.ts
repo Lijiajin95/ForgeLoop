@@ -314,6 +314,6 @@ describe('intake routing with pending clarifications', () => {
 
     expect(runtime.repo.listRequirements('testproj')).toHaveLength(2)
     expect(session.events.at(-1)?.type).toBe('plugin:forgeloop/error')
-    expect(String(session.events.at(-1)?.data.message)).toContain('回答 <需求编号>')
+    expect(String(session.events.at(-1)?.data['message'])).toContain('回答 <需求编号>')
   })
 })

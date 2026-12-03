@@ -14,7 +14,7 @@ describe('session surface dispose', () => {
       get: (name: string) => (name === 'agentPresets' ? failingRegistry() : undefined),
       on: () => () => undefined,
     }
-    const surface = installSessionSurface(ctx as never, { log: () => undefined })
+    const surface = installSessionSurface(ctx, { log: () => undefined })
     const ready = await surface.ready
     expect(ready.ok).toBe(true)
 

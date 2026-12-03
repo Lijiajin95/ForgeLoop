@@ -131,17 +131,38 @@ function setup(
   return { fetch: createBoardFetch(runtime, config, coordinator), calls, aborted: () => aborted }
 }
 
+interface BoardResponseBody {
+  error: { code: string; message: string }
+  value: {
+    offset: number
+    limit: number
+    total: number
+    items: unknown[]
+    entries: unknown[]
+    warnings: unknown[]
+    taxonomy: { unclassified: string[] }
+    id: string
+    ref: string
+    content: string
+    runId: string
+    status: Record<string, unknown>
+    cancelled: boolean
+    confirmed: string[]
+    skipped: string[]
+  }
+}
+
 async function post(
   fetch: (request: Request) => Promise<Response>,
   body: unknown,
   raw = false,
-): Promise<{ status: number; body: any }> {
+): Promise<{ status: number; body: BoardResponseBody }> {
   const request = new Request('http://127.0.0.1/board', {
     method: 'POST',
     body: raw ? String(body) : JSON.stringify(body),
   })
   const response = await fetch(request)
-  return { status: response.status, body: await response.json() }
+  return { status: response.status, body: (await response.json()) as BoardResponseBody }
 }
 
 describe('board route', () => {

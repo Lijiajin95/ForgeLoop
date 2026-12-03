@@ -32,7 +32,14 @@ function tokensOf(text: string): number {
   return Math.round(ascii / 3.6 + other)
 }
 
-const baseline: Record<string, number> = JSON.parse(readFileSync(BASELINE, 'utf8'))
+function isTokenBaseline(value: unknown): value is Record<string, number> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return Object.values(value).every((entry) => typeof entry === 'number')
+}
+
+const parsed: unknown = JSON.parse(readFileSync(BASELINE, 'utf8'))
+if (!isTokenBaseline(parsed)) throw new Error(`token 预算基线格式无效：${BASELINE}`)
+const baseline = parsed
 const files = filesUnder(SOURCE).filter((file) => file.endsWith('.ts'))
 const rows = files
   .map((absolute) => {

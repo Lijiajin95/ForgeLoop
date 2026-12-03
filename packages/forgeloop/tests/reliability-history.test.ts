@@ -119,6 +119,12 @@ function writeLatest(value: unknown): void {
   writeFileSync(latest, JSON.stringify(value), 'utf8')
 }
 
+function first<T>(items: readonly T[]): T {
+  const item = items[0]
+  if (item === undefined) throw new Error('缺少可靠性记录')
+  return item
+}
+
 function verification(reqId: string, verdict: 'pass' | 'block', at: string): void {
   repository.recordVerification({
     requirementId: reqId,
@@ -149,7 +155,7 @@ function dashboard(
     project: PROJECT,
     projectPath: dir,
     now,
-    currentHead: () => 'abc123',
+    currentHead: async () => 'abc123',
     ...options,
   })
 }
@@ -261,8 +267,9 @@ describe('reliability history records', () => {
       '2026-11-03T10:05:00.000Z',
       '2026-11-03T10:00:00.000Z',
     ])
-    expect(samples[0]).toMatchObject({ revision: 'r2', project: 'a', candidateBuilds: 2 })
-    expect(samples[0].sampleId).toBeGreaterThan(samples[0].sampleId - 1)
+    const newest = first(samples)
+    expect(newest).toMatchObject({ revision: 'r2', project: 'a', candidateBuilds: 2 })
+    expect(newest.sampleId).toBeGreaterThan(newest.sampleId - 1)
     expect(repository.latestReliabilitySample('b')?.revision).toBe('r3')
   })
 
@@ -296,7 +303,7 @@ describe('reliability history records', () => {
 
     const samples = repository.reliabilitySamples('a')
     expect(samples).toHaveLength(1)
-    expect(samples[0].revision).toBe('r1')
+    expect(first(samples).revision).toBe('r1')
     // 最新一行损坏时按“没有可用样本”处理，采样器会补写一条，而不是拿旧值冒充最新。
     expect(repository.latestReliabilitySample('a')).toBeNull()
   })
@@ -309,7 +316,7 @@ describe('reliability sampling', () => {
 
     expect(await instance.recordSampleIfDue()).toBe(true)
     expect(repository.reliabilitySamples(PROJECT)).toHaveLength(1)
-    expect(repository.reliabilitySamples(PROJECT)[0].verification.total).toBe(0)
+    expect(first(repository.reliabilitySamples(PROJECT)).verification.total).toBe(0)
 
     expect(await instance.recordSampleIfDue()).toBe(false)
 
@@ -321,7 +328,7 @@ describe('reliability sampling', () => {
     now = new Date('2026-11-03T10:01:05.000Z')
     expect(await instance.recordSampleIfDue()).toBe(true)
     expect(repository.reliabilitySamples(PROJECT)).toHaveLength(2)
-    expect(repository.reliabilitySamples(PROJECT)[0].verification).toEqual({
+    expect(first(repository.reliabilitySamples(PROJECT)).verification).toEqual({
       pass: 1,
       total: 1,
       rate: 100,
@@ -341,7 +348,7 @@ describe('reliability sampling', () => {
     verification('req-late', 'pass', '2026-11-03T09:30:00.000Z')
 
     expect(await instance.recordSampleIfDue()).toBe(true)
-    const sample = repository.reliabilitySamples(PROJECT)[0]
+    const sample = first(repository.reliabilitySamples(PROJECT))
     expect(sample).toMatchObject({ asOf: '2026-11-03T09:00:00.000Z', commit: 'abc123' })
     expect(sample.verification.total).toBe(0)
 
@@ -393,12 +400,12 @@ describe('reliability sampling', () => {
     const instance = dashboard(() => NOW)
     const report = await instance.report('all')
     expect(report.history.samples).toHaveLength(1)
-    expect(report.history.samples[0].revision).toBe('r1')
+    expect(first(report.history.samples).revision).toBe('r1')
     expect(report.history.snapshots).toHaveLength(2)
-    expect(report.history.snapshots[0].generatedAt).toBe('2026-11-03T09:00:00.000Z')
-    expect(report.history.snapshots[0].commit).toBe('bbb222')
-    expect(report.history.snapshots[0].gates.pass).toBe(1)
-    expect(report.history.snapshots[1].generatedAt).toBe('2026-11-02T09:00:00.000Z')
+    expect(first(report.history.snapshots).generatedAt).toBe('2026-11-03T09:00:00.000Z')
+    expect(first(report.history.snapshots).commit).toBe('bbb222')
+    expect(first(report.history.snapshots).gates.pass).toBe(1)
+    expect(report.history.snapshots[1]?.generatedAt).toBe('2026-11-02T09:00:00.000Z')
     expect(report.history.sampleLimit).toBeGreaterThan(0)
     expect(report.history.snapshotHistoryLimit).toBeGreaterThan(0)
 

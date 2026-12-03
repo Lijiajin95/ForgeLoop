@@ -33,6 +33,7 @@ interface ChromiumLike {
             click(): Promise<void>
             innerText(): Promise<string>
             count(): Promise<number>
+            waitFor(options: Record<string, unknown>): Promise<void>
           }
         }
         getByText(
@@ -62,8 +63,8 @@ function chromium(): ChromiumLike {
 
 function executablePath(): string | undefined {
   const candidates = [
-    process.env.CHROMIUM_PATH,
-    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+    process.env['CHROMIUM_PATH'],
+    process.env['PLAYWRIGHT_CHROMIUM_EXECUTABLE'],
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
     '/usr/bin/google-chrome',
@@ -81,11 +82,13 @@ async function main(): Promise<void> {
   const sessionPath = option('--session') ?? join(outDir, 'session.json')
   const session = readSession(sessionPath)
   const requireSourceMatch = process.argv.includes('--require-source-match')
-  const browser = await chromium().launch({
-    ...(executablePath() ? { executablePath: executablePath() } : {}),
+  const launchOptions: Parameters<ChromiumLike['launch']>[0] = {
     headless: true,
     args: ['--no-sandbox'],
-  })
+  }
+  const executable = executablePath()
+  if (executable !== undefined) launchOptions.executablePath = executable
+  const browser = await chromium().launch(launchOptions)
   try {
     const url = new URL(session.baseUrl)
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
@@ -155,6 +158,10 @@ async function hasConversation(page: {
 }
 
 async function openConversation(page: {
+  getByText(
+    text: string,
+    options: Record<string, unknown>,
+  ): { first(): { count(): Promise<number> } }
   locator(selector: string): {
     count(): Promise<number>
     nth(index: number): { innerText(): Promise<string>; click(): Promise<void> }

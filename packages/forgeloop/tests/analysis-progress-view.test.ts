@@ -28,6 +28,10 @@ function openRuntime(root: string, runner: AgentLike, now: () => Date): ForgeLoo
   })
 }
 
+function anyString(): unknown {
+  return expect.any(String)
+}
+
 describe('current requirement analysis progress', () => {
   it('follows six attempts through corrections, automatic retries and a saved specification in both views', async () => {
     const calls: Array<(output: string | null) => void> = []
@@ -102,9 +106,7 @@ describe('current requirement analysis progress', () => {
       expectProgress({
         phase: 'retrying',
         activeAttempt: 2,
-        attempts: [
-          expect.objectContaining({ attempt: 1, outcome: 'failed', detail: expect.any(String) }),
-        ],
+        attempts: [expect.objectContaining({ attempt: 1, outcome: 'failed', detail: anyString() })],
       })
       calls[1]?.(null)
       expect((await initial).state).toBe('failed')

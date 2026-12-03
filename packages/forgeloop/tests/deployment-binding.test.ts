@@ -5,7 +5,12 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { resolveConfig, type ForgeLoopConfig, type RawConfig } from '../src/config.js'
+import {
+  resolveConfig,
+  type ForgeLoopConfig,
+  type RawConfig,
+  type RawDeploymentTarget,
+} from '../src/config.js'
 import { Deployments } from '../src/runtime/deployments.js'
 import { candidateDeploymentGate } from '../src/runtime/deployment-gate.js'
 import { expectedAcceptanceFingerprints } from '../src/runtime/acceptance-binding.js'
@@ -49,7 +54,18 @@ function plan(): TaskPlan {
   }
 }
 
-function buildRaw(target: Record<string, unknown> = {}): RawConfig {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function intentIdOf(outcome: { readonly data?: unknown }): string {
+  if (!isRecord(outcome.data)) throw new Error('部署请求未返回意图数据')
+  const intentId = outcome.data['intentId']
+  if (typeof intentId !== 'string') throw new Error('部署请求未返回意图 ID')
+  return intentId
+}
+
+function buildRaw(target: RawDeploymentTarget = {}): RawConfig {
   return {
     project: 'testproj',
     projectPath: dir,
@@ -67,7 +83,7 @@ function buildRaw(target: Record<string, unknown> = {}): RawConfig {
         },
       ],
       targets: [{ id: 'owner', toolId: 't', requirementId: REQ, approval: 'owner', ...target }],
-    } as never,
+    },
   }
 }
 
@@ -116,6 +132,7 @@ function seed(): void {
     acceptance: '存在',
     authorizationSource: 'test',
     recordedAt: '2026-11-07T08:30:00.000Z',
+    baselineCommit: '',
   })
   repo.recordVerification({
     requirementId: REQ,
@@ -183,6 +200,12 @@ function acceptWith(fingerprint: string): void {
     fingerprint,
     now: '2026-11-07T09:30:00.000Z',
   })
+}
+
+function fingerprintAt(index: number): string {
+  const fingerprint = expectedAcceptanceFingerprints(repo, REQ, artifactSha)[index]
+  if (!fingerprint) throw new Error(`缺少第 ${index + 1} 个验收指纹`)
+  return fingerprint
 }
 
 interface Harness {
@@ -288,7 +311,7 @@ describe('deployment gate acceptance binding', () => {
   it('accepts an owner deployment bound to the current candidate', async () => {
     const fingerprints = expectedAcceptanceFingerprints(repo, REQ, artifactSha)
     expect(fingerprints).toHaveLength(2)
-    acceptWith(fingerprints[1]!)
+    acceptWith(fingerprintAt(1))
     const { deployments } = harness({ gate: candidateDeploymentGate(repo) })
     const requested = await deployments.request({
       targetId: 'owner',
@@ -296,7 +319,7 @@ describe('deployment gate acceptance binding', () => {
       source: 'owner',
     })
     expect(requested.ok).toBe(true)
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     expect(deployments.detail(intentId)?.intent.state).toBe('awaiting_approval')
     expect((await deployments.approve(intentId)).ok).toBe(true)
     expect((await deployments.verify(intentId)).ok).toBe(true)
@@ -329,7 +352,9 @@ describe('deployment apply revalidation', () => {
     const requested = await pending
     expect(requested).toMatchObject({ ok: false, code: 'preflight_failed' })
     expect(ops).toEqual(['preflight'])
-    const intentId = deployments.list()[0]!.intentId
+    const intent = deployments.list()[0]
+    if (!intent) throw new Error('部署请求没有生成部署意图')
+    const intentId = intent.intentId
     expect(deployments.detail(intentId)?.intent.state).toBe('preflight_failed')
     expect(
       decisions(intentId).some((entry) =>
@@ -365,15 +390,14 @@ describe('deployment apply revalidation', () => {
   })
 
   it('rejects a different artifact with the same version before apply', async () => {
-    const fingerprints = expectedAcceptanceFingerprints(repo, REQ, artifactSha)
-    acceptWith(fingerprints[0]!)
+    acceptWith(fingerprintAt(0))
     const { deployments, ops } = harness({ gate: candidateDeploymentGate(repo) })
     const requested = await deployments.request({
       targetId: 'owner',
       artifact: artifact(),
       source: 'owner',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     expect(deployments.detail(intentId)?.intent.state).toBe('awaiting_approval')
     // 等待批准期间同版本换包：磁盘内容变了，记录摘要没变。
     writeFileSync(artifactPath, 'package-content-v2')
@@ -385,15 +409,14 @@ describe('deployment apply revalidation', () => {
   })
 
   it('rejects an unreadable artifact file before apply', async () => {
-    const fingerprints = expectedAcceptanceFingerprints(repo, REQ, artifactSha)
-    acceptWith(fingerprints[0]!)
+    acceptWith(fingerprintAt(0))
     const { deployments, ops } = harness({ gate: candidateDeploymentGate(repo) })
     const requested = await deployments.request({
       targetId: 'owner',
       artifact: artifact(),
       source: 'owner',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     rmSync(artifactPath)
     const approved = await deployments.approve(intentId)
     expect(approved).toMatchObject({ ok: false, code: 'preflight_failed' })
@@ -404,7 +427,8 @@ describe('deployment apply revalidation', () => {
 
 describe('deployment target ownership', () => {
   it('rejects a target requirement that belongs to another workspace', () => {
-    const target = config.deployments.targets[0]!
+    const target = config.deployments.targets[0]
+    if (!target) throw new Error('测试配置缺少部署目标')
     const result = candidateDeploymentGate(repo)(target, artifact(), 'req-other-workspace')
 
     expect(result.ok).toBe(false)
@@ -434,15 +458,14 @@ describe('deployment target mutual exclusion', () => {
   })
 
   it('applies once when approve is called concurrently', async () => {
-    const fingerprints = expectedAcceptanceFingerprints(repo, REQ, artifactSha)
-    acceptWith(fingerprints[0]!)
+    acceptWith(fingerprintAt(0))
     const { deployments, ops } = harness({ gate: candidateDeploymentGate(repo) })
     const requested = await deployments.request({
       targetId: 'owner',
       artifact: artifact(),
       source: 'owner',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested)
     const [first, second] = await Promise.all([
       deployments.approve(intentId),
       deployments.approve(intentId),

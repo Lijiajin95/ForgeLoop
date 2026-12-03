@@ -597,7 +597,7 @@ describe('session intake analysis', () => {
       promptVersion: ANALYSIS_PROMPT_VERSION,
       toolCalls: ['forgeloop_web_search', 'forgeloop_write_project_doc'],
     })
-    const reqId = String(analysisEvent?.data.reqId)
+    const reqId = String(analysisEvent?.data['reqId'])
     expect(runtime.repo.getRequirement(reqId)?.status).toBe(SPECIFIED)
     expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(reqId)
     expect(
@@ -636,7 +636,7 @@ describe('session intake analysis', () => {
       acceptanceCriteria: ['刷新后仍按当前筛选条件展示'],
       clarifications: [],
     })
-    const reqId = String(analysisEvent?.data.reqId)
+    const reqId = String(analysisEvent?.data['reqId'])
     expect(runtime.repo.getRequirement(reqId)?.status).toBe(SPECIFIED)
     expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(reqId)
   })

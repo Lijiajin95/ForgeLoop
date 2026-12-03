@@ -517,12 +517,19 @@ function renderPane(overrides: Overrides = {}, states: readonly number[] = []): 
   stateQueue.push(...states)
   stateWrites = []
   stateSetters = []
-  return ReliabilityPane({
+  const rendered: unknown = ReliabilityPane({
     t: translate,
     onRetry: () => undefined,
     onOpenRequirement: () => undefined,
     ...overrides,
   })
+  if (!isElement(rendered)) throw new Error('expected the reliability pane to render an element')
+  return rendered
+}
+
+function must<T>(value: T | undefined, name: string): T {
+  if (value === undefined) throw new Error(`missing ${name}`)
+  return value
 }
 
 function isElement(node: unknown): node is ElementNode {
@@ -601,14 +608,18 @@ function buttonByText(node: unknown, label: string): ElementNode {
 
 function clickElement(element: ElementNode): void {
   const handler = element.props['onClick']
-  if (typeof handler !== 'function') throw new Error('元素缺少 onClick')
+  if (!isElementHandler(handler)) throw new Error('元素缺少 onClick')
   handler()
 }
 
 function changeElement(element: ElementNode, value: string): void {
   const handler = element.props['onChange']
-  if (typeof handler !== 'function') throw new Error('元素缺少 onChange')
+  if (!isElementHandler(handler)) throw new Error('元素缺少 onChange')
   handler({ target: { value } })
+}
+
+function isElementHandler(value: unknown): value is (event?: unknown) => void {
+  return typeof value === 'function'
 }
 
 function chipTexts(node: unknown): string[] {
@@ -1057,7 +1068,7 @@ describe('reliability pane', () => {
     })
     expect(textOf(coverageMissing)).toContain('reliability.verdict.coveragePart(count=4)')
     expect(textOf(coverageMissing)).toContain('reliability.value.notCollected')
-    expect(propText(matchingClass(coverageMissing, 'flb-rel-bar')[0], 'data-empty')).toBe('true')
+    expect(propText(oneClass(coverageMissing, 'flb-rel-bar'), 'data-empty')).toBe('true')
 
     const mutationBelow = renderPane({
       data: makeReport({
@@ -1306,8 +1317,8 @@ describe('reliability pane', () => {
     expect(textOf(compared)).toContain('— ·')
     const selects = elementsOf(compared).filter((element) => element.type === 'select')
     expect(selects).toHaveLength(2)
-    changeElement(selects[0], '4')
-    changeElement(selects[1], '2')
+    changeElement(must(selects[0], 'current snapshot select'), '4')
+    changeElement(must(selects[1], 'baseline snapshot select'), '2')
     expect(stateWrites[0]).toEqual([4])
     expect(stateWrites[1]).toEqual([2])
 

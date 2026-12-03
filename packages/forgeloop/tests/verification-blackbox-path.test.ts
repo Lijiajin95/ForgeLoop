@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { resolveConfig } from '../src/config.js'
 import { VerificationPipeline } from '../src/runtime/verification-pipeline.js'
-import type { Repository } from '../src/records/repository.js'
+import { Repository } from '../src/records/repository.js'
+import { Database } from '../src/records/db.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type {
@@ -26,27 +27,41 @@ function git(args: string[], cwd: string): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
 
-const requirement = {
+function only<T>(items: readonly T[], message: string): T {
+  const [item] = items
+  if (items.length !== 1 || item === undefined) throw new Error(message)
+  return item
+}
+
+const requirement: Requirement = {
   reqId: 'req-blackbox',
   project: 'demo',
+  status: 'developing',
+  blockedReason: '',
   versions: [
     {
       version: 1,
       text: '黑盒验证',
-      submittedBy: 'owner',
+      createdAt: '2026-11-11T00:00:00.000Z',
+      revisedBy: 'owner',
       source: 'test',
-      at: '2026-11-11T00:00:00.000Z',
     },
   ],
-} as unknown as Requirement
+  submittedBy: 'owner',
+  source: 'test',
+}
 
-const analysis = {
-  reqId: 'req-blackbox',
+const analysis: RequirementAnalysis = {
+  analysisVersion: 1,
   requirementVersion: 1,
+  goal: '黑盒验证',
+  scenarios: [],
+  acceptanceCriteria: [],
   clarifications: [],
-} as unknown as RequirementAnalysis
+  createdAt: '2026-11-11T00:00:00.000Z',
+}
 
-const plan = {
+const plan: TaskPlan = {
   taskPlanId: 'plan-1',
   requirementId: 'req-blackbox',
   project: 'demo',
@@ -54,7 +69,25 @@ const plan = {
   requirementVersion: 1,
   createdAt: '2026-11-11T00:00:00.000Z',
   tasks: [],
-} as unknown as TaskPlan
+}
+
+class BlackBoxRepository extends Repository {
+  constructor(private readonly statuses: string[]) {
+    super(Database.open(':memory:'))
+  }
+
+  override getRequirement(): Requirement {
+    return requirement
+  }
+
+  override latestAnalysis(): RequirementAnalysis {
+    return analysis
+  }
+
+  override setStatus(_reqId: string, status: string): void {
+    this.statuses.push(status)
+  }
+}
 
 interface Harness {
   pipeline: VerificationPipeline
@@ -71,39 +104,7 @@ function harness(
   const opened: LegacyVerificationSession[] = []
   const received: LegacyVerifyInput[] = []
   const statuses: string[] = []
-  const repo = {
-    getRequirement: () => requirement,
-    latestAnalysis: () => analysis,
-    taskArtifacts: () => [],
-    planReview: () => ({
-      verdict: 'pass',
-      reportJson: JSON.stringify({
-        verdict: 'pass',
-        blocking: [],
-        findings: [],
-        summary: 'ok',
-        verification_plan: [
-          {
-            scenario: '黑盒场景',
-            acceptance_criterion: '通过',
-            method: '命令',
-            required: true,
-          },
-        ],
-      }),
-    }),
-    verificationAttemptsForCandidate: () => [],
-    ensureBudget: () => undefined,
-    budget: () => ({ limit: 'unlimited', consumedSeconds: 0, extensions: [] }),
-    setStatus: (_reqId: string, status: string) => {
-      statuses.push(status)
-    },
-    verifications: {
-      beginPreparation: () => undefined,
-      updatePreparation: () => undefined,
-    },
-    nextVerificationAttempt: () => ({ attemptNumber: 1, previousAttemptId: '' }),
-  } as unknown as Repository
+  const repo = new BlackBoxRepository(statuses)
   const config = resolveConfig(
     {
       project: 'demo',
@@ -131,7 +132,7 @@ function harness(
     ctx: {},
     candidateIdentity: () => 'candidate-blackbox',
     requireAuthorizedPlan: () => ({ ok: true, value: { plan } }),
-    applyDiffFile: () => ({ ok: true, detail: '' }),
+    applyDiffFile: async () => ({ ok: true, detail: '' }),
     reopenDeliveredTasks: () => [],
     verificationBaseline: () => {
       throw new Error('黑盒路径不重新计算验证基线')
@@ -140,26 +141,39 @@ function harness(
     openBlackBoxSession: async () => {
       if (!outcome.ok) {
         return {
-          ok: false as const,
-          result: { state: 'block' as const, detail: outcome.detail, blocking: [outcome.detail] },
+          ok: false,
+          result: { state: 'block', detail: outcome.detail, blocking: [outcome.detail] },
         }
       }
       const session: LegacyVerificationSession = {
-        session: {} as LegacyVerificationSession['session'],
+        session: {
+          sessionId: 'verify-session',
+          send: async () => ({
+            status: 'completed',
+            text: '',
+            sessionId: 'verify-session',
+            reason: '',
+            transcriptPath: '',
+            durationMs: 1,
+            toolCalls: [],
+          }),
+          close: async () => undefined,
+        },
         sessionId: 'verify-session',
         plan: { scenarios: [] },
         close: async () => undefined,
       }
       opened.push(session)
-      return { ok: true as const, value: session }
+      return { ok: true, value: session }
     },
     verifyCandidateBlackBox: async (input) => {
       received.push(input)
+      const repairRecommended = outcome.ok ? outcome.repairRecommended : undefined
       return {
         state: outcome.ok && outcome.state === 'block' ? 'block' : 'pass',
         detail: '黑盒验证结论',
         blocking: outcome.ok && outcome.state === 'block' ? ['候选未满足需求'] : [],
-        repairRecommended: outcome.ok ? outcome.repairRecommended : undefined,
+        ...(repairRecommended === undefined ? {} : { repairRecommended }),
       }
     },
   })
@@ -191,16 +205,18 @@ describe('black box verification path', () => {
     )
     expect(outcome).toEqual({ state: 'done', detail: '黑盒验证结论' })
     expect(opened).toHaveLength(1)
-    expect(opened[0]!.plan.scenarios).toEqual([])
+    const openedSession = only(opened, '未打开黑盒验证会话')
+    expect(openedSession.plan.scenarios).toEqual([])
     expect(received).toHaveLength(1)
+    const legacyInput = only(received, '未收到 legacy 验证输入')
     // 候选已经包含在 snapshotCommit 里，补丁必须为空，避免二次应用。
-    expect(received[0]!.candidate.diffSha256).toBe(
+    expect(legacyInput.candidate.diffSha256).toBe(
       'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     )
-    expect(received[0]!.candidate.snapshotCommit).toBe(
-      await git(['rev-parse', 'HEAD'], received[0]!.devWorkspace),
+    expect(legacyInput.candidate.snapshotCommit).toBe(
+      await git(['rev-parse', 'HEAD'], legacyInput.devWorkspace),
     )
-    expect(received[0]!.candidate.candidateSha256).toBe('candidate-blackbox')
+    expect(legacyInput.candidate.candidateSha256).toBe('candidate-blackbox')
   })
 
   it('maps a repairable block back to development and an unrepairable one to failure', async () => {

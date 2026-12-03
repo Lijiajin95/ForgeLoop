@@ -354,8 +354,12 @@ describe('ops and monitor prompts', () => {
     const prompt = opsDiagnosisPrompt({
       ...event,
       actions: [
-        { id: 'restart-web', params: [{ name: 'mode', values: ['graceful', 'force'] }] },
-        { id: 'reload-web', params: [] },
+        {
+          id: 'restart-web',
+          auto: false,
+          params: [{ name: 'mode', values: ['graceful', 'force'] }],
+        },
+        { id: 'reload-web', auto: false, params: [] },
       ],
     })
     expect(prompt).toContain('mode ∈ [graceful, force]')

@@ -368,7 +368,7 @@ describe('analysis persistence round-trip', () => {
   it('keeps problem inputs readable end to end', async () => {
     runtime = makeRuntime()
     const payload = problemPayload()
-    delete payload.problem
+    delete payload['problem']
     next = script(JSON.stringify({ ...problemPayload() }))
     const submitted = runtime.submit({
       text: '看板刷新后筛选条件丢失',

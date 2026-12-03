@@ -60,10 +60,10 @@ describe('ops heartbeat', () => {
     const outcome = await sendOpsHeartbeat(input(url, 'POST'))
     expect(outcome.ok).toBe(true)
     const body = JSON.parse(received[0]?.body ?? '{}') as Record<string, unknown>
-    expect(body.project).toBe('forgeloop')
-    expect(body.status).toBe('healthy')
-    expect(body.issues).toBe(0)
-    expect(body.at).toBe(at.toISOString())
+    expect(body['project']).toBe('forgeloop')
+    expect(body['status']).toBe('healthy')
+    expect(body['issues']).toBe(0)
+    expect(body['at']).toBe(at.toISOString())
   })
 
   it('treats a non-2xx response as a failed heartbeat', async () => {

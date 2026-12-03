@@ -8,11 +8,7 @@ import { Repository } from '../src/records/repository.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { Deployments } from '../src/runtime/deployments.js'
 import { OpsRuntime } from '../src/runtime/ops.js'
-import {
-  canTransition,
-  DEPLOYMENT_STATES,
-  type DeploymentAttemptState,
-} from '../src/domain/deployment.js'
+import { canTransition, DEPLOYMENT_STATES } from '../src/domain/deployment.js'
 import {
   TASK_RUN_AWAITING_USER,
   TASK_RUN_BLOCKED,
@@ -20,6 +16,7 @@ import {
   TASK_RUN_FAILED,
   TASK_RUN_RUNNING,
   TERMINAL_STATUSES,
+  type TaskRunState,
 } from '../src/domain/status.js'
 import {
   isOpsActive,
@@ -30,6 +27,7 @@ import {
   OPS_RECOVERING,
   OPS_RECOVERED,
   OPS_UNRESOLVED,
+  type OpsEventState,
 } from '../src/domain/ops.js'
 import { resolveConfig, workspaceDir, type ForgeLoopConfig } from '../src/config.js'
 import { grantFailureRounds } from '../src/runtime/grants.js'
@@ -95,7 +93,7 @@ function runtimeOf(): ForgeLoopRuntime {
   return new ForgeLoopRuntime({ ctx: {}, config: serviceConfig(), runner: AGENT_MUST_NOT_RUN })
 }
 
-async function submitRequirement(runtime: ForgeLoopRuntime): string {
+async function submitRequirement(runtime: ForgeLoopRuntime): Promise<string> {
   const result = await runtime.submit({
     text: '状态机测试需求',
     by: 'owner',
@@ -103,7 +101,31 @@ async function submitRequirement(runtime: ForgeLoopRuntime): string {
     analyze: false,
   })
   expect(result.ok, result.message).toBe(true)
-  return (result.data as { reqId: string }).reqId
+  return reqIdOf(result.data)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function reqIdOf(value: unknown): string {
+  if (!isRecord(value) || typeof value['reqId'] !== 'string') {
+    throw new Error('提交需求未返回需求 ID')
+  }
+  return value['reqId']
+}
+
+function intentIdOf(value: unknown): string {
+  if (!isRecord(value) || typeof value['intentId'] !== 'string') {
+    throw new Error('部署请求未返回意图 ID')
+  }
+  return value['intentId']
+}
+
+function optionalIntentIdOf(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined
+  const intentId = value['intentId']
+  return typeof intentId === 'string' ? intentId : undefined
 }
 
 function deploymentConfig(): ForgeLoopConfig {
@@ -245,10 +267,7 @@ describe('deployment state machine', () => {
     for (const from of DEPLOYMENT_STATES) {
       for (const to of DEPLOYMENT_STATES) {
         const expected = legal.has(`${from}->${to}`)
-        expect(
-          canTransition(from as DeploymentAttemptState, to as DeploymentAttemptState),
-          `${from} -> ${to}`,
-        ).toBe(expected)
+        expect(canTransition(from, to), `${from} -> ${to}`).toBe(expected)
         if (expected) legalChecked += 1
         else illegalChecked += 1
         if (terminals.has(from)) terminalChecked += 1
@@ -291,7 +310,7 @@ describe('deployment state machine', () => {
       source: 'owner',
     })
     expect(requested.ok, requested.message).toBe(true)
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = intentIdOf(requested.data)
     expect(intentState(intentId)).toBe('awaiting_approval')
 
     const approved = await deployments.approve(intentId)
@@ -344,7 +363,7 @@ describe('deployment state machine', () => {
       source: 'auto',
     })
     expect(auto.ok).toBe(false)
-    const autoId = (auto.data as { intentId?: string } | undefined)?.intentId
+    const autoId = optionalIntentIdOf(auto.data)
     expect(auto.code).toBe('tool_failed')
     if (autoId) {
       expect(intentState(autoId)).toBe('failed')
@@ -520,13 +539,13 @@ describe('requirement state machine', () => {
 })
 
 describe('task run state machine', () => {
-  const STATES = [
+  const STATES: readonly TaskRunState[] = [
     TASK_RUN_RUNNING,
     TASK_RUN_DELIVERED,
     TASK_RUN_AWAITING_USER,
     TASK_RUN_FAILED,
     TASK_RUN_BLOCKED,
-  ] as const
+  ]
 
   it('task run: every declared outcome pair round-trips through the repository', () => {
     const machine = machineOf('task-run')
@@ -590,7 +609,7 @@ describe('task run state machine', () => {
 })
 
 describe('ops event state machine', () => {
-  const OPS_STATES = [
+  const OPS_STATES: readonly OpsEventState[] = [
     OPS_OPEN,
     OPS_DIAGNOSED,
     OPS_AWAITING_DECISION,
@@ -598,7 +617,7 @@ describe('ops event state machine', () => {
     OPS_RECOVERED,
     OPS_UNRESOLVED,
     OPS_CLOSED,
-  ] as const
+  ]
   const FIX_ALLOWED = new Set([OPS_RECOVERED, OPS_UNRESOLVED, OPS_AWAITING_DECISION])
 
   function opsFixture(): { repo: Repository; ops: OpsRuntime } {
@@ -684,7 +703,7 @@ describe('ops event state machine', () => {
 
     // 活跃状态分类：终态不吸收新告警。
     for (const state of OPS_STATES) {
-      expect(isOpsActive(state)).toBe(![OPS_RECOVERED, OPS_CLOSED].includes(state as never))
+      expect(isOpsActive(state)).toBe(state !== OPS_RECOVERED && state !== OPS_CLOSED)
     }
     repo.close()
   })

@@ -8,10 +8,29 @@ import { resolveConfig } from '../src/config.js'
 import { projectDir } from '../src/config.js'
 import { autoRetrySource } from '../src/domain/auto-retry.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import type { OperationResult } from '../src/runtime/operation-result.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
 let coordinators: Coordinator[] = []
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function first<T>(items: readonly T[]): T {
+  const item = items[0]
+  if (item === undefined) throw new Error('期望至少一条记录')
+  return item
+}
+
+function submittedReqId(result: OperationResult): string {
+  if (!result.ok) throw new Error(result.message)
+  if (!isRecord(result.data) || typeof result.data['reqId'] !== 'string') {
+    throw new Error('提交需求未返回 reqId')
+  }
+  return result.data['reqId']
+}
 
 function makeRuntime(autoAdvance = false): ForgeLoopRuntime {
   const config = resolveConfig(
@@ -43,7 +62,7 @@ function makeCoordinator(): Coordinator {
 function submit(): string {
   const result = runtime.submit({ text: '协调器测试', by: 'owner', source: 'test' })
   expect(result.ok, result.message).toBe(true)
-  return (result.data as { reqId: string }).reqId
+  return submittedReqId(result)
 }
 
 function plan(reqId: string): TaskPlan {
@@ -179,17 +198,15 @@ describe('coordinator lifecycle', () => {
     })
     const coordinator = makeCoordinator()
     await coordinator.start()
-    const run = runtime.repo.taskRuns(reqId, 1)[0]!
+    const run = first(runtime.repo.taskRuns(reqId, 1))
     expect(run.state).toBe('blocked')
     expect(run.reason).toContain('宿主中断')
     expect(run.reason).toContain('可重新执行')
-    const meta = JSON.parse(String(runtime.repo.getMeta('last_recovery'))) as {
-      interruptedRuns?: number
-    }
-    expect(meta.interruptedRuns).toBe(1)
+    const meta: unknown = JSON.parse(String(runtime.repo.getMeta('last_recovery')))
+    expect(meta).toMatchObject({ interruptedRuns: 1 })
     // 恢复只记录中断，不自动重放任务。
     expect(runtime.repo.taskArtifact(reqId, 1, 'a')).toBeNull()
-    coordinator.stop()
+    await coordinator.stop()
   })
 
   it('closes claimed requests as failed on start and records the recovery summary', async () => {
@@ -208,11 +225,9 @@ describe('coordinator lifecycle', () => {
     const coordinator = makeCoordinator()
     await coordinator.start()
     expect(runtime.repo.request('rq-claimed')?.state).toBe('failed')
-    const recovery = JSON.parse(runtime.repo.getMeta('last_recovery')!) as {
-      interruptedRequests: string[]
-    }
-    expect(recovery.interruptedRequests).toEqual(['rq-claimed'])
-    coordinator.stop()
+    const recovery: unknown = JSON.parse(String(runtime.repo.getMeta('last_recovery')))
+    expect(recovery).toMatchObject({ interruptedRequests: ['rq-claimed'] })
+    await coordinator.stop()
   })
 })
 
@@ -240,22 +255,18 @@ describe('delivery independence', () => {
       return { state: 'failed', detail: 'stub' }
     }
     const calls: string[] = []
-    runtime.deliveryHandoff = {
-      tick: async () => {
-        calls.push('tick')
-        return { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
-      },
-    } as unknown as typeof runtime.deliveryHandoff
-    runtime.deployments = {
-      expireStale: () => {
-        calls.push('expire')
-        return 0
-      },
-      recoverInterrupted: async () => {
-        calls.push('recover')
-        return 0
-      },
-    } as unknown as typeof runtime.deployments
+    runtime.deliveryHandoff.tick = async () => {
+      calls.push('tick')
+      return { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
+    }
+    runtime.deployments.expireStale = () => {
+      calls.push('expire')
+      return 0
+    }
+    runtime.deployments.recoverInterrupted = async () => {
+      calls.push('recover')
+      return 0
+    }
 
     const coordinator = makeCoordinator()
     await coordinator.start()
@@ -293,15 +304,13 @@ describe('auto advance requests', () => {
       source: 'auto-advance',
       state: 'failed',
     })
-    expect(executed).toEqual([requests[0]!.requestId])
-    const actions = coordinator.describeActions(reqId) as Array<{
-      request: string
-      action: string
-      state: string
-      record: { state: string } | null
-    }>
-    expect(actions[0]).toMatchObject({ request: requests[0]!.requestId, state: 'failed' })
-    expect(actions[0]!.record?.state).toBe('failed')
+    expect(executed).toEqual([first(requests).requestId])
+    const actions = coordinator.describeActions(reqId)
+    expect(actions[0]).toMatchObject({
+      request: first(requests).requestId,
+      state: 'failed',
+      record: { state: 'failed' },
+    })
     await coordinator.stop()
   })
 

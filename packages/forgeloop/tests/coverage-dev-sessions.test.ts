@@ -6,7 +6,7 @@ import { DevSessionRegistry } from '../src/runtime/dev-sessions.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import type { AgentSession } from '../src/runtime/agent-runner.js'
+import type { AgentOpenRequest, AgentSession } from '../src/runtime/agent-runner.js'
 import type { Requirement } from '../src/domain/requirement.js'
 
 const NOW = '2026-11-03T10:00:00.000Z'
@@ -19,6 +19,10 @@ let status = { exists: false, clean: true }
 let prepareCalls = 0
 let prepareFailure: Error | null = null
 let prepareFailureCall = -1
+
+function stringContaining(value: string): unknown {
+  return expect.stringContaining(value)
+}
 
 function session(sessionId: string): AgentSession {
   return {
@@ -50,15 +54,26 @@ function executionDev() {
 }
 
 function buildRegistry(
-  openAgent?: (sessionId: string) => Promise<AgentSession>,
+  openAgent?: (request: AgentOpenRequest) => Promise<AgentSession>,
 ): DevSessionRegistry {
   return new DevSessionRegistry({
     config,
     repo,
     now: () => NOW,
-    openAgent: openAgent ?? ((request) => Promise.resolve(session(request.sessionId))),
+    openAgent:
+      openAgent ??
+      ((request) => {
+        const sessionId = requiredSessionId(request)
+        return Promise.resolve(session(sessionId))
+      }),
     executionDev: executionDev() as never,
   })
+}
+
+function requiredSessionId(request: AgentOpenRequest): string {
+  const sessionId = request.sessionId
+  if (sessionId === undefined) throw new Error('打开研发会话时缺少会话 id')
+  return sessionId
 }
 
 function submit(): string {
@@ -99,7 +114,7 @@ function acquire(
     selectedBy: 'orchestrator',
     requestId: 'request-1',
     signal: new AbortController().signal,
-    allowRebind: overrides.allowRebind,
+    ...(overrides.allowRebind === undefined ? {} : { allowRebind: overrides.allowRebind }),
   })
 }
 
@@ -156,7 +171,7 @@ describe('dev session registry edge paths', () => {
     expect(result).toMatchObject({
       ok: false,
       state: 'unavailable',
-      detail: expect.stringContaining('宿主没有原生子 Agent 续发入口'),
+      detail: stringContaining('宿主没有原生子 Agent 续发入口'),
     })
   })
 
@@ -173,8 +188,9 @@ describe('dev session registry edge paths', () => {
     bind('req-1', 1, 'session-fl-dev-legacy')
     let opened: string | undefined
     registry = buildRegistry(async (request) => {
-      opened = request.sessionId
-      return session(request.sessionId)
+      const sessionId = requiredSessionId(request)
+      opened = sessionId
+      return session(sessionId)
     })
     const result = await acquire('req-1')
     expect(result.ok).toBe(true)
@@ -195,7 +211,7 @@ describe('dev session registry edge paths', () => {
     expect(result).toMatchObject({
       ok: false,
       state: 'unavailable',
-      detail: expect.stringContaining('不能静默换会话'),
+      detail: stringContaining('不能静默换会话'),
     })
   })
 
@@ -234,7 +250,7 @@ describe('dev session registry edge paths', () => {
     expect(result).toMatchObject({
       ok: false,
       state: 'unavailable',
-      detail: expect.stringContaining('无法占用'),
+      detail: stringContaining('无法占用'),
     })
   })
 
@@ -246,7 +262,7 @@ describe('dev session registry edge paths', () => {
     expect(result).toMatchObject({
       ok: false,
       state: 'unavailable',
-      detail: expect.stringContaining('workspace unavailable'),
+      detail: stringContaining('workspace unavailable'),
     })
   })
 

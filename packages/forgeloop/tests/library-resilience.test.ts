@@ -3,9 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveConfig } from '../src/config.js'
+import type { LibraryGap } from '../src/domain/library.js'
+import type { LibraryTaxonomy, TaxonomyAssignment } from '../src/domain/library-taxonomy.js'
+import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { Coordinator } from '../src/runtime/coordinator.js'
 import { createScopedBoardFetch } from '../src/runtime/board-route.js'
+import type { OperationResult } from '../src/runtime/operation-result.js'
 import { saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import { loadLibrary, publishLibraryDocuments } from '../src/runtime/library-docs.js'
 import { writeAnswerDecisions } from '../src/runtime/library-writeback.js'
@@ -25,6 +29,22 @@ function newRoot(): string {
   mkdirSync(join(root, 'docs/product/library'), { recursive: true })
   roots.push(root)
   return root
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function stringContaining(value: string): unknown {
+  return expect.stringContaining(value)
+}
+
+function submittedReqId(result: OperationResult): string {
+  if (!result.ok) throw new Error(result.message)
+  if (!isRecord(result.data) || typeof result.data['reqId'] !== 'string') {
+    throw new Error('提交需求未返回 reqId')
+  }
+  return result.data['reqId']
 }
 
 function writeEntry(root: string, id: string, file = id, always = false): void {
@@ -99,13 +119,19 @@ describe('library and analysis incident recovery', () => {
         config: runtime.config,
         coordinator: new Coordinator({ runtime, pollSeconds: 1 }),
       }))
-      const read = (endpoint: string, body: Record<string, unknown> = {}) =>
-        fetch(
+      const read = async (
+        endpoint: string,
+        body: Record<string, unknown> = {},
+      ): Promise<unknown> => {
+        const response = await fetch(
           new Request('http://localhost/api/forgeloop/board', {
             method: 'POST',
             body: JSON.stringify({ endpoint, sessionId: 'incident', ...body }),
           }),
-        ).then((r) => r.json())
+        )
+        const payload: unknown = await response.json()
+        return payload
+      }
       const page = await read('library', { domain: 'orders', limit: 5, offset: 15 })
       expect(page).toMatchObject({
         ok: true,
@@ -113,7 +139,7 @@ describe('library and analysis incident recovery', () => {
           total: 20,
           limit: 5,
           offset: 15,
-          entries: ids.slice(495).map((id) => expect.objectContaining({ id })),
+          entries: ids.slice(495).map((id) => ({ id })),
         },
       })
       expect(await read('library', { query: 'item-499' })).toMatchObject({
@@ -124,7 +150,7 @@ describe('library and analysis incident recovery', () => {
       expect(await read('library')).toMatchObject({ ok: true, value: { stale: true, total: 500 } })
       expect(await read('library-entry', { entryId: 'rule.item-499' })).toMatchObject({
         ok: true,
-        value: { id: 'rule.item-499', content: expect.stringContaining('Evidence') },
+        value: { id: 'rule.item-499', content: stringContaining('Evidence') },
       })
     } finally {
       runtime.close()
@@ -146,40 +172,45 @@ describe('library and analysis incident recovery', () => {
       ],
       assignments: [
         { entryId: 'orders.cancellation', domain: 'orders', type: 'rule', crossRefs: [] },
-        ...ids.map((entryId) => ({
-          entryId,
-          domain: 'inventory',
-          type: 'rule' as const,
-          crossRefs: [],
-        })),
+        ...ids.map(
+          (entryId) =>
+            ({
+              entryId,
+              domain: 'inventory',
+              type: 'rule',
+              crossRefs: [],
+            }) satisfies TaxonomyAssignment,
+        ),
       ],
-    })
-    const run: AgentLike['run'] = vi.fn(async (input) => ({
-      status: 'completed',
-      sessionId: 'analysis',
-      reason: '',
-      transcriptPath: input.transcriptPath,
-      durationMs: 1,
-      toolCalls: [],
-      text: withPromptRequirementSource(
-        input.prompt,
-        structuredSpecOf({
-          goal: text,
-          scenarios: ['打开订单页面'],
-          acceptance_criteria: ['可取消符合条件的订单'],
-          clarifications: [],
-          library_review: {
-            reviewed: [
-              { id: 'orders.cancellation', mode: 'read' },
-              { id: 'global.authorization', mode: 'read' },
-              ...crossCutting.map((id) => ({ id, mode: 'read' })),
-            ],
-            used: ['orders.cancellation'],
-            gaps: [],
-          },
-        }),
-      ),
-    }))
+    } satisfies LibraryTaxonomy)
+    const run: AgentLike['run'] = vi.fn(
+      async (input: AgentRunRequest): Promise<AgentRunResult> => ({
+        status: 'completed',
+        sessionId: 'analysis',
+        reason: '',
+        transcriptPath: input.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+        text: withPromptRequirementSource(
+          input.prompt,
+          structuredSpecOf({
+            goal: text,
+            scenarios: ['打开订单页面'],
+            acceptance_criteria: ['可取消符合条件的订单'],
+            clarifications: [],
+            library_review: {
+              reviewed: [
+                { id: 'orders.cancellation', mode: 'read' },
+                { id: 'global.authorization', mode: 'read' },
+                ...crossCutting.map((id) => ({ id, mode: 'read' })),
+              ],
+              used: ['orders.cancellation'],
+              gaps: [],
+            },
+          }),
+        ),
+      }),
+    )
     const runtime = runtimeFor(root, { run })
     try {
       const result = runtime.submit({
@@ -188,22 +219,15 @@ describe('library and analysis incident recovery', () => {
         source: 'dsh-session:incident:message',
         analyze: false,
       })
-      const { reqId } = result.data as { reqId: string }
+      const reqId = submittedReqId(result)
       expect(await runtime.analyzeRequirement(reqId)).toMatchObject({ ok: true })
       expect(run).toHaveBeenCalledTimes(1)
-      expect(run).toHaveBeenCalledWith(
-        expect.objectContaining({
-          prompt: expect.stringContaining('global.authorization'),
-        }),
-      )
-      expect(run).toHaveBeenCalledWith(
-        expect.objectContaining({ prompt: expect.stringContaining('第 2 批：') }),
-      )
-      expect(run).not.toHaveBeenCalledWith(
-        expect.objectContaining({
-          prompt: expect.stringContaining('inventory.rule-'),
-        }),
-      )
+      const calls = vi.mocked(run).mock.calls
+      expect(calls).toHaveLength(1)
+      const prompt = calls[0]?.[0].prompt
+      expect(prompt).toContain('global.authorization')
+      expect(prompt).toContain('第 2 批：')
+      expect(prompt).not.toContain('inventory.rule-')
     } finally {
       runtime.close()
     }
@@ -220,11 +244,10 @@ describe('library and analysis incident recovery', () => {
     const root = newRoot()
     writeEntry(root, 'scope.rule', 'first')
     writeEntry(root, 'scope.rule', 'second')
-    const runner: AgentLike = {
-      run: vi.fn(async () => {
-        throw new Error('unexpected model call')
-      }),
-    }
+    const run = vi.fn(async () => {
+      throw new Error('unexpected model call')
+    })
+    const runner: AgentLike = { run }
     const first = runtimeFor(root, runner)
     const submitted = first.submit({
       text,
@@ -232,14 +255,14 @@ describe('library and analysis incident recovery', () => {
       source: 'dsh-session:incident:message',
       analyze: false,
     })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = submittedReqId(submitted)
     try {
       expect(submitted.ok).toBe(true)
       expect(await first.analyzeRequirement(reqId)).toMatchObject({
         ok: false,
         code: 'library_unavailable',
       })
-      expect(runner.run).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
     } finally {
       first.close()
     }
@@ -249,7 +272,7 @@ describe('library and analysis incident recovery', () => {
       const progress = {
         phase: 'blocked_dependency',
         attemptCount: 0,
-        reason: expect.stringContaining('id 重复'),
+        reason: stringContaining('id 重复'),
       }
       expect(reopened.sessionSummary('incident').requirements[0]).toMatchObject({
         analysisProgress: progress,
@@ -289,26 +312,28 @@ describe('library and analysis incident recovery', () => {
       used: ['scope.rule'],
       gaps: [],
     }
-    const run: AgentLike['run'] = vi.fn(async (input) => ({
-      status: timeout ? 'timeout' : 'completed',
-      sessionId: 'analysis',
-      reason: timeout ? '连接超时' : '',
-      transcriptPath: input.transcriptPath,
-      durationMs: 1,
-      toolCalls: [],
-      text: timeout
-        ? ''
-        : withPromptRequirementSource(
-            input.prompt,
-            structuredSpecOf({
-              goal: text,
-              scenarios: ['打开订单页面'],
-              acceptance_criteria: ['可取消符合条件的订单'],
-              clarifications: [],
-              library_review: libraryReview,
-            }),
-          ),
-    }))
+    const run: AgentLike['run'] = vi.fn(
+      async (input: AgentRunRequest): Promise<AgentRunResult> => ({
+        status: timeout ? 'timeout' : 'completed',
+        sessionId: 'analysis',
+        reason: timeout ? '连接超时' : '',
+        transcriptPath: input.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+        text: timeout
+          ? ''
+          : withPromptRequirementSource(
+              input.prompt,
+              structuredSpecOf({
+                goal: text,
+                scenarios: ['打开订单页面'],
+                acceptance_criteria: ['可取消符合条件的订单'],
+                clarifications: [],
+                library_review: libraryReview,
+              }),
+            ),
+      }),
+    )
     const runtime = runtimeFor(root, { run }, now)
     try {
       const submitted = runtime.submit({
@@ -317,7 +342,7 @@ describe('library and analysis incident recovery', () => {
         source: 'dsh-session:incident:message',
         analyze: false,
       })
-      const { reqId } = submitted.data as { reqId: string }
+      const reqId = submittedReqId(submitted)
       expect((await runtime.analyzeRequirement(reqId)).code).toBe('analysis_failed')
       writeEntry(root, 'scope.rule', 'duplicate')
       expect((await runtime.analyzeRequirement(reqId)).code).toBe('library_unavailable')
@@ -341,13 +366,13 @@ describe('library and analysis incident recovery', () => {
     }
   })
 
-  it('preflights the whole decision batch before publishing any file', () => {
+  it('preflights the whole decision batch before publishing a single file', () => {
     const root = newRoot()
-    const gap = {
+    const gap: LibraryGap = {
       question: '哪些指标适用？',
       topic: 'metrics.scope',
       searched: [],
-      blocking: 'scope' as const,
+      blocking: 'scope',
       reason: '缺少适用范围',
     }
     const second = { ...gap, question: '用哪个版本？', topic: 'metrics.version' }

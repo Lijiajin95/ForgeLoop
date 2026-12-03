@@ -25,6 +25,8 @@ import {
 } from '../src/runtime/board.js'
 import { requirementDetailExtras } from '../src/runtime/requirement-detail.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import type { Repository } from '../src/records/repository.js'
+import type { OperationResult } from '../src/runtime/operation-result.js'
 
 const point = (overrides: Record<string, unknown> = {}) => ({
   id: 'BP-1',
@@ -84,6 +86,33 @@ function analysisOf(overrides: Partial<RequirementAnalysis> = {}): RequirementAn
     createdAt: '2026-11-05T00:00:00.000Z',
     ...overrides,
   }
+}
+
+function first<T>(items: readonly T[] | undefined): T {
+  const [item] = items ?? []
+  if (item === undefined) throw new Error('夹具缺少元素')
+  return item
+}
+
+function legacyAnalysisOf(): RequirementAnalysis {
+  const { businessPoints: _businessPoints, ...legacy } = analysisOf()
+  return legacy
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function submittedReqId(result: OperationResult): string {
+  const data = result.data
+  if (!isRecord(data) || typeof data['reqId'] !== 'string') throw new Error('结果里没有需求编号')
+  return data['reqId']
+}
+
+function storedAnalysis(repository: Repository, reqId: string): RequirementAnalysis {
+  const analysis = repository.latestAnalysis(reqId)
+  if (!analysis) throw new Error(`需求 ${reqId} 没有已保存的分析`)
+  return analysis
 }
 
 describe('structured requirement spec parsing', () => {
@@ -158,7 +187,6 @@ describe('structured requirement spec parsing', () => {
       validateSpec({
         spec: analysisSpecOf({
           ...analysisOf(),
-          inputKind: 'problem',
           businessPoints: draft.businessPoints,
           acceptanceItems: draft.acceptanceItems,
         }),
@@ -196,7 +224,7 @@ describe('deterministic spec validation', () => {
     const base = analysisSpecOf(analysisOf())
     expect(() =>
       validateSpec({
-        spec: { ...base, points: [base.points[0]!, base.points[0]!] },
+        spec: { ...base, points: [first(base.points), first(base.points)] },
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
@@ -206,7 +234,7 @@ describe('deterministic spec validation', () => {
       validateSpec({
         spec: {
           ...base,
-          acceptance: [{ ...base.acceptance[0]!, pointIds: ['BP-9'] }],
+          acceptance: [{ ...first(base.acceptance), pointIds: ['BP-9'] }],
         },
         complete: true,
         inputKind: 'requirement',
@@ -215,7 +243,7 @@ describe('deterministic spec validation', () => {
     ).toThrow('引用了不存在的业务要点')
     expect(() =>
       validateSpec({
-        spec: { ...base, points: [{ ...base.points[0]!, id: 'X-1' }] },
+        spec: { ...base, points: [{ ...first(base.points), id: 'X-1' }] },
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
@@ -228,7 +256,7 @@ describe('deterministic spec validation', () => {
     const previous = analysisSpecOf(analysisOf())
     const next = {
       ...previous,
-      points: [...previous.points, { ...previous.points[0]!, id: 'BP-1' }],
+      points: [...previous.points, { ...first(previous.points), id: 'BP-1' }],
     }
     expect(() =>
       validateSpec({
@@ -243,10 +271,10 @@ describe('deterministic spec validation', () => {
       validateSpec({
         spec: {
           ...previous,
-          points: [...previous.points, { ...previous.points[0]!, id: 'BP-2' }],
+          points: [...previous.points, { ...first(previous.points), id: 'BP-2' }],
           acceptance: [
             ...previous.acceptance,
-            { ...previous.acceptance[0]!, id: 'AC-2', pointIds: ['BP-2'] },
+            { ...first(previous.acceptance), id: 'AC-2', pointIds: ['BP-2'] },
           ],
         },
         complete: true,
@@ -259,10 +287,10 @@ describe('deterministic spec validation', () => {
       validateSpec({
         spec: {
           ...previous,
-          points: [previous.points[0]!, { ...previous.points[0]!, id: 'BP-2' }],
+          points: [first(previous.points), { ...first(previous.points), id: 'BP-2' }],
           acceptance: [
-            { ...previous.acceptance[0]!, id: 'AC-2', pointIds: ['BP-2'] },
-            { ...previous.acceptance[0]!, id: 'AC-3', pointIds: ['BP-1'] },
+            { ...first(previous.acceptance), id: 'AC-2', pointIds: ['BP-2'] },
+            { ...first(previous.acceptance), id: 'AC-3', pointIds: ['BP-1'] },
           ],
         },
         complete: true,
@@ -278,6 +306,8 @@ describe('deterministic spec validation', () => {
               source: '推断',
               impact: '范围',
               needsConfirmation: false,
+              testMethod: '门店访谈确认',
+              successThreshold: '3 家门店均按单店模式运营',
             },
           ],
         },
@@ -293,7 +323,7 @@ describe('deterministic spec validation', () => {
           ...base,
           points: [
             {
-              ...base.points[0]!,
+              ...first(base.points),
               exceptions: { status: 'unanalyzed', items: [], reason: '还没问' },
             },
           ],
@@ -309,7 +339,7 @@ describe('deterministic spec validation', () => {
           ...base,
           points: [
             {
-              ...base.points[0]!,
+              ...first(base.points),
               exceptions: { status: 'unanalyzed', items: [], reason: '还没问' },
             },
           ],
@@ -331,6 +361,8 @@ describe('deterministic spec validation', () => {
               source: '推断',
               impact: '多店支持范围',
               needsConfirmation: true,
+              testMethod: '多店试点对比',
+              successThreshold: '试点门店覆盖两个仓库',
             },
           ],
         },
@@ -347,7 +379,7 @@ describe('deterministic spec validation', () => {
       validateSpec({
         spec: {
           ...base,
-          points: [{ ...base.points[0]!, basis: 'project_convention', source: '团队口头约定' }],
+          points: [{ ...first(base.points), basis: 'project_convention', source: '团队口头约定' }],
         },
         complete: true,
         inputKind: 'requirement',
@@ -394,14 +426,16 @@ describe('spec coverage across research inputs', () => {
   it('requires every business point to be covered by a task', () => {
     const analysis = analysisOf()
     expect(planCoverageIssues(analysis, planWith(['BP-1']))).toEqual([])
-    expect(planCoverageIssues(analysis, planWith([]))).toEqual([
-      expect.objectContaining({ code: 'missing_point', detail: expect.stringContaining('BP-1') }),
-    ])
-    expect(planCoverageIssues(analysis, planWith(['BP-1', 'BP-2']))).toEqual([
-      expect.objectContaining({ code: 'unknown_point', detail: expect.stringContaining('BP-2') }),
-    ])
+    const missing = planCoverageIssues(analysis, planWith([]))
+    expect(missing).toHaveLength(1)
+    expect(first(missing).code).toBe('missing_point')
+    expect(first(missing).detail).toContain('BP-1')
+    const unknown = planCoverageIssues(analysis, planWith(['BP-1', 'BP-2']))
+    expect(unknown).toHaveLength(1)
+    expect(first(unknown).code).toBe('unknown_point')
+    expect(first(unknown).detail).toContain('BP-2')
     // 旧分析没有结构化要点时不套用新规则。
-    expect(planCoverageIssues(analysisOf({ businessPoints: undefined }), planWith([]))).toEqual([])
+    expect(planCoverageIssues(legacyAnalysisOf(), planWith([]))).toEqual([])
   })
 
   const verificationPlan = (pointIds: readonly string[]): VerificationPlan => ({
@@ -414,7 +448,14 @@ describe('spec coverage across research inputs', () => {
         required: true,
         pointIds,
         acceptanceIds: ['AC-1'],
-        checks: [{ label: 'smoke', argv: ['node', '-e', 'exit 0'], expectedOutput: '' }],
+        checks: [
+          {
+            label: 'smoke',
+            argv: ['node', '-e', 'exit 0'],
+            expectedOutput: '',
+            expectFailure: false,
+          },
+        ],
       },
     ],
   })
@@ -483,12 +524,12 @@ describe('spec changes and history', () => {
       requirementVersion: 2,
       goal: '门店按状态与时间处理订单',
       businessPoints: [
-        { ...before.businessPoints![0]!, behavior: '按状态与时间筛选订单' },
-        { ...before.businessPoints![0]!, id: 'BP-2', behavior: '导出筛选结果' },
+        { ...first(before.businessPoints), behavior: '按状态与时间筛选订单' },
+        { ...first(before.businessPoints), id: 'BP-2', behavior: '导出筛选结果' },
       ],
       acceptanceItems: [
-        ...before.acceptanceItems!,
-        { ...before.acceptanceItems![0]!, id: 'AC-2', pointIds: ['BP-2'] },
+        ...(before.acceptanceItems ?? []),
+        { ...first(before.acceptanceItems), id: 'AC-2', pointIds: ['BP-2'] },
       ],
       clarifications: ['导出格式？'],
     })
@@ -559,7 +600,7 @@ describe('bounded related history', () => {
       source: 'test:pay',
       analyze: false,
     })
-    const unrelatedId = (unrelated.data as { reqId: string }).reqId
+    const unrelatedId = submittedReqId(unrelated)
     runtime.repo.setStatus(unrelatedId, 'committed', '')
     const facts = buildProjectFacts({
       repository: runtime.repo,
@@ -605,10 +646,10 @@ describe('bounded related history', () => {
       source: 'test:spec-read',
       analyze: false,
     })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = submittedReqId(submitted)
     expect((await runtime.analyzeRequirement(reqId)).ok).toBe(true)
     // 读回必须与分析写入前一致；否则后续项目的每次分析都会因为读到损坏规格而失败。
-    const analysis = runtime.repo.latestAnalysis(reqId)!
+    const analysis = storedAnalysis(runtime.repo, reqId)
     expect(analysis.assumptions).toEqual([
       expect.objectContaining({ id: 'AS-1', needsConfirmation: false }),
     ])
@@ -626,9 +667,9 @@ describe('bounded related history', () => {
       source: 'test:spec',
       analyze: false,
     })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = submittedReqId(submitted)
     expect((await runtime.analyzeRequirement(reqId)).ok).toBe(true)
-    const analysis = runtime.repo.latestAnalysis(reqId)!
+    const analysis = storedAnalysis(runtime.repo, reqId)
     expect(analysis.businessPoints?.[0]?.id).toBe('BP-1')
 
     const extras = requirementDetailExtras(runtime.repo, reqId)
@@ -638,8 +679,8 @@ describe('bounded related history', () => {
     const detail = runtime.requirementDetail(reqId)
     expect(detail.ok).toBe(true)
     expect(detail.data).toMatchObject({
-      analysisHistory: [expect.objectContaining({ analysisVersion: 1 })],
-      specChanges: expect.objectContaining({ addedPoints: ['BP-1'] }),
+      analysisHistory: [{ analysisVersion: 1 }],
+      specChanges: { addedPoints: ['BP-1'] },
     })
   })
 })

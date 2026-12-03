@@ -71,7 +71,7 @@ function submitRequirement(runtime: ForgeLoopRuntime): string {
     analyze: false,
   })
   const data = asRecord(submitted.data)
-  const reqId = typeof data?.reqId === 'string' ? data.reqId : ''
+  const reqId = typeof data?.['reqId'] === 'string' ? data['reqId'] : ''
   if (!reqId) throw new Error('测试需求没有拿到身份')
   return reqId
 }

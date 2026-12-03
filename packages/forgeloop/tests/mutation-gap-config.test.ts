@@ -22,6 +22,17 @@ function withDir<T>(run: (dir: string) => T): T {
   }
 }
 
+function rawConfigFrom(body: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-config-invalid-'))
+  try {
+    const path = join(dir, 'invalid.json')
+    writeFileSync(path, body)
+    return loadConfigFile(path)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 describe('config file loading', () => {
   it('returns an empty object for a missing file and merges file over base', () => {
     withDir((dir) => {
@@ -94,9 +105,9 @@ describe('resolveConfig', () => {
       candidateBuildCommand: [],
       candidatePackageCommand: [],
       candidateArtifactPath: '',
-      deployments: expect.any(Object),
-      ops: expect.any(Object),
     })
+    expect(config.deployments).toMatchObject({ enabled: false, tools: [], targets: [] })
+    expect(config.ops).toMatchObject({ enabled: false })
     expect(projectDir(config)).toBe(join(projectPath, '.forgeloop', 'projects', 'demo'))
     expect(recordsPath(config)).toBe(
       join(projectPath, '.forgeloop', 'projects', 'demo', 'records.sqlite'),
@@ -126,10 +137,10 @@ describe('resolveConfig', () => {
     expect(() => resolveConfig({ agent: { timeoutSeconds: -2 } })).toThrow(
       '配置 agent.timeoutSeconds 必须为 -1 或正数（-1 表示不限），实际 -2',
     )
-    expect(() => resolveConfig({ worktreePrepareCommand: 'npm' })).toThrow(
+    expect(() => resolveConfig(rawConfigFrom('{"worktreePrepareCommand":"npm"}'))).toThrow(
       '配置 worktreePrepareCommand 必须是字符串数组',
     )
-    expect(() => resolveConfig({ worktreePrepareCommand: ['ok', 1] })).toThrow(
+    expect(() => resolveConfig(rawConfigFrom('{"worktreePrepareCommand":["ok",1]}'))).toThrow(
       '配置 worktreePrepareCommand 必须是字符串数组',
     )
   })
@@ -158,8 +169,6 @@ describe('resolveConfig', () => {
       candidateArtifactPath: ' artifact ',
     })
     expect(config).toMatchObject({
-      projectPath: expect.stringMatching(/[\\/]project$/),
-      recordsRoot: expect.stringMatching(/[\\/]project[\\/]records$/),
       owner: 'owner',
       pollSeconds: 1,
       autoAdvance: true,
@@ -178,7 +187,9 @@ describe('resolveConfig', () => {
       candidatePackageCommand: ['d'],
       candidateArtifactPath: 'artifact',
     })
+    expect(config.projectPath).toMatch(/[\\/]project$/)
+    expect(config.recordsRoot).toMatch(/[\\/]project[\\/]records$/)
     expect(config.autoAdvance).toBe(true)
-    expect(resolveConfig({ autoAdvance: 'true' }).autoAdvance).toBe(false)
+    expect(resolveConfig(rawConfigFrom('{"autoAdvance":"true"}')).autoAdvance).toBe(false)
   })
 })

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { LegacyVerification } from '../src/runtime/legacy-verification.js'
 import { VerificationCheckRegistry } from '../src/runtime/verification-checks.js'
 import { runFormalTest } from '../src/runtime/formal-test.js'
+import { asRecord, parseJsonObject } from '../src/domain/json.js'
 import {
   verificationAttemptDir,
   verificationPlanDir,
@@ -85,6 +86,14 @@ function removeProject(dir: string): void {
   rmSync(dir, { recursive: true, force: true })
 }
 
+function readJsonObject(path: string): Record<string, unknown> {
+  return parseJsonObject(readFileSync(path, 'utf8'))
+}
+
+function jsonItems(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
 // ---------------------------------------------------------------------------
 // LegacyVerification：同一测试会话里的方案、命令执行与业务验收
 // ---------------------------------------------------------------------------
@@ -104,14 +113,7 @@ interface LegacyFixture {
   dir: string
   workspace: string
   closedCount: () => number
-  verify: () => Promise<{
-    state: 'pass' | 'block'
-    detail: string
-    blocking: string[]
-    verification: { reportPath: string; reportJson: string; reportSha256: string } | null
-    failureKind?: string
-    repairRecommended?: boolean
-  }>
+  verify: () => ReturnType<LegacyVerification['verifyCandidate']>
 }
 
 interface LegacyOptions {
@@ -144,7 +146,12 @@ function defaultLegacyPlan(): VerificationPlan {
         method: '执行 node 命令并核对输出',
         required: true,
         checks: [
-          { label: 'ok', argv: [process.execPath, '-e', README_CHECK], expectedOutput: MARKER },
+          {
+            label: 'ok',
+            argv: [process.execPath, '-e', README_CHECK],
+            expectedOutput: MARKER,
+            expectFailure: false,
+          },
         ],
       },
     ],
@@ -241,7 +248,7 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
   let closes = 0
 
   const checks = new VerificationCheckRegistry({
-    ctx: {} as never,
+    ctx: {},
     config: { autonomy: { commitCheckCommand: [] }, logging: { level: 'info' } } as never,
     formalTest: runFormalTest,
     now: () => NOW,
@@ -304,7 +311,7 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
       }
       if (!options.skipCommands) {
         for (const scenario of plan.scenarios) {
-          for (const check of scenario.checks) {
+          for (const check of scenario.checks ?? []) {
             await checks.run(LEGACY_REQ, check.label)
           }
         }
@@ -341,7 +348,7 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
     openAgent: async () => {
       throw new Error('verifyCandidate 不新开会话')
     },
-    checks: checks as never,
+    checks,
   })
 
   return {
@@ -360,7 +367,7 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
       verification.verifyCandidate({
         reqId: LEGACY_REQ,
         requirement: legacyRequirement() as never,
-        analysis: legacyAnalysis() as never,
+        analysis: legacyAnalysis(),
         plan: legacyTaskPlan(),
         candidate: {
           reqId: LEGACY_REQ,
@@ -465,7 +472,7 @@ describe('LegacyVerification plan opening', () => {
     const opened = await harness.verification.openVerification({
       reqId: LEGACY_REQ,
       requirement: legacyRequirement() as never,
-      analysis: legacyAnalysis() as never,
+      analysis: legacyAnalysis(),
       plan: legacyTaskPlan(),
       signal: new AbortController().signal,
     })
@@ -501,7 +508,7 @@ describe('LegacyVerification plan opening', () => {
     const opened = await harness.verification.openVerification({
       reqId: LEGACY_REQ,
       requirement: legacyRequirement() as never,
-      analysis: legacyAnalysis() as never,
+      analysis: legacyAnalysis(),
       plan: legacyTaskPlan(),
       signal: new AbortController().signal,
     })
@@ -509,7 +516,7 @@ describe('LegacyVerification plan opening', () => {
     if (!opened.ok) throw new Error('unreachable')
     expect(opened.value.sessionId).toBe('session-plan')
     expect(opened.value.plan.scenarios).toHaveLength(1)
-    expect(opened.value.plan.scenarios[0]?.checks[0]?.label).toBe('ok')
+    expect(opened.value.plan.scenarios[0]?.checks?.[0]?.label).toBe('ok')
     const planPath = join(verificationPlanDir(config, LEGACY_REQ, 1), 'verification-plan.json')
     expect(existsSync(planPath)).toBe(true)
     expect(JSON.parse(readFileSync(planPath, 'utf8'))).toEqual(opened.value.plan)
@@ -610,6 +617,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
                 label: 'slow',
                 argv: [process.execPath, '-e', 'setTimeout(function () {}, 30000)'],
                 expectedOutput: '',
+                expectFailure: false,
               },
             ],
           },
@@ -625,11 +633,11 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(outcome.repairRecommended).toBe(false)
     expect(outcome.detail).toContain('测试命令超时：slow')
     const record = built.verifications[0] as Record<string, unknown>
-    expect(record.verdict).toBe('block')
-    expect(record.failureKind).toBe('undetermined')
-    const report = JSON.parse(readFileSync(String(record.reportPath), 'utf8'))
-    expect(report.commands[0]).toMatchObject({ label: 'slow', timedOut: true })
-    expect(report.failureReasons.join('；')).toContain('测试命令超时：slow')
+    expect(record['verdict']).toBe('block')
+    expect(record['failureKind']).toBe('undetermined')
+    const report = readJsonObject(String(record['reportPath']))
+    expect(jsonItems(report['commands'])[0]).toMatchObject({ label: 'slow', timedOut: true })
+    expect(jsonItems(report['failureReasons']).join('；')).toContain('测试命令超时：slow')
     // undetermined 不是实现缺陷，不累计可修复失败轮次。
     expect(built.failureRounds).toHaveLength(0)
   })
@@ -652,6 +660,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
                   "console.error('AssertionError: expected fixture, got broken'); process.exit(1)",
                 ],
                 expectedOutput: '',
+                expectFailure: false,
               },
             ],
           },
@@ -665,9 +674,9 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(outcome.detail).toContain('独立测试阻断（implementation_defect）')
     expect(outcome.detail).toContain('测试命令失败：smoke（退出码 1）')
     const record = built.verifications[0] as Record<string, unknown>
-    expect(record.failureKind).toBe('implementation_defect')
+    expect(record['failureKind']).toBe('implementation_defect')
     expect(built.failureRounds).toHaveLength(1)
-    expect(String(built.failureRounds[0]?.summary)).toContain(
+    expect(String(built.failureRounds[0]?.['summary'])).toContain(
       '独立测试阻断（implementation_defect）',
     )
   })
@@ -693,6 +702,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
                   ].join('; '),
                 ],
                 expectedOutput: '',
+                expectFailure: false,
               },
             ],
           },
@@ -705,9 +715,10 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(outcome.repairRecommended).toBe(false)
     expect(outcome.detail).toContain('测试命令修改了固定候选：docs/extra.md')
     const record = built.verifications[0] as Record<string, unknown>
-    const report = JSON.parse(readFileSync(String(record.reportPath), 'utf8'))
-    expect(report.candidateIntegrity.changes).toContain('docs/extra.md')
-    expect(report.candidateIntegrity.allowedPaths).toEqual(['verification/'])
+    const report = readJsonObject(String(record['reportPath']))
+    const integrity = asRecord(report['candidateIntegrity'])
+    expect(jsonItems(integrity?.['changes'])).toContain('docs/extra.md')
+    expect(integrity?.['allowedPaths']).toEqual(['verification/'])
     // test_error 不可通过“修复实现”消除，不累计实现缺陷失败轮次。
     expect(built.failureRounds).toHaveLength(0)
   })
@@ -721,31 +732,36 @@ describe('LegacyVerification candidate fixing and execution', () => {
     )
 
     const record = built.verifications[0] as Record<string, unknown>
-    const report = JSON.parse(readFileSync(String(record.reportPath), 'utf8'))
+    const report = readJsonObject(String(record['reportPath']))
     const workspaceTree = await git(built.workspace, ['rev-parse', 'HEAD^{tree}'])
-    expect(report.workspaceSha256).toBe(workspaceTree)
-    expect(report.candidateSha256).toBe(LEGACY_CANDIDATE)
-    expect(report.snapshotCommit).toBe(built.project.baseline)
-    expect(report.controls).toHaveLength(1)
-    expect(report.controls[0]).toMatchObject({ label: 'ok', applied: true, exitCode: 1, issue: '' })
-    expect(report.verificationPlan.scenarios[0].scenario).toBe(SCENARIO)
-    expect(report.checksByCategory).toMatchObject({ acceptance: 1 })
+    expect(report['workspaceSha256']).toBe(workspaceTree)
+    expect(report['candidateSha256']).toBe(LEGACY_CANDIDATE)
+    expect(report['snapshotCommit']).toBe(built.project.baseline)
+    const controls = jsonItems(report['controls'])
+    expect(controls).toHaveLength(1)
+    expect(controls[0]).toMatchObject({ label: 'ok', applied: true, exitCode: 1, issue: '' })
+    const verificationPlan = asRecord(report['verificationPlan'])
+    expect(jsonItems(verificationPlan?.['scenarios'])[0]).toMatchObject({ scenario: SCENARIO })
+    expect(asRecord(report['checksByCategory'])).toMatchObject({ acceptance: 1 })
 
     // 候选身份与工作区摘要同时落在 candidate.json 与 verification.json，二者必须一致。
-    const candidate = JSON.parse(readFileSync(join(built.dir, 'candidate.json'), 'utf8'))
-    expect(candidate.candidateSha256).toBe(LEGACY_CANDIDATE)
-    expect(candidate.snapshotCommit).toBe(built.project.baseline)
-    expect(candidate.workspaceSha256).toBe(workspaceTree)
-    expect(report.workspaceSha256).toBe(candidate.workspaceSha256)
+    const candidate = readJsonObject(join(built.dir, 'candidate.json'))
+    expect(candidate['candidateSha256']).toBe(LEGACY_CANDIDATE)
+    expect(candidate['snapshotCommit']).toBe(built.project.baseline)
+    expect(candidate['workspaceSha256']).toBe(workspaceTree)
+    expect(report['workspaceSha256']).toBe(candidate['workspaceSha256'])
 
     expect(built.businessReviews).toHaveLength(1)
     const business = built.businessReviews[0] as Record<string, unknown>
-    expect(business.verdict).toBe('pass')
-    expect(business.verificationSha256).toBe(record.reportSha256)
-    expect(existsSync(String(business.reportPath))).toBe(true)
-    const businessReport = JSON.parse(readFileSync(String(business.reportPath), 'utf8'))
-    expect(businessReport.candidateSha256).toBe(LEGACY_CANDIDATE)
-    expect(businessReport.scenarios[0]).toMatchObject({ text: SCENARIO, status: 'pass' })
+    expect(business['verdict']).toBe('pass')
+    expect(business['verificationSha256']).toBe(record['reportSha256'])
+    expect(existsSync(String(business['reportPath']))).toBe(true)
+    const businessReport = readJsonObject(String(business['reportPath']))
+    expect(businessReport['candidateSha256']).toBe(LEGACY_CANDIDATE)
+    expect(jsonItems(businessReport['scenarios'])[0]).toMatchObject({
+      text: SCENARIO,
+      status: 'pass',
+    })
     expect(built.failureRounds).toHaveLength(0)
   })
 
@@ -793,8 +809,8 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(built.verifications).toHaveLength(1)
     expect(built.businessReviews).toHaveLength(0)
     expect(built.failureRounds).toHaveLength(1)
-    expect(built.failureRounds[0]?.stage).toBe('business_review')
-    expect(String(built.failureRounds[0]?.summary)).toContain(
+    expect(built.failureRounds[0]?.['stage']).toBe('business_review')
+    expect(String(built.failureRounds[0]?.['summary'])).toContain(
       '业务验收未取得结论：business stopped',
     )
     const sidecar = JSON.parse(
@@ -816,8 +832,8 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(outcome.blocking[0]).toBe(outcome.detail)
     expect(built.businessReviews).toHaveLength(0)
     expect(built.failureRounds).toHaveLength(1)
-    expect(built.failureRounds[0]?.stage).toBe('business_review')
-    expect(String(built.failureRounds[0]?.summary)).toContain('业务验收材料畸形：')
+    expect(built.failureRounds[0]?.['stage']).toBe('business_review')
+    expect(String(built.failureRounds[0]?.['summary'])).toContain('业务验收材料畸形：')
     const sidecar = JSON.parse(
       readFileSync(join(built.dir, 'business-review-error.json'), 'utf8'),
     ) as { attemptId: string; failureKind: string; detail: string }

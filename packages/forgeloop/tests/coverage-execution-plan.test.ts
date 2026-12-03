@@ -106,7 +106,16 @@ function executionPlan(): ExecutionPlan {
       throw new Error('not used')
     },
     reviewPlan: () =>
-      Promise.resolve({ state: 'done', review: { verdict: 'block', blocking: ['范围太大'] } }),
+      Promise.resolve({
+        state: 'done',
+        review: {
+          verdict: 'block',
+          blocking: ['范围太大'],
+          findings: [],
+          summary: '',
+          verificationPlan: [],
+        },
+      }),
   })
 }
 

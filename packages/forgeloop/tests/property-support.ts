@@ -10,14 +10,14 @@ import fc from 'fast-check'
 export const MIN_PROPERTY_RUNS = 200
 
 export function propertyNumRuns(): number {
-  const raw = process.env.FORGELOOP_PROPERTY_RUNS
+  const raw = process.env['FORGELOOP_PROPERTY_RUNS']
   const parsed = raw === undefined || raw === '' ? Number.NaN : Number(raw)
   if (!Number.isInteger(parsed) || parsed < MIN_PROPERTY_RUNS) return MIN_PROPERTY_RUNS
   return parsed
 }
 
 export function propertySeed(): number | undefined {
-  const raw = process.env.FORGELOOP_PROPERTY_SEED
+  const raw = process.env['FORGELOOP_PROPERTY_SEED']
   const parsed = raw === undefined || raw === '' ? Number.NaN : Number(raw)
   if (!Number.isInteger(parsed) || parsed <= 0) return undefined
   return parsed
@@ -28,7 +28,7 @@ export function propertyOptions(numRuns: number = propertyNumRuns()): fc.Paramet
   const seed = propertySeed()
   const options: fc.Parameters<unknown> = {
     numRuns,
-    verbose: process.env.FORGELOOP_PROPERTY_VERBOSE === '1',
+    verbose: process.env['FORGELOOP_PROPERTY_VERBOSE'] === '1',
   }
   return seed === undefined ? options : { ...options, seed }
 }

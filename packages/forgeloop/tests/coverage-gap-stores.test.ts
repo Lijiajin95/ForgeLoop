@@ -903,7 +903,7 @@ describe('progress tracking wrapper', () => {
     )
 
     expect(wrapped.parentSessionId).toBeUndefined()
-    expect(wrapped.ensureReady).toBeUndefined()
+    expect(typeof wrapped.ensureReady).toBe('undefined')
     await wrapped.send({ prompt: 'p', transcriptPath: '/tmp/t' })
     seen[0]?.onActivity?.([{ type: 'text' }])
     expect(tracker.last('req-2')).toBeGreaterThan(0)
@@ -911,24 +911,18 @@ describe('progress tracking wrapper', () => {
 
   it('keeps readiness safe when the wrapped hook disappears after wrapping', async () => {
     const tracker = new ProgressTracker()
-    let ready: (() => Promise<void>) | undefined = async () => undefined
-    const wrapped = withProgressTracking(
-      {
-        sessionId: 's3',
-        get ensureReady() {
-          return ready
-        },
-        async send(turn) {
-          return completed(turn)
-        },
-        async close() {},
+    const session: AgentSession = {
+      sessionId: 's3',
+      ensureReady: async () => undefined,
+      async send(turn) {
+        return completed(turn)
       },
-      'req-3',
-      tracker,
-    )
+      async close() {},
+    }
+    const wrapped = withProgressTracking(session, 'req-3', tracker)
 
     await wrapped.ensureReady?.()
-    ready = undefined
+    delete session.ensureReady
     await expect(wrapped.ensureReady?.()).resolves.toBeUndefined()
     expect(wrapped.parentSessionId).toBeUndefined()
   })

@@ -63,11 +63,11 @@ interface HostOptions {
 function host(options: HostOptions = {}) {
   const lineage = fakeLineage(options.lineage ?? {})
   const services: AnyRecord = {}
-  if (options.agents) services.agents = options.agents
-  if (options.sessionController) services.sessionController = options.sessionController
-  if (options.sessionQuery) services.sessionQuery = options.sessionQuery
-  if (options.permissionPresets) services.permissionPresets = options.permissionPresets
-  if (options.agentPresets) services.agentPresets = options.agentPresets
+  if (options.agents) services['agents'] = options.agents
+  if (options.sessionController) services['sessionController'] = options.sessionController
+  if (options.sessionQuery) services['sessionQuery'] = options.sessionQuery
+  if (options.permissionPresets) services['permissionPresets'] = options.permissionPresets
+  if (options.agentPresets) services['agentPresets'] = options.agentPresets
   const ctx = options.useGetter === false ? services : ctxOf(services)
   const selection = { provider: 'fake-provider', model: 'fake-model' }
   const parents = new ParentSessions({
@@ -456,7 +456,7 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
       agents: {
         get: () => undefined,
         resume: async (spec: AnyRecord) => {
-          const setup = spec.setup as ((agentCtx: AnyRecord) => Promise<void>) | undefined
+          const setup = spec['setup'] as ((agentCtx: AnyRecord) => Promise<void>) | undefined
           expect(setup).toBeTypeOf('function')
           await setup?.({ marker: 'agent-ctx' })
           return { agent: fakeAgent('session-1') }
@@ -470,7 +470,7 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
       },
       agentPresets: {
         mount: (agentCtx: AnyRecord, presetId: string) => {
-          mounted.push([String(agentCtx.marker), presetId])
+          mounted.push([String(agentCtx['marker']), presetId])
         },
       },
     })
@@ -486,7 +486,7 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
         agents: {
           get: () => undefined,
           resume: async (spec: AnyRecord) => {
-            setup = spec.setup
+            setup = spec['setup']
             return { agent: fakeAgent('session-1') }
           },
         },
@@ -507,7 +507,7 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
       agents: {
         get: () => undefined,
         resume: async (spec: AnyRecord) => {
-          setup = spec.setup
+          setup = spec['setup']
           return { agent: fakeAgent('session-1') }
         },
       },
@@ -627,15 +627,12 @@ describe('ParentSessions work parents', () => {
     const session = { id: sessionId }
     const created = { id: 'agent-created', session }
     const dispose = vi.fn(async () => undefined)
-    const create = vi.fn(async () => ({ agent: created, dispose }))
+    const create = vi.fn(async (_request: AnyRecord) => ({ agent: created, dispose }))
     const set = vi.fn()
     const h = host({ agents: { get: () => undefined, create }, permissionPresets: { set } })
     const resolved = await h.parents.resolve({ workKey, cwd: '/work' })
-    expect(resolved).toEqual({
-      sessionId,
-      agent: created,
-      owned: expect.objectContaining({ dispose: expect.any(Function) }),
-    })
+    expect(resolved).toMatchObject({ sessionId, agent: created })
+    expect(typeof resolved.owned?.dispose).toBe('function')
     expect(create).toHaveBeenCalledTimes(1)
     expect(create.mock.calls[0]?.[0]).toEqual({
       sessionId,

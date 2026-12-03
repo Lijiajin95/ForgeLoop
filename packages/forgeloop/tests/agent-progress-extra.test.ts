@@ -53,7 +53,7 @@ describe('progress tracking wrapper forwarding', () => {
     const wrapped = withProgressTracking(base, 'req-1', tracker)
     expect(wrapped.sessionId).toBe('s1')
     expect(wrapped.parentSessionId).toBe('parent-1')
-    expect(wrapped.ensureReady).toBeTypeOf('function')
+    expect(typeof wrapped.ensureReady).toBe('function')
 
     await wrapped.ensureReady?.()
     expect(ensureReady).toHaveBeenCalledTimes(1)
@@ -112,7 +112,7 @@ describe('progress tracking wrapper forwarding', () => {
     )
 
     expect(wrapped.parentSessionId).toBeUndefined()
-    expect(wrapped.ensureReady).toBeUndefined()
+    expect(typeof wrapped.ensureReady).toBe('undefined')
     expect(Object.hasOwn(wrapped, 'parentSessionId')).toBe(false)
     expect(Object.hasOwn(wrapped, 'ensureReady')).toBe(false)
   })

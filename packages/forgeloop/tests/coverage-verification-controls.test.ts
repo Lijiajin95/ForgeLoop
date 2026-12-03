@@ -57,7 +57,7 @@ const CONTROL: VerificationControlSpec = {
 }
 
 const roots: string[] = []
-const originalPath = process.env.PATH
+const originalPath = process.env['PATH']
 
 function git(cwd: string, args: readonly string[]): string {
   return execFileSync('git', [...args], { cwd, encoding: 'utf8' })
@@ -123,7 +123,7 @@ async function execute(input: {
 }
 
 afterEach(() => {
-  process.env.PATH = originalPath
+  process.env['PATH'] = originalPath
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true })
   }
@@ -380,8 +380,8 @@ describe('failing before the patch can run', () => {
     const { root, ws } = await workspace()
     const blocker = join(root, 'git-dir-blocker')
     writeFileSync(blocker, 'not a git dir', 'utf8')
-    const previous = process.env.GIT_DIR
-    process.env.GIT_DIR = blocker
+    const previous = process.env['GIT_DIR']
+    process.env['GIT_DIR'] = blocker
     try {
       const outcome = await execute({ root, ws })
       expect(outcome.issues[0]).toMatch(/^敏感性对照执行异常：无法初始化对照副本：/)
@@ -389,8 +389,8 @@ describe('failing before the patch can run', () => {
       expect(outcome.issues[0]).toContain('无法初始化对照副本')
       expect(outcome.results[0]).toMatchObject({ applied: false, exitCode: null })
     } finally {
-      if (previous === undefined) delete process.env.GIT_DIR
-      else process.env.GIT_DIR = previous
+      if (previous === undefined) delete process.env['GIT_DIR']
+      else process.env['GIT_DIR'] = previous
     }
   })
 

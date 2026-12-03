@@ -34,7 +34,7 @@ function rows(path: string): Array<[string, string]> {
       .all()
       .map((row) => {
         const record = row as Record<string, unknown>
-        return [String(record.id), String(record.note)]
+        return [String(record['id']), String(record['note'])]
       })
   } finally {
     db.close()

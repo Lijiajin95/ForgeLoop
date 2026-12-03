@@ -9,18 +9,15 @@ import type {
 } from '../src/domain/verification.js'
 
 const artifact: VerificationArtifact = {
-  snapshotCommit: 'c'.repeat(40),
-  workspaceSha256: 'w'.repeat(64),
   candidateSha256: 'k'.repeat(64),
   requirementVersion: 1,
-  planVersion: 1,
+  workspace: '/tmp/demo-workspace',
 }
 
 const environment: VerificationEnvironment = {
-  project: 'demo',
-  node: 'v24',
   platform: 'linux',
-  cwd: '/tmp/demo',
+  nodeVersion: 'v24',
+  startedAt: '2026-11-08T01:59:00.000Z',
 }
 
 const positive = (label: string): VerificationCheckPlan => ({
@@ -28,7 +25,6 @@ const positive = (label: string): VerificationCheckPlan => ({
   argv: ['node', '-e', '0'],
   expectedOutput: 'ok',
   expectFailure: false,
-  required: true,
 })
 
 const negative = (label: string): VerificationCheckPlan => ({
@@ -36,11 +32,18 @@ const negative = (label: string): VerificationCheckPlan => ({
   argv: ['node', '-e', '1'],
   expectedOutput: '',
   expectFailure: true,
-  required: true,
 })
 
 function run(label: string, exitCode = 0): VerificationCheckRun {
-  return { label, exitCode, timedOut: false, aborted: false, output: 'ok', durationMs: 1 }
+  return {
+    label,
+    argv: ['node', '-e', String(exitCode)],
+    exitCode,
+    timedOut: false,
+    aborted: false,
+    output: 'ok',
+    durationMs: 1,
+  }
 }
 
 function judge(plan: VerificationPlan, runs: VerificationCheckRun[]) {
@@ -94,7 +97,7 @@ describe('per-scenario negative control', () => {
     expect(result.verdict).toBe('passed')
   })
 
-  it('keeps plans without any negative control working', () => {
+  it('keeps plans without a negative control working', () => {
     const plan: VerificationPlan = {
       scenarios: [
         {

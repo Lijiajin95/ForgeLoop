@@ -37,7 +37,7 @@ ESLint flat config 中，全局 `ignores` 必须位于**只包含 `ignores` 的�
 - `no-useless-assignment`：已开启，客户端与服务端均为 0。
 - 客户端全量规则当前为 0 错误，`npm run lint:client` 通过；提交门禁仍只检查暂存文件，防止回退。
 - 索引签名：客户端与服务端均为 0。
-- 测试/脚本仍未类型感知，`no-explicit-any` 仍关闭，约 88 处 `any`。
+- 测试/脚本已纳入 `tsconfig.tests.json` 与类型感知 ESLint（`recommendedTypeChecked`），`no-explicit-any` 为 error；当前 0 个显式 `any`、0 个类型错误。
 - 构建脚本已迁移为 TypeScript，受跟踪 JavaScript 为 0。
 - 客户端逐文件覆盖率已纳入 `vitest.config.ts`，当前 lines 99.81%、branches 98.4%、functions 100%，满足 90/95/85。
 

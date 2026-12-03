@@ -169,8 +169,13 @@ function nthClass(node: unknown, className: string, index: number): ElementNode 
   return found
 }
 
-function propText(element: ElementNode, name: string): string {
-  const value = element.props[name]
+function isPropsHolder(node: unknown): node is { props: Record<string, unknown> } {
+  return typeof node === 'object' && node !== null && 'props' in node
+}
+
+function propText(node: unknown, name: string): string {
+  if (!isPropsHolder(node)) return ''
+  const value = node.props[name]
   if (typeof value === 'string') return value
   if (typeof value === 'boolean') return String(value)
   return ''
@@ -190,9 +195,15 @@ function buttonsByText(node: unknown, label: string): ElementNode[] {
   )
 }
 
+type ClickHandler = (event?: unknown) => void
+
+function isClickHandler(value: unknown): value is ClickHandler {
+  return typeof value === 'function'
+}
+
 function clickElement(element: ElementNode, event?: unknown): void {
   const handler = element.props['onClick']
-  if (typeof handler !== 'function') throw new Error('元素缺少 onClick')
+  if (!isClickHandler(handler)) throw new Error('元素缺少 onClick')
   if (event === undefined) handler()
   else handler(event)
 }
@@ -286,6 +297,14 @@ function failureRoundFixture(overrides: Partial<FailureRound>): FailureRound {
     summary: '第一轮失败',
     ...overrides,
   }
+}
+
+const resolvedQuestionFixture: HistoricalQuestionView & { readonly resolution: string } = {
+  reqId: 'req-1',
+  status: 'resolved',
+  text: '是否支持筛选',
+  questionId: 'Q-1',
+  resolution: '支持',
 }
 
 function requestRowFixture(overrides: Partial<RequestRow>): RequestRow {
@@ -643,8 +662,8 @@ function richDetail(): DetailData {
     },
     clarificationHistory: {
       questions: [
-        { questionId: 'Q-1', text: '是否支持筛选', status: 'resolved', resolution: '支持' },
-        { questionId: 'Q-2', text: '是否支持导出', status: 'open' },
+        resolvedQuestionFixture,
+        { reqId: 'req-1', status: 'open', text: '是否支持导出', questionId: 'Q-2' },
       ],
       answers: [
         { questionId: 'Q-1', answerSeq: 1, answer: '是' },
@@ -968,7 +987,6 @@ describe('part-04 requirement card', () => {
         }),
         tasks: [taskView({ taskId: 't9', state: 'running' })],
         busy: 'approve',
-        open: undefined,
         onToggle,
       }),
     )
@@ -1089,8 +1107,8 @@ describe('part-04 spec change and clarification views', () => {
 
     const node = clarificationHistoryView(t, {
       questions: [
-        { questionId: 'Q-1', text: '是否支持筛选', status: 'resolved', resolution: '支持' },
-        { questionId: 'Q-2', text: '是否支持导出', status: 'open' },
+        resolvedQuestionFixture,
+        { reqId: 'req-1', status: 'open', text: '是否支持导出', questionId: 'Q-2' },
       ],
       answers: [
         { questionId: 'Q-1', answerSeq: 1, answer: '是' },
@@ -1707,7 +1725,7 @@ describe('part-04 requirement detail', () => {
         phase: 'ready',
         reqId: 'req-1',
         data: {
-          latestPlan: { planVersion: 1, tasks: [{ taskId: 't5', dependsOn: [], files: [] }] },
+          latestPlan: { planVersion: 1, tasks: [taskView({ taskId: 't5' })] },
         },
         error: '',
       },
@@ -2058,7 +2076,7 @@ describe('part-04 task views', () => {
   it('falls back for unknown run states and sparse evidence fields', () => {
     const data: DetailData = {
       run: taskView({ state: 'mystery' }),
-      failureRounds: [{ roundId: 'r9', stage: 'mystery' }],
+      failureRounds: [failureRoundFixture({ roundId: 'r9', stage: 'mystery' })],
       artifact: { taskId: 't1' },
       activity: [{ type: 'tool' }],
       activityTruncated: true,

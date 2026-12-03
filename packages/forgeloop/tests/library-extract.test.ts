@@ -119,10 +119,34 @@ describe('multi-source extraction', () => {
 
   it('orders materials by time from newest to oldest with unknown last', () => {
     const materials: RebuildMaterial[] = [
-      { kind: 'doc', ref: 'b', locator: '', time: '', digest: '', text: '' },
-      { kind: 'doc', ref: 'a', locator: '', time: '2026-11-01', digest: '', text: '' },
-      { kind: 'git', ref: 'c', locator: '', time: '2026-11-12', digest: '', text: '' },
-      { kind: 'acceptance', ref: 'd', locator: '', time: '2026-11-12', digest: '', text: '' },
+      { evidenceId: 'doc:b', kind: 'doc', ref: 'b', locator: '', time: '', digest: '', text: '' },
+      {
+        evidenceId: 'doc:a',
+        kind: 'doc',
+        ref: 'a',
+        locator: '',
+        time: '2026-11-01',
+        digest: '',
+        text: '',
+      },
+      {
+        evidenceId: 'git:c',
+        kind: 'git',
+        ref: 'c',
+        locator: '',
+        time: '2026-11-12',
+        digest: '',
+        text: '',
+      },
+      {
+        evidenceId: 'acceptance:d',
+        kind: 'acceptance',
+        ref: 'd',
+        locator: '',
+        time: '2026-11-12',
+        digest: '',
+        text: '',
+      },
     ]
     expect(orderMaterials(materials).map((item) => item.ref)).toEqual(['d', 'c', 'a', 'b'])
   })

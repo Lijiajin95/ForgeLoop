@@ -46,12 +46,13 @@ describe('commitment resolution lookup', () => {
   it('finds a decision by requirement, version and promise', () => {
     seed('req-new')
     record('req-new', 1, 'req-old')
-    expect(repo.commitments.commitmentResolutionFor('req-new', 1, 'req-old')).toMatchObject({
+    const decision = repo.commitments.commitmentResolutionFor('req-new', 1, 'req-old')
+    expect(decision).toMatchObject({
       decisionSource: 'web-decision:owner-7',
       decision: 'replace',
       reason: '所有者选择替换旧承诺',
-      decisionId: expect.stringMatching(/^cd-/),
     })
+    expect(decision?.decisionId).toMatch(/^cd-/)
     expect(repo.commitments.decisionForCommitment('req-new', 1, 'req-old')).toMatchObject({
       decidedBy: 'owner',
       decision: 'replace',
@@ -109,7 +110,7 @@ describe('commitment resolution lookup', () => {
     legacy.close()
     const reopened = Database.open(legacyPath)
     const columns = reopened.prepare('PRAGMA table_info(requirement_commitment_resolutions)').all()
-    expect(columns.map((column) => column.name)).toContain('decision_id')
+    expect(columns.map((column) => column['name'])).toContain('decision_id')
     reopened.close()
   })
 })

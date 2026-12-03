@@ -39,23 +39,23 @@ requireVerificationContainer()
 
 const ROOT = resolve(import.meta.dirname, '../..')
 /** 目标安装器必须能启动真实宿主：用当前 node 执行 dsh 的 CLI 入口。 */
-const DSH_CLI = process.env.FORGELOOP_DSH_CLI?.trim() ?? ''
-const PATCH = process.env.FORGELOOP_REAL_MODEL_PATCH?.trim() ?? ''
+const DSH_CLI = process.env['FORGELOOP_DSH_CLI']?.trim() ?? ''
+const PATCH = process.env['FORGELOOP_REAL_MODEL_PATCH']?.trim() ?? ''
 const GIT = process.platform === 'win32' ? 'git.exe' : 'git'
 const PYTHON =
-  process.platform === 'win32' ? 'python.exe' : process.env.FORGELOOP_PYTHON?.trim() || 'python3'
-const ENABLED = process.env.FORGELOOP_REAL_SELF === '1' || process.argv.includes('--self')
-const KEEP = process.env.KEEP === '1' || process.env.FORGELOOP_REAL_SELF_KEEP === '1'
+  process.platform === 'win32' ? 'python.exe' : process.env['FORGELOOP_PYTHON']?.trim() || 'python3'
+const ENABLED = process.env['FORGELOOP_REAL_SELF'] === '1' || process.argv.includes('--self')
+const KEEP = process.env['KEEP'] === '1' || process.env['FORGELOOP_REAL_SELF_KEEP'] === '1'
 /** 中断验收模式：部署进入 applying 后真实杀掉协调宿主，重启后核对恢复。 */
-const INTERRUPT = process.env.FORGELOOP_REAL_SELF_INTERRUPT === '1'
+const INTERRUPT = process.env['FORGELOOP_REAL_SELF_INTERRUPT'] === '1'
 /** 中断模式下安装动作先等待若干秒，保证宿主在安装完成前被杀。 */
 const INSTALL_DELAY_SECONDS = INTERRUPT ? 20 : 0
-const TIMEOUT_MS = Number(process.env.FORGELOOP_REAL_SELF_TIMEOUT_MS ?? 3_600_000)
-const SUBMIT_TIMEOUT_MS = Number(process.env.FORGELOOP_REAL_SELF_SUBMIT_TIMEOUT_MS ?? 600_000)
-const BLOCKED_GRACE_MS = Number(process.env.FORGELOOP_REAL_SELF_BLOCKED_GRACE_MS ?? 900_000)
-const TURN_TIMEOUT_SECONDS = Number(process.env.FORGELOOP_REAL_SELF_TURN_TIMEOUT_SECONDS ?? 2400)
-const MAX_TASK_ATTEMPTS = Number(process.env.FORGELOOP_REAL_SELF_MAX_TASK_ATTEMPTS ?? 3)
-const MAX_FAILURE_ROUNDS = Number(process.env.FORGELOOP_REAL_SELF_MAX_FAILURE_ROUNDS ?? 5)
+const TIMEOUT_MS = Number(process.env['FORGELOOP_REAL_SELF_TIMEOUT_MS'] ?? 3_600_000)
+const SUBMIT_TIMEOUT_MS = Number(process.env['FORGELOOP_REAL_SELF_SUBMIT_TIMEOUT_MS'] ?? 600_000)
+const BLOCKED_GRACE_MS = Number(process.env['FORGELOOP_REAL_SELF_BLOCKED_GRACE_MS'] ?? 900_000)
+const TURN_TIMEOUT_SECONDS = Number(process.env['FORGELOOP_REAL_SELF_TURN_TIMEOUT_SECONDS'] ?? 2400)
+const MAX_TASK_ATTEMPTS = Number(process.env['FORGELOOP_REAL_SELF_MAX_TASK_ATTEMPTS'] ?? 3)
+const MAX_FAILURE_ROUNDS = Number(process.env['FORGELOOP_REAL_SELF_MAX_FAILURE_ROUNDS'] ?? 5)
 
 const PROJECT = 'm1-self'
 const COORDINATOR_PROFILE = 'm1-self-coordinator'
@@ -296,6 +296,10 @@ interface Paths {
 
 type Row = Record<string, unknown>
 
+function isRow(value: unknown): value is Row {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function log(message: string): void {
   console.log(`[real-self-e2e] ${message}`)
 }
@@ -335,16 +339,22 @@ function sha256Buffer(bytes: Buffer): string {
 
 function readJsonFile(path: string): Row {
   const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error(`不是 JSON 对象：${path}`)
-  }
-  return value as Row
+  if (!isRow(value)) throw new Error(`不是 JSON 对象：${path}`)
+  return value
 }
 
 function asRow(value: unknown): Row | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Row)
-    : undefined
+  return isRow(value) ? value : undefined
+}
+
+function asRowList(value: unknown): Row[] {
+  const items: unknown[] = Array.isArray(value) ? value : []
+  const rows: Row[] = []
+  for (const item of items) {
+    const row = asRow(item)
+    if (row) rows.push(row)
+  }
+  return rows
 }
 
 function rowString(row: Row | undefined, key: string): string {
@@ -387,6 +397,17 @@ function gitIdentityEnv(): NodeJS.ProcessEnv {
   }
 }
 
+interface ExecFailure {
+  status?: number
+  stdout?: string
+  stderr?: string
+  message?: string
+}
+
+function isExecFailure(value: unknown): value is ExecFailure {
+  return typeof value === 'object' && value !== null
+}
+
 /** 统一启动方式：Windows 上的 .cmd/.bat 由 launch 转成 cmd.exe，调用方带上 spawnOptions。 */
 function runLaunched(spec: Launch, options: RunOptions = {}): CommandResult {
   try {
@@ -400,12 +421,7 @@ function runLaunched(spec: Launch, options: RunOptions = {}): CommandResult {
     })
     return { code: 0, stdout, stderr: '' }
   } catch (error) {
-    const failure = error as {
-      status?: number
-      stdout?: string
-      stderr?: string
-      message?: string
-    }
+    const failure: ExecFailure = isExecFailure(error) ? error : {}
     return {
       code: failure.status ?? 1,
       stdout: failure.stdout ?? '',
@@ -507,7 +523,7 @@ function linkDependencies(project: string): void {
   if (!existsSync(target)) throw new Error(`仓库依赖不存在：${target}`)
   if (process.platform === 'win32') {
     const command = `mklink /J "${link}" "${target}"`
-    const result = spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', command], {
+    const result = spawnSync(process.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', command], {
       encoding: 'utf8',
       windowsVerbatimArguments: true,
     })
@@ -736,7 +752,7 @@ function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
     'Call the forgeloop_submit_requirement tool exactly once with these arguments:',
     `text: ${JSON.stringify(REQUIREMENT)}`,
     `client_key: ${JSON.stringify(clientKey)}`,
-    'After the tool returns, answer with the requirement id exactly as returned. Do not call other tools and do not modify any file.',
+    'After the tool returns, answer with the requirement id exactly as returned. Do not call other tools and do not modify files.',
   ].join('\n')
   const spec = dshCommand([
     '--profile',
@@ -803,19 +819,19 @@ function queryCount(
 }
 
 interface Snapshot {
-  readonly requirement?: Row
+  readonly requirement?: Row | undefined
   readonly analysisCount: number
-  readonly admission?: Row
+  readonly admission?: Row | undefined
   readonly planCount: number
   readonly tasksTotal: number
   readonly tasksCompleted: number
   readonly codeCandidateCount: number
-  readonly verification?: Row
-  readonly review?: Row
-  readonly commit?: Row
-  readonly build?: Row
-  readonly intent?: Row
-  readonly handoff?: Row
+  readonly verification?: Row | undefined
+  readonly review?: Row | undefined
+  readonly commit?: Row | undefined
+  readonly build?: Row | undefined
+  readonly intent?: Row | undefined
+  readonly handoff?: Row | undefined
 }
 
 function readSnapshot(dbPath: string, reqId: string): Snapshot {
@@ -972,7 +988,7 @@ function installerSource(paths: Paths): string {
     `TARGET_HOME = ${JSON.stringify(paths.targetHome)}`,
     `TARGET_PROFILE = ${JSON.stringify(TARGET_PROFILE)}`,
     `TARGET_CONFIG = ${JSON.stringify(paths.targetConfig)}`,
-    `SYSTEM_ROOT = ${JSON.stringify(process.env.SystemRoot ?? '')}`,
+    `SYSTEM_ROOT = ${JSON.stringify(process.env['SystemRoot'] ?? '')}`,
     '',
     'args = sys.argv',
     'op = args[args.index("--op") + 1]',
@@ -1476,21 +1492,21 @@ function evaluateEvidence(
   const ok = (condition: boolean, message: string): void => {
     if (!condition) failures.push(message)
   }
-  const requirement = asRow(evidence.requirement) ?? {}
-  const versions = Array.isArray(evidence.versions) ? (evidence.versions as Row[]) : []
+  const requirement = asRow(evidence['requirement']) ?? {}
+  const versions = asRowList(evidence['versions'])
   const planVersion = rowNumber(evidence, 'planVersion')
-  const build = asRow(evidence.build) ?? {}
-  const verification = asRow(evidence.verification) ?? {}
-  const review = asRow(evidence.review) ?? {}
-  const commit = asRow(evidence.commit) ?? {}
-  const intent = asRow(evidence.intent) ?? {}
-  const admission = asRow(evidence.admission) ?? {}
-  const codeCandidate = asRow(evidence.codeCandidate) ?? {}
-  const attempts = Array.isArray(evidence.attempts) ? (evidence.attempts as Row[]) : []
-  const decisions = Array.isArray(evidence.decisions) ? (evidence.decisions as Row[]) : []
-  const intents = Array.isArray(evidence.intents) ? (evidence.intents as Row[]) : []
-  const taskRuns = Array.isArray(evidence.taskRuns) ? (evidence.taskRuns as Row[]) : []
-  const candidateSha256 = valueText(evidence.candidateSha256)
+  const build = asRow(evidence['build']) ?? {}
+  const verification = asRow(evidence['verification']) ?? {}
+  const review = asRow(evidence['review']) ?? {}
+  const commit = asRow(evidence['commit']) ?? {}
+  const intent = asRow(evidence['intent']) ?? {}
+  const admission = asRow(evidence['admission']) ?? {}
+  const codeCandidate = asRow(evidence['codeCandidate']) ?? {}
+  const attempts = asRowList(evidence['attempts'])
+  const decisions = asRowList(evidence['decisions'])
+  const intents = asRowList(evidence['intents'])
+  const taskRuns = asRowList(evidence['taskRuns'])
+  const candidateSha256 = valueText(evidence['candidateSha256'])
   const latestVersionText =
     versions.length > 0 ? rowString(versions[versions.length - 1], 'text') : ''
 
@@ -1521,7 +1537,7 @@ function evaluateEvidence(
     latestVersionText.includes('docs/verification/status.md §160'),
     '需求原文没有标注 docs/verification/status.md §160 来源',
   )
-  ok(Number(evidence.analysisCount) >= 1, '需求没有分析记录')
+  ok(Number(evidence['analysisCount']) >= 1, '需求没有分析记录')
   ok(
     rowString(admission, 'decision') === 'admit',
     `系统准入没有通过：${rowString(admission, 'decision')}`,
@@ -1674,9 +1690,9 @@ function evaluateEvidence(
   )
 
   // 6. 真实安装器观测：安装摘要、运行身份与安装文件摘要必须一致。
-  const installerStatus = asRow(evidence.installerStatus) ?? {}
+  const installerStatus = asRow(evidence['installerStatus']) ?? {}
   ok(
-    installerStatus.ok === true,
+    installerStatus['ok'] === true,
     `目标安装器 status 不 ok：${rowString(installerStatus, 'detail')}`,
   )
   ok(
@@ -1719,7 +1735,7 @@ function evaluateEvidence(
   ok(rowNumber(installerStatus, 'hostPid') === runningPid, '安装器 host.pid 与运行身份 pid 不一致')
   ok(alive(runningPid), `目标宿主进程不存活：${runningPid}`)
   const startedAt = Date.parse(rowString(installerStatus, 'runningStartedAt'))
-  const appliedAt = Date.parse(valueText(evidence.applyStartedAt))
+  const appliedAt = Date.parse(valueText(evidence['applyStartedAt']))
   ok(Number.isFinite(startedAt), '运行进程启动时间不可解析')
   ok(
     !Number.isFinite(appliedAt) || startedAt >= appliedAt - 5_000,
@@ -1791,13 +1807,24 @@ function cleanupWorktree(project: string): void {
  * 中断验收：等部署 intent 进入 applying，对协调宿主发 SIGKILL，
  * 记录安装调用次数后在同一端口重启宿主，让真实协调器执行中断核对。
  */
+interface InterruptResult {
+  readonly killedAt: string
+  readonly intentAtKill: string
+  readonly installsBefore: number
+  readonly installsAfterKill: number
+  readonly intentAfterRecovery: string
+  readonly decisions: string[]
+  readonly restartedPid: number
+  readonly coordinator: ChildProcess
+}
+
 async function interruptDuringDeploy(
   paths: Paths,
   reqId: string,
   env: NodeJS.ProcessEnv,
   port: number,
   current: () => ChildProcess | undefined,
-): Promise<Record<string, unknown>> {
+): Promise<InterruptResult> {
   const deadline = Date.now() + TIMEOUT_MS
   while (Date.now() < deadline) {
     const snapshot = readSnapshot(paths.dbPath, reqId)
@@ -1846,7 +1873,8 @@ async function main(): Promise<void> {
     return
   }
   const root =
-    process.env.FORGELOOP_REAL_SELF_ROOT?.trim() || mkdtempSync(join(tmpdir(), 'forgeloop-self-'))
+    process.env['FORGELOOP_REAL_SELF_ROOT']?.trim() ||
+    mkdtempSync(join(tmpdir(), 'forgeloop-self-'))
   const paths = preparePaths(root)
   for (const dir of [
     paths.project,
@@ -1878,6 +1906,7 @@ async function main(): Promise<void> {
     startedAt: new Date().toISOString(),
   }
   let coordinator: ChildProcess | undefined
+  let interruptResult: InterruptResult | undefined
   let reqId = ''
   let tarballInfo: { tarball: string; sha256: string; version: string } | undefined
   try {
@@ -1887,13 +1916,13 @@ async function main(): Promise<void> {
     linkDependencies(paths.project)
     writeBaseline(paths.project)
     const baseline = commitBaseline(paths.project)
-    summary.baselineCommit = baseline
+    summary['baselineCommit'] = baseline
 
     log('构建当前插件 tarball，并准备隔离的协调/提交 profile')
     tarballInfo = buildCurrentTarball()
-    summary.pluginTarball = tarballInfo.tarball
-    summary.pluginTarballSha256 = tarballInfo.sha256
-    summary.pluginVersion = tarballInfo.version
+    summary['pluginTarball'] = tarballInfo.tarball
+    summary['pluginTarballSha256'] = tarballInfo.sha256
+    summary['pluginVersion'] = tarballInfo.version
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -1910,15 +1939,15 @@ async function main(): Promise<void> {
     writeInstaller(paths)
 
     const port = await freePort()
-    summary.coordinatorPort = port
+    summary['coordinatorPort'] = port
     coordinator = startCoordinator(paths, env, port)
     log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
     await waitForDatabase(coordinator, paths.dbPath, paths.coordinatorLog)
 
     const clientKey = `m1-self-${Date.now().toString(36)}`
     reqId = submitRequirement(env, clientKey)
-    summary.reqId = reqId
-    summary.clientKey = clientKey
+    summary['reqId'] = reqId
+    summary['clientKey'] = clientKey
     log(`真实模型已提交需求 ${reqId}`)
 
     // 固定 reqId 复核提交身份，避免把别人的需求当成本次样本。
@@ -1926,41 +1955,45 @@ async function main(): Promise<void> {
     if (!submitted.requirement) {
       throw new Error(`记录库中没有提交后的需求 ${reqId}`)
     }
-    summary.submittedBy = rowString(submitted.requirement, 'submitted_by')
-    summary.requirementSource = rowString(submitted.requirement, 'source')
+    summary['submittedBy'] = rowString(submitted.requirement, 'submitted_by')
+    summary['requirementSource'] = rowString(submitted.requirement, 'source')
 
     log('等待分析 → 准入 → 规划 → 研发 → 验证 → 终审 → 提交 → 构建 → 部署核对')
     if (INTERRUPT) {
-      summary.interrupt = await interruptDuringDeploy(paths, reqId, env, port, () => coordinator)
-      coordinator = (summary.interrupt as { coordinator: ChildProcess }).coordinator
-      delete (summary.interrupt as Record<string, unknown>).coordinator
-      summary.interrupts = summary.interrupt
+      interruptResult = await interruptDuringDeploy(paths, reqId, env, port, () => coordinator)
+      coordinator = interruptResult.coordinator
+      summary['interrupt'] = {
+        killedAt: interruptResult.killedAt,
+        intentAtKill: interruptResult.intentAtKill,
+        installsBefore: interruptResult.installsBefore,
+        installsAfterKill: interruptResult.installsAfterKill,
+        intentAfterRecovery: interruptResult.intentAfterRecovery,
+        decisions: interruptResult.decisions,
+        restartedPid: interruptResult.restartedPid,
+      }
+      summary['interrupts'] = summary['interrupt']
     }
     const delivered = await waitForDelivery(paths.dbPath, reqId)
-    summary.deliveredAt = new Date().toISOString()
-    summary.deliveredStatus = rowString(delivered.requirement, 'status')
-    summary.intentState = rowString(delivered.intent, 'state')
+    summary['deliveredAt'] = new Date().toISOString()
+    summary['deliveredStatus'] = rowString(delivered.requirement, 'status')
+    summary['intentState'] = rowString(delivered.intent, 'state')
 
     const evidence = await collectEvidence(paths, reqId)
-    const build = asRow(evidence.build)
+    const build = asRow(evidence['build'])
     if (!build) throw new Error('需求已 verified 但记录库中没有候选构建')
     const statusPlan = writeStatusPlan(paths, build)
     const installerStatus = runInstaller(paths, 'status', statusPlan)
-    evidence.installerStatus = installerStatus
-    summary.installerStatus = installerStatus
+    evidence['installerStatus'] = installerStatus
+    summary['installerStatus'] = installerStatus
 
     const evaluated = evaluateEvidence(paths, reqId, evidence)
     failures.push(...evaluated.failures)
     if (INTERRUPT) {
-      const info = summary.interrupt as {
-        installsBefore: number
-        installsAfterKill: number
-        intentAfterRecovery: string
-        decisions: string[]
-      }
+      if (!interruptResult) throw new Error('中断模式没有记录中断结果')
+      const info = interruptResult
       const installsFinal = countInstalls(paths)
       const duplicated = installsFinal !== info.installsBefore
-      summary.installCounts = {
+      summary['installCounts'] = {
         beforeKill: info.installsBefore,
         afterKill: info.installsAfterKill,
         final: installsFinal,
@@ -1971,49 +2004,49 @@ async function main(): Promise<void> {
         failures.push(`中断恢复没有收口为待核对/已验证：${info.intentAfterRecovery}`)
       }
       if (info.decisions.length === 0) failures.push('中断恢复没有留下部署决定')
-      summary.interruptRecovery = {
+      summary['interruptRecovery'] = {
         intentAfterRecovery: info.intentAfterRecovery,
         decisions: info.decisions,
       }
     }
-    summary.values = evaluated.values
-    summary.evidence = {
-      requirement: evidence.requirement,
-      versions: evidence.versions,
-      admission: evidence.admission,
-      planVersion: evidence.planVersion,
-      taskRuns: evidence.taskRuns,
-      codeCandidate: evidence.codeCandidate,
-      verification: evidence.verification,
-      businessReview: evidence.review,
-      commit: evidence.commit,
-      build: evidence.build,
-      intents: evidence.intents,
-      intent: evidence.intent,
-      attempts: evidence.attempts,
-      decisions: evidence.decisions,
+    summary['values'] = evaluated.values
+    summary['evidence'] = {
+      requirement: evidence['requirement'],
+      versions: evidence['versions'],
+      admission: evidence['admission'],
+      planVersion: evidence['planVersion'],
+      taskRuns: evidence['taskRuns'],
+      codeCandidate: evidence['codeCandidate'],
+      verification: evidence['verification'],
+      businessReview: evidence['review'],
+      commit: evidence['commit'],
+      build: evidence['build'],
+      intents: evidence['intents'],
+      intent: evidence['intent'],
+      attempts: evidence['attempts'],
+      decisions: evidence['decisions'],
       statusPlan,
     }
-    log(`证据已收集：reqId=${reqId} intent=${rowString(asRow(evidence.intent), 'intent_id')}`)
+    log(`证据已收集：reqId=${reqId} intent=${rowString(asRow(evidence['intent']), 'intent_id')}`)
   } catch (error) {
     failures.push(`执行失败：${errorText(error)}`)
   } finally {
-    summary.finishedAt = new Date().toISOString()
+    summary['finishedAt'] = new Date().toISOString()
     stopTargetHost(paths)
     terminate(coordinator)
-    summary.targetHostStopped = true
+    summary['targetHostStopped'] = true
     const keep = failures.length > 0 || KEEP
-    summary.failures = failures
+    summary['failures'] = failures
     const reports = join(ROOT, 'reports')
     mkdirSync(reports, { recursive: true })
     writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(summary, null, 2)}\n`)
     if (keep) {
-      summary.kept = true
+      summary['kept'] = true
       writeSummary(paths, summary)
     } else {
       cleanupWorktree(paths.project)
       rmSync(root, { recursive: true, force: true })
-      summary.removed = true
+      summary['removed'] = true
     }
   }
   if (failures.length > 0) {

@@ -7,7 +7,6 @@ import { validateTaxonomy } from '../src/domain/library-taxonomy.js'
 import { Database } from '../src/records/db.js'
 import { LibraryRebuildStore } from '../src/records/library-rebuild-store.js'
 import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
-import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
 import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
@@ -80,7 +79,6 @@ function setup(runner: () => AgentRunResult) {
     store,
     runner: { run: async () => runner() },
     load: loadLibrary,
-    collect: async (projectPath) => await collectRebuildMaterials(projectPath),
     sync: () => undefined,
     now: () => NOW,
   })

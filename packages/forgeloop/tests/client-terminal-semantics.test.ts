@@ -16,116 +16,15 @@ interface VNode {
   children: unknown[]
 }
 
-interface ClientExports {
-  name: string
-  inject: string[]
-  apply: (ctx: unknown) => void
-  __components: {
-    BuildStamp: (props: Record<string, unknown>) => unknown
-  }
-  __rules: {
-    isTerminalStatus: (status: string) => boolean
-    filterRequirements: (
-      requirements: Array<{ reqId: string; status: string }>,
-      filter: string,
-      issues: Array<{ reqId: string }>,
-    ) => Array<{ reqId: string; status: string }>
-    tasksForProgress: (requirement: { status: string }, tasks: unknown[]) => unknown[]
-    showsLegacyGateWarnings: (status: string) => boolean
-    searchScopeText: (
-      t: (key: string, params?: Record<string, unknown>) => string,
-      limit?: number,
-    ) => string
-    attentionRows: (
-      t: (key: string) => string,
-      items: Array<{
-        issueId: string
-        reqId: string
-        requirementTitle: string
-        taskId?: string
-        taskGoal: string
-        severity: string
-        priority: string
-        title: string
-        detail: string
-      }>,
-    ) => Array<{
-      key: string
-      priorityLabel: string
-      reason: string
-      target: string
-      stage: string
-      actionLabel: string
-      reqId: string
-      taskId: string
-    }>
+type ClientModule = typeof import('../src/client/parts/zzzz-register.ts')
+type InstalledClient = ReturnType<ClientModule['install']>
 
-    verificationAnomaly: (detail: { data?: Record<string, unknown> | null }) => {
-      blocking: string[]
-      failureKind: string
-      verifiedAt: string
-    } | null
-    verificationScenarioRows: (detail: { data?: Record<string, unknown> | null }) => Array<{
-      name: string
-      status: string
-      evidence: string
-    }>
-    businessPointRows: (
-      analysis: {
-        businessPoints?: Array<{ id: string; behavior: string }>
-        acceptanceItems?: Array<{ pointIds: readonly string[]; then: string; when: string }>
-      } | null,
-      planTasks: Array<{ taskId: string; covers?: readonly string[] }>,
-    ) => {
-      rows: Array<{ id: string; text: string; acceptance: string[]; covers: string[] }>
-      unlinked: string[]
-    }
-    filterLibraryEntries: (
-      entries: Array<{
-        id: string
-        title: string
-        summary: string
-        status: string
-        topics?: readonly string[]
-      }>,
-      filter: { query?: string; status?: string; topic?: string },
-    ) => Array<{ id: string }>
-    libraryTopicDirectory: (
-      entries: Array<{ domain?: string; topics?: readonly string[] }>,
-      nodes: Array<{ id: string; name: string; parent: string }>,
-    ) => {
-      roots: Array<{
-        id: string
-        name: string
-        count: number
-        children: Array<{ id: string; name: string; count: number }>
-      }>
-      unclassified: number
-    }
-    filterLibraryTopic: (
-      entries: Array<{ id: string; domain?: string }>,
-      nodes: Array<{ id: string; name: string; parent: string }>,
-      selected: string,
-    ) => Array<{ id: string }>
-    stageStatuses: (
-      t: (key: string) => string,
-      requirement: { status: string } | null,
-      tasks: Array<{ state: string }>,
-      detail: { phase: string; data?: Record<string, unknown> | null; error?: string },
-    ) => {
-      product: { tone: string; label: string }
-      development: { tone: string; label: string }
-      verification: { tone: string; label: string }
-    }
-    boardProjectLabel: (board: { project: string; workspace?: { title?: string } }) => string
-    stageActionsFor: (actions: string[] | undefined, stage: string) => string[]
-    STAGE_ACTIONS: Set<string>
-    shouldRenderSessionTail: (
-      preset: string | undefined,
-      turn: number | undefined,
-      latestTurn: number | null,
-    ) => boolean
-  }
+interface ClientExports {
+  name: InstalledClient['name']
+  inject: InstalledClient['inject']
+  apply: (ctx: unknown) => void
+  __components: { BuildStamp: InstalledClient['__components']['BuildStamp'] }
+  __rules: InstalledClient['__rules']
 }
 
 const dictionaries = new Map<string, Record<string, Record<string, string>>>()
@@ -167,6 +66,158 @@ const fakeReact = {
 
 function isVNode(value: unknown): value is VNode {
   return typeof value === 'object' && value !== null && 'type' in value && 'props' in value
+}
+
+const NOW = '2026-11-08T02:00:00.000Z'
+const RATE: ReliabilityContract.ReliabilityRateView = { pass: 0, total: 0, rate: null }
+const RATIO: ReliabilityContract.RatioValue = {
+  state: 'no-sample',
+  numerator: 0,
+  denominator: 0,
+  value: null,
+}
+const QUANTILE: ReliabilityContract.QuantileValue = {
+  state: 'no-sample',
+  samples: 0,
+  p50Minutes: null,
+  p90Minutes: null,
+}
+
+function requirementView(overrides: Partial<RequirementView> = {}): RequirementView {
+  return { reqId: 'req-1', status: 'draft', version: 1, planVersion: null, ...overrides }
+}
+
+function taskView(overrides: Partial<TaskView> = {}): TaskView {
+  return {
+    taskId: 't1',
+    reqId: 'req-1',
+    planVersion: 1,
+    state: 'pending',
+    goal: '任务',
+    dependsOn: [],
+    files: [],
+    ...overrides,
+  }
+}
+
+function detailState(overrides: Partial<DetailStateView> = {}): DetailStateView {
+  return { phase: 'ready', data: null, error: '', ...overrides }
+}
+
+function boardView(overrides: Partial<BoardView> = {}): BoardView {
+  return {
+    generatedAt: NOW,
+    requirements: [],
+    summary: { requirements: 0, active: 0, tasks: 0, delivered: 0, issues: 0, blocking: 0 },
+    project: 'project',
+    ...overrides,
+  }
+}
+
+function libraryEntryView(overrides: Partial<LibraryEntryView> = {}): LibraryEntryView {
+  return { id: 'entry', title: '条目', domain: '', ...overrides }
+}
+
+function libraryFilter(overrides: Partial<FilterView> = {}): FilterView {
+  return { query: '', status: 'current', topic: 'all', domain: 'all', type: 'all', ...overrides }
+}
+
+function reliabilityGate(
+  status: ReliabilityContract.ReliabilityGate['status'],
+): ReliabilityContract.ReliabilityGate {
+  return {
+    id: status,
+    label: status,
+    status,
+    command: 'npm test',
+    measured: null,
+    unit: '',
+    threshold: null,
+    durationMs: null,
+    at: NOW,
+  }
+}
+
+function reliabilityReport(
+  snapshot: Partial<ReliabilityContract.ReliabilitySnapshotView> = {},
+): ReliabilityContract.ReliabilityReportView {
+  return {
+    project: 'forgeloop',
+    generatedAt: NOW,
+    revision: 'abcdef0',
+    measurement: { asOf: NOW, commit: 'abcdef0', branch: 'main', source: 'snapshot' },
+    window: { key: 'all', from: null, to: NOW },
+    snapshot: {
+      availability: 'fresh',
+      path: '',
+      generatedAt: NOW,
+      commit: 'abcdef0',
+      branch: 'main',
+      dirty: false,
+      behindCommits: null,
+      ageSeconds: null,
+      packageVersion: '0.0.0',
+      gates: [],
+      tests: null,
+      coverage: null,
+      keyCoverage: null,
+      mutation: null,
+      budgets: null,
+      suppressions: 0,
+      error: '',
+      warnings: [],
+      ...snapshot,
+    },
+    runtime: {
+      verification: RATE,
+      firstPassVerification: RATE,
+      businessReview: RATE,
+      deployment: RATE,
+      failureRounds: { total: 0, requirements: 0, perRequirement: null, byStage: {} },
+      tasks: { total: 0, delivered: 0, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
+      ops: { opened: 0, closed: 0, recovered: 0, unresolved: 0, mttrSeconds: null },
+      candidateBuilds: 0,
+      deploymentFailures: [],
+      deploymentIntents: {
+        verified: 0,
+        failed: 0,
+        rolledBack: 0,
+        pending: 0,
+        total: 0,
+        rate: RATE,
+        byState: {},
+      },
+      trend: [],
+      recentEvents: [],
+    },
+    history: { samples: [], snapshots: [], sampleLimit: 0, snapshotHistoryLimit: 0 },
+    dev: {
+      definitionVersion: 0,
+      window: { key: 'all', from: null, to: NOW },
+      previous: null,
+      startup: { state: 'no-sample', started: RATIO, waits: QUANTILE, notStarted: [] },
+      commit: { state: 'no-sample', completed: RATIO, cycle: QUANTILE, pending: [] },
+      firstPass: { state: 'no-sample', passed: RATIO, environmentBlocked: 0, noResult: 0 },
+      manual: {
+        state: 'no-sample',
+        rate: RATIO,
+        minutes: null,
+        samples: 0,
+        unknownDuration: 0,
+        requirements: [],
+      },
+    },
+    delivery: {
+      cutoff: NOW,
+      groups: [],
+      durations: { samples: 0, medianMinutes: null, p90Minutes: null, delivered: [], pending: [] },
+      interventions: { requirements: [], totalRequirements: 0, totalMinutes: 0, unknownCount: 0 },
+    },
+    failureStages: [],
+    dispatch: [],
+    scenarioCoverage: [],
+    warnings: [],
+  }
 }
 
 function renderVNode(value: unknown): unknown {
@@ -253,19 +304,23 @@ beforeAll(async () => {
 
   const dictionary = dictionaries.get('forgeloop-board')
   expect(dictionary).toBeDefined()
-  t = (key, params) => interpolate(dictionary!.zh[key] ?? key, params)
+  if (!dictionary) throw new Error('forgeloop-board 字典未注册')
+  const zh = dictionary['zh']
+  t = (key, params) => interpolate(zh?.[key] ?? key, params)
 })
 
 describe('terminal semantics', () => {
   it('shows the DSH workspace title instead of the tenant key', () => {
     const rules = exportsValue.__rules
     expect(
-      rules.boardProjectLabel({ project: 'ws-2844648b', workspace: { title: 'ForgeLoop' } }),
+      rules.boardProjectLabel(
+        boardView({ project: 'ws-2844648b', workspace: { title: 'ForgeLoop' } }),
+      ),
     ).toBe('ForgeLoop')
-    expect(rules.boardProjectLabel({ project: 'ws-2844648b', workspace: { title: '   ' } })).toBe(
-      'ws-2844648b',
-    )
-    expect(rules.boardProjectLabel({ project: 'legacy' })).toBe('legacy')
+    expect(
+      rules.boardProjectLabel(boardView({ project: 'ws-2844648b', workspace: { title: '   ' } })),
+    ).toBe('ws-2844648b')
+    expect(rules.boardProjectLabel(boardView({ project: 'legacy' }))).toBe('legacy')
   })
 
   it('renders the session requirement tail only on the latest turn', () => {
@@ -294,19 +349,23 @@ describe('terminal semantics', () => {
 
   it('excludes drafts and all terminal states from the active filter', () => {
     const requirements = [
-      { reqId: 'draft', status: 'draft' },
-      { reqId: 'specified', status: 'specified' },
-      { reqId: 'committed', status: 'committed' },
-      { reqId: 'cancelled', status: 'cancelled' },
+      requirementView({ reqId: 'draft', status: 'draft' }),
+      requirementView({ reqId: 'specified', status: 'specified' }),
+      requirementView({ reqId: 'committed', status: 'committed' }),
+      requirementView({ reqId: 'cancelled', status: 'cancelled' }),
     ]
     const active = exportsValue.__rules.filterRequirements(requirements, 'active', [])
     expect(active.map((item) => item.reqId)).toEqual(['specified'])
   })
 
   it('keeps cancelled tasks out of the progress denominator', () => {
-    const tasks = [{ taskId: 'a' }, { taskId: 'b' }]
-    expect(exportsValue.__rules.tasksForProgress({ status: 'cancelled' }, tasks)).toEqual([])
-    expect(exportsValue.__rules.tasksForProgress({ status: 'developing' }, tasks)).toEqual(tasks)
+    const tasks = [taskView({ taskId: 'a' }), taskView({ taskId: 'b' })]
+    expect(
+      exportsValue.__rules.tasksForProgress(requirementView({ status: 'cancelled' }), tasks),
+    ).toEqual([])
+    expect(
+      exportsValue.__rules.tasksForProgress(requirementView({ status: 'developing' }), tasks),
+    ).toEqual(tasks)
   })
 
   it('does not show legacy gate warnings on terminal requirements', () => {
@@ -321,9 +380,10 @@ describe('search scope copy', () => {
     const text = exportsValue.__rules.searchScopeText(t, 100)
     expect(text).toContain('最多显示 100 条')
     expect(text).not.toContain('50')
-    const dictionary = dictionaries.get('forgeloop-board')!
-    expect(dictionary.zh['overview.searchScope']).toContain('{limit}')
-    expect(dictionary.en['overview.searchScope']).toContain('{limit}')
+    const dictionary = dictionaries.get('forgeloop-board')
+    if (!dictionary) throw new Error('forgeloop-board 字典未注册')
+    expect(dictionary['zh']?.['overview.searchScope']).toContain('{limit}')
+    expect(dictionary['en']?.['overview.searchScope']).toContain('{limit}')
   })
 })
 
@@ -335,7 +395,6 @@ describe('build stamp', () => {
         build: {
           version: '0.0.2',
           startedAt: '2026-11-05T13:50:17.518Z',
-          serverSha256: 'a'.repeat(64),
           clientSha256: 'b'.repeat(64),
           sourceClientSha256: 'c'.repeat(64),
           sourceMatches: 'mismatch',
@@ -421,19 +480,33 @@ describe('需要处理队列', () => {
 describe('summary rail and quality verdict', () => {
   it('turns snapshot availability, gate and coverage failures into one verdict', () => {
     const rules = exportsValue.__rules
-    expect(rules.reliabilityVerdict({ snapshot: { availability: 'missing' } })).toMatchObject({
+    expect(rules.reliabilityVerdict(reliabilityReport({ availability: 'missing' }))).toMatchObject({
       tone: 'idle',
       code: 'missing',
     })
     expect(
-      rules.reliabilityVerdict({
-        snapshot: {
+      rules.reliabilityVerdict(
+        reliabilityReport({
           availability: 'fresh',
-          gates: [{ status: 'fail' }, { status: 'pass' }],
-          tests: { failed: 2 },
-          coverage: { lines: 80, thresholds: { lines: 90 } },
-        },
-      }),
+          gates: [reliabilityGate('fail'), reliabilityGate('pass')],
+          tests: {
+            files: null,
+            total: null,
+            passed: null,
+            failed: 2,
+            skipped: null,
+            durationMs: null,
+          },
+          coverage: {
+            lines: 80,
+            statements: 100,
+            functions: 100,
+            branches: 100,
+            thresholds: { lines: 90, statements: 90, functions: 90, branches: 90 },
+            files: [],
+          },
+        }),
+      ),
     ).toMatchObject({
       tone: 'error',
       code: 'failed',
@@ -442,12 +515,23 @@ describe('summary rail and quality verdict', () => {
       lowCoverage: 1,
     })
     expect(
-      rules.reliabilityVerdict({
-        snapshot: { availability: 'fresh', gates: [{ status: 'pass' }], tests: { failed: 0 } },
-      }),
+      rules.reliabilityVerdict(
+        reliabilityReport({
+          availability: 'fresh',
+          gates: [reliabilityGate('pass')],
+          tests: {
+            files: null,
+            total: null,
+            passed: null,
+            failed: 0,
+            skipped: null,
+            durationMs: null,
+          },
+        }),
+      ),
     ).toMatchObject({ tone: 'success', code: 'pass' })
     expect(
-      rules.reliabilityVerdict({ snapshot: { availability: 'stale', gates: [] } }),
+      rules.reliabilityVerdict(reliabilityReport({ availability: 'stale', gates: [] })),
     ).toMatchObject({ tone: 'warn', code: 'stale' })
   })
 
@@ -468,28 +552,33 @@ describe('summary rail and quality verdict', () => {
 describe('requirement focus', () => {
   it('summarizes the next action from status and available actions', () => {
     const focus = exportsValue.__rules.requirementFocus
-    expect(focus(t, { status: 'committed', actions: ['deploy'] })).toMatchObject({
+    expect(focus(t, requirementView({ status: 'committed', actions: ['deploy'] }))).toMatchObject({
       tone: 'success',
       text: '可以核对上线',
     })
-    expect(focus(t, { status: 'specified', actions: ['build'] })).toMatchObject({
+    expect(focus(t, requirementView({ status: 'specified', actions: ['build'] }))).toMatchObject({
       tone: 'brand',
       text: '可以构建候选安装包',
     })
-    expect(focus(t, { status: 'blocked', actions: [] })).toMatchObject({ tone: 'error' })
-    expect(focus(t, { status: 'cancelled', actions: [] })).toBeNull()
-    expect(focus(t, { status: 'specified', actions: ['plan', 'cancel'] })).toMatchObject({
+    expect(focus(t, requirementView({ status: 'blocked', actions: [] }))).toMatchObject({
+      tone: 'error',
+    })
+    expect(focus(t, requirementView({ status: 'cancelled', actions: [] }))).toBeNull()
+    expect(
+      focus(t, requirementView({ status: 'specified', actions: ['plan', 'cancel'] })),
+    ).toMatchObject({
       tone: 'brand',
       text: '可生成任务包进入研发',
     })
-    expect(focus(t, { status: 'plan_proposed', actions: ['approve', 'cancel'] })).toMatchObject({
-      tone: 'brand',
-      text: '任务包待批准',
-    })
-    expect(focus(t, { status: 'executing', actions: ['advance', 'stop', 'cancel'] })).toMatchObject(
-      { tone: 'brand', text: '已批准，可执行任务' },
-    )
-    expect(focus(t, { status: 'executing', actions: ['verify', 'stop', 'cancel'] })).toMatchObject({
+    expect(
+      focus(t, requirementView({ status: 'plan_proposed', actions: ['approve', 'cancel'] })),
+    ).toMatchObject({ tone: 'brand', text: '任务包待批准' })
+    expect(
+      focus(t, requirementView({ status: 'executing', actions: ['advance', 'stop', 'cancel'] })),
+    ).toMatchObject({ tone: 'brand', text: '已批准，可执行任务' })
+    expect(
+      focus(t, requirementView({ status: 'executing', actions: ['verify', 'stop', 'cancel'] })),
+    ).toMatchObject({
       tone: 'brand',
       text: '任务已交付，可运行验证',
     })
@@ -518,20 +607,36 @@ describe('stage action buttons', () => {
 })
 
 describe('按需求三列映射', () => {
-  const analysis = {
+  const analysis: AnalysisView = {
     businessPoints: [
       { id: 'BP-1', behavior: '页签显示为「度量」' },
       { id: 'BP-2', behavior: '页面标题同步' },
     ],
     acceptanceItems: [
-      { pointIds: ['BP-1'], then: '页签与无障碍名称一致', when: '' },
-      { pointIds: [], then: '旧记录没有编号', when: '' },
+      {
+        title: '',
+        status: '',
+        reqId: 'req-1',
+        clarifications: [],
+        pointIds: ['BP-1'],
+        then: '页签与无障碍名称一致',
+        when: '',
+      },
+      {
+        title: '',
+        status: '',
+        reqId: 'req-1',
+        clarifications: [],
+        pointIds: [],
+        then: '旧记录没有编号',
+        when: '',
+      },
     ],
   }
   const planTasks = [
-    { taskId: 't1', covers: ['BP-1'] },
-    { taskId: 't2', covers: ['BP-1', 'BP-2'] },
-    { taskId: 't3' },
+    taskView({ taskId: 't1', covers: ['BP-1'] }),
+    taskView({ taskId: 't2', covers: ['BP-1', 'BP-2'] }),
+    taskView({ taskId: 't3' }),
   ]
 
   it('groups acceptance under business points and keeps legacy items unlinked', () => {
@@ -548,49 +653,65 @@ describe('按需求三列映射', () => {
 
   it('derives each stage status from recorded facts without guessing', () => {
     const rules = exportsValue.__rules
-    const loading = rules.stageStatuses(t, { status: 'executing' }, [], { phase: 'loading' })
+    const loading = rules.stageStatuses(
+      t,
+      requirementView({ status: 'executing' }),
+      [],
+      detailState({ phase: 'loading' }),
+    )
     expect(loading.product).toEqual({ tone: 'idle', label: '读取中…' })
 
     const ready = rules.stageStatuses(
       t,
-      { status: 'executing' },
-      [{ state: 'running' }, { state: 'delivered' }],
-      {
-        phase: 'ready',
+      requirementView({ status: 'executing' }),
+      [taskView({ state: 'running' }), taskView({ taskId: 't2', state: 'delivered' })],
+      detailState({
         data: {
           analysis,
           analysisActivity: [],
           verification: { fresh: true, verdict: 'pass', candidateSha256: 'a' },
         },
-      },
+      }),
     )
     expect(ready.product).toEqual({ tone: 'success', label: '已形成说明' })
     expect(ready.development).toEqual({ tone: 'brand', label: '执行中' })
     expect(ready.verification).toEqual({ tone: 'success', label: '验证通过' })
 
-    const failedAnalysis = rules.stageStatuses(t, { status: 'analysis_failed' }, [], {
-      phase: 'ready',
-      data: { analysis: null, analysisActivity: [{ outcome: 'failed' }] },
-    })
+    const failedAnalysis = rules.stageStatuses(
+      t,
+      requirementView({ status: 'analysis_failed' }),
+      [],
+      detailState({ data: { analysisActivity: [{ attempt: 1, outcome: 'failed' }] } }),
+    )
     expect(failedAnalysis.product).toEqual({ tone: 'error', label: '分析失败' })
 
-    const stale = rules.stageStatuses(t, { status: 'executing' }, [], {
-      phase: 'ready',
-      data: { verification: { fresh: false, verdict: 'pass', candidateSha256: 'a' } },
-    })
+    const stale = rules.stageStatuses(
+      t,
+      requirementView({ status: 'executing' }),
+      [],
+      detailState({
+        data: { verification: { fresh: false, verdict: 'pass', candidateSha256: 'a' } },
+      }),
+    )
     expect(stale.verification).toEqual({ tone: 'warn', label: '需重新验证' })
 
-    const blocked = rules.stageStatuses(t, { status: 'blocked' }, [{ state: 'blocked' }], {
-      phase: 'ready',
-      data: { verification: { fresh: true, verdict: 'block', candidateSha256: 'a' } },
-    })
+    const blocked = rules.stageStatuses(
+      t,
+      requirementView({ status: 'blocked' }),
+      [taskView({ state: 'blocked' })],
+      detailState({
+        data: { verification: { fresh: true, verdict: 'block', candidateSha256: 'a' } },
+      }),
+    )
     expect(blocked.development).toEqual({ tone: 'error', label: '阻塞' })
     expect(blocked.verification).toEqual({ tone: 'error', label: '验证未通过' })
 
-    const cancelled = rules.stageStatuses(t, { status: 'cancelled' }, [], {
-      phase: 'ready',
-      data: {},
-    })
+    const cancelled = rules.stageStatuses(
+      t,
+      requirementView({ status: 'cancelled' }),
+      [],
+      detailState({ data: {} }),
+    )
     expect(cancelled.development.label).toBe('已取消')
     expect(cancelled.verification.label).toBe('尚无结论')
   })
@@ -598,27 +719,32 @@ describe('按需求三列映射', () => {
   it('reports a verification anomaly only when it is not the current candidate', () => {
     const rules = exportsValue.__rules
     expect(
-      rules.verificationAnomaly({
-        data: {
-          verification: { candidateSha256: 'a' },
-          verificationActivity: [{ candidateSha256: 'a' }],
-        },
-      }),
+      rules.verificationAnomaly(
+        detailState({
+          data: {
+            verification: { candidateSha256: 'a' },
+            verificationActivity: [{ attemptNumber: 1, candidateSha256: 'a' }],
+          },
+        }),
+      ),
     ).toBeNull()
     expect(
-      rules.verificationAnomaly({
-        data: {
-          verification: { candidateSha256: 'a' },
-          verificationActivity: [
-            {
-              candidateSha256: 'b',
-              blocking: ['测试方案生成失败'],
-              failureKind: 'test_error',
-              verifiedAt: '2026-11-18T08:00:00.000Z',
-            },
-          ],
-        },
-      }),
+      rules.verificationAnomaly(
+        detailState({
+          data: {
+            verification: { candidateSha256: 'a' },
+            verificationActivity: [
+              {
+                attemptNumber: 2,
+                candidateSha256: 'b',
+                blocking: ['测试方案生成失败'],
+                failureKind: 'test_error',
+                verifiedAt: '2026-11-18T08:00:00.000Z',
+              },
+            ],
+          },
+        }),
+      ),
     ).toEqual({
       blocking: ['测试方案生成失败'],
       failureKind: 'test_error',
@@ -627,16 +753,18 @@ describe('按需求三列映射', () => {
   })
 
   it('lists verification scenarios with their recorded status', () => {
-    const rows = exportsValue.__rules.verificationScenarioRows({
-      data: {
-        verification: {
-          scenarios: [
-            { scenario: '核对名称', status: 'pass' },
-            { scenario: '无障碍名称', status: 'fail', evidence: '断言失败' },
-          ],
+    const rows = exportsValue.__rules.verificationScenarioRows(
+      detailState({
+        data: {
+          verification: {
+            scenarios: [
+              { scenario: '核对名称', status: 'pass' },
+              { scenario: '无障碍名称', status: 'fail', evidence: '断言失败' },
+            ],
+          },
         },
-      },
-    })
+      }),
+    )
     expect(rows).toEqual([
       { name: '核对名称', status: 'pass', evidence: '' },
       { name: '无障碍名称', status: 'fail', evidence: '断言失败' },
@@ -652,6 +780,7 @@ describe('需求库筛选', () => {
       summary: '同一名称用于页签与标题',
       status: 'confirmed',
       topics: ['工作台'],
+      domain: 'workbench',
     },
     {
       id: 'b',
@@ -659,6 +788,7 @@ describe('需求库筛选', () => {
       summary: '交付前核对候选身份',
       status: 'draft',
       topics: ['交付'],
+      domain: 'delivery',
     },
     {
       id: 'c',
@@ -666,32 +796,46 @@ describe('需求库筛选', () => {
       summary: '已被取代的说明',
       status: 'superseded',
       topics: ['工作台'],
+      domain: 'workbench',
     },
   ]
 
   it('shows current entries by default and recovers superseded ones by filter', () => {
     const rules = exportsValue.__rules
-    expect(rules.filterLibraryEntries(entries, {}).map((entry) => entry.id)).toEqual(['a', 'b'])
-    expect(rules.filterLibraryEntries(entries, { status: 'all' }).map((entry) => entry.id)).toEqual(
-      ['a', 'b', 'c'],
-    )
+    expect(rules.filterLibraryEntries(entries, libraryFilter()).map((entry) => entry.id)).toEqual([
+      'a',
+      'b',
+    ])
     expect(
-      rules.filterLibraryEntries(entries, { status: 'superseded' }).map((entry) => entry.id),
+      rules
+        .filterLibraryEntries(entries, libraryFilter({ status: 'all' }))
+        .map((entry) => entry.id),
+    ).toEqual(['a', 'b', 'c'])
+    expect(
+      rules
+        .filterLibraryEntries(entries, libraryFilter({ status: 'superseded' }))
+        .map((entry) => entry.id),
     ).toEqual(['c'])
     expect(
-      rules.filterLibraryEntries(entries, { status: 'all', topic: '工作台' }).map((e) => e.id),
+      rules
+        .filterLibraryEntries(entries, libraryFilter({ status: 'all', topic: '工作台' }))
+        .map((e) => e.id),
     ).toEqual(['a', 'c'])
   })
 
   it('searches titles and summaries without inventing matches', () => {
     const rules = exportsValue.__rules
-    expect(rules.filterLibraryEntries(entries, { query: '候选' }).map((entry) => entry.id)).toEqual(
-      ['b'],
-    )
-    expect(rules.filterLibraryEntries(entries, { query: '页签' }).map((entry) => entry.id)).toEqual(
-      ['a'],
-    )
-    expect(rules.filterLibraryEntries(entries, { query: '不存在' })).toEqual([])
+    expect(
+      rules
+        .filterLibraryEntries(entries, libraryFilter({ query: '候选' }))
+        .map((entry) => entry.id),
+    ).toEqual(['b'])
+    expect(
+      rules
+        .filterLibraryEntries(entries, libraryFilter({ query: '页签' }))
+        .map((entry) => entry.id),
+    ).toEqual(['a'])
+    expect(rules.filterLibraryEntries(entries, libraryFilter({ query: '不存在' }))).toEqual([])
   })
 
   it('counts descendants under the named parent and filters parents, leaves and unclassified entries', () => {
@@ -703,12 +847,12 @@ describe('需求库筛选', () => {
       { id: 'planning', name: '规划与执行', parent: 'engineering' },
     ]
     const classified = [
-      { id: 'a', domain: 'admission', topics: ['admission.analysis'] },
-      { id: 'b', domain: 'engineering', topics: ['admission.analysis'] },
-      { id: 'c', domain: 'planning' },
-      { id: 'd', domain: 'delivery' },
-      { id: 'e', domain: 'stale-domain' },
-      { id: 'f' },
+      libraryEntryView({ id: 'a', domain: 'admission', topics: ['admission.analysis'] }),
+      libraryEntryView({ id: 'b', domain: 'engineering', topics: ['admission.analysis'] }),
+      libraryEntryView({ id: 'c', domain: 'planning' }),
+      libraryEntryView({ id: 'd', domain: 'delivery' }),
+      libraryEntryView({ id: 'e', domain: 'stale-domain' }),
+      libraryEntryView({ id: 'f' }),
     ]
     expect(rules.libraryTopicDirectory(classified, nodes)).toMatchObject({
       roots: [

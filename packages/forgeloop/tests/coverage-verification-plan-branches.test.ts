@@ -306,7 +306,7 @@ describe('verification execution preparation', () => {
       design,
     )
     expect(prepared.scenarios[0]?.scenario).toBe('完成改动')
-    expect(prepared.scenarios[0]?.checks[0]?.label).toBe('check-appended')
+    expect(prepared.scenarios[0]?.checks?.[0]?.label).toBe('check-appended')
   })
 
   it('rejects preparation that is not an array, repeats scenarios or adds unknown ones', () => {
@@ -450,7 +450,7 @@ describe('verification execution feedback', () => {
     const prompt = verificationExecutionPrompt({
       reqId: 'req-1',
       candidateSha256: 'abc',
-      plan: { scenarios: [] } as never,
+      plan: { scenarios: [] },
       sessionId: 's1',
       attemptId: 'a2',
       previousIssues: [
@@ -466,7 +466,7 @@ describe('verification execution feedback', () => {
     const prompt = verificationExecutionPrompt({
       reqId: 'req-1',
       candidateSha256: 'abc',
-      plan: { scenarios: [] } as never,
+      plan: { scenarios: [] },
       sessionId: 's1',
       attemptId: 'a1',
     })

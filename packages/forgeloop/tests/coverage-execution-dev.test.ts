@@ -84,13 +84,13 @@ beforeEach(() => {
     now: () => NOW,
     recordRun,
     previousTaskFailure: () => '',
-    formalTest: (() => {
+    formalTest: () => {
       throw new Error('formal test must not run for an aborted turn')
-    }) as never,
+    },
     existingPackages: () => [],
     ctx: {},
     authorizedPlan: (value) => value,
-    applyDiffFile: () => ({ ok: true, detail: '' }),
+    applyDiffFile: async () => ({ ok: true, detail: '' }),
   })
 })
 
@@ -128,6 +128,7 @@ describe('ExecutionDev turn activity', () => {
       workspace,
       session,
       authorizationSource: 'test',
+      inputKind: 'requirement',
       signal: new AbortController().signal,
     })
 

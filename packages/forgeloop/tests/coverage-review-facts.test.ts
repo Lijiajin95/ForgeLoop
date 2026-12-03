@@ -41,14 +41,13 @@ describe('review facts', () => {
     const outcome = reviewFacts(report)
     expect(outcome.ok).toBe(true)
     if (outcome.ok) {
-      expect(outcome.facts).toEqual([
-        {
-          label: 'smoke',
-          argv: ['node', '--test', '1'],
-          exitCode: 0,
-          logTail: expect.stringContaining('verified ok'),
-        },
-      ])
+      expect(outcome.facts).toHaveLength(1)
+      expect(outcome.facts[0]).toMatchObject({
+        label: 'smoke',
+        argv: ['node', '--test', '1'],
+        exitCode: 0,
+      })
+      expect(outcome.facts[0]?.logTail).toContain('verified ok')
     }
   })
 

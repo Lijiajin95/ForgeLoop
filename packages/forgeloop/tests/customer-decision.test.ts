@@ -70,14 +70,38 @@ function boardFetch(): (request: Request) => Promise<Response> {
   return createBoardFetch(runtime, runtime.config, {} as Coordinator)
 }
 
-async function post(body: Record<string, unknown>): Promise<{ status: number; body: any }> {
+interface BoardResponseBody {
+  error: { code: string; message: string }
+  value: {
+    offset: number
+    limit: number
+    total: number
+    items: unknown[]
+    entries: unknown[]
+    warnings: unknown[]
+    taxonomy: { unclassified: string[] }
+    id: string
+    ref: string
+    content: string
+    decisionId: string
+    runId: string
+    status: Record<string, unknown>
+    cancelled: boolean
+    confirmed: string[]
+    skipped: string[]
+  }
+}
+
+async function post(
+  body: Record<string, unknown>,
+): Promise<{ status: number; body: BoardResponseBody }> {
   const response = await boardFetch()(
     new Request('http://127.0.0.1/api/forgeloop/board', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   )
-  return { status: response.status, body: await response.json() }
+  return { status: response.status, body: (await response.json()) as BoardResponseBody }
 }
 
 function admissionCode(reqId: string): { code: string; reason: string } {
@@ -109,7 +133,7 @@ describe('customer decision entry', () => {
       sessionId: 'session-customer',
     })
     expect(response.status).toBe(200)
-    const decisionId = response.body.value.decisionId as string
+    const decisionId = response.body.value.decisionId
     expect(decisionId).toMatch(/^cd-/)
     const recorded = runtime.repo.commitments.customerDecision(decisionId)
     expect(recorded).toMatchObject({

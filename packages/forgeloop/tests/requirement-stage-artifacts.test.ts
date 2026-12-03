@@ -79,6 +79,7 @@ function parsed(overrides: Record<string, unknown> = {}) {
 
 function specOf(overrides: Partial<AnalysisSpec> = {}): AnalysisSpec {
   return {
+    scope: [],
     points: parsed().points,
     acceptance: parsed().acceptance,
     assumptions: [],

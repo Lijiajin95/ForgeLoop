@@ -95,7 +95,7 @@ describe('retired implementation admission', () => {
     )
     const result = check('--metrics', '--days', '7')
     expect(result.status, result.stderr).toBe(0)
-    expect(JSON.parse(result.stdout)).toMatchObject({
+    expect(JSON.parse(result.stdout)).toMatchObject<Record<string, unknown>>({
       kind: 'architecture-metrics',
       schemaVersion: 1,
       window: { days: 7 },

@@ -54,6 +54,7 @@ function artifact(taskId: string, candidate: string): void {
     acceptance: `accept-${taskId}`,
     authorizationSource: 'test',
     recordedAt: NOW,
+    baselineCommit: `base-${taskId}`,
   })
   repo.recordEvidence({
     requirementId: REQ,

@@ -114,7 +114,7 @@ function raw(): RawConfig {
           params: { tag: 'FAIL_DATA_ROLLBACK' },
         },
       ],
-    } as never,
+    },
   }
 }
 
@@ -214,8 +214,8 @@ describe('deployment rollback', () => {
     expect(detail?.intent.state).toBe('rolled_back')
     // 工具收到的 previous 是上一已验证制品，不是本次制品。
     const plan = lastPlan(intentId, 'rollback')
-    expect((plan.previous as { sha256: string }).sha256).toBe(v1.sha256)
-    expect(plan.artifact).toMatchObject({ sha256: v2.sha256 })
+    expect((plan['previous'] as { sha256: string }).sha256).toBe(v1.sha256)
+    expect(plan['artifact']).toMatchObject({ sha256: v2.sha256 })
     expect((rolled.data as { artifactSha256: string }).artifactSha256).toBe(v1.sha256)
     expect(alerts).toHaveLength(0)
   })
@@ -239,8 +239,8 @@ describe('deployment rollback', () => {
       'status',
     ])
     const plan = lastPlan(intentId, 'data-rollback')
-    expect((plan.previous as { sha256: string; restorePoint: string }).sha256).toBe(v1.sha256)
-    expect((plan.previous as { restorePoint: string }).restorePoint).toBe('rp-2026-11-04')
+    expect((plan['previous'] as { sha256: string; restorePoint: string }).sha256).toBe(v1.sha256)
+    expect((plan['previous'] as { restorePoint: string }).restorePoint).toBe('rp-2026-11-04')
   })
 
   it('refuses rollback when there is no previous verified artifact', async () => {
@@ -321,7 +321,7 @@ describe('deployment rollback', () => {
     expect(rolled).toMatchObject({ ok: false, code: 'rollback_failed' })
     expect(deployments.detail(intentId)?.intent.state).toBe('failed')
     expect(alerts).toHaveLength(1)
-    expect(alerts[0]?.body.message).toContain('rollback')
+    expect(alerts[0]?.body['message']).toContain('rollback')
   })
 
   it('completes as rolled back when the interrupted target already runs the previous artifact', async () => {

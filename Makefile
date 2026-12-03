@@ -76,8 +76,14 @@ build:
 build-client:
 	$(NPM) run build:client --workspace forgeloop-dsh
 
+build-server:
+	$(NPM) run build:server --workspace forgeloop-dsh
+
 typecheck:
 	$(NPM) run typecheck --workspace forgeloop-dsh
+
+typecheck-tests:
+	$(NPM) run typecheck:tests --workspace forgeloop-dsh
 
 test:
 	$(NPM) run test --workspace forgeloop-dsh
@@ -101,7 +107,7 @@ endif
 
 check-fast: check-static test-fast
 
-check-static: typecheck lint build-client contracts budget assertions reliability-registry
+check-static: build-server typecheck typecheck-tests lint build-client contracts budget assertions reliability-registry
 
 reliability-registry:
 	$(NODE) scripts/ts/reliability-registry.ts

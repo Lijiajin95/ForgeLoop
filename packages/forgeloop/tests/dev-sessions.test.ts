@@ -284,7 +284,7 @@ describe('orchestrator session routing', () => {
     let called = 0
     const choice = await orchestrator(async () => {
       called += 1
-      return (await runResult('{}')()) as AgentRunResult
+      return runResult('{}')()
     }).choose({ requirement, analysis, signal: new AbortController().signal })
 
     expect(choice).toMatchObject({ sessionId: null, source: 'fallback' })

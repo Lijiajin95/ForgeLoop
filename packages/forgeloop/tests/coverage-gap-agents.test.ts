@@ -26,7 +26,7 @@ import {
   ratio,
   type DevMetricFacts,
 } from '../src/domain/dev-metrics.js'
-import { buildTaskFailureAdvice } from '../src/domain/failure-advice.js'
+import { buildTaskFailureAdvice, type TaskFailureInput } from '../src/domain/failure-advice.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 
@@ -63,8 +63,13 @@ function requirementFixture(): Requirement {
   }
 }
 
-function simpleAnalysis(overrides: Partial<RequirementAnalysis> = {}): RequirementAnalysis {
-  return {
+type OptionalAnalysisList = 'businessRules' | 'exceptions' | 'nonGoals'
+
+function simpleAnalysis(
+  overrides: Partial<RequirementAnalysis> = {},
+  absentLists: readonly OptionalAnalysisList[] = [],
+): RequirementAnalysis {
+  const analysis: RequirementAnalysis = {
     analysisVersion: 1,
     requirementVersion: 1,
     goal: '按需求说明验证研发产物',
@@ -77,6 +82,8 @@ function simpleAnalysis(overrides: Partial<RequirementAnalysis> = {}): Requireme
     createdAt: '2026-12-01T00:01:00.000Z',
     ...overrides,
   }
+  for (const list of absentLists) delete analysis[list]
+  return analysis
 }
 
 function structuredAnalysis(): RequirementAnalysis {
@@ -302,23 +309,23 @@ describe('verification plan prompt structure', () => {
   it('marks absent structured lists and optional analysis lists as empty', () => {
     const prompt = verificationPlanPrompt({
       requirement: requirementFixture(),
-      analysis: simpleAnalysis({
-        businessRules: undefined,
-        exceptions: undefined,
-        nonGoals: undefined,
-        businessPoints: [
-          {
-            id: 'BP-1',
-            basis: 'user_requirement',
-            source: '需求原文',
-            actor: '店长',
-            trigger: '提交批量取消',
-            behavior: '系统校验权限并取消订单',
-            rules: [],
-            exceptions: { status: 'assessed', items: [], reason: '' },
-          },
-        ],
-      }),
+      analysis: simpleAnalysis(
+        {
+          businessPoints: [
+            {
+              id: 'BP-1',
+              basis: 'user_requirement',
+              source: '需求原文',
+              actor: '店长',
+              trigger: '提交批量取消',
+              behavior: '系统校验权限并取消订单',
+              rules: [],
+              exceptions: { status: 'assessed', items: [], reason: '' },
+            },
+          ],
+        },
+        ['businessRules', 'exceptions', 'nonGoals'],
+      ),
       plan: taskPlanFixture(),
     })
 
@@ -342,7 +349,7 @@ describe('verification plan prompt structure', () => {
   it('omits the structured section entirely without business points', () => {
     const prompt = verificationPlanPrompt({
       requirement: requirementFixture(),
-      analysis: simpleAnalysis({ businessPoints: undefined }),
+      analysis: simpleAnalysis(),
       plan: taskPlanFixture(),
     })
     expect(prompt).not.toContain('结构化业务要点（验证必须按编号覆盖）')
@@ -487,7 +494,7 @@ describe('verification agent plan attempts', () => {
     })
 
     expect(turns).toHaveLength(1)
-    expect(plan.scenarios[0]!.checks[0]!.argv.join(' ')).toContain('left-pad')
+    expect(plan.scenarios[0]?.checks?.[0]?.argv.join(' ')).toContain('left-pad')
   })
 
   it('rejects a dependency missing from the manifest and retries with feedback', async () => {
@@ -1436,7 +1443,7 @@ describe('task failure advice review attribution', () => {
     files: ['docs/a.md'],
     remainingRounds: 1,
     failureStage: FAILURE_IMPLEMENTATION_REVIEW,
-  }
+  } satisfies TaskFailureInput
 
   it('falls back to generic advice for non-object, array and non-blocking reviews', () => {
     expect(buildTaskFailureAdvice({ ...base, review: null })!.actions.join('\n')).toContain(

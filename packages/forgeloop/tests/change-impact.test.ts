@@ -28,6 +28,7 @@ const base = () =>
 
 function specOf(fields: ReturnType<typeof base>): AnalysisSpec {
   return {
+    scope: [],
     points: fields.points,
     acceptance: fields.acceptance,
     assumptions: [],
@@ -37,6 +38,8 @@ function specOf(fields: ReturnType<typeof base>): AnalysisSpec {
     samples: [],
     quality: [],
     data: [],
+    opportunities: [],
+    solutions: [],
   }
 }
 

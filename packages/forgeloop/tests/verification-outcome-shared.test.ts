@@ -23,7 +23,7 @@ function report(overrides: Partial<VerificationReport> = {}): VerificationReport
     blocking: [],
     scenarios: [{ scenario: '场景', status: 'pass', evidence: '输出', commands: ['smoke'] }],
     ...overrides,
-  } as VerificationReport
+  }
 }
 
 /** legacy 入口的判定输入映射（与 legacy-verification 的 legacyConclusion 一致）。 */
@@ -94,7 +94,7 @@ describe('shared verification judgment', () => {
   it('treats failed commands, coverage, evidence and scenario failures as blocking in both', () => {
     const legacyFailed = legacyOutcome({ reportedPassed: false, blocking: ['命令失败'] })
     const verifyFailed = verifyOutcome({
-      report: report({ verdict: 'fail' }),
+      report: report({ verdict: 'block' }),
       failedCommands: ['smoke（退出码 1）'],
     })
     expect(legacyFailed.verdict).toBe('block')

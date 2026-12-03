@@ -22,6 +22,8 @@ import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runne
 import { sha256OfText } from '../src/domain/delivery.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
+import type { Repository } from '../src/records/repository.js'
+import type { PlanReviewRecord } from '../src/records/rows.js'
 import {
   VerificationAgent,
   verificationPlanPrompt,
@@ -79,6 +81,84 @@ function result(
     durationMs: 1,
     toolCalls: [],
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function requestIdOf(value: unknown): string {
+  if (!isRecord(value) || typeof value['requestId'] !== 'string') {
+    throw new Error('操作请求未返回 requestId')
+  }
+  return value['requestId']
+}
+
+function reqIdOf(value: unknown): string {
+  if (!isRecord(value) || typeof value['reqId'] !== 'string') {
+    throw new Error('提交需求未返回 reqId')
+  }
+  return value['reqId']
+}
+
+function actionOf(value: unknown): string {
+  if (!isRecord(value) || typeof value['action'] !== 'string') {
+    throw new Error('操作请求未返回 action')
+  }
+  return value['action']
+}
+
+function planOf(repo: Repository, reqId: string, planVersion: number): TaskPlan {
+  const plan = repo.taskPlan(reqId, planVersion)
+  if (!plan) throw new Error(`缺少任务包 ${reqId} v${planVersion}`)
+  return plan
+}
+
+function latestPlanOf(repo: Repository, reqId: string): TaskPlan {
+  const plan = repo.latestTaskPlan(reqId)
+  if (!plan) throw new Error(`缺少任务包 ${reqId}`)
+  return plan
+}
+
+function planReviewOfRecord(
+  repo: Repository,
+  reqId: string,
+  planVersion: number,
+): PlanReviewRecord {
+  const review = repo.planReview(reqId, planVersion)
+  if (!review) throw new Error(`缺少任务包评审 ${reqId} v${planVersion}`)
+  return review
+}
+
+function scenarioListOf(value: unknown): Array<Record<string, unknown>> {
+  if (!isRecord(value) || !Array.isArray(value['scenarios'])) {
+    throw new Error('测试方案缺少 scenarios')
+  }
+  return value['scenarios'].map((scenario) => {
+    if (!isRecord(scenario)) throw new Error('测试方案场景结构不符')
+    return scenario
+  })
+}
+
+function checksOf(scenario: Record<string, unknown>): Array<Record<string, unknown>> {
+  const checks = scenario['checks']
+  if (!Array.isArray(checks)) throw new Error('测试方案场景缺少 checks')
+  return checks.map((check) => {
+    if (!isRecord(check)) throw new Error('测试方案检查项结构不符')
+    return check
+  })
+}
+
+function turnAt(turns: readonly VerificationSessionTurn[], index: number): VerificationSessionTurn {
+  const turn = turns[index]
+  if (!turn) throw new Error(`缺少第 ${index + 1} 次测试会话回合`)
+  return turn
+}
+
+function versionTextAt(requirement: Requirement, index: number): string {
+  const version = requirement.versions[index]
+  if (!version) throw new Error(`需求缺少第 ${index + 1} 个版本`)
+  return version.text
 }
 
 const SCENARIO = '任务按依赖完成'
@@ -300,8 +380,9 @@ function makeRuntime(runner: AgentLike): ForgeLoopRuntime {
 async function runQueued(action: 'analyze' | 'plan' | 'advance' | 'verify', reqId: string) {
   const request = runtime.requestOperation({ reqId, action, by: 'tester', source: 'test' })
   expect(request.ok, request.message).toBe(true)
-  const requestId = (request.data as { requestId: string }).requestId
-  const claimed = runtime.repo.claimNextRequest('test-owner', new Date().toISOString())!
+  const requestId = requestIdOf(request.data)
+  const claimed = runtime.repo.claimNextRequest('test-owner', new Date().toISOString())
+  if (!claimed) throw new Error('没有可领取的操作请求')
   expect(claimed.requestId).toBe(requestId)
   const outcome = await runtime.executeRequest(claimed, new AbortController().signal)
   runtime.repo.resolveRequest(requestId, outcome.state, outcome.detail, new Date().toISOString())
@@ -340,7 +421,7 @@ function seedPlan(reqId: string, planVersion = 1, requirementVersion = 1): TaskP
     ],
   }
   runtime.repo.recordTaskPlan(plan)
-  return runtime.repo.taskPlan(reqId, planVersion)!
+  return planOf(runtime.repo, reqId, planVersion)
 }
 
 function seedPlanReview(
@@ -348,7 +429,7 @@ function seedPlanReview(
   planVersion = 1,
   verdict: 'pass' | 'block' = 'pass',
 ): string {
-  const stored = runtime.repo.taskPlan(reqId, planVersion)!
+  const stored = planOf(runtime.repo, reqId, planVersion)
   const planSha256 = sha256OfText(JSON.stringify(stored))
   const review = {
     kind: 'plan-review',
@@ -876,7 +957,7 @@ describe('pre-implementation review gate', () => {
       }),
     )
     const submitted = runtime.submit({ text: '验证计划覆盖', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = reqIdOf(submitted.data)
     await runQueued('analyze', reqId)
     const planned = await runQueued('plan', reqId)
     expect(planned.state, planned.detail).toBe('done')
@@ -915,14 +996,14 @@ describe('pre-implementation review gate', () => {
       }),
     )
     const submitted = runtime.submit({ text: '覆盖持续缺失', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = reqIdOf(submitted.data)
     await runQueued('analyze', reqId)
     const planned = await runQueued('plan', reqId)
     expect(planned.state, planned.detail).toBe('done')
     expect(attempts).toBe(2) // 只生成一版任务包，评审只记录
     expect(runtime.repo.taskPlans(reqId)).toHaveLength(1)
-    const latest = runtime.repo.latestTaskPlan(reqId)!
-    const review = runtime.repo.planReview(reqId, latest.planVersion)!
+    const latest = latestPlanOf(runtime.repo, reqId)
+    const review = planReviewOfRecord(runtime.repo, reqId, latest.planVersion)
     expect(review.verdict).toBe('block')
     expect(review.reportJson).toContain(`验证计划缺少业务场景：${SCENARIO}`)
     expect(
@@ -945,7 +1026,7 @@ describe('pre-implementation review gate', () => {
     }
     runtime = makeRuntime(failing)
     const submitted = runtime.submit({ text: '评审失败', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = reqIdOf(submitted.data)
     await runQueued('analyze', reqId)
     const failedReview = await runQueued('plan', reqId)
     expect(failedReview.state, failedReview.detail).toBe('done')
@@ -1024,12 +1105,12 @@ describe('pre-implementation review gate', () => {
       verifiedAt: '2026-10-29T00:00:03.000Z',
     })
 
-    const view = runtime.status(reqId).data as {
-      planReview: { verdict: string; summary: string; verificationPlan: unknown[] }
-      verification: { verdict: string; summary: string; blocking: unknown[]; fresh: boolean }
+    const view = runtime.status(reqId).data
+    if (!isRecord(view) || !isRecord(view['planReview']) || !isRecord(view['verification'])) {
+      throw new Error('状态视图缺少评审或验证结果')
     }
-    expect(view.planReview).toMatchObject({ verdict: 'pass', summary: '', verificationPlan: [] })
-    expect(view.verification).toMatchObject({
+    expect(view['planReview']).toMatchObject({ verdict: 'pass', summary: '', verificationPlan: [] })
+    expect(view['verification']).toMatchObject({
       verdict: 'pass',
       summary: '',
       blocking: [],
@@ -1067,7 +1148,7 @@ describe('pre-implementation review gate', () => {
       }),
     )
     const submitted = runtime.submit({ text: '评审畸形后重试', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = reqIdOf(submitted.data)
     await runQueued('analyze', reqId)
     const planned = await runQueued('plan', reqId)
     expect(planned.state, planned.detail).toBe('done')
@@ -1089,9 +1170,9 @@ describe('pre-implementation review gate', () => {
           return result(request, 'not json at all')
         return fakeRunner().run(request)
       },
-    } as AgentLike)
+    })
     const submitted = runtime.submit({ text: '评审持续畸形', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = reqIdOf(submitted.data)
     await runQueued('analyze', reqId)
     const planned = await runQueued('plan', reqId)
     expect(planned.state, planned.detail).toBe('done')
@@ -1109,7 +1190,7 @@ describe('pre-implementation review gate', () => {
       }),
     )
     const submitted = runtime.submit({ text: '先阻断再修正', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = reqIdOf(submitted.data)
     await runQueued('analyze', reqId)
     const planned = await runQueued('plan', reqId)
     expect(planned.state, planned.detail).toBe('done')
@@ -1200,8 +1281,18 @@ describe('verification result judgement', () => {
         method: '运行方案里的命令并核对输出',
         required: true,
         checks: [
-          { label: 'slow', argv: ['node', '-e', 'sleep'], expectedOutput: '' },
-          { label: 'noisy', argv: ['node', '-e', 'print'], expectedOutput: 'READY' },
+          {
+            label: 'slow',
+            argv: ['node', '-e', 'sleep'],
+            expectedOutput: '',
+            expectFailure: false,
+          },
+          {
+            label: 'noisy',
+            argv: ['node', '-e', 'print'],
+            expectedOutput: 'READY',
+            expectFailure: false,
+          },
         ],
       },
     ],
@@ -1271,9 +1362,11 @@ describe('verification result judgement', () => {
     })
     expect(unknown.failures).toEqual(['测试命令失败：slow（退出码 null）'])
 
+    const [firstScenario] = plan.scenarios
+    if (!firstScenario) throw new Error('测试方案缺少场景')
     const empty = judgeVerificationResult({
       plan: {
-        scenarios: [{ ...plan.scenarios[0]!, checks: [] }],
+        scenarios: [{ ...firstScenario, checks: [] }],
       },
       artifact,
       environment,
@@ -1313,15 +1406,15 @@ describe('independent verification gate', () => {
       source: 'test',
     })
     expect(queued.ok, queued.message).toBe(true)
-    expect((queued.data as { action: string }).action).toBe('verify')
+    expect(actionOf(queued.data)).toBe('verify')
   })
 
   it('accepts a verify request after the candidate was already blocked', async () => {
     const submitted = runtime.submit({ text: '已验证失败后重试', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = reqIdOf(submitted.data)
     expect((await runQueued('analyze', reqId)).state).toBe('done')
     expect((await runQueued('plan', reqId)).state).toBe('done')
-    const planned = runtime.repo.latestTaskPlan(reqId)!
+    const planned = latestPlanOf(runtime.repo, reqId)
     expect(
       runtime.approvePlan({ reqId, planVersion: planned.planVersion, by: 'owner', source: 'test' })
         .ok,
@@ -1497,7 +1590,7 @@ function makeVerificationAgent(
 const VERIFY_PLAN_TRANSCRIPT = () => join(dir, 'sessions', 'verify-plan.jsonl')
 
 describe('requirement-derived verification plan', () => {
-  it('designs a structured executable plan from the requirement description before any artifact exists', async () => {
+  it('designs a structured executable plan from the requirement description before artifacts exist', async () => {
     const { requirement, analysis } = requirementForVerificationPlan()
     const harness = makeVerificationAgent()
 
@@ -1514,15 +1607,15 @@ describe('requirement-derived verification plan', () => {
       acceptanceCriterion: CRITERION,
       required: true,
     })
-    expect(plan.scenarios[0]?.checks[0]).toMatchObject({
+    expect(plan.scenarios[0]?.checks?.[0]).toMatchObject({
       label: 'happy-path',
       expectedOutput: 'verified ok',
     })
     expect(validateRequirementVerificationPlan(analysis, plan)).toEqual([])
 
     expect(harness.turns).toHaveLength(1)
-    const prompt = harness.turns[0]!.prompt
-    expect(prompt).toContain(requirement.versions[0]!.text)
+    const prompt = turnAt(harness.turns, 0).prompt
+    expect(prompt).toContain(versionTextAt(requirement, 0))
     expect(prompt).toContain(SCENARIO)
     expect(prompt).toContain(EXTRA_CRITERION)
     // 业务规则与异常边界进入方案输入，非目标只作背景。
@@ -1573,9 +1666,9 @@ describe('requirement-derived verification plan', () => {
 
     expect(harness.turns).toHaveLength(2)
     // 第二次投递必须带上缺失原文，模型才能逐字补抄。
-    expect(harness.turns[1]!.prompt).toContain('上一次方案未通过覆盖校验')
-    expect(harness.turns[1]!.prompt).toContain(EXTRA_CRITERION)
-    expect(harness.turns[1]!.transcriptPath).toContain('-a2.jsonl')
+    expect(turnAt(harness.turns, 1).prompt).toContain('上一次方案未通过覆盖校验')
+    expect(turnAt(harness.turns, 1).prompt).toContain(EXTRA_CRITERION)
+    expect(turnAt(harness.turns, 1).transcriptPath).toContain('-a2.jsonl')
     expect(validateRequirementVerificationPlan(analysis, plan)).toEqual([])
   })
 
@@ -1593,9 +1686,9 @@ describe('requirement-derived verification plan', () => {
     })
     // 同一处漏抄连续两次后仍允许第三次补抄，且反馈里给出要逐字复制的原文。
     expect(repaired.turns).toHaveLength(3)
-    expect(repaired.turns[2]!.prompt).toContain('逐字复制')
-    expect(repaired.turns[2]!.prompt).toContain(BUSINESS_RULE)
-    expect(repaired.turns[2]!.transcriptPath).toContain('-a3.jsonl')
+    expect(turnAt(repaired.turns, 2).prompt).toContain('逐字复制')
+    expect(turnAt(repaired.turns, 2).prompt).toContain(BUSINESS_RULE)
+    expect(turnAt(repaired.turns, 2).transcriptPath).toContain('-a3.jsonl')
     expect(validateRequirementVerificationPlan(analysis, plan)).toEqual([])
 
     const hopeless = makeVerificationAgent({ planTexts: [missing, missing, missing] })
@@ -1625,9 +1718,9 @@ describe('requirement-derived verification plan', () => {
     expect(validateRequirementVerificationPlan(analysis, plan)).toEqual([])
     expect(harness.turns).toHaveLength(2)
     // 具体解析错误要回到同一会话，模型才能定向修正。
-    expect(harness.turns[1]!.prompt).toContain('不是可解析的测试方案 JSON')
-    expect(harness.turns[1]!.prompt).toContain('JSON')
-    expect(harness.turns[1]!.transcriptPath).toContain('-a2.jsonl')
+    expect(turnAt(harness.turns, 1).prompt).toContain('不是可解析的测试方案 JSON')
+    expect(turnAt(harness.turns, 1).prompt).toContain('JSON')
+    expect(turnAt(harness.turns, 1).transcriptPath).toContain('-a2.jsonl')
   })
 
   it('blocks with evidence after three malformed plans', async () => {
@@ -1645,7 +1738,7 @@ describe('requirement-derived verification plan', () => {
       }),
     ).rejects.toThrow('测试方案 JSON 畸形')
     expect(harness.turns).toHaveLength(3)
-    expect(harness.turns[2]!.prompt).toContain('不是可解析的测试方案 JSON')
+    expect(turnAt(harness.turns, 2).prompt).toContain('不是可解析的测试方案 JSON')
   })
 
   it('requires an executable assertion for the output marker named by an exception', () => {
@@ -1765,11 +1858,9 @@ describe('requirement-derived verification plan', () => {
       }),
     ).rejects.toThrow('测试方案生成未完成')
 
-    const designPlan = JSON.parse(requirementVerificationPlanOf()) as {
-      scenarios: Array<{ checks: unknown[] }>
-    }
-    for (const scenario of designPlan.scenarios) scenario.checks = []
-    const malformed = makeVerificationAgent({ planText: JSON.stringify(designPlan) })
+    const designPlan = scenarioListOf(JSON.parse(requirementVerificationPlanOf()))
+    for (const scenario of designPlan) scenario['checks'] = []
+    const malformed = makeVerificationAgent({ planText: JSON.stringify({ scenarios: designPlan }) })
     const design = await malformed.agent.plan({
       requirement,
       analysis,
@@ -1780,23 +1871,26 @@ describe('requirement-derived verification plan', () => {
   })
 
   it('rejects duplicate command labels and plans without a required scenario', () => {
-    const duplicate = JSON.parse(requirementVerificationPlanOf()) as {
-      scenarios: Array<{ checks: Array<Record<string, unknown>> }>
-    }
-    duplicate.scenarios[0]!.checks[0]!.label = 'same-label'
-    duplicate.scenarios[1]!.checks[0]!.label = 'same-label'
-    expect(() => parseRequirementVerificationPlan(JSON.stringify(duplicate))).toThrow(
-      'label 不能重复',
-    )
+    const duplicate = scenarioListOf(JSON.parse(requirementVerificationPlanOf()))
+    const [firstDuplicate, secondDuplicate] = duplicate
+    if (!firstDuplicate || !secondDuplicate) throw new Error('测试方案缺少场景')
+    const [firstCheck] = checksOf(firstDuplicate)
+    const [secondCheck] = checksOf(secondDuplicate)
+    if (!firstCheck || !secondCheck) throw new Error('测试方案缺少检查项')
+    firstCheck['label'] = 'same-label'
+    secondCheck['label'] = 'same-label'
+    expect(() =>
+      parseRequirementVerificationPlan(JSON.stringify({ scenarios: duplicate })),
+    ).toThrow('label 不能重复')
 
-    const optionalOnly = JSON.parse(requirementVerificationPlanOf()) as {
-      scenarios: Array<Record<string, unknown>>
-    }
-    optionalOnly.scenarios[0]!.required = false
-    optionalOnly.scenarios[1]!.required = false
-    expect(() => parseRequirementVerificationPlan(JSON.stringify(optionalOnly))).toThrow(
-      '至少要有一个必过场景',
-    )
+    const optionalOnly = scenarioListOf(JSON.parse(requirementVerificationPlanOf()))
+    const [firstOptional, secondOptional] = optionalOnly
+    if (!firstOptional || !secondOptional) throw new Error('测试方案缺少场景')
+    firstOptional['required'] = false
+    secondOptional['required'] = false
+    expect(() =>
+      parseRequirementVerificationPlan(JSON.stringify({ scenarios: optionalOnly })),
+    ).toThrow('至少要有一个必过场景')
   })
 })
 
@@ -1817,19 +1911,18 @@ describe('verification check registry', () => {
     const raw = options.planText ?? requirementVerificationPlanOf()
     const normalized = (() => {
       try {
-        const data = JSON.parse(raw) as {
-          scenarios?: Array<{ required?: boolean; checks?: unknown[] }>
-        }
-        for (const scenario of data.scenarios ?? []) {
-          if (scenario.required !== true || !Array.isArray(scenario.checks)) continue
-          const hasNegative = scenario.checks.some(
-            (check) =>
-              typeof check === 'object' &&
-              check !== null &&
-              (check as { expect_failure?: boolean }).expect_failure === true,
+        const data: unknown = JSON.parse(raw)
+        if (!isRecord(data)) throw new Error('测试方案不是对象')
+        const scenarios = Array.isArray(data['scenarios']) ? data['scenarios'] : []
+        for (const scenario of scenarios) {
+          if (!isRecord(scenario) || scenario['required'] !== true) continue
+          const checks = scenario['checks']
+          if (!Array.isArray(checks)) continue
+          const hasNegative = checks.some(
+            (check) => isRecord(check) && check['expect_failure'] === true,
           )
           if (!hasNegative) {
-            scenario.checks.push({
+            checks.push({
               label: `control-${Math.random().toString(36).slice(2, 8)}`,
               argv: ['node', '-e', 'process.exit(1)'],
               expect_failure: true,
@@ -1844,7 +1937,16 @@ describe('verification check registry', () => {
     const plan = parseRequirementVerificationPlan(normalized)
     const registry = new VerificationCheckRegistry({
       ctx: {},
-      config: { autonomy: { commitCheckCommand: [] }, logging: { level: 'info' } } as never,
+      config: resolveConfig(
+        {
+          project: 'testproj',
+          projectPath: dir,
+          recordsRoot: recordsDir,
+          autonomy: { commitCheckCommand: [] },
+          logging: { level: 'info' },
+        },
+        dir,
+      ),
       formalTest: options.formalTest ?? runFormalTest,
       now: () => '2026-10-31T03:00:00.000Z',
     })
@@ -1875,7 +1977,9 @@ describe('verification check registry', () => {
     expect(snapshot?.startedAt).toBe('2026-10-31T03:00:00.000Z')
     expect(snapshot?.runs.map((run) => run.label)).toEqual(['happy-path'])
     expect(snapshot?.integrityIssues).toEqual([])
-    const record = snapshot!.runs[0]!
+    if (!snapshot) throw new Error('测试执行快照缺失')
+    const [record] = snapshot.runs
+    if (!record) throw new Error('测试执行快照缺少命令记录')
     expect(record.logSha256).toMatch(/^[0-9a-f]{64}$/)
     expect(readFileSync(record.logPath, 'utf8')).toContain('verified ok')
 
@@ -1921,7 +2025,7 @@ describe('verification check registry', () => {
 
     expect((await registry.run(reqId, 'read')).ok).toBe(true)
     const outcome = await registry.executeControls(reqId, handle.token, {
-      commands: plan.scenarios.flatMap((scenario) => scenario.checks),
+      commands: plan.scenarios.flatMap((scenario) => scenario.checks ?? []),
       controls,
     })
     expect(outcome).not.toBeNull()
@@ -1966,7 +2070,7 @@ describe('verification check registry', () => {
     expect(executions).toBe(1)
     expect(again.ok).toBe(true)
     expect(again.text).toContain('返回上一次的真实结果')
-    expect(again.data).toMatchObject({ exitCode: first.data?.exitCode })
+    expect(again.data).toMatchObject({ exitCode: first.data?.['exitCode'] })
   })
 
   it('records failing exit codes, missing output, timeouts and aborts instead of a pass', async () => {
@@ -2083,8 +2187,20 @@ describe('verification agent session facts', () => {
       requirement: {
         reqId: 'req-1',
         project: 'forgeloop',
-        versions: [{ version: 1, text: '需求', createdAt: '2026-11-01T00:00:00.000Z' }],
-      } as never,
+        status: 'specified',
+        blockedReason: '',
+        versions: [
+          {
+            version: 1,
+            text: '需求',
+            createdAt: '2026-11-01T00:00:00.000Z',
+            revisedBy: 'owner',
+            source: 'test',
+          },
+        ],
+        submittedBy: 'owner',
+        source: 'test',
+      },
       analysis: {
         analysisVersion: 1,
         requirementVersion: 1,
@@ -2092,8 +2208,17 @@ describe('verification agent session facts', () => {
         scenarios: ['场景'],
         acceptanceCriteria: ['标准'],
         clarifications: [],
-      } as never,
-      plan: { planVersion: 1, tasks: [] } as never,
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
+      plan: {
+        taskPlanId: 'plan-1',
+        requirementId: 'req-1',
+        project: 'forgeloop',
+        planVersion: 1,
+        requirementVersion: 1,
+        tasks: [],
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
     })
     expect(prompt).toContain('（没有额外业务规则）')
     expect(prompt).toContain('（没有额外异常或边界）')

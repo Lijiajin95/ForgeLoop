@@ -114,6 +114,7 @@ describe('coordinator background loops', () => {
     }
     runtime.deliveryHandoff.tick = async () => {
       deliveryTicks += 1
+      return { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
     }
     const reqId = submit('定时器需求')
     queue(reqId, 'rq-timer')
@@ -166,7 +167,7 @@ describe('coordinator background loops', () => {
     runtime.executeRequest = () => new Promise(() => {})
     const created = makeCoordinator()
     created.start()
-    created.kick()
+    void created.kick()
     await vi.advanceTimersByTimeAsync(5_000)
     const action = runtime.repo.action('act-rq-heartbeat')
     expect(action?.state).toBe('started')
@@ -259,7 +260,7 @@ describe('coordinator execution lifecycle', () => {
     runtime.executeRequest = () => new Promise(() => {})
     const created = makeCoordinator()
     created.start()
-    created.kick()
+    void created.kick()
 
     expect(created.abortRequirement(other)).toBe(0)
     expect(created.abortRequirement(reqId)).toBe(1)
@@ -302,9 +303,9 @@ describe('plugin entry wiring gaps', () => {
     } = {},
   ) {
     const services: Record<string, unknown> = {}
-    if (options.registry !== undefined) services.workspaceRegistry = options.registry
+    if (options.registry !== undefined) services['workspaceRegistry'] = options.registry
     if (options.sessions !== null) {
-      services.sessions = { get: (id: string) => options.sessions?.[id] }
+      services['sessions'] = { get: (id: string) => options.sessions?.[id] }
     }
     const tools: EntryTool[] = []
     const cleanups: Array<() => unknown> = []
@@ -325,12 +326,12 @@ describe('plugin entry wiring gaps', () => {
       },
     }
     if (options.noInject !== true) {
-      ctx.inject = (_deps: readonly string[], callback: (scope: unknown) => void) => {
+      ctx['inject'] = (_deps: readonly string[], callback: (scope: unknown) => void) => {
         const scope: Record<string, unknown> = {
           connection: { fetch: { register: () => async () => undefined } },
         }
         if (options.injectWithoutEffect !== true) {
-          scope.effect = (callback2: () => unknown) => {
+          scope['effect'] = (callback2: () => unknown) => {
             const cleanup = callback2()
             if (typeof cleanup === 'function') cleanups.push(cleanup as () => unknown)
             return () => undefined
@@ -368,7 +369,7 @@ describe('plugin entry wiring gaps', () => {
     const workspacePath = join(dir, 'ws-b')
     mkdirSync(workspacePath, { recursive: true })
     const tenantConfig = resolveConfig(
-      { ...entryConfig(), project: 'ws-ws-b', projectPath: workspacePath } as never,
+      { ...entryConfig(), project: 'ws-ws-b', projectPath: workspacePath },
       dir,
     )
     const seeded = new Repository(Database.open(recordsPath(tenantConfig)))
@@ -416,7 +417,7 @@ describe('plugin entry wiring gaps', () => {
       ],
     }
     const hosted = entryHost({ registry, sessions: null })
-    apply(hosted.ctx, entryConfig() as never, {
+    apply(hosted.ctx, entryConfig(), {
       modeWait: { pollMs: 5, plainTimeoutMs: 40, webTimeoutMs: 40 },
     })
 
@@ -461,14 +462,14 @@ describe('plugin entry wiring gaps', () => {
     vi.useRealTimers()
     const registry = { list: () => [{ id: 'ws-a', path: join(dir, 'ws-a'), title: 'A' }] }
     const hosted = entryHost({ registry, noInject: true })
-    apply(hosted.ctx, entryConfig() as never, {
+    apply(hosted.ctx, entryConfig(), {
       modeWait: { pollMs: 5, plainTimeoutMs: 40, webTimeoutMs: 40 },
     })
     await waitFor(() => hosted.cleanups.length >= 1)
 
     // 注入进来的子上下文没有 effect 时，启动核对不再安装定时器。
     const withoutEffect = entryHost({ registry, injectWithoutEffect: true })
-    apply(withoutEffect.ctx, entryConfig() as never, {
+    apply(withoutEffect.ctx, entryConfig(), {
       modeWait: { pollMs: 5, plainTimeoutMs: 40, webTimeoutMs: 40 },
     })
     await waitFor(() => withoutEffect.cleanups.length >= 1)
@@ -485,11 +486,11 @@ describe('plugin entry wiring gaps', () => {
   it('ignores registries without a usable list or resolveByPath', async () => {
     vi.useRealTimers()
     const nonArray = entryHost({ registry: { list: () => 'not-an-array' } })
-    apply(nonArray.ctx, entryConfig() as never, {
+    apply(nonArray.ctx, entryConfig(), {
       modeWait: { pollMs: 5, plainTimeoutMs: 40, webTimeoutMs: 40 },
     })
     const missingList = entryHost({ registry: {} })
-    apply(missingList.ctx, entryConfig() as never, {
+    apply(missingList.ctx, entryConfig(), {
       modeWait: { pollMs: 5, plainTimeoutMs: 40, webTimeoutMs: 40 },
     })
     await new Promise((done) => setTimeout(done, 60))
@@ -599,7 +600,7 @@ describe('tool surface gaps', () => {
       artifactVersion: '1.0.0',
       source: 'test',
       approval: 'owner',
-      state: 'proposed',
+      state: 'draft',
       createdAt: iso(),
       updatedAt: iso(),
     })
@@ -695,8 +696,8 @@ describe('tool surface gaps', () => {
       scope: {
         runtime: live,
         config: live.config,
-        ...(typeof exec.sessionId === 'string' ? { sessionId: exec.sessionId } : {}),
-        ...(exec.subagent === true ? { subagent: true } : {}),
+        ...(typeof exec['sessionId'] === 'string' ? { sessionId: exec['sessionId'] } : {}),
+        ...(exec['subagent'] === true ? { subagent: true } : {}),
       },
     }))
     const submitTool = toolOf(scoped, 'forgeloop_submit_requirement')

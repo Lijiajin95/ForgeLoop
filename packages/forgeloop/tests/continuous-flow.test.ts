@@ -182,6 +182,13 @@ async function executePlanThroughTool(sessionId: string, prompt: string): Promis
   }
 }
 
+interface FakeRunner extends AgentLike {
+  readonly closedRoles: string[]
+  readonly roleTrace: string[]
+  readonly devPrompts: string[]
+  readonly devWorkspaces: string[]
+}
+
 function fakeRunner(
   options: {
     failFirstVerification?: boolean
@@ -210,7 +217,7 @@ function fakeRunner(
     resumeFails?: boolean
     selfTestGate?: boolean
   } = {},
-): AgentLike {
+): FakeRunner {
   let verifications = 0
   let plans = 0
   let devAttempts = 0
@@ -625,7 +632,7 @@ async function runNext(reqId: string, action: string) {
 
 beforeEach(async () => {
   // 故障注入只由用例显式开启，避免宿主进程的外部环境变量污染临时夹具。
-  delete process.env.FORGELOOP_FAULT_INJECT
+  delete process.env['FORGELOOP_FAULT_INJECT']
   project = await makeProject()
   runner = fakeRunner()
   runtime = makeRuntime(runner)
@@ -677,7 +684,7 @@ describe('continuous four-Agent flow', () => {
     // 准入需求不需要任务包批准；所有者在交付后显式验收，部署门禁依赖这条记录。
     const accepted = runtime.accept({ reqId, by: 'owner', source: 'test:accept' })
     expect(accepted.ok, accepted.message).toBe(true)
-    expect(runtime.repo.acceptance(reqId).accepted_at).not.toBe('')
+    expect(runtime.repo.acceptance(reqId)['accepted_at']).not.toBe('')
 
     // 研发会话不因需求结束而销毁，只回到空闲并留下与会话 ID 关联的总结；测试会话验完即关。
     expect(runner.closedRoles).not.toContain('dev')
@@ -1689,7 +1696,7 @@ describe('continuous four-Agent flow', () => {
   })
 
   it('injects an explicitly requested fault once and records its evidence', async () => {
-    process.env.FORGELOOP_FAULT_INJECT = JSON.stringify({
+    process.env['FORGELOOP_FAULT_INJECT'] = JSON.stringify({
       file: 'README.md',
       append: '\nfault-injected\n',
     })
@@ -1718,7 +1725,7 @@ describe('continuous four-Agent flow', () => {
       expect(record.kind).toBe('isolated-fault-injection')
       expect(record.file).toBe('README.md')
     } finally {
-      delete process.env.FORGELOOP_FAULT_INJECT
+      delete process.env['FORGELOOP_FAULT_INJECT']
     }
   })
 
@@ -1730,7 +1737,7 @@ describe('continuous four-Agent flow', () => {
       { file: 'README.md', append: '' },
     ]
     for (const spec of specs) {
-      process.env.FORGELOOP_FAULT_INJECT = JSON.stringify(spec)
+      process.env['FORGELOOP_FAULT_INJECT'] = JSON.stringify(spec)
       let reqId = ''
       try {
         // 每个 spec 用独立运行时；先关闭上一个，否则 Windows 下 SQLite 句柄
@@ -1748,7 +1755,7 @@ describe('continuous four-Agent flow', () => {
         await expect(runNext(reqId, 'advance')).rejects.toThrow()
         expect(runtime.repo.codeCandidates(reqId, 1)).toHaveLength(0)
       } finally {
-        delete process.env.FORGELOOP_FAULT_INJECT
+        delete process.env['FORGELOOP_FAULT_INJECT']
         // 需求队列按提出时间串行：收口本轮需求，避免它作为在研需求阻塞下一轮新需求。
         if (reqId) await runtime.cancel({ reqId, by: 'owner', reason: '故障注入用例隔离' })
       }
@@ -1756,7 +1763,7 @@ describe('continuous four-Agent flow', () => {
   })
 
   it('supports a replacement fault and does not inject it twice', async () => {
-    process.env.FORGELOOP_FAULT_INJECT = JSON.stringify({
+    process.env['FORGELOOP_FAULT_INJECT'] = JSON.stringify({
       file: 'README.md',
       replaceFrom: 'fixture',
       replaceTo: 'fault-replaced',
@@ -1785,7 +1792,7 @@ describe('continuous four-Agent flow', () => {
       )
       expect(existsSync(marker)).toBe(true)
     } finally {
-      delete process.env.FORGELOOP_FAULT_INJECT
+      delete process.env['FORGELOOP_FAULT_INJECT']
     }
   })
 })
@@ -1929,10 +1936,10 @@ describe('development session routing failures', () => {
     let reqId = ''
     let cancelled = false
     runner = fakeRunner({
-      onVerifyExecution: async () => {
+      onVerifyExecution: () => {
         if (cancelled) return
         cancelled = true
-        await runtime.cancel({ reqId, by: 'owner', reason: '验证中取消' })
+        runtime.cancel({ reqId, by: 'owner', reason: '验证中取消' })
       },
     })
     // 换新运行时前先关闭旧库句柄，否则 Windows 下 afterEach 清理会报 EPERM。

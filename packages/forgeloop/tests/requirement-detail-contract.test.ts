@@ -8,6 +8,8 @@ import { Repository } from '../src/records/repository.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import type { AdmissionDecision } from '../src/domain/admission.js'
+import { asRecord } from '../src/domain/json.js'
+import type { Requirement } from '../src/domain/requirement.js'
 import { requirementDetailExtras, STAGE_ACTIVITY_LIMIT } from '../src/runtime/requirement-detail.js'
 
 /**
@@ -17,21 +19,6 @@ import { requirementDetailExtras, STAGE_ACTIVITY_LIMIT } from '../src/runtime/re
  * - 详情只读，不携带批准、推进、验收等动作字段。
  */
 
-interface EvidenceView {
-  readonly admission: {
-    readonly decision: 'admit' | 'block'
-    readonly code: string
-    readonly reason: string
-    readonly createdAt: string
-  } | null
-  readonly commit: {
-    readonly commitSha: string
-    readonly commitMessage: string
-    readonly files: readonly string[]
-    readonly committedAt: string
-  } | null
-}
-
 interface RegisteredRoute {
   path: string
   methods: string[]
@@ -40,7 +27,7 @@ interface RegisteredRoute {
 }
 
 /** 详情不提供任何写动作；这些顶层字段名一旦出现即视为契约回归。 */
-const ACTION_FIELDS = [
+const ACTION_FIELDS: readonly string[] = [
   'actions',
   'approve',
   'advance',
@@ -52,7 +39,7 @@ const ACTION_FIELDS = [
   'build',
   'deploy',
   'requeue',
-] as const
+]
 
 let dir = ''
 
@@ -105,6 +92,8 @@ function admissionDecision(admit: boolean, code: string, reason: string): Admiss
       requirementVersion: 1,
       analysisVersion: 1,
       trustedSource: true,
+      allowAnySource: false,
+      requireOwner: false,
       codeCommitAllowed: admit,
     },
   }
@@ -164,8 +153,8 @@ function fakeHost() {
     agents: {},
     agentLoop: {},
     tools: { register: () => () => {} },
-    effect(callback: () => unknown) {
-      cleanup = callback() as () => unknown
+    effect(callback: () => () => unknown) {
+      cleanup = callback()
       return () => {}
     },
     inject(dependencies: string[], callback: (scope: unknown) => void) {
@@ -190,7 +179,7 @@ function fakeHost() {
 }
 
 function start(host: ReturnType<typeof fakeHost>): void {
-  apply(host.ctx as never, {
+  apply(host.ctx, {
     recordsRoot: join(dir, '.forgeloop'),
     project: 'testproj',
     projectPath: dir,
@@ -212,7 +201,24 @@ async function fetchDetail(
 ): Promise<{ ok: boolean; value: Record<string, unknown> }> {
   const response = await route.fetch(post(JSON.stringify({ endpoint: 'detail', reqId })))
   expect(response.status).toBe(200)
-  return (await response.json()) as { ok: boolean; value: Record<string, unknown> }
+  const body = asRecord(await response.json())
+  const value = asRecord(body?.['value'])
+  if (!body || typeof body['ok'] !== 'boolean' || !value) {
+    throw new Error('需求详情响应不是预期的结构')
+  }
+  return { ok: body['ok'], value }
+}
+
+function onlyRoute(host: ReturnType<typeof fakeHost>): RegisteredRoute {
+  const route = host.routes[0]
+  if (!route) throw new Error('宿主没有注册需求详情路由')
+  return route
+}
+
+function requirementOf(repository: Repository, reqId: string): Requirement {
+  const requirement = repository.getRequirement(reqId)
+  if (!requirement) throw new Error(`未找到需求 ${reqId}`)
+  return requirement
 }
 
 function expectReadOnly(view: Record<string, unknown>): void {
@@ -227,7 +233,8 @@ describe('requirement detail evidence contract', () => {
     try {
       const result = runtime.requirementDetail('req-old-runtime')
       expect(result.ok, result.message).toBe(true)
-      const view = result.data as Record<string, unknown>
+      const view = asRecord(result.data)
+      if (!view) throw new Error('需求详情缺少数据')
       expect(view).toHaveProperty('admission', null)
       expect(view).toHaveProperty('commit', null)
       expectReadOnly(view)
@@ -244,14 +251,15 @@ describe('requirement detail evidence contract', () => {
     try {
       const result = runtime.requirementDetail('req-full-runtime')
       expect(result.ok, result.message).toBe(true)
-      const view = result.data as unknown as EvidenceView
-      expect(view.admission).toEqual({
+      const view = asRecord(result.data)
+      if (!view) throw new Error('需求详情缺少数据')
+      expect(view['admission']).toEqual({
         decision: 'admit',
         code: 'admitted',
         reason: '可信来源与需求说明齐备',
         createdAt: '2026-10-31T01:00:00.000Z',
       })
-      expect(view.commit).toEqual({
+      expect(view['commit']).toEqual({
         commitSha: 'abcdef1234567890',
         commitMessage: 'feat: 受控提交',
         files: ['packages/forgeloop/src/a.ts'],
@@ -270,15 +278,15 @@ describe('requirement detail evidence contract', () => {
     start(host)
     try {
       expect(host.routes).toHaveLength(1)
-      const body = await fetchDetail(host.routes[0]!, 'req-full-route')
+      const body = await fetchDetail(onlyRoute(host), 'req-full-route')
       expect(body.ok).toBe(true)
-      expect((body.value as unknown as EvidenceView).admission).toEqual({
+      expect(body.value['admission']).toEqual({
         decision: 'admit',
         code: 'admitted',
         reason: '可信来源与需求说明齐备',
         createdAt: '2026-10-31T01:00:00.000Z',
       })
-      expect((body.value as unknown as EvidenceView).commit).toEqual({
+      expect(body.value['commit']).toEqual({
         commitSha: 'abcdef1234567890',
         commitMessage: 'feat: 受控提交',
         files: ['packages/forgeloop/src/a.ts'],
@@ -295,19 +303,19 @@ describe('requirement detail evidence contract', () => {
     const host = fakeHost()
     start(host)
     try {
-      const first = await fetchDetail(host.routes[0]!, 'req-old-route')
+      const first = await fetchDetail(onlyRoute(host), 'req-old-route')
       expect(first.ok).toBe(true)
       expect(first.value).toHaveProperty('admission', null)
       expect(first.value).toHaveProperty('commit', null)
       expectReadOnly(first.value)
 
-      const second = await fetchDetail(host.routes[0]!, 'req-old-route')
+      const second = await fetchDetail(onlyRoute(host), 'req-old-route')
       expect(second.ok).toBe(true)
       expect(second.value).toHaveProperty('admission', null)
       expect(second.value).toHaveProperty('commit', null)
 
       withRepository((repository) => {
-        const requirement = repository.getRequirement('req-old-route')!
+        const requirement = requirementOf(repository, 'req-old-route')
         expect(requirement.status).toBe('analysis_pending')
         expect(requirement.versions).toHaveLength(1)
         expect(repository.admissionsFor('req-old-route')).toEqual([])

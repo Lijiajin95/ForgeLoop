@@ -14,7 +14,15 @@ import {
   archiveRunEvidence,
 } from '../../packages/forgeloop/src/records/evidence-archive.js'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -24,7 +32,7 @@ import { launch, npmLaunch, terminate } from './platform.ts'
 
 // 与插件调用登记 python 工具的方式保持一致：POSIX 用 python3，Windows 用 python.exe。
 const PYTHON =
-  process.platform === 'win32' ? 'python.exe' : process.env.FORGELOOP_PYTHON?.trim() || 'python3'
+  process.platform === 'win32' ? 'python.exe' : process.env['FORGELOOP_PYTHON']?.trim() || 'python3'
 
 import { requireVerificationContainer } from './verification-container.ts'
 
@@ -32,15 +40,15 @@ requireVerificationContainer()
 
 const ROOT = resolve(import.meta.dirname, '../..')
 /** 中断验收：部署进入 applying 后真实杀掉协调宿主，重启后由协调器核对恢复。 */
-const INTERRUPT = process.env.FORGELOOP_REAL_OPS_INTERRUPT === '1'
+const INTERRUPT = process.env['FORGELOOP_REAL_OPS_INTERRUPT'] === '1'
 /** 中断模式下安装动作等待若干秒，保证宿主在安装结果持久化前被杀。 */
 const INSTALL_DELAY_SECONDS = INTERRUPT ? 20 : 0
-const DSH = process.env.FORGELOOP_DSH ?? 'dsh'
-const DSH_CLI = process.env.FORGELOOP_DSH_CLI ?? ''
-const PATCH = process.env.FORGELOOP_REAL_MODEL_PATCH
-const ENABLED = process.env.FORGELOOP_REAL_OPS === '1' || process.argv.includes('--ops')
-const TIMEOUT_MS = Number(process.env.FORGELOOP_REAL_OPS_TIMEOUT_MS ?? 3_600_000)
-const KEEP = process.env.FORGELOOP_REAL_OPS_KEEP === '1'
+const DSH = process.env['FORGELOOP_DSH'] ?? 'dsh'
+const DSH_CLI = process.env['FORGELOOP_DSH_CLI'] ?? ''
+const PATCH = process.env['FORGELOOP_REAL_MODEL_PATCH']
+const ENABLED = process.env['FORGELOOP_REAL_OPS'] === '1' || process.argv.includes('--ops')
+const TIMEOUT_MS = Number(process.env['FORGELOOP_REAL_OPS_TIMEOUT_MS'] ?? 3_600_000)
+const KEEP = process.env['FORGELOOP_REAL_OPS_KEEP'] === '1'
 const PROJECT = 'real-ops'
 const VERSION = '1.0.0'
 
@@ -129,12 +137,23 @@ function countInstalls(targetDir: string): number {
     .filter((line) => line.trim().length > 0).length
 }
 
+interface InterruptObservation {
+  killedAt: string
+  intentAtKill: string
+  installsBefore: number
+  installsAfterKill: number
+  intentAfterRecovery: string
+  decisions: string[]
+  installsFinal: number
+}
+
 async function main(): Promise<void> {
   if (!ENABLED) {
     log('跳过（需要 FORGELOOP_REAL_OPS=1）')
     return
   }
-  const root = process.env.FORGELOOP_REAL_OPS_ROOT ?? mkdtempSync(join(tmpdir(), 'forgeloop-ops-'))
+  const root =
+    process.env['FORGELOOP_REAL_OPS_ROOT'] ?? mkdtempSync(join(tmpdir(), 'forgeloop-ops-'))
   const project = join(root, 'project')
   const recordsRoot = join(root, 'records')
   const dshHome = join(root, 'dsh-home')
@@ -627,8 +646,8 @@ async function main(): Promise<void> {
     baselinePlan,
     `${JSON.stringify({
       artifact: {
-        path: baselineArtifact.tarball,
-        sha256: baselineArtifact.sha256,
+        path: baselineArtifact['tarball'],
+        sha256: baselineArtifact['sha256'],
         version: VERSION,
       },
       params: { target: targetDir },
@@ -706,6 +725,7 @@ async function main(): Promise<void> {
   let recoveredPid: number | null
   let fixReqId = ''
   let closed = false
+  let interruptInfo: InterruptObservation | undefined
   const injectedAt = new Date().toISOString()
   try {
     while (Date.now() - started < 60_000) {
@@ -752,7 +772,6 @@ async function main(): Promise<void> {
     }
     log(`事件 ${eventId} 已恢复，pid=${recoveredPid}`)
 
-    let interruptInfo: Record<string, unknown> | undefined
     while (Date.now() - started < TIMEOUT_MS) {
       if (INTERRUPT && interruptInfo === undefined && fixReqId !== '') {
         const db = new DatabaseSync(dbPath, { readOnly: true })
@@ -854,14 +873,7 @@ async function main(): Promise<void> {
   }
   const failures: string[] = []
   if (INTERRUPT) {
-    const info = interruptInfo as
-      | {
-          installsBefore: number
-          installsFinal: number
-          intentAfterRecovery: string
-          decisions: string[]
-        }
-      | undefined
+    const info = interruptInfo
     if (!info) failures.push('中断注入没有发生（部署没有进入 applying）')
     else {
       if (info.installsFinal !== info.installsBefore) {
@@ -910,7 +922,7 @@ async function main(): Promise<void> {
             .prepare(
               'SELECT decision, decided_by FROM deployment_decisions WHERE intent_id = ? ORDER BY rowid DESC LIMIT 1',
             )
-            .get(String(intent.intent_id)) as Record<string, unknown> | undefined)
+            .get(String(intent['intent_id'])) as Record<string, unknown> | undefined)
         : undefined
       const duplicateSources = db
         .prepare(
@@ -923,43 +935,47 @@ async function main(): Promise<void> {
       const identity = existsSync(portFile)
         ? await probeIdentity(Number(readFileSync(portFile, 'utf8')))
         : {}
-      summary.event = event
-      summary.requirement = requirement
-      summary.commit = commit
-      summary.build = build
-      summary.intent = intent
-      summary.decision = decision
-      summary.installedSha256 = installedSha
-      summary.identity = identity
-      summary.fixRequirementCount = duplicateSources.n ?? 0
+      const identityStartedAt = identity['startedAt']
+      summary['event'] = event
+      summary['requirement'] = requirement
+      summary['commit'] = commit
+      summary['build'] = build
+      summary['intent'] = intent
+      summary['decision'] = decision
+      summary['installedSha256'] = installedSha
+      summary['identity'] = identity
+      summary['fixRequirementCount'] = duplicateSources.n ?? 0
 
-      if (!event || event.state !== 'closed' || !event.closed_at) {
+      if (!event || event['state'] !== 'closed' || !event['closed_at']) {
         failures.push('事件未以 closed 状态收口')
       }
-      if (!requirement || requirement.status !== 'committed') {
-        failures.push(`修复需求未提交：${String(requirement?.status)}`)
+      if (!requirement || requirement['status'] !== 'committed') {
+        failures.push(`修复需求未提交：${String(requirement?.['status'])}`)
       }
-      if (!requirement || !String(requirement.source).startsWith('ops:')) {
-        failures.push(`修复需求来源不是 ops:<eventId>：${String(requirement?.source)}`)
+      if (!requirement || !String(requirement['source']).startsWith('ops:')) {
+        failures.push(`修复需求来源不是 ops:<eventId>：${String(requirement?.['source'])}`)
       }
-      if (!commit?.commit_sha) failures.push('修复需求没有受控提交')
-      if (!build?.artifact_sha256) failures.push('修复需求没有候选制品')
-      if (!intent || intent.state !== 'verified') {
-        failures.push(`部署 intent 不是 verified：${String(intent?.state)}`)
+      if (!commit?.['commit_sha']) failures.push('修复需求没有受控提交')
+      if (!build?.['artifact_sha256']) failures.push('修复需求没有候选制品')
+      if (!intent || intent['state'] !== 'verified') {
+        failures.push(`部署 intent 不是 verified：${String(intent?.['state'])}`)
       }
-      if (intent && build && intent.artifact_sha256 !== build.artifact_sha256) {
+      if (intent && build && intent['artifact_sha256'] !== build['artifact_sha256']) {
         failures.push('部署 intent 制品摘要与候选制品不一致')
       }
-      if (installedSha && build && installedSha !== build.artifact_sha256) {
+      if (installedSha && build && installedSha !== build['artifact_sha256']) {
         failures.push('安装目录制品摘要与候选制品不一致')
       }
-      if (identity.artifactSha256 !== build?.artifact_sha256) {
+      if (identity['artifactSha256'] !== build?.['artifact_sha256']) {
         failures.push('运行进程报告的制品摘要与候选制品不一致')
       }
-      if (!identity.pid || Number(identity.pid) <= 0) {
+      if (!identity['pid'] || Number(identity['pid']) <= 0) {
         failures.push('运行进程没有报告 pid')
       }
-      if (!identity.startedAt || !Number.isFinite(Date.parse(String(identity.startedAt)))) {
+      if (
+        typeof identityStartedAt !== 'string' ||
+        !Number.isFinite(Date.parse(identityStartedAt))
+      ) {
         failures.push('运行进程没有报告可信启动时间')
       }
       // 三段身份分别核对：注入前、临时恢复后、永久部署后；最终必须是部署后的进程。
@@ -969,11 +985,11 @@ async function main(): Promise<void> {
         if (deployedPid === beforePid) failures.push('部署后进程仍是注入前的旧进程')
         if (deployedPid === recoveredPid) failures.push('部署后进程仍是临时恢复的旧进程')
         if (!alive(deployedPid)) failures.push('部署后记录的进程已不在运行')
-        if (Number(identity.pid) !== deployedPid) {
+        if (Number(identity['pid']) !== deployedPid) {
           failures.push('运行进程 pid 与部署后记录的 pid 不一致')
         }
-        if (deployedAt && identity.startedAt) {
-          const startedAt = Date.parse(String(identity.startedAt))
+        if (deployedAt && typeof identityStartedAt === 'string') {
+          const startedAt = Date.parse(identityStartedAt)
           if (Number.isFinite(startedAt) && startedAt + 5_000 < Date.parse(deployedAt)) {
             failures.push('运行进程启动时间早于部署时间，进程未加载新制品')
           }
@@ -982,8 +998,8 @@ async function main(): Promise<void> {
       if ((duplicateSources.n ?? 0) > 1) {
         failures.push(`同一检查生成了 ${String(duplicateSources.n)} 个修复需求，去重未生效`)
       }
-      if (intent && decision && decision.decision !== 'verify') {
-        failures.push(`部署决定不是系统核对：${String(decision.decision)}`)
+      if (intent && decision && decision['decision'] !== 'verify') {
+        failures.push(`部署决定不是系统核对：${String(decision['decision'])}`)
       }
     } finally {
       db.close()
@@ -999,9 +1015,9 @@ async function main(): Promise<void> {
     summary,
   })
   if (!archive.ok) log(`证据归档失败：${archive.error}`)
-  summary.archive = { dir: archive.dir, ok: archive.ok, error: archive.error }
+  summary['archive'] = { dir: archive.dir, ok: archive.ok, error: archive.error }
   const verdict = acceptanceVerdict({ failures, archive })
-  summary.failures = verdict.failures
+  summary['failures'] = verdict.failures
   writeFileSync(join(root, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`)
   if (archive.ok) {
     // 归档目录里的摘要同步成最终版本（含归档结果与失败项）。

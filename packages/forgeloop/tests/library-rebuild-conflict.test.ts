@@ -6,13 +6,13 @@ import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { LibraryRebuildStore } from '../src/records/library-rebuild-store.js'
 import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
-import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
 import {
   conclusionFingerprint,
   mergeCandidateConflicts,
   type RebuildCandidate,
+  type RebuildCandidateConflict,
   type RebuildEvidence,
 } from '../src/domain/library-rebuild.js'
 
@@ -57,7 +57,7 @@ function candidate(overrides: Partial<RebuildCandidate> = {}): RebuildCandidate 
 describe('candidate conflict merging', () => {
   it('merges equivalent candidates and adds only new evidence', () => {
     const target = new Map<string, RebuildCandidate>()
-    const conflicts: ReturnType<typeof mergeCandidateConflicts>['conflicts'] = []
+    const conflicts: RebuildCandidateConflict[] = []
     mergeCandidateConflicts(target, [candidate()], conflicts)
     mergeCandidateConflicts(
       target,
@@ -77,7 +77,7 @@ describe('candidate conflict merging', () => {
 
   it('records both sides when the same id reaches opposite conclusions', () => {
     const target = new Map<string, RebuildCandidate>()
-    const conflicts: ReturnType<typeof mergeCandidateConflicts>['conflicts'] = []
+    const conflicts: RebuildCandidateConflict[] = []
     mergeCandidateConflicts(target, [candidate()], conflicts)
     mergeCandidateConflicts(
       target,
@@ -148,7 +148,6 @@ function setup(runner: () => AgentRunResult) {
     store,
     runner: { run: async () => runner() },
     load: loadLibrary,
-    collect: async (projectPath) => await collectRebuildMaterials(projectPath),
     sync: () => undefined,
     now: () => NOW,
   })

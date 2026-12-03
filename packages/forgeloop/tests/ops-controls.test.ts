@@ -9,9 +9,16 @@ import {
   type RawOpsAction,
   type RawOpsCheck,
 } from '../src/config.js'
+import { asRecord } from '../src/domain/json.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { OpsRuntime, runOpsCommand } from '../src/runtime/ops.js'
+import {
+  OpsRuntime,
+  runOpsCommand,
+  type OpsEventDetail,
+  type OpsEventView,
+  type OpsResult,
+} from '../src/runtime/ops.js'
 import type { AgentLike } from '../src/runtime/service.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import {
@@ -101,7 +108,7 @@ function raw(
       (params
         ? ['node', '-e', 'process.exit(0)', '{mode}']
         : ['node', '-e', "require('node:fs').rmSync('down', { force: true })"]),
-    params,
+    ...(params ? { params } : {}),
     timeoutSeconds: 10,
     auto: options.auto ?? true,
     verifyCheckId: 'web-health',
@@ -190,6 +197,42 @@ function seedEvent(
   return eventId
 }
 
+function firstEvent(ops: OpsRuntime): OpsEventView {
+  const [event] = ops.list()
+  if (!event) throw new Error('expected an ops event')
+  return event
+}
+
+function eventById(ops: OpsRuntime, eventId: string): OpsEventView {
+  const event = ops.list().find((item) => item.eventId === eventId)
+  if (!event) throw new Error(`missing ops event ${eventId}`)
+  return event
+}
+
+function eventInState(ops: OpsRuntime, state: string): OpsEventView {
+  const event = ops.list().find((item) => item.state === state)
+  if (!event) throw new Error(`missing ops event in state ${state}`)
+  return event
+}
+
+function detailOf(ops: OpsRuntime, eventId: string): OpsEventDetail {
+  const detail = ops.detail(eventId)
+  if (!detail) throw new Error(`missing ops detail ${eventId}`)
+  return detail
+}
+
+function requiredRequirement(reqId: string) {
+  const requirement = repository.getRequirement(reqId)
+  if (!requirement) throw new Error(`missing requirement ${reqId}`)
+  return requirement
+}
+
+function reqIdOf(result: OpsResult): string {
+  const reqId = asRecord(result.data)?.['reqId']
+  if (typeof reqId !== 'string') throw new Error('expected a requirement id in the result')
+  return reqId
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'forgeloop-ops-controls-'))
   repository = new Repository(Database.open(join(dir, '.forgeloop', 'records.sqlite')))
@@ -209,7 +252,7 @@ describe('ops owner decisions', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = firstEvent(ops)
     expect(event.state).toBe(OPS_AWAITING_DECISION)
 
     const declined = ops.decide({
@@ -220,11 +263,11 @@ describe('ops owner decisions', () => {
     })
     expect(declined.ok).toBe(true)
 
-    const after = ops.list()[0]!
+    const after = firstEvent(ops)
     expect(after.state).toBe(OPS_UNRESOLVED)
     expect(after.humanInvolved).toBe(true)
     expect(after.fixRequirementId).not.toBe('')
-    const requirement = repository.getRequirement(after.fixRequirementId)!
+    const requirement = requiredRequirement(after.fixRequirementId)
     expect(requirement.versions[0]?.text).toContain('未执行处置动作')
     expect(ops.stats().unresolved).toBe(1)
     expect(ops.stats().humanRate).toBe(1)
@@ -277,13 +320,13 @@ describe('ops owner decisions', () => {
     expect(ops.list()[0]?.state).toBe(OPS_AWAITING_DECISION)
   })
 
-  it('closes an unresolved event without any reconciliation confirmation', () => {
+  it('closes an unresolved event without reconciliation confirmation', () => {
     const runner = runnerOf(() => diagnosisText())
     const { ops } = makeOps(raw(), runner)
     const unresolved = seedEvent({ state: OPS_UNRESOLVED })
     const closed = ops.close({ eventId: unresolved, by: 'owner', reason: '人工核对外部状态后关闭' })
     expect(closed.ok).toBe(true)
-    const event = ops.list().find((item) => item.eventId === unresolved)!
+    const event = eventById(ops, unresolved)
     expect(event.state).toBe(OPS_CLOSED)
     expect(event.humanInvolved).toBe(true)
   })
@@ -319,7 +362,7 @@ describe('ops owner decisions', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const event = ops.list().find((item) => item.state === OPS_RECOVERED)!
+    const event = eventInState(ops, OPS_RECOVERED)
 
     expect(ops.requestFix({ eventId: 'ops-missing', by: 'owner', source: 'test' }).code).toBe(
       'not_found',
@@ -335,26 +378,26 @@ describe('ops owner decisions', () => {
 
     const first = ops.requestFix({ eventId: event.eventId, by: 'owner', source: 'test:owner' })
     expect(first.ok).toBe(true)
-    const reqId = (first.data as { reqId: string }).reqId
-    const requirement = repository.getRequirement(reqId)!
+    const reqId = reqIdOf(first)
+    const requirement = requiredRequirement(reqId)
     expect(requirement.versions[0]?.text).toContain('天工页面')
     expect(requirement.versions[0]?.text).toContain('restart-web（succeeded，退出码 0）')
     expect(ops.list().find((item) => item.eventId === event.eventId)?.humanInvolved).toBe(true)
 
     const second = ops.requestFix({ eventId: event.eventId, by: 'owner', source: 'test:owner' })
-    expect((second.data as { reqId: string }).reqId).toBe(reqId)
+    expect(reqIdOf(second)).toBe(reqId)
     expect(ops.stats().fixRequirements).toBe(1)
   })
 })
 
 describe('ops diagnosis boundaries', () => {
   it('counts failed diagnoses and hands the event to a human after three attempts', async () => {
-    const runner = runnerOf((request) => result(request, '', 'failed'))
+    const runner = runnerOf((request) => result(request, '', 'error'))
     const { ops } = makeOps(raw(), runner)
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const eventId = ops.list()[0]!.eventId
+    const eventId = firstEvent(ops).eventId
     expect(ops.list()[0]?.state).toBe(OPS_OPEN)
     expect(ops.detail(eventId)?.observations.some((item) => item.kind === 'diagnosis_error')).toBe(
       true,
@@ -364,7 +407,7 @@ describe('ops diagnosis boundaries', () => {
       clock = new Date(clock.getTime() + 61_000)
       await ops.tick()
     }
-    const final = ops.list().find((item) => item.eventId === eventId)!
+    const final = eventById(ops, eventId)
     expect(final.state).toBe(OPS_AWAITING_DECISION)
     expect(final.impact).toContain('自动诊断多次未完成')
     expect(runner.prompts).toHaveLength(3)
@@ -376,7 +419,7 @@ describe('ops diagnosis boundaries', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = firstEvent(ops)
     expect(event.state).toBe(OPS_OPEN)
     expect(event.diagnosis).toBeNull()
     expect(
@@ -390,7 +433,7 @@ describe('ops diagnosis boundaries', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = firstEvent(ops)
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(ops.detail(event.eventId)?.attempts).toHaveLength(0)
     expect(ops.detail(event.eventId)?.observations.at(-1)?.summary).toContain('不属于事件资源')
@@ -402,7 +445,7 @@ describe('ops diagnosis boundaries', () => {
     const eventId = seedEvent({ checkId: 'gone-check' })
 
     await ops.tick()
-    const event = ops.list().find((item) => item.eventId === eventId)!
+    const event = eventById(ops, eventId)
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(ops.detail(eventId)?.observations.at(-1)?.summary).toContain('已不在登记目录中')
     expect(runner.prompts).toHaveLength(0)
@@ -433,7 +476,7 @@ describe('ops command and recovery boundaries', () => {
 
     const outcome = await ops.tick()
     expect(outcome.recovered).toBe(0)
-    const event = ops.list()[0]!
+    const event = firstEvent(ops)
     expect(event.state).toBe(OPS_UNRESOLVED)
     expect(event.recoveredAt).toBe('')
     expect(ops.detail(event.eventId)?.attempts[0]?.state).toBe('succeeded')
@@ -454,10 +497,10 @@ describe('ops command and recovery boundaries', () => {
     )
 
     await ops.tick()
-    const event = ops.list()[0]!
-    const observation = ops
-      .detail(event.eventId)!
-      .observations.find((item) => item.kind === 'check')!
+    const event = firstEvent(ops)
+    const detail = detailOf(ops, event.eventId)
+    const observation = detail.observations.find((item) => item.kind === 'check')
+    if (!observation) throw new Error('missing check observation')
     expect(observation.detailJson).toContain('out-line')
     expect(observation.detailJson).toContain('[stderr]')
     expect(observation.detailJson).toContain('err-line')

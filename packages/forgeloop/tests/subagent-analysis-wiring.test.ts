@@ -329,8 +329,8 @@ it('reuses a completed review from the persisted child log without a parent resu
     join(dir, 'session.v4.jsonl.zstd'),
     zstdCompressSync(Buffer.from(lines.map((line) => JSON.stringify(line)).join('\n'))),
   )
-  const previous = process.env.DSH_HOME
-  process.env.DSH_HOME = home
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
   try {
     const recovered = await runtime.recoverInterruptedSubagentAnalyses()
     expect(recovered).toEqual([`${reqId}:review:done`])
@@ -340,8 +340,8 @@ it('reuses a completed review from the persisted child log without a parent resu
       1,
     ])
   } finally {
-    if (previous === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previous
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
   }
 })
 

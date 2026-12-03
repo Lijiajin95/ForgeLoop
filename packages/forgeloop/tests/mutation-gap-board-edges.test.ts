@@ -130,12 +130,12 @@ describe('title and task state helpers', () => {
     expect(
       boardTaskState({ run: { state: 'blocked', reason: '缺少批准' }, task: null } as never),
     ).toBe('blocked')
-    expect(
-      boardTaskState({ delivered: true, run: { state: 'delivered', reason: '' } } as never),
-    ).toBe('delivered')
-    expect(
-      boardTaskState({ delivered: false, run: { state: 'delivered', reason: '' } } as never),
-    ).toBe('pending')
+    expect(boardTaskState({ delivered: true, run: { state: 'delivered', reason: '' } })).toBe(
+      'delivered',
+    )
+    expect(boardTaskState({ delivered: false, run: { state: 'delivered', reason: '' } })).toBe(
+      'pending',
+    )
   })
 
   it('maps failure round ids to the longest matching task prefix', () => {

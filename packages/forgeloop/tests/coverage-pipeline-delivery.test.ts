@@ -8,10 +8,11 @@ import { Database } from '../src/records/db.js'
 import { evidenceDir, resolveConfig, workspaceDir, type ForgeLoopConfig } from '../src/config.js'
 import { TaskDelivery, type TaskDeliveryDeps } from '../src/runtime/task-delivery.js'
 import { applyDiffFile } from '../src/runtime/diff-apply.js'
-import type { TestRunRequest, TestRunResult, runFormalTest } from '../src/runtime/formal-test.js'
+import type { TestRunRequest, TestRunResult } from '../src/runtime/formal-test.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import type { Requirement } from '../src/domain/requirement.js'
+import { parseJsonObject } from '../src/domain/json.js'
 import { sha256OfText } from '../src/domain/delivery.js'
 import { MAX_AUTO_RETRIES } from '../src/domain/auto-retry.js'
 import {
@@ -219,8 +220,8 @@ function harness(options: HarnessOptions = {}) {
       charges += 1
     },
     runner,
-    formalTest: formalTest as unknown as typeof runFormalTest,
-    ctx: {} as never,
+    formalTest,
+    ctx: {},
     recordRun: (reqId, plan, task, outcome) => {
       repo.recordTaskRun({
         requirementId: reqId,
@@ -334,7 +335,9 @@ describe('TaskDelivery development rounds', () => {
 
     // 审查证据与候选一起落盘，交付后一次性工作副本被清掉。
     const taskDir = evidenceDir(built.config, REQ_ID, 1, 'a')
-    expect(JSON.parse(readFileSync(join(taskDir, 'review.json'), 'utf8')).verdict).toBe('pass')
+    expect(parseJsonObject(readFileSync(join(taskDir, 'review.json'), 'utf8'))['verdict']).toBe(
+      'pass',
+    )
     expect(existsSync(join(taskDir, 'baseline.json'))).toBe(true)
     expect(existsSync(workspaceDir(built.config, REQ_ID, 1, 'a'))).toBe(false)
     // 研发、审查、正式测试各计一次工时。

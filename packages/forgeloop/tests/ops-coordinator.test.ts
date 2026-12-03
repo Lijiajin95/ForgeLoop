@@ -108,7 +108,7 @@ afterEach(async () => {
 describe('coordinator ops wiring', () => {
   it('runs a failing registered check, diagnosis and authorized recovery', async () => {
     writeFileSync(join(dir, 'down'), '1')
-    coordinator = new Coordinator({ runtime, pollSeconds: 3600, autoAdvance: false })
+    coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
     await coordinator.start()
     await waitFor(() => runtime.ops.list().some((event) => event.state === OPS_RECOVERED))
 
@@ -140,7 +140,7 @@ describe('coordinator ops wiring', () => {
       startedAt: '2026-10-29T10:00:00.000Z',
     })
 
-    coordinator = new Coordinator({ runtime, pollSeconds: 3600, autoAdvance: false })
+    coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
     await coordinator.start()
     const event = runtime.repo.opsEvent('ops-interrupted')
     expect(event?.state).toBe(OPS_UNRESOLVED)

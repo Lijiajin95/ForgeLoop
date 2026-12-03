@@ -22,7 +22,7 @@ function raw(deployments: Record<string, unknown>): RawConfig {
     project: 'testproj',
     projectPath: dir,
     recordsRoot: join(dir, '.forgeloop'),
-    deployments: deployments as never,
+    deployments,
   }
 }
 

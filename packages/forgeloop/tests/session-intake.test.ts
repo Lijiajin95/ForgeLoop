@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { resolveConfig } from '../src/config.js'
+import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
-import { SessionIntake, isForgeLoopSession } from '../src/session/intake.js'
+import { SessionIntake, isForgeLoopSession, type PreStepDecision } from '../src/session/intake.js'
 import { installSessionSurface } from '../src/session/index.js'
 import { appendSessionEvent } from '../src/session/events.js'
 import { presetRegistryOf, registerForgeLoopPreset } from '../src/session/preset.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
+import type { OperationResult } from '../src/runtime/operation-result.js'
 import { structuredSpecOf, structuredPlanOf, withPromptRequirementSource } from './spec-fixture.js'
 
 const roots: string[] = []
@@ -27,6 +28,72 @@ function configFor(root: string) {
     },
     root,
   )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item: unknown) => typeof item === 'string')
+}
+
+function stringListOr(value: unknown, fallback: readonly string[]): string[] {
+  return isStringList(value) ? value : [...fallback]
+}
+
+function atOf<T>(items: readonly T[], index: number): T {
+  const item = items[index]
+  if (item === undefined) throw new Error(`列表缺少第 ${index} 项`)
+  return item
+}
+
+function firstOf<T>(items: readonly T[]): T {
+  return atOf(items, 0)
+}
+
+function lastOf<T>(items: readonly T[]): T {
+  return atOf(items, items.length - 1)
+}
+
+function reqIdOf(result: OperationResult): string {
+  const reqId = isRecord(result.data) ? result.data['reqId'] : undefined
+  if (typeof reqId !== 'string') throw new Error('结果缺少需求编号')
+  return reqId
+}
+
+function enterNext() {
+  return vi.fn(async (): Promise<PreStepDecision> => ({ kind: 'enter', messages: [] }))
+}
+
+function isRuntimeStub(value: unknown): value is ForgeLoopRuntime {
+  return typeof value === 'object' && value !== null
+}
+
+function runtimeStub(overrides: Record<string, unknown>): ForgeLoopRuntime {
+  if (!isRuntimeStub(overrides)) throw new Error('运行时桩必须是对象')
+  return overrides
+}
+
+function isConfigStub(value: unknown): value is ForgeLoopConfig {
+  return typeof value === 'object' && value !== null
+}
+
+function configStub(overrides: Record<string, unknown>): ForgeLoopConfig {
+  if (!isConfigStub(overrides)) throw new Error('配置桩必须是对象')
+  return overrides
+}
+
+interface EventRecordedSession {
+  readonly events: Array<{ type: string; data: Record<string, unknown> }>
+}
+
+function eventAt(session: EventRecordedSession, index: number): Record<string, unknown> {
+  return atOf(session.events, index).data
+}
+
+function lastEvent(session: EventRecordedSession): { type: string; data: Record<string, unknown> } {
+  return lastOf(session.events)
 }
 
 function runtimeWithQueue(
@@ -87,15 +154,14 @@ function runtimeWithQueue(
         index += 1
         if (request.role === 'product') {
           try {
-            const draft = JSON.parse(text) as {
-              scenarios?: string[]
-              acceptance_criteria?: string[]
-            }
+            const parsed: unknown = JSON.parse(text)
+            const draft = isRecord(parsed) ? parsed : {}
             lastAnalysis = {
-              scenarios: Array.isArray(draft.scenarios) ? draft.scenarios : lastAnalysis.scenarios,
-              acceptanceCriteria: Array.isArray(draft.acceptance_criteria)
-                ? draft.acceptance_criteria
-                : lastAnalysis.acceptanceCriteria,
+              scenarios: stringListOr(draft['scenarios'], lastAnalysis.scenarios),
+              acceptanceCriteria: stringListOr(
+                draft['acceptance_criteria'],
+                lastAnalysis.acceptanceCriteria,
+              ),
             }
           } catch {
             // 分析本身畸形时沿用默认场景，让测试关注输入接管而不是评审夹具。
@@ -190,7 +256,7 @@ describe('ForgeLoop session input takeover', () => {
     roots.push(root)
     const { runtime, intake } = makeIntake(root)
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = enterNext()
 
     const decision = await intake.handlePreStep(
       { agent: { session }, messages: [human('msg-1', '给看板加状态过滤')], turn: 1 },
@@ -203,27 +269,29 @@ describe('ForgeLoop session input takeover', () => {
       'plugin:forgeloop/intake',
       'plugin:forgeloop/analysis',
     ])
-    const intakeEvent = session.events[0]!.data as Record<string, unknown>
+    const intakeEvent = eventAt(session, 0)
     expect(intakeEvent).toMatchObject({
-      reqId: expect.stringMatching(/^req-/),
       text: '给看板加状态过滤',
       sessionId: 'session-forgeloop-1',
       messageId: 'msg-1',
       status: 'accepted',
     })
-    const analysisEvent = session.events[1]!.data as Record<string, unknown>
+    const reqId = intakeEvent['reqId']
+    if (typeof reqId !== 'string') throw new Error('缺少 reqId')
+    expect(reqId).toMatch(/^req-/)
+    const analysisEvent = eventAt(session, 1)
     expect(analysisEvent).toMatchObject({
-      reqId: intakeEvent.reqId,
+      reqId,
       goal: '看板支持按状态过滤',
       scenarios: ['按状态筛选需求与任务'],
       acceptanceCriteria: ['筛选后只显示匹配项'],
       clarifications: [],
     })
 
-    const requirement = runtime.repo.getRequirement(String(intakeEvent.reqId))
+    const requirement = runtime.repo.getRequirement(reqId)
     expect(requirement?.versions[0]?.text).toBe('给看板加状态过滤')
     expect(requirement?.status).toBe('specified')
-    expect(runtime.repo.latestAnalysis(String(intakeEvent.reqId))?.goal).toBe('看板支持按状态过滤')
+    expect(runtime.repo.latestAnalysis(reqId)?.goal).toBe('看板支持按状态过滤')
     runtime.close()
   })
 
@@ -233,7 +301,7 @@ describe('ForgeLoop session input takeover', () => {
     const { runtime, intake } = makeIntake(root)
     const ordinary = new FakeSession({})
     const subagent = new FakeSession({ agentPreset: 'forgeloop', origin: 'subagent' })
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = enterNext()
 
     expect(
       await intake.handlePreStep(
@@ -265,7 +333,7 @@ describe('ForgeLoop session input takeover', () => {
     roots.push(root)
     const { runtime, intake } = makeIntake(root)
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = enterNext()
 
     const decision = await intake.handlePreStep(
       {
@@ -295,7 +363,7 @@ describe('ForgeLoop session input takeover', () => {
     roots.push(root)
     const { runtime, intake } = makeIntake(root)
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = enterNext()
     const payload = { agent: { session }, messages: [human('msg-same', '同一条输入')], turn: 1 }
 
     await intake.handlePreStep(payload, next)
@@ -313,7 +381,7 @@ describe('ForgeLoop session input takeover', () => {
     roots.push(root)
     const { runtime, intake } = makeIntake(root, analysisText, 'error')
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = enterNext()
 
     const decision = await intake.handlePreStep(
       { agent: { session }, messages: [human('msg-fail', '会失败的需求')], turn: 1 },
@@ -326,7 +394,7 @@ describe('ForgeLoop session input takeover', () => {
       'plugin:forgeloop/intake',
       'plugin:forgeloop/error',
     ])
-    expect((session.events[1]!.data as Record<string, unknown>).message).toContain('fake failure')
+    expect(eventAt(session, 1)['message']).toContain('fake failure')
     expect(runtime.repo.listRequirements('testproj')).toHaveLength(1)
     runtime.close()
   })
@@ -356,7 +424,7 @@ describe('session preset registration', () => {
       },
     }
 
-    const surface = installSessionSurface(ctx as never, {
+    const surface = installSessionSurface(ctx, {
       runtime,
       config: runtime.config,
       log: () => undefined,
@@ -371,10 +439,12 @@ describe('session preset registration', () => {
       ]),
     )
     expect(typeof listener).toBe('function')
+    const preStep = listener
+    if (!preStep) throw new Error('pre-step 监听器未注册')
 
     const session = new FakeSession()
     await expect(
-      listener!(
+      preStep(
         { agent: { session }, messages: [human('m-listener', '通过监听器进入')], turn: 1 },
         async () => ({ kind: 'enter', messages: [] }),
       ),
@@ -469,7 +539,7 @@ describe('session surface fallback paths', () => {
       on: () => undefined,
       agentPresets: { register: async () => async () => undefined },
     }
-    const surface = installSessionSurface(ctx as never, {
+    const surface = installSessionSurface(ctx, {
       runtime,
       config: runtime.config,
       log: () => undefined,
@@ -486,7 +556,7 @@ describe('session intake failure paths', () => {
     roots.push(root)
     const { runtime, intake } = makeIntake(root)
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = enterNext()
 
     await intake.handlePreStep(
       { agent: { session }, messages: [human('empty-msg', '')], turn: 1 },
@@ -508,18 +578,16 @@ describe('session intake failure paths', () => {
       },
     }
     const throwingIntake = new SessionIntake({
-      runtime: throwingRuntime as never,
-      config: { owner: 'owner' } as never,
+      runtime: runtimeStub(throwingRuntime),
+      config: configStub({ owner: 'owner' }),
     })
     const throwingSession = new FakeSession()
     await throwingIntake.handlePreStep(
       { agent: { session: throwingSession }, messages: [human('m-throw', '内容')], turn: 1 },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      async () => ({ kind: 'enter', messages: [] }),
     )
     expect(throwingSession.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
-    expect((throwingSession.events[0]!.data as Record<string, unknown>).message).toContain(
-      'submit failed',
-    )
+    expect(eventAt(throwingSession, 0)['message']).toContain('submit failed')
 
     const noIdRuntime = {
       pendingClarifications: () => [],
@@ -529,17 +597,15 @@ describe('session intake failure paths', () => {
       },
     }
     const noIdIntake = new SessionIntake({
-      runtime: noIdRuntime as never,
-      config: { owner: 'owner' } as never,
+      runtime: runtimeStub(noIdRuntime),
+      config: configStub({ owner: 'owner' }),
     })
     const noIdSession = new FakeSession()
     await noIdIntake.handlePreStep(
       { agent: { session: noIdSession }, messages: [human('m-noid', '内容')], turn: 1 },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      async () => ({ kind: 'enter', messages: [] }),
     )
-    expect((noIdSession.events[0]!.data as Record<string, unknown>).message).toContain(
-      '没有返回身份',
-    )
+    expect(eventAt(noIdSession, 0)['message']).toContain('没有返回身份')
   })
 
   it('writes an error event when the requirement Agent throws', async () => {
@@ -551,24 +617,24 @@ describe('session intake failure paths', () => {
       },
     }
     const intake = new SessionIntake({
-      runtime: runtime as never,
-      config: { owner: 'owner' } as never,
+      runtime: runtimeStub(runtime),
+      config: configStub({ owner: 'owner' }),
     })
     const session = new FakeSession()
     await intake.handlePreStep(
       { agent: { session }, messages: [human('m-agent-throw', '内容')], turn: 1 },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      async () => ({ kind: 'enter', messages: [] }),
     )
     expect(session.events.map((event) => event.type)).toEqual([
       'plugin:forgeloop/intake',
       'plugin:forgeloop/error',
     ])
-    expect((session.events[1]!.data as Record<string, unknown>).message).toContain('agent crashed')
+    expect(eventAt(session, 1)['message']).toContain('agent crashed')
   })
 
   it('falls back to a deterministic message id and ignores malformed sessions', () => {
     expect(isForgeLoopSession(undefined)).toBe(false)
-    expect(isForgeLoopSession({ session: { header: undefined } })).toBe(false)
+    expect(isForgeLoopSession({ session: {} })).toBe(false)
     expect(
       isForgeLoopSession({
         session: { header: { agentPreset: 'forgeloop', parentSession: 'parent' } },
@@ -605,7 +671,7 @@ describe('session intake failure paths', () => {
       config: runtime.config,
       presetOf: () => 'forgeloop',
     })
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = enterNext()
     expect(
       await selected.handlePreStep(
         { agent: { session, ctx: {} }, messages: [human('switched', '切换后输入')], turn: 1 },
@@ -623,7 +689,7 @@ describe('session intake failure paths', () => {
       config: runtime.config,
       presetOf: () => 'other-preset',
     })
-    const nextStandard = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const nextStandard = enterNext()
     expect(
       await standard.handlePreStep(
         {
@@ -664,13 +730,13 @@ describe('clarification loop', () => {
     const runtime = runtimeWithQueue(root, [clarificationAnalysis, answeredAnalysis])
     const intake = new SessionIntake({ runtime, config: runtime.config })
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = enterNext()
 
     await intake.handlePreStep(
       { agent: { session }, messages: [human('first', '给看板加状态过滤')], turn: 1 },
       next,
     )
-    const firstReq = runtime.repo.listRequirements('testproj')[0]!
+    const firstReq = firstOf(runtime.repo.listRequirements('testproj'))
     expect(firstReq.status).toBe('awaiting_clarification')
     expect(runtime.pendingClarifications('session-forgeloop-1')).toHaveLength(1)
 
@@ -685,10 +751,10 @@ describe('clarification loop', () => {
 
     const requirements = runtime.repo.listRequirements('testproj')
     expect(requirements).toHaveLength(1)
-    expect(requirements[0]!.reqId).toBe(firstReq.reqId)
-    expect(requirements[0]!.versions).toHaveLength(2)
-    expect(requirements[0]!.versions[1]!.text).toContain('澄清回答')
-    expect(requirements[0]!.status).toBe('specified')
+    expect(firstOf(requirements).reqId).toBe(firstReq.reqId)
+    expect(firstOf(requirements).versions).toHaveLength(2)
+    expect(lastOf(firstOf(requirements).versions).text).toContain('澄清回答')
+    expect(firstOf(requirements).status).toBe('specified')
     expect(runtime.pendingClarifications('session-forgeloop-1')).toEqual([])
     expect(session.events.map((event) => event.type)).toEqual([
       'plugin:forgeloop/intake',
@@ -697,7 +763,7 @@ describe('clarification loop', () => {
       'plugin:forgeloop/clarification-answer',
       'plugin:forgeloop/analysis',
     ])
-    expect((session.events[3]!.data as Record<string, unknown>).answer).toContain('draft/approved')
+    expect(eventAt(session, 3)['answer']).toContain('draft/approved')
     runtime.close()
   })
 
@@ -711,7 +777,7 @@ describe('clarification loop', () => {
     ])
     const intake = new SessionIntake({ runtime, config: runtime.config })
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = enterNext()
 
     for (const [index, reqId] of ['req-one', 'req-two'].entries()) {
       runtime.submit({
@@ -722,8 +788,8 @@ describe('clarification loop', () => {
       })
       await runtime.analyzeRequirement(
         reqId === 'req-one'
-          ? runtime.repo.listRequirements('testproj')[0]!.reqId
-          : runtime.repo.listRequirements('testproj')[1]!.reqId,
+          ? firstOf(runtime.repo.listRequirements('testproj')).reqId
+          : atOf(runtime.repo.listRequirements('testproj'), 1).reqId,
       )
     }
     expect(runtime.pendingClarifications('session-forgeloop-1')).toHaveLength(2)
@@ -733,10 +799,8 @@ describe('clarification loop', () => {
       next,
     )
     expect(runtime.repo.listRequirements('testproj')).toHaveLength(2)
-    expect(session.events.at(-1)!.type).toBe('plugin:forgeloop/error')
-    expect((session.events.at(-1)!.data as Record<string, unknown>).message).toContain(
-      '2 条需求等待澄清',
-    )
+    expect(lastEvent(session).type).toBe('plugin:forgeloop/error')
+    expect(lastEvent(session).data['message']).toContain('2 条需求等待澄清')
     runtime.close()
   })
 })
@@ -752,8 +816,8 @@ describe('session requirement summary', () => {
       source: 'dsh-session:session-a:msg-1',
       clientKey: 'dsh-session:session-a:msg-1',
     })
-    const firstView = first.data as { reqId: string }
-    await runtime.analyzeRequirement(firstView.reqId)
+    const firstReqId = reqIdOf(first)
+    await runtime.analyzeRequirement(firstReqId)
     runtime.submit({
       text: '别的会话需求',
       by: 'owner',
@@ -762,7 +826,7 @@ describe('session requirement summary', () => {
     })
 
     const summary = runtime.sessionSummary('session-a')
-    expect(summary.requirements.map((item) => item.reqId)).toEqual([firstView.reqId])
+    expect(summary.requirements.map((item) => item.reqId)).toEqual([firstReqId])
     expect(summary.requirements[0]).toMatchObject({
       goal: '看板支持按状态过滤',
       clarifications: [],
@@ -787,7 +851,7 @@ describe('clarification guard paths', () => {
     })
 
     const submitted = runtime.submit({ text: '没有澄清', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = reqIdOf(submitted)
     await expect(
       runtime.answerClarifications({ ...base, reqId, answer: '  ' }),
     ).resolves.toMatchObject({
@@ -816,7 +880,7 @@ describe('clarification guard paths', () => {
     roots.push(root)
     const runtime = runtimeFor(root, clarificationAnalysis)
     const submitted = runtime.submit({ text: '待澄清需求', by: 'owner', source: 'dsh-session:s:1' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = reqIdOf(submitted)
     await runtime.analyzeRequirement(reqId)
     expect(runtime.pendingClarifications('s')).toHaveLength(1)
     runtime.revise({ reqId, text: '待澄清需求（新版本）', by: 'owner', source: 'test' })
@@ -862,68 +926,68 @@ describe('ForgeLoop session intake failure paths', () => {
 
   it('reports a lookup failure instead of letting the pre-step hook throw', async () => {
     const intake = new SessionIntake({
-      runtime: {
+      runtime: runtimeStub({
         pendingClarifications: () => {
           throw new Error('lookup failed')
         },
-      } as never,
-      config: { owner: 'owner' } as never,
+      }),
+      config: configStub({ owner: 'owner' }),
     })
     const session = plainSession()
     const decision = await intake.handlePreStep(
       { agent: { session }, messages: [human('m-lookup', '内容')], turn: 2 },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      async () => ({ kind: 'enter', messages: [] }),
     )
     expect(decision).toEqual({ kind: 'reject' })
-    expect(session.events[0]?.data.message).toContain('需求受理异常：lookup failed')
+    expect(session.events[0]?.data['message']).toContain('需求受理异常：lookup failed')
   })
 
   it('falls back to unknown-session and a deterministic message id', async () => {
     const intake = new SessionIntake({
-      runtime: {
+      runtime: runtimeStub({
         pendingClarifications: () => [],
         submit: () => ({ ok: false, message: 'rejected' }),
-      } as never,
-      config: { owner: 'owner' } as never,
+      }),
+      config: configStub({ owner: 'owner' }),
     })
     const session = plainSession()
     await intake.handlePreStep(
       { agent: { session }, messages: [human('', '内容')], turn: 7 },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      async () => ({ kind: 'enter', messages: [] }),
     )
-    expect(session.events[0]?.data.message).toBe('rejected')
+    expect(session.events[0]?.data['message']).toBe('rejected')
   })
 
   it('reports a rejected submit without creating a requirement', async () => {
     const intake = new SessionIntake({
-      runtime: {
+      runtime: runtimeStub({
         pendingClarifications: () => [],
         submit: () => ({ ok: false, message: 'duplicate client key' }),
-      } as never,
-      config: { owner: 'owner' } as never,
+      }),
+      config: configStub({ owner: 'owner' }),
     })
     const session = plainSession()
     await intake.handlePreStep(
       { agent: { session }, messages: [human('m-rejected', '内容')] },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      async () => ({ kind: 'enter', messages: [] }),
     )
-    expect(session.events[0]?.data.message).toBe('duplicate client key')
+    expect(session.events[0]?.data['message']).toBe('duplicate client key')
   })
 
   it('reports a thrown clarification answer', async () => {
     const intake = new SessionIntake({
-      runtime: {
+      runtime: runtimeStub({
         pendingClarifications: () => [{ reqId: 'req-1' }],
         answerClarifications: async () => {
           throw new Error('answer failed')
         },
-      } as never,
-      config: { owner: 'owner' } as never,
+      }),
+      config: configStub({ owner: 'owner' }),
     })
     const session = plainSession()
     await intake.handlePreStep(
       { agent: { session }, messages: [human('m-answer', '回答')] },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      async () => ({ kind: 'enter', messages: [] }),
     )
     expect(session.events[0]?.data).toMatchObject({
       reqId: 'req-1',
@@ -933,16 +997,16 @@ describe('ForgeLoop session intake failure paths', () => {
 
   it('reports a rejected clarification answer and a missing requirement id', async () => {
     const intake = new SessionIntake({
-      runtime: {
+      runtime: runtimeStub({
         pendingClarifications: () => [{ reqId: '' }],
         answerClarifications: async () => ({ ok: false, message: 'no pending clarification' }),
-      } as never,
-      config: { owner: 'owner' } as never,
+      }),
+      config: configStub({ owner: 'owner' }),
     })
     const session = plainSession()
     await intake.handlePreStep(
       { agent: { session }, messages: [human('m-answer-2', '回答')] },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      async () => ({ kind: 'enter', messages: [] }),
     )
     expect(session.events[0]?.data).toMatchObject({
       reqId: '',

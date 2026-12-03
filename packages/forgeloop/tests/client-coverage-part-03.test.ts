@@ -68,7 +68,12 @@ describe('client action success keys', () => {
 
 describe('client action request bodies', () => {
   const t = (key: string): string => `t:${key}`
-  const requirement = { reqId: 'req-1', planVersion: 3 }
+  const requirement: RequirementView = {
+    reqId: 'req-1',
+    status: 'executing',
+    version: 1,
+    planVersion: 3,
+  }
 
   it('adds the plan version for approve and build requests', () => {
     expect(actionRequest(t, requirement, 'approve', 's1')).toEqual({
@@ -268,7 +273,9 @@ describe('client flow node definition', () => {
 
   it('builds a visible view node only when the flow has a start', () => {
     expect(definition.buildViewNode({})).toBeNull()
-    expect(definition.buildViewNode({ start: undefined })).toBeNull()
+    const explicitUndefinedStart: FlowContext = {}
+    Object.assign(explicitUndefinedStart, { start: undefined })
+    expect(definition.buildViewNode(explicitUndefinedStart)).toBeNull()
     expect(
       definition.buildViewNode({
         key: 'conversation:1',

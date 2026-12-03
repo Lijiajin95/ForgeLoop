@@ -182,7 +182,7 @@ function makeAdmission(reqId = 'req-1') {
   }
 }
 
-function makeDeps(overrides: Record<string, any> = {}): any {
+function makeDeps(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const repo = {
     getRequirement: () => null,
     taskPlans: () => [],
@@ -203,7 +203,7 @@ function makeDeps(overrides: Record<string, any> = {}): any {
     recordDeployment: () => {},
     latestCommit: () => null,
     deploymentStore: { deploymentIntents: () => [] },
-    ...(overrides.repo ?? {}),
+    ...(overrides['repo'] ?? {}),
   }
   return {
     config,
@@ -231,19 +231,19 @@ function makeDeps(overrides: Record<string, any> = {}): any {
   }
 }
 
-function pipelineWith(overrides: Record<string, any> = {}): CandidatePipeline {
+function pipelineWith(overrides: Record<string, unknown> = {}): CandidatePipeline {
   return new CandidatePipeline(makeDeps(overrides) as never)
 }
 
 function pipelineFrom(
-  deps: any,
-  repoOverrides: Record<string, any> = {},
-  depsOverrides: Record<string, any> = {},
+  deps: Record<string, unknown>,
+  repoOverrides: Record<string, unknown> = {},
+  depsOverrides: Record<string, unknown> = {},
 ): CandidatePipeline {
   return new CandidatePipeline({
     ...deps,
     ...depsOverrides,
-    repo: { ...deps.repo, ...repoOverrides },
+    repo: { ...(deps['repo'] as Record<string, unknown> | undefined), ...repoOverrides },
   } as never)
 }
 
@@ -351,7 +351,7 @@ async function prepareFixture(
     candidatePackageCommand: options.packageCommand ?? ['node', '-e', 'process.exit(0)'],
   })
   const pipeline = new CandidatePipeline({ config: localConfig } as never)
-  const result = await (pipeline as any).prepareCandidateBuild(
+  const result = await pipeline.prepareCandidateBuild(
     { reqId, ...(options.version === undefined ? {} : { version: options.version }) },
     {
       plan: makePlan(1, [], reqId),
@@ -440,13 +440,13 @@ describe('admitted delivery scanning', () => {
   it('returns no delivery without current admission or without any candidate', async () => {
     const plan = makePlan()
     const withoutAdmission = pipelineWith({ repo: { taskPlans: () => [plan] } })
-    expect(await (withoutAdmission as any).admittedDelivery('req-1')).toBeNull()
+    expect(await withoutAdmission.admittedDelivery('req-1')).toBeNull()
 
     const withoutCandidate = pipelineWith({
       currentAdmission: () => makeAdmission(),
       repo: { taskPlans: () => [plan], latestCodeCandidate: () => null },
     })
-    expect(await (withoutCandidate as any).admittedDelivery('req-1')).toBeNull()
+    expect(await withoutCandidate.admittedDelivery('req-1')).toBeNull()
   })
 
   it('scans plans newest first and binds the candidate records of the first hit', async () => {
@@ -468,7 +468,8 @@ describe('admitted delivery scanning', () => {
         commitForCandidate: () => commit,
       },
     })
-    const delivery = await (pipeline as any).admittedDelivery('req-1')
+    const delivery = await pipeline.admittedDelivery('req-1')
+    if (delivery === null) throw new Error('expected admitted delivery')
     expect(scanned).toEqual([2, 1])
     expect(delivery.plan.planVersion).toBe(1)
     expect(delivery.candidate).toBe(candidate)
@@ -483,10 +484,7 @@ describe('protected candidate content', () => {
     const evidenceDir = join(root, 'hashes')
     mkdirSync(evidenceDir, { recursive: true })
     writeFileSync(join(evidenceDir, 'a.txt'), 'alpha', 'utf8')
-    const hashes = (await (pipelineWith() as any).protectedFileHashes(evidenceDir, [
-      'a.txt',
-      'missing.txt',
-    ])) as Map<string, string>
+    const hashes = pipelineWith().protectedFileHashes(evidenceDir, ['a.txt', 'missing.txt'])
     expect(hashes.get('a.txt')).toBe(sha256OfText('alpha'))
     expect(hashes.get('missing.txt')).toBe('')
     expect(hashes.size).toBe(2)
@@ -504,16 +502,16 @@ describe('protected candidate content', () => {
       writeFileSync(join(evidenceDir, name), content, 'utf8')
     }
     const pipeline = pipelineWith()
-    const before = (await (pipeline as any).protectedFileHashes(evidenceDir, [
+    const before = pipeline.protectedFileHashes(evidenceDir, [
       'a.txt',
       'b.txt',
       'c.txt',
       'ignored.txt',
-    ])) as Map<string, string>
+    ])
     writeFileSync(join(evidenceDir, 'a.txt'), 'changed', 'utf8')
     rmSync(join(evidenceDir, 'c.txt'))
     writeFileSync(join(evidenceDir, 'ignored.txt'), 'changed too', 'utf8')
-    expect((pipeline as any).protectedFilesChanged(evidenceDir, before, ['ignored.txt'])).toEqual([
+    expect(pipeline.protectedFilesChanged(evidenceDir, before, ['ignored.txt'])).toEqual([
       'a.txt',
       'c.txt',
     ])
@@ -535,18 +533,17 @@ describe('build readiness', () => {
 
   it('requires a candidate with a passing independent verification', () => {
     const pipeline = pipelineWith()
-    expect(
-      (pipeline as any).buildReadiness(delivery({ candidate: null }), undefined),
-    ).toMatchObject({
+    expect(pipeline.buildReadiness(delivery({ candidate: null }), undefined)).toMatchObject({
       ok: false,
       code: 'verification_required',
       message: '候选没有通过的独立测试；不能构建',
     })
+    expect(pipeline.buildReadiness(delivery({ verification: null }), undefined)).toMatchObject({
+      ok: false,
+      code: 'verification_required',
+    })
     expect(
-      (pipeline as any).buildReadiness(delivery({ verification: null }), undefined),
-    ).toMatchObject({ ok: false, code: 'verification_required' })
-    expect(
-      (pipeline as any).buildReadiness(
+      pipeline.buildReadiness(
         delivery({ verification: makeVerification(root, { verdict: 'block' }) }),
         undefined,
       ),
@@ -555,26 +552,26 @@ describe('build readiness', () => {
 
   it('requires a passing business review and complete build configuration', () => {
     const pipeline = pipelineWith()
-    expect((pipeline as any).buildReadiness(delivery({ review: null }), undefined)).toMatchObject({
+    expect(pipeline.buildReadiness(delivery({ review: null }), undefined)).toMatchObject({
       ok: false,
       code: 'business_review_required',
       message: '候选没有通过的业务验收；不能构建',
     })
     expect(
-      (pipeline as any).buildReadiness(
+      pipeline.buildReadiness(
         delivery({ review: makeReview(root, { verdict: 'block' }) }),
         undefined,
       ),
     ).toMatchObject({ ok: false, code: 'business_review_required' })
 
     const unconfigured = pipelineWith({ config: buildConfig({ candidateBuildCommand: [] }) })
-    expect((unconfigured as any).buildReadiness(delivery(), undefined)).toMatchObject({
+    expect(unconfigured.buildReadiness(delivery(), undefined)).toMatchObject({
       ok: false,
       code: 'candidate_not_configured',
       message: '未配置 candidateBuildCommand / candidatePackageCommand / candidateArtifactPath',
     })
     const noArtifact = pipelineWith({ config: buildConfig({ candidateArtifactPath: '' }) })
-    expect((noArtifact as any).buildReadiness(delivery(), undefined)).toMatchObject({
+    expect(noArtifact.buildReadiness(delivery(), undefined)).toMatchObject({
       ok: false,
       code: 'candidate_not_configured',
     })
@@ -582,17 +579,17 @@ describe('build readiness', () => {
 
   it('validates an optional candidate version', () => {
     const pipeline = pipelineWith()
-    expect((pipeline as any).buildReadiness(delivery(), '1.2')).toMatchObject({
+    expect(pipeline.buildReadiness(delivery(), '1.2')).toMatchObject({
       ok: false,
       code: 'version_invalid',
       message: '候选版本必须是 x.y.z，实际 "1.2"',
     })
-    expect((pipeline as any).buildReadiness(delivery(), '')).toMatchObject({
+    expect(pipeline.buildReadiness(delivery(), '')).toMatchObject({
       ok: false,
       code: 'version_invalid',
     })
-    expect((pipeline as any).buildReadiness(delivery(), '1.2.3')).toBeNull()
-    expect((pipeline as any).buildReadiness(delivery(), undefined)).toBeNull()
+    expect(pipeline.buildReadiness(delivery(), '1.2.3')).toBeNull()
+    expect(pipeline.buildReadiness(delivery(), undefined)).toBeNull()
   })
 })
 
@@ -702,7 +699,7 @@ describe('candidate artifact manifest', () => {
     const pipeline = pipelineWith()
     const emptyDir = join(root, 'empty-artifact')
     mkdirSync(emptyDir, { recursive: true })
-    expect(await (pipeline as any).readCandidateArtifact(emptyDir, '1.0.0')).toMatchObject({
+    expect(await pipeline.readCandidateArtifact(emptyDir, '1.0.0')).toMatchObject({
       ok: false,
       result: { code: 'artifact_missing' },
     })
@@ -714,7 +711,7 @@ describe('candidate artifact manifest', () => {
       JSON.stringify({ sha256: '', tarball: '', version: '1.0.0' }),
       'utf8',
     )
-    expect(await (pipeline as any).readCandidateArtifact(malformedDir, '1.0.0')).toMatchObject({
+    expect(await pipeline.readCandidateArtifact(malformedDir, '1.0.0')).toMatchObject({
       ok: false,
       result: { code: 'artifact_malformed' },
     })
@@ -734,7 +731,7 @@ describe('candidate artifact manifest', () => {
       }),
       'utf8',
     )
-    expect(await (pipelineWith() as any).readCandidateArtifact(dir, '1.0.0')).toMatchObject({
+    expect(await pipelineWith().readCandidateArtifact(dir, '1.0.0')).toMatchObject({
       ok: true,
       value: {
         tarball,
@@ -756,6 +753,7 @@ describe('candidate build copy preparation', () => {
       ok: false,
       result: { code: 'candidate_content_changed' },
     })
+    if (fixture.result.ok) throw new Error('expected protected-content failure')
     expect(fixture.result.result.message).toContain('候选构建过程修改了受保护内容：README.md')
     expect(fixture.result.result.message).toContain('必须重新验证')
     const log = readFileSync(
@@ -771,6 +769,7 @@ describe('candidate build copy preparation', () => {
       version: '1.9.9',
     })
     expect(fixture.result).toMatchObject({ ok: true, packageVersion: '1.9.9' })
+    if (!fixture.result.ok) throw new Error('expected versioned candidate')
     const packageJson = JSON.parse(
       readFileSync(join(fixture.result.dir, 'packages/forgeloop/package.json'), 'utf8'),
     ) as { version: string }
@@ -785,6 +784,7 @@ describe('candidate build copy preparation', () => {
       ok: false,
       result: { code: 'candidate_build_failed' },
     })
+    if (failing.result.ok) throw new Error('expected package failure')
     expect(failing.result.result.message).toContain('候选包 package 失败（退出码 9）')
     const log = readFileSync(
       join(candidatesDir(failing.config, 'req-package-fail', 1), 'candidate-build.log'),
@@ -800,6 +800,7 @@ describe('candidate build copy preparation', () => {
       ok: false,
       result: { code: 'package_missing' },
     })
+    if (emptyVersion.result.ok) throw new Error('expected missing package version')
     expect(emptyVersion.result.result.message).toContain('候选版本清单缺少版本号')
   })
 })
@@ -998,12 +999,12 @@ describe('acceptance guards', () => {
     })
     expect(result.ok, result.message).toBe(true)
     const data = result.data as { fingerprint: string; binding: Record<string, unknown> }
-    expect(data.binding.artifactSha256).toBe('d'.repeat(64))
-    expect(data.binding.verificationSha256).toBe(fixture.verification.reportSha256)
-    expect(data.binding.businessReviewSha256).toBe(fixture.review.reportSha256)
-    expect(data.binding.candidateSha256).toBe(CANDIDATE_SHA)
-    expect(data.binding.commitSha).toBe('f'.repeat(40))
-    expect(data.binding.mode).toBe('candidate')
+    expect(data.binding['artifactSha256']).toBe('d'.repeat(64))
+    expect(data.binding['verificationSha256']).toBe(fixture.verification.reportSha256)
+    expect(data.binding['businessReviewSha256']).toBe(fixture.review.reportSha256)
+    expect(data.binding['candidateSha256']).toBe(CANDIDATE_SHA)
+    expect(data.binding['commitSha']).toBe('f'.repeat(40))
+    expect(data.binding['mode']).toBe('candidate')
     const fingerprint = sha256OfText(JSON.stringify(data.binding))
     expect(data.fingerprint).toBe(fingerprint)
     expect(fixture.recordAcceptance).toHaveBeenCalledWith({

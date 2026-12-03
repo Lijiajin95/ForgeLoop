@@ -7,6 +7,7 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { ReliabilityDashboard, reliabilityReport } from '../src/runtime/reliability.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import { resolveConfig } from '../src/config.js'
 
 const PROJECT = 'forgeloop'
 const NOW = new Date('2026-11-03T10:00:00.000Z')
@@ -157,7 +158,7 @@ function dashboard(options: { snapshot?: unknown; head?: string | null } = {}) {
     project: PROJECT,
     projectPath: dir,
     now: () => NOW,
-    currentHead: () => (options.head === undefined ? 'abc123' : options.head),
+    currentHead: async () => (options.head === undefined ? 'abc123' : options.head),
   })
 }
 
@@ -322,18 +323,18 @@ describe('reliability dashboard', () => {
       project: PROJECT,
       projectPath: dir,
       now: () => NOW,
-      currentHead: () => 'abc123',
+      currentHead: async () => 'abc123',
     })
     const report = await instance.report('30d')
     expect(report.snapshot.availability).toBe('invalid')
     expect(report.snapshot.error).toContain('超过')
 
-    const config = {
+    const config = resolveConfig({
       project: PROJECT,
       projectPath: dir,
       agent: { provider: 'fake', model: 'fake' },
       autoAdvance: false,
-    } as never
+    })
     const first = await reliabilityReport(repository, config, () => NOW, '30d')
     const second = await reliabilityReport(repository, config, () => NOW, '30d')
     expect(first.project).toBe(PROJECT)

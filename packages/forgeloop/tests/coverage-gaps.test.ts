@@ -6,6 +6,7 @@ import { SessionIntake } from '../src/session/intake.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig, type ForgeLoopConfig, type DeploymentTargetConfig } from '../src/config.js'
 import { parseSpecFields, renderAcceptanceCriterion, validateSpec } from '../src/domain/spec.js'
+import type { AnalysisSpec, BusinessPoint } from '../src/domain/spec.js'
 import { acquireHostLock } from '../src/runtime/lock.js'
 import { candidateDeploymentGate } from '../src/runtime/deployment-gate.js'
 import { asRecord } from '../src/domain/json.js'
@@ -61,7 +62,7 @@ function runtimeWith(dir: string) {
 
 function submit(runtime: ForgeLoopRuntime, text: string): string {
   const result = runtime.submit({ text, by: 'owner', source: 'test', analyze: false })
-  const reqId = asRecord(result.data)?.reqId
+  const reqId = asRecord(result.data)?.['reqId']
   if (typeof reqId !== 'string') throw new Error('测试需求没有身份')
   return reqId
 }
@@ -154,7 +155,7 @@ describe('session intake directive errors', () => {
     const session = new FakeSession()
     await send(intake, session, '新需求：   ')
     expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
-    expect(String(session.events[0]!.data.message)).toContain('新需求入口后没有内容')
+    expect(String(session.events[0]!.data['message'])).toContain('新需求入口后没有内容')
   })
 
   it('asks for an explicit target when several requirements await answers', async () => {
@@ -166,21 +167,21 @@ describe('session intake directive errors', () => {
     })
     const session = new FakeSession()
     await send(intake, session, '我的回答')
-    expect(String(session.events[0]!.data.message)).toContain('回答 <需求编号>')
+    expect(String(session.events[0]!.data['message'])).toContain('回答 <需求编号>')
   })
 
   it('rejects answers for unknown or non-pending requirements with the open list', async () => {
     const { intake } = intakeWith()
     const noPending = new FakeSession()
     await send(intake, noPending, '回答 req-1：答复')
-    expect(String(noPending.events[0]!.data.message)).toContain('没有待澄清项')
+    expect(String(noPending.events[0]!.data['message'])).toContain('没有待澄清项')
 
     const other = intakeWith({
       pendingClarifications: () => [pending('req-1', ['Q1-1'], ['问题一'])],
     })
     const withPending = new FakeSession()
     await send(other.intake, withPending, '回答 req-9：答复')
-    expect(String(withPending.events[0]!.data.message)).toContain('不在本会话待澄清列表')
+    expect(String(withPending.events[0]!.data['message'])).toContain('不在本会话待澄清列表')
   })
 
   it('rejects an empty answer body and unknown question ids', async () => {
@@ -189,11 +190,11 @@ describe('session intake directive errors', () => {
     })
     const empty = new FakeSession()
     await send(intake, empty, '回答 req-1：', 'msg-empty')
-    expect(String(empty.events[0]!.data.message)).toContain('澄清回答入口后没有内容')
+    expect(String(empty.events[0]!.data['message'])).toContain('澄清回答入口后没有内容')
 
     const wrongQuestion = new FakeSession()
     await send(intake, wrongQuestion, '回答 req-1 [Q9-9]：答复', 'msg-wrong-question')
-    expect(String(wrongQuestion.events[0]!.data.message)).toContain('不是当前开放问题')
+    expect(String(wrongQuestion.events[0]!.data['message'])).toContain('不是当前开放问题')
   })
 
   it('reports a rejected submission without creating a requirement', async () => {
@@ -202,7 +203,7 @@ describe('session intake directive errors', () => {
     })
     const session = new FakeSession()
     await send(intake, session, '新需求：给我一个页面')
-    expect(String(session.events[0]!.data.message)).toBe('来源不被信任')
+    expect(String(session.events[0]!.data['message'])).toBe('来源不被信任')
   })
 
   it('routes a valid answer to the runtime and renders the answer event', async () => {
@@ -227,7 +228,7 @@ describe('session intake directive errors', () => {
       'plugin:forgeloop/clarification-answer',
       'plugin:forgeloop/analysis',
     ])
-    expect(asRecord(answered[0])?.answer).toBe('按方案 A 处理')
+    expect(asRecord(answered[0])?.['answer']).toBe('按方案 A 处理')
   })
 })
 
@@ -241,7 +242,7 @@ describe('analysis spec validation gaps', () => {
     behavior: '看到列表',
     rules: [],
     exceptions: { status: 'not_applicable', items: [], reason: '无异常' },
-  }
+  } satisfies BusinessPoint
 
   it('rejects malformed business points and exception states', () => {
     expect(() => parseSpecFields({ business_points: {} })).toThrow('business_points 必须是数组')
@@ -333,7 +334,17 @@ describe('analysis spec validation gaps', () => {
       conflicts: [],
       acceptanceCriteria: ['t'],
     }
-    const previous = { ...spec }
+    const previous = {
+      ...spec,
+      scope: ['看板筛选'],
+      references: [],
+      uiMap: [],
+      samples: [],
+      quality: [],
+      data: [],
+      opportunities: [],
+      solutions: [],
+    } satisfies AnalysisSpec
     const base = {
       spec,
       complete: true,
@@ -548,10 +559,7 @@ describe('analysis spec reference and completion rules', () => {
       existingReqId: 'req-other',
       commitment: '旧承诺',
       conflict: '冲突',
-      options: [
-        { summary: 'a', effect: 'e', cost: 'c', risk: 'r' },
-        { summary: 'b', effect: 'e', cost: 'c', risk: 'r' },
-      ],
+      options: ['保留旧承诺', '推迟新需求'],
       decisionNeeded: '选哪个',
     }
     expect(() =>

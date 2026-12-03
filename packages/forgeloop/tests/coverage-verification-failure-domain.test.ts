@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { classifyVerificationFailure } from '../src/domain/verification-failure.js'
-import type { VerificationCheckRun } from '../src/domain/verification-failure.js'
+import type { VerificationCheckRun } from '../src/domain/verification.js'
 
 function run(overrides: Partial<VerificationCheckRun> = {}): VerificationCheckRun {
   return {
     label: 'check-1',
+    argv: [],
     exitCode: 0,
     aborted: false,
     timedOut: false,
+    durationMs: 0,
     output: '',
     ...overrides,
   }

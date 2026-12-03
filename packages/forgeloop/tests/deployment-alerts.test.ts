@@ -91,8 +91,8 @@ describe('deployment alerts', () => {
   it('uses the global fetch when no implementation is injected', async () => {
     const original = globalThis.fetch
     const calls: string[] = []
-    globalThis.fetch = (async (url: string | URL | Request) => {
-      calls.push(String(url))
+    globalThis.fetch = (async (url: string) => {
+      calls.push(url)
       return { ok: true, status: 200 }
     }) as typeof fetch
     try {
@@ -104,10 +104,10 @@ describe('deployment alerts', () => {
     }
   })
 
-  it('falls back to a readable failure when the thrown value is empty', async () => {
-    const fetchImpl = (async () => {
-      throw ''
-    }) as unknown as AlertFetch
+  it('falls back to a readable failure when the thrown error message is empty', async () => {
+    const fetchImpl: AlertFetch = () => {
+      throw new Error('')
+    }
     const result = await sendDeploymentAlert('https://example.com/hook', {}, 1, fetchImpl)
     expect(result).toEqual({ ok: false, error: '告警发送失败' })
   })

@@ -259,7 +259,7 @@ function raw(extra: Record<string, unknown> = {}): RawConfig {
     project: 'testproj',
     projectPath: dir,
     recordsRoot: join(dir, '.forgeloop'),
-    deployments: rawDeployments(extra) as never,
+    deployments: rawDeployments(extra),
   }
 }
 
@@ -267,7 +267,7 @@ function configWith(patch: Record<string, unknown>): ForgeLoopConfig {
   return {
     ...config,
     deployments: { ...config.deployments, ...patch },
-  } as ForgeLoopConfig
+  }
 }
 
 function build(
@@ -756,7 +756,7 @@ describe('deployment request validation and approval paths', () => {
       at: NOW,
       detail: '工具 t 报告 status 失败：status unavailable',
     })
-    expect(alerts.at(-1)?.body.message).toBe('工具 t 报告 status 失败：status unavailable')
+    expect(alerts.at(-1)?.body['message']).toBe('工具 t 报告 status 失败：status unavailable')
   })
 
   it('reports each verification identity mismatch with its exact reason', async () => {
@@ -823,7 +823,7 @@ describe('deployment alerts, expiry and recovery', () => {
       state: 'verify_failed',
       at: NOW,
     })
-    expect(String(alerts[0]?.body.message)).toContain('9.9.9')
+    expect(String(alerts[0]?.body['message'])).toContain('9.9.9')
     expect(
       repo.deploymentStore
         .deploymentDecisions(firstId)
@@ -950,7 +950,7 @@ describe('deployment alerts, expiry and recovery', () => {
     expect(deployments.detail(verified)?.intent.state).toBe('verified')
     expect(deployments.detail(applying)?.intent.state).toBe('applying')
     expect(alerts).toHaveLength(1)
-    expect(alerts[0]?.body.message).toBe(`部署 ${stale} 超过 600 秒未完成核对`)
+    expect(alerts[0]?.body['message']).toBe(`部署 ${stale} 超过 600 秒未完成核对`)
     expect(deployments.expireStale(NOW)).toBe(0)
 
     const disabled = build({ config: resolveConfig(raw({ enabled: false }), dir) })
@@ -1032,7 +1032,7 @@ describe('deployment alerts, expiry and recovery', () => {
             decision.detail.includes('工具 t 报告 status 失败：status unavailable'),
         ),
     ).toBe(true)
-    expect(alerts.at(-1)?.body.message).toContain('中断后无法确认结果')
+    expect(alerts.at(-1)?.body['message']).toContain('中断后无法确认结果')
     expect(
       deployments.detail(unknown)?.attempts.filter((attempt) => attempt.op === 'status'),
     ).toHaveLength(1)
@@ -1279,8 +1279,8 @@ describe('deployment rollback', () => {
     })
     expect(deployments.detail(currentId)?.intent.state).toBe('rolled_back')
     const dataPlan = lastPlan(currentId, 'data-rollback')
-    expect(dataPlan.previous).toMatchObject({ sha256: v1.sha256, restorePoint: 'rp-injected' })
-    expect(lastPlan(currentId, 'rollback').previous).toMatchObject({ sha256: v1.sha256 })
+    expect(dataPlan['previous']).toMatchObject({ sha256: v1.sha256, restorePoint: 'rp-injected' })
+    expect(lastPlan(currentId, 'rollback')['previous']).toMatchObject({ sha256: v1.sha256 })
     expect(
       deployments
         .detail(currentId)
@@ -1424,7 +1424,7 @@ describe('deployment rollback', () => {
       expect(result.code, `${scenario.targetId}: ${result.message}`).toBe(scenario.code)
       expect(result.message.startsWith(scenario.message)).toBe(true)
       expect(deployments.detail(currentId)?.intent.state).toBe('failed')
-      expect(alerts.at(-1)?.body.message).toContain(
+      expect(alerts.at(-1)?.body['message']).toContain(
         scenario.code === 'data_rollback_failed' || scenario.code === 'rollback_failed'
           ? scenario.message
           : '回退',

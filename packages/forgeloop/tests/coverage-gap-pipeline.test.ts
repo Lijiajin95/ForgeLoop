@@ -19,6 +19,7 @@ import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import type { SessionLinkRecord } from '../src/records/session-lineage-store.js'
 import { candidateIdentityOf, sha256OfText } from '../src/domain/delivery.js'
 import { MAX_AUTO_ANALYSIS_RETRIES } from '../src/domain/analysis.js'
+import type { AdmissionBasis } from '../src/domain/admission.js'
 import { structuredPlanOf, structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
 import {
   recoverInterruptedSubagents,
@@ -58,6 +59,23 @@ function baseConfig(overrides: Record<string, unknown> = {}): ForgeLoopConfig {
     },
     root,
   )
+}
+
+function admissionBasis(trusted = true): AdmissionBasis {
+  return {
+    policyVersion: 'test',
+    source: 'test',
+    submittedBy: 'owner',
+    owner: 'owner',
+    project: 'demo',
+    projectPath: root,
+    requirementVersion: 1,
+    analysisVersion: 1,
+    trustedSource: trusted,
+    allowAnySource: false,
+    requireOwner: false,
+    codeCommitAllowed: trusted,
+  }
 }
 
 function git(cwd: string, args: string[]): string {
@@ -280,15 +298,35 @@ function recoveryFixture(options: {
       statuses.push({ reqId, status, reason })
     },
   } as unknown as Repository
-  const executionPlan = {
-    executeAnalysis: async () => {
-      state.executed += 1
-      const sequence = options.executeSequence
-      if (sequence) return sequence[Math.min(state.executed - 1, sequence.length - 1)]!
-      return { state: 'done', detail: '' }
+  const executionPlan = new ExecutionPlan({
+    config: baseConfig(),
+    repo: repoStub,
+    now: () => NOW,
+    charge: () => undefined,
+    runner: {
+      run: () => {
+        throw new Error('恢复夹具不调用 Agent')
+      },
     },
-    recoverInterruptedReview: async () => true,
-  } as unknown as ExecutionPlanStub
+    existingPackages: () => [],
+    admitRequirement: () => {
+      throw new Error('恢复夹具不执行准入')
+    },
+    reviewPlan: () => {
+      throw new Error('恢复夹具不执行评审')
+    },
+  })
+  executionPlan.executeAnalysis = async () => {
+    state.executed += 1
+    const sequence = options.executeSequence
+    if (sequence) {
+      return (
+        sequence[Math.min(state.executed - 1, sequence.length - 1)] ?? { state: 'done', detail: '' }
+      )
+    }
+    return { state: 'done', detail: '' }
+  }
+  executionPlan.recoverInterruptedReview = async () => true
   const publisher =
     options.publisher === 'none'
       ? undefined
@@ -314,11 +352,6 @@ function recoveryFixture(options: {
     executed: () => state.executed,
     published: () => state.published,
   }
-}
-
-interface ExecutionPlanStub {
-  executeAnalysis(): Promise<{ state: 'done' | 'failed'; detail: string }>
-  recoverInterruptedReview(): Promise<boolean>
 }
 
 describe('subagent recovery edge paths', () => {
@@ -689,10 +722,10 @@ describe('execution dev task turns', () => {
 
   it('treats a config without a turn cap as unlimited', async () => {
     const fixture = devFixture({
-      configTransform: (value) => ({
-        ...value,
-        agent: { ...value.agent, maxTurnSeconds: undefined },
-      }),
+      configTransform: (value) => {
+        const { maxTurnSeconds: _maxTurnSeconds, ...agent } = value.agent
+        return { ...value, agent }
+      },
     })
     const controller = new AbortController()
     controller.abort()
@@ -737,7 +770,7 @@ const REVIEW_CHECKS = [
 ] as const
 
 function agentResult(
-  request: { transcriptPath: string; phase?: string },
+  request: { transcriptPath: string; phase?: string | undefined },
   text: string,
   status: AgentRunResult['status'] = 'completed',
   reason = '',
@@ -768,7 +801,7 @@ function analysisDraft(overrides: Record<string, unknown> = {}): Record<string, 
 interface PlanFixture {
   config: ForgeLoopConfig
   reqId: string
-  calls: Array<{ phase?: string; prompt: string; transcriptPath: string }>
+  calls: Array<{ phase?: string | undefined; prompt: string; transcriptPath: string }>
   executionPlan: ExecutionPlan
 }
 
@@ -779,7 +812,7 @@ function planFixture(
     source?: string
     rawConfig?: Record<string, unknown>
     run?: (request: {
-      phase?: string
+      phase?: string | undefined
       prompt: string
       transcriptPath: string
     }) => AgentRunResult | Promise<AgentRunResult>
@@ -833,7 +866,7 @@ function planFixture(
       (() => ({
         ok: true,
         admitted: true,
-        decision: { admit: true, code: 'ok', reason: '系统准入通过', basis: { kind: 'test' } },
+        decision: { admit: true, code: 'ok', reason: '系统准入通过', basis: admissionBasis() },
       })),
     reviewPlan:
       options.reviewPlan ??
@@ -872,7 +905,7 @@ function analysisRecord(reqId: string): RequirementAnalysis & { reqId: string } 
 }
 
 function analysisReply(
-  request: { prompt: string },
+  request: { prompt: string; transcriptPath: string },
   overrides: Record<string, unknown> = {},
 ): AgentRunResult {
   return agentResult(
@@ -1193,7 +1226,12 @@ describe('execution plan settlement paths', () => {
       admit: () => ({
         ok: true,
         admitted: false,
-        decision: { admit: false, code: 'blocked', reason: '来源未登记', basis: { kind: 'test' } },
+        decision: {
+          admit: false,
+          code: 'blocked',
+          reason: '来源未登记',
+          basis: admissionBasis(false),
+        },
       }),
     })
     const outcome = await fixture.executionPlan.executeAnalysis(fixture.reqId, SIGNAL)
@@ -1662,14 +1700,15 @@ function verifyFixture(
       ? options.formalTest(request, testCalls)
       : testResult(request, { output: OUTPUT })
   }
+  const baseline = options.baseline
   const deps: VerificationPipelineDeps = {
     config: verifyConfig,
     repo,
     now: () => NOW,
     charge: () => undefined,
     runner: runner as never,
-    formalTest: formalTest as unknown as typeof runFormalTest,
-    ctx: {} as never,
+    formalTest,
+    ctx: {},
     candidateIdentity: identityOf,
     requireAuthorizedPlan: options.authorize ?? (() => ({ ok: true, value: { plan } })),
     applyDiffFile,
@@ -1683,13 +1722,17 @@ function verifyFixture(
               : [{ taskId: 'a', attempt: 1, archivedPath: '/tmp/archived' }]
           },
         }),
-    ...(options.baseline === 'absent'
-      ? {}
-      : { verificationBaseline: () => options.baseline ?? baselineReview() }),
+    ...(baseline === 'absent' ? {} : { verificationBaseline: () => baseline ?? baselineReview() }),
     ...(options.remainingRounds === null
       ? {}
       : { remainingFailureRounds: () => options.remainingRounds ?? 2 }),
-    openBlackBoxSession: async () => ({ ok: false, result: { detail: 'not used' } }),
+    openBlackBoxSession: async () => ({
+      ok: false,
+      result: { state: 'block', detail: 'not used', blocking: ['not used'] },
+    }),
+    verifyCandidateBlackBox: () => {
+      throw new Error('黑盒验证不在本夹具覆盖范围')
+    },
   }
   return {
     pipeline: new VerificationPipeline(deps),

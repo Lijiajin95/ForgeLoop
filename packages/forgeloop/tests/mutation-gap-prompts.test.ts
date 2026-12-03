@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { Requirement } from '../src/domain/requirement.js'
+import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
+import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
+import type { PlanReview, VerificationPlan } from '../src/domain/verification.js'
 import type { ProjectFacts, ProjectRequirementFact } from '../src/runtime/board.js'
+import type { MonitorSnapshot } from '../src/runtime/monitor.js'
 import {
   analysisPrompt,
   businessReviewPrompt,
@@ -19,6 +22,15 @@ import {
   verificationExecutionPrompt,
   verificationPrompt,
 } from '../src/runtime/prompts.js'
+
+function isMonitorSnapshot(value: unknown): value is MonitorSnapshot {
+  return typeof value === 'object' && value !== null
+}
+
+function snapshot(value: unknown): MonitorSnapshot {
+  if (!isMonitorSnapshot(value)) throw new Error('快照夹具必须是对象')
+  return value
+}
 
 function requirement(versions = 2): Requirement {
   return {
@@ -267,12 +279,12 @@ describe('ops prompts', () => {
   })
 
   it('renders monitor resources/actions and truncates large snapshots', () => {
-    const empty = monitorPrompt({ snapshot: {} as never, resources: [], actions: [] })
+    const empty = monitorPrompt({ snapshot: snapshot({}), resources: [], actions: [] })
     expect(empty).toContain('（没有登记资源；不要凭空创建资源。）')
     expect(empty).toContain('（没有登记处置动作；不要编造动作。）')
     expect(empty).toContain('```json\n{}\n```')
     const filled = monitorPrompt({
-      snapshot: { a: 1 } as never,
+      snapshot: snapshot({ a: 1 }),
       resources: [resource],
       actions: [
         { id: 'restart', resourceId: 'res-1', params: [] },
@@ -283,7 +295,7 @@ describe('ops prompts', () => {
     expect(filled).toContain('- restart（资源 res-1；无参数）')
     expect(filled).toContain('- scale（资源 res-1；n ∈ [1]）')
     const big = { data: 'x'.repeat(70_000) }
-    expect(monitorPrompt({ snapshot: big as never, resources: [], actions: [] })).toContain(
+    expect(monitorPrompt({ snapshot: snapshot(big), resources: [], actions: [] })).toContain(
       '…（快照已截断）',
     )
   })
@@ -355,7 +367,7 @@ describe('prompt snapshots', () => {
         checkId: 'latency',
         observations: ['观测一'],
         output: 'timeout',
-        actions: [{ id: 'restart', params: [] }],
+        actions: [{ id: 'restart', auto: false, params: [] }],
         deployments: [{ id: 'prod', requirementId: 'req-1' }],
       }),
     ).toMatchSnapshot('ops-diagnosis')
@@ -381,7 +393,7 @@ describe('prompt snapshots', () => {
     ).toMatchSnapshot('ops-interruption')
     expect(
       monitorPrompt({
-        snapshot: { a: 1 } as never,
+        snapshot: snapshot({ a: 1 }),
         resources: [{ id: 'res-1', kind: 'http', label: '接口' }],
         actions: [{ id: 'restart', resourceId: 'res-1', params: [] }],
       }),
@@ -390,10 +402,10 @@ describe('prompt snapshots', () => {
 })
 
 describe('remaining prompt snapshots', () => {
-  const analysis = {
+  const analysis: RequirementAnalysis = {
     analysisVersion: 1,
     requirementVersion: 1,
-    inputKind: 'requirement' as const,
+    inputKind: 'requirement',
     goal: '目标',
     scenarios: ['场景'],
     businessRules: ['规则'],
@@ -403,15 +415,17 @@ describe('remaining prompt snapshots', () => {
     clarifications: [],
     createdAt: '2026-11-04T00:00:00.000Z',
   }
-  const task = {
+  const task: PlannedTask = {
     taskId: 't1',
     goal: '做一件事',
     files: ['packages/forgeloop/src/a.ts'],
     acceptance: '验收',
     testCommand: ['npm', 'test'],
     dependsOn: [],
+    limits: { limitSeconds: -1, maxFailureRounds: -1 },
+    authorizationSource: 'owner',
   }
-  const plan = {
+  const plan: TaskPlan = {
     taskPlanId: 'plan-1',
     requirementId: 'req-1',
     project: 'demo',
@@ -421,8 +435,8 @@ describe('remaining prompt snapshots', () => {
     technicalSolution: { summary: '方案', approach: ['步骤'], risks: [] },
     createdAt: '2026-11-04T00:00:00.000Z',
   }
-  const planReview = {
-    verdict: 'pass' as const,
+  const planReview: PlanReview = {
+    verdict: 'pass',
     blocking: [],
     findings: ['发现'],
     summary: '结论',
@@ -430,14 +444,21 @@ describe('remaining prompt snapshots', () => {
       { scenario: '场景', acceptanceCriterion: '标准', method: '方法', required: true },
     ],
   }
-  const verificationPlan = {
+  const verificationPlan: VerificationPlan = {
     scenarios: [
       {
         scenario: '场景',
         acceptanceCriterion: '标准',
         method: '方法',
         required: true,
-        checks: [{ label: 'check', argv: ['node', '-e', 'exit 0'], expectedOutput: 'ok' }],
+        checks: [
+          {
+            label: 'check',
+            argv: ['node', '-e', 'exit 0'],
+            expectedOutput: 'ok',
+            expectFailure: false,
+          },
+        ],
       },
     ],
   }
@@ -474,7 +495,7 @@ describe('remaining prompt snapshots', () => {
       }),
     ).not.toContain('候选 diff：')
     expect(
-      devPrompt({ requirement: requirement(1), plan, task: task as never, workdir: '/tmp/ws' }),
+      devPrompt({ requirement: requirement(1), plan, task, workdir: '/tmp/ws' }),
     ).toMatchSnapshot('dev')
     expect(
       orchestratorPrompt({ requirement: requirement(1), analysis, sessions: [] }),
@@ -501,15 +522,15 @@ describe('remaining prompt snapshots', () => {
     expect(
       devSessionSummaryPrompt({
         requirement: requirement(1),
-        plan: plan as never,
+        plan,
         outcome: '完成',
       }),
     ).toMatchSnapshot('dev-summary-plan')
     expect(
       reviewPrompt({
         requirement: requirement(1),
-        plan: plan as never,
-        task: task as never,
+        plan,
+        task,
         diff: 'diff',
         changedFiles: [],
         diffPath: '/tmp/diff',
@@ -526,7 +547,7 @@ describe('remaining prompt snapshots', () => {
       businessReviewPrompt({
         requirement: requirement(1),
         analysis,
-        plan: plan as never,
+        plan,
         candidateSha256: 'c'.repeat(64),
         commands: [],
       }),

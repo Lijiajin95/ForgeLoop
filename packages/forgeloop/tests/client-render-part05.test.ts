@@ -89,10 +89,14 @@ function textOf(node: unknown): string {
   return textOf(node.children)
 }
 
+function isHandler(value: unknown): value is () => unknown {
+  return typeof value === 'function'
+}
+
 function click(button: VNode | undefined): unknown {
   if (!button) throw new Error('缺少按钮')
   const onClick = button.props['onClick']
-  if (typeof onClick !== 'function') throw new Error('按钮不可点击')
+  if (!isHandler(onClick)) throw new Error('按钮不可点击')
   return onClick()
 }
 

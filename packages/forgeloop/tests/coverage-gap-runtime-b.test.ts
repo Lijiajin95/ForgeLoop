@@ -33,6 +33,7 @@ import type {
   AgentSession,
 } from '../src/runtime/agent-runner.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
+import type { BusinessPoint } from '../src/domain/spec.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 
 const PROJECT = 'forgeloop'
@@ -510,8 +511,8 @@ describe('reliability dashboard window facts', () => {
     })
     repository.recordFailureRound('req-prev', {
       roundId: 'round-4',
-      stage: 'deployment',
-      summary: '上次上线失败',
+      stage: 'user_acceptance',
+      summary: '上次验收失败',
       occurredAt: '2026-09-20T00:00:00.000Z',
     })
   }
@@ -522,7 +523,7 @@ describe('reliability dashboard window facts', () => {
       project: PROJECT,
       projectPath: dir,
       now: () => NOW_DATE,
-      currentHead: () => null,
+      currentHead: async () => null,
     })
   }
 
@@ -551,7 +552,7 @@ describe('reliability dashboard window facts', () => {
     expect(report.failureStages).toEqual([
       { stage: 'verification', current: 2, previous: 0 },
       { stage: 'formal_test', current: 1, previous: 0 },
-      { stage: 'deployment', current: 0, previous: 1 },
+      { stage: 'user_acceptance', current: 0, previous: 1 },
     ])
   })
 
@@ -571,6 +572,19 @@ describe('reliability dashboard window facts', () => {
   })
 })
 
+function businessPointOf(id: string): BusinessPoint {
+  return {
+    id,
+    basis: 'user_requirement',
+    source: '用户原文',
+    actor: '店长',
+    trigger: '打开列表',
+    behavior: '按状态筛选',
+    rules: ['只有店长可以筛选'],
+    exceptions: { status: 'assessed', items: ['支付回调延迟时订单保持待确认'], reason: '' },
+  }
+}
+
 function analysisOf(reqId: string, version: number): RequirementAnalysis & { reqId: string } {
   return {
     reqId,
@@ -580,18 +594,7 @@ function analysisOf(reqId: string, version: number): RequirementAnalysis & { req
     scenarios: ['场景'],
     acceptanceCriteria: ['验收'],
     clarifications: [],
-    businessPoints: [
-      {
-        id: 'BP-1',
-        basis: 'user_requirement',
-        source: '用户原文',
-        actor: '店长',
-        trigger: '打开列表',
-        behavior: '按状态筛选',
-        rules: ['只有店长可以筛选'],
-        exceptions: { status: 'assessed', items: ['支付回调延迟时订单保持待确认'], reason: '' },
-      },
-    ],
+    businessPoints: [businessPointOf('BP-1')],
     acceptanceItems: [
       {
         id: 'AC-1',
@@ -717,7 +720,7 @@ describe('requirement detail extras', () => {
       goal: '修订后的目标',
       businessPoints: [
         ...(second.businessPoints ?? []),
-        { ...(second.businessPoints?.[0] as never), id: 'BP-2' },
+        { ...businessPointOf('BP-1'), id: 'BP-2' },
       ],
     })
 
@@ -1034,11 +1037,12 @@ describe('session surface disposal', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
-    const unprintable = {
-      toString() {
+    class UnprintableError extends Error {
+      override toString(): string {
         throw new Error('unprintable preset failure')
-      },
+      }
     }
+    const unprintable = new UnprintableError()
     const surface = installSessionSurface(
       {
         on: () => () => undefined,
@@ -1125,7 +1129,7 @@ describe('session recovery publishing', () => {
 
     await publishRecoveredAnalysis(
       ctx,
-      runtime as never,
+      runtime,
       { reqId: 'req-failed', source: 'dsh-session:session-parent:msg-2' } as never,
       { state: 'failed', detail: '分析失败' },
     )
@@ -1135,7 +1139,7 @@ describe('session recovery publishing', () => {
 
     await publishRecoveredAnalysis(
       ctx,
-      runtime as never,
+      runtime,
       { reqId: 'req-no-parent', source: 'test' } as never,
       { state: 'failed', detail: '分析失败' },
     )
@@ -1153,7 +1157,7 @@ describe('session recovery publishing', () => {
 
     await publishRecoveredAnalysis(
       ctx,
-      { repo: { latestAnalysis: () => null }, now: () => NOW } as never,
+      { repo: { latestAnalysis: () => null }, now: () => NOW },
       { reqId: 'req-done-empty', source: 'dsh-session:session-parent:msg-3' } as never,
       { state: 'done', detail: '分析完成' },
     )

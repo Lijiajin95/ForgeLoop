@@ -9,6 +9,7 @@ import { Repository } from '../src/records/repository.js'
 import { ExecutionDev, type ExecutionDevDeps } from '../src/runtime/execution-dev.js'
 import { integrateCandidate } from '../src/runtime/integration.js'
 import { sha256OfText } from '../src/domain/delivery.js'
+import { parseJsonObject } from '../src/domain/json.js'
 import type { AgentRunResult, AgentSession, AgentTurnRequest } from '../src/runtime/agent-runner.js'
 import type { Requirement } from '../src/domain/requirement.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
@@ -120,7 +121,7 @@ function executionDev(
     existingPackages: () => [],
     ctx: {},
     authorizedPlan: (plan) => plan,
-    applyDiffFile: () => ({ ok: true, detail: '' }),
+    applyDiffFile: async () => ({ ok: true, detail: '' }),
     ...overrides,
   })
 }
@@ -352,6 +353,7 @@ function developTask(
     workspace: fixture.workspace,
     session,
     authorizationSource: 'test-grant',
+    inputKind: 'requirement',
     signal,
   })
 }
@@ -486,7 +488,7 @@ describe('execution-dev delivered artifact restore', () => {
     const repo = newRepo(root)
     const calls: Array<{ workspace: string; diffPath: string; label: string; suffix: string }> = []
     const dev = executionDev(configFor(root, project), repo, {
-      applyDiffFile: (workspace, diffPath, label, suffix) => {
+      applyDiffFile: async (workspace, diffPath, label, suffix) => {
         calls.push({ workspace, diffPath, label, suffix })
         return applyGitDiff(workspace, diffPath)
       },
@@ -533,7 +535,7 @@ describe('execution-dev delivered artifact restore', () => {
     const repo = newRepo(root)
     const calls: string[] = []
     const dev = executionDev(configFor(root, project), repo, {
-      applyDiffFile: (workspace, diffPath, label) => {
+      applyDiffFile: async (workspace, diffPath, label) => {
         calls.push(label)
         return applyGitDiff(workspace, diffPath)
       },
@@ -593,7 +595,7 @@ describe('execution-dev delivered artifact restore', () => {
     await initRepo(project, { 'README.md': 'base\n' })
     const repo = newRepo(root)
     const dev = executionDev(configFor(root, project), repo, {
-      applyDiffFile: () => ({ ok: false, detail: 'patch does not apply' }),
+      applyDiffFile: async () => ({ ok: false, detail: 'patch does not apply' }),
     })
     const workspace = join(root, 'workspace')
     const prepared = await dev.prepareDevWorkspace(workspace)
@@ -656,7 +658,9 @@ describe('execution-dev task turns', () => {
     expect(aborted.calls.map((call) => call.transcriptPath)).toEqual([
       expect.stringMatching(/[\\/]attempts[\\/]a1-\d+[\\/]dev\.jsonl$/),
     ])
-    const checkpoint = JSON.parse(readFileSync(join(checkpointDir, 'checkpoint-a1.json'), 'utf8'))
+    const checkpoint = parseJsonObject(
+      readFileSync(join(checkpointDir, 'checkpoint-a1.json'), 'utf8'),
+    )
     expect(checkpoint).toMatchObject({
       taskId: 't1',
       attempt: 1,
@@ -664,7 +668,7 @@ describe('execution-dev task turns', () => {
       detail: '宿主停止',
       changedFiles: ['src/a.ts'],
     })
-    expect(checkpoint.diffSha256).toBe(sha256OfText(readFileSync(checkpointDiff, 'utf8')))
+    expect(checkpoint['diffSha256']).toBe(sha256OfText(readFileSync(checkpointDiff, 'utf8')))
     expect(interrupted.repo.taskRuns(REQ_ID, 1)[0]).toMatchObject({
       state: 'blocked',
       reason: abortedOutcome.reason,
@@ -720,8 +724,8 @@ describe('execution-dev task turns', () => {
       cwd: fixture.workspace,
       argv: fixture.task.testCommand,
       timeoutMs: 25_000,
-      logPath: expect.stringMatching(/[\\/]attempts[\\/]a2-\d+[\\/]formal-test\.log$/),
     })
+    expect(formalTest.calls[0]?.logPath).toMatch(/[\\/]attempts[\\/]a2-\d+[\\/]formal-test\.log$/)
     expect(fixture.repo.taskRuns(REQ_ID, 1)).toEqual([
       expect.objectContaining({ taskId: 't1', state: 'delivered', reason: '' }),
     ])
@@ -744,7 +748,7 @@ describe('execution-dev task turns', () => {
     expect(artifact.candidateSha256).toBe(
       sha256OfText(readFileSync(evidence.candidatePath, 'utf8')),
     )
-    const review = JSON.parse(readFileSync(evidence.reviewPath, 'utf8'))
+    const review = parseJsonObject(readFileSync(evidence.reviewPath, 'utf8'))
     expect(review).toMatchObject({
       kind: 'self-check',
       taskId: 't1',
@@ -797,8 +801,8 @@ describe('execution-dev task turns', () => {
       cwd: fixture.workspace,
       argv: fixture.task.testCommand,
       timeoutMs: 25_000,
-      logPath: expect.stringMatching(/[\\/]attempts[\\/]a1-\d+[\\/]formal-test\.log$/),
     })
+    expect(formalTest.calls[0]?.logPath).toMatch(/[\\/]attempts[\\/]a1-\d+[\\/]formal-test\.log$/)
     expect(session.calls).toHaveLength(2)
     expect(session.calls[1]?.prompt).toContain('研发自验未通过（退出码 1）')
     expect(session.calls[1]?.prompt).toContain('assertion failed: expected 1 got 2')
@@ -1043,8 +1047,8 @@ describe('candidate integration failure branches', () => {
   })
 
   it('undoes the staged candidate when commit creation fails and only bypasses a missing pre-commit config', async () => {
-    const previousAllowNoConfig = process.env.PRE_COMMIT_ALLOW_NO_CONFIG
-    delete process.env.PRE_COMMIT_ALLOW_NO_CONFIG
+    const previousAllowNoConfig = process.env['PRE_COMMIT_ALLOW_NO_CONFIG']
+    delete process.env['PRE_COMMIT_ALLOW_NO_CONFIG']
     const project = await makeProject()
     const candidate = await candidateFor(project.dir)
     const evidence = tempDir('forgeloop-gap-integration-evidence-')
@@ -1102,7 +1106,7 @@ describe('candidate integration failure branches', () => {
     expect(readFileSync(configuredEnv, 'utf8')).toBe('')
     expect(await git(configuredDir, ['log', '-1', '--pretty=%s'])).toBe('feat: test candidate')
     if (previousAllowNoConfig !== undefined) {
-      process.env.PRE_COMMIT_ALLOW_NO_CONFIG = previousAllowNoConfig
+      process.env['PRE_COMMIT_ALLOW_NO_CONFIG'] = previousAllowNoConfig
     }
   })
 

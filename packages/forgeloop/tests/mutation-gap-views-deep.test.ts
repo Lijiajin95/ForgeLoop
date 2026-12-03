@@ -148,6 +148,8 @@ const structuredAnalysis: RequirementAnalysis = {
       source: '现有记录',
       impact: '筛选实现',
       needsConfirmation: true,
+      testMethod: '运行筛选命令并比对状态字段',
+      successThreshold: '筛选结果与状态下一致',
     },
     {
       id: 'AS-2',
@@ -156,6 +158,8 @@ const structuredAnalysis: RequirementAnalysis = {
       source: 'docs/a.md',
       impact: '无',
       needsConfirmation: false,
+      testMethod: '对照文档核对默认排序',
+      successThreshold: '排序与文档说明一致',
     },
   ],
 }
@@ -183,7 +187,7 @@ const planWithSolution: TaskPlan = {
   tasks: [
     promptTask('core'),
     promptTask('ui', { dependsOn: ['core'] }),
-    promptTask('verify', { dependsOn: ['core'], files: [], verification: true }),
+    promptTask('verify', { dependsOn: ['core'], files: [] }),
   ],
   technicalSolution: {
     summary: '先改运行时再补界面',
@@ -304,8 +308,18 @@ describe('prompt builders: full-string branches', () => {
               method: '方法一',
               required: true,
               checks: [
-                { label: 'check-1', argv: ['node', '-e', '0'], expectedOutput: 'ok' },
-                { label: 'check-2', argv: ['node', '-e', '1'], expectedOutput: '' },
+                {
+                  label: 'check-1',
+                  argv: ['node', '-e', '0'],
+                  expectedOutput: 'ok',
+                  expectFailure: false,
+                },
+                {
+                  label: 'check-2',
+                  argv: ['node', '-e', '1'],
+                  expectedOutput: '',
+                  expectFailure: false,
+                },
               ],
             },
             {
@@ -313,7 +327,14 @@ describe('prompt builders: full-string branches', () => {
               acceptanceCriterion: '标准二',
               method: '方法二',
               required: false,
-              checks: [{ label: 'check-3', argv: ['npm', 'test'], expectedOutput: '' }],
+              checks: [
+                {
+                  label: 'check-3',
+                  argv: ['npm', 'test'],
+                  expectedOutput: '',
+                  expectFailure: false,
+                },
+              ],
             },
           ],
         },
@@ -334,7 +355,14 @@ describe('prompt builders: full-string branches', () => {
               acceptanceCriterion: '只显示匹配项',
               method: '运行筛选命令',
               required: true,
-              checks: [{ label: 'check-1', argv: ['node', '-e', '0'], expectedOutput: 'ok' }],
+              checks: [
+                {
+                  label: 'check-1',
+                  argv: ['node', '-e', '0'],
+                  expectedOutput: 'ok',
+                  expectFailure: false,
+                },
+              ],
             },
           ],
         },
@@ -441,8 +469,8 @@ describe('prompt builders: full-string branches', () => {
         observations: ['连续三次超时', 'CPU 正常'],
         output: 'timeout\nretry',
         actions: [
-          { id: 'restart', params: [] },
-          { id: 'scale', params: [{ name: 'replicas', values: ['2', '3'] }] },
+          { id: 'restart', auto: false, params: [] },
+          { id: 'scale', auto: false, params: [{ name: 'replicas', values: ['2', '3'] }] },
         ],
         deployments: [
           { id: 'prod', requirementId: 'req-1' },
@@ -713,9 +741,28 @@ function writeEvidenceFiles(
   return dir
 }
 
-function dataOf(result: OperationResult): Record<string, any> {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function recordOf(value: unknown, label: string): Record<string, unknown> {
+  if (!isRecord(value)) throw new Error(`${label} 不是对象`)
+  return value
+}
+
+function listOf(value: unknown, label: string): readonly unknown[] {
+  if (!Array.isArray(value)) throw new Error(`${label} 不是数组`)
+  return value
+}
+
+function textOf(value: unknown, label: string): string {
+  if (typeof value !== 'string') throw new Error(`${label} 不是字符串`)
+  return value
+}
+
+function dataOf(result: OperationResult): Record<string, unknown> {
   expect(result.ok).toBe(true)
-  return result.data as Record<string, any>
+  return recordOf(result.data, '结果数据')
 }
 
 function seedTaskPlan(): { requirement: Requirement; plan: TaskPlan } {
@@ -881,7 +928,10 @@ describe('requirement views on real records', () => {
       verifiedAt: '2026-11-03T02:00:00.000Z',
     })
     const base = { reqId: 'req-1', plan, artifacts: [] }
-    const same = verificationView(repo, () => 'sha-a', base) as Record<string, any>
+    const same = recordOf(
+      verificationView(repo, () => 'sha-a', base),
+      '验证视图',
+    )
     expect(same).toMatchObject({
       verdict: 'block',
       summary: '',
@@ -891,17 +941,23 @@ describe('requirement views on real records', () => {
       candidateSha256: 'sha-a',
       fresh: true,
     })
-    expect((verificationView(repo, () => 'sha-b', base) as Record<string, any>).fresh).toBe(false)
     expect(
-      (
+      recordOf(
+        verificationView(repo, () => 'sha-b', base),
+        '验证视图',
+      )['fresh'],
+    ).toBe(false)
+    expect(
+      recordOf(
         verificationView(
           repo,
           () => {
             throw new Error('identity unavailable')
           },
           base,
-        ) as Record<string, any>
-      ).fresh,
+        ),
+        '验证视图',
+      )['fresh'],
     ).toBe(false)
   })
 
@@ -987,24 +1043,27 @@ describe('requirement views on real records', () => {
       now: '2026-11-02T07:20:00.000Z',
     })
 
-    const view = buildRequirementView(repo, {
-      requirement,
-      candidateIdentityOf: () => 'cand-t2',
-      requestView: (request) => ({
-        requestId: request.requestId,
-        action: request.action,
-        state: request.state,
+    const view = recordOf(
+      buildRequirementView(repo, {
+        requirement,
+        candidateIdentityOf: () => 'cand-t2',
+        requestView: (request) => ({
+          requestId: request.requestId,
+          action: request.action,
+          state: request.state,
+        }),
       }),
-    }) as Record<string, any>
+      '需求视图',
+    )
 
-    expect(view.reqId).toBe('req-1')
-    expect(view.project).toBe('demo')
-    expect(view.status).toBe('analysis_pending')
-    expect(view.blockedReason).toBe('')
-    expect(view.source).toBe('test')
-    expect(view.submittedBy).toBe('owner')
-    expect(view.createdAt).toBe('2026-11-01T00:00:00.000Z')
-    expect(view.versions).toEqual([
+    expect(view['reqId']).toBe('req-1')
+    expect(view['project']).toBe('demo')
+    expect(view['status']).toBe('analysis_pending')
+    expect(view['blockedReason']).toBe('')
+    expect(view['source']).toBe('test')
+    expect(view['submittedBy']).toBe('owner')
+    expect(view['createdAt']).toBe('2026-11-01T00:00:00.000Z')
+    expect(view['versions']).toEqual([
       {
         version: 1,
         text: '需求 req-1：给看板加过滤',
@@ -1012,8 +1071,8 @@ describe('requirement views on real records', () => {
         revisedBy: 'owner',
       },
     ])
-    expect(view.analysis).toMatchObject({ analysisVersion: 1, goal: '看板可过滤' })
-    expect(view.plans).toEqual([
+    expect(view['analysis']).toMatchObject({ analysisVersion: 1, goal: '看板可过滤' })
+    expect(view['plans']).toEqual([
       {
         planVersion: 1,
         requirementVersion: 1,
@@ -1027,19 +1086,19 @@ describe('requirement views on real records', () => {
         createdAt: '2026-11-02T00:00:00.000Z',
       },
     ])
-    expect(view.approval).toEqual({
+    expect(view['approval']).toEqual({
       planVersion: 2,
       approvedBy: 'owner',
       approvedAt: '2026-11-02T00:00:00.000Z',
     })
-    expect(view.planReview).toBeNull()
-    expect(view.verification).toBeNull()
-    expect(view.candidate).toMatchObject({ planVersion: 2, sha256: 'cand-t2' })
-    expect(view.delivered).toEqual(['t2'])
-    expect(view.runs).toEqual([{ taskId: 't2', state: 'running', reason: '正在实现' }])
-    expect(view.failureRounds).toBe(2)
-    expect(view.grants).toBe(2)
-    expect(view.failureRoundDetails).toEqual([
+    expect(view['planReview']).toBeNull()
+    expect(view['verification']).toBeNull()
+    expect(view['candidate']).toMatchObject({ planVersion: 2, sha256: 'cand-t2' })
+    expect(view['delivered']).toEqual(['t2'])
+    expect(view['runs']).toEqual([{ taskId: 't2', state: 'running', reason: '正在实现' }])
+    expect(view['failureRounds']).toBe(2)
+    expect(view['grants']).toBe(2)
+    expect(view['failureRoundDetails']).toEqual([
       {
         roundId: 't2-formal-1',
         stage: 'formal_test',
@@ -1054,38 +1113,46 @@ describe('requirement views on real records', () => {
         occurredAt: '2026-11-02T05:00:00.000Z',
       },
     ])
-    expect(view.grantQuota).toEqual({ grants: 2, used: 2, remaining: 4 })
-    expect(view.pendingRequests).toEqual([{ requestId: 'sr-2', action: 'stop', state: 'pending' }])
+    expect(view['grantQuota']).toEqual({ grants: 2, used: 2, remaining: 4 })
+    expect(view['pendingRequests']).toEqual([
+      { requestId: 'sr-2', action: 'stop', state: 'pending' },
+    ])
   })
 
   it('defaults an unplanned requirement and honours the remaining-rounds hook', () => {
     const requirement = submitRequirement()
-    const view = buildRequirementView(repo, {
-      requirement,
-      candidateIdentityOf: () => '',
-      requestView: () => ({}),
-      remainingFailureRounds: () => Number.POSITIVE_INFINITY,
-    }) as Record<string, any>
-    expect(view.plans).toEqual([])
-    expect(view.approval).toBeNull()
-    expect(view.planReview).toBeNull()
-    expect(view.verification).toBeNull()
-    expect(view.candidate).toBeNull()
-    expect(view.delivered).toEqual([])
-    expect(view.runs).toEqual([])
-    expect(view.failureRounds).toBe(0)
-    expect(view.grants).toBe(1)
-    expect(view.failureRoundDetails).toEqual([])
-    expect(view.grantQuota).toEqual({ grants: 1, used: 0, remaining: null })
-    expect(view.pendingRequests).toEqual([])
+    const view = recordOf(
+      buildRequirementView(repo, {
+        requirement,
+        candidateIdentityOf: () => '',
+        requestView: () => ({}),
+        remainingFailureRounds: () => Number.POSITIVE_INFINITY,
+      }),
+      '需求视图',
+    )
+    expect(view['plans']).toEqual([])
+    expect(view['approval']).toBeNull()
+    expect(view['planReview']).toBeNull()
+    expect(view['verification']).toBeNull()
+    expect(view['candidate']).toBeNull()
+    expect(view['delivered']).toEqual([])
+    expect(view['runs']).toEqual([])
+    expect(view['failureRounds']).toBe(0)
+    expect(view['grants']).toBe(1)
+    expect(view['failureRoundDetails']).toEqual([])
+    expect(view['grantQuota']).toEqual({ grants: 1, used: 0, remaining: null })
+    expect(view['pendingRequests']).toEqual([])
 
-    const finite = buildRequirementView(repo, {
-      requirement,
-      candidateIdentityOf: () => '',
-      requestView: () => ({}),
-      remainingFailureRounds: () => 5,
-    }) as Record<string, any>
-    expect(finite.grantQuota).toEqual({ grants: 1, used: 0, remaining: 5 })
+    const finite = recordOf(
+      buildRequirementView(repo, {
+        requirement,
+        candidateIdentityOf: () => '',
+        requestView: () => ({}),
+        remainingFailureRounds: () => 5,
+      }),
+      '需求视图',
+    )
+    expect(finite['grantQuota']).toEqual({ grants: 1, used: 0, remaining: 5 })
   })
 
   it('classifies delivery progress by delivered first and then run state', () => {
@@ -1326,14 +1393,14 @@ describe('task views on real records and evidence files', () => {
     })
 
     const data = dataOf(views().taskDetail('req-1', 't1'))
-    expect(data.planVersion).toBe(1)
-    expect(data.generatedAt).toBe('2026-11-05T00:00:00.000Z')
-    expect(data.requirement).toEqual({
+    expect(data['planVersion']).toBe(1)
+    expect(data['generatedAt']).toBe('2026-11-05T00:00:00.000Z')
+    expect(data['requirement']).toEqual({
       status: 'analysis_pending',
       blockedReason: '',
       stopRequested: true,
     })
-    expect(data.task).toEqual({
+    expect(data['task']).toEqual({
       taskId: 't1',
       goal: '实现 t1',
       files: ['packages/forgeloop/src/t1.ts'],
@@ -1341,10 +1408,10 @@ describe('task views on real records and evidence files', () => {
       testCommand: ['node', '-e', 'process.exit(0)'],
       dependsOn: [],
     })
-    expect(data.run.state).toBe('failed')
-    expect(data.artifact.candidateSha256).toBe('cand-1')
-    expect(data.evidence.devSession).toBe('sess-dev')
-    expect(data.activity).toEqual([
+    expect(recordOf(data['run'], '运行记录')['state']).toBe('failed')
+    expect(recordOf(data['artifact'], '候选制品')['candidateSha256']).toBe('cand-1')
+    expect(recordOf(data['evidence'], '证据')['devSession']).toBe('sess-dev')
+    expect(data['activity']).toEqual([
       { type: 'turn/start', at: '2026-11-04T00:00:00.000Z', summary: '回合开始' },
       {
         type: 'assistant/message',
@@ -1354,21 +1421,21 @@ describe('task views on real records and evidence files', () => {
       { type: 'tool/call', at: '2026-11-04T00:00:02.000Z', summary: '调用 bash: {"command":"ls"}' },
       { type: 'tool/result', at: '2026-11-04T00:00:03.000Z', summary: '工具返回结果' },
     ])
-    expect(data.activityTotal).toBe(4)
-    expect(data.activityTruncated).toBe(false)
-    expect(data.review).toEqual({ verdict: 'block', blocking: ['需要补测试'], summary: '阻断' })
-    expect(data.reviewPath).toBe(join(evidencePath('req-1', 1, 't1'), 'review.json'))
-    expect(data.testLogPath).toBe(join(evidencePath('req-1', 1, 't1'), 'formal-test.log'))
-    expect(data.testLogBytes).toBe(Buffer.byteLength(longLog, 'utf8'))
-    expect(data.testLogTail).toHaveLength(4000)
-    expect(data.testLogTail.endsWith('TAIL-MARKER')).toBe(true)
-    expect(data.testLogTruncated).toBe(true)
-    expect(data.testExitCode).toBe(1)
-    expect(data.testStartedAt).toBe('2026-11-04T00:00:00.000Z')
-    expect(data.testDurationMs).toBe(1234)
-    expect(data.testTimedOut).toBe(false)
-    expect(data.testAborted).toBe(false)
-    expect(data.failureRounds).toEqual([
+    expect(data['activityTotal']).toBe(4)
+    expect(data['activityTruncated']).toBe(false)
+    expect(data['review']).toEqual({ verdict: 'block', blocking: ['需要补测试'], summary: '阻断' })
+    expect(data['reviewPath']).toBe(join(evidencePath('req-1', 1, 't1'), 'review.json'))
+    expect(data['testLogPath']).toBe(join(evidencePath('req-1', 1, 't1'), 'formal-test.log'))
+    expect(data['testLogBytes']).toBe(Buffer.byteLength(longLog, 'utf8'))
+    expect(data['testLogTail']).toHaveLength(4000)
+    expect(textOf(data['testLogTail'], '测试日志尾部').endsWith('TAIL-MARKER')).toBe(true)
+    expect(data['testLogTruncated']).toBe(true)
+    expect(data['testExitCode']).toBe(1)
+    expect(data['testStartedAt']).toBe('2026-11-04T00:00:00.000Z')
+    expect(data['testDurationMs']).toBe(1234)
+    expect(data['testTimedOut']).toBe(false)
+    expect(data['testAborted']).toBe(false)
+    expect(data['failureRounds']).toEqual([
       {
         roundId: 't1-formal-1',
         stage: 'formal_test',
@@ -1376,10 +1443,10 @@ describe('task views on real records and evidence files', () => {
         occurredAt: '2026-11-04T00:50:00.000Z',
       },
     ])
-    expect(data.remainingRounds).toBe(1)
-    expect(data.activeRequests).toBe(1)
-    expect(data.waitingForInput).toBe(false)
-    expect(data.advice).toEqual({
+    expect(data['remainingRounds']).toBe(1)
+    expect(data['activeRequests']).toBe(1)
+    expect(data['waitingForInput']).toBe(false)
+    expect(data['advice']).toEqual({
       cause: '正式测试失败。',
       scope: [],
       actions: [
@@ -1387,7 +1454,7 @@ describe('task views on real records and evidence files', () => {
         '重试保留既有失败轮次与证据，不会清零；不要修改测试来绕过检查。',
       ],
     })
-    expect(data.retry).toEqual({ allowed: false, reason: '任务尚未失败或未到可重试状态' })
+    expect(data['retry']).toEqual({ allowed: false, reason: '任务尚未失败或未到可重试状态' })
   })
 
   it('marks a waiting task, allows retry and falls back to pending without records', () => {
@@ -1420,15 +1487,15 @@ describe('task views on real records and evidence files', () => {
       }),
     }).taskDetail('req-1', 't1')
     const data = dataOf(allowed)
-    expect(data.waitingForInput).toBe(true)
-    expect(data.remainingRounds).toBe(0)
-    expect(data.retry).toEqual({ allowed: true, reason: '' })
-    expect(data.activity).toEqual([])
-    expect(data.activityTotal).toBe(0)
-    expect(data.testLogBytes).toBe(0)
-    expect(data.testExitCode).toBeNull()
-    expect(data.review).toBeNull()
-    expect(data.advice).toBeNull()
+    expect(data['waitingForInput']).toBe(true)
+    expect(data['remainingRounds']).toBe(0)
+    expect(data['retry']).toEqual({ allowed: true, reason: '' })
+    expect(data['activity']).toEqual([])
+    expect(data['activityTotal']).toBe(0)
+    expect(data['testLogBytes']).toBe(0)
+    expect(data['testExitCode']).toBeNull()
+    expect(data['review']).toBeNull()
+    expect(data['advice']).toBeNull()
 
     repo.recordTaskPlan(viewPlan(2, [viewTask('t2')]))
     repo.recordTaskArtifact({
@@ -1444,10 +1511,10 @@ describe('task views on real records and evidence files', () => {
       baselineCommit: '',
     })
     const delivered = dataOf(views().taskDetail('req-1', 't2'))
-    expect(delivered.run).toBeNull()
-    expect(delivered.artifact.taskId).toBe('t2')
-    expect(delivered.advice).toBeNull()
-    expect(delivered.requirement.stopRequested).toBe(false)
+    expect(delivered['run']).toBeNull()
+    expect(recordOf(delivered['artifact'], '候选制品')['taskId']).toBe('t2')
+    expect(delivered['advice']).toBeNull()
+    expect(recordOf(delivered['requirement'], '需求')['stopRequested']).toBe(false)
   })
 
   it('reports execution lookup errors with stable text', () => {
@@ -1550,47 +1617,64 @@ describe('task views on real records and evidence files', () => {
     })
     const data = dataOf(outcome)
     expect(outcome.message).toBe('任务 t1 执行过程')
-    expect(data.task).toMatchObject({ taskId: 't1', planVersion: 1 })
-    expect(data.requirement).toEqual({ version: 1, status: 'analysis_pending', blockedReason: '' })
-    expect(data.session).toEqual({
+    expect(data['task']).toMatchObject({ taskId: 't1', planVersion: 1 })
+    expect(data['requirement']).toEqual({
+      version: 1,
+      status: 'analysis_pending',
+      blockedReason: '',
+    })
+    expect(data['session']).toEqual({
       dev: 'sess-dev',
       review: 'sess-review',
       jumpAvailable: false,
       note: '当前 Web 接缝没有可公开的 DSH 原始会话跳转地址；只展示已记录身份与证据。',
     })
-    expect(data.total).toBe(4)
-    expect(data.offset).toBe(1)
-    expect(data.limit).toBe(2)
-    expect(data.truncated).toBe(true)
-    expect(data.events).toHaveLength(2)
-    expect(data.events[0]).toMatchObject({ kind: 'message', title: '公开消息', text: '开始实现' })
-    expect(data.stepCount).toBe(1)
-    expect(data.startedAt).toBe('2026-11-04T00:00:00.000Z')
-    expect(data.lastActivity).toBe('2026-11-04T00:00:05.000Z')
-    expect(data.reason).toBe('')
-    expect(data.review).toEqual({ verdict: 'pass', blocking: [], summary: '通过' })
-    expect(data.test).toMatchObject({
+    expect(data['total']).toBe(4)
+    expect(data['offset']).toBe(1)
+    expect(data['limit']).toBe(2)
+    expect(data['truncated']).toBe(true)
+    expect(data['events']).toHaveLength(2)
+    expect(listOf(data['events'], '事件')[0]).toMatchObject({
+      kind: 'message',
+      title: '公开消息',
+      text: '开始实现',
+    })
+    expect(data['stepCount']).toBe(1)
+    expect(data['startedAt']).toBe('2026-11-04T00:00:00.000Z')
+    expect(data['lastActivity']).toBe('2026-11-04T00:00:05.000Z')
+    expect(data['reason']).toBe('')
+    expect(data['review']).toEqual({ verdict: 'pass', blocking: [], summary: '通过' })
+    expect(data['test']).toMatchObject({
       available: true,
       bytes: Buffer.byteLength(longLog, 'utf8'),
       exitCode: 0,
       truncated: true,
     })
-    expect(data.attempts[0]).toMatchObject({
+    expect(listOf(data['attempts'], '尝试')[0]).toMatchObject({
       attemptId: 'session:sess-dev',
       state: 'running',
       available: true,
       eventTotal: 4,
       reason: '',
     })
-    expect(data.stages[0]).toMatchObject({ id: 'dev', state: 'running', total: 4, stepCount: 1 })
-    expect(data.stages[1]).toMatchObject({
+    expect(listOf(data['stages'], '阶段')[0]).toMatchObject({
+      id: 'dev',
+      state: 'running',
+      total: 4,
+      stepCount: 1,
+    })
+    expect(listOf(data['stages'], '阶段')[1]).toMatchObject({
       id: 'review',
       available: true,
       verdict: 'pass',
       sessionId: 'sess-review',
     })
-    expect(data.stages[2]).toMatchObject({ id: 'formal_test', available: true, exitCode: 0 })
-    expect(data.stages[3]).toMatchObject({ id: 'delivery', delivered: true })
+    expect(listOf(data['stages'], '阶段')[2]).toMatchObject({
+      id: 'formal_test',
+      available: true,
+      exitCode: 0,
+    })
+    expect(listOf(data['stages'], '阶段')[3]).toMatchObject({ id: 'delivery', delivered: true })
   })
 
   it('states when no execution record exists and keeps only this task failure rounds', () => {
@@ -1627,28 +1711,32 @@ describe('task views on real records and evidence files', () => {
     const data = dataOf(
       views().taskExecution({ reqId: 'req-1', taskId: 't1', planVersion: plan.planVersion }),
     )
-    expect(data.reason).toBe('没有找到该任务的执行记录')
-    expect(data.session.dev).toBe('')
-    expect(data.events).toEqual([])
-    expect(data.total).toBe(0)
-    expect(data.truncated).toBe(false)
-    expect(data.test.available).toBe(false)
-    expect(data.attempts).toHaveLength(2)
-    expect(data.attempts[0]).toMatchObject({
+    expect(data['reason']).toBe('没有找到该任务的执行记录')
+    expect(recordOf(data['session'], '会话')['dev']).toBe('')
+    expect(data['events']).toEqual([])
+    expect(data['total']).toBe(0)
+    expect(data['truncated']).toBe(false)
+    expect(recordOf(data['test'], '测试')['available']).toBe(false)
+    expect(data['attempts']).toHaveLength(2)
+    expect(listOf(data['attempts'], '尝试')[0]).toMatchObject({
       attemptId: 'recent-recording',
       state: 'pending',
       available: false,
       reason: '没有找到该任务的执行记录文件 dev.jsonl',
     })
-    expect(data.attempts[1]).toMatchObject({
+    expect(listOf(data['attempts'], '尝试')[1]).toMatchObject({
       attemptId: 'round:t1-formal-1',
       state: 'failed',
       stage: 'formal_test',
       summary: '测试失败',
       reason: '历史失败轮次只保留摘要；该次独立执行记录未单独保留，不能伪造会话事件',
     })
-    expect(data.stages[1]).toMatchObject({ id: 'review', available: true, verdict: 'block' })
-    expect(data.stages[3]).toMatchObject({ id: 'delivery', delivered: false })
+    expect(listOf(data['stages'], '阶段')[1]).toMatchObject({
+      id: 'review',
+      available: true,
+      verdict: 'block',
+    })
+    expect(listOf(data['stages'], '阶段')[3]).toMatchObject({ id: 'delivery', delivered: false })
   })
 
   it('summarises only requirements submitted by the requested DSH session', () => {

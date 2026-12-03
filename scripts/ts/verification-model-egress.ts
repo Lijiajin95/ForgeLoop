@@ -22,9 +22,9 @@ export function egressLine(
 }
 
 function start(): void {
-  const hosts = (process.env.FORGELOOP_MODEL_HOSTS ?? '').split(',').filter(Boolean)
-  const password = process.env.FORGELOOP_MODEL_PROXY_PASSWORD
-  const extra = (process.env.FORGELOOP_MODEL_EXTRA_HOSTS ?? '')
+  const hosts = (process.env['FORGELOOP_MODEL_HOSTS'] ?? '').split(',').filter(Boolean)
+  const password = process.env['FORGELOOP_MODEL_PROXY_PASSWORD']
+  const extra = (process.env['FORGELOOP_MODEL_EXTRA_HOSTS'] ?? '')
     .split(',')
     .map((host) => host.trim())
     .filter(Boolean)

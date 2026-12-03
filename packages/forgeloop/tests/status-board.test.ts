@@ -7,6 +7,7 @@ import { Repository } from '../src/records/repository.js'
 import { MAX_ROUNDS_PER_GRANT } from '../src/domain/counting.js'
 import { candidateIdentityOf, sha256OfText } from '../src/domain/delivery.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import type { BuildIdentityView } from '../src/runtime/identity.js'
 import {
   ATTENTION_DEFAULT_LIMIT,
   BOARD_TASK_AWAITING_INPUT,
@@ -1221,7 +1222,7 @@ describe('system admission as execution authorization', () => {
     })
   }
 
-  it('offers advance on an admitted requirement without any plan approval', () => {
+  it('offers advance on an admitted requirement with no plan approval', () => {
     const reqId = submit('req-admitted')
     analyze(reqId, [])
     admit(reqId)
@@ -1328,7 +1329,7 @@ it('counts every non-terminal requirement as active', () => {
 
 it('carries the build identity into the read-only board payload', () => {
   submit('req-build-identity')
-  const build = {
+  const build: BuildIdentityView = {
     version: '0.0.2',
     startedAt: '2026-11-05T00:00:00.000Z',
     serverSha256: 'a'.repeat(64),

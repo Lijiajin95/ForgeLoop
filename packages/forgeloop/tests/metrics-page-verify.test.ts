@@ -115,7 +115,7 @@ function dashboard(): ReliabilityDashboard {
     project: PROJECT,
     projectPath: dir,
     now: () => NOW,
-    currentHead: () => 'bbb222',
+    currentHead: async () => 'bbb222',
   })
 }
 

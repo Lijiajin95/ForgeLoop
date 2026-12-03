@@ -19,6 +19,7 @@ function makeRuntime(): ForgeLoopRuntime {
       recordsRoot: join(dir, '.forgeloop'),
       pollSeconds: 3600,
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30, maxTurnSeconds: 300 },
+      autoAdvance: false,
       formalTestTimeoutSeconds: 30,
       maxTaskAttempts: 2,
       failureRoundsPerGrant: 3,
@@ -33,7 +34,6 @@ function makeCoordinator(): Coordinator {
   const coordinator = new Coordinator({
     runtime,
     pollSeconds: 3600,
-    autoAdvance: false,
     now: () => clock,
   })
   coordinators.push(coordinator)

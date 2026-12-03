@@ -34,12 +34,12 @@ import { requireVerificationContainer } from './verification-container.ts'
 requireVerificationContainer()
 
 const ROOT = resolve(import.meta.dirname, '../..')
-const PROFILE = process.env.FORGELOOP_REAL_MODEL_PROFILE ?? 'forgeloop-real-model'
+const PROFILE = process.env['FORGELOOP_REAL_MODEL_PROFILE'] ?? 'forgeloop-real-model'
 const WEB_PROFILE = `${PROFILE}-web`
 const HEADLESS_PROFILE = `${PROFILE}-headless`
-const DSH = process.env.FORGELOOP_DSH ?? 'dsh'
+const DSH = process.env['FORGELOOP_DSH'] ?? 'dsh'
 /** Windows/开发环境可指向 `apps/cli/lib/bin.js`，用当前 node 启动，绕开 .cmd 限制。 */
-const DSH_CLI = process.env.FORGELOOP_DSH_CLI ?? ''
+const DSH_CLI = process.env['FORGELOOP_DSH_CLI'] ?? ''
 const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
 function dshCommand(args: string[]): [string, string[]] {
@@ -47,38 +47,40 @@ function dshCommand(args: string[]): [string, string[]] {
 }
 const PROJECT = 'forgeloop-real-model'
 /** 用既有 git 目录当受控项目（真实仓库副本）；用于以自身缺陷为需求的自举闭环。 */
-const PROJECT_DIR = process.env.FORGELOOP_REAL_MODEL_PROJECT_DIR?.trim() ?? ''
+const PROJECT_DIR = process.env['FORGELOOP_REAL_MODEL_PROJECT_DIR']?.trim() ?? ''
 /** 受控提交门禁命令（JSON 数组）；缺省沿用夹具的 docs 标记检查。 */
-const COMMIT_CHECK = process.env.FORGELOOP_REAL_MODEL_COMMIT_CHECK?.trim() ?? ''
+const COMMIT_CHECK = process.env['FORGELOOP_REAL_MODEL_COMMIT_CHECK']?.trim() ?? ''
 /** 候选工作区依赖准备命令（JSON 数组），例如把主仓库 node_modules 链接进来。 */
-const WORKTREE_PREPARE = process.env.FORGELOOP_REAL_MODEL_WORKTREE_PREPARE?.trim() ?? ''
+const WORKTREE_PREPARE = process.env['FORGELOOP_REAL_MODEL_WORKTREE_PREPARE']?.trim() ?? ''
 /** 可选 loader patch：叠加在派生 profile 之后，只影响隔离实例的模型路由。 */
-let PATCH = process.env.FORGELOOP_REAL_MODEL_PATCH
+let PATCH = process.env['FORGELOOP_REAL_MODEL_PATCH']
 /** opt-in：提交后再构建候选、验收并走真实部署工具到隔离目标。 */
-const DEPLOY = process.env.FORGELOOP_REAL_MODEL_DEPLOY === '1'
-const TIMEOUT_MS = Number(process.env.FORGELOOP_REAL_MODEL_TIMEOUT_MS ?? 1_800_000)
-const HEADLESS_TIMEOUT_MS = Number(process.env.FORGELOOP_REAL_MODEL_SUBMIT_TIMEOUT_MS ?? 600_000)
+const DEPLOY = process.env['FORGELOOP_REAL_MODEL_DEPLOY'] === '1'
+const TIMEOUT_MS = Number(process.env['FORGELOOP_REAL_MODEL_TIMEOUT_MS'] ?? 1_800_000)
+const HEADLESS_TIMEOUT_MS = Number(process.env['FORGELOOP_REAL_MODEL_SUBMIT_TIMEOUT_MS'] ?? 600_000)
 /** blocked 的宽限期：默认可自动重排，持续阻塞超过该时长才判失败。 */
-const BLOCKED_GRACE_MS = Number(process.env.FORGELOOP_REAL_MODEL_BLOCKED_GRACE_MS ?? 240_000)
+const BLOCKED_GRACE_MS = Number(process.env['FORGELOOP_REAL_MODEL_BLOCKED_GRACE_MS'] ?? 240_000)
 /** 需求阶段允许分析失败后被协调器自动重排的观察窗口。 */
 const STAGE_RETRY_GRACE_MS = 420_000
 const REVIEW_WAIT_MS = 300_000
 const EXPECTED_ANALYSIS_PROMPT = 'analysis-v10'
 /** 单回合上限：真实模型规划/实现可能超过 10 分钟，默认放宽到 30 分钟。 */
-const TURN_TIMEOUT_SECONDS = Number(process.env.FORGELOOP_REAL_MODEL_TURN_TIMEOUT_SECONDS ?? 1800)
+const TURN_TIMEOUT_SECONDS = Number(
+  process.env['FORGELOOP_REAL_MODEL_TURN_TIMEOUT_SECONDS'] ?? 1800,
+)
 /**
  * 验收范围：`delivery` 走完整研发闭环；`requirement` 只验需求阶段（分析、产物、准入）。
  * 后者用于宿主缺少 agent preset 能力时仍可稳定验证需求阶段，不把“研发被宿主能力阻塞”当成需求失败。
  */
 const SCOPE =
-  process.env.FORGELOOP_REAL_MODEL_SCOPE?.trim() === 'requirement' ? 'requirement' : 'delivery'
+  process.env['FORGELOOP_REAL_MODEL_SCOPE']?.trim() === 'requirement' ? 'requirement' : 'delivery'
 /** E2E 的研发尝试次数：有界，避免真实模型判断异常时空转到超时；默认 3。 */
-const MAX_TASK_ATTEMPTS = Number(process.env.FORGELOOP_REAL_MODEL_MAX_TASK_ATTEMPTS ?? 3)
+const MAX_TASK_ATTEMPTS = Number(process.env['FORGELOOP_REAL_MODEL_MAX_TASK_ATTEMPTS'] ?? 3)
 /** 失败轮次上限：避免业务终审重复阻断时无限重建候选。 */
-const MAX_FAILURE_ROUNDS = Number(process.env.FORGELOOP_REAL_MODEL_MAX_FAILURE_ROUNDS ?? 5)
+const MAX_FAILURE_ROUNDS = Number(process.env['FORGELOOP_REAL_MODEL_MAX_FAILURE_ROUNDS'] ?? 5)
 
 const REQUIREMENT =
-  process.env.FORGELOOP_REAL_MODEL_REQUIREMENT?.trim() ||
+  process.env['FORGELOOP_REAL_MODEL_REQUIREMENT']?.trim() ||
   [
     '在 docs/real-model-e2e.md 中写入一行 real model e2e ok。',
     '非目标：不要新增测试文件，也不要修改 docs/real-model-e2e.md 以外的任何文件。',
@@ -237,7 +239,18 @@ async function poll(
   startedAt: string,
 ): Promise<{
   requirement: RequirementRow
-  summary: Record<string, number | string | null>
+  summary: {
+    status: string
+    source: string
+    submittedBy: string
+    admissions: number
+    plans: number
+    verifications: number
+    commits: number
+    deployments: number
+    verdict: string | null
+    blockedReason: string
+  }
 }> {
   const deadline = Date.now() + TIMEOUT_MS
   let lastLine = ''
@@ -338,6 +351,7 @@ interface RequirementStageSnapshot {
     promptVersion: string
   } | null
   readonly spec: Record<string, unknown> | null
+  readonly review: { verdict: string; reviewVersion: number } | null
 }
 
 async function pollRequirementStage(
@@ -406,14 +420,16 @@ async function pollRequirementStage(
               [requirement.req_id],
             )
           : undefined
-        const clarifications = Array.isArray(spec?.clarifications) ? spec.clarifications.length : 0
+        const clarifications = Array.isArray(spec?.['clarifications'])
+          ? spec['clarifications'].length
+          : 0
         const line = JSON.stringify({
           status: requirement.status,
           admission: admission?.decision ?? null,
           analysis: analysis?.analysisVersion ?? null,
           promptVersion: analysis?.promptVersion ?? null,
           attempt: attempt?.outcome ?? null,
-          points: Array.isArray(spec?.business_points) ? spec.business_points.length : 0,
+          points: Array.isArray(spec?.['business_points']) ? spec['business_points'].length : 0,
           review: review?.verdict ?? null,
         })
         if (line !== lastLine) {
@@ -436,7 +452,14 @@ async function pollRequirementStage(
         failedSince = null
         if (analysis) {
           if (review || clarifications > 0) {
-            return { requirement, admission, analysis, attempt, spec, review: review ?? null }
+            return {
+              requirement,
+              admission: admission ?? null,
+              analysis,
+              attempt: attempt ?? null,
+              spec,
+              review: review ?? null,
+            }
           }
           analysisSeenAt ??= Date.now()
           if (Date.now() - analysisSeenAt > REVIEW_WAIT_MS) {
@@ -797,7 +820,7 @@ async function waitForHostOwner(
 }
 
 async function main(): Promise<void> {
-  if (process.env.FORGELOOP_REAL_MODEL !== '1') {
+  if (process.env['FORGELOOP_REAL_MODEL'] !== '1') {
     console.log(
       '[real-model-e2e] 跳过：设置 FORGELOOP_REAL_MODEL=1 或运行 make real-model-e2e（会调用真实模型并产生费用）',
     )
@@ -806,9 +829,9 @@ async function main(): Promise<void> {
   const workspace = mkdtempSync(join(tmpdir(), 'forgeloop-real-model-'))
   // 未显式给模型补丁时，若环境已有 Qwen Token Plan 凭据，默认走 Qwen 模型，
   // 不强制要求 DEEPSEEK_API_KEY；模型 ID 可用 FORGELOOP_REAL_MODEL_ID 覆盖。
-  if (PATCH === undefined && process.env.QWEN_TOKEN_PLAN_CN_API_KEY) {
+  if (PATCH === undefined && process.env['QWEN_TOKEN_PLAN_CN_API_KEY']) {
     PATCH = join(workspace, 'qwen-model-patch.yml')
-    const model = process.env.FORGELOOP_REAL_MODEL_ID ?? 'deepseek-v4.1-flash-1017'
+    const model = process.env['FORGELOOP_REAL_MODEL_ID'] ?? 'deepseek-v4.1-flash-1017'
     writeFileSync(
       PATCH,
       `- id: llm-pi-ai\n  config:\n    providers:\n      qwen-token-plan-cn:\n        apiKeyEnv: QWEN_TOKEN_PLAN_CN_API_KEY\n        models:\n          - id: ${model}\n            name: Qwen Token Plan ${model}\n            contextWindow: 1000000\n            maxTokens: 384000\n            input:\n              - text\n              - image\n- id: agent-default-model\n  config:\n    provider: qwen-token-plan-cn\n    model: ${model}\n`,
@@ -832,7 +855,7 @@ async function main(): Promise<void> {
   mkdirSync(home, { recursive: true })
   mkdirSync(recordsRoot, { recursive: true })
   // 打包脚本读取服务器模板：由本进程注入，不写入仓库。
-  process.env.FORGELOOP_M1_SERVER_SOURCE = SERVER_SOURCE
+  process.env['FORGELOOP_M1_SERVER_SOURCE'] = SERVER_SOURCE
   const deploy = DEPLOY ? prepareDeployment(projectDir, recordsRoot, home) : undefined
   if (PROJECT_DIR === '') initProject(projectDir)
   writeFileSync(configPath, `${JSON.stringify(configFor(projectDir, recordsRoot, deploy))}\n`)
@@ -931,38 +954,40 @@ async function main(): Promise<void> {
       if (!stage.analysis || stage.analysis.promptVersion !== EXPECTED_ANALYSIS_PROMPT) {
         throw new Error(`分析未使用 ${EXPECTED_ANALYSIS_PROMPT}：${JSON.stringify(stage.analysis)}`)
       }
-      const points = Array.isArray(stage.spec?.business_points)
-        ? stage.spec.business_points.length
+      const points = Array.isArray(stage.spec?.['business_points'])
+        ? stage.spec['business_points'].length
         : 0
       if (points === 0) throw new Error('分析缺少业务要点')
       const counts = {
         points,
-        acceptance: Array.isArray(stage.spec?.acceptance_criteria)
-          ? stage.spec.acceptance_criteria.length
+        acceptance: Array.isArray(stage.spec?.['acceptance_criteria'])
+          ? stage.spec['acceptance_criteria'].length
           : 0,
-        references: Array.isArray(stage.spec?.references) ? stage.spec.references.length : 0,
-        uiMap: Array.isArray(stage.spec?.ui_map) ? stage.spec.ui_map.length : 0,
-        samples: Array.isArray(stage.spec?.samples) ? stage.spec.samples.length : 0,
-        counterExamples: Array.isArray(stage.spec?.samples)
-          ? (stage.spec.samples as Array<{ kind?: string }>).filter(
+        references: Array.isArray(stage.spec?.['references']) ? stage.spec['references'].length : 0,
+        uiMap: Array.isArray(stage.spec?.['ui_map']) ? stage.spec['ui_map'].length : 0,
+        samples: Array.isArray(stage.spec?.['samples']) ? stage.spec['samples'].length : 0,
+        counterExamples: Array.isArray(stage.spec?.['samples'])
+          ? (stage.spec['samples'] as Array<{ kind?: string }>).filter(
               (sample) => sample.kind === 'counter_example',
             ).length
           : 0,
-        quality: Array.isArray(stage.spec?.quality_attributes)
-          ? stage.spec.quality_attributes.length
+        quality: Array.isArray(stage.spec?.['quality_attributes'])
+          ? stage.spec['quality_attributes'].length
           : 0,
-        data: Array.isArray(stage.spec?.data_requirements)
-          ? stage.spec.data_requirements.length
+        data: Array.isArray(stage.spec?.['data_requirements'])
+          ? stage.spec['data_requirements'].length
           : 0,
-        opportunities: Array.isArray(stage.spec?.opportunities)
-          ? stage.spec.opportunities.length
+        opportunities: Array.isArray(stage.spec?.['opportunities'])
+          ? stage.spec['opportunities'].length
           : 0,
-        solutions: Array.isArray(stage.spec?.solutions) ? stage.spec.solutions.length : 0,
-        assumptions: Array.isArray(stage.spec?.assumptions) ? stage.spec.assumptions.length : 0,
+        solutions: Array.isArray(stage.spec?.['solutions']) ? stage.spec['solutions'].length : 0,
+        assumptions: Array.isArray(stage.spec?.['assumptions'])
+          ? stage.spec['assumptions'].length
+          : 0,
       }
-      const untestedAssumptions = Array.isArray(stage.spec?.assumptions)
+      const untestedAssumptions = Array.isArray(stage.spec?.['assumptions'])
         ? (
-            stage.spec.assumptions as Array<{ test_method?: string; success_threshold?: string }>
+            stage.spec['assumptions'] as Array<{ test_method?: string; success_threshold?: string }>
           ).filter((assumption) => !assumption.test_method || !assumption.success_threshold).length
         : 0
       if (!stage.review) {
@@ -988,8 +1013,8 @@ async function main(): Promise<void> {
           2,
         )}\n`,
       )
-      const clarifications = Array.isArray(stage.spec?.clarifications)
-        ? stage.spec.clarifications.length
+      const clarifications = Array.isArray(stage.spec?.['clarifications'])
+        ? stage.spec['clarifications'].length
         : 0
       console.log(
         `[real-model-e2e] OK：需求阶段完成（analysis-v10 结构化分析 + 自动评审）；产物 ${JSON.stringify(counts)}；待澄清 ${clarifications}；准入 ${stage.admission?.decision ?? '未发生'}`,
@@ -1002,16 +1027,16 @@ async function main(): Promise<void> {
     if (requirement.source !== 'dsh-tool:submit_requirement') {
       throw new Error(`需求来源未按工具记录：${requirement.source}`)
     }
-    if (summary.admissions === 0) throw new Error('需求没有系统准入记录')
-    if (summary.plans === 0) throw new Error('需求没有任务包')
-    if (summary.commits === 0) throw new Error('需求没有受控提交')
-    if (summary.verifications > 0 && summary.verdict !== 'pass') {
-      throw new Error(`独立验证未通过：${String(summary.verdict)}`)
+    if (summary['admissions'] === 0) throw new Error('需求没有系统准入记录')
+    if (summary['plans'] === 0) throw new Error('需求没有任务包')
+    if (summary['commits'] === 0) throw new Error('需求没有受控提交')
+    if (summary['verifications'] > 0 && summary['verdict'] !== 'pass') {
+      throw new Error(`独立验证未通过：${String(summary['verdict'])}`)
     }
     console.log(
-      `[real-model-e2e] 验证路径：${summary.verifications > 0 ? 'independent' : 'self'}；verdict=${String(summary.verdict)}`,
+      `[real-model-e2e] 验证路径：${summary['verifications'] > 0 ? 'independent' : 'self'}；verdict=${String(summary['verdict'])}`,
     )
-    if (!DEPLOY && summary.deployments !== 0) throw new Error('研发链路不应产生部署记录')
+    if (!DEPLOY && summary['deployments'] !== 0) throw new Error('研发链路不应产生部署记录')
 
     let deployment: { intentId: string; artifact: string } | null = null
     if (DEPLOY) {
@@ -1044,7 +1069,7 @@ async function main(): Promise<void> {
   } finally {
     if (residentHost) await stopChild(residentHost)
     if (child) await stopChild(child)
-    if (process.env.FORGELOOP_REAL_MODEL_KEEP === '1') {
+    if (process.env['FORGELOOP_REAL_MODEL_KEEP'] === '1') {
       console.log(`[real-model-e2e] 保留现场：DSH_HOME=${home}；项目=${projectDir}；记录=${dbPath}`)
     } else {
       const reports = join(ROOT, 'reports')

@@ -19,8 +19,20 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { ForgeLoopRuntime } from '../../packages/forgeloop/lib/runtime/service.js'
-import { resolveConfig } from '../../packages/forgeloop/lib/config.js'
+import { ForgeLoopRuntime, type AgentLike } from '../../packages/forgeloop/lib/runtime/service.js'
+import {
+  resolveConfig,
+  type ForgeLoopConfig,
+  type RawDeploymentTarget,
+} from '../../packages/forgeloop/lib/config.js'
+import type {
+  AgentOpenRequest,
+  AgentResumeRequest,
+  AgentRunRequest,
+  AgentRunResult,
+  AgentSession,
+  AgentTurnRequest,
+} from '../../packages/forgeloop/lib/runtime/agent-runner.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
 
@@ -47,6 +59,33 @@ function git(cwd: string, args: string[]): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms))
+}
+
+interface InstalledProfile {
+  version: string
+  artifactSha256: string
+  runningArtifactSha256: string
+}
+
+function readInstalledProfile(path: string): InstalledProfile {
+  const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    !('version' in parsed) ||
+    typeof parsed.version !== 'string' ||
+    !('artifactSha256' in parsed) ||
+    typeof parsed.artifactSha256 !== 'string' ||
+    !('runningArtifactSha256' in parsed) ||
+    typeof parsed.runningArtifactSha256 !== 'string'
+  ) {
+    throw new Error(`目标 profile 缺少安装字段：${path}`)
+  }
+  return {
+    version: parsed.version,
+    artifactSha256: parsed.artifactSha256,
+    runningArtifactSha256: parsed.runningArtifactSha256,
+  }
 }
 
 function writeScripts(root: string): void {
@@ -360,11 +399,11 @@ interface RunnerOptions {
   opsDiagnosis: () => string
 }
 
-function fakeRunner(options: RunnerOptions): unknown {
-  const sessionFor = (request: { role: string; cwd: string }) => ({
+function fakeRunner(options: RunnerOptions): AgentLike {
+  const sessionFor = (request: { role: string; cwd: string }): AgentSession => ({
     sessionId: `session-m0-${request.role}`,
-    async send(turn: { prompt: string; transcriptPath: string }) {
-      const reply = (text: string) => ({
+    async send(turn: AgentTurnRequest): Promise<AgentRunResult> {
+      const reply = (text: string): AgentRunResult => ({
         status: 'completed',
         text,
         sessionId: `session-m0-${request.role}`,
@@ -410,8 +449,8 @@ function fakeRunner(options: RunnerOptions): unknown {
   })
 
   return {
-    async run(request: { role: string; prompt: string; transcriptPath?: string }) {
-      const reply = (text: string) => ({
+    async run(request: AgentRunRequest): Promise<AgentRunResult> {
+      const reply = (text: string): AgentRunResult => ({
         status: 'completed',
         text,
         sessionId: `session-m0-${request.role}`,
@@ -427,10 +466,10 @@ function fakeRunner(options: RunnerOptions): unknown {
       }
       throw new Error(`unexpected single-turn role：${request.role}`)
     },
-    async open(request: { role: string; cwd: string }) {
+    async open(request: AgentOpenRequest): Promise<AgentSession> {
       return sessionFor(request)
     },
-    async resume(request: { role: string; cwd?: string }) {
+    async resume(request: AgentResumeRequest): Promise<AgentSession> {
       return sessionFor({ role: request.role, cwd: request.cwd ?? projectRoot })
     },
   }
@@ -445,7 +484,16 @@ function configFor(
   recordsRoot: string,
   root: string,
   limits: { maxVerificationAttempts?: number } = {},
-): unknown {
+): ForgeLoopConfig {
+  const target = {
+    id: 'm0-target',
+    toolId: 'm0-tool',
+    requirementId: '',
+    approval: 'auto',
+    autoDeliver: true,
+    params: { target: join(root, 'dsh-home', 'profiles', 'm0-target') },
+    rollback: { keep: 1 },
+  } satisfies RawDeploymentTarget & { autoDeliver: boolean }
   return resolveConfig(
     {
       project: 'm0',
@@ -487,17 +535,7 @@ function configFor(
             timeoutSeconds: 30,
           },
         ],
-        targets: [
-          {
-            id: 'm0-target',
-            toolId: 'm0-tool',
-            requirementId: '',
-            approval: 'auto',
-            autoDeliver: true,
-            params: { target: join(root, 'dsh-home', 'profiles', 'm0-target') },
-            rollback: { keep: 1 },
-          },
-        ],
+        targets: [target],
       },
       ops: {
         enabled: true,
@@ -529,7 +567,7 @@ function configFor(
   )
 }
 
-function makeRuntime(config: unknown): ForgeLoopRuntime {
+function makeRuntime(config: ForgeLoopConfig): ForgeLoopRuntime {
   const runner = fakeRunner({
     getRuntime: () => runtime,
     opsDiagnosis: () => diagnosisText({ fixRequired: opsDiagnosisPhase === 'fix' }),
@@ -558,8 +596,8 @@ async function deliver(
   project: string,
   recordsRoot: string,
   reqId: string,
-): Promise<{ config: unknown; runtime: ForgeLoopRuntime }> {
-  const config = configFor(project, recordsRoot, process.env.M0_ROOT!)
+): Promise<{ config: ForgeLoopConfig; runtime: ForgeLoopRuntime }> {
+  const config = configFor(project, recordsRoot, process.env['M0_ROOT']!)
   runtime?.close()
   runtime = makeRuntime(config)
   const analyzed = await runNext(reqId, 'analyze')
@@ -567,7 +605,7 @@ async function deliver(
     (analyzed as { state?: string } | null)?.state === 'done',
     `分析未完成：${JSON.stringify(analyzed)}`,
   )
-  const queued = runtime.autoAdvanceRequests()
+  const queued = runtime.autoQueueRequests()
   check(queued.includes(reqId), `分析后没有排入自动推进：${JSON.stringify(queued)}`)
   const advance = await runNext(reqId, 'advance')
   check(
@@ -579,11 +617,11 @@ async function deliver(
 
 async function main(): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'forgeloop-m0-loop-'))
-  process.env.M0_ROOT = root
+  process.env['M0_ROOT'] = root
   // 受控目标放在隔离 DSH_HOME 的派生 profile 下；配置出口也隔离到临时文件。
-  process.env.DSH_HOME = join(root, 'dsh-home')
-  mkdirSync(join(process.env.DSH_HOME, 'profiles'), { recursive: true })
-  process.env.FORGELOOP_CONFIG = join(root, 'forgeloop-config.json')
+  process.env['DSH_HOME'] = join(root, 'dsh-home')
+  mkdirSync(join(process.env['DSH_HOME'], 'profiles'), { recursive: true })
+  process.env['FORGELOOP_CONFIG'] = join(root, 'forgeloop-config.json')
   console.log(`[m0-loop] 工作目录 ${root}`)
   const project = makeProject(root)
   projectRoot = project
@@ -592,17 +630,17 @@ async function main(): Promise<void> {
   writeOpsScripts(root)
   writeDeploymentTool(recordsRoot)
   mkdirSync(join(root, 'dsh-home', 'profiles', 'm0-target'), { recursive: true })
-  process.env.M0_PID_FILE = join(root, 'ops', 'server.pid')
-  process.env.M0_SERVER = join(root, 'ops', 'server.mjs')
+  process.env['M0_PID_FILE'] = join(root, 'ops', 'server.pid')
+  process.env['M0_SERVER'] = join(root, 'ops', 'server.mjs')
 
   // 基线部署：启动一次真实目标进程（S2 用它制造真实故障）。
   execFileSync('node', [join(root, 'ops', 'restart.mjs')], { env: process.env })
-  const serverPid = Number(readFileSync(process.env.M0_PID_FILE, 'utf8'))
+  const serverPid = Number(readFileSync(process.env['M0_PID_FILE'], 'utf8'))
   console.log(`[m0-loop] 目标进程 pid=${serverPid}`)
 
   try {
     // ---------------- S1：需求 → 研发 → 验证 → 提交 → 构建 → 部署 ----------------
-    runtime = makeRuntime(configFor(project, recordsRoot, root), root)
+    runtime = makeRuntime(configFor(project, recordsRoot, root))
     const submitted = runtime.submit({
       text: 'M0 闭环：写一份可验证的文档并部署到受控目标',
       by: 'owner',
@@ -628,8 +666,8 @@ async function main(): Promise<void> {
     const intentId = intent?.intentId ?? ''
     const denied = await runtime.deploymentService.approve({ intentId, by: 'not-owner' })
     check(denied.ok === false && denied.code === 'forbidden', '非所有者批准没有被拒绝')
-    const deployed = JSON.parse(
-      readFileSync(join(root, 'dsh-home', 'profiles', 'm0-target', 'current.json'), 'utf8'),
+    const deployed = readInstalledProfile(
+      join(root, 'dsh-home', 'profiles', 'm0-target', 'current.json'),
     )
     check(deployed.version === built!.packageVersion, '目标运行版本与制品版本不一致')
     check(deployed.artifactSha256 === built!.artifactSha256, '目标安装摘要与制品不一致')
@@ -656,7 +694,7 @@ async function main(): Promise<void> {
     check(eventId !== '', 'S2 没有产生运维事件')
     const event = runtime.ops.detail(eventId)?.event
     check(event?.state === 'recovered', `S2 事件状态不是 recovered：${event?.state}`)
-    const recoveredPid = Number(readFileSync(process.env.M0_PID_FILE, 'utf8'))
+    const recoveredPid = Number(readFileSync(process.env['M0_PID_FILE'], 'utf8'))
     check(recoveredPid !== serverPid, 'S2 恢复没有启动新进程')
     console.log(`[m0-loop] S2 完成：event=${eventId} recovered`)
 
@@ -682,8 +720,8 @@ async function main(): Promise<void> {
       fixIntent?.state === 'verified',
       `S3 修复部署未核对通过：${fixIntent?.state ?? 'missing'}`,
     )
-    const fixDeployed = JSON.parse(
-      readFileSync(join(root, 'dsh-home', 'profiles', 'm0-target', 'current.json'), 'utf8'),
+    const fixDeployed = readInstalledProfile(
+      join(root, 'dsh-home', 'profiles', 'm0-target', 'current.json'),
     )
     check(fixDeployed.version === fixBuilt!.packageVersion, 'S3 目标运行版本与修复制品不一致')
     check(
@@ -708,7 +746,7 @@ async function main(): Promise<void> {
     const stopReqId = (stopSubmit.data as { reqId: string }).reqId
     const stopAnalyze = await runNext(stopReqId, 'analyze')
     check((stopAnalyze as { state?: string } | null)?.state === 'done', '停止测试需求分析未完成')
-    check(runtime.autoAdvanceRequests().includes(stopReqId), '停止前没有自动排队')
+    check(runtime.autoQueueRequests().includes(stopReqId), '停止前没有自动排队')
     const stopResult = runtime.stop({
       reqId: stopReqId,
       by: 'owner',
@@ -716,7 +754,7 @@ async function main(): Promise<void> {
     })
     check(stopResult.ok, `停止请求失败：${stopResult.message}`)
     check(runtime.repo.activeStop(stopReqId), '停止请求没有落库')
-    check(!runtime.autoAdvanceRequests().includes(stopReqId), '停止后仍被自动排队')
+    check(!runtime.autoQueueRequests().includes(stopReqId), '停止后仍被自动排队')
     check(
       runtime.repo.claimNextRequest('m0-script', new Date().toISOString()) === null,
       '停止后仍能领到推进请求',
@@ -753,7 +791,7 @@ async function main(): Promise<void> {
     const limitReqId = (limitSubmit.data as { reqId: string }).reqId
     const limitAnalyze = await runNext(limitReqId, 'analyze')
     check((limitAnalyze as { state?: string } | null)?.state === 'done', '限额测试需求分析未完成')
-    runtime.autoAdvanceRequests()
+    runtime.autoQueueRequests()
     const limitAdvance = await runNext(limitReqId, 'advance')
     check((limitAdvance as { state?: string } | null)?.state === 'failed', '验证失败没有被限额停住')
     check(
@@ -810,25 +848,25 @@ async function main(): Promise<void> {
     }
     check(boundaryRejected, '越界文件计划没有被拒绝')
 
-    summary.s1Rollout = runtime.deploymentService.rollout(intentId)
+    summary['s1Rollout'] = runtime.deploymentService.rollout(intentId)
     const snapshot = configFor(project, recordsRoot, root) as {
       deployments: unknown
       ops: unknown
       autonomy: unknown
     }
-    summary.s1Config = {
+    summary['s1Config'] = {
       deployments: snapshot.deployments,
       ops: snapshot.ops,
       autonomy: snapshot.autonomy,
     }
-    summary.opsEvent = runtime.ops.detail(eventId)
-    summary.opsFix = {
+    summary['opsEvent'] = runtime.ops.detail(eventId)
+    summary['opsFix'] = {
       eventId,
       state: fixedEvent?.state ?? '',
       check: fixCheck?.summary ?? '',
     }
-    summary.s3Rollout = runtime.deploymentService.rollout(fixIntent?.intentId ?? '')
-    summary.legs = {
+    summary['s3Rollout'] = runtime.deploymentService.rollout(fixIntent?.intentId ?? '')
+    summary['legs'] = {
       s1: { reqId, commitSha, artifact: built!.artifactSha256, intentId },
       m07: {
         reqId: stopReqId,
@@ -846,11 +884,11 @@ async function main(): Promise<void> {
         boundary: 'rejected',
       },
     }
-    summary.boundary =
+    summary['boundary'] =
       '脚本化 Agent 驱动研发/验证/诊断；Git、构建、python 部署工具与运维检查/恢复命令均为真实执行。'
   } finally {
     try {
-      const pid = Number(readFileSync(process.env.M0_PID_FILE ?? '', 'utf8'))
+      const pid = Number(readFileSync(process.env['M0_PID_FILE'] ?? '', 'utf8'))
       if (pid > 0) process.kill(pid, 'SIGKILL')
     } catch {
       // 清理失败不掩盖主流程结果。
@@ -858,27 +896,28 @@ async function main(): Promise<void> {
     runtime?.close()
     mkdirSync(EVIDENCE_DIR, { recursive: true })
     writeFileSync(join(EVIDENCE_DIR, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`)
-    if (summary.s1Config) {
-      const configText = `${JSON.stringify(summary.s1Config, null, 2)}\n`
+    if (summary['s1Config']) {
+      const configText = `${JSON.stringify(summary['s1Config'], null, 2)}\n`
       writeFileSync(join(EVIDENCE_DIR, 'config.snapshot.json'), configText)
-      if (process.env.FORGELOOP_CONFIG) writeFileSync(process.env.FORGELOOP_CONFIG, configText)
+      if (process.env['FORGELOOP_CONFIG'])
+        writeFileSync(process.env['FORGELOOP_CONFIG'], configText)
     }
-    if (summary.s1Rollout) {
+    if (summary['s1Rollout']) {
       writeFileSync(
         join(EVIDENCE_DIR, 's1-rollout.json'),
-        `${JSON.stringify(summary.s1Rollout, null, 2)}\n`,
+        `${JSON.stringify(summary['s1Rollout'], null, 2)}\n`,
       )
     }
-    if (summary.opsEvent) {
+    if (summary['opsEvent']) {
       writeFileSync(
         join(EVIDENCE_DIR, 's2-event.json'),
-        `${JSON.stringify(summary.opsEvent, null, 2)}\n`,
+        `${JSON.stringify(summary['opsEvent'], null, 2)}\n`,
       )
     }
-    if (summary.s3Rollout) {
+    if (summary['s3Rollout']) {
       writeFileSync(
         join(EVIDENCE_DIR, 's3-rollout.json'),
-        `${JSON.stringify(summary.s3Rollout, null, 2)}\n`,
+        `${JSON.stringify(summary['s3Rollout'], null, 2)}\n`,
       )
     }
     if (!KEEP) rmSync(root, { recursive: true, force: true })

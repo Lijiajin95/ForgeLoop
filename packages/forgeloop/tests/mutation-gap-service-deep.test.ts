@@ -293,27 +293,27 @@ describe('需求只读视图', () => {
     const result = runtime.evidence(reqId)
     expect(result.message).toBe(`需求 ${reqId} 交付证据（任务包 v${plan.planVersion}）`)
     const data = expectOk(result)
-    expect(data.planVersion).toBe(1)
-    const evidence = data.evidence as Array<Record<string, unknown>>
-    expect(evidence.map((entry) => entry.taskId)).toEqual(['t1', 't2'])
-    expect(evidence[0]?.artifact).toMatchObject({
+    expect(data['planVersion']).toBe(1)
+    const evidence = data['evidence'] as Array<Record<string, unknown>>
+    expect(evidence.map((entry) => entry['taskId'])).toEqual(['t1', 't2'])
+    expect(evidence[0]?.['artifact']).toMatchObject({
       taskId: 't1',
       candidateSha256: 'sha-t1',
       baselineCommit: 'base-commit-1',
     })
-    expect(evidence[0]?.files).toMatchObject({
+    expect(evidence[0]?.['files']).toMatchObject({
       candidatePath: join(dir, 'evidence/t1/candidate'),
       devSession: 'session-dev',
       reviewSession: 'session-review',
     })
     expect(evidence[1]).toEqual({ taskId: 't2', artifact: null, files: null })
-    expect(data.acceptance).toEqual({
+    expect(data['acceptance']).toEqual({
       accepted_at: NOW,
       accepted_by: 'owner',
       acceptance_source: 'test:accept',
       acceptance_fingerprint: 'fp-1',
     })
-    expect(data.candidate).toEqual({
+    expect(data['candidate']).toEqual({
       reqId,
       planVersion: 1,
       sha256: 'candidate-sha',
@@ -345,15 +345,15 @@ describe('需求只读视图', () => {
     approvePlan(reqId, 1)
 
     const latest = expectOk(runtime.showPlan(reqId))
-    expect((latest.plan as Record<string, unknown>).planVersion).toBe(2)
-    expect(latest.authorization).toMatchObject({ status: 'missing', approval: null })
-    expect(latest.analysis).toMatchObject({ analysisVersion: 1, goal: '目标' })
+    expect((latest['plan'] as Record<string, unknown>)['planVersion']).toBe(2)
+    expect(latest['authorization']).toMatchObject({ status: 'missing', approval: null })
+    expect(latest['analysis']).toMatchObject({ analysisVersion: 1, goal: '目标' })
 
     const first = runtime.showPlan(reqId, 1)
     expect(first.message).toBe(`需求 ${reqId} 任务包 v1`)
     const firstData = expectOk(first)
-    expect((firstData.plan as Record<string, unknown>).planVersion).toBe(1)
-    expect(firstData.authorization).toMatchObject({
+    expect((firstData['plan'] as Record<string, unknown>)['planVersion']).toBe(1)
+    expect(firstData['authorization']).toMatchObject({
       status: 'approved',
       approval: { approvedBy: 'owner' },
     })
@@ -385,8 +385,8 @@ describe('需求只读视图', () => {
     runtime.repo.resolveRequest(resolved.request.requestId, 'done', '已完成', NOW)
 
     const all = expectOk(runtime.listRequests())
-    expect(all.requests).toHaveLength(1)
-    expect(all.requests).toEqual([
+    expect(all['requests']).toHaveLength(1)
+    expect(all['requests']).toEqual([
       expect.objectContaining({
         requestId: pending.request.requestId,
         action: 'analyze',
@@ -397,7 +397,7 @@ describe('需求只读视图', () => {
     const forB = runtime.listRequests('req-b')
     expect(forB.message).toBe('共 1 条操作请求')
     const dataB = expectOk(forB)
-    expect(dataB.requests).toEqual([
+    expect(dataB['requests']).toEqual([
       expect.objectContaining({ requestId: 'rq-resolved', state: 'done', detail: '已完成' }),
     ])
   })
@@ -450,7 +450,7 @@ describe('需求只读视图', () => {
       grantQuota: { grants: 3, used: 1, remaining: null },
       approval: null,
     })
-    expect(data.failureRoundDetails).toEqual([
+    expect(data['failureRoundDetails']).toEqual([
       {
         roundId: 't1-1',
         stage: 'formal_test',
@@ -459,11 +459,11 @@ describe('需求只读视图', () => {
         taskId: 't1',
       },
     ])
-    expect(data.pendingRequests).toEqual([
+    expect(data['pendingRequests']).toEqual([
       expect.objectContaining({ requestId: 'rq-waiting', action: 'analyze', state: 'pending' }),
     ])
     // 两份任务只有一份交付：候选身份无法完整组装，验证不得标成新鲜。
-    expect(data.verification).toMatchObject({
+    expect(data['verification']).toMatchObject({
       verdict: 'block',
       candidateSha256: 'cand-verified',
       fresh: false,
@@ -558,31 +558,34 @@ describe('需求只读视图', () => {
     })
 
     const data = expectOk(runtime.requirementDetail(reqId))
-    expect(data.latestPlan).toMatchObject({ planVersion: 1 })
-    expect((data.artifacts as unknown[]).length).toBe(2)
-    expect(data.progress).toMatchObject({
+    expect(data['latestPlan']).toMatchObject({ planVersion: 1 })
+    expect((data['artifacts'] as unknown[]).length).toBe(2)
+    expect(data['progress']).toMatchObject({
       total: 2,
       delivered: 2,
       failed: 0,
       pending: 0,
       running: 0,
     })
-    expect(data.admission).toEqual({
+    expect(data['admission']).toEqual({
       decision: 'admit',
       code: 'admitted',
       reason: '可信来源与需求说明齐备',
       createdAt: NOW,
     })
-    expect(data.commit).toEqual({
+    expect(data['commit']).toEqual({
       commitSha: 'commit-1',
       commitMessage: 'feat: 完成需求',
       files: ['docs/a.md'],
       committedAt: NOW,
     })
-    expect(data.businessReview).toMatchObject({ verdict: 'pass', candidateSha256: 'cand-commit' })
-    expect(data.candidateBuild).toMatchObject({ packageVersion: '1.2.3' })
-    expect(data.deployment).toMatchObject({ state: 'applied', targetProfile: 'local' })
-    expect(data.archivedDeliveries).toEqual([
+    expect(data['businessReview']).toMatchObject({
+      verdict: 'pass',
+      candidateSha256: 'cand-commit',
+    })
+    expect(data['candidateBuild']).toMatchObject({ packageVersion: '1.2.3' })
+    expect(data['deployment']).toMatchObject({ state: 'applied', targetProfile: 'local' })
+    expect(data['archivedDeliveries']).toEqual([
       {
         taskId: 't2',
         attempt: 1,
@@ -592,8 +595,8 @@ describe('需求只读视图', () => {
         reason: '测试阻断',
       },
     ])
-    expect(data.activeRequests).toBe(1)
-    expect(data.stopRequested).toBe(true)
+    expect(data['activeRequests']).toBe(1)
+    expect(data['stopRequested']).toBe(true)
   })
 
   it('requirementDetail 在未全量交付或未提交时保持空的证据字段', () => {
@@ -601,13 +604,13 @@ describe('需求只读视图', () => {
     seedPlan(partial)
     runtime.repo.recordTaskArtifact(artifactFor(partial, 't1'))
     const partialData = expectOk(runtime.requirementDetail(partial))
-    expect(partialData.businessReview).toBeNull()
-    expect(partialData.candidateBuild).toBeNull()
-    expect(partialData.deployment).toBeNull()
-    expect(partialData.archivedDeliveries).toEqual([])
-    expect(partialData.admission).toBeNull()
-    expect(partialData.commit).toBeNull()
-    expect(partialData.progress).toMatchObject({ total: 2, delivered: 1, pending: 1 })
+    expect(partialData['businessReview']).toBeNull()
+    expect(partialData['candidateBuild']).toBeNull()
+    expect(partialData['deployment']).toBeNull()
+    expect(partialData['archivedDeliveries']).toEqual([])
+    expect(partialData['admission']).toBeNull()
+    expect(partialData['commit']).toBeNull()
+    expect(partialData['progress']).toMatchObject({ total: 2, delivered: 1, pending: 1 })
 
     const delivered = submit('req-delivered')
     seedPlan(delivered)
@@ -615,8 +618,8 @@ describe('需求只读视图', () => {
     runtime.repo.recordTaskArtifact(artifactFor(delivered, 't2'))
     const deliveredData = expectOk(runtime.requirementDetail(delivered))
     // 全部交付但没有提交/评审记录：详情仍返回空业务评审，而不是抛错。
-    expect(deliveredData.businessReview).toBeNull()
-    expect(deliveredData.progress).toMatchObject({ total: 2, delivered: 2 })
+    expect(deliveredData['businessReview']).toBeNull()
+    expect(deliveredData['progress']).toMatchObject({ total: 2, delivered: 2 })
   })
 })
 
@@ -1275,7 +1278,7 @@ describe('approvePlan 守卫', () => {
     const row = runtime.repo.db
       .prepare('SELECT plan FROM requirement_task_plans WHERE req_id = ? AND plan_version = 1')
       .get(invalid)
-    const payload = JSON.parse(String(row?.plan)) as {
+    const payload = JSON.parse(String(row?.['plan'])) as {
       tasks: Array<{ limits: { limit_seconds: number } }>
     }
     payload.tasks[0]!.limits.limit_seconds = 0

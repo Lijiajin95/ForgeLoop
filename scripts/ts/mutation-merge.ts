@@ -71,8 +71,8 @@ try {
   console.error(`[mutation-merge] 无法读取 ${CONFIG}：${String(error)}`)
   process.exit(1)
 }
-const thresholds = record(config?.thresholds)
-if (!thresholds || typeof thresholds.break !== 'number') {
+const thresholds = record(config?.['thresholds'])
+if (!thresholds || typeof thresholds['break'] !== 'number') {
   console.error('[mutation-merge] stryker.config.json 缺少 thresholds.break')
   process.exit(1)
 }
@@ -88,12 +88,13 @@ for (const report of reports) {
     console.error(`[mutation-merge] ${report.name} 不是合法 JSON：${String(error)}`)
     process.exit(1)
   }
-  const files = record(parsed?.files)
+  const files = record(parsed?.['files'])
   if (!parsed || !files) {
     console.error(`[mutation-merge] ${report.name} 缺少 files 结构`)
     process.exit(1)
   }
-  schemaVersion = typeof parsed.schemaVersion === 'string' ? parsed.schemaVersion : schemaVersion
+  schemaVersion =
+    typeof parsed['schemaVersion'] === 'string' ? parsed['schemaVersion'] : schemaVersion
   for (const [path, value] of Object.entries(files)) {
     if (mergedFiles[path]) {
       console.error(`[mutation-merge] 源码 ${path} 在多个分片报告中重复出现`)
@@ -122,10 +123,10 @@ let survived = 0
 let timeout = 0
 let noCoverage = 0
 for (const value of Object.values(mergedFiles)) {
-  const mutants = record(value)?.mutants
+  const mutants = record(value)?.['mutants']
   if (!Array.isArray(mutants)) continue
   for (const mutant of mutants) {
-    const status = record(mutant)?.status
+    const status = record(mutant)?.['status']
     if (status === 'Killed') killed += 1
     else if (status === 'Survived') survived += 1
     else if (status === 'Timeout') timeout += 1
@@ -135,7 +136,7 @@ for (const value of Object.values(mergedFiles)) {
 
 const denominator = killed + survived + timeout + noCoverage
 const score = denominator === 0 ? 0 : Math.round(((killed + timeout) / denominator) * 10000) / 100
-const breakThreshold = thresholds.break
+const breakThreshold = thresholds['break']
 
 mkdirSync(dirname(OUTPUT), { recursive: true })
 writeFileSync(

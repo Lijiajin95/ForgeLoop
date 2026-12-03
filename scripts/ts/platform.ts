@@ -58,12 +58,12 @@ export function launch(target: string, args: readonly string[]): Launch {
   const executable = windowsExecutable(
     target,
     existsSync,
-    (process.env.PATH ?? '').split(delimiter),
+    (process.env['PATH'] ?? '').split(delimiter),
   )
   if (/\.exe$/i.test(executable)) return { file: executable, args }
   const line = [executable, ...args].map(quoteWindowsArg).join(' ')
   return {
-    file: process.env.ComSpec ?? 'cmd.exe',
+    file: process.env['ComSpec'] ?? 'cmd.exe',
     args: ['/d', '/s', '/c', `"${line}"`],
     spawnOptions: { windowsVerbatimArguments: true },
   }

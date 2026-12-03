@@ -92,12 +92,11 @@ describe('requirement status view failure visibility', () => {
 
     expect(view.failureRoundDetails).toEqual([first, second])
     for (const detail of view.failureRoundDetails) {
-      expect(detail).toEqual({
-        roundId: expect.any(String),
-        stage: expect.stringMatching(/^(formal_test|user_acceptance)$/),
-        summary: expect.any(String),
-        occurredAt: expect.any(String),
-      })
+      expect(Object.keys(detail).sort()).toEqual(['occurredAt', 'roundId', 'stage', 'summary'])
+      expect(detail.roundId).toBeTypeOf('string')
+      expect(detail.stage).toMatch(/^(formal_test|user_acceptance)$/)
+      expect(detail.summary).toBeTypeOf('string')
+      expect(detail.occurredAt).toBeTypeOf('string')
     }
     expect(view.failureRoundDetails).toEqual(runtime.repo.failureRounds(reqId))
     expect(view.grantQuota).toEqual({ grants: 1, used: 2, remaining: null })

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { fetchWeb, searchWeb } from '../src/runtime/web-tools.js'
+import { parseJsonObject } from '../src/domain/json.js'
 
 interface Call {
   path: string
@@ -13,8 +14,8 @@ let calls: Call[] = []
 let handler: (call: Call, response: ServerResponse) => void = () => undefined
 let server: ReturnType<typeof createServer>
 let baseUrl = ''
-const savedKey = process.env.DEEPSEEK_API_KEY
-const savedBase = process.env.FORGELOOP_WEB_BASE_URL
+const savedKey = process.env['DEEPSEEK_API_KEY']
+const savedBase = process.env['FORGELOOP_WEB_BASE_URL']
 
 function respond(response: ServerResponse, status: number, payload: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json' })
@@ -31,7 +32,7 @@ beforeAll(async () => {
       const call: Call = {
         path: request.url ?? '',
         authorization: request.headers.authorization ?? '',
-        body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'),
+        body: parseJsonObject(Buffer.concat(chunks).toString('utf8') || '{}'),
       }
       calls.push(call)
       handler(call, response)
@@ -49,22 +50,22 @@ afterAll(async () => {
   await new Promise<void>((resolve) => {
     server.close(() => resolve())
   })
-  if (savedKey === undefined) delete process.env.DEEPSEEK_API_KEY
-  else process.env.DEEPSEEK_API_KEY = savedKey
-  if (savedBase === undefined) delete process.env.FORGELOOP_WEB_BASE_URL
-  else process.env.FORGELOOP_WEB_BASE_URL = savedBase
+  if (savedKey === undefined) delete process.env['DEEPSEEK_API_KEY']
+  else process.env['DEEPSEEK_API_KEY'] = savedKey
+  if (savedBase === undefined) delete process.env['FORGELOOP_WEB_BASE_URL']
+  else process.env['FORGELOOP_WEB_BASE_URL'] = savedBase
 })
 
 beforeEach(() => {
   calls = []
   handler = (_call, response) => respond(response, 200, {})
-  process.env.DEEPSEEK_API_KEY = 'test-key'
-  process.env.FORGELOOP_WEB_BASE_URL = baseUrl
+  process.env['DEEPSEEK_API_KEY'] = 'test-key'
+  process.env['FORGELOOP_WEB_BASE_URL'] = baseUrl
 })
 
 describe('DeepSeek web search', () => {
   it('explains the key requirement and never calls the API without one', async () => {
-    delete process.env.DEEPSEEK_API_KEY
+    delete process.env['DEEPSEEK_API_KEY']
     const outcome = await searchWeb('本地生活服务')
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) {
@@ -73,7 +74,7 @@ describe('DeepSeek web search', () => {
       expect(outcome.reason).toContain('未发出任何网络请求')
     }
     expect(calls).toHaveLength(0)
-    expect(process.env.DEEPSEEK_API_KEY).toBeUndefined()
+    expect(process.env['DEEPSEEK_API_KEY']).toBeUndefined()
   })
 
   it('posts the query to the search endpoint and parses ranked results', async () => {
@@ -118,13 +119,13 @@ describe('DeepSeek web search', () => {
     expect(calls[0]!.body).toEqual({ query: '门店结算', count: 5, need_content: false })
     // 密钥只出现在请求头里：结果不带密钥，环境也不被改写。
     expect(JSON.stringify(outcome.data)).not.toContain('test-key')
-    expect(process.env.DEEPSEEK_API_KEY).toBe('test-key')
+    expect(process.env['DEEPSEEK_API_KEY']).toBe('test-key')
   })
 
   it('clamps the result count and rejects empty or over-long queries before calling', async () => {
     handler = (_call, response) => respond(response, 200, { results: [] })
     await searchWeb('门店结算', 999)
-    expect(calls[0]!.body.count).toBe(50)
+    expect(calls[0]!.body['count']).toBe(50)
 
     const empty = await searchWeb('   ')
     expect(empty.ok).toBe(false)
@@ -250,9 +251,9 @@ describe('web tool transport failures', () => {
     const outcome = await searchWeb('门店结算', Number.NaN)
     expect(outcome.ok).toBe(true)
     if (outcome.ok) expect(outcome.data.results).toHaveLength(1)
-    expect(calls[0]?.body.count).toBe(10)
+    expect(calls[0]?.body['count']).toBe(10)
     await searchWeb('门店结算', 0)
-    expect(calls[1]?.body.count).toBe(1)
+    expect(calls[1]?.body['count']).toBe(1)
   })
 
   it('rejects over-long and malformed page URLs before calling the API', async () => {

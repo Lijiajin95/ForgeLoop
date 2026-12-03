@@ -7,12 +7,22 @@ import { resolveConfig } from '../src/config.js'
 import { AGENT_DEV, AGENT_OPS, AGENT_PRODUCT, AGENT_VERIFY } from '../src/domain/agents.js'
 import { AgentRunner, type AgentRunRequest } from '../src/runtime/agent-runner.js'
 import { ParentSessionError } from '../src/runtime/parent-session.js'
-import type {
+import { Database } from '../src/records/db.js'
+import {
   SessionLineageStore,
-  SessionLinkRecord,
+  type SessionLinkInput,
+  type SessionLinkRecord,
+  type WorkParentRecord,
 } from '../src/records/session-lineage-store.js'
 
 type AnyRecord = Record<string, unknown>
+
+function firstText(value: unknown): string {
+  if (!Array.isArray(value)) return ''
+  const first: unknown = value[0]
+  if (typeof first !== 'object' || first === null || !('text' in first)) return ''
+  return typeof first.text === 'string' ? first.text : ''
+}
 
 function fakeAgent(id: string): AnyRecord {
   return {
@@ -27,15 +37,21 @@ function fakeAgent(id: string): AnyRecord {
 function fakeLineage(): SessionLineageStore & { links: Map<string, SessionLinkRecord> } {
   const parents = new Map<string, string>()
   const links = new Map<string, SessionLinkRecord>()
-  return {
+  const lineage = new SessionLineageStore(Database.open(':memory:'))
+  return Object.assign(lineage, {
     links,
-    workParent: (workKey: string) => {
+    workParent: (workKey: string): WorkParentRecord | null => {
       const parent = parents.get(workKey)
       return parent
         ? { workKey, project: 'demo', parentSessionId: parent, createdAt: '', updatedAt: '' }
         : null
     },
-    recordWorkParent: (input: { workKey: string; parentSessionId: string }) => {
+    recordWorkParent: (input: {
+      workKey: string
+      project: string
+      parentSessionId: string
+      now: string
+    }): WorkParentRecord => {
       parents.set(input.workKey, input.parentSessionId)
       return {
         workKey: input.workKey,
@@ -45,36 +61,43 @@ function fakeLineage(): SessionLineageStore & { links: Map<string, SessionLinkRe
         updatedAt: '',
       }
     },
-    sessionLink: (childSessionId: string) => links.get(childSessionId) ?? null,
-    sessionLinkForWork: () => null,
-    recordSessionLink: (input: AnyRecord) => {
-      const record = {
-        childSessionId: String(input.childSessionId),
-        parentSessionId: String(input.parentSessionId),
+    sessionLink: (childSessionId: string): SessionLinkRecord | null =>
+      links.get(childSessionId) ?? null,
+    sessionLinkForWork: (): SessionLinkRecord | null => null,
+    recordSessionLink: (input: SessionLinkInput): SessionLinkRecord => {
+      const record: SessionLinkRecord = {
+        childSessionId: input.childSessionId,
+        parentSessionId: input.parentSessionId,
         project: 'demo',
-        role: String(input.role),
-        reqId: String(input.reqId ?? ''),
-        requirementVersion: Number(input.requirementVersion ?? 0),
-        attempt: Number(input.attempt ?? 0),
-        phase: String(input.phase ?? ''),
-        workKey: String(input.workKey ?? ''),
+        role: input.role,
+        reqId: input.reqId ?? '',
+        requirementVersion: input.requirementVersion ?? 0,
+        attempt: input.attempt ?? 0,
+        phase: input.phase ?? '',
+        workKey: input.workKey ?? '',
         candidateSha256: '',
         provider: 'p',
         model: 'm',
-        transcriptPath: String(input.transcriptPath ?? ''),
+        transcriptPath: input.transcriptPath ?? '',
         state: input.state,
         detail: '',
         createdAt: '',
         settledAt: '',
-      } as SessionLinkRecord
+      }
       links.set(record.childSessionId, record)
       return record
     },
-    settleSessionLink: (input: { childSessionId: string; state: SessionLinkRecord['state'] }) => {
+    settleSessionLink: (input: {
+      childSessionId: string
+      state: SessionLinkRecord['state']
+      detail?: string
+      transcriptPath?: string
+      now: string
+    }): void => {
       const current = links.get(input.childSessionId)
       if (current) links.set(input.childSessionId, { ...current, state: input.state })
     },
-  } as unknown as SessionLineageStore
+  })
 }
 
 function textEvent(text: string): AnyRecord {
@@ -127,7 +150,7 @@ function host(options: HostOptions = {}) {
       get: (id: string) => parents.get(id),
       create: async (spec: AnyRecord) => {
         creations.push(spec)
-        const id = String(spec.sessionId)
+        const id = String(spec['sessionId'])
         created.push(id)
         const agent = fakeAgent(id)
         parents.set(id, agent)
@@ -141,15 +164,15 @@ function host(options: HostOptions = {}) {
       resume: async (spec: AnyRecord) => {
         resumed.push(spec)
         if (options.parentResume === 'fail') throw new Error('resume failed')
-        const agent = fakeAgent(String(spec.resumeSessionId))
-        parents.set(String(spec.resumeSessionId), agent)
-        if (!sessions.has(String(spec.resumeSessionId))) {
-          sessions.set(String(spec.resumeSessionId), [turnEnd()])
+        const agent = fakeAgent(String(spec['resumeSessionId']))
+        parents.set(String(spec['resumeSessionId']), agent)
+        if (!sessions.has(String(spec['resumeSessionId']))) {
+          sessions.set(String(spec['resumeSessionId']), [turnEnd()])
         }
         return {
           agent,
           ...(options.parentResume === 'owned'
-            ? { dispose: async () => disposed.push(String(spec.resumeSessionId)) }
+            ? { dispose: async () => disposed.push(String(spec['resumeSessionId'])) }
             : {}),
         }
       },
@@ -171,11 +194,9 @@ function host(options: HostOptions = {}) {
           subagents: {
             startActivation: async (spec: AnyRecord) => {
               starts.push(spec)
-              const childId = String(spec.childId)
+              const childId = String(spec['childId'])
               childSeq += 1
-              const events: AnyRecord[] = [
-                promptEvent(String((spec.prompt as AnyRecord[])[0]?.text ?? '')),
-              ]
+              const events: AnyRecord[] = [promptEvent(firstText(spec['prompt']))]
               sessions.set(childId, events)
               const resultPromise = options.activationResult
                 ? options.activationResult(spec, events)
@@ -184,7 +205,7 @@ function host(options: HostOptions = {}) {
                     stopReason: 'completed',
                   })
               void resultPromise.then((result) => {
-                const output = String(result.output?.[0]?.text ?? '')
+                const output = firstText(result.output)
                 emit(childId, textEvent(output))
                 emit(childId, turnEnd(result.stopReason === 'aborted' ? 'aborted' : 'completed'))
               })
@@ -200,7 +221,8 @@ function host(options: HostOptions = {}) {
             },
             sendMessage: async (_parent: unknown, childId: string, content: AnyRecord[]) => {
               sends.push({ childId, content })
-              emit(childId, promptEvent(String(content[0]?.text ?? '')))
+              const text = content[0]?.['text']
+              emit(childId, promptEvent(typeof text === 'string' ? text : ''))
               for (let index = 0; index < (options.sendToolCalls ?? 0); index += 1) {
                 emit(childId, { type: 'tool/call', data: { name: 'bash' } })
               }
@@ -345,13 +367,13 @@ describe('AgentRunner native delegation', () => {
     expect(result.text).toBe('child-1')
     expect(fake.starts).toHaveLength(1)
     const spec = fake.starts[0]!
-    expect(spec.parent).toMatchObject({ id: 'session-biz' })
-    expect(spec.provider).toBe('spawn')
-    expect(spec.delivery).toBe('caller')
-    expect(spec.agentPreset).toBe('forgeloop-product')
-    expect(spec.cwd).toBe(root)
-    expect(String(spec.childId)).toMatch(/^session-fl-product-/)
-    expect(String(spec.prompt?.[0]?.text)).toContain('forgeloop-dispatch:')
+    expect(spec['parent']).toMatchObject({ id: 'session-biz' })
+    expect(spec['provider']).toBe('spawn')
+    expect(spec['delivery']).toBe('caller')
+    expect(spec['agentPreset']).toBe('forgeloop-product')
+    expect(spec['cwd']).toBe(root)
+    expect(String(spec['childId'])).toMatch(/^session-fl-product-/)
+    expect(firstText(spec['prompt'])).toContain('forgeloop-dispatch:')
     expect(readFileSync(join(root, 'sessions', 'analysis.jsonl'), 'utf8')).toContain('turn/end')
   })
 
@@ -361,7 +383,7 @@ describe('AgentRunner native delegation', () => {
     await runner(fake, lineage).run(
       runRequest({ requirementVersion: 1, attempt: 2, phase: 'analysis' }),
     )
-    const childId = String(fake.starts[0]?.childId)
+    const childId = String(fake.starts[0]?.['childId'])
     expect(lineage.links.get(childId)).toMatchObject({
       reqId: 'req-1',
       requirementVersion: 1,
@@ -382,7 +404,7 @@ describe('AgentRunner native delegation', () => {
         transcriptPath: join(root, 'sessions', 'dev.jsonl'),
       }),
     )
-    expect(fake.starts[0]?.agentPreset).toBe('standard')
+    expect(fake.starts[0]?.['agentPreset']).toBe('standard')
   })
 
   it('uses the verification and ops presets with their fixed tools', async () => {
@@ -396,7 +418,7 @@ describe('AgentRunner native delegation', () => {
         transcriptPath: join(root, 'sessions', 'verify.jsonl'),
       }),
     )
-    expect(verify.starts[0]?.agentPreset).toBe('forgeloop-verify')
+    expect(verify.starts[0]?.['agentPreset']).toBe('forgeloop-verify')
     const ops = host({ liveParent: 'session-biz' })
     await runner(ops).run(
       runRequest({
@@ -407,7 +429,7 @@ describe('AgentRunner native delegation', () => {
         transcriptPath: join(root, 'sessions', 'ops.jsonl'),
       }),
     )
-    expect(ops.starts[0]?.agentPreset).toBe('forgeloop-ops')
+    expect(ops.starts[0]?.['agentPreset']).toBe('forgeloop-ops')
   })
 
   it('fails closed when the originating parent cannot be restored', async () => {
@@ -435,8 +457,8 @@ describe('AgentRunner native delegation', () => {
     })
     await r.run(request)
     expect(fake.creations).toHaveLength(1)
-    const parentId = String(fake.creations[0]?.sessionId)
-    expect(fake.starts[0]?.parent).toMatchObject({ id: parentId })
+    const parentId = String(fake.creations[0]?.['sessionId'])
+    expect(fake.starts[0]?.['parent']).toMatchObject({ id: parentId })
     await r.run({ ...request, attempt: 2, transcriptPath: join(root, 'sessions', 'ops2.jsonl') })
     expect(fake.creations).toHaveLength(1)
     expect(fake.starts).toHaveLength(2)
@@ -475,9 +497,9 @@ describe('AgentRunner native delegation', () => {
     expect(first.sessionId).toBe('session-fl-dev-fixed')
     expect(second.sessionId).toBe('session-fl-dev-fixed')
     expect(fake.starts).toHaveLength(1)
-    expect(fake.starts[0]?.childId).toBe('session-fl-dev-fixed')
+    expect(fake.starts[0]?.['childId']).toBe('session-fl-dev-fixed')
     expect(fake.sends).toHaveLength(1)
-    expect(fake.sends[0]?.childId).toBe('session-fl-dev-fixed')
+    expect(fake.sends[0]?.['childId']).toBe('session-fl-dev-fixed')
     expect(second.text).toBe('followup-1')
     await session.close()
     expect(
@@ -494,8 +516,8 @@ describe('AgentRunner native delegation', () => {
     const first = fake.starts[0]!
     await r.run({ ...request, transcriptPath: join(root, 'sessions', 'recovered.jsonl') })
     expect(fake.starts).toHaveLength(1)
-    expect(fake.starts[0]?.childId).toBe(first.childId)
-    expect(lineage.sessionLink(String(first.childId))?.state).toBe('completed')
+    expect(fake.starts[0]?.['childId']).toBe(first['childId'])
+    expect(lineage.sessionLink(String(first['childId']))?.state).toBe('completed')
   })
 
   it('reuses a completed dispatch from the persisted session after a restart', async () => {
@@ -504,9 +526,9 @@ describe('AgentRunner native delegation', () => {
     const request = runRequest()
     const first = await r.run(request)
     expect(first.status).toBe('completed')
-    const childId = String(fake.starts[0]?.childId)
-    const promptText = String(fake.starts[0]?.prompt?.[0]?.text ?? '')
-    ;(fake.services.sessionQuery as { observeSession: unknown }).observeSession = async (
+    const childId = String(fake.starts[0]?.['childId'])
+    const promptText = firstText(fake.starts[0]?.['prompt'])
+    ;(fake.services['sessionQuery'] as { observeSession: unknown }).observeSession = async (
       id: string,
     ) => ({
       header: { id },
@@ -528,8 +550,8 @@ describe('AgentRunner native delegation', () => {
       join(dir, 'session.v4.jsonl.zstd'),
       zstdCompressSync(Buffer.from(lines.map((line) => JSON.stringify(line)).join('\n'))),
     )
-    const previousHome = process.env.DSH_HOME
-    process.env.DSH_HOME = home
+    const previousHome = process.env['DSH_HOME']
+    process.env['DSH_HOME'] = home
     try {
       const second = await r.run({
         ...request,
@@ -539,8 +561,8 @@ describe('AgentRunner native delegation', () => {
       expect(second.status).toBe('completed')
       expect(second.text).toBe('cold-reuse')
     } finally {
-      if (previousHome === undefined) delete process.env.DSH_HOME
-      else process.env.DSH_HOME = previousHome
+      if (previousHome === undefined) delete process.env['DSH_HOME']
+      else process.env['DSH_HOME'] = previousHome
     }
   })
 

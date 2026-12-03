@@ -152,6 +152,7 @@ describe('rebuild evidence gate', () => {
     const config = resolveConfig(raw, dir)
     const db = Database.open(join(projectDir(config), 'records.sqlite'))
     const store = new LibraryRebuildStore(db)
+    const materials = await collectRebuildMaterials(dir)
     const service = new LibraryRebuildService({
       config,
       store,
@@ -179,7 +180,7 @@ describe('rebuild evidence gate', () => {
           ),
       },
       load: loadLibrary,
-      collect: async (projectPath) => await collectRebuildMaterials(projectPath),
+      collect: () => materials,
       sync: () => undefined,
       now: () => NOW,
     })
@@ -188,10 +189,41 @@ describe('rebuild evidence gate', () => {
     const run = service.status(runId)
     expect(run).toMatchObject({ status: 'done', published: 0 })
     expect(existsSync(join(dir, 'docs/product/library'))).toBe(false)
-    const detail = JSON.parse(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')) as {
-      invalidCandidates?: Array<{ candidate: { id: string }; reasons: string[] }>
-    }
-    expect(detail.invalidCandidates?.[0]?.candidate.id).toBe('rules.cancel-shipped-order')
-    expect(detail.invalidCandidates?.[0]?.reasons.join('；')).toContain('证据')
+    if (!run) throw new Error('重建运行记录缺失')
+    const detail = invalidCandidatesOf(
+      JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8')),
+    )
+    expect(detail[0]?.candidate.id).toBe('rules.cancel-shipped-order')
+    expect(detail[0]?.reasons.join('；')).toContain('证据')
   })
 })
+
+interface InvalidCandidate {
+  candidate: { id: string }
+  reasons: string[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isInvalidCandidate(value: unknown): value is InvalidCandidate {
+  if (!isRecord(value)) return false
+  const candidate = value['candidate']
+  const reasons = value['reasons']
+  return (
+    isRecord(candidate) &&
+    typeof candidate['id'] === 'string' &&
+    Array.isArray(reasons) &&
+    reasons.every((reason) => typeof reason === 'string')
+  )
+}
+
+function invalidCandidatesOf(value: unknown): InvalidCandidate[] {
+  if (!isRecord(value) || !Array.isArray(value['invalidCandidates'])) {
+    throw new Error('重建报告缺少 invalidCandidates')
+  }
+  const candidates = value['invalidCandidates'].filter(isInvalidCandidate)
+  if (candidates.length === 0) throw new Error('重建报告没有无效候选')
+  return candidates
+}

@@ -2,9 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { resolveConfig, type RawConfig } from '../src/config.js'
+import { resolveConfig, type RawConfig, type RawOpsArtifact } from '../src/config.js'
 
 const cwd = '/tmp/ops-config-fixture'
+
+function isRawConfig(value: unknown): value is RawConfig {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function rawConfig(value: unknown): RawConfig {
+  if (!isRawConfig(value)) throw new Error('配置夹具必须是对象')
+  return value
+}
 
 describe('ops configuration', () => {
   it('is disabled by default with an empty catalog', () => {
@@ -103,8 +112,8 @@ describe('ops configuration', () => {
   })
 
   it('rejects non-object catalogs and non-boolean switches', () => {
-    expect(() => resolveConfig({ ops: { resources: 'web' as never } }, cwd)).toThrow('必须是数组')
-    expect(() => resolveConfig({ ops: { enabled: 'yes' as never } }, cwd)).toThrow('必须是布尔值')
+    expect(() => resolveConfig(rawConfig({ ops: { resources: 'web' } }), cwd)).toThrow('必须是数组')
+    expect(() => resolveConfig(rawConfig({ ops: { enabled: 'yes' } }), cwd)).toThrow('必须是布尔值')
   })
 
   it('parses a monitor catalog that points at registered resources', () => {
@@ -296,7 +305,7 @@ describe('ops configuration', () => {
     )
     expect(() => resolveConfig(monitor({ providers: [] }), cwd)).toThrow('至少需要一个监控提供方')
     expect(() => resolveConfig(monitor({ providers: ['builtin', 'builtin'] }), cwd)).toThrow('重复')
-    expect(() => resolveConfig(monitor({ providers: 'builtin' as never }), cwd)).toThrow(
+    expect(() => resolveConfig(rawConfig(monitor({ providers: 'builtin' })), cwd)).toThrow(
       '必须是字符串数组',
     )
     expect(() => resolveConfig(monitor({ heartbeat: { method: 'PUT' } }), cwd)).toThrow(
@@ -365,7 +374,7 @@ describe('ops configuration', () => {
   })
 
   it('rejects unsafe or malformed artifacts', () => {
-    const artifacts = (items: unknown[]) => ({
+    const artifacts = (items: RawOpsArtifact[]) => ({
       ops: { enabled: true, monitor: { enabled: true }, artifacts: items },
     })
     expect(() =>
@@ -435,8 +444,8 @@ describe('ops configuration', () => {
   })
 
   it('ships a minimal example config that loads as-is', () => {
-    const raw: RawConfig = JSON.parse(
-      readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'),
+    const raw = rawConfig(
+      JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8')),
     )
     const config = resolveConfig(raw, cwd)
     expect(config.ops.enabled).toBe(true)
