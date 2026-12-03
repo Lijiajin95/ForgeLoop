@@ -589,7 +589,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
   }
 
-  private async recordAgentVerification(input: {
+  private recordAgentVerification(input: {
     reqId: string
     plan: TaskPlan
     candidate: CandidateFile
@@ -750,7 +750,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
           occurredAt: this.deps.now(),
         })
       }
-      return {
+      return Promise.resolve({
         ok: false,
         result: {
           state: 'block',
@@ -760,9 +760,9 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
           failureKind: kind,
           repairRecommended,
         },
-      }
+      })
     }
-    return { ok: true, verification, failureKind: '', repairRecommended: false }
+    return Promise.resolve({ ok: true, verification, failureKind: '', repairRecommended: false })
   }
 
   private async prepareLegacyVerificationWorkspace(input: {
@@ -1054,7 +1054,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     | { ok: false; detail: string }
   > {
     const controlsPath = join(input.workspace, CONTROLS_FILE)
-    let controls: ReturnType<typeof parseVerificationControls> = []
+    let controls: ReturnType<typeof parseVerificationControls>
     try {
       controls = existsSync(controlsPath)
         ? parseVerificationControls(readFileSync(controlsPath, 'utf8'))
@@ -1137,13 +1137,13 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     const facts: string[] = []
     try {
       const pkg = parseJsonObject(readFileSync(join(workspace, 'package.json'), 'utf8'))
-      const scripts = asRecord(pkg.scripts) ?? {}
+      const scripts = asRecord(pkg['scripts']) ?? {}
       for (const [name, command] of Object.entries(scripts)) {
         if (typeof command === 'string') facts.push(`script ${name}: ${command}`)
       }
-      if (typeof pkg.bin === 'string') facts.push(`bin: ${pkg.bin}`)
+      if (typeof pkg['bin'] === 'string') facts.push(`bin: ${pkg['bin']}`)
       else {
-        for (const [name, path] of Object.entries(asRecord(pkg.bin) ?? {})) {
+        for (const [name, path] of Object.entries(asRecord(pkg['bin']) ?? {})) {
           if (typeof path === 'string') facts.push(`bin ${name}: ${path}`)
         }
       }
@@ -1355,8 +1355,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       sessionId: session.sessionId,
       attemptId: attempt.id,
     })
-    let snapshot: VerificationCheckSnapshot | null = null
-    let controlOutcome: Awaited<ReturnType<VerificationCheckRegistry['executeControls']>> = null
+    let snapshot: VerificationCheckSnapshot | null
+    let controlOutcome: Awaited<ReturnType<VerificationCheckRegistry['executeControls']>>
     const executionStarted = Date.now()
     try {
       const run = await session.session.send({

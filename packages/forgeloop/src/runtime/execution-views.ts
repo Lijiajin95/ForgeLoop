@@ -52,7 +52,7 @@ export function buildExecutionAttempts(input: {
       state: run?.state ?? (artifact ? TASK_RUN_DELIVERED : 'pending'),
       sessionId,
       startedAt: page.startedAt,
-      lastActivity: page.lastActivity || run?.updatedAt || '',
+      lastActivity: page.lastActivity || (run?.updatedAt ?? ''),
       eventTotal: page.total,
       available: hasDev && page.total > 0,
       reason: hasDev
@@ -123,7 +123,7 @@ export function buildExecutionStages(input: {
       state: run?.state ?? (artifact ? TASK_RUN_DELIVERED : 'pending'),
       sessionId,
       startedAt: page.startedAt,
-      lastActivity: page.lastActivity || run?.updatedAt || '',
+      lastActivity: page.lastActivity || (run?.updatedAt ?? ''),
       total: page.total,
       stepCount: page.stepCount,
     },
@@ -133,7 +133,8 @@ export function buildExecutionStages(input: {
       available: review !== null,
       sessionId: reviewSession,
       recordedAt: evidence?.recordedAt ?? '',
-      verdict: reviewRecord && typeof reviewRecord.verdict === 'string' ? reviewRecord.verdict : '',
+      verdict:
+        reviewRecord && typeof reviewRecord['verdict'] === 'string' ? reviewRecord['verdict'] : '',
       path: reviewPath,
     },
     {

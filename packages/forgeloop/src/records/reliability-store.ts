@@ -41,7 +41,7 @@ export class ReliabilityStore extends OpsStore {
     for (const row of rows) {
       try {
         const record = asRecord(JSON.parse(text(row, 'report_json'))) ?? {}
-        const scenarios = Array.isArray(record.scenarios) ? record.scenarios : []
+        const scenarios = Array.isArray(record['scenarios']) ? record['scenarios'] : []
         reports.push({
           at: text(row, 'verified_at'),
           scenarios: scenarios.flatMap((item) => {
@@ -49,8 +49,8 @@ export class ReliabilityStore extends OpsStore {
             if (!scenario) return []
             return [
               {
-                status: typeof scenario.status === 'string' ? scenario.status : 'unknown',
-                commands: Array.isArray(scenario.commands) ? scenario.commands.length : 0,
+                status: typeof scenario['status'] === 'string' ? scenario['status'] : 'unknown',
+                commands: Array.isArray(scenario['commands']) ? scenario['commands'].length : 0,
               },
             ]
           }),

@@ -89,7 +89,7 @@ beforeAll(async () => {
       },
     },
   }
-  await import('../client.js')
+  await import('../src/client/parts/zzzz-register.ts')
 
   const ctx = {
     effect: (callback: () => () => void) => {
@@ -458,17 +458,23 @@ function conversationText(node: unknown, expanded = false): string {
   )
 }
 
-function conversationElements(node: unknown, tag: string): ElementNode[] {
-  if (Array.isArray(node)) return node.flatMap((child) => conversationElements(child, tag))
-  if (typeof node !== 'object' || !node || !('type' in node) || !('children' in node)) return []
-  const element = node as ElementNode
-  if (typeof element.type === 'function') {
-    return conversationElements(element.type({ ...element.props, children: element.children }), tag)
+function replyButton(node: unknown): ElementNode | undefined {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const button = replyButton(child)
+      if (button) return button
+    }
+    return undefined
   }
-  return [
-    ...(element.type === tag ? [element] : []),
-    ...conversationElements(element.children, tag),
-  ]
+  if (typeof node !== 'object' || !node || !('type' in node) || !('children' in node))
+    return undefined
+  const element = node as ElementNode
+  if (element.type === 'button' && conversationText(element) === '回复这个问题') return element
+  return replyButton(
+    typeof element.type === 'function'
+      ? element.type({ ...element.props, children: element.children })
+      : element.children,
+  )
 }
 
 function renderConversation(name: string, props: Record<string, unknown>) {
@@ -489,14 +495,10 @@ const METRICS_REQUIREMENT = {
   clarifications: [],
 }
 
-function renderLatestUpdate(
-  requirements: unknown[],
-  summary: Record<string, unknown> = {},
-  input: Record<string, unknown> = {},
-) {
+function renderLatestUpdate(requirements: unknown[], input: Record<string, unknown> = {}) {
   const sessionId = 'session-chat'
   vi.spyOn(fakeReact, 'useState').mockReturnValueOnce([
-    { phase: 'ready', sessionId, data: { requirements, ...summary } },
+    { phase: 'ready', sessionId, data: { requirements } },
     vi.fn(),
   ])
   return renderConversation('forgeloop-requirements', {
@@ -556,45 +558,23 @@ describe('business conversation presentation', () => {
     expect(conversationText(update, true)).toContain(METRICS_REQUIREMENT.goal)
   })
 
-  it('places a labelled answer field and submit button under each current question', () => {
-    const current = {
-      reqId: 'req-2',
-      title: '交付趋势',
-      questions: ['哪些结果需要比较？', '默认回看多长时间？'],
-      questionIds: ['Q1-1', 'Q1-2'],
-      requirementVersion: 1,
-    }
-    const update = renderLatestUpdate(
-      [
-        { ...METRICS_REQUIREMENT, status: 'cancelled', clarifications: ['历史上问过的旧问题'] },
-        { ...current, status: 'awaiting_clarification', clarifications: current.questions },
-      ],
-      { pendingClarifications: [current] },
-    )
-    const rows = conversationElements(update, 'ol').flatMap((node) =>
-      conversationElements(node.children, 'li'),
-    )
-    expect(rows).toHaveLength(2)
-    for (const [index, row] of rows.entries()) {
-      expect(conversationText(row)).toContain(current.questions[index])
-      const field = conversationElements(row, 'textarea')
-      expect(field).toHaveLength(1)
-      expect(field[0]?.props['aria-label']).toContain(current.questions[index])
-      expect(conversationElements(row, 'button').map((button) => conversationText(button))).toEqual(
-        ['提交回答'],
-      )
-    }
+  it('shows open questions first and keeps earlier questions from finished requirements out of the reply', () => {
+    const update = renderLatestUpdate([
+      { ...METRICS_REQUIREMENT, status: 'cancelled', clarifications: ['历史上问过的旧问题'] },
+      {
+        ...METRICS_REQUIREMENT,
+        reqId: 'req-2',
+        title: '交付趋势',
+        status: 'awaiting_clarification',
+        clarifications: ['哪些结果需要比较？'],
+      },
+    ])
     const text = conversationText(update)
-    expect(text).not.toMatch(/历史上问过的旧问题|回复这个问题|req-2|Q1-1|Q1-2/)
-  })
-
-  it('shows a saved inline answer with its question in the continuous conversation', () => {
-    const update = renderLatestUpdate([METRICS_REQUIREMENT], {
-      latestInlineReply: { question: '默认回看多长时间？', answer: '最近 30 天。' },
-    })
-    expect(conversationText(update)).toContain('默认回看多长时间？')
-    expect(conversationText(update)).toContain('最近 30 天。')
-    expect(conversationElements(update, 'textarea')).toEqual([])
+    expect(text).toContain('还想确认')
+    expect(text).toContain('交付趋势')
+    expect(text).toContain('哪些结果需要比较？')
+    expect(text).toContain('回复这个问题')
+    expect(text).not.toContain('历史上问过的旧问题')
   })
 
   it('keeps the recorded analysis failure reason in the latest reply', () => {
@@ -610,49 +590,7 @@ describe('business conversation presentation', () => {
     expect(text).toContain('问题输入必须提供 problem 块')
   })
 
-  it('announces the active retry and retains its history after the specification is saved', () => {
-    const previous = {
-      attempt: 1,
-      kind: 'initial',
-      outcome: 'failed',
-      createdAt: '2026-11-30T06:56:23Z',
-      detail: '缺少原型位置',
-    }
-    const retry = renderLatestUpdate([
-      {
-        ...METRICS_REQUIREMENT,
-        status: 'analysis_failed',
-        blockedReason: '旧的静态失败说明',
-        analysisProgress: {
-          phase: 'retrying',
-          activeAttempt: 2,
-          reason: previous.detail,
-          attempts: [previous],
-        },
-      },
-    ])
-    expect(conversationText(retry)).toContain('正在重试（第 2 次分析）')
-    expect(conversationText(retry)).toContain('缺少原型位置')
-    expect(conversationText(retry)).not.toContain('旧的静态失败说明')
-    const ready = renderLatestUpdate([
-      {
-        ...METRICS_REQUIREMENT,
-        analysisProgress: {
-          phase: 'ready',
-          attempts: [
-            previous,
-            { ...previous, attempt: 2, kind: 'auto', outcome: 'done', detail: '说明已落库' },
-          ],
-        },
-      },
-    ])
-    expect(conversationText(ready)).toContain('的需求说明已整理好')
-    expect(conversationText(ready)).not.toContain('缺少原型位置')
-    expect(conversationText(ready, true)).toContain('说明已落库')
-    expect(conversationText(ready, true)).toContain('缺少原型位置')
-  })
-
-  it('labels a historical analysis error as one incomplete round', () => {
+  it('labels an analysis error by its stage', () => {
     const message = renderConversation('forgeloop-error', {
       node: {
         data: {
@@ -663,8 +601,112 @@ describe('business conversation presentation', () => {
       },
     })
     const text = conversationText(message)
-    expect(text).toContain('本轮产品分析未完成。')
+    expect(text).toContain('产品分析失败。')
     expect(text).toContain('问题输入必须提供 problem 块')
+  })
+})
+
+describe('replying to a clarification from the conversation', () => {
+  const draftQuestion = '对比哪段时间？'
+  const requirement = {
+    ...METRICS_REQUIREMENT,
+    status: 'awaiting_clarification',
+    clarifications: [draftQuestion],
+  }
+  const detail = {
+    reqId: requirement.reqId,
+    status: requirement.status,
+    versions: [{ version: 1 }],
+    analysis: { requirementVersion: 1 },
+    clarificationHistory: {
+      questions: [
+        { reqId: requirement.reqId, questionId: 'Q1-1', text: '使用哪张图？', status: 'open' },
+        { reqId: requirement.reqId, questionId: 'Q1-4', text: draftQuestion, status: 'open' },
+        { reqId: requirement.reqId, questionId: 'Q1-2', text: draftQuestion, status: 'resolved' },
+      ],
+    },
+  }
+
+  it.each([
+    {
+      title: 'targets the current question in an empty draft',
+      draft: '',
+      value: detail,
+      applies: true,
+    },
+    { title: 'keeps a preexisting draft', draft: '另一个草稿', value: detail, applies: false },
+    {
+      title: 'keeps an attachment-only draft',
+      draft: '',
+      attachmentIds: ['attachment'],
+      value: detail,
+      applies: false,
+    },
+    {
+      title: 'rejects a newer requirement version',
+      draft: '',
+      value: { ...detail, versions: [{ version: 2 }] },
+      applies: false,
+    },
+    {
+      title: 'rejects a question that is no longer open',
+      draft: '',
+      value: {
+        ...detail,
+        clarificationHistory: { questions: [detail.clarificationHistory.questions[2]] },
+      },
+      applies: false,
+    },
+  ])('$title', async ({ draft, attachmentIds, value, applies }) => {
+    const fetch = vi.fn(async () => Response.json({ ok: true, value }))
+    const insertText = vi.fn(() => true)
+    const submit = vi.fn()
+    const useInput = (select: (snapshot: unknown) => unknown) =>
+      select({ draft, draftRev: 9, phase: 'plain', attachmentIds: attachmentIds ?? [] })
+    const button = replyButton(
+      renderLatestUpdate([requirement], {
+        inputActions: { insertText, submit },
+        useInput,
+      }),
+    )
+    expect(button).toBeDefined()
+    const focus = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const click = button?.props.onClick
+      if (typeof click !== 'function') throw new Error('缺少回复入口')
+      await click({
+        currentTarget: {
+          isConnected: true,
+          closest: () => ({ querySelector: () => ({ focus }) }),
+        },
+      })
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/forgeloop/board',
+        expect.objectContaining({
+          body: JSON.stringify({
+            endpoint: 'detail',
+            sessionId: 'session-chat',
+            reqId: requirement.reqId,
+          }),
+        }),
+      )
+      if (applies) {
+        expect(insertText).toHaveBeenCalledWith('回答 req-20261130065054-481715 [Q1-4]：', {
+          start: 0,
+          end: 0,
+          draftRev: 9,
+        })
+        expect(focus).toHaveBeenCalledOnce()
+      } else {
+        expect(insertText).not.toHaveBeenCalled()
+        expect(focus).not.toHaveBeenCalled()
+      }
+      expect(submit).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

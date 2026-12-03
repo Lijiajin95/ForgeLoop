@@ -73,6 +73,9 @@ hooks:
 build:
 	$(NPM) run build --workspace forgeloop-dsh
 
+build-client:
+	$(NPM) run build:client --workspace forgeloop-dsh
+
 typecheck:
 	$(NPM) run typecheck --workspace forgeloop-dsh
 
@@ -98,7 +101,7 @@ endif
 
 check-fast: check-static test-fast
 
-check-static: typecheck lint contracts budget assertions reliability-registry
+check-static: typecheck lint build-client contracts budget assertions reliability-registry
 
 reliability-registry:
 	$(NODE) scripts/ts/reliability-registry.ts
@@ -198,7 +201,7 @@ format:
 	$(NPM) run format:check
 
 format-write:
-	$(NPM) exec -- prettier --write "packages/forgeloop/{src,tests}/**/*.ts" "scripts/ts/**/*.ts"
+	$(NPM) exec -- prettier --write "packages/forgeloop/{src,tests}/**/*.ts" "scripts/ts/**/*.ts" "docs/**/*.md"
 
 lint:
 	$(NPM) run lint

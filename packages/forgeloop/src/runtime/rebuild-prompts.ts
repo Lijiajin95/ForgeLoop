@@ -20,7 +20,8 @@ export function libraryRebuildPrompt(input: LibraryRebuildPromptInput): string {
   const materials = input.materials
     .map((material) => {
       const time = material.time ? `｜时间 ${material.time}` : '｜时间未知'
-      const digest = material.digest ? `｜摘要 ${material.digest}` : ''
+      const digest =
+        material.digest !== undefined && material.digest !== '' ? `｜摘要 ${material.digest}` : ''
       return `### [${material.evidenceId}] [${material.kind}] ${material.ref}｜${material.locator}${time}${digest}\n${material.text}`
     })
     .join('\n\n')
@@ -33,7 +34,7 @@ ${materials || '（本批次没有可用证据）'}
 ${input.libraryIndex || '（库为空）'}
 
 现有业务分类目录（有目录时沿用节点 id，不要改名；没有就按产品说明归纳）：
-${input.taxonomyText || '（尚无分类目录，请从本轮材料归纳）'}
+${input.taxonomyText === undefined || input.taxonomyText === '' ? '（尚无分类目录，请从本轮材料归纳）' : input.taxonomyText}
 
 请只输出一个 JSON 对象：
 {

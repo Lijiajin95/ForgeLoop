@@ -73,6 +73,10 @@ function reuseDecision(
   return null
 }
 
+function hasText(value: string | undefined): value is string {
+  return value !== undefined && value !== ''
+}
+
 export function resolveCommitment(
   deps: CommitmentDecisionDeps,
   input: CommitmentDecisionInput,
@@ -95,7 +99,8 @@ export function resolveCommitment(
     return fail('reason_required', '客户决定必须说明理由，便于回查取舍')
   }
   const version = requirement.versions.length
-  if (input.decisionId) {
+  const decisionId = input.decisionId
+  if (hasText(decisionId)) {
     const reused = reuseDecision(deps, input, version)
     if (reused) return reused
   }
@@ -116,7 +121,7 @@ export function resolveCommitment(
     decisionSource: input.source,
     reason: input.reason,
     decidedAt: deps.now?.() ?? new Date().toISOString(),
-    ...(input.decisionId ? { decisionId: input.decisionId } : {}),
+    ...(hasText(decisionId) ? { decisionId } : {}),
   })
   if (input.decision === 'reject') {
     deps.repo.setStatus(input.reqId, 'rejected', `客户决定拒绝：${input.reason}`)

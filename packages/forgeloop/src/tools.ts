@@ -54,8 +54,12 @@ interface ToolSpec {
 
 function textBlocks(value: unknown): unknown[] {
   const payload = asRecord(value) ?? {}
-  const head = typeof payload.text === 'string' ? payload.text : JSON.stringify(value)
-  const structured = JSON.stringify({ ok: payload.ok ?? null, data: payload.data ?? null }, null, 2)
+  const head = typeof payload['text'] === 'string' ? payload['text'] : JSON.stringify(value)
+  const structured = JSON.stringify(
+    { ok: payload['ok'] ?? null, data: payload['data'] ?? null },
+    null,
+    2,
+  )
   return [{ type: 'text', text: `${head}\n\n\`\`\`json\n${structured}\n\`\`\`` }]
 }
 
@@ -96,9 +100,9 @@ function defineTool(input: ToolSpec, resolve: ToolScopeResolver): ToolDefinition
 function verificationCaller(args: AnyRecord): { sessionId?: string; attemptId?: string } {
   const caller: { sessionId?: string; attemptId?: string } = {}
   const sessionId = stringArg(args, 'session_id')
-  if (sessionId) caller.sessionId = sessionId
+  if (sessionId !== undefined) caller.sessionId = sessionId
   const attemptId = stringArg(args, 'attempt_id')
-  if (attemptId) caller.attemptId = attemptId
+  if (attemptId !== undefined) caller.attemptId = attemptId
   return caller
 }
 
@@ -129,24 +133,26 @@ function verificationMaterialTool(resolve: ToolScopeResolver): ToolDefinitionLik
       required: ['req_id', 'path', 'content'],
       additionalProperties: false,
     },
-    async run(args, scope) {
+    run(args, scope) {
       const { runtime } = scope
       const reqId = stringArg(args, 'req_id')
-      if (!reqId) return { ok: false, text: 'req_id is required' }
+      if (reqId === undefined) return Promise.resolve({ ok: false, text: 'req_id is required' })
       const path = stringArg(args, 'path')
-      if (!path) return { ok: false, text: 'path is required' }
-      const content = typeof args.content === 'string' ? args.content : undefined
-      if (content === undefined) return { ok: false, text: 'content is required' }
+      if (path === undefined) return Promise.resolve({ ok: false, text: 'path is required' })
+      const content = typeof args['content'] === 'string' ? args['content'] : undefined
+      if (content === undefined) {
+        return Promise.resolve({ ok: false, text: 'content is required' })
+      }
       const outcome = runtime.verificationTool.writeMaterial(
         reqId,
         { path, content },
         verificationCaller(args),
       )
-      return {
+      return Promise.resolve({
         ok: outcome.ok,
         text: outcome.text,
         ...(outcome.data === undefined ? {} : { data: outcome.data }),
-      }
+      })
     },
   })
 }
@@ -174,9 +180,9 @@ function verificationCheckTool(resolve: ToolScopeResolver): ToolDefinitionLike {
     async run(args, scope) {
       const { runtime } = scope
       const reqId = stringArg(args, 'req_id')
-      if (!reqId) return { ok: false, text: 'req_id is required' }
+      if (reqId === undefined) return { ok: false, text: 'req_id is required' }
       const label = stringArg(args, 'label')
-      if (!label) return { ok: false, text: 'label is required' }
+      if (label === undefined) return { ok: false, text: 'label is required' }
       const outcome = await runtime.runVerificationCheck(reqId, label, verificationCaller(args))
       return {
         ok: outcome.ok,
@@ -208,7 +214,7 @@ function opsArtifactTools(resolve: ToolScopeResolver): ToolDefinitionLike[] {
       async run(args, scope) {
         const config = scope.config
         const artifactId = stringArg(args, 'artifact_id')
-        if (!artifactId) return { ok: false, text: 'artifact_id is required' }
+        if (artifactId === undefined) return { ok: false, text: 'artifact_id is required' }
         const outcome = await readArtifactState(config, artifactId)
         return outcome.ok
           ? { ok: true, text: `研发制品 ${artifactId} 的运行状态`, data: outcome.data }
@@ -239,14 +245,16 @@ function opsArtifactTools(resolve: ToolScopeResolver): ToolDefinitionLike[] {
         required: ['artifact_id', 'log_id'],
         additionalProperties: false,
       },
-      async run(args, scope) {
+      run(args, scope) {
         const config = scope.config
         const artifactId = stringArg(args, 'artifact_id')
-        if (!artifactId) return { ok: false, text: 'artifact_id is required' }
+        if (artifactId === undefined) {
+          return Promise.resolve({ ok: false, text: 'artifact_id is required' })
+        }
         const logId = stringArg(args, 'log_id')
-        if (!logId) return { ok: false, text: 'log_id is required' }
-        if (args.lines !== undefined && typeof args.lines !== 'number') {
-          return { ok: false, text: 'lines must be an integer between 1 and 500' }
+        if (logId === undefined) return Promise.resolve({ ok: false, text: 'log_id is required' })
+        if (args['lines'] !== undefined && typeof args['lines'] !== 'number') {
+          return Promise.resolve({ ok: false, text: 'lines must be an integer between 1 and 500' })
         }
         const query: {
           artifactId: string
@@ -254,17 +262,19 @@ function opsArtifactTools(resolve: ToolScopeResolver): ToolDefinitionLike[] {
           lines?: number
           contains?: string
         } = { artifactId, logId }
-        if (typeof args.lines === 'number') query.lines = args.lines
+        if (typeof args['lines'] === 'number') query.lines = args['lines']
         const contains = stringArg(args, 'contains')
-        if (contains) query.contains = contains
+        if (contains !== undefined) query.contains = contains
         const outcome = readArtifactLog(config, query)
-        return outcome.ok
-          ? {
-              ok: true,
-              text: `研发制品 ${artifactId} 的日志 ${logId}：尾部 ${outcome.data.totalLines} 行，命中 ${outcome.data.matchedLines} 行`,
-              data: outcome.data,
-            }
-          : { ok: false, text: outcome.reason }
+        return Promise.resolve(
+          outcome.ok
+            ? {
+                ok: true,
+                text: `研发制品 ${artifactId} 的日志 ${logId}：尾部 ${outcome.data.totalLines} 行，命中 ${outcome.data.matchedLines} 行`,
+                data: outcome.data,
+              }
+            : { ok: false, text: outcome.reason },
+        )
       },
     }),
   ]
@@ -283,20 +293,20 @@ function rolloutTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       },
       additionalProperties: false,
     },
-    async run(args, scope) {
+    run(args, scope) {
       const { runtime, config } = scope
       const intentId = stringArg(args, 'intent_id')
       const store = runtime.repo.deploymentStore
-      if (intentId) {
+      if (intentId !== undefined) {
         const intent = store.deploymentIntent(intentId)
-        if (!intent) return { ok: false, text: `未找到部署 ${intentId}` }
-        return {
+        if (!intent) return Promise.resolve({ ok: false, text: `未找到部署 ${intentId}` })
+        return Promise.resolve({
           ok: true,
           text: `部署 ${intentId}：${intent.state}`,
           data: { intent, attempts: store.deploymentAttempts(intentId) },
-        }
+        })
       }
-      return {
+      return Promise.resolve({
         ok: true,
         text: '部署目标与最近部署',
         data: {
@@ -309,7 +319,7 @@ function rolloutTool(resolve: ToolScopeResolver): ToolDefinitionLike {
           })),
           intents: store.deploymentIntents(20),
         },
-      }
+      })
     },
   })
 }
@@ -318,7 +328,7 @@ export function buildTools(
   runtime: ForgeLoopRuntime,
   config: ForgeLoopConfig,
 ): ToolDefinitionLike[] {
-  return buildScopedTools(async () => ({ ok: true, scope: { runtime, config } }))
+  return buildScopedTools(() => Promise.resolve({ ok: true, scope: { runtime, config } }))
 }
 
 export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike[] {
@@ -335,12 +345,12 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         required: ['req_id'],
         additionalProperties: false,
       },
-      async run(args, scope) {
+      run(args, scope) {
         const { runtime } = scope
         const reqId = stringArg(args, 'req_id')
-        if (!reqId) return { ok: false, text: 'req_id is required' }
+        if (reqId === undefined) return Promise.resolve({ ok: false, text: 'req_id is required' })
         const outcome = runtime.status(reqId)
-        return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+        return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
       },
     }),
     tool({
@@ -356,13 +366,13 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         required: ['req_id'],
         additionalProperties: false,
       },
-      async run(args, scope) {
+      run(args, scope) {
         const { runtime } = scope
         const reqId = stringArg(args, 'req_id')
-        if (!reqId) return { ok: false, text: 'req_id is required' }
-        const version = typeof args.plan_version === 'number' ? args.plan_version : undefined
+        if (reqId === undefined) return Promise.resolve({ ok: false, text: 'req_id is required' })
+        const version = typeof args['plan_version'] === 'number' ? args['plan_version'] : undefined
         const outcome = runtime.showPlan(reqId, version)
-        return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+        return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
       },
     }),
     tool({
@@ -375,12 +385,12 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         required: ['req_id'],
         additionalProperties: false,
       },
-      async run(args, scope) {
+      run(args, scope) {
         const { runtime } = scope
         const reqId = stringArg(args, 'req_id')
-        if (!reqId) return { ok: false, text: 'req_id is required' }
+        if (reqId === undefined) return Promise.resolve({ ok: false, text: 'req_id is required' })
         const outcome = runtime.evidence(reqId)
-        return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+        return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
       },
     }),
     tool({
@@ -392,11 +402,11 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         properties: { req_id: { type: 'string' } },
         additionalProperties: false,
       },
-      async run(args, scope) {
+      run(args, scope) {
         const { runtime } = scope
         const reqId = stringArg(args, 'req_id')
         const outcome = runtime.listRequests(reqId)
-        return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+        return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
       },
     }),
     tool({
@@ -418,8 +428,8 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
       async run(args, scope) {
         const { runtime } = scope
         const reqId = stringArg(args, 'req_id')
-        if (!reqId) return { ok: false, text: 'req_id is required' }
-        const outcome = await runtime.impact(reqId, { explain: args.explain === true })
+        if (reqId === undefined) return { ok: false, text: 'req_id is required' }
+        const outcome = await runtime.impact(reqId, { explain: args['explain'] === true })
         return { ok: outcome.ok, text: outcome.message, data: outcome.data }
       },
     }),
@@ -434,11 +444,11 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         },
         additionalProperties: false,
       },
-      async run(args, scope) {
+      run(args, scope) {
         const { runtime } = scope
         const eventId = stringArg(args, 'event_id')
         const outcome = runtime.opsStatus(eventId)
-        return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+        return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
       },
     }),
     ...opsArtifactTools(resolve),
@@ -457,19 +467,19 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         required: ['path'],
         additionalProperties: false,
       },
-      async run(args, scope) {
+      run(args, scope) {
         const config = scope.config
         const path = stringArg(args, 'path')
-        if (!path) return { ok: false, text: 'path is required' }
+        if (path === undefined) return Promise.resolve({ ok: false, text: 'path is required' })
         const outcome = readProjectDoc(config.projectPath, path)
-        if (!outcome.ok) return { ok: false, text: outcome.reason }
-        return {
+        if (!outcome.ok) return Promise.resolve({ ok: false, text: outcome.reason })
+        return Promise.resolve({
           ok: true,
           text: outcome.truncated
             ? `已读取 ${outcome.path}（超过上限，内容已截断）`
             : `已读取 ${outcome.path}`,
           data: outcome,
-        }
+        })
       },
     }),
     libraryEntryTool(resolve),
@@ -486,33 +496,35 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         required: ['path', 'content'],
         additionalProperties: false,
       },
-      async run(args, scope) {
+      run(args, scope) {
         const config = scope.config
         const path = stringArg(args, 'path')
-        if (!path) return { ok: false, text: 'path is required' }
-        if (typeof args.content !== 'string') return { ok: false, text: 'content is required' }
+        if (path === undefined) return Promise.resolve({ ok: false, text: 'path is required' })
+        if (typeof args['content'] !== 'string') {
+          return Promise.resolve({ ok: false, text: 'content is required' })
+        }
         // 路径比较忽略大小写，避免在大小写不敏感的文件系统上换一种写法绕过。
         const target = resolveProjectDoc(config.projectPath, path)
         const relative = target.ok ? target.relative.toLowerCase() : ''
         if (relative.startsWith(`${LIBRARY_DOC_DIR}/`) || relative === TAXONOMY_PATH) {
-          return { ok: false, text: '需求库与分类索引由项目内的受控发布流程写入' }
+          return Promise.resolve({ ok: false, text: '需求库与分类索引由项目内的受控发布流程写入' })
         }
         if (
           target.ok &&
           target.relative.toLowerCase() === config.businessContextDoc.toLowerCase()
         ) {
-          return {
+          return Promise.resolve({
             ok: false,
             text: `业务背景文档 ${config.businessContextDoc} 由程序在分析结束时同步：请在分析结果里给出 business_context，不要用工具直接写这个文件`,
-          }
+          })
         }
-        const outcome = writeProjectDoc(config.projectPath, path, args.content)
-        if (!outcome.ok) return { ok: false, text: outcome.reason }
-        return {
+        const outcome = writeProjectDoc(config.projectPath, path, args['content'])
+        if (!outcome.ok) return Promise.resolve({ ok: false, text: outcome.reason })
+        return Promise.resolve({
           ok: true,
           text: `已写入 ${outcome.path}（${outcome.bytes} 字节）`,
           data: outcome,
-        }
+        })
       },
     }),
     tool({
@@ -530,8 +542,8 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
       },
       async run(args) {
         const query = stringArg(args, 'query')
-        if (!query) return { ok: false, text: 'query is required' }
-        const count = typeof args.count === 'number' ? args.count : undefined
+        if (query === undefined) return { ok: false, text: 'query is required' }
+        const count = typeof args['count'] === 'number' ? args['count'] : undefined
         const outcome = await searchWeb(query, count)
         if (!outcome.ok) return { ok: false, text: outcome.reason }
         const results = outcome.data.results
@@ -560,7 +572,7 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
       },
       async run(args) {
         const url = stringArg(args, 'url')
-        if (!url) return { ok: false, text: 'url is required' }
+        if (url === undefined) return { ok: false, text: 'url is required' }
         const outcome = await fetchWeb(url)
         if (!outcome.ok) return { ok: false, text: outcome.reason }
         const page = outcome.data
@@ -593,26 +605,27 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         required: ['text'],
         additionalProperties: false,
       },
-      async run(args, scope) {
+      run(args, scope) {
         const { runtime, config } = scope
         const text = stringArg(args, 'text')
-        if (!text) return { ok: false, text: 'text is required' }
+        if (text === undefined) return Promise.resolve({ ok: false, text: 'text is required' })
         if (scope.subagent === true) {
-          return {
+          return Promise.resolve({
             ok: false,
             text: '子 Agent 会话不能提交新需求；需求必须来自 ForgeLoop 业务会话的真实人类输入',
-          }
+          })
         }
         const clientKey = stringArg(args, 'client_key') ?? `tool-${randomUUID()}`
         const outcome = runtime.submit({
           text,
           by: `agent:${config.owner}`,
-          source: scope.sessionId
-            ? `dsh-session:${scope.sessionId}:tool`
-            : 'dsh-tool:submit_requirement',
+          source:
+            scope.sessionId !== undefined && scope.sessionId !== ''
+              ? `dsh-session:${scope.sessionId}:tool`
+              : 'dsh-tool:submit_requirement',
           clientKey,
         })
-        return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+        return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
       },
     }),
   ]
@@ -639,13 +652,21 @@ function assumptionResultTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       required: ['req_id', 'assumption_id', 'status', 'evidence'],
       additionalProperties: false,
     },
-    async run(args, scope) {
+    run(args, scope) {
       const reqId = stringArg(args, 'req_id')
       const assumptionId = stringArg(args, 'assumption_id')
       const statusArg = stringArg(args, 'status')
       const evidence = stringArg(args, 'evidence')
-      if (!reqId || !assumptionId || !statusArg || !evidence) {
-        return { ok: false, text: 'req_id, assumption_id, status and evidence are required' }
+      if (
+        reqId === undefined ||
+        assumptionId === undefined ||
+        statusArg === undefined ||
+        evidence === undefined
+      ) {
+        return Promise.resolve({
+          ok: false,
+          text: 'req_id, assumption_id, status and evidence are required',
+        })
       }
       const outcome = scope.runtime.recordAssumptionResult({
         reqId,
@@ -654,7 +675,7 @@ function assumptionResultTool(resolve: ToolScopeResolver): ToolDefinitionLike {
         evidence,
         by: scope.config.owner,
       })
-      return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+      return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
     },
   })
 }
@@ -672,11 +693,11 @@ function statusTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       },
       additionalProperties: false,
     },
-    async run(args, scope) {
+    run(args, scope) {
       const { runtime } = scope
       const reqId = stringArg(args, 'req_id')
       const outcome = runtime.status(reqId)
-      return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+      return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
     },
   })
 }
@@ -700,7 +721,7 @@ function reviewTool(resolve: ToolScopeResolver): ToolDefinitionLike {
     },
     async run(args, scope) {
       const reqId = stringArg(args, 'req_id')
-      if (!reqId) return { ok: false, text: 'req_id is required' }
+      if (reqId === undefined) return { ok: false, text: 'req_id is required' }
       const outcome = await scope.runtime.reviewRequirement({ reqId, by: scope.config.owner })
       return { ok: outcome.ok, text: outcome.message, data: outcome.data }
     },
@@ -721,21 +742,21 @@ function libraryEntryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       required: ['id'],
       additionalProperties: false,
     },
-    async run(args, scope) {
+    run(args, scope) {
       const id = stringArg(args, 'id')
-      if (!id) return { ok: false, text: 'id is required' }
+      if (id === undefined) return Promise.resolve({ ok: false, text: 'id is required' })
       let found
       try {
         found = readLibraryDocument(scope.config.projectPath, id, scope.runtime.repo)
       } catch (error) {
-        return { ok: false, text: `需求库不可用：${errorMessage(error)}` }
+        return Promise.resolve({ ok: false, text: `需求库不可用：${errorMessage(error)}` })
       }
-      if (!found) return { ok: false, text: `需求库没有条目 ${id}` }
-      return {
+      if (!found) return Promise.resolve({ ok: false, text: `需求库没有条目 ${id}` })
+      return Promise.resolve({
         ok: true,
         text: `已读取需求库条目 ${id}`,
         data: { id, status: found.entry.status, content: found.content },
-      }
+      })
     },
   })
 }

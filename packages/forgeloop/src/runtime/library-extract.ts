@@ -220,12 +220,13 @@ function collectDocuments(input: {
       withEvidenceId({
         kind: 'doc',
         ref: relativePath,
-        locator: heading
-          ? heading
-              .replace(/^#+\s*/, '')
-              .trim()
-              .slice(0, 120)
-          : '全文',
+        locator:
+          heading !== undefined
+            ? heading
+                .replace(/^#+\s*/, '')
+                .trim()
+                .slice(0, 120)
+            : '全文',
         time: input.times.get(relativePath) ?? '',
         digest: digestOf(text),
         text: redactSecrets(text.slice(0, input.bytes)),

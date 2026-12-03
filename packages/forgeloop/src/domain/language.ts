@@ -44,12 +44,14 @@ export function changedFilesFromDiff(diff: string): string[] {
   const files = new Set<string>()
   for (const line of diff.split('\n')) {
     const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line)
-    if (match?.[2]) {
-      files.add(match[2])
+    const target = match?.[2]
+    if (target !== undefined) {
+      files.add(target)
       continue
     }
     const plus = /^\+\+\+ b\/(.+)$/.exec(line)
-    if (plus?.[1] && plus[1] !== '/dev/null') files.add(plus[1])
+    const plusTarget = plus?.[1]
+    if (plusTarget !== undefined && plusTarget !== '/dev/null') files.add(plusTarget)
   }
   return [...files]
 }

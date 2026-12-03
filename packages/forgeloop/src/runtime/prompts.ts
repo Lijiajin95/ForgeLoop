@@ -1116,13 +1116,13 @@ export function parseReviewVerdict(raw: string): ReviewVerdict {
     throw new MalformedError('审查结果必须是 JSON 对象')
   }
   const data = asRecord(parsed) ?? {}
-  const verdict = data.verdict
+  const verdict = data['verdict']
   if (verdict !== 'pass' && verdict !== 'block') {
     throw new MalformedError(`审查结论必须是 pass 或 block，实际 ${JSON.stringify(verdict)}`)
   }
-  const blocking = stringList(data.blocking, 'blocking').filter(Boolean)
-  const findings = stringList(data.findings, 'findings').filter(Boolean)
-  const summary = typeof data.summary === 'string' ? data.summary.trim() : ''
+  const blocking = stringList(data['blocking'], 'blocking').filter(Boolean)
+  const findings = stringList(data['findings'], 'findings').filter(Boolean)
+  const summary = typeof data['summary'] === 'string' ? data['summary'].trim() : ''
   if (verdict === 'pass' && blocking.length > 0) {
     throw new MalformedError('审查结论为 pass 时 blocking 必须为空')
   }

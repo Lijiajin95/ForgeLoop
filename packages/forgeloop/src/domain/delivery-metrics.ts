@@ -119,7 +119,7 @@ export function interventionMinutes(entries: readonly MetricsIntervention[]): {
   let unknown = false
   for (const entry of entries) {
     const start = Date.parse(entry.startedAt)
-    const end = entry.endedAt ? Date.parse(entry.endedAt) : Number.NaN
+    const end = entry.endedAt === null ? Number.NaN : Date.parse(entry.endedAt)
     if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
       unknown = true
       continue
@@ -272,12 +272,12 @@ function interventionSummary(
 
 export function buildDeliveryMetrics(input: DeliveryMetricsInput): DeliveryMetrics {
   const accepted = input.requirements.filter(
-    (requirement) => requirement.acceptedAt && requirement.acceptedAt <= input.cutoff,
+    (requirement) => requirement.acceptedAt !== '' && requirement.acceptedAt <= input.cutoff,
   )
   const delivered: DeliveredRequirement[] = []
   for (const requirement of accepted) {
     const availableAt = deliveredAtByRequirement(input, requirement)
-    if (availableAt) delivered.push({ requirement, availableAt })
+    if (availableAt !== null) delivered.push({ requirement, availableAt })
   }
   return {
     cutoff: input.cutoff,

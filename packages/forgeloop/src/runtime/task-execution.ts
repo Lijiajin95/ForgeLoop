@@ -48,7 +48,7 @@ function textOfContent(content: unknown): string {
   return content
     .map((block) => {
       const record = asRecord(block)
-      return record?.type === 'text' && typeof record.text === 'string' ? record.text : ''
+      return record?.['type'] === 'text' && typeof record['text'] === 'string' ? record['text'] : ''
     })
     .filter(Boolean)
     .join('\n')
@@ -147,8 +147,8 @@ function consumeAssistant(
   time: number,
   state: ParseState,
 ): void {
-  const message = asRecord(data?.message)
-  const text = textOfContent(message?.content)
+  const message = asRecord(data?.['message'])
+  const text = textOfContent(message?.['content'])
   if (text)
     state.drafts.push(
       messageEvent({ prefix: 'message', role: 'assistant', title: '公开消息', text, seq, time }),
@@ -161,7 +161,7 @@ function consumeUser(
   time: number,
   state: ParseState,
 ): void {
-  const text = textOfContent(data?.content)
+  const text = textOfContent(data?.['content'])
   // DSH 在回合中追加的运行上下文/提醒不是业务公开消息，避免淹没任务输入与工具调用。
   if (
     /^<system-reminder>|^Current runtime context\.|^Time sampled while preparing turn/.test(
@@ -182,11 +182,13 @@ function consumeToolCall(
   time: number,
   state: ParseState,
 ): void {
-  const callId = typeof data?.callId === 'string' ? data.callId : ''
+  const callId = typeof data?.['callId'] === 'string' ? data['callId'] : ''
   if (!callId) return
-  const name = typeof data?.name === 'string' ? data.name : 'tool'
+  const name = typeof data?.['name'] === 'string' ? data['name'] : 'tool'
   const input =
-    typeof data?.arguments === 'string' ? data.arguments : JSON.stringify(data?.arguments ?? '')
+    typeof data?.['arguments'] === 'string'
+      ? data['arguments']
+      : JSON.stringify(data?.['arguments'] ?? '')
   const clipped = clip(input)
   state.calls.set(callId, {
     callId,
@@ -204,12 +206,12 @@ function consumeToolResult(
   time: number,
   state: ParseState,
 ): void {
-  const callId = typeof data?.toolCallId === 'string' ? data.toolCallId : ''
+  const callId = typeof data?.['toolCallId'] === 'string' ? data['toolCallId'] : ''
   if (!callId) return
-  const message = asRecord(data?.message)
+  const message = asRecord(data?.['message'])
   state.results.set(callId, {
-    output: textOfContent(message?.content),
-    isError: message?.isError === true,
+    output: textOfContent(message?.['content']),
+    isError: message?.['isError'] === true,
     time: finiteOrZero(time),
     seq: finiteOrZero(seq),
   })
@@ -225,15 +227,15 @@ function noteEvent(
     state.firstTime = Math.min(state.firstTime, time)
     state.lastTime = Math.max(state.lastTime, time)
   }
-  if (typeof event.sessionId === 'string') state.sessionIds.add(event.sessionId)
-  if (typeof data?.sessionId === 'string') state.sessionIds.add(data.sessionId)
+  if (typeof event['sessionId'] === 'string') state.sessionIds.add(event['sessionId'])
+  if (typeof data?.['sessionId'] === 'string') state.sessionIds.add(data['sessionId'])
 }
 
 function consumeEvent(event: JsonRecord, state: ParseState): void {
-  const type = typeof event.type === 'string' ? event.type : ''
-  const seq = typeof event.seq === 'number' ? event.seq : Number(event.seq)
-  const time = typeof event.time === 'number' ? event.time : Number(event.time)
-  const data = asRecord(event.data)
+  const type = typeof event['type'] === 'string' ? event['type'] : ''
+  const seq = typeof event['seq'] === 'number' ? event['seq'] : Number(event['seq'])
+  const time = typeof event['time'] === 'number' ? event['time'] : Number(event['time'])
+  const data = asRecord(event['data'])
   noteEvent(event, data, time, state)
 
   switch (type) {

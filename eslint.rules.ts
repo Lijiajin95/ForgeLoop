@@ -1,0 +1,27 @@
+export const productionRules = {
+  '@typescript-eslint/no-floating-promises': 'error',
+  '@typescript-eslint/no-misused-promises': 'error',
+  '@typescript-eslint/await-thenable': 'error',
+  '@typescript-eslint/switch-exhaustiveness-check': 'error',
+  '@typescript-eslint/no-explicit-any': 'error',
+  '@typescript-eslint/restrict-template-expressions': [
+    'error',
+    { allowNumber: true, allowBoolean: true, allowNullish: true, allowRegExp: true },
+  ],
+  '@typescript-eslint/consistent-type-assertions': ['error', { assertionStyle: 'never' }],
+  '@typescript-eslint/no-non-null-assertion': 'error',
+  '@typescript-eslint/no-unnecessary-condition': 'error',
+  '@typescript-eslint/strict-boolean-expressions': 'error',
+  '@typescript-eslint/require-await': 'error',
+  'no-useless-assignment': 'error',
+  '@typescript-eslint/no-unused-vars': [
+    'error',
+    { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+  ],
+  'max-depth': ['error', 7],
+  'max-lines': ['error', { max: 2000, skipBlankLines: true }],
+  'max-lines-per-function': ['error', { max: 300, skipBlankLines: true, IIFEs: true }],
+  'max-statements': ['error', 40],
+  complexity: ['error', 15],
+  'max-params': ['error', 4],
+} as const

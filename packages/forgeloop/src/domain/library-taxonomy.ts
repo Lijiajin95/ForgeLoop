@@ -79,24 +79,28 @@ export function parseTaxonomyNodeList(value: unknown): TaxonomyNode[] {
 function nodeOf(value: unknown, index: number): TaxonomyNode {
   const record = asRecord(value)
   if (!record) throw new TaxonomyError(`分类索引 nodes[${index}] 必须是对象`)
-  const id = text(record.id, `nodes[${index}].id`, 64)
+  const id = text(record['id'], `nodes[${index}].id`, 64)
   if (!ID_PATTERN.test(id)) throw new TaxonomyError(`分类索引节点 id 不合法：${id}`)
   return {
     id,
-    name: text(record.name, `nodes[${index}].name`, 80),
-    scope: typeof record.scope === 'string' ? record.scope.trim().slice(0, 200) : '',
-    parent: typeof record.parent === 'string' ? record.parent.trim() : '',
-    aliases: stringList(record.aliases, `nodes[${index}].aliases`),
+    name: text(record['name'], `nodes[${index}].name`, 80),
+    scope: typeof record['scope'] === 'string' ? record['scope'].trim().slice(0, 200) : '',
+    parent: typeof record['parent'] === 'string' ? record['parent'].trim() : '',
+    aliases: stringList(record['aliases'], `nodes[${index}].aliases`),
   }
 }
 
 function assignmentOf(value: unknown, index: number): TaxonomyAssignment {
   const record = asRecord(value)
   if (!record) throw new TaxonomyError(`分类索引 assignments[${index}] 必须是对象`)
-  const entryId = text(record.entry_id ?? record.entryId, `assignments[${index}].entry_id`, 64)
+  const entryId = text(
+    record['entry_id'] ?? record['entryId'],
+    `assignments[${index}].entry_id`,
+    64,
+  )
   if (!ID_PATTERN.test(entryId)) throw new TaxonomyError(`分类索引条目 id 不合法：${entryId}`)
-  const domain = text(record.domain, `assignments[${index}].domain`, 64)
-  const type = KNOWLEDGE_TYPES.find((candidate) => candidate === record.type)
+  const domain = text(record['domain'], `assignments[${index}].domain`, 64)
+  const type = KNOWLEDGE_TYPES.find((candidate) => candidate === record['type'])
   if (!type) {
     throw new TaxonomyError(
       `分类索引 assignments[${index}].type 只能是 ${KNOWLEDGE_TYPES.join('、')}`,
@@ -107,7 +111,7 @@ function assignmentOf(value: unknown, index: number): TaxonomyAssignment {
     domain,
     type,
     crossRefs: stringList(
-      record.cross_refs ?? record.crossRefs,
+      record['cross_refs'] ?? record['crossRefs'],
       `assignments[${index}].cross_refs`,
     ),
   }
@@ -144,7 +148,7 @@ function validateNodes(
     for (const alias of node.aliases) {
       if (nodeById.has(alias)) throw new TaxonomyError(`分类索引别名与节点 id 冲突：${alias}`)
       const owner = aliasOwner.get(alias)
-      if (owner && owner !== node.id) {
+      if (owner !== undefined && owner !== '' && owner !== node.id) {
         throw new TaxonomyError(`分类索引别名 ${alias} 被多个节点使用`)
       }
       aliasOwner.set(alias, node.id)
@@ -180,10 +184,13 @@ function validateAssignments(
 
 export function parseTaxonomy(source: string): LibraryTaxonomy {
   const match = /^<!--\s*library-taxonomy\s*\r?\n([\s\S]*?)\r?\n-->/.exec(source.trimStart())
-  if (!match?.[1]) throw new TaxonomyError('分类索引缺少 library-taxonomy JSON 头')
+  const header = match?.[1]
+  if (header === undefined || header === '') {
+    throw new TaxonomyError('分类索引缺少 library-taxonomy JSON 头')
+  }
   let payload: unknown
   try {
-    payload = JSON.parse(match[1])
+    payload = JSON.parse(header)
   } catch {
     throw new TaxonomyError('分类索引头不是合法 JSON')
   }
@@ -194,13 +201,13 @@ export function parseTaxonomy(source: string): LibraryTaxonomy {
       throw new TaxonomyError(`分类索引头包含未知字段：${key}`)
     }
   }
-  if (!Array.isArray(record.nodes)) throw new TaxonomyError('分类索引 nodes 必须是数组')
-  if (!Array.isArray(record.assignments)) {
+  if (!Array.isArray(record['nodes'])) throw new TaxonomyError('分类索引 nodes 必须是数组')
+  if (!Array.isArray(record['assignments'])) {
     throw new TaxonomyError('分类索引 assignments 必须是数组')
   }
   const taxonomy: LibraryTaxonomy = {
-    nodes: record.nodes.map(nodeOf),
-    assignments: record.assignments.map(assignmentOf),
+    nodes: record['nodes'].map(nodeOf),
+    assignments: record['assignments'].map(assignmentOf),
   }
   validateTaxonomy(taxonomy)
   return taxonomy

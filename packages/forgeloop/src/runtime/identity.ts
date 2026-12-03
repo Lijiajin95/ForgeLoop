@@ -74,8 +74,7 @@ export function buildIdentityFrom(
   clientEntryFile = '',
 ): BuildIdentityView {
   const clientSha256 = identity?.clientSha256 ?? ''
-  const sourceClientSha256 =
-    projectPath && clientEntryFile ? sha256(join(projectPath, clientEntryFile)) : ''
+  const sourceClientSha256 = sourceClientDigest(projectPath, clientEntryFile)
   return {
     version: identity?.version ?? PLUGIN_VERSION,
     startedAt: identity?.startedAt ?? '',
@@ -89,6 +88,11 @@ export function buildIdentityFrom(
           : 'mismatch'
         : 'unknown',
   }
+}
+
+function sourceClientDigest(projectPath: string | undefined, clientEntryFile: string): string {
+  if (projectPath === undefined || projectPath === '' || clientEntryFile === '') return ''
+  return sha256(join(projectPath, clientEntryFile))
 }
 
 export function setBuildSourcePath(projectPath: string, clientEntryFile = ''): void {

@@ -566,7 +566,8 @@ describe('reliability dashboard window facts', () => {
       previous: 0,
     })
     expect(report.dispatch[0]).toEqual({ key: 'requests.total', current: 3, previous: 0 })
-    expect(report.failureStages.every((stage) => stage.previous === 0)).toBe(true)
+    expect(report.failureStages.length).toBeGreaterThan(0)
+    for (const stage of report.failureStages) expect(stage.previous).toBe(0)
   })
 })
 
@@ -936,11 +937,13 @@ describe('clarification answers', () => {
 describe('session preset disposal', () => {
   it('disposes every subagent preset even when a disposer fails', async () => {
     const registered: string[] = []
+    let disposed = 0
     const result = await registerForgeLoopSubagentPresets({
       agentPresets: {
         register: async (definition: { id: string }) => {
           registered.push(definition.id)
           return async () => {
+            disposed += 1
             throw new Error(`释放 ${definition.id} 失败`)
           }
         },
@@ -950,6 +953,7 @@ describe('session preset disposal', () => {
     expect(result.ok).toBe(true)
     await expect(result.dispose?.()).resolves.toBeUndefined()
     expect(registered).toHaveLength(5)
+    expect(disposed).toBe(5)
   })
 
   it('registers only the product preset and disposes it', async () => {

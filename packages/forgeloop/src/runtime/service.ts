@@ -802,7 +802,7 @@ ${answer}`
       `停止请求：${input.reason || '未说明'}（${input.by}）`,
     )
     this.settleStopIfQuiet(input.reqId)
-    const settled = this.repo.stop(input.reqId)?.settledAt || ''
+    const settled = this.repo.stop(input.reqId)?.settledAt ?? ''
     return ok(`已请求停止需求 ${input.reqId}；待执行请求已撤销，在途 Agent 会被取消`, {
       settled: Boolean(settled),
       settledAt: settled,
@@ -831,7 +831,7 @@ ${answer}`
     this.repo.resumeStop({
       requirementId: input.reqId,
       resumedBy: input.by,
-      reason: input.reason || '显式恢复执行',
+      reason: input.reason !== undefined && input.reason !== '' ? input.reason : '显式恢复执行',
       resumedAt: this.now(),
     })
   }
@@ -857,7 +857,7 @@ ${answer}`
         `需求 ${input.reqId} 的任务包 v${latestPlan?.planVersion ?? 0} 已批准并冻结；修改任务包需要所有者显式许可并说明原因`,
       )
     }
-    if (!input.reason?.trim()) {
+    if (input.reason === undefined || input.reason.trim() === '') {
       return fail('reason_required', '修改已批准任务包必须说明原因，便于审计')
     }
     return null
@@ -1589,7 +1589,9 @@ ${answer}`
             timeoutMs: this.config.agent.timeoutSeconds * 1000,
             transcriptPath: join(sessionsDir(this.config), `${reqId}-impact-${randomUUID()}.jsonl`),
             tools: 'none',
-            ...(requirement?.source ? { source: requirement.source } : {}),
+            ...(requirement !== null && requirement.source !== ''
+              ? { source: requirement.source }
+              : {}),
             workKey: `impact:${reqId}`,
             attempt: 1,
             phase: 'impact',
@@ -1616,7 +1618,7 @@ ${answer}`
   }
 
   status(reqId?: string): OperationResult {
-    if (!reqId) {
+    if (reqId === undefined || reqId === '') {
       const requirements = this.repo.listRequirements(this.config.project)
       return ok(`项目 ${this.config.project} 共 ${requirements.length} 条需求`, {
         requirements: requirements.map((requirement) => ({
@@ -1652,7 +1654,7 @@ ${answer}`
   }
 
   opsStatus(eventId?: string): OperationResult {
-    if (eventId) {
+    if (eventId !== undefined && eventId !== '') {
       const detail = this.ops.detail(eventId)
       if (!detail) return fail('not_found', `未找到运维事件 ${eventId}`)
       return ok(`运维事件 ${eventId}`, detail)
@@ -1685,6 +1687,7 @@ ${answer}`
     const requirement = this.repo.getRequirement(reqId)
     if (!requirement) return fail('not_found', `未找到需求 ${reqId}`)
     const view = asRecord(this.requirementView(requirement)) ?? {}
+    const committedSha = this.repo.latestCommit(reqId)?.candidateSha256 ?? ''
     const plan = this.repo.latestTaskPlan(reqId)
     const artifacts = plan ? this.repo.taskArtifacts(reqId, plan.planVersion) : []
     const runs = plan ? this.repo.taskRuns(reqId, plan.planVersion) : []
@@ -1715,10 +1718,11 @@ ${answer}`
         ? this.repo.businessReviewForCandidate(
             reqId,
             plan.planVersion,
-            this.repo.latestCommit(reqId)?.candidateSha256 ||
-              (plan.tasks.every((task) => delivered.has(task.taskId))
+            committedSha !== ''
+              ? committedSha
+              : plan.tasks.every((task) => delivered.has(task.taskId))
                 ? this.candidateIdentity(plan, artifacts)
-                : ''),
+                : '',
           )
         : null,
       candidateBuild: plan ? this.repo.candidateBuild(reqId, plan.planVersion) : null,
@@ -1775,9 +1779,10 @@ ${answer}`
   }
 
   listRequests(reqId?: string): OperationResult {
-    const requests = reqId
-      ? this.repo.requestsFor(reqId)
-      : this.repo.pendingRequests(this.config.project)
+    const requests =
+      reqId !== undefined && reqId !== ''
+        ? this.repo.requestsFor(reqId)
+        : this.repo.pendingRequests(this.config.project)
     return ok(`共 ${requests.length} 条操作请求`, { requests: requests.map(requestView) })
   }
 

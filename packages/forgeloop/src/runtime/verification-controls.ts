@@ -105,9 +105,11 @@ async function copyCandidate(
     60_000,
   )
   const candidates = [join(workspace, 'node_modules')]
-  if (dependencyRoot) candidates.push(join(dependencyRoot, 'node_modules'))
+  if (dependencyRoot !== undefined && dependencyRoot !== '') {
+    candidates.push(join(dependencyRoot, 'node_modules'))
+  }
   const modules = candidates.find((path) => existsSync(path))
-  if (modules) {
+  if (modules !== undefined) {
     const linkError = linkSharedModules(modules, join(controlDir, 'node_modules'))
     if (linkError) return linkError
   }
@@ -255,7 +257,7 @@ export async function executeVerificationControls(
       logPath: '',
       logSha256: '',
     }
-    let issue = ''
+    let issue: string
     try {
       const prepared = await applyControlPatch(
         input.workspace,

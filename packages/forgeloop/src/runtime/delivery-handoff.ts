@@ -187,8 +187,8 @@ export class DeliveryHandoff {
       source,
     })
     const data = asRecord(requested.data)
-    const intentId = typeof data?.intentId === 'string' ? data.intentId : ''
-    const state = typeof data?.state === 'string' ? data.state : ''
+    const intentId = typeof data?.['intentId'] === 'string' ? data['intentId'] : ''
+    const state = typeof data?.['state'] === 'string' ? data['state'] : ''
     if (!requested.ok || !intentId) {
       this.record({ reqId, build, target }, 'deploy_failed', requested.message)
       result.failed += 1
@@ -244,9 +244,10 @@ export class DeliveryHandoff {
 
   private ownerAccepted(reqId: string, artifactSha256: string): boolean {
     const acceptance = this.deps.repo.acceptance(reqId)
-    if (!acceptance.accepted_at) return false
+    const acceptedAt = acceptance['accepted_at']
+    if (acceptedAt === undefined || acceptedAt === '') return false
     const fingerprints = expectedAcceptanceFingerprints(this.deps.repo, reqId, artifactSha256)
-    return fingerprints.includes(acceptance.acceptance_fingerprint ?? '')
+    return fingerprints.includes(acceptance['acceptance_fingerprint'] ?? '')
   }
 
   private async verifyAndRecheck(

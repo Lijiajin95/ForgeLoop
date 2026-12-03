@@ -13,17 +13,17 @@ function parseStringList(value: unknown): string[] {
 function parseChanges(raw: string): SpecChanges {
   const data = asRecord(JSON.parse(raw)) ?? {}
   return {
-    addedPoints: parseStringList(data.addedPoints),
-    changedPoints: parseStringList(data.changedPoints),
-    removedPoints: parseStringList(data.removedPoints),
-    addedAcceptance: parseStringList(data.addedAcceptance),
-    changedAcceptance: parseStringList(data.changedAcceptance),
-    removedAcceptance: parseStringList(data.removedAcceptance),
-    resolvedClarifications: parseStringList(data.resolvedClarifications),
-    remainingClarifications: parseStringList(data.remainingClarifications),
-    newClarifications: parseStringList(data.newClarifications),
-    addedAssumptions: parseStringList(data.addedAssumptions),
-    changedAssumptions: parseStringList(data.changedAssumptions),
+    addedPoints: parseStringList(data['addedPoints']),
+    changedPoints: parseStringList(data['changedPoints']),
+    removedPoints: parseStringList(data['removedPoints']),
+    addedAcceptance: parseStringList(data['addedAcceptance']),
+    changedAcceptance: parseStringList(data['changedAcceptance']),
+    removedAcceptance: parseStringList(data['removedAcceptance']),
+    resolvedClarifications: parseStringList(data['resolvedClarifications']),
+    remainingClarifications: parseStringList(data['remainingClarifications']),
+    newClarifications: parseStringList(data['newClarifications']),
+    addedAssumptions: parseStringList(data['addedAssumptions']),
+    changedAssumptions: parseStringList(data['changedAssumptions']),
   }
 }
 

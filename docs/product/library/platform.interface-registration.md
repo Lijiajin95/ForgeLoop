@@ -17,37 +17,47 @@
 # 对外接口与工具必须成对登记
 
 ## 业务目标
+
 防止接口半登记导致调用无响应或事件丢失。
 
 ## 用户与角色
+
 - 贡献者
 - 维护者
 - 插件使用者
 
 ## 触发与前提
+
 新增或调整端点、模型工具、会话事件时
 
 ## 预期行为
+
 契约检查要求登记与实现成对存在，缺少任一侧即拒绝。
 
 ## 业务规则
+
 - 端点登记必须有分发分支
 - 模型工具必须带契约前缀
 - 客户端必须注册会话事件
 
 ## 例外与边界
+
 - 只登记一侧时按契约失败处理，不静默放行
 
 ## 可观察验收
+
 - 只登记端点而没有分发时交付检查拒绝；只声明会话事件而客户端未注册时同样被拒绝
 
 ## 适用范围与版本
+
 ForgeLoop 插件的接口契约，2026-11 口径
 
 ## 业务归属与知识类型
+
 platform · constraint
 
 ## 证据
+
 - [EV-086cdabb7b78] [acceptance] packages/forgeloop/tests/architecture-contract.test.ts · L142 · 2026-11-25 · sha256:b4b4b36e54c90228e1f658224069d82f
   摘录：rejects an endpoint added to the server allowlist without a dispatch branch
 - [EV-96c20b4ab2d7] [acceptance] packages/forgeloop/tests/architecture-contract.test.ts · L156 · 2026-11-25 · sha256:2ae1593e1b3dfca836444156476a8790

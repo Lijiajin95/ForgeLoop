@@ -89,8 +89,8 @@ export class DevSessionRegistry {
         permission: 'workspace-write',
         tools: 'default',
         cwd: workspace,
-        ...(parentSessionId ? { parentSessionId } : {}),
-        ...(requirementSource ? { source: requirementSource } : {}),
+        ...(hasText(parentSessionId) ? { parentSessionId } : {}),
+        ...(hasText(requirementSource) ? { source: requirementSource } : {}),
         workKey: `dev-session:${sessionId}`,
       })
     } catch (error) {
@@ -100,9 +100,10 @@ export class DevSessionRegistry {
       )
     }
     await resumed.ensureReady?.()
-    if (resumed.parentSessionId) {
+    const resumedParentSessionId = resumed.parentSessionId
+    if (hasText(resumedParentSessionId)) {
       this.deps.repo.updateDevSession(sessionId, {
-        parentSessionId: resumed.parentSessionId,
+        parentSessionId: resumedParentSessionId,
         updatedAt: this.deps.now(),
       })
     }
@@ -112,10 +113,11 @@ export class DevSessionRegistry {
 
   async acquire(input: AcquireRequest): Promise<AcquireDevSessionResult> {
     const binding = this.deps.repo.requirementDevSession(input.reqId, input.requirementVersion)
-    const selectedSessionId = (binding?.sessionId ?? input.selectedSessionId) || null
+    const requestedSessionId = binding?.sessionId ?? input.selectedSessionId
+    const selectedSessionId = hasText(requestedSessionId) ? requestedSessionId : null
     const selectedBy = binding?.selectedBy ?? input.selectedBy
     const reason = binding?.reason ?? input.selectionReason
-    if (!selectedSessionId) return await this.createFresh({ ...input, selectedBy, reason })
+    if (selectedSessionId === null) return await this.createFresh({ ...input, selectedBy, reason })
     return await this.acquireSelected({
       ...input,
       binding,
@@ -285,24 +287,27 @@ export class DevSessionRegistry {
     const sessionId = `session-fl-dev-${randomUUID()}`
     const workspace = input.workspace ?? devSessionWorkspaceDir(this.deps.config, sessionId)
     try {
-      const prepared = input.reuseWorkspace
-        ? {
-            baselineCommit:
-              this.deps.repo.requirementDevSession(input.reqId, input.requirementVersion)
-                ?.baselineCommit ?? (await this.deps.executionDev.workspaceStatus(workspace)).head,
-            snapshotCommit:
-              this.deps.repo.requirementDevSession(input.reqId, input.requirementVersion)
-                ?.snapshotCommit ?? (await this.deps.executionDev.workspaceStatus(workspace)).head,
-            workspace,
-          }
-        : await this.deps.executionDev.prepareDevWorkspace(workspace)
+      const prepared =
+        input.reuseWorkspace === true
+          ? {
+              baselineCommit:
+                this.deps.repo.requirementDevSession(input.reqId, input.requirementVersion)
+                  ?.baselineCommit ??
+                (await this.deps.executionDev.workspaceStatus(workspace)).head,
+              snapshotCommit:
+                this.deps.repo.requirementDevSession(input.reqId, input.requirementVersion)
+                  ?.snapshotCommit ??
+                (await this.deps.executionDev.workspaceStatus(workspace)).head,
+              workspace,
+            }
+          : await this.deps.executionDev.prepareDevWorkspace(workspace)
       this.deps.repo.upsertDevSession({
         sessionId,
         project: this.deps.config.project,
         workspace,
         now: this.deps.now(),
         sessionKind: 'native',
-        ...(input.handoffFrom ? { handoffFrom: input.handoffFrom } : {}),
+        ...(hasText(input.handoffFrom) ? { handoffFrom: input.handoffFrom } : {}),
       })
       if (!this.deps.repo.leaseDevSession(sessionId, input.requestId, this.deps.now())) {
         throw new Error(`新建研发会话 ${sessionId} 后无法占用`)
@@ -319,6 +324,7 @@ export class DevSessionRegistry {
         now: this.deps.now(),
       })
       const requirement = this.deps.repo.getRequirement(input.reqId)
+      const requirementSource = requirement?.source
       const session = await this.deps.openAgent({
         role: AGENT_DEV,
         cwd: workspace,
@@ -327,12 +333,13 @@ export class DevSessionRegistry {
         sessionId,
         reqId: input.reqId,
         workKey: `dev-session:${sessionId}`,
-        ...(requirement?.source ? { source: requirement.source } : {}),
+        ...(hasText(requirementSource) ? { source: requirementSource } : {}),
       })
       await session.ensureReady?.()
-      if (session.parentSessionId) {
+      const parentSessionId = session.parentSessionId
+      if (hasText(parentSessionId)) {
         this.deps.repo.updateDevSession(sessionId, {
-          parentSessionId: session.parentSessionId,
+          parentSessionId,
           updatedAt: this.deps.now(),
         })
       }
@@ -403,6 +410,7 @@ export class DevSessionRegistry {
       summaryPath,
       now,
     })
+    const parentSessionId = input.session.parentSessionId
     this.deps.repo.updateDevSession(input.sessionId, {
       summary,
       summarySha256,
@@ -410,7 +418,7 @@ export class DevSessionRegistry {
       lastReqId: input.reqId,
       state: 'idle',
       leaseRequestId: '',
-      ...(input.session.parentSessionId ? { parentSessionId: input.session.parentSessionId } : {}),
+      ...(hasText(parentSessionId) ? { parentSessionId } : {}),
       updatedAt: now,
     })
     this.deps.repo.releaseRequirementDevSession(input.reqId, input.requirementVersion, now)
@@ -420,6 +428,10 @@ export class DevSessionRegistry {
   release(input: { sessionId: string }): void {
     this.deps.repo.releaseDevSession(input.sessionId, this.deps.now())
   }
+}
+
+function hasText(value: string | null | undefined): value is string {
+  return value !== null && value !== undefined && value !== ''
 }
 
 function clipDetail(detail: string): string {
@@ -439,7 +451,7 @@ function fallbackSummary(requirement: Requirement, plan: TaskPlan | null, outcom
       ? '本次未形成任务包。'
       : `任务包 v${plan.planVersion}：${plan.tasks.map((task) => task.taskId).join('、') || '无任务'}。`
   return [
-    `需求 ${requirement.reqId}：${title || '（无标题）'}`,
+    `需求 ${requirement.reqId}：${hasText(title) ? title : '（无标题）'}`,
     `需求原文：${(latest?.text ?? '').slice(0, 500)}`,
     tasks,
     `本次结局：${outcome}`,

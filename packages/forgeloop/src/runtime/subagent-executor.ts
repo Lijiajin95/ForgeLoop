@@ -59,7 +59,7 @@ const PRODUCT_PRESET_ID = 'forgeloop-product'
 const SPAWN_PROVIDER = 'spawn'
 
 function serviceOf(ctx: AnyRecord, name: string): unknown {
-  const getter = ctx.get
+  const getter = ctx['get']
   if (typeof getter === 'function') return Reflect.apply(getter, ctx, [name])
   return ctx[name]
 }
@@ -72,8 +72,8 @@ function textOfOutput(output: unknown): string {
   if (!Array.isArray(output)) return ''
   return output
     .filter(isRecord)
-    .filter((block) => block.type === 'text' && typeof block.text === 'string')
-    .map((block) => String(block.text))
+    .filter((block) => block['type'] === 'text' && typeof block['text'] === 'string')
+    .map((block) => String(block['text']))
     .join('\n')
     .trim()
 }
@@ -81,27 +81,27 @@ function textOfOutput(output: unknown): string {
 function toolCallsOf(events: readonly AnyRecord[]): string[] {
   const names: string[] = []
   for (const event of events) {
-    if (event.type !== 'tool/call') continue
-    const name = asRecord(event.data)?.name
+    if (event['type'] !== 'tool/call') continue
+    const name = asRecord(event['data'])?.['name']
     if (typeof name === 'string') names.push(name)
   }
   return names
 }
 
 function isAcceptedChild(record: AnyRecord | undefined, input: SubagentRecoveryInput): boolean {
-  const header = asRecord((record ?? {}).header)
+  const header = asRecord((record ?? {})['header'])
   if (header === undefined) return false
-  return header.parentSession === input.parentSessionId && header.origin === 'subagent'
+  return header['parentSession'] === input.parentSessionId && header['origin'] === 'subagent'
 }
 
 function recoveredResult(
   events: readonly AnyRecord[],
   childSessionId: string,
 ): SubagentRunResult | undefined {
-  const lastEnd = [...events].reverse().find((event) => event.type === 'turn/end')
+  const lastEnd = [...events].reverse().find((event) => event['type'] === 'turn/end')
   if (lastEnd === undefined) return undefined
-  const reason = asRecord(asRecord(lastEnd.data)?.reason)
-  if (reason?.kind !== 'completed') return undefined
+  const reason = asRecord(asRecord(lastEnd['data'])?.['reason'])
+  if (reason?.['kind'] !== 'completed') return undefined
   const text = extractAssistantText(events)
   if (text === '') return undefined
   return {
@@ -119,13 +119,13 @@ function recoveredResult(
 function extractAssistantText(events: readonly AnyRecord[]): string {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
-    if (event?.type !== 'assistant/message') continue
-    const content = asRecord(asRecord(event.data)?.message)?.content
+    if (event?.['type'] !== 'assistant/message') continue
+    const content = asRecord(asRecord(event['data'])?.['message'])?.['content']
     if (!Array.isArray(content)) continue
     const text = content
       .filter(isRecord)
-      .filter((block) => block.type === 'text' && typeof block.text === 'string')
-      .map((block) => String(block.text))
+      .filter((block) => block['type'] === 'text' && typeof block['text'] === 'string')
+      .map((block) => String(block['text']))
       .join('\n')
       .trim()
     if (text !== '') return text
@@ -140,7 +140,7 @@ async function writeChildTranscript(
   path: string,
 ): Promise<string[]> {
   const query = asRecord(serviceOf(ctx, 'sessionQuery'))
-  const observe = query?.observeSession
+  const observe = query?.['observeSession']
   if (typeof observe !== 'function') return []
   let observation: unknown
   try {
@@ -150,14 +150,14 @@ async function writeChildTranscript(
   }
   try {
     const record = asRecord(observation)
-    const events = Array.isArray(record?.events) ? record.events.filter(isRecord) : []
+    const events = Array.isArray(record?.['events']) ? record['events'].filter(isRecord) : []
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, `${events.map((event) => JSON.stringify(event)).join('\n')}\n`)
     return toolCallsOf(events)
   } catch {
     return []
   } finally {
-    const dispose = asRecord(observation)?.dispose
+    const dispose = asRecord(observation)?.['dispose']
     if (typeof dispose === 'function') {
       try {
         await Reflect.apply(dispose, observation, [])
@@ -245,7 +245,7 @@ export class DshSubagentExecutor implements SubagentExecutor {
     started: number,
   ): Promise<SubagentRunResult> {
     const subagents = asRecord(serviceOf(this.ctx, 'subagents'))
-    const startActivation = subagents?.startActivation
+    const startActivation = subagents?.['startActivation']
     if (typeof startActivation !== 'function') {
       throw new Error('宿主没有 subagents.startActivation；无法以原生子 Agent 执行后台分析')
     }
@@ -286,7 +286,7 @@ export class DshSubagentExecutor implements SubagentExecutor {
 
   async recover(input: SubagentRecoveryInput): Promise<SubagentRunResult | undefined> {
     const query = asRecord(serviceOf(this.ctx, 'sessionQuery'))
-    const observe = query?.observeSession
+    const observe = query?.['observeSession']
     if (typeof observe !== 'function') return undefined
     let observation: unknown
     try {
@@ -297,10 +297,10 @@ export class DshSubagentExecutor implements SubagentExecutor {
     try {
       const record = asRecord(observation)
       if (!isAcceptedChild(record, input)) return undefined
-      const events = Array.isArray(record?.events) ? record.events.filter(isRecord) : []
+      const events = Array.isArray(record?.['events']) ? record['events'].filter(isRecord) : []
       return recoveredResult(events, input.childSessionId)
     } finally {
-      const dispose = asRecord(observation)?.dispose
+      const dispose = asRecord(observation)?.['dispose']
       if (typeof dispose === 'function') {
         try {
           await Reflect.apply(dispose, observation, [])
@@ -335,10 +335,11 @@ export class DshSubagentExecutor implements SubagentExecutor {
       })
     }
     const resultRecord = asRecord(waited.result)
-    const output = textOfOutput(resultRecord?.output)
+    const output = textOfOutput(resultRecord?.['output'])
     const stopReason =
-      typeof resultRecord?.stopReason === 'string' ? resultRecord.stopReason : 'error'
-    const diagnostic = typeof resultRecord?.diagnostic === 'string' ? resultRecord.diagnostic : ''
+      typeof resultRecord?.['stopReason'] === 'string' ? resultRecord['stopReason'] : 'error'
+    const diagnostic =
+      typeof resultRecord?.['diagnostic'] === 'string' ? resultRecord['diagnostic'] : ''
     const toolCalls = await writeChildTranscript(this.ctx, childId, request.transcriptPath)
     if (stopReason !== 'completed') {
       const aborted = stopReason === 'aborted'
@@ -380,7 +381,7 @@ export class DshSubagentExecutor implements SubagentExecutor {
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<WaitResult> {
-    const pending = activation.result
+    const pending = activation['result']
     if (pending === undefined) return Promise.resolve({ kind: 'result', result: undefined })
     const promise = Promise.resolve(pending)
     return new Promise<WaitResult>((resolve) => {
@@ -422,7 +423,7 @@ export class DshSubagentExecutor implements SubagentExecutor {
   }
 
   private async dispose(activation: AnyRecord): Promise<void> {
-    const dispose = activation.dispose
+    const dispose = activation['dispose']
     if (typeof dispose !== 'function') return
     try {
       await Reflect.apply(dispose, activation, [])

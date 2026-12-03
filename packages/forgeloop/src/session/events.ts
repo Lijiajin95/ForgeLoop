@@ -168,7 +168,7 @@ export function appendSessionEvent(
       appender(session, type, record)
       return true
     }
-    const append = asRecord(session)?.append
+    const append = asRecord(session)?.['append']
     if (typeof append !== 'function') {
       log(`会话没有 append 能力，未写入 ${type}`)
       return false

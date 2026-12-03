@@ -752,6 +752,12 @@ export class ReliabilityDashboard {
     const snapshot = read.snapshot
     const current = await this.currentHead()
     const staleness = snapshotStaleness(snapshot, current, now)
+    const behindCommits =
+      current === null || current === ''
+        ? null
+        : snapshot.git.head === current
+          ? 0
+          : await this.commitsBehind(snapshot.git.head, current)
     return {
       availability: staleness.stale ? 'stale' : 'fresh',
       path: this.snapshotPath,
@@ -759,12 +765,7 @@ export class ReliabilityDashboard {
       commit: snapshot.git.head,
       branch: snapshot.git.branch,
       dirty: snapshot.git.dirty,
-      behindCommits:
-        current && snapshot.git.head !== current
-          ? await this.commitsBehind(snapshot.git.head, current)
-          : current
-            ? 0
-            : null,
+      behindCommits,
       ageSeconds: staleness.ageSeconds,
       packageVersion: snapshot.package.version,
       gates: snapshot.gates,
@@ -845,7 +846,7 @@ export class ReliabilityDashboard {
       const failed = fact.checks
         .map((item) => {
           const record = asRecord(item)
-          return record?.ok === false && typeof record.id === 'string' ? record.id : ''
+          return record?.['ok'] === false && typeof record['id'] === 'string' ? record['id'] : ''
         })
         .filter(Boolean)
       events.push({
@@ -859,7 +860,8 @@ export class ReliabilityDashboard {
     for (const fact of input.opsEvents) {
       if (!withinWindow(fact.openedAt, null, input.to)) continue
       if (fact.recoveredAt !== '' && withinWindow(fact.recoveredAt, null, input.to)) continue
-      if (fact.closedAt && withinWindow(fact.closedAt, null, input.to)) continue
+      const closedAt = fact.closedAt ?? ''
+      if (closedAt !== '' && withinWindow(closedAt, null, input.to)) continue
       events.push({
         kind: 'ops',
         at: fact.openedAt,

@@ -63,14 +63,14 @@ export function main(
     : execFileSync('npm', packArgs, { cwd: packageDir, encoding: 'utf8' })
   const parsed = parseJsonArray(output)
   const packed = asRecord(parsed[0])
-  const packedFilename = typeof packed?.filename === 'string' ? packed.filename : ''
+  const packedFilename = typeof packed?.['filename'] === 'string' ? packed['filename'] : ''
   if (!packedFilename) throw new Error('npm pack 没有返回产物信息')
   const tarball = join(packageDir, 'dist', packedFilename)
   const bytes = statSync(tarball).size
   const sha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex')
   const packageJson = parseJsonObject(readFileSync(join(packageDir, 'package.json'), 'utf8'))
-  const packageName = typeof packageJson.name === 'string' ? packageJson.name : ''
-  const packageVersion = typeof packageJson.version === 'string' ? packageJson.version : ''
+  const packageName = typeof packageJson['name'] === 'string' ? packageJson['name'] : ''
+  const packageVersion = typeof packageJson['version'] === 'string' ? packageJson['version'] : ''
   if (!packageName || !packageVersion) throw new Error('package.json 缺少 name/version')
   const artifact: Artifact = {
     name: packageName,
@@ -93,7 +93,8 @@ export function main(
   return 0
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const entry = process.argv[1]
+if (entry !== undefined && entry !== '' && resolve(entry) === fileURLToPath(import.meta.url)) {
   try {
     process.exitCode = main()
   } catch (error) {

@@ -55,13 +55,13 @@ M0 仍覆盖合成需求的研发、部署与运维链路。曾读取固定生�
 
 这些变量只存在于运行进程的环境里，**不在仓库配置中声明**，也不会跨命令、跨容器持久化。每个 shell、DSH 宿主进程和容器都从自己的启动环境读取；某个命令里 `export` 不会带到下一条命令。测试会在进程内删除它们以验证缺凭据时失败关闭。
 
-| 变量 | 读取位置 | 用途 | 作用域 |
-| --- | --- | --- | --- |
-| `DEEPSEEK_API_KEY` | `runtime/web-tools.ts`、`scripts/ts/verify-e2e.ts` | 联网工具访问 DeepSeek；真实模型 E2E 的模型凭据 | 运行插件的宿主进程或执行脚本的 shell |
-| `FORGELOOP_TEST_DEEPSEEK_API_KEY` | `scripts/ts/verification-container.ts` | 真实模型容器验收专用凭据，注入容器后以 `DEEPSEEK_API_KEY` 使用；CI 从仓库 secret 映射 | CI 作业或本机执行验证命令的 shell |
-| `FORGELOOP_DSH_CLI` | `scripts/ts/m1-seed.ts`、`real-self-e2e.ts`、`real-model-e2e.ts` | 指向 `dsh` 的 `lib/bin.js`，用于在隔离 profile 安装并启动真实宿主 | 执行真实宿主脚本的 shell；验证镜像内由 Dockerfile `ENV` 固定 |
-| `DSH_HOME` | `scripts/ts/e2e*.ts`、`real-*.ts`、`verify-*.ts`、验证容器 | 每轮隔离的 DSH 配置与 profile 目录 | 脚本或容器内部，按轮创建 |
-| `FORGELOOP_VERIFY_COLIMA_PROFILE` | `scripts/ts/docker-verify.ts` | 仅在 macOS 选择 Colima profile，默认 `forgeloop-verify` | 可选；不设置时使用本机 Docker context |
-| `FORGELOOP_VERIFICATION_NPM_REGISTRY` / `FORGELOOP_VERIFICATION_APT_MIRROR` | `scripts/ts/docker-verify.ts` | 构建验证镜像时使用的 npm/apt 镜像 | 可选构建参数 |
+| 变量                                                                        | 读取位置                                                         | 用途                                                                                  | 作用域                                                       |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `DEEPSEEK_API_KEY`                                                          | `runtime/web-tools.ts`、`scripts/ts/verify-e2e.ts`               | 联网工具访问 DeepSeek；真实模型 E2E 的模型凭据                                        | 运行插件的宿主进程或执行脚本的 shell                         |
+| `FORGELOOP_TEST_DEEPSEEK_API_KEY`                                           | `scripts/ts/verification-container.ts`                           | 真实模型容器验收专用凭据，注入容器后以 `DEEPSEEK_API_KEY` 使用；CI 从仓库 secret 映射 | CI 作业或本机执行验证命令的 shell                            |
+| `FORGELOOP_DSH_CLI`                                                         | `scripts/ts/m1-seed.ts`、`real-self-e2e.ts`、`real-model-e2e.ts` | 指向 `dsh` 的 `lib/bin.js`，用于在隔离 profile 安装并启动真实宿主                     | 执行真实宿主脚本的 shell；验证镜像内由 Dockerfile `ENV` 固定 |
+| `DSH_HOME`                                                                  | `scripts/ts/e2e*.ts`、`real-*.ts`、`verify-*.ts`、验证容器       | 每轮隔离的 DSH 配置与 profile 目录                                                    | 脚本或容器内部，按轮创建                                     |
+| `FORGELOOP_VERIFY_COLIMA_PROFILE`                                           | `scripts/ts/docker-verify.ts`                                    | 仅在 macOS 选择 Colima profile，默认 `forgeloop-verify`                               | 可选；不设置时使用本机 Docker context                        |
+| `FORGELOOP_VERIFICATION_NPM_REGISTRY` / `FORGELOOP_VERIFICATION_APT_MIRROR` | `scripts/ts/docker-verify.ts`                                    | 构建验证镜像时使用的 npm/apt 镜像                                                     | 可选构建参数                                                 |
 
 因此，同一台机器上不同终端、IDE、CI 作业、DSH 宿主和容器看到的环境可以不同；“未设置”只表示当前进程没有该变量，不代表仓库缺少配置。容器内的 `FORGELOOP_DSH_CLI` 由 `scripts/docker/verification/Dockerfile` 的 `ENV` 提供，无需宿主设置。

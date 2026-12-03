@@ -1010,7 +1010,6 @@ export class ExecutionPlan {
     const { requirement, analysis } = inputs
     let feedback = ''
     let lastError = ''
-    let lastPlan: TaskPlan | undefined
     for (let attempt = 1; attempt <= MAX_PLANNING_ATTEMPTS; attempt += 1) {
       const transcript = join(sessionsDir(this.deps.config), `${reqId}-plan-a${attempt}.jsonl`)
       const started = Date.now()
@@ -1067,7 +1066,6 @@ export class ExecutionPlan {
         continue
       }
       this.deps.repo.recordTaskPlan(plan)
-      lastPlan = plan
       await this.deps.reviewPlan(requirement, analysis, plan, signal)
       this.deps.repo.setStatus(reqId, PLAN_PROPOSED)
       return {
@@ -1075,11 +1073,7 @@ export class ExecutionPlan {
         detail: `已生成任务包 v${plan.planVersion}（${plan.tasks.length} 个任务）；实现前评审只记录，不再阻断`,
       }
     }
-    if (lastPlan) {
-      this.deps.repo.setStatus(reqId, PLAN_PROPOSED, lastError)
-    } else {
-      this.deps.repo.setStatus(reqId, 'blocked', lastError)
-    }
+    this.deps.repo.setStatus(reqId, 'blocked', lastError)
     return { state: 'failed', detail: lastError }
   }
 }

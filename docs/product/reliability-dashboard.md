@@ -66,15 +66,15 @@
 
 ### 2.3 页面区块与数据
 
-| 区块 | 内容 | 刷新 |
-| --- | --- | --- |
-| 顶部状态条 | 项目、分支、快照提交、快照时间、新鲜度、窗口 | 随请求 |
-| KPI 六卡 | 门禁通过、测试通过、行覆盖、变异得分、验证通过率、上线核对通过率 | 随请求 |
-| 门禁矩阵 | 每项门禁的状态、实测、门槛、变化、最近执行、证据路径 | 随快照 |
-| 覆盖率 | 行/语句/函数/分支进度条、关键文件明细 | 随快照 |
-| 交付可靠性 | 验证、终审、上线、失败轮次、运维恢复、MTTR | 随窗口 |
-| 趋势与事件 | 最近 8 周验证/失败/部署趋势、最近阻断与失败事件 | 随窗口 |
-| 口径脚注 | 公式、排除项、缺失项、数据时间 | 静态 |
+| 区块       | 内容                                                             | 刷新   |
+| ---------- | ---------------------------------------------------------------- | ------ |
+| 顶部状态条 | 项目、分支、快照提交、快照时间、新鲜度、窗口                     | 随请求 |
+| KPI 六卡   | 门禁通过、测试通过、行覆盖、变异得分、验证通过率、上线核对通过率 | 随请求 |
+| 门禁矩阵   | 每项门禁的状态、实测、门槛、变化、最近执行、证据路径             | 随快照 |
+| 覆盖率     | 行/语句/函数/分支进度条、关键文件明细                            | 随快照 |
+| 交付可靠性 | 验证、终审、上线、失败轮次、运维恢复、MTTR                       | 随窗口 |
+| 趋势与事件 | 最近 8 周验证/失败/部署趋势、最近阻断与失败事件                  | 随窗口 |
+| 口径脚注   | 公式、排除项、缺失项、数据时间                                   | 静态   |
 
 ## 3. 展示的指标
 
@@ -82,25 +82,25 @@
 
 这一组指标来自一次显式的质量快照，绑定生成时间与 Git 提交；门槛只引用现有配置，不在页面复制一份新的门槛。
 
-| 编号 | 指标 | 口径与公式 | 页面位置 | 门槛/目标 | 数据源 | v1 |
-| --- | --- | --- | --- | --- | --- | --- |
-| G1 | 门禁总览 | `通过项 ÷ (pass + fail)`；`skipped`/`not_run` 不计入分母，单独提示；分母为 0 显示 `—` | KPI、门禁矩阵 | 全部已运行项通过 | 快照 `gates[]` | 是 |
-| G2 | 类型检查 | `tsc --noEmit` 错误数 | 门禁矩阵 | `0` | `gate:typecheck` | 是 |
-| G3 | ESLint | error 与 warning 数；error 决定通过 | 门禁矩阵 | error `0` | `gate:lint` | 是 |
-| G4 | 格式 | Prettier 报告未格式化文件数 | 门禁矩阵 | `0` | `gate:format` | 是 |
-| G5 | 架构契约 | `make contracts` 违规数 | 门禁矩阵 | `0` | `gate:contracts` | 是 |
-| G6 | 行为测试 | `passed ÷ (total - skipped)`；同时显示 total、failed、skipped、文件数、耗时 | KPI、门禁矩阵 | failed `0` | `tests` | 是 |
-| G7 | 行/语句覆盖率 | `covered ÷ total` | 覆盖率进度条 | 行 ≥ `90%` | `coverage.total.lines` | 是 |
-| G8 | 函数覆盖率 | `covered ÷ total` | 覆盖率进度条 | ≥ `95%` | `coverage.total.functions` | 是 |
-| G9 | 分支覆盖率 | `covered ÷ total` | 覆盖率进度条 | ≥ `85%` | `coverage.total.branches` | 是 |
-| G10 | 关键文件覆盖率 | 6 个关键文件中，行/分支/函数三项都达到各自门槛的数量 | 覆盖率明细 | `6/6` | `coverage.files[]` + `vitest.config.ts` | 是 |
-| G11 | 变异测试得分 | 按 Stryker 报告口径：`(Killed + Timeout) ÷ (Killed + Timeout + Survived + NoCoverage)`；分母为 0 视为未采集 | KPI、门禁矩阵 | break `80`、low `85`、high `95` | `reports/mutation.json` | 是 |
-| G12 | 断言预算 | 当前 `as` 断言数 ÷ 基线；`当前 ≤ 基线` 为通过 | 门禁矩阵 | 只降不升 | `budget.assertions` | 是 |
-| G13 | Token 预算 | 超过 25k 的文件数；最大文件 token；文件上限 25k | 门禁矩阵 | 超限 `0` | `budget.tokens` | 是 |
-| G14 | ESLint 抑制条目 | `eslint-suppressions.json` 条目数 | 预算区 | 只减不增 | 抑制文件 | 是 |
-| G15 | 依赖漏洞 | high/critical 漏洞数 | 门禁矩阵 | `0` | `npm audit` | P2 |
-| G16 | 静态扫描 | Semgrep findings 数 | 门禁矩阵 | `0` | `reports/semgrep.json` | P2 |
-| G17 | 测试稳定性 | 同一用例重复运行的失败率 | 明细 | 信息项 | 需多次运行记录 | P2 |
+| 编号 | 指标            | 口径与公式                                                                                                  | 页面位置      | 门槛/目标                       | 数据源                                  | v1  |
+| ---- | --------------- | ----------------------------------------------------------------------------------------------------------- | ------------- | ------------------------------- | --------------------------------------- | --- |
+| G1   | 门禁总览        | `通过项 ÷ (pass + fail)`；`skipped`/`not_run` 不计入分母，单独提示；分母为 0 显示 `—`                       | KPI、门禁矩阵 | 全部已运行项通过                | 快照 `gates[]`                          | 是  |
+| G2   | 类型检查        | `tsc --noEmit` 错误数                                                                                       | 门禁矩阵      | `0`                             | `gate:typecheck`                        | 是  |
+| G3   | ESLint          | error 与 warning 数；error 决定通过                                                                         | 门禁矩阵      | error `0`                       | `gate:lint`                             | 是  |
+| G4   | 格式            | Prettier 报告未格式化文件数                                                                                 | 门禁矩阵      | `0`                             | `gate:format`                           | 是  |
+| G5   | 架构契约        | `make contracts` 违规数                                                                                     | 门禁矩阵      | `0`                             | `gate:contracts`                        | 是  |
+| G6   | 行为测试        | `passed ÷ (total - skipped)`；同时显示 total、failed、skipped、文件数、耗时                                 | KPI、门禁矩阵 | failed `0`                      | `tests`                                 | 是  |
+| G7   | 行/语句覆盖率   | `covered ÷ total`                                                                                           | 覆盖率进度条  | 行 ≥ `90%`                      | `coverage.total.lines`                  | 是  |
+| G8   | 函数覆盖率      | `covered ÷ total`                                                                                           | 覆盖率进度条  | ≥ `95%`                         | `coverage.total.functions`              | 是  |
+| G9   | 分支覆盖率      | `covered ÷ total`                                                                                           | 覆盖率进度条  | ≥ `85%`                         | `coverage.total.branches`               | 是  |
+| G10  | 关键文件覆盖率  | 6 个关键文件中，行/分支/函数三项都达到各自门槛的数量                                                        | 覆盖率明细    | `6/6`                           | `coverage.files[]` + `vitest.config.ts` | 是  |
+| G11  | 变异测试得分    | 按 Stryker 报告口径：`(Killed + Timeout) ÷ (Killed + Timeout + Survived + NoCoverage)`；分母为 0 视为未采集 | KPI、门禁矩阵 | break `80`、low `85`、high `95` | `reports/mutation.json`                 | 是  |
+| G12  | 断言预算        | 当前 `as` 断言数 ÷ 基线；`当前 ≤ 基线` 为通过                                                               | 门禁矩阵      | 只降不升                        | `budget.assertions`                     | 是  |
+| G13  | Token 预算      | 超过 25k 的文件数；最大文件 token；文件上限 25k                                                             | 门禁矩阵      | 超限 `0`                        | `budget.tokens`                         | 是  |
+| G14  | ESLint 抑制条目 | `eslint-suppressions.json` 条目数                                                                           | 预算区        | 只减不增                        | 抑制文件                                | 是  |
+| G15  | 依赖漏洞        | high/critical 漏洞数                                                                                        | 门禁矩阵      | `0`                             | `npm audit`                             | P2  |
+| G16  | 静态扫描        | Semgrep findings 数                                                                                         | 门禁矩阵      | `0`                             | `reports/semgrep.json`                  | P2  |
+| G17  | 测试稳定性      | 同一用例重复运行的失败率                                                                                    | 明细          | 信息项                          | 需多次运行记录                          | P2  |
 
 关键文件门槛引用现有 `vitest.config.ts` 的六个条目：`service.ts`、`coordinator.ts`、`repository.ts`、`verification.ts`、`admission.ts`、`retry-policy.ts`。页面与快照脚本不得各写一份门槛；实现时从配置或单一共享常量读取。
 
@@ -113,23 +113,23 @@ R1–R12、趋势、最近事件与窗口终点都按 `T` 计算：`T` 之后产
 也不回填成“当时已发生”。因此门禁与运行指标始终同属一个提交和时间，不与当前 HEAD 混排。
 任务当前状态（R6/R7）不参与测量点，页面上单独标注“当前状态”。
 
-| 编号 | 指标 | 口径与公式 | 页面位置 | 关注线 | 数据源 | v1 |
-| --- | --- | --- | --- | --- | --- | --- |
-| R1 | 独立验证通过率 | `pass ÷ (pass + block)`，按 `verified_at` 落在窗口内；每条验证记录一票 | KPI、趋势 | 建议 ≥ `90%`；低于标黄，不阻断 | `requirement_verifications` | 是 |
-| R2 | 首轮验证通过率 | 每个需求取全历史最早一条验证；若该条在窗口内且为 pass，计入分子；分母为窗口内有验证记录的需求数 | 明细 | 建议 ≥ `80%` | `requirement_verifications` | 是 |
-| R3 | 业务终审通过率 | `pass ÷ total`，按 `reviewed_at` 窗口 | KPI | 建议 `100%` | `requirement_business_reviews` | 是 |
-| R4 | 上线核对通过率 | `state = verified ÷ total`，按 `recorded_at` 窗口 | KPI | 建议 `100%` | `requirement_deployments` | 是 |
-| R5 | 失败轮次 | 总数、每需求均值、按阶段分布（planning、implementation_review、formal_test、interrupted、verification、business_review、user_acceptance） | 明细、阶段柱状图 | 信息项，观察趋势 | `requirement_failure_rounds` | 是 |
-| R6 | 任务交付率（当前） | 每个需求最新任务包中 `delivered` 任务数 ÷ 全部任务运行数 | 明细 | 信息项 | `requirement_task_runs` | 是 |
-| R7 | 任务失败/阻塞占比（当前） | `(failed + blocked + awaiting_user) ÷ 全部任务运行数` | 明细 | 信息项 | `requirement_task_runs` | 是 |
-| R8 | 运维事件恢复率 | 截至测量点 `T` 已恢复的事件数 ÷ 已收口事件数；已收口 = `recovered_at ≤ T`、`closed_at ≤ T` 或 `state = unresolved` 且 `updated_at ≤ T`；按 `opened_at` 窗口，`T` 之后才恢复的不算 | KPI | 信息项 | `ops_events` | 是 |
-| R9 | 运维 MTTR | 窗口内截至 `T` 已恢复事件的 `recovered_at - opened_at` 中位数；同时显示样本数 | 明细 | 信息项 | `ops_events` | 是 |
-| R10 | 未解决运维事件（截至测量点） | 截至 `T` 仍未恢复且未关闭的事件数；之后才恢复的不回填为已解决 | 顶部提醒 | 理想为 `0` | `ops_events` | 是 |
-| R11 | 候选构建数 | 窗口内成功记录的候选构建数（不是成功率；失败构建没有独立表） | 明细 | 信息项 | `requirement_candidate_builds` | 是 |
-| R12 | 上线失败检查项 | 失败部署中 `checks[].ok = false` 的检查 ID 与次数 | 明细 | 信息项 | `requirement_deployments.checks_json` | 是 |
-| R13 | 失败后交付率（当前） | 有失败轮次且当前全部任务已交付的需求数 ÷ 有失败轮次的需求数 | 明细 | 信息项 | 失败轮次 + 任务运行 | P2 |
-| R14 | 需求取消/停止率 | 窗口内取消或停止需求数 ÷ 全部需求数 | 明细 | 信息项 | 取消/停止表 | P2 |
-| R15 | 部署通道核对通过率 | 窗口内 `verified ÷ (verified + failed + verify_failed + rolled_back)`；进行中的 intent 单列 `pending`，不进分母；与旧 `requirement_deployments` 的 R4 分开统计，不合并分母 | 明细 | 信息项 | `deployment_intents` | 是 |
+| 编号 | 指标                         | 口径与公式                                                                                                                                                                        | 页面位置         | 关注线                         | 数据源                                | v1  |
+| ---- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------ | ------------------------------------- | --- |
+| R1   | 独立验证通过率               | `pass ÷ (pass + block)`，按 `verified_at` 落在窗口内；每条验证记录一票                                                                                                            | KPI、趋势        | 建议 ≥ `90%`；低于标黄，不阻断 | `requirement_verifications`           | 是  |
+| R2   | 首轮验证通过率               | 每个需求取全历史最早一条验证；若该条在窗口内且为 pass，计入分子；分母为窗口内有验证记录的需求数                                                                                   | 明细             | 建议 ≥ `80%`                   | `requirement_verifications`           | 是  |
+| R3   | 业务终审通过率               | `pass ÷ total`，按 `reviewed_at` 窗口                                                                                                                                             | KPI              | 建议 `100%`                    | `requirement_business_reviews`        | 是  |
+| R4   | 上线核对通过率               | `state = verified ÷ total`，按 `recorded_at` 窗口                                                                                                                                 | KPI              | 建议 `100%`                    | `requirement_deployments`             | 是  |
+| R5   | 失败轮次                     | 总数、每需求均值、按阶段分布（planning、implementation_review、formal_test、interrupted、verification、business_review、user_acceptance）                                         | 明细、阶段柱状图 | 信息项，观察趋势               | `requirement_failure_rounds`          | 是  |
+| R6   | 任务交付率（当前）           | 每个需求最新任务包中 `delivered` 任务数 ÷ 全部任务运行数                                                                                                                          | 明细             | 信息项                         | `requirement_task_runs`               | 是  |
+| R7   | 任务失败/阻塞占比（当前）    | `(failed + blocked + awaiting_user) ÷ 全部任务运行数`                                                                                                                             | 明细             | 信息项                         | `requirement_task_runs`               | 是  |
+| R8   | 运维事件恢复率               | 截至测量点 `T` 已恢复的事件数 ÷ 已收口事件数；已收口 = `recovered_at ≤ T`、`closed_at ≤ T` 或 `state = unresolved` 且 `updated_at ≤ T`；按 `opened_at` 窗口，`T` 之后才恢复的不算 | KPI              | 信息项                         | `ops_events`                          | 是  |
+| R9   | 运维 MTTR                    | 窗口内截至 `T` 已恢复事件的 `recovered_at - opened_at` 中位数；同时显示样本数                                                                                                     | 明细             | 信息项                         | `ops_events`                          | 是  |
+| R10  | 未解决运维事件（截至测量点） | 截至 `T` 仍未恢复且未关闭的事件数；之后才恢复的不回填为已解决                                                                                                                     | 顶部提醒         | 理想为 `0`                     | `ops_events`                          | 是  |
+| R11  | 候选构建数                   | 窗口内成功记录的候选构建数（不是成功率；失败构建没有独立表）                                                                                                                      | 明细             | 信息项                         | `requirement_candidate_builds`        | 是  |
+| R12  | 上线失败检查项               | 失败部署中 `checks[].ok = false` 的检查 ID 与次数                                                                                                                                 | 明细             | 信息项                         | `requirement_deployments.checks_json` | 是  |
+| R13  | 失败后交付率（当前）         | 有失败轮次且当前全部任务已交付的需求数 ÷ 有失败轮次的需求数                                                                                                                       | 明细             | 信息项                         | 失败轮次 + 任务运行                   | P2  |
+| R14  | 需求取消/停止率              | 窗口内取消或停止需求数 ÷ 全部需求数                                                                                                                                               | 明细             | 信息项                         | 取消/停止表                           | P2  |
+| R15  | 部署通道核对通过率           | 窗口内 `verified ÷ (verified + failed + verify_failed + rolled_back)`；进行中的 intent 单列 `pending`，不进分母；与旧 `requirement_deployments` 的 R4 分开统计，不合并分母        | 明细             | 信息项                         | `deployment_intents`                  | 是  |
 
 `关注线` 是展示用的建议值，不是新的硬门禁；若要变成阻断规则，必须另走方案与实现，不在本页偷偷放行或拦截。
 
@@ -142,27 +142,27 @@ R1–R12、趋势、最近事件与窗口终点都按 `T` 计算：`T` 之后产
 
 ### 3.4 v1 不展示的指标
 
-| 指标 | 原因 | 后续条件 |
-| --- | --- | --- |
-| 依赖漏洞、Semgrep | 当前活动工具链没有稳定产物；`make audit` 在受限网络下可能失败 | 先接入 CI 产物并在快照中登记状态 |
-| flaky 率 | 需要同一用例多次运行的历史，目前不保存 | 增加重复运行记录后再做 |
-| 变更前置时间、部署频率 | 现有记录没有可靠的“开始开发/发布”时间边界 | 需要新的时间事实，不能从任务更新时间猜测 |
-| 跨项目可靠性排名 | 不在单项目看板范围 | 另立方案 |
+| 指标                   | 原因                                                          | 后续条件                                 |
+| ---------------------- | ------------------------------------------------------------- | ---------------------------------------- |
+| 依赖漏洞、Semgrep      | 当前活动工具链没有稳定产物；`make audit` 在受限网络下可能失败 | 先接入 CI 产物并在快照中登记状态         |
+| flaky 率               | 需要同一用例多次运行的历史，目前不保存                        | 增加重复运行记录后再做                   |
+| 变更前置时间、部署频率 | 现有记录没有可靠的“开始开发/发布”时间边界                     | 需要新的时间事实，不能从任务更新时间猜测 |
+| 跨项目可靠性排名       | 不在单项目看板范围                                            | 另立方案                                 |
 
 ### 3.5 指标历史与自动刷新（2026-11-16）
 
 页面新增两块只读历史：**质量快照历史**与**运行指标历史**。历史用于回答“指标怎么变过来的”，不参与门禁判定。
 
-| 项 | 口径 |
-| --- | --- |
-| 采样时机 | 协调器启动后每 30 秒检查一次；指标版本变化且距上一条 ≥ 1 分钟时追加；长期无变化时每 6 小时留一条心跳 |
+| 项                  | 口径                                                                                                                                                                                                             |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 采样时机            | 协调器启动后每 30 秒检查一次；指标版本变化且距上一条 ≥ 1 分钟时追加；长期无变化时每 6 小时留一条心跳                                                                                                             |
 | 指标版本 `revision` | 快照文件 mtime/size、测量点（`asOf`/`commit`）、测量点之前的追加型记录数量与最后时间、运维事件状态、任务当前状态与候选构建数的摘要；**不含样本编号**，写样本本身不会让页面再刷新；测量点之后新增的事实不改变版本 |
-| 写入口 | 只有协调器调用 `reliabilitySample()` 写入；页面请求、端点与快照生成都不写历史 |
-| 样本内容 | 测量点 `asOf`/`commit`，独立验证、首轮验证、业务终审、上线核对四个率，失败轮次、任务状态、运维、候选构建、部署通道计数；不含趋势与事件 |
-| 存储 | `reliability_metric_samples`（按项目、只追加）；损坏的 `payload_json` 读取时跳过，不显示成 0 |
-| 保留 | 数据库保留全部样本；页面只读最近 24 条，端点不提供删除入口 |
-| 快照历史 | 读取 `reports/reliability/history/*.json`（生成器原本就保留最近 30 份），页面取最近 12 份并压缩为门禁/测试/覆盖/变异摘要；损坏文件跳过 |
-| 自动刷新 | 页面激活时每 10 秒请求一次；`revision` 未变化时保留当前数据，避免闪烁；显示最后检查时间 |
+| 写入口              | 只有协调器调用 `reliabilitySample()` 写入；页面请求、端点与快照生成都不写历史                                                                                                                                    |
+| 样本内容            | 测量点 `asOf`/`commit`，独立验证、首轮验证、业务终审、上线核对四个率，失败轮次、任务状态、运维、候选构建、部署通道计数；不含趋势与事件                                                                           |
+| 存储                | `reliability_metric_samples`（按项目、只追加）；损坏的 `payload_json` 读取时跳过，不显示成 0                                                                                                                     |
+| 保留                | 数据库保留全部样本；页面只读最近 24 条，端点不提供删除入口                                                                                                                                                       |
+| 快照历史            | 读取 `reports/reliability/history/*.json`（生成器原本就保留最近 30 份），页面取最近 12 份并压缩为门禁/测试/覆盖/变异摘要；损坏文件跳过                                                                           |
+| 自动刷新            | 页面激活时每 10 秒请求一次；`revision` 未变化时保留当前数据，避免闪烁；显示最后检查时间                                                                                                                          |
 
 历史是登记材料：采样失败只写插件日志，不影响研发、验证、部署或运维状态。
 
@@ -253,12 +253,12 @@ R1–R12、趋势、最近事件与窗口终点都按 `T` 计算：`T` 之后产
 
 ### 4.3 新鲜度规则
 
-| 状态 | 判定 | 页面 |
-| --- | --- | --- |
-| `missing` | 快照文件不存在 | 门禁区显示“未采集”与生成命令；其他区照常 |
-| `invalid` | JSON 损坏、schema 不匹配、路径越界、文件过大 | 显示具体原因；不渲染半份数据 |
-| `stale` | `git.head ≠ 当前 HEAD`，或 `git.dirty = true`，或 `generatedAt` 超过 7 天 | 正常显示数值，顶部黄色提醒并给每项标“过期” |
-| `fresh` | 以上都不成立 | 正常显示 |
+| 状态      | 判定                                                                      | 页面                                       |
+| --------- | ------------------------------------------------------------------------- | ------------------------------------------ |
+| `missing` | 快照文件不存在                                                            | 门禁区显示“未采集”与生成命令；其他区照常   |
+| `invalid` | JSON 损坏、schema 不匹配、路径越界、文件过大                              | 显示具体原因；不渲染半份数据               |
+| `stale`   | `git.head ≠ 当前 HEAD`，或 `git.dirty = true`，或 `generatedAt` 超过 7 天 | 正常显示数值，顶部黄色提醒并给每项标“过期” |
+| `fresh`   | 以上都不成立                                                              | 正常显示                                   |
 
 - 快照路径固定为 `<projectPath>/reports/reliability/latest.json`，不接受请求参数指定路径。
 - 读取上限 256 KB；门禁最多 32 项；覆盖率明细最多 200 个文件；超出部分截断并提示。
@@ -409,16 +409,16 @@ R1–R12、趋势、最近事件与窗口终点都按 `T` 计算：`T` 之后产
 
 ### 6.1 状态
 
-| 状态 | 页面表现 |
-| --- | --- |
-| 加载中 | KPI 与区块骨架，保持布局高度；不显示 `0` |
-| 正常 | 所有区块按 §2.2 展示 |
-| 快照缺失 | 门禁矩阵与覆盖率显示“未采集”；运行区按当前时刻计算并标注“未绑定测量点”；附 `make reliability-report` 提示 |
-| 快照过期 | 整页仍按快照测量点展示，门禁与运行指标同属该提交/时刻；顶部提醒“不是当前 HEAD”，不宣称对应当前代码 |
-| 快照损坏 | 门禁区显示错误原因与证据路径；运行区按当前时刻计算并标注“未绑定测量点” |
-| 无样本 | 对应指标显示 `—（无样本）`；不显示绿色通过 |
-| 运行区失败 | 运行区独立错误与重试；门禁区不受影响 |
-| 整体读取失败 | 显示错误与重试按钮；不覆盖已有数据，不伪造空布局 |
+| 状态         | 页面表现                                                                                                  |
+| ------------ | --------------------------------------------------------------------------------------------------------- |
+| 加载中       | KPI 与区块骨架，保持布局高度；不显示 `0`                                                                  |
+| 正常         | 所有区块按 §2.2 展示                                                                                      |
+| 快照缺失     | 门禁矩阵与覆盖率显示“未采集”；运行区按当前时刻计算并标注“未绑定测量点”；附 `make reliability-report` 提示 |
+| 快照过期     | 整页仍按快照测量点展示，门禁与运行指标同属该提交/时刻；顶部提醒“不是当前 HEAD”，不宣称对应当前代码        |
+| 快照损坏     | 门禁区显示错误原因与证据路径；运行区按当前时刻计算并标注“未绑定测量点”                                    |
+| 无样本       | 对应指标显示 `—（无样本）`；不显示绿色通过                                                                |
+| 运行区失败   | 运行区独立错误与重试；门禁区不受影响                                                                      |
+| 整体读取失败 | 显示错误与重试按钮；不覆盖已有数据，不伪造空布局                                                          |
 
 ### 6.2 交互
 
@@ -444,58 +444,58 @@ R1–R12、趋势、最近事件与窗口终点都按 `T` 计算：`T` 之后产
 
 ### 7.1 分批
 
-| 批次 | 内容 | 交付判断 | 状态 |
-| --- | --- | --- | --- |
-| P1-1 | 质量快照生成器与 `make reliability-report` | 快照包含 G1–G13；命令失败如实记录 | 完成 |
-| P1-2 | 领域计算与只读仓储聚合 | 率、首轮、MTTR、阶段分布、新鲜度有行为测试 | 完成 |
-| P1-3 | `reliability` 端点 | 只读、窗口校验、缺失/损坏/过期状态 | 完成 |
-| P1-4 | 客户端视图、KPI、门禁矩阵、覆盖率、运行区 | 真实页面可见，窄屏可用，无写入口 | 完成 |
+| 批次 | 内容                                                          | 交付判断                                                | 状态 |
+| ---- | ------------------------------------------------------------- | ------------------------------------------------------- | ---- |
+| P1-1 | 质量快照生成器与 `make reliability-report`                    | 快照包含 G1–G13；命令失败如实记录                       | 完成 |
+| P1-2 | 领域计算与只读仓储聚合                                        | 率、首轮、MTTR、阶段分布、新鲜度有行为测试              | 完成 |
+| P1-3 | `reliability` 端点                                            | 只读、窗口校验、缺失/损坏/过期状态                      | 完成 |
+| P1-4 | 客户端视图、KPI、门禁矩阵、覆盖率、运行区                     | 真实页面可见，窄屏可用，无写入口                        | 完成 |
 | P1-5 | 指标历史采样、快照历史、10 秒自动刷新与变更检测（2026-11-16） | 协调器只追加样本；页面只读历史；`revision` 未变不重渲染 | 完成 |
-| P2 | 快照历史折线、依赖漏洞、Semgrep、flaky、失败后交付率 | 另列数据源与验证方案 | 未做 |
+| P2   | 快照历史折线、依赖漏洞、Semgrep、flaky、失败后交付率          | 另列数据源与验证方案                                    | 未做 |
 
 ### 7.2 实际实施文件
 
-| 文件 | 目的 | 类型 |
-| --- | --- | --- |
-| `docs/product/reliability-dashboard.md` | 本方案、指标口径与实施记录 | 新增 |
-| `docs/README.md` | 文档索引加入专题方案 | 修改 |
-| `scripts/ts/reliability-report.ts` | 运行门禁、读取覆盖率/变异/测试 JSON、生成快照与历史 | 新增 |
-| `Makefile` | 增加 `reliability-report` 与 `reliability-report-fast` 目标 | 修改 |
-| `packages/forgeloop/src/domain/reliability.ts` | 纯计算：率、首轮、中位数、阶段分布、新鲜度、快照解析 | 新增 |
-| `packages/forgeloop/src/records/reliability-store.ts` | 只读 SQL 聚合，避免逐需求 N+1 | 新增 |
-| `packages/forgeloop/src/records/dev-session-store.ts` | 继承链让运维/可靠性查询共用同一 Repository | 修改 |
-| `packages/forgeloop/src/runtime/reliability.ts` | 读取快照、校验、组合运行指标，按仓库实例缓存 | 新增 |
-| `packages/forgeloop/src/runtime/service.ts` | 暴露只读 `reliability(window)` | 修改 |
-| `packages/forgeloop/src/runtime/board-route.ts` | 增加 `reliability` 只读端点与窗口校验 | 修改 |
-| `packages/forgeloop/client.js` | 新视图、词典、KPI/矩阵/覆盖率/趋势、响应式样式 | 修改 |
-| `packages/forgeloop/tests/reliability.test.ts` | 领域与快照解析行为测试 | 新增 |
-| `packages/forgeloop/tests/reliability-records.test.ts` | 只读聚合与窗口行为测试 | 新增 |
-| `packages/forgeloop/tests/reliability-runtime.test.ts` | 快照缺失/损坏/过期与组合视图测试 | 新增 |
-| `packages/forgeloop/tests/board-route.test.ts` | 端点窗口与分发测试 | 修改 |
-| `packages/forgeloop/tests/client-view.test.ts` | 新视图顺序与词典注册 | 修改 |
-| `docs/development/architecture.md` §4.3 | 新视图、端点与只读边界 | 修改 |
-| `docs/verification/status.md` | 实施批次、检查结果与未完成项 | 修改 |
-| `CONTEXT.md` | “代码可靠性看板”术语与工作台视图清单 | 修改 |
+| 文件                                                   | 目的                                                        | 类型 |
+| ------------------------------------------------------ | ----------------------------------------------------------- | ---- |
+| `docs/product/reliability-dashboard.md`                | 本方案、指标口径与实施记录                                  | 新增 |
+| `docs/README.md`                                       | 文档索引加入专题方案                                        | 修改 |
+| `scripts/ts/reliability-report.ts`                     | 运行门禁、读取覆盖率/变异/测试 JSON、生成快照与历史         | 新增 |
+| `Makefile`                                             | 增加 `reliability-report` 与 `reliability-report-fast` 目标 | 修改 |
+| `packages/forgeloop/src/domain/reliability.ts`         | 纯计算：率、首轮、中位数、阶段分布、新鲜度、快照解析        | 新增 |
+| `packages/forgeloop/src/records/reliability-store.ts`  | 只读 SQL 聚合，避免逐需求 N+1                               | 新增 |
+| `packages/forgeloop/src/records/dev-session-store.ts`  | 继承链让运维/可靠性查询共用同一 Repository                  | 修改 |
+| `packages/forgeloop/src/runtime/reliability.ts`        | 读取快照、校验、组合运行指标，按仓库实例缓存                | 新增 |
+| `packages/forgeloop/src/runtime/service.ts`            | 暴露只读 `reliability(window)`                              | 修改 |
+| `packages/forgeloop/src/runtime/board-route.ts`        | 增加 `reliability` 只读端点与窗口校验                       | 修改 |
+| `packages/forgeloop/client.js`                         | 新视图、词典、KPI/矩阵/覆盖率/趋势、响应式样式              | 修改 |
+| `packages/forgeloop/tests/reliability.test.ts`         | 领域与快照解析行为测试                                      | 新增 |
+| `packages/forgeloop/tests/reliability-records.test.ts` | 只读聚合与窗口行为测试                                      | 新增 |
+| `packages/forgeloop/tests/reliability-runtime.test.ts` | 快照缺失/损坏/过期与组合视图测试                            | 新增 |
+| `packages/forgeloop/tests/board-route.test.ts`         | 端点窗口与分发测试                                          | 修改 |
+| `packages/forgeloop/tests/client-view.test.ts`         | 新视图顺序与词典注册                                        | 修改 |
+| `docs/development/architecture.md` §4.3                | 新视图、端点与只读边界                                      | 修改 |
+| `docs/verification/status.md`                          | 实施批次、检查结果与未完成项                                | 修改 |
+| `CONTEXT.md`                                           | “代码可靠性看板”术语与工作台视图清单                        | 修改 |
 
 没有修改 `vitest.config.ts`：测试 JSON 由命令行 `--reporter=json --outputFile` 生成；token 与断言脚本
 已有可解析的文本输出，因此不需要新增 `--json`。
 
 P1-5（2026-11-16）实际文件：
 
-| 文件 | 目的 | 类型 |
-| --- | --- | --- |
-| `packages/forgeloop/src/records/db.ts` | 新表 `reliability_metric_samples`（按项目、只追加） | 修改 |
-| `packages/forgeloop/src/records/reliability-store.ts` | 追加样本、按项目读取最近样本；损坏行跳过 | 修改 |
-| `packages/forgeloop/src/domain/reliability.ts` | 样本格式与解析、快照历史压缩点、采样常量 | 修改 |
-| `packages/forgeloop/src/runtime/reliability.ts` | 采样判定、`revision`、历史读取、端点视图 | 修改 |
-| `packages/forgeloop/src/runtime/coordinator.ts` | 周期检查采样；失败只记日志 | 修改 |
-| `packages/forgeloop/client.js` | 指标历史/快照历史两区、10 秒轮询与变更检测、词典 | 修改 |
-| `packages/forgeloop/tests/reliability-history.test.ts` | 样本解析、记录、采样节流、历史与 `revision` | 新增 |
-| `packages/forgeloop/tests/client-view.test.ts` | 新词典键的双语断言 | 修改 |
-| `packages/forgeloop/tests/__snapshots__/mutation-gap-service.test.ts.snap` | 空状态响应新增 `revision` 与 `history` | 修改 |
-| `docs/development/architecture.md` §4.3 | 记录历史表、采样与刷新边界 | 修改 |
-| `CONTEXT.md` | “指标历史样本”术语 | 修改 |
-| `docs/verification/status.md` | 本批实现、验证与未完成 | 修改 |
+| 文件                                                                       | 目的                                                | 类型 |
+| -------------------------------------------------------------------------- | --------------------------------------------------- | ---- |
+| `packages/forgeloop/src/records/db.ts`                                     | 新表 `reliability_metric_samples`（按项目、只追加） | 修改 |
+| `packages/forgeloop/src/records/reliability-store.ts`                      | 追加样本、按项目读取最近样本；损坏行跳过            | 修改 |
+| `packages/forgeloop/src/domain/reliability.ts`                             | 样本格式与解析、快照历史压缩点、采样常量            | 修改 |
+| `packages/forgeloop/src/runtime/reliability.ts`                            | 采样判定、`revision`、历史读取、端点视图            | 修改 |
+| `packages/forgeloop/src/runtime/coordinator.ts`                            | 周期检查采样；失败只记日志                          | 修改 |
+| `packages/forgeloop/client.js`                                             | 指标历史/快照历史两区、10 秒轮询与变更检测、词典    | 修改 |
+| `packages/forgeloop/tests/reliability-history.test.ts`                     | 样本解析、记录、采样节流、历史与 `revision`         | 新增 |
+| `packages/forgeloop/tests/client-view.test.ts`                             | 新词典键的双语断言                                  | 修改 |
+| `packages/forgeloop/tests/__snapshots__/mutation-gap-service.test.ts.snap` | 空状态响应新增 `revision` 与 `history`              | 修改 |
+| `docs/development/architecture.md` §4.3                                    | 记录历史表、采样与刷新边界                          | 修改 |
+| `CONTEXT.md`                                                               | “指标历史样本”术语                                  | 修改 |
+| `docs/verification/status.md`                                              | 本批实现、验证与未完成                              | 修改 |
 
 `service.ts` 没有新增方法：协调器直接调用 `reliabilitySample(repo, config, now)`，保持在 token 预算基线内。
 

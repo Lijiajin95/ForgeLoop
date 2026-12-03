@@ -243,7 +243,7 @@ function productionDestination(base: string, logging: LoggingConfig): Destinatio
       frequency: 'daily',
       dateFormat: 'yyyy-MM-dd',
       mkdir: true,
-      ...(size ? { size } : {}),
+      ...(size === undefined ? {} : { size }),
     },
   })
 }
@@ -298,7 +298,7 @@ function compressPastDays(directory: string, today: string): number {
   for (const name of names) {
     if (name === 'plugin.log') continue
     const date = datedPlainLog(name)
-    if (!date || date >= today) continue
+    if (date === undefined || date >= today) continue
     if (compressOne(join(directory, name))) compressed += 1
   }
   if (staleActiveLog(directory, today, names)) {
@@ -311,7 +311,7 @@ function deleteExpired(directory: string, today: string, retentionDays: number):
   let deleted = 0
   for (const name of readdirSync(directory)) {
     const date = datedGzipLog(name)
-    if (!date || daysBetween(date, today) <= retentionDays) continue
+    if (date === undefined || daysBetween(date, today) <= retentionDays) continue
     try {
       unlinkSync(join(directory, name))
       deleted += 1
@@ -372,13 +372,13 @@ function fieldsOf(context: LogContext | undefined): Record<string, unknown> {
     if (CONTEXT_KEYS.has(key) || key === 'error') continue
     record[key] = typeof value === 'string' ? redactText(value) : value
   }
-  if (context && context.error !== undefined) record.error = errorRecord(context.error)
+  if (context && context.error !== undefined) record['error'] = errorRecord(context.error)
   return record
 }
 
 function dedupeKeyOf(level: LogLevelName, text: string, record: Record<string, unknown>): string {
-  const event = typeof record.event === 'string' ? record.event : ''
-  const reqId = typeof record.reqId === 'string' ? record.reqId : ''
+  const event = typeof record['event'] === 'string' ? record['event'] : ''
+  const reqId = typeof record['reqId'] === 'string' ? record['reqId'] : ''
   return `${level}|${event}|${text}|${reqId}`
 }
 
@@ -391,9 +391,9 @@ function applyDedupe(
   const verdict = dedupe.admit(dedupeKeyOf(level, text, record), nowMs)
   if (!verdict.emit) return false
   if (verdict.repeated) {
-    record.repeated = verdict.repeated.count
-    record.firstAt = verdict.repeated.firstAt
-    record.lastAt = verdict.repeated.lastAt
+    record['repeated'] = verdict.repeated.count
+    record['firstAt'] = verdict.repeated.firstAt
+    record['lastAt'] = verdict.repeated.lastAt
   }
   return true
 }
@@ -418,7 +418,8 @@ export function createPluginLogger(
     path = undefined
   }
   const destination =
-    options.destination ?? (path ? openDestination(path, logging, options, now) : undefined)
+    options.destination ??
+    (path === undefined || path === '' ? undefined : openDestination(path, logging, options, now))
   if (destination instanceof EventEmitter) destination.on('error', () => undefined)
   const logger = pino(
     {

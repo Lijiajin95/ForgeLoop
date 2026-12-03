@@ -308,7 +308,6 @@ export class TaskDelivery {
     | { ok: true; reviewPath: string; reviewSession: string }
   > {
     const { requirement, plan, task, taskDir, signal, capture, ledger, attempt, roundIdFor } = input
-    let feedback = input.feedback
     const reviewWorkspace = reviewDir(
       this.deps.config,
       requirement.reqId,
@@ -391,8 +390,10 @@ export class TaskDelivery {
         state: TASK_RUN_FAILED,
         reason: summary,
       })
-      feedback = `\n\n上一次独立审查阻断，必须修复：\n- ${verdict.blocking.join('\n- ')}`
-      return { continue: true, feedback }
+      return {
+        continue: true,
+        feedback: `\n\n上一次独立审查阻断，必须修复：\n- ${verdict.blocking.join('\n- ')}`,
+      }
     }
     return { ok: true, reviewPath, reviewSession: reviewRun.sessionId }
   }
@@ -428,7 +429,6 @@ export class TaskDelivery {
     const { requirement, plan, task, taskDir, worktree, signal, baseline } = input
     const { authorizationSource, capture, reviewPath, reviewSession, devSession } = input
     const { ledger, attempt, roundIdFor } = input
-    let feedback = input.feedback
     const testStarted = Date.now()
     const test = await this.deps.formalTest({
       ctx: this.deps.ctx,
@@ -487,8 +487,10 @@ export class TaskDelivery {
         state: TASK_RUN_FAILED,
         reason: `正式测试失败（退出码 ${test.exitCode}），日志 ${test.logPath}`,
       })
-      feedback = `\n\n上一次正式测试失败（退出码 ${test.exitCode}）。日志：${test.logPath}\n${test.output.slice(-4000)}`
-      return { continue: true, feedback }
+      return {
+        continue: true,
+        feedback: `\n\n上一次正式测试失败（退出码 ${test.exitCode}）。日志：${test.logPath}\n${test.output.slice(-4000)}`,
+      }
     }
 
     this.deps.repo.recordTaskArtifact({

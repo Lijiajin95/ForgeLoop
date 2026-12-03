@@ -224,7 +224,7 @@ export class CandidatePipeline {
       return fail('package_missing', `候选副本缺少版本清单 ${packageJsonPath}`)
     }
     const packageJson = parseJsonObject(readFileSync(packageJsonPath, 'utf8'))
-    packageJson.version = version
+    packageJson['version'] = version
     writeFileSync(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`, 'utf8')
     return null
   }
@@ -243,7 +243,7 @@ export class CandidatePipeline {
       }
     }
     const packageJson = parseJsonObject(readFileSync(packageJsonPath, 'utf8'))
-    const packageVersion = typeof packageJson.version === 'string' ? packageJson.version : ''
+    const packageVersion = typeof packageJson['version'] === 'string' ? packageJson['version'] : ''
     if (!packageVersion) {
       return {
         ok: false,
@@ -294,7 +294,7 @@ export class CandidatePipeline {
       ['package', this.deps.config.candidatePackageCommand],
     ] as const) {
       const [executable, ...args] = command
-      if (!executable) {
+      if (executable === undefined || executable === '') {
         return {
           ok: false,
           result: fail('candidate_command_missing', `${label} 命令为空`),
@@ -367,11 +367,11 @@ export class CandidatePipeline {
       }
     }
     const artifact = parseJsonObject(readFileSync(artifactPath, 'utf8'))
-    const artifactSha256 = typeof artifact.sha256 === 'string' ? artifact.sha256 : ''
-    const artifactTarball = typeof artifact.tarball === 'string' ? artifact.tarball : ''
-    const artifactVersion = typeof artifact.version === 'string' ? artifact.version : ''
-    const artifactFiles = Array.isArray(artifact.files)
-      ? artifact.files.filter((file): file is string => typeof file === 'string')
+    const artifactSha256 = typeof artifact['sha256'] === 'string' ? artifact['sha256'] : ''
+    const artifactTarball = typeof artifact['tarball'] === 'string' ? artifact['tarball'] : ''
+    const artifactVersion = typeof artifact['version'] === 'string' ? artifact['version'] : ''
+    const artifactFiles = Array.isArray(artifact['files'])
+      ? artifact['files'].filter((file): file is string => typeof file === 'string')
       : []
     if (!artifactSha256 || !artifactTarball) {
       return {
@@ -404,8 +404,8 @@ export class CandidatePipeline {
         artifactSha,
         tarball: artifactTarball,
         files: artifactFiles,
-        gitHead: typeof artifact.gitHead === 'string' ? artifact.gitHead : '',
-        builtAt: typeof artifact.builtAt === 'string' ? artifact.builtAt : '',
+        gitHead: typeof artifact['gitHead'] === 'string' ? artifact['gitHead'] : '',
+        builtAt: typeof artifact['builtAt'] === 'string' ? artifact['builtAt'] : '',
       },
     }
   }
@@ -616,7 +616,7 @@ export class CandidatePipeline {
     const { latestPlan, verification, businessReview } = inputs
     const candidate = this.deps.repo.candidate(input.reqId, latestPlan.planVersion)
     if (candidate) {
-      if (!input.artifactSha256) {
+      if (input.artifactSha256 === undefined || input.artifactSha256 === '') {
         return fail(
           'artifact_required',
           `需求 ${input.reqId} 已构建候选包 ${candidate.sha256.slice(0, 16)}…；验收必须显式给出产物 SHA256`,

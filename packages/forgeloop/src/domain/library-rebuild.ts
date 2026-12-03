@@ -276,31 +276,31 @@ function evidenceList(value: unknown): RebuildEvidence[] {
     if (!record) {
       throw new RebuildError(`重建候选 evidence[${index}] 必须是对象`)
     }
-    if (!isSourceKind(record.kind)) {
+    if (!isSourceKind(record['kind'])) {
       throw new RebuildError(
         `重建候选 evidence[${index}].kind 只能是 ${REBUILD_SOURCE_KINDS.join('、')}`,
       )
     }
-    const time = typeof record.time === 'string' ? record.time.trim() : ''
+    const time = typeof record['time'] === 'string' ? record['time'].trim() : ''
     if (time && !TIME_PATTERN.test(time)) {
       throw new RebuildError(`重建候选 evidence[${index}].time 必须是日期或 ISO 时间`)
     }
     const evidenceId = nonEmpty(
-      record.evidence_id ?? record.evidenceId,
+      record['evidence_id'] ?? record['evidenceId'],
       `evidence[${index}].evidence_id`,
       20,
     )
     if (!EVIDENCE_ID_PATTERN.test(evidenceId)) {
       throw new RebuildError(`重建候选 evidence[${index}].evidence_id 必须是 EV- 开头的 12 位编号`)
     }
-    const excerpt = nonEmpty(record.excerpt, `evidence[${index}].excerpt`, 400)
+    const excerpt = nonEmpty(record['excerpt'], `evidence[${index}].excerpt`, 400)
     return {
       evidenceId,
-      kind: record.kind,
-      ref: nonEmpty(record.ref, `evidence[${index}].ref`, 300),
-      locator: nonEmpty(record.locator, `evidence[${index}].locator`, 300),
+      kind: record['kind'],
+      ref: nonEmpty(record['ref'], `evidence[${index}].ref`, 300),
+      locator: nonEmpty(record['locator'], `evidence[${index}].locator`, 300),
       time,
-      digest: typeof record.digest === 'string' ? record.digest.trim().slice(0, 200) : '',
+      digest: typeof record['digest'] === 'string' ? record['digest'].trim().slice(0, 200) : '',
       excerpt,
     }
   })
@@ -635,9 +635,9 @@ function placementOf(
   record: Record<string, unknown>,
   index: number,
 ): CandidatePlacement | undefined {
-  const raw = asRecord(record.placement)
-  const domain = raw ? raw.domain : record.domain
-  const type = raw ? raw.type : record.type
+  const raw = asRecord(record['placement'])
+  const domain = raw ? raw['domain'] : record['domain']
+  const type = raw ? raw['type'] : record['type']
   if (domain === undefined && type === undefined) return undefined
   if (typeof domain !== 'string' || !domain.trim()) {
     throw new RebuildError(`重建候选 candidates[${index}].domain 必须是非空字符串`)
@@ -648,40 +648,40 @@ function placementOf(
       `重建候选 candidates[${index}].type 只能是 ${KNOWLEDGE_TYPES.join('、')}`,
     )
   }
-  const crossRaw = raw ? (raw.cross_refs ?? raw.crossRefs) : record.cross_refs
+  const crossRaw = raw ? (raw['cross_refs'] ?? raw['crossRefs']) : record['cross_refs']
   const crossRefs =
     crossRaw === undefined ? [] : textList(crossRaw, `candidates[${index}].cross_refs`, 64)
   return { domain: domain.trim(), type: found, crossRefs }
 }
 
 function candidateFromRecord(record: Record<string, unknown>, index: number): RebuildCandidate {
-  const confidence = record.confidence
+  const confidence = record['confidence']
   if (confidence !== 'low' && confidence !== 'medium' && confidence !== 'high') {
     throw new RebuildError(`重建候选 candidates[${index}].confidence 只能是 low、medium 或 high`)
   }
-  if (!Array.isArray(record.topics)) {
+  if (!Array.isArray(record['topics'])) {
     throw new RebuildError(`重建候选 candidates[${index}].topics 必须是数组`)
   }
   const placement = placementOf(record, index)
   const candidate: RebuildCandidate = {
-    id: nonEmpty(record.id, `candidates[${index}].id`, 64),
+    id: nonEmpty(record['id'], `candidates[${index}].id`, 64),
     ...(placement ? { placement } : {}),
-    title: nonEmpty(record.title, `candidates[${index}].title`, MAX_TITLE_CHARS),
-    topics: record.topics.map((topic, topicIndex) =>
+    title: nonEmpty(record['title'], `candidates[${index}].title`, MAX_TITLE_CHARS),
+    topics: record['topics'].map((topic, topicIndex) =>
       nonEmpty(topic, `candidates[${index}].topics[${topicIndex}]`, MAX_TOPIC_CHARS),
     ),
-    summary: nonEmpty(record.summary, `candidates[${index}].summary`, LIBRARY_MAX_SUMMARY_CHARS),
-    scope: nonEmpty(record.scope, `candidates[${index}].scope`, MAX_SCOPE_CHARS),
-    goal: nonEmpty(record.goal, `candidates[${index}].goal`, MAX_TEXT_CHARS),
-    actors: textList(record.actors, `candidates[${index}].actors`, 120),
-    trigger: nonEmpty(record.trigger, `candidates[${index}].trigger`, MAX_TEXT_CHARS),
-    behavior: nonEmpty(record.behavior, `candidates[${index}].behavior`, MAX_TEXT_CHARS),
-    rules: textList(record.rules, `candidates[${index}].rules`),
-    exceptions: textList(record.exceptions, `candidates[${index}].exceptions`),
-    acceptance: textList(record.acceptance, `candidates[${index}].acceptance`),
-    evidence: evidenceList(record.evidence),
+    summary: nonEmpty(record['summary'], `candidates[${index}].summary`, LIBRARY_MAX_SUMMARY_CHARS),
+    scope: nonEmpty(record['scope'], `candidates[${index}].scope`, MAX_SCOPE_CHARS),
+    goal: nonEmpty(record['goal'], `candidates[${index}].goal`, MAX_TEXT_CHARS),
+    actors: textList(record['actors'], `candidates[${index}].actors`, 120),
+    trigger: nonEmpty(record['trigger'], `candidates[${index}].trigger`, MAX_TEXT_CHARS),
+    behavior: nonEmpty(record['behavior'], `candidates[${index}].behavior`, MAX_TEXT_CHARS),
+    rules: textList(record['rules'], `candidates[${index}].rules`),
+    exceptions: textList(record['exceptions'], `candidates[${index}].exceptions`),
+    acceptance: textList(record['acceptance'], `candidates[${index}].acceptance`),
+    evidence: evidenceList(record['evidence']),
     confidence,
-    gaps: record.gaps === undefined ? [] : textList(record.gaps, `candidates[${index}].gaps`),
+    gaps: record['gaps'] === undefined ? [] : textList(record['gaps'], `candidates[${index}].gaps`),
   }
   validateCandidate(candidate)
   return candidate
@@ -703,10 +703,10 @@ export function parseRebuildOutput(text: string): {
   }
   const record = asRecord(payload)
   if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
-  const list = record.candidates
+  const list = record['candidates']
   if (!Array.isArray(list)) throw new RebuildError('重建输出缺少 candidates 数组')
   const nodes =
-    record.taxonomy_nodes === undefined ? [] : parseTaxonomyNodeList(record.taxonomy_nodes)
+    record['taxonomy_nodes'] === undefined ? [] : parseTaxonomyNodeList(record['taxonomy_nodes'])
   const candidates = list.map((item, index) => {
     const candidate = asRecord(item)
     if (!candidate) throw new RebuildError(`重建候选 candidates[${index}] 必须是对象`)
@@ -728,7 +728,7 @@ export function parseRebuildCandidates(text: string): RebuildCandidate[] {
   }
   const record = asRecord(payload)
   if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
-  const list = record.candidates
+  const list = record['candidates']
   if (!Array.isArray(list)) throw new RebuildError('重建输出缺少 candidates 数组')
   return list.map((item, index) => {
     const candidate = asRecord(item)

@@ -272,6 +272,51 @@ describe('issue store', () => {
            verification_sha256, candidate_sha256, created_at, updated_at, resolved_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
+        'partial-evidence',
+        'req-1',
+        'demo',
+        3,
+        'verification',
+        'open',
+        's',
+        JSON.stringify({
+          blocking: [1, 'ok'],
+          commands: [null, { label: 'lint', argv: [1, 'a'], exitCode: 'x', timedOut: true }],
+          environment: null,
+          state: { attempt: 'x' },
+        }),
+        '',
+        '',
+        't',
+        't',
+        '',
+      )
+      const partial = store.get('partial-evidence')
+      expect(partial?.evidence.blocking).toEqual(['ok'])
+      expect(partial?.evidence.commands).toEqual([
+        {
+          label: 'lint',
+          argv: ['a'],
+          exitCode: null,
+          timedOut: true,
+          aborted: false,
+          logPath: '',
+          logSha256: '',
+          durationMs: 0,
+        },
+      ])
+      expect(partial?.evidence.environment).toMatchObject({ project: '', pid: 0 })
+      expect(partial?.evidence.state).toEqual({
+        attempt: 0,
+        stage: ISSUE_STAGE_VERIFICATION,
+        verificationVerdict: '',
+      })
+      db.prepare(
+        `INSERT INTO requirement_issues
+          (issue_id, req_id, project, attempt, stage, status, summary, evidence_json,
+           verification_sha256, candidate_sha256, created_at, updated_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
         'bad-status',
         'req-1',
         'demo',

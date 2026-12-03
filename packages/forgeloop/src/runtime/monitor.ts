@@ -366,18 +366,18 @@ function logFacts(
 function parseAlert(value: unknown, source: string): MonitorAlertFacts | null {
   const data = asRecord(value)
   if (!data) return null
-  const summary = typeof data.summary === 'string' ? data.summary.trim() : ''
+  const summary = typeof data['summary'] === 'string' ? data['summary'].trim() : ''
   if (!summary) return null
   const severity =
-    data.severity === 'critical' || data.severity === 'major' || data.severity === 'minor'
-      ? data.severity
+    data['severity'] === 'critical' || data['severity'] === 'major' || data['severity'] === 'minor'
+      ? data['severity']
       : 'major'
   return {
     source,
     severity,
     summary: bounded(summary, MAX_ERROR_LENGTH),
-    at: typeof data.at === 'string' ? data.at : '',
-    resourceId: typeof data.resourceId === 'string' ? data.resourceId : '',
+    at: typeof data['at'] === 'string' ? data['at'] : '',
+    resourceId: typeof data['resourceId'] === 'string' ? data['resourceId'] : '',
   }
 }
 
@@ -419,7 +419,7 @@ function collectChecks(
   const facts: MonitorCheckFacts[] = []
   for (const check of config.ops.checks) {
     const raw = repo.getMeta(`ops_check_last:${check.id}`)
-    if (!raw) continue
+    if (raw === null || raw === '') continue
     try {
       const data: unknown = JSON.parse(raw)
       const record = asRecord(data)
@@ -427,11 +427,11 @@ function collectChecks(
       facts.push({
         checkId: check.id,
         resourceId: check.resourceId,
-        at: typeof record.at === 'string' ? record.at : '',
-        code: typeof record.code === 'number' ? record.code : null,
-        timedOut: record.timedOut === true,
-        aborted: record.aborted === true,
-        output: typeof record.output === 'string' ? bounded(record.output, 500) : '',
+        at: typeof record['at'] === 'string' ? record['at'] : '',
+        code: typeof record['code'] === 'number' ? record['code'] : null,
+        timedOut: record['timedOut'] === true,
+        aborted: record['aborted'] === true,
+        output: typeof record['output'] === 'string' ? bounded(record['output'], 500) : '',
       })
     } catch (error) {
       errors.push(`检查 ${check.id} 的最后状态不可读：${bounded(errorMessage(error))}`)
@@ -535,7 +535,7 @@ export async function collectMonitorSnapshot(
   const { config, repo, now } = input
   const errors: string[] = []
   const providers = collectProviders(config, errors)
-  if (input.signal?.aborted) {
+  if (input.signal?.aborted === true) {
     return {
       at: now.toISOString(),
       project: config.project,

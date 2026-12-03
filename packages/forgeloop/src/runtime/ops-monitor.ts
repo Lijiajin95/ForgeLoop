@@ -190,18 +190,20 @@ export class OpsMonitor {
     }
     const raw = this.repo.getMeta(MONITOR_META)
     const heartbeat = this.heartbeatStatus()
-    if (!raw) return { ...base, heartbeat: { ...base.heartbeat, ...heartbeat } }
+    if (raw === null || raw === '') {
+      return { ...base, heartbeat: { ...base.heartbeat, ...heartbeat } }
+    }
     try {
       const data = parseJsonObject(raw)
-      const collection = asRecord(data.collection)
-      const collectionErrors = collection ? metaStrings(collection.errors) : []
+      const collection = asRecord(data['collection'])
+      const collectionErrors = collection ? metaStrings(collection['errors']) : []
       const complete = collectionErrors.length === 0
-      const lastScanAt = metaText(data.at)
+      const lastScanAt = metaText(data['at'])
       const ageSeconds = ageSecondsOf(lastScanAt, this.clock())
       const stale = ageSeconds !== null && ageSeconds > this.staleAfterSeconds()
       const derived = this.deriveStatus({
-        status: metaText(data.status),
-        error: metaText(data.error),
+        status: metaText(data['status']),
+        error: metaText(data['error']),
         complete,
         collectionErrors,
         stale,
@@ -212,10 +214,12 @@ export class OpsMonitor {
         ...base,
         lastScanAt,
         status: derived.status,
-        summary: metaText(data.summary),
-        issues: metaNumber(data.issues),
+        summary: metaText(data['summary']),
+        issues: metaNumber(data['issues']),
         providers:
-          metaStrings(data.providers).length > 0 ? metaStrings(data.providers) : base.providers,
+          metaStrings(data['providers']).length > 0
+            ? metaStrings(data['providers'])
+            : base.providers,
         host: {
           cpuPercent: nestedNumber(data, 'host', 'cpuPercent'),
           memoryUsedPercent: nestedNumber(data, 'host', 'memoryUsedPercent'),
@@ -275,13 +279,13 @@ export class OpsMonitor {
     stale: boolean
   } {
     const raw = this.repo.getMeta(HEARTBEAT_META)
-    if (!raw) return { at: '', ok: false, ageSeconds: null, stale: false }
+    if (raw === null || raw === '') return { at: '', ok: false, ageSeconds: null, stale: false }
     try {
       const data = parseJsonObject(raw)
-      const at = metaText(data.at)
+      const at = metaText(data['at'])
       const ageSeconds = ageSecondsOf(at, this.clock())
       const stale = ageSeconds !== null && ageSeconds > this.staleAfterSeconds()
-      return { at, ok: data.ok === true, ageSeconds, stale }
+      return { at, ok: data['ok'] === true, ageSeconds, stale }
     } catch {
       return { at: '', ok: false, ageSeconds: null, stale: false }
     }
@@ -289,7 +293,9 @@ export class OpsMonitor {
 
   async scan(signal?: AbortSignal): Promise<MonitorScanOutcome> {
     if (!this.config.ops.monitor.enabled) return { ...EMPTY_OUTCOME }
-    if (signal?.aborted) return { ...EMPTY_OUTCOME, errors: ['主动监控已取消'] }
+    if (signal !== undefined && signal.aborted) {
+      return { ...EMPTY_OUTCOME, errors: ['主动监控已取消'] }
+    }
     const started = this.clock()
     const outcome = await this.runScan(started, signal)
     const beatError = await this.beat(started, outcome, signal)
@@ -310,7 +316,7 @@ export class OpsMonitor {
 
   private async beat(at: Date, outcome: MonitorScanOutcome, signal?: AbortSignal): Promise<string> {
     const heartbeat = this.config.ops.monitor.heartbeat
-    if (!heartbeat.url || signal?.aborted) return ''
+    if (heartbeat.url === '' || (signal !== undefined && signal.aborted)) return ''
     const result = await sendOpsHeartbeat({
       url: heartbeat.url,
       method: heartbeat.method,

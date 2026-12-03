@@ -32,20 +32,20 @@ function validatePatchPath(path: string): string {
 export function parseVerificationControls(raw: string): VerificationControlSpec[] {
   const data = asRecord(parseJsonLoose(raw, '敏感性对照'))
   if (!data) throw new MalformedError('敏感性对照必须是 JSON 对象')
-  if (!Array.isArray(data.controls)) {
+  if (!Array.isArray(data['controls'])) {
     throw new MalformedError('敏感性对照必须给出 controls 数组')
   }
-  if (data.controls.length > 20) throw new MalformedError('敏感性对照一次最多 20 条')
+  if (data['controls'].length > 20) throw new MalformedError('敏感性对照一次最多 20 条')
   const labels = new Set<string>()
-  const controls = data.controls.map((item, index) => {
+  const controls = data['controls'].map((item, index) => {
     const control = asRecord(item)
     if (!control) throw new MalformedError(`controls[${index}] 必须是 JSON 对象`)
-    const label = nonEmpty(control.label, `controls[${index}].label`)
+    const label = nonEmpty(control['label'], `controls[${index}].label`)
     if (labels.has(label)) throw new MalformedError(`敏感性对照的 label 不能重复：${label}`)
     labels.add(label)
-    const patch = validatePatchPath(nonEmpty(control.patch, `controls[${index}].patch`))
+    const patch = validatePatchPath(nonEmpty(control['patch'], `controls[${index}].patch`))
     const expected = nonEmpty(
-      control.expected_failure_output ?? control.expectedFailureOutput,
+      control['expected_failure_output'] ?? control['expectedFailureOutput'],
       `controls[${index}].expected_failure_output`,
     )
     if (expected.length < 8) {
@@ -89,12 +89,14 @@ export function controlPatchTargets(patch: string): string[] {
   const targets = new Set<string>()
   for (const line of patch.split('\n')) {
     const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line)
-    if (match?.[2]) {
-      targets.add(match[2])
+    const target = match?.[2]
+    if (target !== undefined) {
+      targets.add(target)
       continue
     }
     const plus = /^\+\+\+ b\/(.+)$/.exec(line)
-    if (plus?.[1] && plus[1] !== '/dev/null') targets.add(plus[1])
+    const plusTarget = plus?.[1]
+    if (plusTarget !== undefined && plusTarget !== '/dev/null') targets.add(plusTarget)
   }
   return [...targets]
 }

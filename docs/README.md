@@ -6,52 +6,52 @@
 
 ## 产品
 
-| 想知道                           | 入口                                                          |
-| -------------------------------- | ------------------------------------------------------------- |
-| 产品目标、首版范围与客户决定     | [§2–§4](product/product.md#2-产品目标与首版范围已确认)        |
-| 宿主、Agent、存储、停止规则      | [§5–§7](product/product.md#5-宿主协调与多-agent-流程)         |
-| 需求阶段产物、进展与自动移交     | [需求阶段交付标准](product/requirement-stage-delivery.md)      |
-| 归档与自动移交的详细实施需求     | [需求阶段归档与自动移交](product/requirement-stage-handoff.md) |
-| 需求发现、验证和追踪的增强设计   | [需求阶段方法与交付物增强设计](product/requirement-stage-methods.md) |
-| 客户工作台、发布与运维           | [§8](product/product.md#8-客户入口发布与运维)                 |
+| 想知道                           | 入口                                                                             |
+| -------------------------------- | -------------------------------------------------------------------------------- |
+| 产品目标、首版范围与客户决定     | [§2–§4](product/product.md#2-产品目标与首版范围已确认)                           |
+| 宿主、Agent、存储、停止规则      | [§5–§7](product/product.md#5-宿主协调与多-agent-流程)                            |
+| 需求阶段产物、进展与自动移交     | [需求阶段交付标准](product/requirement-stage-delivery.md)                        |
+| 归档与自动移交的详细实施需求     | [需求阶段归档与自动移交](product/requirement-stage-handoff.md)                   |
+| 需求发现、验证和追踪的增强设计   | [需求阶段方法与交付物增强设计](product/requirement-stage-methods.md)             |
+| 客户工作台、发布与运维           | [§8](product/product.md#8-客户入口发布与运维)                                    |
 | ForgeLoop 业务对话改版与原型图   | [连续对话改版与原型图](product/business-conversation-ui.md#连续对话改版与原型图) |
-| 首版需求                         | [§9](product/product.md#9-首版需求与可观察结果细化稿)         |
-| 已收口的验证与评测方案           | [§10](product/product.md#10-首版验证与评测方案已收口)         |
-| 里程碑、场景、自主程度统计与证据 | [§11–§13](product/product.md#11-里程碑与验收路径细化稿)       |
-| 待实施事项与 DSH 接缝依据        | [§14–§15](product/product.md#14-实施边界与待决项)             |
-| 从功能设计文档到可安装交付       | [design-document-delivery.md](product/design-document-delivery.md) |
-| 一键重建需求库与复用项目上下文   | [library-rebuild.md](product/library-rebuild.md)              |
-| 天工「代码可靠性」看板方案       | [reliability-dashboard.md](product/reliability-dashboard.md)  |
-| 存量项目一键重建需求库           | [library-rebuild.md](product/library-rebuild.md)              |
+| 首版需求                         | [§9](product/product.md#9-首版需求与可观察结果细化稿)                            |
+| 已收口的验证与评测方案           | [§10](product/product.md#10-首版验证与评测方案已收口)                            |
+| 里程碑、场景、自主程度统计与证据 | [§11–§13](product/product.md#11-里程碑与验收路径细化稿)                          |
+| 待实施事项与 DSH 接缝依据        | [§14–§15](product/product.md#14-实施边界与待决项)                                |
+| 从功能设计文档到可安装交付       | [design-document-delivery.md](product/design-document-delivery.md)               |
+| 一键重建需求库与复用项目上下文   | [library-rebuild.md](product/library-rebuild.md)                                 |
+| 天工「代码可靠性」看板方案       | [reliability-dashboard.md](product/reliability-dashboard.md)                     |
+| 存量项目一键重建需求库           | [library-rebuild.md](product/library-rebuild.md)                                 |
 
 ## 研发
 
-| 文档                                                           | 保留职责                                                                                 |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [architecture.md](development/architecture.md)                 | 当前模块、持久化与外部接缝，对应源码和架构契约                                           |
-| [deployment.md](development/deployment.md)                     | 当前本机安装、升级、验证与恢复操作                                                       |
-| [verification-environment.md](development/verification-environment.md) | Docker 验收环境、入库保护与隔离范围 |
-| [deployment-interface.md](development/deployment-interface.md) | 部署接口方案：外部工具契约、目标与授权、状态机与回退（部分实现）                         |
-| [ops-agent.md](development/ops-agent.md)                       | 运维 Agent：登记目录、检查与定时主动监控、事件、诊断、授权处置、恢复复核、外部告警与限制 |
-| [reliability.md](development/reliability.md)                   | 进阶可靠性门禁：清单、属性测试与 seed 复现、状态机覆盖、稳定性、增量变异与报告口径       |
-| [branch-protection.md](development/branch-protection.md)       | 分支保护、必需检查与 E2E 门禁的已落实/未落实状态                                         |
+| 文档                                                                   | 保留职责                                                                                 |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [architecture.md](development/architecture.md)                         | 当前模块、持久化与外部接缝，对应源码和架构契约                                           |
+| [deployment.md](development/deployment.md)                             | 当前本机安装、升级、验证与恢复操作                                                       |
+| [verification-environment.md](development/verification-environment.md) | Docker 验收环境、入库保护与隔离范围                                                      |
+| [deployment-interface.md](development/deployment-interface.md)         | 部署接口方案：外部工具契约、目标与授权、状态机与回退（部分实现）                         |
+| [ops-agent.md](development/ops-agent.md)                               | 运维 Agent：登记目录、检查与定时主动监控、事件、诊断、授权处置、恢复复核、外部告警与限制 |
+| [reliability.md](development/reliability.md)                           | 进阶可靠性门禁：清单、属性测试与 seed 复现、状态机覆盖、稳定性、增量变异与报告口径       |
+| [branch-protection.md](development/branch-protection.md)               | 分支保护、必需检查与 E2E 门禁的已落实/未落实状态                                         |
 
 ## 验证
 
-| 文档                                               | 保留职责                                                                                 |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [status.md](verification/status.md)                | 当前能力、已知缺口、实际检查与安装记录；事实唯一入口                                     |
-| [m1-evidence.md](verification/m1-evidence.md)      | M1 里程碑的真实证据与核对记录，不作为现行操作手册                                        |
-| [evidence/](verification/evidence/)                | 需求阶段等专项验证的原始脚本、场景与结果                                                 |
+| 文档                                          | 保留职责                                             |
+| --------------------------------------------- | ---------------------------------------------------- |
+| [status.md](verification/status.md)           | 当前能力、已知缺口、实际检查与安装记录；事实唯一入口 |
+| [m1-evidence.md](verification/m1-evidence.md) | M1 里程碑的真实证据与核对记录，不作为现行操作手册    |
+| [evidence/](verification/evidence/)           | 需求阶段等专项验证的原始脚本、场景与结果             |
 
 ## 根级入口
 
-| 文档                                               | 保留职责                                                         |
-| -------------------------------------------------- | ---------------------------------------------------------------- |
-| [CONTEXT.md](../CONTEXT.md)                        | 当前代码的领域术语；与新方案差异有明确说明                       |
-| [插件 README](../packages/forgeloop/README.md)     | 当前插件入口与最小使用说明                                       |
-| [AGENTS.md](../AGENTS.md)                          | 开发规则统一入口：简单性、文件范围、测试先行、授权与交付纪律     |
-| [CONTRIBUTING.md](../CONTRIBUTING.md)              | 贡献、许可、提交与交付操作                                       |
+| 文档                                           | 保留职责                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------ |
+| [CONTEXT.md](../CONTEXT.md)                    | 当前代码的领域术语；与新方案差异有明确说明                   |
+| [插件 README](../packages/forgeloop/README.md) | 当前插件入口与最小使用说明                                   |
+| [AGENTS.md](../AGENTS.md)                      | 开发规则统一入口：简单性、文件范围、测试先行、授权与交付纪律 |
+| [CONTRIBUTING.md](../CONTRIBUTING.md)          | 贡献、许可、提交与交付操作                                   |
 
 检查入口与门槛以 [Makefile](../Makefile)、[覆盖率配置](../packages/forgeloop/vitest.config.ts)和
 [架构契约](../contracts/architecture.json)为准，不重复维护数值。

@@ -155,22 +155,22 @@ function listField(data: Record<string, unknown>, key: string): readonly string[
 }
 
 function businessContextField(data: Record<string, unknown>): BusinessContextDraft {
-  const raw = data.business_context
+  const raw = data['business_context']
   if (raw === undefined || raw === null) return { changed: false, document: '', reason: '' }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     throw new MalformedError('分析字段 business_context 必须是对象')
   }
   const record = asRecord(raw) ?? {}
-  if (typeof record.changed !== 'boolean') {
+  if (typeof record['changed'] !== 'boolean') {
     throw new MalformedError('分析字段 business_context.changed 必须是布尔值')
   }
-  const document = record.document
+  const document = record['document']
   if (document !== undefined && typeof document !== 'string') {
     throw new MalformedError('分析字段 business_context.document 必须是字符串')
   }
   const text = typeof document === 'string' ? document : ''
-  const reason = typeof record.reason === 'string' ? record.reason.trim() : ''
-  return record.changed ? changedContext(text, reason) : unchangedContext(text, reason)
+  const reason = typeof record['reason'] === 'string' ? record['reason'].trim() : ''
+  return record['changed'] ? changedContext(text, reason) : unchangedContext(text, reason)
 }
 
 function changedContext(document: string, reason: string): BusinessContextDraft {
@@ -196,14 +196,14 @@ function unchangedContext(document: string, reason: string): BusinessContextDraf
 }
 
 function inputKindField(data: Record<string, unknown>): InputKind {
-  const raw = data.input_kind
+  const raw = data['input_kind']
   if (raw === undefined || raw === null || raw === '') return DEFAULT_INPUT_KIND
   if (raw === 'requirement' || raw === 'problem') return raw
   throw new MalformedError('分析字段 input_kind 只能是 requirement 或 problem')
 }
 
 function clarificationUpdatesField(data: Record<string, unknown>): ClarificationUpdate[] {
-  const raw = data.clarification_updates
+  const raw = data['clarification_updates']
   if (raw === undefined || raw === null) return []
   if (!Array.isArray(raw)) throw new MalformedError('分析字段 clarification_updates 必须是数组')
   const updates = raw.map((item, index) => {
@@ -211,18 +211,18 @@ function clarificationUpdatesField(data: Record<string, unknown>): Clarification
       throw new MalformedError(`分析字段 clarification_updates[${index}] 必须是对象`)
     }
     const record = asRecord(item) ?? {}
-    const questionId = typeof record.question_id === 'string' ? record.question_id.trim() : ''
+    const questionId = typeof record['question_id'] === 'string' ? record['question_id'].trim() : ''
     if (!questionId) {
       throw new MalformedError(`分析字段 clarification_updates[${index}].question_id 不能为空`)
     }
-    const status = record.status
+    const status = record['status']
     if (status !== 'resolved' && status !== 'open') {
       throw new MalformedError(
         `分析字段 clarification_updates[${index}].status 只能是 resolved 或 open`,
       )
     }
-    const resolution = typeof record.resolution === 'string' ? record.resolution.trim() : ''
-    const reason = typeof record.reason === 'string' ? record.reason.trim() : ''
+    const resolution = typeof record['resolution'] === 'string' ? record['resolution'].trim() : ''
+    const reason = typeof record['reason'] === 'string' ? record['reason'].trim() : ''
     if (status === 'resolved' && !resolution) {
       throw new MalformedError(
         `分析字段 clarification_updates[${index}] 标记已解决时必须给出 resolution`,
@@ -293,12 +293,12 @@ export function parseAnalysisDraft(raw: unknown): AnalysisDraft {
   }
   const data = asRecord(payload) ?? {}
   const inputKind = inputKindField(data)
-  const goal = typeof data.goal === 'string' ? data.goal.trim() : ''
+  const goal = typeof data['goal'] === 'string' ? data['goal'].trim() : ''
   if (!goal) throw new MalformedError('分析缺少非空目标')
   const scope = listField(data, 'scope')
-  const problem = parseProblemStatement(data.problem)
+  const problem = parseProblemStatement(data['problem'])
   assertProblemForKind(inputKind, problem)
-  const prototype = parsePrototypePlan(data.prototype)
+  const prototype = parsePrototypePlan(data['prototype'])
   const scenarios = listField(data, 'scenarios')
   const businessRules = listField(data, 'business_rules')
   const exceptions = listField(data, 'exceptions')
@@ -342,7 +342,7 @@ export function parseAnalysisDraft(raw: unknown): AnalysisDraft {
     solutions: spec.solutions,
     clarifications,
     clarificationUpdates,
-    libraryReview: parseLibraryReview(data.library_review),
+    libraryReview: parseLibraryReview(data['library_review']),
     businessContext,
   }
 }

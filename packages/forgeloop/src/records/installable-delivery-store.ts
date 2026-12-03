@@ -137,16 +137,19 @@ export class InstallableDeliveryStore {
   }
 
   all(project?: string): InstallableDeliveryRecord[] {
-    const rows = project
-      ? this.db
-          .prepare(
-            `SELECT * FROM requirement_installable_deliveries WHERE project = ?
+    const rows =
+      project !== undefined && project !== ''
+        ? this.db
+            .prepare(
+              `SELECT * FROM requirement_installable_deliveries WHERE project = ?
               ORDER BY available_at, rowid`,
-          )
-          .all(project)
-      : this.db
-          .prepare('SELECT * FROM requirement_installable_deliveries ORDER BY available_at, rowid')
-          .all()
+            )
+            .all(project)
+        : this.db
+            .prepare(
+              'SELECT * FROM requirement_installable_deliveries ORDER BY available_at, rowid',
+            )
+            .all()
     return rows.map(deliveryRow)
   }
 }

@@ -46,7 +46,7 @@ export function deploymentToolArgv(
 }
 
 export function deploymentToolEnv(tool: DeploymentToolConfig): Record<string, string> {
-  const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin' }
+  const env: Record<string, string> = { PATH: process.env['PATH'] ?? '/usr/bin:/bin' }
   for (const name of tool.env) {
     const value = process.env[name]
     if (value !== undefined) env[name] = value

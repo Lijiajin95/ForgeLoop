@@ -32,11 +32,6 @@ interface ClientExports {
     ) => Array<{ reqId: string; status: string }>
     tasksForProgress: (requirement: { status: string }, tasks: unknown[]) => unknown[]
     showsLegacyGateWarnings: (status: string) => boolean
-    requirementFocus: (
-      t: (key: string) => string,
-      requirement: { status: string; actions?: string[] },
-      progress?: { phase: string },
-    ) => { tone: string; text: string } | null
     searchScopeText: (
       t: (key: string, params?: Record<string, unknown>) => string,
       limit?: number,
@@ -227,7 +222,7 @@ beforeAll(async () => {
       },
     },
   }
-  await import('../client.js')
+  await import('../src/client/parts/zzzz-register.ts')
 
   const ctx = {
     effect: (callback: () => () => void) => {
@@ -297,15 +292,15 @@ describe('terminal semantics', () => {
     }
   })
 
-  it('includes submitted requirements awaiting analysis in the active filter', () => {
+  it('excludes drafts and all terminal states from the active filter', () => {
     const requirements = [
-      { reqId: 'received', status: 'analysis_pending' },
+      { reqId: 'draft', status: 'draft' },
       { reqId: 'specified', status: 'specified' },
       { reqId: 'committed', status: 'committed' },
       { reqId: 'cancelled', status: 'cancelled' },
     ]
     const active = exportsValue.__rules.filterRequirements(requirements, 'active', [])
-    expect(active.map((item) => item.reqId)).toEqual(['received', 'specified'])
+    expect(active.map((item) => item.reqId)).toEqual(['specified'])
   })
 
   it('keeps cancelled tasks out of the progress denominator', () => {
@@ -471,13 +466,6 @@ describe('summary rail and quality verdict', () => {
 })
 
 describe('requirement focus', () => {
-  it('leaves next-action copy to the product status while analysis is retrying', () => {
-    const focus = exportsValue.__rules.requirementFocus
-    expect(
-      focus(t, { status: 'analysis_failed', actions: ['retry-analysis'] }, { phase: 'retrying' }),
-    ).toBeNull()
-  })
-
   it('summarizes the next action from status and available actions', () => {
     const focus = exportsValue.__rules.requirementFocus
     expect(focus(t, { status: 'committed', actions: ['deploy'] })).toMatchObject({
@@ -605,18 +593,6 @@ describe('按需求三列映射', () => {
     })
     expect(cancelled.development.label).toBe('已取消')
     expect(cancelled.verification.label).toBe('尚无结论')
-  })
-
-  it('shows a running retry despite an earlier validation failure or specification', () => {
-    const product = exportsValue.__rules.stageStatuses(t, { status: 'analysis_failed' }, [], {
-      phase: 'ready',
-      data: {
-        analysis,
-        analysisActivity: [{ outcome: 'failed' }],
-        analysisProgress: { phase: 'retrying', activeAttempt: 5 },
-      },
-    }).product
-    expect(product).toEqual({ tone: 'brand', label: '正在重试（第 5 次分析）' })
   })
 
   it('reports a verification anomaly only when it is not the current candidate', () => {

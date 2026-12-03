@@ -91,14 +91,14 @@ export class BuildMaterialValidator {
       return this.failure('verification_invalid', '独立测试报告不是可解析 JSON；不能构建')
     }
     const canonicalCandidate =
-      typeof canonical.candidateSha256 === 'string' ? canonical.candidateSha256 : ''
+      typeof canonical['candidateSha256'] === 'string' ? canonical['candidateSha256'] : ''
     const mismatch =
-      canonical.reqId !== input.reqId ||
-      canonical.planVersion !== plan.planVersion ||
-      canonical.requirementVersion !== plan.requirementVersion ||
+      canonical['reqId'] !== input.reqId ||
+      canonical['planVersion'] !== plan.planVersion ||
+      canonical['requirementVersion'] !== plan.requirementVersion ||
       canonicalCandidate !== verification.candidateSha256 ||
-      canonical.workspaceSha256 !== verification.workspaceSha256 ||
-      canonical.verdict !== 'pass'
+      canonical['workspaceSha256'] !== verification.workspaceSha256 ||
+      canonical['verdict'] !== 'pass'
     if (mismatch) {
       return this.failure(
         'verification_invalid',
@@ -124,12 +124,12 @@ export class BuildMaterialValidator {
       return this.failure('business_review_invalid', '业务验收报告不是可解析 JSON；不能构建')
     }
     const mismatch =
-      reviewCanonical.reqId !== input.reqId ||
-      reviewCanonical.planVersion !== plan.planVersion ||
-      reviewCanonical.requirementVersion !== plan.requirementVersion ||
-      reviewCanonical.candidateSha256 !== verification.candidateSha256 ||
-      reviewCanonical.verificationSha256 !== verification.reportSha256 ||
-      reviewCanonical.verdict !== 'pass'
+      reviewCanonical['reqId'] !== input.reqId ||
+      reviewCanonical['planVersion'] !== plan.planVersion ||
+      reviewCanonical['requirementVersion'] !== plan.requirementVersion ||
+      reviewCanonical['candidateSha256'] !== verification.candidateSha256 ||
+      reviewCanonical['verificationSha256'] !== verification.reportSha256 ||
+      reviewCanonical['verdict'] !== 'pass'
     if (mismatch) {
       return this.failure('business_review_invalid', '业务验收报告与验证/候选身份不一致；不能构建')
     }
@@ -282,7 +282,7 @@ export class BuildMaterialValidator {
       }
       return null
     }
-    const recordedContent = asRecord(canonical.candidateIntegrity)?.candidateContentSha256
+    const recordedContent = asRecord(canonical['candidateIntegrity'])?.['candidateContentSha256']
     if (typeof recordedContent !== 'string') return null
     const actual = await requireGit(source, ['diff', 'HEAD', '--binary'])
     if (sha256OfText(actual) === recordedContent) return null

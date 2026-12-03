@@ -139,8 +139,8 @@ export class SessionOrchestrator {
         alternatives: [],
       }
     }
-    const raw = data.session_id
-    const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 500) : ''
+    const raw = data['session_id']
+    const reason = typeof data['reason'] === 'string' ? data['reason'].trim().slice(0, 500) : ''
     if (typeof raw !== 'string' || raw.trim() === '') {
       return {
         sessionId: null,

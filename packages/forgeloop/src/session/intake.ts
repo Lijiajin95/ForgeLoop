@@ -72,22 +72,22 @@ export function isForgeLoopSession(
   if (!agent) return false
   const header = agent.session?.header
   if (!header) return false
-  if (header.origin === 'subagent') return false
-  if (typeof header.parentSession === 'string' && header.parentSession !== '') return false
+  if (header['origin'] === 'subagent') return false
+  if (typeof header['parentSession'] === 'string' && header['parentSession'] !== '') return false
   const current = presetOf?.(agent)
   if (current === FORGELOOP_PRESET_ID) return true
   // 宿主可能因 preset 未组合出插件而回退到标准组合；创建时声明的业务 preset 仍应接管输入。
-  if (header.agentPreset === FORGELOOP_PRESET_ID && current === 'standard') return true
+  if (header['agentPreset'] === FORGELOOP_PRESET_ID && current === 'standard') return true
   if (current !== undefined) return false
-  return header.agentPreset === FORGELOOP_PRESET_ID
+  return header['agentPreset'] === FORGELOOP_PRESET_ID
 }
 
 function textOfContent(content: unknown): string {
   if (!Array.isArray(content)) return ''
   return content
     .filter((block): block is AnyRecord => typeof block === 'object' && block !== null)
-    .filter((block) => block.type === 'text' && typeof block.text === 'string')
-    .map((block) => String(block.text))
+    .filter((block) => block['type'] === 'text' && typeof block['text'] === 'string')
+    .map((block) => String(block['text']))
     .join('\n')
     .trim()
 }
@@ -95,7 +95,7 @@ function textOfContent(content: unknown): string {
 export function humanMessages(messages: readonly unknown[]): UserMessageLike[] {
   return messages.filter((message): message is UserMessageLike => {
     const record = asRecord(message)
-    return record?.role === 'user' && asRecord(record.source)?.kind === 'user'
+    return record?.['role'] === 'user' && asRecord(record['source'])?.['kind'] === 'user'
   })
 }
 
@@ -644,7 +644,7 @@ export class SessionIntake {
 
   private reqIdOf(view: unknown): string {
     const data = asRecord(view)
-    const reqId = data?.reqId
+    const reqId = data?.['reqId']
     return typeof reqId === 'string' ? reqId : ''
   }
 }

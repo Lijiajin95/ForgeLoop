@@ -189,6 +189,7 @@ export class VerificationAgent {
   }): Promise<VerificationPlan> {
     let feedback = ''
     let lastIssues: string[] = []
+    const projectPath = this.deps.projectPath
     for (let attempt = 1; attempt <= VerificationAgent.MAX_PLAN_ATTEMPTS; attempt += 1) {
       const transcriptPath =
         attempt === 1
@@ -220,9 +221,9 @@ export class VerificationAgent {
       }
       const issues = [
         ...validateRequirementVerificationPlan(input.analysis, plan),
-        ...(this.deps.projectPath
+        ...(projectPath !== undefined && projectPath !== ''
           ? validatePlanModuleDependencies(plan, {
-              dependencies: installedDependencies(this.deps.projectPath),
+              dependencies: installedDependencies(projectPath),
             })
           : []),
       ]

@@ -17,19 +17,24 @@
 # 插件源码遵循分层导入与自动发现
 
 ## 业务目标
+
 保持分层边界清晰，避免循环依赖和手工注册遗漏。
 
 ## 用户与角色
+
 - 贡献者
 - 维护者
 
 ## 触发与前提
+
 变更源码结构或新增文件时
 
 ## 预期行为
+
 契约检查自动发现源文件，按分层规则接受合法导入并拒绝跨层导入与循环。
 
 ## 业务规则
+
 - 领域层可被其他层合法导入
 - 其他层使用文件系统允许
 - 跨层导入被拒绝
@@ -37,18 +42,23 @@
 - 新增源文件无需手工注册
 
 ## 例外与边界
+
 - 契约发现失败时按失败关闭处理
 
 ## 可观察验收
+
 - 新增一个源码文件后交付检查自动包含它；引入跨层导入或循环时交付检查报告拒绝
 
 ## 适用范围与版本
+
 ForgeLoop 插件自身工程约束，2026-11 口径
 
 ## 业务归属与知识类型
+
 platform · constraint
 
 ## 证据
+
 - [EV-dd4bdccabc5f] [acceptance] packages/forgeloop/tests/architecture-contract.test.ts · L115 · 2026-11-25 · sha256:02e48bb6052d5458792eb9a63524e01d
   摘录：rejects a cross-layer import
 - [EV-5ba5c5fabd8c] [acceptance] packages/forgeloop/tests/architecture-contract.test.ts · L127 · 2026-11-25 · sha256:ea74f928a4fb4fb5e04fe2aca264dc2c

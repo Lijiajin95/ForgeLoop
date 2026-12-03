@@ -17,9 +17,10 @@ function isSessionAppender(value: unknown): value is SessionAppender {
 /** 宿主在集成测试或脚本进程里也可能解析到同一模块；只在 DSH 安装目录内使用宿主追加。 */
 function hostEntry(): string | undefined {
   try {
-    const entry = process.argv[1] ? realpathSync(process.argv[1]) : ''
-    const installDir = process.env.DSH_INSTALL_DIR?.trim()
-    if (installDir) {
+    const argvEntry = process.argv[1]
+    const entry = argvEntry === undefined || argvEntry === '' ? '' : realpathSync(argvEntry)
+    const installDir = process.env['DSH_INSTALL_DIR']?.trim()
+    if (installDir !== undefined && installDir !== '') {
       const root = realpathSync(installDir)
       if (entry !== root && !entry.startsWith(`${root}/`)) return undefined
     }
@@ -55,7 +56,7 @@ async function loadCandidates(paths: readonly string[]): Promise<SessionAppender
   for (const path of paths) {
     try {
       const module: unknown = await import(pathToFileURL(path).href)
-      const candidate = asRecord(module)?.appendPluginRecord
+      const candidate = asRecord(module)?.['appendPluginRecord']
       if (isSessionAppender(candidate)) appenders.push(candidate)
     } catch {
       continue
@@ -74,8 +75,13 @@ export async function resolveHostSessionAppender(
   options: { readonly entry?: string; readonly appenders?: readonly SessionAppender[] } = {},
 ): Promise<SessionAppender | undefined> {
   const entry = options.entry ?? hostEntry()
-  const appenders =
-    options.appenders ?? (entry ? await loadCandidates(sessionModuleCandidates(entry)) : [])
+  let appenders = options.appenders
+  if (appenders === undefined) {
+    appenders =
+      entry === undefined || entry === ''
+        ? []
+        : await loadCandidates(sessionModuleCandidates(entry))
+  }
   if (appenders.length === 0) return undefined
   let active: SessionAppender | undefined
   return (session, type, data) => {

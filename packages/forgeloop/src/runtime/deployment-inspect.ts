@@ -46,7 +46,7 @@ function extractMember(
 export async function readInstalledVersion(installedRoot: string): Promise<string> {
   try {
     const installed = parseJsonObject(await readFile(join(installedRoot, 'package.json'), 'utf8'))
-    return typeof installed.version === 'string' ? installed.version : ''
+    return typeof installed['version'] === 'string' ? installed['version'] : ''
   } catch {
     return ''
   }
@@ -101,21 +101,21 @@ export async function inspectRuntimeIdentity(
   if (!existsSync(identityPath)) return null
   try {
     const identity = parseJsonObject(await readFile(identityPath, 'utf8'))
-    const pid = typeof identity.pid === 'number' ? identity.pid : 0
+    const pid = typeof identity['pid'] === 'number' ? identity['pid'] : 0
     const alive = processAlive(pid)
     const indexHash = sha256OfBytes(await readFile(join(installedRoot, 'lib/index.js')))
     const serviceHash = sha256OfBytes(await readFile(join(installedRoot, 'lib/runtime/service.js')))
-    const artifact = identityArtifact(identity.artifactSha256, build.artifactSha256 ?? '')
+    const artifact = identityArtifact(identity['artifactSha256'], build.artifactSha256 ?? '')
     return {
       id: 'running_identity',
       ok:
-        identity.kind === 'forgeloop-runtime-identity' &&
-        identity.version === build.packageVersion &&
+        identity['kind'] === 'forgeloop-runtime-identity' &&
+        identity['version'] === build.packageVersion &&
         alive &&
-        identity.indexSha256 === indexHash &&
-        identity.serviceSha256 === serviceHash &&
+        identity['indexSha256'] === indexHash &&
+        identity['serviceSha256'] === serviceHash &&
         artifact.ok,
-      detail: `运行身份 pid=${pid || '未知'}，入口摘要 ${typeof identity.indexSha256 === 'string' ? identity.indexSha256 : ''}，服务摘要 ${typeof identity.serviceSha256 === 'string' ? identity.serviceSha256 : ''}${artifact.note}`,
+      detail: `运行身份 pid=${pid || '未知'}，入口摘要 ${typeof identity['indexSha256'] === 'string' ? identity['indexSha256'] : ''}，服务摘要 ${typeof identity['serviceSha256'] === 'string' ? identity['serviceSha256'] : ''}${artifact.note}`,
     }
   } catch {
     return { id: 'running_identity', ok: false, detail: '运行身份文件无法解析' }

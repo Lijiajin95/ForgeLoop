@@ -34,24 +34,24 @@
 
 ## 3. 能力处置
 
-| 旧能力 | 处置 |
-| --- | --- |
-| 自建网页、会话壳、工具轨迹 | 退役；由 DSH 原生会话/命令/工具卡片承担 |
-| `forgeloop serve` / `web` / 热升级启动器 | 退役；活动产品不再启动独立服务 |
-| 需求/版本、分析、任务包、批准、失败轮次、授权、工时、动作身份 | 迁移：TypeScript 领域＋SQLite，表结构兼容旧库 |
-| 持久请求、停止、重启核对 | 迁移：`service_requests`＋`actions`＋协调器；新增单消费者锁 |
-| PI / DSH headless 执行 | 由宿主内 DSH Agent 承担（分析/规划/审查无工具；实现有工具） |
-| 独立审查、正式测试、交付证据 | 迁移：独立会话＋固定 diff；程序运行 argv 并保存日志 |
-| 邮件、发布、部署、容器隔离 | 不迁移；不在首版范围，如实标记 |
-| Python 工程工具（ruff/pyright/pytest/契约脚本/提交策略） | 退役；改接 tsc/vitest/`scripts/ts/`，不降低规则含义 |
+| 旧能力                                                        | 处置                                                        |
+| ------------------------------------------------------------- | ----------------------------------------------------------- |
+| 自建网页、会话壳、工具轨迹                                    | 退役；由 DSH 原生会话/命令/工具卡片承担                     |
+| `forgeloop serve` / `web` / 热升级启动器                      | 退役；活动产品不再启动独立服务                              |
+| 需求/版本、分析、任务包、批准、失败轮次、授权、工时、动作身份 | 迁移：TypeScript 领域＋SQLite，表结构兼容旧库               |
+| 持久请求、停止、重启核对                                      | 迁移：`service_requests`＋`actions`＋协调器；新增单消费者锁 |
+| PI / DSH headless 执行                                        | 由宿主内 DSH Agent 承担（分析/规划/审查无工具；实现有工具） |
+| 独立审查、正式测试、交付证据                                  | 迁移：独立会话＋固定 diff；程序运行 argv 并保存日志         |
+| 邮件、发布、部署、容器隔离                                    | 不迁移；不在首版范围，如实标记                              |
+| Python 工程工具（ruff/pyright/pytest/契约脚本/提交策略）      | 退役；改接 tsc/vitest/`scripts/ts/`，不降低规则含义         |
 
 ## 4. 版本与产物
 
-| 角色 | 产物目录 | SHA-256 | 安装 |
-| --- | --- | --- | --- |
-| V0 | `.cache/forgeloop/artifacts/v0/`（tarball） | `789965d6cf136058926f62499eccab62bda5af6498b27c6eda59f800af7ba418` | 隔离 profile `forgeloop`（DSH_HOME `.cache/forgeloop/dsh-home`），安装目录形态 |
-| 修复基线 | `.cache/forgeloop/artifacts/v0.1.1/`（tarball） | `a2b62e781783b57f8ffc932888778a2f0566fa3bafef7bb2f2765463f0e38807` | 隔离 profile；含单消费者锁与依赖产物交接 |
-| V1 | `.cache/forgeloop/artifacts/v1/`（tarball） | `415b85fd6467bd80e9f722b5ca1dff32465ea048cb01b5fe12502c1e980ee124` | 隔离 profile `installed-copy`；当时的运行版本 |
+| 角色     | 产物目录                                        | SHA-256                                                            | 安装                                                                           |
+| -------- | ----------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| V0       | `.cache/forgeloop/artifacts/v0/`（tarball）     | `789965d6cf136058926f62499eccab62bda5af6498b27c6eda59f800af7ba418` | 隔离 profile `forgeloop`（DSH_HOME `.cache/forgeloop/dsh-home`），安装目录形态 |
+| 修复基线 | `.cache/forgeloop/artifacts/v0.1.1/`（tarball） | `a2b62e781783b57f8ffc932888778a2f0566fa3bafef7bb2f2765463f0e38807` | 隔离 profile；含单消费者锁与依赖产物交接                                       |
+| V1       | `.cache/forgeloop/artifacts/v1/`（tarball）     | `415b85fd6467bd80e9f722b5ca1dff32465ea048cb01b5fe12502c1e980ee124` | 隔离 profile `installed-copy`；当时的运行版本                                  |
 
 版本号只由 git tag 决定；上表按角色记录构建产物与摘要，文件名以构建记录为准。
 
@@ -96,16 +96,16 @@
 
 ## 7. 检查与日志
 
-| 检查 | 结果 | 证据 |
-| --- | --- | --- |
-| `make check` | 通过（97 tests） | `.cache/forgeloop/evidence-20261022/clean-make-check.log` |
-| `node scripts/ts/contracts.ts` | 通过 | 模块/依赖/表/命令工具/文档/无 Python 引用 |
-| `node scripts/ts/commit-policy.ts --validate-config` | 通过 | 本机生效配置路径 |
-| `make verify-plugin --full` | 通过（V0/V1） | `.cache/forgeloop/evidence-20261022/verify-plugin-v1-clean.log` |
-| 无 Python PATH 下 `make check` | 通过（97 tests） | 同上，PATH 仅含白名单工具 |
-| 无 Python PATH 下 `verify-plugin --full` | 通过 | 真实主流程；日志同上 |
-| `make coverage` | 通过（行 80.28%、分支 71.23%） | 阈值 78/70；日志见上 |
-| 变异/依赖审计/格式化 | **变异与格式化未接入**；审计已配置但本机未验证 | 失败即失败，不冒充通过 |
+| 检查                                                 | 结果                                           | 证据                                                            |
+| ---------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------- |
+| `make check`                                         | 通过（97 tests）                               | `.cache/forgeloop/evidence-20261022/clean-make-check.log`       |
+| `node scripts/ts/contracts.ts`                       | 通过                                           | 模块/依赖/表/命令工具/文档/无 Python 引用                       |
+| `node scripts/ts/commit-policy.ts --validate-config` | 通过                                           | 本机生效配置路径                                                |
+| `make verify-plugin --full`                          | 通过（V0/V1）                                  | `.cache/forgeloop/evidence-20261022/verify-plugin-v1-clean.log` |
+| 无 Python PATH 下 `make check`                       | 通过（97 tests）                               | 同上，PATH 仅含白名单工具                                       |
+| 无 Python PATH 下 `verify-plugin --full`             | 通过                                           | 真实主流程；日志同上                                            |
+| `make coverage`                                      | 通过（行 80.28%、分支 71.23%）                 | 阈值 78/70；日志见上                                            |
+| 变异/依赖审计/格式化                                 | **变异与格式化未接入**；审计已配置但本机未验证 | 失败即失败，不冒充通过                                          |
 
 ## 8. 人工介入与外部补救
 

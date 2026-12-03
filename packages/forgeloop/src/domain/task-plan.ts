@@ -249,7 +249,7 @@ function asRecord(value: unknown, field: string): Record<string, unknown> {
 function limitsFrom(value: unknown): TaskLimits {
   if (value === undefined || value === null) return DEFAULT_TASK_LIMITS
   const data = asRecord(value, 'limits')
-  const limitSeconds = data.limit_seconds ?? DEFAULT_TASK_LIMIT_SECONDS
+  const limitSeconds = data['limit_seconds'] ?? DEFAULT_TASK_LIMIT_SECONDS
   if (
     typeof limitSeconds !== 'number' ||
     !Number.isFinite(limitSeconds) ||
@@ -257,7 +257,7 @@ function limitsFrom(value: unknown): TaskLimits {
   ) {
     throw new MalformedError('任务包字段 limits.limit_seconds 必须为 -1 或正数（-1 表示不限）')
   }
-  const maxFailureRounds = data.max_failure_rounds ?? DEFAULT_MAX_FAILURE_ROUNDS
+  const maxFailureRounds = data['max_failure_rounds'] ?? DEFAULT_MAX_FAILURE_ROUNDS
   if (
     typeof maxFailureRounds !== 'number' ||
     !Number.isInteger(maxFailureRounds) ||
@@ -273,9 +273,9 @@ function limitsFrom(value: unknown): TaskLimits {
 function parseTechnicalSolution(value: unknown): TechnicalSolution {
   const data = asRecord(value, 'technical_solution')
   return {
-    summary: requireNonEmpty(data.summary, 'technical_solution.summary'),
-    approach: toStringList(data.approach, 'technical_solution.approach', false),
-    risks: toStringList(data.risks ?? [], 'technical_solution.risks', true),
+    summary: requireNonEmpty(data['summary'], 'technical_solution.summary'),
+    approach: toStringList(data['approach'], 'technical_solution.approach', false),
+    risks: toStringList(data['risks'] ?? [], 'technical_solution.risks', true),
   }
 }
 
@@ -320,10 +320,10 @@ export function parseTaskPlanDraft(
     })()
   }
   const data = asRecord(payload, 'payload')
-  if (!Array.isArray(data.tasks) || data.tasks.length === 0) {
+  if (!Array.isArray(data['tasks']) || data['tasks'].length === 0) {
     throw new MalformedError('任务包必须给出非空 tasks 数组')
   }
-  const tasks = data.tasks.map((item, index) => {
+  const tasks = data['tasks'].map((item, index) => {
     const task = asRecord(item, `tasks[${index}]`)
     if ('authorization_source' in task) {
       throw new MalformedError('任务包不得自带 authorization_source；授权来源由真实批准绑定')
@@ -332,17 +332,17 @@ export function parseTaskPlanDraft(
       throw new MalformedError('验证任务类型已删除；请按实际实现拆任务并给出可修改文件')
     }
     return {
-      taskId: requireNonEmpty(task.task_id ?? task.taskId, 'task_id'),
-      goal: requireNonEmpty(task.goal, 'goal'),
-      files: toStringList(task.files, 'files', false),
-      acceptance: requireNonEmpty(task.acceptance, 'acceptance'),
-      testCommand: toStringList(task.test_command ?? task.testCommand, 'test_command', false),
-      dependsOn: toStringList(task.depends_on ?? task.dependsOn ?? [], 'depends_on', true),
-      limits: limitsFrom(task.limits),
+      taskId: requireNonEmpty(task['task_id'] ?? task['taskId'], 'task_id'),
+      goal: requireNonEmpty(task['goal'], 'goal'),
+      files: toStringList(task['files'], 'files', false),
+      acceptance: requireNonEmpty(task['acceptance'], 'acceptance'),
+      testCommand: toStringList(task['test_command'] ?? task['testCommand'], 'test_command', false),
+      dependsOn: toStringList(task['depends_on'] ?? task['dependsOn'] ?? [], 'depends_on', true),
+      limits: limitsFrom(task['limits']),
       authorizationSource: '',
-      ...(task.covers === undefined
+      ...(task['covers'] === undefined
         ? {}
-        : { covers: normalizeCovers(toStringList(task.covers, 'covers', true)) }),
+        : { covers: normalizeCovers(toStringList(task['covers'], 'covers', true)) }),
     } satisfies PlannedTask
   })
   const fullSuite = (context.fullSuiteCommand ?? [])
@@ -359,9 +359,9 @@ export function parseTaskPlanDraft(
     }
   }
   const solution =
-    data.technical_solution === undefined
+    data['technical_solution'] === undefined
       ? undefined
-      : parseTechnicalSolution(data.technical_solution)
+      : parseTechnicalSolution(data['technical_solution'])
   const plan: TaskPlan = {
     taskPlanId: `plan-${context.requirementId}-${context.planVersion}`,
     requirementId: context.requirementId,

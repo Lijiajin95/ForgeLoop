@@ -22,47 +22,50 @@ export function linkSharedModules(target: string, linkPath: string): string {
 export function summarizeActivity(events: readonly Record<string, unknown>[]): string {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
-    if (!event || typeof event.type !== 'string') continue
-    const data = asRecord(event.data)
-    if (event.type === 'tool/call') {
-      const name = typeof data?.name === 'string' ? data.name : '工具'
+    if (!event || typeof event['type'] !== 'string') continue
+    const data = asRecord(event['data'])
+    if (event['type'] === 'tool/call') {
+      const name = typeof data?.['name'] === 'string' ? data['name'] : '工具'
       return `正在调用工具 ${name}`
     }
-    if (event.type === 'tool/result') return '工具返回结果'
-    if (event.type === 'step/start') {
-      const step = typeof data?.step === 'number' ? String(data.step) : ''
+    if (event['type'] === 'tool/result') return '工具返回结果'
+    if (event['type'] === 'step/start') {
+      const step = typeof data?.['step'] === 'number' ? String(data['step']) : ''
       return `执行步骤 ${step}`.trim()
     }
-    if (event.type === 'assistant/message') return '模型回复并继续'
-    if (event.type === 'turn/start') return '回合开始'
-    if (event.type === 'turn/end') return '回合结束'
+    if (event['type'] === 'assistant/message') return '模型回复并继续'
+    if (event['type'] === 'turn/start') return '回合开始'
+    if (event['type'] === 'turn/end') return '回合结束'
   }
   return '等待 Agent 活动'
 }
 
 function summarizeEvent(type: string, data: Record<string, unknown>): string {
   if (type === 'tool/call') {
-    const name = typeof data.name === 'string' ? data.name : '工具'
+    const name = typeof data['name'] === 'string' ? data['name'] : '工具'
     const args =
-      typeof data.arguments === 'string' ? data.arguments.replace(/\s+/g, ' ').slice(0, 240) : ''
+      typeof data['arguments'] === 'string'
+        ? data['arguments'].replace(/\s+/g, ' ').slice(0, 240)
+        : ''
     return `调用 ${name}${args ? `: ${args}` : ''}`
   }
   if (type === 'tool/result') return '工具返回结果'
   if (type === 'assistant/message') {
-    const message = asRecord(data.message)
-    const content = Array.isArray(message?.content) ? message.content : []
+    const message = asRecord(data['message'])
+    const content = Array.isArray(message?.['content']) ? message['content'] : []
     const text = content
       .filter(
         (block): block is Record<string, unknown> => typeof block === 'object' && block !== null,
       )
-      .filter((block) => block.type === 'text' && typeof block.text === 'string')
-      .map((block) => String(block.text))
+      .filter((block) => block['type'] === 'text' && typeof block['text'] === 'string')
+      .map((block) => String(block['text']))
       .join(' ')
       .replace(/\s+/g, ' ')
       .slice(0, 300)
     return text ? `模型回复: ${text}` : '模型回复'
   }
-  if (type === 'step/start') return `步骤 ${typeof data.step === 'number' ? data.step : ''}`.trim()
+  if (type === 'step/start')
+    return `步骤 ${typeof data['step'] === 'number' ? data['step'] : ''}`.trim()
   if (type === 'turn/start' || type === 'turn/end')
     return type === 'turn/start' ? '回合开始' : '回合结束'
   return type
@@ -71,9 +74,9 @@ function summarizeEvent(type: string, data: Record<string, unknown>): string {
 function activityItem(line: string): { type: string; at: string; summary: string } | null {
   try {
     const event = parseJsonObject(line)
-    const type = typeof event.type === 'string' ? event.type : 'event'
-    const data = asRecord(event.data) ?? {}
-    const at = typeof event.time === 'number' ? new Date(event.time).toISOString() : ''
+    const type = typeof event['type'] === 'string' ? event['type'] : 'event'
+    const data = asRecord(event['data']) ?? {}
+    const at = typeof event['time'] === 'number' ? new Date(event['time']).toISOString() : ''
     return { type, at, summary: summarizeEvent(type, data) }
   } catch {
     return null
@@ -143,7 +146,7 @@ export async function workspaceChanges(workspace: string): Promise<string[]> {
   const paths: string[] = []
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index]
-    if (!entry) continue
+    if (entry === undefined || entry === '') continue
     const status = entry.slice(0, 2)
     const path = entry.slice(3)
     if (status.includes('R') || status.includes('C')) index += 1

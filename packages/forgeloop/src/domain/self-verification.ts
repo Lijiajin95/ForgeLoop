@@ -59,9 +59,9 @@ function clarification(value: unknown): SelfVerificationReport['needsClarificati
   if (value === undefined || value === null) return undefined
   const record = asRecord(value)
   if (!record) return undefined
-  const question = typeof record.question === 'string' ? record.question.trim() : ''
+  const question = typeof record['question'] === 'string' ? record['question'].trim() : ''
   if (!question) return undefined
-  const context = typeof record.context === 'string' ? record.context.trim() : ''
+  const context = typeof record['context'] === 'string' ? record['context'].trim() : ''
   return { question, context }
 }
 
@@ -71,18 +71,18 @@ function parseRedGreen(value: unknown): SelfVerificationRedGreen {
   const exitCode = (input: unknown): number | null =>
     typeof input === 'number' && Number.isInteger(input) ? input : null
   return {
-    required: boolean(red.required),
-    failingBefore: boolean(red.failing_before),
-    passingAfter: boolean(red.passing_after),
-    evidence: text(red.evidence),
-    failingCommand: text(red.failing_command ?? red.failingCommand),
-    baselineIdentity: text(red.baseline_identity ?? red.baselineIdentity),
-    failingExitCode: exitCode(red.failing_exit_code ?? red.failingExitCode),
-    failingLog: text(red.failing_log ?? red.failingLog),
-    passingCommand: text(red.passing_command ?? red.passingCommand),
-    fixedIdentity: text(red.fixed_identity ?? red.fixedIdentity),
-    passingExitCode: exitCode(red.passing_exit_code ?? red.passingExitCode),
-    passingLog: text(red.passing_log ?? red.passingLog),
+    required: boolean(red['required']),
+    failingBefore: boolean(red['failing_before']),
+    passingAfter: boolean(red['passing_after']),
+    evidence: text(red['evidence']),
+    failingCommand: text(red['failing_command'] ?? red['failingCommand']),
+    baselineIdentity: text(red['baseline_identity'] ?? red['baselineIdentity']),
+    failingExitCode: exitCode(red['failing_exit_code'] ?? red['failingExitCode']),
+    failingLog: text(red['failing_log'] ?? red['failingLog']),
+    passingCommand: text(red['passing_command'] ?? red['passingCommand']),
+    fixedIdentity: text(red['fixed_identity'] ?? red['fixedIdentity']),
+    passingExitCode: exitCode(red['passing_exit_code'] ?? red['passingExitCode']),
+    passingLog: text(red['passing_log'] ?? red['passingLog']),
   }
 }
 
@@ -95,19 +95,19 @@ export function parseSelfVerificationReport(raw: string): SelfVerificationReport
   }
   const data = asRecord(payload)
   if (!data) return null
-  const mode = data.mode
-  const risk = data.risk
+  const mode = data['mode']
+  const risk = data['risk']
   if (!isMode(mode)) return null
   if (risk !== undefined && !isRisk(risk)) return null
-  const redGreen = parseRedGreen(data.red_green)
-  const needsClarification = clarification(data.needs_clarification)
+  const redGreen = parseRedGreen(data['red_green'])
+  const needsClarification = clarification(data['needs_clarification'])
   return {
     mode,
     risk: risk ?? 'unknown',
-    whiteBox: strings(data.white_box),
-    blackBox: strings(data.black_box),
+    whiteBox: strings(data['white_box']),
+    blackBox: strings(data['black_box']),
     redGreen,
-    reason: typeof data.reason === 'string' ? data.reason.trim() : '',
+    reason: typeof data['reason'] === 'string' ? data['reason'].trim() : '',
     ...(needsClarification === undefined ? {} : { needsClarification }),
   }
 }
@@ -159,7 +159,7 @@ export function selfVerificationSufficient(input: {
   }
   if (input.report.redGreen.required) {
     const problem = redGreenProblems(input.report)
-    if (problem) return { ok: false, reason: problem }
+    if (problem !== null) return { ok: false, reason: problem }
   }
   return { ok: true }
 }
@@ -194,7 +194,8 @@ export function changedPathsFromDiff(diff: string): string[] {
   const paths = new Set<string>()
   for (const line of diff.split('\n')) {
     const match = /^diff --git a\/(.+?) b\//.exec(line)
-    if (match?.[1]) paths.add(match[1])
+    const changed = match?.[1]
+    if (changed !== undefined) paths.add(changed)
     else if (line.startsWith('+++ b/')) paths.add(line.slice(6).trim())
   }
   return [...paths]

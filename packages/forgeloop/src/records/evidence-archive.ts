@@ -79,7 +79,7 @@ export function archiveRunEvidence(input: RunEvidenceArchiveInput): RunEvidenceA
       try {
         snapshot.prepare('SELECT COUNT(*) AS n FROM requirements').get()
         snapshot.prepare('SELECT COUNT(*) AS n FROM ops_events').get()
-        if (input.requirementId) {
+        if (input.requirementId !== undefined && input.requirementId !== '') {
           snapshot
             .prepare('SELECT COUNT(*) AS n FROM requirement_verifications WHERE req_id = ?')
             .get(input.requirementId)

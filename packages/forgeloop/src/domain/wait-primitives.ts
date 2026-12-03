@@ -35,18 +35,18 @@ function siteOf(raw: unknown, index: number, issues: string[]): WaitPrimitiveSit
     return undefined
   }
   const record = raw
-  const file = textOf(record.file)
-  const kind = kindOf(record.kind)
+  const file = textOf(record['file'])
+  const kind = kindOf(record['kind'])
   const count =
-    typeof record.count === 'number' && Number.isInteger(record.count) && record.count >= 1
-      ? record.count
+    typeof record['count'] === 'number' && Number.isInteger(record['count']) && record['count'] >= 1
+      ? record['count']
       : 0
-  const purpose = textOf(record.purpose)
-  const bound = textOf(record.bound)
+  const purpose = textOf(record['purpose'])
+  const bound = textOf(record['bound'])
   if (!file) issues.push(`wait_primitives.sites[${index}].file 不能为空`)
   if (!kind) {
     issues.push(
-      `wait_primitives.sites[${index}].kind 只能是 setInterval、sleep-loop，实际 ${JSON.stringify(record.kind)}`,
+      `wait_primitives.sites[${index}].kind 只能是 setInterval、sleep-loop，实际 ${JSON.stringify(record['kind'])}`,
     )
   }
   if (count === 0) issues.push(`wait_primitives.sites[${index}].count 必须是正整数`)
@@ -131,12 +131,12 @@ export function waitPrimitiveIssues(raw: unknown, sources: ReadonlyMap<string, s
   const contract = isRecord(raw) ? raw : undefined
   if (!contract) return ['wait_primitives 必须是对象']
   const issues: string[] = []
-  if (!textOf(contract.scan_root)) issues.push('wait_primitives.scan_root 不能为空')
-  if (!Array.isArray(contract.sites) || contract.sites.length === 0) {
+  if (!textOf(contract['scan_root'])) issues.push('wait_primitives.scan_root 不能为空')
+  if (!Array.isArray(contract['sites']) || contract['sites'].length === 0) {
     issues.push('wait_primitives.sites 至少要登记一个等待点')
     return issues
   }
-  const sites = collectSites(contract.sites, issues)
+  const sites = collectSites(contract['sites'], issues)
   if (!sites) return issues
   issues.push(...sourceIssues(sites, sources), ...undeclaredIssues(sites, sources))
   return issues

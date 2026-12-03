@@ -34,7 +34,9 @@ function pathCandidates(input: {
   readonly platform: NodeJS.Platform
 }): string[] {
   const pathDelimiter = input.platform === 'win32' ? ';' : delimiter
-  const directories = (input.env.PATH ?? input.env.Path ?? '').split(pathDelimiter).filter(Boolean)
+  const directories = (input.env['PATH'] ?? input.env['Path'] ?? '')
+    .split(pathDelimiter)
+    .filter(Boolean)
   const candidates: string[] = []
   for (const extension of input.extensions) {
     for (const directory of directories) {
@@ -49,7 +51,9 @@ function wrapWithCommandShell(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
 ): string[] {
-  const shell = env.ComSpec?.trim() || 'cmd.exe'
+  const configuredShell = env['ComSpec']?.trim()
+  const shell =
+    configuredShell === undefined || configuredShell === '' ? 'cmd.exe' : configuredShell
   // 外层引号让 `/s` 只剥掉最外层，路径与参数里的空格原样保留。
   const commandLine = `"${[quoteForCmd(file), ...args.map(quoteForCmd)].join(' ')}"`
   return [shell, '/d', '/s', '/c', commandLine]
@@ -75,7 +79,7 @@ export function prepareCommand(
       ? { argv: wrapWithCommandShell(command, rest, env), windowsVerbatimArguments: true }
       : plain(argv)
   }
-  const pathext = (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+  const pathext = (env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
     .split(';')
     .filter(Boolean)
     .map((extension) => extension.toLowerCase())
@@ -85,14 +89,14 @@ export function prepareCommand(
     env,
     platform,
   }).find((candidate) => exists(candidate))
-  if (direct) return plain([direct, ...rest])
+  if (direct !== undefined) return plain([direct, ...rest])
   const wrapper = pathCandidates({
     command,
     extensions: pathext.filter((extension) => WRAPPER_EXTENSIONS.includes(extension)),
     env,
     platform,
   }).find((candidate) => exists(candidate))
-  if (wrapper) {
+  if (wrapper !== undefined) {
     return { argv: wrapWithCommandShell(wrapper, rest, env), windowsVerbatimArguments: true }
   }
   return plain(argv)

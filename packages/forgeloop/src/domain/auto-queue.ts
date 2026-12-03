@@ -90,7 +90,12 @@ function blockedRetry(facts: AutoQueueFacts): AutoQueueDecision | null {
   if (facts.latestFailureStage !== null && !retryableFailureStage(facts.latestFailureStage)) {
     return null
   }
-  const lastAt = facts.latestFailureAt || facts.lastActivityAt || facts.versionCreatedAt
+  const lastAt =
+    facts.latestFailureAt !== ''
+      ? facts.latestFailureAt
+      : facts.lastActivityAt !== null && facts.lastActivityAt !== ''
+        ? facts.lastActivityAt
+        : facts.versionCreatedAt
   return {
     action: ACTION_ADVANCE,
     planVersion: facts.planCurrent ? facts.planVersion : 0,

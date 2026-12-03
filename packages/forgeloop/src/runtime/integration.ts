@@ -437,7 +437,7 @@ function candidateTrailer(commitMessage: string): string {
     .split('\n')
     .map((item) => item.trim())
     .find((item) => item.startsWith('Candidate: '))
-  return line ? line.slice('Candidate: '.length).trim() : ''
+  return line === undefined ? '' : line.slice('Candidate: '.length).trim()
 }
 
 async function findCandidateCommit(
@@ -535,7 +535,7 @@ export async function integrateCandidate(
   if (held) return held
   try {
     const recoverable = await findCandidateCommit(input.projectPath, input.commitMessage)
-    if (!recoverable) {
+    if (recoverable === null) {
       const preflight = await preflightProject(input)
       if (preflight) return preflight
     }
@@ -547,7 +547,7 @@ export async function integrateCandidate(
       if (!('checkOutput' in checked)) return checked
       const { checkOutput, checkSha256 } = checked
       const existing = await findCandidateCommit(input.projectPath, input.commitMessage)
-      if (existing) {
+      if (existing !== null) {
         return await recoverExistingCommit(input, existing, checkPath, checkSha256)
       }
       const recheck = await recheckBeforeCommit(input, checkPath, checkOutput)

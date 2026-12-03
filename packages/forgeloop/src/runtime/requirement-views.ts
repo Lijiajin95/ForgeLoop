@@ -19,7 +19,7 @@ import {
 export function planReviewView(repo: Repository, reqId: string, planVersion: number): unknown {
   const record = repo.planReview(reqId, planVersion)
   if (!record) return null
-  let review: PlanReview | null = null
+  let review: PlanReview | null
   try {
     review = parsePlanReview(record.reportJson)
   } catch {
@@ -56,14 +56,14 @@ export function verificationView(
     ? repo.verificationForCandidate(reqId, plan.planVersion, commit.candidateSha256)
     : repo.verification(reqId, plan.planVersion)
   if (!record) return null
-  let report: VerificationReport | null = null
+  let report: VerificationReport | null
   try {
     report = parseVerificationReport(record.reportJson)
   } catch {
     report = null
   }
   const currentIdentity = (() => {
-    if (commit?.candidateSha256) return commit.candidateSha256
+    if (commit !== null && commit.candidateSha256 !== '') return commit.candidateSha256
     try {
       return candidateIdentityOf(plan, artifacts)
     } catch {
@@ -163,15 +163,16 @@ export function buildRequirementView(
     runs: runs.map((run) => ({ taskId: run.taskId, state: run.state, reason: run.reason })),
     failureRounds: recordedFailures.length,
     grants,
-    failureRoundDetails: recordedFailures.map((round) => ({
-      roundId: round.roundId,
-      stage: round.stage,
-      summary: round.summary,
-      occurredAt: round.occurredAt,
-      ...(taskIdOfFailureRound(latestPlan ?? null, round.roundId)
-        ? { taskId: taskIdOfFailureRound(latestPlan ?? null, round.roundId) }
-        : {}),
-    })),
+    failureRoundDetails: recordedFailures.map((round) => {
+      const taskId = taskIdOfFailureRound(latestPlan ?? null, round.roundId)
+      return {
+        roundId: round.roundId,
+        stage: round.stage,
+        summary: round.summary,
+        occurredAt: round.occurredAt,
+        ...(taskId !== undefined && taskId !== '' ? { taskId } : {}),
+      }
+    }),
     grantQuota: {
       grants,
       used: recordedFailures.length,

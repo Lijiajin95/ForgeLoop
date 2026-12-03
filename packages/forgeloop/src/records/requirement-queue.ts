@@ -18,7 +18,7 @@ function entryFromRow(row: Row): RequirementQueueEntry {
     requirementId: text(row, 'req_id'),
     project: text(row, 'project'),
     enqueuedAt: text(row, 'enqueued_at'),
-    sequence: Number(row.sequence ?? 0),
+    sequence: Number(row['sequence'] ?? 0),
     state: text(row, 'state') === QUEUE_CLAIMED ? QUEUE_CLAIMED : QUEUE_QUEUED,
     claimedAt: text(row, 'claimed_at'),
   }
@@ -36,7 +36,7 @@ export class SqliteRequirementQueueStore implements RequirementQueueStore {
       const row = this.db
         .prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM requirement_queue')
         .get()
-      const sequence = Number(row?.next ?? 1)
+      const sequence = Number(row?.['next'] ?? 1)
       this.db.handle
         .prepare(
           `INSERT INTO requirement_queue (req_id, project, enqueued_at, sequence, state, claimed_at)

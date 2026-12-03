@@ -49,8 +49,8 @@ function outOfScopeFiles(reason: string): string[] {
 function reviewBlocking(review: unknown): string[] {
   if (typeof review !== 'object' || review === null) return []
   const record = asRecord(review) ?? {}
-  const blocking = Array.isArray(record.blocking) ? record.blocking : []
-  if (record.verdict !== 'block') return []
+  const blocking = Array.isArray(record['blocking']) ? record['blocking'] : []
+  if (record['verdict'] !== 'block') return []
   return unique(blocking.filter((item: unknown): item is string => typeof item === 'string'))
 }
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -1799,6 +1800,17 @@ describe('verification pipeline candidate assembly', () => {
       'utf8',
     )
     const fixture = verifyFixture({ candidatePath: diffPath })
+    const expectedIdentity = createHash('sha256')
+      .update(
+        JSON.stringify({
+          planVersion: fixture.plan.planVersion,
+          requirementVersion: fixture.plan.requirementVersion,
+          baselineCommit: 'base',
+          candidateHashes: fixture.plan.tasks.map((task) => `candidate-${task.taskId}`),
+        }),
+      )
+      .digest('hex')
+    expect(fixture.identity()).toBe(expectedIdentity)
     const outcome = await fixture.pipeline.executeVerification(VREQ, SIGNAL)
     expect(outcome.state).toBe('done')
     const dir = verificationAttemptDir(fixture.config, {

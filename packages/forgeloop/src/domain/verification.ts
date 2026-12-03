@@ -73,9 +73,9 @@ function refsField(
   data: Record<string, unknown>,
   field: string,
 ): { pointIds?: string[]; acceptanceIds?: string[] } {
-  const pointIds = optionalStringList(data.point_ids ?? data.pointIds, `${field}.point_ids`)
+  const pointIds = optionalStringList(data['point_ids'] ?? data['pointIds'], `${field}.point_ids`)
   const acceptanceIds = optionalStringList(
-    data.acceptance_ids ?? data.acceptanceIds,
+    data['acceptance_ids'] ?? data['acceptanceIds'],
     `${field}.acceptance_ids`,
   )
   return {
@@ -99,17 +99,17 @@ function parseVerificationPlan(value: unknown, required: boolean): VerificationS
   if (!Array.isArray(value)) throw new MalformedError('verification_plan 必须是数组')
   const plan = value.map((item, index) => {
     const data = asRecord(item, `verification_plan[${index}]`)
-    const requiredFlag = data.required
+    const requiredFlag = data['required']
     if (typeof requiredFlag !== 'boolean') {
       throw new MalformedError(`verification_plan[${index}].required 必须是布尔值`)
     }
     return {
-      scenario: nonEmpty(data.scenario, `verification_plan[${index}].scenario`),
+      scenario: nonEmpty(data['scenario'], `verification_plan[${index}].scenario`),
       acceptanceCriterion: nonEmpty(
-        data.acceptance_criterion ?? data.acceptanceCriterion,
+        data['acceptance_criterion'] ?? data['acceptanceCriterion'],
         `verification_plan[${index}].acceptance_criterion`,
       ),
-      method: nonEmpty(data.method, `verification_plan[${index}].method`),
+      method: nonEmpty(data['method'], `verification_plan[${index}].method`),
       required: requiredFlag,
       ...refsField(data, `verification_plan[${index}]`),
     }
@@ -128,9 +128,9 @@ function parseVerificationPlan(value: unknown, required: boolean): VerificationS
 
 export function parsePlanReview(raw: string): PlanReview {
   const data = asRecord(parseJsonLoose(raw, '实现前评审结果'), '实现前评审结果')
-  const verdict = verdictOf(data.verdict, '实现前评审')
-  const blocking = stringList(data.blocking, 'blocking', true)
-  const findings = stringList(data.findings, 'findings', true)
+  const verdict = verdictOf(data['verdict'], '实现前评审')
+  const blocking = stringList(data['blocking'], 'blocking', true)
+  const findings = stringList(data['findings'], 'findings', true)
   if (verdict === 'pass' && blocking.length > 0) {
     throw new MalformedError('实现前评审结论为 pass 时 blocking 必须为空')
   }
@@ -141,24 +141,24 @@ export function parsePlanReview(raw: string): PlanReview {
     verdict,
     blocking,
     findings,
-    summary: nonEmpty(data.summary, 'summary'),
-    verificationPlan: parseVerificationPlan(data.verification_plan, verdict === 'pass'),
+    summary: nonEmpty(data['summary'], 'summary'),
+    verificationPlan: parseVerificationPlan(data['verification_plan'], verdict === 'pass'),
   }
 }
 
 export function parseVerificationCommands(raw: string): VerificationCommand[] {
   const parsed = parseJsonLoose(raw, '测试命令清单')
   const data = Array.isArray(parsed) ? { commands: parsed } : asRecord(parsed, '测试命令清单')
-  if (!Array.isArray(data.commands) || data.commands.length === 0) {
+  if (!Array.isArray(data['commands']) || data['commands'].length === 0) {
     throw new MalformedError('测试命令清单必须给出至少一条命令')
   }
-  if (data.commands.length > MAX_VERIFICATION_COMMANDS)
+  if (data['commands'].length > MAX_VERIFICATION_COMMANDS)
     throw new MalformedError(`测试命令一次最多 ${MAX_VERIFICATION_COMMANDS} 条`)
-  const commands = data.commands.map((item, index) => {
+  const commands = data['commands'].map((item, index) => {
     const command = asRecord(item, `commands[${index}]`)
-    const argv = stringList(command.argv, `commands[${index}].argv`, false)
+    const argv = stringList(command['argv'], `commands[${index}].argv`, false)
     return {
-      label: nonEmpty(command.label, `commands[${index}].label`),
+      label: nonEmpty(command['label'], `commands[${index}].label`),
       argv,
     }
   })
@@ -170,28 +170,28 @@ export function parseVerificationCommands(raw: string): VerificationCommand[] {
 
 export function parseVerificationReport(raw: string): VerificationReport {
   const data = asRecord(parseJsonLoose(raw, '独立测试报告'), '独立测试报告')
-  const verdict = verdictOf(data.verdict, '独立测试')
-  const blocking = stringList(data.blocking, 'blocking', true)
-  const findings = stringList(data.findings, 'findings', true)
+  const verdict = verdictOf(data['verdict'], '独立测试')
+  const blocking = stringList(data['blocking'], 'blocking', true)
+  const findings = stringList(data['findings'], 'findings', true)
   if (verdict === 'pass' && blocking.length > 0) {
     throw new MalformedError('独立测试结论为 pass 时 blocking 必须为空')
   }
   if (verdict === 'block' && blocking.length === 0) {
     throw new MalformedError('独立测试结论为 block 时必须给出至少一条阻断原因')
   }
-  if (!Array.isArray(data.scenarios))
+  if (!Array.isArray(data['scenarios']))
     throw new MalformedError('独立测试报告必须给出 scenarios 数组')
-  const scenarios = data.scenarios.map((item, index) => {
+  const scenarios = data['scenarios'].map((item, index) => {
     const scenario = asRecord(item, `scenarios[${index}]`)
-    const status = scenario.status
+    const status = scenario['status']
     if (status !== 'pass' && status !== 'fail' && status !== 'not_verified') {
       throw new MalformedError(`scenarios[${index}].status 必须是 pass、fail 或 not_verified`)
     }
     return {
-      scenario: nonEmpty(scenario.scenario, `scenarios[${index}].scenario`),
+      scenario: nonEmpty(scenario['scenario'], `scenarios[${index}].scenario`),
       status,
-      evidence: typeof scenario.evidence === 'string' ? scenario.evidence.trim() : '',
-      commands: stringList(scenario.commands, `scenarios[${index}].commands`, true),
+      evidence: typeof scenario['evidence'] === 'string' ? scenario['evidence'].trim() : '',
+      commands: stringList(scenario['commands'], `scenarios[${index}].commands`, true),
     } satisfies VerificationScenarioResult
   })
   if (new Set(scenarios.map((scenario) => scenario.scenario)).size !== scenarios.length) {
@@ -199,7 +199,7 @@ export function parseVerificationReport(raw: string): VerificationReport {
   }
   return {
     verdict,
-    summary: nonEmpty(data.summary, 'summary'),
+    summary: nonEmpty(data['summary'], 'summary'),
     findings,
     blocking,
     scenarios,
@@ -338,33 +338,33 @@ export interface VerificationPlan {
 
 export function parseRequirementVerificationPlan(raw: string): VerificationPlan {
   const data = asRecord(parseJsonLoose(raw, '测试方案'), '测试方案')
-  if (!Array.isArray(data.scenarios) || data.scenarios.length === 0) {
+  if (!Array.isArray(data['scenarios']) || data['scenarios'].length === 0) {
     throw new MalformedError('测试方案必须给出至少一个业务场景')
   }
-  if (data.scenarios.length > 20) throw new MalformedError('测试方案的场景一次最多 20 个')
+  if (data['scenarios'].length > 20) throw new MalformedError('测试方案的场景一次最多 20 个')
   const labels = new Set<string>()
   let totalChecks = 0
-  const scenarios = data.scenarios.map((item, index) => {
+  const scenarios = data['scenarios'].map((item, index) => {
     const scenario = asRecord(item, `scenarios[${index}]`)
-    if (typeof scenario.required !== 'boolean') {
+    if (typeof scenario['required'] !== 'boolean') {
       throw new MalformedError(`scenarios[${index}].required 必须是布尔值`)
     }
-    if (scenario.checks !== undefined && !Array.isArray(scenario.checks)) {
+    if (scenario['checks'] !== undefined && !Array.isArray(scenario['checks'])) {
       throw new MalformedError(`scenarios[${index}].checks 必须是数组`)
     }
-    const checks = (scenario.checks ?? []).map((rawCheck, checkIndex) => {
+    const checks = (scenario['checks'] ?? []).map((rawCheck, checkIndex) => {
       const check = asRecord(rawCheck, `scenarios[${index}].checks[${checkIndex}]`)
-      const label = nonEmpty(check.label, `scenarios[${index}].checks[${checkIndex}].label`)
+      const label = nonEmpty(check['label'], `scenarios[${index}].checks[${checkIndex}].label`)
       if (labels.has(label)) throw new MalformedError(`测试方案的命令 label 不能重复：${label}`)
       labels.add(label)
       totalChecks += 1
-      const expected = check.expected_output ?? check.expectedOutput
+      const expected = check['expected_output'] ?? check['expectedOutput']
       if (expected !== undefined && typeof expected !== 'string') {
         throw new MalformedError(
           `scenarios[${index}].checks[${checkIndex}].expected_output 必须是字符串`,
         )
       }
-      const rawCategory = check.category
+      const rawCategory = check['category']
       const category =
         rawCategory === undefined
           ? 'acceptance'
@@ -374,7 +374,7 @@ export function parseRequirementVerificationPlan(raw: string): VerificationPlan 
           `scenarios[${index}].checks[${checkIndex}].category 必须是 acceptance、regression、integration 或 artifact`,
         )
       }
-      const expectFailure = check.expect_failure ?? check.expectFailure
+      const expectFailure = check['expect_failure'] ?? check['expectFailure']
       if (expectFailure !== undefined && typeof expectFailure !== 'boolean') {
         throw new MalformedError(
           `scenarios[${index}].checks[${checkIndex}].expect_failure 必须是布尔值`,
@@ -382,20 +382,20 @@ export function parseRequirementVerificationPlan(raw: string): VerificationPlan 
       }
       return {
         label,
-        argv: stringList(check.argv, `scenarios[${index}].checks[${checkIndex}].argv`, false),
+        argv: stringList(check['argv'], `scenarios[${index}].checks[${checkIndex}].argv`, false),
         expectedOutput: typeof expected === 'string' ? expected.trim() : '',
         expectFailure: expectFailure === true,
         category,
       } satisfies VerificationCheckPlan
     })
     return {
-      scenario: nonEmpty(scenario.scenario, `scenarios[${index}].scenario`),
+      scenario: nonEmpty(scenario['scenario'], `scenarios[${index}].scenario`),
       acceptanceCriterion: nonEmpty(
-        scenario.acceptance_criterion ?? scenario.acceptanceCriterion,
+        scenario['acceptance_criterion'] ?? scenario['acceptanceCriterion'],
         `scenarios[${index}].acceptance_criterion`,
       ),
-      method: nonEmpty(scenario.method, `scenarios[${index}].method`),
-      required: scenario.required,
+      method: nonEmpty(scenario['method'], `scenarios[${index}].method`),
+      required: scenario['required'],
       ...refsField(scenario, `scenarios[${index}]`),
       checks,
     } satisfies VerificationPlanScenario
@@ -458,12 +458,12 @@ const TEMPDIR_TOKENS = /mkdtemp|mkdtempSync|mktemp|tempfile|TemporaryDirectory|t
 function exceptionMarkers(text: string): string[] {
   const markers = new Set<string>()
   for (const match of text.matchAll(/`([A-Za-z][A-Za-z0-9_-]{2,})`/g)) {
-    if (match[1]) markers.add(match[1])
+    if (match[1] !== undefined) markers.add(match[1])
   }
   for (const match of text.matchAll(
     /(?:输出|打印|提示|包含)(?:为|是|：|:)?\s*[`'"]?([A-Za-z][A-Za-z0-9_-]{2,})/g,
   )) {
-    if (match[1]) markers.add(match[1])
+    if (match[1] !== undefined) markers.add(match[1])
   }
   return [...markers]
 }
@@ -605,7 +605,7 @@ function moduleSpecifiersOf(text: string): string[] {
     /import\(\s*['"]([^'"]+)['"]\s*\)/g,
   ]) {
     for (const match of text.matchAll(pattern)) {
-      if (match[1]) names.add(match[1])
+      if (match[1] !== undefined) names.add(match[1])
     }
   }
   return [...names]
@@ -662,10 +662,10 @@ function lastPreparationPayload(raw: string): unknown {
       const value: unknown = parseJsonLoose(raw.slice(index), '测试执行准备')
       const record = asRecord(value, '测试执行准备')
       if (
-        Array.isArray(record.scenarios) &&
-        record.scenarios.some((item) => {
+        Array.isArray(record['scenarios']) &&
+        record['scenarios'].some((item) => {
           const scenario = asRecord(item, '测试执行准备场景')
-          return Array.isArray(scenario.checks) && scenario.checks.length > 0
+          return Array.isArray(scenario['checks']) && scenario['checks'].length > 0
         })
       ) {
         found = value
@@ -694,16 +694,16 @@ export function parseVerificationCheckPreparation(
   design: VerificationPlan,
 ): VerificationPlan {
   const data = asRecord(lastPreparationPayload(raw), '测试执行准备')
-  if (!Array.isArray(data.scenarios)) {
+  if (!Array.isArray(data['scenarios'])) {
     throw new MalformedError('测试执行准备必须给出 scenarios 数组')
   }
   const byScenario = new Map<string, unknown>()
-  for (const item of data.scenarios) {
+  for (const item of data['scenarios']) {
     const record = asRecord(item, 'scenarios[]')
-    const name = nonEmpty(record.scenario, 'scenarios[].scenario')
+    const name = nonEmpty(record['scenario'], 'scenarios[].scenario')
     const canonical = canonicalScenarioName(name, design)
     if (byScenario.has(canonical)) throw new MalformedError(`执行准备重复场景：${canonical}`)
-    byScenario.set(canonical, record.checks)
+    byScenario.set(canonical, record['checks'])
   }
   const merged = {
     scenarios: design.scenarios.map((scenario) => ({

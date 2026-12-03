@@ -58,3 +58,5 @@ packages/forgeloop/stryker.log
 
 # 插件装载时写入的运行身份自述（本机现场，不入库）
 packages/forgeloop/runtime-identity.json
+
+packages/forgeloop/client.js

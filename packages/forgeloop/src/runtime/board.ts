@@ -255,7 +255,7 @@ export function requirementTitle(requirement: Requirement): string {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find((line) => line.length > 0)
-  if (!firstLine) return requirement.reqId
+  if (firstLine === undefined || firstLine === '') return requirement.reqId
   return firstLine.length > 80 ? `${firstLine.slice(0, 80)}…` : firstLine
 }
 
@@ -517,12 +517,13 @@ export function buildAttentionView(input: BuildAttentionInput): AttentionView {
   for (const chunk of chunks) {
     const taskById = new Map(chunk.tasks.map((task) => [task.taskId, task]))
     for (const issue of chunk.issues) {
-      const task = issue.taskId ? taskById.get(issue.taskId) : undefined
+      const taskId = issue.taskId
+      const task = taskId === undefined || taskId === '' ? undefined : taskById.get(taskId)
       rows.push({
         issueId: issue.issueId,
         reqId: issue.reqId,
         requirementTitle: chunk.view.title,
-        ...(issue.taskId ? { taskId: issue.taskId } : {}),
+        ...(taskId !== undefined && taskId !== '' ? { taskId } : {}),
         taskGoal: task?.goal ?? '',
         kind: issue.kind,
         severity: issue.severity,
@@ -535,8 +536,9 @@ export function buildAttentionView(input: BuildAttentionInput): AttentionView {
   }
   rows.sort(attentionOrder)
   const total = rows.length
+  const reqIdFilter = input.reqId
   const matched = rows.filter((row) => {
-    if (input.reqId && row.reqId !== input.reqId) return false
+    if (reqIdFilter !== undefined && reqIdFilter !== '' && row.reqId !== reqIdFilter) return false
     if (input.priority === 'blocked') return row.priority === 'blocked'
     if (input.priority === 'input') return row.priority === 'input'
     return true
@@ -722,15 +724,28 @@ export function buildProjectFacts(input: BuildProjectFactsInput): ProjectFacts {
   const ordered = [...active].sort((left, right) =>
     updatedAtOf(right).localeCompare(updatedAtOf(left)),
   )
-  const current = input.currentReqId
-    ? ordered.find((requirement) => requirement.reqId === input.currentReqId)
-    : undefined
+  const requestedReqId = input.currentReqId
+  const current =
+    requestedReqId === undefined || requestedReqId === ''
+      ? undefined
+      : ordered.find((requirement) => requirement.reqId === requestedReqId)
   const selected: Requirement[] = current ? [current] : []
   for (const requirement of ordered) {
     if (selected.length >= limit) break
     if (requirement.reqId === current?.reqId) continue
     selected.push(requirement)
   }
+
+  const currentText = input.currentText
+  const relatedHistory =
+    currentText === undefined || currentText === ''
+      ? []
+      : relatedProjectHistory({
+          repository,
+          project: input.project,
+          currentReqId: input.currentReqId ?? '',
+          currentText,
+        })
 
   const requirements = selected.map((requirement): ProjectRequirementFact => {
     const plan = repository.latestTaskPlan(requirement.reqId)
@@ -789,14 +804,7 @@ export function buildProjectFacts(input: BuildProjectFactsInput): ProjectFacts {
     notListed: Math.max(0, active.length - requirements.length),
     terminal: all.length - active.length,
     requirements,
-    relatedHistory: input.currentText
-      ? relatedProjectHistory({
-          repository,
-          project: input.project,
-          currentReqId: input.currentReqId ?? '',
-          currentText: input.currentText,
-        })
-      : [],
+    relatedHistory,
   }
 }
 
@@ -864,12 +872,20 @@ function failureIssue(context: IssueContext): BoardIssueView[] {
   const latestRound = rounds[rounds.length - 1]
   if (!latestRound) return []
   const latestRoundTaskId = taskIdOfFailureRound(plan, latestRound.roundId)
-  if (latestRoundTaskId && delivered.has(latestRoundTaskId)) return []
+  if (
+    latestRoundTaskId !== undefined &&
+    latestRoundTaskId !== '' &&
+    delivered.has(latestRoundTaskId)
+  ) {
+    return []
+  }
   return [
     {
       issueId: `failure:${requirement.reqId}:${latestRound.roundId}`,
       reqId: requirement.reqId,
-      ...(latestRoundTaskId ? { taskId: latestRoundTaskId } : {}),
+      ...(latestRoundTaskId !== undefined && latestRoundTaskId !== ''
+        ? { taskId: latestRoundTaskId }
+        : {}),
       kind: ISSUE_FAILURE_ROUND,
       severity: remainingRounds === 0 ? 'blocking' : 'attention',
       title: latestRound.summary,
@@ -1246,11 +1262,9 @@ function buildBusinessReviewView(
   verificationRecord: ReturnType<Repository['verification']>,
 ): BoardBusinessReviewView | null {
   if (!record) return null
-  let summary = ''
-  let blocking: string[] = []
   const parsed = bestEffortValue(() => parseJsonObject(record.reportJson), {})
-  summary = typeof parsed.summary === 'string' ? parsed.summary : ''
-  blocking = Array.isArray(parsed.blocking) ? parsed.blocking.map(String) : []
+  const summary = typeof parsed['summary'] === 'string' ? parsed['summary'] : ''
+  const blocking: string[] = Array.isArray(parsed['blocking']) ? parsed['blocking'].map(String) : []
   return {
     verdict: record.verdict,
     fresh:
@@ -1401,7 +1415,11 @@ function collectRequirementFacts(
       return null
     }
   })()
-  const currentCandidateSha256 = commitRecord?.candidateSha256 || candidateSha256Of(plan, artifacts)
+  const commitCandidateSha256 = commitRecord?.candidateSha256
+  const currentCandidateSha256 =
+    commitCandidateSha256 !== undefined && commitCandidateSha256 !== ''
+      ? commitCandidateSha256
+      : candidateSha256Of(plan, artifacts)
   const verificationFresh = verificationIsFresh(
     verificationRecord,
     currentCandidateSha256,

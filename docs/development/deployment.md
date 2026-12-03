@@ -9,11 +9,11 @@
 - 明确目标 DSH home、profile、项目路径与记录根；业务库为 `<recordsRoot>/projects/<project>/records.sqlite`。
 - 安装前保留上一已验证 tarball、`artifact.json` 和配置／记录副本，记录本次目标与包摘要。
 
-| 使用场景 | 入口 | 注意事项 |
-| --- | --- | --- |
-| DSH Desktop 的 desktop profile | §4，宿主插件管理器 | 应用独占，不用 CLI 启动、转储或手动改 manifest |
-| 非桌面专用 profile | §2 或 §5，DSH CLI | 显式核对 `DSH_HOME` 与 profile，避免装到其他环境 |
-| 真实宿主验收 | §8，仓库验证脚本 | 使用测试 home；与正式模型配置分开，按实际方式提供认证 |
+| 使用场景                       | 入口               | 注意事项                                              |
+| ------------------------------ | ------------------ | ----------------------------------------------------- |
+| DSH Desktop 的 desktop profile | §4，宿主插件管理器 | 应用独占，不用 CLI 启动、转储或手动改 manifest        |
+| 非桌面专用 profile             | §2 或 §5，DSH CLI  | 显式核对 `DSH_HOME` 与 profile，避免装到其他环境      |
+| 真实宿主验收                   | §8，仓库验证脚本   | 使用测试 home；与正式模型配置分开，按实际方式提供认证 |
 
 以下 shell 命令在仓库根目录运行，路径占位符须替换为实际目标。操作成功仍需 §6 的版本和行为检查。
 
@@ -101,12 +101,12 @@ make e2e
 
 可用 `FORGELOOP_VERIFY_COLIMA_PROFILE` 指定另一个 Colima profile。Linux 和 Windows 使用本地 Linux Docker 引擎，Windows 执行同名 `make.cmd` 目标。构建镜像使用 Git 暂存索引中的源文件与锁文件。验证在途代码前应先按计划暂存。
 
-| 验收范围 | 命令 |
-| --- | --- |
-| DSH 装载与 Web 看板 | `make e2e` 或 `make e2e-board` |
+| 验收范围                              | 命令                                                             |
+| ------------------------------------- | ---------------------------------------------------------------- |
+| DSH 装载与 Web 看板                   | `make e2e` 或 `make e2e-board`                                   |
 | M0 模拟模型闭环、种子安装、中断与恢复 | `make m0-loop-e2e`、`make m1-seed`、`make real-deploy-interrupt` |
-| 模型工具冒烟和候选包主路径 | `make verify-plugin`、`make verify-e2e` |
-| 真实模型研发、运维和自身需求交付 | `make real-model-e2e`、`make real-ops-e2e`、`make real-self-e2e` |
+| 模型工具冒烟和候选包主路径            | `make verify-plugin`、`make verify-e2e`                          |
+| 真实模型研发、运维和自身需求交付      | `make real-model-e2e`、`make real-ops-e2e`、`make real-self-e2e` |
 
 无模型用例在 `--network none` 下运行。真实模型用例需要专用的 `FORGELOOP_TEST_DEEPSEEK_API_KEY`，在指定场景也可用 `FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY` 与测试补丁 `FORGELOOP_TEST_MODEL_PATCH`。真实模型容器接入内部网络，模型出站由限定模型服务器的代理转发。引擎无法提供隔离网络或缺少专用凭据时，该场景失败。 [Docker 验证方案](verification-environment.md#5-docker-验证)
 

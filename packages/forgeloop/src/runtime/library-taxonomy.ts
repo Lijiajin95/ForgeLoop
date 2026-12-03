@@ -16,7 +16,7 @@ export function loadTaxonomy(projectPath: string): LibraryTaxonomy {
   if (existsSync(full)) return parseTaxonomy(readFileSync(full, 'utf8'))
   try {
     const manifest: unknown = JSON.parse(readFileSync(join(projectPath, 'package.json'), 'utf8'))
-    if (asRecord(manifest)?.name === 'forgeloop-workspace') return FORGELOOP_LIBRARY_TAXONOMY
+    if (asRecord(manifest)?.['name'] === 'forgeloop-workspace') return FORGELOOP_LIBRARY_TAXONOMY
   } catch {
     return { nodes: [], assignments: [] }
   }

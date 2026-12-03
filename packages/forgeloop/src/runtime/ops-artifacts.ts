@@ -202,12 +202,15 @@ function compareEntryFiles(input: {
   serviceSha256: string
 }): { matchesInstalled: boolean; detail: string } {
   const [indexFile, serviceFile] = input.entryFiles
-  if (!indexFile) return { matchesInstalled: false, detail: '，未配置入口文件，跳过摘要比对' }
+  if (indexFile === undefined || indexFile === '') {
+    return { matchesInstalled: false, detail: '，未配置入口文件，跳过摘要比对' }
+  }
   try {
     const indexHash = sha256OfBytes(readFileSync(join(input.installedRoot, indexFile)))
-    const serviceHash = serviceFile
-      ? sha256OfBytes(readFileSync(join(input.installedRoot, serviceFile)))
-      : input.serviceSha256
+    const serviceHash =
+      serviceFile !== undefined && serviceFile !== ''
+        ? sha256OfBytes(readFileSync(join(input.installedRoot, serviceFile)))
+        : input.serviceSha256
     const matchesInstalled =
       input.kind === 'forgeloop-runtime-identity' &&
       input.version === input.installedVersion &&
@@ -251,12 +254,13 @@ function identityOf(
   if (!existsSync(path)) return empty
   try {
     const identity = parseJsonObject(readFileSync(path, 'utf8'))
-    const pid = typeof identity.pid === 'number' ? identity.pid : 0
-    const kind = typeof identity.kind === 'string' ? identity.kind : ''
-    const version = typeof identity.version === 'string' ? identity.version : ''
-    const startedAt = typeof identity.startedAt === 'string' ? identity.startedAt : ''
-    const indexSha256 = typeof identity.indexSha256 === 'string' ? identity.indexSha256 : ''
-    const serviceSha256 = typeof identity.serviceSha256 === 'string' ? identity.serviceSha256 : ''
+    const pid = typeof identity['pid'] === 'number' ? identity['pid'] : 0
+    const kind = typeof identity['kind'] === 'string' ? identity['kind'] : ''
+    const version = typeof identity['version'] === 'string' ? identity['version'] : ''
+    const startedAt = typeof identity['startedAt'] === 'string' ? identity['startedAt'] : ''
+    const indexSha256 = typeof identity['indexSha256'] === 'string' ? identity['indexSha256'] : ''
+    const serviceSha256 =
+      typeof identity['serviceSha256'] === 'string' ? identity['serviceSha256'] : ''
     let matchesInstalled = false
     let detail = `运行身份 pid=${pid || '未知'}`
     const comparison = compareEntryFiles({

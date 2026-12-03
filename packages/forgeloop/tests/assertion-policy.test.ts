@@ -55,11 +55,11 @@ describe('type assertion policy', () => {
     }
   })
 
-  it('keeps boundary files allowing `as` but still blocking `any`', () => {
+  it('blocks `as` and `any` in boundary files too', () => {
     const rules = printConfig(join(SRC, 'records/db.ts'))
     expect(rules['@typescript-eslint/consistent-type-assertions']).toEqual([
       2,
-      { assertionStyle: 'as' },
+      { assertionStyle: 'never' },
     ])
     expect(rules['@typescript-eslint/no-explicit-any']).toEqual([2])
     expect(rules['@typescript-eslint/no-unsafe-assignment']).toEqual([2])

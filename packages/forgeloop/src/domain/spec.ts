@@ -161,8 +161,8 @@ function optionalText(data: Record<string, unknown>, field: string): string {
 }
 
 function sampleList(data: Record<string, unknown>): string[] {
-  const snake = data.executed_samples
-  const camel = data.executedSamples
+  const snake = data['executed_samples']
+  const camel = data['executedSamples']
   const chosen = Array.isArray(snake) && snake.length > 0 ? snake : camel
   return stringList(chosen, 'prototype.executed_samples')
 }
@@ -172,21 +172,21 @@ export function parsePrototypePlan(value: unknown): PrototypePlan | undefined {
   const data = objectAt(value, 'prototype')
   knownField(data, 'prototype', PROTOTYPE_FIELDS, 'prototype.unknown_field')
   const empty =
-    data.kind === undefined &&
-    data.status === undefined &&
+    data['kind'] === undefined &&
+    data['status'] === undefined &&
     optionalText(data, 'locator') === '' &&
     optionalText(data, 'version') === '' &&
     optionalText(data, 'observed') === '' &&
     sampleList(data).length === 0
   if (empty) return undefined
-  const kind = PROTOTYPE_KINDS.find((candidate) => candidate === data.kind)
+  const kind = PROTOTYPE_KINDS.find((candidate) => candidate === data['kind'])
   if (!kind) {
     throw new MalformedError('prototype.kind 必须是 none、static 或 interactive', {
       code: 'prototype.kind',
       path: 'prototype.kind',
     })
   }
-  const status = PROTOTYPE_STATUSES.find((candidate) => candidate === data.status)
+  const status = PROTOTYPE_STATUSES.find((candidate) => candidate === data['status'])
   if (!status) {
     throw new MalformedError('prototype.status 必须是 not_applicable、pending 或 executed', {
       code: 'prototype.status',
@@ -462,15 +462,15 @@ function objectAt(value: unknown, field: string): Record<string, unknown> {
 
 function parseExceptions(value: unknown, field: string): PointExceptions {
   const data = objectAt(value, field)
-  const status = data.status
+  const status = data['status']
   const found = EXCEPTION_STATUSES.find((item) => item === status)
   if (!found) {
     throw new MalformedError(
       `分析字段 ${field}.status 必须是 assessed、not_applicable 或 unanalyzed`,
     )
   }
-  const items = stringList(data.items, `${field}.items`)
-  const reason = typeof data.reason === 'string' ? data.reason.trim() : ''
+  const items = stringList(data['items'], `${field}.items`)
+  const reason = typeof data['reason'] === 'string' ? data['reason'].trim() : ''
   if (found === 'assessed' && items.length === 0) {
     throw new MalformedError(`业务要点 ${field} 标记已评估时必须列出异常与边界`)
   }
@@ -486,8 +486,8 @@ function parseExceptions(value: unknown, field: string): PointExceptions {
 function parsePoint(value: unknown, index: number): BusinessPoint {
   const field = `business_points[${index}]`
   const data = objectAt(value, field)
-  const id = nonEmpty(data.id, `${field}.id`)
-  const basis = POINT_BASES.find((item) => item === data.basis)
+  const id = nonEmpty(data['id'], `${field}.id`)
+  const basis = POINT_BASES.find((item) => item === data['basis'])
   if (!basis) {
     throw new MalformedError(
       `分析字段 ${field}.basis 必须是 user_requirement、project_convention 或 external_material；模型推断只能放进 assumptions`,
@@ -496,12 +496,12 @@ function parsePoint(value: unknown, index: number): BusinessPoint {
   return {
     id,
     basis,
-    source: nonEmpty(data.source, `${field}.source`),
-    actor: nonEmpty(data.actor, `${field}.actor`),
-    trigger: nonEmpty(data.trigger, `${field}.trigger`),
-    behavior: nonEmpty(data.behavior, `${field}.behavior`),
-    rules: stringList(data.rules, `${field}.rules`),
-    exceptions: parseExceptions(data.exceptions, `${field}.exceptions`),
+    source: nonEmpty(data['source'], `${field}.source`),
+    actor: nonEmpty(data['actor'], `${field}.actor`),
+    trigger: nonEmpty(data['trigger'], `${field}.trigger`),
+    behavior: nonEmpty(data['behavior'], `${field}.behavior`),
+    rules: stringList(data['rules'], `${field}.rules`),
+    exceptions: parseExceptions(data['exceptions'], `${field}.exceptions`),
   }
 }
 
@@ -509,28 +509,28 @@ function parseAcceptance(value: unknown, index: number): AcceptanceCriterion {
   const field = `acceptance_criteria[${index}]`
   const data = objectAt(value, field)
   return {
-    id: nonEmpty(data.id, `${field}.id`),
-    pointIds: stringList(data.point_ids, `${field}.point_ids`),
-    given: nonEmpty(data.given, `${field}.given`),
-    when: nonEmpty(data.when, `${field}.when`),
-    then: nonEmpty(data.then, `${field}.then`),
+    id: nonEmpty(data['id'], `${field}.id`),
+    pointIds: stringList(data['point_ids'], `${field}.point_ids`),
+    given: nonEmpty(data['given'], `${field}.given`),
+    when: nonEmpty(data['when'], `${field}.when`),
+    then: nonEmpty(data['then'], `${field}.then`),
   }
 }
 
 function parseAssumption(value: unknown, index: number): Assumption {
   const field = `assumptions[${index}]`
   const data = objectAt(value, field)
-  const basis = data.basis
+  const basis = data['basis']
   if (basis !== 'inference' && basis !== 'external_material') {
     throw new MalformedError(
       `分析字段 ${field}.basis 必须是 inference 或 external_material；用户要求应写成业务要点`,
     )
   }
-  const needsConfirmation = data.needs_confirmation ?? data.needsConfirmation
+  const needsConfirmation = data['needs_confirmation'] ?? data['needsConfirmation']
   if (typeof needsConfirmation !== 'boolean') {
     throw new MalformedError(`分析字段 ${field}.needs_confirmation 必须是布尔值`)
   }
-  const rawCategory = data.category
+  const rawCategory = data['category']
   let category: AssumptionCategory | undefined
   if (typeof rawCategory === 'string' && rawCategory.trim()) {
     const found = ASSUMPTION_CATEGORIES.find((candidate) => candidate === rawCategory)
@@ -541,9 +541,9 @@ function parseAssumption(value: unknown, index: number): Assumption {
     }
     category = found
   }
-  const testMethod = typeof data.test_method === 'string' ? data.test_method.trim() : ''
+  const testMethod = typeof data['test_method'] === 'string' ? data['test_method'].trim() : ''
   const successThreshold =
-    typeof data.success_threshold === 'string' ? data.success_threshold.trim() : ''
+    typeof data['success_threshold'] === 'string' ? data['success_threshold'].trim() : ''
   if (testMethod && !successThreshold) {
     throw new MalformedError(`${field} 给出验证方法时必须同时给出通过阈值`)
   }
@@ -551,11 +551,11 @@ function parseAssumption(value: unknown, index: number): Assumption {
     throw new MalformedError(`${field} 给出通过阈值时必须同时给出验证方法`)
   }
   return {
-    id: nonEmpty(data.id, `${field}.id`),
-    statement: nonEmpty(data.statement, `${field}.statement`),
+    id: nonEmpty(data['id'], `${field}.id`),
+    statement: nonEmpty(data['statement'], `${field}.statement`),
     basis,
-    source: nonEmpty(data.source, `${field}.source`),
-    impact: nonEmpty(data.impact, `${field}.impact`),
+    source: nonEmpty(data['source'], `${field}.source`),
+    impact: nonEmpty(data['impact'], `${field}.impact`),
     needsConfirmation,
     category,
     testMethod,
@@ -599,20 +599,20 @@ function parseConflicts(raw: unknown): CommitmentConflict[] {
   return raw.map((item, index) => {
     const field = `conflicts[${index}]`
     const data = objectAt(item, field)
-    const options = stringList(data.options, `${field}.options`)
+    const options = stringList(data['options'], `${field}.options`)
     if (options.length < 2) {
       throw new MalformedError(`${field}.options 必须给出至少两种可比较的取舍`)
     }
     return {
       existingReqId: nonEmpty(
-        data.existing_req_id ?? data.existingReqId,
+        data['existing_req_id'] ?? data['existingReqId'],
         `${field}.existing_req_id`,
       ),
-      commitment: nonEmpty(data.commitment, `${field}.commitment`),
-      conflict: nonEmpty(data.conflict, `${field}.conflict`),
+      commitment: nonEmpty(data['commitment'], `${field}.commitment`),
+      conflict: nonEmpty(data['conflict'], `${field}.conflict`),
       options,
       decisionNeeded: nonEmpty(
-        data.decision_needed ?? data.decisionNeeded,
+        data['decision_needed'] ?? data['decisionNeeded'],
         `${field}.decision_needed`,
       ),
     } satisfies CommitmentConflict
@@ -625,21 +625,21 @@ function parseReferences(raw: unknown): EvidenceReference[] {
   return raw.map((item, index) => {
     const field = `references[${index}]`
     const data = objectAt(item, field)
-    const kind = REFERENCE_KINDS.find((candidate) => candidate === data.kind)
+    const kind = REFERENCE_KINDS.find((candidate) => candidate === data['kind'])
     if (!kind) {
       throw new MalformedError(
         `分析字段 ${field}.kind 必须是 project_doc、external_source、library_entry 或 owner_decision`,
       )
     }
     return {
-      id: nonEmpty(data.id, `${field}.id`),
+      id: nonEmpty(data['id'], `${field}.id`),
       kind,
-      locator: nonEmpty(data.locator, `${field}.locator`),
-      version: nonEmpty(data.version, `${field}.version`),
-      excerpt: nonEmpty(data.excerpt, `${field}.excerpt`),
-      pointIds: stringList(data.point_ids ?? data.pointIds, `${field}.point_ids`),
+      locator: nonEmpty(data['locator'], `${field}.locator`),
+      version: nonEmpty(data['version'], `${field}.version`),
+      excerpt: nonEmpty(data['excerpt'], `${field}.excerpt`),
+      pointIds: stringList(data['point_ids'] ?? data['pointIds'], `${field}.point_ids`),
       acceptanceIds: stringList(
-        data.acceptance_ids ?? data.acceptanceIds,
+        data['acceptance_ids'] ?? data['acceptanceIds'],
         `${field}.acceptance_ids`,
       ),
     } satisfies EvidenceReference
@@ -652,21 +652,22 @@ function parseUiMap(raw: unknown): UiMapEntry[] {
   return raw.map((item, index) => {
     const field = `ui_map[${index}]`
     const data = objectAt(item, field)
-    const prototypeRef = typeof data.prototype_ref === 'string' ? data.prototype_ref.trim() : ''
+    const prototypeRef =
+      typeof data['prototype_ref'] === 'string' ? data['prototype_ref'].trim() : ''
     const prototypeVersion =
-      typeof data.prototype_version === 'string' ? data.prototype_version.trim() : ''
+      typeof data['prototype_version'] === 'string' ? data['prototype_version'].trim() : ''
     if (prototypeVersion && !prototypeRef) {
       throw new MalformedError(`${field} 给出原型版本时必须同时给出原型引用`)
     }
     return {
-      id: nonEmpty(data.id, `${field}.id`),
-      entry: nonEmpty(data.entry, `${field}.entry`),
-      path: nonEmpty(data.path, `${field}.path`),
-      feedback: nonEmpty(data.feedback, `${field}.feedback`),
-      states: stringList(data.states, `${field}.states`),
-      pointIds: stringList(data.point_ids ?? data.pointIds, `${field}.point_ids`),
+      id: nonEmpty(data['id'], `${field}.id`),
+      entry: nonEmpty(data['entry'], `${field}.entry`),
+      path: nonEmpty(data['path'], `${field}.path`),
+      feedback: nonEmpty(data['feedback'], `${field}.feedback`),
+      states: stringList(data['states'], `${field}.states`),
+      pointIds: stringList(data['point_ids'] ?? data['pointIds'], `${field}.point_ids`),
       acceptanceIds: stringList(
-        data.acceptance_ids ?? data.acceptanceIds,
+        data['acceptance_ids'] ?? data['acceptanceIds'],
         `${field}.acceptance_ids`,
       ),
       prototypeRef,
@@ -681,26 +682,26 @@ function parseSamples(raw: unknown): AcceptanceSample[] {
   return raw.map((item, index) => {
     const field = `samples[${index}]`
     const data = objectAt(item, field)
-    const kind = SAMPLE_KINDS.find((candidate) => candidate === data.kind)
+    const kind = SAMPLE_KINDS.find((candidate) => candidate === data['kind'])
     if (!kind) {
       throw new MalformedError(`分析字段 ${field}.kind 必须是 normal 或 counter_example`)
     }
-    const steps = stringList(data.steps, `${field}.steps`)
+    const steps = stringList(data['steps'], `${field}.steps`)
     if (steps.length === 0) {
       throw new MalformedError(`${field}.steps 必须给出至少一步操作`)
     }
     return {
-      id: nonEmpty(data.id, `${field}.id`),
+      id: nonEmpty(data['id'], `${field}.id`),
       kind,
       acceptanceIds: stringList(
-        data.acceptance_ids ?? data.acceptanceIds,
+        data['acceptance_ids'] ?? data['acceptanceIds'],
         `${field}.acceptance_ids`,
       ),
-      data: nonEmpty(data.data, `${field}.data`),
-      precondition: nonEmpty(data.precondition, `${field}.precondition`),
+      data: nonEmpty(data['data'], `${field}.data`),
+      precondition: nonEmpty(data['precondition'], `${field}.precondition`),
       steps,
-      expected: nonEmpty(data.expected, `${field}.expected`),
-      observeAt: nonEmpty(data.observe_at ?? data.observeAt, `${field}.observe_at`),
+      expected: nonEmpty(data['expected'], `${field}.expected`),
+      observeAt: nonEmpty(data['observe_at'] ?? data['observeAt'], `${field}.observe_at`),
     } satisfies AcceptanceSample
   })
 }
@@ -711,21 +712,21 @@ function parseQuality(raw: unknown): QualityAttribute[] {
   return raw.map((item, index) => {
     const field = `quality_attributes[${index}]`
     const data = objectAt(item, field)
-    const kind = QUALITY_KINDS.find((candidate) => candidate === data.kind)
+    const kind = QUALITY_KINDS.find((candidate) => candidate === data['kind'])
     if (!kind) {
       throw new MalformedError(
         `分析字段 ${field}.kind 必须是 performance、security、usability、availability、compatibility、observability 或 compliance`,
       )
     }
     return {
-      id: nonEmpty(data.id, `${field}.id`),
+      id: nonEmpty(data['id'], `${field}.id`),
       kind,
-      metric: nonEmpty(data.metric, `${field}.metric`),
-      target: nonEmpty(data.target, `${field}.target`),
-      measure: nonEmpty(data.measure, `${field}.measure`),
-      pointIds: stringList(data.point_ids ?? data.pointIds, `${field}.point_ids`),
+      metric: nonEmpty(data['metric'], `${field}.metric`),
+      target: nonEmpty(data['target'], `${field}.target`),
+      measure: nonEmpty(data['measure'], `${field}.measure`),
+      pointIds: stringList(data['point_ids'] ?? data['pointIds'], `${field}.point_ids`),
       acceptanceIds: stringList(
-        data.acceptance_ids ?? data.acceptanceIds,
+        data['acceptance_ids'] ?? data['acceptanceIds'],
         `${field}.acceptance_ids`,
       ),
     } satisfies QualityAttribute
@@ -735,9 +736,9 @@ function parseQuality(raw: unknown): QualityAttribute[] {
 function parseDataField(value: unknown, field: string): DataField {
   const data = objectAt(value, field)
   return {
-    name: nonEmpty(data.name, `${field}.name`),
-    type: nonEmpty(data.type, `${field}.type`),
-    constraints: typeof data.constraints === 'string' ? data.constraints.trim() : '',
+    name: nonEmpty(data['name'], `${field}.name`),
+    type: nonEmpty(data['type'], `${field}.type`),
+    constraints: typeof data['constraints'] === 'string' ? data['constraints'].trim() : '',
   }
 }
 
@@ -747,28 +748,28 @@ function parseDataRequirements(raw: unknown): DataRequirement[] {
   return raw.map((item, index) => {
     const field = `data_requirements[${index}]`
     const data = objectAt(item, field)
-    if (!Array.isArray(data.fields) || data.fields.length === 0) {
+    if (!Array.isArray(data['fields']) || data['fields'].length === 0) {
       throw new MalformedError(`${field}.fields 必须给出至少一个字段`)
     }
-    const pii = data.pii
+    const pii = data['pii']
     if (typeof pii !== 'boolean') {
       throw new MalformedError(`分析字段 ${field}.pii 必须是布尔值`)
     }
-    const retention = typeof data.retention === 'string' ? data.retention.trim() : ''
+    const retention = typeof data['retention'] === 'string' ? data['retention'].trim() : ''
     if (pii && !retention) {
       throw new MalformedError(`${field} 标记为个人信息时必须给出保留期与处置方式`)
     }
     return {
-      id: nonEmpty(data.id, `${field}.id`),
-      entity: nonEmpty(data.entity, `${field}.entity`),
-      fields: data.fields.map((entry, position) =>
+      id: nonEmpty(data['id'], `${field}.id`),
+      entity: nonEmpty(data['entity'], `${field}.entity`),
+      fields: data['fields'].map((entry, position) =>
         parseDataField(entry, `${field}.fields[${position}]`),
       ),
       retention,
       pii,
-      pointIds: stringList(data.point_ids ?? data.pointIds, `${field}.point_ids`),
+      pointIds: stringList(data['point_ids'] ?? data['pointIds'], `${field}.point_ids`),
       acceptanceIds: stringList(
-        data.acceptance_ids ?? data.acceptanceIds,
+        data['acceptance_ids'] ?? data['acceptanceIds'],
         `${field}.acceptance_ids`,
       ),
     } satisfies DataRequirement
@@ -781,27 +782,27 @@ function parseOpportunities(raw: unknown): Opportunity[] {
   return raw.map((item, index) => {
     const field = `opportunities[${index}]`
     const data = objectAt(item, field)
-    const kind = OPPORTUNITY_KINDS.find((candidate) => candidate === data.kind)
+    const kind = OPPORTUNITY_KINDS.find((candidate) => candidate === data['kind'])
     if (!kind) {
       throw new MalformedError(
         `分析字段 ${field}.kind 必须是 interview、ticket、observation 或 owner`,
       )
     }
-    const status = OPPORTUNITY_STATUSES.find((candidate) => candidate === data.status)
+    const status = OPPORTUNITY_STATUSES.find((candidate) => candidate === data['status'])
     if (!status) {
       throw new MalformedError(`分析字段 ${field}.status 必须是 candidate 或 confirmed`)
     }
-    const evidence = typeof data.evidence === 'string' ? data.evidence.trim() : ''
+    const evidence = typeof data['evidence'] === 'string' ? data['evidence'].trim() : ''
     if (status === 'confirmed' && !evidence) {
       throw new MalformedError(`${field} 标记为已确认时必须给出证据摘录`)
     }
     return {
-      id: nonEmpty(data.id, `${field}.id`),
-      statement: nonEmpty(data.statement, `${field}.statement`),
+      id: nonEmpty(data['id'], `${field}.id`),
+      statement: nonEmpty(data['statement'], `${field}.statement`),
       kind,
       evidence,
       status,
-      outcome: typeof data.outcome === 'string' ? data.outcome.trim() : '',
+      outcome: typeof data['outcome'] === 'string' ? data['outcome'].trim() : '',
     } satisfies Opportunity
   })
 }
@@ -812,44 +813,50 @@ function parseSolutions(raw: unknown): SolutionOption[] {
   return raw.map((item, index) => {
     const field = `solutions[${index}]`
     const data = objectAt(item, field)
-    const chosen = data.chosen
+    const chosen = data['chosen']
     if (typeof chosen !== 'boolean') {
       throw new MalformedError(`分析字段 ${field}.chosen 必须是布尔值`)
     }
     return {
-      id: nonEmpty(data.id, `${field}.id`),
-      opportunityId: nonEmpty(data.opportunity_id ?? data.opportunityId, `${field}.opportunity_id`),
-      summary: nonEmpty(data.summary, `${field}.summary`),
-      tradeoffs: nonEmpty(data.tradeoffs, `${field}.tradeoffs`),
+      id: nonEmpty(data['id'], `${field}.id`),
+      opportunityId: nonEmpty(
+        data['opportunity_id'] ?? data['opportunityId'],
+        `${field}.opportunity_id`,
+      ),
+      summary: nonEmpty(data['summary'], `${field}.summary`),
+      tradeoffs: nonEmpty(data['tradeoffs'], `${field}.tradeoffs`),
       chosen,
-      rationale: chosen ? nonEmpty(data.rationale, `${field}.rationale`) : '',
+      rationale: chosen ? nonEmpty(data['rationale'], `${field}.rationale`) : '',
     } satisfies SolutionOption
   })
 }
 
 export function parseSpecFields(data: Record<string, unknown>): ParsedSpecFields {
-  const scope = stringList(data.scope, 'scope')
-  const problem = parseProblemStatement(data.problem)
-  const prototype = parsePrototypePlan(data.prototype)
-  const rawPoints = data.business_points
+  const scope = stringList(data['scope'], 'scope')
+  const problem = parseProblemStatement(data['problem'])
+  const prototype = parsePrototypePlan(data['prototype'])
+  const rawPoints = data['business_points']
   if (rawPoints !== undefined && !Array.isArray(rawPoints)) {
     throw new MalformedError('分析字段 business_points 必须是数组')
   }
   const points = (rawPoints ?? []).map((item, index) => parsePoint(item, index))
-  const { acceptance, acceptanceCriteria } = parseAcceptanceField(data.acceptance_criteria, points)
-  const rawAssumptions = data.assumptions
+  const { acceptance, acceptanceCriteria } = parseAcceptanceField(
+    data['acceptance_criteria'],
+    points,
+  )
+  const rawAssumptions = data['assumptions']
   if (rawAssumptions !== undefined && !Array.isArray(rawAssumptions)) {
     throw new MalformedError('分析字段 assumptions 必须是数组')
   }
   const assumptions = (rawAssumptions ?? []).map((item, index) => parseAssumption(item, index))
-  const conflicts = parseConflicts(data.conflicts)
-  const references = parseReferences(data.references)
-  const uiMap = parseUiMap(data.ui_map)
-  const samples = parseSamples(data.samples)
-  const quality = parseQuality(data.quality_attributes)
-  const dataRequirements = parseDataRequirements(data.data_requirements)
-  const opportunities = parseOpportunities(data.opportunities)
-  const solutions = parseSolutions(data.solutions)
+  const conflicts = parseConflicts(data['conflicts'])
+  const references = parseReferences(data['references'])
+  const uiMap = parseUiMap(data['ui_map'])
+  const samples = parseSamples(data['samples'])
+  const quality = parseQuality(data['quality_attributes'])
+  const dataRequirements = parseDataRequirements(data['data_requirements'])
+  const opportunities = parseOpportunities(data['opportunities'])
+  const solutions = parseSolutions(data['solutions'])
   return {
     points,
     acceptance,
@@ -946,7 +953,7 @@ function validatePointSource(point: BusinessPoint, input: SpecValidationInput): 
   }
   if (point.basis === 'project_convention') {
     const relative = source.split('#')[0]?.trim() ?? ''
-    if (!relative || !input.projectDocExists?.(relative)) {
+    if (!relative || input.projectDocExists?.(relative) !== true) {
       throw new MalformedError(`业务要点 ${point.id} 引用的项目约定文档不存在或不可读：${source}`)
     }
     return
@@ -1022,7 +1029,7 @@ function validateReferenceLocator(
   projectDocExists: ((relative: string) => boolean) | undefined,
 ): void {
   const locator = reference.locator.split('#')[0]?.trim() ?? ''
-  if (reference.kind === 'project_doc' && (!locator || !projectDocExists?.(locator))) {
+  if (reference.kind === 'project_doc' && (!locator || projectDocExists?.(locator) !== true)) {
     throw new MalformedError(
       `查证依据 ${reference.id} 引用的项目文档不存在或不可读：${reference.locator}`,
     )

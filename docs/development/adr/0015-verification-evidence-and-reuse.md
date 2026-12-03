@@ -1,7 +1,7 @@
 # ADR 0015：验证阶段以逐项证据和报告绑定判定完成
 
 - 状态：已采纳（2026-11-26）
-- 依据：[产品方案 §10.3](../product/product.md#103-验收计划与模型评测)、[产品方案 §10.4](../product/product.md#104-正式回归库与用例有效性)、[架构 §4.2.3](../development/architecture.md)、[状态记录 §307](../../verification/status.md)
+- 依据：[产品方案 §10.3](../../product/product.md#103-验收计划与模型评测)、[产品方案 §10.4](../../product/product.md#104-正式回归库与用例有效性)、[架构 §4.2.3](../architecture.md)、[状态记录 §307](../../verification/status.md)
 
 ## 背景
 

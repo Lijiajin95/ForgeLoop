@@ -257,8 +257,8 @@ export class Coordinator {
     return Math.max(5, Math.min(15, this.pollSeconds)) * 1000
   }
 
-  async runWatchdog(now = new Date(this.now()).toISOString()): Promise<number> {
-    if (this.stopped) return 0
+  runWatchdog(now = new Date(this.now()).toISOString()): Promise<number> {
+    if (this.stopped) return Promise.resolve(0)
     const cutoff = new Date(
       Date.parse(now) - staleActionMs(this.runtime.config.agent.maxTurnSeconds),
     ).toISOString()
@@ -289,7 +289,7 @@ export class Coordinator {
       this.logger.error(`[forgeloop] 看门狗收口 ${closed} 个无进展动作`, {
         event: 'coordinator.watchdog',
       })
-    return closed
+    return Promise.resolve(closed)
   }
 
   private async runOnce(): Promise<void> {

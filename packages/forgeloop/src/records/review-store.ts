@@ -11,16 +11,16 @@ function parseChecks(raw: string): ReviewCheckResult[] {
   for (const item of data) {
     const record = asRecord(item)
     if (!record) continue
-    const check = REVIEW_CHECKS.find((candidate) => candidate === record.check)
+    const check = REVIEW_CHECKS.find((candidate) => candidate === record['check'])
     const status =
-      record.status === 'pass' || record.status === 'fail' || record.status === 'na'
-        ? record.status
+      record['status'] === 'pass' || record['status'] === 'fail' || record['status'] === 'na'
+        ? record['status']
         : undefined
     if (!check || !status) continue
     checks.push({
       check,
       status,
-      detail: typeof record.detail === 'string' ? record.detail : '',
+      detail: typeof record['detail'] === 'string' ? record['detail'] : '',
     })
   }
   return checks

@@ -105,7 +105,7 @@ export class WorkspaceTenants {
 
   async forSession(sessionId: string): Promise<Tenant | undefined> {
     const cwd = await this.options.sessionCwd(sessionId)
-    if (!cwd) {
+    if (cwd === undefined || cwd === '') {
       this.options.log?.(`[forgeloop] 会话 ${sessionId} 没有可用的 header 目录，无法绑定工作区`)
       return undefined
     }

@@ -30,7 +30,7 @@ import {
   workLimitSeconds,
   type WorkLimit,
 } from '../domain/budget.js'
-import type { AdmissionBasis, AdmissionDecision } from '../domain/admission.js'
+import type { AdmissionDecision } from '../domain/admission.js'
 import { ANALYSIS_PENDING, requirementStatusOf } from '../domain/status.js'
 
 export type { CommitmentResolutionRecord, CustomerDecisionRecord } from './commitment-store.js'
@@ -63,7 +63,15 @@ import type {
   BudgetExtensionRecord,
 } from './rows.js'
 
-import { businessReviewRow, failureStageOf, num, taskRunStateOf, text, type Row } from './rows.js'
+import {
+  admissionFromRow,
+  businessReviewRow,
+  failureStageOf,
+  num,
+  taskRunStateOf,
+  text,
+  type Row,
+} from './rows.js'
 
 export type {
   RequirementEvidence,
@@ -275,11 +283,12 @@ export class Repository extends DevSessionStore {
   }
 
   listRequirements(project?: string): Requirement[] {
-    const rows = project
-      ? this.db.handle
-          .prepare('SELECT req_id FROM requirements WHERE project = ? ORDER BY created_at DESC')
-          .all(project)
-      : this.db.prepare('SELECT req_id FROM requirements ORDER BY created_at DESC').all()
+    const rows =
+      project !== undefined && project !== ''
+        ? this.db.handle
+            .prepare('SELECT req_id FROM requirements WHERE project = ? ORDER BY created_at DESC')
+            .all(project)
+        : this.db.prepare('SELECT req_id FROM requirements ORDER BY created_at DESC').all()
     return rows
       .map((row) => this.getRequirement(text(row, 'req_id')))
       .filter((requirement): requirement is Requirement => requirement !== null)
@@ -1489,46 +1498,49 @@ export class Repository extends DevSessionStore {
   }
 
   pendingRequests(project?: string): ServiceRequestRecord[] {
-    const rows = project
-      ? this.db.handle
-          .prepare(
-            "SELECT * FROM service_requests WHERE state = 'pending' AND project = ? ORDER BY created_at",
-          )
-          .all(project)
-      : this.db.handle
-          .prepare("SELECT * FROM service_requests WHERE state = 'pending' ORDER BY created_at")
-          .all()
+    const rows =
+      project !== undefined && project !== ''
+        ? this.db.handle
+            .prepare(
+              "SELECT * FROM service_requests WHERE state = 'pending' AND project = ? ORDER BY created_at",
+            )
+            .all(project)
+        : this.db.handle
+            .prepare("SELECT * FROM service_requests WHERE state = 'pending' ORDER BY created_at")
+            .all()
     return rows.map(requestFromRow)
   }
 
   activeRequests(project?: string): ServiceRequestRecord[] {
-    const rows = project
-      ? this.db.handle
-          .prepare(
-            "SELECT * FROM service_requests WHERE state IN ('pending', 'claimed') AND project = ? ORDER BY created_at",
-          )
-          .all(project)
-      : this.db.handle
-          .prepare(
-            "SELECT * FROM service_requests WHERE state IN ('pending', 'claimed') ORDER BY created_at",
-          )
-          .all()
+    const rows =
+      project !== undefined && project !== ''
+        ? this.db.handle
+            .prepare(
+              "SELECT * FROM service_requests WHERE state IN ('pending', 'claimed') AND project = ? ORDER BY created_at",
+            )
+            .all(project)
+        : this.db.handle
+            .prepare(
+              "SELECT * FROM service_requests WHERE state IN ('pending', 'claimed') ORDER BY created_at",
+            )
+            .all()
     return rows.map(requestFromRow)
   }
 
   claimNextRequest(owner: string, now: string, project?: string): ServiceRequestRecord | null {
     return this.db.transaction(() => {
-      const candidate = project
-        ? this.db.handle
-            .prepare(
-              "SELECT request_id FROM service_requests WHERE state = 'pending' AND project = ? ORDER BY created_at LIMIT 1",
-            )
-            .get(project)
-        : this.db.handle
-            .prepare(
-              "SELECT request_id FROM service_requests WHERE state = 'pending' ORDER BY created_at LIMIT 1",
-            )
-            .get()
+      const candidate =
+        project !== undefined && project !== ''
+          ? this.db.handle
+              .prepare(
+                "SELECT request_id FROM service_requests WHERE state = 'pending' AND project = ? ORDER BY created_at LIMIT 1",
+              )
+              .get(project)
+          : this.db.handle
+              .prepare(
+                "SELECT request_id FROM service_requests WHERE state = 'pending' ORDER BY created_at LIMIT 1",
+              )
+              .get()
       if (!candidate) return null
       const requestId = text(candidate, 'request_id')
       const result = this.db.handle
@@ -1994,24 +2006,8 @@ function actionFromRow(row: Row): ActionRecord {
     startedAt: text(row, 'started_at'),
     finishedAt: text(row, 'finished_at'),
     detail: text(row, 'detail'),
-    pid: row.pid === null || row.pid === undefined ? null : num(row, 'pid'),
+    pid: row['pid'] === null || row['pid'] === undefined ? null : num(row, 'pid'),
     heartbeatAt: text(row, 'heartbeat_at'),
-  }
-}
-
-function admissionFromRow(row: Row): AdmissionRecord {
-  const decision = text(row, 'decision') === 'admit' ? 'admit' : 'block'
-  return {
-    admissionId: text(row, 'admission_id'),
-    requirementId: text(row, 'req_id'),
-    requirementVersion: num(row, 'requirement_version'),
-    decision,
-    code: text(row, 'code'),
-    reason: text(row, 'reason'),
-    basis: JSON.parse(text(row, 'basis_json')) as AdmissionBasis,
-    policyVersion: text(row, 'policy_version'),
-    decidedBy: text(row, 'decided_by'),
-    createdAt: text(row, 'created_at'),
   }
 }
 
@@ -2104,40 +2100,40 @@ function planFromPayload(
   context: { requirementId: string; taskPlanId: string; planVersion: number; createdAt: string },
 ): TaskPlan {
   const data = asRecord(payload) ?? {}
-  const rawTasks = Array.isArray(data.tasks) ? data.tasks : []
-  const rawSolution = asRecord(data.technical_solution)
+  const rawTasks = Array.isArray(data['tasks']) ? data['tasks'] : []
+  const rawSolution = asRecord(data['technical_solution'])
   const technicalSolution =
     rawSolution === undefined
       ? undefined
       : {
-          summary: textValue(rawSolution.summary),
-          approach: stringArray(rawSolution.approach),
-          risks: stringArray(rawSolution.risks),
+          summary: textValue(rawSolution['summary']),
+          approach: stringArray(rawSolution['approach']),
+          risks: stringArray(rawSolution['risks']),
         }
   return {
     taskPlanId: context.taskPlanId,
     requirementId: context.requirementId,
-    project: textValue(data.project),
+    project: textValue(data['project']),
     planVersion: context.planVersion,
-    requirementVersion: Number(data.requirement_version ?? 1),
+    requirementVersion: Number(data['requirement_version'] ?? 1),
     ...(technicalSolution === undefined ? {} : { technicalSolution }),
     createdAt: context.createdAt,
     tasks: rawTasks.map((raw) => {
       const task = asRecord(raw) ?? {}
-      const limits = asRecord(task.limits) ?? {}
+      const limits = asRecord(task['limits']) ?? {}
       return {
-        taskId: textValue(task.task_id),
-        goal: textValue(task.goal),
-        files: stringArray(task.files),
-        acceptance: textValue(task.acceptance),
-        testCommand: stringArray(task.test_command),
-        dependsOn: stringArray(task.depends_on),
+        taskId: textValue(task['task_id']),
+        goal: textValue(task['goal']),
+        files: stringArray(task['files']),
+        acceptance: textValue(task['acceptance']),
+        testCommand: stringArray(task['test_command']),
+        dependsOn: stringArray(task['depends_on']),
         limits: {
-          limitSeconds: Number(limits.limit_seconds ?? -1),
-          maxFailureRounds: Number(limits.max_failure_rounds ?? -1),
+          limitSeconds: Number(limits['limit_seconds'] ?? -1),
+          maxFailureRounds: Number(limits['max_failure_rounds'] ?? -1),
         },
-        authorizationSource: textValue(task.authorization_source),
-        ...(Array.isArray(task.covers) ? { covers: stringArray(task.covers) } : {}),
+        authorizationSource: textValue(task['authorization_source']),
+        ...(Array.isArray(task['covers']) ? { covers: stringArray(task['covers']) } : {}),
       }
     }),
   }

@@ -78,19 +78,19 @@ import { parseVerificationReport } from '../domain/verification.js'
 function commandEvidence(raw: unknown): IssueCommandEvidence | null {
   const item = asRecord(raw)
   if (!item) return null
-  const label = typeof item.label === 'string' ? item.label : ''
+  const label = typeof item['label'] === 'string' ? item['label'] : ''
   if (!label) return null
   return {
     label,
-    argv: Array.isArray(item.argv)
-      ? item.argv.filter((value): value is string => typeof value === 'string')
+    argv: Array.isArray(item['argv'])
+      ? item['argv'].filter((value): value is string => typeof value === 'string')
       : [],
-    exitCode: typeof item.exitCode === 'number' ? item.exitCode : null,
-    timedOut: item.timedOut === true,
-    aborted: item.aborted === true,
-    logPath: typeof item.logPath === 'string' ? item.logPath : '',
-    logSha256: typeof item.logSha256 === 'string' ? item.logSha256 : '',
-    durationMs: typeof item.durationMs === 'number' ? item.durationMs : 0,
+    exitCode: typeof item['exitCode'] === 'number' ? item['exitCode'] : null,
+    timedOut: item['timedOut'] === true,
+    aborted: item['aborted'] === true,
+    logPath: typeof item['logPath'] === 'string' ? item['logPath'] : '',
+    logSha256: typeof item['logSha256'] === 'string' ? item['logSha256'] : '',
+    durationMs: typeof item['durationMs'] === 'number' ? item['durationMs'] : 0,
   }
 }
 
@@ -124,27 +124,27 @@ export class AdvancePipeline {
   constructor(private readonly deps: AdvancePipelineDeps) {}
 
   injectCandidateFault(reqId: string, planVersion: number, workspace: string): void {
-    const raw = process.env.FORGELOOP_FAULT_INJECT?.trim()
-    if (!raw) return
+    const raw = process.env['FORGELOOP_FAULT_INJECT']?.trim()
+    if (raw === undefined || raw === '') return
     const dir = candidatesDir(this.deps.config, reqId, planVersion)
     const marker = join(dir, 'fault-injection.json')
     if (existsSync(marker)) return
     const spec = parseJsonObject(raw)
-    if (typeof spec.file !== 'string' || spec.file.trim() === '') {
+    if (typeof spec['file'] !== 'string' || spec['file'].trim() === '') {
       throw new RuleViolationError('FORGELOOP_FAULT_INJECT 需要 file')
     }
     const root = resolve(workspace)
-    const target = resolve(root, spec.file)
+    const target = resolve(root, spec['file'])
     if (target !== root && !target.startsWith(`${root}${sep}`)) {
       throw new RuleViolationError('FORGELOOP_FAULT_INJECT 只能写需求工作区')
     }
-    if (!existsSync(target)) throw new RuleViolationError(`故障注入目标不存在：${spec.file}`)
+    if (!existsSync(target)) throw new RuleViolationError(`故障注入目标不存在：${spec['file']}`)
     const before = readFileSync(target, 'utf8')
     let after = before
-    if (typeof spec.replaceFrom === 'string' && typeof spec.replaceTo === 'string') {
-      after = after.replace(spec.replaceFrom, spec.replaceTo)
+    if (typeof spec['replaceFrom'] === 'string' && typeof spec['replaceTo'] === 'string') {
+      after = after.replace(spec['replaceFrom'], spec['replaceTo'])
     }
-    if (typeof spec.append === 'string') after += spec.append
+    if (typeof spec['append'] === 'string') after += spec['append']
     if (after === before) throw new RuleViolationError('故障注入没有改变工作区内容')
     writeFileSync(target, after, 'utf8')
     mkdirSync(dir, { recursive: true })
@@ -155,7 +155,7 @@ export class AdvancePipeline {
           kind: 'isolated-fault-injection',
           reqId,
           planVersion,
-          file: spec.file,
+          file: spec['file'],
           beforeSha256: sha256OfText(before),
           afterSha256: sha256OfText(after),
           at: this.deps.now(),
@@ -267,7 +267,7 @@ export class AdvancePipeline {
     requirementTitle: string
   }): Promise<{ ok: true; commitSha: string } | { ok: false; detail: string }> {
     const inactive = this.inactiveReason(input.reqId)
-    if (inactive) return { ok: false, detail: inactive }
+    if (inactive !== null) return { ok: false, detail: inactive }
     if (!this.deps.config.autonomy.allowCodeCommit) {
       return { ok: false, detail: '系统授权不允许代码提交；等待所有者授权' }
     }
@@ -359,7 +359,7 @@ export class AdvancePipeline {
         ? [...input.blocking]
         : ['独立测试判定为阻断，但测试报告没有给出具体阻断项']
     const commands = this.issueCommands(input.verification.reportJson)
-    let verificationSummary = ''
+    let verificationSummary: string
     try {
       verificationSummary = parseVerificationReport(input.verification.reportJson).summary
     } catch {
@@ -426,7 +426,7 @@ export class AdvancePipeline {
       return []
     }
     if (typeof data !== 'object' || data === null) return []
-    const commands = asRecord(data)?.commands
+    const commands = asRecord(data)?.['commands']
     if (!Array.isArray(commands)) return []
     const collected: IssueCommandEvidence[] = []
     for (const raw of commands) {
@@ -448,7 +448,7 @@ export class AdvancePipeline {
     round: number
   }): Promise<{ ok: true } | { ok: false; reason: string }> {
     const inactive = this.inactiveReason(input.reqId)
-    if (inactive) return { ok: false, reason: inactive }
+    if (inactive !== null) return { ok: false, reason: inactive }
     const reportDir = join(
       verificationDir(
         this.deps.config,
@@ -829,11 +829,11 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     return path
   }
 
-  private async requestDevClarification(input: {
+  private requestDevClarification(input: {
     reqId: string
     requirement: Requirement
     clarification: { question: string; context: string }
-  }): Promise<{ state: 'failed'; detail: string }> {
+  }): { state: 'failed'; detail: string } {
     const versions = input.requirement.versions
     const latest = versions[versions.length - 1]
     this.deps.repo.appendVersion({
@@ -929,7 +929,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         }
       }
       const inactive = this.inactiveReason(reqId)
-      if (inactive) return { state: 'failed', detail: inactive }
+      if (inactive !== null) return { state: 'failed', detail: inactive }
       this.deps.repo.setStatus(
         reqId,
         VERIFYING,
@@ -947,7 +947,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         verification: verificationSession,
       })
       const afterVerifyInactive = this.inactiveReason(reqId)
-      if (afterVerifyInactive) return { state: 'failed', detail: afterVerifyInactive }
+      if (afterVerifyInactive !== null) return { state: 'failed', detail: afterVerifyInactive }
       if (verification.verification === null && verification.state === 'block') {
         return this.recordVerificationPrepFailure(reqId, verification.detail)
       }
@@ -1169,7 +1169,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     })
     if (!developed.ok) {
       if (developed.clarification) {
-        return await this.requestDevClarification({
+        return this.requestDevClarification({
           reqId,
           requirement,
           clarification: developed.clarification,

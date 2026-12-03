@@ -1,0 +1,634 @@
+declare namespace ReliabilityContract {
+  type ReliabilityWindow = string
+
+  interface ReliabilityWindowRange {
+    readonly from: Date | null
+    readonly to: Date
+  }
+
+  interface ReliabilityRate {
+    readonly pass: number
+    readonly total: number
+    readonly rate: number | null
+  }
+
+  interface VerificationFact {
+    readonly reqId: string
+    readonly verdict: 'pass' | 'block'
+    readonly verifiedAt: string
+  }
+
+  interface ReviewFact {
+    readonly reqId: string
+    readonly verdict: 'pass' | 'block'
+    readonly reviewedAt: string
+  }
+
+  interface DeploymentFact {
+    readonly reqId: string
+    readonly state: string
+    readonly recordedAt: string
+    readonly checks: readonly unknown[]
+  }
+
+  interface FailureRoundFact {
+    readonly reqId: string
+    readonly stage: string
+    readonly occurredAt: string
+  }
+
+  interface TaskRunFact {
+    readonly reqId: string
+    readonly state: string
+  }
+
+  interface OpsEventFact {
+    readonly eventId: string
+    readonly state: string
+    readonly title: string
+    readonly openedAt: string
+    readonly recoveredAt: string
+    /** 可选：老记录或测试夹具没有该字段时按空串处理。 */
+    readonly closedAt?: string
+    readonly updatedAt?: string
+  }
+
+  interface CandidateBuildFact {
+    readonly reqId: string
+    readonly builtAt: string
+  }
+
+  type FailureStageName = string
+
+  interface FailureSummary {
+    readonly total: number
+    readonly requirements: number
+    readonly perRequirement: number | null
+    readonly byStage: Record<FailureStageName, number>
+  }
+
+  interface TaskRunSummary {
+    readonly total: number
+    readonly delivered: number
+    readonly failed: number
+    readonly blocked: number
+    readonly awaitingUser: number
+    readonly running: number
+  }
+
+  interface OpsRecoverySummary {
+    readonly opened: number
+    readonly closed: number
+    readonly recovered: number
+    readonly mttrSeconds: number | null
+  }
+
+  interface DeploymentFailure {
+    readonly checkId: string
+    readonly count: number
+  }
+
+  interface WeeklyReliability {
+    readonly weekStart: string
+    readonly verificationPass: number
+    readonly verificationBlock: number
+    readonly failureRounds: number
+    readonly deploymentsVerified: number
+    readonly deploymentsFailed: number
+  }
+
+  interface SnapshotStaleness {
+    readonly stale: boolean
+    readonly reasons: readonly string[]
+    readonly ageSeconds: number | null
+  }
+
+  interface ReliabilityGate {
+    readonly id: string
+    readonly label: string
+    readonly status: 'pass' | 'fail' | 'skipped' | 'not_run'
+    readonly command: string
+    readonly measured: number | null
+    readonly unit: string
+    readonly threshold: number | null
+    readonly durationMs: number | null
+    readonly at: string
+  }
+
+  interface ReliabilityTests {
+    readonly files: number | null
+    readonly total: number | null
+    readonly passed: number | null
+    readonly failed: number | null
+    readonly skipped: number | null
+    readonly durationMs: number | null
+  }
+
+  interface CoveragePercentages {
+    readonly lines: number | null
+    readonly statements: number | null
+    readonly functions: number | null
+    readonly branches: number | null
+  }
+
+  interface CoverageFile extends CoveragePercentages {
+    readonly path: string
+  }
+
+  interface ReliabilityCoverage extends CoveragePercentages {
+    readonly thresholds: {
+      readonly lines: number
+      readonly statements: number
+      readonly functions: number
+      readonly branches: number
+    }
+    readonly files: readonly CoverageFile[]
+  }
+
+  interface KeyCoverageFile extends CoveragePercentages {
+    readonly path: string
+    readonly present: boolean
+    readonly thresholds: {
+      readonly lines: number
+      readonly functions: number
+      readonly branches: number
+    }
+    readonly passed: boolean
+  }
+
+  interface KeyCoverageSummary {
+    readonly total: number
+    readonly passed: number
+    readonly files: readonly KeyCoverageFile[]
+  }
+
+  interface ReliabilityMutation {
+    readonly score: number | null
+    readonly killed: number
+    readonly survived: number
+    readonly timeout: number
+    readonly noCoverage: number
+    readonly thresholds: { readonly break: number; readonly low: number; readonly high: number }
+  }
+
+  interface ReliabilityBudgets {
+    readonly assertions: { readonly current: number; readonly baseline: number }
+    readonly tokens: {
+      readonly fileLimit: number
+      readonly overLimit: number
+      readonly maxFile: string
+      readonly maxTokens: number | null
+    }
+  }
+
+  interface ReliabilitySnapshot {
+    readonly schemaVersion: 1
+    readonly project: string
+    readonly generatedAt: string
+    readonly git: { readonly head: string; readonly branch: string; readonly dirty: boolean }
+    readonly package: { readonly name: string; readonly version: string }
+    readonly gates: readonly ReliabilityGate[]
+    readonly tests: ReliabilityTests | null
+    readonly coverage: ReliabilityCoverage | null
+    readonly mutation: ReliabilityMutation | null
+    readonly budgets: ReliabilityBudgets | null
+    readonly suppressions: number
+    readonly architecture?: SnapshotArchitecture | null
+    readonly artifacts: Readonly<Record<string, string>>
+  }
+
+  interface ReliabilitySamplePayload {
+    readonly asOf: string
+    readonly commit: string
+    readonly verification: ReliabilityRate
+    readonly firstPassVerification: ReliabilityRate
+    readonly businessReview: ReliabilityRate
+    readonly deployment: ReliabilityRate
+    readonly failureRounds: { readonly total: number; readonly requirements: number }
+    readonly tasks: TaskRunSummary
+    readonly ops: {
+      readonly opened: number
+      readonly closed: number
+      readonly recovered: number
+      readonly unresolved: number
+      readonly mttrSeconds: number | null
+    }
+    readonly candidateBuilds: number
+    readonly deploymentIntents: {
+      readonly verified: number
+      readonly failed: number
+      readonly rolledBack: number
+      readonly pending: number
+    }
+  }
+
+  interface ReliabilitySample extends ReliabilitySamplePayload {
+    readonly sampleId: number
+    readonly project: string
+    readonly sampledAt: string
+    readonly revision: string
+  }
+
+  interface SnapshotArchitecture {
+    readonly modules: number
+    readonly layers: number
+    readonly localEdges: number
+    readonly crossLayerEdges: number
+    readonly crossLayerRatio: number
+  }
+
+  interface SnapshotHistoryPoint {
+    readonly schemaVersion: number
+    readonly generatedAt: string
+    readonly commit: string
+    readonly branch: string
+    readonly dirty: boolean
+    readonly gates: {
+      readonly pass: number
+      readonly fail: number
+      readonly skipped: number
+      readonly notRun: number
+    }
+    readonly tests: {
+      readonly passed: number | null
+      readonly total: number | null
+      readonly failed: number | null
+      readonly skipped: number | null
+      readonly durationMs: number | null
+    } | null
+    readonly coverage: {
+      readonly lines: number | null
+      readonly functions: number | null
+      readonly branches: number | null
+    } | null
+    readonly mutation: { readonly score: number | null } | null
+    readonly architecture: SnapshotArchitecture | null
+    readonly gateDurationMs: number | null
+    readonly budgets: {
+      readonly assertionsCurrent: number
+      readonly assertionsBaseline: number
+      readonly tokensOverLimit: number
+    } | null
+  }
+
+  type DevMetricState = 'measured' | 'no-sample' | 'not-run' | 'stale' | 'incomparable'
+
+  interface DevMetricWindow {
+    readonly key: string
+    readonly from: string | null
+    readonly to: string
+  }
+
+  interface RatioValue {
+    readonly state: DevMetricState
+    readonly numerator: number
+    readonly denominator: number
+    readonly value: number | null
+  }
+
+  interface QuantileValue {
+    readonly state: DevMetricState
+    readonly samples: number
+    readonly p50Minutes: number | null
+    readonly p90Minutes: number | null
+  }
+
+  interface DevWaitFact {
+    readonly reqId: string
+    readonly waitedMinutes: number
+    readonly blockedReason: string
+    readonly status: string
+  }
+
+  interface DevAdmissionFact {
+    readonly reqId: string
+    readonly requirementVersion: number
+    readonly at: string
+  }
+
+  interface DevBindingFact {
+    readonly reqId: string
+    readonly requirementVersion: number
+    readonly at: string
+  }
+
+  interface DevCandidateFact {
+    readonly reqId: string
+    readonly planVersion: number
+    readonly candidateVersion: number
+    readonly candidateSha256: string
+    readonly requirementVersion: number
+    readonly at: string
+  }
+
+  interface DevCommitFact {
+    readonly reqId: string
+    readonly planVersion: number
+    readonly candidateSha256: string
+    readonly at: string
+  }
+
+  interface DevAttemptFact {
+    readonly reqId: string
+    readonly requirementVersion: number
+    readonly candidateSha256: string
+    readonly attemptNumber: number
+    readonly verdict: 'pass' | 'block'
+    readonly failureKind: string
+    readonly at: string
+  }
+
+  interface DevInterventionFact {
+    readonly reqId: string
+    readonly startedAt: string
+    readonly endedAt: string | null
+    readonly actor: string
+  }
+
+  interface DevRequirementFact {
+    readonly reqId: string
+    readonly status: string
+    readonly blockedReason: string
+    readonly createdAt: string
+  }
+
+  interface DevMetricFacts {
+    readonly admissions: readonly DevAdmissionFact[]
+    readonly bindings: readonly DevBindingFact[]
+    readonly candidates: readonly DevCandidateFact[]
+    readonly commits: readonly DevCommitFact[]
+    readonly attempts: readonly DevAttemptFact[]
+    readonly interventions: readonly DevInterventionFact[]
+    readonly requirements: readonly DevRequirementFact[]
+  }
+
+  interface DevStartupMetric {
+    readonly state: DevMetricState
+    readonly started: RatioValue
+    readonly waits: QuantileValue
+    readonly notStarted: readonly DevWaitFact[]
+  }
+
+  interface DevCommitMetric {
+    readonly state: DevMetricState
+    readonly completed: RatioValue
+    readonly cycle: QuantileValue
+    readonly pending: readonly DevWaitFact[]
+  }
+
+  interface DevFirstPassMetric {
+    readonly state: DevMetricState
+    readonly passed: RatioValue
+    readonly environmentBlocked: number
+    readonly noResult: number
+  }
+
+  interface DevManualMetric {
+    readonly state: DevMetricState
+    readonly rate: RatioValue
+    readonly minutes: number | null
+    readonly samples: number
+    readonly unknownDuration: number
+    readonly requirements: readonly {
+      readonly reqId: string
+      readonly minutes: number | null
+      readonly unknown: boolean
+    }[]
+  }
+
+  interface DevMetricsView {
+    readonly definitionVersion: number
+    readonly window: DevMetricWindow
+    readonly previous: DevMetricsView | null
+    readonly startup: DevStartupMetric
+    readonly commit: DevCommitMetric
+    readonly firstPass: DevFirstPassMetric
+    readonly manual: DevManualMetric
+  }
+
+  interface MetricsRequirement {
+    readonly reqId: string
+    readonly project: string
+    readonly acceptedAt: string
+    readonly status: string
+    readonly requirementVersion: number
+  }
+
+  interface MetricsDelivery {
+    readonly reqId: string
+    readonly requirementVersion: number
+    readonly availableAt: string
+  }
+
+  interface MetricsIntervention {
+    readonly reqId: string
+    readonly actor: string
+    readonly reason: string
+    readonly startedAt: string
+    readonly endedAt: string | null
+  }
+
+  interface RequirementStanding {
+    readonly reqId: string
+    readonly status: string
+    readonly waitedMinutes: number
+  }
+
+  interface DeliveryRateGroup {
+    readonly project: string
+    readonly acceptedDate: string
+    readonly cutoff: string
+    readonly accepted: number
+    readonly delivered: number
+    readonly rate: number
+    readonly undelivered: readonly RequirementStanding[]
+  }
+
+  interface DeliveredDuration {
+    readonly reqId: string
+    readonly minutes: number
+  }
+
+  interface DurationSummary {
+    readonly samples: number
+    readonly medianMinutes: number | null
+    readonly p90Minutes: number | null
+    readonly delivered: readonly DeliveredDuration[]
+    readonly pending: readonly RequirementStanding[]
+  }
+
+  interface RequirementInterventionSummary {
+    readonly reqId: string
+    readonly minutes: number | null
+    readonly unknown: boolean
+    readonly reasons: readonly string[]
+  }
+
+  interface InterventionSummary {
+    readonly requirements: readonly RequirementInterventionSummary[]
+    readonly totalRequirements: number
+    readonly totalMinutes: number
+    readonly unknownCount: number
+  }
+
+  interface DeliveryMetrics {
+    readonly cutoff: string
+    readonly groups: readonly DeliveryRateGroup[]
+    readonly durations: DurationSummary
+    readonly interventions: InterventionSummary
+  }
+
+  interface DeliveryMetricsInput {
+    readonly cutoff: string
+    readonly requirements: readonly MetricsRequirement[]
+    readonly deliveries: readonly MetricsDelivery[]
+    readonly interventions: readonly MetricsIntervention[]
+  }
+
+  interface ReliabilityRateView {
+    readonly pass: number
+    readonly total: number
+    readonly rate: number | null
+  }
+
+  interface ReliabilitySnapshotView {
+    readonly availability: 'fresh' | 'stale' | 'missing' | 'invalid'
+    readonly path: string
+    readonly generatedAt: string
+    readonly commit: string
+    readonly branch: string
+    readonly dirty: boolean
+    readonly behindCommits: number | null
+    readonly ageSeconds: number | null
+    readonly packageVersion: string
+    readonly gates: readonly ReliabilityGate[]
+    readonly tests: ReliabilityTests | null
+    readonly coverage: ReliabilityCoverage | null
+    readonly keyCoverage: KeyCoverageSummary | null
+    readonly mutation: ReliabilityMutation | null
+    readonly budgets: ReliabilityBudgets | null
+    readonly suppressions: number
+    readonly error: string
+    readonly warnings: readonly string[]
+  }
+
+  interface ReliabilityOpsView {
+    readonly opened: number
+    readonly closed: number
+    readonly recovered: number
+    readonly unresolved: number
+    readonly mttrSeconds: number | null
+  }
+
+  interface ReliabilityEventView {
+    readonly kind: 'verification' | 'deployment' | 'ops'
+    readonly at: string
+    readonly reqId: string
+    readonly title: string
+    readonly detail: string
+  }
+
+  interface ReliabilityRuntimeView {
+    readonly verification: ReliabilityRateView
+    readonly firstPassVerification: ReliabilityRateView
+    readonly businessReview: ReliabilityRateView
+    readonly deployment: ReliabilityRateView
+    readonly failureRounds: {
+      readonly total: number
+      readonly requirements: number
+      readonly perRequirement: number | null
+      readonly byStage: Record<string, number>
+    }
+    readonly tasks: {
+      readonly total: number
+      readonly delivered: number
+      readonly failed: number
+      readonly blocked: number
+      readonly awaitingUser: number
+      readonly running: number
+    }
+    readonly ops: ReliabilityOpsView
+    readonly candidateBuilds: number
+    readonly deploymentFailures: readonly { readonly checkId: string; readonly count: number }[]
+    readonly deploymentIntents: {
+      readonly verified: number
+      readonly failed: number
+      readonly rolledBack: number
+      readonly pending: number
+      readonly total: number
+      readonly rate: ReliabilityRate
+      readonly byState: Record<string, number>
+    }
+    readonly trend: readonly {
+      readonly weekStart: string
+      readonly verificationPass: number
+      readonly verificationBlock: number
+      readonly failureRounds: number
+      readonly deploymentsVerified: number
+      readonly deploymentsFailed: number
+    }[]
+    readonly recentEvents: readonly ReliabilityEventView[]
+  }
+
+  type ReliabilityRuntimeCore = Omit<ReliabilityRuntimeView, 'trend' | 'recentEvents'>
+
+  interface DispatchCount {
+    readonly key: string
+    readonly current: number | null
+    readonly previous: number | null
+  }
+
+  interface FailureStageCount {
+    readonly stage: string
+    readonly current: number
+    readonly previous: number
+  }
+
+  interface ReliabilityHistoryView {
+    readonly samples: readonly ReliabilitySample[]
+    readonly snapshots: readonly SnapshotHistoryPoint[]
+    readonly sampleLimit: number
+    readonly snapshotHistoryLimit: number
+  }
+
+  interface ReliabilityMeasurement {
+    readonly asOf: string
+    readonly commit: string
+    readonly branch: string
+    readonly source: 'snapshot' | 'current'
+  }
+
+  interface ReliabilityReportView {
+    readonly project: string
+    readonly generatedAt: string
+    readonly revision: string
+    readonly measurement: ReliabilityMeasurement
+    readonly window: {
+      readonly key: ReliabilityWindow
+      readonly from: string | null
+      readonly to: string
+    }
+    readonly snapshot: ReliabilitySnapshotView
+    readonly runtime: ReliabilityRuntimeView
+    readonly history: ReliabilityHistoryView
+    readonly dev: DevMetricsView
+    readonly delivery: DeliveryMetrics
+    readonly failureStages: readonly FailureStageCount[]
+    readonly dispatch: readonly DispatchCount[]
+    readonly scenarioCoverage: readonly DispatchCount[]
+    readonly warnings: readonly string[]
+  }
+
+  interface ReliabilityDashboardOptions {
+    readonly repository: unknown
+    readonly project: string
+    readonly projectPath: string
+    readonly now: () => Date
+    readonly currentHead?: () => Promise<string | null>
+    readonly snapshotPath?: string
+    readonly sampleLimit?: number
+    readonly snapshotHistoryLimit?: number
+    readonly minSampleIntervalMs?: number
+    readonly sampleHeartbeatMs?: number
+  }
+}

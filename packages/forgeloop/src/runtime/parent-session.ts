@@ -31,15 +31,16 @@ export function parseParentSessionId(source: string): string | undefined {
 export function parseSourceSessionId(source: string): string | undefined {
   const trimmed = source.trim()
   const direct = parseParentSessionId(trimmed)
-  if (direct) return direct
+  if (direct !== undefined && direct !== '') return direct
   const match = /^web-decision:([^:\s]+)(?::|$)/u.exec(trimmed)
-  if (match?.[1]) return match[1]
+  const webDecisionId = match?.[1]
+  if (webDecisionId !== undefined && webDecisionId !== '') return webDecisionId
   const tool = /^dsh-tool:(session-[^:\s]+)(?::|$)/u.exec(trimmed)
   return tool?.[1]
 }
 
 function serviceOf(ctx: AnyRecord, name: string): unknown {
-  const getter = ctx.get
+  const getter = ctx['get']
   if (typeof getter === 'function') return Reflect.apply(getter, ctx, [name])
   return ctx[name]
 }
@@ -85,7 +86,7 @@ async function observeParent(
   signal: AbortSignal,
 ): Promise<ObservationLike> {
   const query = asRecord(serviceOf(ctx, 'sessionQuery'))
-  const observe = query?.observeSession
+  const observe = query?.['observeSession']
   if (typeof observe !== 'function')
     return { available: false, header: undefined, preset: undefined, dispose: undefined }
   let observation: unknown
@@ -95,7 +96,7 @@ async function observeParent(
     return { available: true, header: undefined, preset: undefined, dispose: undefined }
   }
   const record = asRecord(observation)
-  const dispose = record?.dispose
+  const dispose = record?.['dispose']
   const ownedDispose =
     typeof dispose === 'function'
       ? async (): Promise<void> => {
@@ -106,18 +107,18 @@ async function observeParent(
           }
         }
       : undefined
-  const id = stringOf(asRecord(record?.header)?.id)
+  const id = stringOf(asRecord(record?.['header'])?.['id'])
   return {
     available: true,
     header: id === undefined ? undefined : { id },
-    preset: stringOf(asRecord(asRecord(record?.projections)?.values)?.agentPreset),
+    preset: stringOf(asRecord(asRecord(record?.['projections'])?.['values'])?.['agentPreset']),
     dispose: ownedDispose,
   }
 }
 
 function ownedHandle(value: unknown): { dispose(): Promise<void> } | undefined {
   const handle = asRecord(value)
-  const dispose = handle?.dispose
+  const dispose = handle?.['dispose']
   if (typeof dispose !== 'function') return undefined
   return {
     dispose: async () => {
@@ -130,7 +131,7 @@ function resumeSetup(
   presets: AnyRecord | undefined,
   presetId: string | undefined,
 ): ((agentCtx: AnyRecord) => Promise<void>) | undefined {
-  const mount = presets?.mount
+  const mount = presets?.['mount']
   if (presetId === undefined || typeof mount !== 'function') return undefined
   return async (agentCtx: AnyRecord): Promise<void> => {
     await Reflect.apply(mount, presets, [agentCtx, presetId])
@@ -158,7 +159,7 @@ async function resumeParent(agents: AnyRecord, input: ResumeInput): Promise<unkn
     }, timeoutMs)
     timer.unref()
   })
-  const resume = agents.resume
+  const resume = agents['resume']
   if (typeof resume !== 'function') {
     throw new ParentSessionError('parent_unavailable', '宿主没有 agents.resume，无法恢复父会话')
   }
@@ -182,7 +183,7 @@ function permissionService(
   ctx: AnyRecord,
 ): { set(session: unknown, preset: string): void } | undefined {
   const service = asRecord(serviceOf(ctx, 'permissionPresets'))
-  const set = service?.set
+  const set = service?.['set']
   if (typeof set !== 'function') return undefined
   return {
     set: (session, preset) => {
@@ -192,9 +193,9 @@ function permissionService(
 }
 
 function failureReason(record: AnyRecord | undefined): string {
-  const failure = asRecord(record?.error)
-  if (typeof failure?.message === 'string') return failure.message
-  if (typeof failure?.code === 'string') return failure.code
+  const failure = asRecord(record?.['error'])
+  if (typeof failure?.['message'] === 'string') return failure['message']
+  if (typeof failure?.['code'] === 'string') return failure['code']
   return '宿主未返回 Agent'
 }
 
@@ -226,10 +227,12 @@ export class ParentSessions {
     const explicit = request.parentSessionId?.trim()
     const sourceSessionId =
       request.source === undefined ? undefined : parseSourceSessionId(request.source)
-    const known = explicit || sourceSessionId
-    if (known) return await this.resolveExisting(known, request.signal, true)
+    const known = explicit !== undefined && explicit !== '' ? explicit : sourceSessionId
+    if (known !== undefined && known !== '') {
+      return await this.resolveExisting(known, request.signal, true)
+    }
     const workKey = request.workKey?.trim()
-    if (!workKey) {
+    if (workKey === undefined || workKey === '') {
       throw new ParentSessionError(
         'parent_missing',
         '这项工作没有可定位的发起会话，也没有工作键；拒绝创建无法归属的顶层角色会话',
@@ -247,14 +250,14 @@ export class ParentSessions {
       throw new ParentSessionError('parent_missing', '父会话身份为空')
     }
     const agents = asRecord(serviceOf(this.ctx, 'agents'))
-    if (!agents || typeof agents.get !== 'function') {
+    if (!agents || typeof agents['get'] !== 'function') {
       throw new ParentSessionError('parent_unavailable', '宿主没有 agents 服务，无法解析父会话')
     }
-    const live: unknown = Reflect.apply(agents.get, agents, [sessionId])
+    const live: unknown = Reflect.apply(agents['get'], agents, [sessionId])
     if (live !== undefined && live !== null) return { sessionId, agent: live }
 
     const controller = asRecord(serviceOf(this.ctx, 'sessionController'))
-    if (typeof controller?.resolveAgent === 'function') {
+    if (typeof controller?.['resolveAgent'] === 'function') {
       return await this.resolveViaController(controller, sessionId)
     }
     return await this.resolveViaResume(agents, sessionId, signal, allowUnobservedResume)
@@ -264,7 +267,7 @@ export class ParentSessions {
     controller: AnyRecord,
     sessionId: string,
   ): Promise<ResolvedParent> {
-    const resolveAgent = controller.resolveAgent
+    const resolveAgent = controller['resolveAgent']
     if (typeof resolveAgent !== 'function') {
       throw new ParentSessionError('parent_unavailable', '宿主没有 sessionController.resolveAgent')
     }
@@ -278,7 +281,7 @@ export class ParentSessions {
       )
     }
     const record = asRecord(resolved)
-    const agent = record?.agent
+    const agent = record?.['agent']
     if (agent !== undefined && agent !== null) return { sessionId, agent }
     throw new ParentSessionError(
       'parent_unavailable',
@@ -310,7 +313,7 @@ export class ParentSessions {
           `父会话 ${sessionId} 不存在或无法观察；保留请求等待恢复或重试`,
         )
       }
-      if (typeof agents.resume !== 'function') {
+      if (typeof agents['resume'] !== 'function') {
         throw new ParentSessionError(
           'parent_unavailable',
           `父会话 ${sessionId} 当前没有活 Agent，且宿主不支持 agents.resume；保留请求等待重试`,
@@ -323,7 +326,7 @@ export class ParentSessions {
         timeoutMs: this.timeoutMs,
         setup: resumeSetup(presets, observed.preset),
       })
-      const agent = asRecord(handle)?.agent
+      const agent = asRecord(handle)?.['agent']
       if (agent === undefined || agent === null) {
         throw new ParentSessionError(
           'parent_unavailable',
@@ -407,7 +410,7 @@ export class ParentSessions {
 
   private async createRoot(sessionId: string, cwd: string): Promise<ResolvedParent> {
     const agents = asRecord(serviceOf(this.ctx, 'agents'))
-    const create = agents?.create
+    const create = agents?.['create']
     if (!agents || typeof create !== 'function') {
       throw new ParentSessionError(
         'parent_unavailable',
@@ -433,14 +436,14 @@ export class ParentSessions {
       )
     }
     const record = asRecord(handle)
-    const agent = record?.agent
+    const agent = record?.['agent']
     if (agent === undefined || agent === null) {
       throw new ParentSessionError(
         'parent_unavailable',
         `宿主建立父会话 ${sessionId} 后没有返回 Agent`,
       )
     }
-    const session = asRecord(asRecord(agent)?.session)
+    const session = asRecord(asRecord(agent)?.['session'])
     try {
       permissionService(this.ctx)?.set(session, 'workspace-write')
     } catch (error) {

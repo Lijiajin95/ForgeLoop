@@ -80,20 +80,20 @@ function parseIssue(value: unknown, index: number): MonitorIssue {
   if (diagnosis.facts.length > MONITOR_MAX_FACTS) {
     throw new MalformedError(`主动监控报告的问题[${index}]事实超过 ${MONITOR_MAX_FACTS} 条`)
   }
-  const severity = parseSeverity(data.severity, `主动监控报告的问题[${index}]`)
+  const severity = parseSeverity(data['severity'], `主动监控报告的问题[${index}]`)
   let alert = severity !== 'minor'
-  if (data.alert !== undefined) {
-    if (typeof data.alert !== 'boolean') {
+  if (data['alert'] !== undefined) {
+    if (typeof data['alert'] !== 'boolean') {
       throw new MalformedError(`主动监控报告的问题[${index}] alert 必须是布尔值`)
     }
-    alert = data.alert
+    alert = data['alert']
   }
   return {
     ...diagnosis,
-    key: parseKey(data.key, `主动监控报告的问题[${index}] key`),
-    resourceId: requiredText(data.resource_id, `主动监控报告的问题[${index}] resource_id`),
+    key: parseKey(data['key'], `主动监控报告的问题[${index}] key`),
+    resourceId: requiredText(data['resource_id'], `主动监控报告的问题[${index}] resource_id`),
     severity,
-    title: boundedText(data.title, `主动监控报告的问题[${index}]标题`, MONITOR_MAX_TITLE),
+    title: boundedText(data['title'], `主动监控报告的问题[${index}]标题`, MONITOR_MAX_TITLE),
     alert,
   }
 }
@@ -104,10 +104,10 @@ export function parseMonitorReport(text: string): MonitorReport {
     throw new MalformedError('主动监控报告必须是 JSON 对象')
   }
   const data = asRecord(payload) ?? {}
-  const status = parseStatus(data.status)
-  const summary = boundedText(data.summary, '主动监控报告的摘要', MONITOR_MAX_SUMMARY)
-  if (!Array.isArray(data.issues)) throw new MalformedError('主动监控报告的 issues 必须是数组')
-  const issues = data.issues.map((item, index) => parseIssue(item, index))
+  const status = parseStatus(data['status'])
+  const summary = boundedText(data['summary'], '主动监控报告的摘要', MONITOR_MAX_SUMMARY)
+  if (!Array.isArray(data['issues'])) throw new MalformedError('主动监控报告的 issues 必须是数组')
+  const issues = data['issues'].map((item, index) => parseIssue(item, index))
   if (issues.length > MONITOR_MAX_ISSUES) {
     throw new MalformedError(`主动监控报告的问题超过 ${MONITOR_MAX_ISSUES} 条`)
   }

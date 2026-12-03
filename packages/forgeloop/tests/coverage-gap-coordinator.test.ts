@@ -460,6 +460,10 @@ describe('plugin entry wiring gaps', () => {
     })
     await waitFor(() => withoutEffect.cleanups.length >= 1)
 
+    expect(hosted.tools.length).toBeGreaterThan(0)
+    expect(withoutEffect.tools.length).toBeGreaterThan(0)
+    expect(hosted.cleanups.length).toBeGreaterThan(0)
+    expect(typeof hosted.cleanups[0]).toBe('function')
     for (const cleanup of [...hosted.cleanups, ...withoutEffect.cleanups].reverse()) {
       await cleanup()
     }
@@ -476,6 +480,8 @@ describe('plugin entry wiring gaps', () => {
       modeWait: { pollMs: 5, plainTimeoutMs: 40, webTimeoutMs: 40 },
     })
     await new Promise((done) => setTimeout(done, 60))
+    expect(nonArray.tools.length).toBeGreaterThan(0)
+    expect(missingList.tools.length).toBeGreaterThan(0)
     for (const cleanup of [...nonArray.cleanups, ...missingList.cleanups].reverse()) {
       await cleanup()
     }

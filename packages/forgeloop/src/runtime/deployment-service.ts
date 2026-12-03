@@ -37,7 +37,7 @@ export class DeploymentService {
   }): Promise<OperationResult> {
     const target = this.deps.config.deployments.targets.find((item) => item.id === input.targetId)
     if (!target) return fail('not_found', `未登记部署目标：${input.targetId}`)
-    const requirementId = input.requirementId?.trim() || target.requirementId
+    const requirementId = (input.requirementId?.trim() ?? '') || target.requirementId
     if (!requirementId) {
       return fail('requirement_required', '部署必须指定所属需求；目标未配置默认需求')
     }

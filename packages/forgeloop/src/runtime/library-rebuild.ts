@@ -130,50 +130,54 @@ export class LibraryRebuildService {
     )
   }
 
-  async start(input: {
+  start(input: {
     readonly by: string
     readonly source: string
     readonly resumeFrom?: string | undefined
   }): Promise<LibraryRebuildStartResult> {
-    if (this.active) throw new RebuildError('已有重建在运行；请等待完成或先取消')
-    const completedEvidence = this.resumeEvidence(input.resumeFrom)
-    const runId = `lrb-${stamp(this.now())}-${randomUUID().slice(0, 8)}`
-    const record = emptyRun({
-      runId,
-      project: this.deps.config.project,
-      startedAt: this.now(),
-      requestedBy: input.by,
-      source: input.source,
-    })
-    this.deps.store.save(record)
-    const controller = new AbortController()
-    this.active = { runId, controller }
-    this.completion = this.execute(record, controller, completedEvidence)
-      .catch((error: unknown) => {
-        this.fail(runId, error)
+    try {
+      if (this.active) throw new RebuildError('已有重建在运行；请等待完成或先取消')
+      const completedEvidence = this.resumeEvidence(input.resumeFrom)
+      const runId = `lrb-${stamp(this.now())}-${randomUUID().slice(0, 8)}`
+      const record = emptyRun({
+        runId,
+        project: this.deps.config.project,
+        startedAt: this.now(),
+        requestedBy: input.by,
+        source: input.source,
       })
-      .finally(() => {
-        if (this.active?.runId === runId) this.active = undefined
-      })
-    void this.completion
-    return { runId, status: this.deps.store.get(runId) ?? record }
+      this.deps.store.save(record)
+      const controller = new AbortController()
+      this.active = { runId, controller }
+      this.completion = this.execute(record, controller, completedEvidence)
+        .catch((error: unknown) => {
+          this.fail(runId, error)
+        })
+        .finally(() => {
+          if (this.active?.runId === runId) this.active = undefined
+        })
+      void this.completion
+      return Promise.resolve({ runId, status: this.deps.store.get(runId) ?? record })
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))
+    }
   }
 
   private resumeEvidence(runId: string | undefined): Set<string> {
-    if (!runId) return new Set()
+    if (runId === undefined || runId === '') return new Set()
     const run = this.deps.store.get(runId)
     if (run?.project !== this.deps.config.project || run.status !== 'done' || !run.reportPath) {
       throw new RebuildError('续跑需要本项目已完成的重建报告')
     }
     const saved = asRecord(JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8')))
-    if (!Array.isArray(saved?.completedEvidence)) throw new RebuildError('重建报告没有续跑记录')
+    if (!Array.isArray(saved?.['completedEvidence'])) throw new RebuildError('重建报告没有续跑记录')
     return new Set(
-      saved.completedEvidence.filter((value): value is string => typeof value === 'string'),
+      saved['completedEvidence'].filter((value): value is string => typeof value === 'string'),
     )
   }
 
   status(runId?: string): LibraryRebuildRun | null {
-    if (runId) return this.deps.store.get(runId)
+    if (runId !== undefined && runId !== '') return this.deps.store.get(runId)
     if (this.active) return this.deps.store.get(this.active.runId)
     return this.deps.store.latest(this.deps.config.project)
   }
@@ -185,9 +189,10 @@ export class LibraryRebuildService {
   }
 
   confirm(runId: string | undefined, source: string): LibraryConfirmResult {
-    const run = runId
-      ? this.deps.store.get(runId)
-      : this.deps.store.latestDone(this.deps.config.project)
+    const run =
+      runId !== undefined && runId !== ''
+        ? this.deps.store.get(runId)
+        : this.deps.store.latestDone(this.deps.config.project)
     if (!run) throw new RebuildError('没有可确认的重建运行')
     if (run.status !== 'done') throw new RebuildError('该重建尚未完成，不能确认草稿')
     const published = publishedEntries(run.publishedJson)
@@ -628,9 +633,9 @@ export class LibraryRebuildService {
     for (const item of parsed) {
       const record = asRecord(item)
       if (!record) continue
-      const id = typeof record.id === 'string' ? record.id : ''
-      const sha256 = typeof record.sha256 === 'string' ? record.sha256 : ''
-      const fingerprint = typeof record.fingerprint === 'string' ? record.fingerprint : ''
+      const id = typeof record['id'] === 'string' ? record['id'] : ''
+      const sha256 = typeof record['sha256'] === 'string' ? record['sha256'] : ''
+      const fingerprint = typeof record['fingerprint'] === 'string' ? record['fingerprint'] : ''
       if (id && sha256 && fingerprint) map.set(id, { id, sha256, fingerprint })
     }
     return map
@@ -891,9 +896,9 @@ function publishedEntries(json: string): Array<{ readonly id: string; readonly s
   for (const item of parsed) {
     const record = asRecord(item)
     if (!record) continue
-    const id = typeof record.id === 'string' ? record.id : ''
+    const id = typeof record['id'] === 'string' ? record['id'] : ''
     if (!id) continue
-    entries.push({ id, sha256: typeof record.sha256 === 'string' ? record.sha256 : '' })
+    entries.push({ id, sha256: typeof record['sha256'] === 'string' ? record['sha256'] : '' })
   }
   return entries
 }
@@ -920,7 +925,7 @@ function confirmOne(input: {
     return { reason: '草稿摘要已变化，需重新核对后再确认' }
   }
   const updated = headerConfirmed(text, source, today)
-  if (!updated) return { reason: '无法识别条目头' }
+  if (updated === undefined || updated === '') return { reason: '无法识别条目头' }
   return {
     reason: '',
     change: { path: entry.path, content: updated, expectedSha256: sha256Of(text) },

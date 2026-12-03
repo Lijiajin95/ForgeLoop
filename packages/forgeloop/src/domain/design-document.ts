@@ -74,25 +74,25 @@ function snapshotOf(value: unknown): DesignDocumentSnapshot | null {
   const document = asRecord(value)
   if (!document) return null
   return {
-    kind: document.kind === 'project-doc' ? 'project-doc' : 'inline',
-    path: textField(document.path),
-    sha256: textField(document.sha256),
-    bytes: typeof document.bytes === 'number' ? document.bytes : 0,
-    title: textField(document.title),
+    kind: document['kind'] === 'project-doc' ? 'project-doc' : 'inline',
+    path: textField(document['path']),
+    sha256: textField(document['sha256']),
+    bytes: typeof document['bytes'] === 'number' ? document['bytes'] : 0,
+    title: textField(document['title']),
   }
 }
 
 export function documentIntakeResultOf(view: unknown): DocumentIntakeResult | null {
   const record = asRecord(view)
   if (!record) return null
-  const reqId = textField(record.reqId)
-  const outcome = outcomeOf(record.outcome)
-  const document = snapshotOf(record.document)
+  const reqId = textField(record['reqId'])
+  const outcome = outcomeOf(record['outcome'])
+  const document = snapshotOf(record['document'])
   if (!reqId || !outcome || !document) return null
   return {
     reqId,
     requirementVersion:
-      typeof record.requirementVersion === 'number' ? record.requirementVersion : 0,
+      typeof record['requirementVersion'] === 'number' ? record['requirementVersion'] : 0,
     outcome,
     document,
   }

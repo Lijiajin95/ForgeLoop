@@ -112,29 +112,29 @@ function entryFromHeader(
   entryPath: string,
   body: string,
 ): LibraryEntry {
-  const id = nonEmptyString(data.id, 'id', 64)
+  const id = nonEmptyString(data['id'], 'id', 64)
   if (!ID_PATTERN.test(id)) {
     throw new LibraryError(`需求库条目 id 只能是小写字母、数字、点、下划线与连字符：${id}`)
   }
-  const status = data.status
+  const status = data['status']
   if (status !== 'confirmed' && status !== 'draft' && status !== 'superseded') {
     throw new LibraryError(`需求库条目 status 只能是 confirmed/draft/superseded：${entryPath}`)
   }
   const ref =
-    data.ref === undefined
+    data['ref'] === undefined
       ? ''
-      : normalizeProjectDocPath(nonEmptyString(data.ref, 'ref', 300), 'ref')
+      : normalizeProjectDocPath(nonEmptyString(data['ref'], 'ref', 300), 'ref')
   return {
     id,
-    title: nonEmptyString(data.title, 'title', 120),
+    title: nonEmptyString(data['title'], 'title', 120),
     status,
-    topics: stringList(data.topics, 'topics'),
-    summary: nonEmptyString(data.summary, 'summary', LIBRARY_MAX_SUMMARY_CHARS),
+    topics: stringList(data['topics'], 'topics'),
+    summary: nonEmptyString(data['summary'], 'summary', LIBRARY_MAX_SUMMARY_CHARS),
     path: entryPath,
     ref,
-    always: data.always === true,
-    source: nonEmptyString(data.source, 'source', 300),
-    updatedAt: updatedAtOf(data.updatedAt, entryPath),
+    always: data['always'] === true,
+    source: nonEmptyString(data['source'], 'source', 300),
+    updatedAt: updatedAtOf(data['updatedAt'], entryPath),
     body,
   }
 }
@@ -232,12 +232,12 @@ function reviewItems(value: unknown): LibraryReviewItem[] {
   return value.map((item, index) => {
     const record = asRecord(item)
     if (!record) throw new LibraryError(`library_review.reviewed[${index}] 必须是对象`)
-    const id = nonEmptyString(record.id, `reviewed[${index}].id`, 64)
-    const mode = record.mode
+    const id = nonEmptyString(record['id'], `reviewed[${index}].id`, 64)
+    const mode = record['mode']
     if (mode !== 'read' && mode !== 'dismissed') {
       throw new LibraryError(`library_review.reviewed[${index}].mode 只能是 read 或 dismissed`)
     }
-    const reason = typeof record.reason === 'string' ? record.reason.trim() : ''
+    const reason = typeof record['reason'] === 'string' ? record['reason'].trim() : ''
     if (mode === 'dismissed' && !reason) {
       throw new LibraryError(`library_review.reviewed[${index}] dismissed 时必须给出 reason`)
     }
@@ -260,18 +260,18 @@ function gapItems(value: unknown): LibraryGap[] {
   return value.map((item, index) => {
     const record = asRecord(item)
     if (!record) throw new LibraryError(`library_review.gaps[${index}] 必须是对象`)
-    const blocking = record.blocking
+    const blocking = record['blocking']
     if (blocking !== 'scope' && blocking !== 'acceptance' && blocking !== 'data') {
       throw new LibraryError(
         `library_review.gaps[${index}].blocking 只能是 scope、acceptance 或 data`,
       )
     }
     return {
-      question: nonEmptyString(record.question, `gaps[${index}].question`, 500),
-      topic: nonEmptyString(record.topic, `gaps[${index}].topic`, 100),
-      searched: listOfStrings(record.searched ?? [], `gaps[${index}].searched`),
+      question: nonEmptyString(record['question'], `gaps[${index}].question`, 500),
+      topic: nonEmptyString(record['topic'], `gaps[${index}].topic`, 100),
+      searched: listOfStrings(record['searched'] ?? [], `gaps[${index}].searched`),
       blocking,
-      reason: nonEmptyString(record.reason, `gaps[${index}].reason`, 500),
+      reason: nonEmptyString(record['reason'], `gaps[${index}].reason`, 500),
     }
   })
 }
@@ -281,9 +281,9 @@ export function parseLibraryReview(value: unknown): LibraryReview | null {
   const record = asRecord(value)
   if (!record) throw new LibraryError('分析字段 library_review 必须是对象')
   return {
-    reviewed: reviewItems(record.reviewed),
-    used: record.used === undefined ? [] : listOfStrings(record.used, 'library_review.used'),
-    gaps: gapItems(record.gaps ?? []),
+    reviewed: reviewItems(record['reviewed']),
+    used: record['used'] === undefined ? [] : listOfStrings(record['used'], 'library_review.used'),
+    gaps: gapItems(record['gaps'] ?? []),
   }
 }
 
@@ -352,7 +352,7 @@ function validateGapCoverage(input: {
       throw new LibraryError(`library_review.gaps 的问题不在本轮澄清中：${gap.question}`)
     }
     const entryId = covered.get(normalizeTopic(gap.topic))
-    if (entryId) {
+    if (entryId !== undefined && entryId !== '') {
       throw new LibraryError(`库内条目 ${entryId} 已覆盖主题 ${gap.topic}，不能重复提问`)
     }
     for (const id of gap.searched) {

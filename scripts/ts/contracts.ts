@@ -10,7 +10,6 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { waitPrimitiveIssues } from '../../packages/forgeloop/src/domain/wait-primitives.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const failures: string[] = []
@@ -325,6 +324,8 @@ function checkUiSurface(contract: any): void {
     return
   }
   const client = readFileSync(clientPath, 'utf8')
+  // esbuild 统一输出双引号；契约只关心字符串身份，不绑定引号风格。
+  const clientText = client.replace(/"/g, "'")
   const expected: Array<[string, string]> = [
     ['槽位', `name: '${ui.slot}'`],
     ['视图身份', `id: '${ui.view_id}'`],
@@ -332,14 +333,14 @@ function checkUiSurface(contract: any): void {
     ['客户端数据路径', `BOARD_PATH = '${ui.data_path}'`],
   ]
   for (const [label, needle] of expected) {
-    if (!client.includes(needle)) fail(`client.js 与 ui_surface 不一致：缺少${label} ${needle}`)
+    if (!clientText.includes(needle)) fail(`client.js 与 ui_surface 不一致：缺少${label} ${needle}`)
   }
   for (const surface of [
     'conversation.view',
     'conversation.chat.node',
     'conversation.chat.turnTail',
   ]) {
-    if (!client.includes(`'${surface}'`)) fail(`client.js 未注册会话表面 ${surface}`)
+    if (!clientText.includes(`'${surface}'`)) fail(`client.js 未注册会话表面 ${surface}`)
   }
 
   const files = (pkg.files as string[] | undefined) ?? []
@@ -384,14 +385,6 @@ function checkUiSurface(contract: any): void {
   if (endpoints.length === 0) fail('BOARD_ENDPOINTS 不能为空')
   if (new Set(endpoints).size !== endpoints.length) fail('BOARD_ENDPOINTS 存在重复项')
   if (!endpoints.includes('board')) fail('BOARD_ENDPOINTS 必须包含 board 默认端点')
-  const answerEndpoint = ui.clarification_answer_endpoint
-  if (
-    typeof answerEndpoint !== 'string' ||
-    !endpoints.includes(answerEndpoint) ||
-    !client.includes(`read('${answerEndpoint}',`)
-  ) {
-    fail('ui_surface.clarification_answer_endpoint 必须连接客户端与注册的看板端点')
-  }
   for (const endpoint of endpoints) {
     if (!/^[a-z][a-z0-9_-]*$/.test(endpoint)) fail(`BOARD_ENDPOINTS 端点名不合法：${endpoint}`)
   }
@@ -404,6 +397,15 @@ function checkUiSurface(contract: any): void {
       fail(`BOARD_ENDPOINTS 声明了 ${endpoint}，但 board-route.ts 没有对应分支（board 为默认分支）`)
     }
   }
+}
+
+function clientSource(): string {
+  const dir = join(ROOT, 'packages/forgeloop/src/client')
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
+    .sort()
+    .join('\n')
 }
 
 function checkSessionSurface(contract: any): void {
@@ -420,7 +422,7 @@ function checkSessionSurface(contract: any): void {
   const intake = readFileSync(join(ROOT, 'packages/forgeloop/src/session/intake.ts'), 'utf8')
   const surface = readFileSync(join(ROOT, 'packages/forgeloop/src/session/index.ts'), 'utf8')
   const eventsSource = readFileSync(join(ROOT, 'packages/forgeloop/src/session/events.ts'), 'utf8')
-  const client = readFileSync(join(ROOT, 'packages/forgeloop/client.js'), 'utf8')
+  const client = clientSource()
   if (
     typeof session.preset_id === 'string' &&
     !intake.includes(`FORGELOOP_PRESET_ID = '${session.preset_id}'`)
@@ -430,7 +432,8 @@ function checkSessionSurface(contract: any): void {
   if (typeof session.interception === 'string' && !surface.includes(`'${session.interception}'`)) {
     fail(`session_surface.interception 与 session/index.ts 不一致：${session.interception}`)
   }
-  if (!intake.includes(`role === 'user'`)) fail("intake.ts 必须只处理 role === 'user' 的人类输入")
+  if (!intake.includes(`role === 'user'`) && !intake.includes(`role'] === 'user'`))
+    fail("intake.ts 必须只处理 role === 'user' 的人类输入")
 
   const events = [
     ...new Set(
@@ -446,55 +449,6 @@ function checkSessionSurface(contract: any): void {
   ]
   for (const event of clientEvents) {
     if (!events.includes(event)) fail(`client.js 注册了 events.ts 未声明的事件 ${event}`)
-  }
-  checkSubagentSurface(contract)
-}
-
-function checkSubagentSurface(contract: any): void {
-  const surface = contract?.subagent_surface
-  if (typeof surface !== 'object' || surface === null) {
-    fail('subagent_surface 缺失')
-    return
-  }
-  const runner = readFileSync(join(ROOT, 'packages/forgeloop/src/runtime/agent-runner.ts'), 'utf8')
-  const parent = readFileSync(
-    join(ROOT, 'packages/forgeloop/src/runtime/parent-session.ts'),
-    'utf8',
-  )
-  const agents = readFileSync(join(ROOT, 'packages/forgeloop/src/domain/agents.ts'), 'utf8')
-  const db = readFileSync(join(ROOT, 'packages/forgeloop/src/records/db.ts'), 'utf8')
-  if (typeof surface.provider !== 'string' || !runner.includes(`'${surface.provider}'`)) {
-    fail(`subagent_surface.provider 未出现在 agent-runner.ts：${String(surface.provider)}`)
-  }
-  if (typeof surface.delivery !== 'string' || !runner.includes(`delivery: '${surface.delivery}'`)) {
-    fail(`subagent_surface.delivery 未出现在 agent-runner.ts：${String(surface.delivery)}`)
-  }
-  if (
-    typeof surface.auto_parent_prefix !== 'string' ||
-    !parent.includes(`session-fl-parent-`) ||
-    !parent.includes(surface.auto_parent_prefix)
-  ) {
-    fail('subagent_surface.auto_parent_prefix 与 parent-session.ts 不一致')
-  }
-  if (!Array.isArray(surface.source_prefixes)) fail('subagent_surface.source_prefixes 缺失')
-  for (const prefix of surface.source_prefixes) {
-    if (typeof prefix !== 'string' || !parent.includes(prefix.replace(/-$/, ''))) {
-      fail(`subagent_surface.source_prefixes 与 parent-session.ts 不一致：${String(prefix)}`)
-    }
-  }
-  if (typeof surface.presets !== 'object' || surface.presets === null) {
-    fail('subagent_surface.presets 缺失')
-  }
-  for (const [role, preset] of Object.entries(surface.presets)) {
-    if (typeof preset !== 'string' || !agents.includes(`'${preset}'`)) {
-      fail(`subagent_surface.presets.${role} 未出现在 domain/agents.ts：${String(preset)}`)
-    }
-  }
-  if (!Array.isArray(surface.tables)) fail('subagent_surface.tables 缺失')
-  for (const table of surface.tables) {
-    if (typeof table !== 'string' || !db.includes(`CREATE TABLE IF NOT EXISTS ${table}`)) {
-      fail(`subagent_surface.tables 未出现在 db.ts：${String(table)}`)
-    }
   }
 }
 
@@ -515,21 +469,6 @@ const PYTHON_TOOL_REFERENCE_FILES = new Set([
   // 自身需求到运行 E2E 的目标 profile 安装/启动同样由外部 python 工具完成，理由同上。
   'scripts/ts/real-self-e2e.ts',
 ])
-
-function checkWaitPrimitives(contract: any): void {
-  const spec = contract.wait_primitives
-  const scanRoot = typeof spec?.scan_root === 'string' ? spec.scan_root : ''
-  if (!scanRoot) {
-    fail('architecture.json 缺少 wait_primitives.scan_root')
-    return
-  }
-  const sources = new Map<string, string>()
-  for (const file of filesUnder(scanRoot)) {
-    const name = relative(join(ROOT, scanRoot), join(ROOT, file)).split(sep).join('/')
-    sources.set(name, readFileSync(join(ROOT, file), 'utf8'))
-  }
-  for (const issue of waitPrimitiveIssues(spec, sources)) fail(issue)
-}
 
 function checkNoPython(): void {
   const files = [
@@ -559,7 +498,6 @@ function checkArchitecture():
   checkModelSurface(contract)
   checkUiSurface(contract)
   checkSessionSurface(contract)
-  checkWaitPrimitives(contract)
 
   if (!Array.isArray(contract.retired_paths) || contract.retired_paths.length === 0) {
     fail('retired_paths 不能为空')

@@ -23,13 +23,13 @@
 优先读取项目文档、历史资料和验收用例，用可取得的 Git 记录补齐相关规则的演进证据。资料不足时读取源码。
 只有源码的项目也在首版支持范围内，可从当前源码快照完成同一轮自动重建。
 
-| 来源 | 取证内容 |
-| --- | --- |
+| 来源               | 取证内容                                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------ |
 | 项目文档与历史资料 | 产品说明、用户手册、变更或决定记录、已归档的工单与验收材料。提取业务目标、角色、规则、例外及适用版本。 |
-| 已有验收用例 | 提取前置条件、业务操作、期望结果和异常分支。实际执行的版本与结果应引用已有运行记录。 |
-| 可用 Git 证据 | 固定本次提交基线，从变更路径、相关提交与历史版本补足规则演进和适用范围。 |
-| 项目源码 | 从页面操作、服务接口、命令或任务等业务入口追踪角色权限、触发条件、状态变化、对外结果和异常。 |
-| 现有需求库 | 固定每条条目的身份、状态、完整文件摘要及引用内容。所有已有条目都纳入本次核对。 |
+| 已有验收用例       | 提取前置条件、业务操作、期望结果和异常分支。实际执行的版本与结果应引用已有运行记录。                   |
+| 可用 Git 证据      | 固定本次提交基线，从变更路径、相关提交与历史版本补足规则演进和适用范围。                               |
+| 项目源码           | 从页面操作、服务接口、命令或任务等业务入口追踪角色权限、触发条件、状态变化、对外结果和异常。           |
+| 现有需求库         | 固定每条条目的身份、状态、完整文件摘要及引用内容。所有已有条目都纳入本次核对。                         |
 
 - 跨来源按可核对的时间**从最近到最远**处理。文档与归档材料优先采用载明的决定、发布或修订时间，Git 使用提交时间。
   可归属到已知版本的用例采用相应的证据时间。时间无法确定的材料标记为未知，排在有时间的证据之后。
@@ -84,13 +84,13 @@
 以运行开始时的需求库快照为基线。按条目身份、主题及实际适用范围比对新旧规则，核对主体、
 触发条件、结果、例外和验收表现。同主题不同适用范围应分别记录其边界。
 
-| 审查结果 | 本次处理 |
-| --- | --- |
-| 业务规则一致 | 原条目的文件、身份、状态和内容原样保留。新证据及本轮核对结果追加到报告。 |
-| 发现有证据的新规则 | 校验来源、条目格式和整库容量后，以 `draft` 写入供后续分析参考。 |
-| 已有重建草稿确有业务变化，且证据能说明更替 | 核实它由本功能生成，并与上次发布记录的完整文件摘要一致后更新。保留原版本、新证据和变更理由。 |
+| 审查结果                                   | 本次处理                                                                                                         |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| 业务规则一致                               | 原条目的文件、身份、状态和内容原样保留。新证据及本轮核对结果追加到报告。                                         |
+| 发现有证据的新规则                         | 校验来源、条目格式和整库容量后，以 `draft` 写入供后续分析参考。                                                  |
+| 已有重建草稿确有业务变化，且证据能说明更替 | 核实它由本功能生成，并与上次发布记录的完整文件摘要一致后更新。保留原版本、新证据和变更理由。                     |
 | 新证据与人工条目、已确认规则或人工修改冲突 | 保留原条目及人工记录，展示双方内容、适用范围、证据和待处理事项。旧规则的正式替代以之后可回查的所有者决定为依据。 |
-| 无法判定是否等价、证据不足或取证未覆盖 | 保留原内容和待核对原因。 |
+| 无法判定是否等价、证据不足或取证未覆盖     | 保留原内容和待核对原因。                                                                                         |
 
 人工决定、编辑和冲突处置按其原始来源保存。重跑时已发布文件与记录摘要不一致的条目按人工改动保护。
 同一输入重跑保持条目身份幂等。每轮仅发布本轮核对通过的差异，并记录保留项、更新项与冲突项。
@@ -129,14 +129,14 @@
 首版支持以源码为唯一来源，复用现有条目状态、扫描索引和澄清闸门。后续按实际缺口评审更深的代码与数据结构
 分析、在线工单接入、输入快照复用和漂移提醒。
 
-| 文件范围 | 目的 |
-| --- | --- |
-| `packages/forgeloop/src/domain/library-rebuild.ts` | 证据身份、已有条目核对结果与发布校验。 |
-| `packages/forgeloop/src/runtime/library-extract.ts`、`packages/forgeloop/src/runtime/library-rebuild.ts` | 项目内资料和源码取证与排序、单轮调度、结果记录和发布恢复。 |
-| `packages/forgeloop/src/runtime/service.ts`、`packages/forgeloop/src/runtime/prompts.ts`、`packages/forgeloop/src/runtime/library-docs.ts`、`packages/forgeloop/src/runtime/library-writeback.ts` | 装配产品 Agent，复用条目证据、扫描与索引，并协调当前库的读取和人工写入。 |
-| `packages/forgeloop/src/index.ts`、`packages/forgeloop/src/runtime/board-route.ts`、`packages/forgeloop/src/tools.ts`、`packages/forgeloop/client.js` | 认证启动、项目范围、受控写入与产品页进度和结果。 |
-| `packages/forgeloop/tests/library-rebuild.test.ts`、`packages/forgeloop/tests/workspace-isolation.test.ts`、`packages/forgeloop/tests/client-view.test.ts`、`packages/forgeloop/tests/tools.test.ts` | 覆盖允许和拒绝的场景、正常入口、隔离和失败恢复。 |
-| `contracts/architecture.json`、`docs/development/architecture.md`、`docs/verification/status.md` | 记录外部接口、运行产物和实际验证结果。 |
+| 文件范围                                                                                                                                                                                             | 目的                                                                     |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `packages/forgeloop/src/domain/library-rebuild.ts`                                                                                                                                                   | 证据身份、已有条目核对结果与发布校验。                                   |
+| `packages/forgeloop/src/runtime/library-extract.ts`、`packages/forgeloop/src/runtime/library-rebuild.ts`                                                                                             | 项目内资料和源码取证与排序、单轮调度、结果记录和发布恢复。               |
+| `packages/forgeloop/src/runtime/service.ts`、`packages/forgeloop/src/runtime/prompts.ts`、`packages/forgeloop/src/runtime/library-docs.ts`、`packages/forgeloop/src/runtime/library-writeback.ts`    | 装配产品 Agent，复用条目证据、扫描与索引，并协调当前库的读取和人工写入。 |
+| `packages/forgeloop/src/index.ts`、`packages/forgeloop/src/runtime/board-route.ts`、`packages/forgeloop/src/tools.ts`、`packages/forgeloop/client.js`                                                | 认证启动、项目范围、受控写入与产品页进度和结果。                         |
+| `packages/forgeloop/tests/library-rebuild.test.ts`、`packages/forgeloop/tests/workspace-isolation.test.ts`、`packages/forgeloop/tests/client-view.test.ts`、`packages/forgeloop/tests/tools.test.ts` | 覆盖允许和拒绝的场景、正常入口、隔离和失败恢复。                         |
+| `contracts/architecture.json`、`docs/development/architecture.md`、`docs/verification/status.md`                                                                                                     | 记录外部接口、运行产物和实际验证结果。                                   |
 
 验收使用两个已绑定的真实项目，一个有 Git、产品资料和既有需求库，一个只有源码且无 Git、文档和测试。
 各点击一次核对完整链路和实际覆盖。纯源码项目须形成至少一条可追溯到代码路径的业务行为、对应的验收候选，
@@ -171,14 +171,14 @@
 - **天工**：`library` 接口返回条目归属、分类节点、待归类与最近重建摘要；产品页提供领域与类型筛选，
   条目显示归属，存在归并建议时提示。
 
-| 批次 | 文件范围 | 提交 |
-| --- | --- | --- |
-| 证据编号与校验 | `src/domain/library-rebuild.ts`、`src/runtime/library-extract.ts`、`src/runtime/prompts.ts`、`src/runtime/library-rebuild.ts`、`tests/library-rebuild-evidence.test.ts` | `2b9ddc8` |
-| 冲突、重跑与确认摘要 | 同域与运行时文件、`tests/library-rebuild-conflict.test.ts` | `254caab`、`dadcf45` |
-| 分类索引 | `src/domain/library-taxonomy.ts`、`src/runtime/library-taxonomy.ts`、`src/runtime/rebuild-prompts.ts`、测试两项 | `2ee0532` |
-| 分域报告与归并建议 | `src/domain/library-coverage.ts`、`src/runtime/library-rebuild.ts`、`tests/library-coverage-domains.test.ts` | `8787454` |
-| 两项目隔离（fixture） | `tests/library-multiproject.test.ts` | `f488884` |
-| 天工按域浏览 | `src/runtime/board-route.ts`、`client.js` | `e490160` |
+| 批次                  | 文件范围                                                                                                                                                                | 提交                 |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| 证据编号与校验        | `src/domain/library-rebuild.ts`、`src/runtime/library-extract.ts`、`src/runtime/prompts.ts`、`src/runtime/library-rebuild.ts`、`tests/library-rebuild-evidence.test.ts` | `2b9ddc8`            |
+| 冲突、重跑与确认摘要  | 同域与运行时文件、`tests/library-rebuild-conflict.test.ts`                                                                                                              | `254caab`、`dadcf45` |
+| 分类索引              | `src/domain/library-taxonomy.ts`、`src/runtime/library-taxonomy.ts`、`src/runtime/rebuild-prompts.ts`、测试两项                                                         | `2ee0532`            |
+| 分域报告与归并建议    | `src/domain/library-coverage.ts`、`src/runtime/library-rebuild.ts`、`tests/library-coverage-domains.test.ts`                                                            | `8787454`            |
+| 两项目隔离（fixture） | `tests/library-multiproject.test.ts`                                                                                                                                    | `f488884`            |
+| 天工按域浏览          | `src/runtime/board-route.ts`、`client.js`                                                                                                                               | `e490160`            |
 
 未完成：真实 DSH 产品页验收、真实模型两项目运行、满库/批次溢出专项样例、全量 `make check` 与提交门禁、
 领域树形浏览与分类依据展示。

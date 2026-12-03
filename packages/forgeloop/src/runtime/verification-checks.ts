@@ -161,12 +161,26 @@ function callerIssue(
   caller?: { readonly sessionId?: string; readonly attemptId?: string },
 ): string | null {
   const expectedSession = context.activation.sessionId
-  if (caller?.sessionId && expectedSession && caller.sessionId !== expectedSession) {
-    return `测试会话不一致：当前上下文属于 ${expectedSession}，调用来自 ${caller.sessionId}`
+  const callerSession = caller?.sessionId
+  if (
+    callerSession !== undefined &&
+    callerSession !== '' &&
+    expectedSession !== undefined &&
+    expectedSession !== '' &&
+    callerSession !== expectedSession
+  ) {
+    return `测试会话不一致：当前上下文属于 ${expectedSession}，调用来自 ${callerSession}`
   }
   const expectedAttempt = context.activation.attemptId
-  if (caller?.attemptId && expectedAttempt && caller.attemptId !== expectedAttempt) {
-    return `验证尝试不一致：当前上下文属于 ${expectedAttempt}，调用来自 ${caller.attemptId}`
+  const callerAttempt = caller?.attemptId
+  if (
+    callerAttempt !== undefined &&
+    callerAttempt !== '' &&
+    expectedAttempt !== undefined &&
+    expectedAttempt !== '' &&
+    callerAttempt !== expectedAttempt
+  ) {
+    return `验证尝试不一致：当前上下文属于 ${expectedAttempt}，调用来自 ${callerAttempt}`
   }
   return null
 }
@@ -242,7 +256,7 @@ export class VerificationCheckRegistry {
       }
     }
     const identity = callerIssue(context, caller)
-    if (identity) return { ok: false, text: identity }
+    if (identity !== null) return { ok: false, text: identity }
     const check = planChecks(context.activation.plan).find((item) => item.label === label)
     if (!check) {
       return {
@@ -374,7 +388,7 @@ export class VerificationCheckRegistry {
       }
     }
     const identity = callerIssue(context, caller)
-    if (identity) return { ok: false, text: identity }
+    if (identity !== null) return { ok: false, text: identity }
     const check = planChecks(context.activation.plan).find((item) => item.label === input.label)
     if (!check) {
       return {
@@ -451,7 +465,7 @@ export class VerificationCheckRegistry {
       }
     }
     const identity = callerIssue(context, caller)
-    if (identity) return { ok: false, text: identity }
+    if (identity !== null) return { ok: false, text: identity }
     const relative = input.path.trim().replace(/^[/\\]+/, '')
     if (
       !relative.startsWith('verification/') ||
@@ -522,26 +536,25 @@ export class VerificationCheckRegistry {
     const context = this.contexts.get(reqId)
     if (!context || context.token !== token) return null
     const identity = callerIssue(context, input.caller)
-    if (identity) {
+    if (identity !== null) {
       return {
         results: [],
         issues: [identity],
       }
     }
     const current = verificationMaterialsDigest(context.activation.workspace)
-    if (context.materialsSha256 && current !== context.materialsSha256) {
+    const recorded = context.materialsSha256
+    if (recorded !== undefined && recorded !== '' && current !== recorded) {
       return {
         results: [],
         issues: ['测试材料在正向执行后发生变化；正向与对照必须使用同一版材料'],
       }
     }
     const swapped = input.controls.filter((control) => {
-      if (!control.patchSha256) return false
+      const expected = control.patchSha256
+      if (expected === undefined || expected === '') return false
       const path = join(context.activation.workspace, control.patch)
-      return (
-        !existsSync(path) ||
-        sha256OfText(readFileSync(path, 'utf8').trimEnd()) !== control.patchSha256
-      )
+      return !existsSync(path) || sha256OfText(readFileSync(path, 'utf8').trimEnd()) !== expected
     })
     if (swapped.length > 0) {
       return {

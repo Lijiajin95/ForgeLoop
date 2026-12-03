@@ -38,15 +38,15 @@ export async function readGithubChecks(
     throw new Error(`无法读取 CI 状态：${result.stderr.trim() || `gh 退出码 ${result.code}`}`)
   }
   const parsed = parseJsonObject(result.stdout)
-  const runs = Array.isArray(parsed.check_runs) ? parsed.check_runs : []
+  const runs = Array.isArray(parsed['check_runs']) ? parsed['check_runs'] : []
   const checks: CiCheck[] = []
   for (const run of runs) {
     const record = asRecord(run)
-    if (!record || typeof record.name !== 'string') continue
+    if (!record || typeof record['name'] !== 'string') continue
     checks.push({
-      name: record.name,
-      status: typeof record.status === 'string' ? record.status : 'queued',
-      conclusion: typeof record.conclusion === 'string' ? record.conclusion : null,
+      name: record['name'],
+      status: typeof record['status'] === 'string' ? record['status'] : 'queued',
+      conclusion: typeof record['conclusion'] === 'string' ? record['conclusion'] : null,
     })
   }
   return checks

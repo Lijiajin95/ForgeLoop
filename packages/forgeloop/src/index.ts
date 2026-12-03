@@ -22,8 +22,16 @@ import { setBuildSourcePath, writeRuntimeIdentity } from './runtime/identity.js'
 
 type AnyRecord = Record<string, unknown>
 
+interface ConnectionServices {
+  effect?: (callback: () => () => void) => unknown
+  connection?: { fetch?: { register?: (route: unknown) => () => Promise<void> } }
+}
+
 interface HostSurface {
-  inject?: (dependencies: readonly string[], callback: (scope: AnyRecord) => void) => unknown
+  inject?: (
+    dependencies: readonly string[],
+    callback: (scope: ConnectionServices) => void,
+  ) => unknown
   tools?: { register(definition: unknown): () => void }
   effect?: (callback: () => unknown) => unknown
 }
@@ -46,7 +54,7 @@ function hostSurface(ctx: AnyRecord): HostSurface {
 }
 
 function serviceOf(ctx: AnyRecord, name: string): AnyRecord | undefined {
-  const getter = ctx.get
+  const getter = ctx['get']
   if (typeof getter === 'function') return asRecord(Reflect.apply(getter, ctx, [name]))
   return asRecord(ctx[name])
 }
@@ -87,16 +95,18 @@ export async function waitForWorkspaceMode(
 
 function workspaceSourceOf(registry: AnyRecord) {
   return {
-    list: async (): Promise<readonly WorkspaceIdentity[]> => {
-      const list = registry.list
+    list: (): Promise<readonly WorkspaceIdentity[]> => {
+      const list = registry['list']
       const items: unknown = typeof list === 'function' ? Reflect.apply(list, registry, []) : []
-      if (!Array.isArray(items)) return []
-      return items
-        .map((item) => workspaceIdentityOf(asRecord(item)))
-        .filter((item): item is WorkspaceIdentity => item !== undefined)
+      if (!Array.isArray(items)) return Promise.resolve([])
+      return Promise.resolve(
+        items
+          .map((item) => workspaceIdentityOf(asRecord(item)))
+          .filter((item): item is WorkspaceIdentity => item !== undefined),
+      )
     },
     byPath: async (path: string): Promise<WorkspaceIdentity | undefined> => {
-      const byPath = registry.resolveByPath
+      const byPath = registry['resolveByPath']
       if (typeof byPath !== 'function') return undefined
       try {
         return workspaceIdentityOf(asRecord(await Reflect.apply(byPath, registry, [path])))
@@ -128,16 +138,10 @@ function registerBoardRoute(
   const injectServices = hostSurface(ctx).inject
   if (typeof injectServices !== 'function') return
   injectServices(['connection'], (connectionScope) => {
-    const services = connectionScope as {
-      effect?: (callback: () => () => void) => unknown
-      connection?: {
-        fetch?: { register?: (route: unknown) => () => Promise<void> }
-      }
-    }
-    const registry = services.connection?.fetch
+    const registry = connectionScope.connection?.fetch
     const register = registry?.register
     if (typeof register !== 'function') return
-    const effect = services.effect
+    const effect = connectionScope.effect
     if (typeof effect !== 'function') return
     effect(() => {
       const dispose = register.call(registry, {
@@ -155,27 +159,27 @@ function registerBoardRoute(
 
 function workspaceIdentityOf(value: AnyRecord | undefined): WorkspaceIdentity | undefined {
   if (!value) return undefined
-  const id = typeof value.id === 'string' ? value.id : ''
-  const path = typeof value.path === 'string' ? value.path : ''
+  const id = typeof value['id'] === 'string' ? value['id'] : ''
+  const path = typeof value['path'] === 'string' ? value['path'] : ''
   if (!id || !path) return undefined
-  return { id, path, title: typeof value.title === 'string' ? value.title : path }
+  return { id, path, title: typeof value['title'] === 'string' ? value['title'] : path }
 }
 
 async function sessionCwdOf(ctx: AnyRecord, sessionId: string): Promise<string | undefined> {
   const sessions = serviceOf(ctx, 'sessions')
-  const get = sessions?.get
+  const get = sessions?.['get']
   if (typeof get === 'function') {
     const session = asRecord(Reflect.apply(get, sessions, [sessionId]))
-    const cwd = asRecord(session?.header)?.cwd
+    const cwd = asRecord(session?.['header'])?.['cwd']
     if (typeof cwd === 'string' && cwd) return cwd
   }
   const query = serviceOf(ctx, 'sessionQuery')
-  const readSession = query?.readSession
+  const readSession = query?.['readSession']
   if (typeof readSession === 'function') {
     try {
       const snapshot = asRecord(await Reflect.apply(readSession, query, [sessionId]))
       // DSH `readSession` 返回 `{ session: header, events }`：header 字段名是 `session`。
-      const cwd = asRecord(snapshot?.session)?.cwd
+      const cwd = asRecord(snapshot?.['session'])?.['cwd']
       if (typeof cwd === 'string' && cwd) return cwd
     } catch {
       return undefined
@@ -185,7 +189,7 @@ async function sessionCwdOf(ctx: AnyRecord, sessionId: string): Promise<string |
 }
 
 function legacyProjectOf(raw: RawConfig, config: ForgeLoopConfig): LegacyProject | undefined {
-  if (!raw.projectPath) return undefined
+  if (raw.projectPath === undefined || raw.projectPath === '') return undefined
   return { project: config.project, projectPath: config.projectPath }
 }
 
@@ -227,9 +231,9 @@ export const inject = ['agents', 'agentLoop', 'tools']
 function applyRoleGuard(ctx: AnyRecord, allow: readonly string[]): void {
   const tools = asRecord(serviceOf(ctx, 'tools'))
   if (tools === undefined) return
-  const schemas = tools.schemas
-  const getAll = tools.getAll
-  const restrict = tools.restrict
+  const schemas = tools['schemas']
+  const getAll = tools['getAll']
+  const restrict = tools['restrict']
   if (typeof restrict !== 'function') {
     throw new Error('ForgeLoop 子 Agent 守卫需要宿主 tools.restrict')
   }
@@ -241,7 +245,7 @@ function applyRoleGuard(ctx: AnyRecord, allow: readonly string[]): void {
         : []
   const names = Array.isArray(definitions)
     ? definitions
-        .map((definition) => asRecord(definition)?.name)
+        .map((definition) => asRecord(definition)?.['name'])
         .filter((name): name is string => typeof name === 'string')
     : []
   const deny = names.filter((name) => !allow.includes(name))
@@ -249,14 +253,14 @@ function applyRoleGuard(ctx: AnyRecord, allow: readonly string[]): void {
 }
 
 function capChildSandbox(ctx: AnyRecord): void {
-  const on = ctx.on
+  const on = ctx['on']
   if (typeof on !== 'function') return
   Reflect.apply(on, ctx, [
     'agent/created',
     (payload: unknown) => {
-      const agent = asRecord(asRecord(payload)?.agent)
-      const session = asRecord(agent?.session)
-      const append = session?.append
+      const agent = asRecord(asRecord(payload)?.['agent'])
+      const session = asRecord(agent?.['session'])
+      const append = session?.['append']
       if (typeof append !== 'function') return
       Reflect.apply(append, session, [
         'sandbox/mode',
@@ -267,10 +271,10 @@ function capChildSandbox(ctx: AnyRecord): void {
 }
 
 function roleGuardOf(raw: AnyRecord): readonly string[] | undefined {
-  if (raw.productGuard === true) return PRODUCT_TOOL_ALLOWLIST
-  const guard = asRecord(raw.roleGuard)
-  if (!guard || !Array.isArray(guard.allow)) return undefined
-  return guard.allow.filter((name): name is string => typeof name === 'string')
+  if (raw['productGuard'] === true) return PRODUCT_TOOL_ALLOWLIST
+  const guard = asRecord(raw['roleGuard'])
+  if (!guard || !Array.isArray(guard['allow'])) return undefined
+  return guard['allow'].filter((name): name is string => typeof name === 'string')
 }
 
 function toolScopeFor(
@@ -282,14 +286,14 @@ function toolScopeFor(
   sessionId?: string
   subagent?: boolean
 } {
-  const agent = asRecord(exec.agent)
-  const session = asRecord(agent?.session)
-  const header = asRecord(session?.header) ?? {}
+  const agent = asRecord(exec['agent'])
+  const session = asRecord(agent?.['session'])
+  const header = asRecord(session?.['header']) ?? {}
   return {
     runtime: runtime.runtime,
     config: runtime.config,
-    ...(typeof session?.id === 'string' ? { sessionId: session.id } : {}),
-    ...(header.origin === 'subagent' || typeof header.parentSession === 'string'
+    ...(typeof session?.['id'] === 'string' ? { sessionId: session['id'] } : {}),
+    ...(header['origin'] === 'subagent' || typeof header['parentSession'] === 'string'
       ? { subagent: true }
       : {}),
   }
@@ -379,9 +383,9 @@ export function apply(
     if (mode.kind === 'single') {
       return { ok: true, scope: toolScopeFor(exec, { runtime: mode.runtime, config }) }
     }
-    const session = asRecord(asRecord(exec.agent)?.session)
-    const header = asRecord(session?.header) ?? {}
-    const cwd = header.cwd
+    const session = asRecord(asRecord(exec['agent'])?.['session'])
+    const header = asRecord(session?.['header']) ?? {}
+    const cwd = header['cwd']
     if (typeof cwd !== 'string' || !cwd) {
       return {
         ok: false,
@@ -416,12 +420,12 @@ export function apply(
         if (mode.kind === 'workspace') {
           await mode.tenants.preload()
           mode.tenants.startReconcile()
-          const inject = asRecord(ctx)?.inject
+          const inject = asRecord(ctx)?.['inject']
           if (typeof inject === 'function') {
             Reflect.apply(inject, ctx, [
               ['agents'],
               (child: AnyRecord) => {
-                const effect = child.effect
+                const effect = child['effect']
                 if (typeof effect !== 'function') return
                 Reflect.apply(effect, child, [
                   () => {

@@ -53,8 +53,9 @@ export interface FetchData {
 }
 
 function baseUrl(): string {
-  const configured = process.env.FORGELOOP_WEB_BASE_URL?.trim()
-  return (configured || DEFAULT_BASE_URL).replace(/\/+$/, '')
+  const configured = process.env['FORGELOOP_WEB_BASE_URL']?.trim()
+  const base = configured === undefined || configured === '' ? DEFAULT_BASE_URL : configured
+  return base.replace(/\/+$/, '')
 }
 
 function stringField(record: Record<string, unknown>, key: string): string {
@@ -70,7 +71,7 @@ function numberField(record: Record<string, unknown>, key: string): number {
 function providerMessage(payload: unknown): string {
   const record = asRecord(payload)
   if (!record) return ''
-  const error = asRecord(record.error)
+  const error = asRecord(record['error'])
   return error ? stringField(error, 'message').trim() : ''
 }
 
@@ -83,8 +84,8 @@ async function postJson(
   path: string,
   body: Readonly<Record<string, unknown>>,
 ): Promise<WebResponse<unknown>> {
-  const key = process.env.DEEPSEEK_API_KEY?.trim()
-  if (!key) return { ok: false, reason: MISSING_KEY_REASON }
+  const key = process.env['DEEPSEEK_API_KEY']?.trim()
+  if (key === undefined || key === '') return { ok: false, reason: MISSING_KEY_REASON }
   let response: Response
   try {
     response = await fetch(`${baseUrl()}${path}`, {
@@ -98,10 +99,12 @@ async function postJson(
   }
   const raw = await response.text().catch(() => '')
   let payload: unknown = null
-  try {
-    payload = raw ? JSON.parse(raw) : null
-  } catch {
-    payload = null
+  if (raw !== '') {
+    try {
+      payload = JSON.parse(raw)
+    } catch {
+      payload = null
+    }
   }
   if (!response.ok) {
     const label = STATUS_REASONS[response.status] ?? '请求失败'
@@ -146,7 +149,7 @@ export async function searchWeb(query: string, count?: number): Promise<WebRespo
   })
   if (!outcome.ok) return outcome
   const record = asRecord(outcome.data) ?? {}
-  const rawResults = Array.isArray(record.results) ? record.results : []
+  const rawResults = Array.isArray(record['results']) ? record['results'] : []
   const results: SearchHit[] = []
   for (const item of rawResults) {
     const hit = toHit(item)

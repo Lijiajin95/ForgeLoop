@@ -6,6 +6,8 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { RuleViolationError } from './domain/errors.js'
 import {
+  OPS_RESOURCE_KINDS,
+  OPS_SEVERITIES,
   validateOpsCatalog,
   type OpsAction,
   type OpsActionParam,
@@ -470,9 +472,16 @@ export function defaultConfigPath(): string {
   return join(homedir(), '.forgeloop', 'config.json')
 }
 
-export function loadConfigFile(
-  path = process.env.FORGELOOP_CONFIG?.trim() || defaultConfigPath(),
-): RawConfig {
+function configPathFromEnv(): string {
+  const fromEnv = process.env['FORGELOOP_CONFIG']?.trim()
+  return fromEnv === undefined || fromEnv === '' ? defaultConfigPath() : fromEnv
+}
+
+function hasText(value: string | undefined): boolean {
+  return value !== undefined && value !== ''
+}
+
+export function loadConfigFile(path = configPathFromEnv()): RawConfig {
   if (!existsSync(path)) return {}
   let parsed: unknown
   try {
@@ -552,12 +561,9 @@ export function applyProjectProfile(base: RawConfig, profile: RawConfig): RawCon
   }
 }
 
-export function loadConfigOrThrow(
-  base: RawConfig = {},
-  path = process.env.FORGELOOP_CONFIG?.trim() || defaultConfigPath(),
-): RawConfig {
+export function loadConfigOrThrow(base: RawConfig = {}, path = configPathFromEnv()): RawConfig {
   // 只有宿主没有配置时才读取独立文件，避免测试被本机配置污染。
-  if (base.recordsRoot || base.projectPath) return base
+  if (hasText(base.recordsRoot) || hasText(base.projectPath)) return base
   const file = loadConfigFile(path)
   if (Object.keys(file).length === 0) {
     throw new RuleViolationError(
@@ -697,13 +703,13 @@ function parseMonitorProcesses(
 ): OpsMonitorProcess[] {
   return objectList(items, 'ops.monitor.processes').map((item, index) => {
     const field = `ops.monitor.processes[${index}]`
-    const match = requiredText(item.match, `${field}.match`)
+    const match = requiredText(item['match'], `${field}.match`)
     if (match.length > 200) {
       throw new RuleViolationError(`配置 ${field}.match 超过 200 字符上限`)
     }
     return {
-      id: monitorId(seen, item.id, `${field}.id`),
-      resourceId: knownResource(ids, item.resourceId, `${field}.resourceId`),
+      id: monitorId(seen, item['id'], `${field}.id`),
+      resourceId: knownResource(ids, item['resourceId'], `${field}.resourceId`),
       match,
     }
   })
@@ -716,15 +722,15 @@ function parseMonitorLatency(
 ): OpsMonitorLatency[] {
   return objectList(items, 'ops.monitor.latency').map((item, index) => {
     const field = `ops.monitor.latency[${index}]`
-    const url = requiredText(item.url, `${field}.url`)
+    const url = requiredText(item['url'], `${field}.url`)
     assertHttpUrl(url, `${field}.url`)
-    const timeoutSeconds = positiveNumber(item.timeoutSeconds, `${field}.timeoutSeconds`, 5)
+    const timeoutSeconds = positiveNumber(item['timeoutSeconds'], `${field}.timeoutSeconds`, 5)
     if (timeoutSeconds > 60) {
       throw new RuleViolationError(`配置 ${field}.timeoutSeconds 不能大于 60 秒`)
     }
     return {
-      id: monitorId(seen, item.id, `${field}.id`),
-      resourceId: knownResource(ids, item.resourceId, `${field}.resourceId`),
+      id: monitorId(seen, item['id'], `${field}.id`),
+      resourceId: knownResource(ids, item['resourceId'], `${field}.resourceId`),
       url,
       timeoutSeconds,
     }
@@ -738,7 +744,7 @@ function parseMonitorLogs(
 ): OpsMonitorLog[] {
   return objectList(items, 'ops.monitor.logs').map((item, index) => {
     const field = `ops.monitor.logs[${index}]`
-    const errorPattern = requiredText(item.errorPattern, `${field}.errorPattern`)
+    const errorPattern = requiredText(item['errorPattern'], `${field}.errorPattern`)
     try {
       new RegExp(errorPattern)
     } catch (error) {
@@ -747,9 +753,9 @@ function parseMonitorLogs(
       )
     }
     return {
-      id: monitorId(seen, item.id, `${field}.id`),
-      resourceId: knownResource(ids, item.resourceId, `${field}.resourceId`),
-      path: requiredText(item.path, `${field}.path`),
+      id: monitorId(seen, item['id'], `${field}.id`),
+      resourceId: knownResource(ids, item['resourceId'], `${field}.resourceId`),
+      path: requiredText(item['path'], `${field}.path`),
       errorPattern,
     }
   })
@@ -762,8 +768,8 @@ function parseMonitorAlertFiles(
   return objectList(items, 'ops.monitor.alertFiles').map((item, index) => {
     const field = `ops.monitor.alertFiles[${index}]`
     return {
-      id: monitorId(seen, item.id, `${field}.id`),
-      path: requiredText(item.path, `${field}.path`),
+      id: monitorId(seen, item['id'], `${field}.id`),
+      path: requiredText(item['path'], `${field}.path`),
     }
   })
 }
@@ -982,10 +988,10 @@ function parseDeploymentTools(
   const seen = new Set<string>()
   return list.map((item, index) => {
     const field = `deployments.tools[${index}]`
-    const id = requiredText(item.id, `${field}.id`)
+    const id = requiredText(item['id'], `${field}.id`)
     if (seen.has(id)) throw new RuleViolationError(`配置 ${field}.id 重复：${id}`)
     seen.add(id)
-    const rawKind = requiredText(item.kind, `${field}.kind`)
+    const rawKind = requiredText(item['kind'], `${field}.kind`)
     const kind = DEPLOYMENT_TOOL_KIND_BY_NAME[rawKind]
     if (!kind) {
       throw new RuleViolationError(
@@ -993,11 +999,11 @@ function parseDeploymentTools(
       )
     }
     const path = deploymentPathVerified(
-      requiredText(item.path, `${field}.path`),
+      requiredText(item['path'], `${field}.path`),
       toolRoot,
       `${field}.path`,
     )
-    const rawCapabilities = stringList(item.capabilities, `${field}.capabilities`, [])
+    const rawCapabilities = stringList(item['capabilities'], `${field}.capabilities`, [])
     if (rawCapabilities.length === 0) {
       throw new RuleViolationError(`配置 ${field}.capabilities 至少要声明 preflight 与 apply`)
     }
@@ -1019,7 +1025,7 @@ function parseDeploymentTools(
         throw new RuleViolationError(`配置 ${field}.capabilities 缺少 ${required}`)
       }
     }
-    const timeoutSeconds = positiveNumber(item.timeoutSeconds, `${field}.timeoutSeconds`, 300)
+    const timeoutSeconds = positiveNumber(item['timeoutSeconds'], `${field}.timeoutSeconds`, 300)
     if (timeoutSeconds > DEPLOYMENT_TOOL_TIMEOUT_LIMIT) {
       throw new RuleViolationError(
         `配置 ${field}.timeoutSeconds 不能大于 ${DEPLOYMENT_TOOL_TIMEOUT_LIMIT} 秒`,
@@ -1031,7 +1037,7 @@ function parseDeploymentTools(
       path,
       capabilities,
       timeoutSeconds,
-      env: stringList(item.env, `${field}.env`, []),
+      env: stringList(item['env'], `${field}.env`, []),
     }
   })
 }
@@ -1048,30 +1054,30 @@ function parseDeploymentTargets(
   const seen = new Set<string>()
   return list.map((item, index) => {
     const field = `deployments.targets[${index}]`
-    const id = requiredText(item.id, `${field}.id`)
+    const id = requiredText(item['id'], `${field}.id`)
     if (seen.has(id)) throw new RuleViolationError(`配置 ${field}.id 重复：${id}`)
     seen.add(id)
-    const toolId = requiredText(item.toolId, `${field}.toolId`)
+    const toolId = requiredText(item['toolId'], `${field}.toolId`)
     const tool = tools.get(toolId)
     if (!tool) throw new RuleViolationError(`配置 ${field}.toolId 引用了未登记的工具：${toolId}`)
-    const requirementId = optionalRequirementId(item.requirementId, `${field}.requirementId`)
-    const params = parseDeploymentParams(item.params, `${field}.params`)
-    const data = asRecord(item.data) ?? {}
-    const volumes = stringList(data.volumes, `${field}.data.volumes`, [])
-    const migrations = stringList(data.migrations, `${field}.data.migrations`, [])
+    const requirementId = optionalRequirementId(item['requirementId'], `${field}.requirementId`)
+    const params = parseDeploymentParams(item['params'], `${field}.params`)
+    const data = asRecord(item['data']) ?? {}
+    const volumes = stringList(data['volumes'], `${field}.data.volumes`, [])
+    const migrations = stringList(data['migrations'], `${field}.data.migrations`, [])
     const hasData = volumes.length > 0 || migrations.length > 0
     if (hasData && !tool.capabilities.includes('data-rollback')) {
       throw new RuleViolationError(
         `配置 ${field}.data 声明了卷或迁移，但工具 ${toolId} 没有 data-rollback 能力`,
       )
     }
-    const approval = typeof item.approval === 'string' ? item.approval.trim() : 'owner'
+    const approval = typeof item['approval'] === 'string' ? item['approval'].trim() : 'owner'
     if (approval !== 'owner' && approval !== 'auto') {
       throw new RuleViolationError(`配置 ${field}.approval 只能是 owner 或 auto`)
     }
-    const autoDeliver = item.autoDeliver === true
-    const rollback = asRecord(item.rollback) ?? {}
-    const keep = positiveInteger(rollback.keep, `${field}.rollback.keep`, 1)
+    const autoDeliver = item['autoDeliver'] === true
+    const rollback = asRecord(item['rollback']) ?? {}
+    const keep = positiveInteger(rollback['keep'], `${field}.rollback.keep`, 1)
     if (keep > 10) throw new RuleViolationError(`配置 ${field}.rollback.keep 不能大于 10`)
     if (approval === 'auto') {
       if (keep < 1) throw new RuleViolationError(`配置 ${field} 启用 auto 时必须保留回退产物`)
@@ -1143,25 +1149,26 @@ function parseArtifacts(items: RawOpsArtifact[] | undefined): OpsArtifact[] {
   const seen = new Set<string>()
   return list.map((item, index) => {
     const field = `ops.artifacts[${index}]`
-    const id = requiredText(item.id, `${field}.id`)
+    const id = requiredText(item['id'], `${field}.id`)
     if (seen.has(id)) throw new RuleViolationError(`配置 ${field}.id 重复：${id}`)
     seen.add(id)
-    const profile = typeof item.profile === 'string' ? item.profile.trim() : ''
+    const profile = typeof item['profile'] === 'string' ? item['profile'].trim() : ''
     if (profile && (profile === '.' || profile === '..' || !PROFILE_SEGMENT.test(profile))) {
       throw new RuleViolationError(`配置 ${field}.profile 只能是单个 profile 目录名：${profile}`)
     }
-    const logList = objectList(item.logs, `${field}.logs`)
+    const logList = objectList(item['logs'], `${field}.logs`)
     if (logList.length > MAX_ARTIFACT_LOGS) {
       throw new RuleViolationError(`配置 ${field}.logs 不能超过 ${MAX_ARTIFACT_LOGS} 条`)
     }
     const logSeen = new Set<string>()
     const logs = logList.map((entry, logIndex) => {
       const logField = `${field}.logs[${logIndex}]`
-      const logId = requiredText(entry.id, `${logField}.id`)
+      const logId = requiredText(entry['id'], `${logField}.id`)
       if (logSeen.has(logId)) throw new RuleViolationError(`配置 ${logField}.id 重复：${logId}`)
       logSeen.add(logId)
-      const path = expandHome(requiredText(entry.path, `${logField}.path`))
-      const errorPattern = typeof entry.errorPattern === 'string' ? entry.errorPattern.trim() : ''
+      const path = expandHome(requiredText(entry['path'], `${logField}.path`))
+      const errorPattern =
+        typeof entry['errorPattern'] === 'string' ? entry['errorPattern'].trim() : ''
       if (errorPattern) {
         try {
           new RegExp(errorPattern)
@@ -1179,7 +1186,7 @@ function parseArtifacts(items: RawOpsArtifact[] | undefined): OpsArtifact[] {
     const { package: packageName, entryFiles } = parseArtifactRuntime(item, field)
     return {
       id,
-      label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : id,
+      label: typeof item['label'] === 'string' && item['label'].trim() ? item['label'].trim() : id,
       profile,
       package: packageName,
       entryFiles,
@@ -1272,6 +1279,29 @@ function parseLogging(raw: RawLoggingConfig | undefined): LoggingConfig {
   return { level, maxBytes, retentionDays }
 }
 
+function oneOf<T extends string>(values: readonly T[], value: string): T | undefined {
+  for (const candidate of values) {
+    if (candidate === value) return candidate
+  }
+  return undefined
+}
+
+function opsResourceKindOf(value: unknown, id: string): OpsResourceKind {
+  const name = typeof value === 'string' ? value.trim() : ''
+  if (name === '') return 'other'
+  const kind = oneOf(OPS_RESOURCE_KINDS, name)
+  if (kind !== undefined) return kind
+  throw new RuleViolationError(`资源 ${id} 的类型不受支持：${name}`)
+}
+
+function opsSeverityOf(value: unknown, id: string): OpsSeverity {
+  const name = typeof value === 'string' ? value.trim() : ''
+  if (name === '') return 'major'
+  const severity = oneOf(OPS_SEVERITIES, name)
+  if (severity !== undefined) return severity
+  throw new RuleViolationError(`检查 ${id} 的严重度不受支持：${name}`)
+}
+
 function parseOpsConfig(raw: RawOpsConfig | undefined): OpsConfig {
   const source = raw ?? {}
   const enabled = booleanValue(source.enabled, 'ops.enabled', false)
@@ -1279,27 +1309,31 @@ function parseOpsConfig(raw: RawOpsConfig | undefined): OpsConfig {
   if (intervalSeconds < 30) throw new RuleViolationError('配置 ops.intervalSeconds 不能小于 30 秒')
 
   const resources: OpsResource[] = objectList(source.resources, 'ops.resources').map(
-    (item, index) => ({
-      id: requiredText(item.id, `ops.resources[${index}].id`),
-      kind: (typeof item.kind === 'string' && item.kind.trim()
-        ? item.kind.trim()
-        : 'other') as OpsResourceKind,
-      label:
-        typeof item.label === 'string' && item.label.trim()
-          ? item.label.trim()
-          : requiredText(item.id, `ops.resources[${index}].id`),
-    }),
+    (item, index) => {
+      const id = requiredText(item['id'], `ops.resources[${index}].id`)
+      return {
+        id,
+        kind: opsResourceKindOf(item['kind'], id),
+        label:
+          typeof item['label'] === 'string' && item['label'].trim() ? item['label'].trim() : id,
+      }
+    },
   )
 
-  const checks: OpsCheck[] = objectList(source.checks, 'ops.checks').map((item, index) => ({
-    id: requiredText(item.id, `ops.checks[${index}].id`),
-    resourceId: requiredText(item.resourceId, `ops.checks[${index}].resourceId`),
-    command: stringList(item.command, `ops.checks[${index}].command`, []),
-    timeoutSeconds: positiveNumber(item.timeoutSeconds, `ops.checks[${index}].timeoutSeconds`, 60),
-    severity: (typeof item.severity === 'string' && item.severity.trim()
-      ? item.severity.trim()
-      : 'major') as OpsSeverity,
-  }))
+  const checks: OpsCheck[] = objectList(source.checks, 'ops.checks').map((item, index) => {
+    const id = requiredText(item['id'], `ops.checks[${index}].id`)
+    return {
+      id,
+      resourceId: requiredText(item['resourceId'], `ops.checks[${index}].resourceId`),
+      command: stringList(item['command'], `ops.checks[${index}].command`, []),
+      timeoutSeconds: positiveNumber(
+        item['timeoutSeconds'],
+        `ops.checks[${index}].timeoutSeconds`,
+        60,
+      ),
+      severity: opsSeverityOf(item['severity'], id),
+    }
+  })
 
   const checksByResource = new Map<string, OpsCheck[]>()
   for (const check of checks) {
@@ -1309,11 +1343,11 @@ function parseOpsConfig(raw: RawOpsConfig | undefined): OpsConfig {
   }
 
   const actions: OpsAction[] = objectList(source.actions, 'ops.actions').map((item, index) => {
-    const resourceId = requiredText(item.resourceId, `ops.actions[${index}].resourceId`)
+    const resourceId = requiredText(item['resourceId'], `ops.actions[${index}].resourceId`)
     const candidates = checksByResource.get(resourceId) ?? []
     const verifyCheckId =
-      typeof item.verifyCheckId === 'string' && item.verifyCheckId.trim()
-        ? item.verifyCheckId.trim()
+      typeof item['verifyCheckId'] === 'string' && item['verifyCheckId'].trim()
+        ? item['verifyCheckId'].trim()
         : candidates.length === 1
           ? (candidates[0]?.id ?? '')
           : ''
@@ -1322,23 +1356,27 @@ function parseOpsConfig(raw: RawOpsConfig | undefined): OpsConfig {
         `配置 ops.actions[${index}].verifyCheckId 必填：资源 ${resourceId} 有 ${candidates.length} 个检查，无法唯一推断`,
       )
     }
-    const params: OpsActionParam[] = objectList(item.params, `ops.actions[${index}].params`).map(
+    const params: OpsActionParam[] = objectList(item['params'], `ops.actions[${index}].params`).map(
       (param, paramIndex) => ({
-        name: requiredText(param.name, `ops.actions[${index}].params[${paramIndex}].name`),
-        values: stringList(param.values, `ops.actions[${index}].params[${paramIndex}].values`, []),
+        name: requiredText(param['name'], `ops.actions[${index}].params[${paramIndex}].name`),
+        values: stringList(
+          param['values'],
+          `ops.actions[${index}].params[${paramIndex}].values`,
+          [],
+        ),
       }),
     )
     return {
-      id: requiredText(item.id, `ops.actions[${index}].id`),
+      id: requiredText(item['id'], `ops.actions[${index}].id`),
       resourceId,
-      command: stringList(item.command, `ops.actions[${index}].command`, []),
+      command: stringList(item['command'], `ops.actions[${index}].command`, []),
       params,
       timeoutSeconds: positiveNumber(
-        item.timeoutSeconds,
+        item['timeoutSeconds'],
         `ops.actions[${index}].timeoutSeconds`,
         60,
       ),
-      auto: booleanValue(item.auto, `ops.actions[${index}].auto`, false),
+      auto: booleanValue(item['auto'], `ops.actions[${index}].auto`, false),
       verifyCheckId,
     }
   })
@@ -1366,7 +1404,8 @@ function expandHome(value: string): string {
 }
 
 function textOr(value: string | undefined, fallback: string): string {
-  return value?.trim() || fallback
+  const trimmed = value?.trim() ?? ''
+  return trimmed === '' ? fallback : trimmed
 }
 
 export function resolveConfig(raw: RawConfig, cwd = process.cwd()): ForgeLoopConfig {

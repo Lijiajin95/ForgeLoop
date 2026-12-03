@@ -43,53 +43,53 @@ function parseReport(reportJson: string): {
   }
   const record = asRecord(data)
   if (!record) return { analysisVersion: null, scenarios: [], commands: [] }
-  const scenarios = Array.isArray(record.scenarios)
-    ? record.scenarios.flatMap((item): ReportScenario[] => {
+  const scenarios = Array.isArray(record['scenarios'])
+    ? record['scenarios'].flatMap((item): ReportScenario[] => {
         if (typeof item !== 'object' || item === null) return []
         const entry = asRecord(item)
         if (!entry) return []
-        if (typeof entry.scenario !== 'string') return []
+        if (typeof entry['scenario'] !== 'string') return []
         return [
           {
-            scenario: entry.scenario,
-            status: typeof entry.status === 'string' ? entry.status : '',
-            evidence: typeof entry.evidence === 'string' ? entry.evidence : '',
-            commands: Array.isArray(entry.commands)
-              ? entry.commands.filter((label): label is string => typeof label === 'string')
+            scenario: entry['scenario'],
+            status: typeof entry['status'] === 'string' ? entry['status'] : '',
+            evidence: typeof entry['evidence'] === 'string' ? entry['evidence'] : '',
+            commands: Array.isArray(entry['commands'])
+              ? entry['commands'].filter((label): label is string => typeof label === 'string')
               : [],
           },
         ]
       })
     : []
-  const commands = Array.isArray(record.commands)
-    ? record.commands.flatMap((item): ReportCommand[] => {
+  const commands = Array.isArray(record['commands'])
+    ? record['commands'].flatMap((item): ReportCommand[] => {
         if (typeof item !== 'object' || item === null) return []
         const entry = asRecord(item)
         if (!entry) return []
-        if (typeof entry.label !== 'string') return []
+        if (typeof entry['label'] !== 'string') return []
         return [
           {
-            label: entry.label,
-            exitCode: typeof entry.exitCode === 'number' ? entry.exitCode : null,
-            timedOut: entry.timedOut === true,
-            aborted: entry.aborted === true,
+            label: entry['label'],
+            exitCode: typeof entry['exitCode'] === 'number' ? entry['exitCode'] : null,
+            timedOut: entry['timedOut'] === true,
+            aborted: entry['aborted'] === true,
             output:
-              typeof entry.output === 'string'
-                ? entry.output
-                : typeof entry.outputTail === 'string'
-                  ? entry.outputTail
+              typeof entry['output'] === 'string'
+                ? entry['output']
+                : typeof entry['outputTail'] === 'string'
+                  ? entry['outputTail']
                   : '',
           },
         ]
       })
     : []
-  const artifact = asRecord(record.artifact)
+  const artifact = asRecord(record['artifact'])
   return {
     analysisVersion:
-      typeof record.analysisVersion === 'number'
-        ? record.analysisVersion
-        : typeof artifact?.analysisVersion === 'number'
-          ? artifact.analysisVersion
+      typeof record['analysisVersion'] === 'number'
+        ? record['analysisVersion']
+        : typeof artifact?.['analysisVersion'] === 'number'
+          ? artifact['analysisVersion']
           : null,
     scenarios,
     commands,

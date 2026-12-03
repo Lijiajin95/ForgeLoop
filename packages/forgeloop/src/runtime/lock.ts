@@ -23,9 +23,9 @@ function readHolder(lockDir: string): { record: LockRecord | null; raw: string }
     const raw = readFileSync(file, 'utf8')
     const data = parseJsonObject(raw)
     const record: LockRecord = {
-      owner: typeof data.owner === 'string' ? data.owner : '',
-      pid: typeof data.pid === 'number' ? data.pid : 0,
-      acquiredAt: typeof data.acquiredAt === 'string' ? data.acquiredAt : '',
+      owner: typeof data['owner'] === 'string' ? data['owner'] : '',
+      pid: typeof data['pid'] === 'number' ? data['pid'] : 0,
+      acquiredAt: typeof data['acquiredAt'] === 'string' ? data['acquiredAt'] : '',
     }
     return { record, raw }
   } catch {

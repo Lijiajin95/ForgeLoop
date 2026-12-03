@@ -40,7 +40,7 @@ function opsEventFromRow(row: Row): OpsEventRecord {
 }
 
 function opsActionAttemptFromRow(row: Row): OpsActionAttemptRecord {
-  const exitCode = row.exit_code
+  const exitCode = row['exit_code']
   return {
     actionId: text(row, 'action_id'),
     eventId: text(row, 'event_id'),
@@ -142,11 +142,10 @@ export class OpsStore {
     }
     const assignments: string[] = []
     const values: SqlParam[] = []
-    for (const [key, value] of Object.entries(patch) as Array<
-      [string, string | boolean | undefined]
-    >) {
+    const patchFields: Record<string, string | boolean | undefined> = { ...patch }
+    for (const [key, value] of Object.entries(patchFields)) {
       const column = columns[key]
-      if (!column) throw new RuleViolationError(`运维事件不支持更新字段 ${key}`)
+      if (column === undefined) throw new RuleViolationError(`运维事件不支持更新字段 ${key}`)
       if (value === undefined) continue
       assignments.push(`${column} = ?`)
       values.push(typeof value === 'boolean' ? (value ? 1 : 0) : value)

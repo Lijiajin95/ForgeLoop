@@ -48,8 +48,6 @@ export interface SessionSurface {
   dispose(): Promise<void>
 }
 
-type Listener = (payload: PreStepPayloadLike, next: PreStepNext) => Promise<PreStepDecision>
-
 export function installSessionSurface(
   ctx: AnyRecord,
   options: SessionSurfaceOptions,
@@ -105,7 +103,7 @@ export function installSessionSurface(
     }
     const agent = payload.agent
     if (!isForgeLoopSession(agent, presetOf)) return next()
-    const cwd = agent?.session?.header?.cwd
+    const cwd = agent?.session?.header?.['cwd']
     const tenant = typeof cwd === 'string' && cwd ? await tenants.forCwd(cwd) : undefined
     if (!tenant) {
       appendSessionEvent(
@@ -125,7 +123,7 @@ export function installSessionSurface(
   }
 
   const disposers: Array<() => void> = []
-  const on = (ctx as { on?: (event: string, listener: Listener) => unknown }).on
+  const on = asRecord(ctx)?.['on']
   if (typeof on === 'function') {
     const dispose: unknown = Reflect.apply(on, ctx, [
       'agent/pre-step',
@@ -169,7 +167,7 @@ export function installSessionSurface(
         ok: false,
         reason: `preset 注册异常：${errorMessage(error)}`,
       }))
-  const inject = asRecord(ctx)?.inject
+  const inject = asRecord(ctx)?.['inject']
   let ready: Promise<PresetRegistration>
   if (typeof inject === 'function') {
     const first = registerBusiness()

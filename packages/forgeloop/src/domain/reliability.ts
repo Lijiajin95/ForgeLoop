@@ -283,11 +283,13 @@ function recoveredBy(fact: OpsEventFact, to: Date): boolean {
 
 function closedBy(fact: OpsEventFact, to: Date): boolean {
   if (recoveredBy(fact, to)) return true
-  if (fact.closedAt && withinWindow(fact.closedAt, null, to)) return true
+  const closedAt = fact.closedAt ?? ''
+  if (closedAt !== '' && withinWindow(closedAt, null, to)) return true
   if (fact.state === 'unresolved') {
-    return !fact.updatedAt || withinWindow(fact.updatedAt, null, to)
+    const updatedAt = fact.updatedAt ?? ''
+    return updatedAt === '' || withinWindow(updatedAt, null, to)
   }
-  if (fact.state === 'closed') return !fact.closedAt || withinWindow(fact.closedAt, null, to)
+  if (fact.state === 'closed') return closedAt === '' || withinWindow(closedAt, null, to)
   return false
 }
 
@@ -310,8 +312,9 @@ export function unresolvedOpsAsOf(facts: readonly OpsEventFact[], to: Date): num
   return facts.filter((fact) => {
     if (!withinWindow(fact.openedAt, null, to)) return false
     if (recoveredBy(fact, to)) return false
-    if (fact.closedAt && withinWindow(fact.closedAt, null, to)) return false
-    if (!fact.closedAt && fact.state === 'closed') return false
+    const closedAt = fact.closedAt ?? ''
+    if (closedAt !== '' && withinWindow(closedAt, null, to)) return false
+    if (closedAt === '' && fact.state === 'closed') return false
     return true
   }).length
 }
@@ -331,8 +334,9 @@ export function deploymentFailures(
     if (fact.state === 'verified' || !withinWindow(fact.recordedAt, from, to)) continue
     for (const item of fact.checks) {
       const check = asRecord(item)
-      if (!check || check.ok !== false || typeof check.id !== 'string' || !check.id.trim()) continue
-      counts.set(check.id, (counts.get(check.id) ?? 0) + 1)
+      if (!check || check['ok'] !== false || typeof check['id'] !== 'string' || !check['id'].trim())
+        continue
+      counts.set(check['id'], (counts.get(check['id']) ?? 0) + 1)
     }
   }
   return [...counts.entries()]
@@ -606,18 +610,18 @@ function gateStatus(value: unknown, index: number): ReliabilityGate['status'] {
 
 function parseGate(value: unknown, index: number): ReliabilityGate {
   const record = requireRecord(value, `gates[${index}]`)
-  const status = gateStatus(record.status, index)
-  const threshold = numberValue(record.threshold, `gates[${index}].threshold`)
+  const status = gateStatus(record['status'], index)
+  const threshold = numberValue(record['threshold'], `gates[${index}].threshold`)
   return {
-    id: nonEmpty(record.id, `gates[${index}].id`),
-    label: stringValue(record.label) || stringValue(record.id),
+    id: nonEmpty(record['id'], `gates[${index}].id`),
+    label: stringValue(record['label']) || stringValue(record['id']),
     status,
-    command: stringValue(record.command),
-    measured: numberValue(record.measured, `gates[${index}].measured`),
-    unit: stringValue(record.unit),
+    command: stringValue(record['command']),
+    measured: numberValue(record['measured'], `gates[${index}].measured`),
+    unit: stringValue(record['unit']),
     threshold,
-    durationMs: numberValue(record.durationMs, `gates[${index}].durationMs`),
-    at: stringValue(record.at),
+    durationMs: numberValue(record['durationMs'], `gates[${index}].durationMs`),
+    at: stringValue(record['at']),
   }
 }
 
@@ -625,42 +629,42 @@ function parseTests(value: unknown): ReliabilityTests | null {
   if (value === null || value === undefined) return null
   const record = requireRecord(value, 'tests')
   return {
-    files: numberValue(record.files, 'tests.files'),
-    total: numberValue(record.total, 'tests.total'),
-    passed: numberValue(record.passed, 'tests.passed'),
-    failed: numberValue(record.failed, 'tests.failed'),
-    skipped: numberValue(record.skipped, 'tests.skipped'),
-    durationMs: numberValue(record.durationMs, 'tests.durationMs'),
+    files: numberValue(record['files'], 'tests.files'),
+    total: numberValue(record['total'], 'tests.total'),
+    passed: numberValue(record['passed'], 'tests.passed'),
+    failed: numberValue(record['failed'], 'tests.failed'),
+    skipped: numberValue(record['skipped'], 'tests.skipped'),
+    durationMs: numberValue(record['durationMs'], 'tests.durationMs'),
   }
 }
 
 function parseCoverage(value: unknown): ReliabilityCoverage | null {
   if (value === null || value === undefined) return null
   const record = requireRecord(value, 'coverage')
-  const thresholds = requireRecord(record.thresholds, 'coverage.thresholds')
-  const files = Array.isArray(record.files) ? record.files : []
+  const thresholds = requireRecord(record['thresholds'], 'coverage.thresholds')
+  const files = Array.isArray(record['files']) ? record['files'] : []
   if (files.length > SNAPSHOT_MAX_FILES) {
     throw new MalformedError(`可靠性快照 coverage.files 超过 ${SNAPSHOT_MAX_FILES} 项`)
   }
   return {
-    lines: percentValue(record.lines, 'coverage.lines'),
-    statements: percentValue(record.statements, 'coverage.statements'),
-    functions: percentValue(record.functions, 'coverage.functions'),
-    branches: percentValue(record.branches, 'coverage.branches'),
+    lines: percentValue(record['lines'], 'coverage.lines'),
+    statements: percentValue(record['statements'], 'coverage.statements'),
+    functions: percentValue(record['functions'], 'coverage.functions'),
+    branches: percentValue(record['branches'], 'coverage.branches'),
     thresholds: {
-      lines: numberValue(thresholds.lines, 'coverage.thresholds.lines') ?? 0,
-      statements: numberValue(thresholds.statements, 'coverage.thresholds.statements') ?? 0,
-      functions: numberValue(thresholds.functions, 'coverage.thresholds.functions') ?? 0,
-      branches: numberValue(thresholds.branches, 'coverage.thresholds.branches') ?? 0,
+      lines: numberValue(thresholds['lines'], 'coverage.thresholds.lines') ?? 0,
+      statements: numberValue(thresholds['statements'], 'coverage.thresholds.statements') ?? 0,
+      functions: numberValue(thresholds['functions'], 'coverage.thresholds.functions') ?? 0,
+      branches: numberValue(thresholds['branches'], 'coverage.thresholds.branches') ?? 0,
     },
     files: files.map((item, index) => {
       const file = requireRecord(item, `coverage.files[${index}]`)
       return {
-        path: nonEmpty(file.path, `coverage.files[${index}].path`),
-        lines: percentValue(file.lines, `coverage.files[${index}].lines`),
-        statements: percentValue(file.statements, `coverage.files[${index}].statements`),
-        functions: percentValue(file.functions, `coverage.files[${index}].functions`),
-        branches: percentValue(file.branches, `coverage.files[${index}].branches`),
+        path: nonEmpty(file['path'], `coverage.files[${index}].path`),
+        lines: percentValue(file['lines'], `coverage.files[${index}].lines`),
+        statements: percentValue(file['statements'], `coverage.files[${index}].statements`),
+        functions: percentValue(file['functions'], `coverage.files[${index}].functions`),
+        branches: percentValue(file['branches'], `coverage.files[${index}].branches`),
       }
     }),
   }
@@ -669,17 +673,17 @@ function parseCoverage(value: unknown): ReliabilityCoverage | null {
 function parseMutation(value: unknown): ReliabilityMutation | null {
   if (value === null || value === undefined) return null
   const record = requireRecord(value, 'mutation')
-  const thresholds = requireRecord(record.thresholds, 'mutation.thresholds')
+  const thresholds = requireRecord(record['thresholds'], 'mutation.thresholds')
   return {
-    score: percentValue(record.score, 'mutation.score'),
-    killed: numberValue(record.killed, 'mutation.killed') ?? 0,
-    survived: numberValue(record.survived, 'mutation.survived') ?? 0,
-    timeout: numberValue(record.timeout, 'mutation.timeout') ?? 0,
-    noCoverage: numberValue(record.noCoverage, 'mutation.noCoverage') ?? 0,
+    score: percentValue(record['score'], 'mutation.score'),
+    killed: numberValue(record['killed'], 'mutation.killed') ?? 0,
+    survived: numberValue(record['survived'], 'mutation.survived') ?? 0,
+    timeout: numberValue(record['timeout'], 'mutation.timeout') ?? 0,
+    noCoverage: numberValue(record['noCoverage'], 'mutation.noCoverage') ?? 0,
     thresholds: {
-      break: numberValue(thresholds.break, 'mutation.thresholds.break') ?? 0,
-      low: numberValue(thresholds.low, 'mutation.thresholds.low') ?? 0,
-      high: numberValue(thresholds.high, 'mutation.thresholds.high') ?? 0,
+      break: numberValue(thresholds['break'], 'mutation.thresholds.break') ?? 0,
+      low: numberValue(thresholds['low'], 'mutation.thresholds.low') ?? 0,
+      high: numberValue(thresholds['high'], 'mutation.thresholds.high') ?? 0,
     },
   }
 }
@@ -687,18 +691,18 @@ function parseMutation(value: unknown): ReliabilityMutation | null {
 function parseBudgets(value: unknown): ReliabilityBudgets | null {
   if (value === null || value === undefined) return null
   const record = requireRecord(value, 'budgets')
-  const assertions = requireRecord(record.assertions, 'budgets.assertions')
-  const tokens = requireRecord(record.tokens, 'budgets.tokens')
+  const assertions = requireRecord(record['assertions'], 'budgets.assertions')
+  const tokens = requireRecord(record['tokens'], 'budgets.tokens')
   return {
     assertions: {
-      current: numberValue(assertions.current, 'budgets.assertions.current') ?? 0,
-      baseline: numberValue(assertions.baseline, 'budgets.assertions.baseline') ?? 0,
+      current: numberValue(assertions['current'], 'budgets.assertions.current') ?? 0,
+      baseline: numberValue(assertions['baseline'], 'budgets.assertions.baseline') ?? 0,
     },
     tokens: {
-      fileLimit: numberValue(tokens.fileLimit, 'budgets.tokens.fileLimit') ?? 25_000,
-      overLimit: numberValue(tokens.overLimit, 'budgets.tokens.overLimit') ?? 0,
-      maxFile: stringValue(tokens.maxFile),
-      maxTokens: numberValue(tokens.maxTokens, 'budgets.tokens.maxTokens'),
+      fileLimit: numberValue(tokens['fileLimit'], 'budgets.tokens.fileLimit') ?? 25_000,
+      overLimit: numberValue(tokens['overLimit'], 'budgets.tokens.overLimit') ?? 0,
+      maxFile: stringValue(tokens['maxFile']),
+      maxTokens: numberValue(tokens['maxTokens'], 'budgets.tokens.maxTokens'),
     },
   }
 }
@@ -745,50 +749,53 @@ function sampleCount(value: unknown, field: string): number {
 
 function sampleRate(value: unknown, field: string): ReliabilityRate {
   const record = requireRecord(value, field)
-  const pass = sampleCount(record.pass, `${field}.pass`)
-  const total = sampleCount(record.total, `${field}.total`)
+  const pass = sampleCount(record['pass'], `${field}.pass`)
+  const total = sampleCount(record['total'], `${field}.total`)
   if (pass > total) throw new MalformedError(`可靠性指标样本字段 ${field}.pass 不能大于 total`)
-  return { pass, total, rate: numberValue(record.rate, `${field}.rate`) }
+  return { pass, total, rate: numberValue(record['rate'], `${field}.rate`) }
 }
 
 export function parseReliabilitySample(value: unknown): ReliabilitySamplePayload {
   const record = requireRecord(value, 'sample')
-  const rounds = requireRecord(record.failureRounds, 'sample.failureRounds')
-  const tasks = requireRecord(record.tasks, 'sample.tasks')
-  const ops = requireRecord(record.ops, 'sample.ops')
-  const intents = requireRecord(record.deploymentIntents, 'sample.deploymentIntents')
+  const rounds = requireRecord(record['failureRounds'], 'sample.failureRounds')
+  const tasks = requireRecord(record['tasks'], 'sample.tasks')
+  const ops = requireRecord(record['ops'], 'sample.ops')
+  const intents = requireRecord(record['deploymentIntents'], 'sample.deploymentIntents')
   return {
-    asOf: stringValue(record.asOf),
-    commit: stringValue(record.commit),
-    verification: sampleRate(record.verification, 'sample.verification'),
-    firstPassVerification: sampleRate(record.firstPassVerification, 'sample.firstPassVerification'),
-    businessReview: sampleRate(record.businessReview, 'sample.businessReview'),
-    deployment: sampleRate(record.deployment, 'sample.deployment'),
+    asOf: stringValue(record['asOf']),
+    commit: stringValue(record['commit']),
+    verification: sampleRate(record['verification'], 'sample.verification'),
+    firstPassVerification: sampleRate(
+      record['firstPassVerification'],
+      'sample.firstPassVerification',
+    ),
+    businessReview: sampleRate(record['businessReview'], 'sample.businessReview'),
+    deployment: sampleRate(record['deployment'], 'sample.deployment'),
     failureRounds: {
-      total: sampleCount(rounds.total, 'sample.failureRounds.total'),
-      requirements: sampleCount(rounds.requirements, 'sample.failureRounds.requirements'),
+      total: sampleCount(rounds['total'], 'sample.failureRounds.total'),
+      requirements: sampleCount(rounds['requirements'], 'sample.failureRounds.requirements'),
     },
     tasks: {
-      total: sampleCount(tasks.total, 'sample.tasks.total'),
-      delivered: sampleCount(tasks.delivered, 'sample.tasks.delivered'),
-      failed: sampleCount(tasks.failed, 'sample.tasks.failed'),
-      blocked: sampleCount(tasks.blocked, 'sample.tasks.blocked'),
-      awaitingUser: sampleCount(tasks.awaitingUser, 'sample.tasks.awaitingUser'),
-      running: sampleCount(tasks.running, 'sample.tasks.running'),
+      total: sampleCount(tasks['total'], 'sample.tasks.total'),
+      delivered: sampleCount(tasks['delivered'], 'sample.tasks.delivered'),
+      failed: sampleCount(tasks['failed'], 'sample.tasks.failed'),
+      blocked: sampleCount(tasks['blocked'], 'sample.tasks.blocked'),
+      awaitingUser: sampleCount(tasks['awaitingUser'], 'sample.tasks.awaitingUser'),
+      running: sampleCount(tasks['running'], 'sample.tasks.running'),
     },
     ops: {
-      opened: sampleCount(ops.opened, 'sample.ops.opened'),
-      closed: sampleCount(ops.closed, 'sample.ops.closed'),
-      recovered: sampleCount(ops.recovered, 'sample.ops.recovered'),
-      unresolved: sampleCount(ops.unresolved, 'sample.ops.unresolved'),
-      mttrSeconds: numberValue(ops.mttrSeconds, 'sample.ops.mttrSeconds'),
+      opened: sampleCount(ops['opened'], 'sample.ops.opened'),
+      closed: sampleCount(ops['closed'], 'sample.ops.closed'),
+      recovered: sampleCount(ops['recovered'], 'sample.ops.recovered'),
+      unresolved: sampleCount(ops['unresolved'], 'sample.ops.unresolved'),
+      mttrSeconds: numberValue(ops['mttrSeconds'], 'sample.ops.mttrSeconds'),
     },
-    candidateBuilds: sampleCount(record.candidateBuilds, 'sample.candidateBuilds'),
+    candidateBuilds: sampleCount(record['candidateBuilds'], 'sample.candidateBuilds'),
     deploymentIntents: {
-      verified: sampleCount(intents.verified, 'sample.deploymentIntents.verified'),
-      failed: sampleCount(intents.failed, 'sample.deploymentIntents.failed'),
-      rolledBack: sampleCount(intents.rolledBack, 'sample.deploymentIntents.rolledBack'),
-      pending: sampleCount(intents.pending, 'sample.deploymentIntents.pending'),
+      verified: sampleCount(intents['verified'], 'sample.deploymentIntents.verified'),
+      failed: sampleCount(intents['failed'], 'sample.deploymentIntents.failed'),
+      rolledBack: sampleCount(intents['rolledBack'], 'sample.deploymentIntents.rolledBack'),
+      pending: sampleCount(intents['pending'], 'sample.deploymentIntents.pending'),
     },
   }
 }
@@ -819,42 +826,42 @@ function parseSnapshotArchitecture(value: unknown): SnapshotArchitecture | null 
 
 export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
   const record = requireRecord(value, 'root')
-  if (record.schemaVersion !== 1) {
+  if (record['schemaVersion'] !== 1) {
     throw new MalformedError('可靠性快照 schemaVersion 必须为 1')
   }
-  const gates = Array.isArray(record.gates)
-    ? record.gates.map((gate, index) => parseGate(gate, index))
+  const gates = Array.isArray(record['gates'])
+    ? record['gates'].map((gate, index) => parseGate(gate, index))
     : []
   if (gates.length === 0) throw new MalformedError('可靠性快照必须包含至少一项门禁')
   if (gates.length > SNAPSHOT_MAX_GATES) {
     throw new MalformedError(`可靠性快照门禁数超过 ${SNAPSHOT_MAX_GATES} 项`)
   }
-  const git = requireRecord(record.git, 'git')
-  const pkg = requireRecord(record.package, 'package')
+  const git = requireRecord(record['git'], 'git')
+  const pkg = requireRecord(record['package'], 'package')
   const artifacts =
-    record.artifacts === undefined ? {} : requireRecord(record.artifacts, 'artifacts')
+    record['artifacts'] === undefined ? {} : requireRecord(record['artifacts'], 'artifacts')
   const artifactEntries = Object.entries(artifacts)
   if (artifactEntries.length > 20) throw new MalformedError('可靠性快照 artifacts 超过 20 项')
   return {
     schemaVersion: 1,
-    project: nonEmpty(record.project, 'project'),
-    generatedAt: nonEmpty(record.generatedAt, 'generatedAt'),
+    project: nonEmpty(record['project'], 'project'),
+    generatedAt: nonEmpty(record['generatedAt'], 'generatedAt'),
     git: {
-      head: stringValue(git.head),
-      branch: stringValue(git.branch),
-      dirty: git.dirty === true,
+      head: stringValue(git['head']),
+      branch: stringValue(git['branch']),
+      dirty: git['dirty'] === true,
     },
     package: {
-      name: stringValue(pkg.name),
-      version: stringValue(pkg.version),
+      name: stringValue(pkg['name']),
+      version: stringValue(pkg['version']),
     },
     gates,
-    tests: parseTests(record.tests),
-    coverage: parseCoverage(record.coverage),
-    mutation: parseMutation(record.mutation),
-    budgets: parseBudgets(record.budgets),
-    architecture: parseSnapshotArchitecture(record.architecture),
-    suppressions: numberValue(record.suppressions, 'suppressions') ?? 0,
+    tests: parseTests(record['tests']),
+    coverage: parseCoverage(record['coverage']),
+    mutation: parseMutation(record['mutation']),
+    budgets: parseBudgets(record['budgets']),
+    architecture: parseSnapshotArchitecture(record['architecture']),
+    suppressions: numberValue(record['suppressions'], 'suppressions') ?? 0,
     artifacts: Object.fromEntries(artifactEntries.map(([key, item]) => [key, stringValue(item)])),
   }
 }

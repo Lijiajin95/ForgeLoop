@@ -119,20 +119,46 @@ export interface AgentRunnerOptions {
 }
 
 function serviceOf(ctx: AnyRecord, name: string): unknown {
-  const getter = ctx.get
+  const getter = ctx['get']
   if (typeof getter === 'function') return Reflect.apply(getter, ctx, [name])
   return ctx[name]
 }
 
+function isCallable(value: unknown): value is (...args: readonly unknown[]) => unknown {
+  return typeof value === 'function'
+}
+
+function callableOf(
+  record: AnyRecord | undefined,
+  name: string,
+): ((...args: readonly unknown[]) => unknown) | undefined {
+  const value = record?.[name]
+  return isCallable(value) ? value : undefined
+}
+
+function hasText(value: string | undefined): value is string {
+  return value !== undefined && value !== ''
+}
+
 type ToolsService = { schemas(scope?: unknown): Array<{ name?: string }> }
-type RestrictService = { restrict(filter: { deny: string[] }): () => void }
+type RestrictService = { restrict(filter: { deny: string[] }): unknown }
 type DefaultModelService = { currentSelection(): { provider?: string; model?: string } }
+
+function selectionOf(value: unknown): { provider?: string; model?: string } {
+  const record = asRecord(value)
+  const provider = record?.['provider']
+  const model = record?.['model']
+  return {
+    ...(typeof provider === 'string' ? { provider } : {}),
+    ...(typeof model === 'string' ? { model } : {}),
+  }
+}
 
 function restrictService(ctx: AnyRecord): RestrictService | undefined {
   const service = asRecord(serviceOf(ctx, 'tools'))
-  const restrict = service?.restrict
-  if (typeof restrict !== 'function') return undefined
-  return { restrict: (filter) => Reflect.apply(restrict, service, [filter]) as () => void }
+  const restrict = service?.['restrict']
+  if (!isCallable(restrict)) return undefined
+  return { restrict: (filter) => Reflect.apply(restrict, service, [filter]) }
 }
 
 export function restrictToolNames(
@@ -155,11 +181,10 @@ export function restrictToolNames(
 
 function defaultModelService(ctx: AnyRecord): DefaultModelService | undefined {
   const service = asRecord(serviceOf(ctx, 'defaultModel'))
-  const currentSelection = service?.currentSelection
-  if (typeof currentSelection !== 'function') return undefined
+  const currentSelection = service?.['currentSelection']
+  if (!isCallable(currentSelection)) return undefined
   return {
-    currentSelection: () =>
-      Reflect.apply(currentSelection, service, []) as { provider?: string; model?: string },
+    currentSelection: () => selectionOf(Reflect.apply(currentSelection, service, [])),
   }
 }
 
@@ -167,8 +192,8 @@ function textOfContent(content: unknown): string {
   if (!Array.isArray(content)) return ''
   return content
     .filter((block): block is AnyRecord => typeof block === 'object' && block !== null)
-    .filter((block) => block.type === 'text' && typeof block.text === 'string')
-    .map((block) => String(block.text))
+    .filter((block) => block['type'] === 'text' && typeof block['text'] === 'string')
+    .map((block) => String(block['text']))
     .join('\n')
     .trim()
 }
@@ -176,10 +201,10 @@ function textOfContent(content: unknown): string {
 function extractAssistantText(events: readonly AnyRecord[]): string {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
-    if (!event || event.type !== 'assistant/message') continue
-    const data = asRecord(event.data)
-    const message = asRecord(data?.message)
-    const text = textOfContent(message?.content)
+    if (!event || event['type'] !== 'assistant/message') continue
+    const data = asRecord(event['data'])
+    const message = asRecord(data?.['message'])
+    const text = textOfContent(message?.['content'])
     if (text) return text
   }
   return ''
@@ -188,9 +213,9 @@ function extractAssistantText(events: readonly AnyRecord[]): string {
 function toolCallsOf(events: readonly AnyRecord[]): string[] {
   const names: string[] = []
   for (const event of events) {
-    if (event.type !== 'tool/call') continue
-    const data = asRecord(event.data)
-    if (typeof data?.name === 'string') names.push(data.name)
+    if (event['type'] !== 'tool/call') continue
+    const data = asRecord(event['data'])
+    if (typeof data?.['name'] === 'string') names.push(data['name'])
   }
   return names
 }
@@ -256,12 +281,14 @@ export class AgentRunner {
     }
     const service = defaultModelService(this.ctx)
     const selection = service?.currentSelection()
-    if (!selection?.provider || !selection.model) {
+    const provider = selection?.provider
+    const model = selection?.model
+    if (provider === undefined || provider === '' || model === undefined || model === '') {
       throw new Error(
         '没有可用的模型选择：请在插件配置 agent.provider/agent.model 指定，或确保宿主提供默认模型',
       )
     }
-    return { provider: selection.provider, model: selection.model }
+    return { provider, model }
   }
 
   private parentRequest(request: {
@@ -279,13 +306,14 @@ export class AgentRunner {
     cwd: string
     signal?: AbortSignal
   } {
+    const reqId = request.reqId
     const parentWorkKey =
-      request.parentWorkKey ?? (request.reqId ? `requirement:${request.reqId}` : request.workKey)
+      request.parentWorkKey ?? (hasText(reqId) ? `requirement:${reqId}` : request.workKey)
     return {
       cwd: request.cwd,
-      ...(request.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
-      ...(request.source ? { source: request.source } : {}),
-      ...(parentWorkKey ? { workKey: parentWorkKey } : {}),
+      ...(hasText(request.parentSessionId) ? { parentSessionId: request.parentSessionId } : {}),
+      ...(hasText(request.source) ? { source: request.source } : {}),
+      ...(hasText(parentWorkKey) ? { workKey: parentWorkKey } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
     }
   }
@@ -298,9 +326,10 @@ export class AgentRunner {
     cwd: string
     prompt: string
   }): string {
-    const key =
-      request.workKey?.trim() ||
-      `${request.role}:${request.phase ?? ''}:${request.cwd}:${request.prompt.slice(0, 120)}`
+    const trimmedWorkKey = request.workKey?.trim()
+    const key = hasText(trimmedWorkKey)
+      ? trimmedWorkKey
+      : `${request.role}:${request.phase ?? ''}:${request.cwd}:${request.prompt.slice(0, 120)}`
     const digest = sha256OfText(
       `${this.config?.project ?? ''}\u0000${key}\u0000${request.attempt ?? 1}`,
     ).slice(0, 20)
@@ -348,7 +377,7 @@ export class AgentRunner {
   }): string {
     return presetForRole(input.role, {
       ...(input.tools ? { tools: input.tools } : {}),
-      ...(input.presetId ? { presetId: input.presetId } : {}),
+      ...(hasText(input.presetId) ? { presetId: input.presetId } : {}),
     })
   }
 
@@ -377,14 +406,14 @@ export class AgentRunner {
       parent: this.parentRequest(input.parent),
       mode: input.mode,
       allowCreate: input.allowCreate,
-      ...(input.workKey ? { workKey: input.workKey } : {}),
-      ...(input.reqId ? { reqId: input.reqId } : {}),
+      ...(hasText(input.workKey) ? { workKey: input.workKey } : {}),
+      ...(hasText(input.reqId) ? { reqId: input.reqId } : {}),
       ...(input.requirementVersion === undefined
         ? {}
         : { requirementVersion: input.requirementVersion }),
       ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
-      ...(input.phase ? { phase: input.phase } : {}),
-      ...(input.candidateSha256 ? { candidateSha256: input.candidateSha256 } : {}),
+      ...(hasText(input.phase) ? { phase: input.phase } : {}),
+      ...(hasText(input.candidateSha256) ? { candidateSha256: input.candidateSha256 } : {}),
     }
   }
 
@@ -404,63 +433,67 @@ export class AgentRunner {
       transcriptPath: turn.transcriptPath,
       ...(turn.signal ? { signal: turn.signal } : {}),
       ...(turn.onActivity ? { onActivity: turn.onActivity } : {}),
-      ...(turn.key ? { key: turn.key } : {}),
+      ...(hasText(turn.key) ? { key: turn.key } : {}),
     }
   }
 
-  async open(request: AgentOpenRequest): Promise<AgentSession> {
+  open(request: AgentOpenRequest): Promise<AgentSession> {
     const childId =
       request.sessionId ??
       this.childIdFor({
         role: request.role,
-        ...(request.workKey ? { workKey: request.workKey } : {}),
-        ...(request.phase ? { phase: request.phase } : {}),
+        ...(hasText(request.workKey) ? { workKey: request.workKey } : {}),
+        ...(hasText(request.phase) ? { phase: request.phase } : {}),
         cwd: request.cwd,
         prompt: '',
       })
-    return new NativeSubagentSession(
-      this.sessionOptions({
-        childId,
-        role: request.role,
-        cwd: request.cwd,
-        ...(request.tools ? { tools: request.tools } : {}),
-        ...(request.presetId ? { presetId: request.presetId } : {}),
-        parent: request,
-        mode: 'continue',
-        allowCreate: true,
-        ...(request.workKey ? { workKey: request.workKey } : {}),
-        ...(request.reqId ? { reqId: request.reqId } : {}),
-        ...(request.requirementVersion === undefined
-          ? {}
-          : { requirementVersion: request.requirementVersion }),
-        ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
-        ...(request.phase ? { phase: request.phase } : {}),
-        ...(request.candidateSha256 ? { candidateSha256: request.candidateSha256 } : {}),
-      }),
+    return Promise.resolve(
+      new NativeSubagentSession(
+        this.sessionOptions({
+          childId,
+          role: request.role,
+          cwd: request.cwd,
+          ...(request.tools ? { tools: request.tools } : {}),
+          ...(hasText(request.presetId) ? { presetId: request.presetId } : {}),
+          parent: request,
+          mode: 'continue',
+          allowCreate: true,
+          ...(hasText(request.workKey) ? { workKey: request.workKey } : {}),
+          ...(hasText(request.reqId) ? { reqId: request.reqId } : {}),
+          ...(request.requirementVersion === undefined
+            ? {}
+            : { requirementVersion: request.requirementVersion }),
+          ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
+          ...(hasText(request.phase) ? { phase: request.phase } : {}),
+          ...(hasText(request.candidateSha256) ? { candidateSha256: request.candidateSha256 } : {}),
+        }),
+      ),
     )
   }
 
-  async resume(request: AgentResumeRequest): Promise<AgentSession> {
+  resume(request: AgentResumeRequest): Promise<AgentSession> {
     const cwd = request.cwd ?? this.config?.projectPath ?? process.cwd()
-    return new NativeSubagentSession(
-      this.sessionOptions({
-        childId: request.sessionId,
-        role: request.role,
-        cwd,
-        ...(request.tools ? { tools: request.tools } : {}),
-        ...(request.presetId ? { presetId: request.presetId } : {}),
-        parent: { ...request, cwd },
-        mode: 'continue',
-        allowCreate: true,
-        ...(request.workKey ? { workKey: request.workKey } : {}),
-        ...(request.reqId ? { reqId: request.reqId } : {}),
-        ...(request.requirementVersion === undefined
-          ? {}
-          : { requirementVersion: request.requirementVersion }),
-        ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
-        ...(request.phase ? { phase: request.phase } : {}),
-        ...(request.candidateSha256 ? { candidateSha256: request.candidateSha256 } : {}),
-      }),
+    return Promise.resolve(
+      new NativeSubagentSession(
+        this.sessionOptions({
+          childId: request.sessionId,
+          role: request.role,
+          cwd,
+          ...(request.tools ? { tools: request.tools } : {}),
+          ...(hasText(request.presetId) ? { presetId: request.presetId } : {}),
+          parent: { ...request, cwd },
+          mode: 'continue',
+          allowCreate: true,
+          ...(hasText(request.workKey) ? { workKey: request.workKey } : {}),
+          ...(hasText(request.reqId) ? { reqId: request.reqId } : {}),
+          ...(request.requirementVersion === undefined
+            ? {}
+            : { requirementVersion: request.requirementVersion }),
+          ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
+          ...(hasText(request.phase) ? { phase: request.phase } : {}),
+          ...(hasText(request.candidateSha256) ? { candidateSha256: request.candidateSha256 } : {}),
+        }),
+      ),
     )
   }
 
@@ -471,18 +504,18 @@ export class AgentRunner {
         role: request.role,
         cwd: request.cwd,
         ...(request.tools ? { tools: request.tools } : {}),
-        ...(request.presetId ? { presetId: request.presetId } : {}),
+        ...(hasText(request.presetId) ? { presetId: request.presetId } : {}),
         parent: request,
-        mode: request.childSessionId ? 'continue' : 'reconcile',
-        allowCreate: !request.childSessionId,
-        ...(request.workKey ? { workKey: request.workKey } : {}),
-        ...(request.reqId ? { reqId: request.reqId } : {}),
+        mode: hasText(request.childSessionId) ? 'continue' : 'reconcile',
+        allowCreate: !hasText(request.childSessionId),
+        ...(hasText(request.workKey) ? { workKey: request.workKey } : {}),
+        ...(hasText(request.reqId) ? { reqId: request.reqId } : {}),
         ...(request.requirementVersion === undefined
           ? {}
           : { requirementVersion: request.requirementVersion }),
         ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
-        ...(request.phase ? { phase: request.phase } : {}),
-        ...(request.candidateSha256 ? { candidateSha256: request.candidateSha256 } : {}),
+        ...(hasText(request.phase) ? { phase: request.phase } : {}),
+        ...(hasText(request.candidateSha256) ? { candidateSha256: request.candidateSha256 } : {}),
       }),
     )
   }
@@ -492,8 +525,8 @@ export class AgentRunner {
     if (childId === undefined) {
       childId = this.childIdFor({
         role: request.role,
-        ...(request.workKey ? { workKey: request.workKey } : {}),
-        ...(request.phase ? { phase: request.phase } : {}),
+        ...(hasText(request.workKey) ? { workKey: request.workKey } : {}),
+        ...(hasText(request.phase) ? { phase: request.phase } : {}),
         ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
         cwd: request.cwd,
         prompt: request.prompt,
@@ -504,7 +537,7 @@ export class AgentRunner {
     const turn = this.turnOptions(request)
     const result = await session.send({
       ...turn,
-      ...(request.dispatchKey ? { key: request.dispatchKey } : {}),
+      ...(hasText(request.dispatchKey) ? { key: request.dispatchKey } : {}),
     })
     this.logTurn({ request, result, started })
     return result
@@ -578,12 +611,12 @@ function eventList(value: unknown): readonly AnyRecord[] {
 function turnEndOf(events: readonly AnyRecord[]): { kind: string; detail: string } {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
-    if (!event || event.type !== 'turn/end') continue
-    const data = asRecord(event.data)
-    const reason = asRecord(data?.reason)
-    const kind = typeof reason?.kind === 'string' ? reason.kind : ''
-    const error = asRecord(reason?.error)
-    return { kind, detail: typeof error?.message === 'string' ? error.message : '' }
+    if (!event || event['type'] !== 'turn/end') continue
+    const data = asRecord(event['data'])
+    const reason = asRecord(data?.['reason'])
+    const kind = typeof reason?.['kind'] === 'string' ? reason['kind'] : ''
+    const error = asRecord(reason?.['error'])
+    return { kind, detail: typeof error?.['message'] === 'string' ? error['message'] : '' }
   }
   return { kind: '', detail: '回合未给出结束原因' }
 }
@@ -622,7 +655,8 @@ class NativeSubagentSession implements AgentSession {
       const marker = dispatchMarker(this.sessionId, turn.prompt)
       const prompt = withMarker(turn.prompt, marker)
       const subagents = asRecord(serviceOf(runner['ctx'], 'subagents'))
-      if (!subagents || typeof subagents.startActivation !== 'function') {
+      const startActivation = callableOf(subagents, 'startActivation')
+      if (!subagents || startActivation === undefined) {
         throw new Error('宿主没有 subagents.startActivation；拒绝以顶层角色会话冒充原生子 Agent')
       }
       const existing = await this.childExists()
@@ -675,7 +709,14 @@ class NativeSubagentSession implements AgentSession {
       if (existing) {
         return await this.sendToExisting(parent, turn, prompt, started)
       }
-      return await this.startChild({ subagents, parent, turn, prompt, started })
+      return await this.startChild({
+        subagents,
+        startActivation,
+        parent,
+        turn,
+        prompt,
+        started,
+      })
     } finally {
       await runner['parents'].release(parent)
     }
@@ -688,10 +729,10 @@ class NativeSubagentSession implements AgentSession {
       prompt: turn.prompt,
       permission: 'workspace-write',
       transcriptPath: turn.transcriptPath,
-      ...(this.options.workKey ? { workKey: this.options.workKey } : {}),
+      ...(hasText(this.options.workKey) ? { workKey: this.options.workKey } : {}),
       ...(this.options.attempt === undefined ? {} : { attempt: this.options.attempt }),
-      ...(this.options.phase ? { phase: this.options.phase } : {}),
-      ...(this.options.reqId ? { reqId: this.options.reqId } : {}),
+      ...(hasText(this.options.phase) ? { phase: this.options.phase } : {}),
+      ...(hasText(this.options.reqId) ? { reqId: this.options.reqId } : {}),
       ...(this.options.requirementVersion === undefined
         ? {}
         : { requirementVersion: this.options.requirementVersion }),
@@ -700,12 +741,12 @@ class NativeSubagentSession implements AgentSession {
 
   private async childExists(): Promise<boolean> {
     const query = asRecord(serviceOf(this.options.runner['ctx'], 'sessionQuery'))
-    const observe = query?.observeSession
+    const observe = query?.['observeSession']
     if (typeof observe !== 'function') return false
     try {
       const observation = asRecord(await Reflect.apply(observe, query, [this.sessionId, {}]))
-      const id = asRecord(asRecord(observation?.header))?.id
-      const dispose = observation?.dispose
+      const id = asRecord(asRecord(observation?.['header']))?.['id']
+      const dispose = observation?.['dispose']
       if (typeof dispose === 'function') {
         try {
           await Reflect.apply(dispose, observation, [])
@@ -781,7 +822,7 @@ class NativeSubagentSession implements AgentSession {
   ): Promise<AgentRunResult> {
     const ctx = this.options.runner['ctx']
     const subagents = asRecord(serviceOf(ctx, 'subagents'))
-    const sendMessage = subagents?.sendMessage
+    const sendMessage = subagents?.['sendMessage']
     if (typeof sendMessage !== 'function') {
       throw new Error('宿主没有 subagents.sendMessage；不能续发已有的原生子 Agent')
     }
@@ -827,21 +868,21 @@ class NativeSubagentSession implements AgentSession {
 
   private async startChild(input: {
     subagents: AnyRecord
+    startActivation: (...args: readonly unknown[]) => unknown
     parent: ResolvedParent
     turn: AgentTurnRequest
     prompt: string
     started: number
   }): Promise<AgentRunResult> {
-    const { subagents, parent, turn, prompt, started } = input
+    const { subagents, startActivation, parent, turn, prompt, started } = input
     const ctx = this.options.runner['ctx']
-    const startActivation = subagents.startActivation as (...args: unknown[]) => Promise<unknown>
     const controller = new AbortController()
     const caller = turn.signal
     const onAbort = (): void => {
       controller.abort()
     }
     caller?.addEventListener('abort', onAbort, { once: true })
-    if (caller?.aborted) controller.abort()
+    if (caller?.aborted === true) controller.abort()
     const wait = this.waitForActivation(turn)
     try {
       let activation: unknown
@@ -872,10 +913,10 @@ class NativeSubagentSession implements AgentSession {
       if (captured.length > 0) {
         return await this.finishTurn({ kind: 'turn', events: captured }, turn, started)
       }
-      const resultRecord = asRecord(await Promise.resolve(record.result).catch(() => undefined))
-      const output = Array.isArray(resultRecord?.output) ? resultRecord.output : []
+      const resultRecord = asRecord(await Promise.resolve(record['result']).catch(() => undefined))
+      const output = Array.isArray(resultRecord?.['output']) ? resultRecord['output'] : []
       const stopReason =
-        typeof resultRecord?.stopReason === 'string' ? resultRecord.stopReason : 'error'
+        typeof resultRecord?.['stopReason'] === 'string' ? resultRecord['stopReason'] : 'error'
       const synthetic: AnyRecord[] = [
         {
           type: 'assistant/message',
@@ -1031,7 +1072,7 @@ class NativeSubagentSession implements AgentSession {
     }
     const interrupt = (): void => {
       const subagents = asRecord(serviceOf(ctx, 'subagents'))
-      const interruptFn = subagents?.interrupt
+      const interruptFn = subagents?.['interrupt']
       if (typeof interruptFn === 'function') {
         try {
           Reflect.apply(interruptFn, subagents, [childId, { kind: 'user' }])
@@ -1052,7 +1093,7 @@ class NativeSubagentSession implements AgentSession {
     const budget = { calls: 0, limit: this.toolLimitOf() }
     const accept = (event: AnyRecord): void => {
       events.push(event)
-      if (budget.limit > 0 && event.type === 'tool/call' && ++budget.calls > budget.limit) {
+      if (budget.limit > 0 && event['type'] === 'tool/call' && ++budget.calls > budget.limit) {
         interrupt()
         finish('budget')
         return
@@ -1063,17 +1104,17 @@ class NativeSubagentSession implements AgentSession {
       } catch {
         // 活动快照失败不能丢失回合结果。
       }
-      if (event.type === 'turn/end') finish('turn')
+      if (event['type'] === 'turn/end') finish('turn')
     }
-    const on = ctx.on
+    const on = ctx['on']
     if (typeof on === 'function') {
       const listener = (session: unknown, event: unknown): void => {
-        if (asRecord(session)?.id !== childId) return
+        if (asRecord(session)?.['id'] !== childId) return
         const record = asRecord(event)
         if (record) accept(record)
       }
       const dispose: unknown = Reflect.apply(on, ctx, ['session/event', listener])
-      if (typeof dispose === 'function') disposer = dispose as () => void
+      if (isCallable(dispose)) disposer = () => Reflect.apply(dispose, undefined, [])
     } else {
       let cursor = -1
       poll = setInterval(() => {
@@ -1081,7 +1122,7 @@ class NativeSubagentSession implements AgentSession {
           for (let index = 0; index < items.length; index += 1) {
             const event = items[index]
             if (!event) continue
-            const seq = typeof event.seq === 'number' ? event.seq : index
+            const seq = typeof event['seq'] === 'number' ? event['seq'] : index
             if (seq <= cursor) continue
             cursor = seq
             accept(event)
@@ -1103,7 +1144,7 @@ class NativeSubagentSession implements AgentSession {
       interrupt()
       finish('aborted')
     }
-    if (signal?.aborted) {
+    if (signal?.aborted === true) {
       onAbort()
     } else {
       signal?.addEventListener('abort', onAbort, { once: true })
@@ -1183,13 +1224,13 @@ class NativeSubagentSession implements AgentSession {
       timer.unref()
     }
     turn.signal?.addEventListener('abort', onAbort, { once: true })
-    if (turn.signal?.aborted) onAbort()
+    if (turn.signal?.aborted === true) onAbort()
     armIdle()
     return {
       promise,
       attach: (value) => {
         activation = value
-        const pending = value.result
+        const pending = value['result']
         if (pending === undefined) {
           finish('turn')
           return
@@ -1215,8 +1256,9 @@ class NativeSubagentSession implements AgentSession {
     await this.options.runner['parents'].release(parent)
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
     this.closed = true
+    return Promise.resolve()
   }
 }
 
@@ -1234,12 +1276,12 @@ export function completedTurnText(events: readonly AnyRecord[]): string | undefi
 
 async function readChildEvents(ctx: AnyRecord, childId: string): Promise<readonly AnyRecord[]> {
   const query = asRecord(serviceOf(ctx, 'sessionQuery'))
-  const observe = query?.observeSession
+  const observe = query?.['observeSession']
   if (typeof observe !== 'function') return []
   try {
     const observation = asRecord(await Reflect.apply(observe, query, [childId, {}]))
-    const events = eventList(observation?.events)
-    const dispose = observation?.dispose
+    const events = eventList(observation?.['events'])
+    const dispose = observation?.['dispose']
     if (typeof dispose === 'function') {
       try {
         await Reflect.apply(dispose, observation, [])
@@ -1257,7 +1299,8 @@ async function readChildEvents(ctx: AnyRecord, childId: string): Promise<readonl
 /** 宿主重启后子会话不在内存：从 DSH 会话目录读取已落盘事件，供派发标记核对。 */
 export function readPersistedChildEvents(childId: string): readonly AnyRecord[] {
   if (!/^[A-Za-z0-9_-]+$/u.test(childId)) return []
-  const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+  const configuredHome = process.env['DSH_HOME']?.trim()
+  const home = hasText(configuredHome) ? configuredHome : join(homedir(), '.dsh')
   const root = join(home, 'sessions')
   if (!existsSync(root)) return []
   try {
@@ -1266,10 +1309,10 @@ export function readPersistedChildEvents(childId: string): readonly AnyRecord[] 
       const file = join(root, workspace.name, childId, 'session.v4.jsonl.zstd')
       if (!existsSync(file)) continue
       const text = zstdDecompressSync(readFileSync(file)).toString('utf8')
-      return text
-        .split('\n')
-        .filter((line) => line.trim() !== '')
-        .map((line) => JSON.parse(line) as AnyRecord)
+      const lines = text.split('\n').filter((line) => line.trim() !== '')
+      return lines
+        .map((line): unknown => JSON.parse(line))
+        .filter((value): value is AnyRecord => asRecord(value) !== undefined)
     }
   } catch {
     return []
@@ -1278,7 +1321,7 @@ export function readPersistedChildEvents(childId: string): readonly AnyRecord[] 
 }
 
 async function disposeActivation(activation: AnyRecord | undefined): Promise<void> {
-  const dispose = activation?.dispose
+  const dispose = activation?.['dispose']
   if (typeof dispose !== 'function') return
   try {
     await Reflect.apply(dispose, activation, [])

@@ -52,7 +52,7 @@ function projectFiles(projectPath: string): Map<string, CachedFile> {
   if (current) return current
   if (loadedFiles.size >= 32) {
     const oldest = loadedFiles.keys().next().value
-    if (oldest) loadedFiles.delete(oldest)
+    if (oldest !== undefined) loadedFiles.delete(oldest)
   }
   const files = new Map<string, CachedFile>()
   loadedFiles.set(projectPath, files)

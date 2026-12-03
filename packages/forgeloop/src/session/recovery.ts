@@ -39,7 +39,7 @@ export async function publishRecoveredAnalysis(
   if (parentSessionId === undefined) return
   const resolved = await resolveParentAgent(ctx, parentSessionId, new AbortController().signal)
   try {
-    const session = asRecord(resolved.agent)?.session
+    const session = asRecord(resolved.agent)?.['session']
     const at = runtime.now()
     if (outcome.state === 'done') {
       const analysis = runtime.repo.latestAnalysis(requirement.reqId)

@@ -58,7 +58,7 @@ export async function sendOpsHeartbeat(input: OpsHeartbeatInput): Promise<OpsHea
   try {
     const response = await fetch(input.url, {
       method: input.method,
-      ...(body ? { headers: { 'content-type': 'application/json' }, body } : {}),
+      ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body } : {}),
       signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     })
     await cancelBody(response)

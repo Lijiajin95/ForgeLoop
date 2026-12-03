@@ -52,11 +52,12 @@ export class DevSessionStore extends ReliabilityStore {
   }
 
   devSessions(project?: string): DevSessionRecord[] {
-    const rows = project
-      ? this.db
-          .prepare('SELECT * FROM dev_sessions WHERE project = ? ORDER BY updated_at DESC')
-          .all(project)
-      : this.db.prepare('SELECT * FROM dev_sessions ORDER BY updated_at DESC').all()
+    const rows =
+      project !== undefined && project !== ''
+        ? this.db
+            .prepare('SELECT * FROM dev_sessions WHERE project = ? ORDER BY updated_at DESC')
+            .all(project)
+        : this.db.prepare('SELECT * FROM dev_sessions ORDER BY updated_at DESC').all()
     return rows.map(devSessionFromRow)
   }
 
@@ -192,15 +193,16 @@ export class DevSessionStore extends ReliabilityStore {
   }
 
   requirementDevSessions(project?: string): RequirementDevSessionRecord[] {
-    const rows = project
-      ? this.db
-          .prepare(
-            `SELECT d.* FROM requirement_dev_sessions d
+    const rows =
+      project !== undefined && project !== ''
+        ? this.db
+            .prepare(
+              `SELECT d.* FROM requirement_dev_sessions d
              JOIN requirements r ON r.req_id = d.req_id
              WHERE r.project = ? ORDER BY d.assigned_at DESC`,
-          )
-          .all(project)
-      : this.db.prepare('SELECT * FROM requirement_dev_sessions ORDER BY assigned_at DESC').all()
+            )
+            .all(project)
+        : this.db.prepare('SELECT * FROM requirement_dev_sessions ORDER BY assigned_at DESC').all()
     return rows.map(requirementDevSessionFromRow)
   }
 

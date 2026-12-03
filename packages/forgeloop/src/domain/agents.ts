@@ -67,7 +67,8 @@ export function presetForRole(
     readonly presetId?: string | undefined
   } = {},
 ): string {
-  if (options.presetId) return options.presetId
+  const presetId = options.presetId
+  if (presetId !== undefined && presetId !== '') return presetId
   if (role === AGENT_DEV) return DSH_STANDARD_PRESET
   if (role === AGENT_ORCHESTRATOR) return FORGELOOP_ROUTER_PRESET
   if (role === AGENT_VERIFY) return FORGELOOP_VERIFY_PRESET

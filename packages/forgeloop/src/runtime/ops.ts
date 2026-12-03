@@ -113,7 +113,7 @@ export function runOpsCommand(
   signal?: AbortSignal,
 ): Promise<OpsCommandResult> {
   const executable = argv[0]
-  if (!executable) {
+  if (executable === undefined || executable === '') {
     return Promise.resolve({
       code: 127,
       timedOut: false,
@@ -122,7 +122,7 @@ export function runOpsCommand(
       stderr: '空命令',
     })
   }
-  if (signal?.aborted) {
+  if (signal?.aborted === true) {
     return Promise.resolve({
       code: 130,
       timedOut: false,
@@ -154,7 +154,10 @@ export function runOpsCommand(
         timedOut,
         aborted,
         stdout,
-        stderr: extra ? `${stderr}${stderr ? '\n' : ''}${extra}` : stderr,
+        stderr:
+          extra !== undefined && extra !== ''
+            ? `${stderr}${stderr !== '' ? '\n' : ''}${extra}`
+            : stderr,
       })
     }
     const timer = setTimeout(
@@ -253,7 +256,7 @@ function logOf(argv: readonly string[], result: OpsCommandResult): string {
 function observationOutput(observation: OpsObservationRecord | undefined): string {
   if (!observation) return '（没有检查输出）'
   const data = bestEffortValue(() => parseJsonObject(observation.detailJson), {})
-  if (typeof data.output === 'string' && data.output.trim()) return data.output
+  if (typeof data['output'] === 'string' && data['output'].trim()) return data['output']
   return observation.summary
 }
 
@@ -369,7 +372,7 @@ function attemptArgv(
 }
 
 function evidenceTail(path: string | undefined): string {
-  if (!path || !existsSync(path)) return ''
+  if (path === undefined || path === '' || !existsSync(path)) return ''
   try {
     return readFileSync(path, 'utf8').slice(-4000)
   } catch {
@@ -454,7 +457,7 @@ export class OpsRuntime {
 
   private checkDue(check: OpsCheck): boolean {
     const raw = this.repo.getMeta(`ops_check_at:${check.id}`)
-    if (!raw) return true
+    if (raw === null || raw === '') return true
     const last = Date.parse(raw)
     if (!Number.isFinite(last)) return true
     return this.now().getTime() - last >= this.config.ops.intervalSeconds * 1000
@@ -479,7 +482,7 @@ export class OpsRuntime {
 
   private async runChecks(state: TickState, signal?: AbortSignal): Promise<void> {
     for (const check of this.config.ops.checks) {
-      if (signal?.aborted) break
+      if (signal?.aborted === true) break
       if (!this.checkDue(check)) continue
       try {
         const result = await runOpsCommand(
@@ -542,7 +545,7 @@ export class OpsRuntime {
   private monitorDue(): boolean {
     if (!this.config.ops.monitor.enabled) return false
     const raw = this.repo.getMeta('ops_monitor_at')
-    if (!raw) return true
+    if (raw === null || raw === '') return true
     const last = Date.parse(raw)
     if (!Number.isFinite(last)) return true
     return this.now().getTime() - last >= this.config.ops.monitor.intervalSeconds * 1000
@@ -570,7 +573,7 @@ export class OpsRuntime {
     for (let pass = 0; pass < 3; pass += 1) {
       let progressed = false
       for (const event of this.activeEvents()) {
-        if (signal?.aborted) break
+        if (signal?.aborted === true) break
         try {
           if (await this.advanceEvent(event, diagnosedThisTick, state, signal)) progressed = true
         } catch (error) {
@@ -624,7 +627,7 @@ export class OpsRuntime {
 
   private async reportInterruptions(state: TickState, signal?: AbortSignal): Promise<void> {
     for (const event of this.repo.listOpsEvents(this.config.project)) {
-      if (signal?.aborted) break
+      if (signal?.aborted === true) break
       if (!isOpsActive(event.state)) continue
       try {
         await this.reportInterruption(event)
@@ -638,7 +641,7 @@ export class OpsRuntime {
     for (const event of this.repo.listOpsEvents(this.config.project)) {
       if (![OPS_RECOVERED, OPS_UNRESOLVED, OPS_AWAITING_DECISION].includes(event.state)) continue
       const diagnosis = this.readDiagnosis(event)
-      if (!diagnosis?.fixRequired || event.fixRequirementId) continue
+      if (diagnosis?.fixRequired !== true || event.fixRequirementId !== '') continue
       try {
         this.ensureFixRequirement(event, diagnosis)
       } catch (error) {
@@ -653,7 +656,7 @@ export class OpsRuntime {
     const existing = this.repo.opsObservations(eventId).find((observation) => {
       if (observation.kind !== 'fix_check') return false
       try {
-        return parseJsonObject(observation.detailJson).intentId === intentId
+        return parseJsonObject(observation.detailJson)['intentId'] === intentId
       } catch {
         return false
       }
@@ -728,7 +731,7 @@ export class OpsRuntime {
       reject(`运维诊断提议了未登记的部署目标：${proposed.targetId}`)
       return
     }
-    const resourceParam = target.params.resource
+    const resourceParam = target.params['resource']
     if (resourceParam !== undefined && resourceParam !== event.resourceId) {
       reject(
         `部署目标 ${target.id} 属于资源 ${resourceParam}，与事件资源 ${event.resourceId} 不匹配`,
@@ -739,8 +742,11 @@ export class OpsRuntime {
       reject('运行环境没有接入部署协调器')
       return
     }
+    const linkedRequirement = this.repo.opsEvent(event.eventId)?.fixRequirementId
     const requirementId =
-      this.repo.opsEvent(event.eventId)?.fixRequirementId || target.requirementId
+      linkedRequirement !== undefined && linkedRequirement !== ''
+        ? linkedRequirement
+        : target.requirementId
     if (!requirementId) {
       reject(`事件 ${event.eventId} 没有关联修复需求，部署目标 ${target.id} 也未配置默认需求`)
       return
@@ -837,7 +843,7 @@ export class OpsRuntime {
       deployments: this.config.deployments.enabled
         ? this.config.deployments.targets
             .filter((target) => {
-              const resource = target.params.resource
+              const resource = target.params['resource']
               return resource === undefined || resource === event.resourceId
             })
             .map((target) => ({ id: target.id, requirementId: target.requirementId }))
@@ -1458,7 +1464,7 @@ export class OpsRuntime {
   }
 
   private ensureFixIfNeeded(event: OpsEventRecord, diagnosis: OpsDiagnosis | null): void {
-    if (!diagnosis?.fixRequired || event.fixRequirementId) return
+    if (diagnosis?.fixRequired !== true || event.fixRequirementId !== '') return
     if (![OPS_RECOVERED, OPS_UNRESOLVED, OPS_AWAITING_DECISION].includes(event.state)) return
     this.ensureFixRequirement(event, diagnosis)
   }
@@ -1563,7 +1569,7 @@ export class OpsRuntime {
       return fail('invalid_params', errorMessage(error))
     }
     const now = this.isoNow()
-    const reason = input.reason?.trim() || ''
+    const reason = input.reason?.trim() ?? ''
     if (input.decision === 'approve') {
       this.repo.updateOpsEvent(event.eventId, {
         decision: 'approved',

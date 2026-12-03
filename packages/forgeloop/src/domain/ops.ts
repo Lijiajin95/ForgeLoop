@@ -250,7 +250,7 @@ function normalizedLine(output: string): string {
     .split('\n')
     .map((item) => item.trim())
     .find((item) => item.length > 0)
-  return line ? line.replace(/\s+/g, ' ').slice(0, 400) : 'no-output'
+  return line !== undefined ? line.replace(/\s+/g, ' ').slice(0, 400) : 'no-output'
 }
 
 export function opsSignatureOf(input: {
@@ -321,12 +321,12 @@ function parseHypotheses(value: unknown): OpsHypothesis[] {
       throw new MalformedError(`运维诊断的推断[${index}]必须是对象`)
     }
     const hypothesis = asRecord(item) ?? {}
-    const confidence = hypothesis.confidence
+    const confidence = hypothesis['confidence']
     if (confidence !== 'low' && confidence !== 'medium' && confidence !== 'high') {
       throw new MalformedError(`运维诊断的推断[${index}]置信度必须是 low/medium/high`)
     }
     return {
-      statement: nonEmptyString(hypothesis.statement, `运维诊断的推断[${index}]`),
+      statement: nonEmptyString(hypothesis['statement'], `运维诊断的推断[${index}]`),
       confidence,
     }
   })
@@ -338,7 +338,10 @@ function parseProposedDeployment(value: unknown): OpsProposedDeployment | null {
     throw new MalformedError('运维诊断的 proposed_deployment 必须是对象或 null')
   }
   const deployment = asRecord(value) ?? {}
-  const targetId = nonEmptyString(deployment.target_id, '运维诊断的 proposed_deployment.target_id')
+  const targetId = nonEmptyString(
+    deployment['target_id'],
+    '运维诊断的 proposed_deployment.target_id',
+  )
   return { targetId }
 }
 
@@ -348,8 +351,8 @@ function parseProposedAction(value: unknown): OpsProposedAction | null {
     throw new MalformedError('运维诊断的 proposed_action 必须是对象或 null')
   }
   const action = asRecord(value) ?? {}
-  const actionId = nonEmptyString(action.action_id, '运维诊断的 proposed_action.action_id')
-  const rawParams = asRecord(action.params) ?? {}
+  const actionId = nonEmptyString(action['action_id'], '运维诊断的 proposed_action.action_id')
+  const rawParams = asRecord(action['params']) ?? {}
   const params: Record<string, string> = {}
   for (const [name, param] of Object.entries(rawParams)) {
     params[name] = nonEmptyString(param, `运维诊断的 proposed_action.params.${name}`)
@@ -358,18 +361,18 @@ function parseProposedAction(value: unknown): OpsProposedAction | null {
 }
 
 export function parseOpsDiagnosisFields(data: Record<string, unknown>): OpsDiagnosis {
-  const impact = nonEmptyString(data.impact, '运维诊断的业务影响')
-  const facts = stringArray(data.facts, '运维诊断的事实')
-  if (data.hypotheses !== undefined && !Array.isArray(data.hypotheses)) {
+  const impact = nonEmptyString(data['impact'], '运维诊断的业务影响')
+  const facts = stringArray(data['facts'], '运维诊断的事实')
+  if (data['hypotheses'] !== undefined && !Array.isArray(data['hypotheses'])) {
     throw new MalformedError('运维诊断的推断必须是数组')
   }
-  const hypotheses = parseHypotheses(data.hypotheses)
-  const proposedAction = parseProposedAction(data.proposed_action)
-  const proposedDeployment = parseProposedDeployment(data.proposed_deployment)
-  if (typeof data.decision_required !== 'boolean') {
+  const hypotheses = parseHypotheses(data['hypotheses'])
+  const proposedAction = parseProposedAction(data['proposed_action'])
+  const proposedDeployment = parseProposedDeployment(data['proposed_deployment'])
+  if (typeof data['decision_required'] !== 'boolean') {
     throw new MalformedError('运维诊断缺少 decision_required 布尔值')
   }
-  const fixRequired = data.fix_required ?? false
+  const fixRequired = data['fix_required'] ?? false
   if (typeof fixRequired !== 'boolean')
     throw new MalformedError('运维诊断的 fix_required 必须是布尔值')
 
@@ -379,9 +382,9 @@ export function parseOpsDiagnosisFields(data: Record<string, unknown>): OpsDiagn
     hypotheses,
     proposedAction,
     proposedDeployment,
-    decisionRequired: data.decision_required,
+    decisionRequired: data['decision_required'],
     fixRequired,
-    summary: nonEmptyString(data.summary, '运维诊断的摘要'),
+    summary: nonEmptyString(data['summary'], '运维诊断的摘要'),
   }
 }
 
@@ -471,15 +474,15 @@ export function parseOpsInterruptionReport(text: string): OpsInterruptionReport 
     throw new MalformedError('运维中断根因报告必须是 JSON 对象')
   }
   const data = asRecord(payload) ?? {}
-  const evidence = stringArray(data.evidence, '运维中断根因报告的事实')
+  const evidence = stringArray(data['evidence'], '运维中断根因报告的事实')
   if (evidence.length === 0) throw new MalformedError('运维中断根因报告至少需要一条事实')
   if (evidence.length > INTERRUPTION_LIMITS.evidenceItems) {
     throw new MalformedError(`运维中断根因报告的事实超过 ${INTERRUPTION_LIMITS.evidenceItems} 条`)
   }
   return {
-    summary: boundedString(data.summary, '运维中断根因报告的结论', INTERRUPTION_LIMITS.summary),
+    summary: boundedString(data['summary'], '运维中断根因报告的结论', INTERRUPTION_LIMITS.summary),
     rootCause: boundedString(
-      data.root_cause,
+      data['root_cause'],
       '运维中断根因报告的根因',
       INTERRUPTION_LIMITS.rootCause,
     ),
@@ -487,7 +490,7 @@ export function parseOpsInterruptionReport(text: string): OpsInterruptionReport 
       boundedString(item, `运维中断根因报告的事实[${index}]`, INTERRUPTION_LIMITS.evidenceItem),
     ),
     nextStep: boundedString(
-      data.next_step,
+      data['next_step'],
       '运维中断根因报告的下一步',
       INTERRUPTION_LIMITS.nextStep,
     ),

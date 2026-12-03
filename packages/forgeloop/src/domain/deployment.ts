@@ -92,7 +92,7 @@ function textField(record: Record<string, unknown>, key: string, max: number): s
 }
 
 function pidOf(record: Record<string, unknown>): number {
-  const value = record.runningPid
+  const value = record['runningPid']
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : 0
 }
 
@@ -107,19 +107,19 @@ export function parseDeploymentToolResult(stdout: string): DeploymentToolResult 
   }
   const record = asRecord(parsed)
   if (!record) throw new MalformedError('工具输出必须是 JSON 对象')
-  if (typeof record.ok !== 'boolean') throw new MalformedError('工具输出缺少布尔 ok')
-  if (typeof record.state !== 'string' || !record.state.trim()) {
+  if (typeof record['ok'] !== 'boolean') throw new MalformedError('工具输出缺少布尔 ok')
+  if (typeof record['state'] !== 'string' || !record['state'].trim()) {
     throw new MalformedError('工具输出缺少 state')
   }
-  const steps = Array.isArray(record.steps)
-    ? record.steps
+  const steps = Array.isArray(record['steps'])
+    ? record['steps']
         .filter((step): step is string => typeof step === 'string' && step.trim() !== '')
         .slice(0, MAX_STEPS)
         .map((step) => bounded(step, MAX_STEP))
     : []
   return {
-    ok: record.ok,
-    state: bounded(record.state, 60),
+    ok: record['ok'],
+    state: bounded(record['state'], 60),
     version: textField(record, 'version', 120),
     artifactSha256: textField(record, 'artifactSha256', 120),
     runningArtifactSha256: textField(record, 'runningArtifactSha256', 120),

@@ -114,7 +114,7 @@ function boardResponse(body: BoardOutcome, status = 200): Response {
 
 function handleDetail(body: BoardBody | null, context: BoardContext): Response {
   const { runtime } = context
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '缺少需求身份 reqId'), 400)
   const result = runtime.requirementDetail(reqId)
   if (!result.ok) return boardResponse(boardFailure(result.code, result.message), 404)
@@ -122,9 +122,9 @@ function handleDetail(body: BoardBody | null, context: BoardContext): Response {
 }
 function handleTask(body: BoardBody | null, context: BoardContext): Response {
   const { runtime } = context
-  const reqId = text(body?.reqId)
-  const taskId = text(body?.taskId)
-  const planVersion = typeof body?.planVersion === 'number' ? body.planVersion : undefined
+  const reqId = text(body?.['reqId'])
+  const taskId = text(body?.['taskId'])
+  const planVersion = typeof body?.['planVersion'] === 'number' ? body['planVersion'] : undefined
   if (!reqId || !taskId) {
     return boardResponse(boardFailure('bad_request', '任务详情需要 reqId 与 taskId'), 400)
   }
@@ -141,11 +141,11 @@ function readExecutionInput(body: BoardBody | null): {
   offset: number
   limit: number
 } | null {
-  const reqId = text(body?.reqId)
-  const taskId = text(body?.taskId)
-  const planVersion = typeof body?.planVersion === 'number' ? body.planVersion : undefined
-  const offset = typeof body?.offset === 'number' ? body.offset : 0
-  const limit = typeof body?.limit === 'number' ? body.limit : 100
+  const reqId = text(body?.['reqId'])
+  const taskId = text(body?.['taskId'])
+  const planVersion = typeof body?.['planVersion'] === 'number' ? body['planVersion'] : undefined
+  const offset = typeof body?.['offset'] === 'number' ? body['offset'] : 0
+  const limit = typeof body?.['limit'] === 'number' ? body['limit'] : 100
   if (!reqId || !taskId) return null
   if (!integerAtLeast(offset, 0)) return null
   if (!validPageSize(limit)) return null
@@ -165,7 +165,7 @@ function handleExecution(body: BoardBody | null, context: BoardContext): Respons
   const result = runtime.taskExecution({
     reqId: input.reqId,
     taskId: input.taskId,
-    ...(input.planVersion ? { planVersion: input.planVersion } : {}),
+    ...(input.planVersion !== undefined ? { planVersion: input.planVersion } : {}),
     offset: input.offset,
     limit: input.limit,
   })
@@ -177,7 +177,7 @@ function handleExecution(body: BoardBody | null, context: BoardContext): Respons
 
 function handleSession(body: BoardBody | null, context: BoardContext): Response {
   const { runtime } = context
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   if (!sessionId) return boardResponse(boardFailure('bad_request', '缺少会话身份 sessionId'), 400)
   return boardResponse({ ok: true, value: runtime.sessionSummary(sessionId) })
 }
@@ -215,7 +215,7 @@ function handleRead(
 }
 
 function handleDeliveryMetrics(body: BoardBody | null, context: BoardContext): Response {
-  const cutoff = text(body?.cutoff)
+  const cutoff = text(body?.['cutoff'])
   const result = deliveryMetricsSnapshot(context.runtime, cutoff ? { cutoff } : {})
   return boardResponse(
     result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
@@ -233,28 +233,30 @@ function deploymentStatus(code: string): number {
 
 function handleDeployments(body: BoardBody | null, context: BoardContext): Response {
   let limit = 20
-  if (body?.limit !== undefined) {
+  if (body?.['limit'] !== undefined) {
     if (
-      typeof body.limit !== 'number' ||
-      !Number.isInteger(body.limit) ||
-      body.limit < 1 ||
-      body.limit > BOARD_MAX_LIMIT
+      typeof body['limit'] !== 'number' ||
+      !Number.isInteger(body['limit']) ||
+      body['limit'] < 1 ||
+      body['limit'] > BOARD_MAX_LIMIT
     ) {
       return boardResponse(
         boardFailure('bad_request', `limit 必须是 1..${BOARD_MAX_LIMIT} 的整数`),
         400,
       )
     }
-    limit = body.limit
+    limit = body['limit']
   }
   return boardResponse({ ok: true, value: context.runtime.deploymentService.rollouts(limit) })
 }
 
 function handleDeployment(body: BoardBody | null, context: BoardContext): Response {
-  const intentId = text(body?.intentId)
+  const intentId = text(body?.['intentId'])
   if (!intentId) return boardResponse(boardFailure('bad_request', '部署详情需要 intentId'), 400)
   const value = context.runtime.deploymentService.rollout(intentId)
-  if (!value) return boardResponse(boardFailure('not_found', `未找到部署 ${intentId}`), 404)
+  if (value === null || value === undefined) {
+    return boardResponse(boardFailure('not_found', `未找到部署 ${intentId}`), 404)
+  }
   return boardResponse({ ok: true, value })
 }
 
@@ -262,10 +264,10 @@ async function handleDeploymentIntent(
   body: BoardBody | null,
   context: BoardContext,
 ): Promise<Response> {
-  const targetId = text(body?.targetId)
+  const targetId = text(body?.['targetId'])
   if (!targetId) return boardResponse(boardFailure('bad_request', '部署提议需要 targetId'), 400)
-  const requirementId = text(body?.reqId)
-  const sessionId = text(body?.sessionId)
+  const requirementId = text(body?.['reqId'])
+  const sessionId = text(body?.['sessionId'])
   const result = await context.runtime.deploymentService.request({
     targetId,
     ...(requirementId ? { requirementId } : {}),
@@ -282,7 +284,7 @@ async function handleDeploymentApprove(
   body: BoardBody | null,
   context: BoardContext,
 ): Promise<Response> {
-  const intentId = text(body?.intentId)
+  const intentId = text(body?.['intentId'])
   if (!intentId) return boardResponse(boardFailure('bad_request', '批准部署需要 intentId'), 400)
   const result = await context.runtime.deploymentService.approve({
     intentId,
@@ -295,12 +297,12 @@ async function handleDeploymentApprove(
 }
 
 function handleDeploymentReject(body: BoardBody | null, context: BoardContext): Response {
-  const intentId = text(body?.intentId)
+  const intentId = text(body?.['intentId'])
   if (!intentId) return boardResponse(boardFailure('bad_request', '拒绝部署需要 intentId'), 400)
   const result = context.runtime.deploymentService.reject({
     intentId,
     by: context.config.owner,
-    reason: text(body?.reason),
+    reason: text(body?.['reason']),
   })
   return boardResponse(
     result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
@@ -312,7 +314,7 @@ async function handleDeploymentVerify(
   body: BoardBody | null,
   context: BoardContext,
 ): Promise<Response> {
-  const intentId = text(body?.intentId)
+  const intentId = text(body?.['intentId'])
   if (!intentId) return boardResponse(boardFailure('bad_request', '核对部署需要 intentId'), 400)
   const result = await context.runtime.deploymentService.verify({
     intentId,
@@ -328,12 +330,12 @@ async function handleDeploymentRollback(
   body: BoardBody | null,
   context: BoardContext,
 ): Promise<Response> {
-  const intentId = text(body?.intentId)
+  const intentId = text(body?.['intentId'])
   if (!intentId) return boardResponse(boardFailure('bad_request', '回退部署需要 intentId'), 400)
   const result = await context.runtime.deploymentService.rollback({
     intentId,
     by: context.config.owner,
-    reason: text(body?.reason),
+    reason: text(body?.['reason']),
   })
   return boardResponse(
     result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
@@ -342,7 +344,7 @@ async function handleDeploymentRollback(
 }
 
 function handleReliability(body: BoardBody | null, context: BoardContext): Response {
-  const window = parseReliabilityWindow(body?.window)
+  const window = parseReliabilityWindow(body?.['window'])
   if (!window) {
     return boardResponse(boardFailure('bad_request', '可靠性窗口只能是 7d、30d、90d 或 all'), 400)
   }
@@ -357,7 +359,7 @@ function hasLibraryStatus(status: string, selected: string): boolean {
 function libraryPage(body: BoardBody | null, context: BoardContext) {
   const { runtime, config } = context
   const repository = runtime.repo
-  let warnings: readonly string[] = []
+  let warnings: readonly string[]
   let stale = false
   try {
     warnings = refreshLibraryIndex(
@@ -392,13 +394,13 @@ function libraryPage(body: BoardBody | null, context: BoardContext) {
         crossRefs: assignment?.crossRefs ?? [],
       }
     })
-  const selectedDomain = text(body?.domain)
+  const selectedDomain = text(body?.['domain'])
   const branch =
     selectedDomain && selectedDomain !== 'all' ? domainDescendants(taxonomy, selectedDomain) : null
-  const selectedType = text(body?.type)
-  const selectedTopic = text(body?.topic)
-  const search = text(body?.query).toLocaleLowerCase()
-  const status = text(body?.status)
+  const selectedType = text(body?.['type'])
+  const selectedTopic = text(body?.['topic'])
+  const search = text(body?.['query']).toLocaleLowerCase()
+  const status = text(body?.['status'])
   const filtered = entries.filter(
     (entry) =>
       hasLibraryStatus(entry.status, status) &&
@@ -417,8 +419,8 @@ function handleLibrary(body: BoardBody | null, context: BoardContext): Response 
   if (typeof projectPath !== 'string' || !projectPath) {
     return boardResponse(boardFailure('bad_request', '项目路径未配置，无法读取需求库'), 400)
   }
-  const offset = body?.offset ?? 0
-  const limit = body?.limit ?? 20
+  const offset = body?.['offset'] ?? 0
+  const limit = body?.['limit'] ?? 20
   if (
     typeof offset !== 'number' ||
     !integerAtLeast(offset, 0) ||
@@ -475,16 +477,16 @@ function readRebuildReport(reportPath: string): Record<string, unknown> | null {
     const record = asRecord(raw)
     if (!record) return null
     return {
-      runId: record.runId,
-      domains: record.domains,
-      mergeSuggestions: record.mergeSuggestions,
-      unclassifiedEntries: record.unclassifiedEntries,
-      remainingMaterials: record.remainingMaterials,
-      errors: Array.isArray(record.errors)
-        ? record.errors.filter((item) => typeof item === 'string')
+      runId: record['runId'],
+      domains: record['domains'],
+      mergeSuggestions: record['mergeSuggestions'],
+      unclassifiedEntries: record['unclassifiedEntries'],
+      remainingMaterials: record['remainingMaterials'],
+      errors: Array.isArray(record['errors'])
+        ? record['errors'].filter((item) => typeof item === 'string')
         : [],
-      invalidCandidates: Array.isArray(record.invalidCandidates)
-        ? record.invalidCandidates.length
+      invalidCandidates: Array.isArray(record['invalidCandidates'])
+        ? record['invalidCandidates'].length
         : 0,
     }
   } catch {
@@ -497,7 +499,7 @@ function handleLibraryEntry(body: BoardBody | null, context: BoardContext): Resp
   if (typeof projectPath !== 'string' || !projectPath) {
     return boardResponse(boardFailure('bad_request', '项目路径未配置，无法读取需求库'), 400)
   }
-  const entryId = text(body?.entryId)
+  const entryId = text(body?.['entryId'])
   if (!entryId) {
     return boardResponse(boardFailure('bad_request', '读取需求库正文需要 entryId'), 400)
   }
@@ -525,7 +527,7 @@ function handleLibraryEntry(body: BoardBody | null, context: BoardContext): Resp
 }
 
 function handleLibraryRebuildStatus(body: BoardBody | null, context: BoardContext): Response {
-  const runId = text(body?.runId)
+  const runId = text(body?.['runId'])
   const run = libraryRebuildOf(context.runtime).status(runId || undefined)
   return boardResponse(
     run ? { ok: true, value: run } : boardFailure('not_found', '该项目尚未运行过需求库重建'),
@@ -537,12 +539,12 @@ async function handleLibraryRebuildRun(
   body: BoardBody | null,
   context: BoardContext,
 ): Promise<Response> {
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   try {
     const started = await libraryRebuildOf(context.runtime).start({
       by: context.config.owner,
       source: `web-decision:${sessionId || 'unknown-session'}:library-rebuild`,
-      resumeFrom: text(body?.resumeFrom) || undefined,
+      resumeFrom: text(body?.['resumeFrom']) || undefined,
     })
     return boardResponse({ ok: true, value: started })
   } catch (error) {
@@ -551,7 +553,7 @@ async function handleLibraryRebuildRun(
 }
 
 function handleLibraryRebuildCancel(body: BoardBody | null, context: BoardContext): Response {
-  const runId = text(body?.runId)
+  const runId = text(body?.['runId'])
   if (!runId) {
     return boardResponse(boardFailure('bad_request', '取消需求库重建需要 runId'), 400)
   }
@@ -560,8 +562,8 @@ function handleLibraryRebuildCancel(body: BoardBody | null, context: BoardContex
 }
 
 function handleLibraryRebuildConfirm(body: BoardBody | null, context: BoardContext): Response {
-  const runId = text(body?.runId)
-  const sessionId = text(body?.sessionId)
+  const runId = text(body?.['runId'])
+  const sessionId = text(body?.['sessionId'])
   try {
     const result = libraryRebuildOf(context.runtime).confirm(
       runId || undefined,
@@ -575,9 +577,9 @@ function handleLibraryRebuildConfirm(body: BoardBody | null, context: BoardConte
 
 function handleAdvance(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '推进需要 reqId'), 400)
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   const result = runtime.requestOperation({
     reqId,
     action: 'advance',
@@ -591,9 +593,9 @@ function handleAdvance(body: BoardBody | null, context: BoardContext): Response 
 }
 function handleVerify(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '独立测试需要 reqId'), 400)
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   const result = runtime.requestOperation({
     reqId,
     action: 'verify',
@@ -606,15 +608,17 @@ function handleVerify(body: BoardBody | null, context: BoardContext): Response {
   )
 }
 function readCommitmentDecision(body: BoardBody | null): 'revise' | 'replace' | 'reject' | null {
-  return body?.decision === 'revise' || body?.decision === 'replace' || body?.decision === 'reject'
-    ? body.decision
+  return body?.['decision'] === 'revise' ||
+    body?.['decision'] === 'replace' ||
+    body?.['decision'] === 'reject'
+    ? body['decision']
     : null
 }
 
 function handleResolveCommitment(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
-  const reqId = text(body?.reqId)
-  const existingReqId = text(body?.existingReqId)
+  const reqId = text(body?.['reqId'])
+  const existingReqId = text(body?.['existingReqId'])
   const decision = readCommitmentDecision(body)
   if (!reqId || !existingReqId || !decision) {
     return boardResponse(
@@ -622,17 +626,19 @@ function handleResolveCommitment(body: BoardBody | null, context: BoardContext):
       400,
     )
   }
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   const result = resolveCommitment(
     { repo: runtime.repo, owner: config.owner, now: () => new Date().toISOString() },
     {
       reqId,
       existingReqId,
       decision,
-      reason: text(body?.reason),
+      reason: text(body?.['reason']),
       by: config.owner,
       source: `web-decision:${sessionId || 'unknown-session'}:commitment-${decision}`,
-      ...(textOrUndefined(body?.decisionId) ? { decisionId: text(body?.decisionId) } : {}),
+      ...(textOrUndefined(body?.['decisionId']) !== undefined
+        ? { decisionId: text(body?.['decisionId']) }
+        : {}),
     },
   )
   return boardResponse(
@@ -643,9 +649,9 @@ function handleResolveCommitment(body: BoardBody | null, context: BoardContext):
 
 function handleRequeue(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '重新执行需要 reqId'), 400)
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   const result = runtime.requeue({
     reqId,
     by: config.owner,
@@ -658,9 +664,9 @@ function handleRequeue(body: BoardBody | null, context: BoardContext): Response 
 }
 function handleRetryAnalysis(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '重新分析需要 reqId'), 400)
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   const result = runtime.analysisQueue.retry({
     reqId,
     by: config.owner,
@@ -673,13 +679,13 @@ function handleRetryAnalysis(body: BoardBody | null, context: BoardContext): Res
 }
 async function handleBuild(body: BoardBody | null, context: BoardContext): Promise<Response> {
   const { runtime, config } = context
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '构建候选需要 reqId'), 400)
-  const version = textOrUndefined(body?.version)
+  const version = textOrUndefined(body?.['version'])
   const result = await runtime.buildCandidate({
     reqId,
     by: config.owner,
-    ...(version ? { version } : {}),
+    ...(version !== undefined ? { version } : {}),
   })
   return boardResponse(
     result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
@@ -691,9 +697,9 @@ function readRetryInput(body: BoardBody | null): {
   taskId: string
   planVersion: number
 } | null {
-  const reqId = text(body?.reqId)
-  const taskId = text(body?.taskId)
-  const planVersion = typeof body?.planVersion === 'number' ? body.planVersion : Number.NaN
+  const reqId = text(body?.['reqId'])
+  const taskId = text(body?.['taskId'])
+  const planVersion = typeof body?.['planVersion'] === 'number' ? body['planVersion'] : Number.NaN
   if (!reqId || !taskId || !Number.isInteger(planVersion) || planVersion < 1) return null
   return { reqId, taskId, planVersion }
 }
@@ -707,7 +713,7 @@ function handleRetry(body: BoardBody | null, context: BoardContext): Response {
       400,
     )
   }
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   const result = runtime.retryTask({
     reqId: input.reqId,
     planVersion: input.planVersion,
@@ -723,15 +729,15 @@ function handleRetry(body: BoardBody | null, context: BoardContext): Response {
 
 function handleAccept(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '验收需要 reqId'), 400)
-  const sessionId = text(body?.sessionId)
-  const artifactSha256 = textOrUndefined(body?.artifactSha256)
+  const sessionId = text(body?.['sessionId'])
+  const artifactSha256 = textOrUndefined(body?.['artifactSha256'])
   const result = runtime.accept({
     reqId,
     by: config.owner,
     source: `web-decision:${sessionId || 'unknown-session'}:accept`,
-    ...(artifactSha256 ? { artifactSha256 } : {}),
+    ...(artifactSha256 !== undefined ? { artifactSha256 } : {}),
   })
   return boardResponse(
     result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
@@ -740,10 +746,10 @@ function handleAccept(body: BoardBody | null, context: BoardContext): Response {
 }
 function handleCancel(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config, coordinator } = context
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '取消需要 reqId'), 400)
-  const sessionId = text(body?.sessionId)
-  const reason = text(body?.reason)
+  const sessionId = text(body?.['sessionId'])
+  const reason = text(body?.['reason'])
   coordinator.abortRequirement(reqId)
   const result = runtime.cancel({
     reqId,
@@ -757,9 +763,9 @@ function handleCancel(body: BoardBody | null, context: BoardContext): Response {
 }
 function handleStop(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config, coordinator } = context
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '停止需要 reqId'), 400)
-  const reason = text(body?.reason)
+  const reason = text(body?.['reason'])
   const aborted = coordinator.abortRequirement(reqId)
   const result = runtime.stop({
     reqId,
@@ -783,11 +789,11 @@ interface InlineAnswer {
 }
 
 function readInlineAnswer(body: BoardBody): InlineAnswer | null {
-  const sessionId = text(body.sessionId)
-  const reqId = text(body.reqId)
-  const questionId = text(body.questionId)
-  const requirementVersion = body.requirementVersion
-  const answer = text(body.answer)
+  const sessionId = text(body['sessionId'])
+  const reqId = text(body['reqId'])
+  const questionId = text(body['questionId'])
+  const requirementVersion = body['requirementVersion']
+  const answer = text(body['answer'])
   if (!sessionId || !reqId || !/^Q\d+-\d+$/.test(questionId) || !answer) return null
   if (
     typeof requirementVersion !== 'number' ||
@@ -914,16 +920,16 @@ function handleWrite(
 }
 
 function handleIntervention(body: BoardBody | null, context: BoardContext): Response {
-  const reqId = text(body?.reqId)
-  const reason = text(body?.reason)
-  const startedAt = text(body?.startedAt)
+  const reqId = text(body?.['reqId'])
+  const reason = text(body?.['reason'])
+  const startedAt = text(body?.['startedAt'])
   if (!reqId || !reason || !startedAt) {
     return boardResponse(
       boardFailure('bad_request', '人工处理记录需要 reqId、reason 与 startedAt'),
       400,
     )
   }
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   const result = recordHumanIntervention(context.runtime, {
     reqId,
     reason,
@@ -971,7 +977,7 @@ function handleOpsOverview(_body: BoardBody | null, context: BoardContext): Resp
 }
 function handleOpsDetail(body: BoardBody | null, context: BoardContext): Response {
   const { runtime } = context
-  const eventId = text(body?.eventId)
+  const eventId = text(body?.['eventId'])
   if (!eventId) return boardResponse(boardFailure('bad_request', '缺少运维事件 eventId'), 400)
   const result = runtime.opsStatus(eventId)
   return boardResponse(
@@ -980,12 +986,14 @@ function handleOpsDetail(body: BoardBody | null, context: BoardContext): Respons
   )
 }
 function readOpsDecision(body: BoardBody | null): 'approve' | 'decline' | null {
-  return body?.decision === 'approve' || body?.decision === 'decline' ? body.decision : null
+  return body?.['decision'] === 'approve' || body?.['decision'] === 'decline'
+    ? body['decision']
+    : null
 }
 
 function handleOpsDecide(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
-  const eventId = text(body?.eventId)
+  const eventId = text(body?.['eventId'])
   const decision = readOpsDecision(body)
   if (!eventId || !decision) {
     return boardResponse(
@@ -993,8 +1001,8 @@ function handleOpsDecide(body: BoardBody | null, context: BoardContext): Respons
       400,
     )
   }
-  const sessionId = text(body?.sessionId)
-  const reason = text(body?.reason)
+  const sessionId = text(body?.['sessionId'])
+  const reason = text(body?.['reason'])
   const result = runtime.opsDecide({
     eventId,
     decision,
@@ -1009,10 +1017,10 @@ function handleOpsDecide(body: BoardBody | null, context: BoardContext): Respons
 }
 function handleOpsClose(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
-  const eventId = text(body?.eventId)
+  const eventId = text(body?.['eventId'])
   if (!eventId) return boardResponse(boardFailure('bad_request', '关闭事件需要 eventId'), 400)
-  const sessionId = text(body?.sessionId)
-  const reason = text(body?.reason)
+  const sessionId = text(body?.['sessionId'])
+  const reason = text(body?.['reason'])
   const result = runtime.opsClose({
     eventId,
     by: config.owner,
@@ -1025,9 +1033,9 @@ function handleOpsClose(body: BoardBody | null, context: BoardContext): Response
 }
 function handleOpsRequestFix(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
-  const eventId = text(body?.eventId)
+  const eventId = text(body?.['eventId'])
   if (!eventId) return boardResponse(boardFailure('bad_request', '生成修复需求需要 eventId'), 400)
-  const sessionId = text(body?.sessionId)
+  const sessionId = text(body?.['sessionId'])
   const result = runtime.opsRequestFix({
     eventId,
     by: config.owner,
@@ -1073,22 +1081,22 @@ function isAttentionPriority(value: unknown): value is 'all' | 'blocked' | 'inpu
  * offset 允许超过总数（返回空页），便于翻页后记录减少时继续收敛。
  */
 function handleAttention(body: BoardBody | null, context: BoardContext): Response {
-  const offset = body?.offset
+  const offset = body?.['offset']
   if (!isOptionalCounter(offset, 0, Number.MAX_SAFE_INTEGER)) {
     return boardResponse(boardFailure('bad_request', 'offset 必须是不小于 0 的整数'), 400)
   }
-  const limit = body?.limit
+  const limit = body?.['limit']
   if (!isOptionalCounter(limit, 1, BOARD_MAX_LIMIT)) {
     return boardResponse(
       boardFailure('bad_request', `limit 必须是 1..${BOARD_MAX_LIMIT} 的整数`),
       400,
     )
   }
-  const priority = body?.priority === undefined ? 'all' : body.priority
+  const priority = body?.['priority'] === undefined ? 'all' : body['priority']
   if (!isAttentionPriority(priority)) {
     return boardResponse(boardFailure('bad_request', 'priority 只能是 all、blocked 或 input'), 400)
   }
-  const reqId = text(body?.reqId)
+  const reqId = text(body?.['reqId'])
   const value = attentionView(context.runtime, {
     ...(offset === undefined ? {} : { offset }),
     ...(limit === undefined ? {} : { limit }),
@@ -1099,24 +1107,24 @@ function handleAttention(body: BoardBody | null, context: BoardContext): Respons
 }
 
 function handleBoardQuery(body: BoardBody | null, context: BoardContext): Response {
-  if (body?.query !== undefined && typeof body.query !== 'string') {
+  if (body?.['query'] !== undefined && typeof body['query'] !== 'string') {
     return boardResponse(boardFailure('bad_request', 'query 必须是字符串'), 400)
   }
-  const query = typeof body?.query === 'string' ? body.query.trim().slice(0, 200) : ''
+  const query = typeof body?.['query'] === 'string' ? body['query'].trim().slice(0, 200) : ''
   let limit: number | undefined
-  if (body?.limit !== undefined) {
+  if (body?.['limit'] !== undefined) {
     if (
-      typeof body.limit !== 'number' ||
-      !Number.isInteger(body.limit) ||
-      body.limit < 1 ||
-      body.limit > BOARD_MAX_LIMIT
+      typeof body['limit'] !== 'number' ||
+      !Number.isInteger(body['limit']) ||
+      body['limit'] < 1 ||
+      body['limit'] > BOARD_MAX_LIMIT
     ) {
       return boardResponse(
         boardFailure('bad_request', `limit 必须是 1..${BOARD_MAX_LIMIT} 的整数`),
         400,
       )
     }
-    limit = body.limit
+    limit = body['limit']
   }
   const value = context.runtime.statusBoard(limit, query)
   // 单项目模式保留运行时自己的全局身份，避免改变既有响应。
@@ -1138,7 +1146,7 @@ export function createBoardFetch(
   config: ForgeLoopConfig,
   coordinator: Coordinator,
 ): (request: Request) => Promise<Response> {
-  return createBoardHandler(async () => ({ runtime, config, coordinator }), false)
+  return createBoardHandler(() => Promise.resolve({ runtime, config, coordinator }), false)
 }
 
 /**
@@ -1164,13 +1172,13 @@ function createBoardHandler(
       return boardResponse(boardFailure('bad_request', '请求体不是 JSON'), 400)
     }
     const body: BoardBody | null = asRecord(payload) ?? null
-    const endpoint = body?.endpoint
+    const endpoint = body?.['endpoint']
     if (!BOARD_ENDPOINTS.includes(String(endpoint))) {
       return boardResponse(boardFailure('not_found', `未知的看板端点 ${String(endpoint)}`), 404)
     }
     let context: BoardContext
     if (scoped) {
-      const sessionId = text(body?.sessionId)
+      const sessionId = text(body?.['sessionId'])
       if (!sessionId) {
         return boardResponse(
           boardFailure('session_required', '看板请求缺少会话身份 sessionId'),

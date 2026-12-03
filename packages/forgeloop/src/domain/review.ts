@@ -36,18 +36,18 @@ export interface ReviewDraft {
 export function parseReviewDraft(text: string): ReviewDraft {
   const data = asRecord(parseJsonLoose(text, '需求评审'))
   if (!data) throw new MalformedError('需求评审必须是 JSON 对象')
-  const verdict = data.verdict
+  const verdict = data['verdict']
   if (verdict !== 'pass' && verdict !== 'fail') {
     throw new MalformedError('评审 verdict 必须是 pass 或 fail')
   }
-  const summary = typeof data.summary === 'string' ? data.summary.trim() : ''
+  const summary = typeof data['summary'] === 'string' ? data['summary'].trim() : ''
   if (!summary) throw new MalformedError('评审必须给出一句话结论')
-  if (!Array.isArray(data.checks)) throw new MalformedError('评审 checks 必须是数组')
+  if (!Array.isArray(data['checks'])) throw new MalformedError('评审 checks 必须是数组')
   const seen = new Set<ReviewCheck>()
-  const checks: ReviewCheckResult[] = data.checks.map((item, index) => {
+  const checks: ReviewCheckResult[] = data['checks'].map((item, index) => {
     const check = asRecord(item)
     if (!check) throw new MalformedError(`评审 checks[${index}] 必须是对象`)
-    const name = REVIEW_CHECKS.find((candidate) => candidate === check.check)
+    const name = REVIEW_CHECKS.find((candidate) => candidate === check['check'])
     if (!name) {
       throw new MalformedError(
         `评审 checks[${index}].check 必须是 ${REVIEW_CHECKS.join('、')} 之一`,
@@ -55,9 +55,9 @@ export function parseReviewDraft(text: string): ReviewDraft {
     }
     if (seen.has(name)) throw new MalformedError(`评审检查项 ${name} 重复`)
     seen.add(name)
-    const status = REVIEW_STATUSES.find((candidate) => candidate === check.status)
+    const status = REVIEW_STATUSES.find((candidate) => candidate === check['status'])
     if (!status) throw new MalformedError(`评审检查项 ${name} 的状态必须是 pass、fail 或 na`)
-    const detail = typeof check.detail === 'string' ? check.detail.trim() : ''
+    const detail = typeof check['detail'] === 'string' ? check['detail'].trim() : ''
     if (status !== 'pass' && !detail) {
       throw new MalformedError(`评审检查项 ${name} 为 ${status} 时必须说明理由`)
     }

@@ -29,6 +29,12 @@ export interface TestRunResult {
 
 const MAX_CAPTURE_BYTES = 16 * 1024 * 1024
 
+function isSubprocessLike(value: unknown): value is SubprocessLike {
+  const record = asRecord(value)
+  if (record === undefined) return false
+  return typeof record['terminate'] === 'function' && record['done'] instanceof Promise
+}
+
 interface SubprocessLike {
   stdout?: NodeJS.ReadableStream
   stderr?: NodeJS.ReadableStream
@@ -40,13 +46,19 @@ function hostSubprocess(
   ctx: unknown,
 ): { spawn(spec: Record<string, unknown>): SubprocessLike } | undefined {
   const record = asRecord(ctx)
-  const get = record?.get
+  const get = record?.['get']
   const value: unknown =
-    typeof get === 'function' ? Reflect.apply(get, ctx, ['subprocess']) : record?.subprocess
+    typeof get === 'function' ? Reflect.apply(get, ctx, ['subprocess']) : record?.['subprocess']
   const service = asRecord(value)
-  const spawn = service?.spawn
+  const spawn = service?.['spawn']
   if (typeof spawn !== 'function') return undefined
-  return { spawn: (spec) => Reflect.apply(spawn, service, [spec]) as SubprocessLike }
+  return {
+    spawn: (spec) => {
+      const spawned: unknown = Reflect.apply(spawn, service, [spec])
+      if (!isSubprocessLike(spawned)) throw new Error('subprocess.spawn 返回值不符合接口')
+      return spawned
+    },
+  }
 }
 
 interface ProcessOutcome {
@@ -62,7 +74,7 @@ async function runProcess(
 ): Promise<ProcessOutcome> {
   let timedOut = false
   let aborted = false
-  let exitCode: number | null = null
+  let exitCode: number | null
   if (subprocess) {
     const handle = subprocess.spawn({
       argv: request.argv,

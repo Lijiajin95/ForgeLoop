@@ -6,14 +6,14 @@
 
 ## 已落实：仓库内可执行门禁
 
-| 门禁     | 触发                | 命令                                                                               | 失败即阻断       |
-| -------- | ------------------- | ---------------------------------------------------------------------------------- | ---------------- |
-| 快速质量 | PR / push 到 `main` | `.github/workflows/quality.yml` → `make check-fast`                                | 是               |
-| 格式     | PR / push           | `make format`（Prettier 检查）                                                     | 是               |
-| 全量质量 | 每日定时 + 手动     | `.github/workflows/nightly.yml` → `make check` + `make coverage` + 8 个 `mutation-shard` + `mutation-merge` | 是（nightly）    |
+| 门禁     | 触发                | 命令                                                                                                                            | 失败即阻断       |
+| -------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| 快速质量 | PR / push 到 `main` | `.github/workflows/quality.yml` → `make check-fast`                                                                             | 是               |
+| 格式     | PR / push           | `make format`（Prettier 检查）                                                                                                  | 是               |
+| 全量质量 | 每日定时 + 手动     | `.github/workflows/nightly.yml` → `make check` + `make coverage` + 8 个 `mutation-shard` + `mutation-merge`                     | 是（nightly）    |
 | 发布     | 手动                | `.github/workflows/release.yml` → `make check`、`coverage`、`sbom`、`package`；`real-host` 再跑 `verify-plugin` 与 `verify-e2e` | 是（release）    |
-| 产权     | 任意改动            | `.github/CODEOWNERS` 指定所有者审阅                                                | 依赖 GitHub 设置 |
-| 契约     | 本地/CI             | `make contracts`（分层、依赖、端点、文档链接）                                     | 是               |
+| 产权     | 任意改动            | `.github/CODEOWNERS` 指定所有者审阅                                                                                             | 依赖 GitHub 设置 |
+| 契约     | 本地/CI             | `make contracts`（分层、依赖、端点、文档链接）                                                                                  | 是               |
 
 夜间变异由 8 个模块分片并行产出报告：分片配置在运行时生成，`thresholds.break` 固定为 0，
 单个分片分数只供参考，不会让矩阵提前失败；`mutation-gate` 合并全部报告后，按

@@ -1,4 +1,5 @@
 import type { AdmissionBasis } from '../domain/admission.js'
+import { asRecord } from '../domain/json.js'
 import type { WorkLimit } from '../domain/budget.js'
 import type { Requirement } from '../domain/requirement.js'
 import type { OpsSeverity } from '../domain/ops.js'
@@ -156,6 +157,40 @@ export function verificationAttemptRow(row: Row): VerificationAttemptRecord {
     failureKind: text(row, 'failure_kind'),
     blocking,
     reason: text(row, 'reason'),
+  }
+}
+
+export function admissionBasisFromJson(raw: string): AdmissionBasis {
+  const data = asRecord(JSON.parse(raw)) ?? {}
+  return {
+    policyVersion: text(data, 'policyVersion'),
+    source: text(data, 'source'),
+    submittedBy: text(data, 'submittedBy'),
+    owner: text(data, 'owner'),
+    project: text(data, 'project'),
+    projectPath: text(data, 'projectPath'),
+    requirementVersion: num(data, 'requirementVersion'),
+    analysisVersion: nullableNum(data, 'analysisVersion'),
+    trustedSource: data['trustedSource'] === true,
+    allowAnySource: data['allowAnySource'] === true,
+    requireOwner: data['requireOwner'] === true,
+    codeCommitAllowed: data['codeCommitAllowed'] === true,
+  }
+}
+
+export function admissionFromRow(row: Row): AdmissionRecord {
+  const decision = text(row, 'decision') === 'admit' ? 'admit' : 'block'
+  return {
+    admissionId: text(row, 'admission_id'),
+    requirementId: text(row, 'req_id'),
+    requirementVersion: num(row, 'requirement_version'),
+    decision,
+    code: text(row, 'code'),
+    reason: text(row, 'reason'),
+    basis: admissionBasisFromJson(text(row, 'basis_json')),
+    policyVersion: text(row, 'policy_version'),
+    decidedBy: text(row, 'decided_by'),
+    createdAt: text(row, 'created_at'),
   }
 }
 

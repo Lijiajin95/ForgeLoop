@@ -1,0 +1,1353 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+import { ReliabilityPane } from '../src/client/parts/part-apply-03'
+
+interface ElementNode {
+  type: string | ((props: Record<string, unknown>) => unknown)
+  props: Record<string, unknown>
+  children: unknown[]
+}
+
+const stateQueue: unknown[] = []
+let stateWrites: unknown[][] = []
+let stateSetters: ((value: unknown) => void)[] = []
+
+const fakeReact = {
+  createElement(
+    type: ElementNode['type'],
+    props: Record<string, unknown> | null,
+    ...children: unknown[]
+  ): ElementNode {
+    return { type, props: props ?? {}, children }
+  },
+  useState(initial: unknown): [unknown, (value: unknown) => void] {
+    const index = stateSetters.length
+    stateWrites[index] = []
+    const setter = (value: unknown) => {
+      const writes = stateWrites[index]
+      if (writes) writes.push(value)
+    }
+    stateSetters[index] = setter
+    return [stateQueue.length > 0 ? stateQueue.shift() : initial, setter]
+  },
+  useEffect: () => undefined,
+  useCallback: (callback: unknown) => callback,
+  useRef: (initial: unknown) => ({ current: initial }),
+}
+
+beforeAll(async () => {
+  Object.assign(globalThis, {
+    window: {
+      __ModuleLoader__: {
+        load(options: { factory: (require: (name: string) => unknown) => unknown }) {
+          options.factory((name) => {
+            if (name === 'react') return fakeReact
+            throw new Error(`客户端模块只允许 require('react')，收到 ${name}`)
+          })
+        },
+      },
+    },
+  })
+  await import('../src/client/parts/zzzz-register.ts')
+})
+
+afterEach(() => {
+  stateQueue.length = 0
+  stateWrites = []
+  stateSetters = []
+})
+
+const AT = '2026-12-01T08:00:00Z'
+const EARLIER = '2026-11-30T08:00:00Z'
+const SHA = 'abcdef1234567890abcdef1234567890abcdef12'
+
+function translate(key: string, params?: Readonly<Record<string, string | number>>): string {
+  if (!params) return key
+  const pairs = Object.keys(params).map((name) => `${name}=${String(params[name])}`)
+  return `${key}(${pairs.join(',')})`
+}
+
+type Overrides = Record<string, unknown>
+
+function makeRate(overrides: Overrides = {}) {
+  return { pass: 9, total: 10, rate: 90, ...overrides }
+}
+
+function makeTests(overrides: Overrides = {}) {
+  return {
+    files: 12,
+    total: 200,
+    passed: 198,
+    failed: 2,
+    skipped: 1,
+    durationMs: 3200,
+    ...overrides,
+  }
+}
+
+function makeCoverage(overrides: Overrides = {}) {
+  return {
+    lines: 93.2,
+    statements: 92.4,
+    functions: 95.5,
+    branches: 86.1,
+    thresholds: { lines: 90, statements: 90, functions: 95, branches: 85 },
+    files: [
+      {
+        path: 'src/covered.ts',
+        lines: 93.2,
+        statements: 92.4,
+        functions: 95.5,
+        branches: 86.1,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+function makeKeyFile(overrides: Overrides = {}) {
+  return {
+    path: 'src/covered.ts',
+    present: true,
+    passed: true,
+    lines: 91,
+    statements: 91,
+    functions: 96,
+    branches: 88,
+    thresholds: { lines: 90, functions: 95, branches: 85 },
+    ...overrides,
+  }
+}
+
+function makeKeyCoverage(overrides: Overrides = {}) {
+  return {
+    total: 3,
+    passed: 1,
+    files: [
+      makeKeyFile(),
+      makeKeyFile({
+        path: 'src/low.ts',
+        passed: false,
+        present: true,
+        lines: 60,
+        statements: 60,
+        functions: 70,
+        branches: 50,
+      }),
+      makeKeyFile({
+        path: 'src/absent.ts',
+        passed: false,
+        present: false,
+        lines: null,
+        statements: null,
+        functions: null,
+        branches: null,
+      }),
+    ],
+    ...overrides,
+  }
+}
+
+function makeMutation(overrides: Overrides = {}) {
+  return {
+    score: 86,
+    killed: 300,
+    survived: 40,
+    timeout: 2,
+    noCoverage: 1,
+    thresholds: { break: 85, low: 80, high: 95 },
+    ...overrides,
+  }
+}
+
+function makeBudgets(overrides: Overrides = {}) {
+  return {
+    assertions: { current: 120, baseline: 130 },
+    tokens: { fileLimit: 2000, overLimit: 0, maxFile: 'src/part.ts', maxTokens: 1800 },
+    ...overrides,
+  }
+}
+
+function makeGate(overrides: Overrides = {}) {
+  return {
+    id: 'gate-lines',
+    label: '行覆盖率',
+    status: 'pass',
+    command: 'npx vitest run',
+    measured: 93.4,
+    unit: 'percent',
+    threshold: 90,
+    durationMs: 1500,
+    at: AT,
+    ...overrides,
+  }
+}
+
+function makeSnapshot(overrides: Overrides = {}) {
+  return {
+    availability: 'fresh',
+    path: '/repo/.cache/reliability.json',
+    generatedAt: AT,
+    commit: SHA,
+    branch: 'main',
+    dirty: false,
+    behindCommits: null,
+    ageSeconds: 42,
+    packageVersion: '0.0.2',
+    gates: [makeGate()],
+    tests: makeTests(),
+    coverage: makeCoverage(),
+    keyCoverage: makeKeyCoverage(),
+    mutation: makeMutation(),
+    budgets: makeBudgets(),
+    suppressions: 0,
+    error: '',
+    warnings: [],
+    ...overrides,
+  }
+}
+
+function makeTrend(overrides: Overrides = {}) {
+  return {
+    weekStart: '2026-11-24T00:00:00Z',
+    verificationPass: 3,
+    verificationBlock: 1,
+    failureRounds: 2,
+    deploymentsVerified: 1,
+    deploymentsFailed: 0,
+    ...overrides,
+  }
+}
+
+function makeEvent(overrides: Overrides = {}) {
+  return {
+    kind: 'verification',
+    at: AT,
+    reqId: 'req-1',
+    title: '验证通过',
+    detail: '细节',
+    ...overrides,
+  }
+}
+
+function makeRuntime(overrides: Overrides = {}) {
+  return {
+    verification: makeRate({ pass: 9, total: 10, rate: 90 }),
+    firstPassVerification: makeRate({ pass: 8, total: 10, rate: 80 }),
+    businessReview: makeRate({ pass: 10, total: 10, rate: 100 }),
+    deployment: makeRate({ pass: 5, total: 5, rate: 100 }),
+    failureRounds: {
+      total: 12,
+      requirements: 6,
+      perRequirement: 2,
+      byStage: {
+        planning: 3,
+        implementation_review: 2,
+        formal_test: 4,
+        interrupted: 0,
+        verification: 3,
+        business_review: 0,
+        user_acceptance: 0,
+      },
+    },
+    tasks: { total: 20, delivered: 15, failed: 1, blocked: 1, awaitingUser: 1, running: 2 },
+    ops: { opened: 4, closed: 4, recovered: 3, unresolved: 1, mttrSeconds: 120 },
+    candidateBuilds: 3,
+    deploymentFailures: [{ checkId: 'smoke', count: 2 }],
+    deploymentIntents: {
+      verified: 3,
+      failed: 1,
+      rolledBack: 1,
+      pending: 1,
+      total: 6,
+      rate: makeRate({ pass: 3, total: 6, rate: 50 }),
+      byState: { verified: 3 },
+    },
+    trend: [makeTrend()],
+    recentEvents: [
+      makeEvent(),
+      makeEvent({ kind: 'deployment', reqId: 'req-2', title: '部署失败', detail: '' }),
+      makeEvent({ kind: 'ops', reqId: 'req-3', title: '告警', detail: 'CPU 高' }),
+    ],
+    ...overrides,
+  }
+}
+
+function makePoint(overrides: Overrides = {}) {
+  return {
+    schemaVersion: 1,
+    generatedAt: AT,
+    commit: SHA,
+    branch: 'main',
+    dirty: false,
+    gates: { pass: 9, fail: 1, skipped: 0, notRun: 0 },
+    tests: { passed: 198, total: 200, failed: 2, skipped: 1, durationMs: 3200 },
+    coverage: { lines: 93.2, functions: 95.5, branches: 86.1 },
+    mutation: { score: 88 },
+    architecture: {
+      modules: 40,
+      layers: 5,
+      localEdges: 80,
+      crossLayerEdges: 4,
+      crossLayerRatio: 0.05,
+    },
+    gateDurationMs: 1500,
+    budgets: { assertionsCurrent: 120, assertionsBaseline: 130, tokensOverLimit: 0 },
+    ...overrides,
+  }
+}
+
+function makePointWithoutQuality(overrides: Overrides = {}) {
+  return makePoint({
+    commit: '',
+    dirty: true,
+    gates: { pass: 0, fail: 0, skipped: 1, notRun: 0 },
+    tests: null,
+    coverage: null,
+    mutation: null,
+    architecture: null,
+    gateDurationMs: null,
+    budgets: null,
+    ...overrides,
+  })
+}
+
+function makeSample(overrides: Overrides = {}) {
+  return {
+    sampleId: 1,
+    project: 'forgeloop',
+    sampledAt: AT,
+    revision: 'rev-1',
+    asOf: EARLIER,
+    commit: SHA,
+    verification: makeRate({ pass: 9, total: 10, rate: 90 }),
+    firstPassVerification: makeRate({ pass: 8, total: 10, rate: 80 }),
+    businessReview: makeRate({ pass: 10, total: 10, rate: 100 }),
+    deployment: makeRate({ pass: 5, total: 5, rate: 100 }),
+    failureRounds: { total: 4, requirements: 2 },
+    tasks: {
+      total: 10,
+      delivered: 8,
+      failed: 1,
+      blocked: 0,
+      awaitingUser: 0,
+      running: 1,
+    },
+    ops: { opened: 2, closed: 2, recovered: 1, unresolved: 1, mttrSeconds: 90 },
+    candidateBuilds: 2,
+    deploymentIntents: { verified: 1, failed: 0, rolledBack: 0, pending: 1 },
+    ...overrides,
+  }
+}
+
+function makeHistory(overrides: Overrides = {}) {
+  return {
+    samples: [makeSample()],
+    snapshots: [makePoint()],
+    sampleLimit: 20,
+    snapshotHistoryLimit: 10,
+    ...overrides,
+  }
+}
+
+function makeGroup(overrides: Overrides = {}) {
+  return {
+    project: 'forgeloop',
+    acceptedDate: '2026-11-01',
+    cutoff: '2026-12-01',
+    accepted: 4,
+    delivered: 3,
+    rate: 75,
+    undelivered: [],
+    ...overrides,
+  }
+}
+
+function makeDuration(overrides: Overrides = {}) {
+  return {
+    samples: 12,
+    medianMinutes: 30,
+    p90Minutes: 60,
+    delivered: [],
+    pending: [{ reqId: 'req-9', status: 'blocked', waitedMinutes: 30 }],
+    ...overrides,
+  }
+}
+
+function makeDelivery(overrides: Overrides = {}) {
+  return {
+    cutoff: '2026-12-01T08:00:00Z',
+    groups: [makeGroup()],
+    durations: makeDuration(),
+    interventions: {
+      requirements: [],
+      totalRequirements: 0,
+      totalMinutes: 0,
+      unknownCount: 0,
+    },
+    ...overrides,
+  }
+}
+
+function makeRatio(overrides: Overrides = {}) {
+  return { state: 'measured', numerator: 9, denominator: 10, value: 0.9, ...overrides }
+}
+
+function makeQuantile(overrides: Overrides = {}) {
+  return { state: 'measured', samples: 12, p50Minutes: 3.5, p90Minutes: 9, ...overrides }
+}
+
+function makeDevBase(overrides: Overrides = {}) {
+  return {
+    definitionVersion: 1,
+    window: {
+      key: '30d',
+      from: '2026-11-01T00:00:00Z',
+      to: '2026-12-01T00:00:00Z',
+    },
+    startup: {
+      state: 'measured',
+      started: makeRatio({ value: 0.9, numerator: 9 }),
+      waits: makeQuantile({ samples: 0, p50Minutes: null, p90Minutes: null }),
+      notStarted: [],
+    },
+    commit: {
+      state: 'measured',
+      completed: makeRatio({ value: 0.7, numerator: 7 }),
+      cycle: makeQuantile({ p50Minutes: 4 }),
+      pending: [],
+    },
+    firstPass: {
+      state: 'measured',
+      passed: makeRatio({ state: 'no-sample', denominator: 0, numerator: 0, value: null }),
+      environmentBlocked: 0,
+      noResult: 0,
+    },
+    manual: {
+      state: 'measured',
+      rate: makeRatio({ state: 'stale', value: 0.5, numerator: 1, denominator: 2 }),
+      minutes: 30,
+      samples: 3,
+      unknownDuration: 0,
+      requirements: [],
+    },
+    ...overrides,
+  }
+}
+
+function makeDevBaseline(overrides: Overrides = {}) {
+  return {
+    definitionVersion: 1,
+    window: {
+      key: '30d',
+      from: '2026-10-01T00:00:00Z',
+      to: '2026-11-01T00:00:00Z',
+    },
+    startup: {
+      state: 'measured',
+      started: makeRatio({ value: 0.8, numerator: 8 }),
+      waits: makeQuantile({ p50Minutes: 3 }),
+      notStarted: [],
+    },
+    commit: {
+      state: 'measured',
+      completed: makeRatio({ value: 0.8, numerator: 8 }),
+      cycle: makeQuantile({ p50Minutes: 4 }),
+      pending: [],
+    },
+    firstPass: {
+      state: 'measured',
+      passed: makeRatio({ value: 0.6, numerator: 6 }),
+      environmentBlocked: 1,
+      noResult: 0,
+    },
+    manual: {
+      state: 'measured',
+      rate: makeRatio({ value: 0.5, numerator: 1, denominator: 2 }),
+      minutes: 40,
+      samples: 4,
+      unknownDuration: 1,
+      requirements: [],
+    },
+    ...overrides,
+  }
+}
+
+function makeDev(overrides: Overrides = {}) {
+  return { ...makeDevBase(), previous: makeDevBaseline(), ...overrides }
+}
+
+function makeReport(overrides: Overrides = {}) {
+  return {
+    project: 'forgeloop',
+    generatedAt: AT,
+    revision: 'rev-1',
+    measurement: { asOf: AT, commit: SHA, branch: 'main', source: 'snapshot' },
+    window: {
+      key: '30d',
+      from: '2026-11-01T00:00:00Z',
+      to: '2026-12-01T00:00:00Z',
+    },
+    snapshot: makeSnapshot(),
+    runtime: makeRuntime(),
+    history: makeHistory(),
+    dev: makeDev(),
+    delivery: makeDelivery(),
+    failureStages: [
+      { stage: 'formal_test', current: 4, previous: 2 },
+      { stage: 'verification', current: 1, previous: 1 },
+    ],
+    dispatch: [
+      { key: 'requests.total', current: 12, previous: 10 },
+      { key: 'requests.autoAdvance', current: null, previous: null },
+      { key: 'requests.failed', current: 3, previous: undefined },
+      { key: 'custom.key', current: 1, previous: 0 },
+    ],
+    scenarioCoverage: [
+      { key: 'scenarios.total', current: 5, previous: 4 },
+      { key: 'scenarios.passed', current: 4, previous: 4 },
+    ],
+    warnings: [],
+    ...overrides,
+  }
+}
+
+function renderPane(overrides: Overrides = {}, states: readonly number[] = []): ElementNode {
+  stateQueue.length = 0
+  stateQueue.push(...states)
+  stateWrites = []
+  stateSetters = []
+  return ReliabilityPane({
+    t: translate,
+    onRetry: () => undefined,
+    onOpenRequirement: () => undefined,
+    ...overrides,
+  })
+}
+
+function isElement(node: unknown): node is ElementNode {
+  return (
+    typeof node === 'object' &&
+    node !== null &&
+    'type' in node &&
+    'props' in node &&
+    'children' in node
+  )
+}
+
+function componentProps(node: ElementNode): Record<string, unknown> {
+  return { ...node.props, children: node.children }
+}
+
+function childNodes(node: ElementNode): unknown[] {
+  if (typeof node.type === 'function') return [node.type(componentProps(node))]
+  return node.children
+}
+
+function walk(node: unknown, found: ElementNode[]): void {
+  if (Array.isArray(node)) {
+    for (const child of node) walk(child, found)
+    return
+  }
+  if (!isElement(node)) return
+  found.push(node)
+  for (const child of childNodes(node)) walk(child, found)
+}
+
+function elementsOf(node: unknown): ElementNode[] {
+  const found: ElementNode[] = []
+  walk(node, found)
+  return found
+}
+
+function textOf(node: unknown): string {
+  if (Array.isArray(node)) return node.map((child) => textOf(child)).join(' ')
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (!isElement(node)) return ''
+  if (node.type === 'style') return ''
+  if (typeof node.type === 'function') return textOf(childNodes(node)[0])
+  return node.children.map((child) => textOf(child)).join(' ')
+}
+
+function classNameOf(element: ElementNode): string {
+  const value = element.props['className']
+  return typeof value === 'string' ? value : ''
+}
+
+function matchingClass(node: unknown, className: string): ElementNode[] {
+  return elementsOf(node).filter((element) => classNameOf(element) === className)
+}
+
+function oneClass(node: unknown, className: string): ElementNode {
+  const found = matchingClass(node, className)[0]
+  if (!found) throw new Error(`缺少 .${className}`)
+  return found
+}
+
+function propText(element: ElementNode, name: string): string {
+  const value = element.props[name]
+  if (typeof value === 'string') return value
+  if (typeof value === 'boolean') return String(value)
+  return ''
+}
+
+function buttonByText(node: unknown, label: string): ElementNode {
+  const found = elementsOf(node).find(
+    (element) => element.type === 'button' && textOf(element) === label,
+  )
+  if (!found) throw new Error(`缺少按钮：${label}`)
+  return found
+}
+
+function clickElement(element: ElementNode): void {
+  const handler = element.props['onClick']
+  if (typeof handler !== 'function') throw new Error('元素缺少 onClick')
+  handler()
+}
+
+function changeElement(element: ElementNode, value: string): void {
+  const handler = element.props['onChange']
+  if (typeof handler !== 'function') throw new Error('元素缺少 onChange')
+  handler({ target: { value } })
+}
+
+function chipTexts(node: unknown): string[] {
+  return matchingClass(node, 'flb-chip').map((element) => textOf(element))
+}
+
+describe('reliability pane', () => {
+  it('waits for a snapshot and offers a retry after a load error', () => {
+    const loading = renderPane({ data: null })
+    expect(textOf(loading)).toBe('reliability.loading')
+
+    const missingSnapshot = renderPane({ data: { ...makeReport(), snapshot: undefined } })
+    expect(textOf(missingSnapshot)).toBe('reliability.loading')
+
+    const onRetry = vi.fn()
+    const failed = renderPane({ data: null, error: '网关超时', onRetry })
+    const banner = oneClass(failed, 'flb-rel-error')
+    expect(textOf(banner)).toContain('网关超时')
+    clickElement(buttonByText(banner, 'reliability.retry'))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders a missing snapshot without quality sections', () => {
+    const data = makeReport({
+      measurement: { asOf: AT, commit: '', branch: '', source: 'current' },
+      window: { key: 'all', from: null, to: AT },
+      snapshot: makeSnapshot({
+        availability: 'missing',
+        gates: [],
+        tests: null,
+        coverage: null,
+        keyCoverage: null,
+        mutation: null,
+        budgets: null,
+        suppressions: 0,
+        error: '',
+      }),
+      history: makeHistory({ samples: [], snapshots: [] }),
+      warnings: ['快照不存在', '快照不存在'],
+      runtime: makeRuntime({
+        verification: makeRate({ pass: 0, total: 0, rate: null }),
+        firstPassVerification: makeRate({ pass: 0, total: 0, rate: null }),
+        businessReview: makeRate({ pass: 0, total: 0, rate: null }),
+        deployment: makeRate({ pass: 0, total: 0, rate: null }),
+        failureRounds: { total: 0, requirements: 0, perRequirement: null, byStage: {} },
+        tasks: { total: 0, delivered: 0, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
+        ops: { opened: 0, closed: 0, recovered: 0, unresolved: 0, mttrSeconds: null },
+        candidateBuilds: 0,
+        deploymentFailures: [],
+        deploymentIntents: {
+          verified: 0,
+          failed: 0,
+          rolledBack: 0,
+          pending: 0,
+          total: 0,
+          rate: makeRate({ pass: 0, total: 0, rate: null }),
+          byState: {},
+        },
+        trend: [],
+        recentEvents: [],
+      }),
+      dev: makeDev({
+        previous: null,
+        startup: {
+          state: 'not-run',
+          started: makeRatio({ state: 'not-run', value: null, numerator: 0 }),
+          waits: makeQuantile({ state: 'not-run', samples: 0 }),
+          notStarted: [],
+        },
+      }),
+    })
+    const node = renderPane({ data })
+
+    expect(textOf(oneClass(node, 'flb-rel-head'))).toContain('reliability.snapshot.missing')
+    expect(textOf(node)).toContain('reliability.verdict.missing')
+    expect(textOf(node)).toContain('reliability.verdict.missingHint')
+    expect(matchingClass(node, 'flb-rel-warnings')).toHaveLength(0)
+    expect(matchingClass(node, 'flb-rel-kpis')).toHaveLength(0)
+    expect(textOf(node)).not.toContain('reliability.gates.title')
+    expect(textOf(node)).not.toContain('reliability.coverage.title')
+    expect(textOf(node)).toContain('reliability.dev.empty')
+    expect(textOf(node)).toContain('reliability.window.allRange')
+    expect(textOf(node)).toContain('reliability.runtime.noSamples')
+    expect(textOf(node)).toContain('reliability.history.emptySamples')
+    expect(textOf(node)).toContain('reliability.history.emptySnapshots')
+    expect(textOf(node)).toContain('reliability.events.empty')
+    expect(matchingClass(node, 'flb-rel-rates')).toHaveLength(1)
+  })
+
+  it('renders an invalid snapshot as an error with its warnings', () => {
+    const node = renderPane({
+      data: makeReport({
+        warnings: ['坏行', '坏行', '缺字段'],
+        measurement: { asOf: AT, commit: '', branch: '', source: 'snapshot' },
+        snapshot: makeSnapshot({
+          availability: 'invalid',
+          error: '快照解析失败',
+          dirty: true,
+          behindCommits: 3,
+        }),
+      }),
+    })
+
+    const head = oneClass(node, 'flb-rel-head')
+    expect(textOf(head)).toContain('reliability.snapshot.invalid')
+    expect(textOf(head)).toContain('reliability.snapshot.behind(count=3)')
+    expect(textOf(head)).toContain('reliability.snapshot.dirty')
+    expect(textOf(head)).toContain('branch=—')
+    expect(textOf(node)).toContain('reliability.verdict.invalid')
+    expect(textOf(node)).toContain('reliability.verdict.invalidHint')
+    const warnings = oneClass(node, 'flb-rel-warnings')
+    expect(textOf(warnings)).toContain('坏行')
+    expect(textOf(warnings)).toContain('缺字段')
+    expect(matchingClass(warnings, 'flb-rel-warnings')).toHaveLength(1)
+    expect(matchingClass(node, 'flb-rel-kpis')).toHaveLength(0)
+    expect(textOf(node)).not.toContain('reliability.gates.title')
+  })
+
+  it('renders a stale report with dashboards, tables and events', () => {
+    const onOpenRequirement = vi.fn()
+    const node = renderPane(
+      {
+        data: makeReport({
+          warnings: ['快照已过期', '快照已过期'],
+          snapshot: makeSnapshot({
+            availability: 'stale',
+            behindCommits: 2,
+            gates: [
+              makeGate({ id: 'gate-lines', status: 'pass' }),
+              makeGate({
+                id: 'gate-build',
+                label: '',
+                status: 'skipped',
+                command: '',
+                measured: null,
+                threshold: null,
+                durationMs: null,
+              }),
+              makeGate({ id: 'gate-lint', status: 'not_run', measured: 0, threshold: 10 }),
+            ],
+            tests: makeTests({ failed: 0, passed: 200, total: 200 }),
+            mutation: makeMutation({ score: 82 }),
+            suppressions: 2,
+          }),
+          history: makeHistory({
+            samples: [makeSample(), makeSample({ sampleId: 2, commit: '', sampledAt: EARLIER })],
+            snapshots: [
+              makePoint(),
+              makePointWithoutQuality(),
+              makePoint({ schemaVersion: 2, commit: 'bbbbbbbb' }),
+            ],
+          }),
+        }),
+        error: '上次刷新失败',
+        checkedAt: AT,
+        onOpenRequirement,
+      },
+      [0, 1],
+    )
+
+    expect(textOf(oneClass(node, 'flb-rel-error'))).toContain('上次刷新失败')
+    const head = oneClass(node, 'flb-rel-head')
+    expect(textOf(head)).toContain('reliability.snapshot.stale')
+    expect(textOf(head)).toContain('reliability.checkedAt')
+    expect(textOf(head)).toContain('reliability.snapshot.behind(count=2)')
+    expect(textOf(node)).toContain('reliability.verdict.stale')
+    expect(textOf(node)).toContain('reliability.verdict.staleHint')
+    const warnings = oneClass(node, 'flb-rel-warnings')
+    expect(elementsOf(warnings).filter((element) => element.type === 'li')).toHaveLength(1)
+    expect(textOf(warnings)).toContain('快照已过期')
+    expect(textOf(warnings).match(/快照已过期/g)).toHaveLength(1)
+
+    expect(matchingClass(node, 'flb-rel-kpi')).toHaveLength(4)
+    expect(matchingClass(node, 'flb-rel-kpi').map((kpi) => propText(kpi, 'data-tone'))).toEqual([
+      'warn',
+      'success',
+      'success',
+      'warn',
+    ])
+    expect(chipTexts(node).filter((text) => text === 'reliability.gates.staleTag')).toHaveLength(4)
+    expect(textOf(node)).toContain('reliability.gates.summary')
+    expect(textOf(node)).toContain('reliability.coverage.absent')
+    expect(textOf(node)).toContain('reliability.coverage.recorded')
+    expect(textOf(node)).toContain('reliability.budget.suppressions(count=2)')
+    expect(textOf(node)).toContain('reliability.compare.title')
+    expect(textOf(node)).toContain('— ·')
+    expect(textOf(node)).toContain('P50 30 / P90 60 min（n=12）')
+    expect(textOf(node)).toContain('asOf 2026-12-01T08:00:00Z')
+    expect(textOf(node)).toContain('reliability.runtime.ops')
+    expect(textOf(node)).toContain('reliability.runtime.deploymentFailures')
+    expect(textOf(node)).toContain('smoke × 2')
+    expect(textOf(node)).toContain('+10 pp')
+    expect(textOf(node)).toContain('-10 pp')
+    expect(textOf(node)).toContain('0 pp')
+    expect(textOf(node)).toContain('0 min')
+    expect(textOf(node)).toContain('-1000 min')
+    expect(textOf(node)).toContain('reliability.dev.state.no-sample')
+    expect(textOf(node)).toContain('reliability.history.samplesMeta')
+    expect(textOf(node)).toContain('reliability.history.snapshotsMeta')
+
+    clickElement(buttonByText(node, 'reliability.events.open(reqId=req-2)'))
+    expect(onOpenRequirement).toHaveBeenCalledWith('req-2')
+    clickElement(buttonByText(node, 'reliability.events.open(reqId=req-3)'))
+    expect(onOpenRequirement).toHaveBeenCalledWith('req-3')
+  })
+
+  it('renders a fresh passing report with full quality data', () => {
+    const node = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          gates: [
+            makeGate({ id: 'gate-a' }),
+            makeGate({
+              id: 'gate-b',
+              status: 'pass',
+              unit: 'ms',
+              measured: 1500,
+              threshold: 2000,
+              durationMs: 65000,
+            }),
+          ],
+          tests: makeTests({ failed: 0 }),
+          mutation: makeMutation({ score: 92 }),
+          suppressions: 3,
+        }),
+        history: makeHistory({ samples: [], snapshots: [] }),
+        dev: makeDev({
+          commit: {
+            state: 'measured',
+            completed: makeRatio({ state: 'not-run', value: 0.7, numerator: 7 }),
+            cycle: makeQuantile({ p50Minutes: 4 }),
+            pending: [],
+          },
+        }),
+      }),
+    })
+
+    expect(textOf(node)).toContain('reliability.verdict.pass')
+    expect(textOf(node)).toContain('reliability.verdict.passHint')
+    expect(matchingClass(node, 'flb-rel-kpi').map((kpi) => propText(kpi, 'data-tone'))).toEqual([
+      'success',
+      'success',
+      'success',
+      'success',
+    ])
+    expect(textOf(node)).toContain('reliability.kpi.gates')
+    expect(textOf(node)).toContain('2/2')
+    expect(textOf(node)).toContain('reliability.coverage.threshold(value=90)')
+    expect(textOf(node)).toContain('reliability.dev.state.not-run')
+    expect(textOf(node)).toContain('reliability.history.emptySamples')
+    expect(matchingClass(node, 'flb-rel-warnings')).toHaveLength(0)
+    expect(chipTexts(node).filter((text) => text === 'reliability.snapshot.fresh')).toHaveLength(1)
+    expect(matchingClass(node, 'flb-rel-events')).toHaveLength(1)
+    expect(matchingClass(node, 'flb-rel-event')).toHaveLength(3)
+  })
+
+  it('falls back to not-collected copy when coverage, keys or budgets are absent', () => {
+    const withoutCoverage = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          coverage: null,
+          keyCoverage: null,
+          budgets: null,
+          suppressions: 0,
+          tests: makeTests({ failed: 0 }),
+        }),
+      }),
+    })
+    expect(textOf(withoutCoverage)).toContain('reliability.coverage.notCollected')
+    expect(textOf(withoutCoverage)).toContain('reliability.value.notCollected')
+
+    const withoutBarsExtras = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          keyCoverage: null,
+          budgets: null,
+          suppressions: 0,
+          tests: makeTests({ failed: 0 }),
+        }),
+      }),
+    })
+    expect(textOf(withoutBarsExtras)).toContain('reliability.coverage.title')
+    expect(textOf(withoutBarsExtras)).not.toContain('reliability.budget.suppressions')
+    expect(matchingClass(withoutBarsExtras, 'flb-rel-key')).toHaveLength(0)
+
+    const suppressionsOnly = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          keyCoverage: null,
+          budgets: null,
+          suppressions: 2,
+          tests: makeTests({ failed: 0 }),
+        }),
+      }),
+    })
+    expect(textOf(suppressionsOnly)).toContain('reliability.budget.suppressions(count=2)')
+    expect(textOf(suppressionsOnly)).not.toContain('reliability.budget.assertions')
+    expect(textOf(suppressionsOnly)).not.toContain('reliability.budget.tokens')
+  })
+
+  it('renders dev metrics without a baseline or with unset values', () => {
+    const withoutBaseline = renderPane({
+      data: makeReport({
+        dev: makeDev({
+          previous: null,
+          startup: {
+            state: 'measured',
+            started: makeRatio({
+              state: '',
+              value: undefined,
+              numerator: 9,
+              denominator: undefined,
+            }),
+            waits: makeQuantile({ samples: 0 }),
+            notStarted: [],
+          },
+        }),
+      }),
+    })
+    expect(textOf(withoutBaseline)).toContain('reliability.dev.noBaseline')
+    expect(textOf(withoutBaseline)).toContain('reliability.dev.state.no-sample')
+    expect(textOf(withoutBaseline)).toContain('—')
+
+    const emptySamples = renderPane({
+      data: makeReport({
+        dev: makeDev({
+          manual: {
+            state: 'no-sample',
+            rate: makeRatio({ state: 'no-sample', value: null, numerator: 1, denominator: 2 }),
+            minutes: 0,
+            samples: 0,
+            unknownDuration: 0,
+            requirements: [],
+          },
+          previous: makeDevBaseline({
+            firstPass: {
+              state: 'measured',
+              passed: makeRatio({ value: null, numerator: null, denominator: 10 }),
+              environmentBlocked: 0,
+              noResult: 0,
+            },
+            manual: {
+              state: 'measured',
+              rate: makeRatio({ value: null, numerator: 1, denominator: 2 }),
+              minutes: 0,
+              samples: 0,
+              unknownDuration: 0,
+              requirements: [],
+            },
+          }),
+        }),
+      }),
+    })
+    expect(textOf(emptySamples)).toContain('reliability.dev.state.no-sample')
+    expect(textOf(emptySamples)).toContain('0 min')
+  })
+
+  it('explains failed verdicts for gates, tests and coverage', () => {
+    const gatesOnly = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          gates: [makeGate({ id: 'gate-a', status: 'fail', measured: 80, threshold: 90 })],
+          tests: makeTests({ failed: 0 }),
+        }),
+      }),
+    })
+    expect(textOf(gatesOnly)).toContain('reliability.verdict.gatesPart(count=1)')
+    expect(textOf(gatesOnly)).not.toContain('reliability.verdict.testsPart')
+    expect(textOf(gatesOnly)).not.toContain('reliability.verdict.coveragePart')
+
+    const testsOnly = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          tests: makeTests({ failed: 2 }),
+        }),
+      }),
+    })
+    expect(textOf(testsOnly)).toContain('reliability.verdict.testsPart(count=2)')
+    expect(textOf(testsOnly)).not.toContain('reliability.verdict.gatesPart')
+
+    const coverageOnly = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          tests: makeTests({ failed: 0 }),
+          coverage: makeCoverage({
+            lines: 70,
+            statements: 96,
+            functions: 97,
+            branches: 90,
+          }),
+          mutation: makeMutation({ score: null }),
+        }),
+      }),
+    })
+    expect(textOf(coverageOnly)).toContain('reliability.verdict.coveragePart(count=1)')
+    expect(textOf(coverageOnly)).toContain('reliability.value.none')
+    expect(textOf(coverageOnly)).toContain('break 85')
+
+    const everything = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          gates: [
+            makeGate({ id: 'gate-a', status: 'fail' }),
+            makeGate({ id: 'gate-b', status: 'pass' }),
+            makeGate({ id: 'gate-c', status: 'skipped' }),
+            makeGate({ id: 'gate-d', status: 'not_run' }),
+            makeGate({
+              id: 'gate-e',
+              label: '',
+              command: '',
+              status: 'unknown',
+              measured: null,
+              threshold: null,
+              durationMs: null,
+            }),
+          ],
+          tests: makeTests({ failed: 3, files: null, passed: null, skipped: null }),
+          coverage: makeCoverage({ lines: 70, statements: 70, functions: 70, branches: 70 }),
+          path: '',
+          warnings: ['门禁失败'],
+        }),
+      }),
+    })
+    expect(textOf(everything)).toContain('reliability.verdict.gatesPart(count=1)')
+    expect(textOf(everything)).toContain('reliability.verdict.testsPart(count=3)')
+    expect(textOf(everything)).toContain('reliability.verdict.coveragePart(count=4)')
+    expect(
+      matchingClass(everything, 'flb-rel-kpi').map((kpi) => propText(kpi, 'data-tone')),
+    ).toEqual(['error', 'error', 'warn', 'success'])
+    expect(textOf(everything)).toContain('reliability.status.unknown')
+    expect(textOf(everything)).toContain('gate-e')
+    expect(textOf(everything)).toContain('reliability.tests.summary')
+
+    const coverageMissing = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          tests: makeTests({ failed: 0 }),
+          coverage: makeCoverage({
+            lines: null,
+            statements: null,
+            functions: null,
+            branches: null,
+          }),
+        }),
+      }),
+    })
+    expect(textOf(coverageMissing)).toContain('reliability.verdict.coveragePart(count=4)')
+    expect(textOf(coverageMissing)).toContain('reliability.value.notCollected')
+    expect(propText(matchingClass(coverageMissing, 'flb-rel-bar')[0], 'data-empty')).toBe('true')
+
+    const mutationBelow = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          tests: makeTests({ failed: 0 }),
+          mutation: makeMutation({ score: 70 }),
+        }),
+      }),
+    })
+    expect(
+      matchingClass(mutationBelow, 'flb-rel-kpi').map((kpi) => propText(kpi, 'data-tone')),
+    ).toEqual(['success', 'success', 'success', 'error'])
+
+    const budgetErrors = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          tests: makeTests({ failed: 0 }),
+          budgets: makeBudgets({
+            assertions: { current: 140, baseline: 130 },
+            tokens: { fileLimit: 2000, overLimit: 2, maxFile: 'src/big.ts', maxTokens: null },
+          }),
+        }),
+      }),
+    })
+    expect(textOf(budgetErrors)).toContain(
+      'reliability.budget.assertions(current=140,baseline=130)',
+    )
+    expect(textOf(budgetErrors)).toContain('reliability.budget.tokens(over=2,max=src/big.ts · —)')
+
+    const budgetWithoutMaxFile = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          tests: makeTests({ failed: 0 }),
+          budgets: makeBudgets({
+            tokens: { fileLimit: 2000, overLimit: 0, maxFile: '', maxTokens: null },
+          }),
+        }),
+      }),
+    })
+    expect(textOf(budgetWithoutMaxFile)).toContain('reliability.budget.tokens(over=0,max=—)')
+  })
+
+  it('renders empty and zeroed runtime, delivery and history sections', () => {
+    const data = makeReport({
+      measurement: { asOf: AT, commit: '', branch: '', source: 'current' },
+      window: { key: 'all', from: null, to: AT },
+      snapshot: makeSnapshot({
+        gates: [],
+        tests: null,
+        coverage: null,
+        keyCoverage: null,
+        mutation: null,
+        budgets: null,
+        suppressions: 0,
+        behindCommits: 0,
+      }),
+      warnings: ['没有采集到数据'],
+      runtime: makeRuntime({
+        verification: makeRate({ pass: 0, total: 0, rate: null }),
+        firstPassVerification: makeRate({ pass: 0, total: 0, rate: null }),
+        businessReview: makeRate({ pass: 0, total: 0, rate: null }),
+        deployment: makeRate({ pass: 0, total: 0, rate: null }),
+        failureRounds: { total: 0, requirements: 0, perRequirement: null, byStage: {} },
+        tasks: { total: 0, delivered: 0, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
+        ops: { opened: 0, closed: 0, recovered: 0, unresolved: 0, mttrSeconds: -1 },
+        candidateBuilds: 0,
+        deploymentFailures: undefined,
+        deploymentIntents: {
+          verified: 0,
+          failed: 0,
+          rolledBack: 0,
+          pending: 0,
+          total: 0,
+          rate: makeRate({ pass: 0, total: 0, rate: null }),
+          byState: {},
+        },
+        trend: [],
+        recentEvents: [],
+      }),
+      history: makeHistory({ samples: [], snapshots: [] }),
+      dev: makeDev({
+        previous: null,
+        startup: {
+          state: 'not-run',
+          started: makeRatio({ state: 'not-run', value: null, numerator: 0 }),
+          waits: makeQuantile({ state: 'not-run', samples: 0 }),
+          notStarted: [],
+        },
+      }),
+      delivery: makeDelivery({
+        cutoff: '',
+        groups: [],
+        durations: {
+          samples: 0,
+          medianMinutes: null,
+          p90Minutes: null,
+          delivered: [],
+          pending: [],
+        },
+      }),
+      failureStages: [],
+      dispatch: [],
+      scenarioCoverage: [],
+    })
+    const node = renderPane({ data, checkedAt: AT })
+
+    expect(matchingClass(node, 'flb-rel-kpis')).toHaveLength(1)
+    expect(textOf(node)).toContain('reliability.value.none')
+    expect(textOf(node)).toContain('reliability.gates.empty')
+    expect(textOf(node)).toContain('reliability.coverage.notCollected')
+    expect(textOf(node)).toContain('reliability.warnings')
+    expect(textOf(node)).toContain('没有采集到数据')
+    expect(textOf(node)).toContain('reliability.dev.empty')
+    expect(textOf(node)).toContain('reliability.dev.failuresEmpty')
+    expect(textOf(node)).toContain('reliability.dev.noBaseline')
+    expect(textOf(node)).toContain('reliability.runtime.noSamples')
+    expect(textOf(node)).toContain('reliability.runtime.noDeploymentFailures')
+    expect(textOf(node)).toContain('reliability.runtime.mttrMissing')
+    expect(textOf(node)).toContain('reliability.delivery.noSample')
+    expect(textOf(node)).toContain('asOf —')
+    expect(textOf(node)).toContain('reliability.history.emptySamples')
+    expect(textOf(node)).toContain('reliability.history.emptySnapshots')
+    expect(textOf(node)).not.toContain('reliability.compare.title')
+    expect(textOf(node)).toContain('reliability.checkedAt')
+  })
+
+  it('renders small samples, sample rows and snapshot history rows', () => {
+    const node = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({ tests: makeTests({ failed: null }) }),
+        runtime: makeRuntime({
+          verification: makeRate({ pass: 0, total: 0, rate: null }),
+          firstPassVerification: makeRate({ pass: 2, total: 3, rate: 66.7 }),
+          businessReview: makeRate({ pass: 0, total: 0, rate: null }),
+          deployment: makeRate({ pass: 0, total: 0, rate: null }),
+          failureRounds: {
+            total: 5,
+            requirements: 0,
+            perRequirement: 0,
+            byStage: { planning: 'x', formal_test: 2 },
+          },
+          tasks: { total: 0, delivered: 0, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
+          ops: { opened: 5, closed: 3, recovered: 0, unresolved: 3, mttrSeconds: 45 },
+          candidateBuilds: 0,
+          deploymentFailures: undefined,
+          deploymentIntents: {
+            verified: 0,
+            failed: 0,
+            rolledBack: 0,
+            pending: 0,
+            total: 0,
+            rate: makeRate({ pass: 0, total: 0, rate: null }),
+            byState: {},
+          },
+          trend: [],
+          recentEvents: [],
+        }),
+        history: makeHistory({
+          samples: [
+            makeSample({
+              sampleId: 1,
+              commit: '',
+              sampledAt: 'not-a-date',
+              verification: makeRate({ pass: 0, total: 0, rate: null }),
+              firstPassVerification: makeRate({ pass: 0, total: 1, rate: 0 }),
+              failureRounds: null,
+              ops: null,
+            }),
+            makeSample({ sampleId: 2 }),
+          ],
+          sampleLimit: 0,
+          snapshotHistoryLimit: 0,
+          snapshots: [
+            makePoint({
+              dirty: true,
+              generatedAt: 'not-a-date',
+              commit: '',
+              tests: { passed: null, total: null, failed: null, skipped: null, durationMs: null },
+              coverage: { lines: null, functions: null, branches: null },
+              mutation: { score: null },
+            }),
+            makePoint({ tests: null, coverage: null, mutation: null }),
+          ],
+        }),
+        delivery: makeDelivery({
+          cutoff: '',
+          groups: [
+            makeGroup({ accepted: 0, delivered: 0, rate: 0 }),
+            makeGroup({ accepted: 5, delivered: 4, rate: 80 }),
+          ],
+          durations: {
+            samples: 0,
+            medianMinutes: null,
+            p90Minutes: null,
+            delivered: [],
+            pending: undefined,
+          },
+        }),
+      }),
+    })
+
+    expect(textOf(node)).toContain('reliability.smallSample')
+    expect(textOf(node)).toContain(
+      'reliability.runtime.opsSummary(recovered=0,closed=3,unresolved=3)',
+    )
+    expect(textOf(node)).toContain('reliability.runtime.noDeploymentFailures')
+    expect(textOf(node)).toContain('reliability.delivery.noSample')
+    expect(textOf(node)).toContain('not-a-date')
+    expect(textOf(node)).toContain('— *')
+    expect(textOf(node)).toContain('0%')
+    expect(matchingClass(node, 'flb-rel-table-wrap')).toHaveLength(2)
+    expect(textOf(node)).not.toContain('reliability.compare.needTwo')
+  })
+
+  it('compares snapshots, selects indices and clamps out-of-range choices', () => {
+    const point = makePoint()
+    const pointWithoutQuality = makePointWithoutQuality()
+    const incompatible = makePoint({ schemaVersion: 2, commit: 'bbbbbbbb' })
+    const sameValues = makePoint({ commit: 'cccccccc', generatedAt: EARLIER })
+    const better = makePoint({
+      commit: 'dddddddd',
+      gates: { pass: 12, fail: 0, skipped: 1, notRun: 0 },
+      tests: { passed: 200, total: 205, failed: 5, skipped: 2, durationMs: 4000 },
+      coverage: { lines: 96, functions: 98, branches: 90 },
+      mutation: { score: 92 },
+      architecture: {
+        modules: 44,
+        layers: 6,
+        localEdges: 88,
+        crossLayerEdges: 5,
+        crossLayerRatio: 0.061,
+      },
+      gateDurationMs: 2000,
+      budgets: { assertionsCurrent: 125, assertionsBaseline: 130, tokensOverLimit: 1 },
+    })
+    const data = makeReport({
+      snapshot: makeSnapshot({ tests: makeTests({ failed: 0 }) }),
+      history: makeHistory({
+        snapshots: [point, pointWithoutQuality, incompatible, sameValues, better],
+      }),
+    })
+
+    const compared = renderPane({ data }, [0, 1])
+    expect(textOf(compared)).toContain('reliability.compare.title')
+    expect(textOf(compared)).toContain('reliability.compare.metric')
+    expect(textOf(compared)).toContain('— ·')
+    const selects = elementsOf(compared).filter((element) => element.type === 'select')
+    expect(selects).toHaveLength(2)
+    changeElement(selects[0], '4')
+    changeElement(selects[1], '2')
+    expect(stateWrites[0]).toEqual([4])
+    expect(stateWrites[1]).toEqual([2])
+
+    const reversed = renderPane({ data }, [1, 0])
+    expect(textOf(reversed)).toContain('reliability.compare.current')
+    expect(textOf(reversed)).toContain('—')
+
+    const same = renderPane({ data }, [0, 0])
+    expect(textOf(same)).toContain('reliability.compare.sameSnapshot')
+
+    const mismatched = renderPane({ data }, [0, 2])
+    expect(textOf(mismatched)).toContain('reliability.compare.incomparableHint')
+
+    const identicalValues = renderPane({ data }, [3, 0])
+    expect(textOf(identicalValues)).toContain('0 pp')
+    expect(textOf(identicalValues)).toContain('0')
+
+    const improved = renderPane({ data }, [4, 0])
+    expect(textOf(improved)).toContain('+10 pp')
+    expect(textOf(improved)).toContain('+2.8 pp')
+
+    const degraded = renderPane({ data }, [0, 4])
+    expect(textOf(degraded)).toContain('-1')
+    expect(textOf(degraded)).toContain('-10 pp')
+
+    const clamped = renderPane({ data }, [9, 8])
+    expect(textOf(clamped)).toContain('reliability.compare.title')
+    expect(textOf(clamped)).not.toContain('reliability.compare.needTwo')
+
+    const single = renderPane({
+      data: makeReport({ history: makeHistory({ snapshots: [makePoint()] }) }),
+    })
+    expect(textOf(single)).toContain('reliability.compare.needTwo')
+  })
+
+  it('omits the comparison table when there is no snapshot history', () => {
+    const node = renderPane({
+      data: makeReport({ history: makeHistory({ snapshots: [] }) }),
+    })
+    expect(textOf(node)).not.toContain('reliability.compare.title')
+    expect(textOf(node)).toContain('reliability.history.emptySnapshots')
+  })
+})

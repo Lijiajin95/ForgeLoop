@@ -5,6 +5,7 @@ import {
 } from './intake.js'
 
 import { errorMessage } from '../domain/errors.js'
+import { asRecord } from '../domain/json.js'
 import { PRODUCT_TOOL_ALLOWLIST } from '../domain/analysis.js'
 import {
   FORGELOOP_OPS_PRESET,
@@ -41,16 +42,22 @@ export interface PresetRegistration {
 }
 
 function serviceOf(ctx: AnyRecord, name: string): unknown {
-  const getter = ctx.get
+  const getter = ctx['get']
   if (typeof getter === 'function') return Reflect.apply(getter, ctx, [name])
   return ctx[name]
 }
 
 export function presetRegistryOf(ctx: AnyRecord): AgentPresetRegistryLike | undefined {
-  const registry = serviceOf(ctx, 'agentPresets') as Partial<AgentPresetRegistryLike> | undefined
-  return typeof registry?.register === 'function'
-    ? (registry as AgentPresetRegistryLike)
-    : undefined
+  const registry = serviceOf(ctx, 'agentPresets')
+  return isPresetRegistry(registry) ? registry : undefined
+}
+
+function isPresetRegistry(value: unknown): value is AgentPresetRegistryLike {
+  const record = asRecord(value)
+  if (record === undefined) return false
+  if (typeof record['register'] !== 'function') return false
+  const composedPreset = record['composedPreset']
+  return composedPreset === undefined || typeof composedPreset === 'function'
 }
 
 export async function registerForgeLoopPreset(

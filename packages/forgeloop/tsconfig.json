@@ -16,7 +16,7 @@
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
     "forceConsistentCasingInFileNames": true,
-    "skipLibCheck": true,
+    "skipLibCheck": false,
     "types": [
       "node"
     ],
@@ -25,9 +25,13 @@
     "noImplicitReturns": true,
     "useUnknownInCatchVariables": true,
     "allowUnreachableCode": false,
-    "allowUnusedLabels": false
+    "allowUnusedLabels": false,
+    "noPropertyAccessFromIndexSignature": true
   },
   "include": [
     "src/**/*.ts"
+  ],
+  "exclude": [
+    "src/client/**"
   ]
 }

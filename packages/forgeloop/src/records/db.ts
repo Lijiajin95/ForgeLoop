@@ -949,7 +949,7 @@ function ensureColumn(
   definition: string,
 ): void {
   const rows = handle.prepare(`PRAGMA table_info(${table})`).all()
-  if (rows.some((row) => String(row.name) === column)) return
+  if (rows.some((row) => String(row['name']) === column)) return
   handle.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
 }
 
@@ -970,10 +970,10 @@ export class Database {
   }
 
   static open(path: string, options: OpenOptions = {}): Database {
-    if (!options.readOnly) mkdirSync(dirname(path), { recursive: true })
+    if (options.readOnly !== true) mkdirSync(dirname(path), { recursive: true })
     const handle = new DatabaseSync(path, { readOnly: options.readOnly ?? false })
     handle.exec('PRAGMA busy_timeout = 5000')
-    if (!options.readOnly) {
+    if (options.readOnly !== true) {
       handle.exec('PRAGMA journal_mode = WAL')
       handle.exec('PRAGMA foreign_keys = OFF')
       handle.exec(SCHEMA)
@@ -1038,11 +1038,10 @@ export class Database {
     return {
       get: (...params) => statement.get(...params),
       all: (...params) => statement.all(...params),
-      run: (...params) =>
-        statement.run(...params) as {
-          changes: number
-          lastInsertRowid: number | bigint
-        },
+      run: (...params) => {
+        const result = statement.run(...params)
+        return { changes: Number(result.changes), lastInsertRowid: result.lastInsertRowid }
+      },
     }
   }
 

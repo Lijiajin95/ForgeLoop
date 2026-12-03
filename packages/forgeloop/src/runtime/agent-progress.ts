@@ -8,7 +8,7 @@ export function withProgressTracking(
   reqId: string | undefined,
   tracker: ProgressTracker,
 ): AgentSession {
-  if (!reqId) return session
+  if (reqId === undefined || reqId === '') return session
   const wrapped: TrackedSession = {
     sessionId: session.sessionId,
     send: (turn) =>
@@ -21,11 +21,15 @@ export function withProgressTracking(
       }),
     close: () => session.close(),
   }
-  if (session.parentSessionId) wrapped.parentSessionId = session.parentSessionId
+  if (session.parentSessionId !== undefined && session.parentSessionId !== '') {
+    wrapped.parentSessionId = session.parentSessionId
+  }
   if (session.ensureReady) {
     wrapped.ensureReady = async () => {
       if (session.ensureReady) await session.ensureReady()
-      if (session.parentSessionId) wrapped.parentSessionId = session.parentSessionId
+      if (session.parentSessionId !== undefined && session.parentSessionId !== '') {
+        wrapped.parentSessionId = session.parentSessionId
+      }
     }
   }
   return wrapped

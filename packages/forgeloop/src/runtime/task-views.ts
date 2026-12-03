@@ -194,8 +194,10 @@ export class TaskViews {
     const testLog = existsSync(testLogPath) ? readFileSync(testLogPath, 'utf8') : ''
     const testLogTail = testLog.slice(-4000)
     const testHeader = parseFormalTestHeader(testLog)
-    const sessionId = evidence?.devSession || page.sessionIds[0] || ''
-    const reviewSession = evidence?.reviewSession || ''
+    const devSession = evidence?.devSession ?? ''
+    const pageSession = page.sessionIds[0] ?? ''
+    const sessionId = devSession === '' ? pageSession : devSession
+    const reviewSession = evidence?.reviewSession ?? ''
     const rounds = this.deps.repo
       .failureRounds(input.reqId)
       .filter((round) => taskIdOfFailureRound(plan, round.roundId) === task.taskId)

@@ -13,10 +13,11 @@
     "typecheck": "npm run typecheck --workspace forgeloop-dsh",
     "test": "npm run test --workspace forgeloop-dsh",
     "check": "npm run check --workspace forgeloop-dsh",
-    "lint": "eslint packages/forgeloop/src packages/forgeloop/tests scripts/ts",
-    "format:check": "prettier --check \"packages/forgeloop/{src,tests}/**/*.ts\" \"scripts/ts/**/*.ts\"",
+    "lint": "npm run lint:client && eslint packages/forgeloop/src packages/forgeloop/tests packages/forgeloop/scripts scripts/ts --max-warnings=0",
+    "format:check": "prettier --check \"packages/forgeloop/{src,tests}/**/*.ts\" \"scripts/ts/**/*.ts\" \"docs/**/*.md\"",
     "check:repo": "node scripts/ts/check-repo.ts",
-    "check:commit": "node scripts/ts/check-repo.ts --coverage"
+    "check:commit": "node scripts/ts/check-repo.ts --coverage",
+    "lint:client": "node scripts/ts/lint-client.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -30,7 +31,8 @@
     "smol-toml": "^1.9.1",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.72.1",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.11",
+    "jiti": "^2.6.1"
   },
   "overrides": {
     "glob": "^10.5.0",

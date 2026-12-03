@@ -68,13 +68,13 @@ function itemOf(
   what: string,
 ): BusinessReviewItem {
   const data = asRecord(value, what)
-  const id = typeof data.id === 'string' ? data.id.trim() : ''
+  const id = typeof data['id'] === 'string' ? data['id'].trim() : ''
   return {
     text: nonEmpty(data[key], `${what}.${key}`),
     ...(id ? { id } : {}),
-    status: statusOf(data.status, `${what}.status`),
-    evidence: typeof data.evidence === 'string' ? data.evidence.trim() : '',
-    commands: stringList(data.commands, `${what}.commands`, true),
+    status: statusOf(data['status'], `${what}.status`),
+    evidence: typeof data['evidence'] === 'string' ? data['evidence'].trim() : '',
+    commands: stringList(data['commands'], `${what}.commands`, true),
   }
 }
 
@@ -90,28 +90,29 @@ function itemList(
 
 export function parseBusinessReview(raw: string): BusinessReview {
   const data = asRecord(parseJsonLoose(raw, '业务终审结果'), '业务终审结果')
-  const verdict = data.verdict
+  const verdict = data['verdict']
   if (verdict !== 'pass' && verdict !== 'block') {
     throw new MalformedError(`业务终审结论必须是 pass 或 block，实际 ${JSON.stringify(verdict)}`)
   }
-  const blocking = stringList(data.blocking, 'blocking', true)
+  const blocking = stringList(data['blocking'], 'blocking', true)
   if (verdict === 'pass' && blocking.length > 0) {
     throw new MalformedError('业务终审结论为 pass 时 blocking 必须为空')
   }
   if (verdict === 'block' && blocking.length === 0) {
     throw new MalformedError('业务终审结论为 block 时必须给出至少一条阻断原因')
   }
-  if (!Array.isArray(data.scenarios)) throw new MalformedError('业务终审必须给出 scenarios 数组')
-  if (!Array.isArray(data.acceptance)) throw new MalformedError('业务终审必须给出 acceptance 数组')
-  const scenarios = itemList(data.scenarios, 'scenario', 'scenarios')
-  const acceptance = itemList(data.acceptance, 'criterion', 'acceptance')
-  const businessRules = itemList(data.business_rules, 'rule', 'business_rules')
-  const exceptions = itemList(data.exceptions, 'exception', 'exceptions')
-  const points = itemList(data.points, 'id', 'points')
+  if (!Array.isArray(data['scenarios'])) throw new MalformedError('业务终审必须给出 scenarios 数组')
+  if (!Array.isArray(data['acceptance']))
+    throw new MalformedError('业务终审必须给出 acceptance 数组')
+  const scenarios = itemList(data['scenarios'], 'scenario', 'scenarios')
+  const acceptance = itemList(data['acceptance'], 'criterion', 'acceptance')
+  const businessRules = itemList(data['business_rules'], 'rule', 'business_rules')
+  const exceptions = itemList(data['exceptions'], 'exception', 'exceptions')
+  const points = itemList(data['points'], 'id', 'points')
   return {
     verdict,
-    summary: nonEmpty(data.summary, 'summary'),
-    findings: stringList(data.findings, 'findings', true),
+    summary: nonEmpty(data['summary'], 'summary'),
+    findings: stringList(data['findings'], 'findings', true),
     blocking,
     scenarios,
     acceptance,

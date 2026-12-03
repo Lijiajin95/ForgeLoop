@@ -64,6 +64,11 @@ function fail(code: string, message: string): DeploymentOutcome {
   return { ok: false, code, message }
 }
 
+function requirementIdOf(requested: string | undefined, fallback: string): string {
+  const trimmed = requested?.trim() ?? ''
+  return trimmed === '' ? fallback : trimmed
+}
+
 export class Deployments {
   private readonly now: () => string
   private readonly runTool: typeof runDeploymentTool
@@ -96,7 +101,7 @@ export class Deployments {
     if (!config.deployments.enabled) return fail('deployments_disabled', '部署未启用')
     const target = config.deployments.targets.find((item) => item.id === input.targetId)
     if (!target) return fail('not_found', `未登记部署目标：${input.targetId}`)
-    const requirementId = input.requirementId?.trim() || target.requirementId
+    const requirementId = requirementIdOf(input.requirementId, target.requirementId)
     if (!requirementId) {
       return fail('requirement_required', '部署必须指定所属需求；目标未配置默认需求')
     }
@@ -597,7 +602,7 @@ export class Deployments {
       )
     }
     const retained = artifactFileDigest(previousIntent.artifactPath)
-    if (!retained) {
+    if (retained === null) {
       return fail(
         'previous_artifact_missing',
         `上一已验证制品文件不可读：${previousIntent.artifactPath}`,
@@ -641,7 +646,7 @@ export class Deployments {
       try {
         const raw = asRecord(JSON.parse(attempt.resultJson))
         if (!raw) continue
-        const stdout = raw.stdout
+        const stdout = raw['stdout']
         if (typeof stdout !== 'string') continue
         const parsed = parseDeploymentToolResult(stdout)
         if (parsed.restorePoint) return parsed.restorePoint
@@ -673,7 +678,7 @@ export class Deployments {
       return `部署目标 ${target.id} 有进行中的部署 ${active.intentId}（${active.state}），本次部署不再执行`
     }
     const digest = artifactFileDigest(artifact.path)
-    if (!digest) return `制品文件不可读：${artifact.path}`
+    if (digest === null) return `制品文件不可读：${artifact.path}`
     if (digest !== intent.artifactSha256) {
       return `制品文件摘要 ${digest.slice(0, 12)}… 与记录 ${intent.artifactSha256.slice(0, 12)}… 不一致，拒绝部署换包后的制品`
     }

@@ -243,7 +243,7 @@ function startOutcome(
     pending: {
       reqId: admission.reqId,
       waitedMinutes: admissionMs === null ? 0 : minutesBetween(admissionMs, asOfMs),
-      blockedReason: requirement?.blockedReason || '',
+      blockedReason: requirement?.blockedReason ?? '',
       status: requirement?.status ?? 'unknown',
     },
   }
@@ -353,7 +353,7 @@ function commitOutcome(input: {
     pending: {
       reqId: input.binding.reqId,
       waitedMinutes: bindingMs === null ? 0 : minutesBetween(bindingMs, input.asOfMs),
-      blockedReason: input.requirement?.blockedReason || '',
+      blockedReason: input.requirement?.blockedReason ?? '',
       status: input.requirement?.status ?? 'unknown',
     },
   }
