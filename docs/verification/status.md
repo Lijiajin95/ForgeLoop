@@ -12839,3 +12839,19 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `e9985667ef454e8e7587f81c40576abe29ddc1af5180a7fe7502dee8498bdd65`，`gitHead=ea37313`。
 - 本轮按用户要求**未本地部署**。
 - 待继续：重试预算统一、恢复运行时开销、注入回退路径、隔离重启脚本工程化。
+
+## 382. 启动核对跨运行时认领与会话激活回退（2026-12-03）
+
+- 问题：启动核对为每租户临时建运行时，多个运行时可能重复核对同一链接，造成重复分析尝试；
+  `ctx.inject` 不可用时没有回退。
+- 实现：
+  - 新增 `session_recovery_claims` 表与 `claimRecovery(reqId, phase, owner)`：同一需求/阶段
+    每进程只核对一次，新宿主进程可接管旧认领；分析与评审分别认领。
+  - 业务会话 `agent/pre-step` 触发一次恢复调用，作为 `ctx.inject` 不可用时的回退。
+- 先失败回归：同 owner 只认领一次、新 owner 可接管、已认领阶段跳过核对、恢复后重排推进
+  且回调被调用。
+- 隔离验证：一次重启对照中宿主未注册业务 preset（`agentPresets` 服务未就绪），会话未带
+  preset、未触发受理；这是宿主启动时序问题，与本次认领改动无关，重启重跑待补。
+- 合并：main `7e1e2ca`；干净构建 531,419 字节，SHA-256
+  `5c0e0a3fc635b98b54bd1335a6d134bf19201e0c794695abc181a1ec85a3a2f8`，`gitHead=7e1e2ca`。
+- 未本地部署；待继续：隔离重启用例复跑、preset 注册重试、验证脚本工程化。
