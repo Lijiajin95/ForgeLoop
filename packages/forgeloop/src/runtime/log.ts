@@ -26,7 +26,18 @@ export interface LogContext {
   readonly taskId?: string
   readonly actionId?: string
   readonly error?: unknown
-  readonly [key: string]: unknown
+  readonly label?: string
+  readonly argv?: readonly string[]
+  readonly cwd?: string
+  readonly exitCode?: number | null
+  readonly output?: string
+  readonly timeoutMs?: number
+  readonly timedOut?: boolean
+  readonly aborted?: boolean
+  readonly logPath?: string
+  readonly durationMs?: number
+  readonly count?: number
+  readonly role?: string
 }
 
 export interface PluginLogger {
@@ -50,7 +61,6 @@ type LogLevelName = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR'
 
 const LEVEL_RANK: Record<LogLevelName, number> = { DEBUG: 10, INFO: 20, WARN: 30, ERROR: 40 }
 const LEVEL_THRESHOLD: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 }
-const CONTEXT_KEYS = new Set<string>(['event', 'reqId', 'taskId', 'actionId'])
 const DEFAULT_LOGGING: LoggingConfig = {
   level: 'info',
   maxBytes: 10 * 1024 * 1024,
@@ -364,18 +374,13 @@ function openDestination(
 
 function fieldsOf(context: LogContext | undefined): Record<string, unknown> {
   const record: Record<string, unknown> = {}
-  for (const key of CONTEXT_KEYS) {
-    const value = context?.[key]
-    if (typeof value === 'string' && value !== '') record[key] = redactText(value)
-  }
   for (const [key, value] of Object.entries(context ?? {})) {
-    if (CONTEXT_KEYS.has(key) || key === 'error') continue
+    if (key === 'error') continue
     record[key] = typeof value === 'string' ? redactText(value) : value
   }
-  if (context && context.error !== undefined) record['error'] = errorRecord(context.error)
+  if (context?.error !== undefined) record['error'] = errorRecord(context.error)
   return record
 }
-
 function dedupeKeyOf(level: LogLevelName, text: string, record: Record<string, unknown>): string {
   const event = typeof record['event'] === 'string' ? record['event'] : ''
   const reqId = typeof record['reqId'] === 'string' ? record['reqId'] : ''
