@@ -12886,3 +12886,16 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 合并：main `a26e8d9`；干净构建 531,644 字节，SHA-256
   `a52b852d28e5ffacf78ba1a37456f0e0c3fec90c1f9e461e60a8ea70ef921083`，`gitHead=a26e8d9`。
 - 未本地部署。
+
+## 385. DSH 0.2.3-alpha.3 工具链对齐与 Vitest 4 覆盖率恢复（2026-12-03）
+
+- 目标：ForgeLoop 工具链对齐本机 DSH 参考仓库最新版本 `0.2.3-alpha.3`。
+- 版本：Node 引擎 `^24.22.3 || >=26.13.1`、`.nvmrc` `v26.13.0`；TypeScript `^6.0.3`；
+  Vitest 与 `@vitest/coverage-v8` `^4.1.11`；`@types/node` `^22.20.1`；lockfile 同步更新。
+- 适配：Vitest 4 移除了 `vitest/vitest.mjs` 导出，可靠性脚本改为从 `vitest/package.json` 解析 CLI 入口；
+  `native-agent-runner.test.ts` 的重复导入去重。
+- 覆盖率：Vitest 4 的 V8 提供器改用 AST 映射，同一套测试的逐文件 functions/branches 明显下降。
+  未降低门槛（lines 90 / statements 90 / functions 95 / branches 85，关键文件更高），而是新增 7 个行为测试文件，
+  补齐 40 个未达标文件；对 4 处确认不可达的防御分支加带理由的 `v8 ignore`（coordinator 3 处、delivery-store 1 处）。
+- 验证：全量 311 个测试文件、3303 项通过、2 项跳过；`make commit-check` 通过（含逐文件覆盖率）。
+>>>>>>> c5ccaff (docs(status): 记录工具链对齐与覆盖率恢复)
