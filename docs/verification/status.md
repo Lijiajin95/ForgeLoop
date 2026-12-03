@@ -12824,3 +12824,18 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 合并：main `16191d1`；干净构建 530,549 字节，SHA-256
   `89e50d6a6e8872404e932a8a67f3edde646685c984976c6d28a2ac79b6553b64`，`gitHead=16191d1`。
 - 本轮按用户要求**未本地部署**；候选包位于 `packages/forgeloop/dist/`。
+
+## 381. 重启恢复后重新排队自动推进（2026-12-03）
+
+- 问题：重启后分析/评审已恢复，但被中断的自动推进请求仍让需求停在 `blocked`；
+  用户看到的状态与事实不符。
+- 实现：新增 `requeueBlockedRecoveredAdvances`——`blocked` 原因为宿主中断且已有分析时，
+  置回 `specified` 并排队一次 `advance`（来源 `system:recovery-advance`）；协调器启动与 tick 调用，
+  按需求去重；恢复模块核对完成时也直接重排一次。
+- 先失败回归：服务方法只重排一次、第二次为空；恢复模块对 blocked 需求重排。
+- 隔离实测（候选包 `e9985667…`）：评审未收口重启恢复后，状态不再停留在宿主中断 `blocked`；
+  重新排队的推进进入真实前置条件失败（临时项目不是 Git 仓库），说明状态与真实原因一致。
+- 合并：main `ea37313`；干净构建 531,045 字节，SHA-256
+  `e9985667ef454e8e7587f81c40576abe29ddc1af5180a7fe7502dee8498bdd65`，`gitHead=ea37313`。
+- 本轮按用户要求**未本地部署**。
+- 待继续：重试预算统一、恢复运行时开销、注入回退路径、隔离重启脚本工程化。
