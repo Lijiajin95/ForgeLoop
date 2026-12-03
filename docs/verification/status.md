@@ -12855,3 +12855,18 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 合并：main `7e1e2ca`；干净构建 531,419 字节，SHA-256
   `5c0e0a3fc635b98b54bd1335a6d134bf19201e0c794695abc181a1ec85a3a2f8`，`gitHead=7e1e2ca`。
 - 未本地部署；待继续：隔离重启用例复跑、preset 注册重试、验证脚本工程化。
+
+## 383. 注入 agentPresets 注册与认领 owner 修正（2026-12-03）
+
+- 问题：宿主启动早期 `agentPresets` 未就绪，业务 preset 注册失败；会话 header 没有 preset，
+  pre-step 不接管，需求与子 Agent 都不会启动。
+- 实现：`installSessionSurface` 在宿主提供 `ctx.inject` 时，用
+  `ctx.inject(['agentPresets'])` 等就绪后在注入上下文注册；120 秒兜底回退直连注册。
+  恢复认领 owner 改为宿主进程 pid，跨模块实例去重，新宿主仍可接管。
+- 回归：注入上下文注册成功；认领同 owner 一次、新 owner 接管。
+- 隔离实测：presetReady 成功置位；但重启恢复仍观察到 4 次分析尝试（均暂态失败、链接
+  dispatching），评审未恢复；根因待继续定位（`autoAdvance` 自动重试与启动核对叠加，
+  或每次核对生成新 attempt）。
+- 合并：main `9bcbda1`；干净构建 531,627 字节，SHA-256
+  `8946409e6a373b2fb63fa976ac5e53e07453e74a42ebb93d6b17af6ac9bb7249`，`gitHead=9bcbda1`。
+- 未本地部署。
