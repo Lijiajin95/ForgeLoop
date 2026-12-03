@@ -267,3 +267,13 @@ describe('session link records', () => {
     })
   })
 })
+
+describe('recovery claims', () => {
+  it('lets one owner claim once and allows a new host to take over', () => {
+    expect(lineage.claimRecovery('req-1', 'analysis', 'owner-a', T1)).toBe(true)
+    expect(lineage.claimRecovery('req-1', 'analysis', 'owner-a', T1)).toBe(false)
+    expect(lineage.claimRecovery('req-1', 'review', 'owner-a', T1)).toBe(true)
+    expect(lineage.claimRecovery('req-1', 'analysis', 'owner-b', T1)).toBe(true)
+    expect(lineage.claimRecovery('req-1', 'analysis', 'owner-b', T1)).toBe(false)
+  })
+})

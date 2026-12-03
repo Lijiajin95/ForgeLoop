@@ -164,6 +164,9 @@ export class SessionIntake {
   async handlePreStep(payload: PreStepPayloadLike, next: PreStepNext): Promise<PreStepDecision> {
     const agent = payload.agent
     if (!isForgeLoopSession(agent, this.presetOf)) return next()
+    if (typeof this.runtime.recoverInterruptedSubagentAnalyses === 'function') {
+      void this.runtime.recoverInterruptedSubagentAnalyses().catch(() => undefined)
+    }
 
     const messages = humanMessages(payload.messages ?? [])
     if (messages.length === 0) {

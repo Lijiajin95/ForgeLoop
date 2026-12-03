@@ -141,6 +141,21 @@ export class SessionLineageStore extends ReliabilityStore {
     return rows.map(linkFromRow)
   }
 
+  /** 跨运行时认领一次启动核对；同一 owner 只成功一次，新宿主可接管旧认领。 */
+  claimRecovery(reqId: string, phase: string, owner: string, now: string): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT INTO session_recovery_claims (req_id, phase, owner, claimed_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(req_id, phase) DO UPDATE SET
+           owner = excluded.owner,
+           claimed_at = excluded.claimed_at
+         WHERE session_recovery_claims.owner <> excluded.owner`,
+      )
+      .run(reqId, phase, owner, now)
+    return result.changes > 0
+  }
+
   sessionLinksForRequirement(reqId: string): SessionLinkRecord[] {
     const rows = this.db
       .prepare('SELECT * FROM session_links WHERE req_id = ? ORDER BY created_at')

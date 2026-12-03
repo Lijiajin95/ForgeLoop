@@ -7,7 +7,7 @@ import type { ForgeLoopConfig } from '../config.js'
 import { evidenceDir, planReviewDir, recordsPath, sessionsDir, workspaceDir } from '../config.js'
 import { Database } from '../records/db.js'
 import { Repository, type ServiceRequestRecord } from '../records/repository.js'
-import { recoverInterruptedSubagents } from './subagent-recovery.js'
+import { SESSION_RECOVERY_OWNER, recoverInterruptedSubagents } from './subagent-recovery.js'
 import { ProgressTracker } from '../domain/progress.js'
 import { writeBackClarificationAnswers } from './library-writeback.js'
 import { withProgressTracking } from './agent-progress.js'
@@ -1491,6 +1491,8 @@ ${answer}`
           reason: '宿主重启恢复后重新排队自动推进',
         })
       },
+      claimRecovery: (reqId, phase) =>
+        this.repo.lineage.claimRecovery(reqId, phase, SESSION_RECOVERY_OWNER, this.now()),
     })
   }
 

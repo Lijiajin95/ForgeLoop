@@ -504,6 +504,14 @@ CREATE TABLE IF NOT EXISTS session_links (
     settled_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS session_links_by_parent ON session_links(parent_session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS session_recovery_claims (
+    req_id TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    claimed_at TEXT NOT NULL,
+    PRIMARY KEY (req_id, phase)
+);
 CREATE INDEX IF NOT EXISTS session_links_by_work ON session_links(work_key, attempt);
 
 CREATE TABLE IF NOT EXISTS requirement_dev_sessions (

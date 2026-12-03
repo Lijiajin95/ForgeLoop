@@ -380,3 +380,29 @@ it('requeues automatic advance once after a restart-blocked requirement recovere
   const claimed = runtime.repo.claimNextRequest('tester', new Date().toISOString())
   expect(claimed?.action).toBe('advance')
 })
+
+it('requeues advance through the recovery publisher when the requirement was blocked', async () => {
+  const { runtime } = runtimeWith()
+  const reqId = submit(runtime)
+  await drain(runtime, reqId)
+  runtime.repo.setStatus(
+    reqId,
+    'blocked',
+    '上一次执行被宿主中断（2026-12-03T00:00:00Z）：可重新执行',
+  )
+  runtime.repo.lineage.recordSessionLink({
+    childSessionId: 'session-fl-product-advance',
+    parentSessionId: 'session-business-1',
+    project: 'demo',
+    role: 'product',
+    reqId,
+    requirementVersion: 1,
+    attempt: 1,
+    phase: 'analysis',
+    state: 'pending_reconcile',
+    now: new Date().toISOString(),
+  })
+  expect(await runtime.recoverInterruptedSubagentAnalyses()).toEqual([`${reqId}:advance:requeued`])
+  expect(runtime.repo.getRequirement(reqId)?.status).toBe('specified')
+  expect(runtime.repo.claimNextRequest('tester', new Date().toISOString())?.action).toBe('advance')
+})

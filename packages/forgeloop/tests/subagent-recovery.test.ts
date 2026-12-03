@@ -117,6 +117,7 @@ function fixture(
     requeueAdvance: () => {
       state.requeued += 1
     },
+    claimRecovery: () => true,
   }
   return {
     deps,
@@ -258,5 +259,12 @@ describe('recoverInterruptedSubagents', () => {
     expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:advance:requeued'])
     expect(fixtureState.statuses.at(-1)).toMatchObject({ reqId: 'req-1', status: 'specified' })
     expect(fixtureState.requeued).toBe(1)
+  })
+
+  it('skips a requirement whose phase was already claimed by another runtime', async () => {
+    const fixtureState = fixture({ links: [link()], analysis: { requirementVersion: 1 } })
+    const deps = { ...fixtureState.deps, claimRecovery: () => false }
+    expect(await recoverInterruptedSubagents(deps)).toEqual([])
+    expect(fixtureState.executed).toBe(0)
   })
 })
