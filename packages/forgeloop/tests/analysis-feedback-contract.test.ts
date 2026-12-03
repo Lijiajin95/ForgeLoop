@@ -14,7 +14,9 @@ import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runne
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
 
 const roots: string[] = []
+const runtimes: ForgeLoopRuntime[] = []
 afterEach(() => {
+  for (const active of runtimes.splice(0)) active.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -193,7 +195,9 @@ function makeRuntime(): ForgeLoopRuntime {
       }
     },
   }
-  return new ForgeLoopRuntime({ ctx: {}, config, runner, now: () => new Date(clockMs) })
+  const instance = new ForgeLoopRuntime({ ctx: {}, config, runner, now: () => new Date(clockMs) })
+  runtimes.push(instance)
+  return instance
 }
 
 function script(text: string, overrides: Partial<Script> = {}): Script {

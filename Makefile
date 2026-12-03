@@ -4,7 +4,7 @@
 # packages/forgeloop 与 scripts/ts。退役 Python 实现已清理，从 Git 历史回查。
 # 具体门槛以 vitest/tsc 配置与 contracts/ 为准，本文件只做入口编排。
 
-NPM := env npm_config_cache=$(CURDIR)/.cache/npm npm
+PNPM := pnpm
 PKG := packages/forgeloop
 NODE := node
 CONTRACTS := $(NODE) scripts/ts/contracts.ts
@@ -48,7 +48,7 @@ help:
 	@echo "make verify-e2e            Docker 内的候选包真实模型端到端验证（需测试凭据）"
 	@echo "Docker 验收目标           $(DOCKER_VERIFY_TARGETS)"
 	@echo "make m0-loop-e2e           M0 全链路脚本化闭环（真实 Git/构建/部署工具/运维命令，无模型）"
-	@echo "make lint                  ESLint（类型感知，src；tests/scripts 无类型规则）"
+	@echo "make lint                  oxlint + tsgolint（类型感知）"
 	@echo "make format                检查 Prettier 格式（make format-write 写入）"
 	@echo "make coverage              vitest 覆盖率（阈值在 vitest.config.ts，逐文件检查）"
 	@echo "make mutation              全量 Stryker 变异测试（所有源码，慢；全量 CI 用分片）"
@@ -62,7 +62,7 @@ help:
 	@echo "make reliability-advanced [SCOPE=...] 进阶门禁：清单+稳定性+属性+状态机+场景+回归+增量变异+报告"
 
 setup: hooks
-	$(NPM) install --cache $(CURDIR)/.cache/npm --no-audit --no-fund
+	$(PNPM) install
 
 # 安装仓库内 pre-commit（检查类型/lint/契约/预算/格式），新克隆执行一次即可。
 hooks:
@@ -71,28 +71,28 @@ hooks:
 	@echo "core.hooksPath=.githooks" 
 
 build:
-	$(NPM) run build --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run build
 
 build-client:
-	$(NPM) run build:client --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run build:client
 
 build-server:
-	$(NPM) run build:server --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run build:server
 
 typecheck:
-	$(NPM) run typecheck --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run typecheck
 
 typecheck-tests:
-	$(NPM) run typecheck:tests --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run typecheck:tests
 
 test:
-	$(NPM) run test --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run test
 
 test-fast:
-	$(NPM) run test:fast --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run test:fast
 
 test-slow:
-	$(NPM) run test:slow --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run test:slow
 
 # 提交前门禁：静态检查 + 全量行为测试 + 逐文件覆盖率门槛（等价于 check 的测试部分换成 coverage）。
 # 覆盖率不达标即非零退出；不允许用“报告已生成”代替门槛通过。
@@ -144,7 +144,7 @@ sbom:
 	$(NODE) scripts/ts/sbom.ts && mkdir -p packages/forgeloop/dist && cp dist/sbom.cdx.json packages/forgeloop/dist/
 
 package: build
-	$(NPM) run candidate --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run candidate
 
 $(DOCKER_VERIFY_TARGETS):
 	$(NODE) scripts/ts/docker-verify.ts $@
@@ -166,7 +166,7 @@ isolated-session-e2e:
 	$(NODE) scripts/ts/isolated-session-e2e.ts
 
 coverage:
-	$(NPM) run coverage --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run coverage
 
 # 质量快照只由显式命令生成；页面请求不执行检查。
 reliability-report:
@@ -188,7 +188,7 @@ reliability-advanced:
 # 变异测试覆盖 src 下所有源码；CI 用 mutation-shard 分模块并行，再 mutation-merge 汇总。
 # 任一源码未进入报告、报告损坏或分数低于 break 门槛都失败。
 mutation:
-	$(NPM) run mutation --workspace forgeloop-dsh
+	$(PNPM) --filter forgeloop-dsh run mutation
 
 mutation-shard:
 	@test -n "$(SHARD)" || (echo "用法：make mutation-shard SHARD=<domain|records|runtime-execution|runtime-verification|runtime-ops|session|config-agents|entry|all>" >&2; exit 1)
@@ -199,15 +199,15 @@ mutation-merge:
 
 # 依赖漏洞扫描：本地在受限缓存下可能无法访问审计服务；失败即失败，不标注为通过。
 audit:
-	env npm_config_cache=$(CURDIR)/.cache/npm npm audit --audit-level=high
+	$(PNPM) audit --audit-level=high
 
 security: audit
 
 format:
-	$(NPM) run format:check
+	$(PNPM) run format:check
 
 format-write:
-	$(NPM) exec -- prettier --write "packages/forgeloop/{src,tests}/**/*.ts" "scripts/ts/**/*.ts" "docs/**/*.md"
+	$(PNPM) exec prettier --write "packages/forgeloop/{src,tests}/**/*.ts" "scripts/ts/**/*.ts" "docs/**/*.md"
 
 lint:
-	$(NPM) run lint
+	$(PNPM) run lint

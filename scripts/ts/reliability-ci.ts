@@ -40,7 +40,7 @@ const ARTIFACT_NAMES = {
 
 const STATIC_GATES: readonly { id: string; label: string }[] = [
   { id: 'typecheck', label: '类型检查' },
-  { id: 'lint', label: 'ESLint' },
+  { id: 'lint', label: 'oxlint' },
   { id: 'format', label: '格式' },
   { id: 'contracts', label: '架构契约' },
   { id: 'token-budget', label: 'Token 预算' },

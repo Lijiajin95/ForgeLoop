@@ -1,2 +1,9 @@
 packages:
   - packages/*
+
+allowBuilds:
+  esbuild: true
+
+overrides:
+  glob: ^10.5.0
+  tinypool: ^2.2.0

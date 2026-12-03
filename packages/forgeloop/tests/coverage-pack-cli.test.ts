@@ -8,32 +8,21 @@ import { parseJsonObject } from '../src/domain/json.js'
 
 const control = vi.hoisted(() => ({
   packOutput: null as string | null,
-  npmArgs: [] as string[][],
-  hideNpmCli: false,
+  pnpmArgs: [] as string[][],
 }))
-
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>()
-  return {
-    ...actual,
-    existsSync: (path: Parameters<typeof actual.existsSync>[0]) =>
-      control.hideNpmCli && String(path).endsWith('npm-cli.js') ? false : actual.existsSync(path),
-  }
-})
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>()
-  const isNpm = (file: unknown, argv: unknown): boolean =>
-    file === 'npm' || (Array.isArray(argv) && /npm-cli\.js$/.test(String(argv[0] ?? '')))
+  const isPnpm = (file: unknown, argv: unknown): boolean =>
+    (file === 'pnpm' || file === 'pnpm.cmd') && Array.isArray(argv) && argv[0] === 'pack'
   return {
     ...actual,
     execFileSync: (...args: Parameters<typeof actual.execFileSync>) => {
       const [file, argv] = args
-      const npm = isNpm(file, argv)
-      if (npm && Array.isArray(argv)) {
-        control.npmArgs.push(argv.map(String).filter((value) => !/npm-cli\.js$/.test(value)))
+      if (isPnpm(file, argv) && Array.isArray(argv)) {
+        control.pnpmArgs.push(argv.map(String))
+        if (control.packOutput !== null) return control.packOutput
       }
-      if (npm && control.packOutput !== null) return control.packOutput
       return actual.execFileSync(...args)
     },
   }
@@ -61,8 +50,7 @@ async function initRepository(packageDir: string): Promise<string> {
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'forgeloop-pack-'))
   control.packOutput = null
-  control.npmArgs = []
-  control.hideNpmCli = false
+  control.pnpmArgs = []
   logs = []
   vi.spyOn(console, 'log').mockImplementation((message: unknown) => {
     logs.push(String(message))
@@ -92,6 +80,9 @@ describe('candidate package cli', () => {
     const packageDir = packageFixture({})
     const head = await initRepository(packageDir)
     writeFileSync(join(packageDir, 'notes.txt'), 'dirty\n', 'utf8')
+    control.packOutput = JSON.stringify({ filename: 'forgeloop-test-1.2.3.tgz' })
+    mkdirSync(join(packageDir, 'dist'), { recursive: true })
+    writeFileSync(join(packageDir, 'dist/forgeloop-test-1.2.3.tgz'), 'tarball', 'utf8')
 
     expect(main(packageDir)).toBe(0)
     const artifact = parseJsonObject(readFileSync(join(packageDir, 'dist/artifact.json'), 'utf8'))
@@ -104,34 +95,33 @@ describe('candidate package cli', () => {
     })
     expect(artifact['sha256']).toHaveLength(64)
     expect(artifact['tarball']).toContain('forgeloop-test-1.2.3.tgz')
-    const packArgs = control.npmArgs.at(-1) ?? []
-    expect(packArgs).toContain('--cache')
-    expect(packArgs[packArgs.indexOf('--cache') + 1]).toMatch(/[\\/]\.cache[\\/]npm-cache$/)
+    const packArgs = control.pnpmArgs.at(-1) ?? []
+    expect(packArgs).toContain('--pack-destination')
+    expect(packArgs[packArgs.indexOf('--pack-destination') + 1]).toMatch(/[\\/]dist$/)
     expect(logs.join('\n')).toContain('"name": "forgeloop-test"')
   })
 
-  it('falls back to the npm command when the bundled CLI is missing', () => {
+  it('accepts the object form printed by pnpm pack', () => {
     const packageDir = packageFixture({})
-    control.hideNpmCli = true
-    control.packOutput = JSON.stringify([{ filename: 'forgeloop-test-1.2.3.tgz' }])
+    control.packOutput = JSON.stringify({ filename: 'forgeloop-test-1.2.3.tgz' })
     mkdirSync(join(packageDir, 'dist'), { recursive: true })
     writeFileSync(join(packageDir, 'dist/forgeloop-test-1.2.3.tgz'), 'tarball', 'utf8')
 
     expect(main(packageDir)).toBe(0)
-    const packArgs = control.npmArgs.at(-1) ?? []
+    const packArgs = control.pnpmArgs.at(-1) ?? []
     expect(packArgs[0]).toBe('pack')
-    expect(packArgs).toContain('--cache')
+    expect(packArgs).toContain('--pack-destination')
   })
 
   it('rejects a pack result without a filename', () => {
     const packageDir = packageFixture({})
     control.packOutput = '[]'
-    expect(() => main(packageDir)).toThrow('npm pack 没有返回产物信息')
+    expect(() => main(packageDir)).toThrow('pnpm pack 没有返回产物信息')
   })
 
   it('rejects a package without a name', () => {
     const packageDir = packageFixture({ name: '' })
-    control.packOutput = JSON.stringify([{ filename: 'artifact.tgz' }])
+    control.packOutput = JSON.stringify({ filename: 'artifact.tgz' })
     mkdirSync(join(packageDir, 'dist'), { recursive: true })
     writeFileSync(join(packageDir, 'dist/artifact.tgz'), 'artifact', 'utf8')
     expect(() => main(packageDir)).toThrow('package.json 缺少 name/version')
@@ -139,7 +129,7 @@ describe('candidate package cli', () => {
 
   it('rejects a package with a non-string version', () => {
     const packageDir = packageFixture({ version: 123 })
-    control.packOutput = JSON.stringify([{ filename: 'artifact.tgz' }])
+    control.packOutput = JSON.stringify({ filename: 'artifact.tgz' })
     mkdirSync(join(packageDir, 'dist'), { recursive: true })
     writeFileSync(join(packageDir, 'dist/artifact.tgz'), 'artifact', 'utf8')
     expect(() => main(packageDir)).toThrow('package.json 缺少 name/version')
@@ -147,7 +137,7 @@ describe('candidate package cli', () => {
 
   it('rejects a package with a non-string name', () => {
     const packageDir = packageFixture({ name: 123 })
-    control.packOutput = JSON.stringify([{ filename: 'artifact.tgz' }])
+    control.packOutput = JSON.stringify({ filename: 'artifact.tgz' })
     mkdirSync(join(packageDir, 'dist'), { recursive: true })
     writeFileSync(join(packageDir, 'dist/artifact.tgz'), 'artifact', 'utf8')
     expect(() => main(packageDir)).toThrow('package.json 缺少 name/version')

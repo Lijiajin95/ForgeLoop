@@ -19,7 +19,7 @@ import { launch } from './platform.ts'
 const ROOT = resolve(import.meta.dirname, '../..')
 const PKG = join(ROOT, 'packages', 'forgeloop')
 const SRC = join(PKG, 'src')
-// @stryker-mutator/core 是根 devDependency，npm 工作区会把它提升到仓库根；
+// @stryker-mutator/core 是根 devDependency，pnpm 工作区会把它提升到仓库根；
 // 只有不提升的安装才落在包内。先找根，再回退包内。
 const STRYKER_BIN =
   [

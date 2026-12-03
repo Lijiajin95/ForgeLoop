@@ -389,12 +389,26 @@ function parseAssertions(text: string): { current: number; baseline: number } {
 }
 
 function suppressionCount(): number {
-  try {
-    const raw: unknown = JSON.parse(readFileSync(join(ROOT, 'eslint-suppressions.json'), 'utf8'))
-    return Object.keys(record(raw) ?? {}).length
-  } catch {
-    return 0
-  }
+  const result = run(
+    'git',
+    [
+      'grep',
+      '-c',
+      '-E',
+      'oxlint-disable',
+      '--',
+      'packages/forgeloop/src',
+      'packages/forgeloop/tests',
+      'scripts/ts',
+    ],
+    ROOT,
+    10_000,
+  )
+  if (!result.ok) return 0
+  return result.stdout
+    .split('\n')
+    .filter(Boolean)
+    .reduce((sum, line) => sum + Number(line.slice(line.lastIndexOf(':') + 1)), 0)
 }
 
 function gitText(args: readonly string[]): string {
@@ -491,7 +505,7 @@ function main(): void {
   gates.push(gate('typecheck', '类型检查', typecheck, 'make typecheck', null, 'errors', 0))
 
   const lint = runMake('lint', 180_000)
-  gates.push(gate('lint', 'ESLint', lint, 'make lint', null, 'errors', 0))
+  gates.push(gate('lint', 'oxlint', lint, 'make lint', null, 'errors', 0))
 
   const format = runMake('format', 120_000)
   gates.push(gate('format', '格式', format, 'make format', null, 'files', 0))

@@ -4,7 +4,7 @@
  * 用法：make worktree-start TASK=<task> [BRANCH=<branch>]
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 function fail(message: string): never {
@@ -37,19 +37,8 @@ const path = join(root, '.cache', 'worktrees', task)
 if (existsSync(path)) fail(`worktree 目录已存在：${path}`)
 mkdirSync(join(root, '.cache', 'worktrees'), { recursive: true })
 git(['worktree', 'add', path, '-b', branch, 'HEAD'])
-const modules = join(root, 'node_modules')
-if (existsSync(modules) && !existsSync(join(path, 'node_modules'))) {
-  try {
-    symlinkSync(
-      modules,
-      join(path, 'node_modules'),
-      process.platform === 'win32' ? 'junction' : 'dir',
-    )
-  } catch {
-    // 依赖软链失败不阻断创建；在 worktree 内自行安装即可。
-  }
-}
 console.log(`[worktree-start] 已创建 ${path}`)
+console.log('[worktree-start] 进入后先运行 pnpm install（共享 pnpm store）')
 console.log(
   `[worktree-start] 分支 ${branch}；进入后开始修改，提交后回到 main 执行 make worktree-merge BRANCH=${branch}`,
 )

@@ -30,6 +30,7 @@ import { ForgeLoopRuntime } from '../../packages/forgeloop/lib/runtime/service.j
 import { resolveConfig } from '../../packages/forgeloop/lib/config.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import { pnpmLaunch } from './platform.ts'
 
 requireVerificationContainer()
 
@@ -40,7 +41,6 @@ const HEADLESS_PROFILE = `${PROFILE}-headless`
 const DSH = process.env['FORGELOOP_DSH'] ?? 'dsh'
 /** Windows/开发环境可指向 `apps/cli/lib/bin.js`，用当前 node 启动，绕开 .cmd 限制。 */
 const DSH_CLI = process.env['FORGELOOP_DSH_CLI'] ?? ''
-const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
 function dshCommand(args: string[]): [string, string[]] {
   return DSH_CLI ? [process.execPath, [DSH_CLI, ...args]] : [DSH, args]
@@ -178,7 +178,7 @@ function waitForToken(child: ReturnType<typeof spawn>, timeoutMs: number): Promi
 
 /**
  * 隔离项目要像一个真实项目：有根 workspace 与包级 check 脚本。
- * 否则模型会写出 `npm run check --workspace forgelop-dsh` 这类引用宿主仓库的命令，
+ * 否则模型会写出 `pnpm --filter forgeloop-dsh run check` 这类引用宿主仓库的命令，
  * 在真实项目里成立、在裸目录里必然失败。
  */
 function writeProjectSkeleton(projectDir: string): void {
@@ -846,11 +846,12 @@ async function main(): Promise<void> {
   const recordsRoot = join(workspace, 'records')
   const configPath = join(workspace, 'forgeloop.json')
   const dbPath = join(recordsRoot, 'projects', PROJECT, 'records.sqlite')
-  execFileSync(NPM, ['run', 'build', '--workspace', 'forgeloop-dsh'], {
+  const build = pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'build'])
+  execFileSync(build.file, [...build.args], {
     cwd: ROOT,
     stdio: 'inherit',
     env: process.env,
-    ...(process.platform === 'win32' ? { shell: true } : {}),
+    ...build.spawnOptions,
   })
   mkdirSync(home, { recursive: true })
   mkdirSync(recordsRoot, { recursive: true })

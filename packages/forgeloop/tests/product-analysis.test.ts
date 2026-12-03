@@ -108,6 +108,7 @@ function script(text: string, overrides: Partial<Script> = {}): Script {
 
 let project = ''
 let runtime: ForgeLoopRuntime
+const runtimes: ForgeLoopRuntime[] = []
 let requests: AgentRunRequest[] = []
 let next: Script
 
@@ -151,12 +152,14 @@ function makeRuntime(options: { autoAdvance?: boolean; timed?: boolean } = {}): 
     },
     project,
   )
-  return new ForgeLoopRuntime({
+  const instance = new ForgeLoopRuntime({
     ctx: {},
     config,
     runner: runner(),
     ...(options.timed ? { now: clock } : {}),
   })
+  runtimes.push(instance)
+  return instance
 }
 
 function submit(text = '门店按状态处理订单'): string {
@@ -189,7 +192,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  runtime.close()
+  for (const active of runtimes.splice(0)) active.close()
   rmSync(project, { recursive: true, force: true })
 })
 

@@ -1,4 +1,4 @@
-FROM node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68
+FROM node:26.14.0-bookworm-slim
 
 ARG NPM_REGISTRY
 ARG APT_MIRROR
@@ -10,14 +10,15 @@ RUN if [ -n "$APT_MIRROR" ]; then \
     fi \
     && apt-get update && apt-get install -y --no-install-recommends git ca-certificates make python3 procps curl \
     && rm -rf /var/lib/apt/lists/* \
-    && npm $([ -n "$NPM_REGISTRY" ] && echo "--registry=$NPM_REGISTRY") install --global --no-audit --no-fund @deepseek-ai/dsh@0.2.1-rc.5 pnpm@12.16.1
+    && npm $([ -n "$NPM_REGISTRY" ] && echo "--registry=$NPM_REGISTRY") install --global --no-audit --no-fund @deepseek-ai/dsh@0.2.3-alpha.3 pnpm@11.28.5
 
 WORKDIR /opt/forgeloop
 RUN chown node:node /opt/forgeloop
-COPY --chown=node:node package.json package-lock.json ./
+COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY --chown=node:node packages/forgeloop/package.json ./packages/forgeloop/
 USER node
-RUN npm $([ -n "$NPM_REGISTRY" ] && echo "--registry=$NPM_REGISTRY") ci --no-audit --no-fund
+RUN if [ -n "$NPM_REGISTRY" ]; then pnpm config set --global registry "$NPM_REGISTRY"; fi \
+    && pnpm install --frozen-lockfile
 
 COPY --chown=node:node . .
 ENV DSH_AGENTS_HOME=/home/node/verification-agents \
@@ -29,7 +30,7 @@ RUN git init -q \
     && git add -A \
     && git commit -qm 'Verification snapshot' \
     && test -f "$FORGELOOP_DSH_CLI" \
-    && npm run candidate --workspace forgeloop-dsh \
+    && pnpm --filter forgeloop-dsh run candidate \
     && mkdir -p reports
 RUN set -eu; \
     if [ -n "${NPM_REGISTRY:-}" ]; then pnpm config set --global registry "$NPM_REGISTRY"; fi; \

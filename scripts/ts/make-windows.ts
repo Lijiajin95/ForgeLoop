@@ -12,12 +12,12 @@
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { launch, npmLaunch } from './platform.ts'
+import { launch, pnpmLaunch } from './platform.ts'
 import { isVerificationTarget, VERIFICATION_TARGETS } from './verification-container.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const PKG = join(ROOT, 'packages', 'forgeloop')
-const env: NodeJS.ProcessEnv = { ...process.env, npm_config_cache: join(ROOT, '.cache', 'npm') }
+const env: NodeJS.ProcessEnv = { ...process.env }
 
 type Step = () => void
 
@@ -36,8 +36,8 @@ function run(file: string, args: readonly string[]): void {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
-function npm(args: readonly string[]): void {
-  const command = npmLaunch(args)
+function pnpm(args: readonly string[]): void {
+  const command = pnpmLaunch(args)
   run(command.file, command.args)
 }
 
@@ -45,8 +45,8 @@ function node(script: string, args: readonly string[] = []): void {
   run(process.execPath, [join(ROOT, 'scripts', 'ts', script), ...args])
 }
 
-function npmWorkspace(script: string): Step {
-  return () => npm(['run', script, '--workspace', 'forgeloop-dsh'])
+function pnpmWorkspace(script: string): Step {
+  return () => pnpm(['--filter', 'forgeloop-dsh', 'run', script])
 }
 
 function param(name: string): string {
@@ -79,11 +79,11 @@ const staticStep: Step = () => {
 }
 
 function typecheck(): void {
-  npmWorkspace('typecheck')()
+  pnpmWorkspace('typecheck')()
 }
 
 function lintStep(): void {
-  npm(['run', 'lint'])
+  pnpm(['run', 'lint'])
 }
 
 function contracts(): void {
@@ -104,7 +104,7 @@ function reliabilityRegistry(): void {
 
 function check(): void {
   staticStep()
-  npmWorkspace('test')()
+  pnpmWorkspace('test')()
   if (param('MUTATION') === '1' || param('FORGELOOP_MUTATION') === '1') {
     console.log('[check] MUTATION=1：追加全量变异测试（慢）')
     mutation()
@@ -114,11 +114,11 @@ function check(): void {
 /** 提交前门禁：与 POSIX 的 make commit-check 等价，静态检查 + 覆盖率下的全量测试。 */
 function commitCheck(): void {
   staticStep()
-  npmWorkspace('coverage')()
+  pnpmWorkspace('coverage')()
 }
 
 function mutation(): void {
-  npmWorkspace('mutation')()
+  pnpmWorkspace('mutation')()
 }
 
 function mutationIncremental(): void {
@@ -142,20 +142,20 @@ function closeHooks(): void {
 
 const targets: Record<string, Step> = {
   setup: () => {
-    npm(['install', '--cache', join(ROOT, '.cache', 'npm'), '--no-audit', '--no-fund'])
+    pnpm(['install'])
     closeHooks()
   },
   hooks: closeHooks,
-  build: npmWorkspace('build'),
+  build: pnpmWorkspace('build'),
   typecheck,
-  test: npmWorkspace('test'),
-  'test-fast': npmWorkspace('test:fast'),
-  'test-slow': npmWorkspace('test:slow'),
+  test: pnpmWorkspace('test'),
+  'test-fast': pnpmWorkspace('test:fast'),
+  'test-slow': pnpmWorkspace('test:slow'),
   check,
   'commit-check': commitCheck,
   'check-fast': () => {
     staticStep()
-    npmWorkspace('test:fast')()
+    pnpmWorkspace('test:fast')()
   },
   'check-static': staticStep,
   precommit: check,
@@ -167,20 +167,19 @@ const targets: Record<string, Step> = {
   'reliability-registry': reliabilityRegistry,
   sbom,
   package: () => {
-    npmWorkspace('build')()
-    npmWorkspace('candidate')()
+    pnpmWorkspace('build')()
+    pnpmWorkspace('candidate')()
   },
-  coverage: npmWorkspace('coverage'),
+  coverage: pnpmWorkspace('coverage'),
   mutation,
   'mutation-shard': mutationShard,
   'mutation-merge': () => node('mutation-merge.ts', param('SHARDS') ? [param('SHARDS')] : []),
   'mutation-incremental': mutationIncremental,
   lint: lintStep,
-  format: () => npm(['run', 'format:check']),
+  format: () => pnpm(['run', 'format:check']),
   'format-write': () =>
-    npm([
+    pnpm([
       'exec',
-      '--',
       'prettier',
       '--write',
       'packages/forgeloop/{src,tests}/**/*.ts',
@@ -198,8 +197,8 @@ const targets: Record<string, Step> = {
     ]),
   'worktree-merge': () =>
     node('worktree-merge.ts', [required('BRANCH', 'worktree-merge BRANCH=<branch>')]),
-  audit: () => npm(['audit', '--audit-level=high']),
-  security: () => npm(['audit', '--audit-level=high']),
+  audit: () => pnpm(['audit', '--audit-level=high']),
+  security: () => pnpm(['audit', '--audit-level=high']),
 }
 
 function help(): void {

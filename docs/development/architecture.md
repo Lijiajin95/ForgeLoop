@@ -422,10 +422,10 @@ label，与工具白名单外的一切命令无关；`forgeloop_ops_artifact`/`f
    文件摘要及规范字段、候选 diff 摘要与身份、测试工作区 HEAD 树/未提交改动、受控提交的实际
    文件集合与候选文件集合；任一缺失、被修改或互不关联都拒绝。构建副本对全部受版本控制的源码
    做快照，构建或打包步骤改变其中任一文件即拒绝，不沿用旧验证结论。通过后再执行构建与
-   `npm pack`，核对包版本与 tarball 摘要，记录候选包身份、验证绑定、受控提交与构建证据
+   `pnpm pack`，核对包版本与 tarball 摘要，记录候选包身份、验证绑定、受控提交与构建证据
    （`candidate-builds`）。准入需求不再要求旧任务包批准或整体验收；有旧批准/验收时仅作兼容。
    验证之后内容或版本变化形成新候选，必须重新验证；本地入口见
-   `npm run candidate --workspace forgeloop-dsh`。
+   `pnpm --filter forgeloop-dsh run candidate`。
 8. **发布与上线核对**：发布使用独立授权。安装由外部受控机制完成；安装只由部署状态机
    `deployment-verify` 核对：目标 profile 的安装文件与包内内容逐一致、安装版本与实际运行版本、
    运行身份记录的包摘要与候选包摘要一致、候选 diff 中本次需求源码模块随包加载、看板/记录入口与
@@ -904,7 +904,7 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   profile 不提供连接服务时不激活，headless profile 的装载不受影响。
 - 不用 `ctx.connection.rpc.handle()`：DSH 0.2.1-rc.2 中它以 Connection 插件自身的上下文为注册
   owner，该上下文没有注入 `webServer`，注册即抛错；Fetch 路由是同一认证层的宿主功能入口。
-- 工具链对齐依据 DSH `0.2.3-alpha.3`；本机 Node `26.13.0`、TypeScript `6.0`、Vitest `4.1`、SQLite 通过
+- 工具链对齐依据 DSH `0.2.3-alpha.3`；本机 Node `26.14.0`、pnpm `11.28.5`、TypeScript `6.0`、Vitest `4.1`、oxlint `1.96`、SQLite 通过
   `node:sqlite`。参考源码版本见 ADR 0008 与 ADR 0016；实际加载组合与原生子 Agent 能力仍需按目标 profile 实测。
 - 插件以 npm bundle 发布：`dsh.bundle.patch` 插入 `forgeloop-dsh` 行；`engines.dsh` 限定范围。
 

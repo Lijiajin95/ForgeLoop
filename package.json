@@ -2,6 +2,7 @@
   "name": "forgeloop-workspace",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@11.28.5",
   "workspaces": [
     "packages/*"
   ],
@@ -9,33 +10,28 @@
     "node": "^24.22.3 || >=26.13.1"
   },
   "scripts": {
-    "build": "npm run build --workspace forgeloop-dsh",
-    "typecheck": "npm run typecheck --workspace forgeloop-dsh",
-    "test": "npm run test --workspace forgeloop-dsh",
-    "check": "npm run check --workspace forgeloop-dsh",
-    "lint": "npm run lint:client && eslint packages/forgeloop/src packages/forgeloop/tests packages/forgeloop/scripts scripts/ts --max-warnings=0",
+    "build": "pnpm --filter forgeloop-dsh run build",
+    "typecheck": "pnpm --filter forgeloop-dsh run typecheck",
+    "test": "pnpm --filter forgeloop-dsh run test",
+    "check": "pnpm --filter forgeloop-dsh run check",
+    "lint": "node scripts/ts/run-oxlint.ts",
     "format:check": "prettier --check \"packages/forgeloop/{src,tests}/**/*.ts\" \"scripts/ts/**/*.ts\" \"docs/**/*.md\"",
     "check:repo": "node scripts/ts/check-repo.ts",
     "check:commit": "node scripts/ts/check-repo.ts --coverage",
     "lint:client": "node scripts/ts/lint-client.ts"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
     "@stryker-mutator/core": "^10.1.1",
     "@stryker-mutator/vitest-runner": "^10.1.1",
     "@types/node": "^22.20.1",
     "@vitest/coverage-v8": "^4.1.11",
-    "eslint": "^10.14.0",
     "fast-check": "^4.10.2",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
     "prettier": "^3.9.10",
     "smol-toml": "^1.9.1",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.72.1",
     "vitest": "^4.1.11",
-    "jiti": "^2.6.1"
-  },
-  "overrides": {
-    "glob": "^10.5.0",
-    "tinypool": "^2.2.0"
+    "yaml": "^2.9.1"
   }
 }

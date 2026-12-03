@@ -1,13 +1,14 @@
-import { execFileSync } from 'node:child_process'
-import { ESLint } from 'eslint'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { join, resolve } from 'node:path'
 
+const ROOT = resolve(import.meta.dirname, '../..')
+const OXLINT = join(ROOT, 'node_modules', 'oxlint', 'bin', 'oxlint')
+const CONFIG = join(ROOT, '.oxlintrc.json')
 const CLIENT_PREFIX = 'packages/forgeloop/src/client/'
 const staged = process.argv.includes('--staged')
 
 function clientFiles(): string[] {
-  if (!staged) {
-    return ['packages/forgeloop/src/client']
-  }
+  if (!staged) return ['packages/forgeloop/src/client']
   const output = execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
     encoding: 'utf8',
   })
@@ -23,14 +24,18 @@ if (files.length === 0) {
   process.exit(0)
 }
 
-const eslint = new ESLint({ overrideConfigFile: 'eslint.client.config.ts' })
-const results = await eslint.lintFiles(files)
-const formatter = await eslint.loadFormatter('stylish')
-const text = await formatter.format(results)
-if (text) process.stdout.write(text)
-const errors = results.reduce((sum, result) => sum + result.errorCount, 0)
-if (errors > 0) {
-  console.error(`[lint-client] 失败：${errors} 个错误`)
-  process.exit(1)
-}
-console.log(`[lint-client] OK：${results.length} 个文件`)
+const result = spawnSync(
+  process.execPath,
+  [
+    OXLINT,
+    `--config=${CONFIG}`,
+    `--tsconfig=${join(ROOT, 'packages', 'forgeloop', 'tsconfig.client.json')}`,
+    '--type-aware',
+    '--deny-warnings',
+    ...files,
+  ],
+  { cwd: ROOT, stdio: 'inherit' },
+)
+if (result.error !== undefined) throw result.error
+if (result.status !== 0) process.exit(result.status ?? 1)
+console.log(`[lint-client] OK：${files.length} 个入口`)

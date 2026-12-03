@@ -14,8 +14,9 @@ describe('commit coverage scope', () => {
     for (const path of [
       'Makefile',
       'package.json',
-      'package-lock.json',
+      'pnpm-lock.yaml',
       'pnpm-workspace.yaml',
+      '.oxlintrc.json',
       'contracts/architecture.json',
       '.github/workflows/quality.yml',
       '.githooks/pre-commit',

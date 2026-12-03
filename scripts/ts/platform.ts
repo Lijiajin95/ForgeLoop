@@ -1,5 +1,5 @@
 /**
- * 平台适配：Windows 上 npm / dsh 等命令是 `.cmd` 包装，`child_process` 不能直接
+ * 平台适配：Windows 上 pnpm / dsh 等命令是 `.cmd` 包装，`child_process` 不能直接
  * 执行；统一在这里决定启动方式，避免每个脚本各写一遍。
  *
  * POSIX 保持原来的 `spawn(file, args)` 行为；Windows 下 `.cmd`/`.bat` 经
@@ -8,7 +8,7 @@
  * 调用方必须把 `spawnOptions` 一并传给 `spawn`/`spawnSync`。
  */
 import { existsSync } from 'node:fs'
-import { delimiter, dirname, join } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { spawnSync, type ChildProcess } from 'node:child_process'
 
 export const IS_WINDOWS = process.platform === 'win32'
@@ -69,11 +69,27 @@ export function launch(target: string, args: readonly string[]): Launch {
   }
 }
 
-/** npm 优先用 Node 同目录的 npm-cli.js，避免 PATH 中 npm.cmd 的解析差异。 */
-export function npmLaunch(args: readonly string[]): Launch {
-  const cli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-  if (existsSync(cli)) return { file: process.execPath, args: [cli, ...args] }
-  return launch('npm', args)
+function pnpmCliFromShim(shim: string): string | null {
+  for (const candidate of [
+    resolve(dirname(shim), '..', 'pnpm', 'bin', 'pnpm.mjs'),
+    resolve(dirname(shim), '..', 'pnpm', 'bin', 'pnpm.cjs'),
+  ]) {
+    if (existsSync(candidate)) return candidate
+  }
+  return null
+}
+
+export function pnpmLaunch(args: readonly string[]): Launch {
+  if (!IS_WINDOWS) return { file: 'pnpm', args }
+  const entries = (process.env['PATH'] ?? '').split(delimiter)
+  const executable = windowsExecutable('pnpm', existsSync, entries)
+  const cli = /\.(?:cmd|bat)$/i.test(executable) ? pnpmCliFromShim(executable) : null
+  const full = entries
+    .map((entry) => join(entry, executable))
+    .find((candidate) => existsSync(candidate))
+  const resolved = cli === null && full !== undefined ? pnpmCliFromShim(full) : cli
+  if (resolved !== null) return { file: process.execPath, args: [resolved, ...args] }
+  return launch('pnpm', args)
 }
 
 /**

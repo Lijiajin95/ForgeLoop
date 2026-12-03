@@ -24,8 +24,8 @@
 ```sh
 export DSH_HOME="/abs/path/to/development-dsh-home"
 export FORGELOOP_PROFILE="forgeloop"
-npm install --cache .cache/npm-cache
-npm run build --workspace forgeloop-dsh
+pnpm install
+pnpm --filter forgeloop-dsh run build
 dsh plugin --profile "$FORGELOOP_PROFILE" add "$PWD/packages/forgeloop"
 dsh --profile "$FORGELOOP_PROFILE" --dump-config | grep forgeloop-dsh
 ```
@@ -36,7 +36,7 @@ dsh --profile "$FORGELOOP_PROFILE" --dump-config | grep forgeloop-dsh
 ## 3. 构建候选安装包
 
 ```sh
-npm run candidate --workspace forgeloop-dsh
+pnpm --filter forgeloop-dsh run candidate
 ```
 
 输出 `packages/forgeloop/dist/forgeloop-dsh-<version>.tgz` 与 `artifact.json`，保存版本、大小、

@@ -12,6 +12,7 @@ import { buildScopedTools, buildTools } from '../src/tools.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
+const runtimes: ForgeLoopRuntime[] = []
 let coordinator: Coordinator | undefined
 let clock = 0
 
@@ -34,7 +35,9 @@ function makeRuntime(extra: Record<string, unknown> = {}): ForgeLoopRuntime {
     },
     dir,
   )
-  return new ForgeLoopRuntime({ ctx: {}, config, now: () => new Date(clock) })
+  const instance = new ForgeLoopRuntime({ ctx: {}, config, now: () => new Date(clock) })
+  runtimes.push(instance)
+  return instance
 }
 
 function makeCoordinator(): Coordinator {
@@ -98,7 +101,7 @@ afterEach(async () => {
   await stopCoordinator()
   coordinator = undefined
   vi.useRealTimers()
-  runtime.close()
+  for (const active of runtimes.splice(0)) active.close()
   rmSync(dir, { recursive: true, force: true })
 })
 

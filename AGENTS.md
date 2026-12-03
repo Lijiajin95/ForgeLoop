@@ -48,8 +48,8 @@
   `packages/`、`scripts/`、`contracts/`、`.github/`、`.githooks/`、Makefile/包清单等代码文件，提交即被拒绝。
   规则不是只写在文档里；需要代码改动时必须使用 worktree，合并由主工作树快进完成。
 - 每个可独立提交的任务使用一个 worktree 与分支，放在仓库已忽略的 `.cache/worktrees/<task>`，
-  从当前 `HEAD` 创建（`feat/…`、`fix/…`、`chore/…`）；依赖复用主工作树的 `node_modules`，
-  不复制记录、缓存或构建产物。
+  从当前 `HEAD` 创建（`feat/…`、`fix/…`、`chore/…`）；依赖在 worktree 内用 `pnpm install`
+  安装（共享 pnpm store），不复用主工作树的 `node_modules`，不复制记录、缓存或构建产物。
 - 在 worktree 内按本文提交规范提交并运行检查；完成后由主工作树合并（优先 `--ff-only`），
   不在主工作树重复编辑同一改动。合并统一用 `make worktree-merge BRANCH=<branch>`：
   脚本要求 main 干净、分支可快进；合并后自动移除 worktree 并删除已合并分支，
@@ -109,7 +109,7 @@
   最少运行与改动相关的检查；代码/行为改动必须通过 `make check`，契约/文档改动必须通过 `make contracts`
   和文档链接检查，涉及插件或安装时按影响运行 `make verify-plugin` / `make package`。检查未通过不提交。
 - **自动提交前检查包含覆盖率**：`autonomy.commitCheckCommand` 使用 `make commit-check`（跨平台等价
-  `npm run check:commit`），它等于 `make check` 的静态检查加上带**逐文件覆盖率门槛**的全量行为测试；
+  `pnpm run check:commit`），它等于 `make check` 的静态检查加上带**逐文件覆盖率门槛**的全量行为测试；
   覆盖率不达标即拒绝提交。不要把它换成只跑测试或只生成报告的入口。
 - **本地 pre-commit 同样包含覆盖率**：`.githooks/pre-commit` 按暂存范围分流，含代码路径时执行
   `make commit-check`（覆盖率失败即阻止提交），纯文档改动只执行 `make check-static`；两者都再跑

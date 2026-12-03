@@ -28,7 +28,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { launch, npmLaunch, terminate } from './platform.ts'
+import { launch, pnpmLaunch, terminate } from './platform.ts'
 
 // 与插件调用登记 python 工具的方式保持一致：POSIX 用 python3，Windows 用 python.exe。
 const PYTHON =
@@ -665,22 +665,22 @@ async function main(): Promise<void> {
   // 先安装插件并起常驻宿主，再注入故障，确保巡检与协调器已经在线。
   const packDir = join(root, 'pack')
   mkdirSync(packDir, { recursive: true })
-  const buildLaunch = npmLaunch(['run', 'build'])
+  const buildLaunch = pnpmLaunch(['run', 'build'])
   execFileSync(buildLaunch.file, buildLaunch.args, {
     cwd: join(ROOT, 'packages', 'forgeloop'),
     env: process.env,
     stdio: 'ignore',
     ...buildLaunch.spawnOptions,
   })
-  const packedLaunch = npmLaunch(['pack', '--pack-destination', packDir, '--json'])
+  const packedLaunch = pnpmLaunch(['pack', '--pack-destination', packDir, '--json'])
   const packedOutput = execFileSync(packedLaunch.file, packedLaunch.args, {
     cwd: join(ROOT, 'packages', 'forgeloop'),
     encoding: 'utf8',
-    env: { ...process.env, npm_config_cache: join(ROOT, '.cache', 'npm') },
+    env: process.env,
     ...packedLaunch.spawnOptions,
   })
-  const packedInfo = JSON.parse(packedOutput) as Array<{ filename: string }>
-  const tarball = join(packDir, packedInfo[0]!.filename)
+  const packedInfo = JSON.parse(packedOutput) as { filename: string }
+  const tarball = resolve(packedInfo.filename)
   const [bootCommand, bootArgs] = dshCommand([
     '--profile',
     'm1-ops-host',

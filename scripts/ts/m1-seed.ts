@@ -20,7 +20,7 @@ import {
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { terminate } from './platform.ts'
+import { pnpmLaunch, terminate } from './platform.ts'
 
 import { requireVerificationContainer } from './verification-container.ts'
 
@@ -28,7 +28,6 @@ requireVerificationContainer()
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const PROFILE = 'm1-seed'
-const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 const DSH_CLI = process.env['FORGELOOP_DSH_CLI']?.trim() ?? ''
 const PATCH = process.env['FORGELOOP_REAL_MODEL_PATCH']?.trim() ?? ''
 
@@ -85,19 +84,20 @@ function prepare(): Site {
   mkdirSync(home, { recursive: true })
   mkdirSync(project, { recursive: true })
   mkdirSync(records, { recursive: true })
-  execFileSync(NPM, ['run', 'build', '--workspace', 'forgeloop-dsh'], {
+  const build = pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'build'])
+  execFileSync(build.file, [...build.args], {
     cwd: ROOT,
     stdio: 'inherit',
+    ...build.spawnOptions,
   })
-  const packed = execFileSync(NPM, ['pack', './packages/forgeloop', '--pack-destination', root], {
-    cwd: ROOT,
+  const pack = pnpmLaunch(['pack', '--json', '--pack-destination', root])
+  const packedOutput = execFileSync(pack.file, [...pack.args], {
+    cwd: join(ROOT, 'packages', 'forgeloop'),
     encoding: 'utf8',
+    ...pack.spawnOptions,
   })
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .at(-1) as string
-  const tarball = join(root, packed)
+  const packed = JSON.parse(packedOutput) as { filename: string }
+  const tarball = resolve(packed.filename)
   const tarballSha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex')
   const version = (
     JSON.parse(readFileSync(join(ROOT, 'packages/forgeloop/package.json'), 'utf8')) as {

@@ -6,14 +6,18 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 
 const roots: string[] = []
+const repositories: Repository[] = []
 afterEach(() => {
+  for (const repository of repositories.splice(0)) repository.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
 function repo(): Repository {
   const root = mkdtempSync(join(tmpdir(), 'forgeloop-subagent-runs-'))
   roots.push(root)
-  return new Repository(Database.open(join(root, 'records.sqlite')))
+  const repository = new Repository(Database.open(join(root, 'records.sqlite')))
+  repositories.push(repository)
+  return repository
 }
 
 describe('subagent run ledger', () => {

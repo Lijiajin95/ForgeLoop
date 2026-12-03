@@ -345,7 +345,7 @@ OpenTelemetry、SigNoz、Alertmanager 等外部工具，也暂缓增强运维 Ag
 ## 12. 验证
 
 ```sh
-npm run check --workspace forgeloop-dsh
+pnpm --filter forgeloop-dsh run check
 ```
 
 相关测试文件：

@@ -31,7 +31,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { launch, npmLaunch, terminate, type Launch } from './platform.ts'
+import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 
 import { requireVerificationContainer } from './verification-container.ts'
 
@@ -182,7 +182,7 @@ process.exit(code)
 
 /**
  * 基线打包脚本（不属于模型需求改动）：
- * 真实编译插件、npm pack 出候选 tarball，并写出候选清单 `dist/artifact.json`，
+ * 真实编译插件、pnpm pack 出候选 tarball，并写出候选清单 `dist/artifact.json`，
  * 使制品包含本次需求提交后的编译结果。依赖根处理与 m1-check 相同。
  */
 const PACKAGE_SCRIPT = `#!/usr/bin/env node
@@ -567,7 +567,7 @@ function commitBaseline(project: string): string {
 /* ------------------------------------------------------------------ */
 
 function buildCurrentTarball(): { tarball: string; sha256: string; version: string } {
-  const built = runLaunched(npmLaunch(['run', 'candidate']), {
+  const built = runLaunched(pnpmLaunch(['run', 'candidate']), {
     cwd: join(ROOT, 'packages', 'forgeloop'),
   })
   if (built.code !== 0) {

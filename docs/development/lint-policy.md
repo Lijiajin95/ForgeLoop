@@ -1,4 +1,4 @@
-# ESLint 门禁策略
+# oxlint 门禁策略
 
 ## 目标
 
@@ -6,41 +6,39 @@
 
 ## 分层
 
-- `eslint.config.ts`：Node 服务端、测试、脚本。
-- `eslint.client.config.ts`：浏览器客户端，使用 `tsconfig.client.json`。
-- `eslint.rules.ts`：两侧共享的生产规则，防止规则漂移。
-- `.githooks/pre-commit`：暂存区含客户端 `.ts` 时执行 `npm run lint:client -- --staged`。
+- `.oxlintrc.json`：共享规则与忽略项，开启 `typeAware` 与
+  `reportUnusedDisableDirectives: error`。
+- `scripts/ts/run-oxlint.ts`：按编译器面分三次运行 oxlint：服务端源码用
+  `packages/forgeloop/tsconfig.json`，测试与脚本用 `tsconfig.tests.json`，客户端用
+  `packages/forgeloop/tsconfig.client.json`。
+- `scripts/ts/lint-client.ts`：暂存区含客户端 `.ts` 时只检查这些文件，其余情况检查整个
+  客户端目录，使用同一份规则和客户端 `tsconfig`。
+- `.githooks/pre-commit`：代码提交经 `make commit-check`、文档提交经
+  `make check-static`，两者都包含 `make lint`。
 
-客户端提交门禁只检查暂存文件，且要求 **0 错误**；新增客户端文件默认纳入，不存在按目录豁免。
+客户端提交门禁要求 **0 错误**；新增客户端文件默认纳入，不存在按目录豁免。
 
 ## 已启用的硬约束
 
-- `typescript-eslint` `strictTypeChecked`
-- `no-explicit-any`、`consistent-type-assertions: never`、`no-non-null-assertion`
-- `no-unsafe-*`、`no-floating-promises`、`no-misused-promises`
-- `no-unnecessary-condition`、`switch-exhaustiveness-check`
+- `typescript/no-unsafe-*`（argument、assignment、call、member-access、return 等）
+- `typescript/no-floating-promises`、`typescript/no-misused-promises`、`typescript/await-thenable`
+- `typescript/no-explicit-any`、`typescript/consistent-type-assertions: never`、`typescript/no-non-null-assertion`
+- `typescript/no-unnecessary-condition`、`typescript/strict-boolean-expressions`、`typescript/switch-exhaustiveness-check`
+- `typescript/restrict-template-expressions`、`typescript/require-await`
 - `complexity: 15`、`max-lines-per-function: 300`、`max-statements: 40`
 - `max-lines: 2000`、`max-params: 4`、`max-depth: 7`
-- `reportUnusedDisableDirectives: error`
-- `--max-warnings=0`
-
-## 全局 ignore 的约束
-
-ESLint flat config 中，全局 `ignores` 必须位于**只包含 `ignores` 的对象**。同一对象再加入 `linterOptions`、`rules` 等键，会把它降级为普通配置，ignore 失效。
+- `no-useless-assignment`、`no-unused-vars`
+- `reportUnusedDisableDirectives: error`、`--deny-warnings`
 
 ## 已知缺口
 
-这些规则尚未启用或尚未全量通过，不能声称零豁免：
-
-- `@typescript-eslint/strict-boolean-expressions`：已启用，客户端与服务端均为 0。
-- `@typescript-eslint/require-await`：已开启，客户端与服务端均为 0。
-- `no-useless-assignment`：已开启，客户端与服务端均为 0。
-- 客户端全量规则当前为 0 错误，`npm run lint:client` 通过；提交门禁仍只检查暂存文件，防止回退。
-- 索引签名：客户端与服务端均为 0。
-- 测试/脚本已纳入 `tsconfig.tests.json` 与类型感知 ESLint（`recommendedTypeChecked`），`no-explicit-any` 为 error；当前 0 个显式 `any`、0 个类型错误。
-- 构建脚本已迁移为 TypeScript，受跟踪 JavaScript 为 0。
-- 客户端逐文件覆盖率已纳入 `vitest.config.ts`，当前 lines 99.81%、branches 98.4%、functions 100%，满足 90/95/85。
+`oxlint-tsgolint` 7 在跨模块导入的索引访问上会丢失 `noUncheckedIndexedAccess`：
+把 `Record<string, T>` 或数组的 `items[i] || fallback` 误报为“总是真值”。该问题在
+服务端与测试当前的代码形态上没有触发；客户端为避免误报，暂时关闭
+`typescript/no-unnecessary-condition` 与 `typescript/strict-boolean-expressions`，其余规则照常。
+上游修复后应移除这两个客户端关闭项，不需要改动客户端源码。
 
 ## 变更要求
 
-新增规则先进入 `eslint.rules.ts` 或客户端配置，并先在变更文件上通过；不得用目录 ignore、规则关闭或 disable 注释绕过。
+新增规则先进入 `.oxlintrc.json`，并先在变更文件上通过；不得用目录 ignore、规则关闭或
+disable 注释绕过。确属规则缺陷的抑制必须写明原因，并优先登记到本节的已知缺口。

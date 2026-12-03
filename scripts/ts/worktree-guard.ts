@@ -23,9 +23,9 @@ const CODE_PREFIXES = ['packages/', 'scripts/', 'contracts/', '.github/', '.gith
 const CODE_FILES = new Set([
   'Makefile',
   'package.json',
-  'package-lock.json',
+  'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
-  'eslint.config.js',
+  '.oxlintrc.json',
   'skills-lock.json',
 ])
 

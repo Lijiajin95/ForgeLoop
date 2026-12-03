@@ -36,6 +36,7 @@ const REVIEW = JSON.stringify({
 
 let project = ''
 const roots: string[] = []
+const runtimes: ForgeLoopRuntime[] = []
 
 interface FakeRunner {
   runs: AgentRunRequest[]
@@ -105,10 +106,9 @@ function runtimeWith(
       }
     },
   }
-  return {
-    runtime: new ForgeLoopRuntime({ ctx: {}, config, runner }),
-    runner: { runs },
-  }
+  const runtime = new ForgeLoopRuntime({ ctx: {}, config, runner })
+  runtimes.push(runtime)
+  return { runtime, runner: { runs } }
 }
 
 function submit(runtime: ForgeLoopRuntime, source = SOURCE): string {
@@ -140,6 +140,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const active of runtimes.splice(0)) active.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 

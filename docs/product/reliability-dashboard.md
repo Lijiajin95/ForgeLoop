@@ -46,7 +46,7 @@
 ├ 门禁矩阵                                                                       ┤
 │ 状态   门禁        实测        门槛      变化     最近执行        证据          │
 │ 通过   类型检查    0 errors    0         —        11-03 09:10     .cache/...    │
-│ 通过   ESLint      0 errors    0         —        11-03 09:10     .cache/...    │
+│ 通过   oxlint      0 errors    0         —        11-03 09:10     .cache/...    │
 │ 未运行 变异测试    —           ≥80       —        —               reports/...   │
 ├ 覆盖率                                                                         ┤
 │ 行 91.9%   █████████░ 90    分支 86.2% ████████░░ 85                          │
@@ -86,7 +86,7 @@
 | ---- | --------------- | ----------------------------------------------------------------------------------------------------------- | ------------- | ------------------------------- | --------------------------------------- | --- |
 | G1   | 门禁总览        | `通过项 ÷ (pass + fail)`；`skipped`/`not_run` 不计入分母，单独提示；分母为 0 显示 `—`                       | KPI、门禁矩阵 | 全部已运行项通过                | 快照 `gates[]`                          | 是  |
 | G2   | 类型检查        | `tsc --noEmit` 错误数                                                                                       | 门禁矩阵      | `0`                             | `gate:typecheck`                        | 是  |
-| G3   | ESLint          | error 与 warning 数；error 决定通过                                                                         | 门禁矩阵      | error `0`                       | `gate:lint`                             | 是  |
+| G3   | oxlint          | error 与 warning 数；error 决定通过                                                                         | 门禁矩阵      | error `0`                       | `gate:lint`                             | 是  |
 | G4   | 格式            | Prettier 报告未格式化文件数                                                                                 | 门禁矩阵      | `0`                             | `gate:format`                           | 是  |
 | G5   | 架构契约        | `make contracts` 违规数                                                                                     | 门禁矩阵      | `0`                             | `gate:contracts`                        | 是  |
 | G6   | 行为测试        | `passed ÷ (total - skipped)`；同时显示 total、failed、skipped、文件数、耗时                                 | KPI、门禁矩阵 | failed `0`                      | `tests`                                 | 是  |
@@ -97,8 +97,8 @@
 | G11  | 变异测试得分    | 按 Stryker 报告口径：`(Killed + Timeout) ÷ (Killed + Timeout + Survived + NoCoverage)`；分母为 0 视为未采集 | KPI、门禁矩阵 | break `80`、low `85`、high `95` | `reports/mutation.json`                 | 是  |
 | G12  | 断言预算        | 当前 `as` 断言数 ÷ 基线；`当前 ≤ 基线` 为通过                                                               | 门禁矩阵      | 只降不升                        | `budget.assertions`                     | 是  |
 | G13  | Token 预算      | 超过 25k 的文件数；最大文件 token；文件上限 25k                                                             | 门禁矩阵      | 超限 `0`                        | `budget.tokens`                         | 是  |
-| G14  | ESLint 抑制条目 | `eslint-suppressions.json` 条目数                                                                           | 预算区        | 只减不增                        | 抑制文件                                | 是  |
-| G15  | 依赖漏洞        | high/critical 漏洞数                                                                                        | 门禁矩阵      | `0`                             | `npm audit`                             | P2  |
+| G14  | oxlint 抑制条目 | 源码内 `oxlint-disable` 指令数                                                                              | 预算区        | 只减不增                        | `git grep`                              | 是  |
+| G15  | 依赖漏洞        | high/critical 漏洞数                                                                                        | 门禁矩阵      | `0`                             | `pnpm audit`                            | P2  |
 | G16  | 静态扫描        | Semgrep findings 数                                                                                         | 门禁矩阵      | `0`                             | `reports/semgrep.json`                  | P2  |
 | G17  | 测试稳定性      | 同一用例重复运行的失败率                                                                                    | 明细          | 信息项                          | 需多次运行记录                          | P2  |
 

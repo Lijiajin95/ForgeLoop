@@ -242,7 +242,7 @@ Web 工作台：DSH Web 会话区「天工」页（与「对话」「轨迹」�
 ## 验证
 
 ```sh
-npm run check --workspace forgeloop-dsh
+pnpm --filter forgeloop-dsh run check
 ```
 
 ### 隔离会话验证
@@ -286,5 +286,5 @@ FORGELOOP_ISOLATED_E2E=1 FORGELOOP_ISOLATED_FAILURE=1 make isolated-session-e2e
 ## 本地候选包
 
 ```sh
-npm run candidate --workspace forgeloop-dsh
+pnpm --filter forgeloop-dsh run candidate
 ```

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import { asRecord, parseJsonArray, parseJsonObject } from '../domain/json.js'
+import { asRecord, parseJsonObject } from '../domain/json.js'
 import { execFileSync } from 'node:child_process'
 import { errorMessage } from '../domain/errors.js'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 interface Artifact {
@@ -42,30 +42,21 @@ function listFiles(root: string, relative = ''): string[] {
 export function main(
   packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..'),
 ): number {
-  const cache = resolve(packageDir, '../../.cache/npm-cache')
   mkdirSync(join(packageDir, 'dist'), { recursive: true })
-  const packArgs = [
-    'pack',
-    '--json',
-    '--cache',
-    cache,
-    '--pack-destination',
-    join(packageDir, 'dist'),
-  ]
-  // Windows 上 npm 是 npm.cmd，Node 不能直接执行；凡是 Node 自带 npm 的安装都走
-  // npm-cli.js，找不到时才回退到 PATH 里的 npm（POSIX 与非常规安装）。
-  const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-  const output = existsSync(npmCli)
-    ? execFileSync(process.execPath, [npmCli, ...packArgs], {
-        cwd: packageDir,
-        encoding: 'utf8',
-      })
-    : execFileSync('npm', packArgs, { cwd: packageDir, encoding: 'utf8' })
-  const parsed = parseJsonArray(output)
-  const packed = asRecord(parsed[0])
+  const packArgs = ['pack', '--json', '--pack-destination', join(packageDir, 'dist')]
+  const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+  const output = execFileSync(pnpm, packArgs, {
+    cwd: packageDir,
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  })
+  const parsed: unknown = JSON.parse(output)
+  const packed = asRecord(Array.isArray(parsed) ? parsed[0] : parsed)
   const packedFilename = typeof packed?.['filename'] === 'string' ? packed['filename'] : ''
-  if (!packedFilename) throw new Error('npm pack 没有返回产物信息')
-  const tarball = join(packageDir, 'dist', packedFilename)
+  if (!packedFilename) throw new Error('pnpm pack 没有返回产物信息')
+  const tarball = isAbsolute(packedFilename)
+    ? packedFilename
+    : join(packageDir, 'dist', packedFilename)
   const bytes = statSync(tarball).size
   const sha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex')
   const packageJson = parseJsonObject(readFileSync(join(packageDir, 'package.json'), 'utf8'))

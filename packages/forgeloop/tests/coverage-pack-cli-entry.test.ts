@@ -26,7 +26,7 @@ describe('candidate package cli entrypoint', () => {
     await import('../src/cli/pack.js')
     expect(process.exitCode).toBe(1)
     expect(errors.join('\n')).toContain('[forgeloop-pack]')
-    expect(errors.join('\n')).toContain('npm pack 没有返回产物信息')
+    expect(errors.join('\n')).toContain('pnpm pack 没有返回产物信息')
   })
 
   it('does not run when imported outside the script entry', async () => {

@@ -23,11 +23,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+          node-version: ^24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       # 全量 CI：慢用例 + 逐文件覆盖率门槛；快速 CI 已覆盖的部分重复执行，保证夜间以全量为准。
       - run: make check
       - run: make coverage
@@ -50,11 +51,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+          node-version: ^24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - run: make coverage
       - name: Advanced reliability gate (nightly intensity)
         run: make reliability-advanced
@@ -103,11 +105,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+          node-version: ^24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       # 分片脚本会先校验全部源码都归属到某个分片，避免新增文件悄悄漏出变异范围。
       - run: make mutation-shard SHARD=${{ matrix.shard }}
         env:
@@ -127,11 +130,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+          node-version: ^24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       # 阻断门禁：受控 6 文件变异必须 ≥80 且关键不变量无存活；当前 97.58%。
       - run: make mutation-incremental SCOPE=controlled
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
