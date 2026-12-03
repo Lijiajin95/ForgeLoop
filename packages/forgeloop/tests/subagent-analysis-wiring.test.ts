@@ -344,3 +344,23 @@ it('reuses a completed review from the persisted child log without a parent resu
     else process.env.DSH_HOME = previous
   }
 })
+
+it('processes each requirement once per process during startup recovery', async () => {
+  const { runtime, runner } = runtimeWith()
+  const reqId = submit(runtime)
+  runtime.repo.lineage.recordSessionLink({
+    childSessionId: 'session-fl-product-once',
+    parentSessionId: 'session-business-1',
+    project: 'demo',
+    role: 'product',
+    reqId,
+    requirementVersion: 1,
+    attempt: 1,
+    phase: 'analysis',
+    state: 'pending_reconcile',
+    now: new Date().toISOString(),
+  })
+  expect(await runtime.recoverInterruptedSubagentAnalyses()).toEqual([`${reqId}:done`])
+  expect(await runtime.recoverInterruptedSubagentAnalyses()).toEqual([])
+  expect(runner.runs.filter((run) => run.phase === 'analysis')).toHaveLength(1)
+})

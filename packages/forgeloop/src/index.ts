@@ -409,11 +409,43 @@ export function apply(
         if (mode.kind === 'workspace') {
           await mode.tenants.preload()
           mode.tenants.startReconcile()
-          setTimeout(() => {
-            for (const tenant of mode.tenants.list()) {
-              void tenant.runtime.recoverInterruptedSubagentAnalyses().catch(() => undefined)
-            }
-          }, 3000)
+          const inject = asRecord(ctx)?.inject
+          if (typeof inject === 'function') {
+            Reflect.apply(inject, ctx, [
+              ['agents'],
+              (child: AnyRecord) => {
+                const effect = child.effect
+                if (typeof effect !== 'function') return
+                Reflect.apply(effect, child, [
+                  () => {
+                    let attempts = 0
+                    const timer = setInterval(() => {
+                      attempts += 1
+                      const tenants = mode.tenants.list()
+                      if (tenants.length === 0 && attempts < 15) return
+                      clearInterval(timer)
+                      for (const tenant of tenants) {
+                        const recovery = new ForgeLoopRuntime({ ctx: child, config: tenant.config })
+                        recovery.recoveredAnalysisPublisher =
+                          tenant.runtime.recoveredAnalysisPublisher
+                        void recovery
+                          .recoverInterruptedSubagentAnalyses()
+                          .catch(() => {
+                            /* 启动核对失败时保留链接，等待下次启动或人工核对。 */
+                          })
+                          .finally(() => {
+                            recovery.close()
+                          })
+                      }
+                    }, 2000)
+                    return () => {
+                      clearInterval(timer)
+                    }
+                  },
+                ])
+              },
+            ])
+          }
         } else {
           mode.coordinator.start()
         }

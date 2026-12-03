@@ -6,6 +6,8 @@ import type { SessionLinkRecord } from '../records/session-lineage-store.js'
 import type { ExecutionPlan } from './execution-plan.js'
 import { ANALYSIS_FAILED, isTerminal } from '../domain/status.js'
 
+const retriedAnalyses = new Set<string>()
+
 export interface SubagentRecoveryDeps {
   readonly repo: Repository
   readonly config: ForgeLoopConfig
@@ -67,7 +69,15 @@ async function recoverAnalysisLinks(input: LinkRecoveryInput): Promise<string[]>
     if (outcome.state === 'done') return [`${requirement.reqId}:done`]
     const attempts = deps.repo.analysisAttempts(requirement.reqId, version)
     const last = attempts[attempts.length - 1]
-    if (last?.failureKind !== 'transient') return [`${requirement.reqId}:${outcome.state}`]
+    const retryKey = `${requirement.reqId}:v${version}`
+    if (
+      attempts.length !== 1 ||
+      last?.failureKind !== 'transient' ||
+      retriedAnalyses.has(retryKey)
+    ) {
+      return [`${requirement.reqId}:${outcome.state}`]
+    }
+    retriedAnalyses.add(retryKey)
     const retried = await deps.executionPlan.executeAnalysis(requirement.reqId, signal, 'auto')
     if (deps.publisher) await deps.publisher(requirement, retried).catch(() => undefined)
     return [`${requirement.reqId}:${retried.state}`]
