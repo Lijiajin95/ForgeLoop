@@ -12809,3 +12809,18 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 合并：main `23bc5f3`；干净构建 530,163 字节，SHA-256
   `cdf4a54f0419901aae7aacf590ab7a2cfb29b728806cc9f7464a611e165a894c`，`gitHead=23bc5f3`。
 - 本轮按用户要求**未做本地部署**，候选包仅放在 `packages/forgeloop/dist/`。
+
+## 380. 注入活跃上下文执行启动核对与评审重启恢复（2026-12-03）
+
+- 先失败回归：每需求每进程只核对一次（重复调用应返回空）；启动核对此前在插件失活上下文执行，
+  评审恢复报 `cannot get required service "agents" in inactive context`。
+- 实现：工作区模式用 `ctx.inject(['agents'])` 取得宿主注入的子上下文，轮询到租户就绪后，
+  以临时运行时在该上下文执行启动核对；每个需求每进程只核对一次；分析暂态失败只重试一次；
+  评审未收口按新尝试恢复。
+- 隔离实测（候选包 `89e50d6a…`，opencode-go）：评审子会话刚启动即 `SIGKILL`，重启同一
+  `DSH_HOME`；重启后评审链接 `completed`、`review_version 1` 落库（子会话
+  `session-fl-product-24cf9d…`），分析重试后完成；子会话共 4 个，无重复评审。
+  （需求状态 `blocked` 来自自动推进中断，与评审恢复无关。）
+- 合并：main `16191d1`；干净构建 530,549 字节，SHA-256
+  `89e50d6a6e8872404e932a8a67f3edde646685c984976c6d28a2ac79b6553b64`，`gitHead=16191d1`。
+- 本轮按用户要求**未本地部署**；候选包位于 `packages/forgeloop/dist/`。
