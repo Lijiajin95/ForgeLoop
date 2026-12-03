@@ -106,8 +106,15 @@ describe('coordinator background loops', () => {
   it('keeps the tick, watchdog, delivery, ops and reliability timers running', async () => {
     runtime.close()
     runtime = makeRuntime({ ops: { enabled: true, monitor: { enabled: true } } })
-    runtime.ops.tick = async () => ({ errors: [] }) as never
-    runtime.deliveryHandoff.tick = async () => undefined
+    let opsTicks = 0
+    let deliveryTicks = 0
+    runtime.ops.tick = async () => {
+      opsTicks += 1
+      return { errors: [] } as never
+    }
+    runtime.deliveryHandoff.tick = async () => {
+      deliveryTicks += 1
+    }
     const reqId = submit('定时器需求')
     queue(reqId, 'rq-timer')
     runtime.executeRequest = () => new Promise(() => {})
@@ -126,6 +133,9 @@ describe('coordinator background loops', () => {
     expect(created.snapshot().lastTickAt).not.toBe('')
     expect(created.snapshot().lastError).toBe('')
     expect(created.snapshot().inflight).toEqual(['rq-timer'])
+    expect(runtime.repo.request('rq-timer')?.state).toBe('claimed')
+    expect(opsTicks).toBeGreaterThan(0)
+    expect(deliveryTicks).toBeGreaterThan(0)
     expect(kicking).toBeInstanceOf(Promise)
   })
 
@@ -158,12 +168,15 @@ describe('coordinator background loops', () => {
     created.start()
     created.kick()
     await vi.advanceTimersByTimeAsync(5_000)
-    expect(runtime.repo.action('act-rq-heartbeat')?.state).toBe('started')
+    const action = runtime.repo.action('act-rq-heartbeat')
+    expect(action?.state).toBe('started')
+    expect(action?.heartbeatAt).not.toBe('')
 
     // 超过 30 秒进展宽限期后，心跳不再写库；动作保持 started 由看门狗判定。
     clock += 40_000
     await vi.advanceTimersByTimeAsync(5_000)
     expect(runtime.repo.action('act-rq-heartbeat')?.state).toBe('started')
+    expect(runtime.repo.action('act-rq-heartbeat')?.heartbeatAt).toBe(action?.heartbeatAt)
     expect(created.snapshot().inflight).toEqual(['rq-heartbeat'])
   })
 })
