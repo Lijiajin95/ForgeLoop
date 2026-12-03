@@ -33,6 +33,9 @@ importers:
       oxlint-tsgolint:
         specifier: 7.0.2009
         version: 7.0.2009
+      playwright-core:
+        specifier: ^1.49.1
+        version: 1.65.2
       prettier:
         specifier: ^3.9.10
         version: 3.10.1
@@ -67,9 +70,6 @@ importers:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
-      playwright-core:
-        specifier: ^1.49.1
-        version: 1.65.2
       typescript:
         specifier: ^6.0.3
         version: 6.0.3

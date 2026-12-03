@@ -19,6 +19,10 @@ const node = (script: string): Launch => launch(process.execPath, [script])
 const withCoverage = process.argv.includes('--coverage')
 
 const steps: readonly Step[] = [
+  {
+    name: 'build-client',
+    command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'build:client']),
+  },
   { name: 'typecheck', command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'typecheck']) },
   { name: 'lint', command: pnpmLaunch(['run', 'lint']) },
   { name: 'contracts', command: node('scripts/ts/contracts.ts') },

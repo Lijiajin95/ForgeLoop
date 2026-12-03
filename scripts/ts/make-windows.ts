@@ -70,6 +70,7 @@ function sbom(): void {
 }
 
 const staticStep: Step = () => {
+  pnpmWorkspace('build:client')()
   typecheck()
   lintStep()
   contracts()
