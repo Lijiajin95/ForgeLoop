@@ -12918,9 +12918,11 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - CI：主任务跟随 DSH 使用 latest 24（`^24.22.3`）跑 fast/full/security；新增 `node-compat` 矩阵跑
   `24.22.3` 与 `26`；所有 workflow 改用 `pnpm/action-setup` + `pnpm install --frozen-lockfile`。
 - 测试现场：修复 5 个测试文件在删除临时目录前关闭 `ForgeLoopRuntime`/`Repository` 的清理顺序；
-  `candidate-build` 的单个长集成用例时限由 240 秒提高到 600 秒（Node 26.14 全量并行实测 276 秒）。
+  `candidate-build` 与 `continuous-flow` 的长集成用例时限提高到 600 秒（本机覆盖率全量并行下，
+  原 180/240 秒与 120 秒的用例分别超时）。
 - pnpm 严格布局：根包补充 `playwright-core`（`scripts/ts` 使用，原先只放在插件 devDependencies）；
-  `check-repo` 与 `make.cmd` 的静态步骤先构建客户端，避免干净 worktree 上 contracts 因缺 `client.js` 失败。
+  `check-repo` 与 `make.cmd` 的静态步骤先构建服务端与客户端；`local-win` 改用 `check-static` 且测试前构建，
+  避免干净 checkout 因缺 `lib`/`client.js` 失败。
 - 验证：`pnpm run check:commit` 通过；326 个测试文件、3813 项通过、1 项跳过；覆盖率
   lines 97.65% / branches 93.83% / functions 99.38% / statements 98.52%，逐文件门槛通过；
   `make contracts`、token 预算、断言预算、可靠性注册表通过；oxlint 三个面均为 0 错误。
