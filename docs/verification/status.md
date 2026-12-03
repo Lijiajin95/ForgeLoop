@@ -12795,3 +12795,17 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 重新打开页面（刷新）后左侧普通侧栏仍只有业务会话一行（另有客户端「新会话」草稿），
   子 Agent 不出现在左栏；子会话数 1，需求编号与结果可在原会话回看。
 - 结论：断开客户端后后台继续执行、刷新后侧栏零新增均已实测通过。
+
+## 379. 启动核对调度与未收口分析重试（2026-12-03）
+
+- 先失败回归：未收口子会话在启动核对时只保留现场，不重试；暂态失败与非暂态失败未区分。
+- 实现：工作区模式在 `preload()` 后用 3 秒定时器触发各租户启动核对（避开启动阶段
+  `inactive context`）；分析链接的暂态失败在启动核对时重试一次，非暂态失败保持原状态。
+- 隔离实测（候选包 `cdf4a54f…`，opencode-go）：分析子会话刚启动即 `SIGKILL`，重启同一 `DSH_HOME`；
+  重启后 attempt 1 `failed/transient`（链接 `pending_reconcile`），attempt 2 `done`
+  （链接 `completed`，新子会话 `session-fl-product-432587…`），需求 `specified`，未重复派发。
+- 未完成：同一包下评审子会话刚启动即杀、重启后评审链接仍为 `dispatching`、评审记录为空，
+  评审未收口自动重试尚未生效；原因待查。
+- 合并：main `23bc5f3`；干净构建 530,163 字节，SHA-256
+  `cdf4a54f0419901aae7aacf590ab7a2cfb29b728806cc9f7464a611e165a894c`，`gitHead=23bc5f3`。
+- 本轮按用户要求**未做本地部署**，候选包仅放在 `packages/forgeloop/dist/`。
