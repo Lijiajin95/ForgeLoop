@@ -905,7 +905,7 @@ auto 目标的 intent 都走这里），`DeploymentService.verify` 在上线核�
   profile 不提供连接服务时不激活，headless profile 的装载不受影响。
 - 不用 `ctx.connection.rpc.handle()`：DSH 0.2.1-rc.2 中它以 Connection 插件自身的上下文为注册
   owner，该上下文没有注入 `webServer`，注册即抛错；Fetch 路由是同一认证层的宿主功能入口。
-- 已验证本机版本：DSH `0.2.3-alpha.3`、Node `26.13.0`、TypeScript `6.0`、Vitest `4.1`、SQLite 通过
+- 工具链对齐依据 DSH `0.2.3-alpha.3`；本机 Node `26.13.0`、TypeScript `6.0`、Vitest `4.1`、SQLite 通过
   `node:sqlite`。参考源码版本见 ADR 0008 与 ADR 0016；实际加载组合与原生子 Agent 能力仍需按目标 profile 实测。
 - 插件以 npm bundle 发布：`dsh.bundle.patch` 插入 `forgeloop-dsh` 行；`engines.dsh` 限定范围。
 
