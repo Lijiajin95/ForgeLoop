@@ -35,12 +35,7 @@ jobs:
         run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
       - name: Run static gates
-        run: |
-          node scripts/ts/make-windows.ts typecheck
-          node scripts/ts/make-windows.ts lint
-          node scripts/ts/make-windows.ts budget
-          node scripts/ts/make-windows.ts assertions
-          node scripts/ts/make-windows.ts reliability-registry
+        run: node scripts/ts/make-windows.ts check-static
 
   tests:
     runs-on: windows-2022
@@ -58,6 +53,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter forgeloop-dsh run build
       - name: Run Windows behaviour subset
         working-directory: packages/forgeloop
         run: >-

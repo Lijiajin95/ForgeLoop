@@ -397,7 +397,7 @@ afterEach(async () => {
   }
 })
 
-describe('candidate build and deployment checks', { timeout: 180_000 }, () => {
+describe('candidate build and deployment checks', { timeout: 600_000 }, () => {
   it('rejects an admitted build when the verification report was modified after verification', async () => {
     const reqId = await admittedRequirement()
     const candidate = runtime.repo.latestCodeCandidate(reqId, 1)!

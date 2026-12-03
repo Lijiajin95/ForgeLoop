@@ -20,6 +20,10 @@ const withCoverage = process.argv.includes('--coverage')
 
 const steps: readonly Step[] = [
   {
+    name: 'build-server',
+    command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'build:server']),
+  },
+  {
     name: 'build-client',
     command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'build:client']),
   },

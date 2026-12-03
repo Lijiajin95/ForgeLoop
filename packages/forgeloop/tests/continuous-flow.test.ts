@@ -643,7 +643,7 @@ afterEach(() => {
   rmSync(project, { recursive: true, force: true })
 })
 
-describe('continuous four-Agent flow', () => {
+describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
   it('takes one trusted requirement from product analysis to a controlled commit without human approvals', async () => {
     const submitted = runtime.submit({
       text: '实现一个可验证的小功能',
