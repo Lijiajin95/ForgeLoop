@@ -225,13 +225,20 @@ function workspaceBoardSource(active: WorkspaceTenants): BoardScopeSource {
 export const inject = ['agents', 'agentLoop', 'tools']
 
 function applyRoleGuard(ctx: AnyRecord, allow: readonly string[]): void {
-  const tools = serviceOf(ctx, 'tools')
-  const schemas = tools?.schemas
-  const restrict = tools?.restrict
-  if (typeof schemas !== 'function' || typeof restrict !== 'function') {
-    throw new Error('ForgeLoop 子 Agent 守卫需要宿主 tools.schemas 与 tools.restrict')
+  const tools = asRecord(serviceOf(ctx, 'tools'))
+  if (tools === undefined) return
+  const schemas = tools.schemas
+  const getAll = tools.getAll
+  const restrict = tools.restrict
+  if (typeof restrict !== 'function') {
+    throw new Error('ForgeLoop 子 Agent 守卫需要宿主 tools.restrict')
   }
-  const definitions: unknown = Reflect.apply(schemas, tools, [])
+  const definitions: unknown =
+    typeof schemas === 'function'
+      ? Reflect.apply(schemas, tools, [])
+      : typeof getAll === 'function'
+        ? Reflect.apply(getAll, tools, [])
+        : []
   const names = Array.isArray(definitions)
     ? definitions
         .map((definition) => asRecord(definition)?.name)

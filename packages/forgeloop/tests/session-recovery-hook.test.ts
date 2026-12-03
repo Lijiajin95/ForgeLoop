@@ -41,8 +41,8 @@ describe('session surface recovery publisher', () => {
   })
 })
 
-describe('preset registration through host injection', () => {
-  it('registers presets in the injected context when the host exposes inject', async () => {
+describe('preset registration with a late-ready host', () => {
+  it('registers presets on the host context when agentPresets appears', async () => {
     let registrations = 0
     const registry = {
       register: async () => {
@@ -51,12 +51,9 @@ describe('preset registration through host injection', () => {
       },
       composedPreset: () => 'forgeloop',
     }
-    const child = { get: (name: string) => (name === 'agentPresets' ? registry : undefined) }
     const ctx = {
-      inject: (_deps: readonly string[], callback: (scope: unknown) => void) => {
-        callback(child)
-        return {}
-      },
+      get: (name: string) => (name === 'agentPresets' ? registry : undefined),
+      inject: (_deps: readonly string[], _callback: (scope: unknown) => void) => ({}),
       on: () => () => undefined,
     }
     const surface = installSessionSurface(ctx, { tenants: { forCwd: async () => undefined } })

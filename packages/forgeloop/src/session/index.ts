@@ -140,19 +140,24 @@ export function installSessionSurface(
   }
 
   let cancelled = false
+  const isCancelled = (): boolean => cancelled
   let presetDispose: (() => Promise<void>) | undefined
   let productPresetDispose: (() => Promise<void>) | undefined
-  const registerAll = (
-    context: AnyRecord,
-  ): { business: Promise<PresetRegistration>; product: Promise<PresetRegistration> } => {
-    const product = registerForgeLoopSubagentPresets(context, log).then(async (result) => {
+  let subagentReady: Promise<PresetRegistration> = Promise.resolve({
+    ok: false,
+    reason: 'preset 尚未注册',
+  })
+  const registerProductPresets = (): void => {
+    subagentReady = registerForgeLoopSubagentPresets(ctx, log).then(async (result) => {
       if (result.ok && result.dispose) {
         if (cancelled) await result.dispose()
         else productPresetDispose = result.dispose
       }
       return result
     })
-    const business = registerForgeLoopPreset(context, log)
+  }
+  const registerBusiness = (): Promise<PresetRegistration> =>
+    registerForgeLoopPreset(ctx, log)
       .then(async (result) => {
         if (result.ok && result.dispose) {
           if (cancelled) await result.dispose()
@@ -164,41 +169,22 @@ export function installSessionSurface(
         ok: false,
         reason: `preset 注册异常：${errorMessage(error)}`,
       }))
-    return { business, product }
-  }
-  let subagentReady: Promise<PresetRegistration>
-  let ready: Promise<PresetRegistration>
   const inject = asRecord(ctx)?.inject
+  let ready: Promise<PresetRegistration>
   if (typeof inject === 'function') {
-    ready = new Promise((resolve) => {
-      let settled = false
-      const settle = (context: AnyRecord): void => {
-        if (settled) return
-        settled = true
-        const registered = registerAll(context)
-        subagentReady = registered.product
-        resolve(registered.business)
+    const first = registerBusiness()
+    ready = first
+    void (async () => {
+      let result = await first
+      for (let attempt = 0; attempt < 120 && !result.ok && !isCancelled(); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+        result = await registerBusiness()
       }
-      const timer = setTimeout(() => {
-        settle(ctx)
-      }, 120_000)
-      try {
-        Reflect.apply(inject, ctx, [
-          ['agentPresets'],
-          (child: AnyRecord) => {
-            clearTimeout(timer)
-            settle(child)
-          },
-        ])
-      } catch {
-        clearTimeout(timer)
-        settle(ctx)
-      }
-    })
+      if (result.ok && !isCancelled()) registerProductPresets()
+    })()
   } else {
-    const registered = registerAll(ctx)
-    ready = registered.business
-    subagentReady = registered.product
+    ready = registerBusiness()
+    registerProductPresets()
   }
 
   return {

@@ -61,6 +61,31 @@ describe('role guard preset', () => {
     expect(fakeCtx.restricted[0]?.deny).not.toContain('forgeloop_read_project_doc')
   })
 
+  it('reads tool names from getAll when the host exposes no schemas', () => {
+    const restricted: Array<{ deny: string[] }> = []
+    const ctx = {
+      get: (name: string) =>
+        name === 'tools'
+          ? {
+              getAll: () => [
+                { name: 'forgeloop_read_project_doc' },
+                { name: 'forgeloop_submit_requirement' },
+              ],
+              restrict: (filter: { deny: string[] }) => {
+                restricted.push(filter)
+                return () => undefined
+              },
+            }
+          : undefined,
+      on: () => () => undefined,
+    }
+    apply(ctx as never, { productGuard: true } as never)
+    expect(restricted[0]?.deny).toEqual(['forgeloop_submit_requirement'])
+  })
+  it('does not fail the role guard when the host has not exposed tools yet', () => {
+    const ctx = { get: () => undefined, on: () => () => undefined }
+    expect(() => apply(ctx as never, { productGuard: true } as never)).not.toThrow()
+  })
   it('caps the child sandbox at workspace-write when the host exposes agent creation', () => {
     const fakeCtx = fake()
     apply(fakeCtx.ctx as never, { roleGuard: { allow: [] } } as never)
@@ -81,6 +106,6 @@ describe('role guard preset', () => {
   it('fails loudly when the host cannot restrict tools', () => {
     expect(() =>
       apply({ get: () => ({}) } as never, { roleGuard: { allow: [] } } as never),
-    ).toThrow('tools.schemas')
+    ).toThrow('tools.restrict')
   })
 })
