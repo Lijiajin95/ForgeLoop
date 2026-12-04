@@ -65,10 +65,11 @@ describe('需求库来源字段', () => {
     expect(store.byId('b')?.provenanceKind).toBe('code')
   })
 
-  // 入库前来源审查（拒绝 unknown 写入）在批次 2 与全部写入方改造同批启用。
-  it('持久化 unknown 取值但不由本层拦截（审查在批次 2 启用）', () => {
-    sync([entry({ id: 'c', provenanceKind: 'unknown' })])
-    expect(store.byId('c')?.provenanceKind).toBe('unknown')
+  it('拒绝 unknown 来源入库', () => {
+    expect(() => sync([entry({ id: 'c', provenanceKind: 'unknown' })])).toThrow(
+      '来源无法核实',
+    )
+    expect(store.byId('c')).toBeNull()
   })
 
   it('拒绝未知的 domain 取值', () => {
