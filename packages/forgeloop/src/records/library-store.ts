@@ -64,6 +64,17 @@ export class LibraryStore {
     })
   }
 
+  /**
+   * 单条写入/更新，不影响其它条目的缺失标记。
+   * 与 `sync` 的全量语义区分：同步用于“目录扫描结果即全集”，
+   * 逐条发布只代表本条有新版本。
+   */
+  upsertOne(item: LibrarySyncEntry, now: string): void {
+    this.db.transaction(() => {
+      this.upsert(item, now)
+    })
+  }
+
   list(): LibraryEntryRow[] {
     return this.db
       .prepare('SELECT * FROM library_entries ORDER BY id')

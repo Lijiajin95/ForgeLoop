@@ -91,14 +91,12 @@ export function publishLibraryEntry(input: PublishInput): PublishResult {
     rmSync(path, { force: true })
     return { ok: false, reason: `登记版本失败：${errorMessage(error)}` }
   }
-  input.repo.libraryStore.sync(
-    [
-      {
-        entry: { ...entry, entryVersion: nextVersion, bodySha256: sha },
-        sha256: sha,
-        bytes: row.bytes,
-      },
-    ],
+  input.repo.libraryStore.upsertOne(
+    {
+      entry: { ...entry, entryVersion: nextVersion, bodySha256: sha },
+      sha256: sha,
+      bytes: row.bytes,
+    },
     input.now,
   )
   return { ok: true, id, version: nextVersion, path }
