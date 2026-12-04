@@ -198,8 +198,8 @@
         "packages/forgeloop/src/client/**/*.ts"
       ],
       "rules": {
-        "typescript/no-unnecessary-condition": "off",
-        "typescript/strict-boolean-expressions": "off"
+        "typescript/no-unnecessary-condition": "error",
+        "typescript/strict-boolean-expressions": "error"
       }
     }
   ]

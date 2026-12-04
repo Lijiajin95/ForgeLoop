@@ -33,16 +33,28 @@
 - `no-useless-assignment`、`no-unused-vars`
 - `reportUnusedDisableDirectives: error`、`--deny-warnings`
 
-## 已知缺口
+## 规则缺口与工具误报
 
-测试与脚本已与服务端共用同一套规则（`typescript/no-unsafe-*`、`consistent-type-assertions: never`、
+服务端、测试/脚本与客户端三个面使用**同一套 28 条规则**，`.oxlintrc.json` 不存在任何 `off`
+或降级项：测试/脚本与服务端逐条一致（含 `typescript/no-unsafe-*`、`consistent-type-assertions: never`、
 `no-non-null-assertion`、`no-unnecessary-condition`、`strict-boolean-expressions`、`require-await`、
-`await-thenable`、复杂度与行长限制），`.oxlintrc.json` 的 tests/scripts override 不再保留规则缺口；
-`tsconfig.tests.json` 同时打开 `skipLibCheck: false`。
+`await-thenable`、复杂度与行长限制），客户端也保留 `no-unnecessary-condition` 与
+`strict-boolean-expressions`。`tsconfig.tests.json` 同时打开 `skipLibCheck: false`。
 
-客户端为避免 tsgolint 的索引访问误报，暂时关闭
-`typescript/no-unnecessary-condition` 与 `typescript/strict-boolean-expressions`，其余规则照常；
-上游修复后应移除这两个客户端关闭项，不需要改动客户端源码。
+### 已知工具误报：tsgolint 丢失 `noUncheckedIndexedAccess`
+
+- 现象：`oxlint-tsgolint` 解析 program 时若拿不到带严格选项的 tsconfig，会按默认编译选项推断类型，
+  `values[0]` 被当成 `T` 而不是 `T | undefined`，于是 `values[0]?.x`、`values[0] ?? fallback`
+  被报成 “Unnecessary optional chain/conditional”，并连带触发 `strict-boolean-expressions`。
+- 影响面：只影响 type-aware 规则；`--tsconfig` 参数本身不足以修正，因为 tsgolint 读取的是仓库根
+  工程。历史上（§386）曾因此对客户端关闭上述两条规则、并让测试/脚本承受 189 条误报。
+- 处理：保留规则、修工具输入而不是关规则。仓库根新增 solution 式 `tsconfig.json`
+  （`files: []` + 服务端/客户端/测试三个工程引用），tsgolint 据此按文件归属选择正确 program，
+  误报消失；三个面因此都能在**不关闭任何规则**的情况下保持 0 错误。
+- 代码侧约定：仍按显式 `| undefined` 标注、`.at(i)` 或先判空再访问的方式书写索引访问，
+  使代码在“正确类型模型”下就成立，不依赖工具行为。
+- 上游记录：<https://github.com/oxc-project/oxc/issues/24772>（同类误报的 issue），
+  修复后本节保留为历史说明，规则与根 `tsconfig.json` 不回退。
 
 ## 变更要求
 

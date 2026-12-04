@@ -12960,8 +12960,25 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 验证（非 root 容器、`skipLibCheck: false`）：`tsc -p tsconfig.tests.json --noEmit` 0 错误；
   `node scripts/ts/run-oxlint.ts` 三个面均 0 错误；`tsc -b tsconfig.json` 通过；
   全量 328 个测试文件、3813 项通过、1 项跳过。
-- 发现但不碰：客户端仍按 §386 关闭 `no-unnecessary-condition` 与 `strict-boolean-expressions`；
-  `real-self-e2e.ts` 距 `max-lines` 仅余 4 行，后续新增需先拆分。
+- 客户端：§386 曾因 tsgolint 索引访问误报关掉 `no-unnecessary-condition` 与
+  `strict-boolean-expressions`；§389 已恢复这两条规则并定位到工具输入问题，三个面现为同一套 28 条规则。
+- 发现但不碰：`real-self-e2e.ts` 距 `max-lines` 仅余 4 行，后续新增需先拆分。
+
+## 389. 客户端恢复两条误报规则并记录 tsgolint 缺陷（2026-12-04）
+
+- 变更：`.oxlintrc.json` 的客户端 override 从 `off` 恢复为 `error`
+  （`typescript/no-unnecessary-condition`、`typescript/strict-boolean-expressions`），
+  至此服务端、测试/脚本、客户端三个面使用同一套 28 条规则，配置里没有任何 `off`/降级项。
+- 根因：`oxlint-tsgolint` 解析 program 时读取仓库根工程；缺根工程或根工程不含对应文件时退回默认
+  编译选项，丢失 `noUncheckedIndexedAccess`，把 `values[0]?.x`、`values[0] ?? fallback` 误报为
+  多余条件，并连带触发 `strict-boolean-expressions`。§388 新增的 solution 式根 `tsconfig.json`
+  让 tsgolint 按文件归属选择正确 program，误报消失，因此客户端无需关闭规则。
+- 记录：缺陷现象、影响面、处理方式与上游 issue 已写入
+  `docs/development/lint-policy.md` 的“规则缺口与工具误报”一节；代码侧继续使用显式
+  `| undefined` 标注、`.at(i)` 或先判空再访问，不依赖工具行为。
+- 验证：`node scripts/ts/run-oxlint.ts` 三个面均 0 错误（客户端规则恢复后无诊断）；
+  `tsc -p tsconfig.tests.json --noEmit` 0 错误；客户端 `tsc -p packages/forgeloop/tsconfig.client.json`
+  0 错误。
 
 - 候选：`forgeloop-dsh-0.0.2.tgz`，SHA-256 `8ae93a61ac159d2b3a3ce1fbadc97577e9ccf8cfe965bac8d8f18be4c48e9ac5`，
   613,965 字节，gitHead `159e4395`，`engines.dsh` `^0.2.3-alpha.3`。
