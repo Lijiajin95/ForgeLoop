@@ -390,7 +390,8 @@ describe('AgentRunner model selection', () => {
     const selection = { provider: 'host', model: 'host-model' }
     const runner = new AgentRunner({
       ctx: {
-        get: (name: string) => (name === 'agentDefaultModel' ? { currentSelection: () => selection } : undefined),
+        get: (name: string) =>
+          name === 'agentDefaultModel' ? { currentSelection: () => selection } : undefined,
       },
       agent: { provider: '', model: '', timeoutSeconds: 30 },
     })
