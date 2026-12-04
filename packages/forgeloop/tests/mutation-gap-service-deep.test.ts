@@ -1350,15 +1350,18 @@ describe('approvePlan 守卫', () => {
 
   it('要求实现前评审通过且证据文件有效', () => {
     const reqId = submit('req-approve-review')
-    const plan = seedPlan(reqId)
-    expect(runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' })).toEqual({
-      ok: false,
-      code: 'plan_review_required',
-      message: '任务包 v1 尚未通过测试 Agent 的实现前评审；不能批准进入实现',
-    })
+    seedPlan(reqId)
+    // 实现前评审已退役：没有评审记录时批准不再被阻断。
+    expect(runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' }).ok).toBe(
+      true,
+    )
 
-    recordReview(reqId, plan, { planSha256: 'stale-sha' })
-    expect(runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' })).toEqual({
+    const second = submit('req-approve-stale-review')
+    const secondPlan = seedPlan(second)
+    recordReview(second, secondPlan, { planSha256: 'stale-sha' })
+    expect(
+      runtime.approvePlan({ reqId: second, planVersion: 1, by: 'owner', source: 'test' }),
+    ).toEqual({
       ok: false,
       code: 'plan_review_stale',
       message: '任务包 v1 的实现前评审已过期（任务包或需求版本发生变化）；请重新生成任务包并评审',

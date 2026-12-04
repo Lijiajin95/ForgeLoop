@@ -618,12 +618,9 @@ describe('approval boundaries', () => {
     const reqId = submit()
     seedPlan(reqId, 1, ['python', '-m', 'pytest'])
     const result = runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' })
-    // 语言/解释器不再被禁止；通过边界后停在下一道真实门禁（实现前评审）。
-    expect(result).toEqual({
-      ok: false,
-      code: 'plan_review_required',
-      message: '任务包 v1 尚未通过测试 Agent 的实现前评审；不能批准进入实现',
-    })
+    // 语言/解释器不再被禁止；实现前评审已退役，缺席时不再阻断批准。
+    expect(result.ok, result.message).toBe(true)
+    expect(result.message).toContain('已记录需求')
   })
 
   it('rejects an approval for a missing plan or stale requirement version', () => {

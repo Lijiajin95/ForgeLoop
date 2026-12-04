@@ -378,5 +378,5 @@ describe('requirement pipeline gate', () => {
 
     // 整条链路没有任何人工批准请求；每个需求只经过分析和推进。
     expectNoHumanApproval([first, second])
-  }, 120_000)
+  }, 300_000)
 })

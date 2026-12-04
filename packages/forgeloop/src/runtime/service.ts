@@ -17,6 +17,7 @@ import {
   resolveRequirementAuthorization,
   type RequirementAuthorizationView,
 } from '../domain/authorization.js'
+import { autoApprovalOutcome } from './auto-approval-plan.js'
 import {
   authorizationSourceOf,
   authorizePlan,
@@ -45,6 +46,7 @@ import {
   AUTO_ADVANCE_STATUSES,
   BLOCKED,
   CANCELLED,
+  PLAN_PROPOSED,
   SPECIFIED,
   isTerminal,
 } from '../domain/status.js'
@@ -1127,6 +1129,7 @@ ${answer}`
     const at = Date.parse(now)
     const queued: string[] = []
     for (const requirement of this.repo.listRequirements(this.config.project)) {
+      if (requirement.status === PLAN_PROPOSED) this.autoApprovePlan(requirement.reqId)
       const decision = autoQueueDecision(this.autoQueueFacts(requirement, at))
       if (!decision) continue
       if (this.recordAutoQueueRequest(requirement, decision, now)) queued.push(requirement.reqId)
@@ -1305,6 +1308,16 @@ ${answer}`
     return withProgressTracking(session, request.reqId, this.progress)
   }
 
+  /**
+   * 需求阶段的自动批准：程序按已落库材料判定，来源固定为 system:approval，
+   * 模型与工具不能给出或改写这个来源。
+   */
+  autoApprovePlan(reqId: string): OperationResult {
+    const outcome = autoApprovalOutcome(this.repo, reqId)
+    if (!outcome.ok) return fail('auto_approval_refused', outcome.message)
+    return this.approvePlan({ ...outcome.data, by: 'system:approval' })
+  }
+
   approvePlan(input: {
     reqId: string
     planVersion: number
@@ -1345,27 +1358,26 @@ ${answer}`
       )
     }
     const review = this.repo.planReview(input.reqId, plan.planVersion)
-    if (!review) {
-      return fail(
-        'plan_review_required',
-        `任务包 v${plan.planVersion} 尚未通过测试 Agent 的实现前评审；不能批准进入实现`,
-      )
-    }
-    const planSha = sha256OfText(JSON.stringify(plan))
-    if (review.planSha256 !== planSha || review.requirementVersion !== latestVersion) {
-      return fail(
-        'plan_review_stale',
-        `任务包 v${plan.planVersion} 的实现前评审已过期（任务包或需求版本发生变化）；请重新生成任务包并评审`,
-      )
-    }
-    if (
-      !existsSync(review.reportPath) ||
-      sha256OfText(readFileSync(review.reportPath, 'utf8')) !== review.reportSha256
-    ) {
-      return fail('plan_review_invalid', '实现前评审证据文件缺失或摘要不一致；不能批准')
-    }
-    if (review.verdict !== 'pass') {
-      return fail('plan_review_blocked', `实现前评审阻断：${planReviewBlocking(review.reportJson)}`)
+    if (review !== null) {
+      const planSha = sha256OfText(JSON.stringify(plan))
+      if (review.planSha256 !== planSha || review.requirementVersion !== latestVersion) {
+        return fail(
+          'plan_review_stale',
+          `任务包 v${plan.planVersion} 的实现前评审已过期（任务包或需求版本发生变化）；请重新生成任务包并评审`,
+        )
+      }
+      if (
+        !existsSync(review.reportPath) ||
+        sha256OfText(readFileSync(review.reportPath, 'utf8')) !== review.reportSha256
+      ) {
+        return fail('plan_review_invalid', '实现前评审证据文件缺失或摘要不一致；不能批准')
+      }
+      if (review.verdict !== 'pass') {
+        return fail(
+          'plan_review_blocked',
+          `实现前评审阻断：${planReviewBlocking(review.reportJson)}`,
+        )
+      }
     }
     const approval = {
       requirementId: input.reqId,

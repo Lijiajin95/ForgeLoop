@@ -814,13 +814,6 @@ describe('pre-implementation review gate', () => {
     })
     seedPlan(reqId)
 
-    expect(
-      runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' }),
-    ).toMatchObject({
-      ok: false,
-      code: 'plan_review_required',
-    })
-
     seedPlanReview(reqId, 1, 'block')
     expect(
       runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' }),
@@ -1057,12 +1050,15 @@ describe('pre-implementation review flow', () => {
     expect(failedReview.detail).toContain('只记录')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('plan_proposed')
     expect(runtime.repo.planReview(reqId, 1)).toBeNull()
+
+    // 实现前评审已退役：另一个需求没有评审记录时批准不再被阻断。
+    const noReview = reqIdOf(runtime.submit({ text: '无评审', by: 'owner', source: 'test' }).data)
+    await runQueued('analyze', noReview)
+    await runQueued('plan', noReview)
+    expect(runtime.repo.planReview(noReview, 1)).toBeNull()
     expect(
-      runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' }),
-    ).toMatchObject({
-      ok: false,
-      code: 'plan_review_required',
-    })
+      runtime.approvePlan({ reqId: noReview, planVersion: 1, by: 'owner', source: 'test' }).ok,
+    ).toBe(true)
 
     // 评审输出不是合法 JSON 时同样 fail-closed；旧任务包仍未被批准。
     runtime.close()
@@ -1081,12 +1077,6 @@ describe('pre-implementation review flow', () => {
     expect(malformedReview.detail).toContain('只记录')
     expect(runtime.repo.taskPlans(reqId)).toHaveLength(2)
     expect(runtime.repo.planReview(reqId, 2)).toBeNull()
-    expect(
-      runtime.approvePlan({ reqId, planVersion: 2, by: 'owner', source: 'test' }),
-    ).toMatchObject({
-      ok: false,
-      code: 'plan_review_required',
-    })
   })
 
   it('degrades malformed stored evidence when rendering views', () => {
