@@ -13065,6 +13065,34 @@ scripts/ts/mutation-incremental.ts --scope controlled`
 - 未验证：`FORGELOOP_REAL_MODEL_DEPLOY=1` 的部署链、独立验证（本次走 self 路径）、
   `real-self-e2e` 与 `real-ops-e2e` 未在本批重跑。
 
+## 392. 看板工作台“读取失败”定位到详情契约分裂（2026-12-04）
+
+- 现象：DSH Web 的“天工”工作台里，产品/研发/验证三张卡片固定显示“读取失败”，
+  展开后是“读取需求详情失败。”；同一时刻 `/api/forgeloop/board` 的 `detail` 请求返回
+  `200`、`ok:true`，`value` 含 `reqId/status/analysis/versions/...` 等完整字段。
+- 抓包证据：浏览器里捕获的 `detail` 响应顶层键没有 `data`（共 52 个键，从 `reqId` 到 `stopRequested`）。
+  `.cache/ui-verify/board-diag.json`、`30-工作台.png`、`41-workbench-after-refresh.png`（未入库）。
+- 根因：详情契约在服务端与客户端各写了一半。
+  - 服务端 `runtime/board-route.ts` 的 `handleDetail` 直接返回 `runtime.requirementDetail(reqId).data`；
+    `runtime/service.ts` 的 `requirementDetail` 组装的是**扁平** DetailView，从不写 `data` 字段。
+  - 客户端 `client/parts/part-apply-05.ts` 的详情 hook 却按嵌套契约取值：
+    `const detailData = response.data; if (!detailData) throw new Error(t('detail.error'))`，
+    于是每次请求成功也会落到 `phase: 'error'`；`stageStatuses` 见 `phase === 'error'`
+    就把三张卡片标成“读取失败”。
+  - 类型声明 `Reader.detail(): Promise<DetailView>` 里 `data?: DetailDataView` 是可选的，
+    服务端没有填充它。
+- 为什么测试没拦住：`client-render-apply05-panes.test.ts` 的桩把详情写成
+  `detail: () => ({ data: detail })`，正好复制了客户端假设的嵌套形状；
+  `board-channel.test.ts` 断言的却是扁平形状（`value.reqId/status/analysis`），两套契约各自通过。
+- 影响：工作台的产品/研发/验证状态、版本列表、评审与验证证据面板在真实页面上都读不到数据；
+  需求选择、队列、动作按钮不受影响。
+- 修复方向（未实施）：二选一并同步测试——(a) 服务端在 `requirementDetail` 的返回值里补
+  `data: <DetailDataView>`，客户端与类型不用改；(b) 客户端改为消费扁平 DetailView，
+  把 `detail.data.*` 的读取点按字段映射到顶层。任一方向都要把两侧测试改成同一契约，
+  并在真实页面上复核四张卡片。
+- 本批未实施原因：两种改法都会动到工作台几乎所有面板的数据来源，属于需要方案确认的
+  UI 契约调整；按“发现但不碰”记录，避免在验证批次里夹带大范围重构。
+
 ## 392. 默认模型宿主服务名写错导致“没有可用的模型选择”（2026-11-30 起，2026-12-04 修复）
 
 - 症状：业务会话受理需求后产品分析连续失败，事件文字为
@@ -13078,7 +13106,8 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `agent.model.select`），ForgeLoop 的子 Agent 由 `ctx.subagents.startActivation` 单独创建，
   其 `agentOptions.provider/model` 来自 ForgeLoop 自己的 `resolveSelection()`；
   宿主默认模型服务才是这条路径唯一的数据源，因此选择器正常也救不了它。
-- 修复 `f4ada670`：访问器改用 `agentDefaultModel`。回归测试改用宿主真实服务名，
+- 修复 `62396281`（worktree 内提交 `f4ada670`，rebase 后合入 main）：访问器改用
+  `agentDefaultModel`。回归测试改用宿主真实服务名，
   并新增一条经 `ctx.get` 取服务的用例（`ctx.get` 是 Loader 挂载后的真实访问路径）。
   架构文档 §8 原本就记录该服务名为 `agentDefaultModel`，无需改动。
 - 验证：红灯先出现（两条用例均抛“没有可用的模型选择”），修复后 3 条全绿；
@@ -13086,10 +13115,11 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `native-agent-runner-extra`（51）、`parent-session`（59）、`integration-worktree`（1）、
   `integration`（12）、`mutation-gap-exec-integration`（19）全部通过。
 - 安装：候选包 `forgeloop-dsh-0.0.2.tgz`，SHA-256
-  `DC9CBBF6FE1B8321FC15FA84F93E43D291FFB792139F6F6CB1373D654530266A`（613,988 字节，gitHead `f4ada670`）；
-  已装入 `~/.dsh/profiles/web`，安装目录的 `lib/runtime/agent-runner.js` 现为 `agentDefaultModel`。
-  版本号未变（未获变更许可）。**尚未生效**：宿主仍加载旧代码，需重载 dsh web 后才生效；
-  用户选择稍后自行重启。
+  `ED7CC5D16CCB2D979128AC10DDB8E91213DF00F0579A943E5AB41405513061F9`（gitHead `62396281`，
+  由合并后的 main 构建；未合并前从 worktree 构建的中间包摘要为 `DC9CBBF6…`，已废弃）。
+  已装入 `~/.dsh/profiles/web`，依赖仍指向 `packages/forgeloop/dist/…`，安装目录的
+  `lib/runtime/agent-runner.js` 现为 `agentDefaultModel`。版本号未变（未获变更许可）。
+  **尚未生效**：宿主仍加载旧代码，需重载 dsh web 后才生效；用户选择稍后自行重启。
 - 未验证：真实模型闭环未跑（本机未提供该 provider 密钥的隔离网段）；
   页面内“天工”进展未在重启后复看。
 - 发现但不碰（本机环境，非本次改动引入，干净 main 同样失败）：
