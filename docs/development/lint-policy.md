@@ -35,11 +35,19 @@
 
 ## 规则缺口与工具误报
 
-服务端、测试/脚本与客户端三个面使用**同一套 28 条规则**，`.oxlintrc.json` 不存在任何 `off`
-或降级项：测试/脚本与服务端逐条一致（含 `typescript/no-unsafe-*`、`consistent-type-assertions: never`、
-`no-non-null-assertion`、`no-unnecessary-condition`、`strict-boolean-expressions`、`require-await`、
-`await-thenable`、复杂度与行长限制），客户端也保留 `no-unnecessary-condition` 与
-`strict-boolean-expressions`。`tsconfig.tests.json` 同时打开 `skipLibCheck: false`。
+`.oxlintrc.json` 不存在任何 `off` 或降级项（根 `rules` 为空，根 `categories.correctness: off`
+只关闭类别预设，不代表单条规则放行）。三个 override 的实际规模：
+
+- `packages/forgeloop/src/**/*.ts`：**28 条**显式规则；
+- `packages/forgeloop/tests/**/*.ts`、`scripts/ts/**/*.ts`、`packages/forgeloop/scripts/**/*.ts`：**28 条**，
+  与上一面逐条一致（含 `typescript/no-unsafe-*`、`consistent-type-assertions: never`、
+  `no-non-null-assertion`、`no-unnecessary-condition`、`strict-boolean-expressions`、`require-await`、
+  `await-thenable`、复杂度与行长限制）；
+- `packages/forgeloop/src/client/**/*.ts`：**只有 2 条**（`no-unnecessary-condition`、
+  `strict-boolean-expressions`），是**在继承根规则之外的追加项**，不是独立的一套 28 条。
+  因此客户端的实际受检范围按“根规则 + 这 2 条”理解，不能等同于服务端的 28 条。
+
+`tsconfig.tests.json` 同时打开 `skipLibCheck: false`。
 
 ### 已知工具误报：tsgolint 丢失 `noUncheckedIndexedAccess`
 
