@@ -6,23 +6,23 @@
 
 ## 产品
 
-| 想知道                           | 入口                                                                             |
-| -------------------------------- | -------------------------------------------------------------------------------- |
-| 产品目标、首版范围与客户决定     | [§2–§4](product/product.md#2-产品目标与首版范围已确认)                           |
-| 宿主、Agent、存储、停止规则      | [§5–§7](product/product.md#5-宿主协调与多-agent-流程)                            |
-| 需求阶段产物、进展与自动移交     | [需求阶段交付标准](product/requirement-stage-delivery.md)                        |
-| 归档与自动移交的详细实施需求     | [需求阶段归档与自动移交](product/requirement-stage-handoff.md)                   |
-| 需求发现、验证和追踪的增强设计   | [需求阶段方法与交付物增强设计](product/requirement-stage-methods.md)             |
-| 客户工作台、发布与运维           | [§8](product/product.md#8-客户入口发布与运维)                                    |
-| ForgeLoop 业务对话改版与原型图   | [连续对话改版与原型图](product/business-conversation-ui.md#连续对话改版与原型图) |
-| 首版需求                         | [§9](product/product.md#9-首版需求与可观察结果细化稿)                            |
-| 已收口的验证与评测方案           | [§10](product/product.md#10-首版验证与评测方案已收口)                            |
-| 里程碑、场景、自主程度统计与证据 | [§11–§13](product/product.md#11-里程碑与验收路径细化稿)                          |
-| 待实施事项与 DSH 接缝依据        | [§14–§15](product/product.md#14-实施边界与待决项)                                |
-| 从功能设计文档到可安装交付       | [design-document-delivery.md](product/design-document-delivery.md)               |
-| 一键重建需求库与复用项目上下文   | [library-rebuild.md](product/library-rebuild.md)                                 |
-| 天工「代码可靠性」看板方案       | [reliability-dashboard.md](product/reliability-dashboard.md)                     |
-| 存量项目一键重建需求库           | [library-rebuild.md](product/library-rebuild.md)                                 |
+| 想知道                           | 入口                                                                 |
+| -------------------------------- | -------------------------------------------------------------------- |
+| 产品目标、首版范围与客户决定     | [§2–§4](product/product.md#2-产品目标与首版范围已确认)               |
+| 宿主、Agent、存储、停止规则      | [§5–§7](product/product.md#5-宿主协调与多-agent-流程)                |
+| 需求阶段产物、进展与自动移交     | [需求阶段交付标准](product/requirement-stage-delivery.md)            |
+| 归档与自动移交的详细实施需求     | [需求阶段归档与自动移交](product/requirement-stage-handoff.md)       |
+| 需求发现、验证和追踪的增强设计   | [需求阶段方法与交付物增强设计](product/requirement-stage-methods.md) |
+| 客户工作台、发布与运维           | [§8](product/product.md#8-客户入口发布与运维)                        |
+| 业务对话、需求与 UI/UX           | [业务对话需求与交互设计](product/business-conversation-ui.md)        |
+| 首版需求                         | [§9](product/product.md#9-首版需求与可观察结果细化稿)                |
+| 已收口的验证与评测方案           | [§10](product/product.md#10-首版验证与评测方案已收口)                |
+| 里程碑、场景、自主程度统计与证据 | [§11–§13](product/product.md#11-里程碑与验收路径细化稿)              |
+| 待实施事项与 DSH 接缝依据        | [§14–§15](product/product.md#14-实施边界与待决项)                    |
+| 从功能设计文档到可安装交付       | [design-document-delivery.md](product/design-document-delivery.md)   |
+| 一键重建需求库与复用项目上下文   | [library-rebuild.md](product/library-rebuild.md)                     |
+| 天工「代码可靠性」看板方案       | [reliability-dashboard.md](product/reliability-dashboard.md)         |
+| 存量项目一键重建需求库           | [library-rebuild.md](product/library-rebuild.md)                     |
 
 ## 研发
 
@@ -105,7 +105,7 @@
 
 [2026-10-29 天工交互与取消需求](verification/status.md#25-天工页交互与取消需求2026-10-29)：天工支持批准、推进、取消，不支持验收；取消保留记录。
 
-[2026-10-29 任务心跳与任务详情](verification/status.md#26-任务心跳与任务详情2026-10-29)：任务卡显示执行中与最后活动，详情展示 Agent 活动、测试日志与当前阻塞。
+[2026-10-29 任务心跳与任务详情](verification/status.md#26-任务心跳最后活动与任务详情2026-10-29)：任务卡显示执行中与最后活动，详情展示 Agent 活动、测试日志与当前阻塞。
 
 [2026-10-29 失败原因、解决方案与重试](verification/status.md#27-任务失败原因解决方案与重试2026-10-29)：失败任务卡展示原因与确定性建议，支持保留失败轮次的重试；unknown 请求需二次确认。
 
