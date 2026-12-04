@@ -10,15 +10,17 @@
 | -------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
 | 快速质量 | PR / push 到 `main` | `.github/workflows/quality.yml` → `make check-fast`                                                                             | 是               |
 | 格式     | PR / push           | `make format`（Prettier 检查）                                                                                                  | 是               |
-| 全量质量 | 每日定时 + 手动     | `.github/workflows/nightly.yml` → `make check` + `make coverage` + 8 个 `mutation-shard` + `mutation-merge`                     | 是（nightly）    |
+| 全量质量 | 每日定时 + 手动     | `.github/workflows/nightly.yml` → `make check` + `make coverage` + 14 分片 `mutation-shard` + 受控 `mutation-incremental`       | 是（nightly）    |
 | 发布     | 手动                | `.github/workflows/release.yml` → `make check`、`coverage`、`sbom`、`package`；`real-host` 再跑 `verify-plugin` 与 `verify-e2e` | 是（release）    |
 | 产权     | 任意改动            | `.github/CODEOWNERS` 指定所有者审阅                                                                                             | 依赖 GitHub 设置 |
-| 契约     | 本地/CI             | `make contracts`（分层、依赖、端点、文档链接）                                                                                  | 是               |
+| 契约     | 本地/CI             | `make contracts`（分层、依赖方向、外部表面、退役路径、等待原语；**不含文档链接**）                                              | 是               |
 
-夜间变异由 8 个模块分片并行产出报告：分片配置在运行时生成，`thresholds.break` 固定为 0，
-单个分片分数只供参考，不会让矩阵提前失败；`mutation-gate` 合并全部报告后，按
-`packages/forgeloop/stryker.config.json` 的 `break`（当前 80）统一判定，并要求全部源码
-文件都出现且不重复。分片报告里的 `thresholds` 不参与判定。
+夜间变异分两层：14 个模块分片的 `mutation` 作业是**趋势报告**，`continue-on-error: true`，
+不决定 nightly 成败；阻断门禁是独立的 `mutation-gate` 作业，执行
+`make mutation-incremental SCOPE=controlled`，按 `contracts/reliability.json` 与
+`packages/forgeloop/stryker.config.json` 的 `break`（当前 80）判定受控范围。分片的
+`thresholds` 固定为 0，不参与判定。原文“8 个分片”“`mutation-merge` 合并全部报告”与
+现行 workflow 不符，已按 `.github/workflows/nightly.yml` 更正。
 
 真实宿主验收（`make verify-plugin`）需要模型凭据与自托管 runner，当前只在
 `release.yml` 中以 `vars.ENABLE_REAL_HOST` 开关控制，**默认不执行**，因此不能算作

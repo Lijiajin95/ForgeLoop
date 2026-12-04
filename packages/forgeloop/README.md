@@ -111,11 +111,15 @@ preset 只接管 `agentPreset=forgeloop` 且非子 Agent 的会话；普通会�
 
 ### 模型工具
 
-模型工具：`forgeloop_status`、`forgeloop_show_requirement`、`forgeloop_show_plan`、
-`forgeloop_evidence`、`forgeloop_requests`、`forgeloop_impact`、`forgeloop_ops`、
-`forgeloop_ops_artifact`、`forgeloop_ops_logs`、`forgeloop_run_verification_check`、
+模型工具（完整清单以 `src/tools.ts` 为准，共 20 个）：`forgeloop_status`、`forgeloop_show_requirement`、
+`forgeloop_show_plan`、`forgeloop_evidence`、`forgeloop_requests`、`forgeloop_impact`、
+`forgeloop_ops`、`forgeloop_ops_artifact`、`forgeloop_ops_logs`、`forgeloop_rollouts`、
+`forgeloop_run_verification_check`、`forgeloop_write_verification_material`、
 `forgeloop_read_project_doc`、`forgeloop_write_project_doc`、`forgeloop_web_search`、
-`forgeloop_web_fetch`、`forgeloop_submit_requirement`。
+`forgeloop_web_fetch`、`forgeloop_submit_requirement`、`forgeloop_review_requirement`、
+`forgeloop_record_assumption_result`、`forgeloop_read_library_entry`。
+`forgeloop_write_verification_control` 在验证会话的 `allowTools` 白名单里，但 `src/tools.ts`
+没有注册同名工具工厂，因此当前不构成可调用工具（发现但不碰，未改动实现）。
 `forgeloop_run_verification_check` 只对验证会话开放：它按当前候选验证方案里的 label 执行命令，
 运行时记录退出码、超时、中止、日志与候选完整性，不接受任意命令，也不是通用命令执行器。
 `forgeloop_ops_artifact`/`forgeloop_ops_logs` 只对运维会话开放：只读 `ops.artifacts` 登记的制品运行状态

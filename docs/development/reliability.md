@@ -129,11 +129,17 @@ monitor 源码仍在全量变异范围内；这里只调整变异执行器的测
 
 ## 7. CI 映射
 
-- PR / push：`quality.yml` 的 `reliability-advanced` 作业运行 `make reliability-advanced`
-  （增量变异，不做全量）；`make check-fast` 内置 registry 校验。
-- nightly：`nightly.yml` 新增进阶作业（属性 1000 次、稳定性 5 轮、seed 取 run number），
-  并保留全量覆盖率、14 分片变异与独立 `mutation-gate`。
-- release：保持 real-host E2E（`make verify-plugin` / `make verify-e2e`），本批未改动。
+以 `.github/workflows/` 为准（本节 2026-11 时点描述，已按现行 workflow 更正）：
+
+- PR / push：`quality.yml` 的 `quality` 与 `full` 作业分别运行 `make check-fast` 与 `make commit-check`。
+  该 workflow **不运行 `make reliability-advanced`**；`make check-fast` 内置 `reliability-registry` 校验。
+- nightly：`nightly.yml` 有四个作业——`coverage`（`make check` + `make coverage` + `make sbom`）、
+  `reliability-advanced`（属性 1000 次、稳定性 5 轮、seed 取 run number）、
+  `mutation`（14 分片，`continue-on-error` 仅作趋势证据）、
+  `mutation-gate`（`make mutation-incremental SCOPE=controlled` 阻断判定）。
+  全量分片不决定 nightly 成败，阻断门禁是受控范围变异。
+- release：`release.yml` 先 `make check`/`coverage`/`sbom`/`package`，再由 `real-host` 在
+  `vars.ENABLE_REAL_HOST` 开启时跑 `make verify-plugin verify-e2e`。
 
 ### 7.1 把 CI 结果记录成快照（页面可见）
 

@@ -106,11 +106,14 @@
 ## 提交与交付
 
 - **测试通过即可提交**：一个可独立审阅的小改动完成、相关检查通过后，立即创建 commit，不再逐次等待用户授权。
-  最少运行与改动相关的检查；代码/行为改动必须通过 `make check`，契约/文档改动必须通过 `make contracts`
-  和文档链接检查，涉及插件或安装时按影响运行 `make verify-plugin` / `make package`。检查未通过不提交。
+  最少运行与改动相关的检查；代码/行为改动必须通过 `make check`，契约/文档改动必须通过 `make contracts`；
+  文档改动另需人工核对相对路径与标题锚点（`make contracts` 不含链接检查，当前也没有自动链接门禁），
+  涉及插件或安装时按影响运行 `make verify-plugin` / `make package`。检查未通过不提交。
 - **自动提交前检查包含覆盖率**：`autonomy.commitCheckCommand` 使用 `make commit-check`（跨平台等价
   `pnpm run check:commit`），它等于 `make check` 的静态检查加上带**逐文件覆盖率门槛**的全量行为测试；
   覆盖率不达标即拒绝提交。不要把它换成只跑测试或只生成报告的入口。
+  **该键默认为空**，未配置时受控提交直接拒绝并提示先配置；只在 profile 的 `autonomy` 下生效，
+  项目级 `.forgeloop.json` 不支持覆盖。
 - **本地 pre-commit 同样包含覆盖率**：`.githooks/pre-commit` 按暂存范围分流，含代码路径时执行
   `make commit-check`（覆盖率失败即阻止提交），纯文档改动只执行 `make check-static`；两者都再跑
   `make format`。这是本地约束：`git commit --no-verify` 可绕过，远端 CI 只能约束 push/merge。

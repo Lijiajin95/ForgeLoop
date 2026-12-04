@@ -97,7 +97,7 @@
 | 业务背景文档 Business Context Doc | 由程序按产品分析结果的 `business_context` 整份写入 `docs/product/business-context.md`，记录识别到的行业、业务目标、术语、约束与假设 | 不是需求原文，也不是客户决定；分析时只作背景材料读入，工具不能直接写该文件 |
 | 需求库条目 Requirement Library Entry | 项目文档里带 JSON 注释头的 Markdown（产品目标、术语、决策、指标口径等），`id`／`topics`／`status` 稳定；内容权威在 `docs/product/library/`，SQLite 的 `library_entries` 只存索引、哈希与缺失标记 | 不是需求原文，也不是授权；`draft` 条目不能作为“已有结论、禁止提问”的依据 |
 | 澄清缺口 Library Gap | 需求库非空时，分析在 `library_review.gaps` 里给出“库内没有依据、且影响范围／验收／数据”的问题；每条新澄清必须对应一个缺口，缺口主题不得命中 `confirmed` 条目的 topics | 不是普通疑问或偏好；没有缺口的提问会被闸门拒绝，已有结论的问题不得重复问 |
-| 需求库重建 Library Rebuild | 产品页的一次 owner 动作：先归档原库及分类索引，再从项目材料取证并分批提炼已核对的草稿。新的活跃库默认最多 1000 条 | 读取原库失败仍可启动。归档保存原文件及已确认状态，校验及索引更新失败时恢复原文件 |
+| 需求库重建 Library Rebuild | 产品页的一次 owner 动作：先归档原库及分类索引，再从项目材料取证并分批提炼已核对的草稿。当前运行时未设置活跃库条数上限（`planRebuild` 的 `capacity` 可选，运行时调用不传即不限）；状态记录里的“默认 1000 条 / `libraryMaxEntries`”是历史批次口径，代码中尚无该配置键 | 读取原库失败仍可启动。归档保存原文件及已确认状态，校验及索引更新失败时恢复原文件 |
 
 ## 执行与证据
 

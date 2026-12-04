@@ -1,7 +1,7 @@
 # ADR 0016：角色执行改用任务来源父会话下的 DSH 原生子 Agent
 
 - 状态：已接受（2026-12-01，所有者要求“产品分析、主控路由、研发、独立验证、评审和运维工作统一使用 DSH 原生子 Agent；父会话按任务来源确定；取消为每个角色创建顶层会话”）
-- 依据：[产品方案 §5.1–§5.3](../../product/product.md#51-技术结构与执行方式)、[架构 §4、§7、§8](../architecture.md#4-入口与业务闭环)、[状态记录 §347](../../verification/status.md#347-原生子-agent-迁移2026-12-01)、[ADR 0008](0008-typescript-native-dsh-plugin.md)
+- 依据：[产品方案 §5.1–§5.3](../../product/product.md#51-技术结构与执行方式)、[架构 §4、§7、§8](../architecture.md#4-入口与业务闭环)、[状态记录 §350](../../verification/status.md#350-原生子-agent-迁移最终交付2026-12-01)、[ADR 0008](0008-typescript-native-dsh-plugin.md)
 
 ## 背景
 

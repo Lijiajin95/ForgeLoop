@@ -74,6 +74,8 @@ forgeloop_evidence <已有需求身份>
 forgeloop_impact <需求身份>
 ```
 
+以上是安装后核对的**最小集**；完整工具清单位于 [插件说明](../../packages/forgeloop/README.md#模型工具)
+并以 `packages/forgeloop/src/tools.ts` 为准（当前 20 个可调用工具）。
 核对安装依据、工具与页面关键入口、本次改动的业务行为及必要历史读取；配置从宿主日志和
 profile 配置核对。安装不删除业务库和证据；新方案丢弃旧业务数据是独立的清理事项，
 不能顺带删除 DSH 配置、凭据或其他项目。

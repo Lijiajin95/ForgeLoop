@@ -20,9 +20,8 @@
 | 里程碑、场景、自主程度统计与证据 | [§11–§13](product/product.md#11-里程碑与验收路径细化稿)              |
 | 待实施事项与 DSH 接缝依据        | [§14–§15](product/product.md#14-实施边界与待决项)                    |
 | 从功能设计文档到可安装交付       | [design-document-delivery.md](product/design-document-delivery.md)   |
-| 一键重建需求库与复用项目上下文   | [library-rebuild.md](product/library-rebuild.md)                     |
-| 天工「代码可靠性」看板方案       | [reliability-dashboard.md](product/reliability-dashboard.md)         |
 | 存量项目一键重建需求库           | [library-rebuild.md](product/library-rebuild.md)                     |
+| 天工「代码可靠性」看板方案       | [reliability-dashboard.md](product/reliability-dashboard.md)         |
 
 ## 研发
 
@@ -56,15 +55,18 @@
 检查入口与门槛以 [Makefile](../Makefile)、[覆盖率配置](../packages/forgeloop/vitest.config.ts)和
 [架构契约](../contracts/architecture.json)为准，不重复维护数值。
 契约检查使用 `make contracts`（`make architecture-contract` 为同一检查的兼容别名）；新增普通源码文件自动扫描，不需要手工登记。
+契约检查只覆盖分层、依赖方向、外部表面、退役路径与等待原语，不检查文档链接；
+文档链接与锚点目前靠人工审阅或单独运行检查脚本，尚未接入 CI。
 
-## 保留的决定与交付记录
+## 保留的决定与交付记录（ADR 编号以文件名为准）
 
 - [ADR 0008](development/adr/0008-typescript-native-dsh-plugin.md)：2026-10-22 转为 TypeScript／DSH 的历史决定，后续选择以统一方案为准。
 - [ADR 0009](development/adr/0009-remove-retired-implementation.md)：删除退役代码快照、失效安装入口与未接入运行链路的重复实现。
 - [ADR 0010](development/adr/0010-remove-command-surface-legacy-compat-and-commit-policy.md)：删除 `/fl` 命令表面、旧库兼容与本机提交时间策略。
 - [ADR 0011](development/adr/0011-ops-maintenance-first.md)：运维 Agent 转入维护优先，不再扩展外部工具或主动复跑。
 - [ADR 0012](development/adr/0012-single-verification-path.md)：独立验证收敛到单一黑盒执行模型，执行模型迁移待存量用例迁移后合入。
-- [ADR 0013](development/adr/0013-verification-baseline-from-analysis.md)：验证基线改由需求分析生成，验证阶段不读取实现前评审与任务自验材料。
+- [ADR 0013（日志）](development/adr/0013-logging-stack.md)：日志核心改用 `pino`，轮转用 `pino-roll`，并按天压缩与保留。**注意：目录中存在两个 `0013` 文件，编号重复。**
+- [ADR 0013（验证基线）](development/adr/0013-verification-baseline-from-analysis.md)：验证基线改由需求分析生成，验证阶段不读取实现前评审与任务自验材料。
 - [ADR 0014](development/adr/0014-remove-dev-authorization-and-quota.md)：研发侧去授权与去额度，非人工阻塞按 20 次上限与指数退避自动重试。
 - [ADR 0015](development/adr/0015-verification-evidence-and-reuse.md)：验证按逐项证据与场景检查判定，复验需技术测试与业务验收共同绑定同一候选与报告。
 - [ADR 0016](development/adr/0016-native-subagent-delegation.md)：角色执行改用任务来源父会话下的 DSH 原生子 Agent；无来源工作按稳定工作键建立并复用根父会话。
@@ -127,5 +129,7 @@
 
 [2026-11-02 运维接口与心跳](verification/status.md#112-运维接口监控提供方契约外部心跳与最小配置新目标-round-29)：快照记录监控提供方，当前只登记自研 `builtin`，外部工具未登记前写配置会装载失败；每轮扫描后按配置上报一次外部心跳，并附一份可直接装载的最小配置。
 
-本机 `docs/library/` 是阅读资料、来源快照与历史研究，不是现行产品方案。
+`docs/library/` 是已忽略的本地历史阅读资料目录，不在当前检出中；现行需求库在
+[docs/product/library/](product/library/README.md)（JSON 注释头条目），分类索引为
+[library-index.md](product/library-index.md)。两者都不是产品方案，后者才是运行时读取的规则来源。
 原始业务证据、数据库和候选包独立保存；代码清理不处理这些数据，也不改变 DSH 配置。

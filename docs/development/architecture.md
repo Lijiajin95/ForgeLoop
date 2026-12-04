@@ -1,7 +1,7 @@
 # ForgeLoop 架构（TypeScript 原生 DSH 插件）
 
-编写日期：2026-10-22；文档适用性与缺口说明更新：2026-10-29（同日增补运维 Agent 首版）。本文描述**当前活动实现**。
-新方案的主控、任务来源父会话、原生子 Agent 与角色权限见[产品与首版方案](../product/product.md#5-宿主协调与多-agent-流程)；本批已接入原生子 Agent 委派，真实 DSH 逐场景验证见[状态记录 §351](../verification/status.md#351-全部角色原生子-agent-迁移2026-12-01)。
+编写日期：2026-10-22；文档适用性与缺口说明更新：2026-10-29（同日增补运维 Agent 首版）；最近实质更新：2026-12-02。本文描述**当前活动实现**。
+新方案的主控、任务来源父会话、原生子 Agent 与角色权限见[产品与首版方案](../product/product.md#5-宿主协调与多-agent-流程)；本批已接入原生子 Agent 委派，真实 DSH 逐场景验证见[状态记录 §368](../verification/status.md#368-全部角色原生子-agent-迁移2026-12-01)。
 旧 Python／Web／serve 路线由 [ADR 0008](adr/0008-typescript-native-dsh-plugin.md) 取代，
 退役代码快照已按 [ADR 0009](adr/0009-remove-retired-implementation.md) 删除；源码和旧文档从 Git 历史回查。
 2026-10-28 又按 [ADR 0010](adr/0010-remove-command-surface-legacy-compat-and-commit-policy.md)
