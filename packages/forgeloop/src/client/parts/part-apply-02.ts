@@ -8,6 +8,7 @@ import {
 } from './part-01'
 import { reliabilityWeek } from './part-apply-01'
 import { resolveTone } from './shared'
+import { renderMarkdown } from './flb-md-render'
 export function ReliabilityBar(props: {
   label: React.ReactNode
   value: React.ReactNode
@@ -479,7 +480,11 @@ function bodyBlockOf(t: Translator, entry: LibraryEntryView, state: EntryBodySta
     entry.ref !== undefined && entry.ref !== ''
       ? h('div', { className: 'flb-product-meta' }, t('product.body.ref'), '：', entry.ref)
       : null,
-    h('pre', { className: 'flb-product-body-text' }, state.content),
+    h(
+      'div',
+      { className: 'flb-product-body-text flb-md-body' },
+      ...renderMarkdown(state.content ?? ''),
+    ),
   )
 }
 

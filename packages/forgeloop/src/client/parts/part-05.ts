@@ -603,6 +603,14 @@ export const PRODUCT_CSS = `
 .flb-product-summary{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:46em;line-height:20px}
 .flb-product-window{display:flex;flex-direction:column;gap:6px;max-width:44em}
 .flb-product-window .flb-product-body-text{max-height:none}
+.flb-md-body{white-space:normal;font-family:inherit;font-size:13px;line-height:1.6}
+.flb-md-heading{margin:10px 0 4px;font-weight:600;font-size:14px}
+.flb-md-text{margin:0 0 8px;overflow-wrap:anywhere}
+.flb-md-list{margin:0 0 8px;padding-left:18px}
+.flb-md-code{margin:6px 0;padding:8px;background:var(--dsw-alias-bg-layer-2);border-radius:6px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.flb-md-inline-code{padding:0 3px;background:var(--dsw-alias-bg-layer-2);border-radius:3px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.flb-md-table{border-collapse:collapse;margin:6px 0 10px;font-size:12px}
+.flb-md-table th,.flb-md-table td{border:.5px solid var(--dsw-alias-border-l1);padding:3px 6px;text-align:left;vertical-align:top}
 @media (max-width:819px){
 .flb-library{display:block}
 .flb-library-topics{display:block;border-right:0;padding-right:0;margin-bottom:8px}
