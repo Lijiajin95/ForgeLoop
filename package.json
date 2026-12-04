@@ -3,9 +3,6 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.28.5",
-  "workspaces": [
-    "packages/*"
-  ],
   "engines": {
     "node": "^24.22.3 || >=26.13.1"
   },
