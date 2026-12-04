@@ -6,6 +6,11 @@ export interface DocCandidate {
 export interface SlimInput {
   readonly docs: readonly DocCandidate[]
   readonly keepPaths: readonly string[]
+  /**
+   * 系统内已存在的条目 id。条目正文可能来自 `owner-confirm:` 或 `library-rebuild:`，
+   * 这类条目的 source 不含文件路径，只能靠 id 与文件 basename 对应。
+   */
+  readonly entryIds?: ReadonlySet<string>
 }
 
 export interface SlimEntries {
@@ -22,15 +27,22 @@ export interface SlimPlan extends SlimEntries {
 /** 只做分类，不删除任何文件。删除动作必须由获得授权的调用方执行。 */
 export function planSlimming(input: SlimInput): SlimPlan {
   const keepSet = new Set(input.keepPaths)
+  const entryIds = input.entryIds ?? new Set<string>()
   const deletable: DocCandidate[] = []
   const blocked: DocCandidate[] = []
   const keep: DocCandidate[] = []
   for (const doc of input.docs) {
     if (keepSet.has(doc.path)) keep.push(doc)
     else if (doc.coveredBy.length > 0) deletable.push(doc)
+    else if (entryIds.has(idOfPath(doc.path))) deletable.push(doc)
     else blocked.push(doc)
   }
   return { deletable, blocked, keep, executed: false }
+}
+
+function idOfPath(path: string): string {
+  const base = path.slice(path.lastIndexOf('/') + 1)
+  return base.endsWith('.md') ? base.slice(0, -3) : base
 }
 
 export function renderSlimPlan(plan: SlimPlan): string {
