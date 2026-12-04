@@ -16,6 +16,7 @@ import { RequirementHistoryStore } from './requirement-history-store.js'
 import type { AssumptionResult } from '../domain/assumption-result.js'
 import type { RequirementReview } from '../domain/review.js'
 import { BusinessContextStore } from './business-context-store.js'
+import { StateStore } from './state-store.js'
 import { LibraryStore, type LibrarySyncEntry } from './library-store.js'
 import { LibraryRebuildStore } from './library-rebuild-store.js'
 import { ClarificationStore } from './clarification-store.js'
@@ -108,6 +109,7 @@ export class Repository extends DevSessionStore {
   readonly requirementHistoryStore = new RequirementHistoryStore(this.db)
   readonly businessContextStore = new BusinessContextStore(this.db)
   readonly libraryStore = new LibraryStore(this.db)
+  readonly stateStore = new StateStore(this.db)
   readonly libraryRebuildStore = new LibraryRebuildStore(this.db)
   readonly clarificationStore = new ClarificationStore(this.db)
 

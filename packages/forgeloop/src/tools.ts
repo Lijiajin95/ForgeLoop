@@ -483,6 +483,7 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
       },
     }),
     libraryEntryTool(resolve),
+    stateTool(resolve),
     tool({
       name: 'forgeloop_write_project_doc',
       description:
@@ -724,6 +725,45 @@ function reviewTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       if (reqId === undefined) return { ok: false, text: 'req_id is required' }
       const outcome = await scope.runtime.reviewRequirement({ reqId, by: scope.config.owner })
       return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+    },
+  })
+}
+
+function stateTool(resolve: ToolScopeResolver): ToolDefinitionLike {
+  const tool = (input: ToolSpec) => defineTool(input, resolve)
+  return tool({
+    name: 'forgeloop_system_state',
+    description:
+      'Read the latest system-state snapshots (append-only run facts). These are not requirement-library rules and do not gate any decision.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'How many recent snapshots to return (1-50)' },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    run(args, scope) {
+      const raw = args['limit']
+      const limit = typeof raw === 'number' && Number.isFinite(raw) ? Math.min(50, Math.max(1, Math.trunc(raw))): 5
+      const current = scope.runtime.repo.stateStore.current()
+      const rows = scope.runtime.repo.stateStore.list(limit)
+      return Promise.resolve({
+        ok: true,
+        text:
+          current === null
+            ? '尚无系统状态快照'
+            : '系统状态最新快照：' + current.at + '（' + current.kind + '）',
+        data: {
+          current,
+          snapshots: rows.map((row) => ({
+            snapshotId: row.snapshotId,
+            at: row.at,
+            kind: row.kind,
+            summary: row.summary,
+          })),
+        },
+      })
     },
   })
 }
