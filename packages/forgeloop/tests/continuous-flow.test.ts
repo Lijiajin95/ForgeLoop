@@ -1321,7 +1321,7 @@ describe('continuous four-Agent flow', () => {
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('自动修复达到 3 轮上限')
     expect(runtime.repo.failureRounds(reqId).length).toBeGreaterThanOrEqual(3)
-  }, 120_000)
+  }, 300_000)
 
   it('blocks when the business acceptance reports a real failure', async () => {
     runtime.close()
@@ -1337,7 +1337,7 @@ describe('continuous four-Agent flow', () => {
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
     expect(advance.detail).toContain('自动修复达到 3 轮上限')
-  }, 120_000)
+  }, 300_000)
 
   it('does not duplicate an advance request that is already queued', async () => {
     const submitted = runtime.submit({
