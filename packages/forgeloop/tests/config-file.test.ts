@@ -68,4 +68,16 @@ describe('external config file', () => {
     expect(config.pollSeconds).toBe(2)
     expect(config.project).toBe('from-dsh')
   })
+
+  it('keeps the agent provider and model when the file only sets turn limits', () => {
+    const merged = mergeConfig(
+      { agent: { provider: 'opendesign-go', model: 'deepseek-v4.1-flash' } },
+      { agent: { timeoutSeconds: 30, maxTurnSeconds: 60 } },
+    )
+    const config = resolveConfig(merged, dir)
+    expect(config.agent.provider).toBe('opendesign-go')
+    expect(config.agent.model).toBe('deepseek-v4.1-flash')
+    expect(config.agent.timeoutSeconds).toBe(30)
+    expect(config.agent.maxTurnSeconds).toBe(60)
+  })
 })

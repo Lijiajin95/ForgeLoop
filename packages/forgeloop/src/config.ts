@@ -496,7 +496,10 @@ export function loadConfigFile(path = configPathFromEnv()): RawConfig {
 }
 
 export function mergeConfig(base: RawConfig, file: RawConfig): RawConfig {
-  return { ...base, ...file }
+  // agent 的字段来自两个独立来源：宿主装载的插件配置给 provider/model，项目配置文件给
+  // timeoutSeconds 等运行参数。整块覆盖会让后者把前者抹成空串，模型选择随之丢失。
+  const agent = base.agent === undefined ? file.agent : { ...base.agent, ...file.agent }
+  return { ...base, ...file, ...(agent === undefined ? {} : { agent }) }
 }
 
 export const PROJECT_PROFILE_FILE = '.forgeloop.json'
