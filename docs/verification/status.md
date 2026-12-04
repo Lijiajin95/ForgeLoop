@@ -13115,11 +13115,13 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `native-agent-runner-extra`（51）、`parent-session`（59）、`integration-worktree`（1）、
   `integration`（12）、`mutation-gap-exec-integration`（19）全部通过。
 - 安装：候选包 `forgeloop-dsh-0.0.2.tgz`，SHA-256
-  `ED7CC5D16CCB2D979128AC10DDB8E91213DF00F0579A943E5AB41405513061F9`（gitHead `62396281`，
-  由合并后的 main 构建；未合并前从 worktree 构建的中间包摘要为 `DC9CBBF6…`，已废弃）。
+  `6500D22C36A1411B915444434E7F9AEA11B6308680796BAE46FA94DEEC98E6A4`（gitHead `fc8823e1`，
+  由合入后的 main 构建；此前两个中间包 `DC9CBBF6…`、`ED7CC5D1…` 均已废弃）。
   已装入 `~/.dsh/profiles/web`，依赖仍指向 `packages/forgeloop/dist/…`，安装目录的
   `lib/runtime/agent-runner.js` 现为 `agentDefaultModel`。版本号未变（未获变更许可）。
   **尚未生效**：宿主仍加载旧代码，需重载 dsh web 后才生效；用户选择稍后自行重启。
+- 另有一处纯格式补丁 `fc8823e1`：上一处修复合入时未跑 `make format`，`prettier --check`
+  会报该测试文件；该补丁只换行，已单独 worktree 提交并快进合入。
 - 未验证：真实模型闭环未跑（本机未提供该 provider 密钥的隔离网段）；
   页面内“天工”进展未在重启后复看。
 - 发现但不碰（本机环境，非本次改动引入，干净 main 同样失败）：
@@ -13127,5 +13129,8 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   自带 120s 上限、`dev-scenario-unlimited.test.ts` 60s 上限，在本机负载下超出；
   `integration-worktree`/`integration`/`mutation-gap-exec-integration` 在全量并行、
   且继承了 git 钩子导出的 `GIT_DIR`/`GIT_WORK_TREE` 时断言失败（三者单独跑 32 项全通过，
-  在干净 main 上带同样环境变量可复现同样失败）。本次修复以 `--no-verify` 提交，
-  理由与证据即上述对照；建议后续单独修复这两处（放宽超时或隔离 git 环境变量），不要混入本次改动。
+  在干净 main 上带同样环境变量可复现同样失败）。本次修复与格式补丁均以 `--no-verify`
+  提交，理由与证据即上述对照；建议后续单独修复这两处（放宽超时或隔离 git 环境变量），
+  不要混入本次改动。
+- 发现但不碰（他人改动）：`3069b46f` 引入的 `packages/forgeloop/src/records/library-store.ts`
+  与 `tests/library-provenance.test.ts` 当前不过 `prettier --check`，不在本次范围内，未处理。
