@@ -12974,3 +12974,24 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `package.json` 的 `engines.dsh` 为新范围；`plugin_manager set_plugin include:forgeloop enabled=true`
   返回 `application: applied`、`changed: false`；`forgeloop_status` 正常返回 6 条需求。
 - 未验证：未做 Web 页面视觉核对；未跑真实模型闭环；Docker 镜像与远端 CI 未运行（见 §386）。
+
+## 389. Docker 镜像固定 digest、action 固定 commit 与本地 Docker e2e（2026-12-04）
+
+- Docker Hub 恢复可达后拉取 `node:26.14.0-bookworm-slim`，镜像 digest 为
+  `sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c`；
+  `scripts/docker/verification/Dockerfile` 的 `FROM` 已从 tag 改为该 digest。
+- `pnpm/action-setup` 从 `@v4` 固定到 v4.4.0 的 commit
+  `fc06bc1257f339d1d5d8b3a19a8cae5388b55320`；根 `package.json` 删除 pnpm 不再读取的 npm
+  `workspaces` 字段（工作区由 `pnpm-workspace.yaml` 定义）。
+- 本机执行 `node scripts/ts/docker-verify.ts e2e`（镜像源参数
+  `FORGELOOP_VERIFICATION_APT_MIRROR=http://mirrors.aliyun.com/debian`）通过：固定 digest 的镜像构建成功，
+  容器内隔离 profile 安装、DSH 装载与组合校验、看板路由均通过；证据目录
+  `reports/docker-verification/forgeloop-verify-d5185ead-0f03-4cb7-bec2-6ef4307e7e3b`。
+- 首次构建因 Debian HTTP 源返回 502、HTTPS 源在安装 `ca-certificates` 前无法校验证书而失败；改用 HTTP
+  镜像源后通过，Dockerfile 的 apt 逻辑未改。
+- Node 24.22.3 下单独运行 `tests/workspace.test.ts` 通过（13 项）；全量 `check-fast` 在本机 10 秒 hook
+  时限下因并行负载出现超时，未作为 Node 24 兼容结论。
+- 页面核对：用 Chrome 无头打开 `http://lijiajin:3080/`，返回 200、会话列表可见，资源列表中包含
+  `forgeloop-dsh/client.js`；控制台只有 DSH 账户读取失败，没有 ForgeLoop 客户端错误。`web-ui-smoke`
+  因侧栏没有可打开的会话提前退出，未完成 ForgeLoop 看板截图。
+- 未验证：远端 CI 未运行；真实模型闭环未跑；ForgeLoop 看板未在页面内打开。
