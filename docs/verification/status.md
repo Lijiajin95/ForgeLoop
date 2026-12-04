@@ -13017,3 +13017,22 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `forgeloop-dsh/client.js`；控制台只有 DSH 账户读取失败，没有 ForgeLoop 客户端错误。`web-ui-smoke`
   因侧栏没有可打开的会话提前退出，未完成 ForgeLoop 看板截图。
 - 未验证：远端 CI 未运行；真实模型闭环未跑；ForgeLoop 看板未在页面内打开。
+
+## 390. Node 24.22.3 全量工程检查在容器内通过（2026-12-04）
+
+- 目的：§389 只验证了单个测试文件，本批把 CI `node-compat` 矩阵里的 `24.22.3` 在隔离容器内跑全量。
+- 环境：`node:24.22.3-bookworm-slim`（digest `sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530`），
+  容器内 `pnpm@11.28.5`，`pnpm install --frozen-lockfile`，以非 root 用户运行
+  `node scripts/ts/check-repo.ts`（即 `pnpm run check:repo`，静态检查 + 全量行为测试，不含覆盖率门槛）。
+- 结果：build-server、build-client、typecheck、lint（三个面均 0 错误）、contracts、budget、assertions、
+  reliability-registry、test 全部通过；328 个测试文件、3812 项通过、2 项跳过（共 3814 项）。
+- 镜像依赖：首轮失败为 `spawnSync git ENOENT` 与部署工具的 `-1` 退出码，原因是镜像缺 `git`、`python3`；
+  补齐 `git ca-certificates python3 bash` 后重跑通过。失败属容器环境缺依赖，不是 Node 24 行为差异。
+- 跳过项：`command-launch.test.ts` 的 Windows 专用用例（`skipIf(platform !== 'win32')`）与
+  `monitor.test.ts` 的进程采集用例（`skipIf(!psAvailable)`，slim 镜像不带 `ps`）。单独安装 `procps`
+  后再跑，`ps` 可用但容器 pid 命名空间内该用例统计到的 `node` 进程为 0 而失败，属容器进程视图差异，
+  因此保留 slim 镜像的默认跳过，不把它记作通过。
+- 与 Node 26.14.0 的差异：本机 Node 26 全量运行跳过 1 项（Windows 无 `ps`，跳过 `monitor`；
+  `command-launch` 在 Windows 执行）；Node 24 容器内是另一种 2 项跳过。两次运行覆盖同一批 3814 个用例。
+- 未验证：远端 CI 的 `node-compat` job 仍未实际运行（未推送）；本批只证明 Node 24 在容器内可跑通，
+  不等于远端 CI 已通过。
