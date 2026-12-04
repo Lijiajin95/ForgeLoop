@@ -53,6 +53,24 @@ export function isEntryProvenance(value: string): value is EntryProvenance {
   return value === 'user' || value === 'code'
 }
 
+/**
+ * 从条目的 `source` 派生入库来源。只有能对应到“人表达的”或“代码取证”的来源才算已知；
+ * 其余（历史文档指针、空值、未登记前缀）一律视为 unknown，必须经审查才能入库。
+ */
+export function provenanceOfSource(source: string): 'user' | 'code' | 'unknown' {
+  const value = source.trim()
+  if (value === '') return 'unknown'
+  if (
+    value.startsWith('owner-confirm:') ||
+    value.startsWith('owner-answer:') ||
+    value.startsWith('user:')
+  ) {
+    return 'user'
+  }
+  if (value.startsWith('library-rebuild:') || value.startsWith('code:')) return 'code'
+  return 'unknown'
+}
+
 export function domainOf(value: string | undefined): LibraryDomain {
   if (value === undefined || value.trim() === '') return 'rule'
   const found = LIBRARY_DOMAINS.find((domain) => domain === value)
@@ -192,8 +210,7 @@ function entryFromHeader(
     ref,
     always: data['always'] === true,
     source: nonEmptyString(data['source'], 'source', 300),
-    provenanceKind:
-      typeof data['provenanceKinds'] === 'string' ? data['provenanceKinds'].trim() : '',
+    provenanceKind: provenanceOfSource(nonEmptyString(data['source'], 'source', 300)),
     provenanceDetail: '{}',
     updatedAt: updatedAtOf(data['updatedAt'], entryPath),
     body,

@@ -4,6 +4,7 @@ import { RuleViolationError } from '../domain/errors.js'
 import { asRecord } from '../domain/json.js'
 import {
   domainOf,
+  isEntryProvenance,
   type LibraryDomain,
   type LibraryEntry,
   type LibraryStatus,
@@ -77,6 +78,11 @@ export class LibraryStore {
 
   private upsert(item: LibrarySyncEntry, now: string): void {
     const { entry } = item
+    if (!isEntryProvenance(entry.provenanceKind ?? '')) {
+      throw new RuleViolationError(
+        `需求库条目 ${entry.id} 来源无法核实（${entry.source}）：须由人或代码依据确认后才能入库`,
+      )
+    }
     const domain = domainOf(entry.domain)
     const entryVersion = entry.entryVersion ?? 1
     const bodySha256 = entry.bodySha256 ?? ''

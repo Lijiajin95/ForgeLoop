@@ -32,6 +32,7 @@ function entry(overrides: Partial<LibraryEntry> = {}): LibraryEntry {
     ref: '',
     always: false,
     source: 'docs/product/product.md',
+    provenanceKind: 'code',
     updatedAt: '2026-11-13',
     body: '正文',
     ...overrides,
