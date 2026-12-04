@@ -3,6 +3,7 @@ import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
 import { documentDirectiveOf, documentIntakeResultOf } from '../domain/design-document.js'
 import { classifyDialogue, dialogueParts, type DialogueIntent } from '../domain/dialogue.js'
+import { queryStageOf, stageEvidenceOf } from '../domain/dialogue-stage.js'
 import { designDocumentIntakeOf } from '../runtime/design-document-intake.js'
 import type { OperationResult } from '../runtime/operation-result.js'
 import type { RequirementAnalysis } from '../domain/requirement.js'
@@ -746,7 +747,10 @@ export class SessionIntake {
     const viewed = this.viewedRequirement(requirements, text)
     if (viewed === undefined)
       return '本会话没有与这处查询对应的对象；请指明需求编号或说清要查的阶段。'
-    return [viewed.answer, viewed.meta].filter(Boolean).join(' · ')
+    const stage = queryStageOf(text)
+    return [viewed.answer, stageEvidenceOf(viewed.source, stage), viewed.meta]
+      .filter(Boolean)
+      .join(' · ')
   }
 
   private sessionRequirements(sessionId: string): readonly AnyRecord[] {
@@ -761,7 +765,16 @@ export class SessionIntake {
   private viewedRequirement(
     requirements: readonly AnyRecord[],
     text: string,
-  ): { answer: string; meta: string; reqId: string; status: string; version: number } | undefined {
+  ):
+    | {
+        answer: string
+        meta: string
+        source: AnyRecord
+        reqId: string
+        status: string
+        version: number
+      }
+    | undefined {
     const match = /req-[A-Za-z0-9-]+/u.exec(text)
     const explicit = match === null ? undefined : match[0]
     const target =
@@ -778,6 +791,7 @@ export class SessionIntake {
       reqId,
       status,
       version,
+      source: target,
       answer: `「${title}」当前为 ${statusLabelOf(status)}`,
       meta: [reqId, `v${version}`, goal].filter(Boolean).join(' · '),
     }

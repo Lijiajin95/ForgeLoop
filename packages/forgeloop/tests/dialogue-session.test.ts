@@ -275,6 +275,29 @@ describe('single dialogue entrance', () => {
     runtime.close()
   })
 
+  it('answers a stage question with the evidence that stage actually holds', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给看板加状态过滤', turn: 1 })
+    await say({ intake, session, text: '现在做到哪一步了', turn: 2 })
+    const development = session.events
+      .filter((event) => event.type === 'plugin:forgeloop/dialogue')
+      .at(-1)
+    expect(String(development?.data['answer'])).toContain('研发')
+    expect(String(development?.data['answer'])).toContain('尚无任务包')
+
+    await say({ intake, session, text: '这次验证为什么失败', turn: 3 })
+    const verification = session.events
+      .filter((event) => event.type === 'plugin:forgeloop/dialogue')
+      .at(-1)
+    expect(String(verification?.data['answer'])).toContain('验证')
+    expect(String(verification?.data['answer'])).toContain('未登记失败原因')
+    runtime.close()
+  })
+
   it('keeps a handover requirement when the same message also asks a question', async () => {
     const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
     roots.push(root)
