@@ -1510,7 +1510,8 @@ function requirementChecks(reqId: string, evidence: Row): EvidenceCheck[] {
     [rowString(requirement, 'req_id') === reqId, '记录库中没有固定 reqId 对应的需求'],
     [rowString(requirement, 'status') === 'committed', `需求状态不是 committed：${rowString(requirement, 'status')}`],
     [rowString(requirement, 'project') === PROJECT, `需求项目不符：${rowString(requirement, 'project')}`],
-    [rowString(requirement, 'source') === 'dsh-tool:submit_requirement', `需求来源不是真实模型工具：${rowString(requirement, 'source')}`],
+    // prettier-ignore
+    [rowString(requirement, 'source') === 'dsh-tool:submit_requirement' || /^dsh-session:session-[\w-]+:tool$/u.test(rowString(requirement, 'source')), `需求来源不是真实模型工具：${rowString(requirement, 'source')}`],
     [rowString(requirement, 'submitted_by') === `agent:${OWNER}`, `提交者不是脚本 Agent 身份：${rowString(requirement, 'submitted_by')}`],
     [rowString(requirement, 'accepted_by') === '', `需求被写入了验收人，脚本不应伪造验收：${rowString(requirement, 'accepted_by')}`],
     [latestVersionText === REQUIREMENT, '需求原文与基线记录不一致'],

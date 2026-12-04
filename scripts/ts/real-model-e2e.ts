@@ -287,6 +287,16 @@ function verdictOf(row: Record<string, unknown>): string | null {
   return typeof verdict === 'string' ? verdict : null
 }
 
+/**
+ * 工具提交的来源有两种合法形态：宿主给了会话 id 时记 `dsh-session:<id>:tool`，
+ * 旧版宿主没有会话 id 时记 `dsh-tool:submit_requirement`。
+ */
+function toolSubmittedSource(source: string): boolean {
+  return (
+    source === 'dsh-tool:submit_requirement' || /^dsh-session:session-[\w-]+:tool$/u.test(source)
+  )
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms))
 }
@@ -1116,7 +1126,7 @@ async function waitForSubmittedRequirement(dbPath: string, output: string): Prom
 
 async function runRequirementScope(dbPath: string, startedAt: string): Promise<void> {
   const stage = await pollRequirementStage(dbPath, startedAt)
-  if (stage.requirement.source !== 'dsh-tool:submit_requirement') {
+  if (!toolSubmittedSource(stage.requirement.source)) {
     throw new Error(`需求来源未按工具记录：${stage.requirement.source}`)
   }
   if (stage.analysis === null || stage.analysis.promptVersion !== EXPECTED_ANALYSIS_PROMPT) {
@@ -1168,7 +1178,7 @@ async function runRequirementScope(dbPath: string, startedAt: string): Promise<v
 }
 
 function assertDeliverySummary(requirement: RequirementRow, summary: DeliverySummary): void {
-  if (requirement.source !== 'dsh-tool:submit_requirement') {
+  if (!toolSubmittedSource(requirement.source)) {
     throw new Error(`需求来源未按工具记录：${requirement.source}`)
   }
   if (summary.admissions === 0) throw new Error('需求没有系统准入记录')
