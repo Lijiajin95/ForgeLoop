@@ -2,7 +2,12 @@ import type { Database } from './db.js'
 import { num, text, type Row } from './rows.js'
 import { RuleViolationError } from '../domain/errors.js'
 import { asRecord } from '../domain/json.js'
-import type { LibraryEntry, LibraryStatus } from '../domain/library.js'
+import {
+  domainOf,
+  type LibraryDomain,
+  type LibraryEntry,
+  type LibraryStatus,
+} from '../domain/library.js'
 
 export interface LibrarySyncEntry {
   readonly entry: LibraryEntry
@@ -16,15 +21,34 @@ export interface LibraryEntryRow {
   readonly ref: string
   readonly title: string
   readonly status: LibraryStatus
+  readonly domain: LibraryDomain
   readonly topics: readonly string[]
   readonly summary: string
   readonly always: boolean
   readonly source: string
+  readonly provenanceKind: string
+  readonly provenanceDetail: string
+  readonly entryVersion: number
+  readonly bodySha256: string
   readonly sha256: string
   readonly bytes: number
   readonly declaredAt: string
   readonly syncedAt: string
   readonly missing: boolean
+}
+
+export interface LibraryVersionRow {
+  readonly id: string
+  readonly version: number
+  readonly status: LibraryStatus
+  readonly domain: LibraryDomain
+  readonly bodySha256: string
+  readonly bytes: number
+  readonly path: string
+  readonly changeReason: string
+  readonly changedBy: string
+  readonly triggerReq: string
+  readonly createdAt: string
 }
 
 const STATUSES: readonly LibraryStatus[] = ['confirmed', 'draft', 'superseded']
@@ -53,21 +77,32 @@ export class LibraryStore {
 
   private upsert(item: LibrarySyncEntry, now: string): void {
     const { entry } = item
+    const domain = domainOf(entry.domain)
+    const entryVersion = entry.entryVersion ?? 1
+    const bodySha256 = entry.bodySha256 ?? ''
+    const provenanceKind = entry.provenanceKind ?? ''
+    const provenanceDetail = entry.provenanceDetail ?? '{}'
     this.db
       .prepare(
         `INSERT INTO library_entries
-          (id, path, ref, title, status, topics_json, summary, always, source,
+          (id, path, ref, title, status, domain, topics_json, summary, always, source,
+           provenance_kind, provenance_detail, entry_version, body_sha256,
            sha256, bytes, declared_at, synced_at, missing)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
          ON CONFLICT(id) DO UPDATE SET
            path = excluded.path,
            ref = excluded.ref,
            title = excluded.title,
            status = excluded.status,
+           domain = excluded.domain,
            topics_json = excluded.topics_json,
            summary = excluded.summary,
            always = excluded.always,
            source = excluded.source,
+           provenance_kind = excluded.provenance_kind,
+           provenance_detail = excluded.provenance_detail,
+           entry_version = excluded.entry_version,
+           body_sha256 = excluded.body_sha256,
            sha256 = excluded.sha256,
            bytes = excluded.bytes,
            declared_at = excluded.declared_at,
@@ -80,14 +115,64 @@ export class LibraryStore {
         entry.ref,
         entry.title,
         entry.status,
+        domain,
         JSON.stringify(entry.topics),
         entry.summary,
         entry.always ? 1 : 0,
         entry.source,
+        provenanceKind,
+        provenanceDetail,
+        entryVersion,
+        bodySha256,
         item.sha256,
         item.bytes,
         entry.updatedAt,
         now,
+      )
+  }
+
+  version(id: string, version: number): LibraryVersionRow | null {
+    const row = asRecord(
+      this.db.prepare('SELECT * FROM library_entry_versions WHERE id = ? AND version = ?').get(id, version),
+    )
+    return row ? versionRow(row) : null
+  }
+
+  latestVersion(id: string): number {
+    const row = asRecord(
+      this.db
+        .prepare('SELECT MAX(version) AS version FROM library_entry_versions WHERE id = ?')
+        .get(id),
+    )
+    return row ? num(row, 'version') : 0
+  }
+
+  insertVersion(row: LibraryVersionRow): void {
+    if (row.changeReason.trim() === '') {
+      throw new RuleViolationError(`需求库条目 ${row.id} 版本 ${row.version} 必须给出变更理由`)
+    }
+    if (!Number.isInteger(row.version) || row.version <= 0) {
+      throw new RuleViolationError(`需求库条目 ${row.id} 版本号必须是正整数`)
+    }
+    this.db
+      .prepare(
+        `INSERT INTO library_entry_versions
+          (id, version, status, domain, body_sha256, bytes, path,
+           change_reason, changed_by, trigger_req, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        row.id,
+        row.version,
+        row.status,
+        row.domain,
+        row.bodySha256,
+        row.bytes,
+        row.path,
+        row.changeReason,
+        row.changedBy,
+        row.triggerReq,
+        row.createdAt,
       )
   }
 }
@@ -99,15 +184,36 @@ function entryRow(row: Row): LibraryEntryRow {
     ref: text(row, 'ref'),
     title: text(row, 'title'),
     status: statusOf(text(row, 'status')),
+    domain: domainOf(text(row, 'domain')),
     topics: topicsOf(text(row, 'topics_json')),
     summary: text(row, 'summary'),
     always: num(row, 'always') === 1,
     source: text(row, 'source'),
+    provenanceKind: text(row, 'provenance_kind'),
+    provenanceDetail: text(row, 'provenance_detail'),
+    entryVersion: num(row, 'entry_version'),
+    bodySha256: text(row, 'body_sha256'),
     sha256: text(row, 'sha256'),
     bytes: num(row, 'bytes'),
     declaredAt: text(row, 'declared_at'),
     syncedAt: text(row, 'synced_at'),
     missing: num(row, 'missing') === 1,
+  }
+}
+
+function versionRow(row: Row): LibraryVersionRow {
+  return {
+    id: text(row, 'id'),
+    version: num(row, 'version'),
+    status: statusOf(text(row, 'status')),
+    domain: domainOf(text(row, 'domain')),
+    bodySha256: text(row, 'body_sha256'),
+    bytes: num(row, 'bytes'),
+    path: text(row, 'path'),
+    changeReason: text(row, 'change_reason'),
+    changedBy: text(row, 'changed_by'),
+    triggerReq: text(row, 'trigger_req'),
+    createdAt: text(row, 'created_at'),
   }
 }
 

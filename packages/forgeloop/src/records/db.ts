@@ -191,7 +191,7 @@ CREATE TABLE IF NOT EXISTS requirement_analysis_preparations (
 );
 CREATE INDEX IF NOT EXISTS analysis_preparation_latest
 ON requirement_analysis_preparations(req_id, requirement_version, seq DESC);
--- 补列：已有库按 CREATE TABLE IF NOT EXISTS 建立，不做迁移或 ALTER；缺行按需求处理。
+-- 补列：已有库按 CREATE TABLE IF NOT EXISTS 建立；缺列由下方 ensureColumn 增量补齐，不做破坏性重建。
 CREATE TABLE IF NOT EXISTS requirement_analysis_input_kinds (
     req_id TEXT NOT NULL,
     analysis_version INTEGER NOT NULL,
@@ -914,6 +914,50 @@ CREATE TABLE IF NOT EXISTS library_entries (
 );
 CREATE INDEX IF NOT EXISTS library_entries_by_status ON library_entries (status, missing);
 
+CREATE TABLE IF NOT EXISTS library_entry_versions (
+  id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  body_sha256 TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  change_reason TEXT NOT NULL,
+  changed_by TEXT NOT NULL,
+  trigger_req TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (id, version)
+);
+CREATE INDEX IF NOT EXISTS library_entry_versions_by_id
+  ON library_entry_versions (id, version DESC);
+
+CREATE TABLE IF NOT EXISTS system_state_snapshots (
+  snapshot_id TEXT PRIMARY KEY,
+  at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  body_path TEXT NOT NULL,
+  body_sha256 TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS system_state_by_at ON system_state_snapshots (at DESC);
+
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+  source_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  imported_by TEXT NOT NULL,
+  imported_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active'
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+  source_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  locator TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (source_id, seq)
+);
+
 CREATE TABLE IF NOT EXISTS library_rebuilds (
   run_id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
@@ -1025,6 +1069,16 @@ export class Database {
       ensureColumn(handle, 'dev_sessions', 'session_kind', "TEXT NOT NULL DEFAULT 'legacy'")
       ensureColumn(handle, 'dev_sessions', 'parent_session_id', "TEXT NOT NULL DEFAULT ''")
       ensureColumn(handle, 'dev_sessions', 'handoff_from', "TEXT NOT NULL DEFAULT ''")
+      ensureColumn(handle, 'library_entries', 'domain', "TEXT NOT NULL DEFAULT 'rule'")
+      ensureColumn(handle, 'library_entries', 'entry_version', 'INTEGER NOT NULL DEFAULT 1')
+      ensureColumn(handle, 'library_entries', 'body_sha256', "TEXT NOT NULL DEFAULT ''")
+      ensureColumn(handle, 'library_entries', 'provenance_kind', "TEXT NOT NULL DEFAULT 'unknown'")
+      ensureColumn(handle, 'library_entries', 'provenance_detail', "TEXT NOT NULL DEFAULT '{}'")
+      ensureColumn(handle, 'library_entries', 'confirmed_version', 'INTEGER NOT NULL DEFAULT 0')
+      ensureColumn(handle, 'library_entries', 'confirmed_by', "TEXT NOT NULL DEFAULT ''")
+      ensureColumn(handle, 'library_entries', 'confirmed_at', "TEXT NOT NULL DEFAULT ''")
+      ensureColumn(handle, 'library_entries', 'reviewed_by', "TEXT NOT NULL DEFAULT ''")
+      ensureColumn(handle, 'library_entries', 'reviewed_at', "TEXT NOT NULL DEFAULT ''")
     }
     return new Database(handle, path)
   }

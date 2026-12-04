@@ -12,18 +12,71 @@ export type LibraryStatus = 'confirmed' | 'draft' | 'superseded'
 
 export const LIBRARY_STATUSES: readonly LibraryStatus[] = ['confirmed', 'draft', 'superseded']
 
+/** 条目性质；决定它是否参与澄清闸门。 */
+export type LibraryDomain = 'rule' | 'goal' | 'decision' | 'glossary' | 'design' | 'reference'
+
+export const LIBRARY_DOMAINS: readonly LibraryDomain[] = [
+  'rule',
+  'goal',
+  'decision',
+  'glossary',
+  'design',
+  'reference',
+]
+
+/**
+ * 参与闸门的领域：只有 `reference` 是纯说明性资料，不能用来阻止对用户的追问。
+ * 其余（含 `design`）都描述已生效的业务事实，命中主题时不得重复提问。
+ */
+export const GATE_DOMAINS: readonly LibraryDomain[] = [
+  'rule',
+  'goal',
+  'decision',
+  'glossary',
+  'design',
+]
+
+export function gatesClarification(domain: LibraryDomain): boolean {
+  return GATE_DOMAINS.includes(domain)
+}
+
+/**
+ * 入库后的条目来源：`code` 表示依据来自代码（含从旧仓库取得的实现事实），
+ * `user` 表示来自人或人机交互。`unknown` 只是迁移候选阶段的判定，
+ * 未经审查不得入库，因此不属于条目来源。
+ */
+export type EntryProvenance = 'user' | 'code'
+
+export const ENTRY_PROVENANCES: readonly EntryProvenance[] = ['user', 'code']
+
+export function isEntryProvenance(value: string): value is EntryProvenance {
+  return value === 'user' || value === 'code'
+}
+
+export function domainOf(value: string | undefined): LibraryDomain {
+  if (value === undefined || value.trim() === '') return 'rule'
+  const found = LIBRARY_DOMAINS.find((domain) => domain === value)
+  if (!found) throw new LibraryError(`需求库条目 domain 取值非法：${value}`)
+  return found
+}
+
 export interface LibraryEntry {
   readonly id: string
   readonly title: string
   readonly status: LibraryStatus
+  readonly domain?: LibraryDomain | undefined
   readonly topics: readonly string[]
   readonly summary: string
   readonly path: string
   readonly ref: string
   readonly always: boolean
   readonly source: string
+  readonly provenanceKind?: string | undefined
+  readonly provenanceDetail?: string | undefined
   readonly updatedAt: string
   readonly body: string
+  readonly entryVersion?: number | undefined
+  readonly bodySha256?: string | undefined
 }
 
 export class LibraryError extends Error {
@@ -128,14 +181,24 @@ function entryFromHeader(
     id,
     title: nonEmptyString(data['title'], 'title', 120),
     status,
+    domain: domainOf(
+      typeof data['domain'] === 'string' && data['domain'].trim() !== ''
+        ? data['domain'].trim()
+        : 'rule',
+    ),
     topics: stringList(data['topics'], 'topics'),
     summary: nonEmptyString(data['summary'], 'summary', LIBRARY_MAX_SUMMARY_CHARS),
     path: entryPath,
     ref,
     always: data['always'] === true,
     source: nonEmptyString(data['source'], 'source', 300),
+    provenanceKind:
+      typeof data['provenanceKinds'] === 'string' ? data['provenanceKinds'].trim() : '',
+    provenanceDetail: '{}',
     updatedAt: updatedAtOf(data['updatedAt'], entryPath),
     body,
+    entryVersion: 1,
+    bodySha256: '',
   }
 }
 
