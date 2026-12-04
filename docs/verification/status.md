@@ -13036,3 +13036,31 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   `command-launch` 在 Windows 执行）；Node 24 容器内是另一种 2 项跳过。两次运行覆盖同一批 3814 个用例。
 - 未验证：远端 CI 的 `node-compat` job 仍未实际运行（未推送）；本批只证明 Node 24 在容器内可跑通，
   不等于远端 CI 已通过。
+
+## 391. 真实模型闭环（opendesign-go / deepseek-v4.1-flash）与看板页面核对（2026-12-04）
+
+- 模型来源：DSH 凭据库里的 `opendesign-go`（`apiKeyEnv: OPENDESIGN_GO_API_KEY`，
+  `baseURL https://amr-link.open-design.ai/v1`）与模型 `deepseek-v4.1-flash`，`reasoningEffort: max`。
+  密钥只注入隔离容器的子进程环境，不写仓库、不打印。
+- 入口：`node scripts/ts/docker-verify.ts real-model-e2e`，用 `FORGELOOP_TEST_MODEL_PATCH` 固定
+  provider/model、`FORGELOOP_TEST_MODEL_HOSTS=amr-link.open-design.ai` 放行出站域名。
+- 首次运行失败：需求已提交但分析一直报“没有可用的模型选择”。根因是 `mergeConfig` 浅合并：
+  验收配置只写 `agent.timeoutSeconds`，把装载层给的 `agent.provider/agent.model` 整块覆盖成空串。
+  修复 `fc1e08ec` 后模型选择生效，但脚本又因来源断言过旧而失败：DSH 0.2.3-alpha.3 会记录
+  `dsh-session:<sessionId>:tool`，脚本只认旧值 `dsh-tool:submit_requirement`；修复 `0b23cd2b`
+  同时接受两种形态。
+- 结果（修复后重跑）：需求 `req-20261204084747-c80229` 完成系统准入 → 研发拆解 → 实现与自验证 →
+  受控提交 `f086f80a7d58`；验证路径 `self`，无独立验证与部署记录（默认不部署）。证据目录
+  `reports/docker-verification/forgeloop-verify-0aab47ae-63d6-45b2-905e-319261bc55c1`。
+  运行过程中出现一次“父会话已被活动写句柄占用”，重试后自动继续，未影响最终结果。
+- 看板页面：用 Chrome 无头打开 `http://lijiajin:3080/`，进入 ForgeLoop 工作区的“可靠性工程”会话，
+  点开“天工”页签后工作台、产品、度量、运维四个页签都能渲染；页面底部显示
+  `运行 0.0.2 · 启动于 2026/12/4 04:17:07 · 客户端 de8eee37909e39b6… · 与源码一致`，
+  说明当时安装的插件客户端与仓库一致。截图见 `.cache/ui-verify/30-工作台.png`、`30-产品.png`、
+  `30-度量.png`、`30-运维.png`（未入库）。
+- 发现但不碰：工作台上的产品/研发/验证三张卡片显示“读取失败 / 读取需求详情失败”，
+  而同时抓到的 `/api/forgeloop/board` 请求（endpoint=board、detail）都返回 `200` 且 `ok:true`，
+  详情数据完整。该现象出现在安装包（gitHead `159e4395`）的客户端上，未在本次改动范围内定位，
+  需后续用当前源码重装后复现，判断是客户端渲染缺陷还是旧构建与当前数据不兼容。
+- 未验证：`FORGELOOP_REAL_MODEL_DEPLOY=1` 的部署链、独立验证（本次走 self 路径）、
+  `real-self-e2e` 与 `real-ops-e2e` 未在本批重跑。
