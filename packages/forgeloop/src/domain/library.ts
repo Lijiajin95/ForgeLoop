@@ -111,6 +111,7 @@ const KNOWN_FIELDS = new Set([
   'id',
   'title',
   'status',
+  'domain',
   'topics',
   'summary',
   'ref',
