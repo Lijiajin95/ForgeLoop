@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { queryStageOf, stageEvidenceOf } from '../src/domain/dialogue-stage.js'
+import {
+  queryStageOf,
+  referencedCandidateOf,
+  stageEvidenceOf,
+} from '../src/domain/dialogue-stage.js'
 
 describe('business query stage', () => {
   it('maps verification questions to the verification stage', () => {
@@ -45,6 +49,14 @@ describe('business query stage', () => {
 
   it('prefers the more specific stage when a message names two', () => {
     expect(queryStageOf('验证失败后部署到哪一版')).toBe('delivery')
+  })
+
+  it('resolves a candidate digest or the previous one, and nothing else', () => {
+    expect(referencedCandidateOf('看看 3f9a1c2 为什么没通过')).toBe('3f9a1c2')
+    for (const text of ['上一版为什么没通过', '前一版验证结果', '历史版本核对']) {
+      expect(referencedCandidateOf(text), text).toBe('previous')
+    }
+    expect(referencedCandidateOf('当前这版为什么没通过')).toBeNull()
   })
 })
 
@@ -131,6 +143,28 @@ describe('stage evidence summary', () => {
   it('tolerates the latest delivery intent missing from the record', () => {
     expect(stageEvidenceOf({ deployment: { verified: 1, pending: 0 } }, 'delivery')).toContain(
       '已核对 1',
+    )
+  })
+
+  it('reads a supplied history entry when the current candidate has none', () => {
+    const withHistory = stageEvidenceOf(
+      {
+        verificationHistory: [
+          { verdict: 'block', blocking: ['用例失败'], verifiedAt: '2026-01-02T00:00:00Z' },
+        ],
+      },
+      'verification',
+    )
+    expect(withHistory).toContain('用例失败')
+
+    for (const malformed of [[], [null], ['text'], [[]]]) {
+      expect(
+        stageEvidenceOf({ verificationHistory: malformed }, 'verification'),
+        String(malformed),
+      ).toContain('还没有验证记录')
+    }
+    expect(stageEvidenceOf({ verificationHistory: 'not-a-list' }, 'verification')).toContain(
+      '还没有验证记录',
     )
   })
 })

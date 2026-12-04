@@ -225,7 +225,9 @@ describe('single dialogue entrance', () => {
     expect(saved).not.toContain('测试环境')
     runtime.close()
   })
+})
 
+describe('dialogue receipts and stage evidence', () => {
   it('answers a query about an unknown requirement by asking for the object', async () => {
     const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
     roots.push(root)
@@ -295,6 +297,22 @@ describe('single dialogue entrance', () => {
       .at(-1)
     expect(String(verification?.data['answer'])).toContain('验证')
     expect(String(verification?.data['answer'])).toContain('还没有验证记录')
+    runtime.close()
+  })
+
+  it('says a referenced candidate has no record instead of reusing the newest one', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给看板加状态过滤', turn: 1 })
+    await say({ intake, session, text: '上一版为什么没通过验证', turn: 2 })
+
+    const receipt = session.events
+      .filter((event) => event.type === 'plugin:forgeloop/dialogue')
+      .at(-1)
+    expect(String(receipt?.data['answer'])).toContain('未找到该候选的验证记录')
     runtime.close()
   })
 

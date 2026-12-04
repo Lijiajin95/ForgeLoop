@@ -3,7 +3,7 @@ import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
 import { documentDirectiveOf, documentIntakeResultOf } from '../domain/design-document.js'
 import { classifyDialogue, dialogueParts, type DialogueIntent } from '../domain/dialogue.js'
-import { queryStageOf, stageEvidenceOf } from '../domain/dialogue-stage.js'
+import { queryStageOf, referencedCandidateOf, stageEvidenceOf } from '../domain/dialogue-stage.js'
 import { designDocumentIntakeOf } from '../runtime/design-document-intake.js'
 import type { OperationResult } from '../runtime/operation-result.js'
 import type { RequirementAnalysis } from '../domain/requirement.js'
@@ -748,7 +748,18 @@ export class SessionIntake {
     if (viewed === undefined)
       return '本会话没有与这处查询对应的对象；请指明需求编号或说清要查的阶段。'
     const stage = queryStageOf(text)
-    return [viewed.answer, stageEvidenceOf(viewed.source, stage), viewed.meta]
+    const reference = referencedCandidateOf(text)
+    const history =
+      reference === null ? [] : this.runtime.verificationHistory(viewed.reqId, reference)
+    const source =
+      reference === null || history.length === 0
+        ? viewed.source
+        : { ...viewed.source, verificationHistory: history }
+    const missing =
+      reference !== null && history.length === 0
+        ? '未找到该候选的验证记录，可能尚未核对或已被替换'
+        : ''
+    return [viewed.answer, stageEvidenceOf(source, stage), missing, viewed.meta]
       .filter(Boolean)
       .join(' · ')
   }

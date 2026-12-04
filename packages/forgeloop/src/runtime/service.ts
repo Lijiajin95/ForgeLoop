@@ -554,6 +554,10 @@ ${answer}`
     return this.taskViews.sessionSummary(sessionId)
   }
 
+  verificationHistory(reqId: string, ref: string | 'previous') {
+    return this.taskViews.verificationHistory(reqId, ref)
+  }
+
   private analysisProgress(req: Requirement) {
     return analysisProgressView(
       this.repo,

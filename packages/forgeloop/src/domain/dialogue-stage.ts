@@ -23,6 +23,19 @@ export function queryStageOf(text: string): QueryStage {
   return 'unknown'
 }
 
+const PREVIOUS_ORDINAL = /(?:上(?:一)?(?:版|次|个|轮)|前一版|上一候选|历史版本|旧版)/u
+const SHORT_SHA = /\b[0-9a-f]{7,40}\b/u
+
+/**
+ * 消息指向的历史候选：给出短摘要时按摘要定位，说「上一版」时返回 `previous`。
+ * 无法定位时返回 null，调用方应说明材料缺口而不是改用最新候选。
+ */
+export function referencedCandidateOf(text: string): string | 'previous' | null {
+  const sha = SHORT_SHA.exec(text.trim())
+  if (sha !== null) return sha[0]
+  return PREVIOUS_ORDINAL.test(text) ? 'previous' : null
+}
+
 const STAGE_LABELS: Readonly<Record<QueryStage, string>> = {
   product: '产品与需求',
   development: '研发',
@@ -69,7 +82,7 @@ function entriesOf(value: object): Record<string, unknown> {
 }
 
 function verificationEvidence(source: Record<string, unknown>): string {
-  const record = nestedOf(source, 'verification')
+  const record = nestedOf(source, 'verification') ?? historyEntryOf(source)
   if (record === null) {
     return `${STAGE_LABELS.verification}：当前候选还没有验证记录`
   }
@@ -78,6 +91,15 @@ function verificationEvidence(source: Record<string, unknown>): string {
   const verifiedAt = textOf(record, 'verifiedAt')
   const head = `${STAGE_LABELS.verification}：结论 ${verdictLabel(verdict)}（${verifiedAt}）`
   return blocking === '' ? head : `${head}，阻断 ${blocking}`
+}
+
+/** 会话视图给出历史候选记录时，验证阶段优先读它，避免用最新候选冒充旧结论。 */
+function historyEntryOf(source: Record<string, unknown>): Record<string, unknown> | null {
+  if (!Array.isArray(source['verificationHistory'])) return null
+  const history: readonly unknown[] = source['verificationHistory']
+  const first: unknown = history[0]
+  if (typeof first !== 'object' || first === null || Array.isArray(first)) return null
+  return entriesOf(first)
 }
 
 function blockingListOf(record: Record<string, unknown>): string {

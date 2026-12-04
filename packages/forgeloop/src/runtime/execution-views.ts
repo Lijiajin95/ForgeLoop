@@ -352,6 +352,15 @@ function sessionVerificationOf(
     ? repository.verificationForCandidate(reqId, plan.planVersion, commit.candidateSha256)
     : repository.verification(reqId, plan.planVersion)
   if (!record) return null
+  return verificationEntryOf(record)
+}
+
+function verificationEntryOf(record: {
+  readonly verdict: string
+  readonly reportJson: string
+  readonly candidateSha256: string
+  readonly verifiedAt: string
+}): SessionVerificationView {
   let report: ReturnType<typeof parseVerificationReport> | null
   try {
     report = parseVerificationReport(record.reportJson)
@@ -365,6 +374,38 @@ function sessionVerificationOf(
     candidateSha256: record.candidateSha256,
     verifiedAt: record.verifiedAt,
   }
+}
+
+/**
+ * 按需求列出历次候选的验证结论，新记录在前；给候选摘要时只解析那一次，
+ * 让「上一版为什么没通过」定位到原记录而不是最新候选。
+ */
+export function sessionVerificationHistory(
+  repository: Repository,
+  reqId: string,
+  candidateSha256?: string,
+): SessionVerificationView[] {
+  const records = repository.verificationsFor(reqId)
+  const seen = new Set<string>()
+  const history: SessionVerificationView[] = []
+  for (const record of records) {
+    if (candidateSha256 !== undefined && record.candidateSha256 !== candidateSha256) continue
+    if (seen.has(record.candidateSha256)) continue
+    seen.add(record.candidateSha256)
+    history.push(verificationEntryOf(record))
+  }
+  return history
+}
+
+/** 解析对话里引用的候选：给定摘要定位那一次，`previous` 跳过当前最新候选。 */
+export function verificationHistoryOf(
+  repository: Repository,
+  reqId: string,
+  reference: string | 'previous',
+): SessionVerificationView[] {
+  const history = sessionVerificationHistory(repository, reqId)
+  if (reference === 'previous') return history.slice(1, 2)
+  return history.filter((entry) => entry.candidateSha256 === reference)
 }
 
 function sessionDeploymentOf(repository: Repository, reqId: string): SessionDeploymentView | null {

@@ -19,6 +19,7 @@ import {
   buildExecutionTest,
   loadExecutionPage,
   sessionRequirementView,
+  verificationHistoryOf,
   type AnalysisProgressView,
   type SessionRequirementView,
 } from './execution-views.js'
@@ -66,6 +67,10 @@ export class TaskViews {
       }),
       latestInlineReply: latestInlineClarification(repo, requirements, sessionId),
     }
+  }
+
+  verificationHistory(reqId: string, reference: string | 'previous') {
+    return verificationHistoryOf(this.deps.repo, reqId, reference)
   }
 
   taskDetail(reqId: string, taskId: string, planVersion?: number): OperationResult {
