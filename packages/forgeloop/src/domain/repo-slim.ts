@@ -11,6 +11,10 @@ export interface SlimInput {
    * 这类条目的 source 不含文件路径，只能靠 id 与文件 basename 对应。
    */
   readonly entryIds?: ReadonlySet<string>
+  /** 已被系统状态快照覆盖的文件（状态域内容不入需求库）。 */
+  readonly stateCovered?: ReadonlySet<string>
+  /** 迁移后仍需留在仓库的指针文件，例如目录说明。 */
+  readonly pointerPaths?: readonly string[]
 }
 
 export interface SlimEntries {
@@ -28,13 +32,17 @@ export interface SlimPlan extends SlimEntries {
 export function planSlimming(input: SlimInput): SlimPlan {
   const keepSet = new Set(input.keepPaths)
   const entryIds = input.entryIds ?? new Set<string>()
+  const stateCovered = input.stateCovered ?? new Set<string>()
+  const pointerSet = new Set(input.pointerPaths ?? [])
   const deletable: DocCandidate[] = []
   const blocked: DocCandidate[] = []
   const keep: DocCandidate[] = []
   for (const doc of input.docs) {
     if (keepSet.has(doc.path)) keep.push(doc)
+    else if (pointerSet.has(doc.path)) keep.push(doc)
     else if (doc.coveredBy.length > 0) deletable.push(doc)
     else if (entryIds.has(idOfPath(doc.path))) deletable.push(doc)
+    else if (stateCovered.has(doc.path)) deletable.push(doc)
     else blocked.push(doc)
   }
   return { deletable, blocked, keep, executed: false }
@@ -50,7 +58,8 @@ export function renderSlimPlan(plan: SlimPlan): string {
   lines.push(`可删 ${plan.deletable.length} 个；阻塞 ${plan.blocked.length} 个；保留 ${plan.keep.length} 个。`, '')
   lines.push(`## 可删（系统已承载，${plan.deletable.length} 个）`, '')
   for (const doc of plan.deletable) {
-    lines.push(`- \`${doc.path}\`｜承载：${doc.coveredBy.join('、')}`)
+    const by = doc.coveredBy.length > 0 ? doc.coveredBy.join('、') : '状态快照'
+    lines.push(`- \`${doc.path}\`｜承载：${by}`)
   }
   lines.push('', `## 阻塞（系统尚无承载，${plan.blocked.length} 个）`, '')
   for (const doc of plan.blocked) {
