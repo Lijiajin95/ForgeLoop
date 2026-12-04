@@ -137,7 +137,7 @@ describe('runtime integrity scan', () => {
         expect(outcome.candidateContentSha256).toHaveLength(64)
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
@@ -161,7 +161,7 @@ describe('runtime integrity scan', () => {
         expect(outcome.candidateContentSha256).toHaveLength(64)
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

@@ -107,7 +107,9 @@ function requireTestTitle(file: string, title: string, where: string): void {
 
 function findArchitectureKeys(value: unknown, path: string, hits: string[]): void {
   if (Array.isArray(value)) {
-    value.forEach((item, index) => findArchitectureKeys(item, `${path}[${index}]`, hits))
+    value.forEach((item, index) => {
+      findArchitectureKeys(item, `${path}[${index}]`, hits)
+    })
     return
   }
   if (!isRecord(value)) return
@@ -260,34 +262,64 @@ check('invariants-present', invariants.length > 0, 'registry.invariants', '至�
 const machines = list(root['state_machines'], 'registry.state_machines')
 const machineIds = new Set<string>()
 machines.forEach((item, index) => {
+  checkMachine(item, index)
+})
+
+interface MachineShape {
+  readonly where: string
+  readonly entry: Record<string, unknown>
+  readonly states: string[]
+  readonly stateSet: Set<string>
+  readonly initial: string
+  readonly terminal: string[]
+  readonly frozen: string[]
+  readonly rule: unknown
+}
+
+function checkMachine(item: unknown, index: number): void {
   const where = `registry.state_machines[${index}]`
   const entry = record(item, where)
   const id = nonEmpty(entry['id'], `${where}.id`)
-  if (id && machineIds.has(id)) fail(`${where}.id`, `状态机 id 重复：${id}`)
+  if (id !== '' && machineIds.has(id)) fail(`${where}.id`, `状态机 id 重复：${id}`)
   machineIds.add(id)
   nonEmpty(entry['title'], `${where}.title`)
   nonEmpty(entry['module'], `${where}.module`)
-  if (typeof entry['module'] === 'string' && entry['module']) {
+  if (typeof entry['module'] === 'string' && entry['module'] !== '') {
     requireFile(entry['module'], `${where}.module`)
   }
   nonEmpty(entry['enforcement'], `${where}.enforcement`)
+  const shape = machineShape(entry, where, id, index)
+  checkReachability(shape, checkTransitions(shape))
+  const tests = strings(entry['tests'], `${where}.tests`)
+  tests.forEach((file, testIndex) => {
+    if (file) requireFile(file, `${where}.tests[${testIndex}]`)
+  })
+  gateOrNa(entry, where, requireGates(entry['gates'], `${where}.gates`))
+}
+
+function machineShape(
+  entry: Record<string, unknown>,
+  where: string,
+  id: string,
+  index: number,
+): MachineShape {
   const states = strings(entry['states'], `${where}.states`)
   const stateSet = new Set(states.filter(Boolean))
   if (stateSet.size !== states.filter(Boolean).length) {
     fail(`${where}.states`, '状态不能重复')
   }
   const initial = nonEmpty(entry['initial'], `${where}.initial`)
-  if (initial && !stateSet.has(initial))
+  if (initial !== '' && !stateSet.has(initial)) {
     fail(`${where}.initial`, `初始状态不在 states 中：${initial}`)
+  }
   const terminal = strings(entry['terminal'], `${where}.terminal`)
   const frozen = strings(entry['frozen'], `${where}.frozen`)
   for (const state of [...terminal, ...frozen]) {
-    if (state && !stateSet.has(state)) fail(where, `终态/冻结态不在 states 中：${state}`)
+    if (state !== '' && !stateSet.has(state)) fail(where, `终态/冻结态不在 states 中：${state}`)
   }
   for (const state of terminal.filter(Boolean)) {
     if (frozen.includes(state)) fail(where, `状态 ${state} 不能同时是终态与冻结态`)
   }
-
   const rule = entry['transition_rule'] ?? 'explicit'
   check(
     `${id || index}-transition-rule`,
@@ -295,79 +327,98 @@ machines.forEach((item, index) => {
     `${where}.transition_rule`,
     'transition_rule 只能是 explicit 或 complete',
   )
+  return { where, entry, states, stateSet, initial, terminal, frozen, rule }
+}
 
-  const transitions = list(entry['transitions'], `${where}.transitions`)
+function checkTransitions(shape: MachineShape): Set<string> {
+  const transitions = list(shape.entry['transitions'], `${shape.where}.transitions`)
   const edges = new Set<string>()
-  for (const [edgeIndex, edgeValue] of transitions.entries()) {
-    const edgeWhere = `${where}.transitions[${edgeIndex}]`
-    const edge = record(edgeValue, edgeWhere)
-    const from = nonEmpty(edge['from'], `${edgeWhere}.from`)
-    const to = nonEmpty(edge['to'], `${edgeWhere}.to`)
-    if (from && !stateSet.has(from)) fail(edgeWhere, `起点不在 states 中：${from}`)
-    if (to && !stateSet.has(to)) fail(edgeWhere, `终点不在 states 中：${to}`)
-    nonEmpty(edge['via'], `${edgeWhere}.via`)
-    if (from && to) {
-      const key = `${from}->${to}`
-      if (edges.has(key)) fail(edgeWhere, `迁移边重复：${key}`)
-      edges.add(key)
-    }
-    if (terminal.includes(from)) {
-      fail(edgeWhere, `终态 ${from} 不允许有出边（终态不回退）`)
-    }
-    if (frozen.includes(from) && !(rule === 'complete')) {
-      const exceptions = strings(entry['frozen_exceptions'] ?? [], `${where}.frozen_exceptions`)
-      if (!exceptions.includes(to)) {
-        fail(edgeWhere, `冻结态 ${from} 只允许登记在 frozen_exceptions 中的例外边：${to}`)
-      }
-    }
+  transitions.forEach((edgeValue, edgeIndex) => {
+    checkEdge(edgeValue, edgeIndex, shape, edges)
+  })
+  if (shape.rule === 'complete' && transitions.length > 0) {
+    fail(`${shape.where}.transitions`, 'complete 规则不应再逐条列边')
   }
-  if (rule === 'complete' && transitions.length > 0) {
-    fail(`${where}.transitions`, 'complete 规则不应再逐条列边')
+  if (shape.rule === 'explicit' && shape.states.length > 0 && transitions.length === 0) {
+    fail(`${shape.where}.transitions`, 'explicit 规则至少要有一条迁移边')
   }
-  if (rule === 'explicit' && states.length > 0 && transitions.length === 0) {
-    fail(`${where}.transitions`, 'explicit 规则至少要有一条迁移边')
-  }
+  return edges
+}
 
+function checkEdge(
+  edgeValue: unknown,
+  edgeIndex: number,
+  shape: MachineShape,
+  edges: Set<string>,
+): void {
+  const edgeWhere = `${shape.where}.transitions[${edgeIndex}]`
+  const edge = record(edgeValue, edgeWhere)
+  const from = nonEmpty(edge['from'], `${edgeWhere}.from`)
+  const to = nonEmpty(edge['to'], `${edgeWhere}.to`)
+  if (from !== '' && !shape.stateSet.has(from)) fail(edgeWhere, `起点不在 states 中：${from}`)
+  if (to !== '' && !shape.stateSet.has(to)) fail(edgeWhere, `终点不在 states 中：${to}`)
+  nonEmpty(edge['via'], `${edgeWhere}.via`)
+  if (from !== '' && to !== '') {
+    const key = `${from}->${to}`
+    if (edges.has(key)) fail(edgeWhere, `迁移边重复：${key}`)
+    edges.add(key)
+  }
+  if (shape.terminal.includes(from)) {
+    fail(edgeWhere, `终态 ${from} 不允许有出边（终态不回退）`)
+  }
+  if (shape.frozen.includes(from) && shape.rule !== 'complete') {
+    const exceptions = strings(
+      shape.entry['frozen_exceptions'] ?? [],
+      `${shape.where}.frozen_exceptions`,
+    )
+    if (!exceptions.includes(to)) {
+      fail(edgeWhere, `冻结态 ${from} 只允许登记在 frozen_exceptions 中的例外边：${to}`)
+    }
+  }
+}
+
+function checkReachability(shape: MachineShape, edges: ReadonlySet<string>): void {
   // 可达性：从 initial 出发；声明在 unreachable 中的状态必须写理由。
-  const unreachable = list(entry['unreachable'] ?? [], `${where}.unreachable`)
+  const unreachable = list(shape.entry['unreachable'] ?? [], `${shape.where}.unreachable`)
   const unreachableStates = new Set<string>()
   for (const [unreachableIndex, value] of unreachable.entries()) {
-    const unreachableWhere = `${where}.unreachable[${unreachableIndex}]`
-    const item = record(value, unreachableWhere)
-    const state = nonEmpty(item['state'], `${unreachableWhere}.state`)
-    nonEmpty(item['reason'], `${unreachableWhere}.reason`)
-    if (state) unreachableStates.add(state)
+    const unreachableWhere = `${shape.where}.unreachable[${unreachableIndex}]`
+    const entry = record(value, unreachableWhere)
+    const state = nonEmpty(entry['state'], `${unreachableWhere}.state`)
+    nonEmpty(entry['reason'], `${unreachableWhere}.reason`)
+    if (state !== '') unreachableStates.add(state)
   }
-  if (rule === 'explicit' && initial) {
-    const reachable = new Set<string>([initial])
-    let changed = true
-    while (changed) {
-      changed = false
-      for (const key of edges) {
-        const [from, to] = key.split('->')
-        if (from && to && reachable.has(from) && !reachable.has(to)) {
-          reachable.add(to)
-          changed = true
-        }
-      }
-    }
-    for (const state of stateSet) {
+  if (shape.rule === 'explicit' && shape.initial !== '') {
+    const reachable = new Set<string>([shape.initial])
+    propagateReachable(edges, reachable)
+    for (const state of shape.stateSet) {
       if (!reachable.has(state) && !unreachableStates.has(state)) {
-        fail(`${where}.states`, `状态 ${state} 从初始状态不可达，且未登记 unreachable 理由`)
+        fail(`${shape.where}.states`, `状态 ${state} 从初始状态不可达，且未登记 unreachable 理由`)
       }
     }
   }
   for (const state of unreachableStates) {
-    if (!stateSet.has(state)) fail(`${where}.unreachable`, `未登记的状态：${state}`)
-    if (state === initial) fail(`${where}.unreachable`, '初始状态不能标记为不可达')
+    if (!shape.stateSet.has(state)) fail(`${shape.where}.unreachable`, `未登记的状态：${state}`)
+    if (state === shape.initial) fail(`${shape.where}.unreachable`, '初始状态不能标记为不可达')
   }
+}
 
-  const tests = strings(entry['tests'], `${where}.tests`)
-  tests.forEach((file, testIndex) => {
-    if (file) requireFile(file, `${where}.tests[${testIndex}]`)
-  })
-  gateOrNa(entry, where, requireGates(entry['gates'], `${where}.gates`))
-})
+function propagateReachable(edges: ReadonlySet<string>, reachable: Set<string>): void {
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const key of edges) {
+      const parts = key.split('->')
+      const from = parts.at(0)
+      const to = parts.at(1)
+      if (from === undefined || to === undefined) continue
+      if (reachable.has(from) && !reachable.has(to)) {
+        reachable.add(to)
+        changed = true
+      }
+    }
+  }
+}
 check(
   'state-machines-present',
   machines.length > 0,
@@ -397,8 +448,10 @@ scenarios.forEach((item, index) => {
   tests.forEach((file, testIndex) => {
     if (!file) return
     requireFile(file, `${where}.tests[${testIndex}]`)
-    const title = titles[testIndex]
-    if (title) requireTestTitle(file, title, `${where}.tests[${testIndex}]`)
+    const title = titles.at(testIndex)
+    if (title !== undefined && title !== '') {
+      requireTestTitle(file, title, `${where}.tests[${testIndex}]`)
+    }
   })
   gateOrNa(entry, where, requireGates(entry['gates'], `${where}.gates`))
 })
@@ -470,7 +523,7 @@ exemptions.forEach((item, index) => {
 const requirementMachine = machines.find(
   (item) => isRecord(item) && item['id'] === 'requirement-status',
 )
-if (requirementMachine && isRecord(requirementMachine)) {
+if (requirementMachine !== undefined && isRecord(requirementMachine)) {
   const known = new Set(strings(requirementMachine['states'], 'requirement-status.states'))
   const sources = ['packages/forgeloop/src/runtime', 'packages/forgeloop/src/records']
   const literalPattern = /setStatus\(\s*[^,]+,\s*(?:'([^']+)'|"([^"]+)")/g
@@ -479,13 +532,13 @@ if (requirementMachine && isRecord(requirementMachine)) {
   for (const file of listFiles(sources)) {
     const text = fileText(file)
     for (const match of text.matchAll(literalPattern)) {
-      const status = match[1] ?? match[2] ?? ''
+      const status = match.at(1) ?? match.at(2) ?? ''
       if (status && !known.has(status)) {
         fail('requirement-status', `源码 ${file} 写入了未登记的需求状态：${status}`)
       }
     }
     for (const match of text.matchAll(constantPattern)) {
-      const name = match[1] ?? ''
+      const name = match.at(1) ?? ''
       if (name && !constantMap.has(name)) constantMap.set(name, file)
     }
   }
@@ -493,13 +546,14 @@ if (requirementMachine && isRecord(requirementMachine)) {
   const statusSource = fileText('packages/forgeloop/src/domain/status.ts')
   for (const [name, file] of constantMap) {
     const match = new RegExp(`export const ${name} = '([^']+)'`).exec(statusSource)
-    if (!match?.[1]) {
+    const status = match?.[1]
+    if (status === undefined || status === '') {
       fail(
         'requirement-status',
         `源码 ${file} 的 setStatus 常量 ${name} 未在 domain/status.ts 导出`,
       )
-    } else if (!known.has(match[1])) {
-      fail('requirement-status', `源码 ${file} 写入了未登记的需求状态：${match[1]}（${name}）`)
+    } else if (!known.has(status)) {
+      fail('requirement-status', `源码 ${file} 写入了未登记的需求状态：${status}（${name}）`)
     }
   }
   checkCount += 1

@@ -7,9 +7,6 @@ interface ModuleLoader {
 interface Window {
   readonly __ModuleLoader__: ModuleLoader
 }
-declare function require(name: 'react'): typeof import('react')
-declare function require(name: string): unknown
-
 type Translator = (key: string, params?: Readonly<Record<string, string | number>>) => string
 
 interface SimpleViewProps {

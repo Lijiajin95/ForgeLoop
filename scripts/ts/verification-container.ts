@@ -11,6 +11,11 @@ interface VerificationSuite {
   readonly hostPathOption?: string
 }
 
+interface ModelCredentials {
+  readonly env: Record<string, string>
+  readonly hosts: readonly string[]
+}
+
 export const QWEN_TOKEN_PLAN_CN_HOSTS: readonly string[] = [
   'token-plan.cn-beijing.maas.aliyuncs.com',
   'token-plan.maas.qianwenaiapi.com',
@@ -84,6 +89,80 @@ export interface VerificationSettings {
   readonly modelPatch?: string
 }
 
+function isNonEmptyString(value: string | undefined): value is string {
+  return value !== undefined && value !== ''
+}
+
+function rejectHostPathOverride(suite: VerificationSuite, shell: NodeJS.ProcessEnv): void {
+  const option = suite.hostPathOption
+  if (isNonEmptyString(option) && isNonEmptyString(shell[option]?.trim())) {
+    throw new Error(`Docker 验收拒绝宿主路径覆盖 ${option}`)
+  }
+}
+
+function modelPatchHostsOf(shell: NodeJS.ProcessEnv): readonly string[] {
+  return (shell['FORGELOOP_TEST_MODEL_HOSTS'] ?? '')
+    .split(',')
+    .map((host) => host.trim())
+    .filter((host) => host.length > 0)
+}
+
+function modelPatchKeyEnvOf(shell: NodeJS.ProcessEnv): readonly string[] {
+  return (shell['FORGELOOP_TEST_MODEL_KEY_ENV'] ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name))
+}
+
+function applyModelPatch(
+  shell: NodeJS.ProcessEnv,
+  env: Record<string, string>,
+  modelHosts: string[],
+): void {
+  const patchHosts = modelPatchHostsOf(shell)
+  if (patchHosts.length === 0 && modelHosts.length === 0) {
+    throw new Error('仅靠模型补丁提供凭据时需要 FORGELOOP_TEST_MODEL_HOSTS 指明允许的模型域名')
+  }
+  modelHosts.push(...patchHosts)
+  for (const name of modelPatchKeyEnvOf(shell)) {
+    const value = shell[name]?.trim()
+    if (isNonEmptyString(value)) env[name] = value
+  }
+}
+
+function modelCredentials(
+  suite: VerificationSuite,
+  target: VerificationTarget,
+  shell: NodeJS.ProcessEnv,
+  modelPatch: string | undefined,
+): ModelCredentials {
+  const deepseek = shell['FORGELOOP_TEST_DEEPSEEK_API_KEY']?.trim()
+  const qwen =
+    suite.model === 'either'
+      ? shell['FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY']?.trim()
+      : undefined
+  if (!isNonEmptyString(deepseek) && !isNonEmptyString(qwen) && !isNonEmptyString(modelPatch)) {
+    throw new Error(
+      '真实模型验收需要 FORGELOOP_TEST_DEEPSEEK_API_KEY、专用 Qwen 测试凭据或 FORGELOOP_TEST_MODEL_PATCH',
+    )
+  }
+  if (!isNonEmptyString(deepseek) && !isNonEmptyString(modelPatch) && target !== 'real-model-e2e') {
+    throw new Error('此场景使用 Qwen 测试凭据时需要 FORGELOOP_TEST_MODEL_PATCH')
+  }
+  const env: Record<string, string> = {}
+  const hosts: string[] = []
+  if (isNonEmptyString(deepseek)) {
+    env['DEEPSEEK_API_KEY'] = deepseek
+    hosts.push('api.deepseek.com')
+  }
+  if (isNonEmptyString(qwen)) {
+    env['QWEN_TOKEN_PLAN_CN_API_KEY'] = qwen
+    hosts.push(...QWEN_TOKEN_PLAN_CN_HOSTS)
+  }
+  if (isNonEmptyString(modelPatch)) applyModelPatch(shell, env, hosts)
+  return { env, hosts }
+}
+
 export function verificationSettings(
   target: VerificationTarget,
   shell: NodeJS.ProcessEnv,
@@ -92,65 +171,27 @@ export function verificationSettings(
     throw new Error('M0 容器验收只使用合成数据，禁止读取生产记录和制品')
   }
   const suite: VerificationSuite = VERIFICATION_TARGETS[target]
-  if (suite.hostPathOption && shell[suite.hostPathOption]?.trim()) {
-    throw new Error(`Docker 验收拒绝宿主路径覆盖 ${suite.hostPathOption}`)
-  }
-  const env: Record<string, string> = {}
-  const modelHosts: string[] = []
-  const candidate = suite.candidate ? shell['FORGELOOP_CANDIDATE_TARBALL']?.trim() : undefined
+  rejectHostPathOverride(suite, shell)
+  const candidate =
+    suite.candidate === true ? shell['FORGELOOP_CANDIDATE_TARBALL']?.trim() : undefined
   const modelPatch =
     suite.model === 'either' ? shell['FORGELOOP_TEST_MODEL_PATCH']?.trim() : undefined
-  const modelPatchHosts = (shell['FORGELOOP_TEST_MODEL_HOSTS'] ?? '')
-    .split(',')
-    .map((host) => host.trim())
-    .filter((host) => host.length > 0)
-  const modelPatchKeyEnv = (shell['FORGELOOP_TEST_MODEL_KEY_ENV'] ?? '')
-    .split(',')
-    .map((name) => name.trim())
-    .filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name))
-  if (suite.enable) env[suite.enable] = '1'
+  const env: Record<string, string> = {}
+  const enable = suite.enable
+  if (isNonEmptyString(enable)) env[enable] = '1'
   for (const name of suite.options ?? []) {
     const value = shell[name]
     if (value !== undefined) env[name] = value
   }
-  if (suite.model !== 'none') {
-    const deepseek = shell['FORGELOOP_TEST_DEEPSEEK_API_KEY']?.trim()
-    const qwen =
-      suite.model === 'either'
-        ? shell['FORGELOOP_TEST_QWEN_TOKEN_PLAN_CN_API_KEY']?.trim()
-        : undefined
-    if (!deepseek && !qwen && !modelPatch) {
-      throw new Error(
-        '真实模型验收需要 FORGELOOP_TEST_DEEPSEEK_API_KEY、专用 Qwen 测试凭据或 FORGELOOP_TEST_MODEL_PATCH',
-      )
-    }
-    if (!deepseek && !modelPatch && target !== 'real-model-e2e') {
-      throw new Error('此场景使用 Qwen 测试凭据时需要 FORGELOOP_TEST_MODEL_PATCH')
-    }
-    if (deepseek) {
-      env['DEEPSEEK_API_KEY'] = deepseek
-      modelHosts.push('api.deepseek.com')
-    }
-    if (qwen) {
-      env['QWEN_TOKEN_PLAN_CN_API_KEY'] = qwen
-      modelHosts.push(...QWEN_TOKEN_PLAN_CN_HOSTS)
-    }
-    if (modelPatch) {
-      if (modelPatchHosts.length === 0 && modelHosts.length === 0) {
-        throw new Error('仅靠模型补丁提供凭据时需要 FORGELOOP_TEST_MODEL_HOSTS 指明允许的模型域名')
-      }
-      modelHosts.push(...modelPatchHosts)
-      for (const name of modelPatchKeyEnv) {
-        const value = shell[name]?.trim()
-        if (value) env[name] = value
-      }
-    }
-  }
+  const credentials: ModelCredentials =
+    suite.model === 'none'
+      ? { env: {}, hosts: [] }
+      : modelCredentials(suite, target, shell, modelPatch)
   return {
-    env,
-    modelHosts,
-    ...(candidate ? { candidate } : {}),
-    ...(modelPatch ? { modelPatch } : {}),
+    env: { ...env, ...credentials.env },
+    modelHosts: credentials.hosts,
+    ...(isNonEmptyString(candidate) ? { candidate } : {}),
+    ...(isNonEmptyString(modelPatch) ? { modelPatch } : {}),
   }
 }
 
@@ -173,19 +214,24 @@ export function requireVerificationContainer(): void {
   }
 }
 
+function packedCandidate(dist: string): string | undefined {
+  if (!existsSync(dist)) return undefined
+  const packed = readdirSync(dist)
+    .filter((name) => /^forgeloop-dsh-.*\.tgz$/.test(name))
+    .sort()
+    .at(-1)
+  return packed === undefined ? undefined : join(dist, packed)
+}
+
 export function verificationCandidate(root: string): { path: string; sha256: string } {
   const input = process.env['FORGELOOP_CANDIDATE_TARBALL']?.trim()
   const dist = join(root, 'packages', 'forgeloop', 'dist')
-  const packed = existsSync(dist)
-    ? readdirSync(dist)
-        .filter((name) => /^forgeloop-dsh-.*\.tgz$/.test(name))
-        .sort()
-        .at(-1)
-    : undefined
-  const path = input ? resolve(root, input) : packed ? join(dist, packed) : ''
-  if (!path || !existsSync(path)) throw new Error('容器内没有可验证的候选 tarball')
+  const path = isNonEmptyString(input) ? resolve(root, input) : packedCandidate(dist)
+  if (path === undefined || !existsSync(path)) throw new Error('容器内没有可验证的候选 tarball')
   const sha256 = createHash('sha256').update(readFileSync(path)).digest('hex')
   const expected = process.env['FORGELOOP_CANDIDATE_SHA256']
-  if (expected && expected !== sha256) throw new Error('容器内候选 tarball 摘要与本轮输入不一致')
+  if (isNonEmptyString(expected) && expected !== sha256) {
+    throw new Error('容器内候选 tarball 摘要与本轮输入不一致')
+  }
   return { path, sha256 }
 }

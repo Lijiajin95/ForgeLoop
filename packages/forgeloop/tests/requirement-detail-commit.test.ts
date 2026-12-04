@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
+import { recordOf, requireValue, stringFieldOf } from './support/runtime.js'
 
 /**
  * 需求详情的受控提交证据包含只读 commitMessage：
@@ -12,21 +13,8 @@ import { resolveConfig } from '../src/config.js'
  * - 详情结构不新增批准、推进或验收动作。
  */
 
-interface CommitEvidenceView {
-  readonly commitSha: string
-  readonly commitMessage: string
-  readonly files: readonly string[]
-  readonly committedAt: string
-}
-
-interface RequirementDetailView {
-  readonly commit: CommitEvidenceView | null
-  readonly latestPlan: unknown
-  readonly artifacts: unknown[]
-}
-
 /** 详情不提供任何写动作；这些顶层字段名一旦出现即视为契约回归。 */
-const ACTION_FIELDS = [
+const ACTION_FIELDS = requireValue([
   'actions',
   'approve',
   'advance',
@@ -38,7 +26,7 @@ const ACTION_FIELDS = [
   'build',
   'deploy',
   'requeue',
-] as const
+])
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -64,13 +52,13 @@ function makeRuntime(): ForgeLoopRuntime {
 function submitRequirement(): string {
   const submitted = runtime.submit({ text: '需求详情提交信息', by: 'owner', source: 'test' })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
-function detail(reqId: string): RequirementDetailView {
+function detail(reqId: string): Record<string, unknown> {
   const result = runtime.requirementDetail(reqId)
   expect(result.ok, result.message).toBe(true)
-  return result.data as RequirementDetailView
+  return recordOf(result.data)
 }
 
 function recordCommit(
@@ -100,7 +88,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('requirement detail commit message', () => {
@@ -112,7 +100,7 @@ describe('requirement detail commit message', () => {
 
     const view = detail(reqId)
 
-    expect(view.commit).toEqual({
+    expect(view['commit']).toEqual({
       commitSha: 'newest1',
       commitMessage: 'feat: 最近一次受控提交',
       files: ['packages/forgeloop/src/newest1.ts'],
@@ -125,20 +113,20 @@ describe('requirement detail commit message', () => {
 
     const view = detail(reqId)
 
-    expect(view.commit).toBeNull()
-    expect(view.latestPlan).toBeNull()
-    expect(view.artifacts).toEqual([])
+    expect(view['commit']).toBeNull()
+    expect(view['latestPlan']).toBeNull()
+    expect(view['artifacts']).toEqual([])
   })
 
   it('exposes commitMessage as read-only evidence without approval, advance or acceptance actions', () => {
     const reqId = submitRequirement()
     recordCommit(reqId, 'abc1234', 'feat: 受控提交', '2026-10-31T02:00:00.000Z')
 
-    const view = detail(reqId) as unknown as Record<string, unknown>
+    const view = detail(reqId)
 
     for (const field of ACTION_FIELDS) expect(view).not.toHaveProperty(field)
     expect(view).not.toHaveProperty('actions')
-    expect(Object.keys(view['commit'] as object).sort()).toEqual([
+    expect(Object.keys(recordOf(view['commit'])).sort()).toEqual([
       'commitMessage',
       'commitSha',
       'committedAt',

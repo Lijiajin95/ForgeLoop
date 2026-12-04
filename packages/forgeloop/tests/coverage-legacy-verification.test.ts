@@ -7,6 +7,22 @@ import { resolveConfig } from '../src/config.js'
 import type { ForgeLoopConfig } from '../src/config.js'
 import type { VerificationPlan } from '../src/domain/verification.js'
 import type { VerificationCheckRecord } from '../src/runtime/verification-checks.js'
+import { VerificationCheckRegistry } from '../src/runtime/verification-checks.js'
+import { runFormalTest } from '../src/runtime/formal-test.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
+import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
+import type { VerificationRecord } from '../src/records/rows.js'
+import {
+  arrayFieldOf,
+  asyncResult,
+  numberFieldOf,
+  parseJsonRecord,
+  recordOf,
+  recordFieldOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.js'
 
 const state = vi.hoisted(() => ({
   addCode: 0,
@@ -48,7 +64,7 @@ vi.mock('../src/runtime/workspace.js', () => ({
 let root = ''
 let config: ForgeLoopConfig
 let verification: LegacyVerification
-let recorded: unknown[]
+let recorded: VerificationRecord[]
 let failureRounds: unknown[]
 let snapshot: {
   runs: readonly VerificationCheckRecord[]
@@ -102,8 +118,10 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     formalTestTimeoutSeconds: 10,
     worktreePrepareCommand: [...prepareCommand],
   })
-  const repo = {
-    recordVerification: (value: unknown) => recorded.push(value),
+  const repo = Object.assign(new Repository(Database.open(':memory:')), {
+    recordVerification: (value: VerificationRecord): void => {
+      recorded.push(value)
+    },
     recordFailureRound: (value: unknown) => failureRounds.push(value),
     verifications: {
       beginPreparation: () => undefined,
@@ -117,40 +135,84 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
         previousAttemptId: current > 1 ? `verification-v1-${'c'.repeat(12)}-a${current - 1}` : '',
       }
     },
-  }
+  })
+  const checks = Object.assign(
+    new VerificationCheckRegistry({
+      ctx: {},
+      config,
+      formalTest: runFormalTest,
+      now: () => '2026-11-03T10:00:00.000Z',
+    }),
+    {
+      activate: () => ({ token: 'token-1', release: () => undefined }),
+      snapshot: () => snapshot,
+      materialsDigest: () => '',
+      executeControls: () =>
+        asyncResult(() => ({
+          results: [
+            {
+              label: 'check-1',
+              patch: 'verification/controls/fault.patch',
+              controlDir: join(root, 'control'),
+              applied: true,
+              exitCode: 1,
+              timedOut: false,
+              aborted: false,
+              durationMs: 1,
+              output: 'target rule broken',
+              logPath: join(root, 'control.log'),
+              logSha256: 'sha',
+              issue: '',
+            },
+          ],
+          issues: [],
+        })),
+    },
+  )
   return new LegacyVerification({
     config,
-    repo: repo as never,
+    repo,
     now: () => '2026-11-03T10:00:00.000Z',
     charge: () => undefined,
     openAgent: () => {
       throw new Error('not used')
     },
-    checks: {
-      activate: () => ({ token: 'token-1', release: () => undefined }),
-      snapshot: () => snapshot,
-      materialsDigest: () => '',
-      executeControls: async () => ({
-        results: [
-          {
-            label: 'check-1',
-            patch: 'verification/controls/fault.patch',
-            controlDir: join(root, 'control'),
-            applied: true,
-            exitCode: 1,
-            timedOut: false,
-            aborted: false,
-            durationMs: 1,
-            output: 'target rule broken',
-            logPath: join(root, 'control.log'),
-            logSha256: 'sha',
-            issue: '',
-          },
-        ],
-        issues: [],
-      }),
-    } as never,
+    checks,
   })
+}
+
+function requirementRecord(): Requirement {
+  return {
+    reqId: 'req-1',
+    project: 'demo',
+    status: 'specified',
+    blockedReason: '',
+    versions: [
+      {
+        version: 1,
+        text: '实现改动',
+        createdAt: '2026-11-03T10:00:00.000Z',
+        revisedBy: 'owner',
+        source: 'test',
+      },
+    ],
+    submittedBy: 'owner',
+    source: 'test',
+  }
+}
+
+function analysisRecord(): RequirementAnalysis {
+  return {
+    analysisVersion: 1,
+    requirementVersion: 1,
+    goal: '完成改动',
+    scenarios: ['完成改动'],
+    acceptanceCriteria: ['改动可见'],
+    businessRules: [],
+    exceptions: [],
+    clarifications: [],
+    createdAt: '2026-11-03T10:00:00.000Z',
+  }
 }
 
 function verify(planOverride?: VerificationPlan) {
@@ -158,13 +220,8 @@ function verify(planOverride?: VerificationPlan) {
   writeFileSync(diffPath, 'diff --git a/a.ts b/a.ts\n', 'utf8')
   return verification.verifyCandidate({
     reqId: 'req-1',
-    requirement: { reqId: 'req-1', versions: [{ version: 1, text: '实现改动' }] } as never,
-    analysis: {
-      scenarios: ['完成改动'],
-      acceptanceCriteria: ['改动可见'],
-      businessRules: [],
-      exceptions: [],
-    } as never,
+    requirement: requirementRecord(),
+    analysis: analysisRecord(),
     plan: {
       taskPlanId: 'plan-1',
       requirementId: 'req-1',
@@ -233,7 +290,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('legacy verification failure paths', () => {
@@ -288,13 +345,13 @@ describe('legacy verification failure paths', () => {
       verdict: 'block',
     })
     expect(failureRounds).toHaveLength(1)
-    const report = JSON.parse(readFileSync(outcome.verification!.reportPath, 'utf8')) as {
-      attemptId: string
-      attemptNumber: number
-    }
-    expect(report.attemptNumber).toBe(1)
-    expect(report.attemptId).toContain('a1')
-    expect(existsSync(outcome.verification!.reportPath)).toBe(true)
+    const report = parseJsonRecord(
+      readFileSync(requireValue(outcome.verification).reportPath, 'utf8'),
+      '验证报告',
+    )
+    expect(numberFieldOf(report, 'attemptNumber')).toBe(1)
+    expect(stringFieldOf(report, 'attemptId')).toContain('a1')
+    expect(existsSync(requireValue(outcome.verification).reportPath)).toBe(true)
   })
 
   it('records the attempt when the verification snapshot was lost', async () => {
@@ -331,11 +388,13 @@ describe('legacy verification failure paths', () => {
       failureKind: 'test_error',
     })
     expect(recorded).toHaveLength(1)
-    const report = JSON.parse(readFileSync(outcome.verification!.reportPath, 'utf8')) as {
-      commands: Array<{ label: string; aborted: boolean; logPath: string }>
-    }
-    expect(report.commands[0]).toMatchObject({ label: 'check-1', aborted: true })
-    expect(report.commands[0]?.logPath).toContain('check-1.log')
+    const report = parseJsonRecord(
+      readFileSync(requireValue(outcome.verification).reportPath, 'utf8'),
+      '验证报告',
+    )
+    const command = recordOf(requireValue(arrayFieldOf(report, 'commands')[0]))
+    expect(command).toMatchObject({ label: 'check-1', aborted: true })
+    expect(stringFieldOf(command, 'logPath')).toContain('check-1.log')
   })
 
   it('prepares execution commands after the candidate is fixed', async () => {
@@ -373,10 +432,14 @@ describe('legacy verification failure paths', () => {
     const outcome = await verify(design)
     expect(outcome.state).toBe('block')
     expect(responses).toHaveLength(1)
-    const report = JSON.parse(readFileSync(outcome.verification!.reportPath, 'utf8')) as {
-      verificationPlan: { scenarios: Array<{ checks: Array<{ label: string }> }> }
-    }
-    expect(report.verificationPlan.scenarios[0]?.checks[0]?.label).toBe('prepared-check')
+    const report = parseJsonRecord(
+      readFileSync(requireValue(outcome.verification).reportPath, 'utf8'),
+      '验证报告',
+    )
+    const verificationPlanRecord = recordFieldOf(report, 'verificationPlan')
+    const scenario = recordOf(requireValue(arrayFieldOf(verificationPlanRecord, 'scenarios')[0]))
+    const check = recordOf(requireValue(arrayFieldOf(scenario, 'checks')[0]))
+    expect(stringFieldOf(check, 'label')).toBe('prepared-check')
     expect(recorded).toHaveLength(1)
   })
 
@@ -388,32 +451,24 @@ describe('legacy verification failure paths', () => {
     }
     const first = await verify()
     expect(first.verification?.attemptNumber).toBe(1)
-    const firstPath = first.verification!.reportPath
+    const firstPath = requireValue(first.verification).reportPath
     expect(existsSync(firstPath)).toBe(true)
 
     snapshot = { runs: [runRecord()], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
     const second = await verify()
     expect(second.verification?.attemptNumber).toBe(2)
-    const secondPath = second.verification!.reportPath
+    const secondPath = requireValue(second.verification).reportPath
     expect(secondPath).not.toBe(firstPath)
     expect(existsSync(secondPath)).toBe(true)
     expect(recorded).toHaveLength(2)
-    expect(recorded.map((item) => (item as { attemptNumber: number }).attemptNumber)).toEqual([
-      1, 2,
-    ])
-    const firstReport = JSON.parse(readFileSync(firstPath, 'utf8')) as {
-      attemptNumber: number
-      previousAttemptId: string
-      commands: Array<{ logPath: string }>
-    }
-    const secondReport = JSON.parse(readFileSync(secondPath, 'utf8')) as {
-      attemptNumber: number
-      previousAttemptId: string
-    }
-    expect(firstReport.attemptNumber).toBe(1)
-    expect(secondReport.attemptNumber).toBe(2)
-    expect(secondReport.previousAttemptId).toContain('a1')
-    expect(firstReport.commands[0]?.logPath).toContain('check-1.log')
+    expect(recorded.map((item) => item.attemptNumber)).toEqual([1, 2])
+    const firstReport = parseJsonRecord(readFileSync(firstPath, 'utf8'), '第一次验证报告')
+    const secondReport = parseJsonRecord(readFileSync(secondPath, 'utf8'), '第二次验证报告')
+    expect(numberFieldOf(firstReport, 'attemptNumber')).toBe(1)
+    expect(numberFieldOf(secondReport, 'attemptNumber')).toBe(2)
+    expect(stringFieldOf(secondReport, 'previousAttemptId')).toContain('a1')
+    const firstCommand = recordOf(requireValue(arrayFieldOf(firstReport, 'commands')[0]))
+    expect(stringFieldOf(firstCommand, 'logPath')).toContain('check-1.log')
   })
 
   it('records a block when the candidate commit changed during verification', async () => {

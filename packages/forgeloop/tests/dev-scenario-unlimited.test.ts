@@ -22,6 +22,15 @@ import {
   structuredVerificationOf,
   structuredReviewOf,
 } from './spec-fixture.js'
+import { requireValue } from './support/runtime.js'
+import {
+  arrayFieldOf,
+  isRecord,
+  recordFieldOf,
+  recordOf,
+  stringFieldOf,
+} from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 研发场景下的真实执行链路：产品、验证与业务回合用脚本化房间，
@@ -129,6 +138,67 @@ interface DevTurn {
   readonly outcome: 'completed' | 'cancelled'
 }
 
+interface ScriptedSession {
+  readonly seq: number
+  readonly inheritedEventCount: number
+  snapshotEvents(fromSeq: number, toSeqExclusive: number): Array<Record<string, unknown>>
+}
+
+interface ScriptedAgent {
+  readonly session: ScriptedSession
+  followup(message: {
+    id?: string
+    role?: string
+    content?: readonly { type?: string; text?: string }[]
+  }): void
+  whenIdle(): Promise<void>
+  cancel(): void
+}
+
+function assistantTextOf(events: readonly Record<string, unknown>[]): string {
+  return events
+    .filter((event) => event['type'] === 'assistant/message')
+    .map((event) => {
+      const data = recordOf(event['data'])
+      const message = recordFieldOf(data, 'message')
+      return arrayFieldOf(message, 'content')
+        .map((part) => stringFieldOf(part, 'text'))
+        .join('')
+    })
+    .join('\n')
+}
+
+function turnEndReasonOf(events: readonly Record<string, unknown>[]): string {
+  const end = [...events].reverse().find((event) => event['type'] === 'turn/end')
+  if (end === undefined) return ''
+  const reason = recordOf(end['data'])['reason']
+  if (!isRecord(reason)) return ''
+  const kind = reason['kind']
+  return typeof kind === 'string' ? kind : ''
+}
+
+function turnStatusOf(
+  timedOut: boolean,
+  aborted: boolean,
+  reason: string,
+  text: string,
+): AgentRunResult['status'] {
+  if (timedOut) return 'timeout'
+  if (aborted) return 'aborted'
+  return reason === 'completed' && text !== '' ? 'completed' : 'error'
+}
+
+function turnFailureReasonOf(
+  status: AgentRunResult['status'],
+  timeoutMs: number | undefined,
+): string {
+  if (status === 'timeout') {
+    return `Agent 回合超过 ${Math.round((timeoutMs ?? 0) / 1000)} 秒上限，已取消`
+  }
+  if (status === 'aborted') return 'Agent 回合因停止请求被取消；回合未正常完成'
+  return ''
+}
+
 /** 脚本化宿主：研发回合按固定延迟产出事件与文件改动，取消时立即收口。 */
 function devHost(options: {
   planDelayMs: number
@@ -140,101 +210,104 @@ function devHost(options: {
   let taskAttempts = 0
   const ctx = {
     agents: {
-      create: async (createOptions: Record<string, unknown>) => {
-        const cwd = String((createOptions['meta'] as { cwd?: string } | undefined)?.cwd ?? '')
-        const events: Array<Record<string, unknown>> = []
-        let settle: (() => void) | undefined
-        let finished = true
-        let timer: NodeJS.Timeout | undefined
-        let startedAt = 0
-        let current: DevTurn | undefined
+      create: (createOptions: Record<string, unknown>) =>
+        asyncResult(() => {
+          const cwd = stringFieldOf(recordOf(createOptions['meta']), 'cwd')
+          const events: Array<Record<string, unknown>> = []
+          let settle: (() => void) | undefined
+          let finished = true
+          let timer: NodeJS.Timeout | undefined
+          let startedAt = 0
+          let current: DevTurn | undefined
 
-        const finish = (outcome: 'completed' | 'cancelled'): void => {
-          if (!current) return
-          finished = true
-          turns.push({ ...current, elapsedMs: Date.now() - startedAt, outcome })
-          current = undefined
-          settle?.()
-        }
+          const finish = (outcome: 'completed' | 'cancelled'): void => {
+            if (!current) return
+            finished = true
+            turns.push({ ...current, elapsedMs: Date.now() - startedAt, outcome })
+            current = undefined
+            settle?.()
+          }
 
-        const agent = {
-          session: {
-            get seq() {
-              return events.length
-            },
-            inheritedEventCount: 0,
-            snapshotEvents: (fromSeq: number, toSeqExclusive: number) =>
-              events.slice(fromSeq, toSeqExclusive),
-          },
-          followup: (message: { content?: readonly { type?: string; text?: string }[] }) => {
-            const prompt = (message.content ?? []).map((part) => part.text ?? '').join('')
-            const plan = prompt.includes('技术方案与研发任务拆解')
-            const summary = prompt.includes('本次研发会话即将结束')
-            const taskId = /当前任务：(.+)/.exec(prompt)?.[1]?.trim() ?? 'a'
-            // 尝试次数在回合开始时计，超时取消也算一次尝试。
-            const attempt = plan || summary ? 0 : (taskAttempts += 1)
-            current = {
-              prompt,
-              kind: plan ? 'plan' : summary ? 'summary' : 'task',
-              taskId,
-              elapsedMs: 0,
-              outcome: 'completed',
-            }
-            startedAt = Date.now()
-            finished = false
-            timer = setTimeout(
-              () => {
-                if (finished) return
-                if (plan) {
-                  events.push(
-                    event('assistant/message', {
-                      message: { content: [{ type: 'text', text: options.plan ?? PLAN }] },
-                    }),
-                  )
-                } else if (!summary) {
-                  // 只读任务按类型不改文件，模拟真实模型“只核对、不落盘”的回合。
-                  const readOnlyTask = prompt.includes('类型：验证任务')
-                  const changed = !readOnlyTask && attempt > options.noChangeAttempts
-                  if (changed) {
-                    mkdirSync(join(cwd, 'docs'), { recursive: true })
-                    writeFileSync(join(cwd, `docs/${taskId}.md`), `content ${attempt}\n`)
-                  }
-                  events.push(
-                    event('assistant/message', {
-                      message: { content: [{ type: 'text', text: changed ? 'done' : '没有改动' }] },
-                    }),
-                  )
-                } else {
-                  events.push(
-                    event('assistant/message', {
-                      message: { content: [{ type: 'text', text: '本次会话完成 A 与 B。' }] },
-                    }),
-                  )
-                }
-                events.push(event('turn/end', { reason: { kind: 'completed' } }))
-                finish('completed')
+          const agent = {
+            session: {
+              get seq() {
+                return events.length
               },
-              plan ? options.planDelayMs : options.turnDelayMs,
-            )
-            timer.unref?.()
-          },
-          whenIdle: () => {
-            if (finished) return Promise.resolve()
-            return new Promise<void>((resolve) => {
-              settle = resolve
-            })
-          },
-          cancel: () => {
-            if (timer) clearTimeout(timer)
-            if (finished) return
-            events.push(event('turn/end', { reason: { kind: 'aborted' } }))
-            finish('cancelled')
-          },
-        }
-        return { agent, dispose: async () => undefined }
-      },
+              inheritedEventCount: 0,
+              snapshotEvents: (fromSeq: number, toSeqExclusive: number) =>
+                events.slice(fromSeq, toSeqExclusive),
+            },
+            followup: (message: { content?: readonly { type?: string; text?: string }[] }) => {
+              const prompt = (message.content ?? []).map((part) => part.text ?? '').join('')
+              const plan = prompt.includes('技术方案与研发任务拆解')
+              const summary = prompt.includes('本次研发会话即将结束')
+              const taskId = /当前任务：(.+)/.exec(prompt)?.[1]?.trim() ?? 'a'
+              // 尝试次数在回合开始时计，超时取消也算一次尝试。
+              const attempt = plan || summary ? 0 : (taskAttempts += 1)
+              current = {
+                prompt,
+                kind: plan ? 'plan' : summary ? 'summary' : 'task',
+                taskId,
+                elapsedMs: 0,
+                outcome: 'completed',
+              }
+              startedAt = Date.now()
+              finished = false
+              timer = setTimeout(
+                () => {
+                  if (finished) return
+                  if (plan) {
+                    events.push(
+                      event('assistant/message', {
+                        message: { content: [{ type: 'text', text: options.plan ?? PLAN }] },
+                      }),
+                    )
+                  } else if (!summary) {
+                    // 只读任务按类型不改文件，模拟真实模型“只核对、不落盘”的回合。
+                    const readOnlyTask = prompt.includes('类型：验证任务')
+                    const changed = !readOnlyTask && attempt > options.noChangeAttempts
+                    if (changed) {
+                      mkdirSync(join(cwd, 'docs'), { recursive: true })
+                      writeFileSync(join(cwd, `docs/${taskId}.md`), `content ${attempt}\n`)
+                    }
+                    events.push(
+                      event('assistant/message', {
+                        message: {
+                          content: [{ type: 'text', text: changed ? 'done' : '没有改动' }],
+                        },
+                      }),
+                    )
+                  } else {
+                    events.push(
+                      event('assistant/message', {
+                        message: { content: [{ type: 'text', text: '本次会话完成 A 与 B。' }] },
+                      }),
+                    )
+                  }
+                  events.push(event('turn/end', { reason: { kind: 'completed' } }))
+                  finish('completed')
+                },
+                plan ? options.planDelayMs : options.turnDelayMs,
+              )
+              timer.unref()
+            },
+            whenIdle: () => {
+              if (finished) return Promise.resolve()
+              return new Promise<void>((resolve) => {
+                settle = resolve
+              })
+            },
+            cancel: () => {
+              if (timer) clearTimeout(timer)
+              if (finished) return
+              events.push(event('turn/end', { reason: { kind: 'aborted' } }))
+              finish('cancelled')
+            },
+          }
+          return { agent, dispose: () => asyncResult(() => undefined) }
+        }),
     },
-    agentPresets: { mount: async () => undefined },
+    agentPresets: { mount: () => asyncResult(() => undefined) },
     tools: { schemas: () => [] },
     agentDefaultModel: { currentSelection: () => ({ provider: 'fake', model: 'fake' }) },
   }
@@ -248,15 +321,15 @@ function nativeDevRunner(host: ReturnType<typeof devHost>): {
   resume(request: AgentResumeRequest): Promise<AgentSession>
 } {
   const sessionFor = (request: AgentOpenRequest | AgentResumeRequest): AgentSession => {
-    let agent: Record<string, unknown> | undefined
+    let agent: ScriptedAgent | undefined
     return {
       sessionId: request.sessionId ?? 'session-fl-dev-scenario',
       async send(turn: AgentTurnRequest): Promise<AgentRunResult> {
         if (!agent) {
-          const handle = (await host.ctx.agents.create({
+          const handle = await host.ctx.agents.create({
             sessionId: request.sessionId,
             meta: { cwd: request.cwd },
-          })) as { agent: Record<string, unknown> }
+          })
           agent = handle.agent
         }
         const target = agent
@@ -266,63 +339,42 @@ function nativeDevRunner(host: ReturnType<typeof devHost>): {
           (turn.timeoutMs ?? -1) > 0
             ? setTimeout(() => {
                 timedOut = true
-                ;(target['cancel'] as () => void)()
+                target.cancel()
               }, turn.timeoutMs)
             : undefined
         const onAbort = (): void => {
           aborted = true
-          ;(target['cancel'] as () => void)()
+          target.cancel()
         }
         turn.signal?.addEventListener('abort', onAbort, { once: true })
         try {
-          ;(target['followup'] as (message: unknown) => void)({
+          target.followup({
             id: 'test-turn',
             role: 'user',
             content: [{ type: 'text', text: turn.prompt }],
           })
-          await (target['whenIdle'] as () => Promise<void>)()
+          await target.whenIdle()
         } finally {
           if (timer) clearTimeout(timer)
           turn.signal?.removeEventListener('abort', onAbort)
         }
-        const session = target['session'] as {
-          seq: number
-          snapshotEvents(from: number, to: number): Array<Record<string, unknown>>
-        }
-        const events = session.snapshotEvents(0, session.seq)
-        const text = events
-          .filter((event) => event['type'] === 'assistant/message')
-          .map((event) => {
-            const data = event['data'] as { message?: { content?: Array<{ text?: string }> } }
-            return (data.message?.content ?? []).map((part) => part.text ?? '').join('')
-          })
-          .join('\n')
-        const end = [...events].reverse().find((event) => event['type'] === 'turn/end')
-        const reason = (end?.['data'] as { reason?: { kind?: string } } | undefined)?.reason?.kind
-        const status = timedOut
-          ? 'timeout'
-          : aborted
-            ? 'aborted'
-            : reason === 'completed' && text
-              ? 'completed'
-              : 'error'
+        const events = target.session.snapshotEvents(0, target.session.seq)
+        const text = assistantTextOf(events)
+        const status = turnStatusOf(timedOut, aborted, turnEndReasonOf(events), text)
         return {
           status,
           text,
           sessionId: request.sessionId ?? 'session-fl-dev-scenario',
-          reason:
-            status === 'timeout'
-              ? `Agent 回合超过 ${Math.round((turn.timeoutMs ?? 0) / 1000)} 秒上限，已取消`
-              : status === 'aborted'
-                ? 'Agent 回合因停止请求被取消；回合未正常完成'
-                : '',
+          reason: turnFailureReasonOf(status, turn.timeoutMs),
           transcriptPath: turn.transcriptPath,
           durationMs: 0,
           toolCalls: [],
         }
       },
-      async close() {
-        // 脚本化宿主不持有额外资源。
+      close() {
+        return asyncResult(() => {
+          // 脚本化宿主不持有额外资源。
+        })
       },
     }
   }
@@ -340,8 +392,8 @@ function nativeDevRunner(host: ReturnType<typeof devHost>): {
         ...(request.signal === undefined ? {} : { signal: request.signal }),
       })
     },
-    open: async (request) => sessionFor(request),
-    resume: async (request) => sessionFor(request),
+    open: (request) => asyncResult(() => sessionFor(request)),
+    resume: (request) => asyncResult(() => sessionFor(request)),
   }
 }
 
@@ -364,7 +416,9 @@ function otherRoles(runtimeOf: () => ForgeLoopRuntime): AgentLike {
     if (turn.prompt.includes('现在只依据需求说明')) return reply({ role }, VERIFICATION_PLAN)
     if (turn.prompt.includes('你必须使用工具')) {
       const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
-      const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) => match[1]!.trim())
+      const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) =>
+        requireValue(match[1]).trim(),
+      )
       for (const label of labels) {
         const outcome = await runtimeOf().runVerificationCheck(reqId, label)
         if (!outcome.ok) throw new Error(outcome.text)
@@ -389,16 +443,20 @@ function otherRoles(runtimeOf: () => ForgeLoopRuntime): AgentLike {
         request.role,
       )
     },
-    async open(request: AgentOpenRequest) {
-      return {
-        sessionId: `session-${request.role}`,
-        async send(turn) {
-          return await answer(turn, request.role)
-        },
-        async close() {
-          // 脚本化会话没有需要收口的宿主资源。
-        },
-      }
+    open(request: AgentOpenRequest) {
+      return asyncResult(() => {
+        return {
+          sessionId: `session-${request.role}`,
+          async send(turn) {
+            return await answer(turn, request.role)
+          },
+          close() {
+            return asyncResult(() => {
+              // 脚本化会话没有需要收口的宿主资源。
+            })
+          },
+        }
+      })
     },
   }
 }
@@ -406,17 +464,19 @@ function otherRoles(runtimeOf: () => ForgeLoopRuntime): AgentLike {
 let project = ''
 let runtime: ForgeLoopRuntime | undefined
 
-async function makeProject(): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-dev-scenario-'))
-  const git = (args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
-  await git(['init', '-q'])
-  await git(['config', 'user.email', 'test@example.com'])
-  await git(['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
-  writeFileSync(join(dir, 'README.md'), 'fixture\n')
-  await git(['add', '-A'])
-  await git(['commit', '-qm', 'base'])
-  return dir
+function makeProject(): Promise<string> {
+  return asyncResult(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-dev-scenario-'))
+    const git = (args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+    git(['init', '-q'])
+    git(['config', 'user.email', 'test@example.com'])
+    git(['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
+    writeFileSync(join(dir, 'README.md'), 'fixture\n')
+    git(['add', '-A'])
+    git(['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 function makeRuntime(
@@ -443,10 +503,13 @@ function makeRuntime(
   )
   const real = nativeDevRunner(host)
   const holder: { current?: ForgeLoopRuntime } = {}
-  const fake = otherRoles(() => holder.current!)
+  const fake = otherRoles(() => requireValue(holder.current))
   const runner: AgentLike = {
     run: (request) => (request.role === 'dev' ? real.run(request) : fake.run(request)),
-    open: (request) => (request.role === 'dev' ? real.open(request) : fake.open!(request)),
+    open: (request) =>
+      request.role === 'dev'
+        ? real.open(request)
+        : (fake.open?.(request) ?? Promise.reject(new Error('unsupported'))),
     resume: (request) =>
       request.role === 'dev' ? real.resume(request) : Promise.reject(new Error('unsupported')),
   }
@@ -460,13 +523,19 @@ function makeRuntime(
 }
 
 async function runNext(reqId: string, action: string) {
-  const claimed = runtime!.repo.claimNextRequest('test-owner', new Date().toISOString())
+  const claimed = requireValue(runtime).repo.claimNextRequest(
+    'test-owner',
+    new Date().toISOString(),
+  )
   expect(claimed, `没有可领取的请求：${action}`).not.toBeNull()
-  expect(claimed!.reqId).toBe(reqId)
-  expect(claimed!.action).toBe(action)
-  const outcome = await runtime!.executeRequest(claimed!, new AbortController().signal)
-  runtime!.repo.resolveRequest(
-    claimed!.requestId,
+  expect(requireValue(claimed).reqId).toBe(reqId)
+  expect(requireValue(claimed).action).toBe(action)
+  const outcome = await requireValue(runtime).executeRequest(
+    requireValue(claimed),
+    new AbortController().signal,
+  )
+  requireValue(runtime).repo.resolveRequest(
+    requireValue(claimed).requestId,
     outcome.state,
     outcome.detail,
     new Date().toISOString(),
@@ -475,16 +544,16 @@ async function runNext(reqId: string, action: string) {
 }
 
 async function submitAndAnalyze(): Promise<string> {
-  const submitted = runtime!.submit({
+  const submitted = requireValue(runtime).submit({
     text: '实现一个可验证的小功能',
     by: 'owner',
     source: 'dsh-session:sess-1:msg-1',
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  const reqId = (submitted.data as { reqId: string }).reqId
+  const reqId = stringFieldOf(submitted.data, 'reqId')
   expect((await runNext(reqId, 'analyze')).state).toBe('done')
   // 系统准入后由自动推进队列排一次 advance（与协调器同一条路径）。
-  expect(runtime!.autoQueueRequests()).toContain(reqId)
+  expect(requireValue(runtime).autoQueueRequests()).toContain(reqId)
   return reqId
 }
 
@@ -496,7 +565,7 @@ beforeEach(async () => {
 afterEach(() => {
   runtime?.close()
   runtime = undefined
-  rmSync(project, { recursive: true, force: true })
+  rmSync(project, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('development scenario under MAX limits', () => {

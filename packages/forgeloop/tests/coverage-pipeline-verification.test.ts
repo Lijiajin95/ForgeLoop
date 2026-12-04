@@ -24,6 +24,8 @@ import { asRecord, parseJsonObject } from '../src/domain/json.js'
 import { EXECUTING } from '../src/domain/status.js'
 import type { PlanReview } from '../src/domain/verification.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 覆盖率门禁补充：独立测试与业务终审的门禁行为。
@@ -46,16 +48,18 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
 
-async function makeProject(): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-verify-cov-'))
-  await git(dir, ['init', '-q'])
-  await git(dir, ['config', 'user.email', 'test@example.com'])
-  await git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
-  writeFileSync(join(dir, 'README.md'), 'fixture\n')
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'base'])
-  return dir
+function makeProject(): Promise<string> {
+  return asyncResult(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-verify-cov-'))
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
+    writeFileSync(join(dir, 'README.md'), 'fixture\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 function configOf(
@@ -241,82 +245,85 @@ interface SetupOptions {
   candidatePath?: string
 }
 
-function setup(options: SetupOptions = {}) {
-  const config = configOf(
-    options.worktreePrepareCommand === undefined
-      ? {}
-      : { worktreePrepareCommand: options.worktreePrepareCommand },
-  )
-  const plan = options.plan ?? planOf()
+function configFor(options: SetupOptions) {
+  if (options.worktreePrepareCommand === undefined) return configOf()
+  return configOf({ worktreePrepareCommand: options.worktreePrepareCommand })
+}
 
-  if (!repo.getRequirement(REQ_ID)) {
-    repo.submit({
-      reqId: REQ_ID,
-      project: 'demo',
-      text: '交付两份文档',
-      submittedBy: 'owner',
-      source: 'test',
-      now: NOW,
-    })
-  }
-  if (options.analyze !== false) {
-    repo.recordAnalysis({
-      reqId: REQ_ID,
-      analysisVersion: 1,
-      requirementVersion: 1,
-      goal: '交付两份文档',
-      scenarios: [SCENARIO],
-      businessRules: [],
-      exceptions: [],
-      nonGoals: [],
-      acceptanceCriteria: [CRITERION],
-      clarifications: [],
-      model: 'fake',
-      promptVersion: 'v1',
-      transcriptPath: '',
-      toolCalls: [],
-      createdAt: NOW,
-    })
-  }
+function seedRequirement(): void {
+  if (repo.getRequirement(REQ_ID)) return
+  repo.submit({
+    reqId: REQ_ID,
+    project: 'demo',
+    text: '交付两份文档',
+    submittedBy: 'owner',
+    source: 'test',
+    now: NOW,
+  })
+}
 
-  if (options.artifacts !== false) {
-    for (const task of plan.tasks.filter(
-      (candidate) => !options.artifactTasks || options.artifactTasks.includes(candidate.taskId),
-    )) {
-      repo.recordTaskArtifact({
-        requirementId: REQ_ID,
-        planVersion: plan.planVersion,
-        taskId: task.taskId,
-        candidateSha256: `candidate-${task.taskId}`,
-        testEvidenceSha256: `test-${task.taskId}`,
-        reviewSha256: `review-${task.taskId}`,
-        acceptance: task.acceptance,
-        authorizationSource: 'plan-approval:owner',
-        recordedAt: NOW,
-        baselineCommit: 'base',
-      })
-    }
-  }
+function seedAnalysis(options: SetupOptions): void {
+  if (options.analyze === false) return
+  repo.recordAnalysis({
+    reqId: REQ_ID,
+    analysisVersion: 1,
+    requirementVersion: 1,
+    goal: '交付两份文档',
+    scenarios: [SCENARIO],
+    businessRules: [],
+    exceptions: [],
+    nonGoals: [],
+    acceptanceCriteria: [CRITERION],
+    clarifications: [],
+    model: 'fake',
+    promptVersion: 'v1',
+    transcriptPath: '',
+    toolCalls: [],
+    createdAt: NOW,
+  })
+}
 
-  if (options.planReview !== null) {
-    const reportJson = options.planReview?.reportJson ?? planReviewOf()
-    const reportPath = join(project, '.forgeloop', 'reviews', REQ_ID, 'plan-review.json')
-    mkdirSync(dirname(reportPath), { recursive: true })
-    writeFileSync(reportPath, reportJson, 'utf8')
-    repo.recordPlanReview({
+function seedArtifacts(plan: TaskPlan, options: SetupOptions): void {
+  if (options.artifacts === false) return
+  for (const task of plan.tasks.filter(
+    (candidate) => !options.artifactTasks || options.artifactTasks.includes(candidate.taskId),
+  )) {
+    repo.recordTaskArtifact({
       requirementId: REQ_ID,
       planVersion: plan.planVersion,
-      requirementVersion: plan.requirementVersion,
-      planSha256: sha256OfText(reportJson),
-      verdict: options.planReview?.verdict ?? 'pass',
-      reportJson,
-      reportPath,
-      reportSha256: sha256OfText(reportJson),
-      sessionId: 'session-plan-review',
-      reviewedAt: NOW,
+      taskId: task.taskId,
+      candidateSha256: `candidate-${task.taskId}`,
+      testEvidenceSha256: `test-${task.taskId}`,
+      reviewSha256: `review-${task.taskId}`,
+      acceptance: task.acceptance,
+      authorizationSource: 'plan-approval:owner',
+      recordedAt: NOW,
+      baselineCommit: 'base',
     })
   }
+}
 
+function seedPlanReview(plan: TaskPlan, options: SetupOptions): void {
+  if (options.planReview === null) return
+  const reportJson = options.planReview?.reportJson ?? planReviewOf()
+  const reportPath = join(project, '.forgeloop', 'reviews', REQ_ID, 'plan-review.json')
+  mkdirSync(dirname(reportPath), { recursive: true })
+  writeFileSync(reportPath, reportJson, 'utf8')
+  repo.recordPlanReview({
+    requirementId: REQ_ID,
+    planVersion: plan.planVersion,
+    requirementVersion: plan.requirementVersion,
+    planSha256: sha256OfText(reportJson),
+    verdict: options.planReview?.verdict ?? 'pass',
+    reportJson,
+    reportPath,
+    reportSha256: sha256OfText(reportJson),
+    sessionId: 'session-plan-review',
+    reviewedAt: NOW,
+  })
+}
+
+function seedEvidence(plan: TaskPlan, options: SetupOptions): void {
   const evidenceTasks = options.evidence ?? plan.tasks.map((task) => task.taskId)
   for (const taskId of evidenceTasks) {
     const candidatePath =
@@ -339,6 +346,16 @@ function setup(options: SetupOptions = {}) {
       recordedAt: NOW,
     })
   }
+}
+
+function setup(options: SetupOptions = {}) {
+  const config = configFor(options)
+  const plan = options.plan ?? planOf()
+  seedRequirement()
+  seedAnalysis(options)
+  seedArtifacts(plan, options)
+  seedPlanReview(plan, options)
+  seedEvidence(plan, options)
 
   const charges: number[] = []
   const reopened: Array<{ reqId: string; identity: string; reason: string; plan: TaskPlan }> = []
@@ -347,64 +364,69 @@ function setup(options: SetupOptions = {}) {
   let testCalls = 0
 
   const runner = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      if (request.prompt.includes('独立测试 Agent')) {
-        verifyPrompts.push(request.prompt)
-        if (options.verify) return options.verify(request)
-        const verification = join(request.cwd, 'verification')
-        mkdirSync(verification, { recursive: true })
-        writeFileSync(join(verification, 'commands.json'), commandsOf(), 'utf8')
-        writeFileSync(join(verification, 'report.json'), verificationReportOf(), 'utf8')
-        mkdirSync(join(verification, 'controls'), { recursive: true })
-        writeFileSync(
-          join(verification, 'controls.json'),
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        if (request.prompt.includes('独立测试 Agent')) {
+          verifyPrompts.push(request.prompt)
+          if (options.verify) return options.verify(request)
+          const verification = join(request.cwd, 'verification')
+          mkdirSync(verification, { recursive: true })
+          writeFileSync(join(verification, 'commands.json'), commandsOf(), 'utf8')
+          writeFileSync(join(verification, 'report.json'), verificationReportOf(), 'utf8')
+          mkdirSync(join(verification, 'controls'), { recursive: true })
+          writeFileSync(
+            join(verification, 'controls.json'),
+            JSON.stringify({
+              controls: [
+                {
+                  label: LABEL,
+                  patch: 'verification/controls/fault.patch',
+                  expected_failure_output: 'target rule broken',
+                },
+              ],
+            }),
+            'utf8',
+          )
+          writeFileSync(
+            join(verification, 'controls', 'fault.patch'),
+            'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-fixture\n+broken\n',
+            'utf8',
+          )
+          return agentResult(request, verificationReportOf())
+        }
+        businessPrompts.push(request.prompt)
+        if (options.business) return options.business(request)
+        return agentResult(
+          request,
           JSON.stringify({
-            controls: [
-              {
-                label: LABEL,
-                patch: 'verification/controls/fault.patch',
-                expected_failure_output: 'target rule broken',
-              },
+            verdict: 'pass',
+            summary: '业务终审通过',
+            findings: [],
+            blocking: [],
+            scenarios: [
+              { scenario: SCENARIO, status: 'pass', evidence: OUTPUT, commands: [LABEL] },
+            ],
+            acceptance: [
+              { criterion: CRITERION, status: 'pass', evidence: OUTPUT, commands: [LABEL] },
             ],
           }),
-          'utf8',
         )
-        writeFileSync(
-          join(verification, 'controls', 'fault.patch'),
-          'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-fixture\n+broken\n',
-          'utf8',
-        )
-        return agentResult(request, verificationReportOf())
-      }
-      businessPrompts.push(request.prompt)
-      if (options.business) return options.business(request)
-      return agentResult(
-        request,
-        JSON.stringify({
-          verdict: 'pass',
-          summary: '业务终审通过',
-          findings: [],
-          blocking: [],
-          scenarios: [{ scenario: SCENARIO, status: 'pass', evidence: OUTPUT, commands: [LABEL] }],
-          acceptance: [
-            { criterion: CRITERION, status: 'pass', evidence: OUTPUT, commands: [LABEL] },
-          ],
-        }),
-      )
+      })
     },
   }
 
-  const formalTest = async (request: TestRunRequest): Promise<TestRunResult> => {
-    testCalls += 1
-    // 对照副本中的命令按已知错误实现失败；正式候选结果仍由测试给定。
-    if (request.cwd.replaceAll('\\', '/').includes('/controls/')) {
-      return testResult(request, {
-        exitCode: 1,
-        output: 'target rule broken: expected fixture, got broken',
-      })
-    }
-    return options.formalTest ? options.formalTest(request, testCalls) : testResult(request)
-  }
+  const formalTest = (request: TestRunRequest): Promise<TestRunResult> =>
+    asyncResult(() => {
+      testCalls += 1
+      // 对照副本中的命令按已知错误实现失败；正式候选结果仍由测试给定。
+      if (request.cwd.replaceAll('\\', '/').includes('/controls/')) {
+        return testResult(request, {
+          exitCode: 1,
+          output: 'target rule broken: expected fixture, got broken',
+        })
+      }
+      return options.formalTest ? options.formalTest(request, testCalls) : testResult(request)
+    })
 
   const deps: VerificationPipelineDeps = {
     config,
@@ -417,7 +439,7 @@ function setup(options: SetupOptions = {}) {
     formalTest,
     ctx: {},
     candidateIdentity: identityOf,
-    requireAuthorizedPlan: options.authorize ?? (() => ({ ok: true, value: { plan } }) as const),
+    requireAuthorizedPlan: options.authorize ?? (() => requireValue({ ok: true, value: { plan } })),
     applyDiffFile,
     reopenDeliveredTasks: (input) => {
       reopened.push(input)
@@ -427,12 +449,14 @@ function setup(options: SetupOptions = {}) {
     },
     verificationBaseline: () => baselineOf(),
     remainingFailureRounds: () => options.remainingRounds ?? 2,
-    openBlackBoxSession: async () => {
-      throw new Error('这组用例不经过黑盒验证会话')
-    },
-    verifyCandidateBlackBox: async () => {
-      throw new Error('这组用例不经过黑盒候选验证')
-    },
+    openBlackBoxSession: () =>
+      asyncResult(() => {
+        throw new Error('这组用例不经过黑盒验证会话')
+      }),
+    verifyCandidateBlackBox: () =>
+      asyncResult(() => {
+        throw new Error('这组用例不经过黑盒候选验证')
+      }),
   }
 
   return {
@@ -465,7 +489,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   repo.close()
-  rmSync(project, { recursive: true, force: true })
+  rmSync(project, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('executeVerification input gates', () => {
@@ -783,8 +807,8 @@ describe('executeVerification candidate assembly', () => {
     // 前置阻断也留下可回查的测试报告、失败轮次与需求状态。
     const record = repo.verificationForCandidate(REQ_ID, 1, built.identity())
     expect(record?.verdict).toBe('block')
-    expect(existsSync(record!.reportPath)).toBe(true)
-    const report = parseJsonObject(readFileSync(record!.reportPath, 'utf8'))
+    expect(existsSync(requireValue(record).reportPath)).toBe(true)
+    const report = parseJsonObject(readFileSync(requireValue(record).reportPath, 'utf8'))
     expect(report['summary']).toBe('候选无法在当前基线组装，未执行测试命令')
     expect(repo.failureRounds(REQ_ID)).toHaveLength(1)
     expect(repo.failureRounds(REQ_ID)[0]?.stage).toBe('verification')
@@ -885,14 +909,15 @@ describe('executeVerification agent and materials', () => {
 
   it('fails closed when the agent moved the candidate commit', async () => {
     const built = setup({
-      verify: async (request) => {
-        const verification = join(request.cwd, 'verification')
-        mkdirSync(verification, { recursive: true })
-        writeFileSync(join(verification, 'commands.json'), commandsOf(), 'utf8')
-        writeFileSync(join(verification, 'report.json'), verificationReportOf(), 'utf8')
-        await git(request.cwd, ['commit', '-qm', 'agent moved head', '--allow-empty'])
-        return agentResult(request, verificationReportOf())
-      },
+      verify: (request) =>
+        asyncResult(() => {
+          const verification = join(request.cwd, 'verification')
+          mkdirSync(verification, { recursive: true })
+          writeFileSync(join(verification, 'commands.json'), commandsOf(), 'utf8')
+          writeFileSync(join(verification, 'report.json'), verificationReportOf(), 'utf8')
+          git(request.cwd, ['commit', '-qm', 'agent moved head', '--allow-empty'])
+          return agentResult(request, verificationReportOf())
+        }),
     })
     const outcome = await built.pipeline.executeVerification(REQ_ID, signal)
     expect(outcome.state).toBe('failed')
@@ -939,7 +964,7 @@ describe('completeVerification outcomes', () => {
 
     const verification = repo.verification(REQ_ID, 1)
     expect(verification?.verdict).toBe('pass')
-    const report = parseJsonObject(verification!.reportJson)
+    const report = parseJsonObject(requireValue(verification).reportJson)
     const commands: unknown = report['commands']
     const firstCommand = Array.isArray(commands) ? asRecord(commands[0]) : undefined
     expect(firstCommand?.['label']).toBe(LABEL)
@@ -1027,8 +1052,8 @@ describe('completeVerification outcomes', () => {
     const attempts = repo.verificationAttemptsForCandidate(REQ_ID, 1, candidate)
     expect(attempts.map((attempt) => attempt.verdict)).toEqual(['block', 'pass'])
     // 旧尝试的报告文件与原始证据仍然存在，没有被第二次验证覆盖。
-    expect(existsSync(firstAttempt!.reportPath)).toBe(true)
-    expect(firstAttempt!.evidenceDir).not.toBe(attempts[1]?.evidenceDir)
+    expect(existsSync(requireValue(firstAttempt).reportPath)).toBe(true)
+    expect(requireValue(firstAttempt).evidenceDir).not.toBe(attempts[1]?.evidenceDir)
   })
 
   it('keeps test/evidence failures out of code repair', async () => {
@@ -1071,69 +1096,69 @@ function reqStatus(): string {
   return repo.getRequirement(REQ_ID)?.status ?? ''
 }
 
-describe('executeBusinessReview', () => {
-  function seedPassingVerification(built: ReturnType<typeof setup>): {
-    reportPath: string
-    verificationSha256: string
-  } {
-    const identity = built.identity()
-    const dir = verificationAttemptDir(built.config, {
+function seedPassingVerification(built: ReturnType<typeof setup>): {
+  reportPath: string
+  verificationSha256: string
+} {
+  const identity = built.identity()
+  const dir = verificationAttemptDir(built.config, {
+    reqId: REQ_ID,
+    planVersion: 1,
+    candidateSha256: identity,
+    attemptNumber: 1,
+  })
+  mkdirSync(dir, { recursive: true })
+  const logPath = join(dir, 'verification-1-smoke.log')
+  writeFileSync(logPath, OUTPUT, 'utf8')
+  const reportPath = join(dir, 'verification.json')
+  const reportJson = `${JSON.stringify(
+    {
+      kind: 'verification',
       reqId: REQ_ID,
       planVersion: 1,
-      candidateSha256: identity,
-      attemptNumber: 1,
-    })
-    mkdirSync(dir, { recursive: true })
-    const logPath = join(dir, 'verification-1-smoke.log')
-    writeFileSync(logPath, OUTPUT, 'utf8')
-    const reportPath = join(dir, 'verification.json')
-    const reportJson = `${JSON.stringify(
-      {
-        kind: 'verification',
-        reqId: REQ_ID,
-        planVersion: 1,
-        requirementVersion: 1,
-        candidateSha256: identity,
-        workspaceSha256: 'tree',
-        verdict: 'pass',
-        summary: '候选通过独立测试',
-        blocking: [],
-        scenarios: [{ scenario: SCENARIO, status: 'pass', evidence: OUTPUT, commands: [LABEL] }],
-        commands: [
-          {
-            label: LABEL,
-            argv: ['node', '-e', '0'],
-            exitCode: 0,
-            timedOut: false,
-            aborted: false,
-            logPath,
-            logSha256: sha256OfText(OUTPUT),
-            durationMs: 1,
-          },
-        ],
-      },
-      null,
-      2,
-    )}\n`
-    writeFileSync(reportPath, reportJson, 'utf8')
-    const reportSha256 = sha256OfText(reportJson)
-    repo.recordVerification({
-      requirementId: REQ_ID,
-      planVersion: 1,
-      candidateSha256: identity,
       requirementVersion: 1,
+      candidateSha256: identity,
       workspaceSha256: 'tree',
       verdict: 'pass',
-      reportJson,
-      reportPath,
-      reportSha256,
-      evidenceDir: dir,
-      sessionId: 'session-verify',
-      verifiedAt: NOW,
-    })
-    return { reportPath, verificationSha256: reportSha256 }
-  }
+      summary: '候选通过独立测试',
+      blocking: [],
+      scenarios: [{ scenario: SCENARIO, status: 'pass', evidence: OUTPUT, commands: [LABEL] }],
+      commands: [
+        {
+          label: LABEL,
+          argv: ['node', '-e', '0'],
+          exitCode: 0,
+          timedOut: false,
+          aborted: false,
+          logPath,
+          logSha256: sha256OfText(OUTPUT),
+          durationMs: 1,
+        },
+      ],
+    },
+    null,
+    2,
+  )}\n`
+  writeFileSync(reportPath, reportJson, 'utf8')
+  const reportSha256 = sha256OfText(reportJson)
+  repo.recordVerification({
+    requirementId: REQ_ID,
+    planVersion: 1,
+    candidateSha256: identity,
+    requirementVersion: 1,
+    workspaceSha256: 'tree',
+    verdict: 'pass',
+    reportJson,
+    reportPath,
+    reportSha256,
+    evidenceDir: dir,
+    sessionId: 'session-verify',
+    verifiedAt: NOW,
+  })
+  return { reportPath, verificationSha256: reportSha256 }
+}
 
+describe('executeBusinessReview', () => {
   it('refuses the business review when the independent verification did not pass', async () => {
     const built = setup()
     const outcome = await built.pipeline.executeBusinessReview(REQ_ID, signal)
@@ -1246,7 +1271,7 @@ describe('executeBusinessReview', () => {
     const review = repo.businessReview(REQ_ID, 1)
     expect(review?.verdict).toBe('pass')
     expect(review?.verificationSha256).toBe(verificationSha256)
-    expect(existsSync(review!.reportPath)).toBe(true)
+    expect(existsSync(requireValue(review).reportPath)).toBe(true)
     expect(reqStatus()).toBe(EXECUTING)
 
     const again = await built.pipeline.executeBusinessReview(REQ_ID, signal)
@@ -1310,7 +1335,7 @@ describe('executeBusinessReview', () => {
     const { reportPath } = seedPassingVerification(built)
     writeFileSync(reportPath, '{not json', 'utf8')
     // 摘要同步更新，否则会先被材料校验拦住。
-    const record = repo.verification(REQ_ID, 1)!
+    const record = requireValue(repo.verification(REQ_ID, 1))
     repo.recordVerification({
       requirementId: REQ_ID,
       planVersion: 1,

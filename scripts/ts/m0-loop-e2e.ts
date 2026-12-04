@@ -35,6 +35,13 @@ import type {
 } from '../../packages/forgeloop/lib/runtime/agent-runner.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import {
+  arrayFieldOf,
+  asyncResult,
+  recordOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -46,7 +53,7 @@ const EVIDENCE_DIR = join(ROOT, 'reports', 'm0-loop-e2e', STAMP)
 const failures: string[] = []
 const summary: Record<string, unknown> = { stamp: STAMP, legs: {} }
 
-function check(condition: unknown, message: string): void {
+function check(condition: boolean, message: string): void {
   if (!condition) {
     failures.push(message)
     console.error(`[m0-loop] FAIL：${message}`)
@@ -262,10 +269,11 @@ function requirementTextFromPrompt(prompt: string): string {
 function analysisFor(prompt: string): string {
   const text = requirementTextFromPrompt(prompt)
   if (!text) throw new Error('分析提示词缺少当前需求版本原文')
-  const data = JSON.parse(ANALYSIS) as {
-    business_points: Array<Record<string, unknown>>
-  }
-  data.business_points = data.business_points.map((point) => ({ ...point, source: text }))
+  const data = recordOf(requireValue(JSON.parse(ANALYSIS)), '分析样例')
+  data['business_points'] = arrayFieldOf(data, 'business_points').map((point) => ({
+    ...recordOf(point, '业务点'),
+    source: text,
+  }))
   return JSON.stringify(data)
 }
 
@@ -381,7 +389,10 @@ const BUSINESS_REVIEW = JSON.stringify({
   ],
 })
 
-function diagnosisText(input: { action?: string; fixRequired?: boolean }): string {
+function diagnosisText(input: {
+  action?: string | null | undefined
+  fixRequired?: boolean | undefined
+}): string {
   return JSON.stringify({
     impact: '受控目标健康检查失败，用户无法访问',
     facts: ['健康检查退出码 1'],
@@ -399,6 +410,31 @@ interface RunnerOptions {
   opsDiagnosis: () => string
 }
 
+function devReply(cwd: string, prompt: string): string {
+  const taskId = /当前任务：(.+)/.exec(prompt)?.[1]?.trim() ?? 'a'
+  mkdirSync(join(cwd, 'docs'), { recursive: true })
+  writeFileSync(join(cwd, `docs/${taskId}.txt`), `m0 ${taskId} ${Date.now()}\n`)
+  return 'done'
+}
+
+function fixedReply(cwd: string): string {
+  mkdirSync(join(cwd, 'docs'), { recursive: true })
+  writeFileSync(join(cwd, 'docs/a.txt'), `m0 fixed ${Date.now()}\n`)
+  return 'fixed'
+}
+
+async function executeVerification(runtime: ForgeLoopRuntime, prompt: string): Promise<string> {
+  const reqId = /需求身份：(\S+)/.exec(prompt)?.[1] ?? ''
+  const labels = [...prompt.matchAll(/- label: (.+)/g)].map((match) =>
+    requireValue(match[1]).trim(),
+  )
+  for (const label of labels) {
+    const outcome = await runtime.runVerificationCheck(reqId, label)
+    if (!outcome.ok) throw new Error(outcome.text)
+  }
+  return JSON.stringify({ executed: labels, summary: 'executed' })
+}
+
 function fakeRunner(options: RunnerOptions): AgentLike {
   const sessionFor = (request: { role: string; cwd: string }): AgentSession => ({
     sessionId: `session-m0-${request.role}`,
@@ -414,63 +450,57 @@ function fakeRunner(options: RunnerOptions): AgentLike {
       })
       if (request.role === 'dev' && turn.prompt.includes('技术方案与研发任务拆解'))
         return reply(PLAN)
-      if (request.role === 'dev' && turn.prompt.includes('当前任务：')) {
-        const taskId = /当前任务：(.+)/.exec(turn.prompt)?.[1]?.trim() ?? 'a'
-        mkdirSync(join(request.cwd, 'docs'), { recursive: true })
-        writeFileSync(join(request.cwd, `docs/${taskId}.txt`), `m0 ${taskId} ${Date.now()}\n`)
-        return reply('done')
-      }
-      if (request.role === 'dev' && turn.prompt.includes('发现缺陷')) {
-        mkdirSync(join(request.cwd, 'docs'), { recursive: true })
-        writeFileSync(join(request.cwd, 'docs/a.txt'), `m0 fixed ${Date.now()}\n`)
-        return reply('fixed')
-      }
+      if (request.role === 'dev' && turn.prompt.includes('当前任务：'))
+        return reply(devReply(request.cwd, turn.prompt))
+      if (request.role === 'dev' && turn.prompt.includes('发现缺陷'))
+        return reply(fixedReply(request.cwd))
       if (request.role === 'verify' && turn.prompt.includes('现在只依据需求说明')) {
         return reply(verificationPlan())
       }
       if (request.role === 'verify' && turn.prompt.includes('你必须使用工具')) {
-        const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
-        const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) => match[1]!.trim())
-        const runtime = options.getRuntime()
-        if (!runtime) throw new Error('runtime not ready')
-        for (const label of labels) {
-          const outcome = await runtime.runVerificationCheck(reqId, label)
-          if (!outcome.ok) throw new Error(outcome.text)
-        }
-        return reply(JSON.stringify({ executed: labels, summary: 'executed' }))
+        const runtime = requireValue(options.getRuntime(), 'runtime')
+        return reply(await executeVerification(runtime, turn.prompt))
       }
       if (request.role === 'verify' && turn.prompt.includes('业务验收'))
         return reply(BUSINESS_REVIEW)
       throw new Error(`unexpected role/prompt：${request.role}`)
     },
-    async close() {
-      return undefined
+    close() {
+      return asyncResult(() => {
+        return undefined
+      })
     },
   })
 
   return {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      const reply = (text: string): AgentRunResult => ({
-        status: 'completed',
-        text,
-        sessionId: `session-m0-${request.role}`,
-        reason: '',
-        transcriptPath: request.transcriptPath ?? '',
-        durationMs: 1,
-        toolCalls: [],
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        const reply = (text: string): AgentRunResult => ({
+          status: 'completed',
+          text,
+          sessionId: `session-m0-${request.role}`,
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        })
+        if (request.role === 'product') return reply(analysisFor(request.prompt))
+        if (request.role === 'ops') return reply(options.opsDiagnosis())
+        if (request.role === 'orchestrator') {
+          return reply(JSON.stringify({ session_id: null, reason: 'm0-loop' }))
+        }
+        throw new Error(`unexpected single-turn role：${request.role}`)
       })
-      if (request.role === 'product') return reply(analysisFor(request.prompt))
-      if (request.role === 'ops') return reply(options.opsDiagnosis())
-      if (request.role === 'orchestrator') {
-        return reply(JSON.stringify({ session_id: null, reason: 'm0-loop' }))
-      }
-      throw new Error(`unexpected single-turn role：${request.role}`)
     },
-    async open(request: AgentOpenRequest): Promise<AgentSession> {
-      return sessionFor(request)
+    open(request: AgentOpenRequest): Promise<AgentSession> {
+      return asyncResult(() => {
+        return sessionFor(request)
+      })
     },
-    async resume(request: AgentResumeRequest): Promise<AgentSession> {
-      return sessionFor({ role: request.role, cwd: request.cwd ?? projectRoot })
+    resume(request: AgentResumeRequest): Promise<AgentSession> {
+      return asyncResult(() => {
+        return sessionFor({ role: request.role, cwd: request.cwd ?? projectRoot })
+      })
     },
   }
 }
@@ -575,7 +605,10 @@ function makeRuntime(config: ForgeLoopConfig): ForgeLoopRuntime {
   return new ForgeLoopRuntime({ ctx: {}, config, runner })
 }
 
-async function runNext(reqId: string, action: string): Promise<unknown> {
+async function runNext(
+  reqId: string,
+  action: string,
+): Promise<{ state: 'done' | 'failed'; detail: string } | null> {
   if (!runtime) throw new Error('runtime not ready')
   const claimed = runtime.repo.claimNextRequest('m0-script', new Date().toISOString())
   check(claimed !== null, `没有可领取的 ${action} 请求`)
@@ -597,25 +630,68 @@ async function deliver(
   recordsRoot: string,
   reqId: string,
 ): Promise<{ config: ForgeLoopConfig; runtime: ForgeLoopRuntime }> {
-  const config = configFor(project, recordsRoot, process.env['M0_ROOT']!)
+  const config = configFor(project, recordsRoot, requireValue(process.env['M0_ROOT']))
   runtime?.close()
   runtime = makeRuntime(config)
   const analyzed = await runNext(reqId, 'analyze')
-  check(
-    (analyzed as { state?: string } | null)?.state === 'done',
-    `分析未完成：${JSON.stringify(analyzed)}`,
-  )
+  check(analyzed?.state === 'done', `分析未完成：${JSON.stringify(analyzed)}`)
   const queued = runtime.autoQueueRequests()
   check(queued.includes(reqId), `分析后没有排入自动推进：${JSON.stringify(queued)}`)
   const advance = await runNext(reqId, 'advance')
-  check(
-    (advance as { state?: string } | null)?.state === 'done',
-    `研发/验证未完成：${JSON.stringify(advance)}`,
-  )
+  check(advance?.state === 'done', `研发/验证未完成：${JSON.stringify(advance)}`)
   return { config, runtime }
 }
 
-async function main(): Promise<void> {
+interface Setup {
+  readonly root: string
+  readonly project: string
+  readonly recordsRoot: string
+  readonly serverPid: number
+}
+
+interface S1Evidence {
+  readonly reqId: string
+  readonly commitSha: string
+  readonly artifactSha256: string
+  readonly intentId: string
+}
+
+interface S2Evidence {
+  readonly eventId: string
+  readonly recoveredPid: number
+  readonly state: string
+}
+
+interface S3Evidence {
+  readonly fixReqId: string
+  readonly fixCommitSha: string
+  readonly fixIntentId: string
+  readonly eventState: string
+  readonly fixCheckSummary: string
+}
+
+interface StopEvidence {
+  readonly stopReqId: string
+}
+
+interface LimitEvidence {
+  readonly limitReqId: string
+  readonly limitReason: string
+}
+
+interface Evidence {
+  readonly s1: S1Evidence
+  readonly s2: S2Evidence
+  readonly s3: S3Evidence
+  readonly stop: StopEvidence
+  readonly limit: LimitEvidence
+}
+
+function requireRuntime(): ForgeLoopRuntime {
+  return requireValue(runtime, '运行时')
+}
+
+function prepareEnvironment(): Setup {
   const root = mkdtempSync(join(tmpdir(), 'forgeloop-m0-loop-'))
   process.env['M0_ROOT'] = root
   // 受控目标放在隔离 DSH_HOME 的派生 profile 下；配置出口也隔离到临时文件。
@@ -637,291 +713,373 @@ async function main(): Promise<void> {
   execFileSync('node', [join(root, 'ops', 'restart.mjs')], { env: process.env })
   const serverPid = Number(readFileSync(process.env['M0_PID_FILE'], 'utf8'))
   console.log(`[m0-loop] 目标进程 pid=${serverPid}`)
+  return { root, project, recordsRoot, serverPid }
+}
 
+async function runS1(context: Setup): Promise<S1Evidence> {
+  const { project, recordsRoot, root } = context
+  runtime = makeRuntime(configFor(project, recordsRoot, root))
+  const submitted = requireRuntime().submit({
+    text: 'M0 闭环：写一份可验证的文档并部署到受控目标',
+    by: 'owner',
+    source: 'dsh-session:m0-loop:msg-1',
+  })
+  check(submitted.ok, `提交需求失败：${submitted.message}`)
+  const reqId = stringFieldOf(submitted.data, 'reqId')
+  console.log(`[m0-loop] S1 需求 ${reqId}`)
+
+  await deliver(project, recordsRoot, reqId)
+  const live = requireRuntime()
+  const commit = live.repo.latestCommit(reqId)
+  check(commit !== null, '没有受控提交')
+  check(git(project, ['status', '--porcelain']) === '', '受控提交后工作树不干净')
+  const commitSha = commit?.commitSha ?? ''
+  const delivery = await live.deliveryHandoff.tick()
+  check(delivery.built >= 1, '协调器没有自动构建候选')
+  const built = live.repo.latestCandidateBuild(reqId)
+  check(built !== null, '没有候选构建记录')
+  const intent = live.deployments.list().find((item) => item.requirementId === reqId)
+  check(intent !== undefined, '协调器没有创建部署 intent')
+  check(intent?.state === 'verified', `自动部署未核对通过：${intent?.state ?? 'missing'}`)
+  const intentId = intent?.intentId ?? ''
+  const denied = await live.deploymentService.approve({ intentId, by: 'not-owner' })
+  check(!denied.ok && denied.code === 'forbidden', '非所有者批准没有被拒绝')
+  const deployed = readInstalledProfile(
+    join(root, 'dsh-home', 'profiles', 'm0-target', 'current.json'),
+  )
+  check(deployed.version === requireValue(built).packageVersion, '目标运行版本与制品版本不一致')
+  check(deployed.artifactSha256 === requireValue(built).artifactSha256, '目标安装摘要与制品不一致')
+  check(
+    deployed.runningArtifactSha256 === requireValue(built).artifactSha256,
+    '目标运行摘要与制品不一致',
+  )
+  const artifactSha256 = requireValue(built).artifactSha256
+  console.log(
+    `[m0-loop] S1 完成：commit=${commitSha.slice(0, 10)} artifact=${artifactSha256.slice(0, 10)}`,
+  )
+  return { reqId, commitSha, artifactSha256, intentId }
+}
+
+async function runS2(serverPid: number): Promise<S2Evidence> {
+  const live = requireRuntime()
+  process.kill(serverPid, 'SIGKILL')
+  await sleep(300)
+  let eventId = ''
+  for (let i = 0; i < 5; i += 1) {
+    const tick = await live.opsTick()
+    const events = live.ops.list()
+    if (events.length > 0) {
+      eventId = requireValue(events[0]).eventId
+      check(tick.executed > 0, '运维巡检没有执行恢复动作')
+      if (live.ops.detail(eventId)?.event.state === 'recovered') break
+      break
+    }
+    await sleep(200)
+  }
+  check(eventId !== '', 'S2 没有产生运维事件')
+  const event = live.ops.detail(eventId)?.event
+  check(event?.state === 'recovered', `S2 事件状态不是 recovered：${event?.state}`)
+  const recoveredPid = Number(
+    readFileSync(requireValue(process.env['M0_PID_FILE'], 'M0_PID_FILE'), 'utf8'),
+  )
+  check(recoveredPid !== serverPid, 'S2 恢复没有启动新进程')
+  console.log(`[m0-loop] S2 完成：event=${eventId} recovered`)
+  return { eventId, recoveredPid, state: event?.state ?? '' }
+}
+
+async function runS3(context: Setup, eventId: string): Promise<S3Evidence> {
+  const { project, recordsRoot, root } = context
+  const live = requireRuntime()
+  const tick2 = await live.opsTick()
+  check(tick2.errors.length === 0, `S3 巡检错误：${tick2.errors.join('；')}`)
+  const fixReqId = live.ops.detail(eventId)?.event.fixRequirementId ?? ''
+  check(fixReqId !== '', 'S3 没有生成关联修复需求')
+  const fixSource = live.repo.getRequirement(fixReqId)?.source ?? ''
+  check(fixSource === `ops:${eventId}`, `修复需求来源不是 ops:${eventId}：${fixSource}`)
+
+  await deliver(project, recordsRoot, fixReqId)
+  return verifyFixDeployment(root, fixReqId, eventId)
+}
+
+async function verifyFixDeployment(
+  root: string,
+  fixReqId: string,
+  eventId: string,
+): Promise<S3Evidence> {
+  const after = requireRuntime()
+  const fixCommit = after.repo.latestCommit(fixReqId)
+  check(fixCommit !== null, 'S3 没有受控提交')
+  const fixDelivery = await after.deliveryHandoff.tick()
+  check(fixDelivery.built >= 1, 'S3 协调器没有自动构建修复制品')
+  const fixBuilt = after.repo.latestCandidateBuild(fixReqId)
+  check(fixBuilt !== null, 'S3 没有候选构建记录')
+  const fixIntent = after.deployments.list().find((item) => item.requirementId === fixReqId)
+  check(fixIntent !== undefined, 'S3 协调器没有创建修复部署 intent')
+  check(fixIntent?.state === 'verified', `S3 修复部署未核对通过：${fixIntent?.state ?? 'missing'}`)
+  checkFixInstallation(root, fixBuilt)
+  return fixEventEvidence(fixReqId, eventId, fixCommit, fixIntent)
+}
+
+interface BuiltArtifact {
+  readonly packageVersion: string
+  readonly artifactSha256: string
+}
+
+interface DeploymentIntent {
+  readonly intentId: string
+  readonly state: string
+}
+
+interface CommitRecordLike {
+  readonly commitSha: string
+}
+
+function checkFixInstallation(root: string, fixBuilt: BuiltArtifact | null): void {
+  const fixDeployed = readInstalledProfile(
+    join(root, 'dsh-home', 'profiles', 'm0-target', 'current.json'),
+  )
+  check(
+    fixDeployed.version === requireValue(fixBuilt).packageVersion,
+    'S3 目标运行版本与修复制品不一致',
+  )
+  check(
+    fixDeployed.artifactSha256 === requireValue(fixBuilt).artifactSha256,
+    'S3 目标安装摘要与修复制品不一致',
+  )
+}
+
+function fixEventEvidence(
+  fixReqId: string,
+  eventId: string,
+  fixCommit: CommitRecordLike | null,
+  fixIntent: DeploymentIntent | undefined,
+): S3Evidence {
+  const after = requireRuntime()
+  const fixedEvent = after.ops.detail(eventId)?.event
+  check(fixedEvent?.state === 'closed', `S3 原事件未在修复复核后关闭：${fixedEvent?.state}`)
+  const fixCheck = after.ops.detail(eventId)?.observations.find((item) => item.kind === 'fix_check')
+  check(fixCheck !== undefined, 'S3 没有记录原检查复核')
+  const fixIntentId = fixIntent?.intentId ?? ''
+  console.log(`[m0-loop] S3 完成：fixReq=${fixReqId} deploy=${fixIntentId}`)
+  return {
+    fixReqId,
+    fixCommitSha: fixCommit?.commitSha ?? '',
+    fixIntentId,
+    eventState: fixedEvent?.state ?? '',
+    fixCheckSummary: fixCheck?.summary ?? '',
+  }
+}
+
+async function runStopScenario(): Promise<StopEvidence> {
+  const live = requireRuntime()
+  const submitted = live.submit({
+    text: 'M0-7 停止测试：文档更新（用于验证停止与显式恢复）',
+    by: 'owner',
+    source: 'dsh-session:m0-loop:stop-leg',
+  })
+  check(submitted.ok, `停止测试需求提交失败：${submitted.message}`)
+  const stopReqId = stringFieldOf(submitted.data, 'reqId')
+  const analyzed = await runNext(stopReqId, 'analyze')
+  check(analyzed?.state === 'done', '停止测试需求分析未完成')
+  check(live.autoQueueRequests().includes(stopReqId), '停止前没有自动排队')
+  const stopResult = live.stop({ reqId: stopReqId, by: 'owner', reason: 'M0-7 停止请求实测' })
+  check(stopResult.ok, `停止请求失败：${stopResult.message}`)
+  check(live.repo.activeStop(stopReqId) !== null, '停止请求没有落库')
+  check(!live.autoQueueRequests().includes(stopReqId), '停止后仍被自动排队')
+  check(
+    live.repo.claimNextRequest('m0-script', new Date().toISOString()) === null,
+    '停止后仍能领到推进请求',
+  )
+  const stopped = live.repo.getRequirement(stopReqId)
+  check(stopped?.status === 'blocked', `停止后状态不是 blocked：${stopped?.status}`)
+  const resumed = live.requestOperation({
+    reqId: stopReqId,
+    action: 'advance',
+    by: 'owner',
+    source: 'm0-loop:resume',
+    reason: 'M0-7 显式恢复实测',
+  })
+  check(resumed.ok, `显式恢复失败：${resumed.message}`)
+  const stopAdvance = await runNext(stopReqId, 'advance')
+  check(stopAdvance?.state === 'done', '恢复后推进未完成')
+  check(live.repo.getRequirement(stopReqId)?.status === 'committed', '恢复后需求未回到 committed')
+  console.log(`[m0-loop] M0-7 完成：停止阻止推进，显式恢复后 ${stopReqId} committed`)
+  return { stopReqId }
+}
+
+async function runLimitScenario(context: Setup): Promise<LimitEvidence> {
+  const { project, recordsRoot, root } = context
+  requireRuntime().close()
+  runtime = null
+  verificationFails = true
+  runtime = makeRuntime(configFor(project, recordsRoot, root, { maxVerificationAttempts: 1 }))
+  const limited = requireRuntime()
+  const submitted = limited.submit({
+    text: 'M0-7 限额测试：验证必然失败，用于确认正数次数上限会停住',
+    by: 'owner',
+    source: 'dsh-session:m0-loop:limit-leg',
+  })
+  check(submitted.ok, `限额测试需求提交失败：${submitted.message}`)
+  const limitReqId = stringFieldOf(submitted.data, 'reqId')
+  const analyzed = await runNext(limitReqId, 'analyze')
+  check(analyzed?.state === 'done', '限额测试需求分析未完成')
+  limited.autoQueueRequests()
+  const advance = await runNext(limitReqId, 'advance')
+  check(advance?.state === 'failed', '验证失败没有被限额停住')
+  check(
+    limited.repo.getRequirement(limitReqId)?.status === 'blocked',
+    '限额用尽后需求状态不是 blocked',
+  )
+  check(limited.repo.latestCommit(limitReqId) === null, '限额测试不应产生受控提交')
+  // 问题单仍开放时协调器会再排 advance（这是既有的跨请求重试语义）；
+  // 本轮只证明正数上限让当前执行停下并置 blocked，不宣称跨请求总次数封顶。
+  const limitReason = limited.repo.getRequirement(limitReqId)?.blockedReason ?? ''
+  check(limitReason.includes('问题单'), `限额用尽后没有留下问题单说明：${limitReason}`)
+  verificationFails = false
+  limited.close()
+  runtime = null
+  runtime = makeRuntime(configFor(project, recordsRoot, root))
+  console.log(`[m0-loop] M0-7 限额完成：${limitReqId} 在 1 次验证上限后 blocked`)
+  return { limitReqId, limitReason }
+}
+
+async function runNegatives(): Promise<void> {
+  const toolsSource = readFileSync(join(ROOT, 'packages/forgeloop/src/tools.ts'), 'utf8')
+  check(
+    !/name:\s*'forgeloop_(deploy|approve|rollback)/.test(toolsSource),
+    '模型工具面出现了部署/批准/回退入口',
+  )
+  check(toolsSource.includes("name: 'forgeloop_rollouts'"), '模型工具面缺少只读 forgeloop_rollouts')
+  let boundaryRejected = false
   try {
-    // ---------------- S1：需求 → 研发 → 验证 → 提交 → 构建 → 部署 ----------------
-    runtime = makeRuntime(configFor(project, recordsRoot, root))
-    const submitted = runtime.submit({
-      text: 'M0 闭环：写一份可验证的文档并部署到受控目标',
-      by: 'owner',
-      source: 'dsh-session:m0-loop:msg-1',
-    })
-    check(submitted.ok, `提交需求失败：${submitted.message}`)
-    const reqId = (submitted.data as { reqId: string }).reqId
-    console.log(`[m0-loop] S1 需求 ${reqId}`)
-
-    await deliver(project, recordsRoot, reqId)
-    if (!runtime) throw new Error('runtime missing')
-    const commit = runtime.repo.latestCommit(reqId)
-    check(commit !== null, '没有受控提交')
-    check(git(project, ['status', '--porcelain']) === '', '受控提交后工作树不干净')
-    const commitSha = commit?.commitSha ?? ''
-    const delivery = await runtime.deliveryHandoff.tick()
-    check(delivery.built >= 1, '协调器没有自动构建候选')
-    const built = runtime.repo.latestCandidateBuild(reqId)
-    check(built !== null, '没有候选构建记录')
-    const intent = runtime.deployments.list().find((item) => item.requirementId === reqId)
-    check(intent !== undefined, '协调器没有创建部署 intent')
-    check(intent?.state === 'verified', `自动部署未核对通过：${intent?.state ?? 'missing'}`)
-    const intentId = intent?.intentId ?? ''
-    const denied = await runtime.deploymentService.approve({ intentId, by: 'not-owner' })
-    check(denied.ok === false && denied.code === 'forbidden', '非所有者批准没有被拒绝')
-    const deployed = readInstalledProfile(
-      join(root, 'dsh-home', 'profiles', 'm0-target', 'current.json'),
-    )
-    check(deployed.version === built!.packageVersion, '目标运行版本与制品版本不一致')
-    check(deployed.artifactSha256 === built!.artifactSha256, '目标安装摘要与制品不一致')
-    check(deployed.runningArtifactSha256 === built!.artifactSha256, '目标运行摘要与制品不一致')
-    console.log(
-      `[m0-loop] S1 完成：commit=${commitSha.slice(0, 10)} artifact=${built!.artifactSha256.slice(0, 10)}`,
-    )
-
-    // ---------------- S2：真实故障 → 巡检 → 恢复 ----------------
-    process.kill(serverPid, 'SIGKILL')
-    await sleep(300)
-    let eventId = ''
-    for (let i = 0; i < 5; i += 1) {
-      const tick = await runtime.opsTick()
-      const events = runtime.ops.list()
-      if (events.length > 0) {
-        eventId = events[0]!.eventId
-        check(tick.executed > 0, '运维巡检没有执行恢复动作')
-        if (runtime.ops.detail(eventId)?.event.state === 'recovered') break
-        break
-      }
-      await sleep(200)
-    }
-    check(eventId !== '', 'S2 没有产生运维事件')
-    const event = runtime.ops.detail(eventId)?.event
-    check(event?.state === 'recovered', `S2 事件状态不是 recovered：${event?.state}`)
-    const recoveredPid = Number(readFileSync(process.env['M0_PID_FILE'], 'utf8'))
-    check(recoveredPid !== serverPid, 'S2 恢复没有启动新进程')
-    console.log(`[m0-loop] S2 完成：event=${eventId} recovered`)
-
-    // ---------------- S3：永久修复需求 → 再次交付与部署 ----------------
-    const tick2 = await runtime.opsTick()
-    check(tick2.errors.length === 0, `S3 巡检错误：${tick2.errors.join('；')}`)
-    const fixReqId = runtime.ops.detail(eventId)?.event.fixRequirementId ?? ''
-    check(fixReqId !== '', 'S3 没有生成关联修复需求')
-    const fixSource = runtime.repo.getRequirement(fixReqId)?.source ?? ''
-    check(fixSource === `ops:${eventId}`, `修复需求来源不是 ops:${eventId}：${fixSource}`)
-
-    await deliver(project, recordsRoot, fixReqId)
-    if (!runtime) throw new Error('runtime missing')
-    const fixCommit = runtime.repo.latestCommit(fixReqId)
-    check(fixCommit !== null, 'S3 没有受控提交')
-    const fixDelivery = await runtime.deliveryHandoff.tick()
-    check(fixDelivery.built >= 1, 'S3 协调器没有自动构建修复制品')
-    const fixBuilt = runtime.repo.latestCandidateBuild(fixReqId)
-    check(fixBuilt !== null, 'S3 没有候选构建记录')
-    const fixIntent = runtime.deployments.list().find((item) => item.requirementId === fixReqId)
-    check(fixIntent !== undefined, 'S3 协调器没有创建修复部署 intent')
-    check(
-      fixIntent?.state === 'verified',
-      `S3 修复部署未核对通过：${fixIntent?.state ?? 'missing'}`,
-    )
-    const fixDeployed = readInstalledProfile(
-      join(root, 'dsh-home', 'profiles', 'm0-target', 'current.json'),
-    )
-    check(fixDeployed.version === fixBuilt!.packageVersion, 'S3 目标运行版本与修复制品不一致')
-    check(
-      fixDeployed.artifactSha256 === fixBuilt!.artifactSha256,
-      'S3 目标安装摘要与修复制品不一致',
-    )
-    const fixedEvent = runtime.ops.detail(eventId)?.event
-    check(fixedEvent?.state === 'closed', `S3 原事件未在修复复核后关闭：${fixedEvent?.state}`)
-    const fixCheck = runtime.ops
-      .detail(eventId)
-      ?.observations.find((item) => item.kind === 'fix_check')
-    check(fixCheck !== undefined, 'S3 没有记录原检查复核')
-    console.log(`[m0-loop] S3 完成：fixReq=${fixReqId} deploy=${fixIntent?.intentId ?? ''}`)
-
-    // ---------------- M0-7 停止：真实请求阻止推进，显式恢复后才继续 ----------------
-    const stopSubmit = runtime.submit({
-      text: 'M0-7 停止测试：文档更新（用于验证停止与显式恢复）',
-      by: 'owner',
-      source: 'dsh-session:m0-loop:stop-leg',
-    })
-    check(stopSubmit.ok, `停止测试需求提交失败：${stopSubmit.message}`)
-    const stopReqId = (stopSubmit.data as { reqId: string }).reqId
-    const stopAnalyze = await runNext(stopReqId, 'analyze')
-    check((stopAnalyze as { state?: string } | null)?.state === 'done', '停止测试需求分析未完成')
-    check(runtime.autoQueueRequests().includes(stopReqId), '停止前没有自动排队')
-    const stopResult = runtime.stop({
-      reqId: stopReqId,
-      by: 'owner',
-      reason: 'M0-7 停止请求实测',
-    })
-    check(stopResult.ok, `停止请求失败：${stopResult.message}`)
-    check(runtime.repo.activeStop(stopReqId), '停止请求没有落库')
-    check(!runtime.autoQueueRequests().includes(stopReqId), '停止后仍被自动排队')
-    check(
-      runtime.repo.claimNextRequest('m0-script', new Date().toISOString()) === null,
-      '停止后仍能领到推进请求',
-    )
-    const stopped = runtime.repo.getRequirement(stopReqId)
-    check(stopped?.status === 'blocked', `停止后状态不是 blocked：${stopped?.status}`)
-    const resumed = runtime.requestOperation({
-      reqId: stopReqId,
-      action: 'advance',
-      by: 'owner',
-      source: 'm0-loop:resume',
-      reason: 'M0-7 显式恢复实测',
-    })
-    check(resumed.ok, `显式恢复失败：${resumed.message}`)
-    const stopAdvance = await runNext(stopReqId, 'advance')
-    check((stopAdvance as { state?: string } | null)?.state === 'done', '恢复后推进未完成')
-    check(
-      runtime.repo.getRequirement(stopReqId)?.status === 'committed',
-      '恢复后需求未回到 committed',
-    )
-    console.log(`[m0-loop] M0-7 完成：停止阻止推进，显式恢复后 ${stopReqId} committed`)
-
-    // 正数限额：maxVerificationAttempts=1 时，验证失败必须停住而不是无限重试。
-    runtime.close()
-    runtime = null
-    verificationFails = true
-    runtime = makeRuntime(configFor(project, recordsRoot, root, { maxVerificationAttempts: 1 }))
-    const limitSubmit = runtime.submit({
-      text: 'M0-7 限额测试：验证必然失败，用于确认正数次数上限会停住',
-      by: 'owner',
-      source: 'dsh-session:m0-loop:limit-leg',
-    })
-    check(limitSubmit.ok, `限额测试需求提交失败：${limitSubmit.message}`)
-    const limitReqId = (limitSubmit.data as { reqId: string }).reqId
-    const limitAnalyze = await runNext(limitReqId, 'analyze')
-    check((limitAnalyze as { state?: string } | null)?.state === 'done', '限额测试需求分析未完成')
-    runtime.autoQueueRequests()
-    const limitAdvance = await runNext(limitReqId, 'advance')
-    check((limitAdvance as { state?: string } | null)?.state === 'failed', '验证失败没有被限额停住')
-    check(
-      runtime.repo.getRequirement(limitReqId)?.status === 'blocked',
-      '限额用尽后需求状态不是 blocked',
-    )
-    check(runtime.repo.latestCommit(limitReqId) === null, '限额测试不应产生受控提交')
-    // 问题单仍开放时协调器会再排 advance（这是既有的跨请求重试语义）；
-    // 本轮只证明正数上限让当前执行停下并置 blocked，不宣称跨请求总次数封顶。
-    const limitReason = runtime.repo.getRequirement(limitReqId)?.blockedReason ?? ''
-    check(limitReason.includes('问题单'), `限额用尽后没有留下问题单说明：${limitReason}`)
-    verificationFails = false
-    runtime.close()
-    runtime = null
-    runtime = makeRuntime(configFor(project, recordsRoot, root))
-    console.log(`[m0-loop] M0-7 限额完成：${limitReqId} 在 1 次验证上限后 blocked`)
-
-    // ---------------- M0-4 负例：模型工具面与越界文件 ----------------
-    const toolsSource = readFileSync(join(ROOT, 'packages/forgeloop/src/tools.ts'), 'utf8')
-    check(
-      !/name:\s*'forgeloop_(deploy|approve|rollback)/.test(toolsSource),
-      '模型工具面出现了部署/批准/回退入口',
-    )
-    check(
-      toolsSource.includes("name: 'forgeloop_rollouts'"),
-      '模型工具面缺少只读 forgeloop_rollouts',
-    )
-    let boundaryRejected = false
-    try {
-      const { parseTaskPlanDraft } =
-        await import('../../packages/forgeloop/lib/domain/task-plan.js')
-      parseTaskPlanDraft(
-        {
-          tasks: [
-            {
-              task_id: 'a',
-              goal: '越界',
-              files: ['../escape.txt'],
-              acceptance: '不应通过',
-              test_command: ['node', '-e', 'process.exit(0)'],
-            },
-          ],
-        },
-        {
-          requirementId: 'm0-boundary',
-          project: 'm0',
-          planVersion: 1,
-          requirementVersion: 1,
-          now: new Date().toISOString(),
-        },
-      )
-    } catch {
-      boundaryRejected = true
-    }
-    check(boundaryRejected, '越界文件计划没有被拒绝')
-
-    summary['s1Rollout'] = runtime.deploymentService.rollout(intentId)
-    const snapshot = configFor(project, recordsRoot, root) as {
-      deployments: unknown
-      ops: unknown
-      autonomy: unknown
-    }
-    summary['s1Config'] = {
-      deployments: snapshot.deployments,
-      ops: snapshot.ops,
-      autonomy: snapshot.autonomy,
-    }
-    summary['opsEvent'] = runtime.ops.detail(eventId)
-    summary['opsFix'] = {
-      eventId,
-      state: fixedEvent?.state ?? '',
-      check: fixCheck?.summary ?? '',
-    }
-    summary['s3Rollout'] = runtime.deploymentService.rollout(fixIntent?.intentId ?? '')
-    summary['legs'] = {
-      s1: { reqId, commitSha, artifact: built!.artifactSha256, intentId },
-      m07: {
-        reqId: stopReqId,
-        stopped: 'blocked',
-        resumed: 'committed',
-        limitReqId,
-        limit: 'maxVerificationAttempts=1 -> blocked',
-        limitReason,
+    const { parseTaskPlanDraft } = await import('../../packages/forgeloop/lib/domain/task-plan.js')
+    parseTaskPlanDraft(
+      {
+        tasks: [
+          {
+            task_id: 'a',
+            goal: '越界',
+            files: ['../escape.txt'],
+            acceptance: '不应通过',
+            test_command: ['node', '-e', 'process.exit(0)'],
+          },
+        ],
       },
-      s2: { eventId, state: event?.state, recoveredPid },
-      s3: { fixReqId, fixCommit: fixCommit?.commitSha ?? '', fixIntent: fixIntent?.intentId ?? '' },
-      negatives: {
-        unauthorizedApprove: 'forbidden',
-        toolSurface: 'no deploy/approve',
-        boundary: 'rejected',
+      {
+        requirementId: 'm0-boundary',
+        project: 'm0',
+        planVersion: 1,
+        requirementVersion: 1,
+        now: new Date().toISOString(),
       },
-    }
-    summary['boundary'] =
-      '脚本化 Agent 驱动研发/验证/诊断；Git、构建、python 部署工具与运维检查/恢复命令均为真实执行。'
+    )
+  } catch {
+    boundaryRejected = true
+  }
+  check(boundaryRejected, '越界文件计划没有被拒绝')
+}
+
+function recordSummary(context: Setup, evidence: Evidence): void {
+  const live = requireRuntime()
+  summary['s1Rollout'] = live.deploymentService.rollout(evidence.s1.intentId)
+  const snapshot = configFor(context.project, context.recordsRoot, context.root)
+  summary['s1Config'] = {
+    deployments: snapshot.deployments,
+    ops: snapshot.ops,
+    autonomy: snapshot.autonomy,
+  }
+  summary['opsEvent'] = live.ops.detail(evidence.s2.eventId)
+  summary['opsFix'] = {
+    eventId: evidence.s2.eventId,
+    state: evidence.s3.eventState,
+    check: evidence.s3.fixCheckSummary,
+  }
+  summary['s3Rollout'] = live.deploymentService.rollout(evidence.s3.fixIntentId)
+  summary['legs'] = {
+    s1: {
+      reqId: evidence.s1.reqId,
+      commitSha: evidence.s1.commitSha,
+      artifact: evidence.s1.artifactSha256,
+      intentId: evidence.s1.intentId,
+    },
+    m07: {
+      reqId: evidence.stop.stopReqId,
+      stopped: 'blocked',
+      resumed: 'committed',
+      limitReqId: evidence.limit.limitReqId,
+      limit: 'maxVerificationAttempts=1 -> blocked',
+      limitReason: evidence.limit.limitReason,
+    },
+    s2: {
+      eventId: evidence.s2.eventId,
+      state: evidence.s2.state,
+      recoveredPid: evidence.s2.recoveredPid,
+    },
+    s3: {
+      fixReqId: evidence.s3.fixReqId,
+      fixCommit: evidence.s3.fixCommitSha,
+      fixIntent: evidence.s3.fixIntentId,
+    },
+    negatives: {
+      unauthorizedApprove: 'forbidden',
+      toolSurface: 'no deploy/approve',
+      boundary: 'rejected',
+    },
+  }
+  summary['boundary'] =
+    '脚本化 Agent 驱动研发/验证/诊断；Git、构建、python 部署工具与运维检查/恢复命令均为真实执行。'
+}
+
+function writeEvidence(context: Setup): void {
+  try {
+    const pid = Number(readFileSync(process.env['M0_PID_FILE'] ?? '', 'utf8'))
+    if (pid > 0) process.kill(pid, 'SIGKILL')
+  } catch {
+    // 清理失败不掩盖主流程结果。
+  }
+  runtime?.close()
+  mkdirSync(EVIDENCE_DIR, { recursive: true })
+  writeFileSync(join(EVIDENCE_DIR, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`)
+  if (summary['s1Config'] !== undefined) {
+    const configText = `${JSON.stringify(summary['s1Config'], null, 2)}\n`
+    writeFileSync(join(EVIDENCE_DIR, 'config.snapshot.json'), configText)
+    const configPath = process.env['FORGELOOP_CONFIG']
+    if (configPath !== undefined) writeFileSync(configPath, configText)
+  }
+  if (summary['s1Rollout'] !== undefined) {
+    writeFileSync(
+      join(EVIDENCE_DIR, 's1-rollout.json'),
+      `${JSON.stringify(summary['s1Rollout'], null, 2)}\n`,
+    )
+  }
+  if (summary['opsEvent'] !== undefined) {
+    writeFileSync(
+      join(EVIDENCE_DIR, 's2-event.json'),
+      `${JSON.stringify(summary['opsEvent'], null, 2)}\n`,
+    )
+  }
+  if (summary['s3Rollout'] !== undefined) {
+    writeFileSync(
+      join(EVIDENCE_DIR, 's3-rollout.json'),
+      `${JSON.stringify(summary['s3Rollout'], null, 2)}\n`,
+    )
+  }
+  if (!KEEP) rmSync(context.root, { recursive: true, force: true })
+  else console.log(`[m0-loop] 保留现场：${context.root}`)
+}
+
+async function main(): Promise<void> {
+  const context = prepareEnvironment()
+  try {
+    const s1 = await runS1(context)
+    const s2 = await runS2(context.serverPid)
+    const s3 = await runS3(context, s2.eventId)
+    const stop = await runStopScenario()
+    const limit = await runLimitScenario(context)
+    await runNegatives()
+    recordSummary(context, { s1, s2, s3, stop, limit })
   } finally {
-    try {
-      const pid = Number(readFileSync(process.env['M0_PID_FILE'] ?? '', 'utf8'))
-      if (pid > 0) process.kill(pid, 'SIGKILL')
-    } catch {
-      // 清理失败不掩盖主流程结果。
-    }
-    runtime?.close()
-    mkdirSync(EVIDENCE_DIR, { recursive: true })
-    writeFileSync(join(EVIDENCE_DIR, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`)
-    if (summary['s1Config']) {
-      const configText = `${JSON.stringify(summary['s1Config'], null, 2)}\n`
-      writeFileSync(join(EVIDENCE_DIR, 'config.snapshot.json'), configText)
-      if (process.env['FORGELOOP_CONFIG'])
-        writeFileSync(process.env['FORGELOOP_CONFIG'], configText)
-    }
-    if (summary['s1Rollout']) {
-      writeFileSync(
-        join(EVIDENCE_DIR, 's1-rollout.json'),
-        `${JSON.stringify(summary['s1Rollout'], null, 2)}\n`,
-      )
-    }
-    if (summary['opsEvent']) {
-      writeFileSync(
-        join(EVIDENCE_DIR, 's2-event.json'),
-        `${JSON.stringify(summary['opsEvent'], null, 2)}\n`,
-      )
-    }
-    if (summary['s3Rollout']) {
-      writeFileSync(
-        join(EVIDENCE_DIR, 's3-rollout.json'),
-        `${JSON.stringify(summary['s3Rollout'], null, 2)}\n`,
-      )
-    }
-    if (!KEEP) rmSync(root, { recursive: true, force: true })
-    else console.log(`[m0-loop] 保留现场：${root}`)
+    writeEvidence(context)
   }
 
   if (failures.length > 0) {
@@ -930,8 +1088,7 @@ async function main(): Promise<void> {
   }
   console.log(`[m0-loop] OK：S1/S2/S3 与负例全部通过；证据 ${join(EVIDENCE_DIR, 'summary.json')}`)
 }
-
-main().catch((error) => {
+main().catch((error: unknown) => {
   console.error(`[m0-loop] 未捕获错误：${error instanceof Error ? error.stack : String(error)}`)
   process.exit(1)
 })

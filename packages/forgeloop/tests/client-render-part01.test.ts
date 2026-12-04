@@ -1164,8 +1164,8 @@ describe('client analysis attempt row', () => {
       }),
     )
     const row = vnodeOf(rendered)
-    expect(row?.props['className']).toBe('flb-activity-row')
-    expect(row?.props['data-tone']).toBe('error')
+    expect(row.props['className']).toBe('flb-activity-row')
+    expect(row.props['data-tone']).toBe('error')
     expect(textOf(row)).toContain('第 2 次')
     expect(textOf(row)).toContain('v3')
     expect(textOf(row)).toContain('initial')
@@ -1173,7 +1173,7 @@ describe('client analysis attempt row', () => {
     expect(textOf(byClass(row, 'flb-activity-tools')[0])).toContain('工具调用')
     expect(byClass(byClass(row, 'flb-activity-tools')[0], 'flb-chip')).toHaveLength(2)
     expect(textOf(row)).toContain('模型 deepseek-v4')
-    const outcomeChip = byClass(row, 'flb-chip')[0]
+    const outcomeChip = byClass(row, 'flb-chip').at(0)
     expect(outcomeChip?.props['data-tone']).toBe('error')
     expect(textOf(outcomeChip)).toBe('failed')
   })
@@ -1186,11 +1186,11 @@ describe('client analysis attempt row', () => {
       }),
     )
     const row = vnodeOf(rendered)
-    expect(row?.props['data-tone']).toBe('warn')
+    expect(row.props['data-tone']).toBe('warn')
     expect(byClass(row, 'flb-activity-text')).toHaveLength(0)
     expect(byClass(row, 'flb-activity-tools')).toHaveLength(0)
     expect(textOf(row)).toContain('v4 · revised')
-    const outcomeChip = byClass(row, 'flb-chip')[0]
+    const outcomeChip = byClass(row, 'flb-chip').at(0)
     expect(outcomeChip?.props['data-tone']).toBe('warn')
     expect(textOf(outcomeChip)).toBe('stale')
   })
@@ -1211,7 +1211,7 @@ describe('client analysis attempt row', () => {
       }),
     )
     const row = vnodeOf(rendered)
-    expect(row?.props['data-tone']).toBe('success')
+    expect(row.props['data-tone']).toBe('success')
     expect(textOf(byClass(row, 'flb-chip')[0])).toBe('通过')
     expect(byClass(row, 'flb-activity-tools')).toHaveLength(0)
   })
@@ -1235,7 +1235,7 @@ describe('client verification attempt row', () => {
       }),
     )
     const row = vnodeOf(rendered)
-    expect(row?.props['data-tone']).toBe('error')
+    expect(row.props['data-tone']).toBe('error')
     expect(textOf(row)).toContain('第 2 次')
     expect(textOf(row)).toContain('v3')
     expect(textOf(row)).toContain(`${'a'.repeat(16)}…`)
@@ -1244,7 +1244,7 @@ describe('client verification attempt row', () => {
     expect(blocking).toHaveLength(1)
     expect(byTag(blocking[0], 'li')).toHaveLength(2)
     expect(textOf(row)).toContain('session-9')
-    const verdictChip = byClass(row, 'flb-chip')[0]
+    const verdictChip = byClass(row, 'flb-chip').at(0)
     expect(verdictChip?.props['data-tone']).toBe('error')
     expect(textOf(verdictChip)).toBe('stage.activity.verdict.block')
   })
@@ -1257,11 +1257,11 @@ describe('client verification attempt row', () => {
       }),
     )
     const row = vnodeOf(rendered)
-    expect(row?.props['data-tone']).toBe('success')
+    expect(row.props['data-tone']).toBe('success')
     expect(textOf(row)).toContain('v1')
     expect(textOf(row)).toContain('—')
     expect(byClass(row, 'flb-activity-blocking')).toHaveLength(0)
-    const verdictChip = byClass(row, 'flb-chip')[0]
+    const verdictChip = byClass(row, 'flb-chip').at(0)
     expect(verdictChip?.props['data-tone']).toBe('success')
     expect(textOf(verdictChip)).toBe('stage.activity.verdict.pass')
   })

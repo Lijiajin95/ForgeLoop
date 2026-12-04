@@ -13,6 +13,8 @@ import { verificationMaterialDigest } from '../src/runtime/verification-material
 import { Repository } from '../src/records/repository.js'
 import { Database } from '../src/records/db.js'
 import type { VerificationCheckRun } from '../src/domain/verification.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 验证有效性、失败分流与复验留证：通过公开接口观察业务结果。
@@ -215,7 +217,7 @@ describe('controlled faulty copy', () => {
   let root = ''
 
   afterEach(() => {
-    if (root) rmSync(root, { recursive: true, force: true })
+    if (root) rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   })
 
   function workspace(): string {
@@ -244,28 +246,29 @@ describe('controlled faulty copy', () => {
       dir: join(root, 'attempt-1'),
       commands: [{ label: 'check', argv: ['node', 'unused'] }],
       controls: [control],
-      run: async ({ cwd }) => {
-        const broken = readFileSync(join(cwd, 'business.txt'), 'utf8') !== 'ok\n'
-        return broken
-          ? {
-              exitCode: 1,
-              timedOut: false,
-              aborted: false,
-              durationMs: 1,
-              output: 'target rule broken: expected ok',
-              logPath: join(root, 'control.log'),
-              logSha256: 'sha',
-            }
-          : {
-              exitCode: 0,
-              timedOut: false,
-              aborted: false,
-              durationMs: 1,
-              output: 'business ok',
-              logPath: join(root, 'main.log'),
-              logSha256: 'sha',
-            }
-      },
+      run: ({ cwd }) =>
+        asyncResult(() => {
+          const broken = readFileSync(join(cwd, 'business.txt'), 'utf8') !== 'ok\n'
+          return broken
+            ? {
+                exitCode: 1,
+                timedOut: false,
+                aborted: false,
+                durationMs: 1,
+                output: 'target rule broken: expected ok',
+                logPath: join(root, 'control.log'),
+                logSha256: 'sha',
+              }
+            : {
+                exitCode: 0,
+                timedOut: false,
+                aborted: false,
+                durationMs: 1,
+                output: 'business ok',
+                logPath: join(root, 'main.log'),
+                logSha256: 'sha',
+              }
+        }),
     })
     expect(outcome.issues).toEqual([])
     expect(outcome.results[0]).toMatchObject({ applied: true, exitCode: 1 })
@@ -280,15 +283,16 @@ describe('controlled faulty copy', () => {
       dir: join(root, 'attempt-2'),
       commands: [{ label: 'check', argv: ['node', 'unused'] }],
       controls: [control],
-      run: async () => ({
-        exitCode: 0,
-        timedOut: false,
-        aborted: false,
-        durationMs: 1,
-        output: 'verification marker ok',
-        logPath: join(root, 'marker.log'),
-        logSha256: 'sha',
-      }),
+      run: () =>
+        asyncResult(() => ({
+          exitCode: 0,
+          timedOut: false,
+          aborted: false,
+          durationMs: 1,
+          output: 'verification marker ok',
+          logPath: join(root, 'marker.log'),
+          logSha256: 'sha',
+        })),
     })
     expect(outcome.issues.join('；')).toContain('不能证明它能发现错误行为')
   })
@@ -305,15 +309,16 @@ describe('controlled faulty copy', () => {
       commands: [{ label: 'check', argv: ['node', 'verification/runner.js'] }],
       controls: [control],
       expectedMaterialsSha256: frozen,
-      run: async () => ({
-        exitCode: 1,
-        timedOut: false,
-        aborted: false,
-        durationMs: 1,
-        output: 'target rule broken',
-        logPath: join(root, 'stale.log'),
-        logSha256: 'sha',
-      }),
+      run: () =>
+        asyncResult(() => ({
+          exitCode: 1,
+          timedOut: false,
+          aborted: false,
+          durationMs: 1,
+          output: 'target rule broken',
+          logPath: join(root, 'stale.log'),
+          logSha256: 'sha',
+        })),
     })
     expect(outcome.results).toEqual([])
     expect(outcome.issues.join('；')).toContain('测试材料在正向执行后发生变化')
@@ -327,11 +332,11 @@ describe('append-only verification attempts', () => {
   afterEach(() => {
     repo?.close()
     repo = null
-    if (root) rmSync(root, { recursive: true, force: true })
+    if (root) rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   })
 
   function record(candidate: string, verdict: 'pass' | 'block', failureKind = ''): void {
-    repo!.recordVerification({
+    requireValue(repo).recordVerification({
       requirementId: 'req-1',
       planVersion: 1,
       candidateSha256: candidate,

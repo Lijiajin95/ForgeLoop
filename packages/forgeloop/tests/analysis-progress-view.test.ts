@@ -6,6 +6,7 @@ import { resolveConfig } from '../src/config.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult, stringFieldOf } from './support/runtime.js'
 
 const text = '门店订单列表支持按状态筛选'
 
@@ -40,7 +41,7 @@ describe('current requirement analysis progress', () => {
     const runner: AgentLike = {
       run(request) {
         return new Promise<AgentRunResult>((resolve) => {
-          calls.push((output) =>
+          calls.push((output) => {
             resolve({
               status: output === null ? 'error' : 'completed',
               text: withPromptRequirementSource(request.prompt, output ?? ''),
@@ -49,8 +50,8 @@ describe('current requirement analysis progress', () => {
               transcriptPath: request.transcriptPath,
               durationMs: 1,
               toolCalls: [],
-            }),
-          )
+            })
+          })
         })
       },
     }
@@ -65,7 +66,7 @@ describe('current requirement analysis progress', () => {
         analyze: false,
       })
       expect(submitted.ok, submitted.message).toBe(true)
-      const { reqId } = submitted.data as { reqId: string }
+      const reqId = stringFieldOf(submitted.data, 'reqId')
       const expectProgress = (progress: Record<string, unknown>) => {
         expect(runtime.sessionSummary('progress').requirements[0]).toMatchObject({
           reqId,
@@ -92,87 +93,119 @@ describe('current requirement analysis progress', () => {
         activeRuns.push(result)
         return result
       }
-
-      expectProgress({ phase: 'waiting', activeAttempt: null, attempts: [] })
-      expect(
-        runtime.requestOperation({ reqId, action: 'analyze', by: 'owner', source: 'test' }).ok,
-      ).toBe(true)
-      expectProgress({ phase: 'queued', activeAttempt: null })
-      const initial = claim()
-      await vi.waitFor(() => expect(calls).toHaveLength(1))
-      expectProgress({ phase: 'analyzing', activeAttempt: 1, attempts: [] })
-      calls[0]?.('{}')
-      await vi.waitFor(() => expect(calls).toHaveLength(2))
-      expectProgress({
-        phase: 'retrying',
-        activeAttempt: 2,
-        attempts: [expect.objectContaining({ attempt: 1, outcome: 'failed', detail: anyString() })],
-      })
-      calls[1]?.(null)
-      expect((await initial).state).toBe('failed')
-      expectProgress({
-        phase: 'awaiting_retry',
-        activeAttempt: null,
-        retryNotBefore: '2026-11-30T06:51:24.000Z',
-      })
-      expect(runtime.analysisQueue.autoRetry()).toEqual([])
-      now += 30_000
-      expect(runtime.analysisQueue.autoRetry()).toEqual([reqId])
-      expectProgress({ phase: 'retry_queued', activeAttempt: null })
-
-      const retry = claim()
-      await vi.waitFor(() => expect(calls).toHaveLength(3))
-      expectProgress({ phase: 'retrying', activeAttempt: 3 })
-      calls[2]?.('{}')
-      await vi.waitFor(() => expect(calls).toHaveLength(4))
-      expectProgress({ phase: 'retrying', activeAttempt: 4 })
-      calls[3]?.(null)
-      expect((await retry).state).toBe('failed')
-      expectProgress({ phase: 'awaiting_retry', retryNotBefore: '2026-11-30T06:53:24.000Z' })
-      now += 120_000
-      expect(runtime.analysisQueue.autoRetry()).toEqual([reqId])
-      const finalRetry = claim()
-      await vi.waitFor(() => expect(calls).toHaveLength(5))
-      expectProgress({ phase: 'retrying', activeAttempt: 5 })
-      calls[4]?.('{}')
-      await vi.waitFor(() => expect(calls).toHaveLength(6))
-      expectProgress({ phase: 'retrying', activeAttempt: 6 })
-      calls[5]?.(
-        structuredSpecOf({
-          goal: text,
-          scenarios: ['店长按状态筛选'],
-          acceptance_criteria: ['只显示匹配状态的订单'],
-          clarifications: [],
-        }),
-      )
-      expect((await finalRetry).state).toBe('done')
-      expectProgress({
-        phase: 'ready',
-        activeAttempt: null,
-        attemptCount: 6,
-        attempts: [
-          expect.objectContaining({ attempt: 1, outcome: 'failed' }),
-          expect.objectContaining({ attempt: 2, outcome: 'failed' }),
-          expect.objectContaining({ attempt: 3, outcome: 'failed' }),
-          expect.objectContaining({ attempt: 4, outcome: 'failed' }),
-          expect.objectContaining({ attempt: 5, outcome: 'failed' }),
-          expect.objectContaining({ attempt: 6, outcome: 'done' }),
-        ],
-      })
-
-      expect(runtime.revise({ reqId, text: text + '和日期', by: 'owner', source: 'test' }).ok).toBe(
-        true,
-      )
-      expectProgress({ phase: 'waiting', activeAttempt: null, attempts: [], requirementVersion: 2 })
-      expect(runtime.sessionSummary('progress').requirements[0]).toMatchObject({ goal: '' })
+      const firstAttempt = async () => {
+        expectProgress({ phase: 'waiting', activeAttempt: null, attempts: [] })
+        expect(
+          runtime.requestOperation({ reqId, action: 'analyze', by: 'owner', source: 'test' }).ok,
+        ).toBe(true)
+        expectProgress({ phase: 'queued', activeAttempt: null })
+        const pending = claim()
+        await vi.waitFor(() => {
+          expect(calls).toHaveLength(1)
+        })
+        expectProgress({ phase: 'analyzing', activeAttempt: 1, attempts: [] })
+        calls[0]?.('{}')
+        await vi.waitFor(() => {
+          expect(calls).toHaveLength(2)
+        })
+        expectProgress({
+          phase: 'retrying',
+          activeAttempt: 2,
+          attempts: [
+            expect.objectContaining({ attempt: 1, outcome: 'failed', detail: anyString() }),
+          ],
+        })
+        calls[1]?.(null)
+        expect((await pending).state).toBe('failed')
+        expectProgress({
+          phase: 'awaiting_retry',
+          activeAttempt: null,
+          retryNotBefore: '2026-11-30T06:51:24.000Z',
+        })
+        expect(runtime.analysisQueue.autoRetry()).toEqual([])
+        now += 30_000
+        expect(runtime.analysisQueue.autoRetry()).toEqual([reqId])
+        expectProgress({ phase: 'retry_queued', activeAttempt: null })
+      }
+      const secondAttempt = async () => {
+        const pending = claim()
+        await vi.waitFor(() => {
+          expect(calls).toHaveLength(3)
+        })
+        expectProgress({ phase: 'retrying', activeAttempt: 3 })
+        calls[2]?.('{}')
+        await vi.waitFor(() => {
+          expect(calls).toHaveLength(4)
+        })
+        expectProgress({ phase: 'retrying', activeAttempt: 4 })
+        calls[3]?.(null)
+        expect((await pending).state).toBe('failed')
+        expectProgress({ phase: 'awaiting_retry', retryNotBefore: '2026-11-30T06:53:24.000Z' })
+        now += 120_000
+        expect(runtime.analysisQueue.autoRetry()).toEqual([reqId])
+      }
+      const finalAttempt = async () => {
+        const pending = claim()
+        await vi.waitFor(() => {
+          expect(calls).toHaveLength(5)
+        })
+        expectProgress({ phase: 'retrying', activeAttempt: 5 })
+        calls[4]?.('{}')
+        await vi.waitFor(() => {
+          expect(calls).toHaveLength(6)
+        })
+        expectProgress({ phase: 'retrying', activeAttempt: 6 })
+        calls[5]?.(
+          structuredSpecOf({
+            goal: text,
+            scenarios: ['店长按状态筛选'],
+            acceptance_criteria: ['只显示匹配状态的订单'],
+            clarifications: [],
+          }),
+        )
+        expect((await pending).state).toBe('done')
+        expectProgress({
+          phase: 'ready',
+          activeAttempt: null,
+          attemptCount: 6,
+          attempts: [
+            expect.objectContaining({ attempt: 1, outcome: 'failed' }),
+            expect.objectContaining({ attempt: 2, outcome: 'failed' }),
+            expect.objectContaining({ attempt: 3, outcome: 'failed' }),
+            expect.objectContaining({ attempt: 4, outcome: 'failed' }),
+            expect.objectContaining({ attempt: 5, outcome: 'failed' }),
+            expect.objectContaining({ attempt: 6, outcome: 'done' }),
+          ],
+        })
+      }
+      const revise = () => {
+        expect(
+          runtime.revise({ reqId, text: text + '和日期', by: 'owner', source: 'test' }).ok,
+        ).toBe(true)
+        expectProgress({
+          phase: 'waiting',
+          activeAttempt: null,
+          attempts: [],
+          requirementVersion: 2,
+        })
+        expect(runtime.sessionSummary('progress').requirements[0]).toMatchObject({ goal: '' })
+      }
+      await firstAttempt()
+      await secondAttempt()
+      await finalAttempt()
+      revise()
     } finally {
-      const settle = setInterval(() => calls.forEach((reply) => reply(null)), 1)
+      const settle = setInterval(() => {
+        calls.forEach((reply) => {
+          reply(null)
+        })
+      }, 1)
       try {
         await Promise.allSettled(activeRuns)
       } finally {
         clearInterval(settle)
         runtime.close()
-        rmSync(root, { recursive: true, force: true })
+        rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
       }
     }
   })
@@ -182,16 +215,18 @@ describe('current requirement analysis progress', () => {
     const runtime = openRuntime(
       root,
       {
-        async run(request) {
-          return {
-            status: 'completed',
-            text: '{}',
-            sessionId: 'analysis-test',
-            reason: '',
-            transcriptPath: request.transcriptPath,
-            durationMs: 1,
-            toolCalls: [],
-          }
+        run(request) {
+          return asyncResult(() => {
+            return {
+              status: 'completed',
+              text: '{}',
+              sessionId: 'analysis-test',
+              reason: '',
+              transcriptPath: request.transcriptPath,
+              durationMs: 1,
+              toolCalls: [],
+            }
+          })
         },
       },
       () => new Date('2026-11-30T06:50:54Z'),
@@ -199,7 +234,7 @@ describe('current requirement analysis progress', () => {
     try {
       const submitted = runtime.submit({ text, by: 'owner', source: 'test', analyze: false })
       expect(submitted.ok).toBe(true)
-      const { reqId } = submitted.data as { reqId: string }
+      const reqId = stringFieldOf(submitted.data, 'reqId')
       expect((await runtime.analyzeRequirement(reqId)).ok).toBe(false)
       expect(runtime.requirementDetail(reqId).data).toMatchObject({
         analysisProgress: {
@@ -217,13 +252,13 @@ describe('current requirement analysis progress', () => {
       expect(runtime.requirementDetail(reqId).data).toMatchObject({
         analysisProgress: { phase: 'stopped', reason: '暂停处理' },
       })
-      expect((await runtime.cancel({ reqId, by: 'owner', reason: '取消' })).ok).toBe(true)
+      expect(runtime.cancel({ reqId, by: 'owner', reason: '取消' }).ok).toBe(true)
       expect(runtime.requirementDetail(reqId).data).toMatchObject({
         analysisProgress: { phase: 'cancelled' },
       })
     } finally {
       runtime.close()
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

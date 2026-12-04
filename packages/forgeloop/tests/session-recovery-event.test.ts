@@ -1,27 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import { publishRecoveredAnalysis } from '../src/session/recovery.js'
+import { asyncResult } from './support/runtime.js'
 
-const requirement = {
+const requirement: Requirement = {
   reqId: 'req-1',
   project: 'demo',
   status: 'draft',
+  blockedReason: '',
   source: 'dsh-session:session-biz:message-1',
   submittedBy: 'owner',
-  createdAt: '2026-12-01T00:00:00.000Z',
   versions: [
     {
       version: 1,
       text: '门店订单筛选',
-      at: '2026-12-01T00:00:00.000Z',
+      createdAt: '2026-12-01T00:00:00.000Z',
       revisedBy: 'owner',
       source: 'test',
     },
   ],
-} as unknown as Requirement
+}
 
-const analysis = {
-  reqId: 'req-1',
+const analysis: RequirementAnalysis = {
   analysisVersion: 1,
   requirementVersion: 1,
   inputKind: 'requirement',
@@ -35,7 +35,8 @@ const analysis = {
   model: 'm',
   promptVersion: 'p',
   toolCalls: [],
-} as unknown as RequirementAnalysis
+  createdAt: '2026-12-01T00:00:00.000Z',
+}
 
 function fake(): {
   appended: Array<{ type: string; data: Record<string, unknown> }>
@@ -87,14 +88,15 @@ describe('publishRecoveredAnalysis', () => {
 
   it('fills optional analysis fields when the record is sparse', async () => {
     const { appended, ctx } = fake()
-    const sparse = {
+    const sparse: RequirementAnalysis = {
       analysisVersion: 2,
       requirementVersion: 1,
       goal: '稀疏',
       scenarios: [],
       acceptanceCriteria: [],
       clarifications: [],
-    } as unknown as RequirementAnalysis
+      createdAt: '2026-12-01T00:00:00.000Z',
+    }
     await publishRecoveredAnalysis(
       ctx,
       { repo: { latestAnalysis: () => sparse }, now: () => '2026-12-01T00:00:00.000Z' },
@@ -134,14 +136,16 @@ describe('publishRecoveredAnalysis', () => {
     const ctx = {
       agents: {
         get: () => undefined,
-        resume: async () => ({
-          agent: {
-            session: { append: (type: string, data: unknown) => appended.push({ type, data }) },
-          },
-          dispose: async () => {
-            disposed += 1
-          },
-        }),
+        resume: () =>
+          asyncResult(() => ({
+            agent: {
+              session: { append: (type: string, data: unknown) => appended.push({ type, data }) },
+            },
+            dispose: () =>
+              asyncResult(() => {
+                disposed += 1
+              }),
+          })),
       },
     }
     await publishRecoveredAnalysis(

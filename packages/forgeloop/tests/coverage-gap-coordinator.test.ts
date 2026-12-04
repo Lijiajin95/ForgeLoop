@@ -9,6 +9,7 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { apply } from '../src/index.js'
 import { buildScopedTools, buildTools } from '../src/tools.js'
+import { arrayFieldOf, asyncResult, requireValue, stringFieldOf } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -53,7 +54,25 @@ function iso(at = clock): string {
 function submit(text: string): string {
   const result = runtime.submit({ text, by: 'owner', source: 'test' })
   expect(result.ok, result.message).toBe(true)
-  return (result.data as { reqId: string }).reqId
+  return stringFieldOf(result.data, 'reqId')
+}
+
+function tickResult(errors: readonly string[]) {
+  return {
+    skipped: false,
+    checked: 0,
+    failed: 0,
+    monitored: false,
+    issues: 0,
+    opened: 0,
+    merged: 0,
+    alerted: 0,
+    diagnosed: 0,
+    executed: 0,
+    recovered: 0,
+    unresolved: 0,
+    errors,
+  }
 }
 
 function queue(reqId: string, requestId: string): string {
@@ -102,7 +121,7 @@ afterEach(async () => {
   coordinator = undefined
   vi.useRealTimers()
   for (const active of runtimes.splice(0)) active.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('coordinator background loops', () => {
@@ -111,14 +130,16 @@ describe('coordinator background loops', () => {
     runtime = makeRuntime({ ops: { enabled: true, monitor: { enabled: true } } })
     let opsTicks = 0
     let deliveryTicks = 0
-    runtime.ops.tick = async () => {
-      opsTicks += 1
-      return { errors: [] } as never
-    }
-    runtime.deliveryHandoff.tick = async () => {
-      deliveryTicks += 1
-      return { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
-    }
+    runtime.ops.tick = () =>
+      asyncResult(() => {
+        opsTicks += 1
+        return tickResult([])
+      })
+    runtime.deliveryHandoff.tick = () =>
+      asyncResult(() => {
+        deliveryTicks += 1
+        return { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
+      })
     const reqId = submit('定时器需求')
     queue(reqId, 'rq-timer')
     runtime.executeRequest = () => new Promise(() => {})
@@ -144,22 +165,25 @@ describe('coordinator background loops', () => {
   })
 
   it('records ops and delivery failures without stopping the loops', async () => {
+    runtime.close()
     runtime = makeRuntime({ ops: { enabled: true, monitor: { enabled: true } } })
-    runtime.ops.tick = async () => ({ errors: ['制品失联', '心跳超时'] }) as never
+    runtime.ops.tick = () => asyncResult(() => tickResult(['制品失联', '心跳超时']))
     const created = makeCoordinator()
     created.start()
     await created.kickOps()
     expect(created.snapshot().lastError).toContain('制品失联；心跳超时')
 
-    runtime.ops.tick = async () => {
-      throw new Error('运维巡检不可用')
-    }
+    runtime.ops.tick = () =>
+      asyncResult(() => {
+        throw new Error('运维巡检不可用')
+      })
     await created.kickOps()
     expect(created.snapshot().lastError).toContain('运维巡检异常：运维巡检不可用')
 
-    runtime.deliveryHandoff.tick = async () => {
-      throw new Error('交付推进失败')
-    }
+    runtime.deliveryHandoff.tick = () =>
+      asyncResult(() => {
+        throw new Error('交付推进失败')
+      })
     await created.kickDelivery()
     expect(created.snapshot().lastError).toContain('交付推进异常：交付推进失败')
   })
@@ -241,7 +265,9 @@ describe('coordinator execution lifecycle', () => {
     const requestId = queue(reqId, 'rq-abort')
     runtime.executeRequest = () =>
       new Promise((_resolve, reject) => {
-        setTimeout(() => reject(new Error('执行器崩溃')), 100)
+        setTimeout(() => {
+          reject(new Error('执行器崩溃'))
+        }, 100)
       })
     const created = makeCoordinator()
     created.start()
@@ -256,19 +282,20 @@ describe('coordinator execution lifecycle', () => {
     expect(runtime.repo.request(requestId)?.state).toBe('failed')
   })
 
-  it('aborts only the requests of the named requirement', async () => {
-    const other = submit('其他需求')
-    const reqId = submit('目标需求')
-    queue(reqId, 'rq-target')
-    runtime.executeRequest = () => new Promise(() => {})
-    const created = makeCoordinator()
-    created.start()
-    void created.kick()
+  it('aborts only the requests of the named requirement', () =>
+    asyncResult(() => {
+      const other = submit('其他需求')
+      const reqId = submit('目标需求')
+      queue(reqId, 'rq-target')
+      runtime.executeRequest = () => new Promise(() => {})
+      const created = makeCoordinator()
+      created.start()
+      void created.kick()
 
-    expect(created.abortRequirement(other)).toBe(0)
-    expect(created.abortRequirement(reqId)).toBe(1)
-    expect(created.describeActions(reqId).length).toBe(1)
-  })
+      expect(created.abortRequirement(other)).toBe(0)
+      expect(created.abortRequirement(reqId)).toBe(1)
+      expect(created.describeActions(reqId).length).toBe(1)
+    }))
 
   it('fails the turn when the request is aborted before the executor settles', async () => {
     const reqId = submit('提前取消需求')
@@ -297,6 +324,21 @@ describe('plugin entry wiring gaps', () => {
     ): Promise<{ ok: boolean; text: string; data?: unknown }>
   }
 
+  function isEntryTool(value: unknown): value is EntryTool {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+    return (
+      typeof Reflect.get(value, 'name') === 'string' &&
+      typeof Reflect.get(value, 'execute') === 'function'
+    )
+  }
+
+  async function runCleanups(cleanups: readonly unknown[]): Promise<void> {
+    for (const cleanup of [...cleanups].reverse()) {
+      if (typeof cleanup !== 'function') continue
+      await Promise.resolve(Reflect.apply(cleanup, undefined, []))
+    }
+  }
+
   function entryHost(
     options: {
       registry?: Record<string, unknown> | undefined
@@ -311,32 +353,32 @@ describe('plugin entry wiring gaps', () => {
       services['sessions'] = { get: (id: string) => options.sessions?.[id] }
     }
     const tools: EntryTool[] = []
-    const cleanups: Array<() => unknown> = []
+    const cleanups: unknown[] = []
     const ctx: Record<string, unknown> = {
       agents: {},
       agentLoop: {},
       get: (name: string) => services[name],
       tools: {
         register: (definition: unknown) => {
-          tools.push(definition as EntryTool)
+          if (isEntryTool(definition)) tools.push(definition)
           return () => undefined
         },
       },
       effect: (callback: () => unknown) => {
         const cleanup = callback()
-        if (typeof cleanup === 'function') cleanups.push(cleanup as () => unknown)
+        if (typeof cleanup === 'function') cleanups.push(cleanup)
         return () => undefined
       },
     }
     if (options.noInject !== true) {
       ctx['inject'] = (_deps: readonly string[], callback: (scope: unknown) => void) => {
         const scope: Record<string, unknown> = {
-          connection: { fetch: { register: () => async () => undefined } },
+          connection: { fetch: { register: () => () => asyncResult(() => undefined) } },
         }
         if (options.injectWithoutEffect !== true) {
           scope['effect'] = (callback2: () => unknown) => {
             const cleanup = callback2()
-            if (typeof cleanup === 'function') cleanups.push(cleanup as () => unknown)
+            if (typeof cleanup === 'function') cleanups.push(cleanup)
             return () => undefined
           }
         }
@@ -427,7 +469,7 @@ describe('plugin entry wiring gaps', () => {
     // 工作区模式下的工具调用按会话目录解析租户；未登记的目录一律拒绝。
     const status = hosted.tools.find((tool) => tool.name === 'forgeloop_status')
     expect(status).toBeDefined()
-    const scoped = await status!.execute(
+    const scoped = await requireValue(status).execute(
       {},
       {
         agent: {
@@ -458,7 +500,7 @@ describe('plugin entry wiring gaps', () => {
     expect(linkState('child-ws')).toBe('failed')
     expect(linkState('child-ws-2')).toBe('failed')
 
-    for (const cleanup of hosted.cleanups.reverse()) await cleanup()
+    await runCleanups(hosted.cleanups)
   })
 
   it('skips the agent injection when the host cannot inject services', async () => {
@@ -481,9 +523,7 @@ describe('plugin entry wiring gaps', () => {
     expect(withoutEffect.tools.length).toBeGreaterThan(0)
     expect(hosted.cleanups.length).toBeGreaterThan(0)
     expect(typeof hosted.cleanups[0]).toBe('function')
-    for (const cleanup of [...hosted.cleanups, ...withoutEffect.cleanups].reverse()) {
-      await cleanup()
-    }
+    await runCleanups([...hosted.cleanups, ...withoutEffect.cleanups])
   })
 
   it('ignores registries without a usable list or resolveByPath', async () => {
@@ -499,9 +539,7 @@ describe('plugin entry wiring gaps', () => {
     await new Promise((done) => setTimeout(done, 60))
     expect(nonArray.tools.length).toBeGreaterThan(0)
     expect(missingList.tools.length).toBeGreaterThan(0)
-    for (const cleanup of [...nonArray.cleanups, ...missingList.cleanups].reverse()) {
-      await cleanup()
-    }
+    await runCleanups([...nonArray.cleanups, ...missingList.cleanups])
   })
 
   it('restricts child agent tools and caps the child sandbox', () => {
@@ -519,7 +557,8 @@ describe('plugin entry wiring gaps', () => {
         if (event === 'agent/created') handlers.push(handler)
       },
     }
-    apply(ctx, { roleGuard: { allow: ['forgeloop_status'] } } as never)
+    const roleGuardConfig = { project: 'demo', roleGuard: { allow: ['forgeloop_status'] } }
+    apply(ctx, roleGuardConfig)
 
     expect(denies).toHaveLength(1)
     expect(denies[0]).toEqual({ deny: ['forgeloop_submit_requirement'] })
@@ -550,10 +589,20 @@ describe('tool surface gaps', () => {
     ): Promise<{ ok: boolean; text: string; data?: unknown }>
   }
 
+  function isToolDef(value: unknown): value is ToolDef {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+    return (
+      typeof Reflect.get(value, 'name') === 'string' &&
+      typeof Reflect.get(value, 'execute') === 'function'
+    )
+  }
+
   function toolOf(definitions: readonly unknown[], name: string): ToolDef {
-    const found = definitions.find((candidate) => (candidate as ToolDef).name === name)
+    const found = definitions.find(
+      (candidate): candidate is ToolDef => isToolDef(candidate) && candidate.name === name,
+    )
     if (!found) throw new Error(`missing tool ${name}`)
-    return found as ToolDef
+    return found
   }
 
   function toolRuntime(extra: Record<string, unknown> = {}): ForgeLoopRuntime {
@@ -587,7 +636,7 @@ describe('tool surface gaps', () => {
 
     const listed = await rollouts.execute({}, {})
     expect(listed.ok).toBe(true)
-    expect((listed.data as { targets: unknown[] }).targets).toHaveLength(1)
+    expect(arrayFieldOf(listed.data, 'targets')).toHaveLength(1)
 
     const missing = await rollouts.execute({ intent_id: 'intent-missing' }, {})
     expect(missing.ok).toBe(false)
@@ -694,15 +743,17 @@ describe('tool surface gaps', () => {
 
   it('denies subagent submissions and tags session submissions', async () => {
     const live = toolRuntime()
-    const scoped = buildScopedTools(async (exec) => ({
-      ok: true,
-      scope: {
-        runtime: live,
-        config: live.config,
-        ...(typeof exec['sessionId'] === 'string' ? { sessionId: exec['sessionId'] } : {}),
-        ...(exec['subagent'] === true ? { subagent: true } : {}),
-      },
-    }))
+    const scoped = buildScopedTools((exec) =>
+      asyncResult(() => ({
+        ok: true,
+        scope: {
+          runtime: live,
+          config: live.config,
+          ...(typeof exec['sessionId'] === 'string' ? { sessionId: exec['sessionId'] } : {}),
+          ...(exec['subagent'] === true ? { subagent: true } : {}),
+        },
+      })),
+    )
     const submitTool = toolOf(scoped, 'forgeloop_submit_requirement')
 
     const denied = await submitTool.execute({ text: '子 Agent 需求' }, { subagent: true })

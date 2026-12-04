@@ -65,35 +65,35 @@ describe('library review parsing', () => {
   it('rejects dismissed without reason and invalid blocking', () => {
     expect(() =>
       parseLibraryReview({ reviewed: [{ id: 'a', mode: 'dismissed' }], gaps: [] }),
-    ).toThrowError(LibraryError)
+    ).toThrow(LibraryError)
     expect(() =>
       parseLibraryReview({
         reviewed: [{ id: 'a', mode: 'read' }],
         gaps: [{ question: 'q', topic: 't', searched: [], blocking: 'later', reason: 'r' }],
       }),
-    ).toThrowError('blocking')
+    ).toThrow('blocking')
   })
 })
 
 describe('library clarification gate', () => {
   it('allows questions when the library is empty and requires review when it is not', () => {
-    expect(() =>
-      validateLibraryReview({ review: null, entries: [], clarifications: ['问题？'] }),
-    ).not.toThrow()
-    expect(() =>
-      validateLibraryReview({ review: null, entries: [entry()], clarifications: [] }),
-    ).toThrowError('必须给出 library_review')
+    expect(() => {
+      validateLibraryReview({ review: null, entries: [], clarifications: ['问题？'] })
+    }).not.toThrow()
+    expect(() => {
+      validateLibraryReview({ review: null, entries: [entry()], clarifications: [] })
+    }).toThrow('必须给出 library_review')
   })
 
   it('requires every entry to be reviewed exactly once', () => {
-    expect(() =>
+    expect(() => {
       validateLibraryReview({
         review: review({ reviewed: [] }),
         entries: [entry()],
         clarifications: [],
-      }),
-    ).toThrowError('未覆盖全部条目')
-    expect(() =>
+      })
+    }).toThrow('未覆盖全部条目')
+    expect(() => {
       validateLibraryReview({
         review: review({
           reviewed: [
@@ -103,19 +103,19 @@ describe('library clarification gate', () => {
         }),
         entries: [entry()],
         clarifications: [],
-      }),
-    ).toThrowError('不能重复')
+      })
+    }).toThrow('不能重复')
   })
 
   it('rejects used/searched ids that were not reviewed', () => {
-    expect(() =>
+    expect(() => {
       validateLibraryReview({
         review: review({ used: ['ghost'] }),
         entries: [entry()],
         clarifications: [],
-      }),
-    ).toThrowError('used 引用了未遍历')
-    expect(() =>
+      })
+    }).toThrow('used 引用了未遍历')
+    expect(() => {
       validateLibraryReview({
         review: review({
           gaps: [
@@ -124,12 +124,12 @@ describe('library clarification gate', () => {
         }),
         entries: [entry()],
         clarifications: ['q'],
-      }),
-    ).toThrowError('gaps 引用了未遍历')
+      })
+    }).toThrow('gaps 引用了未遍历')
   })
 
   it('blocks repeated questions already covered by a confirmed topic', () => {
-    expect(() =>
+    expect(() => {
       validateLibraryReview({
         review: review({
           gaps: [
@@ -144,29 +144,29 @@ describe('library clarification gate', () => {
         }),
         entries: [entry()],
         clarifications: ['可靠性口径是什么？'],
-      }),
-    ).toThrowError('已覆盖主题')
+      })
+    }).toThrow('已覆盖主题')
   })
 
   it('requires one gap per clarification and caps questions at three', () => {
-    expect(() =>
+    expect(() => {
       validateLibraryReview({
         review: review(),
         entries: [entry()],
         clarifications: ['新问题？'],
-      }),
-    ).toThrowError('每条澄清必须对应')
-    expect(() =>
+      })
+    }).toThrow('每条澄清必须对应')
+    expect(() => {
       validateLibraryReview({
         review: review(),
         entries: [entry()],
         clarifications: ['a', 'b', 'c', 'd'],
-      }),
-    ).toThrowError('最多提出 3 条')
+      })
+    }).toThrow('最多提出 3 条')
   })
 
   it('accepts a fully reviewed library with an uncovered blocking gap', () => {
-    expect(() =>
+    expect(() => {
       validateLibraryReview({
         review: review({
           gaps: [
@@ -181,7 +181,7 @@ describe('library clarification gate', () => {
         }),
         entries: [entry()],
         clarifications: ['替换还是并存？'],
-      }),
-    ).not.toThrow()
+      })
+    }).not.toThrow()
   })
 })

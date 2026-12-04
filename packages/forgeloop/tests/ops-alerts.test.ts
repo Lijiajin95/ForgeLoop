@@ -57,9 +57,14 @@ beforeEach(() => {
 
 afterEach(async () => {
   repository.close()
-  if (server) await new Promise<void>((resolve) => server?.close(() => resolve()))
+  if (server)
+    await new Promise<void>((resolve) =>
+      server?.close(() => {
+        resolve()
+      }),
+    )
   server = null
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 async function start(status: number): Promise<string> {
@@ -72,7 +77,7 @@ async function start(status: number): Promise<string> {
   server = next
   await new Promise<void>((resolve) => next.listen(0, '127.0.0.1', resolve))
   const address = next.address()
-  if (!address || typeof address === 'string') throw new Error('测试服务器地址不可用')
+  if (address === null || typeof address === 'string') throw new Error('测试服务器地址不可用')
   return `http://127.0.0.1:${address.port}/hook`
 }
 

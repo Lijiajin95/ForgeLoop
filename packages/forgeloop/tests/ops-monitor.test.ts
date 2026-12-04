@@ -20,6 +20,8 @@ import type { AgentLike } from '../src/runtime/service.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { OPS_AWAITING_DECISION, OPS_RECOVERED } from '../src/domain/ops.js'
 import { OPS_ARTIFACT_TOOL_NAMES } from '../src/runtime/ops-artifacts.js'
+import { parseJsonRecord, requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 let dir = ''
@@ -56,10 +58,12 @@ function runnerOf(
   return {
     prompts,
     requests,
-    async run(request) {
-      prompts.push(request.prompt)
-      requests.push(request)
-      return result(request, handler(request.prompt))
+    run(request) {
+      return asyncResult(() => {
+        prompts.push(request.prompt)
+        requests.push(request)
+        return result(request, handler(request.prompt))
+      })
     },
   }
 }
@@ -174,7 +178,7 @@ async function listen(): Promise<void> {
       })
       request.on('end', () => {
         if (request.url === '/heartbeat') heartbeats.push(request.url)
-        else received.push(JSON.parse(raw) as Record<string, unknown>)
+        else received.push(parseJsonRecord(raw))
         response.writeHead(204)
         response.end()
       })
@@ -187,7 +191,7 @@ async function listen(): Promise<void> {
   server = next
   await new Promise<void>((resolve) => next.listen(0, '127.0.0.1', resolve))
   const address = next.address()
-  if (!address || typeof address === 'string') throw new Error('测试服务器地址不可用')
+  if (address === null || typeof address === 'string') throw new Error('测试服务器地址不可用')
   webhookUrl = `http://127.0.0.1:${address.port}/hook`
   latencyUrl = `http://127.0.0.1:${address.port}/health`
   heartbeatUrl = `http://127.0.0.1:${address.port}/heartbeat`
@@ -209,9 +213,14 @@ beforeEach(async () => {
 
 afterEach(async () => {
   repository.close()
-  if (server) await new Promise<void>((resolve) => server?.close(() => resolve()))
+  if (server)
+    await new Promise<void>((resolve) =>
+      server?.close(() => {
+        resolve()
+      }),
+    )
   server = null
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('ops active monitoring', () => {
@@ -262,11 +271,11 @@ describe('ops active monitoring', () => {
     expect(outcome.recovered).toBe(1)
     expect(outcome.alerted).toBe(1)
 
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.checkId).toBe('monitor')
     expect(event.state).toBe(OPS_RECOVERED)
     expect(event.impact).toBe('用户打开页面需要等待')
-    const detail = ops.detail(event.eventId)!
+    const detail = requireValue(ops.detail(event.eventId))
     expect(detail.attempts).toHaveLength(1)
     expect(detail.attempts[0]?.authorizationSource).toBe('ops-action:auto:restart-web')
     expect(detail.observations.map((item) => item.kind)).toEqual(
@@ -286,7 +295,7 @@ describe('ops active monitoring', () => {
     const { ops } = makeOps(opsRaw(), runner)
 
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(received).toHaveLength(1)
 
@@ -294,7 +303,7 @@ describe('ops active monitoring', () => {
     const outcome = await ops.tick()
     expect(outcome.merged).toBe(1)
     expect(ops.list()).toHaveLength(1)
-    const observations = ops.detail(event.eventId)!.observations
+    const observations = requireValue(ops.detail(event.eventId)).observations
     expect(observations.filter((item) => item.kind === 'monitor')).toHaveLength(2)
     expect(received).toHaveLength(1)
     expect(ops.stats().humanInvolved).toBe(0)
@@ -340,12 +349,12 @@ describe('ops active monitoring', () => {
     const { ops } = makeOps(opsRaw(), runner)
 
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(ops.detail(event.eventId)?.attempts).toHaveLength(0)
-    const decision = ops
-      .detail(event.eventId)!
-      .observations.find((item) => item.kind === 'decision_required')
+    const decision = requireValue(ops.detail(event.eventId)).observations.find(
+      (item) => item.kind === 'decision_required',
+    )
     expect(decision?.summary).toContain('未登记')
   })
 
@@ -386,7 +395,7 @@ describe('ops active monitoring', () => {
     const { ops } = makeOps(opsRaw({ checkCommand: ['node', '-e', 'process.exit(1)'] }), runner)
 
     const outcome = await ops.tick()
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.checkId).toBe('web-health')
     expect(outcome.alerted).toBe(1)
     expect(received).toHaveLength(1)
@@ -404,16 +413,18 @@ describe('ops active monitoring', () => {
     const prompt = runner.prompts.find((item) => item.includes('定时评审程序运行快照')) ?? ''
     expect(prompt).toContain('"checkId": "web-health"')
 
-    const alertObservation = ops
-      .detail(event.eventId)!
-      .observations.find((item) => item.kind === 'alert')
+    const alertObservation = requireValue(ops.detail(event.eventId)).observations.find(
+      (item) => item.kind === 'alert',
+    )
     expect(alertObservation?.summary).toContain('HTTP 204')
   })
 
   it('records model failure, thrown errors and cancellation without opening events', async () => {
     const failedRunner: AgentLike = {
-      async run(request) {
-        return result(request, '', 'error')
+      run(request) {
+        return asyncResult(() => {
+          return result(request, '', 'error')
+        })
       },
     }
     const { ops } = makeOps(opsRaw(), failedRunner)
@@ -424,8 +435,10 @@ describe('ops active monitoring', () => {
     expect(ops.summary().monitor.status).toBe('error')
 
     const thrown = makeOps(opsRaw(), {
-      async run() {
-        throw new Error('boom')
+      run() {
+        return asyncResult(() => {
+          throw new Error('boom')
+        })
       },
     }).ops
     clock = new Date(clock.getTime() + 61_000)
@@ -442,18 +455,20 @@ describe('ops active monitoring', () => {
     expect(cancelled.monitored).toBe(false)
     expect(aborted.list()).toEqual([])
   })
+})
 
+describe('ops monitor decisions and reporting', () => {
   it('waits for a decision when the monitor report proposes no action', async () => {
     const runner = runnerOf(() =>
       monitorText([monitorIssue({ proposed_action: null, decision_required: true })]),
     )
     const { ops } = makeOps(opsRaw(), runner)
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_AWAITING_DECISION)
-    const decision = ops
-      .detail(event.eventId)!
-      .observations.find((item) => item.kind === 'decision_required')
+    const decision = requireValue(ops.detail(event.eventId)).observations.find(
+      (item) => item.kind === 'decision_required',
+    )
     expect(decision?.summary).toContain('没有给出处置动作')
   })
 
@@ -483,12 +498,12 @@ describe('ops active monitoring', () => {
     )
     const { ops } = makeOps(raw, runner)
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(ops.detail(event.eventId)?.attempts).toHaveLength(0)
-    const decision = ops
-      .detail(event.eventId)!
-      .observations.find((item) => item.kind === 'decision_required')
+    const decision = requireValue(ops.detail(event.eventId)).observations.find(
+      (item) => item.kind === 'decision_required',
+    )
     expect(decision?.summary).toContain('不属于资源')
   })
 
@@ -510,12 +525,12 @@ describe('ops active monitoring', () => {
       ),
     ).ops
     await paramOps.tick()
-    const paramEvent = paramOps.list()[0]!
+    const paramEvent = requireValue(paramOps.list()[0])
     expect(paramEvent.state).toBe(OPS_AWAITING_DECISION)
     expect(
-      paramOps
-        .detail(paramEvent.eventId)!
-        .observations.find((item) => item.kind === 'decision_required')?.summary,
+      requireValue(paramOps.detail(paramEvent.eventId)).observations.find(
+        (item) => item.kind === 'decision_required',
+      )?.summary,
     ).toContain('不在允许值内')
 
     const manual = makeOps(
@@ -524,12 +539,14 @@ describe('ops active monitoring', () => {
     ).ops
     clock = new Date(clock.getTime() + 61_000)
     await manual.tick()
-    const manualEvent = manual.list().find((item) => item.eventId !== paramEvent.eventId)!
+    const manualEvent = requireValue(
+      manual.list().find((item) => item.eventId !== paramEvent.eventId),
+    )
     expect(manualEvent.state).toBe(OPS_AWAITING_DECISION)
     expect(
-      manual
-        .detail(manualEvent.eventId)!
-        .observations.find((item) => item.kind === 'decision_required')?.summary,
+      requireValue(manual.detail(manualEvent.eventId)).observations.find(
+        (item) => item.kind === 'decision_required',
+      )?.summary,
     ).toContain('未获目录自动授权')
   })
 
@@ -552,28 +569,29 @@ describe('ops active monitoring', () => {
     expect(ops.list()[0]?.severity).toBe('critical')
   })
 
-  it('reads monitor summary defensively from runtime metadata', async () => {
-    const { ops } = makeOps(
-      opsRaw(),
-      runnerOf(() => monitorText([])),
-    )
-    expect(ops.summary().monitor.status).toBe('')
-    expect(ops.summary().monitor.lastScanAt).toBe('')
+  it('reads monitor summary defensively from runtime metadata', () =>
+    asyncResult(() => {
+      const { ops } = makeOps(
+        opsRaw(),
+        runnerOf(() => monitorText([])),
+      )
+      expect(ops.summary().monitor.status).toBe('')
+      expect(ops.summary().monitor.lastScanAt).toBe('')
 
-    repository.setMeta('ops_monitor_last', '{bad')
-    expect(ops.summary().monitor.status).toBe('error')
-    expect(ops.summary().monitor.error).toContain('不可读')
+      repository.setMeta('ops_monitor_last', '{bad')
+      expect(ops.summary().monitor.status).toBe('error')
+      expect(ops.summary().monitor.error).toContain('不可读')
 
-    repository.setMeta(
-      'ops_monitor_last',
-      JSON.stringify({ status: 'degraded', host: 'broken', sources: { latency: 2 } }),
-    )
-    const summary = ops.summary().monitor
-    expect(summary.status).toBe('degraded')
-    expect(summary.host.cpuPercent).toBe(0)
-    expect(summary.sources.latency).toBe(2)
-    expect(summary.sources.checks).toBe(0)
-  })
+      repository.setMeta(
+        'ops_monitor_last',
+        JSON.stringify({ status: 'degraded', host: 'broken', sources: { latency: 2 } }),
+      )
+      const summary = ops.summary().monitor
+      expect(summary.status).toBe('degraded')
+      expect(summary.host.cpuPercent).toBe(0)
+      expect(summary.sources.latency).toBe(2)
+      expect(summary.sources.checks).toBe(0)
+    }))
 
   it('reports one heartbeat per scan and exposes it in the summary', async () => {
     const runner = runnerOf(() => monitorText([]))
@@ -682,20 +700,21 @@ describe('ops active monitoring', () => {
     expect(summary.heartbeat.stale).toBe(true)
   })
 
-  it('keeps model failures as errors even when the scan is stale', async () => {
-    const { ops } = makeOps(
-      opsRaw(),
-      runnerOf(() => monitorText([])),
-    )
-    repository.setMeta(
-      'ops_monitor_last',
-      JSON.stringify({ at: '2026-11-02T09:00:00.000Z', status: 'error', error: '模型不可用' }),
-    )
-    const summary = ops.summary().monitor
-    expect(summary.status).toBe('error')
-    expect(summary.error).toBe('模型不可用')
-    expect(summary.freshness.stale).toBe(true)
-  })
+  it('keeps model failures as errors even when the scan is stale', () =>
+    asyncResult(() => {
+      const { ops } = makeOps(
+        opsRaw(),
+        runnerOf(() => monitorText([])),
+      )
+      repository.setMeta(
+        'ops_monitor_last',
+        JSON.stringify({ at: '2026-11-02T09:00:00.000Z', status: 'error', error: '模型不可用' }),
+      )
+      const summary = ops.summary().monitor
+      expect(summary.status).toBe('error')
+      expect(summary.error).toBe('模型不可用')
+      expect(summary.freshness.stale).toBe(true)
+    }))
 
   it('does not send a heartbeat when monitoring is disabled or the tick is aborted', async () => {
     const disabled = makeOps(

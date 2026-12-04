@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { asyncResult } from './support/runtime.js'
 
 interface Registered {
   id: string
@@ -106,7 +107,7 @@ interface ReplyClickEvent {
   }
 }
 
-function isReplyClick(value: unknown): value is (event: ReplyClickEvent) => unknown {
+function isReplyClick(value: unknown): value is (event: ReplyClickEvent) => void | Promise<void> {
   return typeof value === 'function'
 }
 
@@ -181,9 +182,9 @@ beforeAll(async () => {
         return () => {}
       },
       bind: (namespace: string) => {
-        const dicts = dictionaries.get(namespace)
+        const dicts: BoardDictionaries | undefined = dictionaries.get(namespace)
         return (key: string, params?: Record<string, unknown>) =>
-          interpolate(dicts?.['zh']?.[key] ?? key, params)
+          interpolate(dicts === undefined ? key : (dicts['zh'][key] ?? key), params)
       },
     },
     slots: {
@@ -740,7 +741,7 @@ describe('replying to a clarification from the conversation', () => {
       applies: false,
     },
   ])('$title', async ({ draft, attachmentIds, value, applies }) => {
-    const fetch = vi.fn(async () => Response.json({ ok: true, value }))
+    const fetch = vi.fn(() => asyncResult(() => Response.json({ ok: true, value })))
     const insertText = vi.fn(() => true)
     const submit = vi.fn()
     const useInput = (select: (snapshot: unknown) => unknown) =>

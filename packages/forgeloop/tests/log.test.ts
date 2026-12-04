@@ -16,6 +16,7 @@ import {
   redactText,
   redactValue,
 } from '../src/runtime/log.js'
+import { fieldOf, parseJsonRecord, recordFieldOf, stringFieldOf } from './support/runtime.js'
 
 const dirs: string[] = []
 const ISO = '2026-11-03T00:00:00.000Z'
@@ -52,11 +53,12 @@ function linesOf(path: string): Array<Record<string, unknown>> {
     .trim()
     .split('\n')
     .filter(Boolean)
-    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .map((line) => parseJsonRecord(line, '日志行'))
 }
 
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('plugin logger', () => {
@@ -90,11 +92,12 @@ describe('plugin logger', () => {
     expect(record['actionId']).toBe('act-1')
     expect(record['message']).toContain('Bearer [REDACTED]')
     expect(record['message']).toContain('api_key=[REDACTED]')
-    const error = record['error'] as { name: string; message: string; stack: string }
-    expect(error.message).toBe('provider failed sk-[REDACTED]')
-    expect(error.name).toBe('Error')
-    expect(error.stack).toContain('sk-[REDACTED]')
-    expect(error.stack).not.toContain('1234567890')
+    const error = recordFieldOf(record, 'error')
+    expect(fieldOf(error, 'message')).toBe('provider failed sk-[REDACTED]')
+    expect(fieldOf(error, 'name')).toBe('Error')
+    const stack = stringFieldOf(error, 'stack')
+    expect(stack).toContain('sk-[REDACTED]')
+    expect(stack).not.toContain('1234567890')
   })
 
   it('normalizes a non-Error failure value into an error record', () => {
@@ -173,7 +176,9 @@ describe('plugin logger', () => {
     const destination = pino.destination({ dest: pluginLogBase(config), sync: true, mkdir: true })
     const logger = createPluginLogger(config, { now: () => new Date(ISO), destination })
     expect(() => destination.emit('error', new Error('disk gone'))).not.toThrow()
-    expect(() => logger.info('after error')).not.toThrow()
+    expect(() => {
+      logger.info('after error')
+    }).not.toThrow()
   })
 
   it('never throws when the log directory cannot be created', () => {
@@ -182,7 +187,9 @@ describe('plugin logger', () => {
     writeFileSync(blocker, 'x')
     const config = resolveConfig({ project: 'p', projectPath: root, recordsRoot: blocker }, root)
     const logger = createPluginLogger(config, { now: () => new Date(ISO) })
-    expect(() => logger.info('[forgeloop] still alive')).not.toThrow()
+    expect(() => {
+      logger.info('[forgeloop] still alive')
+    }).not.toThrow()
   })
 })
 

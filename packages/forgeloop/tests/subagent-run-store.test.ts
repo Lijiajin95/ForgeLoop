@@ -9,7 +9,8 @@ const roots: string[] = []
 const repositories: Repository[] = []
 afterEach(() => {
   for (const repository of repositories.splice(0)) repository.close()
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function repo(): Repository {

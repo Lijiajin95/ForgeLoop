@@ -67,6 +67,7 @@ import { sha256OfBytes } from '../src/domain/delivery.js'
 import { asRecord } from '../src/domain/json.js'
 import type { Requirement } from '../src/domain/requirement.js'
 import { createTarball } from './tar-portable.js'
+import { asyncResult } from './support/runtime.js'
 
 const dirs: string[] = []
 const repos: Repository[] = []
@@ -79,7 +80,7 @@ function tempDir(prefix: string): string {
 }
 
 function restoreEnv(name: string, value: string | undefined): void {
-  if (value === undefined) delete process.env[name]
+  if (value === undefined) Reflect.deleteProperty(process.env, name)
   else process.env[name] = value
 }
 
@@ -516,10 +517,11 @@ function rebuildSetup(options: {
     config,
     store,
     runner: {
-      run: async (request) => {
-        calls.push(request)
-        return options.runner(request)
-      },
+      run: (request) =>
+        asyncResult(() => {
+          calls.push(request)
+          return options.runner(request)
+        }),
     },
     load: options.load ?? loadLibrary,
     ...(options.collect === undefined ? {} : { collect: options.collect }),
@@ -660,7 +662,9 @@ describe('library rebuild gaps', () => {
     const store = new LibraryRebuildStore(db)
     let release: (() => void) | undefined
     const pending = new Promise<void>((resolve) => {
-      release = () => resolve()
+      release = () => {
+        resolve()
+      }
     })
     const syncLibrary = vi.fn((_entries: readonly LibrarySyncEntry[], _now: string) => undefined)
     const service = createLibraryRebuild(
@@ -687,9 +691,11 @@ describe('library rebuild gaps', () => {
     const reportPath = tempDir('forgeloop-gap-rebuild-resume-')
     writeFileSync(join(reportPath, 'run.json'), JSON.stringify({ completedEvidence: 5 }))
     const { service } = rebuildSetup({
-      runner: async () => completedAgent('{"candidates":[]}'),
+      runner: () => asyncResult(() => completedAgent('{"candidates":[]}')),
       collect: () => rebuildMaterials(0),
-      seed: (store) => store.save(doneRebuildRun({ runId: 'lrb-resume', reportPath })),
+      seed: (store) => {
+        store.save(doneRebuildRun({ runId: 'lrb-resume', reportPath }))
+      },
     })
     await expect(
       service.start({ by: 'owner', source: 'test', resumeFrom: 'lrb-resume' }),
@@ -698,7 +704,7 @@ describe('library rebuild gaps', () => {
 
   it('cancels when an abort is observed between batches', async () => {
     const env = rebuildSetup({
-      runner: async () => completedAgent('{"candidates":[]}'),
+      runner: () => asyncResult(() => completedAgent('{"candidates":[]}')),
       collect: () => rebuildMaterials(17),
       storeWrap: (base, ref) => new CancellingStore(base, ref, (patch) => patch.batchesDone === 1),
     })
@@ -709,7 +715,7 @@ describe('library rebuild gaps', () => {
 
   it('cancels when an abort lands after synthesis and before review', async () => {
     const env = rebuildSetup({
-      runner: async () => completedAgent('{"candidates":[]}'),
+      runner: () => asyncResult(() => completedAgent('{"candidates":[]}')),
       collect: () => rebuildMaterials(1),
       storeWrap: (base, ref) => new CancellingStore(base, ref, (patch) => patch.stage === 'review'),
     })
@@ -720,28 +726,30 @@ describe('library rebuild gaps', () => {
 
   it('drops candidates with unknown cross references and keeps taxonomy assignments', async () => {
     const env = rebuildSetup({
-      runner: async () =>
-        completedAgent(
-          JSON.stringify({
-            candidates: [
-              rebuildCandidateJson({
-                id: 'rules.valid-one',
-                placement: { domain: 'orders', type: 'rule', cross_refs: [] },
-              }),
-              rebuildCandidateJson({
-                id: 'rules.valid-two',
-                placement: { domain: 'orders', type: 'rule', cross_refs: [] },
-              }),
-              rebuildCandidateJson({
-                id: 'rules.cross',
-                placement: { domain: 'orders', type: 'rule', cross_refs: ['ghost'] },
-              }),
-            ],
-            taxonomy_nodes: [
-              { id: 'orders', name: '订单', scope: '交易', parent: '', aliases: [] },
-              { id: 'orders.cancel', name: '取消', scope: '', parent: 'orders', aliases: [] },
-            ],
-          }),
+      runner: () =>
+        asyncResult(() =>
+          completedAgent(
+            JSON.stringify({
+              candidates: [
+                rebuildCandidateJson({
+                  id: 'rules.valid-one',
+                  placement: { domain: 'orders', type: 'rule', cross_refs: [] },
+                }),
+                rebuildCandidateJson({
+                  id: 'rules.valid-two',
+                  placement: { domain: 'orders', type: 'rule', cross_refs: [] },
+                }),
+                rebuildCandidateJson({
+                  id: 'rules.cross',
+                  placement: { domain: 'orders', type: 'rule', cross_refs: ['ghost'] },
+                }),
+              ],
+              taxonomy_nodes: [
+                { id: 'orders', name: '订单', scope: '交易', parent: '', aliases: [] },
+                { id: 'orders.cancel', name: '取消', scope: '', parent: 'orders', aliases: [] },
+              ],
+            }),
+          ),
         ),
     })
     saveTaxonomy(env.dir, {
@@ -771,19 +779,21 @@ describe('library rebuild gaps', () => {
 
   it('records taxonomy read and write failures in the report', async () => {
     const env = rebuildSetup({
-      runner: async () =>
-        completedAgent(
-          JSON.stringify({
-            candidates: [
-              rebuildCandidateJson({
-                id: 'rules.taxonomy',
-                placement: { domain: 'orders', type: 'rule', cross_refs: [] },
-              }),
-            ],
-            taxonomy_nodes: [
-              { id: 'orders', name: '订单', scope: '交易', parent: '', aliases: [] },
-            ],
-          }),
+      runner: () =>
+        asyncResult(() =>
+          completedAgent(
+            JSON.stringify({
+              candidates: [
+                rebuildCandidateJson({
+                  id: 'rules.taxonomy',
+                  placement: { domain: 'orders', type: 'rule', cross_refs: [] },
+                }),
+              ],
+              taxonomy_nodes: [
+                { id: 'orders', name: '订单', scope: '交易', parent: '', aliases: [] },
+              ],
+            }),
+          ),
         ),
     })
     mkdirSync(join(env.dir, 'docs/product/library-index.md'), { recursive: true })
@@ -796,7 +806,7 @@ describe('library rebuild gaps', () => {
 
   it('reports an empty batch plan without materials', async () => {
     const env = rebuildSetup({
-      runner: async () => completedAgent('{"candidates":[]}'),
+      runner: () => asyncResult(() => completedAgent('{"candidates":[]}')),
       collect: () => rebuildMaterials(0),
     })
     const { runId } = await env.service.start({ by: 'owner', source: 'test' })
@@ -808,18 +818,20 @@ describe('library rebuild gaps', () => {
 
   it('reports merge suggestions against the existing library', async () => {
     const env = rebuildSetup({
-      runner: async () =>
-        completedAgent(
-          JSON.stringify({
-            candidates: [
-              rebuildCandidateJson({
-                id: 'rules.new-one',
-                title: '新规则',
-                summary: '新摘要',
-                topics: ['order.cancel'],
-              }),
-            ],
-          }),
+      runner: () =>
+        asyncResult(() =>
+          completedAgent(
+            JSON.stringify({
+              candidates: [
+                rebuildCandidateJson({
+                  id: 'rules.new-one',
+                  title: '新规则',
+                  summary: '新摘要',
+                  topics: ['order.cancel'],
+                }),
+              ],
+            }),
+          ),
         ),
     })
     writeProjectDoc(
@@ -853,7 +865,7 @@ describe('library rebuild gaps', () => {
 
   it('reports a batch failure that carries no reason using its status', async () => {
     const env = rebuildSetup({
-      runner: async () => ({ ...completedAgent(''), status: 'error', reason: '' }),
+      runner: () => asyncResult(() => ({ ...completedAgent(''), status: 'error', reason: '' })),
       collect: () => rebuildMaterials(1),
     })
     const { runId } = await env.service.start({ by: 'owner', source: 'test' })
@@ -864,16 +876,17 @@ describe('library rebuild gaps', () => {
 
   it('ignores previous publication records without string ids', async () => {
     const env = rebuildSetup({
-      runner: async () => completedAgent('{"candidates":[]}'),
+      runner: () => asyncResult(() => completedAgent('{"candidates":[]}')),
       collect: () => rebuildMaterials(0),
-      seed: (store) =>
+      seed: (store) => {
         store.save(
           doneRebuildRun({
             runId: 'lrb-bad-previous',
             publishedJson:
               '[{"id":5,"sha256":"s","fingerprint":"f"},{"id":"ok.rule","sha256":5,"fingerprint":"f"}]',
           }),
-        ),
+        )
+      },
     })
     const { runId } = await env.service.start({ by: 'owner', source: 'test' })
     await env.service.whenIdle()
@@ -883,8 +896,10 @@ describe('library rebuild gaps', () => {
   it('skips an update whose file disappeared before publishing', async () => {
     let rules = ['签收后不允许取消']
     const env = rebuildSetup({
-      runner: async () =>
-        completedAgent(JSON.stringify({ candidates: [rebuildCandidateJson({ rules })] })),
+      runner: () =>
+        asyncResult(() =>
+          completedAgent(JSON.stringify({ candidates: [rebuildCandidateJson({ rules })] })),
+        ),
     })
     const first = await env.service.start({ by: 'owner', source: 'test' })
     await env.service.whenIdle()
@@ -901,7 +916,7 @@ describe('library rebuild gaps', () => {
 
   it('ignores malformed published entries when confirming', () => {
     const { service, store } = rebuildSetup({
-      runner: async () => completedAgent('{"candidates":[]}'),
+      runner: () => asyncResult(() => completedAgent('{"candidates":[]}')),
       collect: () => rebuildMaterials(0),
     })
     store.save(
@@ -919,7 +934,9 @@ describe('library rebuild gaps', () => {
       ],
     })
   })
+})
 
+describe('library rebuild confirmation and reporting', () => {
   it('skips confirmation when the entry file or its header is unusable', () => {
     const paths: Record<string, string> = {
       'rules.unreadable': `${LIBRARY_DIR}/unreadable.md`,
@@ -929,7 +946,7 @@ describe('library rebuild gaps', () => {
       'rules.no-updated': `${LIBRARY_DIR}/no-updated.md`,
     }
     const { dir, service, store } = rebuildSetup({
-      runner: async () => completedAgent('{"candidates":[]}'),
+      runner: () => asyncResult(() => completedAgent('{"candidates":[]}')),
       collect: () => rebuildMaterials(0),
       load: () => ({
         entries: Object.entries(paths).map(([id, path]) => ({
@@ -1008,7 +1025,7 @@ describe('library rebuild gaps', () => {
     const service = new LibraryRebuildService({
       config,
       store,
-      runner: { run: async () => completedAgent('{"candidates":[]}') },
+      runner: { run: () => asyncResult(() => completedAgent('{"candidates":[]}')) },
       load: () => ({ entries: [], digest: { entries: [] }, warnings: [] }),
       collect: () => rebuildMaterials(0),
       now: () => REBUILD_NOW,
@@ -1022,7 +1039,9 @@ describe('library rebuild gaps', () => {
   it('keeps the run done when the report file cannot be written', async () => {
     let release: (() => void) | undefined
     const pending = new Promise<void>((resolve) => {
-      release = () => resolve()
+      release = () => {
+        resolve()
+      }
     })
     const env = rebuildSetup({
       runner: async () => {
@@ -1456,22 +1475,24 @@ function seedDelivery(repo: Repository): void {
 }
 
 function buildStub(repo: Repository) {
-  return vi.fn(async (reqId: string): Promise<OperationResult> => {
-    repo.recordCandidateBuild({
-      reqId,
-      planVersion: 1,
-      candidateSha256: 'c'.repeat(64),
-      verificationSha256: 'r'.repeat(64),
-      packageVersion: '1.0.0',
-      artifactSha256: handoffArtifact,
-      tarball: handoffArtifactPath,
-      files: ['lib/index.js'],
-      gitHead: 'head',
-      builtAt: '2026-11-05T09:06:00.000Z',
-      evidenceDir: '/tmp/build',
-    })
-    return ok('built', { artifactSha256: handoffArtifact })
-  })
+  return vi.fn((reqId: string): Promise<OperationResult> =>
+    asyncResult(() => {
+      repo.recordCandidateBuild({
+        reqId,
+        planVersion: 1,
+        candidateSha256: 'c'.repeat(64),
+        verificationSha256: 'r'.repeat(64),
+        packageVersion: '1.0.0',
+        artifactSha256: handoffArtifact,
+        tarball: handoffArtifactPath,
+        files: ['lib/index.js'],
+        gitHead: 'head',
+        builtAt: '2026-11-05T09:06:00.000Z',
+        evidenceDir: '/tmp/build',
+      })
+      return ok('built', { artifactSha256: handoffArtifact })
+    }),
+  )
 }
 
 function deploymentsFor(
@@ -1483,7 +1504,7 @@ function deploymentsFor(
     store: repo.deploymentStore,
     gate: () => ({ ok: true, reason: '' }),
     now: () => HANDOFF_NOW,
-    alert: async () => ({ ok: true, error: '' }),
+    alert: () => asyncResult(() => ({ ok: true, error: '' })),
   })
 }
 
@@ -1501,7 +1522,7 @@ function handoffFor(input: {
     buildCandidate: input.build,
     deployments: input.deployments,
     deploymentService: input.service,
-    ops: { recheckFix: async () => undefined },
+    ops: { recheckFix: () => asyncResult(() => undefined) },
   })
 }
 
@@ -1520,7 +1541,7 @@ describe('delivery handoff gaps', () => {
       source: 'test',
     }
     vi.spyOn(repo, 'listRequirements').mockReturnValue([ghost])
-    const build = vi.fn(async (): Promise<OperationResult> => ok('unused'))
+    const build = vi.fn((): Promise<OperationResult> => asyncResult(() => ok('unused')))
     const handoff = handoffFor({
       config,
       repo,
@@ -1544,7 +1565,7 @@ describe('delivery handoff gaps', () => {
     repo.setStatus('req-no-candidate', 'committed', '')
     const deployments = deploymentsFor(config, repo)
     const service = new DeploymentService({ config, repo, deployments })
-    const build = vi.fn(async (): Promise<OperationResult> => ok('unused'))
+    const build = vi.fn((): Promise<OperationResult> => asyncResult(() => ok('unused')))
     const handoff = handoffFor({ config, repo, deployments, service, build })
     const result = await handoff.tick()
     expect(build).not.toHaveBeenCalled()
@@ -1619,12 +1640,14 @@ describe('delivery handoff gaps', () => {
       awaiting: 'awaiting_approval',
     }
     const service = new DeploymentService({ config, repo, deployments })
-    vi.spyOn(service, 'request').mockImplementation(async (input) => ({
-      ok: true,
-      code: 'ok',
-      message: 'ok',
-      data: { intentId: `dep-${input.targetId}`, state: states[input.targetId] ?? 'draft' },
-    }))
+    vi.spyOn(service, 'request').mockImplementation((input) =>
+      asyncResult(() => ({
+        ok: true,
+        code: 'ok',
+        message: 'ok',
+        data: { intentId: `dep-${input.targetId}`, state: states[input.targetId] ?? 'draft' },
+      })),
+    )
     const build = buildStub(repo)
     const handoff = handoffFor({ config, repo, deployments, service, build })
     const result = await handoff.tick()
@@ -1732,7 +1755,7 @@ describe('delivery handoff gaps', () => {
       repo,
       deployments,
       service,
-      build: vi.fn(async (): Promise<OperationResult> => ok('unused')),
+      build: vi.fn((): Promise<OperationResult> => asyncResult(() => ok('unused'))),
     })
     const result = await handoff.tick()
     expect(repo.deploymentStore.deploymentIntent('dep-ghost')?.state).toBe('applied_pending_verify')

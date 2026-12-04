@@ -3,6 +3,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
+declare global {
+  var __forgeloopRecords: unknown[] | undefined
+}
+
 let dir = ''
 let originalArgv = ''
 let originalInstallDir: string | undefined
@@ -13,10 +17,10 @@ afterEach(() => {
   if (originalInstallDir === undefined) delete process.env['DSH_INSTALL_DIR']
   else process.env['DSH_INSTALL_DIR'] = originalInstallDir
   originalInstallDir = undefined
-  if (dir) rmSync(dir, { recursive: true, force: true })
+  if (dir) rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   dir = ''
   originalArgv = ''
-  delete (globalThis as { __forgeloopRecords?: unknown }).__forgeloopRecords
+  Reflect.deleteProperty(globalThis, '__forgeloopRecords')
 })
 
 describe('host session append record', () => {
@@ -48,7 +52,7 @@ describe('host session append record', () => {
     const events = await import('../src/session/events.js')
     const session = { id: 's' }
     expect(events.appendSessionEvent(session, 'plugin:test', { a: 1 })).toBe(true)
-    const records = (globalThis as { __forgeloopRecords?: unknown[] }).__forgeloopRecords
+    const records = globalThis.__forgeloopRecords
     expect(records).toHaveLength(1)
     expect(records?.[0]).toMatchObject({ session, type: 'plugin:test', data: { a: 1 } })
   })
@@ -119,7 +123,7 @@ describe('host appender candidate dispatch', () => {
         join(pkg, 'src', 'index.ts'),
       ])
     } finally {
-      rmSync(created, { recursive: true, force: true })
+      rmSync(created, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
@@ -175,7 +179,7 @@ describe('host appender guards', () => {
       else process.argv[1] = originalArgv
       if (originalInstall === undefined) delete process.env['DSH_INSTALL_DIR']
       else process.env['DSH_INSTALL_DIR'] = originalInstall
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
@@ -198,7 +202,7 @@ describe('host appender guards', () => {
       expect(sessionModuleCandidates(entry)).toEqual([join(pkg, 'index.js')])
       expect(await resolveHostSessionAppender({ entry })).toBeUndefined()
     } finally {
-      rmSync(created, { recursive: true, force: true })
+      rmSync(created, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 

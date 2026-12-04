@@ -17,7 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function stable(value: unknown): unknown {
@@ -30,11 +30,11 @@ function stable(value: unknown): unknown {
       .replace(/\b\d+(?:\.\d+)?\b/g, 'N')
   }
   if (Array.isArray(value)) return value.map(stable)
-  if (value && typeof value === 'object') {
+  if (typeof value === 'object' && value !== null) {
     const entries: Array<[string, unknown]> = Object.entries(value)
     return Object.fromEntries(
       entries.map(([key, item]) => {
-        if (key === 'host' && item && typeof item === 'object' && !Array.isArray(item)) {
+        if (key === 'host' && typeof item === 'object' && item !== null && !Array.isArray(item)) {
           return [key, Object.fromEntries(Object.keys(item).map((hostKey) => [hostKey, 'N']))]
         }
         return [key, stable(item)]

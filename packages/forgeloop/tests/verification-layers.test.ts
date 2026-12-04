@@ -31,7 +31,7 @@ describe('task plan verification layering', () => {
         ...context,
         fullSuiteCommand: ['make', 'commit-check'],
       }),
-    ).toThrowError(
+    ).toThrow(
       '任务 task-1 的测试命令等于提交门全量命令 ["make","commit-check"]；研发阶段只能跑定向测试，全量命令只在提交门执行',
     )
   })
@@ -42,7 +42,7 @@ describe('task plan verification layering', () => {
         ...context,
         fullSuiteCommand: ['make', 'commit-check'],
       }),
-    ).toThrowError('任务 task-1 的测试命令等于提交门全量命令')
+    ).toThrow('任务 task-1 的测试命令等于提交门全量命令')
   })
 
   it('accepts a targeted test command', () => {

@@ -4,6 +4,7 @@ import {
   renderLibraryDigest,
   renderLibraryIndex,
   validateLibrary,
+  type LibraryDigestEntry,
   type LibraryEntry,
 } from '../src/domain/library.js'
 
@@ -84,75 +85,81 @@ describe('library entry parsing', () => {
   })
 
   it('rejects missing, unclosed and malformed headers', () => {
-    expect(() => parseLibraryEntry('# 无头\n', 'docs/product/library/a.md')).toThrowError(
+    expect(() => parseLibraryEntry('# 无头\n', 'docs/product/library/a.md')).toThrow(
       '缺少 JSON 注释头',
     )
     expect(() =>
       parseLibraryEntry('<!-- library\n{"id":"a"}\n', 'docs/product/library/a.md'),
-    ).toThrowError('未闭合')
+    ).toThrow('未闭合')
     expect(() =>
       parseLibraryEntry('<!-- library\n{not json}\n-->\n', 'docs/product/library/a.md'),
-    ).toThrowError('不是合法 JSON')
+    ).toThrow('不是合法 JSON')
   })
 
   it('rejects unknown fields and invalid enum-like fields', () => {
     expect(() =>
       parseLibraryEntry(entryText({ ...base, statuss: 'confirmed' }), 'docs/product/library/a.md'),
-    ).toThrowError('未知字段 statuss')
+    ).toThrow('未知字段 statuss')
     expect(() =>
       parseLibraryEntry(entryText({ ...base, status: 'active' }), 'docs/product/library/a.md'),
-    ).toThrowError('status 只能是')
+    ).toThrow('status 只能是')
     expect(() =>
       parseLibraryEntry(entryText({ ...base, id: 'Bad Id' }), 'docs/product/library/a.md'),
-    ).toThrowError('id 只能是')
+    ).toThrow('id 只能是')
     expect(() =>
       parseLibraryEntry(
         entryText({ ...base, updatedAt: '2026/11/13' }),
         'docs/product/library/a.md',
       ),
-    ).toThrowError('updatedAt')
+    ).toThrow('updatedAt')
   })
 
   it('rejects empty topics, long topics and long summaries', () => {
     expect(() =>
       parseLibraryEntry(entryText({ ...base, topics: [] }), 'docs/product/library/a.md'),
-    ).toThrowError('topics')
+    ).toThrow('topics')
     expect(() =>
       parseLibraryEntry(
         entryText({ ...base, topics: ['x'.repeat(65)] }),
         'docs/product/library/a.md',
       ),
-    ).toThrowError('64')
+    ).toThrow('64')
     expect(() =>
       parseLibraryEntry(
         entryText({ ...base, summary: 'x'.repeat(241) }),
         'docs/product/library/a.md',
       ),
-    ).toThrowError('summary')
+    ).toThrow('summary')
     expect(() =>
       parseLibraryEntry(entryText({ ...base, ref: '../outside.md' }), 'docs/product/library/a.md'),
-    ).toThrowError('ref')
+    ).toThrow('ref')
     expect(() =>
       parseLibraryEntry(entryText({ ...base, ref: '/absolute.md' }), 'docs/product/library/a.md'),
-    ).toThrowError('ref')
+    ).toThrow('ref')
     expect(() =>
       parseLibraryEntry(
         entryText({ ...base, ref: 'docs/product/notes.txt' }),
         'docs/product/library/a.md',
       ),
-    ).toThrowError('ref')
+    ).toThrow('ref')
   })
 })
 
 describe('library collection', () => {
   it('rejects duplicate ids and keeps empty libraries valid', () => {
-    expect(() => validateLibrary([])).not.toThrow()
-    expect(() => validateLibrary([entry({ id: 'a' }), entry({ id: 'a' })])).toThrowError('id 重复')
+    expect(() => {
+      validateLibrary([])
+    }).not.toThrow()
+    expect(() => {
+      validateLibrary([entry({ id: 'a' }), entry({ id: 'a' })])
+    }).toThrow('id 重复')
   })
 
   it('accepts more than 64 distinct entries', () => {
     const many = Array.from({ length: 65 }, (_, index) => entry({ id: `entry-${index}` }))
-    expect(() => validateLibrary(many)).not.toThrow()
+    expect(() => {
+      validateLibrary(many)
+    }).not.toThrow()
   })
 
   it('renders a stable index without bodies and skips empty libraries', () => {
@@ -169,17 +176,17 @@ describe('library collection', () => {
   })
 
   it('renders the digest in a stable order regardless of input order', () => {
-    const one = {
+    const one: LibraryDigestEntry = {
       id: 'a',
-      status: 'confirmed' as const,
+      status: 'confirmed',
       sha256: 'aa',
       bytes: 10,
       path: 'docs/product/library/a.md',
       ref: '',
     }
-    const two = {
+    const two: LibraryDigestEntry = {
       id: 'b',
-      status: 'draft' as const,
+      status: 'draft',
       sha256: 'bb',
       bytes: 20,
       path: 'docs/product/library/b.md',

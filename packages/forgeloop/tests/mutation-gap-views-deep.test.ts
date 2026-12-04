@@ -14,6 +14,7 @@ import { Repository } from '../src/records/repository.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { ClarificationAnswer, ClarificationQuestion } from '../src/domain/analysis.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
+import type { TaskRun } from '../src/domain/work.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
 import {
   analysisHistoryContext,
@@ -36,6 +37,7 @@ import {
   verificationPrompt,
 } from '../src/runtime/prompts.js'
 import type { ProjectFacts } from '../src/runtime/board.js'
+import type { MonitorSnapshot } from '../src/runtime/monitor.js'
 import {
   buildRequirementView,
   deliveryProgress,
@@ -43,6 +45,7 @@ import {
   verificationView,
 } from '../src/runtime/requirement-views.js'
 import { TaskViews } from '../src/runtime/task-views.js'
+import { requireValue } from './support/runtime.js'
 
 // ---------------------------------------------------------------------------
 // 提示词：夹具
@@ -230,6 +233,15 @@ const projectFacts: ProjectFacts = {
       tasks: [],
     },
   ],
+}
+
+function isMonitorSnapshot(value: unknown): value is MonitorSnapshot {
+  return typeof value === 'object' && value !== null
+}
+
+function monitorSnapshotOf(value: unknown): MonitorSnapshot {
+  if (!isMonitorSnapshot(value)) throw new Error('监控快照夹具必须是对象')
+  return value
 }
 
 describe('prompt builders: full-string branches', () => {
@@ -519,18 +531,20 @@ describe('prompt builders: full-string branches', () => {
       }),
     ).toMatchSnapshot('ops-interruption-filled')
   })
+})
 
+describe('prompt builders: full-string branches', () => {
   it('renders monitor prompt and cuts the snapshot text at the documented limit', () => {
     expect(
       monitorPrompt({
-        snapshot: { hosts: 1, issues: 0 } as never,
+        snapshot: monitorSnapshotOf({ hosts: 1, issues: 0 }),
         resources: [],
         actions: [],
       }),
     ).toMatchSnapshot('monitor-empty-catalog')
     expect(
       monitorPrompt({
-        snapshot: { hosts: 2 } as never,
+        snapshot: monitorSnapshotOf({ hosts: 2 }),
         resources: [{ id: 'res-1', kind: 'http', label: '接口' }],
         actions: [
           { id: 'restart', resourceId: 'res-1', params: [] },
@@ -540,7 +554,11 @@ describe('prompt builders: full-string branches', () => {
     ).toMatchSnapshot('monitor-filled-catalog')
 
     const huge = { data: 'x'.repeat(70_000) }
-    const rendered = monitorPrompt({ snapshot: huge as never, resources: [], actions: [] })
+    const rendered = monitorPrompt({
+      snapshot: monitorSnapshotOf(huge),
+      resources: [],
+      actions: [],
+    })
     const expected = JSON.stringify(huge, null, 2).slice(0, 60_000)
     expect(rendered).toContain(expected + '\n…（快照已截断）')
     expect(rendered).not.toContain('x'.repeat(60_001))
@@ -653,7 +671,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submitRequirement(reqId = 'req-1', source = 'test'): Requirement {
@@ -687,13 +705,13 @@ function viewPlan(
   extra: Partial<TaskPlan> = {},
 ): TaskPlan {
   return {
-    taskPlanId: 'plan-req-1-' + planVersion,
+    taskPlanId: `plan-req-1-${planVersion}`,
     requirementId: 'req-1',
     project: 'demo',
     planVersion,
     requirementVersion: 1,
     tasks,
-    createdAt: '2026-11-0' + planVersion + 'T00:00:00.000Z',
+    createdAt: `2026-11-0${planVersion}T00:00:00.000Z`,
     ...extra,
   }
 }
@@ -722,7 +740,7 @@ function evidencePath(reqId: string, planVersion: number, taskId: string): strin
     config.project,
     'evidence',
     reqId,
-    'v' + planVersion,
+    `v${planVersion}`,
     taskId,
   )
 }
@@ -960,7 +978,9 @@ describe('requirement views on real records', () => {
       )['fresh'],
     ).toBe(false)
   })
+})
 
+describe('requirement views: full view and delivery progress', () => {
   it('builds a full requirement view from real analysis, plans, approval, runs and failures', () => {
     const requirement = submitRequirement()
     recordAnalysisFor()
@@ -1166,10 +1186,10 @@ describe('requirement views on real records', () => {
       viewTask('pending'),
     ]
     const plan = viewPlan(1, tasks)
-    const runs = [
+    const runs: TaskRun[] = [
       {
         taskId: 'delivered',
-        state: 'failed' as const,
+        state: 'failed',
         reason: '',
         requirementId: 'req-1',
         planVersion: 1,
@@ -1178,7 +1198,7 @@ describe('requirement views on real records', () => {
       },
       {
         taskId: 'ask',
-        state: 'running' as const,
+        state: 'running',
         reason: 'ask_user_question: 确认范围',
         requirementId: 'req-1',
         planVersion: 1,
@@ -1187,7 +1207,7 @@ describe('requirement views on real records', () => {
       },
       {
         taskId: 'running',
-        state: 'running' as const,
+        state: 'running',
         reason: 'working',
         requirementId: 'req-1',
         planVersion: 1,
@@ -1196,7 +1216,7 @@ describe('requirement views on real records', () => {
       },
       {
         taskId: 'failed',
-        state: 'failed' as const,
+        state: 'failed',
         reason: '',
         requirementId: 'req-1',
         planVersion: 1,
@@ -1205,7 +1225,7 @@ describe('requirement views on real records', () => {
       },
       {
         taskId: 'blocked',
-        state: 'blocked' as const,
+        state: 'blocked',
         reason: '',
         requirementId: 'req-1',
         planVersion: 1,
@@ -1214,7 +1234,7 @@ describe('requirement views on real records', () => {
       },
       {
         taskId: 'awaiting',
-        state: 'awaiting_user' as const,
+        state: 'awaiting_user',
         reason: '',
         requirementId: 'req-1',
         planVersion: 1,
@@ -1245,28 +1265,28 @@ describe('requirement views on real records', () => {
   })
 })
 
-describe('task views on real records and evidence files', () => {
-  function views(
-    deps: {
-      remainingFailureRounds?: (reqId: string) => number
-      retryEligibility?: ConstructorParameters<typeof TaskViews>[0]['retryEligibility']
-    } = {},
-  ): TaskViews {
-    return new TaskViews({
-      config,
-      repo,
-      now: () => '2026-11-05T00:00:00.000Z',
-      remainingFailureRounds: deps.remainingFailureRounds ?? (() => 1),
-      retryEligibility:
-        deps.retryEligibility ??
-        (() => ({
-          ok: false as const,
-          code: 'not_ready',
-          message: '任务尚未失败或未到可重试状态',
-        })),
-    })
-  }
+function views(
+  deps: {
+    remainingFailureRounds?: (reqId: string) => number
+    retryEligibility?: ConstructorParameters<typeof TaskViews>[0]['retryEligibility']
+  } = {},
+): TaskViews {
+  return new TaskViews({
+    config,
+    repo,
+    now: () => '2026-11-05T00:00:00.000Z',
+    remainingFailureRounds: deps.remainingFailureRounds ?? (() => 1),
+    retryEligibility:
+      deps.retryEligibility ??
+      (() => ({
+        ok: requireValue(false),
+        code: 'not_ready',
+        message: '任务尚未失败或未到可重试状态',
+      })),
+  })
+}
 
+describe('task views on real records and evidence files', () => {
   it('reports missing requirement, plan and task with stable error text', () => {
     expect(views().taskDetail('req-missing', 't1')).toEqual({
       ok: false,
@@ -1473,7 +1493,7 @@ describe('task views on real records and evidence files', () => {
       retryEligibility: () => ({
         ok: true,
         plan,
-        task: plan.tasks[0]!,
+        task: requireValue(plan.tasks[0]),
         run: {
           requirementId: 'req-1',
           planVersion: 1,
@@ -1536,7 +1556,9 @@ describe('task views on real records and evidence files', () => {
       message: '任务包内没有任务 t9',
     })
   })
+})
 
+describe('task views: execution events and session summaries', () => {
   it('pages public execution events and resolves sessions from evidence', () => {
     const { plan } = seedTaskPlan()
     const devLog = [

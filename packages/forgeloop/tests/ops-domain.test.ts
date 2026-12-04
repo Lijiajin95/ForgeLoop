@@ -16,7 +16,9 @@ import {
   type OpsAction,
   type OpsCatalog,
   type OpsDiagnosis,
+  type OpsSeverity,
 } from '../src/domain/ops.js'
+import { requireValue } from './support/runtime.js'
 
 const CATALOG: OpsCatalog = {
   resources: [
@@ -75,57 +77,65 @@ function diagnosis(overrides: Partial<OpsDiagnosis> = {}): OpsDiagnosis {
   }
 }
 
+/** 装载期目录来自外部 JSON，可能带类型系统不允许的枚举值；校验器必须拒绝它。 */
+function withUnsupportedValue<T>(target: T, key: string, value: string): T {
+  Object.defineProperty(target, key, { value, configurable: true })
+  return target
+}
+
 describe('ops catalog validation', () => {
   it('accepts a registered resource, check and action catalog', () => {
-    expect(() => validateOpsCatalog(CATALOG)).not.toThrow()
+    expect(() => {
+      validateOpsCatalog(CATALOG)
+    }).not.toThrow()
   })
 
   it('rejects duplicate ids and unknown resource references', () => {
-    expect(() =>
+    expect(() => {
       validateOpsCatalog({
         ...CATALOG,
-        resources: [...CATALOG.resources, CATALOG.resources[0]!],
-      }),
-    ).toThrow('重复')
-    expect(() =>
+        resources: [...CATALOG.resources, requireValue(CATALOG.resources[0])],
+      })
+    }).toThrow('重复')
+    expect(() => {
       validateOpsCatalog({
         ...CATALOG,
-        checks: [{ ...CATALOG.checks[0]!, resourceId: 'missing' }],
-      }),
-    ).toThrow('未登记的资源')
-    expect(() =>
+        checks: [{ ...requireValue(CATALOG.checks[0]), resourceId: 'missing' }],
+      })
+    }).toThrow('未登记的资源')
+    expect(() => {
       validateOpsCatalog({
         ...CATALOG,
-        actions: [{ ...CATALOG.actions[0]!, verifyCheckId: 'missing' }],
-      }),
-    ).toThrow('恢复校验检查')
+        actions: [{ ...requireValue(CATALOG.actions[0]), verifyCheckId: 'missing' }],
+      })
+    }).toThrow('恢复校验检查')
   })
 
   it('rejects a placeholder without a declared parameter and an unused parameter', () => {
-    const action = CATALOG.actions[0]!
-    expect(() =>
+    const action = requireValue(CATALOG.actions[0])
+    expect(() => {
       validateOpsCatalog({
         ...CATALOG,
         actions: [{ ...action, command: ['node', '-e', 'process.exit(0)', '{other}'] }],
-      }),
-    ).toThrow('未声明的参数')
-    expect(() =>
+      })
+    }).toThrow('未声明的参数')
+    expect(() => {
       validateOpsCatalog({
         ...CATALOG,
         actions: [{ ...action, command: ['node', '-e', 'process.exit(0)'] }],
-      }),
-    ).toThrow('未在命令中使用')
+      })
+    }).toThrow('未在命令中使用')
   })
 
   it('rejects an empty parameter value set or a duplicated parameter', () => {
-    const action = CATALOG.actions[0]!
-    expect(() =>
+    const action = requireValue(CATALOG.actions[0])
+    expect(() => {
       validateOpsCatalog({
         ...CATALOG,
         actions: [{ ...action, params: [{ name: 'mode', values: [] }] }],
-      }),
-    ).toThrow('允许值')
-    expect(() =>
+      })
+    }).toThrow('允许值')
+    expect(() => {
       validateOpsCatalog({
         ...CATALOG,
         actions: [
@@ -137,13 +147,13 @@ describe('ops catalog validation', () => {
             ],
           },
         ],
-      }),
-    ).toThrow('重复')
+      })
+    }).toThrow('重复')
   })
 })
 
 describe('registered action invocation', () => {
-  const action = CATALOG.actions[0]!
+  const action = requireValue(CATALOG.actions[0])
 
   it('substitutes only enumerated parameter values into the registered argv', () => {
     expect(actionArgv(action, { mode: 'force' })).toEqual([
@@ -288,103 +298,105 @@ describe('ops diagnosis parsing', () => {
 })
 
 describe('ops catalog rejection paths', () => {
-  const resource = CATALOG.resources[0]!
-  const check = CATALOG.checks[0]!
-  const action = CATALOG.actions[0]!
+  const resource = requireValue(CATALOG.resources[0])
+  const check = requireValue(CATALOG.checks[0])
+  const action = requireValue(CATALOG.actions[0])
 
   function catalog(overrides: Partial<OpsCatalog>): OpsCatalog {
     return { ...CATALOG, ...overrides }
   }
 
   it('rejects identifiers that are not path-safe', () => {
-    expect(() =>
-      validateOpsCatalog(catalog({ resources: [{ ...resource, id: 'bad id' }] })),
-    ).toThrow('资源身份只能使用字母、数字、下划线和连字符')
-    expect(() =>
+    expect(() => {
+      validateOpsCatalog(catalog({ resources: [{ ...resource, id: 'bad id' }] }))
+    }).toThrow('资源身份只能使用字母、数字、下划线和连字符')
+    expect(() => {
       validateOpsCatalog(
         catalog({ checks: [{ ...check, id: 'bad/id' }], resources: [resource], actions: [] }),
-      ),
-    ).toThrow('检查身份只能使用字母、数字、下划线和连字符')
-    expect(() => validateOpsCatalog(catalog({ actions: [{ ...action, id: 'bad id' }] }))).toThrow(
-      '动作身份只能使用字母、数字、下划线和连字符',
-    )
-    expect(() =>
+      )
+    }).toThrow('检查身份只能使用字母、数字、下划线和连字符')
+    expect(() => {
+      validateOpsCatalog(catalog({ actions: [{ ...action, id: 'bad id' }] }))
+    }).toThrow('动作身份只能使用字母、数字、下划线和连字符')
+    expect(() => {
       validateOpsCatalog(
         catalog({ actions: [{ ...action, params: [{ name: 'bad name', values: ['a'] }] }] }),
-      ),
-    ).toThrow('参数名只能使用字母、数字、下划线和连字符')
+      )
+    }).toThrow('参数名只能使用字母、数字、下划线和连字符')
   })
 
   it('rejects unsupported resource kinds and check severities', () => {
-    expect(() =>
-      validateOpsCatalog(catalog({ resources: [{ ...resource, kind: 'service' as never }] })),
-    ).toThrow('类型不受支持')
-    expect(() =>
+    const unsupportedKind = withUnsupportedValue({ ...resource }, 'kind', 'service')
+    expect(() => {
+      validateOpsCatalog(catalog({ resources: [unsupportedKind] }))
+    }).toThrow('类型不受支持')
+    const unsupportedSeverity = withUnsupportedValue({ ...check }, 'severity', 'blocker')
+    expect(() => {
       validateOpsCatalog(
         catalog({
-          checks: [{ ...check, severity: 'blocker' as never }],
+          checks: [unsupportedSeverity],
           resources: [resource],
           actions: [],
         }),
-      ),
-    ).toThrow('严重度不受支持')
+      )
+    }).toThrow('严重度不受支持')
   })
 
   it('rejects empty argv entries and non-positive timeouts', () => {
-    expect(() =>
+    expect(() => {
       validateOpsCatalog(
         catalog({
           checks: [{ ...check, command: [''] }],
           resources: [resource],
           actions: [],
         }),
-      ),
-    ).toThrow('命令参数必须是非空字符串')
-    expect(() =>
+      )
+    }).toThrow('命令参数必须是非空字符串')
+    expect(() => {
       validateOpsCatalog(
         catalog({
           checks: [{ ...check, timeoutSeconds: 0 }],
           resources: [resource],
           actions: [],
         }),
-      ),
-    ).toThrow('必须是正数')
-    expect(() => validateOpsCatalog(catalog({ actions: [{ ...action, command: [] }] }))).toThrow(
-      '命令不能为空',
-    )
+      )
+    }).toThrow('必须是正数')
+    expect(() => {
+      validateOpsCatalog(catalog({ actions: [{ ...action, command: [] }] }))
+    }).toThrow('命令不能为空')
   })
 
   it('rejects actions that reference an unknown resource', () => {
-    expect(() =>
-      validateOpsCatalog(catalog({ actions: [{ ...action, resourceId: 'ghost' }] })),
-    ).toThrow('引用了未登记的资源：ghost')
-    expect(() =>
+    expect(() => {
+      validateOpsCatalog(catalog({ actions: [{ ...action, resourceId: 'ghost' }] }))
+    }).toThrow('引用了未登记的资源：ghost')
+    expect(() => {
       validateOpsCatalog(
         catalog({
           checks: [{ ...check, resourceId: 'ghost' }],
           resources: [resource],
           actions: [],
         }),
-      ),
-    ).toThrow('检查 web-health 引用了未登记的资源：ghost')
+      )
+    }).toThrow('检查 web-health 引用了未登记的资源：ghost')
   })
 
   it('rejects empty or duplicated parameter allowed values', () => {
-    expect(() =>
+    expect(() => {
       validateOpsCatalog(
         catalog({ actions: [{ ...action, params: [{ name: 'mode', values: [''] }] }] }),
-      ),
-    ).toThrow('允许值必须是非空字符串')
-    expect(() =>
+      )
+    }).toThrow('允许值必须是非空字符串')
+    expect(() => {
       validateOpsCatalog(
         catalog({ actions: [{ ...action, params: [{ name: 'mode', values: ['a', 'a'] }] }] }),
-      ),
-    ).toThrow('存在重复的允许值')
-    expect(() =>
+      )
+    }).toThrow('存在重复的允许值')
+    expect(() => {
       validateOpsCatalog(
         catalog({ actions: [{ ...action, params: [{ name: 'mode', values: [] }] }] }),
-      ),
-    ).toThrow('缺少允许值')
+      )
+    }).toThrow('缺少允许值')
   })
 })
 
@@ -445,10 +457,11 @@ describe('ops diagnosis rejection paths', () => {
 })
 
 describe('action authorization', () => {
-  const webAction: OpsAction = CATALOG.actions[0]!
+  const webAction: OpsAction = requireValue(CATALOG.actions[0])
+  const severity: OpsSeverity = 'major'
   const event = {
     resourceId: 'web',
-    severity: 'major' as const,
+    severity,
     state: OPS_AWAITING_DECISION,
   }
 
@@ -471,7 +484,7 @@ describe('action authorization', () => {
     expect(
       authorizeOpsAction({
         event,
-        action: CATALOG.actions[1]!,
+        action: requireValue(CATALOG.actions[1]),
         diagnosis: diagnosis({ proposedAction: { actionId: 'restart-db', params: {} } }),
       }).auto,
     ).toBe(false)

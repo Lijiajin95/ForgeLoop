@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi, type Mock } from 'vitest'
 
 import {
   ActionButtons,
@@ -142,6 +142,130 @@ function textOf(node: unknown): string {
   return node.children.map((child) => textOf(child)).join(' ')
 }
 
+function expectText(text: string, ...expected: string[]): void {
+  for (const item of expected) expect(text).toContain(item)
+}
+
+function expectRichDetailSections(text: string): void {
+  expectText(text, 'detail.original', 'detail.currentVersion(version=2)', '第二版')
+  expectText(text, 'detail.history(count=1)', 'detail.versionMeta(version=1,time=', '第一版')
+  expectText(text, 'detail.spec', '实现运维看板', 'detail.goal', 'detail.scope：范围一；范围二')
+  expectText(text, 'detail.nonGoals：非目标一', 'detail.problemPhenomenon：现象')
+  expectText(
+    text,
+    'detail.problemImpact：影响',
+    'detail.problemRepro：复现',
+    'detail.problemFix：修复标准',
+  )
+  expectText(
+    text,
+    'detail.problemObservation：观察',
+    'detail.prototypeStatus：detail.prototypeExecuted',
+  )
+  expectText(
+    text,
+    'detail.prototypeLocator：/p',
+    'detail.prototypeObserved：已观察',
+    'detail.specConflicts',
+  )
+  expectText(
+    text,
+    'req-0：承诺 ↔ 冲突',
+    'detail.specOptions：甲 / 乙',
+    'detail.specDecision：需决定',
+  )
+  expectText(
+    text,
+    'detail.specOpen',
+    '是否支持筛选',
+    'detail.specPoints',
+    'BP-1 · spec.basis.confirmed',
+  )
+  expectText(text, 'detail.specReferences', 'detail.specTraceability', 'detail.specDiscovery')
+  expectText(text, 'detail.specReviews', 'v2 · detail.specReviewPass · 评审通过')
+  expectText(text, 'detail.specReviewCheck test · fail：失败', 'detail.specUiMap')
+  expectText(text, 'detail.specQuality', 'detail.specData', 'detail.specSamples', 'detail.specGaps')
+  expectText(text, '缺口一', 'detail.specAssumptions', 'detail.specNeedsConfirm')
+  expectText(text, 'detail.specAssumptionCategory：体验', 'detail.specAssumptionTest：访谈')
+  expectText(text, 'detail.specAssumptionThreshold：0.8', 'detail.specAssumptionStatus：validated')
+  expectText(text, 'detail.specAssumptionEvidence：测试日志', 'detail.specWorkingAssumption')
+  expectText(text, 'detail.specChanges', 'detail.specChangeImpact：detail.specChangeNone')
+  expectText(
+    text,
+    'detail.specCheck：detail.specCheckPass',
+    'detail.specImpactHistory',
+    'detail.specHistory',
+  )
+  expectText(
+    text,
+    'detail.specAnalysisRecord',
+    'detail.analysisKind',
+    'kind.requirement',
+    'detail.scenarios',
+    '场景一',
+  )
+  expectText(
+    text,
+    'detail.acceptance',
+    '验收一',
+    'detail.clarifications',
+    'detail.clarificationHint',
+  )
+  expectText(text, 'detail.analysisMeta：deepseek · v3', 'detail.toolCalls：read、grep')
+  expectText(text, 'detail.plan(plan=3)', 'detail.technicalSolution', '技术方案', 'detail.approach')
+  expectText(text, '步骤一', 'detail.risks', '风险一', 'task.running')
+  expectText(text, 'task.delivered', 'task.pending', 'detail.dependsOn: — · detail.files: —')
+  expectText(text, 'detail.planReview', 'detail.verdict.pass · 评审通过', 'detail.blocking')
+  expectText(text, 'detail.verification', 'S-1 · pass', '证据', 'S-2 · fail')
+  expectText(
+    text,
+    'detail.verdict.pass · detail.verificationFresh · 全部通过',
+    'detail.evidence',
+    'detail.admissionDecision',
+  )
+  expectText(
+    text,
+    'detail.decision.admit (admit)',
+    'OK',
+    'detail.commitEvidence',
+    'detail.commitSha',
+  )
+  expectText(text, 'feat: 提交', 'a.ts、b.ts', 'detail.delivery')
+  expectText(
+    text,
+    'detail.progressNote(delivered=1,total=3,failed=1,running=1,awaitingInput=0)',
+    'detail.artifactTask(taskId=t2)',
+  )
+  expectText(
+    text,
+    'detail.acceptanceRecord',
+    'detail.acceptedMeta(by=owner,time=',
+    'detail.candidatePackage',
+  )
+  expectText(text, 'SHA-256: sha-256', 'forgeloop.tgz', 'detail.approval', 'plan=3)')
+  expectText(text, 'detail.approvedBy(by=owner,at=', 'detail.failures', '失败详情', '无任务失败')
+  expectText(text, 'detail.requests', 'extend-budget · pending', '请求一', 'stop · open')
+}
+
+function expectOpenTaskButtons(node: unknown, onOpenTask: Mock): void {
+  const openButtons = buttonsByText(node, 'detail.openTask')
+  expect(openButtons).toHaveLength(4)
+  clickElement(at(openButtons, 0), stopEvent())
+  expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't1' }))
+  onOpenTask.mockClear()
+  clickElement(at(openButtons, 1), stopEvent())
+  clickElement(at(openButtons, 2), stopEvent())
+  expect(onOpenTask).not.toHaveBeenCalled()
+  clickElement(at(openButtons, 3), stopEvent())
+  expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't1' }))
+}
+
+function expectOpenTaskOptional(node: unknown): void {
+  expect(() => {
+    clickElement(at(buttonsByText(node, 'detail.openTask'), 0), stopEvent())
+  }).not.toThrow()
+}
+
 function classNameOf(element: ElementNode): string {
   const value = element.props['className']
   return typeof value === 'string' ? value : ''
@@ -152,19 +276,19 @@ function matchingClass(node: unknown, className: string): ElementNode[] {
 }
 
 function oneClass(node: unknown, className: string): ElementNode {
-  const found = matchingClass(node, className)[0]
+  const found = matchingClass(node, className).at(0)
   if (!found) throw new Error(`缺少 .${className}`)
   return found
 }
 
 function at(nodes: readonly ElementNode[], index: number): ElementNode {
-  const node = nodes[index]
+  const node = nodes.at(index)
   if (!node) throw new Error(`缺少第 ${index} 个元素`)
   return node
 }
 
 function nthClass(node: unknown, className: string, index: number): ElementNode {
-  const found = matchingClass(node, className)[index]
+  const found = matchingClass(node, className).at(index)
   if (!found) throw new Error(`缺少第 ${index} 个 .${className}`)
   return found
 }
@@ -765,7 +889,7 @@ function bodyProps(overrides: Partial<BodyProps>): BodyProps {
   }
 }
 
-describe('part-04 primitives', () => {
+describe('part-04 primitives and action surfaces', () => {
   it('classifies failure states and normalizes commit messages', () => {
     expect(isFailureState('failed')).toBe(true)
     expect(isFailureState('blocked')).toBe(true)
@@ -810,9 +934,6 @@ describe('part-04 primitives', () => {
     expect(arrayOf('a')).toEqual([])
     expect(arrayOf(null)).toEqual([])
   })
-})
-
-describe('part-04 action surfaces', () => {
   it('renders action buttons with busy labels, danger tones and click handling', () => {
     const onAction = vi.fn()
     const node = ActionButtons({
@@ -1464,146 +1585,15 @@ describe('part-04 requirement detail', () => {
     })
     const text = textOf(node)
     expect(propText(oneClass(node, 'flb-detail'), 'className')).toBe('flb-detail')
-
-    expect(text).toContain('detail.original')
-    expect(text).toContain('detail.currentVersion(version=2)')
-    expect(text).toContain('第二版')
-    expect(text).toContain('detail.history(count=1)')
-    expect(text).toContain('detail.versionMeta(version=1,time=')
-    expect(text).toContain('第一版')
-
-    expect(text).toContain('detail.spec')
-    expect(text).toContain('实现运维看板')
-    expect(text).toContain('detail.goal')
-    expect(text).toContain('detail.scope：范围一；范围二')
-    expect(text).toContain('detail.nonGoals：非目标一')
-    expect(text).toContain('detail.problemPhenomenon：现象')
-    expect(text).toContain('detail.problemImpact：影响')
-    expect(text).toContain('detail.problemRepro：复现')
-    expect(text).toContain('detail.problemFix：修复标准')
-    expect(text).toContain('detail.problemObservation：观察')
-    expect(text).toContain('detail.prototypeStatus：detail.prototypeExecuted')
-    expect(text).toContain('detail.prototypeLocator：/p')
-    expect(text).toContain('detail.prototypeObserved：已观察')
-    expect(text).toContain('detail.specConflicts')
-    expect(text).toContain('req-0：承诺 ↔ 冲突')
-    expect(text).toContain('detail.specOptions：甲 / 乙')
-    expect(text).toContain('detail.specDecision：需决定')
-    expect(text).toContain('detail.specOpen')
-    expect(text).toContain('是否支持筛选')
-    expect(text).toContain('detail.specPoints')
-    expect(text).toContain('BP-1 · spec.basis.confirmed')
-    expect(text).toContain('detail.specReferences')
-    expect(text).toContain('detail.specTraceability')
-    expect(text).toContain('detail.specDiscovery')
-    expect(text).toContain('detail.specReviews')
-    expect(text).toContain('v2 · detail.specReviewPass · 评审通过')
-    expect(text).toContain('detail.specReviewCheck test · fail：失败')
-    expect(text).toContain('detail.specUiMap')
-    expect(text).toContain('detail.specQuality')
-    expect(text).toContain('detail.specData')
-    expect(text).toContain('detail.specSamples')
-    expect(text).toContain('detail.specGaps')
-    expect(text).toContain('缺口一')
-    expect(text).toContain('detail.specAssumptions')
-    expect(text).toContain('detail.specNeedsConfirm')
-    expect(text).toContain('detail.specAssumptionCategory：体验')
-    expect(text).toContain('detail.specAssumptionTest：访谈')
-    expect(text).toContain('detail.specAssumptionThreshold：0.8')
-    expect(text).toContain('detail.specAssumptionStatus：validated')
-    expect(text).toContain('detail.specAssumptionEvidence：测试日志')
-    expect(text).toContain('detail.specWorkingAssumption')
-    expect(text).toContain('detail.specChanges')
-    expect(text).toContain('detail.specChangeImpact：detail.specChangeNone')
-    expect(text).toContain('detail.specCheck：detail.specCheckPass')
-    expect(text).toContain('detail.specImpactHistory')
-    expect(text).toContain('detail.specHistory')
-
-    expect(text).toContain('detail.specAnalysisRecord')
-    expect(text).toContain('detail.analysisKind')
-    expect(text).toContain('kind.requirement')
-    expect(text).toContain('detail.scenarios')
-    expect(text).toContain('场景一')
-    expect(text).toContain('detail.acceptance')
-    expect(text).toContain('验收一')
-    expect(text).toContain('detail.clarifications')
-    expect(text).toContain('detail.clarificationHint')
-    expect(text).toContain('detail.analysisMeta：deepseek · v3')
-    expect(text).toContain('detail.toolCalls：read、grep')
-
-    expect(text).toContain('detail.plan(plan=3)')
-    expect(text).toContain('detail.technicalSolution')
-    expect(text).toContain('技术方案')
-    expect(text).toContain('detail.approach')
-    expect(text).toContain('步骤一')
-    expect(text).toContain('detail.risks')
-    expect(text).toContain('风险一')
-    expect(text).toContain('task.running')
-    expect(text).toContain('task.delivered')
-    expect(text).toContain('task.pending')
-    expect(text).toContain('detail.dependsOn: — · detail.files: —')
-
-    expect(text).toContain('detail.planReview')
-    expect(text).toContain('detail.verdict.pass · 评审通过')
-    expect(text).toContain('detail.blocking')
-    expect(text).toContain('detail.verification')
-    expect(text).toContain('detail.verdict.pass · detail.verificationFresh · 全部通过')
-    expect(text).toContain('S-1 · pass')
-    expect(text).toContain('证据')
-    expect(text).toContain('S-2 · fail')
-
-    expect(text).toContain('detail.evidence')
-    expect(text).toContain('detail.admissionDecision')
-    expect(text).toContain('detail.decision.admit (admit)')
-    expect(text).toContain('OK')
-    expect(text).toContain('detail.commitEvidence')
-    expect(text).toContain('detail.commitSha')
-    expect(text).toContain('feat: 提交')
-    expect(text).toContain('a.ts、b.ts')
-
-    expect(text).toContain('detail.delivery')
-    expect(text).toContain(
-      'detail.progressNote(delivered=1,total=3,failed=1,running=1,awaitingInput=0)',
-    )
-    expect(text).toContain('detail.artifactTask(taskId=t2)')
-    expect(text).toContain('detail.acceptanceRecord')
-    expect(text).toContain('detail.acceptedMeta(by=owner,time=')
-    expect(text).toContain('detail.candidatePackage')
-    expect(text).toContain('SHA-256: sha-256')
-    expect(text).toContain('forgeloop.tgz')
-
-    expect(text).toContain('detail.approval')
-    expect(text).toContain('detail.approvedBy(by=owner,at=')
-    expect(text).toContain('plan=3)')
-
-    expect(text).toContain('detail.failures')
-    expect(text).toContain('失败详情')
-    expect(text).toContain('无任务失败')
-
-    expect(text).toContain('detail.requests')
-    expect(text).toContain('extend-budget · pending')
-    expect(text).toContain('请求一')
-    expect(text).toContain('stop · open')
-
-    const openButtons = buttonsByText(node, 'detail.openTask')
-    expect(openButtons).toHaveLength(4)
-    clickElement(at(openButtons, 0), stopEvent())
-    expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't1' }))
-    onOpenTask.mockClear()
-    clickElement(at(openButtons, 1), stopEvent())
-    clickElement(at(openButtons, 2), stopEvent())
-    expect(onOpenTask).not.toHaveBeenCalled()
-    clickElement(at(openButtons, 3), stopEvent())
-    expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't1' }))
+    expectRichDetailSections(text)
+    expectOpenTaskButtons(node, onOpenTask)
 
     const withoutCallback = RequirementDetail({
       t,
       detail: { phase: 'ready', reqId: 'req-1', data: richDetail(), error: '' },
       tasks: [taskView({ taskId: 't1', state: 'running' })],
     })
-    expect(() =>
-      clickElement(at(buttonsByText(withoutCallback, 'detail.openTask'), 0), stopEvent()),
-    ).not.toThrow()
+    expectOpenTaskOptional(withoutCallback)
   })
 
   it('keeps explicit empty states for an empty record', () => {
@@ -1808,7 +1798,7 @@ describe('part-04 task views', () => {
     expect(text).not.toContain('task.heartbeatStale')
     expect(chipTones(node)).toEqual(['error'])
 
-    const retryButton = matchingClass(node, 'flb-card-action')[0]
+    const retryButton = matchingClass(node, 'flb-card-action').at(0)
     if (!retryButton) throw new Error('缺少重试按钮')
     expect(retryButton.props['disabled']).toBe(true)
     expect(propText(retryButton, 'title')).toBe('task.retryHelp')
@@ -1957,7 +1947,9 @@ describe('part-04 task views', () => {
     clickElement(buttonByText(node, 'task.openRequirement'))
     expect(onOpenRequirement).toHaveBeenCalledWith('req-1')
   })
+})
 
+describe('part-04 task detail body', () => {
   it('renders a full task detail body', () => {
     const onRetry = vi.fn()
     const onOpenRequirement = vi.fn()
@@ -1972,40 +1964,29 @@ describe('part-04 task views', () => {
       onOpenRequirement,
     })
     const text = textOf(node)
-    expect(text).toContain('task.awaiting_input')
-    expect(text).toContain('task.waitingInputBanner')
-    expect(text).toContain('task.stopBanner')
-    expect(text).toContain('task.heartbeatStale')
-    expect(text).toContain('task.failureReason')
-    expect(text).toContain('测试失败')
-    expect(text).toContain('task.solution')
-    expect(text).toContain('环境失败')
-    expect(text).toContain('检查日志')
-    expect(text).toContain('task.files: src/a.ts')
-    expect(text).toContain('task.failureRounds')
-    expect(text).toContain('第一轮失败')
-    expect(text).toContain('task.testLog')
-    expect(text).toContain('task.testLogMeta(path=/ws/test.log,bytes=1024)')
-    expect(text).toContain('task.testLogTruncated')
-    expect(text).toContain('task.review')
-    expect(text).toContain('task.reviewVerdict')
-    expect(text).toContain('task.reviewFindings')
-    expect(text).toContain('task.reviewBlocking')
-    expect(text).toContain('task.reviewNote')
-    expect(text).toContain('task.evidence')
-    expect(text).toContain('task.artifact')
-    expect(text).toContain('detail.candidate: abcdef0123456789abcdef')
-    expect(text).toContain('detail.authorization: owner')
-    expect(text).toContain('hint.paths')
-    expect(text).toContain('workspace: /ws')
-    expect(text).toContain('sessions: dev / rev')
-    expect(text).toContain('task.activity')
-    expect(text).toContain('task.activityMeta(shown=2,total=5)')
-    expect(text).toContain('调用工具')
-    expect(text).toContain('消息')
-    expect(text).toContain('task.retrying')
-    expect(text).toContain('重试中')
-    expect(text).toContain('task.retryNotAllowed(reason=等待)')
+    expectText(
+      text,
+      'task.awaiting_input',
+      'task.waitingInputBanner',
+      'task.stopBanner',
+      'task.heartbeatStale',
+    )
+    expectText(text, 'task.failureReason', '测试失败', 'task.solution', '环境失败')
+    expectText(text, '检查日志', 'task.files: src/a.ts', 'task.failureRounds', '第一轮失败')
+    expectText(text, 'task.testLog', 'task.testLogTruncated', 'task.review')
+    expectText(text, 'task.testLogMeta(path=/ws/test.log,bytes=1024)', 'task.reviewVerdict')
+    expectText(
+      text,
+      'task.reviewFindings',
+      'task.reviewBlocking',
+      'task.reviewNote',
+      'task.evidence',
+    )
+    expectText(text, 'task.artifact', 'detail.candidate: abcdef0123456789abcdef')
+    expectText(text, 'detail.authorization: owner', 'hint.paths')
+    expectText(text, 'workspace: /ws', 'sessions: dev / rev', 'task.activity')
+    expectText(text, 'task.activityMeta(shown=2,total=5)', '调用工具', '消息', 'task.retrying')
+    expectText(text, '重试中', 'task.retryNotAllowed(reason=等待)')
 
     clickElement(buttonByText(node, 'task.retrying'))
     expect(onRetry).toHaveBeenCalledWith(task)

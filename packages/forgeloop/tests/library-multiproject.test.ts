@@ -11,6 +11,7 @@ import { loadLibrary } from '../src/runtime/library-docs.js'
 import { loadTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
 import type { RebuildMaterial } from '../src/runtime/library-extract.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
 
@@ -103,23 +104,27 @@ describe('cross-project library rebuild', () => {
 
     const docsMaterial = await firstMaterial(docsDir)
     const sourceMaterial = await firstMaterial(sourceDir)
-    const docsService = serviceFor(docsDir, async () =>
-      completed({
-        taxonomy_nodes: [
-          { id: 'orders', name: '订单', scope: '订单', parent: '', aliases: [] },
-          { id: 'orders.cancel', name: '取消', scope: '取消', parent: 'orders', aliases: [] },
-        ],
-        candidates: [candidateFor(docsMaterial, { domain: 'orders.cancel', type: 'rule' })],
-      }),
+    const docsService = serviceFor(docsDir, () =>
+      asyncResult(() =>
+        completed({
+          taxonomy_nodes: [
+            { id: 'orders', name: '订单', scope: '订单', parent: '', aliases: [] },
+            { id: 'orders.cancel', name: '取消', scope: '取消', parent: 'orders', aliases: [] },
+          ],
+          candidates: [candidateFor(docsMaterial, { domain: 'orders.cancel', type: 'rule' })],
+        }),
+      ),
     )
-    const sourceService = serviceFor(sourceDir, async () =>
-      completed({
-        taxonomy_nodes: [
-          { id: 'sales', name: '销售', scope: '销售流程', parent: '', aliases: [] },
-          { id: 'sales.cancel', name: '取消', scope: '取消', parent: 'sales', aliases: [] },
-        ],
-        candidates: [candidateFor(sourceMaterial, { domain: 'sales.cancel', type: 'rule' })],
-      }),
+    const sourceService = serviceFor(sourceDir, () =>
+      asyncResult(() =>
+        completed({
+          taxonomy_nodes: [
+            { id: 'sales', name: '销售', scope: '销售流程', parent: '', aliases: [] },
+            { id: 'sales.cancel', name: '取消', scope: '取消', parent: 'sales', aliases: [] },
+          ],
+          candidates: [candidateFor(sourceMaterial, { domain: 'sales.cancel', type: 'rule' })],
+        }),
+      ),
     )
 
     await docsService.start({ by: 'owner', source: 'test' })

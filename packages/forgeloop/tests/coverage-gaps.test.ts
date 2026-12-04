@@ -2,18 +2,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SessionIntake } from '../src/session/intake.js'
+import { SessionIntake, type PreStepNext } from '../src/session/intake.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig, type ForgeLoopConfig, type DeploymentTargetConfig } from '../src/config.js'
 import { parseSpecFields, renderAcceptanceCriterion, validateSpec } from '../src/domain/spec.js'
-import type { AnalysisSpec, BusinessPoint } from '../src/domain/spec.js'
+import type { AnalysisSpec, BusinessPoint, SpecValidationInput } from '../src/domain/spec.js'
 import { acquireHostLock } from '../src/runtime/lock.js'
 import { candidateDeploymentGate } from '../src/runtime/deployment-gate.js'
 import { asRecord } from '../src/domain/json.js'
+import { asyncResult, requireValue } from './support/runtime.js'
 
 const roots: string[] = []
+const runtimes: ForgeLoopRuntime[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const runtime of runtimes.splice(0)) runtime.close()
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function root(): string {
@@ -23,16 +27,18 @@ function root(): string {
 }
 
 const fakeRunner: AgentLike = {
-  async run(request) {
-    return {
-      status: 'completed',
-      text: '',
-      sessionId: 'coverage-gaps',
-      reason: '',
-      transcriptPath: request.transcriptPath,
-      durationMs: 1,
-      toolCalls: [],
-    }
+  run(request) {
+    return asyncResult(() => {
+      return {
+        status: 'completed',
+        text: '',
+        sessionId: 'coverage-gaps',
+        reason: '',
+        transcriptPath: request.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+      }
+    })
   },
 }
 
@@ -83,7 +89,7 @@ function human(id: string, text: string) {
 const analysis = {
   analysisVersion: 1,
   requirementVersion: 1,
-  inputKind: 'requirement' as const,
+  inputKind: requireValue('requirement'),
   goal: '目标',
   scenarios: ['场景'],
   businessRules: [],
@@ -109,30 +115,34 @@ function pending(reqId: string, questionIds: string[], questions: string[]) {
 }
 
 function intakeWith(overrides: Record<string, unknown> = {}) {
-  const runtime = {
+  const dir = root()
+  const config: ForgeLoopConfig = resolveConfig({ owner: 'owner', projectPath: dir }, dir)
+  const runtime = Object.assign(new ForgeLoopRuntime({ ctx: {}, config, runner: fakeRunner }), {
     pendingClarifications: () => [],
     openClarifications: () => [],
     submit: () => ({ ok: true, code: 'ok', message: '已受理', data: { reqId: 'req-new' } }),
-    analyzeRequirement: async () => ({
-      ok: true,
-      code: 'ok',
-      message: 'ok',
-      analysis,
-      requirementVersion: 1,
-    }),
-    answerClarifications: async () => ({
-      ok: true,
-      code: 'ok',
-      message: 'ok',
-      analysis,
-      requirementVersion: 2,
-      answeredQuestionIds: ['Q1-1'],
-    }),
+    analyzeRequirement: () =>
+      asyncResult(() => ({
+        ok: true,
+        code: 'ok',
+        message: 'ok',
+        analysis,
+        requirementVersion: 1,
+      })),
+    answerClarifications: () =>
+      asyncResult(() => ({
+        ok: true,
+        code: 'ok',
+        message: 'ok',
+        analysis,
+        requirementVersion: 2,
+        answeredQuestionIds: ['Q1-1'],
+      })),
     analysisQueue: { enqueue: () => ({ ok: true, code: 'ok', message: '' }) },
     ...overrides,
-  }
-  const config = { owner: 'owner' } as ForgeLoopConfig
-  const intake = new SessionIntake({ runtime: runtime as unknown as ForgeLoopRuntime, config })
+  })
+  runtimes.push(runtime)
+  const intake = new SessionIntake({ runtime, config })
   return { runtime, config, intake }
 }
 
@@ -142,7 +152,7 @@ async function send(
   text: string,
   messageId = 'msg-1',
 ) {
-  const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+  const next: PreStepNext = () => asyncResult(() => ({ kind: 'enter', messages: [] }))
   await intake.handlePreStep(
     { agent: { session }, messages: [human(messageId, text)], turn: 1 },
     next,
@@ -155,7 +165,9 @@ describe('session intake directive errors', () => {
     const session = new FakeSession()
     await send(intake, session, '新需求：   ')
     expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
-    expect(String(session.events[0]!.data['message'])).toContain('新需求入口后没有内容')
+    expect(String(requireValue(session.events[0]).data['message'])).toContain(
+      '新需求入口后没有内容',
+    )
   })
 
   it('asks for an explicit target when several requirements await answers', async () => {
@@ -167,21 +179,23 @@ describe('session intake directive errors', () => {
     })
     const session = new FakeSession()
     await send(intake, session, '我的回答')
-    expect(String(session.events[0]!.data['message'])).toContain('回答 <需求编号>')
+    expect(String(requireValue(session.events[0]).data['message'])).toContain('回答 <需求编号>')
   })
 
   it('rejects answers for unknown or non-pending requirements with the open list', async () => {
     const { intake } = intakeWith()
     const noPending = new FakeSession()
     await send(intake, noPending, '回答 req-1：答复')
-    expect(String(noPending.events[0]!.data['message'])).toContain('没有待澄清项')
+    expect(String(requireValue(noPending.events[0]).data['message'])).toContain('没有待澄清项')
 
     const other = intakeWith({
       pendingClarifications: () => [pending('req-1', ['Q1-1'], ['问题一'])],
     })
     const withPending = new FakeSession()
     await send(other.intake, withPending, '回答 req-9：答复')
-    expect(String(withPending.events[0]!.data['message'])).toContain('不在本会话待澄清列表')
+    expect(String(requireValue(withPending.events[0]).data['message'])).toContain(
+      '不在本会话待澄清列表',
+    )
   })
 
   it('rejects an empty answer body and unknown question ids', async () => {
@@ -190,11 +204,15 @@ describe('session intake directive errors', () => {
     })
     const empty = new FakeSession()
     await send(intake, empty, '回答 req-1：', 'msg-empty')
-    expect(String(empty.events[0]!.data['message'])).toContain('澄清回答入口后没有内容')
+    expect(String(requireValue(empty.events[0]).data['message'])).toContain(
+      '澄清回答入口后没有内容',
+    )
 
     const wrongQuestion = new FakeSession()
     await send(intake, wrongQuestion, '回答 req-1 [Q9-9]：答复', 'msg-wrong-question')
-    expect(String(wrongQuestion.events[0]!.data['message'])).toContain('不是当前开放问题')
+    expect(String(requireValue(wrongQuestion.events[0]).data['message'])).toContain(
+      '不是当前开放问题',
+    )
   })
 
   it('reports a rejected submission without creating a requirement', async () => {
@@ -203,24 +221,25 @@ describe('session intake directive errors', () => {
     })
     const session = new FakeSession()
     await send(intake, session, '新需求：给我一个页面')
-    expect(String(session.events[0]!.data['message'])).toBe('来源不被信任')
+    expect(String(requireValue(session.events[0]).data['message'])).toBe('来源不被信任')
   })
 
   it('routes a valid answer to the runtime and renders the answer event', async () => {
     const answered: unknown[] = []
     const { intake } = intakeWith({
       pendingClarifications: () => [pending('req-1', ['Q1-1'], ['问题一'])],
-      answerClarifications: async (input: unknown) => {
-        answered.push(input)
-        return {
-          ok: true,
-          code: 'ok',
-          message: 'ok',
-          analysis,
-          requirementVersion: 2,
-          answeredQuestionIds: ['Q1-1'],
-        }
-      },
+      answerClarifications: (input: unknown) =>
+        asyncResult(() => {
+          answered.push(input)
+          return {
+            ok: true,
+            code: 'ok',
+            message: 'ok',
+            analysis,
+            requirementVersion: 2,
+            answeredQuestionIds: ['Q1-1'],
+          }
+        }),
     })
     const session = new FakeSession()
     await send(intake, session, '回答 req-1：按方案 A 处理')
@@ -345,49 +364,52 @@ describe('analysis spec validation gaps', () => {
       opportunities: [],
       solutions: [],
     } satisfies AnalysisSpec
-    const base = {
-      spec,
-      complete: true,
-      inputKind: 'requirement' as const,
-      requirementTexts: ['需求原文'],
-    }
-    expect(() => validateSpec({ ...base, previous })).not.toThrow()
-    expect(() =>
+    const base: Pick<SpecValidationInput, 'spec' | 'complete' | 'inputKind' | 'requirementTexts'> =
+      {
+        spec,
+        complete: true,
+        inputKind: 'requirement',
+        requirementTexts: ['需求原文'],
+      }
+    expect(() => {
+      validateSpec({ ...base, previous })
+    }).not.toThrow()
+    expect(() => {
       validateSpec({
         ...base,
         spec: {
           ...spec,
           points: [{ ...point, id: 'BP-1' }],
-          acceptance: [{ ...acceptance[0]!, pointIds: ['BP-1'] }],
+          acceptance: [{ ...requireValue(acceptance[0]), pointIds: ['BP-1'] }],
         },
         previous,
-      }),
-    ).toThrow('必须大于既有最大编号')
-    expect(() =>
+      })
+    }).toThrow('必须大于既有最大编号')
+    expect(() => {
       validateSpec({
         ...base,
         spec: {
           ...spec,
           points: [{ ...point, id: 'BP-1' }],
-          acceptance: [{ ...acceptance[0]!, pointIds: ['BP-1'] }],
+          acceptance: [{ ...requireValue(acceptance[0]), pointIds: ['BP-1'] }],
         },
         previous: null,
         historicalIds: ['BP-1'],
-      }),
-    ).toThrow('退役后不能复用')
+      })
+    }).toThrow('退役后不能复用')
   })
 })
 
 describe('analysis spec reference and completion rules', () => {
-  const point = {
+  const point: BusinessPoint = {
     id: 'BP-1',
-    basis: 'user_requirement' as const,
+    basis: 'user_requirement',
     source: '需求原文：打开页面看到列表',
     actor: '用户',
     trigger: '打开页面',
     behavior: '看到列表',
     rules: [],
-    exceptions: { status: 'assessed' as const, items: ['无网络时提示'], reason: '' },
+    exceptions: { status: 'assessed', items: ['无网络时提示'], reason: '' },
   }
   const acceptance = [{ id: 'AC-1', pointIds: ['BP-1'], given: 'g', when: 'w', then: 't' }]
 
@@ -436,66 +458,69 @@ describe('analysis spec reference and completion rules', () => {
       conflicts: [],
       acceptanceCriteria: ['t'],
     }
-    const complete = { complete: true, inputKind: 'requirement' as const }
+    const complete: Pick<SpecValidationInput, 'complete' | 'inputKind'> = {
+      complete: true,
+      inputKind: 'requirement',
+    }
 
-    expect(() =>
+    expect(() => {
       validateSpec({
         ...complete,
         spec: { ...base, points: [{ ...point, source: '需求里没有这句话' }] },
         requirementTexts: ['需求原文：打开页面看到列表'],
-      }),
-    ).toThrow('用户原文依据无法在需求版本中逐字核对')
+      })
+    }).toThrow('用户原文依据无法在需求版本中逐字核对')
 
-    expect(() =>
+    expect(() => {
       validateSpec({
         ...complete,
         spec: { ...base, points: [{ ...point, basis: 'project_convention', source: 'docs/a.md' }] },
         projectDocExists: () => false,
-      }),
-    ).toThrow('引用的项目约定文档不存在或不可读')
+      })
+    }).toThrow('引用的项目约定文档不存在或不可读')
 
-    expect(() =>
+    expect(() => {
       validateSpec({
         ...complete,
         spec: {
           ...base,
           points: [{ ...point, basis: 'external_material', source: 'ftp://example.com' }],
         },
-      }),
-    ).toThrow('外部资料必须是 http(s) 地址')
+      })
+    }).toThrow('外部资料必须是 http(s) 地址')
 
-    expect(() =>
+    expect(() => {
       validateSpec({
         ...complete,
         spec: {
           ...base,
           points: [{ ...point, basis: 'project_convention', source: 'docs/a.txt' }],
-          acceptance: [{ ...acceptance[0]!, pointIds: ['BP-1'] }],
+          acceptance: [{ ...requireValue(acceptance[0]), pointIds: ['BP-1'] }],
         },
         projectDocExists: () => true,
-      }),
-    ).toThrow('引用项目约定时必须给出项目文档路径')
+      })
+    }).toThrow('引用项目约定时必须给出项目文档路径')
 
-    expect(() =>
+    expect(() => {
       validateSpec({
         ...complete,
-        spec: { ...base, acceptance: [{ ...acceptance[0]!, pointIds: [] }] },
-      }),
-    ).toThrow('必须引用至少一个业务要点')
+        spec: { ...base, acceptance: [{ ...requireValue(acceptance[0]), pointIds: [] }] },
+      })
+    }).toThrow('必须引用至少一个业务要点')
 
-    expect(() =>
+    expect(() => {
       validateSpec({
         ...complete,
-        spec: { ...base, acceptance: [{ ...acceptance[0]!, pointIds: ['BP-9'] }] },
-      }),
-    ).toThrow('引用了不存在的业务要点')
+        spec: { ...base, acceptance: [{ ...requireValue(acceptance[0]), pointIds: ['BP-9'] }] },
+      })
+    }).toThrow('引用了不存在的业务要点')
 
-    expect(() =>
-      validateSpec({ ...complete, spec: { ...base, acceptance: [], points: [] } }),
-    ).toThrow('没有待澄清项时必须给出业务要点')
+    expect(() => {
+      validateSpec({ ...complete, spec: { ...base, acceptance: [], points: [] } })
+    }).toThrow('没有待澄清项时必须给出业务要点')
 
     // 项目约定依据必须能定位到真实存在的 Markdown 文档，并附可回查的摘录；两条正向路径都要可用。
-    expect(() =>
+    expect(() => {
       validateSpec({
         ...complete,
         spec: {
@@ -514,9 +539,9 @@ describe('analysis spec reference and completion rules', () => {
           ],
         },
         projectDocExists: () => true,
-      }),
-    ).not.toThrow()
-    expect(() =>
+      })
+    }).not.toThrow()
+    expect(() => {
       validateSpec({
         ...complete,
         spec: {
@@ -534,8 +559,8 @@ describe('analysis spec reference and completion rules', () => {
             },
           ],
         },
-      }),
-    ).not.toThrow()
+      })
+    }).not.toThrow()
   })
 
   it('accepts problem input only without structured spec and validates conflicts', () => {
@@ -546,14 +571,16 @@ describe('analysis spec reference and completion rules', () => {
       conflicts: [],
       acceptanceCriteria: [],
     }
-    expect(() => validateSpec({ spec: empty, complete: false, inputKind: 'problem' })).not.toThrow()
-    expect(() =>
+    expect(() => {
+      validateSpec({ spec: empty, complete: false, inputKind: 'problem' })
+    }).not.toThrow()
+    expect(() => {
       validateSpec({
         spec: { ...empty, points: [point] },
         complete: false,
         inputKind: 'problem',
-      }),
-    ).toThrow('问题输入不做业务要点拆解')
+      })
+    }).toThrow('问题输入不做业务要点拆解')
 
     const conflict = {
       existingReqId: 'req-other',
@@ -562,33 +589,33 @@ describe('analysis spec reference and completion rules', () => {
       options: ['保留旧承诺', '推迟新需求'],
       decisionNeeded: '选哪个',
     }
-    expect(() =>
+    expect(() => {
       validateSpec({
         spec: { ...empty, conflicts: [conflict] },
         complete: false,
         inputKind: 'requirement',
         knownRequirementIds: ['req-other'],
         currentReqId: 'req-self',
-      }),
-    ).not.toThrow()
-    expect(() =>
+      })
+    }).not.toThrow()
+    expect(() => {
       validateSpec({
         spec: { ...empty, conflicts: [conflict] },
         complete: false,
         inputKind: 'requirement',
         knownRequirementIds: [],
         currentReqId: 'req-self',
-      }),
-    ).toThrow('不是项目中已存在的其他需求')
-    expect(() =>
+      })
+    }).toThrow('不是项目中已存在的其他需求')
+    expect(() => {
       validateSpec({
         spec: { ...empty, conflicts: [conflict] },
         complete: false,
         inputKind: 'requirement',
         knownRequirementIds: ['req-other'],
         currentReqId: 'req-other',
-      }),
-    ).toThrow('不是项目中已存在的其他需求')
+      })
+    }).toThrow('不是项目中已存在的其他需求')
   })
 })
 
@@ -668,7 +695,7 @@ describe('deployment gate acceptance evidence', () => {
       approval: 'owner',
       autoDeliver: false,
       rollback: { keep: 1 },
-    } as unknown as DeploymentTargetConfig
+    } satisfies DeploymentTargetConfig
     const artifact = { sha256: 'p'.repeat(64), path: '/artifact.tgz', version: '0.0.2' }
     expect(gate(target, artifact, reqId)).toMatchObject({
       ok: false,

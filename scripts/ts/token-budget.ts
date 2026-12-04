@@ -7,6 +7,7 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { requireValue } from './support/runtime.ts'
 
 const ROOT = process.cwd()
 const SOURCE = join(ROOT, 'packages/forgeloop/src')
@@ -26,7 +27,7 @@ function tokensOf(text: string): number {
   let ascii = 0
   let other = 0
   for (const char of normalized) {
-    if (char.codePointAt(0)! < 128) ascii += 1
+    if (requireValue(char.codePointAt(0)) < 128) ascii += 1
     else other += 1
   }
   return Math.round(ascii / 3.6 + other)

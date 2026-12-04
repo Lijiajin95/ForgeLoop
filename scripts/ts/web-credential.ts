@@ -13,6 +13,7 @@ import { createHash, createHmac } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { recordOf } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const DEFAULT_OUT = join(ROOT, '.cache/web-auth')
@@ -28,7 +29,11 @@ export interface WebSession {
   readonly generatedAt: string
   readonly build?: {
     readonly version: string
-    readonly sourceMatches: boolean | null
+    readonly startedAt: string
+    readonly serverSha256: string
+    readonly clientSha256: string
+    readonly sourceClientSha256: string
+    readonly sourceMatches: 'match' | 'mismatch' | 'unknown'
   }
 }
 
@@ -80,7 +85,8 @@ export function readBrowserSecret(credentialsPath: string): string {
     }
     if (!inSession) continue
     const match = /^\s+secret:\s*['"]?([A-Za-z0-9_-]+)['"]?\s*$/u.exec(line)
-    if (match?.[1]) secret = match[1]
+    const matched = match?.[1]
+    if (matched !== undefined) secret = matched
   }
   if (!secret) {
     throw new Error(
@@ -126,22 +132,47 @@ export function mintSessionCookie(input: {
   }
 }
 
+function isSourceMatches(value: unknown): value is 'match' | 'mismatch' | 'unknown' {
+  return value === 'match' || value === 'mismatch' || value === 'unknown'
+}
+
+function isBuild(value: unknown): value is NonNullable<WebSession['build']> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const build = recordOf(value)
+  return (
+    typeof build['version'] === 'string' &&
+    typeof build['startedAt'] === 'string' &&
+    typeof build['serverSha256'] === 'string' &&
+    typeof build['clientSha256'] === 'string' &&
+    typeof build['sourceClientSha256'] === 'string' &&
+    isSourceMatches(build['sourceMatches'])
+  )
+}
+
+function isWebSession(value: unknown): value is WebSession {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const session = recordOf(value)
+  const build = session['build']
+  return (
+    typeof session['baseUrl'] === 'string' &&
+    typeof session['authority'] === 'string' &&
+    typeof session['cookieName'] === 'string' &&
+    typeof session['cookieValue'] === 'string' &&
+    typeof session['expiresAt'] === 'number' &&
+    typeof session['generatedAt'] === 'string' &&
+    (build === undefined || isBuild(build))
+  )
+}
+
 export function readSession(path: string): WebSession {
-  const session = JSON.parse(readFileSync(path, 'utf8')) as WebSession
-  if (
-    typeof session.baseUrl !== 'string' ||
-    typeof session.cookieName !== 'string' ||
-    typeof session.cookieValue !== 'string' ||
-    typeof session.expiresAt !== 'number'
-  ) {
-    throw new Error(`会话文件格式不正确：${path}`)
-  }
-  if (session.expiresAt <= Date.now()) {
+  const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+  if (!isWebSession(parsed)) throw new Error(`会话文件格式不正确：${path}`)
+  if (parsed.expiresAt <= Date.now()) {
     throw new Error(
-      `浏览器凭据已于 ${new Date(session.expiresAt).toISOString()} 过期，请重新运行 make web-auth`,
+      `浏览器凭据已于 ${new Date(parsed.expiresAt).toISOString()} 过期，请重新运行 make web-auth`,
     )
   }
-  return session
+  return parsed
 }
 
 export interface WebCheck {
@@ -150,6 +181,23 @@ export interface WebCheck {
   readonly build: WebSession['build']
   /** 工作区模式且未给会话身份：看板按契约拒绝，但已证明端点已加载。 */
   readonly sessionScoped?: boolean
+}
+
+function recordOrUndefined(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  return recordOf(value)
+}
+
+function buildOf(value: unknown): WebSession['build'] {
+  if (!isBuild(value)) return undefined
+  return {
+    version: value.version,
+    startedAt: value.startedAt,
+    serverSha256: value.serverSha256,
+    clientSha256: value.clientSha256,
+    sourceClientSha256: value.sourceClientSha256,
+    sourceMatches: value.sourceMatches,
+  }
 }
 
 /**
@@ -180,15 +228,15 @@ export async function checkWebSession(
     body: JSON.stringify({
       endpoint: 'board',
       limit: 1,
-      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      ...(options.sessionId !== undefined && options.sessionId !== ''
+        ? { sessionId: options.sessionId }
+        : {}),
     }),
   })
-  const payload = (await response.json().catch(() => null)) as {
-    ok?: unknown
-    value?: { build?: WebSession['build'] }
-    error?: { code?: string; message?: string }
-  } | null
-  if (response.status === 400 && payload?.error?.code === 'session_required') {
+  const payload: unknown = await response.json().catch(() => null)
+  const payloadRecord = recordOrUndefined(payload)
+  const error = recordOrUndefined(payloadRecord?.['error'])
+  if (response.status === 400 && error?.['code'] === 'session_required') {
     return {
       indexStatus: index.status,
       boardStatus: response.status,
@@ -196,16 +244,17 @@ export async function checkWebSession(
       sessionScoped: true,
     }
   }
-  if (response.status !== 200 || payload?.ok !== true) {
+  if (response.status !== 200 || payloadRecord?.['ok'] !== true) {
+    const message = typeof error?.['message'] === 'string' ? error['message'] : '响应不可读'
     throw new Error(
-      `看板返回 HTTP ${response.status}：${payload?.error?.message ?? '响应不可读'}；` +
-        '请确认目标 profile 已加载 forgeloop-dsh',
+      `看板返回 HTTP ${response.status}：${message}；` + '请确认目标 profile 已加载 forgeloop-dsh',
     )
   }
+  const value = recordOrUndefined(payloadRecord['value'])
   return {
     indexStatus: index.status,
     boardStatus: response.status,
-    build: payload.value?.build,
+    build: buildOf(value?.['build']),
   }
 }
 
@@ -227,8 +276,37 @@ function option(name: string): string | undefined {
 }
 
 function defaultCredentialsPath(): string {
-  const home = process.env['DSH_HOME']?.trim() || join(homedir(), '.dsh')
+  const configuredHome = process.env['DSH_HOME']?.trim()
+  const home =
+    configuredHome === undefined || configuredHome === '' ? join(homedir(), '.dsh') : configuredHome
   return join(home, '.credentials.yaml')
+}
+
+function loadSession(sessionPath: string, baseUrl: string): WebSession {
+  const session = readSession(sessionPath)
+  if (new URL(session.baseUrl).origin !== new URL(baseUrl).origin) {
+    throw new Error(`已保存的会话属于 ${session.baseUrl}，与 --url ${baseUrl} 不一致`)
+  }
+  return session
+}
+
+function createSession(baseUrl: string, credentialsPath: string, days: number): WebSession {
+  if (!existsSync(credentialsPath)) {
+    throw new Error(`凭据文件不存在：${credentialsPath}；请设置 DSH_HOME 或 --credentials`)
+  }
+  const minted = mintSessionCookie({
+    baseUrl,
+    secret: readBrowserSecret(credentialsPath),
+    days,
+  })
+  return {
+    baseUrl,
+    authority: minted.authority,
+    cookieName: minted.cookieName,
+    cookieValue: minted.cookieValue,
+    expiresAt: minted.expiresAt,
+    generatedAt: new Date().toISOString(),
+  }
 }
 
 async function main(): Promise<void> {
@@ -240,32 +318,14 @@ async function main(): Promise<void> {
 
   const sessionPath = join(outDir, 'session.json')
   let session: WebSession
-  if (checkOnly) {
-    session = readSession(sessionPath)
-    if (new URL(session.baseUrl).origin !== new URL(baseUrl).origin) {
-      throw new Error(`已保存的会话属于 ${session.baseUrl}，与 --url ${baseUrl} 不一致`)
-    }
-  } else {
-    if (!existsSync(credentialsPath)) {
-      throw new Error(`凭据文件不存在：${credentialsPath}；请设置 DSH_HOME 或 --credentials`)
-    }
-    const minted = mintSessionCookie({
-      baseUrl,
-      secret: readBrowserSecret(credentialsPath),
-      days,
-    })
-    session = {
-      baseUrl,
-      authority: minted.authority,
-      cookieName: minted.cookieName,
-      cookieValue: minted.cookieValue,
-      expiresAt: minted.expiresAt,
-      generatedAt: new Date().toISOString(),
-    }
-  }
+  if (checkOnly) session = loadSession(sessionPath, baseUrl)
+  else session = createSession(baseUrl, credentialsPath, days)
 
   const sessionFlag = option('--session') ?? process.env['FORGELOOP_WEB_SESSION']?.trim()
-  const check = await checkWebSession(session, sessionFlag ? { sessionId: sessionFlag } : {})
+  const check = await checkWebSession(
+    session,
+    sessionFlag !== undefined && sessionFlag !== '' ? { sessionId: sessionFlag } : {},
+  )
   if (check.build !== undefined) session = { ...session, build: check.build }
   writeSession(outDir, session)
   console.log(
@@ -287,7 +347,8 @@ async function main(): Promise<void> {
   )
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+const invokedPath = process.argv[1]
+if (invokedPath !== undefined && resolve(invokedPath) === resolve(import.meta.filename)) {
   main().catch((error: unknown) => {
     console.error(
       `[web-credential] 失败：${error instanceof Error ? error.message : String(error)}`,

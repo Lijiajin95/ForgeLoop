@@ -62,6 +62,13 @@ function interpolate(template: string, params?: Record<string, unknown>): string
   )
 }
 
+function dictionaryOf(
+  dictionaries: Readonly<Record<string, Record<string, string>>>,
+  locale: string,
+): Record<string, string> | undefined {
+  return dictionaries[locale]
+}
+
 function flatten(children: unknown[]): unknown[] {
   const result: unknown[] = []
   for (const child of children) {
@@ -353,7 +360,7 @@ beforeAll(async () => {
   const dictionary = dictionaries.get('forgeloop-board')
   expect(dictionary, 'forgeloop-board 词典未注册').toBeDefined()
   if (!dictionary) throw new Error('forgeloop-board 词典未注册')
-  const zh = dictionary['zh']
+  const zh = dictionaryOf(dictionary, 'zh')
   if (!zh) throw new Error('forgeloop-board 缺少中文词典')
   t = (key, params) => interpolate(zh[key] ?? key, params)
 })
@@ -471,7 +478,7 @@ describe('requirement detail commit message view', () => {
       expectReadOnlyEvidence(oldBlock)
     } finally {
       runtime.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

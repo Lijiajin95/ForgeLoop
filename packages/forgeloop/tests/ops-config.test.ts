@@ -240,7 +240,9 @@ describe('ops configuration', () => {
       resolveConfig({ ops: { ...base.ops, alerts: { timeoutSeconds: 61 } } }, cwd),
     ).toThrow('不能大于 60 秒')
   })
+})
 
+describe('ops configuration artifacts', () => {
   it('accepts a scoped package name for the registered artifact', () => {
     const config = resolveConfig(
       {

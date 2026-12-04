@@ -31,6 +31,8 @@ import {
   structuredReviewOf,
   withPromptRequirementSource,
 } from './spec-fixture.js'
+import { requireValue, stringFieldOf } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const SCENARIO = '需求功能可用'
 const CRITERION = '命令输出证明功能可用'
@@ -43,16 +45,18 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
 
-async function makeProject(): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-issue-loop-'))
-  await git(dir, ['init', '-q'])
-  await git(dir, ['config', 'user.email', 'test@example.com'])
-  await git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
-  writeFileSync(join(dir, 'README.md'), 'fixture\n')
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'base'])
-  return dir
+function makeProject(): Promise<string> {
+  return asyncResult(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-issue-loop-'))
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
+    writeFileSync(join(dir, 'README.md'), 'fixture\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 function result(request: { role: string; transcriptPath: string }, text: string): AgentRunResult {
@@ -132,11 +136,68 @@ function verificationPlan(fail: boolean): string {
  * 前 N 次测试执行判阻断，之后通过；研发修复回合写真实文件改动。
  * 同一个测试会话通过工具执行方案命令，程序按退出码判定。
  */
+function repairContent(executions: number, failUntil: number): string {
+  return executions >= failUntil ? `fixed ${Date.now()}\n` : `repair ${executions} ${Date.now()}\n`
+}
+
+type TurnKind =
+  | 'verify-plan'
+  | 'verify-tools'
+  | 'dev-plan'
+  | 'dev-task'
+  | 'dev-repair'
+  | 'verify-business'
+  | 'unexpected'
+
+function turnKindOf(request: AgentOpenRequest, prompt: string): TurnKind {
+  if (request.role === 'verify') {
+    if (prompt.includes('现在只依据需求说明')) return 'verify-plan'
+    if (prompt.includes('你必须使用工具')) return 'verify-tools'
+    if (prompt.includes('业务验收')) return 'verify-business'
+    return 'unexpected'
+  }
+  if (request.role === 'dev') {
+    if (prompt.includes('技术方案与研发任务拆解')) return 'dev-plan'
+    if (prompt.includes('当前任务：')) return 'dev-task'
+    if (prompt.includes('发现缺陷')) return 'dev-repair'
+  }
+  return 'unexpected'
+}
+
+function writeDevTask(request: AgentOpenRequest, turn: { prompt: string }): string {
+  const taskId = /当前任务：(.+)/.exec(turn.prompt)?.[1]?.trim() ?? 'a'
+  mkdirSync(join(request.cwd, 'docs'), { recursive: true })
+  writeFileSync(join(request.cwd, `docs/${taskId}.md`), `content ${Date.now()}\n`)
+  return 'done'
+}
+
 function fakeRunner(
   options: { failVerifications?: number; repairNoChange?: boolean } = {},
 ): AgentLike {
   const failUntil = options.failVerifications ?? 0
   let executions = 0
+  const executeChecks = async (turn: {
+    prompt: string
+    transcriptPath: string
+  }): Promise<string> => {
+    const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
+    const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) =>
+      requireValue(match[1]).trim(),
+    )
+    for (const label of labels) {
+      const outcome = await runtime.runVerificationCheck(reqId, label)
+      if (!outcome.ok) throw new Error(outcome.text)
+      executions += 1
+    }
+    await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
+    return JSON.stringify({ executed: labels, summary: 'executed' })
+  }
+  const repairDefect = (request: AgentOpenRequest): string => {
+    if (options.repairNoChange === true) return 'no change'
+    // 验证次数没有达到目标前，修复回合只产生“仍在失败”的候选；达到后才真正修好。
+    writeFileSync(join(request.cwd, 'docs/a.md'), repairContent(executions, failUntil))
+    return 'fixed'
+  }
   const session = (request: AgentOpenRequest) => ({
     sessionId: `session-fl-${request.role}-test`,
     async send(turn: { prompt: string; transcriptPath: string }): Promise<AgentRunResult> {
@@ -149,55 +210,42 @@ function fakeRunner(
         durationMs: 1,
         toolCalls: [],
       })
-      if (request.role === 'verify' && turn.prompt.includes('现在只依据需求说明')) {
-        return reply(verificationPlan(executions < failUntil))
+      switch (turnKindOf(request, turn.prompt)) {
+        case 'verify-plan':
+          return reply(verificationPlan(executions < failUntil))
+        case 'verify-tools':
+          return reply(await executeChecks(turn))
+        case 'dev-plan':
+          return reply(PLAN)
+        case 'dev-task':
+          return reply(writeDevTask(request, turn))
+        case 'dev-repair':
+          return reply(repairDefect(request))
+        case 'verify-business':
+          return reply(BUSINESS_REVIEW)
+        case 'unexpected':
+          throw new Error(`unexpected role ${request.role}`)
       }
-      if (request.role === 'verify' && turn.prompt.includes('你必须使用工具')) {
-        const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
-        const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) => match[1]!.trim())
-        for (const label of labels) {
-          const outcome = await runtime.runVerificationCheck(reqId, label)
-          if (!outcome.ok) throw new Error(outcome.text)
-          executions += 1
-        }
-        await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
-        return reply(JSON.stringify({ executed: labels, summary: 'executed' }))
-      }
-      if (request.role === 'dev' && turn.prompt.includes('技术方案与研发任务拆解')) {
-        return reply(PLAN)
-      }
-      if (request.role === 'dev' && turn.prompt.includes('当前任务：')) {
-        const taskId = /当前任务：(.+)/.exec(turn.prompt)?.[1]?.trim() ?? 'a'
-        mkdirSync(join(request.cwd, 'docs'), { recursive: true })
-        writeFileSync(join(request.cwd, `docs/${taskId}.md`), `content ${Date.now()}\n`)
-        return reply('done')
-      }
-      if (request.role === 'dev' && turn.prompt.includes('发现缺陷')) {
-        if (options.repairNoChange) return reply('no change')
-        // 验证次数没有达到目标前，修复回合只产生“仍在失败”的候选；达到后才真正修好。
-        const content =
-          executions >= failUntil ? `fixed ${Date.now()}\n` : `repair ${executions} ${Date.now()}\n`
-        writeFileSync(join(request.cwd, 'docs/a.md'), content)
-        return reply('fixed')
-      }
-      if (request.role === 'verify' && turn.prompt.includes('业务验收')) {
-        return reply(BUSINESS_REVIEW)
-      }
-      throw new Error(`unexpected role ${request.role}`)
     },
-    async close() {},
+    close() {
+      return asyncResult(() => {})
+    },
   })
   return {
-    async run(request: AgentRunRequest) {
-      if (request.role === 'product')
-        return result(request, withPromptRequirementSource(request.prompt, ANALYSIS))
-      if (request.role === 'dev' && request.prompt.includes('技术方案与研发任务拆解')) {
-        return result(request, PLAN)
-      }
-      throw new Error(`unexpected single-turn role ${request.role}`)
+    run(request: AgentRunRequest) {
+      return asyncResult(() => {
+        if (request.role === 'product')
+          return result(request, withPromptRequirementSource(request.prompt, ANALYSIS))
+        if (request.role === 'dev' && request.prompt.includes('技术方案与研发任务拆解')) {
+          return result(request, PLAN)
+        }
+        throw new Error(`unexpected single-turn role ${request.role}`)
+      })
     },
-    async open(request: AgentOpenRequest) {
-      return session(request)
+    open(request: AgentOpenRequest) {
+      return asyncResult(() => {
+        return session(request)
+      })
     },
   }
 }
@@ -231,11 +279,11 @@ function makeRuntime(runner: AgentLike = fakeRunner()): ForgeLoopRuntime {
 async function runNext(reqId: string, action: 'analyze' | 'advance') {
   const claimed = runtime.repo.claimNextRequest('test-owner', new Date().toISOString())
   expect(claimed).not.toBeNull()
-  expect(claimed!.reqId).toBe(reqId)
-  expect(claimed!.action).toBe(action)
-  const outcome = await runtime.executeRequest(claimed!, new AbortController().signal)
+  expect(requireValue(claimed).reqId).toBe(reqId)
+  expect(requireValue(claimed).action).toBe(action)
+  const outcome = await runtime.executeRequest(requireValue(claimed), new AbortController().signal)
   runtime.repo.resolveRequest(
-    claimed!.requestId,
+    requireValue(claimed).requestId,
     outcome.state,
     outcome.detail,
     new Date().toISOString(),
@@ -250,7 +298,7 @@ async function analyzeRequirement(): Promise<string> {
     source: 'dsh-session:sess-issue:msg-1',
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  const reqId = (submitted.data as { reqId: string }).reqId
+  const reqId = stringFieldOf(submitted.data, 'reqId')
   expect((await runNext(reqId, 'analyze')).state).toBe('done')
   runtime.autoQueueRequests()
   return reqId
@@ -263,7 +311,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(project, { recursive: true, force: true })
+  rmSync(project, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('verification failure issue loop', () => {
@@ -278,7 +326,7 @@ describe('verification failure issue loop', () => {
 
     const issues = runtime.issues.issuesFor(reqId)
     expect(issues).toHaveLength(1)
-    const issue = issues[0]!
+    const issue = requireValue(issues[0])
     expect(issue).toMatchObject({
       requirementId: reqId,
       project: 'demo',
@@ -299,8 +347,8 @@ describe('verification failure issue loop', () => {
       timedOut: false,
     })
     expect(issue.evidence.commands[0]?.logPath).not.toBe('')
-    expect(existsSync(issue.evidence.commands[0]!.logPath)).toBe(true)
-    expect(issue.evidence.logs).toContain(issue.evidence.commands[0]!.logPath)
+    expect(existsSync(requireValue(issue.evidence.commands[0]).logPath)).toBe(true)
+    expect(issue.evidence.logs).toContain(requireValue(issue.evidence.commands[0]).logPath)
     expect(issue.evidence.logs).toContain(issue.evidence.environment.verificationReportPath)
     expect(existsSync(issue.evidence.environment.verificationReportPath)).toBe(true)
     expect(issue.evidence.environment).toMatchObject({
@@ -457,6 +505,10 @@ function validIssue(overrides: Partial<RequirementIssue> = {}): RequirementIssue
   }
 }
 
+function invalidIssue(overrides: Record<string, unknown>): RequirementIssue {
+  return Object.assign(validIssue(), overrides)
+}
+
 describe('internal issue model and store', () => {
   it('validates issue fields and computes the next attempt without resetting history', () => {
     const built = buildRequirementIssue(validIssue())
@@ -469,12 +521,8 @@ describe('internal issue model and store', () => {
     expect(() => buildRequirementIssue(validIssue({ attempt: 1.5 }))).toThrow(
       'attempt 必须是正整数',
     )
-    expect(() => buildRequirementIssue(validIssue({ status: 'bad' as never }))).toThrow(
-      '问题单状态未知',
-    )
-    expect(() => buildRequirementIssue(validIssue({ stage: 'bad' as never }))).toThrow(
-      '问题单阶段未知',
-    )
+    expect(() => buildRequirementIssue(invalidIssue({ status: 'bad' }))).toThrow('问题单状态未知')
+    expect(() => buildRequirementIssue(invalidIssue({ stage: 'bad' }))).toThrow('问题单阶段未知')
     expect(() => buildRequirementIssue(validIssue({ issueId: '  ' }))).toThrow('issueId 不能为空')
     expect(() =>
       buildRequirementIssue(validIssue({ evidence: { ...issueEvidenceFor(1), blocking: ['  '] } })),

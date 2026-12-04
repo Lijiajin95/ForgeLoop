@@ -4,12 +4,15 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { resolveConfig } from '../src/config.js'
 import { TaskViews } from '../src/runtime/task-views.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
 import {
   buildExecutionAttempts,
   buildExecutionStages,
   loadExecutionPage,
   sessionRequirementView,
 } from '../src/runtime/execution-views.js'
+import { booleanFieldOf, fieldOf, numberFieldOf } from './support/runtime.js'
 
 const plan = {
   taskPlanId: 'plan-1',
@@ -49,7 +52,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function config() {
@@ -68,41 +71,46 @@ function config() {
   )
 }
 
-function views(repo: Record<string, unknown>, retry?: Record<string, unknown>) {
+const openedRepositories: Repository[] = []
+afterEach(() => {
+  for (const repository of openedRepositories.splice(0)) repository.close()
+})
+
+function views(repository: Repository): TaskViews {
   return new TaskViews({
     config: config(),
-    repo: repo as never,
+    repo: repository,
     now: () => '2026-11-01T00:00:00.000Z',
     remainingFailureRounds: () => 0,
-    retryEligibility: () =>
-      (retry ?? {
-        ok: false,
-        code: 'not_ready',
-        message: 'not ready',
-      }) as never,
+    retryEligibility: () => ({ ok: false, code: 'not_ready', message: 'not ready' }),
   })
 }
 
-function repo(overrides: Record<string, unknown> = {}) {
-  return {
-    getRequirement: () => requirement,
-    latestTaskPlan: () => plan,
-    taskPlan: () => plan,
-    taskRuns: () => [],
-    taskArtifact: () => null,
-    evidence: () => null,
-    failureRounds: () => [],
-    activeStop: () => null,
-    requestsFor: () => [],
-    ...overrides,
-  }
+function repo(overrides: Record<string, unknown> = {}): Repository {
+  const instance = new Repository(Database.open(':memory:'))
+  openedRepositories.push(instance)
+  return Object.assign(
+    instance,
+    {
+      getRequirement: () => requirement,
+      latestTaskPlan: () => plan,
+      taskPlan: () => plan,
+      taskRuns: () => [],
+      taskArtifact: () => null,
+      evidence: () => null,
+      failureRounds: () => [],
+      activeStop: () => null,
+      requestsFor: () => [],
+    },
+    overrides,
+  )
 }
 
 describe('task views fallbacks', () => {
   it('uses the latest plan when the execution request omits a plan version', () => {
     const outcome = views(repo()).taskExecution({ reqId: 'req-1', taskId: 't1' })
     expect(outcome.ok).toBe(true)
-    expect((outcome.data as { planVersion: number }).planVersion).toBe(1)
+    expect(numberFieldOf(outcome.data, 'planVersion')).toBe(1)
   })
 
   it('reports missing requirements, plans and tasks', () => {
@@ -124,8 +132,8 @@ describe('task views fallbacks', () => {
   it('describes a pending task, a delivered task and a waiting task', () => {
     const pending = views(repo()).taskDetail('req-1', 't1')
     expect(pending.ok).toBe(true)
-    expect((pending.data as { run: unknown }).run).toBeNull()
-    expect((pending.data as { advice: unknown }).advice).toBeNull()
+    expect(fieldOf(pending.data, 'run')).toBeNull()
+    expect(fieldOf(pending.data, 'advice')).toBeNull()
 
     expect(
       views(
@@ -142,13 +150,13 @@ describe('task views fallbacks', () => {
         ],
       }),
     ).taskDetail('req-1', 't1', 1)
-    expect((waiting.data as { waitingForInput: boolean }).waitingForInput).toBe(true)
+    expect(booleanFieldOf(waiting.data, 'waitingForInput')).toBe(true)
   })
 
   it('uses the latest plan in the task detail when no version is given', () => {
     const outcome = views(repo()).taskDetail('req-1', 't1')
     expect(outcome.ok).toBe(true)
-    expect((outcome.data as { planVersion: number }).planVersion).toBe(1)
+    expect(numberFieldOf(outcome.data, 'planVersion')).toBe(1)
   })
 })
 
@@ -206,7 +214,17 @@ describe('execution views fallbacks', () => {
     const stages = buildExecutionStages({
       run: null,
       artifact: null,
-      page: { total: 0, stepCount: 0, startedAt: '', lastActivity: '' } as never,
+      page: {
+        events: [],
+        total: 0,
+        offset: 0,
+        limit: 100,
+        truncated: false,
+        stepCount: 0,
+        startedAt: '',
+        lastActivity: '',
+        sessionIds: [],
+      },
       sessionId: '',
       review: null,
       reviewSession: '',
@@ -229,12 +247,12 @@ describe('execution views fallbacks', () => {
 
   it('summarises a requirement without versions or a plan', () => {
     const view = sessionRequirementView(
-      {
+      repo({
         latestAnalysis: () => null,
         latestTaskPlan: () => null,
         planApproval: () => null,
         taskArtifacts: () => [],
-      } as never,
+      }),
       {
         reqId: 'req-empty',
         project: 'testproj',

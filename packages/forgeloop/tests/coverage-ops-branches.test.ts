@@ -148,10 +148,16 @@ function seedEvent(
     updatedAt: at,
   })
   const update: Record<string, string> = {}
-  if (input.diagnosisJson) update['diagnosisJson'] = input.diagnosisJson
-  if (input.decision) update['decision'] = input.decision
-  if (input.decisionBy) update['decisionBy'] = input.decisionBy
-  if (input.decisionSource) update['decisionSource'] = input.decisionSource
+  if (input.diagnosisJson !== undefined && input.diagnosisJson !== '') {
+    update['diagnosisJson'] = input.diagnosisJson
+  }
+  if (input.decision !== undefined && input.decision !== '') update['decision'] = input.decision
+  if (input.decisionBy !== undefined && input.decisionBy !== '') {
+    update['decisionBy'] = input.decisionBy
+  }
+  if (input.decisionSource !== undefined && input.decisionSource !== '') {
+    update['decisionSource'] = input.decisionSource
+  }
   if (Object.keys(update).length > 0) repository.updateOpsEvent(eventId, update)
   return eventId
 }
@@ -170,7 +176,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('ops branch boundaries', () => {

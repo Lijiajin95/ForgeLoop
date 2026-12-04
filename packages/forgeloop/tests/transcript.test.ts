@@ -45,14 +45,15 @@ function sourceOf(events: readonly TranscriptEvent[], startSeq = 0) {
   return {
     source,
     reads,
-    commit(this: void, count: number) {
+    commit: (count: number) => {
       committed = count
     },
   }
 }
 
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('incremental transcript', () => {

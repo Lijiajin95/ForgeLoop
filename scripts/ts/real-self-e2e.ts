@@ -34,6 +34,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import { asyncResult } from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -42,8 +43,14 @@ const ROOT = resolve(import.meta.dirname, '../..')
 const DSH_CLI = process.env['FORGELOOP_DSH_CLI']?.trim() ?? ''
 const PATCH = process.env['FORGELOOP_REAL_MODEL_PATCH']?.trim() ?? ''
 const GIT = process.platform === 'win32' ? 'git.exe' : 'git'
-const PYTHON =
-  process.platform === 'win32' ? 'python.exe' : process.env['FORGELOOP_PYTHON']?.trim() || 'python3'
+
+function pythonCommand(): string {
+  if (process.platform === 'win32') return 'python.exe'
+  const configured = process.env['FORGELOOP_PYTHON']?.trim()
+  return configured === undefined || configured === '' ? 'python3' : configured
+}
+
+const PYTHON = pythonCommand()
 const ENABLED = process.env['FORGELOOP_REAL_SELF'] === '1' || process.argv.includes('--self')
 const KEEP = process.env['KEEP'] === '1' || process.env['FORGELOOP_REAL_SELF_KEEP'] === '1'
 /** 中断验收模式：部署进入 applying 后真实杀掉协调宿主，重启后核对恢复。 */
@@ -383,7 +390,9 @@ function freePort(): Promise<number> {
     server.listen(0, '127.0.0.1', () => {
       const address = server.address()
       const port = typeof address === 'object' && address ? address.port : 0
-      server.close(() => done(port))
+      server.close(() => {
+        done(port)
+      })
     })
   })
 }
@@ -502,10 +511,6 @@ function requireEnvironment(): void {
   }
 }
 
-/* ------------------------------------------------------------------ */
-/* 现场：真实 Git 工作树、依赖链接、基线文件与基线提交                    */
-/* ------------------------------------------------------------------ */
-
 function createProjectWorktree(project: string): void {
   const result = runCommand(GIT, ['worktree', 'add', '--detach', project, 'HEAD'], {
     cwd: ROOT,
@@ -562,10 +567,6 @@ function commitBaseline(project: string): string {
   return head.stdout.trim()
 }
 
-/* ------------------------------------------------------------------ */
-/* 当前插件 tarball、profile 安装与协调宿主                              */
-/* ------------------------------------------------------------------ */
-
 function buildCurrentTarball(): { tarball: string; sha256: string; version: string } {
   const built = runLaunched(pnpmLaunch(['run', 'candidate']), {
     cwd: join(ROOT, 'packages', 'forgeloop'),
@@ -588,13 +589,16 @@ function buildCurrentTarball(): { tarball: string; sha256: string; version: stri
   return { tarball, sha256: actual, version }
 }
 
-function installProfile(
-  home: string,
-  profile: string,
-  template: string,
-  tarball: string,
-  env: NodeJS.ProcessEnv,
-): void {
+interface ProfileInstallRequest {
+  readonly home: string
+  readonly profile: string
+  readonly template: string
+  readonly tarball: string
+  readonly env: NodeJS.ProcessEnv
+}
+
+function installProfile(request: ProfileInstallRequest): void {
+  const { home, profile, template, tarball, env } = request
   const created = runLaunched(
     dshCommand(['--profile', profile, '--from-default-profile', template, '--dump-config']),
     { cwd: ROOT, env },
@@ -737,10 +741,6 @@ async function waitForDatabase(
   throw new Error(`协调宿主没有创建记录库 ${dbPath}：${tail(logPath)}`)
 }
 
-/* ------------------------------------------------------------------ */
-/* 真实模型提交需求                                                     */
-/* ------------------------------------------------------------------ */
-
 function parseRequirementId(output: string): string {
   const match = /req-\d{14}-[a-z0-9]{6}/i.exec(output)
   return match ? match[0] : ''
@@ -769,8 +769,8 @@ function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
     maxBuffer: 64 * 1024 * 1024,
     ...(spec.spawnOptions ?? {}),
   })
-  const stdout = result.stdout ?? ''
-  const stderr = result.stderr ?? ''
+  const stdout = result.stdout
+  const stderr = result.stderr
   if (result.status !== 0) {
     throw new Error(
       `真实模型提交需求失败（退出码 ${String(result.status)}）：${(stderr || stdout).slice(-1200)}`,
@@ -785,10 +785,6 @@ function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
   }
   return reqId
 }
-
-/* ------------------------------------------------------------------ */
-/* 固定 reqId 读取权威记录                                              */
-/* ------------------------------------------------------------------ */
 
 function openDatabase(dbPath: string): DatabaseSync {
   return new DatabaseSync(dbPath, { readOnly: true })
@@ -975,12 +971,8 @@ async function waitForDelivery(dbPath: string, reqId: string): Promise<Snapshot>
   )
 }
 
-/* ------------------------------------------------------------------ */
-/* 真实目标安装器与目标宿主                                             */
-/* ------------------------------------------------------------------ */
-
-function installerSource(paths: Paths): string {
-  const lines = [
+function installerEnvironmentLines(paths: Paths): string[] {
+  return [
     'import hashlib, json, os, signal, socket, subprocess, sys, time',
     '',
     `NODE_EXE = ${JSON.stringify(process.execPath)}`,
@@ -1083,6 +1075,11 @@ function installerSource(paths: Paths): string {
     '    sock.close()',
     '    return port',
     '',
+  ]
+}
+
+function installerHelperLines(): string[] {
+  return [
     'def ensure_profile():',
     '    if os.path.isfile(os.path.join(profile_dir, "package.json")):',
     '        return',
@@ -1220,6 +1217,11 @@ function installerSource(paths: Paths): string {
     '        result["port"] = 0',
     '    return result',
     '',
+  ]
+}
+
+function installerOperationLines(): string[] {
+  return [
     'if op == "preflight":',
     '    restorable = os.path.isdir(installed)',
     '    print(json.dumps({"ok": True, "state": "ready", "detail": "preflight ok",',
@@ -1293,7 +1295,14 @@ function installerSource(paths: Paths): string {
     '    print(json.dumps({"ok": False, "state": "failed", "detail": "unknown op"}))',
     '',
   ]
-  return lines.join('\n')
+}
+
+function installerSource(paths: Paths): string {
+  return [
+    ...installerEnvironmentLines(paths),
+    ...installerHelperLines(),
+    ...installerOperationLines(),
+  ].join('\n')
 }
 
 function writeInstaller(paths: Paths): void {
@@ -1311,7 +1320,7 @@ function runInstaller(paths: Paths, op: string, planPath: string): Row {
     maxBuffer: 16 * 1024 * 1024,
     ...(spec.spawnOptions ?? {}),
   })
-  const stdout = (result.stdout ?? '').trim()
+  const stdout = result.stdout.trim()
   if (result.status !== 0) {
     throw new Error(
       `安装器 ${op} 退出码 ${String(result.status)}：${(result.stderr || stdout).slice(-800)}`,
@@ -1349,10 +1358,6 @@ function stopTargetHost(paths: Paths): void {
   if (Number.isFinite(pid) && pid > 0) killPid(pid)
 }
 
-/* ------------------------------------------------------------------ */
-/* 证据收集与断言                                                       */
-/* ------------------------------------------------------------------ */
-
 function parseStringArray(json: string): string[] {
   try {
     const value: unknown = JSON.parse(json)
@@ -1376,236 +1381,190 @@ function tarballMember(tarball: string, member: string): Buffer | null {
 }
 
 /** 从已经 verified 的记录与真实安装现场收集证据；只读，不改写任何记录。 */
-async function collectEvidence(paths: Paths, reqId: string): Promise<Row> {
-  const db = openDatabase(paths.dbPath)
-  try {
-    const requirement = queryOne(db, 'SELECT * FROM requirements WHERE req_id = ?', [reqId])
-    const versions = queryAll(
-      db,
-      'SELECT version, text, revised_by, source FROM requirement_versions WHERE req_id = ? ORDER BY version',
-      [reqId],
-    )
-    const analysisCount = queryCount(
-      db,
-      'SELECT COUNT(*) AS count FROM requirement_analyses WHERE req_id = ?',
-      [reqId],
-    )
-    const admission = queryOne(
-      db,
-      'SELECT * FROM requirement_admissions WHERE req_id = ? ORDER BY created_at DESC LIMIT 1',
-      [reqId],
-    )
-    const plan = queryOne(
-      db,
-      'SELECT * FROM requirement_task_plans WHERE req_id = ? ORDER BY plan_version DESC LIMIT 1',
-      [reqId],
-    )
-    const planVersion = rowNumber(plan, 'plan_version')
-    const taskRuns = queryAll(
-      db,
-      'SELECT task_id, state, reason FROM requirement_task_runs WHERE req_id = ? AND plan_version = ?',
-      [reqId, planVersion],
-    )
-    const build = queryOne(
-      db,
-      'SELECT * FROM requirement_candidate_builds WHERE req_id = ? AND plan_version = ? ORDER BY built_at DESC LIMIT 1',
-      [reqId, planVersion],
-    )
-    const candidateSha256 = rowString(build, 'candidate_sha256')
-    const verification = queryOne(
-      db,
-      'SELECT * FROM requirement_verifications WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ?',
-      [reqId, planVersion, candidateSha256],
-    )
-    const review = queryOne(
-      db,
-      'SELECT * FROM requirement_business_reviews WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ?',
-      [reqId, planVersion, candidateSha256],
-    )
-    const commit = queryOne(
-      db,
-      'SELECT * FROM requirement_commits WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ?',
-      [reqId, planVersion, candidateSha256],
-    )
-    const codeCandidate = queryOne(
-      db,
-      'SELECT * FROM requirement_code_candidates WHERE req_id = ? AND plan_version = ? ORDER BY candidate_version DESC LIMIT 1',
-      [reqId, planVersion],
-    )
-    const intents = queryAll(
-      db,
-      'SELECT * FROM deployment_intents WHERE requirement_id = ? ORDER BY created_at',
-      [reqId],
-    )
-    const intent = intents.find(
-      (item) => rowString(item, 'artifact_sha256') === rowString(build, 'artifact_sha256'),
-    )
-    const intentId = rowString(intent, 'intent_id')
-    const attempts = intentId
-      ? queryAll(
-          db,
-          'SELECT op, state, exit_code, detail FROM deployment_attempts WHERE intent_id = ? ORDER BY started_at',
-          [intentId],
-        )
-      : []
-    const decisions = intentId
-      ? queryAll(
-          db,
-          'SELECT decision, decided_by, detail FROM deployment_decisions WHERE intent_id = ? ORDER BY decided_at',
-          [intentId],
-        )
-      : []
-    const applyAttempt = attempts.find(
-      (item) => rowString(item, 'op') === 'apply' && rowString(item, 'state') === 'ready',
-    )
-    return {
-      requirement,
-      versions,
-      analysisCount,
-      admission,
-      plan,
-      planVersion,
-      taskRuns,
-      build,
-      candidateSha256,
-      verification,
-      review,
-      commit,
-      codeCandidate,
-      intents,
-      intent,
-      attempts,
-      decisions,
-      applyStartedAt: rowString(applyAttempt, 'started_at'),
+function collectEvidence(paths: Paths, reqId: string): Promise<Row> {
+  return asyncResult(() => {
+    const db = openDatabase(paths.dbPath)
+    try {
+      const requirement = queryOne(db, 'SELECT * FROM requirements WHERE req_id = ?', [reqId])
+      const versions = queryAll(
+        db,
+        'SELECT version, text, revised_by, source FROM requirement_versions WHERE req_id = ? ORDER BY version',
+        [reqId],
+      )
+      const analysisCount = queryCount(
+        db,
+        'SELECT COUNT(*) AS count FROM requirement_analyses WHERE req_id = ?',
+        [reqId],
+      )
+      const admission = queryOne(
+        db,
+        'SELECT * FROM requirement_admissions WHERE req_id = ? ORDER BY created_at DESC LIMIT 1',
+        [reqId],
+      )
+      const plan = queryOne(
+        db,
+        'SELECT * FROM requirement_task_plans WHERE req_id = ? ORDER BY plan_version DESC LIMIT 1',
+        [reqId],
+      )
+      const planVersion = rowNumber(plan, 'plan_version')
+      const taskRuns = queryAll(
+        db,
+        'SELECT task_id, state, reason FROM requirement_task_runs WHERE req_id = ? AND plan_version = ?',
+        [reqId, planVersion],
+      )
+      const build = queryOne(
+        db,
+        'SELECT * FROM requirement_candidate_builds WHERE req_id = ? AND plan_version = ? ORDER BY built_at DESC LIMIT 1',
+        [reqId, planVersion],
+      )
+      const candidateSha256 = rowString(build, 'candidate_sha256')
+      const verification = queryOne(
+        db,
+        'SELECT * FROM requirement_verifications WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ?',
+        [reqId, planVersion, candidateSha256],
+      )
+      const review = queryOne(
+        db,
+        'SELECT * FROM requirement_business_reviews WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ?',
+        [reqId, planVersion, candidateSha256],
+      )
+      const commit = queryOne(
+        db,
+        'SELECT * FROM requirement_commits WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ?',
+        [reqId, planVersion, candidateSha256],
+      )
+      const codeCandidate = queryOne(
+        db,
+        'SELECT * FROM requirement_code_candidates WHERE req_id = ? AND plan_version = ? ORDER BY candidate_version DESC LIMIT 1',
+        [reqId, planVersion],
+      )
+      const intents = queryAll(
+        db,
+        'SELECT * FROM deployment_intents WHERE requirement_id = ? ORDER BY created_at',
+        [reqId],
+      )
+      const intent = intents.find(
+        (item) => rowString(item, 'artifact_sha256') === rowString(build, 'artifact_sha256'),
+      )
+      const intentId = rowString(intent, 'intent_id')
+      const attempts = intentId
+        ? queryAll(
+            db,
+            'SELECT op, state, exit_code, detail FROM deployment_attempts WHERE intent_id = ? ORDER BY started_at',
+            [intentId],
+          )
+        : []
+      const decisions = intentId
+        ? queryAll(
+            db,
+            'SELECT decision, decided_by, detail FROM deployment_decisions WHERE intent_id = ? ORDER BY decided_at',
+            [intentId],
+          )
+        : []
+      const applyAttempt = attempts.find(
+        (item) => rowString(item, 'op') === 'apply' && rowString(item, 'state') === 'ready',
+      )
+      return {
+        requirement,
+        versions,
+        analysisCount,
+        admission,
+        plan,
+        planVersion,
+        taskRuns,
+        build,
+        candidateSha256,
+        verification,
+        review,
+        commit,
+        codeCandidate,
+        intents,
+        intent,
+        attempts,
+        decisions,
+        applyStartedAt: rowString(applyAttempt, 'started_at'),
+      }
+    } finally {
+      db.close()
     }
-  } finally {
-    db.close()
+  })
+}
+
+type EvidenceCheck = readonly [condition: boolean, message: string]
+
+function applyEvidenceChecks(failures: string[], checks: readonly EvidenceCheck[]): void {
+  for (const [condition, message] of checks) {
+    if (!condition) failures.push(message)
   }
 }
 
-function evaluateEvidence(
-  paths: Paths,
-  reqId: string,
-  evidence: Row,
-): { failures: string[]; values: Row } {
-  const failures: string[] = []
-  const ok = (condition: boolean, message: string): void => {
-    if (!condition) failures.push(message)
-  }
+function requirementChecks(reqId: string, evidence: Row): EvidenceCheck[] {
   const requirement = asRow(evidence['requirement']) ?? {}
   const versions = asRowList(evidence['versions'])
-  const planVersion = rowNumber(evidence, 'planVersion')
+  const admission = asRow(evidence['admission']) ?? {}
+  const taskRuns = asRowList(evidence['taskRuns'])
+  const latestVersionText =
+    versions.length > 0 ? rowString(versions[versions.length - 1], 'text') : ''
+  // prettier-ignore
+  return [
+    [rowString(requirement, 'req_id') === reqId, '记录库中没有固定 reqId 对应的需求'],
+    [rowString(requirement, 'status') === 'committed', `需求状态不是 committed：${rowString(requirement, 'status')}`],
+    [rowString(requirement, 'project') === PROJECT, `需求项目不符：${rowString(requirement, 'project')}`],
+    [rowString(requirement, 'source') === 'dsh-tool:submit_requirement', `需求来源不是真实模型工具：${rowString(requirement, 'source')}`],
+    [rowString(requirement, 'submitted_by') === `agent:${OWNER}`, `提交者不是脚本 Agent 身份：${rowString(requirement, 'submitted_by')}`],
+    [rowString(requirement, 'accepted_by') === '', `需求被写入了验收人，脚本不应伪造验收：${rowString(requirement, 'accepted_by')}`],
+    [latestVersionText === REQUIREMENT, '需求原文与基线记录不一致'],
+    [latestVersionText.includes('docs/verification/status.md §160'), '需求原文没有标注 docs/verification/status.md §160 来源'],
+    [Number(evidence['analysisCount']) >= 1, '需求没有分析记录'],
+    [rowString(admission, 'decision') === 'admit', `系统准入没有通过：${rowString(admission, 'decision')}`],
+    [rowNumber(evidence, 'planVersion') >= 1, '需求没有任务包'],
+    [taskRuns.length > 0 && taskRuns.every((run) => rowString(run, 'state') === 'completed'), `任务没有全部完成：${taskRuns.map((run) => `${rowString(run, 'task_id')}=${rowString(run, 'state')}`).join('、')}`],
+  ]
+}
+
+function candidateChecks(evidence: Row): EvidenceCheck[] {
+  const versions = asRowList(evidence['versions'])
   const build = asRow(evidence['build']) ?? {}
   const verification = asRow(evidence['verification']) ?? {}
   const review = asRow(evidence['review']) ?? {}
   const commit = asRow(evidence['commit']) ?? {}
-  const intent = asRow(evidence['intent']) ?? {}
-  const admission = asRow(evidence['admission']) ?? {}
   const codeCandidate = asRow(evidence['codeCandidate']) ?? {}
-  const attempts = asRowList(evidence['attempts'])
-  const decisions = asRowList(evidence['decisions'])
-  const intents = asRowList(evidence['intents'])
-  const taskRuns = asRowList(evidence['taskRuns'])
   const candidateSha256 = valueText(evidence['candidateSha256'])
-  const latestVersionText =
-    versions.length > 0 ? rowString(versions[versions.length - 1], 'text') : ''
-
-  // 1. 需求身份与进度（固定 reqId）。
-  ok(rowString(requirement, 'req_id') === reqId, '记录库中没有固定 reqId 对应的需求')
-  ok(
-    rowString(requirement, 'status') === 'committed',
-    `需求状态不是 committed：${rowString(requirement, 'status')}`,
-  )
-  ok(
-    rowString(requirement, 'project') === PROJECT,
-    `需求项目不符：${rowString(requirement, 'project')}`,
-  )
-  ok(
-    rowString(requirement, 'source') === 'dsh-tool:submit_requirement',
-    `需求来源不是真实模型工具：${rowString(requirement, 'source')}`,
-  )
-  ok(
-    rowString(requirement, 'submitted_by') === `agent:${OWNER}`,
-    `提交者不是脚本 Agent 身份：${rowString(requirement, 'submitted_by')}`,
-  )
-  ok(
-    !rowString(requirement, 'accepted_by'),
-    `需求被写入了验收人，脚本不应伪造验收：${rowString(requirement, 'accepted_by')}`,
-  )
-  ok(latestVersionText === REQUIREMENT, '需求原文与基线记录不一致')
-  ok(
-    latestVersionText.includes('docs/verification/status.md §160'),
-    '需求原文没有标注 docs/verification/status.md §160 来源',
-  )
-  ok(Number(evidence['analysisCount']) >= 1, '需求没有分析记录')
-  ok(
-    rowString(admission, 'decision') === 'admit',
-    `系统准入没有通过：${rowString(admission, 'decision')}`,
-  )
-  ok(planVersion >= 1, '需求没有任务包')
-  ok(
-    taskRuns.length > 0 && taskRuns.every((run) => rowString(run, 'state') === 'completed'),
-    `任务没有全部完成：${taskRuns.map((run) => `${rowString(run, 'task_id')}=${rowString(run, 'state')}`).join('、')}`,
-  )
-
-  // 2. 候选 → 验证 → 终审 → 提交 → 构建必须绑定同一候选身份。
-  ok(candidateSha256.length === 64, '候选构建缺少候选身份')
-  ok(
-    rowString(codeCandidate, 'candidate_sha256') === candidateSha256,
-    '最新代码候选与候选构建身份不一致',
-  )
-  ok(
-    rowString(verification, 'verdict') === 'pass',
-    `独立验证未通过：${rowString(verification, 'verdict')}`,
-  )
-  ok(
-    rowString(verification, 'candidate_sha256') === candidateSha256,
-    '独立验证绑定的候选与构建候选不一致（验证不新鲜）',
-  )
-  ok(
-    rowNumber(verification, 'requirement_version') === versions.length,
-    `独立验证绑定的需求版本已过期：${String(rowNumber(verification, 'requirement_version'))} != ${versions.length}`,
-  )
-  ok(
-    rowString(verification, 'report_path') && existsSync(rowString(verification, 'report_path'))
-      ? sha256File(rowString(verification, 'report_path')) ===
-          rowString(verification, 'report_sha256')
-      : false,
-    '独立验证报告文件缺失或摘要不一致（验证不新鲜）',
-  )
-  ok(
-    rowString(build, 'verification_sha256') === rowString(verification, 'report_sha256'),
-    '候选构建绑定的验证报告与当前验证不一致',
-  )
-  ok(rowString(review, 'verdict') === 'pass', `业务终审未通过：${rowString(review, 'verdict')}`)
-  ok(
-    rowString(review, 'candidate_sha256') === candidateSha256,
-    '业务终审绑定的候选与构建候选不一致',
-  )
-  ok(
-    rowString(review, 'verification_sha256') === rowString(verification, 'report_sha256'),
-    '业务终审绑定的验证与当前验证不一致',
-  )
-  ok(
-    rowString(review, 'report_path') && existsSync(rowString(review, 'report_path'))
-      ? sha256File(rowString(review, 'report_path')) === rowString(review, 'report_sha256')
-      : false,
-    '业务终审报告文件缺失或摘要不一致',
-  )
+  const verificationReport = rowString(verification, 'report_path')
+  const reviewReport = rowString(review, 'report_path')
   const commitSha = rowString(commit, 'commit_sha')
-  ok(/^[0-9a-f]{40}$/.test(commitSha), `受控提交 sha 异常：${commitSha}`)
-  ok(
-    rowString(commit, 'candidate_sha256') === candidateSha256,
-    '受控提交绑定的候选与构建候选不一致',
-  )
+  // prettier-ignore
+  return [
+    [candidateSha256.length === 64, '候选构建缺少候选身份'],
+    [rowString(codeCandidate, 'candidate_sha256') === candidateSha256, '最新代码候选与候选构建身份不一致'],
+    [rowString(verification, 'verdict') === 'pass', `独立验证未通过：${rowString(verification, 'verdict')}`],
+    [rowString(verification, 'candidate_sha256') === candidateSha256, '独立验证绑定的候选与构建候选不一致（验证不新鲜）'],
+    [rowNumber(verification, 'requirement_version') === versions.length, `独立验证绑定的需求版本已过期：${String(rowNumber(verification, 'requirement_version'))} != ${versions.length}`],
+    [verificationReport !== '' && existsSync(verificationReport) && sha256File(verificationReport) === rowString(verification, 'report_sha256'), '独立验证报告文件缺失或摘要不一致（验证不新鲜）'],
+    [rowString(build, 'verification_sha256') === rowString(verification, 'report_sha256'), '候选构建绑定的验证报告与当前验证不一致'],
+    [rowString(review, 'verdict') === 'pass', `业务终审未通过：${rowString(review, 'verdict')}`],
+    [rowString(review, 'candidate_sha256') === candidateSha256, '业务终审绑定的候选与构建候选不一致'],
+    [rowString(review, 'verification_sha256') === rowString(verification, 'report_sha256'), '业务终审绑定的验证与当前验证不一致'],
+    [reviewReport !== '' && existsSync(reviewReport) && sha256File(reviewReport) === rowString(review, 'report_sha256'), '业务终审报告文件缺失或摘要不一致'],
+    [/^[0-9a-f]{40}$/.test(commitSha), `受控提交 sha 异常：${commitSha}`],
+    [rowString(commit, 'candidate_sha256') === candidateSha256, '受控提交绑定的候选与构建候选不一致'],
+  ]
+}
 
-  // 3. 提交内容必须包含本次需求的实现与测试。
+interface CommittedFiles {
+  readonly checks: EvidenceCheck[]
+  readonly commitSha: string
+  readonly recordedFiles: string[]
+  readonly actualFiles: string[]
+}
+
+function committedFilesChecks(evidence: Row, project: string): CommittedFiles {
+  const commit = asRow(evidence['commit']) ?? {}
+  const commitSha = rowString(commit, 'commit_sha')
   const recordedFiles = parseStringArray(rowString(commit, 'files_json'))
   const gitFiles =
-    commitSha && existsSync(paths.project)
-      ? runCommand(GIT, ['show', '--name-only', '--pretty=format:', commitSha], {
-          cwd: paths.project,
-        })
+    commitSha !== '' && existsSync(project)
+      ? runCommand(GIT, ['show', '--name-only', '--pretty=format:', commitSha], { cwd: project })
       : { code: 1, stdout: '', stderr: '' }
   const actualFiles = gitFiles.stdout
     .split('\n')
@@ -1615,154 +1574,138 @@ function evaluateEvidence(
   const tested = recordedFiles.some(
     (file) => file.startsWith('packages/forgeloop/tests/') && file.endsWith('.test.ts'),
   )
-  ok(implemented, `受控提交没有包含 coordinator.ts：${recordedFiles.join('、')}`)
-  ok(tested, `受控提交没有包含回归测试改动：${recordedFiles.join('、')}`)
-  ok(
-    actualFiles.includes('packages/forgeloop/src/runtime/coordinator.ts'),
-    `真实提交没有包含 coordinator.ts：${actualFiles.join('、')}`,
-  )
-  ok(
-    actualFiles.some(
-      (file) => file.startsWith('packages/forgeloop/tests/') && file.endsWith('.test.ts'),
-    ),
-    `真实提交没有包含回归测试改动：${actualFiles.join('、')}`,
-  )
+  // prettier-ignore
+  return {
+    checks: [
+      [implemented, `受控提交没有包含 coordinator.ts：${recordedFiles.join('、')}`],
+      [tested, `受控提交没有包含回归测试改动：${recordedFiles.join('、')}`],
+      [actualFiles.includes('packages/forgeloop/src/runtime/coordinator.ts'), `真实提交没有包含 coordinator.ts：${actualFiles.join('、')}`],
+      [actualFiles.some((file) => file.startsWith('packages/forgeloop/tests/') && file.endsWith('.test.ts')), `真实提交没有包含回归测试改动：${actualFiles.join('、')}`],
+    ],
+    commitSha,
+    recordedFiles,
+    actualFiles,
+  }
+}
 
-  // 4. 候选 tarball 必须是真实文件、摘要一致，并包含本次需求的编译产物。
+interface TarballEvidence {
+  readonly checks: EvidenceCheck[]
+  readonly moduleSha: string
+}
+
+function tarballChecks(evidence: Row, recordedFiles: readonly string[]): TarballEvidence {
+  const build = asRow(evidence['build']) ?? {}
   const tarball = rowString(build, 'tarball')
   const buildSha = rowString(build, 'artifact_sha256')
-  const actualTarballSha = tarball && existsSync(tarball) ? sha256File(tarball) : ''
-  ok(Boolean(tarball && existsSync(tarball)), `候选 tarball 不存在：${tarball}`)
-  ok(buildSha.length === 64, '候选构建缺少制品摘要')
-  ok(
-    actualTarballSha === buildSha,
-    `候选构建摘要与 tarball 实际摘要不一致：${buildSha} != ${actualTarballSha}`,
-  )
-  const moduleMember = tarball ? tarballMember(tarball, 'package/lib/runtime/coordinator.js') : null
-  const moduleSha = moduleMember ? sha256Buffer(moduleMember) : ''
-  ok(Boolean(moduleMember), '候选 tarball 没有包含 coordinator 的编译产物')
-  ok(
-    rowString(build, 'git_head').length >= 7 || recordedFiles.length > 0,
-    '候选构建缺少可回查的提交或文件清单',
-  )
+  const tarballExists = tarball !== '' && existsSync(tarball)
+  const actualTarballSha = tarballExists ? sha256File(tarball) : ''
+  const moduleMember =
+    tarball === '' ? null : tarballMember(tarball, 'package/lib/runtime/coordinator.js')
+  const moduleSha = moduleMember === null ? '' : sha256Buffer(moduleMember)
+  // prettier-ignore
+  return {
+    checks: [
+      [tarballExists, `候选 tarball 不存在：${tarball}`],
+      [buildSha.length === 64, '候选构建缺少制品摘要'],
+      [actualTarballSha === buildSha, `候选构建摘要与 tarball 实际摘要不一致：${buildSha} != ${actualTarballSha}`],
+      [moduleMember !== null, '候选 tarball 没有包含 coordinator 的编译产物'],
+      [rowString(build, 'git_head').length >= 7 || recordedFiles.length > 0, '候选构建缺少可回查的提交或文件清单'],
+    ],
+    moduleSha,
+  }
+}
 
-  // 5. 部署 intent 与运行现场。
-  ok(intents.length >= 1, '需求没有部署 intent')
-  ok(
-    intents.filter((item) => rowString(item, 'state') === 'verified').length === 1,
-    `需求应恰好有 1 个 verified intent，实际 ${intents.length} 个 intent`,
-  )
-  ok(
-    rowString(intent, 'state') === 'verified',
-    `部署 intent 不是 verified：${rowString(intent, 'state')}`,
-  )
-  ok(
-    rowString(intent, 'target_id') === TARGET_ID,
-    `部署目标不符：${rowString(intent, 'target_id')}`,
-  )
-  ok(
-    rowString(intent, 'approval') === 'auto',
-    `部署审批方式不是 auto：${rowString(intent, 'approval')}`,
-  )
-  ok(rowString(intent, 'artifact_sha256') === buildSha, '部署 intent 制品摘要与候选构建不一致')
-  ok(rowString(intent, 'artifact_path') === tarball, '部署 intent 制品路径与候选构建不一致')
-  ok(
-    attempts.some(
-      (item) => rowString(item, 'op') === 'apply' && rowString(item, 'state') === 'ready',
-    ),
-    '部署没有成功的 apply 记录',
-  )
-  ok(
-    attempts.some(
-      (item) => rowString(item, 'op') === 'status' && rowString(item, 'state') === 'ready',
-    ),
-    '部署没有成功的 status 核对记录',
-  )
+function deploymentChecks(evidence: Row): EvidenceCheck[] {
+  const build = asRow(evidence['build']) ?? {}
+  const intents = asRowList(evidence['intents'])
+  const intent = asRow(evidence['intent']) ?? {}
+  const attempts = asRowList(evidence['attempts'])
+  const decisions = asRowList(evidence['decisions'])
+  const buildSha = rowString(build, 'artifact_sha256')
+  const tarball = rowString(build, 'tarball')
   const verifyDecision = decisions.find((item) => rowString(item, 'decision') === 'verify')
-  ok(Boolean(verifyDecision), '部署缺少系统核对决定')
-  ok(
-    verifyDecision ? rowString(verifyDecision, 'decided_by') === 'system:coordinator' : false,
-    `部署核对不是系统执行：${rowString(verifyDecision, 'decided_by')}`,
-  )
-  ok(
-    !decisions.some((item) => rowString(item, 'decision') === 'approve'),
-    '部署出现了人工批准记录；脚本不应伪造 owner 批准',
-  )
+  // prettier-ignore
+  return [
+    [intents.length >= 1, '需求没有部署 intent'],
+    [intents.filter((item) => rowString(item, 'state') === 'verified').length === 1, `需求应恰好有 1 个 verified intent，实际 ${intents.length} 个 intent`],
+    [rowString(intent, 'state') === 'verified', `部署 intent 不是 verified：${rowString(intent, 'state')}`],
+    [rowString(intent, 'target_id') === TARGET_ID, `部署目标不符：${rowString(intent, 'target_id')}`],
+    [rowString(intent, 'approval') === 'auto', `部署审批方式不是 auto：${rowString(intent, 'approval')}`],
+    [rowString(intent, 'artifact_sha256') === buildSha, '部署 intent 制品摘要与候选构建不一致'],
+    [rowString(intent, 'artifact_path') === tarball, '部署 intent 制品路径与候选构建不一致'],
+    [attempts.some((item) => rowString(item, 'op') === 'apply' && rowString(item, 'state') === 'ready'), '部署没有成功的 apply 记录'],
+    [attempts.some((item) => rowString(item, 'op') === 'status' && rowString(item, 'state') === 'ready'), '部署没有成功的 status 核对记录'],
+    [verifyDecision !== undefined, '部署缺少系统核对决定'],
+    [verifyDecision !== undefined && rowString(verifyDecision, 'decided_by') === 'system:coordinator', `部署核对不是系统执行：${rowString(verifyDecision, 'decided_by')}`],
+    [!decisions.some((item) => rowString(item, 'decision') === 'approve'), '部署出现了人工批准记录；脚本不应伪造 owner 批准'],
+  ]
+}
 
-  // 6. 真实安装器观测：安装摘要、运行身份与安装文件摘要必须一致。
+function installerChecks(evidence: Row): { checks: EvidenceCheck[]; status: Row } {
+  const build = asRow(evidence['build']) ?? {}
   const installerStatus = asRow(evidence['installerStatus']) ?? {}
-  ok(
-    installerStatus['ok'] === true,
-    `目标安装器 status 不 ok：${rowString(installerStatus, 'detail')}`,
-  )
-  ok(
-    rowString(installerStatus, 'version') === rowString(build, 'package_version'),
-    '安装版本与候选包版本不一致',
-  )
-  ok(
-    rowString(installerStatus, 'artifactSha256') === buildSha,
-    '安装包 artifact.sha256 与候选制品摘要不一致',
-  )
-  ok(
-    rowString(installerStatus, 'runningArtifactSha256') === buildSha,
-    '运行进程报告的制品摘要与候选制品摘要不一致',
-  )
-  ok(
-    rowString(installerStatus, 'identityVersion') === rowString(build, 'package_version'),
-    '运行身份版本与候选包版本不一致',
-  )
-  ok(
-    rowString(installerStatus, 'identityKind') === 'forgeloop-runtime-identity',
-    '运行身份 kind 不符',
-  )
-  ok(
-    rowString(installerStatus, 'indexSha256') ===
-      rowString(installerStatus, 'installedIndexSha256'),
-    '运行身份入口摘要与安装文件不一致',
-  )
-  ok(
-    rowString(installerStatus, 'serviceSha256') ===
-      rowString(installerStatus, 'installedServiceSha256'),
-    '运行身份服务摘要与安装文件不一致',
-  )
-  ok(
-    rowString(installerStatus, 'clientSha256') ===
-      rowString(installerStatus, 'installedClientSha256'),
-    '运行身份客户端摘要与安装文件不一致',
-  )
+  const buildSha = rowString(build, 'artifact_sha256')
   const runningPid = rowNumber(installerStatus, 'runningPid')
-  ok(runningPid > 0, '安装器没有给出有效运行进程 pid')
-  ok(rowNumber(installerStatus, 'hostPid') === runningPid, '安装器 host.pid 与运行身份 pid 不一致')
-  ok(alive(runningPid), `目标宿主进程不存活：${runningPid}`)
   const startedAt = Date.parse(rowString(installerStatus, 'runningStartedAt'))
   const appliedAt = Date.parse(valueText(evidence['applyStartedAt']))
-  ok(Number.isFinite(startedAt), '运行进程启动时间不可解析')
-  ok(
-    !Number.isFinite(appliedAt) || startedAt >= appliedAt - 5_000,
-    '运行进程启动时间早于本次安装，进程可能仍加载旧制品',
-  )
+  // prettier-ignore
+  return {
+    checks: [
+      [installerStatus['ok'] === true, `目标安装器 status 不 ok：${rowString(installerStatus, 'detail')}`],
+      [rowString(installerStatus, 'version') === rowString(build, 'package_version'), '安装版本与候选包版本不一致'],
+      [rowString(installerStatus, 'artifactSha256') === buildSha, '安装包 artifact.sha256 与候选制品摘要不一致'],
+      [rowString(installerStatus, 'runningArtifactSha256') === buildSha, '运行进程报告的制品摘要与候选制品摘要不一致'],
+      [rowString(installerStatus, 'identityVersion') === rowString(build, 'package_version'), '运行身份版本与候选包版本不一致'],
+      [rowString(installerStatus, 'identityKind') === 'forgeloop-runtime-identity', '运行身份 kind 不符'],
+      [rowString(installerStatus, 'indexSha256') === rowString(installerStatus, 'installedIndexSha256'), '运行身份入口摘要与安装文件不一致'],
+      [rowString(installerStatus, 'serviceSha256') === rowString(installerStatus, 'installedServiceSha256'), '运行身份服务摘要与安装文件不一致'],
+      [rowString(installerStatus, 'clientSha256') === rowString(installerStatus, 'installedClientSha256'), '运行身份客户端摘要与安装文件不一致'],
+      [runningPid > 0, '安装器没有给出有效运行进程 pid'],
+      [rowNumber(installerStatus, 'hostPid') === runningPid, '安装器 host.pid 与运行身份 pid 不一致'],
+      [alive(runningPid), `目标宿主进程不存活：${runningPid}`],
+      [Number.isFinite(startedAt), '运行进程启动时间不可解析'],
+      [!Number.isFinite(appliedAt) || startedAt >= appliedAt - 5_000, '运行进程启动时间早于本次安装，进程可能仍加载旧制品'],
+    ],
+    status: installerStatus,
+  }
+}
 
+function evaluateEvidence(
+  paths: Paths,
+  reqId: string,
+  evidence: Row,
+): { failures: string[]; values: Row } {
+  const failures: string[] = []
+  const build = asRow(evidence['build']) ?? {}
+  const candidateSha256 = valueText(evidence['candidateSha256'])
+  const commitFiles = committedFilesChecks(evidence, paths.project)
+  const tarball = tarballChecks(evidence, commitFiles.recordedFiles)
+  const installer = installerChecks(evidence)
+  applyEvidenceChecks(failures, [
+    ...requirementChecks(reqId, evidence),
+    ...candidateChecks(evidence),
+    ...commitFiles.checks,
+    ...tarball.checks,
+    ...deploymentChecks(evidence),
+    ...installer.checks,
+  ])
   return {
     failures,
     values: {
       reqId,
-      commitSha,
+      commitSha: commitFiles.commitSha,
       candidateSha256,
-      buildSha,
-      tarball,
-      planVersion,
-      intentId: rowString(intent, 'intent_id'),
-      installStatus: installerStatus,
-      committedFiles: recordedFiles,
-      actualCommitFiles: actualFiles,
-      moduleShaInTarball: moduleSha,
+      buildSha: rowString(build, 'artifact_sha256'),
+      tarball: rowString(build, 'tarball'),
+      planVersion: rowNumber(evidence, 'planVersion'),
+      intentId: rowString(asRow(evidence['intent']) ?? {}, 'intent_id'),
+      installStatus: installer.status,
+      committedFiles: commitFiles.recordedFiles,
+      actualCommitFiles: commitFiles.actualFiles,
+      moduleShaInTarball: tarball.moduleSha,
     },
   }
 }
-
-/* ------------------------------------------------------------------ */
-/* 主流程                                                               */
-/* ------------------------------------------------------------------ */
 
 function preparePaths(root: string): Paths {
   const project = join(root, 'project')
@@ -1818,13 +1761,16 @@ interface InterruptResult {
   readonly coordinator: ChildProcess
 }
 
-async function interruptDuringDeploy(
-  paths: Paths,
-  reqId: string,
-  env: NodeJS.ProcessEnv,
-  port: number,
-  current: () => ChildProcess | undefined,
-): Promise<InterruptResult> {
+interface InterruptRequest {
+  readonly paths: Paths
+  readonly reqId: string
+  readonly env: NodeJS.ProcessEnv
+  readonly port: number
+  readonly current: () => ChildProcess | undefined
+}
+
+async function interruptDuringDeploy(request: InterruptRequest): Promise<InterruptResult> {
+  const { paths, reqId, env, port, current } = request
   const deadline = Date.now() + TIMEOUT_MS
   while (Date.now() < deadline) {
     const snapshot = readSnapshot(paths.dbPath, reqId)
@@ -1865,17 +1811,13 @@ async function interruptDuringDeploy(
   throw new Error('等待部署进入 applying 超时，未能注入中断')
 }
 
-async function main(): Promise<void> {
-  if (!ENABLED) {
-    log(
-      '跳过：设置 FORGELOOP_REAL_SELF=1 或运行脚本时带 --self（会调用真实模型并产生费用；需要 FORGELOOP_DSH_CLI）',
-    )
-    return
-  }
-  const root =
-    process.env['FORGELOOP_REAL_SELF_ROOT']?.trim() ||
-    mkdtempSync(join(tmpdir(), 'forgeloop-self-'))
-  const paths = preparePaths(root)
+function prepareRun(
+  paths: Paths,
+  summary: Row,
+): {
+  env: NodeJS.ProcessEnv
+  tarballInfo: { tarball: string; sha256: string; version: string }
+} {
   for (const dir of [
     paths.project,
     paths.coordinatorHome,
@@ -1885,13 +1827,184 @@ async function main(): Promise<void> {
   ]) {
     mkdirSync(dir, { recursive: true })
   }
-  // 验证/提交工作树位于 records 下；在项目记录根的祖先放依赖链接，
-  // 让候选工作树无需在沙箱内创建 node_modules。
   const recordsProjectRoot = join(paths.recordsRoot, 'projects', PROJECT)
   mkdirSync(recordsProjectRoot, { recursive: true })
   linkDependencies(recordsProjectRoot)
-  const failures: string[] = []
-  const summary: Row = {
+  requireEnvironment()
+  log('创建真实项目工作树并准备基线文件')
+  createProjectWorktree(paths.project)
+  linkDependencies(paths.project)
+  writeBaseline(paths.project)
+  summary['baselineCommit'] = commitBaseline(paths.project)
+
+  log('构建当前插件 tarball，并准备隔离的协调/提交 profile')
+  const tarballInfo = buildCurrentTarball()
+  summary['pluginTarball'] = tarballInfo.tarball
+  summary['pluginTarballSha256'] = tarballInfo.sha256
+  summary['pluginVersion'] = tarballInfo.version
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...gitIdentityEnv(),
+    DSH_HOME: paths.coordinatorHome,
+    FORGELOOP_CONFIG: paths.coordinatorConfig,
+    FORGELOOP_SELF_NODE_MODULES: join(paths.project, 'node_modules'),
+    FORGELOOP_DSH_CLI: DSH_CLI,
+  }
+  installProfile({
+    home: paths.coordinatorHome,
+    profile: COORDINATOR_PROFILE,
+    template: 'web',
+    tarball: tarballInfo.tarball,
+    env,
+  })
+  installProfile({
+    home: paths.coordinatorHome,
+    profile: HEADLESS_PROFILE,
+    template: 'headless',
+    tarball: tarballInfo.tarball,
+    env,
+  })
+  writeCoordinatorConfig(paths)
+  writeTargetConfig(paths)
+  writeInstaller(paths)
+  return { env, tarballInfo }
+}
+
+async function launchRunHost(
+  paths: Paths,
+  env: NodeJS.ProcessEnv,
+  summary: Row,
+): Promise<{ coordinator: ChildProcess; port: number }> {
+  const port = await freePort()
+  summary['coordinatorPort'] = port
+  const coordinator = startCoordinator(paths, env, port)
+  log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
+  await waitForDatabase(coordinator, paths.dbPath, paths.coordinatorLog)
+  return { coordinator, port }
+}
+
+function submitRealRequirement(paths: Paths, env: NodeJS.ProcessEnv, summary: Row): string {
+  const clientKey = `m1-self-${Date.now().toString(36)}`
+  const reqId = submitRequirement(env, clientKey)
+  summary['reqId'] = reqId
+  summary['clientKey'] = clientKey
+  log(`真实模型已提交需求 ${reqId}`)
+
+  const submitted = readSnapshot(paths.dbPath, reqId)
+  if (!submitted.requirement) {
+    throw new Error(`记录库中没有提交后的需求 ${reqId}`)
+  }
+  summary['submittedBy'] = rowString(submitted.requirement, 'submitted_by')
+  summary['requirementSource'] = rowString(submitted.requirement, 'source')
+  return reqId
+}
+
+interface InterruptRunRequest {
+  readonly paths: Paths
+  readonly reqId: string
+  readonly env: NodeJS.ProcessEnv
+  readonly port: number
+  readonly current: () => ChildProcess | undefined
+  readonly summary: Row
+}
+
+async function interruptRun(
+  request: InterruptRunRequest,
+): Promise<{ coordinator: ChildProcess; result: InterruptResult }> {
+  const { paths, reqId, env, port, current, summary } = request
+  const result = await interruptDuringDeploy({ paths, reqId, env, port, current })
+  summary['interrupt'] = {
+    killedAt: result.killedAt,
+    intentAtKill: result.intentAtKill,
+    installsBefore: result.installsBefore,
+    installsAfterKill: result.installsAfterKill,
+    intentAfterRecovery: result.intentAfterRecovery,
+    decisions: result.decisions,
+    restartedPid: result.restartedPid,
+  }
+  summary['interrupts'] = summary['interrupt']
+  return { coordinator: result.coordinator, result }
+}
+
+interface DeliveryRequest {
+  readonly paths: Paths
+  readonly reqId: string
+  readonly summary: Row
+  readonly failures: string[]
+  readonly interruptResult: InterruptResult | undefined
+}
+
+function recordInterruptRecovery(
+  summary: Row,
+  failures: string[],
+  interruptResult: InterruptResult | undefined,
+  paths: Paths,
+): void {
+  if (!INTERRUPT) return
+  if (!interruptResult) throw new Error('中断模式没有记录中断结果')
+  const info = interruptResult
+  const installsFinal = countInstalls(paths)
+  const duplicated = installsFinal !== info.installsBefore
+  summary['installCounts'] = {
+    beforeKill: info.installsBefore,
+    afterKill: info.installsAfterKill,
+    final: installsFinal,
+  }
+  if (duplicated) {
+    failures.push(`中断恢复后发生了重复安装：${info.installsBefore} → ${installsFinal}`)
+  }
+  if (!['applied_pending_verify', 'verified'].includes(info.intentAfterRecovery)) {
+    failures.push(`中断恢复没有收口为待核对/已验证：${info.intentAfterRecovery}`)
+  }
+  if (info.decisions.length === 0) failures.push('中断恢复没有留下部署决定')
+  summary['interruptRecovery'] = {
+    intentAfterRecovery: info.intentAfterRecovery,
+    decisions: info.decisions,
+  }
+}
+
+async function deliverAndEvaluate(request: DeliveryRequest): Promise<void> {
+  const { paths, reqId, summary, failures, interruptResult } = request
+  const delivered = await waitForDelivery(paths.dbPath, reqId)
+  summary['deliveredAt'] = new Date().toISOString()
+  summary['deliveredStatus'] = rowString(delivered.requirement, 'status')
+  summary['intentState'] = rowString(delivered.intent, 'state')
+
+  const evidence = await collectEvidence(paths, reqId)
+  const build = asRow(evidence['build'])
+  if (!build) throw new Error('需求已 verified 但记录库中没有候选构建')
+  const statusPlan = writeStatusPlan(paths, build)
+  const installerStatus = runInstaller(paths, 'status', statusPlan)
+  evidence['installerStatus'] = installerStatus
+  summary['installerStatus'] = installerStatus
+
+  const evaluated = evaluateEvidence(paths, reqId, evidence)
+  failures.push(...evaluated.failures)
+  recordInterruptRecovery(summary, failures, interruptResult, paths)
+  summary['values'] = evaluated.values
+  summary['evidence'] = {
+    requirement: evidence['requirement'],
+    versions: evidence['versions'],
+    admission: evidence['admission'],
+    planVersion: evidence['planVersion'],
+    taskRuns: evidence['taskRuns'],
+    codeCandidate: evidence['codeCandidate'],
+    verification: evidence['verification'],
+    businessReview: evidence['review'],
+    commit: evidence['commit'],
+    build: evidence['build'],
+    intents: evidence['intents'],
+    intent: evidence['intent'],
+    attempts: evidence['attempts'],
+    decisions: evidence['decisions'],
+    statusPlan,
+  }
+  log(`证据已收集：reqId=${reqId} intent=${rowString(asRow(evidence['intent']), 'intent_id')}`)
+}
+
+function initialSummary(root: string, paths: Paths): Row {
+  return {
     mode: 'real-self-e2e',
     root,
     projectPath: paths.project,
@@ -1905,149 +2018,84 @@ async function main(): Promise<void> {
     installScript: paths.installScript,
     startedAt: new Date().toISOString(),
   }
+}
+
+interface FinalizeRunRequest {
+  readonly paths: Paths
+  readonly root: string
+  readonly summary: Row
+  readonly failures: string[]
+  readonly coordinator: ChildProcess | undefined
+}
+
+function finalizeRun(request: FinalizeRunRequest): void {
+  const { paths, root, summary, failures, coordinator } = request
+  summary['finishedAt'] = new Date().toISOString()
+  stopTargetHost(paths)
+  terminate(coordinator)
+  summary['targetHostStopped'] = true
+  const keep = failures.length > 0 || KEEP
+  summary['failures'] = failures
+  const reports = join(ROOT, 'reports')
+  mkdirSync(reports, { recursive: true })
+  writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(summary, null, 2)}\n`)
+  if (keep) {
+    summary['kept'] = true
+    writeSummary(paths, summary)
+  } else {
+    cleanupWorktree(paths.project)
+    rmSync(root, { recursive: true, force: true })
+    summary['removed'] = true
+  }
+}
+
+async function main(): Promise<void> {
+  if (!ENABLED) {
+    log(
+      '跳过：设置 FORGELOOP_REAL_SELF=1 或运行脚本时带 --self（会调用真实模型并产生费用；需要 FORGELOOP_DSH_CLI）',
+    )
+    return
+  }
+  const configuredRoot = process.env['FORGELOOP_REAL_SELF_ROOT']?.trim()
+  const root =
+    configuredRoot === undefined || configuredRoot === ''
+      ? mkdtempSync(join(tmpdir(), 'forgeloop-self-'))
+      : configuredRoot
+  const paths = preparePaths(root)
+  const failures: string[] = []
+  const summary = initialSummary(root, paths)
   let coordinator: ChildProcess | undefined
-  let interruptResult: InterruptResult | undefined
   let reqId = ''
   let tarballInfo: { tarball: string; sha256: string; version: string } | undefined
   try {
-    requireEnvironment()
-    log('创建真实项目工作树并准备基线文件')
-    createProjectWorktree(paths.project)
-    linkDependencies(paths.project)
-    writeBaseline(paths.project)
-    const baseline = commitBaseline(paths.project)
-    summary['baselineCommit'] = baseline
-
-    log('构建当前插件 tarball，并准备隔离的协调/提交 profile')
-    tarballInfo = buildCurrentTarball()
-    summary['pluginTarball'] = tarballInfo.tarball
-    summary['pluginTarballSha256'] = tarballInfo.sha256
-    summary['pluginVersion'] = tarballInfo.version
-
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...gitIdentityEnv(),
-      DSH_HOME: paths.coordinatorHome,
-      FORGELOOP_CONFIG: paths.coordinatorConfig,
-      FORGELOOP_SELF_NODE_MODULES: join(paths.project, 'node_modules'),
-      FORGELOOP_DSH_CLI: DSH_CLI,
-    }
-    installProfile(paths.coordinatorHome, COORDINATOR_PROFILE, 'web', tarballInfo.tarball, env)
-    installProfile(paths.coordinatorHome, HEADLESS_PROFILE, 'headless', tarballInfo.tarball, env)
-    writeCoordinatorConfig(paths)
-    writeTargetConfig(paths)
-    writeInstaller(paths)
-
-    const port = await freePort()
-    summary['coordinatorPort'] = port
-    coordinator = startCoordinator(paths, env, port)
-    log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
-    await waitForDatabase(coordinator, paths.dbPath, paths.coordinatorLog)
-
-    const clientKey = `m1-self-${Date.now().toString(36)}`
-    reqId = submitRequirement(env, clientKey)
-    summary['reqId'] = reqId
-    summary['clientKey'] = clientKey
-    log(`真实模型已提交需求 ${reqId}`)
-
-    // 固定 reqId 复核提交身份，避免把别人的需求当成本次样本。
-    const submitted = readSnapshot(paths.dbPath, reqId)
-    if (!submitted.requirement) {
-      throw new Error(`记录库中没有提交后的需求 ${reqId}`)
-    }
-    summary['submittedBy'] = rowString(submitted.requirement, 'submitted_by')
-    summary['requirementSource'] = rowString(submitted.requirement, 'source')
-
+    const prepared = prepareRun(paths, summary)
+    tarballInfo = prepared.tarballInfo
+    const host = await launchRunHost(paths, prepared.env, summary)
+    coordinator = host.coordinator
+    reqId = submitRealRequirement(paths, prepared.env, summary)
     log('等待分析 → 准入 → 规划 → 研发 → 验证 → 终审 → 提交 → 构建 → 部署核对')
-    if (INTERRUPT) {
-      interruptResult = await interruptDuringDeploy(paths, reqId, env, port, () => coordinator)
-      coordinator = interruptResult.coordinator
-      summary['interrupt'] = {
-        killedAt: interruptResult.killedAt,
-        intentAtKill: interruptResult.intentAtKill,
-        installsBefore: interruptResult.installsBefore,
-        installsAfterKill: interruptResult.installsAfterKill,
-        intentAfterRecovery: interruptResult.intentAfterRecovery,
-        decisions: interruptResult.decisions,
-        restartedPid: interruptResult.restartedPid,
-      }
-      summary['interrupts'] = summary['interrupt']
-    }
-    const delivered = await waitForDelivery(paths.dbPath, reqId)
-    summary['deliveredAt'] = new Date().toISOString()
-    summary['deliveredStatus'] = rowString(delivered.requirement, 'status')
-    summary['intentState'] = rowString(delivered.intent, 'state')
-
-    const evidence = await collectEvidence(paths, reqId)
-    const build = asRow(evidence['build'])
-    if (!build) throw new Error('需求已 verified 但记录库中没有候选构建')
-    const statusPlan = writeStatusPlan(paths, build)
-    const installerStatus = runInstaller(paths, 'status', statusPlan)
-    evidence['installerStatus'] = installerStatus
-    summary['installerStatus'] = installerStatus
-
-    const evaluated = evaluateEvidence(paths, reqId, evidence)
-    failures.push(...evaluated.failures)
-    if (INTERRUPT) {
-      if (!interruptResult) throw new Error('中断模式没有记录中断结果')
-      const info = interruptResult
-      const installsFinal = countInstalls(paths)
-      const duplicated = installsFinal !== info.installsBefore
-      summary['installCounts'] = {
-        beforeKill: info.installsBefore,
-        afterKill: info.installsAfterKill,
-        final: installsFinal,
-      }
-      if (duplicated)
-        failures.push(`中断恢复后发生了重复安装：${info.installsBefore} → ${installsFinal}`)
-      if (!['applied_pending_verify', 'verified'].includes(info.intentAfterRecovery)) {
-        failures.push(`中断恢复没有收口为待核对/已验证：${info.intentAfterRecovery}`)
-      }
-      if (info.decisions.length === 0) failures.push('中断恢复没有留下部署决定')
-      summary['interruptRecovery'] = {
-        intentAfterRecovery: info.intentAfterRecovery,
-        decisions: info.decisions,
-      }
-    }
-    summary['values'] = evaluated.values
-    summary['evidence'] = {
-      requirement: evidence['requirement'],
-      versions: evidence['versions'],
-      admission: evidence['admission'],
-      planVersion: evidence['planVersion'],
-      taskRuns: evidence['taskRuns'],
-      codeCandidate: evidence['codeCandidate'],
-      verification: evidence['verification'],
-      businessReview: evidence['review'],
-      commit: evidence['commit'],
-      build: evidence['build'],
-      intents: evidence['intents'],
-      intent: evidence['intent'],
-      attempts: evidence['attempts'],
-      decisions: evidence['decisions'],
-      statusPlan,
-    }
-    log(`证据已收集：reqId=${reqId} intent=${rowString(asRow(evidence['intent']), 'intent_id')}`)
+    const interrupted = INTERRUPT
+      ? await interruptRun({
+          paths,
+          reqId,
+          env: prepared.env,
+          port: host.port,
+          current: () => coordinator,
+          summary,
+        })
+      : undefined
+    if (interrupted) coordinator = interrupted.coordinator
+    await deliverAndEvaluate({
+      paths,
+      reqId,
+      summary,
+      failures,
+      interruptResult: interrupted?.result,
+    })
   } catch (error) {
     failures.push(`执行失败：${errorText(error)}`)
   } finally {
-    summary['finishedAt'] = new Date().toISOString()
-    stopTargetHost(paths)
-    terminate(coordinator)
-    summary['targetHostStopped'] = true
-    const keep = failures.length > 0 || KEEP
-    summary['failures'] = failures
-    const reports = join(ROOT, 'reports')
-    mkdirSync(reports, { recursive: true })
-    writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(summary, null, 2)}\n`)
-    if (keep) {
-      summary['kept'] = true
-      writeSummary(paths, summary)
-    } else {
-      cleanupWorktree(paths.project)
-      rmSync(root, { recursive: true, force: true })
-      summary['removed'] = true
-    }
+    finalizeRun({ paths, root, summary, failures, coordinator })
   }
   if (failures.length > 0) {
     log(`FAIL：${failures.join('；')}`)

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { AdvancePipeline } from '../src/runtime/advance-pipeline.js'
+import { AdvancePipeline, type AdvancePipelineDeps } from '../src/runtime/advance-pipeline.js'
 import {
   candidatesDir,
   integrationDir,
@@ -20,15 +20,72 @@ import type {
   RequirementDevSessionRecord,
   VerificationRecord,
 } from '../src/records/rows.js'
+import type { AgentSession } from '../src/runtime/agent-runner.js'
 import type { AcquireDevSessionResult } from '../src/runtime/dev-sessions.js'
 import type { CandidateFile } from '../src/runtime/integration.js'
 import type { DeliverOutcome } from '../src/runtime/task-delivery.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-03T10:00:00.000Z'
 const SHA = 'a'.repeat(40)
 
 function stringContaining(value: string): unknown {
   return expect.stringContaining(value)
+}
+
+function isRequirementStub(value: unknown): value is Requirement {
+  return typeof value === 'object' && value !== null
+}
+
+function requirementStub(value: Record<string, unknown>): Requirement {
+  if (!isRequirementStub(value)) throw new Error('需求桩必须是对象')
+  return value
+}
+
+function isAnalysisStub(value: unknown): value is RequirementAnalysis {
+  return typeof value === 'object' && value !== null
+}
+
+function analysisStub(value: Record<string, unknown>): RequirementAnalysis {
+  if (!isAnalysisStub(value)) throw new Error('分析桩必须是对象')
+  return value
+}
+
+function isAdvanceDeps(value: unknown): value is AdvancePipelineDeps {
+  return typeof value === 'object' && value !== null
+}
+
+function advanceDeps(value: Record<string, unknown>): AdvancePipelineDeps {
+  if (!isAdvanceDeps(value)) throw new Error('推进管线依赖桩必须是对象')
+  return value
+}
+
+function isAgentSessionStub(value: unknown): value is AgentSession {
+  return typeof value === 'object' && value !== null
+}
+
+function agentSessionStub(value: Record<string, unknown>): AgentSession {
+  if (!isAgentSessionStub(value)) throw new Error('会话桩必须是对象')
+  return value
+}
+
+function isDevSessionRecordStub(value: unknown): value is RequirementDevSessionRecord {
+  return typeof value === 'object' && value !== null
+}
+
+function devSessionRecordStub(value: Record<string, unknown>): RequirementDevSessionRecord {
+  if (!isDevSessionRecordStub(value)) throw new Error('研发会话记录桩必须是对象')
+  return value
+}
+
+function isRequirementIssueStub(value: unknown): value is RequirementIssue {
+  return typeof value === 'object' && value !== null
+}
+
+function requirementIssueStub(value: Record<string, unknown>): RequirementIssue {
+  if (!isRequirementIssueStub(value)) throw new Error('问题单桩必须是对象')
+  return value
 }
 
 interface VerifyOutcome {
@@ -94,9 +151,9 @@ let issueResolves: Array<[string, string]>
 let latestOpenIssue: RequirementIssue | null
 let versionAppends: Array<Record<string, unknown>>
 let devClarifications: Array<Record<string, unknown>>
-let commitRecords: Array<Record<string, unknown>>
+let commitRecords: RequirementCommitRecord[]
 let codeCandidates: CandidateFile[]
-let codeCandidateRecords: Array<Record<string, unknown>>
+let codeCandidateRecords: CandidateFile[]
 let deliverOutcomes: DeliverOutcome[]
 let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
 
@@ -134,7 +191,7 @@ function planOf(): TaskPlan {
 }
 
 function requirementOf(): Requirement {
-  return {
+  return requirementStub({
     reqId: 'req-1',
     project: 'demo',
     status: 'specified',
@@ -142,11 +199,11 @@ function requirementOf(): Requirement {
     submittedBy: 'owner',
     createdAt: NOW,
     versions: [{ version: 1, text: '实现改动', at: NOW, revisedBy: 'owner', source: 'test' }],
-  } as never
+  })
 }
 
 function analysisOf(): RequirementAnalysis {
-  return {
+  return analysisStub({
     reqId: 'req-1',
     analysisVersion: 1,
     requirementVersion: 1,
@@ -156,7 +213,7 @@ function analysisOf(): RequirementAnalysis {
     acceptanceCriteria: ['通过'],
     clarifications: [],
     at: NOW,
-  } as never
+  })
 }
 
 function candidateFor(version: number): CandidateFile {
@@ -276,7 +333,7 @@ function configWith(
       commitCheckCommand: ['node', '-e', 'process.exit(0)'],
     },
   })
-  if (!options.deploymentTargetFor) return config
+  if (options.deploymentTargetFor === undefined || options.deploymentTargetFor === '') return config
   return {
     ...config,
     deployments: {
@@ -330,20 +387,20 @@ function makePipeline(
       devClarifications.push(input)
     },
     codeCandidates: () => codeCandidates,
-    latestCodeCandidate: () => (codeCandidateRecords.at(-1) as CandidateFile | undefined) ?? null,
-    recordCodeCandidate: (record: Record<string, unknown>) => {
+    latestCodeCandidate: () => codeCandidateRecords.at(-1) ?? null,
+    recordCodeCandidate: (record: CandidateFile) => {
       codeCandidateRecords.push(record)
     },
-    recordCommit: (record: Record<string, unknown>) => {
+    recordCommit: (record: RequirementCommitRecord) => {
       commitRecords.push(record)
     },
     commitForCandidate: (reqId: string, planVersion: number, candidateSha256: string) =>
-      (commitRecords.find(
+      commitRecords.find(
         (record) =>
           record['requirementId'] === reqId &&
           record['planVersion'] === planVersion &&
           record['candidateSha256'] === candidateSha256,
-      ) as RequirementCommitRecord | undefined) ?? null,
+      ) ?? null,
     activeStop: () => null,
     cancellation: () => null,
   }
@@ -368,61 +425,70 @@ function makePipeline(
     },
     executionDev: {
       restoreDeliveredArtifacts: () => restoreOutcome,
-      planInDevSession: async () => {
-        if (planThrows) throw planThrows
-        return planOutcome
-      },
-      developTaskInSession: async (input: { task: { taskId: string } }) => {
-        devCalls.push(input.task.taskId)
-        return devOutcomes[input.task.taskId] ?? { state: 'delivered', reason: '' }
-      },
+      planInDevSession: () =>
+        asyncResult(() => {
+          if (planThrows) throw planThrows
+          return planOutcome
+        }),
+      developTaskInSession: (input: { task: { taskId: string } }) =>
+        asyncResult(() => {
+          devCalls.push(input.task.taskId)
+          return devOutcomes[input.task.taskId] ?? { state: 'delivered', reason: '' }
+        }),
     },
     recordRun: () => undefined,
     verificationPipeline: {
-      executeVerification: async () => {
-        return verificationOutcomes.shift() ?? { state: 'done', detail: '测试通过' }
-      },
+      executeVerification: () =>
+        asyncResult(() => {
+          return verificationOutcomes.shift() ?? { state: 'done', detail: '测试通过' }
+        }),
     },
     legacyVerification: {
-      openVerification: async () => {
-        openCalls += 1
-        return openVerificationOutcome
-      },
-      verifyCandidate: async (input: unknown) => {
-        verifyInputs.push(input as Record<string, unknown>)
-        return verifyQueue.shift() ?? passVerify()
-      },
+      openVerification: () =>
+        asyncResult(() => {
+          openCalls += 1
+          return openVerificationOutcome
+        }),
+      verifyCandidate: (input: Record<string, unknown>) =>
+        asyncResult(() => {
+          verifyInputs.push(input)
+          return verifyQueue.shift() ?? passVerify()
+        }),
     },
-    deliverTask: async () => {
-      return (
-        deliverOutcomes.shift() ?? {
-          state: 'delivered',
-          reason: '',
-          requirementStatus: 'executing',
-        }
-      )
-    },
+    deliverTask: () =>
+      asyncResult(() => {
+        return (
+          deliverOutcomes.shift() ?? {
+            state: 'delivered',
+            reason: '',
+            requirementStatus: 'executing',
+          }
+        )
+      }),
     devSessions: {
-      acquire: async (input: Record<string, unknown>) => {
-        acquireCalls.push(input)
-        return acquireQueue.shift() ?? acquireOutcome
-      },
-      finish: async (input: Record<string, unknown>) => {
-        finished.push(input)
-        return {}
-      },
+      acquire: (input: Record<string, unknown>) =>
+        asyncResult(() => {
+          acquireCalls.push(input)
+          return acquireQueue.shift() ?? acquireOutcome
+        }),
+      finish: (input: Record<string, unknown>) =>
+        asyncResult(() => {
+          finished.push(input)
+          return {}
+        }),
     },
     orchestrator: {
-      choose: async (_input: Record<string, unknown>) => {
-        orchestratorCalls += 1
-        return orchestratorChoices.shift() ?? null
-      },
+      choose: (_input: Record<string, unknown>) =>
+        asyncResult(() => {
+          orchestratorCalls += 1
+          return orchestratorChoices.shift() ?? null
+        }),
     },
     currentAdmission: () => admission,
     requireAuthorizedPlan: () => authorizedPlanResult,
     remainingFailureRounds: () => remainingRounds,
   }
-  const pipeline = new AdvancePipeline(deps as never)
+  const pipeline = new AdvancePipeline(advanceDeps(deps))
   if (options.stubFinalize !== false) {
     pipeline.finalizeCandidate = (input: Parameters<AdvancePipeline['finalizeCandidate']>[0]) => {
       finalizeCalls.push(input)
@@ -444,6 +510,28 @@ function makePipeline(
   return pipeline
 }
 
+function prepareIntegrationRepo(): { projectPath: string; workspace: string; base: string } {
+  const projectPath = join(root, 'project')
+  const workspace = join(root, 'workspace')
+  mkdirSync(projectPath, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: projectPath })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: projectPath })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: projectPath })
+  writeFileSync(join(projectPath, '.gitignore'), '.forgeloop/\n')
+  mkdirSync(join(projectPath, 'docs'), { recursive: true })
+  writeFileSync(join(projectPath, 'docs', 'a.md'), 'base\n')
+  execFileSync('git', ['add', '-A'], { cwd: projectPath })
+  execFileSync('git', ['commit', '-qm', 'base'], { cwd: projectPath })
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: projectPath,
+    encoding: 'utf8',
+  }).trim()
+  execFileSync('git', ['clone', '-q', projectPath, workspace])
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: workspace })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: workspace })
+  return { projectPath, workspace, base }
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'forgeloop-advance-self-'))
   execFileSync('git', ['init', '-q'], { cwd: root })
@@ -454,6 +542,11 @@ beforeEach(() => {
   execFileSync('git', ['commit', '-qm', 'base'], { cwd: root })
 
   config = configWith()
+  resetAdvanceState()
+  resetSessionState()
+})
+
+function resetAdvanceState(): void {
   requirement = requirementOf()
   analysis = analysisOf()
   admission = { admissionId: 'admission-1' }
@@ -494,9 +587,12 @@ beforeEach(() => {
   boundSession = null
   orchestratorChoices = []
   orchestratorCalls = 0
+}
+
+function resetSessionState(): void {
   acquireOutcome = {
     ok: true,
-    session: { sessionId: 'session-1' } as never,
+    session: agentSessionStub({ sessionId: 'session-1' }),
     sessionId: 'session-1',
     workspace: root,
     baselineCommit: 'b'.repeat(40),
@@ -514,9 +610,10 @@ beforeEach(() => {
       session: { sessionId: 'verify-1' },
       sessionId: 'verify-1',
       plan: { scenarios: [] },
-      close: async () => {
-        closed.push('verify-1')
-      },
+      close: () =>
+        asyncResult(() => {
+          closed.push('verify-1')
+        }),
     },
   }
   issueRecords = []
@@ -530,10 +627,10 @@ beforeEach(() => {
   codeCandidateRecords = []
   deliverOutcomes = []
   verificationOutcomes = []
-})
+}
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('advance pipeline self verification and dev clarification', () => {
@@ -731,7 +828,9 @@ describe('advance pipeline self verification and dev clarification', () => {
     expect(verifyInputs).toHaveLength(1)
     expect(commitCalls).toHaveLength(1)
   })
+})
 
+describe('advance pipeline self verification and dev clarification', () => {
   it('adds a requirement version and waits when development asks for clarification', async () => {
     devOutcomes = {
       a: {
@@ -817,7 +916,7 @@ describe('advance pipeline self verification and dev clarification', () => {
     const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
 
     expect(issueRecords).toHaveLength(1)
-    const issue = issueRecords[0]!
+    const issue = requireValue(issueRecords[0])
     expect(issue.summary).toBe(
       '独立测试阻断（attempt 1）：独立测试判定为阻断，但测试报告没有给出具体阻断项',
     )
@@ -906,14 +1005,16 @@ describe('advance pipeline self verification and dev clarification', () => {
     expect(statuses.at(-1)?.[1]).toBe('committed')
     expect(issueRecords).toEqual([])
   })
+})
 
+describe('advance pipeline self verification and dev clarification', () => {
   it('keeps an open issue on failed repair and fixes it on a later success', async () => {
-    latestOpenIssue = {
+    latestOpenIssue = requirementIssueStub({
       issueId: 'issue-open-1',
       attempt: 2,
       candidateSha256: '9'.repeat(64),
       evidence: { blocking: ['缺陷仍在'] },
-    } as never
+    })
     repairOutcome = { ok: false, reason: '没有可用改动' }
     const pipeline = makePipeline()
 
@@ -961,7 +1062,7 @@ describe('advance pipeline self verification and dev clarification', () => {
       { ok: false, state: 'unavailable', sessionId: 'session-model', detail: '工作区已删除' },
       {
         ok: true,
-        session: { sessionId: 'session-alt' } as never,
+        session: agentSessionStub({ sessionId: 'session-alt' }),
         sessionId: 'session-alt',
         workspace: root,
         baselineCommit: 'b'.repeat(40),
@@ -991,16 +1092,16 @@ describe('advance pipeline self verification and dev clarification', () => {
   })
 
   it('uses the bound requirement session without asking the orchestrator', async () => {
-    boundSession = {
+    boundSession = devSessionRecordStub({
       reqId: 'req-1',
       requirementVersion: 1,
       sessionId: 'session-bound',
       reason: '已绑定同一任务包',
       selectedBy: 'requirement-binding',
-    } as never
+    })
     acquireOutcome = {
       ok: true,
-      session: { sessionId: 'session-bound' } as never,
+      session: agentSessionStub({ sessionId: 'session-bound' }),
       sessionId: 'session-bound',
       workspace: root,
       baselineCommit: 'b'.repeat(40),
@@ -1037,24 +1138,7 @@ describe('advance pipeline self verification and dev clarification', () => {
   })
 
   it('finalizes a candidate and commits it through controlled integration', async () => {
-    const projectPath = join(root, 'project')
-    const workspace = join(root, 'workspace')
-    mkdirSync(projectPath, { recursive: true })
-    execFileSync('git', ['init', '-q'], { cwd: projectPath })
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: projectPath })
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: projectPath })
-    writeFileSync(join(projectPath, '.gitignore'), '.forgeloop/\n')
-    mkdirSync(join(projectPath, 'docs'), { recursive: true })
-    writeFileSync(join(projectPath, 'docs', 'a.md'), 'base\n')
-    execFileSync('git', ['add', '-A'], { cwd: projectPath })
-    execFileSync('git', ['commit', '-qm', 'base'], { cwd: projectPath })
-    const base = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: projectPath,
-      encoding: 'utf8',
-    }).trim()
-    execFileSync('git', ['clone', '-q', projectPath, workspace])
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: workspace })
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: workspace })
+    const { projectPath, workspace, base } = prepareIntegrationRepo()
 
     config = configWith({
       allowCodeCommit: true,

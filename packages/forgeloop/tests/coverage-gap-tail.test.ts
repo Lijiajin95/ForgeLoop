@@ -3,12 +3,13 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/index.js'
-import { type ForgeLoopConfig, type RawConfig } from '../src/config.js'
+import { type ForgeLoopConfig, type RawConfig, resolveConfig } from '../src/config.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
-import { SessionIntake } from '../src/session/intake.js'
+import { SessionIntake, type PreStepDecision } from '../src/session/intake.js'
 import type { WorkspaceIdentity } from '../src/runtime/workspace-tenants.js'
+import { asyncResult } from './support/runtime.js'
 
-const hostLogs = vi.hoisted(() => ({ lines: [] as string[] }))
+const hostLogs = vi.hoisted((): { lines: string[] } => ({ lines: [] }))
 
 vi.mock('../src/runtime/log.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/runtime/log.js')>()
@@ -69,8 +70,12 @@ function rawConfig(): RawConfig {
   }
 }
 
+function isCleanup(value: unknown): value is Cleanup {
+  return typeof value === 'function'
+}
+
 function trackCleanup(cleanup: unknown): void {
-  if (typeof cleanup === 'function') cleanups.push(cleanup as Cleanup)
+  if (isCleanup(cleanup)) cleanups.push(cleanup)
 }
 
 function hostEffect(callback: () => unknown): () => void {
@@ -88,7 +93,8 @@ function singleProjectHost(): AnyRecord {
 function workspaceHost(workspaces: readonly WorkspaceIdentity[]): AnyRecord {
   const registry = {
     list: () => [...workspaces],
-    resolveByPath: async (path: string) => workspaces.find((item) => item.path === path),
+    resolveByPath: (path: string) =>
+      asyncResult(() => workspaces.find((item) => item.path === path)),
   }
   const inject: Inject = (dependencies, callback) => {
     if (dependencies.includes('agents')) {
@@ -98,7 +104,9 @@ function workspaceHost(workspaces: readonly WorkspaceIdentity[]): AnyRecord {
       return
     }
     if (dependencies.includes('agentPresets')) {
-      callback({ agentPresets: { register: async () => async () => undefined } })
+      callback({
+        agentPresets: { register: () => asyncResult(() => () => asyncResult(() => undefined)) },
+      })
     }
   }
   return {
@@ -154,11 +162,13 @@ describe('plugin entry tail branches', () => {
   it('keeps the recovery link when the delayed tenant check rejects', async () => {
     let calls = 0
     const recovery = vi.spyOn(ForgeLoopRuntime.prototype, 'recoverInterruptedSubagentAnalyses')
-    recovery.mockImplementation(async () => {
-      calls += 1
-      if (calls === 1) return []
-      throw new Error('租户恢复失败')
-    })
+    recovery.mockImplementation(() =>
+      asyncResult(() => {
+        calls += 1
+        if (calls === 1) return []
+        throw new Error('租户恢复失败')
+      }),
+    )
     apply(workspaceHost([workspace('a')]), rawConfig(), FAST_MODE)
 
     await waitFor(() => calls >= 2)
@@ -168,7 +178,17 @@ describe('plugin entry tail branches', () => {
 })
 
 function intakeConfig(): ForgeLoopConfig {
-  return { owner: 'owner' } as ForgeLoopConfig
+  return resolveConfig(
+    {
+      project: 'tail',
+      projectPath: join(root, 'project'),
+      recordsRoot: join(root, 'records'),
+      owner: 'owner',
+      autoAdvance: false,
+      agent: { provider: 'fake', model: 'fake', timeoutSeconds: 10 },
+    },
+    root,
+  )
 }
 
 function intakeSession(): AnyRecord {
@@ -186,40 +206,53 @@ function humanMessage(text: string): AnyRecord {
 
 describe('session intake tail branches', () => {
   it('runs the default no-op logger when the session cannot record an event', async () => {
-    const runtime = {
-      pendingClarifications: () => [],
-    } as unknown as ForgeLoopRuntime
-    const intake = new SessionIntake({ runtime, config: intakeConfig() })
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const config = intakeConfig()
+    const runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    try {
+      const intake = new SessionIntake({ runtime, config })
+      const next = vi.fn(() =>
+        asyncResult<PreStepDecision>(() => ({ kind: 'enter', messages: [] })),
+      )
 
-    const decision = await intake.handlePreStep(
-      {
-        agent: { session: intakeSession() },
-        messages: [humanMessage('新需求：   ')],
-        turn: 1,
-      },
-      next,
-    )
+      const decision = await intake.handlePreStep(
+        {
+          agent: { session: intakeSession() },
+          messages: [humanMessage('新需求：   ')],
+          turn: 1,
+        },
+        next,
+      )
 
-    expect(decision).toEqual({ kind: 'reject' })
-    expect(next).not.toHaveBeenCalled()
+      expect(decision).toEqual({ kind: 'reject' })
+      expect(next).not.toHaveBeenCalled()
+    } finally {
+      runtime.close()
+    }
   })
 
   it('swallows a rejected startup recovery before taking over the step', async () => {
-    const runtime = {
-      pendingClarifications: () => [],
-      recoverInterruptedSubagentAnalyses: () => Promise.reject(new Error('恢复失败')),
-    } as unknown as ForgeLoopRuntime
-    const intake = new SessionIntake({ runtime, config: intakeConfig() })
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const config = intakeConfig()
+    const runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    const recovery = vi
+      .spyOn(runtime, 'recoverInterruptedSubagentAnalyses')
+      .mockRejectedValue(new Error('恢复失败'))
+    try {
+      const intake = new SessionIntake({ runtime, config })
+      const next = vi.fn(() =>
+        asyncResult<PreStepDecision>(() => ({ kind: 'enter', messages: [] })),
+      )
 
-    const decision = await intake.handlePreStep(
-      { agent: { session: intakeSession() }, messages: [], turn: 2 },
-      next,
-    )
-    await new Promise((done) => setTimeout(done, 20))
+      const decision = await intake.handlePreStep(
+        { agent: { session: intakeSession() }, messages: [], turn: 2 },
+        next,
+      )
+      await new Promise((done) => setTimeout(done, 20))
 
-    expect(decision).toEqual({ kind: 'reject' })
-    expect(next).not.toHaveBeenCalled()
+      expect(recovery).toHaveBeenCalled()
+      expect(decision).toEqual({ kind: 'reject' })
+      expect(next).not.toHaveBeenCalled()
+    } finally {
+      runtime.close()
+    }
   })
 })

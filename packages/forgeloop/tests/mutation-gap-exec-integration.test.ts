@@ -14,6 +14,7 @@ import type { AgentRunResult, AgentSession, AgentTurnRequest } from '../src/runt
 import type { Requirement } from '../src/domain/requirement.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import type { TestRunRequest, TestRunResult } from '../src/runtime/formal-test.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-05T10:00:00.000Z'
 const REQ_ID = 'req-exec-integration-gap'
@@ -53,7 +54,8 @@ function newRepo(dir: string): Repository {
 
 afterEach(() => {
   for (const repo of repos.splice(0)) repo.close()
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function git(cwd: string, args: readonly string[]): string {
@@ -64,18 +66,20 @@ function gitOutput(cwd: string, args: readonly string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' })
 }
 
-async function initRepo(dir: string, files: Record<string, string>): Promise<string> {
-  mkdirSync(dir, { recursive: true })
-  await git(dir, ['init', '-q'])
-  await git(dir, ['config', 'user.email', 'test@example.com'])
-  await git(dir, ['config', 'user.name', 'Test'])
-  for (const [name, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(dir, name)), { recursive: true })
-    writeFileSync(join(dir, name), content)
-  }
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'base'])
-  return await git(dir, ['rev-parse', 'HEAD'])
+function initRepo(dir: string, files: Record<string, string>): Promise<string> {
+  return asyncResult(() => {
+    mkdirSync(dir, { recursive: true })
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true })
+      writeFileSync(join(dir, name), content)
+    }
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return git(dir, ['rev-parse', 'HEAD'])
+  })
 }
 
 async function makeProject(): Promise<{ dir: string; baseline: string }> {
@@ -121,7 +125,7 @@ function executionDev(
     existingPackages: () => [],
     ctx: {},
     authorizedPlan: (plan) => plan,
-    applyDiffFile: async () => ({ ok: true, detail: '' }),
+    applyDiffFile: () => asyncResult(() => ({ ok: true, detail: '' })),
     ...overrides,
   })
 }
@@ -153,7 +157,7 @@ function makePlan(tasks: readonly PlannedTask[], planVersion = 1): TaskPlan {
 }
 
 /** 在独立克隆里构造相对项目基线的候选 diff；不依赖网络或远端仓库。 */
-async function candidateFor(
+function candidateFor(
   project: string,
   files: Record<string, string> = { 'docs/a.md': 'change\n' },
 ): Promise<{
@@ -161,21 +165,23 @@ async function candidateFor(
   baseline: string
   diffSha256: string
 }> {
-  const baseline = await git(project, ['rev-parse', 'HEAD'])
-  const work = tempDir('forgeloop-gap-candidate-')
-  execFileSync('git', ['clone', '-q', project, '.'], { cwd: work, encoding: 'utf8' })
-  await git(work, ['config', 'user.email', 'test@example.com'])
-  await git(work, ['config', 'user.name', 'Test'])
-  for (const [name, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(work, name)), { recursive: true })
-    writeFileSync(join(work, name), content)
-  }
-  await git(work, ['add', '-A'])
-  await git(work, ['commit', '-qm', 'candidate'])
-  const diff = gitOutput(work, ['diff', `${baseline}..HEAD`, '--binary'])
-  const diffPath = join(tempDir('forgeloop-gap-artifacts-'), 'candidate.diff')
-  writeFileSync(diffPath, diff)
-  return { diffPath, baseline, diffSha256: sha256OfText(diff) }
+  return asyncResult(() => {
+    const baseline = git(project, ['rev-parse', 'HEAD'])
+    const work = tempDir('forgeloop-gap-candidate-')
+    execFileSync('git', ['clone', '-q', project, '.'], { cwd: work, encoding: 'utf8' })
+    git(work, ['config', 'user.email', 'test@example.com'])
+    git(work, ['config', 'user.name', 'Test'])
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(work, name)), { recursive: true })
+      writeFileSync(join(work, name), content)
+    }
+    git(work, ['add', '-A'])
+    git(work, ['commit', '-qm', 'candidate'])
+    const diff = gitOutput(work, ['diff', `${baseline}..HEAD`, '--binary'])
+    const diffPath = join(tempDir('forgeloop-gap-artifacts-'), 'candidate.diff')
+    writeFileSync(diffPath, diff)
+    return { diffPath, baseline, diffSha256: sha256OfText(diff) }
+  })
 }
 
 function applyGitDiff(target: string, diffPath: string): { ok: boolean; detail: string } {
@@ -191,9 +197,9 @@ function recordArtifact(
   repo: Repository,
   plan: TaskPlan,
   task: PlannedTask,
-  candidatePath: string,
-  options: { baselineCommit: string; withEvidence: boolean },
+  options: { baselineCommit: string; withEvidence: boolean; candidatePath: string },
 ): void {
+  const candidatePath = options.candidatePath
   repo.recordTaskArtifact({
     requirementId: plan.requirementId,
     planVersion: plan.planVersion,
@@ -231,11 +237,15 @@ function scriptedSession(
   return {
     sessionId: 'session-dev',
     calls,
-    async send(turn) {
-      calls.push(turn)
-      return handler(turn, calls.length - 1)
+    send(turn) {
+      return asyncResult(() => {
+        calls.push(turn)
+        return handler(turn, calls.length - 1)
+      })
     },
-    async close() {},
+    close() {
+      return asyncResult(() => {})
+    },
   }
 }
 
@@ -271,25 +281,26 @@ function formalTestScript(steps: readonly Partial<TestRunResult>[]): {
 } {
   const calls: TestRunRequest[] = []
   const results: TestRunResult[] = []
-  const run = async (request: TestRunRequest): Promise<TestRunResult> => {
-    calls.push(request)
-    const step = steps[Math.min(calls.length - 1, steps.length - 1)] ?? {}
-    const log = `fake formal test\n${step.output ?? ''}\n`
-    mkdirSync(dirname(request.logPath), { recursive: true })
-    writeFileSync(request.logPath, log, 'utf8')
-    const result: TestRunResult = {
-      exitCode: 0,
-      timedOut: false,
-      aborted: false,
-      logPath: request.logPath,
-      logSha256: sha256OfText(log),
-      durationMs: 5,
-      output: '',
-      ...step,
-    }
-    results.push(result)
-    return result
-  }
+  const run = (request: TestRunRequest): Promise<TestRunResult> =>
+    asyncResult(() => {
+      calls.push(request)
+      const step = steps[Math.min(calls.length - 1, steps.length - 1)] ?? {}
+      const log = `fake formal test\n${step.output ?? ''}\n`
+      mkdirSync(dirname(request.logPath), { recursive: true })
+      writeFileSync(request.logPath, log, 'utf8')
+      const result: TestRunResult = {
+        exitCode: 0,
+        timedOut: false,
+        aborted: false,
+        logPath: request.logPath,
+        logSha256: sha256OfText(log),
+        durationMs: 5,
+        output: '',
+        ...step,
+      }
+      results.push(result)
+      return result
+    })
   return Object.assign(run, { calls, results })
 }
 
@@ -365,20 +376,19 @@ interface CandidateFixture {
 }
 
 async function integrate(
-  projectPath: string,
+  target: { readonly projectPath: string; readonly evidence: string },
   candidate: CandidateFixture,
-  evidence: string,
   checkCommand: readonly string[],
   commitMessage = 'feat: test candidate',
 ) {
   return await integrateCandidate({
-    projectPath,
+    projectPath: target.projectPath,
     candidateDiffPath: candidate.diffPath,
     candidateBaseline: candidate.baseline,
     expectedDiffSha256: candidate.diffSha256,
     checkCommand,
     commitMessage,
-    evidenceDir: evidence,
+    evidenceDir: target.evidence,
     timeoutMs: 30_000,
   })
 }
@@ -401,12 +411,12 @@ describe('execution-dev workspace preparation', () => {
     expect(prepared.baselineCommit).toBe(baseline)
     expect(prepared.snapshotCommit).toMatch(/^[0-9a-f]{40}$/)
     expect(prepared.snapshotCommit).not.toBe(baseline)
-    expect(await git(workspace, ['rev-parse', 'HEAD'])).toBe(prepared.snapshotCommit)
+    expect(git(workspace, ['rev-parse', 'HEAD'])).toBe(prepared.snapshotCommit)
     expect(readFileSync(join(workspace, 'README.md'), 'utf8')).toBe('base\n')
     expect(readFileSync(join(workspace, 'notes.md'), 'utf8')).toBe('untracked work\n')
     expect(existsSync(join(workspace, 'ignored/secret.txt'))).toBe(false)
-    expect(await git(workspace, ['log', '--pretty=%s'])).toBe('forgeloop baseline snapshot')
-    expect(await git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
+    expect(git(workspace, ['log', '--pretty=%s'])).toBe('forgeloop baseline snapshot')
+    expect(git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
   })
 
   it('refreshes the same workspace path onto a newer project baseline and drops stale files', async () => {
@@ -421,9 +431,9 @@ describe('execution-dev workspace preparation', () => {
 
     writeFileSync(join(project, 'README.md'), 'base v2\n')
     writeFileSync(join(project, 'new.txt'), 'new file\n')
-    await git(project, ['add', '-A'])
-    await git(project, ['commit', '-qm', 'second'])
-    const secondBaseline = await git(project, ['rev-parse', 'HEAD'])
+    git(project, ['add', '-A'])
+    git(project, ['commit', '-qm', 'second'])
+    const secondBaseline = git(project, ['rev-parse', 'HEAD'])
 
     const second = await dev.prepareDevWorkspace(workspace)
 
@@ -434,8 +444,8 @@ describe('execution-dev workspace preparation', () => {
     expect(readFileSync(join(workspace, 'README.md'), 'utf8')).toBe('base v2\n')
     expect(readFileSync(join(workspace, 'new.txt'), 'utf8')).toBe('new file\n')
     expect(existsSync(join(workspace, 'stale.txt'))).toBe(false)
-    expect(await git(workspace, ['rev-list', '--count', 'HEAD'])).toBe('1')
-    expect(await git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
+    expect(git(workspace, ['rev-list', '--count', 'HEAD'])).toBe('1')
+    expect(git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
   })
 
   it('reports a missing workspace, a clean snapshot, and tracked and untracked dirt', async () => {
@@ -469,7 +479,7 @@ describe('execution-dev workspace preparation', () => {
       head: prepared.snapshotCommit,
     })
 
-    await git(workspace, ['checkout', '--', 'README.md'])
+    git(workspace, ['checkout', '--', 'README.md'])
     mkdirSync(join(workspace, 'nested'), { recursive: true })
     writeFileSync(join(workspace, 'nested/new.txt'), 'new\n')
     expect(await dev.workspaceStatus(workspace)).toEqual({
@@ -488,10 +498,11 @@ describe('execution-dev delivered artifact restore', () => {
     const repo = newRepo(root)
     const calls: Array<{ workspace: string; diffPath: string; label: string; suffix: string }> = []
     const dev = executionDev(configFor(root, project), repo, {
-      applyDiffFile: async (workspace, diffPath, label, suffix) => {
-        calls.push({ workspace, diffPath, label, suffix })
-        return applyGitDiff(workspace, diffPath)
-      },
+      applyDiffFile: (workspace, diffPath, label, suffix) =>
+        asyncResult(() => {
+          calls.push({ workspace, diffPath, label, suffix })
+          return applyGitDiff(workspace, diffPath)
+        }),
     })
     const workspace = join(root, 'workspace')
     const prepared = await dev.prepareDevWorkspace(workspace)
@@ -500,13 +511,15 @@ describe('execution-dev delivered artifact restore', () => {
     const plan = makePlan([t2, t1])
     const first = await candidateFor(project, { 'src/a.ts': 'one\n' })
     const second = await candidateFor(project, { 'src/b.ts': 'two\n' })
-    recordArtifact(repo, plan, t1, first.diffPath, {
+    recordArtifact(repo, plan, t1, {
       baselineCommit: prepared.baselineCommit,
       withEvidence: true,
+      candidatePath: first.diffPath,
     })
-    recordArtifact(repo, plan, t2, second.diffPath, {
+    recordArtifact(repo, plan, t2, {
       baselineCommit: prepared.baselineCommit,
       withEvidence: true,
+      candidatePath: second.diffPath,
     })
 
     const restored = await dev.restoreDeliveredArtifacts(
@@ -522,10 +535,10 @@ describe('execution-dev delivered artifact restore', () => {
     expect(calls.map((call) => call.workspace)).toEqual([workspace, workspace])
     expect(readFileSync(join(workspace, 'src/a.ts'), 'utf8')).toBe('one\n')
     expect(readFileSync(join(workspace, 'src/b.ts'), 'utf8')).toBe('two\n')
-    expect(await git(workspace, ['log', '--reverse', '--pretty=%s'])).toBe(
+    expect(git(workspace, ['log', '--reverse', '--pretty=%s'])).toBe(
       ['forgeloop baseline snapshot', 'forgeloop: restore t1', 'forgeloop: restore t2'].join('\n'),
     )
-    expect(await git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
+    expect(git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
   })
 
   it('refuses a foreign baseline or missing evidence instead of splicing artifact files', async () => {
@@ -535,19 +548,21 @@ describe('execution-dev delivered artifact restore', () => {
     const repo = newRepo(root)
     const calls: string[] = []
     const dev = executionDev(configFor(root, project), repo, {
-      applyDiffFile: async (workspace, diffPath, label) => {
-        calls.push(label)
-        return applyGitDiff(workspace, diffPath)
-      },
+      applyDiffFile: (workspace, diffPath, label) =>
+        asyncResult(() => {
+          calls.push(label)
+          return applyGitDiff(workspace, diffPath)
+        }),
     })
     const workspace = join(root, 'workspace')
     const prepared = await dev.prepareDevWorkspace(workspace)
     const task = makeTask()
     const candidate = await candidateFor(project, { 'src/a.ts': 'one\n' })
 
-    recordArtifact(repo, makePlan([task], 1), task, candidate.diffPath, {
+    recordArtifact(repo, makePlan([task], 1), task, {
       baselineCommit: 'f'.repeat(40),
       withEvidence: true,
+      candidatePath: candidate.diffPath,
     })
     const foreign = await dev.restoreDeliveredArtifacts(
       REQ_ID,
@@ -561,9 +576,10 @@ describe('execution-dev delivered artifact restore', () => {
     })
 
     // 仓库的工件基线来自证据记录；证据缺失时工件基线为空，这里以空基线命中“缺证据”分支。
-    recordArtifact(repo, makePlan([task], 2), task, candidate.diffPath, {
+    recordArtifact(repo, makePlan([task], 2), task, {
       baselineCommit: '',
       withEvidence: false,
+      candidatePath: candidate.diffPath,
     })
     const noEvidence = await dev.restoreDeliveredArtifacts(
       REQ_ID,
@@ -573,9 +589,10 @@ describe('execution-dev delivered artifact restore', () => {
     )
     expect(noEvidence).toEqual({ ok: false, reason: '任务 t1 缺交付证据，不能恢复现场' })
 
-    recordArtifact(repo, makePlan([task], 3), task, join(root, 'removed.diff'), {
+    recordArtifact(repo, makePlan([task], 3), task, {
       baselineCommit: prepared.baselineCommit,
       withEvidence: true,
+      candidatePath: join(root, 'removed.diff'),
     })
     const missingFile = await dev.restoreDeliveredArtifacts(
       REQ_ID,
@@ -585,8 +602,8 @@ describe('execution-dev delivered artifact restore', () => {
     )
     expect(missingFile).toEqual({ ok: false, reason: '任务 t1 缺交付证据，不能恢复现场' })
     expect(calls).toEqual([])
-    expect(await git(workspace, ['rev-parse', 'HEAD'])).toBe(prepared.snapshotCommit)
-    expect(await git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
+    expect(git(workspace, ['rev-parse', 'HEAD'])).toBe(prepared.snapshotCommit)
+    expect(git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
   })
 
   it('reports a failed diff application and leaves the workspace untouched', async () => {
@@ -595,16 +612,17 @@ describe('execution-dev delivered artifact restore', () => {
     await initRepo(project, { 'README.md': 'base\n' })
     const repo = newRepo(root)
     const dev = executionDev(configFor(root, project), repo, {
-      applyDiffFile: async () => ({ ok: false, detail: 'patch does not apply' }),
+      applyDiffFile: () => asyncResult(() => ({ ok: false, detail: 'patch does not apply' })),
     })
     const workspace = join(root, 'workspace')
     const prepared = await dev.prepareDevWorkspace(workspace)
     const task = makeTask()
     const plan = makePlan([task])
     const candidate = await candidateFor(project, { 'src/a.ts': 'one\n' })
-    recordArtifact(repo, plan, task, candidate.diffPath, {
+    recordArtifact(repo, plan, task, {
       baselineCommit: prepared.baselineCommit,
       withEvidence: true,
+      candidatePath: candidate.diffPath,
     })
 
     const restored = await dev.restoreDeliveredArtifacts(
@@ -619,8 +637,8 @@ describe('execution-dev delivered artifact restore', () => {
       reason: '恢复任务 t1 的 diff 失败：patch does not apply',
     })
     expect(existsSync(join(workspace, 'src/a.ts'))).toBe(false)
-    expect(await git(workspace, ['rev-parse', 'HEAD'])).toBe(prepared.snapshotCommit)
-    expect(await git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
+    expect(git(workspace, ['rev-parse', 'HEAD'])).toBe(prepared.snapshotCommit)
+    expect(git(workspace, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe('')
   })
 })
 
@@ -735,7 +753,7 @@ describe('execution-dev task turns', () => {
     expect(artifact).not.toBeNull()
     expect(evidence).not.toBeNull()
     if (!artifact || !evidence) throw new Error('delivered task is missing its artifacts')
-    const projectHead = await git(fixture.project, ['rev-parse', 'HEAD'])
+    const projectHead = git(fixture.project, ['rev-parse', 'HEAD'])
     expect(artifact).toMatchObject({
       taskId: 't1',
       acceptance: '文件存在且自验通过',
@@ -756,10 +774,8 @@ describe('execution-dev task turns', () => {
       testLog: formalTest.calls[0]?.logPath,
     })
     expect(artifact.reviewSha256).toBe(sha256OfText(JSON.stringify(review)))
-    expect(await git(fixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('forgeloop: task t1')
-    expect(await git(fixture.workspace, ['status', '--porcelain', '--untracked-files=all'])).toBe(
-      '',
-    )
+    expect(git(fixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('forgeloop: task t1')
+    expect(git(fixture.workspace, ['status', '--porcelain', '--untracked-files=all'])).toBe('')
   })
 
   it('counts completed turns without file changes as failures and blocks when attempts are exhausted', async () => {
@@ -808,7 +824,7 @@ describe('execution-dev task turns', () => {
     expect(session.calls[1]?.prompt).toContain('assertion failed: expected 1 got 2')
     expect(session.calls[1]?.prompt).toContain('请在同一工作区修复后继续。')
     expect(readFileSync(join(fixture.workspace, 'src/a.ts'), 'utf8')).toBe('fixed\n')
-    expect(await git(fixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('forgeloop: task t1')
+    expect(git(fixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('forgeloop: task t1')
   })
 
   it('retries when the formal test removes the only file change before capture', async () => {
@@ -841,7 +857,7 @@ describe('execution-dev task turns', () => {
       '上一次研发没有产生任何文件改动。请真正实现任务目标。',
     )
     expect(readFileSync(join(fixture.workspace, 'src/a.ts'), 'utf8')).toBe('attempt 2\n')
-    expect(await git(fixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('forgeloop: task t1')
+    expect(git(fixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('forgeloop: task t1')
     expect(fixture.repo.taskRuns(REQ_ID, 1)[0]).toMatchObject({ state: 'delivered' })
   })
 
@@ -865,10 +881,10 @@ describe('execution-dev task turns', () => {
       state: 'blocked',
       reason: '研发自验被停止：现场保留，可继续执行',
     })
-    expect(await git(abortedFixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('base')
-    expect(
-      await git(abortedFixture.workspace, ['status', '--porcelain', '--untracked-files=all']),
-    ).toBe('?? src/a.ts')
+    expect(git(abortedFixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('base')
+    expect(git(abortedFixture.workspace, ['status', '--porcelain', '--untracked-files=all'])).toBe(
+      '?? src/a.ts',
+    )
 
     const timedFixture = await developFixture({
       formalTestTimeoutSeconds: 30,
@@ -888,7 +904,7 @@ describe('execution-dev task turns', () => {
       state: 'blocked',
       reason: timeoutReason,
     })
-    expect(await git(timedFixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('base')
+    expect(git(timedFixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('base')
   })
 })
 
@@ -898,7 +914,7 @@ describe('candidate integration failure branches', () => {
     const candidate = await candidateFor(project.dir)
     const evidence = tempDir('forgeloop-gap-integration-evidence-')
 
-    const result = await integrate(project.dir, candidate, evidence, [])
+    const result = await integrate({ projectPath: project.dir, evidence }, candidate, [])
 
     expect(result.ok).toBe(false)
     expect(result.checkPassed).toBe(false)
@@ -908,10 +924,10 @@ describe('candidate integration failure branches', () => {
     const log = readFileSync(result.checkLogPath, 'utf8')
     expect(log).toContain('未配置提交检查命令')
     expect(result.checkSha256).toBe(sha256OfText(log))
-    expect(await git(project.dir, ['show', '--name-only', '--pretty=format:', 'HEAD'])).not.toBe(
+    expect(git(project.dir, ['show', '--name-only', '--pretty=format:', 'HEAD'])).not.toBe(
       'docs/a.md',
     )
-    expect(await git(project.dir, ['status', '--porcelain', '--untracked-files=all'])).toBe('')
+    expect(git(project.dir, ['status', '--porcelain', '--untracked-files=all'])).toBe('')
     expect(existsSync(join(evidence, 'check-worktree'))).toBe(false)
     expect(existsSync(join(project.dir, '.git', 'forgeloop-commit.lock'))).toBe(false)
   })
@@ -921,9 +937,9 @@ describe('candidate integration failure branches', () => {
     const candidate = await candidateFor(project.dir)
     const evidence = tempDir('forgeloop-gap-integration-evidence-')
     const check = [process.execPath, '-e', 'process.exit(1)']
-    const headBefore = await git(project.dir, ['rev-parse', 'HEAD'])
+    const headBefore = git(project.dir, ['rev-parse', 'HEAD'])
 
-    const result = await integrate(project.dir, candidate, evidence, check)
+    const result = await integrate({ projectPath: project.dir, evidence }, candidate, check)
 
     expect(result.ok).toBe(false)
     expect(result.checkPassed).toBe(false)
@@ -934,8 +950,8 @@ describe('candidate integration failure branches', () => {
     const log = readFileSync(result.checkLogPath, 'utf8')
     expect(log.startsWith(`${JSON.stringify(check)}\nexit_code: 1\n`)).toBe(true)
     expect(result.checkSha256).toBe(sha256OfText(log))
-    expect(await git(project.dir, ['rev-parse', 'HEAD'])).toBe(headBefore)
-    expect(await git(project.dir, ['status', '--porcelain'])).toBe('')
+    expect(git(project.dir, ['rev-parse', 'HEAD'])).toBe(headBefore)
+    expect(git(project.dir, ['status', '--porcelain'])).toBe('')
     expect(existsSync(join(evidence, 'check-worktree'))).toBe(false)
     expect(existsSync(join(project.dir, '.git', 'forgeloop-commit.lock'))).toBe(false)
   })
@@ -948,7 +964,7 @@ describe('candidate integration failure branches', () => {
     const headBefore = candidate.baseline
     const changedMessage = '检查期间项目工作树、暂存区或 HEAD 发生变化；保留双方现场，未提交'
 
-    const headResult = await integrate(project.dir, candidate, evidence, [
+    const headResult = await integrate({ projectPath: project.dir, evidence }, candidate, [
       process.execPath,
       '-e',
       headScript,
@@ -959,7 +975,7 @@ describe('candidate integration failure branches', () => {
     expect(headResult.commitSha).toBe('')
     expect(headResult.files).toEqual([])
     expect(headResult.detail).toBe(changedMessage)
-    expect(await git(project.dir, ['rev-parse', 'HEAD'])).not.toBe(headBefore)
+    expect(git(project.dir, ['rev-parse', 'HEAD'])).not.toBe(headBefore)
     expect(existsSync(join(project.dir, 'docs/a.md'))).toBe(false)
     const headLog = readFileSync(headResult.checkLogPath, 'utf8')
     expect(headLog).toContain('exit_code: 0')
@@ -974,17 +990,17 @@ describe('candidate integration failure branches', () => {
     const untrackedPath = join(other.dir, 'concurrent.txt')
     const untrackedScript = `require('node:fs').writeFileSync(${JSON.stringify(untrackedPath)}, 'work\\n')`
 
-    const dirtyResult = await integrate(other.dir, otherCandidate, otherEvidence, [
-      process.execPath,
-      '-e',
-      untrackedScript,
-    ])
+    const dirtyResult = await integrate(
+      { projectPath: other.dir, evidence: otherEvidence },
+      otherCandidate,
+      [process.execPath, '-e', untrackedScript],
+    )
 
     expect(dirtyResult.ok).toBe(false)
     expect(dirtyResult.checkPassed).toBe(true)
     expect(dirtyResult.detail).toBe(changedMessage)
-    expect(await git(other.dir, ['rev-parse', 'HEAD'])).toBe(otherCandidate.baseline)
-    expect(await git(other.dir, ['status', '--porcelain', '--untracked-files=all'])).toBe(
+    expect(git(other.dir, ['rev-parse', 'HEAD'])).toBe(otherCandidate.baseline)
+    expect(git(other.dir, ['status', '--porcelain', '--untracked-files=all'])).toBe(
       '?? concurrent.txt',
     )
     expect(readFileSync(untrackedPath, 'utf8')).toBe('work\n')
@@ -1000,9 +1016,9 @@ describe('candidate integration failure branches', () => {
     writeFileSync(join(project.dir, '.git/info/exclude'), 'docs/a.md\n', { flag: 'a' })
     mkdirSync(join(project.dir, 'docs'), { recursive: true })
     writeFileSync(join(project.dir, 'docs/a.md'), 'other work\n')
-    expect(await git(project.dir, ['status', '--porcelain', '--untracked-files=all'])).toBe('')
+    expect(git(project.dir, ['status', '--porcelain', '--untracked-files=all'])).toBe('')
 
-    const result = await integrate(project.dir, candidate, evidence, [
+    const result = await integrate({ projectPath: project.dir, evidence }, candidate, [
       'node',
       '-e',
       'process.exit(0)',
@@ -1014,7 +1030,7 @@ describe('candidate integration failure branches', () => {
     expect(result.files).toEqual([])
     expect(result.detail.startsWith('提交前候选无法干净应用：')).toBe(true)
     expect(result.detail).toContain('docs/a.md')
-    expect(await git(project.dir, ['rev-parse', 'HEAD'])).toBe(candidate.baseline)
+    expect(git(project.dir, ['rev-parse', 'HEAD'])).toBe(candidate.baseline)
     expect(readFileSync(join(project.dir, 'docs/a.md'), 'utf8')).toBe('other work\n')
     expect(result.checkSha256).toBe(sha256OfText(readFileSync(result.checkLogPath, 'utf8')))
     expect(existsSync(join(evidence, 'check-worktree'))).toBe(false)
@@ -1025,10 +1041,10 @@ describe('candidate integration failure branches', () => {
     const project = await makeProject()
     const candidate = await candidateFor(project.dir)
     const evidence = tempDir('forgeloop-gap-integration-evidence-')
-    await git(project.dir, ['config', 'diff.noprefix', 'true'])
-    const headBefore = await git(project.dir, ['rev-parse', 'HEAD'])
+    git(project.dir, ['config', 'diff.noprefix', 'true'])
+    const headBefore = git(project.dir, ['rev-parse', 'HEAD'])
 
-    const result = await integrate(project.dir, candidate, evidence, [
+    const result = await integrate({ projectPath: project.dir, evidence }, candidate, [
       'node',
       '-e',
       'process.exit(0)',
@@ -1039,8 +1055,8 @@ describe('candidate integration failure branches', () => {
     expect(result.files).toEqual(['docs/a.md'])
     expect(result.commitSha).toBe('')
     expect(result.detail).toBe('暂存内容与获准候选不一致；已撤销本次暂存，未提交')
-    expect(await git(project.dir, ['rev-parse', 'HEAD'])).toBe(headBefore)
-    expect(await git(project.dir, ['diff', '--cached', '--name-only'])).toBe('')
+    expect(git(project.dir, ['rev-parse', 'HEAD'])).toBe(headBefore)
+    expect(git(project.dir, ['diff', '--cached', '--name-only'])).toBe('')
     expect(existsSync(join(project.dir, 'docs/a.md'))).toBe(false)
     expect(result.checkSha256).toBe(sha256OfText(readFileSync(result.checkLogPath, 'utf8')))
     expect(existsSync(join(project.dir, '.git', 'forgeloop-commit.lock'))).toBe(false)
@@ -1058,9 +1074,9 @@ describe('candidate integration failure branches', () => {
       `#!/bin/sh\nprintf '%s' "\${PRE_COMMIT_ALLOW_NO_CONFIG-}" > "${envFile}"\nexit 1\n`,
       { mode: 0o755 },
     )
-    const headBefore = await git(project.dir, ['rev-parse', 'HEAD'])
+    const headBefore = git(project.dir, ['rev-parse', 'HEAD'])
 
-    const result = await integrate(project.dir, candidate, evidence, [
+    const result = await integrate({ projectPath: project.dir, evidence }, candidate, [
       'node',
       '-e',
       'process.exit(0)',
@@ -1071,8 +1087,8 @@ describe('candidate integration failure branches', () => {
     expect(result.files).toEqual(['docs/a.md'])
     expect(result.commitSha).toBe('')
     expect(result.detail.startsWith('创建提交失败：')).toBe(true)
-    expect(await git(project.dir, ['rev-parse', 'HEAD'])).toBe(headBefore)
-    expect(await git(project.dir, ['status', '--porcelain', '--untracked-files=all'])).toBe('')
+    expect(git(project.dir, ['rev-parse', 'HEAD'])).toBe(headBefore)
+    expect(git(project.dir, ['status', '--porcelain', '--untracked-files=all'])).toBe('')
     expect(existsSync(join(project.dir, 'docs/a.md'))).toBe(false)
     expect(result.checkSha256).toBe(sha256OfText(readFileSync(result.checkLogPath, 'utf8')))
     expect(existsSync(join(evidence, 'check-worktree'))).toBe(false)
@@ -1095,16 +1111,16 @@ describe('candidate integration failure branches', () => {
       { mode: 0o755 },
     )
 
-    const configured = await integrate(configuredDir, configuredCandidate, configuredEvidence, [
-      'node',
-      '-e',
-      'process.exit(0)',
-    ])
+    const configured = await integrate(
+      { projectPath: configuredDir, evidence: configuredEvidence },
+      configuredCandidate,
+      ['node', '-e', 'process.exit(0)'],
+    )
 
     expect(configured.ok).toBe(true)
     expect(configured.checkPassed).toBe(true)
     expect(readFileSync(configuredEnv, 'utf8')).toBe('')
-    expect(await git(configuredDir, ['log', '-1', '--pretty=%s'])).toBe('feat: test candidate')
+    expect(git(configuredDir, ['log', '-1', '--pretty=%s'])).toBe('feat: test candidate')
     if (previousAllowNoConfig !== undefined) {
       process.env['PRE_COMMIT_ALLOW_NO_CONFIG'] = previousAllowNoConfig
     }
@@ -1116,7 +1132,7 @@ describe('candidate integration failure branches', () => {
     const evidence = tempDir('forgeloop-gap-integration-evidence-')
     writeFileSync(join(project.dir, 'README.md'), 'dirty\n')
 
-    const dirty = await integrate(project.dir, candidate, evidence, [
+    const dirty = await integrate({ projectPath: project.dir, evidence }, candidate, [
       'node',
       '-e',
       'process.exit(0)',
@@ -1133,13 +1149,13 @@ describe('candidate integration failure branches', () => {
     })
     expect(existsSync(join(project.dir, '.git', 'forgeloop-commit.lock'))).toBe(false)
 
-    await git(project.dir, ['checkout', '--', 'README.md'])
+    git(project.dir, ['checkout', '--', 'README.md'])
     writeFileSync(join(project.dir, 'extra.txt'), 'extra work\n')
-    await git(project.dir, ['add', 'extra.txt'])
-    await git(project.dir, ['commit', '-qm', 'concurrent work'])
-    const movedHead = await git(project.dir, ['rev-parse', 'HEAD'])
+    git(project.dir, ['add', 'extra.txt'])
+    git(project.dir, ['commit', '-qm', 'concurrent work'])
+    const movedHead = git(project.dir, ['rev-parse', 'HEAD'])
 
-    const moved = await integrate(project.dir, candidate, evidence, [
+    const moved = await integrate({ projectPath: project.dir, evidence }, candidate, [
       'node',
       '-e',
       'process.exit(0)',

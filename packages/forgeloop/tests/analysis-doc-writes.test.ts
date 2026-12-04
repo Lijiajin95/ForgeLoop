@@ -16,10 +16,12 @@ import { BUSINESS_CONTEXT_DOC } from '../src/domain/analysis.js'
 import { readProjectDoc, writeProjectDoc } from '../src/runtime/project-docs.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { arrayFieldOf, asyncResult, stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function tempRoot(prefix: string): string {
@@ -30,16 +32,18 @@ function tempRoot(prefix: string): string {
 
 function makeRuntime(root: string, text: string, businessContextDoc?: string): ForgeLoopRuntime {
   const runner: AgentLike = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      return {
-        status: 'completed',
-        text: withPromptRequirementSource(request.prompt, text),
-        sessionId: 'session-product',
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        return {
+          status: 'completed',
+          text: withPromptRequirementSource(request.prompt, text),
+          sessionId: 'session-product',
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   const config = resolveConfig(
@@ -49,7 +53,7 @@ function makeRuntime(root: string, text: string, businessContextDoc?: string): F
       recordsRoot: join(root, '.forgeloop'),
       owner: 'owner',
       agent: { provider: 'fake', model: 'fake-model', timeoutSeconds: 30 },
-      ...(businessContextDoc ? { businessContextDoc } : {}),
+      ...(businessContextDoc === undefined ? {} : { businessContextDoc }),
     },
     root,
   )
@@ -59,7 +63,7 @@ function makeRuntime(root: string, text: string, businessContextDoc?: string): F
 function submit(runtime: ForgeLoopRuntime, text = '门店订单列表支持按状态筛选'): string {
   const submitted = runtime.submit({ text, by: 'owner', source: 'test:source', analyze: false })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 const CONTEXT = '# 业务背景\n\n行业：本地生活服务；业务目标：门店订单处理。\n'
@@ -204,7 +208,7 @@ describe('business context drafts', () => {
     ])
     const detail = runtime.requirementDetail(reqId)
     expect(detail.ok).toBe(true)
-    expect((detail.data as { businessContext: unknown[] }).businessContext).toHaveLength(1)
+    expect(arrayFieldOf(detail.data, 'businessContext')).toHaveLength(1)
     runtime.close()
   })
 

@@ -13,10 +13,13 @@ import {
 } from '../src/domain/installable-delivery.js'
 import { sha256OfText } from '../src/domain/delivery.js'
 import { asRecord } from '../src/domain/json.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function projectRoot(): string {
@@ -32,16 +35,18 @@ const PACKAGE = sha256OfText('package')
 const COMMIT_SHA = 'c0ffee1'.padEnd(40, '0')
 
 const runner: AgentLike = {
-  async run(request) {
-    return {
-      status: 'completed',
-      text: '',
-      sessionId: 'delivery-test',
-      reason: '',
-      transcriptPath: request.transcriptPath,
-      durationMs: 1,
-      toolCalls: [],
-    }
+  run(request) {
+    return asyncResult(() => {
+      return {
+        status: 'completed',
+        text: '',
+        sessionId: 'delivery-test',
+        reason: '',
+        transcriptPath: request.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+      }
+    })
   },
 }
 
@@ -219,19 +224,19 @@ describe('installable delivery verdict', () => {
     expect(
       evaluateInstallableDelivery({
         ...complete,
-        verification: { ...complete.verification!, verdict: 'block' },
+        verification: { ...requireValue(complete.verification), verdict: 'block' },
       }).mismatches,
     ).toContain('独立测试未通过')
     expect(
       evaluateInstallableDelivery({
         ...complete,
-        businessReview: { ...complete.businessReview!, verdict: 'block' },
+        businessReview: { ...requireValue(complete.businessReview), verdict: 'block' },
       }).mismatches,
     ).toContain('业务验收未通过')
     expect(
       evaluateInstallableDelivery({
         ...complete,
-        trial: { ...complete.trial!, artifactSha256: sha256OfText('other') },
+        trial: { ...requireValue(complete.trial), artifactSha256: sha256OfText('other') },
       }).mismatches,
     ).toContain('交付包与试装包摘要不一致')
     expect(

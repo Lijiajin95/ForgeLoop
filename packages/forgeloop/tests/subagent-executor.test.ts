@@ -5,13 +5,12 @@ import {
   type SubagentRunRequest,
 } from '../src/runtime/subagent-executor.js'
 import { ParentSessionError, resolveParentAgent } from '../src/runtime/parent-session.js'
+import { asyncResult, isRecord, requireValue } from './support/runtime.js'
 
 type AnyRecord = Record<string, unknown>
 
 function asRecordLocal(value: unknown): AnyRecord | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as AnyRecord)
-    : undefined
+  return isRecord(value) ? value : undefined
 }
 
 interface FakeActivation {
@@ -39,7 +38,7 @@ function fakeCtx(options: {
   const parent = options.liveParent
   const services: Record<string, unknown> = {
     agents: {
-      get: (id: string) => (parent && (parent as AnyRecord)['id'] === id ? parent : undefined),
+      get: (id: string) => (isRecord(parent) && parent['id'] === id ? parent : undefined),
       ...(options.resume
         ? {
             resume: async (input: AnyRecord) => {
@@ -51,36 +50,39 @@ function fakeCtx(options: {
         : {}),
     },
     subagents: {
-      startActivation: async (spec: AnyRecord) => {
-        starts.push(spec)
-        const activation = options.activation?.(spec) ?? {
-          childId: String(spec['childId']),
-          messageId: 'msg-1',
-          name: 'agent-1',
-          result: Promise.resolve({
-            output: [{ type: 'text', text: '{"ok":true}' }],
-            stopReason: 'completed',
-          }),
-          dispose: async () => {
-            disposed += 1
-          },
-        }
-        return activation
-      },
+      startActivation: (spec: AnyRecord) =>
+        asyncResult(() => {
+          starts.push(spec)
+          const activation = options.activation?.(spec) ?? {
+            childId: String(spec['childId']),
+            messageId: 'msg-1',
+            name: 'agent-1',
+            result: Promise.resolve({
+              output: [{ type: 'text', text: '{"ok":true}' }],
+              stopReason: 'completed',
+            }),
+            dispose: () =>
+              asyncResult(() => {
+                disposed += 1
+              }),
+          }
+          return activation
+        }),
     },
     agentPresets: {
-      mount: async () => undefined,
-      resolve: async (id: string) => ({ id }),
+      mount: () => asyncResult(() => undefined),
+      resolve: (id: string) => asyncResult(() => ({ id })),
       presetForSession: () => 'forgeloop',
     },
     sessionQuery: {
-      observeSession: async (sessionId: string) => {
-        if (options.observation) return options.observation(sessionId)
-        return {
-          header: { id: sessionId },
-          events: [{ type: 'turn/end', data: { reason: { kind: 'completed' } } }],
-        }
-      },
+      observeSession: (sessionId: string) =>
+        asyncResult(() => {
+          if (options.observation) return options.observation(sessionId)
+          return {
+            header: { id: sessionId },
+            events: [{ type: 'turn/end', data: { reason: { kind: 'completed' } } }],
+          }
+        }),
     },
   }
   const ctx: AnyRecord = {
@@ -138,17 +140,20 @@ describe('parent agent resolution', () => {
     const parent = { id: 'session-biz' }
     const disposals: string[] = []
     const fake = fakeCtx({
-      resume: async () => ({
-        agent: parent,
-        dispose: async () => {
-          disposals.push('parent')
-        },
-      }),
-      observation: async (sessionId) => ({
-        header: { id: sessionId },
-        projections: { values: { agentPreset: 'forgeloop' } },
-        events: [],
-      }),
+      resume: () =>
+        asyncResult(() => ({
+          agent: parent,
+          dispose: () =>
+            asyncResult(() => {
+              disposals.push('parent')
+            }),
+        })),
+      observation: (sessionId) =>
+        asyncResult(() => ({
+          header: { id: sessionId },
+          projections: { values: { agentPreset: 'forgeloop' } },
+          events: [],
+        })),
     })
     const resolved = await resolveParentAgent(fake.ctx, 'session-biz', new AbortController().signal)
     expect(resolved.agent).toBe(parent)
@@ -177,7 +182,7 @@ describe('DshSubagentExecutor', () => {
     const result = await executor.run(request())
 
     expect(fake.starts).toHaveLength(1)
-    const spec = fake.starts[0] as AnyRecord
+    const spec = requireValue(fake.starts[0])
     expect(spec['parent']).toBe(parent)
     expect(spec['provider']).toBe('spawn')
     expect(spec['delivery']).toBe('caller')
@@ -204,17 +209,20 @@ describe('DshSubagentExecutor', () => {
     const parent = { id: 'session-biz' }
     const disposals: string[] = []
     const fake = fakeCtx({
-      resume: async () => ({
-        agent: parent,
-        dispose: async () => {
-          disposals.push('parent')
-        },
-      }),
-      observation: async (sessionId) => ({
-        header: { id: sessionId },
-        projections: { values: { agentPreset: 'forgeloop' } },
-        events: [],
-      }),
+      resume: () =>
+        asyncResult(() => ({
+          agent: parent,
+          dispose: () =>
+            asyncResult(() => {
+              disposals.push('parent')
+            }),
+        })),
+      observation: (sessionId) =>
+        asyncResult(() => ({
+          header: { id: sessionId },
+          projections: { values: { agentPreset: 'forgeloop' } },
+          events: [],
+        })),
     })
     const executor = new DshSubagentExecutor({ ctx: fake.ctx })
     const result = await executor.run(request())
@@ -232,9 +240,10 @@ describe('DshSubagentExecutor', () => {
         messageId: 'm',
         name: 'agent-1',
         result: new Promise(() => undefined),
-        dispose: async () => {
-          disposed += 1
-        },
+        dispose: () =>
+          asyncResult(() => {
+            disposed += 1
+          }),
       }),
     })
     const executor = new DshSubagentExecutor({ ctx: fake.ctx })

@@ -26,12 +26,13 @@ import {
   buildRequirementIssue,
   nextIssueAttempt,
   type RequirementIssue,
+  type RequirementIssueEvidence,
 } from '../src/domain/issue.js'
 import { Database } from '../src/records/db.js'
 import { IssueStore } from '../src/records/issues.js'
 import { issueStageOf, issueStatusOf } from '../src/records/rows.js'
 
-function evidence(overrides: Record<string, unknown> = {}) {
+function evidence(overrides: Partial<RequirementIssueEvidence> = {}): RequirementIssueEvidence {
   return {
     blocking: ['测试未通过'],
     summary: '测试失败',
@@ -70,7 +71,7 @@ function issue(overrides: Partial<RequirementIssue> = {}): RequirementIssue {
     stage: ISSUE_STAGE_VERIFICATION,
     status: ISSUE_OPEN,
     summary: '测试失败',
-    evidence: evidence() as RequirementIssue['evidence'],
+    evidence: evidence(),
     verificationSha256: 'b'.repeat(64),
     candidateSha256: 'a'.repeat(64),
     createdAt: '2026-11-04T00:00:00.000Z',
@@ -87,8 +88,12 @@ function withDb(run: (store: IssueStore, db: Database) => void): void {
     run(new IssueStore(db), db)
   } finally {
     db.close()
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   }
+}
+
+function withIssueOverrides(overrides: Record<string, unknown>): RequirementIssue {
+  return Object.assign(issue(), overrides)
 }
 
 describe('analysis vocabulary', () => {
@@ -169,30 +174,31 @@ describe('issue domain', () => {
         `问题单 attempt 必须是正整数，实际 ${attempt}`,
       )
     }
-    expect(() =>
-      buildRequirementIssue(issue({ status: 'unknown' as RequirementIssue['status'] })),
-    ).toThrow('问题单状态未知：unknown')
-    expect(() =>
-      buildRequirementIssue(issue({ stage: 'unknown' as RequirementIssue['stage'] })),
-    ).toThrow('问题单阶段未知：unknown')
+    expect(() => buildRequirementIssue(withIssueOverrides({ status: 'unknown' }))).toThrow(
+      '问题单状态未知：unknown',
+    )
+    expect(() => buildRequirementIssue(withIssueOverrides({ stage: 'unknown' }))).toThrow(
+      '问题单阶段未知：unknown',
+    )
     for (const blocking of [null, 'x', [''], ['  '], [1]]) {
       expect(() =>
         buildRequirementIssue(
-          issue({
-            evidence: evidence({ blocking }) as RequirementIssue['evidence'],
+          withIssueOverrides({
+            evidence: Object.assign(evidence(), { blocking }),
           }),
         ),
       ).toThrow('问题单阻断项必须是非空字符串数组')
     }
-    for (const field of [
+    const blankFields: readonly (readonly [keyof RequirementIssue, string])[] = [
       ['issueId', '问题单字段 issueId 不能为空'],
       ['requirementId', '问题单字段 requirementId 不能为空'],
       ['project', '问题单字段 project 不能为空'],
       ['summary', '问题单字段 summary 不能为空'],
       ['createdAt', '问题单字段 createdAt 不能为空'],
       ['updatedAt', '问题单字段 updatedAt 不能为空'],
-    ] as const) {
-      expect(() => buildRequirementIssue(issue({ [field[0]]: '   ' }))).toThrow(field[1])
+    ]
+    for (const [field, message] of blankFields) {
+      expect(() => buildRequirementIssue(issue({ [field]: '   ' }))).toThrow(message)
     }
   })
 

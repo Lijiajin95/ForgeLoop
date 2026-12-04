@@ -10,6 +10,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { isRecord } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const PKG = join(ROOT, 'packages', 'forgeloop')
@@ -21,9 +22,7 @@ const CONFIG = join(PKG, 'stryker.config.json')
 type AnyRecord = Record<string, unknown>
 
 function record(value: unknown): AnyRecord | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as AnyRecord)
-    : null
+  return isRecord(value) ? value : null
 }
 
 function filesUnder(dir: string): string[] {
@@ -96,7 +95,7 @@ for (const report of reports) {
   schemaVersion =
     typeof parsed['schemaVersion'] === 'string' ? parsed['schemaVersion'] : schemaVersion
   for (const [path, value] of Object.entries(files)) {
-    if (mergedFiles[path]) {
+    if (Object.hasOwn(mergedFiles, path)) {
       console.error(`[mutation-merge] 源码 ${path} 在多个分片报告中重复出现`)
       process.exit(1)
     }
@@ -109,13 +108,15 @@ if (staleEmpty.length > 0) {
   console.error(`[mutation-merge] 空变异文件已不存在，请更新 list：\n${staleEmpty.join('\n')}`)
   process.exit(1)
 }
-const missing = [...expected].filter((path) => !mergedFiles[path] && !EMPTY_SOURCE_FILES.has(path))
+const missing = [...expected].filter(
+  (path) => !Object.hasOwn(mergedFiles, path) && !EMPTY_SOURCE_FILES.has(path),
+)
 if (missing.length > 0) {
   console.error(`[mutation-merge] 以下源码没有出现在变异报告中：\n${missing.join('\n')}`)
   process.exit(1)
 }
 for (const path of EMPTY_SOURCE_FILES) {
-  if (!mergedFiles[path]) mergedFiles[path] = { mutants: [] }
+  if (!Object.hasOwn(mergedFiles, path)) mergedFiles[path] = { mutants: [] }
 }
 
 let killed = 0

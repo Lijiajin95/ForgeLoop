@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { acquireHostLock } from '../src/runtime/lock.js'
+import { numberFieldOf, parseJsonRecord, stringFieldOf } from './support/runtime.js'
 
 let dir = ''
 
@@ -11,7 +12,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function lockDir(): string {
@@ -24,12 +25,9 @@ describe('host lock', () => {
     expect(lock.acquired).toBe(true)
     expect(lock.reason).toBe('')
     expect(existsSync(lockDir())).toBe(true)
-    const record = JSON.parse(readFileSync(join(lockDir(), 'owner.json'), 'utf8')) as {
-      owner: string
-      pid: number
-    }
-    expect(record.owner).toBe('owner-a')
-    expect(record.pid).toBe(process.pid)
+    const record = parseJsonRecord(readFileSync(join(lockDir(), 'owner.json'), 'utf8'))
+    expect(stringFieldOf(record, 'owner')).toBe('owner-a')
+    expect(numberFieldOf(record, 'pid')).toBe(process.pid)
     lock.release()
     expect(existsSync(lockDir())).toBe(false)
     lock.release()
@@ -58,10 +56,8 @@ describe('host lock', () => {
     )
     const lock = acquireHostLock(dir, 'owner-a')
     expect(lock.acquired).toBe(true)
-    const record = JSON.parse(readFileSync(join(lockDir(), 'owner.json'), 'utf8')) as {
-      owner: string
-    }
-    expect(record.owner).toBe('owner-a')
+    const record = parseJsonRecord(readFileSync(join(lockDir(), 'owner.json'), 'utf8'))
+    expect(stringFieldOf(record, 'owner')).toBe('owner-a')
     lock.release()
   })
 

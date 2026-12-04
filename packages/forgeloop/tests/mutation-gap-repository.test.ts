@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import type { AnalysisAttempt } from '../src/domain/analysis.js'
+import type { RequirementAnalysis } from '../src/domain/requirement.js'
 
 let dir = ''
 let database: Database
@@ -17,33 +19,33 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submit(
   text = 'first',
   clientKey = '',
-  now = '2026-11-04T00:00:00.000Z',
-  reqId = 'req-1',
-  project = 'demo',
+  options: { now?: string; reqId?: string; project?: string } = {},
 ) {
   return repository.submit({
-    reqId,
-    project,
+    reqId: options.reqId ?? 'req-1',
+    project: options.project ?? 'demo',
     text,
     submittedBy: 'owner',
     source: 'test',
     clientKey,
-    now,
+    now: options.now ?? '2026-11-04T00:00:00.000Z',
   })
 }
 
-function analysis(overrides: Record<string, unknown> = {}) {
+function analysis(
+  overrides: Record<string, unknown> = {},
+): RequirementAnalysis & { reqId: string } {
   return {
     reqId: 'req-1',
     analysisVersion: 1,
     requirementVersion: 1,
-    inputKind: 'requirement' as const,
+    inputKind: 'requirement',
     goal: '目标',
     scenarios: ['场景'],
     businessRules: ['规则'],
@@ -88,7 +90,7 @@ describe('stale action watchdog', () => {
       expect(repo.action('act-fresh')?.state).toBe('started')
     } finally {
       repo.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })
@@ -144,7 +146,9 @@ describe('submission and versions', () => {
         now: 't',
       }),
     ).toThrow('需求修订原文不能为空')
-    expect(() => repository.setStatus('missing', 'draft')).toThrow('未找到需求 missing')
+    expect(() => {
+      repository.setStatus('missing', 'draft')
+    }).toThrow('未找到需求 missing')
     const updated = repository.appendVersion({
       reqId: 'req-1',
       text: ' second ',
@@ -157,9 +161,9 @@ describe('submission and versions', () => {
   })
 
   it('lists requirements per project in reverse creation order', () => {
-    submit('a', '', '2026-11-04T00:00:00.000Z', 'req-a', 'demo')
-    submit('b', '', '2026-11-04T00:01:00.000Z', 'req-b', 'demo')
-    submit('c', '', '2026-11-04T00:02:00.000Z', 'req-c', 'other')
+    submit('a', '', { now: '2026-11-04T00:00:00.000Z', reqId: 'req-a', project: 'demo' })
+    submit('b', '', { now: '2026-11-04T00:01:00.000Z', reqId: 'req-b', project: 'demo' })
+    submit('c', '', { now: '2026-11-04T00:02:00.000Z', reqId: 'req-c', project: 'other' })
     expect(repository.listRequirements('demo').map((item) => item.reqId)).toEqual([
       'req-b',
       'req-a',
@@ -172,15 +176,15 @@ describe('submission and versions', () => {
 describe('acceptance and cancellation', () => {
   it('returns empty acceptance and refuses unknown requirements', () => {
     expect(repository.acceptance('missing')).toEqual({})
-    expect(() =>
+    expect(() => {
       repository.recordAcceptance({
         reqId: 'missing',
         acceptedBy: 'owner',
         source: 'cmd',
         fingerprint: 'f',
         now: 't',
-      }),
-    ).toThrow('未找到需求 missing')
+      })
+    }).toThrow('未找到需求 missing')
     submit()
     repository.recordAcceptance({
       reqId: 'req-1',
@@ -250,9 +254,9 @@ describe('analyses and attempts', () => {
   })
 
   it('defaults legacy input kind and rejects unknown requirements', () => {
-    expect(() => repository.recordAnalysis(analysis({ reqId: 'missing' }))).toThrow(
-      '未找到需求 missing',
-    )
+    expect(() => {
+      repository.recordAnalysis(analysis({ reqId: 'missing' }))
+    }).toThrow('未找到需求 missing')
     submit()
     repository.recordAnalysis(analysis())
     database.handle
@@ -281,12 +285,12 @@ describe('analyses and attempts', () => {
   })
 
   it('orders analysis attempts and filters by requirement version', () => {
-    const attempt = (requirementVersion: number, n: number) => ({
+    const attempt = (requirementVersion: number, n: number): AnalysisAttempt => ({
       reqId: 'req-1',
       requirementVersion,
       attempt: n,
-      kind: 'initial' as const,
-      outcome: 'failed' as const,
+      kind: 'initial',
+      outcome: 'failed',
       detail: 'd',
       model: 'm',
       promptVersion: 'p',

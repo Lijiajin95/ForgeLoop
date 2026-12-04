@@ -18,6 +18,7 @@ import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { RequirementAnalysis } from '../src/domain/requirement.js'
 import type { VerificationScenarioPlan } from '../src/domain/verification.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-26T00:00:00.000Z'
 
@@ -115,9 +116,11 @@ describe('分类索引运行时的写入失败回滚', () => {
     const root = mkdtempSync(join(tmpdir(), 'forgeloop-taxonomy-'))
     try {
       mkdirSync(join(root, TAXONOMY_PATH), { recursive: true })
-      expect(() => saveTaxonomy(root, validTaxonomy())).toThrow('分类索引写入失败')
+      expect(() => {
+        saveTaxonomy(root, validTaxonomy())
+      }).toThrow('分类索引写入失败')
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
@@ -130,9 +133,11 @@ describe('分类索引运行时的写入失败回滚', () => {
       const file = readFileSync(join(root, TAXONOMY_PATH), 'utf8')
       expect(parseTaxonomy(file)).toEqual(validTaxonomy())
       expect(renderTaxonomy(validTaxonomy())).toBe(file)
-      expect(() => validateTaxonomy(validTaxonomy())).not.toThrow()
+      expect(() => {
+        validateTaxonomy(validTaxonomy())
+      }).not.toThrow()
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })
@@ -253,16 +258,18 @@ describe('CI 门禁的等待分支', () => {
         timeoutSeconds: 10,
         pollSeconds: 1,
       },
-      readChecks: async () => {
-        calls += 1
-        return calls === 1
-          ? [{ name: 'quality', status: 'in_progress', conclusion: null }]
-          : [{ name: 'quality', status: 'completed', conclusion: 'success' }]
-      },
+      readChecks: () =>
+        asyncResult(() => {
+          calls += 1
+          return calls === 1
+            ? [{ name: 'quality', status: 'in_progress', conclusion: null }]
+            : [{ name: 'quality', status: 'completed', conclusion: 'success' }]
+        }),
       now: () => 0,
-      sleep: async (ms) => {
-        sleeps.push(ms)
-      },
+      sleep: (ms) =>
+        asyncResult(() => {
+          sleeps.push(ms)
+        }),
     })
     const result = await gate.wait({ sha: 'abc' })
     expect(result.state).toBe('pass')
@@ -280,11 +287,12 @@ describe('CI 门禁的等待分支', () => {
         timeoutSeconds: 1,
         pollSeconds: 1,
       },
-      readChecks: async () => [],
+      readChecks: () => asyncResult(() => []),
       now: () => clock,
-      sleep: async () => {
-        clock += 1000
-      },
+      sleep: () =>
+        asyncResult(() => {
+          clock += 1000
+        }),
     })
     const result = await gate.wait({ sha: 'abc' })
     expect(result.state).toBe('pending')
@@ -326,7 +334,7 @@ describe('需求历史存储的畸形字段', () => {
       expect(store.changeImpacts('req-1')[0]?.changedGroups).toEqual([])
     } finally {
       database.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })
@@ -356,24 +364,26 @@ describe('运行时只读入口的空结果', () => {
       expect(runtime.directorySummary()).toBeDefined()
     } finally {
       runtime.close()
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })
 
 describe('CI 检查读取', () => {
   it('解析 gh 输出并跳过没有名称的运行', async () => {
-    const checks = await readGithubChecks('owner/repo', 'sha', '.', async () => ({
-      code: 0,
-      stdout: JSON.stringify({
-        check_runs: [
-          { name: 'quality', status: 'completed', conclusion: 'success' },
-          { name: 'full' },
-          { status: 'queued' },
-        ],
-      }),
-      stderr: '',
-    }))
+    const checks = await readGithubChecks('owner/repo', 'sha', '.', () =>
+      asyncResult(() => ({
+        code: 0,
+        stdout: JSON.stringify({
+          check_runs: [
+            { name: 'quality', status: 'completed', conclusion: 'success' },
+            { name: 'full' },
+            { status: 'queued' },
+          ],
+        }),
+        stderr: '',
+      })),
+    )
     expect(checks).toEqual([
       { name: 'quality', status: 'completed', conclusion: 'success' },
       { name: 'full', status: 'queued', conclusion: null },
@@ -382,18 +392,22 @@ describe('CI 检查读取', () => {
 
   it('缺少 check_runs 或运行缺少名称时返回空或跳过', async () => {
     expect(
-      await readGithubChecks('owner/repo', 'sha', '.', async () => ({
-        code: 0,
-        stdout: '{}',
-        stderr: '',
-      })),
+      await readGithubChecks('owner/repo', 'sha', '.', () =>
+        asyncResult(() => ({
+          code: 0,
+          stdout: '{}',
+          stderr: '',
+        })),
+      ),
     ).toEqual([])
     expect(
-      await readGithubChecks('owner/repo', 'sha', '.', async () => ({
-        code: 0,
-        stdout: JSON.stringify({ check_runs: [{ status: 'queued' }, { name: 'q' }] }),
-        stderr: '',
-      })),
+      await readGithubChecks('owner/repo', 'sha', '.', () =>
+        asyncResult(() => ({
+          code: 0,
+          stdout: JSON.stringify({ check_runs: [{ status: 'queued' }, { name: 'q' }] }),
+          stderr: '',
+        })),
+      ),
     ).toEqual([{ name: 'q', status: 'queued', conclusion: null }])
   })
 
@@ -402,9 +416,10 @@ describe('CI 检查读取', () => {
     const controller = new AbortController()
     const gate = createCiGate({
       ci: { enabled: true, repo: 'r', requiredChecks: ['q'], timeoutSeconds: 1, pollSeconds: 1 },
-      readChecks: async () => [{ name: 'q', status: 'completed', conclusion: 'success' }],
+      readChecks: () =>
+        asyncResult(() => [{ name: 'q', status: 'completed', conclusion: 'success' }]),
       now: () => 0,
-      sleep: async () => undefined,
+      sleep: () => asyncResult(() => undefined),
     })
     expect((await gate.wait({ sha: 's', signal: controller.signal })).state).toBe('pass')
     controller.abort()
@@ -413,11 +428,13 @@ describe('CI 检查读取', () => {
 
   it('gh 失败时抛出说明信息', async () => {
     await expect(
-      readGithubChecks('owner/repo', 'sha', '.', async () => ({
-        code: 1,
-        stdout: '',
-        stderr: 'not logged in',
-      })),
+      readGithubChecks('owner/repo', 'sha', '.', () =>
+        asyncResult(() => ({
+          code: 1,
+          stdout: '',
+          stderr: 'not logged in',
+        })),
+      ),
     ).rejects.toThrow('not logged in')
   })
 })

@@ -68,6 +68,12 @@ function isVNode(value: unknown): value is VNode {
   return typeof value === 'object' && value !== null && 'type' in value && 'props' in value
 }
 
+type ComponentFunction = (props: Record<string, unknown>) => unknown
+
+function isComponent(value: unknown): value is ComponentFunction {
+  return typeof value === 'function'
+}
+
 const NOW = '2026-11-08T02:00:00.000Z'
 const RATE: ReliabilityContract.ReliabilityRateView = { pass: 0, total: 0, rate: null }
 const RATIO: ReliabilityContract.RatioValue = {
@@ -223,14 +229,9 @@ function reliabilityReport(
 function renderVNode(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(renderVNode)
   if (!isVNode(value)) return value
-  if (typeof value.type === 'function') {
+  if (isComponent(value.type)) {
     const children = value.children.length <= 1 ? value.children[0] : value.children
-    return renderVNode(
-      (value.type as (props: Record<string, unknown>) => unknown)({
-        ...value.props,
-        children,
-      }),
-    )
+    return renderVNode(value.type({ ...value.props, children }))
   }
   return {
     type: value.type,
@@ -260,19 +261,21 @@ function textOf(node: unknown): string {
 }
 
 beforeAll(async () => {
-  ;(globalThis as { window?: unknown }).window = {
-    __ModuleLoader__: {
-      load(options: {
-        id: string
-        factory: (require: (name: string) => unknown) => ClientExports
-      }) {
-        exportsValue = options.factory((name) => {
-          if (name === 'react') return fakeReact
-          throw new Error(`client.js 只允许 require('react')，收到 ${name}`)
-        })
+  Object.assign(globalThis, {
+    window: {
+      __ModuleLoader__: {
+        load(options: {
+          id: string
+          factory: (require: (name: string) => unknown) => ClientExports
+        }) {
+          exportsValue = options.factory((name) => {
+            if (name === 'react') return fakeReact
+            throw new Error(`client.js 只允许 require('react')，收到 ${name}`)
+          })
+        },
       },
     },
-  }
+  })
   await import('../src/client/parts/zzzz-register.ts')
 
   const ctx = {

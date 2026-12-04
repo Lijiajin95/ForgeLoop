@@ -3,6 +3,8 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { fetchWeb, searchWeb } from '../src/runtime/web-tools.js'
 import { parseJsonObject } from '../src/domain/json.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 interface Call {
   path: string
@@ -42,13 +44,15 @@ beforeAll(async () => {
     server.listen(0, '127.0.0.1', resolve)
   })
   const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('测试服务没有监听端口')
+  if (address === null || typeof address === 'string') throw new Error('测试服务没有监听端口')
   baseUrl = `http://127.0.0.1:${address.port}`
 })
 
 afterAll(async () => {
   await new Promise<void>((resolve) => {
-    server.close(() => resolve())
+    server.close(() => {
+      resolve()
+    })
   })
   if (savedKey === undefined) delete process.env['DEEPSEEK_API_KEY']
   else process.env['DEEPSEEK_API_KEY'] = savedKey
@@ -58,7 +62,9 @@ afterAll(async () => {
 
 beforeEach(() => {
   calls = []
-  handler = (_call, response) => respond(response, 200, {})
+  handler = (_call, response) => {
+    respond(response, 200, {})
+  }
   process.env['DEEPSEEK_API_KEY'] = 'test-key'
   process.env['FORGELOOP_WEB_BASE_URL'] = baseUrl
 })
@@ -78,7 +84,7 @@ describe('DeepSeek web search', () => {
   })
 
   it('posts the query to the search endpoint and parses ranked results', async () => {
-    handler = (_call, response) =>
+    handler = (_call, response) => {
       respond(response, 200, {
         results: [
           {
@@ -97,6 +103,7 @@ describe('DeepSeek web search', () => {
           { title: '缺少地址' },
         ],
       })
+    }
 
     const outcome = await searchWeb('门店结算', 5)
     expect(outcome.ok).toBe(true)
@@ -114,18 +121,24 @@ describe('DeepSeek web search', () => {
       },
     ])
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.path).toBe('/v1/tools/search')
-    expect(calls[0]!.authorization).toBe('Bearer test-key')
-    expect(calls[0]!.body).toEqual({ query: '门店结算', count: 5, need_content: false })
+    expect(requireValue(calls[0]).path).toBe('/v1/tools/search')
+    expect(requireValue(calls[0]).authorization).toBe('Bearer test-key')
+    expect(requireValue(calls[0]).body).toEqual({
+      query: '门店结算',
+      count: 5,
+      need_content: false,
+    })
     // 密钥只出现在请求头里：结果不带密钥，环境也不被改写。
     expect(JSON.stringify(outcome.data)).not.toContain('test-key')
     expect(process.env['DEEPSEEK_API_KEY']).toBe('test-key')
   })
 
   it('clamps the result count and rejects empty or over-long queries before calling', async () => {
-    handler = (_call, response) => respond(response, 200, { results: [] })
+    handler = (_call, response) => {
+      respond(response, 200, { results: [] })
+    }
     await searchWeb('门店结算', 999)
-    expect(calls[0]!.body['count']).toBe(50)
+    expect(requireValue(calls[0]).body['count']).toBe(50)
 
     const empty = await searchWeb('   ')
     expect(empty.ok).toBe(false)
@@ -138,8 +151,9 @@ describe('DeepSeek web search', () => {
   })
 
   it('maps provider errors to Chinese reasons instead of throwing', async () => {
-    handler = (_call, response) =>
+    handler = (_call, response) => {
       respond(response, 429, { error: { message: 'Rate limit exceeded', type: 'rate_limit' } })
+    }
     const outcome = await searchWeb('门店结算')
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) {
@@ -150,8 +164,9 @@ describe('DeepSeek web search', () => {
   })
 
   it('redacts the key if the provider echoes it in an error message', async () => {
-    handler = (_call, response) =>
+    handler = (_call, response) => {
       respond(response, 401, { error: { message: 'invalid key: test-key' } })
+    }
     const outcome = await searchWeb('门店结算')
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) {
@@ -164,7 +179,9 @@ describe('DeepSeek web search', () => {
 describe('DeepSeek web fetch', () => {
   it('fetches a page as Markdown and truncates very long content', async () => {
     const content = `# 标题\n\n${'x'.repeat(20_100)}`
-    handler = (_call, response) => respond(response, 200, { title: '示例页面', content })
+    handler = (_call, response) => {
+      respond(response, 200, { title: '示例页面', content })
+    }
 
     const outcome = await fetchWeb('https://example.com/page')
     expect(outcome.ok).toBe(true)
@@ -173,10 +190,12 @@ describe('DeepSeek web fetch', () => {
     expect(outcome.data.title).toBe('示例页面')
     expect(outcome.data.truncated).toBe(true)
     expect(outcome.data.content).toHaveLength(20_000)
-    expect(calls[0]!.path).toBe('/v1/tools/fetch')
-    expect(calls[0]!.body).toEqual({ url: 'https://example.com/page' })
+    expect(requireValue(calls[0]).path).toBe('/v1/tools/fetch')
+    expect(requireValue(calls[0]).body).toEqual({ url: 'https://example.com/page' })
 
-    handler = (_call, response) => respond(response, 200, { title: '', content: '# 短页面' })
+    handler = (_call, response) => {
+      respond(response, 200, { title: '', content: '# 短页面' })
+    }
     const short = await fetchWeb('https://example.com/short')
     expect(short.ok).toBe(true)
     if (short.ok) expect(short.data.truncated).toBe(false)
@@ -192,7 +211,9 @@ describe('DeepSeek web fetch', () => {
     if (!credentials.ok) expect(credentials.reason).toContain('用户名或密码')
     expect(calls).toHaveLength(0)
 
-    handler = (_call, response) => respond(response, 200, { title: '', content: '   ' })
+    handler = (_call, response) => {
+      respond(response, 200, { title: '', content: '   ' })
+    }
     const empty = await fetchWeb('https://example.com/empty')
     expect(empty.ok).toBe(false)
     if (!empty.ok) expect(empty.reason).toContain('没有可读正文')
@@ -201,9 +222,11 @@ describe('DeepSeek web fetch', () => {
 
 describe('web tool transport failures', () => {
   it('reports network failures and non-JSON bodies without throwing', async () => {
-    vi.stubGlobal('fetch', async () => {
-      throw new Error('network down')
-    })
+    vi.stubGlobal('fetch', () =>
+      asyncResult(() => {
+        throw new Error('network down')
+      }),
+    )
     try {
       const failed = await searchWeb('门店结算')
       expect(failed.ok).toBe(false)
@@ -212,13 +235,16 @@ describe('web tool transport failures', () => {
       vi.unstubAllGlobals()
     }
 
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      status: 200,
-      text: async () => {
-        throw new Error('read failed')
-      },
-    }))
+    vi.stubGlobal('fetch', () =>
+      asyncResult(() => ({
+        ok: true,
+        status: 200,
+        text: () =>
+          asyncResult(() => {
+            throw new Error('read failed')
+          }),
+      })),
+    )
     try {
       const empty = await searchWeb('门店结算')
       expect(empty.ok).toBe(false)
@@ -229,11 +255,13 @@ describe('web tool transport failures', () => {
   })
 
   it('reports an HTTP failure without a provider message', async () => {
-    vi.stubGlobal('fetch', async () => ({
-      ok: false,
-      status: 502,
-      text: async () => '',
-    }))
+    vi.stubGlobal('fetch', () =>
+      asyncResult(() => ({
+        ok: false,
+        status: 502,
+        text: () => asyncResult(() => ''),
+      })),
+    )
     try {
       const outcome = await fetchWeb('https://example.com/a')
       expect(outcome.ok).toBe(false)
@@ -244,10 +272,11 @@ describe('web tool transport failures', () => {
   })
 
   it('skips malformed search results and normalises the count', async () => {
-    handler = (_call, response) =>
+    handler = (_call, response) => {
       respond(response, 200, {
         results: [null, 'text', { title: '缺少地址' }, { url: 'https://example.com/ok' }],
       })
+    }
     const outcome = await searchWeb('门店结算', Number.NaN)
     expect(outcome.ok).toBe(true)
     if (outcome.ok) expect(outcome.data.results).toHaveLength(1)

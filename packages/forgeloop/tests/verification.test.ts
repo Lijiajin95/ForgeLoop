@@ -7,7 +7,6 @@ import { execFileSync } from 'node:child_process'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import {
-  judgeVerificationResult,
   parsePlanReview,
   parseVerificationCommands,
   parseRequirementVerificationPlan,
@@ -15,8 +14,6 @@ import {
   validatePlanCoverage,
   validateRequirementVerificationPlan,
   validateVerificationCoverage,
-  type VerificationCheckRun,
-  type VerificationPlan,
 } from '../src/domain/verification.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { sha256OfText } from '../src/domain/delivery.js'
@@ -39,6 +36,7 @@ import {
   structuredReviewOf,
   withPromptRequirementSource,
 } from './spec-fixture.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 测试 Agent 的门禁测试：实现前评审决定能否批准，独立测试决定能否验收。
@@ -53,16 +51,18 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' })
 }
 
-async function makeProject(): Promise<string> {
-  const project = mkdtempSync(join(tmpdir(), 'forgeloop-verify-'))
-  await git(project, ['init', '-q'])
-  await git(project, ['config', 'user.email', 'test@example.com'])
-  await git(project, ['config', 'user.name', 'Test'])
-  writeFileSync(join(project, '.gitignore'), '.forgeloop/\ncoverage/\n')
-  writeFileSync(join(project, 'README.md'), 'fixture\n')
-  await git(project, ['add', '-A'])
-  await git(project, ['commit', '-qm', 'base'])
-  return project
+function makeProject(): Promise<string> {
+  return asyncResult(() => {
+    const project = mkdtempSync(join(tmpdir(), 'forgeloop-verify-'))
+    git(project, ['init', '-q'])
+    git(project, ['config', 'user.email', 'test@example.com'])
+    git(project, ['config', 'user.name', 'Test'])
+    writeFileSync(join(project, '.gitignore'), '.forgeloop/\ncoverage/\n')
+    writeFileSync(join(project, 'README.md'), 'fixture\n')
+    git(project, ['add', '-A'])
+    git(project, ['commit', '-qm', 'base'])
+    return project
+  })
 }
 
 function result(
@@ -150,13 +150,13 @@ function checksOf(scenario: Record<string, unknown>): Array<Record<string, unkno
 }
 
 function turnAt(turns: readonly VerificationSessionTurn[], index: number): VerificationSessionTurn {
-  const turn = turns[index]
+  const turn = turns.at(index)
   if (!turn) throw new Error(`缺少第 ${index + 1} 次测试会话回合`)
   return turn
 }
 
 function versionTextAt(requirement: Requirement, index: number): string {
-  const version = requirement.versions[index]
+  const version = requirement.versions.at(index)
   if (!version) throw new Error(`需求缺少第 ${index + 1} 个版本`)
   return version.text
 }
@@ -246,6 +246,46 @@ interface VerifyOptions {
   outside?: string
 }
 
+function businessReviewReply(request: AgentRunRequest): AgentRunResult {
+  return result(
+    request,
+    structuredReviewOf({
+      verdict: 'pass',
+      summary: '业务终审通过',
+      findings: [],
+      blocking: [],
+      scenarios: [
+        { scenario: SCENARIO, status: 'pass', evidence: SMOKE_OUTPUT, commands: ['smoke'] },
+      ],
+      acceptance: [
+        {
+          criterion: CRITERION,
+          status: 'pass',
+          evidence: SMOKE_OUTPUT,
+          commands: ['smoke'],
+        },
+      ],
+    }),
+  )
+}
+
+function independentReviewReply(request: AgentRunRequest): AgentRunResult {
+  return result(
+    request,
+    JSON.stringify({ verdict: 'pass', blocking: [], findings: [], summary: 'ok' }),
+  )
+}
+
+function implementationReply(request: AgentRunRequest): AgentRunResult {
+  const allowed =
+    /计划中列出的预期文件（仅供参考，不是禁止修改其他文件）：(.+)/
+      .exec(request.prompt)?.[1]
+      ?.split('、')[0] ?? 'docs/out.md'
+  mkdirSync(join(request.cwd, allowed, '..'), { recursive: true })
+  writeFileSync(join(request.cwd, allowed), `content ${Date.now()}\n`)
+  return result(request, 'done')
+}
+
 function fakeRunner(
   options: {
     onVerify?: (request: AgentRunRequest, workspaceOptions: VerifyOptions) => void
@@ -254,107 +294,87 @@ function fakeRunner(
   } = {},
 ): AgentLike {
   let reviewAttempt = 0
+  const verificationWorkspaceReply = (request: AgentRunRequest): AgentRunResult => {
+    const workspaceOptions = options.workspace ?? {}
+    const verification = join(request.cwd, 'verification')
+    mkdirSync(verification, { recursive: true })
+    writeFileSync(join(verification, 'commands.json'), workspaceOptions.commands ?? commandsOf())
+    writeFileSync(
+      join(verification, 'report.json'),
+      workspaceOptions.report ?? verificationReportOf(),
+    )
+    mkdirSync(join(verification, 'controls'), { recursive: true })
+    writeFileSync(
+      join(verification, 'controls.json'),
+      JSON.stringify({
+        controls: [
+          {
+            label: 'smoke',
+            patch: 'verification/controls/fault.patch',
+            expected_failure_output: 'target rule broken',
+          },
+        ],
+      }),
+    )
+    writeFileSync(
+      join(verification, 'controls', 'fault.patch'),
+      'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-fixture\n+broken\n',
+    )
+    if (workspaceOptions.outside !== undefined) {
+      mkdirSync(join(request.cwd, 'docs'), { recursive: true })
+      writeFileSync(join(request.cwd, workspaceOptions.outside), '越界改动\n')
+    }
+    options.onVerify?.(request, workspaceOptions)
+    return result(request, workspaceOptions.report ?? verificationReportOf())
+  }
+  const reviewReply = (request: AgentRunRequest): AgentRunResult => {
+    reviewAttempt += 1
+    return result(
+      request,
+      options.verifyPlan ? options.verifyPlan(reviewAttempt) : planReviewOf('pass'),
+    )
+  }
+  const replyOf = (request: AgentRunRequest): AgentRunResult => {
+    if (request.role === 'product')
+      return result(request, withPromptRequirementSource(request.prompt, ANALYSIS))
+    if (request.role === 'dev' && request.prompt.includes('技术方案与研发任务拆解'))
+      return result(request, PLAN)
+    if (request.role === 'verify' && request.prompt.includes('正在做实现前评审'))
+      return reviewReply(request)
+    if (request.role === 'verify' && request.prompt.includes('独立测试 Agent'))
+      return verificationWorkspaceReply(request)
+    if (request.role === 'verify' && request.prompt.includes('业务验收'))
+      return businessReviewReply(request)
+    if (request.role === 'verify' && request.prompt.includes('独立审查'))
+      return independentReviewReply(request)
+    return implementationReply(request)
+  }
   return {
-    async run(request) {
-      if (request.role === 'product')
-        return result(request, withPromptRequirementSource(request.prompt, ANALYSIS))
-      if (request.role === 'dev' && request.prompt.includes('技术方案与研发任务拆解'))
-        return result(request, PLAN)
-      if (request.role === 'verify' && request.prompt.includes('正在做实现前评审')) {
-        reviewAttempt += 1
-        return result(
-          request,
-          options.verifyPlan ? options.verifyPlan(reviewAttempt) : planReviewOf('pass'),
-        )
-      }
-      if (request.role === 'verify' && request.prompt.includes('独立测试 Agent')) {
-        const workspaceOptions = options.workspace ?? {}
-        const verification = join(request.cwd, 'verification')
-        mkdirSync(verification, { recursive: true })
-        writeFileSync(
-          join(verification, 'commands.json'),
-          workspaceOptions.commands ?? commandsOf(),
-        )
-        writeFileSync(
-          join(verification, 'report.json'),
-          workspaceOptions.report ?? verificationReportOf(),
-        )
-        mkdirSync(join(verification, 'controls'), { recursive: true })
-        writeFileSync(
-          join(verification, 'controls.json'),
-          JSON.stringify({
-            controls: [
-              {
-                label: 'smoke',
-                patch: 'verification/controls/fault.patch',
-                expected_failure_output: 'target rule broken',
-              },
-            ],
-          }),
-        )
-        writeFileSync(
-          join(verification, 'controls', 'fault.patch'),
-          'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-fixture\n+broken\n',
-        )
-        if (workspaceOptions.outside) {
-          mkdirSync(join(request.cwd, 'docs'), { recursive: true })
-          writeFileSync(join(request.cwd, workspaceOptions.outside), '越界改动\n')
-        }
-        options.onVerify?.(request, workspaceOptions)
-        return result(request, workspaceOptions.report ?? verificationReportOf())
-      }
-      if (request.role === 'verify' && request.prompt.includes('业务验收')) {
-        return result(
-          request,
-          structuredReviewOf({
-            verdict: 'pass',
-            summary: '业务终审通过',
-            findings: [],
-            blocking: [],
-            scenarios: [
-              { scenario: SCENARIO, status: 'pass', evidence: SMOKE_OUTPUT, commands: ['smoke'] },
-            ],
-            acceptance: [
-              { criterion: CRITERION, status: 'pass', evidence: SMOKE_OUTPUT, commands: ['smoke'] },
-            ],
-          }),
-        )
-      }
-      if (request.role === 'verify' && request.prompt.includes('独立审查')) {
-        return result(
-          request,
-          JSON.stringify({ verdict: 'pass', blocking: [], findings: [], summary: 'ok' }),
-        )
-      }
-      const allowed =
-        /计划中列出的预期文件（仅供参考，不是禁止修改其他文件）：(.+)/
-          .exec(request.prompt)?.[1]
-          ?.split('、')[0] ?? 'docs/out.md'
-      mkdirSync(join(request.cwd, allowed, '..'), { recursive: true })
-      writeFileSync(join(request.cwd, allowed), `content ${Date.now()}\n`)
-      return result(request, 'done')
+    run(request) {
+      return asyncResult(() => replyOf(request))
     },
   }
 }
 
 /** 对照副本中的命令按“已知错误实现”失败；正式候选仍走真实命令执行。 */
-const controlAwareFormalTest: typeof runFormalTest = async (request) => {
-  if (request.cwd.replaceAll('\\', '/').includes('/controls/')) {
-    const output = 'target rule broken: expected fixture, got broken'
-    mkdirSync(dirname(request.logPath), { recursive: true })
-    writeFileSync(request.logPath, output, 'utf8')
-    return {
-      exitCode: 1,
-      timedOut: false,
-      aborted: false,
-      logPath: request.logPath,
-      logSha256: sha256OfText(output),
-      durationMs: 1,
-      output,
+const controlAwareFormalTest: typeof runFormalTest = (request) =>
+  asyncResult(() => {
+    if (request.cwd.replaceAll('\\', '/').includes('/controls/')) {
+      const output = 'target rule broken: expected fixture, got broken'
+      mkdirSync(dirname(request.logPath), { recursive: true })
+      writeFileSync(request.logPath, output, 'utf8')
+      return {
+        exitCode: 1,
+        timedOut: false,
+        aborted: false,
+        logPath: request.logPath,
+        logSha256: sha256OfText(output),
+        durationMs: 1,
+        output,
+      }
     }
-  }
-  return runFormalTest(request)
-}
+    return runFormalTest(request)
+  })
 
 function makeRuntime(runner: AgentLike): ForgeLoopRuntime {
   const config = resolveConfig(
@@ -508,8 +528,8 @@ afterEach(async () => {
   // 只影响测试清理，重试几次再判定失败。
   for (let attempt = 0; ; attempt += 1) {
     try {
-      rmSync(dir, { recursive: true, force: true })
-      rmSync(recordsDir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+      rmSync(recordsDir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
       return
     } catch (error) {
       if (attempt >= 4) throw error
@@ -928,7 +948,9 @@ describe('pre-implementation review gate', () => {
       code: 'plan_invalid',
     })
   })
+})
 
+describe('pre-implementation review flow', () => {
   it('treats a review plan missing analysis coverage as blocking and replans', async () => {
     runtime.close()
     let attempts = 0
@@ -1018,10 +1040,12 @@ describe('pre-implementation review gate', () => {
     runtime.close()
     const base = fakeRunner()
     const failing: AgentLike = {
-      async run(request) {
-        if (request.role === 'verify' && request.prompt.includes('正在做实现前评审'))
-          return result(request, '', 'error')
-        return base.run(request)
+      run(request) {
+        return asyncResult(() => {
+          if (request.role === 'verify' && request.prompt.includes('正在做实现前评审'))
+            return result(request, '', 'error')
+          return base.run(request)
+        })
       },
     }
     runtime = makeRuntime(failing)
@@ -1043,10 +1067,12 @@ describe('pre-implementation review gate', () => {
     // 评审输出不是合法 JSON 时同样 fail-closed；旧任务包仍未被批准。
     runtime.close()
     const malformed: AgentLike = {
-      async run(request) {
-        if (request.role === 'verify' && request.prompt.includes('正在做实现前评审'))
-          return result(request, 'not json')
-        return base.run(request)
+      run(request) {
+        return asyncResult(() => {
+          if (request.role === 'verify' && request.prompt.includes('正在做实现前评审'))
+            return result(request, 'not json')
+          return base.run(request)
+        })
       },
     }
     runtime = makeRuntime(malformed)
@@ -1165,10 +1191,12 @@ describe('pre-implementation review gate', () => {
     runtime.close()
     runtime = makeRuntime({
       ...fakeRunner(),
-      async run(request) {
-        if (request.role === 'verify' && request.prompt.includes('正在做实现前评审'))
-          return result(request, 'not json at all')
-        return fakeRunner().run(request)
+      run(request) {
+        return asyncResult(() => {
+          if (request.role === 'verify' && request.prompt.includes('正在做实现前评审'))
+            return result(request, 'not json at all')
+          return fakeRunner().run(request)
+        })
       },
     })
     const submitted = runtime.submit({ text: '评审持续畸形', by: 'owner', source: 'test' })
@@ -1201,179 +1229,6 @@ describe('pre-implementation review gate', () => {
     expect(
       runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' }),
     ).toMatchObject({ ok: false, code: 'plan_review_blocked' })
-  })
-})
-
-describe('coverage acceptance of wording variance', () => {
-  it('accepts a plan entry that quotes the analysis text verbatim and adds testable detail', () => {
-    const review = parsePlanReview(
-      JSON.stringify({
-        verdict: 'pass',
-        blocking: [],
-        findings: [],
-        summary: '可进入实现',
-        verification_plan: [
-          {
-            scenario: `${SCENARIO}（覆盖依赖顺序）`,
-            acceptance_criterion: `${CRITERION}；并核对两个任务的交付证据`,
-            method: '在独立候选上执行测试命令',
-            required: true,
-          },
-        ],
-      }),
-    )
-    expect(
-      validatePlanCoverage({ scenarios: [SCENARIO], acceptanceCriteria: [CRITERION] }, review),
-    ).toEqual([])
-  })
-
-  it('still blocks a plan entry that paraphrases instead of referencing the analysis text', () => {
-    const review = parsePlanReview(
-      JSON.stringify({
-        verdict: 'pass',
-        blocking: [],
-        findings: [],
-        summary: '可进入实现',
-        verification_plan: [
-          {
-            scenario: '依赖按顺序完成',
-            acceptance_criterion: '两个任务都交付了',
-            method: '在独立候选上执行测试命令',
-            required: true,
-          },
-        ],
-      }),
-    )
-    expect(
-      validatePlanCoverage({ scenarios: [SCENARIO], acceptanceCriteria: [CRITERION] }, review),
-    ).toEqual([`验证计划缺少业务场景：${SCENARIO}`, `验证计划缺少验收标准：${CRITERION}`])
-  })
-
-  it('matches references after collapsing whitespace differences', () => {
-    const review = parsePlanReview(
-      JSON.stringify({
-        verdict: 'pass',
-        blocking: [],
-        findings: [],
-        summary: '可进入实现',
-        verification_plan: [
-          {
-            scenario: '任务按依赖   完成',
-            acceptance_criterion: '两个任务交付且测试通过',
-            method: '在独立候选上执行测试命令',
-            required: true,
-          },
-        ],
-      }),
-    )
-    expect(
-      validatePlanCoverage({ scenarios: [SCENARIO], acceptanceCriteria: [CRITERION] }, review),
-    ).toEqual([])
-  })
-})
-
-describe('verification result judgement', () => {
-  const plan: VerificationPlan = {
-    scenarios: [
-      {
-        scenario: SCENARIO,
-        acceptanceCriterion: CRITERION,
-        method: '运行方案里的命令并核对输出',
-        required: true,
-        checks: [
-          {
-            label: 'slow',
-            argv: ['node', '-e', 'sleep'],
-            expectedOutput: '',
-            expectFailure: false,
-          },
-          {
-            label: 'noisy',
-            argv: ['node', '-e', 'print'],
-            expectedOutput: 'READY',
-            expectFailure: false,
-          },
-        ],
-      },
-    ],
-  }
-  const artifact = {
-    requirementVersion: 1,
-    candidateSha256: 'a'.repeat(64),
-    workspace: '/tmp/forgeloop-verification',
-  }
-  const environment = {
-    platform: 'darwin',
-    nodeVersion: 'v22.0.0',
-    startedAt: '2026-11-02T00:00:00.000Z',
-  }
-  const finishedAt = '2026-11-02T00:01:00.000Z'
-  const run = (over: Partial<VerificationCheckRun>): VerificationCheckRun => ({
-    label: 'slow',
-    argv: [],
-    exitCode: 0,
-    timedOut: false,
-    aborted: false,
-    durationMs: 1,
-    output: '',
-    ...over,
-  })
-
-  it('fails a timed-out command and an output that misses the expected evidence', () => {
-    const result = judgeVerificationResult({
-      plan,
-      artifact,
-      environment,
-      finishedAt,
-      checks: [run({ label: 'slow', timedOut: true }), run({ label: 'noisy', output: 'done' })],
-    })
-    expect(result.verdict).toBe('failed')
-    expect(result.failures).toEqual([
-      '测试命令超时：slow',
-      '测试命令输出缺少预期片段：noisy（预期 READY）',
-    ])
-  })
-
-  it('fails a missing run, an aborted command, an unknown exit code and an empty scenario', () => {
-    const missing = judgeVerificationResult({
-      plan,
-      artifact,
-      environment,
-      finishedAt,
-      checks: [run({ label: 'noisy', output: 'READY' })],
-    })
-    expect(missing.failures).toEqual(['缺少测试命令执行结果：slow'])
-
-    const aborted = judgeVerificationResult({
-      plan,
-      artifact,
-      environment,
-      finishedAt,
-      checks: [run({ label: 'slow', aborted: true }), run({ label: 'noisy', output: 'READY' })],
-    })
-    expect(aborted.failures).toEqual(['测试命令被中止：slow'])
-
-    const unknown = judgeVerificationResult({
-      plan,
-      artifact,
-      environment,
-      finishedAt,
-      checks: [run({ label: 'slow', exitCode: null }), run({ label: 'noisy', output: 'READY' })],
-    })
-    expect(unknown.failures).toEqual(['测试命令失败：slow（退出码 null）'])
-
-    const [firstScenario] = plan.scenarios
-    if (!firstScenario) throw new Error('测试方案缺少场景')
-    const empty = judgeVerificationResult({
-      plan: {
-        scenarios: [{ ...firstScenario, checks: [] }],
-      },
-      artifact,
-      environment,
-      finishedAt,
-      checks: [],
-    })
-    expect(empty.failures).toEqual([`测试场景没有可执行命令：${SCENARIO}`])
   })
 })
 
@@ -1512,7 +1367,7 @@ function requirementVerificationPlanOf(
       ],
     },
   ]
-  if (!options.skipExtraScenario) {
+  if (options.skipExtraScenario !== true) {
     scenarios.push({
       scenario: EXTRA_SCENARIO,
       acceptance_criterion: EXTRA_CRITERION,
@@ -1571,15 +1426,17 @@ function makeVerificationAgent(
   const agent = new VerificationAgent({
     session: {
       sessionId: 'session-verify-plan',
-      async send(turn) {
-        turns.push(turn)
-        const scripted = options.planTexts?.[call]
-        call += 1
-        return {
-          status: options.planStatus ?? 'completed',
-          text: scripted ?? options.planText ?? requirementVerificationPlanOf(),
-          reason: '模型未完成',
-        }
+      send(turn) {
+        return asyncResult(() => {
+          turns.push(turn)
+          const scripted = options.planTexts?.[call]
+          call += 1
+          return {
+            status: options.planStatus ?? 'completed',
+            text: scripted ?? options.planText ?? requirementVerificationPlanOf(),
+            reason: '模型未完成',
+          }
+        })
       },
     },
     timeoutMs: 30_000,
@@ -1872,10 +1729,11 @@ describe('requirement-derived verification plan', () => {
 
   it('rejects duplicate command labels and plans without a required scenario', () => {
     const duplicate = scenarioListOf(JSON.parse(requirementVerificationPlanOf()))
-    const [firstDuplicate, secondDuplicate] = duplicate
+    const firstDuplicate = duplicate.at(0)
+    const secondDuplicate = duplicate.at(1)
     if (!firstDuplicate || !secondDuplicate) throw new Error('测试方案缺少场景')
-    const [firstCheck] = checksOf(firstDuplicate)
-    const [secondCheck] = checksOf(secondDuplicate)
+    const firstCheck = checksOf(firstDuplicate).at(0)
+    const secondCheck = checksOf(secondDuplicate).at(0)
     if (!firstCheck || !secondCheck) throw new Error('测试方案缺少检查项')
     firstCheck['label'] = 'same-label'
     secondCheck['label'] = 'same-label'
@@ -1884,7 +1742,8 @@ describe('requirement-derived verification plan', () => {
     ).toThrow('label 不能重复')
 
     const optionalOnly = scenarioListOf(JSON.parse(requirementVerificationPlanOf()))
-    const [firstOptional, secondOptional] = optionalOnly
+    const firstOptional = optionalOnly.at(0)
+    const secondOptional = optionalOnly.at(1)
     if (!firstOptional || !secondOptional) throw new Error('测试方案缺少场景')
     firstOptional['required'] = false
     secondOptional['required'] = false
@@ -1899,7 +1758,7 @@ describe('requirement-derived verification plan', () => {
  * 退出码、超时、中止、日志与完整性全部由程序记录，模型自述不构成证据。
  */
 describe('verification check registry', () => {
-  async function checkHarness(
+  function checkHarness(
     options: {
       formalTest?: typeof runFormalTest
       planText?: string
@@ -1908,60 +1767,62 @@ describe('verification check registry', () => {
       checksDir?: string
     } = {},
   ) {
-    const raw = options.planText ?? requirementVerificationPlanOf()
-    const normalized = (() => {
-      try {
-        const data: unknown = JSON.parse(raw)
-        if (!isRecord(data)) throw new Error('测试方案不是对象')
-        const scenarios = Array.isArray(data['scenarios']) ? data['scenarios'] : []
-        for (const scenario of scenarios) {
-          if (!isRecord(scenario) || scenario['required'] !== true) continue
-          const checks = scenario['checks']
-          if (!Array.isArray(checks)) continue
-          const hasNegative = checks.some(
-            (check) => isRecord(check) && check['expect_failure'] === true,
-          )
-          if (!hasNegative) {
-            checks.push({
-              label: `control-${Math.random().toString(36).slice(2, 8)}`,
-              argv: ['node', '-e', 'process.exit(1)'],
-              expect_failure: true,
-            })
+    return asyncResult(() => {
+      const raw = options.planText ?? requirementVerificationPlanOf()
+      const normalized = (() => {
+        try {
+          const data: unknown = JSON.parse(raw)
+          if (!isRecord(data)) throw new Error('测试方案不是对象')
+          const scenarios = Array.isArray(data['scenarios']) ? data['scenarios'] : []
+          for (const scenario of scenarios) {
+            if (!isRecord(scenario) || scenario['required'] !== true) continue
+            const checks = scenario['checks']
+            if (!Array.isArray(checks)) continue
+            const hasNegative = checks.some(
+              (check) => isRecord(check) && check['expect_failure'] === true,
+            )
+            if (!hasNegative) {
+              checks.push({
+                label: `control-${Math.random().toString(36).slice(2, 8)}`,
+                argv: ['node', '-e', 'process.exit(1)'],
+                expect_failure: true,
+              })
+            }
           }
+          return JSON.stringify(data)
+        } catch {
+          return raw
         }
-        return JSON.stringify(data)
-      } catch {
-        return raw
-      }
-    })()
-    const plan = parseRequirementVerificationPlan(normalized)
-    const registry = new VerificationCheckRegistry({
-      ctx: {},
-      config: resolveConfig(
-        {
-          project: 'testproj',
-          projectPath: dir,
-          recordsRoot: recordsDir,
-          autonomy: { commitCheckCommand: [] },
-          logging: { level: 'info' },
-        },
-        dir,
-      ),
-      formalTest: options.formalTest ?? runFormalTest,
-      now: () => '2026-10-31T03:00:00.000Z',
+      })()
+      const plan = parseRequirementVerificationPlan(normalized)
+      const registry = new VerificationCheckRegistry({
+        ctx: {},
+        config: resolveConfig(
+          {
+            project: 'testproj',
+            projectPath: dir,
+            recordsRoot: recordsDir,
+            autonomy: { commitCheckCommand: [] },
+            logging: { level: 'info' },
+          },
+          dir,
+        ),
+        formalTest: options.formalTest ?? runFormalTest,
+        now: () => '2026-10-31T03:00:00.000Z',
+      })
+      const reqId = 'req-check-1'
+      const handle = registry.activate({
+        reqId,
+        candidateSha256: 'a'.repeat(64),
+        workspace: dir,
+        dir: options.checksDir ?? join(dir, '.forgeloop', 'checks'),
+        head: git(dir, ['rev-parse', 'HEAD']).trim(),
+        plan,
+        signal: options.signal ?? new AbortController().signal,
+        timeoutMs: options.timeoutMs ?? 30_000,
+      })
+      return { registry, reqId, handle, plan }
     })
-    const reqId = 'req-check-1'
-    const handle = registry.activate({
-      reqId,
-      candidateSha256: 'a'.repeat(64),
-      workspace: dir,
-      dir: options.checksDir ?? join(dir, '.forgeloop', 'checks'),
-      head: (await git(dir, ['rev-parse', 'HEAD'])).trim(),
-      plan,
-      signal: options.signal ?? new AbortController().signal,
-      timeoutMs: options.timeoutMs ?? 30_000,
-    })
-    return { registry, reqId, handle, plan }
   }
 
   it('executes plan commands through the tool and records logs and checksums', async () => {
@@ -1978,7 +1839,7 @@ describe('verification check registry', () => {
     expect(snapshot?.runs.map((run) => run.label)).toEqual(['happy-path'])
     expect(snapshot?.integrityIssues).toEqual([])
     if (!snapshot) throw new Error('测试执行快照缺失')
-    const [record] = snapshot.runs
+    const record = snapshot.runs.at(0)
     if (!record) throw new Error('测试执行快照缺少命令记录')
     expect(record.logSha256).toMatch(/^[0-9a-f]{64}$/)
     expect(readFileSync(record.logPath, 'utf8')).toContain('verified ok')
@@ -2041,7 +1902,7 @@ describe('verification check registry', () => {
     const outside = await registry.run(reqId, 'rm -rf')
     expect(outside.ok).toBe(false)
     expect(outside.text).toContain('不在当前测试方案中')
-    const head = (await git(dir, ['rev-parse', 'HEAD'])).trim()
+    const head = git(dir, ['rev-parse', 'HEAD']).trim()
     expect(() =>
       registry.activate({
         reqId,
@@ -2059,10 +1920,11 @@ describe('verification check registry', () => {
 
   it('returns the recorded result for a repeated label without running it again', async () => {
     let executions = 0
-    const counting: typeof runFormalTest = async (request) => {
-      executions += 1
-      return runFormalTest(request)
-    }
+    const counting: typeof runFormalTest = (request) =>
+      asyncResult(() => {
+        executions += 1
+        return runFormalTest(request)
+      })
     const { registry, reqId } = await checkHarness({ formalTest: counting })
 
     const first = await registry.run(reqId, 'happy-path')
@@ -2128,9 +1990,10 @@ describe('verification check registry', () => {
 
   it('turns an executor exception into a recorded failure instead of inventing a pass', async () => {
     const { registry, reqId } = await checkHarness({
-      formalTest: async () => {
-        throw new Error('spawn failed')
-      },
+      formalTest: () =>
+        asyncResult(() => {
+          throw new Error('spawn failed')
+        }),
     })
     const outcome = await registry.run(reqId, 'happy-path')
     expect(outcome.data).toMatchObject({ exitCode: null, logPath: '' })
@@ -2140,8 +2003,8 @@ describe('verification check registry', () => {
   it('flags a changed candidate commit or files written outside verification/', async () => {
     const committed = await checkHarness()
     writeFileSync(join(dir, 'leaked.txt'), 'oops\n')
-    await git(dir, ['add', '-A'])
-    await git(dir, ['commit', '-qm', 'outside change'])
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'outside change'])
     const changed = await committed.registry.run(committed.reqId, 'happy-path')
     expect(changed.ok).toBe(false)
     expect(changed.text).toContain('候选提交在验证开始后发生变化')

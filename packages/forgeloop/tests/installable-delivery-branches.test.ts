@@ -17,10 +17,13 @@ import {
 } from '../src/runtime/installable-delivery.js'
 import { sha256OfText } from '../src/domain/delivery.js'
 import { asRecord } from '../src/domain/json.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const CANDIDATE = sha256OfText('candidate')
@@ -30,16 +33,18 @@ const PACKAGE = sha256OfText('package')
 const COMMIT = 'c0ffee1'.padEnd(40, '0')
 
 const runner: AgentLike = {
-  async run(request) {
-    return {
-      status: 'completed',
-      text: '',
-      sessionId: 'installable-coverage',
-      reason: '',
-      transcriptPath: request.transcriptPath,
-      durationMs: 1,
-      toolCalls: [],
-    }
+  run(request) {
+    return asyncResult(() => {
+      return {
+        status: 'completed',
+        text: '',
+        sessionId: 'installable-coverage',
+        reason: '',
+        transcriptPath: request.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+      }
+    })
   },
 }
 
@@ -209,14 +214,14 @@ describe('installable delivery material edge cases', () => {
 
     const badTime = evaluateInstallableDelivery({
       ...completeMaterials,
-      commit: { ...completeMaterials.commit!, committedAt: 'not-a-time' },
+      commit: { ...requireValue(completeMaterials.commit), committedAt: 'not-a-time' },
     })
     expect(badTime.status).toBe('mismatch')
     expect(badTime.mismatches).toContain('材料时间不可核对')
 
     const failedTrial = evaluateInstallableDelivery({
       ...completeMaterials,
-      trial: { ...completeMaterials.trial!, state: 'applied' },
+      trial: { ...requireValue(completeMaterials.trial), state: 'applied' },
     })
     expect(failedTrial.mismatches).toContain('试装未核对通过')
   })
@@ -232,11 +237,11 @@ describe('installable delivery material edge cases', () => {
       reqId: 'req-1',
       project: 'demo',
       requirementVersion: 1,
-      commit: { ...completeMaterials.commit!, commitMessage: '' },
-      package: completeMaterials.package!,
-      verification: completeMaterials.verification!,
-      businessReview: completeMaterials.businessReview!,
-      trial: { ...completeMaterials.trial!, artifactSha256: sha256OfText('other') },
+      commit: { ...requireValue(completeMaterials.commit), commitMessage: '' },
+      package: requireValue(completeMaterials.package),
+      verification: requireValue(completeMaterials.verification),
+      businessReview: requireValue(completeMaterials.businessReview),
+      trial: { ...requireValue(completeMaterials.trial), artifactSha256: sha256OfText('other') },
       targetParams: {},
     })
     expect(text).toContain('提交信息：未记录')
@@ -320,7 +325,7 @@ describe('installable delivery recorder branches', () => {
   })
 
   it('rejects a missing business review and a missing trial record', () => {
-    for (const drop of ['review', 'trial'] as const) {
+    for (const drop of requireValue(['review', 'trial'])) {
       const root = projectRoot()
       const runtime = runtimeWith(root)
       const reqId = submitRequirement(runtime)
@@ -394,16 +399,13 @@ describe('installable delivery recorder branches', () => {
   })
 
   it('turns a recorder exception into an explicit failure', () => {
-    const runtime = {
-      config: { project: 'testproj' },
-      repo: {
-        getRequirement: () => {
-          throw new Error('记录库不可读')
-        },
-      },
+    const runtime = runtimeWith(projectRoot())
+    runtime.repo.getRequirement = () => {
+      throw new Error('记录库不可读')
     }
-    const result = safeInstallableDelivery(runtime as never, 'req-1')
+    const result = safeInstallableDelivery(deps(runtime), 'req-1')
     expect(result).toMatchObject({ ok: false, code: 'delivery_error' })
     expect(result.message).toContain('记录库不可读')
+    runtime.close()
   })
 })

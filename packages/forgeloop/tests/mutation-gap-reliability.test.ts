@@ -25,6 +25,7 @@ import {
   unresolvedOpsAsOf,
   weeklyReliability,
   withinWindow,
+  type VerificationFact,
 } from '../src/domain/reliability.js'
 
 const NOW = new Date('2026-11-04T12:00:00.000Z')
@@ -91,12 +92,12 @@ describe('reliability constants and windows', () => {
 
 describe('reliability rates and summaries', () => {
   it('counts first verification per requirement only inside the window', () => {
-    const facts = [
-      { reqId: 'a', verdict: 'block' as const, verifiedAt: '2026-11-01T00:00:00.000Z' },
-      { reqId: 'a', verdict: 'pass' as const, verifiedAt: '2026-11-02T00:00:00.000Z' },
-      { reqId: 'b', verdict: 'pass' as const, verifiedAt: '2026-11-03T00:00:00.000Z' },
-      { reqId: 'c', verdict: 'pass' as const, verifiedAt: '2026-09-01T00:00:00.000Z' },
-      { reqId: 'c', verdict: 'pass' as const, verifiedAt: '2026-11-03T00:00:00.000Z' },
+    const facts: VerificationFact[] = [
+      { reqId: 'a', verdict: 'block', verifiedAt: '2026-11-01T00:00:00.000Z' },
+      { reqId: 'a', verdict: 'pass', verifiedAt: '2026-11-02T00:00:00.000Z' },
+      { reqId: 'b', verdict: 'pass', verifiedAt: '2026-11-03T00:00:00.000Z' },
+      { reqId: 'c', verdict: 'pass', verifiedAt: '2026-09-01T00:00:00.000Z' },
+      { reqId: 'c', verdict: 'pass', verifiedAt: '2026-11-03T00:00:00.000Z' },
     ]
     const from = new Date('2026-10-01T00:00:00.000Z')
     expect(firstPassVerificationRate(facts, from, NOW)).toEqual({

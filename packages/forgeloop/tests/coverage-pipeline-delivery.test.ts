@@ -21,6 +21,8 @@ import {
   TASK_RUN_DELIVERED,
   TASK_RUN_FAILED,
 } from '../src/domain/status.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 覆盖率门禁补充：任务交付的动作边界。
@@ -39,16 +41,18 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
 
-async function makeProject(): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-delivery-cov-'))
-  await git(dir, ['init', '-q'])
-  await git(dir, ['config', 'user.email', 'test@example.com'])
-  await git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
-  writeFileSync(join(dir, 'README.md'), 'fixture\n')
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'base'])
-  return dir
+function makeProject(): Promise<string> {
+  return asyncResult(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-delivery-cov-'))
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
+    writeFileSync(join(dir, 'README.md'), 'fixture\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 function configOf(
@@ -186,31 +190,34 @@ function harness(options: HarnessOptions = {}) {
   let charges = 0
 
   const runner = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      if (request.role === 'dev') {
-        devCalls += 1
-        devPrompts.push(request.prompt)
-        upstreamCommits.push(await git(request.cwd, ['log', '-1', '--pretty=%s']))
-        // 活动回报应写入任务运行记录，供看板区分“还在跑”和“已经中断”。
-        request.onActivity?.([{ type: 'tool/call', data: { name: 'bash' } }])
-        heartbeats.push(repo.taskRuns(REQ_ID, 1)[0]?.reason ?? '')
-        options.onDev?.(request)
-        return options.dev ? options.dev(request, devCalls) : writeTaskFile(request)
-      }
-      reviewCalls += 1
-      reviewPrompts.push(request.prompt)
-      if (options.review) return options.review(request)
-      return agentResult(
-        request,
-        JSON.stringify({ verdict: 'pass', blocking: [], findings: [], summary: '改动可用' }),
-      )
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        if (request.role === 'dev') {
+          devCalls += 1
+          devPrompts.push(request.prompt)
+          upstreamCommits.push(git(request.cwd, ['log', '-1', '--pretty=%s']))
+          // 活动回报应写入任务运行记录，供看板区分“还在跑”和“已经中断”。
+          request.onActivity?.([{ type: 'tool/call', data: { name: 'bash' } }])
+          heartbeats.push(repo.taskRuns(REQ_ID, 1)[0]?.reason ?? '')
+          options.onDev?.(request)
+          return options.dev ? options.dev(request, devCalls) : writeTaskFile(request)
+        }
+        reviewCalls += 1
+        reviewPrompts.push(request.prompt)
+        if (options.review) return options.review(request)
+        return agentResult(
+          request,
+          JSON.stringify({ verdict: 'pass', blocking: [], findings: [], summary: '改动可用' }),
+        )
+      })
     },
   }
 
-  const formalTest = async (request: TestRunRequest): Promise<TestRunResult> => {
-    testCalls += 1
-    return options.formalTest ? options.formalTest(request, testCalls) : testResult(request)
-  }
+  const formalTest = (request: TestRunRequest): Promise<TestRunResult> =>
+    asyncResult(() => {
+      testCalls += 1
+      return options.formalTest ? options.formalTest(request, testCalls) : testResult(request)
+    })
 
   const delivery = new TaskDelivery({
     config,
@@ -251,20 +258,22 @@ function harness(options: HarnessOptions = {}) {
   }
 }
 
-async function deliver(
+function deliver(
   built: ReturnType<typeof harness>,
   plan: TaskPlan,
   taskId: string,
   signal = new AbortController().signal,
 ) {
-  return built.delivery.deliver({
-    requirement: REQUIREMENT,
-    plan,
-    taskId,
-    baseline: await git(project, ['rev-parse', 'HEAD']),
-    authorizationSource: 'plan-approval:owner',
-    signal,
-    requestId: 'req-advance-1',
+  return asyncResult(() => {
+    return built.delivery.deliver({
+      requirement: REQUIREMENT,
+      plan,
+      taskId,
+      baseline: git(project, ['rev-parse', 'HEAD']),
+      authorizationSource: 'plan-approval:owner',
+      signal,
+      requestId: 'req-advance-1',
+    })
   })
 }
 
@@ -283,7 +292,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   repo.close()
-  rmSync(project, { recursive: true, force: true })
+  rmSync(project, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('TaskDelivery preconditions', () => {
@@ -330,8 +339,8 @@ describe('TaskDelivery development rounds', () => {
     const evidence = repo.evidence(REQ_ID, 1, 'a')
     expect(evidence?.devSession).toBe('session-fake-dev')
     expect(evidence?.reviewSession).toBe('session-fake-verify')
-    expect(existsSync(evidence!.candidatePath)).toBe(true)
-    expect(readFileSync(evidence!.candidatePath, 'utf8')).toContain('docs/a.md')
+    expect(existsSync(requireValue(evidence).candidatePath)).toBe(true)
+    expect(readFileSync(requireValue(evidence).candidatePath, 'utf8')).toContain('docs/a.md')
 
     // 审查证据与候选一起落盘，交付后一次性工作副本被清掉。
     const taskDir = evidenceDir(built.config, REQ_ID, 1, 'a')
@@ -611,7 +620,7 @@ describe('TaskDelivery upstream dependencies', () => {
     expect(outcome.state).toBe('delivered')
     // 上游候选先落成副本里的提交，再交给实现者，避免依赖任务重写上游实现。
     expect(second.upstreamCommits[0]).toBe('forgeloop: upstream artifacts a')
-    const diff = readFileSync(repo.evidence(REQ_ID, 1, 'b')!.candidatePath, 'utf8')
+    const diff = readFileSync(requireValue(repo.evidence(REQ_ID, 1, 'b')).candidatePath, 'utf8')
     expect(diff).toContain('docs/b.md')
     expect(diff).not.toContain('docs/a.md')
   })
@@ -640,7 +649,7 @@ describe('TaskDelivery workspace preparation', () => {
       'utf8',
     )
     expect(log).toContain('exit_code: 0')
-    const diff = readFileSync(repo.evidence(REQ_ID, 1, 'a')!.candidatePath, 'utf8')
+    const diff = readFileSync(requireValue(repo.evidence(REQ_ID, 1, 'a')).candidatePath, 'utf8')
     expect(diff).not.toContain('.prepare-marker')
   })
 

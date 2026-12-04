@@ -21,7 +21,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submit(reqId: string, text: string): void {
@@ -144,7 +144,7 @@ describe('board query matching', () => {
     expect(limited.limit).toBe(2)
     expect(limited.truncated).toBe(true)
     expect(limited.requirements).toHaveLength(2)
-    expect(limited.tasks.every((task) => task.reqId !== undefined)).toBe(true)
+    expect(limited.tasks.every((task) => task.reqId.startsWith('req-'))).toBe(true)
     const clamped = buildStatusBoard({ repository, project: PROJECT, now: NOW, limit: 0 })
     expect(clamped.limit).toBe(1)
     const huge = buildStatusBoard({ repository, project: PROJECT, now: NOW, limit: 10_000 })

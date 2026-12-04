@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { Coordinator } from '../src/runtime/coordinator.js'
 import { resolveConfig } from '../src/config.js'
+import { stringFieldOf } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -43,7 +44,7 @@ function makeCoordinator(): Coordinator {
 function submit(text: string): string {
   const result = runtime.submit({ text, by: 'owner', source: 'test' })
   expect(result.ok, result.message).toBe(true)
-  return (result.data as { reqId: string }).reqId
+  return stringFieldOf(result.data, 'reqId')
 }
 
 function queue(reqId: string, requestId: string): string {
@@ -74,7 +75,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const coordinator of coordinators) await coordinator.stop()
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('coordinator stall detection', () => {
@@ -94,7 +95,7 @@ describe('coordinator stall detection', () => {
       return new Promise(() => {})
     }
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     await settle(220)
 
     const actionId = `act-${requestId}`
@@ -115,7 +116,7 @@ describe('coordinator stall detection', () => {
     const requestId = queue(reqId, 'rq-long')
     runtime.executeRequest = () => new Promise(() => {})
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     await settle(220)
 
     const actionId = `act-${requestId}`
@@ -138,7 +139,7 @@ describe('coordinator stall detection', () => {
         finish = resolve
       })
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     await settle(220)
 
     clock += 700_000
@@ -163,7 +164,7 @@ describe('coordinator stall detection', () => {
       return Promise.resolve({ state: 'done', detail: '后续请求完成' })
     }
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     await settle(260)
 
     clock += 700_000

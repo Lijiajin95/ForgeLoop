@@ -3,11 +3,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { resolveConfig, type RawConfig } from '../src/config.js'
+import { Coordinator } from '../src/runtime/coordinator.js'
+import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import {
   WorkspaceTenants,
   workspaceProjectName,
   type WorkspaceIdentity,
 } from '../src/runtime/workspace-tenants.js'
+import { asyncResult } from './support/runtime.js'
 
 interface SetupOptions {
   readonly stopThrows?: boolean
@@ -41,34 +44,38 @@ function setup(options: SetupOptions = {}) {
     cwd: dir,
     base,
     workspaces: {
-      list: async () => {
-        if (options.listThrows) throw new Error('list failed')
-        return registered
-      },
-      byPath: async (path) => registered.find((item) => item.path === path),
+      list: () =>
+        asyncResult(() => {
+          if (options.listThrows === true) throw new Error('list failed')
+          return registered
+        }),
+      byPath: (path) => asyncResult(() => registered.find((item) => item.path === path)),
     },
-    sessionCwd: async () => undefined,
+    sessionCwd: () => asyncResult(() => undefined),
     create: (config) => {
       if (
-        options.failForWorkspace &&
+        options.failForWorkspace !== undefined &&
         config.project === workspaceProjectName(options.failForWorkspace)
       ) {
         throw new Error('boom')
       }
+      const runtime = new ForgeLoopRuntime({ ctx: {}, config })
+      const close = runtime.close.bind(runtime)
+      runtime.close = () => {
+        closed.push(config.project)
+        close()
+        if (options.closeThrows === true) throw new Error('close failed')
+      }
+      const coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
+      coordinator.start = () => undefined
+      coordinator.stop = () =>
+        asyncResult(() => {
+          stopped.push(config.project)
+          if (options.stopThrows === true) throw new Error('stop failed')
+        })
       return {
-        runtime: {
-          close: () => {
-            closed.push(config.project)
-            if (options.closeThrows) throw new Error('close failed')
-          },
-        } as never,
-        coordinator: {
-          start: () => undefined,
-          stop: async () => {
-            stopped.push(config.project)
-            if (options.stopThrows) throw new Error('stop failed')
-          },
-        } as never,
+        runtime,
+        coordinator,
       }
     },
     log: (message) => log.push(message),

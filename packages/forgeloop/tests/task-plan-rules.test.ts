@@ -126,9 +126,15 @@ describe('task plan parsing and validation', () => {
   })
 
   it('rejects files outside the project and duplicate entries', () => {
-    expect(() => validateFiles(['/etc/passwd'])).toThrow('相对路径')
-    expect(() => validateFiles(['docs/../secret.md'])).toThrow('不得越出项目根')
-    expect(() => validateFiles([])).toThrow('不能为空')
+    expect(() => {
+      validateFiles(['/etc/passwd'])
+    }).toThrow('相对路径')
+    expect(() => {
+      validateFiles(['docs/../secret.md'])
+    }).toThrow('不得越出项目根')
+    expect(() => {
+      validateFiles([])
+    }).toThrow('不能为空')
     expect(() =>
       parseTaskPlanDraft(
         rawPlan([
@@ -228,9 +234,11 @@ describe('task plan parsing and validation', () => {
       tasks: [
         { ...baseTask('a'), dependsOn: ['b'] },
         { ...baseTask('b'), dependsOn: ['a'] },
-      ] as PlannedTask[],
+      ],
     }
-    expect(() => validateTaskPlan(cyclic)).toThrow('依赖存在环')
+    expect(() => {
+      validateTaskPlan(cyclic)
+    }).toThrow('依赖存在环')
   })
 })
 

@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { installSessionSurface } from '../src/session/index.js'
+import { asyncResult } from './support/runtime.js'
 
 function failingRegistry() {
-  const register = async (): Promise<() => Promise<void>> => async () => {
-    throw new Error('preset dispose failed')
-  }
+  const register = (): Promise<() => Promise<void>> =>
+    asyncResult(
+      () => () =>
+        asyncResult(() => {
+          throw new Error('preset dispose failed')
+        }),
+    )
   return { register }
 }
 

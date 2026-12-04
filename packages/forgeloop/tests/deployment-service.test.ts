@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { join } from 'node:path'
 import { DeploymentService } from '../src/runtime/deployment-service.js'
-import type { Deployments } from '../src/runtime/deployments.js'
-import type { Repository } from '../src/records/repository.js'
-import type { ForgeLoopConfig } from '../src/config.js'
+import { Deployments, type DeploymentOutcome } from '../src/runtime/deployments.js'
+import { Repository } from '../src/records/repository.js'
+import { Database } from '../src/records/db.js'
+import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
+import type { DeploymentIntentRecord } from '../src/domain/deployment.js'
+import { asyncResult } from './support/runtime.js'
 
 const BUILD = {
   reqId: 'req-1',
@@ -18,60 +22,111 @@ const BUILD = {
   evidenceDir: '/tmp/evidence',
 }
 
+const BASE_CONFIG = resolveConfig(
+  {
+    project: 'demo',
+    projectPath: process.cwd(),
+    recordsRoot: join(process.cwd(), '.cache', 'tmp', 'deployment-service-records'),
+  },
+  process.cwd(),
+)
+
+const openedRepositories: Repository[] = []
+afterEach(() => {
+  for (const repository of openedRepositories.splice(0)) repository.close()
+})
+
+function intentRecord(input: {
+  intentId: string
+  source: string
+  state: DeploymentIntentRecord['state']
+}): DeploymentIntentRecord {
+  return {
+    intentId: input.intentId,
+    project: 'demo',
+    targetId: 'target',
+    requirementId: 'req-1',
+    artifactSha256: '',
+    artifactPath: '',
+    artifactVersion: '',
+    source: input.source,
+    approval: 'owner',
+    state: input.state,
+    createdAt: '2026-11-04T00:00:00.000Z',
+    updatedAt: '2026-11-04T00:00:00.000Z',
+  }
+}
+
 function service(overrides: {
-  intents?: Array<{ intentId: string; source: string; state: string }>
-  request?: (input: unknown) => Promise<unknown>
+  intents?: Array<{ intentId: string; source: string; state: DeploymentIntentRecord['state'] }>
+  request?: (input: unknown) => Promise<DeploymentOutcome>
   build?: typeof BUILD | null
   calls?: string[]
   targetRequirementId?: string
 }): { service: DeploymentService; requests: unknown[]; buildRequests: string[] } {
   const requests: unknown[] = []
   const buildRequests: string[] = []
-  const deployments = {
-    list: () => overrides.intents ?? [],
-    detail: (intentId: string) => ({ intent: { intentId }, attempts: [] }),
-    approve: async (intentId: string) => {
-      overrides.calls?.push('approve')
-      return { ok: true, code: 'ok', message: `approved ${intentId}` }
-    },
-    reject: (intentId: string, reason: string) => {
-      overrides.calls?.push('reject')
-      return { ok: true, code: 'ok', message: `rejected ${intentId}: ${reason}` }
-    },
-    verify: async (intentId: string) => {
-      overrides.calls?.push('verify')
-      return { ok: true, code: 'ok', message: `verified ${intentId}` }
-    },
-    rollback: async (intentId: string, reason: string) => {
-      overrides.calls?.push('rollback')
-      return { ok: true, code: 'ok', message: `rolled back ${intentId}: ${reason}` }
-    },
-    request: async (input: unknown) => {
-      requests.push(input)
-      return overrides.request
-        ? await overrides.request(input)
-        : { ok: true, code: 'ok', message: 'requested', data: { intentId: 'dep-1' } }
-    },
-  } as unknown as Deployments
-  const repo = {
-    latestCandidateBuild: (requirementId: string) => {
-      buildRequests.push(requirementId)
-      return overrides.build === undefined ? BUILD : overrides.build
-    },
-  } as unknown as Repository
-  const config = {
+  const config: ForgeLoopConfig = {
+    ...BASE_CONFIG,
     owner: 'owner',
     deployments: {
+      ...BASE_CONFIG.deployments,
+      enabled: true,
       targets: [
         {
           id: 'target',
           toolId: 'tool',
           requirementId: overrides.targetRequirementId ?? 'req-1',
+          params: {},
+          data: { volumes: [], migrations: [] },
           approval: 'owner',
+          autoDeliver: false,
+          rollback: { keep: 0 },
         },
       ],
     },
-  } as unknown as ForgeLoopConfig
+  }
+  const repo = new Repository(Database.open(':memory:'))
+  openedRepositories.push(repo)
+  repo.latestCandidateBuild = (requirementId: string) => {
+    buildRequests.push(requirementId)
+    return overrides.build === undefined ? BUILD : overrides.build
+  }
+  const deployments = new Deployments({
+    config,
+    store: repo.deploymentStore,
+    gate: () => ({ ok: true, reason: '' }),
+  })
+  deployments.list = () => (overrides.intents ?? []).map(intentRecord)
+  deployments.detail = (intentId: string) => ({
+    intent: intentRecord({ intentId, source: '', state: 'draft' }),
+    attempts: [],
+  })
+  deployments.approve = (intentId: string) =>
+    asyncResult(() => {
+      overrides.calls?.push('approve')
+      return { ok: true, code: 'ok', message: `approved ${intentId}` }
+    })
+  deployments.reject = (intentId: string, reason: string) => {
+    overrides.calls?.push('reject')
+    return { ok: true, code: 'ok', message: `rejected ${intentId}: ${reason}` }
+  }
+  deployments.verify = (intentId: string) =>
+    asyncResult(() => {
+      overrides.calls?.push('verify')
+      return { ok: true, code: 'ok', message: `verified ${intentId}` }
+    })
+  deployments.rollback = (intentId: string, reason: string) =>
+    asyncResult(() => {
+      overrides.calls?.push('rollback')
+      return { ok: true, code: 'ok', message: `rolled back ${intentId}: ${reason}` }
+    })
+  deployments.request = async (input: unknown) => {
+    requests.push(input)
+    return overrides.request
+      ? await overrides.request(input)
+      : { ok: true, code: 'ok', message: 'requested', data: { intentId: 'dep-1' } }
+  }
   return {
     service: new DeploymentService({ config, repo, deployments }),
     requests,

@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { asyncResult } from './support/runtime.js'
 
 const fsState = vi.hoisted(() => ({ failRename: false, failRm: false }))
 
@@ -76,15 +77,16 @@ function setup() {
     config,
     store,
     runner: {
-      run: async () => ({
-        status: 'completed',
-        text: JSON.stringify({ candidates: [candidate] }),
-        sessionId: 'session',
-        reason: '',
-        transcriptPath: '',
-        durationMs: 0,
-        toolCalls: [],
-      }),
+      run: () =>
+        asyncResult(() => ({
+          status: 'completed',
+          text: JSON.stringify({ candidates: [candidate] }),
+          sessionId: 'session',
+          reason: '',
+          transcriptPath: '',
+          durationMs: 0,
+          toolCalls: [],
+        })),
     },
     load: loadLibrary,
     sync: () => undefined,
@@ -100,7 +102,7 @@ describe('library rebuild confirm write failures', () => {
     await service.whenIdle()
 
     fsState.failRename = true
-    const failed = await service.confirm(runId, 'owner-confirm:test')
+    const failed = service.confirm(runId, 'owner-confirm:test')
     expect(failed.confirmed).toEqual([])
     expect(failed.skipped).toEqual([
       { id: 'rules.cancel-shipped-order', reason: '写入失败：rename blocked' },
@@ -109,7 +111,7 @@ describe('library rebuild confirm write failures', () => {
 
     fsState.failRename = true
     fsState.failRm = true
-    const retried = await service.confirm(runId, 'owner-confirm:test')
+    const retried = service.confirm(runId, 'owner-confirm:test')
     expect(retried.skipped).toHaveLength(1)
     expect(retried.skipped[0]?.id).toBe('rules.cancel-shipped-order')
     expect(retried.skipped[0]?.reason).toContain('写入失败')

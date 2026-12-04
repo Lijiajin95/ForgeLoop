@@ -10,6 +10,7 @@ import { Repository } from '../src/records/repository.js'
 import { monitorSignatureOf, parseMonitorReport } from '../src/domain/monitor.js'
 import { OPS_PROVIDER_VERSION } from '../src/domain/ops-provider.js'
 import { collectMonitorSnapshot } from '../src/runtime/monitor.js'
+import { asyncResult } from './support/runtime.js'
 
 const psAvailable = (() => {
   try {
@@ -60,7 +61,7 @@ afterEach(() => {
   repository.close()
   for (const server of servers) server.close()
   servers = []
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('monitor report parsing', () => {
@@ -175,7 +176,7 @@ async function listen(
   servers.push(server)
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('测试服务器地址不可用')
+  if (address === null || typeof address === 'string') throw new Error('测试服务器地址不可用')
   return `http://127.0.0.1:${address.port}/health`
 }
 
@@ -383,17 +384,19 @@ describe('monitor snapshot collection', () => {
   })
 
   it('uses a caller signal for latency and ignores a body that cannot be cancelled', async () => {
-    const fetchMock = vi.fn(async (_url: string, init: { signal?: AbortSignal }) => {
-      expect(init.signal).toBeDefined()
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          cancel() {
-            throw new Error('cancel failed')
-          },
-        }),
-        { status: 200 },
-      )
-    })
+    const fetchMock = vi.fn((_url: string, init: { signal?: AbortSignal }) =>
+      asyncResult(() => {
+        expect(init.signal).toBeDefined()
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              throw new Error('cancel failed')
+            },
+          }),
+          { status: 200 },
+        )
+      }),
+    )
     vi.stubGlobal('fetch', fetchMock)
     try {
       const config = collectorConfig(

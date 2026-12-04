@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { sendDeploymentAlert, type AlertFetch } from '../src/runtime/deployment-alerts.js'
+import { asyncResult } from './support/runtime.js'
 
 function okFetch(): AlertFetch {
-  return async () => ({ ok: true, status: 200 })
+  return () => asyncResult(() => ({ ok: true, status: 200 }))
 }
 
 describe('deployment alerts', () => {
@@ -11,10 +12,11 @@ describe('deployment alerts', () => {
       url: string
       init: { method: string; headers: Record<string, string>; body: string }
     }> = []
-    const fetchImpl: AlertFetch = async (url, init) => {
-      calls.push({ url, init })
-      return { ok: true, status: 200 }
-    }
+    const fetchImpl: AlertFetch = (url, init) =>
+      asyncResult(() => {
+        calls.push({ url, init })
+        return { ok: true, status: 200 }
+      })
     const result = await sendDeploymentAlert(
       'https://example.com/hook',
       { kind: 'deployment', intentId: 'dep-1' },
@@ -30,10 +32,11 @@ describe('deployment alerts', () => {
 
   it('retries once after a non-2xx response and then succeeds', async () => {
     let attempts = 0
-    const fetchImpl: AlertFetch = async () => {
-      attempts += 1
-      return attempts === 1 ? { ok: false, status: 503 } : { ok: true, status: 200 }
-    }
+    const fetchImpl: AlertFetch = () =>
+      asyncResult(() => {
+        attempts += 1
+        return attempts === 1 ? { ok: false, status: 503 } : { ok: true, status: 200 }
+      })
     const result = await sendDeploymentAlert(
       'https://example.com/hook',
       { at: 'now' },
@@ -45,7 +48,7 @@ describe('deployment alerts', () => {
   })
 
   it('returns a failure summary when both attempts fail', async () => {
-    const fetchImpl: AlertFetch = async () => ({ ok: false, status: 500 })
+    const fetchImpl: AlertFetch = () => asyncResult(() => ({ ok: false, status: 500 }))
     const result = await sendDeploymentAlert(
       'https://example.com/hook',
       { at: 'now' },
@@ -75,9 +78,11 @@ describe('deployment alerts', () => {
   }, 10_000)
 
   it('reports network errors without throwing', async () => {
-    const fetchImpl = vi.fn(async () => {
-      throw new Error('ECONNREFUSED')
-    }) as unknown as AlertFetch
+    const fetchImpl: AlertFetch = vi.fn(() =>
+      asyncResult(() => {
+        throw new Error('ECONNREFUSED')
+      }),
+    )
     const result = await sendDeploymentAlert('https://example.com/hook', {}, 1, fetchImpl)
     expect(result.ok).toBe(false)
     expect(result.error).toBe('ECONNREFUSED')
@@ -91,10 +96,12 @@ describe('deployment alerts', () => {
   it('uses the global fetch when no implementation is injected', async () => {
     const original = globalThis.fetch
     const calls: string[] = []
-    globalThis.fetch = (async (url: string) => {
-      calls.push(url)
-      return { ok: true, status: 200 }
-    }) as typeof fetch
+    vi.stubGlobal('fetch', (url: string) =>
+      asyncResult(() => {
+        calls.push(url)
+        return { ok: true, status: 200 }
+      }),
+    )
     try {
       const result = await sendDeploymentAlert('https://example.com/default', { at: 'now' }, 1)
       expect(result).toEqual({ ok: true, error: '' })

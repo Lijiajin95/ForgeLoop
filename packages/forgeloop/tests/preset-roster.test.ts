@@ -24,6 +24,7 @@ import {
   VERIFICATION_MATERIAL_TOOL,
 } from '../src/runtime/verification-checks.js'
 import { OPS_ARTIFACT_TOOL_NAMES } from '../src/runtime/ops-artifacts.js'
+import { asyncResult } from './support/runtime.js'
 
 interface GuardPlugin {
   readonly id: string
@@ -41,14 +42,17 @@ interface CapturedDefinition {
 function fakeRegistry(options: { failAt?: number; failDisposeFor?: string } = {}) {
   const definitions: CapturedDefinition[] = []
   const disposed: string[] = []
-  const register = vi.fn(async (definition: CapturedDefinition) => {
-    if (options.failAt === definitions.length) throw new Error('preset registry rejected')
-    definitions.push(definition)
-    return async () => {
-      disposed.push(definition.id)
-      if (definition.id === options.failDisposeFor) throw new Error('dispose rejected')
-    }
-  })
+  const register = vi.fn((definition: CapturedDefinition) =>
+    asyncResult(() => {
+      if (options.failAt === definitions.length) throw new Error('preset registry rejected')
+      definitions.push(definition)
+      return () =>
+        asyncResult(() => {
+          disposed.push(definition.id)
+          if (definition.id === options.failDisposeFor) throw new Error('dispose rejected')
+        })
+    }),
+  )
   return { definitions, disposed, register }
 }
 
@@ -177,9 +181,10 @@ describe('subagent preset roster', () => {
   it('reports a first-registration failure through the default logger', async () => {
     const result = await registerForgeLoopProductPreset({
       agentPresets: {
-        register: async () => {
-          throw new Error('legacy preset rejected')
-        },
+        register: () =>
+          asyncResult(() => {
+            throw new Error('legacy preset rejected')
+          }),
       },
     })
 

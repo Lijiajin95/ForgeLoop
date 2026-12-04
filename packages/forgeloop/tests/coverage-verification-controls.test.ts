@@ -14,6 +14,8 @@ import { tmpdir } from 'node:os'
 import { executeVerificationControls } from '../src/runtime/verification-controls.js'
 import type { ControlCommandRun } from '../src/runtime/verification-controls.js'
 import type { VerificationControlSpec } from '../src/domain/verification-controls.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 敏感性对照的执行边界：中止、超时、证据不匹配、补丁无法应用、依赖链接失败与执行异常
@@ -64,25 +66,27 @@ function git(cwd: string, args: readonly string[]): string {
 }
 
 /** 真实临时 Git 仓库：候选工作区有一份已提交的业务文件与对照补丁。 */
-async function workspace(patch = PATCH_OK): Promise<{ root: string; ws: string }> {
-  const root = mkdtempSync(join(tmpdir(), 'forgeloop-controls-cov-'))
-  roots.push(root)
-  const ws = join(root, 'workspace')
-  mkdirSync(join(ws, 'verification', 'controls'), { recursive: true })
-  writeFileSync(join(ws, 'business.txt'), 'ok\n', 'utf8')
-  writeFileSync(join(ws, 'verification', 'controls', 'fault.patch'), patch, 'utf8')
-  await git(ws, ['init', '-q'])
-  await git(ws, ['add', '-A'])
-  await git(ws, [
-    '-c',
-    'user.email=forgeloop@example.invalid',
-    '-c',
-    'user.name=ForgeLoop',
-    'commit',
-    '-qm',
-    'base',
-  ])
-  return { root, ws }
+function workspace(patch = PATCH_OK): Promise<{ root: string; ws: string }> {
+  return asyncResult(() => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-controls-cov-'))
+    roots.push(root)
+    const ws = join(root, 'workspace')
+    mkdirSync(join(ws, 'verification', 'controls'), { recursive: true })
+    writeFileSync(join(ws, 'business.txt'), 'ok\n', 'utf8')
+    writeFileSync(join(ws, 'verification', 'controls', 'fault.patch'), patch, 'utf8')
+    git(ws, ['init', '-q'])
+    git(ws, ['add', '-A'])
+    git(ws, [
+      '-c',
+      'user.email=forgeloop@example.invalid',
+      '-c',
+      'user.name=ForgeLoop',
+      'commit',
+      '-qm',
+      'base',
+    ])
+    return { root, ws }
+  })
 }
 
 function controlRun(overrides: Partial<ControlCommandRun> = {}): ControlCommandRun {
@@ -98,7 +102,7 @@ function controlRun(overrides: Partial<ControlCommandRun> = {}): ControlCommandR
   }
 }
 
-async function execute(input: {
+function execute(input: {
   root: string
   ws: string
   dir?: string
@@ -111,21 +115,25 @@ async function execute(input: {
     logPath: string
   }) => Promise<ControlCommandRun>
 }): Promise<Awaited<ReturnType<typeof executeVerificationControls>>> {
-  const label = input.commandLabel ?? 'check'
-  return executeVerificationControls({
-    workspace: input.ws,
-    dir: input.dir ?? join(input.root, 'attempt'),
-    commands: [{ label, argv: ['node', 'check.js'] }],
-    controls: input.controls ?? [CONTROL],
-    ...(input.dependencyRoot ? { dependencyRoot: input.dependencyRoot } : {}),
-    run: input.run ?? (async () => controlRun()),
+  return asyncResult(() => {
+    const label = input.commandLabel ?? 'check'
+    return executeVerificationControls({
+      workspace: input.ws,
+      dir: input.dir ?? join(input.root, 'attempt'),
+      commands: [{ label, argv: ['node', 'check.js'] }],
+      controls: input.controls ?? [CONTROL],
+      ...(input.dependencyRoot !== undefined && input.dependencyRoot !== ''
+        ? { dependencyRoot: input.dependencyRoot }
+        : {}),
+      run: input.run ?? (() => asyncResult(() => controlRun())),
+    })
   })
 }
 
 afterEach(() => {
   process.env['PATH'] = originalPath
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true })
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   }
 })
 
@@ -135,7 +143,7 @@ describe('judging the controlled run', () => {
     const outcome = await execute({
       root,
       ws,
-      run: async () => controlRun({ aborted: true, exitCode: null }),
+      run: () => asyncResult(() => controlRun({ aborted: true, exitCode: null })),
     })
     expect(outcome.issues).toEqual(['敏感性对照被中止：check'])
     expect(outcome.results[0]).toMatchObject({ applied: true, aborted: true, exitCode: null })
@@ -146,7 +154,7 @@ describe('judging the controlled run', () => {
     const outcome = await execute({
       root,
       ws,
-      run: async () => controlRun({ timedOut: true, exitCode: null }),
+      run: () => asyncResult(() => controlRun({ timedOut: true, exitCode: null })),
     })
     expect(outcome.issues).toEqual(['敏感性对照超时：check'])
     expect(outcome.results[0]).toMatchObject({ applied: true, timedOut: true })
@@ -157,7 +165,7 @@ describe('judging the controlled run', () => {
     const outcome = await execute({
       root,
       ws,
-      run: async () => controlRun({ exitCode: 0, output: 'all tests passed' }),
+      run: () => asyncResult(() => controlRun({ exitCode: 0, output: 'all tests passed' })),
     })
     expect(outcome.issues).toEqual([
       '必过用例在已知错误实现上仍然通过，不能证明它能发现错误行为：check',
@@ -174,7 +182,8 @@ describe('judging the controlled run', () => {
     const outcome = await execute({
       root,
       ws,
-      run: async () => controlRun({ output: 'AssertionError: unrelated failure', exitCode: 1 }),
+      run: () =>
+        asyncResult(() => controlRun({ output: 'AssertionError: unrelated failure', exitCode: 1 })),
     })
     expect(outcome.issues).toEqual([
       '敏感性对照的失败输出未包含目标业务规则证据：check（预期 target rule broken）',
@@ -214,7 +223,7 @@ describe('control names and dependency links', () => {
       dir,
       commands: controls.map((control) => ({ label: control.label, argv: ['node', 'check.js'] })),
       controls,
-      run: async (call) => controlRun({ logPath: call.logPath }),
+      run: (call) => asyncResult(() => controlRun({ logPath: call.logPath })),
     })
     expect(outcome.issues).toEqual([])
     // 非法字符逐字替换为下划线，全部可丢弃时回退 'control'。
@@ -237,12 +246,13 @@ describe('control names and dependency links', () => {
     const outcome = await execute({
       root,
       ws,
-      run: async (call) => {
-        const link = join(call.cwd, 'node_modules')
-        linked = lstatSync(link).isSymbolicLink()
-        resolved = realpathSync(link)
-        return controlRun()
-      },
+      run: (call) =>
+        asyncResult(() => {
+          const link = join(call.cwd, 'node_modules')
+          linked = lstatSync(link).isSymbolicLink()
+          resolved = realpathSync(link)
+          return controlRun()
+        }),
     })
     // 断言放在 run 之外：run 抛出的异常会被“对照执行异常”吞掉，看不到真实原因。
     expect(linked).toBe(true)
@@ -261,12 +271,13 @@ describe('control names and dependency links', () => {
       root,
       ws,
       dependencyRoot,
-      run: async (call) => {
-        const link = join(call.cwd, 'node_modules')
-        linked = lstatSync(link).isSymbolicLink()
-        resolved = realpathSync(link)
-        return controlRun()
-      },
+      run: (call) =>
+        asyncResult(() => {
+          const link = join(call.cwd, 'node_modules')
+          linked = lstatSync(link).isSymbolicLink()
+          resolved = realpathSync(link)
+          return controlRun()
+        }),
     })
     expect(linked).toBe(true)
     expect(resolved).toBe(realpathSync(join(dependencyRoot, 'node_modules')))
@@ -280,7 +291,7 @@ describe('control names and dependency links', () => {
     // 以 “workspace/.” 传入时复制路径规范化会保留 node_modules，使符号链接目标已存在。
     const outcome = await execute({ root, ws: `${ws}/.` })
     expect(outcome.issues).toEqual([])
-    const controlDir = outcome.results[0]!.controlDir
+    const controlDir = requireValue(outcome.results[0]).controlDir
     const modules = join(controlDir, 'node_modules')
     expect(lstatSync(modules).isSymbolicLink()).toBe(false)
     expect(lstatSync(modules).isDirectory()).toBe(true)
@@ -297,7 +308,7 @@ describe('failing before the patch can run', () => {
       ws,
       commandLabel: 'other',
       controls: [CONTROL],
-      run: async () => controlRun(),
+      run: () => asyncResult(() => controlRun()),
     })
     expect(outcome.issues).toEqual(['敏感性对照引用了未声明的命令：check'])
     expect(outcome.results).toEqual([])
@@ -309,7 +320,7 @@ describe('failing before the patch can run', () => {
       root,
       ws,
       controls: [{ ...CONTROL, patch: 'verification/controls/absent.patch' }],
-      run: async () => controlRun(),
+      run: () => asyncResult(() => controlRun()),
     })
     expect(outcome.issues).toEqual(['敏感性对照补丁不存在：verification/controls/absent.patch'])
     expect(outcome.results).toEqual([])
@@ -317,7 +328,7 @@ describe('failing before the patch can run', () => {
 
   it('prefixes patch validation issues with the control label', async () => {
     const { root, ws } = await workspace(PATCH_TEST_ONLY)
-    const outcome = await execute({ root, ws, run: async () => controlRun() })
+    const outcome = await execute({ root, ws, run: () => asyncResult(() => controlRun()) })
     expect(outcome.issues).toEqual([
       'check：敏感性对照不能只修改测试材料，必须触及业务实现：verification/check.js',
     ])
@@ -326,7 +337,7 @@ describe('failing before the patch can run', () => {
 
   it('reports a patch whose context does not match the candidate', async () => {
     const { root, ws } = await workspace(PATCH_MISMATCH)
-    const outcome = await execute({ root, ws, run: async () => controlRun() })
+    const outcome = await execute({ root, ws, run: () => asyncResult(() => controlRun()) })
     expect(outcome.issues[0]).toMatch(/^敏感性对照补丁无法应用：/)
     expect(outcome.issues[0]).toContain('business.txt')
     expect(outcome.results[0]).toMatchObject({
@@ -358,9 +369,9 @@ describe('failing before the patch can run', () => {
       ].join('\n'),
       'utf8',
     )
-    await git(ws, ['init', '-q'])
-    await git(ws, ['add', '-A'])
-    await git(ws, [
+    git(ws, ['init', '-q'])
+    git(ws, ['add', '-A'])
+    git(ws, [
       '-c',
       'user.email=forgeloop@example.invalid',
       '-c',
@@ -398,7 +409,12 @@ describe('failing before the patch can run', () => {
     const { root, ws } = await workspace()
     const blocker = join(root, 'attempt-blocked')
     writeFileSync(blocker, 'not a directory', 'utf8')
-    const outcome = await execute({ root, ws, dir: blocker, run: async () => controlRun() })
+    const outcome = await execute({
+      root,
+      ws,
+      dir: blocker,
+      run: () => asyncResult(() => controlRun()),
+    })
     expect(outcome.issues[0]).toMatch(/^敏感性对照执行异常：.*attempt-blocked/)
     expect(outcome.results[0]).toMatchObject({ applied: false, exitCode: null })
   })
@@ -409,10 +425,11 @@ describe('failing before the patch can run', () => {
     const outcome = await execute({
       root,
       ws,
-      run: async (call) => {
-        calledWith = call.logPath
-        throw new Error('runner exploded')
-      },
+      run: (call) =>
+        asyncResult(() => {
+          calledWith = call.logPath
+          throw new Error('runner exploded')
+        }),
     })
     expect(outcome.issues).toEqual(['敏感性对照执行异常：runner exploded'])
     expect(calledWith).toBe(join(root, 'attempt', 'controls', 'check.log'))

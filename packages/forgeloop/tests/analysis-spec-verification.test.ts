@@ -5,10 +5,14 @@ import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
+import { stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const REQUIREMENT = '门店订单列表支持按状态筛选'
@@ -72,16 +76,18 @@ function problemAnalysis(overrides: Record<string, unknown> = {}): string {
 
 function makeRuntime(root: string, text: string): ForgeLoopRuntime {
   const runner: AgentLike = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      return {
-        status: 'completed',
-        text,
-        sessionId: 'session-product',
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        return {
+          status: 'completed',
+          text,
+          sessionId: 'session-product',
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   const config = resolveConfig(
@@ -101,7 +107,7 @@ function makeRuntime(root: string, text: string): ForgeLoopRuntime {
 function submit(runtime: ForgeLoopRuntime, text = REQUIREMENT, source = 'test:source'): string {
   const submitted = runtime.submit({ text, by: 'owner', source, analyze: false })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 function tempProject(): string {
@@ -301,7 +307,7 @@ describe('problem fast path', () => {
     const reqId = submit(runtime, '看板刷新后筛选条件丢失')
     const outcome = await runtime.analyzeRequirement(reqId)
     expect(outcome.ok, outcome.message).toBe(true)
-    const analysis = runtime.repo.latestAnalysis(reqId)!
+    const analysis = requireValue(runtime.repo.latestAnalysis(reqId))
     expect(analysis.inputKind).toBe('problem')
     expect(analysis.businessPoints ?? []).toEqual([])
     expect(analysis.acceptanceCriteria).toEqual(['刷新后仍按当前筛选条件展示'])

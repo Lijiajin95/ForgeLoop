@@ -7,17 +7,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { APIRequestContext } from 'playwright-core'
-
-interface RpcEnvelope {
-  readonly type: 'server-response'
-  readonly rpcId: string
-  readonly result?:
-    | { readonly ok: true; readonly value?: unknown }
-    | {
-        readonly ok: false
-        readonly error?: { readonly code?: unknown; readonly message?: unknown }
-      }
-}
+import { recordOf, requireValue } from './support/runtime.ts'
 
 /** 调用一个 Remote；失败时抛出带 code 的错误，不把 HTTP 200 当成功。 */
 export async function webRpc(
@@ -34,21 +24,18 @@ export async function webRpc(
       payload: { args },
     },
   })
-  const body = (await response.json()) as RpcEnvelope
-  if (response.status() !== 200 || body.rpcId !== rpcId) {
+  const body = recordOf(requireValue(await response.json()), 'RPC 响应')
+  if (response.status() !== 200 || body['rpcId'] !== rpcId) {
     throw new Error(`RPC ${endpoint} 传输失败：HTTP ${response.status()}`)
   }
-  if (body.result?.ok !== true) {
-    const error = body.result?.error
+  const result = recordOf(body['result'], 'RPC result')
+  if (result['ok'] !== true) {
+    const error = recordOf(result['error'], 'RPC error')
     throw new Error(
-      `RPC ${endpoint} 失败：${textOf(error?.code ?? 'unknown')} ${textOf(error?.message ?? '')}`,
+      `RPC ${endpoint} 失败：${textOf(error['code'] ?? 'unknown')} ${textOf(error['message'] ?? '')}`,
     )
   }
-  return body.result.value
-}
-
-function recordOf(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+  return result['value']
 }
 
 function textOf(value: unknown): string {
@@ -76,7 +63,7 @@ export async function createWorkspaceSession(
   agentPreset?: string,
 ): Promise<string> {
   const request: Record<string, unknown> = { workspaceId }
-  if (agentPreset) request['agentPreset'] = agentPreset
+  if (agentPreset !== undefined) request['agentPreset'] = agentPreset
   const value = recordOf(await webRpc(context, 'session/create', { request }))
   const sessionId = typeof value['sessionId'] === 'string' ? value['sessionId'] : ''
   if (!sessionId) throw new Error(`session/create 没有返回会话 id：${JSON.stringify(value)}`)

@@ -17,6 +17,7 @@ import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import config from '../../packages/forgeloop/vitest.config.ts'
 import { assertArtifactDir, buildCiSnapshot } from './reliability-ci.ts'
+import { recordOf } from './support/runtime.ts'
 
 const ROOT = process.cwd()
 const PKG_DIR = join(ROOT, 'packages', 'forgeloop')
@@ -35,7 +36,7 @@ const VITEST_BIN = join(
 function argValue(flag: string): string | null {
   const index = process.argv.indexOf(flag)
   const value = index >= 0 ? process.argv[index + 1] : undefined
-  return value && !value.startsWith('--') ? value : null
+  return value !== undefined && !value.startsWith('--') ? value : null
 }
 
 const FAST = process.argv.includes('--fast')
@@ -103,9 +104,8 @@ interface MutationSummary {
 }
 
 function record(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  return recordOf(value)
 }
 
 function text(value: unknown, fallback = ''): string {
@@ -134,8 +134,8 @@ function run(command: string, args: readonly string[], cwd: string, timeoutMs: n
   return {
     ok: result.status === 0,
     code: result.status,
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
+    stdout: result.stdout,
+    stderr: result.stderr,
     durationMs: Date.now() - started,
   }
 }
@@ -156,25 +156,27 @@ function runMake(target: string, timeoutMs: number): RunResult {
   return run('make', [target], ROOT, timeoutMs)
 }
 
-function gate(
-  id: string,
-  label: string,
-  result: RunResult,
-  command: string,
-  measured: number | null = null,
-  unit = '',
-  threshold: number | null = null,
-  status?: GateRow['status'],
-): GateRow {
+interface GateInput {
+  readonly id: string
+  readonly label: string
+  readonly result: RunResult
+  readonly command: string
+  readonly measured?: number | null
+  readonly unit?: string
+  readonly threshold?: number | null
+  readonly status?: GateRow['status']
+}
+
+function gate(input: GateInput): GateRow {
   return {
-    id,
-    label,
-    status: status ?? (result.ok ? 'pass' : 'fail'),
-    command,
-    measured,
-    unit,
-    threshold,
-    durationMs: result.durationMs,
+    id: input.id,
+    label: input.label,
+    status: input.status ?? (input.result.ok ? 'pass' : 'fail'),
+    command: input.command,
+    measured: input.measured ?? null,
+    unit: input.unit ?? '',
+    threshold: input.threshold ?? null,
+    durationMs: input.result.durationMs,
     at: new Date().toISOString(),
   }
 }
@@ -221,6 +223,27 @@ function parseTests(since: number): TestsSummary | null {
   }
 }
 
+function coverageFilesOf(row: Record<string, unknown>): CoverageFileRow[] {
+  const files: CoverageFileRow[] = []
+  for (const [absolute, value] of Object.entries(row)) {
+    if (absolute === 'total') continue
+    const rel = relative(ROOT, absolute)
+    if (rel.startsWith('..') || rel.includes(`..${sep}`)) continue
+    if (!rel.startsWith(`packages${sep}forgeloop${sep}src${sep}`)) continue
+    const metrics = record(value)
+    if (!metrics) continue
+    files.push({
+      path: rel.split(sep).join('/'),
+      lines: pct(metrics['lines']),
+      statements: pct(metrics['statements']),
+      functions: pct(metrics['functions']),
+      branches: pct(metrics['branches']),
+    })
+  }
+  files.sort((left, right) => left.path.localeCompare(right.path))
+  return files.slice(0, 200)
+}
+
 function parseCoverage(since: number): CoverageSummary | null {
   if (!isFresh(COVERAGE_REPORT, since)) return null
   try {
@@ -229,23 +252,6 @@ function parseCoverage(since: number): CoverageSummary | null {
     if (!row) return null
     const total = record(row['total'])
     const thresholdsRow = record(config.test?.coverage?.thresholds) ?? {}
-    const files: CoverageFileRow[] = []
-    for (const [absolute, value] of Object.entries(row)) {
-      if (absolute === 'total') continue
-      const rel = relative(ROOT, absolute)
-      if (rel.startsWith('..') || rel.includes(`..${sep}`)) continue
-      if (!rel.startsWith(`packages${sep}forgeloop${sep}src${sep}`)) continue
-      const metrics = record(value)
-      if (!metrics) continue
-      files.push({
-        path: rel.split(sep).join('/'),
-        lines: pct(metrics['lines']),
-        statements: pct(metrics['statements']),
-        functions: pct(metrics['functions']),
-        branches: pct(metrics['branches']),
-      })
-    }
-    files.sort((left, right) => left.path.localeCompare(right.path))
     return {
       lines: pct(total?.['lines']),
       statements: pct(total?.['statements']),
@@ -257,29 +263,45 @@ function parseCoverage(since: number): CoverageSummary | null {
         functions: num(thresholdsRow['functions'], 95),
         branches: num(thresholdsRow['branches'], 85),
       },
-      files: files.slice(0, 200),
+      files: coverageFilesOf(row),
     }
   } catch {
     return null
   }
 }
 
-function coveragePasses(coverage: CoverageSummary | null): boolean {
-  if (!coverage) return false
-  if (coverage.lines === null || coverage.functions === null || coverage.branches === null)
-    return false
-  if (coverage.lines < coverage.thresholds.lines) return false
-  if (coverage.functions < coverage.thresholds.functions) return false
-  if (coverage.branches < coverage.thresholds.branches) return false
-  const keyThresholds = config.test?.coverage?.thresholds
-  const configured = record(keyThresholds)
-  if (!configured) return true
-  const defaults = {
-    lines: num(configured['lines'], 90),
-    functions: num(configured['functions'], 95),
-    branches: num(configured['branches'], 85),
-  }
-  const overrides = new Map<string, typeof defaults>()
+interface CoverageThresholds {
+  readonly lines: number
+  readonly functions: number
+  readonly branches: number
+}
+
+function filePasses(file: CoverageFileRow, expected: CoverageThresholds): boolean {
+  if (file.lines === null || file.functions === null || file.branches === null) return false
+  return (
+    file.lines >= expected.lines &&
+    file.functions >= expected.functions &&
+    file.branches >= expected.branches
+  )
+}
+
+function fileMeetsExpected(file: CoverageFileRow, expected: Record<string, unknown>): boolean {
+  return (
+    file.lines !== null &&
+    file.branches !== null &&
+    file.functions !== null &&
+    file.lines >= num(expected['lines']) &&
+    file.branches >= num(expected['branches']) &&
+    file.functions >= num(expected['functions'])
+  )
+}
+
+function coverageOverridesOf(
+  configured: Record<string, unknown>,
+  coverage: CoverageSummary,
+  defaults: CoverageThresholds,
+): Map<string, CoverageThresholds> | null {
+  const overrides = new Map<string, CoverageThresholds>()
   for (const [path, expectedValue] of Object.entries(configured)) {
     if (path === 'lines' || path === 'statements' || path === 'functions' || path === 'branches') {
       continue
@@ -290,40 +312,61 @@ function coveragePasses(coverage: CoverageSummary | null): boolean {
     const file = coverage.files.find(
       (item) => item.path.endsWith(`/${path}`) || item.path.endsWith(path),
     )
-    if (!expected || !file) return false
-    if (
-      file.lines === null ||
-      file.branches === null ||
-      file.functions === null ||
-      file.lines < num(expected['lines']) ||
-      file.branches < num(expected['branches']) ||
-      file.functions < num(expected['functions'])
-    ) {
-      return false
-    }
-    overrides.set(file.path, {
+    if (!expected || !file) return null
+    if (!fileMeetsExpected(file, expected)) return null
+    const threshold = {
       lines: num(expected['lines'], defaults.lines),
       functions: num(expected['functions'], defaults.functions),
       branches: num(expected['branches'], defaults.branches),
-    })
+    }
+    overrides.set(file.path, threshold)
   }
+  return overrides
+}
+
+function coveragePasses(coverage: CoverageSummary | null): boolean {
+  if (!coverage) return false
+  if (coverage.lines === null || coverage.functions === null || coverage.branches === null) {
+    return false
+  }
+  if (coverage.lines < coverage.thresholds.lines) return false
+  if (coverage.functions < coverage.thresholds.functions) return false
+  if (coverage.branches < coverage.thresholds.branches) return false
+  const configured = record(config.test?.coverage?.thresholds)
+  if (!configured) return true
+  const defaults = {
+    lines: num(configured['lines'], 90),
+    functions: num(configured['functions'], 95),
+    branches: num(configured['branches'], 85),
+  }
+  const overrides = coverageOverridesOf(configured, coverage, defaults)
+  if (overrides === null) return false
   // 配置开启 perFile 时，每个源文件都要达到默认门槛，快照必须与真实门禁一致。
   if (configured['perFile'] === true) {
-    for (const file of coverage.files) {
-      const expected = overrides.get(file.path) ?? defaults
-      if (
-        file.lines === null ||
-        file.functions === null ||
-        file.branches === null ||
-        file.lines < expected.lines ||
-        file.functions < expected.functions ||
-        file.branches < expected.branches
-      ) {
-        return false
-      }
-    }
+    return coverage.files.every((file) => filePasses(file, overrides.get(file.path) ?? defaults))
   }
   return true
+}
+
+function countMutants(files: Record<string, unknown>): {
+  killed: number
+  survived: number
+  timeout: number
+  noCoverage: number
+} {
+  const counts = { killed: 0, survived: 0, timeout: 0, noCoverage: 0 }
+  for (const value of Object.values(files)) {
+    const file = record(value)
+    const mutants = Array.isArray(file?.['mutants']) ? file['mutants'] : []
+    for (const mutant of mutants) {
+      const status = record(mutant)?.['status']
+      if (status === 'Killed') counts.killed += 1
+      else if (status === 'Survived') counts.survived += 1
+      else if (status === 'Timeout') counts.timeout += 1
+      else if (status === 'NoCoverage') counts.noCoverage += 1
+    }
+  }
+  return counts
 }
 
 function parseMutation(since: number): MutationSummary | null {
@@ -333,21 +376,7 @@ function parseMutation(since: number): MutationSummary | null {
     const row = record(raw)
     if (!row) return null
     const files = record(row['files']) ?? {}
-    let killed = 0
-    let survived = 0
-    let timeout = 0
-    let noCoverage = 0
-    for (const value of Object.values(files)) {
-      const file = record(value)
-      const mutants = Array.isArray(file?.['mutants']) ? file['mutants'] : []
-      for (const mutant of mutants) {
-        const status = record(mutant)?.['status']
-        if (status === 'Killed') killed += 1
-        else if (status === 'Survived') survived += 1
-        else if (status === 'Timeout') timeout += 1
-        else if (status === 'NoCoverage') noCoverage += 1
-      }
-    }
+    const { killed, survived, timeout, noCoverage } = countMutants(files)
     const denominator = killed + timeout + survived + noCoverage
     const thresholds = record(row['thresholds']) ?? {}
     return {
@@ -375,7 +404,7 @@ function parseTokens(text: string): {
 } {
   const maxMatch = /最大：[^]*?([^\s，]+)\s+(\d+)/.exec(text)
   const maxFile = maxMatch?.[1]?.split('/').pop() ?? ''
-  const maxTokens = maxMatch?.[2] ? Number(maxMatch[2]) : null
+  const maxTokens = maxMatch?.[2] !== undefined ? Number(maxMatch[2]) : null
   const overLimit = text.split('\n').filter((line) => line.includes('tokens >')).length
   return { overLimit, maxFile, maxTokens }
 }
@@ -383,8 +412,8 @@ function parseTokens(text: string): {
 function parseAssertions(text: string): { current: number; baseline: number } {
   const match = /合计\s+(\d+)（baseline\s+(\d+)）/.exec(text)
   return {
-    current: match?.[1] ? Number(match[1]) : 0,
-    baseline: match?.[2] ? Number(match[2]) : 0,
+    current: match?.[1] !== undefined ? Number(match[1]) : 0,
+    baseline: match?.[2] !== undefined ? Number(match[2]) : 0,
   }
 }
 
@@ -463,9 +492,23 @@ function writeSnapshot(snapshot: Record<string, unknown>, outPath: string): void
   pruneHistory(historyDir)
 }
 
+function isGateRow(value: unknown): value is GateRow {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const row = recordOf(value)
+  return (
+    typeof row['id'] === 'string' &&
+    typeof row['label'] === 'string' &&
+    typeof row['status'] === 'string' &&
+    typeof row['command'] === 'string' &&
+    typeof row['unit'] === 'string' &&
+    typeof row['at'] === 'string'
+  )
+}
+
 function gateListOf(snapshot: Record<string, unknown>): readonly GateRow[] {
   const gates = snapshot['gates']
-  return Array.isArray(gates) ? (gates as GateRow[]) : []
+  if (!Array.isArray(gates)) return []
+  return gates.flatMap((item): GateRow[] => (isGateRow(item) ? [item] : []))
 }
 
 /** `--from-ci`：只映射已下载的 CI 工件，不执行任何命令。 */
@@ -487,61 +530,106 @@ function reportFromCi(dir: string): void {
       `来源 ${workflow}${runId ? `#${runId}` : ''} ` +
       `提交 ${text(ci['head']).slice(0, 7) || '未知'}；` +
       `门禁 ${passed.length}/${passed.length + failed.length} 通过` +
-      `${failed.length > 0 ? `，失败：${failed.map((item) => item.label).join('、')}` : ''}` +
-      `${skipped.length > 0 ? `，未包含：${skipped.map((item) => item.label).join('、')}` : ''}`,
+      (failed.length > 0 ? `，失败：${failed.map((item) => item.label).join('、')}` : '') +
+      (skipped.length > 0 ? `，未包含：${skipped.map((item) => item.label).join('、')}` : ''),
   )
   if (failed.length > 0) process.exitCode = 1
 }
 
-function main(): void {
-  if (FROM_CI) {
-    reportFromCi(FROM_CI)
-    return
-  }
-  mkdirSync(HISTORY_DIR, { recursive: true })
+interface StaticGates {
+  readonly gates: GateRow[]
+  readonly tokens: ReturnType<typeof parseTokens>
+  readonly assertions: ReturnType<typeof parseAssertions>
+}
+
+function staticGates(): StaticGates {
   const gates: GateRow[] = []
-
   const typecheck = runMake('typecheck', 180_000)
-  gates.push(gate('typecheck', '类型检查', typecheck, 'make typecheck', null, 'errors', 0))
-
+  gates.push(
+    gate({
+      id: 'typecheck',
+      label: '类型检查',
+      result: typecheck,
+      command: 'make typecheck',
+      measured: null,
+      unit: 'errors',
+      threshold: 0,
+    }),
+  )
   const lint = runMake('lint', 180_000)
-  gates.push(gate('lint', 'oxlint', lint, 'make lint', null, 'errors', 0))
-
+  gates.push(
+    gate({
+      id: 'lint',
+      label: 'oxlint',
+      result: lint,
+      command: 'make lint',
+      measured: null,
+      unit: 'errors',
+      threshold: 0,
+    }),
+  )
   const format = runMake('format', 120_000)
-  gates.push(gate('format', '格式', format, 'make format', null, 'files', 0))
-
+  gates.push(
+    gate({
+      id: 'format',
+      label: '格式',
+      result: format,
+      command: 'make format',
+      measured: null,
+      unit: 'files',
+      threshold: 0,
+    }),
+  )
   const contracts = runMake('contracts', 120_000)
-  gates.push(gate('contracts', '架构契约', contracts, 'make contracts', null, 'violations', 0))
-
+  gates.push(
+    gate({
+      id: 'contracts',
+      label: '架构契约',
+      result: contracts,
+      command: 'make contracts',
+      measured: null,
+      unit: 'violations',
+      threshold: 0,
+    }),
+  )
   const budget = runMake('budget', 120_000)
-  const tokenValues = parseTokens(`${budget.stdout}\n${budget.stderr}`)
+  const tokens = parseTokens(`${budget.stdout}\n${budget.stderr}`)
   gates.push(
-    gate(
-      'token-budget',
-      'Token 预算',
-      budget,
-      'make budget',
-      tokenValues.overLimit,
-      'over-limit files',
-      0,
-    ),
+    gate({
+      id: 'token-budget',
+      label: 'Token 预算',
+      result: budget,
+      command: 'make budget',
+      measured: tokens.overLimit,
+      unit: 'over-limit files',
+      threshold: 0,
+    }),
   )
-
-  const assertions = runMake('assertions', 120_000)
-  const assertionValues = parseAssertions(`${assertions.stdout}\n${assertions.stderr}`)
+  const assertionsRun = runMake('assertions', 120_000)
+  const assertions = parseAssertions(`${assertionsRun.stdout}\n${assertionsRun.stderr}`)
   gates.push(
-    gate(
-      'assertion-budget',
-      '断言预算',
-      assertions,
-      'make assertions',
-      assertionValues.current,
-      'assertions',
-      assertionValues.baseline,
-    ),
+    gate({
+      id: 'assertion-budget',
+      label: '断言预算',
+      result: assertionsRun,
+      command: 'make assertions',
+      measured: assertions.current,
+      unit: 'assertions',
+      threshold: assertions.baseline,
+    }),
   )
+  return { gates, tokens, assertions }
+}
 
-  const testsStarted = Date.now()
+interface TestGates {
+  readonly gates: GateRow[]
+  readonly coverage: CoverageSummary | null
+  readonly summary: TestsSummary | null
+  readonly durationMs: number
+}
+
+function testGates(): TestGates {
+  const started = Date.now()
   const tests = run(
     process.execPath,
     [
@@ -555,69 +643,73 @@ function main(): void {
     PKG_DIR,
     900_000,
   )
-  const testsSummary = parseTests(testsStarted)
-  gates.push(
-    gate(
-      'tests',
-      '行为测试',
-      tests,
-      'vitest run --coverage --reporter=json',
-      testsSummary?.failed ?? null,
-      'failed tests',
-      0,
-      testsSummary && testsSummary.failed === 0 ? 'pass' : 'fail',
-    ),
-  )
+  const summary = parseTests(started)
+  const coverage = parseCoverage(started)
+  const gates = [
+    gate({
+      id: 'tests',
+      label: '行为测试',
+      result: tests,
+      command: 'vitest run --coverage --reporter=json',
+      measured: summary?.failed ?? null,
+      unit: 'failed tests',
+      threshold: 0,
+      status: summary?.failed === 0 ? 'pass' : 'fail',
+    }),
+    gate({
+      id: 'coverage',
+      label: '覆盖率',
+      result: tests,
+      command: 'vitest run --coverage',
+      measured: coverage?.lines ?? null,
+      unit: '% lines',
+      threshold: coverage?.thresholds.lines ?? 90,
+      status: coveragePasses(coverage) ? 'pass' : 'fail',
+    }),
+  ]
+  return { gates, coverage, summary, durationMs: tests.durationMs }
+}
 
-  const coverage = parseCoverage(testsStarted)
-  gates.push(
-    gate(
-      'coverage',
-      '覆盖率',
-      tests,
-      'vitest run --coverage',
-      coverage?.lines ?? null,
-      '% lines',
-      coverage?.thresholds.lines ?? 90,
-      coveragePasses(coverage) ? 'pass' : 'fail',
-    ),
-  )
-
-  let mutation: MutationSummary | null = null
-  if (FAST) {
-    gates.push(notRun('mutation', '变异测试', 'make mutation'))
-  } else {
-    const mutationStarted = Date.now()
-    const mutationRun = runMake('mutation', 1_800_000)
-    mutation = parseMutation(mutationStarted)
-    gates.push(
-      gate(
-        'mutation',
-        '变异测试',
-        mutationRun,
-        'make mutation',
-        mutation?.score ?? null,
-        '% score',
-        mutation?.thresholds.break ?? 80,
-        mutation && mutation.score !== null && mutation.score >= mutation.thresholds.break
-          ? 'pass'
-          : 'fail',
-      ),
-    )
+function mutationGate(): { gate: GateRow; mutation: MutationSummary | null } {
+  if (FAST) return { gate: notRun('mutation', '变异测试', 'make mutation'), mutation: null }
+  const started = Date.now()
+  const result = runMake('mutation', 1_800_000)
+  const mutation = parseMutation(started)
+  const passing =
+    mutation !== null && mutation.score !== null && mutation.score >= mutation.thresholds.break
+  return {
+    gate: gate({
+      id: 'mutation',
+      label: '变异测试',
+      result,
+      command: 'make mutation',
+      measured: mutation?.score ?? null,
+      unit: '% score',
+      threshold: mutation?.thresholds.break ?? 80,
+      status: passing ? 'pass' : 'fail',
+    }),
+    mutation,
   }
+}
 
+function architectureMetrics(): unknown {
+  const result = run(process.execPath, ['scripts/ts/contracts.ts', '--metrics'], ROOT, 30_000)
+  if (!result.ok) return null
+  try {
+    return JSON.parse(result.stdout)
+  } catch {
+    return null
+  }
+}
+
+function buildSnapshot(
+  gates: readonly GateRow[],
+  staticParts: StaticGates,
+  testParts: TestGates,
+  mutation: MutationSummary | null,
+): Record<string, unknown> {
   const packageRow = record(JSON.parse(readFileSync(join(PKG_DIR, 'package.json'), 'utf8')))
-  function architectureMetrics(): unknown {
-    const result = run(process.execPath, ['scripts/ts/contracts.ts', '--metrics'], ROOT, 30_000)
-    if (!result.ok) return null
-    try {
-      return JSON.parse(result.stdout)
-    } catch {
-      return null
-    }
-  }
-
-  const snapshot = {
+  return {
     schemaVersion: 1,
     project: 'ForgeLoop',
     generatedAt: new Date().toISOString(),
@@ -630,17 +722,23 @@ function main(): void {
       name: typeof packageRow?.['name'] === 'string' ? packageRow['name'] : 'forgeloop-dsh',
       version: typeof packageRow?.['version'] === 'string' ? packageRow['version'] : '',
     },
-    gates,
-    tests: testsSummary ? { ...testsSummary, durationMs: tests.durationMs } : null,
-    coverage,
+    gates: [...gates],
+    tests:
+      testParts.summary !== null
+        ? { ...testParts.summary, durationMs: testParts.durationMs }
+        : null,
+    coverage: testParts.coverage,
     mutation,
     budgets: {
-      assertions: { current: assertionValues.current, baseline: assertionValues.baseline },
+      assertions: {
+        current: staticParts.assertions.current,
+        baseline: staticParts.assertions.baseline,
+      },
       tokens: {
         fileLimit: 25_000,
-        overLimit: tokenValues.overLimit,
-        maxFile: tokenValues.maxFile,
-        maxTokens: tokenValues.maxTokens,
+        overLimit: staticParts.tokens.overLimit,
+        maxFile: staticParts.tokens.maxFile,
+        maxTokens: staticParts.tokens.maxTokens,
       },
     },
     suppressions: suppressionCount(),
@@ -651,18 +749,32 @@ function main(): void {
       mutation: 'packages/forgeloop/reports/mutation.json',
     },
   }
-  const target = OUT ?? LATEST
-  const snapshotRecord = snapshot as unknown as Record<string, unknown>
-  writeSnapshot(snapshotRecord, target)
+}
 
+function printSnapshotSummary(gates: readonly GateRow[], target: string): void {
   const failed = gates.filter((item) => item.status === 'fail')
   const passed = gates.filter((item) => item.status === 'pass')
   console.log(
     `[reliability] 快照 ${relative(ROOT, target)}；门禁 ${passed.length}/${passed.length + failed.length} 通过` +
-      `${failed.length > 0 ? `，失败：${failed.map((item) => item.label).join('、')}` : ''}` +
-      `${FAST ? '；变异测试未运行' : ''}`,
+      (failed.length > 0 ? `，失败：${failed.map((item) => item.label).join('、')}` : '') +
+      (FAST ? '；变异测试未运行' : ''),
   )
   if (failed.length > 0) process.exitCode = 1
+}
+
+function main(): void {
+  if (FROM_CI !== null) {
+    reportFromCi(FROM_CI)
+    return
+  }
+  mkdirSync(HISTORY_DIR, { recursive: true })
+  const staticParts = staticGates()
+  const testParts = testGates()
+  const mutation = mutationGate()
+  const gates = [...staticParts.gates, ...testParts.gates, mutation.gate]
+  const target = OUT ?? LATEST
+  writeSnapshot(buildSnapshot(gates, staticParts, testParts, mutation.mutation), target)
+  printSnapshotSummary(gates, target)
 }
 
 main()

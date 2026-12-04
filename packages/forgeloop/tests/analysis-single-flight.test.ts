@@ -7,10 +7,12 @@ import { resolveConfig } from '../src/config.js'
 import { BUSINESS_CONTEXT_DOC } from '../src/domain/analysis.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const REQUIREMENT = '门店订单列表支持按状态筛选'
@@ -37,7 +39,7 @@ function controlledRunner(pending: Pending[]): AgentLike {
       return new Promise((resolve) => {
         pending.push({
           request,
-          resolve: (text: string) =>
+          resolve: (text: string) => {
             resolve({
               status: 'completed',
               text: withPromptRequirementSource(request.prompt, text),
@@ -46,7 +48,8 @@ function controlledRunner(pending: Pending[]): AgentLike {
               transcriptPath: request.transcriptPath,
               durationMs: 1,
               toolCalls: [],
-            }),
+            })
+          },
         })
       })
     },
@@ -74,7 +77,7 @@ function makeRuntime(runner: AgentLike): { runtime: ForgeLoopRuntime; root: stri
 function submit(runtime: ForgeLoopRuntime, text = REQUIREMENT): string {
   const submitted = runtime.submit({ text, by: 'owner', source: 'test:source', analyze: false })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 /** 等到执行器真的收到模型调用。 */
@@ -171,7 +174,7 @@ describe('analysis single flight', () => {
 
     const running = runtime.analyzeRequirement(reqId)
     const call = await waitForCall(pending)
-    expect((await runtime.cancel({ reqId, by: 'owner', reason: '取消' })).ok).toBe(true)
+    expect(runtime.cancel({ reqId, by: 'owner', reason: '取消' }).ok).toBe(true)
 
     call.resolve(analysisText())
     const outcome = await running
@@ -215,7 +218,7 @@ describe('business context is not written for a stale result', () => {
     const reqId = submit(runtime)
     const running = runtime.analyzeRequirement(reqId)
     const call = await waitForCall(pending)
-    await runtime.cancel({ reqId, by: 'owner', reason: '取消' })
+    runtime.cancel({ reqId, by: 'owner', reason: '取消' })
     call.resolve(
       analysisText({
         business_context: { changed: true, document: '# 业务背景\n\n不存在。\n', reason: '迟到' },

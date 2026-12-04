@@ -11,6 +11,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import config from '../../packages/forgeloop/vitest.config.ts'
+import { isRecord, requireValue } from './support/runtime.ts'
 
 export interface CiSnapshotInput {
   readonly dir: string
@@ -30,13 +31,13 @@ export interface CiSnapshotResult {
   }
 }
 
-const ARTIFACT_NAMES = {
+const ARTIFACT_NAMES = requireValue({
   reliabilityAdvanced: 'reliability-advanced.json',
   stability: 'stability.json',
   mutation: 'mutation-incremental.json',
   coverage: 'coverage-summary.json',
   vitest: 'vitest.json',
-} as const
+})
 
 const STATIC_GATES: readonly { id: string; label: string }[] = [
   { id: 'typecheck', label: '类型检查' },
@@ -48,9 +49,15 @@ const STATIC_GATES: readonly { id: string; label: string }[] = [
 ]
 
 function record(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
+  return isRecord(value) ? value : null
+}
+
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value)
+}
+
+function unknownArray(value: unknown): readonly unknown[] | null {
+  return isUnknownArray(value) ? value : null
 }
 
 function num(value: unknown, fallback = 0): number {
@@ -87,7 +94,7 @@ export function findArtifactFile(root: string, name: string, depth = 3): string 
       if (stat.isFile() && entry === name) return full
       if (stat.isDirectory() && remaining > 0) {
         const found = walk(full, remaining - 1)
-        if (found) return found
+        if (found !== null) return found
       }
     }
     return null
@@ -183,16 +190,27 @@ export function mutationSummaryOf(raw: Record<string, unknown>): Record<string, 
   if (!totals && !statuses) return null
   return {
     score: typeof raw['score'] === 'number' ? raw['score'] : null,
-    killed: num(totals?.['killed'] ?? statuses?.['Killed']),
-    survived: num(totals?.['survived'] ?? statuses?.['Survived']),
-    timeout: num(totals?.['timeout'] ?? statuses?.['Timeout']),
-    noCoverage: num(totals?.['noCoverage'] ?? statuses?.['NoCoverage']),
+    killed: mutationCountOf(totals, statuses, 'killed', 'Killed'),
+    survived: mutationCountOf(totals, statuses, 'survived', 'Survived'),
+    timeout: mutationCountOf(totals, statuses, 'timeout', 'Timeout'),
+    noCoverage: mutationCountOf(totals, statuses, 'noCoverage', 'NoCoverage'),
     thresholds: {
       break: num(raw['break'], 80),
       low: num(raw['low'], 85),
       high: num(raw['high'], 95),
     },
   }
+}
+
+function mutationCountOf(
+  totals: Record<string, unknown> | null,
+  statuses: Record<string, unknown> | null,
+  totalKey: string,
+  statusKey: string,
+): number {
+  const fromTotals = totals === null ? undefined : totals[totalKey]
+  if (fromTotals !== null && fromTotals !== undefined) return num(fromTotals)
+  return statuses === null ? 0 : num(statuses[statusKey])
 }
 
 function gate(input: {
@@ -213,7 +231,7 @@ function sectionOf(
   advanced: Record<string, unknown> | null,
   id: string,
 ): Record<string, unknown> | null {
-  const sections = Array.isArray(advanced?.['sections']) ? advanced?.['sections'] : []
+  const sections = unknownArray(advanced === null ? undefined : advanced['sections']) ?? []
   for (const item of sections) {
     const row = record(item)
     if (row && row['id'] === id) return row
@@ -221,32 +239,220 @@ function sectionOf(
   return null
 }
 
+interface CiArtifacts {
+  readonly advanced: Record<string, unknown> | null
+  readonly coverageRaw: Record<string, unknown> | null
+  readonly mutationRaw: Record<string, unknown> | null
+  readonly vitestRaw: Record<string, unknown> | null
+}
+
+function artifactPathsOf(dir: string): CiSnapshotResult['sources'] {
+  return {
+    reliabilityAdvanced: findArtifactFile(dir, ARTIFACT_NAMES.reliabilityAdvanced),
+    coverage: findArtifactFile(dir, ARTIFACT_NAMES.coverage),
+    mutation: findArtifactFile(dir, ARTIFACT_NAMES.mutation),
+    vitest: findArtifactFile(dir, ARTIFACT_NAMES.vitest),
+  }
+}
+
+function readCiArtifacts(paths: CiSnapshotResult['sources']): CiArtifacts {
+  return {
+    advanced: paths.reliabilityAdvanced === null ? null : readJson(paths.reliabilityAdvanced),
+    coverageRaw: paths.coverage === null ? null : readJson(paths.coverage),
+    mutationRaw: paths.mutation === null ? null : readJson(paths.mutation),
+    vitestRaw: paths.vitest === null ? null : readJson(paths.vitest),
+  }
+}
+
+function artifactWarningsOf(paths: CiSnapshotResult['sources'], raws: CiArtifacts): string[] {
+  const warnings: string[] = []
+  if (paths.reliabilityAdvanced !== null && raws.advanced === null) {
+    warnings.push('reliability-advanced.json 无法解析')
+  }
+  if (paths.coverage !== null && raws.coverageRaw === null) {
+    warnings.push('coverage-summary.json 无法解析')
+  }
+  if (paths.mutation !== null && raws.mutationRaw === null) {
+    warnings.push('mutation-incremental.json 无法解析')
+  }
+  return warnings
+}
+
+function testsSummaryOf(vitestRaw: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (vitestRaw === null) return null
+  const results = vitestRaw['testResults']
+  return {
+    files: Array.isArray(results) ? results.length : 0,
+    total: num(vitestRaw['numTotalTests']),
+    passed: num(vitestRaw['numPassedTests']),
+    failed: num(vitestRaw['numFailedTests']),
+    skipped: num(vitestRaw['numPendingTests']),
+    durationMs: num(vitestRaw['durationMs']),
+  }
+}
+
+function testsGateOf(
+  vitestRaw: Record<string, unknown> | null,
+  coverageSection: Record<string, unknown> | null,
+  generatedAt: string,
+  warnings: string[],
+): Record<string, unknown> {
+  if (vitestRaw !== null) {
+    const failed = num(vitestRaw['numFailedTests'])
+    return gate({
+      id: 'tests',
+      label: '行为测试',
+      status: failed === 0 ? 'pass' : 'fail',
+      command: 'CI: vitest run',
+      measured: failed,
+      unit: 'failed tests',
+      threshold: 0,
+      durationMs: num(vitestRaw['durationMs']) || null,
+      at: generatedAt,
+    })
+  }
+  if (coverageSection !== null) {
+    const passed = coverageSection['status'] === 'PASS'
+    warnings.push('没有 vitest.json；行为测试结果由 coverage 段推断（job 失败即证据）')
+    return gate({
+      id: 'tests',
+      label: '行为测试',
+      status: passed ? 'pass' : 'fail',
+      command: 'CI: make coverage（内含全量行为测试）',
+      measured: passed ? 0 : null,
+      unit: 'failed tests',
+      threshold: 0,
+      durationMs:
+        typeof coverageSection['durationMs'] === 'number' ? coverageSection['durationMs'] : null,
+      at: typeof coverageSection['at'] === 'string' ? coverageSection['at'] : generatedAt,
+    })
+  }
+  return gate({
+    id: 'tests',
+    label: '行为测试',
+    status: 'not_run',
+    command: 'CI artifact 未包含行为测试结果',
+    measured: null,
+    unit: 'failed tests',
+    threshold: 0,
+    durationMs: null,
+    at: generatedAt,
+  })
+}
+
+function coverageGateOf(
+  coverage: Record<string, unknown> | null,
+  generatedAt: string,
+): Record<string, unknown> {
+  if (coverage === null) {
+    return gate({
+      id: 'coverage',
+      label: '覆盖率',
+      status: 'not_run',
+      command: 'CI artifact 未包含 coverage-summary.json',
+      measured: null,
+      unit: '% lines',
+      threshold: 90,
+      durationMs: null,
+      at: generatedAt,
+    })
+  }
+  return gate({
+    id: 'coverage',
+    label: '覆盖率',
+    status: coveragePasses(coverage) ? 'pass' : 'fail',
+    command: 'CI: make coverage',
+    measured: typeof coverage['lines'] === 'number' ? coverage['lines'] : null,
+    unit: '% lines',
+    threshold: num(record(coverage['thresholds'])?.['lines'], 90),
+    durationMs: null,
+    at: generatedAt,
+  })
+}
+
+function mutationGateOf(
+  mutation: Record<string, unknown> | null,
+  mutationRaw: Record<string, unknown> | null,
+  generatedAt: string,
+): Record<string, unknown> {
+  if (mutation === null) {
+    return gate({
+      id: 'mutation',
+      label: '变异测试',
+      status: 'not_run',
+      command: 'CI artifact 未包含 mutation-incremental.json',
+      measured: null,
+      unit: '% score',
+      threshold: 80,
+      durationMs: null,
+      at: generatedAt,
+    })
+  }
+  const score = mutation['score']
+  const passed =
+    mutationRaw !== null &&
+    mutationRaw['status'] === 'PASS' &&
+    typeof score === 'number' &&
+    score >= num(record(mutation['thresholds'])?.['break'], 80)
+  return gate({
+    id: 'mutation',
+    label: '变异测试',
+    status: passed ? 'pass' : 'fail',
+    command: `CI: mutation-incremental（${text(mutationRaw === null ? undefined : mutationRaw['scope'], 'unknown')}）`,
+    measured: typeof score === 'number' ? score : null,
+    unit: '% score',
+    threshold: num(record(mutation['thresholds'])?.['break'], 80),
+    durationMs:
+      mutationRaw !== null && typeof mutationRaw['durationMs'] === 'number'
+        ? mutationRaw['durationMs']
+        : null,
+    at: generatedAt,
+  })
+}
+
+function artifactsOf(
+  dir: string,
+  paths: CiSnapshotResult['sources'],
+): Record<string, string | null> {
+  return {
+    vitest: paths.vitest === null ? null : relativeArtifact(dir, paths.vitest),
+    coverage: paths.coverage === null ? null : relativeArtifact(dir, paths.coverage),
+    mutation: paths.mutation === null ? null : relativeArtifact(dir, paths.mutation),
+    reliability:
+      paths.reliabilityAdvanced === null ? null : relativeArtifact(dir, paths.reliabilityAdvanced),
+  }
+}
+
+// 工作流名按 artifact 目录名判断：gh 下载后的目录形如 nightly-* / reliability-advanced。
+function workflowOf(input: CiSnapshotInput, artifacts: Record<string, string | null>): string {
+  if (input.workflow !== undefined) return input.workflow
+  const artifactPaths = Object.values(artifacts).filter((path): path is string => path !== null)
+  return artifactPaths.some((path) =>
+    path.split('/').some((segment) => segment.startsWith('nightly-')),
+  )
+    ? 'Nightly quality'
+    : 'Engineering quality'
+}
+
 export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
   const now = input.now ?? new Date()
   const generatedAt = now.toISOString()
-  const warnings: string[] = []
-  const reliabilityAdvancedPath = findArtifactFile(input.dir, ARTIFACT_NAMES.reliabilityAdvanced)
-  const coveragePath = findArtifactFile(input.dir, ARTIFACT_NAMES.coverage)
-  const mutationPath = findArtifactFile(input.dir, ARTIFACT_NAMES.mutation)
-  const vitestPath = findArtifactFile(input.dir, ARTIFACT_NAMES.vitest)
-  if (!reliabilityAdvancedPath && !coveragePath && !mutationPath && !vitestPath) {
+  const paths = artifactPathsOf(input.dir)
+  if (
+    paths.reliabilityAdvanced === null &&
+    paths.coverage === null &&
+    paths.mutation === null &&
+    paths.vitest === null
+  ) {
     throw new Error(
       `CI artifact 目录里没有可识别的报告（需要 ${Object.values(ARTIFACT_NAMES).join(' / ')}）：${input.dir}`,
     )
   }
-  const advanced = reliabilityAdvancedPath ? readJson(reliabilityAdvancedPath) : null
-  const coverageRaw = coveragePath ? readJson(coveragePath) : null
-  const mutationRaw = mutationPath ? readJson(mutationPath) : null
-  const vitestRaw = vitestPath ? readJson(vitestPath) : null
-  if (reliabilityAdvancedPath && !advanced) warnings.push('reliability-advanced.json 无法解析')
-  if (coveragePath && !coverageRaw) warnings.push('coverage-summary.json 无法解析')
-  if (mutationPath && !mutationRaw) warnings.push('mutation-incremental.json 无法解析')
-
-  const coverage = coverageRaw ? coverageSummaryOf(coverageRaw) : null
-  const mutation = mutationRaw ? mutationSummaryOf(mutationRaw) : null
-  const coverageSection = sectionOf(advanced, 'coverage')
+  const raws = readCiArtifacts(paths)
+  const warnings = artifactWarningsOf(paths, raws)
+  const advanced = raws.advanced
   const head = typeof advanced?.['head'] === 'string' ? advanced['head'] : ''
-  if (!head) warnings.push('artifact 里没有提交身份（head），快照会按过期处理')
+  if (head === '') warnings.push('artifact 里没有提交身份（head），快照会按过期处理')
 
   const gates: Record<string, unknown>[] = STATIC_GATES.map((item) =>
     gate({
@@ -262,123 +468,11 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
     }),
   )
 
-  let tests: Record<string, unknown> | null = null
-  if (vitestRaw) {
-    const files = Array.isArray(vitestRaw['testResults']) ? vitestRaw['testResults'].length : 0
-    tests = {
-      files,
-      total: num(vitestRaw['numTotalTests']),
-      passed: num(vitestRaw['numPassedTests']),
-      failed: num(vitestRaw['numFailedTests']),
-      skipped: num(vitestRaw['numPendingTests']),
-      durationMs: num(vitestRaw['durationMs']),
-    }
-    const failed = num(vitestRaw['numFailedTests'])
-    gates.push(
-      gate({
-        id: 'tests',
-        label: '行为测试',
-        status: failed === 0 ? 'pass' : 'fail',
-        command: 'CI: vitest run',
-        measured: failed,
-        unit: 'failed tests',
-        threshold: 0,
-        durationMs: num(vitestRaw['durationMs']) || null,
-        at: generatedAt,
-      }),
-    )
-  } else if (coverageSection) {
-    const passed = coverageSection['status'] === 'PASS'
-    gates.push(
-      gate({
-        id: 'tests',
-        label: '行为测试',
-        status: passed ? 'pass' : 'fail',
-        command: 'CI: make coverage（内含全量行为测试）',
-        measured: passed ? 0 : null,
-        unit: 'failed tests',
-        threshold: 0,
-        durationMs:
-          typeof coverageSection['durationMs'] === 'number' ? coverageSection['durationMs'] : null,
-        at: typeof coverageSection['at'] === 'string' ? coverageSection['at'] : generatedAt,
-      }),
-    )
-    if (!vitestRaw) {
-      warnings.push('没有 vitest.json；行为测试结果由 coverage 段推断（job 失败即证据）')
-    }
-  } else {
-    gates.push(
-      gate({
-        id: 'tests',
-        label: '行为测试',
-        status: 'not_run',
-        command: 'CI artifact 未包含行为测试结果',
-        measured: null,
-        unit: 'failed tests',
-        threshold: 0,
-        durationMs: null,
-        at: generatedAt,
-      }),
-    )
-  }
-
-  gates.push(
-    coverage
-      ? gate({
-          id: 'coverage',
-          label: '覆盖率',
-          status: coveragePasses(coverage) ? 'pass' : 'fail',
-          command: 'CI: make coverage',
-          measured: typeof coverage['lines'] === 'number' ? coverage['lines'] : null,
-          unit: '% lines',
-          threshold: num(record(coverage['thresholds'])?.['lines'], 90),
-          durationMs: null,
-          at: generatedAt,
-        })
-      : gate({
-          id: 'coverage',
-          label: '覆盖率',
-          status: 'not_run',
-          command: 'CI artifact 未包含 coverage-summary.json',
-          measured: null,
-          unit: '% lines',
-          threshold: 90,
-          durationMs: null,
-          at: generatedAt,
-        }),
-  )
-
-  gates.push(
-    mutation
-      ? gate({
-          id: 'mutation',
-          label: '变异测试',
-          status:
-            mutationRaw?.['status'] === 'PASS' &&
-            typeof mutation['score'] === 'number' &&
-            mutation['score'] >= num(record(mutation['thresholds'])?.['break'], 80)
-              ? 'pass'
-              : 'fail',
-          command: `CI: mutation-incremental（${text(mutationRaw?.['scope'], 'unknown')}）`,
-          measured: typeof mutation['score'] === 'number' ? mutation['score'] : null,
-          unit: '% score',
-          threshold: num(record(mutation['thresholds'])?.['break'], 80),
-          durationMs:
-            typeof mutationRaw?.['durationMs'] === 'number' ? mutationRaw['durationMs'] : null,
-          at: generatedAt,
-        })
-      : gate({
-          id: 'mutation',
-          label: '变异测试',
-          status: 'not_run',
-          command: 'CI artifact 未包含 mutation-incremental.json',
-          measured: null,
-          unit: '% score',
-          threshold: 80,
-          durationMs: null,
-          at: generatedAt,
-        }),
-  )
+  const coverage = raws.coverageRaw === null ? null : coverageSummaryOf(raws.coverageRaw)
+  const mutation = raws.mutationRaw === null ? null : mutationSummaryOf(raws.mutationRaw)
+  gates.push(testsGateOf(raws.vitestRaw, sectionOf(advanced, 'coverage'), generatedAt, warnings))
+  gates.push(coverageGateOf(coverage, generatedAt))
+  gates.push(mutationGateOf(mutation, raws.mutationRaw, generatedAt))
 
   const dirName =
     input.dir
@@ -386,22 +480,8 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
       .split(/[\\/]/)
       .pop() ?? ''
   const runId = input.runId ?? (/^\d+$/.test(dirName) ? dirName : '')
-  const artifacts: Record<string, string | null> = {
-    vitest: vitestPath ? relativeArtifact(input.dir, vitestPath) : null,
-    coverage: coveragePath ? relativeArtifact(input.dir, coveragePath) : null,
-    mutation: mutationPath ? relativeArtifact(input.dir, mutationPath) : null,
-    reliability: reliabilityAdvancedPath
-      ? relativeArtifact(input.dir, reliabilityAdvancedPath)
-      : null,
-  }
-
-  // 工作流名按 artifact 目录名判断：gh 下载后的目录形如 nightly-* / reliability-advanced。
-  const artifactPaths = Object.values(artifacts).filter((path): path is string => path !== null)
-  const workflow =
-    input.workflow ??
-    (artifactPaths.some((path) => path.split('/').some((segment) => segment.startsWith('nightly-')))
-      ? 'Nightly quality'
-      : 'Engineering quality')
+  const artifacts = artifactsOf(input.dir, paths)
+  const workflow = workflowOf(input, artifacts)
 
   const snapshot: Record<string, unknown> = {
     schemaVersion: 1,
@@ -417,23 +497,14 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
     git: { head, branch: '', dirty: false },
     package: { name: 'forgeloop-dsh', version: '' },
     gates,
-    tests,
+    tests: testsSummaryOf(raws.vitestRaw),
     coverage,
     mutation,
     budgets: null,
     suppressions: null,
     artifacts,
   }
-  return {
-    snapshot,
-    warnings,
-    sources: {
-      reliabilityAdvanced: reliabilityAdvancedPath,
-      coverage: coveragePath,
-      mutation: mutationPath,
-      vitest: vitestPath,
-    },
-  }
+  return { snapshot, warnings, sources: paths }
 }
 
 /** 判断目录是否存在，供 CLI 提前给出明确错误。 */

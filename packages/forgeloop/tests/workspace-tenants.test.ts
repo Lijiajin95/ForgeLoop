@@ -14,6 +14,27 @@ import {
   workspaceProjectName,
   type WorkspaceIdentity,
 } from '../src/runtime/workspace-tenants.js'
+import type { ForgeLoopRuntime } from '../src/runtime/service.js'
+import type { Coordinator } from '../src/runtime/coordinator.js'
+import { asyncResult } from './support/runtime.js'
+
+function isRuntimeStub(value: unknown): value is ForgeLoopRuntime {
+  return typeof value === 'object' && value !== null
+}
+
+function runtimeStub(value: Record<string, unknown>): ForgeLoopRuntime {
+  if (!isRuntimeStub(value)) throw new Error('运行时桩必须是对象')
+  return value
+}
+
+function isCoordinatorStub(value: unknown): value is Coordinator {
+  return typeof value === 'object' && value !== null
+}
+
+function coordinatorStub(value: Record<string, unknown>): Coordinator {
+  if (!isCoordinatorStub(value)) throw new Error('协调器桩必须是对象')
+  return value
+}
 
 interface BuildOptions {
   readonly legacyProjectPath?: string
@@ -54,29 +75,33 @@ function setup(options: BuildOptions = {}) {
     base,
     legacy: { project: 'legacy', projectPath: legacyProjectPath },
     workspaces: {
-      list: async () => registered,
-      byPath: async (path) =>
-        registered.find((workspace) => workspace.path === path) ??
-        (path === legacyProjectPath ? legacyWorkspace(legacyProjectPath) : undefined),
+      list: () => asyncResult(() => registered),
+      byPath: (path) =>
+        asyncResult(
+          () =>
+            registered.find((workspace) => workspace.path === path) ??
+            (path === legacyProjectPath ? legacyWorkspace(legacyProjectPath) : undefined),
+        ),
     },
-    sessionCwd: async (sessionId) => sessionCwds.get(sessionId),
+    sessionCwd: (sessionId) => asyncResult(() => sessionCwds.get(sessionId)),
     create: (config) => {
       if (config.project === options.failForProject) throw new Error('boom')
       created.push(config)
       return {
-        runtime: {
+        runtime: runtimeStub({
           close: () => {
             closed.push(config.project)
           },
-        } as never,
-        coordinator: {
+        }),
+        coordinator: coordinatorStub({
           start: () => {
             started.push(config.project)
           },
-          stop: async () => {
-            stopped.push(config.project)
-          },
-        } as never,
+          stop: () =>
+            asyncResult(() => {
+              stopped.push(config.project)
+            }),
+        }),
       }
     },
     log: (message) => {

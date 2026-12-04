@@ -23,6 +23,7 @@ import {
   DEPLOYMENT_TOOL_VERSION,
   canTransition,
   parseDeploymentToolResult,
+  type DeploymentAttemptState,
 } from '../src/domain/deployment.js'
 import { sha256OfBytes, sha256OfText } from '../src/domain/delivery.js'
 import {
@@ -59,6 +60,7 @@ import {
 import { buildAcceptanceBinding } from '../src/runtime/acceptance-binding.js'
 import type { TaskArtifact } from '../src/domain/work.js'
 import type { BusinessReviewRecord, VerificationRecord } from '../src/records/rows.js'
+import { requireValue } from './support/runtime.js'
 
 const CONTEXT = {
   requirementId: 'req-1',
@@ -93,6 +95,45 @@ function plan(overrides: Partial<TaskPlan> = {}): TaskPlan {
     createdAt: CONTEXT.now,
   }
   return { ...base, ...overrides }
+}
+
+function verificationRecord(overrides: Partial<VerificationRecord> = {}): VerificationRecord {
+  return {
+    requirementId: 'req-1',
+    planVersion: 1,
+    candidateSha256: 'a'.repeat(64),
+    requirementVersion: 1,
+    workspaceSha256: 'w'.repeat(64),
+    verdict: 'pass',
+    reportJson: '{}',
+    reportPath: '',
+    reportSha256: 'v'.repeat(64),
+    evidenceDir: '',
+    sessionId: 'session-1',
+    verifiedAt: CONTEXT.now,
+    ...overrides,
+  }
+}
+
+function businessReviewRecord(overrides: Partial<BusinessReviewRecord> = {}): BusinessReviewRecord {
+  return {
+    requirementId: 'req-1',
+    planVersion: 1,
+    candidateSha256: 'a'.repeat(64),
+    requirementVersion: 1,
+    verificationSha256: 'v'.repeat(64),
+    verdict: 'pass',
+    reportJson: '{}',
+    reportPath: '',
+    reportSha256: 'b'.repeat(64),
+    sessionId: 'session-1',
+    reviewedAt: CONTEXT.now,
+    ...overrides,
+  }
+}
+
+function canTransitionFromAnyState(from: DeploymentAttemptState, to: string): boolean {
+  return Boolean(Reflect.apply(canTransition, undefined, [from, to]))
 }
 
 interface DraftTask {
@@ -214,36 +255,48 @@ describe('delivery hashing contract', () => {
 
 describe('task plan validation messages', () => {
   it('rejects empty identity, goal and acceptance with named fields', () => {
-    expect(() => validateTask(task({ taskId: '  ' }))).toThrow(
-      '任务包字段 task_id 必须是非空字符串',
-    )
-    expect(() => validateTask(task({ goal: '' }))).toThrow('任务包字段 goal 必须是非空字符串')
-    expect(() => validateTask(task({ acceptance: '' }))).toThrow(
-      '任务包字段 acceptance 必须是非空字符串',
-    )
-    expect(() => validateTask(task({ taskId: 7 as never }))).toThrow(
-      '任务包字段 task_id 必须是非空字符串',
-    )
-    expect(() => validateTaskPlan(plan({ taskPlanId: '' }))).toThrow(
-      '任务包字段 task_plan_id 必须是非空字符串',
-    )
-    expect(() => validateTaskPlan(plan({ requirementId: '' }))).toThrow(
-      '任务包字段 requirement_id 必须是非空字符串',
-    )
-    expect(() => validateTaskPlan(plan({ project: '' }))).toThrow(
-      '任务包字段 project 必须是非空字符串',
-    )
+    expect(() => {
+      validateTask(task({ taskId: '  ' }))
+    }).toThrow('任务包字段 task_id 必须是非空字符串')
+    expect(() => {
+      validateTask(task({ goal: '' }))
+    }).toThrow('任务包字段 goal 必须是非空字符串')
+    expect(() => {
+      validateTask(task({ acceptance: '' }))
+    }).toThrow('任务包字段 acceptance 必须是非空字符串')
+    expect(() => {
+      validateTask(Object.assign(task(), { taskId: 7 }))
+    }).toThrow('任务包字段 task_id 必须是非空字符串')
+    expect(() => {
+      validateTaskPlan(plan({ taskPlanId: '' }))
+    }).toThrow('任务包字段 task_plan_id 必须是非空字符串')
+    expect(() => {
+      validateTaskPlan(plan({ requirementId: '' }))
+    }).toThrow('任务包字段 requirement_id 必须是非空字符串')
+    expect(() => {
+      validateTaskPlan(plan({ project: '' }))
+    }).toThrow('任务包字段 project 必须是非空字符串')
   })
 
   it('rejects malformed file lists and keeps accepted paths trimmed', () => {
-    expect(() => validateFiles([])).toThrow('任务的准许修改文件清单不能为空')
-    expect(() => validateFiles(['/abs.ts'])).toThrow('文件清单必须是项目内相对路径: /abs.ts')
-    expect(() => validateFiles(['\\abs\\a.ts'])).toThrow('文件清单必须是项目内相对路径')
-    expect(() => validateFiles(['src/../escape.ts'])).toThrow('文件清单不得越出项目根')
-    expect(() => validateFiles(['src/a/'])).toThrow('文件清单不得越出项目根: src/a/')
-    expect(() => validateTask(task({ files: ['src/a.ts', 'src/a.ts'] }))).toThrow(
-      '任务的准许修改文件清单不能包含重复项',
-    )
+    expect(() => {
+      validateFiles([])
+    }).toThrow('任务的准许修改文件清单不能为空')
+    expect(() => {
+      validateFiles(['/abs.ts'])
+    }).toThrow('文件清单必须是项目内相对路径: /abs.ts')
+    expect(() => {
+      validateFiles(['\\abs\\a.ts'])
+    }).toThrow('文件清单必须是项目内相对路径')
+    expect(() => {
+      validateFiles(['src/../escape.ts'])
+    }).toThrow('文件清单不得越出项目根')
+    expect(() => {
+      validateFiles(['src/a/'])
+    }).toThrow('文件清单不得越出项目根: src/a/')
+    expect(() => {
+      validateTask(task({ files: ['src/a.ts', 'src/a.ts'] }))
+    }).toThrow('任务的准许修改文件清单不能包含重复项')
     const parsed = parseTaskPlanDraft(
       draft({
         tasks: [
@@ -276,12 +329,12 @@ describe('task plan validation messages', () => {
   })
 
   it('rejects malformed dependency, command and limit values with messages', () => {
-    expect(() => validateTask(task({ testCommand: [] }))).toThrow(
-      '任务必须给出可执行的正式测试命令',
-    )
-    expect(() => validateTask(task({ testCommand: [' '] }))).toThrow(
-      '任务包字段 test_command 必须是非空字符串',
-    )
+    expect(() => {
+      validateTask(task({ testCommand: [] }))
+    }).toThrow('任务必须给出可执行的正式测试命令')
+    expect(() => {
+      validateTask(task({ testCommand: [' '] }))
+    }).toThrow('任务包字段 test_command 必须是非空字符串')
     expect(() =>
       parseTaskPlanDraft(
         { tasks: [{ ...draft().tasks[0], files: ['x', 7] }, draft().tasks[1]] },
@@ -294,58 +347,68 @@ describe('task plan validation messages', () => {
         CONTEXT,
       ),
     ).toThrow('任务包字段 files 只能包含非空字符串')
-    expect(() => validateTask(task({ dependsOn: ['t0'] }))).toThrow('任务不能依赖自身: t0')
-    expect(() => validateTask(task({ dependsOn: ['a', 'a'] }))).toThrow('任务依赖不能包含重复项')
-    expect(() => validateTask(task({ dependsOn: ['  '] }))).toThrow(
-      '任务包字段 depends_on 必须是非空字符串',
-    )
-    expect(() => validateTask(task({ limits: { limitSeconds: 0, maxFailureRounds: 1 } }))).toThrow(
-      '任务执行限额必须为 -1 或正数（-1 表示不限）',
-    )
-    expect(() =>
+    expect(() => {
+      validateTask(task({ dependsOn: ['t0'] }))
+    }).toThrow('任务不能依赖自身: t0')
+    expect(() => {
+      validateTask(task({ dependsOn: ['a', 'a'] }))
+    }).toThrow('任务依赖不能包含重复项')
+    expect(() => {
+      validateTask(task({ dependsOn: ['  '] }))
+    }).toThrow('任务包字段 depends_on 必须是非空字符串')
+    expect(() => {
+      validateTask(task({ limits: { limitSeconds: 0, maxFailureRounds: 1 } }))
+    }).toThrow('任务执行限额必须为 -1 或正数（-1 表示不限）')
+    expect(() => {
       validateTask(
         task({ limits: { limitSeconds: Number.POSITIVE_INFINITY, maxFailureRounds: 1 } }),
-      ),
-    ).toThrow('任务执行限额必须为 -1 或正数（-1 表示不限）')
-    expect(() => validateTask(task({ limits: { limitSeconds: 60, maxFailureRounds: 0 } }))).toThrow(
-      '任务失败轮次上限必须为 -1 或正整数（-1 表示不限）',
-    )
-    expect(() =>
-      validateTask(task({ limits: { limitSeconds: 60, maxFailureRounds: 1.5 } })),
-    ).toThrow('任务失败轮次上限必须为 -1 或正整数（-1 表示不限）')
-    expect(() => validateTask(task({ files: [] }))).toThrow('任务的准许修改文件清单不能为空')
+      )
+    }).toThrow('任务执行限额必须为 -1 或正数（-1 表示不限）')
+    expect(() => {
+      validateTask(task({ limits: { limitSeconds: 60, maxFailureRounds: 0 } }))
+    }).toThrow('任务失败轮次上限必须为 -1 或正整数（-1 表示不限）')
+    expect(() => {
+      validateTask(task({ limits: { limitSeconds: 60, maxFailureRounds: 1.5 } }))
+    }).toThrow('任务失败轮次上限必须为 -1 或正整数（-1 表示不限）')
+    expect(() => {
+      validateTask(task({ files: [] }))
+    }).toThrow('任务的准许修改文件清单不能为空')
   })
 
   it('validates plan-level identity, versions, task ids and dependencies', () => {
-    expect(() => validateTaskPlan(plan({ planVersion: 0 }))).toThrow('任务包版本号必须从 1 开始')
-    expect(() => validateTaskPlan(plan({ requirementVersion: 0 }))).toThrow(
-      '任务包必须绑定一个需求版本',
-    )
-    expect(() => validateTaskPlan(plan({ tasks: [] }))).toThrow('任务包至少要有一个任务')
-    expect(() =>
-      validateTaskPlan(plan({ tasks: [task(), task({ taskId: 't0', files: ['src/b.ts'] })] })),
-    ).toThrow('同一任务包内 task_id 必须唯一')
-    expect(() =>
-      validateTaskPlan(plan({ tasks: [task(), task({ taskId: 't1', dependsOn: ['missing'] })] })),
-    ).toThrow('任务 t1 依赖不存在的任务: missing')
-    expect(() =>
+    expect(() => {
+      validateTaskPlan(plan({ planVersion: 0 }))
+    }).toThrow('任务包版本号必须从 1 开始')
+    expect(() => {
+      validateTaskPlan(plan({ requirementVersion: 0 }))
+    }).toThrow('任务包必须绑定一个需求版本')
+    expect(() => {
+      validateTaskPlan(plan({ tasks: [] }))
+    }).toThrow('任务包至少要有一个任务')
+    expect(() => {
+      validateTaskPlan(plan({ tasks: [task(), task({ taskId: 't0', files: ['src/b.ts'] })] }))
+    }).toThrow('同一任务包内 task_id 必须唯一')
+    expect(() => {
+      validateTaskPlan(plan({ tasks: [task(), task({ taskId: 't1', dependsOn: ['missing'] })] }))
+    }).toThrow('任务 t1 依赖不存在的任务: missing')
+    expect(() => {
       validateTaskPlan(
         plan({
           technicalSolution: { summary: '', approach: ['a'], risks: [] },
         }),
-      ),
-    ).toThrow('任务包字段 technical_solution.summary 必须是非空字符串')
-    expect(() =>
-      validateTaskPlan(plan({ technicalSolution: { summary: 's', approach: [], risks: [] } })),
-    ).toThrow('任务包字段 technical_solution.approach 不能为空')
-    expect(() =>
+      )
+    }).toThrow('任务包字段 technical_solution.summary 必须是非空字符串')
+    expect(() => {
+      validateTaskPlan(plan({ technicalSolution: { summary: 's', approach: [], risks: [] } }))
+    }).toThrow('任务包字段 technical_solution.approach 不能为空')
+    expect(() => {
       validateTaskPlan(
         plan({ technicalSolution: { summary: 's', approach: ['a'], risks: ['r', 'r'] } }),
-      ),
-    ).toThrow('任务包字段 technical_solution.risks 不能包含重复项')
-    expect(() =>
-      validateTaskPlan(plan({ technicalSolution: { summary: 's', approach: ['a'], risks: [] } })),
-    ).not.toThrow()
+      )
+    }).toThrow('任务包字段 technical_solution.risks 不能包含重复项')
+    expect(() => {
+      validateTaskPlan(plan({ technicalSolution: { summary: 's', approach: ['a'], risks: [] } }))
+    }).not.toThrow()
   })
 
   it('aggregates limits and orders work deterministically', () => {
@@ -529,7 +592,7 @@ describe('task plan draft parsing details', () => {
         .technicalSolution,
     ).toEqual({ summary: 's', approach: ['a'], risks: [] })
     expect(parseTaskPlanDraft(draft(), CONTEXT)).not.toHaveProperty('technicalSolution')
-    for (const [value, message] of [
+    for (const [value, message] of requireValue([
       ['x', '任务包字段 technical_solution 必须是对象'],
       [
         { summary: '', approach: ['a'], risks: [] },
@@ -543,7 +606,7 @@ describe('task plan draft parsing details', () => {
         { summary: 's', approach: ['a'], risks: ['r', 'r'] },
         '任务包字段 technical_solution.risks 不能包含重复项',
       ],
-    ] as const) {
+    ])) {
       expect(() => parseTaskPlanDraft(draft({ technical_solution: value }), CONTEXT)).toThrow(
         message,
       )
@@ -568,7 +631,7 @@ describe('task plan draft parsing details', () => {
       CONTEXT,
     )
     expect(explicitLimits.tasks[0]?.limits).toEqual({ limitSeconds: 60, maxFailureRounds: 2 })
-    for (const [limits, message] of [
+    for (const [limits, message] of requireValue([
       ['x', '任务包字段 limits 必须是对象'],
       [{ limit_seconds: 'x' }, '任务包字段 limits.limit_seconds 必须为 -1 或正数（-1 表示不限）'],
       [{ limit_seconds: 0 }, '任务包字段 limits.limit_seconds 必须为 -1 或正数（-1 表示不限）'],
@@ -584,7 +647,7 @@ describe('task plan draft parsing details', () => {
         { max_failure_rounds: 0 },
         '任务包字段 limits.max_failure_rounds 必须为 -1 或正整数（-1 表示不限）',
       ],
-    ] as const) {
+    ])) {
       expect(() =>
         parseTaskPlanDraft({ tasks: [{ ...draft().tasks[0], limits }, draft().tasks[1]] }, CONTEXT),
       ).toThrow(message)
@@ -636,8 +699,13 @@ describe('deployment contract details', () => {
       'rollback',
       'data-rollback',
     ])
-    for (const terminal of ['preflight_failed', 'rejected', 'rolled_back'] as const) {
-      expect(canTransition(terminal, 'bogus' as never)).toBe(false)
+    const terminalStates: readonly DeploymentAttemptState[] = [
+      'preflight_failed',
+      'rejected',
+      'rolled_back',
+    ]
+    for (const terminal of terminalStates) {
+      expect(canTransitionFromAnyState(terminal, 'bogus')).toBe(false)
       expect(canTransition(terminal, terminal)).toBe(false)
     }
   })
@@ -747,11 +815,11 @@ describe('acceptance binding details', () => {
         tasks: [task({ taskId: 't0' }), task({ taskId: 't1', dependsOn: ['t0'] })],
       }),
       artifacts,
-      verification: {
+      verification: verificationRecord({
         reportSha256: 'v'.repeat(64),
         candidateSha256: 'a'.repeat(64),
-      } as VerificationRecord,
-      businessReview: { reportSha256: 'b'.repeat(64) } as BusinessReviewRecord,
+      }),
+      businessReview: businessReviewRecord({ reportSha256: 'b'.repeat(64) }),
       candidateSha256: 'c'.repeat(64),
     })
     const digest = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
@@ -768,11 +836,11 @@ describe('acceptance binding details', () => {
     const withArtifact = buildAcceptanceBinding({
       plan: plan(),
       artifacts,
-      verification: {
+      verification: verificationRecord({
         reportSha256: 'v'.repeat(64),
         candidateSha256: 'a'.repeat(64),
-      } as VerificationRecord,
-      businessReview: { reportSha256: 'b'.repeat(64) } as BusinessReviewRecord,
+      }),
+      businessReview: businessReviewRecord({ reportSha256: 'b'.repeat(64) }),
       artifactSha256: 'd'.repeat(64),
       candidateSha256: 'c'.repeat(64),
     })
@@ -780,12 +848,12 @@ describe('acceptance binding details', () => {
     expect(() =>
       buildAcceptanceBinding({
         plan: plan(),
-        artifacts: [artifacts[0] as TaskArtifact],
-        verification: {
+        artifacts: [requireValue(artifacts[0])],
+        verification: verificationRecord({
           reportSha256: 'v'.repeat(64),
           candidateSha256: 'a'.repeat(64),
-        } as VerificationRecord,
-        businessReview: { reportSha256: 'b'.repeat(64) } as BusinessReviewRecord,
+        }),
+        businessReview: businessReviewRecord({ reportSha256: 'b'.repeat(64) }),
         candidateSha256: 'c'.repeat(64),
       }),
     ).toThrow('任务 t1 缺少交付产物')

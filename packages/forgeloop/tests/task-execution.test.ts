@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseTaskExecution } from '../src/runtime/task-execution.js'
+import { requireValue } from './support/runtime.js'
 
 function line(value: unknown): string {
   return `${JSON.stringify(value)}\n`
@@ -61,10 +62,10 @@ describe('task execution parser', () => {
     expect(page.startedAt).toBe(new Date(1000).toISOString())
     expect(page.lastActivity).toBe(new Date(2800).toISOString())
     expect(page.events.map((event) => event.kind)).toEqual(['message', 'message', 'tool', 'phase'])
-    const assistant = page.events.find((event) => event.role === 'assistant')!
+    const assistant = requireValue(page.events.find((event) => event.role === 'assistant'))
     expect(assistant.text).toContain('检查工作区')
     expect(JSON.stringify(page)).not.toContain('隐藏推理')
-    const tool = page.events.find((event) => event.kind === 'tool')!
+    const tool = requireValue(page.events.find((event) => event.kind === 'tool'))
     expect(tool.tool).toMatchObject({
       callId: 'call-1',
       name: 'bash',
@@ -83,7 +84,7 @@ describe('task execution parser', () => {
     expect(second.offset).toBe(2)
     expect(second.events).toHaveLength(2)
     expect(second.truncated).toBe(false)
-    expect(first.events[0]!.seq).toBeLessThan(second.events[0]!.seq)
+    expect(requireValue(first.events[0]).seq).toBeLessThan(requireValue(second.events[0]).seq)
   })
 
   it('keeps a pending tool call visible when the result is missing', () => {

@@ -18,22 +18,31 @@ import {
   INFERENCE_TITLE,
   explainImpactFacts,
   type ImpactExplainAgent,
+  type ImpactExplainAgentRequest,
   type ImpactExplainOptions,
+  type ImpactFactsLike,
 } from '../src/domain/impact-explain.js'
+import { asyncResult, requireValue } from './support/runtime.js'
 
 function plan(tasks: Array<{ taskId: string; files: string[]; testCommand?: string[] }>): TaskPlan {
   return {
+    taskPlanId: 'plan-1',
+    requirementId: 'req-1',
+    project: 'demo',
     planVersion: 1,
+    requirementVersion: 1,
     tasks: tasks.map((task) => ({
       taskId: task.taskId,
-      title: task.taskId,
       goal: 'g',
       files: task.files,
       testCommand: task.testCommand ?? ['npm', 'test'],
-      acceptance: ['a'],
+      acceptance: 'a',
       dependsOn: [],
+      limits: { limitSeconds: -1, maxFailureRounds: -1 },
+      authorizationSource: '',
     })),
-  } as unknown as TaskPlan
+    createdAt: '2026-01-01T00:00:00.000Z',
+  }
 }
 
 describe('language boundaries', () => {
@@ -387,7 +396,11 @@ describe('task failure advice', () => {
 })
 
 describe('impact explain', () => {
-  const facts = { kind: 'facts' as const, reqId: 'req-1', detail: { version: 2 } }
+  const facts: ImpactFactsLike & { readonly detail: { readonly version: number } } = {
+    kind: 'facts',
+    reqId: 'req-1',
+    detail: { version: 2 },
+  }
 
   it('does not call an agent unless explain is literally true', async () => {
     const run = vi.fn()
@@ -420,27 +433,29 @@ describe('impact explain', () => {
 
   it('captures agent errors, unserializable facts and constraint violations', async () => {
     const agent: ImpactExplainAgent = {
-      run: async () => {
-        throw new Error('agent down')
-      },
+      run: () =>
+        asyncResult(() => {
+          throw new Error('agent down')
+        }),
     }
     const errored = await explainImpactFacts(facts, { explain: true, agent })
     expect(errored.inference).toMatchObject({
       status: 'error',
       reason: '推断 Agent 调用失败：agent down；事实区不受影响。',
     })
-    const cyclic: Record<string, unknown> = { kind: 'facts', reqId: 'req-2' }
+    const cyclic: ImpactFactsLike & Record<string, unknown> = { kind: 'facts', reqId: 'req-2' }
     cyclic['self'] = cyclic
-    const serialization = await explainImpactFacts(cyclic as never, {
+    const serialization = await explainImpactFacts(cyclic, {
       explain: true,
-      agent: { run: async () => ({ status: 'completed', text: 'x' }) },
+      agent: { run: () => asyncResult(() => ({ status: 'completed', text: 'x' })) },
     })
     expect(serialization.inference?.status).toBe('error')
     expect(serialization.inference?.reason).toContain('确定性事实无法序列化')
     const toolResult = await explainImpactFacts(facts, {
       explain: true,
       agent: {
-        run: async () => ({ status: 'completed', text: 'x', toolCalls: ['forgeloop_show'] }),
+        run: () =>
+          asyncResult(() => ({ status: 'completed', text: 'x', toolCalls: ['forgeloop_show'] })),
       },
     })
     expect(toolResult.inference).toMatchObject({
@@ -450,7 +465,7 @@ describe('impact explain', () => {
     })
     const empty = await explainImpactFacts(facts, {
       explain: true,
-      agent: { run: async () => ({ status: 'completed', text: '   ' }) },
+      agent: { run: () => asyncResult(() => ({ status: 'completed', text: '   ' })) },
     })
     expect(empty.inference).toMatchObject({
       status: 'error',
@@ -459,20 +474,22 @@ describe('impact explain', () => {
   })
 
   it('keeps facts and inference in separate sections on success', async () => {
-    const calls: unknown[] = []
+    const calls: ImpactExplainAgentRequest[] = []
     const result = await explainImpactFacts(facts, {
       explain: true,
       agent: {
-        run: async (request) => {
-          calls.push(request)
-          return { status: 'completed', text: ' 推断文本 ', sessionId: 's-1' }
-        },
+        run: (request) =>
+          asyncResult(() => {
+            calls.push(request)
+            return { status: 'completed', text: ' 推断文本 ', sessionId: 's-1' }
+          }),
       },
     })
     expect(calls).toHaveLength(1)
-    expect(calls[0]).toMatchObject({ role: AGENT_PRODUCT, tools: 'none' })
-    expect((calls[0] as { prompt: string }).prompt).toContain('确定性事实 JSON')
-    expect((calls[0] as { prompt: string }).prompt).toContain('"reqId":"req-1"')
+    const request = requireValue(calls[0], '推断请求')
+    expect(request).toMatchObject({ role: AGENT_PRODUCT, tools: 'none' })
+    expect(request.prompt).toContain('确定性事实 JSON')
+    expect(request.prompt).toContain('"reqId":"req-1"')
     expect(result.inference).toMatchObject({
       status: 'completed',
       text: '推断文本',
@@ -492,13 +509,17 @@ describe('impact explain', () => {
   it('reports aborted/timeout statuses and punctuates reasons', async () => {
     const aborted = await explainImpactFacts(facts, {
       explain: true,
-      agent: { run: async () => ({ status: 'aborted', text: '', reason: '用户取消' }) },
+      agent: {
+        run: () => asyncResult(() => ({ status: 'aborted', text: '', reason: '用户取消' })),
+      },
     })
     expect(aborted.inference?.status).toBe('aborted')
     expect(aborted.notice).toContain('（aborted）：用户取消。推断请求未产生可用结果')
     const timeout = await explainImpactFacts(facts, {
       explain: true,
-      agent: { run: async () => ({ status: 'timeout', text: '', reason: '已超时。' }) },
+      agent: {
+        run: () => asyncResult(() => ({ status: 'timeout', text: '', reason: '已超时。' })),
+      },
     })
     expect(timeout.notice).toContain('（timeout）：已超时。推断请求未产生可用结果')
   })

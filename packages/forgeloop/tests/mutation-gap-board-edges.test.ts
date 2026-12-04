@@ -27,7 +27,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submit(reqId: string, text = '需求标题'): void {
@@ -111,24 +111,24 @@ describe('title and task state helpers', () => {
   })
 
   it('maps task run states and ask-user reasons', () => {
-    expect(boardTaskState({ run: null, task: null } as never)).toBe('pending')
-    expect(boardTaskState({ run: { state: 'running', reason: '' }, task: null } as never)).toBe(
+    expect(boardTaskState({ delivered: false })).toBe('pending')
+    expect(boardTaskState({ delivered: false, run: { state: 'running', reason: '' } })).toBe(
       'running',
     )
     expect(
       boardTaskState({
+        delivered: false,
         run: { state: 'running', reason: 'ask_user_question' },
-        task: null,
-      } as never),
+      }),
     ).toBe('awaiting_input')
     expect(
       boardTaskState({
+        delivered: false,
         run: { state: 'blocked', reason: 'ask_user_question' },
-        task: null,
-      } as never),
+      }),
     ).toBe('blocked')
     expect(
-      boardTaskState({ run: { state: 'blocked', reason: '缺少批准' }, task: null } as never),
+      boardTaskState({ delivered: false, run: { state: 'blocked', reason: '缺少批准' } }),
     ).toBe('blocked')
     expect(boardTaskState({ delivered: true, run: { state: 'delivered', reason: '' } })).toBe(
       'delivered',

@@ -7,7 +7,7 @@ import { archiveDatabase } from '../../packages/forgeloop/lib/records/evidence-a
 
 function runCli(): void {
   const [source, target] = process.argv.slice(2)
-  if (!source || !target) {
+  if (source === undefined || target === undefined) {
     console.error('用法：node scripts/ts/evidence-archive.ts <source.sqlite> <target.sqlite>')
     process.exit(1)
   }

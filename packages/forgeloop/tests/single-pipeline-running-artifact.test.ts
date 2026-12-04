@@ -12,7 +12,8 @@ function sha(text: string): string {
 }
 
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function installed(artifactSha256?: string): string {
@@ -31,7 +32,7 @@ function installed(artifactSha256?: string): string {
       pid: process.pid,
       indexSha256: sha(index),
       serviceSha256: sha(service),
-      ...(artifactSha256 ? { artifactSha256 } : {}),
+      ...(artifactSha256 !== undefined ? { artifactSha256 } : {}),
     }),
     'utf8',
   )

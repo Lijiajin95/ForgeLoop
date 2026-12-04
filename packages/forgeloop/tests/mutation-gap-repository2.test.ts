@@ -27,7 +27,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function plan(overrides: Partial<TaskPlan> = {}): TaskPlan {
@@ -92,7 +92,9 @@ describe('task plans and approvals', () => {
     expect(repository.taskPlans('req-1').map((item) => item.planVersion)).toEqual([1, 2])
     expect(repository.latestTaskPlan('req-1')?.taskPlanId).toBe('plan-2')
     expect(repository.taskPlan('req-1', 1)?.tasks[0]?.taskId).toBe('t1')
-    expect(() => repository.recordTaskPlan(plan({ tasks: [] }))).toThrow('任务包至少要有一个任务')
+    expect(() => {
+      repository.recordTaskPlan(plan({ tasks: [] }))
+    }).toThrow('任务包至少要有一个任务')
   })
 
   it('upserts approvals and returns the latest by plan version', () => {

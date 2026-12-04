@@ -21,7 +21,7 @@
     "allowUnreachableCode": false,
     "allowUnusedLabels": false,
     "noPropertyAccessFromIndexSignature": true,
-    "skipLibCheck": true,
+    "skipLibCheck": false,
     "noEmit": true,
     "types": [
       "node"

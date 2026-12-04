@@ -2,23 +2,28 @@ import { describe, expect, it, vi } from 'vitest'
 import { withProgressTracking } from '../src/runtime/agent-progress.js'
 import { ProgressTracker } from '../src/domain/progress.js'
 import type { AgentSession, AgentTurnRequest } from '../src/runtime/agent-runner.js'
+import { asyncResult } from './support/runtime.js'
 
 function session(seen: AgentTurnRequest[]): AgentSession {
   return {
     sessionId: 's1',
-    async send(turn) {
-      seen.push(turn)
-      return {
-        status: 'completed',
-        text: 'ok',
-        sessionId: 's1',
-        reason: '',
-        transcriptPath: turn.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    send(turn) {
+      return asyncResult(() => {
+        seen.push(turn)
+        return {
+          status: 'completed',
+          text: 'ok',
+          sessionId: 's1',
+          reason: '',
+          transcriptPath: turn.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
-    async close() {},
+    close() {
+      return asyncResult(() => {})
+    },
   }
 }
 

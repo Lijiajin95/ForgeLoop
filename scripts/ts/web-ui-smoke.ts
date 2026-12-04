@@ -9,6 +9,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { readSession } from './web-credential.ts'
+import { fieldOf, isRecord, recordOf } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const DEFAULT_OUT = join(ROOT, '.cache/web-auth')
@@ -55,10 +56,16 @@ interface ChromiumLike {
   }>
 }
 
+function isChromiumLike(value: unknown): value is ChromiumLike {
+  return isRecord(value) && typeof value['launch'] === 'function'
+}
+
 function chromium(): ChromiumLike {
-  const loaded = require('playwright-core') as { chromium?: ChromiumLike }
-  if (!loaded.chromium) throw new Error('未找到 playwright-core；请在仓库根安装依赖')
-  return loaded.chromium
+  const loaded: unknown = require('playwright-core')
+  const module = recordOf(loaded, 'playwright-core')
+  const value = fieldOf(module, 'chromium')
+  if (!isChromiumLike(value)) throw new Error('未找到 playwright-core；请在仓库根安装依赖')
+  return value
 }
 
 function executablePath(): string | undefined {

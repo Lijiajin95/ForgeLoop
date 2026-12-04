@@ -3,15 +3,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { projectDir, recordsPath, resolveConfig, type RawConfig } from '../src/config.js'
-import type { Coordinator } from '../src/runtime/coordinator.js'
+import { Coordinator } from '../src/runtime/coordinator.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { createScopedBoardFetch } from '../src/runtime/board-route.js'
+import { asRecord } from '../src/domain/json.js'
 import {
   WorkspaceTenants,
   workspaceProjectName,
   type WorkspaceIdentity,
 } from '../src/runtime/workspace-tenants.js'
 import { buildScopedTools, type ToolScopeResolution } from '../src/tools.js'
+import {
+  parseJsonRecord,
+  recordOf,
+  recordFieldOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 多工作区隔离：两个真实 SQLite 租户，验证工具与看板只能看到调用者会话所属工作区。
@@ -26,18 +35,13 @@ function workspace(id: string): WorkspaceIdentity {
   return { id, path: join(dir, `workspace-${id}`), title: id }
 }
 
-const stubCoordinator = {
-  start: () => undefined,
-  stop: async () => undefined,
-} as unknown as Coordinator
-
 /** 镜像生产装配的解析规则：等值工作区路径或租户记录目录内的会话目录。 */
 function resolver(
   source: WorkspaceTenants,
 ): (exec: Record<string, unknown>) => Promise<ToolScopeResolution> {
   return async (exec) => {
-    const agent = exec['agent'] as { session?: { header?: { cwd?: string } } } | undefined
-    const cwd = agent?.session?.header?.cwd
+    const agent = asRecord(exec['agent'])
+    const cwd = asRecord(asRecord(agent?.['session'])?.['header'])?.['cwd']
     if (typeof cwd !== 'string' || !cwd) {
       return {
         ok: false,
@@ -71,19 +75,24 @@ beforeEach(() => {
     cwd: dir,
     base,
     workspaces: {
-      list: async () => [workspace('a'), workspace('b')],
-      byPath: async (path) => [workspace('a'), workspace('b')].find((item) => item.path === path),
+      list: () => asyncResult(() => [workspace('a'), workspace('b')]),
+      byPath: (path) =>
+        asyncResult(() => [workspace('a'), workspace('b')].find((item) => item.path === path)),
     },
-    sessionCwd: async (sessionId) =>
-      sessionId === 'session-a'
-        ? workspace('a').path
-        : sessionId === 'session-b'
-          ? workspace('b').path
-          : undefined,
+    sessionCwd: (sessionId) =>
+      asyncResult(() =>
+        sessionId === 'session-a'
+          ? workspace('a').path
+          : sessionId === 'session-b'
+            ? workspace('b').path
+            : undefined,
+      ),
     create: (config) => {
       const runtime = new ForgeLoopRuntime({ ctx: {}, config })
-      cleanups.push(() => runtime.close())
-      return { runtime, coordinator: stubCoordinator }
+      cleanups.push(() => {
+        runtime.close()
+      })
+      return { runtime, coordinator: new Coordinator({ runtime, pollSeconds: 1 }) }
     },
     log: () => undefined,
   })
@@ -99,66 +108,58 @@ afterEach(async () => {
       // 已由 dispose 关闭时忽略重复关闭。
     }
   }
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('workspace data isolation', () => {
   it('gives each workspace its own database file', async () => {
-    const a = await tenants!.forCwd(workspace('a').path)
-    const b = await tenants!.forCwd(workspace('b').path)
+    const a = await requireValue(tenants).forCwd(workspace('a').path)
+    const b = await requireValue(tenants).forCwd(workspace('b').path)
 
-    expect(recordsPath(a!.config)).not.toBe(recordsPath(b!.config))
-    expect(projectDir(a!.config)).toContain(workspaceProjectName('a'))
-    expect(projectDir(b!.config)).toContain(workspaceProjectName('b'))
+    expect(recordsPath(requireValue(a).config)).not.toBe(recordsPath(requireValue(b).config))
+    expect(projectDir(requireValue(a).config)).toContain(workspaceProjectName('a'))
+    expect(projectDir(requireValue(b).config)).toContain(workspaceProjectName('b'))
   })
 
   it('lets a session read its own workspace and refuses another workspace', async () => {
-    const a = await tenants!.forCwd(workspace('a').path)
-    const b = await tenants!.forCwd(workspace('b').path)
-    const submitted = a!.runtime.submit({
+    const a = await requireValue(tenants).forCwd(workspace('a').path)
+    const b = await requireValue(tenants).forCwd(workspace('b').path)
+    const submitted = requireValue(a).runtime.submit({
       text: '工作区 A 的需求',
       by: 'owner',
       source: 'test',
       clientKey: 'isolation-1',
       analyze: false,
     })
-    const reqId = (submitted.data as { reqId: string }).reqId
-    const tools = buildScopedTools(resolver(tenants!))
-    const status = tools.find((tool) => tool.name === 'forgeloop_status')!
-    const show = tools.find((tool) => tool.name === 'forgeloop_show_requirement')!
+    const reqId = stringFieldOf(submitted.data, 'reqId')
+    const tools = buildScopedTools(resolver(requireValue(tenants)))
+    const status = requireValue(tools.find((tool) => tool.name === 'forgeloop_status'))
+    const show = requireValue(tools.find((tool) => tool.name === 'forgeloop_show_requirement'))
     const boardA = await status.execute({}, execAt(workspace('a').path))
     const boardB = await status.execute({}, execAt(workspace('b').path))
 
     expect(JSON.stringify(boardA)).toContain(reqId)
     expect(JSON.stringify(boardB)).not.toContain(reqId)
 
-    const own = (await show.execute({ req_id: reqId }, execAt(workspace('a').path))) as {
-      ok: boolean
-    }
-    const foreign = (await show.execute({ req_id: reqId }, execAt(workspace('b').path))) as {
-      ok: boolean
-      text: string
-    }
-    expect(own.ok).toBe(true)
-    expect(foreign.ok).toBe(false)
-    expect(foreign.text).toContain(reqId)
-    expect(b!.runtime.status(reqId).ok).toBe(false)
+    const own = recordOf(await show.execute({ req_id: reqId }, execAt(workspace('a').path)))
+    const foreign = recordOf(await show.execute({ req_id: reqId }, execAt(workspace('b').path)))
+    expect(own['ok']).toBe(true)
+    expect(foreign['ok']).toBe(false)
+    expect(stringFieldOf(foreign, 'text')).toContain(reqId)
+    expect(requireValue(b).runtime.status(reqId).ok).toBe(false)
   })
 
   it('refuses tool calls without a workspace-bound session', async () => {
-    const tools = buildScopedTools(resolver(tenants!))
-    const status = tools.find((tool) => tool.name === 'forgeloop_status')!
+    const tools = buildScopedTools(resolver(requireValue(tenants)))
+    const status = requireValue(tools.find((tool) => tool.name === 'forgeloop_status'))
 
-    const noAgent = (await status.execute({}, {})) as { ok: boolean; text: string }
-    const unbound = (await status.execute({}, execAt(join(dir, 'not-a-workspace')))) as {
-      ok: boolean
-      text: string
-    }
+    const noAgent = recordOf(await status.execute({}, {}))
+    const unbound = recordOf(await status.execute({}, execAt(join(dir, 'not-a-workspace'))))
 
-    expect(noAgent.ok).toBe(false)
-    expect(noAgent.text).toContain('工作区')
-    expect(unbound.ok).toBe(false)
-    expect(unbound.text).toContain('工作区')
+    expect(noAgent['ok']).toBe(false)
+    expect(stringFieldOf(noAgent, 'text')).toContain('工作区')
+    expect(unbound['ok']).toBe(false)
+    expect(stringFieldOf(unbound, 'text')).toContain('工作区')
   })
 })
 
@@ -194,22 +195,21 @@ describe('workspace board isolation', () => {
     )
     return {
       status: response.status,
-      payload: (await response.json()) as Record<string, unknown>,
+      payload: parseJsonRecord(await response.text(), '看板响应'),
     }
   }
 
   it('serves only the workspace of the requesting session', async () => {
-    const fetch = fetchFor(tenants!)
-    const a = await tenants!.forSession('session-a')
-    const reqId = (
-      a!.runtime.submit({
-        text: '工作区 A 的需求',
-        by: 'owner',
-        source: 'test',
-        clientKey: 'board-1',
-        analyze: false,
-      }).data as { reqId: string }
-    ).reqId
+    const fetch = fetchFor(requireValue(tenants))
+    const a = await requireValue(tenants).forSession('session-a')
+    const submitted = requireValue(a).runtime.submit({
+      text: '工作区 A 的需求',
+      by: 'owner',
+      source: 'test',
+      clientKey: 'board-1',
+      analyze: false,
+    })
+    const reqId = stringFieldOf(submitted.data, 'reqId')
 
     const boardA = await call(fetch, { endpoint: 'board', sessionId: 'session-a' })
     const boardB = await call(fetch, { endpoint: 'board', sessionId: 'session-b' })
@@ -219,46 +219,45 @@ describe('workspace board isolation', () => {
     expect(JSON.stringify(boardA.payload)).toContain(reqId)
     expect(boardB.status).toBe(200)
     expect(JSON.stringify(boardB.payload)).not.toContain(reqId)
-    expect((boardA.payload['value'] as { project: string }).project).toBe(workspaceProjectName('a'))
-    expect((boardB.payload['value'] as { project: string }).project).toBe(workspaceProjectName('b'))
-    expect((boardA.payload['value'] as { workspace?: { title?: string } }).workspace?.title).toBe(
-      'a',
+    expect(stringFieldOf(recordFieldOf(boardA.payload, 'value'), 'project')).toBe(
+      workspaceProjectName('a'),
     )
-    expect((boardB.payload['value'] as { workspace?: { title?: string } }).workspace?.title).toBe(
-      'b',
+    expect(stringFieldOf(recordFieldOf(boardB.payload, 'value'), 'project')).toBe(
+      workspaceProjectName('b'),
     )
+    expect(stringFieldOf(recordFieldOf(boardA.payload['value'], 'workspace'), 'title')).toBe('a')
+    expect(stringFieldOf(recordFieldOf(boardB.payload['value'], 'workspace'), 'title')).toBe('b')
   })
 
   it('rejects a detail request from another workspace', async () => {
-    const fetch = fetchFor(tenants!)
-    const a = await tenants!.forSession('session-a')
-    const reqId = (
-      a!.runtime.submit({
-        text: '工作区 A 的需求',
-        by: 'owner',
-        source: 'test',
-        clientKey: 'board-2',
-        analyze: false,
-      }).data as { reqId: string }
-    ).reqId
+    const fetch = fetchFor(requireValue(tenants))
+    const a = await requireValue(tenants).forSession('session-a')
+    const submitted = requireValue(a).runtime.submit({
+      text: '工作区 A 的需求',
+      by: 'owner',
+      source: 'test',
+      clientKey: 'board-2',
+      analyze: false,
+    })
+    const reqId = stringFieldOf(submitted.data, 'reqId')
 
     const own = await call(fetch, { endpoint: 'detail', reqId, sessionId: 'session-a' })
     const foreign = await call(fetch, { endpoint: 'detail', reqId, sessionId: 'session-b' })
 
     expect(own.status).toBe(200)
     expect(foreign.status).toBe(404)
-    expect((foreign.payload['error'] as { code: string }).code).toBe('not_found')
+    expect(stringFieldOf(recordFieldOf(foreign.payload, 'error'), 'code')).toBe('not_found')
   })
 
   it('rejects a request without a session or with an unbound session', async () => {
-    const fetch = fetchFor(tenants!)
+    const fetch = fetchFor(requireValue(tenants))
 
     const missing = await call(fetch, { endpoint: 'board' })
     const unbound = await call(fetch, { endpoint: 'board', sessionId: 'session-unknown' })
 
     expect(missing.status).toBe(400)
-    expect((missing.payload['error'] as { code: string }).code).toBe('session_required')
+    expect(stringFieldOf(recordFieldOf(missing.payload, 'error'), 'code')).toBe('session_required')
     expect(unbound.status).toBe(403)
-    expect((unbound.payload['error'] as { code: string }).code).toBe('workspace_unbound')
+    expect(stringFieldOf(recordFieldOf(unbound.payload, 'error'), 'code')).toBe('workspace_unbound')
   })
 })

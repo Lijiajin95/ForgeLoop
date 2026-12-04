@@ -5,19 +5,20 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { recordsPath, resolveConfig, workspaceDir, type ForgeLoopConfig } from '../src/config.js'
-import type { TaskPlan } from '../src/domain/task-plan.js'
+import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
+import { requireValue, stringFieldOf } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
 let config: ForgeLoopConfig
 
 function planFor(reqId: string): TaskPlan {
-  const task = {
+  const task: Omit<PlannedTask, 'taskId'> = {
     goal: '故障注入任务',
     files: ['src/a.ts'],
     acceptance: '可执行',
     testCommand: ['node', '-e', 'process.exit(0)'],
-    dependsOn: [] as string[],
+    dependsOn: [],
     limits: { limitSeconds: 600, maxFailureRounds: 3 },
     authorizationSource: 'plan-approval:test',
   }
@@ -58,13 +59,13 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('fault injection: hard kill after claim', () => {
   it('recovers a SIGKILLed claimant by failing the request and discarding its workspace', async () => {
     const submitted = runtime.submit({ text: '硬杀恢复', by: 'owner', source: 'test' })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = stringFieldOf(submitted.data, 'reqId')
     runtime.repo.recordTaskPlan(planFor(reqId))
     runtime.repo.recordRequest({
       requestId: 'rq-killed',
@@ -92,7 +93,9 @@ describe('fault injection: hard kill after claim', () => {
       const child = spawn(process.execPath, ['-e', script, recordsPath(config), 'rq-killed'], {
         stdio: 'ignore',
       })
-      child.on('exit', (code, signal) => resolve({ code, signal }))
+      child.on('exit', (code, signal) => {
+        resolve({ code, signal })
+      })
     })
     // Windows 没有 POSIX 信号：强行结束以非零退出码报告，而不是 signal 名。
     if (process.platform === 'win32') expect(exit.code).not.toBe(0)
@@ -104,7 +107,7 @@ describe('fault injection: hard kill after claim', () => {
     expect(recovery.interruptedRequests).toContain('rq-killed')
     expect(recovery.discardedWorkspaces).toContain(workspace)
     expect(existsSync(join(workspace, 'partial.ts'))).toBe(false)
-    const request = runtime.repo.request('rq-killed')!
+    const request = requireValue(runtime.repo.request('rq-killed'))
     expect(request.state).toBe('failed')
     expect(request.detail).toContain('宿主中断')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')

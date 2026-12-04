@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { resolveConfig } from '../src/config.js'
+import { resolveConfig, type RawConfig } from '../src/config.js'
 
 const cwd = resolve('/tmp/config-fixture')
+
+function isRawConfig(value: unknown): value is RawConfig {
+  return typeof value === 'object' && value !== null
+}
+
+function rawConfigOf(value: Record<string, unknown>): RawConfig {
+  if (!isRawConfig(value)) throw new Error('原始配置必须是对象')
+  return value
+}
 
 describe('configuration defaults', () => {
   it('falls back to the documented defaults', () => {
@@ -93,7 +102,7 @@ describe('configuration defaults', () => {
     expect(config.owner).toBe('owner-x')
     expect(config.candidateArtifactPath).toBe('')
     expect(config.autoAdvance).toBe(true)
-    expect(resolveConfig({ autoAdvance: 'yes' as never }, cwd).autoAdvance).toBe(false)
+    expect(resolveConfig(rawConfigOf({ autoAdvance: 'yes' }), cwd).autoAdvance).toBe(false)
   })
 })
 
@@ -107,7 +116,7 @@ describe('configuration validation', () => {
 
   it('rejects a non-positive or non-numeric poll interval', () => {
     expect(() => resolveConfig({ pollSeconds: 0 }, cwd)).toThrow('配置 pollSeconds 必须是正数')
-    expect(() => resolveConfig({ pollSeconds: '5' as never }, cwd)).toThrow(
+    expect(() => resolveConfig(rawConfigOf({ pollSeconds: '5' }), cwd)).toThrow(
       '配置 pollSeconds 必须是正数',
     )
     expect(() => resolveConfig({ pollSeconds: Number.NaN }, cwd)).toThrow(
@@ -158,7 +167,7 @@ describe('configuration validation', () => {
   })
 
   it('rejects command lists that are not non-empty strings', () => {
-    expect(() => resolveConfig({ worktreePrepareCommand: 'npm' as never }, cwd)).toThrow(
+    expect(() => resolveConfig(rawConfigOf({ worktreePrepareCommand: 'npm' }), cwd)).toThrow(
       '配置 worktreePrepareCommand 必须是字符串数组',
     )
     expect(() => resolveConfig({ worktreePrepareCommand: ['npm', ' '] }, cwd)).toThrow(
@@ -167,7 +176,7 @@ describe('configuration validation', () => {
     expect(() => resolveConfig({ candidateBuildCommand: [''] }, cwd)).toThrow(
       '配置 candidateBuildCommand 必须是字符串数组',
     )
-    expect(() => resolveConfig({ candidatePackageCommand: [1] as never }, cwd)).toThrow(
+    expect(() => resolveConfig(rawConfigOf({ candidatePackageCommand: [1] }), cwd)).toThrow(
       '配置 candidatePackageCommand 必须是字符串数组',
     )
   })

@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { parseAnalysisDraft } from '../src/domain/requirement.js'
+import { parseAnalysisDraft, type RequirementAnalysis } from '../src/domain/requirement.js'
+import { requireValue } from './support/runtime.js'
 import {
   classifySpecChange,
   parseSpecFields,
@@ -97,6 +98,20 @@ function validate(
   })
 }
 
+function expectQualityArtifact(latest: RequirementAnalysis): void {
+  expect(latest.quality?.[0]?.id).toBe('QA-1')
+  expect(latest.quality?.[0]?.target).toBe('P95 ≤ 2 秒')
+  expect(latest.data?.[0]?.entity).toBe('订单')
+  expect(latest.data?.[0]?.fields[0]?.name).toBe('status')
+  expect(latest.scope).toEqual(['订单页按状态筛选'])
+  expect(latest.prototype?.status).toBe('pending')
+}
+
+function expectProblemArtifact(latest: RequirementAnalysis): void {
+  expect(latest.problem?.phenomenon).toBe('订单页加载后空白')
+  expect(latest.problem?.fixCriteria).toBe('订单列表显示全部订单')
+}
+
 describe('engineering spec artifacts', () => {
   it('parses quality attributes and data requirements into camel case fields', () => {
     const fields = parsed({
@@ -124,13 +139,15 @@ describe('engineering spec artifacts', () => {
   })
 
   it('rejects quality attributes without a measurable target', () => {
-    expect(() =>
-      validate(specOf({ quality: parsed({ quality_attributes: [quality()] }).quality })),
-    ).not.toThrow()
+    expect(() => {
+      validate(specOf({ quality: parsed({ quality_attributes: [quality()] }).quality }))
+    }).not.toThrow()
     const unmeasurable = parsed({
       quality_attributes: [quality({ target: '尽快完成' })],
     }).quality
-    expect(() => validate(specOf({ quality: unmeasurable }))).toThrow('目标必须可度量')
+    expect(() => {
+      validate(specOf({ quality: unmeasurable }))
+    }).toThrow('目标必须可度量')
   })
 
   it('rejects quality attributes with unknown kinds or missing mapping', () => {
@@ -140,7 +157,9 @@ describe('engineering spec artifacts', () => {
     const unmapped = parsed({
       quality_attributes: [quality({ point_ids: [], acceptance_ids: [] })],
     })
-    expect(() => validate(specOf({ quality: unmapped.quality }))).toThrow('必须至少关联')
+    expect(() => {
+      validate(specOf({ quality: unmapped.quality }))
+    }).toThrow('必须至少关联')
   })
 
   it('requires a retention policy for personal data and a field list', () => {
@@ -162,13 +181,13 @@ describe('engineering spec artifacts', () => {
       pointIds: ['BP-1'],
       acceptanceIds: [],
     }
-    expect(() => validate(specOf({ data: [{ ...base, fields: [] }] }))).toThrow(
-      '必须给出至少一个字段',
-    )
-    expect(() =>
-      validate(specOf({ data: [{ ...base, fields: [{ name: '', type: '', constraints: '' }] }] })),
-    ).toThrow('字段必须有名称与类型')
-    expect(() =>
+    expect(() => {
+      validate(specOf({ data: [{ ...base, fields: [] }] }))
+    }).toThrow('必须给出至少一个字段')
+    expect(() => {
+      validate(specOf({ data: [{ ...base, fields: [{ name: '', type: '', constraints: '' }] }] }))
+    }).toThrow('字段必须有名称与类型')
+    expect(() => {
       validate(
         specOf({
           data: [
@@ -179,18 +198,18 @@ describe('engineering spec artifacts', () => {
             },
           ],
         }),
-      ),
-    ).toThrow('标记为个人信息时必须给出保留期')
+      )
+    }).toThrow('标记为个人信息时必须给出保留期')
   })
 
   it('rejects quality and data artifacts on a problem input', () => {
-    expect(() =>
+    expect(() => {
       validateSpec({
         spec: specOf({ quality: parsed({ quality_attributes: [quality()] }).quality }),
         complete: true,
         inputKind: 'problem',
-      }),
-    ).toThrow('问题输入不做业务要点拆解')
+      })
+    }).toThrow('问题输入不做业务要点拆解')
   })
 
   it('reports missing quality attributes and data requirements only when the requirement mentions them', () => {
@@ -213,7 +232,9 @@ describe('engineering spec artifacts', () => {
     expect(complete.map((gap) => gap.code)).not.toContain('quality_attributes')
     expect(complete.map((gap) => gap.code)).not.toContain('data_requirements')
   })
+})
 
+describe('engineering spec assumptions and traceability', () => {
   it('parses assumption test plans and rejects unpaired thresholds', () => {
     const fields = parsed({
       assumptions: [
@@ -374,7 +395,9 @@ describe('engineering spec artifacts', () => {
       changed: ['prototype'],
     })
   })
+})
 
+describe('engineering spec problem and discovery artifacts', () => {
   it('parses problem statements and rejects them on requirement inputs', () => {
     const problem = {
       phenomenon: '订单列表加载后空白',
@@ -406,7 +429,9 @@ describe('engineering spec artifacts', () => {
         acceptance_criteria: ['列表显示全部订单'],
       }),
     ).toThrow('fix_criteria')
-    expect(() => validate(specOf({ problem: statement }))).toThrow('只用于问题输入')
+    expect(() => {
+      validate(specOf({ problem: statement }))
+    }).toThrow('只用于问题输入')
     const gaps = requirementStageGaps(specOf(), [], 'problem')
     expect(gaps.map((gap) => gap.code)).toContain('problem_statement')
     expect(
@@ -511,9 +536,9 @@ describe('engineering spec artifacts', () => {
         },
       ],
     })
-    expect(() =>
-      validate(specOf({ opportunities: fields.opportunities, solutions: fields.solutions })),
-    ).toThrow('必须恰好选中一个')
+    expect(() => {
+      validate(specOf({ opportunities: fields.opportunities, solutions: fields.solutions }))
+    }).toThrow('必须恰好选中一个')
   })
 
   it('reports missing evidence, thin comparison and feature-shaped opportunities', () => {
@@ -594,13 +619,8 @@ describe('engineering spec artifacts', () => {
         },
         { questions: [], updates: [] },
       )
-      const latest = repository.latestAnalysis('req-1')
-      expect(latest?.quality?.[0]?.id).toBe('QA-1')
-      expect(latest?.quality?.[0]?.target).toBe('P95 ≤ 2 秒')
-      expect(latest?.data?.[0]?.entity).toBe('订单')
-      expect(latest?.data?.[0]?.fields?.[0]?.name).toBe('status')
-      expect(latest?.scope).toEqual(['订单页按状态筛选'])
-      expect(latest?.prototype?.status).toBe('pending')
+      const latest = requireValue(repository.latestAnalysis('req-1'))
+      expectQualityArtifact(latest)
 
       repository.recordAnalysis(
         {
@@ -640,12 +660,11 @@ describe('engineering spec artifacts', () => {
         },
         { questions: [], updates: [] },
       )
-      const second = repository.latestAnalysis('req-1')
-      expect(second?.problem?.phenomenon).toBe('订单页加载后空白')
-      expect(second?.problem?.fixCriteria).toBe('订单列表显示全部订单')
+      const second = requireValue(repository.latestAnalysis('req-1'))
+      expectProblemArtifact(second)
     } finally {
       database.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

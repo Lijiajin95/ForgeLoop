@@ -18,7 +18,7 @@ function withDir<T>(run: (dir: string) => T): T {
   try {
     return run(dir)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   }
 }
 
@@ -29,7 +29,7 @@ function rawConfigFrom(body: string) {
     writeFileSync(path, body)
     return loadConfigFile(path)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   }
 }
 

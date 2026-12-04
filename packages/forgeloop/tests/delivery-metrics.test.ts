@@ -5,8 +5,7 @@ import { join } from 'node:path'
 import { resolveConfig } from '../src/config.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { createBoardFetch } from '../src/runtime/board-route.js'
-import type { Coordinator } from '../src/runtime/coordinator.js'
-import type { ForgeLoopConfig } from '../src/config.js'
+import { Coordinator } from '../src/runtime/coordinator.js'
 import {
   buildDeliveryMetrics,
   interventionMinutes,
@@ -18,10 +17,12 @@ import {
   recordHumanIntervention,
 } from '../src/runtime/delivery-metrics.js'
 import { asRecord } from '../src/domain/json.js'
+import { asyncResult, fieldOf, recordFieldOf, recordOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function baseInput(overrides: Partial<DeliveryMetricsInput> = {}): DeliveryMetricsInput {
@@ -55,12 +56,13 @@ describe('delivery metrics domain', () => {
     )
 
     expect(metrics.groups).toHaveLength(2)
-    const [first, second] = metrics.groups
+    const first = metrics.groups.at(0)
+    const second = metrics.groups.at(1)
     expect(first).toMatchObject({ acceptedDate: '2026-11-15', accepted: 3, delivered: 1 })
     expect(first?.rate).toBeCloseTo(1 / 3, 6)
     expect(first?.undelivered.map((item) => item.status).sort()).toEqual(['blocked', 'cancelled'])
     expect(second).toMatchObject({ acceptedDate: '2026-11-16', accepted: 1, delivered: 0, rate: 0 })
-    expect(second?.undelivered[0]?.reqId).toBe('req-d')
+    expect(second?.undelivered.at(0)?.reqId).toBe('req-d')
   })
 
   it('does not count a delivery bound to an older requirement version or one after the cutoff', () => {
@@ -204,16 +206,18 @@ describe('delivery metrics domain', () => {
 })
 
 const runner: AgentLike = {
-  async run(request) {
-    return {
-      status: 'completed',
-      text: '',
-      sessionId: 'metrics-test',
-      reason: '',
-      transcriptPath: request.transcriptPath,
-      durationMs: 1,
-      toolCalls: [],
-    }
+  run(request) {
+    return asyncResult(() => {
+      return {
+        status: 'completed',
+        text: '',
+        sessionId: 'metrics-test',
+        reason: '',
+        transcriptPath: request.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+      }
+    })
   },
 }
 
@@ -290,13 +294,14 @@ describe('delivery metrics runtime', () => {
 
     const result = deliveryMetricsSnapshot(runtime, { now: () => NOON, cutoff: NOON })
     expect(result.ok, result.message).toBe(true)
-    const metrics = result.data as ReturnType<typeof buildDeliveryMetrics>
-    expect(metrics.groups).toEqual([
+    const metrics = recordOf(result.data, '交付度量')
+    expect(metrics['groups']).toEqual([
       expect.objectContaining({ acceptedDate: '2026-11-16', accepted: 2, delivered: 1, rate: 0.5 }),
     ])
-    expect(metrics.durations.delivered).toEqual([{ reqId: delivered, minutes: 60 }])
-    expect(metrics.durations.samples).toBe(1)
-    expect(metrics.interventions.requirements).toEqual([
+    const durations = recordFieldOf(metrics, 'durations')
+    expect(durations['delivered']).toEqual([{ reqId: delivered, minutes: 60 }])
+    expect(durations['samples']).toBe(1)
+    expect(recordFieldOf(metrics, 'interventions')['requirements']).toEqual([
       expect.objectContaining({ reqId: blocked, minutes: null, unknown: true }),
     ])
     runtime.close()
@@ -307,10 +312,11 @@ describe('delivery metrics runtime', () => {
     roots.push(root)
     const runtime = runtimeWith(root)
     const reqId = submit(runtime, '需求 A')
-    for (const [startedAt, endedAt] of [
+    const intervals: readonly (readonly [string, string])[] = [
       ['2026-11-16T09:00:00.000Z', '2026-11-16T09:10:00.000Z'],
       ['2026-11-16T09:05:00.000Z', '2026-11-16T09:20:00.000Z'],
-    ] as const) {
+    ]
+    for (const [startedAt, endedAt] of intervals) {
       const recorded = recordHumanIntervention(runtime, {
         reqId,
         actor: 'owner',
@@ -322,8 +328,8 @@ describe('delivery metrics runtime', () => {
       expect(recorded.ok, recorded.message).toBe(true)
     }
     const result = deliveryMetricsSnapshot(runtime, { now: () => NOON, cutoff: NOON })
-    const metrics = result.data as ReturnType<typeof buildDeliveryMetrics>
-    expect(metrics.interventions.requirements).toEqual([
+    const metrics = recordOf(result.data, '交付度量')
+    expect(recordFieldOf(metrics, 'interventions')['requirements']).toEqual([
       { reqId, minutes: 20, unknown: false, reasons: ['人工补救'] },
     ])
     runtime.close()
@@ -441,7 +447,7 @@ describe('delivery metrics runtime', () => {
     submit(runtime, '需求 A')
     const result = deliveryMetricsSnapshot(runtime, { now: () => NOON })
     expect(result.ok, result.message).toBe(true)
-    expect((result.data as ReturnType<typeof buildDeliveryMetrics>).cutoff).toBe(NOON)
+    expect(fieldOf(result.data, 'cutoff')).toBe(NOON)
     runtime.close()
   })
 
@@ -486,11 +492,24 @@ describe('delivery metrics board endpoints', () => {
           : null,
       ...overrides,
     }
-    const runtime = { config: { project: 'demo', owner: 'owner' }, repo }
-    const config = { owner: 'owner' } as ForgeLoopConfig
-    const coordinator = {} as Coordinator
+    const config = resolveConfig({
+      project: 'demo',
+      projectPath: join(tmpdir(), 'forgeloop-delivery-metrics-board'),
+      recordsRoot: join(tmpdir(), 'forgeloop-delivery-metrics-board', '.forgeloop'),
+      owner: 'owner',
+    })
+    const runtime = new Proxy(ForgeLoopRuntime.prototype, {
+      get: (_target, property) => {
+        if (property === 'repo') return repo
+        if (property === 'config') return config
+        return undefined
+      },
+    })
+    const coordinator = new Proxy(Coordinator.prototype, {
+      get: () => undefined,
+    })
     return {
-      fetch: createBoardFetch(runtime as never, config, coordinator),
+      fetch: createBoardFetch(runtime, config, coordinator),
       records,
     }
   }
@@ -570,7 +589,7 @@ describe('delivery metrics records boundary', () => {
       recordedAt: '2026-11-16T09:10:00.000Z',
     })
 
-    const [row] = runtime.repo.metricsStore.interventionsFor(reqId)
+    const row = runtime.repo.metricsStore.interventionsFor(reqId).at(0)
     expect(row?.endedAt).toBeNull()
     runtime.close()
   })

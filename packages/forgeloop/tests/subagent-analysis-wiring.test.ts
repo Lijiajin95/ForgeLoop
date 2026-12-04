@@ -9,6 +9,7 @@ import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runne
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { ParentSessionError } from '../src/runtime/parent-session.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult, requireValue, stringFieldOf } from './support/runtime.js'
 
 const SOURCE = 'dsh-session:session-business-1:message-1'
 
@@ -67,43 +68,45 @@ function runtimeWith(
   )
   const runs: AgentRunRequest[] = []
   const runner = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      runs.push(request)
-      if (request.signal?.aborted) {
-        return {
-          status: 'aborted',
-          text: '',
-          sessionId: 'session-fl-product-aborted',
-          reason: '已取消',
-          transcriptPath: request.transcriptPath,
-          durationMs: 0,
-          toolCalls: [],
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        runs.push(request)
+        if (request.signal?.aborted === true) {
+          return {
+            status: 'aborted',
+            text: '',
+            sessionId: 'session-fl-product-aborted',
+            reason: '已取消',
+            transcriptPath: request.transcriptPath,
+            durationMs: 0,
+            toolCalls: [],
+          }
         }
-      }
-      if (runnerFailure) {
-        throw new ParentSessionError('parent_unavailable', runnerFailure)
-      }
-      const phase = request.phase ?? ''
-      if (phase === 'review' && request.attempt === options.failReviewAttempt) {
+        if (runnerFailure) {
+          throw new ParentSessionError('parent_unavailable', runnerFailure)
+        }
+        const phase = request.phase ?? ''
+        if (phase === 'review' && request.attempt === options.failReviewAttempt) {
+          return {
+            status: 'error',
+            text: '',
+            sessionId: `session-fl-product-review-${request.attempt}`,
+            reason: '旧评审子会话未收口',
+            transcriptPath: request.transcriptPath,
+            durationMs: 1,
+            toolCalls: [],
+          }
+        }
         return {
-          status: 'error',
-          text: '',
-          sessionId: `session-fl-product-review-${request.attempt}`,
-          reason: '旧评审子会话未收口',
+          status: 'completed',
+          text: phase === 'review' ? REVIEW : withPromptRequirementSource(request.prompt, ANALYSIS),
+          sessionId: `session-fl-product-${phase}-${request.attempt ?? 1}`,
+          reason: '',
           transcriptPath: request.transcriptPath,
           durationMs: 1,
           toolCalls: [],
         }
-      }
-      return {
-        status: 'completed',
-        text: phase === 'review' ? REVIEW : withPromptRequirementSource(request.prompt, ANALYSIS),
-        sessionId: `session-fl-product-${phase}-${request.attempt ?? 1}`,
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+      })
     },
   }
   const runtime = new ForgeLoopRuntime({ ctx: {}, config, runner })
@@ -118,16 +121,16 @@ function submit(runtime: ForgeLoopRuntime, source = SOURCE): string {
     source,
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 async function drain(runtime: ForgeLoopRuntime, reqId: string) {
   const claimed = runtime.repo.claimNextRequest('test-owner', new Date().toISOString())
   expect(claimed, '应当有一条排队请求').not.toBeNull()
   expect(claimed?.reqId).toBe(reqId)
-  const outcome = await runtime.executeRequest(claimed!, new AbortController().signal)
+  const outcome = await runtime.executeRequest(requireValue(claimed), new AbortController().signal)
   runtime.repo.resolveRequest(
-    claimed!.requestId,
+    requireValue(claimed).requestId,
     outcome.state,
     outcome.detail,
     new Date().toISOString(),
@@ -141,7 +144,8 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const active of runtimes.splice(0)) active.close()
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('business-session analysis delegates to the native runner', () => {
@@ -271,7 +275,7 @@ describe('parent availability and cancellation at the analysis seam', () => {
     expect(claimed).not.toBeNull()
     const controller = new AbortController()
     controller.abort()
-    const outcome = await runtime.executeRequest(claimed!, controller.signal)
+    const outcome = await runtime.executeRequest(requireValue(claimed), controller.signal)
     expect(outcome.state).toBe('failed')
     expect(runner.runs).toHaveLength(1)
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_failed')

@@ -7,6 +7,7 @@ import { resolveConfig, type RawConfig } from '../src/config.js'
 import { autoRetrySource, MAX_AUTO_RETRIES } from '../src/domain/auto-retry.js'
 import { FAILURE_VERIFICATION } from '../src/domain/counting.js'
 import { autoQueueDecision, type AutoQueueFacts } from '../src/domain/auto-queue.js'
+import { requireValue } from './support/runtime.js'
 
 const PROJECT = 'testproj'
 const REQ = 'req-single-pipeline'
@@ -134,7 +135,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const NOW_MS = Date.parse('2026-11-25T00:00:00.000Z')
@@ -279,7 +280,12 @@ describe('单一自动排队入口', () => {
     seedBlocked()
     expect(runtime.autoQueueRequests('2026-11-25T00:00:31.000Z')).toEqual([REQ])
     const claimed = runtime.repo.claimNextRequest('owner', '2026-11-25T00:00:32.000Z')
-    runtime.repo.resolveRequest(claimed!.requestId, 'done', '', '2026-11-25T00:00:33.000Z')
+    runtime.repo.resolveRequest(
+      requireValue(claimed).requestId,
+      'done',
+      '',
+      '2026-11-25T00:00:33.000Z',
+    )
     expect(runtime.autoQueueRequests('2026-11-25T00:01:20.000Z')).toEqual([])
     expect(runtime.autoQueueRequests('2026-11-25T00:02:10.000Z')).toEqual([REQ])
     expect(runtime.repo.failureRounds(REQ)).toHaveLength(1)

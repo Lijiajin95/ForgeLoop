@@ -14,7 +14,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function seed(path: string): void {
@@ -32,10 +32,7 @@ function rows(path: string): Array<[string, string]> {
     return db
       .prepare('SELECT id, note FROM events ORDER BY id')
       .all()
-      .map((row) => {
-        const record = row as Record<string, unknown>
-        return [String(record['id']), String(record['note'])]
-      })
+      .map((row): [string, string] => [String(row['id']), String(row['note'])])
   } finally {
     db.close()
   }

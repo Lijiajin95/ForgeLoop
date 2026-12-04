@@ -18,6 +18,7 @@ import { createDeliveryHandoff, DeliveryHandoff } from '../src/runtime/delivery-
 import { ok, type OperationResult } from '../src/runtime/operation-result.js'
 import { expectedAcceptanceFingerprints } from '../src/runtime/acceptance-binding.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import { asyncResult } from './support/runtime.js'
 
 const REQ = 'req-handoff-1'
 const CANDIDATE = 'c'.repeat(64)
@@ -205,22 +206,24 @@ function seedRequirement(): void {
 }
 
 function buildStub(): Mock<(reqId: string) => Promise<OperationResult>> {
-  return vi.fn(async (reqId: string) => {
-    repo.recordCandidateBuild({
-      reqId,
-      planVersion: 1,
-      candidateSha256: CANDIDATE,
-      verificationSha256: 'r'.repeat(64),
-      packageVersion: '1.0.0',
-      artifactSha256: ARTIFACT,
-      tarball: ARTIFACT_PATH,
-      files: ['lib/index.js'],
-      gitHead: 'head',
-      builtAt: '2026-11-05T09:06:00.000Z',
-      evidenceDir: '/tmp/build',
-    })
-    return ok('built', { artifactSha256: ARTIFACT })
-  })
+  return vi.fn((reqId: string) =>
+    asyncResult(() => {
+      repo.recordCandidateBuild({
+        reqId,
+        planVersion: 1,
+        candidateSha256: CANDIDATE,
+        verificationSha256: 'r'.repeat(64),
+        packageVersion: '1.0.0',
+        artifactSha256: ARTIFACT,
+        tarball: ARTIFACT_PATH,
+        files: ['lib/index.js'],
+        gitHead: 'head',
+        builtAt: '2026-11-05T09:06:00.000Z',
+        evidenceDir: '/tmp/build',
+      })
+      return ok('built', { artifactSha256: ARTIFACT })
+    }),
+  )
 }
 
 function makeHandoff(
@@ -236,11 +239,11 @@ function makeHandoff(
     store: repo.deploymentStore,
     gate: () => ({ ok: true, reason: '' }),
     now: () => '2026-11-05T10:00:00.000Z',
-    alert: async () => ({ ok: true, error: '' }),
+    alert: () => asyncResult(() => ({ ok: true, error: '' })),
   })
   const service = new DeploymentService({ config, repo, deployments })
   const recheck = vi.fn<(eventId: string, intentId: string) => Promise<void>>(
-    recheckImpl ?? (async () => {}),
+    recheckImpl ?? (() => asyncResult(() => {})),
   )
   const handoff = new DeliveryHandoff({
     config,
@@ -271,7 +274,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('delivery handoff', () => {
@@ -328,11 +331,13 @@ describe('delivery handoff', () => {
   })
 
   it('records a build failure and does not retry the same candidate forever', async () => {
-    const build = vi.fn(async () => ({
-      ok: false,
-      code: 'candidate_build_failed',
-      message: 'boom',
-    }))
+    const build = vi.fn(() =>
+      asyncResult(() => ({
+        ok: false,
+        code: 'candidate_build_failed',
+        message: 'boom',
+      })),
+    )
     const { handoff, deployments } = makeHandoff(build)
     await handoff.tick()
     await handoff.tick()
@@ -371,7 +376,7 @@ describe('delivery handoff', () => {
     const { handoff, recheck } = makeHandoff(build)
     await handoff.tick()
     expect(recheck).toHaveBeenCalledTimes(1)
-    const recheckCall = recheck.mock.calls[0]
+    const recheckCall = recheck.mock.calls.at(0)
     if (!recheckCall) throw new Error('未调用复核')
     expect(recheckCall[0]).toBe(event.eventId)
     expect(typeof recheckCall[1]).toBe('string')
@@ -404,7 +409,7 @@ describe('delivery handoff', () => {
       store: repo.deploymentStore,
       gate: () => ({ ok: true, reason: '' }),
       now: () => '2026-11-05T10:00:00.000Z',
-      alert: async () => ({ ok: true, error: '' }),
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
     })
     const service = new DeploymentService({ config, repo, deployments })
     const build = buildStub()
@@ -427,7 +432,7 @@ describe('delivery handoff', () => {
       buildCandidate: build,
       deployments,
       deploymentService: service,
-      ops: { recheckFix: async () => {} },
+      ops: { recheckFix: () => asyncResult(() => {}) },
     })
     await handoff.tick()
     expect(build).toHaveBeenCalledTimes(1)
@@ -440,7 +445,7 @@ describe('delivery handoff', () => {
       store: repo.deploymentStore,
       gate: () => ({ ok: true, reason: '' }),
       now: () => '2026-11-05T10:00:00.000Z',
-      alert: async () => ({ ok: true, error: '' }),
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
     })
     const service = new DeploymentService({ config, repo, deployments })
     const build = buildStub()
@@ -450,7 +455,7 @@ describe('delivery handoff', () => {
         repo,
         deployments,
         deploymentService: service,
-        ops: { recheckFix: async () => {} },
+        ops: { recheckFix: () => asyncResult(() => {}) },
         buildCandidate: (input) => build(input.reqId),
       },
       () => '2026-11-05T10:00:00.000Z',
@@ -512,7 +517,7 @@ describe('delivery handoff', () => {
   })
 
   it('records a failure when a successful build yields no build record', async () => {
-    const build = vi.fn(async () => ({ ok: true, code: 'ok', message: 'ok' }))
+    const build = vi.fn(() => asyncResult(() => ({ ok: true, code: 'ok', message: 'ok' })))
     const { handoff, deployments } = makeHandoff(build)
     await handoff.tick()
     expect(build).toHaveBeenCalledTimes(1)
@@ -548,10 +553,11 @@ describe('delivery handoff ops recheck recovery', () => {
   it('retries a recheck that threw once without redeploying', async () => {
     seedEvent()
     let calls = 0
-    const recheck = async (): Promise<void> => {
-      calls += 1
-      if (calls === 1) throw new Error('临时异常')
-    }
+    const recheck = (): Promise<void> =>
+      asyncResult(() => {
+        calls += 1
+        if (calls === 1) throw new Error('临时异常')
+      })
     const build = buildStub()
     const { handoff, deployments } = makeHandoff(build, recheck)
     await handoff.tick()

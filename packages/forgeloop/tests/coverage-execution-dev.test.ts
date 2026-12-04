@@ -9,6 +9,7 @@ import { ExecutionDev } from '../src/runtime/execution-dev.js'
 import type { AgentSession } from '../src/runtime/agent-runner.js'
 import type { Requirement } from '../src/domain/requirement.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-03T10:00:00.000Z'
 const REQ_ID = 'req-exec-1'
@@ -90,13 +91,13 @@ beforeEach(() => {
     existingPackages: () => [],
     ctx: {},
     authorizedPlan: (value) => value,
-    applyDiffFile: async () => ({ ok: true, detail: '' }),
+    applyDiffFile: () => asyncResult(() => ({ ok: true, detail: '' })),
   })
 })
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('ExecutionDev turn activity', () => {
@@ -105,19 +106,23 @@ describe('ExecutionDev turn activity', () => {
     const workspace = join(dir, 'workspace')
     const session: AgentSession = {
       sessionId: 'session-dev',
-      async send(turn) {
-        turn.onActivity?.([{ type: 'tool/call', data: { name: 'bash' } }])
-        return {
-          status: 'aborted',
-          text: '',
-          sessionId: 'session-dev',
-          reason: '宿主停止',
-          transcriptPath: turn.transcriptPath,
-          durationMs: 1,
-          toolCalls: [],
-        }
+      send(turn) {
+        return asyncResult(() => {
+          turn.onActivity?.([{ type: 'tool/call', data: { name: 'bash' } }])
+          return {
+            status: 'aborted',
+            text: '',
+            sessionId: 'session-dev',
+            reason: '宿主停止',
+            transcriptPath: turn.transcriptPath,
+            durationMs: 1,
+            toolCalls: [],
+          }
+        })
       },
-      async close() {},
+      close() {
+        return asyncResult(() => {})
+      },
     }
 
     const outcome = await dev.developTaskInSession({

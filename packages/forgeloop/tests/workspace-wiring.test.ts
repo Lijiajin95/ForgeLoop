@@ -6,6 +6,15 @@ import { apply, waitForWorkspaceMode } from '../src/index.js'
 import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
 import { UNBOUND_WORKSPACE_MESSAGE, installSessionSurface } from '../src/session/index.js'
 import type { WorkspaceIdentity } from '../src/runtime/workspace-tenants.js'
+import { ForgeLoopRuntime } from '../src/runtime/service.js'
+import {
+  booleanFieldOf,
+  fieldOf,
+  recordOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 插件装配层的工作区模式：有 DSH 工作区服务时按会话解析租户并拒绝未绑定会话；
@@ -23,8 +32,31 @@ interface RegisteredTool {
   execute(args: unknown, exec: Record<string, unknown>): Promise<unknown>
 }
 
+type Cleanup = () => Promise<void> | void
+
+function isCleanup(value: unknown): value is Cleanup {
+  return typeof value === 'function'
+}
+
+interface ToolStatus {
+  readonly ok: boolean
+  readonly text: string
+}
+
+function toolStatus(value: unknown): ToolStatus {
+  return { ok: booleanFieldOf(value, 'ok'), text: stringFieldOf(value, 'text') }
+}
+
+function errorCode(payload: Record<string, unknown>): string {
+  return stringFieldOf(payload['error'], 'code')
+}
+
+function boardProject(payload: Record<string, unknown>): string {
+  return stringFieldOf(payload['value'], 'project')
+}
+
 let dir = ''
-let cleanups: Array<() => Promise<void> | void> = []
+let cleanups: Cleanup[] = []
 
 function workspace(id: string): WorkspaceIdentity {
   return { id, path: join(dir, `workspace-${id}`), title: id }
@@ -45,24 +77,26 @@ function host(
   const tools: RegisteredTool[] = []
   const routes: RegisteredRoute[] = []
   const services: Record<string, unknown> = {}
-  if (options.webServer) services['webServer'] = { getOrigin: () => 'http://localhost' }
+  if (options.webServer === true) services['webServer'] = { getOrigin: () => 'http://localhost' }
   const installRegistry = () => {
     services['workspaceRegistry'] = {
-      list: () => [...options.workspaces!],
-      resolveByPath: async (path: string) => {
-        if (options.byPathThrows) throw new Error('ENOENT')
-        return options.workspaces!.find((item) => item.path === path)
-      },
+      list: () => [...requireValue(options.workspaces)],
+      resolveByPath: (path: string) =>
+        asyncResult(() => {
+          if (options.byPathThrows === true) throw new Error('ENOENT')
+          return requireValue(options.workspaces).find((item) => item.path === path)
+        }),
     }
   }
   if (options.workspaces) {
-    if (options.registryDelayMs) setTimeout(installRegistry, options.registryDelayMs)
+    if (options.registryDelayMs !== undefined && options.registryDelayMs > 0)
+      setTimeout(installRegistry, options.registryDelayMs)
     else installRegistry()
   }
   services['sessions'] = {
     get: (sessionId: string) => {
       const cwd = options.sessions?.[sessionId]
-      return cwd ? { header: { cwd } } : undefined
+      return cwd !== undefined && cwd !== '' ? { header: { cwd } } : undefined
     },
   }
   if (options.readSession) {
@@ -73,14 +107,14 @@ function host(
     agentLoop: {},
     get: (name: string) => services[name],
     tools: {
-      register: (definition: unknown) => {
-        tools.push(definition as RegisteredTool)
+      register: (definition: RegisteredTool) => {
+        tools.push(definition)
         return () => undefined
       },
     },
     effect: (callback: () => unknown) => {
       const cleanup = callback()
-      if (typeof cleanup === 'function') cleanups.push(cleanup as () => Promise<void>)
+      if (isCleanup(cleanup)) cleanups.push(cleanup)
       return () => undefined
     },
     inject: (_deps: readonly string[], callback: (scope: unknown) => void) => {
@@ -89,13 +123,13 @@ function host(
           fetch: {
             register: (route: RegisteredRoute) => {
               routes.push(route)
-              return async () => undefined
+              return () => asyncResult(() => undefined)
             },
           },
         },
         effect: (callback2: () => unknown) => {
           const cleanup = callback2()
-          if (typeof cleanup === 'function') cleanups.push(cleanup as () => Promise<void>)
+          if (isCleanup(cleanup)) cleanups.push(cleanup)
           return () => undefined
         },
       })
@@ -126,9 +160,10 @@ async function call(
       body: JSON.stringify(body),
     }),
   )
+  const decoded: unknown = await response.json()
   return {
     status: response.status,
-    payload: (await response.json()) as Record<string, unknown>,
+    payload: recordOf(decoded),
   }
 }
 
@@ -153,7 +188,7 @@ afterEach(async () => {
       // 每个清理独立执行。
     }
   }
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('plugin wiring with DSH workspaces', () => {
@@ -183,25 +218,27 @@ describe('plugin wiring with DSH workspaces', () => {
     const status = hosted.tools.find((tool) => tool.name === 'forgeloop_status')
     expect(status).toBeDefined()
 
-    const noAgent = (await status!.execute({}, {})) as { ok: boolean; text: string }
+    const noAgent = toolStatus(await requireValue(status).execute({}, {}))
     expect(noAgent.ok).toBe(false)
     expect(noAgent.text).toContain('工作区')
 
-    const missing = await call(hosted.routes[0]!, { endpoint: 'board' })
+    const missing = await call(requireValue(hosted.routes[0]), { endpoint: 'board' })
     expect(missing.status).toBe(400)
-    expect((missing.payload['error'] as { code: string }).code).toBe('session_required')
+    expect(errorCode(missing.payload)).toBe('session_required')
 
-    const unbound = await call(hosted.routes[0]!, {
+    const unbound = await call(requireValue(hosted.routes[0]), {
       endpoint: 'board',
       sessionId: 'session-unknown',
     })
     expect(unbound.status).toBe(403)
-    expect((unbound.payload['error'] as { code: string }).code).toBe('workspace_unbound')
+    expect(errorCode(unbound.payload)).toBe('workspace_unbound')
 
-    const unboundTool = (await status!.execute(
-      {},
-      { agent: { session: { header: { cwd: join(dir, 'not-a-workspace') } } } },
-    )) as { ok: boolean; text: string }
+    const unboundTool = toolStatus(
+      await requireValue(status).execute(
+        {},
+        { agent: { session: { header: { cwd: join(dir, 'not-a-workspace') } } } },
+      ),
+    )
     expect(unboundTool.ok).toBe(false)
     expect(unboundTool.text).toContain('工作区')
   })
@@ -209,25 +246,29 @@ describe('plugin wiring with DSH workspaces', () => {
   it('resolves a cold session through its persisted header', async () => {
     const hosted = host({
       workspaces: [workspace('a')],
-      readSession: async () => ({ session: { cwd: workspace('a').path } }),
+      readSession: () => asyncResult(() => ({ session: { cwd: workspace('a').path } })),
     })
     apply(hosted.ctx, rawConfig())
 
-    const board = await call(hosted.routes[0]!, { endpoint: 'board', sessionId: 'session-cold' })
+    const board = await call(requireValue(hosted.routes[0]), {
+      endpoint: 'board',
+      sessionId: 'session-cold',
+    })
 
     expect(board.status).toBe(200)
-    expect((board.payload['value'] as { project: string }).project).toBe('ws-a')
+    expect(boardProject(board.payload)).toBe('ws-a')
   })
 
   it('rejects a session whose persisted lookup fails or records no cwd', async () => {
     const throwing = host({
       workspaces: [workspace('a')],
-      readSession: async () => {
-        throw new Error('missing session')
-      },
+      readSession: () =>
+        asyncResult(() => {
+          throw new Error('missing session')
+        }),
     })
     apply(throwing.ctx, rawConfig())
-    const failed = await call(throwing.routes[0]!, {
+    const failed = await call(requireValue(throwing.routes[0]), {
       endpoint: 'board',
       sessionId: 'session-missing',
     })
@@ -235,10 +276,13 @@ describe('plugin wiring with DSH workspaces', () => {
 
     const empty = host({
       workspaces: [workspace('a')],
-      readSession: async () => ({ session: {} }),
+      readSession: () => asyncResult(() => ({ session: {} })),
     })
     apply(empty.ctx, rawConfig())
-    const noCwd = await call(empty.routes[0]!, { endpoint: 'board', sessionId: 'session-nocwd' })
+    const noCwd = await call(requireValue(empty.routes[0]), {
+      endpoint: 'board',
+      sessionId: 'session-nocwd',
+    })
     expect(noCwd.status).toBe(403)
   })
 
@@ -250,10 +294,13 @@ describe('plugin wiring with DSH workspaces', () => {
     })
     apply(hosted.ctx, rawConfig())
 
-    const board = await call(hosted.routes[0]!, { endpoint: 'board', sessionId: 'session-x' })
+    const board = await call(requireValue(hosted.routes[0]), {
+      endpoint: 'board',
+      sessionId: 'session-x',
+    })
 
     expect(board.status).toBe(403)
-    expect((board.payload['error'] as { code: string }).code).toBe('workspace_unbound')
+    expect(errorCode(board.payload)).toBe('workspace_unbound')
   })
 
   it('refuses business input from a session outside every workspace', async () => {
@@ -264,12 +311,12 @@ describe('plugin wiring with DSH workspaces', () => {
       return () => undefined
     }
     hosted.ctx['agentPresets'] = {
-      register: async () => async () => undefined,
+      register: () => asyncResult(() => () => asyncResult(() => undefined)),
       composedPreset: () => 'forgeloop',
     }
     apply(hosted.ctx, rawConfig())
 
-    const decision = await listener!(
+    const decision = await requireValue(listener)(
       {
         agent: {
           session: {
@@ -284,7 +331,7 @@ describe('plugin wiring with DSH workspaces', () => {
         ],
         turn: 1,
       },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
 
     expect(decision).toEqual({ kind: 'reject' })
@@ -297,25 +344,26 @@ describe('plugin wiring with DSH workspaces', () => {
       sessions: { 'session-a': workspace('a').path },
     })
     apply(hosted.ctx, rawConfig())
-    const status = hosted.tools.find((tool) => tool.name === 'forgeloop_status')!
-    const scoped = (await status.execute(
+    const status = requireValue(hosted.tools.find((tool) => tool.name === 'forgeloop_status'))
+    const scoped = await status.execute(
       {},
       {
         agent: { session: { header: { cwd: workspace('a').path } } },
       },
-    )) as { ok: boolean }
-    expect(scoped.ok).toBe(true)
+    )
+    expect(booleanFieldOf(scoped, 'ok')).toBe(true)
 
-    const board = await call(hosted.routes[0]!, { endpoint: 'board', sessionId: 'session-a' })
+    const board = await call(requireValue(hosted.routes[0]), {
+      endpoint: 'board',
+      sessionId: 'session-a',
+    })
     expect(board.status).toBe(200)
-    const value = board.payload['value'] as {
-      project: string
-      workspace?: { id: string; title: string; path: string }
-    }
-    expect(value.project).toBe('ws-a')
-    expect(value.workspace?.title).toBe('a')
-    expect(value.workspace?.id).toBe('a')
-    expect(value.workspace?.path).toBe(workspace('a').path)
+    const value = recordOf(board.payload['value'])
+    const workspaceView = recordOf(fieldOf(value, 'workspace'))
+    expect(stringFieldOf(value, 'project')).toBe('ws-a')
+    expect(stringFieldOf(workspaceView, 'title')).toBe('a')
+    expect(stringFieldOf(workspaceView, 'id')).toBe('a')
+    expect(stringFieldOf(workspaceView, 'path')).toBe(workspace('a').path)
   })
   it('resolves workspace mode when the service registers after apply', async () => {
     const hosted = host({
@@ -324,20 +372,20 @@ describe('plugin wiring with DSH workspaces', () => {
       sessions: { 'session-a': workspace('a').path },
     })
     apply(hosted.ctx, rawConfig())
-    const status = hosted.tools.find((tool) => tool.name === 'forgeloop_status')!
+    const status = requireValue(hosted.tools.find((tool) => tool.name === 'forgeloop_status'))
 
-    const scoped = (await status.execute(
+    const scoped = await status.execute(
       {},
       { agent: { session: { header: { cwd: workspace('a').path } } } },
-    )) as { ok: boolean }
+    )
 
-    expect(scoped.ok).toBe(true)
+    expect(booleanFieldOf(scoped, 'ok')).toBe(true)
   })
 
   it('fails closed when a web host never exposes the workspace service', async () => {
     const hosted = host({ webServer: true })
     apply(hosted.ctx, rawConfig(), { modeWait: { pollMs: 5, webTimeoutMs: 40 } })
-    const status = hosted.tools.find((tool) => tool.name === 'forgeloop_status')!
+    const status = requireValue(hosted.tools.find((tool) => tool.name === 'forgeloop_status'))
 
     await expect(status.execute({}, {})).rejects.toThrow('工作区服务未就绪')
   })
@@ -350,14 +398,14 @@ describe('plugin wiring with DSH workspaces', () => {
       return () => undefined
     }
     hosted.ctx['agentPresets'] = {
-      register: async () => async () => undefined,
+      register: () => asyncResult(() => () => asyncResult(() => undefined)),
       composedPreset: () => 'forgeloop',
     }
     apply(hosted.ctx, rawConfig(), {
       modeWait: { pollMs: 5, plainTimeoutMs: 200, webTimeoutMs: 200 },
     })
 
-    const decision = await listener!(
+    const decision = await requireValue(listener)(
       {
         agent: {
           session: {
@@ -372,7 +420,7 @@ describe('plugin wiring with DSH workspaces', () => {
         ],
         turn: 1,
       },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
 
     expect(decision).toEqual({ kind: 'reject' })
@@ -461,14 +509,14 @@ describe('plugin wiring without a workspace service', () => {
   it('keeps the single-project mode for hosts without DSH workspaces', async () => {
     const hosted = host()
     apply(hosted.ctx, rawConfig())
-    const status = hosted.tools.find((tool) => tool.name === 'forgeloop_status')!
+    const status = requireValue(hosted.tools.find((tool) => tool.name === 'forgeloop_status'))
 
-    const unscoped = (await status.execute({}, {})) as { ok: boolean }
-    expect(unscoped.ok).toBe(true)
+    const unscoped = await status.execute({}, {})
+    expect(booleanFieldOf(unscoped, 'ok')).toBe(true)
 
-    const board = await call(hosted.routes[0]!, { endpoint: 'board' })
+    const board = await call(requireValue(hosted.routes[0]), { endpoint: 'board' })
     expect(board.status).toBe(200)
-    expect((board.payload['value'] as { project: string }).project).toBe('legacy')
+    expect(boardProject(board.payload)).toBe('legacy')
   })
 })
 
@@ -480,14 +528,14 @@ describe('business session intake with workspaces', () => {
         listener = handler
         return () => undefined
       },
-      agentPresets: { register: async () => async () => undefined },
+      agentPresets: { register: () => asyncResult(() => () => asyncResult(() => undefined)) },
     }
     const surface = installSessionSurface(ctx, {
       log: () => undefined,
-      tenants: { forCwd: async () => undefined },
+      tenants: { forCwd: () => asyncResult(() => undefined) },
     })
     expect(listener).toBeDefined()
-    const decision = await listener!(
+    const decision = await requireValue(listener)(
       {
         agent: {
           session: {
@@ -506,7 +554,7 @@ describe('business session intake with workspaces', () => {
         ],
         turn: 1,
       },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
 
     expect(decision).toEqual({ kind: 'reject' })
@@ -516,14 +564,15 @@ describe('business session intake with workspaces', () => {
 
   it('reuses one intake per workspace for bound sessions', async () => {
     const submissions: unknown[] = []
-    const runtime = {
-      pendingClarifications: () => [],
-      submit: (input: unknown) => {
-        submissions.push(input)
-        return { ok: false, message: '测试阻止继续', data: undefined }
-      },
-    } as never
-    const config = { owner: 'owner' } as never
+    const config = resolveConfig(rawConfig(), dir)
+    const runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    cleanups.push(() => {
+      runtime.close()
+    })
+    runtime.submit = (input) => {
+      submissions.push(input)
+      return { ok: false, code: 'blocked', message: '测试阻止继续', data: undefined }
+    }
     let listener: ((payload: unknown, next: () => Promise<unknown>) => Promise<unknown>) | undefined
     const surface = installSessionSurface(
       {
@@ -531,13 +580,15 @@ describe('business session intake with workspaces', () => {
           listener = handler
           return () => undefined
         },
-        agentPresets: { register: async () => async () => undefined },
+        agentPresets: { register: () => asyncResult(() => () => asyncResult(() => undefined)) },
       },
       {
         log: () => undefined,
         tenants: {
-          forCwd: async (cwd) =>
-            cwd === workspace('a').path ? { id: 'tenant-a', runtime, config } : undefined,
+          forCwd: (cwd) =>
+            asyncResult(() =>
+              cwd === workspace('a').path ? { id: 'tenant-a', runtime, config } : undefined,
+            ),
         },
       },
     )
@@ -556,8 +607,10 @@ describe('business session intake with workspaces', () => {
       turn: 1,
     }
 
-    await listener!(payload, async () => ({ kind: 'enter', messages: [] }))
-    await listener!(
+    await requireValue(listener)(payload, () =>
+      asyncResult(() => ({ kind: 'enter', messages: [] })),
+    )
+    await requireValue(listener)(
       {
         ...payload,
         messages: [
@@ -570,7 +623,7 @@ describe('business session intake with workspaces', () => {
         ],
         turn: 2,
       },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
 
     expect(submissions).toHaveLength(2)
@@ -585,15 +638,17 @@ describe('business session intake with workspaces', () => {
           listener = handler
           return () => undefined
         },
-        agentPresets: { register: async () => async () => undefined },
+        agentPresets: { register: () => asyncResult(() => () => asyncResult(() => undefined)) },
       },
       {},
     )
 
-    const decision = await listener!({ agent: undefined, messages: [] }, async () => ({
-      kind: 'enter',
-      messages: [],
-    }))
+    const decision = await requireValue(listener)({ agent: undefined, messages: [] }, () =>
+      asyncResult(() => ({
+        kind: 'enter',
+        messages: [],
+      })),
+    )
 
     expect(decision).toEqual({ kind: 'reject' })
     await surface.dispose()
@@ -611,18 +666,19 @@ describe('business session intake with workspaces', () => {
         },
         agentPresets: {
           composedPreset: (ctx: { preset?: string }) => ctx.preset,
-          register: async () => {
-            throw new Error('register failed')
-          },
+          register: () =>
+            asyncResult(() => {
+              throw new Error('register failed')
+            }),
         },
       },
-      { tenants: { forCwd: async () => undefined } },
+      { tenants: { forCwd: () => asyncResult(() => undefined) } },
     )
     const ready = await surface.ready
     expect(ready.ok).toBe(false)
     expect(ready.reason).toContain('register failed')
 
-    const decision = await listener!(
+    const decision = await requireValue(listener)(
       {
         agent: {
           session: { id: 'chat', header: { agentPreset: 'forgeloop' } },
@@ -632,11 +688,11 @@ describe('business session intake with workspaces', () => {
           { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '聊天' }] },
         ],
       },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(decision).toEqual({ kind: 'enter', messages: [] })
 
-    const noCwd = await listener!(
+    const noCwd = await requireValue(listener)(
       {
         agent: {
           session: { id: 'no-cwd', header: { agentPreset: 'forgeloop' } },
@@ -646,7 +702,7 @@ describe('business session intake with workspaces', () => {
           { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '需求' }] },
         ],
       },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(noCwd).toEqual({ kind: 'reject' })
 

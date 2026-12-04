@@ -8,6 +8,7 @@ import { resolveConfig } from '../src/config.js'
 import { OpsRuntime } from '../src/runtime/ops.js'
 import { OPS_CLOSED, OPS_UNRESOLVED } from '../src/domain/ops.js'
 import type { AgentLike } from '../src/runtime/service.js'
+import { asyncResult } from './support/runtime.js'
 
 let dir = ''
 let repo: Repository
@@ -39,8 +40,10 @@ function config() {
 }
 
 const runner: AgentLike = {
-  async run() {
-    throw new Error('不需模型')
+  run() {
+    return asyncResult(() => {
+      throw new Error('不需模型')
+    })
   },
 }
 
@@ -77,7 +80,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('ops fix recheck', () => {

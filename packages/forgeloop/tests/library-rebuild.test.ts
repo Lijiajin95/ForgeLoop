@@ -85,35 +85,53 @@ function plan(input: {
 
 describe('rebuild candidate validation', () => {
   it('accepts a complete candidate', () => {
-    expect(() => validateCandidate(candidate())).not.toThrow()
+    expect(() => {
+      validateCandidate(candidate())
+    }).not.toThrow()
   })
 
   it('rejects an invalid identity, topics and summary', () => {
-    expect(() => validateCandidate(candidate({ id: 'Bad Id' }))).toThrow(/id/)
-    expect(() => validateCandidate(candidate({ topics: [] }))).toThrow(/topics/)
-    expect(() => validateCandidate(candidate({ topics: ['a', 'A'] }))).toThrow(/topics/)
-    expect(() => validateCandidate(candidate({ summary: 'x'.repeat(241) }))).toThrow(/summary/)
+    expect(() => {
+      validateCandidate(candidate({ id: 'Bad Id' }))
+    }).toThrow(/id/)
+    expect(() => {
+      validateCandidate(candidate({ topics: [] }))
+    }).toThrow(/topics/)
+    expect(() => {
+      validateCandidate(candidate({ topics: ['a', 'A'] }))
+    }).toThrow(/topics/)
+    expect(() => {
+      validateCandidate(candidate({ summary: 'x'.repeat(241) }))
+    }).toThrow(/summary/)
   })
 
   it('rejects candidates without actors, acceptance or evidence', () => {
-    expect(() => validateCandidate(candidate({ actors: [] }))).toThrow(/actors/)
-    expect(() => validateCandidate(candidate({ acceptance: [] }))).toThrow(/验收/)
-    expect(() => validateCandidate(candidate({ evidence: [] }))).toThrow(/证据/)
+    expect(() => {
+      validateCandidate(candidate({ actors: [] }))
+    }).toThrow(/actors/)
+    expect(() => {
+      validateCandidate(candidate({ acceptance: [] }))
+    }).toThrow(/验收/)
+    expect(() => {
+      validateCandidate(candidate({ evidence: [] }))
+    }).toThrow(/证据/)
   })
 
   it('rejects unknown source kinds and malformed evidence time', () => {
-    expect(() =>
-      validateCandidate(candidate({ evidence: [evidence({ kind: 'chat' as never })] })),
-    ).toThrow(/kind/)
-    expect(() =>
-      validateCandidate(candidate({ evidence: [evidence({ time: '2026/11/01' })] })),
-    ).toThrow(/time/)
+    const unknownKind = Object.assign(evidence(), { kind: 'chat' })
+    expect(() => {
+      validateCandidate(candidate({ evidence: [unknownKind] }))
+    }).toThrow(/kind/)
+    expect(() => {
+      validateCandidate(candidate({ evidence: [evidence({ time: '2026/11/01' })] }))
+    }).toThrow(/time/)
   })
 
   it('rejects an unknown confidence', () => {
-    expect(() => validateCandidate(candidate({ confidence: 'certain' as never }))).toThrow(
-      /confidence/,
-    )
+    const invalidConfidence = Object.assign(candidate(), { confidence: 'certain' })
+    expect(() => {
+      validateCandidate(invalidConfidence)
+    }).toThrow(/confidence/)
   })
 })
 

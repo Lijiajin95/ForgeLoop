@@ -59,7 +59,9 @@ describe('library rebuild store', () => {
     expect(store.latest('p')?.runId).toBe('run-2')
     expect(store.recent('p', 1)).toHaveLength(1)
     expect(store.recent('other')).toEqual([])
-    expect(() => store.update('missing', {})).toThrow(/不存在/)
+    expect(() => {
+      store.update('missing', {})
+    }).toThrow(/不存在/)
     db.close()
   })
 

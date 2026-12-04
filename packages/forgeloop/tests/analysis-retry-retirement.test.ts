@@ -6,10 +6,12 @@ import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult, fieldOf, recordOf, stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 interface Harness {
@@ -21,21 +23,24 @@ interface Harness {
 function makeHarness(responses: readonly string[]): Harness {
   const root = mkdtempSync(join(tmpdir(), 'forgeloop-retry-'))
   roots.push(root)
-  const harness = { prompts: [], responses: [...responses] } as unknown as Harness
+  const prompts: string[] = []
+  const pendingResponses = [...responses]
   const runner: AgentLike = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      harness.prompts.push(request.prompt)
-      const text = harness.responses.shift()
-      if (text === undefined) throw new Error('测试响应已用尽')
-      return {
-        status: 'completed',
-        text: withPromptRequirementSource(request.prompt, text),
-        sessionId: 'session-product',
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        prompts.push(request.prompt)
+        const text = pendingResponses.shift()
+        if (text === undefined) throw new Error('测试响应已用尽')
+        return {
+          status: 'completed',
+          text: withPromptRequirementSource(request.prompt, text),
+          sessionId: 'session-product',
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   const config = resolveConfig(
@@ -49,14 +54,19 @@ function makeHarness(responses: readonly string[]): Harness {
     },
     root,
   )
-  harness.runtime = new ForgeLoopRuntime({ ctx: {}, config, runner })
-  return harness
+  const runtime = new ForgeLoopRuntime({ ctx: {}, config, runner })
+  return { runtime, prompts, responses: pendingResponses }
 }
 
 function submit(runtime: ForgeLoopRuntime, text: string): string {
   const submitted = runtime.submit({ text, by: 'owner', source: 'test:source', analyze: false })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
+}
+
+function admissionDecisionOf(detail: unknown): unknown {
+  const admission = recordOf(detail)['admission']
+  return typeof admission === 'object' && admission !== null ? fieldOf(admission, 'decision') : null
 }
 
 function point(id: string, behavior: string): Record<string, unknown> {
@@ -189,8 +199,8 @@ describe('revision invalidation', () => {
     const reqId = submit(runtime, '门店订单列表支持按状态筛选')
     const analyzed = await runtime.analyzeRequirement(reqId)
     expect(analyzed.ok, analyzed.message).toBe(true)
-    const before = runtime.requirementDetail(reqId).data as { analysisInvalidations: unknown[] }
-    expect(before.analysisInvalidations).toEqual([])
+    const before = recordOf(runtime.requirementDetail(reqId).data)
+    expect(before['analysisInvalidations']).toEqual([])
 
     expect(
       runtime.revise({
@@ -200,17 +210,8 @@ describe('revision invalidation', () => {
         source: 'test',
       }).ok,
     ).toBe(true)
-    const detail = runtime.requirementDetail(reqId).data as {
-      analysisInvalidations: Array<{
-        analysisVersion: number
-        fromRequirementVersion: number
-        toRequirementVersion: number
-        reason: string
-      }>
-      admission: { decision?: string } | null
-      status: string
-    }
-    expect(detail.analysisInvalidations).toMatchObject([
+    const detail = recordOf(runtime.requirementDetail(reqId).data)
+    expect(detail['analysisInvalidations']).toMatchObject([
       {
         analysisVersion: 1,
         fromRequirementVersion: 1,
@@ -219,8 +220,8 @@ describe('revision invalidation', () => {
       },
     ])
     expect(runtime.repo.analyses(reqId)).toHaveLength(1)
-    expect(detail.status).toBe('analysis_pending')
-    expect(detail.admission?.decision).not.toBe('admit')
+    expect(stringFieldOf(detail, 'status')).toBe('analysis_pending')
+    expect(admissionDecisionOf(detail)).not.toBe('admit')
     runtime.close()
   })
 })

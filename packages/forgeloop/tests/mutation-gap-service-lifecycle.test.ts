@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveConfig } from '../src/config.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
+import { asyncResult } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -31,7 +32,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submit(text = '实现登录', source = 'test'): string {
@@ -103,12 +104,13 @@ describe('plan change guard', () => {
 })
 
 describe('auto advance scanning', () => {
-  it('queues nothing for a fresh project and ignores terminal requirements', async () => {
-    expect(runtime.autoQueueRequests(SCAN_AT)).toEqual([])
-    const reqId = submit()
-    await runtime.cancel({ reqId, by: 'owner', reason: '不需要' })
-    expect(runtime.autoQueueRequests(SCAN_AT)).toEqual([])
-  })
+  it('queues nothing for a fresh project and ignores terminal requirements', () =>
+    asyncResult(() => {
+      expect(runtime.autoQueueRequests(SCAN_AT)).toEqual([])
+      const reqId = submit()
+      runtime.cancel({ reqId, by: 'owner', reason: '不需要' })
+      expect(runtime.autoQueueRequests(SCAN_AT)).toEqual([])
+    }))
 
   it('does not auto-advance a stopped requirement', () => {
     const reqId = submit()

@@ -57,7 +57,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('deployment tool invocation', () => {
@@ -230,7 +230,7 @@ describe('deployment records', () => {
          VALUES ('intent-3', 'bogus', 'bogus', -1, '', '', '', '', 'now', '')`,
       )
       .run()
-    const unknown = repo.deploymentStore.deploymentAttempts('intent-3')[0]
+    const unknown = repo.deploymentStore.deploymentAttempts('intent-3').at(0)
     expect(unknown?.op).toBe('preflight')
     expect(unknown?.state).toBe('draft')
   })

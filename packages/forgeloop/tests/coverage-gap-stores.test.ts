@@ -14,6 +14,9 @@ import { ProgressTracker } from '../src/domain/progress.js'
 import { withProgressTracking } from '../src/runtime/agent-progress.js'
 import type { AgentRunResult, AgentSession, AgentTurnRequest } from '../src/runtime/agent-runner.js'
 import type { LibraryEntry } from '../src/domain/library.js'
+import type { AnalysisAttempt } from '../src/domain/analysis.js'
+import { asyncResult } from './support/runtime.js'
+import { requireValue } from './support/runtime.js'
 
 let dir = ''
 let db: Database
@@ -25,7 +28,7 @@ beforeEach(() => {
 
 afterEach(() => {
   db.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('analysis store spec records', () => {
@@ -62,7 +65,7 @@ describe('analysis store spec records', () => {
       createdAt: '2026-12-01T00:00:00.000Z',
     })
 
-    const [stored] = store.analyses('req-gap')
+    const stored = store.analyses('req-gap').at(0)
     expect(stored?.opportunities).toEqual([
       {
         id: 'OPP-1',
@@ -179,7 +182,8 @@ describe('analysis store spec records', () => {
     })
 
     const [stored] = store.analyses('req-groups')
-    expect(stored?.assumptions).toEqual([
+    const analysis = requireValue(stored)
+    expect(analysis.assumptions).toEqual([
       {
         id: 'AS-1',
         statement: '用户愿意接受两步入场',
@@ -192,7 +196,7 @@ describe('analysis store spec records', () => {
         successThreshold: '八成用户一次完成',
       },
     ])
-    expect(stored?.conflicts).toEqual([
+    expect(analysis.conflicts).toEqual([
       {
         existingReqId: 'req-old',
         commitment: '旧版保留入口',
@@ -201,17 +205,19 @@ describe('analysis store spec records', () => {
         decisionNeeded: '由所有者决定入口数量',
       },
     ])
-    expect(stored?.references?.[0]?.locator).toBe('docs/product/product.md')
-    expect(stored?.uiMap?.[0]?.path).toBe('/board')
-    expect(stored?.samples?.[0]?.steps).toEqual(['打开工作台'])
-    expect(stored?.quality?.[0]?.target).toBe('小于一秒')
-    expect(stored?.data?.[0]).toMatchObject({
+    expect(analysis.references?.[0]?.locator).toBe('docs/product/product.md')
+    expect(analysis.uiMap?.[0]?.path).toBe('/board')
+    expect(analysis.samples?.[0]?.steps).toEqual(['打开工作台'])
+    expect(analysis.quality?.[0]?.target).toBe('小于一秒')
+    expect(analysis.data?.[0]).toMatchObject({
       entity: '订单',
       retention: '一年后归档',
       pii: true,
     })
   })
+})
 
+describe('analysis store spec records', () => {
   it('keeps one invalidation per target requirement version', () => {
     const store = new AnalysisStore(db)
     store.recordInvalidation({
@@ -249,12 +255,12 @@ describe('analysis store spec records', () => {
 
   it('records attempts with failure kinds and reads the latest library review', () => {
     const store = new AnalysisStore(db)
-    const attempt = {
+    const attempt: AnalysisAttempt = {
       reqId: 'req-att',
       requirementVersion: 1,
       attempt: 1,
-      kind: 'initial' as const,
-      outcome: 'failed' as const,
+      kind: 'initial',
+      outcome: 'failed',
       detail: '首次失败',
       model: 'm',
       promptVersion: 'p',
@@ -335,7 +341,7 @@ describe('analysis store spec records', () => {
       "UPDATE requirement_analysis_specs SET spec_json = 'null' WHERE req_id = 'req-null-spec'",
     ).run()
 
-    const [stored] = store.analyses('req-null-spec')
+    const stored = store.analyses('req-null-spec').at(0)
     expect(stored?.goal).toBe('空规格')
     expect(stored?.scope).toEqual([])
     expect(stored?.businessPoints).toEqual([])
@@ -531,18 +537,18 @@ describe('library store decoding', () => {
     store.sync([{ entry: entry(), sha256: 'sha-a', bytes: 10 }], '2026-12-01T00:00:00.000Z')
 
     db.prepare("UPDATE library_entries SET status = 'active' WHERE id = 'a'").run()
-    expect(() => store.byId('a')).toThrowError('status 取值非法')
+    expect(() => store.byId('a')).toThrow('status 取值非法')
 
     db.prepare(
       "UPDATE library_entries SET status = 'confirmed', topics_json = 'x' WHERE id = 'a'",
     ).run()
-    expect(() => store.byId('a')).toThrowError('不是合法 JSON')
+    expect(() => store.byId('a')).toThrow('不是合法 JSON')
 
     db.prepare("UPDATE library_entries SET topics_json = '{\"topic\":true}' WHERE id = 'a'").run()
-    expect(() => store.byId('a')).toThrowError('不是字符串数组')
+    expect(() => store.byId('a')).toThrow('不是字符串数组')
 
     db.prepare("UPDATE library_entries SET topics_json = '[\"topic-a\",1]' WHERE id = 'a'").run()
-    expect(() => store.byId('a')).toThrowError('不是字符串数组')
+    expect(() => store.byId('a')).toThrow('不是字符串数组')
   })
 })
 
@@ -845,10 +851,14 @@ describe('progress tracking wrapper', () => {
   it('returns the original session when no requirement is bound', () => {
     const base: AgentSession = {
       sessionId: 's1',
-      async send(turn) {
-        return completed(turn)
+      send(turn) {
+        return asyncResult(() => {
+          return completed(turn)
+        })
       },
-      async close() {},
+      close() {
+        return asyncResult(() => {})
+      },
     }
     expect(withProgressTracking(base, undefined, new ProgressTracker())).toBe(base)
     expect(withProgressTracking(base, '', new ProgressTracker())).toBe(base)
@@ -857,16 +867,18 @@ describe('progress tracking wrapper', () => {
   it('records activity while forwarding identity, readiness and close', async () => {
     const tracker = new ProgressTracker()
     const seen: AgentTurnRequest[] = []
-    const ensureReady = vi.fn(async () => undefined)
-    const close = vi.fn(async () => undefined)
+    const ensureReady = vi.fn(() => asyncResult(() => undefined))
+    const close = vi.fn(() => asyncResult(() => undefined))
     const base: AgentSession = {
       sessionId: 's1',
       parentSessionId: 'parent-1',
       ensureReady,
-      async send(turn) {
-        seen.push(turn)
-        turn.onActivity?.([{ type: 'tool' }])
-        return completed(turn)
+      send(turn) {
+        return asyncResult(() => {
+          seen.push(turn)
+          turn.onActivity?.([{ type: 'tool' }])
+          return completed(turn)
+        })
       },
       close,
     }
@@ -892,11 +904,15 @@ describe('progress tracking wrapper', () => {
     const wrapped = withProgressTracking(
       {
         sessionId: 's2',
-        async send(turn) {
-          seen.push(turn)
-          return completed(turn)
+        send(turn) {
+          return asyncResult(() => {
+            seen.push(turn)
+            return completed(turn)
+          })
         },
-        async close() {},
+        close() {
+          return asyncResult(() => {})
+        },
       },
       'req-2',
       tracker,
@@ -913,11 +929,15 @@ describe('progress tracking wrapper', () => {
     const tracker = new ProgressTracker()
     const session: AgentSession = {
       sessionId: 's3',
-      ensureReady: async () => undefined,
-      async send(turn) {
-        return completed(turn)
+      ensureReady: () => asyncResult(() => undefined),
+      send(turn) {
+        return asyncResult(() => {
+          return completed(turn)
+        })
       },
-      async close() {},
+      close() {
+        return asyncResult(() => {})
+      },
     }
     const wrapped = withProgressTracking(session, 'req-3', tracker)
 

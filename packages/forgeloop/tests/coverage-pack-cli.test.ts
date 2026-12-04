@@ -5,10 +5,16 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { main } from '../src/cli/pack.js'
 import { parseJsonObject } from '../src/domain/json.js'
+import { asyncResult } from './support/runtime.js'
 
-const control = vi.hoisted(() => ({
-  packOutput: null as string | null,
-  pnpmArgs: [] as string[][],
+interface PackControl {
+  packOutput: string | null
+  pnpmArgs: string[][]
+}
+
+const control = vi.hoisted((): PackControl => ({
+  packOutput: null,
+  pnpmArgs: [],
 }))
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -37,14 +43,16 @@ function git(cwd: string, args: readonly string[]): string {
   return result.stdout.trim()
 }
 
-async function initRepository(packageDir: string): Promise<string> {
-  await git(packageDir, ['init', '-q'])
-  await git(packageDir, ['config', 'user.email', 'pack@example.com'])
-  await git(packageDir, ['config', 'user.name', 'Pack Fixture'])
-  writeFileSync(join(packageDir, '.gitignore'), 'dist/\n', 'utf8')
-  await git(packageDir, ['add', '-A'])
-  await git(packageDir, ['commit', '-qm', 'fixture'])
-  return await git(packageDir, ['rev-parse', 'HEAD'])
+function initRepository(packageDir: string): Promise<string> {
+  return asyncResult(() => {
+    git(packageDir, ['init', '-q'])
+    git(packageDir, ['config', 'user.email', 'pack@example.com'])
+    git(packageDir, ['config', 'user.name', 'Pack Fixture'])
+    writeFileSync(join(packageDir, '.gitignore'), 'dist/\n', 'utf8')
+    git(packageDir, ['add', '-A'])
+    git(packageDir, ['commit', '-qm', 'fixture'])
+    return git(packageDir, ['rev-parse', 'HEAD'])
+  })
 }
 
 beforeEach(() => {
@@ -59,7 +67,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function packageFixture(files: Record<string, unknown>): string {

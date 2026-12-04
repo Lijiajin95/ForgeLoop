@@ -5,16 +5,17 @@ import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { buildAdmissionFacts, decideAdmission } from '../src/domain/admission.js'
+import { requireValue } from './support/runtime.js'
 
 let dir = ''
 let repo: Repository
-const policy = {
+const policy = requireValue({
   enabled: true,
   allowCodeCommit: true,
   trustedSources: ['dsh-session:'],
   allowAnySource: false,
   requireOwner: true,
-} as const
+})
 
 const conflict = {
   existingReqId: 'req-old',
@@ -78,7 +79,7 @@ function recordDecision(
 }
 
 function admissionFor(reqId: string) {
-  const requirement = repo.getRequirement(reqId)!
+  const requirement = requireValue(repo.getRequirement(reqId))
   const analysis = repo.latestAnalysis(reqId)
   return decideAdmission(
     buildAdmissionFacts({
@@ -106,7 +107,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('commitment resolutions at the admission entry', () => {

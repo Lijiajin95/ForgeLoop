@@ -5,6 +5,7 @@ import {
   redGreenIssue,
   selfVerificationSufficient,
 } from '../src/domain/self-verification.js'
+import { requireValue } from './support/runtime.js'
 
 const report = (overrides: Record<string, unknown> = {}) =>
   parseSelfVerificationReport(
@@ -28,7 +29,9 @@ describe('dev self-verification', () => {
   it('parses a self mode report with evidence', () => {
     const parsed = report()
     expect(parsed?.mode).toBe('self')
-    expect(selfVerificationSufficient({ inputKind: 'requirement', report: parsed! })).toEqual({
+    expect(
+      selfVerificationSufficient({ inputKind: 'requirement', report: requireValue(parsed) }),
+    ).toEqual({
       ok: true,
     })
   })
@@ -41,11 +44,11 @@ describe('dev self-verification', () => {
 
   it('requires red/green for problem inputs and high risk', () => {
     const low = report()
-    expect(redGreenIssue({ inputKind: 'problem', report: low! })).toBe(
+    expect(redGreenIssue({ inputKind: 'problem', report: requireValue(low) })).toBe(
       'BUG 修复或高风险改动必须声明红灯/绿灯要求',
     )
     const high = report({ risk: 'high' })
-    expect(redGreenIssue({ inputKind: 'requirement', report: high! })).toBe(
+    expect(redGreenIssue({ inputKind: 'requirement', report: requireValue(high) })).toBe(
       'BUG 修复或高风险改动必须声明红灯/绿灯要求',
     )
     const green = report({
@@ -65,12 +68,14 @@ describe('dev self-verification', () => {
         passing_log: '/tmp/green.log',
       },
     })
-    expect(redGreenIssue({ inputKind: 'requirement', report: green! })).toBeNull()
+    expect(redGreenIssue({ inputKind: 'requirement', report: requireValue(green) })).toBeNull()
   })
 
   it('does not allow self mode without any check or with incomplete red/green', () => {
     const empty = report({ white_box: [], black_box: [] })
-    expect(selfVerificationSufficient({ inputKind: 'requirement', report: empty! })).toMatchObject({
+    expect(
+      selfVerificationSufficient({ inputKind: 'requirement', report: requireValue(empty) }),
+    ).toMatchObject({
       ok: false,
     })
     const missingAfter = report({
@@ -82,19 +87,19 @@ describe('dev self-verification', () => {
       },
     })
     expect(
-      selfVerificationSufficient({ inputKind: 'requirement', report: missingAfter! }),
+      selfVerificationSufficient({ inputKind: 'requirement', report: requireValue(missingAfter) }),
     ).toMatchObject({ ok: false, reason: '缺少修复后通过证据' })
   })
 
   it('keeps an explicit independent decision out of the self-sufficiency path', () => {
     const independent = report({ mode: 'independent' })
     expect(
-      selfVerificationSufficient({ inputKind: 'requirement', report: independent! }),
+      selfVerificationSufficient({ inputKind: 'requirement', report: requireValue(independent) }),
     ).toMatchObject({ ok: false })
   })
 
   it('requires every delivered task to have a sufficient self report', () => {
-    const self = report()!
+    const self = requireValue(report())
     expect(
       candidateSelfVerification({
         inputKind: 'requirement',
@@ -131,7 +136,7 @@ describe('dev self-verification', () => {
         evidence: '只看文字',
       },
     })
-    expect(redGreenIssue({ inputKind: 'requirement', report: incomplete! })).toContain(
+    expect(redGreenIssue({ inputKind: 'requirement', report: requireValue(incomplete) })).toContain(
       '红灯缺少真实命令',
     )
   })

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { withProgressTracking } from '../src/runtime/agent-progress.js'
 import { ProgressTracker } from '../src/domain/progress.js'
 import type { AgentRunResult, AgentSession, AgentTurnRequest } from '../src/runtime/agent-runner.js'
+import { asyncResult } from './support/runtime.js'
 
 function completed(turn: AgentTurnRequest): AgentRunResult {
   return {
@@ -19,13 +20,15 @@ function bareSession(send: (turn: AgentTurnRequest) => Promise<AgentRunResult>):
   return {
     sessionId: 's1',
     send,
-    async close() {},
+    close() {
+      return asyncResult(() => {})
+    },
   }
 }
 
 describe('progress tracking wrapper selection', () => {
   it('returns the original session for undefined and empty requirement ids', () => {
-    const base = bareSession(async (turn) => completed(turn))
+    const base = bareSession((turn) => asyncResult(() => completed(turn)))
     expect(withProgressTracking(base, undefined, new ProgressTracker())).toBe(base)
     expect(withProgressTracking(base, '', new ProgressTracker())).toBe(base)
   })
@@ -34,18 +37,20 @@ describe('progress tracking wrapper selection', () => {
 describe('progress tracking wrapper forwarding', () => {
   it('forwards identity, readiness and close while recording activity', async () => {
     const tracker = new ProgressTracker()
-    const ensureReady = vi.fn(async () => undefined)
-    const close = vi.fn(async () => undefined)
+    const ensureReady = vi.fn(() => asyncResult(() => undefined))
+    const close = vi.fn(() => asyncResult(() => undefined))
     const seen: AgentTurnRequest[] = []
     const signal = new AbortController().signal
     const base: AgentSession = {
       sessionId: 's1',
       parentSessionId: 'parent-1',
       ensureReady,
-      async send(turn) {
-        seen.push(turn)
-        turn.onActivity?.([{ type: 'tool' }])
-        return completed(turn)
+      send(turn) {
+        return asyncResult(() => {
+          seen.push(turn)
+          turn.onActivity?.([{ type: 'tool' }])
+          return completed(turn)
+        })
       },
       close,
     }
@@ -87,10 +92,12 @@ describe('progress tracking wrapper forwarding', () => {
     const seen: AgentTurnRequest[] = []
     const onActivity = vi.fn()
     const wrapped = withProgressTracking(
-      bareSession(async (turn) => {
-        seen.push(turn)
-        return completed(turn)
-      }),
+      bareSession((turn) =>
+        asyncResult(() => {
+          seen.push(turn)
+          return completed(turn)
+        }),
+      ),
       'req-2',
       tracker,
     )
@@ -106,7 +113,7 @@ describe('progress tracking wrapper forwarding', () => {
 
   it('omits optional members the wrapped session does not expose', () => {
     const wrapped = withProgressTracking(
-      bareSession(async (turn) => completed(turn)),
+      bareSession((turn) => asyncResult(() => completed(turn))),
       'req-3',
       new ProgressTracker(),
     )

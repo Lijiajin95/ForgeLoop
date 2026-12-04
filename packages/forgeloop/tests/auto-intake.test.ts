@@ -20,6 +20,8 @@ import {
   structuredReviewOf,
   withPromptRequirementSource,
 } from './spec-fixture.js'
+import { requireValue, stringFieldOf } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const SCENARIO = '需求功能可用'
 const CRITERION = '命令输出证明功能可用'
@@ -32,16 +34,18 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
 
-async function makeProject(): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-auto-intake-'))
-  await git(dir, ['init', '-q'])
-  await git(dir, ['config', 'user.email', 'test@example.com'])
-  await git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
-  writeFileSync(join(dir, 'README.md'), 'fixture\n')
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'base'])
-  return dir
+function makeProject(): Promise<string> {
+  return asyncResult(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-auto-intake-'))
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
+    writeFileSync(join(dir, 'README.md'), 'fixture\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 function result(request: { role: string; transcriptPath?: string }, text: string): AgentRunResult {
@@ -125,6 +129,22 @@ const BUSINESS_REVIEW = structuredReviewOf({
   ],
 })
 
+async function runVerificationTools(
+  turn: { prompt: string; transcriptPath: string },
+  reply: (text: string) => AgentRunResult,
+): Promise<AgentRunResult> {
+  const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
+  const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) =>
+    requireValue(match[1]).trim(),
+  )
+  for (const label of labels) {
+    const outcome = await runtime.runVerificationCheck(reqId, label)
+    if (!outcome.ok) throw new Error(outcome.text)
+  }
+  await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
+  return reply(JSON.stringify({ executed: labels, summary: 'executed' }))
+}
+
 /** 只走成功路径的确定性执行器：分析、规划、实现、独立测试与业务验收。 */
 function fakeRunner(): AgentLike {
   const session = (request: AgentOpenRequest) => ({
@@ -143,14 +163,7 @@ function fakeRunner(): AgentLike {
         return reply(VERIFICATION_PLAN)
       }
       if (request.role === 'verify' && turn.prompt.includes('你必须使用工具')) {
-        const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
-        const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) => match[1]!.trim())
-        for (const label of labels) {
-          const outcome = await runtime.runVerificationCheck(reqId, label)
-          if (!outcome.ok) throw new Error(outcome.text)
-        }
-        await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
-        return reply(JSON.stringify({ executed: labels, summary: 'executed' }))
+        return runVerificationTools(turn, reply)
       }
       if (request.role === 'dev' && turn.prompt.includes('技术方案与研发任务拆解')) {
         return reply(PLAN)
@@ -166,19 +179,25 @@ function fakeRunner(): AgentLike {
       }
       throw new Error(`unexpected role ${request.role}`)
     },
-    async close() {},
+    close() {
+      return asyncResult(() => {})
+    },
   })
   return {
-    async run(request: AgentRunRequest) {
-      if (request.role === 'product')
-        return result(request, withPromptRequirementSource(request.prompt, ANALYSIS))
-      if (request.role === 'dev' && request.prompt.includes('技术方案与研发任务拆解')) {
-        return result(request, PLAN)
-      }
-      throw new Error(`unexpected single-turn role ${request.role}`)
+    run(request: AgentRunRequest) {
+      return asyncResult(() => {
+        if (request.role === 'product')
+          return result(request, withPromptRequirementSource(request.prompt, ANALYSIS))
+        if (request.role === 'dev' && request.prompt.includes('技术方案与研发任务拆解')) {
+          return result(request, PLAN)
+        }
+        throw new Error(`unexpected single-turn role ${request.role}`)
+      })
     },
-    async open(request: AgentOpenRequest) {
-      return session(request)
+    open(request: AgentOpenRequest) {
+      return asyncResult(() => {
+        return session(request)
+      })
     },
   }
 }
@@ -222,17 +241,17 @@ function submit(text: string): string {
     source: `dsh-session:sess-${sourceSeq}:msg-${sourceSeq}`,
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 async function runNext(reqId: string, action: 'analyze' | 'advance') {
   const claimed = runtime.repo.claimNextRequest('test-owner', new Date().toISOString())
   expect(claimed).not.toBeNull()
-  expect(claimed!.reqId).toBe(reqId)
-  expect(claimed!.action).toBe(action)
-  const outcome = await runtime.executeRequest(claimed!, new AbortController().signal)
+  expect(requireValue(claimed).reqId).toBe(reqId)
+  expect(requireValue(claimed).action).toBe(action)
+  const outcome = await runtime.executeRequest(requireValue(claimed), new AbortController().signal)
   runtime.repo.resolveRequest(
-    claimed!.requestId,
+    requireValue(claimed).requestId,
     outcome.state,
     outcome.detail,
     new Date().toISOString(),
@@ -338,17 +357,18 @@ describe('requirement queue intake', () => {
     }
   })
 
-  it('skips a cancelled queued requirement instead of blocking the queue', async () => {
-    const first = submit('会取消的需求')
-    const second = submit('后续需求')
-    expect(runtime.intakeQueuedRequirement()).toBeNull()
+  it('skips a cancelled queued requirement instead of blocking the queue', () =>
+    asyncResult(() => {
+      const first = submit('会取消的需求')
+      const second = submit('后续需求')
+      expect(runtime.intakeQueuedRequirement()).toBeNull()
 
-    expect((await runtime.cancel({ reqId: first, by: 'owner', reason: '不再需要' })).ok).toBe(true)
-    // 取消后该需求已成为终态，下一次空闲领取跳过它并启动第二个需求。
-    expect(runtime.intakeQueuedRequirement()).toBe(second)
-    expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(second)
-    expect(runtime.repo.pendingRequests('demo').map((request) => request.reqId)).toEqual([second])
-  })
+      expect(runtime.cancel({ reqId: first, by: 'owner', reason: '不再需要' }).ok).toBe(true)
+      // 取消后该需求已成为终态，下一次空闲领取跳过它并启动第二个需求。
+      expect(runtime.intakeQueuedRequirement()).toBe(second)
+      expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(second)
+      expect(runtime.repo.pendingRequests('demo').map((request) => request.reqId)).toEqual([second])
+    }))
 
   it('does not start a new requirement while the first is still in progress', () => {
     const first = submit('正在研发的需求')
@@ -370,7 +390,7 @@ describe('requirement queue intake', () => {
     expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(first)
 
     const coordinator = new Coordinator({ runtime, pollSeconds: 60 })
-    await coordinator.start()
+    coordinator.start()
     try {
       await coordinator.kick()
     } finally {

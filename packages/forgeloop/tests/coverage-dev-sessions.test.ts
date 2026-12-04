@@ -7,7 +7,9 @@ import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import type { AgentOpenRequest, AgentSession } from '../src/runtime/agent-runner.js'
-import type { Requirement } from '../src/domain/requirement.js'
+import { ExecutionDev } from '../src/runtime/execution-dev.js'
+import type { Requirement, RequirementVersion } from '../src/domain/requirement.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-03T10:00:00.000Z'
 
@@ -27,29 +29,69 @@ function stringContaining(value: string): unknown {
 function session(sessionId: string): AgentSession {
   return {
     sessionId,
-    async send() {
-      return {
-        status: 'completed',
-        text: '总结',
-        sessionId,
-        reason: '',
-        transcriptPath: join(root, 'transcript.jsonl'),
-        durationMs: 1,
-        toolCalls: [],
-      }
+    send() {
+      return asyncResult(() => {
+        return {
+          status: 'completed',
+          text: '总结',
+          sessionId,
+          reason: '',
+          transcriptPath: join(root, 'transcript.jsonl'),
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
-    async close() {},
+    close() {
+      return asyncResult(() => {})
+    },
   }
 }
 
-function executionDev() {
-  return {
-    workspaceStatus: () => status,
-    prepareDevWorkspace: () => {
+class StubExecutionDev extends ExecutionDev {
+  constructor() {
+    super({
+      config,
+      repo,
+      now: () => NOW,
+      recordRun: () => undefined,
+      previousTaskFailure: () => '',
+      formalTest: () => {
+        throw new Error('会话总结不应运行正式测试')
+      },
+      existingPackages: () => [],
+      ctx: {},
+      authorizedPlan: (plan) => plan,
+      applyDiffFile: () => asyncResult(() => ({ ok: true, detail: '' })),
+    })
+  }
+
+  override workspaceStatus(): Promise<{ exists: boolean; clean: boolean; head: string }> {
+    return asyncResult(() => ({ ...status, head: '' }))
+  }
+
+  override prepareDevWorkspace(): Promise<{
+    workspace: string
+    baselineCommit: string
+    snapshotCommit: string
+  }> {
+    return asyncResult(() => {
       prepareCalls += 1
       if (prepareFailure !== null && prepareFailureCall === prepareCalls) throw prepareFailure
-      return { baselineCommit: 'baseline-1', snapshotCommit: 'snapshot-1' }
-    },
+      return { workspace: '', baselineCommit: 'baseline-1', snapshotCommit: 'snapshot-1' }
+    })
+  }
+}
+
+function requirementWith(reqId: string, versions: readonly RequirementVersion[]): Requirement {
+  return {
+    reqId,
+    project: 'demo',
+    status: '',
+    blockedReason: '',
+    versions,
+    submittedBy: 'owner',
+    source: 'test',
   }
 }
 
@@ -66,7 +108,7 @@ function buildRegistry(
         const sessionId = requiredSessionId(request)
         return Promise.resolve(session(sessionId))
       }),
-    executionDev: executionDev() as never,
+    executionDev: new StubExecutionDev(),
   })
 }
 
@@ -135,7 +177,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('dev session registry edge paths', () => {
@@ -187,11 +229,13 @@ describe('dev session registry edge paths', () => {
     })
     bind('req-1', 1, 'session-fl-dev-legacy')
     let opened: string | undefined
-    registry = buildRegistry(async (request) => {
-      const sessionId = requiredSessionId(request)
-      opened = sessionId
-      return session(sessionId)
-    })
+    registry = buildRegistry((request) =>
+      asyncResult(() => {
+        const sessionId = requiredSessionId(request)
+        opened = sessionId
+        return session(sessionId)
+      }),
+    )
     const result = await acquire('req-1')
     expect(result.ok).toBe(true)
     if (!result.ok) return
@@ -276,12 +320,16 @@ describe('dev session registry edge paths', () => {
     })
     const broken: AgentSession = {
       sessionId: 'session-summary',
-      async send() {
-        throw new Error('model down')
+      send() {
+        return asyncResult(() => {
+          throw new Error('model down')
+        })
       },
-      async close() {},
+      close() {
+        return asyncResult(() => {})
+      },
     }
-    const requirement: Requirement = { reqId, versions: [] } as never
+    const requirement = requirementWith(reqId, [])
     const result = await registry.finish({
       reqId,
       requirementVersion: 1,
@@ -305,20 +353,23 @@ describe('dev session registry edge paths', () => {
       workspace: join(root, 'w'),
       now: NOW,
     })
-    const requirement = {
-      reqId,
-      versions: [{ version: 1, text: '', at: NOW }],
-    } as never
+    const requirement = requirementWith(reqId, [
+      { version: 1, text: '', createdAt: NOW, revisedBy: 'owner', source: 'test' },
+    ])
     const result = await registry.finish({
       reqId,
       requirementVersion: 1,
       sessionId: 'session-summary',
       session: {
         sessionId: 'session-summary',
-        async send() {
-          throw new Error('model down')
+        send() {
+          return asyncResult(() => {
+            throw new Error('model down')
+          })
         },
-        async close() {},
+        close() {
+          return asyncResult(() => {})
+        },
       },
       requirement,
       plan: {

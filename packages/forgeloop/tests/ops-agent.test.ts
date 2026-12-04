@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { resolveConfig, type ForgeLoopConfig, type RawConfig } from '../src/config.js'
+import {
+  resolveConfig,
+  type ForgeLoopConfig,
+  type RawConfig,
+  type RawOpsAction,
+} from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { OpsRuntime } from '../src/runtime/ops.js'
@@ -16,6 +21,8 @@ import {
   OPS_RECOVERING,
   OPS_UNRESOLVED,
 } from '../src/domain/ops.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 let dir = ''
@@ -44,9 +51,11 @@ function fakeRunner(
   const prompts: string[] = []
   return {
     prompts,
-    async run(request) {
-      prompts.push(request.prompt)
-      return result(request, typeof text === 'function' ? text(request.prompt) : text)
+    run(request) {
+      return asyncResult(() => {
+        prompts.push(request.prompt)
+        return result(request, typeof text === 'function' ? text(request.prompt) : text)
+      })
     },
   }
 }
@@ -89,7 +98,7 @@ function opsRaw(
     actionCommand?: string[]
     actionAuto?: boolean
     actionParams?: Array<{ name: string; values: string[] }>
-    extraActions?: RawConfig['ops'] extends { actions?: infer T } ? T : never
+    extraActions?: RawOpsAction[]
   } = {},
 ): RawConfig {
   return {
@@ -168,7 +177,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('ops observation and event merging', () => {
@@ -205,12 +214,12 @@ describe('ops observation and event merging', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const eventId = ops.list()[0]!.eventId
+    const eventId = requireValue(ops.list()[0]).eventId
     expect(ops.list()).toHaveLength(1)
     clock = new Date(clock.getTime() + 61_000)
     await ops.tick()
 
-    const detail = ops.detail(eventId)!
+    const detail = requireValue(ops.detail(eventId))
     expect(detail.observations.filter((item) => item.kind === 'check')).toHaveLength(2)
     expect(runner.prompts).toHaveLength(1)
   })
@@ -226,13 +235,13 @@ describe('ops diagnosis and authorized recovery', () => {
     expect(outcome.executed).toBe(1)
     expect(outcome.recovered).toBe(1)
 
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_RECOVERED)
     expect(event.impact).toBe('用户无法打开天工页面')
     expect(event.recoveredAt).not.toBe('')
     expect(existsSync(join(dir, 'down'))).toBe(false)
 
-    const detail = ops.detail(event.eventId)!
+    const detail = requireValue(ops.detail(event.eventId))
     expect(detail.attempts).toHaveLength(1)
     expect(detail.attempts[0]?.state).toBe('succeeded')
     expect(detail.attempts[0]?.authorizationSource).toBe('ops-action:auto:restart-web')
@@ -248,7 +257,7 @@ describe('ops diagnosis and authorized recovery', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(ops.detail(event.eventId)?.attempts).toHaveLength(0)
 
@@ -263,7 +272,7 @@ describe('ops diagnosis and authorized recovery', () => {
     const outcome = await ops.tick()
     expect(outcome.executed).toBe(1)
 
-    const recovered = ops.list()[0]!
+    const recovered = requireValue(ops.list()[0])
     expect(recovered.state).toBe(OPS_RECOVERED)
     expect(recovered.humanInvolved).toBe(true)
     expect(ops.stats().humanInvolved).toBe(1)
@@ -278,7 +287,7 @@ describe('ops diagnosis and authorized recovery', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(ops.detail(event.eventId)?.attempts).toHaveLength(0)
     expect(ops.detail(event.eventId)?.event.impact).toContain('用户无法打开')
@@ -292,11 +301,11 @@ describe('ops failure handling', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_UNRESOLVED)
     expect(event.fixRequirementId).not.toBe('')
 
-    const requirement = repository.getRequirement(event.fixRequirementId)!
+    const requirement = requireValue(repository.getRequirement(event.fixRequirementId))
     expect(requirement.source).toBe(`ops:${event.eventId}`)
     expect(requirement.versions[0]?.text).toContain(event.eventId)
     const requests = repository.requestsFor(requirement.reqId)
@@ -318,11 +327,11 @@ describe('ops failure handling', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await ops.tick()
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(event.fixRequirementId).not.toBe('')
 
-    const requirement = repository.getRequirement(event.fixRequirementId)!
+    const requirement = requireValue(repository.getRequirement(event.fixRequirementId))
     expect(requirement.source).toBe(`ops:${event.eventId}`)
     expect(requirement.submittedBy).toBe('ops-agent')
     const requests = repository.requestsFor(requirement.reqId)
@@ -351,9 +360,9 @@ describe('ops failure handling', () => {
     writeFileSync(join(dir, 'down'), '1')
 
     await fast.tick()
-    const event = fast.list()[0]!
+    const event = requireValue(fast.list()[0])
     expect(event.state).toBe(OPS_UNRESOLVED)
-    const detail = fast.detail(event.eventId)!
+    const detail = requireValue(fast.detail(event.eventId))
     expect(detail.attempts[0]?.state).toBe(OPS_ATTEMPT_FAILED)
     expect(detail.attempts[0]?.exitCode).toBeNull()
     expect(detail.attempts[0]?.detail).toContain('没有退出码')
@@ -392,7 +401,7 @@ describe('ops failure handling', () => {
 
     const closed = ops.close({ eventId: 'ops-interrupted', by: 'owner', reason: '已核对外部状态' })
     expect(closed.ok).toBe(true)
-    const event = ops.list().find((item) => item.eventId === 'ops-interrupted')!
+    const event = requireValue(ops.list().find((item) => item.eventId === 'ops-interrupted'))
     expect(event.state).toBe('closed')
     expect(event.humanInvolved).toBe(true)
   })
@@ -400,20 +409,22 @@ describe('ops failure handling', () => {
   it('asks the ops agent to report the root cause of an interrupted action exactly once', async () => {
     const prompts: string[] = []
     const runner: AgentLike = {
-      async run(request) {
-        prompts.push(request.prompt)
-        if (request.prompt.includes('被中断的处置动作')) {
-          return result(
-            request,
-            JSON.stringify({
-              summary: '动作被宿主中断，结果没有记录',
-              root_cause: '动作已开始但没有退出码，无法判断是否生效；不重放',
-              evidence: ['动作 restart-web 已登记为 running', '没有退出码与恢复复核结果'],
-              next_step: '人工检查 Web 进程和健康检查后决定是否重试',
-            }),
-          )
-        }
-        return result(request, diagnosisText())
+      run(request) {
+        return asyncResult(() => {
+          prompts.push(request.prompt)
+          if (request.prompt.includes('被中断的处置动作')) {
+            return result(
+              request,
+              JSON.stringify({
+                summary: '动作被宿主中断，结果没有记录',
+                root_cause: '动作已开始但没有退出码，无法判断是否生效；不重放',
+                evidence: ['动作 restart-web 已登记为 running', '没有退出码与恢复复核结果'],
+                next_step: '人工检查 Web 进程和健康检查后决定是否重试',
+              }),
+            )
+          }
+          return result(request, diagnosisText())
+        })
       },
     }
     const { ops } = makeOps(opsRaw(), runner)
@@ -440,7 +451,7 @@ describe('ops failure handling', () => {
     repository.markRunningOpsActionsInterrupted(clock.toISOString())
 
     await ops.tick()
-    const detail = ops.detail('ops-interrupted')!
+    const detail = requireValue(ops.detail('ops-interrupted'))
     expect(ops.list().find((item) => item.eventId === 'ops-interrupted')?.state).toBe(
       OPS_UNRESOLVED,
     )
@@ -448,7 +459,9 @@ describe('ops failure handling', () => {
     const kinds = detail.observations.map((item) => item.kind)
     expect(kinds).toContain('interruption')
     expect(kinds).toContain('interruption_report')
-    const report = detail.observations.find((item) => item.kind === 'interruption_report')!
+    const report = requireValue(
+      detail.observations.find((item) => item.kind === 'interruption_report'),
+    )
     expect(report.summary).toContain('中断')
     expect(report.evidencePath).toContain('interruption-')
     expect(detail.attempts).toHaveLength(1)
@@ -485,7 +498,9 @@ function deploymentRaw(overrides: { enabled?: boolean; resource?: string } = {})
           toolId: 'deploy-tool',
           requirementId: 'req-1',
           approval: 'owner',
-          ...(overrides.resource ? { params: { resource: overrides.resource } } : {}),
+          ...(overrides.resource !== undefined && overrides.resource !== ''
+            ? { params: { resource: overrides.resource } }
+            : {}),
         },
       ],
     },
@@ -498,18 +513,19 @@ describe('ops proposed deployment', () => {
     const { ops } = makeOps(
       deploymentRaw(),
       fakeRunner(diagnosisText({ action: null, decisionRequired: true, deployment: 'target' })),
-      async (input) => {
-        calls.push(input)
-        return { ok: true, code: 'ok', message: '部署 intent 等待所有者批准' }
-      },
+      (input) =>
+        asyncResult(() => {
+          calls.push(input)
+          return { ok: true, code: 'ok', message: '部署 intent 等待所有者批准' }
+        }),
     )
     writeFileSync(join(dir, 'down'), '1')
     await ops.tick()
     expect(calls).toHaveLength(1)
     expect(calls[0]?.targetId).toBe('target')
     expect(calls[0]?.source).toMatch(/^ops:/)
-    const event = ops.list()[0]!
-    const detail = ops.detail(event.eventId)!
+    const event = requireValue(ops.list()[0])
+    const detail = requireValue(ops.detail(event.eventId))
     expect(detail.observations.some((item) => item.kind === 'deployment')).toBe(true)
   })
 
@@ -526,16 +542,17 @@ describe('ops proposed deployment', () => {
         fakeRunner(
           diagnosisText({ action: null, decisionRequired: true, deployment: item.deployment }),
         ),
-        async (input) => {
-          calls.push(input)
-          return { ok: true, code: 'ok', message: '不应调用' }
-        },
+        (input) =>
+          asyncResult(() => {
+            calls.push(input)
+            return { ok: true, code: 'ok', message: '不应调用' }
+          }),
       )
       writeFileSync(join(dir, 'down'), '1')
       await ops.tick()
       expect(calls).toHaveLength(0)
-      const event = ops.list()[0]!
-      const detail = ops.detail(event.eventId)!
+      const event = requireValue(ops.list()[0])
+      const detail = requireValue(ops.detail(event.eventId))
       expect(detail.observations.some((entry) => entry.kind === 'deployment_rejected')).toBe(true)
       // 清理事件，避免下一轮把同一签名归并到旧事件。
       ops.close({ eventId: event.eventId, by: 'owner', reason: 'test' })

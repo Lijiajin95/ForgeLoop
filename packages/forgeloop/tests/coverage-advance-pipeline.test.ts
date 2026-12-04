@@ -3,12 +3,20 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { AdvancePipeline } from '../src/runtime/advance-pipeline.js'
+import { AdvancePipeline, type AdvancePipelineDeps } from '../src/runtime/advance-pipeline.js'
+import { ForgeLoopRuntime } from '../src/runtime/service.js'
+import type { AgentSession } from '../src/runtime/agent-runner.js'
+import type { LegacyVerificationSession } from '../src/runtime/legacy-verification.js'
+import { ISSUE_OPEN, ISSUE_STAGE_VERIFICATION, type RequirementIssue } from '../src/domain/issue.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type { CandidateFile } from '../src/runtime/integration.js'
 import type { VerificationRecord } from '../src/records/rows.js'
+import type { AdmissionRecord } from '../src/records/rows.js'
+import type { OperationResult } from '../src/runtime/operation-result.js'
+import { createCiGate } from '../src/runtime/ci-gate.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-03T10:00:00.000Z'
 
@@ -16,7 +24,7 @@ let root = ''
 let config: ForgeLoopConfig
 let requirement: Requirement | null
 let analysis: RequirementAnalysis
-let admission: unknown
+let admission: AdmissionRecord | null
 let budget: { limit: number | 'unlimited'; consumedSeconds: number }
 let statuses: Array<[string, string, string?]>
 let failureRounds: unknown[]
@@ -26,7 +34,7 @@ let approval: unknown
 let remainingRounds: number
 let authorizedPlanResult:
   | { ok: true; value: { plan: TaskPlan; authorizationSource: string } }
-  | { ok: false; result: { message: string } }
+  | { ok: false; result: OperationResult }
 let verifyResults: Array<{
   state: 'pass' | 'block'
   detail: string
@@ -37,8 +45,8 @@ let verifyResults: Array<{
 }>
 let commitResult: { ok: true; commitSha: string } | { ok: false; detail: string }
 let finishThrows: boolean
-let deliverThrows: boolean
 let plan: TaskPlan
+const runtimes: ForgeLoopRuntime[] = []
 
 function planOf(): TaskPlan {
   return {
@@ -102,6 +110,103 @@ function candidate(): CandidateFile {
   }
 }
 
+function fakeSession(sessionId: string): AgentSession {
+  return {
+    sessionId,
+    send: (turn) =>
+      asyncResult(() => ({
+        status: 'completed',
+        text: '',
+        sessionId,
+        reason: '',
+        transcriptPath: turn.transcriptPath,
+        durationMs: 0,
+        toolCalls: [],
+      })),
+    close: () => asyncResult(() => undefined),
+  }
+}
+
+function fakeVerificationSession(sessionId: string): LegacyVerificationSession {
+  return {
+    session: fakeSession(sessionId),
+    sessionId,
+    plan: { scenarios: [] },
+    close: () => asyncResult(() => undefined),
+  }
+}
+
+function issueRecord(): RequirementIssue {
+  return {
+    issueId: 'issue-1',
+    requirementId: 'req-1',
+    project: 'demo',
+    attempt: 1,
+    stage: ISSUE_STAGE_VERIFICATION,
+    status: ISSUE_OPEN,
+    summary: '独立测试判定为阻断',
+    evidence: {
+      blocking: [],
+      summary: '',
+      commands: [],
+      logs: [],
+      environment: {
+        project: 'demo',
+        projectPath: root,
+        platform: process.platform,
+        nodeVersion: process.version,
+        pid: process.pid,
+        hostname: 'test',
+        pluginVersion: '0.0.0-test',
+        requirementStatus: 'specified',
+        requirementVersion: 1,
+        planVersion: 1,
+        candidateSha256: 'c'.repeat(64),
+        candidateVersion: 1,
+        candidateDiffPath: '',
+        verificationReportPath: '',
+        verificationReportSha256: 'r'.repeat(64),
+        verificationEvidenceDir: '',
+        devWorkspace: '',
+      },
+      state: { attempt: 1, stage: ISSUE_STAGE_VERIFICATION, verificationVerdict: 'block' },
+    },
+    verificationSha256: 'r'.repeat(64),
+    candidateSha256: 'c'.repeat(64),
+    createdAt: NOW,
+    updatedAt: NOW,
+    resolvedAt: '',
+  }
+}
+
+function admissionRecord(): AdmissionRecord {
+  return {
+    admissionId: 'admission-1',
+    requirementId: 'req-1',
+    requirementVersion: 1,
+    decision: 'admit',
+    code: 'admit',
+    reason: '系统准入',
+    basis: {
+      policyVersion: 'test-policy',
+      source: 'test',
+      submittedBy: 'owner',
+      owner: 'owner',
+      project: 'demo',
+      projectPath: root,
+      requirementVersion: 1,
+      analysisVersion: 1,
+      trustedSource: true,
+      allowAnySource: false,
+      requireOwner: true,
+      codeCommitAllowed: true,
+    },
+    policyVersion: 'test-policy',
+    decidedBy: 'system',
+    createdAt: NOW,
+  }
+}
+
 function verificationRecordOf(verdict: 'pass' | 'block'): VerificationRecord {
   return {
     requirementId: 'req-1',
@@ -120,7 +225,9 @@ function verificationRecordOf(verdict: 'pass' | 'block'): VerificationRecord {
 }
 
 function makePipeline(): AdvancePipeline {
-  const repo = {
+  const runtime = new ForgeLoopRuntime({ ctx: {}, config })
+  runtimes.push(runtime)
+  const repo = Object.assign(runtime.repo, {
     getRequirement: () => requirement,
     latestAnalysis: () => analysis,
     setStatus: (reqId: string, status: string, detail?: string) => {
@@ -137,44 +244,36 @@ function makePipeline(): AdvancePipeline {
     releaseRequirementDevSession: () => undefined,
     activeStop: () => false,
     cancellation: () => null,
-  }
-  const deps = {
+  })
+  const deps: AdvancePipelineDeps = {
     config,
-    repo: repo as never,
+    repo,
     now: () => NOW,
-    issues: {
-      latestOpen: () => null,
-      resolveOpen: () => undefined,
-      updateStatus: () => undefined,
-    },
-    executionDev: {
-      restoreDeliveredArtifacts: () => ({ ok: true }),
-      developTaskInSession: () => Promise.resolve({ state: 'delivered', reason: '' }),
-    },
+    issues: runtime.issues,
+    executionDev: runtime['executionDev'],
     recordRun: (...args: unknown[]) => runs.push(args),
-    verificationPipeline: {},
-    legacyVerification: {},
-    deliverTask: () => {
-      if (deliverThrows) return Promise.reject(new Error('delivery exploded'))
-      return Promise.resolve({
-        state: 'delivered',
-        reason: '',
-        requirementStatus: 'executing',
-        interrupted: false,
-      })
-    },
-    devSessions: {
-      finish: () => {
-        if (finishThrows) return Promise.reject(new Error('summary failed'))
-        return Promise.resolve({})
-      },
-    },
-    orchestrator: { choose: () => Promise.resolve(null) },
+    verificationPipeline: runtime['verificationPipeline'],
+    legacyVerification: runtime['legacyVerification'],
+    devSessions: runtime['sessionRouting'].devSessions,
+    orchestrator: runtime['sessionRouting'].orchestrator,
     currentAdmission: () => admission,
     requireAuthorizedPlan: () => authorizedPlanResult,
     remainingFailureRounds: () => remainingRounds,
+    ciGate: createCiGate({
+      ci: config.ci,
+      readChecks: () => Promise.resolve([]),
+      now: () => Date.now(),
+      sleep: () => Promise.resolve(),
+    }),
   }
-  return new AdvancePipeline(deps as never)
+  Object.assign(deps.devSessions, {
+    finish: () => {
+      if (finishThrows) return Promise.reject(new Error('summary failed'))
+      return Promise.resolve({})
+    },
+  })
+  Object.assign(deps.executionDev, { restoreDeliveredArtifacts: () => ({ ok: true }) })
+  return new AdvancePipeline(deps)
 }
 
 type ContinuousVerificationInput = Parameters<AdvancePipeline['verifyContinuousCandidate']>[0]
@@ -209,7 +308,7 @@ beforeEach(() => {
     clarifications: [],
     createdAt: NOW,
   }
-  admission = { admissionId: 'admission-1' }
+  admission = admissionRecord()
   budget = { limit: 'unlimited', consumedSeconds: 0 }
   statuses = []
   failureRounds = []
@@ -224,55 +323,56 @@ beforeEach(() => {
   verifyResults = []
   commitResult = { ok: true, commitSha: 'a'.repeat(40) }
   finishThrows = false
-  deliverThrows = false
   plan = planOf()
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  for (const runtime of runtimes.splice(0)) runtime.close()
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('advance pipeline branch boundaries', () => {
-  it('rejects missing, terminal, unadmitted and stale requirements', async () => {
-    const pipeline = makePipeline()
-    requirement = null
-    expect(await pipeline['continuousInputs']('req-1')).toMatchObject({
-      ok: false,
-      outcome: { state: 'failed' },
-    })
+  it('rejects missing, terminal, unadmitted and stale requirements', () =>
+    asyncResult(() => {
+      const pipeline = makePipeline()
+      requirement = null
+      expect(pipeline['continuousInputs']('req-1')).toMatchObject({
+        ok: false,
+        outcome: { state: 'failed' },
+      })
 
-    requirement = { ...requirementOf(), status: 'committed' }
-    expect(await pipeline['continuousInputs']('req-1')).toMatchObject({
-      ok: false,
-      outcome: { state: 'failed' },
-    })
+      requirement = { ...requirementOf(), status: 'committed' }
+      expect(pipeline['continuousInputs']('req-1')).toMatchObject({
+        ok: false,
+        outcome: { state: 'failed' },
+      })
 
-    requirement = requirementOf()
-    admission = null
-    expect(await pipeline['continuousInputs']('req-1')).toMatchObject({
-      ok: false,
-      outcome: { detail: '需求没有系统准入，不能自动研发' },
-    })
+      requirement = requirementOf()
+      admission = null
+      expect(pipeline['continuousInputs']('req-1')).toMatchObject({
+        ok: false,
+        outcome: { detail: '需求没有系统准入，不能自动研发' },
+      })
 
-    admission = { admissionId: 'admission-1' }
-    analysis = { ...analysis, requirementVersion: 0 }
-    expect(await pipeline['continuousInputs']('req-1')).toMatchObject({
-      ok: false,
-      outcome: { detail: '需求说明缺失或已过期' },
-    })
-    expect(statuses.at(-1)).toEqual([
-      'req-1',
-      'blocked',
-      '需求说明缺失或已过期；需要产品 Agent 重新澄清',
-    ])
+      admission = admissionRecord()
+      analysis = { ...analysis, requirementVersion: 0 }
+      expect(pipeline['continuousInputs']('req-1')).toMatchObject({
+        ok: false,
+        outcome: { detail: '需求说明缺失或已过期' },
+      })
+      expect(statuses.at(-1)).toEqual([
+        'req-1',
+        'blocked',
+        '需求说明缺失或已过期；需要产品 Agent 重新澄清',
+      ])
 
-    analysis = { ...analysis, requirementVersion: 1 }
-    budget = { limit: 10, consumedSeconds: 10 }
-    expect(await pipeline['continuousInputs']('req-1')).toMatchObject({ ok: true })
+      analysis = { ...analysis, requirementVersion: 1 }
+      budget = { limit: 10, consumedSeconds: 10 }
+      expect(pipeline['continuousInputs']('req-1')).toMatchObject({ ok: true })
 
-    budget = { limit: 'unlimited', consumedSeconds: 100 }
-    expect(await pipeline['continuousInputs']('req-1')).toMatchObject({ ok: true })
-  })
+      budget = { limit: 'unlimited', consumedSeconds: 100 }
+      expect(pipeline['continuousInputs']('req-1')).toMatchObject({ ok: true })
+    }))
 
   it('resolves routing from the model choice or the requirement binding', () => {
     const pipeline = makePipeline()
@@ -310,7 +410,7 @@ describe('advance pipeline branch boundaries', () => {
       reqId: 'req-1',
       requirementVersion: 1,
       sessionId: 'session-1',
-      session: { sessionId: 'session-1' } as never,
+      session: fakeSession('session-1'),
       requirement: requirementOf(),
       plan,
       outcome: '完成',
@@ -336,12 +436,8 @@ describe('advance pipeline branch boundaries', () => {
           snapshotCommit: 's'.repeat(40),
           fresh: false,
         },
-        session: { sessionId: 'session-1' } as never,
-        verification: {
-          session: { sessionId: 'v' },
-          sessionId: 'v',
-          plan: { scenarios: [] },
-        } as never,
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
         signal: new AbortController().signal,
       }),
     )
@@ -373,12 +469,8 @@ describe('advance pipeline branch boundaries', () => {
           snapshotCommit: 's'.repeat(40),
           fresh: false,
         },
-        session: { sessionId: 'session-1' } as never,
-        verification: {
-          session: { sessionId: 'v' },
-          sessionId: 'v',
-          plan: { scenarios: [] },
-        } as never,
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
         signal: new AbortController().signal,
       }),
     )
@@ -403,7 +495,7 @@ describe('advance pipeline branch boundaries', () => {
         blocking: ['命令失败'],
         verification: verificationRecordOf('block'),
       })
-    pipeline['recordVerificationIssue'] = () => ({ issueId: 'issue-1', attempt: 1 }) as never
+    pipeline['recordVerificationIssue'] = () => issueRecord()
     pipeline['repairCandidate'] = () => {
       repairs += 1
       return Promise.resolve({ ok: false, reason: '修复回合没有产生可用改动' })
@@ -422,12 +514,8 @@ describe('advance pipeline branch boundaries', () => {
           snapshotCommit: 's'.repeat(40),
           fresh: false,
         },
-        session: { sessionId: 'session-1' } as never,
-        verification: {
-          session: { sessionId: 'v' },
-          sessionId: 'v',
-          plan: { scenarios: [] },
-        } as never,
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
         signal: new AbortController().signal,
       }),
     )
@@ -453,7 +541,7 @@ describe('advance pipeline branch boundaries', () => {
       if (next === undefined) throw new Error('没有剩余的验证结果夹具')
       return Promise.resolve(next)
     }
-    pipeline['recordVerificationIssue'] = () => ({ issueId: 'issue-1', attempt: 1 }) as never
+    pipeline['recordVerificationIssue'] = () => issueRecord()
     pipeline['repairCandidate'] = () => Promise.resolve({ ok: true })
     pipeline['finalizeCandidate'] = () => Promise.resolve(candidate())
     pipeline['commitCandidate'] = () => Promise.resolve(commitResult)
@@ -471,12 +559,8 @@ describe('advance pipeline branch boundaries', () => {
           snapshotCommit: 's'.repeat(40),
           fresh: false,
         },
-        session: { sessionId: 'session-1' } as never,
-        verification: {
-          session: { sessionId: 'v' },
-          sessionId: 'v',
-          plan: { scenarios: [] },
-        } as never,
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
         signal: new AbortController().signal,
       }),
     )
@@ -493,7 +577,7 @@ describe('advance pipeline branch boundaries', () => {
         blocking: ['缺陷'],
         verification: verificationRecordOf('block'),
       })
-    pipeline['recordVerificationIssue'] = () => ({ issueId: 'issue-1', attempt: 1 }) as never
+    pipeline['recordVerificationIssue'] = () => issueRecord()
     pipeline['repairCandidate'] = () => Promise.resolve({ ok: false, reason: '没有改动' })
     const outcome = await pipeline['verifyContinuousCandidate'](
       continuousInput({
@@ -509,12 +593,8 @@ describe('advance pipeline branch boundaries', () => {
           snapshotCommit: 's'.repeat(40),
           fresh: false,
         },
-        session: { sessionId: 'session-1' } as never,
-        verification: {
-          session: { sessionId: 'v' },
-          sessionId: 'v',
-          plan: { scenarios: [] },
-        } as never,
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
         signal: new AbortController().signal,
       }),
     )
@@ -550,37 +630,28 @@ describe('advance pipeline branch boundaries', () => {
           snapshotCommit: 's'.repeat(40),
           fresh: false,
         },
-        session: { sessionId: 'session-1' } as never,
-        verification: {
-          session: { sessionId: 'v' },
-          sessionId: 'v',
-          plan: { scenarios: [] },
-        } as never,
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
         signal: new AbortController().signal,
       }),
     )
     expect(outcome.state).toBe('failed')
     expect(outcome.detail).toContain('定向修复未完成')
   })
+})
 
+describe('advance pipeline repair boundaries', () => {
   it('fails a repair when there is no usable change', async () => {
     const pipeline = makePipeline()
-    const issue = {
-      issueId: 'issue-9',
-      attempt: 1,
-      candidateSha256: 'c'.repeat(64),
-      evidence: { blocking: ['缺陷'] },
-    }
-    ;(pipeline as never as { deps: { issues: Record<string, unknown> } }).deps.issues[
-      'latestOpen'
-    ] = () => issue
+    const issue = Object.assign(issueRecord(), { issueId: 'issue-9' })
+    Object.assign(pipeline['deps'].issues, { latestOpen: () => issue })
     pipeline['repairCandidate'] = () => Promise.resolve({ ok: false, reason: '没有改动' })
     const outcome = await pipeline['repairOpenIssue']({
       reqId: 'req-1',
       requirement: requirementOf(),
       plan,
       workspace: root,
-      session: { sessionId: 'session-1' } as never,
+      session: fakeSession('session-1'),
       signal: new AbortController().signal,
     })
     expect(outcome).toEqual({ ok: false, detail: '定向修复未完成：没有改动' })
@@ -589,9 +660,9 @@ describe('advance pipeline branch boundaries', () => {
 
   it('fails development when a fresh workspace cannot restore artifacts', async () => {
     const pipeline = makePipeline()
-    ;(pipeline as never as { deps: { executionDev: Record<string, unknown> } }).deps.executionDev[
-      'restoreDeliveredArtifacts'
-    ] = () => ({ ok: false, reason: 'artifacts lost' })
+    Object.assign(pipeline['deps'].executionDev, {
+      restoreDeliveredArtifacts: () => ({ ok: false, reason: 'artifacts lost' }),
+    })
     const outcome = await pipeline['developUnderVerification']({
       reqId: 'req-1',
       requirement: requirementOf(),
@@ -603,14 +674,10 @@ describe('advance pipeline branch boundaries', () => {
         snapshotCommit: 's'.repeat(40),
         fresh: true,
       },
-      session: { sessionId: 'session-1' } as never,
+      session: fakeSession('session-1'),
       requestId: 'req-1',
       plan,
-      verification: {
-        session: { sessionId: 'v' },
-        sessionId: 'v',
-        plan: { scenarios: [] },
-      } as never,
+      verification: fakeVerificationSession('v'),
       signal: new AbortController().signal,
     })
     expect(outcome).toEqual({ state: 'failed', detail: 'artifacts lost' })
@@ -673,12 +740,8 @@ describe('advance pipeline branch boundaries', () => {
           snapshotCommit: 's'.repeat(40),
           fresh: false,
         },
-        session: { sessionId: 'session-1' } as never,
-        verification: {
-          session: { sessionId: 'v' },
-          sessionId: 'v',
-          plan: { scenarios: [] },
-        } as never,
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
         signal: new AbortController().signal,
       }),
     )

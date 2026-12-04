@@ -44,7 +44,7 @@ describe('requirement history fallbacks', () => {
       )
       .run()
 
-    const [record] = history.changeImpacts('req-1')
+    const record = history.changeImpacts('req-1').at(0)
     expect(record?.kind).toBe('none')
     expect(record?.changedGroups).toEqual([])
     expect(record?.changes.addedPoints).toEqual([])

@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { launch } from './platform.ts'
+import { parseJsonRecord, recordFieldOf, requireValue } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const PKG = join(ROOT, 'packages', 'forgeloop')
@@ -72,16 +73,20 @@ function splitShard(files: string[], parts: number, prefix: string): Record<stri
   for (const file of ordered) {
     let target = 0
     for (let index = 1; index < parts; index += 1) {
-      if (weights[index]! < weights[target]!) target = index
+      if (requireValue(weights[index]) < requireValue(weights[target])) target = index
     }
-    buckets[target]!.push(file)
-    weights[target]! += statSync(join(PKG, file)).size
+    requireValue(buckets[target]).push(file)
+    weights[target] = requireValue(weights[target]) + statSync(join(PKG, file)).size
   }
   const result: Record<string, string[]> = {}
   buckets.forEach((bucket, index) => {
     result[`${prefix}-${index + 1}`] = bucket.sort()
   })
   return result
+}
+
+function shardOf(shards: Readonly<Record<string, string[]>>, name: string): string[] | undefined {
+  return shards[name]
 }
 
 const shards: Record<string, string[]> = {
@@ -122,10 +127,10 @@ for (const [name, files] of Object.entries(shards)) {
   }
 }
 
-const requested = process.argv[2]
-if (!requested || requested === '--help') {
+const requested = process.argv.at(2)
+if (requested === undefined || requested === '' || requested === '--help') {
   console.error('用法：node scripts/ts/mutation-shard.ts <shard|all|--list>')
-  process.exit(requested ? 0 : 1)
+  process.exit(requested === undefined || requested === '' ? 1 : 0)
 }
 if (requested === '--list') {
   for (const [name, files] of Object.entries(shards)) {
@@ -134,8 +139,8 @@ if (requested === '--list') {
   process.exit(0)
 }
 
-const files = shards[requested]
-if (!files) {
+const files = shardOf(shards, requested)
+if (files === undefined) {
   console.error(`[mutation-shard] 未知 shard：${requested}`)
   process.exit(1)
 }
@@ -150,10 +155,7 @@ console.log(`[mutation-shard] shard=${requested} files=${files.length}`)
 // 全局门槛由 mutation-merge 读取 stryker.config.json 的 thresholds 统一判定。
 const reportsDir = join(PKG, 'reports')
 mkdirSync(reportsDir, { recursive: true })
-const base = JSON.parse(readFileSync(join(PKG, 'stryker.config.json'), 'utf8')) as {
-  thresholds?: Record<string, number>
-  [key: string]: unknown
-}
+const base = parseJsonRecord(readFileSync(join(PKG, 'stryker.config.json'), 'utf8'), 'stryker 配置')
 // 全量测试配置能显著提高 runtime 杀伤，但单分片 2–4 小时；nightly 默认仍用快速配置，
 // 需要完整测量时显式设置 FORGELOOP_MUTATION_FULL=1。
 const fullMutation = process.env['FORGELOOP_MUTATION_FULL'] === '1'
@@ -171,7 +173,7 @@ writeFileSync(
       jsonReporter: { fileName: `reports/mutation-${requested}.json` },
       mutate: files,
       incrementalFile: `reports/mutation-incremental-${requested}.json`,
-      thresholds: { ...base.thresholds, break: 0 },
+      thresholds: { ...recordFieldOf(base, 'thresholds'), break: 0 },
     },
     null,
     2,
@@ -179,7 +181,9 @@ writeFileSync(
 )
 const args = ['run', configPath]
 // CI 用 STRYKER_CONCURRENCY 覆盖配置里的本地并发数；非法值直接忽略，交给配置。
-if (CONCURRENCY && /^\d+$/.test(CONCURRENCY)) args.push('--concurrency', CONCURRENCY)
+if (CONCURRENCY !== undefined && CONCURRENCY !== '' && /^\d+$/.test(CONCURRENCY)) {
+  args.push('--concurrency', CONCURRENCY)
+}
 const command = launch(STRYKER_BIN, args)
 const result = spawnSync(command.file, [...command.args], {
   cwd: PKG,

@@ -44,12 +44,12 @@ function main(): void {
     }
   }
   const references: Reference[] = [...found.entries()]
-    .map(([path, sources]) => {
+    .map(([path, sources]): Reference => {
       const target = path.startsWith('/') ? path : join(ROOT, path)
       return {
         path,
         sources: [...sources].sort(),
-        state: existsSync(target) ? ('present' as const) : ('missing' as const),
+        state: existsSync(target) ? 'present' : 'missing',
       }
     })
     .sort((left, right) => left.path.localeCompare(right.path))

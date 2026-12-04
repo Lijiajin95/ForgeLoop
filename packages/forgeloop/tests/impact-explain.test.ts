@@ -9,6 +9,7 @@ import {
   type ImpactFactsLike,
 } from '../src/domain/impact-explain.js'
 import * as impactExplainModule from '../src/domain/impact-explain.js'
+import { asyncResult } from './support/runtime.js'
 
 interface FakeFacts extends ImpactFactsLike {
   readonly kind: 'facts'
@@ -26,6 +27,16 @@ interface FakeFacts extends ImpactFactsLike {
     readonly stale: boolean
   }[]
   readonly summary: { readonly gaps: number; readonly pendingItems: number }
+}
+
+interface SelfReferentialFacts extends FakeFacts {
+  self?: SelfReferentialFacts
+}
+
+function circularFacts(): SelfReferentialFacts {
+  const factsWithSelf: SelfReferentialFacts = { ...facts(), reqId: 'req-circular' }
+  factsWithSelf.self = factsWithSelf
+  return factsWithSelf
 }
 
 function facts(): FakeFacts {
@@ -59,7 +70,8 @@ function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === 'object') {
     Object.freeze(value)
     for (const key of Object.keys(value)) {
-      deepFreeze((value as Record<string, unknown>)[key])
+      const child: unknown = Reflect.get(value, key)
+      deepFreeze(child)
     }
   }
   return value
@@ -75,10 +87,12 @@ function recordingAgent(response: ImpactExplainAgentResponse | Error): Recording
   return {
     calls,
     agent: {
-      async run(request) {
-        calls.push(request)
-        if (response instanceof Error) throw response
-        return response
+      run(request) {
+        return asyncResult(() => {
+          calls.push(request)
+          if (response instanceof Error) throw response
+          return response
+        })
       },
     },
   }
@@ -251,11 +265,9 @@ describe('impact explanation with --explain', () => {
 
 describe('impact explanation serialization and empty responses', () => {
   it('reports unserialisable facts without calling the Agent', async () => {
-    const circular: Record<string, unknown> = { ...facts(), reqId: 'req-circular' }
-    circular['self'] = circular
     const recorder = recordingAgent({ status: 'completed', text: 'unused' })
 
-    const result = await explainImpactFacts(circular as never, {
+    const result = await explainImpactFacts(circularFacts(), {
       explain: true,
       agent: recorder.agent,
     })

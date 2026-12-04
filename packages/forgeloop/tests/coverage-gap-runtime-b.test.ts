@@ -26,6 +26,9 @@ import {
   registerForgeLoopSubagentPresets,
 } from '../src/session/preset.js'
 import { publishRecoveredAnalysis } from '../src/session/recovery.js'
+import type { RecoveryRuntime } from '../src/session/recovery.js'
+import { ExecutionDev } from '../src/runtime/execution-dev.js'
+import { runFormalTest } from '../src/runtime/formal-test.js'
 import type {
   AgentResumeRequest,
   AgentRunRequest,
@@ -35,6 +38,7 @@ import type {
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { BusinessPoint } from '../src/domain/spec.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import { asyncResult, parseJsonRecord, stringFieldOf } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 const NOW = '2026-11-03T10:00:00.000Z'
@@ -50,7 +54,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function configOf(raw: RawConfig = {}): ForgeLoopConfig {
@@ -75,6 +79,18 @@ function requirementOf(reqId: string): Requirement {
   const requirement = repository.getRequirement(reqId)
   if (!requirement) throw new Error(`缺少需求 ${reqId}`)
   return requirement
+}
+
+function requirementFixture(reqId: string, source: string): Requirement {
+  return {
+    reqId,
+    project: PROJECT,
+    status: '',
+    blockedReason: '',
+    versions: [],
+    submittedBy: 'owner',
+    source,
+  }
 }
 
 describe('ops external alerts', () => {
@@ -115,8 +131,8 @@ describe('ops external alerts', () => {
     const observations = repository.opsObservations('ops-alert-signal')
     expect(observations).toHaveLength(1)
     expect(observations[0]?.kind).toBe('alert_error')
-    const detail = JSON.parse(observations[0]?.detailJson ?? '{}') as { error?: string }
-    expect(detail.error).toHaveLength(301)
+    const detail = parseJsonRecord(observations[0]?.detailJson ?? '{}')
+    expect(stringFieldOf(detail, 'error')).toHaveLength(301)
   })
 })
 
@@ -214,10 +230,12 @@ describe('ops active monitor', () => {
   it('does not scan or call the model when monitoring is disabled', async () => {
     const config = monitorConfig({ enabled: false })
     let calls = 0
-    const monitor = monitorOf(config, async (request) => {
-      calls += 1
-      return monitorResult(request, monitorText([]))
-    })
+    const monitor = monitorOf(config, (request) =>
+      asyncResult(() => {
+        calls += 1
+        return monitorResult(request, monitorText([]))
+      }),
+    )
 
     const outcome = await monitor.scan()
 
@@ -237,10 +255,12 @@ describe('ops active monitor', () => {
   it('passes a live caller signal through collection, the model run and issue handling', async () => {
     const config = monitorConfig()
     const requests: AgentRunRequest[] = []
-    const monitor = monitorOf(config, async (request) => {
-      requests.push(request)
-      return monitorResult(request, monitorText([monitorIssue()], 'degraded'))
-    })
+    const monitor = monitorOf(config, (request) =>
+      asyncResult(() => {
+        requests.push(request)
+        return monitorResult(request, monitorText([monitorIssue()], 'degraded'))
+      }),
+    )
     const controller = new AbortController()
 
     const outcome = await monitor.scan(controller.signal)
@@ -262,7 +282,9 @@ describe('ops active monitor', () => {
 
   it('records a failed model run without a reason using its status', async () => {
     const config = monitorConfig()
-    const monitor = monitorOf(config, async (request) => monitorResult(request, '', 'error', ''))
+    const monitor = monitorOf(config, (request) =>
+      asyncResult(() => monitorResult(request, '', 'error', '')),
+    )
 
     const outcome = await monitor.scan()
 
@@ -274,8 +296,8 @@ describe('ops active monitor', () => {
 
   it('bounds an overlong monitor failure summary', async () => {
     const config = monitorConfig()
-    const monitor = monitorOf(config, async (request) =>
-      monitorResult(request, '', 'failed' as AgentRunResult['status'], '故障 '.repeat(400)),
+    const monitor = monitorOf(config, (request) =>
+      asyncResult(() => monitorResult(request, '', 'error', '故障 '.repeat(400))),
     )
 
     const outcome = await monitor.scan()
@@ -288,51 +310,52 @@ describe('ops active monitor', () => {
     expect(summary.error.endsWith('…')).toBe(true)
   })
 
-  it('derives incomplete and stale statuses from recorded scan metadata', async () => {
-    const monitor = monitorOf(monitorConfig(), async (request) =>
-      monitorResult(request, monitorText([])),
-    )
+  it('derives incomplete and stale statuses from recorded scan metadata', () =>
+    asyncResult(() => {
+      const monitor = monitorOf(monitorConfig(), (request) =>
+        asyncResult(() => monitorResult(request, monitorText([]))),
+      )
 
-    repository.setMeta(
-      'ops_monitor_last',
-      JSON.stringify({ at: NOW, status: '', collection: { errors: ['日志不可读'] } }),
-    )
-    expect(monitor.summary()).toMatchObject({
-      status: 'incomplete',
-      collection: { complete: false, errors: ['日志不可读'] },
-      error: '采集不完整：日志不可读',
-    })
+      repository.setMeta(
+        'ops_monitor_last',
+        JSON.stringify({ at: NOW, status: '', collection: { errors: ['日志不可读'] } }),
+      )
+      expect(monitor.summary()).toMatchObject({
+        status: 'incomplete',
+        collection: { complete: false, errors: ['日志不可读'] },
+        error: '采集不完整：日志不可读',
+      })
 
-    repository.setMeta(
-      'ops_monitor_last',
-      JSON.stringify({ at: '2026-11-03T07:00:00.000Z', status: 'incomplete' }),
-    )
-    expect(monitor.summary()).toMatchObject({
-      status: 'stale',
-      freshness: { stale: true },
-    })
-    expect(monitor.summary().error).toContain('最近一次监控扫描已过期')
+      repository.setMeta(
+        'ops_monitor_last',
+        JSON.stringify({ at: '2026-11-03T07:00:00.000Z', status: 'incomplete' }),
+      )
+      expect(monitor.summary()).toMatchObject({
+        status: 'stale',
+        freshness: { stale: true },
+      })
+      expect(monitor.summary().error).toContain('最近一次监控扫描已过期')
 
-    repository.setMeta(
-      'ops_monitor_last',
-      JSON.stringify({ at: '2026-11-03T07:00:00.000Z', status: '' }),
-    )
-    expect(monitor.summary()).toMatchObject({ status: 'stale', freshness: { stale: true } })
+      repository.setMeta(
+        'ops_monitor_last',
+        JSON.stringify({ at: '2026-11-03T07:00:00.000Z', status: '' }),
+      )
+      expect(monitor.summary()).toMatchObject({ status: 'stale', freshness: { stale: true } })
 
-    repository.setMeta(
-      'ops_monitor_last',
-      JSON.stringify({
-        at: '2026-11-03T07:00:00.000Z',
+      repository.setMeta(
+        'ops_monitor_last',
+        JSON.stringify({
+          at: '2026-11-03T07:00:00.000Z',
+          status: 'degraded',
+          error: '模型给出降级原因',
+        }),
+      )
+      expect(monitor.summary()).toMatchObject({
         status: 'degraded',
         error: '模型给出降级原因',
-      }),
-    )
-    expect(monitor.summary()).toMatchObject({
-      status: 'degraded',
-      error: '模型给出降级原因',
-      freshness: { stale: true },
-    })
-  })
+        freshness: { stale: true },
+      })
+    }))
 })
 
 const requirement: Requirement = {
@@ -378,15 +401,16 @@ function routeResult(
   status: AgentRunResult['status'] = 'completed',
   reason = '',
 ): (request: AgentRunRequest) => Promise<AgentRunResult> {
-  return async (request) => ({
-    status,
-    text,
-    sessionId: 'session-orchestrator',
-    reason,
-    transcriptPath: request.transcriptPath,
-    durationMs: 1,
-    toolCalls: [],
-  })
+  return (request) =>
+    asyncResult(() => ({
+      status,
+      text,
+      sessionId: 'session-orchestrator',
+      reason,
+      transcriptPath: request.transcriptPath,
+      durationMs: 1,
+      toolCalls: [],
+    }))
 }
 
 function withReusableSession(sessionId: string): void {
@@ -523,7 +547,7 @@ describe('reliability dashboard window facts', () => {
       project: PROJECT,
       projectPath: dir,
       now: () => NOW_DATE,
-      currentHead: async () => null,
+      currentHead: () => asyncResult(() => null),
     })
   }
 
@@ -735,34 +759,42 @@ describe('session routing', () => {
   it('reports a host that loses its resume entry instead of pretending to restore', async () => {
     const session: AgentSession = {
       sessionId: 'session-routed',
-      send: async () => ({
-        status: 'completed',
-        text: '',
-        sessionId: 'session-routed',
-        reason: '',
-        transcriptPath: '',
-        durationMs: 1,
-        toolCalls: [],
-      }),
-      close: async () => undefined,
+      send: () =>
+        asyncResult(() => ({
+          status: 'completed',
+          text: '',
+          sessionId: 'session-routed',
+          reason: '',
+          transcriptPath: '',
+          durationMs: 1,
+          toolCalls: [],
+        })),
+      close: () => asyncResult(() => undefined),
     }
     const runner: {
       run: (request: AgentRunRequest) => Promise<AgentRunResult>
       resume?: (request: AgentResumeRequest) => Promise<AgentSession>
     } = {
-      run: async () => ({
-        status: 'completed',
-        text: '',
-        sessionId: 'session-routed',
-        reason: '',
-        transcriptPath: '',
-        durationMs: 1,
-        toolCalls: [],
-      }),
-      resume: async () => session,
+      run: () =>
+        asyncResult(() => ({
+          status: 'completed',
+          text: '',
+          sessionId: 'session-routed',
+          reason: '',
+          transcriptPath: '',
+          durationMs: 1,
+          toolCalls: [],
+        })),
+      resume: () => asyncResult(() => session),
     }
     const workspace = join(dir, 'routed-workspace')
-    const binding = {
+    repository.upsertDevSession({
+      sessionId: 'session-routed',
+      project: PROJECT,
+      workspace,
+      now: NOW,
+    })
+    repository.bindRequirementDevSession({
       reqId: 'req-routed',
       requirementVersion: 1,
       sessionId: 'session-routed',
@@ -771,43 +803,30 @@ describe('session routing', () => {
       snapshotCommit: 'snapshot',
       selectedBy: 'owner',
       reason: '复用会话',
-    }
-    const repo = {
-      requirementDevSession: () => binding,
-      devSession: () => ({
-        sessionId: 'session-routed',
-        project: PROJECT,
-        workspace,
-        state: 'idle',
-        summary: '',
-        summarySha256: '',
-        summaryPath: '',
-        lastReqId: '',
-        leaseRequestId: '',
-        sessionKind: 'native',
-        parentSessionId: '',
-        handoffFrom: '',
-        createdAt: NOW,
-        updatedAt: NOW,
-      }),
-      leaseDevSession: () => true,
-      bindRequirementDevSession: (input: Record<string, unknown>) => ({ ...binding, ...input }),
-      getRequirement: () => null,
-      releaseDevSession: () => undefined,
-    }
+      now: NOW,
+    })
+    const config = configOf({ agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 } })
+    const executionDev = new ExecutionDev({
+      config,
+      repo: repository,
+      now: () => NOW,
+      recordRun: () => undefined,
+      previousTaskFailure: () => '',
+      formalTest: runFormalTest,
+      existingPackages: () => [],
+      ctx: {},
+      authorizedPlan: (plan) => plan,
+      applyDiffFile: () => asyncResult(() => ({ ok: true, detail: '' })),
+    })
+    executionDev.workspaceStatus = () =>
+      asyncResult(() => ({ exists: true, clean: true, head: '' }))
     const routing = new SessionRouting({
-      config: configOf({ agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 } }),
-      repo: repo as never,
+      config,
+      repo: repository,
       now: () => NOW,
       runner,
-      openAgent: async () => session,
-      executionDev: {
-        workspaceStatus: async () => ({ exists: true, clean: true }),
-        prepareDevWorkspace: async () => ({
-          baselineCommit: 'baseline',
-          snapshotCommit: 'snapshot',
-        }),
-      } as never,
+      openAgent: () => asyncResult(() => session),
+      executionDev,
     })
     delete runner.resume
 
@@ -869,25 +888,11 @@ describe('workspace command edge cases', () => {
 
 describe('clarification answers', () => {
   it('reports no clarification when the version matches but nothing is open', () => {
-    const requirement = {
-      reqId: 'req-open',
-      project: PROJECT,
-      status: AWAITING_CLARIFICATION,
-      blockedReason: '',
-      versions: [{ version: 1, text: '需求', createdAt: NOW, revisedBy: 'owner', source: 'test' }],
-      submittedBy: 'owner',
-      source: 'test',
-    } as never
-    const repo = {
-      getRequirement: () => requirement,
-      latestAnalysis: () => ({ analysisVersion: 1, requirementVersion: 1 }),
-      openClarifications: () => [],
-      activeStop: () => null,
-      analysisStore: { preparation: () => null },
-      clarificationAnswers: () => [],
-    } as never
+    submitRequirement('req-open')
+    repository.setStatus('req-open', AWAITING_CLARIFICATION)
+    repository.recordAnalysis(analysisOf('req-open', 1))
 
-    const context = clarificationAnswerContext({ repository: repo, reqId: 'req-open' })
+    const context = clarificationAnswerContext({ repository, reqId: 'req-open' })
 
     expect(context).toEqual({
       ok: false,
@@ -943,13 +948,15 @@ describe('session preset disposal', () => {
     let disposed = 0
     const result = await registerForgeLoopSubagentPresets({
       agentPresets: {
-        register: async (definition: { id: string }) => {
-          registered.push(definition.id)
-          return async () => {
-            disposed += 1
-            throw new Error(`释放 ${definition.id} 失败`)
-          }
-        },
+        register: (definition: { id: string }) =>
+          asyncResult(() => {
+            registered.push(definition.id)
+            return () =>
+              asyncResult(() => {
+                disposed += 1
+                throw new Error(`释放 ${definition.id} 失败`)
+              })
+          }),
       },
     })
 
@@ -964,12 +971,14 @@ describe('session preset disposal', () => {
     let disposed = 0
     const result = await registerForgeLoopProductPreset({
       agentPresets: {
-        register: async (definition: { id: string }) => {
-          registered.push(definition.id)
-          return async () => {
-            disposed += 1
-          }
-        },
+        register: (definition: { id: string }) =>
+          asyncResult(() => {
+            registered.push(definition.id)
+            return () =>
+              asyncResult(() => {
+                disposed += 1
+              })
+          }),
       },
     })
 
@@ -987,16 +996,18 @@ describe('session surface disposal', () => {
       {
         on: () => () => undefined,
         agentPresets: {
-          register: async () => {
-            calls += 1
-            if (calls === 1) return undefined as never
-            return async () => {
-              throw new Error('preset 释放失败')
-            }
-          },
+          register: () =>
+            asyncResult(() => {
+              calls += 1
+              if (calls === 1) return undefined
+              return () =>
+                asyncResult(() => {
+                  throw new Error('preset 释放失败')
+                })
+            }),
         },
       },
-      { runtime: {} as never, config: {} as never, log: () => undefined },
+      { log: () => undefined },
     )
 
     expect((await surface.ready).ok).toBe(true)
@@ -1018,13 +1029,13 @@ describe('session surface disposal', () => {
             calls += 1
             if (calls === 1) {
               await gate
-              return undefined as never
+              return undefined
             }
-            return async () => undefined
+            return () => asyncResult(() => undefined)
           },
         },
       },
-      { runtime: {} as never, config: {} as never, log: () => undefined },
+      { log: () => undefined },
     )
 
     const disposing = surface.dispose()
@@ -1049,13 +1060,14 @@ describe('session surface disposal', () => {
         agentPresets: {
           register: async () => {
             await gate
-            return async () => {
-              throw unprintable
-            }
+            return () =>
+              asyncResult(() => {
+                throw unprintable
+              })
           },
         },
       },
-      { runtime: {} as never, config: {} as never, log: () => undefined },
+      { log: () => undefined },
     )
 
     const disposing = surface.dispose()
@@ -1077,31 +1089,31 @@ describe('session recovery publishing', () => {
     const ctx: Record<string, unknown> = {
       agents: {
         get: () => undefined,
-        resume: async () => ({
-          agent: { session },
-          dispose: async () => {
-            disposed += 1
-            throw new Error('释放失败')
-          },
-        }),
+        resume: () =>
+          asyncResult(() => ({
+            agent: { session },
+            dispose: () =>
+              asyncResult(() => {
+                disposed += 1
+                throw new Error('释放失败')
+              }),
+          })),
       },
       sessionQuery: {
-        observeSession: async (sessionId: string) => ({
-          header: { id: sessionId },
-          dispose: async () => undefined,
-        }),
+        observeSession: (sessionId: string) =>
+          asyncResult(() => ({
+            header: { id: sessionId },
+            dispose: () => asyncResult(() => undefined),
+          })),
       },
     }
-    const runtime = {
-      repo: { latestAnalysis: () => ({ analysisVersion: 1, requirementVersion: 1, goal: '目标' }) },
+    const runtime: RecoveryRuntime = {
+      repo: { latestAnalysis: () => analysisOf('req-recover', 1) },
       now: () => NOW,
     }
-    const requirement = {
-      reqId: 'req-recover',
-      source: 'dsh-session:session-parent:msg-1',
-    } as never
+    const requirement = requirementFixture('req-recover', 'dsh-session:session-parent:msg-1')
 
-    await publishRecoveredAnalysis(ctx, runtime as never, requirement, {
+    await publishRecoveredAnalysis(ctx, runtime, requirement, {
       state: 'done',
       detail: '分析完成',
     })
@@ -1122,7 +1134,7 @@ describe('session recovery publishing', () => {
     const ctx: Record<string, unknown> = {
       agents: { get: () => ({ session }) },
     }
-    const runtime = {
+    const runtime: RecoveryRuntime = {
       repo: { latestAnalysis: () => null },
       now: () => NOW,
     }
@@ -1130,19 +1142,17 @@ describe('session recovery publishing', () => {
     await publishRecoveredAnalysis(
       ctx,
       runtime,
-      { reqId: 'req-failed', source: 'dsh-session:session-parent:msg-2' } as never,
+      requirementFixture('req-failed', 'dsh-session:session-parent:msg-2'),
       { state: 'failed', detail: '分析失败' },
     )
     expect(appended).toHaveLength(1)
     expect(appended[0]?.type).toBe(FORGELOOP_ERROR_EVENT)
     expect(appended[0]?.data).toMatchObject({ reqId: 'req-failed', message: '分析失败' })
 
-    await publishRecoveredAnalysis(
-      ctx,
-      runtime,
-      { reqId: 'req-no-parent', source: 'test' } as never,
-      { state: 'failed', detail: '分析失败' },
-    )
+    await publishRecoveredAnalysis(ctx, runtime, requirementFixture('req-no-parent', 'test'), {
+      state: 'failed',
+      detail: '分析失败',
+    })
     expect(appended).toHaveLength(1)
   })
 
@@ -1158,7 +1168,7 @@ describe('session recovery publishing', () => {
     await publishRecoveredAnalysis(
       ctx,
       { repo: { latestAnalysis: () => null }, now: () => NOW },
-      { reqId: 'req-done-empty', source: 'dsh-session:session-parent:msg-3' } as never,
+      requirementFixture('req-done-empty', 'dsh-session:session-parent:msg-3'),
       { state: 'done', detail: '分析完成' },
     )
 

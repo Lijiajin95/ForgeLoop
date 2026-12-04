@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { traceabilityOfRecord } from '../src/domain/verification-record-trace.js'
+import {
+  traceabilityOfRecord,
+  type VerificationRecordFacts,
+} from '../src/domain/verification-record-trace.js'
 import {
   parseRequirementVerificationPlan,
   validateRequirementVerificationPlan,
   verificationTraceability,
   type VerificationEvidence,
 } from '../src/domain/verification.js'
+import type { RequirementAnalysis } from '../src/domain/requirement.js'
+import { requireValue } from './support/runtime.js'
 
 const CRITERIA = ['订单状态按操作更新', '重复提交不产生第二条订单']
+const PASS_VERDICT: VerificationRecordFacts['verdict'] = 'pass'
 
 const ANALYSIS = {
   scenarios: ['门店按状态处理订单'],
@@ -68,14 +74,14 @@ describe('per-scenario acceptance evidence', () => {
       planOf([
         scenario({
           name: '正常更新订单状态',
-          criterion: CRITERIA[0]!,
+          criterion: requireValue(CRITERIA[0]),
           acceptanceIds: ['AC-1'],
           pointIds: ['BP-1'],
           checks: [positive('ac1', 'ac1 ok'), control('ac1-negative')],
         }),
         scenario({
           name: '重复提交订单',
-          criterion: CRITERIA[1]!,
+          criterion: requireValue(CRITERIA[1]),
           acceptanceIds: ['AC-2'],
           pointIds: ['BP-2'],
           checks: [regression('regression-only'), control('regression-negative')],
@@ -91,14 +97,14 @@ describe('per-scenario acceptance evidence', () => {
       planOf([
         scenario({
           name: '正常更新订单状态',
-          criterion: CRITERIA[0]!,
+          criterion: requireValue(CRITERIA[0]),
           acceptanceIds: ['AC-1'],
           pointIds: ['BP-1'],
           checks: [positive('ac1', 'ac1 ok'), control('ac1-negative')],
         }),
         scenario({
           name: '重复提交订单',
-          criterion: CRITERIA[1]!,
+          criterion: requireValue(CRITERIA[1]),
           acceptanceIds: ['AC-2'],
           pointIds: ['BP-2'],
           checks: [
@@ -121,14 +127,14 @@ describe('per-scenario acceptance evidence', () => {
       planOf([
         scenario({
           name: '正常更新订单状态',
-          criterion: CRITERIA[0]!,
+          criterion: requireValue(CRITERIA[0]),
           acceptanceIds: ['AC-1'],
           pointIds: ['BP-1'],
           checks: [positive('ac1', 'ac1 ok'), control('ac1-negative')],
         }),
         scenario({
           name: '重复提交订单',
-          criterion: CRITERIA[1]!,
+          criterion: requireValue(CRITERIA[1]),
           acceptanceIds: ['AC-2'],
           pointIds: ['BP-2'],
           checks: [positive('ac2', 'ac2 ok'), control('ac2-negative')],
@@ -144,14 +150,14 @@ describe('verification traceability', () => {
     planOf([
       scenario({
         name: '正常更新订单状态',
-        criterion: CRITERIA[0]!,
+        criterion: requireValue(CRITERIA[0]),
         acceptanceIds: ['AC-1'],
         pointIds: ['BP-1'],
         checks: [positive('ac1', 'ac1 ok'), control('ac1-negative')],
       }),
       scenario({
         name: '重复提交订单',
-        criterion: CRITERIA[1]!,
+        criterion: requireValue(CRITERIA[1]),
         acceptanceIds: ['AC-2'],
         pointIds: ['BP-2'],
         checks: [positive('ac2', 'ac2 ok'), control('ac2-negative')],
@@ -221,7 +227,7 @@ describe('verification traceability', () => {
       current,
     })
     expect(rows.map((row) => row.acceptanceId)).toEqual(['AC-1', 'AC-2'])
-    const first = rows[0]!
+    const first = requireValue(rows[0])
     expect(first.status).toBe('verified')
     expect(first.scenario).toBe('正常更新订单状态')
     expect(first.checks.map((check) => check.label)).toEqual(['ac1', 'ac1-negative'])
@@ -263,11 +269,14 @@ describe('verification traceability', () => {
 })
 
 describe('verification record traceability', () => {
-  const analysis = {
+  const analysis: RequirementAnalysis = {
     analysisVersion: 5,
     requirementVersion: 3,
     goal: '门店订单',
     scenarios: ['门店按状态处理订单'],
+    acceptanceCriteria: CRITERIA,
+    clarifications: [],
+    createdAt: '2026-11-25T00:00:00.000Z',
     acceptanceItems: [
       {
         id: 'AC-1',
@@ -277,13 +286,24 @@ describe('verification record traceability', () => {
         then: '状态变化',
       },
     ],
-    businessPoints: [{ id: 'BP-1' }],
-  } as never
+    businessPoints: [
+      {
+        id: 'BP-1',
+        basis: 'user_requirement',
+        source: 'owner',
+        actor: '门店店员',
+        trigger: '提交状态更新',
+        behavior: '按状态更新订单',
+        rules: [],
+        exceptions: { status: 'not_applicable', items: [], reason: '' },
+      },
+    ],
+  }
 
   const design = [
     {
       scenario: '正常更新订单状态',
-      acceptanceCriterion: CRITERIA[0]!,
+      acceptanceCriterion: requireValue(CRITERIA[0]),
       method: '执行命令',
       required: true,
       pointIds: ['BP-1'],
@@ -298,7 +318,7 @@ describe('verification record traceability', () => {
       candidateSha256: 'cand-abc',
       requirementVersion: 3,
       workspaceSha256: 'ws',
-      verdict: 'pass' as const,
+      verdict: PASS_VERDICT,
       reportJson: JSON.stringify({
         analysisVersion,
         scenarios: [

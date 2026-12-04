@@ -8,7 +8,7 @@ import { runCommand } from '../src/runtime/workspace.js'
 const dir = mkdtempSync(join(tmpdir(), 'forgeloop-launch-'))
 
 afterAll(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('command launch on the host platform', () => {

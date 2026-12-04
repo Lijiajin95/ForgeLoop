@@ -1,16 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { traceabilityOfRecord } from '../src/domain/verification-record-trace.js'
+import {
+  traceabilityOfRecord,
+  type VerificationRecordFacts,
+} from '../src/domain/verification-record-trace.js'
+import type { RequirementAnalysis } from '../src/domain/requirement.js'
 
-const analysis = {
+const analysis: RequirementAnalysis = {
   analysisVersion: 2,
   requirementVersion: 1,
   goal: '门店订单',
   scenarios: ['门店按状态处理订单'],
+  acceptanceCriteria: [],
+  clarifications: [],
   acceptanceItems: [
     { id: 'AC-1', pointIds: ['BP-1'], given: '订单存在', when: '更新', then: '状态变化' },
   ],
-  businessPoints: [{ id: 'BP-1' }],
-} as never
+  createdAt: '2026-01-01T00:00:00.000Z',
+}
 
 const design = [
   {
@@ -22,12 +28,12 @@ const design = [
   },
 ]
 
-function record(reportJson: string, requirementVersion = 1) {
+function record(reportJson: string, requirementVersion = 1): VerificationRecordFacts {
   return {
     requirementVersion,
     candidateSha256: 'cand',
     reportSha256: 'sha',
-    verdict: 'pass' as const,
+    verdict: 'pass',
     reportJson,
   }
 }

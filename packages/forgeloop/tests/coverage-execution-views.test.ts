@@ -6,6 +6,7 @@ import {
 } from '../src/runtime/execution-views.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type { Requirement } from '../src/domain/requirement.js'
+import { Repository } from '../src/records/repository.js'
 
 const page = {
   events: [],
@@ -32,19 +33,35 @@ function requirement(): Requirement {
     reqId: 'req-1',
     project: 'demo',
     status: 'executing',
+    blockedReason: '',
     source: 'test',
     submittedBy: 'owner',
-    createdAt: '2026-01-01T00:00:00.000Z',
     versions: [
       {
         version: 1,
         text: '实现一个改动',
-        at: '2026-01-01T00:00:00.000Z',
+        createdAt: '2026-01-01T00:00:00.000Z',
         revisedBy: 'owner',
         source: 'test',
       },
     ],
-  } as never
+  }
+}
+
+function repositoryOf(overrides: Record<string, unknown> = {}): Repository {
+  const members: Record<string, unknown> = {
+    latestAnalysis: () => null,
+    latestTaskPlan: () => null,
+    planApproval: () => null,
+    taskArtifacts: () => [],
+    ...overrides,
+  }
+  return new Proxy(Repository.prototype, {
+    get: (_target, property) => {
+      if (typeof property !== 'string') return undefined
+      return members[property]
+    },
+  })
 }
 
 function plan(): TaskPlan {
@@ -85,9 +102,14 @@ describe('execution view fallbacks', () => {
       plan: plan(),
       task: { taskId: 'a' },
       run: {
+        requirementId: 'req-1',
+        planVersion: 2,
+        taskId: 'a',
         state: 'delivered',
+        reason: '',
+        executedSeconds: 0,
         updatedAt: '2026-01-01T01:00:00.000Z',
-      } as never,
+      },
       artifact: null,
       page,
       hasDev: true,
@@ -124,13 +146,7 @@ describe('execution view fallbacks', () => {
   })
 
   it('summarizes a requirement without a plan', () => {
-    const repository = {
-      latestAnalysis: () => null,
-      latestTaskPlan: () => null,
-      planApproval: () => null,
-      taskArtifacts: () => [],
-    }
-    const view = sessionRequirementView(repository as never, requirement())
+    const view = sessionRequirementView(repositoryOf(), requirement())
     expect(view).toMatchObject({
       reqId: 'req-1',
       version: 1,
@@ -147,24 +163,15 @@ describe('execution view fallbacks', () => {
   })
 
   it('keeps the failure reason on the session view', () => {
-    const repository = {
-      latestAnalysis: () => null,
-      latestTaskPlan: () => null,
-      planApproval: () => null,
-      taskArtifacts: () => [],
-    }
-    const view = sessionRequirementView(
-      repository as never,
-      {
-        ...(requirement() as object),
-        blockedReason: '产品分析失败（第 2 次）：问题输入必须提供 problem 块',
-      } as never,
-    )
+    const view = sessionRequirementView(repositoryOf(), {
+      ...requirement(),
+      blockedReason: '产品分析失败（第 2 次）：问题输入必须提供 problem 块',
+    })
     expect(view.blockedReason).toContain('产品分析失败')
   })
 
   it('summarizes a requirement with analysis and a plan', () => {
-    const repository = {
+    const repository = repositoryOf({
       latestAnalysis: () => ({
         goal: '实现改动',
         scenarios: ['完成'],
@@ -174,8 +181,8 @@ describe('execution view fallbacks', () => {
       latestTaskPlan: () => plan(),
       planApproval: () => ({ planVersion: 2 }),
       taskArtifacts: () => [{}, {}],
-    }
-    const view = sessionRequirementView(repository as never, requirement())
+    })
+    const view = sessionRequirementView(repository, requirement())
     expect(view).toMatchObject({
       goal: '实现改动',
       scenarios: ['完成'],

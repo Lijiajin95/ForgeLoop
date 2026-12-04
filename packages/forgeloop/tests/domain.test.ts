@@ -5,9 +5,10 @@ import {
   executionOrder,
   parseTaskPlanDraft,
 } from '../src/domain/task-plan.js'
-import { GrantLedger } from '../src/domain/counting.js'
+import { FAILURE_FORMAL_TEST, GrantLedger, type FailureRound } from '../src/domain/counting.js'
 import { ExecutionBudget } from '../src/domain/limits.js'
 import { GrantExhaustedError, MalformedError, RuleViolationError } from '../src/domain/errors.js'
+import { requireValue } from './support/runtime.js'
 
 const context = {
   requirementId: 'req-1',
@@ -62,27 +63,32 @@ describe('task plan rules', () => {
 
   it('rejects unknown dependencies and cycles', () => {
     const missing = planPayload()
-    missing.tasks[1]!.depends_on = ['nope']
+    requireValue(missing.tasks[1]).depends_on = ['nope']
     expect(() => parseTaskPlanDraft(missing, context)).toThrow(/不存在/)
 
     const cyclic = planPayload()
-    cyclic.tasks[0]!.depends_on = ['b']
+    requireValue(cyclic.tasks[0]).depends_on = ['b']
     expect(() => parseTaskPlanDraft(cyclic, context)).toThrow(/环/)
   })
 
   it('rejects absolute or escaping file paths', () => {
     const absolute = planPayload()
-    absolute.tasks[0]!.files = ['/etc/passwd']
+    requireValue(absolute.tasks[0]).files = ['/etc/passwd']
     expect(() => parseTaskPlanDraft(absolute, context)).toThrow(/相对路径/)
 
     const escaping = planPayload()
-    escaping.tasks[0]!.files = ['../outside.ts']
+    requireValue(escaping.tasks[0]).files = ['../outside.ts']
     expect(() => parseTaskPlanDraft(escaping, context)).toThrow(/越出/)
   })
 
   it('rejects a plan that carries its own authorization source', () => {
-    const payload = planPayload()
-    ;(payload.tasks[0] as Record<string, unknown>)['authorization_source'] = 'plan-approval:fake'
+    const base = planPayload()
+    const payload = {
+      tasks: [
+        { ...requireValue(base.tasks[0]), authorization_source: 'plan-approval:fake' },
+        base.tasks[1],
+      ],
+    }
     expect(() => parseTaskPlanDraft(payload, context)).toThrow(MalformedError)
   })
 
@@ -117,9 +123,9 @@ describe('task plan rules', () => {
 })
 
 describe('failure rounds and grants', () => {
-  const round = (id: string) => ({
+  const round = (id: string): FailureRound => ({
     roundId: id,
-    stage: 'formal_test' as const,
+    stage: FAILURE_FORMAL_TEST,
     summary: 'failed',
     occurredAt: 'now',
   })
@@ -169,13 +175,17 @@ describe('execution budget', () => {
     budget.charge(10)
     expect(budget.exhausted).toBe(true)
     expect(budget.canStartAction()).toBe(false)
-    expect(() => budget.charge(-1)).toThrow(RuleViolationError)
+    expect(() => {
+      budget.charge(-1)
+    }).toThrow(RuleViolationError)
     budget.extend(20)
     expect(budget.canStartAction()).toBe(true)
   })
 
   it('rejects an extension that does not exceed consumed time', () => {
     const budget = new ExecutionBudget(10, 8)
-    expect(() => budget.extend(8)).toThrow(/必须大于/)
+    expect(() => {
+      budget.extend(8)
+    }).toThrow(/必须大于/)
   })
 })

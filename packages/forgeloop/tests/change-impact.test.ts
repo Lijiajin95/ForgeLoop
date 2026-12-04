@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { classifySpecChange, parseSpecFields, type AnalysisSpec } from '../src/domain/spec.js'
+import { requireValue } from './support/runtime.js'
 
 const base = () =>
   parseSpecFields({
@@ -47,7 +48,9 @@ function changedAcceptance(): AnalysisSpec {
   const fields = base()
   return {
     ...specOf(fields),
-    acceptance: [{ ...fields.acceptance[0]!, then: '列表只显示已完成的订单并显示共 N 条' }],
+    acceptance: [
+      { ...requireValue(fields.acceptance[0]), then: '列表只显示已完成的订单并显示共 N 条' },
+    ],
   }
 }
 

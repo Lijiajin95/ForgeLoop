@@ -9,10 +9,13 @@ import { Coordinator } from '../src/runtime/coordinator.js'
 import { resolveConfig } from '../src/config.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { recordOf, requireValue, stringFieldOf } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const SESSION = 'session-clarify-per-question'
@@ -83,21 +86,24 @@ interface Harness {
 function makeHarness(responses: readonly string[]): Harness {
   const root = mkdtempSync(join(tmpdir(), 'forgeloop-per-question-'))
   roots.push(root)
-  const harness = { prompts: [], responses: [...responses] } as unknown as Harness
+  const prompts: string[] = []
+  const pendingResponses = [...responses]
   const runner: AgentLike = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      harness.prompts.push(request.prompt)
-      const text = harness.responses.shift()
-      if (text === undefined) throw new Error('测试响应已用尽')
-      return {
-        status: 'completed',
-        text: withPromptRequirementSource(request.prompt, text),
-        sessionId: 'session-product',
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        prompts.push(request.prompt)
+        const text = pendingResponses.shift()
+        if (text === undefined) throw new Error('测试响应已用尽')
+        return {
+          status: 'completed',
+          text: withPromptRequirementSource(request.prompt, text),
+          sessionId: 'session-product',
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   const config = resolveConfig(
@@ -111,9 +117,8 @@ function makeHarness(responses: readonly string[]): Harness {
     },
     root,
   )
-  harness.root = root
-  harness.runtime = new ForgeLoopRuntime({ ctx: {}, config, runner })
-  return harness
+  const runtime = new ForgeLoopRuntime({ ctx: {}, config, runner })
+  return { runtime, prompts, responses: pendingResponses, root }
 }
 
 function submit(
@@ -129,31 +134,48 @@ function submit(
     analyze: false,
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 function human(id: string, text: string) {
   return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
 }
 
-function fakeSession() {
+interface FakeSession {
+  id: string
+  header: { agentPreset: string }
+  events: Array<{ type: string; data: Record<string, unknown> }>
+  append: (type: string, data: Record<string, unknown>) => void
+}
+
+function fakeSession(): FakeSession {
+  const events: Array<{ type: string; data: Record<string, unknown> }> = []
   return {
     id: SESSION,
     header: { agentPreset: 'forgeloop' },
-    events: [] as Array<{ type: string; data: Record<string, unknown> }>,
+    events,
     append(type: string, data: Record<string, unknown>) {
-      this.events.push({ type, data })
+      events.push({ type, data })
     },
   }
 }
 
+function admissionDecisionOf(detail: unknown): unknown {
+  const admission = recordOf(detail)['admission']
+  return typeof admission === 'object' && admission !== null
+    ? recordOf(admission)['decision']
+    : null
+}
+
 function webReplies(runtime: ForgeLoopRuntime) {
   const coordinator = new Coordinator({ runtime, pollSeconds: 1 })
-  const fetch = createScopedBoardFetch(async () => ({
-    runtime,
-    config: runtime.config,
-    coordinator,
-  }))
+  const fetch = createScopedBoardFetch(() =>
+    asyncResult(() => ({
+      runtime,
+      config: runtime.config,
+      coordinator,
+    })),
+  )
   return (body: Record<string, unknown>) =>
     fetch(
       new Request('http://localhost/api/forgeloop/board', {
@@ -447,7 +469,7 @@ describe('per-question clarification binding', () => {
         messages: [human('msg-target', `回答 ${reqId} [Q1-2]：按取消时间筛选`)],
         turn: 2,
       },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      () => asyncResult(() => ({ kind: requireValue('enter'), messages: [] })),
     )
 
     const answers = runtime.repo.clarificationAnswers(reqId)
@@ -476,16 +498,14 @@ describe('per-question clarification binding', () => {
 
     const open = runtime.repo.openClarifications(reqId)
     expect(open.map((q) => q.questionId)).toEqual(['Q1-2', 'Q2-1'])
-    const analysis = runtime.repo.latestAnalysis(reqId)!
+    const analysis = requireValue(runtime.repo.latestAnalysis(reqId))
     expect(analysis.clarifications).toEqual([
       '取消订单是否按取消时间筛选？',
       '取消时间以哪个字段为准？',
     ])
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('awaiting_clarification')
-    const admission = runtime.requirementDetail(reqId).data as {
-      admission: { decision?: string } | null
-    }
-    expect(admission.admission?.decision).not.toBe('admit')
+    const detail = recordOf(runtime.requirementDetail(reqId).data)
+    expect(admissionDecisionOf(detail)).not.toBe('admit')
     runtime.close()
   })
 })

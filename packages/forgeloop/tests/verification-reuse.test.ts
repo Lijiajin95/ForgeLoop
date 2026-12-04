@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { decideVerificationReuse } from '../src/domain/verification-outcome.js'
+import {
+  decideVerificationReuse,
+  type VerificationReuseFacts,
+} from '../src/domain/verification-outcome.js'
+import { requireValue } from './support/runtime.js'
 
 const current = { requirementVersion: 3, candidateSha256: 'cand-abc' }
 
-function facts(overrides: Record<string, unknown> = {}) {
+function facts(overrides: Partial<VerificationReuseFacts> = {}): VerificationReuseFacts {
   return {
     attempts: 1,
     latest: {
-      verdict: 'pass' as const,
+      verdict: 'pass',
       failureKind: '',
       attemptNumber: 1,
       blocking: '',
@@ -18,14 +22,14 @@ function facts(overrides: Record<string, unknown> = {}) {
     current,
     verificationMaterialValid: true,
     business: {
-      verdict: 'pass' as const,
+      verdict: 'pass',
       verificationSha256: 'sha-report',
       materialValid: true,
     },
     maxAttempts: 5,
     retryableKinds: ['environment_error', 'test_error', 'insufficient_evidence'],
     ...overrides,
-  } as Parameters<typeof decideVerificationReuse>[0]
+  }
 }
 
 describe('verification reuse decision', () => {
@@ -57,12 +61,13 @@ describe('verification reuse decision', () => {
 
   it('does not reuse evidence from another requirement version or candidate', () => {
     expect(
-      decideVerificationReuse(facts({ latest: { ...facts().latest!, requirementVersion: 2 } }))
-        .action,
+      decideVerificationReuse(
+        facts({ latest: { ...requireValue(facts().latest), requirementVersion: 2 } }),
+      ).action,
     ).toBe('retry')
     expect(
       decideVerificationReuse(
-        facts({ latest: { ...facts().latest!, candidateSha256: 'cand-old' } }),
+        facts({ latest: { ...requireValue(facts().latest), candidateSha256: 'cand-old' } }),
       ).action,
     ).toBe('retry')
   })

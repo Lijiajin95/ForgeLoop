@@ -24,7 +24,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function stable(value: unknown): unknown {
@@ -37,7 +37,7 @@ function stable(value: unknown): unknown {
       .replaceAll('\\', '/')
   }
   if (Array.isArray(value)) return value.map(stable)
-  if (value && typeof value === 'object') {
+  if (typeof value === 'object' && value !== null) {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, stable(item)]))
   }
   return value

@@ -14,6 +14,8 @@ import {
   type SessionLinkRecord,
   type WorkParentRecord,
 } from '../src/records/session-lineage-store.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 type AnyRecord = Record<string, unknown>
 
@@ -29,7 +31,7 @@ function fakeAgent(id: string): AnyRecord {
     id,
     session: { id, header: { id }, seq: 0, snapshotEvents: () => [] },
     followup: () => undefined,
-    whenIdle: async () => undefined,
+    whenIdle: () => asyncResult(() => undefined),
     cancel: () => undefined,
   }
 }
@@ -42,7 +44,7 @@ function fakeLineage(): SessionLineageStore & { links: Map<string, SessionLinkRe
     links,
     workParent: (workKey: string): WorkParentRecord | null => {
       const parent = parents.get(workKey)
-      return parent
+      return parent !== undefined
         ? { workKey, project: 'demo', parentSessionId: parent, createdAt: '', updatedAt: '' }
         : null
     },
@@ -132,7 +134,7 @@ function host(options: HostOptions = {}) {
   const resumed: AnyRecord[] = []
   const disposed: string[] = []
   let childSeq = 0
-  if (options.liveParent) {
+  if (options.liveParent !== undefined) {
     parents.set(options.liveParent, fakeAgent(options.liveParent))
     sessions.set(options.liveParent, [turnEnd()])
   }
@@ -148,88 +150,95 @@ function host(options: HostOptions = {}) {
   const services: Record<string, unknown> = {
     agents: {
       get: (id: string) => parents.get(id),
-      create: async (spec: AnyRecord) => {
-        creations.push(spec)
-        const id = String(spec['sessionId'])
-        created.push(id)
-        const agent = fakeAgent(id)
-        parents.set(id, agent)
-        return {
-          agent,
-          dispose: async () => {
-            disposed.push(id)
-          },
-        }
-      },
-      resume: async (spec: AnyRecord) => {
-        resumed.push(spec)
-        if (options.parentResume === 'fail') throw new Error('resume failed')
-        const agent = fakeAgent(String(spec['resumeSessionId']))
-        parents.set(String(spec['resumeSessionId']), agent)
-        if (!sessions.has(String(spec['resumeSessionId']))) {
-          sessions.set(String(spec['resumeSessionId']), [turnEnd()])
-        }
-        return {
-          agent,
-          ...(options.parentResume === 'owned'
-            ? { dispose: async () => disposed.push(String(spec['resumeSessionId'])) }
-            : {}),
-        }
-      },
+      create: (spec: AnyRecord) =>
+        asyncResult(() => {
+          creations.push(spec)
+          const id = String(spec['sessionId'])
+          created.push(id)
+          const agent = fakeAgent(id)
+          parents.set(id, agent)
+          return {
+            agent,
+            dispose: () =>
+              asyncResult(() => {
+                disposed.push(id)
+              }),
+          }
+        }),
+      resume: (spec: AnyRecord) =>
+        asyncResult(() => {
+          resumed.push(spec)
+          if (options.parentResume === 'fail') throw new Error('resume failed')
+          const agent = fakeAgent(String(spec['resumeSessionId']))
+          parents.set(String(spec['resumeSessionId']), agent)
+          if (!sessions.has(String(spec['resumeSessionId']))) {
+            sessions.set(String(spec['resumeSessionId']), [turnEnd()])
+          }
+          return {
+            agent,
+            ...(options.parentResume === 'owned'
+              ? { dispose: () => asyncResult(() => disposed.push(String(spec['resumeSessionId']))) }
+              : {}),
+          }
+        }),
     },
     sessionQuery: {
-      observeSession: async (id: string) => {
-        if (!sessions.has(id)) throw new Error('missing session')
-        return {
-          header: { id },
-          events: [...(sessions.get(id) ?? [])],
-          dispose: async () => undefined,
-        }
-      },
+      observeSession: (id: string) =>
+        asyncResult(() => {
+          if (!sessions.has(id)) throw new Error('missing session')
+          return {
+            header: { id },
+            events: [...(sessions.get(id) ?? [])],
+            dispose: () => asyncResult(() => undefined),
+          }
+        }),
     },
     permissionPresets: { set: () => undefined },
     ...(options.withSubagents === false
       ? {}
       : {
           subagents: {
-            startActivation: async (spec: AnyRecord) => {
-              starts.push(spec)
-              const childId = String(spec['childId'])
-              childSeq += 1
-              const events: AnyRecord[] = [promptEvent(firstText(spec['prompt']))]
-              sessions.set(childId, events)
-              const resultPromise = options.activationResult
-                ? options.activationResult(spec, events)
-                : Promise.resolve({
-                    output: [{ type: 'text', text: `child-${childSeq}` }],
-                    stopReason: 'completed',
-                  })
-              void resultPromise.then((result) => {
-                const output = firstText(result.output)
-                emit(childId, textEvent(output))
-                emit(childId, turnEnd(result.stopReason === 'aborted' ? 'aborted' : 'completed'))
-              })
-              return {
-                childId,
-                name: 'agent-1',
-                messageId: `m-${childSeq}`,
-                result: resultPromise,
-                dispose: async () => {
-                  disposed.push(childId)
-                },
-              }
-            },
-            sendMessage: async (_parent: unknown, childId: string, content: AnyRecord[]) => {
-              sends.push({ childId, content })
-              const text = content[0]?.['text']
-              emit(childId, promptEvent(typeof text === 'string' ? text : ''))
-              for (let index = 0; index < (options.sendToolCalls ?? 0); index += 1) {
-                emit(childId, { type: 'tool/call', data: { name: 'bash' } })
-              }
-              emit(childId, textEvent(options.sendResult ?? `followup-${sends.length}`))
-              emit(childId, turnEnd())
-              return 'message-1'
-            },
+            startActivation: (spec: AnyRecord) =>
+              asyncResult(() => {
+                starts.push(spec)
+                const childId = String(spec['childId'])
+                childSeq += 1
+                const events: AnyRecord[] = [promptEvent(firstText(spec['prompt']))]
+                sessions.set(childId, events)
+                const resultPromise = options.activationResult
+                  ? options.activationResult(spec, events)
+                  : Promise.resolve({
+                      output: [{ type: 'text', text: `child-${childSeq}` }],
+                      stopReason: 'completed',
+                    })
+                void resultPromise.then((result) => {
+                  const output = firstText(result.output)
+                  emit(childId, textEvent(output))
+                  emit(childId, turnEnd(result.stopReason === 'aborted' ? 'aborted' : 'completed'))
+                })
+                return {
+                  childId,
+                  name: 'agent-1',
+                  messageId: `m-${childSeq}`,
+                  result: resultPromise,
+                  dispose: () =>
+                    asyncResult(() => {
+                      disposed.push(childId)
+                    }),
+                }
+              }),
+            sendMessage: (_parent: unknown, childId: string, content: AnyRecord[]) =>
+              asyncResult(() => {
+                sends.push({ childId, content })
+                const text = content[0]?.['text']
+                emit(childId, promptEvent(typeof text === 'string' ? text : ''))
+                for (let index = 0; index < (options.sendToolCalls ?? 0); index += 1) {
+                  emit(childId, { type: 'tool/call', data: { name: 'bash' } })
+                }
+                emit(childId, textEvent(options.sendResult ?? `followup-${sends.length}`))
+                emit(childId, turnEnd())
+                return 'message-1'
+              }),
             interrupt: () => undefined,
           },
         }),
@@ -312,12 +321,13 @@ describe('AgentRunner tool-call budget', () => {
   it('fails a turn whose child exceeds the per-turn tool-call budget', async () => {
     const fake = host({
       liveParent: 'session-biz',
-      activationResult: async (_spec, events) => {
-        for (let index = 0; index < 3; index += 1) {
-          events.push({ type: 'tool/call', data: { name: 'bash' } })
-        }
-        return { output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }
-      },
+      activationResult: (_spec, events) =>
+        asyncResult(() => {
+          for (let index = 0; index < 3; index += 1) {
+            events.push({ type: 'tool/call', data: { name: 'bash' } })
+          }
+          return { output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }
+        }),
     })
     const result = await budgetRunner(fake, 2).run(runRequest())
     expect(result.status).toBe('error')
@@ -328,10 +338,11 @@ describe('AgentRunner tool-call budget', () => {
   it('keeps a turn under the budget completed', async () => {
     const fake = host({
       liveParent: 'session-biz',
-      activationResult: async (_spec, events) => {
-        events.push({ type: 'tool/call', data: { name: 'bash' } })
-        return { output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }
-      },
+      activationResult: (_spec, events) =>
+        asyncResult(() => {
+          events.push({ type: 'tool/call', data: { name: 'bash' } })
+          return { output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }
+        }),
     })
     const result = await budgetRunner(fake, 2).run(runRequest())
     expect(result.status).toBe('completed')
@@ -366,7 +377,7 @@ describe('AgentRunner native delegation', () => {
     expect(result.status).toBe('completed')
     expect(result.text).toBe('child-1')
     expect(fake.starts).toHaveLength(1)
-    const spec = fake.starts[0]!
+    const spec = requireValue(fake.starts[0])
     expect(spec['parent']).toMatchObject({ id: 'session-biz' })
     expect(spec['provider']).toBe('spawn')
     expect(spec['delivery']).toBe('caller')
@@ -513,7 +524,7 @@ describe('AgentRunner native delegation', () => {
     const r = runner(fake, lineage)
     const request = runRequest()
     await r.run(request)
-    const first = fake.starts[0]!
+    const first = requireValue(fake.starts[0])
     await r.run({ ...request, transcriptPath: join(root, 'sessions', 'recovered.jsonl') })
     expect(fake.starts).toHaveLength(1)
     expect(fake.starts[0]?.['childId']).toBe(first['childId'])
@@ -528,13 +539,14 @@ describe('AgentRunner native delegation', () => {
     expect(first.status).toBe('completed')
     const childId = String(fake.starts[0]?.['childId'])
     const promptText = firstText(fake.starts[0]?.['prompt'])
-    ;(fake.services['sessionQuery'] as { observeSession: unknown }).observeSession = async (
-      id: string,
-    ) => ({
-      header: { id },
-      events: [],
-      dispose: async () => undefined,
-    })
+    fake.services['sessionQuery'] = {
+      observeSession: (id: string) =>
+        asyncResult(() => ({
+          header: { id },
+          events: [],
+          dispose: () => asyncResult(() => undefined),
+        })),
+    }
     const home = mkdtempSync(join(tmpdir(), 'forgeloop-cold-home-'))
     const dir = join(home, 'sessions', '--cold--', childId)
     mkdirSync(dir, { recursive: true })

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { executeVerificationControls } from '../src/runtime/verification-controls.js'
 import type { ControlCommandRun } from '../src/runtime/verification-controls.js'
 import type { VerificationControlSpec } from '../src/domain/verification-controls.js'
+import { asyncResult } from './support/runtime.js'
 
 const PATCH = [
   'diff --git a/business.txt b/business.txt',
@@ -30,44 +31,51 @@ function git(cwd: string, args: readonly string[]): string {
 }
 
 /** 候选仓库：`recordsRoot` 默认落在项目内的 `.forgeloop/`，对照目录也就在候选里。 */
-async function candidate(): Promise<{ root: string; ws: string }> {
-  const root = mkdtempSync(join(tmpdir(), 'forgeloop-controls-inrepo-'))
-  roots.push(root)
-  const ws = join(root, 'workspace')
-  mkdirSync(join(ws, 'verification', 'controls'), { recursive: true })
-  writeFileSync(join(ws, 'business.txt'), 'ok\n', 'utf8')
-  writeFileSync(join(ws, 'verification', 'controls', 'fault.patch'), PATCH, 'utf8')
-  await git(ws, ['init', '-q'])
-  await git(ws, ['add', '-A'])
-  await git(ws, ['-c', 'user.email=a@b.c', '-c', 'user.name=x', 'commit', '-qm', 'base'])
-  return { root, ws }
+function candidate(): Promise<{ root: string; ws: string }> {
+  return asyncResult(() => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-controls-inrepo-'))
+    roots.push(root)
+    const ws = join(root, 'workspace')
+    mkdirSync(join(ws, 'verification', 'controls'), { recursive: true })
+    writeFileSync(join(ws, 'business.txt'), 'ok\n', 'utf8')
+    writeFileSync(join(ws, 'verification', 'controls', 'fault.patch'), PATCH, 'utf8')
+    git(ws, ['init', '-q'])
+    git(ws, ['add', '-A'])
+    git(ws, ['-c', 'user.email=a@b.c', '-c', 'user.name=x', 'commit', '-qm', 'base'])
+    return { root, ws }
+  })
 }
 
-async function runControl(input: {
+function runControl(input: {
   root: string
   ws: string
   dir: string
   run?: (cwd: string) => ControlCommandRun
   controls?: readonly VerificationControlSpec[]
 }): Promise<Awaited<ReturnType<typeof executeVerificationControls>>> {
-  return executeVerificationControls({
-    workspace: input.ws,
-    dir: input.dir,
-    commands: [{ label: 'check', argv: ['node', 'check.js'] }],
-    controls: input.controls ?? [CONTROL],
-    run: async ({ cwd }) =>
-      input.run?.(cwd) ?? {
-        exitCode: readFileSync(join(cwd, 'business.txt'), 'utf8').trim() === 'broken' ? 1 : 0,
-        timedOut: false,
-        aborted: false,
-        durationMs: 1,
-        output:
-          readFileSync(join(cwd, 'business.txt'), 'utf8').trim() === 'broken'
-            ? 'target rule broken'
-            : 'still ok',
-        logPath: join(input.root, 'control.log'),
-        logSha256: 'sha',
-      },
+  return asyncResult(() => {
+    return executeVerificationControls({
+      workspace: input.ws,
+      dir: input.dir,
+      commands: [{ label: 'check', argv: ['node', 'check.js'] }],
+      controls: input.controls ?? [CONTROL],
+      run: ({ cwd }) =>
+        asyncResult(
+          () =>
+            input.run?.(cwd) ?? {
+              exitCode: readFileSync(join(cwd, 'business.txt'), 'utf8').trim() === 'broken' ? 1 : 0,
+              timedOut: false,
+              aborted: false,
+              durationMs: 1,
+              output:
+                readFileSync(join(cwd, 'business.txt'), 'utf8').trim() === 'broken'
+                  ? 'target rule broken'
+                  : 'still ok',
+              logPath: join(input.root, 'control.log'),
+              logSha256: 'sha',
+            },
+        ),
+    })
   })
 }
 
@@ -85,23 +93,25 @@ describe('sensitivity controls inside the candidate repository', () => {
       expect(existsSync(join(controlDir, '.forgeloop'))).toBe(false)
       // 原候选必须保持原样。
       expect(readFileSync(join(ws, 'business.txt'), 'utf8')).toBe('ok\n')
-      expect(await git(ws, ['status', '--porcelain'])).toBe('')
+      expect(git(ws, ['status', '--porcelain'])).toBe('')
     } finally {
-      for (const item of roots.splice(0)) rmSync(item, { recursive: true, force: true })
+      for (const item of roots.splice(0))
+        rmSync(item, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
   it('still works outside the candidate and leaves the candidate untouched', async () => {
     const { root, ws } = await candidate()
     try {
-      const before = await git(ws, ['status', '--porcelain'])
+      const before = git(ws, ['status', '--porcelain'])
       const outcome = await runControl({ root, ws, dir: join(root, 'attempt') })
       expect(outcome.issues).toEqual([])
       expect(outcome.results[0]).toMatchObject({ applied: true })
       expect(readFileSync(join(ws, 'business.txt'), 'utf8')).toBe('ok\n')
-      expect(await git(ws, ['status', '--porcelain'])).toBe(before)
+      expect(git(ws, ['status', '--porcelain'])).toBe(before)
     } finally {
-      for (const item of roots.splice(0)) rmSync(item, { recursive: true, force: true })
+      for (const item of roots.splice(0))
+        rmSync(item, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
@@ -126,7 +136,8 @@ describe('sensitivity controls inside the candidate repository', () => {
       expect(outcome.results[0]).toMatchObject({ applied: false })
       expect(readFileSync(join(ws, 'business.txt'), 'utf8')).toBe('ok\n')
     } finally {
-      for (const item of roots.splice(0)) rmSync(item, { recursive: true, force: true })
+      for (const item of roots.splice(0))
+        rmSync(item, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

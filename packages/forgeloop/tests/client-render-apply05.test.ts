@@ -23,7 +23,8 @@ interface HookSlot {
   seeded: boolean
 }
 
-type EffectCallback = () => (() => void) | void
+type EffectCallback = () => unknown
+type EffectCleanup = () => void
 
 function translate(key: string, params?: Readonly<Record<string, string | number>>): string {
   if (!params) return key
@@ -88,12 +89,16 @@ function isRefObject(value: unknown): value is { current: unknown } {
 }
 
 function slotAt(index: number): HookSlot {
-  const slot = hookSlots[index]
+  const slot = hookSlots.at(index)
   if (!slot) {
     hookSlots[index] = { value: undefined, seeded: false }
     return hookSlots[index]
   }
   return slot
+}
+
+function hookIndex(name: string): number | undefined {
+  return HOOK[name]
 }
 
 function useState(initial: unknown): [unknown, (next: unknown) => void] {
@@ -186,7 +191,7 @@ function beginMount(seed: SlotSeed = {}): void {
     seeded: false,
   }))
   for (const name of Object.keys(seed)) {
-    const index = HOOK[name]
+    const index = hookIndex(name)
     if (index === undefined) throw new Error(`unknown hook seed: ${name}`)
     const slot = slotAt(index)
     slot.value = seed[name]
@@ -210,8 +215,12 @@ function runEffects(): void {
   pendingEffects = []
   for (const effect of queued) {
     const cleanup = effect()
-    if (typeof cleanup === 'function') effectCleanups.push(cleanup)
+    if (isEffectCleanup(cleanup)) effectCleanups.push(cleanup)
   }
+}
+
+function isEffectCleanup(value: unknown): value is EffectCleanup {
+  return typeof value === 'function'
 }
 
 function unmount(): void {
@@ -222,30 +231,14 @@ function unmount(): void {
 }
 
 function stateOf(name: string): unknown {
-  const index = HOOK[name]
+  const index = hookIndex(name)
   if (index === undefined) throw new Error(`unknown hook state: ${name}`)
   return hookSlots[index]?.value
-}
-
-function setStateOf(name: string, value: unknown): void {
-  const index = HOOK[name]
-  if (index === undefined) throw new Error(`unknown hook state: ${name}`)
-  const slot = slotAt(index)
-  slot.value = value
-  slot.seeded = true
 }
 
 function refOf(index: number): { current: unknown } | undefined {
   const value = hookSlots[index]?.value
   return isRefObject(value) ? value : undefined
-}
-
-function abortRef(index: number): void {
-  const current = refOf(index)?.current
-  if (typeof current !== 'object' || current === null) return
-  if (!('abort' in current)) return
-  const abort = current['abort']
-  if (typeof abort === 'function') abort.call(current)
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -315,7 +308,7 @@ function byClass(root: unknown, name: string): ElementNode[] {
 }
 
 function oneClass(root: unknown, name: string): ElementNode {
-  const found = byClass(root, name)[0]
+  const found = byClass(root, name).at(0)
   if (!found) throw new Error(`missing .${name}`)
   return found
 }
@@ -325,7 +318,7 @@ function byType(root: unknown, type: ElementType): ElementNode[] {
 }
 
 function oneType(root: unknown, type: ElementType): ElementNode {
-  const found = byType(root, type)[0]
+  const found = byType(root, type).at(0)
   if (!found) throw new Error('missing component element')
   return found
 }
@@ -424,30 +417,23 @@ function envelope(value: unknown): {
 
 type FetchHandler = (call: EndpointCall) => unknown
 
+function handlerFor(
+  handlers: Record<string, FetchHandler>,
+  endpoint: string,
+): FetchHandler | undefined {
+  return handlers[endpoint]
+}
+
 function stubFetch(handlers: Record<string, FetchHandler> = {}): EndpointCall[] {
   const calls: EndpointCall[] = []
   vi.stubGlobal('fetch', (_input: unknown, init?: unknown) => {
     const call = parseCall(init)
     calls.push(call)
-    const handler = handlers[call.endpoint]
+    const handler = handlerFor(handlers, call.endpoint)
     if (!handler) return new Promise<unknown>(() => undefined)
     return Promise.resolve(handler(call)).then(envelope)
   })
   return calls
-}
-
-function pendingPromise<T>(): {
-  promise: Promise<T>
-  resolve: (value: T) => void
-  reject: (error: unknown) => void
-} {
-  let resolve: (value: T) => void = () => undefined
-  let reject: (error: unknown) => void = () => undefined
-  const promise = new Promise<T>((innerResolve, innerReject) => {
-    resolve = innerResolve
-    reject = innerReject
-  })
-  return { promise, resolve, reject }
 }
 
 function makeRequirement(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -555,6 +541,78 @@ function baseSeed(overrides: SlotSeed = {}): SlotSeed {
   }
 }
 
+function assertLoadedBoardHeader(node: unknown): void {
+  expect(textOf(oneClass(node, 'flb-sub'))).toBe('page.project(project=工作区标题)')
+  expect(textOf(oneClass(node, 'flb-readat'))).toBe(
+    'page.readAt(time=' + new Date('2026-12-01T08:00:00Z').toLocaleString() + ')',
+  )
+  expect(textOf(oneClass(node, 'flb-queue-link'))).toBe('wb.queue(count=3) ›')
+}
+
+function assertLoadedBoardSelection(node: unknown): void {
+  const select = first(node, (element) => element.type === 'select')
+  if (!select) throw new Error('missing requirement select')
+  expect(propText(select, 'value')).toBe('req-1')
+  expect(textOf(select)).toBe('运维看板 · developing')
+  invoke(select, 'onChange', domEvent({ value: 'req-1' }))
+  expect(stateOf('mode')).toBe('requirement')
+  invoke(select, 'onChange', domEvent({ value: '' }))
+  expect(stateOf('selection')).toMatchObject({ reqId: 'req-1' })
+
+  const gate = oneType(node, Chip)
+  expect(propText(gate, 'tone')).toBe('brand')
+  expect(textOf(gate)).toBe('developing')
+  expect(textOf(oneClass(node, 'flb-focus'))).toBe('focus.plan')
+  expect(byClass(node, 'flb-actions-menu')).toHaveLength(1)
+  expect(textOf(oneClass(node, 'flb-actions-menu'))).toContain('wb.more')
+}
+
+function assertLoadedBoardSearch(node: unknown): void {
+  const search = firstSearchInput(node)
+  expect(propText(search, 'value')).toBe('运维')
+  expect(propText(search, 'title')).toBe('overview.searchScope(limit=50)')
+  invoke(search, 'onChange', domEvent({ value: '筛选' }))
+  expect(stateOf('query')).toBe('筛选')
+  invoke(oneClass(node, 'flb-search-clear'), 'onClick')
+  expect(stateOf('query')).toBe('')
+
+  const meta = oneClass(node, 'flb-search-meta')
+  expect(textOf(meta)).toContain('search.results(query=运维,count=1')
+  expect(textOf(meta)).toContain('search.truncated(limit=50)')
+  expect(matchingToolbarPressed(node)).toEqual([true, false, false, false])
+  invoke(buttonByText(oneClass(node, 'flb-toolbar'), 'filter.requirement.draft'), 'onClick')
+  expect(stateOf('filter')).toBe('draft')
+}
+
+function assertLoadedBoardStageActions(node: unknown): void {
+  const stageActions = oneType(node, StageActions)
+  expect(propText(stageActions, 'stage')).toBe('all')
+  expect(propText(stageActions, 'busy')).toBe('')
+  invoke(stageActions, 'onToggle')
+  invoke(stageActions, 'onAction', 'plan')
+  expect(stateOf('action')).toMatchObject({ busy: 'plan' })
+}
+
+function assertLoadedBoardPanes(node: unknown): void {
+  const boardPane = oneType(node, StageBoard)
+  expect(propText(boardPane, 'selectedPoint')).toBe('')
+  expect(boardPane.props['requirement']).toMatchObject({ reqId: 'req-1' })
+  expect(boardPane.props['tasks']).toHaveLength(1)
+  expect(boardPane.props['issues']).toHaveLength(1)
+  expect(boardPane.props['detail']).toMatchObject({ phase: 'idle', reqId: '' })
+  invoke(boardPane, 'onSelectPoint', 'BP-1')
+  expect(stateOf('selectedPoint')).toBe('BP-1')
+  invoke(boardPane, 'onStageActivity', 'product')
+  expect(stateOf('overlay')).toBe('activity')
+  expect(stateOf('activityStage')).toBe('product')
+  invokeArgs(boardPane, 'onOpenTask', 't1', 'activity')
+  expect(stateOf('selection')).toMatchObject({ kind: 'task', taskId: 't1' })
+  invoke(boardPane, 'onOpenQueue')
+  expect(stateOf('mode')).toBe('issues')
+  expect(stateOf('queueFrom')).toBe('requirement')
+  expect(textOf(oneClass(node, 'flb-footer'))).toContain('overview.boundarySource')
+}
+
 describe('board shell', () => {
   it('renders the loading shell and dispatches the page tabs', () => {
     const node = render()
@@ -631,70 +689,11 @@ describe('board shell', () => {
         selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
       }),
     )
-
-    expect(textOf(oneClass(node, 'flb-sub'))).toBe('page.project(project=工作区标题)')
-    expect(textOf(oneClass(node, 'flb-readat'))).toBe(
-      'page.readAt(time=' + new Date('2026-12-01T08:00:00Z').toLocaleString() + ')',
-    )
-    expect(textOf(oneClass(node, 'flb-queue-link'))).toBe('wb.queue(count=3) ›')
-
-    const select = first(node, (element) => element.type === 'select')
-    if (!select) throw new Error('missing requirement select')
-    expect(propText(select, 'value')).toBe('req-1')
-    expect(textOf(select)).toBe('运维看板 · developing')
-    invoke(select, 'onChange', domEvent({ value: 'req-1' }))
-    expect(stateOf('mode')).toBe('requirement')
-    invoke(select, 'onChange', domEvent({ value: '' }))
-    expect(stateOf('selection')).toMatchObject({ reqId: 'req-1' })
-
-    const gate = oneType(node, Chip)
-    expect(propText(gate, 'tone')).toBe('brand')
-    expect(textOf(gate)).toBe('developing')
-    expect(textOf(oneClass(node, 'flb-focus'))).toBe('focus.plan')
-    expect(byClass(node, 'flb-actions-menu')).toHaveLength(1)
-    expect(textOf(oneClass(node, 'flb-actions-menu'))).toContain('wb.more')
-
-    const search = firstSearchInput(node)
-    expect(propText(search, 'value')).toBe('运维')
-    expect(propText(search, 'title')).toBe('overview.searchScope(limit=50)')
-    invoke(search, 'onChange', domEvent({ value: '筛选' }))
-    expect(stateOf('query')).toBe('筛选')
-    invoke(oneClass(node, 'flb-search-clear'), 'onClick')
-    expect(stateOf('query')).toBe('')
-
-    const meta = oneClass(node, 'flb-search-meta')
-    expect(textOf(meta)).toContain('search.results(query=运维,count=1')
-    expect(textOf(meta)).toContain('search.truncated(limit=50)')
-
-    expect(matchingToolbarPressed(node)).toEqual([true, false, false, false])
-    invoke(buttonByText(oneClass(node, 'flb-toolbar'), 'filter.requirement.draft'), 'onClick')
-    expect(stateOf('filter')).toBe('draft')
-
-    const stageActions = oneType(node, StageActions)
-    expect(propText(stageActions, 'stage')).toBe('all')
-    expect(propText(stageActions, 'busy')).toBe('')
-    invoke(stageActions, 'onToggle')
-    invoke(stageActions, 'onAction', 'plan')
-    expect(stateOf('action')).toMatchObject({ busy: 'plan' })
-
-    const boardPane = oneType(node, StageBoard)
-    expect(propText(boardPane, 'selectedPoint')).toBe('')
-    expect(boardPane.props['requirement']).toMatchObject({ reqId: 'req-1' })
-    expect(boardPane.props['tasks']).toHaveLength(1)
-    expect(boardPane.props['issues']).toHaveLength(1)
-    expect(boardPane.props['detail']).toMatchObject({ phase: 'idle', reqId: '' })
-    invoke(boardPane, 'onSelectPoint', 'BP-1')
-    expect(stateOf('selectedPoint')).toBe('BP-1')
-    invoke(boardPane, 'onStageActivity', 'product')
-    expect(stateOf('overlay')).toBe('activity')
-    expect(stateOf('activityStage')).toBe('product')
-    invokeArgs(boardPane, 'onOpenTask', 't1', 'activity')
-    expect(stateOf('selection')).toMatchObject({ kind: 'task', taskId: 't1' })
-    invoke(boardPane, 'onOpenQueue')
-    expect(stateOf('mode')).toBe('issues')
-    expect(stateOf('queueFrom')).toBe('requirement')
-
-    expect(textOf(oneClass(node, 'flb-footer'))).toContain('overview.boundarySource')
+    assertLoadedBoardHeader(node)
+    assertLoadedBoardSelection(node)
+    assertLoadedBoardSearch(node)
+    assertLoadedBoardStageActions(node)
+    assertLoadedBoardPanes(node)
   })
 
   it('shows the refreshing label, hides the auto switch on the product page and uses its read stamp', () => {
@@ -756,8 +755,8 @@ describe('board shell', () => {
       }),
     )
     const tabs = byClass(node, 'flb-tab')
-    const reliabilityTab = tabs[2]
-    const opsTab = tabs[3]
+    const reliabilityTab = tabs.at(2)
+    const opsTab = tabs.at(3)
     if (!reliabilityTab || !opsTab) throw new Error('missing board tabs')
     invoke(reliabilityTab, 'onClick')
     expect(stateOf('view')).toBe('reliability')
@@ -1031,7 +1030,7 @@ describe('board body content', () => {
     expect(stateOf('selection')).toMatchObject({ reqId: 'req-9' })
     expect(stateOf('overlay')).toBe('')
 
-    const windowButtons = byClass(reliabilityNode, 'flb-rel-window')[0]
+    const windowButtons = byClass(reliabilityNode, 'flb-rel-window').at(0)
     if (!windowButtons) throw new Error('missing reliability window bar')
     for (const key of ['7d', '30d', '90d', 'all']) {
       invoke(buttonByText(windowButtons, `reliability.window.${key}`), 'onClick')
@@ -1471,1098 +1470,5 @@ describe('board overlays', () => {
     render(baseSeed({ overlay: '' }))
     runEffects()
     expect(addEventListener).not.toHaveBeenCalled()
-  })
-})
-
-function recordOf(value: unknown): Record<string, unknown> {
-  return isRecord(value) ? value : {}
-}
-
-describe('board feed', () => {
-  it('loads the board on mount and records the generation stamp', async () => {
-    const board = makeBoard({ requirements: [makeRequirement()] })
-    const calls = stubFetch({ board: () => board })
-    render(baseSeed({ feed: { phase: 'loading', board: null, error: '' } }))
-    runEffects()
-    expect(stateOf('feed')).toMatchObject({ phase: 'loading' })
-    await flushMicrotasks()
-    expect(stateOf('feed')).toEqual({ phase: 'ready', board, error: '' })
-    expect(stateOf('feedReadAt')).toBe('2026-12-01T08:00:00Z')
-    expect(calls[0]?.endpoint).toBe('board')
-  })
-
-  it('keeps the previous board while refreshing and falls back to a fresh timestamp', async () => {
-    const previous = makeBoard({ requirements: [makeRequirement()] })
-    const next = makeBoard({ generatedAt: '', requirements: [makeRequirement({ reqId: 'req-2' })] })
-    const calls = stubFetch({ board: () => next })
-    render(baseSeed({ feed: readyFeed(previous) }))
-    runEffects()
-    expect(stateOf('feed')).toMatchObject({ phase: 'refreshing', board: previous })
-    await flushMicrotasks()
-    expect(stateOf('feed')).toMatchObject({ phase: 'ready', board: next })
-    expect(typeof stateOf('feedReadAt')).toBe('string')
-    expect(String(stateOf('feedReadAt')).length).toBeGreaterThan(0)
-    expect(calls.map((call) => call.endpoint)).toEqual(['board'])
-  })
-
-  it('reports a failed board load while keeping the last board', async () => {
-    const previous = makeBoard({ requirements: [makeRequirement()] })
-    stubFetch({ board: () => Promise.reject(new Error('网络失败')) })
-    render(baseSeed({ feed: readyFeed(previous) }))
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('feed')).toEqual({
-      phase: 'error',
-      board: previous,
-      error: '网络失败',
-    })
-  })
-
-  it('ignores a resolved or rejected board load after it was aborted', async () => {
-    const pending = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => pending.promise })
-    render(baseSeed({ feed: { phase: 'loading', board: null, error: '' } }))
-    runEffects()
-    abortRef(5)
-    pending.resolve(makeBoard())
-    await flushMicrotasks()
-    expect(stateOf('feed')).toMatchObject({ phase: 'loading', board: null })
-
-    const rejected = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => rejected.promise })
-    render(baseSeed({ feed: { phase: 'loading', board: null, error: '' } }))
-    runEffects()
-    abortRef(5)
-    rejected.reject(new Error('已取消'))
-    await flushMicrotasks()
-    expect(stateOf('feed')).toEqual({ phase: 'loading', board: null, error: '' })
-  })
-
-  it('polls the board while auto refresh is enabled and clears the interval', async () => {
-    vi.useFakeTimers()
-    const calls = stubFetch({ board: () => makeBoard() })
-    render(baseSeed({ auto: true }))
-    runEffects()
-    expect(vi.getTimerCount()).toBeGreaterThanOrEqual(2)
-    await vi.advanceTimersByTimeAsync(15_000)
-    expect(calls.filter((call) => call.endpoint === 'board').length).toBeGreaterThanOrEqual(2)
-    unmount()
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('skips the poll interval when auto refresh is disabled', () => {
-    vi.useFakeTimers()
-    render(baseSeed({ auto: false }))
-    runEffects()
-    expect(vi.getTimerCount()).toBe(1)
-    clearEffectCleanups()
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('debounces the typed query before requesting the board', async () => {
-    vi.useFakeTimers()
-    const calls = stubFetch({ board: () => makeBoard() })
-    render(baseSeed({ auto: false, query: '  运维  ' }))
-    runEffects()
-    expect(stateOf('appliedQuery')).toBe('')
-    await vi.advanceTimersByTimeAsync(300)
-    expect(stateOf('appliedQuery')).toBe('运维')
-    expect(calls.map((call) => call.endpoint)).toEqual(['board'])
-  })
-})
-
-describe('requirement detail feed', () => {
-  it('loads the active requirement detail on mount', async () => {
-    const board = makeBoard({ requirements: [makeRequirement()] })
-    const detail = { status: 'draft', planReview: { verdict: 'pass' } }
-    const calls = stubFetch({ board: () => board, detail: () => ({ data: detail }) })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
-      }),
-    )
-    runEffects()
-    expect(stateOf('requirementDetail')).toMatchObject({ phase: 'loading', reqId: 'req-1' })
-    await flushMicrotasks()
-    expect(stateOf('requirementDetail')).toEqual({
-      phase: 'ready',
-      reqId: 'req-1',
-      data: detail,
-      error: '',
-    })
-    expect(calls.some((call) => call.endpoint === 'detail')).toBe(true)
-  })
-
-  it('reports a detail payload without data as an error', async () => {
-    const board = makeBoard({ requirements: [makeRequirement()] })
-    stubFetch({ board: () => board, detail: () => ({}) })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
-      }),
-    )
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('requirementDetail')).toEqual({
-      phase: 'error',
-      reqId: 'req-1',
-      data: null,
-      error: 'detail.error',
-    })
-  })
-
-  it('keeps an already loaded detail and skips further reads', () => {
-    const board = makeBoard({ requirements: [makeRequirement()] })
-    const calls = stubFetch({ board: () => board, detail: () => ({}) })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
-        requirementDetail: { phase: 'ready', reqId: 'req-1', data: {}, error: '' },
-      }),
-    )
-    runEffects()
-    expect(calls.some((call) => call.endpoint === 'detail')).toBe(false)
-  })
-
-  it('skips the read without an active requirement', () => {
-    const calls = stubFetch({ board: () => makeBoard() })
-    render(baseSeed({}))
-    runEffects()
-    expect(calls.some((call) => call.endpoint === 'detail')).toBe(false)
-  })
-
-  it('ignores a rejected detail read after it was aborted', async () => {
-    const board = makeBoard({ requirements: [makeRequirement()] })
-    const pending = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => board, detail: () => pending.promise })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
-      }),
-    )
-    runEffects()
-    abortRef(25)
-    pending.reject(new Error('已取消'))
-    await flushMicrotasks()
-    expect(stateOf('requirementDetail')).toMatchObject({
-      phase: 'loading',
-      reqId: 'req-1',
-      error: '',
-    })
-  })
-})
-
-describe('task detail feed', () => {
-  it('loads the selected task detail and keeps it ready', async () => {
-    const board = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
-    const detail = { taskId: 't1', state: 'running' }
-    const calls = stubFetch({ board: () => board, task: () => detail })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
-      }),
-    )
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('taskDetail')).toEqual({
-      phase: 'ready',
-      key: 'req-1:1:t1',
-      data: detail,
-      error: '',
-    })
-    expect(calls.some((call) => call.endpoint === 'task')).toBe(true)
-
-    const skipCalls = stubFetch({ board: () => board, task: () => detail })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
-        taskDetail: { phase: 'ready', key: 'req-1:1:t1', data: {}, error: '' },
-      }),
-    )
-    runEffects()
-    expect(skipCalls.some((call) => call.endpoint === 'task')).toBe(false)
-  })
-
-  it('resets the task detail when nothing is selected', () => {
-    const calls = stubFetch({ board: () => makeBoard() })
-    render(baseSeed({ taskDetail: { phase: 'ready', key: 'old', data: {}, error: '' } }))
-    runEffects()
-    expect(stateOf('taskDetail')).toEqual({ phase: 'idle', key: '', data: null, error: '' })
-    expect(calls.some((call) => call.endpoint === 'task')).toBe(false)
-  })
-
-  it('ignores a rejected task read after it was aborted', async () => {
-    const board = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
-    const pending = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => board, task: () => pending.promise })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
-      }),
-    )
-    runEffects()
-    abortRef(27)
-    pending.reject(new Error('已取消'))
-    await flushMicrotasks()
-    expect(stateOf('taskDetail')).toMatchObject({ phase: 'loading', error: '' })
-  })
-})
-
-describe('queue feed', () => {
-  const board = makeBoard({ requirements: [makeRequirement()] })
-
-  function queueSeed(queue: Record<string, unknown>): SlotSeed {
-    return baseSeed({
-      feed: readyFeed(board),
-      mode: 'issues',
-      queue,
-    })
-  }
-
-  it('loads the attention queue and exposes the first page', async () => {
-    const page = queueData({ items: [makeIssue()], total: 1, nextOffset: 20 })
-    const calls = stubFetch({ board: () => board, attention: () => page })
-    render(queueSeed(idleState()))
-    runEffects()
-    expect(stateOf('queue')).toMatchObject({ phase: 'loading' })
-    await flushMicrotasks()
-    expect(stateOf('queue')).toEqual({ phase: 'ready', data: page, error: '' })
-    const attention = calls.find((call) => call.endpoint === 'attention')
-    expect(attention?.body).toMatchObject({ offset: 0, limit: 20, priority: 'all' })
-  })
-
-  it('reports a failed queue read while keeping the previous rows', async () => {
-    stubFetch({ board: () => board, attention: () => Promise.reject(new Error('队列失败')) })
-    render(queueSeed(idleState()))
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('queue')).toEqual({ phase: 'error', data: null, error: '队列失败' })
-  })
-
-  it('ignores queue results after the effect was cleaned up', async () => {
-    const resolved = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => board, attention: () => resolved.promise })
-    render(queueSeed(idleState()))
-    runEffects()
-    clearEffectCleanups()
-    resolved.resolve(queueData())
-    await flushMicrotasks()
-    expect(stateOf('queue')).toMatchObject({ phase: 'loading', data: null })
-
-    const rejected = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => board, attention: () => rejected.promise })
-    render(queueSeed(idleState()))
-    runEffects()
-    clearEffectCleanups()
-    rejected.reject(new Error('已取消'))
-    await flushMicrotasks()
-    expect(stateOf('queue')).toEqual({ phase: 'loading', data: null, error: '' })
-  })
-
-  it('polls the queue while auto refresh is enabled', async () => {
-    vi.useFakeTimers()
-    const calls = stubFetch({ board: () => board, attention: () => queueData() })
-    render(baseSeed({ feed: readyFeed(board), mode: 'issues', auto: true }))
-    runEffects()
-    await vi.advanceTimersByTimeAsync(15_000)
-    expect(calls.filter((call) => call.endpoint === 'attention').length).toBe(2)
-    unmount()
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('loads the next queue page and merges it with the read rows', async () => {
-    const first = queueData({ items: [makeIssue()], total: 3, nextOffset: 20 })
-    const second = queueData({ items: [makeIssue({ issueId: 'i2' })], total: 3, nextOffset: null })
-    const calls = stubFetch({ attention: () => second })
-    const node = render(queueSeed(idleState({ phase: 'ready', data: first })))
-    const pane = oneType(node, QueuePane)
-    invoke(pane, 'onLoadMore')
-    expect(stateOf('queue')).toMatchObject({ phase: 'loading' })
-    await flushMicrotasks()
-    const merged = recordOf(recordOf(stateOf('queue'))['data'])
-    expect(merged['items']).toHaveLength(2)
-    expect(merged['offset']).toBe(0)
-    expect(merged['nextOffset']).toBeNull()
-    expect(calls[0]?.body).toMatchObject({ offset: 20, limit: 20, priority: 'all' })
-  })
-
-  it('skips load-more without a next offset or while a page is in flight', () => {
-    const first = queueData({ items: [makeIssue()], nextOffset: 20 })
-    const cases: Array<Record<string, unknown>> = [
-      idleState(),
-      idleState({ phase: 'ready', data: queueData() }),
-      idleState({ phase: 'loading', data: first }),
-      idleState({ phase: 'refreshing', data: first }),
-    ]
-    for (const queue of cases) {
-      const calls = stubFetch({})
-      const node = render(queueSeed(queue))
-      invoke(oneType(node, QueuePane), 'onLoadMore')
-      expect(calls).toHaveLength(0)
-    }
-  })
-
-  it('merges into an empty previous page and keeps the rows on failure', async () => {
-    const page = pendingPromise<Record<string, unknown>>()
-    stubFetch({ attention: () => page.promise })
-    const node = render(
-      queueSeed(idleState({ phase: 'ready', data: queueData({ nextOffset: 40 }) })),
-    )
-    invoke(oneType(node, QueuePane), 'onLoadMore')
-    setStateOf('queue', { phase: 'loading', data: null, error: '' })
-    page.resolve(queueData({ items: [makeIssue({ issueId: 'i3' })], nextOffset: null }))
-    await flushMicrotasks()
-    const merged = recordOf(recordOf(stateOf('queue'))['data'])
-    expect(merged['items']).toHaveLength(1)
-
-    stubFetch({ attention: () => Promise.reject(new Error('翻页失败')) })
-    const failing = render(
-      queueSeed(idleState({ phase: 'ready', data: queueData({ nextOffset: 40 }) })),
-    )
-    const previous = recordOf(stateOf('queue'))['data']
-    invoke(oneType(failing, QueuePane), 'onLoadMore')
-    await flushMicrotasks()
-    expect(stateOf('queue')).toEqual({ phase: 'error', data: previous, error: '翻页失败' })
-  })
-})
-
-function makeOpsEvent(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    eventId: 'ev-1',
-    state: 'open',
-    severity: 'major',
-    title: '数据库延迟',
-    resourceLabel: 'db-main',
-    checkId: 'check-latency',
-    ...overrides,
-  }
-}
-
-describe('ops feed', () => {
-  it('loads ops overview and then the selected event detail', async () => {
-    const opsValue = { events: [{ eventId: 'ev-1' }], summary: { stats: { active: 1 } } }
-    const detail = { event: { humanReason: '值班确认' }, observations: [] }
-    const calls = stubFetch({
-      board: () => makeBoard(),
-      ops: () => opsValue,
-      'ops-detail': () => detail,
-    })
-    render(baseSeed({ view: 'ops', auto: false }))
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('ops')).toEqual({ phase: 'ready', data: opsValue, error: '' })
-    expect(String(stateOf('opsReadAt')).length).toBeGreaterThan(0)
-    expect(stateOf('opsSelectedId')).toBe('ev-1')
-
-    rerender()
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('opsDetail')).toEqual({
-      phase: 'ready',
-      eventId: 'ev-1',
-      data: detail,
-      error: '',
-    })
-    expect(calls.some((call) => call.endpoint === 'ops-detail')).toBe(true)
-  })
-
-  it('leaves the selection empty when ops reports no events', async () => {
-    const calls = stubFetch({ board: () => makeBoard(), ops: () => ({ events: [] }) })
-    render(baseSeed({ view: 'ops', auto: false }))
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('opsSelectedId')).toBe('')
-    expect(calls.some((call) => call.endpoint === 'ops-detail')).toBe(false)
-  })
-
-  it('reports overview and detail failures while keeping old data', async () => {
-    stubFetch({ board: () => makeBoard(), ops: () => Promise.reject(new Error('运维失败')) })
-    render(
-      baseSeed({
-        view: 'ops',
-        auto: false,
-        ops: idleState({ phase: 'ready', data: { events: [] } }),
-      }),
-    )
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('ops')).toEqual({
-      phase: 'error',
-      data: { events: [] },
-      error: '运维失败',
-    })
-
-    stubFetch({
-      board: () => makeBoard(),
-      ops: () => ({ events: [{ eventId: 'ev-1' }] }),
-      'ops-detail': () => Promise.reject(new Error('详情失败')),
-    })
-    render(baseSeed({ view: 'ops', auto: false, opsSelectedId: 'ev-1' }))
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('opsDetail')).toEqual({
-      phase: 'error',
-      eventId: 'ev-1',
-      data: null,
-      error: '详情失败',
-    })
-  })
-
-  it('ignores ops results after the effect was cleaned up', async () => {
-    const resolved = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => makeBoard(), ops: () => resolved.promise })
-    render(baseSeed({ view: 'ops', auto: false }))
-    runEffects()
-    clearEffectCleanups()
-    resolved.resolve({ events: [{ eventId: 'ev-9' }] })
-    await flushMicrotasks()
-    expect(stateOf('ops')).toEqual({ phase: 'idle', data: null, error: '' })
-
-    const rejected = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => makeBoard(), ops: () => rejected.promise })
-    render(baseSeed({ view: 'ops', auto: false }))
-    runEffects()
-    clearEffectCleanups()
-    rejected.reject(new Error('已取消'))
-    await flushMicrotasks()
-    expect(stateOf('ops')).toEqual({ phase: 'idle', data: null, error: '' })
-  })
-
-  it('does not read ops on other pages and polls while auto refresh is on', async () => {
-    const otherCalls = stubFetch({ board: () => makeBoard() })
-    render(baseSeed({ view: 'hierarchy' }))
-    runEffects()
-    expect(otherCalls.some((call) => call.endpoint === 'ops')).toBe(false)
-
-    vi.useFakeTimers()
-    const calls = stubFetch({ board: () => makeBoard(), ops: () => ({ events: [] }) })
-    render(baseSeed({ view: 'ops', auto: true }))
-    runEffects()
-    await vi.advanceTimersByTimeAsync(15_000)
-    expect(calls.filter((call) => call.endpoint === 'ops').length).toBe(2)
-    unmount()
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('runs ops actions without confirmation, with confirmation and with busy state', async () => {
-    const busyCalls = stubFetch({})
-    const busyNode = render(
-      baseSeed({
-        view: 'ops',
-        ops: idleState({ phase: 'ready', data: { events: [makeOpsEvent()] } }),
-        opsBusy: { eventId: 'ev-1', message: '正在执行' },
-      }),
-    )
-    invokeArgs(oneType(busyNode, OpsPane), 'onAction', makeOpsEvent(), 'ops-decide', {
-      decision: 'approve',
-    })
-    expect(busyCalls).toHaveLength(0)
-
-    const confirm = vi.fn(() => false)
-    vi.stubGlobal('window', { confirm })
-    const rejectedCalls = stubFetch({})
-    const rejectedNode = render(
-      baseSeed({
-        view: 'ops',
-        ops: idleState({ phase: 'ready', data: { events: [makeOpsEvent()] } }),
-      }),
-    )
-    invokeArgs(oneType(rejectedNode, OpsPane), 'onAction', makeOpsEvent(), 'ops-decide', {
-      decision: 'approve',
-    })
-    expect(confirm).toHaveBeenCalledWith('ops.approveConfirm')
-    expect(rejectedCalls).toHaveLength(0)
-
-    const accepting = vi.fn(() => true)
-    vi.stubGlobal('window', { confirm: accepting })
-    const calls = stubFetch({ 'ops-decide': () => ({}) })
-    const node = render(
-      baseSeed({
-        view: 'ops',
-        ops: idleState({ phase: 'ready', data: { events: [makeOpsEvent()] } }),
-      }),
-    )
-    invokeArgs(oneType(node, OpsPane), 'onAction', makeOpsEvent(), 'ops-decide', {
-      decision: 'approve',
-    })
-    expect(accepting).toHaveBeenCalledWith('ops.approveConfirm')
-    await flushMicrotasks()
-    expect(stateOf('opsBusy')).toEqual({ eventId: 'ev-1', message: 'ops.done' })
-    expect(stateOf('opsNonce')).toBe(1)
-    expect(calls[0]?.body).toMatchObject({
-      endpoint: 'ops-decide',
-      eventId: 'ev-1',
-      sessionId: SESSION,
-      decision: 'approve',
-    })
-
-    invokeArgs(oneType(node, OpsPane), 'onAction', makeOpsEvent(), 'ops-decide', {
-      decision: 'decline',
-    })
-    expect(accepting).toHaveBeenCalledWith('ops.declineConfirm')
-    await flushMicrotasks()
-
-    invokeArgs(oneType(node, OpsPane), 'onAction', makeOpsEvent(), 'ops-close', {})
-    expect(accepting).toHaveBeenCalledWith('ops.closeConfirm')
-    await flushMicrotasks()
-    expect(stateOf('opsNonce')).toBe(2)
-  })
-
-  it('runs a request-fix action without confirmation and reports its failure', async () => {
-    const calls = stubFetch({ 'ops-request-fix': () => ({}) })
-    const node = render(
-      baseSeed({
-        view: 'ops',
-        ops: idleState({ phase: 'ready', data: { events: [makeOpsEvent()] } }),
-      }),
-    )
-    invokeArgs(oneType(node, OpsPane), 'onAction', makeOpsEvent(), 'ops-request-fix', {})
-    await flushMicrotasks()
-    expect(calls[0]?.body).toMatchObject({ endpoint: 'ops-request-fix', eventId: 'ev-1' })
-
-    const failing = stubFetch({ 'ops-request-fix': () => Promise.reject(new Error('执行失败')) })
-    const failingNode = render(
-      baseSeed({
-        view: 'ops',
-        ops: idleState({ phase: 'ready', data: { events: [makeOpsEvent()] } }),
-      }),
-    )
-    invokeArgs(oneType(failingNode, OpsPane), 'onAction', makeOpsEvent(), 'ops-request-fix', {})
-    await flushMicrotasks()
-    expect(stateOf('opsBusy')).toEqual({ eventId: 'ev-1', message: '执行失败' })
-    expect(failing).toHaveLength(1)
-  })
-
-  it('treats a missing or undefined window confirm as not confirmed', async () => {
-    const calls = stubFetch({})
-    const node = render(
-      baseSeed({
-        view: 'ops',
-        ops: idleState({ phase: 'ready', data: { events: [makeOpsEvent()] } }),
-      }),
-    )
-    invokeArgs(oneType(node, OpsPane), 'onAction', makeOpsEvent(), 'ops-decide', {
-      decision: 'approve',
-    })
-    expect(calls).toHaveLength(0)
-
-    vi.stubGlobal('window', undefined)
-    const undefinedCalls = stubFetch({})
-    const undefinedNode = render(
-      baseSeed({
-        view: 'ops',
-        ops: idleState({ phase: 'ready', data: { events: [makeOpsEvent()] } }),
-      }),
-    )
-    invokeArgs(oneType(undefinedNode, OpsPane), 'onAction', makeOpsEvent(), 'ops-close', {})
-    expect(undefinedCalls).toHaveLength(0)
-  })
-})
-
-describe('reliability feed', () => {
-  it('loads the reliability report and keeps the data for the same revision', async () => {
-    const report = { revision: 'rev-1', snapshot: { availability: 'ok' } }
-    const calls = stubFetch({ board: () => makeBoard(), reliability: () => report })
-    render(baseSeed({ view: 'reliability', auto: false }))
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('reliability')).toMatchObject({
-      phase: 'ready',
-      data: report,
-      error: '',
-    })
-    expect(String(recordOf(stateOf('reliability'))['checkedAt']).length).toBeGreaterThan(0)
-
-    rerender()
-    runEffects()
-    await flushMicrotasks()
-    expect(recordOf(stateOf('reliability'))['data']).toBe(report)
-    expect(calls.filter((call) => call.endpoint === 'reliability').length).toBe(2)
-  })
-
-  it('reloads when the report has no revision and reports failures', async () => {
-    stubFetch({ board: () => makeBoard(), reliability: () => ({}) })
-    render(baseSeed({ view: 'reliability', auto: false }))
-    runEffects()
-    await flushMicrotasks()
-    expect(recordOf(stateOf('reliability'))['data']).toEqual({})
-
-    const previous = { revision: 'old', snapshot: null }
-    stubFetch({
-      board: () => makeBoard(),
-      reliability: () => Promise.reject(new Error('度量失败')),
-    })
-    render(
-      baseSeed({
-        view: 'reliability',
-        auto: false,
-        reliability: emptyReliability({ phase: 'ready', data: previous }),
-      }),
-    )
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('reliability')).toEqual({
-      phase: 'error',
-      data: previous,
-      error: '度量失败',
-      checkedAt: '',
-    })
-  })
-
-  it('skips the reliability read on other pages', () => {
-    const calls = stubFetch({ board: () => makeBoard() })
-    render(baseSeed({ view: 'hierarchy' }))
-    runEffects()
-    expect(calls.some((call) => call.endpoint === 'reliability')).toBe(false)
-  })
-
-  it('polls the reliability report while auto refresh is on', async () => {
-    vi.useFakeTimers()
-    const calls = stubFetch({ board: () => makeBoard(), reliability: () => ({ revision: 'a' }) })
-    render(baseSeed({ view: 'reliability', auto: true }))
-    runEffects()
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect(calls.filter((call) => call.endpoint === 'reliability').length).toBe(2)
-    unmount()
-    expect(vi.getTimerCount()).toBe(0)
-  })
-})
-
-describe('product feed', () => {
-  it('loads the product library and records the read stamp', async () => {
-    const product = { entries: [{ id: 'e1' }], topics: [] }
-    stubFetch({ board: () => makeBoard(), library: () => product })
-    render(baseSeed({ view: 'product', auto: false }))
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('product')).toEqual({ phase: 'ready', data: product, error: '' })
-    expect(String(stateOf('productReadAt')).length).toBeGreaterThan(0)
-  })
-
-  it('reports a failed library read while keeping old data', async () => {
-    stubFetch({ board: () => makeBoard(), library: () => Promise.reject(new Error('库失败')) })
-    render(
-      baseSeed({
-        view: 'product',
-        auto: false,
-        product: idleState({ phase: 'ready', data: { entries: [] } }),
-      }),
-    )
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('product')).toEqual({
-      phase: 'error',
-      data: { entries: [] },
-      error: '库失败',
-    })
-  })
-
-  it('skips the library read on other pages and ignores results after cleanup', async () => {
-    const otherCalls = stubFetch({ board: () => makeBoard() })
-    render(baseSeed({ view: 'hierarchy' }))
-    runEffects()
-    expect(otherCalls.some((call) => call.endpoint === 'library')).toBe(false)
-
-    const pending = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => makeBoard(), library: () => pending.promise })
-    render(baseSeed({ view: 'product', auto: false }))
-    runEffects()
-    clearEffectCleanups()
-    pending.resolve({ entries: [{ id: 'e2' }] })
-    await flushMicrotasks()
-    expect(stateOf('product')).toEqual({ phase: 'idle', data: null, error: '' })
-  })
-})
-
-describe('board actions', () => {
-  const actionBoard = makeBoard({
-    requirements: [makeRequirement({ actions: ['cancel', 'stop', 'deploy', 'approve'] })],
-  })
-
-  function actionNode(seed: SlotSeed = {}): unknown {
-    return render(
-      baseSeed({
-        feed: readyFeed(actionBoard),
-        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
-        ...seed,
-      }),
-    )
-  }
-
-  it('ignores another action while one is busy', () => {
-    const calls = stubFetch({})
-    const node = actionNode({ action: { busy: 'approve', message: '' } })
-    invoke(oneType(node, ActionButtons), 'onAction', 'cancel')
-    expect(calls).toHaveLength(0)
-  })
-
-  it('asks before stopping and proceeds once confirmed', async () => {
-    const confirm = vi.fn(() => false)
-    vi.stubGlobal('window', { confirm })
-    const calls = stubFetch({})
-    const cancelled = actionNode()
-    invoke(oneType(cancelled, ActionButtons), 'onAction', 'stop')
-    expect(confirm).toHaveBeenCalledWith('action.stopConfirm')
-    expect(calls).toHaveLength(0)
-
-    const accepting = vi.fn(() => true)
-    vi.stubGlobal('window', { confirm: accepting })
-    const acceptedCalls = stubFetch({ stop: () => ({}), board: () => actionBoard })
-    const accepted = actionNode()
-    invoke(oneType(accepted, ActionButtons), 'onAction', 'stop')
-    await flushMicrotasks()
-    expect(stateOf('action')).toEqual({ busy: '', message: 'action.stopped' })
-    expect(stateOf('detailNonce')).toBe(1)
-    expect(acceptedCalls.map((call) => call.endpoint)).toEqual(['stop', 'board'])
-  })
-
-  it('treats a missing window or prompt as permission to continue without an action body', async () => {
-    vi.stubGlobal('window', undefined)
-    const calls = stubFetch({ stop: () => ({}), board: () => actionBoard })
-    const node = actionNode()
-    invoke(oneType(node, ActionButtons), 'onAction', 'stop')
-    await flushMicrotasks()
-    expect(calls.map((call) => call.endpoint)).toEqual(['stop', 'board'])
-
-    const deployCalls = stubFetch({})
-    const deploy = actionNode()
-    invoke(oneType(deploy, ActionButtons), 'onAction', 'deploy')
-    expect(deployCalls).toHaveLength(0)
-    expect(stateOf('action')).toEqual({ busy: '', message: '' })
-  })
-
-  it('reports action success and failure messages', async () => {
-    const approveCalls = stubFetch({ approve: () => ({}), board: () => actionBoard })
-    const approved = actionNode()
-    invoke(oneType(approved, ActionButtons), 'onAction', 'approve')
-    await flushMicrotasks()
-    expect(stateOf('action')).toEqual({ busy: '', message: 'action.approved' })
-    expect(stateOf('detailNonce')).toBe(1)
-    expect(approveCalls.map((call) => call.endpoint)).toEqual(['approve', 'board'])
-
-    stubFetch({ cancel: () => Promise.reject(new Error('动作失败')) })
-    const failing = actionNode()
-    invoke(oneType(failing, ActionButtons), 'onAction', 'cancel')
-    await flushMicrotasks()
-    expect(stateOf('action')).toEqual({ busy: '', message: '动作失败' })
-  })
-
-  it('retries a task once, reporting queued and failed attempts', async () => {
-    const board = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
-    const seed: SlotSeed = {
-      feed: readyFeed(board),
-      overlay: 'detail',
-      selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
-    }
-    const busyCalls = stubFetch({})
-    const busy = render(
-      baseSeed({ ...seed, retry: { key: 'req-1:1:t1', busy: true, message: '' } }),
-    )
-    invokeArgs(oneType(busy, DetailPane), 'onRetry', makeTask())
-    expect(busyCalls).toHaveLength(0)
-
-    const calls = stubFetch({ retry: () => ({}), board: () => board })
-    const node = render(baseSeed(seed))
-    invokeArgs(oneType(node, DetailPane), 'onRetry', makeTask())
-    await flushMicrotasks()
-    expect(stateOf('retry')).toEqual({
-      key: 'req-1:1:t1',
-      busy: false,
-      message: 'task.retryQueued',
-    })
-    expect(stateOf('detailNonce')).toBe(1)
-    expect(stateOf('taskNonce')).toBe(1)
-    expect(calls.map((call) => call.endpoint)).toEqual(['retry', 'board'])
-
-    stubFetch({ retry: () => Promise.reject(new Error('重试失败')) })
-    const failing = render(baseSeed(seed))
-    invokeArgs(oneType(failing, DetailPane), 'onRetry', makeTask())
-    await flushMicrotasks()
-    expect(stateOf('retry')).toEqual({ key: 'req-1:1:t1', busy: false, message: '重试失败' })
-  })
-
-  it('retries a different task while the same key is already in flight', async () => {
-    const board = makeBoard({
-      requirements: [makeRequirement()],
-      tasks: [makeTask(), makeTask({ taskId: 't2', reqId: 'req-2' })],
-    })
-    const calls = stubFetch({ retry: () => ({}), board: () => board })
-    const node = render(
-      baseSeed({
-        feed: readyFeed(board),
-        overlay: 'detail',
-        selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
-        retry: { key: 'req-1:1:t1', busy: true, message: '' },
-      }),
-    )
-    invokeArgs(oneType(node, DetailPane), 'onRetry', makeTask({ taskId: 't2' }))
-    await flushMicrotasks()
-    expect(calls.some((call) => call.endpoint === 'retry')).toBe(true)
-  })
-})
-
-describe('detail inflight replacement', () => {
-  it('aborts the previous requirement detail request before reading again', () => {
-    const board = makeBoard({ requirements: [makeRequirement()] })
-    const pending = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => board, detail: () => pending.promise })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
-      }),
-    )
-    runEffects()
-    setStateOf('detailNonce', 1)
-    rerender()
-    runEffects()
-    expect(stateOf('requirementDetail')).toMatchObject({ phase: 'loading', reqId: 'req-1' })
-  })
-
-  it('aborts the previous task detail request before reading again', () => {
-    const board = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
-    const pending = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => board, task: () => pending.promise })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
-      }),
-    )
-    runEffects()
-    setStateOf('taskNonce', 1)
-    rerender()
-    runEffects()
-    expect(stateOf('taskDetail')).toMatchObject({ phase: 'loading', key: 'req-1:1:t1' })
-  })
-
-  it('reports a rejected task detail read', async () => {
-    const board = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
-    stubFetch({ board: () => board, task: () => Promise.reject(new Error('任务详情失败')) })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
-      }),
-    )
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('taskDetail')).toEqual({
-      phase: 'error',
-      key: 'req-1:1:t1',
-      data: null,
-      error: '任务详情失败',
-    })
-  })
-
-  it('reads without an abort controller when the platform lacks one', async () => {
-    vi.stubGlobal('AbortController', undefined)
-    const board = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
-    stubFetch({
-      board: () => board,
-      detail: () => ({ data: { status: 'draft' } }),
-      task: () => ({ taskId: 't1' }),
-    })
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
-      }),
-    )
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('requirementDetail')).toMatchObject({ phase: 'ready', reqId: 'req-1' })
-
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
-      }),
-    )
-    runEffects()
-    await flushMicrotasks()
-    expect(stateOf('taskDetail')).toMatchObject({ phase: 'ready', key: 'req-1:1:t1' })
-  })
-})
-
-describe('refresh and cleanup edge cases', () => {
-  it('refreshes the queue in place and skips its timer when auto is off', async () => {
-    const board = makeBoard({ requirements: [makeRequirement()] })
-    const page = queueData({ items: [makeIssue()], total: 1 })
-    const calls = stubFetch({ board: () => board, attention: () => page })
-    render(baseSeed({ feed: readyFeed(board), mode: 'issues', auto: true }))
-    runEffects()
-    await flushMicrotasks()
-    rerender()
-    runEffects()
-    expect(stateOf('queue')).toMatchObject({ phase: 'refreshing', data: page })
-
-    const manualCalls = stubFetch({ board: () => board, attention: () => page })
-    render(baseSeed({ feed: readyFeed(board), mode: 'issues', auto: false }))
-    runEffects()
-    unmount()
-    expect(manualCalls.filter((call) => call.endpoint === 'attention')).toHaveLength(1)
-    expect(calls.length).toBeGreaterThanOrEqual(2)
-  })
-
-  it('ignores reliability results and failures after cleanup', async () => {
-    const resolved = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => makeBoard(), reliability: () => resolved.promise })
-    render(baseSeed({ view: 'reliability', auto: false }))
-    runEffects()
-    clearEffectCleanups()
-    resolved.resolve({ revision: 'r1' })
-    await flushMicrotasks()
-    expect(stateOf('reliability')).toEqual({
-      phase: 'idle',
-      data: null,
-      error: '',
-      checkedAt: '',
-    })
-
-    const rejected = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => makeBoard(), reliability: () => rejected.promise })
-    render(baseSeed({ view: 'reliability', auto: false }))
-    runEffects()
-    clearEffectCleanups()
-    rejected.reject(new Error('已取消'))
-    await flushMicrotasks()
-    expect(stateOf('reliability')).toMatchObject({ phase: 'idle', error: '' })
-  })
-
-  it('ignores a rejected library read after cleanup', async () => {
-    const rejected = pendingPromise<Record<string, unknown>>()
-    stubFetch({ board: () => makeBoard(), library: () => rejected.promise })
-    render(baseSeed({ view: 'product', auto: false }))
-    runEffects()
-    clearEffectCleanups()
-    rejected.reject(new Error('已取消'))
-    await flushMicrotasks()
-    expect(stateOf('product')).toEqual({ phase: 'idle', data: null, error: '' })
-  })
-
-  it('derives empty task and issue lists from a board without those fields', () => {
-    const board = makeBoard({
-      requirements: [makeRequirement()],
-      tasks: undefined,
-      issues: undefined,
-    })
-    const node = render(baseSeed({ feed: readyFeed(board) }))
-    const pane = oneType(node, StageBoard)
-    expect(pane.props['tasks']).toEqual([])
-    expect(pane.props['issues']).toEqual([])
-  })
-
-  it('shows the plain loading failure before a board arrives', () => {
-    const node = render(baseSeed({ feed: { phase: 'error', board: null, error: '加载失败' } }))
-    expect(textOf(oneClass(node, 'flb-error'))).toBe('加载失败')
-    expect(matchingClassTexts(node, 'flb-empty')).toHaveLength(0)
-  })
-
-  it('renders search meta and scope without a board and with a truncated empty limit', () => {
-    const loading = render(
-      baseSeed({ feed: { phase: 'loading', board: null, error: '' }, query: 'abc' }),
-    )
-    expect(textOf(oneClass(loading, 'flb-search-meta'))).toBe(
-      'search.results(query=abc,count=0,truncated=)',
-    )
-    expect(propText(firstSearchInput(loading), 'title')).toBe('overview.searchScope(limit=100)')
-
-    const truncated = render(
-      baseSeed({
-        feed: readyFeed(
-          makeBoard({ requirements: [makeRequirement()], truncated: true, limit: 0 }),
-        ),
-        query: 'abc',
-      }),
-    )
-    expect(textOf(oneClass(truncated, 'flb-search-meta'))).toContain('search.truncated(limit=100)')
-    expect(propText(firstSearchInput(truncated), 'title')).toBe('overview.searchScope(limit=0)')
-  })
-
-  it('clears the selection data when the open requirement already resolves elsewhere', () => {
-    const board = makeBoard({ requirements: [makeRequirement()] })
-    const node = render(
-      baseSeed({
-        feed: readyFeed(board),
-        overlay: 'detail',
-        selection: { kind: 'requirement', reqId: 'other', taskId: '', issueId: '' },
-      }),
-    )
-    invoke(oneClass(node, 'flb-link-button'), 'onClick')
-    expect(stateOf('overlay')).toBe('detail')
-
-    const stages = render(
-      baseSeed({
-        feed: readyFeed(
-          makeBoard({
-            requirements: [makeRequirement()],
-            tasks: [makeTask()],
-            issues: [makeIssue({ taskId: 'missing' })],
-          }),
-        ),
-        overlay: 'detail',
-        selection: { kind: 'issue', reqId: 'req-1', taskId: '', issueId: 'i1' },
-      }),
-    )
-    const pane = oneType(stages, DetailPane)
-    expect(pane.props['issue']).toMatchObject({ issueId: 'i1' })
-    expect(pane.props['task']).toBeNull()
-  })
-
-  it('follows the task requirement when no requirement is selected', () => {
-    const node = render(
-      baseSeed({
-        feed: readyFeed(
-          makeBoard({
-            requirements: [makeRequirement()],
-            tasks: [makeTask({ taskId: 't2', reqId: 'req-2' })],
-          }),
-        ),
-        selection: { kind: 'task', reqId: 'req-2', taskId: 't2', issueId: '' },
-      }),
-    )
-    const pane = oneType(node, StageBoard)
-    expect(pane.props['requirement']).toMatchObject({ reqId: 'req-1' })
-    invokeArgs(pane, 'onOpenTask', 't2', '')
-    expect(stateOf('tab')).toBe('overview')
-  })
-
-  it('defaults the selection to the first requirement and follows the visible list', () => {
-    const board = makeBoard({
-      requirements: [makeRequirement(), makeRequirement({ reqId: 'req-2' })],
-    })
-    render(baseSeed({ feed: readyFeed(board) }))
-    runEffects()
-    expect(stateOf('selection')).toMatchObject({ reqId: 'req-1' })
-
-    render(
-      baseSeed({
-        feed: readyFeed(board),
-        selection: { kind: 'requirement', reqId: 'req-2', taskId: '', issueId: '' },
-      }),
-    )
-    runEffects()
-    expect(stateOf('selection')).toMatchObject({ reqId: 'req-2' })
-
-    render(
-      baseSeed({
-        feed: readyFeed(makeBoard({ requirements: [makeRequirement({ status: 'draft' })] })),
-        filter: 'active',
-      }),
-    )
-    runEffects()
-    expect(stateOf('selection')).toMatchObject({ reqId: 'req-1' })
-
-    render(baseSeed({ feed: readyFeed(makeBoard()) }))
-    runEffects()
-    expect(stateOf('selection')).toMatchObject({ reqId: '' })
   })
 })

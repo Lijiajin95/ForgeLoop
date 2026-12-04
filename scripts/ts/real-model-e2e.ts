@@ -25,12 +25,13 @@ import {
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { ForgeLoopRuntime } from '../../packages/forgeloop/lib/runtime/service.js'
 import { resolveConfig } from '../../packages/forgeloop/lib/config.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
 import { pnpmLaunch } from './platform.ts'
+import { asyncResult, isRecord, parseJsonRecord, recordOf } from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -79,17 +80,19 @@ const MAX_TASK_ATTEMPTS = Number(process.env['FORGELOOP_REAL_MODEL_MAX_TASK_ATTE
 /** 失败轮次上限：避免业务终审重复阻断时无限重建候选。 */
 const MAX_FAILURE_ROUNDS = Number(process.env['FORGELOOP_REAL_MODEL_MAX_FAILURE_ROUNDS'] ?? 5)
 
+const REQUIREMENT_OVERRIDE = process.env['FORGELOOP_REAL_MODEL_REQUIREMENT']?.trim() ?? ''
 const REQUIREMENT =
-  process.env['FORGELOOP_REAL_MODEL_REQUIREMENT']?.trim() ||
-  [
-    '在 docs/real-model-e2e.md 中写入一行 real model e2e ok。',
-    '非目标：不要新增测试文件，也不要修改 docs/real-model-e2e.md 以外的任何文件。',
-    '验收标准：docs/real-model-e2e.md 存在，且内容包含 real model e2e ok。',
-    '负向行为说明：文件存在但缺少标记时，测试命令输出 missing 并以非零退出；',
-    '文件不存在或不可读时，测试命令因读取失败以非零退出（不要求输出特定文字）。',
-    `测试命令：node -e "const fs=require('node:fs');const t=fs.readFileSync('docs/real-model-e2e.md','utf8');if(!t.includes('real model e2e ok')){console.log('missing');process.exit(1)}console.log('real-model-e2e-ok')"`,
-    '验证异常分支时，请用自建的临时目录复制该测试命令的行为，不要读取本仓库当前状态。',
-  ].join('\n')
+  REQUIREMENT_OVERRIDE !== ''
+    ? REQUIREMENT_OVERRIDE
+    : [
+        '在 docs/real-model-e2e.md 中写入一行 real model e2e ok。',
+        '非目标：不要新增测试文件，也不要修改 docs/real-model-e2e.md 以外的任何文件。',
+        '验收标准：docs/real-model-e2e.md 存在，且内容包含 real model e2e ok。',
+        '负向行为说明：文件存在但缺少标记时，测试命令输出 missing 并以非零退出；',
+        '文件不存在或不可读时，测试命令因读取失败以非零退出（不要求输出特定文字）。',
+        `测试命令：node -e "const fs=require('node:fs');const t=fs.readFileSync('docs/real-model-e2e.md','utf8');if(!t.includes('real model e2e ok')){console.log('missing');process.exit(1)}console.log('real-model-e2e-ok')"`,
+        '验证异常分支时，请用自建的临时目录复制该测试命令的行为，不要读取本仓库当前状态。',
+      ].join('\n')
 
 function submitPrompt(): string {
   if (SCOPE !== 'requirement') {
@@ -112,10 +115,6 @@ interface RequirementRow {
   readonly blocked_reason: string
 }
 
-interface CountRow {
-  readonly count: number
-}
-
 function freePort(): Promise<number> {
   return new Promise((done, fail) => {
     const server = createServer()
@@ -123,7 +122,9 @@ function freePort(): Promise<number> {
     server.listen(0, '127.0.0.1', () => {
       const address = server.address()
       const port = typeof address === 'object' && address ? address.port : 0
-      server.close(() => done(port))
+      server.close(() => {
+        done(port)
+      })
     })
   })
 }
@@ -138,34 +139,38 @@ function dshSync(args: string[], env: NodeJS.ProcessEnv): void {
 
 /** 给一次启动拼上 profile 与可选的覆盖层；`--patch` 放在 `--profile` 之后、app 参数之前。 */
 function launchArgs(profile: string, appArgs: string[]): string[] {
-  return ['--profile', profile, ...(PATCH ? ['--patch', PATCH] : []), ...appArgs]
+  return ['--profile', profile, ...patchArgs(), ...appArgs]
 }
 
 function headlessLaunchArgs(appArgs: string[]): string[] {
   return [
     '--profile',
     HEADLESS_PROFILE,
-    ...(PATCH ? ['--patch', PATCH] : []),
+    ...patchArgs(),
     '--patch',
     join(ROOT, 'scripts/docker/verification/headless-presets.yml'),
     ...appArgs,
   ]
 }
 
+function patchArgs(): string[] {
+  return PATCH === undefined || PATCH === '' ? [] : ['--patch', PATCH]
+}
+
 function waitForToken(child: ReturnType<typeof spawn>, timeoutMs: number): Promise<string> {
   let buffer = ''
   return new Promise((done, fail) => {
-    const timer = setTimeout(
-      () => fail(new Error(`等待 web 启动超时；输出：${buffer.slice(-800)}`)),
-      timeoutMs,
-    )
+    const timer = setTimeout(() => {
+      fail(new Error(`等待 web 启动超时；输出：${buffer.slice(-800)}`))
+    }, timeoutMs)
     const onData = (chunk: Buffer): void => {
       buffer += chunk.toString('utf8')
       const match = /dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=\S+)/.exec(buffer)
-      if (match?.[1]) {
+      const token = match?.[1]
+      if (token !== undefined && token !== '') {
         clearTimeout(timer)
         child.stdout?.off('data', onData)
-        done(match[1])
+        done(token)
       }
     }
     child.stdout?.on('data', onData)
@@ -221,37 +226,90 @@ function initProject(projectDir: string): void {
   git(['commit', '-qm', 'baseline'])
 }
 
-function queryOne<T>(db: DatabaseSync, sql: string, params: unknown[] = []): T | undefined {
-  const statement = db.prepare(sql)
-  return statement.get(...(params as never[])) as T | undefined
+function textOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') {
+    return String(value)
+  }
+  return ''
 }
 
-function count(db: DatabaseSync, sql: string, params: unknown[] = []): number {
-  return Number(queryOne<CountRow>(db, sql, params)?.count ?? 0)
+function textOrUnknown(value: unknown): string {
+  return value === null || value === undefined ? '未知' : textOf(value)
+}
+
+function isBlank(value: unknown): boolean {
+  if (value === null || value === undefined) return true
+  return typeof value === 'string' && value === ''
+}
+
+function commandOf(text: string, what: string): string[] {
+  const parsed: unknown = JSON.parse(text)
+  if (!Array.isArray(parsed)) throw new Error(`${what} 不是 JSON 数组`)
+  return parsed.map((item: unknown) => {
+    if (typeof item !== 'string') throw new Error(`${what} 含非字符串项`)
+    return item
+  })
+}
+
+function queryOne<T>(
+  db: DatabaseSync,
+  sql: string,
+  read: (row: Record<string, unknown>) => T,
+  params: SQLInputValue[] = [],
+): T | undefined {
+  const row = db.prepare(sql).get(...params)
+  return row === undefined ? undefined : read(recordOf(row, '查询行'))
+}
+
+function count(db: DatabaseSync, sql: string, params: SQLInputValue[] = []): number {
+  const row = db.prepare(sql).get(...params)
+  const value = row?.['count']
+  return typeof value === 'number' ? value : 0
+}
+
+function numberOf(value: unknown): number {
+  return typeof value === 'number' ? value : 0
+}
+
+function requirementRowOf(row: Record<string, unknown>): RequirementRow {
+  return {
+    req_id: textOf(row['req_id']),
+    status: textOf(row['status']),
+    source: textOf(row['source']),
+    submitted_by: textOf(row['submitted_by']),
+    blocked_reason: textOf(row['blocked_reason']),
+  }
+}
+
+function verdictOf(row: Record<string, unknown>): string | null {
+  const verdict = row['verdict']
+  return typeof verdict === 'string' ? verdict : null
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms))
 }
 
-async function poll(
-  dbPath: string,
-  startedAt: string,
-): Promise<{
-  requirement: RequirementRow
-  summary: {
-    status: string
-    source: string
-    submittedBy: string
-    admissions: number
-    plans: number
-    verifications: number
-    commits: number
-    deployments: number
-    verdict: string | null
-    blockedReason: string
-  }
-}> {
+interface DeliverySummary {
+  readonly status: string
+  readonly source: string
+  readonly submittedBy: string
+  readonly admissions: number
+  readonly plans: number
+  readonly verifications: number
+  readonly commits: number
+  readonly deployments: number
+  readonly verdict: string | null
+  readonly blockedReason: string
+}
+
+interface PollResult {
+  readonly requirement: RequirementRow
+  readonly summary: DeliverySummary
+}
+
+async function poll(dbPath: string, startedAt: string): Promise<PollResult> {
   const deadline = Date.now() + TIMEOUT_MS
   let lastLine = ''
   /** 首次进入 blocked 的时间；离开 blocked 即清零。 */
@@ -263,17 +321,20 @@ async function poll(
     }
     const db = new DatabaseSync(dbPath, { readOnly: true })
     try {
-      const requirement = queryOne<RequirementRow>(
+      const requirement = queryOne(
         db,
         'SELECT req_id, status, source, submitted_by, blocked_reason FROM requirements ORDER BY created_at DESC LIMIT 1',
+        requirementRowOf,
       )
-      if (requirement) {
-        const verification = queryOne<{ verdict: string }>(
-          db,
-          'SELECT verdict FROM requirement_verifications WHERE req_id = ? ORDER BY verified_at DESC LIMIT 1',
-          [requirement.req_id],
-        )
-        const summary = {
+      if (requirement !== undefined) {
+        const verdict =
+          queryOne(
+            db,
+            'SELECT verdict FROM requirement_verifications WHERE req_id = ? ORDER BY verified_at DESC LIMIT 1',
+            verdictOf,
+            [requirement.req_id],
+          ) ?? null
+        const summary: DeliverySummary = {
           status: requirement.status,
           source: requirement.source,
           submittedBy: requirement.submitted_by,
@@ -300,8 +361,8 @@ async function poll(
             'SELECT COUNT(*) AS count FROM requirement_deployments WHERE req_id = ?',
             [requirement.req_id],
           ),
-          verdict: verification?.verdict ?? null,
-          blockedReason: requirement.blocked_reason || '',
+          verdict,
+          blockedReason: requirement.blocked_reason,
         }
         const line = JSON.stringify(summary)
         if (line !== lastLine) {
@@ -334,24 +395,185 @@ async function poll(
   )
 }
 
+interface StageAdmission {
+  readonly decision: string
+  readonly code: string
+  readonly reason: string
+  readonly createdAt: string
+}
+
+interface StageAnalysis {
+  readonly analysisVersion: number
+  readonly goal: string
+  readonly promptVersion: string
+  readonly model: string
+  readonly createdAt: string
+}
+
+interface StageAttempt {
+  readonly attempt: number
+  readonly outcome: string
+  readonly detail: string
+  readonly promptVersion: string
+}
+
+interface StageReview {
+  readonly verdict: string
+  readonly reviewVersion: number
+}
+
 interface RequirementStageSnapshot {
   readonly requirement: RequirementRow
-  readonly admission: { decision: string; code: string; reason: string; createdAt: string } | null
-  readonly analysis: {
-    analysisVersion: number
-    goal: string
-    promptVersion: string
-    model: string
-    createdAt: string
-  } | null
-  readonly attempt: {
-    attempt: number
-    outcome: string
-    detail: string
-    promptVersion: string
-  } | null
+  readonly admission: StageAdmission | null
+  readonly analysis: StageAnalysis | null
+  readonly attempt: StageAttempt | null
   readonly spec: Record<string, unknown> | null
-  readonly review: { verdict: string; reviewVersion: number } | null
+  readonly review: StageReview | null
+}
+
+interface StageProbe {
+  readonly admission: StageAdmission | undefined
+  readonly analysis: StageAnalysis | undefined
+  readonly spec: Record<string, unknown> | null
+  readonly attempt: StageAttempt | undefined
+  readonly review: StageReview | undefined
+}
+
+function admissionOf(row: Record<string, unknown>): StageAdmission {
+  return {
+    decision: textOf(row['decision']),
+    code: textOf(row['code']),
+    reason: textOf(row['reason']),
+    createdAt: textOf(row['createdAt']),
+  }
+}
+
+function analysisOf(row: Record<string, unknown>): StageAnalysis {
+  return {
+    analysisVersion: numberOf(row['analysisVersion']),
+    goal: textOf(row['goal']),
+    promptVersion: textOf(row['promptVersion']),
+    model: textOf(row['model']),
+    createdAt: textOf(row['createdAt']),
+  }
+}
+
+function attemptOf(row: Record<string, unknown>): StageAttempt {
+  return {
+    attempt: numberOf(row['attempt']),
+    outcome: textOf(row['outcome']),
+    detail: textOf(row['detail']),
+    promptVersion: textOf(row['promptVersion']),
+  }
+}
+
+function reviewOf(row: Record<string, unknown>): StageReview {
+  return { verdict: textOf(row['verdict']), reviewVersion: numberOf(row['reviewVersion']) }
+}
+
+function specOf(row: Record<string, unknown>): Record<string, unknown> {
+  const json = row['specJson']
+  if (typeof json !== 'string') throw new Error('分析产物不是 JSON 文本')
+  return parseJsonRecord(json, '分析产物')
+}
+
+function specCount(spec: Record<string, unknown> | null, key: string): number {
+  if (spec === null) return 0
+  const value = spec[key]
+  return Array.isArray(value) ? value.length : 0
+}
+
+function counterExampleCount(spec: Record<string, unknown> | null): number {
+  if (spec === null) return 0
+  const samples = spec['samples']
+  if (!Array.isArray(samples)) return 0
+  return samples.filter((sample) => isRecord(sample) && sample['kind'] === 'counter_example').length
+}
+
+function untestedAssumptionCount(spec: Record<string, unknown> | null): number {
+  if (spec === null) return 0
+  const assumptions = spec['assumptions']
+  if (!Array.isArray(assumptions)) return 0
+  return assumptions.filter(
+    (assumption) =>
+      !isRecord(assumption) ||
+      isBlank(assumption['test_method']) ||
+      isBlank(assumption['success_threshold']),
+  ).length
+}
+
+function probeStage(db: DatabaseSync, requirement: RequirementRow): StageProbe {
+  const reqId = requirement.req_id
+  const admission = queryOne(
+    db,
+    'SELECT decision, code, reason, created_at AS createdAt FROM requirement_admissions WHERE req_id = ? ORDER BY created_at DESC LIMIT 1',
+    admissionOf,
+    [reqId],
+  )
+  const analysis = queryOne(
+    db,
+    'SELECT analysis_version AS analysisVersion, goal, prompt_version AS promptVersion, model, created_at AS createdAt FROM requirement_analyses WHERE req_id = ? ORDER BY analysis_version DESC LIMIT 1',
+    analysisOf,
+    [reqId],
+  )
+  const specRow =
+    analysis === undefined
+      ? undefined
+      : queryOne(
+          db,
+          'SELECT spec_json AS specJson FROM requirement_analysis_specs WHERE req_id = ? AND analysis_version = ?',
+          specOf,
+          [reqId, analysis.analysisVersion],
+        )
+  const attempt = queryOne(
+    db,
+    'SELECT attempt, outcome, detail, prompt_version AS promptVersion FROM requirement_analysis_attempts WHERE req_id = ? ORDER BY attempt DESC LIMIT 1',
+    attemptOf,
+    [reqId],
+  )
+  const review =
+    analysis === undefined
+      ? undefined
+      : queryOne(
+          db,
+          'SELECT verdict, review_version AS reviewVersion FROM requirement_reviews WHERE req_id = ? ORDER BY review_version DESC LIMIT 1',
+          reviewOf,
+          [reqId],
+        )
+  return { admission, analysis, spec: specRow ?? null, attempt, review }
+}
+
+function stageLine(probe: StageProbe, requirement: RequirementRow): string {
+  return JSON.stringify({
+    status: requirement.status,
+    admission: probe.admission?.decision ?? null,
+    analysis: probe.analysis?.analysisVersion ?? null,
+    promptVersion: probe.analysis?.promptVersion ?? null,
+    attempt: probe.attempt?.outcome ?? null,
+    points: specCount(probe.spec, 'business_points'),
+    review: probe.review?.verdict ?? null,
+  })
+}
+
+function stageIsReady(probe: StageProbe): boolean {
+  return probe.review !== undefined || specCount(probe.spec, 'clarifications') > 0
+}
+
+function stageSnapshotOf(requirement: RequirementRow, probe: StageProbe): RequirementStageSnapshot {
+  return {
+    requirement,
+    admission: probe.admission ?? null,
+    analysis: probe.analysis ?? null,
+    attempt: probe.attempt ?? null,
+    spec: probe.spec,
+    review: probe.review ?? null,
+  }
+}
+
+function stageFailureMessage(probe: StageProbe): string {
+  const attempt = probe.attempt
+  const seconds = Math.round(STAGE_RETRY_GRACE_MS / 1000)
+  return `分析持续失败超过 ${seconds} 秒（attempt=${attempt?.attempt ?? 0}，${attempt?.outcome ?? 'unknown'}）：${(attempt?.detail ?? '').slice(0, 1200)}`
 }
 
 async function pollRequirementStage(
@@ -369,69 +591,14 @@ async function pollRequirementStage(
     }
     const db = new DatabaseSync(dbPath, { readOnly: true })
     try {
-      const requirement = queryOne<RequirementRow>(
+      const requirement = queryOne(
         db,
         'SELECT req_id, status, source, submitted_by, blocked_reason FROM requirements ORDER BY created_at DESC LIMIT 1',
+        requirementRowOf,
       )
-      if (requirement) {
-        const admission = queryOne<{
-          decision: string
-          code: string
-          reason: string
-          createdAt: string
-        }>(
-          db,
-          'SELECT decision, code, reason, created_at AS createdAt FROM requirement_admissions WHERE req_id = ? ORDER BY created_at DESC LIMIT 1',
-          [requirement.req_id],
-        )
-        const analysis = queryOne<{
-          analysisVersion: number
-          goal: string
-          promptVersion: string
-          model: string
-          createdAt: string
-        }>(
-          db,
-          'SELECT analysis_version AS analysisVersion, goal, prompt_version AS promptVersion, model, created_at AS createdAt FROM requirement_analyses WHERE req_id = ? ORDER BY analysis_version DESC LIMIT 1',
-          [requirement.req_id],
-        )
-        const specRow = analysis
-          ? queryOne<{ specJson: string }>(
-              db,
-              'SELECT spec_json AS specJson FROM requirement_analysis_specs WHERE req_id = ? AND analysis_version = ?',
-              [requirement.req_id, analysis.analysisVersion],
-            )
-          : undefined
-        const spec = specRow ? (JSON.parse(specRow.specJson) as Record<string, unknown>) : null
-        const attempt = queryOne<{
-          attempt: number
-          outcome: string
-          detail: string
-          promptVersion: string
-        }>(
-          db,
-          'SELECT attempt, outcome, detail, prompt_version AS promptVersion FROM requirement_analysis_attempts WHERE req_id = ? ORDER BY attempt DESC LIMIT 1',
-          [requirement.req_id],
-        )
-        const review = analysis
-          ? queryOne<{ verdict: string; reviewVersion: number }>(
-              db,
-              'SELECT verdict, review_version AS reviewVersion FROM requirement_reviews WHERE req_id = ? ORDER BY review_version DESC LIMIT 1',
-              [requirement.req_id],
-            )
-          : undefined
-        const clarifications = Array.isArray(spec?.['clarifications'])
-          ? spec['clarifications'].length
-          : 0
-        const line = JSON.stringify({
-          status: requirement.status,
-          admission: admission?.decision ?? null,
-          analysis: analysis?.analysisVersion ?? null,
-          promptVersion: analysis?.promptVersion ?? null,
-          attempt: attempt?.outcome ?? null,
-          points: Array.isArray(spec?.['business_points']) ? spec['business_points'].length : 0,
-          review: review?.verdict ?? null,
-        })
+      if (requirement !== undefined) {
+        const probe = probeStage(db, requirement)
+        const line = stageLine(probe, requirement)
         if (line !== lastLine) {
           console.log(`[real-model-e2e] 需求阶段：${line}`)
           lastLine = line
@@ -442,29 +609,18 @@ async function pollRequirementStage(
         if (requirement.status === 'analysis_failed') {
           failedSince ??= Date.now()
           if (Date.now() - failedSince > STAGE_RETRY_GRACE_MS) {
-            throw new Error(
-              `分析持续失败超过 ${Math.round(STAGE_RETRY_GRACE_MS / 1000)} 秒（attempt=${attempt?.attempt ?? 0}，${attempt?.outcome ?? 'unknown'}）：${(attempt?.detail ?? '').slice(0, 1200)}`,
-            )
+            throw new Error(stageFailureMessage(probe))
           }
           await sleep(2_000)
           continue
         }
         failedSince = null
-        if (analysis) {
-          if (review || clarifications > 0) {
-            return {
-              requirement,
-              admission: admission ?? null,
-              analysis,
-              attempt: attempt ?? null,
-              spec,
-              review: review ?? null,
-            }
-          }
+        if (probe.analysis !== undefined) {
+          if (stageIsReady(probe)) return stageSnapshotOf(requirement, probe)
           analysisSeenAt ??= Date.now()
           if (Date.now() - analysisSeenAt > REVIEW_WAIT_MS) {
             throw new Error(
-              `自动评审未在 ${Math.round(REVIEW_WAIT_MS / 1000)} 秒内落库（analysis v${analysis.analysisVersion}）`,
+              `自动评审未在 ${Math.round(REVIEW_WAIT_MS / 1000)} 秒内落库（analysis v${probe.analysis.analysisVersion}）`,
             )
           }
         }
@@ -687,17 +843,23 @@ function configFor(projectDir: string, recordsRoot: string, deploy?: DeploymentF
       allowAnySource: true,
       allowCodeCommit: true,
       requireOwner: false,
-      commitCheckCommand: COMMIT_CHECK
-        ? (JSON.parse(COMMIT_CHECK) as string[])
-        : [
-            'node',
-            '-e',
-            "const fs=require('node:fs');const t=fs.readFileSync('docs/real-model-e2e.md','utf8');if(!t.includes('real model e2e ok'))process.exit(1)",
-          ],
+      commitCheckCommand:
+        COMMIT_CHECK === ''
+          ? [
+              'node',
+              '-e',
+              "const fs=require('node:fs');const t=fs.readFileSync('docs/real-model-e2e.md','utf8');if(!t.includes('real model e2e ok'))process.exit(1)",
+            ]
+          : commandOf(COMMIT_CHECK, 'FORGELOOP_REAL_MODEL_COMMIT_CHECK'),
     },
-    ...(WORKTREE_PREPARE
-      ? { worktreePrepareCommand: JSON.parse(WORKTREE_PREPARE) as string[] }
-      : {}),
+    ...(WORKTREE_PREPARE === ''
+      ? {}
+      : {
+          worktreePrepareCommand: commandOf(
+            WORKTREE_PREPARE,
+            'FORGELOOP_REAL_MODEL_WORKTREE_PREPARE',
+          ),
+        }),
     ...(deploy
       ? {
           candidateBuildCommand: ['node', '-e', 'process.exit(0)'],
@@ -732,6 +894,35 @@ function configFor(projectDir: string, recordsRoot: string, deploy?: DeploymentF
   }
 }
 
+function verifyRunningIdentity(
+  identity: Record<string, unknown>,
+  artifactSha256: string,
+  packageVersion: string,
+): void {
+  // 运行进程自己报告的介质摘要必须等于本次构建的制品，版本相同不足以证明。
+  if (textOf(identity['artifactSha256']) !== artifactSha256) {
+    throw new Error(
+      `运行进程介质 ${textOrUnknown(identity['artifactSha256'])} 与制品 ${artifactSha256} 不一致`,
+    )
+  }
+  if (textOf(identity['version']) !== packageVersion) {
+    throw new Error(
+      `运行版本 ${textOrUnknown(identity['version'])} 与候选 ${packageVersion} 不一致`,
+    )
+  }
+  const pid = Number(identity['pid'] ?? 0)
+  if (!(pid > 0)) throw new Error('运行进程没有报告 pid')
+  // 业务行为来自需求产物：标记行在打包时进入可运行模块。
+  const message = textOf(identity['message'])
+  if (!message.startsWith('real model e2e ok')) {
+    throw new Error(`运行进程业务输出不符合需求产物：${message}`)
+  }
+  const startedAt = Date.parse(textOf(identity['startedAt']))
+  if (!Number.isFinite(startedAt) || Date.now() - startedAt > 30 * 60_000) {
+    throw new Error(`运行进程启动时间不可信：${textOf(identity['startedAt'])}`)
+  }
+}
+
 /** 提交后由所有者入口构建、验收并部署；不使用模型，工具与目标都是真实进程。 */
 async function deployCommitted(input: {
   reqId: string
@@ -747,11 +938,15 @@ async function deployCommitted(input: {
     ctx: {},
     config,
     runner: {
-      async run() {
-        throw new Error('部署 leg 不需要 Agent')
+      run() {
+        return asyncResult(() => {
+          throw new Error('部署 leg 不需要 Agent')
+        })
       },
-      async open() {
-        throw new Error('部署 leg 不需要 Agent')
+      open() {
+        return asyncResult(() => {
+          throw new Error('部署 leg 不需要 Agent')
+        })
       },
     },
   })
@@ -768,33 +963,8 @@ async function deployCommitted(input: {
     const port = Number(readFileSync(portFile, 'utf8').trim())
     const response = await fetch(`http://127.0.0.1:${port}/identity`)
     if (!response.ok) throw new Error(`运行进程 /identity 返回 ${response.status}`)
-    const identity = (await response.json()) as {
-      version?: string
-      artifactSha256?: string
-      pid?: number
-      startedAt?: string
-      message?: string
-    }
-    // 运行进程自己报告的介质摘要必须等于本次构建的制品，版本相同不足以证明。
-    if (identity.artifactSha256 !== build.artifactSha256) {
-      throw new Error(
-        `运行进程介质 ${identity.artifactSha256 ?? '未知'} 与制品 ${build.artifactSha256} 不一致`,
-      )
-    }
-    if (identity.version !== build.packageVersion) {
-      throw new Error(
-        `运行版本 ${identity.version ?? '未知'} 与候选 ${build.packageVersion} 不一致`,
-      )
-    }
-    if (!identity.pid || identity.pid <= 0) throw new Error('运行进程没有报告 pid')
-    // 业务行为来自需求产物：标记行在打包时进入可运行模块。
-    if (!String(identity.message ?? '').startsWith('real model e2e ok')) {
-      throw new Error(`运行进程业务输出不符合需求产物：${String(identity.message)}`)
-    }
-    const startedAt = Date.parse(String(identity.startedAt ?? ''))
-    if (!Number.isFinite(startedAt) || Date.now() - startedAt > 30 * 60_000) {
-      throw new Error(`运行进程启动时间不可信：${String(identity.startedAt)}`)
-    }
+    const payload: unknown = await response.json()
+    verifyRunningIdentity(recordOf(payload, '运行身份'), build.artifactSha256, build.packageVersion)
     return { intentId: intent.intentId, artifact: build.artifactSha256 }
   } finally {
     runtime.close()
@@ -809,8 +979,8 @@ async function waitForHostOwner(
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
-      const owner = JSON.parse(readFileSync(ownerFile, 'utf8')) as { pid?: number }
-      if (owner.pid === pid) return
+      const owner = parseJsonRecord(readFileSync(ownerFile, 'utf8'), '宿主锁')
+      if (owner['pid'] === pid) return
     } catch {
       // 锁文件尚未写入或仍是旧宿主；继续等待。
     }
@@ -819,17 +989,27 @@ async function waitForHostOwner(
   throw new Error(`等待 web 宿主取得单消费者锁超时：${ownerFile}`)
 }
 
-async function main(): Promise<void> {
-  if (process.env['FORGELOOP_REAL_MODEL'] !== '1') {
-    console.log(
-      '[real-model-e2e] 跳过：设置 FORGELOOP_REAL_MODEL=1 或运行 make real-model-e2e（会调用真实模型并产生费用）',
-    )
-    return
-  }
-  const workspace = mkdtempSync(join(tmpdir(), 'forgeloop-real-model-'))
+interface RunSite {
+  readonly workspace: string
+  readonly home: string
+  readonly projectDir: string
+  readonly recordsRoot: string
+  readonly dbPath: string
+}
+
+function runSiteOf(workspace: string): RunSite {
+  const home = join(workspace, 'dsh-home')
+  const projectDir = PROJECT_DIR === '' ? join(workspace, 'project') : PROJECT_DIR
+  const recordsRoot = join(workspace, 'records')
+  const dbPath = join(recordsRoot, 'projects', PROJECT, 'records.sqlite')
+  return { workspace, home, projectDir, recordsRoot, dbPath }
+}
+
+function armModelPatch(workspace: string): void {
   // 未显式给模型补丁时，若环境已有 Qwen Token Plan 凭据，默认走 Qwen 模型，
   // 不强制要求 DEEPSEEK_API_KEY；模型 ID 可用 FORGELOOP_REAL_MODEL_ID 覆盖。
-  if (PATCH === undefined && process.env['QWEN_TOKEN_PLAN_CN_API_KEY']) {
+  const qwenKey = process.env['QWEN_TOKEN_PLAN_CN_API_KEY'] ?? ''
+  if (PATCH === undefined && qwenKey !== '') {
     PATCH = join(workspace, 'qwen-model-patch.yml')
     const model = process.env['FORGELOOP_REAL_MODEL_ID'] ?? 'deepseek-v4.1-flash-1017'
     writeFileSync(
@@ -841,11 +1021,9 @@ async function main(): Promise<void> {
   if (PATCH !== undefined && !existsSync(PATCH)) {
     throw new Error(`FORGELOOP_REAL_MODEL_PATCH 指向的文件不存在：${PATCH}`)
   }
-  const home = join(workspace, 'dsh-home')
-  const projectDir = PROJECT_DIR === '' ? join(workspace, 'project') : PROJECT_DIR
-  const recordsRoot = join(workspace, 'records')
-  const configPath = join(workspace, 'forgeloop.json')
-  const dbPath = join(recordsRoot, 'projects', PROJECT, 'records.sqlite')
+}
+
+function buildForgeloopPlugin(): void {
   const build = pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'build'])
   execFileSync(build.file, [...build.args], {
     cwd: ROOT,
@@ -853,8 +1031,216 @@ async function main(): Promise<void> {
     env: process.env,
     ...build.spawnOptions,
   })
-  mkdirSync(home, { recursive: true })
-  mkdirSync(recordsRoot, { recursive: true })
+}
+
+function prepareRunDirectories(site: RunSite): void {
+  mkdirSync(site.home, { recursive: true })
+  mkdirSync(site.recordsRoot, { recursive: true })
+}
+
+function installProfiles(env: NodeJS.ProcessEnv): void {
+  const pluginDir = join(ROOT, 'packages/forgeloop')
+  dshSync(['--profile', WEB_PROFILE, '--from-default-profile', 'web', '--dump-config'], env)
+  dshSync(
+    ['--profile', HEADLESS_PROFILE, '--from-default-profile', 'headless', '--dump-config'],
+    env,
+  )
+  dshSync(['plugin', '--profile', WEB_PROFILE, 'add', '--offline', pluginDir], env)
+  dshSync(['plugin', '--profile', HEADLESS_PROFILE, 'add', '--offline', pluginDir], env)
+}
+
+async function prepareWebHost(child: ReturnType<typeof spawn>): Promise<void> {
+  captureHostLog(child, join(ROOT, 'reports', 'real-model-web.log'))
+  await waitForToken(child, 90_000)
+}
+
+async function startResidentHost(
+  env: NodeJS.ProcessEnv,
+  recordsRoot: string,
+): Promise<ReturnType<typeof spawn>> {
+  const resident = spawn(
+    ...dshCommand(
+      headlessLaunchArgs([
+        '--json',
+        '只做一件事：调用 shell 工具执行 sleep 3600 并等待它结束；命令结束前不要结束回合，也不要调用任何 forgeloop 工具。',
+      ]),
+    ),
+    { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  captureHostLog(resident, join(ROOT, 'reports', 'real-model-resident.log'))
+  await waitForHostOwner(
+    join(recordsRoot, 'projects', PROJECT, 'host.lock', 'owner.json'),
+    resident.pid,
+    120_000,
+  )
+  return resident
+}
+
+function submitRequirement(env: NodeJS.ProcessEnv): string {
+  const [submitCommand, submitArgs] = dshCommand(headlessLaunchArgs(['--json', submitPrompt()]))
+  const submitted = spawnSync(submitCommand, submitArgs, {
+    cwd: ROOT,
+    env,
+    encoding: 'utf8',
+    timeout: HEADLESS_TIMEOUT_MS,
+    maxBuffer: 32 * 1024 * 1024,
+  })
+  mkdirSync(join(ROOT, 'reports'), { recursive: true })
+  writeFileSync(
+    join(ROOT, 'reports', 'real-model-headless.log'),
+    `${submitted.stdout}${submitted.stderr}`,
+  )
+  if (submitted.status !== 0) {
+    throw new Error(`真实模型提交需求失败：${submitted.stderr || submitted.stdout}`)
+  }
+  return submitted.stdout || submitted.stderr
+}
+
+async function waitForSubmittedRequirement(dbPath: string, output: string): Promise<void> {
+  let submittedRequirement = false
+  for (let attempt = 0; attempt < 15 && !submittedRequirement; attempt += 1) {
+    if (existsSync(dbPath)) {
+      const db = new DatabaseSync(dbPath, { readOnly: true })
+      try {
+        submittedRequirement = count(db, 'SELECT COUNT(*) AS count FROM requirements') > 0
+      } finally {
+        db.close()
+      }
+    }
+    if (!submittedRequirement) await sleep(1_000)
+  }
+  if (!submittedRequirement) {
+    throw new Error(`真实模型没有调用 forgeloop_submit_requirement；输出：${output.slice(-800)}`)
+  }
+}
+
+async function runRequirementScope(dbPath: string, startedAt: string): Promise<void> {
+  const stage = await pollRequirementStage(dbPath, startedAt)
+  if (stage.requirement.source !== 'dsh-tool:submit_requirement') {
+    throw new Error(`需求来源未按工具记录：${stage.requirement.source}`)
+  }
+  if (stage.analysis === null || stage.analysis.promptVersion !== EXPECTED_ANALYSIS_PROMPT) {
+    throw new Error(`分析未使用 ${EXPECTED_ANALYSIS_PROMPT}：${JSON.stringify(stage.analysis)}`)
+  }
+  const points = specCount(stage.spec, 'business_points')
+  if (points === 0) throw new Error('分析缺少业务要点')
+  const counts = {
+    points,
+    acceptance: specCount(stage.spec, 'acceptance_criteria'),
+    references: specCount(stage.spec, 'references'),
+    uiMap: specCount(stage.spec, 'ui_map'),
+    samples: specCount(stage.spec, 'samples'),
+    counterExamples: counterExampleCount(stage.spec),
+    quality: specCount(stage.spec, 'quality_attributes'),
+    data: specCount(stage.spec, 'data_requirements'),
+    opportunities: specCount(stage.spec, 'opportunities'),
+    solutions: specCount(stage.spec, 'solutions'),
+    assumptions: specCount(stage.spec, 'assumptions'),
+  }
+  const untestedAssumptions = untestedAssumptionCount(stage.spec)
+  if (stage.review === null) {
+    throw new Error('分析没有澄清时未自动产出需求评审')
+  }
+  const reports = join(ROOT, 'reports')
+  mkdirSync(reports, { recursive: true })
+  writeFileSync(
+    join(reports, 'real-model-requirement.json'),
+    `${JSON.stringify(
+      {
+        scope: 'requirement',
+        requirement: stage.requirement,
+        admission: stage.admission,
+        analysis: stage.analysis,
+        attempt: stage.attempt,
+        counts,
+        untestedAssumptions,
+        review: stage.review,
+        spec: stage.spec,
+      },
+      null,
+      2,
+    )}\n`,
+  )
+  const clarifications = specCount(stage.spec, 'clarifications')
+  console.log(
+    `[real-model-e2e] OK：需求阶段完成（analysis-v10 结构化分析 + 自动评审）；产物 ${JSON.stringify(counts)}；待澄清 ${clarifications}；准入 ${stage.admission?.decision ?? '未发生'}`,
+  )
+}
+
+function assertDeliverySummary(requirement: RequirementRow, summary: DeliverySummary): void {
+  if (requirement.source !== 'dsh-tool:submit_requirement') {
+    throw new Error(`需求来源未按工具记录：${requirement.source}`)
+  }
+  if (summary.admissions === 0) throw new Error('需求没有系统准入记录')
+  if (summary.plans === 0) throw new Error('需求没有任务包')
+  if (summary.commits === 0) throw new Error('需求没有受控提交')
+  if (summary.verifications > 0 && summary.verdict !== 'pass') {
+    throw new Error(`独立验证未通过：${String(summary.verdict)}`)
+  }
+  console.log(
+    `[real-model-e2e] 验证路径：${summary.verifications > 0 ? 'independent' : 'self'}；verdict=${String(summary.verdict)}`,
+  )
+  if (!DEPLOY && summary.deployments !== 0) throw new Error('研发链路不应产生部署记录')
+}
+
+async function runDeployment(input: {
+  readonly requirement: RequirementRow
+  readonly deploy: DeploymentFixture | undefined
+  readonly projectDir: string
+  readonly recordsRoot: string
+  readonly webHost: ReturnType<typeof spawn>
+}): Promise<{ intentId: string; artifact: string } | null> {
+  if (!DEPLOY) return null
+  if (input.deploy === undefined) throw new Error('部署现场没有初始化')
+  await stopChild(input.webHost)
+  const deployment = await deployCommitted({
+    reqId: input.requirement.req_id,
+    projectDir: input.projectDir,
+    recordsRoot: input.recordsRoot,
+    deploy: input.deploy,
+  })
+  console.log(
+    `[real-model-e2e] 部署 OK：${deployment.intentId}；制品 ${deployment.artifact.slice(0, 12)}`,
+  )
+  return deployment
+}
+
+async function cleanupRun(input: {
+  readonly site: RunSite
+  readonly webChild: ReturnType<typeof spawn> | undefined
+  readonly residentHost: ReturnType<typeof spawn> | undefined
+}): Promise<void> {
+  if (input.residentHost !== undefined) await stopChild(input.residentHost)
+  if (input.webChild !== undefined) await stopChild(input.webChild)
+  if (process.env['FORGELOOP_REAL_MODEL_KEEP'] === '1') {
+    console.log(
+      `[real-model-e2e] 保留现场：DSH_HOME=${input.site.home}；项目=${input.site.projectDir}；记录=${input.site.dbPath}`,
+    )
+    return
+  }
+  const reports = join(ROOT, 'reports')
+  mkdirSync(reports, { recursive: true })
+  const lockFile = join(input.site.recordsRoot, 'host.lock', 'owner.json')
+  if (existsSync(lockFile)) {
+    writeFileSync(join(reports, 'real-model-host-lock.json'), readFileSync(lockFile))
+  }
+  rmSync(input.site.workspace, { recursive: true, force: true })
+}
+
+async function main(): Promise<void> {
+  if (process.env['FORGELOOP_REAL_MODEL'] !== '1') {
+    console.log(
+      '[real-model-e2e] 跳过：设置 FORGELOOP_REAL_MODEL=1 或运行 make real-model-e2e（会调用真实模型并产生费用）',
+    )
+    return
+  }
+  const workspace = mkdtempSync(join(tmpdir(), 'forgeloop-real-model-'))
+  const site = runSiteOf(workspace)
+  const { home, projectDir, recordsRoot, dbPath } = site
+  const configPath = join(workspace, 'forgeloop.json')
+  armModelPatch(workspace)
+  buildForgeloopPlugin()
+  prepareRunDirectories(site)
   // 打包脚本读取服务器模板：由本进程注入，不写入仓库。
   process.env['FORGELOOP_M1_SERVER_SOURCE'] = SERVER_SOURCE
   const deploy = DEPLOY ? prepareDeployment(projectDir, recordsRoot, home) : undefined
@@ -864,26 +1250,7 @@ async function main(): Promise<void> {
   let child: ReturnType<typeof spawn> | undefined
   let residentHost: ReturnType<typeof spawn> | undefined
   try {
-    dshSync(['--profile', WEB_PROFILE, '--from-default-profile', 'web', '--dump-config'], env)
-    dshSync(
-      ['--profile', HEADLESS_PROFILE, '--from-default-profile', 'headless', '--dump-config'],
-      env,
-    )
-    dshSync(
-      ['plugin', '--profile', WEB_PROFILE, 'add', '--offline', join(ROOT, 'packages/forgeloop')],
-      env,
-    )
-    dshSync(
-      [
-        'plugin',
-        '--profile',
-        HEADLESS_PROFILE,
-        'add',
-        '--offline',
-        join(ROOT, 'packages/forgeloop'),
-      ],
-      env,
-    )
+    installProfiles(env)
     const port = await freePort()
     const [webCommand, webArgs] = dshCommand(
       launchArgs(WEB_PROFILE, ['--port', String(port), '--no-open']),
@@ -893,194 +1260,36 @@ async function main(): Promise<void> {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    captureHostLog(child, join(ROOT, 'reports', 'real-model-web.log'))
-    await waitForToken(child, 90_000)
-    const resident = spawn(
-      ...dshCommand(
-        headlessLaunchArgs([
-          '--json',
-          '只做一件事：调用 shell 工具执行 sleep 3600 并等待它结束；命令结束前不要结束回合，也不要调用任何 forgeloop 工具。',
-        ]),
-      ),
-      { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] },
-    )
-    captureHostLog(resident, join(ROOT, 'reports', 'real-model-resident.log'))
-    await waitForHostOwner(
-      join(recordsRoot, 'projects', PROJECT, 'host.lock', 'owner.json'),
-      resident.pid,
-      120_000,
-    )
-    residentHost = resident
-
+    await prepareWebHost(child)
+    residentHost = await startResidentHost(env, recordsRoot)
     const startedAt = new Date().toISOString()
-    const [submitCommand, submitArgs] = dshCommand(headlessLaunchArgs(['--json', submitPrompt()]))
-    const submitted = spawnSync(submitCommand, submitArgs, {
-      cwd: ROOT,
-      env,
-      encoding: 'utf8',
-      timeout: HEADLESS_TIMEOUT_MS,
-      maxBuffer: 32 * 1024 * 1024,
-    })
-    mkdirSync(join(ROOT, 'reports'), { recursive: true })
-    writeFileSync(
-      join(ROOT, 'reports', 'real-model-headless.log'),
-      `${submitted.stdout ?? ''}${submitted.stderr ?? ''}`,
-    )
-    if (submitted.status !== 0) {
-      throw new Error(`真实模型提交需求失败：${submitted.stderr || submitted.stdout}`)
-    }
-    let submittedRequirement = false
-    for (let attempt = 0; attempt < 15 && !submittedRequirement; attempt += 1) {
-      if (existsSync(dbPath)) {
-        const db = new DatabaseSync(dbPath, { readOnly: true })
-        try {
-          submittedRequirement = count(db, 'SELECT COUNT(*) AS count FROM requirements') > 0
-        } finally {
-          db.close()
-        }
-      }
-      if (!submittedRequirement) await sleep(1_000)
-    }
-    if (!submittedRequirement) {
-      throw new Error(
-        `真实模型没有调用 forgeloop_submit_requirement；输出：${(submitted.stdout || submitted.stderr).slice(-800)}`,
-      )
-    }
-
+    const submittedOutput = submitRequirement(env)
+    await waitForSubmittedRequirement(dbPath, submittedOutput)
     if (SCOPE === 'requirement') {
-      const stage = await pollRequirementStage(dbPath, startedAt)
-      if (stage.requirement.source !== 'dsh-tool:submit_requirement') {
-        throw new Error(`需求来源未按工具记录：${stage.requirement.source}`)
-      }
-      if (!stage.analysis || stage.analysis.promptVersion !== EXPECTED_ANALYSIS_PROMPT) {
-        throw new Error(`分析未使用 ${EXPECTED_ANALYSIS_PROMPT}：${JSON.stringify(stage.analysis)}`)
-      }
-      const points = Array.isArray(stage.spec?.['business_points'])
-        ? stage.spec['business_points'].length
-        : 0
-      if (points === 0) throw new Error('分析缺少业务要点')
-      const counts = {
-        points,
-        acceptance: Array.isArray(stage.spec?.['acceptance_criteria'])
-          ? stage.spec['acceptance_criteria'].length
-          : 0,
-        references: Array.isArray(stage.spec?.['references']) ? stage.spec['references'].length : 0,
-        uiMap: Array.isArray(stage.spec?.['ui_map']) ? stage.spec['ui_map'].length : 0,
-        samples: Array.isArray(stage.spec?.['samples']) ? stage.spec['samples'].length : 0,
-        counterExamples: Array.isArray(stage.spec?.['samples'])
-          ? (stage.spec['samples'] as Array<{ kind?: string }>).filter(
-              (sample) => sample.kind === 'counter_example',
-            ).length
-          : 0,
-        quality: Array.isArray(stage.spec?.['quality_attributes'])
-          ? stage.spec['quality_attributes'].length
-          : 0,
-        data: Array.isArray(stage.spec?.['data_requirements'])
-          ? stage.spec['data_requirements'].length
-          : 0,
-        opportunities: Array.isArray(stage.spec?.['opportunities'])
-          ? stage.spec['opportunities'].length
-          : 0,
-        solutions: Array.isArray(stage.spec?.['solutions']) ? stage.spec['solutions'].length : 0,
-        assumptions: Array.isArray(stage.spec?.['assumptions'])
-          ? stage.spec['assumptions'].length
-          : 0,
-      }
-      const untestedAssumptions = Array.isArray(stage.spec?.['assumptions'])
-        ? (
-            stage.spec['assumptions'] as Array<{ test_method?: string; success_threshold?: string }>
-          ).filter((assumption) => !assumption.test_method || !assumption.success_threshold).length
-        : 0
-      if (!stage.review) {
-        throw new Error('分析没有澄清时未自动产出需求评审')
-      }
-      const reports = join(ROOT, 'reports')
-      mkdirSync(reports, { recursive: true })
-      writeFileSync(
-        join(reports, 'real-model-requirement.json'),
-        `${JSON.stringify(
-          {
-            scope: 'requirement',
-            requirement: stage.requirement,
-            admission: stage.admission,
-            analysis: stage.analysis,
-            attempt: stage.attempt,
-            counts,
-            untestedAssumptions,
-            review: stage.review,
-            spec: stage.spec,
-          },
-          null,
-          2,
-        )}\n`,
-      )
-      const clarifications = Array.isArray(stage.spec?.['clarifications'])
-        ? stage.spec['clarifications'].length
-        : 0
-      console.log(
-        `[real-model-e2e] OK：需求阶段完成（analysis-v10 结构化分析 + 自动评审）；产物 ${JSON.stringify(counts)}；待澄清 ${clarifications}；准入 ${stage.admission?.decision ?? '未发生'}`,
-      )
+      await runRequirementScope(dbPath, startedAt)
       return
     }
-
     const result = await poll(dbPath, startedAt)
-    const { requirement, summary } = result
-    if (requirement.source !== 'dsh-tool:submit_requirement') {
-      throw new Error(`需求来源未按工具记录：${requirement.source}`)
-    }
-    if (summary['admissions'] === 0) throw new Error('需求没有系统准入记录')
-    if (summary['plans'] === 0) throw new Error('需求没有任务包')
-    if (summary['commits'] === 0) throw new Error('需求没有受控提交')
-    if (summary['verifications'] > 0 && summary['verdict'] !== 'pass') {
-      throw new Error(`独立验证未通过：${String(summary['verdict'])}`)
-    }
-    console.log(
-      `[real-model-e2e] 验证路径：${summary['verifications'] > 0 ? 'independent' : 'self'}；verdict=${String(summary['verdict'])}`,
-    )
-    if (!DEPLOY && summary['deployments'] !== 0) throw new Error('研发链路不应产生部署记录')
-
-    let deployment: { intentId: string; artifact: string } | null = null
-    if (DEPLOY) {
-      if (!deploy) throw new Error('部署现场没有初始化')
-      if (child) {
-        await stopChild(child)
-        child = undefined
-      }
-      deployment = await deployCommitted({
-        reqId: requirement.req_id,
-        projectDir,
-        recordsRoot,
-        deploy,
-      })
-      console.log(
-        `[real-model-e2e] 部署 OK：${deployment.intentId}；制品 ${deployment.artifact.slice(0, 12)}`,
-      )
-    }
-
+    assertDeliverySummary(result.requirement, result.summary)
+    const deployment = await runDeployment({
+      requirement: result.requirement,
+      deploy,
+      projectDir,
+      recordsRoot,
+      webHost: child,
+    })
     const reports = join(ROOT, 'reports')
     mkdirSync(reports, { recursive: true })
     writeFileSync(
       join(reports, 'real-model-e2e.json'),
-      `${JSON.stringify({ requirement, summary, deployment }, null, 2)}\n`,
+      `${JSON.stringify({ requirement: result.requirement, summary: result.summary, deployment }, null, 2)}\n`,
     )
-    console.log(`[real-model-e2e] OK：${requirement.req_id} 完成准入、研发、验证与受控提交`)
+    console.log(`[real-model-e2e] OK：${result.requirement.req_id} 完成准入、研发、验证与受控提交`)
     console.log(
       `[real-model-e2e] 记录：${dbPath}；项目：${projectDir}（默认在脚本结束时删除，FORGELOOP_REAL_MODEL_KEEP=1 保留）`,
     )
   } finally {
-    if (residentHost) await stopChild(residentHost)
-    if (child) await stopChild(child)
-    if (process.env['FORGELOOP_REAL_MODEL_KEEP'] === '1') {
-      console.log(`[real-model-e2e] 保留现场：DSH_HOME=${home}；项目=${projectDir}；记录=${dbPath}`)
-    } else {
-      const reports = join(ROOT, 'reports')
-      mkdirSync(reports, { recursive: true })
-      const lockFile = join(recordsRoot, 'host.lock', 'owner.json')
-      if (existsSync(lockFile)) {
-        writeFileSync(join(reports, 'real-model-host-lock.json'), readFileSync(lockFile))
-      }
-      rmSync(workspace, { recursive: true, force: true })
-    }
+    await cleanupRun({ site, webChild: child, residentHost })
   }
 }
 
@@ -1089,20 +1298,30 @@ async function main(): Promise<void> {
 function captureHostLog(child: ReturnType<typeof spawn>, file: string): void {
   mkdirSync(dirname(file), { recursive: true })
   for (const stream of [child.stdout, child.stderr]) {
-    stream?.on('data', (chunk: Buffer) => appendFileSync(file, chunk))
+    stream?.on('data', (chunk: Buffer) => {
+      appendFileSync(file, chunk)
+    })
   }
 }
 
+function isRunning(child: ReturnType<typeof spawn>): boolean {
+  return child.exitCode === null
+}
+
 async function stopChild(child: ReturnType<typeof spawn>): Promise<void> {
-  if (child.exitCode !== null) return
+  if (!isRunning(child)) return
   child.kill('SIGTERM')
   await Promise.race([
-    new Promise<void>((done) => child.once('exit', () => done())),
+    new Promise<void>((done) =>
+      child.once('exit', () => {
+        done()
+      }),
+    ),
     new Promise<void>((done) => {
       setTimeout(done, 5_000).unref()
     }),
   ])
-  if (child.exitCode === null) child.kill('SIGKILL')
+  if (isRunning(child)) child.kill('SIGKILL')
   child.unref()
 }
 

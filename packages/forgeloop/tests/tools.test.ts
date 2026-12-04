@@ -6,6 +6,9 @@ import { buildTools, registerTools } from '../src/tools.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
+import { booleanFieldOf, recordFieldOf, stringFieldOf } from './support/runtime.js'
 
 interface ToolDefinition {
   name: string
@@ -23,14 +26,50 @@ let runtime: ForgeLoopRuntime
 let config: ForgeLoopConfig
 let tools: ToolDefinition[]
 
+function isToolDefinition(value: unknown): value is ToolDefinition {
+  return typeof value === 'object' && value !== null
+}
+
+function toolDefinitionsOf(value: readonly unknown[]): ToolDefinition[] {
+  return value.map((item) => {
+    if (!isToolDefinition(item)) throw new Error('工具定义必须是对象')
+    return item
+  })
+}
+
+interface TextBlock {
+  readonly type: string
+  readonly text: string
+}
+
+function isTextBlock(value: unknown): value is TextBlock {
+  return typeof value === 'object' && value !== null
+}
+
+function textBlockOf(value: unknown): TextBlock {
+  if (!isTextBlock(value)) throw new Error('渲染块必须是对象')
+  return value
+}
+
+function isForgeLoopRuntimeStub(value: unknown): value is ForgeLoopRuntime {
+  return typeof value === 'object' && value !== null
+}
+
+function runtimeStub(value: Record<string, unknown>): ForgeLoopRuntime {
+  if (!isForgeLoopRuntimeStub(value)) throw new Error('运行时桩必须是对象')
+  return value
+}
+
 function tool(name: string): ToolDefinition {
   const found = tools.find((candidate) => candidate.name === name)
   if (!found) throw new Error(`missing tool ${name}`)
   return found
 }
 
-async function call(name: string, args: unknown) {
-  return tool(name).execute(args, {})
+function call(name: string, args: unknown) {
+  return asyncResult(() => {
+    return tool(name).execute(args, {})
+  })
 }
 
 beforeEach(() => {
@@ -51,17 +90,19 @@ beforeEach(() => {
     dir,
   )
   runtime = new ForgeLoopRuntime({ ctx: {}, config })
-  tools = buildTools(runtime, config) as ToolDefinition[]
+  tools = toolDefinitionsOf(buildTools(runtime, config))
 })
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
-async function submitRequirement(text = '工具面测试'): Promise<string> {
-  const submitted = await runtime.submit({ text, by: 'owner', source: 'test' })
-  return (submitted.data as { reqId: string }).reqId
+function submitRequirement(text = '工具面测试'): Promise<string> {
+  return asyncResult(() => {
+    const submitted = runtime.submit({ text, by: 'owner', source: 'test' })
+    return stringFieldOf(submitted.data, 'reqId')
+  })
 }
 
 function plan(reqId: string): TaskPlan {
@@ -126,7 +167,7 @@ describe('tool surface', () => {
       { ok: true, text: '标题', data: { a: 1 } },
     )
     expect(rendered).toHaveLength(1)
-    const block = rendered[0] as { type: string; text: string }
+    const block = textBlockOf(requireValue(rendered[0]))
     expect(block.type).toBe('text')
     expect(block.text).toContain('标题')
     expect(block.text).toContain('"a": 1')
@@ -140,8 +181,8 @@ describe('tool surface', () => {
     ).toEqual([])
     const decisionParams = /^(approved|by|owner|decided_by)$/i
     for (const definition of tools) {
-      const parameters = definition.parameters as { properties?: Record<string, unknown> }
-      const names = Object.keys(parameters.properties ?? {}).filter((name) =>
+      const parameters = requireValue(definition.parameters)
+      const names = Object.keys(parameters['properties'] ?? {}).filter((name) =>
         decisionParams.test(name),
       )
       expect(names, definition.name).toEqual([])
@@ -241,7 +282,7 @@ describe('tool surface', () => {
       path: 'docs/product/notes.md',
       truncated: false,
     })
-    expect((read.data as { content: string }).content).toContain('本地生活服务')
+    expect(stringFieldOf(read.data, 'content')).toContain('本地生活服务')
 
     // 业务背景文档只由运行时按分析结果写，工具入口一律拒绝。
     const refused = await call('forgeloop_write_project_doc', {
@@ -310,7 +351,7 @@ describe('requirement intake tool', () => {
       },
       dir,
     )
-    const local = buildTools(runtime, opsConfig) as ToolDefinition[]
+    const local = toolDefinitionsOf(buildTools(runtime, opsConfig))
     const exec = (name: string, args: unknown) => {
       const found = local.find((definition) => definition.name === name)
       if (!found) throw new Error(`missing tool ${name}`)
@@ -319,9 +360,7 @@ describe('requirement intake tool', () => {
     const state = await exec('forgeloop_ops_artifact', { artifact_id: 'host' })
     expect(state.ok).toBe(true)
     expect(state.data).toMatchObject({ artifactId: 'host', profile: 'web' })
-    expect((state.data as { runtime: { packagePresent: boolean } }).runtime.packagePresent).toBe(
-      false,
-    )
+    expect(booleanFieldOf(recordFieldOf(state.data, 'runtime'), 'packagePresent')).toBe(false)
     expect(await exec('forgeloop_ops_artifact', { artifact_id: 'nope' })).toMatchObject({
       ok: false,
       text: '未登记研发制品：nope',
@@ -372,11 +411,11 @@ describe('requirement intake tool', () => {
       source: 'forged',
     })
     expect(submitted.ok).toBe(true)
-    const reqId = (submitted.data as { reqId: string }).reqId
-    const record = runtime.repo.getRequirement(reqId)!
+    const reqId = stringFieldOf(submitted.data, 'reqId')
+    const record = requireValue(runtime.repo.getRequirement(reqId))
     expect(record.submittedBy).toBe('agent:owner')
     expect(record.source).toBe('dsh-tool:submit_requirement')
-    expect(record.versions[0]!.source).toBe('dsh-tool:submit_requirement')
+    expect(requireValue(record.versions[0]).source).toBe('dsh-tool:submit_requirement')
     expect(record.status).toBe('analysis_pending')
   })
 
@@ -405,7 +444,7 @@ describe('requirement intake tool', () => {
     const disposers = registerTools(
       {
         register(definition: unknown) {
-          registered.push((definition as { name: string }).name)
+          registered.push(stringFieldOf(definition, 'name'))
           return () => undefined
         },
       },
@@ -457,11 +496,13 @@ describe('requirement intake tool', () => {
         },
       ],
     }
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify(answer),
-    }))
+    vi.stubGlobal('fetch', () =>
+      asyncResult(() => ({
+        ok: true,
+        status: 200,
+        text: () => asyncResult(() => JSON.stringify(answer)),
+      })),
+    )
     try {
       const search = await call('forgeloop_web_search', { query: '门店结算', count: 1 })
       expect(search.ok, search.text).toBe(true)
@@ -495,15 +536,10 @@ describe('requirement intake tool', () => {
   })
 
   it('renders a non-object value and a value without text', () => {
-    const rendered = tool('forgeloop_status').output.render({}, null) as Array<{
-      text: string
-    }>
-    expect(rendered[0]?.text).toContain('null')
-    const withoutText = tool('forgeloop_status').output.render(
-      {},
-      { ok: true, data: { a: 1 } },
-    ) as Array<{ text: string }>
-    expect(withoutText[0]?.text).toContain('"a": 1')
+    const rendered = tool('forgeloop_status').output.render({}, null)
+    expect(textBlockOf(requireValue(rendered[0])).text).toContain('null')
+    const withoutText = tool('forgeloop_status').output.render({}, { ok: true, data: { a: 1 } })
+    expect(textBlockOf(requireValue(withoutText[0])).text).toContain('"a": 1')
   })
 
   it('reads one requirement and one plan version through the tool surface', async () => {
@@ -524,10 +560,14 @@ describe('requirement intake tool', () => {
   })
 
   it('accepts a verification outcome without a data field', async () => {
-    const fakeTools = buildTools(
-      { runVerificationCheck: async () => ({ ok: true, text: 'checked' }) } as never,
-      config,
-    ) as ToolDefinition[]
+    const fakeTools = toolDefinitionsOf(
+      buildTools(
+        runtimeStub({
+          runVerificationCheck: () => asyncResult(() => ({ ok: true, text: 'checked' })),
+        }),
+        config,
+      ),
+    )
     const definition = fakeTools.find(
       (candidate) => candidate.name === 'forgeloop_run_verification_check',
     )
@@ -545,14 +585,16 @@ describe('requirement intake tool', () => {
       { results: [{ url: 'https://example.com/b', title: '有标题' }] },
       { content: 'hello', title: '页面标题' },
       { content: 'hello' },
-      { content: `${'z'.repeat(25_000)}`, title: '' },
+      { content: 'z'.repeat(25_000), title: '' },
     ]
     let index = 0
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify(responses[index++] ?? {}),
-    }))
+    vi.stubGlobal('fetch', () =>
+      asyncResult(() => ({
+        ok: true,
+        status: 200,
+        text: () => asyncResult(() => JSON.stringify(responses[index++] ?? {})),
+      })),
+    )
     try {
       const fallbackTitle = await call('forgeloop_web_search', { query: 'q' })
       expect(fallbackTitle.text).toContain('（无标题）')
@@ -579,11 +621,13 @@ describe('requirement intake tool', () => {
     const savedBase = process.env['FORGELOOP_WEB_BASE_URL']
     process.env['DEEPSEEK_API_KEY'] = 'tool-test-key'
     process.env['FORGELOOP_WEB_BASE_URL'] = 'http://127.0.0.1:9'
-    vi.stubGlobal('fetch', async () => ({
-      ok: false,
-      status: 500,
-      text: async () => JSON.stringify({ error: { message: 'server down' } }),
-    }))
+    vi.stubGlobal('fetch', () =>
+      asyncResult(() => ({
+        ok: false,
+        status: 500,
+        text: () => asyncResult(() => JSON.stringify({ error: { message: 'server down' } })),
+      })),
+    )
     try {
       const outcome = await call('forgeloop_web_fetch', { url: 'https://example.com/a' })
       expect(outcome.ok).toBe(false)

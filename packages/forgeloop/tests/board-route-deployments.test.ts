@@ -1,17 +1,23 @@
 import { describe, expect, it } from 'vitest'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createBoardFetch } from '../src/runtime/board-route.js'
-import type { Coordinator } from '../src/runtime/coordinator.js'
-import type { ForgeLoopRuntime } from '../src/runtime/service.js'
-import type { ForgeLoopConfig } from '../src/config.js'
+import { Coordinator } from '../src/runtime/coordinator.js'
+import { DeploymentService } from '../src/runtime/deployment-service.js'
+import { ForgeLoopRuntime } from '../src/runtime/service.js'
+import { resolveConfig } from '../src/config.js'
+import { asyncResult, recordFieldOf, recordOf, stringFieldOf } from './support/runtime.js'
 
 interface Call {
   readonly method: string
   readonly input?: unknown
 }
 
-function setup(overrides: Record<string, unknown> = {}) {
-  const calls: Call[] = []
-  const deploymentService = {
+function deploymentServiceOf(
+  calls: Call[],
+  overrides: Record<string, unknown> = {},
+): DeploymentService {
+  const members: Record<string, unknown> = {
     rollouts: (limit: number) => {
       calls.push({ method: 'rollouts', input: limit })
       return { targets: [{ id: 'target' }], rollouts: [] }
@@ -20,42 +26,81 @@ function setup(overrides: Record<string, unknown> = {}) {
       calls.push({ method: 'rollout', input: intentId })
       return intentId === 'dep-1' ? { intent: { intentId } } : null
     },
-    request: async (input: unknown) => {
+    request: (input: unknown) => {
       calls.push({ method: 'request', input })
-      return { ok: true, code: 'ok', message: 'ok', data: { intentId: 'dep-1' } }
+      return asyncResult(() => ({
+        ok: true,
+        code: 'ok',
+        message: 'ok',
+        data: { intentId: 'dep-1' },
+      }))
     },
-    approve: async (input: { intentId: string }) => {
+    approve: (input: { intentId: string }) => {
       calls.push({ method: 'approve', input })
-      if (input.intentId === 'forbidden') {
-        return { ok: false, code: 'forbidden', message: '只有所有者可以执行部署决定' }
-      }
-      if (input.intentId === 'conflict') {
-        return { ok: false, code: 'invalid_state', message: '状态不能批准' }
-      }
-      if (input.intentId === 'bad-request') {
-        return { ok: false, code: 'bad_request', message: '参数不完整' }
-      }
-      return { ok: true, code: 'ok', message: 'approved', data: {} }
+      return asyncResult(() => {
+        if (input.intentId === 'forbidden') {
+          return { ok: false, code: 'forbidden', message: '只有所有者可以执行部署决定' }
+        }
+        if (input.intentId === 'conflict') {
+          return { ok: false, code: 'invalid_state', message: '状态不能批准' }
+        }
+        if (input.intentId === 'bad-request') {
+          return { ok: false, code: 'bad_request', message: '参数不完整' }
+        }
+        return { ok: true, code: 'ok', message: 'approved', data: {} }
+      })
     },
     reject: (input: unknown) => {
       calls.push({ method: 'reject', input })
       return { ok: true, code: 'ok', message: 'rejected' }
     },
-    verify: async (input: unknown) => {
+    verify: (input: unknown) => {
       calls.push({ method: 'verify', input })
-      return { ok: true, code: 'ok', message: 'verified' }
+      return asyncResult(() => ({ ok: true, code: 'ok', message: 'verified' }))
     },
-    rollback: async (input: unknown) => {
+    rollback: (input: unknown) => {
       calls.push({ method: 'rollback', input })
-      return { ok: true, code: 'ok', message: 'rolled back' }
+      return asyncResult(() => ({ ok: true, code: 'ok', message: 'rolled back' }))
     },
-    ...overrides,
   }
-  const runtime = { deploymentService }
-  const config = { owner: 'owner' } as unknown as ForgeLoopConfig
+  return new Proxy(DeploymentService.prototype, {
+    get: (_target, property) => {
+      if (typeof property !== 'string') return undefined
+      return overrides[property] ?? members[property]
+    },
+  })
+}
+
+function runtimeOf(deploymentService: DeploymentService): ForgeLoopRuntime {
+  return new Proxy(ForgeLoopRuntime.prototype, {
+    get: (_target, property) => {
+      if (property === 'deploymentService') return deploymentService
+      return undefined
+    },
+  })
+}
+
+function coordinatorOf(): Coordinator {
+  return new Proxy(Coordinator.prototype, {
+    get: () => undefined,
+  })
+}
+
+function setup(overrides: Record<string, unknown> = {}) {
+  const calls: Call[] = []
+  const config = resolveConfig({
+    project: 'demo',
+    projectPath: join(tmpdir(), 'forgeloop-board-deployments'),
+    recordsRoot: join(tmpdir(), 'forgeloop-board-deployments', '.forgeloop'),
+    owner: 'owner',
+  })
   return {
     calls,
-    fetch: createBoardFetch(runtime as unknown as ForgeLoopRuntime, config, {} as Coordinator),
+    fetch: createBoardFetch(
+      runtimeOf(deploymentServiceOf(calls, overrides)),
+      config,
+      coordinatorOf(),
+    ),
   }
 }
 
@@ -71,8 +116,8 @@ describe('deployment board endpoints', () => {
     const { fetch, calls } = setup()
     const response = await fetch(post({ endpoint: 'deployments', limit: 5 }))
     expect(response.status).toBe(200)
-    const payload = (await response.json()) as { ok: boolean; value: unknown }
-    expect(payload.ok).toBe(true)
+    const payload: unknown = await response.json()
+    expect(recordOf(payload)['ok']).toBe(true)
     expect(calls[0]).toEqual({ method: 'rollouts', input: 5 })
   })
 
@@ -125,11 +170,12 @@ describe('deployment board endpoints', () => {
 
   it('maps a missing requirement to 400', async () => {
     const { fetch } = setup({
-      request: async () => ({
-        ok: false,
-        code: 'requirement_required',
-        message: '未指定部署所属需求',
-      }),
+      request: () =>
+        asyncResult(() => ({
+          ok: false,
+          code: 'requirement_required',
+          message: '未指定部署所属需求',
+        })),
     })
     const response = await fetch(post({ endpoint: 'deployment-intent', targetId: 'target' }))
     expect(response.status).toBe(400)
@@ -146,8 +192,8 @@ describe('deployment board endpoints', () => {
     const { fetch } = setup()
     const response = await fetch(post({ endpoint: 'deployment-approve', intentId: 'forbidden' }))
     expect(response.status).toBe(403)
-    const payload = (await response.json()) as { error: { code: string } }
-    expect(payload.error.code).toBe('forbidden')
+    const payload: unknown = await response.json()
+    expect(stringFieldOf(recordFieldOf(payload, 'error'), 'code')).toBe('forbidden')
   })
 
   it('rejects a request without a session id but keeps a source', async () => {

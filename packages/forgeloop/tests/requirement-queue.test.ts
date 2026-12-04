@@ -6,6 +6,7 @@ import { MemoryRequirementQueueStore, RequirementQueue } from '../src/domain/req
 import { NotFoundError, RuleViolationError } from '../src/domain/errors.js'
 import { Database } from '../src/records/db.js'
 import { SqliteRequirementQueueStore } from '../src/records/requirement-queue.js'
+import { requireValue } from './support/runtime.js'
 
 const FIXED_NOW = () => new Date('2026-10-31T12:00:00.000Z')
 
@@ -125,7 +126,7 @@ describe('requirement queue (memory)', () => {
     expect(enqueued).toBeLessThanOrEqual(after)
     const claimed = live.claimNext()
     expect(claimed?.requirementId).toBe('req-now')
-    expect(Date.parse(claimed!.claimedAt)).toBeGreaterThanOrEqual(enqueued)
+    expect(Date.parse(requireValue(claimed).claimedAt)).toBeGreaterThanOrEqual(enqueued)
 
     const datedQueue = new RequirementQueue(new MemoryRequirementQueueStore())
     const explicit = new Date('2026-10-31T08:00:00.000Z')
@@ -189,7 +190,7 @@ describe('requirement queue (sqlite records)', () => {
   afterEach(() => {
     db?.close()
     db = null
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   })
 
   function sqliteQueue(database: Database): RequirementQueue {
@@ -197,12 +198,12 @@ describe('requirement queue (sqlite records)', () => {
   }
 
   it('persists proposed order and claim state across a reopen', () => {
-    const queue = sqliteQueue(db!)
+    const queue = sqliteQueue(requireValue(db))
     enqueue(queue, 'req-late', '2026-10-31T10:00:00.000Z')
     enqueue(queue, 'req-early', '2026-10-31T08:00:00.000Z')
     expect(queue.claimNext()?.requirementId).toBe('req-early')
 
-    db!.close()
+    requireValue(db).close()
     db = Database.open(path)
     const reopened = sqliteQueue(db)
 
@@ -214,7 +215,7 @@ describe('requirement queue (sqlite records)', () => {
   })
 
   it('claims by proposed time ascending with a stable tie-break', () => {
-    const queue = sqliteQueue(db!)
+    const queue = sqliteQueue(requireValue(db))
     const sameTime = '2026-10-31T08:00:00.000Z'
     enqueue(queue, 'req-3', '2026-10-31T09:00:00.000Z')
     enqueue(queue, 'req-2', sameTime)
@@ -224,7 +225,7 @@ describe('requirement queue (sqlite records)', () => {
   })
 
   it('returns null for an empty queue and refuses duplicate ids', () => {
-    const queue = sqliteQueue(db!)
+    const queue = sqliteQueue(requireValue(db))
     expect(queue.claimNext()).toBeNull()
 
     enqueue(queue, 'req-a', '2026-10-31T08:00:00.000Z')
@@ -233,7 +234,7 @@ describe('requirement queue (sqlite records)', () => {
   })
 
   it('records claimedAt and refuses to complete a still-queued requirement', () => {
-    const queue = sqliteQueue(db!)
+    const queue = sqliteQueue(requireValue(db))
     enqueue(queue, 'req-a', '2026-10-31T08:00:00.000Z')
     expect(() => queue.complete('req-a')).toThrow(RuleViolationError)
     expect(() => queue.complete('req-missing')).toThrow(NotFoundError)
@@ -246,7 +247,7 @@ describe('requirement queue (sqlite records)', () => {
   })
 
   it('keeps claim order stable when enqueues run concurrently with the same proposed time', async () => {
-    const queue = sqliteQueue(db!)
+    const queue = sqliteQueue(requireValue(db))
     const sameTime = '2026-10-31T08:00:00.000Z'
     const submitted = Array.from(
       { length: 20 },

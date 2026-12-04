@@ -1,20 +1,64 @@
-import { describe, expect, it } from 'vitest'
-import type { Requirement } from '../src/domain/requirement.js'
-import type { Repository } from '../src/records/repository.js'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
+import type { AnalysisAttempt, AnalysisFailureKind } from '../src/domain/analysis.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
 import type { SessionLinkRecord } from '../src/records/session-lineage-store.js'
-import type { ExecutionPlan } from '../src/runtime/execution-plan.js'
+import { ExecutionPlan } from '../src/runtime/execution-plan.js'
 import {
   recoverInterruptedSubagents,
   type SubagentRecoveryDeps,
 } from '../src/runtime/subagent-recovery.js'
 import { resolveConfig } from '../src/config.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
-const requirement = {
+const NOW = '2026-12-01T00:00:00.000Z'
+
+const requirement: Requirement = {
   reqId: 'req-1',
+  project: 'demo',
   status: 'draft',
+  blockedReason: '',
   source: 'dsh-session:session-biz:m1',
-  versions: [{ version: 1, text: '需求', at: '', revisedBy: 'owner', source: 'test' }],
-} as unknown as Requirement
+  versions: [{ version: 1, text: '需求', createdAt: NOW, revisedBy: 'owner', source: 'test' }],
+  submittedBy: 'owner',
+}
+
+const repositories: Repository[] = []
+
+afterEach(() => {
+  for (const repository of repositories.splice(0)) repository.close()
+})
+
+function analysisOf(requirementVersion: number): RequirementAnalysis {
+  return {
+    analysisVersion: 1,
+    requirementVersion,
+    goal: '需求',
+    scenarios: [],
+    acceptanceCriteria: [],
+    clarifications: [],
+    createdAt: NOW,
+  }
+}
+
+function attemptOf(failureKind: AnalysisFailureKind): AnalysisAttempt {
+  return {
+    reqId: 'req-1',
+    requirementVersion: 1,
+    attempt: 1,
+    kind: 'auto',
+    outcome: 'failed',
+    detail: '',
+    model: 'm',
+    promptVersion: 'analysis-v12',
+    transcriptPath: '',
+    toolCalls: [],
+    failureKind,
+    createdAt: NOW,
+  }
+}
 
 function link(overrides: Partial<SessionLinkRecord> = {}): SessionLinkRecord {
   return {
@@ -55,7 +99,7 @@ function fixture(
     analysis?: { requirementVersion: number } | null
     execute?: () => Promise<{ state: 'done' | 'failed'; detail: string }>
     executeSequence?: Array<{ state: 'done' | 'failed'; detail: string }>
-    attempts?: Array<{ failureKind: string }>
+    attempts?: Array<{ failureKind: AnalysisFailureKind }>
     review?: () => Promise<boolean>
     publisher?: 'default' | 'reject' | 'none'
     autoAdvance?: boolean
@@ -76,35 +120,56 @@ function fixture(
     },
     '/tmp/demo',
   )
-  const repo = {
-    lineage: {
-      pendingLinks: () => options.links ?? [],
-      settleSessionLink: (input: { childSessionId: string; state: string; detail: string }) => {
-        settled.push(input)
-      },
+  const repo = new Repository(Database.open(':memory:'))
+  repositories.push(repo)
+  repo.lineage.pendingLinks = () => options.links ?? []
+  repo.lineage.settleSessionLink = (input) => {
+    settled.push({
+      childSessionId: input.childSessionId,
+      state: input.state,
+      detail: input.detail ?? '',
+    })
+  }
+  repo.getRequirement = () =>
+    options.requirement === undefined ? requirement : options.requirement
+  repo.latestAnalysis = () =>
+    options.analysis === undefined || options.analysis === null
+      ? null
+      : analysisOf(options.analysis.requirementVersion)
+  repo.analysisAttempts = () =>
+    (options.attempts ?? []).map((attempt) => attemptOf(attempt.failureKind))
+  repo.setStatus = (reqId, status, reason) => {
+    statuses.push({ reqId, status, reason: reason ?? '' })
+  }
+  const executionPlan = new ExecutionPlan({
+    config,
+    repo,
+    now: () => NOW,
+    charge: () => undefined,
+    runner: {
+      run: () => Promise.reject(new Error('恢复夹具不调用 Agent')),
     },
-    getRequirement: () => (options.requirement === undefined ? requirement : options.requirement),
-    latestAnalysis: () => options.analysis ?? null,
-    analysisAttempts: () => options.attempts ?? [],
-    setStatus: (reqId: string, status: string, reason: string) => {
-      statuses.push({ reqId, status, reason })
+    existingPackages: () => [],
+    admitRequirement: () => {
+      throw new Error('恢复夹具不执行准入')
     },
-  } as unknown as Repository
-  const executionPlan = {
-    executeAnalysis: async () => {
-      state.executed += 1
-      const sequence = options.executeSequence
-      if (sequence) {
-        const next = sequence[Math.min(state.executed - 1, sequence.length - 1)]!
-        return next
-      }
-      return options.execute ? await options.execute() : { state: 'done', detail: '' }
+    reviewPlan: () => {
+      throw new Error('恢复夹具不执行评审')
     },
-    recoverInterruptedReview: async () => {
-      state.reviewed += 1
-      return options.review ? await options.review() : true
-    },
-  } as unknown as ExecutionPlan
+  })
+  executionPlan.executeAnalysis = async () => {
+    state.executed += 1
+    const sequence = options.executeSequence
+    if (sequence) {
+      const next = requireValue(sequence[Math.min(state.executed - 1, sequence.length - 1)])
+      return next
+    }
+    return options.execute ? await options.execute() : { state: 'done', detail: '' }
+  }
+  executionPlan.recoverInterruptedReview = async () => {
+    state.reviewed += 1
+    return options.review ? await options.review() : true
+  }
   const deps: SubagentRecoveryDeps = {
     repo,
     config,
@@ -112,10 +177,11 @@ function fixture(
     publisher:
       options.publisher === 'none'
         ? undefined
-        : async () => {
-            state.published += 1
-            if (options.publisher === 'reject') throw new Error('publish failed')
-          },
+        : () =>
+            asyncResult(() => {
+              state.published += 1
+              if (options.publisher === 'reject') throw new Error('publish failed')
+            }),
     now: () => '2026-12-01T00:00:00.000Z',
     requeueAdvance: () => {
       state.requeued += 1
@@ -163,9 +229,10 @@ describe('recoverInterruptedSubagents', () => {
   it('records a concrete failure when recovery throws', async () => {
     const fixtureState = fixture({
       links: [link()],
-      execute: async () => {
-        throw new Error('父会话不可用')
-      },
+      execute: () =>
+        asyncResult(() => {
+          throw new Error('父会话不可用')
+        }),
     })
     expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual([])
     expect(fixtureState.statuses[0]).toMatchObject({ reqId: 'req-1', status: 'analysis_failed' })
@@ -187,7 +254,7 @@ describe('recoverInterruptedSubagents', () => {
     const failed = fixture({
       links: [link({ phase: 'review' })],
       analysis: { requirementVersion: 1 },
-      review: async () => false,
+      review: () => asyncResult(() => false),
     })
     expect(await recoverInterruptedSubagents(failed.deps)).toEqual(['req-1:review:failed'])
   })
@@ -196,9 +263,10 @@ describe('recoverInterruptedSubagents', () => {
     const fixtureState = fixture({
       links: [link({ phase: 'review' })],
       analysis: { requirementVersion: 1 },
-      review: async () => {
-        throw new Error('恢复失败')
-      },
+      review: () =>
+        asyncResult(() => {
+          throw new Error('恢复失败')
+        }),
     })
     expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual([
       'req-1:review:error:恢复失败',
@@ -241,7 +309,7 @@ describe('recoverInterruptedSubagents', () => {
     const fixtureState = fixture({
       links: [link()],
       executeSequence: [{ state: 'failed', detail: '父会话不可用' }],
-      attempts: [{ failureKind: 'fatal' }],
+      attempts: [{ failureKind: 'structural' }],
     })
     expect(await recoverInterruptedSubagents(fixtureState.deps)).toEqual(['req-1:failed'])
     expect(fixtureState.executed).toBe(1)

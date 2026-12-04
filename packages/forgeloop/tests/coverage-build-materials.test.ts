@@ -205,7 +205,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('build material validation', () => {
@@ -458,9 +458,16 @@ describe('build material validation', () => {
       ok: true,
     })
   })
+})
 
+describe('build material workspace validation', () => {
   it('requires the verification workspace', async () => {
-    rmSync(join(verification.evidenceDir, 'workspace'), { recursive: true, force: true })
+    rmSync(join(verification.evidenceDir, 'workspace'), {
+      maxRetries: 10,
+      retryDelay: 50,
+      recursive: true,
+      force: true,
+    })
     expect(await validator.validateBuildMaterials(input())).toMatchObject({
       ok: false,
       code: 'verification_workspace_missing',

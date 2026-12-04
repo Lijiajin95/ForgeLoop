@@ -7,9 +7,22 @@ import {
   VerificationCheckRegistry,
   type VerificationCheckActivation,
 } from '../src/runtime/verification-checks.js'
-import type { VerificationCheckPlan, VerificationPlan } from '../src/domain/verification.js'
-import type { TestRunRequest, TestRunResult, runFormalTest } from '../src/runtime/formal-test.js'
+import {
+  judgeVerificationResult,
+  parsePlanReview,
+  validatePlanCoverage,
+  type VerificationCheckPlan,
+  type VerificationCheckRun,
+  type VerificationPlan,
+} from '../src/domain/verification.js'
+import type { TestRunRequest, TestRunResult } from '../src/runtime/formal-test.js'
 import { sha256OfText } from '../src/domain/delivery.js'
+import { resolveConfig, type RawConfig } from '../src/config.js'
+import { asyncResult } from './support/runtime.js'
+import { arrayFieldOf, parseJsonRecord, recordOf, stringFieldOf } from './support/runtime.js'
+
+const SCENARIO = '任务按依赖完成'
+const CRITERION = '两个任务交付且测试通过'
 
 /**
  * 覆盖率门禁补充：测试命令执行上下文的拒绝与留证边界。
@@ -34,16 +47,18 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' })
 }
 
-async function makeProject(): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-check-cov-'))
-  await git(dir, ['init', '-q'])
-  await git(dir, ['config', 'user.email', 'test@example.com'])
-  await git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
-  writeFileSync(join(dir, 'README.md'), 'fixture\n')
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'base'])
-  return dir
+function makeProject(): Promise<string> {
+  return asyncResult(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-check-cov-'))
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
+    writeFileSync(join(dir, 'README.md'), 'fixture\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 const VALID_PATCH =
@@ -95,43 +110,63 @@ interface HarnessOptions {
   signal?: AbortSignal
   reqId?: string
   dir?: string
-  config?: Record<string, unknown>
+  config?: Partial<RawConfig>
 }
 
-async function harness(options: HarnessOptions = {}) {
-  const workspace = options.workspace ?? project
-  const plan = options.plan ?? planWith('smoke')
-  const formalTest = options.formalTest ?? ((request: TestRunRequest) => testResult(request))
-  const registry = new VerificationCheckRegistry({
-    ctx: {},
-    config: (options.config ?? {
-      autonomy: { commitCheckCommand: [] },
-      logging: { level: 'info' },
-    }) as never,
-    formalTest: formalTest as unknown as typeof runFormalTest,
-    now: () => NOW,
+function harness(options: HarnessOptions = {}) {
+  return asyncResult(() => {
+    const workspace = options.workspace ?? project
+    const plan = options.plan ?? planWith('smoke')
+    const formalTest = options.formalTest ?? ((request: TestRunRequest) => testResult(request))
+    const registry = new VerificationCheckRegistry({
+      ctx: {},
+      config: resolveConfig({
+        project: 'verification-checks',
+        projectPath: workspace,
+        recordsRoot: join(workspace, '.forgeloop'),
+        owner: 'owner',
+        autonomy: { commitCheckCommand: [] },
+        logging: { level: 'info' },
+        ...options.config,
+      }),
+      formalTest: (request) => Promise.resolve(formalTest(request)),
+      now: () => NOW,
+    })
+    const reqId = options.reqId ?? REQ_ID
+    const activation: VerificationCheckActivation = {
+      reqId,
+      candidateSha256: 'a'.repeat(64),
+      workspace,
+      dir: options.dir ?? join(workspace, '.forgeloop', 'checks'),
+      head:
+        options.workspace !== undefined
+          ? 'b'.repeat(40)
+          : git(workspace, ['rev-parse', 'HEAD']).trim(),
+      plan,
+      signal: options.signal ?? new AbortController().signal,
+      timeoutMs: 5_000,
+    }
+    const handle = registry.activate(activation)
+    return { registry, reqId, handle, plan }
   })
-  const reqId = options.reqId ?? REQ_ID
-  const activation: VerificationCheckActivation = {
-    reqId,
-    candidateSha256: 'a'.repeat(64),
-    workspace,
-    dir: options.dir ?? join(workspace, '.forgeloop', 'checks'),
-    head: options.workspace ? 'b'.repeat(40) : (await git(workspace, ['rev-parse', 'HEAD'])).trim(),
-    plan,
-    signal: options.signal ?? new AbortController().signal,
-    timeoutMs: 5_000,
-  }
-  const handle = registry.activate(activation)
-  return { registry, reqId, handle, plan }
 }
 
 function controlsLabels(): string[] {
   const controlsPath = join(project, 'verification/controls.json')
-  const parsed = JSON.parse(readFileSync(controlsPath, 'utf8')) as {
-    controls: Array<{ label: string }>
+  const parsed = parseJsonRecord(readFileSync(controlsPath, 'utf8'))
+  return arrayFieldOf(parsed, 'controls').map((control) => stringFieldOf(control, 'label'))
+}
+
+function stringListFieldOf(value: unknown, key: string): string[] {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return []
+  const list: unknown = recordOf(value)[key]
+  if (!Array.isArray(list)) return []
+  const items: string[] = []
+  for (const item of list) {
+    if (typeof item !== 'string') throw new Error(`字段 ${key} 不是字符串数组`)
+    items.push(item)
   }
-  return parsed.controls.map((control) => control.label)
+  return items
 }
 
 beforeEach(async () => {
@@ -139,8 +174,9 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
-  rmSync(project, { recursive: true, force: true })
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  rmSync(project, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+  for (const dir of tempDirs.splice(0))
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('verification control registration boundaries', () => {
@@ -358,17 +394,18 @@ describe('verification check execution integrity', () => {
         integrityIssues: ['无法读取候选提交；测试工作区可能已损坏', '验证期间候选提交发生变化'],
       })
     } finally {
-      rmSync(plain, { recursive: true, force: true })
+      rmSync(plain, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
   it('flags a candidate commit that moved during the command', async () => {
     const { registry, reqId } = await harness({
       plan: planWith('smoke'),
-      formalTest: async (request) => {
-        await git(project, ['commit', '-qm', 'moved during verification', '--allow-empty'])
-        return testResult(request)
-      },
+      formalTest: (request) =>
+        asyncResult(() => {
+          git(project, ['commit', '-qm', 'moved during verification', '--allow-empty'])
+          return testResult(request)
+        }),
     })
     const outcome = await registry.run(reqId, 'smoke')
     expect(outcome.ok).toBe(true)
@@ -382,13 +419,18 @@ describe('verification check execution integrity', () => {
     const { registry, reqId } = await harness({
       plan: planWith('smoke'),
       formalTest: (request) => {
-        rmSync(join(project, '.git'), { recursive: true, force: true })
+        rmSync(join(project, '.git'), {
+          maxRetries: 10,
+          retryDelay: 50,
+          recursive: true,
+          force: true,
+        })
         return testResult(request)
       },
     })
     const outcome = await registry.run(reqId, 'smoke')
     expect(outcome.ok).toBe(true)
-    const issues = (outcome.data?.['integrityIssues'] ?? []) as string[]
+    const issues = stringListFieldOf(outcome.data, 'integrityIssues')
     expect(issues).toContain('无法读取候选提交；测试工作区可能已损坏')
     expect(issues.some((issue) => issue.startsWith('无法核对候选完整性：'))).toBe(true)
   })
@@ -444,5 +486,178 @@ describe('verification layer boundary', () => {
     })
     const ran = await targeted.registry.run(targeted.reqId, 'targeted')
     expect(ran.ok, ran.text).toBe(true)
+  })
+})
+
+describe('coverage acceptance of wording variance', () => {
+  it('accepts a plan entry that quotes the analysis text verbatim and adds testable detail', () => {
+    const review = parsePlanReview(
+      JSON.stringify({
+        verdict: 'pass',
+        blocking: [],
+        findings: [],
+        summary: '可进入实现',
+        verification_plan: [
+          {
+            scenario: `${SCENARIO}（覆盖依赖顺序）`,
+            acceptance_criterion: `${CRITERION}；并核对两个任务的交付证据`,
+            method: '在独立候选上执行测试命令',
+            required: true,
+          },
+        ],
+      }),
+    )
+    expect(
+      validatePlanCoverage({ scenarios: [SCENARIO], acceptanceCriteria: [CRITERION] }, review),
+    ).toEqual([])
+  })
+
+  it('still blocks a plan entry that paraphrases instead of referencing the analysis text', () => {
+    const review = parsePlanReview(
+      JSON.stringify({
+        verdict: 'pass',
+        blocking: [],
+        findings: [],
+        summary: '可进入实现',
+        verification_plan: [
+          {
+            scenario: '依赖按顺序完成',
+            acceptance_criterion: '两个任务都交付了',
+            method: '在独立候选上执行测试命令',
+            required: true,
+          },
+        ],
+      }),
+    )
+    expect(
+      validatePlanCoverage({ scenarios: [SCENARIO], acceptanceCriteria: [CRITERION] }, review),
+    ).toEqual([`验证计划缺少业务场景：${SCENARIO}`, `验证计划缺少验收标准：${CRITERION}`])
+  })
+
+  it('matches references after collapsing whitespace differences', () => {
+    const review = parsePlanReview(
+      JSON.stringify({
+        verdict: 'pass',
+        blocking: [],
+        findings: [],
+        summary: '可进入实现',
+        verification_plan: [
+          {
+            scenario: '任务按依赖   完成',
+            acceptance_criterion: '两个任务交付且测试通过',
+            method: '在独立候选上执行测试命令',
+            required: true,
+          },
+        ],
+      }),
+    )
+    expect(
+      validatePlanCoverage({ scenarios: [SCENARIO], acceptanceCriteria: [CRITERION] }, review),
+    ).toEqual([])
+  })
+})
+
+describe('verification result judgement', () => {
+  const plan: VerificationPlan = {
+    scenarios: [
+      {
+        scenario: SCENARIO,
+        acceptanceCriterion: CRITERION,
+        method: '运行方案里的命令并核对输出',
+        required: true,
+        checks: [
+          {
+            label: 'slow',
+            argv: ['node', '-e', 'sleep'],
+            expectedOutput: '',
+            expectFailure: false,
+          },
+          {
+            label: 'noisy',
+            argv: ['node', '-e', 'print'],
+            expectedOutput: 'READY',
+            expectFailure: false,
+          },
+        ],
+      },
+    ],
+  }
+  const artifact = {
+    requirementVersion: 1,
+    candidateSha256: 'a'.repeat(64),
+    workspace: '/tmp/forgeloop-verification',
+  }
+  const environment = {
+    platform: 'darwin',
+    nodeVersion: 'v22.0.0',
+    startedAt: '2026-11-02T00:00:00.000Z',
+  }
+  const finishedAt = '2026-11-02T00:01:00.000Z'
+  const run = (over: Partial<VerificationCheckRun>): VerificationCheckRun => ({
+    label: 'slow',
+    argv: [],
+    exitCode: 0,
+    timedOut: false,
+    aborted: false,
+    durationMs: 1,
+    output: '',
+    ...over,
+  })
+
+  it('fails a timed-out command and an output that misses the expected evidence', () => {
+    const result = judgeVerificationResult({
+      plan,
+      artifact,
+      environment,
+      finishedAt,
+      checks: [run({ label: 'slow', timedOut: true }), run({ label: 'noisy', output: 'done' })],
+    })
+    expect(result.verdict).toBe('failed')
+    expect(result.failures).toEqual([
+      '测试命令超时：slow',
+      '测试命令输出缺少预期片段：noisy（预期 READY）',
+    ])
+  })
+
+  it('fails a missing run, an aborted command, an unknown exit code and an empty scenario', () => {
+    const missing = judgeVerificationResult({
+      plan,
+      artifact,
+      environment,
+      finishedAt,
+      checks: [run({ label: 'noisy', output: 'READY' })],
+    })
+    expect(missing.failures).toEqual(['缺少测试命令执行结果：slow'])
+
+    const aborted = judgeVerificationResult({
+      plan,
+      artifact,
+      environment,
+      finishedAt,
+      checks: [run({ label: 'slow', aborted: true }), run({ label: 'noisy', output: 'READY' })],
+    })
+    expect(aborted.failures).toEqual(['测试命令被中止：slow'])
+
+    const unknown = judgeVerificationResult({
+      plan,
+      artifact,
+      environment,
+      finishedAt,
+      checks: [run({ label: 'slow', exitCode: null }), run({ label: 'noisy', output: 'READY' })],
+    })
+    expect(unknown.failures).toEqual(['测试命令失败：slow（退出码 null）'])
+
+    const [firstScenario] = plan.scenarios
+    if (!firstScenario) throw new Error('测试方案缺少场景')
+    const empty = judgeVerificationResult({
+      plan: {
+        scenarios: [{ ...firstScenario, checks: [] }],
+      },
+      artifact,
+      environment,
+      finishedAt,
+      checks: [],
+    })
+    expect(empty.failures).toEqual([`测试场景没有可执行命令：${SCENARIO}`])
   })
 })

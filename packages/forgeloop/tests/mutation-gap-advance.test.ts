@@ -16,10 +16,18 @@ import type { Requirement, RequirementAnalysis } from '../src/domain/requirement
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import { AWAITING_DEV_SESSION, COMMITTED, DEVELOPING, VERIFYING } from '../src/domain/status.js'
 import type { VerificationRecord } from '../src/records/rows.js'
-import type { AgentRunResult } from '../src/runtime/agent-runner.js'
+import type { AgentRunResult, AgentSession } from '../src/runtime/agent-runner.js'
 import type { AcquireDevSessionResult } from '../src/runtime/dev-sessions.js'
 import type { CandidateFile } from '../src/runtime/integration.js'
 import type { DeliverOutcome } from '../src/runtime/task-delivery.js'
+import { ForgeLoopRuntime } from '../src/runtime/service.js'
+import {
+  asyncResult,
+  numberFieldOf,
+  recordFieldOf,
+  recordOf,
+  requireValue,
+} from './support/runtime.js'
 
 const NOW = '2026-11-03T10:00:00.000Z'
 const SHA = 'a'.repeat(40)
@@ -76,6 +84,7 @@ let deliverCalls: unknown[]
 let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
 let repairSend: (turn: { transcriptPath?: string }) => Promise<AgentRunResult>
 let repairSends: number
+let runtimes: ForgeLoopRuntime[]
 
 function planOf(): TaskPlan {
   return {
@@ -115,24 +124,33 @@ function requirementOf(): Requirement {
     reqId: 'req-1',
     project: 'demo',
     status: 'specified',
+    blockedReason: '',
+    versions: [
+      { version: 1, text: '实现改动', createdAt: NOW, revisedBy: 'owner', source: 'test' },
+    ],
     source: 'test',
     submittedBy: 'owner',
-    createdAt: NOW,
-    versions: [{ version: 1, text: '实现改动', at: NOW, revisedBy: 'owner', source: 'test' }],
-  } as never
+  }
 }
 
 function analysisOf(): RequirementAnalysis {
   return {
-    reqId: 'req-1',
     analysisVersion: 1,
     requirementVersion: 1,
     goal: '实现改动',
     scenarios: ['完成'],
     acceptanceCriteria: ['通过'],
     clarifications: [],
-    at: NOW,
-  } as never
+    createdAt: NOW,
+  }
+}
+
+function sessionOf(): AgentSession {
+  return {
+    sessionId: 'session-1',
+    send: () => asyncResult(() => completedResult()),
+    close: () => asyncResult(() => undefined),
+  }
 }
 
 function candidateFor(version: number): CandidateFile {
@@ -286,57 +304,66 @@ function makePipeline(
     },
     executionDev: {
       restoreDeliveredArtifacts: () => restoreOutcome,
-      planInDevSession: async () => planOutcome,
-      developTaskInSession: async (input: { task: { taskId: string } }) => {
-        devCalls.push(input.task.taskId)
-        return devOutcomes[input.task.taskId] ?? { state: 'delivered', reason: '' }
-      },
+      planInDevSession: () => asyncResult(() => planOutcome),
+      developTaskInSession: (input: { task: { taskId: string } }) =>
+        asyncResult(() => {
+          devCalls.push(input.task.taskId)
+          return devOutcomes[input.task.taskId] ?? { state: 'delivered', reason: '' }
+        }),
     },
     recordRun: (...args: unknown[]) => {
       runs.push(args)
     },
     verificationPipeline: {
-      executeVerification: async () => {
-        return verificationOutcomes.shift() ?? { state: 'done', detail: '测试通过' }
-      },
+      executeVerification: () =>
+        asyncResult(() => {
+          return verificationOutcomes.shift() ?? { state: 'done', detail: '测试通过' }
+        }),
     },
     legacyVerification: {
-      openVerification: async () => {
-        openCalls += 1
-        return openVerificationOutcome
-      },
-      verifyCandidate: async (input: unknown) => {
-        verifyInputs.push(input as Record<string, unknown>)
-        return verifyQueue.shift() ?? passVerify()
-      },
+      openVerification: () =>
+        asyncResult(() => {
+          openCalls += 1
+          return openVerificationOutcome
+        }),
+      verifyCandidate: (input: unknown) =>
+        asyncResult(() => {
+          verifyInputs.push(recordOf(input))
+          return verifyQueue.shift() ?? passVerify()
+        }),
     },
-    deliverTask: async (input: unknown) => {
-      deliverCalls.push(input)
-      if (deliverThrows) throw new Error('delivery exploded')
-      return (
-        deliverOutcomeQueue.shift() ?? {
-          state: 'delivered',
-          reason: '',
-          requirementStatus: 'executing',
-        }
-      )
-    },
+    deliverTask: (input: unknown) =>
+      asyncResult(() => {
+        deliverCalls.push(input)
+        if (deliverThrows) throw new Error('delivery exploded')
+        return (
+          deliverOutcomeQueue.shift() ?? {
+            state: 'delivered',
+            reason: '',
+            requirementStatus: 'executing',
+          }
+        )
+      }),
     devSessions: {
-      acquire: async (input: unknown) => {
-        acquireCalls.push(input)
-        return acquireOutcome
-      },
-      finish: async (input: unknown) => {
-        finished.push(input as Record<string, unknown>)
-        return {}
-      },
+      acquire: (input: unknown) =>
+        asyncResult(() => {
+          acquireCalls.push(input)
+          return acquireOutcome
+        }),
+      finish: (input: unknown) =>
+        asyncResult(() => {
+          finished.push(recordOf(input))
+          return {}
+        }),
     },
     orchestrator: { choose: () => Promise.resolve(null) },
     currentAdmission: () => admission,
     requireAuthorizedPlan: () => authorizedPlanResult,
     remainingFailureRounds: () => remainingRounds,
   }
-  const pipeline = new AdvancePipeline(deps as never)
+  const runtime = new ForgeLoopRuntime({ ctx: {}, config })
+  runtimes.push(runtime)
+  const pipeline = new AdvancePipeline(Object.assign(runtime['advancePipeline']['deps'], deps))
   pipeline['finalizeCandidate'] = (input: Parameters<AdvancePipeline['finalizeCandidate']>[0]) => {
     finalizeCalls.push(input)
     return Promise.resolve(candidateFor(finalizeCalls.length))
@@ -367,11 +394,13 @@ function repairInput(
     workspace: root,
     session: {
       sessionId: 'session-1',
-      send: async (turn: { transcriptPath?: string }) => {
-        repairSends += 1
-        return repairSend(turn)
-      },
-    } as never,
+      send: (turn) =>
+        asyncResult(() => {
+          repairSends += 1
+          return repairSend(turn)
+        }),
+      close: () => asyncResult(() => undefined),
+    },
     blocking: ['缺陷'],
     candidate: { candidateSha256: 'c'.repeat(64) },
     signal,
@@ -379,23 +408,11 @@ function repairInput(
   }
 }
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'forgeloop-advance-gap-'))
-  execFileSync('git', ['init', '-q'], { cwd: root })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root })
-  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root })
-  writeFileSync(join(root, '.gitignore'), '.forgeloop/\n')
-  execFileSync('git', ['add', '-A'], { cwd: root })
-  execFileSync('git', ['commit', '-qm', 'base'], { cwd: root })
-
-  config = configWith()
+function resetRequirementState(): void {
   requirement = requirementOf()
   analysis = analysisOf()
   admission = { admissionId: 'admission-1' }
   budget = { limit: 'unlimited', consumedSeconds: 100 }
-  statuses = []
-  failureRounds = []
-  runs = []
   approval = {
     requirementId: 'req-1',
     planVersion: 1,
@@ -408,6 +425,12 @@ beforeEach(() => {
   plan = planOf()
   latestPlan = plan
   planOutcome = { ok: true, plan }
+}
+
+function resetScenarioState(): void {
+  statuses = []
+  failureRounds = []
+  runs = []
   budgetEnsured = []
   artifactsByTask = new Map()
   artifactRows = [{ taskId: 'a' }, { taskId: 'b' }]
@@ -423,7 +446,7 @@ beforeEach(() => {
   commitResult = { ok: true, commitSha: SHA }
   acquireOutcome = {
     ok: true,
-    session: { sessionId: 'session-1' } as never,
+    session: sessionOf(),
     sessionId: 'session-1',
     workspace: root,
     baselineCommit: 'b'.repeat(40),
@@ -442,9 +465,10 @@ beforeEach(() => {
       session: { sessionId: 'verify-1' },
       sessionId: 'verify-1',
       plan: { scenarios: [] },
-      close: async () => {
-        closed.push('verify-1')
-      },
+      close: () =>
+        asyncResult(() => {
+          closed.push('verify-1')
+        }),
     },
   }
   issueRecords = []
@@ -455,12 +479,29 @@ beforeEach(() => {
   deliverThrows = false
   deliverCalls = []
   verificationOutcomes = []
-  repairSend = async () => completedResult()
+  repairSend = () => asyncResult(() => completedResult())
   repairSends = 0
+  runtimes = []
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'forgeloop-advance-gap-'))
+  execFileSync('git', ['init', '-q'], { cwd: root })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root })
+  writeFileSync(join(root, '.gitignore'), '.forgeloop/\n')
+  execFileSync('git', ['add', '-A'], { cwd: root })
+  execFileSync('git', ['commit', '-qm', 'base'], { cwd: root })
+
+  config = configWith()
+  resetRequirementState()
+  resetScenarioState()
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  for (const runtime of runtimes) runtime.close()
+  runtimes = []
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('advance pipeline mutation gaps', () => {
@@ -592,7 +633,9 @@ describe('advance pipeline mutation gaps', () => {
     expect(devCalls).toEqual([])
     expect(finished).toHaveLength(1)
   })
+})
 
+describe('advance pipeline development and verification gaps', () => {
   it('blocks a failed task development and closes the verification session', async () => {
     const pipeline = makePipeline()
     devOutcomes = {
@@ -641,7 +684,9 @@ describe('advance pipeline mutation gaps', () => {
     expect(issueRecords).toEqual([])
     expect(finished).toHaveLength(1)
   })
+})
 
+describe('advance pipeline issue and commit gaps', () => {
   it('creates an open issue and repairs past a configured verification attempt cap', async () => {
     config = configWith({ maxVerificationAttempts: 1 })
     const pipeline = makePipeline()
@@ -657,7 +702,7 @@ describe('advance pipeline mutation gaps', () => {
     const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
 
     expect(issueRecords).toHaveLength(1)
-    const issue = issueRecords[0]!
+    const issue = requireValue(issueRecords[0])
     expect(issue).toMatchObject({
       requirementId: 'req-1',
       project: 'demo',
@@ -716,7 +761,7 @@ describe('advance pipeline mutation gaps', () => {
     const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
 
     expect(issueRecords).toHaveLength(1)
-    const issue = issueRecords[0]!
+    const issue = requireValue(issueRecords[0])
     expect(outcome).toEqual({ state: 'failed', detail: '定向修复未完成：没有可用改动' })
     expect(statuses.at(-1)).toEqual([
       'req-1',
@@ -752,7 +797,7 @@ describe('advance pipeline mutation gaps', () => {
 
     const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
 
-    const issue = issueRecords[0]!
+    const issue = requireValue(issueRecords[0])
     expect(outcome).toEqual({
       state: 'done',
       detail: `需求 req-1 已完成研发、独立测试与提交：${SHA.slice(0, 12)}`,
@@ -766,9 +811,8 @@ describe('advance pipeline mutation gaps', () => {
     expect(repairCalls).toHaveLength(1)
     expect(repairCalls[0]).toMatchObject({ round: 1 })
     expect(verifyInputs).toHaveLength(2)
-    expect((verifyInputs[1]?.['candidate'] as { candidateVersion: number }).candidateVersion).toBe(
-      2,
-    )
+    const repairedInput = recordOf(verifyInputs[1])
+    expect(numberFieldOf(recordFieldOf(repairedInput, 'candidate'), 'candidateVersion')).toBe(2)
     expect(finalizeCalls).toHaveLength(2)
     expect(commitCalls).toHaveLength(1)
     expect(commitCalls[0]?.candidate.candidateVersion).toBe(2)
@@ -860,31 +904,34 @@ describe('advance pipeline mutation gaps', () => {
     })
     expect(repairSends).toBe(0)
 
-    repairSend = async () => ({ ...completedResult(), status: 'timeout', reason: '模型超时' })
+    repairSend = () =>
+      asyncResult(() => ({ ...completedResult(), status: 'timeout', reason: '模型超时' }))
     expect(await pipeline.repairCandidate(repairInput(new AbortController().signal))).toEqual({
       ok: false,
       reason: '修复回合超时：模型超时',
     })
     expect(repairSends).toBe(1)
 
-    repairSend = async () => ({ ...completedResult(), status: 'aborted', reason: '用户停止' })
+    repairSend = () =>
+      asyncResult(() => ({ ...completedResult(), status: 'aborted', reason: '用户停止' }))
     expect(await pipeline.repairCandidate(repairInput(new AbortController().signal))).toEqual({
       ok: false,
       reason: '修复回合被停止：用户停止',
     })
     expect(repairSends).toBe(2)
 
-    repairSend = async () => completedResult()
+    repairSend = () => asyncResult(() => completedResult())
     expect(await pipeline.repairCandidate(repairInput(new AbortController().signal))).toEqual({
       ok: false,
       reason: '修复回合没有产生可用改动',
     })
     expect(repairSends).toBe(22)
 
-    repairSend = async () => {
-      writeFileSync(join(root, 'fixed.txt'), 'fixed in repair\n')
-      return completedResult('已修复缺陷')
-    }
+    repairSend = () =>
+      asyncResult(() => {
+        writeFileSync(join(root, 'fixed.txt'), 'fixed in repair\n')
+        return completedResult('已修复缺陷')
+      })
     expect(await pipeline.repairCandidate(repairInput(new AbortController().signal, 2))).toEqual({
       ok: true,
     })

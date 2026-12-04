@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { launch, pnpmLaunch } from './platform.ts'
 import { isVerificationTarget, VERIFICATION_TARGETS } from './verification-container.ts'
+import { requireValue } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const PKG = join(ROOT, 'packages', 'forgeloop')
@@ -175,7 +176,9 @@ const targets: Record<string, Step> = {
   coverage: pnpmWorkspace('coverage'),
   mutation,
   'mutation-shard': mutationShard,
-  'mutation-merge': () => node('mutation-merge.ts', param('SHARDS') ? [param('SHARDS')] : []),
+  'mutation-merge': () => {
+    node('mutation-merge.ts', param('SHARDS') ? [param('SHARDS')] : [])
+  },
   'mutation-incremental': mutationIncremental,
   lint: lintStep,
   format: () => pnpm(['run', 'format:check']),
@@ -187,16 +190,24 @@ const targets: Record<string, Step> = {
       'packages/forgeloop/{src,tests}/**/*.ts',
       'scripts/ts/**/*.ts',
     ]),
-  'reliability-report': () => node('reliability-report.ts'),
-  'reliability-report-fast': () => node('reliability-report.ts', ['--fast']),
-  stability: () => node('stability.ts'),
-  'reliability-advanced': () =>
-    node('reliability-report-advanced.ts', param('SCOPE') ? ['--scope', param('SCOPE')] : []),
-  'worktree-start': () =>
+  'reliability-report': () => {
+    node('reliability-report.ts')
+  },
+  'reliability-report-fast': () => {
+    node('reliability-report.ts', ['--fast'])
+  },
+  stability: () => {
+    node('stability.ts')
+  },
+  'reliability-advanced': () => {
+    node('reliability-report-advanced.ts', param('SCOPE') ? ['--scope', param('SCOPE')] : [])
+  },
+  'worktree-start': () => {
     node('worktree-start.ts', [
       required('TASK', 'worktree-start TASK=<task>'),
       ...(param('BRANCH') ? [param('BRANCH')] : []),
-    ]),
+    ])
+  },
   'worktree-merge': () =>
     node('worktree-merge.ts', [required('BRANCH', 'worktree-merge BRANCH=<branch>')]),
   audit: () => pnpm(['audit', '--audit-level=high']),
@@ -229,7 +240,7 @@ let target = ''
 for (const argument of args) {
   const assigned = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(argument)
   if (assigned) {
-    env[assigned[1]!] = assigned[2]
+    env[requireValue(assigned[1])] = assigned[2]
   } else if (!target) {
     target = argument
   } else {
@@ -243,7 +254,9 @@ if (!target || target === 'help') {
   process.exit(0)
 }
 const step = isVerificationTarget(target)
-  ? () => node('docker-verify.ts', [target])
+  ? () => {
+      node('docker-verify.ts', [target])
+    }
   : targets[target]
 if (!step) {
   console.error(`[make] 未知目标：${target}`)

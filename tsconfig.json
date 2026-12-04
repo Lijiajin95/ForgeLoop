@@ -1,0 +1,8 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/forgeloop/tsconfig.json" },
+    { "path": "./packages/forgeloop/tsconfig.client.json" },
+    { "path": "./tsconfig.tests.json" }
+  ]
+}

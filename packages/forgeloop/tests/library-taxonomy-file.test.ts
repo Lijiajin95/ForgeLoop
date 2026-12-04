@@ -32,7 +32,9 @@ describe('library taxonomy file handling', () => {
     const target = join(dir, 'docs/product/library-index.md')
     mkdirSync(target, { recursive: true })
     writeFileSync(join(target, 'occupied.txt'), 'x')
-    expect(() => saveTaxonomy(dir, { nodes: [], assignments: [] })).toThrow('分类索引写入失败')
+    expect(() => {
+      saveTaxonomy(dir, { nodes: [], assignments: [] })
+    }).toThrow('分类索引写入失败')
     const leftovers = readdirSync(join(dir, 'docs/product')).filter((name) =>
       name.includes('.tmp-'),
     )

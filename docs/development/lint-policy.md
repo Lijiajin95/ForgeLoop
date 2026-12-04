@@ -8,6 +8,9 @@
 
 - `.oxlintrc.json`：共享规则与忽略项，开启 `typeAware` 与
   `reportUnusedDisableDirectives: error`。
+- 根 `tsconfig.json`：solution 式工程引用（`files: []` + 三个子项目），供 `oxlint-tsgolint`
+  按文件归属选择正确 program；缺它时 tsgolint 用默认编译选项，会丢失 `noUncheckedIndexedAccess`
+  并对 `arr[0]?.x` 报假阳性。
 - `scripts/ts/run-oxlint.ts`：按编译器面分三次运行 oxlint：服务端源码用
   `packages/forgeloop/tsconfig.json`，测试与脚本用 `tsconfig.tests.json`，客户端用
   `packages/forgeloop/tsconfig.client.json`。
@@ -32,10 +35,13 @@
 
 ## 已知缺口
 
-`oxlint-tsgolint` 7 在跨模块导入的索引访问上会丢失 `noUncheckedIndexedAccess`：
-把 `Record<string, T>` 或数组的 `items[i] || fallback` 误报为“总是真值”。该问题在
-服务端与测试当前的代码形态上没有触发；客户端为避免误报，暂时关闭
-`typescript/no-unnecessary-condition` 与 `typescript/strict-boolean-expressions`，其余规则照常。
+测试与脚本已与服务端共用同一套规则（`typescript/no-unsafe-*`、`consistent-type-assertions: never`、
+`no-non-null-assertion`、`no-unnecessary-condition`、`strict-boolean-expressions`、`require-await`、
+`await-thenable`、复杂度与行长限制），`.oxlintrc.json` 的 tests/scripts override 不再保留规则缺口；
+`tsconfig.tests.json` 同时打开 `skipLibCheck: false`。
+
+客户端为避免 tsgolint 的索引访问误报，暂时关闭
+`typescript/no-unnecessary-condition` 与 `typescript/strict-boolean-expressions`，其余规则照常；
 上游修复后应移除这两个客户端关闭项，不需要改动客户端源码。
 
 ## 变更要求

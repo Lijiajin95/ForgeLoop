@@ -11,6 +11,15 @@ import type { TaskArtifact } from '../src/domain/work.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import {
+  arrayFieldOf,
+  asyncResult,
+  fieldOf,
+  parseJsonRecord,
+  recordFieldOf,
+  recordOf,
+  requireValue,
+} from './support/runtime.js'
 
 /**
  * service.ts 的公共入口行为：只通过 ForgeLoopRuntime 的公开方法观察结果，
@@ -25,18 +34,20 @@ let runtime: ForgeLoopRuntime
 let replies: Array<{ status: 'completed' | 'error'; text: string; reason: string }> = []
 
 const runner: AgentLike = {
-  async run(request: AgentRunRequest): Promise<AgentRunResult> {
-    const reply = replies.shift()
-    if (!reply) throw new Error('测试没有排队的 Agent 响应')
-    return {
-      status: reply.status,
-      text: withPromptRequirementSource(request.prompt, reply.text),
-      sessionId: 'session-test',
-      reason: reply.reason,
-      transcriptPath: request.transcriptPath,
-      durationMs: 1,
-      toolCalls: [],
-    }
+  run(request: AgentRunRequest): Promise<AgentRunResult> {
+    return asyncResult(() => {
+      const reply = replies.shift()
+      if (!reply) throw new Error('测试没有排队的 Agent 响应')
+      return {
+        status: reply.status,
+        text: withPromptRequirementSource(request.prompt, reply.text),
+        sessionId: 'session-test',
+        reason: reply.reason,
+        transcriptPath: request.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+      }
+    })
   },
 }
 
@@ -60,7 +71,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submit(reqId: string, text = `需求 ${reqId}`, source = 'test:owner'): string {
@@ -239,7 +250,7 @@ function recordReview(
 
 function expectOk(result: OperationResult): Record<string, unknown> {
   expect(result.ok, result.message).toBe(true)
-  return result.data as Record<string, unknown>
+  return recordOf(result.data)
 }
 
 describe('需求只读视图', () => {
@@ -294,7 +305,7 @@ describe('需求只读视图', () => {
     expect(result.message).toBe(`需求 ${reqId} 交付证据（任务包 v${plan.planVersion}）`)
     const data = expectOk(result)
     expect(data['planVersion']).toBe(1)
-    const evidence = data['evidence'] as Array<Record<string, unknown>>
+    const evidence = arrayFieldOf(data, 'evidence').map((entry) => recordOf(entry))
     expect(evidence.map((entry) => entry['taskId'])).toEqual(['t1', 't2'])
     expect(evidence[0]?.['artifact']).toMatchObject({
       taskId: 't1',
@@ -345,14 +356,14 @@ describe('需求只读视图', () => {
     approvePlan(reqId, 1)
 
     const latest = expectOk(runtime.showPlan(reqId))
-    expect((latest['plan'] as Record<string, unknown>)['planVersion']).toBe(2)
+    expect(recordFieldOf(latest, 'plan')['planVersion']).toBe(2)
     expect(latest['authorization']).toMatchObject({ status: 'missing', approval: null })
     expect(latest['analysis']).toMatchObject({ analysisVersion: 1, goal: '目标' })
 
     const first = runtime.showPlan(reqId, 1)
     expect(first.message).toBe(`需求 ${reqId} 任务包 v1`)
     const firstData = expectOk(first)
-    expect((firstData['plan'] as Record<string, unknown>)['planVersion']).toBe(1)
+    expect(recordFieldOf(firstData, 'plan')['planVersion']).toBe(1)
     expect(firstData['authorization']).toMatchObject({
       status: 'approved',
       approval: { approvedBy: 'owner' },
@@ -469,7 +480,9 @@ describe('需求只读视图', () => {
       fresh: false,
     })
   })
+})
 
+describe('需求交付与归档视图', () => {
   it('requirementDetail 汇总任务包、交付、归档、提交、准入与部署证据', () => {
     const reqId = submit('req-detail')
     seedAnalysis(reqId)
@@ -559,7 +572,7 @@ describe('需求只读视图', () => {
 
     const data = expectOk(runtime.requirementDetail(reqId))
     expect(data['latestPlan']).toMatchObject({ planVersion: 1 })
-    expect((data['artifacts'] as unknown[]).length).toBe(2)
+    expect(arrayFieldOf(data, 'artifacts').length).toBe(2)
     expect(data['progress']).toMatchObject({
       total: 2,
       delivered: 2,
@@ -777,26 +790,27 @@ describe('answerClarifications', () => {
 })
 
 describe('requestOperation 守卫', () => {
-  it('拒绝未找到与终态需求', async () => {
-    expect(
-      runtime.requestOperation({
-        reqId: 'missing',
-        action: 'analyze',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toEqual({ ok: false, code: 'not_found', message: '未找到需求 missing' })
+  it('拒绝未找到与终态需求', () =>
+    asyncResult(() => {
+      expect(
+        runtime.requestOperation({
+          reqId: 'missing',
+          action: 'analyze',
+          by: 'owner',
+          source: 'test',
+        }),
+      ).toEqual({ ok: false, code: 'not_found', message: '未找到需求 missing' })
 
-    const reqId = submit('req-cancelled')
-    await runtime.cancel({ reqId, by: 'owner', reason: '不需要' })
-    expect(
-      runtime.requestOperation({ reqId, action: 'analyze', by: 'owner', source: 'test' }),
-    ).toEqual({
-      ok: false,
-      code: 'terminal',
-      message: `需求 ${reqId} 已处于终态 cancelled，不能再排队`,
-    })
-  })
+      const reqId = submit('req-cancelled')
+      runtime.cancel({ reqId, by: 'owner', reason: '不需要' })
+      expect(
+        runtime.requestOperation({ reqId, action: 'analyze', by: 'owner', source: 'test' }),
+      ).toEqual({
+        ok: false,
+        code: 'terminal',
+        message: `需求 ${reqId} 已处于终态 cancelled，不能再排队`,
+      })
+    }))
 
   it('没有准入或批准时拒绝推进，需求版本变化时判定任务包过期', () => {
     const reqId = submit('req-gate')
@@ -1014,103 +1028,104 @@ describe('requestOperation 守卫', () => {
 })
 
 describe('retryTask 资格判定', () => {
-  it('拒绝未找到、终态与缺少任务包的需求', async () => {
-    expect(
-      runtime.retryTask({
-        reqId: 'missing',
-        planVersion: 1,
-        taskId: 't1',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toEqual({ ok: false, code: 'not_found', message: '未找到需求 missing' })
+  it('拒绝未找到、终态与缺少任务包的需求', () =>
+    asyncResult(() => {
+      expect(
+        runtime.retryTask({
+          reqId: 'missing',
+          planVersion: 1,
+          taskId: 't1',
+          by: 'owner',
+          source: 'test',
+        }),
+      ).toEqual({ ok: false, code: 'not_found', message: '未找到需求 missing' })
 
-    const cancelled = submit('req-retry-cancelled')
-    await runtime.cancel({ reqId: cancelled, by: 'owner', reason: '不需要' })
-    expect(
-      runtime.retryTask({
-        reqId: cancelled,
-        planVersion: 1,
-        taskId: 't1',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toEqual({
-      ok: false,
-      code: 'terminal',
-      message: `需求 ${cancelled} 已处于终态 cancelled`,
-    })
+      const cancelled = submit('req-retry-cancelled')
+      runtime.cancel({ reqId: cancelled, by: 'owner', reason: '不需要' })
+      expect(
+        runtime.retryTask({
+          reqId: cancelled,
+          planVersion: 1,
+          taskId: 't1',
+          by: 'owner',
+          source: 'test',
+        }),
+      ).toEqual({
+        ok: false,
+        code: 'terminal',
+        message: `需求 ${cancelled} 已处于终态 cancelled`,
+      })
 
-    const noPlan = submit('req-retry-noplan')
-    expect(
-      runtime.retryTask({
-        reqId: noPlan,
-        planVersion: 1,
-        taskId: 't1',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toEqual({
-      ok: false,
-      code: 'plan_missing',
-      message: `需求 ${noPlan} 尚无任务包`,
-    })
+      const noPlan = submit('req-retry-noplan')
+      expect(
+        runtime.retryTask({
+          reqId: noPlan,
+          planVersion: 1,
+          taskId: 't1',
+          by: 'owner',
+          source: 'test',
+        }),
+      ).toEqual({
+        ok: false,
+        code: 'plan_missing',
+        message: `需求 ${noPlan} 尚无任务包`,
+      })
 
-    const stalePlan = submit('req-retry-stale-plan')
-    seedPlan(stalePlan)
-    expect(
-      runtime.retryTask({
-        reqId: stalePlan,
-        planVersion: 2,
-        taskId: 't1',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toEqual({
-      ok: false,
-      code: 'stale_plan',
-      message: '任务包 v2 不是最新版本（最新 v1）；刷新后再重试',
-    })
+      const stalePlan = submit('req-retry-stale-plan')
+      seedPlan(stalePlan)
+      expect(
+        runtime.retryTask({
+          reqId: stalePlan,
+          planVersion: 2,
+          taskId: 't1',
+          by: 'owner',
+          source: 'test',
+        }),
+      ).toEqual({
+        ok: false,
+        code: 'stale_plan',
+        message: '任务包 v2 不是最新版本（最新 v1）；刷新后再重试',
+      })
 
-    const staleRequirement = submit('req-retry-stale-req')
-    seedPlan(staleRequirement)
-    runtime.repo.appendVersion({
-      reqId: staleRequirement,
-      text: '新版本',
-      revisedBy: 'owner',
-      source: 'test',
-      now: NOW,
-    })
-    expect(
-      runtime.retryTask({
+      const staleRequirement = submit('req-retry-stale-req')
+      seedPlan(staleRequirement)
+      runtime.repo.appendVersion({
         reqId: staleRequirement,
-        planVersion: 1,
-        taskId: 't1',
-        by: 'owner',
+        text: '新版本',
+        revisedBy: 'owner',
         source: 'test',
-      }),
-    ).toEqual({
-      ok: false,
-      code: 'stale_requirement',
-      message: '任务包 v1 依据需求 v1，当前是 v2；需重新规划与批准',
-    })
+        now: NOW,
+      })
+      expect(
+        runtime.retryTask({
+          reqId: staleRequirement,
+          planVersion: 1,
+          taskId: 't1',
+          by: 'owner',
+          source: 'test',
+        }),
+      ).toEqual({
+        ok: false,
+        code: 'stale_requirement',
+        message: '任务包 v1 依据需求 v1，当前是 v2；需重新规划与批准',
+      })
 
-    const unapproved = submit('req-retry-unapproved')
-    seedPlan(unapproved)
-    expect(
-      runtime.retryTask({
-        reqId: unapproved,
-        planVersion: 1,
-        taskId: 't1',
-        by: 'owner',
-        source: 'test',
-      }),
-    ).toEqual({
-      ok: false,
-      code: 'plan_not_approved',
-      message: '任务包尚未获得授权：未获得系统准入或人工批准；不能进入研发',
-    })
-  })
+      const unapproved = submit('req-retry-unapproved')
+      seedPlan(unapproved)
+      expect(
+        runtime.retryTask({
+          reqId: unapproved,
+          planVersion: 1,
+          taskId: 't1',
+          by: 'owner',
+          source: 'test',
+        }),
+      ).toEqual({
+        ok: false,
+        code: 'plan_not_approved',
+        message: '任务包尚未获得授权：未获得系统准入或人工批准；不能进入研发',
+      })
+    }))
 
   it('拒绝不存在的任务、已交付任务与未失败任务', () => {
     const reqId = submit('req-retry-task')
@@ -1253,24 +1268,25 @@ describe('retryTask 资格判定', () => {
 })
 
 describe('approvePlan 守卫', () => {
-  it('拒绝未找到、终态与缺少任务包', async () => {
-    expect(
-      runtime.approvePlan({ reqId: 'missing', planVersion: 1, by: 'owner', source: 'test' }),
-    ).toEqual({ ok: false, code: 'not_found', message: '未找到需求 missing' })
+  it('拒绝未找到、终态与缺少任务包', () =>
+    asyncResult(() => {
+      expect(
+        runtime.approvePlan({ reqId: 'missing', planVersion: 1, by: 'owner', source: 'test' }),
+      ).toEqual({ ok: false, code: 'not_found', message: '未找到需求 missing' })
 
-    const cancelled = submit('req-approve-cancelled')
-    await runtime.cancel({ reqId: cancelled, by: 'owner', reason: '不需要' })
-    expect(
-      runtime.approvePlan({ reqId: cancelled, planVersion: 1, by: 'owner', source: 'test' }),
-    ).toEqual({ ok: false, code: 'terminal', message: '需求已处于终态 cancelled' })
+      const cancelled = submit('req-approve-cancelled')
+      runtime.cancel({ reqId: cancelled, by: 'owner', reason: '不需要' })
+      expect(
+        runtime.approvePlan({ reqId: cancelled, planVersion: 1, by: 'owner', source: 'test' }),
+      ).toEqual({ ok: false, code: 'terminal', message: '需求已处于终态 cancelled' })
 
-    const reqId = submit('req-approve-noplan')
-    expect(runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' })).toEqual({
-      ok: false,
-      code: 'plan_missing',
-      message: `需求 ${reqId} 没有任务包 v1`,
-    })
-  })
+      const reqId = submit('req-approve-noplan')
+      expect(runtime.approvePlan({ reqId, planVersion: 1, by: 'owner', source: 'test' })).toEqual({
+        ok: false,
+        code: 'plan_missing',
+        message: `需求 ${reqId} 没有任务包 v1`,
+      })
+    }))
 
   it('批准前按现行规则复核任务包，并拒绝越界文件', () => {
     const invalid = submit('req-approve-invalid')
@@ -1278,10 +1294,9 @@ describe('approvePlan 守卫', () => {
     const row = runtime.repo.db
       .prepare('SELECT plan FROM requirement_task_plans WHERE req_id = ? AND plan_version = 1')
       .get(invalid)
-    const payload = JSON.parse(String(row?.['plan'])) as {
-      tasks: Array<{ limits: { limit_seconds: number } }>
-    }
-    payload.tasks[0]!.limits.limit_seconds = 0
+    const payload = parseJsonRecord(String(row?.['plan']))
+    const limits = recordOf(fieldOf(recordOf(arrayFieldOf(payload, 'tasks')[0]), 'limits'))
+    limits['limit_seconds'] = 0
     runtime.repo.db
       .prepare('UPDATE requirement_task_plans SET plan = ? WHERE req_id = ? AND plan_version = 1')
       .run(JSON.stringify(payload), invalid)
@@ -1500,14 +1515,14 @@ describe('验证与执行入口', () => {
       now: NOW,
     })
     await expect(
-      runtime.executeRequest(runtime.repo.request('rq-ghost')!, signal),
+      runtime.executeRequest(requireValue(runtime.repo.request('rq-ghost')), signal),
     ).resolves.toEqual({
       state: 'failed',
       detail: '未找到需求 ghost',
     })
 
     const cancelled = submit('req-exec-cancelled')
-    await runtime.cancel({ reqId: cancelled, by: 'owner', reason: '不需要' })
+    runtime.cancel({ reqId: cancelled, by: 'owner', reason: '不需要' })
     runtime.repo.recordRequest({
       requestId: 'rq-terminal',
       reqId: cancelled,
@@ -1519,7 +1534,7 @@ describe('验证与执行入口', () => {
       now: NOW,
     })
     await expect(
-      runtime.executeRequest(runtime.repo.request('rq-terminal')!, signal),
+      runtime.executeRequest(requireValue(runtime.repo.request('rq-terminal')), signal),
     ).resolves.toEqual({ state: 'failed', detail: '需求已处于终态 cancelled' })
 
     const verifyReq = submit('req-exec-verify')
@@ -1534,7 +1549,7 @@ describe('验证与执行入口', () => {
       now: NOW,
     })
     await expect(
-      runtime.executeRequest(runtime.repo.request('rq-verify')!, signal),
+      runtime.executeRequest(requireValue(runtime.repo.request('rq-verify')), signal),
     ).resolves.toEqual({ state: 'failed', detail: `需求 ${verifyReq} 尚无任务包` })
 
     const advanceReq = submit('req-exec-advance')
@@ -1549,7 +1564,7 @@ describe('验证与执行入口', () => {
       now: NOW,
     })
     await expect(
-      runtime.executeRequest(runtime.repo.request('rq-advance')!, signal),
+      runtime.executeRequest(requireValue(runtime.repo.request('rq-advance')), signal),
     ).resolves.toEqual({
       state: 'failed',
       detail: `需求未准入；旧逐任务执行已停用，请先完成系统准入`,
@@ -1571,7 +1586,7 @@ describe('验证与执行入口', () => {
       now: NOW,
     })
     await expect(
-      runtime.executeRequest(runtime.repo.request('rq-admitted')!, signal),
+      runtime.executeRequest(requireValue(runtime.repo.request('rq-admitted')), signal),
     ).resolves.toEqual({ state: 'failed', detail: '需求说明缺失或已过期' })
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
 
@@ -1597,7 +1612,7 @@ describe('验证与执行入口', () => {
       reason: '',
     })
     const outcome = await runtime.executeRequest(
-      runtime.repo.request('rq-analyze')!,
+      requireValue(runtime.repo.request('rq-analyze')),
       new AbortController().signal,
     )
     expect(outcome.state).toBe('done')

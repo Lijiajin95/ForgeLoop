@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult, stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const REVIEW = JSON.stringify({
@@ -58,18 +60,20 @@ function makeRuntime(
   )
   let index = 0
   const runner: AgentLike = {
-    async run(request) {
-      const text = responses[Math.min(index, responses.length - 1)] ?? ''
-      index += 1
-      return {
-        status: 'completed',
-        text: withPromptRequirementSource(request.prompt, text),
-        sessionId: `session-${index}`,
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request) {
+      return asyncResult(() => {
+        const text = responses[Math.min(index, responses.length - 1)] ?? ''
+        index += 1
+        return {
+          status: 'completed',
+          text: withPromptRequirementSource(request.prompt, text),
+          sessionId: `session-${index}`,
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   return {
@@ -86,7 +90,7 @@ function submit(runtime: ForgeLoopRuntime): string {
     analyze: false,
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 describe('automatic requirement review', () => {

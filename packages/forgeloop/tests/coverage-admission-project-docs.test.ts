@@ -16,7 +16,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const policy = {
@@ -143,7 +143,7 @@ describe('project document edge branches', () => {
         reason: '文档路径超出项目目录',
       })
     } finally {
-      rmSync(outside, { recursive: true, force: true })
+      rmSync(outside, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 

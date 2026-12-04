@@ -28,9 +28,10 @@ const rounds =
   Number.isInteger(configuredRounds) && configuredRounds >= 3
     ? configuredRounds
     : Math.max(3, contract.stability.rounds)
+const configuredSeed = process.env['FORGELOOP_PROPERTY_SEED']
 const seed =
-  process.env['FORGELOOP_PROPERTY_SEED'] && process.env['FORGELOOP_PROPERTY_SEED'] !== ''
-    ? process.env['FORGELOOP_PROPERTY_SEED']
+  configuredSeed !== undefined && configuredSeed !== ''
+    ? configuredSeed
     : String(contract.stability.seed)
 const runs = Math.max(200, Number(process.env['FORGELOOP_PROPERTY_RUNS'] ?? 200) || 200)
 const tmpRoot = join(REPORTS, 'stability-tmp')

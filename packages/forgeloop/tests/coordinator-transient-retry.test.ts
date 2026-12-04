@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { Coordinator } from '../src/runtime/coordinator.js'
 import { resolveConfig } from '../src/config.js'
+import { stringFieldOf } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -37,13 +38,13 @@ beforeEach(() => {
 afterEach(async () => {
   for (const coordinator of coordinators) await coordinator.stop()
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submit(text: string): string {
   const result = runtime.submit({ text, by: 'owner', source: 'test' })
   expect(result.ok, result.message).toBe(true)
-  return (result.data as { reqId: string }).reqId
+  return stringFieldOf(result.data, 'reqId')
 }
 
 function queue(reqId: string, requestId: string): void {
@@ -79,7 +80,7 @@ describe('coordinator transient request retry', () => {
     queue(reqId, 'rq-transient')
     runtime.executeRequest = () => Promise.reject(new Error('socket hang up'))
     const coordinator = startCoordinator()
-    await coordinator.start()
+    coordinator.start()
     await settle()
 
     let requests = runtime.repo.requestsFor(reqId)
@@ -119,7 +120,7 @@ describe('coordinator transient request retry', () => {
     queue(reqId, 'rq-fatal')
     runtime.executeRequest = () => Promise.reject(new Error('spawn npm ENOENT'))
     const coordinator = startCoordinator()
-    await coordinator.start()
+    coordinator.start()
     await settle()
 
     const requests = runtime.repo.requestsFor(reqId)

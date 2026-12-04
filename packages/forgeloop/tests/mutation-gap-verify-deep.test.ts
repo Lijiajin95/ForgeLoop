@@ -15,6 +15,8 @@ import {
 } from '../src/config.js'
 import type { VerificationPlan } from '../src/domain/verification.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import { asyncResult } from './support/runtime.js'
+import { parseJsonRecord, requireValue, stringFieldOf } from './support/runtime.js'
 
 /**
  * 验证链路缺口测试：只通过 LegacyVerification / VerificationPipeline 的公开方法、
@@ -58,32 +60,34 @@ interface FixtureProject {
   diffPath: string
 }
 
-async function makeProject(): Promise<FixtureProject> {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-gap-deep-'))
-  await git(dir, ['init', '-q'])
-  await git(dir, ['config', 'user.email', 'test@example.com'])
-  await git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
-  writeFileSync(join(dir, 'README.md'), 'fixture\n')
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'base'])
-  const baseline = await git(dir, ['rev-parse', 'HEAD'])
-  mkdirSync(join(dir, 'docs'), { recursive: true })
-  writeFileSync(join(dir, 'docs', 'a.md'), 'doc a\n')
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'work'])
-  const diff = execFileSync('git', ['diff', `${baseline}..HEAD`, '--binary'], {
-    cwd: dir,
-    encoding: 'utf8',
+function makeProject(): Promise<FixtureProject> {
+  return asyncResult(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-gap-deep-'))
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
+    writeFileSync(join(dir, 'README.md'), 'fixture\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    const baseline = git(dir, ['rev-parse', 'HEAD'])
+    mkdirSync(join(dir, 'docs'), { recursive: true })
+    writeFileSync(join(dir, 'docs', 'a.md'), 'doc a\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'work'])
+    const diff = execFileSync('git', ['diff', `${baseline}..HEAD`, '--binary'], {
+      cwd: dir,
+      encoding: 'utf8',
+    })
+    const diffPath = join(dir, '.forgeloop', 'diffs', 'candidate.diff')
+    mkdirSync(dirname(diffPath), { recursive: true })
+    writeFileSync(diffPath, diff, 'utf8')
+    return { dir, baseline, diffPath }
   })
-  const diffPath = join(dir, '.forgeloop', 'diffs', 'candidate.diff')
-  mkdirSync(dirname(diffPath), { recursive: true })
-  writeFileSync(diffPath, diff, 'utf8')
-  return { dir, baseline, diffPath }
 }
 
 function removeProject(dir: string): void {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 }
 
 function readJsonObject(path: string): Record<string, unknown> {
@@ -215,6 +219,59 @@ function businessReviewText(overrides: Record<string, unknown> = {}): string {
   })
 }
 
+type LegacyVerificationDeps = ConstructorParameters<typeof LegacyVerification>[0]
+type VerifyCandidateInput = Parameters<LegacyVerification['verifyCandidate']>[0]
+type OpenVerificationInput = Parameters<LegacyVerification['openVerification']>[0]
+
+function isLegacyDeps(value: unknown): value is LegacyVerificationDeps {
+  return typeof value === 'object' && value !== null
+}
+
+function legacyDeps(value: Record<string, unknown>): LegacyVerificationDeps {
+  if (!isLegacyDeps(value)) throw new Error('验证依赖桩必须是对象')
+  return value
+}
+
+function isVerifyCandidateInput(value: unknown): value is VerifyCandidateInput {
+  return typeof value === 'object' && value !== null
+}
+
+function verifyCandidateInput(value: Record<string, unknown>): VerifyCandidateInput {
+  if (!isVerifyCandidateInput(value)) throw new Error('验证入参桩必须是对象')
+  return value
+}
+
+function isOpenVerificationInput(value: unknown): value is OpenVerificationInput {
+  return typeof value === 'object' && value !== null
+}
+
+function openVerificationInput(value: Record<string, unknown>): OpenVerificationInput {
+  if (!isOpenVerificationInput(value)) throw new Error('开启验证入参桩必须是对象')
+  return value
+}
+
+function isForgeLoopConfigStub(value: unknown): value is ForgeLoopConfig {
+  return typeof value === 'object' && value !== null
+}
+
+function configStub(value: Record<string, unknown>): ForgeLoopConfig {
+  if (!isForgeLoopConfigStub(value)) throw new Error('配置桩必须是对象')
+  return value
+}
+
+function businessReplyOf(business: NonNullable<LegacyOptions['business']>): {
+  status: string
+  text: string
+  reason: string
+} {
+  const queued = business.turns?.shift()
+  return {
+    status: queued?.status ?? business.status,
+    text: queued?.text ?? business.text ?? businessReviewText(),
+    reason: business.reason ?? '',
+  }
+}
+
 async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
   const project = await makeProject()
   // 记录根必须在被验证仓库之外：敏感性对照在复制目录里执行 git apply，
@@ -249,26 +306,27 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
 
   const checks = new VerificationCheckRegistry({
     ctx: {},
-    config: { autonomy: { commitCheckCommand: [] }, logging: { level: 'info' } } as never,
+    config: configStub({ autonomy: { commitCheckCommand: [] }, logging: { level: 'info' } }),
     formalTest: runFormalTest,
     now: () => NOW,
   })
 
   const session = {
     sessionId: 'session-legacy-verify',
-    close: async () => {
-      closes += 1
-    },
+    close: () =>
+      asyncResult(() => {
+        closes += 1
+      }),
     send: async (turn: { prompt: string; transcriptPath: string }) => {
       sent.push(turn.prompt)
       if (turn.prompt.includes('做业务验收')) {
-        const business = options.business ?? { status: 'completed' as const }
-        const queued = business.turns?.shift()
+        const business = options.business ?? { status: requireValue('completed') }
+        const reply = businessReplyOf(business)
         return {
-          status: queued?.status ?? business.status,
-          text: queued?.text ?? business.text ?? businessReviewText(),
+          status: reply.status,
+          text: reply.text,
           sessionId: 'session-legacy-verify',
-          reason: business.reason ?? '',
+          reason: reply.reason,
           transcriptPath: turn.transcriptPath,
           durationMs: 1,
           toolCalls: [],
@@ -309,7 +367,7 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
         mkdirSync(join(workspace, 'verification'), { recursive: true })
         writeFileSync(join(workspace, 'verification', 'controls.json'), '{not json', 'utf8')
       }
-      if (!options.skipCommands) {
+      if (options.skipCommands !== true) {
         for (const scenario of plan.scenarios) {
           for (const check of scenario.checks ?? []) {
             await checks.run(LEGACY_REQ, check.label)
@@ -340,16 +398,19 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
     recordBusinessReview: (value: Record<string, unknown>) => businessReviews.push(value),
   }
 
-  const verification = new LegacyVerification({
-    config,
-    repo: repo as never,
-    now: () => NOW,
-    charge: (_reqId, started) => charges.push(started),
-    openAgent: async () => {
-      throw new Error('verifyCandidate 不新开会话')
-    },
-    checks,
-  })
+  const verification = new LegacyVerification(
+    legacyDeps({
+      config,
+      repo,
+      now: () => NOW,
+      charge: (_reqId: string, started: number) => charges.push(started),
+      openAgent: () =>
+        asyncResult(() => {
+          throw new Error('verifyCandidate 不新开会话')
+        }),
+      checks,
+    }),
+  )
 
   return {
     project,
@@ -364,35 +425,58 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
     workspace,
     closedCount: () => closes,
     verify: () =>
-      verification.verifyCandidate({
-        reqId: LEGACY_REQ,
-        requirement: legacyRequirement() as never,
-        analysis: legacyAnalysis(),
-        plan: legacyTaskPlan(),
-        candidate: {
+      verification.verifyCandidate(
+        verifyCandidateInput({
           reqId: LEGACY_REQ,
-          planVersion: 1,
-          candidateVersion: 1,
-          candidateSha256: LEGACY_CANDIDATE,
-          requirementVersion: 1,
-          baselineCommit: project.baseline,
-          snapshotCommit: options.snapshotCommit ?? project.baseline,
-          diffPath: options.diffPath ?? project.diffPath,
-          diffSha256: 'd'.repeat(64),
-          createdAt: NOW,
-        },
-        devWorkspace: project.dir,
-        signal: options.signal ?? new AbortController().signal,
-        verification: {
-          session: session as never,
-          sessionId: 'session-legacy-verify',
-          plan,
-          close: async () => {
-            closes += 1
+          requirement: legacyRequirement(),
+          analysis: legacyAnalysis(),
+          plan: legacyTaskPlan(),
+          candidate: {
+            reqId: LEGACY_REQ,
+            planVersion: 1,
+            candidateVersion: 1,
+            candidateSha256: LEGACY_CANDIDATE,
+            requirementVersion: 1,
+            baselineCommit: project.baseline,
+            snapshotCommit: options.snapshotCommit ?? project.baseline,
+            diffPath: options.diffPath ?? project.diffPath,
+            diffSha256: 'd'.repeat(64),
+            createdAt: NOW,
           },
-        },
-      }),
+          devWorkspace: project.dir,
+          signal: options.signal ?? new AbortController().signal,
+          verification: {
+            session,
+            sessionId: 'session-legacy-verify',
+            plan,
+            close: () =>
+              asyncResult(() => {
+                closes += 1
+              }),
+          },
+        }),
+      ),
   }
+}
+
+let legacyFixture: LegacyFixture | null = null
+
+afterEach(() => {
+  if (legacyFixture !== null) {
+    removeProject(legacyFixture.project.dir)
+    rmSync(legacyFixture.recordsRoot, {
+      maxRetries: 10,
+      retryDelay: 50,
+      recursive: true,
+      force: true,
+    })
+  }
+  legacyFixture = null
+})
+
+async function makeLegacyFixture(options: LegacyOptions = {}): Promise<LegacyFixture> {
+  legacyFixture = await makeLegacy(options)
+  return legacyFixture
 }
 
 describe('LegacyVerification plan opening', () => {
@@ -415,38 +499,44 @@ describe('LegacyVerification plan opening', () => {
     )
   })
 
-  afterEach(() => removeProject(project.dir))
+  afterEach(() => {
+    removeProject(project.dir)
+  })
 
   function openHarness(planText: string) {
     const charges: number[] = []
     let closes = 0
     let sends = 0
-    const verification = new LegacyVerification({
-      config,
-      repo: {} as never,
-      now: () => NOW,
-      charge: (_reqId, started) => charges.push(started),
-      openAgent: async () =>
-        ({
-          sessionId: 'session-plan',
-          close: async () => {
-            closes += 1
-          },
-          send: async (turn: { transcriptPath: string }) => {
-            sends += 1
-            return {
-              status: 'completed',
-              text: planText,
-              sessionId: 'session-plan',
-              reason: '',
-              transcriptPath: turn.transcriptPath,
-              durationMs: 1,
-              toolCalls: [],
-            }
-          },
-        }) as never,
-      checks: {} as never,
-    })
+    const verification = new LegacyVerification(
+      legacyDeps({
+        config,
+        repo: {},
+        now: () => NOW,
+        charge: (_reqId: string, started: number) => charges.push(started),
+        openAgent: () =>
+          asyncResult(() => ({
+            sessionId: 'session-plan',
+            close: () =>
+              asyncResult(() => {
+                closes += 1
+              }),
+            send: (turn: { transcriptPath: string }) =>
+              asyncResult(() => {
+                sends += 1
+                return {
+                  status: 'completed',
+                  text: planText,
+                  sessionId: 'session-plan',
+                  reason: '',
+                  transcriptPath: turn.transcriptPath,
+                  durationMs: 1,
+                  toolCalls: [],
+                }
+              }),
+          })),
+        checks: {},
+      }),
+    )
     return {
       verification,
       charges,
@@ -469,13 +559,15 @@ describe('LegacyVerification plan opening', () => {
         ],
       }),
     )
-    const opened = await harness.verification.openVerification({
-      reqId: LEGACY_REQ,
-      requirement: legacyRequirement() as never,
-      analysis: legacyAnalysis(),
-      plan: legacyTaskPlan(),
-      signal: new AbortController().signal,
-    })
+    const opened = await harness.verification.openVerification(
+      openVerificationInput({
+        reqId: LEGACY_REQ,
+        requirement: legacyRequirement(),
+        analysis: legacyAnalysis(),
+        plan: legacyTaskPlan(),
+        signal: new AbortController().signal,
+      }),
+    )
     expect(opened.ok).toBe(false)
     if (opened.ok) throw new Error('unreachable')
     expect(opened.result.state).toBe('block')
@@ -505,13 +597,15 @@ describe('LegacyVerification plan opening', () => {
       ],
     })
     const harness = openHarness(planText)
-    const opened = await harness.verification.openVerification({
-      reqId: LEGACY_REQ,
-      requirement: legacyRequirement() as never,
-      analysis: legacyAnalysis(),
-      plan: legacyTaskPlan(),
-      signal: new AbortController().signal,
-    })
+    const opened = await harness.verification.openVerification(
+      openVerificationInput({
+        reqId: LEGACY_REQ,
+        requirement: legacyRequirement(),
+        analysis: legacyAnalysis(),
+        plan: legacyTaskPlan(),
+        signal: new AbortController().signal,
+      }),
+    )
     expect(opened.ok).toBe(true)
     if (!opened.ok) throw new Error('unreachable')
     expect(opened.value.sessionId).toBe('session-plan')
@@ -525,23 +619,8 @@ describe('LegacyVerification plan opening', () => {
 })
 
 describe('LegacyVerification candidate fixing and execution', () => {
-  let fixture: LegacyFixture | null = null
-
-  afterEach(() => {
-    if (fixture) {
-      removeProject(fixture.project.dir)
-      rmSync(fixture.recordsRoot, { recursive: true, force: true })
-    }
-    fixture = null
-  })
-
-  async function legacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
-    fixture = await makeLegacy(options)
-    return fixture
-  }
-
   it('blocks when the independent worktree cannot be created from the snapshot', async () => {
-    const built = await legacy({ snapshotCommit: 'd'.repeat(40) })
+    const built = await makeLegacyFixture({ snapshotCommit: 'd'.repeat(40) })
     const outcome = await built.verify()
     expect(outcome.state).toBe('block')
     expect(outcome.verification).toBeNull()
@@ -555,19 +634,19 @@ describe('LegacyVerification candidate fixing and execution', () => {
     try {
       const broken = join(brokenDir, 'broken.diff')
       writeFileSync(broken, 'this is not a diff\n', 'utf8')
-      const built = await legacy({ diffPath: broken })
+      const built = await makeLegacyFixture({ diffPath: broken })
       const outcome = await built.verify()
       expect(outcome.state).toBe('block')
       expect(outcome.verification).toBeNull()
       expect(outcome.blocking).toEqual(['候选 diff 无法应用'])
       expect(outcome.detail).toContain('候选 diff 无法应用到独立测试工作区')
     } finally {
-      rmSync(brokenDir, { recursive: true, force: true })
+      rmSync(brokenDir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
   it('stops before judgement when the verification turn does not complete', async () => {
-    const built = await legacy({ phase: { status: 'timeout', reason: 'host timeout' } })
+    const built = await makeLegacyFixture({ phase: { status: 'timeout', reason: 'host timeout' } })
     const outcome = await built.verify()
     expect(outcome).toMatchObject({
       state: 'block',
@@ -582,7 +661,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
   })
 
   it('blocks when the agent skipped a planned command instead of inventing output', async () => {
-    const built = await legacy({ skipCommands: true })
+    const built = await makeLegacyFixture({ skipCommands: true })
     const outcome = await built.verify()
     expect(outcome.state).toBe('block')
     expect(outcome.detail).toBe('测试 Agent 没有通过工具执行方案中的命令：ok')
@@ -594,7 +673,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
   it('blocks a stopped validation command before any business verdict', async () => {
     const controller = new AbortController()
     controller.abort()
-    const built = await legacy({ signal: controller.signal })
+    const built = await makeLegacyFixture({ signal: controller.signal })
     const outcome = await built.verify()
     expect(outcome.state).toBe('block')
     expect(outcome.verification?.failureKind).toBe('test_error')
@@ -603,7 +682,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
   })
 
   it('classifies a timed-out command as undetermined and never asks for a code repair', async () => {
-    const built = await legacy({
+    const built = await makeLegacyFixture({
       formalTestTimeoutSeconds: 1,
       plan: {
         scenarios: [
@@ -632,7 +711,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(outcome.failureKind).toBe('undetermined')
     expect(outcome.repairRecommended).toBe(false)
     expect(outcome.detail).toContain('测试命令超时：slow')
-    const record = built.verifications[0] as Record<string, unknown>
+    const record = requireValue(built.verifications[0])
     expect(record['verdict']).toBe('block')
     expect(record['failureKind']).toBe('undetermined')
     const report = readJsonObject(String(record['reportPath']))
@@ -643,7 +722,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
   })
 
   it('classifies an assertion failure as an implementation defect with repair guidance', async () => {
-    const built = await legacy({
+    const built = await makeLegacyFixture({
       plan: {
         scenarios: [
           {
@@ -673,7 +752,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(outcome.repairRecommended).toBe(true)
     expect(outcome.detail).toContain('独立测试阻断（implementation_defect）')
     expect(outcome.detail).toContain('测试命令失败：smoke（退出码 1）')
-    const record = built.verifications[0] as Record<string, unknown>
+    const record = requireValue(built.verifications[0])
     expect(record['failureKind']).toBe('implementation_defect')
     expect(built.failureRounds).toHaveLength(1)
     expect(String(built.failureRounds[0]?.['summary'])).toContain(
@@ -682,7 +761,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
   })
 
   it('detects a command that modified the pinned candidate outside verification/', async () => {
-    const built = await legacy({
+    const built = await makeLegacyFixture({
       plan: {
         scenarios: [
           {
@@ -714,7 +793,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(outcome.failureKind).toBe('test_error')
     expect(outcome.repairRecommended).toBe(false)
     expect(outcome.detail).toContain('测试命令修改了固定候选：docs/extra.md')
-    const record = built.verifications[0] as Record<string, unknown>
+    const record = requireValue(built.verifications[0])
     const report = readJsonObject(String(record['reportPath']))
     const integrity = asRecord(report['candidateIntegrity'])
     expect(jsonItems(integrity?.['changes'])).toContain('docs/extra.md')
@@ -724,16 +803,16 @@ describe('LegacyVerification candidate fixing and execution', () => {
   })
 
   it('passes with a proven sensitivity control and records pinned workspace evidence', async () => {
-    const built = await legacy({ controls: 'valid' })
+    const built = await makeLegacyFixture({ controls: 'valid' })
     const outcome = await built.verify()
     expect(outcome.state, outcome.detail).toBe('pass')
     expect(outcome.detail).toContain(
       `候选 ${LEGACY_CANDIDATE.slice(0, 16)}… 通过独立测试与业务验收（1 条命令）`,
     )
 
-    const record = built.verifications[0] as Record<string, unknown>
+    const record = requireValue(built.verifications[0])
     const report = readJsonObject(String(record['reportPath']))
-    const workspaceTree = await git(built.workspace, ['rev-parse', 'HEAD^{tree}'])
+    const workspaceTree = git(built.workspace, ['rev-parse', 'HEAD^{tree}'])
     expect(report['workspaceSha256']).toBe(workspaceTree)
     expect(report['candidateSha256']).toBe(LEGACY_CANDIDATE)
     expect(report['snapshotCommit']).toBe(built.project.baseline)
@@ -752,7 +831,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(report['workspaceSha256']).toBe(candidate['workspaceSha256'])
 
     expect(built.businessReviews).toHaveLength(1)
-    const business = built.businessReviews[0] as Record<string, unknown>
+    const business = requireValue(built.businessReviews[0])
     expect(business['verdict']).toBe('pass')
     expect(business['verificationSha256']).toBe(record['reportSha256'])
     expect(existsSync(String(business['reportPath']))).toBe(true)
@@ -766,7 +845,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
   })
 
   it('blocks without controls and records that no sensitivity was proven', async () => {
-    const built = await legacy()
+    const built = await makeLegacyFixture()
     const outcome = await built.verify()
     expect(outcome.state).toBe('block')
     expect(outcome.failureKind).toBe('test_error')
@@ -777,7 +856,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
   })
 
   it('retries once when the business review omits a required acceptance item', async () => {
-    const built = await legacy({
+    const built = await makeLegacyFixture({
       controls: 'valid',
       business: {
         status: 'completed',
@@ -797,7 +876,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
   })
 
   it('records a business-review failure round when the review turn does not finish', async () => {
-    const built = await legacy({
+    const built = await makeLegacyFixture({
       controls: 'valid',
       business: { status: 'aborted', reason: 'business stopped' },
     })
@@ -813,16 +892,17 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(String(built.failureRounds[0]?.['summary'])).toContain(
       '业务验收未取得结论：business stopped',
     )
-    const sidecar = JSON.parse(
+    const sidecar = parseJsonRecord(
       readFileSync(join(built.dir, 'business-review-error.json'), 'utf8'),
-    ) as { attemptId: string; failureKind: string; detail: string }
-    expect(sidecar.failureKind).toBe('test_error')
-    expect(sidecar.detail).toContain('business stopped')
-    expect(sidecar.attemptId).toContain('a1')
+      '业务验收错误',
+    )
+    expect(stringFieldOf(sidecar, 'failureKind')).toBe('test_error')
+    expect(stringFieldOf(sidecar, 'detail')).toContain('business stopped')
+    expect(stringFieldOf(sidecar, 'attemptId')).toContain('a1')
   })
 
   it('fails closed and records a failure round for a malformed business review', async () => {
-    const built = await legacy({
+    const built = await makeLegacyFixture({
       controls: 'valid',
       business: { status: 'completed', text: 'not json' },
     })
@@ -834,12 +914,13 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(built.failureRounds).toHaveLength(1)
     expect(built.failureRounds[0]?.['stage']).toBe('business_review')
     expect(String(built.failureRounds[0]?.['summary'])).toContain('业务验收材料畸形：')
-    const sidecar = JSON.parse(
+    const sidecar = parseJsonRecord(
       readFileSync(join(built.dir, 'business-review-error.json'), 'utf8'),
-    ) as { attemptId: string; failureKind: string; detail: string }
-    expect(sidecar.failureKind).toBe('insufficient_evidence')
-    expect(sidecar.detail).toContain('业务验收材料畸形')
-    expect(sidecar.attemptId).toContain('a1')
+      '业务验收错误',
+    )
+    expect(stringFieldOf(sidecar, 'failureKind')).toBe('insufficient_evidence')
+    expect(stringFieldOf(sidecar, 'detail')).toContain('业务验收材料畸形')
+    expect(stringFieldOf(sidecar, 'attemptId')).toContain('a1')
   })
 })
 

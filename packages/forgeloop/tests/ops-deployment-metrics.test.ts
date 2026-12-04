@@ -7,6 +7,7 @@ import { Repository } from '../src/records/repository.js'
 import { buildAutonomyStats } from '../src/runtime/autonomy-stats.js'
 import { ReliabilityDashboard } from '../src/runtime/reliability.js'
 import type { DeploymentAttemptState } from '../src/domain/deployment.js'
+import { asyncResult } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 const NOW = new Date('2026-11-03T10:00:00.000Z')
@@ -122,7 +123,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('deployment and ops metrics recomputation', () => {
@@ -256,7 +257,7 @@ describe('deployment and ops metrics recomputation', () => {
       project: PROJECT,
       projectPath: dir,
       now: () => NOW,
-      currentHead: async () => null,
+      currentHead: () => asyncResult(() => null),
     })
     const recent = (await dashboard.report('30d')).runtime
     expect(recent.deploymentIntents).toMatchObject({

@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isCodePath } from './worktree-guard.ts'
+import { errorOf } from './support/runtime.ts'
 
 export function requiresCoverage(paths: readonly string[]): boolean {
   return paths.some((path) => isCodePath(path))
@@ -31,11 +32,12 @@ function runCli(): void {
   process.stdout.write(`${scopeOfStaged(stagedPaths())}\n`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const entry = process.argv[1]
+if (entry !== undefined && entry !== '' && resolve(entry) === fileURLToPath(import.meta.url)) {
   try {
     runCli()
   } catch (error) {
-    console.error(`[commit-scope] 无法判定暂存范围：${(error as Error).message}`)
+    console.error(`[commit-scope] 无法判定暂存范围：${errorOf(error).message}`)
     process.exit(1)
   }
 }

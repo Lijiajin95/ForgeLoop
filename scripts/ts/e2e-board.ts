@@ -23,6 +23,7 @@ import { launch, terminate } from './platform.ts'
 import { createWorkspaceSession, ensureWorkspace, readBoard } from './web-rpc.ts'
 
 import { requireVerificationContainer, verificationCandidate } from './verification-container.ts'
+import { stringFieldOf } from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -38,7 +39,9 @@ function freePort(): Promise<number> {
     server.listen(0, '127.0.0.1', () => {
       const address = server.address()
       const port = typeof address === 'object' && address ? address.port : 0
-      server.close(() => done(port))
+      server.close(() => {
+        done(port)
+      })
     })
   })
 }
@@ -66,10 +69,11 @@ async function waitForToken(child: ReturnType<typeof spawn>, timeoutMs: number):
     const onData = (chunk: Buffer): void => {
       buffer += chunk.toString('utf8')
       const match = /dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=\S+)/.exec(buffer)
-      if (match?.[1]) {
+      const tokenUrl = match?.[1]
+      if (tokenUrl !== undefined) {
         clearTimeout(timer)
         child.stdout?.off('data', onData)
-        done(match[1])
+        done(tokenUrl)
       }
     }
     child.stdout?.on('data', onData)
@@ -121,7 +125,7 @@ try {
       .filter((name) => /^plugin.*\.log$/.test(name))
       .sort()
       .at(-1)
-    return latest ? readFileSync(join(logDir, latest), 'utf8') : ''
+    return latest !== undefined ? readFileSync(join(logDir, latest), 'utf8') : ''
   }
   const logDeadline = Date.now() + 30_000
   while (Date.now() < logDeadline && !readBaseLog()) {
@@ -148,7 +152,7 @@ try {
     if (
       typeof workspaceView !== 'object' ||
       workspaceView === null ||
-      (workspaceView as { title?: unknown }).title !== 'workspace-a'
+      stringFieldOf(workspaceView, 'title') !== 'workspace-a'
     ) {
       throw new Error(`看板缺少工作区标题：${JSON.stringify(workspaceView)}`)
     }

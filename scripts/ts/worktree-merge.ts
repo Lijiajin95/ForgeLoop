@@ -33,18 +33,27 @@ interface WorktreeEntry {
   readonly branch: string
 }
 
+function entryOf(current: { path?: string; branch?: string }): WorktreeEntry | undefined {
+  if (current.path === undefined || current.branch === undefined) return undefined
+  return { path: current.path, branch: current.branch }
+}
+
 function worktrees(): WorktreeEntry[] {
   const entries: WorktreeEntry[] = []
   let current: { path?: string; branch?: string } = {}
   for (const line of git(['worktree', 'list', '--porcelain']).split('\n')) {
     if (line.startsWith('worktree ')) current.path = line.slice('worktree '.length)
     else if (line.startsWith('branch ')) current.branch = line.slice('branch '.length)
-    else if (line === '' && current.path && current.branch) {
-      entries.push({ path: current.path, branch: current.branch })
-      current = {}
+    else if (line === '') {
+      const entry = entryOf(current)
+      if (entry !== undefined) {
+        entries.push(entry)
+        current = {}
+      }
     }
   }
-  if (current.path && current.branch) entries.push({ path: current.path, branch: current.branch })
+  const last = entryOf(current)
+  if (last !== undefined) entries.push(last)
   return entries
 }
 

@@ -16,6 +16,7 @@ import {
 } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import type { OpsEventPatch } from '../src/records/rows.js'
 import {
   OPS_AWAITING_DECISION,
   OPS_CLOSED,
@@ -27,6 +28,16 @@ import {
 } from '../src/domain/ops.js'
 import type { AgentLike } from '../src/runtime/service.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
+import {
+  asyncResult,
+  booleanFieldOf,
+  fieldOf,
+  parseJsonRecord,
+  recordFieldOf,
+  recordOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 const PASSING_CHECK = ['node', '-e', 'process.exit(0)']
@@ -80,7 +91,7 @@ function rawConfig(options: FixtureOptions = {}): RawConfig {
       verifyCheckId: 'web-health',
     },
   ]
-  if (options.withDatabaseResource) {
+  if (options.withDatabaseResource === true) {
     resources.push({ id: 'db', kind: 'database', label: '业务库' })
     checks.push({
       id: 'db-health',
@@ -147,10 +158,12 @@ function runnerOf(
   const calls: AgentRunRequest[] = []
   return {
     calls,
-    async run(request) {
-      calls.push(request)
-      const produced = handler(request)
-      return typeof produced === 'string' ? agentResult(request, produced) : produced
+    run(request) {
+      return asyncResult(() => {
+        calls.push(request)
+        const produced = handler(request)
+        return typeof produced === 'string' ? agentResult(request, produced) : produced
+      })
     },
   }
 }
@@ -178,32 +191,49 @@ function diagnosisText(
     facts: ['健康检查退出码 1'],
     hypotheses: [{ statement: '进程退出', confidence: 'medium' }],
     proposed_action: actionId === null ? null : { action_id: actionId, params: input.params ?? {} },
-    proposed_deployment: input.deploymentTargetId ? { target_id: input.deploymentTargetId } : null,
+    proposed_deployment:
+      input.deploymentTargetId === undefined || input.deploymentTargetId === ''
+        ? null
+        : { target_id: input.deploymentTargetId },
     decision_required: input.decisionRequired ?? false,
     fix_required: input.fixRequired ?? false,
     summary: input.summary ?? '按登记动作处置后复核',
   })
 }
 
-function seedEvent(
-  input: {
-    state?: string
-    severity?: string
-    resourceId?: string
-    checkId?: string
-    diagnosisJson?: string
-    diagnosisPath?: string
-    decision?: string
-    decisionBy?: string
-    decisionSource?: string
-    impact?: string
-    fixRequirementId?: string
-    humanInvolved?: boolean
-    openedAt?: string
-    recoveredAt?: string
-    closedAt?: string
-  } = {},
-): string {
+interface SeedEventInput {
+  state?: string
+  severity?: string
+  resourceId?: string
+  checkId?: string
+  diagnosisJson?: string
+  diagnosisPath?: string
+  decision?: string
+  decisionBy?: string
+  decisionSource?: string
+  impact?: string
+  fixRequirementId?: string
+  humanInvolved?: boolean
+  openedAt?: string
+  recoveredAt?: string
+  closedAt?: string
+}
+
+function eventPatchOf(input: SeedEventInput): OpsEventPatch {
+  const patch: OpsEventPatch = {}
+  if (input.diagnosisJson !== undefined) patch.diagnosisJson = input.diagnosisJson
+  if (input.diagnosisPath !== undefined) patch.diagnosisPath = input.diagnosisPath
+  if (input.decision !== undefined) patch.decision = input.decision
+  if (input.decisionBy !== undefined) patch.decisionBy = input.decisionBy
+  if (input.decisionSource !== undefined) patch.decisionSource = input.decisionSource
+  if (input.fixRequirementId !== undefined) patch.fixRequirementId = input.fixRequirementId
+  if (input.humanInvolved !== undefined) patch.humanInvolved = input.humanInvolved
+  if (input.recoveredAt !== undefined) patch.recoveredAt = input.recoveredAt
+  if (input.closedAt !== undefined) patch.closedAt = input.closedAt
+  return patch
+}
+
+function seedEvent(input: SeedEventInput = {}): string {
   seeded += 1
   const eventId = `ops-gap-${seeded}`
   const at = input.openedAt ?? clock.toISOString()
@@ -220,26 +250,7 @@ function seedEvent(
     openedAt: at,
     updatedAt: at,
   })
-  const patch: {
-    diagnosisJson?: string
-    diagnosisPath?: string
-    decision?: string
-    decisionBy?: string
-    decisionSource?: string
-    fixRequirementId?: string
-    humanInvolved?: boolean
-    recoveredAt?: string
-    closedAt?: string
-  } = {}
-  if (input.diagnosisJson !== undefined) patch.diagnosisJson = input.diagnosisJson
-  if (input.diagnosisPath !== undefined) patch.diagnosisPath = input.diagnosisPath
-  if (input.decision !== undefined) patch.decision = input.decision
-  if (input.decisionBy !== undefined) patch.decisionBy = input.decisionBy
-  if (input.decisionSource !== undefined) patch.decisionSource = input.decisionSource
-  if (input.fixRequirementId !== undefined) patch.fixRequirementId = input.fixRequirementId
-  if (input.humanInvolved !== undefined) patch.humanInvolved = input.humanInvolved
-  if (input.recoveredAt !== undefined) patch.recoveredAt = input.recoveredAt
-  if (input.closedAt !== undefined) patch.closedAt = input.closedAt
+  const patch = eventPatchOf(input)
   if (Object.keys(patch).length > 0) repository.updateOpsEvent(eventId, patch)
   return eventId
 }
@@ -278,7 +289,7 @@ async function startWebhook(status: number): Promise<Webhook> {
   server = next
   await new Promise<void>((resolve) => next.listen(0, '127.0.0.1', resolve))
   const address = next.address()
-  if (!address || typeof address === 'string') throw new Error('测试服务器地址不可用')
+  if (address === null || typeof address === 'string') throw new Error('测试服务器地址不可用')
   const url = `http://127.0.0.1:${address.port}/hook`
   return { url, origin: `http://127.0.0.1:${address.port}`, bodies }
 }
@@ -296,9 +307,13 @@ afterEach(async () => {
     const closing = server
     server = null
     closing.closeAllConnections()
-    await new Promise<void>((resolve) => closing.close(() => resolve()))
+    await new Promise<void>((resolve) =>
+      closing.close(() => {
+        resolve()
+      }),
+    )
   }
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('runOpsCommand process boundaries', () => {
@@ -391,7 +406,7 @@ describe('OpsRuntime alerts', () => {
     const [event] = ops.list()
     expect(event?.eventId).toMatch(/^ops-20261103100000-[0-9a-f]{6}$/)
     expect(event?.state).toBe(OPS_AWAITING_DECISION)
-    const detail = ops.detail(event!.eventId)!
+    const detail = requireValue(ops.detail(requireValue(event).eventId))
     expect(detail.observations.map((item) => item.kind)).toEqual([
       'check',
       'alert',
@@ -409,10 +424,23 @@ describe('OpsRuntime alerts', () => {
       at: string
       summary: string
     }
-    const alertBody = JSON.parse(hook.bodies[0]!) as AlertBody
+    function alertBodyOf(value: unknown): AlertBody {
+      const body = recordOf(value)
+      return {
+        project: stringFieldOf(body, 'project'),
+        eventId: stringFieldOf(body, 'eventId'),
+        severity: stringFieldOf(body, 'severity'),
+        title: stringFieldOf(body, 'title'),
+        impact: stringFieldOf(body, 'impact'),
+        source: stringFieldOf(body, 'source'),
+        at: stringFieldOf(body, 'at'),
+        summary: stringFieldOf(body, 'summary'),
+      }
+    }
+    const alertBody = alertBodyOf(parseJsonRecord(requireValue(hook.bodies[0])))
     expect(alertBody).toEqual({
       project: PROJECT,
-      eventId: event!.eventId,
+      eventId: requireValue(event).eventId,
       severity: 'major',
       title: '页面：web-health 检查失败',
       impact: '',
@@ -421,7 +449,7 @@ describe('OpsRuntime alerts', () => {
       summary: '检查 web-health 失败：退出码 1',
     })
 
-    const check = detail.observations.find((item) => item.kind === 'check')!
+    const check = requireValue(detail.observations.find((item) => item.kind === 'check'))
     expect(basename(check.evidencePath)).toBe('check-1.log')
     expect(readFileSync(check.evidencePath, 'utf8')).toBe(
       [
@@ -440,14 +468,14 @@ describe('OpsRuntime alerts', () => {
       aborted: false,
       output: '（无输出）',
     })
-    const alert = detail.observations.find((item) => item.kind === 'alert')!
+    const alert = requireValue(detail.observations.find((item) => item.kind === 'alert'))
     expect(alert.summary).toBe(`告警已发送到 ${hook.origin}（HTTP 204）`)
     expect(JSON.parse(alert.detailJson)).toEqual({
       origin: hook.origin,
       status: 204,
       source: 'check:web-health',
     })
-    expect(JSON.parse(repository.getMeta('ops_check_last:web-health')!)).toEqual({
+    expect(JSON.parse(requireValue(repository.getMeta('ops_check_last:web-health')))).toEqual({
       at: CLOCK_ISO,
       code: 1,
       timedOut: false,
@@ -462,10 +490,10 @@ describe('OpsRuntime alerts', () => {
     expect(second.errors).toEqual([])
     expect(hook.bodies).toHaveLength(1)
     expect(ops.list()).toHaveLength(1)
-    const after = ops.detail(event!.eventId)!
+    const after = requireValue(ops.detail(requireValue(event).eventId))
     const checks = after.observations.filter((item) => item.kind === 'check')
     expect(checks).toHaveLength(2)
-    expect(basename(checks[1]!.evidencePath)).toBe('check-2.log')
+    expect(basename(requireValue(checks[1]).evidencePath)).toBe('check-2.log')
   })
 
   it('records a rejected webhook as a tick error without closing the event', async () => {
@@ -476,11 +504,13 @@ describe('OpsRuntime alerts', () => {
     const outcome = await ops.tick()
     expect(outcome.alerted).toBe(0)
     expect(outcome.errors).toEqual([`告警发送失败（${hook.origin}）：HTTP 500`])
-    const event = ops.list()[0]!
+    const event = requireValue(ops.list()[0])
     expect(event.state).toBe(OPS_AWAITING_DECISION)
-    const alertError = ops
-      .detail(event.eventId)!
-      .observations.find((item) => item.kind === 'alert_error')!
+    const alertError = requireValue(
+      requireValue(ops.detail(event.eventId)).observations.find(
+        (item) => item.kind === 'alert_error',
+      ),
+    )
     expect(alertError.summary).toBe(`告警发送失败（${hook.origin}）：HTTP 500`)
     expect(alertError.detailJson).not.toContain('/hook')
   })
@@ -516,7 +546,9 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
     const outcome = await ops.tick()
     expect(outcome.diagnosed).toBe(2)
     expect(runner.calls).toHaveLength(2)
-    const outputPrompt = runner.calls.find((call) => call.prompt.includes(withOutput))!.prompt
+    const outputPrompt = requireValue(
+      runner.calls.find((call) => call.prompt.includes(withOutput)),
+    ).prompt
     expect(outputPrompt).toContain('第6次检查输出')
     expect(outputPrompt).not.toContain('第1次检查输出')
     expect(outputPrompt).toContain('第2次检查摘要')
@@ -529,7 +561,9 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
     expect(outputPrompt).not.toContain('restart-db')
     expect(outputPrompt).toContain('当前没有可提议的目标')
 
-    const fallbackPrompt = runner.calls.find((call) => call.prompt.includes(malformed))!.prompt
+    const fallbackPrompt = requireValue(
+      runner.calls.find((call) => call.prompt.includes(malformed)),
+    ).prompt
     expect(fallbackPrompt).toContain('损坏记录回退为摘要')
   })
 
@@ -541,14 +575,14 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
     const outcome = await ops.tick()
     expect(outcome.diagnosed).toBe(1)
     expect(runner.calls).toHaveLength(1)
-    const request = runner.calls[0]!
+    const request = requireValue(runner.calls[0])
     expect(request.role).toBe('ops')
     expect(request.permission).toBe('workspace-write')
     expect(request.timeoutMs).toBe(config.agent.timeoutSeconds * 1000)
     expect(request.allowTools).toEqual(OPS_ARTIFACT_TOOL_NAMES)
     expect(request.transcriptPath.endsWith(join('ops', eventId, 'diagnosis-1.jsonl'))).toBe(true)
 
-    const event = repository.opsEvent(eventId)!
+    const event = requireValue(repository.opsEvent(eventId))
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(event.decision).toBe('')
     expect(basename(event.diagnosisPath)).toBe('diagnosis-1.json')
@@ -563,7 +597,35 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
       modelStatus: string
       invalid: string | null
     }
-    const evidence = JSON.parse(readFileSync(event.diagnosisPath, 'utf8')) as DiagnosisEvidence
+    function proposedActionOf(
+      value: unknown,
+    ): { actionId: string; params: Record<string, string> } | null {
+      if (value === null) return null
+      const action = recordOf(value)
+      const params: Record<string, string> = {}
+      for (const [key, param] of Object.entries(recordFieldOf(action, 'params'))) {
+        if (typeof param !== 'string') throw new Error(`诊断动作参数 ${key} 不是字符串`)
+        params[key] = param
+      }
+      return { actionId: stringFieldOf(action, 'actionId'), params }
+    }
+    function diagnosisEvidenceOf(value: unknown): DiagnosisEvidence {
+      const evidence = recordOf(value)
+      const diagnosis = recordFieldOf(evidence, 'diagnosis')
+      const invalid = fieldOf(evidence, 'invalid')
+      if (invalid !== null && typeof invalid !== 'string') throw new Error('诊断证据 invalid 无效')
+      return {
+        diagnosis: {
+          impact: stringFieldOf(diagnosis, 'impact'),
+          proposedAction: proposedActionOf(fieldOf(diagnosis, 'proposedAction')),
+          fixRequired: booleanFieldOf(diagnosis, 'fixRequired'),
+        },
+        session: stringFieldOf(evidence, 'session'),
+        modelStatus: stringFieldOf(evidence, 'modelStatus'),
+        invalid,
+      }
+    }
+    const evidence = diagnosisEvidenceOf(parseJsonRecord(readFileSync(event.diagnosisPath, 'utf8')))
     expect(evidence.diagnosis.impact).toBe('页面不可用')
     expect(evidence.diagnosis.proposedAction?.actionId).toBe('manual-web')
     expect(evidence.diagnosis.fixRequired).toBe(false)
@@ -571,8 +633,8 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
     expect(evidence.modelStatus).toBe('completed')
     expect(evidence.invalid).toBeNull()
 
-    const detail = ops.detail(eventId)!
-    const diagnosis = detail.observations.find((item) => item.kind === 'diagnosis')!
+    const detail = requireValue(ops.detail(eventId))
+    const diagnosis = requireValue(detail.observations.find((item) => item.kind === 'diagnosis'))
     expect(diagnosis.summary).toBe('按登记动作处置后复核')
     expect(diagnosis.evidencePath).toBe(event.diagnosisPath)
     expect(JSON.parse(diagnosis.detailJson)).toEqual({
@@ -597,7 +659,7 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
     expect(runner.calls).toHaveLength(0)
     expect(outcome.diagnosed).toBe(2)
     for (const eventId of [missingCheck, missingResource]) {
-      const event = repository.opsEvent(eventId)!
+      const event = requireValue(repository.opsEvent(eventId))
       expect(event.state).toBe(OPS_AWAITING_DECISION)
       expect(event.impact).toBe('登记目录已变化，无法继续自动诊断')
       expect(repository.opsObservations(eventId).at(-1)).toMatchObject({
@@ -629,7 +691,7 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
     const second = await ops.tick()
     expect(runner.calls).toHaveLength(1)
     expect(second.diagnosed).toBe(1)
-    const event = repository.opsEvent(eventId)!
+    const event = requireValue(repository.opsEvent(eventId))
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(event.impact).toBe('历史影响保留')
     expect(repository.opsObservations(eventId).at(-1)).toMatchObject({
@@ -654,12 +716,12 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
     const outcome = await ops.tick()
     expect(outcome.executed).toBe(0)
     expect(outcome.diagnosed).toBe(2)
-    const foreignDetail = ops.detail(foreign)!
+    const foreignDetail = requireValue(ops.detail(foreign))
     expect(foreignDetail.event.state).toBe(OPS_AWAITING_DECISION)
     expect(foreignDetail.event.decision).toBe('')
     expect(foreignDetail.attempts).toEqual([])
     expect(foreignDetail.observations.at(-1)?.summary).toBe('动作 restart-db 不属于事件资源 web')
-    const paramDetail = ops.detail(invalidParams)!
+    const paramDetail = requireValue(ops.detail(invalidParams))
     expect(paramDetail.event.state).toBe(OPS_AWAITING_DECISION)
     expect(paramDetail.event.decision).toBe('')
     expect(paramDetail.attempts).toEqual([])
@@ -678,7 +740,7 @@ describe('OpsRuntime diagnosis inputs and escalation', () => {
 
     const outcome = await ops.tick()
     expect(outcome.executed).toBe(0)
-    const event = repository.opsEvent(eventId)!
+    const event = requireValue(repository.opsEvent(eventId))
     expect(event.state).toBe(OPS_AWAITING_DECISION)
     expect(event.decision).toBe('')
     expect(repository.opsActionAttempts(eventId)).toEqual([])
@@ -705,13 +767,15 @@ describe('OpsRuntime execution and recovery', () => {
     expect(outcome.executed).toBe(1)
     expect(outcome.recovered).toBe(0)
     expect(outcome.unresolved).toBe(1)
-    const event = repository.opsEvent(eventId)!
+    const event = requireValue(repository.opsEvent(eventId))
     expect(event.state).toBe(OPS_UNRESOLVED)
     expect(event.recoveredAt).toBe('')
-    const attempt = repository.opsActionAttempts(eventId)[0]!
+    const attempt = requireValue(repository.opsActionAttempts(eventId)[0])
     expect(attempt.state).toBe('succeeded')
     expect(attempt.exitCode).toBe(0)
-    const recovery = repository.opsObservations(eventId).find((item) => item.kind === 'recovery')!
+    const recovery = requireValue(
+      repository.opsObservations(eventId).find((item) => item.kind === 'recovery'),
+    )
     expect(recovery.summary).toBe('恢复复核未通过：web-health 退出码 1')
     expect(JSON.parse(recovery.detailJson)).toEqual({
       checkId: 'web-health',
@@ -765,9 +829,9 @@ describe('OpsRuntime execution and recovery', () => {
 
     expect(outcome.executed).toBe(1)
     expect(outcome.unresolved).toBe(1)
-    const event = repository.opsEvent(eventId)!
+    const event = requireValue(repository.opsEvent(eventId))
     expect(event.state).toBe(OPS_UNRESOLVED)
-    const attempt = repository.opsActionAttempts(eventId)[0]!
+    const attempt = requireValue(repository.opsActionAttempts(eventId)[0])
     expect(attempt.state).toBe('failed')
     expect(attempt.exitCode).toBeNull()
     expect(attempt.detail).toContain('宿主停止')
@@ -815,8 +879,8 @@ describe('OpsRuntime interruption reports', () => {
     })
 
     await ops.tick()
-    const detail = ops.detail(eventId)!
-    const fact = detail.observations.find((item) => item.kind === 'interruption')!
+    const detail = requireValue(ops.detail(eventId))
+    const fact = requireValue(detail.observations.find((item) => item.kind === 'interruption'))
     expect(JSON.parse(fact.detailJson)).toEqual({
       actionId: 'restart-web',
       params: { mode: 'graceful', force: 'true' },
@@ -826,7 +890,9 @@ describe('OpsRuntime interruption reports', () => {
       detail: '',
       evidencePath: evidence,
     })
-    const report = detail.observations.find((item) => item.kind === 'interruption_report')!
+    const report = requireValue(
+      detail.observations.find((item) => item.kind === 'interruption_report'),
+    )
     expect(report.summary).toBe('中断结论')
     expect(JSON.parse(report.detailJson)).toEqual({
       summary: '中断结论',
@@ -847,10 +913,12 @@ describe('OpsRuntime interruption reports', () => {
     })
 
     expect(runner.calls).toHaveLength(1)
-    expect(runner.calls[0]!.transcriptPath.endsWith('interruption-report.jsonl')).toBe(true)
-    expect(runner.calls[0]!.allowTools).toEqual(OPS_ARTIFACT_TOOL_NAMES)
-    expect(runner.calls[0]!.prompt).toContain('mode=graceful；force=true')
-    expect(runner.calls[0]!.prompt).toContain('tail-marker-line')
+    expect(requireValue(runner.calls[0]).transcriptPath.endsWith('interruption-report.jsonl')).toBe(
+      true,
+    )
+    expect(requireValue(runner.calls[0]).allowTools).toEqual(OPS_ARTIFACT_TOOL_NAMES)
+    expect(requireValue(runner.calls[0]).prompt).toContain('mode=graceful；force=true')
+    expect(requireValue(runner.calls[0]).prompt).toContain('tail-marker-line')
     expect(detail.event.state).toBe(OPS_UNRESOLVED)
 
     const before = detail.observations.length
@@ -878,7 +946,7 @@ describe('OpsRuntime interruption reports', () => {
 
     await ops.tick()
     const observations = repository.opsObservations(eventId)
-    const fact = observations.find((item) => item.kind === 'interruption')!
+    const fact = requireValue(observations.find((item) => item.kind === 'interruption'))
     expect(JSON.parse(fact.detailJson)).toEqual({
       actionId: 'ghost-action',
       params: {},
@@ -888,11 +956,11 @@ describe('OpsRuntime interruption reports', () => {
       detail: '',
       evidencePath: '',
     })
-    const error = observations.find((item) => item.kind === 'interruption_error')!
+    const error = requireValue(observations.find((item) => item.kind === 'interruption_error'))
     expect(error.summary.startsWith('中断根因报告不可用：')).toBe(true)
     expect(runner.calls).toHaveLength(1)
-    expect(runner.calls[0]!.prompt).toContain('- 参数：无')
-    expect(runner.calls[0]!.prompt).toContain('（没有日志）')
+    expect(requireValue(runner.calls[0]).prompt).toContain('- 参数：无')
+    expect(requireValue(runner.calls[0]).prompt).toContain('（没有日志）')
     expect(repository.opsEvent(eventId)?.state).toBe(OPS_UNRESOLVED)
 
     await ops.tick()
@@ -923,12 +991,12 @@ describe('OpsRuntime fix requirements and owner decisions', () => {
     })
 
     await ops.tick()
-    const event = repository.opsEvent(eventId)!
+    const event = requireValue(repository.opsEvent(eventId))
     expect(event.fixRequirementId).toMatch(/^req-20261103100000-[0-9a-f]{6}$/)
-    const requirement = repository.getRequirement(event.fixRequirementId)!
+    const requirement = requireValue(repository.getRequirement(event.fixRequirementId))
     expect(requirement.submittedBy).toBe('ops-agent')
     expect(requirement.source).toBe(`ops:${eventId}`)
-    expect(requirement.versions[0]!.text).toBe(
+    expect(requireValue(requirement.versions[0]).text).toBe(
       [
         `运维事件 ${eventId} 的永久修复（由运维 Agent 创建）`,
         '',
@@ -994,7 +1062,7 @@ describe('OpsRuntime fix requirements and owner decisions', () => {
     const created = ops.requestFix({ eventId: awaiting, by: 'owner', source: 'cli' })
     expect(created.ok).toBe(true)
     expect(created.data).toEqual({ reqId: repository.opsEvent(awaiting)?.fixRequirementId })
-    const event = repository.opsEvent(awaiting)!
+    const event = requireValue(repository.opsEvent(awaiting))
     expect(event.humanInvolved).toBe(true)
     expect(event.humanReason).toBe('owner 要求生成修复需求（cli）')
     expect(event.fixRequirementId).toMatch(/^req-/)
@@ -1020,7 +1088,7 @@ describe('OpsRuntime fix requirements and owner decisions', () => {
       message: `已批准事件 ${approved} 的处置 restart-web；协调器会在下一次巡检执行`,
       data: { eventId: approved, actionId: 'restart-web' },
     })
-    const approvedEvent = repository.opsEvent(approved)!
+    const approvedEvent = requireValue(repository.opsEvent(approved))
     expect(approvedEvent.state).toBe(OPS_AWAITING_DECISION)
     expect(approvedEvent.decision).toBe('approved')
     expect(approvedEvent.decisionBy).toBe('alice')
@@ -1048,7 +1116,7 @@ describe('OpsRuntime fix requirements and owner decisions', () => {
       code: 'ok',
       message: `已拒绝事件 ${declined} 的处置 restart-web，事件保留为未解决`,
     })
-    const declinedEvent = repository.opsEvent(declined)!
+    const declinedEvent = requireValue(repository.opsEvent(declined))
     expect(declinedEvent.state).toBe(OPS_UNRESOLVED)
     expect(declinedEvent.decision).toBe('declined')
     expect(declinedEvent.humanInvolved).toBe(true)
@@ -1090,7 +1158,7 @@ describe('OpsRuntime fix requirements and owner decisions', () => {
       code: 'ok',
       message: `已关闭事件 ${unresolved}；历史与证据保留`,
     })
-    const event = repository.opsEvent(unresolved)!
+    const event = requireValue(repository.opsEvent(unresolved))
     expect(event.state).toBe(OPS_CLOSED)
     expect(event.closedAt).toBe(CLOCK_ISO)
     expect(event.humanInvolved).toBe(true)
@@ -1120,21 +1188,21 @@ describe('OpsRuntime query and deployment surfaces', () => {
     })
 
     const list = ops.list()
-    const ghostView = list.find((item) => item.eventId === ghost)!
+    const ghostView = requireValue(list.find((item) => item.eventId === ghost))
     expect(ghostView.resourceLabel).toBe('ghost')
     expect(ghostView.resourceKind).toBe('other')
     expect(ghostView.diagnosis).toBeNull()
     expect(ghostView.lastObservation).toBe('')
-    const recoveredView = list.find((item) => item.eventId === recovered)!
+    const recoveredView = requireValue(list.find((item) => item.eventId === recovered))
     expect(recoveredView.resourceLabel).toBe('页面')
     expect(recoveredView.resourceKind).toBe('app')
     expect(recoveredView.diagnosis?.proposedAction?.actionId).toBe('restart-web')
 
-    const ghostDetail = ops.detail(ghost)!
+    const ghostDetail = requireValue(ops.detail(ghost))
     expect(ghostDetail.resource).toBeNull()
     expect(ghostDetail.check).toBeNull()
     expect(ghostDetail.actions).toEqual([])
-    const recoveredDetail = ops.detail(recovered)!
+    const recoveredDetail = requireValue(ops.detail(recovered))
     expect(recoveredDetail.resource?.id).toBe('web')
     expect(recoveredDetail.check?.id).toBe('web-health')
     expect(recoveredDetail.actions.map((action) => action.id)).toEqual([
@@ -1162,9 +1230,9 @@ describe('OpsRuntime query and deployment surfaces', () => {
     const eventId = seedEvent()
 
     await ops.tick()
-    const rejection = repository
-      .opsObservations(eventId)
-      .find((item) => item.kind === 'deployment_rejected')!
+    const rejection = requireValue(
+      repository.opsObservations(eventId).find((item) => item.kind === 'deployment_rejected'),
+    )
     expect(rejection.summary).toBe('部署未启用，忽略诊断中的 proposed_deployment')
     expect(JSON.parse(rejection.detailJson)).toEqual({
       targetId: 'prod',

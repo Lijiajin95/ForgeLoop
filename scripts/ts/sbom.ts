@@ -5,17 +5,17 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parse } from 'yaml'
+import { fieldOf, parseJsonRecord, recordOf, stringFieldOf } from './support/runtime.ts'
 
 const ROOT = process.cwd()
-const lock = parse(readFileSync(join(ROOT, 'pnpm-lock.yaml'), 'utf8')) as {
-  packages?: Record<string, unknown>
-}
-const pkg = JSON.parse(readFileSync(join(ROOT, 'packages/forgeloop/package.json'), 'utf8')) as {
-  name: string
-  version: string
-}
+const lock = recordOf(parse(readFileSync(join(ROOT, 'pnpm-lock.yaml'), 'utf8')), 'pnpm-lock.yaml')
+const pkg = parseJsonRecord(
+  readFileSync(join(ROOT, 'packages/forgeloop/package.json'), 'utf8'),
+  '插件清单',
+)
+const locked = fieldOf(lock, 'packages')
 
-const components = Object.keys(lock.packages ?? {})
+const components = Object.keys(recordOf(locked ?? {}, 'pnpm 包表'))
   .map((key) => {
     const at = key.lastIndexOf('@')
     return { name: key.slice(0, at), version: key.slice(at + 1) }
@@ -29,6 +29,9 @@ const components = Object.keys(lock.packages ?? {})
   }))
   .sort((left, right) => left.name.localeCompare(right.name))
 
+const packageName = stringFieldOf(pkg, 'name')
+const packageVersion = stringFieldOf(pkg, 'version')
+
 const bom = {
   bomFormat: 'CycloneDX',
   specVersion: '1.5',
@@ -37,9 +40,9 @@ const bom = {
     timestamp: new Date().toISOString(),
     component: {
       type: 'application',
-      name: pkg.name,
-      version: pkg.version,
-      purl: `pkg:npm/${pkg.name}@${pkg.version}`,
+      name: packageName,
+      version: packageVersion,
+      purl: `pkg:npm/${packageName}@${packageVersion}`,
     },
   },
   components,

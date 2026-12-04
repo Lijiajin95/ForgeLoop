@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { readGithubChecks } from '../src/runtime/ci-gate.js'
-import { runCommand } from '../src/runtime/workspace.js'
+import { runCommand, type CommandResult } from '../src/runtime/workspace.js'
 
 vi.mock('../src/runtime/workspace.js', () => ({ runCommand: vi.fn() }))
 
 const mocked = vi.mocked(runCommand)
 
-function result(stdout: string, code = 0, stderr = ''): never {
-  return { code, stdout, stderr, timedOut: false, aborted: false, durationMs: 1 } as never
+function result(stdout: string, code = 0, stderr = ''): CommandResult {
+  return { code, stdout, stderr }
 }
 
 describe('GitHub check-runs reader', () => {

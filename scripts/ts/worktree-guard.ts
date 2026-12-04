@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { errorOf, requireValue } from './support/runtime.ts'
 
 export interface WorktreeGuardInput {
   readonly root: string
@@ -19,7 +20,13 @@ export interface WorktreeGuardResult {
   readonly message: string
 }
 
-const CODE_PREFIXES = ['packages/', 'scripts/', 'contracts/', '.github/', '.githooks/'] as const
+const CODE_PREFIXES = requireValue([
+  'packages/',
+  'scripts/',
+  'contracts/',
+  '.github/',
+  '.githooks/',
+])
 const CODE_FILES = new Set([
   'Makefile',
   'package.json',
@@ -66,7 +73,7 @@ function mainWorktree(): string {
   const first = git(['worktree', 'list', '--porcelain'])
     .split('\n')
     .find((line) => line.startsWith('worktree '))
-  if (!first) throw new Error('无法确定主工作树')
+  if (first === undefined) throw new Error('无法确定主工作树')
   return first.slice('worktree '.length)
 }
 
@@ -82,11 +89,11 @@ function runCli(): void {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     runCli()
   } catch (error) {
-    console.error(`[worktree-guard] ${(error as Error).message}`)
+    console.error(`[worktree-guard] ${errorOf(error).message}`)
     process.exit(1)
   }
 }

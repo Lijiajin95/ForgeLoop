@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
+import { fieldOf, recordFieldOf, requireValue, stringFieldOf } from './support/runtime.js'
 
 /**
  * 需求详情页的准入/提交证据展示：
@@ -71,6 +72,12 @@ function isVNode(value: unknown): value is VNode {
   return typeof value === 'object' && value !== null && 'type' in value && 'props' in value
 }
 
+type ComponentFunction = (props: Record<string, unknown>) => unknown
+
+function isComponent(value: unknown): value is ComponentFunction {
+  return typeof value === 'function'
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
@@ -79,12 +86,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function renderVNode(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(renderVNode)
   if (!isVNode(value)) return value
-  if (typeof value.type === 'function') {
+  if (isComponent(value.type)) {
     const children = value.children.length <= 1 ? value.children[0] : value.children
-    const rendered = (value.type as (props: Record<string, unknown>) => unknown)({
-      ...value.props,
-      children,
-    })
+    const rendered = value.type({ ...value.props, children })
     return renderVNode(rendered)
   }
   return {
@@ -213,20 +217,22 @@ function renderDetail(data: unknown): VNode {
 }
 
 beforeAll(async () => {
-  ;(globalThis as { window?: unknown }).window = {
-    __ModuleLoader__: {
-      load(options: {
-        id: string
-        factory: (require: (name: string) => unknown) => ClientExports
-      }) {
-        exportsValue = options.factory((name) => {
-          if (name === 'react') return fakeReact
-          throw new Error(`client.js 只允许 require('react')，收到 ${name}`)
-        })
-        registered = { id: options.id }
+  Object.assign(globalThis, {
+    window: {
+      __ModuleLoader__: {
+        load(options: {
+          id: string
+          factory: (require: (name: string) => unknown) => ClientExports
+        }) {
+          exportsValue = options.factory((name) => {
+            if (name === 'react') return fakeReact
+            throw new Error(`client.js 只允许 require('react')，收到 ${name}`)
+          })
+          registered = { id: options.id }
+        },
       },
     },
-  }
+  })
   await import('../client.js')
   expect(registered.id).toBe('forgeloop-dsh')
 
@@ -282,8 +288,8 @@ describe('requirement detail evidence view', () => {
     })
 
     const page = renderDetail(data)
-    const admissionBlock = findByAttr(page, 'data-evidence', 'admission')!
-    const commitBlock = findByAttr(page, 'data-evidence', 'commit')!
+    const admissionBlock = requireValue(findByAttr(page, 'data-evidence', 'admission'))
+    const commitBlock = requireValue(findByAttr(page, 'data-evidence', 'commit'))
     expect(admissionBlock).not.toBeNull()
     expect(commitBlock).not.toBeNull()
 
@@ -316,8 +322,8 @@ describe('requirement detail evidence view', () => {
   it('renders empty placeholders for an old requirement without evidence and keeps other details', () => {
     const page = renderDetail(detailData({ admission: null, commit: null }))
 
-    const admissionEmpty = findByAttr(page, 'data-evidence-empty', 'admission')!
-    const commitEmpty = findByAttr(page, 'data-evidence-empty', 'commit')!
+    const admissionEmpty = requireValue(findByAttr(page, 'data-evidence-empty', 'admission'))
+    const commitEmpty = requireValue(findByAttr(page, 'data-evidence-empty', 'commit'))
     expect(textOf(admissionEmpty)).toBe('没有系统准入记录')
     expect(textOf(commitEmpty)).toBe('没有受控提交记录')
 
@@ -326,21 +332,25 @@ describe('requirement detail evidence view', () => {
     expect(pageText).toContain('尚未分析')
     expect(pageText).toContain('交付进度与验收依据')
 
-    const admissionBlock = findByAttr(page, 'data-evidence', 'admission')!
-    const commitBlock = findByAttr(page, 'data-evidence', 'commit')!
+    const admissionBlock = requireValue(findByAttr(page, 'data-evidence', 'admission'))
+    const commitBlock = requireValue(findByAttr(page, 'data-evidence', 'commit'))
     expect(buttonsIn(admissionBlock)).toEqual([])
     expect(buttonsIn(commitBlock)).toEqual([])
   })
 
   it('treats a missing evidence field as empty instead of failing to render', () => {
     const data = detailData()
-    delete (data as { admission?: unknown }).admission
-    delete (data as { commit?: unknown }).commit
+    delete data.admission
+    delete data.commit
 
     const page = renderDetail(data)
 
-    expect(textOf(findByAttr(page, 'data-evidence-empty', 'admission')!)).toBe('没有系统准入记录')
-    expect(textOf(findByAttr(page, 'data-evidence-empty', 'commit')!)).toBe('没有受控提交记录')
+    expect(textOf(requireValue(findByAttr(page, 'data-evidence-empty', 'admission')))).toBe(
+      '没有系统准入记录',
+    )
+    expect(textOf(requireValue(findByAttr(page, 'data-evidence-empty', 'commit')))).toBe(
+      '没有受控提交记录',
+    )
     expect(textOf(page)).toContain('需求原文：展示准入与提交证据')
   })
 
@@ -364,7 +374,7 @@ describe('requirement detail evidence view', () => {
     try {
       const committed = runtime.submit({ text: '有受控提交的需求', by: 'owner', source: 'test' })
       expect(committed.ok, committed.message).toBe(true)
-      const committedId = (committed.data as { reqId: string }).reqId
+      const committedId = stringFieldOf(committed.data, 'reqId')
       runtime.repo.recordCommit({
         requirementId: committedId,
         planVersion: 1,
@@ -381,22 +391,24 @@ describe('requirement detail evidence view', () => {
       const committedResult = runtime.requirementDetail(committedId)
       expect(committedResult.ok, committedResult.message).toBe(true)
       const committedPage = renderDetail(committedResult.data)
-      const commitBlock = findByAttr(committedPage, 'data-evidence', 'commit')!
+      const commitBlock = requireValue(findByAttr(committedPage, 'data-evidence', 'commit'))
       expect(textOf(commitBlock)).toContain('feat: 端到端提交信息')
       expect(buttonsIn(commitBlock)).toEqual([])
       expect(editableIn(commitBlock)).toEqual([])
 
       const old = runtime.submit({ text: '没有受控提交的旧需求', by: 'owner', source: 'test' })
       expect(old.ok, old.message).toBe(true)
-      const oldId = (old.data as { reqId: string }).reqId
+      const oldId = stringFieldOf(old.data, 'reqId')
       const oldResult = runtime.requirementDetail(oldId)
       expect(oldResult.ok, oldResult.message).toBe(true)
-      expect((oldResult.data as { commit: unknown }).commit).toBeNull()
+      expect(fieldOf(oldResult.data, 'commit')).toBeNull()
       const oldPage = renderDetail(oldResult.data)
-      expect(textOf(findByAttr(oldPage, 'data-evidence-empty', 'commit')!)).toBe('没有受控提交记录')
+      expect(textOf(requireValue(findByAttr(oldPage, 'data-evidence-empty', 'commit')))).toBe(
+        '没有受控提交记录',
+      )
     } finally {
       runtime.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
@@ -412,7 +424,7 @@ describe('requirement detail evidence view', () => {
           },
         }),
       )
-      const commitBlock = findByAttr(page, 'data-evidence', 'commit')!
+      const commitBlock = requireValue(findByAttr(page, 'data-evidence', 'commit'))
       expect(textOf(commitBlock)).toContain('提交信息: 无提交信息')
       expect(textOf(commitBlock)).not.toContain('—')
       expect(buttonsIn(commitBlock)).toEqual([])
@@ -440,7 +452,7 @@ describe('requirement detail evidence view', () => {
     try {
       const submitted = runtime.submit({ text: '空提交信息的需求', by: 'owner', source: 'test' })
       expect(submitted.ok, submitted.message).toBe(true)
-      const reqId = (submitted.data as { reqId: string }).reqId
+      const reqId = stringFieldOf(submitted.data, 'reqId')
       const record = (
         candidateSha256: string,
         commitMessage: string,
@@ -463,11 +475,11 @@ describe('requirement detail evidence view', () => {
       record('candidate-empty-message', '', '2026-10-31T01:00:00.000Z')
       const emptyResult = runtime.requirementDetail(reqId)
       expect(emptyResult.ok, emptyResult.message).toBe(true)
-      expect((emptyResult.data as { commit: { commitMessage: string } }).commit.commitMessage).toBe(
+      expect(stringFieldOf(recordFieldOf(emptyResult.data, 'commit'), 'commitMessage')).toBe(
         '无提交信息',
       )
       const emptyPage = renderDetail(emptyResult.data)
-      const emptyBlock = findByAttr(emptyPage, 'data-evidence', 'commit')!
+      const emptyBlock = requireValue(findByAttr(emptyPage, 'data-evidence', 'commit'))
       expect(textOf(emptyBlock)).toContain('提交信息: 无提交信息')
       expect(textOf(emptyBlock)).not.toContain('—')
       expect(buttonsIn(emptyBlock)).toEqual([])
@@ -476,11 +488,11 @@ describe('requirement detail evidence view', () => {
       record('candidate-whitespace-message', ' \n\t ', '2026-10-31T02:00:00.000Z')
       const whitespaceResult = runtime.requirementDetail(reqId)
       expect(whitespaceResult.ok, whitespaceResult.message).toBe(true)
-      expect(
-        (whitespaceResult.data as { commit: { commitMessage: string } }).commit.commitMessage,
-      ).toBe('无提交信息')
+      expect(stringFieldOf(recordFieldOf(whitespaceResult.data, 'commit'), 'commitMessage')).toBe(
+        '无提交信息',
+      )
       const whitespacePage = renderDetail(whitespaceResult.data)
-      const whitespaceBlock = findByAttr(whitespacePage, 'data-evidence', 'commit')!
+      const whitespaceBlock = requireValue(findByAttr(whitespacePage, 'data-evidence', 'commit'))
       expect(textOf(whitespaceBlock)).toContain('提交信息: 无提交信息')
       expect(textOf(whitespaceBlock)).not.toContain('—')
       expect(buttonsIn(whitespaceBlock)).toEqual([])
@@ -490,14 +502,14 @@ describe('requirement detail evidence view', () => {
       const originalResult = runtime.requirementDetail(reqId)
       expect(originalResult.ok, originalResult.message).toBe(true)
       const originalPage = renderDetail(originalResult.data)
-      const originalBlock = findByAttr(originalPage, 'data-evidence', 'commit')!
+      const originalBlock = requireValue(findByAttr(originalPage, 'data-evidence', 'commit'))
       expect(textOf(originalBlock)).toContain('提交信息: fix: 保留原始提交信息')
       expect(textOf(originalBlock)).not.toContain('无提交信息')
       expect(buttonsIn(originalBlock)).toEqual([])
       expect(editableIn(originalBlock)).toEqual([])
     } finally {
       runtime.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

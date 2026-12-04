@@ -131,17 +131,11 @@ function admissionDecision(admit: boolean, code: string, reason: string): Admiss
   }
 }
 
-function recordAdmission(
-  reqId: string,
-  admit: boolean,
-  code: string,
-  reason: string,
-  createdAt: string,
-): void {
+function recordAdmission(reqId: string, decision: AdmissionDecision, createdAt: string): void {
   runtime.repo.recordAdmission({
     requirementId: reqId,
     requirementVersion: 1,
-    decision: admissionDecision(admit, code, reason),
+    decision,
     decidedBy: 'system',
     createdAt,
   })
@@ -174,7 +168,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('requirement detail admission and commit evidence', () => {
@@ -193,7 +187,11 @@ describe('requirement detail admission and commit evidence', () => {
 
   it('maps the recorded system admission and keeps commit null when no commit exists', () => {
     const reqId = submitRequirement()
-    recordAdmission(reqId, true, 'admitted', '可信来源与需求说明齐备', '2026-10-31T02:00:00.000Z')
+    recordAdmission(
+      reqId,
+      admissionDecision(true, 'admitted', '可信来源与需求说明齐备'),
+      '2026-10-31T02:00:00.000Z',
+    )
 
     const view = detail(reqId)
 
@@ -223,9 +221,21 @@ describe('requirement detail admission and commit evidence', () => {
 
   it('returns only the most recent admission when a requirement has several', () => {
     const reqId = submitRequirement()
-    recordAdmission(reqId, true, 'latest', '最近一次准入', '2026-10-31T03:00:00.000Z')
-    recordAdmission(reqId, false, 'terminal', '最早一次准入', '2026-10-31T01:00:00.000Z')
-    recordAdmission(reqId, false, 'analysis_stale', '中间一次准入', '2026-10-31T02:00:00.000Z')
+    recordAdmission(
+      reqId,
+      admissionDecision(true, 'latest', '最近一次准入'),
+      '2026-10-31T03:00:00.000Z',
+    )
+    recordAdmission(
+      reqId,
+      admissionDecision(false, 'terminal', '最早一次准入'),
+      '2026-10-31T01:00:00.000Z',
+    )
+    recordAdmission(
+      reqId,
+      admissionDecision(false, 'analysis_stale', '中间一次准入'),
+      '2026-10-31T02:00:00.000Z',
+    )
 
     const view = detail(reqId)
 
@@ -240,8 +250,8 @@ describe('requirement detail admission and commit evidence', () => {
   it('breaks equal admission timestamps by insertion order', () => {
     const reqId = submitRequirement()
     const stamp = '2026-10-31T05:00:00.000Z'
-    recordAdmission(reqId, false, 'first', '同秒第一次', stamp)
-    recordAdmission(reqId, true, 'second', '同秒第二次', stamp)
+    recordAdmission(reqId, admissionDecision(false, 'first', '同秒第一次'), stamp)
+    recordAdmission(reqId, admissionDecision(true, 'second', '同秒第二次'), stamp)
 
     const view = detail(reqId)
 
@@ -251,8 +261,16 @@ describe('requirement detail admission and commit evidence', () => {
 
   it('maps a block decision without turning it into an admission', () => {
     const reqId = submitRequirement()
-    recordAdmission(reqId, true, 'admitted', '较早的准入', '2026-10-31T01:00:00.000Z')
-    recordAdmission(reqId, false, 'terminal', '需求已处于终态 accepted', '2026-10-31T04:00:00.000Z')
+    recordAdmission(
+      reqId,
+      admissionDecision(true, 'admitted', '较早的准入'),
+      '2026-10-31T01:00:00.000Z',
+    )
+    recordAdmission(
+      reqId,
+      admissionDecision(false, 'terminal', '需求已处于终态 accepted'),
+      '2026-10-31T04:00:00.000Z',
+    )
 
     const view = detail(reqId)
 
@@ -282,7 +300,11 @@ describe('requirement detail admission and commit evidence', () => {
 
   it('returns both evidence groups together for a requirement with records', () => {
     const reqId = submitRequirement()
-    recordAdmission(reqId, true, 'admitted', '准入通过', '2026-10-31T01:00:00.000Z')
+    recordAdmission(
+      reqId,
+      admissionDecision(true, 'admitted', '准入通过'),
+      '2026-10-31T01:00:00.000Z',
+    )
     recordCommit(reqId, 'feed123', ['a.ts', 'b.ts'], '2026-10-31T02:00:00.000Z')
 
     const view = detail(reqId)

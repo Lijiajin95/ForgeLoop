@@ -6,6 +6,7 @@ import {
   LIBRARY_MAX_BODY_BYTES,
   parseLibraryEntry,
   type LibraryEntry,
+  type LibraryGap,
 } from '../src/domain/library.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
 import {
@@ -61,14 +62,14 @@ describe('requirement library loading edge branches', () => {
       `${entryText()}${'x'.repeat(LIBRARY_MAX_BODY_BYTES + 1)}\n`,
       'utf8',
     )
-    expect(() => loadLibrary(root)).toThrowError(/超过/)
+    expect(() => loadLibrary(root)).toThrow(/超过/)
   })
 
   it('rejects a ref entry whose document exceeds the read limit', () => {
     const root = projectDir()
     writeEntry(root, 'ref.md', entryText({ ref: 'docs/product/full.md' }))
     writeFileSync(join(root, 'docs/product/full.md'), 'y'.repeat(70 * 1024), 'utf8')
-    expect(() => loadLibrary(root)).toThrowError(/读取上限/)
+    expect(() => loadLibrary(root)).toThrow(/读取上限/)
   })
 
   it('skips documents without the library header', () => {
@@ -82,7 +83,7 @@ describe('requirement library loading edge branches', () => {
   it('rejects a ref entry whose referenced document is missing', () => {
     const root = projectDir()
     writeEntry(root, 'ref.md', entryText({ ref: 'docs/product/missing.md' }))
-    expect(() => loadLibrary(root)).toThrowError(/不可读/)
+    expect(() => loadLibrary(root)).toThrow(/不可读/)
   })
 
   it('ignores symbolic links and non-markdown files under the library directory', () => {
@@ -102,12 +103,12 @@ describe('requirement library loading edge branches', () => {
 })
 
 describe('library writeback edge branches', () => {
-  const gap = {
+  const gap: LibraryGap = {
     question: 'Q?',
     topic: 'topic',
     searched: [],
     reason: '缺少结论',
-    blocking: 'scope' as const,
+    blocking: 'scope',
   }
   const answers = [
     {
@@ -184,7 +185,7 @@ describe('library writeback edge branches', () => {
         gaps: [gap],
         existing: [],
       }),
-    ).toThrowError(/写入失败|不可写|ENOTDIR|EEXIST/)
+    ).toThrow(/写入失败|不可写|ENOTDIR|EEXIST/)
   })
 
   it('writes decision entries and refreshes the library index once', () => {
@@ -218,7 +219,7 @@ describe('library writeback edge branches', () => {
       libraryEntries: () => [],
       syncLibrary: () => {},
     }
-    expect(() =>
+    expect(() => {
       writeBackClarificationAnswers({
         projectPath: root,
         repo,
@@ -226,7 +227,7 @@ describe('library writeback edge branches', () => {
         reqId: 'req-1',
         questions: [{ questionId: 'q1', text: 'Q?' }],
         answer: 'A',
-      }),
-    ).not.toThrow()
+      })
+    }).not.toThrow()
   })
 })

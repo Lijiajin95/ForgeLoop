@@ -12,7 +12,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 interface FakeHandle {
@@ -27,7 +27,7 @@ function fake(
 ) {
   const stdout = new PassThrough()
   const stderr = new PassThrough()
-  let resolveDone!: (value: { exitCode: number | null }) => void
+  let resolveDone: (value: { exitCode: number | null }) => void = () => undefined
   const done = new Promise<{ exitCode: number | null }>((resolve) => {
     resolveDone = resolve
   })
@@ -42,10 +42,10 @@ function fake(
     },
   }
   const spawn = () => {
-    if (!opts.hang) {
+    if (opts.hang !== true) {
       queueMicrotask(() => {
-        if (opts.output) stdout.write(opts.output)
-        if (opts.stderr) stderr.write(opts.stderr)
+        if (opts.output !== undefined) stdout.write(opts.output)
+        if (opts.stderr !== undefined) stderr.write(opts.stderr)
         resolveDone({ exitCode: opts.exitCode ?? 0 })
       })
     }
@@ -105,7 +105,9 @@ describe('formal test with injected subprocess', () => {
       logPath: join(dir, 'logs', 'abort.log'),
       signal: controller.signal,
     })
-    setTimeout(() => controller.abort(), 10)
+    setTimeout(() => {
+      controller.abort()
+    }, 10)
     const result = await promise
     expect(result.aborted).toBe(true)
     expect(result.timedOut).toBe(false)

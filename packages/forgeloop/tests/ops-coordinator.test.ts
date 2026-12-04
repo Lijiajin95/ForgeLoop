@@ -7,6 +7,8 @@ import { Coordinator } from '../src/runtime/coordinator.js'
 import { resolveConfig } from '../src/config.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { OPS_ATTEMPT_INTERRUPTED, OPS_RECOVERED, OPS_UNRESOLVED } from '../src/domain/ops.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -78,8 +80,10 @@ function makeRuntime(): ForgeLoopRuntime {
     ctx: {},
     config,
     runner: {
-      run: async (request) =>
-        result(request, request.prompt.includes('被中断的处置动作') ? INTERRUPTION : DIAGNOSIS),
+      run: (request) =>
+        asyncResult(() =>
+          result(request, request.prompt.includes('被中断的处置动作') ? INTERRUPTION : DIAGNOSIS),
+        ),
     },
   })
 }
@@ -102,17 +106,17 @@ afterEach(async () => {
   await coordinator?.stop()
   coordinator = null
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('coordinator ops wiring', () => {
   it('runs a failing registered check, diagnosis and authorized recovery', async () => {
     writeFileSync(join(dir, 'down'), '1')
     coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
-    await coordinator.start()
+    coordinator.start()
     await waitFor(() => runtime.ops.list().some((event) => event.state === OPS_RECOVERED))
 
-    const event = runtime.ops.list()[0]!
+    const event = requireValue(runtime.ops.list()[0])
     expect(event.humanInvolved).toBe(false)
     expect(runtime.ops.detail(event.eventId)?.attempts[0]?.state).toBe('succeeded')
   })
@@ -141,7 +145,7 @@ describe('coordinator ops wiring', () => {
     })
 
     coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
-    await coordinator.start()
+    coordinator.start()
     const event = runtime.repo.opsEvent('ops-interrupted')
     expect(event?.state).toBe(OPS_UNRESOLVED)
     expect(runtime.repo.opsActionAttempts('ops-interrupted')[0]?.state).toBe(

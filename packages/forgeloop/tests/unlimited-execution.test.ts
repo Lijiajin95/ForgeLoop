@@ -6,9 +6,10 @@ import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig, type RawConfig } from '../src/config.js'
 import { GrantLedger, type FailureRound } from '../src/domain/counting.js'
 import { ExecutionBudget, attemptAllowed, unlimitedLimit } from '../src/domain/limits.js'
-import { planLimitSeconds, type PlannedTask } from '../src/domain/task-plan.js'
+import { planLimitSeconds, type TaskPlan } from '../src/domain/task-plan.js'
 import { extendWorkBudget } from '../src/runtime/budget.js'
 import { turnTimeoutSeconds } from '../src/runtime/execution-dev.js'
+import { arrayFieldOf, recordFieldOf, requireValue, stringFieldOf } from './support/runtime.js'
 
 /**
  * 默认不施加任务执行限制：回合超时、看门狗、工时、尝试次数、失败轮次与验证重试都为 -1（不限，页面显示 MAX）。
@@ -18,7 +19,7 @@ import { turnTimeoutSeconds } from '../src/runtime/execution-dev.js'
 let dir = ''
 let runtime: ForgeLoopRuntime
 
-const RETRY_PLAN = {
+const RETRY_PLAN: TaskPlan = {
   taskPlanId: 'plan-unlimited-1',
   requirementId: '',
   project: 'testproj',
@@ -73,6 +74,10 @@ function failureRound(index: number): FailureRound {
   }
 }
 
+function statusDataOf(reqId: string): Record<string, unknown> {
+  return recordFieldOf(runtime.status(reqId), 'data')
+}
+
 function seedFailedTask(reqId: string): void {
   runtime.repo.submit({
     reqId,
@@ -109,7 +114,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('default execution limits', () => {
@@ -140,12 +145,15 @@ describe('default execution limits', () => {
     const tasks = RETRY_PLAN.tasks.map((task) => ({
       ...task,
       limits: { ...task.limits, limitSeconds: 10 },
-    })) as PlannedTask[]
+    }))
     expect(planLimitSeconds(tasks)).toBe(20)
     expect(
       planLimitSeconds([
-        tasks[0]!,
-        { ...tasks[1]!, limits: { ...tasks[1]!.limits, limitSeconds: -1 } },
+        requireValue(tasks[0]),
+        {
+          ...requireValue(tasks[1]),
+          limits: { ...requireValue(tasks[1]).limits, limitSeconds: -1 },
+        },
       ]),
     ).toBe(-1)
   })
@@ -190,7 +198,9 @@ describe('unlimited execution budget', () => {
     expect(budget.canStartAction()).toBe(true)
     expect(budget.remainingSeconds).toBe(Number.POSITIVE_INFINITY)
     expect(budget.consumedSeconds).toBe(86_400)
-    expect(() => budget.extend(-1)).not.toThrow()
+    expect(() => {
+      budget.extend(-1)
+    }).not.toThrow()
   })
 
   it('keeps an explicit budget meaningful', () => {
@@ -218,20 +228,18 @@ describe('runtime defaults', () => {
     })
     expect(retried.ok, retried.message).toBe(true)
 
-    const view = runtime.status(reqId).data as {
-      failureRoundDetails: readonly FailureRound[]
-      grantQuota: { grants: number; used: number; remaining: number | null }
-    }
-    expect(view.failureRoundDetails).toHaveLength(12)
+    const view = statusDataOf(reqId)
+    const roundDetails = arrayFieldOf(view, 'failureRoundDetails')
+    expect(roundDetails).toHaveLength(12)
     expect(
-      view.failureRoundDetails.map(({ roundId, stage, summary, occurredAt }) => ({
-        roundId,
-        stage,
-        summary,
-        occurredAt,
+      roundDetails.map((round) => ({
+        roundId: stringFieldOf(round, 'roundId'),
+        stage: stringFieldOf(round, 'stage'),
+        summary: stringFieldOf(round, 'summary'),
+        occurredAt: stringFieldOf(round, 'occurredAt'),
       })),
     ).toEqual(runtime.repo.failureRounds(reqId))
-    expect(view.grantQuota).toEqual({ grants: 1, used: 12, remaining: null })
+    expect(recordFieldOf(view, 'grantQuota')).toEqual({ grants: 1, used: 12, remaining: null })
 
     const board = runtime.statusBoard()
     expect(board.requirements[0]?.remainingRounds).toBeNull()
@@ -247,10 +255,11 @@ describe('runtime defaults', () => {
       runtime.repo.recordFailureRound(reqId, failureRound(index))
     }
 
-    const view = runtime.status(reqId).data as {
-      grantQuota: { grants: number; used: number; remaining: number | null }
-    }
-    expect(view.grantQuota).toEqual({ grants: 1, used: 3, remaining: null })
+    expect(recordFieldOf(statusDataOf(reqId), 'grantQuota')).toEqual({
+      grants: 1,
+      used: 3,
+      remaining: null,
+    })
     const retried = runtime.retryTask({
       reqId,
       planVersion: 1,

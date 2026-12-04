@@ -7,13 +7,15 @@ import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { SessionIntake } from '../src/session/intake.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult, requireValue, stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 const runtimes: ForgeLoopRuntime[] = []
 afterEach(() => {
   // 先关记录库再删目录：Windows 下未释放的 SQLite 句柄会让 rmSync 报 EPERM。
   for (const runtime of runtimes.splice(0)) runtime.close()
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const SESSION = 'session-clarify-1'
@@ -74,26 +76,44 @@ interface Harness {
   responses: string[]
 }
 
-function makeHarness(root: string, initial: readonly string[]): Harness {
-  const harness: Harness = {
-    runtime: undefined as unknown as ForgeLoopRuntime,
-    prompts: [],
-    responses: [...initial],
+interface SessionDouble {
+  id: string
+  header: { agentPreset: string }
+  events: Array<{ type: string; data: Record<string, unknown> }>
+  append(type: string, data: Record<string, unknown>): void
+}
+
+function makeSession(): SessionDouble {
+  const events: SessionDouble['events'] = []
+  return {
+    id: SESSION,
+    header: { agentPreset: 'forgeloop' },
+    events,
+    append(type, data) {
+      events.push({ type, data })
+    },
   }
+}
+
+function makeHarness(root: string, initial: readonly string[]): Harness {
+  const prompts: string[] = []
+  const responses = [...initial]
   const runner: AgentLike = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      harness.prompts.push(request.prompt)
-      const text = harness.responses.shift()
-      if (text === undefined) throw new Error('测试响应已用尽')
-      return {
-        status: 'completed',
-        text: withPromptRequirementSource(request.prompt, text),
-        sessionId: 'session-product',
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        prompts.push(request.prompt)
+        const text = responses.shift()
+        if (text === undefined) throw new Error('测试响应已用尽')
+        return {
+          status: 'completed',
+          text: withPromptRequirementSource(request.prompt, text),
+          sessionId: 'session-product',
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   const config = resolveConfig(
@@ -105,9 +125,9 @@ function makeHarness(root: string, initial: readonly string[]): Harness {
     },
     root,
   )
-  harness.runtime = new ForgeLoopRuntime({ ctx: {}, config, runner })
-  runtimes.push(harness.runtime)
-  return harness
+  const runtime = new ForgeLoopRuntime({ ctx: {}, config, runner })
+  runtimes.push(runtime)
+  return { runtime, prompts, responses }
 }
 
 function submit(runtime: ForgeLoopRuntime, text: string, messageId: string): string {
@@ -119,7 +139,7 @@ function submit(runtime: ForgeLoopRuntime, text: string, messageId: string): str
     analyze: false,
   })
   expect(result.ok, result.message).toBe(true)
-  return (result.data as { reqId: string }).reqId
+  return stringFieldOf(result.data, 'reqId')
 }
 
 function human(id: string, text: string) {
@@ -163,7 +183,7 @@ describe('clarification context across re-analysis', () => {
       { questionId: 'Q1-2', answerSeq: 1, answer: '需要包含已取消订单' },
     ])
 
-    const target = runtime.pendingClarifications(SESSION)[0]!
+    const target = requireValue(runtime.pendingClarifications(SESSION)[0])
     expect(target.reqId).toBe(reqId)
     expect(target.questionIds).toEqual(['Q1-2'])
     const third = await runtime.answerClarifications({
@@ -222,21 +242,14 @@ describe('intake routing with pending clarifications', () => {
     await runtime.analyzeRequirement(first)
 
     const intake = new SessionIntake({ runtime, config: runtime.config })
-    const session = {
-      id: SESSION,
-      header: { agentPreset: 'forgeloop' },
-      events: [] as Array<{ type: string; data: Record<string, unknown> }>,
-      append(type: string, data: Record<string, unknown>) {
-        this.events.push({ type, data })
-      },
-    }
+    const session = makeSession()
     await intake.handlePreStep(
       {
         agent: { session },
         messages: [human('msg-new', '新需求：导出订单列表')],
         turn: 2,
       },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      () => asyncResult(() => ({ kind: requireValue('enter'), messages: [] })),
     )
 
     const requirements = runtime.repo.listRequirements('testproj')
@@ -262,21 +275,14 @@ describe('intake routing with pending clarifications', () => {
     expect(runtime.pendingClarifications(SESSION)).toHaveLength(2)
 
     const intake = new SessionIntake({ runtime, config: runtime.config })
-    const session = {
-      id: SESSION,
-      header: { agentPreset: 'forgeloop' },
-      events: [] as Array<{ type: string; data: Record<string, unknown> }>,
-      append(type: string, data: Record<string, unknown>) {
-        this.events.push({ type, data })
-      },
-    }
+    const session = makeSession()
     await intake.handlePreStep(
       {
         agent: { session },
         messages: [human('msg-3', `回答 ${first}：需要，按取消时间筛选`)],
         turn: 3,
       },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      () => asyncResult(() => ({ kind: requireValue('enter'), messages: [] })),
     )
 
     expect(runtime.repo.getRequirement(first)?.status).toBe('specified')
@@ -299,17 +305,10 @@ describe('intake routing with pending clarifications', () => {
     await runtime.analyzeRequirement(second)
 
     const intake = new SessionIntake({ runtime, config: runtime.config })
-    const session = {
-      id: SESSION,
-      header: { agentPreset: 'forgeloop' },
-      events: [] as Array<{ type: string; data: Record<string, unknown> }>,
-      append(type: string, data: Record<string, unknown>) {
-        this.events.push({ type, data })
-      },
-    }
+    const session = makeSession()
     await intake.handlePreStep(
       { agent: { session }, messages: [human('msg-3', '需要')], turn: 3 },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      () => asyncResult(() => ({ kind: requireValue('enter'), messages: [] })),
     )
 
     expect(runtime.repo.listRequirements('testproj')).toHaveLength(2)

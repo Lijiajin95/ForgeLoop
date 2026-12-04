@@ -32,6 +32,7 @@ import {
 import { resolveConfig, workspaceDir, type ForgeLoopConfig } from '../src/config.js'
 import { grantFailureRounds } from '../src/runtime/grants.js'
 import { loadReliabilityContract } from './contract-support.js'
+import { asyncResult } from './support/runtime.js'
 
 interface Machine {
   readonly id: string
@@ -63,8 +64,10 @@ function edgeSet(machine: Machine): Set<string> {
 }
 
 const AGENT_MUST_NOT_RUN: AgentLike = {
-  async run() {
-    throw new Error('状态机守卫用例不应调用模型')
+  run() {
+    return asyncResult(() => {
+      throw new Error('状态机守卫用例不应调用模型')
+    })
   },
 }
 
@@ -93,15 +96,17 @@ function runtimeOf(): ForgeLoopRuntime {
   return new ForgeLoopRuntime({ ctx: {}, config: serviceConfig(), runner: AGENT_MUST_NOT_RUN })
 }
 
-async function submitRequirement(runtime: ForgeLoopRuntime): Promise<string> {
-  const result = await runtime.submit({
-    text: '状态机测试需求',
-    by: 'owner',
-    source: 'test',
-    analyze: false,
+function submitRequirement(runtime: ForgeLoopRuntime): Promise<string> {
+  return asyncResult(() => {
+    const result = runtime.submit({
+      text: '状态机测试需求',
+      by: 'owner',
+      source: 'test',
+      analyze: false,
+    })
+    expect(result.ok, result.message).toBe(true)
+    return reqIdOf(result.data)
   })
-  expect(result.ok, result.message).toBe(true)
-  return reqIdOf(result.data)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -164,32 +169,33 @@ function deploymentConfig(): ForgeLoopConfig {
 let ARTIFACT = { sha256: '', path: '', version: '1.0.0' }
 
 function fakeDeploymentTool(options: { failApply?: boolean } = {}) {
-  return async (_tool: unknown, op: string) => {
-    const payload =
-      op === 'status'
-        ? {
-            ok: true,
-            state: 'running',
-            version: ARTIFACT.version,
-            artifactSha256: ARTIFACT.sha256,
-            runningArtifactSha256: ARTIFACT.sha256,
-            runningPid: 1234,
-            runningStartedAt: '2026-11-05T10:00:00Z',
-            detail: 'status ok',
-          }
-        : options.failApply && op === 'apply'
-          ? { ok: false, state: 'failed', detail: 'apply failed' }
-          : { ok: true, state: 'ok', detail: `${op} ok`, restorePoint: 'snap-1' }
-    return {
-      exitCode: 0,
-      stdout: JSON.stringify(payload),
-      stderr: '',
-      timedOut: false,
-      truncated: false,
-      sha256: 'f'.repeat(64),
-      durationMs: 1,
-    }
-  }
+  return (_tool: unknown, op: string) =>
+    asyncResult(() => {
+      const payload =
+        op === 'status'
+          ? {
+              ok: true,
+              state: 'running',
+              version: ARTIFACT.version,
+              artifactSha256: ARTIFACT.sha256,
+              runningArtifactSha256: ARTIFACT.sha256,
+              runningPid: 1234,
+              runningStartedAt: '2026-11-05T10:00:00Z',
+              detail: 'status ok',
+            }
+          : options.failApply === true && op === 'apply'
+            ? { ok: false, state: 'failed', detail: 'apply failed' }
+            : { ok: true, state: 'ok', detail: `${op} ok`, restorePoint: 'snap-1' }
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify(payload),
+        stderr: '',
+        timedOut: false,
+        truncated: false,
+        sha256: 'f'.repeat(64),
+        durationMs: 1,
+      }
+    })
 }
 
 function opsConfig(): ForgeLoopConfig {
@@ -251,8 +257,45 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
+
+function deploymentIntentState(repo: Repository): (intentId: string) => string {
+  return (intentId) => {
+    const state = repo.deploymentStore.deploymentIntent(intentId)?.state ?? ''
+    expect(DEPLOYMENT_STATES).toContain(state)
+    return state
+  }
+}
+
+async function expectPreflightGateBlocked(
+  repo: Repository,
+  config: ForgeLoopConfig,
+  intentState: (intentId: string) => string,
+): Promise<void> {
+  const denied = new Deployments({
+    config,
+    store: repo.deploymentStore,
+    gate: () => ({ ok: false, reason: '门禁未通过' }),
+    now: () => clock.toISOString(),
+    runTool: fakeDeploymentTool(),
+    alert: () => asyncResult(() => ({ ok: true, error: '' })),
+  })
+  const blocked = await denied.request({
+    targetId: 'owner',
+    artifact: ARTIFACT,
+    source: 'owner',
+  })
+  expect(blocked.ok).toBe(false)
+  expect(blocked.code).toBe('preflight_failed')
+  const blockedIntent = repo.deploymentStore
+    .deploymentIntents(20)
+    .find((intent) => intent.state === 'preflight_failed')
+  expect(blockedIntent).toBeDefined()
+  if (blockedIntent === undefined) return
+  expect((await denied.approve(blockedIntent.intentId)).ok).toBe(false)
+  expect(intentState(blockedIntent.intentId)).toBe('preflight_failed')
+}
 
 describe('deployment state machine', () => {
   it('deployment: explicit table matches canTransition for every state pair', () => {
@@ -296,13 +339,9 @@ describe('deployment state machine', () => {
           return failApply
         },
       }),
-      alert: async () => ({ ok: true, error: '' }),
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
     })
-    const intentState = (intentId: string): string => {
-      const state = repo.deploymentStore.deploymentIntent(intentId)?.state ?? ''
-      expect(DEPLOYMENT_STATES).toContain(state)
-      return state
-    }
+    const intentState = deploymentIntentState(repo)
 
     const requested = await deployments.request({
       targetId: 'owner',
@@ -331,29 +370,7 @@ describe('deployment state machine', () => {
     expect(intentState(intentId)).toBe('verified')
 
     // 预检门禁失败：draft -> preflight_failed，之后不能批准。
-    const denied = new Deployments({
-      config,
-      store: repo.deploymentStore,
-      gate: () => ({ ok: false, reason: '门禁未通过' }),
-      now: () => clock.toISOString(),
-      runTool: fakeDeploymentTool({ failApply }),
-      alert: async () => ({ ok: true, error: '' }),
-    })
-    const blocked = await denied.request({
-      targetId: 'owner',
-      artifact: ARTIFACT,
-      source: 'owner',
-    })
-    expect(blocked.ok).toBe(false)
-    expect(blocked.code).toBe('preflight_failed')
-    const blockedIntent = repo.deploymentStore
-      .deploymentIntents(20)
-      .find((intent) => intent.state === 'preflight_failed')
-    expect(blockedIntent).toBeDefined()
-    if (blockedIntent) {
-      expect((await denied.approve(blockedIntent.intentId)).ok).toBe(false)
-      expect(intentState(blockedIntent.intentId)).toBe('preflight_failed')
-    }
+    await expectPreflightGateBlocked(repo, config, intentState)
 
     // 工具失败：ready -> applying -> failed，持久化失败事实。
     failApply = true
@@ -365,7 +382,7 @@ describe('deployment state machine', () => {
     expect(auto.ok).toBe(false)
     const autoId = optionalIntentIdOf(auto.data)
     expect(auto.code).toBe('tool_failed')
-    if (autoId) {
+    if (autoId !== undefined) {
       expect(intentState(autoId)).toBe('failed')
       expect(
         repo.deploymentStore.deploymentAttempts(autoId).some((attempt) => attempt.op === 'apply'),
@@ -400,7 +417,8 @@ describe('requirement state machine', () => {
     const states = [...TERMINAL_STATUSES]
     const guarded = [
       (reqId: string) => runtime.revise({ reqId, text: '再改一次', by: 'owner', source: 'test' }),
-      async (reqId: string) => await runtime.cancel({ reqId, by: 'owner', reason: '不做了' }),
+      (reqId: string) =>
+        asyncResult(() => runtime.cancel({ reqId, by: 'owner', reason: '不做了' })),
       (reqId: string) => runtime.stop({ reqId, by: 'owner', reason: '停下' }),
       (reqId: string) =>
         runtime.requestOperation({ reqId, action: 'plan', by: 'owner', source: 'test' }),
@@ -425,7 +443,7 @@ describe('requirement state machine', () => {
       expect(analysis.code).toBe('terminal')
       expect(runtime.repo.getRequirement(reqId)?.status).toBe(state)
       // 冻结态唯一例外：最终验收入口仍可进入（材料缺失时失败，但不是 terminal）。
-      const accepted = await runtime.accept({ reqId, by: 'owner', source: 'test' })
+      const accepted = runtime.accept({ reqId, by: 'owner', source: 'test' })
       expect(accepted.ok).toBe(false)
       expect(accepted.code).not.toBe('terminal')
       expect(runtime.repo.getRequirement(reqId)?.status).toBe(state)
@@ -464,7 +482,7 @@ describe('requirement state machine', () => {
 
       reqId = await submitRequirement(runtime)
       runtime.repo.setStatus(reqId, from)
-      check(from, 'cancelled', await runtime.cancel({ reqId, by: 'owner', reason: '不做了' }))
+      check(from, 'cancelled', runtime.cancel({ reqId, by: 'owner', reason: '不做了' }))
 
       reqId = await submitRequirement(runtime)
       runtime.repo.setStatus(reqId, from)
@@ -488,8 +506,8 @@ describe('requirement state machine', () => {
     // 重复取消：终态后再次取消必须被拒绝且状态不变。
     reqId = await submitRequirement(runtime)
     runtime.repo.setStatus(reqId, 'analysis_pending')
-    expect((await runtime.cancel({ reqId, by: 'owner', reason: '取消' })).ok).toBe(true)
-    const again = await runtime.cancel({ reqId, by: 'owner', reason: '再取消' })
+    expect(runtime.cancel({ reqId, by: 'owner', reason: '取消' }).ok).toBe(true)
+    const again = runtime.cancel({ reqId, by: 'owner', reason: '再取消' })
     expect(again.ok).toBe(false)
     expect(again.code).toBe('terminal')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('cancelled')

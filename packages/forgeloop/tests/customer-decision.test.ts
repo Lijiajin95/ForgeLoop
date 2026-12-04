@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { resolveConfig, type RawConfig } from '../src/config.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { createBoardFetch } from '../src/runtime/board-route.js'
-import type { Coordinator } from '../src/runtime/coordinator.js'
+import { Coordinator } from '../src/runtime/coordinator.js'
+import { asyncResult, parseJsonRecord, recordFieldOf, stringFieldOf } from './support/runtime.js'
 
 /**
  * 客户决定入口的行为测试：只走公共入口（运行时方法 + 已认证看板路由），
@@ -67,41 +68,19 @@ function submitAndAnalyze(
 }
 
 function boardFetch(): (request: Request) => Promise<Response> {
-  return createBoardFetch(runtime, runtime.config, {} as Coordinator)
-}
-
-interface BoardResponseBody {
-  error: { code: string; message: string }
-  value: {
-    offset: number
-    limit: number
-    total: number
-    items: unknown[]
-    entries: unknown[]
-    warnings: unknown[]
-    taxonomy: { unclassified: string[] }
-    id: string
-    ref: string
-    content: string
-    decisionId: string
-    runId: string
-    status: Record<string, unknown>
-    cancelled: boolean
-    confirmed: string[]
-    skipped: string[]
-  }
+  return createBoardFetch(runtime, runtime.config, new Coordinator({ runtime, pollSeconds: 1 }))
 }
 
 async function post(
   body: Record<string, unknown>,
-): Promise<{ status: number; body: BoardResponseBody }> {
+): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await boardFetch()(
     new Request('http://127.0.0.1/api/forgeloop/board', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   )
-  return { status: response.status, body: (await response.json()) as BoardResponseBody }
+  return { status: response.status, body: parseJsonRecord(await response.text(), '看板响应') }
 }
 
 function admissionCode(reqId: string): { code: string; reason: string } {
@@ -118,7 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('customer decision entry', () => {
@@ -133,7 +112,7 @@ describe('customer decision entry', () => {
       sessionId: 'session-customer',
     })
     expect(response.status).toBe(200)
-    const decisionId = response.body.value.decisionId
+    const decisionId = stringFieldOf(recordFieldOf(response.body, 'value'), 'decisionId')
     expect(decisionId).toMatch(/^cd-/)
     const recorded = runtime.repo.commitments.customerDecision(decisionId)
     expect(recorded).toMatchObject({
@@ -157,7 +136,9 @@ describe('customer decision entry', () => {
       reason: '不存在的承诺',
     })
     expect(response.status).toBe(409)
-    expect(response.body.error.code).toBe('commitment_not_found')
+    expect(stringFieldOf(recordFieldOf(response.body, 'error'), 'code')).toBe(
+      'commitment_not_found',
+    )
   })
 
   it('rejects a forged source that is not the authenticated customer channel', () => {
@@ -200,7 +181,7 @@ describe('customer decision entry', () => {
       source: 'web-decision:s1:commitment-replace',
     })
     expect(first.ok).toBe(true)
-    const decisionId = (first.data as { decisionId: string }).decisionId
+    const decisionId = stringFieldOf(first.data, 'decisionId')
     runtime.revise({
       reqId: 'req-new',
       text: '需求修订：范围扩大',
@@ -246,7 +227,7 @@ describe('customer decision entry', () => {
       source: 'web-decision:s2:commitment-replace',
     })
     expect(other.ok).toBe(true)
-    const decisionId = (other.data as { decisionId: string }).decisionId
+    const decisionId = stringFieldOf(other.data, 'decisionId')
     const reused = runtime.resolveCommitment({
       reqId: 'req-new',
       existingReqId: 'req-old',
@@ -258,7 +239,9 @@ describe('customer decision entry', () => {
     })
     expect(reused).toMatchObject({ ok: false, code: 'decision_cross_requirement' })
   })
+})
 
+describe('customer decision resolution outcomes', () => {
   it('keeps the blocking reason when the customer rejects the new requirement', async () => {
     submitAndAnalyze('req-new')
     const response = await post({
@@ -275,32 +258,33 @@ describe('customer decision entry', () => {
     )
   })
 
-  it('rejects a decision for an unknown requirement or a terminal one', async () => {
-    expect(
-      runtime.resolveCommitment({
-        reqId: 'req-missing',
-        existingReqId: 'req-old',
-        decision: 'replace',
-        reason: '不存在',
-        by: OWNER,
-        source: 'web-decision:s1:commitment-replace',
-      }),
-    ).toMatchObject({ ok: false, code: 'not_found' })
-    expect(runtime.admissionDecision('req-missing')).toBeNull()
+  it('rejects a decision for an unknown requirement or a terminal one', () =>
+    asyncResult(() => {
+      expect(
+        runtime.resolveCommitment({
+          reqId: 'req-missing',
+          existingReqId: 'req-old',
+          decision: 'replace',
+          reason: '不存在',
+          by: OWNER,
+          source: 'web-decision:s1:commitment-replace',
+        }),
+      ).toMatchObject({ ok: false, code: 'not_found' })
+      expect(runtime.admissionDecision('req-missing')).toBeNull()
 
-    submitAndAnalyze('req-terminal')
-    await runtime.cancel({ reqId: 'req-terminal', by: OWNER, reason: '终态' })
-    expect(
-      runtime.resolveCommitment({
-        reqId: 'req-terminal',
-        existingReqId: 'req-old',
-        decision: 'replace',
-        reason: '终态需求',
-        by: OWNER,
-        source: 'web-decision:s1:commitment-replace',
-      }),
-    ).toMatchObject({ ok: false, code: 'terminal' })
-  })
+      submitAndAnalyze('req-terminal')
+      runtime.cancel({ reqId: 'req-terminal', by: OWNER, reason: '终态' })
+      expect(
+        runtime.resolveCommitment({
+          reqId: 'req-terminal',
+          existingReqId: 'req-old',
+          decision: 'replace',
+          reason: '终态需求',
+          by: OWNER,
+          source: 'web-decision:s1:commitment-replace',
+        }),
+      ).toMatchObject({ ok: false, code: 'terminal' })
+    }))
 
   it('requires a reason and a known commitment conflict', () => {
     submitAndAnalyze('req-new')
@@ -336,7 +320,7 @@ describe('customer decision entry', () => {
       by: OWNER,
       source: 'web-decision:s1:commitment-replace',
     })
-    const decisionId = (first.data as { decisionId: string }).decisionId
+    const decisionId = stringFieldOf(first.data, 'decisionId')
     expect(
       runtime.resolveCommitment({
         reqId: 'req-new',

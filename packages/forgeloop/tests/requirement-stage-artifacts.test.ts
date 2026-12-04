@@ -11,6 +11,7 @@ import {
   validateSpec,
   type AnalysisSpec,
 } from '../src/domain/spec.js'
+import { requireValue } from './support/runtime.js'
 
 const point = (overrides: Record<string, unknown> = {}) => ({
   id: 'BP-1',
@@ -154,9 +155,9 @@ describe('requirement stage artifacts', () => {
 
   it('rejects samples without steps or acceptance mapping', () => {
     expect(() => parsed({ samples: [sample({ steps: [] })] })).toThrow('必须给出至少一步操作')
-    expect(() =>
-      validate(specOf({ samples: parsed({ samples: [sample({ acceptance_ids: [] })] }).samples })),
-    ).toThrow('必须关联至少一个验收项')
+    expect(() => {
+      validate(specOf({ samples: parsed({ samples: [sample({ acceptance_ids: [] })] }).samples }))
+    }).toThrow('必须关联至少一个验收项')
   })
 
   it('requires an excerpted reference for convention and external points', () => {
@@ -165,7 +166,9 @@ describe('requirement stage artifacts', () => {
         business_points: [point({ basis: 'project_convention', source: 'docs/order.md#状态' })],
       }).points,
     })
-    expect(() => validate(convention)).toThrow('必须在 references 中给出可回查的摘录')
+    expect(() => {
+      validate(convention)
+    }).toThrow('必须在 references 中给出可回查的摘录')
 
     validate(
       specOf({
@@ -176,7 +179,7 @@ describe('requirement stage artifacts', () => {
   })
 
   it('rejects artifact mappings that point at unknown ids', () => {
-    expect(() =>
+    expect(() => {
       validate(
         specOf({
           points: parsed({
@@ -184,26 +187,26 @@ describe('requirement stage artifacts', () => {
           }).points,
           references: parsed({ references: [reference({ point_ids: ['BP-9'] })] }).references,
         }),
-      ),
-    ).toThrow('关联了不存在的业务要点 BP-9')
+      )
+    }).toThrow('关联了不存在的业务要点 BP-9')
 
-    expect(() =>
+    expect(() => {
       validate(
         specOf({ samples: parsed({ samples: [sample({ acceptance_ids: ['AC-9'] })] }).samples }),
-      ),
-    ).toThrow('关联了不存在的验收项 AC-9')
+      )
+    }).toThrow('关联了不存在的验收项 AC-9')
 
-    expect(() =>
+    expect(() => {
       validate(
         specOf({
           uiMap: parsed({ ui_map: [uiEntry({ point_ids: [], acceptance_ids: [] })] }).uiMap,
         }),
-      ),
-    ).toThrow('必须至少关联一个业务要点或验收项')
+      )
+    }).toThrow('必须至少关联一个业务要点或验收项')
   })
 
   it('rejects a project document reference that does not exist', () => {
-    expect(() =>
+    expect(() => {
       validate(
         specOf({
           points: parsed({
@@ -213,18 +216,18 @@ describe('requirement stage artifacts', () => {
             .references,
         }),
         { docs: ['docs/order.md'] },
-      ),
-    ).toThrow('引用的项目文档不存在或不可读')
+      )
+    }).toThrow('引用的项目文档不存在或不可读')
   })
 
   it('rejects requirement artifacts on a problem input', () => {
-    expect(() =>
+    expect(() => {
       validateSpec({
         spec: specOf({ samples: parsed({ samples: [sample()] }).samples }),
         complete: true,
         inputKind: 'problem',
-      }),
-    ).toThrow('问题输入不做业务要点拆解')
+      })
+    }).toThrow('问题输入不做业务要点拆解')
   })
 
   it('reports missing samples, counter-example and references as stage gaps', () => {
@@ -288,14 +291,14 @@ describe('requirement stage artifacts', () => {
         createdAt: '2026-11-20T00:00:00.000Z',
       })
 
-      const stored = repository.analyses('req-1')[0]!
+      const stored = requireValue(repository.analyses('req-1')[0])
       expect(stored.references).toEqual(fields.references)
       expect(stored.uiMap).toEqual(fields.uiMap)
       expect(stored.samples).toEqual(fields.samples)
       expect(analysisSpecOf(stored).samples).toHaveLength(1)
     } finally {
       repository.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

@@ -6,6 +6,7 @@ import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { Coordinator } from '../src/runtime/coordinator.js'
 import { acquireHostLock } from '../src/runtime/lock.js'
 import { projectDir, resolveConfig } from '../src/config.js'
+import { stringFieldOf } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -30,7 +31,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('coordinator ownership', () => {
@@ -57,7 +58,7 @@ describe('coordinator ownership', () => {
         source: 'dsh-tool:submit_requirement',
       })
       expect(result.ok, result.message).toBe(true)
-      const reqId = (result.data as { reqId: string }).reqId
+      const reqId = stringFieldOf(result.data, 'reqId')
       expect(result.message).toContain('等待研发任务空闲')
       expect(runtime.requirementQueue.pending().map((entry) => entry.requirementId)).toEqual([
         reqId,

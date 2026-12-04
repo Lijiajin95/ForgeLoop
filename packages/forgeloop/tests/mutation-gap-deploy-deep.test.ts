@@ -20,6 +20,8 @@ import {
 import { sha256OfBytes } from '../src/domain/delivery.js'
 import type { DeploymentArtifact, DeploymentAttemptState } from '../src/domain/deployment.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import { parseJsonRecord, requireValue, stringFieldOf } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-03T10:00:00.000Z'
 
@@ -281,10 +283,11 @@ function build(
 ): Deployments {
   const alert: AlertFn =
     options.alert ??
-    (async (url, body) => {
-      alerts.push({ url, body })
-      return { ok: true, error: '' }
-    })
+    ((url, body) =>
+      asyncResult(() => {
+        alerts.push({ url, body })
+        return { ok: true, error: '' }
+      }))
   return new Deployments({
     config: options.config ?? config,
     store: repo.deploymentStore,
@@ -300,10 +303,7 @@ function evidenceDir(intentId: string): string {
 }
 
 function lastPlan(intentId: string, op: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(join(evidenceDir(intentId), `${op}.json`), 'utf8')) as Record<
-    string,
-    unknown
-  >
+  return parseJsonRecord(readFileSync(join(evidenceDir(intentId), `${op}.json`), 'utf8'))
 }
 
 function seedIntent(input: {
@@ -370,7 +370,7 @@ async function deploy(
     source: `owner-${targetId}-${value.version}`,
   })
   expect(requested.ok, requested.message).toBe(true)
-  const intentId = (requested.data as { intentId: string }).intentId
+  const intentId = stringFieldOf(requested.data, 'intentId')
   const approved = await deployments.approve(intentId)
   expect(approved.ok, approved.message).toBe(true)
   const verified = await deployments.verify(intentId)
@@ -404,7 +404,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('deployment request validation and approval paths', () => {
@@ -444,7 +444,7 @@ describe('deployment request validation and approval paths', () => {
       source: 'auto',
     })
     expect(blank.ok).toBe(true)
-    const blankId = (blank.data as { intentId: string }).intentId
+    const blankId = stringFieldOf(blank.data, 'intentId')
     const blankDetail = deployments.detail(blankId)
     expect(blankDetail?.intent.requirementId).toBe('req-1')
     expect(blankDetail?.intent.approval).toBe('auto')
@@ -459,7 +459,7 @@ describe('deployment request validation and approval paths', () => {
       source: 'auto',
     })
     expect(explicit.ok).toBe(true)
-    const explicitId = (explicit.data as { intentId: string }).intentId
+    const explicitId = stringFieldOf(explicit.data, 'intentId')
     expect(deployments.detail(explicitId)?.intent.requirementId).toBe('req-9')
     expect(deployments.detail(explicitId)?.intent.state).toBe('applied_pending_verify')
   })
@@ -476,7 +476,7 @@ describe('deployment request validation and approval paths', () => {
       code: 'preflight_failed',
       message: '部署门禁未通过：独立测试未通过',
     })
-    const intentId = deployments.list()[0]!.intentId
+    const intentId = requireValue(deployments.list()[0]).intentId
     expect(deployments.detail(intentId)?.intent.state).toBe('preflight_failed')
     const attempt = deployments.detail(intentId)?.attempts[0]
     expect(attempt).toMatchObject({
@@ -502,7 +502,7 @@ describe('deployment request validation and approval paths', () => {
       code: 'preflight_failed',
       message: '目标声明了卷或数据库迁移，但 preflight 没有给出 restorePoint，拒绝部署',
     })
-    const intentId = deployments.list()[0]!.intentId
+    const intentId = requireValue(deployments.list()[0]).intentId
     expect(deployments.detail(intentId)?.intent.state).toBe('preflight_failed')
     const attempts = deployments.detail(intentId)?.attempts ?? []
     expect(attempts.map((attempt) => attempt.op)).toEqual(['preflight', 'preflight'])
@@ -530,7 +530,7 @@ describe('deployment request validation and approval paths', () => {
       code: 'preflight_failed',
       message: '部署门禁未通过：需求已停止',
     })
-    const intentId = deployments.list()[0]!.intentId
+    const intentId = requireValue(deployments.list()[0]).intentId
     expect(deployments.detail(intentId)?.intent.state).toBe('preflight_failed')
     expect(deployments.detail(intentId)?.attempts.at(-1)).toMatchObject({
       op: 'preflight',
@@ -548,7 +548,9 @@ describe('deployment request validation and approval paths', () => {
       detail: '需求已停止',
     })
   })
+})
 
+describe('deployment approval and verification decisions', () => {
   it('applies and verifies an owner-approved deployment and records decisions, plans and evidence', async () => {
     const deployments = build()
     const value = artifact('1.0.0', 'owner-content')
@@ -559,9 +561,9 @@ describe('deployment request validation and approval paths', () => {
     })
     expect(requested.ok).toBe(true)
     expect(requested.message).toBe(
-      `部署 ${(requested.data as { intentId: string }).intentId} 已通过预检，等待所有者批准`,
+      `部署 ${stringFieldOf(requested.data, 'intentId')} 已通过预检，等待所有者批准`,
     )
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = stringFieldOf(requested.data, 'intentId')
     expect(requested.data).toMatchObject({
       intentId,
       state: 'awaiting_approval',
@@ -629,7 +631,7 @@ describe('deployment request validation and approval paths', () => {
       artifact: artifact(),
       source: 'approval-revalidate',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = stringFieldOf(requested.data, 'intentId')
     const approved = await deployments.approve(intentId, 'ops')
     expect(approved).toEqual({
       ok: false,
@@ -685,7 +687,7 @@ describe('deployment request validation and approval paths', () => {
       artifact: artifact(),
       source: 'reject',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = stringFieldOf(requested.data, 'intentId')
     expect(deployments.reject(intentId, '', 'ops')).toEqual({
       ok: true,
       code: 'ok',
@@ -723,7 +725,7 @@ describe('deployment request validation and approval paths', () => {
       artifact: artifact(),
       source: 'verify-state',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = stringFieldOf(requested.data, 'intentId')
     expect(await deployments.verify(intentId)).toEqual({
       ok: false,
       code: 'invalid_state',
@@ -741,7 +743,7 @@ describe('deployment request validation and approval paths', () => {
       artifact: value,
       source: 'verify-tool-fail',
     })
-    const failedId = (failed.data as { intentId: string }).intentId
+    const failedId = stringFieldOf(failed.data, 'intentId')
     await deployments.approve(failedId)
     expect(await deployments.verify(failedId, 'ops')).toEqual({
       ok: false,
@@ -777,7 +779,7 @@ describe('deployment request validation and approval paths', () => {
         source: `verify-${targetId}`,
       })
       expect(requested.ok, requested.message).toBe(true)
-      const intentId = (requested.data as { intentId: string }).intentId
+      const intentId = stringFieldOf(requested.data, 'intentId')
       expect((await deployments.approve(intentId)).ok).toBe(true)
       expect(await deployments.verify(intentId)).toEqual({
         ok: false,
@@ -799,17 +801,18 @@ describe('deployment request validation and approval paths', () => {
 describe('deployment alerts, expiry and recovery', () => {
   it('records alert delivery failure, exception, unknown reason and missing webhook', async () => {
     const failedAlerts = build({
-      alert: async (url, body) => {
-        alerts.push({ url, body })
-        return { ok: false, error: 'webhook down' }
-      },
+      alert: (url, body) =>
+        asyncResult(() => {
+          alerts.push({ url, body })
+          return { ok: false, error: 'webhook down' }
+        }),
     })
     const first = await failedAlerts.request({
       targetId: 'fail-status',
       artifact: artifact(),
       source: 'alert-fail',
     })
-    const firstId = (first.data as { intentId: string }).intentId
+    const firstId = stringFieldOf(first.data, 'intentId')
     await failedAlerts.approve(firstId)
     await failedAlerts.verify(firstId)
     await flushAlerts()
@@ -834,16 +837,17 @@ describe('deployment alerts, expiry and recovery', () => {
     ).toBe(true)
 
     const throwing = build({
-      alert: async () => {
-        throw new Error('boom')
-      },
+      alert: () =>
+        asyncResult(() => {
+          throw new Error('boom')
+        }),
     })
     const second = await throwing.request({
       targetId: 'fail-status',
       artifact: artifact(),
       source: 'alert-throw',
     })
-    const secondId = (second.data as { intentId: string }).intentId
+    const secondId = stringFieldOf(second.data, 'intentId')
     await throwing.approve(secondId)
     await throwing.verify(secondId)
     await flushAlerts()
@@ -855,13 +859,13 @@ describe('deployment alerts, expiry and recovery', () => {
         ),
     ).toBe(true)
 
-    const unknown = build({ alert: async () => ({ ok: false, error: '' }) })
+    const unknown = build({ alert: () => asyncResult(() => ({ ok: false, error: '' })) })
     const third = await unknown.request({
       targetId: 'fail-status',
       artifact: artifact(),
       source: 'alert-unknown',
     })
-    const thirdId = (third.data as { intentId: string }).intentId
+    const thirdId = stringFieldOf(third.data, 'intentId')
     await unknown.approve(thirdId)
     await unknown.verify(thirdId)
     await flushAlerts()
@@ -884,17 +888,18 @@ describe('deployment alerts, expiry and recovery', () => {
     let sent = 0
     const quiet = build({
       config: noWebhook,
-      alert: async () => {
-        sent += 1
-        return { ok: true, error: '' }
-      },
+      alert: () =>
+        asyncResult(() => {
+          sent += 1
+          return { ok: true, error: '' }
+        }),
     })
     const fourth = await quiet.request({
       targetId: 'fail-status',
       artifact: artifact(),
       source: 'alert-none',
     })
-    const fourthId = (fourth.data as { intentId: string }).intentId
+    const fourthId = stringFieldOf(fourth.data, 'intentId')
     await quiet.approve(fourthId)
     await quiet.verify(fourthId)
     await flushAlerts()
@@ -909,53 +914,54 @@ describe('deployment alerts, expiry and recovery', () => {
     ).toBe(true)
   })
 
-  it('expires only applied deployments past the window and ignores unparseable timestamps', async () => {
-    const deployments = build()
-    const value = artifact()
-    const fresh = seedIntent({
-      targetId: 'owner',
-      state: 'applied_pending_verify',
-      artifact: value,
-      updatedAt: NOW,
-    })
-    const stale = seedIntent({
-      targetId: 'owner',
-      state: 'applied_pending_verify',
-      artifact: value,
-      updatedAt: '2026-11-03T09:49:59.999Z',
-    })
-    const unparseable = seedIntent({
-      targetId: 'owner',
-      state: 'applied_pending_verify',
-      artifact: value,
-      updatedAt: 'not-a-date',
-    })
-    const verified = seedIntent({
-      targetId: 'owner',
-      state: 'verified',
-      artifact: value,
-      updatedAt: '2026-11-03T09:00:00.000Z',
-    })
-    const applying = seedIntent({
-      targetId: 'owner',
-      state: 'applying',
-      artifact: value,
-      updatedAt: '2026-11-03T09:00:00.000Z',
-    })
+  it('expires only applied deployments past the window and ignores unparseable timestamps', () =>
+    asyncResult(() => {
+      const deployments = build()
+      const value = artifact()
+      const fresh = seedIntent({
+        targetId: 'owner',
+        state: 'applied_pending_verify',
+        artifact: value,
+        updatedAt: NOW,
+      })
+      const stale = seedIntent({
+        targetId: 'owner',
+        state: 'applied_pending_verify',
+        artifact: value,
+        updatedAt: '2026-11-03T09:49:59.999Z',
+      })
+      const unparseable = seedIntent({
+        targetId: 'owner',
+        state: 'applied_pending_verify',
+        artifact: value,
+        updatedAt: 'not-a-date',
+      })
+      const verified = seedIntent({
+        targetId: 'owner',
+        state: 'verified',
+        artifact: value,
+        updatedAt: '2026-11-03T09:00:00.000Z',
+      })
+      const applying = seedIntent({
+        targetId: 'owner',
+        state: 'applying',
+        artifact: value,
+        updatedAt: '2026-11-03T09:00:00.000Z',
+      })
 
-    expect(deployments.expireStale(NOW)).toBe(1)
-    expect(deployments.detail(stale)?.intent.state).toBe('verify_failed')
-    expect(deployments.detail(fresh)?.intent.state).toBe('applied_pending_verify')
-    expect(deployments.detail(unparseable)?.intent.state).toBe('applied_pending_verify')
-    expect(deployments.detail(verified)?.intent.state).toBe('verified')
-    expect(deployments.detail(applying)?.intent.state).toBe('applying')
-    expect(alerts).toHaveLength(1)
-    expect(alerts[0]?.body['message']).toBe(`部署 ${stale} 超过 600 秒未完成核对`)
-    expect(deployments.expireStale(NOW)).toBe(0)
+      expect(deployments.expireStale(NOW)).toBe(1)
+      expect(deployments.detail(stale)?.intent.state).toBe('verify_failed')
+      expect(deployments.detail(fresh)?.intent.state).toBe('applied_pending_verify')
+      expect(deployments.detail(unparseable)?.intent.state).toBe('applied_pending_verify')
+      expect(deployments.detail(verified)?.intent.state).toBe('verified')
+      expect(deployments.detail(applying)?.intent.state).toBe('applying')
+      expect(alerts).toHaveLength(1)
+      expect(alerts[0]?.body['message']).toBe(`部署 ${stale} 超过 600 秒未完成核对`)
+      expect(deployments.expireStale(NOW)).toBe(0)
 
-    const disabled = build({ config: resolveConfig(raw({ enabled: false }), dir) })
-    expect(disabled.expireStale(NOW)).toBe(0)
-  })
+      const disabled = build({ config: resolveConfig(raw({ enabled: false }), dir) })
+      expect(disabled.expireStale(NOW)).toBe(0)
+    }))
 
   it('recovers interrupted deployments at the boundary, leaves fresh ones and preserves unknown results', async () => {
     const deployments = build()
@@ -1063,7 +1069,7 @@ describe('deployment alerts, expiry and recovery', () => {
       artifact: artifact(),
       source: 'busy-first',
     })
-    const intentId = (first.data as { intentId: string }).intentId
+    const intentId = stringFieldOf(first.data, 'intentId')
     expect(
       await deployments.request({
         targetId: 'owner',
@@ -1095,7 +1101,7 @@ describe('deployment apply revalidation and tool failures', () => {
       artifact: first,
       source: 'artifact-changed',
     })
-    const firstId = (firstRequest.data as { intentId: string }).intentId
+    const firstId = stringFieldOf(firstRequest.data, 'intentId')
     writeFileSync(first.path, 'swapped')
     const changedResult = await changed.approve(firstId)
     expect(changedResult).toMatchObject({ ok: false, code: 'preflight_failed' })
@@ -1119,7 +1125,7 @@ describe('deployment apply revalidation and tool failures', () => {
       artifact: second,
       source: 'artifact-missing',
     })
-    const secondId = (secondRequest.data as { intentId: string }).intentId
+    const secondId = stringFieldOf(secondRequest.data, 'intentId')
     rmSync(second.path)
     expect(await missing.approve(secondId)).toEqual({
       ok: false,
@@ -1134,7 +1140,7 @@ describe('deployment apply revalidation and tool failures', () => {
       artifact: artifact('1.0.0', 'third'),
       source: 'artifact-competition',
     })
-    const thirdId = (thirdRequest.data as { intentId: string }).intentId
+    const thirdId = stringFieldOf(thirdRequest.data, 'intentId')
     const blocker = seedIntent({ targetId: 'owner', state: 'applying', artifact: artifact() })
     expect(await competing.approve(thirdId)).toEqual({
       ok: false,
@@ -1151,7 +1157,7 @@ describe('deployment apply revalidation and tool failures', () => {
       artifact: artifact(),
       source: 'apply-fail',
     })
-    const applyId = (applyRequest.data as { intentId: string }).intentId
+    const applyId = stringFieldOf(applyRequest.data, 'intentId')
     expect(await failingApply.approve(applyId)).toEqual({
       ok: false,
       code: 'tool_failed',
@@ -1163,16 +1169,17 @@ describe('deployment apply revalidation and tool failures', () => {
     ).toMatchObject({ state: 'failed', exitCode: 0, detail: 'apply broken' })
 
     const run = (overrides: Partial<Awaited<ReturnType<RunTool>>>): RunTool => {
-      return async () => ({
-        exitCode: 0,
-        stdout: '{"ok":true,"state":"ready","detail":"ok"}',
-        stderr: '',
-        timedOut: false,
-        truncated: false,
-        sha256: 'sha',
-        durationMs: 1,
-        ...overrides,
-      })
+      return () =>
+        asyncResult(() => ({
+          exitCode: 0,
+          stdout: '{"ok":true,"state":"ready","detail":"ok"}',
+          stderr: '',
+          timedOut: false,
+          truncated: false,
+          sha256: 'sha',
+          durationMs: 1,
+          ...overrides,
+        }))
     }
     const cases: Array<{
       runTool: RunTool
@@ -1211,16 +1218,17 @@ describe('deployment apply revalidation and tool failures', () => {
       expect(requested.ok).toBe(false)
       expect(requested.code).toBe('preflight_failed')
       expect(requested.message).toContain(item.expected)
-      const intentId = repo.deploymentStore
-        .deploymentIntents(200)
-        .find((intent) => intent.source === source)!.intentId
+      const intentId = requireValue(
+        repo.deploymentStore.deploymentIntents(200).find((intent) => intent.source === source),
+      ).intentId
       expect(deployments.detail(intentId)?.attempts[0]).toMatchObject(item.attempt)
     }
 
     const thrown = build({
-      runTool: async () => {
-        throw new Error('spawn failed')
-      },
+      runTool: () =>
+        asyncResult(() => {
+          throw new Error('spawn failed')
+        }),
     })
     const requested = await thrown.request({
       targetId: 'owner',
@@ -1232,9 +1240,9 @@ describe('deployment apply revalidation and tool failures', () => {
       code: 'preflight_failed',
       message: '工具 t 调用失败：spawn failed',
     })
-    const intentId = repo.deploymentStore
-      .deploymentIntents(200)
-      .find((intent) => intent.source === 'tool-throw')!.intentId
+    const intentId = requireValue(
+      repo.deploymentStore.deploymentIntents(200).find((intent) => intent.source === 'tool-throw'),
+    ).intentId
     expect(thrown.detail(intentId)?.attempts[0]).toMatchObject({
       exitCode: -1,
       state: 'failed',
@@ -1417,7 +1425,7 @@ describe('deployment rollback', () => {
         artifact: current,
         createdAt: '2026-11-03T09:01:00.000Z',
       })
-      if (scenario.restorePoint) {
+      if (scenario.restorePoint !== undefined && scenario.restorePoint !== '') {
         recordPreflightRestorePoint(currentId, scenario.restorePoint, '2026-11-03T10:00:00.000Z')
       }
       const result = await deployments.rollback(currentId, 'x')
@@ -1435,7 +1443,7 @@ describe('deployment rollback', () => {
       const ops = deployments.detail(currentId)?.attempts.map((attempt) => attempt.op) ?? []
       expect(ops.includes('data-rollback')).toBe(Boolean(scenario.data))
       expect(ops.includes('rollback')).toBe(Boolean(scenario.expectRollbackOp))
-      if (!scenario.expectRollbackOp) {
+      if (scenario.expectRollbackOp !== true) {
         expect(ops.filter((op) => op === 'data-rollback')).toHaveLength(1)
       }
     }

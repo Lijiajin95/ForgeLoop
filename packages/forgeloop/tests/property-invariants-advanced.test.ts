@@ -16,6 +16,7 @@ import {
   DEPLOYMENT_STATES,
   canTransition,
   parseDeploymentToolResult,
+  type DeploymentAttemptState,
 } from '../src/domain/deployment.js'
 import { actionArgv, opsSignatureOf, type OpsAction } from '../src/domain/ops.js'
 import { candidateIdentityOf } from '../src/domain/delivery.js'
@@ -77,9 +78,9 @@ describe('advanced property invariants', () => {
         fc.array(WORD, { minLength: 6, maxLength: 6 }),
         (count, words) => {
           const versions = versionList(count, (index) => words[index] ?? 'v')
-          expect(() =>
-            validateRequirement({ reqId: 'req-1', project: 'proj', versions }),
-          ).not.toThrow()
+          expect(() => {
+            validateRequirement({ reqId: 'req-1', project: 'proj', versions })
+          }).not.toThrow()
           expect(versions.map((item) => item.version)).toEqual(
             Array.from({ length: count }, (_item, index) => index + 1),
           )
@@ -87,20 +88,22 @@ describe('advanced property invariants', () => {
           const jumped = versions.map((item, index) =>
             index === 0 ? { ...item, version: 2 } : item,
           )
-          expect(() =>
-            validateRequirement({ reqId: 'req-1', project: 'proj', versions: jumped }),
-          ).toThrow()
+          expect(() => {
+            validateRequirement({ reqId: 'req-1', project: 'proj', versions: jumped })
+          }).toThrow()
           // 空原文与空身份同样拒绝，不得静默补默认值。
-          expect(() =>
+          expect(() => {
             validateRequirement({
               reqId: 'req-1',
               project: 'proj',
               versions: versions.map((item, index) =>
                 index === 0 ? { ...item, text: '   ' } : item,
               ),
-            }),
-          ).toThrow()
-          expect(() => validateRequirement({ reqId: '  ', project: 'proj', versions })).toThrow()
+            })
+          }).toThrow()
+          expect(() => {
+            validateRequirement({ reqId: '  ', project: 'proj', versions })
+          }).toThrow()
         },
       ),
       propertyOptions(RUNS),
@@ -116,7 +119,7 @@ describe('advanced property invariants', () => {
       exceptions: fc.array(WORD, { minLength: 0, maxLength: 2 }),
       non_goals: fc.array(WORD, { minLength: 0, maxLength: 2 }),
       acceptance_criteria: fc.array(WORD, { minLength: 1, maxLength: 3 }),
-      clarifications: fc.constant([] as string[]),
+      clarifications: fc.constant<string[]>([]),
       business_context: fc.oneof(
         fc.constant({ changed: false, document: '', reason: '' }),
         fc.record({ changed: fc.constant(true), document: WORD, reason: WORD }),
@@ -328,7 +331,9 @@ describe('advanced property invariants', () => {
       propertyOptions(RUNS),
     )
   })
+})
 
+describe('advanced property invariants: terminal states and materials', () => {
   it('never allows retry from a terminal requirement state', () => {
     const facts = fc
       .tuple(
@@ -359,7 +364,11 @@ describe('advanced property invariants', () => {
   })
 
   it('never leaves a terminal deployment state', () => {
-    const terminal = ['preflight_failed', 'rejected', 'rolled_back'] as const
+    const terminal: readonly DeploymentAttemptState[] = [
+      'preflight_failed',
+      'rejected',
+      'rolled_back',
+    ]
     fc.assert(
       fc.property(
         fc.constantFrom(...terminal),
@@ -555,11 +564,8 @@ describe('advanced property invariants', () => {
         const artifacts = taskIds.map((taskId, index) =>
           artifact(taskId, generated.evidence[index] ?? 'e0', generated.review[index] ?? 'r0'),
         )
-        const verification = {
-          reportSha256: 'v'.repeat(64),
-          candidateSha256: 'a'.repeat(64),
-        } as VerificationRecord
-        const businessReview = { reportSha256: 'b'.repeat(64) } as BusinessReviewRecord
+        const verification = verificationRecordOf()
+        const businessReview = businessReviewRecordOf()
         const binding = buildAcceptanceBinding({
           plan,
           artifacts,
@@ -601,6 +607,39 @@ describe('advanced property invariants', () => {
     )
   })
 })
+
+function verificationRecordOf(): VerificationRecord {
+  return {
+    requirementId: 'req-1',
+    planVersion: 1,
+    candidateSha256: 'a'.repeat(64),
+    requirementVersion: 1,
+    workspaceSha256: '',
+    verdict: 'pass',
+    reportJson: '',
+    reportPath: '',
+    reportSha256: 'v'.repeat(64),
+    evidenceDir: '',
+    sessionId: '',
+    verifiedAt: '',
+  }
+}
+
+function businessReviewRecordOf(): BusinessReviewRecord {
+  return {
+    requirementId: 'req-1',
+    planVersion: 1,
+    candidateSha256: 'a'.repeat(64),
+    requirementVersion: 1,
+    verificationSha256: 'v'.repeat(64),
+    verdict: 'pass',
+    reportJson: '',
+    reportPath: '',
+    reportSha256: 'b'.repeat(64),
+    sessionId: '',
+    reviewedAt: '',
+  }
+}
 
 function taskOfPlan(task: { taskId: string; dependsOn: string[] }): PlannedTask {
   return {

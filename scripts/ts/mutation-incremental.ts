@@ -19,6 +19,15 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { dirname, join, relative, resolve } from 'node:path'
 import { loadContract, PKG, REPORTS, ROOT, run, tail, writeJson } from './reliability-lib.ts'
 import { resolveMutationTimeoutMinutes } from './mutation-timeout.ts'
+import {
+  arrayFieldOf,
+  fieldOf,
+  numberFieldOf,
+  parseJsonRecord,
+  recordFieldOf,
+  recordOf,
+  stringFieldOf,
+} from './support/runtime.ts'
 
 // Windows 上 .bin/stryker 是 shell 包装脚本，直接 spawn 会 ENOENT/EINVAL；
 // 统一用当前 node 执行 Stryker 的 JS 入口，跨平台一致。
@@ -27,7 +36,7 @@ const STRYKER_CLI = [
   join(PKG, 'node_modules', '@stryker-mutator', 'core', 'bin', 'stryker.js'),
 ].find((candidate) => existsSync(candidate))
 const STRYKER_BIN = process.execPath
-if (!STRYKER_CLI) {
+if (STRYKER_CLI === undefined) {
   console.error('[mutation-incremental] 找不到 Stryker 可执行文件；不能判定为通过。')
   process.exit(2)
 }
@@ -61,6 +70,14 @@ function git(argsList: readonly string[]): string {
   const result = run('git', argsList, { cwd: ROOT, timeoutMs: 30_000 })
   if (!result.ok) throw new Error(`git ${argsList.join(' ')} 失败：${tail(result.stderr)}`)
   return result.stdout.trim()
+}
+
+function textOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value)
+  }
+  return ''
 }
 
 function resolveBase(): string {
@@ -111,16 +128,19 @@ function incrementalFiles(base: string): string[] {
 const base = resolveBase()
 const head = git(['rev-parse', 'HEAD'])
 const filesArg = argValue('--files')
-const selected = filesArg
-  ? filesArg
-      .split(',')
-      .map((file) => file.trim())
-      .filter(Boolean)
-      .map((file) => (file.startsWith('packages/forgeloop/') ? file : `packages/forgeloop/${file}`))
-      .sort()
-  : scopeArg === 'controlled'
-    ? [...contract.mutation.controlled_scope].sort()
-    : incrementalFiles(base)
+const selected =
+  filesArg !== undefined && filesArg !== ''
+    ? filesArg
+        .split(',')
+        .map((file) => file.trim())
+        .filter(Boolean)
+        .map((file) =>
+          file.startsWith('packages/forgeloop/') ? file : `packages/forgeloop/${file}`,
+        )
+        .sort()
+    : scopeArg === 'controlled'
+      ? [...contract.mutation.controlled_scope].sort()
+      : incrementalFiles(base)
 
 if (scopeArg !== 'controlled' && scopeArg !== 'incremental') {
   console.error(`[mutation-incremental] 未知 scope：${scopeArg}`)
@@ -159,10 +179,10 @@ const incrementalRelative = `reports/mutation-incremental-${tag}.json`
 const configPath = join(PKG, 'reports', `stryker-${tag}.json`)
 mkdirSync(join(PKG, 'reports'), { recursive: true })
 
-const strykerBase = JSON.parse(readFileSync(join(PKG, 'stryker.config.json'), 'utf8')) as Record<
-  string,
-  unknown
->
+const strykerBase = parseJsonRecord(
+  readFileSync(join(PKG, 'stryker.config.json'), 'utf8'),
+  'stryker 配置',
+)
 const config = {
   ...strykerBase,
   // 受控范围是 domain/records 的稳定文件，快速测试即可覆盖；全量测试会让 703 个变异
@@ -176,7 +196,7 @@ const config = {
   reporters: ['clear-text', 'progress', 'json'],
   jsonReporter: { fileName: reportRelative },
   // break 保持仓库门槛；分片脚本之外的入口不得下调。
-  thresholds: { ...(strykerBase['thresholds'] as Record<string, number>), break: breakThreshold },
+  thresholds: { ...recordFieldOf(strykerBase, 'thresholds'), break: breakThreshold },
 }
 writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
 
@@ -187,7 +207,9 @@ console.log(`[mutation-incremental] mutate:\n  ${mutate.join('\n  ')}`)
 
 const concurrency = process.env['STRYKER_CONCURRENCY']
 const strykerArgs = ['run', configPath]
-if (concurrency && /^\d+$/.test(concurrency)) strykerArgs.push('--concurrency', concurrency)
+if (concurrency !== undefined && /^\d+$/.test(concurrency)) {
+  strykerArgs.push('--concurrency', concurrency)
+}
 console.log(
   `[mutation-incremental] timeout=${timeoutBudget.minutes}m concurrency=${concurrency ?? '2'}`,
 )
@@ -217,17 +239,8 @@ if (!existsSync(reportAbsolute)) {
   process.exit(2)
 }
 
-interface Mutant {
-  readonly mutatorName: string
-  readonly status: string
-  readonly replacement?: string
-  readonly location?: { readonly start?: { readonly line?: number; readonly column?: number } }
-  readonly id?: string
-}
-const raw = JSON.parse(readFileSync(reportAbsolute, 'utf8')) as {
-  files?: Record<string, { mutants?: Mutant[] }>
-}
-const files = raw.files ?? {}
+const raw = parseJsonRecord(readFileSync(reportAbsolute, 'utf8'), '变异报告')
+const files = recordOf(fieldOf(raw, 'files'), '变异文件表')
 const statuses = new Map<string, number>()
 const survivors: Array<{
   file: string
@@ -242,20 +255,23 @@ let survived = 0
 let noCoverage = 0
 let excluded = 0
 for (const [file, entry] of Object.entries(files)) {
-  for (const mutant of entry.mutants ?? []) {
-    statuses.set(mutant.status, (statuses.get(mutant.status) ?? 0) + 1)
-    if (mutant.status === 'Killed') killed += 1
-    else if (mutant.status === 'Timeout') timeout += 1
-    else if (mutant.status === 'Survived') survived += 1
-    else if (mutant.status === 'NoCoverage') noCoverage += 1
+  for (const mutant of arrayFieldOf(entry, 'mutants').map((item) => recordOf(item, '变异体'))) {
+    const status = stringFieldOf(mutant, 'status')
+    statuses.set(status, (statuses.get(status) ?? 0) + 1)
+    if (status === 'Killed') killed += 1
+    else if (status === 'Timeout') timeout += 1
+    else if (status === 'Survived') survived += 1
+    else if (status === 'NoCoverage') noCoverage += 1
     else excluded += 1
-    if (mutant.status === 'Survived' || mutant.status === 'NoCoverage') {
+    if (status === 'Survived' || status === 'NoCoverage') {
+      const location = recordOf(fieldOf(mutant, 'location'), '变异位置')
+      const start = recordOf(fieldOf(location, 'start'), '变异起点')
       survivors.push({
         file: file.startsWith('packages/forgeloop/') ? file : `packages/forgeloop/${file}`,
-        line: mutant.location?.start?.line ?? 0,
-        column: mutant.location?.start?.column ?? 0,
-        mutator: mutant.mutatorName,
-        replacement: mutant.replacement ?? '',
+        line: numberFieldOf(start, 'line'),
+        column: numberFieldOf(start, 'column'),
+        mutator: stringFieldOf(mutant, 'mutatorName'),
+        replacement: textOf(fieldOf(mutant, 'replacement')),
       })
     }
   }

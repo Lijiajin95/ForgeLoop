@@ -1,13 +1,19 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { sendOpsHeartbeat } from '../src/runtime/ops-heartbeat.js'
+import { parseJsonRecord } from './support/runtime.js'
 
 let server: Server | null = null
 let received: Array<{ method: string; body: string }> = []
 const at = new Date('2026-11-02T10:00:00.000Z')
 
 afterEach(async () => {
-  if (server) await new Promise<void>((resolve) => server?.close(() => resolve()))
+  if (server)
+    await new Promise<void>((resolve) =>
+      server?.close(() => {
+        resolve()
+      }),
+    )
   server = null
   received = []
 })
@@ -29,7 +35,7 @@ async function listen(status: number, delayMs = 0): Promise<string> {
   server = next
   await new Promise<void>((resolve) => next.listen(0, '127.0.0.1', resolve))
   const address = next.address()
-  if (!address || typeof address === 'string') throw new Error('测试服务器地址不可用')
+  if (address === null || typeof address === 'string') throw new Error('测试服务器地址不可用')
   return `http://127.0.0.1:${address.port}/ping/abc`
 }
 
@@ -59,7 +65,7 @@ describe('ops heartbeat', () => {
     const url = await listen(200)
     const outcome = await sendOpsHeartbeat(input(url, 'POST'))
     expect(outcome.ok).toBe(true)
-    const body = JSON.parse(received[0]?.body ?? '{}') as Record<string, unknown>
+    const body = parseJsonRecord(received[0]?.body ?? '{}')
     expect(body['project']).toBe('forgeloop')
     expect(body['status']).toBe('healthy')
     expect(body['issues']).toBe(0)

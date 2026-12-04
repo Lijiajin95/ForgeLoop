@@ -35,7 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function event(eventId = 'ops-1'): void {
@@ -114,7 +114,9 @@ describe('ops event records', () => {
         .map((item) => item.eventId)
         .sort(),
     ).toEqual(['ops-1', 'ops-2'])
-    expect(() => repository.linkOpsFixRequirement('ops-1', 'req-fix-2', NOW)).toThrow('已经关联')
+    expect(() => {
+      repository.linkOpsFixRequirement('ops-1', 'req-fix-2', NOW)
+    }).toThrow('已经关联')
   })
 })
 
@@ -197,9 +199,9 @@ describe('ops store defensive paths', () => {
   })
 
   it('rejects linking a fix requirement to a missing event', () => {
-    expect(() => repository.linkOpsFixRequirement('ops-missing', 'req-fix', NOW)).toThrow(
-      '未找到运维事件 ops-missing',
-    )
+    expect(() => {
+      repository.linkOpsFixRequirement('ops-missing', 'req-fix', NOW)
+    }).toThrow('未找到运维事件 ops-missing')
   })
 
   it('appends the first observation even when the event row is absent', () => {

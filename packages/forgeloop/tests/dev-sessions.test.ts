@@ -8,6 +8,7 @@ import { Repository } from '../src/records/repository.js'
 import { SessionOrchestrator } from '../src/runtime/orchestrator.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-02T10:00:00.000Z'
 
@@ -21,7 +22,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function register(sessionId: string, workspace: string, project = 'forgeloop'): void {
@@ -262,15 +263,16 @@ describe('orchestrator session routing', () => {
   }
 
   function runResult(text: string, status: AgentRunResult['status'] = 'completed') {
-    return async (): Promise<AgentRunResult> => ({
-      status,
-      text,
-      sessionId: 'session-orchestrator',
-      reason: status === 'completed' ? '' : '模型失败',
-      transcriptPath: '/tmp/orchestrator.jsonl',
-      durationMs: 1,
-      toolCalls: [],
-    })
+    return (): Promise<AgentRunResult> =>
+      asyncResult(() => ({
+        status,
+        text,
+        sessionId: 'session-orchestrator',
+        reason: status === 'completed' ? '' : '模型失败',
+        transcriptPath: '/tmp/orchestrator.jsonl',
+        durationMs: 1,
+        toolCalls: [],
+      }))
   }
 
   function withSession(sessionId: string): string {
@@ -282,10 +284,12 @@ describe('orchestrator session routing', () => {
 
   it('creates a new session without calling a model when nothing can be reused', async () => {
     let called = 0
-    const choice = await orchestrator(async () => {
-      called += 1
-      return runResult('{}')()
-    }).choose({ requirement, analysis, signal: new AbortController().signal })
+    const choice = await orchestrator(() =>
+      asyncResult(() => {
+        called += 1
+        return runResult('{}')()
+      }),
+    ).choose({ requirement, analysis, signal: new AbortController().signal })
 
     expect(choice).toMatchObject({ sessionId: null, source: 'fallback' })
     expect(called).toBe(0)
@@ -366,10 +370,12 @@ describe('orchestrator session routing', () => {
       now: NOW,
     })
     let prompt = ''
-    const choice = await orchestrator(async (request) => {
-      prompt = request.prompt
-      return runResult(JSON.stringify({ session_id: 'session-1', reason: '最近的会话' }))()
-    }).choose({ requirement, analysis, signal: new AbortController().signal })
+    const choice = await orchestrator((request) =>
+      asyncResult(() => {
+        prompt = request.prompt
+        return runResult(JSON.stringify({ session_id: 'session-1', reason: '最近的会话' }))()
+      }),
+    ).choose({ requirement, analysis, signal: new AbortController().signal })
 
     expect(choice.sessionId).toBe('session-1')
     expect(choice.alternatives).toHaveLength(19)
@@ -380,10 +386,12 @@ describe('orchestrator session routing', () => {
   it('drops the routing result when the request was stopped while the model ran', async () => {
     withSession('session-a')
     const controller = new AbortController()
-    const choice = await orchestrator(async () => {
-      controller.abort()
-      return runResult(JSON.stringify({ session_id: 'session-a', reason: '复用' }))()
-    }).choose({ requirement, analysis, signal: controller.signal })
+    const choice = await orchestrator(() =>
+      asyncResult(() => {
+        controller.abort()
+        return runResult(JSON.stringify({ session_id: 'session-a', reason: '复用' }))()
+      }),
+    ).choose({ requirement, analysis, signal: controller.signal })
 
     expect(choice.sessionId).toBeNull()
     expect(choice.reason).toContain('停止请求')
@@ -399,9 +407,11 @@ describe('orchestrator session routing', () => {
     })
     expect(failed.sessionId).toBeNull()
 
-    const thrown = await orchestrator(async () => {
-      throw new Error('模型不可用')
-    }).choose({ requirement, analysis, signal: new AbortController().signal })
+    const thrown = await orchestrator(() =>
+      asyncResult(() => {
+        throw new Error('模型不可用')
+      }),
+    ).choose({ requirement, analysis, signal: new AbortController().signal })
     expect(thrown.reason).toContain('模型不可用')
 
     const controller = new AbortController()

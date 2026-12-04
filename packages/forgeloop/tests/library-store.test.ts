@@ -18,7 +18,7 @@ beforeEach(() => {
 
 afterEach(() => {
   db.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function entry(overrides: Partial<LibraryEntry> = {}): LibraryEntry {
@@ -89,11 +89,11 @@ describe('library index store', () => {
   it('fails closed when a stored row is corrupted', () => {
     store.sync([syncEntry(entry({ id: 'a' }))], 't1')
     db.prepare("UPDATE library_entries SET status = 'active' WHERE id = 'a'").run()
-    expect(() => store.byId('a')).toThrowError('status 取值非法')
+    expect(() => store.byId('a')).toThrow('status 取值非法')
 
     db.prepare(
       "UPDATE library_entries SET status = 'confirmed', topics_json = 'x' WHERE id = 'a'",
     ).run()
-    expect(() => store.byId('a')).toThrowError('topics_json')
+    expect(() => store.byId('a')).toThrow('topics_json')
   })
 })

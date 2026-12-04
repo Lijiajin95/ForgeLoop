@@ -10,6 +10,15 @@ import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
 import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
+import {
+  arrayFieldOf,
+  fieldOf,
+  parseJsonRecord,
+  recordOf,
+  stringFieldOf,
+} from './support/runtime.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
 
@@ -77,7 +86,7 @@ function setup(runner: () => AgentRunResult) {
   const service = new LibraryRebuildService({
     config,
     store,
-    runner: { run: async () => runner() },
+    runner: { run: () => asyncResult(() => runner()) },
     load: loadLibrary,
     sync: () => undefined,
     now: () => NOW,
@@ -96,7 +105,9 @@ describe('rebuild taxonomy integration', () => {
     writeFileSync(join(dir, 'package.json'), '{"name":"forgeloop-workspace"}')
 
     const taxonomy = loadTaxonomy(dir)
-    expect(() => validateTaxonomy(taxonomy)).not.toThrow()
+    expect(() => {
+      validateTaxonomy(taxonomy)
+    }).not.toThrow()
     expect(taxonomy.nodes).toContainEqual(
       expect.objectContaining({ id: 'engineering', name: '研发与推进', parent: '' }),
     )
@@ -185,10 +196,11 @@ describe('rebuild taxonomy integration', () => {
     await service.whenIdle()
     const run = service.status(runId)
     expect(run).toMatchObject({ status: 'done', published: 0 })
-    const detail = JSON.parse(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')) as {
-      invalidCandidates?: Array<{ reasons: string[] }>
-    }
-    expect(detail.invalidCandidates?.[0]?.reasons.join('；')).toContain('分类目录')
+    const detail = parseJsonRecord(
+      readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8'),
+    )
+    const invalidCandidate = requireValue(arrayFieldOf(detail, 'invalidCandidates')[0])
+    expect(arrayFieldOf(invalidCandidate, 'reasons').join('；')).toContain('分类目录')
   })
 
   it('reports per-domain batches and domains without matched materials', async () => {
@@ -204,16 +216,13 @@ describe('rebuild taxonomy integration', () => {
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     const run = service.status(runId)
-    const detail = JSON.parse(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')) as {
-      domains?: {
-        batches: Array<{ domainId: string; materials: number }>
-        materials: Array<{ domainId: string; count: number }>
-        insufficient: string[]
-      }
-      unclassifiedEntries?: string[]
-    }
-    expect(detail.domains?.materials.map((item) => item.domainId)).toContain('orders.cancel')
-    expect(detail.domains?.insufficient).toContain('payments')
-    expect(detail.unclassifiedEntries).toEqual([])
+    const detail = parseJsonRecord(
+      readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8'),
+    )
+    const domains = recordOf(fieldOf(detail, 'domains'))
+    const materials = arrayFieldOf(domains, 'materials')
+    expect(materials.map((item) => stringFieldOf(item, 'domainId'))).toContain('orders.cancel')
+    expect(arrayFieldOf(domains, 'insufficient')).toContain('payments')
+    expect(arrayFieldOf(detail, 'unclassifiedEntries')).toEqual([])
   })
 })

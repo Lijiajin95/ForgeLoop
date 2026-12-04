@@ -15,6 +15,15 @@ import {
   type RebuildCandidateConflict,
   type RebuildEvidence,
 } from '../src/domain/library-rebuild.js'
+import {
+  arrayFieldOf,
+  parseJsonRecord,
+  recordFieldOf,
+  recordOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
 const DIGEST = 'sha256:8968cc9af11d9faf9c5cff57239cb184'
@@ -146,7 +155,7 @@ function setup(runner: () => AgentRunResult) {
   const service = new LibraryRebuildService({
     config,
     store,
-    runner: { run: async () => runner() },
+    runner: { run: () => asyncResult(() => runner()) },
     load: loadLibrary,
     sync: () => undefined,
     now: () => NOW,
@@ -166,12 +175,13 @@ describe('rebuild conflict and rerun behavior', () => {
     await service.whenIdle()
     const run = service.status(runId)
     expect(run).toMatchObject({ status: 'done', published: 0, conflicts: 1 })
-    const detail = JSON.parse(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')) as {
-      conflicts?: Array<{ id: string; left: { behavior: string }; right: { behavior: string } }>
-    }
-    expect(detail.conflicts?.[0]?.id).toBe('rules.cancel-shipped-order')
-    expect(detail.conflicts?.[0]?.left.behavior).toContain('接受取消')
-    expect(detail.conflicts?.[0]?.right.behavior).toContain('不允许取消')
+    const detail = parseJsonRecord(
+      readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8'),
+    )
+    const conflict = recordOf(arrayFieldOf(detail, 'conflicts')[0], '冲突')
+    expect(stringFieldOf(conflict, 'id')).toBe('rules.cancel-shipped-order')
+    expect(stringFieldOf(recordFieldOf(conflict, 'left'), 'behavior')).toContain('接受取消')
+    expect(stringFieldOf(recordFieldOf(conflict, 'right'), 'behavior')).toContain('不允许取消')
   })
 
   it('publishes once, then keeps the entry unchanged on two reruns', async () => {

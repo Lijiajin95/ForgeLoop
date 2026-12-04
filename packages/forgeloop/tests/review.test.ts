@@ -7,10 +7,12 @@ import { Repository } from '../src/records/repository.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import { parseReviewDraft, type ReviewCheckResult } from '../src/domain/review.js'
+import { asyncResult, stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const PASSING_CHECKS: readonly ReviewCheckResult[] = [
@@ -45,16 +47,18 @@ function makeRuntime(reviewText: string): { runtime: ForgeLoopRuntime; root: str
     root,
   )
   const runner: AgentLike = {
-    async run(request) {
-      return {
-        status: 'completed',
-        text: reviewText,
-        sessionId: 'session-review',
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request) {
+      return asyncResult(() => {
+        return {
+          status: 'completed',
+          text: reviewText,
+          sessionId: 'session-review',
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   return { runtime: new ForgeLoopRuntime({ ctx: {}, config, runner }), root }
@@ -68,7 +72,7 @@ function seed(runtime: ForgeLoopRuntime): string {
     analyze: false,
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  const reqId = (submitted.data as { reqId: string }).reqId
+  const reqId = stringFieldOf(submitted.data, 'reqId')
   runtime.repo.recordAnalysis(
     {
       reqId,
@@ -97,7 +101,7 @@ function seed(runtime: ForgeLoopRuntime): string {
       promptVersion: 'analysis-v9',
       transcriptPath: '',
       toolCalls: [],
-      createdAt: runtime.config ? new Date().toISOString() : '',
+      createdAt: new Date().toISOString(),
     },
     { questions: [], updates: [] },
   )
@@ -263,7 +267,7 @@ describe('requirement review', () => {
       expect(repository.nextReviewVersion('req-1')).toBe(2)
     } finally {
       database.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
@@ -300,7 +304,7 @@ describe('requirement review', () => {
       expect(repository.latestReview('req-2')?.checks).toEqual([])
     } finally {
       database.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

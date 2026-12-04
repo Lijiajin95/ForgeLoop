@@ -24,7 +24,7 @@ const fakeReact = {
     const index = stateSetters.length
     stateWrites[index] = []
     const setter = (value: unknown) => {
-      const writes = stateWrites[index]
+      const writes = stateWrites.at(index)
       if (writes) writes.push(value)
     }
     stateSetters[index] = setter
@@ -586,7 +586,7 @@ function matchingClass(node: unknown, className: string): ElementNode[] {
 }
 
 function oneClass(node: unknown, className: string): ElementNode {
-  const found = matchingClass(node, className)[0]
+  const found = matchingClass(node, className).at(0)
   if (!found) throw new Error(`缺少 .${className}`)
   return found
 }
@@ -825,7 +825,9 @@ describe('reliability pane', () => {
     clickElement(buttonByText(node, 'reliability.events.open(reqId=req-3)'))
     expect(onOpenRequirement).toHaveBeenCalledWith('req-3')
   })
+})
 
+describe('reliability pane', () => {
   it('renders a fresh passing report with full quality data', () => {
     const node = renderPane({
       data: makeReport({
@@ -1110,7 +1112,9 @@ describe('reliability pane', () => {
     })
     expect(textOf(budgetWithoutMaxFile)).toContain('reliability.budget.tokens(over=0,max=—)')
   })
+})
 
+describe('reliability pane', () => {
   it('renders empty and zeroed runtime, delivery and history sections', () => {
     const data = makeReport({
       measurement: { asOf: AT, commit: '', branch: '', source: 'current' },

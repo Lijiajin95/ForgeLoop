@@ -10,6 +10,7 @@ import type { AgentRunResult, AgentSession } from '../src/runtime/agent-runner.j
 import type { Requirement } from '../src/domain/requirement.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import { classifyFailure } from '../src/domain/failure-classification.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-24T10:00:00.000Z'
 const REQ_ID = 'req-autonomy'
@@ -57,7 +58,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function configWith(overrides: Record<string, unknown> = {}): ForgeLoopConfig {
@@ -81,21 +82,25 @@ function sessionReturning(
   return {
     sessionId: 'session-autonomy',
     prompts,
-    async send(turn) {
-      prompts.push(turn.prompt)
-      return (
-        queue.shift() ?? {
-          status: 'completed',
-          text: '{}',
-          sessionId: 'session-autonomy',
-          reason: '',
-          transcriptPath: turn.transcriptPath,
-          durationMs: 1,
-          toolCalls: [],
-        }
-      )
+    send(turn) {
+      return asyncResult(() => {
+        prompts.push(turn.prompt)
+        return (
+          queue.shift() ?? {
+            status: 'completed',
+            text: '{}',
+            sessionId: 'session-autonomy',
+            reason: '',
+            transcriptPath: turn.transcriptPath,
+            durationMs: 1,
+            toolCalls: [],
+          }
+        )
+      })
     },
-    async close() {},
+    close() {
+      return asyncResult(() => {})
+    },
   }
 }
 
@@ -144,7 +149,7 @@ function devWith(
     existingPackages: () => [],
     ctx: {},
     authorizedPlan: (value) => value,
-    applyDiffFile: async () => ({ ok: true, detail: '' }),
+    applyDiffFile: () => asyncResult(() => ({ ok: true, detail: '' })),
     ...(options.sleep ? { sleep: options.sleep } : {}),
   })
 }
@@ -244,7 +249,7 @@ describe('transient failure classification', () => {
   })
 
   it('retries a transient model turn without spending a task attempt', async () => {
-    const sleep = vi.fn(async () => undefined)
+    const sleep = vi.fn(() => asyncResult(() => undefined))
     const report = JSON.stringify({
       mode: 'self',
       risk: 'low',

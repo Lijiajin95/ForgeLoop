@@ -17,6 +17,7 @@ import {
   humanBlockedReason,
   retryableFailureStage,
 } from '../src/domain/auto-retry.js'
+import { requireValue } from './support/runtime.js'
 const PROJECT = 'testproj'
 const REQ = 'req-auto-retry'
 
@@ -100,7 +101,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('automatic retry of blocking failures', () => {
@@ -116,7 +117,12 @@ describe('automatic retry of blocking failures', () => {
     clock = new Date('2026-11-03T00:01:00.000Z')
     expect(runtime.autoQueueRequests('2026-11-03T00:01:00.000Z')).toEqual([REQ])
     const claimed = runtime.repo.claimNextRequest('owner', '2026-11-03T00:01:01.000Z')
-    runtime.repo.resolveRequest(claimed!.requestId, 'done', '', '2026-11-03T00:01:02.000Z')
+    runtime.repo.resolveRequest(
+      requireValue(claimed).requestId,
+      'done',
+      '',
+      '2026-11-03T00:01:02.000Z',
+    )
     clock = new Date('2026-11-03T00:01:30.000Z')
     expect(runtime.autoQueueRequests('2026-11-03T00:01:30.000Z')).toEqual([])
     clock = new Date('2026-11-03T00:02:10.000Z')
@@ -182,7 +188,7 @@ describe('auto retry source and stage helpers', () => {
   it('parses only well-formed retry sources', () => {
     expect(autoRetryAttempt(autoRetrySource(3))).toBe(3)
     expect(autoRetryAttempt('owner:manual')).toBeNull()
-    expect(autoRetryAttempt(`${autoRetrySource(0)}`)).toBeNull()
+    expect(autoRetryAttempt(autoRetrySource(0))).toBeNull()
     expect(autoRetryAttempt(`${AUTO_RETRY_SOURCE}:abc`)).toBeNull()
     expect(autoRetryAttempt(`${AUTO_RETRY_SOURCE}:1.5`)).toBeNull()
   })

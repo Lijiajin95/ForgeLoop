@@ -81,27 +81,27 @@ describe('input triage', () => {
 
 describe('requirement identity and versions', () => {
   it('accepts contiguous versions starting at 1', () => {
-    expect(() =>
-      validateRequirement({ reqId: 'req-1', project: 'p', versions: [version(1), version(2)] }),
-    ).not.toThrow()
+    expect(() => {
+      validateRequirement({ reqId: 'req-1', project: 'p', versions: [version(1), version(2)] })
+    }).not.toThrow()
   })
 
   it('rejects a gap or reordering in version history', () => {
-    expect(() =>
-      validateRequirement({ reqId: 'req-1', project: 'p', versions: [version(1), version(3)] }),
-    ).toThrow(RuleViolationError)
-    expect(() =>
-      validateRequirement({ reqId: 'req-1', project: 'p', versions: [version(2), version(1)] }),
-    ).toThrow(/连续递增/)
+    expect(() => {
+      validateRequirement({ reqId: 'req-1', project: 'p', versions: [version(1), version(3)] })
+    }).toThrow(RuleViolationError)
+    expect(() => {
+      validateRequirement({ reqId: 'req-1', project: 'p', versions: [version(2), version(1)] })
+    }).toThrow(/连续递增/)
   })
 
   it('rejects empty text and missing project', () => {
-    expect(() =>
-      validateRequirement({ reqId: 'req-1', project: 'p', versions: [version(1, '  ')] }),
-    ).toThrow(RuleViolationError)
-    expect(() =>
-      validateRequirement({ reqId: 'req-1', project: '', versions: [version(1)] }),
-    ).toThrow(/项目/)
+    expect(() => {
+      validateRequirement({ reqId: 'req-1', project: 'p', versions: [version(1, '  ')] })
+    }).toThrow(RuleViolationError)
+    expect(() => {
+      validateRequirement({ reqId: 'req-1', project: '', versions: [version(1)] })
+    }).toThrow(/项目/)
   })
 })
 

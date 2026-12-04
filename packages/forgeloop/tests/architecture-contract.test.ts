@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { numberFieldOf, parseJsonRecord, requireValue } from './support/runtime.js'
 
 const root = resolve(import.meta.dirname, '../../..')
 let fixture = ''
@@ -16,6 +17,7 @@ beforeEach(() => {
     'packages/forgeloop/icon.svg',
     'packages/forgeloop/locale',
     'scripts/ts/contracts.ts',
+    'scripts/ts/support',
     'contracts/architecture.json',
     'docs/development/architecture.md',
   ]) {
@@ -26,7 +28,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(fixture, { recursive: true, force: true })
+  rmSync(fixture, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function check(...args: string[]) {
@@ -75,11 +77,10 @@ describe('retired implementation admission', () => {
   it('reports unique local dependencies and distinguishes cross-layer dependencies', () => {
     const baseline = check('--metrics')
     expect(baseline.status, baseline.stderr).toBe(0)
-    const before = JSON.parse(baseline.stdout) as {
-      moduleCount: number
-      dependencyCount: number
-      crossLayerDependencyCount: number
-    }
+    const before = parseJsonRecord(requireValue(baseline.stdout, '基线指标输出'))
+    const beforeModules = numberFieldOf(before, 'moduleCount')
+    const beforeDependencies = numberFieldOf(before, 'dependencyCount')
+    const beforeCrossLayer = numberFieldOf(before, 'crossLayerDependencyCount')
 
     const domain = 'packages/forgeloop/src/domain/metrics-probe.ts'
     const runtime = 'packages/forgeloop/src/runtime/metrics-probe.ts'
@@ -99,12 +100,12 @@ describe('retired implementation admission', () => {
       kind: 'architecture-metrics',
       schemaVersion: 1,
       window: { days: 7 },
-      modules: before.moduleCount + 2,
-      localEdges: before.dependencyCount + 2,
-      crossLayerEdges: before.crossLayerDependencyCount + 1,
-      moduleCount: before.moduleCount + 2,
-      dependencyCount: before.dependencyCount + 2,
-      crossLayerDependencyCount: before.crossLayerDependencyCount + 1,
+      modules: beforeModules + 2,
+      localEdges: beforeDependencies + 2,
+      crossLayerEdges: beforeCrossLayer + 1,
+      moduleCount: beforeModules + 2,
+      dependencyCount: beforeDependencies + 2,
+      crossLayerDependencyCount: beforeCrossLayer + 1,
       moduleGraph: expect.arrayContaining([
         { path: domain, layer: 'domain', dependsOn: [] },
         { path: runtime, layer: 'runtime', dependsOn: [domain, workspace] },

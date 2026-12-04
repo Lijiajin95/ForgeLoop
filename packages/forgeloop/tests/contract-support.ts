@@ -8,13 +8,21 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseJsonRecord } from './support/runtime.js'
 
-export function loadReliabilityContract<T>(): T {
+function contractValue<T>(text: string): NoInfer<T> {
+  const parsed = parseJsonRecord(text, '可靠性契约')
+  const isContract = (value: unknown): value is T => typeof value === 'object' && value !== null
+  if (!isContract(parsed)) throw new Error('可靠性契约必须是对象')
+  return parsed
+}
+
+export function loadReliabilityContract<T>(): NoInfer<T> {
   let dir = dirname(fileURLToPath(import.meta.url))
   for (let depth = 0; depth < 8; depth += 1) {
     const candidate = join(dir, 'contracts', 'reliability.json')
     if (existsSync(candidate)) {
-      return JSON.parse(readFileSync(candidate, 'utf8')) as T
+      return contractValue<T>(readFileSync(candidate, 'utf8'))
     }
     dir = resolve(dir, '..')
   }

@@ -67,26 +67,30 @@ function useState(initial: unknown): [unknown, (next: unknown) => void] {
   const mount = currentMount()
   const index = mount.index
   mount.index += 1
-  if (mount.slots[index] === undefined) mount.slots[index] = { value: initial }
+  const stored = mount.slots[index]
+  const slot = stored ?? { value: initial }
+  mount.slots[index] = slot
   const set = (next: unknown): void => {
-    const slot = mount.slots[index]
-    if (slot === undefined || !mount.alive) return
-    slot.value = isStateUpdater(next) ? next(slot.value) : next
+    const current = mount.slots[index]
+    if (current === undefined || !mount.alive) return
+    current.value = isStateUpdater(next) ? next(current.value) : next
     mount.render()
   }
-  const slot = mount.slots[index]
-  if (slot === undefined) throw new Error(`状态槽 ${index} 缺失`)
   return [slot.value, set]
 }
 
-function useEffect(callback: () => void | (() => void)): void {
+function isCleanup(value: unknown): value is () => void {
+  return typeof value === 'function'
+}
+
+function useEffect(callback: () => unknown): void {
   const mount = currentMount()
   const index = mount.index
   mount.index += 1
   if (mount.effects[index] === true) return
   mount.effects[index] = true
   const cleanup = callback()
-  if (typeof cleanup === 'function') mount.cleanups.push(cleanup)
+  if (isCleanup(cleanup)) mount.cleanups.push(cleanup)
 }
 
 function useRef(initial: unknown): { current: unknown } {
@@ -170,7 +174,7 @@ function nodesByClass(root: unknown, className: string): ElementNode[] {
 }
 
 function firstByClass(root: unknown, className: string): ElementNode {
-  const node = nodesByClass(root, className)[0]
+  const node = nodesByClass(root, className).at(0)
   if (node === undefined) throw new Error(`缺少 ${className}`)
   return node
 }
@@ -720,6 +724,13 @@ interface ReaderCall {
 
 type ReaderRoute = (call: ReaderCall) => unknown
 
+function readerRoute(
+  routes: Readonly<Record<string, ReaderRoute>>,
+  method: string,
+): ReaderRoute | undefined {
+  return routes[method]
+}
+
 interface ReaderFake {
   readonly reader: Record<string, (body?: Record<string, unknown>) => Promise<unknown>>
   readonly calls: ReaderCall[]
@@ -732,7 +743,7 @@ function createReader(routes: Record<string, ReaderRoute>): ReaderFake {
     const index = counters.get(method) ?? 0
     counters.set(method, index + 1)
     calls.push({ method, body, index })
-    const route = routes[method]
+    const route = readerRoute(routes, method)
     if (route === undefined) return Promise.resolve(undefined)
     try {
       return Promise.resolve(route({ method, body, index }))
@@ -899,6 +910,20 @@ function cardWithText(pane: MountedPane, text: string): ElementNode {
 
 function selectTopic(pane: MountedPane, name: string): void {
   click(buttonWithText(firstByClass(pane.tree, 'flb-library-topics'), name))
+}
+
+function expectOverlayBody(pane: MountedPane, rebuilt: string[]): void {
+  const panelText = textOf(firstByClass(pane.tree, 'flb-overlay-panel'))
+  expect(panelText).toContain('条目详情')
+  expect(panelText).toContain('登录流程')
+  expect(panelText).toContain('entry-1')
+  expect(panelText).toContain('核心 / 界面 · 更新于 2026-01-02 · 来源 requirement-library')
+  expect(panelText).toContain('正文引用：docs/login.md')
+  expect(panelText).toContain('登录正文')
+  expect(panelText).toContain('主题标签')
+  expect(panelText).toContain('登录、会话')
+  expect(panelText).toContain('引用：docs/login.md')
+  expect(rebuilt).toEqual([])
 }
 
 describe('client product pane', () => {
@@ -1082,17 +1107,7 @@ describe('client product pane', () => {
     const overlay = firstByClass(pane.tree, 'flb-overlay')
     expect(overlay.props['role']).toBe('dialog')
     expect(overlay.props['aria-modal']).toBe('true')
-    const panelText = textOf(firstByClass(pane.tree, 'flb-overlay-panel'))
-    expect(panelText).toContain('条目详情')
-    expect(panelText).toContain('登录流程')
-    expect(panelText).toContain('entry-1')
-    expect(panelText).toContain('核心 / 界面 · 更新于 2026-01-02 · 来源 requirement-library')
-    expect(panelText).toContain('正文引用：docs/login.md')
-    expect(panelText).toContain('登录正文')
-    expect(panelText).toContain('主题标签')
-    expect(panelText).toContain('登录、会话')
-    expect(panelText).toContain('引用：docs/login.md')
-    expect(rebuilt).toEqual([])
+    expectOverlayBody(pane, rebuilt)
 
     click(buttonWithText(firstByClass(pane.tree, 'flb-overlay-panel'), '关闭'))
     expect(nodesByClass(pane.tree, 'flb-overlay')).toEqual([])
@@ -1117,7 +1132,9 @@ describe('client product pane', () => {
     click(reopened, fakeEvent())
     expect(nodesByClass(pane.tree, 'flb-overlay')).toEqual([])
   })
+})
 
+describe('client product pane', () => {
   it('reports body load failures and reloads the entry after an error', async () => {
     const reader = createReader({
       libraryRebuildStatus: () => doneStatus(),

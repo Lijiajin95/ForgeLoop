@@ -20,6 +20,7 @@ import {
   type OpsEventFacts,
   type RequirementFacts,
 } from '../../packages/forgeloop/src/domain/m1-stats.ts'
+import { recordOf } from './support/runtime.ts'
 
 const ROOT = process.cwd()
 
@@ -61,11 +62,13 @@ function args(): { dbs: string[]; out: string } {
   const dbs: string[] = []
   let out = ''
   for (let index = 0; index < argv.length; index += 1) {
-    if (argv[index] === '--db' && argv[index + 1]) {
-      dbs.push(argv[index + 1] ?? '')
+    const flag = argv[index]
+    const value = argv[index + 1]
+    if (flag === '--db' && value !== undefined && value !== '') {
+      dbs.push(value)
       index += 1
-    } else if (argv[index] === '--out' && argv[index + 1]) {
-      out = argv[index + 1] ?? ''
+    } else if (flag === '--out' && value !== undefined && value !== '') {
+      out = value
       index += 1
     }
   }
@@ -87,14 +90,16 @@ function labelOf(dbPath: string, project: string): string {
 }
 
 function count(db: DatabaseSync, sql: string, ...params: string[]): number {
-  const row = db.prepare(sql).get(...params) as { n?: number } | undefined
-  return Number(row?.n ?? 0)
+  const row = db.prepare(sql).get(...params)
+  if (row === undefined) return 0
+  const value = row['n']
+  return typeof value === 'number' ? value : 0
 }
 
 function requirementsOf(db: DatabaseSync): RequirementSample[] {
   const rows = db
     .prepare('SELECT req_id, project, status, source FROM requirements ORDER BY created_at')
-    .all() as Array<Record<string, unknown>>
+    .all()
   return rows.map((row) => {
     const reqId = String(row['req_id'])
     const facts: RequirementFacts = {
@@ -120,14 +125,12 @@ function requirementsOf(db: DatabaseSync): RequirementSample[] {
       ),
       committed:
         count(db, 'SELECT COUNT(*) AS n FROM requirement_commits WHERE req_id = ?', reqId) > 0,
-      verification: String(
-        (
-          db
-            .prepare(
-              'SELECT verdict FROM requirement_verifications WHERE req_id = ? ORDER BY rowid DESC LIMIT 1',
-            )
-            .get(reqId) as { verdict?: string } | undefined
-        )?.verdict ?? '',
+      verification: textOf(
+        db
+          .prepare(
+            'SELECT verdict FROM requirement_verifications WHERE req_id = ? ORDER BY rowid DESC LIMIT 1',
+          )
+          .get(reqId)?.['verdict'],
       ),
       deployed:
         count(
@@ -162,7 +165,7 @@ function eventsOf(db: DatabaseSync, project: string): Array<OpsEventFacts & { pr
               fix_requirement_id
          FROM ops_events ORDER BY opened_at`,
     )
-    .all() as Array<Record<string, unknown>>
+    .all()
   return rows.map((row) => ({
     project,
     eventId: String(row['event_id']),
@@ -179,21 +182,22 @@ function eventsOf(db: DatabaseSync, project: string): Array<OpsEventFacts & { pr
 function report(dbPath: string): DatabaseReport {
   const db = new DatabaseSync(dbPath, { readOnly: true })
   try {
-    const window = db
+    const windowRow: unknown = db
       .prepare(
         'SELECT MIN(opened_at) AS from_at, MAX(COALESCE(closed_at, updated_at)) AS to_at FROM ops_events',
       )
-      .get() as { from_at?: string; to_at?: string } | undefined
+      .get()
+    const window = windowRow === undefined ? {} : recordOf(windowRow, '统计窗口')
+    const projectRow: unknown = db.prepare('SELECT project FROM requirements LIMIT 1').get()
     const project =
-      (db.prepare('SELECT project FROM requirements LIMIT 1').get() as { project?: string })
-        ?.project ?? ''
+      projectRow === undefined ? '' : textOf(recordOf(projectRow, '项目行')['project'])
     const requirements = requirementsOf(db)
     const events = eventsOf(db, project)
     const shown = relative(ROOT, dbPath)
     return {
       db: shown.startsWith('..') ? dbPath : shown,
       label: labelOf(dbPath, project),
-      window: { from: String(window?.from_at ?? ''), to: String(window?.to_at ?? '') },
+      window: { from: textOf(window['from_at']), to: textOf(window['to_at']) },
       requirements,
       events,
       incidents: groupIncidents(events),

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import type { RequirementAnalysis } from '../src/domain/requirement.js'
+import type { AgentRunResult } from '../src/runtime/agent-runner.js'
+import { asyncResult } from './support/runtime.js'
 
 const PROJECT = 'demo'
 const REQ = 'req-revision-pipeline'
@@ -29,27 +31,29 @@ function makeRuntime(): ForgeLoopRuntime {
     root,
   )
   const runner = {
-    async run(request: { transcriptPath: string }) {
-      return {
-        status: 'completed' as const,
-        text: JSON.stringify({
-          technical_solution: { summary: '按状态与时间筛选', approach: ['实现筛选'], risks: [] },
-          tasks: [
-            {
-              task_id: 't1',
-              goal: '实现筛选',
-              files: ['src/filter.ts'],
-              acceptance: '筛选结果与状态一致',
-              test_command: ['node', '-e', 'process.exit(0)'],
-            },
-          ],
-        }),
-        sessionId: 'session-plan',
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request: { transcriptPath: string }) {
+      return asyncResult<AgentRunResult>(() => {
+        return {
+          status: 'completed',
+          text: JSON.stringify({
+            technical_solution: { summary: '按状态与时间筛选', approach: ['实现筛选'], risks: [] },
+            tasks: [
+              {
+                task_id: 't1',
+                goal: '实现筛选',
+                files: ['src/filter.ts'],
+                acceptance: '筛选结果与状态一致',
+                test_command: ['node', '-e', 'process.exit(0)'],
+              },
+            ],
+          }),
+          sessionId: 'session-plan',
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   return new ForgeLoopRuntime({ ctx: {}, config, runner })
@@ -191,7 +195,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('修订后重新分析、准入与同版任务包', () => {

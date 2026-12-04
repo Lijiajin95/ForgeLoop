@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,6 +21,8 @@ import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runne
 import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
 import type { RebuildMaterials } from '../src/runtime/library-extract.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
 
@@ -70,6 +73,68 @@ function failed(reason: string): AgentRunResult {
   return { ...completed(''), status: 'error', reason }
 }
 
+function batchLogOf(run: LibraryRebuildRun): readonly unknown[] {
+  const value: unknown = JSON.parse(run.batchLogJson)
+  if (!Array.isArray(value)) throw new Error('批次日志不是数组')
+  return value
+}
+
+function doneRun(overrides: Partial<LibraryRebuildRun> = {}): LibraryRebuildRun {
+  return {
+    runId: 'lrb-manual',
+    project: 'p',
+    status: 'done',
+    stage: 'done',
+    requestedBy: 'owner',
+    source: 'test',
+    pid: process.pid,
+    batchLogJson: '[]',
+    materials: 0,
+    batches: 1,
+    batchesDone: 1,
+    candidates: 0,
+    published: 0,
+    drafts: 0,
+    conflicts: 0,
+    unresolved: 0,
+    error: '',
+    startedAt: '2026-11-16T09:00:00.000Z',
+    finishedAt: NOW,
+    reportPath: '',
+    publishedJson: '[]',
+    ...overrides,
+  }
+}
+
+function libraryHeader(id: string, status: string, source: string): string {
+  return [
+    '<!-- library',
+    JSON.stringify(
+      {
+        id,
+        title: id,
+        status,
+        topics: [id],
+        summary: id,
+        source,
+        updatedAt: '2026-11-16',
+      },
+      null,
+      2,
+    ),
+    '-->',
+    '',
+    '# ' + id,
+    '',
+  ].join('\n')
+}
+
+class ThrowingInterruptStore extends LibraryRebuildStore {
+  override markInterrupted(): number {
+    throw new Error('db locked')
+  }
+}
+
 function setup(
   runner: (request: AgentRunRequest) => Promise<AgentRunResult>,
   options: {
@@ -99,14 +164,15 @@ function setup(
     config,
     store,
     runner: {
-      run: async (request) => {
-        calls.push(request)
-        return runner(request)
-      },
+      run: (request) =>
+        asyncResult(() => {
+          calls.push(request)
+          return runner(request)
+        }),
     },
     load: loadLibrary,
     ...(options.collect ? { collect: options.collect } : {}),
-    ...(options.omitSync ? {} : { sync: options.sync ?? (() => undefined) }),
+    ...(options.omitSync === true ? {} : { sync: options.sync ?? (() => undefined) }),
     now: () => NOW,
   })
   return { dir, service, store, calls, entryPath: join(dir, 'docs/product/library') }
@@ -114,16 +180,16 @@ function setup(
 
 describe('library rebuild run', () => {
   it('resumes with the evidence that did not fit in the first twelve batches', async () => {
-    const materials = Array.from({ length: 193 }, (_, i) => ({
+    const materials: RebuildMaterials['materials'] = Array.from({ length: 193 }, (_, i) => ({
       evidenceId: `EV-${i.toString(16).padStart(12, '0')}`,
-      kind: 'doc' as const,
+      kind: 'doc',
       ref: 'docs/order.md',
       locator: `Line ${i + 1}`,
       time: NOW,
       digest: String(i),
       text: `Evidence ${i + 1}`,
     }))
-    const { service, calls } = setup(async () => completed('{"candidates":[]}'), {
+    const { service, calls } = setup(() => asyncResult(() => completed('{"candidates":[]}')), {
       collect: () => ({
         materials,
         counts: { doc: 193, acceptance: 0, git: 0, source: 0, library: 0 },
@@ -144,8 +210,8 @@ describe('library rebuild run', () => {
   })
 
   it('publishes a draft from model candidates and writes a report', async () => {
-    const { dir, service, store, entryPath } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { dir, service, store, entryPath } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
@@ -156,14 +222,14 @@ describe('library rebuild run', () => {
     expect(loaded.entries.map((item) => item.entry.id)).toEqual(['rules.cancel-shipped-order'])
     expect(loaded.entries[0]?.entry.status).toBe('draft')
     expect(existsSync(join(entryPath, 'rules.cancel-shipped-order.md'))).toBe(true)
-    expect(existsSync(join(run!.reportPath, 'report.md'))).toBe(true)
-    expect(existsSync(join(run!.reportPath, 'run.json'))).toBe(true)
+    expect(existsSync(join(requireValue(run).reportPath, 'report.md'))).toBe(true)
+    expect(existsSync(join(requireValue(run).reportPath, 'run.json'))).toBe(true)
     expect(store.get(runId)?.finishedAt).toBe(NOW)
   })
 
   it('keeps an unchanged draft untouched on rerun', async () => {
-    const { service, entryPath } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { service, entryPath } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
@@ -180,8 +246,8 @@ describe('library rebuild run', () => {
 
   it('updates a rebuild draft when the rule changed and the file is untouched', async () => {
     let rules = ['签收后不允许取消']
-    const { dir, service, entryPath } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson({ rules })] })),
+    const { dir, service, entryPath } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson({ rules })] }))),
     )
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
@@ -199,8 +265,8 @@ describe('library rebuild run', () => {
 
   it('protects a rebuild draft edited by a human', async () => {
     let rules = ['签收后不允许取消']
-    const { service, entryPath } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson({ rules })] })),
+    const { service, entryPath } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson({ rules })] }))),
     )
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
@@ -218,14 +284,14 @@ describe('library rebuild run', () => {
   })
 
   it('records model failures and publishes nothing', async () => {
-    const { dir, service } = setup(async () => failed('model down'))
+    const { dir, service } = setup(() => asyncResult(() => failed('model down')))
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
 
     const run = service.status()
     expect(run).toMatchObject({ status: 'done', published: 0 })
     expect(loadLibrary(dir).entries).toEqual([])
-    const report = readFileSync(join(run!.reportPath, 'run.json'), 'utf8')
+    const report = readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')
     expect(report).toContain('model down')
   })
 
@@ -238,12 +304,14 @@ describe('library rebuild run', () => {
       (request) =>
         new Promise<AgentRunResult>((resolve) => {
           resolveStarted?.()
-          request.signal?.addEventListener('abort', () => resolve(completed('{"candidates":[]}')))
+          request.signal?.addEventListener('abort', () => {
+            resolve(completed('{"candidates":[]}'))
+          })
         }),
     )
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await started
-    expect(await service.cancel(runId)).toBe(true)
+    expect(service.cancel(runId)).toBe(true)
     await service.whenIdle()
 
     expect(service.status(runId)).toMatchObject({ status: 'cancelled', published: 0 })
@@ -266,7 +334,7 @@ describe('library rebuild run', () => {
   })
 
   it('finishes with no candidates when the model returns an empty list', async () => {
-    const { dir, service } = setup(async () => completed('{"candidates":[]}'))
+    const { dir, service } = setup(() => asyncResult(() => completed('{"candidates":[]}')))
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     expect(service.status()).toMatchObject({ status: 'done', published: 0, candidates: 0 })
@@ -274,35 +342,39 @@ describe('library rebuild run', () => {
   })
 
   it('records a throwing runner and unusable model output without publishing', async () => {
-    const throwing = setup(async () => {
-      throw new Error('runner exploded')
-    })
+    const throwing = setup(() =>
+      asyncResult(() => {
+        throw new Error('runner exploded')
+      }),
+    )
     await throwing.service.start({ by: 'owner', source: 'test' })
     await throwing.service.whenIdle()
     expect(throwing.service.status()).toMatchObject({ status: 'done', published: 0 })
-    expect(readFileSync(join(throwing.service.status()!.reportPath, 'run.json'), 'utf8')).toContain(
-      '调用失败',
-    )
+    expect(
+      readFileSync(join(requireValue(throwing.service.status()).reportPath, 'run.json'), 'utf8'),
+    ).toContain('调用失败')
 
-    const invalid = setup(async () => completed('not-json'))
+    const invalid = setup(() => asyncResult(() => completed('not-json')))
     await invalid.service.start({ by: 'owner', source: 'test' })
     await invalid.service.whenIdle()
     expect(invalid.service.status()).toMatchObject({ status: 'done', published: 0 })
-    expect(readFileSync(join(invalid.service.status()!.reportPath, 'run.json'), 'utf8')).toContain(
-      '输出不可用',
-    )
+    expect(
+      readFileSync(join(requireValue(invalid.service.status()).reportPath, 'run.json'), 'utf8'),
+    ).toContain('输出不可用')
   })
 
   it('handles unknown status and cancel requests and an idle wait', async () => {
-    const { service } = setup(async () => completed('{"candidates":[]}'))
+    const { service } = setup(() => asyncResult(() => completed('{"candidates":[]}')))
     expect(service.status('missing')).toBeNull()
-    expect(await service.cancel('missing')).toBe(false)
+    expect(service.cancel('missing')).toBe(false)
     await service.whenIdle()
   })
+})
 
+describe('library rebuild publication safeguards', () => {
   it('keeps the prior library when publication cannot refresh the index', async () => {
     const { dir, service } = setup(
-      async () => completed(JSON.stringify({ candidates: [candidateJson()] })),
+      () => asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
       {
         sync: () => {
           throw new Error('index down')
@@ -313,13 +385,15 @@ describe('library rebuild run', () => {
     await service.whenIdle()
     const run = service.status()
     expect(run).toMatchObject({ status: 'done', published: 0 })
-    expect(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')).toContain('index down')
+    expect(readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')).toContain(
+      'index down',
+    )
     expect(loadLibrary(dir).entries).toEqual([])
   })
 
   it('keeps a rebuild draft without a previous publication record unresolved', async () => {
-    const { dir, service, entryPath } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { dir, service, entryPath } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     mkdirSync(entryPath, { recursive: true })
     writeFileSync(
@@ -344,8 +418,8 @@ describe('library rebuild run', () => {
   })
 
   it('ignores malformed previous publication records', async () => {
-    const { service, store } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { service, store } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     store.save({
       runId: 'lrb-broken',
@@ -376,36 +450,38 @@ describe('library rebuild run', () => {
   })
 
   it('merges duplicate candidates from the same batch', async () => {
-    const { dir, service } = setup(async () =>
-      completed(
-        JSON.stringify({
-          candidates: [
-            candidateJson(),
-            candidateJson(),
-            candidateJson({
-              evidence: [
-                {
-                  evidence_id: 'EV-67a46f1fd9b2',
-                  kind: 'doc',
-                  ref: 'docs/order.md',
-                  locator: '取消规则',
-                  time: '',
-                  digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
-                  excerpt: '已发货订单在签收前可以取消',
-                },
-                {
-                  evidence_id: 'EV-8d9a5cc7af02',
-                  kind: 'doc',
-                  ref: 'docs/refund.md',
-                  locator: '退款规则',
-                  time: '',
-                  digest: 'sha256:948dd3a9c5cfadf5c885775e09d5c489',
-                  excerpt: '取消后进入退款处理。',
-                },
-              ],
-            }),
-          ],
-        }),
+    const { dir, service } = setup(() =>
+      asyncResult(() =>
+        completed(
+          JSON.stringify({
+            candidates: [
+              candidateJson(),
+              candidateJson(),
+              candidateJson({
+                evidence: [
+                  {
+                    evidence_id: 'EV-67a46f1fd9b2',
+                    kind: 'doc',
+                    ref: 'docs/order.md',
+                    locator: '取消规则',
+                    time: '',
+                    digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+                    excerpt: '已发货订单在签收前可以取消',
+                  },
+                  {
+                    evidence_id: 'EV-8d9a5cc7af02',
+                    kind: 'doc',
+                    ref: 'docs/refund.md',
+                    locator: '退款规则',
+                    time: '',
+                    digest: 'sha256:948dd3a9c5cfadf5c885775e09d5c489',
+                    excerpt: '取消后进入退款处理。',
+                  },
+                ],
+              }),
+            ],
+          }),
+        ),
       ),
     )
     writeFileSync(join(dir, 'docs/refund.md'), '# 退款规则\n\n取消后进入退款处理。\n', 'utf8')
@@ -421,8 +497,8 @@ describe('library rebuild run', () => {
   })
 
   it('reports a write failure without removing the previous file', async () => {
-    const { dir, service, entryPath } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { dir, service, entryPath } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     mkdirSync(join(entryPath, 'rules.cancel-shipped-order.md'), { recursive: true })
     await service.start({ by: 'owner', source: 'test' })
@@ -430,13 +506,15 @@ describe('library rebuild run', () => {
 
     const run = service.status()
     expect(run).toMatchObject({ status: 'done', published: 0 })
-    expect(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')).toContain('发布失败')
+    expect(readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')).toContain(
+      '发布失败',
+    )
     expect(loadLibrary(dir).entries).toEqual([])
   })
 
   it('publishes when the optional index sync is not configured', async () => {
     const { service } = setup(
-      async () => completed(JSON.stringify({ candidates: [candidateJson()] })),
+      () => asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
       { omitSync: true },
     )
     await service.start({ by: 'owner', source: 'test' })
@@ -445,8 +523,8 @@ describe('library rebuild run', () => {
   })
 
   it('ignores malformed published records from an earlier run', async () => {
-    const { service, store } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { service, store } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     store.save({
       runId: 'lrb-broken-json',
@@ -477,8 +555,8 @@ describe('library rebuild run', () => {
   })
 
   it('skips incomplete published entries from an earlier run', async () => {
-    const { service, store } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { service, store } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     store.save({
       runId: 'lrb-broken-entries',
@@ -507,10 +585,12 @@ describe('library rebuild run', () => {
     await service.whenIdle()
     expect(service.status()).toMatchObject({ status: 'done', published: 1 })
   })
+})
 
+describe('library rebuild recovery', () => {
   it('publishes a verified draft alongside 64 existing entries', async () => {
-    const { service, entryPath } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { service, entryPath } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     mkdirSync(entryPath, { recursive: true })
     for (let index = 0; index < 64; index += 1) {
@@ -537,7 +617,7 @@ describe('library rebuild run', () => {
   })
 
   it('marks the run failed when the library cannot be read', async () => {
-    const { service, entryPath } = setup(async () => completed('{"candidates":[]}'))
+    const { service, entryPath } = setup(() => asyncResult(() => completed('{"candidates":[]}')))
     mkdirSync(entryPath, { recursive: true })
     writeFileSync(join(entryPath, 'broken.md'), '<!-- library\n{broken}\n-->\n', 'utf8')
 
@@ -552,13 +632,15 @@ describe('library rebuild run', () => {
   it('skips an update when the file changed before the publish step', async () => {
     let editBeforePublish = false
     let rules = ['签收后不允许取消']
-    const { service, entryPath } = setup(async () => {
-      if (editBeforePublish) {
-        const file = join(entryPath, 'rules.cancel-shipped-order.md')
-        writeFileSync(file, `${readFileSync(file, 'utf8')}\n人工改动。\n`, 'utf8')
-      }
-      return completed(JSON.stringify({ candidates: [candidateJson({ rules })] }))
-    })
+    const { service, entryPath } = setup(() =>
+      asyncResult(() => {
+        if (editBeforePublish) {
+          const file = join(entryPath, 'rules.cancel-shipped-order.md')
+          writeFileSync(file, `${readFileSync(file, 'utf8')}\n人工改动。\n`, 'utf8')
+        }
+        return completed(JSON.stringify({ candidates: [candidateJson({ rules })] }))
+      }),
+    )
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
 
@@ -569,89 +651,100 @@ describe('library rebuild run', () => {
 
     const run = service.status(second.runId)
     expect(run).toMatchObject({ status: 'done', published: 0 })
-    expect(readFileSync(join(run!.reportPath, 'run.json'), 'utf8')).toContain('跳过更新')
+    expect(readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')).toContain(
+      '跳过更新',
+    )
   })
 
   it('records per-batch progress and candidate counts incrementally', async () => {
-    const { service } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { service } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
 
-    const run = service.status()!
-    const log = JSON.parse(run.batchLogJson) as Array<Record<string, unknown>>
+    const run = requireValue(service.status())
+    const log = batchLogOf(run)
     expect(log).toHaveLength(1)
     expect(log[0]).toMatchObject({ index: 1, materials: 1, candidates: 1, status: 'ok' })
     expect(run.candidates).toBe(1)
   })
 
-  it('marks a run left running by another host process as interrupted', async () => {
-    const seeded: LibraryRebuildRun = {
-      runId: 'lrb-old',
-      project: 'p',
-      status: 'running',
-      stage: 'synthesize',
-      requestedBy: 'owner',
-      source: 'test',
-      pid: 1,
-      batchLogJson: '[]',
-      materials: 1,
-      batches: 1,
-      batchesDone: 0,
-      candidates: 0,
-      published: 0,
-      drafts: 0,
-      conflicts: 0,
-      unresolved: 0,
-      error: '',
-      startedAt: '2026-11-16T09:00:00.000Z',
-      finishedAt: '',
-      reportPath: '',
-      publishedJson: '[]',
-    }
-    const { store } = setup(async () => completed('{"candidates":[]}'), {
-      seed: (seedStore) => seedStore.save(seeded),
-    })
+  it('marks a run left running by another host process as interrupted', () =>
+    asyncResult(() => {
+      const seeded: LibraryRebuildRun = {
+        runId: 'lrb-old',
+        project: 'p',
+        status: 'running',
+        stage: 'synthesize',
+        requestedBy: 'owner',
+        source: 'test',
+        pid: 1,
+        batchLogJson: '[]',
+        materials: 1,
+        batches: 1,
+        batchesDone: 0,
+        candidates: 0,
+        published: 0,
+        drafts: 0,
+        conflicts: 0,
+        unresolved: 0,
+        error: '',
+        startedAt: '2026-11-16T09:00:00.000Z',
+        finishedAt: '',
+        reportPath: '',
+        publishedJson: '[]',
+      }
+      const { store } = setup(() => asyncResult(() => completed('{"candidates":[]}')), {
+        seed: (seedStore) => {
+          seedStore.save(seeded)
+        },
+      })
 
-    expect(store.get('lrb-old')).toMatchObject({
-      status: 'failed',
-      error: '宿主重启导致运行中断',
-      finishedAt: NOW,
-    })
-  })
+      expect(store.get('lrb-old')).toMatchObject({
+        status: 'failed',
+        error: '宿主重启导致运行中断',
+        finishedAt: NOW,
+      })
+    }))
 
   it('constructs even when interrupted-run cleanup fails', () => {
-    const service = new LibraryRebuildService({
-      config: { project: 'p', projectPath: '/tmp' },
-      store: {
-        markInterrupted: () => {
-          throw new Error('db locked')
-        },
-        get: () => null,
-        latest: () => null,
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-rebuild-run-'))
+    const config = resolveConfig(
+      {
+        project: 'p',
+        projectPath: dir,
+        recordsRoot: join(dir, 'records'),
+        owner: 'owner',
+        pollSeconds: 2,
       },
-      runner: { run: async () => completed('{"candidates":[]}') },
-      load: () => ({ entries: [], warnings: [] }),
-      collect: () => ({
-        materials: [],
-        batches: [],
-        counts: { doc: 0, acceptance: 0, git: 0, source: 0, library: 0 },
-        skipped: [],
-      }),
-      now: () => NOW,
-    } as never)
-    expect(service.status()).toBeNull()
+      dir,
+    )
+    const db = Database.open(join(projectDir(config), 'records.sqlite'))
+    try {
+      const service = new LibraryRebuildService({
+        config,
+        store: new ThrowingInterruptStore(db),
+        runner: { run: () => asyncResult(() => completed('{"candidates":[]}')) },
+        now: () => NOW,
+      })
+      expect(service.status()).toBeNull()
+    } finally {
+      db.close()
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+    }
   })
+})
 
+describe('library rebuild confirmation', () => {
   it('confirms every draft of a run with one owner action', async () => {
-    const { dir, service } = setup(async () =>
-      completed(JSON.stringify({ candidates: [candidateJson()] })),
+    const { dir, service } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
     )
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
 
-    const result = await service.confirm(runId, 'owner-confirm:web-decision:s1')
+    const result = service.confirm(runId, 'owner-confirm:web-decision:s1')
     expect(result.confirmed).toEqual(['rules.cancel-shipped-order'])
     expect(result.skipped).toEqual([])
 
@@ -661,7 +754,7 @@ describe('library rebuild run', () => {
     expect(loaded.entries[0]?.entry.updatedAt).toBe('2026-11-16')
 
     // 再点一次是幂等的：已确认条目不再计入“本次确认”。
-    expect(await service.confirm(runId, 'owner-confirm:web-decision:s1')).toMatchObject({
+    expect(service.confirm(runId, 'owner-confirm:web-decision:s1')).toMatchObject({
       confirmed: [],
     })
   })
@@ -669,7 +762,9 @@ describe('library rebuild run', () => {
   it('refuses to confirm a rebuild that is still running', async () => {
     let release: (() => void) | undefined
     const pending = new Promise<AgentRunResult>((resolve) => {
-      release = () => resolve(completed('{"candidates":[]}'))
+      release = () => {
+        resolve(completed('{"candidates":[]}'))
+      }
     })
     const { service } = setup(() => pending)
     const { runId } = await service.start({ by: 'owner', source: 'test' })
@@ -679,111 +774,66 @@ describe('library rebuild run', () => {
     await service.whenIdle()
   })
 
-  function doneRun(overrides: Partial<LibraryRebuildRun> = {}): LibraryRebuildRun {
-    return {
-      runId: 'lrb-manual',
-      project: 'p',
-      status: 'done',
-      stage: 'done',
-      requestedBy: 'owner',
-      source: 'test',
-      pid: process.pid,
-      batchLogJson: '[]',
-      materials: 0,
-      batches: 1,
-      batchesDone: 1,
-      candidates: 0,
-      published: 0,
-      drafts: 0,
-      conflicts: 0,
-      unresolved: 0,
-      error: '',
-      startedAt: '2026-11-16T09:00:00.000Z',
-      finishedAt: NOW,
-      reportPath: '',
-      publishedJson: '[]',
-      ...overrides,
-    }
-  }
+  it('skips published ids that are missing, not drafts, or not rebuild drafts', () =>
+    asyncResult(() => {
+      const { service, store, entryPath } = setup(() =>
+        asyncResult(() => completed('{"candidates":[]}')),
+      )
+      mkdirSync(entryPath, { recursive: true })
+      writeFileSync(
+        join(entryPath, 'manual.draft.md'),
+        libraryHeader('manual.draft', 'draft', 'manual'),
+        'utf8',
+      )
+      writeFileSync(
+        join(entryPath, 'manual.superseded.md'),
+        libraryHeader('manual.superseded', 'superseded', 'manual'),
+        'utf8',
+      )
+      store.save(
+        doneRun({
+          publishedJson: JSON.stringify([
+            { id: 'manual.draft', sha256: 'x', fingerprint: 'f' },
+            { id: 'manual.superseded', sha256: 'x', fingerprint: 'f' },
+            { id: 'missing.entry', sha256: 'x', fingerprint: 'f' },
+          ]),
+        }),
+      )
 
-  function libraryHeader(id: string, status: string, source: string): string {
-    return [
-      '<!-- library',
-      JSON.stringify(
-        {
-          id,
-          title: id,
-          status,
-          topics: [id],
-          summary: id,
-          source,
-          updatedAt: '2026-11-16',
-        },
-        null,
-        2,
-      ),
-      '-->',
-      '',
-      '# ' + id,
-      '',
-    ].join('\n')
-  }
+      const result = service.confirm('lrb-manual', 'owner-confirm:test')
+      expect(result.confirmed).toEqual([])
+      expect(result.skipped.map((item) => item.reason).sort()).toEqual(
+        ['不是重建草稿', '不是草稿', '条目不存在'].sort(),
+      )
+    }))
 
-  it('skips published ids that are missing, not drafts, or not rebuild drafts', async () => {
-    const { service, store, entryPath } = setup(async () => completed('{"candidates":[]}'))
-    mkdirSync(entryPath, { recursive: true })
-    writeFileSync(
-      join(entryPath, 'manual.draft.md'),
-      libraryHeader('manual.draft', 'draft', 'manual'),
-      'utf8',
-    )
-    writeFileSync(
-      join(entryPath, 'manual.superseded.md'),
-      libraryHeader('manual.superseded', 'superseded', 'manual'),
-      'utf8',
-    )
-    store.save(
-      doneRun({
-        publishedJson: JSON.stringify([
-          { id: 'manual.draft', sha256: 'x', fingerprint: 'f' },
-          { id: 'manual.superseded', sha256: 'x', fingerprint: 'f' },
-          { id: 'missing.entry', sha256: 'x', fingerprint: 'f' },
-        ]),
-      }),
-    )
+  it('returns no confirmation for an empty or malformed published list', () =>
+    asyncResult(() => {
+      const { service, store } = setup(() => asyncResult(() => completed('{"candidates":[]}')))
+      store.save(doneRun({ runId: 'lrb-empty', publishedJson: '[]' }))
+      expect(service.confirm('lrb-empty', 'owner-confirm:test')).toEqual({
+        confirmed: [],
+        skipped: [],
+      })
 
-    const result = await service.confirm('lrb-manual', 'owner-confirm:test')
-    expect(result.confirmed).toEqual([])
-    expect(result.skipped.map((item) => item.reason).sort()).toEqual(
-      ['不是重建草稿', '不是草稿', '条目不存在'].sort(),
-    )
-  })
+      store.save(doneRun({ runId: 'lrb-bad', publishedJson: 'not-json' }))
+      expect(service.confirm('lrb-bad', 'owner-confirm:test')).toEqual({
+        confirmed: [],
+        skipped: [],
+      })
 
-  it('returns no confirmation for an empty or malformed published list', async () => {
-    const { service, store } = setup(async () => completed('{"candidates":[]}'))
-    store.save(doneRun({ runId: 'lrb-empty', publishedJson: '[]' }))
-    expect(await service.confirm('lrb-empty', 'owner-confirm:test')).toEqual({
-      confirmed: [],
-      skipped: [],
-    })
+      expect(() => service.confirm('missing-run', 'owner-confirm:test')).toThrow('没有可确认')
+    }))
 
-    store.save(doneRun({ runId: 'lrb-bad', publishedJson: 'not-json' }))
-    expect(await service.confirm('lrb-bad', 'owner-confirm:test')).toEqual({
-      confirmed: [],
-      skipped: [],
-    })
+  it('uses the latest done run when no run id is given and ignores non-array credits', () =>
+    asyncResult(() => {
+      const { service, store } = setup(() => asyncResult(() => completed('{"candidates":[]}')))
+      expect(() => service.confirm(undefined, 'owner-confirm:test')).toThrow('没有可确认')
 
-    expect(() => service.confirm('missing-run', 'owner-confirm:test')).toThrow('没有可确认')
-  })
-
-  it('uses the latest done run when no run id is given and ignores non-array credits', async () => {
-    const { service, store } = setup(async () => completed('{"candidates":[]}'))
-    expect(() => service.confirm(undefined, 'owner-confirm:test')).toThrow('没有可确认')
-
-    store.save(doneRun({ runId: 'lrb-object', publishedJson: '{}' }))
-    expect(await service.confirm(undefined, 'owner-confirm:test')).toEqual({
-      confirmed: [],
-      skipped: [],
-    })
-  })
+      store.save(doneRun({ runId: 'lrb-object', publishedJson: '{}' }))
+      expect(service.confirm(undefined, 'owner-confirm:test')).toEqual({
+        confirmed: [],
+        skipped: [],
+      })
+    }))
 })

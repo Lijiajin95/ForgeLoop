@@ -9,6 +9,7 @@ import {
   exportCandidate,
   integrateCandidate,
 } from '../src/runtime/integration.js'
+import { asyncResult } from './support/runtime.js'
 
 const dirs: string[] = []
 
@@ -22,15 +23,17 @@ function temp(prefix: string): string {
   return dir
 }
 
-async function repo(): Promise<string> {
-  const dir = temp('forgeloop-lock-')
-  git(dir, ['init', '-q'])
-  git(dir, ['config', 'user.email', 'test@example.com'])
-  git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, 'README.md'), 'base\n')
-  git(dir, ['add', '-A'])
-  git(dir, ['commit', '-qm', 'base'])
-  return dir
+function repo(): Promise<string> {
+  return asyncResult(() => {
+    const dir = temp('forgeloop-lock-')
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, 'README.md'), 'base\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 async function candidate(repoPath: string) {
@@ -72,7 +75,8 @@ function input(projectPath: string, record: Awaited<ReturnType<typeof candidate>
 }
 
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('commit lock shared by linked worktrees', () => {
@@ -98,7 +102,12 @@ describe('commit lock shared by linked worktrees', () => {
     const result = await integrateCandidate(input(project, record))
     expect(result.ok).toBe(false)
     expect(result.detail).toContain('另一个 ForgeLoop 提交正在进行')
-    rmSync(join(common, 'forgeloop-commit.lock'), { recursive: true, force: true })
+    rmSync(join(common, 'forgeloop-commit.lock'), {
+      maxRetries: 10,
+      retryDelay: 50,
+      recursive: true,
+      force: true,
+    })
   })
 
   it('reports a missing git common dir as a path error, not a lock conflict', async () => {

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
-import { parseAnalysisDraft, type RequirementAnalysis } from '../src/domain/requirement.js'
+import { parseAnalysisDraft } from '../src/domain/requirement.js'
 import { malformedFailureOf } from '../src/domain/errors.js'
 import { parsePrototypePlan } from '../src/domain/spec.js'
 import { ANALYSIS_FAILED, SPECIFIED } from '../src/domain/status.js'
@@ -12,23 +12,25 @@ import { autoRetryDelayMs } from '../src/domain/auto-retry.js'
 import { ANALYSIS_PROMPT_VERSION, MAX_AUTO_ANALYSIS_RETRIES } from '../src/domain/analysis.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult, parseJsonRecord, requireValue, stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 const runtimes: ForgeLoopRuntime[] = []
 afterEach(() => {
   for (const active of runtimes.splice(0)) active.close()
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function requirementPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  const base = JSON.parse(
+  const base = parseJsonRecord(
     structuredSpecOf({
       goal: '门店订单列表支持按状态筛选',
       scenarios: ['店长打开订单列表按状态筛选'],
       acceptance_criteria: ['筛选后只显示匹配状态的订单'],
       clarifications: [],
     }),
-  ) as Record<string, unknown>
+  )
   return { ...base, ...overrides }
 }
 
@@ -182,17 +184,19 @@ function makeRuntime(): ForgeLoopRuntime {
     project,
   )
   const runner: AgentLike = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      calls.push(request)
-      return {
-        status: next.status,
-        text: withPromptRequirementSource(request.prompt, next.text),
-        sessionId: 'session-fake-product',
-        reason: next.reason,
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        calls.push(request)
+        return {
+          status: next.status,
+          text: withPromptRequirementSource(request.prompt, next.text),
+          sessionId: 'session-fake-product',
+          reason: next.reason,
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   const instance = new ForgeLoopRuntime({ ctx: {}, config, runner, now: () => new Date(clockMs) })
@@ -212,16 +216,16 @@ function submit(): string {
     analyze: false,
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 async function drain(reqId: string) {
   const now = new Date(clockMs).toISOString()
   const claimed = runtime.repo.claimNextRequest('test-owner', now)
   expect(claimed, '应当有一条排队请求').not.toBeNull()
-  expect(claimed!.reqId).toBe(reqId)
-  const outcome = await runtime.executeRequest(claimed!, new AbortController().signal)
-  runtime.repo.resolveRequest(claimed!.requestId, outcome.state, outcome.detail, now)
+  expect(requireValue(claimed).reqId).toBe(reqId)
+  const outcome = await runtime.executeRequest(requireValue(claimed), new AbortController().signal)
+  runtime.repo.resolveRequest(requireValue(claimed).requestId, outcome.state, outcome.detail, now)
   return outcome
 }
 
@@ -331,7 +335,7 @@ describe('analysis persistence round-trip', () => {
     const reqId = submit()
     const outcome = await runtime.analyzeRequirement(reqId)
     expect(outcome.ok, outcome.message).toBe(true)
-    const analysis = runtime.repo.latestAnalysis(reqId) as RequirementAnalysis
+    const analysis = requireValue(runtime.repo.latestAnalysis(reqId))
     expect(analysis.prototype).toEqual({
       kind: 'static',
       status: 'executed',
@@ -364,7 +368,7 @@ describe('analysis persistence round-trip', () => {
     runtime.repo.db
       .prepare('UPDATE requirement_analysis_specs SET spec_json = ? WHERE req_id = ?')
       .run(JSON.stringify(legacy), reqId)
-    const analysis = runtime.repo.latestAnalysis(reqId) as RequirementAnalysis
+    const analysis = requireValue(runtime.repo.latestAnalysis(reqId))
     expect(analysis.problem?.fixCriteria).toBe('修复判据')
     expect(analysis.prototype?.executedSamples).toEqual(['SMP-1'])
   })
@@ -381,10 +385,10 @@ describe('analysis persistence round-trip', () => {
       analyze: false,
     })
     expect(submitted.ok, submitted.message).toBe(true)
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = stringFieldOf(submitted.data, 'reqId')
     const outcome = await runtime.analyzeRequirement(reqId)
     expect(outcome.ok, outcome.message).toBe(true)
-    const analysis = runtime.repo.latestAnalysis(reqId) as RequirementAnalysis
+    const analysis = requireValue(runtime.repo.latestAnalysis(reqId))
     expect(analysis.inputKind).toBe('problem')
     expect(analysis.problem).toMatchObject({
       phenomenon: '刷新后筛选条件丢失',

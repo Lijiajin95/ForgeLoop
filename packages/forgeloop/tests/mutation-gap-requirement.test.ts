@@ -11,6 +11,7 @@ import {
   type Requirement,
   type RequirementAnalysis,
 } from '../src/domain/requirement.js'
+import { requireValue } from './support/runtime.js'
 
 function requirement(versions = 1): Requirement {
   return {
@@ -32,32 +33,35 @@ function requirement(versions = 1): Requirement {
 
 describe('requirement structure', () => {
   it('validates identity, project, versions and text', () => {
-    expect(() =>
-      validateRequirement({ reqId: ' ', project: 'p', versions: requirement().versions }),
-    ).toThrow('需求身份不能为空')
-    expect(() =>
-      validateRequirement({ reqId: 'r', project: ' ', versions: requirement().versions }),
-    ).toThrow('需求必须绑定一个项目')
-    expect(() => validateRequirement({ reqId: 'r', project: 'p', versions: [] })).toThrow(
-      '需求至少要有原始输入这一版本',
-    )
-    expect(() =>
+    expect(() => {
+      validateRequirement({ reqId: ' ', project: 'p', versions: requirement().versions })
+    }).toThrow('需求身份不能为空')
+    expect(() => {
+      validateRequirement({ reqId: 'r', project: ' ', versions: requirement().versions })
+    }).toThrow('需求必须绑定一个项目')
+    expect(() => {
+      validateRequirement({ reqId: 'r', project: 'p', versions: [] })
+    }).toThrow('需求至少要有原始输入这一版本')
+    expect(() => {
       validateRequirement({
         reqId: 'r',
         project: 'p',
-        versions: [requirement().versions[0]!, { ...requirement().versions[0]!, version: 3 }],
-      }),
-    ).toThrow('需求版本号必须从 1 起连续递增，历史版本不得覆盖')
-    expect(() =>
+        versions: [
+          requireValue(requirement().versions[0]),
+          { ...requireValue(requirement().versions[0]), version: 3 },
+        ],
+      })
+    }).toThrow('需求版本号必须从 1 起连续递增，历史版本不得覆盖')
+    expect(() => {
       validateRequirement({
         reqId: 'r',
         project: 'p',
-        versions: [{ ...requirement().versions[0]!, text: '  ' }],
-      }),
-    ).toThrow('需求版本原文不能为空')
-    expect(() =>
-      validateRequirement({ reqId: 'r', project: 'p', versions: requirement(2).versions }),
-    ).not.toThrow()
+        versions: [{ ...requireValue(requirement().versions[0]), text: '  ' }],
+      })
+    }).toThrow('需求版本原文不能为空')
+    expect(() => {
+      validateRequirement({ reqId: 'r', project: 'p', versions: requirement(2).versions })
+    }).not.toThrow()
   })
 
   it('returns the latest version and exposes stable vocabularies', () => {
@@ -82,20 +86,24 @@ describe('analysis validation', () => {
   }
 
   it('rejects invalid versions, empty goals and problem clarifications', () => {
-    expect(() => validateAnalysis({ ...analysis, analysisVersion: 0 }, 1)).toThrow(
-      '分析版本号必须从 1 开始',
-    )
-    expect(() => validateAnalysis({ ...analysis, requirementVersion: 0 }, 1)).toThrow(
-      '分析必须绑定一个需求版本',
-    )
-    expect(() => validateAnalysis({ ...analysis, requirementVersion: 2 }, 1)).toThrow(
-      '分析绑定的需求版本超出实际版本',
-    )
-    expect(() => validateAnalysis({ ...analysis, goal: '  ' }, 1)).toThrow('分析缺少非空目标')
-    expect(() =>
-      validateAnalysis({ ...analysis, inputKind: 'problem', clarifications: ['待澄清'] }, 1),
-    ).toThrow('问题输入不能带待澄清项；需要澄清时按需求处理')
-    expect(() => validateAnalysis(analysis, 1)).not.toThrow()
+    expect(() => {
+      validateAnalysis({ ...analysis, analysisVersion: 0 }, 1)
+    }).toThrow('分析版本号必须从 1 开始')
+    expect(() => {
+      validateAnalysis({ ...analysis, requirementVersion: 0 }, 1)
+    }).toThrow('分析必须绑定一个需求版本')
+    expect(() => {
+      validateAnalysis({ ...analysis, requirementVersion: 2 }, 1)
+    }).toThrow('分析绑定的需求版本超出实际版本')
+    expect(() => {
+      validateAnalysis({ ...analysis, goal: '  ' }, 1)
+    }).toThrow('分析缺少非空目标')
+    expect(() => {
+      validateAnalysis({ ...analysis, inputKind: 'problem', clarifications: ['待澄清'] }, 1)
+    }).toThrow('问题输入不能带待澄清项；需要澄清时按需求处理')
+    expect(() => {
+      validateAnalysis(analysis, 1)
+    }).not.toThrow()
   })
 
   it('derives status from clarifications and defaults input kind', () => {

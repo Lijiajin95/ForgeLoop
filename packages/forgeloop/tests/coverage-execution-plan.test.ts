@@ -4,9 +4,12 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ExecutionPlan } from '../src/runtime/execution-plan.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
-import type { TaskPlan } from '../src/domain/task-plan.js'
+import type { TaskPlan, TaskPlanApproval } from '../src/domain/task-plan.js'
+import { requireValue } from './support/runtime.js'
 
 const NOW = '2026-11-03T10:00:00.000Z'
 
@@ -20,6 +23,50 @@ let responses: AgentRunResult[]
 let statuses: Array<[string, string, string]>
 let plan: TaskPlan | null
 let runnerCalls: Array<{ prompt: string }>
+let repo: PlanRepository
+
+class PlanRepository extends Repository {
+  constructor() {
+    super(Database.open(':memory:'))
+  }
+
+  override getRequirement(_reqId: string): Requirement | null {
+    return requirement
+  }
+
+  override latestTaskPlan(_reqId: string): TaskPlan | null {
+    return latestPlan
+  }
+
+  override planApproval(_reqId: string, _planVersion: number): TaskPlanApproval | null {
+    return approved
+      ? {
+          requirementId: 'req-1',
+          planVersion: 1,
+          approvedBy: 'owner',
+          source: 'owner',
+          approvedAt: NOW,
+        }
+      : null
+  }
+
+  override latestAnalysis(_reqId: string): RequirementAnalysis | null {
+    return analysis
+  }
+
+  override nextPlanVersion(_reqId: string): number {
+    return 1
+  }
+
+  override recordTaskPlan(value: TaskPlan): void {
+    plan = value
+    latestPlan = value
+  }
+
+  override setStatus(reqId: string, status: string, detail = ''): void {
+    statuses.push([reqId, status, detail])
+  }
+}
 
 const validPlan = {
   tasks: [
@@ -76,23 +123,9 @@ function result(text: string, status: AgentRunResult['status'] = 'completed'): A
 }
 
 function executionPlan(): ExecutionPlan {
-  const repo = {
-    getRequirement: () => requirement,
-    latestTaskPlan: () => latestPlan,
-    planApproval: () => (approved ? { planVersion: 1 } : null),
-    latestAnalysis: () => analysis,
-    nextPlanVersion: () => 1,
-    recordTaskPlan: (value: TaskPlan) => {
-      plan = value
-      latestPlan = value
-    },
-    setStatus: (reqId: string, status: string, detail = '') => {
-      statuses.push([reqId, status, detail])
-    },
-  }
   return new ExecutionPlan({
     config,
-    repo: repo as never,
+    repo,
     now: () => NOW,
     charge: () => undefined,
     runner: {
@@ -132,31 +165,34 @@ beforeEach(() => {
     reqId: 'req-1',
     project: 'demo',
     status: 'draft',
+    blockedReason: '',
     source: 'test',
     submittedBy: 'owner',
-    createdAt: NOW,
-    versions: [{ version: 1, text: '实现一个改动', at: NOW, revisedBy: 'owner', source: 'test' }],
-  } as never
+    versions: [
+      { version: 1, text: '实现一个改动', createdAt: NOW, revisedBy: 'owner', source: 'test' },
+    ],
+  }
   analysis = {
-    reqId: 'req-1',
     analysisVersion: 1,
     requirementVersion: 1,
     goal: '实现改动',
     scenarios: ['完成'],
     acceptanceCriteria: ['通过'],
     clarifications: [],
-    at: NOW,
-  } as never
+    createdAt: NOW,
+  }
   latestPlan = null
   approved = false
   responses = []
   statuses = []
   plan = null
   runnerCalls = []
+  repo = new PlanRepository()
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  repo.close()
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('execution plan failure paths', () => {
@@ -173,13 +209,13 @@ describe('execution plan failure paths', () => {
   })
 
   it('fails planning when the analysis is stale', async () => {
-    analysis = { ...analysis, requirementVersion: 0 } as never
+    analysis = { ...requireValue(analysis), requirementVersion: 0 }
     const outcome = await executionPlan().executeDevPlanning('req-1', new AbortController().signal)
     expect(outcome.detail).toContain('请重新分析')
   })
 
   it('fails planning while clarifications remain', async () => {
-    analysis = { ...analysis, clarifications: ['需要确认范围'] } as never
+    analysis = { ...requireValue(analysis), clarifications: ['需要确认范围'] }
     const outcome = await executionPlan().executeDevPlanning('req-1', new AbortController().signal)
     expect(outcome).toEqual({
       state: 'failed',
@@ -188,7 +224,15 @@ describe('execution plan failure paths', () => {
   })
 
   it('rejects changing an approved plan without explicit permission', async () => {
-    latestPlan = { planVersion: 1, requirementVersion: 1 } as never
+    latestPlan = {
+      taskPlanId: 'plan-req-1-1',
+      requirementId: 'req-1',
+      project: 'demo',
+      planVersion: 1,
+      requirementVersion: 1,
+      tasks: [],
+      createdAt: NOW,
+    }
     approved = true
     const outcome = await executionPlan().executeDevPlanning('req-1', new AbortController().signal)
     expect(outcome.detail).toContain('已批准并冻结')

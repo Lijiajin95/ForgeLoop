@@ -20,6 +20,7 @@ import {
   weeklyReliability,
   type CoverageFile,
 } from '../src/domain/reliability.js'
+import { recordOf, requireValue } from './support/runtime.js'
 
 const NOW = new Date('2026-11-03T10:00:00.000Z')
 const FROM_30 = new Date('2026-10-04T10:00:00.000Z')
@@ -337,22 +338,22 @@ describe('failure stage coverage', () => {
 
 describe('snapshot freshness', () => {
   it('is stale on head mismatch, dirty tree, old age or unknown head', () => {
-    expect(snapshotStaleness(snapshot() as never, 'abc123', NOW).stale).toBe(false)
-    expect(snapshotStaleness(snapshot() as never, 'def456', NOW).reasons).toContain(
+    expect(snapshotStaleness(snapshot(), 'abc123', NOW).stale).toBe(false)
+    expect(snapshotStaleness(snapshot(), 'def456', NOW).reasons).toContain(
       '快照提交与当前 HEAD 不一致',
     )
     expect(
       snapshotStaleness(
-        snapshot({ git: { head: 'abc123', branch: 'main', dirty: true } }) as never,
+        snapshot({ git: { head: 'abc123', branch: 'main', dirty: true } }),
         'abc123',
         NOW,
       ).reasons,
     ).toContain('快照生成时工作树有未提交改动')
-    expect(snapshotStaleness(snapshot() as never, null, NOW).reasons).toContain(
+    expect(snapshotStaleness(snapshot(), null, NOW).reasons).toContain(
       '无法读取当前 HEAD，按过期处理',
     )
     const old = snapshot({ generatedAt: '2026-10-01T00:00:00.000Z' })
-    expect(snapshotStaleness(old as never, 'abc123', NOW).reasons).toContain('快照已超过 7 天')
+    expect(snapshotStaleness(old, 'abc123', NOW).reasons).toContain('快照已超过 7 天')
   })
 })
 
@@ -367,10 +368,7 @@ describe('snapshot freshness invalid timestamps', () => {
 
 describe('key coverage', () => {
   it('keeps the same per-file thresholds as the vitest configuration', () => {
-    const thresholds = config.test?.coverage?.thresholds as Record<
-      string,
-      { lines?: number; functions?: number; branches?: number }
-    >
+    const thresholds = recordOf(config.test?.coverage?.thresholds, '覆盖率阈值')
     for (const [path, expected] of Object.entries(KEY_COVERAGE_THRESHOLDS)) {
       expect(thresholds[path]).toMatchObject(expected)
     }
@@ -425,9 +423,7 @@ describe('snapshot parsing', () => {
     expect(parsed.gates[0]?.status).toBe('pass')
     expect(parsed.tests?.skipped).toBe(1)
     const missing = snapshot({
-      gates: [
-        { ...((snapshot().gates as unknown[])[0] as object), measured: null, threshold: null },
-      ],
+      gates: [{ ...requireValue(snapshot().gates[0]), measured: null, threshold: null }],
     })
     expect(parseReliabilitySnapshot(missing).gates[0]?.measured).toBeNull()
   })
@@ -438,7 +434,7 @@ describe('snapshot parsing', () => {
     )
     expect(() =>
       parseReliabilitySnapshot(
-        snapshot({ tests: { ...(snapshot().tests as object), total: Number.POSITIVE_INFINITY } }),
+        snapshot({ tests: { ...snapshot().tests, total: Number.POSITIVE_INFINITY } }),
       ),
     ).toThrow('必须是有限数字')
     expect(() => parseReliabilitySnapshot(snapshot({ coverage: 'none' }))).toThrow(
@@ -448,7 +444,7 @@ describe('snapshot parsing', () => {
 
   it('rejects oversized coverage, gates and artifacts lists', () => {
     const gates = Array.from({ length: 51 }, (_, index) => ({
-      ...((snapshot().gates as unknown[])[0] as object),
+      ...requireValue(snapshot().gates[0]),
       id: `gate-${index}`,
     }))
     expect(() => parseReliabilitySnapshot(snapshot({ gates }))).toThrow('门禁数超过')
@@ -460,9 +456,7 @@ describe('snapshot parsing', () => {
       branches: 1,
     }))
     expect(() =>
-      parseReliabilitySnapshot(
-        snapshot({ coverage: { ...(snapshot().coverage as object), files } }),
-      ),
+      parseReliabilitySnapshot(snapshot({ coverage: { ...snapshot().coverage, files } })),
     ).toThrow('coverage.files 超过')
     const artifacts = Object.fromEntries(
       Array.from({ length: 21 }, (_, index) => [`a${index}`, 'x']),
@@ -473,14 +467,12 @@ describe('snapshot parsing', () => {
   it('rejects an invalid gate status, empty gates and percentages outside 0..100', () => {
     expect(() =>
       parseReliabilitySnapshot(
-        snapshot({ gates: [{ ...((snapshot().gates as unknown[])[0] as object), status: 'ok' }] }),
+        snapshot({ gates: [{ ...requireValue(snapshot().gates[0]), status: 'ok' }] }),
       ),
     ).toThrow('status')
     expect(() => parseReliabilitySnapshot(snapshot({ gates: [] }))).toThrow('至少一项门禁')
     expect(() =>
-      parseReliabilitySnapshot(
-        snapshot({ coverage: { ...(snapshot().coverage as object), lines: 101 } }),
-      ),
+      parseReliabilitySnapshot(snapshot({ coverage: { ...snapshot().coverage, lines: 101 } })),
     ).toThrow('0..100')
   })
 })

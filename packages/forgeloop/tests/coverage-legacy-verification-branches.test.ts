@@ -4,9 +4,23 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { LegacyVerification } from '../src/runtime/legacy-verification.js'
 import { resolveConfig } from '../src/config.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
 import type { ForgeLoopConfig } from '../src/config.js'
 import type { VerificationPlan } from '../src/domain/verification.js'
 import type { VerificationCheckRecord } from '../src/runtime/verification-checks.js'
+import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
+import { runFormalTest } from '../src/runtime/formal-test.js'
+import { VerificationCheckRegistry } from '../src/runtime/verification-checks.js'
+import {
+  arrayFieldOf,
+  parseJsonRecord,
+  recordFieldOf,
+  recordOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 旧验证链路的执行准备、命令补执行、敏感性对照与业务验收分支。
@@ -14,7 +28,23 @@ import type { VerificationCheckRecord } from '../src/runtime/verification-checks
  * runCommand 的 worktree add 步骤生成，从公共入口 verifyCandidate 观察结论。
  */
 
-const state = vi.hoisted(() => ({
+interface MockState {
+  addCode: number
+  addStdout: string
+  addStderr: string
+  applyCode: number
+  applyStdout: string
+  applyStderr: string
+  prepareCode: number
+  tree: string
+  heads: string[]
+  headCalls: number
+  statusOutput: string
+  packageJson: string | null
+  controls: string | null
+}
+
+const state = vi.hoisted<MockState>(() => ({
   addCode: 0,
   addStdout: '',
   addStderr: '',
@@ -26,8 +56,8 @@ const state = vi.hoisted(() => ({
   heads: ['head-1', 'head-1'],
   headCalls: 0,
   statusOutput: '',
-  packageJson: null as string | null,
-  controls: null as string | null,
+  packageJson: null,
+  controls: null,
 }))
 
 vi.mock('../src/runtime/workspace.js', async () => {
@@ -73,6 +103,7 @@ vi.mock('../src/runtime/workspace.js', async () => {
 let root = ''
 let config: ForgeLoopConfig
 let verification: LegacyVerification
+let repository: Repository | undefined
 let recorded: unknown[]
 let failureRounds: unknown[]
 let businessReviews: unknown[]
@@ -160,6 +191,7 @@ function runRecord(overrides: Partial<VerificationCheckRecord> = {}): Verificati
 }
 
 function buildVerification(prepareCommand: readonly string[] = []): LegacyVerification {
+  repository?.close()
   config = resolveConfig({
     project: 'demo',
     projectPath: root,
@@ -168,61 +200,74 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     formalTestTimeoutSeconds: 10,
     worktreePrepareCommand: [...prepareCommand],
   })
-  const repo = {
-    recordVerification: (value: unknown) => recorded.push(value),
-    recordBusinessReview: (value: unknown) => businessReviews.push(value),
-    recordFailureRound: (value: unknown) => failureRounds.push(value),
-    verifications: {
-      beginPreparation: (input: Record<string, unknown>) => {
-        preparations.push(input)
-      },
-      updatePreparation: (attemptId: string, patch: Record<string, unknown>) => {
-        preparationUpdates.push([attemptId, patch])
-      },
-    },
-    nextVerificationAttempt: () => {
-      const current = attemptNumber
-      attemptNumber += 1
-      return {
-        attemptNumber: current,
-        previousAttemptId: current > 1 ? `verification-v1-${'c'.repeat(12)}-a${current - 1}` : '',
-      }
-    },
+  const repo = new Repository(Database.open(':memory:'))
+  repository = repo
+  repo.recordVerification = (value) => {
+    recorded.push(value)
   }
+  repo.recordBusinessReview = (value) => {
+    businessReviews.push(value)
+  }
+  repo.recordFailureRound = (_reqId, round) => {
+    failureRounds.push(round)
+    return true
+  }
+  repo.verifications.beginPreparation = (input) => {
+    preparations.push(recordOf(input))
+  }
+  repo.verifications.updatePreparation = (attemptId, patch) => {
+    preparationUpdates.push([attemptId, recordOf(patch)])
+  }
+  repo.nextVerificationAttempt = () => {
+    const current = attemptNumber
+    attemptNumber += 1
+    return {
+      attemptNumber: current,
+      previousAttemptId: current > 1 ? `verification-v1-${'c'.repeat(12)}-a${current - 1}` : '',
+    }
+  }
+  const checks = new VerificationCheckRegistry({
+    ctx: {},
+    config,
+    formalTest: runFormalTest,
+    now: () => '2026-11-03T10:00:00.000Z',
+  })
+  checks.activate = () => ({ token: 'token-1', release: () => undefined })
+  checks.snapshot = () => snapshot
+  checks.executeControls = () =>
+    asyncResult(() =>
+      controlsMode === 'null'
+        ? null
+        : {
+            results: [
+              {
+                label: 'check-1',
+                patch: 'verification/controls/fault.patch',
+                controlDir: join(root, 'control'),
+                applied: true,
+                changedFiles: [],
+                exitCode: 1,
+                timedOut: false,
+                aborted: false,
+                durationMs: 1,
+                output: 'target rule broken',
+                logPath: join(root, 'control.log'),
+                logSha256: 'sha',
+                issue: '',
+              },
+            ],
+            issues: [],
+          },
+    )
   return new LegacyVerification({
     config,
-    repo: repo as never,
+    repo,
     now: () => '2026-11-03T10:00:00.000Z',
     charge: () => undefined,
     openAgent: () => {
       throw new Error('not used')
     },
-    checks: {
-      activate: () => ({ token: 'token-1', release: () => undefined }),
-      snapshot: () => snapshot,
-      executeControls: async () =>
-        controlsMode === 'null'
-          ? null
-          : {
-              results: [
-                {
-                  label: 'check-1',
-                  patch: 'verification/controls/fault.patch',
-                  controlDir: join(root, 'control'),
-                  applied: true,
-                  exitCode: 1,
-                  timedOut: false,
-                  aborted: false,
-                  durationMs: 1,
-                  output: 'target rule broken',
-                  logPath: join(root, 'control.log'),
-                  logSha256: 'sha',
-                  issue: '',
-                },
-              ],
-              issues: [],
-            },
-    } as never,
+    checks,
   })
 }
 
@@ -261,15 +306,38 @@ function preparation(checks: unknown[]): string {
 function verify(planOverride?: VerificationPlan) {
   const diffPath = join(root, 'candidate.diff')
   writeFileSync(diffPath, 'diff --git a/a.ts b/a.ts\n', 'utf8')
+  const requirement: Requirement = {
+    reqId: 'req-1',
+    project: 'demo',
+    status: 'specified',
+    blockedReason: '',
+    versions: [
+      {
+        version: 1,
+        text: '实现改动',
+        createdAt: '2026-11-03T10:00:00.000Z',
+        revisedBy: 'owner',
+        source: 'test',
+      },
+    ],
+    submittedBy: 'owner',
+    source: 'test',
+  }
+  const analysis: RequirementAnalysis = {
+    analysisVersion: 1,
+    requirementVersion: 1,
+    goal: '实现改动',
+    scenarios: ['完成改动'],
+    acceptanceCriteria: ['改动可见'],
+    businessRules: [],
+    exceptions: [],
+    clarifications: [],
+    createdAt: '2026-11-03T10:00:00.000Z',
+  }
   return verification.verifyCandidate({
     reqId: 'req-1',
-    requirement: { reqId: 'req-1', versions: [{ version: 1, text: '实现改动' }] } as never,
-    analysis: {
-      scenarios: ['完成改动'],
-      acceptanceCriteria: ['改动可见'],
-      businessRules: [],
-      exceptions: [],
-    } as never,
+    requirement,
+    analysis,
     plan: {
       taskPlanId: 'plan-1',
       requirementId: 'req-1',
@@ -348,7 +416,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  repository?.close()
+  repository = undefined
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('legacy verification workspace failures', () => {
@@ -546,10 +616,13 @@ describe('legacy verification public interface facts', () => {
     const outcome = await verify(designWithoutChecks)
     expect(outcome.state).toBe('pass')
     expect(outcome.detail).toContain('通过独立测试与业务验收')
-    const report = JSON.parse(readFileSync(outcome.verification!.reportPath, 'utf8')) as {
-      verificationPlan: { scenarios: Array<{ checks: Array<{ label: string }> }> }
-    }
-    expect(report.verificationPlan.scenarios[0]?.checks[0]?.label).toBe('check-1')
+    const report = parseJsonRecord(
+      readFileSync(requireValue(outcome.verification).reportPath, 'utf8'),
+    )
+    const scenario = recordOf(
+      arrayFieldOf(recordFieldOf(report, 'verificationPlan'), 'scenarios')[0],
+    )
+    expect(stringFieldOf(recordOf(arrayFieldOf(scenario, 'checks')[0]), 'label')).toBe('check-1')
     expect(businessReviews).toHaveLength(1)
     expect(businessReviews[0]).toMatchObject({ verdict: 'pass' })
   })

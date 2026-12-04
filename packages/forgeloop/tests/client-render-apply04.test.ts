@@ -164,13 +164,13 @@ function matchingClass(node: unknown, className: string): ElementNode[] {
 }
 
 function oneClass(node: unknown, className: string): ElementNode {
-  const found = matchingClass(node, className)[0]
+  const found = matchingClass(node, className).at(0)
   if (!found) throw new Error(`缺少 .${className}`)
   return found
 }
 
 function nthClass(node: unknown, className: string, index: number): ElementNode {
-  const found = matchingClass(node, className)[index]
+  const found = matchingClass(node, className).at(index)
   if (!found) throw new Error(`缺少第 ${index} 个 .${className}`)
   return found
 }
@@ -227,6 +227,486 @@ function progressWidth(node: unknown): string {
   return typeof width === 'string' ? width : ''
 }
 
+interface OpsPaneFixture {
+  readonly node: unknown
+  readonly awaiting: OpsEventView
+  readonly onAction: unknown
+  readonly onFilter: unknown
+  readonly onSelect: unknown
+}
+
+function opsPaneFixture(): OpsPaneFixture {
+  const onAction = vi.fn()
+  const onFilter = vi.fn()
+  const onSelect = vi.fn()
+  const awaitingDiagnosis = {
+    proposedAction: { actionId: 'restart', params: { target: 'db' } },
+    summary: '连接池占满',
+    facts: ['连接数高', '慢查询'],
+    hypotheses: [
+      {
+        title: '连接泄漏',
+        status: 'open',
+        reqId: 'ops-await',
+        clarifications: [],
+        statement: '连接泄漏',
+        confidence: 0.8,
+      },
+    ],
+  } satisfies OpsDiagnosisView
+  const awaiting = opsEvent({
+    eventId: 'ops-await',
+    state: 'awaiting_decision',
+    severity: 'critical',
+    title: '数据库延迟',
+    resourceLabel: 'db-main',
+    checkId: 'check-latency',
+    impact: '看板延迟',
+    humanInvolved: true,
+    diagnosis: awaitingDiagnosis,
+  })
+  const recovered = opsEvent({
+    eventId: 'ops-recovered',
+    state: 'recovered',
+    severity: 'major',
+    title: '磁盘已恢复',
+    resourceLabel: 'gateway',
+    checkId: 'check-disk',
+    diagnosis: { summary: '自动清理' },
+  })
+  const closed = opsEvent({
+    eventId: 'ops-closed',
+    state: 'closed',
+    severity: 'minor',
+    title: '历史事件',
+    resourceLabel: 'cache',
+    checkId: 'check-cache',
+    fixRequirementId: 'req-9',
+  })
+  const detail = {
+    phase: 'ready',
+    eventId: 'ops-await',
+    error: '',
+    data: {
+      diagnosis: awaitingDiagnosis,
+      resource: { label: 'db-main-primary' },
+      attempts: [
+        {
+          actionId: 'a1',
+          actionDefId: 'restart-db',
+          state: 'failed',
+          exitCode: 1,
+          detail: '执行超时',
+          evidencePath: '/evidence/a1',
+          authorizationSource: 'owner',
+        },
+        { actionId: 'a2', actionDefId: 'probe', state: 'queued' },
+      ],
+      observations: [
+        {
+          seq: 1,
+          at: '2026-12-01T09:30:00Z',
+          kind: 'latency',
+          summary: 'P99 上升',
+          evidencePath: '/evidence/o1',
+          title: '延迟观测',
+          status: 'open',
+          reqId: 'ops-await',
+          clarifications: [],
+        },
+        {
+          seq: 2,
+          at: '2026-12-01T09:40:00Z',
+          kind: 'budget',
+          summary: 'CPU 正常',
+          title: '预算观测',
+          status: 'open',
+          reqId: 'ops-await',
+          clarifications: [],
+        },
+      ],
+      event: { humanReason: '值班确认' },
+    },
+  }
+  const monitor = {
+    enabled: true,
+    status: 'healthy',
+    host: { cpuPercent: 92, memoryUsedPercent: 96, load1: 5.2 },
+    sources: { processes: 3, latency: 2, logs: 1, alerts: 1, checks: 4 },
+    heartbeat: { configured: true, at: '2026-12-01T09:50:00Z', ok: true },
+    issues: 2,
+    providers: ['prometheus', 'loki'],
+    summary: '全部正常',
+    lastScanAt: '2026-12-01T09:55:00Z',
+  }
+  const node = OpsPane(
+    opsProps({
+      data: {
+        summary: {
+          stats: { active: 2, awaitingDecision: 1, unresolved: 0 },
+          monitor,
+          alerts: { webhook: true },
+        },
+        events: [awaiting, recovered, closed],
+      },
+      selectedId: 'ops-await',
+      detail,
+      busy: { eventId: 'ops-await', message: '正在执行' },
+      onAction,
+      onFilter,
+      onSelect,
+    }),
+  )
+  return { node, awaiting, onAction, onFilter, onSelect }
+}
+
+function expectOpsSummary(node: unknown): void {
+  expect(textOf(node)).toContain('运维监控')
+  expect(matchingClass(node, 'flb-ops-stat-value').map((item) => textOf(item))).toEqual([
+    '2',
+    '1',
+    '0',
+    '0',
+  ])
+
+  const monitorNode = oneClass(node, 'flb-ops-monitor')
+  expect(propText(monitorNode, 'data-status')).toBe('healthy')
+  expect(propText(oneClass(monitorNode, 'flb-chip'), 'data-tone')).toBe('success')
+  expect(textOf(monitorNode)).toContain('健康')
+  expect(textOf(monitorNode)).toContain('已开启')
+  expect(textOf(monitorNode)).toContain('ops.monitor.heartbeatOk')
+  expect(textOf(monitorNode)).toContain('processes=3')
+  expect(textOf(monitorNode)).toContain('ids=prometheus, loki')
+  expect(textOf(monitorNode)).toContain('ops.monitor.last')
+  expect(textOf(monitorNode)).toContain('全部正常')
+  expect(matchingClass(node, 'flb-ops-metric').map((item) => propText(item, 'data-tone'))).toEqual([
+    'error',
+    'error',
+    'warn',
+    'warn',
+  ])
+  expect(matchingClass(node, 'flb-ops-metric-value').map((item) => textOf(item))).toEqual([
+    '92%',
+    '96%',
+    '5.2',
+    '2',
+  ])
+}
+
+function expectOpsCardsAndDetail(
+  node: unknown,
+  awaiting: OpsEventView,
+  onAction: unknown,
+  onSelect: unknown,
+): void {
+  const cards = matchingClass(node, 'flb-ops-card')
+  expect(cards).toHaveLength(3)
+  expect(propText(nthItem(cards, 0), 'data-selected')).toBe('true')
+  expect(propText(nthItem(cards, 1), 'data-selected')).toBe('false')
+  expect(textOf(cards[0])).toContain('待决定')
+  expect(textOf(cards[1])).toContain('磁盘已恢复')
+
+  const detailPane = oneClass(node, 'flb-ops-detail-pane')
+  const kvValues = matchingClass(detailPane, 'flb-kv-value').map((item) => textOf(item))
+  expect(kvValues).toContain('db-main-primary')
+  expect(kvValues).toContain('check-latency')
+  expect(textOf(detailPane)).toContain('ops.impact')
+  expect(textOf(detailPane)).toContain('看板延迟')
+  expect(textOf(detailPane)).toContain('ops.proposed')
+  expect(textOf(detailPane)).toContain('restart')
+  expect(textOf(detailPane)).toContain('{"target":"db"}')
+  expect(textOf(detailPane)).toContain('连接数高')
+  expect(textOf(detailPane)).toContain('连接泄漏（0.8）')
+  expect(textOf(detailPane)).toContain('restart-db · 失败 · ops.exit 1')
+  expect(textOf(detailPane)).toContain('/evidence/a1')
+  expect(textOf(detailPane)).toContain('probe · queued')
+  expect(textOf(detailPane)).toContain('延迟')
+  expect(textOf(detailPane)).toContain('P99 上升')
+  expect(textOf(detailPane)).toContain('/evidence/o1')
+  expect(textOf(detailPane)).toContain('budget')
+  expect(textOf(detailPane)).toContain('正在执行')
+  expect(textOf(detailPane)).toContain('ops.humanNote：值班确认')
+
+  const actions = matchingClass(detailPane, 'flb-card-action')
+  expect(actions.map((item) => textOf(item))).toEqual(['ops.approve', 'ops.decline', 'ops.close'])
+  clickElement(nthItem(actions, 0))
+  expect(onAction).toHaveBeenCalledWith(awaiting, 'ops-decide', { decision: 'approve' })
+  clickElement(nthItem(actions, 1))
+  expect(onAction).toHaveBeenCalledWith(awaiting, 'ops-decide', { decision: 'decline' })
+  clickElement(nthItem(actions, 2))
+  expect(onAction).toHaveBeenCalledWith(awaiting, 'ops-close', {})
+  clickElement(nthItem(cards, 1))
+  expect(onSelect).toHaveBeenCalledWith('ops-recovered')
+}
+
+function expectOpsFilter(node: unknown, onFilter: unknown): void {
+  const filterBar = oneClass(node, 'flb-toolbar')
+  expect(propText(buttonByText(filterBar, 'ops.all'), 'aria-pressed')).toBe('true')
+  expect(propText(buttonByText(filterBar, 'ops.active'), 'aria-pressed')).toBe('false')
+  clickElement(buttonByText(filterBar, 'ops.active'))
+  expect(onFilter).toHaveBeenCalledWith('active')
+}
+
+interface StageBoardFixture {
+  readonly node: unknown
+  readonly boardInput: Pick<BoardProps, 'requirement' | 'tasks' | 'detail'>
+  readonly setAllScenarios: unknown
+  readonly onStageActivity: unknown
+  readonly onSelectPoint: unknown
+  readonly onOpenTask: unknown
+  readonly onOpenQueue: unknown
+}
+
+function stageBoardFixture(): StageBoardFixture {
+  const onStageActivity = vi.fn()
+  const onSelectPoint = vi.fn()
+  const onOpenTask = vi.fn()
+  const onOpenQueue = vi.fn()
+  const requirement = {
+    reqId: 'req-1',
+    status: 'developing',
+    version: 2,
+    title: '运维看板',
+    planVersion: 1,
+  }
+  const planTasks = [
+    {
+      taskId: 't1',
+      reqId: 'req-1',
+      planVersion: 1,
+      state: 'delivered',
+      goal: '实现告警列表',
+      covers: ['BP-1'],
+      dependsOn: [],
+      files: [],
+    },
+    {
+      taskId: 't2',
+      reqId: 'req-1',
+      planVersion: 1,
+      state: 'running',
+      goal: '实现筛选',
+      dependsOn: [],
+      files: [],
+    },
+  ]
+  const boardTasks = [
+    {
+      taskId: 't1',
+      reqId: 'req-1',
+      planVersion: 1,
+      state: 'delivered',
+      goal: '实现告警列表',
+      dependsOn: [],
+      files: [],
+      run: { state: 'delivered' },
+    },
+    {
+      taskId: 't2',
+      reqId: 'req-1',
+      planVersion: 1,
+      state: 'running',
+      goal: '实现筛选',
+      dependsOn: [],
+      files: [],
+      failureReason: 'lint 失败',
+      run: { state: 'running' },
+    },
+  ]
+  const detail = {
+    phase: 'ready',
+    reqId: 'req-1',
+    error: '',
+    data: {
+      analysis: {
+        goal: '运维看板',
+        businessPoints: [
+          { id: 'BP-1', behavior: '展示告警' },
+          { id: 'BP-2', behavior: '支持筛选' },
+        ],
+        acceptanceItems: [
+          {
+            title: '验收一',
+            status: 'confirmed',
+            reqId: 'req-1',
+            clarifications: [],
+            pointIds: ['BP-1'],
+            then: '告警可见',
+          },
+          {
+            title: '验收二',
+            status: 'draft',
+            reqId: 'req-1',
+            clarifications: [],
+            pointIds: [],
+            then: '未关联验收',
+          },
+        ],
+      },
+      latestPlan: { planVersion: 1, tasks: planTasks },
+      progress: { total: 2, delivered: 1 },
+      analysisActivity: [{ attempt: 1, outcome: 'failed' }],
+      verificationActivity: [{ attemptNumber: 1, candidateSha256: 'previous-sha' }],
+      verification: {
+        candidateSha256: 'abcdef0123456789abcdef',
+        verifiedAt: '2026-12-01T12:00:00Z',
+        summary: '全部场景通过',
+        blocking: ['阻塞一'],
+        scenarios: [
+          { scenario: '场景一', status: 'pass' },
+          { scenario: '场景二', status: 'fail' },
+          { scenario: '场景三' },
+          { scenario: '场景四', status: 'pass' },
+          { scenario: '场景五', status: 'fail' },
+          { scenario: '场景六', status: 'pass' },
+          { scenario: '场景七', status: 'pass' },
+        ],
+      },
+    },
+  }
+  const setAllScenarios = vi.fn()
+  vi.spyOn(fakeReact, 'useState').mockReturnValue([false, setAllScenarios])
+  const node = StageBoard(
+    boardProps({
+      requirement,
+      tasks: boardTasks,
+      issues: [{ issueId: 'i1', reqId: 'req-1', title: '待修复问题', severity: 'major' }],
+      detail,
+      selectedPoint: 'BP-1',
+      onStageActivity,
+      onSelectPoint,
+      onOpenTask,
+      onOpenQueue,
+    }),
+  )
+  return {
+    node,
+    boardInput: { requirement, tasks: boardTasks, detail },
+    setAllScenarios,
+    onStageActivity,
+    onSelectPoint,
+    onOpenTask,
+    onOpenQueue,
+  }
+}
+
+function expectStageProduct(node: unknown, onSelectPoint: unknown): void {
+  const product = stageColumn(node, 'product')
+  const points = matchingClass(product, 'flb-point')
+  expect(points).toHaveLength(2)
+  expect(propText(nthItem(points, 0), 'aria-pressed')).toBe('true')
+  expect(propText(nthItem(points, 1), 'aria-pressed')).toBe('false')
+  expect(textOf(points[0])).toContain('BP-1')
+  expect(textOf(points[0])).toContain('展示告警')
+  expect(textOf(points[0])).toContain('stage.acceptance：告警可见')
+  expect(textOf(points[0])).toContain('stage.covers(ids=t1)')
+  expect(textOf(points[1])).toContain('stage.noCovers')
+  expect(textOf(points[1])).not.toContain('stage.acceptance')
+  expect(textOf(oneClass(product, 'flb-stage-unlinked'))).toContain('未关联验收')
+  clickElement(nthItem(points, 1))
+  expect(onSelectPoint).toHaveBeenCalledWith('BP-2')
+  clickElement(nthItem(points, 0))
+  expect(onSelectPoint).toHaveBeenCalledWith('')
+}
+
+function expectStageDevelopment(node: unknown, onOpenTask: unknown, onSelectPoint: unknown): void {
+  const development = stageColumn(node, 'development')
+  expect(textOf(development)).toContain('stage.deliveredCount(delivered=1,total=2)')
+  expect(progressWidth(development)).toBe('50%')
+  const rows = matchingClass(development, 'flb-stage-task')
+  expect(rows).toHaveLength(2)
+  expect(propText(nthItem(rows, 0), 'data-dim')).toBe('false')
+  expect(propText(nthItem(rows, 1), 'data-dim')).toBe('true')
+  expect(propText(oneClass(rows[0], 'flb-chip'), 'data-tone')).toBe('success')
+  expect(propText(oneClass(rows[1], 'flb-chip'), 'data-tone')).toBe('warn')
+  expect(textOf(rows[0])).toContain('task.delivered')
+  expect(textOf(rows[1])).toContain('运行中')
+  expect(textOf(rows[1])).toContain('lint 失败')
+  clickElement(buttonByText(rows[0], '实现告警列表'))
+  expect(onOpenTask).toHaveBeenCalledWith('t1', 'overview')
+  clickElement(buttonByText(rows[0], 'stage.execution'))
+  expect(onOpenTask).toHaveBeenCalledWith('t1', 'activity')
+  clickElement(buttonByText(development, 'stage.showAll'))
+  expect(onSelectPoint).toHaveBeenCalledWith('')
+}
+
+function expectStageVerification(node: unknown, setAllScenarios: unknown): void {
+  const verification = stageColumn(node, 'verification')
+  expect(textOf(verification)).toContain('stage.verification.candidate(sha=abcdef0123456789…)')
+  expect(textOf(verification)).toContain('全部场景通过')
+  expect(textOf(oneClass(verification, 'flb-banner'))).toBe('阻塞一')
+  expect(textOf(oneClass(verification, 'flb-stage-anomaly'))).toContain('wb.error')
+  const scenarios = matchingClass(verification, 'flb-verify-scenario')
+  expect(scenarios).toHaveLength(5)
+  expect(scenarios.map((item) => propText(oneClass(item, 'flb-chip'), 'data-tone'))).toEqual([
+    'success',
+    'error',
+    'idle',
+    'success',
+    'error',
+  ])
+  expect(textOf(scenarios[0])).toContain('通过')
+  expect(textOf(scenarios[1])).toContain('未通过')
+  expect(textOf(scenarios[2])).toContain('stage.scenario.undefined')
+  clickElement(buttonByText(verification, 'stage.verification.more(count=2)'))
+  expect(setAllScenarios).toHaveBeenCalledWith(true)
+  expect(textOf(verification)).toContain('stage.verification.history(count=1)')
+}
+
+function expectStageExpanded(
+  input: Pick<BoardProps, 'requirement' | 'tasks' | 'detail'>,
+  setAllScenarios: unknown,
+): void {
+  const { requirement, tasks, detail } = input
+  vi.spyOn(fakeReact, 'useState').mockReturnValue([true, setAllScenarios])
+  const expandedNode = StageBoard(
+    boardProps({
+      requirement,
+      tasks,
+      issues: [],
+      detail,
+      selectedPoint: '',
+    }),
+  )
+  expect(
+    matchingClass(stageColumn(expandedNode, 'verification'), 'flb-verify-scenario'),
+  ).toHaveLength(7)
+  expect(textOf(expandedNode)).not.toContain('stage.verification.more')
+  expect(textOf(stageColumn(expandedNode, 'development'))).not.toContain('stage.showAll')
+  expect(textOf(stageColumn(expandedNode, 'development'))).not.toContain('stage.issues')
+}
+
+function expectStageFooters(node: unknown, onStageActivity: unknown, onOpenQueue: unknown): void {
+  const productFooter = oneClass(stageColumn(node, 'product'), 'flb-stage-foot')
+  clickElement(buttonByText(productFooter, 'stage.execution'))
+  expect(onStageActivity).toHaveBeenCalledWith('product')
+  const developmentFooter = oneClass(stageColumn(node, 'development'), 'flb-stage-foot')
+  clickElement(buttonByText(developmentFooter, 'stage.issues(count=1)'))
+  expect(onOpenQueue).toHaveBeenCalledOnce()
+  const verificationFooter = oneClass(stageColumn(node, 'verification'), 'flb-stage-foot')
+  clickElement(buttonByText(verificationFooter, 'stage.execution'))
+  expect(onStageActivity).toHaveBeenCalledWith('verification')
+}
+
+function expectStageScroll(node: unknown): void {
+  const scrollIntoView = vi.fn()
+  const querySelector = vi.fn(() => ({ scrollIntoView }))
+  vi.stubGlobal('document', { querySelector })
+  clickElement(nthClass(node, 'flb-narrow-stage', 0))
+  expect(querySelector).toHaveBeenCalledWith('.flb-stagecol[data-stage="product"]')
+  expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+
+  vi.stubGlobal('document', { querySelector: () => ({}) })
+  expect(() => {
+    clickElement(nthClass(node, 'flb-narrow-stage', 1))
+  }).not.toThrow()
+
+  vi.unstubAllGlobals()
+  expect(() => {
+    clickElement(nthClass(node, 'flb-narrow-stage', 2))
+  }).not.toThrow()
+}
+
 describe('ops pane', () => {
   it('shows the request error before data arrives and the loading copy without one', () => {
     const failed = OpsPane(opsProps({ data: null, error: '网关超时' }))
@@ -239,201 +719,11 @@ describe('ops pane', () => {
   })
 
   it('renders stats, monitor metrics, event cards and the selected diagnosis', () => {
-    const onAction = vi.fn()
-    const onFilter = vi.fn()
-    const onSelect = vi.fn()
-    const awaitingDiagnosis = {
-      proposedAction: { actionId: 'restart', params: { target: 'db' } },
-      summary: '连接池占满',
-      facts: ['连接数高', '慢查询'],
-      hypotheses: [
-        {
-          title: '连接泄漏',
-          status: 'open',
-          reqId: 'ops-await',
-          clarifications: [],
-          statement: '连接泄漏',
-          confidence: 0.8,
-        },
-      ],
-    } satisfies OpsDiagnosisView
-    const awaiting = opsEvent({
-      eventId: 'ops-await',
-      state: 'awaiting_decision',
-      severity: 'critical',
-      title: '数据库延迟',
-      resourceLabel: 'db-main',
-      checkId: 'check-latency',
-      impact: '看板延迟',
-      humanInvolved: true,
-      diagnosis: awaitingDiagnosis,
-    })
-    const recovered = opsEvent({
-      eventId: 'ops-recovered',
-      state: 'recovered',
-      severity: 'major',
-      title: '磁盘已恢复',
-      resourceLabel: 'gateway',
-      checkId: 'check-disk',
-      diagnosis: { summary: '自动清理' },
-    })
-    const closed = opsEvent({
-      eventId: 'ops-closed',
-      state: 'closed',
-      severity: 'minor',
-      title: '历史事件',
-      resourceLabel: 'cache',
-      checkId: 'check-cache',
-      fixRequirementId: 'req-9',
-    })
-    const detail = {
-      phase: 'ready',
-      eventId: 'ops-await',
-      error: '',
-      data: {
-        diagnosis: awaitingDiagnosis,
-        resource: { label: 'db-main-primary' },
-        attempts: [
-          {
-            actionId: 'a1',
-            actionDefId: 'restart-db',
-            state: 'failed',
-            exitCode: 1,
-            detail: '执行超时',
-            evidencePath: '/evidence/a1',
-            authorizationSource: 'owner',
-          },
-          { actionId: 'a2', actionDefId: 'probe', state: 'queued' },
-        ],
-        observations: [
-          {
-            seq: 1,
-            at: '2026-12-01T09:30:00Z',
-            kind: 'latency',
-            summary: 'P99 上升',
-            evidencePath: '/evidence/o1',
-            title: '延迟观测',
-            status: 'open',
-            reqId: 'ops-await',
-            clarifications: [],
-          },
-          {
-            seq: 2,
-            at: '2026-12-01T09:40:00Z',
-            kind: 'budget',
-            summary: 'CPU 正常',
-            title: '预算观测',
-            status: 'open',
-            reqId: 'ops-await',
-            clarifications: [],
-          },
-        ],
-        event: { humanReason: '值班确认' },
-      },
-    }
-    const monitor = {
-      enabled: true,
-      status: 'healthy',
-      host: { cpuPercent: 92, memoryUsedPercent: 96, load1: 5.2 },
-      sources: { processes: 3, latency: 2, logs: 1, alerts: 1, checks: 4 },
-      heartbeat: { configured: true, at: '2026-12-01T09:50:00Z', ok: true },
-      issues: 2,
-      providers: ['prometheus', 'loki'],
-      summary: '全部正常',
-      lastScanAt: '2026-12-01T09:55:00Z',
-    }
-    const node = OpsPane(
-      opsProps({
-        data: {
-          summary: {
-            stats: { active: 2, awaitingDecision: 1, unresolved: 0 },
-            monitor,
-            alerts: { webhook: true },
-          },
-          events: [awaiting, recovered, closed],
-        },
-        selectedId: 'ops-await',
-        detail,
-        busy: { eventId: 'ops-await', message: '正在执行' },
-        onAction,
-        onFilter,
-        onSelect,
-      }),
-    )
-
-    expect(textOf(node)).toContain('运维监控')
-    expect(matchingClass(node, 'flb-ops-stat-value').map((item) => textOf(item))).toEqual([
-      '2',
-      '1',
-      '0',
-      '0',
-    ])
-
-    const monitorNode = oneClass(node, 'flb-ops-monitor')
-    expect(propText(monitorNode, 'data-status')).toBe('healthy')
-    expect(propText(oneClass(monitorNode, 'flb-chip'), 'data-tone')).toBe('success')
-    expect(textOf(monitorNode)).toContain('健康')
-    expect(textOf(monitorNode)).toContain('已开启')
-    expect(textOf(monitorNode)).toContain('ops.monitor.heartbeatOk')
-    expect(textOf(monitorNode)).toContain('processes=3')
-    expect(textOf(monitorNode)).toContain('ids=prometheus, loki')
-    expect(textOf(monitorNode)).toContain('ops.monitor.last')
-    expect(textOf(monitorNode)).toContain('全部正常')
-    expect(
-      matchingClass(node, 'flb-ops-metric').map((item) => propText(item, 'data-tone')),
-    ).toEqual(['error', 'error', 'warn', 'warn'])
-    expect(matchingClass(node, 'flb-ops-metric-value').map((item) => textOf(item))).toEqual([
-      '92%',
-      '96%',
-      '5.2',
-      '2',
-    ])
-
-    const cards = matchingClass(node, 'flb-ops-card')
-    expect(cards).toHaveLength(3)
-    expect(propText(nthItem(cards, 0), 'data-selected')).toBe('true')
-    expect(propText(nthItem(cards, 1), 'data-selected')).toBe('false')
-    expect(textOf(cards[0])).toContain('待决定')
-    expect(textOf(cards[1])).toContain('磁盘已恢复')
-
-    const detailPane = oneClass(node, 'flb-ops-detail-pane')
-    const kvValues = matchingClass(detailPane, 'flb-kv-value').map((item) => textOf(item))
-    expect(kvValues).toContain('db-main-primary')
-    expect(kvValues).toContain('check-latency')
-    expect(textOf(detailPane)).toContain('ops.impact')
-    expect(textOf(detailPane)).toContain('看板延迟')
-    expect(textOf(detailPane)).toContain('ops.proposed')
-    expect(textOf(detailPane)).toContain('restart')
-    expect(textOf(detailPane)).toContain('{"target":"db"}')
-    expect(textOf(detailPane)).toContain('连接数高')
-    expect(textOf(detailPane)).toContain('连接泄漏（0.8）')
-    expect(textOf(detailPane)).toContain('restart-db · 失败 · ops.exit 1')
-    expect(textOf(detailPane)).toContain('/evidence/a1')
-    expect(textOf(detailPane)).toContain('probe · queued')
-    expect(textOf(detailPane)).toContain('延迟')
-    expect(textOf(detailPane)).toContain('P99 上升')
-    expect(textOf(detailPane)).toContain('/evidence/o1')
-    expect(textOf(detailPane)).toContain('budget')
-    expect(textOf(detailPane)).toContain('正在执行')
-    expect(textOf(detailPane)).toContain('ops.humanNote：值班确认')
-
-    const actions = matchingClass(detailPane, 'flb-card-action')
-    expect(actions.map((item) => textOf(item))).toEqual(['ops.approve', 'ops.decline', 'ops.close'])
-    clickElement(nthItem(actions, 0))
-    expect(onAction).toHaveBeenCalledWith(awaiting, 'ops-decide', { decision: 'approve' })
-    clickElement(nthItem(actions, 1))
-    expect(onAction).toHaveBeenCalledWith(awaiting, 'ops-decide', { decision: 'decline' })
-    clickElement(nthItem(actions, 2))
-    expect(onAction).toHaveBeenCalledWith(awaiting, 'ops-close', {})
-
-    const filterBar = oneClass(node, 'flb-toolbar')
-    expect(propText(buttonByText(filterBar, 'ops.all'), 'aria-pressed')).toBe('true')
-    expect(propText(buttonByText(filterBar, 'ops.active'), 'aria-pressed')).toBe('false')
-    clickElement(buttonByText(filterBar, 'ops.active'))
-    expect(onFilter).toHaveBeenCalledWith('active')
-
-    clickElement(nthItem(cards, 1))
-    expect(onSelect).toHaveBeenCalledWith('ops-recovered')
+    const fixture = opsPaneFixture()
+    expect(textOf(fixture.node)).toContain('运维监控')
+    expectOpsSummary(fixture.node)
+    expectOpsCardsAndDetail(fixture.node, fixture.awaiting, fixture.onAction, fixture.onSelect)
+    expectOpsFilter(fixture.node, fixture.onFilter)
   })
 
   it('filters to active events and reports when the filter hides every event', () => {
@@ -765,230 +1055,19 @@ describe('stage board', () => {
   })
 
   it('renders product points, task progress, verification evidence and their callbacks', () => {
-    const onStageActivity = vi.fn()
-    const onSelectPoint = vi.fn()
-    const onOpenTask = vi.fn()
-    const onOpenQueue = vi.fn()
-    const requirement = {
-      reqId: 'req-1',
-      status: 'developing',
-      version: 2,
-      title: '运维看板',
-      planVersion: 1,
-    }
-    const planTasks = [
-      {
-        taskId: 't1',
-        reqId: 'req-1',
-        planVersion: 1,
-        state: 'delivered',
-        goal: '实现告警列表',
-        covers: ['BP-1'],
-        dependsOn: [],
-        files: [],
-      },
-      {
-        taskId: 't2',
-        reqId: 'req-1',
-        planVersion: 1,
-        state: 'running',
-        goal: '实现筛选',
-        dependsOn: [],
-        files: [],
-      },
-    ]
-    const boardTasks = [
-      {
-        taskId: 't1',
-        reqId: 'req-1',
-        planVersion: 1,
-        state: 'delivered',
-        goal: '实现告警列表',
-        dependsOn: [],
-        files: [],
-        run: { state: 'delivered' },
-      },
-      {
-        taskId: 't2',
-        reqId: 'req-1',
-        planVersion: 1,
-        state: 'running',
-        goal: '实现筛选',
-        dependsOn: [],
-        files: [],
-        failureReason: 'lint 失败',
-        run: { state: 'running' },
-      },
-    ]
-    const detail = {
-      phase: 'ready',
-      reqId: 'req-1',
-      error: '',
-      data: {
-        analysis: {
-          goal: '运维看板',
-          businessPoints: [
-            { id: 'BP-1', behavior: '展示告警' },
-            { id: 'BP-2', behavior: '支持筛选' },
-          ],
-          acceptanceItems: [
-            {
-              title: '验收一',
-              status: 'confirmed',
-              reqId: 'req-1',
-              clarifications: [],
-              pointIds: ['BP-1'],
-              then: '告警可见',
-            },
-            {
-              title: '验收二',
-              status: 'draft',
-              reqId: 'req-1',
-              clarifications: [],
-              pointIds: [],
-              then: '未关联验收',
-            },
-          ],
-        },
-        latestPlan: { planVersion: 1, tasks: planTasks },
-        progress: { total: 2, delivered: 1 },
-        analysisActivity: [{ attempt: 1, outcome: 'failed' }],
-        verificationActivity: [{ attemptNumber: 1, candidateSha256: 'previous-sha' }],
-        verification: {
-          candidateSha256: 'abcdef0123456789abcdef',
-          verifiedAt: '2026-12-01T12:00:00Z',
-          summary: '全部场景通过',
-          blocking: ['阻塞一'],
-          scenarios: [
-            { scenario: '场景一', status: 'pass' },
-            { scenario: '场景二', status: 'fail' },
-            { scenario: '场景三' },
-            { scenario: '场景四', status: 'pass' },
-            { scenario: '场景五', status: 'fail' },
-            { scenario: '场景六', status: 'pass' },
-            { scenario: '场景七', status: 'pass' },
-          ],
-        },
-      },
-    }
-    const setAllScenarios = vi.fn()
-    vi.spyOn(fakeReact, 'useState').mockReturnValue([false, setAllScenarios])
-    const node = StageBoard(
-      boardProps({
-        requirement,
-        tasks: boardTasks,
-        issues: [{ issueId: 'i1', reqId: 'req-1', title: '待修复问题', severity: 'major' }],
-        detail,
-        selectedPoint: 'BP-1',
-        onStageActivity,
-        onSelectPoint,
-        onOpenTask,
-        onOpenQueue,
-      }),
-    )
-
+    const fixture = stageBoardFixture()
+    const node = fixture.node
     expect(
       matchingClass(node, 'flb-narrow-stage').map((item) =>
         propText(oneClass(item, 'flb-chip'), 'data-tone'),
       ),
     ).toEqual(['success', 'brand', 'error'])
-
-    const product = stageColumn(node, 'product')
-    const points = matchingClass(product, 'flb-point')
-    expect(points).toHaveLength(2)
-    expect(propText(nthItem(points, 0), 'aria-pressed')).toBe('true')
-    expect(propText(nthItem(points, 1), 'aria-pressed')).toBe('false')
-    expect(textOf(points[0])).toContain('BP-1')
-    expect(textOf(points[0])).toContain('展示告警')
-    expect(textOf(points[0])).toContain('stage.acceptance：告警可见')
-    expect(textOf(points[0])).toContain('stage.covers(ids=t1)')
-    expect(textOf(points[1])).toContain('stage.noCovers')
-    expect(textOf(points[1])).not.toContain('stage.acceptance')
-    expect(textOf(oneClass(product, 'flb-stage-unlinked'))).toContain('未关联验收')
-    clickElement(nthItem(points, 1))
-    expect(onSelectPoint).toHaveBeenCalledWith('BP-2')
-    clickElement(nthItem(points, 0))
-    expect(onSelectPoint).toHaveBeenCalledWith('')
-
-    const development = stageColumn(node, 'development')
-    expect(textOf(development)).toContain('stage.deliveredCount(delivered=1,total=2)')
-    expect(progressWidth(development)).toBe('50%')
-    const rows = matchingClass(development, 'flb-stage-task')
-    expect(rows).toHaveLength(2)
-    expect(propText(nthItem(rows, 0), 'data-dim')).toBe('false')
-    expect(propText(nthItem(rows, 1), 'data-dim')).toBe('true')
-    expect(propText(oneClass(rows[0], 'flb-chip'), 'data-tone')).toBe('success')
-    expect(propText(oneClass(rows[1], 'flb-chip'), 'data-tone')).toBe('warn')
-    expect(textOf(rows[0])).toContain('task.delivered')
-    expect(textOf(rows[1])).toContain('运行中')
-    expect(textOf(rows[1])).toContain('lint 失败')
-    clickElement(buttonByText(rows[0], '实现告警列表'))
-    expect(onOpenTask).toHaveBeenCalledWith('t1', 'overview')
-    clickElement(buttonByText(rows[0], 'stage.execution'))
-    expect(onOpenTask).toHaveBeenCalledWith('t1', 'activity')
-    clickElement(buttonByText(development, 'stage.showAll'))
-    expect(onSelectPoint).toHaveBeenCalledWith('')
-
-    const verification = stageColumn(node, 'verification')
-    expect(textOf(verification)).toContain('stage.verification.candidate(sha=abcdef0123456789…)')
-    expect(textOf(verification)).toContain('全部场景通过')
-    expect(textOf(oneClass(verification, 'flb-banner'))).toBe('阻塞一')
-    expect(textOf(oneClass(verification, 'flb-stage-anomaly'))).toContain('wb.error')
-    const scenarios = matchingClass(verification, 'flb-verify-scenario')
-    expect(scenarios).toHaveLength(5)
-    expect(scenarios.map((item) => propText(oneClass(item, 'flb-chip'), 'data-tone'))).toEqual([
-      'success',
-      'error',
-      'idle',
-      'success',
-      'error',
-    ])
-    expect(textOf(scenarios[0])).toContain('通过')
-    expect(textOf(scenarios[1])).toContain('未通过')
-    expect(textOf(scenarios[2])).toContain('stage.scenario.undefined')
-    clickElement(buttonByText(verification, 'stage.verification.more(count=2)'))
-    expect(setAllScenarios).toHaveBeenCalledWith(true)
-    expect(textOf(verification)).toContain('stage.verification.history(count=1)')
-
-    vi.spyOn(fakeReact, 'useState').mockReturnValue([true, setAllScenarios])
-    const expandedNode = StageBoard(
-      boardProps({
-        requirement,
-        tasks: boardTasks,
-        issues: [],
-        detail,
-        selectedPoint: '',
-      }),
-    )
-    expect(
-      matchingClass(stageColumn(expandedNode, 'verification'), 'flb-verify-scenario'),
-    ).toHaveLength(7)
-    expect(textOf(expandedNode)).not.toContain('stage.verification.more')
-    expect(textOf(stageColumn(expandedNode, 'development'))).not.toContain('stage.showAll')
-    expect(textOf(stageColumn(expandedNode, 'development'))).not.toContain('stage.issues')
-
-    const productFooter = oneClass(stageColumn(node, 'product'), 'flb-stage-foot')
-    clickElement(buttonByText(productFooter, 'stage.execution'))
-    expect(onStageActivity).toHaveBeenCalledWith('product')
-    const developmentFooter = oneClass(stageColumn(node, 'development'), 'flb-stage-foot')
-    clickElement(buttonByText(developmentFooter, 'stage.issues(count=1)'))
-    expect(onOpenQueue).toHaveBeenCalledOnce()
-    const verificationFooter = oneClass(stageColumn(node, 'verification'), 'flb-stage-foot')
-    clickElement(buttonByText(verificationFooter, 'stage.execution'))
-    expect(onStageActivity).toHaveBeenCalledWith('verification')
-
-    const scrollIntoView = vi.fn()
-    const querySelector = vi.fn(() => ({ scrollIntoView }))
-    vi.stubGlobal('document', { querySelector })
-    clickElement(nthClass(node, 'flb-narrow-stage', 0))
-    expect(querySelector).toHaveBeenCalledWith('.flb-stagecol[data-stage="product"]')
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
-
-    vi.stubGlobal('document', { querySelector: () => ({}) })
-    expect(() => clickElement(nthClass(node, 'flb-narrow-stage', 1))).not.toThrow()
-
-    vi.unstubAllGlobals()
-    expect(() => clickElement(nthClass(node, 'flb-narrow-stage', 2))).not.toThrow()
+    expectStageProduct(node, fixture.onSelectPoint)
+    expectStageDevelopment(node, fixture.onOpenTask, fixture.onSelectPoint)
+    expectStageVerification(node, fixture.setAllScenarios)
+    expectStageExpanded(fixture.boardInput, fixture.setAllScenarios)
+    expectStageFooters(node, fixture.onStageActivity, fixture.onOpenQueue)
+    expectStageScroll(node)
   })
 
   it('keeps short candidate shas and reports the latest verification anomaly evidence', () => {

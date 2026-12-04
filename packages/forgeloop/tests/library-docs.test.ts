@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { loadLibrary, markdownFiles } from '../src/runtime/library-docs.js'
 import { LibraryError } from '../src/domain/library.js'
+import { requireValue } from './support/runtime.js'
 
 let root = ''
 
@@ -13,7 +14,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function write(relativePath: string, content: string): void {
@@ -46,7 +47,7 @@ describe('library document loading', () => {
     const library = loadLibrary(root)
     expect(library.warnings).toEqual([])
     expect(library.entries).toHaveLength(1)
-    const loaded = library.entries[0]!
+    const loaded = requireValue(library.entries[0])
     expect(loaded.entry.body).toBe('口径正文。')
     expect(loaded.bytes).toBe(Buffer.byteLength('口径正文。', 'utf8'))
     expect(loaded.sha256).toBe(sha256('口径正文。'))
@@ -63,7 +64,7 @@ describe('library document loading', () => {
       'docs/product/library/metrics.reliability.md',
       header({ ...base, ref: 'docs/product/metrics.md' }),
     )
-    const loaded = loadLibrary(root).entries[0]!
+    const loaded = requireValue(loadLibrary(root).entries[0])
     expect(loaded.entry.ref).toBe('docs/product/metrics.md')
     expect(loaded.sha256).toBe(sha256('# 指标\n\n口径。\n'))
   })
@@ -78,11 +79,11 @@ describe('library document loading', () => {
 
   it('fails closed on a missing reference or malformed header', () => {
     write('docs/product/library/a.md', header({ ...base, id: 'a', ref: 'docs/product/missing.md' }))
-    expect(() => loadLibrary(root)).toThrowError('引用条目')
+    expect(() => loadLibrary(root)).toThrow('引用条目')
 
     rmSync(join(root, 'docs/product/library/a.md'))
     write('docs/product/library/b.md', '<!-- library\n{not json}\n-->\n')
-    expect(() => loadLibrary(root)).toThrowError('不是合法 JSON')
+    expect(() => loadLibrary(root)).toThrow('不是合法 JSON')
   })
 
   it('fails on duplicate ids and keeps an absent directory empty', () => {
@@ -91,8 +92,8 @@ describe('library document loading', () => {
 
     write('docs/product/library/a.md', header({ ...base, id: 'dup' }, 'A'))
     write('docs/product/library/b.md', header({ ...base, id: 'dup' }, 'B'))
-    expect(() => loadLibrary(root)).toThrowError(LibraryError)
-    expect(() => loadLibrary(root)).toThrowError('id 重复')
+    expect(() => loadLibrary(root)).toThrow(LibraryError)
+    expect(() => loadLibrary(root)).toThrow('id 重复')
   })
 
   it('discovers nested markdown files in stable order', () => {
@@ -106,6 +107,6 @@ describe('library document loading', () => {
 
   it('fails closed when entry content exceeds the body cap', () => {
     write('docs/product/library/a.md', header({ ...base, id: 'a' }, 'x'.repeat(64 * 1024 + 1)))
-    expect(() => loadLibrary(root)).toThrowError('超过')
+    expect(() => loadLibrary(root)).toThrow('超过')
   })
 })

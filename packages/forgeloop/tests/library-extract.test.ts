@@ -9,6 +9,7 @@ import {
   redactSecrets,
   type RebuildMaterial,
 } from '../src/runtime/library-extract.js'
+import { asyncResult } from './support/runtime.js'
 
 function project(): string {
   return mkdtempSync(join(tmpdir(), 'forgeloop-extract-'))
@@ -28,15 +29,17 @@ function git(root: string, args: readonly string[], env: Record<string, string> 
   })
 }
 
-async function commit(root: string, date: string, message: string): Promise<void> {
-  await git(root, ['add', '-A'])
-  await git(root, ['commit', '-m', message], {
-    GIT_AUTHOR_DATE: date,
-    GIT_COMMITTER_DATE: date,
-    GIT_AUTHOR_NAME: 'Test',
-    GIT_AUTHOR_EMAIL: 'test@example.com',
-    GIT_COMMITTER_NAME: 'Test',
-    GIT_COMMITTER_EMAIL: 'test@example.com',
+function commit(root: string, date: string, message: string): Promise<void> {
+  return asyncResult(() => {
+    git(root, ['add', '-A'])
+    git(root, ['commit', '-m', message], {
+      GIT_AUTHOR_DATE: date,
+      GIT_COMMITTER_DATE: date,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    })
   })
 }
 
@@ -69,7 +72,7 @@ describe('multi-source extraction', () => {
     const root = project()
     write(root, 'docs/guide.md', '# 取消规则\n\n已发货订单可在签收前取消。\n')
     write(root, 'src/cancel.ts', 'export function cancel() {}\n')
-    await git(root, ['init'])
+    git(root, ['init'])
     await commit(root, '2026-11-01T10:00:00+0800', 'docs: 记录取消规则')
 
     const result = await collectRebuildMaterials(root)
@@ -161,7 +164,7 @@ describe('multi-source extraction', () => {
   it('reports a repository without commits as a git read failure', async () => {
     const root = project()
     write(root, 'docs/a.md', '# A\n')
-    await git(root, ['init'])
+    git(root, ['init'])
 
     const result = await collectRebuildMaterials(root)
     expect(result.counts.git).toBe(0)
@@ -185,7 +188,7 @@ describe('multi-source extraction', () => {
     const root = project()
     write(root, 'tests/a.test.ts', "it('一', () => {})\nit('二', () => {})\nit('三', () => {})\n")
     write(root, 'docs/a.md', '# A\n')
-    await git(root, ['init'])
+    git(root, ['init'])
     await commit(root, '2026-11-01T10:00:00+0800', 'first')
     write(root, 'docs/b.md', '# B\n')
     await commit(root, '2026-11-02T10:00:00+0800', 'second')

@@ -10,6 +10,8 @@ import { candidateIdentityOf, sha256OfText } from '../src/domain/delivery.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
 import type { ServiceRequestRecord } from '../src/records/rows.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -45,7 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submit(): string {
@@ -148,9 +150,9 @@ function deliver(reqId: string, taskId: string, planVersion = 1): void {
 
 /** 验收必须绑定当前候选的独立测试结论；这里写入可核对的通过证据。 */
 function verify(reqId: string, planVersion = 1): string {
-  const plan = runtime.repo.taskPlan(reqId, planVersion)!
+  const plan = requireValue(runtime.repo.taskPlan(reqId, planVersion))
   const artifacts = plan.tasks.map((task) =>
-    runtime.repo.taskArtifact(reqId, planVersion, task.taskId)!,
+    requireValue(runtime.repo.taskArtifact(reqId, planVersion, task.taskId)),
   )
   const candidateSha256 = candidateIdentityOf({
     planVersion,
@@ -270,24 +272,25 @@ describe('requirement lifecycle commands', () => {
     })
   })
 
-  it('cancels a requirement, dismisses pending work and refuses terminal ones', async () => {
-    const reqId = submit()
-    runtime.requestOperation({ reqId, action: 'analyze', by: 'owner', source: 'test' })
-    const cancelled = await runtime.cancel({ reqId, by: 'owner', reason: '方向变了' })
-    expect(cancelled.ok).toBe(true)
-    expect(runtime.repo.requestsFor(reqId).every((request) => request.state === 'dismissed')).toBe(
-      true,
-    )
-    expect(runtime.repo.cancellation(reqId)?.reason).toBe('方向变了')
-    expect(await runtime.cancel({ reqId, by: 'owner', reason: 'again' })).toMatchObject({
-      ok: false,
-      code: 'terminal',
-    })
-    expect(await runtime.cancel({ reqId: 'req-missing', by: 'owner', reason: 'x' })).toMatchObject({
-      ok: false,
-      code: 'not_found',
-    })
-  })
+  it('cancels a requirement, dismisses pending work and refuses terminal ones', () =>
+    asyncResult(() => {
+      const reqId = submit()
+      runtime.requestOperation({ reqId, action: 'analyze', by: 'owner', source: 'test' })
+      const cancelled = runtime.cancel({ reqId, by: 'owner', reason: '方向变了' })
+      expect(cancelled.ok).toBe(true)
+      expect(
+        runtime.repo.requestsFor(reqId).every((request) => request.state === 'dismissed'),
+      ).toBe(true)
+      expect(runtime.repo.cancellation(reqId)?.reason).toBe('方向变了')
+      expect(runtime.cancel({ reqId, by: 'owner', reason: 'again' })).toMatchObject({
+        ok: false,
+        code: 'terminal',
+      })
+      expect(runtime.cancel({ reqId: 'req-missing', by: 'owner', reason: 'x' })).toMatchObject({
+        ok: false,
+        code: 'not_found',
+      })
+    }))
 
   it('stops a requirement into blocked state and records the reason', () => {
     const reqId = submit()
@@ -474,7 +477,7 @@ describe('requirement view identity', () => {
     seedPlan(reqId)
     deliver(reqId, 't1')
     deliver(reqId, 't2')
-    const requirement = runtime.repo.getRequirement(reqId)!
+    const requirement = requireValue(runtime.repo.getRequirement(reqId))
     expect(runtime.requirementView(requirement)).toBeDefined()
   })
 })

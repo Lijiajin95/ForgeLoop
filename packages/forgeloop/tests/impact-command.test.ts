@@ -9,6 +9,8 @@ import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runne
 import type { PlannedTask, TaskPlan, TaskPlanApproval } from '../src/domain/task-plan.js'
 import type { TaskArtifact } from '../src/domain/work.js'
 import { INFERENCE_NOT_REQUESTED_NOTICE } from '../src/domain/impact-explain.js'
+import { requireValue, stringFieldOf } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 const T0 = '2026-10-22T00:00:00.000Z'
 const T1 = '2026-10-22T00:10:00.000Z'
@@ -146,6 +148,24 @@ interface RecordingRunner {
   readonly runner: AgentLike
 }
 
+function isImpactDataView(value: unknown): value is ImpactDataView {
+  return typeof value === 'object' && value !== null
+}
+
+function impactDataViewOf(value: unknown): ImpactDataView {
+  if (!isImpactDataView(value)) throw new Error('影响摘要数据不是对象')
+  return value
+}
+
+function isToolResultView(value: unknown): value is ToolResultView {
+  return typeof value === 'object' && value !== null
+}
+
+function toolResultViewOf(value: unknown): ToolResultView {
+  if (!isToolResultView(value)) throw new Error('工具结果不是对象')
+  return value
+}
+
 function recordingRunner(
   text = '分析 v1 已过期，建议优先重新分析；任务包 v1 可能需要返工。',
 ): RecordingRunner {
@@ -153,17 +173,19 @@ function recordingRunner(
   return {
     calls,
     runner: {
-      async run(request): Promise<AgentRunResult> {
-        calls.push(request)
-        return {
-          status: 'completed',
-          text,
-          sessionId: 'session-impact',
-          reason: '',
-          transcriptPath: request.transcriptPath,
-          durationMs: 1,
-          toolCalls: [],
-        }
+      run(request): Promise<AgentRunResult> {
+        return asyncResult(() => {
+          calls.push(request)
+          return {
+            status: 'completed',
+            text,
+            sessionId: 'session-impact',
+            reason: '',
+            transcriptPath: request.transcriptPath,
+            durationMs: 1,
+            toolCalls: [],
+          }
+        })
       },
     },
   }
@@ -202,7 +224,7 @@ async function impact(
   return {
     kind: outcome.ok ? 'success' : 'error',
     text: outcome.message,
-    data: outcome.data as ImpactDataView,
+    data: impactDataViewOf(outcome.data),
   }
 }
 
@@ -211,13 +233,13 @@ async function impactTool(args: Record<string, unknown>): Promise<ToolResultView
     (tool) => tool.name === 'forgeloop_impact',
   )
   expect(definition, 'forgeloop_impact must be registered').toBeDefined()
-  return (await definition!.execute(args, {})) as ToolResultView
+  return toolResultViewOf(await requireValue(definition).execute(args, {}))
 }
 
 function submitRequirement(): string {
   const submitted = runtime.submit({ text: '增加需求修订影响摘要', by: 'owner', source: 'test' })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 function reviseRequirement(reqId: string): void {
@@ -331,6 +353,80 @@ function recordRequest(reqId: string, requestId: string, state: 'done' | 'failed
   runtime.repo.resolveRequest(requestId, state, state, T1)
 }
 
+function expectStaleRevisionFacts(facts: ImpactFactsView, reqId: string): void {
+  expect(facts.kind).toBe('facts')
+  expect(facts.reqId).toBe(reqId)
+  expect(facts.latestRequirementVersion).toBe(2)
+  expect(facts.requirementVersions).toEqual([
+    {
+      version: 1,
+      createdAt: anyString(),
+      revisedBy: 'owner',
+      source: 'test',
+      latest: false,
+    },
+    {
+      version: 2,
+      createdAt: anyString(),
+      revisedBy: 'owner',
+      source: 'test-revise',
+      latest: true,
+    },
+  ])
+
+  expect(facts.analyses[0]).toMatchObject({
+    analysisVersion: 1,
+    requirementVersion: 1,
+    latest: true,
+    stale: true,
+  })
+  expect(facts.analyses[0]?.staleReasons.map((reason) => reason.code)).toContain(
+    'analysis_requirement_stale',
+  )
+
+  expect(facts.plans[0]).toMatchObject({
+    planVersion: 1,
+    requirementVersion: 1,
+    latest: true,
+    stale: true,
+  })
+  expect(facts.plans[0]?.tasks.map((item) => item.taskId)).toEqual(['a', 'b'])
+  expect(facts.plans[0]?.tasks[0]).toMatchObject({ taskId: 'a', delivered: true, stale: true })
+  expect(facts.plans[0]?.tasks[1]).toMatchObject({ taskId: 'b', delivered: false, pending: true })
+  expect(facts.plans[0]?.tasks[1]?.pendingReasons.map((reason) => reason.code)).toContain(
+    'task_not_delivered',
+  )
+
+  expect(facts.currentApproval).toMatchObject({
+    planVersion: 1,
+    requirementVersion: 1,
+    current: true,
+    stale: true,
+  })
+  expect(facts.currentApprovalPlanVersion).toBe(1)
+
+  expect(facts.deliveries).toHaveLength(1)
+  expect(facts.deliveries[0]).toMatchObject({ planVersion: 1, taskId: 'a', stale: true })
+  expect(facts.deliveries[0]?.material).toEqual({
+    candidateSha256: 'a'.repeat(64),
+    testEvidenceSha256: 'b'.repeat(64),
+    reviewSha256: 'c'.repeat(64),
+    baselineCommit: 'abc1234',
+    authorizationSource: `plan-approval:${reqId}:v1:owner`,
+    acceptance: 'a 可用',
+    recordedAt: T1,
+  })
+
+  expect(facts.requests[0]).toMatchObject({
+    requestId: 'rq-done',
+    requestState: 'done',
+    pending: false,
+  })
+  expect(facts.state).toBe('stale_pending')
+  expect(facts.stale).toBe(true)
+  expect(facts.pending).toBe(true)
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'forgeloop-impact-command-'))
   recorder = recordingRunner()
@@ -339,7 +435,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('forgeloop_impact: requirement revision is stale', () => {
@@ -363,77 +459,7 @@ describe('forgeloop_impact: requirement revision is stale', () => {
     expect(output.text).toContain('未请求推断')
     expect(output.text).toContain('未调用任何模型')
 
-    expect(facts.kind).toBe('facts')
-    expect(facts.reqId).toBe(reqId)
-    expect(facts.latestRequirementVersion).toBe(2)
-    expect(facts.requirementVersions).toEqual([
-      {
-        version: 1,
-        createdAt: anyString(),
-        revisedBy: 'owner',
-        source: 'test',
-        latest: false,
-      },
-      {
-        version: 2,
-        createdAt: anyString(),
-        revisedBy: 'owner',
-        source: 'test-revise',
-        latest: true,
-      },
-    ])
-
-    expect(facts.analyses[0]).toMatchObject({
-      analysisVersion: 1,
-      requirementVersion: 1,
-      latest: true,
-      stale: true,
-    })
-    expect(facts.analyses[0]?.staleReasons.map((reason) => reason.code)).toContain(
-      'analysis_requirement_stale',
-    )
-
-    expect(facts.plans[0]).toMatchObject({
-      planVersion: 1,
-      requirementVersion: 1,
-      latest: true,
-      stale: true,
-    })
-    expect(facts.plans[0]?.tasks.map((item) => item.taskId)).toEqual(['a', 'b'])
-    expect(facts.plans[0]?.tasks[0]).toMatchObject({ taskId: 'a', delivered: true, stale: true })
-    expect(facts.plans[0]?.tasks[1]).toMatchObject({ taskId: 'b', delivered: false, pending: true })
-    expect(facts.plans[0]?.tasks[1]?.pendingReasons.map((reason) => reason.code)).toContain(
-      'task_not_delivered',
-    )
-
-    expect(facts.currentApproval).toMatchObject({
-      planVersion: 1,
-      requirementVersion: 1,
-      current: true,
-      stale: true,
-    })
-    expect(facts.currentApprovalPlanVersion).toBe(1)
-
-    expect(facts.deliveries).toHaveLength(1)
-    expect(facts.deliveries[0]).toMatchObject({ planVersion: 1, taskId: 'a', stale: true })
-    expect(facts.deliveries[0]?.material).toEqual({
-      candidateSha256: 'a'.repeat(64),
-      testEvidenceSha256: 'b'.repeat(64),
-      reviewSha256: 'c'.repeat(64),
-      baselineCommit: 'abc1234',
-      authorizationSource: `plan-approval:${reqId}:v1:owner`,
-      acceptance: 'a 可用',
-      recordedAt: T1,
-    })
-
-    expect(facts.requests[0]).toMatchObject({
-      requestId: 'rq-done',
-      requestState: 'done',
-      pending: false,
-    })
-    expect(facts.state).toBe('stale_pending')
-    expect(facts.stale).toBe(true)
-    expect(facts.pending).toBe(true)
+    expectStaleRevisionFacts(facts, reqId)
     const tool = await impactTool({ req_id: reqId })
     expect(tool.ok, tool.text).toBe(true)
     expect(tool.data).toEqual(output.data)

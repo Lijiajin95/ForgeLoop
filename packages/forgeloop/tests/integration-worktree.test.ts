@@ -12,6 +12,7 @@ import {
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { exportCandidate, integrateCandidate } from '../src/runtime/integration.js'
+import { asyncResult } from './support/runtime.js'
 
 const dirs: string[] = []
 
@@ -25,15 +26,17 @@ function temp(prefix: string): string {
   return dir
 }
 
-async function repo(): Promise<string> {
-  const dir = temp('forgeloop-worktree-')
-  git(dir, ['init', '-q'])
-  git(dir, ['config', 'user.email', 'test@example.com'])
-  git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, 'README.md'), 'base\n')
-  git(dir, ['add', '-A'])
-  git(dir, ['commit', '-qm', 'base'])
-  return dir
+function repo(): Promise<string> {
+  return asyncResult(() => {
+    const dir = temp('forgeloop-worktree-')
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, 'README.md'), 'base\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 async function candidate(repoPath: string) {
@@ -62,7 +65,8 @@ async function candidate(repoPath: string) {
 }
 
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('controlled commit in the integration worktree', () => {

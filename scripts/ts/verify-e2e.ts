@@ -26,6 +26,7 @@ import { launch, terminate } from './platform.ts'
 import { createWorkspaceSession, ensureWorkspace, promptSession, readBoard } from './web-rpc.ts'
 
 import { requireVerificationContainer, verificationCandidate } from './verification-container.ts'
+import { parseJsonRecord, recordOf } from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -51,38 +52,42 @@ function log(message: string): void {
 }
 
 function requireCredential(): void {
-  if (!process.env['DEEPSEEK_API_KEY']?.trim()) {
+  if ((process.env['DEEPSEEK_API_KEY']?.trim() ?? '') === '') {
     throw new Error(
       '缺少 DEEPSEEK_API_KEY；真实 DSH + 真实模型 E2E 必须显式提供，不能跳过或伪造成功',
     )
   }
 }
 
+interface RunOptions {
+  readonly env: NodeJS.ProcessEnv
+  readonly timeout: number
+  readonly cwd?: string
+}
+
 function run(
   executable: string,
   args: readonly string[],
-  env: NodeJS.ProcessEnv,
-  timeout: number,
-  cwd = ROOT,
+  options: RunOptions,
 ): { code: number; stdout: string; stderr: string } {
   const command = launch(executable, args)
   const result = spawnSync(command.file, [...command.args], {
-    cwd,
-    env,
+    cwd: options.cwd ?? ROOT,
+    env: options.env,
     encoding: 'utf8',
-    timeout,
+    timeout: options.timeout,
     maxBuffer: 64 * 1024 * 1024,
     ...(command.spawnOptions ?? {}),
   })
   return {
     code: result.status ?? 1,
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? result.error?.message ?? '',
+    stdout: result.stdout || '',
+    stderr: result.stderr || (result.error?.message ?? ''),
   }
 }
 
 function dsh(args: readonly string[], env: NodeJS.ProcessEnv, timeout = 300_000) {
-  return run(DSH, args, env, timeout)
+  return run(DSH, args, { env, timeout })
 }
 
 function mustDsh(args: readonly string[], env: NodeJS.ProcessEnv, timeout = 300_000): void {
@@ -95,7 +100,7 @@ function mustDsh(args: readonly string[], env: NodeJS.ProcessEnv, timeout = 300_
 }
 
 function git(args: readonly string[], cwd: string): string {
-  const result = run('git', args, process.env, 60_000, cwd)
+  const result = run('git', args, { env: process.env, timeout: 60_000, cwd })
   if (result.code !== 0) {
     throw new Error(`git ${args.join(' ')} 失败：${(result.stderr || result.stdout).trim()}`)
   }
@@ -126,7 +131,9 @@ function freePort(): Promise<number> {
     server.listen(0, '127.0.0.1', () => {
       const address = server.address()
       const port = typeof address === 'object' && address ? address.port : 0
-      server.close(() => done(port))
+      server.close(() => {
+        done(port)
+      })
     })
   })
 }
@@ -134,17 +141,17 @@ function freePort(): Promise<number> {
 function waitForToken(child: ChildProcess, timeoutMs: number): Promise<string> {
   let buffer = ''
   return new Promise((done, fail) => {
-    const timer = setTimeout(
-      () => fail(new Error(`等待 web 启动超时；输出：${buffer.slice(-800)}`)),
-      timeoutMs,
-    )
+    const timer = setTimeout(() => {
+      fail(new Error(`等待 web 启动超时；输出：${buffer.slice(-800)}`))
+    }, timeoutMs)
     const onData = (chunk: Buffer): void => {
       buffer += chunk.toString('utf8')
       const match = /dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=\S+)/.exec(buffer)
-      if (!match?.[1]) return
+      const url = match?.[1]
+      if (url === undefined || url === '') return
       clearTimeout(timer)
       child.stdout?.off('data', onData)
-      done(match[1])
+      done(url)
     }
     child.stdout?.on('data', onData)
     child.once('exit', (code) => {
@@ -160,8 +167,8 @@ async function waitForRequirement(context: APIRequestContext, sessionId: string)
     const value = await readBoard(context, { endpoint: 'board', limit: 5, sessionId })
     const requirements = Array.isArray(value['requirements']) ? value['requirements'] : []
     const first: unknown = requirements[0]
-    const record =
-      typeof first === 'object' && first !== null ? (first as Record<string, unknown>) : {}
+    const record: Record<string, unknown> =
+      typeof first === 'object' && first !== null ? recordOf(first) : {}
     if (typeof record['reqId'] === 'string' && record['reqId']) return record['reqId']
     await new Promise((done) => setTimeout(done, 1000))
   }
@@ -194,7 +201,7 @@ function assertDelivered(detail: Record<string, unknown>): void {
   const commit = detail['commit']
   if (typeof commit !== 'object' || commit === null)
     throw new Error('需求已 committed 但没有受控提交记录')
-  const sha = (commit as Record<string, unknown>)['commitSha']
+  const sha = recordOf(commit)['commitSha']
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) {
     throw new Error(`受控提交摘要异常：${JSON.stringify(sha)}`)
   }
@@ -285,10 +292,11 @@ try {
   if (lstatSync(installed).isSymbolicLink()) {
     throw new Error(`profile ${profile} 使用链接安装，不能证明真实 tarball 安装`)
   }
-  const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')) as {
-    version?: unknown
-  }
-  const version = typeof manifest.version === 'string' ? manifest.version : '?'
+  const manifest = parseJsonRecord(
+    readFileSync(join(installed, 'package.json'), 'utf8'),
+    'package.json',
+  )
+  const version = typeof manifest['version'] === 'string' ? manifest['version'] : '?'
   log(`profile ${profile} 已从 tarball 安装 forgeloop-dsh@${version}`)
 
   const port = await freePort()

@@ -7,6 +7,7 @@ import {
   validateTaxonomy,
   type LibraryTaxonomy,
 } from '../src/domain/library-taxonomy.js'
+import { requireValue } from './support/runtime.js'
 
 function base(): LibraryTaxonomy {
   return {
@@ -26,30 +27,30 @@ function header(payload: unknown): string {
 
 describe('library taxonomy branch edges', () => {
   it('rejects alias conflicts, duplicate assignments and invalid ids', () => {
-    expect(() =>
+    expect(() => {
       validateTaxonomy({
         ...base(),
         nodes: [
           { id: 'orders', name: '订单', scope: '', parent: '', aliases: ['cancel'] },
           { id: 'cancel', name: '取消', scope: '', parent: '', aliases: [] },
         ],
-      }),
-    ).toThrow('别名与节点 id 冲突')
-    expect(() =>
+      })
+    }).toThrow('别名与节点 id 冲突')
+    expect(() => {
       validateTaxonomy({
         ...base(),
         nodes: [
           { id: 'a', name: 'A', scope: '', parent: '', aliases: ['same'] },
           { id: 'b', name: 'B', scope: '', parent: '', aliases: ['same'] },
         ],
-      }),
-    ).toThrow('被多个节点使用')
-    expect(() =>
+      })
+    }).toThrow('被多个节点使用')
+    expect(() => {
       validateTaxonomy({
         ...base(),
-        assignments: [...base().assignments, base().assignments[0]!],
-      }),
-    ).toThrow('多个主要归属')
+        assignments: [...base().assignments, requireValue(base().assignments[0])],
+      })
+    }).toThrow('多个主要归属')
     expect(() =>
       parseTaxonomy(header({ nodes: [{ id: 'Bad Id', name: 'x' }], assignments: [] })),
     ).toThrow('id 不合法')
@@ -108,7 +109,7 @@ describe('library taxonomy branch edges', () => {
     })
     expect(rendered).toContain('## 订单（orders）')
     expect(rendered).toContain('- 取消（orders.cancel）')
-    expect(rendered).toContain(`${TAXONOMY_HEADER}`)
+    expect(rendered).toContain(TAXONOMY_HEADER)
   })
 
   it('keeps sorting stable for merge and missing ids', () => {

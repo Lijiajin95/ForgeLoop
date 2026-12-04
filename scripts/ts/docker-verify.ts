@@ -22,6 +22,7 @@ import {
   requireVerificationContainer,
   VERIFICATION_TARGETS,
   verificationSettings,
+  type VerificationSettings,
   type VerificationTarget,
 } from './verification-container.ts'
 
@@ -36,14 +37,15 @@ function git(args: readonly string[]): string {
 
 function dockerFile(): string {
   const configured = process.env['FORGELOOP_DOCKER_CLI']?.trim()
-  if (configured) return configured
+  if (configured !== undefined && configured !== '') return configured
   const brewDocker = '/opt/homebrew/bin/docker'
   return process.platform === 'darwin' && existsSync(brewDocker) ? brewDocker : 'docker'
 }
 
 function dockerHost(file: string): string {
   if (process.platform === 'darwin') {
-    const profile = process.env['FORGELOOP_VERIFY_COLIMA_PROFILE']?.trim() || 'forgeloop-verify'
+    const configured = process.env['FORGELOOP_VERIFY_COLIMA_PROFILE']?.trim()
+    const profile = configured === undefined || configured === '' ? 'forgeloop-verify' : configured
     if (!/^[a-z][a-z0-9-]*$/.test(profile)) throw new Error('Colima profile 名称无效')
     const socket = join(homedir(), '.colima', profile, 'docker.sock')
     if (!existsSync(socket)) {
@@ -53,13 +55,13 @@ function dockerHost(file: string): string {
     }
     return `unix://${socket}`
   }
-  return (
-    process.env['DOCKER_HOST']?.trim() ||
-    execFileSync(file, ['context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'], {
-      cwd: ROOT,
-      encoding: 'utf8',
-    }).trim()
-  )
+  const configuredHost = process.env['DOCKER_HOST']?.trim()
+  if (configuredHost !== undefined && configuredHost !== '') return configuredHost
+  return execFileSync(
+    file,
+    ['context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'],
+    { cwd: ROOT, encoding: 'utf8' },
+  ).trim()
 }
 
 function dockerClient(config: string) {
@@ -103,7 +105,9 @@ function dockerClient(config: string) {
         ...(command.spawnOptions ?? {}),
       })
       child.once('error', fail)
-      child.once('close', (code) => done(code ?? 1))
+      child.once('close', (code) => {
+        done(code ?? 1)
+      })
     })
   }
 
@@ -141,14 +145,17 @@ function snapshot(directory: string): string {
   return createHash('sha256').update(index).digest('hex')
 }
 
-async function modelNetwork(
-  docker: Docker,
-  name: string,
-  proxy: string,
-  image: string,
-  hosts: readonly string[],
-  password: string,
-): Promise<void> {
+interface ModelNetworkRequest {
+  readonly docker: Docker
+  readonly name: string
+  readonly proxy: string
+  readonly image: string
+  readonly hosts: readonly string[]
+  readonly password: string
+}
+
+async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
+  const { docker, name, proxy, image, hosts, password } = request
   docker.sync(['network', 'create', '--internal', '--opt', `${GATEWAY_MODE}=isolated`, name])
   const isolation = docker.sync([
     'network',
@@ -223,19 +230,160 @@ function inside(target: VerificationTarget): number {
   }
 }
 
+interface VerificationIdentity {
+  readonly sourceSha256: string
+  readonly image: string
+  candidateSha256: string
+}
+
+function prepareDockerClient(pending: string): Docker {
+  const config = join(pending, 'docker-config')
+  mkdirSync(config)
+  writeFileSync(
+    join(config, 'config.json'),
+    JSON.stringify({
+      cliPluginsExtraDirs: [
+        '/opt/homebrew/lib/docker/cli-plugins',
+        '/usr/local/lib/docker/cli-plugins',
+      ],
+    }),
+  )
+  return dockerClient(config)
+}
+
+function createPendingInput(): string {
+  const stageRoot = join(ROOT, '.cache', 'docker-verification')
+  mkdirSync(stageRoot, { recursive: true })
+  return mkdtempSync(join(stageRoot, 'input-'))
+}
+
+interface AbortSetup {
+  readonly control: AbortController
+  readonly stop: () => void
+}
+
+function installAbortHandlers(): AbortSetup {
+  const control = new AbortController()
+  const stop = () => {
+    control.abort()
+  }
+  process.once('SIGINT', stop)
+  process.once('SIGTERM', stop)
+  return { control, stop }
+}
+
+interface ImageBuildRequest {
+  readonly docker: Docker
+  readonly context: string
+  readonly imageId: string
+  readonly signal: AbortSignal
+}
+
+async function buildVerificationImage(request: ImageBuildRequest): Promise<VerificationIdentity> {
+  const { docker, context, imageId, signal } = request
+  try {
+    const sourceSha256 = snapshot(context)
+    const npmRegistry = process.env['FORGELOOP_VERIFICATION_NPM_REGISTRY']?.trim() ?? ''
+    const aptMirror = process.env['FORGELOOP_VERIFICATION_APT_MIRROR']?.trim() ?? ''
+    const buildArgs = [
+      ...(npmRegistry === '' ? [] : ['--build-arg', `NPM_REGISTRY=${npmRegistry}`]),
+      ...(aptMirror === '' ? [] : ['--build-arg', `APT_MIRROR=${aptMirror}`]),
+    ]
+    const build = await docker.attached(
+      ['build', '--file', join(context, DOCKERFILE), '--iidfile', imageId, ...buildArgs, context],
+      signal,
+    )
+    if (build !== 0) throw new Error('验证镜像构建失败')
+    const image = readFileSync(imageId, 'utf8').trim()
+    if (!/^sha256:[0-9a-f]{64}$/.test(image)) throw new Error('验证镜像没有有效摘要')
+    return { sourceSha256, image, candidateSha256: '' }
+  } finally {
+    rmSync(context, { recursive: true, force: true })
+  }
+}
+
+interface VerificationInputsRequest {
+  readonly settings: VerificationSettings
+  readonly pending: string
+  readonly mountTargets: string[]
+  readonly env: Record<string, string>
+  readonly identity: VerificationIdentity
+}
+
+function stageVerificationInputs(request: VerificationInputsRequest): void {
+  const { settings, pending, mountTargets, env, identity } = request
+  const candidatePath = settings.candidate
+  if (candidatePath !== undefined && candidatePath !== '') {
+    const candidate = stageInput(candidatePath, pending, 'candidate.tgz')
+    mountTargets.push('--mount', fileMount(candidate, '/tmp/verification-candidate.tgz'))
+    env['FORGELOOP_CANDIDATE_TARBALL'] = '/tmp/verification-candidate.tgz'
+    identity.candidateSha256 = sha256(candidate)
+    env['FORGELOOP_CANDIDATE_SHA256'] = identity.candidateSha256
+  }
+  const patchPath = settings.modelPatch
+  if (patchPath !== undefined && patchPath !== '') {
+    const patch = stageInput(patchPath, pending, 'model.patch.yml')
+    mountTargets.push('--mount', fileMount(patch, '/tmp/verification-model.patch.yml'))
+    env['FORGELOOP_REAL_MODEL_PATCH'] = '/tmp/verification-model.patch.yml'
+  }
+}
+
+interface VerificationEvidenceRequest {
+  readonly report: string
+  readonly target: VerificationTarget
+  readonly run: string
+  readonly network: string
+  readonly identity: VerificationIdentity | null
+  readonly exitCode: number
+  readonly launched: boolean
+  readonly docker: Docker | undefined
+  readonly usesModel: boolean
+  readonly proxy: string
+}
+
+function recordVerificationEvidence(request: VerificationEvidenceRequest): void {
+  const { report, target, run, network, identity, exitCode, launched, docker, usesModel, proxy } =
+    request
+  mkdirSync(report, { recursive: true })
+  writeFileSync(
+    join(report, 'container.json'),
+    `${JSON.stringify({ target, run, network, identity, exitCode }, null, 2)}\n`,
+  )
+  if (launched && docker) docker.sync(['cp', `${run}:${REPORTS}/.`, report])
+  if (usesModel && docker) {
+    const proxyLog = docker.sync(['logs', proxy], {}, true)
+    if (proxyLog) writeFileSync(join(report, 'model-proxy.log'), proxyLog)
+  }
+  console.log(`[docker-verify] 验收证据 ${report}`)
+}
+
+interface VerificationReleaseRequest {
+  readonly docker: Docker | undefined
+  readonly run: string
+  readonly proxy: string
+  readonly network: string
+  readonly usesModel: boolean
+  readonly pending: string
+}
+
+function releaseVerification(request: VerificationReleaseRequest): void {
+  const { docker, run, proxy, network, usesModel, pending } = request
+  docker?.sync(['rm', '--force', run], {}, true)
+  if (usesModel) {
+    docker?.sync(['rm', '--force', proxy], {}, true)
+    docker?.sync(['network', 'rm', network], {}, true)
+  }
+  rmSync(pending, { recursive: true, force: true })
+}
+
 async function verify(target: VerificationTarget): Promise<number> {
   const settings = verificationSettings(target, process.env)
   const run = `forgeloop-verify-${randomUUID()}`
   const proxy = `${run}-model`
   const usesModel = settings.modelHosts.length > 0
   const network = usesModel ? run : 'none'
-  const stageRoot = join(ROOT, '.cache', 'docker-verification')
-  mkdirSync(stageRoot, { recursive: true })
-  const pending = mkdtempSync(join(stageRoot, 'input-'))
-  const control = new AbortController()
-  const stop = () => control.abort()
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
+  const pending = createPendingInput()
+  const { control, stop } = installAbortHandlers()
   let docker: Docker | undefined
   let launched = false
   let exitCode = 1
@@ -245,62 +393,33 @@ async function verify(target: VerificationTarget): Promise<number> {
     'docker-verification',
     run,
   )
-  let identity: { sourceSha256: string; image: string; candidateSha256: string } | null = null
+  let identity: VerificationIdentity | null = null
   try {
-    const config = join(pending, 'docker-config')
-    mkdirSync(config)
-    writeFileSync(
-      join(config, 'config.json'),
-      JSON.stringify({
-        cliPluginsExtraDirs: [
-          '/opt/homebrew/lib/docker/cli-plugins',
-          '/usr/local/lib/docker/cli-plugins',
-        ],
-      }),
-    )
-    docker = dockerClient(config)
+    docker = prepareDockerClient(pending)
     if (docker.sync(['info', '--format', '{{.OSType}}']) !== 'linux') {
       throw new Error('ForgeLoop 验证镜像需要 Linux Docker 引擎')
     }
-    const context = join(tmpdir(), run)
-    try {
-      const sourceSha256 = snapshot(context)
-      const imageId = join(pending, 'image-id')
-      const npmRegistry = process.env['FORGELOOP_VERIFICATION_NPM_REGISTRY']?.trim()
-      const aptMirror = process.env['FORGELOOP_VERIFICATION_APT_MIRROR']?.trim()
-      const buildArgs = [
-        ...(npmRegistry ? ['--build-arg', `NPM_REGISTRY=${npmRegistry}`] : []),
-        ...(aptMirror ? ['--build-arg', `APT_MIRROR=${aptMirror}`] : []),
-      ]
-      const build = await docker.attached(
-        ['build', '--file', join(context, DOCKERFILE), '--iidfile', imageId, ...buildArgs, context],
-        control.signal,
-      )
-      if (build !== 0) throw new Error('验证镜像构建失败')
-      const image = readFileSync(imageId, 'utf8').trim()
-      if (!/^sha256:[0-9a-f]{64}$/.test(image)) throw new Error('验证镜像没有有效摘要')
-      identity = { sourceSha256, image, candidateSha256: '' }
-    } finally {
-      rmSync(context, { recursive: true, force: true })
-    }
+    const built = await buildVerificationImage({
+      docker,
+      context: join(tmpdir(), run),
+      imageId: join(pending, 'image-id'),
+      signal: control.signal,
+    })
+    identity = built
 
     const env = { ...settings.env }
-    const mounts: string[] = []
-    if (settings.candidate) {
-      const candidate = stageInput(settings.candidate, pending, 'candidate.tgz')
-      mounts.push('--mount', fileMount(candidate, '/tmp/verification-candidate.tgz'))
-      env['FORGELOOP_CANDIDATE_TARBALL'] = '/tmp/verification-candidate.tgz'
-      identity.candidateSha256 = sha256(candidate)
-      env['FORGELOOP_CANDIDATE_SHA256'] = identity.candidateSha256
-    }
-    if (settings.modelPatch) {
-      const patch = stageInput(settings.modelPatch, pending, 'model.patch.yml')
-      mounts.push('--mount', fileMount(patch, '/tmp/verification-model.patch.yml'))
-      env['FORGELOOP_REAL_MODEL_PATCH'] = '/tmp/verification-model.patch.yml'
-    }
+    const mountTargets: string[] = []
+    stageVerificationInputs({ settings, pending, mountTargets, env, identity: built })
     if (usesModel) {
       const password = randomUUID()
-      await modelNetwork(docker, network, proxy, identity.image, settings.modelHosts, password)
+      await modelNetwork({
+        docker,
+        name: network,
+        proxy,
+        image: built.image,
+        hosts: settings.modelHosts,
+        password,
+      })
       env['HTTPS_PROXY'] = `http://forge:${password}@${proxy}:8123`
       env['HTTP_PROXY'] = env['HTTPS_PROXY']
       env['NO_PROXY'] = 'localhost,127.0.0.1,::1'
@@ -319,9 +438,9 @@ async function verify(target: VerificationTarget): Promise<number> {
         'ALL',
         '--security-opt',
         'no-new-privileges',
-        ...mounts,
+        ...mountTargets,
         ...Object.keys(env).flatMap((key) => ['--env', key]),
-        identity.image,
+        built.image,
         target,
       ],
       env,
@@ -334,24 +453,20 @@ async function verify(target: VerificationTarget): Promise<number> {
     return exitCode
   } finally {
     try {
-      mkdirSync(report, { recursive: true })
-      writeFileSync(
-        join(report, 'container.json'),
-        `${JSON.stringify({ target, run, network, identity, exitCode }, null, 2)}\n`,
-      )
-      if (launched && docker) docker.sync(['cp', `${run}:${REPORTS}/.`, report])
-      if (usesModel && docker) {
-        const proxyLog = docker.sync(['logs', proxy], {}, true)
-        if (proxyLog) writeFileSync(join(report, 'model-proxy.log'), proxyLog)
-      }
-      console.log(`[docker-verify] 验收证据 ${report}`)
+      recordVerificationEvidence({
+        report,
+        target,
+        run,
+        network,
+        identity,
+        exitCode,
+        launched,
+        docker,
+        usesModel,
+        proxy,
+      })
     } finally {
-      docker?.sync(['rm', '--force', run], {}, true)
-      if (usesModel) {
-        docker?.sync(['rm', '--force', proxy], {}, true)
-        docker?.sync(['network', 'rm', network], {}, true)
-      }
-      rmSync(pending, { recursive: true, force: true })
+      releaseVerification({ docker, run, proxy, network, usesModel, pending })
       process.removeListener('SIGINT', stop)
       process.removeListener('SIGTERM', stop)
     }
@@ -361,7 +476,7 @@ async function verify(target: VerificationTarget): Promise<number> {
 const [mode, name] = process.argv.slice(2)
 const target = mode === '--inside' ? name : mode
 try {
-  if (!target || !isVerificationTarget(target)) {
+  if (target === undefined || target === '' || !isVerificationTarget(target)) {
     throw new Error(
       `用法：node scripts/ts/docker-verify.ts <${Object.keys(VERIFICATION_TARGETS).join('|')}>`,
     )

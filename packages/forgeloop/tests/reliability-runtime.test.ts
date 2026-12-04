@@ -8,6 +8,7 @@ import { Repository } from '../src/records/repository.js'
 import { ReliabilityDashboard, reliabilityReport } from '../src/runtime/reliability.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import { resolveConfig } from '../src/config.js'
+import { asyncResult } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 const NOW = new Date('2026-11-03T10:00:00.000Z')
@@ -22,7 +23,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function plan(reqId: string): TaskPlan {
@@ -158,7 +159,7 @@ function dashboard(options: { snapshot?: unknown; head?: string | null } = {}) {
     project: PROJECT,
     projectPath: dir,
     now: () => NOW,
-    currentHead: async () => (options.head === undefined ? 'abc123' : options.head),
+    currentHead: () => asyncResult(() => (options.head === undefined ? 'abc123' : options.head)),
   })
 }
 
@@ -323,7 +324,7 @@ describe('reliability dashboard', () => {
       project: PROJECT,
       projectPath: dir,
       now: () => NOW,
-      currentHead: async () => 'abc123',
+      currentHead: () => asyncResult(() => 'abc123'),
     })
     const report = await instance.report('30d')
     expect(report.snapshot.availability).toBe('invalid')

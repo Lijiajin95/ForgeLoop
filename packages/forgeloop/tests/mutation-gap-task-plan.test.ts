@@ -53,60 +53,80 @@ describe('task plan limits and files', () => {
   })
 
   it('rejects absolute, empty-segment and parent-escaping files', () => {
-    expect(() => validateFiles([])).toThrow('任务的准许修改文件清单不能为空')
-    expect(() => validateFiles(['/etc/passwd'])).toThrow(
-      '文件清单必须是项目内相对路径: /etc/passwd',
-    )
-    expect(() => validateFiles(['\\windows'])).toThrow('文件清单必须是项目内相对路径: \\windows')
-    expect(() => validateFiles(['a/../b'])).toThrow('文件清单不得越出项目根: a/../b')
-    expect(() => validateFiles(['a//b'])).not.toThrow()
-    expect(() => validateFiles(['packages/forgeloop/src/a.ts'])).not.toThrow()
+    expect(() => {
+      validateFiles([])
+    }).toThrow('任务的准许修改文件清单不能为空')
+    expect(() => {
+      validateFiles(['/etc/passwd'])
+    }).toThrow('文件清单必须是项目内相对路径: /etc/passwd')
+    expect(() => {
+      validateFiles(['\\windows'])
+    }).toThrow('文件清单必须是项目内相对路径: \\windows')
+    expect(() => {
+      validateFiles(['a/../b'])
+    }).toThrow('文件清单不得越出项目根: a/../b')
+    expect(() => {
+      validateFiles(['a//b'])
+    }).not.toThrow()
+    expect(() => {
+      validateFiles(['packages/forgeloop/src/a.ts'])
+    }).not.toThrow()
   })
 })
 
 describe('task validation', () => {
   it('requires identity, goal, acceptance and non-empty commands', () => {
-    expect(() => validateTask(task({ taskId: ' ' }))).toThrow('任务包字段 task_id 必须是非空字符串')
-    expect(() => validateTask(task({ goal: '' }))).toThrow('任务包字段 goal 必须是非空字符串')
-    expect(() => validateTask(task({ acceptance: '  ' }))).toThrow(
-      '任务包字段 acceptance 必须是非空字符串',
-    )
-    expect(() => validateTask(task({ testCommand: [] }))).toThrow(
-      '任务必须给出可执行的正式测试命令',
-    )
-    expect(() => validateTask(task({ testCommand: ['npm', ' '] }))).toThrow(
-      '任务包字段 test_command 必须是非空字符串',
-    )
-    expect(() =>
-      validateTask(task({ limits: { limitSeconds: -1, maxFailureRounds: -1 } })),
-    ).not.toThrow()
+    expect(() => {
+      validateTask(task({ taskId: ' ' }))
+    }).toThrow('任务包字段 task_id 必须是非空字符串')
+    expect(() => {
+      validateTask(task({ goal: '' }))
+    }).toThrow('任务包字段 goal 必须是非空字符串')
+    expect(() => {
+      validateTask(task({ acceptance: '  ' }))
+    }).toThrow('任务包字段 acceptance 必须是非空字符串')
+    expect(() => {
+      validateTask(task({ testCommand: [] }))
+    }).toThrow('任务必须给出可执行的正式测试命令')
+    expect(() => {
+      validateTask(task({ testCommand: ['npm', ' '] }))
+    }).toThrow('任务包字段 test_command 必须是非空字符串')
+    expect(() => {
+      validateTask(task({ limits: { limitSeconds: -1, maxFailureRounds: -1 } }))
+    }).not.toThrow()
   })
 
   it('requires files for every task; verification task type is removed', () => {
-    expect(() => validateTask(task({ files: [] }))).toThrow('任务的准许修改文件清单不能为空')
+    expect(() => {
+      validateTask(task({ files: [] }))
+    }).toThrow('任务的准许修改文件清单不能为空')
   })
 
   it('rejects self dependencies, duplicates and blank dependencies', () => {
-    expect(() => validateTask(task({ dependsOn: ['t1'] }))).toThrow('任务不能依赖自身: t1')
-    expect(() => validateTask(task({ files: ['a', 'a'] }))).toThrow(
-      '任务的准许修改文件清单不能包含重复项',
-    )
-    expect(() => validateTask(task({ dependsOn: ['t2', 't2'] }))).toThrow('任务依赖不能包含重复项')
-    expect(() => validateTask(task({ dependsOn: [' '] }))).toThrow(
-      '任务包字段 depends_on 必须是非空字符串',
-    )
+    expect(() => {
+      validateTask(task({ dependsOn: ['t1'] }))
+    }).toThrow('任务不能依赖自身: t1')
+    expect(() => {
+      validateTask(task({ files: ['a', 'a'] }))
+    }).toThrow('任务的准许修改文件清单不能包含重复项')
+    expect(() => {
+      validateTask(task({ dependsOn: ['t2', 't2'] }))
+    }).toThrow('任务依赖不能包含重复项')
+    expect(() => {
+      validateTask(task({ dependsOn: [' '] }))
+    }).toThrow('任务包字段 depends_on 必须是非空字符串')
   })
 
   it('validates execution and failure limits', () => {
     for (const limitSeconds of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(() => validateTask(task({ limits: { limitSeconds, maxFailureRounds: 2 } }))).toThrow(
-        '任务执行限额必须为 -1 或正数（-1 表示不限）',
-      )
+      expect(() => {
+        validateTask(task({ limits: { limitSeconds, maxFailureRounds: 2 } }))
+      }).toThrow('任务执行限额必须为 -1 或正数（-1 表示不限）')
     }
     for (const maxFailureRounds of [0, -2, 1.5]) {
-      expect(() => validateTask(task({ limits: { limitSeconds: 60, maxFailureRounds } }))).toThrow(
-        '任务失败轮次上限必须为 -1 或正整数（-1 表示不限）',
-      )
+      expect(() => {
+        validateTask(task({ limits: { limitSeconds: 60, maxFailureRounds } }))
+      }).toThrow('任务失败轮次上限必须为 -1 或正整数（-1 表示不限）')
     }
   })
 })
@@ -129,37 +149,47 @@ describe('plan validation and ordering', () => {
   })
 
   it('validates plan identity, technical solution, versions, ids and dependencies', () => {
-    expect(() => validateTaskPlan(plan({ taskPlanId: ' ' }))).toThrow(
-      '任务包字段 task_plan_id 必须是非空字符串',
-    )
-    expect(() =>
-      validateTaskPlan(plan({ technicalSolution: { summary: '', approach: ['a'], risks: [] } })),
-    ).toThrow('任务包字段 technical_solution.summary 必须是非空字符串')
-    expect(() =>
-      validateTaskPlan(plan({ technicalSolution: { summary: 's', approach: [], risks: [] } })),
-    ).toThrow('任务包字段 technical_solution.approach 不能为空')
-    expect(() =>
+    expect(() => {
+      validateTaskPlan(plan({ taskPlanId: ' ' }))
+    }).toThrow('任务包字段 task_plan_id 必须是非空字符串')
+    expect(() => {
+      validateTaskPlan(plan({ technicalSolution: { summary: '', approach: ['a'], risks: [] } }))
+    }).toThrow('任务包字段 technical_solution.summary 必须是非空字符串')
+    expect(() => {
+      validateTaskPlan(plan({ technicalSolution: { summary: 's', approach: [], risks: [] } }))
+    }).toThrow('任务包字段 technical_solution.approach 不能为空')
+    expect(() => {
       validateTaskPlan(
         plan({ technicalSolution: { summary: 's', approach: ['a', 'a'], risks: [] } }),
-      ),
-    ).toThrow('任务包字段 technical_solution.approach 不能包含重复项')
-    expect(() => validateTaskPlan(plan({ planVersion: 0 }))).toThrow('任务包版本号必须从 1 开始')
-    expect(() => validateTaskPlan(plan({ requirementVersion: 0 }))).toThrow(
-      '任务包必须绑定一个需求版本',
-    )
-    expect(() => validateTaskPlan(plan({ tasks: [] }))).toThrow('任务包至少要有一个任务')
-    expect(() => validateTaskPlan(plan({ tasks: [task(), task()] }))).toThrow(
-      '同一任务包内 task_id 必须唯一',
-    )
-    expect(() => validateTaskPlan(plan({ tasks: [task({ dependsOn: ['missing'] })] }))).toThrow(
-      '任务 t1 依赖不存在的任务: missing',
-    )
-    expect(() => validateTaskPlan(plan())).not.toThrow()
+      )
+    }).toThrow('任务包字段 technical_solution.approach 不能包含重复项')
+    expect(() => {
+      validateTaskPlan(plan({ planVersion: 0 }))
+    }).toThrow('任务包版本号必须从 1 开始')
+    expect(() => {
+      validateTaskPlan(plan({ requirementVersion: 0 }))
+    }).toThrow('任务包必须绑定一个需求版本')
+    expect(() => {
+      validateTaskPlan(plan({ tasks: [] }))
+    }).toThrow('任务包至少要有一个任务')
+    expect(() => {
+      validateTaskPlan(plan({ tasks: [task(), task()] }))
+    }).toThrow('同一任务包内 task_id 必须唯一')
+    expect(() => {
+      validateTaskPlan(plan({ tasks: [task({ dependsOn: ['missing'] })] }))
+    }).toThrow('任务 t1 依赖不存在的任务: missing')
+    expect(() => {
+      validateTaskPlan(plan())
+    }).not.toThrow()
   })
 
   it('accepts a single task and tasks without dependencies', () => {
-    expect(() => validateTaskPlan(plan({ tasks: [task()] }))).not.toThrow()
-    expect(() => validateTaskPlan(plan({ tasks: [task(), task({ taskId: 't2' })] }))).not.toThrow()
+    expect(() => {
+      validateTaskPlan(plan({ tasks: [task()] }))
+    }).not.toThrow()
+    expect(() => {
+      validateTaskPlan(plan({ tasks: [task(), task({ taskId: 't2' })] }))
+    }).not.toThrow()
   })
 })
 

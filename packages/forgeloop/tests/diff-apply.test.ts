@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { applyDiffFile } from '../src/runtime/diff-apply.js'
+import { asyncResult } from './support/runtime.js'
 
 let dir = ''
 
@@ -11,20 +12,24 @@ function git(args: string[]): string {
   return execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
 }
 
-async function commit(message: string): Promise<void> {
-  await git(['add', '-A'])
-  await git(['commit', '-qm', message])
+function commit(message: string): Promise<void> {
+  return asyncResult(() => {
+    git(['add', '-A'])
+    git(['commit', '-qm', message])
+  })
 }
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'forgeloop-diff-apply-'))
-  await git(['init', '-q'])
-  await git(['config', 'user.email', 'test@example.com'])
-  await git(['config', 'user.name', 'Test'])
-})
+beforeEach(() =>
+  asyncResult(() => {
+    dir = mkdtempSync(join(tmpdir(), 'forgeloop-diff-apply-'))
+    git(['init', '-q'])
+    git(['config', 'user.email', 'test@example.com'])
+    git(['config', 'user.name', 'Test'])
+  }),
+)
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('idempotent upstream diff application', () => {
@@ -33,8 +38,8 @@ describe('idempotent upstream diff application', () => {
     await commit('base')
     writeFileSync(join(dir, 'a.txt'), 'two\n')
     const patchPath = join(dir, 'change.patch')
-    writeFileSync(patchPath, `${await git(['diff'])}\n`)
-    await git(['checkout', '--', 'a.txt'])
+    writeFileSync(patchPath, `${git(['diff'])}\n`)
+    git(['checkout', '--', 'a.txt'])
 
     expect(await applyDiffFile(dir, patchPath, 'a', '1')).toMatchObject({ ok: true })
     expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('two\n')
@@ -49,9 +54,9 @@ describe('idempotent upstream diff application', () => {
     writeFileSync(join(dir, 'base.txt'), 'base\n')
     await commit('base')
     writeFileSync(join(dir, 'new.txt'), 'new\n')
-    await git(['add', '-N', 'new.txt'])
+    git(['add', '-N', 'new.txt'])
     const patchPath = join(dir, 'new.patch')
-    writeFileSync(patchPath, `${await git(['diff'])}\n`)
+    writeFileSync(patchPath, `${git(['diff'])}\n`)
     rmSync(join(dir, 'new.txt'))
 
     expect(await applyDiffFile(dir, patchPath, 'n', '1')).toMatchObject({ ok: true })
@@ -65,7 +70,7 @@ describe('idempotent upstream diff application', () => {
     await commit('base')
     writeFileSync(join(dir, 'a.txt'), 'two\n')
     const patchPath = join(dir, 'conflict.patch')
-    writeFileSync(patchPath, `${await git(['diff'])}\n`)
+    writeFileSync(patchPath, `${git(['diff'])}\n`)
     writeFileSync(join(dir, 'a.txt'), 'conflict\n')
 
     const result = await applyDiffFile(dir, patchPath, 'c', '1')

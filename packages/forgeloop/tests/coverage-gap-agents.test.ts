@@ -29,6 +29,8 @@ import {
 import { buildTaskFailureAdvice, type TaskFailureInput } from '../src/domain/failure-advice.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 补齐四类行为：测试方案提示词与重试、业务终审覆盖校验、研发指标事实计算、失败建议归因。
@@ -69,7 +71,7 @@ function simpleAnalysis(
   overrides: Partial<RequirementAnalysis> = {},
   absentLists: readonly OptionalAnalysisList[] = [],
 ): RequirementAnalysis {
-  const analysis: RequirementAnalysis = {
+  const analysis: { -readonly [K in keyof RequirementAnalysis]: RequirementAnalysis[K] } = {
     analysisVersion: 1,
     requirementVersion: 1,
     goal: '按需求说明验证研发产物',
@@ -82,7 +84,19 @@ function simpleAnalysis(
     createdAt: '2026-12-01T00:01:00.000Z',
     ...overrides,
   }
-  for (const list of absentLists) delete analysis[list]
+  for (const list of absentLists) {
+    switch (list) {
+      case 'businessRules':
+        delete analysis.businessRules
+        break
+      case 'exceptions':
+        delete analysis.exceptions
+        break
+      case 'nonGoals':
+        delete analysis.nonGoals
+        break
+    }
+  }
   return analysis
 }
 
@@ -259,11 +273,13 @@ function sessionHarness(
     turns,
     session: {
       sessionId: 'session-cov-agents',
-      async send(turn: VerificationSessionTurn): Promise<VerificationSessionResult> {
-        turns.push(turn)
-        const text = texts[call] ?? texts[texts.length - 1] ?? ''
-        call += 1
-        return { status: options.status ?? 'completed', text, reason: '模型未完成' }
+      send(turn: VerificationSessionTurn): Promise<VerificationSessionResult> {
+        return asyncResult(() => {
+          turns.push(turn)
+          const text = texts[call] ?? texts[texts.length - 1] ?? ''
+          call += 1
+          return { status: options.status ?? 'completed', text, reason: '模型未完成' }
+        })
       },
     },
   }
@@ -279,7 +295,8 @@ function projectWithManifest(manifest: string | null): string {
 }
 
 afterAll(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+  for (const dir of tempDirs)
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('verification plan prompt structure', () => {
@@ -376,10 +393,10 @@ describe('verification agent plan attempts', () => {
     expect(plan.scenarios[0]).toMatchObject({ scenario: SCENARIO, acceptanceCriterion: CRITERION })
     expect(agent.sessionId).toBe('session-cov-agents')
     expect(turns).toHaveLength(1)
-    expect(turns[0]!.signal).toBe(controller.signal)
-    expect(turns[0]!.transcriptPath).toBe('/tmp/cov-agents/plan.jsonl')
-    expect(turns[0]!.timeoutMs).toBe(5_000)
-    expect(turns[0]!.prompt).toContain(SCENARIO)
+    expect(requireValue(turns[0]).signal).toBe(controller.signal)
+    expect(requireValue(turns[0]).transcriptPath).toBe('/tmp/cov-agents/plan.jsonl')
+    expect(requireValue(turns[0]).timeoutMs).toBe(5_000)
+    expect(requireValue(turns[0]).prompt).toContain(SCENARIO)
   })
 
   it('omits the signal when the caller does not provide one', async () => {
@@ -391,7 +408,7 @@ describe('verification agent plan attempts', () => {
       plan: taskPlanFixture(),
       transcriptPath: '/tmp/cov-agents/plan.jsonl',
     })
-    expect(turns[0]!.signal).toBeUndefined()
+    expect(requireValue(turns[0]).signal).toBeUndefined()
   })
 
   it('feeds missing scenarios and criteria back for verbatim repair', async () => {
@@ -416,11 +433,11 @@ describe('verification agent plan attempts', () => {
 
     expect(plan.scenarios).toHaveLength(2)
     expect(turns).toHaveLength(2)
-    expect(turns[1]!.prompt).toContain(`验证计划缺少业务场景：${SCENARIO_2}`)
-    expect(turns[1]!.prompt).toContain(`验证计划缺少验收标准：${CRITERION_2}`)
-    expect(turns[1]!.prompt).toContain('复制到 `scenario` 字段')
-    expect(turns[1]!.prompt).toContain('复制到 `acceptance_criterion` 字段')
-    expect(turns[1]!.transcriptPath).toBe('/tmp/cov-agents/plan-a2.jsonl')
+    expect(requireValue(turns[1]).prompt).toContain(`验证计划缺少业务场景：${SCENARIO_2}`)
+    expect(requireValue(turns[1]).prompt).toContain(`验证计划缺少验收标准：${CRITERION_2}`)
+    expect(requireValue(turns[1]).prompt).toContain('复制到 `scenario` 字段')
+    expect(requireValue(turns[1]).prompt).toContain('复制到 `acceptance_criterion` 字段')
+    expect(requireValue(turns[1]).transcriptPath).toBe('/tmp/cov-agents/plan-a2.jsonl')
   })
 
   it('retries malformed JSON in the same session with the parse error', async () => {
@@ -436,8 +453,8 @@ describe('verification agent plan attempts', () => {
 
     expect(plan.scenarios).toHaveLength(2)
     expect(turns).toHaveLength(2)
-    expect(turns[1]!.prompt).toContain('不是可解析的测试方案 JSON')
-    expect(turns[1]!.transcriptPath).toBe('/tmp/cov-agents/plan-a2.jsonl')
+    expect(requireValue(turns[1]).prompt).toContain('不是可解析的测试方案 JSON')
+    expect(requireValue(turns[1]).transcriptPath).toBe('/tmp/cov-agents/plan-a2.jsonl')
   })
 
   it('aborts when the session does not complete', async () => {
@@ -473,7 +490,7 @@ describe('verification agent plan attempts', () => {
       }),
     ).rejects.toThrow('测试方案未覆盖需求说明')
     expect(turns).toHaveLength(3)
-    expect(turns[2]!.transcriptPath).toBe('/tmp/cov-agents/plan-a3.jsonl')
+    expect(requireValue(turns[2]).transcriptPath).toBe('/tmp/cov-agents/plan-a3.jsonl')
   })
 
   it('accepts module dependencies installed in the project manifest', async () => {
@@ -510,8 +527,10 @@ describe('verification agent plan attempts', () => {
     })
 
     expect(turns).toHaveLength(2)
-    expect(turns[1]!.prompt).toContain('测试方案命令依赖未安装的模块：left-pad')
-    expect(turns[1]!.prompt).toContain('复制到 `scenario`、`acceptance_criterion` 或 `method` 字段')
+    expect(requireValue(turns[1]).prompt).toContain('测试方案命令依赖未安装的模块：left-pad')
+    expect(requireValue(turns[1]).prompt).toContain(
+      '复制到 `scenario`、`acceptance_criterion` 或 `method` 字段',
+    )
   })
 
   it('treats null, array and scalar manifests as having no installed dependencies', async () => {
@@ -527,7 +546,7 @@ describe('verification agent plan attempts', () => {
         transcriptPath: '/tmp/cov-agents/plan.jsonl',
       })
 
-      expect(turns[1]!.prompt).toContain('测试方案命令依赖未安装的模块：left-pad')
+      expect(requireValue(turns[1]).prompt).toContain('测试方案命令依赖未安装的模块：left-pad')
     }
   })
 
@@ -543,7 +562,7 @@ describe('verification agent plan attempts', () => {
       transcriptPath: '/tmp/cov-agents/plan.jsonl',
     })
 
-    expect(turns[1]!.prompt).toContain('测试方案命令依赖未安装的模块：left-pad')
+    expect(requireValue(turns[1]).prompt).toContain('测试方案命令依赖未安装的模块：left-pad')
   })
 })
 
@@ -690,7 +709,10 @@ describe('business review control commands', () => {
       scenarios: [BR_SCENARIO],
       acceptanceCriteria: [BR_CRITERION],
       review: controlledReview(['positive', 'negative']),
-      runs: [controls[0]!, { label: 'negative', output: 'ok', exitCode: 0, expectFailure: true }],
+      runs: [
+        requireValue(controls[0]),
+        { label: 'negative', output: 'ok', exitCode: 0, expectFailure: true },
+      ],
     })
     expect(controlPassed).toContain(`业务终审业务场景引用的错误对照没有失败：${BR_SCENARIO}`)
   })
@@ -1446,26 +1468,30 @@ describe('task failure advice review attribution', () => {
   } satisfies TaskFailureInput
 
   it('falls back to generic advice for non-object, array and non-blocking reviews', () => {
-    expect(buildTaskFailureAdvice({ ...base, review: null })!.actions.join('\n')).toContain(
-      '正式测试日志',
-    )
-    expect(buildTaskFailureAdvice({ ...base, review: 'block' })!.actions.join('\n')).toContain(
-      '正式测试日志',
-    )
-    expect(buildTaskFailureAdvice({ ...base, review: [] })!.actions.join('\n')).toContain(
-      '正式测试日志',
-    )
     expect(
-      buildTaskFailureAdvice({
-        ...base,
-        review: { verdict: 'pass', blocking: ['旧审查结论'] },
-      })!.actions.join('\n'),
+      requireValue(buildTaskFailureAdvice({ ...base, review: null })).actions.join('\n'),
+    ).toContain('正式测试日志')
+    expect(
+      requireValue(buildTaskFailureAdvice({ ...base, review: 'block' })).actions.join('\n'),
+    ).toContain('正式测试日志')
+    expect(
+      requireValue(buildTaskFailureAdvice({ ...base, review: [] })).actions.join('\n'),
+    ).toContain('正式测试日志')
+    expect(
+      requireValue(
+        buildTaskFailureAdvice({
+          ...base,
+          review: { verdict: 'pass', blocking: ['旧审查结论'] },
+        }),
+      ).actions.join('\n'),
     ).not.toContain('旧审查结论')
     expect(
-      buildTaskFailureAdvice({
-        ...base,
-        review: { verdict: 'block', blocking: '不是数组' },
-      })!.actions.join('\n'),
+      requireValue(
+        buildTaskFailureAdvice({
+          ...base,
+          review: { verdict: 'block', blocking: '不是数组' },
+        }),
+      ).actions.join('\n'),
     ).toContain('正式测试日志')
   })
 
@@ -1474,9 +1500,9 @@ describe('task failure advice review attribution', () => {
       ...base,
       review: { verdict: 'block', blocking: ['测试没有覆盖失败分支', 42, null] },
     })
-    expect(advice!.cause).toContain('测试没有覆盖失败分支')
-    expect(advice!.actions.join('\n')).toContain('按审查阻断项逐条修复')
-    expect(advice!.actions.join('\n')).not.toContain('42')
+    expect(requireValue(advice).cause).toContain('测试没有覆盖失败分支')
+    expect(requireValue(advice).actions.join('\n')).toContain('按审查阻断项逐条修复')
+    expect(requireValue(advice).actions.join('\n')).not.toContain('42')
   })
 
   it('ignores review blocks recorded for another failure stage', () => {
@@ -1485,7 +1511,7 @@ describe('task failure advice review attribution', () => {
       failureStage: undefined,
       review: { verdict: 'block', blocking: ['旧审查结论'] },
     })
-    expect(advice!.actions.join('\n')).not.toContain('旧审查结论')
+    expect(requireValue(advice).actions.join('\n')).not.toContain('旧审查结论')
   })
 
   it('names an empty allowed-file list when the round produced no changes', () => {
@@ -1494,6 +1520,6 @@ describe('task failure advice review attribution', () => {
       reason: '开发回合没有产生任何文件改动',
       files: [],
     })
-    expect(advice!.actions.join('\n')).toContain('允许文件清单（空）')
+    expect(requireValue(advice).actions.join('\n')).toContain('允许文件清单（空）')
   })
 })

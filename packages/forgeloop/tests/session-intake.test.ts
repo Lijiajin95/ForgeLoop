@@ -11,10 +11,12 @@ import { presetRegistryOf, registerForgeLoopPreset } from '../src/session/preset
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
 import { structuredSpecOf, structuredPlanOf, withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function configFor(root: string) {
@@ -63,7 +65,7 @@ function reqIdOf(result: OperationResult): string {
 }
 
 function enterNext() {
-  return vi.fn(async (): Promise<PreStepDecision> => ({ kind: 'enter', messages: [] }))
+  return vi.fn((): Promise<PreStepDecision> => asyncResult(() => ({ kind: 'enter', messages: [] })))
 }
 
 function isRuntimeStub(value: unknown): value is ForgeLoopRuntime {
@@ -143,40 +145,42 @@ function runtimeWithQueue(
     })
   }
   const runner: AgentLike = {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      let text: string
-      if (request.role === 'verify' && request.prompt.includes('正在做实现前评审')) {
-        text = planReviewFor(lastAnalysis)
-      } else if (request.role === 'dev' && request.prompt.includes('技术方案')) {
-        text = planText
-      } else {
-        text = responses[Math.min(index, responses.length - 1)] ?? ''
-        index += 1
-        if (request.role === 'product') {
-          try {
-            const parsed: unknown = JSON.parse(text)
-            const draft = isRecord(parsed) ? parsed : {}
-            lastAnalysis = {
-              scenarios: stringListOr(draft['scenarios'], lastAnalysis.scenarios),
-              acceptanceCriteria: stringListOr(
-                draft['acceptance_criteria'],
-                lastAnalysis.acceptanceCriteria,
-              ),
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        let text: string
+        if (request.role === 'verify' && request.prompt.includes('正在做实现前评审')) {
+          text = planReviewFor(lastAnalysis)
+        } else if (request.role === 'dev' && request.prompt.includes('技术方案')) {
+          text = planText
+        } else {
+          text = responses[Math.min(index, responses.length - 1)] ?? ''
+          index += 1
+          if (request.role === 'product') {
+            try {
+              const parsed: unknown = JSON.parse(text)
+              const draft = isRecord(parsed) ? parsed : {}
+              lastAnalysis = {
+                scenarios: stringListOr(draft['scenarios'], lastAnalysis.scenarios),
+                acceptanceCriteria: stringListOr(
+                  draft['acceptance_criteria'],
+                  lastAnalysis.acceptanceCriteria,
+                ),
+              }
+            } catch {
+              // 分析本身畸形时沿用默认场景，让测试关注输入接管而不是评审夹具。
             }
-          } catch {
-            // 分析本身畸形时沿用默认场景，让测试关注输入接管而不是评审夹具。
           }
         }
-      }
-      return {
-        status,
-        text: withPromptRequirementSource(request.prompt, text),
-        sessionId: 'session-requirement-agent',
-        reason: status === 'completed' ? '' : 'fake failure',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+        return {
+          status,
+          text: withPromptRequirementSource(request.prompt, text),
+          sessionId: 'session-requirement-agent',
+          reason: status === 'completed' ? '' : 'fake failure',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   return new ForgeLoopRuntime({
@@ -410,12 +414,14 @@ describe('session preset registration', () => {
     const registrations: Array<Record<string, unknown>> = []
     const ctx = {
       agentPresets: {
-        register: async (definition: Record<string, unknown>) => {
-          registrations.push(definition)
-          return async () => {
-            disposed.push('preset')
-          }
-        },
+        register: (definition: Record<string, unknown>) =>
+          asyncResult(() => {
+            registrations.push(definition)
+            return () =>
+              asyncResult(() => {
+                disposed.push('preset')
+              })
+          }),
       },
       on: (event: string, handler: typeof listener) => {
         expect(event).toBe('agent/pre-step')
@@ -446,7 +452,7 @@ describe('session preset registration', () => {
     await expect(
       preStep(
         { agent: { session }, messages: [human('m-listener', '通过监听器进入')], turn: 1 },
-        async () => ({ kind: 'enter', messages: [] }),
+        () => asyncResult(() => ({ kind: 'enter', messages: [] })),
       ),
     ).resolves.toEqual({ kind: 'reject' })
     expect(runtime.repo.listRequirements('testproj')).toHaveLength(1)
@@ -492,9 +498,10 @@ describe('session preset registration', () => {
 
     const failed = {
       agentPresets: {
-        register: async () => {
-          throw new Error('duplicate preset')
-        },
+        register: () =>
+          asyncResult(() => {
+            throw new Error('duplicate preset')
+          }),
       },
     }
     expect(await registerForgeLoopPreset(failed, log)).toMatchObject({
@@ -505,7 +512,9 @@ describe('session preset registration', () => {
   })
 
   it('reads the registry through ctx.get and registers a successful definition', async () => {
-    const registry = { register: vi.fn(async () => async () => undefined) }
+    const registry = {
+      register: vi.fn(() => asyncResult(() => () => asyncResult(() => undefined))),
+    }
     const ctx = { get: (name: string) => (name === 'agentPresets' ? registry : undefined) }
     expect(presetRegistryOf(ctx)).toBe(registry)
     const result = await registerForgeLoopPreset(ctx)
@@ -537,7 +546,7 @@ describe('session surface fallback paths', () => {
     const runtime = runtimeFor(root, analysisText)
     const ctx = {
       on: () => undefined,
-      agentPresets: { register: async () => async () => undefined },
+      agentPresets: { register: () => asyncResult(() => () => asyncResult(() => undefined)) },
     }
     const surface = installSessionSurface(ctx, {
       runtime,
@@ -573,9 +582,10 @@ describe('session intake failure paths', () => {
       submit: () => {
         throw new Error('submit failed')
       },
-      analyzeRequirement: async () => {
-        throw new Error('never called')
-      },
+      analyzeRequirement: () =>
+        asyncResult(() => {
+          throw new Error('never called')
+        }),
     }
     const throwingIntake = new SessionIntake({
       runtime: runtimeStub(throwingRuntime),
@@ -584,7 +594,7 @@ describe('session intake failure paths', () => {
     const throwingSession = new FakeSession()
     await throwingIntake.handlePreStep(
       { agent: { session: throwingSession }, messages: [human('m-throw', '内容')], turn: 1 },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(throwingSession.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
     expect(eventAt(throwingSession, 0)['message']).toContain('submit failed')
@@ -592,9 +602,10 @@ describe('session intake failure paths', () => {
     const noIdRuntime = {
       pendingClarifications: () => [],
       submit: () => ({ ok: true, code: 'ok', message: '', data: {} }),
-      analyzeRequirement: async () => {
-        throw new Error('never called')
-      },
+      analyzeRequirement: () =>
+        asyncResult(() => {
+          throw new Error('never called')
+        }),
     }
     const noIdIntake = new SessionIntake({
       runtime: runtimeStub(noIdRuntime),
@@ -603,7 +614,7 @@ describe('session intake failure paths', () => {
     const noIdSession = new FakeSession()
     await noIdIntake.handlePreStep(
       { agent: { session: noIdSession }, messages: [human('m-noid', '内容')], turn: 1 },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(eventAt(noIdSession, 0)['message']).toContain('没有返回身份')
   })
@@ -612,9 +623,10 @@ describe('session intake failure paths', () => {
     const runtime = {
       pendingClarifications: () => [],
       submit: () => ({ ok: true, code: 'ok', message: '', data: { reqId: 'req-throw' } }),
-      analyzeRequirement: async () => {
-        throw new Error('agent crashed')
-      },
+      analyzeRequirement: () =>
+        asyncResult(() => {
+          throw new Error('agent crashed')
+        }),
     }
     const intake = new SessionIntake({
       runtime: runtimeStub(runtime),
@@ -623,7 +635,7 @@ describe('session intake failure paths', () => {
     const session = new FakeSession()
     await intake.handlePreStep(
       { agent: { session }, messages: [human('m-agent-throw', '内容')], turn: 1 },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(session.events.map((event) => event.type)).toEqual([
       'plugin:forgeloop/intake',
@@ -936,7 +948,7 @@ describe('ForgeLoop session intake failure paths', () => {
     const session = plainSession()
     const decision = await intake.handlePreStep(
       { agent: { session }, messages: [human('m-lookup', '内容')], turn: 2 },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(decision).toEqual({ kind: 'reject' })
     expect(session.events[0]?.data['message']).toContain('需求受理异常：lookup failed')
@@ -951,9 +963,8 @@ describe('ForgeLoop session intake failure paths', () => {
       config: configStub({ owner: 'owner' }),
     })
     const session = plainSession()
-    await intake.handlePreStep(
-      { agent: { session }, messages: [human('', '内容')], turn: 7 },
-      async () => ({ kind: 'enter', messages: [] }),
+    await intake.handlePreStep({ agent: { session }, messages: [human('', '内容')], turn: 7 }, () =>
+      asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(session.events[0]?.data['message']).toBe('rejected')
   })
@@ -969,7 +980,7 @@ describe('ForgeLoop session intake failure paths', () => {
     const session = plainSession()
     await intake.handlePreStep(
       { agent: { session }, messages: [human('m-rejected', '内容')] },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(session.events[0]?.data['message']).toBe('duplicate client key')
   })
@@ -978,16 +989,16 @@ describe('ForgeLoop session intake failure paths', () => {
     const intake = new SessionIntake({
       runtime: runtimeStub({
         pendingClarifications: () => [{ reqId: 'req-1' }],
-        answerClarifications: async () => {
-          throw new Error('answer failed')
-        },
+        answerClarifications: () =>
+          asyncResult(() => {
+            throw new Error('answer failed')
+          }),
       }),
       config: configStub({ owner: 'owner' }),
     })
     const session = plainSession()
-    await intake.handlePreStep(
-      { agent: { session }, messages: [human('m-answer', '回答')] },
-      async () => ({ kind: 'enter', messages: [] }),
+    await intake.handlePreStep({ agent: { session }, messages: [human('m-answer', '回答')] }, () =>
+      asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(session.events[0]?.data).toMatchObject({
       reqId: 'req-1',
@@ -999,14 +1010,15 @@ describe('ForgeLoop session intake failure paths', () => {
     const intake = new SessionIntake({
       runtime: runtimeStub({
         pendingClarifications: () => [{ reqId: '' }],
-        answerClarifications: async () => ({ ok: false, message: 'no pending clarification' }),
+        answerClarifications: () =>
+          asyncResult(() => ({ ok: false, message: 'no pending clarification' })),
       }),
       config: configStub({ owner: 'owner' }),
     })
     const session = plainSession()
     await intake.handlePreStep(
       { agent: { session }, messages: [human('m-answer-2', '回答')] },
-      async () => ({ kind: 'enter', messages: [] }),
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(session.events[0]?.data).toMatchObject({
       reqId: '',

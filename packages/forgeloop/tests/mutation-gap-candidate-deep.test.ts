@@ -2,17 +2,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { CandidatePipeline } from '../src/runtime/candidate-pipeline.js'
+import { CandidatePipeline, type CandidatePipelineDeps } from '../src/runtime/candidate-pipeline.js'
+import type { BuildMaterialsResult } from '../src/runtime/build-materials.js'
+import { buildStatusBoard } from '../src/runtime/board.js'
 import { candidatesDir, resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { sha256OfBytes, sha256OfText } from '../src/domain/delivery.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import type { Requirement } from '../src/domain/requirement.js'
-import type {
-  BusinessReviewRecord,
-  CodeCandidateRecord,
-  RequirementCommitRecord,
-  VerificationRecord,
+import { Database } from '../src/records/db.js'
+import {
+  Repository,
+  type AdmissionRecord,
+  type BusinessReviewRecord,
+  type CodeCandidateRecord,
+  type RequirementCommitRecord,
+  type VerificationRecord,
 } from '../src/records/repository.js'
+import {
+  arrayFieldOf,
+  asyncResult,
+  parseJsonRecord,
+  recordOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.js'
 
 /**
  * 候选流水线的行为测试：只通过公开构建/验收/上线核对入口与可观察的产物
@@ -51,7 +64,7 @@ function makePlan(
   requirementId = 'req-1',
 ): TaskPlan {
   return {
-    taskPlanId: 'plan-' + planVersion,
+    taskPlanId: `plan-${planVersion}`,
     requirementId,
     project: 'demo',
     planVersion,
@@ -157,7 +170,7 @@ function makeRequirement(reqId = 'req-1', versionCount = 1): Requirement {
     blockedReason: '',
     versions: Array.from({ length: versionCount }, (_, index) => ({
       version: index + 1,
-      text: '需求版本 ' + (index + 1),
+      text: `需求版本 ${index + 1}`,
       createdAt: NOW,
       revisedBy: 'owner',
       source: 'test',
@@ -167,23 +180,40 @@ function makeRequirement(reqId = 'req-1', versionCount = 1): Requirement {
   }
 }
 
-function makeAdmission(reqId = 'req-1') {
+function makeAdmission(reqId = 'req-1'): AdmissionRecord {
   return {
     admissionId: 'admission-1',
     requirementId: reqId,
     requirementVersion: 1,
-    decision: 'admit' as const,
+    decision: 'admit',
     code: 'admit',
     reason: '系统准入',
-    basis: {} as never,
+    basis: {
+      policyVersion: 'policy-1',
+      source: 'test',
+      submittedBy: 'owner',
+      owner: 'owner',
+      project: 'demo',
+      projectPath: root,
+      requirementVersion: 1,
+      analysisVersion: 1,
+      trustedSource: true,
+      allowAnySource: false,
+      requireOwner: true,
+      codeCommitAllowed: true,
+    },
     policyVersion: 'policy-1',
     decidedBy: 'system',
     createdAt: NOW,
   }
 }
 
-function makeDeps(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  const repo = {
+function repositoryWith(stub: Record<string, unknown> = {}): Repository {
+  return Object.assign(new Repository(Database.open(':memory:')), stub)
+}
+
+function defaultRepoStub(): Record<string, unknown> {
+  return {
     getRequirement: () => null,
     taskPlans: () => [],
     latestCodeCandidate: () => null,
@@ -203,48 +233,54 @@ function makeDeps(overrides: Record<string, unknown> = {}): Record<string, unkno
     recordDeployment: () => {},
     latestCommit: () => null,
     deploymentStore: { deploymentIntents: () => [] },
-    ...(overrides['repo'] ?? {}),
   }
-  return {
-    config,
-    now: () => NOW,
-    validateBuildMaterials: () => ({
+}
+
+interface DepsOverrides {
+  readonly config?: ForgeLoopConfig
+  readonly repo?: Record<string, unknown>
+  readonly currentAdmission?: () => AdmissionRecord | null
+  readonly candidateIdentity?: () => string
+  readonly validateBuildMaterials?: () => BuildMaterialsResult
+}
+
+function makeDeps(overrides: DepsOverrides = {}): CandidatePipelineDeps {
+  const configValue = overrides.config ?? config
+  const repo = repositoryWith({ ...defaultRepoStub(), ...(overrides.repo ?? {}) })
+  const validate =
+    overrides.validateBuildMaterials ??
+    ((): BuildMaterialsResult => ({
       ok: true,
       diffPath: '',
-      protectedFiles: [] as string[],
+      protectedFiles: [],
       workspaceSha256: 'w'.repeat(64),
-    }),
-    requireAuthorizedPlan: () => ({
-      ok: false,
-      result: {
-        ok: false,
-        code: 'plan_not_approved',
-        message: '未找到该需求的任务包批准；未批准不执行',
-      },
-    }),
-    currentAdmission: () => null,
-    candidateIdentity: () => AGGREGATE_SHA,
-    deploymentStore: { deploymentIntentsForRequirement: () => [] },
-    statusBoard: () => ({ requirements: [] }),
-    ...overrides,
+    }))
+  return {
+    config: configValue,
+    now: () => NOW,
+    validateBuildMaterials: () => Promise.resolve(validate()),
+    currentAdmission: overrides.currentAdmission ?? (() => null),
+    candidateIdentity: overrides.candidateIdentity ?? (() => AGGREGATE_SHA),
+    statusBoard: (limit, query) =>
+      buildStatusBoard({ repository: repo, project: configValue.project, limit, query }),
     repo,
   }
 }
 
-function pipelineWith(overrides: Record<string, unknown> = {}): CandidatePipeline {
-  return new CandidatePipeline(makeDeps(overrides) as never)
+function pipelineWith(overrides: DepsOverrides = {}): CandidatePipeline {
+  return new CandidatePipeline(makeDeps(overrides))
 }
 
 function pipelineFrom(
-  deps: Record<string, unknown>,
+  deps: CandidatePipelineDeps,
   repoOverrides: Record<string, unknown> = {},
-  depsOverrides: Record<string, unknown> = {},
+  depsOverrides: Partial<CandidatePipelineDeps> = {},
 ): CandidatePipeline {
   return new CandidatePipeline({
     ...deps,
     ...depsOverrides,
-    repo: { ...(deps['repo'] as Record<string, unknown> | undefined), ...repoOverrides },
-  } as never)
+    repo: Object.assign(new Repository(Database.open(':memory:')), deps.repo, repoOverrides),
+  })
 }
 
 const PACKAGE_SCRIPT = [
@@ -265,7 +301,7 @@ function admittedBuildFixture(
     packageJson?: Record<string, unknown> | null
     buildCommand?: string[]
     packageCommand?: string[]
-    validateBuildMaterials?: () => unknown
+    validateBuildMaterials?: () => BuildMaterialsResult
   } = {},
 ) {
   const evidenceDir = join(root, 'evidence-' + reqId)
@@ -298,7 +334,7 @@ function admittedBuildFixture(
       (() => ({
         ok: true,
         diffPath,
-        protectedFiles: [] as string[],
+        protectedFiles: [],
         workspaceSha256: 'w'.repeat(64),
       })),
     repo: {
@@ -311,7 +347,7 @@ function admittedBuildFixture(
     },
   })
   return {
-    pipeline: new CandidatePipeline(deps as never),
+    pipeline: new CandidatePipeline(deps),
     deps,
     config: localConfig,
     plan,
@@ -350,7 +386,7 @@ async function prepareFixture(
     candidateBuildCommand: options.buildCommand ?? ['node', '-e', 'process.exit(0)'],
     candidatePackageCommand: options.packageCommand ?? ['node', '-e', 'process.exit(0)'],
   })
-  const pipeline = new CandidatePipeline({ config: localConfig } as never)
+  const pipeline = new CandidatePipeline(makeDeps({ config: localConfig }))
   const result = await pipeline.prepareCandidateBuild(
     { reqId, ...(options.version === undefined ? {} : { version: options.version }) },
     {
@@ -433,89 +469,93 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('admitted delivery scanning', () => {
-  it('returns no delivery without current admission or without any candidate', async () => {
-    const plan = makePlan()
-    const withoutAdmission = pipelineWith({ repo: { taskPlans: () => [plan] } })
-    expect(await withoutAdmission.admittedDelivery('req-1')).toBeNull()
+  it('returns no delivery without current admission or without any candidate', () =>
+    asyncResult(() => {
+      const plan = makePlan()
+      const withoutAdmission = pipelineWith({ repo: { taskPlans: () => [plan] } })
+      expect(withoutAdmission.admittedDelivery('req-1')).toBeNull()
 
-    const withoutCandidate = pipelineWith({
-      currentAdmission: () => makeAdmission(),
-      repo: { taskPlans: () => [plan], latestCodeCandidate: () => null },
-    })
-    expect(await withoutCandidate.admittedDelivery('req-1')).toBeNull()
-  })
+      const withoutCandidate = pipelineWith({
+        currentAdmission: () => makeAdmission(),
+        repo: { taskPlans: () => [plan], latestCodeCandidate: () => null },
+      })
+      expect(withoutCandidate.admittedDelivery('req-1')).toBeNull()
+    }))
 
-  it('scans plans newest first and binds the candidate records of the first hit', async () => {
-    const candidate = makeCandidate('/tmp/diff.diff')
-    const verification = makeVerification('/tmp/evidence')
-    const review = makeReview('/tmp/evidence')
-    const commit = makeCommit()
-    const scanned: number[] = []
-    const pipeline = pipelineWith({
-      currentAdmission: () => makeAdmission(),
-      repo: {
-        taskPlans: () => [makePlan(1), makePlan(2)],
-        latestCodeCandidate: (_reqId: string, planVersion: number) => {
-          scanned.push(planVersion)
-          return planVersion === 1 ? candidate : null
+  it('scans plans newest first and binds the candidate records of the first hit', () =>
+    asyncResult(() => {
+      const candidate = makeCandidate('/tmp/diff.diff')
+      const verification = makeVerification('/tmp/evidence')
+      const review = makeReview('/tmp/evidence')
+      const commit = makeCommit()
+      const scanned: number[] = []
+      const pipeline = pipelineWith({
+        currentAdmission: () => makeAdmission(),
+        repo: {
+          taskPlans: () => [makePlan(1), makePlan(2)],
+          latestCodeCandidate: (_reqId: string, planVersion: number) => {
+            scanned.push(planVersion)
+            return planVersion === 1 ? candidate : null
+          },
+          verificationForCandidate: () => verification,
+          businessReviewForCandidate: () => review,
+          commitForCandidate: () => commit,
         },
-        verificationForCandidate: () => verification,
-        businessReviewForCandidate: () => review,
-        commitForCandidate: () => commit,
-      },
-    })
-    const delivery = await pipeline.admittedDelivery('req-1')
-    if (delivery === null) throw new Error('expected admitted delivery')
-    expect(scanned).toEqual([2, 1])
-    expect(delivery.plan.planVersion).toBe(1)
-    expect(delivery.candidate).toBe(candidate)
-    expect(delivery.verification).toBe(verification)
-    expect(delivery.review).toBe(review)
-    expect(delivery.commit).toBe(commit)
-  })
+      })
+      const delivery = pipeline.admittedDelivery('req-1')
+      if (delivery === null) throw new Error('expected admitted delivery')
+      expect(scanned).toEqual([2, 1])
+      expect(delivery.plan.planVersion).toBe(1)
+      expect(delivery.candidate).toBe(candidate)
+      expect(delivery.verification).toBe(verification)
+      expect(delivery.review).toBe(review)
+      expect(delivery.commit).toBe(commit)
+    }))
 })
 
 describe('protected candidate content', () => {
-  it('hashes present files and records missing files as empty', async () => {
-    const evidenceDir = join(root, 'hashes')
-    mkdirSync(evidenceDir, { recursive: true })
-    writeFileSync(join(evidenceDir, 'a.txt'), 'alpha', 'utf8')
-    const hashes = pipelineWith().protectedFileHashes(evidenceDir, ['a.txt', 'missing.txt'])
-    expect(hashes.get('a.txt')).toBe(sha256OfText('alpha'))
-    expect(hashes.get('missing.txt')).toBe('')
-    expect(hashes.size).toBe(2)
-  })
+  it('hashes present files and records missing files as empty', () =>
+    asyncResult(() => {
+      const evidenceDir = join(root, 'hashes')
+      mkdirSync(evidenceDir, { recursive: true })
+      writeFileSync(join(evidenceDir, 'a.txt'), 'alpha', 'utf8')
+      const hashes = pipelineWith().protectedFileHashes(evidenceDir, ['a.txt', 'missing.txt'])
+      expect(hashes.get('a.txt')).toBe(sha256OfText('alpha'))
+      expect(hashes.get('missing.txt')).toBe('')
+      expect(hashes.size).toBe(2)
+    }))
 
-  it('reports modified and deleted files but ignores allowed paths', async () => {
-    const evidenceDir = join(root, 'changes')
-    mkdirSync(evidenceDir, { recursive: true })
-    for (const [name, content] of [
-      ['a.txt', 'alpha'],
-      ['b.txt', 'beta'],
-      ['c.txt', 'gamma'],
-      ['ignored.txt', 'original'],
-    ] as const) {
-      writeFileSync(join(evidenceDir, name), content, 'utf8')
-    }
-    const pipeline = pipelineWith()
-    const before = pipeline.protectedFileHashes(evidenceDir, [
-      'a.txt',
-      'b.txt',
-      'c.txt',
-      'ignored.txt',
-    ])
-    writeFileSync(join(evidenceDir, 'a.txt'), 'changed', 'utf8')
-    rmSync(join(evidenceDir, 'c.txt'))
-    writeFileSync(join(evidenceDir, 'ignored.txt'), 'changed too', 'utf8')
-    expect(pipeline.protectedFilesChanged(evidenceDir, before, ['ignored.txt'])).toEqual([
-      'a.txt',
-      'c.txt',
-    ])
-  })
+  it('reports modified and deleted files but ignores allowed paths', () =>
+    asyncResult(() => {
+      const evidenceDir = join(root, 'changes')
+      mkdirSync(evidenceDir, { recursive: true })
+      for (const [name, content] of requireValue<readonly (readonly [string, string])[]>([
+        ['a.txt', 'alpha'],
+        ['b.txt', 'beta'],
+        ['c.txt', 'gamma'],
+        ['ignored.txt', 'original'],
+      ])) {
+        writeFileSync(join(evidenceDir, name), content, 'utf8')
+      }
+      const pipeline = pipelineWith()
+      const before = pipeline.protectedFileHashes(evidenceDir, [
+        'a.txt',
+        'b.txt',
+        'c.txt',
+        'ignored.txt',
+      ])
+      writeFileSync(join(evidenceDir, 'a.txt'), 'changed', 'utf8')
+      rmSync(join(evidenceDir, 'c.txt'))
+      writeFileSync(join(evidenceDir, 'ignored.txt'), 'changed too', 'utf8')
+      expect(pipeline.protectedFilesChanged(evidenceDir, before, ['ignored.txt'])).toEqual([
+        'a.txt',
+        'c.txt',
+      ])
+    }))
 })
 
 describe('build readiness', () => {
@@ -654,27 +694,18 @@ describe('admitted candidate build', () => {
     const result = await fixture.pipeline.buildCandidate({ reqId: 'req-ok', by: 'owner' })
     expect(result.ok, result.message).toBe(true)
     expect(result.message).toContain('已从准入候选构建安装包 1.0.0')
-    const data = result.data as {
-      sha256: string
-      tarball: string
-      files: string[]
-      evidenceDir: string
-      packageVersion: string
-      candidateSha256: string
-      verificationSha256: string
-      commitSha: string
-      recordPath: string
-    }
-    expect(data.sha256).toHaveLength(64)
-    expect(data.packageVersion).toBe('1.0.0')
-    expect(data.candidateSha256).toBe(CANDIDATE_SHA)
-    expect(data.verificationSha256).toBe(VERIFICATION_SHA)
-    expect(data.commitSha).toBe(fixture.commit.commitSha)
-    expect(data.evidenceDir).toBe(candidatesDir(fixture.config, 'req-ok', 1))
-    expect(data.files).toEqual(['lib/index.js'])
-    expect(existsSync(data.recordPath)).toBe(true)
+    const data = recordOf(result.data)
+    const recordPath = stringFieldOf(data, 'recordPath')
+    expect(stringFieldOf(data, 'sha256')).toHaveLength(64)
+    expect(stringFieldOf(data, 'packageVersion')).toBe('1.0.0')
+    expect(stringFieldOf(data, 'candidateSha256')).toBe(CANDIDATE_SHA)
+    expect(stringFieldOf(data, 'verificationSha256')).toBe(VERIFICATION_SHA)
+    expect(stringFieldOf(data, 'commitSha')).toBe(fixture.commit.commitSha)
+    expect(stringFieldOf(data, 'evidenceDir')).toBe(candidatesDir(fixture.config, 'req-ok', 1))
+    expect(arrayFieldOf(data, 'files')).toEqual(['lib/index.js'])
+    expect(existsSync(recordPath)).toBe(true)
 
-    const record = JSON.parse(readFileSync(data.recordPath, 'utf8')) as Record<string, unknown>
+    const record = parseJsonRecord(readFileSync(recordPath, 'utf8'))
     expect(record).toMatchObject({
       kind: 'candidate-build',
       reqId: 'req-ok',
@@ -682,8 +713,8 @@ describe('admitted candidate build', () => {
       candidateSha256: CANDIDATE_SHA,
       verificationSha256: VERIFICATION_SHA,
       packageVersion: '1.0.0',
-      artifactSha256: data.sha256,
-      tarball: data.tarball,
+      artifactSha256: stringFieldOf(data, 'sha256'),
+      tarball: stringFieldOf(data, 'tarball'),
       files: ['lib/index.js'],
       gitHead: 'head-sha',
       builtAt: '2026-01-01T00:00:00.000Z',
@@ -695,52 +726,54 @@ describe('admitted candidate build', () => {
 })
 
 describe('candidate artifact manifest', () => {
-  it('rejects a missing or malformed artifact file', async () => {
-    const pipeline = pipelineWith()
-    const emptyDir = join(root, 'empty-artifact')
-    mkdirSync(emptyDir, { recursive: true })
-    expect(await pipeline.readCandidateArtifact(emptyDir, '1.0.0')).toMatchObject({
-      ok: false,
-      result: { code: 'artifact_missing' },
-    })
+  it('rejects a missing or malformed artifact file', () =>
+    asyncResult(() => {
+      const pipeline = pipelineWith()
+      const emptyDir = join(root, 'empty-artifact')
+      mkdirSync(emptyDir, { recursive: true })
+      expect(pipeline.readCandidateArtifact(emptyDir, '1.0.0')).toMatchObject({
+        ok: false,
+        result: { code: 'artifact_missing' },
+      })
 
-    const malformedDir = join(root, 'malformed-artifact')
-    mkdirSync(malformedDir, { recursive: true })
-    writeFileSync(
-      join(malformedDir, 'artifact.json'),
-      JSON.stringify({ sha256: '', tarball: '', version: '1.0.0' }),
-      'utf8',
-    )
-    expect(await pipeline.readCandidateArtifact(malformedDir, '1.0.0')).toMatchObject({
-      ok: false,
-      result: { code: 'artifact_malformed' },
-    })
-  })
+      const malformedDir = join(root, 'malformed-artifact')
+      mkdirSync(malformedDir, { recursive: true })
+      writeFileSync(
+        join(malformedDir, 'artifact.json'),
+        JSON.stringify({ sha256: '', tarball: '', version: '1.0.0' }),
+        'utf8',
+      )
+      expect(pipeline.readCandidateArtifact(malformedDir, '1.0.0')).toMatchObject({
+        ok: false,
+        result: { code: 'artifact_malformed' },
+      })
+    }))
 
-  it('accepts a valid manifest and filters non-string file entries', async () => {
-    const dir = join(root, 'valid-artifact')
-    mkdirSync(dir, { recursive: true })
-    const tarball = join(dir, 'artifact.tgz')
-    writeFileSync(tarball, 'artifact-bytes', 'utf8')
-    writeFileSync(
-      join(dir, 'artifact.json'),
-      JSON.stringify({
-        sha256: sha256OfBytes(readFileSync(tarball)),
-        tarball,
-        files: ['lib/a.js', 42, 'lib/b.js'],
-      }),
-      'utf8',
-    )
-    expect(await pipelineWith().readCandidateArtifact(dir, '1.0.0')).toMatchObject({
-      ok: true,
-      value: {
-        tarball,
-        files: ['lib/a.js', 'lib/b.js'],
-        gitHead: '',
-        builtAt: '',
-      },
-    })
-  })
+  it('accepts a valid manifest and filters non-string file entries', () =>
+    asyncResult(() => {
+      const dir = join(root, 'valid-artifact')
+      mkdirSync(dir, { recursive: true })
+      const tarball = join(dir, 'artifact.tgz')
+      writeFileSync(tarball, 'artifact-bytes', 'utf8')
+      writeFileSync(
+        join(dir, 'artifact.json'),
+        JSON.stringify({
+          sha256: sha256OfBytes(readFileSync(tarball)),
+          tarball,
+          files: ['lib/a.js', 42, 'lib/b.js'],
+        }),
+        'utf8',
+      )
+      expect(pipelineWith().readCandidateArtifact(dir, '1.0.0')).toMatchObject({
+        ok: true,
+        value: {
+          tarball,
+          files: ['lib/a.js', 'lib/b.js'],
+          gitHead: '',
+          builtAt: '',
+        },
+      })
+    }))
 })
 
 describe('candidate build copy preparation', () => {
@@ -770,10 +803,10 @@ describe('candidate build copy preparation', () => {
     })
     expect(fixture.result).toMatchObject({ ok: true, packageVersion: '1.9.9' })
     if (!fixture.result.ok) throw new Error('expected versioned candidate')
-    const packageJson = JSON.parse(
+    const packageJson = parseJsonRecord(
       readFileSync(join(fixture.result.dir, 'packages/forgeloop/package.json'), 'utf8'),
-    ) as { version: string }
-    expect(packageJson.version).toBe('1.9.9')
+    )
+    expect(stringFieldOf(packageJson, 'version')).toBe('1.9.9')
   })
 
   it('reports a failing package command and an empty package version', async () => {
@@ -998,15 +1031,16 @@ describe('acceptance guards', () => {
       artifactSha256: 'd'.repeat(64),
     })
     expect(result.ok, result.message).toBe(true)
-    const data = result.data as { fingerprint: string; binding: Record<string, unknown> }
-    expect(data.binding['artifactSha256']).toBe('d'.repeat(64))
-    expect(data.binding['verificationSha256']).toBe(fixture.verification.reportSha256)
-    expect(data.binding['businessReviewSha256']).toBe(fixture.review.reportSha256)
-    expect(data.binding['candidateSha256']).toBe(CANDIDATE_SHA)
-    expect(data.binding['commitSha']).toBe('f'.repeat(40))
-    expect(data.binding['mode']).toBe('candidate')
-    const fingerprint = sha256OfText(JSON.stringify(data.binding))
-    expect(data.fingerprint).toBe(fingerprint)
+    const data = recordOf(result.data)
+    const binding = recordOf(data['binding'])
+    expect(binding['artifactSha256']).toBe('d'.repeat(64))
+    expect(binding['verificationSha256']).toBe(fixture.verification.reportSha256)
+    expect(binding['businessReviewSha256']).toBe(fixture.review.reportSha256)
+    expect(binding['candidateSha256']).toBe(CANDIDATE_SHA)
+    expect(binding['commitSha']).toBe('f'.repeat(40))
+    expect(binding['mode']).toBe('candidate')
+    const fingerprint = sha256OfText(JSON.stringify(binding))
+    expect(stringFieldOf(data, 'fingerprint')).toBe(fingerprint)
     expect(fixture.recordAcceptance).toHaveBeenCalledWith({
       reqId: 'req-1',
       acceptedBy: 'owner',

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import { readProjectDoc, resolveProjectDoc, writeProjectDoc } from '../src/runtime/project-docs.js'
+import { asyncResult, stringFieldOf } from './support/runtime.js'
 
 const MARKER = 'workspace-b-secret'
 
@@ -91,14 +92,15 @@ describe('workspace data isolation pilot', () => {
     expect(digestOf(join(workspaceB, 'docs', 'secret.md'))).toBe(before)
   })
 
-  it('keeps records isolated per workspace and does not expose the other workspace requirement', async () => {
-    const submitted = await runtimeA.submit({ text: 'A 工作区需求', by: 'owner', source: 'test' })
-    expect(submitted.ok).toBe(true)
-    const reqId = (submitted.data as { reqId: string }).reqId
+  it('keeps records isolated per workspace and does not expose the other workspace requirement', () =>
+    asyncResult(() => {
+      const submitted = runtimeA.submit({ text: 'A 工作区需求', by: 'owner', source: 'test' })
+      expect(submitted.ok).toBe(true)
+      const reqId = stringFieldOf(submitted.data, 'reqId')
 
-    expect(runtimeA.status().data).toMatchObject({ requirements: [{ reqId }] })
-    expect(runtimeB.status().data).toMatchObject({ requirements: [] })
-    expect(runtimeB.status(reqId).ok).toBe(false)
-    expect(runtimeA.config.recordsRoot).not.toBe(runtimeB.config.recordsRoot)
-  })
+      expect(runtimeA.status().data).toMatchObject({ requirements: [{ reqId }] })
+      expect(runtimeB.status().data).toMatchObject({ requirements: [] })
+      expect(runtimeB.status(reqId).ok).toBe(false)
+      expect(runtimeA.config.recordsRoot).not.toBe(runtimeB.config.recordsRoot)
+    }))
 })

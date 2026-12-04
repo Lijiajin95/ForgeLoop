@@ -15,6 +15,7 @@ import { loadLibrary, publishLibraryDocuments } from '../src/runtime/library-doc
 import { writeAnswerDecisions } from '../src/runtime/library-writeback.js'
 import { parseIntakeDirective } from '../src/session/intake.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult } from './support/runtime.js'
 
 const roots: string[] = []
 const at = '2026-11-30T13:06:49.000Z'
@@ -114,11 +115,13 @@ describe('library and analysis incident recovery', () => {
     })
     const runtime = runtimeFor(root, { run: vi.fn() })
     try {
-      const fetch = createScopedBoardFetch(async () => ({
-        runtime,
-        config: runtime.config,
-        coordinator: new Coordinator({ runtime, pollSeconds: 1 }),
-      }))
+      const fetch = createScopedBoardFetch(() =>
+        asyncResult(() => ({
+          runtime,
+          config: runtime.config,
+          coordinator: new Coordinator({ runtime, pollSeconds: 1 }),
+        })),
+      )
       const read = async (
         endpoint: string,
         body: Record<string, unknown> = {},
@@ -156,12 +159,14 @@ describe('library and analysis incident recovery', () => {
       runtime.close()
     }
   })
+})
 
+describe('analysis incident recovery', () => {
   it('analyzes a classified requirement with mandatory rules and its own domain only', async () => {
     const root = newRoot()
-    const ids = Array.from({ length: 64 }, (_, n) => 'inventory.rule-' + n)
+    const ids = Array.from({ length: 64 }, (_, n) => `inventory.rule-${n}`)
     for (const id of ids) writeEntry(root, id)
-    const crossCutting = Array.from({ length: 16 }, (_, n) => 'global.rule-' + n)
+    const crossCutting = Array.from({ length: 16 }, (_, n) => `global.rule-${n}`)
     for (const id of crossCutting) writeEntry(root, id)
     writeEntry(root, 'orders.cancellation')
     writeEntry(root, 'global.authorization', undefined, true)
@@ -183,8 +188,8 @@ describe('library and analysis incident recovery', () => {
         ),
       ],
     } satisfies LibraryTaxonomy)
-    const run: AgentLike['run'] = vi.fn(
-      async (input: AgentRunRequest): Promise<AgentRunResult> => ({
+    const run: AgentLike['run'] = vi.fn((input: AgentRunRequest): Promise<AgentRunResult> =>
+      asyncResult(() => ({
         status: 'completed',
         sessionId: 'analysis',
         reason: '',
@@ -209,7 +214,7 @@ describe('library and analysis incident recovery', () => {
             },
           }),
         ),
-      }),
+      })),
     )
     const runtime = runtimeFor(root, { run })
     try {
@@ -234,7 +239,7 @@ describe('library and analysis incident recovery', () => {
   })
   it('keeps the library readable above 64 entries and still rejects duplicate IDs', () => {
     const root = newRoot()
-    for (let n = 0; n < 65; n++) writeEntry(root, 'scope.rule-' + n)
+    for (let n = 0; n < 65; n++) writeEntry(root, `scope.rule-${n}`)
     expect(loadLibrary(root).entries).toHaveLength(65)
     writeEntry(root, 'scope.rule-0', 'duplicate')
     expect(() => loadLibrary(root)).toThrow('id 重复')
@@ -244,9 +249,11 @@ describe('library and analysis incident recovery', () => {
     const root = newRoot()
     writeEntry(root, 'scope.rule', 'first')
     writeEntry(root, 'scope.rule', 'second')
-    const run = vi.fn(async () => {
-      throw new Error('unexpected model call')
-    })
+    const run = vi.fn(() =>
+      asyncResult(() => {
+        throw new Error('unexpected model call')
+      }),
+    )
     const runner: AgentLike = { run }
     const first = runtimeFor(root, runner)
     const submitted = first.submit({
@@ -312,8 +319,8 @@ describe('library and analysis incident recovery', () => {
       used: ['scope.rule'],
       gaps: [],
     }
-    const run: AgentLike['run'] = vi.fn(
-      async (input: AgentRunRequest): Promise<AgentRunResult> => ({
+    const run: AgentLike['run'] = vi.fn((input: AgentRunRequest): Promise<AgentRunResult> =>
+      asyncResult(() => ({
         status: timeout ? 'timeout' : 'completed',
         sessionId: 'analysis',
         reason: timeout ? '连接超时' : '',
@@ -332,7 +339,7 @@ describe('library and analysis incident recovery', () => {
                 library_review: libraryReview,
               }),
             ),
-      }),
+      })),
     )
     const runtime = runtimeFor(root, { run }, now)
     try {

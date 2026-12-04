@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildTaskFailureAdvice } from '../src/domain/failure-advice.js'
 import { FAILURE_IMPLEMENTATION_REVIEW } from '../src/domain/counting.js'
+import { requireValue } from './support/runtime.js'
 
 /**
  * 失败建议：把已经记录的任务失败原因与证据整理成“发生了什么、下一步做什么”。
@@ -21,9 +22,11 @@ describe('task failure advice', () => {
     })
 
     expect(advice).not.toBeNull()
-    expect(advice!.cause).toContain('requirement-queue.ts')
-    expect(advice!.scope).toContain('packages/forgeloop/src/domain/requirement-queue.ts')
-    const actions = advice!.actions.join('\n')
+    expect(requireValue(advice).cause).toContain('requirement-queue.ts')
+    expect(requireValue(advice).scope).toContain(
+      'packages/forgeloop/src/domain/requirement-queue.ts',
+    )
+    const actions = requireValue(advice).actions.join('\n')
     expect(actions).toContain('contracts/architecture.json')
     expect(actions).toContain('重新规划')
     expect(actions).toContain('重试')
@@ -38,8 +41,8 @@ describe('task failure advice', () => {
     })
 
     expect(advice).not.toBeNull()
-    expect(advice!.scope).toEqual(['docs/extra.md'])
-    const actions = advice!.actions.join('\n')
+    expect(requireValue(advice).scope).toEqual(['docs/extra.md'])
+    const actions = requireValue(advice).actions.join('\n')
     expect(actions).toContain('重新规划')
     expect(actions).toContain('文件边界')
     expect(actions).not.toContain('直接重试即可')
@@ -55,7 +58,7 @@ describe('task failure advice', () => {
       failureStage: FAILURE_IMPLEMENTATION_REVIEW,
     })
 
-    const actions = advice!.actions.join('\n')
+    const actions = requireValue(advice).actions.join('\n')
     expect(actions).toContain('测试没有覆盖失败分支')
     expect(actions).toContain('错误码未断言')
   })
@@ -71,7 +74,7 @@ describe('task failure advice', () => {
         ' ❯ tests/service.test.ts (12 tests | 1 failed)\n',
     })
 
-    const actions = advice!.actions.join('\n')
+    const actions = requireValue(advice).actions.join('\n')
     expect(actions).toContain('tests/queue.test.ts')
     expect(actions).toContain('tests/service.test.ts')
     expect(actions).toContain('正式测试日志')
@@ -85,7 +88,7 @@ describe('task failure advice', () => {
       remainingRounds: 0,
     })
 
-    const actions = advice!.actions.join('\n')
+    const actions = requireValue(advice).actions.join('\n')
     expect(actions).not.toContain('追加授权')
     expect(actions).toContain('自动尝试次数已用尽')
   })
@@ -108,8 +111,8 @@ describe('task failure advice', () => {
       files: ['docs/a.md'],
       remainingRounds: 2,
     })
-    expect(advice!.cause).toContain('未记录失败原因')
-    expect(advice!.actions.length).toBeGreaterThan(0)
+    expect(requireValue(advice).cause).toContain('未记录失败原因')
+    expect(requireValue(advice).actions.length).toBeGreaterThan(0)
   })
 
   it('collects multiple unregistered contract modules from one log', () => {
@@ -121,11 +124,11 @@ describe('task failure advice', () => {
       testLogTail:
         '[contracts] FAIL 活动源码未登记在契约 modules：packages/forgeloop/src/domain/a.ts、packages/forgeloop/src/domain/b.ts\n',
     })
-    expect(advice!.scope).toEqual([
+    expect(requireValue(advice).scope).toEqual([
       'packages/forgeloop/src/domain/a.ts',
       'packages/forgeloop/src/domain/b.ts',
     ])
-    expect(advice!.actions[0]).toContain('a.ts')
+    expect(requireValue(advice).actions[0]).toContain('a.ts')
   })
 
   it('recognises FAIL-prefixed test files and explains a no-change implementation', () => {
@@ -136,7 +139,7 @@ describe('task failure advice', () => {
       remainingRounds: 1,
       testLogTail: 'FAIL  tests/queue.test.ts > refuses empty input\n',
     })
-    expect(withFail!.actions.join('\n')).toContain('tests/queue.test.ts')
+    expect(requireValue(withFail).actions.join('\n')).toContain('tests/queue.test.ts')
 
     const noChanges = buildTaskFailureAdvice({
       state: 'failed',
@@ -144,8 +147,8 @@ describe('task failure advice', () => {
       files: ['packages/forgeloop/src/runtime/queue.ts'],
       remainingRounds: 1,
     })
-    expect(noChanges!.cause).toContain('没有产生任何文件改动')
-    expect(noChanges!.actions.join('\n')).toContain('queue.ts')
+    expect(requireValue(noChanges).cause).toContain('没有产生任何文件改动')
+    expect(requireValue(noChanges).actions.join('\n')).toContain('queue.ts')
   })
 
   it('does not explain a formal-test failure with a stale review block', () => {
@@ -156,8 +159,8 @@ describe('task failure advice', () => {
       remainingRounds: 1,
       review: { verdict: 'block', blocking: ['上一次尝试的旧审查结论'] },
     })
-    expect(advice!.actions.join('\n')).not.toContain('上一次尝试的旧审查结论')
-    expect(advice!.actions.join('\n')).toContain('正式测试日志')
+    expect(requireValue(advice).actions.join('\n')).not.toContain('上一次尝试的旧审查结论')
+    expect(requireValue(advice).actions.join('\n')).toContain('正式测试日志')
   })
 
   it('treats a non-blocking review as a generic failure and asks for on-site verification after a stop', () => {
@@ -168,8 +171,8 @@ describe('task failure advice', () => {
       remainingRounds: 1,
       review: { verdict: 'pass', blocking: ['ignored when verdict is pass'] },
     })
-    expect(generic!.actions.join('\n')).not.toContain('ignored when verdict is pass')
-    expect(generic!.actions.join('\n')).toContain('定位失败原因')
+    expect(requireValue(generic).actions.join('\n')).not.toContain('ignored when verdict is pass')
+    expect(requireValue(generic).actions.join('\n')).toContain('定位失败原因')
 
     const stopped = buildTaskFailureAdvice({
       state: 'blocked',
@@ -177,7 +180,7 @@ describe('task failure advice', () => {
       files: ['docs/a.md'],
       remainingRounds: 1,
     })
-    expect(stopped!.actions.join('\n')).toContain('核对工作副本')
-    expect(stopped!.actions.join('\n')).toContain('不得盲目重放')
+    expect(requireValue(stopped).actions.join('\n')).toContain('核对工作副本')
+    expect(requireValue(stopped).actions.join('\n')).toContain('不得盲目重放')
   })
 })

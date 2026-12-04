@@ -8,6 +8,7 @@ import { Repository } from '../src/records/repository.js'
 import { ExecutionDev } from '../src/runtime/execution-dev.js'
 import type { AgentSession } from '../src/runtime/agent-runner.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-23T12:00:00.000Z'
 const REQ_ID = 'req-planning-facts'
@@ -53,7 +54,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function devWith(engineeringFacts: readonly string[]): ExecutionDev {
@@ -78,7 +79,7 @@ function devWith(engineeringFacts: readonly string[]): ExecutionDev {
     existingPackages: () => [],
     ctx: {},
     authorizedPlan: (plan) => plan,
-    applyDiffFile: async () => ({ ok: true, detail: '' }),
+    applyDiffFile: () => asyncResult(() => ({ ok: true, detail: '' })),
   })
 }
 
@@ -89,19 +90,23 @@ function capturePlanningPrompt(): { session: AgentSession; prompt: () => string 
     prompt: () => captured,
     session: {
       sessionId: 'session-planning',
-      async send(turn) {
-        captured = turn.prompt
-        return {
-          status: 'aborted',
-          text: '',
-          sessionId: 'session-planning',
-          reason: '测试只校验提示词',
-          transcriptPath: turn.transcriptPath,
-          durationMs: 1,
-          toolCalls: [],
-        }
+      send(turn) {
+        return asyncResult(() => {
+          captured = turn.prompt
+          return {
+            status: 'aborted',
+            text: '',
+            sessionId: 'session-planning',
+            reason: '测试只校验提示词',
+            transcriptPath: turn.transcriptPath,
+            durationMs: 1,
+            toolCalls: [],
+          }
+        })
       },
-      async close() {},
+      close() {
+        return asyncResult(() => {})
+      },
     },
   }
 }

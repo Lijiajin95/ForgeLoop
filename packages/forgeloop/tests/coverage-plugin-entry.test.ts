@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { apply, BOARD_HTTP_PATH, inject, name } from '../src/index.js'
+import { asyncResult } from './support/runtime.js'
 
 let root = ''
-let cleanups: Array<() => Promise<void> | void> = []
+let cleanups: Array<() => unknown> = []
 let registrations: unknown[] = []
 let logs: string[] = []
 
@@ -41,13 +42,13 @@ function host(
         registrations.push(true)
         return () => {
           disposals += 1
-          if (options.throwOnDispose) throw new Error('dispose failed')
+          if (options.throwOnDispose === true) throw new Error('dispose failed')
         }
       },
     },
-    effect: (callback: () => unknown) => {
+    effect: (callback: () => (() => unknown) | undefined) => {
       const cleanup = callback()
-      if (typeof cleanup === 'function') cleanups.push(cleanup as () => Promise<void>)
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
       return () => undefined
     },
   }
@@ -68,9 +69,9 @@ function host(
         }
       }
       if (options.effect !== false) {
-        scope['effect'] = (callback: () => unknown) => {
+        scope['effect'] = (callback: () => (() => unknown) | undefined) => {
           const cleanup = callback()
-          if (typeof cleanup === 'function') cleanups.push(cleanup as () => Promise<void>)
+          if (typeof cleanup === 'function') cleanups.push(cleanup)
           return () => undefined
         }
       }
@@ -110,7 +111,7 @@ afterEach(async () => {
     }
   }
   vi.restoreAllMocks()
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('plugin entry wiring', () => {
@@ -135,21 +136,23 @@ describe('plugin entry wiring', () => {
     expect(hosted.routeDisposals).toBe(1)
   })
 
-  it('starts without a connection service or a board effect', async () => {
-    const first = host({ connection: false })
-    apply(first.ctx, rawConfig(), FAST_MODE)
-    expect(first.registered).toHaveLength(0)
+  it('starts without a connection service or a board effect', () =>
+    asyncResult(() => {
+      const first = host({ connection: false })
+      apply(first.ctx, rawConfig(), FAST_MODE)
+      expect(first.registered).toHaveLength(0)
 
-    const second = host({ effect: false })
-    apply(second.ctx, rawConfig(), FAST_MODE)
-    expect(second.registered).toHaveLength(0)
-  })
+      const second = host({ effect: false })
+      apply(second.ctx, rawConfig(), FAST_MODE)
+      expect(second.registered).toHaveLength(0)
+    }))
 
-  it('starts without an inject hook at all', async () => {
-    const { ctx, registered } = host({ inject: false })
-    apply(ctx, rawConfig(), FAST_MODE)
-    expect(registered).toHaveLength(0)
-  })
+  it('starts without an inject hook at all', () =>
+    asyncResult(() => {
+      const { ctx, registered } = host({ inject: false })
+      apply(ctx, rawConfig(), FAST_MODE)
+      expect(registered).toHaveLength(0)
+    }))
 
   it('keeps disposing the remaining tools when one cleanup fails', async () => {
     const hosted = host({ throwOnDispose: true })
@@ -163,12 +166,14 @@ describe('plugin entry wiring', () => {
   })
 
   it('requires the tools service', () => {
-    expect(() => apply({ effect: () => undefined }, rawConfig(), FAST_MODE)).toThrow('tools 服务')
+    expect(() => {
+      apply({ effect: () => undefined }, rawConfig(), FAST_MODE)
+    }).toThrow('tools 服务')
   })
 
   it('requires the effect service', () => {
-    expect(() =>
-      apply({ tools: { register: () => () => undefined } }, rawConfig(), FAST_MODE),
-    ).toThrow('effect 服务')
+    expect(() => {
+      apply({ tools: { register: () => () => undefined } }, rawConfig(), FAST_MODE)
+    }).toThrow('effect 服务')
   })
 })

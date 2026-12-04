@@ -30,6 +30,29 @@ function plan(testCommand: string[], files: string[]) {
   )
 }
 
+function taskPlanWith(file: string, testCommand: readonly string[]): TaskPlan {
+  return {
+    taskPlanId: 'plan-1',
+    requirementId: 'req-1',
+    project: 'forgeloop',
+    planVersion: 1,
+    requirementVersion: 1,
+    createdAt: 'now',
+    tasks: [
+      {
+        taskId: 't1',
+        goal: 'g',
+        files: [file],
+        acceptance: 'a',
+        testCommand,
+        dependsOn: [],
+        limits: { limitSeconds: -1, maxFailureRounds: -1 },
+        authorizationSource: 'plan-approval:test',
+      },
+    ],
+  }
+}
+
 describe('active project scope', () => {
   it('accepts a plan whose files stay inside the active project', () => {
     const candidate = plan(
@@ -60,17 +83,7 @@ describe('active project scope', () => {
 })
 
 describe('outsideActiveSource roots', () => {
-  const plan = (file: string): TaskPlan =>
-    ({
-      tasks: [
-        {
-          taskId: 't1',
-          title: 't1',
-          files: [file],
-          testCommand: ['node', '-e', 'process.exit(0)'],
-        },
-      ],
-    }) as unknown as TaskPlan
+  const plan = (file: string): TaskPlan => taskPlanWith(file, ['node', '-e', 'process.exit(0)'])
 
   it('does not restrict files when no roots are configured', () => {
     expect(outsideActiveSource(plan('src/service.mjs'))).toEqual([])
@@ -87,10 +100,7 @@ describe('outsideActiveSource roots', () => {
 })
 
 describe('unknown packages', () => {
-  const plan = (file: string): TaskPlan =>
-    ({
-      tasks: [{ taskId: 't1', title: 't1', files: [file], testCommand: ['npm', 'test'] }],
-    }) as unknown as TaskPlan
+  const plan = (file: string): TaskPlan => taskPlanWith(file, ['npm', 'test'])
 
   it('rejects a package that does not exist without naming a fixed plugin package', () => {
     const violations = unknownPackages(plan('packages/other/src/a.ts'), ['forgeloop'])

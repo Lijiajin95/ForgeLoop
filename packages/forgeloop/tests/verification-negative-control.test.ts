@@ -7,6 +7,7 @@ import type {
   VerificationEnvironment,
   VerificationPlan,
 } from '../src/domain/verification.js'
+import { requireValue } from './support/runtime.js'
 
 const artifact: VerificationArtifact = {
   requirementVersion: 1,
@@ -96,11 +97,13 @@ describe('negative control judgement', () => {
   })
 
   it('keeps abort, timeout and missing exit code as failures', () => {
-    for (const [override, expected] of [
+    for (const [override, expected] of requireValue<
+      readonly (readonly [Partial<VerificationCheckRun>, string])[]
+    >([
       [{ aborted: true, exitCode: null }, '被中止'],
       [{ timedOut: true, exitCode: null }, '超时'],
       [{ exitCode: null }, '没有真实退出码'],
-    ] as const) {
+    ])) {
       const result = judge(
         [positive('pos'), negative('neg')],
         [run({ label: 'pos' }), run({ label: 'neg', ...override })],

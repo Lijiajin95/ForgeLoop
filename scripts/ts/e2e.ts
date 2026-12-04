@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { launch } from './platform.ts'
 import { requireVerificationContainer, verificationCandidate } from './verification-container.ts'
+import { recordOf } from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -34,11 +35,15 @@ function run(args: string[]): { code: number; stdout: string; stderr: string } {
     })
     return { code: 0, stdout, stderr: '' }
   } catch (error) {
-    const failure = error as { status?: number; stdout?: string; stderr?: string; message?: string }
+    const failure: Record<string, unknown> = recordOf(error, 'exec 失败')
+    const status = failure['status']
+    const stdout = failure['stdout']
+    const stderr = failure['stderr']
+    const message = failure['message']
     return {
-      code: failure.status ?? 1,
-      stdout: failure.stdout ?? '',
-      stderr: failure.stderr ?? failure.message ?? '',
+      code: typeof status === 'number' ? status : 1,
+      stdout: typeof stdout === 'string' ? stdout : '',
+      stderr: typeof stderr === 'string' ? stderr : typeof message === 'string' ? message : '',
     }
   }
 }

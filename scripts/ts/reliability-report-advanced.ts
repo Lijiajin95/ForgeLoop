@@ -27,6 +27,7 @@ import {
   writeJson,
   type Status,
 } from './reliability-lib.ts'
+import { isRecord } from './support/runtime.ts'
 
 interface Section {
   readonly id: string
@@ -55,20 +56,22 @@ function gitText(args: readonly string[]): string {
 }
 
 function resolveBase(): string {
-  if (process.env['FORGELOOP_BASE']) {
-    const resolved = gitText(['rev-parse', process.env['FORGELOOP_BASE']])
-    if (resolved) return resolved
+  const configuredBase = process.env['FORGELOOP_BASE']
+  if (configuredBase !== undefined && configuredBase !== '') {
+    const resolved = gitText(['rev-parse', configuredBase])
+    if (resolved !== '') return resolved
   }
   for (const candidate of ['origin/main', 'main', 'HEAD~1']) {
     const base = gitText(['merge-base', candidate, 'HEAD'])
-    if (base) return base
+    if (base !== '') return base
   }
   return gitText(['rev-parse', 'HEAD'])
 }
 
-function readJson<T>(path: string): T | null {
+function readJson(path: string): Record<string, unknown> | null {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as T
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    return isRecord(parsed) ? parsed : null
   } catch {
     return null
   }
@@ -78,86 +81,137 @@ function section(input: Omit<Section, 'at'>): Section {
   return { ...input, at: new Date().toISOString() }
 }
 
-function runGateScript(
-  id: string,
-  title: string,
-  command: string,
-  args: readonly string[],
-  options: { unit: string; scope: string; reportPath: string | null },
-): Section {
-  const result = run(process.execPath, args, { cwd: ROOT, timeoutMs: 60 * 60_000 })
-  let status: Status = result.ok ? 'PASS' : 'FAIL'
-  let numerator: number | null = null
-  let denominator: number | null = null
-  const detail: string[] = []
-  if (options.reportPath && existsSync(join(ROOT, options.reportPath))) {
-    const parsed = readJson<Record<string, unknown>>(join(ROOT, options.reportPath))
-    if (parsed) {
-      if (typeof parsed['status'] === 'string') {
-        const reported = parsed['status'] as Status
-        if (reported === 'ERROR') status = 'ERROR'
-        else if (reported === 'FAIL') status = 'FAIL'
-        else if (reported === 'NOT_APPLICABLE' && status === 'PASS') status = 'NOT_APPLICABLE'
-        if (reported !== 'PASS' && status === 'PASS') status = reported
-      }
-      const counts = parsed['counts'] as Record<string, unknown> | undefined
-      if (counts && typeof counts['total'] === 'number') {
-        numerator = typeof counts['passed'] === 'number' ? counts['passed'] : null
-        denominator = counts['total']
-      }
-      if (typeof parsed['reason'] === 'string') detail.push(parsed['reason'])
-      if (typeof parsed['detail'] === 'string' && parsed['detail'].trim())
-        detail.push(parsed['detail'])
-      if (typeof parsed['score'] === 'number' || parsed['score'] === null) {
-        const totals = parsed['totals'] as { killed?: number; timeout?: number } | undefined
-        numerator =
-          typeof totals?.killed === 'number' && typeof totals.timeout === 'number'
-            ? totals.killed + totals.timeout
-            : null
-        denominator = typeof parsed['denominator'] === 'number' ? parsed['denominator'] : null
-        if (typeof parsed['score'] === 'number') detail.push(`有效变异得分 ${parsed['score']}%`)
-        if (Array.isArray(parsed['criticalSurvivors'])) {
-          detail.push(`关键存活 ${parsed['criticalSurvivors'].length}`)
-        }
-      }
-    }
-  } else if (!result.ok) {
-    status = 'ERROR'
-    detail.push('门禁进程失败且缺少机器可读报告')
+function envOr(name: string, fallback: string): string {
+  const value = process.env[name]
+  return value === undefined || value === '' ? fallback : value
+}
+
+function testPassed(test: unknown): boolean {
+  return isRecord(test) && test['status'] === 'PASS'
+}
+
+function testAttempts(test: unknown): unknown[] {
+  if (!isRecord(test)) return []
+  const attempts = test['attempts']
+  return Array.isArray(attempts) ? attempts : []
+}
+
+interface GateSpec {
+  readonly id: string
+  readonly title: string
+  readonly command: string
+  readonly args: readonly string[]
+  readonly unit: string
+  readonly scope: string
+  readonly reportPath: string | null
+}
+
+interface GateMeasurement {
+  status: Status
+  numerator: number | null
+  denominator: number | null
+  detail: string[]
+}
+
+function statusFromReportedStatus(status: Status, reported: unknown): Status {
+  if (reported === undefined) return status
+  if (reported === 'ERROR') return 'ERROR'
+  if (reported === 'FAIL') return 'FAIL'
+  if (reported === 'NOT_APPLICABLE') return status === 'PASS' ? 'NOT_APPLICABLE' : status
+  if (reported === 'PASS') return status
+  return status === 'PASS' ? 'ERROR' : status
+}
+
+function gateMeasurement(
+  report: Record<string, unknown> | null,
+  resultOk: boolean,
+): GateMeasurement {
+  const measured: GateMeasurement = {
+    status: resultOk ? 'PASS' : 'FAIL',
+    numerator: null,
+    denominator: null,
+    detail: [],
   }
-  if (!result.ok && status === 'PASS') status = 'FAIL'
-  if (result.timedOut) status = 'ERROR'
+  if (report === null) return measured
+  measured.status = statusFromReportedStatus(measured.status, report['status'])
+  applyCounts(measured, report)
+  if (typeof report['reason'] === 'string') measured.detail.push(report['reason'])
+  if (typeof report['detail'] === 'string' && report['detail'].trim() !== '') {
+    measured.detail.push(report['detail'])
+  }
+  applyMutationMetrics(measured, report)
+  return measured
+}
+
+function applyCounts(measured: GateMeasurement, report: Record<string, unknown>): void {
+  const counts = report['counts']
+  if (!isRecord(counts) || typeof counts['total'] !== 'number') return
+  measured.numerator = typeof counts['passed'] === 'number' ? counts['passed'] : null
+  measured.denominator = counts['total']
+}
+
+function applyMutationMetrics(measured: GateMeasurement, report: Record<string, unknown>): void {
+  if (typeof report['score'] === 'number' || report['score'] === null) {
+    const totals = report['totals']
+    measured.numerator =
+      isRecord(totals) &&
+      typeof totals['killed'] === 'number' &&
+      typeof totals['timeout'] === 'number'
+        ? totals['killed'] + totals['timeout']
+        : null
+    measured.denominator = typeof report['denominator'] === 'number' ? report['denominator'] : null
+    if (typeof report['score'] === 'number') {
+      measured.detail.push(`有效变异得分 ${report['score']}%`)
+    }
+    const survivors = report['criticalSurvivors']
+    if (Array.isArray(survivors)) {
+      measured.detail.push(`关键存活 ${survivors.length}`)
+    }
+  }
+}
+
+function runGateScript(spec: GateSpec): Section {
+  const result = run(process.execPath, spec.args, { cwd: ROOT, timeoutMs: 60 * 60_000 })
+  const report =
+    spec.reportPath !== null && existsSync(join(ROOT, spec.reportPath))
+      ? readJson(join(ROOT, spec.reportPath))
+      : null
+  const measured = gateMeasurement(report, result.ok)
+  if (spec.reportPath !== null && report === null && !result.ok) {
+    measured.status = 'ERROR'
+    measured.detail.push('门禁进程失败且缺少机器可读报告')
+  }
+  if (!result.ok && measured.status === 'PASS') measured.status = 'FAIL'
+  if (result.timedOut) measured.status = 'ERROR'
   if (!result.ok) {
     const tailText = `${result.stdout}\n${result.stderr}`.trim().split('\n').slice(-10).join('\n')
-    if (tailText) detail.push(tailText)
+    if (tailText !== '') measured.detail.push(tailText)
   }
   return section({
-    id,
-    title,
-    status,
-    numerator,
-    denominator,
-    unit: options.unit,
-    scope: options.scope,
-    command,
+    id: spec.id,
+    title: spec.title,
+    status: measured.status,
+    numerator: measured.numerator,
+    denominator: measured.denominator,
+    unit: spec.unit,
+    scope: spec.scope,
+    command: spec.command,
     durationMs: result.durationMs,
-    detail: detail.join('\n'),
-    reportPath: options.reportPath,
+    detail: measured.detail.join('\n'),
+    reportPath: spec.reportPath,
   })
 }
 
 // ---------------------------------------------------------------- 1. 清单
-const registry = runGateScript(
-  'registry',
-  '可靠性清单校验',
-  'node scripts/ts/reliability-registry.ts',
-  ['scripts/ts/reliability-registry.ts'],
-  {
-    unit: 'checks',
-    scope: 'contracts/reliability.json',
-    reportPath: null,
-  },
-)
+const registry = runGateScript({
+  id: 'registry',
+  title: '可靠性清单校验',
+  command: 'node scripts/ts/reliability-registry.ts',
+  args: ['scripts/ts/reliability-registry.ts'],
+  unit: 'checks',
+  scope: 'contracts/reliability.json',
+  reportPath: null,
+})
 const registrySection: Section = {
   ...registry,
   numerator: registry.status === 'PASS' ? 1 : 0,
@@ -166,43 +220,38 @@ const registrySection: Section = {
 }
 
 // ---------------------------------------------------------------- 2. 属性
-const properties = runGateScript(
-  'properties',
-  '属性测试',
-  'node scripts/ts/reliability-tests.ts properties',
-  ['scripts/ts/reliability-tests.ts', 'properties'],
-  {
-    unit: 'property tests',
-    scope: `${contract.invariants.length} invariants, seed ${
-      process.env['FORGELOOP_PROPERTY_SEED'] || contract.stability.seed
-    }, runs>=${process.env['FORGELOOP_PROPERTY_RUNS'] || 200}`,
-    reportPath: 'reports/reliability-properties-tests.json',
-  },
-)
+const properties = runGateScript({
+  id: 'properties',
+  title: '属性测试',
+  command: 'node scripts/ts/reliability-tests.ts properties',
+  args: ['scripts/ts/reliability-tests.ts', 'properties'],
+  unit: 'property tests',
+  scope: `${contract.invariants.length} invariants, seed ${envOr(
+    'FORGELOOP_PROPERTY_SEED',
+    String(contract.stability.seed),
+  )}, runs>=${envOr('FORGELOOP_PROPERTY_RUNS', '200')}`,
+  reportPath: 'reports/reliability-properties-tests.json',
+})
 
 // ---------------------------------------------------------------- 3/4. 状态机与场景
-const stateMachines = runGateScript(
-  'state-machine',
-  '状态机测试',
-  'node scripts/ts/reliability-tests.ts state-machine',
-  ['scripts/ts/reliability-tests.ts', 'state-machine'],
-  {
-    unit: 'state machine tests',
-    scope: `${contract.state_machines.length} machines`,
-    reportPath: 'reports/reliability-state-machine-tests.json',
-  },
-)
-const scenarios = runGateScript(
-  'scenarios',
-  'P0 边界与异常场景',
-  'node scripts/ts/reliability-tests.ts scenarios',
-  ['scripts/ts/reliability-tests.ts', 'scenarios'],
-  {
-    unit: 'scenario tests',
-    scope: `${contract.scenarios.length} scenarios`,
-    reportPath: 'reports/reliability-scenarios-tests.json',
-  },
-)
+const stateMachines = runGateScript({
+  id: 'state-machine',
+  title: '状态机测试',
+  command: 'node scripts/ts/reliability-tests.ts state-machine',
+  args: ['scripts/ts/reliability-tests.ts', 'state-machine'],
+  unit: 'state machine tests',
+  scope: `${contract.state_machines.length} machines`,
+  reportPath: 'reports/reliability-state-machine-tests.json',
+})
+const scenarios = runGateScript({
+  id: 'scenarios',
+  title: 'P0 边界与异常场景',
+  command: 'node scripts/ts/reliability-tests.ts scenarios',
+  args: ['scripts/ts/reliability-tests.ts', 'scenarios'],
+  unit: 'scenario tests',
+  scope: `${contract.scenarios.length} scenarios`,
+  reportPath: 'reports/reliability-scenarios-tests.json',
+})
 
 // ---------------------------------------------------------------- 5. 回归（已知 flaky seed）
 const regressionOutcome = runVitestFiles(
@@ -237,7 +286,7 @@ const stabilityRun = run(process.execPath, ['scripts/ts/stability.ts'], {
   cwd: ROOT,
   timeoutMs: 60 * 60_000,
 })
-const stabilityReport = readJson<Record<string, unknown>>(join(REPORTS, 'stability.json'))
+const stabilityReport = readJson(join(REPORTS, 'stability.json'))
 let stabilityStatus: Status
 let stabilityDetail: string
 let stabilityNumerator: number | null = null
@@ -247,16 +296,11 @@ if (stabilityReport) {
   const reported = typeof rawStatus === 'string' ? rawStatus : ''
   stabilityStatus =
     reported === 'PASS' || reported === 'FAIL' || reported === 'ERROR' ? reported : 'ERROR'
-  const tests = Array.isArray(stabilityReport['tests']) ? stabilityReport['tests'] : []
+  const rawTests = stabilityReport['tests']
+  const tests: unknown[] = Array.isArray(rawTests) ? rawTests : []
   stabilityDenominator = tests.length
-  stabilityNumerator = tests.filter(
-    (test) => (test as Record<string, unknown>)['status'] === 'PASS',
-  ).length
-  const attempts = tests.flatMap((test) =>
-    Array.isArray((test as Record<string, unknown>)['attempts'])
-      ? ((test as Record<string, unknown>)['attempts'] as unknown[])
-      : [],
-  )
+  stabilityNumerator = tests.filter(testPassed).length
+  const attempts = tests.flatMap(testAttempts)
   stabilityDetail = `${tests.length} 个文件 × ${String(stabilityReport['rounds'])} 轮，共 ${attempts.length} 次；失败 ${
     stabilityRun.ok ? 0 : 1
   }`
@@ -280,121 +324,152 @@ const stability = section({
 })
 
 // ---------------------------------------------------------------- 7. 变异
-const mutation = runGateScript(
-  'mutation',
-  '增量/受控变异',
-  `node scripts/ts/mutation-incremental.ts --scope ${mutationScope}`,
-  ['scripts/ts/mutation-incremental.ts', '--scope', mutationScope],
-  {
-    unit: 'effective mutants',
-    scope: `scope=${mutationScope}, break=${contract.mutation.break}`,
-    reportPath: 'reports/mutation-incremental.json',
-  },
-)
+const mutation = runGateScript({
+  id: 'mutation',
+  title: '增量/受控变异',
+  command: `node scripts/ts/mutation-incremental.ts --scope ${mutationScope}`,
+  args: ['scripts/ts/mutation-incremental.ts', '--scope', mutationScope],
+  unit: 'effective mutants',
+  scope: `scope=${mutationScope}, break=${contract.mutation.break}`,
+  reportPath: 'reports/mutation-incremental.json',
+})
 
 // ---------------------------------------------------------------- 8. 覆盖率（最近一次真实运行）
+interface CoverageFile {
+  readonly path: string
+  readonly lines: number | null
+  readonly functions: number | null
+  readonly branches: number | null
+}
+
+function coverageFallback(input: {
+  reportPath: string
+  status: Status
+  numerator: number | null
+  denominator: number | null
+  scope: string
+  detail: string
+}): Section {
+  return section({
+    id: 'coverage',
+    title: '逐文件覆盖率',
+    status: input.status,
+    numerator: input.numerator,
+    denominator: input.denominator,
+    unit: 'source files',
+    scope: input.scope,
+    command: 'make coverage',
+    durationMs: null,
+    detail: input.detail,
+    reportPath: input.reportPath,
+  })
+}
+
+function pctOf(metrics: unknown, name: string): number | null {
+  if (!isRecord(metrics)) return null
+  const metric = metrics[name]
+  if (!isRecord(metric)) return null
+  const pct = metric['pct']
+  return typeof pct === 'number' ? pct : null
+}
+
+function coverageFilesOf(raw: Record<string, unknown>): CoverageFile[] {
+  const files: CoverageFile[] = []
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === 'total') continue
+    const rel = relative(ROOT, key).split('\\').join('/')
+    if (!rel.startsWith('packages/forgeloop/src/')) continue
+    files.push({
+      path: rel,
+      lines: pctOf(value, 'lines'),
+      functions: pctOf(value, 'functions'),
+      branches: pctOf(value, 'branches'),
+    })
+  }
+  return files
+}
+
+function expectedThresholds(
+  configured: Record<string, unknown>,
+  defaults: { lines: number; functions: number; branches: number },
+  path: string,
+): { lines: number; functions: number; branches: number } {
+  const overrideKey = Object.keys(configured).find(
+    (key) =>
+      !['lines', 'functions', 'branches', 'statements', 'perFile'].includes(key) &&
+      path.endsWith(`/${key}`),
+  )
+  const rawOverride = overrideKey === undefined ? undefined : configured[overrideKey]
+  const override = isRecord(rawOverride) ? rawOverride : {}
+  return {
+    lines: typeof override['lines'] === 'number' ? override['lines'] : defaults.lines,
+    functions:
+      typeof override['functions'] === 'number' ? override['functions'] : defaults.functions,
+    branches: typeof override['branches'] === 'number' ? override['branches'] : defaults.branches,
+  }
+}
+
+function filePasses(file: CoverageFile, expected: ReturnType<typeof expectedThresholds>): boolean {
+  return (
+    file.lines !== null &&
+    file.functions !== null &&
+    file.branches !== null &&
+    file.lines >= expected.lines &&
+    file.functions >= expected.functions &&
+    file.branches >= expected.branches
+  )
+}
+
 function coverageSection(): Section {
   const reportPath = 'packages/forgeloop/coverage/coverage-summary.json'
   const absolute = join(ROOT, reportPath)
   if (!existsSync(absolute)) {
-    return section({
-      id: 'coverage',
-      title: '逐文件覆盖率',
+    return coverageFallback({
+      reportPath,
       status: 'NOT_APPLICABLE',
       numerator: null,
       denominator: null,
-      unit: 'source files',
       scope: 'make coverage（独立门禁）',
-      command: 'make coverage',
-      durationMs: null,
       detail:
         '本次未生成 coverage-summary.json；覆盖率由 make coverage 单独门禁，未运行不记为通过。',
-      reportPath,
     })
   }
   const ageMs = Date.now() - statSync(absolute).mtimeMs
   if (ageMs > 24 * 60 * 60 * 1000) {
-    return section({
-      id: 'coverage',
-      title: '逐文件覆盖率',
+    return coverageFallback({
+      reportPath,
       status: 'NOT_APPLICABLE',
       numerator: null,
       denominator: null,
-      unit: 'source files',
       scope: 'make coverage（独立门禁）',
-      command: 'make coverage',
-      durationMs: null,
       detail: '覆盖率报告超过 24 小时，未用于本次结论；请先运行 make coverage。',
-      reportPath,
     })
   }
-  const raw = readJson<Record<string, unknown>>(absolute)
-  if (!raw) {
-    return section({
-      id: 'coverage',
-      title: '逐文件覆盖率',
+  const raw = readJson(absolute)
+  if (raw === null) {
+    return coverageFallback({
+      reportPath,
       status: 'ERROR',
       numerator: 0,
       denominator: 0,
-      unit: 'source files',
       scope: 'make coverage',
-      command: 'make coverage',
-      durationMs: null,
       detail: '覆盖率报告无法解析',
-      reportPath,
     })
   }
-  const configured = (vitestConfig.test?.coverage?.thresholds ?? {}) as Record<string, unknown>
+  const rawThresholds: unknown = vitestConfig.test?.coverage?.thresholds
+  const configured = isRecord(rawThresholds) ? rawThresholds : {}
   const defaults = {
     lines: typeof configured['lines'] === 'number' ? configured['lines'] : 90,
     functions: typeof configured['functions'] === 'number' ? configured['functions'] : 95,
     branches: typeof configured['branches'] === 'number' ? configured['branches'] : 85,
   }
-  const files: Array<{
-    path: string
-    lines: number | null
-    functions: number | null
-    branches: number | null
-  }> = []
-  for (const [key, value] of Object.entries(raw)) {
-    if (key === 'total') continue
-    const absolutePath = key
-    const rel = relative(ROOT, absolutePath).split('\\').join('/')
-    if (!rel.startsWith('packages/forgeloop/src/')) continue
-    const metrics = value as Record<string, { pct?: number } | undefined>
-    const pct = (name: string): number | null =>
-      typeof metrics[name]?.pct === 'number' ? (metrics[name]?.pct ?? null) : null
-    files.push({
-      path: rel,
-      lines: pct('lines'),
-      functions: pct('functions'),
-      branches: pct('branches'),
-    })
-  }
-  const passing = files.filter((file) => {
-    const overrideKey = Object.keys(configured).find(
-      (key) =>
-        key !== 'lines' &&
-        key !== 'functions' &&
-        key !== 'branches' &&
-        key !== 'statements' &&
-        key !== 'perFile' &&
-        file.path.endsWith(`/${key}`),
-    )
-    const override = (overrideKey ? configured[overrideKey] : undefined) as
-      { lines?: number; functions?: number; branches?: number } | undefined
-    const expected = { ...defaults, ...(override ?? {}) }
-    return (
-      file.lines !== null &&
-      file.functions !== null &&
-      file.branches !== null &&
-      file.lines >= expected.lines &&
-      file.functions >= expected.functions &&
-      file.branches >= expected.branches
-    )
-  })
+  const files = coverageFilesOf(raw)
+  const passing = files.filter((file) =>
+    filePasses(file, expectedThresholds(configured, defaults, file.path)),
+  )
   const failing = files.filter((file) => !passing.includes(file))
   const generatedAt = new Date(statSync(absolute).mtimeMs).toISOString()
+  const failingText = failing.map((file) => file.path).join('、')
   return section({
     id: 'coverage',
     title: '逐文件覆盖率',
@@ -408,7 +483,7 @@ function coverageSection(): Section {
     detail:
       files.length === 0
         ? '报告中没有任何 src 文件'
-        : `覆盖报告生成于 ${generatedAt}；未达标：${failing.map((file) => file.path).join('、') || '无'}`,
+        : `覆盖报告生成于 ${generatedAt}；未达标：${failingText === '' ? '无' : failingText}`,
     reportPath,
   })
 }

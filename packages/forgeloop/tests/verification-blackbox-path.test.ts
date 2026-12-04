@@ -13,6 +13,7 @@ import type {
   LegacyVerificationSession,
   LegacyVerifyInput,
 } from '../src/runtime/legacy-verification.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 黑盒验证路径（ADR 0012 选项 A）：显式 verify 把已交付候选交给连续推进的受限测试会话。
@@ -132,68 +133,73 @@ function harness(
     ctx: {},
     candidateIdentity: () => 'candidate-blackbox',
     requireAuthorizedPlan: () => ({ ok: true, value: { plan } }),
-    applyDiffFile: async () => ({ ok: true, detail: '' }),
+    applyDiffFile: () => asyncResult(() => ({ ok: true, detail: '' })),
     reopenDeliveredTasks: () => [],
     verificationBaseline: () => {
       throw new Error('黑盒路径不重新计算验证基线')
     },
     remainingFailureRounds: () => 3,
-    openBlackBoxSession: async () => {
-      if (!outcome.ok) {
-        return {
-          ok: false,
-          result: { state: 'block', detail: outcome.detail, blocking: [outcome.detail] },
+    openBlackBoxSession: () =>
+      asyncResult(() => {
+        if (!outcome.ok) {
+          return {
+            ok: false,
+            result: { state: 'block', detail: outcome.detail, blocking: [outcome.detail] },
+          }
         }
-      }
-      const session: LegacyVerificationSession = {
-        session: {
-          sessionId: 'verify-session',
-          send: async () => ({
-            status: 'completed',
-            text: '',
+        const session: LegacyVerificationSession = {
+          session: {
             sessionId: 'verify-session',
-            reason: '',
-            transcriptPath: '',
-            durationMs: 1,
-            toolCalls: [],
-          }),
-          close: async () => undefined,
-        },
-        sessionId: 'verify-session',
-        plan: { scenarios: [] },
-        close: async () => undefined,
-      }
-      opened.push(session)
-      return { ok: true, value: session }
-    },
-    verifyCandidateBlackBox: async (input) => {
-      received.push(input)
-      const repairRecommended = outcome.ok ? outcome.repairRecommended : undefined
-      return {
-        state: outcome.ok && outcome.state === 'block' ? 'block' : 'pass',
-        detail: '黑盒验证结论',
-        blocking: outcome.ok && outcome.state === 'block' ? ['候选未满足需求'] : [],
-        ...(repairRecommended === undefined ? {} : { repairRecommended }),
-      }
-    },
+            send: () =>
+              asyncResult(() => ({
+                status: 'completed',
+                text: '',
+                sessionId: 'verify-session',
+                reason: '',
+                transcriptPath: '',
+                durationMs: 1,
+                toolCalls: [],
+              })),
+            close: () => asyncResult(() => undefined),
+          },
+          sessionId: 'verify-session',
+          plan: { scenarios: [] },
+          close: () => asyncResult(() => undefined),
+        }
+        opened.push(session)
+        return { ok: true, value: session }
+      }),
+    verifyCandidateBlackBox: (input) =>
+      asyncResult(() => {
+        received.push(input)
+        const repairRecommended = outcome.ok ? outcome.repairRecommended : undefined
+        return {
+          state: outcome.ok && outcome.state === 'block' ? 'block' : 'pass',
+          detail: '黑盒验证结论',
+          blocking: outcome.ok && outcome.state === 'block' ? ['候选未满足需求'] : [],
+          ...(repairRecommended === undefined ? {} : { repairRecommended }),
+        }
+      }),
   })
   return { pipeline, opened, received, statuses }
 }
 
-beforeEach(async () => {
-  root = mkdtempSync(join(tmpdir(), 'forgeloop-blackbox-'))
-  projectPath = join(root, 'project')
-  mkdirSync(projectPath, { recursive: true })
-  writeFileSync(join(projectPath, 'README.md'), 'fixture\n', 'utf8')
-  await git(['init', '-q'], projectPath)
-  await git(['config', 'user.email', 'forgeloop@localhost'], projectPath)
-  await git(['config', 'user.name', 'ForgeLoop Test'], projectPath)
-  await git(['add', '-A'], projectPath)
-  await git(['commit', '-qm', 'baseline'], projectPath)
-})
+beforeEach(() =>
+  asyncResult(() => {
+    root = mkdtempSync(join(tmpdir(), 'forgeloop-blackbox-'))
+    projectPath = join(root, 'project')
+    mkdirSync(projectPath, { recursive: true })
+    writeFileSync(join(projectPath, 'README.md'), 'fixture\n', 'utf8')
+    git(['init', '-q'], projectPath)
+    git(['config', 'user.email', 'forgeloop@localhost'], projectPath)
+    git(['config', 'user.name', 'ForgeLoop Test'], projectPath)
+    git(['add', '-A'], projectPath)
+    git(['commit', '-qm', 'baseline'], projectPath)
+  }),
+)
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('black box verification path', () => {
@@ -214,7 +220,7 @@ describe('black box verification path', () => {
       'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     )
     expect(legacyInput.candidate.snapshotCommit).toBe(
-      await git(['rev-parse', 'HEAD'], legacyInput.devWorkspace),
+      git(['rev-parse', 'HEAD'], legacyInput.devWorkspace),
     )
     expect(legacyInput.candidate.candidateSha256).toBe('candidate-blackbox')
   })

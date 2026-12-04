@@ -42,8 +42,12 @@ describe('execution budget', () => {
     const budget = new ExecutionBudget(60, 10)
     budget.charge(5)
     expect(budget.consumedSeconds).toBe(15)
-    expect(() => budget.charge(-1)).toThrow('计入的执行时长不能为负')
-    expect(() => budget.charge(Number.NaN)).toThrow('计入的执行时长不能为负')
+    expect(() => {
+      budget.charge(-1)
+    }).toThrow('计入的执行时长不能为负')
+    expect(() => {
+      budget.charge(Number.NaN)
+    }).toThrow('计入的执行时长不能为负')
     expect(budget.consumedSeconds).toBe(15)
   })
 
@@ -53,7 +57,9 @@ describe('execution budget', () => {
     expect(budget.limitSeconds).toBe(120)
     expect(budget.consumedSeconds).toBe(20)
     expect(budget.remainingSeconds).toBe(100)
-    expect(() => budget.extend(20)).toThrow('延长后的限额必须大于已经消耗的时间')
+    expect(() => {
+      budget.extend(20)
+    }).toThrow('延长后的限额必须大于已经消耗的时间')
     expect(budget.limitSeconds).toBe(120)
     budget.extend(-1)
     expect(budget.limitSeconds).toBe(120)

@@ -18,6 +18,7 @@ import { candidateIdentityOf } from '../src/domain/delivery.js'
 import type { DeploymentGate } from '../src/runtime/deployment-gate.js'
 import type { DeploymentArtifact } from '../src/domain/deployment.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
+import { asyncResult } from './support/runtime.js'
 
 const REQ = 'req-binding-1'
 const TASK_CANDIDATE = 'cand-task-1'
@@ -203,8 +204,8 @@ function acceptWith(fingerprint: string): void {
 }
 
 function fingerprintAt(index: number): string {
-  const fingerprint = expectedAcceptanceFingerprints(repo, REQ, artifactSha)[index]
-  if (!fingerprint) throw new Error(`缺少第 ${index + 1} 个验收指纹`)
+  const fingerprint = expectedAcceptanceFingerprints(repo, REQ, artifactSha).at(index)
+  if (fingerprint === undefined) throw new Error(`缺少第 ${index + 1} 个验收指纹`)
   return fingerprint
 }
 
@@ -227,7 +228,7 @@ function harness(
     store: repo.deploymentStore,
     gate: options.gate ?? (() => ({ ok: true, reason: '' })),
     now: () => NOW,
-    alert: async () => ({ ok: true, error: '' }),
+    alert: () => asyncResult(() => ({ ok: true, error: '' })),
     runTool: async (_tool, op) => {
       ops.push(op)
       if (op === 'preflight' && options.slowPreflight) await options.slowPreflight.wait
@@ -289,7 +290,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('deployment gate acceptance binding', () => {
@@ -352,7 +353,7 @@ describe('deployment apply revalidation', () => {
     const requested = await pending
     expect(requested).toMatchObject({ ok: false, code: 'preflight_failed' })
     expect(ops).toEqual(['preflight'])
-    const intent = deployments.list()[0]
+    const intent = deployments.list().at(0)
     if (!intent) throw new Error('部署请求没有生成部署意图')
     const intentId = intent.intentId
     expect(deployments.detail(intentId)?.intent.state).toBe('preflight_failed')
@@ -427,7 +428,7 @@ describe('deployment apply revalidation', () => {
 
 describe('deployment target ownership', () => {
   it('rejects a target requirement that belongs to another workspace', () => {
-    const target = config.deployments.targets[0]
+    const target = config.deployments.targets.at(0)
     if (!target) throw new Error('测试配置缺少部署目标')
     const result = candidateDeploymentGate(repo)(target, artifact(), 'req-other-workspace')
 

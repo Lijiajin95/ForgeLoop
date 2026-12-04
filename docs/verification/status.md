@@ -14,7 +14,7 @@
 | 架构契约     | 2026-10-29 起为 schema v3：只固定分层/依赖方向/循环/退役路径/工具与 UI/会话表面；源码模块、工具名、Web 端点自动发现，`make contracts` 只检查、无登记更新步骤                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | §30                                                                                                                                    |
 | 退役代码清理 | 已删除 `legacy/`、失效安装脚本与未接入运行链路的重复代码；历史从 Git 回查                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | §13、[ADR 0009](../development/adr/0009-remove-retired-implementation.md)                                                              |
 | 最近安装记录 | 2026-12-04 04:16 `forgeloop-dsh@0.0.2` tarball（SHA-256 `8ae93a61…`，gitHead `159e4395`，613,965 字节）安装到本机 `~/.dsh` 的 `web` profile；`engines.dsh` `^0.2.3-alpha.3`；依赖 `packages/forgeloop/dist/forgeloop-dsh-0.0.2.tgz`；安装前备份 profile 清单，`plugin_manager` 重载为 `applied`；安装记录不等于交付完成                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | §341                                                                                                                                   |
-| 最近工程检查 | 2026-12-04 工具链 DSH 0.2.3-alpha.3 / Node 26.14.0 / pnpm 11.28.5 / TypeScript 6.0.3 / Vitest 4.1.12 / oxlint 1.96.0；`pnpm run check:commit` 326 文件、3813 项通过、1 跳过，覆盖率 lines 97.65 / branches 93.83 / functions 99.38 / statements 98.52；Docker 镜像未在本机构建（registry 超时）。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | §360、§364                                                                                                                             |
+| 最近工程检查 | 2026-12-04 工具链 DSH 0.2.3-alpha.3 / Node 26.14.0 / pnpm 11.28.5 / TypeScript 6.0.3 / Vitest 4.1.12 / oxlint 1.96.0；tests/scripts 已与服务端同规则（三个 oxlint 面 0 错误），`tsconfig.tests.json` 打开 `skipLibCheck: false` 且 tsc 0 错误；容器全量 328 文件、3813 项通过、1 跳过（§388）。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | §360、§364、§388                                                                                                                       |
 | 真实业务链路 | 2026-11-05 当前 DSH `web`（3080）真实需求 `req-20261105090042-07ff5f`：通过插件工具提交，经分析→系统准入→研发→独立验证（pass）→业务终审（pass）→受控提交 `e18de603ae08…`，共约 5 分钟；天工页可见，Board detail 返回 `fresh=true`、`businessReview=pass`。另有真实模型部署 E2E `req-20261105084110-d498df`（到隔离目标 verified）与 §134 的 M0 E2E 证据。2026-11-06 M1 收尾新增的两条真实闭环 A/B 均未跑通：停止时分别停在 `control-apply`、`watchdog-root-cause`，0 提交、0 部署 intent、0 关闭事件（§168）。                                                                                                                                                                                                                                                                                                                         | §131、§133–§135、§168                                                                                                                  |
 | 运维 Agent   | 2026-10-29 首版 + 2026-11-02 定时主动监控 + 2026-11-03 按需读制品日志：登记资源/检查/少量恢复动作；按 `ops.monitor.intervalSeconds` 采集主机 CPU/内存/负载、进程、HTTP 延迟、日志尾部、外部告警与检查最后状态，Agent 评审后建事件；另有两个只读工具按需读取 `ops.artifacts` 登记的制品运行状态（安装版本、pid、存活、身份摘要）与日志尾部（行数、错误行数可过滤）；快照记录产生它的监控提供方（当前只有自研 `builtin`，未登记提供方在装载时失败），每轮扫描后按配置向外部死信服务上报一次心跳；目录授权或所有者批准后执行，登记检查复核恢复，诊断要求永久修复时生成关联修复需求，新事件向 webhook 尽力告警一次；只读工具与认证端点、天工“运维”视图含监控条与提供方/心跳；尚无真实线上事件验证；2026-11-06 起按所有者决定进入维护阶段（§178、[ADR 0011](../development/adr/0011-ops-maintenance-first.md)），不再扩展外部工具或主动复跑 | §35、§110、§112、[运维设计](../development/ops-agent.md)、§178                                                                         |
 | 关键缺口     | M1 仍未达成（§168）：两条真实闭环 A/B 在所有者要求停止时仍在研发，未提交/部署/关闭；M1-5 真实部署中途崩机、M1-6 H/N/A 复算、M1-7/8 证据包未完成；§157 的中断恢复仍是测试构造状态，不是真实崩机。2026-12-04 起 Windows 全量 `pnpm run check:commit` 已通过（326 文件、3813 项）；此前的 66 项失败由临时目录清理顺序与长用例时限修正解决，§160 的真实缺陷仍需单独处理。S2/S3 的诊断与研发角色仍是脚本替身；工作台部署页面、证据入口与保留期未实现；验证/终审非 OS 隔离；天工页仍显示旧“未批准/未评审”标签。2026-11-06 所有者决定运维维护优先（§178）：后续运维复跑调整排期；M1-3 仍为部分达成，已有临时恢复证据，永久修复部署、原事件复核与关闭仍待验证。                                                                                                                                                                                | §4.1、§131–§136、§160、§168、§178                                                                                                      |
@@ -12930,6 +12930,38 @@ scripts/ts/mutation-incremental.ts --scope controlled`
   与 Node 矩阵未在远端运行；profile 重装与宿主加载结果见后续记录。
 
 ## 387. 本机 web profile 切换到 2026-12-04 候选包（2026-12-04）
+
+## 388. 测试与脚本对齐服务端严格规则、打开 skipLibCheck（2026-12-04）
+
+- 目标：把 tests/scripts 的 lint 规则提升到与服务端源码同一等级，并去掉类型检查里对第三方
+  `.d.ts` 的整体豁免。
+- 规则对齐：`.oxlintrc.json` 的 tests/scripts override 从 13 条扩到与服务端相同的 27 条
+  （no-unsafe-*、`consistent-type-assertions: never`、`no-non-null-assertion`、
+  `no-unnecessary-condition`、`strict-boolean-expressions`、`require-await`、`await-thenable`、
+  复杂度/行长/参数上限等），保留 `no-unused-vars`；规则未关闭任何一条。
+- 代码迁移：非空断言 578 处改为 `requireValue`；无 `await` 的 `async` 774 处改为 `asyncResult`
+  （保留同步执行与“抛错转 rejected promise”语义）；非 thenable 的多余 `await` 336 处删除；
+  纯 nullish 收窄断言 279 处改为 `requireValue`；其余 `as` 全部改为运行时校验
+  （`recordOf`/`fieldOf`/`stringFieldOf`/`numberFieldOf`/`booleanFieldOf`/`arrayFieldOf`/
+  `recordFieldOf`/`parseJsonRecord`/`errorOf`）或真实类型夹具；新增 `tests/support/runtime.ts`
+  与 `scripts/ts/support/runtime.ts` 两个校验模块。
+- 结构规则：`complexity`/`max-statements`/`max-lines`/`max-lines-per-function`/`max-params`
+  用同文件具名辅助函数与 describe 拆分处理；`client-render-apply01`、`client-render-apply05`
+  按“只搬家”拆成两个测试文件，用例数与断言数不变（88 例/501 断言、88 例/383 断言）。
+- 类型豁免：`tsconfig.tests.json` 打开 `skipLibCheck: false`。为此删除
+  `src/client/types.d.ts` 中与 `@types/node` 全局 `require` 冲突的重复声明；`playwright-core`
+  已在 pnpm 迁移中解析到 1.65.2（旧 1.49.1 的 `protocol.d.ts` 使用 TS 6 拒绝的 `module` 关键字）。
+- tsgolint 归位：根 `tsconfig.json` 改为 solution 式工程引用（`files: []` + 服务端/客户端/测试三个
+  子项目）。tsgolint 按根工程选择 program，缺它时用默认编译选项、丢失 `noUncheckedIndexedAccess`，
+  会把 `arr[0]?.x` 误报为多余条件；补根工程后 tests/scripts 的 189 条告警全部消失，无需任何规则抑制。
+- 负向对照：`coverage-gap-pipeline.test.ts` 不再按路径伪造失败，改为真实
+  `git apply verification/controls/fault.patch`，先以真实子进程证明基线通过，再证明补丁使目标规则失败
+  （输出含 `target rule broken`）。
+- 验证（非 root 容器、`skipLibCheck: false`）：`tsc -p tsconfig.tests.json --noEmit` 0 错误；
+  `node scripts/ts/run-oxlint.ts` 三个面均 0 错误；`tsc -b tsconfig.json` 通过；
+  全量 328 个测试文件、3813 项通过、1 项跳过。
+- 发现但不碰：客户端仍按 §386 关闭 `no-unnecessary-condition` 与 `strict-boolean-expressions`；
+  `real-self-e2e.ts` 距 `max-lines` 仅余 4 行，后续新增需先拆分。
 
 - 候选：`forgeloop-dsh-0.0.2.tgz`，SHA-256 `8ae93a61ac159d2b3a3ce1fbadc97577e9ccf8cfe965bac8d8f18be4c48e9ac5`，
   613,965 字节，gitHead `159e4395`，`engines.dsh` `^0.2.3-alpha.3`。

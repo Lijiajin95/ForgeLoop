@@ -22,6 +22,15 @@ import { Deployments } from '../../packages/forgeloop/lib/runtime/deployments.js
 import { loadConfigFile, resolveConfig } from '../../packages/forgeloop/lib/config.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import {
+  arrayFieldOf,
+  asyncResult,
+  numberFieldOf,
+  parseJsonRecord,
+  recordFieldOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -168,13 +177,38 @@ function openDeployments(site: Site): { deployments: Deployments; close: () => v
     // 本演练只验证中断恢复；部署门禁已有独立测试覆盖。
     gate: () => ({ ok: true, reason: '' }),
     now: () => new Date().toISOString(),
-    alert: async () => ({ ok: true, error: '' }),
+    alert: () => asyncResult(() => ({ ok: true, error: '' })),
   })
-  return { deployments, close: () => repo.close() }
+  return {
+    deployments,
+    close: () => {
+      repo.close()
+    },
+  }
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms))
+}
+
+function textOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value)
+  }
+  return ''
+}
+
+function siteOfArgument(argument: string | undefined): Site {
+  const parsed = parseJsonRecord(requireValue(argument, '站点参数'), '站点参数')
+  return {
+    root: stringFieldOf(parsed, 'root'),
+    project: stringFieldOf(parsed, 'project'),
+    records: stringFieldOf(parsed, 'records'),
+    configPath: stringFieldOf(parsed, 'configPath'),
+    artifactPath: stringFieldOf(parsed, 'artifactPath'),
+    artifactSha256: stringFieldOf(parsed, 'artifactSha256'),
+  }
 }
 
 function readState(site: Site): { state: string; intentId: string; decisions: string[] } {
@@ -189,17 +223,17 @@ function readState(site: Site): { state: string; intentId: string; decisions: st
   try {
     const intent = db
       .prepare('SELECT intent_id, state FROM deployment_intents ORDER BY created_at DESC LIMIT 1')
-      .get() as { intent_id?: string; state?: string } | undefined
-    const decisions = intent
-      ? (
-          db
+      .get()
+    const decisions =
+      intent === undefined
+        ? []
+        : db
             .prepare('SELECT decision FROM deployment_decisions WHERE intent_id = ? ORDER BY rowid')
-            .all(String(intent.intent_id)) as Array<{ decision?: string }>
-        ).map((row) => String(row.decision ?? ''))
-      : []
+            .all(String(intent['intent_id']))
+            .map((row) => textOf(row['decision']))
     return {
-      state: String(intent?.state ?? ''),
-      intentId: String(intent?.intent_id ?? ''),
+      state: textOf(intent?.['state']),
+      intentId: textOf(intent?.['intent_id']),
       decisions,
     }
   } finally {
@@ -263,7 +297,9 @@ function runChild(mode: string, site: Site): Promise<{ code: number | null; out:
     child.stderr.on('data', (chunk: Buffer) => {
       out += chunk.toString()
     })
-    child.on('exit', (code) => done({ code, out }))
+    child.on('exit', (code) => {
+      done({ code, out })
+    })
   })
 }
 
@@ -317,51 +353,69 @@ async function scenario(options: {
   return result
 }
 
-async function main(): Promise<void> {
-  const mode = process.argv[2]
-  if (mode === '--child-apply') {
-    await childApply(JSON.parse(process.argv[3]!) as Site)
-    return
-  }
-  if (mode === '--child-recover') {
-    await childRecover(JSON.parse(process.argv[3]!) as Site)
-    return
-  }
+interface ScenarioOutcome {
+  readonly state: string
+  readonly installs: number
+  readonly decisions: readonly string[]
+}
 
-  const results: Record<string, unknown>[] = []
-  const failures: string[] = []
+function outcomeOf(result: Record<string, unknown>): ScenarioOutcome {
+  const after = recordFieldOf(result, 'after')
+  const state = recordFieldOf(after, 'state')
+  return {
+    state: stringFieldOf(state, 'state'),
+    installs: numberFieldOf(after, 'installs'),
+    decisions: arrayFieldOf(state, 'decisions').map((decision) => textOf(decision)),
+  }
+}
+
+async function confirmableRun(failures: string[]): Promise<Record<string, unknown> | null> {
   try {
     const applied = await scenario({ name: '副作用可确认', loseSideEffect: false })
-    results.push(applied)
-    const appliedState = (applied['after'] as { state: { state: string } }).state.state
-    if (appliedState !== 'applied_pending_verify' && appliedState !== 'verified') {
-      failures.push(`可确认场景没有收口为待核对/已验证：${appliedState}`)
+    const after = outcomeOf(applied)
+    if (after.state !== 'applied_pending_verify' && after.state !== 'verified') {
+      failures.push(`可确认场景没有收口为待核对/已验证：${after.state}`)
     }
-    if ((applied['after'] as { installs: number }).installs !== 1) {
-      failures.push('可确认场景发生了重复安装')
-    }
+    if (after.installs !== 1) failures.push('可确认场景发生了重复安装')
+    return applied
   } catch (error) {
     failures.push(`可确认场景失败：${error instanceof Error ? error.message : String(error)}`)
+    return null
   }
+}
+
+async function unconfirmedRun(failures: string[]): Promise<Record<string, unknown> | null> {
   try {
-    const unknown = await scenario({ name: '副作用无法确认', loseSideEffect: true })
-    results.push(unknown)
-    const unknownState = (unknown['after'] as { state: { state: string; decisions: string[] } })
-      .state
-    if (!unknownState.decisions.includes('recovery_unknown')) {
+    const unconfirmed = await scenario({ name: '副作用无法确认', loseSideEffect: true })
+    const after = outcomeOf(unconfirmed)
+    if (!after.decisions.includes('recovery_unknown')) {
       failures.push('无法确认场景没有记录 recovery_unknown')
     }
-    if ((unknown['after'] as { installs: number }).installs !== 1) {
-      failures.push('无法确认场景发生了重复安装')
-    }
+    if (after.installs !== 1) failures.push('无法确认场景发生了重复安装')
+    return unconfirmed
   } catch (error) {
     failures.push(`无法确认场景失败：${error instanceof Error ? error.message : String(error)}`)
+    return null
   }
+}
 
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const dir = join(ROOT, 'reports', 'm1', `interrupt-${stamp}`)
-  mkdirSync(dir, { recursive: true })
-  const summary = { at: new Date().toISOString(), results, failures }
+async function runScenarios(failures: string[]): Promise<Record<string, unknown>[]> {
+  const results: Record<string, unknown>[] = []
+  const applied = await confirmableRun(failures)
+  if (applied !== null) results.push(applied)
+  const unconfirmed = await unconfirmedRun(failures)
+  if (unconfirmed !== null) results.push(unconfirmed)
+  return results
+}
+
+function writeEvidence(
+  dir: string,
+  summary: {
+    at: string
+    results: readonly Record<string, unknown>[]
+    failures: readonly string[]
+  },
+): void {
   writeFileSync(join(dir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`)
   writeFileSync(
     join(dir, 'index.md'),
@@ -376,15 +430,18 @@ async function main(): Promise<void> {
       '## 结果',
       '',
       '```json',
-      JSON.stringify(results, null, 2),
+      JSON.stringify(summary.results, null, 2),
       '```',
       '',
       '## 失败项',
       '',
-      failures.length === 0 ? '无' : failures.map((item) => `- ${item}`).join('\n'),
+      summary.failures.length === 0 ? '无' : summary.failures.map((item) => `- ${item}`).join('\n'),
       '',
     ].join('\n'),
   )
+}
+
+function copyRecordDatabases(results: readonly Record<string, unknown>[], dir: string): void {
   for (const item of results) {
     const site = item['site']
     if (typeof site !== 'string') continue
@@ -398,6 +455,26 @@ async function main(): Promise<void> {
       source.close()
     }
   }
+}
+
+async function main(): Promise<void> {
+  const mode = process.argv[2]
+  if (mode === '--child-apply') {
+    await childApply(siteOfArgument(process.argv[3]))
+    return
+  }
+  if (mode === '--child-recover') {
+    await childRecover(siteOfArgument(process.argv[3]))
+    return
+  }
+
+  const failures: string[] = []
+  const results = await runScenarios(failures)
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const dir = join(ROOT, 'reports', 'm1', `interrupt-${stamp}`)
+  mkdirSync(dir, { recursive: true })
+  writeEvidence(dir, { at: new Date().toISOString(), results, failures })
+  copyRecordDatabases(results, dir)
   process.stdout.write(`证据已写入 ${dir}\n`)
   process.stdout.write(`${JSON.stringify({ failures })}\n`)
   if (failures.length > 0) process.exitCode = 1

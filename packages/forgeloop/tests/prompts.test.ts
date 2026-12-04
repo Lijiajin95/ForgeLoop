@@ -10,9 +10,53 @@ import {
   requirementContext,
   reviewPrompt,
 } from '../src/runtime/prompts.js'
-import type { Requirement } from '../src/domain/requirement.js'
+import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
+import type { MonitorSnapshot } from '../src/runtime/monitor.js'
 import type { ProjectFacts } from '../src/runtime/board.js'
+
+const EMPTY_SNAPSHOT: MonitorSnapshot = {
+  at: '2026-11-01T00:00:00.000Z',
+  project: 'forgeloop',
+  providers: [],
+  host: {
+    load1: 0,
+    load5: 0,
+    load15: 0,
+    cpuCount: 1,
+    cpuPercent: 0,
+    memoryTotalBytes: 0,
+    memoryFreeBytes: 0,
+    memoryUsedPercent: 0,
+    uptimeSeconds: 0,
+  },
+  processes: [],
+  latency: [],
+  logs: [],
+  alertFiles: [],
+  alerts: [],
+  checks: [],
+  events: [],
+  errors: [],
+}
+
+function snapshotOf(overrides: Partial<MonitorSnapshot> = {}): MonitorSnapshot {
+  return { ...EMPTY_SNAPSHOT, ...overrides }
+}
+
+/** 只声明本用例渲染所需的字段，其余按契约补成必填项的零值。 */
+function analysisOf(overrides: Partial<RequirementAnalysis>): RequirementAnalysis {
+  const base: RequirementAnalysis = {
+    analysisVersion: 1,
+    requirementVersion: 1,
+    goal: '',
+    scenarios: [],
+    acceptanceCriteria: [],
+    clarifications: [],
+    createdAt: '2026-11-01T00:00:00.000Z',
+  }
+  return { ...base, ...overrides }
+}
 
 const requirement: Requirement = {
   reqId: 'req-1',
@@ -368,7 +412,7 @@ describe('ops and monitor prompts', () => {
 
   it('renders empty resource and action catalogues for the monitor prompt', () => {
     const prompt = monitorPrompt({
-      snapshot: { at: '2026-11-01T00:00:00.000Z' } as never,
+      snapshot: snapshotOf(),
       resources: [],
       actions: [],
     })
@@ -378,7 +422,7 @@ describe('ops and monitor prompts', () => {
 
   it('truncates an oversized monitor snapshot and renders action parameters', () => {
     const prompt = monitorPrompt({
-      snapshot: { at: '2026-11-01T00:00:00.000Z', padding: 'x'.repeat(70_000) } as never,
+      snapshot: snapshotOf({ errors: ['x'.repeat(70_000)] }),
       resources: [{ id: 'web', kind: 'app', label: '天工页面' }],
       actions: [
         { id: 'restart-web', resourceId: 'web', params: [{ name: 'mode', values: ['graceful'] }] },
@@ -392,17 +436,17 @@ describe('ops and monitor prompts', () => {
   })
 
   it('renders the empty session list and session candidates for the orchestrator', () => {
-    const analysis = {
+    const analysis = analysisOf({
       goal: '目标',
       scenarios: [],
       acceptanceCriteria: [],
       clarifications: [],
-    }
-    const empty = orchestratorPrompt({ requirement, analysis: analysis as never, sessions: [] })
+    })
+    const empty = orchestratorPrompt({ requirement, analysis, sessions: [] })
     expect(empty).toContain('当前没有已存在的研发会话')
     const sessions = orchestratorPrompt({
       requirement,
-      analysis: analysis as never,
+      analysis,
       sessions: [
         {
           sessionId: 's-1',

@@ -3,6 +3,7 @@ import { createBoardFetch } from '../src/runtime/board-route.js'
 import type { Coordinator } from '../src/runtime/coordinator.js'
 import type { ForgeLoopRuntime } from '../src/runtime/service.js'
 import type { ForgeLoopConfig } from '../src/config.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 看板路由的契约测试：每个端点固定四件事——缺参 400、业务失败 409（读取类 404）、
@@ -36,6 +37,33 @@ interface Route {
 
 const OWNER = 'owner'
 
+function isRuntimeStub(value: unknown): value is ForgeLoopRuntime {
+  return typeof value === 'object' && value !== null
+}
+
+function runtimeStub(value: Record<string, unknown>): ForgeLoopRuntime {
+  if (!isRuntimeStub(value)) throw new Error('运行时桩必须是对象')
+  return value
+}
+
+function isCoordinatorStub(value: unknown): value is Coordinator {
+  return typeof value === 'object' && value !== null
+}
+
+function coordinatorStub(value: Record<string, unknown>): Coordinator {
+  if (!isCoordinatorStub(value)) throw new Error('协调器桩必须是对象')
+  return value
+}
+
+function isConfigStub(value: unknown): value is ForgeLoopConfig {
+  return typeof value === 'object' && value !== null
+}
+
+function configStub(value: Record<string, unknown>): ForgeLoopConfig {
+  if (!isConfigStub(value)) throw new Error('配置桩必须是对象')
+  return value
+}
+
 function setup(options: SetupOptions = {}) {
   const calls: Call[] = []
   const result = (method: string, data: unknown = {}): RuntimeResult =>
@@ -44,7 +72,7 @@ function setup(options: SetupOptions = {}) {
     calls.push({ method, input })
   }
 
-  const runtime = {
+  const runtime = runtimeStub({
     requirementDetail: (reqId: string) => {
       record('requirementDetail', reqId)
       return result('requirementDetail', { reqId })
@@ -137,37 +165,41 @@ function setup(options: SetupOptions = {}) {
         record('rollout', intentId)
         return intentId === 'dep-1' ? { intent: { intentId } } : null
       },
-      request: async (input: unknown) => {
-        record('deploymentRequest', input)
-        return result('deploymentRequest', { intentId: 'dep-1' })
-      },
-      approve: async (input: unknown) => {
-        record('deploymentApprove', input)
-        return result('deploymentApprove', {})
-      },
+      request: (input: unknown) =>
+        asyncResult(() => {
+          record('deploymentRequest', input)
+          return result('deploymentRequest', { intentId: 'dep-1' })
+        }),
+      approve: (input: unknown) =>
+        asyncResult(() => {
+          record('deploymentApprove', input)
+          return result('deploymentApprove', {})
+        }),
       reject: (input: unknown) => {
         record('deploymentReject', input)
         return result('deploymentReject', {})
       },
-      verify: async (input: unknown) => {
-        record('deploymentVerify', input)
-        return result('deploymentVerify', {})
-      },
-      rollback: async (input: unknown) => {
-        record('deploymentRollback', input)
-        return result('deploymentRollback', {})
-      },
+      verify: (input: unknown) =>
+        asyncResult(() => {
+          record('deploymentVerify', input)
+          return result('deploymentVerify', {})
+        }),
+      rollback: (input: unknown) =>
+        asyncResult(() => {
+          record('deploymentRollback', input)
+          return result('deploymentRollback', {})
+        }),
       ...(options.deployment ?? {}),
     },
-  } as unknown as ForgeLoopRuntime
+  })
 
-  const coordinator = {
+  const coordinator = coordinatorStub({
     abortRequirement: (reqId: string) => {
       record('abortRequirement', reqId)
       return options.aborted ?? true
     },
-  } as unknown as Coordinator
-  const config = { owner: OWNER } as ForgeLoopConfig
+  })
+  const config = configStub({ owner: OWNER })
   return {
     calls,
     fetch: createBoardFetch(runtime, config, coordinator),
@@ -220,13 +252,13 @@ describe('board route envelope', () => {
 
   it('wraps a thrown runtime error as an internal failure', async () => {
     const fetch = createBoardFetch(
-      {
+      runtimeStub({
         statusBoard: () => {
           throw new Error('boom')
         },
-      } as unknown as ForgeLoopRuntime,
-      { owner: OWNER } as ForgeLoopConfig,
-      {} as Coordinator,
+      }),
+      configStub({ owner: OWNER }),
+      coordinatorStub({}),
     )
     expect(await post(fetch, { endpoint: 'board' })).toEqual(
       failure(500, 'internal', '看板读取失败：boom'),
@@ -453,12 +485,13 @@ describe('deployment actions', () => {
     expect(await post(setup().fetch, { endpoint: 'deployment-approve' })).toEqual(
       failure(400, 'bad_request', '批准部署需要 intentId'),
     )
-    for (const [intentId, status, code] of [
+    const failureCases: readonly (readonly [intentId: string, status: number, code: string])[] = [
       ['dep-forbidden', 403, 'forbidden'],
       ['dep-missing', 404, 'not_found'],
       ['dep-bad', 400, 'bad_request'],
       ['dep-conflict', 409, 'invalid_state'],
-    ] as const) {
+    ]
+    for (const [intentId, status, code] of failureCases) {
       const { fetch, callsOf } = setup({
         results: { deploymentApprove: { ok: false, code, message: `拒绝 ${code}` } },
       })
@@ -481,12 +514,13 @@ describe('deployment actions', () => {
 
   it('requires an intent id for every deployment action', async () => {
     const { fetch } = setup()
-    for (const [endpoint, message] of [
+    const missingIntentCases: readonly (readonly [endpoint: string, message: string])[] = [
       ['deployment-approve', '批准部署需要 intentId'],
       ['deployment-reject', '拒绝部署需要 intentId'],
       ['deployment-verify', '核对部署需要 intentId'],
       ['deployment-rollback', '回退部署需要 intentId'],
-    ] as const) {
+    ]
+    for (const [endpoint, message] of missingIntentCases) {
       expect(await post(fetch, { endpoint }), endpoint).toEqual(
         failure(400, 'bad_request', message),
       )

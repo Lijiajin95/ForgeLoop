@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
 import { exportCandidate, integrateCandidate } from '../src/runtime/integration.js'
 import { commitBindingDecision, type CommitBindingFacts } from '../src/domain/commit-binding.js'
+import { asyncResult } from './support/runtime.js'
 
 const dirs: string[] = []
 
@@ -12,29 +13,31 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
 
-async function repo(): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-commit-recheck-'))
-  dirs.push(dir)
-  await git(dir, ['init', '-q'])
-  await git(dir, ['config', 'user.email', 'test@example.com'])
-  await git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, 'README.md'), 'base\n')
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'base'])
-  return dir
+function repo(): Promise<string> {
+  return asyncResult(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-commit-recheck-'))
+    dirs.push(dir)
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, 'README.md'), 'base\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 async function candidate(repoPath: string) {
   const workspace = mkdtempSync(join(tmpdir(), 'forgeloop-commit-candidate-'))
   dirs.push(workspace)
-  const baseline = await git(repoPath, ['rev-parse', 'HEAD'])
-  await git(workspace, ['clone', '-q', repoPath, '.'])
-  await git(workspace, ['config', 'user.email', 'test@example.com'])
-  await git(workspace, ['config', 'user.name', 'Test'])
-  const snapshot = await git(workspace, ['rev-parse', 'HEAD'])
+  const baseline = git(repoPath, ['rev-parse', 'HEAD'])
+  git(workspace, ['clone', '-q', repoPath, '.'])
+  git(workspace, ['config', 'user.email', 'test@example.com'])
+  git(workspace, ['config', 'user.name', 'Test'])
+  const snapshot = git(workspace, ['rev-parse', 'HEAD'])
   writeFileSync(join(workspace, 'feature.txt'), 'feature\n')
-  await git(workspace, ['add', '-A'])
-  await git(workspace, ['commit', '-qm', 'candidate'])
+  git(workspace, ['add', '-A'])
+  git(workspace, ['commit', '-qm', 'candidate'])
   const outputPath = join(workspace, 'candidate.diff')
   const record = await exportCandidate({
     workspace,
@@ -105,14 +108,15 @@ describe('提交写入前的业务复核判定', () => {
 })
 
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('提交检查后、写入前的业务复核', () => {
   it('同版本对照：复核通过后正常提交并推进 HEAD', async () => {
     const project = await repo()
     const { record } = await candidate(project)
-    const before = await git(project, ['rev-parse', 'HEAD'])
+    const before = git(project, ['rev-parse', 'HEAD'])
     const result = await integrateCandidate({
       projectPath: project,
       candidateDiffPath: record.diffPath,
@@ -132,7 +136,7 @@ describe('提交检查后、写入前的业务复核', () => {
   it('提交检查期间发生修订时，不提交、不动工作树、暂存区与 HEAD', async () => {
     const project = await repo()
     const { record } = await candidate(project)
-    const before = await git(project, ['rev-parse', 'HEAD'])
+    const before = git(project, ['rev-parse', 'HEAD'])
     const dir = evidence()
     const marker = join(dir, 'revision-during-check')
     const result = await integrateCandidate({
@@ -153,8 +157,8 @@ describe('提交检查后、写入前的业务复核', () => {
     expect(result.checkPassed).toBe(true)
     expect(result.detail).toContain('需求已修订')
     expect(result.commitSha).toBe('')
-    expect(await git(project, ['rev-parse', 'HEAD'])).toBe(before)
-    expect(await git(project, ['status', '--porcelain'])).toBe('')
-    expect(await git(project, ['diff', '--cached', '--name-only'])).toBe('')
+    expect(git(project, ['rev-parse', 'HEAD'])).toBe(before)
+    expect(git(project, ['status', '--porcelain'])).toBe('')
+    expect(git(project, ['diff', '--cached', '--name-only'])).toBe('')
   })
 })

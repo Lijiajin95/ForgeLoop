@@ -4,10 +4,12 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
+import { stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function makeRuntime(autoAdvance: boolean): ForgeLoopRuntime {
@@ -36,7 +38,7 @@ function submit(runtime: ForgeLoopRuntime): string {
     analyze: false,
   })
   expect(result.ok, result.message).toBe(true)
-  return (result.data as { reqId: string }).reqId
+  return stringFieldOf(result.data, 'reqId')
 }
 
 describe('revision re-analysis handoff', () => {

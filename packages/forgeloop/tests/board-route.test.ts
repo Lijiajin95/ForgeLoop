@@ -8,13 +8,41 @@ import type { ForgeLoopRuntime } from '../src/runtime/service.js'
 import type { ForgeLoopConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import { asyncResult } from './support/runtime.js'
+
+function isRuntimeStub(value: unknown): value is ForgeLoopRuntime {
+  return typeof value === 'object' && value !== null
+}
+
+function runtimeStub(value: Record<string, unknown>): ForgeLoopRuntime {
+  if (!isRuntimeStub(value)) throw new Error('运行时桩必须是对象')
+  return value
+}
+
+function isCoordinatorStub(value: unknown): value is Coordinator {
+  return typeof value === 'object' && value !== null
+}
+
+function coordinatorStub(value: Record<string, unknown>): Coordinator {
+  if (!isCoordinatorStub(value)) throw new Error('协调器桩必须是对象')
+  return value
+}
+
+function isConfigStub(value: unknown): value is ForgeLoopConfig {
+  return typeof value === 'object' && value !== null
+}
+
+function configStub(value: Record<string, unknown>): ForgeLoopConfig {
+  if (!isConfigStub(value)) throw new Error('配置桩必须是对象')
+  return value
+}
 
 function setup(
   overrides: Record<string, unknown> = {},
   configOverrides: Record<string, unknown> = {},
 ) {
   const calls: Array<{ method: string; input?: unknown }> = []
-  const runtime = {
+  const runtime = runtimeStub({
     requirementDetail: (reqId: string) => {
       calls.push({ method: 'requirementDetail', input: reqId })
       return { ok: true, data: { reqId } }
@@ -119,15 +147,15 @@ function setup(
       },
     },
     ...overrides,
-  } as unknown as ForgeLoopRuntime
+  })
   let aborted = 0
-  const coordinator = {
+  const coordinator = coordinatorStub({
     abortRequirement: () => {
       aborted += 1
       return true
     },
-  } as unknown as Coordinator
-  const config = { owner: 'owner', ...configOverrides } as ForgeLoopConfig
+  })
+  const config = configStub({ owner: 'owner', ...configOverrides })
   return { fetch: createBoardFetch(runtime, config, coordinator), calls, aborted: () => aborted }
 }
 
@@ -152,6 +180,15 @@ interface BoardResponseBody {
   }
 }
 
+function isBoardResponseBody(value: unknown): value is BoardResponseBody {
+  return typeof value === 'object' && value !== null
+}
+
+function boardResponseBodyOf(value: unknown): BoardResponseBody {
+  if (!isBoardResponseBody(value)) throw new Error('看板响应体必须是对象')
+  return value
+}
+
 async function post(
   fetch: (request: Request) => Promise<Response>,
   body: unknown,
@@ -162,7 +199,8 @@ async function post(
     body: raw ? String(body) : JSON.stringify(body),
   })
   const response = await fetch(request)
-  return { status: response.status, body: (await response.json()) as BoardResponseBody }
+  const payload: unknown = await response.json()
+  return { status: response.status, body: boardResponseBodyOf(payload) }
 }
 
 describe('board route', () => {
@@ -259,7 +297,7 @@ describe('board route', () => {
       expect(response.body.value.taxonomy.unclassified).toEqual(['a'])
     } finally {
       db.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
@@ -321,7 +359,7 @@ describe('board route', () => {
       )
     } finally {
       db.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 
@@ -362,7 +400,9 @@ describe('board route', () => {
       input: { runId: 'run-1', source: 'owner-confirm:web-decision:s1' },
     })
   })
+})
 
+describe('board route', () => {
   it('returns 409 when confirming a run that is not done', async () => {
     const running = setup({
       libraryRebuild: {
@@ -385,9 +425,10 @@ describe('board route', () => {
   it('returns 409 when a rebuild is already running and 404 for unknown status', async () => {
     const running = setup({
       libraryRebuild: {
-        start: async () => {
-          throw new Error('已有重建在运行')
-        },
+        start: () =>
+          asyncResult(() => {
+            throw new Error('已有重建在运行')
+          }),
         status: () => null,
         cancel: () => false,
       },
@@ -424,7 +465,7 @@ describe('board route', () => {
       expect(response.status).toBe(400)
       expect(response.body.error.code).toBe('bad_request')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 

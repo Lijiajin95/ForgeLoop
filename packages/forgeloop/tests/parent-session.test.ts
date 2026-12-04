@@ -8,7 +8,9 @@ import {
   resolveParentAgent,
   type ParentSessionErrorCode,
 } from '../src/runtime/parent-session.js'
-import type { SessionLineageStore } from '../src/records/session-lineage-store.js'
+import { SessionLineageStore, type WorkParentRecord } from '../src/records/session-lineage-store.js'
+import { Database } from '../src/records/db.js'
+import { asyncResult } from './support/runtime.js'
 
 type AnyRecord = Record<string, unknown>
 
@@ -29,13 +31,13 @@ interface RecordedParent {
 function fakeLineage(initial: Record<string, string> = {}) {
   const parents = new Map(Object.entries(initial))
   const recorded: RecordedParent[] = []
-  const store = {
-    workParent(workKey: string) {
+  const store = Object.assign(new SessionLineageStore(Database.open(':memory:')), {
+    workParent(workKey: string): WorkParentRecord | null {
       const parentSessionId = parents.get(workKey)
-      if (!parentSessionId) return null
+      if (parentSessionId === undefined || parentSessionId === '') return null
       return { workKey, project: 'demo', parentSessionId, createdAt: '', updatedAt: '' }
     },
-    recordWorkParent(input: RecordedParent & { now: string }) {
+    recordWorkParent(input: RecordedParent & { now: string }): WorkParentRecord {
       parents.set(input.workKey, input.parentSessionId)
       recorded.push({
         workKey: input.workKey,
@@ -44,7 +46,7 @@ function fakeLineage(initial: Record<string, string> = {}) {
       })
       return { ...input, createdAt: input.now, updatedAt: input.now }
     },
-  } as unknown as SessionLineageStore
+  })
   return { store, parents, recorded }
 }
 
@@ -90,7 +92,8 @@ async function failureOf(
     (error: unknown) => error,
   )
   expect(reason).toBeInstanceOf(ParentSessionError)
-  const error = reason as ParentSessionError
+  if (!(reason instanceof ParentSessionError)) throw new Error('失败原因不是 ParentSessionError')
+  const error = reason
   expect(error.code).toBe(code)
   return error
 }
@@ -141,7 +144,7 @@ describe('ParentSessions.resolve explicit and source parents', () => {
   it('reuses a live explicit parent and trims its id', async () => {
     const live = fakeAgent('session-1')
     const get = vi.fn((id: string) => (id === 'session-1' ? live : undefined))
-    const resolveAgent = vi.fn(async () => ({ agent: fakeAgent('other') }))
+    const resolveAgent = vi.fn(() => asyncResult(() => ({ agent: fakeAgent('other') })))
     const h = host({ agents: { get }, sessionController: { resolveAgent } })
     const resolved = await h.parents.resolve({ parentSessionId: '  session-1  ', cwd: '/repo' })
     expect(resolved).toEqual({ sessionId: 'session-1', agent: live })
@@ -229,7 +232,7 @@ describe('ParentSessions.resolveExisting host agents', () => {
   })
 
   it('rejects a host without the agents service', async () => {
-    const resolveAgent = vi.fn(async () => ({ agent: fakeAgent('session-1') }))
+    const resolveAgent = vi.fn(() => asyncResult(() => ({ agent: fakeAgent('session-1') })))
     const h = host({ sessionController: { resolveAgent } })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
     expect(failure.message).toContain('agents')
@@ -261,7 +264,7 @@ describe('ParentSessions.resolveExisting sessionController recovery', () => {
     const recovered = fakeAgent('session-1')
     const h = host({
       agents: { get: () => undefined },
-      sessionController: { resolveAgent: async () => ({ agent: recovered }) },
+      sessionController: { resolveAgent: () => asyncResult(() => ({ agent: recovered })) },
     })
     await expect(h.parents.resolveExisting('session-1')).resolves.toEqual({
       sessionId: 'session-1',
@@ -272,7 +275,9 @@ describe('ParentSessions.resolveExisting sessionController recovery', () => {
   it('surfaces the controller error message', async () => {
     const h = host({
       agents: { get: () => undefined },
-      sessionController: { resolveAgent: async () => ({ error: { message: '会话已归档' } }) },
+      sessionController: {
+        resolveAgent: () => asyncResult(() => ({ error: { message: '会话已归档' } })),
+      },
     })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
     expect(failure.message).toContain('会话已归档')
@@ -281,7 +286,9 @@ describe('ParentSessions.resolveExisting sessionController recovery', () => {
   it('surfaces the controller error code', async () => {
     const h = host({
       agents: { get: () => undefined },
-      sessionController: { resolveAgent: async () => ({ error: { code: 'not_found' } }) },
+      sessionController: {
+        resolveAgent: () => asyncResult(() => ({ error: { code: 'not_found' } })),
+      },
     })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
     expect(failure.message).toContain('not_found')
@@ -291,7 +298,7 @@ describe('ParentSessions.resolveExisting sessionController recovery', () => {
     for (const result of [{}, { error: {} }, { agent: null }]) {
       const h = host({
         agents: { get: () => undefined },
-        sessionController: { resolveAgent: async () => result },
+        sessionController: { resolveAgent: () => asyncResult(() => result) },
       })
       const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
       expect(failure.message).toContain('宿主未返回 Agent')
@@ -302,9 +309,10 @@ describe('ParentSessions.resolveExisting sessionController recovery', () => {
     const h = host({
       agents: { get: () => undefined },
       sessionController: {
-        resolveAgent: async () => {
-          throw new Error('controller failed')
-        },
+        resolveAgent: () =>
+          asyncResult(() => {
+            throw new Error('controller failed')
+          }),
       },
     })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
@@ -314,11 +322,13 @@ describe('ParentSessions.resolveExisting sessionController recovery', () => {
 
 describe('ParentSessions.resolveExisting observation and resume', () => {
   it('rejects a mismatched observed session and disposes the observation', async () => {
-    const dispose = vi.fn(async () => undefined)
+    const dispose = vi.fn(() => asyncResult(() => undefined))
     const create = vi.fn()
     const h = host({
       agents: { get: () => undefined, create },
-      sessionQuery: { observeSession: async () => ({ header: { id: 'other' }, dispose }) },
+      sessionQuery: {
+        observeSession: () => asyncResult(() => ({ header: { id: 'other' }, dispose })),
+      },
     })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_mismatch')
     expect(failure.message).toContain('other')
@@ -331,9 +341,10 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
     const h = host({
       agents: { get: () => undefined, resume },
       sessionQuery: {
-        observeSession: async () => {
-          throw new Error('missing session')
-        },
+        observeSession: () =>
+          asyncResult(() => {
+            throw new Error('missing session')
+          }),
       },
     })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
@@ -356,7 +367,7 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
     ]) {
       const h = host({
         agents: { get: () => undefined, resume: vi.fn() },
-        sessionQuery: { observeSession: async () => observation },
+        sessionQuery: { observeSession: () => asyncResult(() => observation) },
       })
       const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
       expect(failure.message).toContain('无法观察')
@@ -366,7 +377,7 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
   it('reports a host that cannot resume an inactive session', async () => {
     const h = host({
       agents: { get: () => undefined },
-      sessionQuery: { observeSession: async () => ({ header: { id: 'session-1' } }) },
+      sessionQuery: { observeSession: () => asyncResult(() => ({ header: { id: 'session-1' } })) },
     })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
     expect(failure.message).toContain('agents.resume')
@@ -376,11 +387,12 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
     const h = host({
       agents: {
         get: () => undefined,
-        resume: async () => {
-          throw new Error('resume failed')
-        },
+        resume: () =>
+          asyncResult(() => {
+            throw new Error('resume failed')
+          }),
       },
-      sessionQuery: { observeSession: async () => ({ header: { id: 'session-1' } }) },
+      sessionQuery: { observeSession: () => asyncResult(() => ({ header: { id: 'session-1' } })) },
     })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
     expect(failure.message).toContain('resume failed')
@@ -389,8 +401,10 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
   it('rejects resume results without an agent', async () => {
     for (const handle of [undefined, {}, { agent: null }]) {
       const h = host({
-        agents: { get: () => undefined, resume: async () => handle },
-        sessionQuery: { observeSession: async () => ({ header: { id: 'session-1' } }) },
+        agents: { get: () => undefined, resume: () => asyncResult(() => handle) },
+        sessionQuery: {
+          observeSession: () => asyncResult(() => ({ header: { id: 'session-1' } })),
+        },
       })
       const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
       expect(failure.message).toContain('没有返回 Agent')
@@ -402,22 +416,25 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
     const h = host({
       agents: {
         get: () => undefined,
-        resume: async () => {
-          throw original
-        },
+        resume: () =>
+          asyncResult(() => {
+            throw original
+          }),
       },
-      sessionQuery: { observeSession: async () => ({ header: { id: 'session-1' } }) },
+      sessionQuery: { observeSession: () => asyncResult(() => ({ header: { id: 'session-1' } })) },
     })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_mismatch')
     expect(failure).toBe(original)
   })
 
   it('times out a hanging resume', async () => {
-    const dispose = vi.fn(async () => undefined)
+    const dispose = vi.fn(() => asyncResult(() => undefined))
     const h = host({
       timeoutMs: 10,
       agents: { get: () => undefined, resume: () => new Promise(() => undefined) },
-      sessionQuery: { observeSession: async () => ({ header: { id: 'session-1' }, dispose }) },
+      sessionQuery: {
+        observeSession: () => asyncResult(() => ({ header: { id: 'session-1' }, dispose })),
+      },
     })
     const failure = await failureOf(h.parents.resolveExisting('session-1'), 'parent_unavailable')
     expect(failure.message).toContain('10ms')
@@ -427,8 +444,8 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
   it('returns a resumed agent without ownership when the host exposes no dispose', async () => {
     const recovered = fakeAgent('session-1')
     const h = host({
-      agents: { get: () => undefined, resume: async () => ({ agent: recovered }) },
-      sessionQuery: { observeSession: async () => ({ header: { id: 'session-1' } }) },
+      agents: { get: () => undefined, resume: () => asyncResult(() => ({ agent: recovered })) },
+      sessionQuery: { observeSession: () => asyncResult(() => ({ header: { id: 'session-1' } })) },
     })
     const resolved = await h.parents.resolveExisting('session-1', new AbortController().signal)
     expect(resolved).toEqual({ sessionId: 'session-1', agent: recovered })
@@ -437,11 +454,14 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
   })
 
   it('owns a resume handle and disposes it on release', async () => {
-    const dispose = vi.fn(async () => undefined)
+    const dispose = vi.fn(() => asyncResult(() => undefined))
     const recovered = fakeAgent('session-1')
     const h = host({
-      agents: { get: () => undefined, resume: async () => ({ agent: recovered, dispose }) },
-      sessionQuery: { observeSession: async () => ({ header: { id: 'session-1' } }) },
+      agents: {
+        get: () => undefined,
+        resume: () => asyncResult(() => ({ agent: recovered, dispose })),
+      },
+      sessionQuery: { observeSession: () => asyncResult(() => ({ header: { id: 'session-1' } })) },
     })
     const resolved = await h.parents.resolveExisting('session-1')
     expect(resolved.owned).toBeDefined()
@@ -455,18 +475,19 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
     const h = host({
       agents: {
         get: () => undefined,
-        resume: async (spec: AnyRecord) => {
-          const setup = spec['setup'] as ((agentCtx: AnyRecord) => Promise<void>) | undefined
+        resume: async (spec: { setup?: (agentCtx: AnyRecord) => Promise<void> }) => {
+          const setup = spec.setup
           expect(setup).toBeTypeOf('function')
           await setup?.({ marker: 'agent-ctx' })
           return { agent: fakeAgent('session-1') }
         },
       },
       sessionQuery: {
-        observeSession: async () => ({
-          header: { id: 'session-1' },
-          projections: { values: { agentPreset: 'preset-1' } },
-        }),
+        observeSession: () =>
+          asyncResult(() => ({
+            header: { id: 'session-1' },
+            projections: { values: { agentPreset: 'preset-1' } },
+          })),
       },
       agentPresets: {
         mount: (agentCtx: AnyRecord, presetId: string) => {
@@ -485,13 +506,14 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
       const h = host({
         agents: {
           get: () => undefined,
-          resume: async (spec: AnyRecord) => {
-            setup = spec['setup']
-            return { agent: fakeAgent('session-1') }
-          },
+          resume: (spec: AnyRecord) =>
+            asyncResult(() => {
+              setup = spec['setup']
+              return { agent: fakeAgent('session-1') }
+            }),
         },
         sessionQuery: {
-          observeSession: async () => ({ header: { id: 'session-1' }, projections }),
+          observeSession: () => asyncResult(() => ({ header: { id: 'session-1' }, projections })),
         },
         agentPresets: { mount },
       })
@@ -506,16 +528,18 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
     const h = host({
       agents: {
         get: () => undefined,
-        resume: async (spec: AnyRecord) => {
-          setup = spec['setup']
-          return { agent: fakeAgent('session-1') }
-        },
+        resume: (spec: AnyRecord) =>
+          asyncResult(() => {
+            setup = spec['setup']
+            return { agent: fakeAgent('session-1') }
+          }),
       },
       sessionQuery: {
-        observeSession: async () => ({
-          header: { id: 'session-1' },
-          projections: { values: { agentPreset: 'preset-1' } },
-        }),
+        observeSession: () =>
+          asyncResult(() => ({
+            header: { id: 'session-1' },
+            projections: { values: { agentPreset: 'preset-1' } },
+          })),
       },
     })
     await h.parents.resolveExisting('session-1')
@@ -526,15 +550,17 @@ describe('ParentSessions.resolveExisting observation and resume', () => {
     const h = host({
       agents: {
         get: () => undefined,
-        resume: async () => ({ agent: fakeAgent('session-1') }),
+        resume: () => asyncResult(() => ({ agent: fakeAgent('session-1') })),
       },
       sessionQuery: {
-        observeSession: async () => ({
-          header: { id: 'session-1' },
-          dispose: async () => {
-            throw new Error('dispose failed')
-          },
-        }),
+        observeSession: () =>
+          asyncResult(() => ({
+            header: { id: 'session-1' },
+            dispose: () =>
+              asyncResult(() => {
+                throw new Error('dispose failed')
+              }),
+          })),
       },
     })
     await expect(h.parents.resolveExisting('session-1')).resolves.toMatchObject({
@@ -577,7 +603,7 @@ describe('ParentSessions work parents', () => {
     const h = host({
       lineage: { 'work-1': 'recorded-parent' },
       agents: { get: () => undefined },
-      sessionQuery: { observeSession: async () => ({ header: { id: 'other' } }) },
+      sessionQuery: { observeSession: () => asyncResult(() => ({ header: { id: 'other' } })) },
     })
     await failureOf(h.parents.resolve({ workKey: 'work-1', cwd: '/repo' }), 'parent_mismatch')
   })
@@ -601,9 +627,9 @@ describe('ParentSessions work parents', () => {
       agents: {
         get: () => undefined,
         create,
-        resume: async () => ({ agent: recovered }),
+        resume: () => asyncResult(() => ({ agent: recovered })),
       },
-      sessionQuery: { observeSession: async () => ({ header: { id: sessionId } }) },
+      sessionQuery: { observeSession: () => asyncResult(() => ({ header: { id: sessionId } })) },
     })
     const resolved = await h.parents.resolve({ workKey, cwd: '/repo' })
     expect(resolved).toEqual({ sessionId, agent: recovered })
@@ -615,7 +641,9 @@ describe('ParentSessions work parents', () => {
     const create = vi.fn()
     const h = host({
       agents: { get: () => undefined, create },
-      sessionQuery: { observeSession: async () => ({ header: { id: 'someone-else' } }) },
+      sessionQuery: {
+        observeSession: () => asyncResult(() => ({ header: { id: 'someone-else' } })),
+      },
     })
     await failureOf(h.parents.resolve({ workKey: 'work-auto', cwd: '/repo' }), 'parent_mismatch')
     expect(create).not.toHaveBeenCalled()
@@ -626,8 +654,8 @@ describe('ParentSessions work parents', () => {
     const sessionId = autoParentSessionId('demo', workKey)
     const session = { id: sessionId }
     const created = { id: 'agent-created', session }
-    const dispose = vi.fn(async () => undefined)
-    const create = vi.fn(async (_request: AnyRecord) => ({ agent: created, dispose }))
+    const dispose = vi.fn(() => asyncResult(() => undefined))
+    const create = vi.fn((_request: AnyRecord) => asyncResult(() => ({ agent: created, dispose })))
     const set = vi.fn()
     const h = host({ agents: { get: () => undefined, create }, permissionPresets: { set } })
     const resolved = await h.parents.resolve({ workKey, cwd: '/work' })
@@ -647,7 +675,10 @@ describe('ParentSessions work parents', () => {
 
   it('creates without a permission preset service', async () => {
     const h = host({
-      agents: { get: () => undefined, create: async () => ({ agent: fakeAgent('agent-x') }) },
+      agents: {
+        get: () => undefined,
+        create: () => asyncResult(() => ({ agent: fakeAgent('agent-x') })),
+      },
     })
     const resolved = await h.parents.resolve({ workKey: 'work-no-permission', cwd: '/work' })
     expect(resolved.sessionId).toBe(autoParentSessionId('demo', 'work-no-permission'))
@@ -656,7 +687,10 @@ describe('ParentSessions work parents', () => {
 
   it('creates when the permission service has no set function', async () => {
     const h = host({
-      agents: { get: () => undefined, create: async () => ({ agent: fakeAgent('agent-x') }) },
+      agents: {
+        get: () => undefined,
+        create: () => asyncResult(() => ({ agent: fakeAgent('agent-x') })),
+      },
       permissionPresets: {},
     })
     await expect(
@@ -699,10 +733,11 @@ describe('ParentSessions work parents', () => {
     let created = false
     const agents = {
       get: () => (created ? recovered : undefined),
-      create: async () => {
-        created = true
-        throw new Error('duplicate session')
-      },
+      create: () =>
+        asyncResult(() => {
+          created = true
+          throw new Error('duplicate session')
+        }),
     }
     const h = host({ agents })
     const resolved = await h.parents.resolve({ workKey, cwd: '/repo' })
@@ -711,9 +746,11 @@ describe('ParentSessions work parents', () => {
   })
 
   it('reports a failed create when no session appears', async () => {
-    const create = vi.fn(async () => {
-      throw new Error('create failed')
-    })
+    const create = vi.fn(() =>
+      asyncResult(() => {
+        throw new Error('create failed')
+      }),
+    )
     const h = host({ agents: { get: () => undefined, create } })
     const failure = await failureOf(
       h.parents.resolve({ workKey: 'work-fail', cwd: '/repo' }),
@@ -726,7 +763,7 @@ describe('ParentSessions work parents', () => {
 
   it('rejects create results without an agent', async () => {
     for (const handle of [{}, { agent: null }]) {
-      const h = host({ agents: { get: () => undefined, create: async () => handle } })
+      const h = host({ agents: { get: () => undefined, create: () => asyncResult(() => handle) } })
       const failure = await failureOf(
         h.parents.resolve({ workKey: 'work-no-agent', cwd: '/repo' }),
         'parent_unavailable',
@@ -738,7 +775,10 @@ describe('ParentSessions work parents', () => {
 
   it('reports a permission setup failure', async () => {
     const h = host({
-      agents: { get: () => undefined, create: async () => ({ agent: fakeAgent('agent-x') }) },
+      agents: {
+        get: () => undefined,
+        create: () => asyncResult(() => ({ agent: fakeAgent('agent-x') })),
+      },
       permissionPresets: {
         set: () => {
           throw new Error('permission denied')
@@ -756,7 +796,10 @@ describe('ParentSessions work parents', () => {
   it('creates without lineage recording when no store is configured', async () => {
     const h = host({
       lineage: null,
-      agents: { get: () => undefined, create: async () => ({ agent: fakeAgent('agent-x') }) },
+      agents: {
+        get: () => undefined,
+        create: () => asyncResult(() => ({ agent: fakeAgent('agent-x') })),
+      },
     })
     await expect(
       h.parents.resolve({ workKey: 'work-no-lineage', cwd: '/repo' }),
@@ -795,9 +838,11 @@ describe('ParentSessions.release', () => {
 
   it('swallows disposal failures', async () => {
     const h = host()
-    const dispose = vi.fn(async () => {
-      throw new Error('dispose failed')
-    })
+    const dispose = vi.fn(() =>
+      asyncResult(() => {
+        throw new Error('dispose failed')
+      }),
+    )
     await expect(
       h.parents.release({
         sessionId: 'session-1',

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import { numberFieldOf, stringFieldOf } from './support/runtime.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { Deployments } from '../src/runtime/deployments.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
@@ -14,6 +15,8 @@ import { parseDeploymentToolResult } from '../src/domain/deployment.js'
 import { actionArgv, parseOpsDiagnosis } from '../src/domain/ops.js'
 import { TERMINAL_STATUSES } from '../src/domain/status.js'
 import { loadReliabilityContract } from './contract-support.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
 
 interface Machine {
   readonly states: readonly string[]
@@ -24,8 +27,10 @@ const REQUIREMENT_STATES = new Set(
 )
 
 const AGENT_MUST_NOT_RUN: AgentLike = {
-  async run() {
-    throw new Error('该场景不应调用模型')
+  run() {
+    return asyncResult(() => {
+      throw new Error('该场景不应调用模型')
+    })
   },
 }
 
@@ -63,7 +68,7 @@ function submit(runtime: ForgeLoopRuntime, clientKey?: string): string {
     ...(clientKey === undefined ? {} : { clientKey }),
   })
   expect(result.ok, result.message).toBe(true)
-  return (result.data as { reqId: string }).reqId
+  return stringFieldOf(result.data, 'reqId')
 }
 
 const PLAN_CONTEXT = {
@@ -112,7 +117,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('P0 boundary and failure scenarios', () => {
@@ -226,27 +231,29 @@ describe('P0 boundary and failure scenarios', () => {
     const scenarios = [
       {
         name: 'timeout',
-        run: async () => ({
-          exitCode: -1,
-          stdout: '',
-          stderr: '',
-          timedOut: true,
-          truncated: false,
-          sha256: 'f'.repeat(64),
-          durationMs: 1,
-        }),
+        run: () =>
+          asyncResult(() => ({
+            exitCode: -1,
+            stdout: '',
+            stderr: '',
+            timedOut: true,
+            truncated: false,
+            sha256: 'f'.repeat(64),
+            durationMs: 1,
+          })),
       },
       {
         name: 'tool failure',
-        run: async () => ({
-          exitCode: 1,
-          stdout: '',
-          stderr: 'boom',
-          timedOut: false,
-          truncated: false,
-          sha256: 'f'.repeat(64),
-          durationMs: 1,
-        }),
+        run: () =>
+          asyncResult(() => ({
+            exitCode: 1,
+            stdout: '',
+            stderr: 'boom',
+            timedOut: false,
+            truncated: false,
+            sha256: 'f'.repeat(64),
+            durationMs: 1,
+          })),
       },
     ]
     for (const scenario of scenarios) {
@@ -256,7 +263,7 @@ describe('P0 boundary and failure scenarios', () => {
         gate: () => ({ ok: true, reason: '' }),
         now: () => clock.toISOString(),
         runTool: scenario.run,
-        alert: async () => ({ ok: true, error: '' }),
+        alert: () => asyncResult(() => ({ ok: true, error: '' })),
       })
       const outcome = await deployments.request({
         targetId: 'auto',
@@ -268,7 +275,9 @@ describe('P0 boundary and failure scenarios', () => {
       expect(intents).toHaveLength(1)
       expect(intents[0]?.state).toBe('preflight_failed')
       expect(outcome.code).toBe('preflight_failed')
-      expect(repo.deploymentStore.deploymentAttempts(intents[0]!.intentId).length).toBe(1)
+      expect(
+        repo.deploymentStore.deploymentAttempts(requireValue(intents[0]).intentId).length,
+      ).toBe(1)
       repo.close()
       break
     }
@@ -294,7 +303,9 @@ describe('P0 boundary and failure scenarios', () => {
     expect(runtime.retryDecisionFor(reqId).allowed).toBe(false)
     runtime.close()
   })
+})
 
+describe('P0 persistence and conflict scenarios', () => {
   it('database failure surfaces and leaves no partial row', () => {
     const path = join(dir, 'failure.sqlite')
     const db = Database.open(path)
@@ -316,11 +327,8 @@ describe('P0 boundary and failure scenarios', () => {
       }),
     ).toThrow('模拟事务中途失败')
     expect(repo.getRequirement('req-db-1')?.status).toBe('analysis_pending')
-    expect(
-      Number(
-        (db.prepare('SELECT COUNT(*) AS count FROM requirements').get() as { count: number }).count,
-      ),
-    ).toBe(1)
+    const countRow = db.prepare('SELECT COUNT(*) AS count FROM requirements').get()
+    expect(numberFieldOf(countRow, 'count')).toBe(1)
     repo.close()
     expect(() => repo.getRequirement('req-db-1')).toThrow()
     // 重新打开后仍只有一条需求，失败没有留下半条记录。
@@ -333,7 +341,9 @@ describe('P0 boundary and failure scenarios', () => {
     const runtime = runtimeOf()
     const reqId = submit(runtime)
     runtime.close()
-    expect(() => runtime.close()).not.toThrow()
+    expect(() => {
+      runtime.close()
+    }).not.toThrow()
     const reopened = runtimeOf()
     expect(reopened.repo.getRequirement(reqId)?.status).toBe('analysis_pending')
     reopened.close()
@@ -366,7 +376,7 @@ describe('P0 boundary and failure scenarios', () => {
       reqId: first,
       project: 'testproj',
       planVersion: 0,
-      action: 'analyze' as const,
+      action: requireValue('analyze'),
       requestedBy: 'owner',
       source: 'test',
       now: clock.toISOString(),
@@ -378,20 +388,21 @@ describe('P0 boundary and failure scenarios', () => {
     runtime.close()
   })
 
-  it('interruption and cancellation settle explicitly', async () => {
-    const runtime = runtimeOf()
-    const stopped = submit(runtime)
-    expect(runtime.stop({ reqId: stopped, by: 'owner', reason: '暂停' }).ok).toBe(true)
-    runtime.settleStopIfQuiet(stopped)
-    expect(runtime.repo.stop(stopped)?.settledAt).toBeTruthy()
-    expect(runtime.repo.getRequirement(stopped)?.status).toBe('blocked')
+  it('interruption and cancellation settle explicitly', () =>
+    asyncResult(() => {
+      const runtime = runtimeOf()
+      const stopped = submit(runtime)
+      expect(runtime.stop({ reqId: stopped, by: 'owner', reason: '暂停' }).ok).toBe(true)
+      runtime.settleStopIfQuiet(stopped)
+      expect(runtime.repo.stop(stopped)?.settledAt).toBeTruthy()
+      expect(runtime.repo.getRequirement(stopped)?.status).toBe('blocked')
 
-    const cancelled = submit(runtime)
-    expect((await runtime.cancel({ reqId: cancelled, by: 'owner', reason: '取消' })).ok).toBe(true)
-    expect(runtime.repo.getRequirement(cancelled)?.status).toBe('cancelled')
-    expect(runtime.repo.cancellation(cancelled)?.reason).toBe('取消')
-    runtime.close()
-  })
+      const cancelled = submit(runtime)
+      expect(runtime.cancel({ reqId: cancelled, by: 'owner', reason: '取消' }).ok).toBe(true)
+      expect(runtime.repo.getRequirement(cancelled)?.status).toBe('cancelled')
+      expect(runtime.repo.cancellation(cancelled)?.reason).toBe('取消')
+      runtime.close()
+    }))
 
   it('empty collections are rejected where the domain requires content', () => {
     expect(() => parseTaskPlanDraft({ tasks: [] }, PLAN_CONTEXT)).toThrow()
@@ -451,10 +462,11 @@ describe('P0 boundary and failure scenarios', () => {
       store: repo.deploymentStore,
       gate: () => ({ ok: true, reason: '' }),
       now: () => clock.toISOString(),
-      runTool: async () => {
-        throw new Error('工具进程启动失败')
-      },
-      alert: async () => ({ ok: true, error: '' }),
+      runTool: () =>
+        asyncResult(() => {
+          throw new Error('工具进程启动失败')
+        }),
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
     })
     const outcome = await deployments.request({
       targetId: 'owner',

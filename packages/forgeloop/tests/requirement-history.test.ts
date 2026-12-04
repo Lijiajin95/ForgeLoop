@@ -7,10 +7,12 @@ import { resolveConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult, stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function analysisText(acceptance: string): string {
@@ -38,18 +40,20 @@ function makeRuntime(responses: readonly string[]): ForgeLoopRuntime {
   )
   let index = 0
   const runner: AgentLike = {
-    async run(request) {
-      const text = responses[Math.min(index, responses.length - 1)] ?? ''
-      index += 1
-      return {
-        status: 'completed',
-        text: withPromptRequirementSource(request.prompt, text),
-        sessionId: `session-${index}`,
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request) {
+      return asyncResult(() => {
+        const text = responses[Math.min(index, responses.length - 1)] ?? ''
+        index += 1
+        return {
+          status: 'completed',
+          text: withPromptRequirementSource(request.prompt, text),
+          sessionId: `session-${index}`,
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   return new ForgeLoopRuntime({ ctx: {}, config, runner })
@@ -63,7 +67,7 @@ function submit(runtime: ForgeLoopRuntime): string {
     analyze: false,
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 describe('requirement history archive', () => {
@@ -150,7 +154,7 @@ describe('requirement history archive', () => {
       })
     } finally {
       database.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

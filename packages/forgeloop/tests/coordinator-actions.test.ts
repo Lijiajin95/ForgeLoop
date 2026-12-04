@@ -9,6 +9,7 @@ import { projectDir } from '../src/config.js'
 import { autoRetrySource } from '../src/domain/auto-retry.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
+import { asyncResult } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
@@ -141,13 +142,13 @@ beforeEach(() => {
 afterEach(async () => {
   for (const coordinator of coordinators) await coordinator.stop()
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('coordinator lifecycle', () => {
   it('acquires the single-consumer lock on start and releases it on stop', async () => {
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     expect(coordinator.snapshot()).toMatchObject({ running: true, lock: { acquired: true } })
     expect(existsSync(join(projectDir(runtime.config), 'host.lock'))).toBe(true)
     await coordinator.stop()
@@ -157,9 +158,9 @@ describe('coordinator lifecycle', () => {
 
   it('keeps the first start idempotent instead of reacquiring or resetting recovery', async () => {
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     const first = coordinator.snapshot()
-    await coordinator.start()
+    coordinator.start()
     expect(coordinator.snapshot()).toEqual(first)
     expect(runtime.repo.getMeta('last_recovery')).not.toBeNull()
     await coordinator.stop()
@@ -168,16 +169,16 @@ describe('coordinator lifecycle', () => {
   it('does not run an ops tick when ops is disabled', async () => {
     const coordinator = makeCoordinator()
     await expect(coordinator.kickOps()).resolves.toBeUndefined()
-    await coordinator.start()
+    coordinator.start()
     await expect(coordinator.kickOps()).resolves.toBeUndefined()
     await coordinator.stop()
   })
 
   it('stays read-only when another live coordinator owns the lock', async () => {
     const first = makeCoordinator()
-    await first.start()
+    first.start()
     const second = makeCoordinator()
-    await second.start()
+    second.start()
     const snapshot = second.snapshot()
     expect(snapshot.running).toBe(false)
     expect(snapshot.lastError).toContain('单消费者锁未取得')
@@ -197,7 +198,7 @@ describe('coordinator lifecycle', () => {
       updatedAt: '2026-10-23T00:00:02.000Z',
     })
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     const run = first(runtime.repo.taskRuns(reqId, 1))
     expect(run.state).toBe('blocked')
     expect(run.reason).toContain('宿主中断')
@@ -223,7 +224,7 @@ describe('coordinator lifecycle', () => {
     })
     runtime.repo.claimNextRequest('other-owner', '2026-10-23T00:00:03.000Z')
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     expect(runtime.repo.request('rq-claimed')?.state).toBe('failed')
     const recovery: unknown = JSON.parse(String(runtime.repo.getMeta('last_recovery')))
     expect(recovery).toMatchObject({ interruptedRequests: ['rq-claimed'] })
@@ -248,30 +249,35 @@ describe('delivery independence', () => {
     const blocked = new Promise<void>((resolve) => {
       release = resolve
     })
-    let started = false
+    let markStarted: () => void = () => undefined
+    const startedPromise = new Promise<void>((resolve) => {
+      markStarted = resolve
+    })
     runtime.executeRequest = async () => {
-      started = true
+      markStarted()
       await blocked
       return { state: 'failed', detail: 'stub' }
     }
     const calls: string[] = []
-    runtime.deliveryHandoff.tick = async () => {
-      calls.push('tick')
-      return { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
-    }
+    runtime.deliveryHandoff.tick = () =>
+      asyncResult(() => {
+        calls.push('tick')
+        return { built: 0, awaiting: 0, proposed: 0, applied: 0, verified: 0, failed: 0 }
+      })
     runtime.deployments.expireStale = () => {
       calls.push('expire')
       return 0
     }
-    runtime.deployments.recoverInterrupted = async () => {
-      calls.push('recover')
-      return 0
-    }
+    runtime.deployments.recoverInterrupted = () =>
+      asyncResult(() => {
+        calls.push('recover')
+        return 0
+      })
 
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     const running = coordinator.kick()
-    while (!started) await new Promise((resolve) => setTimeout(resolve, 5))
+    await startedPromise
 
     // 研发请求仍在执行：交付推进照样完成核对超时与中断恢复。
     await coordinator.kickDelivery()
@@ -290,12 +296,13 @@ describe('auto advance requests', () => {
     const reqId = submit()
     approveWithPlan(reqId)
     const executed: string[] = []
-    runtime.executeRequest = async (request) => {
-      executed.push(request.requestId)
-      return { state: 'failed', detail: 'stub' }
-    }
+    runtime.executeRequest = (request) =>
+      asyncResult(() => {
+        executed.push(request.requestId)
+        return { state: 'failed', detail: 'stub' }
+      })
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     await coordinator.kick()
     const requests = runtime.repo.requestsFor(reqId)
     expect(requests).toHaveLength(1)
@@ -341,49 +348,50 @@ describe('auto advance requests', () => {
     expect(runtime.repo.requestsFor(queuedId)).toHaveLength(1)
   })
 
-  it('auto-requeues blocked requirements whether or not a quota was configured', async () => {
-    runtime.close()
-    runtime = makeRuntime(true)
-    makeCoordinator()
+  it('auto-requeues blocked requirements whether or not a quota was configured', () =>
+    asyncResult(() => {
+      runtime.close()
+      runtime = makeRuntime(true)
+      makeCoordinator()
 
-    const failedId = submit()
-    approveWithPlan(failedId)
-    runtime.repo.recordTaskRun({
-      requirementId: failedId,
-      planVersion: 1,
-      taskId: 't1',
-      state: 'failed',
-      reason: '正式测试失败（退出码 1）',
-      executedSeconds: 1,
-      updatedAt: '2026-10-23T00:00:06.000Z',
-    })
-    runtime.repo.setStatus(failedId, 'blocked', '任务 t1 失败：正式测试退出码 1')
-
-    const exhaustedId = submit()
-    approveWithPlan(exhaustedId)
-    runtime.repo.setStatus(exhaustedId, 'blocked', '任务失败')
-    for (let index = 0; index < 3; index += 1) {
-      runtime.repo.recordFailureRound(exhaustedId, {
-        roundId: `exhaust-${index}`,
-        stage: 'formal_test',
-        summary: '失败',
-        occurredAt: '2026-10-23T00:00:07.000Z',
+      const failedId = submit()
+      approveWithPlan(failedId)
+      runtime.repo.recordTaskRun({
+        requirementId: failedId,
+        planVersion: 1,
+        taskId: 't1',
+        state: 'failed',
+        reason: '正式测试失败（退出码 1）',
+        executedSeconds: 1,
+        updatedAt: '2026-10-23T00:00:06.000Z',
       })
-    }
+      runtime.repo.setStatus(failedId, 'blocked', '任务 t1 失败：正式测试退出码 1')
 
-    autoAdvanceScan()
-    expect(runtime.repo.requestsFor(failedId)).toHaveLength(1)
-    expect(runtime.repo.requestsFor(failedId)[0]?.source).toBe(autoRetrySource(1))
-    expect(runtime.repo.requestsFor(exhaustedId)).toHaveLength(1)
-    expect(runtime.repo.requestsFor(exhaustedId)[0]?.source).toBe(autoRetrySource(1))
-  })
+      const exhaustedId = submit()
+      approveWithPlan(exhaustedId)
+      runtime.repo.setStatus(exhaustedId, 'blocked', '任务失败')
+      for (let index = 0; index < 3; index += 1) {
+        runtime.repo.recordFailureRound(exhaustedId, {
+          roundId: `exhaust-${index}`,
+          stage: 'formal_test',
+          summary: '失败',
+          occurredAt: '2026-10-23T00:00:07.000Z',
+        })
+      }
+
+      autoAdvanceScan()
+      expect(runtime.repo.requestsFor(failedId)).toHaveLength(1)
+      expect(runtime.repo.requestsFor(failedId)[0]?.source).toBe(autoRetrySource(1))
+      expect(runtime.repo.requestsFor(exhaustedId)).toHaveLength(1)
+      expect(runtime.repo.requestsFor(exhaustedId)[0]?.source).toBe(autoRetrySource(1))
+    }))
 
   it('keeps the last error instead of crashing when a scan fails', async () => {
     runtime.repo.claimNextRequest = () => {
       throw new Error('claim failed')
     }
     const coordinator = makeCoordinator()
-    await coordinator.start()
+    coordinator.start()
     await coordinator.kick()
     expect(coordinator.snapshot().lastError).toContain('claim failed')
   })
@@ -392,15 +400,16 @@ describe('auto advance requests', () => {
 describe('startup subagent reconciliation logging', () => {
   it('logs recovered analyses and survives reconciliation failures', async () => {
     const first = makeCoordinator()
-    runtime.recoverInterruptedSubagentAnalyses = async () => ['req-1:done']
+    runtime.recoverInterruptedSubagentAnalyses = () => asyncResult(() => ['req-1:done'])
     first.start()
     await new Promise((resolve) => setTimeout(resolve, 20))
     await first.stop()
 
     const second = makeCoordinator()
-    runtime.recoverInterruptedSubagentAnalyses = async () => {
-      throw new Error('recover failed')
-    }
+    runtime.recoverInterruptedSubagentAnalyses = () =>
+      asyncResult(() => {
+        throw new Error('recover failed')
+      })
     second.start()
     await new Promise((resolve) => setTimeout(resolve, 20))
     await second.stop()

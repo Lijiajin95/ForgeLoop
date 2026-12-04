@@ -21,6 +21,9 @@ import { autoRetryDelayMs } from '../src/domain/auto-retry.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { SessionIntake } from '../src/session/intake.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
+import { stringFieldOf } from './support/runtime.js'
 
 const SOURCE = 'dsh-session:sess-1:msg-1'
 const BUSINESS = '# 业务背景\n\n行业：本地生活服务；业务目标：门店订单处理。\n'
@@ -114,17 +117,19 @@ let next: Script
 
 function runner(): AgentLike {
   return {
-    async run(request: AgentRunRequest): Promise<AgentRunResult> {
-      requests.push(request)
-      return {
-        status: next.status,
-        text: withPromptRequirementSource(request.prompt, next.text),
-        sessionId: 'session-fake-product',
-        reason: next.reason,
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: next.toolCalls,
-      }
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        requests.push(request)
+        return {
+          status: next.status,
+          text: withPromptRequirementSource(request.prompt, next.text),
+          sessionId: 'session-fake-product',
+          reason: next.reason,
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: next.toolCalls,
+        }
+      })
     },
   }
 }
@@ -156,7 +161,7 @@ function makeRuntime(options: { autoAdvance?: boolean; timed?: boolean } = {}): 
     ctx: {},
     config,
     runner: runner(),
-    ...(options.timed ? { now: clock } : {}),
+    ...(options.timed === true ? { now: clock } : {}),
   })
   runtimes.push(instance)
   return instance
@@ -165,7 +170,7 @@ function makeRuntime(options: { autoAdvance?: boolean; timed?: boolean } = {}): 
 function submit(text = '门店按状态处理订单'): string {
   const submitted = runtime.submit({ text, by: 'owner', source: SOURCE, analyze: false })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 /** 领取并执行当前排队的一条分析请求，模拟协调器的一次处理。 */
@@ -173,10 +178,10 @@ async function drain(reqId: string) {
   const now = new Date().toISOString()
   const claimed = runtime.repo.claimNextRequest('test-owner', now)
   expect(claimed, '应当有一条排队请求').not.toBeNull()
-  expect(claimed!.reqId).toBe(reqId)
-  expect(claimed!.action).toBe('analyze')
-  const outcome = await runtime.executeRequest(claimed!, new AbortController().signal)
-  runtime.repo.resolveRequest(claimed!.requestId, outcome.state, outcome.detail, now)
+  expect(requireValue(claimed).reqId).toBe(reqId)
+  expect(requireValue(claimed).action).toBe('analyze')
+  const outcome = await runtime.executeRequest(requireValue(claimed), new AbortController().signal)
+  runtime.repo.resolveRequest(requireValue(claimed).requestId, outcome.state, outcome.detail, now)
   return outcome
 }
 
@@ -193,7 +198,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const active of runtimes.splice(0)) active.close()
-  rmSync(project, { recursive: true, force: true })
+  rmSync(project, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('product analysis run', () => {
@@ -209,8 +214,8 @@ describe('product analysis run', () => {
       tools: 'default',
       allowTools: PRODUCT_TOOL_ALLOWLIST,
     })
-    expect(requests[0]!.prompt).toContain('行业：本地生活服务')
-    expect(requests[0]!.prompt).toContain('禁止修改代码')
+    expect(requireValue(requests[0]).prompt).toContain('行业：本地生活服务')
+    expect(requireValue(requests[0]).prompt).toContain('禁止修改代码')
 
     // 再执行一次同一个需求版本：直接复用已有结论，不再调用模型。
     const again = await runtime.analyzeRequirement(reqId)
@@ -225,7 +230,7 @@ describe('product analysis run', () => {
     const reqId = submit()
     await runtime.analyzeRequirement(reqId)
 
-    const analysis = runtime.repo.latestAnalysis(reqId)!
+    const analysis = requireValue(runtime.repo.latestAnalysis(reqId))
     expect(analysis).toMatchObject({
       goal: '门店按状态处理订单',
       businessRules: ['只有店长可以批量取消订单'],
@@ -329,13 +334,13 @@ describe('product analysis run', () => {
     expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
     const [attempt] = runtime.repo.analysisAttempts(reqId)
     expect(attempt).toMatchObject({ kind: 'initial', outcome: 'failed' })
-    expect(attempt!.detail).toContain('业务背景文档同步失败')
+    expect(requireValue(attempt).detail).toContain('业务背景文档同步失败')
     expect(readFileSync(join(project, BUSINESS_CONTEXT_DOC), 'utf8')).toBe(BUSINESS)
   })
 
   it('does not queue a second analysis for a requirement that already has one', async () => {
     const submitted = runtime.submit({ text: '门店按状态处理订单', by: 'owner', source: SOURCE })
-    const reqId = (submitted.data as { reqId: string }).reqId
+    const reqId = stringFieldOf(submitted.data, 'reqId')
     expect(runtime.repo.pendingRequests('demo').map((request) => request.action)).toEqual([
       'analyze',
     ])
@@ -359,7 +364,7 @@ describe('product analysis failure and retry', () => {
     expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
     const [attempt] = runtime.repo.analysisAttempts(reqId)
     expect(attempt).toMatchObject({ kind: 'initial', outcome: 'failed' })
-    expect(attempt!.detail).toContain('模型超时')
+    expect(requireValue(attempt).detail).toContain('模型超时')
 
     // 失败需求给出重新分析的入口，而不是让页面自己猜。
     const view = runtime.statusBoard().requirements.find((item) => item.reqId === reqId)
@@ -585,7 +590,7 @@ describe('session intake analysis', () => {
         ],
         turn: 1,
       },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      () => asyncResult(() => ({ kind: requireValue('enter'), messages: [] })),
     )
     expect(decision).toEqual({ kind: 'reject' })
     expect(requests.filter((request) => request.tools === 'default')).toHaveLength(1)
@@ -625,7 +630,7 @@ describe('session intake analysis', () => {
         ],
         turn: 1,
       },
-      async () => ({ kind: 'enter' as const, messages: [] }),
+      () => asyncResult(() => ({ kind: requireValue('enter'), messages: [] })),
     )
 
     expect(session.events.map((event) => event.type)).toEqual([

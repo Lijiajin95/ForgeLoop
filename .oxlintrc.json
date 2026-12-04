@@ -1,6 +1,8 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript"],
+  "plugins": [
+    "typescript"
+  ],
   "categories": {
     "correctness": "off"
   },
@@ -22,7 +24,9 @@
   ],
   "overrides": [
     {
-      "files": ["packages/forgeloop/src/**/*.ts"],
+      "files": [
+        "packages/forgeloop/src/**/*.ts"
+      ],
       "rules": {
         "typescript/no-floating-promises": "error",
         "typescript/no-misused-promises": "error",
@@ -70,7 +74,10 @@
             "varsIgnorePattern": "^_"
           }
         ],
-        "max-depth": ["error", 7],
+        "max-depth": [
+          "error",
+          7
+        ],
         "max-lines": [
           "error",
           {
@@ -86,9 +93,18 @@
             "IIFEs": true
           }
         ],
-        "max-statements": ["error", 40],
-        "complexity": ["error", 15],
-        "max-params": ["error", 4]
+        "max-statements": [
+          "error",
+          40
+        ],
+        "complexity": [
+          "error",
+          15
+        ],
+        "max-params": [
+          "error",
+          4
+        ]
       }
     },
     {
@@ -100,7 +116,33 @@
       "rules": {
         "typescript/no-floating-promises": "error",
         "typescript/no-misused-promises": "error",
+        "typescript/await-thenable": "error",
+        "typescript/switch-exhaustiveness-check": [
+          "error",
+          {
+            "considerDefaultExhaustiveForUnions": true
+          }
+        ],
         "typescript/no-explicit-any": "error",
+        "typescript/restrict-template-expressions": [
+          "error",
+          {
+            "allowNumber": true,
+            "allowBoolean": true,
+            "allowNullish": true,
+            "allowRegExp": true
+          }
+        ],
+        "typescript/consistent-type-assertions": [
+          "error",
+          {
+            "assertionStyle": "never"
+          }
+        ],
+        "typescript/no-non-null-assertion": "error",
+        "typescript/no-unnecessary-condition": "error",
+        "typescript/strict-boolean-expressions": "error",
+        "typescript/require-await": "error",
         "typescript/no-unsafe-argument": "error",
         "typescript/no-unsafe-assignment": "error",
         "typescript/no-unsafe-call": "error",
@@ -110,17 +152,51 @@
         "typescript/no-unsafe-declaration-merging": "error",
         "typescript/no-unsafe-enum-comparison": "error",
         "typescript/no-unsafe-unary-minus": "error",
+        "no-useless-assignment": "error",
         "no-unused-vars": [
           "error",
           {
             "argsIgnorePattern": "^_",
             "varsIgnorePattern": "^_"
           }
+        ],
+        "max-depth": [
+          "error",
+          7
+        ],
+        "max-lines": [
+          "error",
+          {
+            "max": 2000,
+            "skipBlankLines": true
+          }
+        ],
+        "max-lines-per-function": [
+          "error",
+          {
+            "max": 300,
+            "skipBlankLines": true,
+            "IIFEs": true
+          }
+        ],
+        "max-statements": [
+          "error",
+          40
+        ],
+        "complexity": [
+          "error",
+          15
+        ],
+        "max-params": [
+          "error",
+          4
         ]
       }
     },
     {
-      "files": ["packages/forgeloop/src/client/**/*.ts"],
+      "files": [
+        "packages/forgeloop/src/client/**/*.ts"
+      ],
       "rules": {
         "typescript/no-unnecessary-condition": "off",
         "typescript/strict-boolean-expressions": "off"

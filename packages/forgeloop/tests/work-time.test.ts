@@ -79,7 +79,7 @@ describe('repository work time', () => {
 
   afterEach(() => {
     repo.close()
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   })
 
   it('does not charge the same wall-clock window twice', () => {

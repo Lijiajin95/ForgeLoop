@@ -2,9 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DshSubagentExecutor, type SubagentRunRequest } from '../src/runtime/subagent-executor.js'
+import {
+  DshSubagentExecutor,
+  type SubagentRecoveryInput,
+  type SubagentRunRequest,
+} from '../src/runtime/subagent-executor.js'
 import { ParentSessionError, resolveParentAgent } from '../src/runtime/parent-session.js'
 import { registerForgeLoopProductPreset } from '../src/session/preset.js'
+import { asyncResult } from './support/runtime.js'
 
 type AnyRecord = Record<string, unknown>
 
@@ -23,18 +28,22 @@ function baseServices(overrides: Record<string, unknown> = {}): Record<string, u
       get: (id: string) => (id === parent.id ? parent : undefined),
     },
     subagents: {
-      startActivation: async (spec: AnyRecord) => ({
-        childId: spec['childId'],
-        messageId: 'm',
-        name: 'agent-1',
-        result: Promise.resolve({
-          output: [{ type: 'text', text: 'ok' }],
-          stopReason: 'completed',
-        }),
-        dispose: async () => undefined,
-      }),
+      startActivation: (spec: AnyRecord) =>
+        asyncResult(() => ({
+          childId: spec['childId'],
+          messageId: 'm',
+          name: 'agent-1',
+          result: Promise.resolve({
+            output: [{ type: 'text', text: 'ok' }],
+            stopReason: 'completed',
+          }),
+          dispose: () => asyncResult(() => undefined),
+        })),
     },
-    agentPresets: { mount: async () => undefined, resolve: async (id: string) => ({ id }) },
+    agentPresets: {
+      mount: () => asyncResult(() => undefined),
+      resolve: (id: string) => asyncResult(() => ({ id })),
+    },
     ...overrides,
   }
 }
@@ -70,13 +79,15 @@ describe('subagent executor failure branches', () => {
     const ctx = ctxWith(
       baseServices({
         subagents: {
-          startActivation: async (spec: AnyRecord) => ({
-            childId: spec['childId'],
-            result: new Promise(() => undefined),
-            dispose: async () => {
-              disposed += 1
-            },
-          }),
+          startActivation: (spec: AnyRecord) =>
+            asyncResult(() => ({
+              childId: spec['childId'],
+              result: new Promise(() => undefined),
+              dispose: () =>
+                asyncResult(() => {
+                  disposed += 1
+                }),
+            })),
         },
       }),
     )
@@ -94,11 +105,12 @@ describe('subagent executor failure branches', () => {
     const ctx = ctxWith(
       baseServices({
         subagents: {
-          startActivation: async (spec: AnyRecord) => ({
-            childId: spec['childId'],
-            result: Promise.resolve(results.shift()),
-            dispose: async () => undefined,
-          }),
+          startActivation: (spec: AnyRecord) =>
+            asyncResult(() => ({
+              childId: spec['childId'],
+              result: Promise.resolve(results.shift()),
+              dispose: () => asyncResult(() => undefined),
+            })),
         },
       }),
     )
@@ -115,11 +127,12 @@ describe('subagent executor failure branches', () => {
     const ctx = ctxWith(
       baseServices({
         subagents: {
-          startActivation: async (spec: AnyRecord) => ({
-            childId: spec['childId'],
-            result: outputs.shift(),
-            dispose: async () => undefined,
-          }),
+          startActivation: (spec: AnyRecord) =>
+            asyncResult(() => ({
+              childId: spec['childId'],
+              result: outputs.shift(),
+              dispose: () => asyncResult(() => undefined),
+            })),
         },
       }),
     )
@@ -131,7 +144,7 @@ describe('subagent executor failure branches', () => {
   it('rejects when startActivation returns nothing', async () => {
     const ctx = ctxWith(
       baseServices({
-        subagents: { startActivation: async () => undefined },
+        subagents: { startActivation: () => asyncResult(() => undefined) },
       }),
     )
     await expect(new DshSubagentExecutor({ ctx }).run(request())).rejects.toThrow('activation')
@@ -162,9 +175,9 @@ describe('parent resolution failure branches', () => {
 
   it('rejects when the observed session identity differs', async () => {
     const ctx = ctxWith({
-      agents: { get: () => undefined, resume: async () => ({ agent: parent }) },
+      agents: { get: () => undefined, resume: () => asyncResult(() => ({ agent: parent })) },
       sessionQuery: {
-        observeSession: async () => ({ header: { id: 'other' }, events: [] }),
+        observeSession: () => asyncResult(() => ({ header: { id: 'other' }, events: [] })),
       },
     })
     await expect(
@@ -174,13 +187,18 @@ describe('parent resolution failure branches', () => {
 
   it('wraps resume failures and rejects handles without an agent', async () => {
     const failing = ctxWith({
-      agents: { get: () => undefined, resume: async () => Promise.reject(new Error('busy')) },
+      agents: {
+        get: () => undefined,
+        resume: () => asyncResult(() => Promise.reject(new Error('busy'))),
+      },
     })
     await expect(
       resolveParentAgent(failing, 'session-biz', new AbortController().signal),
     ).rejects.toThrow('busy')
 
-    const empty = ctxWith({ agents: { get: () => undefined, resume: async () => ({}) } })
+    const empty = ctxWith({
+      agents: { get: () => undefined, resume: () => asyncResult(() => ({})) },
+    })
     await expect(
       resolveParentAgent(empty, 'session-biz', new AbortController().signal),
     ).rejects.toMatchObject({ code: 'parent_unavailable' })
@@ -213,9 +231,10 @@ describe('product preset registration', () => {
     })
     const failing = ctxWith({
       agentPresets: {
-        register: async () => {
-          throw new Error('registry full')
-        },
+        register: () =>
+          asyncResult(() => {
+            throw new Error('registry full')
+          }),
       },
     })
     const messages: string[] = []
@@ -233,12 +252,13 @@ describe('subagent transcript and disposal edge cases', () => {
     const ctx = ctxWith(
       baseServices({
         sessionQuery: {
-          observeSession: async () => ({
-            events: [
-              { type: 'tool/call', data: { name: 'forgeloop_read_project_doc' } },
-              { type: 'turn/end', data: { reason: { kind: 'completed' } } },
-            ],
-          }),
+          observeSession: () =>
+            asyncResult(() => ({
+              events: [
+                { type: 'tool/call', data: { name: 'forgeloop_read_project_doc' } },
+                { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+              ],
+            })),
         },
       }),
     )
@@ -251,13 +271,15 @@ describe('subagent transcript and disposal edge cases', () => {
     const ctx = ctxWith(
       baseServices({
         subagents: {
-          startActivation: async (spec: AnyRecord) => ({
-            childId: spec['childId'],
-            result: new Promise(() => undefined),
-            dispose: async () => {
-              throw new Error('teardown failed')
-            },
-          }),
+          startActivation: (spec: AnyRecord) =>
+            asyncResult(() => ({
+              childId: spec['childId'],
+              result: new Promise(() => undefined),
+              dispose: () =>
+                asyncResult(() => {
+                  throw new Error('teardown failed')
+                }),
+            })),
         },
       }),
     )
@@ -269,11 +291,12 @@ describe('subagent transcript and disposal edge cases', () => {
     const ctx = ctxWith(
       baseServices({
         subagents: {
-          startActivation: async (spec: AnyRecord) => ({
-            childId: spec['childId'],
-            result: Promise.resolve({ output: [] }),
-            dispose: async () => undefined,
-          }),
+          startActivation: (spec: AnyRecord) =>
+            asyncResult(() => ({
+              childId: spec['childId'],
+              result: Promise.resolve({ output: [] }),
+              dispose: () => asyncResult(() => undefined),
+            })),
         },
       }),
     )
@@ -284,7 +307,7 @@ describe('subagent transcript and disposal edge cases', () => {
     const ctx = ctxWith({
       agents: {
         get: () => undefined,
-        resume: async () => ({ agent: parent }),
+        resume: () => asyncResult(() => ({ agent: parent })),
       },
     })
     const resolved = await resolveParentAgent(ctx, 'session-biz', new AbortController().signal)
@@ -298,12 +321,14 @@ describe('product preset success path', () => {
     let disposed = 0
     const ctx = ctxWith({
       agentPresets: {
-        register: async (definition: AnyRecord) => {
-          expect(definition['id']).toBe('forgeloop-product')
-          return async () => {
-            disposed += 1
-          }
-        },
+        register: (definition: AnyRecord) =>
+          asyncResult(() => {
+            expect(definition['id']).toBe('forgeloop-product')
+            return () =>
+              asyncResult(() => {
+                disposed += 1
+              })
+          }),
       },
     })
     const result = await registerForgeLoopProductPreset(ctx)
@@ -319,23 +344,26 @@ describe('remaining branch coverage', () => {
     const ctx = ctxWith({
       agents: {
         get: () => undefined,
-        resume: async (input: AnyRecord) => {
-          const setup = input['setup']
-          if (typeof setup === 'function') await Reflect.apply(setup, undefined, [{}])
-          return { agent: parent }
-        },
+        resume: (input: AnyRecord) =>
+          asyncResult(() => {
+            const setup = input['setup']
+            if (typeof setup === 'function') Reflect.apply(setup, undefined, [{}])
+            return { agent: parent }
+          }),
       },
       sessionQuery: {
-        observeSession: async (sessionId: string) => ({
-          header: { id: sessionId },
-          projections: { values: { agentPreset: 'forgeloop' } },
-          events: [],
-        }),
+        observeSession: (sessionId: string) =>
+          asyncResult(() => ({
+            header: { id: sessionId },
+            projections: { values: { agentPreset: 'forgeloop' } },
+            events: [],
+          })),
       },
       agentPresets: {
-        mount: async () => {
-          mounted += 1
-        },
+        mount: () =>
+          asyncResult(() => {
+            mounted += 1
+          }),
       },
     })
     await resolveParentAgent(ctx, 'session-biz', new AbortController().signal)
@@ -346,12 +374,13 @@ describe('remaining branch coverage', () => {
     const ctx = ctxWith({
       agents: {
         get: () => undefined,
-        resume: async () => ({ agent: parent }),
+        resume: () => asyncResult(() => ({ agent: parent })),
       },
       sessionQuery: {
-        observeSession: async () => {
-          throw new Error('query down')
-        },
+        observeSession: () =>
+          asyncResult(() => {
+            throw new Error('query down')
+          }),
       },
     })
     await expect(
@@ -366,16 +395,18 @@ describe('remaining branch coverage', () => {
     const withResult = ctxWith(
       baseServices({
         subagents: {
-          startActivation: async (spec: AnyRecord) => ({
-            childId: spec['childId'],
-            result: Promise.resolve({
-              output: [{ type: 'text', text: 'late' }],
-              stopReason: 'completed',
-            }),
-            dispose: async () => {
-              disposed += 1
-            },
-          }),
+          startActivation: (spec: AnyRecord) =>
+            asyncResult(() => ({
+              childId: spec['childId'],
+              result: Promise.resolve({
+                output: [{ type: 'text', text: 'late' }],
+                stopReason: 'completed',
+              }),
+              dispose: () =>
+                asyncResult(() => {
+                  disposed += 1
+                }),
+            })),
         },
       }),
     )
@@ -388,7 +419,7 @@ describe('remaining branch coverage', () => {
     const withoutResult = ctxWith(
       baseServices({
         subagents: {
-          startActivation: async (spec: AnyRecord) => ({ childId: spec['childId'] }),
+          startActivation: (spec: AnyRecord) => asyncResult(() => ({ childId: spec['childId'] })),
         },
       }),
     )
@@ -400,7 +431,7 @@ describe('remaining branch coverage', () => {
   it('registers the business preset without an explicit logger', async () => {
     const { registerForgeLoopPreset } = await import('../src/session/preset.js')
     const ctx = ctxWith({
-      agentPresets: { register: async () => async () => undefined },
+      agentPresets: { register: () => asyncResult(() => () => asyncResult(() => undefined)) },
     })
     await expect(registerForgeLoopPreset(ctx)).resolves.toMatchObject({ ok: true })
   })
@@ -412,16 +443,18 @@ describe('observation disposal and default loggers', () => {
     const ctx = ctxWith({
       agents: {
         get: () => undefined,
-        resume: async () => ({ agent: parent }),
+        resume: () => asyncResult(() => ({ agent: parent })),
       },
       sessionQuery: {
-        observeSession: async (sessionId: string) => ({
-          header: { id: sessionId },
-          events: [],
-          dispose: async () => {
-            disposed += 1
-          },
-        }),
+        observeSession: (sessionId: string) =>
+          asyncResult(() => ({
+            header: { id: sessionId },
+            events: [],
+            dispose: () =>
+              asyncResult(() => {
+                disposed += 1
+              }),
+          })),
       },
     })
     await resolveParentAgent(ctx, 'session-biz', new AbortController().signal)
@@ -433,9 +466,10 @@ describe('observation disposal and default loggers', () => {
       await import('../src/session/preset.js')
     const failing = ctxWith({
       agentPresets: {
-        register: async () => {
-          throw new Error('no registry')
-        },
+        register: () =>
+          asyncResult(() => {
+            throw new Error('no registry')
+          }),
       },
     })
     await expect(registerForgeLoopPreset(failing)).resolves.toMatchObject({ ok: false })
@@ -444,22 +478,23 @@ describe('observation disposal and default loggers', () => {
 })
 
 describe('subagent recovery', () => {
-  const input = {
+  const input: SubagentRecoveryInput = {
     childSessionId: 'session-fl-product-x',
     parentSessionId: 'session-biz',
     reqId: 'req-1',
     requirementVersion: 1,
     attempt: 1,
-    phase: 'analysis' as const,
+    phase: 'analysis',
   }
 
   function recoveryCtx(events: unknown[], header: AnyRecord = {}): AnyRecord {
     return ctxWith({
       sessionQuery: {
-        observeSession: async () => ({
-          header: { parentSession: parent.id, origin: 'subagent', ...header },
-          events,
-        }),
+        observeSession: () =>
+          asyncResult(() => ({
+            header: { parentSession: parent.id, origin: 'subagent', ...header },
+            events,
+          })),
       },
     })
   }
@@ -493,9 +528,10 @@ describe('subagent recovery', () => {
     expect(await new DshSubagentExecutor({ ctx: noQuery }).recover(input)).toBeUndefined()
     const failing = ctxWith({
       sessionQuery: {
-        observeSession: async () => {
-          throw new Error('gone')
-        },
+        observeSession: () =>
+          asyncResult(() => {
+            throw new Error('gone')
+          }),
       },
     })
     expect(await new DshSubagentExecutor({ ctx: failing }).recover(input)).toBeUndefined()

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { apply } from '../src/client/parts/part-06'
+import { requireValue } from './support/runtime.js'
 
 function host(options: { events?: unknown; register?: unknown } = {}) {
   const registrations: unknown[] = []
@@ -14,7 +15,9 @@ function host(options: { events?: unknown; register?: unknown } = {}) {
       bind: () => (key: string) => key,
     },
     slots: {
-      inject: (_name: string, callback: () => void) => callback(),
+      inject: (_name: string, callback: () => void) => {
+        callback()
+      },
       register: (definition: unknown) => {
         registrations.push(definition)
       },
@@ -23,8 +26,30 @@ function host(options: { events?: unknown; register?: unknown } = {}) {
       ? {}
       : { uiConversation: { events: { register: options.register } } }),
   }
-  apply(ctx as never)
+  apply(clientContextOf(ctx))
   return { registrations, effects }
+}
+
+function isClientContext(value: unknown): value is ClientContext {
+  return typeof value === 'object' && value !== null
+}
+
+function clientContextOf(value: Record<string, unknown>): ClientContext {
+  if (!isClientContext(value)) throw new Error('客户端上下文桩必须是对象')
+  return value
+}
+
+interface ViewRegistration {
+  readonly label: () => string
+}
+
+function isViewRegistration(value: unknown): value is ViewRegistration {
+  return typeof value === 'object' && value !== null
+}
+
+function viewRegistrationOf(value: unknown): ViewRegistration {
+  if (!isViewRegistration(value)) throw new Error('客户端登记项必须是对象')
+  return value
 }
 
 describe('client entry registration', () => {
@@ -34,7 +59,7 @@ describe('client entry registration', () => {
     expect(registrations).toHaveLength(2)
     expect(registrations[0]).toMatchObject({ id: 'forgeloop-requirements', order: 80 })
     expect(registrations[1]).toMatchObject({ id: 'forgeloop', order: 20 })
-    expect((registrations[1] as { label: () => string }).label()).toBe('view.label')
+    expect(viewRegistrationOf(requireValue(registrations[1])).label()).toBe('view.label')
   })
 
   it('skips flow nodes when the event registry is absent or unusable', () => {

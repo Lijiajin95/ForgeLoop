@@ -9,11 +9,12 @@ import {
   writeRuntimeIdentity,
   type RuntimeIdentity,
 } from '../src/runtime/identity.js'
+import { parseJsonRecord } from './support/runtime.js'
 
 let root = ''
 
 afterEach(() => {
-  if (root) rmSync(root, { recursive: true, force: true })
+  if (root) rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('runtime identity', () => {
@@ -31,10 +32,8 @@ describe('runtime identity', () => {
     expect(identity?.serviceSha256).toHaveLength(64)
     expect(identity?.clientSha256).toHaveLength(64)
     expect(identity?.artifactSha256).toBe('a'.repeat(64))
-    const saved = JSON.parse(readFileSync(join(root, 'runtime-identity.json'), 'utf8')) as {
-      pid: number
-    }
-    expect(saved.pid).toBe(process.pid)
+    const saved = parseJsonRecord(readFileSync(join(root, 'runtime-identity.json'), 'utf8'))
+    expect(saved['pid']).toBe(process.pid)
     const warnings: string[] = []
     expect(
       writeRuntimeIdentity('not-a-valid-url', (message) => {

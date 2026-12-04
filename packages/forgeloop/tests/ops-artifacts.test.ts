@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { readArtifactLog, readArtifactState } from '../src/runtime/ops-artifacts.js'
 import { sha256OfBytes } from '../src/domain/delivery.js'
+import { requireValue } from './support/runtime.js'
 
 let dir = ''
 let config: ForgeLoopConfig
@@ -75,7 +76,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('artifact logs', () => {
@@ -219,7 +220,7 @@ describe('artifact logs', () => {
   })
 
   it('treats an invalid registered regex as unmeasured instead of failing', () => {
-    const artifact = config.ops.artifacts[0]!
+    const artifact = requireValue(config.ops.artifacts[0])
     const broken = {
       ...config,
       ops: {
@@ -228,7 +229,7 @@ describe('artifact logs', () => {
           { ...artifact, logs: [{ id: 'run', path: 'logs/host.log', errorPattern: '[' }] },
         ],
       },
-    } as ForgeLoopConfig
+    } satisfies ForgeLoopConfig
     const read = readArtifactLog(broken, { artifactId: 'host', logId: 'run' })
     expect(read.ok).toBe(true)
     if (!read.ok) return

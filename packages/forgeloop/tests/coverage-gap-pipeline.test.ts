@@ -18,7 +18,11 @@ import type { Requirement, RequirementAnalysis } from '../src/domain/requirement
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import type { SessionLinkRecord } from '../src/records/session-lineage-store.js'
 import { candidateIdentityOf, sha256OfText } from '../src/domain/delivery.js'
-import { MAX_AUTO_ANALYSIS_RETRIES } from '../src/domain/analysis.js'
+import {
+  MAX_AUTO_ANALYSIS_RETRIES,
+  type AnalysisAttempt,
+  type AnalysisFailureKind,
+} from '../src/domain/analysis.js'
 import type { AdmissionBasis } from '../src/domain/admission.js'
 import { structuredPlanOf, structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
 import {
@@ -39,6 +43,8 @@ import {
 import type { PlanReview } from '../src/domain/verification.js'
 import { EXECUTING } from '../src/domain/status.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
+import { asyncResult, errorOf } from './support/runtime.js'
+import type { ReviewCheck } from '../src/domain/review.js'
 
 const NOW = '2026-12-03T10:00:00.000Z'
 const EARLIER = '2026-12-03T09:00:00.000Z'
@@ -140,6 +146,54 @@ function testResult(
   }
 }
 
+const CONTROL_CHECK = [
+  "const { existsSync } = require('node:fs')",
+  "if (existsSync('docs/policy-broken.md')) {",
+  "  console.log('target rule broken: unexpected policy override')",
+  '  process.exit(1)',
+  '}',
+  "console.log('target rule holds')",
+].join('; ')
+
+/**
+ * 受控对照：真实应用 verification/controls/fault.patch，再用真实子进程跑目标规则检查。
+ * 先确认未打补丁时规则成立，再确认补丁使同一规则失败，失败原文可核对。
+ */
+async function controlFormalTest(request: TestRunRequest): Promise<TestRunResult> {
+  const target = join(request.cwd, 'docs', 'policy-broken.md')
+  const runCheck = (logPath: string): Promise<TestRunResult> =>
+    runFormalTest({
+      cwd: request.cwd,
+      argv: [process.execPath, '-e', CONTROL_CHECK],
+      timeoutMs: request.timeoutMs,
+      logPath,
+      ...(request.ctx ? { ctx: request.ctx } : {}),
+      ...(request.config ? { config: request.config } : {}),
+      ...(request.signal ? { signal: request.signal } : {}),
+    })
+  if (!existsSync(target)) {
+    const baseline = await runCheck(join(dirname(request.logPath), 'control-baseline.log'))
+    if (baseline.exitCode !== 0) {
+      throw new Error(`对照基线本身失败，无法证明补丁是唯一原因：${baseline.output.trim()}`)
+    }
+    try {
+      execFileSync(
+        'git',
+        [
+          'apply',
+          '--whitespace=nowarn',
+          join(request.cwd, 'verification', 'controls', 'fault.patch'),
+        ],
+        { cwd: request.cwd, encoding: 'utf8' },
+      )
+    } catch (error) {
+      throw new Error(`对照补丁未应用：${errorOf(error).message}`, { cause: error })
+    }
+    if (!existsSync(target)) throw new Error('对照补丁没有生成目标文件')
+  }
+  return runCheck(request.logPath)
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'forgeloop-cov-pipeline-'))
   repo = new Repository(Database.open(join(root, 'records.sqlite')))
@@ -147,7 +201,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 interface FakeHandle {
@@ -259,6 +313,35 @@ function linkOf(overrides: Partial<SessionLinkRecord> = {}): SessionLinkRecord {
   }
 }
 
+function analysisOf(requirementVersion = 1): RequirementAnalysis {
+  return {
+    analysisVersion: 1,
+    requirementVersion,
+    goal: '实现筛选',
+    scenarios: [],
+    acceptanceCriteria: [],
+    clarifications: [],
+    createdAt: NOW,
+  }
+}
+
+function attemptOf(failureKind: AnalysisFailureKind): AnalysisAttempt {
+  return {
+    reqId: 'req-1',
+    requirementVersion: 1,
+    attempt: 1,
+    kind: 'auto',
+    outcome: 'failed',
+    detail: '',
+    model: 'fake',
+    promptVersion: 'analysis-v12',
+    transcriptPath: '',
+    toolCalls: [],
+    failureKind,
+    createdAt: NOW,
+  }
+}
+
 interface RecoveryFixture {
   deps: SubagentRecoveryDeps
   settled: Array<{ childSessionId: string; state: string; detail: string }>
@@ -272,35 +355,43 @@ function recoveryFixture(options: {
   links?: SessionLinkRecord[]
   analysis?: { requirementVersion: number } | null
   executeSequence?: Array<{ state: 'done' | 'failed'; detail: string }>
-  attempts?: Array<{ failureKind: string }>
+  attempts?: Array<{ failureKind: AnalysisFailureKind }>
   publisher?: 'reject-first' | 'reject-second' | 'none'
 }): RecoveryFixture {
   const settled: RecoveryFixture['settled'] = []
   const statuses: RecoveryFixture['statuses'] = []
   const state = { executed: 0, published: 0 }
-  const requirement = {
+  const requirement: Requirement = {
     reqId: options.reqId,
+    project: 'demo',
     status: 'draft',
+    blockedReason: '',
+    versions: [{ version: 1, text: '需求', createdAt: NOW, revisedBy: 'owner', source: 'test' }],
+    submittedBy: 'owner',
     source: 'test',
-    versions: [{ version: 1, text: '需求', at: NOW, revisedBy: 'owner', source: 'test' }],
-  } as unknown as Requirement
-  const repoStub = {
-    lineage: {
-      pendingLinks: () => (options.links ?? []).map((link) => ({ ...link, reqId: options.reqId })),
-      settleSessionLink: (input: { childSessionId: string; state: string; detail: string }) => {
-        settled.push(input)
-      },
-    },
-    getRequirement: () => requirement,
-    latestAnalysis: () => options.analysis ?? null,
-    analysisAttempts: () => options.attempts ?? [],
-    setStatus: (reqId: string, status: string, reason: string) => {
-      statuses.push({ reqId, status, reason })
-    },
-  } as unknown as Repository
+  }
+  repo.lineage.pendingLinks = () =>
+    (options.links ?? []).map((link) => ({ ...link, reqId: options.reqId }))
+  repo.lineage.settleSessionLink = (input) => {
+    settled.push({
+      childSessionId: input.childSessionId,
+      state: input.state,
+      detail: input.detail ?? '',
+    })
+  }
+  repo.getRequirement = () => requirement
+  repo.latestAnalysis = () =>
+    options.analysis === undefined || options.analysis === null
+      ? null
+      : analysisOf(options.analysis.requirementVersion)
+  repo.analysisAttempts = () =>
+    (options.attempts ?? []).map((attempt) => attemptOf(attempt.failureKind))
+  repo.setStatus = (reqId, status, reason) => {
+    statuses.push({ reqId, status, reason: reason ?? '' })
+  }
   const executionPlan = new ExecutionPlan({
     config: baseConfig(),
-    repo: repoStub,
+    repo,
     now: () => NOW,
     charge: () => undefined,
     runner: {
@@ -316,32 +407,37 @@ function recoveryFixture(options: {
       throw new Error('恢复夹具不执行评审')
     },
   })
-  executionPlan.executeAnalysis = async () => {
-    state.executed += 1
-    const sequence = options.executeSequence
-    if (sequence) {
-      return (
-        sequence[Math.min(state.executed - 1, sequence.length - 1)] ?? { state: 'done', detail: '' }
-      )
-    }
-    return { state: 'done', detail: '' }
-  }
-  executionPlan.recoverInterruptedReview = async () => true
+  executionPlan.executeAnalysis = () =>
+    asyncResult(() => {
+      state.executed += 1
+      const sequence = options.executeSequence
+      if (sequence) {
+        return (
+          sequence[Math.min(state.executed - 1, sequence.length - 1)] ?? {
+            state: 'done',
+            detail: '',
+          }
+        )
+      }
+      return { state: 'done', detail: '' }
+    })
+  executionPlan.recoverInterruptedReview = () => asyncResult(() => true)
   const publisher =
     options.publisher === 'none'
       ? undefined
-      : async () => {
-          state.published += 1
-          if (options.publisher === 'reject-first' && state.published === 1) {
-            throw new Error('publish failed')
-          }
-          if (options.publisher === 'reject-second' && state.published === 2) {
-            throw new Error('retried publish failed')
-          }
-        }
+      : () =>
+          asyncResult(() => {
+            state.published += 1
+            if (options.publisher === 'reject-first' && state.published === 1) {
+              throw new Error('publish failed')
+            }
+            if (options.publisher === 'reject-second' && state.published === 2) {
+              throw new Error('retried publish failed')
+            }
+          })
   return {
     deps: {
-      repo: repoStub,
+      repo,
       config: baseConfig(),
       executionPlan,
       publisher,
@@ -493,7 +589,7 @@ function devFixture(
       })
     },
     previousTaskFailure: () => '',
-    formalTest: options.formalTest ?? (async (request) => testResult(request)),
+    formalTest: options.formalTest ?? ((request) => asyncResult(() => testResult(request))),
     existingPackages: () => [],
     ctx: {},
     authorizedPlan: (value) => value,
@@ -518,11 +614,15 @@ function devSession(
   return {
     sessionId: 'session-dev',
     calls,
-    async send(turn) {
-      calls.push(turn)
-      return handler(turn, calls.length - 1)
+    send(turn) {
+      return asyncResult(() => {
+        calls.push(turn)
+        return handler(turn, calls.length - 1)
+      })
     },
-    async close() {},
+    close() {
+      return asyncResult(() => {})
+    },
   }
 }
 
@@ -573,11 +673,7 @@ describe('execution dev timeout arithmetic', () => {
 describe('execution dev planning turns', () => {
   it('feeds an out-of-scope task package back and accepts the corrected plan', async () => {
     const fixture = devFixture()
-    const analysis = {
-      goal: '实现筛选',
-      scenarios: [],
-      acceptanceCriteria: [],
-    } as unknown as RequirementAnalysis
+    const analysis = analysisOf()
     const session = devSession((turn, index) =>
       index === 0
         ? devResult(turn, {
@@ -624,11 +720,7 @@ describe('execution dev planning turns', () => {
 
   it('keeps a turn failure reason and stops when the next turn is interrupted', async () => {
     const fixture = devFixture()
-    const analysis = {
-      goal: '实现筛选',
-      scenarios: [],
-      acceptanceCriteria: [],
-    } as unknown as RequirementAnalysis
+    const analysis = analysisOf()
     const session = devSession((turn, index) =>
       index === 0
         ? devResult(turn, { status: 'error', reason: '' })
@@ -669,7 +761,7 @@ describe('execution dev task turns', () => {
     controller.abort()
     const outcome = await develop(
       fixture,
-      devSession(() => devResult({} as AgentTurnRequest)),
+      devSession((turn) => devResult(turn)),
       controller.signal,
     )
     expect(outcome.state).toBe('blocked')
@@ -691,7 +783,7 @@ describe('execution dev task turns', () => {
   })
 
   it('stops retrying transient failures after two retries', async () => {
-    const fixture = devFixture({ sleep: async () => undefined })
+    const fixture = devFixture({ sleep: () => asyncResult(() => undefined) })
     const session = devSession((turn) => devResult(turn, { status: 'error', reason: 'timeout' }))
     const outcome = await develop(fixture, session)
     expect(outcome.state).toBe('blocked')
@@ -731,7 +823,7 @@ describe('execution dev task turns', () => {
     controller.abort()
     const outcome = await develop(
       fixture,
-      devSession(() => devResult({} as AgentTurnRequest)),
+      devSession((turn) => devResult(turn)),
       controller.signal,
     )
     expect(outcome.state).toBe('blocked')
@@ -758,7 +850,7 @@ const PLAN_PAYLOAD = {
     },
   ],
 }
-const REVIEW_CHECKS = [
+const REVIEW_CHECKS: readonly ReviewCheck[] = [
   'goal',
   'acceptance',
   'evidence',
@@ -767,7 +859,7 @@ const REVIEW_CHECKS = [
   'data',
   'assumptions',
   'discovery',
-] as const
+]
 
 function agentResult(
   request: { transcriptPath: string; phase?: string | undefined },
@@ -870,16 +962,17 @@ function planFixture(
       })),
     reviewPlan:
       options.reviewPlan ??
-      (async () => ({
-        state: 'done',
-        review: {
-          verdict: 'pass',
-          blocking: [],
-          findings: [],
-          summary: '评审通过',
-          verificationPlan: [],
-        },
-      })),
+      (() =>
+        asyncResult(() => ({
+          state: 'done',
+          review: {
+            verdict: 'pass',
+            blocking: [],
+            findings: [],
+            summary: '评审通过',
+            verificationPlan: [],
+          },
+        }))),
   })
   return { config: planConfig, reqId, calls, executionPlan }
 }
@@ -1526,7 +1619,7 @@ function writeVerificationMaterials(workspace: string, reportJson = verifyReport
   )
   writeFileSync(
     join(verification, 'controls', 'fault.patch'),
-    'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-fixture\n+broken\n',
+    'diff --git a/docs/policy-broken.md b/docs/policy-broken.md\nnew file mode 100644\n--- /dev/null\n+++ b/docs/policy-broken.md\n@@ -0,0 +1 @@\n+policy-broken\n',
     'utf8',
   )
 }
@@ -1553,6 +1646,55 @@ interface VerifyFixture {
   businessPrompts: string[]
   reopened: unknown[]
   identity(): string
+}
+
+function recordAnalysisForFixture(options: {
+  analyze?: boolean
+  analysisVersion?: number
+  clarifications?: string[]
+}): void {
+  if (options.analyze === false) return
+  repo.recordAnalysis({
+    reqId: VREQ,
+    analysisVersion: 1,
+    requirementVersion: options.analysisVersion ?? 1,
+    goal: '交付文档',
+    scenarios: [SCENARIO],
+    businessRules: [],
+    exceptions: [],
+    nonGoals: [],
+    acceptanceCriteria: [CRITERION],
+    clarifications: options.clarifications ?? [],
+    model: 'fake',
+    promptVersion: 'v1',
+    transcriptPath: '',
+    toolCalls: [],
+    createdAt: NOW,
+  })
+}
+
+function recordArtifactsForFixture(
+  plan: TaskPlan,
+  options: { artifacts?: boolean; artifactTasks?: readonly string[] },
+): void {
+  if (options.artifacts === false) return
+  for (const task of plan.tasks) {
+    if (options.artifactTasks !== undefined && !options.artifactTasks.includes(task.taskId)) {
+      continue
+    }
+    repo.recordTaskArtifact({
+      requirementId: VREQ,
+      planVersion: plan.planVersion,
+      taskId: task.taskId,
+      candidateSha256: `candidate-${task.taskId}`,
+      testEvidenceSha256: `test-${task.taskId}`,
+      reviewSha256: `review-${task.taskId}`,
+      acceptance: task.acceptance,
+      authorizationSource: 'plan-approval:owner',
+      recordedAt: NOW,
+      baselineCommit: 'base',
+    })
+  }
 }
 
 function verifyFixture(
@@ -1600,43 +1742,8 @@ function verifyFixture(
       now: NOW,
     })
   }
-  if (options.analyze !== false) {
-    repo.recordAnalysis({
-      reqId: VREQ,
-      analysisVersion: 1,
-      requirementVersion: options.analysisVersion ?? 1,
-      goal: '交付文档',
-      scenarios: [SCENARIO],
-      businessRules: [],
-      exceptions: [],
-      nonGoals: [],
-      acceptanceCriteria: [CRITERION],
-      clarifications: options.clarifications ?? [],
-      model: 'fake',
-      promptVersion: 'v1',
-      transcriptPath: '',
-      toolCalls: [],
-      createdAt: NOW,
-    })
-  }
-  if (options.artifacts !== false) {
-    for (const task of plan.tasks.filter(
-      (candidate) => !options.artifactTasks || options.artifactTasks.includes(candidate.taskId),
-    )) {
-      repo.recordTaskArtifact({
-        requirementId: VREQ,
-        planVersion: plan.planVersion,
-        taskId: task.taskId,
-        candidateSha256: `candidate-${task.taskId}`,
-        testEvidenceSha256: `test-${task.taskId}`,
-        reviewSha256: `review-${task.taskId}`,
-        acceptance: task.acceptance,
-        authorizationSource: 'plan-approval:owner',
-        recordedAt: NOW,
-        baselineCommit: 'base',
-      })
-    }
-  }
+  recordAnalysisForFixture(options)
+  recordArtifactsForFixture(plan, options)
   const evidenceTasks = options.evidence ?? plan.tasks.map((task) => task.taskId)
   for (const taskId of evidenceTasks) {
     const candidatePath =
@@ -1663,50 +1770,52 @@ function verifyFixture(
   const businessPrompts: string[] = []
   const reopened: unknown[] = []
   let testCalls = 0
-  const runner = {
-    async run(request: { prompt: string; cwd: string; transcriptPath: string; phase?: string }) {
-      if (request.prompt.includes('独立测试 Agent')) {
-        verifyPrompts.push(request.prompt)
-        if (options.verify) return options.verify(request)
-        writeVerificationMaterials(request.cwd)
-        return agentResult(request, verifyReportJson())
-      }
-      businessPrompts.push(request.prompt)
-      if (options.business) return options.business(request)
-      return agentResult(
-        request,
-        JSON.stringify({
-          verdict: 'pass',
-          summary: '业务终审通过',
-          findings: [],
-          blocking: [],
-          scenarios: [{ scenario: SCENARIO, status: 'pass', evidence: OUTPUT, commands: [LABEL] }],
-          acceptance: [
-            { criterion: CRITERION, status: 'pass', evidence: OUTPUT, commands: [LABEL] },
-          ],
-        }),
-      )
+  const runner: VerificationPipelineDeps['runner'] = {
+    run(request) {
+      return asyncResult(() => {
+        if (request.prompt.includes('独立测试 Agent')) {
+          verifyPrompts.push(request.prompt)
+          if (options.verify) return options.verify(request)
+          writeVerificationMaterials(request.cwd)
+          return agentResult(request, verifyReportJson())
+        }
+        businessPrompts.push(request.prompt)
+        if (options.business) return options.business(request)
+        return agentResult(
+          request,
+          JSON.stringify({
+            verdict: 'pass',
+            summary: '业务终审通过',
+            findings: [],
+            blocking: [],
+            scenarios: [
+              { scenario: SCENARIO, status: 'pass', evidence: OUTPUT, commands: [LABEL] },
+            ],
+            acceptance: [
+              { criterion: CRITERION, status: 'pass', evidence: OUTPUT, commands: [LABEL] },
+            ],
+          }),
+        )
+      })
     },
   }
-  const formalTest = async (request: TestRunRequest): Promise<TestRunResult> => {
-    testCalls += 1
-    if (request.cwd.replaceAll('\\', '/').includes('/controls/')) {
-      return testResult(request, {
-        exitCode: 1,
-        output: 'target rule broken: expected fixture, got broken',
-      })
-    }
-    return options.formalTest
-      ? options.formalTest(request, testCalls)
-      : testResult(request, { output: OUTPUT })
-  }
+  const formalTest = (request: TestRunRequest): Promise<TestRunResult> =>
+    asyncResult(() => {
+      testCalls += 1
+      if (request.cwd.replaceAll('\\', '/').includes('/controls/')) {
+        return controlFormalTest(request)
+      }
+      return options.formalTest
+        ? options.formalTest(request, testCalls)
+        : testResult(request, { output: OUTPUT })
+    })
   const baseline = options.baseline
   const deps: VerificationPipelineDeps = {
     config: verifyConfig,
     repo,
     now: () => NOW,
     charge: () => undefined,
-    runner: runner as never,
+    runner,
     formalTest,
     ctx: {},
     candidateIdentity: identityOf,
@@ -1726,10 +1835,11 @@ function verifyFixture(
     ...(options.remainingRounds === null
       ? {}
       : { remainingFailureRounds: () => options.remainingRounds ?? 2 }),
-    openBlackBoxSession: async () => ({
-      ok: false,
-      result: { state: 'block', detail: 'not used', blocking: ['not used'] },
-    }),
+    openBlackBoxSession: () =>
+      asyncResult(() => ({
+        ok: false,
+        result: { state: 'block', detail: 'not used', blocking: ['not used'] },
+      })),
     verifyCandidateBlackBox: () => {
       throw new Error('黑盒验证不在本夹具覆盖范围')
     },

@@ -8,6 +8,9 @@ import { Repository } from '../src/records/repository.js'
 import { resolveConfig, type ForgeLoopConfig, type RawConfig } from '../src/config.js'
 import { Deployments } from '../src/runtime/deployments.js'
 import type { DeploymentArtifact } from '../src/domain/deployment.js'
+import { requireValue } from './support/runtime.js'
+import { asyncResult } from './support/runtime.js'
+import { parseJsonRecord, stringFieldOf } from './support/runtime.js'
 
 let dir = ''
 let database: Database
@@ -124,15 +127,17 @@ function build(options: { failStatus?: boolean } = {}): Deployments {
     store: repo.deploymentStore,
     gate: () => ({ ok: true, reason: '' }),
     now: () => '2026-11-04T00:00:00.000Z',
-    alert: async (_url, body) => {
-      alerts.push({ body })
-      return { ok: true, error: '' }
-    },
-    ...(options.failStatus
+    alert: (_url, body) =>
+      asyncResult(() => {
+        alerts.push({ body })
+        return { ok: true, error: '' }
+      }),
+    ...(options.failStatus === true
       ? {
-          runTool: async () => {
-            throw new Error('status down')
-          },
+          runTool: () =>
+            asyncResult(() => {
+              throw new Error('status down')
+            }),
         }
       : {}),
   })
@@ -149,7 +154,7 @@ async function deploy(
     source: `owner-${targetId}-${value.version}`,
   })
   expect(requested.ok, requested.message).toBe(true)
-  const intentId = (requested.data as { intentId: string }).intentId
+  const intentId = stringFieldOf(requested.data, 'intentId')
   const approved = await deployments.approve(intentId)
   expect(approved.ok, approved.message).toBe(true)
   const verified = await deployments.verify(intentId)
@@ -167,7 +172,7 @@ function lastPlan(intentId: string, op: string): Record<string, unknown> {
     intentId,
     `${op}.json`,
   )
-  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+  return parseJsonRecord(readFileSync(path, 'utf8'), '部署计划')
 }
 
 beforeEach(() => {
@@ -184,7 +189,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repo.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('deployment rollback', () => {
@@ -196,7 +201,7 @@ describe('deployment rollback', () => {
       source: 'owner',
     })
     expect(requested).toMatchObject({ ok: false, code: 'preflight_failed' })
-    const intentId = deployments.list()[0]!.intentId
+    const intentId = requireValue(deployments.list()[0]).intentId
     expect(deployments.detail(intentId)?.intent.state).toBe('preflight_failed')
     expect(deployments.detail(intentId)?.attempts.at(-1)?.detail).toContain('restorePoint')
   })
@@ -214,9 +219,9 @@ describe('deployment rollback', () => {
     expect(detail?.intent.state).toBe('rolled_back')
     // 工具收到的 previous 是上一已验证制品，不是本次制品。
     const plan = lastPlan(intentId, 'rollback')
-    expect((plan['previous'] as { sha256: string }).sha256).toBe(v1.sha256)
+    expect(stringFieldOf(plan['previous'], 'sha256')).toBe(v1.sha256)
     expect(plan['artifact']).toMatchObject({ sha256: v2.sha256 })
-    expect((rolled.data as { artifactSha256: string }).artifactSha256).toBe(v1.sha256)
+    expect(stringFieldOf(rolled.data, 'artifactSha256')).toBe(v1.sha256)
     expect(alerts).toHaveLength(0)
   })
 
@@ -239,8 +244,8 @@ describe('deployment rollback', () => {
       'status',
     ])
     const plan = lastPlan(intentId, 'data-rollback')
-    expect((plan['previous'] as { sha256: string; restorePoint: string }).sha256).toBe(v1.sha256)
-    expect((plan['previous'] as { restorePoint: string }).restorePoint).toBe('rp-2026-11-04')
+    expect(stringFieldOf(plan['previous'], 'sha256')).toBe(v1.sha256)
+    expect(stringFieldOf(plan['previous'], 'restorePoint')).toBe('rp-2026-11-04')
   })
 
   it('refuses rollback when there is no previous verified artifact', async () => {
@@ -425,7 +430,7 @@ describe('deployment rollback', () => {
       artifact: artifact('1.0.0', 'pending'),
       source: 'owner',
     })
-    const intentId = (requested.data as { intentId: string }).intentId
+    const intentId = stringFieldOf(requested.data, 'intentId')
     expect(deployments.detail(intentId)?.intent.state).toBe('awaiting_approval')
     await expect(deployments.rollback(intentId, 'x')).resolves.toMatchObject({
       code: 'invalid_state',

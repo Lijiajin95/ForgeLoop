@@ -7,10 +7,12 @@ import { resolveConfig } from '../src/config.js'
 import { assertAssumptionResult } from '../src/domain/assumption-result.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import { stringFieldOf } from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function makeRuntime(): ForgeLoopRuntime {
@@ -38,7 +40,7 @@ function seed(runtime: ForgeLoopRuntime): string {
     analyze: false,
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  const reqId = (submitted.data as { reqId: string }).reqId
+  const reqId = stringFieldOf(submitted.data, 'reqId')
   runtime.repo.recordAnalysis(
     {
       reqId,
@@ -186,7 +188,7 @@ describe('assumption results', () => {
       })
     } finally {
       database.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
   })
 })

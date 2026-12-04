@@ -13,7 +13,7 @@ import {
   acceptanceVerdict,
   archiveRunEvidence,
 } from '../../packages/forgeloop/src/records/evidence-archive.js'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
@@ -28,13 +28,19 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { launch, pnpmLaunch, terminate } from './platform.ts'
+import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 
 // 与插件调用登记 python 工具的方式保持一致：POSIX 用 python3，Windows 用 python.exe。
+const CONFIGURED_PYTHON = process.env['FORGELOOP_PYTHON']?.trim()
 const PYTHON =
-  process.platform === 'win32' ? 'python.exe' : process.env['FORGELOOP_PYTHON']?.trim() || 'python3'
+  process.platform === 'win32'
+    ? 'python.exe'
+    : CONFIGURED_PYTHON !== undefined && CONFIGURED_PYTHON !== ''
+      ? CONFIGURED_PYTHON
+      : 'python3'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import { parseJsonRecord, recordOf, requireValue, stringFieldOf } from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -60,14 +66,16 @@ function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms))
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
+function freePort(): Promise<number> {
+  return new Promise<number>((done, fail) => {
     const server = createServer()
     server.once('error', fail)
     server.listen(0, '127.0.0.1', () => {
       const address = server.address()
       const port = typeof address === 'object' && address ? address.port : 0
-      server.close(() => done(port))
+      server.close(() => {
+        done(port)
+      })
     })
   })
 }
@@ -96,7 +104,7 @@ function sha256(path: string): string {
 }
 
 function readJson(path: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+  return parseJsonRecord(readFileSync(path, 'utf8'), 'JSON 文件')
 }
 
 function killPid(pid: number): void {
@@ -126,7 +134,8 @@ function alive(pid: number): boolean {
 async function probeIdentity(port: number): Promise<Record<string, unknown>> {
   const response = await fetch(`http://127.0.0.1:${port}/identity`)
   if (!response.ok) throw new Error(`/identity 返回 ${response.status}`)
-  return (await response.json()) as Record<string, unknown>
+  const identity: unknown = await response.json()
+  return recordOf(identity, '身份响应')
 }
 
 function countInstalls(targetDir: string): number {
@@ -135,6 +144,18 @@ function countInstalls(targetDir: string): number {
   return readFileSync(path, 'utf8')
     .split('\n')
     .filter((line) => line.trim().length > 0).length
+}
+
+function textOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value)
+  }
+  return ''
+}
+
+function numberValueOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
 interface InterruptObservation {
@@ -147,28 +168,47 @@ interface InterruptObservation {
   installsFinal: number
 }
 
-async function main(): Promise<void> {
-  if (!ENABLED) {
-    log('跳过（需要 FORGELOOP_REAL_OPS=1）')
-    return
-  }
-  const root =
-    process.env['FORGELOOP_REAL_OPS_ROOT'] ?? mkdtempSync(join(tmpdir(), 'forgeloop-ops-'))
+interface Layout {
+  readonly root: string
+  readonly project: string
+  readonly recordsRoot: string
+  readonly dshHome: string
+  readonly targetDir: string
+  readonly serverLog: string
+  readonly installScript: string
+  readonly checkScript: string
+  readonly restartScript: string
+  readonly configPath: string
+  readonly dbPath: string
+}
+
+function makeLayout(root: string): Layout {
   const project = join(root, 'project')
   const recordsRoot = join(root, 'records')
   const dshHome = join(root, 'dsh-home')
   const opsDir = join(root, 'ops')
   for (const dir of [project, recordsRoot, dshHome, opsDir]) mkdirSync(dir, { recursive: true })
-  const serverLog = join(root, 'target', 'server.log')
   const targetDir = join(root, 'target')
   const toolDir = join(recordsRoot, 'projects', PROJECT, 'deployments', 'tools')
   mkdirSync(toolDir, { recursive: true })
-  const installScript = join(toolDir, 'install.py')
-  // 检查脚本放在工程内（候选工作区是工程副本，绝对路径才能成立）。
-  const checkScript = join(project, 'ops', 'check.mjs')
-  const restartScript = join(opsDir, 'restart.mjs')
-  const configPath = join(root, 'config.json')
+  return {
+    root,
+    project,
+    recordsRoot,
+    dshHome,
+    targetDir,
+    serverLog: join(targetDir, 'server.log'),
+    installScript: join(toolDir, 'install.py'),
+    // 检查脚本放在工程内（候选工作区是工程副本，绝对路径才能成立）。
+    checkScript: join(project, 'ops', 'check.mjs'),
+    restartScript: join(opsDir, 'restart.mjs'),
+    configPath: join(root, 'config.json'),
+    dbPath: join(recordsRoot, 'projects', PROJECT, 'records.sqlite'),
+  }
+}
 
+function writeProjectFiles(layout: Layout): void {
+  const { project, targetDir, checkScript, restartScript } = layout
   // 受控小工程：服务有真实存活缺陷（5 秒后无条件抛错），重启只能短暂止血。
   writeFileSync(
     join(project, 'package.json'),
@@ -407,7 +447,10 @@ async function main(): Promise<void> {
       '',
     ].join('\n'),
   )
+}
 
+function writeInstallScript(layout: Layout): void {
+  const { installScript } = layout
   // 真实安装器：解包本次制品、替换安装目录、从 current 启动新进程；
   // status 从安装内容与运行进程 /identity 独立观测，不复制计划期望值。
   writeFileSync(
@@ -527,7 +570,19 @@ async function main(): Promise<void> {
       '',
     ].join('\n'),
   )
+}
 
+function writeConfig(layout: Layout): void {
+  const {
+    configPath,
+    project,
+    recordsRoot,
+    serverLog,
+    targetDir,
+    installScript,
+    checkScript,
+    restartScript,
+  } = layout
   writeFileSync(
     configPath,
     `${JSON.stringify(
@@ -624,13 +679,10 @@ async function main(): Promise<void> {
       2,
     )}\n`,
   )
+}
 
-  const env = {
-    ...process.env,
-    DSH_HOME: dshHome,
-    FORGELOOP_CONFIG: configPath,
-  }
-
+function runBaseline(layout: Layout, env: NodeJS.ProcessEnv): number {
+  const { root, project, targetDir, installScript } = layout
   writeFileSync(join(project, '.gitignore'), 'dist/\n')
   execFileSync('git', ['init', '-q'], { cwd: project })
   execFileSync('git', ['config', 'user.email', 'real-ops-e2e@example.com'], { cwd: project })
@@ -661,7 +713,11 @@ async function main(): Promise<void> {
   run(PYTHON, [installScript, '--op', 'apply', '--plan', baselinePlan], { cwd: project, env })
   const beforePid = Number(readFileSync(join(targetDir, 'process.pid'), 'utf8'))
   log(`基线制品已安装，进程 pid=${beforePid}，安装目录=${join(targetDir, 'current')}`)
+  return beforePid
+}
 
+function installHost(layout: Layout, env: NodeJS.ProcessEnv): void {
+  const { root } = layout
   // 先安装插件并起常驻宿主，再注入故障，确保巡检与协调器已经在线。
   const packDir = join(root, 'pack')
   mkdirSync(packDir, { recursive: true })
@@ -679,8 +735,8 @@ async function main(): Promise<void> {
     env: process.env,
     ...packedLaunch.spawnOptions,
   })
-  const packedInfo = JSON.parse(packedOutput) as { filename: string }
-  const tarball = resolve(packedInfo.filename)
+  const packedInfo = parseJsonRecord(packedOutput, 'pnpm pack 输出')
+  const tarball = resolve(stringFieldOf(packedInfo, 'filename'))
   const [bootCommand, bootArgs] = dshCommand([
     '--profile',
     'm1-ops-host',
@@ -699,12 +755,21 @@ async function main(): Promise<void> {
   ])
   run(pluginCommand, pluginArgs, { cwd: ROOT, env })
   log(`插件已安装：${tarball}`)
+}
 
+interface HostHandle {
+  readonly host: ChildProcess
+  readonly hostLaunch: Launch
+  readonly hostLog: number
+}
+
+async function startHost(layout: Layout, env: NodeJS.ProcessEnv): Promise<HostHandle> {
+  const { root } = layout
   const port = await freePort()
   const [command, args] = dshCommand([
     '--profile',
     'm1-ops-host',
-    ...(PATCH ? ['--patch', PATCH] : []),
+    ...(PATCH !== undefined && PATCH !== '' ? ['--patch', PATCH] : []),
     '--port',
     String(port),
     '--no-open',
@@ -719,133 +784,204 @@ async function main(): Promise<void> {
   })
   log(`宿主启动 pid=${host.pid} port=${port}`)
 
-  const dbPath = join(recordsRoot, 'projects', PROJECT, 'records.sqlite')
-  const started = Date.now()
-  let eventId = ''
-  let recoveredPid: number | null
-  let fixReqId = ''
-  let closed = false
-  let interruptInfo: InterruptObservation | undefined
-  const injectedAt = new Date().toISOString()
+  return { host, hostLaunch, hostLog }
+}
+
+function readPid(path: string): number {
   try {
-    while (Date.now() - started < 60_000) {
-      if (existsSync(dbPath)) break
-      await sleep(500)
-    }
-    if (!existsSync(dbPath)) {
-      const logTail = existsSync(join(root, 'host.log'))
-        ? readFileSync(join(root, 'host.log'), 'utf8').slice(-1500)
-        : '(无宿主日志)'
-      throw new Error(`记录库未出现：${dbPath}\n宿主日志：${logTail}`)
-    }
-    await sleep(3_000)
+    return Number(readFileSync(path, 'utf8'))
+  } catch {
+    return 0
+  }
+}
 
-    // 已标注的真实故障注入：直接杀掉从安装目录启动的目标进程。
-    killPid(beforePid)
-    log(`已注入故障（SIGKILL pid=${beforePid}，${injectedAt}）`)
+async function waitForDatabase(layout: Layout, started: number): Promise<void> {
+  while (Date.now() - started < 60_000) {
+    if (existsSync(layout.dbPath)) return
+    await sleep(500)
+  }
+  if (existsSync(layout.dbPath)) return
+  const hostLogPath = join(layout.root, 'host.log')
+  const logTail = existsSync(hostLogPath)
+    ? readFileSync(hostLogPath, 'utf8').slice(-1500)
+    : '(无宿主日志)'
+  throw new Error(`记录库未出现：${layout.dbPath}\n宿主日志：${logTail}`)
+}
 
-    // 捕获本次注入后的第一条同检查事件，而不是“数据库最新一行”。
-    while (Date.now() - started < TIMEOUT_MS) {
-      const db = new DatabaseSync(dbPath, { readOnly: true })
-      try {
-        const event = db
-          .prepare(
-            "SELECT event_id, state, fix_requirement_id FROM ops_events WHERE check_id = 'svc-health' AND opened_at >= ? ORDER BY rowid ASC LIMIT 1",
-          )
-          .get(injectedAt) as
-          { event_id?: string; state?: string; fix_requirement_id?: string } | undefined
-        if (event?.event_id) {
-          eventId = event.event_id
-          fixReqId = event.fix_requirement_id ?? ''
-          if (event.state === 'recovered' || event.state === 'closed') break
-        }
-      } finally {
-        db.close()
-      }
-      await sleep(2_000)
-    }
-    if (!eventId) throw new Error('60 秒内没有捕获到注入后的运维事件')
+interface FoundEvent {
+  readonly eventId: string
+  readonly fixReqId: string
+}
+
+async function waitForEvent(
+  dbPath: string,
+  injectedAt: string,
+  started: number,
+): Promise<FoundEvent> {
+  let eventId = ''
+  let fixReqId = ''
+  while (Date.now() - started < TIMEOUT_MS) {
+    const db = new DatabaseSync(dbPath, { readOnly: true })
     try {
-      recoveredPid = Number(readFileSync(join(targetDir, 'process.pid'), 'utf8'))
-    } catch {
-      recoveredPid = 0
+      const event = db
+        .prepare(
+          "SELECT event_id, state, fix_requirement_id FROM ops_events WHERE check_id = 'svc-health' AND opened_at >= ? ORDER BY rowid ASC LIMIT 1",
+        )
+        .get(injectedAt)
+      const found = textOf(event?.['event_id'])
+      if (found !== '') {
+        eventId = found
+        fixReqId = textOf(event?.['fix_requirement_id'])
+        if (event?.['state'] === 'recovered' || event?.['state'] === 'closed') break
+      }
+    } finally {
+      db.close()
     }
-    log(`事件 ${eventId} 已恢复，pid=${recoveredPid}`)
+    await sleep(2_000)
+  }
+  if (eventId === '') throw new Error('60 秒内没有捕获到注入后的运维事件')
+  return { eventId, fixReqId }
+}
 
-    while (Date.now() - started < TIMEOUT_MS) {
-      if (INTERRUPT && interruptInfo === undefined && fixReqId !== '') {
-        const db = new DatabaseSync(dbPath, { readOnly: true })
-        try {
-          const intent = db
-            .prepare(
-              'SELECT intent_id, state FROM deployment_intents WHERE requirement_id = ? ORDER BY rowid DESC LIMIT 1',
-            )
-            .get(fixReqId) as { intent_id?: string; state?: string } | undefined
-          if (intent?.state === 'applying') {
-            const installsBefore = countInstalls(targetDir)
-            const killedAt = new Date().toISOString()
-            terminate(host)
-            await sleep(3_000)
-            const installsAfterKill = countInstalls(targetDir)
-            const relaunch = spawn(hostLaunch.file, hostLaunch.args, {
-              cwd: ROOT,
-              env,
-              stdio: ['ignore', hostLog, hostLog],
-              ...hostLaunch.spawnOptions,
-            })
-            log(`中断注入：已杀宿主并重启 pid=${relaunch.pid}`)
-            // 等过中断判定窗口，让真实协调器执行 recoverInterrupted。
-            await sleep(45_000)
-            const after = new DatabaseSync(dbPath, { readOnly: true })
-            try {
-              const recovered = after
-                .prepare('SELECT state FROM deployment_intents WHERE intent_id = ?')
-                .get(String(intent.intent_id)) as { state?: string } | undefined
-              const decisions = after
-                .prepare(
-                  'SELECT decision FROM deployment_decisions WHERE intent_id = ? ORDER BY rowid',
-                )
-                .all(String(intent.intent_id)) as Array<{ decision?: string }>
-              interruptInfo = {
-                killedAt,
-                intentAtKill: intent.state,
-                installsBefore,
-                installsAfterKill,
-                intentAfterRecovery: String(recovered?.state ?? ''),
-                decisions: decisions.map((row) => String(row.decision ?? '')),
-                installsFinal: countInstalls(targetDir),
-              }
-            } finally {
-              after.close()
-            }
-            Object.assign(host, relaunch)
-          }
-        } finally {
-          db.close()
-        }
+interface HostContext extends HostHandle {
+  readonly layout: Layout
+  readonly env: NodeJS.ProcessEnv
+  readonly dbPath: string
+}
+
+async function captureInterrupt(
+  context: HostContext,
+  fixReqId: string,
+): Promise<InterruptObservation | undefined> {
+  const db = new DatabaseSync(context.dbPath, { readOnly: true })
+  try {
+    const intent = db
+      .prepare(
+        'SELECT intent_id, state FROM deployment_intents WHERE requirement_id = ? ORDER BY rowid DESC LIMIT 1',
+      )
+      .get(fixReqId)
+    const intentState = textOf(intent?.['state'])
+    if (intent === undefined || intentState !== 'applying') return undefined
+    const intentId = textOf(intent['intent_id'])
+    const installsBefore = countInstalls(context.layout.targetDir)
+    const killedAt = new Date().toISOString()
+    terminate(context.host)
+    await sleep(3_000)
+    const installsAfterKill = countInstalls(context.layout.targetDir)
+    const relaunch = spawn(context.hostLaunch.file, context.hostLaunch.args, {
+      cwd: ROOT,
+      env: context.env,
+      stdio: ['ignore', context.hostLog, context.hostLog],
+      ...context.hostLaunch.spawnOptions,
+    })
+    log(`中断注入：已杀宿主并重启 pid=${relaunch.pid}`)
+    // 等过中断判定窗口，让真实协调器执行 recoverInterrupted。
+    await sleep(45_000)
+    const after = new DatabaseSync(context.dbPath, { readOnly: true })
+    try {
+      const recovered = after
+        .prepare('SELECT state FROM deployment_intents WHERE intent_id = ?')
+        .get(intentId)
+      const decisions = after
+        .prepare('SELECT decision FROM deployment_decisions WHERE intent_id = ? ORDER BY rowid')
+        .all(intentId)
+        .map((row) => textOf(row['decision']))
+      const observation: InterruptObservation = {
+        killedAt,
+        intentAtKill: intentState,
+        installsBefore,
+        installsAfterKill,
+        intentAfterRecovery: textOf(recovered?.['state']),
+        decisions,
+        installsFinal: countInstalls(context.layout.targetDir),
       }
-      const db = new DatabaseSync(dbPath, { readOnly: true })
-      try {
-        const row = db
-          .prepare('SELECT state, closed_at, fix_requirement_id FROM ops_events WHERE event_id = ?')
-          .get(eventId) as
-          { state?: string; closed_at?: string; fix_requirement_id?: string } | undefined
-        fixReqId = row?.fix_requirement_id ?? fixReqId
-        if (row?.closed_at && row.state === 'closed') {
-          closed = true
-          break
-        }
-      } finally {
-        db.close()
-      }
-      await sleep(3_000)
+      Object.assign(context.host, relaunch)
+      return observation
+    } finally {
+      after.close()
     }
   } finally {
-    terminate(host)
-    if (!KEEP) log(`现场保留在 ${root}`)
+    db.close()
   }
+}
 
-  // 永久修复部署会启动新进程：最终身份必须核对部署后的进程，而不是临时恢复的那个。
+interface Closure {
+  readonly closed: boolean
+  readonly fixReqId: string
+  readonly interrupt: InterruptObservation | undefined
+}
+
+async function waitForClosure(
+  context: HostContext,
+  found: FoundEvent,
+  started: number,
+): Promise<Closure> {
+  let fixReqId = found.fixReqId
+  let closed = false
+  let interrupt: InterruptObservation | undefined
+  while (Date.now() - started < TIMEOUT_MS) {
+    if (INTERRUPT && interrupt === undefined && fixReqId !== '') {
+      interrupt = await captureInterrupt(context, fixReqId)
+    }
+    const db = new DatabaseSync(context.dbPath, { readOnly: true })
+    try {
+      const row = db
+        .prepare('SELECT state, closed_at, fix_requirement_id FROM ops_events WHERE event_id = ?')
+        .get(found.eventId)
+      const rowFixReqId = row?.['fix_requirement_id']
+      if (rowFixReqId !== null && rowFixReqId !== undefined) fixReqId = textOf(rowFixReqId)
+      if (textOf(row?.['closed_at']) !== '' && row?.['state'] === 'closed') {
+        closed = true
+        break
+      }
+    } finally {
+      db.close()
+    }
+    await sleep(3_000)
+  }
+  return { closed, fixReqId, interrupt }
+}
+
+interface Observation extends Closure {
+  readonly eventId: string
+  readonly recoveredPid: number
+}
+
+interface ObservationOptions extends HostContext {
+  readonly beforePid: number
+  readonly injectedAt: string
+  readonly started: number
+}
+
+async function observeOutcome(options: ObservationOptions): Promise<Observation> {
+  try {
+    await waitForDatabase(options.layout, options.started)
+    await sleep(3_000)
+    killPid(options.beforePid)
+    log(`已注入故障（SIGKILL pid=${options.beforePid}，${options.injectedAt}）`)
+    const found = await waitForEvent(options.dbPath, options.injectedAt, options.started)
+    const recoveredPid = readPid(join(options.layout.targetDir, 'process.pid'))
+    log(`事件 ${found.eventId} 已恢复，pid=${recoveredPid}`)
+    const closure = await waitForClosure(options, found, options.started)
+    return {
+      eventId: found.eventId,
+      recoveredPid,
+      fixReqId: closure.fixReqId,
+      closed: closure.closed,
+      interrupt: closure.interrupt,
+    }
+  } finally {
+    terminate(options.host)
+    if (!KEEP) log(`现场保留在 ${options.layout.root}`)
+  }
+}
+
+interface Deployed {
+  readonly deployedPid: number
+  readonly deployedAt: string
+}
+
+function deployedOf(targetDir: string): Deployed {
   const deployedPidFile = join(targetDir, 'process.pid')
   const deployedPid = existsSync(deployedPidFile)
     ? Number(readFileSync(deployedPidFile, 'utf8'))
@@ -853,157 +989,318 @@ async function main(): Promise<void> {
   const deployedAt = existsSync(deployedPidFile)
     ? statSync(deployedPidFile).mtime.toISOString()
     : ''
+  return { deployedPid, deployedAt }
+}
 
-  const summary: Record<string, unknown> = {
-    root,
-    project,
-    recordsRoot,
-    targetDir,
-    eventId,
-    recoveredPid,
-    beforePid,
+function checkInterrupt(interrupt: InterruptObservation | undefined, failures: string[]): void {
+  if (!INTERRUPT) return
+  if (interrupt === undefined) {
+    failures.push('中断注入没有发生（部署没有进入 applying）')
+    return
+  }
+  if (interrupt.installsFinal !== interrupt.installsBefore) {
+    failures.push(
+      `中断恢复后发生了重复安装：${interrupt.installsBefore} → ${interrupt.installsFinal}`,
+    )
+  }
+  if (
+    interrupt.intentAfterRecovery !== 'verified' &&
+    interrupt.intentAfterRecovery !== 'applied_pending_verify'
+  ) {
+    failures.push(`中断恢复没有收口为待核对/已验证：${interrupt.intentAfterRecovery}`)
+  }
+  if (interrupt.decisions.length === 0) failures.push('中断恢复没有留下部署决定')
+}
+
+function checkRuns(observation: Observation, beforePid: number, failures: string[]): void {
+  if (!observation.closed) failures.push('事件没有在原检查复核后关闭')
+  if (observation.recoveredPid === 0 || observation.recoveredPid === beforePid) {
+    failures.push('恢复后进程 pid 没有变化')
+  }
+  if (observation.fixReqId === '') failures.push('事件没有关联修复需求')
+}
+
+function checkEventRecord(event: Record<string, unknown> | undefined, failures: string[]): void {
+  if (event === undefined || event['state'] !== 'closed' || textOf(event['closed_at']) === '') {
+    failures.push('事件未以 closed 状态收口')
+  }
+}
+
+function checkRequirement(
+  requirement: Record<string, unknown> | undefined,
+  failures: string[],
+): void {
+  if (requirement === undefined || requirement['status'] !== 'committed') {
+    failures.push(`修复需求未提交：${textOf(requirement?.['status'])}`)
+  }
+  if (requirement === undefined || !textOf(requirement['source']).startsWith('ops:')) {
+    failures.push(`修复需求来源不是 ops:<eventId>：${textOf(requirement?.['source'])}`)
+  }
+}
+
+function checkCommit(
+  commit: Record<string, unknown> | undefined,
+  build: Record<string, unknown> | undefined,
+  failures: string[],
+): void {
+  if (textOf(commit?.['commit_sha']) === '') failures.push('修复需求没有受控提交')
+  if (textOf(build?.['artifact_sha256']) === '') failures.push('修复需求没有候选制品')
+}
+
+function checkIntent(
+  intent: Record<string, unknown> | undefined,
+  build: Record<string, unknown> | undefined,
+  failures: string[],
+): void {
+  if (intent === undefined || intent['state'] !== 'verified') {
+    failures.push(`部署 intent 不是 verified：${textOf(intent?.['state'])}`)
+  }
+  if (
+    intent !== undefined &&
+    build !== undefined &&
+    intent['artifact_sha256'] !== build['artifact_sha256']
+  ) {
+    failures.push('部署 intent 制品摘要与候选制品不一致')
+  }
+}
+
+function checkInstalledArtifact(
+  installedSha: string,
+  build: Record<string, unknown> | undefined,
+  identity: Record<string, unknown>,
+  failures: string[],
+): void {
+  if (
+    installedSha !== '' &&
+    build !== undefined &&
+    installedSha !== textOf(build['artifact_sha256'])
+  ) {
+    failures.push('安装目录制品摘要与候选制品不一致')
+  }
+  if (identity['artifactSha256'] !== build?.['artifact_sha256']) {
+    failures.push('运行进程报告的制品摘要与候选制品不一致')
+  }
+}
+
+function checkProcessIdentity(options: {
+  readonly deployedPid: number
+  readonly deployedAt: string
+  readonly beforePid: number
+  readonly recoveredPid: number
+  readonly identityPid: number | undefined
+  readonly identityStartedAt: string
+  readonly failures: string[]
+}): void {
+  const {
     deployedPid,
     deployedAt,
-    fixReqId,
-    closed,
-    injectedAt,
-    injected: 'SIGKILL 安装目录启动的目标进程（已标注）',
-    interrupted: INTERRUPT,
-    interrupt: interruptInfo,
+    beforePid,
+    recoveredPid,
+    identityPid,
+    identityStartedAt,
+    failures,
+  } = options
+  if (identityPid === undefined || identityPid <= 0) {
+    failures.push('运行进程没有报告 pid')
   }
-  const failures: string[] = []
-  if (INTERRUPT) {
-    const info = interruptInfo
-    if (!info) failures.push('中断注入没有发生（部署没有进入 applying）')
-    else {
-      if (info.installsFinal !== info.installsBefore) {
-        failures.push(`中断恢复后发生了重复安装：${info.installsBefore} → ${info.installsFinal}`)
-      }
-      if (
-        info.intentAfterRecovery !== 'verified' &&
-        info.intentAfterRecovery !== 'applied_pending_verify'
-      ) {
-        failures.push(`中断恢复没有收口为待核对/已验证：${info.intentAfterRecovery}`)
-      }
-      if (info.decisions.length === 0) failures.push('中断恢复没有留下部署决定')
+  if (identityStartedAt === '' || !Number.isFinite(Date.parse(identityStartedAt))) {
+    failures.push('运行进程没有报告可信启动时间')
+  }
+  if (!Number.isFinite(deployedPid) || deployedPid <= 0) {
+    failures.push('永久修复部署后没有记录新进程 pid')
+    return
+  }
+  if (deployedPid === beforePid) failures.push('部署后进程仍是注入前的旧进程')
+  if (deployedPid === recoveredPid) failures.push('部署后进程仍是临时恢复的旧进程')
+  if (!alive(deployedPid)) failures.push('部署后记录的进程已不在运行')
+  if (identityPid !== deployedPid) {
+    failures.push('运行进程 pid 与部署后记录的 pid 不一致')
+  }
+  if (deployedAt !== '' && identityStartedAt !== '') {
+    const startedAt = Date.parse(identityStartedAt)
+    if (Number.isFinite(startedAt) && startedAt + 5_000 < Date.parse(deployedAt)) {
+      failures.push('运行进程启动时间早于部署时间，进程未加载新制品')
     }
   }
-  if (!closed) failures.push('事件没有在原检查复核后关闭')
-  if (!recoveredPid || recoveredPid === beforePid) failures.push('恢复后进程 pid 没有变化')
-  if (!fixReqId) failures.push('事件没有关联修复需求')
-  if (closed && fixReqId) {
-    const db = new DatabaseSync(dbPath, { readOnly: true })
-    try {
-      const event = db
-        .prepare(
-          'SELECT event_id, state, closed_at, fix_requirement_id, resource_id, check_id FROM ops_events WHERE event_id = ?',
-        )
-        .get(eventId) as Record<string, unknown>
-      const requirement = db
-        .prepare('SELECT req_id, status, source FROM requirements WHERE req_id = ?')
-        .get(fixReqId) as Record<string, unknown> | undefined
-      const commit = db
-        .prepare(
-          'SELECT commit_sha, candidate_sha256 FROM requirement_commits WHERE req_id = ? ORDER BY committed_at DESC LIMIT 1',
-        )
-        .get(fixReqId) as Record<string, unknown> | undefined
-      const build = db
-        .prepare(
-          'SELECT artifact_sha256, package_version, tarball FROM requirement_candidate_builds WHERE req_id = ? ORDER BY rowid DESC LIMIT 1',
-        )
-        .get(fixReqId) as Record<string, unknown> | undefined
-      const intent = db
-        .prepare(
-          'SELECT intent_id, state, artifact_sha256, artifact_version FROM deployment_intents WHERE requirement_id = ? ORDER BY rowid DESC LIMIT 1',
-        )
-        .get(fixReqId) as Record<string, unknown> | undefined
-      const decision = intent
-        ? (db
+}
+
+function checkDuplicateAndDecision(
+  duplicateSources: Record<string, unknown>,
+  intent: Record<string, unknown> | undefined,
+  decision: Record<string, unknown> | undefined,
+  failures: string[],
+): void {
+  const duplicateCount = numberValueOf(duplicateSources['n']) ?? 0
+  if (duplicateCount > 1) {
+    failures.push(`同一检查生成了 ${String(duplicateCount)} 个修复需求，去重未生效`)
+  }
+  if (intent !== undefined && decision !== undefined && decision['decision'] !== 'verify') {
+    failures.push(`部署决定不是系统核对：${textOf(decision['decision'])}`)
+  }
+}
+
+interface VerificationOptions {
+  readonly dbPath: string
+  readonly eventId: string
+  readonly fixReqId: string
+  readonly targetDir: string
+  readonly beforePid: number
+  readonly recoveredPid: number
+  readonly deployed: Deployed
+}
+
+async function verifyFinalState(
+  options: VerificationOptions,
+  summary: Record<string, unknown>,
+): Promise<string[]> {
+  const failures: string[] = []
+  const db = new DatabaseSync(options.dbPath, { readOnly: true })
+  try {
+    const event: Record<string, unknown> | undefined = db
+      .prepare(
+        'SELECT event_id, state, closed_at, fix_requirement_id, resource_id, check_id FROM ops_events WHERE event_id = ?',
+      )
+      .get(options.eventId)
+    const requirement: Record<string, unknown> | undefined = db
+      .prepare('SELECT req_id, status, source FROM requirements WHERE req_id = ?')
+      .get(options.fixReqId)
+    const commit: Record<string, unknown> | undefined = db
+      .prepare(
+        'SELECT commit_sha, candidate_sha256 FROM requirement_commits WHERE req_id = ? ORDER BY committed_at DESC LIMIT 1',
+      )
+      .get(options.fixReqId)
+    const build: Record<string, unknown> | undefined = db
+      .prepare(
+        'SELECT artifact_sha256, package_version, tarball FROM requirement_candidate_builds WHERE req_id = ? ORDER BY rowid DESC LIMIT 1',
+      )
+      .get(options.fixReqId)
+    const intent: Record<string, unknown> | undefined = db
+      .prepare(
+        'SELECT intent_id, state, artifact_sha256, artifact_version FROM deployment_intents WHERE requirement_id = ? ORDER BY rowid DESC LIMIT 1',
+      )
+      .get(options.fixReqId)
+    const decision: Record<string, unknown> | undefined =
+      intent === undefined
+        ? undefined
+        : db
             .prepare(
               'SELECT decision, decided_by FROM deployment_decisions WHERE intent_id = ? ORDER BY rowid DESC LIMIT 1',
             )
-            .get(String(intent['intent_id'])) as Record<string, unknown> | undefined)
-        : undefined
-      const duplicateSources = db
-        .prepare(
-          "SELECT COUNT(DISTINCT fix_requirement_id) AS n FROM ops_events WHERE check_id = 'svc-health' AND fix_requirement_id <> ''",
-        )
-        .get() as { n?: number }
-      const installedPath = join(targetDir, 'current', 'bundle.tgz')
-      const installedSha = existsSync(installedPath) ? sha256(installedPath) : ''
-      const portFile = join(targetDir, 'port')
-      const identity = existsSync(portFile)
-        ? await probeIdentity(Number(readFileSync(portFile, 'utf8')))
-        : {}
-      const identityStartedAt = identity['startedAt']
-      summary['event'] = event
-      summary['requirement'] = requirement
-      summary['commit'] = commit
-      summary['build'] = build
-      summary['intent'] = intent
-      summary['decision'] = decision
-      summary['installedSha256'] = installedSha
-      summary['identity'] = identity
-      summary['fixRequirementCount'] = duplicateSources.n ?? 0
+            .get(textOf(intent['intent_id']))
+    const duplicateSources = recordOf(
+      requireValue(
+        db
+          .prepare(
+            "SELECT COUNT(DISTINCT fix_requirement_id) AS n FROM ops_events WHERE check_id = 'svc-health' AND fix_requirement_id <> ''",
+          )
+          .get(),
+      ),
+      '重复修复需求计数',
+    )
+    const installedPath = join(options.targetDir, 'current', 'bundle.tgz')
+    const installedSha = existsSync(installedPath) ? sha256(installedPath) : ''
+    const portFile = join(options.targetDir, 'port')
+    const identity: Record<string, unknown> = existsSync(portFile)
+      ? await probeIdentity(Number(readFileSync(portFile, 'utf8')))
+      : {}
+    const identityStartedAt = textOf(identity['startedAt'])
+    const identityPid = numberValueOf(identity['pid'])
+    summary['event'] = event
+    summary['requirement'] = requirement
+    summary['commit'] = commit
+    summary['build'] = build
+    summary['intent'] = intent
+    summary['decision'] = decision
+    summary['installedSha256'] = installedSha
+    summary['identity'] = identity
+    summary['fixRequirementCount'] = duplicateSources['n'] ?? 0
 
-      if (!event || event['state'] !== 'closed' || !event['closed_at']) {
-        failures.push('事件未以 closed 状态收口')
-      }
-      if (!requirement || requirement['status'] !== 'committed') {
-        failures.push(`修复需求未提交：${String(requirement?.['status'])}`)
-      }
-      if (!requirement || !String(requirement['source']).startsWith('ops:')) {
-        failures.push(`修复需求来源不是 ops:<eventId>：${String(requirement?.['source'])}`)
-      }
-      if (!commit?.['commit_sha']) failures.push('修复需求没有受控提交')
-      if (!build?.['artifact_sha256']) failures.push('修复需求没有候选制品')
-      if (!intent || intent['state'] !== 'verified') {
-        failures.push(`部署 intent 不是 verified：${String(intent?.['state'])}`)
-      }
-      if (intent && build && intent['artifact_sha256'] !== build['artifact_sha256']) {
-        failures.push('部署 intent 制品摘要与候选制品不一致')
-      }
-      if (installedSha && build && installedSha !== build['artifact_sha256']) {
-        failures.push('安装目录制品摘要与候选制品不一致')
-      }
-      if (identity['artifactSha256'] !== build?.['artifact_sha256']) {
-        failures.push('运行进程报告的制品摘要与候选制品不一致')
-      }
-      if (!identity['pid'] || Number(identity['pid']) <= 0) {
-        failures.push('运行进程没有报告 pid')
-      }
-      if (
-        typeof identityStartedAt !== 'string' ||
-        !Number.isFinite(Date.parse(identityStartedAt))
-      ) {
-        failures.push('运行进程没有报告可信启动时间')
-      }
-      // 三段身份分别核对：注入前、临时恢复后、永久部署后；最终必须是部署后的进程。
-      if (!deployedPid || deployedPid <= 0) {
-        failures.push('永久修复部署后没有记录新进程 pid')
-      } else {
-        if (deployedPid === beforePid) failures.push('部署后进程仍是注入前的旧进程')
-        if (deployedPid === recoveredPid) failures.push('部署后进程仍是临时恢复的旧进程')
-        if (!alive(deployedPid)) failures.push('部署后记录的进程已不在运行')
-        if (Number(identity['pid']) !== deployedPid) {
-          failures.push('运行进程 pid 与部署后记录的 pid 不一致')
-        }
-        if (deployedAt && typeof identityStartedAt === 'string') {
-          const startedAt = Date.parse(identityStartedAt)
-          if (Number.isFinite(startedAt) && startedAt + 5_000 < Date.parse(deployedAt)) {
-            failures.push('运行进程启动时间早于部署时间，进程未加载新制品')
-          }
-        }
-      }
-      if ((duplicateSources.n ?? 0) > 1) {
-        failures.push(`同一检查生成了 ${String(duplicateSources.n)} 个修复需求，去重未生效`)
-      }
-      if (intent && decision && decision['decision'] !== 'verify') {
-        failures.push(`部署决定不是系统核对：${String(decision['decision'])}`)
-      }
-    } finally {
-      db.close()
-    }
+    checkEventRecord(event, failures)
+    checkRequirement(requirement, failures)
+    checkCommit(commit, build, failures)
+    checkIntent(intent, build, failures)
+    checkInstalledArtifact(installedSha, build, identity, failures)
+    checkProcessIdentity({
+      deployedPid: options.deployed.deployedPid,
+      deployedAt: options.deployed.deployedAt,
+      beforePid: options.beforePid,
+      recoveredPid: options.recoveredPid,
+      identityPid,
+      identityStartedAt,
+      failures,
+    })
+    checkDuplicateAndDecision(duplicateSources, intent, decision, failures)
+  } finally {
+    db.close()
+  }
+  return failures
+}
+
+async function main(): Promise<void> {
+  if (!ENABLED) {
+    log('跳过（需要 FORGELOOP_REAL_OPS=1）')
+    return
+  }
+  const root =
+    process.env['FORGELOOP_REAL_OPS_ROOT'] ?? mkdtempSync(join(tmpdir(), 'forgeloop-ops-'))
+  const layout = makeLayout(root)
+  writeProjectFiles(layout)
+  writeInstallScript(layout)
+  writeConfig(layout)
+  const env = {
+    ...process.env,
+    DSH_HOME: layout.dshHome,
+    FORGELOOP_CONFIG: layout.configPath,
+  }
+  const beforePid = runBaseline(layout, env)
+  installHost(layout, env)
+  const hostHandle = await startHost(layout, env)
+  const injectedAt = new Date().toISOString()
+  const observation = await observeOutcome({
+    ...hostHandle,
+    layout,
+    env,
+    dbPath: layout.dbPath,
+    beforePid,
+    injectedAt,
+    started: Date.now(),
+  })
+  const deployed = deployedOf(layout.targetDir)
+  const summary: Record<string, unknown> = {
+    root: layout.root,
+    project: layout.project,
+    recordsRoot: layout.recordsRoot,
+    targetDir: layout.targetDir,
+    eventId: observation.eventId,
+    recoveredPid: observation.recoveredPid,
+    beforePid,
+    deployedPid: deployed.deployedPid,
+    deployedAt: deployed.deployedAt,
+    fixReqId: observation.fixReqId,
+    closed: observation.closed,
+    injectedAt,
+    injected: 'SIGKILL 安装目录启动的目标进程（已标注）',
+    interrupted: INTERRUPT,
+    interrupt: observation.interrupt,
+  }
+  const failures: string[] = []
+  checkInterrupt(observation.interrupt, failures)
+  checkRuns(observation, beforePid, failures)
+  if (observation.closed && observation.fixReqId !== '') {
+    failures.push(
+      ...(await verifyFinalState(
+        {
+          dbPath: layout.dbPath,
+          eventId: observation.eventId,
+          fixReqId: observation.fixReqId,
+          targetDir: layout.targetDir,
+          beforePid,
+          recoveredPid: observation.recoveredPid,
+          deployed,
+        },
+        summary,
+      )),
+    )
   }
   writeFileSync(join(root, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`)
   // 证据归档到仓库内持久目录：/tmp 会被系统清理，不能作为验收证据位置。
@@ -1023,7 +1320,9 @@ async function main(): Promise<void> {
     // 归档目录里的摘要同步成最终版本（含归档结果与失败项）。
     writeFileSync(join(archive.dir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`)
   }
-  log(`结果：${JSON.stringify({ eventId, fixReqId, closed, failures: verdict.failures })}`)
+  log(
+    `结果：${JSON.stringify({ eventId: observation.eventId, fixReqId: observation.fixReqId, closed: observation.closed, failures: verdict.failures })}`,
+  )
   if (!verdict.accepted) {
     process.exitCode = 1
     return

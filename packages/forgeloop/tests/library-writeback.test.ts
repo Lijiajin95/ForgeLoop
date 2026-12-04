@@ -9,6 +9,8 @@ import {
   writeBackClarificationAnswers,
 } from '../src/runtime/library-writeback.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
+import type { LibraryGap } from '../src/domain/library.js'
+import { requireValue } from './support/runtime.js'
 
 let root = ''
 
@@ -17,7 +19,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 const answer = {
@@ -26,11 +28,11 @@ const answer = {
   answer: '替换现有定性展示，保留历史记录但不回填。\n第二行也保留。',
 }
 
-const gap = {
+const gap: LibraryGap = {
   question: answer.question,
   topic: 'reliability.replace',
   searched: ['metrics.reliability'],
-  blocking: 'scope' as const,
+  blocking: 'scope',
   reason: '库内只有度量口径',
 }
 
@@ -103,7 +105,7 @@ describe('answer write-back', () => {
 
     const library = loadLibrary(root)
     expect(library.entries).toHaveLength(1)
-    const entry = library.entries[0]!.entry
+    const entry = requireValue(library.entries[0]).entry
     expect(entry).toMatchObject({
       status: 'confirmed',
       topics: ['reliability.replace'],

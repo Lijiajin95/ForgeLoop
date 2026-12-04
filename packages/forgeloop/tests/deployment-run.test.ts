@@ -14,6 +14,7 @@ import type { DeploymentGate } from '../src/runtime/deployment-gate.js'
 import type { DeploymentOutcome } from '../src/runtime/deployments.js'
 import type { DeploymentArtifact } from '../src/domain/deployment.js'
 import { createTarball } from './tar-portable.js'
+import { asyncResult } from './support/runtime.js'
 
 let dir = ''
 let database: Database
@@ -162,10 +163,11 @@ function build(overrides: { gate?: DeploymentGate; now?: () => string } = {}): D
     store: repo.deploymentStore,
     gate: overrides.gate ?? (() => ({ ok: true, reason: '' })),
     now: overrides.now ?? (() => '2026-11-03T10:00:00.000Z'),
-    alert: async (url, body) => {
-      alerts.push({ url, body })
-      return { ok: true, error: '' }
-    },
+    alert: (url, body) =>
+      asyncResult(() => {
+        alerts.push({ url, body })
+        return { ok: true, error: '' }
+      }),
   })
 }
 
@@ -339,8 +341,8 @@ describe('deployment coordinator', () => {
 
   it('reports preflight timeouts, non-zero exits, malformed output and tool exceptions', async () => {
     const gate = () => ({ ok: true, reason: '' })
-    const run =
-      (overrides: { exitCode?: number; stdout?: string; timedOut?: boolean }) => async () => ({
+    const run = (overrides: { exitCode?: number; stdout?: string; timedOut?: boolean }) => () =>
+      asyncResult(() => ({
         exitCode: overrides.exitCode ?? 0,
         stdout: overrides.stdout ?? '{"ok":true,"state":"ready","detail":"ok"}',
         stderr: '',
@@ -348,7 +350,7 @@ describe('deployment coordinator', () => {
         truncated: false,
         sha256: 'x',
         durationMs: 1,
-      })
+      }))
     const cases = [
       run({ exitCode: -1, timedOut: true, stdout: '' }),
       run({ exitCode: 2, stdout: '' }),
@@ -359,7 +361,7 @@ describe('deployment coordinator', () => {
         config,
         store: repo.deploymentStore,
         gate,
-        alert: async () => ({ ok: true, error: '' }),
+        alert: () => asyncResult(() => ({ ok: true, error: '' })),
         runTool,
       })
       expect(
@@ -370,10 +372,11 @@ describe('deployment coordinator', () => {
       config,
       store: repo.deploymentStore,
       gate,
-      alert: async () => ({ ok: true, error: '' }),
-      runTool: async () => {
-        throw new Error('spawn failed')
-      },
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
+      runTool: () =>
+        asyncResult(() => {
+          throw new Error('spawn failed')
+        }),
     })
     expect(
       await thrown.request({ targetId: 'owner', artifact: ARTIFACT, source: 'x' }),
@@ -385,16 +388,17 @@ describe('deployment coordinator', () => {
       config,
       store: repo.deploymentStore,
       gate: () => ({ ok: true, reason: '' }),
-      alert: async () => ({ ok: true, error: '' }),
-      runTool: async () => ({
-        exitCode: 2,
-        stdout: 'partial stdout',
-        stderr: 'boom stderr',
-        timedOut: false,
-        truncated: true,
-        sha256: 'x',
-        durationMs: 7,
-      }),
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
+      runTool: () =>
+        asyncResult(() => ({
+          exitCode: 2,
+          stdout: 'partial stdout',
+          stderr: 'boom stderr',
+          timedOut: false,
+          truncated: true,
+          sha256: 'x',
+          durationMs: 7,
+        })),
     })
     const requested = await deployments.request({
       targetId: 'owner',
@@ -436,19 +440,20 @@ describe('deployment coordinator', () => {
       config,
       store: repo.deploymentStore,
       gate: () => ({ ok: true, reason: '' }),
-      alert: async () => ({ ok: true, error: '' }),
-      runTool: async (_tool, op) => ({
-        exitCode: 0,
-        stdout:
-          op === 'preflight'
-            ? '{"ok":true,"state":"ready","detail":"ok"}'
-            : '{"ok":false,"state":"failed","detail":"apply broken"}',
-        stderr: '',
-        timedOut: false,
-        truncated: false,
-        sha256: 'x',
-        durationMs: 1,
-      }),
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
+      runTool: (_tool, op) =>
+        asyncResult(() => ({
+          exitCode: 0,
+          stdout:
+            op === 'preflight'
+              ? '{"ok":true,"state":"ready","detail":"ok"}'
+              : '{"ok":false,"state":"failed","detail":"apply broken"}',
+          stderr: '',
+          timedOut: false,
+          truncated: false,
+          sha256: 'x',
+          durationMs: 1,
+        })),
     })
     const requested = await deployments.request({
       targetId: 'owner',
@@ -459,43 +464,47 @@ describe('deployment coordinator', () => {
     expect(await deployments.approve(intentId)).toMatchObject({ code: 'tool_failed' })
     expect(deployments.detail(intentId)?.intent.state).toBe('failed')
   })
+})
 
+describe('deployment coordinator', () => {
   it('treats tool-reported failures as failures and skips alerts without a webhook', async () => {
-    const failTool = async (_tool: unknown, op: string) => ({
-      exitCode: 0,
-      stdout:
-        op === 'status'
-          ? '{"ok":false,"state":"failed","detail":"down"}'
-          : '{"ok":false,"state":"failed","detail":"broken"}',
-      stderr: '',
-      timedOut: false,
-      truncated: false,
-      sha256: 'x',
-      durationMs: 1,
-    })
+    const failTool = (_tool: unknown, op: string) =>
+      asyncResult(() => ({
+        exitCode: 0,
+        stdout:
+          op === 'status'
+            ? '{"ok":false,"state":"failed","detail":"down"}'
+            : '{"ok":false,"state":"failed","detail":"broken"}',
+        stderr: '',
+        timedOut: false,
+        truncated: false,
+        sha256: 'x',
+        durationMs: 1,
+      }))
     const preflightFail = new Deployments({
       config,
       store: repo.deploymentStore,
       gate: () => ({ ok: true, reason: '' }),
-      alert: async () => ({ ok: true, error: '' }),
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
       runTool: failTool,
     })
     expect(
       await preflightFail.request({ targetId: 'owner', artifact: ARTIFACT, source: 'x' }),
     ).toMatchObject({ code: 'preflight_failed' })
 
-    const normalTool = async (_tool: unknown, op: string) => ({
-      exitCode: 0,
-      stdout:
-        op === 'status'
-          ? '{"ok":false,"state":"failed","detail":"down"}'
-          : '{"ok":true,"state":"ready","detail":"ok"}',
-      stderr: '',
-      timedOut: false,
-      truncated: false,
-      sha256: 'x',
-      durationMs: 1,
-    })
+    const normalTool = (_tool: unknown, op: string) =>
+      asyncResult(() => ({
+        exitCode: 0,
+        stdout:
+          op === 'status'
+            ? '{"ok":false,"state":"failed","detail":"down"}'
+            : '{"ok":true,"state":"ready","detail":"ok"}',
+        stderr: '',
+        timedOut: false,
+        truncated: false,
+        sha256: 'x',
+        durationMs: 1,
+      }))
     const noWebhook = resolveConfig(
       {
         project: 'testproj',
@@ -522,10 +531,11 @@ describe('deployment coordinator', () => {
       config: noWebhook,
       store: repo.deploymentStore,
       gate: () => ({ ok: true, reason: '' }),
-      alert: async () => {
-        alertsSent += 1
-        return { ok: true, error: '' }
-      },
+      alert: () =>
+        asyncResult(() => {
+          alertsSent += 1
+          return { ok: true, error: '' }
+        }),
       runTool: normalTool,
     })
     const requested = await deployments.request({
@@ -575,7 +585,7 @@ describe('deployment coordinator', () => {
       config: reloaded,
       store: repo.deploymentStore,
       gate: () => ({ ok: true, reason: '' }),
-      alert: async () => ({ ok: true, error: '' }),
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
     })
     expect(await afterReload.approve(intentId)).toMatchObject({ code: 'not_found' })
     expect(afterReload.detail('missing')).toBeNull()
@@ -669,7 +679,7 @@ describe('deployment verify timeout', () => {
       ),
       store: repo.deploymentStore,
       gate: () => ({ ok: true, reason: '' }),
-      alert: async () => ({ ok: true, error: '' }),
+      alert: () => asyncResult(() => ({ ok: true, error: '' })),
     })
     expect(disabled.expireStale()).toBe(0)
   })

@@ -8,7 +8,7 @@ describe('verification material digest', () => {
   let root = ''
 
   afterEach(() => {
-    if (root) rmSync(root, { recursive: true, force: true })
+    if (root) rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   })
 
   function workspace(): string {

@@ -23,13 +23,13 @@ export function egressLine(
 
 function start(): void {
   const hosts = (process.env['FORGELOOP_MODEL_HOSTS'] ?? '').split(',').filter(Boolean)
-  const password = process.env['FORGELOOP_MODEL_PROXY_PASSWORD']
+  const password = process.env['FORGELOOP_MODEL_PROXY_PASSWORD'] ?? ''
   const extra = (process.env['FORGELOOP_MODEL_EXTRA_HOSTS'] ?? '')
     .split(',')
     .map((host) => host.trim())
     .filter(Boolean)
   const approved = new Set(['api.deepseek.com', ...QWEN_TOKEN_PLAN_CN_HOSTS, ...extra])
-  if (!password || hosts.length === 0 || hosts.some((host) => !approved.has(host))) {
+  if (password === '' || hosts.length === 0 || hosts.some((host) => !approved.has(host))) {
     throw new Error('模型代理需要本轮授权令牌和已登记的模型域名')
   }
   const authorization = `Basic ${Buffer.from(`forge:${password}`).toString('base64')}`
@@ -39,8 +39,8 @@ function start(): void {
   server.on('connect', (request, client, head) => {
     const host = modelHostFor(request.url, hosts)
     const authPresent = request.headers['proxy-authorization'] !== undefined
-    if (!host || request.headers['proxy-authorization'] !== authorization) {
-      const reason = host ? 'auth' : 'host'
+    if (host === undefined || request.headers['proxy-authorization'] !== authorization) {
+      const reason = host === undefined ? 'host' : 'auth'
       process.stdout.write(`${egressLine('reject', request.url, reason, authPresent)}\n`)
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return

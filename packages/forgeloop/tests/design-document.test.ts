@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { resolveConfig } from '../src/config.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
-import { SessionIntake } from '../src/session/intake.js'
+import { SessionIntake, type PreStepNext } from '../src/session/intake.js'
 import {
   MAX_DOCUMENT_TITLE_CHARS,
   designDocumentSnapshot,
@@ -13,10 +13,19 @@ import {
 } from '../src/domain/design-document.js'
 import { designDocumentIntakeOf } from '../src/runtime/design-document-intake.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import {
+  asyncResult,
+  numberFieldOf,
+  recordFieldOf,
+  recordOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function projectRoot(): string {
@@ -52,16 +61,18 @@ const analysisText = structuredSpecOf({
 
 function runtimeFor(root: string) {
   const runner: AgentLike = {
-    async run(request) {
-      return {
-        status: 'completed',
-        text: withPromptRequirementSource(request.prompt, analysisText),
-        sessionId: 'session-doc-agent',
-        reason: '',
-        transcriptPath: request.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
+    run(request) {
+      return asyncResult(() => {
+        return {
+          status: 'completed',
+          text: withPromptRequirementSource(request.prompt, analysisText),
+          sessionId: 'session-doc-agent',
+          reason: '',
+          transcriptPath: request.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      })
     },
   }
   return new ForgeLoopRuntime({
@@ -82,6 +93,18 @@ type IntakeData = {
   document: { path: string; sha256: string; title: string }
 }
 
+function intakeOutcomeOf(value: string): IntakeData['outcome'] {
+  if (
+    value === 'created' ||
+    value === 'duplicate' ||
+    value === 'revised' ||
+    value === 'recreated'
+  ) {
+    return value
+  }
+  throw new Error(`未知受理结果：${value}`)
+}
+
 function dataOf(result: {
   ok: boolean
   data?: unknown
@@ -89,7 +112,18 @@ function dataOf(result: {
   code: string
 }): IntakeData {
   if (!result.ok) throw new Error(result.message)
-  return result.data as IntakeData
+  const data = recordOf(result.data, '受理结果')
+  const document = recordFieldOf(data, 'document')
+  return {
+    reqId: stringFieldOf(data, 'reqId'),
+    requirementVersion: numberFieldOf(data, 'requirementVersion'),
+    outcome: intakeOutcomeOf(stringFieldOf(data, 'outcome')),
+    document: {
+      path: stringFieldOf(document, 'path'),
+      sha256: stringFieldOf(document, 'sha256'),
+      title: stringFieldOf(document, 'title'),
+    },
+  }
 }
 
 describe('design document directive and snapshot', () => {
@@ -305,7 +339,7 @@ describe('design document intake', () => {
       clientKey: 'dsh-session:s1:m1',
       analyze: false,
     })
-    const reqId = String((submitted.data as { reqId: string }).reqId)
+    const reqId = stringFieldOf(submitted.data, 'reqId')
 
     expect(runtime.repo.documentsOf(reqId)).toEqual([
       expect.objectContaining({
@@ -342,7 +376,7 @@ describe('design document session intake', () => {
     const runtime = runtimeFor(root)
     const intake = new SessionIntake({ runtime, config: runtime.config })
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = vi.fn<PreStepNext>(() => Promise.resolve({ kind: 'enter', messages: [] }))
 
     const decision = await intake.handlePreStep(
       { agent: { session }, messages: [human('msg-1', '文档：docs/product/feature.md')], turn: 1 },
@@ -355,7 +389,7 @@ describe('design document session intake', () => {
       'plugin:forgeloop/intake',
       'plugin:forgeloop/analysis',
     ])
-    const intakeEvent = session.events[0]!.data
+    const intakeEvent = requireValue(session.events[0]).data
     expect(intakeEvent).toMatchObject({
       status: 'accepted',
       sessionId: 'session-forgeloop-1',
@@ -374,7 +408,7 @@ describe('design document session intake', () => {
     const runtime = runtimeFor(root)
     const intake = new SessionIntake({ runtime, config: runtime.config })
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = vi.fn<PreStepNext>(() => Promise.resolve({ kind: 'enter', messages: [] }))
     const payload = (messageId: string) => ({
       agent: { session },
       messages: [human(messageId, '文档：docs/product/feature.md')],
@@ -386,7 +420,7 @@ describe('design document session intake', () => {
     await intake.handlePreStep(payload('msg-2'), next)
 
     expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/intake'])
-    expect(session.events[0]!.data).toMatchObject({ status: 'duplicate' })
+    expect(requireValue(session.events[0]).data).toMatchObject({ status: 'duplicate' })
     expect(runtime.repo.listRequirements('testproj')).toHaveLength(1)
     runtime.close()
   })
@@ -396,7 +430,7 @@ describe('design document session intake', () => {
     const runtime = runtimeFor(root)
     const intake = new SessionIntake({ runtime, config: runtime.config })
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = vi.fn<PreStepNext>(() => Promise.resolve({ kind: 'enter', messages: [] }))
 
     await intake.handlePreStep(
       { agent: { session }, messages: [human('msg-1', '文档：docs/missing.md')], turn: 1 },
@@ -404,7 +438,7 @@ describe('design document session intake', () => {
     )
 
     expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
-    expect(String(session.events[0]!.data['message'])).toContain('docs/missing.md')
+    expect(String(requireValue(session.events[0]).data['message'])).toContain('docs/missing.md')
     expect(runtime.repo.listRequirements('testproj')).toEqual([])
     runtime.close()
   })
@@ -419,7 +453,7 @@ describe('design document intake result parsing', () => {
       bytes: 3,
       title: '标题',
     }
-    for (const outcome of ['created', 'duplicate', 'revised', 'recreated'] as const) {
+    for (const outcome of requireValue(['created', 'duplicate', 'revised', 'recreated'])) {
       expect(
         documentIntakeResultOf({
           reqId: 'req-1',
@@ -478,7 +512,7 @@ describe('design document unusable inputs', () => {
     const runtime = runtimeFor(root)
     const intake = new SessionIntake({ runtime, config: runtime.config })
     const session = new FakeSession()
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [] }))
+    const next = vi.fn<PreStepNext>(() => Promise.resolve({ kind: 'enter', messages: [] }))
 
     await intake.handlePreStep(
       {
@@ -500,7 +534,7 @@ describe('design document unusable inputs', () => {
       next,
     )
     expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
-    expect(String(session.events[0]!.data['message'])).toContain('Markdown 路径')
+    expect(String(requireValue(session.events[0]).data['message'])).toContain('Markdown 路径')
     runtime.close()
   })
 })

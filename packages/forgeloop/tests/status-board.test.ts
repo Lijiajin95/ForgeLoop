@@ -19,6 +19,7 @@ import {
   requirementTitle,
   taskIdOfFailureRound,
 } from '../src/runtime/board.js'
+import { requireValue } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 const NOW = '2026-10-23T10:00:00.000Z'
@@ -35,7 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submit(reqId: string, text = '状态看板', createdAt = '2026-10-23T00:00:00.000Z'): string {
@@ -130,7 +131,7 @@ function board(options?: number | { limit?: number; query?: string }) {
 
 /** 计划评审是批准的硬门禁：看板只在评审通过时提供“批准”。 */
 function seedPlanReview(reqId: string, planVersion = 1, verdict: 'pass' | 'block' = 'pass'): void {
-  const stored = repository.taskPlan(reqId, planVersion)!
+  const stored = requireValue(repository.taskPlan(reqId, planVersion))
   const planSha256 = sha256OfText(JSON.stringify(stored))
   const review = {
     kind: 'plan-review',
@@ -176,9 +177,9 @@ function seedVerification(
   planVersion = 1,
   verdict: 'pass' | 'block' = 'pass',
 ): string {
-  const plan = repository.taskPlan(reqId, planVersion)!
+  const plan = requireValue(repository.taskPlan(reqId, planVersion))
   const artifacts = plan.tasks.map((task) =>
-    repository.taskArtifact(reqId, planVersion, task.taskId)!,
+    requireValue(repository.taskArtifact(reqId, planVersion, task.taskId)),
   )
   const candidateSha256 = candidateIdentityOf({
     planVersion,
@@ -253,7 +254,7 @@ describe('status board', () => {
     submit('req-1', '给会话区加一个需求页')
     const view = board()
     expect(view.requirements).toHaveLength(1)
-    const requirement = view.requirements[0]!
+    const requirement = requireValue(view.requirements[0])
     expect(requirement.status).toBe('analysis_pending')
     expect(view.summary.active).toBe(1)
     expect(requirement.planVersion).toBeNull()
@@ -274,7 +275,11 @@ describe('status board', () => {
       ['t1', BOARD_TASK_DELIVERED],
       ['t2', BOARD_TASK_PENDING],
     ])
-    expect(view.requirements[0]!.progress).toMatchObject({ total: 2, delivered: 1, pending: 1 })
+    expect(requireValue(view.requirements[0]).progress).toMatchObject({
+      total: 2,
+      delivered: 1,
+      pending: 1,
+    })
     expect(view.summary.delivered).toBe(1)
   })
 
@@ -299,12 +304,12 @@ describe('status board', () => {
     })
 
     const view = board()
-    expect(view.tasks[0]!.state).toBe('failed')
-    expect(view.tasks[0]!.failureReason).toBe('正式测试退出码 1')
-    const actions = view.tasks[0]!.failureAdvice?.actions.join('\n') ?? ''
+    expect(requireValue(view.tasks[0]).state).toBe('failed')
+    expect(requireValue(view.tasks[0]).failureReason).toBe('正式测试退出码 1')
+    const actions = requireValue(view.tasks[0]).failureAdvice?.actions.join('\n') ?? ''
     expect(actions).toContain('正式测试日志')
     expect(actions).toContain('重试')
-    expect(view.requirements[0]!.progress.failed).toBe(1)
+    expect(requireValue(view.requirements[0]).progress.failed).toBe(1)
     const issue = view.issues.find((candidate) => candidate.kind === 'failure_round')
     expect(issue).toMatchObject({ reqId, severity: 'attention', title: '正式测试退出码 1' })
     expect(issue?.detail).toContain(String(MAX_ROUNDS_PER_GRANT - 1))
@@ -324,7 +329,7 @@ describe('status board', () => {
       now: NOW,
       remainingFailureRounds: () => Number.POSITIVE_INFINITY,
     })
-    const requirement = view.requirements[0]!
+    const requirement = requireValue(view.requirements[0])
     expect(requirement.remainingRounds).toBeNull()
     const issue = view.issues.find((candidate) => candidate.kind === 'failure_round')
     expect(issue?.severity).toBe('attention')
@@ -333,7 +338,7 @@ describe('status board', () => {
 
   it('records the requirement source and submitter for audit', () => {
     const reqId = submit('req-source')
-    const requirement = board().requirements.find((item) => item.reqId === reqId)!
+    const requirement = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(requirement.source).toBe('test')
     expect(requirement.submittedBy).toBe('owner')
   })
@@ -349,7 +354,7 @@ describe('status board', () => {
       })
     }
     const view = board()
-    const requirement = view.requirements[0]!
+    const requirement = requireValue(view.requirements[0])
     expect(requirement.remainingRounds).toBe(0)
     const issue = view.issues.find((candidate) => candidate.kind === 'failure_round')
     expect(issue?.severity).toBe('blocking')
@@ -367,7 +372,7 @@ describe('status board', () => {
     expect(clarifications).toHaveLength(2)
     expect(new Set(clarifications.map((issue) => issue.issueId)).size).toBe(2)
     expect(clarifications.every((issue) => issue.severity === 'blocking')).toBe(true)
-    expect(view.requirements[0]!.clarifications).toBe(2)
+    expect(requireValue(view.requirements[0]).clarifications).toBe(2)
   })
 
   it('shows a proposed plan waiting for approval without treating it as approved', () => {
@@ -377,8 +382,8 @@ describe('status board', () => {
     seedPlanReview(reqId)
 
     const view = board()
-    expect(view.requirements[0]!.approval).toBe('missing')
-    expect(view.requirements[0]!.planReview?.verdict).toBe('pass')
+    expect(requireValue(view.requirements[0]).approval).toBe('missing')
+    expect(requireValue(view.requirements[0]).planReview?.verdict).toBe('pass')
     const issue = view.issues.find((candidate) => candidate.kind === 'approval')
     expect(issue).toMatchObject({ reqId, severity: 'attention', title: '任务包 v1 待批准' })
   })
@@ -399,8 +404,8 @@ describe('status board', () => {
     })
 
     const view = board()
-    expect(view.requirements[0]!.planVersion).toBe(2)
-    expect(view.requirements[0]!.approval).toBe('stale')
+    expect(requireValue(view.requirements[0]).planVersion).toBe(2)
+    expect(requireValue(view.requirements[0]).approval).toBe('stale')
     const issue = view.issues.find((candidate) => candidate.kind === 'approval')
     expect(issue?.detail).toContain('旧版本批准不能驱动新任务包')
   })
@@ -410,17 +415,17 @@ describe('status board', () => {
     repository.recordTaskPlan(plan(reqId))
     repository.setStatus(reqId, 'plan_proposed')
 
-    let item = board().requirements[0]!
+    let item = requireValue(board().requirements[0])
     expect(item.actions).toEqual(['cancel'])
     expect(item.planReview).toBeNull()
     expect(item.actions).not.toContain('approve')
 
     seedPlanReview(reqId, 1, 'block')
-    expect(board().requirements[0]!.actions).toEqual(['cancel'])
+    expect(requireValue(board().requirements[0]).actions).toEqual(['cancel'])
 
     seedPlanReview(reqId)
-    expect(board().requirements[0]!.actions).toEqual(['cancel'])
-    expect(board().requirements[0]!.actions).not.toContain('approve')
+    expect(requireValue(board().requirements[0]).actions).toEqual(['cancel'])
+    expect(requireValue(board().requirements[0]).actions).not.toContain('approve')
 
     repository.recordPlanApproval({
       requirementId: reqId,
@@ -432,17 +437,19 @@ describe('status board', () => {
     repository.setStatus(reqId, 'executing')
     deliver(reqId, 't1')
     deliver(reqId, 't2')
-    item = board().requirements[0]!
+    item = requireValue(board().requirements[0])
     expect(item.verification).toBeNull()
     expect(item.actions).toContain('verify')
 
     // 通过且与当前候选一致的验证结论才算 fresh，之后不再重复提供验证。
     seedVerification(reqId)
-    item = board().requirements[0]!
+    item = requireValue(board().requirements[0])
     expect(item.verification).toMatchObject({ verdict: 'pass', fresh: true })
     expect(item.actions).not.toContain('verify')
   })
+})
 
+describe('status board actions', () => {
   it('keeps verification and business review fresh for a committed requirement', () => {
     const reqId = submit('req-committed-fresh')
     repository.recordTaskPlan(plan(reqId))
@@ -530,7 +537,9 @@ describe('status board', () => {
     })
     repository.setStatus(reqId, 'committed', '已提交 committed-sha')
 
-    const item = board().requirements.find((requirement) => requirement.reqId === reqId)!
+    const item = requireValue(
+      board().requirements.find((requirement) => requirement.reqId === reqId),
+    )
     expect(item.verification).toMatchObject({ verdict: 'pass', fresh: true })
     expect(item.businessReview).toMatchObject({ verdict: 'pass', fresh: true })
   })
@@ -556,7 +565,7 @@ describe('status board', () => {
     })
     repository.setStatus(reqId, 'blocked', '任务 t1 失败：正式测试退出码 1')
 
-    const failed = board().requirements.find((item) => item.reqId === reqId)!
+    const failed = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(failed.retry).toEqual({ allowed: true, reason: '' })
     expect(failed.actions).toContain('requeue')
     expect(failed.actions).not.toContain('advance')
@@ -572,7 +581,7 @@ describe('status board', () => {
       source: 'test',
       now: NOW,
     })
-    const busy = board().requirements.find((item) => item.reqId === reqId)!
+    const busy = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(busy.retry.allowed).toBe(false)
     expect(busy.retry.reason).toContain('在途请求')
     expect(busy.actions).not.toContain('requeue')
@@ -606,16 +615,18 @@ describe('status board', () => {
         occurredAt: NOW,
       })
     }
-    const view = board().requirements.find((item) => item.reqId === reqId)!
+    const view = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(view.retry.allowed).toBe(true)
     expect(view.actions).toContain('requeue')
   })
+})
 
+describe('status board actions and gates', () => {
   it('does not offer a plan action; advance is the only explicit entry', () => {
     const reqId = submit('req-specified')
     repository.setStatus(reqId, 'specified')
 
-    const requirement = board().requirements.find((item) => item.reqId === reqId)!
+    const requirement = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(requirement.actions).toEqual(['cancel'])
     expect(requirement.actions).not.toContain('approve')
 
@@ -656,7 +667,7 @@ describe('status board', () => {
     })
     repository.setStatus(reqId, 'blocked', '任务失败，等待决定')
 
-    const requirement = board().requirements.find((item) => item.reqId === reqId)!
+    const requirement = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(requirement.actions).not.toContain('plan')
     expect(requirement.actions).not.toContain('replan')
     expect(requirement.actions).toContain('cancel')
@@ -731,8 +742,8 @@ describe('status board', () => {
     })
 
     const view = board()
-    expect(view.requirements[0]!.status).toBe('accepted')
-    expect(view.requirements[0]!.progress.delivered).toBe(2)
+    expect(requireValue(view.requirements[0]).status).toBe('accepted')
+    expect(requireValue(view.requirements[0]).progress.delivered).toBe(2)
     expect(view.issues).toEqual([])
   })
 
@@ -762,18 +773,18 @@ describe('status board', () => {
       'blocking',
       'attention',
     ])
-    expect(view.issues[2]!.kind).toBe('failure_round')
+    expect(requireValue(view.issues[2]).kind).toBe('failure_round')
   })
 
   it('truncates long titles without rewriting the stored requirement text', () => {
     const long = `第一行 ${'很长的需求描述'.repeat(20)}\n第二行不参与标题`
     submit('req-1', long)
     const view = board()
-    expect(view.requirements[0]!.title.length).toBe(81)
-    expect(view.requirements[0]!.title.endsWith('…')).toBe(true)
-    const requirement = repository.getRequirement('req-1')!
+    expect(requireValue(view.requirements[0]).title.length).toBe(81)
+    expect(requireValue(view.requirements[0]).title.endsWith('…')).toBe(true)
+    const requirement = requireValue(repository.getRequirement('req-1'))
     expect(requirementTitle({ ...requirement, versions: requirement.versions })).toContain('第一行')
-    expect(requirement.versions[0]!.text).toBe(long.trim())
+    expect(requireValue(requirement.versions[0]).text).toBe(long.trim())
   })
 
   it('marks a running task waiting for input and keeps the requirement stop facts separate', () => {
@@ -804,8 +815,8 @@ describe('status board', () => {
     })
 
     const view = board()
-    const requirement = view.requirements[0]!
-    const task = view.tasks[0]!
+    const requirement = requireValue(view.requirements[0])
+    const task = requireValue(view.tasks[0])
     expect(task.state).toBe(BOARD_TASK_AWAITING_INPUT)
     expect(requirement.progress.awaitingInput).toBe(1)
     expect(requirement.progress.running).toBe(0)
@@ -843,7 +854,7 @@ describe('status board', () => {
       executedSeconds: 1,
       updatedAt: NOW,
     })
-    const executing = board().requirements.find((item) => item.reqId === approved)!
+    const executing = requireValue(board().requirements.find((item) => item.reqId === approved))
     // 任务仍在运行/等待输入时不重复提供“推进”；停止与取消仍可用。
     expect(executing.actions).not.toContain('advance')
     expect(executing.actions).toContain('stop')
@@ -863,7 +874,9 @@ describe('status board', () => {
     repository.setStatus(idle, 'executing')
     expect(board().requirements.find((item) => item.reqId === idle)?.actions).toContain('advance')
   })
+})
 
+describe('status board records', () => {
   it('offers build and deploy only when the underlying records allow them', () => {
     // build：已验收、验证与业务终审都新鲜通过，且尚未构建。
     const buildReq = submit('req-board-build')
@@ -890,7 +903,7 @@ describe('status board', () => {
       })
     }
     const candidateSha = seedVerification(buildReq, 1, 'pass')
-    const verification = repository.verification(buildReq, 1)!
+    const verification = requireValue(repository.verification(buildReq, 1))
     const reviewJson = `${JSON.stringify({
       kind: 'business-review',
       verdict: 'pass',
@@ -937,7 +950,7 @@ describe('status board', () => {
       builtAt: NOW,
       evidenceDir: dir,
     })
-    const deployView = board().requirements.find((item) => item.reqId === buildReq)!
+    const deployView = requireValue(board().requirements.find((item) => item.reqId === buildReq))
     expect(deployView.actions).not.toContain('deploy')
     expect(deployView.actions).not.toContain('build')
     expect(deployView.candidate).toMatchObject({
@@ -960,7 +973,7 @@ describe('status board', () => {
       source: 'test',
       recordedAt: NOW,
     })
-    const verifiedView = board().requirements.find((item) => item.reqId === buildReq)!
+    const verifiedView = requireValue(board().requirements.find((item) => item.reqId === buildReq))
     expect(verifiedView.actions).not.toContain('deploy')
     expect(verifiedView.deployment).toMatchObject({ state: 'verified', targetProfile: 'web' })
     expect(verifiedView.deployment?.failedChecks).toEqual([])
@@ -983,7 +996,7 @@ describe('status board', () => {
       source: 'test',
       recordedAt: '2026-10-23T11:00:00.000Z',
     })
-    const failedView = board().requirements.find((item) => item.reqId === buildReq)!
+    const failedView = requireValue(board().requirements.find((item) => item.reqId === buildReq))
     expect(failedView.deployment?.state).toBe('failed')
     expect(failedView.deployment?.failedChecks).toEqual([
       'installed_files：内容不一致 lib/index.js',
@@ -1035,7 +1048,7 @@ describe('status board', () => {
       )
     repository.setStatus(legacy, 'plan_proposed')
     seedPlanReview(legacy)
-    const legacyView = board().requirements.find((item) => item.reqId === legacy)!
+    const legacyView = requireValue(board().requirements.find((item) => item.reqId === legacy))
     expect(legacyView.actions).not.toContain('plan')
     expect(legacyView.actions).not.toContain('approve')
   })
@@ -1123,7 +1136,7 @@ describe('project facts for the requirement Agent', () => {
     expect(facts.generatedAt).toBe(NOW)
     expect(facts.total).toBe(2)
     expect(facts.requirements.map((requirement) => requirement.reqId)).toEqual([older, newer])
-    const current = facts.requirements[0]!
+    const current = requireValue(facts.requirements[0])
     expect(current).toMatchObject({
       current: true,
       status: 'executing',
@@ -1147,8 +1160,8 @@ describe('project facts for the requirement Agent', () => {
       now: NOW,
       taskLimit: 1,
     })
-    expect(capped.requirements[0]!.tasks).toHaveLength(1)
-    expect(capped.requirements[0]!.taskCount).toBe(2)
+    expect(requireValue(capped.requirements[0]).tasks).toHaveLength(1)
+    expect(requireValue(capped.requirements[0]).taskCount).toBe(2)
   })
 
   it('excludes ended requirements from the list, counts them, and caps the list', () => {
@@ -1162,7 +1175,7 @@ describe('project facts for the requirement Agent', () => {
         ),
       )
     }
-    repository.setStatus(ids[0]!, 'accepted')
+    repository.setStatus(requireValue(ids[0]), 'accepted')
 
     const facts = buildProjectFacts({ repository, project: PROJECT, now: NOW, limit: 5 })
 
@@ -1171,7 +1184,7 @@ describe('project facts for the requirement Agent', () => {
     expect(facts.requirements).toHaveLength(5)
     expect(facts.notListed).toBe(6)
     expect(facts.requirements.some((requirement) => requirement.reqId === ids[0])).toBe(false)
-    expect(facts.requirements[0]!.reqId).toBe(ids[11])
+    expect(requireValue(facts.requirements[0]).reqId).toBe(ids[11])
   })
 })
 
@@ -1179,7 +1192,7 @@ describe('work budget board action', () => {
   it('no longer offers extension after the work hours are used up', () => {
     const reqId = submit('req-hours')
     repository.setStatus(reqId, 'blocked', '执行工时已用尽；需显式延长或拆分任务')
-    const requirement = board().requirements.find((item) => item.reqId === reqId)!
+    const requirement = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(requirement.actions).not.toContain('extend-budget')
   })
 })
@@ -1188,7 +1201,7 @@ describe('failure round board action', () => {
   it('no longer offers a grant after the failure quota is used up', () => {
     const reqId = submit('req-rounds')
     repository.setStatus(reqId, 'blocked', '失败轮次额度已用尽；需要追加授权')
-    const requirement = board().requirements.find((item) => item.reqId === reqId)!
+    const requirement = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(requirement.actions).not.toContain('grant-rounds')
   })
 })
@@ -1227,7 +1240,7 @@ describe('system admission as execution authorization', () => {
     analyze(reqId, [])
     admit(reqId)
     repository.setStatus(reqId, 'specified')
-    const requirement = board().requirements.find((item) => item.reqId === reqId)!
+    const requirement = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(requirement.approval).toBe('admitted')
     expect(requirement.actions).toContain('advance')
   })
@@ -1238,7 +1251,7 @@ describe('system admission as execution authorization', () => {
     admit(reqId)
     repository.recordTaskPlan(plan(reqId))
     repository.setStatus(reqId, 'plan_proposed')
-    const requirement = board().requirements.find((item) => item.reqId === reqId)!
+    const requirement = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(requirement.actions).not.toContain('approve')
     expect(requirement.actions).toContain('advance')
   })
@@ -1255,7 +1268,7 @@ describe('system admission as execution authorization', () => {
       source: 'test',
     })
     repository.setStatus(reqId, 'approved')
-    const requirement = board().requirements.find((item) => item.reqId === reqId)!
+    const requirement = requireValue(board().requirements.find((item) => item.reqId === reqId))
     expect(requirement.approval).toBe('approved')
     expect(requirement.actions).toContain('advance')
   })

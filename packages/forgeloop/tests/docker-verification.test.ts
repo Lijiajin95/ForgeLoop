@@ -87,14 +87,20 @@ describe('Docker verification inputs', () => {
   })
 
   it('accepts local Docker sockets and rejects remote engines', () => {
-    expect(() => assertLocalDockerHost('unix:///var/run/docker.sock')).not.toThrow()
-    expect(() => assertLocalDockerHost('npipe:////./pipe/docker_engine')).not.toThrow()
+    expect(() => {
+      assertLocalDockerHost('unix:///var/run/docker.sock')
+    }).not.toThrow()
+    expect(() => {
+      assertLocalDockerHost('npipe:////./pipe/docker_engine')
+    }).not.toThrow()
     for (const host of [
       'tcp://127.0.0.1:2375',
       'ssh://owner@outside',
       'npipe:////outside/pipe/docker',
     ]) {
-      expect(() => assertLocalDockerHost(host)).toThrow('本地')
+      expect(() => {
+        assertLocalDockerHost(host)
+      }).toThrow('本地')
     }
   })
 

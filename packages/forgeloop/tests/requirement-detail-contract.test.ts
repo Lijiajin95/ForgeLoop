@@ -11,6 +11,7 @@ import type { AdmissionDecision } from '../src/domain/admission.js'
 import { asRecord } from '../src/domain/json.js'
 import type { Requirement } from '../src/domain/requirement.js'
 import { requirementDetailExtras, STAGE_ACTIVITY_LIMIT } from '../src/runtime/requirement-detail.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 需求详情对外契约：
@@ -48,7 +49,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function recordsPath(): string {
@@ -164,7 +165,7 @@ function fakeHost() {
           fetch: {
             register: (route: RegisteredRoute) => {
               routes.push(route)
-              return async () => undefined
+              return () => asyncResult(() => undefined)
             },
           },
         },
@@ -175,7 +176,7 @@ function fakeHost() {
       })
     },
   }
-  return { ctx, routes, cleanup: () => cleanup?.() }
+  return { ctx, routes, cleanup: () => Promise.resolve(cleanup?.()) }
 }
 
 function start(host: ReturnType<typeof fakeHost>): void {
@@ -210,7 +211,7 @@ async function fetchDetail(
 }
 
 function onlyRoute(host: ReturnType<typeof fakeHost>): RegisteredRoute {
-  const route = host.routes[0]
+  const route = host.routes.at(0)
   if (!route) throw new Error('宿主没有注册需求详情路由')
   return route
 }

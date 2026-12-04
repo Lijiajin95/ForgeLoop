@@ -27,6 +27,7 @@ import { requirementDetailExtras } from '../src/runtime/requirement-detail.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import type { Repository } from '../src/records/repository.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
+import { asyncResult } from './support/runtime.js'
 
 const point = (overrides: Record<string, unknown> = {}) => ({
   id: 'BP-1',
@@ -183,7 +184,7 @@ describe('structured requirement spec parsing', () => {
       acceptance_criteria: [acceptance({ then: '打印当前筛选结果' })],
     })
     expect(draft.businessPoints).toHaveLength(1)
-    expect(() =>
+    expect(() => {
       validateSpec({
         spec: analysisSpecOf({
           ...analysisOf(),
@@ -192,8 +193,8 @@ describe('structured requirement spec parsing', () => {
         }),
         complete: true,
         inputKind: 'problem',
-      }),
-    ).toThrow('问题输入不做业务要点拆解')
+      })
+    }).toThrow('问题输入不做业务要点拆解')
   })
 })
 
@@ -201,36 +202,36 @@ describe('deterministic spec validation', () => {
   const specOf = (overrides: Record<string, unknown> = {}) => analysisSpecOf(analysisOf(overrides))
 
   it('accepts a complete spec and rejects a point without acceptance', () => {
-    expect(() =>
+    expect(() => {
       validateSpec({
         spec: specOf(),
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
-      }),
-    ).not.toThrow()
-    expect(() =>
+      })
+    }).not.toThrow()
+    expect(() => {
       validateSpec({
         spec: specOf({ acceptanceCriteria: [], acceptanceItems: [] }),
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
-      }),
-    ).toThrow('没有对应的可观察验收项')
+      })
+    }).toThrow('没有对应的可观察验收项')
   })
 
   it('rejects duplicate ids, bad id shapes and unknown acceptance references', () => {
     const draft = parsed()
     const base = analysisSpecOf(analysisOf())
-    expect(() =>
+    expect(() => {
       validateSpec({
         spec: { ...base, points: [first(base.points), first(base.points)] },
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
-      }),
-    ).toThrow('编号不能重复')
-    expect(() =>
+      })
+    }).toThrow('编号不能重复')
+    expect(() => {
       validateSpec({
         spec: {
           ...base,
@@ -239,16 +240,16 @@ describe('deterministic spec validation', () => {
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
-      }),
-    ).toThrow('引用了不存在的业务要点')
-    expect(() =>
+      })
+    }).toThrow('引用了不存在的业务要点')
+    expect(() => {
       validateSpec({
         spec: { ...base, points: [{ ...first(base.points), id: 'X-1' }] },
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
-      }),
-    ).toThrow('编号必须形如')
+      })
+    }).toThrow('编号必须形如')
     expect(draft.businessPoints).toHaveLength(1)
   })
 
@@ -258,16 +259,16 @@ describe('deterministic spec validation', () => {
       ...previous,
       points: [...previous.points, { ...first(previous.points), id: 'BP-1' }],
     }
-    expect(() =>
+    expect(() => {
       validateSpec({
         spec: next,
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
         previous,
-      }),
-    ).toThrow('编号不能重复')
-    expect(() =>
+      })
+    }).toThrow('编号不能重复')
+    expect(() => {
       validateSpec({
         spec: {
           ...previous,
@@ -281,9 +282,9 @@ describe('deterministic spec validation', () => {
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
         previous,
-      }),
-    ).not.toThrow()
-    expect(() =>
+      })
+    }).not.toThrow()
+    expect(() => {
       validateSpec({
         spec: {
           ...previous,
@@ -311,13 +312,13 @@ describe('deterministic spec validation', () => {
             },
           ],
         },
-      }),
-    ).not.toThrow()
+      })
+    }).not.toThrow()
   })
 
   it('blocks completion while exceptions are unanalyzed or assumptions need confirmation', () => {
     const base = analysisSpecOf(analysisOf())
-    expect(() =>
+    expect(() => {
       validateSpec({
         spec: {
           ...base,
@@ -331,9 +332,9 @@ describe('deterministic spec validation', () => {
         complete: false,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
-      }),
-    ).not.toThrow()
-    expect(() =>
+      })
+    }).not.toThrow()
+    expect(() => {
       validateSpec({
         spec: {
           ...base,
@@ -347,9 +348,9 @@ describe('deterministic spec validation', () => {
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
-      }),
-    ).toThrow('异常与边界尚未分析')
-    expect(() =>
+      })
+    }).toThrow('异常与边界尚未分析')
+    expect(() => {
       validateSpec({
         spec: {
           ...base,
@@ -369,13 +370,13 @@ describe('deterministic spec validation', () => {
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
-      }),
-    ).toThrow('仍需所有者确认')
+      })
+    }).toThrow('仍需所有者确认')
   })
 
   it('requires project conventions to cite a project document path', () => {
     const base = analysisSpecOf(analysisOf())
-    expect(() =>
+    expect(() => {
       validateSpec({
         spec: {
           ...base,
@@ -384,8 +385,8 @@ describe('deterministic spec validation', () => {
         complete: true,
         inputKind: 'requirement',
         requirementTexts: ['门店按状态处理订单'],
-      }),
-    ).toThrow('必须给出项目文档路径')
+      })
+    }).toThrow('必须给出项目文档路径')
   })
 })
 
@@ -551,16 +552,18 @@ describe('bounded related history', () => {
 
   function runner(): AgentLike {
     return {
-      async run(request: AgentRunRequest): Promise<AgentRunResult> {
-        return {
-          status: 'completed',
-          text: responses.shift() ?? JSON.stringify({}),
-          sessionId: 'session-product',
-          reason: '',
-          transcriptPath: request.transcriptPath,
-          durationMs: 1,
-          toolCalls: [],
-        }
+      run(request: AgentRunRequest): Promise<AgentRunResult> {
+        return asyncResult(() => {
+          return {
+            status: 'completed',
+            text: responses.shift() ?? JSON.stringify({}),
+            sessionId: 'session-product',
+            reason: '',
+            transcriptPath: request.transcriptPath,
+            durationMs: 1,
+            toolCalls: [],
+          }
+        })
       },
     }
   }
@@ -582,7 +585,7 @@ describe('bounded related history', () => {
 
   afterEach(() => {
     runtime.close()
-    rmSync(project, { recursive: true, force: true })
+    rmSync(project, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   })
 
   it('finds few related requirements, including finished ones, without the whole history', () => {

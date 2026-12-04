@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { RuleViolationError } from '../src/domain/errors.js'
+import { requireValue } from './support/runtime.js'
 
 let dir = ''
 let database: Database
@@ -18,7 +19,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submit(text = 'first', clientKey = '') {
@@ -104,7 +105,7 @@ describe('requirement records', () => {
 
   it('refuses to store a problem analysis with pending clarifications', () => {
     submit()
-    expect(() =>
+    expect(() => {
       repository.recordAnalysis({
         reqId: 'req-1',
         analysisVersion: 1,
@@ -115,8 +116,8 @@ describe('requirement records', () => {
         acceptanceCriteria: ['a'],
         clarifications: ['怎么复现？'],
         createdAt: 'now',
-      }),
-    ).toThrow(RuleViolationError)
+      })
+    }).toThrow(RuleViolationError)
     expect(repository.latestAnalysis('req-1')).toBeNull()
   })
 
@@ -137,7 +138,7 @@ describe('requirement records', () => {
         "UPDATE requirement_analyses SET scenarios = '', acceptance_criteria = '', clarifications = ''",
       )
       .run()
-    const analysis = repository.latestAnalysis('req-1')!
+    const analysis = requireValue(repository.latestAnalysis('req-1'))
     expect(analysis.scenarios).toEqual([])
     expect(analysis.acceptanceCriteria).toEqual([])
     expect(analysis.clarifications).toEqual([])

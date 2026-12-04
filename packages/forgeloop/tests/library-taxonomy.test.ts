@@ -8,6 +8,7 @@ import {
   validateTaxonomy,
   type LibraryTaxonomy,
 } from '../src/domain/library-taxonomy.js'
+import { requireValue } from './support/runtime.js'
 
 function taxonomy(overrides: Partial<LibraryTaxonomy> = {}): LibraryTaxonomy {
   return {
@@ -39,14 +40,25 @@ function taxonomy(overrides: Partial<LibraryTaxonomy> = {}): LibraryTaxonomy {
   }
 }
 
+function isLibraryTaxonomy(value: unknown): value is LibraryTaxonomy {
+  return typeof value === 'object' && value !== null
+}
+
+function libraryTaxonomyStub(value: Record<string, unknown>): LibraryTaxonomy {
+  if (!isLibraryTaxonomy(value)) throw new Error('分类索引桩必须是对象')
+  return value
+}
+
 describe('library taxonomy', () => {
   it('keeps a project -> domain -> subtopic -> entry shape', () => {
     expect(TAXONOMY_PATH).toBe('docs/product/library-index.md')
-    expect(() => validateTaxonomy(taxonomy())).not.toThrow()
+    expect(() => {
+      validateTaxonomy(taxonomy())
+    }).not.toThrow()
   })
 
   it('rejects deep nesting, duplicate ids and unknown parents', () => {
-    expect(() =>
+    expect(() => {
       validateTaxonomy(
         taxonomy({
           nodes: [
@@ -60,41 +72,43 @@ describe('library taxonomy', () => {
             },
           ],
         }),
-      ),
-    ).toThrow('两级')
-    expect(() =>
+      )
+    }).toThrow('两级')
+    expect(() => {
       validateTaxonomy({
         ...taxonomy(),
-        nodes: [...taxonomy().nodes, { ...taxonomy().nodes[0]!, name: '重复' }],
-      }),
-    ).toThrow('重复')
-    expect(() =>
+        nodes: [...taxonomy().nodes, { ...requireValue(taxonomy().nodes[0]), name: '重复' }],
+      })
+    }).toThrow('重复')
+    expect(() => {
       validateTaxonomy({
         ...taxonomy(),
-        nodes: [{ ...taxonomy().nodes[1]!, parent: 'missing' }],
-      }),
-    ).toThrow('上级')
+        nodes: [{ ...requireValue(taxonomy().nodes[1]), parent: 'missing' }],
+      })
+    }).toThrow('上级')
   })
 
   it('requires a known domain and knowledge type for every assignment', () => {
-    expect(() =>
+    expect(() => {
       validateTaxonomy({
         ...taxonomy(),
-        assignments: [{ ...taxonomy().assignments[0]!, domain: 'missing' }],
-      }),
-    ).toThrow('业务域')
-    expect(() =>
+        assignments: [{ ...requireValue(taxonomy().assignments[0]), domain: 'missing' }],
+      })
+    }).toThrow('业务域')
+    expect(() => {
+      validateTaxonomy(
+        libraryTaxonomyStub({
+          ...taxonomy(),
+          assignments: [{ ...requireValue(taxonomy().assignments[0]), type: 'other' }],
+        }),
+      )
+    }).toThrow('类型')
+    expect(() => {
       validateTaxonomy({
         ...taxonomy(),
-        assignments: [{ ...taxonomy().assignments[0]!, type: 'other' as never }],
-      }),
-    ).toThrow('类型')
-    expect(() =>
-      validateTaxonomy({
-        ...taxonomy(),
-        assignments: [{ ...taxonomy().assignments[0]!, crossRefs: ['missing'] }],
-      }),
-    ).toThrow('跨域')
+        assignments: [{ ...requireValue(taxonomy().assignments[0]), crossRefs: ['missing'] }],
+      })
+    }).toThrow('跨域')
   })
 
   it('round-trips through the markdown index and keeps aliases', () => {

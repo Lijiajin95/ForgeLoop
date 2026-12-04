@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { resolveConfig, type RawConfig } from '../src/config.js'
+import { requireValue } from './support/runtime.js'
 
 let dir = ''
 
@@ -31,7 +32,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('deployment configuration', () => {
@@ -82,7 +83,7 @@ describe('deployment configuration', () => {
       }),
       dir,
     )
-    const tool = config.deployments.tools[0]!
+    const tool = requireValue(config.deployments.tools[0])
     expect(tool.id).toBe('deploy-dsh')
     expect(tool.path).toContain('deploy.py')
     expect(tool.timeoutSeconds).toBe(300)

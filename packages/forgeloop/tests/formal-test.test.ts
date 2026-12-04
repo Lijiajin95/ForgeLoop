@@ -12,7 +12,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function logPath(name: string): string {
@@ -87,7 +87,9 @@ describe('formal test runner without a subprocess service', () => {
 
   it('terminates a test when its signal aborts', async () => {
     const controller = new AbortController()
-    setTimeout(() => controller.abort(), 50)
+    setTimeout(() => {
+      controller.abort()
+    }, 50)
     const result = await runFormalTest({
       cwd: dir,
       argv: ['node', '-e', 'setTimeout(() => {}, 10000)'],
@@ -185,7 +187,9 @@ describe('formal test runner through the subprocess service', () => {
   it('asks the service to terminate when aborted', async () => {
     const fake = fakeSubprocess()
     const controller = new AbortController()
-    setTimeout(() => controller.abort(), 20)
+    setTimeout(() => {
+      controller.abort()
+    }, 20)
     const result = await runFormalTest({
       ctx: fake.ctx,
       cwd: dir,

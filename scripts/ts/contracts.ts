@@ -10,12 +10,17 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { requireValue } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const failures: string[] = []
 
 function fail(message: string): void {
   failures.push(message)
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 type JsonObject = Record<string, unknown>
@@ -78,7 +83,7 @@ function moduleSpecifiers(source: string): string[] {
   const found = new Set<string>()
   for (const pattern of patterns) {
     for (const match of source.matchAll(pattern)) {
-      if (match[1]) found.add(match[1])
+      if (match[1] !== undefined) found.add(match[1])
     }
   }
   return [...found]
@@ -109,16 +114,59 @@ function localImport(fromFile: string, specifier: string): string | null {
 }
 
 function importSpecifiers(source: string): string[] {
-  const staticImports = [...source.matchAll(/(?:from|import)\s+['"](\.[^'"]+)['"]/g)].map(
-    (match) => match[1]!,
+  const staticImports = [...source.matchAll(/(?:from|import)\s+['"](\.[^'"]+)['"]/g)].map((match) =>
+    requireValue(match[1]),
   )
   const dynamicImports = [...source.matchAll(/import\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g)].map(
-    (match) => match[1]!,
+    (match) => requireValue(match[1]),
   )
   const reExports = [
     ...source.matchAll(/export\s+(?:\*|\{[^}]*\})\s+from\s+['"](\.[^'"]+)['"]/g),
-  ].map((match) => match[1]!)
+  ].map((match) => requireValue(match[1]))
   return [...new Set([...staticImports, ...dynamicImports, ...reExports])]
+}
+
+function parseLayer(
+  raw: unknown,
+  sourceRoot: string,
+  names: Set<string>,
+  paths: Set<string>,
+): Layer | null {
+  const name = field(raw, 'name')
+  if (typeof name !== 'string' || !name.trim()) {
+    fail('layers.name 必须是非空字符串')
+    return null
+  }
+  const layerPath = field(raw, 'path')
+  if (typeof layerPath !== 'string' || !layerPath.trim()) {
+    fail(`分层 ${name} 缺少 path`)
+    return null
+  }
+  if (names.has(name)) fail(`分层名称重复：${name}`)
+  if (paths.has(layerPath)) fail(`分层路径重复：${layerPath}`)
+  names.add(name)
+  paths.add(layerPath)
+  const mayImport = field(raw, 'may_import')
+  if (!isStringArray(mayImport)) {
+    fail(`分层 ${name} 的 may_import 必须是字符串数组`)
+    return null
+  }
+  const absolute = join(ROOT, layerPath)
+  if (!existsSync(absolute)) fail(`分层路径不存在：${layerPath}`)
+  if (!inside(join(ROOT, sourceRoot), absolute))
+    fail(`分层路径必须位于 ${sourceRoot} 内：${layerPath}`)
+  const forbiddenField = field(raw, 'forbidden_modules')
+  const forbidden = isStringArray(forbiddenField) ? forbiddenField : undefined
+  if (forbiddenField !== undefined && !forbidden) {
+    fail(`分层 ${name} 的 forbidden_modules 必须是字符串数组`)
+    return null
+  }
+  return {
+    name,
+    path: layerPath,
+    may_import: mayImport,
+    ...(forbidden ? { forbidden_modules: forbidden } : {}),
+  }
 }
 
 function checkLayers(
@@ -143,41 +191,8 @@ function checkLayers(
   const names = new Set<string>()
   const paths = new Set<string>()
   for (const raw of rawLayers) {
-    const name = field(raw, 'name')
-    if (typeof name !== 'string' || !name.trim()) {
-      fail('layers.name 必须是非空字符串')
-      continue
-    }
-    const layerPath = field(raw, 'path')
-    if (typeof layerPath !== 'string' || !layerPath.trim()) {
-      fail(`分层 ${name} 缺少 path`)
-      continue
-    }
-    if (names.has(name)) fail(`分层名称重复：${name}`)
-    if (paths.has(layerPath)) fail(`分层路径重复：${layerPath}`)
-    names.add(name)
-    paths.add(layerPath)
-    const mayImport = field(raw, 'may_import')
-    if (!isStringArray(mayImport)) {
-      fail(`分层 ${name} 的 may_import 必须是字符串数组`)
-      continue
-    }
-    const absolute = join(ROOT, layerPath)
-    if (!existsSync(absolute)) fail(`分层路径不存在：${layerPath}`)
-    if (!inside(join(ROOT, sourceRoot), absolute))
-      fail(`分层路径必须位于 ${sourceRoot} 内：${layerPath}`)
-    const forbiddenField = field(raw, 'forbidden_modules')
-    const forbidden = isStringArray(forbiddenField) ? forbiddenField : undefined
-    if (forbiddenField !== undefined && !forbidden) {
-      fail(`分层 ${name} 的 forbidden_modules 必须是字符串数组`)
-      continue
-    }
-    layers.push({
-      name,
-      path: layerPath,
-      may_import: mayImport,
-      ...(forbidden ? { forbidden_modules: forbidden } : {}),
-    })
+    const layer = parseLayer(raw, sourceRoot, names, paths)
+    if (layer) layers.push(layer)
   }
   for (const layer of layers) {
     for (const dependency of layer.may_import) {
@@ -204,45 +219,59 @@ function checkDependencies(
     }
     used.add(layer.name)
     const text = readFileSync(join(ROOT, file), 'utf8')
-    const forbidden = layer.forbidden_modules ?? []
-    if (forbidden.length > 0) {
-      const allowed = new Set(forbidden.map(hostModule))
-      for (const specifier of moduleSpecifiers(text)) {
-        if (allowed.has(hostModule(specifier))) {
-          fail(`${file}（${layer.name}）不得依赖宿主副作用模块 ${specifier}`)
-          break
-        }
-      }
-    }
-    const dependencies: string[] = []
-    for (const specifier of importSpecifiers(text)) {
-      const target = localImport(file, specifier)
-      if (!target) {
-        fail(`${file} 的相对导入无法解析：${specifier}`)
-        continue
-      }
-      if (!inside(join(ROOT, sourceRoot), join(ROOT, target))) {
-        fail(`${file} 导入了活动源码外模块：${specifier}`)
-        continue
-      }
-      dependencies.push(target)
-      if (target === file) continue
-      const targetLayer = layerOf(target, layers)
-      if (!targetLayer) {
-        fail(`${file} 导入了契约外模块 ${target}`)
-        continue
-      }
-      if (targetLayer.name !== layer.name && !layer.may_import.includes(targetLayer.name)) {
-        fail(`${file}（${layer.name}）不得依赖 ${targetLayer.name}（${specifier}）`)
-      }
-    }
-    graph.set(file, dependencies)
+    checkForbiddenModules(file, layer, text)
+    graph.set(file, dependencyEdges({ file, sourceRoot, layers, layer, text }))
   }
   for (const layer of layers) {
     if (!used.has(layer.name)) fail(`分层 ${layer.name} 没有覆盖任何源码文件`)
   }
   detectCycles(graph)
   return graph
+}
+
+function checkForbiddenModules(file: string, layer: Layer, text: string): void {
+  const forbidden = layer.forbidden_modules ?? []
+  if (forbidden.length === 0) return
+  const allowed = new Set(forbidden.map(hostModule))
+  for (const specifier of moduleSpecifiers(text)) {
+    if (allowed.has(hostModule(specifier))) {
+      fail(`${file}（${layer.name}）不得依赖宿主副作用模块 ${specifier}`)
+      break
+    }
+  }
+}
+
+function dependencyEdges(input: {
+  file: string
+  sourceRoot: string
+  layers: readonly Layer[]
+  layer: Layer
+  text: string
+}): string[] {
+  const { file, sourceRoot, layers, layer, text } = input
+  const dependencies: string[] = []
+  for (const specifier of importSpecifiers(text)) {
+    const target = localImport(file, specifier)
+    if (target === null) {
+      fail(`${file} 的相对导入无法解析：${specifier}`)
+      continue
+    }
+    if (!inside(join(ROOT, sourceRoot), join(ROOT, target))) {
+      fail(`${file} 导入了活动源码外模块：${specifier}`)
+      continue
+    }
+    dependencies.push(target)
+    if (target === file) continue
+    const targetLayer = layerOf(target, layers)
+    if (!targetLayer) {
+      fail(`${file} 导入了契约外模块 ${target}`)
+      continue
+    }
+    if (targetLayer.name !== layer.name && !layer.may_import.includes(targetLayer.name)) {
+      fail(`${file}（${layer.name}）不得依赖 ${targetLayer.name}（${specifier}）`)
+    }
+  }
+  return dependencies
 }
 
 function detectCycles(graph: Map<string, string[]>): void {
@@ -279,7 +308,7 @@ function checkPersistence(contract: unknown): void {
     fail('persistence 缺失')
     return
   }
-  for (const key of ['engine', 'driver', 'database'] as const) {
+  for (const key of requireValue(['engine', 'driver', 'database'])) {
     if (typeof persistence[key] !== 'string' || !persistence[key])
       fail(`persistence.${key} 必须是非空字符串`)
   }
@@ -305,7 +334,7 @@ function checkModelSurface(contract: unknown): void {
     return
   }
   const source = readFileSync(join(ROOT, 'packages/forgeloop/src/tools.ts'), 'utf8')
-  const names = [...source.matchAll(/name:\s*'([^']+)'/g)].map((match) => match[1]!)
+  const names = [...source.matchAll(/name:\s*'([^']+)'/g)].map((match) => requireValue(match[1]))
   if (names.length === 0) fail('tools.ts 没有发现工具注册')
   if (new Set(names).size !== names.length) fail('tools.ts 存在重复工具名')
   for (const name of names) {
@@ -317,33 +346,31 @@ function checkModelSurface(contract: unknown): void {
   if (mutation) fail(`模型工具不得调用决定入口：${mutation[1]}`)
 }
 
-function checkUiSurface(contract: unknown): void {
-  const ui = field(contract, 'ui_surface')
-  if (!isObject(ui)) {
-    fail('ui_surface 缺失')
-    return
-  }
-  for (const key of ['slot', 'view_id', 'data_path'] as const) {
+function checkUiFields(ui: JsonObject): void {
+  for (const key of requireValue(['slot', 'view_id', 'data_path'])) {
     if (typeof ui[key] !== 'string' || !ui[key]) fail(`ui_surface.${key} 必须是非空字符串`)
   }
   if (!Number.isInteger(ui['order'])) fail('ui_surface.order 必须是整数')
+}
 
-  const pkg = readJson('packages/forgeloop/package.json')
+function clientEntryOf(pkg: unknown): { clientRel: string; clientText: string } | null {
   if (field(field(field(pkg, 'dsh'), 'client'), 'platform') !== 'web')
     fail('package.json 的 dsh.client.platform 必须是 web')
   const clientRel = field(field(pkg, 'exports'), './client')
   if (typeof clientRel !== 'string') {
     fail('package.json 未导出 ./client')
-    return
+    return null
   }
   const clientPath = join(ROOT, 'packages/forgeloop', clientRel)
   if (!existsSync(clientPath)) {
     fail(`客户端入口不存在：${clientRel}`)
-    return
+    return null
   }
-  const client = readFileSync(clientPath, 'utf8')
   // esbuild 统一输出双引号；契约只关心字符串身份，不绑定引号风格。
-  const clientText = client.replace(/"/g, "'")
+  return { clientRel, clientText: readFileSync(clientPath, 'utf8').replace(/"/g, "'") }
+}
+
+function checkClientEntry(clientText: string, ui: JsonObject): void {
   const expected: Array<[string, string]> = [
     ['槽位', `name: '${String(ui['slot'])}'`],
     ['视图身份', `id: '${String(ui['view_id'])}'`],
@@ -360,12 +387,18 @@ function checkUiSurface(contract: unknown): void {
   ]) {
     if (!clientText.includes(`'${surface}'`)) fail(`client.js 未注册会话表面 ${surface}`)
   }
+}
 
-  const files = (field(pkg, 'files') ?? []) as readonly string[]
+function checkPackageFiles(pkg: unknown, clientRel: string): void {
+  const rawFiles = field(pkg, 'files')
+  const files = isStringArray(rawFiles) ? rawFiles : []
   const clientFile = clientRel.replace(/^\.\//, '')
   for (const required of [clientFile, 'icon.svg', 'locale/*.json']) {
     if (!files.includes(required)) fail(`package.json files 未包含 ${required}`)
   }
+}
+
+function checkUiAssets(): void {
   const iconPath = join(ROOT, 'packages/forgeloop/icon.svg')
   if (!existsSync(iconPath)) fail('缺少插件图标 icon.svg')
   else if (!readFileSync(iconPath, 'utf8').trimStart().startsWith('<svg'))
@@ -386,10 +419,12 @@ function checkUiSurface(contract: unknown): void {
         fail(`locale/${locale}.json 缺少 meta.title/description`)
       }
     } catch (error) {
-      fail(`locale/${locale}.json 不是合法 JSON：${(error as Error).message}`)
+      fail(`locale/${locale}.json 不是合法 JSON：${messageOf(error)}`)
     }
   }
+}
 
+function checkBoardRoutes(ui: JsonObject): void {
   const entry = readFileSync(join(ROOT, 'packages/forgeloop/src/index.ts'), 'utf8')
   const route = readFileSync(join(ROOT, 'packages/forgeloop/src/runtime/board-route.ts'), 'utf8')
   if (!entry.includes(`BOARD_HTTP_PATH = '${String(ui['data_path'])}'`)) {
@@ -400,14 +435,18 @@ function checkUiSurface(contract: unknown): void {
     fail('board-route.ts 未声明 BOARD_ENDPOINTS')
     return
   }
-  const endpoints = [...arrayMatch[1]!.matchAll(/'([^']+)'/g)].map((match) => match[1]!)
+  const endpoints = [...requireValue(arrayMatch[1]).matchAll(/'([^']+)'/g)].map((match) =>
+    requireValue(match[1]),
+  )
   if (endpoints.length === 0) fail('BOARD_ENDPOINTS 不能为空')
   if (new Set(endpoints).size !== endpoints.length) fail('BOARD_ENDPOINTS 存在重复项')
   if (!endpoints.includes('board')) fail('BOARD_ENDPOINTS 必须包含 board 默认端点')
   for (const endpoint of endpoints) {
     if (!/^[a-z][a-z0-9_-]*$/.test(endpoint)) fail(`BOARD_ENDPOINTS 端点名不合法：${endpoint}`)
   }
-  const branches = [...route.matchAll(/endpoint === '([^']+)'/g)].map((match) => match[1]!)
+  const branches = [...route.matchAll(/endpoint === '([^']+)'/g)].map((match) =>
+    requireValue(match[1]),
+  )
   for (const branch of branches) {
     if (!endpoints.includes(branch)) fail(`board-route.ts 处理了未声明的端点：${branch}`)
   }
@@ -418,6 +457,22 @@ function checkUiSurface(contract: unknown): void {
   }
 }
 
+function checkUiSurface(contract: unknown): void {
+  const ui = field(contract, 'ui_surface')
+  if (!isObject(ui)) {
+    fail('ui_surface 缺失')
+    return
+  }
+  checkUiFields(ui)
+  const pkg = readJson('packages/forgeloop/package.json')
+  const client = clientEntryOf(pkg)
+  if (!client) return
+  checkClientEntry(client.clientText, ui)
+  checkPackageFiles(pkg, client.clientRel)
+  checkUiAssets()
+  checkBoardRoutes(ui)
+}
+
 function clientSource(): string {
   const dir = join(ROOT, 'packages/forgeloop/src/client')
   return readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -425,6 +480,26 @@ function clientSource(): string {
     .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
     .sort()
     .join('\n')
+}
+
+function sessionEvents(source: string): string[] {
+  return [
+    ...new Set(
+      [...source.matchAll(/'(plugin:forgeloop\/[^']+)'/g)].map((match) => requireValue(match[1])),
+    ),
+  ]
+}
+
+function assertClientRegisters(events: readonly string[], client: string): void {
+  for (const event of events) {
+    if (!client.includes(`'${event}'`)) fail(`client.js 未注册会话事件 ${event}`)
+  }
+}
+
+function assertEventsDeclared(events: readonly string[], clientEvents: readonly string[]): void {
+  for (const event of clientEvents) {
+    if (!events.includes(event)) fail(`client.js 注册了 events.ts 未声明的事件 ${event}`)
+  }
 }
 
 function checkSessionSurface(contract: unknown): void {
@@ -451,21 +526,10 @@ function checkSessionSurface(contract: unknown): void {
   if (!intake.includes(`role === 'user'`) && !intake.includes(`role'] === 'user'`))
     fail("intake.ts 必须只处理 role === 'user' 的人类输入")
 
-  const events = [
-    ...new Set(
-      [...eventsSource.matchAll(/'(plugin:forgeloop\/[^']+)'/g)].map((match) => match[1]!),
-    ),
-  ]
+  const events = sessionEvents(eventsSource)
   if (events.length === 0) fail('session/events.ts 没有发现会话事件')
-  for (const event of events) {
-    if (!client.includes(`'${event}'`)) fail(`client.js 未注册会话事件 ${event}`)
-  }
-  const clientEvents = [
-    ...new Set([...client.matchAll(/'(plugin:forgeloop\/[^']+)'/g)].map((match) => match[1]!)),
-  ]
-  for (const event of clientEvents) {
-    if (!events.includes(event)) fail(`client.js 注册了 events.ts 未声明的事件 ${event}`)
-  }
+  assertClientRegisters(events, client)
+  assertEventsDeclared(events, sessionEvents(client))
 }
 
 /**
@@ -573,7 +637,7 @@ function architectureMetrics(
     .map((line) => line.trim())
     .filter((line) => line.startsWith(packagePath))
   const hotspotMap = new Map<string, number>()
-  for (const file of changed) hotspotMap.set(file, (hotspotMap.get(file) || 0) + 1)
+  for (const file of changed) hotspotMap.set(file, (hotspotMap.get(file) ?? 0) + 1)
   const hotspots = [...hotspotMap.entries()]
     .sort((left, right) => right[1] - left[1])
     .slice(0, 10)
@@ -595,8 +659,8 @@ function architectureMetrics(
   for (const files of blocks) {
     for (let left = 0; left < files.length; left += 1) {
       for (let right = left + 1; right < files.length; right += 1) {
-        const key = files[left] + ' | ' + files[right]
-        pairMap.set(key, (pairMap.get(key) || 0) + 1)
+        const key = `${files[left]} | ${files[right]}`
+        pairMap.set(key, (pairMap.get(key) ?? 0) + 1)
       }
     }
   }
@@ -606,7 +670,7 @@ function architectureMetrics(
     .slice(0, 10)
     .map(([pair, count]) => {
       const parts = pair.split(' | ')
-      return { a: parts[0] || '', b: parts[1] || '', count }
+      return { a: parts[0] ?? '', b: parts[1] ?? '', count }
     })
   return {
     kind: 'architecture-metrics',
@@ -638,7 +702,7 @@ try {
   architecture = checkArchitecture()
   checkNoPython()
 } catch (error) {
-  fail(`契约校验异常：${(error as Error).message}`)
+  fail(`契约校验异常：${messageOf(error)}`)
 }
 
 if (failures.length > 0) {

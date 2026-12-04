@@ -11,6 +11,7 @@ import {
   type ReliabilitySamplePayload,
 } from '../src/domain/reliability.js'
 import { ReliabilityDashboard } from '../src/runtime/reliability.js'
+import { asyncResult } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 const NOW = new Date('2026-11-03T10:00:00.000Z')
@@ -25,7 +26,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function payload(overrides: Partial<ReliabilitySamplePayload> = {}): ReliabilitySamplePayload {
@@ -155,7 +156,7 @@ function dashboard(
     project: PROJECT,
     projectPath: dir,
     now,
-    currentHead: async () => 'abc123',
+    currentHead: () => asyncResult(() => 'abc123'),
     ...options,
   })
 }

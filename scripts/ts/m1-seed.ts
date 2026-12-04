@@ -23,6 +23,7 @@ import { join, resolve } from 'node:path'
 import { pnpmLaunch, terminate } from './platform.ts'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import { numberFieldOf, parseJsonRecord, stringFieldOf } from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -69,8 +70,10 @@ function freePort(): Promise<number> {
     const server = createServer()
     server.once('error', fail)
     server.listen(0, '127.0.0.1', () => {
-      const port = (server.address() as { port: number }).port
-      server.close(() => done(port))
+      const port = numberFieldOf(server.address(), '监听端口')
+      server.close(() => {
+        done(port)
+      })
     })
   })
 }
@@ -96,14 +99,16 @@ function prepare(): Site {
     encoding: 'utf8',
     ...pack.spawnOptions,
   })
-  const packed = JSON.parse(packedOutput) as { filename: string }
-  const tarball = resolve(packed.filename)
+  const packed = parseJsonRecord(packedOutput, 'pnpm pack 输出')
+  const tarball = resolve(stringFieldOf(packed, 'filename'))
   const tarballSha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex')
-  const version = (
-    JSON.parse(readFileSync(join(ROOT, 'packages/forgeloop/package.json'), 'utf8')) as {
-      version: string
-    }
-  ).version
+  const version = stringFieldOf(
+    parseJsonRecord(
+      readFileSync(join(ROOT, 'packages/forgeloop/package.json'), 'utf8'),
+      '插件包清单',
+    ),
+    'version',
+  )
   writeFileSync(
     config,
     `${JSON.stringify(
@@ -118,6 +123,107 @@ function prepare(): Site {
     )}\n`,
   )
   return { root, home, project, records, config, tarball, tarballSha256, version }
+}
+
+async function waitForIdentity(
+  identityPath: string,
+  failures: string[],
+): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + 120_000
+  while (Date.now() < deadline && !existsSync(identityPath)) await sleep(500)
+  if (!existsSync(identityPath)) {
+    failures.push('宿主启动后没有写出 runtime-identity.json')
+    return {}
+  }
+  return parseJsonRecord(readFileSync(identityPath, 'utf8'), '运行身份')
+}
+
+function collectIdentityFailures(
+  identity: Record<string, unknown>,
+  site: Site,
+  host: { readonly child: ChildProcess },
+  failures: string[],
+): void {
+  if (textOf(identity['version']) !== site.version) {
+    failures.push(`运行身份版本与安装包不一致：${String(identity['version'])} != ${site.version}`)
+  }
+  if (Number(identity['pid'] ?? 0) !== (host.child.pid ?? 0)) {
+    failures.push(
+      `运行身份 pid 与宿主进程不一致：${String(identity['pid'])} != ${String(host.child.pid)}`,
+    )
+  }
+  try {
+    process.kill(Number(identity['pid'] ?? host.child.pid ?? 0), 0)
+  } catch {
+    failures.push('运行身份记录的进程已不在运行')
+  }
+  const startedAt = Date.parse(textOf(identity['startedAt']))
+  if (!Number.isFinite(startedAt)) failures.push('运行身份缺少可信启动时间')
+  for (const field of ['indexSha256', 'serviceSha256', 'clientSha256']) {
+    if (!/^[0-9a-f]{64}$/.test(textOf(identity[field]))) {
+      failures.push(`运行身份缺少 ${field}`)
+    }
+  }
+  if (!/^[0-9a-f]{64}$/.test(textOf(identity['artifactSha256']))) {
+    failures.push('运行身份缺少本次制品摘要（artifact.sha256 未写入）')
+  }
+}
+
+interface Evidence {
+  readonly dir: string
+  readonly site: Site
+  readonly port: number
+  readonly hostPid: number | undefined
+  readonly identityPath: string
+  readonly identity: Record<string, unknown>
+  readonly failures: readonly string[]
+}
+
+function writeEvidence(input: Evidence): void {
+  mkdirSync(input.dir, { recursive: true })
+  writeFileSync(join(input.dir, 'identity.json'), `${JSON.stringify(input.identity, null, 2)}\n`)
+  // 归档要能独立复核：宿主日志与生效配置一起复制，不依赖临时目录。
+  for (const name of ['host.log', 'forgeloop.json']) {
+    const from = join(input.site.root, name)
+    if (existsSync(from)) writeFileSync(join(input.dir, name), readFileSync(from))
+  }
+  writeFileSync(
+    join(input.dir, 'summary.json'),
+    `${JSON.stringify(
+      {
+        at: new Date().toISOString(),
+        head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
+        pluginVersion: input.site.version,
+        tarball: input.site.tarball,
+        tarballSha256: input.site.tarballSha256,
+        profile: PROFILE,
+        port: input.port,
+        hostPid: input.hostPid,
+        identityPath: input.identityPath,
+        identity: input.identity,
+        failures: input.failures,
+      },
+      null,
+      2,
+    )}\n`,
+  )
+  writeFileSync(
+    join(input.dir, 'index.md'),
+    [
+      '# M1-1 种子安装与运行身份',
+      '',
+      `- 插件 tarball：${input.site.tarball} sha256 ${input.site.tarballSha256}`,
+      `- 隔离 profile：${PROFILE}，DSH_HOME=${input.site.home}`,
+      `- 宿主 pid：${String(input.hostPid)}，端口 ${String(input.port)}`,
+      `- 运行身份文件：${input.identityPath}`,
+      '',
+      '## 核对',
+      '',
+      '- 版本、pid、启动时间、入口/服务/客户端摘要均来自运行进程写出的文件，不是计划值。',
+      `- 失败项：${input.failures.length === 0 ? '无' : input.failures.join('；')}`,
+      '',
+    ].join('\n'),
+  )
 }
 
 async function main(): Promise<void> {
@@ -170,82 +276,20 @@ async function main(): Promise<void> {
   )
   const failures: string[] = []
   try {
-    const deadline = Date.now() + 120_000
-    while (Date.now() < deadline && !existsSync(identityPath)) await sleep(500)
-    if (!existsSync(identityPath)) failures.push('宿主启动后没有写出 runtime-identity.json')
-    const identity = existsSync(identityPath)
-      ? (JSON.parse(readFileSync(identityPath, 'utf8')) as Record<string, unknown>)
-      : {}
-    if (textOf(identity['version']) !== site.version) {
-      failures.push(`运行身份版本与安装包不一致：${String(identity['version'])} != ${site.version}`)
-    }
-    if (Number(identity['pid'] ?? 0) !== Number(host.child.pid ?? 0)) {
-      failures.push(
-        `运行身份 pid 与宿主进程不一致：${String(identity['pid'])} != ${String(host.child.pid)}`,
-      )
-    }
-    try {
-      process.kill(Number(identity['pid'] ?? host.child.pid ?? 0), 0)
-    } catch {
-      failures.push('运行身份记录的进程已不在运行')
-    }
-    const startedAt = Date.parse(textOf(identity['startedAt']))
-    if (!Number.isFinite(startedAt)) failures.push('运行身份缺少可信启动时间')
-    for (const field of ['indexSha256', 'serviceSha256', 'clientSha256']) {
-      if (!/^[0-9a-f]{64}$/.test(textOf(identity[field]))) {
-        failures.push(`运行身份缺少 ${field}`)
-      }
-    }
-    if (!/^[0-9a-f]{64}$/.test(textOf(identity['artifactSha256']))) {
-      failures.push('运行身份缺少本次制品摘要（artifact.sha256 未写入）')
-    }
+    const identity = await waitForIdentity(identityPath, failures)
+    collectIdentityFailures(identity, site, host, failures)
 
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const dir = join(ROOT, 'reports', 'm1', `seed-${stamp}`)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'identity.json'), `${JSON.stringify(identity, null, 2)}\n`)
-    // 归档要能独立复核：宿主日志与生效配置一起复制，不依赖临时目录。
-    for (const name of ['host.log', 'forgeloop.json']) {
-      const from = join(site.root, name)
-      if (existsSync(from)) writeFileSync(join(dir, name), readFileSync(from))
-    }
-    writeFileSync(
-      join(dir, 'summary.json'),
-      `${JSON.stringify(
-        {
-          at: new Date().toISOString(),
-          head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
-          pluginVersion: site.version,
-          tarball: site.tarball,
-          tarballSha256: site.tarballSha256,
-          profile: PROFILE,
-          port,
-          hostPid: host.child.pid,
-          identityPath,
-          identity,
-          failures,
-        },
-        null,
-        2,
-      )}\n`,
-    )
-    writeFileSync(
-      join(dir, 'index.md'),
-      [
-        '# M1-1 种子安装与运行身份',
-        '',
-        `- 插件 tarball：${site.tarball} sha256 ${site.tarballSha256}`,
-        `- 隔离 profile：${PROFILE}，DSH_HOME=${site.home}`,
-        `- 宿主 pid：${String(host.child.pid)}，端口 ${String(port)}`,
-        `- 运行身份文件：${identityPath}`,
-        '',
-        '## 核对',
-        '',
-        '- 版本、pid、启动时间、入口/服务/客户端摘要均来自运行进程写出的文件，不是计划值。',
-        `- 失败项：${failures.length === 0 ? '无' : failures.join('；')}`,
-        '',
-      ].join('\n'),
-    )
+    writeEvidence({
+      dir,
+      site,
+      port,
+      hostPid: host.child.pid,
+      identityPath,
+      identity,
+      failures,
+    })
     process.stdout.write(`证据已写入 ${dir}\n${JSON.stringify({ failures })}\n`)
   } finally {
     terminate(host.child)

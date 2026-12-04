@@ -10,8 +10,8 @@ type Json = Record<string, unknown>
 function parse(raw: string): Json | null {
   try {
     const value: unknown = JSON.parse(raw)
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-    return value as Json
+    if (!isJson(value)) return null
+    return value
   } catch {
     return null
   }

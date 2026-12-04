@@ -17,6 +17,7 @@ import {
   type RebuildEvidence,
 } from '../src/domain/library-rebuild.js'
 import type { RebuildMaterial } from '../src/runtime/library-extract.js'
+import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
 
@@ -157,26 +158,28 @@ describe('rebuild evidence gate', () => {
       config,
       store,
       runner: {
-        run: async () =>
-          completed(
-            JSON.stringify({
-              candidates: [
-                {
-                  ...candidate(),
-                  evidence: [
-                    {
-                      evidence_id: 'EV-000000000000',
-                      kind: 'doc',
-                      ref: 'docs/order.md',
-                      locator: '取消规则',
-                      time: '',
-                      digest: '',
-                      excerpt: '已发货订单在签收前可以取消',
-                    },
-                  ],
-                },
-              ],
-            }),
+        run: () =>
+          asyncResult(() =>
+            completed(
+              JSON.stringify({
+                candidates: [
+                  {
+                    ...candidate(),
+                    evidence: [
+                      {
+                        evidence_id: 'EV-000000000000',
+                        kind: 'doc',
+                        ref: 'docs/order.md',
+                        locator: '取消规则',
+                        time: '',
+                        digest: '',
+                        excerpt: '已发货订单在签收前可以取消',
+                      },
+                    ],
+                  },
+                ],
+              }),
+            ),
           ),
       },
       load: loadLibrary,

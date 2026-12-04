@@ -9,12 +9,13 @@
  *   node scripts/ts/reliability-tests.ts scenarios
  */
 import { loadContract, registeredByGroup, runVitestFiles } from './reliability-lib.ts'
-
-const GROUPS = ['properties', 'state-machine', 'scenarios', 'stability'] as const
+const GROUPS = ['properties', 'state-machine', 'scenarios', 'stability'] satisfies readonly string[]
 type Group = (typeof GROUPS)[number]
 
-const group = process.argv[2] as Group | undefined
-if (!group || !GROUPS.includes(group)) {
+const isGroup = (value: string): value is Group => GROUPS.includes(value)
+
+const group = process.argv[2]
+if (group === undefined || group === '' || !isGroup(group)) {
   console.error(`用法：node scripts/ts/reliability-tests.ts <${GROUPS.join('|')}>`)
   process.exit(2)
 }
@@ -32,10 +33,11 @@ const runs = Math.max(
     ? Number(process.env['FORGELOOP_PROPERTY_RUNS'])
     : 200,
 )
+const configuredSeed = process.env['FORGELOOP_PROPERTY_SEED']
 const seed =
   group === 'properties'
-    ? process.env['FORGELOOP_PROPERTY_SEED'] && process.env['FORGELOOP_PROPERTY_SEED'] !== ''
-      ? process.env['FORGELOOP_PROPERTY_SEED']
+    ? configuredSeed !== undefined && configuredSeed !== ''
+      ? configuredSeed
       : String(contract.stability.seed)
     : undefined
 
@@ -51,7 +53,7 @@ console.log(
   `[reliability-tests] ${group}: ${outcome.status}，文件 ${outcome.counts.files}，` +
     `用例 ${outcome.counts.passed}/${outcome.counts.total} 通过，失败 ${outcome.counts.failed}，` +
     `跳过 ${outcome.counts.skipped}，耗时 ${(outcome.durationMs / 1000).toFixed(1)}s` +
-    `${seed === undefined ? '' : `（seed ${seed}）`}`,
+    (seed === undefined ? '' : `（seed ${seed}）`),
 )
 if (outcome.status !== 'PASS') {
   console.error(outcome.detail || '（无更多细节）')

@@ -16,6 +16,8 @@ import type { VerificationControlSpec } from '../src/domain/verification-control
 import { sha256OfText } from '../src/domain/delivery.js'
 import type { SelfVerificationReport } from '../src/domain/self-verification.js'
 import { parseRequirementVerificationPlan } from '../src/domain/verification.js'
+import { resolveConfig } from '../src/config.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 连续推进的验证门禁：同版测试材料、对照有效性、会话身份与符号链接越界。
@@ -64,7 +66,7 @@ function harness(
   const dir = options.workspace ?? project()
   const registry = new VerificationCheckRegistry({
     ctx: {},
-    config: { autonomy: { commitCheckCommand: [] }, logging: { level: 'info' } } as never,
+    config: resolveConfig({}, dir),
     formalTest:
       options.formalTest ??
       (async (request) => {
@@ -144,15 +146,16 @@ describe('verification material freeze', () => {
       reqId,
       handle: initial,
     } = harness({
-      formalTest: async (request) => ({
-        exitCode: null,
-        timedOut: false,
-        aborted: false,
-        logPath: request.logPath,
-        logSha256: sha256OfText('marker-missing'),
-        durationMs: 1,
-        output: 'marker-missing',
-      }),
+      formalTest: (request) =>
+        asyncResult(() => ({
+          exitCode: null,
+          timedOut: false,
+          aborted: false,
+          logPath: request.logPath,
+          logSha256: sha256OfText('marker-missing'),
+          durationMs: 1,
+          output: 'marker-missing',
+        })),
     })
     initial.release()
     mkdirSync(join(dir, 'verification/controls'), { recursive: true })
@@ -196,22 +199,23 @@ describe('verification tool identity and path confinement', () => {
     handle.release()
   })
 
-  it('rejects material writes that escape through a symlink', async () => {
-    const { dir, registry, reqId, handle } = harness()
-    const outside = mkdtempSync(join(tmpdir(), 'forgeloop-outside-'))
-    symlinkSync(outside, join(dir, 'verification/link'))
-    const outcome = registry.writeMaterial(
-      reqId,
-      { path: 'verification/link/escape.js', content: 'x' },
-      { sessionId: 'session-verify' },
-    )
-    expect(outcome.ok).toBe(false)
-    expect(outcome.text).toContain('符号链接')
-    expect(existsSync(join(outside, 'escape.js'))).toBe(false)
-    expect(lstatSync(join(dir, 'verification/link')).isSymbolicLink()).toBe(true)
-    handle.release()
-    rmSync(outside, { recursive: true, force: true })
-  })
+  it('rejects material writes that escape through a symlink', () =>
+    asyncResult(() => {
+      const { dir, registry, reqId, handle } = harness()
+      const outside = mkdtempSync(join(tmpdir(), 'forgeloop-outside-'))
+      symlinkSync(outside, join(dir, 'verification/link'))
+      const outcome = registry.writeMaterial(
+        reqId,
+        { path: 'verification/link/escape.js', content: 'x' },
+        { sessionId: 'session-verify' },
+      )
+      expect(outcome.ok).toBe(false)
+      expect(outcome.text).toContain('符号链接')
+      expect(existsSync(join(outside, 'escape.js'))).toBe(false)
+      expect(lstatSync(join(dir, 'verification/link')).isSymbolicLink()).toBe(true)
+      handle.release()
+      rmSync(outside, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+    }))
 })
 
 describe('self-verification diff gate', () => {

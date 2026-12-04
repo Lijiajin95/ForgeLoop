@@ -40,7 +40,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function submitRequirement(
@@ -398,12 +398,12 @@ function seedDeliverable(
     builtAt: '2026-11-01T01:20:00.000Z',
     evidenceDir: '/tmp/build-evidence',
   })
-  if (options.withVerification) {
+  if (options.withVerification === true) {
     repository.recordVerification(
       verificationRecord({ requirementId: ACCEPT_REQ, candidateSha256: identity }),
     )
   }
-  if (options.withReview) {
+  if (options.withReview === true) {
     repository.recordBusinessReview({
       requirementId: ACCEPT_REQ,
       planVersion: 1,

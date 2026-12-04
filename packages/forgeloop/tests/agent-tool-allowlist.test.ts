@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { restrictToolNames } from '../src/runtime/agent-runner.js'
 
-function tools(names: string[]) {
-  return { schemas: () => names.map((name) => ({ name })) } as never
+interface ToolSchemas {
+  schemas(): Array<{ name?: string }>
+}
+
+function tools(names: string[]): ToolSchemas {
+  return { schemas: () => names.map((name) => ({ name })) }
 }
 
 describe('tool allowlist enforcement', () => {
@@ -16,7 +20,9 @@ describe('tool allowlist enforcement', () => {
   })
 
   it('refuses to run when the host cannot restrict tools', () => {
-    expect(() => restrictToolNames({}, tools(['a']), ['a'])).toThrow('宿主未提供工具限制服务')
+    expect(() => {
+      restrictToolNames({}, tools(['a']), ['a'])
+    }).toThrow('宿主未提供工具限制服务')
   })
 
   it('denies everything when no allowlist is given', () => {

@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { tmpdir, type CpuInfo } from 'node:os'
 import { resolveConfig, type ForgeLoopConfig, type RawConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { collectMonitorSnapshot } from '../src/runtime/monitor.js'
 import { OPS_CLOSED } from '../src/domain/ops.js'
+import { asyncResult } from './support/runtime.js'
 
 /**
  * 监控采集器的封闭测试：主机、进程、延迟、告警与检查全部用固定输入驱动，
@@ -14,29 +15,56 @@ import { OPS_CLOSED } from '../src/domain/ops.js'
  * 并让 monitor.ts 的异常分支在变异测试里可被杀伤。
  */
 
-const control = vi.hoisted(() => ({
-  cpuSamples: [] as Array<Array<{ times: Record<string, number> }>>,
+interface MonitorControl {
+  cpuSamples: CpuInfo[][]
+  cpuCalls: number
+  totalMem: number
+  freeMem: number
+  load: number[]
+  uptime: number
+  psTable: string
+  psError: Error | null
+  execThrows: boolean
+  execCalls: number
+}
+
+const control = vi.hoisted((): MonitorControl => ({
+  cpuSamples: [],
   cpuCalls: 0,
   totalMem: 0,
   freeMem: 0,
-  load: [0, 0, 0] as number[],
+  load: [0, 0, 0],
   uptime: 0,
   psTable: '',
-  psError: null as Error | null,
+  psError: null,
   execThrows: false,
   execCalls: 0,
 }))
+
+function cpuSample(idle: number, user: number): CpuInfo {
+  return {
+    model: 'test',
+    speed: 1000,
+    times: { user, nice: 0, sys: 0, idle, irq: 0 },
+  }
+}
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
   return {
     ...actual,
     cpus: () => {
-      const sample = control.cpuSamples[Math.min(control.cpuCalls, control.cpuSamples.length - 1)]
+      const sample = control.cpuSamples[
+        Math.min(control.cpuCalls, control.cpuSamples.length - 1)
+      ] ?? [
+        {
+          model: 'test',
+          speed: 1000,
+          times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 },
+        },
+      ]
       control.cpuCalls += 1
-      return (sample ?? [{ times: { idle: 0, user: 0 } }]) as unknown as ReturnType<
-        typeof actual.cpus
-      >
+      return sample
     },
     totalmem: () => control.totalMem,
     freemem: () => control.freeMem,
@@ -89,8 +117,8 @@ function collectorConfig(
 
 function resetHost(): void {
   control.cpuSamples = [
-    [{ times: { idle: 1000, user: 500 } }, { times: { idle: 500, user: 1000 } }],
-    [{ times: { idle: 1100, user: 800 } }, { times: { idle: 500, user: 1000 } }],
+    [cpuSample(1000, 500), cpuSample(500, 1000)],
+    [cpuSample(1100, 800), cpuSample(500, 1000)],
   ]
   control.cpuCalls = 0
   control.totalMem = 1000
@@ -103,15 +131,17 @@ function resetHost(): void {
   control.execCalls = 0
 }
 
-async function snapshot(
+function snapshot(
   config: ForgeLoopConfig,
   input: { signal?: AbortSignal } = {},
 ): Promise<Awaited<ReturnType<typeof collectMonitorSnapshot>>> {
-  return collectMonitorSnapshot({
-    config,
-    repo: repository,
-    now: clock,
-    ...(input.signal ? { signal: input.signal } : {}),
+  return asyncResult(() => {
+    return collectMonitorSnapshot({
+      config,
+      repo: repository,
+      now: clock,
+      ...(input.signal ? { signal: input.signal } : {}),
+    })
   })
 }
 
@@ -123,7 +153,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
   vi.unstubAllGlobals()
 })
 
@@ -144,22 +174,19 @@ describe('host facts', () => {
   })
 
   it('falls back to cumulative CPU when the sample window does not advance', async () => {
-    const sameSample = [{ times: { idle: 1000, user: 3000 } }]
+    const sameSample = [cpuSample(1000, 3000)]
     control.cpuSamples = [sameSample, sameSample]
     const cumulative = await snapshot(collectorConfig({}))
     expect(cumulative.host.cpuPercent).toBe(75)
 
     control.cpuCalls = 0
-    control.cpuSamples = [[{ times: { idle: 0, user: 0 } }], [{ times: { idle: 0, user: 0 } }]]
+    control.cpuSamples = [[cpuSample(0, 0)], [cpuSample(0, 0)]]
     const idle = await snapshot(collectorConfig({}))
     expect(idle.host.cpuPercent).toBe(0)
   })
 
   it('clamps a negative busy ratio to zero and rounds memory for an empty host', async () => {
-    control.cpuSamples = [
-      [{ times: { idle: 100, user: 100 } }],
-      [{ times: { idle: 400, user: 0 } }],
-    ]
+    control.cpuSamples = [[cpuSample(100, 100)], [cpuSample(400, 0)]]
     const clamped = await snapshot(collectorConfig({}))
     expect(clamped.host.cpuPercent).toBe(0)
 
@@ -283,7 +310,7 @@ describe('process facts', () => {
 
 describe('latency probes', () => {
   it('records status and cancels the response body', async () => {
-    vi.stubGlobal('fetch', async () => new Response('ok', { status: 200 }))
+    vi.stubGlobal('fetch', () => asyncResult(() => new Response('ok', { status: 200 })))
     const config = collectorConfig({
       latency: [
         { id: 'health', resourceId: 'web', url: 'http://example.test/health', timeoutSeconds: 2 },
@@ -303,7 +330,7 @@ describe('latency probes', () => {
   })
 
   it('accepts a probe response without a body', async () => {
-    vi.stubGlobal('fetch', async () => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', () => asyncResult(() => new Response(null, { status: 204 })))
     const result = await snapshot(
       collectorConfig({
         latency: [
@@ -316,7 +343,7 @@ describe('latency probes', () => {
   })
 
   it('keeps a non-2xx probe as ok=false without inventing an error message', async () => {
-    vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }))
+    vi.stubGlobal('fetch', () => asyncResult(() => new Response('down', { status: 503 })))
     const result = await snapshot(
       collectorConfig({
         latency: [
@@ -329,9 +356,11 @@ describe('latency probes', () => {
   })
 
   it('records a thrown probe as a bounded error', async () => {
-    vi.stubGlobal('fetch', async () => {
-      throw new Error('  boom \n now ')
-    })
+    vi.stubGlobal('fetch', () =>
+      asyncResult(() => {
+        throw new Error('  boom \n now ')
+      }),
+    )
     const result = await snapshot(
       collectorConfig({
         latency: [
@@ -344,14 +373,16 @@ describe('latency probes', () => {
   })
 
   it('ignores a body that cannot be cancelled', async () => {
-    vi.stubGlobal('fetch', async () => {
-      const body = new ReadableStream<Uint8Array>({
-        cancel() {
-          throw new Error('cancel failed')
-        },
-      })
-      return new Response(body, { status: 200 })
-    })
+    vi.stubGlobal('fetch', () =>
+      asyncResult(() => {
+        const body = new ReadableStream<Uint8Array>({
+          cancel() {
+            throw new Error('cancel failed')
+          },
+        })
+        return new Response(body, { status: 200 })
+      }),
+    )
     const result = await snapshot(
       collectorConfig({
         latency: [
@@ -369,14 +400,14 @@ describe('log facts', () => {
     mkdirSync(join(dir, 'logs'), { recursive: true })
     writeFileSync(
       join(dir, 'logs', 'app.log'),
-      ['INFO start', 'ERROR bad', '', 'ERROR worse', `${'x'.repeat(600)}`].join('\n'),
+      ['INFO start', 'ERROR bad', '', 'ERROR worse', 'x'.repeat(600)].join('\n'),
     )
     const config = collectorConfig({
       logLines: 2,
       logs: [{ id: 'app', resourceId: 'web', path: 'logs/app.log', errorPattern: 'ERROR' }],
     })
     const result = await snapshot(config)
-    const log = result.logs[0]
+    const log = result.logs.at(0)
     expect(log?.path).toBe(join(dir, 'logs', 'app.log'))
     expect(log?.lines).toBe(2)
     expect(log?.matches).toBe(2)
@@ -393,7 +424,7 @@ describe('log facts', () => {
         logs: [{ id: 'app', resourceId: 'web', path: 'big.log', errorPattern: 'ERROR' }],
       }),
     )
-    const log = result.logs[0]
+    const log = result.logs.at(0)
     expect(log?.samples[0]).toHaveLength(501)
     expect(log?.samples[0]?.endsWith('…')).toBe(true)
     expect(log?.tail[0]).toHaveLength(501)
@@ -699,7 +730,7 @@ describe('check and event facts', () => {
 describe('snapshot composition', () => {
   it('returns the bounded cancelled snapshot when the host already aborted', async () => {
     const result = await snapshot(collectorConfig({}), { signal: AbortSignal.abort() })
-    const provider = result.providers[0]
+    const provider = result.providers.at(0)
     expect(provider?.id).toBe('builtin')
     expect(provider?.kind).toBe('builtin')
     expect(provider?.version).toBeTypeOf('string')

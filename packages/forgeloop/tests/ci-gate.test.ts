@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { evaluateCiChecks } from '../src/domain/ci-status.js'
 import { createCiGate } from '../src/runtime/ci-gate.js'
+import { asyncResult } from './support/runtime.js'
 
 describe('CI check evaluation', () => {
   it('passes only when every required check completed successfully', () => {
@@ -62,10 +63,11 @@ describe('CI gate', () => {
       },
       readChecks,
       now: () => clock,
-      sleep: async (ms) => {
-        sleeps.push(ms)
-        clock += ms
-      },
+      sleep: (ms) =>
+        asyncResult(() => {
+          sleeps.push(ms)
+          clock += ms
+        }),
     })
     return { gate, sleeps }
   }
@@ -75,21 +77,23 @@ describe('CI gate', () => {
       [{ name: 'quality', status: 'in_progress', conclusion: null }],
       [{ name: 'quality', status: 'completed', conclusion: 'success' }],
     ]
-    const { gate, sleeps } = gateWith(async () => queue.shift() ?? [])
+    const { gate, sleeps } = gateWith(() => asyncResult(() => queue.shift() ?? []))
     await expect(gate.wait({ sha: 'a'.repeat(40) })).resolves.toMatchObject({ ok: true })
     expect(sleeps).toEqual([5000])
   })
 
   it('fails fast on a completed failure and times out while pending', async () => {
-    const failing = gateWith(async () => [
-      { name: 'quality', status: 'completed', conclusion: 'failure' },
-    ])
+    const failing = gateWith(() =>
+      asyncResult(() => [{ name: 'quality', status: 'completed', conclusion: 'failure' }]),
+    )
     await expect(failing.gate.wait({ sha: 'b'.repeat(40) })).resolves.toMatchObject({
       ok: false,
       state: 'fail',
     })
 
-    const stuck = gateWith(async () => [{ name: 'quality', status: 'queued', conclusion: null }])
+    const stuck = gateWith(() =>
+      asyncResult(() => [{ name: 'quality', status: 'queued', conclusion: null }]),
+    )
     await expect(stuck.gate.wait({ sha: 'c'.repeat(40) })).resolves.toMatchObject({
       ok: false,
       state: 'pending',
@@ -98,9 +102,11 @@ describe('CI gate', () => {
   })
 
   it('reports unavailable when the provider cannot be read', async () => {
-    const { gate } = gateWith(async () => {
-      throw new Error('gh: command not found')
-    })
+    const { gate } = gateWith(() =>
+      asyncResult(() => {
+        throw new Error('gh: command not found')
+      }),
+    )
     await expect(gate.wait({ sha: 'd'.repeat(40) })).resolves.toMatchObject({
       ok: false,
       state: 'unavailable',

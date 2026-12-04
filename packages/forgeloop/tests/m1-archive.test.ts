@@ -60,7 +60,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('run evidence archive', () => {
@@ -84,7 +84,7 @@ describe('run evidence archive', () => {
     expect(index).toContain('"failures": []')
 
     // 源现场被清理后，归档快照仍能独立打开并读到原始记录。
-    rmSync(sourceRoot, { recursive: true, force: true })
+    rmSync(sourceRoot, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     const snapshot = Database.open(join(targetDir, 'records.sqlite'), { readOnly: true })
     try {
       const requirement = new Repository(snapshot).getRequirement('req-archived')

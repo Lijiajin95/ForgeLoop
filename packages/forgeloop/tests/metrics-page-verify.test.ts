@@ -6,6 +6,7 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { ReliabilityDashboard } from '../src/runtime/reliability.js'
 import type { ReliabilitySamplePayload } from '../src/domain/reliability.js'
+import { asyncResult } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 const NOW = new Date('2026-11-26T10:00:00.000Z')
@@ -106,7 +107,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 function dashboard(): ReliabilityDashboard {
@@ -115,7 +116,7 @@ function dashboard(): ReliabilityDashboard {
     project: PROJECT,
     projectPath: dir,
     now: () => NOW,
-    currentHead: async () => 'bbb222',
+    currentHead: () => asyncResult(() => 'bbb222'),
   })
 }
 

@@ -19,6 +19,7 @@ import {
   structuredReviewOf,
   withPromptRequirementSource,
 } from './spec-fixture.js'
+import { asyncResult, requireValue, stringFieldOf } from './support/runtime.js'
 
 /**
  * 需求级门禁：把需求队列、自动准入、验证判定与问题单回流放在同一条真实运行链路里，
@@ -36,16 +37,18 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
 
-async function makeProject(): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-requirement-gate-'))
-  await git(dir, ['init', '-q'])
-  await git(dir, ['config', 'user.email', 'test@example.com'])
-  await git(dir, ['config', 'user.name', 'Test'])
-  writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
-  writeFileSync(join(dir, 'README.md'), 'fixture\n')
-  await git(dir, ['add', '-A'])
-  await git(dir, ['commit', '-qm', 'base'])
-  return dir
+function makeProject(): Promise<string> {
+  return asyncResult(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-requirement-gate-'))
+    git(dir, ['init', '-q'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test'])
+    writeFileSync(join(dir, '.gitignore'), '.forgeloop/\n')
+    writeFileSync(join(dir, 'README.md'), 'fixture\n')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-qm', 'base'])
+    return dir
+  })
 }
 
 function result(request: { role: string; transcriptPath: string }, text: string): AgentRunResult {
@@ -127,69 +130,112 @@ function verificationPlan(fail: boolean): string {
  */
 function gateRunner(options: { failVerifications: number }): AgentLike {
   const failUntil = options.failVerifications
-  let executions = 0
+  const state: GateState = { executions: 0 }
   const session = (request: AgentOpenRequest) => ({
     sessionId: `session-gate-${request.role}`,
     async send(turn: { prompt: string; transcriptPath: string }): Promise<AgentRunResult> {
-      const reply = (text: string): AgentRunResult => ({
-        status: 'completed',
-        text,
-        sessionId: `session-gate-${request.role}`,
-        reason: '',
-        transcriptPath: turn.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      })
-      if (request.role === 'verify' && turn.prompt.includes('现在只依据需求说明')) {
-        return reply(verificationPlan(executions < failUntil))
-      }
-      if (request.role === 'verify' && turn.prompt.includes('你必须使用工具')) {
-        const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
-        const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) => match[1]!.trim())
-        for (const label of labels) {
-          const outcome = await runtime.runVerificationCheck(reqId, label)
-          if (!outcome.ok) throw new Error(outcome.text)
-          executions += 1
-        }
-        await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
-        return reply(JSON.stringify({ executed: labels, summary: 'executed' }))
-      }
-      if (request.role === 'dev' && turn.prompt.includes('技术方案与研发任务拆解')) {
-        return reply(PLAN)
-      }
-      if (request.role === 'dev' && turn.prompt.includes('当前任务：')) {
-        const taskId = /当前任务：(.+)/.exec(turn.prompt)?.[1]?.trim() ?? 'a'
-        mkdirSync(join(request.cwd, 'docs'), { recursive: true })
-        writeFileSync(join(request.cwd, `docs/${taskId}.md`), `content ${Date.now()}\n`)
-        return reply('done')
-      }
-      if (request.role === 'dev' && turn.prompt.includes('发现缺陷')) {
-        // 验证次数没有达到目标前，修复回合只产生“仍在失败”的候选；达到后才真正修好。
-        const content =
-          executions >= failUntil ? `fixed ${Date.now()}\n` : `repair ${executions} ${Date.now()}\n`
-        writeFileSync(join(request.cwd, 'docs/a.md'), content)
-        return reply('fixed')
-      }
-      if (request.role === 'verify' && turn.prompt.includes('业务验收')) {
-        return reply(BUSINESS_REVIEW)
-      }
+      if (request.role === 'verify') return await verificationTurn(request, turn, state, failUntil)
+      if (request.role === 'dev') return devTurn(request, turn, state, failUntil)
       throw new Error(`unexpected role ${request.role}`)
     },
-    async close() {},
+    close() {
+      return asyncResult(() => {})
+    },
   })
   return {
-    async run(request: AgentRunRequest) {
-      if (request.role === 'product')
-        return result(request, withPromptRequirementSource(request.prompt, ANALYSIS))
-      if (request.role === 'dev' && request.prompt.includes('技术方案与研发任务拆解')) {
-        return result(request, PLAN)
-      }
-      throw new Error(`unexpected single-turn role ${request.role}`)
+    run(request: AgentRunRequest) {
+      return asyncResult(() => {
+        if (request.role === 'product')
+          return result(request, withPromptRequirementSource(request.prompt, ANALYSIS))
+        if (request.role === 'dev' && request.prompt.includes('技术方案与研发任务拆解')) {
+          return result(request, PLAN)
+        }
+        throw new Error(`unexpected single-turn role ${request.role}`)
+      })
     },
-    async open(request: AgentOpenRequest) {
-      return session(request)
+    open(request: AgentOpenRequest) {
+      return asyncResult(() => {
+        return session(request)
+      })
     },
   }
+}
+
+interface GateState {
+  executions: number
+}
+
+function reply(
+  request: AgentOpenRequest,
+  turn: { transcriptPath: string },
+  text: string,
+): AgentRunResult {
+  return {
+    status: 'completed',
+    text,
+    sessionId: `session-gate-${request.role}`,
+    reason: '',
+    transcriptPath: turn.transcriptPath,
+    durationMs: 1,
+    toolCalls: [],
+  }
+}
+
+async function verificationTurn(
+  request: AgentOpenRequest,
+  turn: { prompt: string; transcriptPath: string },
+  state: GateState,
+  failUntil: number,
+): Promise<AgentRunResult> {
+  if (turn.prompt.includes('现在只依据需求说明')) {
+    return reply(request, turn, verificationPlan(state.executions < failUntil))
+  }
+  if (turn.prompt.includes('你必须使用工具')) {
+    return await runVerificationChecks(request, turn, state)
+  }
+  if (turn.prompt.includes('业务验收')) return reply(request, turn, BUSINESS_REVIEW)
+  throw new Error(`unexpected role ${request.role}`)
+}
+
+async function runVerificationChecks(
+  request: AgentOpenRequest,
+  turn: { prompt: string; transcriptPath: string },
+  state: GateState,
+): Promise<AgentRunResult> {
+  const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
+  const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) =>
+    requireValue(match[1]).trim(),
+  )
+  for (const label of labels) {
+    const outcome = await runtime.runVerificationCheck(reqId, label)
+    if (!outcome.ok) throw new Error(outcome.text)
+    state.executions += 1
+  }
+  await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
+  return reply(request, turn, JSON.stringify({ executed: labels, summary: 'executed' }))
+}
+
+function devTurn(
+  request: AgentOpenRequest,
+  turn: { prompt: string; transcriptPath: string },
+  state: GateState,
+  failUntil: number,
+): AgentRunResult {
+  if (turn.prompt.includes('技术方案与研发任务拆解')) return reply(request, turn, PLAN)
+  if (turn.prompt.includes('当前任务：')) {
+    const taskId = /当前任务：(.+)/.exec(turn.prompt)?.[1]?.trim() ?? 'a'
+    mkdirSync(join(request.cwd, 'docs'), { recursive: true })
+    writeFileSync(join(request.cwd, `docs/${taskId}.md`), `content ${Date.now()}\n`)
+    return reply(request, turn, 'done')
+  }
+  if (!turn.prompt.includes('发现缺陷')) throw new Error(`unexpected role ${request.role}`)
+  // 验证次数没有达到目标前，修复回合只产生“仍在失败”的候选；达到后才真正修好。
+  const content =
+    state.executions >= failUntil
+      ? `fixed ${Date.now()}\n`
+      : `repair ${state.executions} ${Date.now()}\n`
+  writeFileSync(join(request.cwd, 'docs/a.md'), content)
+  return reply(request, turn, 'fixed')
 }
 
 function makeRuntime(runner: AgentLike): ForgeLoopRuntime {
@@ -221,11 +267,11 @@ function makeRuntime(runner: AgentLike): ForgeLoopRuntime {
 async function runNext(reqId: string, action: 'analyze' | 'advance') {
   const claimed = runtime.repo.claimNextRequest('gate-owner', new Date().toISOString())
   expect(claimed).not.toBeNull()
-  expect(claimed!.reqId).toBe(reqId)
-  expect(claimed!.action).toBe(action)
-  const outcome = await runtime.executeRequest(claimed!, new AbortController().signal)
+  expect(requireValue(claimed).reqId).toBe(reqId)
+  expect(requireValue(claimed).action).toBe(action)
+  const outcome = await runtime.executeRequest(requireValue(claimed), new AbortController().signal)
   runtime.repo.resolveRequest(
-    claimed!.requestId,
+    requireValue(claimed).requestId,
     outcome.state,
     outcome.detail,
     new Date().toISOString(),
@@ -240,7 +286,26 @@ function submit(text: string, session: string): string {
     source: `dsh-session:${session}:msg-1`,
   })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
+}
+
+function expectIssuesBoundTo(reqId: string): void {
+  for (const issue of runtime.issues.issuesFor(reqId)) {
+    expect(issue.requirementId).toBe(reqId)
+    expect(issue.evidence.environment.verificationReportPath).not.toBe('')
+    expect(issue.evidence.commands.length).toBeGreaterThan(0)
+  }
+}
+
+function expectNoHumanApproval(reqIds: readonly string[]): void {
+  for (const reqId of reqIds) {
+    expect(runtime.repo.planApproval(reqId, 1)).toBeNull()
+    expect(
+      runtime.repo
+        .requestsFor(reqId)
+        .every((request) => request.action === 'analyze' || request.action === 'advance'),
+    ).toBe(true)
+  }
 }
 
 beforeEach(async () => {
@@ -250,7 +315,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(project, { recursive: true, force: true })
+  rmSync(project, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('requirement pipeline gate', () => {
@@ -307,22 +372,11 @@ describe('requirement pipeline gate', () => {
     expect(verifications).toHaveLength(1)
     expect(verifications[0]?.verdict).toBe('pass')
     expect(runtime.repo.verificationsFor(first)).toHaveLength(4)
-    for (const issue of runtime.issues.issuesFor(first)) {
-      expect(issue.requirementId).toBe(first)
-      expect(issue.evidence.environment.verificationReportPath).not.toBe('')
-      expect(issue.evidence.commands.length).toBeGreaterThan(0)
-    }
+    expectIssuesBoundTo(first)
     expect(runtime.intakeQueuedRequirement()).toBeNull()
     expect(runtime.requirementQueue.inFlight()).toBeNull()
 
     // 整条链路没有任何人工批准请求；每个需求只经过分析和推进。
-    for (const reqId of [first, second]) {
-      expect(runtime.repo.planApproval(reqId, 1)).toBeNull()
-      expect(
-        runtime.repo
-          .requestsFor(reqId)
-          .every((request) => request.action === 'analyze' || request.action === 'advance'),
-      ).toBe(true)
-    }
+    expectNoHumanApproval([first, second])
   }, 120_000)
 })

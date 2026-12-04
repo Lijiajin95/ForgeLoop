@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import type { FailureRound } from '../src/domain/counting.js'
+import { isRecord, stringFieldOf } from './support/runtime.js'
 
 interface GrantQuotaView {
   readonly grants: number
   readonly used: number
-  readonly remaining: number
+  readonly remaining: number | null
 }
 
 interface StatusView {
@@ -41,13 +42,27 @@ function makeRuntime(): ForgeLoopRuntime {
 function submitRequirement(): string {
   const submitted = runtime.submit({ text: '失败轮次可见性', by: 'owner', source: 'test' })
   expect(submitted.ok, submitted.message).toBe(true)
-  return (submitted.data as { reqId: string }).reqId
+  return stringFieldOf(submitted.data, 'reqId')
 }
 
 function statusView(reqId: string): StatusView {
   const result = runtime.status(reqId)
   expect(result.ok, result.message).toBe(true)
-  return result.data as StatusView
+  if (!isStatusView(result.data)) throw new Error('状态详情不是状态视图')
+  return result.data
+}
+
+function isStatusView(value: unknown): value is StatusView {
+  if (!isRecord(value)) return false
+  const quota = value['grantQuota']
+  const details = value['failureRoundDetails']
+  if (!isRecord(quota) || !Array.isArray(details)) return false
+  const remaining = quota['remaining']
+  return (
+    typeof quota['grants'] === 'number' &&
+    typeof quota['used'] === 'number' &&
+    (remaining === null || typeof remaining === 'number')
+  )
 }
 
 function failureRound(roundId: string, occurredAt: string): FailureRound {
@@ -66,7 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtime.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('requirement status view failure visibility', () => {

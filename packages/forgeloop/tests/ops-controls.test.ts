@@ -29,6 +29,7 @@ import {
   OPS_RECOVERED,
   OPS_UNRESOLVED,
 } from '../src/domain/ops.js'
+import { asyncResult } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
 let dir = ''
@@ -58,12 +59,14 @@ function runnerOf(
   const prompts: string[] = []
   return {
     prompts,
-    async run(request) {
-      prompts.push(request.prompt)
-      const produced = handler(request)
-      return typeof produced === 'string'
-        ? result(request, produced)
-        : { ...produced, transcriptPath: request.transcriptPath }
+    run(request) {
+      return asyncResult(() => {
+        prompts.push(request.prompt)
+        const produced = handler(request)
+        return typeof produced === 'string'
+          ? result(request, produced)
+          : { ...produced, transcriptPath: request.transcriptPath }
+      })
     },
   }
 }
@@ -191,14 +194,15 @@ function seedEvent(
     openedAt: at,
     updatedAt: at,
   })
-  if (input.diagnosisJson) {
-    repository.updateOpsEvent(eventId, { diagnosisJson: input.diagnosisJson })
+  const diagnosisJson = input.diagnosisJson
+  if (diagnosisJson !== undefined && diagnosisJson !== '') {
+    repository.updateOpsEvent(eventId, { diagnosisJson })
   }
   return eventId
 }
 
 function firstEvent(ops: OpsRuntime): OpsEventView {
-  const [event] = ops.list()
+  const event = ops.list().at(0)
   if (!event) throw new Error('expected an ops event')
   return event
 }
@@ -242,7 +246,7 @@ beforeEach(() => {
 
 afterEach(() => {
   repository.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
 describe('ops owner decisions', () => {

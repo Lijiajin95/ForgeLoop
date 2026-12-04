@@ -35,6 +35,7 @@ import {
   verificationChip,
   workbenchEn,
 } from '../src/client/parts/part-03'
+import { asyncResult } from './support/runtime.js'
 
 type TestTranslator = (key: string, params?: Readonly<Record<string, string | number>>) => string
 
@@ -87,17 +88,17 @@ function actionButton(node: unknown): VNode | undefined {
   )
 }
 
-function isHandler(value: unknown): value is (event?: unknown) => unknown {
+function isHandler(value: unknown): value is (event?: unknown) => void | Promise<void> {
   return typeof value === 'function'
 }
 
-function clickButton(button: VNode | undefined, event?: unknown): unknown {
+function clickButton(button: VNode | undefined, event?: unknown): void | Promise<void> {
   const onClick = button?.props['onClick']
   if (!isHandler(onClick)) throw new Error('缺少可点击的按钮')
   return onClick(event)
 }
 
-type EffectCallback = () => void | (() => void)
+type EffectCallback = () => undefined | (() => void)
 
 const queuedStates: unknown[] = []
 const renderedSetters: Array<(next: unknown) => void> = []
@@ -181,7 +182,8 @@ function installFetch(
   const state: FetchMock = { calls: 0 }
   const mock = vi.fn((_url: string, init?: FetchInit) => {
     state.calls += 1
-    const parsed: unknown = init?.body ? JSON.parse(init.body) : {}
+    const rawBody = init?.body
+    const parsed: unknown = rawBody !== undefined && rawBody !== '' ? JSON.parse(rawBody) : {}
     const body = isRecord(parsed) ? parsed : {}
     return handler(body, init)
   })
@@ -758,14 +760,15 @@ describe('part-03 plan node view', () => {
     runCleanups()
   })
 
-  it('polls the detail while the plan is approved', async () => {
-    resetRender()
-    queueStates({ status: 'approved' }, false, '')
-    const fetcher = installFetch(() => jsonResponse({ status: 'approved' }))
-    PlanNodeView({ t, sessionId: 'session-1', node: { data: { reqId: 'req-1' } } })
-    expect(fetcher.calls).toBe(1)
-    expect(cleanups.length).toBeGreaterThanOrEqual(2)
-  })
+  it('polls the detail while the plan is approved', () =>
+    asyncResult(() => {
+      resetRender()
+      queueStates({ status: 'approved' }, false, '')
+      const fetcher = installFetch(() => jsonResponse({ status: 'approved' }))
+      PlanNodeView({ t, sessionId: 'session-1', node: { data: { reqId: 'req-1' } } })
+      expect(fetcher.calls).toBe(1)
+      expect(cleanups.length).toBeGreaterThanOrEqual(2)
+    }))
 
   it('skips the detail load without a requirement id or session id', () => {
     resetRender()
@@ -1256,10 +1259,11 @@ describe('part-03 conversation question', () => {
   function readerFor(value: Error | DetailView): Reader {
     return {
       read: unavailableReaderMethod,
-      detail: async () => {
-        if (value instanceof Error) throw value
-        return value
-      },
+      detail: () =>
+        asyncResult(() => {
+          if (value instanceof Error) throw value
+          return value
+        }),
       execution: unavailableReaderMethod,
       task: unavailableReaderMethod,
       session: unavailableReaderMethod,
