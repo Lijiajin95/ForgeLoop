@@ -2,6 +2,7 @@ import { asRecord } from '../domain/json.js'
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
 import { documentDirectiveOf, documentIntakeResultOf } from '../domain/design-document.js'
+import { classifyDialogue, dialogueParts, type DialogueIntent } from '../domain/dialogue.js'
 import { designDocumentIntakeOf } from '../runtime/design-document-intake.js'
 import type { OperationResult } from '../runtime/operation-result.js'
 import type { RequirementAnalysis } from '../domain/requirement.js'
@@ -10,18 +11,51 @@ import {
   FORGELOOP_ANALYSIS_EVENT,
   FORGELOOP_ANSWER_EVENT,
   FORGELOOP_CLARIFICATION_EVENT,
+  FORGELOOP_DIALOGUE_EVENT,
   FORGELOOP_ERROR_EVENT,
   FORGELOOP_INTAKE_EVENT,
   analysisEventData,
   appendSessionEvent,
   type AnswerEventData,
   type ClarificationEventData,
+  type DialogueEventData,
   type ErrorEventData,
   type IntakeEventData,
   type SessionEventLogger,
 } from './events.js'
 
 type AnyRecord = Record<string, unknown>
+
+const STATUS_LABELS: Readonly<Record<string, string>> = {
+  draft: '草稿',
+  awaiting_clarification: '待澄清',
+  specified: '说明就绪',
+  analysis_failed: '分析失败',
+  admitted: '已准入',
+  plan_proposed: '任务包已提出',
+  approved: '需求已批准',
+  awaiting_dev_session: '等待研发会话',
+  executing: '研发中',
+  verifying: '验证中',
+  blocked: '已阻塞',
+  stopped: '已停止',
+  failed: '失败',
+  accepted: '已验收',
+  cancelled: '已取消',
+  delivered: '已交付',
+}
+
+function statusLabelOf(status: string): string {
+  return STATUS_LABELS[status] ?? (status || '未知状态')
+}
+
+function handoverTextOf(intent: DialogueIntent, text: string): string {
+  if (intent.shape === 'handover') return text
+  return dialogueParts(text)
+    .filter((part) => part.kind === 'handover')
+    .map((part) => part.text)
+    .join('，')
+}
 
 export const FORGELOOP_PRESET_ID = 'forgeloop'
 export const FORGELOOP_PRESET_NAME = 'ForgeLoop 业务会话'
@@ -250,6 +284,22 @@ export class SessionIntake {
       await this.submitDocument({ ...target, path: document.path, text })
       return
     }
+    await this.classifyAndRoute({ ...target, text, pending, dedupeKey })
+  }
+
+  private async classifyAndRoute(input: {
+    session: SessionViewLike | undefined
+    sessionId: string
+    messageId: string
+    turn: number
+    signal?: AbortSignal | undefined
+    at: string
+    text: string
+    dedupeKey: string
+    pending: Awaited<ReturnType<ForgeLoopRuntime['pendingClarifications']>>
+  }): Promise<void> {
+    const { session, text, pending, dedupeKey, at } = input
+    const intent = classifyDialogue(text)
     if (pending.length > 1) {
       this.appendError(session, `forgeloop:error:${dedupeKey}`, {
         reqId: '',
@@ -261,11 +311,43 @@ export class SessionIntake {
       return
     }
     const only = pending[0]
-    if (only) {
-      await this.answerToTarget({ ...target, text, reqId: only.reqId, pending: only })
+    if (only && intent.shape !== 'handover')
+      return this.answerOpenQuestion({ ...input, only, intent })
+    if (intent.write) {
+      await this.submitOne({ ...input, text: handoverTextOf(intent, text) })
       return
     }
-    await this.submitOne({ ...target, text })
+    this.appendDialogue(session, input, intent, text)
+  }
+
+  private async answerOpenQuestion(input: {
+    session: SessionViewLike | undefined
+    sessionId: string
+    messageId: string
+    turn: number
+    signal?: AbortSignal | undefined
+    at: string
+    text: string
+    only: { reqId: string; questionIds: readonly string[]; questions: readonly string[] }
+    intent: DialogueIntent
+  }): Promise<void> {
+    const statements = dialogueParts(input.text).filter((part) => part.kind === 'statement')
+    const answerText = statements.map((part) => part.text).join('，')
+    if (answerText) {
+      await this.answerToTarget({
+        session: input.session,
+        sessionId: input.sessionId,
+        messageId: input.messageId,
+        turn: input.turn,
+        signal: input.signal,
+        at: input.at,
+        text: answerText,
+        reqId: input.only.reqId,
+        pending: input.only,
+      })
+    }
+    const rest = dialogueParts(input.text).some((part) => part.kind !== 'statement')
+    if (rest || !answerText) this.appendDialogue(input.session, input, input.intent, input.text)
   }
 
   private async submitNewDirective(input: {
@@ -630,6 +712,92 @@ export class SessionIntake {
   ): void {
     const data = analysisEventData(reqId, analysis, at)
     appendSessionEvent(session, FORGELOOP_ANALYSIS_EVENT, data, this.log)
+  }
+
+  private appendDialogue(
+    session: SessionViewLike | undefined,
+    target: { sessionId: string; messageId: string; turn: number; at: string },
+    intent: DialogueIntent,
+    text: string,
+  ): void {
+    const data: DialogueEventData = {
+      eventId: `forgeloop:dialogue:${target.sessionId}:${target.messageId}`,
+      sessionId: target.sessionId,
+      messageId: target.messageId,
+      turn: target.turn,
+      shape: intent.shape === 'handover' ? 'statement' : intent.shape,
+      text,
+      answer: this.dialogueAnswer(target.sessionId, intent, text),
+      ...this.dialogueEvidence(target.sessionId),
+      at: target.at,
+    }
+    appendSessionEvent(session, FORGELOOP_DIALOGUE_EVENT, data, this.log)
+  }
+
+  private dialogueAnswer(sessionId: string, intent: DialogueIntent, text: string): string {
+    if (intent.shape === 'discussion') {
+      return '本轮按讨论处理，没有建立需求。需要正式交办时说“请把……改成……”或“按刚才确认的范围做”。'
+    }
+    if (intent.shape !== 'query') return intent.reason
+    const requirements = this.sessionRequirements(sessionId)
+    if (requirements.length === 0) {
+      return '本会话还没有需求记录；可以先用一句话交办需要改动的事。'
+    }
+    const viewed = this.viewedRequirement(requirements, text)
+    if (viewed === undefined)
+      return '本会话没有与这处查询对应的对象；请指明需求编号或说清要查的阶段。'
+    return [viewed.answer, viewed.meta].filter(Boolean).join(' · ')
+  }
+
+  private sessionRequirements(sessionId: string): readonly AnyRecord[] {
+    if (typeof this.runtime.sessionSummary !== 'function') return []
+    const summary = this.runtime.sessionSummary(sessionId)
+    const requirements = asRecord(summary)?.['requirements']
+    return Array.isArray(requirements)
+      ? requirements.filter((item): item is AnyRecord => asRecord(item) !== undefined)
+      : []
+  }
+
+  private viewedRequirement(
+    requirements: readonly AnyRecord[],
+    text: string,
+  ): { answer: string; meta: string; reqId: string; status: string; version: number } | undefined {
+    const match = /req-[A-Za-z0-9-]+/u.exec(text)
+    const explicit = match === null ? undefined : match[0]
+    const target =
+      explicit === undefined
+        ? requirements[0]
+        : requirements.find((item) => item['reqId'] === explicit)
+    if (target === undefined) return undefined
+    const reqId = typeof target['reqId'] === 'string' ? target['reqId'] : ''
+    const status = typeof target['status'] === 'string' ? target['status'] : ''
+    const version = typeof target['version'] === 'number' ? target['version'] : 0
+    const goal = typeof target['goal'] === 'string' ? target['goal'] : ''
+    const title = typeof target['title'] === 'string' ? target['title'] : reqId
+    return {
+      reqId,
+      status,
+      version,
+      answer: `「${title}」当前为 ${statusLabelOf(status)}`,
+      meta: [reqId, `v${version}`, goal].filter(Boolean).join(' · '),
+    }
+  }
+
+  private dialogueEvidence(sessionId: string): Pick<DialogueEventData, 'evidence'> {
+    const requirements = this.sessionRequirements(sessionId)
+    const first = requirements[0]
+    if (first === undefined) return {}
+    const reqId = typeof first['reqId'] === 'string' ? first['reqId'] : undefined
+    const status = typeof first['status'] === 'string' ? first['status'] : undefined
+    const version = typeof first['version'] === 'number' ? first['version'] : undefined
+    return {
+      evidence: {
+        ...(reqId === undefined ? {} : { reqId }),
+        ...(status === undefined ? {} : { status }),
+        ...(version === undefined ? {} : { version }),
+        recordedAt: this.now().toISOString(),
+      },
+    }
   }
 
   private appendError(

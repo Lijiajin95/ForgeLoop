@@ -6,6 +6,8 @@ export const FORGELOOP_CLARIFICATION_EVENT = 'plugin:forgeloop/clarification-req
 export const FORGELOOP_ANSWER_EVENT = 'plugin:forgeloop/clarification-answer'
 export const FORGELOOP_PLAN_EVENT = 'plugin:forgeloop/plan'
 export const FORGELOOP_ERROR_EVENT = 'plugin:forgeloop/error'
+/** 查询、讨论与非交办输入的对话回执；不建立需求，不进入模型历史。 */
+export const FORGELOOP_DIALOGUE_EVENT = 'plugin:forgeloop/dialogue'
 
 import { asRecord } from '../domain/json.js'
 import { inputKindOf } from '../domain/requirement.js'
@@ -148,6 +150,32 @@ export interface ErrorEventData {
   readonly message: string
   /** 失败阶段：受理、产品分析或评审，客户端据此显示不同标题。 */
   readonly kind?: 'intake' | 'analysis' | 'review'
+  readonly at: string
+}
+
+/**
+ * 对话回执：查询、讨论与普通陈述只读返回，不建立需求、不写业务状态。
+ * 查询结果携带可定位的对象身份与读取时间，缺失时明确说明。
+ */
+export interface DialogueEventData {
+  readonly eventId: string
+  readonly sessionId: string
+  readonly messageId: string
+  readonly turn: number
+  readonly shape: 'query' | 'discussion' | 'statement' | 'compound'
+  /** 用户原话，回执紧贴原消息。 */
+  readonly text: string
+  /** 面向用户的一行结果；查询先给结论。 */
+  readonly answer: string
+  /** 结果依据：对象、版本与读取时间。 */
+  readonly evidence?: {
+    readonly reqId?: string
+    readonly status?: string
+    readonly version?: number
+    readonly stage?: string
+    readonly recordedAt?: string
+    readonly missing?: readonly string[]
+  }
   readonly at: string
 }
 

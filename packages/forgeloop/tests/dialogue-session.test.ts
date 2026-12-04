@@ -1,0 +1,444 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
+import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
+import { SessionIntake, type PreStepDecision } from '../src/session/intake.js'
+import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
+
+function isRuntimeStub(value: unknown): value is ForgeLoopRuntime {
+  return typeof value === 'object' && value !== null
+}
+
+function runtimeStub(overrides: Record<string, unknown>): ForgeLoopRuntime {
+  if (!isRuntimeStub(overrides)) throw new Error('运行时桩必须是对象')
+  return overrides
+}
+
+function isConfigStub(value: unknown): value is ForgeLoopConfig {
+  return typeof value === 'object' && value !== null
+}
+
+function configStub(overrides: Record<string, unknown>): ForgeLoopConfig {
+  if (!isConfigStub(overrides)) throw new Error('配置桩必须是对象')
+  return overrides
+}
+import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { asyncResult, recordOf } from './support/runtime.js'
+
+const roots: string[] = []
+afterEach(() => {
+  for (const root of roots.splice(0))
+    rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+})
+
+function configFor(root: string) {
+  return resolveConfig(
+    {
+      project: 'testproj',
+      projectPath: root,
+      recordsRoot: join(root, '.forgeloop'),
+      autoAdvance: false,
+      agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
+    },
+    root,
+  )
+}
+
+const analysisText = structuredSpecOf({
+  goal: '看板支持按状态过滤',
+  scenarios: ['按状态筛选需求与任务'],
+  acceptance_criteria: ['筛选后只显示匹配项'],
+  clarifications: [],
+})
+
+function runtimeFor(root: string, prompt: string = analysisText) {
+  const runner: AgentLike = {
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      return asyncResult(() => ({
+        status: 'completed',
+        text: withPromptRequirementSource(request.prompt, prompt),
+        sessionId: 'session-requirement-agent',
+        reason: '',
+        transcriptPath: request.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+      }))
+    },
+  }
+  return new ForgeLoopRuntime({
+    ctx: {},
+    config: configFor(root),
+    runner,
+    now: () => new Date('2026-12-04T10:00:00.000Z'),
+  })
+}
+
+class FakeSession {
+  readonly id = 'session-forgeloop-1'
+  readonly header: Record<string, unknown>
+  readonly events: Array<{ type: string; data: Record<string, unknown> }> = []
+  readonly append = vi.fn((type: string, data: Record<string, unknown>) => {
+    this.events.push({ type, data })
+  })
+  constructor(header: Record<string, unknown> = { agentPreset: 'forgeloop' }) {
+    this.header = header
+  }
+}
+
+function human(id: string, text: string) {
+  return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
+}
+
+function enterNext() {
+  return vi.fn((): Promise<PreStepDecision> => asyncResult(() => ({ kind: 'enter', messages: [] })))
+}
+
+function makeIntake(root: string, prompt: string = analysisText) {
+  const runtime = runtimeFor(root, prompt)
+  const intake = new SessionIntake({ runtime, config: runtime.config })
+  return { runtime, intake }
+}
+
+async function say(input: {
+  intake: SessionIntake
+  session: FakeSession
+  text: string
+  turn: number
+  id?: string
+}) {
+  const { intake, session, text, turn } = input
+  const id = input.id ?? `m${turn}`
+  const next = enterNext()
+  const decision = await intake.handlePreStep(
+    { agent: { session }, messages: [human(id, text)], turn },
+    next,
+  )
+  return { decision, next }
+}
+
+describe('single dialogue entrance', () => {
+  it('answers a query without creating a requirement and still refuses normal chat', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    const { decision, next } = await say({
+      intake,
+      session,
+      text: '测试环境现在跑哪一版？',
+      turn: 1,
+    })
+
+    expect(decision).toEqual({ kind: 'reject' })
+    expect(next).not.toHaveBeenCalled()
+    expect(runtime.repo.listRequirements('testproj')).toEqual([])
+    expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/dialogue'])
+    const receipt = session.events[0]?.data ?? {}
+    expect(receipt['shape']).toBe('query')
+    expect(String(receipt['answer'])).toContain('没有')
+    runtime.close()
+  })
+
+  it('keeps a discussion in conversation and writes no requirement', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    const { decision } = await say({
+      intake,
+      session,
+      text: '支持多选会有什么影响，先给我方案',
+      turn: 1,
+    })
+
+    expect(decision).toEqual({ kind: 'reject' })
+    expect(runtime.repo.listRequirements('testproj')).toEqual([])
+    expect(session.events[0]?.data['shape']).toBe('discussion')
+    runtime.close()
+  })
+
+  it('admits an explicit handover as one requirement', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    const { decision } = await say({ intake, session, text: '给看板加状态过滤', turn: 1 })
+
+    expect(decision).toEqual({ kind: 'reject' })
+    const requirements = runtime.repo.listRequirements('testproj')
+    expect(requirements).toHaveLength(1)
+    expect(requirements[0]?.versions[0]?.text).toBe('给看板加状态过滤')
+    expect(session.events.map((event) => event.type)).toEqual([
+      'plugin:forgeloop/intake',
+      'plugin:forgeloop/analysis',
+    ])
+    runtime.close()
+  })
+
+  it('answers an open question from the shared input box instead of admitting a new requirement', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const clarification = structuredSpecOf({
+      goal: '订单保留期',
+      scenarios: ['历史订单查询'],
+      acceptance_criteria: ['保留期满后不可见'],
+      clarifications: ['历史订单保留多长时间？'],
+    })
+    const { runtime, intake } = makeIntake(root, clarification)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给订单页加保留期提示', turn: 1 })
+    expect(runtime.repo.listRequirements('testproj')[0]?.status).toBe('awaiting_clarification')
+
+    const { decision } = await say({ intake, session, text: '保留 30 天', turn: 2 })
+
+    expect(decision).toEqual({ kind: 'reject' })
+    const requirements = runtime.repo.listRequirements('testproj')
+    expect(requirements).toHaveLength(1)
+    expect(requirements[0]?.versions).toHaveLength(2)
+    runtime.close()
+  })
+
+  it('does not write a query part of a compound message into the open question', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const clarification = structuredSpecOf({
+      goal: '订单保留期',
+      scenarios: ['历史订单查询'],
+      acceptance_criteria: ['保留期满后不可见'],
+      clarifications: ['历史订单保留多长时间？'],
+    })
+    const { runtime, intake } = makeIntake(root, clarification)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给订单页加保留期提示', turn: 1 })
+    await say({ intake, session, text: '保留 30 天，另外测试环境跑哪版？', turn: 2 })
+
+    const requirement = runtime.repo.listRequirements('testproj')[0]
+    const saved = requirement?.versions.at(-1)?.text ?? ''
+    expect(saved).toContain('保留 30 天')
+    expect(saved).not.toContain('测试环境')
+    runtime.close()
+  })
+
+  it('answers a query about an unknown requirement by asking for the object', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给看板加状态过滤', turn: 1 })
+    await say({ intake, session, text: 'req-999999 现在是什么状态？', turn: 2 })
+
+    const receipt = session.events
+      .filter((event) => event.type === 'plugin:forgeloop/dialogue')
+      .at(-1)
+    expect(receipt?.data['shape']).toBe('query')
+    expect(String(receipt?.data['answer'])).toContain('没有与这处查询对应的对象')
+    runtime.close()
+  })
+
+  it('names the requirement when a query points at it by id', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给看板加状态过滤', turn: 1 })
+    const reqId = runtime.repo.listRequirements('testproj')[0]?.reqId ?? ''
+    await say({ intake, session, text: `${reqId} 现在是什么状态？`, turn: 2 })
+
+    const receipt = session.events
+      .filter((event) => event.type === 'plugin:forgeloop/dialogue')
+      .at(-1)
+    expect(String(receipt?.data['answer'])).toContain('当前为')
+    expect(receipt?.data['evidence']).toMatchObject({ reqId })
+    runtime.close()
+  })
+
+  it('reports a query without requirement records instead of guessing one', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '做到哪一步了', turn: 1 })
+
+    const receipt = session.events[0]?.data ?? {}
+    expect(String(receipt['answer'])).toContain('还没有需求记录')
+    expect(receipt['evidence']).toBeUndefined()
+    runtime.close()
+  })
+
+  it('keeps a handover requirement when the same message also asks a question', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '把导出失败修一下，顺带说下测试环境跑哪版？', turn: 1 })
+
+    const requirements = runtime.repo.listRequirements('testproj')
+    expect(requirements).toHaveLength(1)
+    expect(requirements[0]?.versions[0]?.text).toBe('把导出失败修一下')
+    runtime.close()
+  })
+
+  it('refuses to guess which requirement a statement answers when several are open', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const clarification = structuredSpecOf({
+      goal: '订单保留期',
+      scenarios: ['历史订单查询'],
+      acceptance_criteria: ['保留期满后不可见'],
+      clarifications: ['历史订单保留多长时间？'],
+    })
+    const { runtime, intake } = makeIntake(root, clarification)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给订单页加保留期提示', turn: 1, id: 'seed-a' })
+    await say({ intake, session, text: '给导出页加保留期提示', turn: 2, id: 'seed-b' })
+    expect(runtime.pendingClarifications('session-forgeloop-1')).toHaveLength(2)
+
+    const { decision } = await say({ intake, session, text: '保留 30 天', turn: 3 })
+
+    expect(decision).toEqual({ kind: 'reject' })
+    const last = session.events.at(-1)
+    expect(last?.type).toBe('plugin:forgeloop/error')
+    expect(String(last?.data['message'])).toContain('指定对象')
+    runtime.close()
+  })
+
+  it('omits evidence fields a truncated summary does not carry', async () => {
+    const intake = new SessionIntake({
+      runtime: runtimeStub({
+        pendingClarifications: () => [],
+        sessionSummary: () => ({ requirements: [{}, 'not-a-record'] }),
+      }),
+      config: configStub({ owner: 'owner' }),
+    })
+    const session = new FakeSession()
+
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('m-partial', '做到哪一步了')], turn: 1 },
+      enterNext(),
+    )
+
+    const receipt = session.events[0]?.data ?? {}
+    expect(receipt['answer']).toContain('当前为')
+    const evidence = recordOf(receipt['evidence'], '查询依据')
+    expect(typeof evidence['recordedAt']).toBe('string')
+    expect(evidence).not.toHaveProperty('reqId')
+  })
+
+  it('treats a runtime without a session summary as having no records', async () => {
+    const intake = new SessionIntake({
+      runtime: runtimeStub({ pendingClarifications: () => [] }),
+      config: configStub({ owner: 'owner' }),
+    })
+    const session = new FakeSession()
+
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('m-nosummary', '做到哪一步了')], turn: 1 },
+      enterNext(),
+    )
+
+    expect(String(session.events[0]?.data['answer'])).toContain('还没有需求记录')
+  })
+
+  it('rejects an explicit new requirement without content instead of admitting an empty one', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '新需求：', turn: 1 })
+
+    expect(runtime.repo.listRequirements('testproj')).toEqual([])
+    expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
+    expect(String(session.events[0]?.data['message'])).toContain('没有内容')
+    runtime.close()
+  })
+
+  it('reports an explicit answer that targets no open question', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const clarification = structuredSpecOf({
+      goal: '订单保留期',
+      scenarios: ['历史订单查询'],
+      acceptance_criteria: ['保留期满后不可见'],
+      clarifications: ['历史订单保留多长时间？'],
+    })
+    const { runtime, intake } = makeIntake(root, clarification)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给订单页加保留期提示', turn: 1 })
+    const reqId = runtime.repo.listRequirements('testproj')[0]?.reqId ?? ''
+    await say({ intake, session, text: '回答 req-missing：保留 30 天', turn: 2 })
+
+    const missing = session.events.at(-1)
+    expect(missing?.type).toBe('plugin:forgeloop/error')
+    expect(String(missing?.data['message'])).toContain('不在本会话待澄清列表中')
+
+    await say({ intake, session, text: `回答 ${reqId}：保留 30 天`, turn: 3 })
+    await say({ intake, session, text: `回答 ${reqId}：保留 30 天`, turn: 4 })
+
+    const settled = session.events.at(-1)
+    expect(settled?.type).toBe('plugin:forgeloop/error')
+    expect(String(settled?.data['message'])).toContain('当前没有待澄清项')
+    runtime.close()
+  })
+
+  it('rejects an explicit answer that names a question the requirement does not have open', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const clarification = structuredSpecOf({
+      goal: '订单保留期',
+      scenarios: ['历史订单查询'],
+      acceptance_criteria: ['保留期满后不可见'],
+      clarifications: ['历史订单保留多长时间？'],
+    })
+    const { runtime, intake } = makeIntake(root, clarification)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给订单页加保留期提示', turn: 1 })
+    const reqId = runtime.repo.listRequirements('testproj')[0]?.reqId ?? ''
+    await say({ intake, session, text: `回答 ${reqId} [Q9-9]：保留 30 天`, turn: 2 })
+
+    const last = session.events.at(-1)
+    expect(last?.type).toBe('plugin:forgeloop/error')
+    expect(String(last?.data['message'])).toContain('不是当前开放问题')
+    runtime.close()
+  })
+
+  it('reports a design document intake that throws instead of dropping the message', async () => {
+    const intake = new SessionIntake({
+      runtime: runtimeStub({
+        pendingClarifications: () => [],
+        repo: {
+          projectContext: () => {
+            throw new Error('records offline')
+          },
+          getProject: () => {
+            throw new Error('records offline')
+          },
+        },
+      }),
+      config: configStub({ owner: 'owner', projectPath: '/nowhere', project: 'testproj' }),
+    })
+    const session = new FakeSession()
+
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('m-doc', '文档：docs/a.md')], turn: 1 },
+      enterNext(),
+    )
+
+    expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
+    expect(String(session.events[0]?.data['message'])).toContain('设计文档受理异常')
+  })
+})

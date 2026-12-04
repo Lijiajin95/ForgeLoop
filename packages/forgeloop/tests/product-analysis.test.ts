@@ -584,7 +584,7 @@ describe('session intake analysis', () => {
           {
             id: 'msg-1',
             role: 'user',
-            content: [{ type: 'text', text: '门店按状态处理订单' }],
+            content: [{ type: 'text', text: '请把门店订单按状态处理' }],
             source: { kind: 'user' },
           },
         ],

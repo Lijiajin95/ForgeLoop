@@ -368,7 +368,11 @@ describe('ForgeLoop session input takeover', () => {
     const { runtime, intake } = makeIntake(root)
     const session = new FakeSession()
     const next = enterNext()
-    const payload = { agent: { session }, messages: [human('msg-same', '同一条输入')], turn: 1 }
+    const payload = {
+      agent: { session },
+      messages: [human('msg-same', '请把看板加状态过滤')],
+      turn: 1,
+    }
 
     await intake.handlePreStep(payload, next)
     await intake.handlePreStep(payload, next)
@@ -388,7 +392,7 @@ describe('ForgeLoop session input takeover', () => {
     const next = enterNext()
 
     const decision = await intake.handlePreStep(
-      { agent: { session }, messages: [human('msg-fail', '会失败的需求')], turn: 1 },
+      { agent: { session }, messages: [human('msg-fail', '请修复导出失败的问题')], turn: 1 },
       next,
     )
 
@@ -451,7 +455,7 @@ describe('session preset registration', () => {
     const session = new FakeSession()
     await expect(
       preStep(
-        { agent: { session }, messages: [human('m-listener', '通过监听器进入')], turn: 1 },
+        { agent: { session }, messages: [human('m-listener', '请把看板加状态过滤')], turn: 1 },
         () => asyncResult(() => ({ kind: 'enter', messages: [] })),
       ),
     ).resolves.toEqual({ kind: 'reject' })
@@ -593,7 +597,11 @@ describe('session intake failure paths', () => {
     })
     const throwingSession = new FakeSession()
     await throwingIntake.handlePreStep(
-      { agent: { session: throwingSession }, messages: [human('m-throw', '内容')], turn: 1 },
+      {
+        agent: { session: throwingSession },
+        messages: [human('m-throw', '请把看板加状态过滤')],
+        turn: 1,
+      },
       () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(throwingSession.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
@@ -613,7 +621,11 @@ describe('session intake failure paths', () => {
     })
     const noIdSession = new FakeSession()
     await noIdIntake.handlePreStep(
-      { agent: { session: noIdSession }, messages: [human('m-noid', '内容')], turn: 1 },
+      {
+        agent: { session: noIdSession },
+        messages: [human('m-noid', '请把看板加状态过滤')],
+        turn: 1,
+      },
       () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(eventAt(noIdSession, 0)['message']).toContain('没有返回身份')
@@ -634,7 +646,11 @@ describe('session intake failure paths', () => {
     })
     const session = new FakeSession()
     await intake.handlePreStep(
-      { agent: { session }, messages: [human('m-agent-throw', '内容')], turn: 1 },
+      {
+        agent: { session },
+        messages: [human('m-agent-throw', '请把看板加状态过滤')],
+        turn: 1,
+      },
       () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(session.events.map((event) => event.type)).toEqual([
@@ -686,7 +702,11 @@ describe('session intake failure paths', () => {
     const next = enterNext()
     expect(
       await selected.handlePreStep(
-        { agent: { session, ctx: {} }, messages: [human('switched', '切换后输入')], turn: 1 },
+        {
+          agent: { session, ctx: {} },
+          messages: [human('switched', '请把看板加状态过滤')],
+          turn: 1,
+        },
         next,
       ),
     ).toEqual({ kind: 'reject' })
@@ -947,7 +967,7 @@ describe('ForgeLoop session intake failure paths', () => {
     })
     const session = plainSession()
     const decision = await intake.handlePreStep(
-      { agent: { session }, messages: [human('m-lookup', '内容')], turn: 2 },
+      { agent: { session }, messages: [human('m-lookup', '请把看板加状态过滤')], turn: 2 },
       () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(decision).toEqual({ kind: 'reject' })
@@ -963,8 +983,9 @@ describe('ForgeLoop session intake failure paths', () => {
       config: configStub({ owner: 'owner' }),
     })
     const session = plainSession()
-    await intake.handlePreStep({ agent: { session }, messages: [human('', '内容')], turn: 7 }, () =>
-      asyncResult(() => ({ kind: 'enter', messages: [] })),
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('', '请把看板加状态过滤')], turn: 7 },
+      () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(session.events[0]?.data['message']).toBe('rejected')
   })
@@ -979,7 +1000,7 @@ describe('ForgeLoop session intake failure paths', () => {
     })
     const session = plainSession()
     await intake.handlePreStep(
-      { agent: { session }, messages: [human('m-rejected', '内容')] },
+      { agent: { session }, messages: [human('m-rejected', '请把看板加状态过滤')] },
       () => asyncResult(() => ({ kind: 'enter', messages: [] })),
     )
     expect(session.events[0]?.data['message']).toBe('duplicate client key')

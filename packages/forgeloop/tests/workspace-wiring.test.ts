@@ -602,7 +602,11 @@ describe('business session intake with workspaces', () => {
         ctx: {},
       },
       messages: [
-        { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '需求一' }] },
+        {
+          role: 'user',
+          source: { kind: 'user' },
+          content: [{ type: 'text', text: '请把看板加状态过滤' }],
+        },
       ],
       turn: 1,
     }
@@ -618,7 +622,7 @@ describe('business session intake with workspaces', () => {
             id: 'message-2',
             role: 'user',
             source: { kind: 'user' },
-            content: [{ type: 'text', text: '需求二' }],
+            content: [{ type: 'text', text: '请把订单页加导出按钮' }],
           },
         ],
         turn: 2,

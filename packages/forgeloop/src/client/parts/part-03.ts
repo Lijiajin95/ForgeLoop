@@ -1,14 +1,20 @@
 import { ReactRuntime, h } from './runtime'
 import { BOARD_PATH, en, messageOf, zh } from './part-01'
 import { workbenchZh } from './part-02'
-import { formatMoment, shortSha, Chip } from './shared'
+import {
+  formatMoment,
+  shortSha,
+  Chip,
+  hasText,
+  firstText,
+  conversationMessage,
+  conversationBody,
+  conversationMeta,
+} from './shared'
+import { DialogueNodeView } from './part-07'
 
-function hasText(value: string | undefined): value is string {
-  return value !== undefined && value !== ''
-}
-function firstText(...values: readonly (string | undefined)[]): string {
-  return values.find((value) => hasText(value)) ?? ''
-}
+export { DialogueNodeView }
+export { conversationBody, conversationMeta, conversationMessage } from './shared'
 export const workbenchEn = {
   'nav.overview': 'Overview',
   'nav.requirements': 'Requirements',
@@ -972,25 +978,7 @@ export const TASK_TONES: Record<string, string> = {
   awaiting_user: 'warn',
 }
 export const ISSUE_TONES: Record<string, string> = { blocking: 'error', attention: 'warn' }
-export const CONVERSATION_CSS = `
-.flb-conversation{margin:6px 0 14px;color:inherit;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
-.flb-conversation[data-kind=receipt]{font-size:12px;color:var(--dsw-alias-label-secondary)}
-.flb-conversation[data-kind=progress]{margin-top:10px}
-.flb-conversation[data-kind=error] .flb-conversation-text:first-of-type{color:var(--dsw-alias-state-error-primary)}
-.flb-conversation-author{font-size:12px;font-weight:650}
-.flb-conversation-text{margin:0 0 5px;white-space:pre-wrap}
-.flb-conversation-text[data-tone=error]{color:var(--dsw-alias-state-error-primary)}
-.flb-conversation-meta{margin:4px 0;font-size:12px;color:var(--dsw-alias-label-secondary)}
-.flb-conversation :is(ol,ul){margin:4px 0 8px;padding-inline-start:1.45em}
-.flb-conversation li{margin-block:3px}
-.flb-conversation details>section{margin-block:8px}
-.flb-conversation :is(summary,.flb-conversation-action){color:var(--dsw-alias-state-business-primary);cursor:pointer;font-size:12px}
-.flb-conversation summary{width:fit-content;max-width:100%;padding-block:3px}
-.flb-conversation-action{display:inline-flex;align-items:center;margin-inline-start:5px;padding:4px 6px;border:0;background:none;font-family:inherit;text-decoration:underline;text-underline-offset:3px}
-.flb-conversation-action:disabled{opacity:.55;cursor:wait}
-.flb-conversation :is(summary,button):focus-visible{outline:2px solid currentColor;outline-offset:2px}
-.flb-conversation code{display:block;white-space:pre-wrap;user-select:all}
-`
+export { CONVERSATION_STYLE as CONVERSATION_CSS } from './shared'
 export function flowNodeDefinition(kind: string, eventType: string) {
   return {
     kind,
@@ -1025,22 +1013,8 @@ export function flowNodeDefinition(kind: string, eventType: string) {
     },
   }
 }
-export function conversationMessage(kind: string, ...children: React.ReactNode[]) {
-  return h(
-    'div',
-    { className: 'flb-conversation', 'data-kind': kind },
-    h('style', null, CONVERSATION_CSS),
-    ...children,
-  )
-}
 export function conversationDetails(title: string, ...children: React.ReactNode[]) {
   return h('details', null, h('summary', null, title), ...children)
-}
-export function conversationBody(text: string) {
-  return text ? h('p', { className: 'flb-conversation-text' }, text) : null
-}
-export function conversationMeta(text: string) {
-  return text ? h('div', { className: 'flb-conversation-meta' }, text) : null
 }
 export function listItems(title: string, items: unknown, key: string) {
   if (!Array.isArray(items) || items.length === 0) return null
@@ -1411,6 +1385,11 @@ export const FLOW_NODES = [
     definition: flowNodeDefinition('forgeloop-plan', 'plugin:forgeloop/plan'),
     key: 'forgeloop-plan',
     component: PlanNodeView,
+  },
+  {
+    definition: flowNodeDefinition('forgeloop-dialogue', 'plugin:forgeloop/dialogue'),
+    key: 'forgeloop-dialogue',
+    component: DialogueNodeView,
   },
 ]
 export function statusLabel(t: Translator, status: string) {

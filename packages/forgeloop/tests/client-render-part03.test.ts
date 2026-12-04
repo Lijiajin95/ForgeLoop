@@ -8,6 +8,7 @@ import {
   ClarificationNodeView,
   ConversationClarifications,
   ConversationQuestion,
+  DialogueNodeView,
   ErrorNodeView,
   FLOW_NODES,
   ISSUE_TONES,
@@ -336,7 +337,7 @@ describe('part-03 flow node definition', () => {
     ).toMatchObject({ data: {} })
   })
 
-  it('lists the six registered flow nodes in order', () => {
+  it('lists the seven registered flow nodes in order', () => {
     expect(FLOW_NODES.map((node) => node.key)).toEqual([
       'forgeloop-intake',
       'forgeloop-analysis',
@@ -344,6 +345,7 @@ describe('part-03 flow node definition', () => {
       'forgeloop-clarification',
       'forgeloop-answer',
       'forgeloop-plan',
+      'forgeloop-dialogue',
     ])
     expect(FLOW_NODES.map((node) => node.definition.kind)).toEqual([
       'forgeloop-intake',
@@ -352,6 +354,7 @@ describe('part-03 flow node definition', () => {
       'forgeloop-clarification',
       'forgeloop-answer',
       'forgeloop-plan',
+      'forgeloop-dialogue',
     ])
     expect(FLOW_NODES.every((node) => typeof node.component === 'function')).toBe(true)
   })
@@ -527,6 +530,66 @@ describe('part-03 chat node views', () => {
     expect(text).toContain('node.intake.req(reqId=req-1)')
     expect(textOf(ClarificationNodeView({ t }))).toContain('node.clarification.title')
     expect(textOf(AnswerNodeView({ t }))).toContain('node.answer.title')
+  })
+
+  it('renders a dialogue receipt with its answer and evidence, and degrades without data', () => {
+    const query = DialogueNodeView({
+      t,
+      node: {
+        data: {
+          shape: 'query',
+          text: '测试环境现在跑哪一版？',
+          answer: '「订单导出」当前为 说明就绪',
+          evidence: {
+            reqId: 'req-1',
+            status: 'specified',
+            version: 2,
+            recordedAt: '2026-12-04T10:00:00Z',
+          },
+        },
+      },
+    })
+    const text = textOf(query)
+    expect(text).toContain('「订单导出」当前为 说明就绪')
+    expect(text).toContain('specified')
+    expect(text).toContain('node.dialogue.query')
+    expect(text).toContain('node.intake.req(reqId=req-1)')
+    expect(text).toContain('v2')
+
+    const missing = textOf(
+      DialogueNodeView({
+        t,
+        node: {
+          data: { shape: 'query', answer: 'no reading', evidence: { missing: ['runtime'] } },
+        },
+      }),
+    )
+    expect(missing).toContain('node.dialogue.missing')
+    expect(missing).toContain('runtime')
+
+    expect(textOf(DialogueNodeView({ t }))).not.toBe('')
+  })
+
+  it('labels every dialogue shape so a receipt never reads as a query by default', () => {
+    for (const [shape, key] of [
+      ['query', 'node.dialogue.query'],
+      ['discussion', 'node.dialogue.discussion'],
+      ['compound', 'node.dialogue.compound'],
+      ['statement', 'node.dialogue.statement'],
+    ] as const) {
+      const text = textOf(
+        DialogueNodeView({
+          t,
+          node: { data: { shape, answer: 'outcome', evidence: { reqId: 'req-1' } } },
+        }),
+      )
+      expect(text, shape).toContain(key)
+    }
+    const unknown = DialogueNodeView({
+      t,
+      node: { data: { shape: 'unexpected', answer: 'outcome', evidence: { version: 0 } } },
+    })
+    expect(textOf(unknown)).toContain('node.dialogue.statement')
   })
 })
 

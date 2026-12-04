@@ -72,11 +72,11 @@ describe('client entry registration', () => {
       events: { register: () => () => undefined },
       register: () => () => undefined,
     })
-    expect(registrations).toHaveLength(8)
+    expect(registrations).toHaveLength(9)
     expect(
       effects.filter(
         (label) => label.startsWith('forgeloop: ') && label !== 'forgeloop: dictionaries',
       ),
-    ).toHaveLength(6)
+    ).toHaveLength(7)
   })
 })
