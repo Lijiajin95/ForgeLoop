@@ -133,7 +133,9 @@ export class LibraryStore {
 
   version(id: string, version: number): LibraryVersionRow | null {
     const row = asRecord(
-      this.db.prepare('SELECT * FROM library_entry_versions WHERE id = ? AND version = ?').get(id, version),
+      this.db
+        .prepare('SELECT * FROM library_entry_versions WHERE id = ? AND version = ?')
+        .get(id, version),
     )
     return row ? versionRow(row) : null
   }

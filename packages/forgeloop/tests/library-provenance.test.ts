@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { LibraryStore, type LibrarySyncEntry } from '../src/records/library-store.js'
 import { RuleViolationError } from '../src/domain/errors.js'
-import { domainOf, type LibraryEntry } from '../src/domain/library.js'
+import {
+  domainOf,
+  gatesClarification,
+  isEntryProvenance,
+  type LibraryEntry,
+} from '../src/domain/library.js'
 
 let dir = ''
 let db: Database
@@ -55,10 +60,7 @@ function sync(items: readonly LibraryEntry[]): void {
 
 describe('需求库来源字段', () => {
   it('持久化 user 与 code 两种来源', () => {
-    sync([
-      entry({ id: 'a', provenanceKind: 'user' }),
-      entry({ id: 'b', provenanceKind: 'code' }),
-    ])
+    sync([entry({ id: 'a', provenanceKind: 'user' }), entry({ id: 'b', provenanceKind: 'code' })])
     expect(store.byId('a')?.provenanceKind).toBe('user')
     expect(store.byId('b')?.provenanceKind).toBe('code')
   })
@@ -70,8 +72,19 @@ describe('需求库来源字段', () => {
   })
 
   it('拒绝未知的 domain 取值', () => {
-    const invalid: unknown = 'bogus'
-    expect(() => domainOf(invalid as string)).toThrow('domain 取值非法')
+    expect(() => domainOf('bogus')).toThrow('domain 取值非法')
+  })
+
+  it('只有纯说明性领域不参与澄清闸门', () => {
+    expect(gatesClarification('rule')).toBe(true)
+    expect(gatesClarification('design')).toBe(true)
+    expect(gatesClarification('reference')).toBe(false)
+  })
+
+  it('只把 user 与 code 视为可入库来源', () => {
+    expect(isEntryProvenance('user')).toBe(true)
+    expect(isEntryProvenance('code')).toBe(true)
+    expect(isEntryProvenance('unknown')).toBe(false)
   })
 
   it('未给出 domain 时按 rule 入库', () => {
