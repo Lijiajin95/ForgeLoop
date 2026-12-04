@@ -61,23 +61,76 @@ describe('stage evidence summary', () => {
     expect(stageEvidenceOf({}, 'development')).toContain('尚无任务包')
   })
 
-  it('names the blocking reason only when one is recorded', () => {
+  it('names the blocking reasons from the recorded verification, or reports none', () => {
     expect(
       stageEvidenceOf(
-        { status: 'blocked', analysisProgress: { blockedReason: '用例失败' } },
+        {
+          verification: {
+            verdict: 'block',
+            blocking: ['用例失败'],
+            verifiedAt: '2026-01-02T00:00:00Z',
+          },
+        },
         'verification',
       ),
     ).toContain('用例失败')
-    expect(stageEvidenceOf({ status: 'specified' }, 'verification')).toContain('未登记失败原因')
+    expect(stageEvidenceOf({}, 'verification')).toContain('还没有验证记录')
   })
 
-  it('states delivery materials and the operations gap honestly', () => {
-    expect(stageEvidenceOf({ delivered: 2 }, 'delivery')).toContain('2')
-    expect(stageEvidenceOf({}, 'delivery')).toContain('尚无已登记制品')
+  it('states delivery counts from registered intents and the operations gap honestly', () => {
+    expect(
+      stageEvidenceOf(
+        {
+          deployment: {
+            verified: 2,
+            pending: 1,
+            latest: { targetId: 'local', state: 'verified' },
+          },
+        },
+        'delivery',
+      ),
+    ).toContain('已核对 2')
+    expect(stageEvidenceOf({}, 'delivery')).toContain('尚无已登记部署意图')
     expect(stageEvidenceOf({}, 'ops')).toContain('未提供事件明细')
   })
 
   it('adds nothing when the message names no stage', () => {
     expect(stageEvidenceOf({ goal: 'x' }, 'unknown')).toBe('')
+  })
+
+  it('reports an unknown verdict and a pass without blocking reasons', () => {
+    expect(
+      stageEvidenceOf(
+        { verification: { verdict: '', verifiedAt: '2026-01-02T00:00:00Z' } },
+        'verification',
+      ),
+    ).toContain('未知')
+    const passed = stageEvidenceOf(
+      { verification: { verdict: 'pass', verifiedAt: '2026-01-02T00:00:00Z' } },
+      'verification',
+    )
+    expect(passed).toContain('通过')
+    expect(passed).not.toContain('阻断')
+  })
+
+  it('ignores malformed blocking lists instead of joining non-strings', () => {
+    const text = stageEvidenceOf(
+      {
+        verification: { verdict: 'block', blocking: [1, '用例失败'] },
+      },
+      'verification',
+    )
+    expect(text).toContain('用例失败')
+    expect(text).not.toContain('1')
+  })
+
+  it('treats a plan version that is not a number as no plan', () => {
+    expect(stageEvidenceOf({ planVersion: '2' }, 'development')).toContain('尚无任务包')
+  })
+
+  it('tolerates the latest delivery intent missing from the record', () => {
+    expect(stageEvidenceOf({ deployment: { verified: 1, pending: 0 } }, 'delivery')).toContain(
+      '已核对 1',
+    )
   })
 })

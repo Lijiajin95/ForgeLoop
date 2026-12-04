@@ -9,6 +9,37 @@ import { parseFormalTestHeader } from './service-helpers.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
 import { requirementTitle } from './board.js'
 import { analysisRetryNotBefore } from './analysis-queue.js'
+import { parseVerificationReport } from '../domain/verification.js'
+
+/** 尚未收口的部署意图：用于交付阶段的「已核对 / 待核对」计数。 */
+const DEPLOYMENT_PENDING_STATES: ReadonlySet<string> = new Set([
+  'ready',
+  'applying',
+  'applied_pending_verify',
+  'verifying',
+  'rolling_back',
+  'recovery_unknown',
+])
+
+export interface SessionVerificationView {
+  readonly verdict: string
+  readonly summary: string
+  readonly blocking: readonly string[]
+  readonly candidateSha256: string
+  readonly verifiedAt: string
+}
+
+export interface SessionDeploymentView {
+  readonly verified: number
+  readonly pending: number
+  readonly latest: {
+    readonly intentId: string
+    readonly targetId: string
+    readonly state: string
+    readonly artifactSha256: string
+    readonly updatedAt: string
+  }
+}
 
 export function loadExecutionPage(
   input: { offset?: number | undefined; limit?: number | undefined },
@@ -304,7 +335,55 @@ export function sessionRequirementView(
     approved: approval !== null,
     delivered: artifacts.length,
     taskCount: plan?.tasks.length ?? 0,
+    verification: sessionVerificationOf(repository, requirement.reqId, plan),
+    deployment: sessionDeploymentOf(repository, requirement.reqId),
     ...(analysisProgress ? { analysisProgress } : {}),
+  }
+}
+
+function sessionVerificationOf(
+  repository: Repository,
+  reqId: string,
+  plan: TaskPlan | null,
+): SessionVerificationView | null {
+  if (!plan) return null
+  const commit = repository.latestCommit(reqId)
+  const record = commit
+    ? repository.verificationForCandidate(reqId, plan.planVersion, commit.candidateSha256)
+    : repository.verification(reqId, plan.planVersion)
+  if (!record) return null
+  let report: ReturnType<typeof parseVerificationReport> | null
+  try {
+    report = parseVerificationReport(record.reportJson)
+  } catch {
+    report = null
+  }
+  return {
+    verdict: record.verdict,
+    summary: report?.summary ?? '',
+    blocking: report?.blocking ?? [],
+    candidateSha256: record.candidateSha256,
+    verifiedAt: record.verifiedAt,
+  }
+}
+
+function sessionDeploymentOf(repository: Repository, reqId: string): SessionDeploymentView | null {
+  const intents = repository.deploymentStore.deploymentIntentsForRequirement(reqId, 50)
+  if (intents.length === 0) return null
+  const verified = intents.filter((intent) => intent.state === 'verified')
+  const pending = intents.filter((intent) => DEPLOYMENT_PENDING_STATES.has(intent.state))
+  const latest = verified[0] ?? intents[0]
+  if (latest === undefined) return null
+  return {
+    verified: verified.length,
+    pending: pending.length,
+    latest: {
+      intentId: latest.intentId,
+      targetId: latest.targetId,
+      state: latest.state,
+      artifactSha256: latest.artifactSha256,
+      updatedAt: latest.updatedAt,
+    },
   }
 }
 
@@ -324,6 +403,10 @@ export interface SessionRequirementView {
   approved: boolean
   delivered: number
   taskCount: number
+  /** 当前候选的验证结论；没有验证记录时为 null，不用旧结论冒充。 */
+  verification: SessionVerificationView | null
+  /** 已登记部署意图的核对概况；没有意图时为 null。 */
+  deployment: SessionDeploymentView | null
   analysisProgress?: AnalysisProgressView
 }
 

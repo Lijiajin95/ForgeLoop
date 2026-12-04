@@ -56,28 +56,51 @@ function developmentEvidence(source: Record<string, unknown>): string {
   return `${STAGE_LABELS.development}：任务包 v${planVersion}，已交付 ${numberOr(source, 'delivered', 0)}/${numberOr(source, 'taskCount', 0)} 项`
 }
 
-function blockedReasonOf(source: Record<string, unknown>): string {
-  const progress = source['analysisProgress']
-  if (typeof progress !== 'object' || progress === null || Array.isArray(progress)) return ''
-  const entries = Object.entries(progress)
-  const blocked = entries.find(([key]) => key === 'blockedReason')
-  return typeof blocked?.[1] === 'string' ? blocked[1] : ''
+function nestedOf(source: Record<string, unknown>, key: string): Record<string, unknown> | null {
+  const value = source[key]
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  return entriesOf(value)
+}
+
+function entriesOf(value: object): Record<string, unknown> {
+  const record: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value)) record[key] = entry
+  return record
 }
 
 function verificationEvidence(source: Record<string, unknown>): string {
-  const status = textOf(source, 'status')
-  const label = status === '' ? '未知' : status
-  const blocked = blockedReasonOf(source)
-  return blocked === ''
-    ? `${STAGE_LABELS.verification}：当前状态 ${label}，本轮未登记失败原因`
-    : `${STAGE_LABELS.verification}：当前状态 ${label}，阻断原因 ${blocked}`
+  const record = nestedOf(source, 'verification')
+  if (record === null) {
+    return `${STAGE_LABELS.verification}：当前候选还没有验证记录`
+  }
+  const verdict = textOf(record, 'verdict')
+  const blocking = blockingListOf(record)
+  const verifiedAt = textOf(record, 'verifiedAt')
+  const head = `${STAGE_LABELS.verification}：结论 ${verdictLabel(verdict)}（${verifiedAt}）`
+  return blocking === '' ? head : `${head}，阻断 ${blocking}`
+}
+
+function blockingListOf(record: Record<string, unknown>): string {
+  const blocking = record['blocking']
+  if (!Array.isArray(blocking)) return ''
+  return blocking.filter((item): item is string => typeof item === 'string').join('、')
+}
+
+function verdictLabel(verdict: string): string {
+  if (verdict === 'pass') return '通过'
+  if (verdict === 'block') return '阻断'
+  return verdict === '' ? '未知' : verdict
 }
 
 function deliveryEvidence(source: Record<string, unknown>): string {
-  const delivered = numberOr(source, 'delivered', 0)
-  return delivered === 0
-    ? `${STAGE_LABELS.delivery}：尚无已登记制品`
-    : `${STAGE_LABELS.delivery}：已登记 ${delivered} 项交付材料`
+  const record = nestedOf(source, 'deployment')
+  if (record === null) return `${STAGE_LABELS.delivery}：尚无已登记部署意图`
+  const latest = nestedOf(record, 'latest')
+  const verified = numberOr(record, 'verified', 0)
+  const pending = numberOr(record, 'pending', 0)
+  const target = latest === null ? '' : textOf(latest, 'targetId')
+  const state = latest === null ? '' : textOf(latest, 'state')
+  return `${STAGE_LABELS.delivery}：已核对 ${verified} 个目标、待核对 ${pending} 个；最近 ${target} 状态 ${state}`
 }
 
 const STAGE_EVIDENCE: Readonly<Record<QueryStage, (source: Record<string, unknown>) => string>> = {

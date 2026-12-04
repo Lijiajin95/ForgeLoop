@@ -1,0 +1,214 @@
+import { describe, expect, it } from 'vitest'
+import { sessionRequirementView } from '../src/runtime/execution-views.js'
+import { Repository } from '../src/records/repository.js'
+import type { Requirement } from '../src/domain/requirement.js'
+import type { TaskPlan } from '../src/domain/task-plan.js'
+
+function isRepository(value: unknown): value is Repository {
+  return typeof value === 'object' && value !== null
+}
+
+function repositoryOf(overrides: Record<string, unknown> = {}): Repository {
+  const members: Record<string, unknown> = {
+    latestAnalysis: () => null,
+    latestTaskPlan: () => null,
+    planApproval: () => null,
+    taskArtifacts: () => [],
+    latestCommit: () => null,
+    verification: () => null,
+    verificationForCandidate: () => null,
+    deploymentStore: { deploymentIntentsForRequirement: () => [] },
+    ...overrides,
+  }
+  if (!isRepository(members)) throw new Error('仓库桩必须是对象')
+  return members
+}
+
+function requirementOf(overrides: Partial<Requirement> = {}): Requirement {
+  return {
+    reqId: 'req-1',
+    project: 'demo',
+    status: 'specified',
+    blockedReason: '',
+    versions: [{ version: 1, text: '给看板加状态过滤', createdAt: '2026-01-01T00:00:00.000Z' }],
+    submittedBy: 'owner',
+    source: 'dsh-session:s1:m1',
+    ...overrides,
+  }
+}
+
+function planOf(): TaskPlan {
+  return {
+    taskPlanId: 'plan-1',
+    requirementId: 'req-1',
+    project: 'demo',
+    planVersion: 2,
+    requirementVersion: 1,
+    tasks: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+  }
+}
+
+describe('session view stage evidence', () => {
+  it('reports no verification when nothing was verified yet', () => {
+    const view = sessionRequirementView(repositoryOf(), requirementOf())
+    expect(view.verification).toBeNull()
+    expect(view.deployment).toBeNull()
+  })
+
+  it('carries the verification verdict and its recorded time', () => {
+    const view = sessionRequirementView(
+      repositoryOf({
+        latestTaskPlan: () => planOf(),
+        verification: () => ({
+          reqId: 'req-1',
+          planVersion: 2,
+          candidateSha256: 'sha-candidate',
+          workspaceSha256: 'sha-workspace',
+          verdict: 'block',
+          reportJson: JSON.stringify({
+            verdict: 'block',
+            blocking: ['登录后白屏'],
+            findings: [],
+            summary: '用例失败',
+            scenarios: [{ scenario: '登录', status: 'fail' }],
+          }),
+          reportPath: 'reports/v1.json',
+          reportSha256: 'sha-report',
+          sessionId: 'session-verify',
+          verifiedAt: '2026-01-02T00:00:00.000Z',
+        }),
+      }),
+      requirementOf(),
+    )
+    expect(view.verification).toMatchObject({
+      verdict: 'block',
+      blocking: ['登录后白屏'],
+      verifiedAt: '2026-01-02T00:00:00.000Z',
+    })
+  })
+
+  it('reports a delivery only from a verified deployment intent', () => {
+    const view = sessionRequirementView(
+      repositoryOf({
+        deploymentStore: {
+          deploymentIntentsForRequirement: () => [
+            {
+              intentId: 'intent-1',
+              targetId: 'local',
+              state: 'verified',
+              artifactSha256: 'sha-artifact',
+              updatedAt: '2026-01-03T00:00:00.000Z',
+            },
+            {
+              intentId: 'intent-2',
+              targetId: 'staging',
+              state: 'applying',
+              artifactSha256: 'sha-artifact',
+              updatedAt: '2026-01-04T00:00:00.000Z',
+            },
+          ],
+        },
+      }),
+      requirementOf(),
+    )
+    expect(view.deployment).toMatchObject({
+      verified: 1,
+      pending: 1,
+      latest: { intentId: 'intent-1', state: 'verified' },
+    })
+  })
+
+  it('does not read old intents as current verification', () => {
+    const view = sessionRequirementView(
+      repositoryOf({
+        deploymentStore: {
+          deploymentIntentsForRequirement: () => [
+            {
+              intentId: 'intent-old',
+              targetId: 'local',
+              state: 'verified',
+              artifactSha256: 'sha-old',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        },
+      }),
+      requirementOf(),
+    )
+    expect(view.deployment?.latest.artifactSha256).toBe('sha-old')
+  })
+
+  it('prefers the candidate verification once a commit exists', () => {
+    const view = sessionRequirementView(
+      repositoryOf({
+        latestTaskPlan: () => planOf(),
+        latestCommit: () => ({ candidateSha256: 'sha-commit' }),
+        verificationForCandidate: () => ({
+          verdict: 'pass',
+          reportJson: JSON.stringify({
+            verdict: 'pass',
+            blocking: [],
+            findings: [],
+            scenarios: [{ scenario: '筛选', status: 'pass' }],
+          }),
+          candidateSha256: 'sha-commit',
+          verifiedAt: '2026-01-02T00:00:00.000Z',
+        }),
+      }),
+      requirementOf(),
+    )
+    expect(view.verification).toMatchObject({ verdict: 'pass', candidateSha256: 'sha-commit' })
+  })
+
+  it('keeps the verdict when the report cannot be parsed', () => {
+    const view = sessionRequirementView(
+      repositoryOf({
+        latestTaskPlan: () => planOf(),
+        verification: () => ({
+          verdict: 'block',
+          reportJson: 'not json',
+          candidateSha256: 'sha-candidate',
+          verifiedAt: '2026-01-02T00:00:00.000Z',
+        }),
+      }),
+      requirementOf(),
+    )
+    expect(view.verification).toMatchObject({ verdict: 'block', summary: '', blocking: [] })
+  })
+
+  it('counts only registered pending states as pending', () => {
+    const view = sessionRequirementView(
+      repositoryOf({
+        deploymentStore: {
+          deploymentIntentsForRequirement: () => [
+            {
+              intentId: 'a',
+              targetId: 'local',
+              state: 'rejected',
+              artifactSha256: 's',
+              updatedAt: 't1',
+            },
+            {
+              intentId: 'b',
+              targetId: 'staging',
+              state: 'verified',
+              artifactSha256: 's',
+              updatedAt: 't2',
+            },
+            {
+              intentId: 'c',
+              targetId: 'prod',
+              state: 'verifying',
+              artifactSha256: 's',
+              updatedAt: 't3',
+            },
+          ],
+        },
+      }),
+      requirementOf(),
+    )
+    expect(view.deployment).toMatchObject({ verified: 1, pending: 1 })
+    expect(view.deployment?.latest.intentId).toBe('b')
+  })
+})

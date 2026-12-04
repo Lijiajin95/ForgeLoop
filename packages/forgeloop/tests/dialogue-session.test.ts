@@ -294,7 +294,7 @@ describe('single dialogue entrance', () => {
       .filter((event) => event.type === 'plugin:forgeloop/dialogue')
       .at(-1)
     expect(String(verification?.data['answer'])).toContain('验证')
-    expect(String(verification?.data['answer'])).toContain('未登记失败原因')
+    expect(String(verification?.data['answer'])).toContain('还没有验证记录')
     runtime.close()
   })
 

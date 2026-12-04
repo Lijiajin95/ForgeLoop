@@ -54,6 +54,10 @@ function repositoryOf(overrides: Record<string, unknown> = {}): Repository {
     latestTaskPlan: () => null,
     planApproval: () => null,
     taskArtifacts: () => [],
+    latestCommit: () => null,
+    verification: () => null,
+    verificationForCandidate: () => null,
+    deploymentStore: { deploymentIntentsForRequirement: () => [] },
     ...overrides,
   }
   return new Proxy(Repository.prototype, {
