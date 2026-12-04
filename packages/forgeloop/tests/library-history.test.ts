@@ -1,0 +1,97 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
+import { publishLibraryEntry } from '../src/runtime/library-storage.js'
+import { diffLibraryVersions, historyOf } from '../src/runtime/library-history.js'
+
+let dir = ''
+let records = ''
+let db: Database
+let repo: Repository
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'forgeloop-history-'))
+  records = join(dir, 'records')
+  mkdirSync(records, { recursive: true })
+  db = Database.open(join(records, 'records.sqlite'))
+  repo = new Repository(db)
+})
+
+afterEach(() => {
+  db.close()
+  rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+})
+
+function body(id: string, text: string): string {
+  return `<!-- library
+{
+  "id": "${id}",
+  "title": "${id}",
+  "status": "confirmed",
+  "domain": "rule",
+  "topics": ["t"],
+  "summary": "摘要",
+  "source": "owner-confirm:x",
+  "updatedAt": "2026-12-04"
+}
+-->
+
+# ${id}
+
+${text}
+`
+}
+
+function publish(text: string, changeReason: string): void {
+  const result = publishLibraryEntry({
+    recordsRoot: records,
+    repo,
+    body: body('a.b', text),
+    changeReason,
+    changedBy: 'owner',
+    now: '2026-12-04T00:00:00.000Z',
+  })
+  if (!result.ok) throw new Error(result.reason)
+}
+
+describe('版本历史', () => {
+  it('列出所有版本及其变更理由', () => {
+    publish('第一版', '建立')
+    publish('第二版', '修订')
+    const rows = historyOf(records, repo, 'a.b')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.changeReason).toBe('建立')
+    expect(rows[1]?.changeReason).toBe('修订')
+  })
+
+  it('不存在的条目返回空历史', () => {
+    expect(historyOf(records, repo, 'missing')).toEqual([])
+  })
+
+  it('两个版本之间给出差异', () => {
+    publish('第一版', '建立')
+    publish('第二版', '修订')
+    const diff = diffLibraryVersions(records, repo, 'a.b', 1, 2)
+    expect(diff.summary.changed).toBe(true)
+    expect(diff.summary.added).toBeGreaterThan(0)
+    expect(diff.summary.removed).toBeGreaterThan(0)
+  })
+
+  it('相同版本比对无差异', () => {
+    publish('第一版', '建立')
+    const diff = diffLibraryVersions(records, repo, 'a.b', 1, 1)
+    expect(diff.summary.changed).toBe(false)
+  })
+
+  it('版本不存在时拒绝比对', () => {
+    publish('第一版', '建立')
+    expect(() => diffLibraryVersions(records, repo, 'a.b', 1, 99)).toThrow()
+  })
+
+  it('条目不存在时拒绝比对', () => {
+    expect(() => diffLibraryVersions(records, repo, 'missing', 1, 2)).toThrow()
+  })
+})

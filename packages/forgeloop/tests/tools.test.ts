@@ -139,7 +139,7 @@ function plan(reqId: string): TaskPlan {
 }
 
 describe('tool surface', () => {
-  it('exposes exactly the twenty-one documented tools with renderable output', () => {
+  it('exposes exactly the twenty-two documented tools with renderable output', () => {
     expect(tools.map((definition) => definition.name)).toEqual([
       'forgeloop_status',
       'forgeloop_show_requirement',
@@ -155,6 +155,7 @@ describe('tool surface', () => {
       'forgeloop_write_verification_material',
       'forgeloop_read_project_doc',
       'forgeloop_read_library_entry',
+      'forgeloop_library_history',
       'forgeloop_system_state',
       'forgeloop_write_project_doc',
       'forgeloop_web_search',
@@ -451,8 +452,8 @@ describe('requirement intake tool', () => {
       },
       tools,
     )
-    expect(registered).toHaveLength(21)
-    expect(disposers).toHaveLength(21)
+    expect(registered).toHaveLength(22)
+    expect(disposers).toHaveLength(22)
   })
 
   it('explains the key requirement without a DeepSeek key, and never stores the key', async () => {

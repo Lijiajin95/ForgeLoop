@@ -6,6 +6,7 @@ import { readProjectDoc, resolveProjectDoc, writeProjectDoc } from './runtime/pr
 import { fetchWeb, searchWeb, WEB_KEY_NOTE } from './runtime/web-tools.js'
 import { errorMessage } from './domain/errors.js'
 import { readLibraryDocument } from './runtime/library-docs.js'
+import { diffLibraryVersions, historyOf } from './runtime/library-history.js'
 import { LIBRARY_DOC_DIR } from './domain/library.js'
 import { TAXONOMY_PATH } from './domain/library-taxonomy.js'
 import {
@@ -483,6 +484,7 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
       },
     }),
     libraryEntryTool(resolve),
+    libraryHistoryTool(resolve),
     stateTool(resolve),
     tool({
       name: 'forgeloop_write_project_doc',
@@ -725,6 +727,60 @@ function reviewTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       if (reqId === undefined) return { ok: false, text: 'req_id is required' }
       const outcome = await scope.runtime.reviewRequirement({ reqId, by: scope.config.owner })
       return { ok: outcome.ok, text: outcome.message, data: outcome.data }
+    },
+  })
+}
+
+function libraryHistoryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
+  const tool = (input: ToolSpec) => defineTool(input, resolve)
+  return tool({
+    name: 'forgeloop_library_history',
+    description:
+      'List version history of a requirement-library entry, optionally diff two versions. Read-only: it never writes or approves anything.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Library entry id, e.g. metrics.reliability' },
+        from: { type: 'number', description: 'Compare from this version (1-based)' },
+        to: { type: 'number', description: 'Compare to this version (1-based)' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    run(args, scope) {
+      const id = stringArg(args, 'id')
+      if (id === undefined) return Promise.resolve({ ok: false, text: 'id is required' })
+      const recordsRoot = scope.runtime.config.recordsRoot
+      let history
+      try {
+        history = historyOf(recordsRoot, scope.runtime.repo, id)
+      } catch (error) {
+        return Promise.resolve({ ok: false, text: '\u9700\u6c42\u5e93\u5386\u53f7\u4e0d\u53ef\u7528' + ':' + errorMessage(error) })
+      }
+      if (history.length === 0) return Promise.resolve({ ok: false, text: 'no history for ' + id })
+      const readNumber = (key: string): number | undefined => {
+        const raw = args[key]
+        return typeof raw === 'number' && Number.isFinite(raw) ? Math.trunc(raw) : undefined
+      }
+      const from = readNumber('from')
+      const to = readNumber('to')
+      if (from !== undefined && to !== undefined) {
+        try {
+          const diff = diffLibraryVersions(recordsRoot, scope.runtime.repo, id, from, to)
+          return Promise.resolve({
+            ok: true,
+            text: 'v' + from + ' -> v' + to + ' (+' + diff.summary.added + ' -' + diff.summary.removed + ')',
+            data: { id, from, to, summary: diff.summary, lines: diff.lines },
+          })
+        } catch (error) {
+          return Promise.resolve({ ok: false, text: errorMessage(error) })
+        }
+      }
+      return Promise.resolve({
+        ok: true,
+        text: 'history of ' + id + ': ' + history.length + ' versions',
+        data: { id, versions: history },
+      })
     },
   })
 }
