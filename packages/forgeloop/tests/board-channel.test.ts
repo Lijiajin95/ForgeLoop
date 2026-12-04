@@ -494,6 +494,11 @@ describe('web board host wiring', () => {
     expect(foundValue['reqId']).toBe('req-detail-1')
     expect(foundValue['status']).toBe('analysis_pending')
     expect(foundValue['analysis']).toBeNull()
+    const foundData = recordOf(foundValue['data'])
+    expect(foundData['reqId']).toBe('req-detail-1')
+    expect(foundData['status']).toBe('analysis_pending')
+    expect(Array.isArray(foundData['versions'])).toBe(true)
+    expect(foundData['analysis']).toBeNull()
 
     const badTask = await route.fetch(
       post(JSON.stringify({ endpoint: 'task', reqId: 'req-detail-1' })),

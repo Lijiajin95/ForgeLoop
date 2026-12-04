@@ -1712,7 +1712,7 @@ ${answer}`
         .filter((record) => record.requirementVersion === requirement.versions.length),
       commits: this.repo.commitsFor(reqId),
     })
-    return ok(`需求 ${reqId} 详情`, {
+    const detail = {
       ...view,
       ...requirementDetailExtras(this.repo, reqId),
       analysisProgress: this.analysisProgress(requirement),
@@ -1752,7 +1752,8 @@ ${answer}`
         (request) => request.state === 'pending' || request.state === 'claimed',
       ).length,
       stopRequested: Boolean(this.repo.activeStop(requirement.reqId)),
-    })
+    }
+    return ok(`需求 ${reqId} 详情`, { ...detail, data: detail })
   }
 
   showPlan(reqId: string, planVersion?: number): OperationResult {
