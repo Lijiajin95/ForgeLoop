@@ -379,11 +379,22 @@ describe('AgentRunner model selection', () => {
   it('uses the host default model when the agent config leaves it empty', () => {
     const runner = new AgentRunner({
       ctx: {
-        defaultModel: { currentSelection: () => ({ provider: 'host', model: 'host-model' }) },
+        agentDefaultModel: { currentSelection: () => ({ provider: 'host', model: 'host-model' }) },
       },
       agent: { provider: '', model: '', timeoutSeconds: 30 },
     })
     expect(runner.resolveSelection()).toEqual({ provider: 'host', model: 'host-model' })
+  })
+
+  it('reads the host default through ctx.get like the loader-mounted service', () => {
+    const selection = { provider: 'host', model: 'host-model' }
+    const runner = new AgentRunner({
+      ctx: {
+        get: (name: string) => (name === 'agentDefaultModel' ? { currentSelection: () => selection } : undefined),
+      },
+      agent: { provider: '', model: '', timeoutSeconds: 30 },
+    })
+    expect(runner.resolveSelection()).toEqual(selection)
   })
 
   it('rejects when neither the config nor the host provides a model', () => {

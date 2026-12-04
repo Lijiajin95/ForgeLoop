@@ -180,7 +180,7 @@ export function restrictToolNames(
 }
 
 function defaultModelService(ctx: AnyRecord): DefaultModelService | undefined {
-  const service = asRecord(serviceOf(ctx, 'defaultModel'))
+  const service = asRecord(serviceOf(ctx, 'agentDefaultModel'))
   const currentSelection = service?.['currentSelection']
   if (!isCallable(currentSelection)) return undefined
   return {
