@@ -6,6 +6,11 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { RuleViolationError } from './domain/errors.js'
 import {
+  assertSubagentModelSetting,
+  parseSubagentModelSetting,
+  type SubagentModelSetting,
+} from './domain/subagent-models.js'
+import {
   OPS_RESOURCE_KINDS,
   OPS_SEVERITIES,
   validateOpsCatalog,
@@ -41,6 +46,18 @@ export interface AgentConfig {
   readonly idleTimeoutSeconds?: number
   /** 单个回合的工具调用上限；超过即取消；-1 表示不限。 */
   readonly maxToolCallsPerTurn?: number
+  /** 子 Agent 模型选择；未配置时保持关闭并只继承父会话。 */
+  readonly subagentModels: SubagentModelSetting
+}
+
+export interface RawAgentConfig {
+  provider?: string
+  model?: string
+  timeoutSeconds?: number
+  maxTurnSeconds?: number
+  idleTimeoutSeconds?: number
+  maxToolCallsPerTurn?: number
+  subagentModels?: unknown
 }
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const
@@ -445,7 +462,7 @@ export interface RawConfig {
   pollSeconds?: number
   autoAdvance?: boolean
   autoReview?: boolean
-  agent?: Partial<AgentConfig>
+  agent?: RawAgentConfig
   formalTestTimeoutSeconds?: number
   maxTaskAttempts?: number
   failureRoundsPerGrant?: number
@@ -1417,6 +1434,19 @@ export function resolveConfig(raw: RawConfig, cwd = process.cwd()): ForgeLoopCon
   return resolveEffective(applyProjectProfile(raw, loadProjectProfile(projectPath)), projectPath)
 }
 
+function resolveSubagentModels(raw: RawAgentConfig | undefined): SubagentModelSetting {
+  const setting = parseSubagentModelSetting(raw?.subagentModels)
+  const provider = textOr(raw?.provider, '')
+  const model = textOr(raw?.model, '')
+  const legacy = provider !== '' && model !== '' ? { provider, model } : null
+  const resolved: SubagentModelSetting = {
+    ...setting,
+    defaultModel: setting.defaultModel ?? (setting.enabled ? legacy : null),
+  }
+  assertSubagentModelSetting(resolved)
+  return resolved
+}
+
 function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig {
   const project = textOr(raw.project, 'forgeloop')
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) {
@@ -1428,8 +1458,7 @@ function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig 
   const recordsRoot = resolve(projectPath, expandHome(textOr(raw.recordsRoot, '.forgeloop')))
   const pollSeconds = positiveNumber(raw.pollSeconds, 'pollSeconds', 5)
   if (pollSeconds < 1) throw new RuleViolationError('配置 pollSeconds 不能小于 1 秒')
-  const agentProvider = textOr(raw.agent?.provider, '')
-  const agentModel = textOr(raw.agent?.model, '')
+  const subagentModels = resolveSubagentModels(raw.agent)
   const deploymentRoot = join(recordsRoot, 'projects', project, 'deployments')
   return {
     recordsRoot,
@@ -1442,8 +1471,8 @@ function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig 
     autoAdvance: raw.autoAdvance === true || raw.autoAdvance === undefined,
     autoReview: raw.autoReview !== false,
     agent: {
-      provider: agentProvider,
-      model: agentModel,
+      provider: textOr(raw.agent?.provider, ''),
+      model: textOr(raw.agent?.model, ''),
       timeoutSeconds: limitNumber(raw.agent?.timeoutSeconds, 'agent.timeoutSeconds', -1),
       maxTurnSeconds: limitNumber(raw.agent?.maxTurnSeconds, 'agent.maxTurnSeconds', -1),
       idleTimeoutSeconds: limitNumber(
@@ -1456,6 +1485,7 @@ function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig 
         'agent.maxToolCallsPerTurn',
         -1,
       ),
+      subagentModels,
     },
     formalTestTimeoutSeconds: limitNumber(
       raw.formalTestTimeoutSeconds,

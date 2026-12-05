@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolveConfig } from '../src/config.js'
+import { resolveConfig, type AgentConfig } from '../src/config.js'
 import {
   AGENT_DEV,
   AGENT_OPS,
@@ -375,35 +375,103 @@ function sendRequest(overrides: Partial<AgentRunRequest> = {}): AgentRunRequest 
   return runRequest({ childSessionId: 'child-send', ...overrides })
 }
 
+const NO_SUBAGENT_MODELS: AgentConfig['subagentModels'] = {
+  enabled: false,
+  allowedModels: [],
+  defaultModel: null,
+}
+
+function modelSettingOf(
+  overrides: Partial<AgentConfig['subagentModels']> = {},
+): AgentConfig['subagentModels'] {
+  return { ...NO_SUBAGENT_MODELS, ...overrides }
+}
+
 describe('AgentRunner model selection', () => {
-  it('uses the host default model when the agent config leaves it empty', () => {
-    const runner = new AgentRunner({
-      ctx: {
-        agentDefaultModel: { currentSelection: () => ({ provider: 'host', model: 'host-model' }) },
-      },
-      agent: { provider: '', model: '', timeoutSeconds: 30 },
-    })
-    expect(runner.resolveSelection()).toEqual({ provider: 'host', model: 'host-model' })
-  })
-
-  it('reads the host default through ctx.get like the loader-mounted service', () => {
-    const selection = { provider: 'host', model: 'host-model' }
-    const runner = new AgentRunner({
-      ctx: {
-        get: (name: string) =>
-          name === 'agentDefaultModel' ? { currentSelection: () => selection } : undefined,
-      },
-      agent: { provider: '', model: '', timeoutSeconds: 30 },
-    })
-    expect(runner.resolveSelection()).toEqual(selection)
-  })
-
-  it('rejects when neither the config nor the host provides a model', () => {
+  it('uses the configured default route when the agent config leaves provider and model empty', () => {
     const runner = new AgentRunner({
       ctx: {},
-      agent: { provider: '', model: '', timeoutSeconds: 30 },
+      agent: {
+        provider: '',
+        model: '',
+        timeoutSeconds: 30,
+        subagentModels: modelSettingOf({ defaultModel: { provider: 'cfg', model: 'cfg-model' } }),
+      },
+    })
+    expect(runner.resolveSelection()).toEqual({ provider: 'cfg', model: 'cfg-model' })
+  })
+
+  it('prefers an explicit agent provider and model over the configured default route', () => {
+    const runner = new AgentRunner({
+      ctx: {},
+      agent: {
+        provider: 'explicit',
+        model: 'explicit-model',
+        timeoutSeconds: 30,
+        subagentModels: modelSettingOf({ defaultModel: { provider: 'cfg', model: 'cfg-model' } }),
+      },
+    })
+    expect(runner.resolveSelection()).toEqual({ provider: 'explicit', model: 'explicit-model' })
+  })
+
+  it('rejects when neither the config nor subagentModels names a route', () => {
+    const runner = new AgentRunner({
+      ctx: {},
+      agent: { provider: '', model: '', timeoutSeconds: 30, subagentModels: NO_SUBAGENT_MODELS },
     })
     expect(() => runner.resolveSelection()).toThrow(/模型选择/)
+  })
+
+  it('does not read the host default model service', () => {
+    let reads = 0
+    const runner = new AgentRunner({
+      ctx: {
+        get: (name: string) => {
+          if (name !== 'agentDefaultModel') return undefined
+          reads += 1
+          return { currentSelection: () => ({ provider: 'host', model: 'host-model' }) }
+        },
+      },
+      agent: { provider: '', model: '', timeoutSeconds: 30, subagentModels: NO_SUBAGENT_MODELS },
+    })
+    expect(() => runner.resolveSelection()).toThrow(/模型选择/)
+    expect(reads).toBe(0)
+  })
+
+  it('leaves the child route to the host when the parent records a session selection', () => {
+    const runner = new AgentRunner({
+      ctx: {},
+      agent: { provider: '', model: '', timeoutSeconds: 30, subagentModels: NO_SUBAGENT_MODELS },
+    })
+    const parent = { model: { current: () => ({ provider: 'parent', model: 'parent-model' }) } }
+    expect(runner.childSelectionFor(parent)).toBeNull()
+  })
+
+  it('falls back to the configured default route when the parent records no selection', () => {
+    const runner = new AgentRunner({
+      ctx: {},
+      agent: {
+        provider: '',
+        model: '',
+        timeoutSeconds: 30,
+        subagentModels: modelSettingOf({ defaultModel: { provider: 'cfg', model: 'cfg-model' } }),
+      },
+    })
+    const parent = { model: { current: () => undefined } }
+    expect(runner.childSelectionFor(parent)).toEqual({ provider: 'cfg', model: 'cfg-model' })
+  })
+
+  it('falls back to the configured default route when the parent exposes no model reader', () => {
+    const runner = new AgentRunner({
+      ctx: {},
+      agent: {
+        provider: '',
+        model: '',
+        timeoutSeconds: 30,
+        subagentModels: modelSettingOf({ defaultModel: { provider: 'cfg', model: 'cfg-model' } }),
+      },
+    })
+    expect(runner.childSelectionFor({})).toEqual({ provider: 'cfg', model: 'cfg-model' })
   })
 })
 
@@ -1030,7 +1098,7 @@ describe('AgentRunner open and resume requests', () => {
     const fake = host({ liveParent: 'session-biz' })
     const r = new AgentRunner({
       ctx: fake.ctx,
-      agent: { provider: 'p', model: 'm', timeoutSeconds: 5 },
+      agent: { provider: 'p', model: 'm', timeoutSeconds: 5, subagentModels: NO_SUBAGENT_MODELS },
     })
     const session = await r.resume({
       role: AGENT_DEV,

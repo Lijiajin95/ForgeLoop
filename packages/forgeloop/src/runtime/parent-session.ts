@@ -204,6 +204,18 @@ export function autoParentSessionId(project: string, workKey: string): string {
 }
 
 /**
+ * 无来源工作的根会话没有可继承的父选择：只有在插件配置给出完整路由时才显式建立，
+ * 否则交给宿主按自己的机制解析，避免把空路由写进会话。
+ */
+function createRootOptions(selection: {
+  provider: string
+  model: string
+}): { provider: string; model: string } | undefined {
+  if (selection.provider === '' || selection.model === '') return undefined
+  return { provider: selection.provider, model: selection.model }
+}
+
+/**
  * 解析任务来源的真实父 Agent。业务会话与工具调用来源必须恢复原会话；已知父会话恢复
  * 失败时保留身份和具体原因。只有完全没有发起会话的工作才按 workKey 自动建立根会话。
  */
@@ -417,14 +429,14 @@ export class ParentSessions {
         '宿主没有 agents.create；无法为无来源工作建立父会话',
       )
     }
-    const selection = this.resolveSelection()
+    const agentOptions = createRootOptions(this.resolveSelection())
     let handle: unknown
     try {
       handle = await Reflect.apply(create, agents, [
         {
           sessionId,
           meta: { cwd },
-          agentOptions: { provider: selection.provider, model: selection.model },
+          ...(agentOptions === undefined ? {} : { agentOptions }),
         },
       ])
     } catch (error) {

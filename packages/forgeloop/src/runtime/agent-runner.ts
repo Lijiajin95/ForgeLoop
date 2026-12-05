@@ -142,7 +142,6 @@ function hasText(value: string | undefined): value is string {
 
 type ToolsService = { schemas(scope?: unknown): Array<{ name?: string }> }
 type RestrictService = { restrict(filter: { deny: string[] }): unknown }
-type DefaultModelService = { currentSelection(): { provider?: string; model?: string } }
 
 function selectionOf(value: unknown): { provider?: string; model?: string } {
   const record = asRecord(value)
@@ -179,13 +178,16 @@ export function restrictToolNames(
   service.restrict({ deny })
 }
 
-function defaultModelService(ctx: AnyRecord): DefaultModelService | undefined {
-  const service = asRecord(serviceOf(ctx, 'agentDefaultModel'))
-  const currentSelection = service?.['currentSelection']
-  if (!isCallable(currentSelection)) return undefined
-  return {
-    currentSelection: () => selectionOf(Reflect.apply(currentSelection, service, [])),
-  }
+export function parentSelectionOf(parent: unknown): { provider: string; model: string } | null {
+  const model = asRecord(asRecord(parent)?.['model'])
+  const current = model?.['current']
+  if (!isCallable(current)) return null
+  const selection = selectionOf(Reflect.apply(current, model, []))
+  const provider = selection.provider
+  const chosen = selection.model
+  if (provider === undefined || provider === '' || chosen === undefined || chosen === '')
+    return null
+  return { provider, model: chosen }
 }
 
 function textOfContent(content: unknown): string {
@@ -279,16 +281,21 @@ export class AgentRunner {
     if (this.agent.provider && this.agent.model) {
       return { provider: this.agent.provider, model: this.agent.model }
     }
-    const service = defaultModelService(this.ctx)
-    const selection = service?.currentSelection()
-    const provider = selection?.provider
-    const model = selection?.model
-    if (provider === undefined || provider === '' || model === undefined || model === '') {
-      throw new Error(
-        '没有可用的模型选择：请在插件配置 agent.provider/agent.model 指定，或确保宿主提供默认模型',
-      )
-    }
-    return { provider, model }
+    const fallback = this.agent.subagentModels.defaultModel
+    if (fallback !== null) return { provider: fallback.provider, model: fallback.model }
+    throw new Error(
+      '没有可用的模型选择：子 Agent 会继承父会话的模型；无父会话时需要配置 agent.subagentModels.defaultModel',
+    )
+  }
+
+  /**
+   * 子 Agent 的模型来源：父会话存在时返回 null，交给宿主 `resolveChildAgentOptions`
+   * 用父 Agent 的会话级选择打底；只有宿主没有给出选择时才落到本插件配置的默认路由。
+   */
+  childSelectionFor(parent: unknown): { provider: string; model: string } | null {
+    const inherited = parentSelectionOf(parent)
+    if (inherited !== null) return null
+    return this.resolveSelection()
   }
 
   private parentRequest(request: {
@@ -849,7 +856,7 @@ class NativeSubagentSession implements AgentSession {
     turn: AgentTurnRequest
     prompt: string
   }): AnyRecord {
-    const selection = this.options.runner['resolveSelection']()
+    const fallback = this.options.runner['childSelectionFor'](input.parent.agent)
     const controllerSignal = input.turn.signal ?? new AbortController().signal
     return {
       provider: 'spawn',
@@ -860,7 +867,8 @@ class NativeSubagentSession implements AgentSession {
       prompt: [{ type: 'text', text: input.prompt }],
       agentPreset: this.options.presetId,
       cwd: this.options.cwd,
-      agentOptions: { provider: selection.provider, model: selection.model },
+      // 父会话有选择时省略 agentOptions，让宿主按父 Agent 的会话级选择解析子路由。
+      ...(fallback === null ? {} : { agentOptions: fallback }),
       delivery: 'caller',
       signal: controllerSignal,
     }

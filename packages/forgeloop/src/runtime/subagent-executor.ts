@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { resolveParentAgent } from './parent-session.js'
+import { parentSelectionOf } from './agent-runner.js'
 
 export { parseParentSessionId } from './parent-session.js'
 
@@ -250,6 +251,7 @@ export class DshSubagentExecutor implements SubagentExecutor {
       throw new Error('宿主没有 subagents.startActivation；无法以原生子 Agent 执行后台分析')
     }
     const childId = `session-fl-${request.role}-${randomUUID()}`
+    const inherited = parentSelectionOf(parent)
     request.onStart?.(childId)
     const controller = new AbortController()
     const onAbort = (): void => {
@@ -268,7 +270,10 @@ export class DshSubagentExecutor implements SubagentExecutor {
             parent,
             prompt: [{ type: 'text', text: request.prompt }],
             agentPreset: this.presetId,
-            agentOptions: { provider: request.provider, model: request.model },
+            // 父会话有会话级选择时省略 agentOptions，由宿主按父 Agent 路由解析子 Agent。
+            ...(inherited === null
+              ? { agentOptions: { provider: request.provider, model: request.model } }
+              : {}),
             delivery: 'caller',
             signal: controller.signal,
           },

@@ -29,6 +29,7 @@ describe('configuration defaults', () => {
       maxTurnSeconds: -1,
       idleTimeoutSeconds: -1,
       maxToolCallsPerTurn: -1,
+      subagentModels: { enabled: false, allowedModels: [], defaultModel: null },
     })
     expect(config.formalTestTimeoutSeconds).toBe(-1)
     expect(config.maxTaskAttempts).toBe(-1)
@@ -201,5 +202,129 @@ describe('configuration validation', () => {
     expect(config.candidateBuildCommand).toEqual(['npm', 'run', 'build'])
     expect(config.candidatePackageCommand).toEqual(['npm', 'pack'])
     expect(config.candidateArtifactPath).toBe('dist/artifact.json')
+  })
+
+  it('keeps an enabled subagent model allowlist with its default route', () => {
+    const config = resolveConfig(
+      {
+        agent: {
+          subagentModels: {
+            enabled: true,
+            allowedModels: [{ provider: 'p1', model: 'm1' }],
+            defaultModel: { provider: 'p1', model: 'm1' },
+          },
+        },
+      },
+      cwd,
+    )
+    expect(config.agent.subagentModels).toEqual({
+      enabled: true,
+      allowedModels: [{ provider: 'p1', model: 'm1' }],
+      defaultModel: { provider: 'p1', model: 'm1' },
+    })
+  })
+
+  it('falls back to the legacy agent route as the subagent default when selection is enabled', () => {
+    const config = resolveConfig(
+      {
+        agent: {
+          provider: 'legacy',
+          model: 'legacy-model',
+          subagentModels: {
+            enabled: true,
+            allowedModels: [{ provider: 'legacy', model: 'legacy-model' }],
+          },
+        },
+      },
+      cwd,
+    )
+    expect(config.agent.subagentModels.defaultModel).toEqual({
+      provider: 'legacy',
+      model: 'legacy-model',
+    })
+  })
+
+  it('rejects an enabled allowlist whose legacy fallback route is not authorized', () => {
+    expect(() =>
+      resolveConfig(
+        {
+          agent: {
+            provider: 'legacy',
+            model: 'legacy-model',
+            subagentModels: { enabled: true, allowedModels: [{ provider: 'p2', model: 'm2' }] },
+          },
+        },
+        cwd,
+      ),
+    ).toThrow(/允许/)
+  })
+
+  it('keeps the legacy route as the default only when the allowlist authorizes it', () => {
+    const config = resolveConfig(
+      {
+        agent: {
+          provider: 'legacy',
+          model: 'legacy-model',
+          subagentModels: {
+            enabled: true,
+            allowedModels: [
+              { provider: 'legacy', model: 'legacy-model' },
+              { provider: 'p2', model: 'm2' },
+            ],
+          },
+        },
+      },
+      cwd,
+    )
+    expect(config.agent.subagentModels.defaultModel).toEqual({
+      provider: 'legacy',
+      model: 'legacy-model',
+    })
+  })
+
+  it('keeps no default route when selection is disabled and no route is configured', () => {
+    expect(resolveConfig({}, cwd).agent.subagentModels.defaultModel).toBeNull()
+  })
+
+  it('rejects an enabled setting that authorizes no route at load time', () => {
+    expect(() => resolveConfig({ agent: { subagentModels: { enabled: true } } }, cwd)).toThrow(
+      /至少/,
+    )
+  })
+
+  it('rejects a default route outside the enabled allowlist at load time', () => {
+    expect(() =>
+      resolveConfig(
+        {
+          agent: {
+            subagentModels: {
+              enabled: true,
+              allowedModels: [{ provider: 'p', model: 'm' }],
+              defaultModel: { provider: 'other', model: 'm' },
+            },
+          },
+        },
+        cwd,
+      ),
+    ).toThrow(/允许/)
+  })
+
+  it('rejects repeated allowed routes at load time', () => {
+    expect(() =>
+      resolveConfig(
+        {
+          agent: {
+            subagentModels: {
+              enabled: true,
+              allowedModels: [
+                { provider: 'p', model: 'm' },
+                { provider: 'p', model: 'm' },
+              ],
+            },
+          },
+        },
+        cwd,
+      ),
+    ).toThrow(/重复/)
   })
 })
