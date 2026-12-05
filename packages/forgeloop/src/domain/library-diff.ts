@@ -19,17 +19,17 @@ export function diffLines(before: string, after: string): DiffLine[] {
   const left = splitLines(before)
   const right = splitLines(after)
   if (left.length === 0 && right.length === 0) return []
-  const lcs = longestCommonSubsequence(left, right)
   const out: DiffLine[] = []
+  const lcs = longestCommonSubsequence(left, right)
   let i = 0
   let j = 0
   for (const common of lcs) {
-    while (i < left.length && left[i] !== common) {
-      out.push({ kind: 'del', text: left[i] as string })
+    while (i < left.length && at(left, i) !== common) {
+      out.push({ kind: 'del', text: at(left, i) })
       i += 1
     }
-    while (j < right.length && right[j] !== common) {
-      out.push({ kind: 'add', text: right[j] as string })
+    while (j < right.length && at(right, j) !== common) {
+      out.push({ kind: 'add', text: at(right, j) })
       j += 1
     }
     out.push({ kind: 'same', text: common })
@@ -37,11 +37,11 @@ export function diffLines(before: string, after: string): DiffLine[] {
     j += 1
   }
   while (i < left.length) {
-    out.push({ kind: 'del', text: left[i] as string })
+    out.push({ kind: 'del', text: at(left, i) })
     i += 1
   }
   while (j < right.length) {
-    out.push({ kind: 'add', text: right[j] as string })
+    out.push({ kind: 'add', text: at(right, j) })
     j += 1
   }
   return out
@@ -58,6 +58,15 @@ export function renderLineDiff(rows: readonly DiffLine[]): string {
   return rows.map((row) => prefix(row.kind) + row.text).join('\n')
 }
 
+/** 越界时返回空串而不是断言：调用方已保证下标在范围内。 */
+function at(lines: readonly string[], index: number): string {
+  return lines[index] ?? ''
+}
+
+function cell(table: readonly (readonly number[])[], row: number, column: number): number {
+  return (table[row] ?? [])[column] ?? 0
+}
+
 function splitLines(text: string): string[] {
   if (text === '') return []
   return text.split(/\r?\n/)
@@ -66,28 +75,31 @@ function splitLines(text: string): string[] {
 function longestCommonSubsequence(left: readonly string[], right: readonly string[]): string[] {
   const rows = left.length
   const cols = right.length
-  const table: number[][] = Array.from({ length: rows + 1 }, () =>
-    new Array<number>(cols + 1).fill(0),
-  )
+  const table: number[][] = []
+  for (let row = 0; row <= rows; row += 1) {
+    const line: number[] = []
+    for (let column = 0; column <= cols; column += 1) line.push(0)
+    table.push(line)
+  }
   for (let i = rows - 1; i >= 0; i -= 1) {
-    const line = table[i] as number[]
-    const next = table[i + 1] as number[]
     for (let j = cols - 1; j >= 0; j -= 1) {
+      const line = table[i]
+      if (line === undefined) continue
       line[j] =
-        left[i] === right[j]
-          ? (next[j + 1] as number) + 1
-          : Math.max(next[j] as number, line[j + 1] as number)
+        at(left, i) === at(right, j)
+          ? cell(table, i + 1, j + 1) + 1
+          : Math.max(cell(table, i + 1, j), cell(table, i, j + 1))
     }
   }
   const out: string[] = []
   let i = 0
   let j = 0
   while (i < rows && j < cols) {
-    if (left[i] === right[j]) {
-      out.push(left[i] as string)
+    if (at(left, i) === at(right, j)) {
+      out.push(at(left, i))
       i += 1
       j += 1
-    } else if ((table[i + 1] as number[])[j]! >= (table[i] as number[])[j + 1]!) {
+    } else if (cell(table, i + 1, j) >= cell(table, i, j + 1)) {
       i += 1
     } else {
       j += 1
