@@ -1,8 +1,14 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { LibraryError, domainOf, parseLibraryEntry, type LibraryEntry } from '../domain/library.js'
+import {
+  LibraryError,
+  domainOf,
+  normalizeProjectDocPath,
+  parseLibraryEntry,
+  type LibraryEntry,
+} from '../domain/library.js'
 import { RuleViolationError } from '../domain/errors.js'
 import type { Repository } from '../records/repository.js'
 import type { LibraryVersionRow } from '../records/library-store.js'
@@ -40,6 +46,11 @@ export interface PublishInput {
   readonly changedBy: string
   readonly now: string
   readonly triggerReq?: string
+  /**
+   * 正文来源文件（项目内相对 Markdown 路径）。记录里保留它，便于从条目反查原始文档；
+   * 缺省时记录为空而不是指向某个占位文件。
+   */
+  readonly sourcePath?: string
 }
 
 export type PublishResult =
@@ -54,9 +65,17 @@ export function publishLibraryEntry(input: PublishInput): PublishResult {
   if (input.changeReason.trim() === '') {
     return { ok: false, reason: '变更理由不能为空' }
   }
+  const entryPath = input.sourcePath ?? ''
+  if (entryPath !== '') {
+    try {
+      normalizeProjectDocPath(entryPath, 'sourcePath')
+    } catch (error) {
+      return { ok: false, reason: errorMessage(error) }
+    }
+  }
   let entry: LibraryEntry
   try {
-    entry = parseLibraryEntry(input.body, `${LIBRARY_STORAGE_DIR}/pending.md`)
+    entry = parseLibraryEntry(input.body, entryPath)
   } catch (error) {
     return { ok: false, reason: `正文不是合法需求库条目：${errorMessage(error)}` }
   }
@@ -84,7 +103,7 @@ export function publishLibraryEntry(input: PublishInput): PublishResult {
     domain: domainOf(entry.domain),
     bodySha256: sha,
     bytes: Buffer.byteLength(input.body, 'utf8'),
-    path,
+    path: relativeToRoot(input.recordsRoot, path),
     changeReason: input.changeReason,
     changedBy: input.changedBy,
     triggerReq: input.triggerReq ?? '',
@@ -112,9 +131,21 @@ export interface LoadedEntry {
   readonly content: string
 }
 
+/** 记录里只存相对 recordsRoot 的路径，搬移记录根后仍可解析。 */
+function relativeToRoot(recordsRoot: string, absolutePath: string): string {
+  const root = recordsRoot.replaceAll('\\', '/')
+  const target = absolutePath.replaceAll('\\', '/')
+  return target.startsWith(`${root}/`) ? target.slice(root.length + 1) : target
+}
+
+/** 把记录里的版本路径还原成可读取的绝对路径。 */
+function toAbsolute(recordsRoot: string, storedPath: string): string {
+  return isAbsolute(storedPath) ? storedPath : join(recordsRoot, storedPath)
+}
+
 /** 从系统目录装载全部条目；不读取项目内 Markdown。 */
 export function loadLibraryFromStore(
-  _recordsRoot: string,
+  recordsRoot: string,
   repo: Repository,
 ): { readonly entries: readonly LoadedEntry[] } {
   const entries: LoadedEntry[] = []
@@ -124,10 +155,11 @@ export function loadLibraryFromStore(
     if (!version) {
       throw new LibraryError(`条目 ${row.id} 缺少版本 ${row.entryVersion} 记录`)
     }
-    if (!existsSync(version.path)) {
+    const bodyPath = toAbsolute(recordsRoot, version.path)
+    if (!existsSync(bodyPath)) {
       throw new LibraryError(`条目 ${row.id} 版本 ${version.version} 正文缺失：${version.path}`)
     }
-    const content = readFileSync(version.path, 'utf8')
+    const content = readFileSync(bodyPath, 'utf8')
     if (sha256Of(content) !== version.bodySha256) {
       throw new RuleViolationError(`条目 ${row.id} 版本 ${version.version} 正文摘要不符`)
     }

@@ -221,7 +221,9 @@ function entryFromHeader(
 }
 
 export function parseLibraryEntry(text: string, path: string): LibraryEntry {
-  const entryPath = normalizeProjectDocPath(path, 'path')
+  // 条目正文可以不绑定项目内文件（例如由工具或迁移写入、尚无来源文件），
+  // 此时 path 为空串；非空路径仍需是合法的项目文档路径。
+  const entryPath = path.trim() === '' ? '' : normalizeProjectDocPath(path, 'path')
   const source = text.replace(/^\uFEFF/, '')
   const { data, body } = splitHeader(source, entryPath)
   return entryFromHeader(data, entryPath, body)

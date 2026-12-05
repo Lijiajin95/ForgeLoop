@@ -223,7 +223,7 @@ describe('需求库正文存入系统目录', () => {
     if (!result.ok) return
     const version = repo.libraryStore.version('a.b', 1)
     if (!version) throw new Error('缺少版本行')
-    rmSync(version.path, { force: true })
+    rmSync(join(records, version.path), { force: true })
     expect(() => loadLibraryFromStore(records, repo)).toThrow('正文缺失')
     repo.libraryStore.sync([], '2026-12-05T00:00:00Z')
     expect(loadLibraryFromStore(records, repo).entries).toHaveLength(0)

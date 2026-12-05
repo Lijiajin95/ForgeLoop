@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { LibraryError } from '../domain/library.js'
 import {
   diffLines,
@@ -47,6 +48,7 @@ export interface VersionDiff {
 
 /** 两个已登记版本之间的逐行差异；任一版本缺失都拒绝。 */
 export function diffLibraryVersions(
+  recordsRoot: string,
   repo: Repository,
   id: string,
   from: number,
@@ -54,7 +56,10 @@ export function diffLibraryVersions(
 ): VersionDiff {
   const left = requireVersion(repo, id, from)
   const right = requireVersion(repo, id, to)
-  const lines = diffLines(readVersionBody(left), readVersionBody(right))
+  const lines = diffLines(
+    readVersionBody(recordsRoot, left),
+    readVersionBody(recordsRoot, right),
+  )
   return { from, to, summary: summarizeDiff(lines), lines }
 }
 
@@ -64,9 +69,10 @@ function requireVersion(repo: Repository, id: string, version: number): LibraryV
   return row
 }
 
-function readVersionBody(row: LibraryVersionRow): string {
-  if (!existsSync(row.path)) {
+function readVersionBody(recordsRoot: string, row: LibraryVersionRow): string {
+  const path = isAbsolute(row.path) ? row.path : join(recordsRoot, row.path)
+  if (!existsSync(path)) {
     throw new LibraryError(`需求库条目 ${row.id} 版本 ${row.version} 正文缺失`)
   }
-  return readFileSync(row.path, 'utf8')
+  return readFileSync(path, 'utf8')
 }

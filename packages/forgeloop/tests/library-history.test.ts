@@ -74,7 +74,7 @@ describe('版本历史', () => {
   it('两个版本之间给出差异', () => {
     publish('第一版', '建立')
     publish('第二版', '修订')
-    const diff = diffLibraryVersions(repo, 'a.b', 1, 2)
+    const diff = diffLibraryVersions(records, repo, 'a.b', 1, 2)
     expect(diff.summary.changed).toBe(true)
     expect(diff.summary.added).toBeGreaterThan(0)
     expect(diff.summary.removed).toBeGreaterThan(0)
@@ -82,24 +82,24 @@ describe('版本历史', () => {
 
   it('相同版本比对无差异', () => {
     publish('第一版', '建立')
-    const diff = diffLibraryVersions(repo, 'a.b', 1, 1)
+    const diff = diffLibraryVersions(records, repo, 'a.b', 1, 1)
     expect(diff.summary.changed).toBe(false)
   })
 
   it('版本不存在时拒绝比对', () => {
     publish('第一版', '建立')
-    expect(() => diffLibraryVersions(repo, 'a.b', 1, 99)).toThrow()
+    expect(() => diffLibraryVersions(records, repo, 'a.b', 1, 99)).toThrow()
   })
 
   it('条目不存在时拒绝比对', () => {
-    expect(() => diffLibraryVersions(repo, 'missing', 1, 2)).toThrow()
+    expect(() => diffLibraryVersions(records, repo, 'missing', 1, 2)).toThrow()
   })
 
   it('版本正文缺失时拒绝比对', () => {
     publish('第一版', '建立')
     const version = repo.libraryStore.version('a.b', 1)
     if (!version) throw new Error('缺少版本行')
-    rmSync(version.path, { force: true })
-    expect(() => diffLibraryVersions(repo, 'a.b', 1, 1)).toThrow('正文缺失')
+    rmSync(join(records, version.path), { force: true })
+    expect(() => diffLibraryVersions(records, repo, 'a.b', 1, 1)).toThrow('正文缺失')
   })
 })

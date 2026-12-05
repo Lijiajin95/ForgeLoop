@@ -774,7 +774,7 @@ function libraryHistoryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       const to = readNumber('to')
       if (from !== undefined && to !== undefined) {
         try {
-          const diff = diffLibraryVersions(scope.runtime.repo, id, from, to)
+          const diff = diffLibraryVersions(recordsRoot, scope.runtime.repo, id, from, to)
           return Promise.resolve({
             ok: true,
             text:
