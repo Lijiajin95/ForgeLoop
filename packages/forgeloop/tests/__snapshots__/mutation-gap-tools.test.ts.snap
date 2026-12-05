@@ -543,6 +543,84 @@ exports[`tool surface > keeps names, descriptions, parameters and output schemas
     },
   },
   {
+    "description": "List version history of a requirement-library entry, optionally diff two versions. Read-only: it never writes or approves anything.",
+    "name": "forgeloop_library_history",
+    "output": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "type": "object",
+        },
+        "ok": {
+          "type": "boolean",
+        },
+        "text": {
+          "type": "string",
+        },
+      },
+      "required": [
+        "ok",
+        "text",
+      ],
+      "type": "object",
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "description": "Compare from this version (1-based)",
+          "type": "number",
+        },
+        "id": {
+          "description": "Library entry id, e.g. metrics.reliability",
+          "type": "string",
+        },
+        "to": {
+          "description": "Compare to this version (1-based)",
+          "type": "number",
+        },
+      },
+      "required": [
+        "id",
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "description": "Read the latest system-state snapshots (append-only run facts). These are not requirement-library rules and do not gate any decision.",
+    "name": "forgeloop_system_state",
+    "output": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "type": "object",
+        },
+        "ok": {
+          "type": "boolean",
+        },
+        "text": {
+          "type": "string",
+        },
+      },
+      "required": [
+        "ok",
+        "text",
+      ],
+      "type": "object",
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "description": "How many recent snapshots to return (1-50)",
+          "type": "number",
+        },
+      },
+      "required": [],
+      "type": "object",
+    },
+  },
+  {
     "description": "Create or overwrite one Markdown document inside the current project. Only .md files inside the project are allowed; code is rejected. The business context document is written by the runtime from the analysis result, not through this tool.",
     "name": "forgeloop_write_project_doc",
     "output": {

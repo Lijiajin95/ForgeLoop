@@ -1,6 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { LibraryError } from '../domain/library.js'
-import { diffLines, summarizeDiff, type DiffLine, type DiffSummary } from '../domain/library-diff.js'
+import {
+  diffLines,
+  summarizeDiff,
+  type DiffLine,
+  type DiffSummary,
+} from '../domain/library-diff.js'
 import type { LibraryVersionRow } from '../records/library-store.js'
 import type { Repository } from '../records/repository.js'
 
@@ -14,11 +19,7 @@ export interface VersionHistoryRow {
 }
 
 /** 一个条目的全部版本，按版本号升序。 */
-export function historyOf(
-  _recordsRoot: string,
-  repo: Repository,
-  id: string,
-): VersionHistoryRow[] {
+export function historyOf(_recordsRoot: string, repo: Repository, id: string): VersionHistoryRow[] {
   const latest = repo.libraryStore.latestVersion(id)
   if (latest === 0) return []
   const rows: VersionHistoryRow[] = []
@@ -46,7 +47,6 @@ export interface VersionDiff {
 
 /** 两个已登记版本之间的逐行差异；任一版本缺失都拒绝。 */
 export function diffLibraryVersions(
-  _recordsRoot: string,
   repo: Repository,
   id: string,
   from: number,

@@ -270,7 +270,7 @@ describe('board route', () => {
           status: 'confirmed',
           topics: ['a.topic'],
           summary: 'A 摘要',
-          source: 'docs/product.md',
+          source: 'user:board-test',
           updatedAt: '2026-11-15',
         })}\n-->\n\n正文\n`,
         'utf8',
@@ -287,7 +287,7 @@ describe('board route', () => {
           topics: ['a.topic'],
           summary: 'A 摘要',
           ref: '',
-          source: 'docs/product.md',
+          source: 'user:board-test',
           updatedAt: '2026-11-15',
         }),
       ])

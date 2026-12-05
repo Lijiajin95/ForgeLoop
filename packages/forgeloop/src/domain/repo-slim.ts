@@ -55,7 +55,10 @@ function idOfPath(path: string): string {
 
 export function renderSlimPlan(plan: SlimPlan): string {
   const lines = ['# 仓库瘦身计划（dry-run，不删除任何文件）', '']
-  lines.push(`可删 ${plan.deletable.length} 个；阻塞 ${plan.blocked.length} 个；保留 ${plan.keep.length} 个。`, '')
+  lines.push(
+    `可删 ${plan.deletable.length} 个；阻塞 ${plan.blocked.length} 个；保留 ${plan.keep.length} 个。`,
+    '',
+  )
   lines.push(`## 可删（系统已承载，${plan.deletable.length} 个）`, '')
   for (const doc of plan.deletable) {
     const by = doc.coveredBy.length > 0 ? doc.coveredBy.join('、') : '状态快照'

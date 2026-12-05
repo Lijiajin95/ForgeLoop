@@ -67,9 +67,7 @@ describe('source 到 provenance 的派生', () => {
 describe('来源拦截在需求库同步入口生效', () => {
   it('只带文档引用的条目被拒绝写入索引', () => {
     writeEntry('doc-only', 'docs/product/product.md')
-    expect(() => refreshLibraryIndex(dir, repo, '2026-12-04T00:00:00.000Z')).toThrow(
-      '来源无法核实',
-    )
+    expect(() => refreshLibraryIndex(dir, repo, '2026-12-04T00:00:00.000Z')).toThrow('来源无法核实')
     expect(repo.libraryStore.byId('doc-only')).toBeNull()
   })
 

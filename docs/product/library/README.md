@@ -4,11 +4,11 @@
 
 ## 现在的正文在哪里
 
-| 内容 | 位置 |
-| ---- | ---- |
+| 内容             | 位置                                                                   |
+| ---------------- | ---------------------------------------------------------------------- |
 | 条目索引与元数据 | `<recordsRoot>/projects/<project>/records.sqlite` 的 `library_entries` |
-| 版本链与变更理由 | 同库 `library_entry_versions` |
-| 正文文件 | `<recordsRoot>/library/entries/<id>/vNNNN-<sha8>.md` |
+| 版本链与变更理由 | 同库 `library_entry_versions`                                          |
+| 正文文件         | `<recordsRoot>/library/entries/<id>/vNNNN-<sha8>.md`                   |
 
 读取方式：
 
@@ -29,10 +29,10 @@
 
 ## 写入路径
 
-| 路径 | 来源标记 | 状态 |
-| ---- | -------- | ---- |
-| 人工维护 | `source` 写可回查的决定来源 | 由人定 |
-| 需求库重建 | `library-rebuild:<runId>#<entryId>` | `draft`，重建不提升为 `confirmed` |
+| 路径         | 来源标记                            | 状态                                                |
+| ------------ | ----------------------------------- | --------------------------------------------------- |
+| 人工维护     | `source` 写可回查的决定来源         | 由人定                                              |
+| 需求库重建   | `library-rebuild:<runId>#<entryId>` | `draft`，重建不提升为 `confirmed`                   |
 | 澄清回答回写 | `owner-answer:<reqId>#<questionId>` | `confirmed`，由 `runtime/library-writeback.ts` 执行 |
 
 `decisions/` 条目同样是正式条目，会被索引、注入分析与澄清闸门读取；修改或删除等同修改已确认结论。

@@ -24,7 +24,10 @@ const BASE = {
 
 describe('条目头字段白名单', () => {
   it('接受 domain 字段并解析出对应领域', () => {
-    const entry = parseLibraryEntry(text({ ...BASE, domain: 'glossary' }), 'docs/product/library/a.b.md')
+    const entry = parseLibraryEntry(
+      text({ ...BASE, domain: 'glossary' }),
+      'docs/product/library/a.b.md',
+    )
     expect(entry.domain).toBe('glossary')
   })
 

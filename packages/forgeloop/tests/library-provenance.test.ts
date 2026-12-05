@@ -66,9 +66,7 @@ describe('需求库来源字段', () => {
   })
 
   it('拒绝 unknown 来源入库', () => {
-    expect(() => sync([entry({ id: 'c', provenanceKind: 'unknown' })])).toThrow(
-      '来源无法核实',
-    )
+    expect(() => sync([entry({ id: 'c', provenanceKind: 'unknown' })])).toThrow('来源无法核实')
     expect(store.byId('c')).toBeNull()
   })
 

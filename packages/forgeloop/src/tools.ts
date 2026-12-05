@@ -589,49 +589,54 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
     }),
     assumptionResultTool(resolve),
     reviewTool(resolve),
-    tool({
-      name: 'forgeloop_submit_requirement',
-      description:
-        'Submit a new ForgeLoop requirement as durable intake (version 1). This records a work item only; it does not approve, execute or accept anything. Use client_key to make retries idempotent.',
-      parameters: {
-        type: 'object',
-        properties: {
-          text: {
-            type: 'string',
-            description: 'Full requirement text with scope and acceptance expectations',
-          },
-          client_key: {
-            type: 'string',
-            description: 'Optional idempotency key for retrying the same submission',
-          },
-        },
-        required: ['text'],
-        additionalProperties: false,
-      },
-      run(args, scope) {
-        const { runtime, config } = scope
-        const text = stringArg(args, 'text')
-        if (text === undefined) return Promise.resolve({ ok: false, text: 'text is required' })
-        if (scope.subagent === true) {
-          return Promise.resolve({
-            ok: false,
-            text: '子 Agent 会话不能提交新需求；需求必须来自 ForgeLoop 业务会话的真实人类输入',
-          })
-        }
-        const clientKey = stringArg(args, 'client_key') ?? `tool-${randomUUID()}`
-        const outcome = runtime.submit({
-          text,
-          by: `agent:${config.owner}`,
-          source:
-            scope.sessionId !== undefined && scope.sessionId !== ''
-              ? `dsh-session:${scope.sessionId}:tool`
-              : 'dsh-tool:submit_requirement',
-          clientKey,
-        })
-        return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
-      },
-    }),
+    submitRequirementTool(resolve),
   ]
+}
+
+function submitRequirementTool(resolve: ToolScopeResolver): ToolDefinitionLike {
+  const tool = (input: ToolSpec) => defineTool(input, resolve)
+  return tool({
+    name: 'forgeloop_submit_requirement',
+    description:
+      'Submit a new ForgeLoop requirement as durable intake (version 1). This records a work item only; it does not approve, execute or accept anything. Use client_key to make retries idempotent.',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: {
+          type: 'string',
+          description: 'Full requirement text with scope and acceptance expectations',
+        },
+        client_key: {
+          type: 'string',
+          description: 'Optional idempotency key for retrying the same submission',
+        },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    run(args, scope) {
+      const { runtime, config } = scope
+      const text = stringArg(args, 'text')
+      if (text === undefined) return Promise.resolve({ ok: false, text: 'text is required' })
+      if (scope.subagent === true) {
+        return Promise.resolve({
+          ok: false,
+          text: '子 Agent 会话不能提交新需求；需求必须来自 ForgeLoop 业务会话的真实人类输入',
+        })
+      }
+      const clientKey = stringArg(args, 'client_key') ?? `tool-${randomUUID()}`
+      const outcome = runtime.submit({
+        text,
+        by: `agent:${config.owner}`,
+        source:
+          scope.sessionId !== undefined && scope.sessionId !== ''
+            ? `dsh-session:${scope.sessionId}:tool`
+            : 'dsh-tool:submit_requirement',
+        clientKey,
+      })
+      return Promise.resolve({ ok: outcome.ok, text: outcome.message, data: outcome.data })
+    },
+  })
 }
 
 function assumptionResultTool(resolve: ToolScopeResolver): ToolDefinitionLike {
@@ -755,7 +760,10 @@ function libraryHistoryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       try {
         history = historyOf(recordsRoot, scope.runtime.repo, id)
       } catch (error) {
-        return Promise.resolve({ ok: false, text: '\u9700\u6c42\u5e93\u5386\u53f7\u4e0d\u53ef\u7528' + ':' + errorMessage(error) })
+        return Promise.resolve({
+          ok: false,
+          text: '\u9700\u6c42\u5e93\u5386\u53f7\u4e0d\u53ef\u7528' + ':' + errorMessage(error),
+        })
       }
       if (history.length === 0) return Promise.resolve({ ok: false, text: 'no history for ' + id })
       const readNumber = (key: string): number | undefined => {
@@ -766,10 +774,19 @@ function libraryHistoryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       const to = readNumber('to')
       if (from !== undefined && to !== undefined) {
         try {
-          const diff = diffLibraryVersions(recordsRoot, scope.runtime.repo, id, from, to)
+          const diff = diffLibraryVersions(scope.runtime.repo, id, from, to)
           return Promise.resolve({
             ok: true,
-            text: 'v' + from + ' -> v' + to + ' (+' + diff.summary.added + ' -' + diff.summary.removed + ')',
+            text:
+              'v' +
+              from +
+              ' -> v' +
+              to +
+              ' (+' +
+              diff.summary.added +
+              ' -' +
+              diff.summary.removed +
+              ')',
             data: { id, from, to, summary: diff.summary, lines: diff.lines },
           })
         } catch (error) {
@@ -801,7 +818,10 @@ function stateTool(resolve: ToolScopeResolver): ToolDefinitionLike {
     },
     run(args, scope) {
       const raw = args['limit']
-      const limit = typeof raw === 'number' && Number.isFinite(raw) ? Math.min(50, Math.max(1, Math.trunc(raw))): 5
+      const limit =
+        typeof raw === 'number' && Number.isFinite(raw)
+          ? Math.min(50, Math.max(1, Math.trunc(raw)))
+          : 5
       const current = scope.runtime.repo.stateStore.current()
       const rows = scope.runtime.repo.stateStore.list(limit)
       return Promise.resolve({

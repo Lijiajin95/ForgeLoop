@@ -55,7 +55,7 @@ function writeEntry(root: string, id: string, file = id, always = false): void {
     status: 'confirmed',
     topics: [id],
     summary: '已确认的规则',
-    source: 'project',
+    source: 'user:test',
     updatedAt: '2026-11-30',
     always,
   }
@@ -90,7 +90,7 @@ describe('library and analysis incident recovery', () => {
     const relative = 'docs/product/library/old.rule.md'
     const path = join(root, relative)
     const content =
-      '<!-- library\n{"id":"new.rule","title":"新规则","status":"draft","topics":["new.rule"],"summary":"新规则摘要","source":"test","updatedAt":"2026-11-30"}\n-->\n\n原文'
+      '<!-- library\n{"id":"new.rule","title":"新规则","status":"draft","topics":["new.rule"],"summary":"新规则摘要","source":"user:test","updatedAt":"2026-11-30"}\n-->\n\n原文'
     expect(() =>
       publishLibraryDocuments(root, [{ path: 'docs/product/library/new.md', content }], () => {
         writeFileSync(join(root, 'docs/product/library/new.md'), content + '并行修改')

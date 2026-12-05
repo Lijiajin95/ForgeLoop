@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { publishStateSnapshot, stateBodyPath, readStateSnapshot } from '../src/runtime/state-storage.js'
+import {
+  publishStateSnapshot,
+  stateBodyPath,
+  readStateSnapshot,
+} from '../src/runtime/state-storage.js'
 
 let dir = ''
 let records = ''
@@ -47,8 +51,13 @@ describe('状态快照落盘', () => {
   it('正文摘要与实际文件一致', () => {
     const body = '# 状态\n\n内容'
     const result = publishStateSnapshot({
-      recordsRoot: records, repo, snapshotId: 's1', at: '2026-12-04T00:00:00.000Z',
-      kind: 'status', summary: '摘要', body,
+      recordsRoot: records,
+      repo,
+      snapshotId: 's1',
+      at: '2026-12-04T00:00:00.000Z',
+      kind: 'status',
+      summary: '摘要',
+      body,
     })
     if (!result.ok) return
     const onDisk = readFileSync(result.bodyPath, 'utf8')
@@ -58,29 +67,49 @@ describe('状态快照落盘', () => {
   it('拒绝空摘要与空 id', () => {
     expect(() =>
       publishStateSnapshot({
-        recordsRoot: records, repo, snapshotId: '', at: '2026-12-04T00:00:00.000Z',
-        kind: 'status', summary: '摘要', body: '正文',
+        recordsRoot: records,
+        repo,
+        snapshotId: '',
+        at: '2026-12-04T00:00:00.000Z',
+        kind: 'status',
+        summary: '摘要',
+        body: '正文',
       }),
     ).toThrow()
     expect(() =>
       publishStateSnapshot({
-        recordsRoot: records, repo, snapshotId: 's1', at: '2026-12-04T00:00:00.000Z',
-        kind: 'status', summary: '  ', body: '正文',
+        recordsRoot: records,
+        repo,
+        snapshotId: 's1',
+        at: '2026-12-04T00:00:00.000Z',
+        kind: 'status',
+        summary: '  ',
+        body: '正文',
       }),
     ).toThrow()
   })
 
   it('重复快照 id 被拒绝且不改动已有文件', () => {
     const first = publishStateSnapshot({
-      recordsRoot: records, repo, snapshotId: 'dup', at: '2026-12-04T00:00:00.000Z',
-      kind: 'status', summary: '首次', body: '原始正文',
+      recordsRoot: records,
+      repo,
+      snapshotId: 'dup',
+      at: '2026-12-04T00:00:00.000Z',
+      kind: 'status',
+      summary: '首次',
+      body: '原始正文',
     })
     if (!first.ok) return
     const original = readFileSync(first.bodyPath, 'utf8')
     expect(() =>
       publishStateSnapshot({
-        recordsRoot: records, repo, snapshotId: 'dup', at: '2026-12-05T00:00:00.000Z',
-        kind: 'status', summary: '重复', body: '新正文',
+        recordsRoot: records,
+        repo,
+        snapshotId: 'dup',
+        at: '2026-12-05T00:00:00.000Z',
+        kind: 'status',
+        summary: '重复',
+        body: '新正文',
       }),
     ).toThrow()
     expect(readFileSync(first.bodyPath, 'utf8')).toBe(original)
@@ -94,8 +123,13 @@ describe('状态快照落盘', () => {
 
   it('读回已登记的快照正文', () => {
     const result = publishStateSnapshot({
-      recordsRoot: records, repo, snapshotId: 's1', at: '2026-12-04T00:00:00.000Z',
-      kind: 'status', summary: '摘要', body: '正文内容',
+      recordsRoot: records,
+      repo,
+      snapshotId: 's1',
+      at: '2026-12-04T00:00:00.000Z',
+      kind: 'status',
+      summary: '摘要',
+      body: '正文内容',
     })
     if (!result.ok) return
     expect(readStateSnapshot(records, repo, 's1')).toContain('正文内容')
@@ -103,5 +137,47 @@ describe('状态快照落盘', () => {
 
   it('缺行或摘要不符时读取失败', () => {
     expect(() => readStateSnapshot(records, repo, 'missing')).toThrow()
+  })
+
+  it('登记失败时回滚已写入的正文', () => {
+    const append = repo.stateStore.append.bind(repo.stateStore)
+    repo.stateStore.append = () => {
+      throw new Error('表写入失败')
+    }
+    try {
+      const result = publishStateSnapshot({
+        recordsRoot: records,
+        repo,
+        snapshotId: 'rollback',
+        at: '2026-12-04T00:00:00.000Z',
+        kind: 'status',
+        summary: '摘要',
+        body: '正文',
+      })
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.reason).toContain('登记状态快照失败')
+      expect(existsSync(stateBodyPath(records, 'rollback'))).toBe(false)
+    } finally {
+      repo.stateStore.append = append
+    }
+  })
+
+  it('正文缺失或摘要不符时拒绝读取', () => {
+    const result = publishStateSnapshot({
+      recordsRoot: records,
+      repo,
+      snapshotId: 'tampered',
+      at: '2026-12-04T00:00:00.000Z',
+      kind: 'status',
+      summary: '摘要',
+      body: '原始正文',
+    })
+    if (!result.ok) return
+    expect(readStateSnapshot(records, repo, 'tampered')).toBe('原始正文')
+    writeFileSync(result.bodyPath, '被改写', 'utf8')
+    expect(() => readStateSnapshot(records, repo, 'tampered')).toThrow('摘要不符')
+    rmSync(result.bodyPath, { force: true })
+    expect(() => readStateSnapshot(records, repo, 'tampered')).toThrow('正文缺失')
   })
 })

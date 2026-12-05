@@ -46,11 +46,7 @@ describe('瘦身分类：状态快照与指针文件', () => {
 
   it('三类同时给出时互不干扰', () => {
     const plan = planSlimming({
-      docs: [
-        doc('docs/a.md'),
-        doc('docs/b.md'),
-        doc('docs/pointer.md'),
-      ],
+      docs: [doc('docs/a.md'), doc('docs/b.md'), doc('docs/pointer.md')],
       keepPaths: [],
       entryIds: new Set(['a']),
       stateCovered: new Set(['docs/b.md']),

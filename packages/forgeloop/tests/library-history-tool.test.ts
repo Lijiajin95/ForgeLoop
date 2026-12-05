@@ -6,19 +6,28 @@ import { buildTools } from '../src/tools.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { publishLibraryEntry } from '../src/runtime/library-storage.js'
-
-interface ToolDefinition {
-  name: string
-  execute(
-    args: unknown,
-    exec: Record<string, unknown>,
-  ): Promise<{ ok: boolean; text: string; data?: unknown }>
-}
+import { arrayFieldOf, fieldOf, isRecord, recordOf, stringFieldOf } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
 let config: ForgeLoopConfig
-let tool: ToolDefinition
+let tool: ReturnType<typeof buildTools>[number]
+
+interface ToolResult {
+  readonly ok: boolean
+  readonly text: string
+  readonly data?: unknown
+}
+
+function isToolResult(value: unknown): value is ToolResult {
+  return isRecord(value) && typeof value['ok'] === 'boolean' && typeof value['text'] === 'string'
+}
+
+async function run(args: unknown): Promise<ToolResult> {
+  const result = await tool.execute(args, {})
+  if (!isToolResult(result)) throw new Error('需求库历史工具返回结构不符')
+  return result
+}
 
 function entryText(text: string): string {
   return `<!-- library
@@ -58,7 +67,7 @@ beforeEach(() => {
     dir,
   )
   runtime = new ForgeLoopRuntime({ ctx: {}, config })
-  const built = buildTools(runtime, config) as unknown as ToolDefinition[]
+  const built = buildTools(runtime, config)
   const found = built.find((item) => item.name === 'forgeloop_library_history')
   if (!found) throw new Error('缺少 forgeloop_library_history')
   tool = found
@@ -83,38 +92,38 @@ function publish(text: string, reason: string): void {
 
 describe('需求库历史工具', () => {
   it('缺少 id 时明确报错', async () => {
-    const result = await tool.execute({}, {})
+    const result = await run({})
     expect(result.ok).toBe(false)
     expect(result.text).toContain('id is required')
   })
 
   it('条目无历史时返回 false', async () => {
-    const result = await tool.execute({ id: 'missing' }, {})
+    const result = await run({ id: 'missing' })
     expect(result.ok).toBe(false)
   })
 
   it('列出多个版本及变更理由', async () => {
     publish('第一版', '建立')
     publish('第二版', '修订')
-    const result = await tool.execute({ id: 'a.b' }, {})
+    const result = await run({ id: 'a.b' })
     expect(result.ok).toBe(true)
-    const data = result.data as { versions?: Array<{ changeReason?: string }> }
-    expect(data.versions?.length).toBe(2)
-    expect(data.versions?.[1]?.changeReason).toBe('修订')
+    const versions = arrayFieldOf(result.data, 'versions')
+    expect(versions).toHaveLength(2)
+    expect(stringFieldOf(versions[1], 'changeReason')).toBe('修订')
   })
 
   it('指定 from/to 时返回差异摘要', async () => {
     publish('第一版', '建立')
     publish('第二版', '修订')
-    const result = await tool.execute({ id: 'a.b', from: 1, to: 2 }, {})
+    const result = await run({ id: 'a.b', from: 1, to: 2 })
     expect(result.ok).toBe(true)
-    const data = result.data as { summary?: { changed?: boolean } }
-    expect(data.summary?.changed).toBe(true)
+    const summary = recordOf(fieldOf(recordOf(result.data, '差异'), 'summary'), '摘要')
+    expect(fieldOf(summary, 'changed')).toBe(true)
   })
 
   it('版本不存在时返回失败而不是抛错', async () => {
     publish('第一版', '建立')
-    const result = await tool.execute({ id: 'a.b', from: 1, to: 99 }, {})
+    const result = await run({ id: 'a.b', from: 1, to: 99 })
     expect(result.ok).toBe(false)
   })
 })

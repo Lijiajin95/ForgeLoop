@@ -101,10 +101,7 @@ export function extractKeyPhrases(text: string): string[] {
   return phrases
 }
 
-export function classifyCandidate(
-  candidate: MigrationCandidate,
-  index: CodeIndex,
-): Classification {
+export function classifyCandidate(candidate: MigrationCandidate, index: CodeIndex): Classification {
   const declared = candidate.evidenceLines.some((line) =>
     /^-\s*\[(git|acceptance)\]/m.test(line.trim()),
   )

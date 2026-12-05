@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { LibraryError, parseLibraryEntry, type LibraryEntry } from '../domain/library.js'
+import { LibraryError, domainOf, parseLibraryEntry, type LibraryEntry } from '../domain/library.js'
 import { RuleViolationError } from '../domain/errors.js'
 import type { Repository } from '../records/repository.js'
 import type { LibraryVersionRow } from '../records/library-store.js'
@@ -24,7 +24,12 @@ export function libraryEntryPath(
   version: number,
   bodySha256: string,
 ): string {
-  return join(recordsRoot, LIBRARY_STORAGE_DIR, id, `${padded(version)}-${bodySha256.slice(0, 8)}.md`)
+  return join(
+    recordsRoot,
+    LIBRARY_STORAGE_DIR,
+    id,
+    `${padded(version)}-${bodySha256.slice(0, 8)}.md`,
+  )
 }
 
 export interface PublishInput {
@@ -76,7 +81,7 @@ export function publishLibraryEntry(input: PublishInput): PublishResult {
     id,
     version: nextVersion,
     status: entry.status,
-    domain: entry.domain ?? 'rule',
+    domain: domainOf(entry.domain),
     bodySha256: sha,
     bytes: Buffer.byteLength(input.body, 'utf8'),
     path,

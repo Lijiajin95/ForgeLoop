@@ -505,6 +505,7 @@ describe('library store decoding', () => {
       ref: '',
       always: false,
       source: 'docs/product/product.md',
+      provenanceKind: 'user',
       updatedAt: '2026-12-01',
       body: '正文',
       ...overrides,

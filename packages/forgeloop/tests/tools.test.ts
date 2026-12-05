@@ -224,7 +224,7 @@ describe('tool surface', () => {
     mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
     writeFileSync(
       join(dir, 'docs/product/library/a.md'),
-      '<!-- library\n{"id":"a","title":"A","status":"confirmed","topics":["t"],"summary":"s","source":"owner","updatedAt":"2026-11-14"}\n-->\n\n正文\n',
+      '<!-- library\n{"id":"a","title":"A","status":"confirmed","topics":["t"],"summary":"s","source":"user:owner","updatedAt":"2026-11-14"}\n-->\n\n正文\n',
       'utf8',
     )
     const found = await call('forgeloop_read_library_entry', { id: 'a' })

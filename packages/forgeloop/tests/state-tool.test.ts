@@ -5,19 +5,28 @@ import { tmpdir } from 'node:os'
 import { buildTools } from '../src/tools.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
-
-interface ToolDefinition {
-  name: string
-  execute(
-    args: unknown,
-    exec: Record<string, unknown>,
-  ): Promise<{ ok: boolean; text: string; data?: unknown }>
-}
+import { arrayFieldOf, isRecord, recordOf, stringFieldOf } from './support/runtime.js'
 
 let dir = ''
 let runtime: ForgeLoopRuntime
 let config: ForgeLoopConfig
-let tool: ToolDefinition
+let tool: ReturnType<typeof buildTools>[number]
+
+interface ToolResult {
+  readonly ok: boolean
+  readonly text: string
+  readonly data?: unknown
+}
+
+function isToolResult(value: unknown): value is ToolResult {
+  return isRecord(value) && typeof value['ok'] === 'boolean' && typeof value['text'] === 'string'
+}
+
+async function run(args: unknown): Promise<ToolResult> {
+  const result = await tool.execute(args, {})
+  if (!isToolResult(result)) throw new Error('系统状态工具返回结构不符')
+  return result
+}
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'forgeloop-state-tool-'))
@@ -37,7 +46,7 @@ beforeEach(() => {
     dir,
   )
   runtime = new ForgeLoopRuntime({ ctx: {}, config })
-  const built = buildTools(runtime, config) as unknown as ToolDefinition[]
+  const built = buildTools(runtime, config)
   const found = built.find((item) => item.name === 'forgeloop_system_state')
   if (!found) throw new Error('缺少 forgeloop_system_state')
   tool = found
@@ -50,7 +59,7 @@ afterEach(() => {
 
 describe('系统状态读取工具', () => {
   it('无快照时说明尚无状态而不是伪造数据', async () => {
-    const result = await tool.execute({}, {})
+    const result = await run({})
     expect(result.ok).toBe(true)
     expect(result.text).toContain('尚无系统状态快照')
   })
@@ -64,15 +73,17 @@ describe('系统状态读取工具', () => {
       bodyPath: 'state/s1.md',
       bodySha256: 'a'.repeat(64),
     })
-    const result = await tool.execute({ limit: 3 }, {})
+    const result = await run({ limit: 3 })
     expect(result.ok).toBe(true)
-    const data = result.data as { current?: { summary?: string }; snapshots?: unknown[] }
-    expect(data.current?.summary).toBe('328 文件 3813 项通过')
-    expect(data.snapshots?.length).toBe(1)
+    const data = recordOf(result.data, '系统状态')
+    expect(stringFieldOf(recordOf(data['current'], '当前快照'), 'summary')).toBe(
+      '328 文件 3813 项通过',
+    )
+    expect(arrayFieldOf(data, 'snapshots')).toHaveLength(1)
   })
 
   it('limit 越界被收敛到 1..50', async () => {
-    const result = await tool.execute({ limit: 99999 }, {})
+    const result = await run({ limit: 99999 })
     expect(result.ok).toBe(true)
   })
 })

@@ -1079,7 +1079,7 @@ function libraryEntryContent(
       status: 'confirmed',
       topics: [id],
       summary: '规则摘要',
-      source: 'owner',
+      source: 'user:owner',
       updatedAt: '2026-11-13',
       ...extra,
     },

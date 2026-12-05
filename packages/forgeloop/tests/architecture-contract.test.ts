@@ -19,7 +19,6 @@ beforeEach(() => {
     'scripts/ts/contracts.ts',
     'scripts/ts/support',
     'contracts/architecture.json',
-    'docs/development/architecture.md',
   ]) {
     const target = join(fixture, path)
     mkdirSync(dirname(target), { recursive: true })

@@ -30,7 +30,15 @@ function requirementOf(overrides: Partial<Requirement> = {}): Requirement {
     project: 'demo',
     status: 'specified',
     blockedReason: '',
-    versions: [{ version: 1, text: '给看板加状态过滤', createdAt: '2026-01-01T00:00:00.000Z' }],
+    versions: [
+      {
+        version: 1,
+        text: '给看板加状态过滤',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        revisedBy: 'owner',
+        source: 'dsh-session:s1:m1',
+      },
+    ],
     submittedBy: 'owner',
     source: 'dsh-session:s1:m1',
     ...overrides,

@@ -4,9 +4,7 @@ import { planSlimming, renderSlimPlan } from '../src/domain/repo-slim.js'
 describe('仓库瘦身计划', () => {
   it('已承载的文档列入可删', () => {
     const plan = planSlimming({
-      docs: [
-        { path: 'docs/product/product.md', coveredBy: ['product.goals', 'product.plan'] },
-      ],
+      docs: [{ path: 'docs/product/product.md', coveredBy: ['product.goals', 'product.plan'] }],
       keepPaths: ['docs/README.md'],
     })
     expect(plan.deletable.map((item) => item.path)).toContain('docs/product/product.md')
