@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
@@ -74,7 +74,7 @@ describe('版本历史', () => {
   it('两个版本之间给出差异', () => {
     publish('第一版', '建立')
     publish('第二版', '修订')
-    const diff = diffLibraryVersions(records, repo, 'a.b', 1, 2)
+    const diff = diffLibraryVersions({ recordsRoot: records, repo, id: 'a.b', from: 1, to: 2 })
     expect(diff.summary.changed).toBe(true)
     expect(diff.summary.added).toBeGreaterThan(0)
     expect(diff.summary.removed).toBeGreaterThan(0)
@@ -82,17 +82,21 @@ describe('版本历史', () => {
 
   it('相同版本比对无差异', () => {
     publish('第一版', '建立')
-    const diff = diffLibraryVersions(records, repo, 'a.b', 1, 1)
+    const diff = diffLibraryVersions({ recordsRoot: records, repo, id: 'a.b', from: 1, to: 1 })
     expect(diff.summary.changed).toBe(false)
   })
 
   it('版本不存在时拒绝比对', () => {
     publish('第一版', '建立')
-    expect(() => diffLibraryVersions(records, repo, 'a.b', 1, 99)).toThrow()
+    expect(() =>
+      diffLibraryVersions({ recordsRoot: records, repo, id: 'a.b', from: 1, to: 99 }),
+    ).toThrow()
   })
 
   it('条目不存在时拒绝比对', () => {
-    expect(() => diffLibraryVersions(records, repo, 'missing', 1, 2)).toThrow()
+    expect(() =>
+      diffLibraryVersions({ recordsRoot: records, repo, id: 'missing', from: 1, to: 2 }),
+    ).toThrow()
   })
 
   it('版本正文缺失时拒绝比对', () => {
@@ -100,6 +104,30 @@ describe('版本历史', () => {
     const version = repo.libraryStore.version('a.b', 1)
     if (!version) throw new Error('缺少版本行')
     rmSync(join(records, version.path), { force: true })
-    expect(() => diffLibraryVersions(records, repo, 'a.b', 1, 1)).toThrow('正文缺失')
+    expect(() =>
+      diffLibraryVersions({ recordsRoot: records, repo, id: 'a.b', from: 1, to: 1 }),
+    ).toThrow('正文缺失')
+  })
+
+  it('旧版绝对路径的版本行仍能读取', () => {
+    const legacyDir = join(records, 'legacy')
+    mkdirSync(legacyDir, { recursive: true })
+    const legacyPath = join(legacyDir, 'v0001.md')
+    writeFileSync(legacyPath, body('legacy', '旧版正文'), 'utf8')
+    repo.libraryStore.insertVersion({
+      id: 'legacy',
+      version: 1,
+      status: 'confirmed',
+      domain: 'rule',
+      bodySha256: 'legacy-sha',
+      bytes: 10,
+      path: legacyPath,
+      changeReason: '迁移',
+      changedBy: 'owner',
+      triggerReq: '',
+      createdAt: '2026-12-04T00:00:00.000Z',
+    })
+    const diff = diffLibraryVersions({ recordsRoot: records, repo, id: 'legacy', from: 1, to: 1 })
+    expect(diff.summary.changed).toBe(false)
   })
 })

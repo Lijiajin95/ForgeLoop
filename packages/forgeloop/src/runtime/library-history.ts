@@ -46,20 +46,20 @@ export interface VersionDiff {
   readonly lines: readonly DiffLine[]
 }
 
+export interface DiffVersionsInput {
+  readonly recordsRoot: string
+  readonly repo: Repository
+  readonly id: string
+  readonly from: number
+  readonly to: number
+}
+
 /** 两个已登记版本之间的逐行差异；任一版本缺失都拒绝。 */
-export function diffLibraryVersions(
-  recordsRoot: string,
-  repo: Repository,
-  id: string,
-  from: number,
-  to: number,
-): VersionDiff {
+export function diffLibraryVersions(input: DiffVersionsInput): VersionDiff {
+  const { recordsRoot, repo, id, from, to } = input
   const left = requireVersion(repo, id, from)
   const right = requireVersion(repo, id, to)
-  const lines = diffLines(
-    readVersionBody(recordsRoot, left),
-    readVersionBody(recordsRoot, right),
-  )
+  const lines = diffLines(readVersionBody(recordsRoot, left), readVersionBody(recordsRoot, right))
   return { from, to, summary: summarizeDiff(lines), lines }
 }
 
