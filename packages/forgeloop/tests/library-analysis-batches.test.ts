@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -83,8 +83,7 @@ describe('分类索引装载', () => {
         'utf8',
       )
       const path = join(dir, 'docs/product/library-index.md')
-      const fs = require('node:fs') as typeof import('node:fs')
-      fs.mkdirSync(join(dir, 'docs/product'), { recursive: true })
+      mkdirSync(join(dir, 'docs/product'), { recursive: true })
       writeFileSync(
         path,
         `<!-- library-taxonomy\n{"version":1,"nodes":[{"id":"x","name":"X","scope":"s","parent":"","aliases":[]}],"assignments":[]}\n-->\n`,
@@ -99,7 +98,11 @@ describe('分类索引装载', () => {
   it('无分类文件但清单是工作区时用内置分类', () => {
     const dir = mkdtempSync(join(tmpdir(), 'forgeloop-taxonomy-'))
     try {
-      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'forgeloop-workspace' }), 'utf8')
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ name: 'forgeloop-workspace' }),
+        'utf8',
+      )
       expect(loadTaxonomy(dir).nodes.length).toBeGreaterThan(10)
     } finally {
       rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })

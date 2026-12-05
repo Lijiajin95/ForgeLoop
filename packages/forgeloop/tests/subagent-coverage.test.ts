@@ -536,4 +536,36 @@ describe('subagent recovery', () => {
     })
     expect(await new DshSubagentExecutor({ ctx: failing }).recover(input)).toBeUndefined()
   })
+
+  it('skips malformed events and keeps the last readable assistant text', async () => {
+    const events = [
+      { type: 'assistant/message', data: { message: { content: '不是数组' } } },
+      { type: 'assistant/message', data: {} },
+      { type: 'tool/call', data: {} },
+      {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: '可读结果' }, { type: 'image' }] } },
+      },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const result = await new DshSubagentExecutor({ ctx: recoveryCtx(events) }).recover(input)
+    expect(result).toMatchObject({ status: 'completed', text: '可读结果' })
+    expect(result?.toolCalls).toEqual([])
+  })
+
+  it('returns undefined without a turn end or without a header', async () => {
+    const noTurnEnd = recoveryCtx([
+      {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: 'x' }] } },
+      },
+    ])
+    expect(await new DshSubagentExecutor({ ctx: noTurnEnd }).recover(input)).toBeUndefined()
+    const noHeader = ctxWith({
+      sessionQuery: {
+        observeSession: () => asyncResult(() => ({ events: [] })),
+      },
+    })
+    expect(await new DshSubagentExecutor({ ctx: noHeader }).recover(input)).toBeUndefined()
+  })
 })
