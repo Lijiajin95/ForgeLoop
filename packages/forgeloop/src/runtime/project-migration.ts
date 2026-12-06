@@ -12,7 +12,7 @@ import {
   type MigrationPlanEntry,
 } from '../domain/migration-plan.js'
 import type { Repository } from '../records/repository.js'
-import { publishLibraryEntry } from './library-storage.js'
+import { publishLibraryEntry, type PublishResult } from './library-storage.js'
 import { publishStateSnapshot, type PublishStateResult } from './state-storage.js'
 
 /** 从项目根一次遍历，避免对子目录重复扫描。 */
@@ -249,15 +249,7 @@ function migrateLibrary(
   const chunks = splitByHeadings(body, LIBRARY_MAX_BODY_BYTES)
   for (const [index, chunk] of chunks.entries()) {
     const id = chunks.length === 1 ? entryId : `${entryId}-${index + 1}`
-    const result = publishLibraryEntry({
-      recordsRoot: input.recordsRoot,
-      repo: input.repo,
-      body: withHeader(id, chunk, plan.path),
-      changeReason: '项目迁移：从项目文档迁入系统',
-      changedBy: 'migration:project',
-      now: input.now,
-      sourcePath: plan.path,
-    })
+    const result = publishLibrarySafely(input, plan, id, chunk)
     if (result.ok) {
       recorder.libraryWritten += 1
       recorder.results.push({
@@ -277,6 +269,27 @@ function migrateLibrary(
       ok: false,
       reason: result.reason,
     })
+  }
+}
+
+function publishLibrarySafely(
+  input: MigrationInput,
+  plan: MigrationPlanEntry,
+  id: string,
+  chunk: string,
+): PublishResult {
+  try {
+    return publishLibraryEntry({
+      recordsRoot: input.recordsRoot,
+      repo: input.repo,
+      body: withHeader(id, chunk, plan.path),
+      changeReason: '项目迁移：从项目文档迁入系统',
+      changedBy: 'migration:project',
+      now: input.now,
+      sourcePath: plan.path,
+    })
+  } catch (error) {
+    return { ok: false, reason: errorMessage(error) }
   }
 }
 

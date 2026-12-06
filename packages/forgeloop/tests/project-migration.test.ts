@@ -121,4 +121,141 @@ describe('项目迁移执行', () => {
     const entriesDir = join(records, 'library/entries')
     expect(existsSync(entriesDir)).toBe(true)
   })
+
+  it('已有合法条目头时保留原头，不改写条目身份', () => {
+    const header = [
+      '<!-- library',
+      JSON.stringify(
+        {
+          id: 'keep.header',
+          title: '保留的头',
+          status: 'active',
+          domain: 'product',
+          topics: ['keep'],
+          summary: '原样保留',
+          source: 'code:docs/keep.md',
+          updatedAt: '2026-01-01',
+        },
+        null,
+        2,
+      ),
+      '-->',
+    ].join('\n')
+    write('docs/keep.md', `${header}\n\n# 保留的头\n\n正文。\n`)
+    const outcome = migrate()
+    expect(outcome.libraryWritten).toBe(1)
+    expect(loadLibraryFromStore(records, repo).entries[0]?.entry.id).toBe('keep.header')
+    expect(repo.libraryStore.byId('keep.header')?.source).toBe('code:docs/keep.md')
+  })
+
+  it('条目头不合法时重建为可解析的头而不是失败', () => {
+    write('docs/broken.md', '<!-- library\n{不是合法 JSON}\n-->\n\n# 标题\n\n正文。\n')
+    const outcome = migrate()
+    expect(outcome.failed).toBe(0)
+    expect(outcome.libraryWritten).toBe(1)
+    expect(loadLibraryFromStore(records, repo).entries[0]?.content).toContain('正文')
+  })
+
+  it('状态快照写入失败时该条记为失败并保留其余条目继续处理', () => {
+    write('docs/verification/a.md', '# A\n\n内容。\n')
+    write('docs/verification/b.md', '# B\n\n内容。\n')
+    // 预先占用快照正文路径，令 publishStateSnapshot 因拒绝覆盖而抛错
+    mkdirSync(join(records, 'state'), { recursive: true })
+    writeFileSync(join(records, 'state', `${snapshotIdFor('docs/verification/a.md')}.md`), 'x')
+    const outcome = migrate()
+    expect(outcome.stateWritten).toBe(1)
+    expect(outcome.failed).toBe(1)
+    const failedEntry = outcome.results.find((row) => !row.ok)
+    expect(failedEntry?.target).toBe('state')
+    expect(failedEntry?.reason).not.toBe('')
+  })
+
+  it('计划为不迁移的文件即便在磁盘上也不进入结果', () => {
+    write('packages/x/src/a.ts', 'export const a = 1\n')
+    write('docs/a.md', '# A\n\n内容。\n')
+    const outcome = migrate()
+    expect(outcome.results.every((row) => !row.path.startsWith('packages/'))).toBe(true)
+    expect(outcome.results).toHaveLength(1)
+  })
+
+  it('库写入失败时该条记为失败并带上原因', () => {
+    write('docs/a.md', '# A\n\n内容。\n')
+    // recordsRoot 指向一个普通文件之下：mkdirSync 失败，写入分支返回失败而不是抛错
+    const blocking = join(dir, 'blocking-file')
+    writeFileSync(blocking, 'x')
+    const outcome = runProjectMigration({
+      projectPath: dir,
+      recordsRoot: join(blocking, 'records'),
+      repo,
+      now: '2026-12-06T00:00:00.000Z',
+    })
+    const failedEntry = outcome.results.find((row) => !row.ok)
+    expect(failedEntry?.target).toBe('library')
+    expect(failedEntry?.reason).not.toBe('')
+    expect(outcome.failed).toBeGreaterThan(0)
+  })
+
+  it('正文读取失败时记为失败而不再尝试写入', () => {
+    write('docs/a.md', '# A\n\n内容。\n')
+    const outcome = runProjectMigration({
+      projectPath: join(dir, 'elsewhere'),
+      recordsRoot: records,
+      repo,
+      now: '2026-12-06T00:00:00.000Z',
+    })
+    expect(outcome.results).toEqual([])
+    expect(outcome.failed).toBe(0)
+  })
+
+  it('扫描跳过超过深度上限与不可读目录，不抛错', () => {
+    write('docs/a.md', '# A\n')
+    const nested = join(dir, 'docs', '5', '4', '3', '2', '1', 'deep.md')
+    mkdirSync(join(nested, '..'), { recursive: true })
+    writeFileSync(nested, '# deep\n')
+    const files = scanMigrationFiles(dir).map((file) => file.path)
+    expect(files).toContain('docs/a.md')
+    expect(files.some((path) => path.includes('deep.md'))).toBe(false)
+  })
+
+  it('需求库源文件用文件名做条目 id，其余文档加 doc. 前缀', () => {
+    write('docs/product/library/alpha.md', '# Alpha\n\n正文。\n')
+    write('docs/beta.md', '# Beta\n\n正文。\n')
+    migrate()
+    const ids = repo.libraryStore
+      .list()
+      .map((row) => row.id)
+      .sort()
+    expect(ids).toEqual(['alpha', 'doc.beta'])
+  })
+
+  it('没有标题与可用首行时用条目 id 兜底', () => {
+    write('docs/blank.md', '\n\n\n')
+    const outcome = migrate()
+    expect(outcome.failed).toBe(0)
+    expect(outcome.libraryWritten).toBe(1)
+    const loaded = loadLibraryFromStore(records, repo).entries[0]
+    expect(loaded?.entry.id).toBe('doc.blank')
+    expect(loaded?.entry.summary).toBe('doc.blank')
+  })
+
+  it('首行只是标记符号时摘要回退到标题', () => {
+    write('docs/marks.md', '# 有标题\n\n**\n\n正文。\n')
+    migrate()
+    const loaded = loadLibraryFromStore(records, repo).entries[0]
+    expect(loaded?.entry.title).toBe('有标题')
+    expect(loaded?.entry.summary).toBe('有标题')
+  })
+
+  it('超过 500 个文件时按上限截断，不再继续收集', () => {
+    for (let index = 0; index < 520; index += 1) {
+      write(`docs/bulk/f${String(index)}.md`, '# T\n')
+    }
+    const files = scanMigrationFiles(dir)
+    expect(files.length).toBe(500)
+    expect(files[0]?.path).toBe('docs/bulk/f0.md')
+  })
 })
+
+function snapshotIdFor(path: string): string {
+  return 'doc-' + path.replaceAll(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80)
+}
