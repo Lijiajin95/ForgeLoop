@@ -33,7 +33,7 @@
   },
   "engines": {
     "dsh": "^0.2.3-alpha.3",
-    "node": "^24.22.3 || >=26.13.1"
+    "node": ">=26.13.1"
   },
   "scripts": {
     "build": "pnpm run build:server && pnpm run build:client",
