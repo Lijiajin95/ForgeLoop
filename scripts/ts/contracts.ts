@@ -417,6 +417,28 @@ function checkNodeAnchors(): void {
   checkWorkflowNodeAnchors(lower)
   checkDockerNodeAnchor(lower)
   checkEngineStrict()
+  checkTextEncoding()
+}
+
+/**
+ * 中文字符被错误编码截断后会静默通过类型检查与 lint，只在 GitHub 解析
+ * workflow 时才暴露。这里对会被机器直接消费的文本先做一次 UTF-8 校验。
+ */
+function checkTextEncoding(): void {
+  const targets = [
+    ...NODE_ANCHOR_FILES,
+    'pnpm-workspace.yaml',
+    'scripts/docker/verification/Dockerfile',
+  ]
+  for (const file of targets) {
+    const path = join(ROOT, file)
+    if (!existsSync(path)) continue
+    try {
+      new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path))
+    } catch {
+      fail(`${file} 不是合法 UTF-8：中文可能已被错误编码截断`)
+    }
+  }
 }
 
 /** pnpm 11 只从 pnpm-workspace.yaml 读取 engineStrict；写在 .npmrc 里会被忽略。 */
