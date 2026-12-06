@@ -42,6 +42,21 @@ describe('迁移去向判定', () => {
     expect(planFor('docs\\verification\\status.md').toState).toBe(true)
   })
 
+  it('仓库约束文件不迁移', () => {
+    for (const file of ['AGENTS.md', 'CONTRIBUTING.md', 'README.md', 'docs/README.md']) {
+      const plan = planFor(file)
+      expect(plan.toLibrary).toBe(false)
+      expect(plan.toState).toBe(false)
+      expect(plan.reason).toContain('留在仓库')
+    }
+  })
+
+  it('Agent 技能包不迁移', () => {
+    const plan = planFor('.agents/skills/frontend-design/SKILL.md')
+    expect(plan.toLibrary).toBe(false)
+    expect(plan.reason).toContain('留在仓库')
+  })
+
   it('统计三类数量', () => {
     const counts = summarizePlan([
       planFor('docs/a.md'),

@@ -16,11 +16,31 @@ export interface MigrationPlanEntry {
 }
 
 /**
+ * 仓库内的约束与入口文件：它们约束代码生成质量，必须留在仓库，
+ * 迁移进系统只会制造第二份会漂移的副本。
+ */
+const REPO_CONSTRAINT_FILES: ReadonlySet<string> = new Set([
+  'AGENTS.md',
+  'CONTRIBUTING.md',
+  'README.md',
+  'README.zh-CN.md',
+  'docs/README.md',
+  'docs/product/library/README.md',
+  'packages/forgeloop/README.md',
+])
+
+/**
  * 判定单个项目文件的迁移去向。
  * 需求库只接受“人表达的规则与决策”，运行事实进状态域，源码不迁移。
  */
 export function planFor(path: string): MigrationPlanEntry {
   const normalized = path.replaceAll('\\', '/')
+  if (REPO_CONSTRAINT_FILES.has(normalized)) {
+    return { path: normalized, toLibrary: false, toState: false, reason: '仓库约束与入口，留在仓库' }
+  }
+  if (normalized.startsWith('.agents/')) {
+    return { path: normalized, toLibrary: false, toState: false, reason: 'Agent 技能包，留在仓库' }
+  }
   if (normalized.startsWith('docs/product/library/')) {
     return { path: normalized, toLibrary: true, toState: false, reason: '需求库条目源文件' }
   }

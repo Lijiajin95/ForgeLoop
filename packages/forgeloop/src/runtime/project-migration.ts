@@ -10,6 +10,7 @@ import { publishStateSnapshot } from './state-storage.js'
 const SCAN_ROOTS: readonly string[] = ['.']
 const SKIP_DIRS: ReadonlySet<string> = new Set([
   'node_modules', '.git', '.cache', '.forgeloop', 'lib', 'dist', 'coverage', 'reports',
+  '.stryker-tmp', '.nyc_output', '.turbo', 'tmp', 'temp',
 ])
 const SCAN_MAX_FILES = 500
 
