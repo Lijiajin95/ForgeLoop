@@ -20,6 +20,7 @@ beforeEach(() => {
     'scripts/ts/support',
     'contracts/architecture.json',
     'package.json',
+    'pnpm-workspace.yaml',
     'scripts/docker/verification/Dockerfile',
     '.github/workflows/quality.yml',
     '.github/workflows/nightly.yml',

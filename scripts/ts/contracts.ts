@@ -515,21 +515,24 @@ function checkDockerNodeAnchor(lower: string): void {
     fail('缺少验证容器 Dockerfile')
     return
   }
-  const first = readFileSync(dockerfile, 'utf8').split('\n')[0] ?? ''
-  const from = /^FROM\s+node:([^\s@]+)/.exec(first)
-  if (!from) {
+  const baseLine = readFileSync(dockerfile, 'utf8')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.startsWith('FROM '))
+  if (baseLine === undefined) {
     fail('验证容器 Dockerfile 未以 node 官方镜像作为基础层')
+    return
+  }
+  const from = /^FROM\s+node:([^\s@]+)@sha256:([0-9a-f]{64})/.exec(baseLine)
+  if (!from) {
+    fail('Dockerfile 基础层必须是 node 官方镜像并固定 digest')
     return
   }
   const tag = String(from[1] ?? '')
   if (majorOf(tag) !== majorOf(lower)) {
     fail(`Dockerfile 基础层 node:${tag} 必须与 engines.node 同属 Node 26`)
   }
-  if (!/@sha256:[0-9a-f]{64}$/.test(first)) {
-    fail('Dockerfile 基础层必须固定 digest')
-  }
 }
-
 
 function checkUiAssets(): void {
   const iconPath = join(ROOT, 'packages/forgeloop/icon.svg')
