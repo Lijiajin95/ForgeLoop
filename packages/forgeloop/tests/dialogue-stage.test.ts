@@ -66,11 +66,34 @@ describe('stage evidence summary', () => {
     expect(stageEvidenceOf({ version: 1 }, 'product')).toContain('尚未就绪')
   })
 
+  it('reports how many acceptance criteria the explanation carries', () => {
+    const text = stageEvidenceOf(
+      { goal: '支持状态过滤', version: 2, acceptanceCriteria: ['按状态筛选', '返回后保留'] },
+      'product',
+    )
+    expect(text).toContain('2 项验收样例')
+    expect(stageEvidenceOf({ goal: '支持状态过滤', version: 2 }, 'product')).not.toContain(
+      '验收样例',
+    )
+  })
+
   it('reports development delivery counts and the missing plan', () => {
     expect(
       stageEvidenceOf({ planVersion: 2, delivered: 1, taskCount: 3 }, 'development'),
     ).toContain('1/3')
     expect(stageEvidenceOf({}, 'development')).toContain('尚无任务包')
+  })
+
+  it('names the blocking reason when development is blocked', () => {
+    const blocked = stageEvidenceOf(
+      { planVersion: 2, delivered: 1, taskCount: 3, blockedReason: '等待客户确认返回键行为' },
+      'development',
+    )
+    expect(blocked).toContain('阻塞')
+    expect(blocked).toContain('等待客户确认返回键行为')
+    expect(
+      stageEvidenceOf({ planVersion: 2, delivered: 1, taskCount: 3 }, 'development'),
+    ).not.toContain('阻塞')
   })
 
   it('names the blocking reasons from the recorded verification, or reports none', () => {
@@ -103,7 +126,46 @@ describe('stage evidence summary', () => {
       ),
     ).toContain('已核对 2')
     expect(stageEvidenceOf({}, 'delivery')).toContain('尚无已登记部署意图')
-    expect(stageEvidenceOf({}, 'ops')).toContain('未提供事件明细')
+    expect(stageEvidenceOf({}, 'ops')).toContain('尚无关联的运维事件')
+  })
+
+  it('says the current runtime observation is missing on delivery', () => {
+    const verified = stageEvidenceOf(
+      { deployment: { verified: 1, pending: 0, latest: { targetId: 'test', state: 'verified' } } },
+      'delivery',
+    )
+    expect(verified).toContain('已核对 1')
+    expect(verified).toContain('缺少当前运行观测')
+    expect(stageEvidenceOf({}, 'delivery')).toContain('尚无已登记部署意图')
+  })
+
+  it('names the delivered material even without any deployment intent', () => {
+    const text = stageEvidenceOf(
+      { material: { candidateSha256: 'cand0009', recordedAt: '2026-01-08T00:00:00Z' } },
+      'delivery',
+    )
+    expect(text).toContain('cand000')
+    expect(text).toContain('2026-01-08')
+  })
+
+  it('names the linked operations events with their state and time', () => {
+    const text = stageEvidenceOf(
+      {
+        opsEvents: [
+          {
+            eventId: 'ops-1',
+            state: 'recovered',
+            title: '磁盘告警',
+            updatedAt: '2026-01-05T00:00:00Z',
+          },
+          { eventId: 'ops-2', state: 'open', title: '接口超时', updatedAt: '2026-01-06T00:00:00Z' },
+        ],
+      },
+      'ops',
+    )
+    expect(text).toContain('2 条')
+    expect(text).toContain('ops-2')
+    expect(text).toContain('2026-01-06T00:00:00Z')
   })
 
   it('adds nothing when the message names no stage', () => {
@@ -167,4 +229,18 @@ describe('stage evidence summary', () => {
       '还没有验证记录',
     )
   })
+})
+it('names the candidate the verdict belongs to', () => {
+  const text = stageEvidenceOf(
+    {
+      verification: {
+        verdict: 'pass',
+        candidateSha256: 'abcdef1234567890',
+        verifiedAt: '2026-01-02T00:00:00Z',
+      },
+    },
+    'verification',
+  )
+  expect(text).toContain('abcdef1')
+  expect(text).not.toContain('abcdef1234567890')
 })

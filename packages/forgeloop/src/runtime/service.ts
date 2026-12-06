@@ -262,6 +262,7 @@ export class ForgeLoopRuntime {
       analysisProgress: this.analysisProgress.bind(this),
       remainingFailureRounds: this.remainingFailureRounds.bind(this),
       retryEligibility: this.retryEligibility.bind(this),
+      ops: this.ops,
     })
     this.sessionRouting = new SessionRouting({
       config: this.config,

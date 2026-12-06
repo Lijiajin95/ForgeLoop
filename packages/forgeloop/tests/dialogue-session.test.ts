@@ -161,6 +161,25 @@ describe('single dialogue entrance', () => {
     runtime.close()
   })
 
+  it('echoes the discussed scope instead of only refusing to write', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const { runtime, intake } = makeIntake(root)
+    const session = new FakeSession()
+
+    await say({
+      intake,
+      session,
+      text: '支持多选会有什么影响，先给我方案',
+      turn: 1,
+    })
+
+    const receipt = session.events[0]?.data['answer'] ?? ''
+    expect(String(receipt)).toContain('支持多选会有什么影响')
+    expect(String(receipt)).toContain('没有建立需求')
+    runtime.close()
+  })
+
   it('admits an explicit handover as one requirement', async () => {
     const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
     roots.push(root)
@@ -201,6 +220,32 @@ describe('single dialogue entrance', () => {
     const requirements = runtime.repo.listRequirements('testproj')
     expect(requirements).toHaveLength(1)
     expect(requirements[0]?.versions).toHaveLength(2)
+    runtime.close()
+  })
+
+  it('keeps an open question, its version and the queue untouched when asked elsewhere', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const clarification = structuredSpecOf({
+      goal: '订单保留期',
+      scenarios: ['历史订单查询'],
+      acceptance_criteria: ['保留期满后不可见'],
+      clarifications: ['历史订单保留多长时间？'],
+    })
+    const { runtime, intake } = makeIntake(root, clarification)
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给订单页加保留期提示', turn: 1 })
+    const reqId = runtime.repo.listRequirements('testproj')[0]?.reqId ?? ''
+    const openBefore = runtime.repo.openClarifications(reqId)
+    const versionsBefore = runtime.repo.listRequirements('testproj')[0]?.versions.length
+
+    await say({ intake, session, text: '测试环境现在跑哪一版？', turn: 2 })
+
+    expect(runtime.repo.listRequirements('testproj')).toHaveLength(1)
+    expect(runtime.repo.listRequirements('testproj')[0]?.versions.length).toBe(versionsBefore)
+    expect(runtime.repo.openClarifications(reqId)).toHaveLength(openBefore.length)
+    expect(runtime.repo.listRequirements('testproj')[0]?.status).toBe('awaiting_clarification')
     runtime.close()
   })
 
@@ -259,6 +304,7 @@ describe('dialogue receipts and stage evidence', () => {
       .filter((event) => event.type === 'plugin:forgeloop/dialogue')
       .at(-1)
     expect(String(receipt?.data['answer'])).toContain('当前为')
+    expect(String(receipt?.data['answer'])).toMatch(/\d{4}-\d{2}-\d{2}/)
     expect(receipt?.data['evidence']).toMatchObject({ reqId })
     runtime.close()
   })

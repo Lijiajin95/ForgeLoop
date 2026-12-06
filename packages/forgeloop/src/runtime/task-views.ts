@@ -21,6 +21,7 @@ import {
   sessionRequirementView,
   verificationHistoryOf,
   type AnalysisProgressView,
+  type SessionOpsEventView,
   type SessionRequirementView,
 } from './execution-views.js'
 
@@ -37,6 +38,15 @@ export interface TaskViewsDeps {
   ) =>
     | { ok: true; plan: TaskPlan; task: PlannedTask; run: TaskRun; remainingRounds: number }
     | { ok: false; code: string; message: string }
+  ops?: {
+    list: () => readonly {
+      fixRequirementId: string
+      eventId: string
+      state: string
+      title: string
+      updatedAt: string
+    }[]
+  }
 }
 
 export class TaskViews {
@@ -57,9 +67,10 @@ export class TaskViews {
     return {
       sessionId,
       generatedAt: now(),
-      requirements: requirements.map((requirement) =>
-        sessionRequirementView(repo, requirement, this.deps.analysisProgress?.(requirement)),
-      ),
+      requirements: requirements.map((requirement) => ({
+        ...sessionRequirementView(repo, requirement, this.deps.analysisProgress?.(requirement)),
+        opsEvents: this.opsEventsOf(requirement.reqId),
+      })),
       pendingClarifications: pendingClarificationsOf({
         repository: repo,
         project: config.project,
@@ -71,6 +82,17 @@ export class TaskViews {
 
   verificationHistory(reqId: string, reference: string | 'previous') {
     return verificationHistoryOf(this.deps.repo, reqId, reference)
+  }
+
+  private opsEventsOf(reqId: string): readonly SessionOpsEventView[] {
+    return (this.deps.ops?.list() ?? [])
+      .filter((event) => event.fixRequirementId === reqId)
+      .map((event) => ({
+        eventId: event.eventId,
+        state: event.state,
+        title: event.title,
+        updatedAt: event.updatedAt,
+      }))
   }
 
   taskDetail(reqId: string, taskId: string, planVersion?: number): OperationResult {

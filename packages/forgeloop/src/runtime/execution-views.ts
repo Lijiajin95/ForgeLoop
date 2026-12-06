@@ -337,6 +337,7 @@ export function sessionRequirementView(
     taskCount: plan?.tasks.length ?? 0,
     verification: sessionVerificationOf(repository, requirement.reqId, plan),
     deployment: sessionDeploymentOf(repository, requirement.reqId),
+    material: sessionMaterialOf(artifacts),
     ...(analysisProgress ? { analysisProgress } : {}),
   }
 }
@@ -428,6 +429,36 @@ function sessionDeploymentOf(repository: Repository, reqId: string): SessionDepl
   }
 }
 
+/** 交付材料按 recordedAt 取最近一次，让「测试制品是哪份」能定位到原记录。 */
+function sessionMaterialOf(
+  artifacts: readonly {
+    readonly taskId: string
+    readonly candidateSha256: string
+    readonly recordedAt: string
+  }[],
+): SessionMaterialView | null {
+  const latest = artifacts.reduce<{
+    taskId: string
+    candidateSha256: string
+    recordedAt: string
+  } | null>(
+    (best, item) => (best === null || item.recordedAt > best.recordedAt ? item : best),
+    null,
+  )
+  if (latest === null) return null
+  return {
+    taskId: latest.taskId,
+    candidateSha256: latest.candidateSha256,
+    recordedAt: latest.recordedAt,
+  }
+}
+
+export interface SessionMaterialView {
+  readonly taskId: string
+  readonly candidateSha256: string
+  readonly recordedAt: string
+}
+
 export interface SessionRequirementView {
   reqId: string
   title: string
@@ -448,7 +479,18 @@ export interface SessionRequirementView {
   verification: SessionVerificationView | null
   /** 已登记部署意图的核对概况；没有意图时为 null。 */
   deployment: SessionDeploymentView | null
+  /** 最近一次交付材料；未交付时为 null，不用旧材料冒充当前交付。 */
+  material: SessionMaterialView | null
+  /** 关联到本需求的运维事件（按 fixRequirementId），由会话汇总补齐。 */
+  opsEvents?: readonly SessionOpsEventView[]
   analysisProgress?: AnalysisProgressView
+}
+
+export interface SessionOpsEventView {
+  readonly eventId: string
+  readonly state: string
+  readonly title: string
+  readonly updatedAt: string
 }
 
 function fallback<T>(value: T | null | undefined, otherwise: T): T {

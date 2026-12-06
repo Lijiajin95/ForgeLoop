@@ -219,4 +219,50 @@ describe('session view stage evidence', () => {
     expect(view.deployment).toMatchObject({ verified: 1, pending: 1 })
     expect(view.deployment?.latest.intentId).toBe('b')
   })
+
+  it('reports the delivered material of the current plan', () => {
+    const view = sessionRequirementView(
+      repositoryOf({
+        latestTaskPlan: () => planOf(),
+        taskArtifacts: () => [
+          {
+            taskId: 't1',
+            candidateSha256: 'cand0001',
+            testEvidenceSha256: 'evid0001',
+            recordedAt: '2026-01-06T00:00:00.000Z',
+          },
+          {
+            taskId: 't2',
+            candidateSha256: 'cand0002',
+            testEvidenceSha256: 'evid0002',
+            recordedAt: '2026-01-07T00:00:00.000Z',
+          },
+        ],
+      }),
+      requirementOf(),
+    )
+    expect(view.material).toMatchObject({
+      taskId: 't2',
+      candidateSha256: 'cand0002',
+      recordedAt: '2026-01-07T00:00:00.000Z',
+    })
+  })
+
+  it('reports no material when nothing was delivered', () => {
+    expect(sessionRequirementView(repositoryOf(), requirementOf()).material).toBeNull()
+  })
+
+  it('keeps the first material when recorded times tie', () => {
+    const view = sessionRequirementView(
+      repositoryOf({
+        latestTaskPlan: () => planOf(),
+        taskArtifacts: () => [
+          { taskId: 't1', candidateSha256: 'c1', recordedAt: '2026-01-06T00:00:00.000Z' },
+          { taskId: 't2', candidateSha256: 'c2', recordedAt: '2026-01-06T00:00:00.000Z' },
+        ],
+      }),
+      requirementOf(),
+    )
+    expect(view.material?.taskId).toBe('t1')
+  })
 })

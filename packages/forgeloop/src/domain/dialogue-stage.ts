@@ -58,15 +58,22 @@ function numberOr(source: Record<string, unknown>, key: string, fallback: number
 function productEvidence(source: Record<string, unknown>): string {
   const goal = textOf(source, 'goal')
   const version = numberOr(source, 'version', 0)
-  return goal === ''
-    ? `${STAGE_LABELS.product}：需求说明尚未就绪`
-    : `${STAGE_LABELS.product}：v${version} 说明就绪，目标「${goal}」`
+  if (goal === '') return `${STAGE_LABELS.product}：需求说明尚未就绪`
+  const criteria = listLengthOf(source['acceptanceCriteria'])
+  const head = `${STAGE_LABELS.product}：v${version} 说明就绪，目标「${goal}」`
+  return criteria === 0 ? head : `${head}，${criteria} 项验收样例`
+}
+
+function listLengthOf(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0
 }
 
 function developmentEvidence(source: Record<string, unknown>): string {
   const planVersion = source['planVersion']
   if (typeof planVersion !== 'number') return `${STAGE_LABELS.development}：尚无任务包`
-  return `${STAGE_LABELS.development}：任务包 v${planVersion}，已交付 ${numberOr(source, 'delivered', 0)}/${numberOr(source, 'taskCount', 0)} 项`
+  const head = `${STAGE_LABELS.development}：任务包 v${planVersion}，已交付 ${numberOr(source, 'delivered', 0)}/${numberOr(source, 'taskCount', 0)} 项`
+  const blocked = textOf(source, 'blockedReason')
+  return blocked === '' ? head : `${head}，阻塞原因 ${blocked}`
 }
 
 function nestedOf(source: Record<string, unknown>, key: string): Record<string, unknown> | null {
@@ -89,8 +96,16 @@ function verificationEvidence(source: Record<string, unknown>): string {
   const verdict = textOf(record, 'verdict')
   const blocking = blockingListOf(record)
   const verifiedAt = textOf(record, 'verifiedAt')
-  const head = `${STAGE_LABELS.verification}：结论 ${verdictLabel(verdict)}（${verifiedAt}）`
+  const candidate = shortDigestOf(textOf(record, 'candidateSha256'))
+  const head =
+    candidate === ''
+      ? `${STAGE_LABELS.verification}：结论 ${verdictLabel(verdict)}（${verifiedAt}）`
+      : `${STAGE_LABELS.verification}：候选 ${candidate} 结论 ${verdictLabel(verdict)}（${verifiedAt}）`
   return blocking === '' ? head : `${head}，阻断 ${blocking}`
+}
+
+function shortDigestOf(sha256: string): string {
+  return sha256 === '' ? '' : sha256.slice(0, 7)
 }
 
 /** 会话视图给出历史候选记录时，验证阶段优先读它，避免用最新候选冒充旧结论。 */
@@ -115,14 +130,48 @@ function verdictLabel(verdict: string): string {
 }
 
 function deliveryEvidence(source: Record<string, unknown>): string {
+  const material = materialLabelOf(source)
   const record = nestedOf(source, 'deployment')
-  if (record === null) return `${STAGE_LABELS.delivery}：尚无已登记部署意图`
+  if (record === null) {
+    return material === ''
+      ? `${STAGE_LABELS.delivery}：尚无已登记部署意图`
+      : `${STAGE_LABELS.delivery}：${material}，尚无已登记部署意图`
+  }
   const latest = nestedOf(record, 'latest')
   const verified = numberOr(record, 'verified', 0)
   const pending = numberOr(record, 'pending', 0)
   const target = latest === null ? '' : textOf(latest, 'targetId')
   const state = latest === null ? '' : textOf(latest, 'state')
-  return `${STAGE_LABELS.delivery}：已核对 ${verified} 个目标、待核对 ${pending} 个；最近 ${target} 状态 ${state}`
+  const head = `${STAGE_LABELS.delivery}：已核对 ${verified} 个目标、待核对 ${pending} 个；最近 ${target} 状态 ${state}`
+  const parts = [head]
+  if (verified > 0) parts.push('缺少当前运行观测')
+  if (material !== '') parts.push(material)
+  return parts.join('；')
+}
+
+function materialLabelOf(source: Record<string, unknown>): string {
+  const record = nestedOf(source, 'material')
+  if (record === null) return ''
+  const candidate = shortDigestOf(textOf(record, 'candidateSha256'))
+  if (candidate === '') return ''
+  const recordedAt = textOf(record, 'recordedAt')
+  return recordedAt === ''
+    ? `交付材料候选 ${candidate}`
+    : `交付材料候选 ${candidate}（${recordedAt}）`
+}
+
+function opsEvidence(source: Record<string, unknown>): string {
+  const raw: readonly unknown[] = Array.isArray(source['opsEvents']) ? source['opsEvents'] : []
+  if (raw.length === 0) return `${STAGE_LABELS.ops}：尚无关联的运维事件`
+  const records = raw.map((event) =>
+    typeof event === 'object' && event !== null && !Array.isArray(event) ? entriesOf(event) : {},
+  )
+  const latest = records.reduce((best, item) =>
+    textOf(item, 'updatedAt') > textOf(best, 'updatedAt') ? item : best,
+  )
+  const eventId = textOf(latest, 'eventId')
+  if (eventId === '') return `${STAGE_LABELS.ops}：${raw.length} 条`
+  return `${STAGE_LABELS.ops}：${raw.length} 条，最近 ${eventId} 状态 ${textOf(latest, 'state')}（${textOf(latest, 'updatedAt')}）`
 }
 
 const STAGE_EVIDENCE: Readonly<Record<QueryStage, (source: Record<string, unknown>) => string>> = {
@@ -130,7 +179,7 @@ const STAGE_EVIDENCE: Readonly<Record<QueryStage, (source: Record<string, unknow
   development: developmentEvidence,
   verification: verificationEvidence,
   delivery: deliveryEvidence,
-  ops: () => `${STAGE_LABELS.ops}：本会话视图未提供事件明细，请在天工查看运维记录`,
+  ops: opsEvidence,
   unknown: () => '',
 }
 

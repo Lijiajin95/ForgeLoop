@@ -50,6 +50,12 @@ function statusLabelOf(status: string): string {
   return STATUS_LABELS[status] ?? (status || '未知状态')
 }
 
+function updatedLabelOf(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return ''
+  const at = new Date(value)
+  return Number.isNaN(at.getTime()) ? '' : at.toISOString().slice(0, 16).replace('T', ' ')
+}
+
 function handoverTextOf(intent: DialogueIntent, text: string): string {
   if (intent.shape === 'handover') return text
   return dialogueParts(text)
@@ -737,7 +743,9 @@ export class SessionIntake {
 
   private dialogueAnswer(sessionId: string, intent: DialogueIntent, text: string): string {
     if (intent.shape === 'discussion') {
-      return '本轮按讨论处理，没有建立需求。需要正式交办时说“请把……改成……”或“按刚才确认的范围做”。'
+      const scope = text.trim()
+      const head = scope === '' ? '本轮按讨论处理' : `本轮按讨论处理，讨论的范围是「${scope}」`
+      return `${head}，没有建立需求。需要正式交办时说“请把……改成……”或“按刚才确认的范围做”。`
     }
     if (intent.shape !== 'query') return intent.reason
     const requirements = this.sessionRequirements(sessionId)
@@ -804,7 +812,9 @@ export class SessionIntake {
       version,
       source: target,
       answer: `「${title}」当前为 ${statusLabelOf(status)}`,
-      meta: [reqId, `v${version}`, goal].filter(Boolean).join(' · '),
+      meta: [reqId, `v${version}`, updatedLabelOf(target['updatedAt']), goal]
+        .filter(Boolean)
+        .join(' · '),
     }
   }
 

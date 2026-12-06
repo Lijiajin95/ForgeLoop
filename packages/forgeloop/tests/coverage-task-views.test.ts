@@ -76,13 +76,25 @@ afterEach(() => {
   for (const repository of openedRepositories.splice(0)) repository.close()
 })
 
-function views(repository: Repository): TaskViews {
+interface OpsEventFixture {
+  readonly fixRequirementId: string
+  readonly eventId: string
+  readonly state: string
+  readonly title: string
+  readonly updatedAt: string
+}
+
+function views(
+  repository: Repository,
+  ops?: { list: () => readonly OpsEventFixture[] },
+): TaskViews {
   return new TaskViews({
     config: config(),
     repo: repository,
     now: () => '2026-11-01T00:00:00.000Z',
     remainingFailureRounds: () => 0,
     retryEligibility: () => ({ ok: false, code: 'not_ready', message: 'not ready' }),
+    ...(ops ? { ops } : {}),
   })
 }
 
@@ -107,6 +119,31 @@ function repo(overrides: Record<string, unknown> = {}): Repository {
 }
 
 describe('task views fallbacks', () => {
+  it('attaches only the operations events linked to that requirement', () => {
+    const repository = repo({
+      listRequirements: () => [{ ...requirement, source: 'dsh-session:s1:m1' }],
+    })
+    const summary = views(repository, {
+      list: () => [
+        {
+          fixRequirementId: 'req-1',
+          eventId: 'ops-1',
+          state: 'open',
+          title: '接口超时',
+          updatedAt: '2026-11-02T00:00:00.000Z',
+        },
+        {
+          fixRequirementId: 'req-other',
+          eventId: 'ops-2',
+          state: 'open',
+          title: '磁盘告警',
+          updatedAt: '2026-11-03T00:00:00.000Z',
+        },
+      ],
+    }).sessionSummary('s1')
+    expect(summary.requirements[0]?.opsEvents?.map((event) => event.eventId)).toEqual(['ops-1'])
+  })
+
   it('uses the latest plan when the execution request omits a plan version', () => {
     const outcome = views(repo()).taskExecution({ reqId: 'req-1', taskId: 't1' })
     expect(outcome.ok).toBe(true)
