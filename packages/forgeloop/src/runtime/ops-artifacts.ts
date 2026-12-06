@@ -5,7 +5,7 @@ import { sha256OfBytes } from '../domain/delivery.js'
 import { errorMessage } from '../domain/errors.js'
 import { parseJsonObject } from '../domain/json.js'
 import { processAlive, readInstalledVersion } from './deployment-inspect.js'
-import { pluginLogPath } from './log.js'
+import { pluginLogPath, redactText } from './log.js'
 import { readLogTail } from './log-tail.js'
 
 export const OPS_ARTIFACT_TOOL_NAMES = ['forgeloop_ops_artifact', 'forgeloop_ops_logs'] as const
@@ -187,7 +187,7 @@ export function readArtifactLog(
       errorMatches: errorMatchesOf(tail, log.errorPattern),
       totalLines: tail.length,
       matchedLines: matched.length,
-      lines: tailWithinBudget(matched, lines),
+      lines: tailWithinBudget(matched, lines).map((line) => redactText(line)),
     },
   }
 }

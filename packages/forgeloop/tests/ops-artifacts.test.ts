@@ -110,6 +110,33 @@ describe('artifact logs', () => {
     expect(filtered.data.errorMatches).toBe(2)
   })
 
+  it('redacts secrets in log excerpts while keeping identity and time', () => {
+    write(
+      join(dir, 'logs', 'host.log'),
+      ['INFO boot', 'token=abcdef123456', 'Authorization: Bearer sk-abcdefgh12345678'].join('\n') +
+        '\n',
+    )
+    const read = readArtifactLog(config, { artifactId: 'host', logId: 'run' })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    const excerpt = read.data.lines.join('\n')
+    expect(excerpt).not.toContain('abcdef123456')
+    expect(excerpt).not.toContain('sk-abcdefgh12345678')
+    expect(excerpt).toContain('[REDACTED]')
+    expect(excerpt).toContain('INFO boot')
+    expect(read.data.path).toBe(join(dir, 'logs', 'host.log'))
+    expect(read.data.modifiedAt).not.toBe('')
+  })
+
+  it('does not redact the error count of real error lines', () => {
+    write(join(dir, 'logs', 'host.log'), ['ERROR boom', 'INFO tail'].join('\n') + '\n')
+    const read = readArtifactLog(config, { artifactId: 'host', logId: 'run' })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.data.errorMatches).toBe(1)
+    expect(read.data.lines).toEqual(['ERROR boom', 'INFO tail'])
+  })
+
   it('exposes the plugin runtime log as a built-in artifact', async () => {
     const path = join(dir, '.forgeloop', 'projects', 'testproj', 'logs', 'plugin.log')
     write(
