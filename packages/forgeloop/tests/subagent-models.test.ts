@@ -62,6 +62,16 @@ describe('subagent model setting parsing', () => {
     )
   })
 
+  it('rejects a route that is not an object', () => {
+    expect(() => settingOf({ allowedModels: ['p/m'] })).toThrow(/对象/)
+    expect(() => settingOf({ defaultModel: 'p/m' })).toThrow(/对象/)
+  })
+
+  it('rejects a setting value that is not an object', () => {
+    expect(() => parseSubagentModelSetting('enabled')).toThrow(/必须是对象/)
+    expect(() => parseSubagentModelSetting(['a'])).toThrow(/必须是对象/)
+  })
+
   it('rejects repeated routes in the allowlist', () => {
     expect(() =>
       settingOf({
