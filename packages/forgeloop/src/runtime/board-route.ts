@@ -2,7 +2,7 @@ import { asRecord } from '../domain/json.js'
 import type { ForgeLoopConfig } from '../config.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { errorMessage } from '../domain/errors.js'
+import { errorMessage, RuleViolationError } from '../domain/errors.js'
 import { parseReliabilityWindow } from '../domain/reliability.js'
 import { attentionView, BOARD_MAX_LIMIT } from './board.js'
 import type { Coordinator } from './coordinator.js'
@@ -886,9 +886,25 @@ async function saveInlineAnswer(context: BoardContext, input: InlineAnswer): Pro
   }
   const saved = savedInlineAnswer(runtime, input)
   if (!saved) return boardResponse(boardFailure(result.code, result.message), 409)
-  if (result.ok && result.analysis?.clarifications.length === 0)
-    runtime.analysisQueue.enqueue(reqId)
+  if (result.ok && result.analysis?.clarifications.length === 0) enqueueFollowUp(runtime, reqId)
   return inlineAnswerReceipt(saved.answeredVersion, !result.ok)
+}
+
+/**
+ * 回答落库后的自动重新分析。需求可能已在队列中（提交时已入队）而令 enqueue 抛错；
+ * 那种情况等于所求状态已达成，不能让已保存的回答变成 500，其余错误照常上抛。
+ */
+function enqueueFollowUp(runtime: ForgeLoopRuntime, reqId: string): void {
+  try {
+    runtime.analysisQueue.enqueue(reqId)
+  } catch (error) {
+    if (isDuplicateEnqueue(error)) return
+    throw error
+  }
+}
+
+function isDuplicateEnqueue(error: unknown): boolean {
+  return error instanceof RuleViolationError && error.message.includes('已在队列中')
 }
 
 function handleAnswerClarification(

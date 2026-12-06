@@ -338,6 +338,29 @@ describe('inline answers in the authenticated business conversation', () => {
       runtime.close()
     }
   })
+
+  it('enqueues the follow-up analysis once the last open question is answered', async () => {
+    const { runtime } = makeHarness([TWO_QUESTIONS, RESOLVED])
+    try {
+      const reqId = submit(runtime)
+      await runtime.analyzeRequirement(reqId)
+      const post = webReplies(runtime)
+      const answer = await post({
+        reqId,
+        questionId: 'Q1-2',
+        requirementVersion: 1,
+        answer: '按取消时间筛选',
+      })
+      expect(answer.status).toBe(200)
+      expect(await answer.json()).toMatchObject({
+        ok: true,
+        value: { answeredVersion: 2, analysisFailed: false },
+      })
+      expect(runtime.repo.openClarifications(reqId)).toEqual([])
+    } finally {
+      runtime.close()
+    }
+  })
 })
 
 describe('per-question clarification binding', () => {
