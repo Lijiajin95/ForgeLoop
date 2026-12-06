@@ -617,12 +617,26 @@ interface MigrationPlanState {
  * 与重建共用 flb-product-rebuild 系列样式，避免重复一套外观。
  */
 export function ProjectMigrationPanel(props: { read: Reader }) {
+  if (!supportsMigration(props.read)) return null
+  return h(MigrationControls, { read: props.read })
+}
+
+export function supportsMigration(read: Reader): boolean {
+  return (
+    typeof read.projectMigrationPlan === 'function' &&
+    typeof read.projectMigrationRun === 'function'
+  )
+}
+
+function MigrationControls(props: { read: Reader }) {
   const [state, setState] = ReactRuntime.useState<MigrationPlanState>({ phase: 'idle' })
+  const plan = props.read.projectMigrationPlan
+  const run = props.read.projectMigrationRun
 
   const showPlan = () => {
     setState({ phase: 'loading' })
-    props.read
-      .projectMigrationPlan({})
+    plan
+      .call(props.read, {})
       .then((value: { readonly counts?: unknown; readonly entries?: unknown }) => {
         const counts = value.counts
         setState({
@@ -637,8 +651,8 @@ export function ProjectMigrationPanel(props: { read: Reader }) {
 
   const runMigration = () => {
     setState({ phase: 'running' })
-    props.read
-      .projectMigrationRun({})
+    run
+      .call(props.read, {})
       .then((result: Record<string, unknown>) => {
         setState({
           phase: 'done',
@@ -1188,6 +1202,7 @@ export function ProductPane(props: {
     { className: 'flb-product-pane' },
     header,
     h(ProductWarnings, { t, warnings }),
+    h(ProjectMigrationPanel, { read: props.read }),
     h(
       'div',
       { className: 'flb-library' },

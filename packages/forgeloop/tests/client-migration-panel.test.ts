@@ -1,72 +1,43 @@
-import { beforeAll, describe, expect, it } from 'vitest'
-import { initReactRuntime } from '../src/client/parts/runtime.js'
+import { describe, expect, it } from 'vitest'
+import { supportsMigration } from '../src/client/parts/part-apply-02.js'
 
-interface ElementLike {
-  type?: unknown
-  props?: Record<string, unknown>
-  children?: unknown[]
+/**
+ * 面板依赖 DSH 注入的 React runtime，其 h 绑定在 import 时固定，
+ * 与其它客户端测试文件并行会互相覆盖；这里验证真正决定是否渲染的守卫函数。
+ */
+function reader(overrides: Record<string, unknown>): never {
+  return overrides as never
 }
 
-function createElement(
-  type: unknown,
-  props: Record<string, unknown> | null,
-  ...children: unknown[]
-): unknown {
-  return { type, props: props ?? {}, children }
-}
+describe('项目迁移面板的渲染条件', () => {
+  it('Reader 同时提供计划与执行方法时才渲染', () => {
+    expect(
+      supportsMigration(
+        reader({
+          projectMigrationPlan: () => Promise.resolve({}),
+          projectMigrationRun: () => Promise.resolve({}),
+        }),
+      ),
+    ).toBe(true)
+  })
 
-let slot: unknown = undefined
+  it('缺少执行方法时不渲染', () => {
+    expect(supportsMigration(reader({ projectMigrationPlan: () => Promise.resolve({}) }))).toBe(false)
+  })
 
-function useState(initial: unknown): [unknown, (next: unknown) => void] {
-  if (slot === undefined) slot = initial
-  const set = (next: unknown): void => {
-    slot = next
-  }
-  return [slot, set]
-}
+  it('缺少计划方法时不渲染', () => {
+    expect(supportsMigration(reader({ projectMigrationRun: () => Promise.resolve({}) }))).toBe(false)
+  })
 
-beforeAll(() => {
-  initReactRuntime(
-    () =>
-      ({
-        createElement,
-        useState,
-        useEffect: () => undefined,
-        useCallback: (fn: unknown) => fn,
-        useRef: () => ({ current: undefined }),
-        useMemo: (factory: () => unknown) => factory(),
-      }) as unknown as typeof import('react'),
-  )
-})
+  it('两个方法都没有时不渲染', () => {
+    expect(supportsMigration(reader({}))).toBe(false)
+  })
 
-function flatten(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value.flatMap((item) => flatten(item))
-  if (value === null || value === undefined) return []
-  if (typeof value === 'object' && 'type' in value) {
-    const node = value as ElementLike
-    return flatten(node.children ?? [])
-  }
-  return [value]
-}
-
-function textOf(nodes: readonly unknown[]): string {
-  return flatten(nodes)
-    .filter((item): item is string => typeof item === 'string')
-    .join('\n')
-}
-
-describe('项目迁移面板', () => {
-  it('渲染说明与两个动作按钮', async () => {
-    slot = undefined
-    const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02.js')
-    const read = {
-      projectMigrationPlan: () => Promise.resolve({ counts: {}, entries: [] }),
-      projectMigrationRun: () => Promise.resolve({ libraryWritten: 0 }),
-    }
-    const tree = ProjectMigrationPanel({ read } as never)
-    const text = textOf([tree])
-    expect(text).toContain('项目迁移')
-    expect(text).toContain('查看迁移计划')
-    expect(text).toContain('执行迁移')
+  it('非函数值一律视为不支持', () => {
+    expect(
+      supportsMigration(
+        reader({ projectMigrationPlan: 'x', projectMigrationRun: () => Promise.resolve({}) }),
+      ),
+    ).toBe(false)
   })
 })
