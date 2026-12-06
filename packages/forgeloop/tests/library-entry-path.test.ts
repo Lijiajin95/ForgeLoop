@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
-import { isAbsolute, join, relative } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
@@ -141,9 +141,10 @@ describe('版本记录存相对路径，记录可移植', () => {
     // 正文仍留在原处，但记录里的 path 是相对的，不包含 records 绝对前缀
     const row = repo.libraryStore.version('a.b', result.version)
     expect(String(row?.path)).not.toContain(records)
-    expect(relative(records, join(records, String(row?.path)))).toBe(
-      String(row?.path).replaceAll('/', '\\'),
-    )
+    const resolved = join(records, String(row?.path))
+    expect(existsSync(resolved)).toBe(true)
+    expect(readFileSync(resolved, 'utf8').length).toBeGreaterThan(0)
+    expect(resolved).toBe(result.path)
     expect(readFileSync(result.path, 'utf8').length).toBeGreaterThan(0)
     expect(existsSync(moved)).toBe(false)
   })
