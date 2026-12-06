@@ -4,7 +4,7 @@ import { LIBRARY_MAX_BODY_BYTES, LIBRARY_MAX_SUMMARY_CHARS, parseLibraryEntry } 
 import { planFor, splitByHeadings, summarizePlan, type MigrationPlanEntry } from '../domain/migration-plan.js'
 import type { Repository } from '../records/repository.js'
 import { publishLibraryEntry } from './library-storage.js'
-import { publishStateSnapshot } from './state-storage.js'
+import { publishStateSnapshot, type PublishStateResult } from './state-storage.js'
 
 /** 从项目根一次遍历，避免对子目录重复扫描。 */
 const SCAN_ROOTS: readonly string[] = ['.']
@@ -50,13 +50,17 @@ function walk(absolute: string, root: string, out: MigrationFile[], depth: numbe
       continue
     }
     if (!entry.name.endsWith('.md')) continue
-    let bytes = 0
-    try {
-      bytes = readFileSync(full).byteLength
-    } catch {
-      continue
-    }
+    const bytes = bytesOf(full)
+    if (bytes === null) continue
     out.push({ path: full.slice(root.length + 1).replaceAll('\\', '/'), bytes })
+  }
+}
+
+function bytesOf(path: string): number | null {
+  try {
+    return readFileSync(path).byteLength
+  } catch {
+    return null
   }
 }
 
@@ -85,6 +89,14 @@ export interface MigrationOutcome {
   readonly failed: number
 }
 
+interface MigrationRecorder {
+  readonly results: MigrationEntryResult[]
+  libraryWritten: number
+  stateWritten: number
+  skippedUnchanged: number
+  failed: number
+}
+
 /**
  * 把项目文档保真迁移进系统：
  * 需求库条目复用 publishLibraryEntry 的版本与来源校验，运行事实进状态快照。
@@ -93,100 +105,134 @@ export interface MigrationOutcome {
 export function runProjectMigration(input: MigrationInput): MigrationOutcome {
   const files = scanMigrationFiles(input.projectPath)
   const planned = files.map((file) => planFor(file.path))
-  const results: MigrationEntryResult[] = []
-  let libraryWritten = 0
-  let stateWritten = 0
-  let skippedUnchanged = 0
-  let failed = 0
+  const recorder: MigrationRecorder = {
+    results: [],
+    libraryWritten: 0,
+    stateWritten: 0,
+    skippedUnchanged: 0,
+    failed: 0,
+  }
 
   for (const plan of planned) {
     if (!plan.toLibrary && !plan.toState) continue
-    const absolute = join(input.projectPath, plan.path)
-    if (!existsSync(absolute)) continue
-    let body: string
-    try {
-      body = readFileSync(absolute, 'utf8').replace(/^\uFEFF/, '')
-    } catch (error) {
-      failed += 1
-      results.push({
-        path: plan.path,
-        target: plan.toLibrary ? 'library' : 'state',
-        id: '',
-        ok: false,
-        reason: `读取失败：${errorMessage(error)}`,
-      })
-      continue
-    }
-    if (plan.toState) {
-      const id = snapshotIdOf(plan.path)
-      if (input.repo.stateStore.list(1000).some((row) => row.snapshotId === id)) {
-        skippedUnchanged += 1
-        results.push({ path: plan.path, target: 'state', id, ok: true, reason: '已迁移，跳过' })
-        continue
-      }
-      let result
-      try {
-        result = publishStateSnapshot({
-          recordsRoot: input.recordsRoot,
-          repo: input.repo,
-          snapshotId: id,
-          at: input.now,
-          kind: 'migrated-document',
-          summary: `${plan.path}（${plan.reason}）`.slice(0, 200),
-          body,
-        })
-      } catch (error) {
-        failed += 1
-        results.push({
-          path: plan.path,
-          target: 'state',
-          id,
-          ok: false,
-          reason: errorMessage(error),
-        })
-        continue
-      }
-      if (result.ok) {
-        stateWritten += 1
-        results.push({ path: plan.path, target: 'state', id, ok: true, reason: '写入状态快照' })
-      } else {
-        failed += 1
-        results.push({ path: plan.path, target: 'state', id, ok: false, reason: result.reason })
-      }
-      continue
-    }
-    const entryId = entryIdOf(plan.path, body)
-    const chunks = splitByHeadings(body, LIBRARY_MAX_BODY_BYTES)
-    let chunkIndex = 0
-    for (const chunk of chunks) {
-      const id = chunks.length === 1 ? entryId : `${entryId}-${chunkIndex + 1}`
-      chunkIndex += 1
-      const result = publishLibraryEntry({
-        recordsRoot: input.recordsRoot,
-        repo: input.repo,
-        body: withHeader(id, chunk, plan.path),
-        changeReason: '项目迁移：从项目文档迁入系统',
-        changedBy: 'migration:project',
-        now: input.now,
-        sourcePath: plan.path,
-      })
-      if (result.ok) {
-        libraryWritten += 1
-        results.push({ path: plan.path, target: 'library', id, ok: true, reason: '写入需求库' })
-      } else {
-        failed += 1
-        results.push({ path: plan.path, target: 'library', id, ok: false, reason: result.reason })
-      }
-    }
+    migrateDocument(input, plan, recorder)
   }
   return {
     planned,
     counts: summarizePlan(planned),
-    results,
-    libraryWritten,
-    stateWritten,
-    skippedUnchanged,
-    failed,
+    results: recorder.results,
+    libraryWritten: recorder.libraryWritten,
+    stateWritten: recorder.stateWritten,
+    skippedUnchanged: recorder.skippedUnchanged,
+    failed: recorder.failed,
+  }
+}
+
+type BodyRead = { readonly text: string } | { readonly error: string }
+
+function readBody(path: string): BodyRead {
+  try {
+    return { text: readFileSync(path, 'utf8').replace(/^\uFEFF/, '') }
+  } catch (error) {
+    return { error: errorMessage(error) }
+  }
+}
+
+function migrateDocument(
+  input: MigrationInput,
+  plan: MigrationPlanEntry,
+  recorder: MigrationRecorder,
+): void {
+  const absolute = join(input.projectPath, plan.path)
+  if (!existsSync(absolute)) return
+  const body = readBody(absolute)
+  if ('error' in body) {
+    recorder.failed += 1
+    recorder.results.push({
+      path: plan.path,
+      target: plan.toLibrary ? 'library' : 'state',
+      id: '',
+      ok: false,
+      reason: `读取失败：${body.error}`,
+    })
+    return
+  }
+  if (plan.toState) {
+    migrateState(input, plan, body.text, recorder)
+    return
+  }
+  migrateLibrary(input, plan, body.text, recorder)
+}
+
+function migrateState(
+  input: MigrationInput,
+  plan: MigrationPlanEntry,
+  body: string,
+  recorder: MigrationRecorder,
+): void {
+  const id = snapshotIdOf(plan.path)
+  if (input.repo.stateStore.list(1000).some((row) => row.snapshotId === id)) {
+    recorder.skippedUnchanged += 1
+    recorder.results.push({ path: plan.path, target: 'state', id, ok: true, reason: '已迁移，跳过' })
+    return
+  }
+  const result = publishStateSafely(input, plan, id, body)
+  if (result.ok) {
+    recorder.stateWritten += 1
+    recorder.results.push({ path: plan.path, target: 'state', id, ok: true, reason: '写入状态快照' })
+    return
+  }
+  recorder.failed += 1
+  recorder.results.push({ path: plan.path, target: 'state', id, ok: false, reason: result.reason })
+}
+
+function publishStateSafely(
+  input: MigrationInput,
+  plan: MigrationPlanEntry,
+  id: string,
+  body: string,
+): PublishStateResult {
+  try {
+    return publishStateSnapshot({
+      recordsRoot: input.recordsRoot,
+      repo: input.repo,
+      snapshotId: id,
+      at: input.now,
+      kind: 'migrated-document',
+      summary: `${plan.path}（${plan.reason}）`.slice(0, 200),
+      body,
+    })
+  } catch (error) {
+    return { ok: false, reason: errorMessage(error) }
+  }
+}
+
+function migrateLibrary(
+  input: MigrationInput,
+  plan: MigrationPlanEntry,
+  body: string,
+  recorder: MigrationRecorder,
+): void {
+  const entryId = entryIdOf(plan.path, body)
+  const chunks = splitByHeadings(body, LIBRARY_MAX_BODY_BYTES)
+  for (const [index, chunk] of chunks.entries()) {
+    const id = chunks.length === 1 ? entryId : `${entryId}-${index + 1}`
+    const result = publishLibraryEntry({
+      recordsRoot: input.recordsRoot,
+      repo: input.repo,
+      body: withHeader(id, chunk, plan.path),
+      changeReason: '项目迁移：从项目文档迁入系统',
+      changedBy: 'migration:project',
+      now: input.now,
+      sourcePath: plan.path,
+    })
+    if (result.ok) {
+      recorder.libraryWritten += 1
+      recorder.results.push({ path: plan.path, target: 'library', id, ok: true, reason: '写入需求库' })
+      continue
+    }
+    recorder.failed += 1
+    recorder.results.push({ path: plan.path, target: 'library', id, ok: false, reason: result.reason })
   }
 }
 

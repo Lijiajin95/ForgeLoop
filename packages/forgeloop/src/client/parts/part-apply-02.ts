@@ -621,10 +621,11 @@ export function ProjectMigrationPanel(props: { read: Reader }) {
   return h(MigrationControls, { read: props.read })
 }
 
-export function supportsMigration(read: Reader): boolean {
+export function supportsMigration(read: unknown): boolean {
+  if (!isPlainRecord(read)) return false
   return (
-    typeof read.projectMigrationPlan === 'function' &&
-    typeof read.projectMigrationRun === 'function'
+    typeof read['projectMigrationPlan'] === 'function' &&
+    typeof read['projectMigrationRun'] === 'function'
   )
 }
 

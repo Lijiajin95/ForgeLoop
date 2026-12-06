@@ -185,6 +185,8 @@ function stubRead(results: Array<() => Promise<ExecutionDataView>> = []): ReadSt
     libraryRebuildRun: unusedRead,
     libraryRebuildCancel: unusedRead,
     libraryRebuildConfirm: unusedRead,
+    projectMigrationPlan: unusedRead,
+    projectMigrationRun: unusedRead,
     retry: unusedRead,
   }
 }

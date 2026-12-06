@@ -1345,6 +1345,8 @@ describe('part-03 conversation question', () => {
       libraryRebuildRun: unavailableReaderMethod,
       libraryRebuildCancel: unavailableReaderMethod,
       libraryRebuildConfirm: unavailableReaderMethod,
+      projectMigrationPlan: unavailableReaderMethod,
+      projectMigrationRun: unavailableReaderMethod,
       retry: unavailableReaderMethod,
     }
   }
