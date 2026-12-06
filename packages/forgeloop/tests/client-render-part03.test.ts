@@ -274,6 +274,8 @@ describe('part-03 dictionaries and constants', () => {
     expect(enDictionary['nav.label']).toBe('Forge pages')
     expect(Object.keys(workbenchEn).length).toBeGreaterThan(100)
     expect(CONVERSATION_CSS).toContain('.flb-conversation')
+    expect(CONVERSATION_CSS).toContain('@media (max-width:420px)')
+    expect(CONVERSATION_CSS).toContain('overflow-x:hidden')
     expect(REQUIREMENT_TONES['awaiting_clarification']).toBe('warn')
     expect(TASK_TONES['delivered']).toBe('success')
     expect(ISSUE_TONES['blocking']).toBe('error')

@@ -83,6 +83,12 @@ export const CONVERSATION_STYLE = `
 .flb-conversation-action:disabled{opacity:.55;cursor:wait}
 .flb-conversation :is(summary,button):focus-visible{outline:2px solid currentColor;outline-offset:2px}
 .flb-conversation code{display:block;white-space:pre-wrap;user-select:all}
+@media (max-width:420px){
+.flb-conversation{max-width:100%;overflow-x:hidden}
+.flb-conversation :is(ol,ul){padding-inline-start:1.15em}
+.flb-conversation-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.flb-conversation-action{margin-inline-start:0;padding-inline:0}
+}
 `
 
 export function conversationMessage(kind: string, ...children: React.ReactNode[]) {
