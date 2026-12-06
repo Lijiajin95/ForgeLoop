@@ -398,6 +398,117 @@ function checkPackageFiles(pkg: unknown, clientRel: string): void {
   }
 }
 
+const NODE_ANCHOR_FILES = [
+  '.github/workflows/local-full.yml',
+  '.github/workflows/local-win.yml',
+  '.github/workflows/nightly.yml',
+  '.github/workflows/quality.yml',
+  '.github/workflows/release.yml',
+] as const
+
+/**
+ * 只支持 Node 26。仓库不再保存精确版本锚点（.nvmrc 已删除），
+ * 因此锚点之间的一致性必须由这里强制：CI、镜像与包声明的下界都取 26，
+ * 否则「验证过的版本」与「发布的版本」会悄悄分叉。
+ */
+function checkNodeAnchors(): void {
+  const lower = engineLowerBound()
+  if (lower === null) return
+  checkWorkflowNodeAnchors(lower)
+  checkDockerNodeAnchor(lower)
+  checkEngineStrict()
+}
+
+/** pnpm 11 只从 pnpm-workspace.yaml 读取 engineStrict；写在 .npmrc 里会被忽略。 */
+function checkEngineStrict(): void {
+  const workspace = join(ROOT, 'pnpm-workspace.yaml')
+  if (!existsSync(workspace)) {
+    fail('缺少 pnpm-workspace.yaml：engineStrict 无处声明')
+    return
+  }
+  const declared = readFileSync(workspace, 'utf8')
+    .split('\n')
+    .some((line) => /^engineStrict:\s*true\s*$/.test(line))
+  if (!declared) fail('pnpm-workspace.yaml 必须声明 engineStrict: true，让 engines.node 真正生效')
+  if (existsSync(join(ROOT, '.npmrc')))
+    fail('.npmrc 不应承担 engineStrict：pnpm 11 忽略该键，会造成「看起来设了」的假象')
+}
+
+function engineLowerBound(): string | null {
+  const lower = new Set<string>()
+  for (const file of ['package.json', 'packages/forgeloop/package.json']) {
+    const engine = field(field(readJson(file), 'engines'), 'node')
+    if (typeof engine !== 'string') {
+      fail(`${file} 缺少 engines.node`)
+      continue
+    }
+    const matched = /^>=\s*(\d+\.\d+\.\d+)$/.exec(engine.trim())
+    if (!matched) {
+      fail(`${file} 的 engines.node 必须是从 26 起的确切下界（>=x.y.z），实际为 ${engine}`)
+      continue
+    }
+    lower.add(String(matched[1]))
+  }
+  if (lower.size === 0) return null
+  const only = [...lower]
+  if (only.length > 1) {
+    fail(`两处 engines.node 下界不一致：${only.join(' 与 ')}`)
+    return null
+  }
+  const value = only[0] ?? null
+  if (value !== null && majorOf(value) !== '26') {
+    fail(`engines.node 下界 ${value} 必须落在 Node 26 主版本`)
+    return null
+  }
+  return value
+}
+
+function majorOf(version: string): string {
+  return version.split('.')[0] ?? ''
+}
+
+function checkWorkflowNodeAnchors(lower: string): void {
+  for (const file of NODE_ANCHOR_FILES) {
+    const path = join(ROOT, file)
+    if (!existsSync(path)) {
+      fail(`Node 锚点文件缺失：${file}`)
+      continue
+    }
+    const lines = readFileSync(path, 'utf8').split('\n')
+    lines.forEach((line, index) => {
+      const where = `${file}:${index + 1}`
+      const version = /^\s*node-version:\s*(.+)$/.exec(line)
+      if (!version) return
+      const declared = (version[1] ?? '').trim().replaceAll('"', '').replaceAll("'", '')
+      if (majorOf(declared) !== majorOf(lower)) {
+        fail(`${where} 的 node-version ${declared} 必须与 engines.node 同属 Node 26`)
+      }
+    })
+  }
+}
+
+function checkDockerNodeAnchor(lower: string): void {
+  const dockerfile = join(ROOT, 'scripts/docker/verification/Dockerfile')
+  if (!existsSync(dockerfile)) {
+    fail('缺少验证容器 Dockerfile')
+    return
+  }
+  const first = readFileSync(dockerfile, 'utf8').split('\n')[0] ?? ''
+  const from = /^FROM\s+node:([^\s@]+)/.exec(first)
+  if (!from) {
+    fail('验证容器 Dockerfile 未以 node 官方镜像作为基础层')
+    return
+  }
+  const tag = String(from[1] ?? '')
+  if (majorOf(tag) !== majorOf(lower)) {
+    fail(`Dockerfile 基础层 node:${tag} 必须与 engines.node 同属 Node 26`)
+  }
+  if (!/@sha256:[0-9a-f]{64}$/.test(first)) {
+    fail('Dockerfile 基础层必须固定 digest')
+  }
+}
+
+
 function checkUiAssets(): void {
   const iconPath = join(ROOT, 'packages/forgeloop/icon.svg')
   if (!existsSync(iconPath)) fail('缺少插件图标 icon.svg')
@@ -471,6 +582,7 @@ function checkUiSurface(contract: unknown): void {
   checkPackageFiles(pkg, client.clientRel)
   checkUiAssets()
   checkBoardRoutes(ui)
+  checkNodeAnchors()
 }
 
 function clientSource(): string {

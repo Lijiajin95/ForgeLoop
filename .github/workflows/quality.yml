@@ -1,9 +1,6 @@
 name: Engineering quality
 
-# PR 门禁：fast 给快速反馈，full 跑与本地 pre-commit 等价的静态检查 + 全量测试 + 逐文件覆盖率。
-# 只支持 Node 26：engines 下限 >=26.13.1，所有 job 固定到 26；不再设其他版本的兼容腿。
-# 真实宿主验证（make verify-plugin）需要模型凭据，不在公共 CI 中执行。
-
+# PR 门禁：fast 给快速反馈，full 跑与本地 pre-commit 等价的静态检�?+ 全量测试 + 逐文件覆盖率�?# 只支�?Node 26：engines 下限 >=26.13.1；所�?job 的版本锚点统一到主版本 26�?# 真实宿主验证（make verify-plugin）需要模型凭据，不在公共 CI 中执行�?
 on:
   push:
     branches: [main]

@@ -19,6 +19,13 @@ beforeEach(() => {
     'scripts/ts/contracts.ts',
     'scripts/ts/support',
     'contracts/architecture.json',
+    'package.json',
+    'scripts/docker/verification/Dockerfile',
+    '.github/workflows/quality.yml',
+    '.github/workflows/nightly.yml',
+    '.github/workflows/local-full.yml',
+    '.github/workflows/local-win.yml',
+    '.github/workflows/release.yml',
   ]) {
     const target = join(fixture, path)
     mkdirSync(dirname(target), { recursive: true })
@@ -213,6 +220,53 @@ describe('retired implementation admission', () => {
       )
       const result = check()
       expect(result.status, result.stderr).toBe(0)
+    })
+  })
+
+  describe('Node 26 toolchain anchors', () => {
+    function setWorkflowVersion(file: string, value: string): void {
+      const path = join(fixture, file)
+      const text = readFileSync(path, 'utf8')
+      writeFileSync(path, text.replaceAll('node-version: 26', `node-version: ${value}`))
+    }
+
+    it('accepts anchors that all stay on Node 26', () => {
+      const result = check()
+      expect(result.status, result.stderr).toBe(0)
+    })
+
+    it('rejects a workflow anchored to another major version', () => {
+      setWorkflowVersion('.github/workflows/quality.yml', '24')
+      const result = check()
+      expect(result.status, result.stderr).toBe(1)
+      expect(result.stderr).toContain('必须与 engines.node 同属 Node 26')
+    })
+
+    it('rejects a Docker base layer on another major version', () => {
+      const path = join(fixture, 'scripts/docker/verification/Dockerfile')
+      const text = readFileSync(path, 'utf8')
+      writeFileSync(path, text.replace('node:26.', 'node:24.'))
+      const result = check()
+      expect(result.status, result.stderr).toBe(1)
+      expect(result.stderr).toContain('Dockerfile 基础层')
+    })
+
+    it('rejects two engines declarations that disagree', () => {
+      const path = join(fixture, 'packages/forgeloop/package.json')
+      const text = readFileSync(path, 'utf8')
+      writeFileSync(path, text.replace('"node": ">=26.13.1"', '"node": ">=26.14.0"'))
+      const result = check()
+      expect(result.status, result.stderr).toBe(1)
+      expect(result.stderr).toContain('engines.node 下界不一致')
+    })
+
+    it('rejects an engine range that is not a fixed lower bound', () => {
+      const path = join(fixture, 'package.json')
+      const text = readFileSync(path, 'utf8')
+      writeFileSync(path, text.replace('"node": ">=26.13.1"', '"node": "^26.13.1"'))
+      const result = check()
+      expect(result.status, result.stderr).toBe(1)
+      expect(result.stderr).toContain('必须是从 26 起的确切下界')
     })
   })
 })
