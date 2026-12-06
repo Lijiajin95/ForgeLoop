@@ -1,7 +1,16 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { LIBRARY_MAX_BODY_BYTES, LIBRARY_MAX_SUMMARY_CHARS, parseLibraryEntry } from '../domain/library.js'
-import { planFor, splitByHeadings, summarizePlan, type MigrationPlanEntry } from '../domain/migration-plan.js'
+import {
+  LIBRARY_MAX_BODY_BYTES,
+  LIBRARY_MAX_SUMMARY_CHARS,
+  parseLibraryEntry,
+} from '../domain/library.js'
+import {
+  planFor,
+  splitByHeadings,
+  summarizePlan,
+  type MigrationPlanEntry,
+} from '../domain/migration-plan.js'
 import type { Repository } from '../records/repository.js'
 import { publishLibraryEntry } from './library-storage.js'
 import { publishStateSnapshot, type PublishStateResult } from './state-storage.js'
@@ -9,8 +18,19 @@ import { publishStateSnapshot, type PublishStateResult } from './state-storage.j
 /** 从项目根一次遍历，避免对子目录重复扫描。 */
 const SCAN_ROOTS: readonly string[] = ['.']
 const SKIP_DIRS: ReadonlySet<string> = new Set([
-  'node_modules', '.git', '.cache', '.forgeloop', 'lib', 'dist', 'coverage', 'reports',
-  '.stryker-tmp', '.nyc_output', '.turbo', 'tmp', 'temp',
+  'node_modules',
+  '.git',
+  '.cache',
+  '.forgeloop',
+  'lib',
+  'dist',
+  'coverage',
+  'reports',
+  '.stryker-tmp',
+  '.nyc_output',
+  '.turbo',
+  'tmp',
+  'temp',
 ])
 const SCAN_MAX_FILES = 500
 
@@ -173,13 +193,25 @@ function migrateState(
   const id = snapshotIdOf(plan.path)
   if (input.repo.stateStore.list(1000).some((row) => row.snapshotId === id)) {
     recorder.skippedUnchanged += 1
-    recorder.results.push({ path: plan.path, target: 'state', id, ok: true, reason: '已迁移，跳过' })
+    recorder.results.push({
+      path: plan.path,
+      target: 'state',
+      id,
+      ok: true,
+      reason: '已迁移，跳过',
+    })
     return
   }
   const result = publishStateSafely(input, plan, id, body)
   if (result.ok) {
     recorder.stateWritten += 1
-    recorder.results.push({ path: plan.path, target: 'state', id, ok: true, reason: '写入状态快照' })
+    recorder.results.push({
+      path: plan.path,
+      target: 'state',
+      id,
+      ok: true,
+      reason: '写入状态快照',
+    })
     return
   }
   recorder.failed += 1
@@ -228,11 +260,23 @@ function migrateLibrary(
     })
     if (result.ok) {
       recorder.libraryWritten += 1
-      recorder.results.push({ path: plan.path, target: 'library', id, ok: true, reason: '写入需求库' })
+      recorder.results.push({
+        path: plan.path,
+        target: 'library',
+        id,
+        ok: true,
+        reason: '写入需求库',
+      })
       continue
     }
     recorder.failed += 1
-    recorder.results.push({ path: plan.path, target: 'library', id, ok: false, reason: result.reason })
+    recorder.results.push({
+      path: plan.path,
+      target: 'library',
+      id,
+      ok: false,
+      reason: result.reason,
+    })
   }
 }
 
@@ -259,12 +303,20 @@ function withHeader(id: string, chunk: string, sourcePath: string): string {
     }
   }
   const title = (/^#\s+(.+)$/m.exec(chunk)?.[1] ?? id).trim().slice(0, 120)
-  const firstLine = chunk
-    .replace(/^#\s+.+$/m, '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line !== '' && !line.startsWith('#') && !line.startsWith('|') && !line.startsWith('-')) ?? title
-  const summary = firstLine.replace(/[*_`>[\]]/g, '').replace(/\s+/g, ' ').trim().slice(0, LIBRARY_MAX_SUMMARY_CHARS)
+  const firstLine =
+    chunk
+      .replace(/^#\s+.+$/m, '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(
+        (line) =>
+          line !== '' && !line.startsWith('#') && !line.startsWith('|') && !line.startsWith('-'),
+      ) ?? title
+  const summary = firstLine
+    .replace(/[*_`>[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, LIBRARY_MAX_SUMMARY_CHARS)
   const header = {
     id,
     title,

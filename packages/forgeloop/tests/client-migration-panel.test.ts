@@ -4,12 +4,10 @@ import { supportsMigration } from '../src/client/parts/part-apply-02.js'
 describe('项目迁移面板的渲染条件', () => {
   it('Reader 同时提供计划与执行方法时才渲染', () => {
     expect(
-      supportsMigration(
-        {
-          projectMigrationPlan: () => Promise.resolve({}),
-          projectMigrationRun: () => Promise.resolve({}),
-        },
-      ),
+      supportsMigration({
+        projectMigrationPlan: () => Promise.resolve({}),
+        projectMigrationRun: () => Promise.resolve({}),
+      }),
     ).toBe(true)
   })
 
@@ -27,9 +25,10 @@ describe('项目迁移面板的渲染条件', () => {
 
   it('非函数值一律视为不支持', () => {
     expect(
-      supportsMigration(
-        { projectMigrationPlan: 'x', projectMigrationRun: () => Promise.resolve({}) },
-      ),
+      supportsMigration({
+        projectMigrationPlan: 'x',
+        projectMigrationRun: () => Promise.resolve({}),
+      }),
     ).toBe(false)
   })
 

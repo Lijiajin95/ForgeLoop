@@ -1617,11 +1617,7 @@ export function createReader(t: Translator, sessionId: string | undefined): Read
         'project-migration-plan',
       ),
     projectMigrationRun: async (body, signal) =>
-      parse(
-        await read('project-migration-run', body, signal),
-        isRecord,
-        'project-migration-run',
-      ),
+      parse(await read('project-migration-run', body, signal), isRecord, 'project-migration-run'),
     retry: async (body, signal) => read('retry', body, signal),
   }
 }

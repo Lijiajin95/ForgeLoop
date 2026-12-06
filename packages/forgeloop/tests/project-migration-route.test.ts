@@ -7,7 +7,11 @@ import { Repository } from '../src/records/repository.js'
 import { loadLibraryFromStore } from '../src/runtime/library-storage.js'
 
 interface MigrateEndpoint {
-  readonly counts: { readonly toLibrary: number; readonly toState: number; readonly skipped: number }
+  readonly counts: {
+    readonly toLibrary: number
+    readonly toState: number
+    readonly skipped: number
+  }
   readonly libraryWritten: number
   readonly stateWritten: number
   readonly skippedUnchanged: number
@@ -69,10 +73,16 @@ describe('项目迁移的工作台端点', () => {
     write('docs/verification/status.md', '# 状态\n\n内容。\n')
     const { runProjectMigration } = await import('../src/runtime/project-migration.js')
     runProjectMigration({
-      projectPath: dir, recordsRoot: records, repo, now: '2026-12-06T00:00:00.000Z',
+      projectPath: dir,
+      recordsRoot: records,
+      repo,
+      now: '2026-12-06T00:00:00.000Z',
     })
     const second = runProjectMigration({
-      projectPath: dir, recordsRoot: records, repo, now: '2026-12-06T01:00:00.000Z',
+      projectPath: dir,
+      recordsRoot: records,
+      repo,
+      now: '2026-12-06T01:00:00.000Z',
     })
     expect(second.stateWritten).toBe(0)
     expect(second.skippedUnchanged).toBe(1)

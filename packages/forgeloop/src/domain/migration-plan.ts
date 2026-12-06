@@ -36,7 +36,12 @@ const REPO_CONSTRAINT_FILES: ReadonlySet<string> = new Set([
 export function planFor(path: string): MigrationPlanEntry {
   const normalized = path.replaceAll('\\', '/')
   if (REPO_CONSTRAINT_FILES.has(normalized)) {
-    return { path: normalized, toLibrary: false, toState: false, reason: '仓库约束与入口，留在仓库' }
+    return {
+      path: normalized,
+      toLibrary: false,
+      toState: false,
+      reason: '仓库约束与入口，留在仓库',
+    }
   }
   if (normalized.startsWith('.agents/')) {
     return { path: normalized, toLibrary: false, toState: false, reason: 'Agent 技能包，留在仓库' }
