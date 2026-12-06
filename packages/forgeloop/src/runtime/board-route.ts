@@ -10,6 +10,8 @@ import type { ForgeLoopRuntime } from './service.js'
 import { resolveCommitment } from './commitment-decisions.js'
 import { buildIdentity } from './identity.js'
 import { readLibraryDocument, refreshLibraryIndex } from './library-docs.js'
+import { planFor, summarizePlan } from '../domain/migration-plan.js'
+import { runProjectMigration, scanMigrationFiles } from './project-migration.js'
 import { domainDescendants, loadTaxonomy } from './library-taxonomy.js'
 import { libraryRebuildOf } from './library-rebuild-registry.js'
 import { deliveryMetricsSnapshot, recordHumanIntervention } from './delivery-metrics.js'
@@ -49,6 +51,8 @@ const BOARD_ENDPOINTS = [
   'library-rebuild-status',
   'library-rebuild-cancel',
   'library-rebuild-confirm',
+  'project-migration-plan',
+  'project-migration-run',
   'ops',
   'ops-detail',
   'ops-decide',
@@ -204,6 +208,10 @@ function handleRead(
   if (endpoint === 'library-entry') return handleLibraryEntry(body, context)
 
   if (endpoint === 'library-rebuild-status') return handleLibraryRebuildStatus(body, context)
+
+  if (endpoint === 'project-migration-plan') return handleProjectMigrationPlan(context)
+
+  if (endpoint === 'project-migration-run') return handleProjectMigrationRun(body, context)
 
   if (endpoint === 'deployments') return handleDeployments(body, context)
 
@@ -533,6 +541,44 @@ function handleLibraryRebuildStatus(body: BoardBody | null, context: BoardContex
     run ? { ok: true, value: run } : boardFailure('not_found', '该项目尚未运行过需求库重建'),
     run ? 200 : 404,
   )
+}
+
+/** 迁移计划只读：给出每个文档的去向与统计，供确认后再执行。 */
+function handleProjectMigrationPlan(context: BoardContext): Response {
+  const files = scanMigrationFiles(context.config.projectPath)
+  const planned = files.map((file) => planFor(file.path))
+  return boardResponse({
+    ok: true,
+    value: { counts: summarizePlan(planned), entries: planned.slice(0, 200) },
+  })
+}
+
+/** 执行迁移：同步完成，不调用模型，结果写入系统记录。 */
+function handleProjectMigrationRun(body: BoardBody | null, context: BoardContext): Response {
+  const sessionId = text(body?.['sessionId'])
+  try {
+    const outcome = runProjectMigration({
+      projectPath: context.config.projectPath,
+      recordsRoot: context.config.recordsRoot,
+      repo: context.runtime.repo,
+      now: new Date().toISOString(),
+    })
+    return boardResponse({
+      ok: true,
+      value: {
+        requestedBy: context.config.owner,
+        source: `web-decision:${sessionId || 'unknown-session'}:project-migration`,
+        counts: outcome.counts,
+        libraryWritten: outcome.libraryWritten,
+        stateWritten: outcome.stateWritten,
+        skippedUnchanged: outcome.skippedUnchanged,
+        failed: outcome.failed,
+        results: outcome.results.slice(0, 200),
+      },
+    })
+  } catch (error) {
+    return boardResponse(boardFailure('conflict', errorMessage(error)), 409)
+  }
 }
 
 async function handleLibraryRebuildRun(
