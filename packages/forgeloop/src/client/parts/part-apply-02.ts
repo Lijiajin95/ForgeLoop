@@ -602,6 +602,99 @@ function RebuildBatchList(props: { t: Translator; batches: readonly RebuildBatch
   )
 }
 
+interface MigrationPlanState {
+  phase: 'idle' | 'loading' | 'done' | 'running' | 'error'
+  toLibrary?: number
+  toState?: number
+  skipped?: number
+  written?: number
+  failed?: number
+  error?: string
+}
+
+/**
+ * 项目迁移面板：先看计划去向再执行；不调用模型，执行是同步的。
+ * 与重建共用 flb-product-rebuild 系列样式，避免重复一套外观。
+ */
+export function ProjectMigrationPanel(props: { read: Reader }) {
+  const [state, setState] = ReactRuntime.useState<MigrationPlanState>({ phase: 'idle' })
+
+  const showPlan = () => {
+    setState({ phase: 'loading' })
+    props.read
+      .projectMigrationPlan({})
+      .then((value: { readonly counts?: unknown; readonly entries?: unknown }) => {
+        const counts = value.counts
+        setState({
+          phase: 'done',
+          toLibrary: numberFieldOf(counts, 'toLibrary'),
+          toState: numberFieldOf(counts, 'toState'),
+          skipped: numberFieldOf(counts, 'skipped'),
+        })
+      })
+      .catch((error: unknown) => setState({ phase: 'error', error: messageOf(error) }))
+  }
+
+  const runMigration = () => {
+    setState({ phase: 'running' })
+    props.read
+      .projectMigrationRun({})
+      .then((result: Record<string, unknown>) => {
+        setState({
+          phase: 'done',
+          written: typeof result['libraryWritten'] === 'number' ? result['libraryWritten'] : 0,
+          toState: typeof result['stateWritten'] === 'number' ? result['stateWritten'] : 0,
+          failed: typeof result['failed'] === 'number' ? result['failed'] : 0,
+        })
+      })
+      .catch((error: unknown) => setState({ phase: 'error', error: messageOf(error) }))
+  }
+
+  const statusText = (): string => {
+    if (state.phase === 'loading') return '正在统计迁移范围…'
+    if (state.phase === 'running') return '正在执行迁移…'
+    if (state.phase === 'error') return `迁移失败：${String(state.error ?? '')}`
+    if (state.phase === 'done') {
+      if (state.written !== undefined) {
+        return `迁移完成：需求库 ${String(state.written)} 条，状态域 ${String(state.toState ?? 0)} 份，失败 ${String(state.failed ?? 0)} 条`
+      }
+      return `待迁移：需求库 ${String(state.toLibrary ?? 0)} 个，状态域 ${String(state.toState ?? 0)} 个，不迁移 ${String(state.skipped ?? 0)} 个`
+    }
+    return '项目迁移：把项目文档搬进系统，源码不迁移'
+  }
+
+  return h(
+    'div',
+    { className: 'flb-product-rebuild' },
+    h('div', { className: 'flb-product-rebuild-status' }, statusText()),
+    h(
+      'div',
+      { className: 'flb-md-list', style: { display: 'flex', gap: '6px' } },
+      h(
+        'button',
+        { type: 'button', onClick: showPlan, disabled: state.phase === 'running' },
+        '查看迁移计划',
+      ),
+      h(
+        'button',
+        { type: 'button', onClick: runMigration, disabled: state.phase === 'running' },
+        '执行迁移',
+      ),
+    ),
+  )
+}
+
+/** 读取对象上的数值字段；缺失或类型不符时按 0 处理。 */
+function numberFieldOf(value: unknown, key: string): number {
+  if (!isPlainRecord(value)) return 0
+  const found = value[key]
+  return typeof found === 'number' && Number.isFinite(found) ? found : 0
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function ProductConfirmStatus(props: { t: Translator; state: ConfirmStateView }) {
   const t = props.t
   if (props.state.phase === 'loading') {

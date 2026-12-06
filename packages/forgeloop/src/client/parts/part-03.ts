@@ -1499,6 +1499,11 @@ export function createReader(t: Translator, sessionId: string | undefined): Read
   function isRebuildRunView(value: unknown): value is RebuildRunView {
     return isRecord(value)
   }
+  function isMigrationPlanView(
+    value: unknown,
+  ): value is { readonly counts?: unknown; readonly entries?: unknown } {
+    return isRecord(value)
+  }
   function isLibraryEntryView(
     value: unknown,
   ): value is { readonly content?: unknown; readonly ref?: unknown } {
@@ -1604,6 +1609,18 @@ export function createReader(t: Translator, sessionId: string | undefined): Read
         await read('library-rebuild-confirm', body, signal),
         isRecord,
         'library-rebuild-confirm',
+      ),
+    projectMigrationPlan: async (body, signal) =>
+      parse(
+        await read('project-migration-plan', body, signal),
+        isMigrationPlanView,
+        'project-migration-plan',
+      ),
+    projectMigrationRun: async (body, signal) =>
+      parse(
+        await read('project-migration-run', body, signal),
+        isRecord,
+        'project-migration-run',
       ),
     retry: async (body, signal) => read('retry', body, signal),
   }

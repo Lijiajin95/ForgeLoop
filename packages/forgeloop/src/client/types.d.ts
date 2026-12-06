@@ -1185,6 +1185,14 @@ interface Reader {
     body?: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>>
+  projectMigrationPlan(
+    body?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{ readonly counts?: unknown; readonly entries?: unknown }>
+  projectMigrationRun(
+    body?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>>
   retry(body?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
 }
 interface AttentionRowView {
