@@ -67,27 +67,27 @@ describe('source 到 provenance 的派生', () => {
 describe('来源拦截在需求库同步入口生效', () => {
   it('只带文档引用的条目被拒绝写入索引', () => {
     writeEntry('doc-only', 'docs/product/product.md')
-    expect(() => refreshLibraryIndex(dir, repo, '2026-12-04T00:00:00.000Z')).toThrow('来源无法核实')
+    expect(() => refreshLibraryIndex({ recordsRoot: dir, projectPath: dir, repo, now: '2026-12-04T00:00:00.000Z' })).toThrow('来源无法核实')
     expect(repo.libraryStore.byId('doc-only')).toBeNull()
   })
 
   it('user 来源条目可以写入索引', () => {
     writeEntry('from-owner', 'owner-confirm:web-decision:x')
-    const loaded = refreshLibraryIndex(dir, repo, '2026-12-04T00:00:00.000Z')
+    const loaded = refreshLibraryIndex({ recordsRoot: dir, projectPath: dir, repo, now: '2026-12-04T00:00:00.000Z' })
     expect(loaded.entries).toHaveLength(1)
     expect(repo.libraryStore.byId('from-owner')?.provenanceKind).toBe('user')
   })
 
   it('code 来源条目可以写入索引', () => {
     writeEntry('from-code', 'library-rebuild:lrb-1#x')
-    refreshLibraryIndex(dir, repo, '2026-12-04T00:00:00.000Z')
+    refreshLibraryIndex({ recordsRoot: dir, projectPath: dir, repo, now: '2026-12-04T00:00:00.000Z' })
     expect(repo.libraryStore.byId('from-code')?.provenanceKind).toBe('code')
   })
 
   it('混入一条 unknown 时整批同步失败且不落库', () => {
     writeEntry('ok-owner', 'owner-confirm:x')
     writeEntry('bad-doc', 'docs/product/product.md')
-    expect(() => refreshLibraryIndex(dir, repo, '2026-12-04T00:00:00.000Z')).toThrow()
+    expect(() => refreshLibraryIndex({ recordsRoot: dir, projectPath: dir, repo, now: '2026-12-04T00:00:00.000Z' })).toThrow()
     expect(repo.libraryStore.byId('ok-owner')).toBeNull()
   })
 })

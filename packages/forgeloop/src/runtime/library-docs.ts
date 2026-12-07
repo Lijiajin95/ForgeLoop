@@ -9,7 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { errorMessage } from '../domain/errors.js'
 import {
   LIBRARY_DOC_DIR,
@@ -22,8 +22,17 @@ import {
 } from '../domain/library.js'
 import { MAX_DOC_READ_BYTES, readProjectDoc, resolveProjectDoc } from './project-docs.js'
 import { acquireHostLock } from './lock.js'
+import { loadLibraryFromStore } from './library-storage.js'
 import type { Repository } from '../records/repository.js'
 import type { LibraryEntryRow } from '../records/library-store.js'
+
+/** 读取需求库所需的现场：记录根决定系统存储位置，项目路径只用于引导回落。 */
+export interface LibrarySource {
+  readonly recordsRoot: string
+  readonly projectPath: string
+  readonly repo: Repository
+  readonly now: string
+}
 
 export interface LoadedLibraryEntry {
   readonly entry: LibraryEntry
@@ -98,12 +107,53 @@ function loadEntryFile(projectPath: string, path: string): LoadedLibraryEntry | 
   return item
 }
 
-export function refreshLibraryIndex(
-  projectPath: string,
-  repo: Repository,
-  now: string,
-): LoadedLibrary {
-  const loaded = loadLibrary(projectPath)
+/**
+ * 需求库读取入口：条目一旦发布到系统存储，存储就是权威，不再扫项目目录。
+ * 索引里只有项目内文件同步来的条目（尚无版本行）时，仍未迁入系统，按文件读取。
+ */
+function loadAuthoritativeLibrary(input: LibrarySource): LoadedLibrary {
+  return hasStoredVersions(input.repo) ? loadStoredLibrary(input) : loadLibrary(input.projectPath)
+}
+
+/**
+ * 部分条目有版本行、部分没有，说明迁移只做了一半：此时按存储严格读取，
+ * 缺版本行的那条会作为损坏报出来，而不是静默回落到项目文件。
+ */
+function hasStoredVersions(repo: Repository): boolean {
+  return repo.libraryStore
+    .list()
+    .some((row) => !row.missing && repo.libraryStore.version(row.id, row.entryVersion) !== null)
+}
+
+function loadStoredLibrary(input: LibrarySource): LoadedLibrary {
+  const entries: LoadedLibraryEntry[] = []
+  for (const item of loadLibraryFromStore(input.recordsRoot, input.repo).entries) {
+    entries.push({
+      entry: item.entry,
+      sha256: item.entry.bodySha256 ?? digestOf(item.content),
+      bytes: Buffer.byteLength(item.content, 'utf8'),
+      content: item.content,
+    })
+  }
+  validateLibrary(entries.map((item) => item.entry))
+  return {
+    entries,
+    digest: {
+      entries: entries.map((item) => ({
+        id: item.entry.id,
+        status: item.entry.status,
+        sha256: item.sha256,
+        bytes: item.bytes,
+        path: item.entry.path,
+        ref: item.entry.ref,
+      })),
+    },
+    warnings: [],
+  }
+}
+
+export function refreshLibraryIndex(input: LibrarySource): LoadedLibrary {
+  const loaded = loadAuthoritativeLibrary(input)
   const identity = digestOf(
     JSON.stringify(
       loaded.entries.map(({ entry, sha256 }) => ({
@@ -113,44 +163,69 @@ export function refreshLibraryIndex(
       })),
     ),
   )
-  if (syncedLibraries.get(repo) !== identity) {
-    repo.syncLibrary(loaded.entries, now)
-    syncedLibraries.set(repo, identity)
+  if (syncedLibraries.get(input.repo) !== identity) {
+    input.repo.syncLibrary(loaded.entries, input.now)
+    syncedLibraries.set(input.repo, identity)
   }
   return loaded
 }
 
-function matchesLibrarySnapshot(item: LoadedLibraryEntry, snapshot: LibraryEntryRow): boolean {
-  const entry = item.entry
-  return (
-    entry.id === snapshot.id &&
-    entry.status === snapshot.status &&
-    entry.ref === snapshot.ref &&
-    item.sha256 === snapshot.sha256 &&
-    entry.source === snapshot.source &&
-    entry.updatedAt === snapshot.declaredAt &&
-    entry.always === snapshot.always &&
-    entry.title === snapshot.title &&
-    entry.summary === snapshot.summary &&
-    entry.topics.join('\0') === snapshot.topics.join('\0')
-  )
-}
-
-export function readLibraryDocument(
-  projectPath: string,
-  id: string,
-  repository?: Repository,
-): LoadedLibraryEntry | null {
-  const snapshot = repository?.libraryStore.byId(id)
-  if (snapshot && !snapshot.missing) {
-    const indexed = loadEntryFile(projectPath, snapshot.path)
-    if (indexed && matchesLibrarySnapshot(indexed, snapshot)) return indexed
+/**
+ * 按 id 读一条正文。系统存储有该条的版本行就只认它；
+ * 没有版本行（尚未迁入系统）时读这一条的项目文件，不受同目录其它文件影响。
+ */
+export function readLibraryDocument(input: {
+  readonly recordsRoot: string
+  readonly projectPath: string
+  readonly id: string
+  readonly repo?: Repository | undefined
+}): LoadedLibraryEntry | null {
+  const snapshot = input.repo?.libraryStore.byId(input.id)
+  if (input.repo && snapshot && !snapshot.missing) {
+    const found = storedEntry(input.repo, input.recordsRoot, snapshot)
+    if (found) return found
+    return readOneProjectEntry(input.projectPath, snapshot.path, input.id)
   }
+  if (snapshot && snapshot.path) return readOneProjectEntry(input.projectPath, snapshot.path, input.id)
   try {
-    return loadLibrary(projectPath).entries.find(({ entry }) => entry.id === id) ?? null
+    return loadLibrary(input.projectPath).entries.find(({ entry }) => entry.id === input.id) ?? null
   } catch (error) {
     if (!snapshot || snapshot.missing) throw error
-    throw new LibraryError(`条目 ${id} 与上次有效版本不同：${errorMessage(error)}`)
+    throw new LibraryError(`条目 ${input.id} 与上次有效版本不同：${errorMessage(error)}`)
+  }
+}
+
+function readOneProjectEntry(
+  projectPath: string,
+  path: string,
+  id: string,
+): LoadedLibraryEntry | null {
+  if (!path) return null
+  const loaded = loadEntryFile(projectPath, path)
+  return loaded && loaded.entry.id === id ? loaded : null
+}
+
+function storedEntry(
+  repo: Repository,
+  recordsRoot: string,
+  snapshot: LibraryEntryRow,
+): LoadedLibraryEntry | null {
+  const version = repo.libraryStore.version(snapshot.id, snapshot.entryVersion)
+  if (!version) return null
+  const full = isAbsolute(version.path) ? version.path : join(recordsRoot, version.path)
+  if (!existsSync(full)) {
+    throw new LibraryError(`条目 ${snapshot.id} 版本 ${version.version} 正文缺失：${version.path}`)
+  }
+  const content = readFileSync(full, 'utf8')
+  if (digestOf(content) !== version.bodySha256) {
+    throw new LibraryError(`条目 ${snapshot.id} 版本 ${version.version} 正文摘要不符`)
+  }
+  const entry = parseLibraryEntry(content, snapshot.path)
+  return {
+    entry: { ...entry, entryVersion: snapshot.entryVersion, bodySha256: version.bodySha256 },
+    sha256: version.bodySha256,
+    bytes: Buffer.byteLength(content, 'utf8'),
+    content,
   }
 }
 
