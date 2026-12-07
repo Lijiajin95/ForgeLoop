@@ -56,6 +56,8 @@
   不在主工作树重复编辑同一改动。合并统一用 `make worktree-merge BRANCH=<branch>`：
   脚本要求 main 干净、分支可快进；合并后自动移除 worktree 并删除已合并分支，
   不保留已合入 main 的冗余分支。
+- 提交策略见 CONTRIBUTING《提交策略（trunk 主路径，PR 例外）》：默认不用 PR；落地由
+  `.cache/worktrees/.merge.lock` 串行化（`scripts/ts/merge-lock.ts`），PR 只用于例外清单。
 - 不删除、不复用他人的 worktree 与分支；清理自己的 worktree 用 `git worktree remove`，
   保留分支与提交供审阅。
 

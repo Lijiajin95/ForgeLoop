@@ -72,6 +72,29 @@ make hooks      # 等价于 git config core.hooksPath .githooks
 - hook 只影响本机克隆，`core.hooksPath` 不随仓库分发；新克隆必须执行 `make hooks`；
 - 显式 `git commit --no-verify` 仍会触发 post-commit 撤销，不能用于在主工作树提交代码。
 
+## 提交策略（trunk 主路径，PR 例外）
+
+2026-12 决定：本项目以 **trunk 为默认提交方式**，不把 Pull Request 作为主要入口。
+依据是当前形态——个人项目、低风险、强测试、强 CI、Agent 并行多：PR 的“隔离与留痕”已由
+worktree 候选与验证记录覆盖，而每次 PR 的固定开销与合并队列串行没有对应收益。
+
+默认路径：
+
+1. 每个 Agent/任务一个 worktree（`make worktree-start`），未验证代码不进入 main；
+2. 候选必须通过确定性门禁（类型、lint、单测、构建、契约等），由独立于写作者的评审 Agent
+   给出结论并留下工件（写作者自审不视为独立评审）；
+3. 落地串行：`make worktree-merge` 持有 `.cache/worktrees/.merge.lock`，同一时间只允许一个
+   合并；进程异常退出留下的锁按开始时间或已死 pid 接管；
+4. 大变更拆成可独立验证、可独立回滚的小批，顺序（栈式）落地；main 始终保持可发布；
+5. 低风险变更允许直接落地；回滚依赖 feature flag、revert 提交与快速重跑门禁。
+
+PR 例外（满足任一条才启用）：外部贡献者或必须的人类审批；不可逆或高风险变更（数据迁移、
+鉴权、发布脚本、CI 配置）；需要对外提供审计证据。启用 PR 时按 **AI 审批 + auto-merge +
+merge queue** 配置，不退回人工排队。
+
+观测指标与切换信号：落地周期、CI 时长、回滚率、逃逸缺陷数、评审误报/漏报。若逃逸缺陷持续
+上升，先补独立评审与测试，再考虑扩大 PR 范围；仅因“担心”而引入 PR 不属于本策略。
+
 ## 服务端分支保护（push 侧强制）
 
 本地 Hook 只能约束本机；要禁止**任何人**直接修改 `main`，还需在远端仓库启用分支保护：
