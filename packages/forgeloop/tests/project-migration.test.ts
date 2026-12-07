@@ -110,6 +110,23 @@ describe('项目迁移执行', () => {
     expect(repo.libraryStore.latestVersion('doc.architecture')).toBe(2)
   })
 
+  it('把含大写字母的文件名迁成合法的小写条目 id', () => {
+    write('CONTEXT.md', '# 术语\n\n领域用词。\n')
+    const outcome = migrate()
+    expect(outcome.failed).toBe(0)
+    expect(outcome.libraryWritten).toBe(1)
+    const row = repo.libraryStore.list()[0]
+    expect(row?.id).toBe('doc.context')
+    expect(row?.path).toBe('CONTEXT.md')
+  })
+
+  it('大写文件名里的点与连字符也保持合法', () => {
+    write('docs/API-Reference.md', '# 接口\n\n说明。\n')
+    const outcome = migrate()
+    expect(outcome.failed).toBe(0)
+    expect(repo.libraryStore.list()[0]?.id).toBe('doc.api-reference')
+  })
+
   it('记录条目 path 指向真实来源文件', () => {
     write('docs/architecture.md', '# 架构\n\n分层说明。\n')
     migrate()
