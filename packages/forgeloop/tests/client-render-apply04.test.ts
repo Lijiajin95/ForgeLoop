@@ -1210,6 +1210,14 @@ describe('stage task row', () => {
     expect(mounted).toHaveLength(1)
   })
 
+  it('keeps the project migration panel reachable when the project has no requirement yet', async () => {
+    const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02')
+    const node = StageBoard(boardProps({ requirement: null, read: stageReader() }))
+    const mounted = elementsOf(node).filter((element) => element.type === ProjectMigrationPanel)
+    expect(mounted).toHaveLength(1)
+    expect(textOf(node)).toContain('page.empty')
+  })
+
   it('keeps a failed run and its failure reason on the task row', () => {
     const node = StageTaskRow({
       t: translate,
