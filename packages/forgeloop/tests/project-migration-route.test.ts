@@ -180,3 +180,17 @@ describe('项目迁移的工作台端点', () => {
     expect(value['source']).toBe('web-decision:unknown-session:project-migration')
   })
 })
+  it('已迁移过的文档不再出现在待迁移计数里', async () => {
+    write('CONTEXT.md', '# 术语\n\n领域用词。\n')
+    const run = await callEndpoint('project-migration-run', { sessionId: 's-0' })
+    if (!isStubObject(run.payload['value'])) throw new Error('执行结果必须是对象')
+    expect(run.payload['value']['libraryWritten']).toBe(1)
+
+    const { status, payload } = await callEndpoint('project-migration-plan')
+    expect(status).toBe(200)
+    if (!isStubObject(payload['value'])) throw new Error('端点返回值必须是对象')
+    const counts = payload['value']['counts']
+    if (!isStubObject(counts)) throw new Error('统计必须是对象')
+    expect(counts['toLibrary']).toBe(0)
+    expect(counts['alreadyMigrated']).toBe(1)
+  })

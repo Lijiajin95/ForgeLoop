@@ -324,6 +324,25 @@ function snapshotIdOf(path: string): string {
   return 'doc-' + path.replaceAll(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80)
 }
 
+/**
+ * 计划层用的已迁移判断：只看库里该来源路径是否已登记条目，
+ * 与执行层的同内容比对分开——执行层还要比正文摘要，计划层只要说明「要不要搬」。
+ */
+export function migratedEntryIdOf(repo: Repository, path: string): string | null {
+  const normalized = path.replaceAll('\\', '/')
+  for (const row of repo.libraryStore.list()) {
+    if (row.missing) continue
+    if (row.path === normalized) return row.id
+  }
+  return null
+}
+
+/** 状态快照按来源路径派生 id，已登记即视为已迁移。 */
+export function stateSnapshotMigrated(repo: Repository, path: string): boolean {
+  const id = snapshotIdOf(path)
+  return repo.stateStore.list(1000).some((row) => row.snapshotId === id)
+}
+
 function entryIdOf(path: string, body: string): string {
   const headerId = /"id"\s*:\s*"([^"]+)"/.exec(body.slice(0, 400))
   if (headerId?.[1] !== undefined) return headerId[1]

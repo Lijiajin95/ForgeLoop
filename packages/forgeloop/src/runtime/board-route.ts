@@ -12,6 +12,7 @@ import { buildIdentity } from './identity.js'
 import { readLibraryDocument, refreshLibraryIndex } from './library-docs.js'
 import { planFor, summarizePlan } from '../domain/migration-plan.js'
 import { runProjectMigration, scanMigrationFiles } from './project-migration.js'
+import { migratedEntryIdOf, stateSnapshotMigrated } from './project-migration.js'
 import { domainDescendants, loadTaxonomy } from './library-taxonomy.js'
 import { libraryRebuildOf } from './library-rebuild-registry.js'
 import { deliveryMetricsSnapshot, recordHumanIntervention } from './delivery-metrics.js'
@@ -553,9 +554,19 @@ function handleLibraryRebuildStatus(body: BoardBody | null, context: BoardContex
 function handleProjectMigrationPlan(context: BoardContext): Response {
   const files = scanMigrationFiles(context.config.projectPath)
   const planned = files.map((file) => planFor(file.path))
+  const migrated = planned.filter(
+    (entry) =>
+      (entry.toLibrary && migratedEntryIdOf(context.runtime.repo, entry.path) !== null) ||
+      (entry.toState && stateSnapshotMigrated(context.runtime.repo, entry.path)),
+  )
+  const pending = planned.filter((entry) => !migrated.includes(entry))
+  const counts = summarizePlan(pending)
   return boardResponse({
     ok: true,
-    value: { counts: summarizePlan(planned), entries: planned.slice(0, 200) },
+    value: {
+      counts: { ...counts, alreadyMigrated: migrated.length },
+      entries: planned.slice(0, 200),
+    },
   })
 }
 
