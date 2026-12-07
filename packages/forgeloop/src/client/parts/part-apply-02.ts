@@ -609,6 +609,7 @@ interface MigrationPlanState {
   skipped?: number
   written?: number
   failed?: number
+  failures?: readonly { readonly path: string; readonly reason: string }[]
   error?: string
 }
 
@@ -655,11 +656,21 @@ function MigrationControls(props: { read: Reader }) {
     run
       .call(props.read, {})
       .then((result: Record<string, unknown>) => {
+        const results = Array.isArray(result['results']) ? result['results'] : []
+        const failures = results
+          .filter((item): item is Record<string, unknown> => isPlainRecord(item))
+          .filter((item) => item['ok'] !== true)
+          .map((item) => ({
+            path: typeof item['path'] === 'string' ? item['path'] : '',
+            reason: typeof item['reason'] === 'string' ? item['reason'] : '',
+          }))
+          .filter((item) => item.path !== '' || item.reason !== '')
         setState({
           phase: 'done',
           written: typeof result['libraryWritten'] === 'number' ? result['libraryWritten'] : 0,
           toState: typeof result['stateWritten'] === 'number' ? result['stateWritten'] : 0,
           failed: typeof result['failed'] === 'number' ? result['failed'] : 0,
+          failures,
         })
       })
       .catch((error: unknown) => setState({ phase: 'error', error: messageOf(error) }))
@@ -682,6 +693,19 @@ function MigrationControls(props: { read: Reader }) {
     'div',
     { className: 'flb-product-rebuild' },
     h('div', { className: 'flb-product-rebuild-status' }, statusText()),
+    state.failures === undefined || state.failures.length === 0
+      ? null
+      : h(
+          'ul',
+          { className: 'flb-product-rebuild-batches' },
+          ...state.failures.map((item) =>
+            h(
+              'li',
+              null,
+              item.path === '' ? item.reason : `${item.path}：${item.reason}`,
+            ),
+          ),
+        ),
     h(
       'div',
       { className: 'flb-md-list', style: { display: 'flex', gap: '6px' } },
