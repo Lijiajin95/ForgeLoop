@@ -1517,8 +1517,11 @@ function renderBodyContent(c: BoardController) {
   if (c.filters.view === 'ops') return renderOpsPane(c)
   if (c.filters.view === 'product') return renderProductPane(c)
   if (c.filters.view === 'reliability') return renderReliabilityPane(c)
-  if (c.derived.requirements.length === 0)
+  if (c.derived.requirements.length === 0) {
+    const query = board.query ?? ''
+    if (query === '') return renderStageBoardPane(c)
     return renderNoRequirements({ board, setQuery: c.query.setQuery })
+  }
   if (c.filters.mode === 'issues') return renderQueuePane(c)
   if (c.derived.visible.length === 0)
     return renderNoVisible({ setQuery: c.query.setQuery, setFilter: c.filters.setFilter })
