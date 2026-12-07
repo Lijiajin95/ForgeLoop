@@ -1189,7 +1189,14 @@ function StageVerificationBody(props: {
 export function StageBoard(props: StageBoardProps) {
   const t = props.t
   const requirement = props.requirement
-  if (!requirement) return h('div', { className: 'flb-empty' }, t('page.empty'))
+  const migration = props.read === undefined ? [] : [h(ProjectMigrationPanel, { read: props.read })]
+  if (!requirement)
+    return h(
+      'div',
+      { className: 'flb-stageboard-wrap' },
+      ...migration,
+      h('div', { className: 'flb-empty' }, t('page.empty')),
+    )
   const detail = props.detail
   const data = detail.data || {}
   const analysis = data.analysis || null
@@ -1205,7 +1212,7 @@ export function StageBoard(props: StageBoardProps) {
   return h(
     'div',
     { className: 'flb-stageboard-wrap' },
-    props.read === undefined ? null : h(ProjectMigrationPanel, { read: props.read }),
+    ...migration,
     h(StageSummaryBar, { t, statuses, onJump: stageJump }),
     h(
       'div',
