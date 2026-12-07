@@ -1,4 +1,5 @@
 import { asRecord } from '../domain/json.js'
+import { createHash } from 'node:crypto'
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
 import { documentDirectiveOf, documentIntakeResultOf } from '../domain/design-document.js'
@@ -480,13 +481,19 @@ export class SessionIntake {
   }): Promise<void> {
     const { session, sessionId, messageId, text, turn, at } = input
     const source = `dsh-session:${sessionId}:${messageId}`
+    // 重发同一条交办只应复用原需求：clientKey 必须由会话与原文决定，
+    // 否则每条消息都会拿到新的 clientKey，重复受理成多条需求。
+    const clientKey = `dsh-handover:${sessionId}:${createHash('sha256')
+      .update(text.trim())
+      .digest('hex')
+      .slice(0, 32)}`
     let submitted: ReturnType<ForgeLoopRuntime['submit']>
     try {
       submitted = this.runtime.submit({
         text,
         by: this.config.owner,
         source,
-        clientKey: source,
+        clientKey,
         analyze: false,
       })
     } catch (error) {
