@@ -5,8 +5,9 @@ import { randomUUID } from 'node:crypto'
 import type { ForgeLoopRuntime } from './service.js'
 import { projectDir } from '../config.js'
 import { acquireHostLock, type HostLock } from './lock.js'
-import { createPluginLogger, type PluginLogger } from './log.js'
+import { createPluginLogger, pluginLogPath, type PluginLogger } from './log.js'
 import { reliabilitySample } from './reliability.js'
+import { captureOpsFacts } from './ops-facts.js'
 
 export interface CoordinatorOptions {
   readonly runtime: ForgeLoopRuntime
@@ -35,6 +36,7 @@ export class Coordinator {
   private deliveryTimer: NodeJS.Timeout | undefined
   private deliveryCurrent: Promise<void> | undefined
   private reliabilityTimer: NodeJS.Timeout | undefined
+  private opsFactsTimer: NodeJS.Timeout | undefined
   private stopped = true
   private ticking = false
   private inflight = new Map<string, AbortController>()
@@ -142,6 +144,14 @@ export class Coordinator {
     setTimeout(() => {
       void this.sampleReliability()
     }, 150).unref()
+    this.opsFactsTimer = setInterval(
+      () => {
+        this.sampleOpsFacts()
+      },
+      Math.max(300, this.pollSeconds * 12) * 1000,
+    )
+    this.opsFactsTimer.unref()
+    setTimeout(() => this.sampleOpsFacts(), 900).unref()
     setTimeout(() => void this.kick(), 50).unref()
   }
 
@@ -157,6 +167,8 @@ export class Coordinator {
     this.deliveryTimer = undefined
     if (this.reliabilityTimer) clearInterval(this.reliabilityTimer)
     this.reliabilityTimer = undefined
+    if (this.opsFactsTimer) clearInterval(this.opsFactsTimer)
+    this.opsFactsTimer = undefined
     for (const controller of this.inflight.values()) controller.abort()
     /* v8 ignore next -- runOnce 内部已捕获全部异常，返回的 Promise 永不 reject */
     await this.current?.catch(() => undefined)
@@ -234,6 +246,29 @@ export class Coordinator {
     } catch (error) {
       this.logger.error(`[forgeloop] 可靠性指标采样失败：${errorMessage(error)}`, {
         event: 'coordinator.reliability',
+        error,
+      })
+    }
+  }
+
+  /** 每次采集一个新快照 id：同一 id 重复采集会按设计失败，不能覆盖历史事实。 */
+  private sampleOpsFacts(): void {
+    if (this.stopped) return
+    const config = this.runtime.config
+    const at = new Date(this.now()).toISOString()
+    try {
+      captureOpsFacts({
+        recordsRoot: config.recordsRoot,
+        repo: this.runtime.repo,
+        logPath: pluginLogPath(config),
+        snapshotId: `ops-facts-${at.replaceAll(/[^0-9]/g, '').slice(0, 14)}`,
+        project: config.project,
+        capturedAt: at,
+        now: at,
+      })
+    } catch (error) {
+      this.logger.error(`[forgeloop] 运维事实采集失败：${errorMessage(error)}`, {
+        event: 'coordinator.ops-facts',
         error,
       })
     }
