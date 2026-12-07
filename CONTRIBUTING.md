@@ -6,12 +6,12 @@
 ## 提交
 
 - 一个可独立审阅的小改动完成且相关检查通过后，即可创建 commit，不再逐次等待所有者授权。
-  代码/行为改动至少运行 `just check-light`（静态检查 + 快速用例）；契约/文档改动运行 `just contracts`，
-  文档另需人工核对相对路径与标题锚点（`just contracts` 不含链接检查，当前没有自动链接门禁）；
-  插件或安装相关改动按影响补充 `just verify-plugin` / `just package`。检查未通过不提交。
-- 自动提交（研发 Agent 应用候选后）使用 `autonomy.commitCheckCommand`，当前指向 `just commit-check-light`
-  （跨平台等价 `pnpm run check:commit:light`）：静态检查 + 快速用例。全量行为测试与逐文件覆盖率
-  （lines 90 / functions 95 / branches 85）由 GitHub Actions 执行，本地不重复运行。
+  代码/行为改动至少运行 `make check`；契约/文档改动运行 `make contracts`，
+  文档另需人工核对相对路径与标题锚点（`make contracts` 不含链接检查，当前没有自动链接门禁）；
+  插件或安装相关改动按影响补充 `make verify-plugin` / `make package`。检查未通过不提交。
+- 自动提交（研发 Agent 应用候选后）使用 `autonomy.commitCheckCommand`，当前指向 `make commit-check`
+  （跨平台等价 `pnpm run check:commit`）：静态检查 + 全量行为测试 + `vitest` 逐文件覆盖率门槛
+  （lines 90 / functions 95 / branches 85）。覆盖率不达标即拒绝提交，不能只看测试通过或报告已生成。
   该键**默认为空**，未配置时受控提交直接拒绝；只在 profile 的 `autonomy` 下生效，
   项目级 `.forgeloop.json` 不支持覆盖。
 - 采用小型多次提交（small diff smart）：一次提交只解决一个目标，按实现、测试、契约/文档、安装记录
@@ -24,7 +24,7 @@
 ## 交付
 
 提交或交付说明按 [AGENTS.md](AGENTS.md#提交与交付)列出计划范围、实际改动、验证结果、
-未完成项和“发现但不碰”；具体工程检查与证据要求以 justfile、vitest 配置和契约为准。
+未完成项和“发现但不碰”；具体工程检查与证据要求以 Makefile、vitest 配置和契约为准。
 
 ## 类型断言（`as`）
 
@@ -37,128 +37,61 @@
   `session/{events,index,preset}.ts`。
 - 新增边界例外须说明依据并由审查确认，不得把业务代码挪进边界目录规避规则；
   `scripts/ts/assertion-budget.ts` 会拒绝业务文件出现 `as`。
-- 验证：`just assertions` 与 `packages/forgeloop/tests/assertion-policy.test.ts`。
+- 验证：`make assertions` 与 `packages/forgeloop/tests/assertion-policy.test.ts`。
 
-## 提交前检查（pre-commit）
+## 提交前检查（pre-commit）与主工作树兜底（post-commit）
 
 仓库内置 `.githooks/pre-commit`：提交前先运行 worktree 硬约束（主工作树暂存代码文件即拒绝），
 再按暂存范围选择检查：
 
-- **含代码路径**（`packages/`、`scripts/`、`contracts/`、`.github/`、`.githooks/`、`justfile`、
-  包清单等，判定见 `scripts/ts/commit-scope.ts`）：运行 `just commit-check-light`，即静态检查 +
-  快速用例（`vitest.fast.config.ts` 排除依赖真实 Git/构建/多进程的慢文件）；失败即非零退出，
-  提交被阻止。
-- **纯文档/状态记录**：只运行 `just check-static`（类型、lint、架构契约、token/断言预算），
-  不跑行为测试，避免无意义的等待。
-- 两类都要再运行 `just format`，失败即阻止提交。
+- **含代码路径**（`packages/`、`scripts/`、`contracts/`、`.github/`、`.githooks/`、`Makefile`、
+  包清单等，判定见 `scripts/ts/commit-scope.ts`）：运行 `make commit-check`，即静态检查 +
+  全量行为测试 + `vitest` 逐文件覆盖率门槛（lines 90 / functions 95 / branches 85）；覆盖率不达标
+  即非零退出，提交被阻止。
+- **纯文档/状态记录**：只运行 `make check-static`（类型、lint、架构契约、token/断言预算），
+  不跑全量覆盖率，避免无意义的等待。
+- 两类都要再运行 `make format`，失败即阻止提交。
 
-注意边界：pre-commit 是**本地**约束，`git commit --no-verify` 能绕过；远端 CI 只能约束 push/merge，
-不能阻止本地提交。本地门禁通过不代表重型验证通过：全量行为测试、覆盖率、稳定性、变异与中断演练
-只在 GitHub Actions 执行，结论以工件与日志为准。`just commit-check` 生成的
-`packages/forgeloop/coverage/coverage-summary.json` 属于生成物，已在 `.gitignore` 中忽略，不应进入提交。
-任务开始用 `just worktree-start <task>` 创建独立现场；纯文档改动可在主工作树提交。新克隆执行一次安装：
+注意边界：`git commit --no-verify` 能绕过 pre-commit，但**不能绕过 post-commit**。
+`.githooks/post-commit` 会在提交创建后检查：若当前是主工作树、提交不是合并提交、且触及代码路径，
+就立即 `git reset --soft` 回提交前状态（改动保留在暂存区）并报错。因此即使显式跳过 pre-commit，
+主工作树也不会留下代码提交。
+
+`make check-static` 里的 `hook-check` 会校验 `core.hooksPath=.githooks` 且 `pre-commit`、
+`post-commit` 都已安装；未安装时直接失败，避免约束退化成文档。
+`make commit-check` 生成的 `packages/forgeloop/coverage/coverage-summary.json`
+属于生成物，hook 在检查后恢复它，不应进入暂存区。
+任务开始用 `make worktree-start TASK=<task>` 创建独立现场；纯文档改动可在主工作树提交。新克隆执行一次安装：
 
 ```bash
-just hooks      # 等价于 git config core.hooksPath .githooks
-# 或 just setup（安装依赖并装 hook）
+make hooks      # 等价于 git config core.hooksPath .githooks
+# 或 make setup（安装依赖并装 hook）
 ```
 
-- hook 只影响本机克隆，`core.hooksPath` 不随仓库分发；
-- 紧急绕过需显式 `git commit --no-verify`，不应成为常态。
+- 不做完整测试、覆盖率与变异测试（这些在 `make check` 与 CI 中）；
+- hook 只影响本机克隆，`core.hooksPath` 不随仓库分发；新克隆必须执行 `make hooks`；
+- 显式 `git commit --no-verify` 仍会触发 post-commit 撤销，不能用于在主工作树提交代码。
 
-## 日常研发
+## 服务端分支保护（push 侧强制）
 
-Mac 上使用仓库声明的 Node 26 与 pnpm 版本，并安装 `just`（`brew install just`；CI 固定 1.59.0；
-Windows 见下文）。在独立 worktree 中执行 `pnpm install --frozen-lockfile`。
-日常运行 `just check-light`、`just format`，或在构建客户端后执行指定测试文件。
-全量行为测试、覆盖率、稳定性与变异都在云端执行；本地可用 `just check` 主动复现全量行为测试，但不必作为提交条件。
+本地 Hook 只能约束本机；要禁止**任何人**直接修改 `main`，还需在远端仓库启用分支保护：
 
-```sh
-just build-client
-pnpm --filter forgeloop-dsh exec vitest run tests/command-launch.test.ts
-```
+- Settings → Branches → 为 `main` 添加保护规则；
+- 勾选 **Require a pull request before merging**（评审人数可为 0，管理流程仍走 PR）；
+- 勾选 **Require status checks to pass before merging**，选择 `quality` 工作流的检查；
+- 勾选 **Do not allow bypassing the above settings**（含管理员），并清空 push 白名单；
+- 如需完全冻结 `main`，可临时启用 **Lock branch**（只读）。
 
-日常检查和提交门禁都可以离线于 DSH、Docker 和模型服务运行；重型门禁需要 push 到远端才能执行。
-
-## 云端验证
-
-GitHub Actions 在托管 Runner 上执行仓库验证。工程门禁在 PR、`main` 更新和手动触发时执行。
-
-| 验证 | 工作流 | 内容 |
-| --- | --- | --- |
-| 工程门禁 | [quality.yml](.github/workflows/quality.yml) | PR 与 main：Ubuntu x64 静态检查、全量行为测试与逐文件覆盖率、依赖审计、Windows/macOS/ARM 原生兼容性、离线 DSH Docker 验收。main 与手动额外执行稳定性试验、扩大属性样本、受控范围变异与真实部署中断演练 |
-| 深度验证 | [local-full.yml](.github/workflows/local-full.yml) | 手动运行稳定性试验、扩大属性测试样本、隔离的 M0 与部署中断场景；勾选 `mutation` 追加全量变异 |
-| 候选包验证 | [release.yml](.github/workflows/release.yml) | 手动运行质量门禁、打包、SBOM 与同一 tarball 的离线 DSH 安装验收 |
-| 每日重型验证 | [heavy-daily.yml](.github/workflows/heavy-daily.yml) | 每天一次：全量行为与覆盖率、稳定性 5 轮 × 1000 样本、属性、状态机、P0 场景、受控变异、部署中断演练；失败时自动生成修复简报与问题单 |
-
-Linux 容器使用仓库维护的验证镜像和隔离启动器。离线场景使用无网络的临时容器。
-测试和容器证据通过 Actions 工件按尝试次数保存，运行日志记录安装、构建及超时等基础设施错误。
-真实模型验证限默认分支，需人工选中 `real_host` 并配置 `ENABLE_REAL_HOST` 和专用测试密钥。
-Stryker 变异仍按需执行。定时任务曾因 runner 插件装载失败被撤下。
-
-从 Mac 使用已登录的 GitHub CLI，工作流可接收 GitHub 已有的分支。使用运行详情中的 SHA 核对被测提交，
-PR 的测试可能针对 GitHub 生成的合并提交。工作流派发需要仓库写权限。
-
-```sh
-pnpm run ci:check --ref <远端分支>
-pnpm run ci:deep --ref <远端分支>
-pnpm run ci:release --ref <远端分支>
-pnpm run ci:list --branch <远端分支>
-pnpm run ci:status <run-id>
-pnpm run ci:watch <run-id>
-pnpm run ci:report <run-id> --dir <下载目录>
-pnpm run ci:logs <run-id>
-pnpm run ci:rerun <run-id>
-pnpm run ci:cancel <run-id>
-```
-
-分支保护要求 `quality` 与 `security`。快速检查、全量覆盖率、原生兼容性、容器验收和依赖审计均成功后，`quality` 才通过。
-影响核心可靠性的改动追加同一 SHA 的深度验证。候选包验收应使用拟交付的 SHA。
-
-### 报告关联与修复
-
-```sh
-pnpm run ci:feedback -- --run <run-id>     # 也可用 --sha <sha> / --branch <branch>
-pnpm run ci:gate -- --sha <sha>            # 合并前核对同一 SHA 的云端结论
-```
-
-`ci-feedback` 用 `gh` 解析 `quality.yml` 的运行，失败时下载 `full`、`reliability`、`mutation` 与 Docker
-工件，解析失败用例、覆盖率缺口、稳定性与变异结果，生成 `reports/ci-feedback/<runId>.json` 与同名
-Markdown 修复简报（每条含复现命令、目标文件与优先级）。退出码 0=全绿、1=有失败、2=读不到证据；
-后两者都不算通过。按简报在独立 worktree 修复并提交，push 后重跑 `quality.yml` 复验；
-`ci-gate` 要求 `quality` 与 `security` 全部 success，待定、跳过、超时与缺证据一律不通过。
-修复不会自动 push：推送、合并与发布仍需所有者明确要求。
-
-### 每日重型验证与自动修复
-
-[heavy-daily.yml](.github/workflows/heavy-daily.yml) 每天 UTC 18:00（Asia/Shanghai 02:00）运行一次，
-也可手动触发。逐项执行重型门禁，某一项失败不阻断其余项，最后统一判定；所有证据作为工件保留 14 天。
-
-运行结束后 `triage` 作业自动完成三件事：
-
-1. `ci-feedback --from-dir` 解析本次工件，生成 `reports/ci-feedback/<runId>.json` 与 Markdown 简报；
-2. 把简报写进运行摘要，可直接在 Actions 页面看到失败用例、覆盖率缺口与复现命令；
-3. 失败时创建或更新带 `ci-heavy` 标签的问题单，正文含机器可读证据与
-   `<!-- forgeloop:repair-request -->` 标记，供修复 Agent 或人工领取。
-
-自动修复默认关闭。要启用它，在仓库设置中配置：
-
-- 变量 `ENABLE_AUTO_FIX=true`；
-- 密钥 `FORGELOOP_TEST_DEEPSEEK_API_KEY`（与 `release.yml` 的真实模型验证共用）。
-
-启用后失败会额外运行 `repair` 作业：安装 `@deepseek-ai/dsh@0.2.3-alpha.4`，把失败简报交给
-headless Agent 修复，本地 `just check-light` 通过后推送到 `ci/auto-fix-<runId>` 分支并创建 PR。
-**它只开 PR，从不自动合并**；PR 只经过本地轻量门禁，合并前仍要按云端口径复验。
-未启用时失败只产生问题单与简报，不会有一行代码被自动修改。
+这样即使有人本地用 `--no-verify` 或直接 `git push origin main`，远端也会拒绝；PR 合并是唯一入口。
 
 ## Windows
 
-- Windows 与 macOS/Linux 使用同一份 `justfile`。用 `winget install --id Casey.Just` 或
-  `scoop install just` 安装 `just` 并确保在 PATH；配方默认经 `sh` 执行，需要 Git for Windows 的 Git Bash。
-- 目标参数按位置传入：`just check`、`just mutation-shard domain-1`、
-  `just worktree-start my-task chore/my-task`；`just --list` 列出全部目标，
+- Windows 默认没有 GNU make：在仓库根用 `make.cmd <target>`，目标与 Makefile 同名、命令等价，
+  例如 `make.cmd check`、`make.cmd check-static`、`make.cmd test`、
+  `make.cmd mutation-shard SHARD=runtime-ops-1`。
+- 目标参数按 `KEY=VALUE` 传入（`MUTATION=1`、`SHARD=...`、`BRANCH=...`）；`make.cmd help` 列出全部目标，
   未知目标非零退出。
 - 脚本经 `scripts/ts/platform.ts` 启动 `npm.cmd` / `dsh.cmd`（Windows 不能直接执行 .cmd），
-  并按进程树结束子进程；测试改用 `process.execPath`、`tmpdir()` 与 `node -e`，不依赖 `/tmp` 或
+  并按进程树结束子进程；测试改用 `process.execPath`、`tmpdir()` 与 `node -e`，不依赖 `/tmp`、`sh` 或
   POSIX 信号。
-- `justfile` 是 CI 与各平台的唯一工程入口，不再维护 Windows 专用入口。
+- Makefile 仍是 CI/POSIX 的权威入口；`make.cmd` 只是 Windows 入口，改动目标时两边同步。
