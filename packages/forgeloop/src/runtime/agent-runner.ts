@@ -8,6 +8,7 @@ import type { AgentConfig, ForgeLoopConfig } from '../config.js'
 import type { AgentIdentity } from '../domain/agents.js'
 import { presetForRole } from '../domain/agents.js'
 import { sha256OfText } from '../domain/delivery.js'
+import { resolveSubagentSelection, type SubagentSelection } from '../domain/subagent-models.js'
 import type { SessionLineageStore, SessionLinkState } from '../records/session-lineage-store.js'
 import { createPluginLogger, type PluginLogger } from './log.js'
 import { ParentSessions, type ResolvedParent } from './parent-session.js'
@@ -281,11 +282,25 @@ export class AgentRunner {
     if (this.agent.provider && this.agent.model) {
       return { provider: this.agent.provider, model: this.agent.model }
     }
-    const fallback = this.agent.subagentModels.defaultModel
-    if (fallback !== null) return { provider: fallback.provider, model: fallback.model }
-    throw new Error(
-      '没有可用的模型选择：子 Agent 会继承父会话的模型；无父会话时需要配置 agent.subagentModels.defaultModel',
-    )
+    const selection = this.selectionFor(null)
+    if (selection.source === 'none') {
+      throw new Error(
+        '没有可用的模型选择：子 Agent 会继承父会话的模型；无父会话时需要配置 agent.subagentModels.defaultModel',
+      )
+    }
+    return { provider: selection.provider, model: selection.model }
+  }
+
+  /** 子 Agent 的模型选择：按启用状态与白名单判定，parent 是宿主给定的事实，不参与白名单。 */
+  selectionFor(
+    parent: { provider: string; model: string } | null,
+    requested?: { provider: string; model: string } | null,
+  ): SubagentSelection {
+    return resolveSubagentSelection({
+      setting: this.agent.subagentModels,
+      parent,
+      requested: requested ?? null,
+    })
   }
 
   /**
