@@ -180,4 +180,22 @@ describe('状态快照落盘', () => {
     rmSync(result.bodyPath, { force: true })
     expect(() => readStateSnapshot(records, repo, 'tampered')).toThrow('正文缺失')
   })
+
+  it('记录里的正文路径是相对记录根的值，搬移记录根后仍可读', () => {
+    const result = publishStateSnapshot({
+      recordsRoot: records,
+      repo,
+      snapshotId: 'status-live',
+      at: '2026-12-07T00:00:00.000Z',
+      kind: 'status',
+      summary: '当前状态',
+      body: '# 状态\n\n正文。\n',
+    })
+    expect(result.ok).toBe(true)
+    const row = repo.stateStore.list(10)[0]
+    expect(row?.bodyPath).toBe('state/status-live.md')
+    expect(row?.bodyPath.startsWith('/')).toBe(false)
+    expect(row?.bodyPath.includes('\\')).toBe(false)
+    expect(readStateSnapshot(records, repo, 'status-live')).toContain('正文。')
+  })
 })

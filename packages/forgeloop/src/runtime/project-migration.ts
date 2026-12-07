@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -249,6 +250,17 @@ function migrateLibrary(
   const chunks = splitByHeadings(body, LIBRARY_MAX_BODY_BYTES)
   for (const [index, chunk] of chunks.entries()) {
     const id = chunks.length === 1 ? entryId : `${entryId}-${index + 1}`
+    if (alreadyMigrated(input, id, withHeader(id, chunk, plan.path))) {
+      recorder.skippedUnchanged += 1
+      recorder.results.push({
+        path: plan.path,
+        target: 'library',
+        id,
+        ok: true,
+        reason: '已迁移，跳过',
+      })
+      continue
+    }
     const result = publishLibrarySafely(input, plan, id, chunk)
     if (result.ok) {
       recorder.libraryWritten += 1
@@ -272,6 +284,17 @@ function migrateLibrary(
   }
 }
 
+/**
+ * 同内容的条目已是最新版本时跳过：迁移是幂等的，重复执行不产生空版本。
+ * 只比对已发布版本的正文摘要，避免同一内容换次执行又写一版。
+ */
+function alreadyMigrated(input: MigrationInput, id: string, body: string): boolean {
+  const latest = input.repo.libraryStore.latestVersion(id)
+  if (latest === 0) return false
+  const version = input.repo.libraryStore.version(id, latest)
+  return version !== null && version.bodySha256 === sha256Of(body)
+}
+
 function publishLibrarySafely(
   input: MigrationInput,
   plan: MigrationPlanEntry,
@@ -291,6 +314,10 @@ function publishLibrarySafely(
   } catch (error) {
     return { ok: false, reason: errorMessage(error) }
   }
+}
+
+function sha256Of(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
 }
 
 function snapshotIdOf(path: string): string {
