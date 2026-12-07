@@ -1552,11 +1552,14 @@ describe('refresh and cleanup edge cases', () => {
     expect(pane.props['issues']).toEqual([])
   })
 
-  it('routes a project without requirements to the workbench board so migration stays reachable', () => {
+  it('keeps the project migration entry on the empty workbench', async () => {
+    const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02.js')
     const node = render(baseSeed({ feed: readyFeed(makeBoard()) }))
-    const pane = oneType(node, StageBoard)
-    expect(pane.props['requirement']).toBeNull()
-    expect(pane.props['read']).toBeDefined()
+    const panel = oneType(node, ProjectMigrationPanel)
+    expect(panel.props['read']).toBeDefined()
+    const empty = oneClass(node, 'flb-empty-large')
+    expect(textOf(empty)).toContain('page.empty')
+    expect(textOf(empty)).toContain('overview.next.submit')
   })
 
   it('shows the plain loading failure before a board arrives', () => {
