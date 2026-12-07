@@ -329,7 +329,20 @@ function entryIdOf(path: string, body: string): string {
   if (headerId?.[1] !== undefined) return headerId[1]
   const base = path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/, '')
   const prefix = path.startsWith('docs/product/library/') ? base : `doc.${base}`
-  return prefix.slice(0, 64)
+  return normalizeEntryId(prefix)
+}
+
+/**
+ * 从文件名派生的 id 必须满足库的 id 约束（小写、字母数字与点、下划线、连字符）。
+ * 文件名本身允许大写，所以派生时统一折叠，非法字符换成连字符。
+ */
+function normalizeEntryId(raw: string): string {
+  const folded = raw
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9._-]/g, '-')
+    .replaceAll(/-+/g, '-')
+    .replaceAll(/^[-.]+|[-.]+$/g, '')
+  return folded.slice(0, 64)
 }
 
 /** 已有条目头时保留原头，否则生成最小头，保证 parseLibraryEntry 通过。 */
