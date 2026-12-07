@@ -110,6 +110,17 @@ afterEach(async () => {
 })
 
 describe('coordinator ops wiring', () => {
+  it('captures an ops facts snapshot from the host log on its own cadence', async () => {
+    coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
+    coordinator.start()
+    await waitFor(() => runtime.repo.stateStore.list(50).some((row) => row.kind === 'ops-facts'))
+    const snapshot = requireValue(
+      runtime.repo.stateStore.list(50).find((row) => row.kind === 'ops-facts'),
+    )
+    expect(snapshot.snapshotId.startsWith('ops-facts-')).toBe(true)
+    expect(snapshot.bodyPath.startsWith('state/')).toBe(true)
+  })
+
   it('runs a failing registered check, diagnosis and authorized recovery', async () => {
     writeFileSync(join(dir, 'down'), '1')
     coordinator = new Coordinator({ runtime, pollSeconds: 3600 })
