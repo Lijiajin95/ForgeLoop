@@ -39,7 +39,7 @@
   `scripts/ts/assertion-budget.ts` 会拒绝业务文件出现 `as`。
 - 验证：`make assertions` 与 `packages/forgeloop/tests/assertion-policy.test.ts`。
 
-## 提交前检查（pre-commit）
+## 提交前检查（pre-commit）与主工作树兜底（post-commit）
 
 仓库内置 `.githooks/pre-commit`：提交前先运行 worktree 硬约束（主工作树暂存代码文件即拒绝），
 再按暂存范围选择检查：
@@ -52,8 +52,14 @@
   不跑全量覆盖率，避免无意义的等待。
 - 两类都要再运行 `make format`，失败即阻止提交。
 
-注意边界：pre-commit 是**本地**约束，`git commit --no-verify` 能绕过；远端 CI 只能约束 push/merge，
-不能阻止本地提交。`make commit-check` 生成的 `packages/forgeloop/coverage/coverage-summary.json`
+注意边界：`git commit --no-verify` 能绕过 pre-commit，但**不能绕过 post-commit**。
+`.githooks/post-commit` 会在提交创建后检查：若当前是主工作树、提交不是合并提交、且触及代码路径，
+就立即 `git reset --soft` 回提交前状态（改动保留在暂存区）并报错。因此即使显式跳过 pre-commit，
+主工作树也不会留下代码提交。
+
+`make check-static` 里的 `hook-check` 会校验 `core.hooksPath=.githooks` 且 `pre-commit`、
+`post-commit` 都已安装；未安装时直接失败，避免约束退化成文档。
+`make commit-check` 生成的 `packages/forgeloop/coverage/coverage-summary.json`
 属于生成物，hook 在检查后恢复它，不应进入暂存区。
 任务开始用 `make worktree-start TASK=<task>` 创建独立现场；纯文档改动可在主工作树提交。新克隆执行一次安装：
 
@@ -63,8 +69,20 @@ make hooks      # 等价于 git config core.hooksPath .githooks
 ```
 
 - 不做完整测试、覆盖率与变异测试（这些在 `make check` 与 CI 中）；
-- hook 只影响本机克隆，`core.hooksPath` 不随仓库分发；
-- 紧急绕过需显式 `git commit --no-verify`，不应成为常态。
+- hook 只影响本机克隆，`core.hooksPath` 不随仓库分发；新克隆必须执行 `make hooks`；
+- 显式 `git commit --no-verify` 仍会触发 post-commit 撤销，不能用于在主工作树提交代码。
+
+## 服务端分支保护（push 侧强制）
+
+本地 Hook 只能约束本机；要禁止**任何人**直接修改 `main`，还需在远端仓库启用分支保护：
+
+- Settings → Branches → 为 `main` 添加保护规则；
+- 勾选 **Require a pull request before merging**（评审人数可为 0，管理流程仍走 PR）；
+- 勾选 **Require status checks to pass before merging**，选择 `quality` 工作流的检查；
+- 勾选 **Do not allow bypassing the above settings**（含管理员），并清空 push 白名单；
+- 如需完全冻结 `main`，可临时启用 **Lock branch**（只读）。
+
+这样即使有人本地用 `--no-verify` 或直接 `git push origin main`，远端也会拒绝；PR 合并是唯一入口。
 
 ## Windows
 

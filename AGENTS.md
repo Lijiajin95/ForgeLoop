@@ -119,6 +119,10 @@
 - **本地 pre-commit 同样包含覆盖率**：`.githooks/pre-commit` 按暂存范围分流，含代码路径时执行
   `make commit-check`（覆盖率失败即阻止提交），纯文档改动只执行 `make check-static`；两者都再跑
   `make format`。这是本地约束：`git commit --no-verify` 可绕过，远端 CI 只能约束 push/merge。
+- **主工作树的代码提交会被自动撤销**：`.githooks/post-commit` 不受 `--no-verify` 影响，
+  发现主工作树里非合并、且触及代码路径的新提交时，立即 `git reset --soft` 回提交前状态并保留改动。
+  `make check-static` 的 `hook-check` 校验 `core.hooksPath` 与两个 Hook 是否真的安装；
+  远端仓库仍需对 `main` 启用分支保护（仅允许 PR、禁止绕过），这是 push 侧的唯一强制点。
 - **小型多次提交（small diff smart）**：一次 commit 只解决一个目标，优先拆成“实现 / 测试 / 契约与文档 /
   安装记录”等可独立验证的步骤。提交前用路径或 hunk 暂存，禁止把无关重构、全仓格式化、生成物或他人在途
   改动混入同一提交。一个 diff 应能被一次审阅解释清楚；跨模块大改先拆成可独立运行的步骤。

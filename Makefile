@@ -21,7 +21,7 @@ MUTATION_ENABLED := $(filter 1,$(MUTATION))
 	architecture-contract architecture-contract-check \
 	precommit web-auth web-smoke package worktree-start $(DOCKER_VERIFY_TARGETS) \
 	coverage mutation mutation-shard mutation-merge mutation-incremental audit security help \
-	reliability-report reliability-report-fast reliability-registry stability reliability-advanced \
+	reliability-report reliability-report-fast reliability-registry hook-check stability reliability-advanced \
 	isolated-session-e2e
 
 help:
@@ -68,6 +68,7 @@ setup: hooks
 hooks:
 	git config core.hooksPath .githooks
 	chmod +x .githooks/pre-commit
+	chmod +x .githooks/post-commit
 	@echo "core.hooksPath=.githooks" 
 
 build:
@@ -107,7 +108,10 @@ endif
 
 check-fast: check-static test-fast
 
-check-static: build-server typecheck typecheck-tests lint build-client contracts budget assertions reliability-registry
+check-static: build-server typecheck typecheck-tests lint build-client contracts budget assertions reliability-registry hook-check
+
+hook-check:
+	$(NODE) scripts/ts/hook-check.ts
 
 reliability-registry:
 	$(NODE) scripts/ts/reliability-registry.ts
