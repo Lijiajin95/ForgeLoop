@@ -1,0 +1,9 @@
+#!/bin/sh
+# 主工作树提交后自检：代码提交创建后立即撤销。
+# 与 pre-commit 不同，post-commit 不受 git commit --no-verify 影响。
+set -e
+cd "$(git rev-parse --show-toplevel)"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+GUARD=${FORGELOOP_MAIN_GUARD:-scripts/ts/main-branch-guard.ts}
+node "$GUARD"
