@@ -96,6 +96,36 @@ function boardProps(overrides: Partial<BoardProps>): BoardProps {
   }
 }
 
+function unusedRead(): Promise<never> {
+  return Promise.reject(new Error('unexpected reader call'))
+}
+
+function stageReader(): Reader {
+  return {
+    read: unusedRead,
+    detail: unusedRead,
+    execution: unusedRead,
+    task: unusedRead,
+    session: unusedRead,
+    board: unusedRead,
+    queue: unusedRead,
+    attention: unusedRead,
+    ops: unusedRead,
+    opsDetail: unusedRead,
+    reliability: unusedRead,
+    product: unusedRead,
+    library: unusedRead,
+    libraryEntry: unusedRead,
+    libraryRebuildStatus: unusedRead,
+    libraryRebuildRun: unusedRead,
+    libraryRebuildCancel: unusedRead,
+    libraryRebuildConfirm: unusedRead,
+    projectMigrationPlan: () => Promise.resolve({}),
+    projectMigrationRun: () => Promise.resolve({}),
+    retry: unusedRead,
+  }
+}
+
 function opsEvent(overrides: Partial<OpsEventView>): OpsEventView {
   return {
     eventId: 'ops-1',
@@ -1166,8 +1196,14 @@ describe('stage task row', () => {
     const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02')
     const node = StageBoard(
       boardProps({
-        requirement: { reqId: 'req-1', title: '需求', status: 'plan_proposed' },
-        read: { projectMigrationPlan: () => Promise.resolve({}), projectMigrationRun: () => Promise.resolve({}) },
+        requirement: {
+          reqId: 'req-1',
+          title: '需求',
+          status: 'plan_proposed',
+          version: 1,
+          planVersion: null,
+        },
+        read: stageReader(),
       }),
     )
     const mounted = elementsOf(node).filter((element) => element.type === ProjectMigrationPanel)

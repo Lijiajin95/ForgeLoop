@@ -100,65 +100,72 @@ describe('library and analysis incident recovery', () => {
     expect(existsSync(path)).toBe(true)
     expect(loadLibrary(root).entries.map(({ entry }) => entry.id)).toEqual(['new.rule', 'old.rule'])
   })
-  it('filters across 500 entries before paging and retains the last readable index on bad input', 120_000, async () => {
-    const root = newRoot()
-    const ids = Array.from({ length: 500 }, (_, n) => 'rule.item-' + String(n).padStart(3, '0'))
-    for (const id of ids) writeEntry(root, id)
-    saveTaxonomy(root, {
-      nodes: [
-        { id: 'orders', name: '订单', scope: '交易', parent: '', aliases: [] },
-        { id: 'returns', name: '退货', scope: '退货', parent: 'orders', aliases: [] },
-      ],
-      assignments: ids
-        .slice(480)
-        .map((entryId) => ({ entryId, domain: 'returns', type: 'rule', crossRefs: [] })),
-    })
-    const runtime = runtimeFor(root, { run: vi.fn() })
-    try {
-      const fetch = createScopedBoardFetch(() =>
-        asyncResult(() => ({
-          runtime,
-          config: runtime.config,
-          coordinator: new Coordinator({ runtime, pollSeconds: 1 }),
-        })),
-      )
-      const read = async (
-        endpoint: string,
-        body: Record<string, unknown> = {},
-      ): Promise<unknown> => {
-        const response = await fetch(
-          new Request('http://localhost/api/forgeloop/board', {
-            method: 'POST',
-            body: JSON.stringify({ endpoint, sessionId: 'incident', ...body }),
-          }),
+  it(
+    'filters across 500 entries before paging and retains the last readable index on bad input',
+    { timeout: 120_000 },
+    async () => {
+      const root = newRoot()
+      const ids = Array.from({ length: 500 }, (_, n) => 'rule.item-' + String(n).padStart(3, '0'))
+      for (const id of ids) writeEntry(root, id)
+      saveTaxonomy(root, {
+        nodes: [
+          { id: 'orders', name: '订单', scope: '交易', parent: '', aliases: [] },
+          { id: 'returns', name: '退货', scope: '退货', parent: 'orders', aliases: [] },
+        ],
+        assignments: ids
+          .slice(480)
+          .map((entryId) => ({ entryId, domain: 'returns', type: 'rule', crossRefs: [] })),
+      })
+      const runtime = runtimeFor(root, { run: vi.fn() })
+      try {
+        const fetch = createScopedBoardFetch(() =>
+          asyncResult(() => ({
+            runtime,
+            config: runtime.config,
+            coordinator: new Coordinator({ runtime, pollSeconds: 1 }),
+          })),
         )
-        const payload: unknown = await response.json()
-        return payload
+        const read = async (
+          endpoint: string,
+          body: Record<string, unknown> = {},
+        ): Promise<unknown> => {
+          const response = await fetch(
+            new Request('http://localhost/api/forgeloop/board', {
+              method: 'POST',
+              body: JSON.stringify({ endpoint, sessionId: 'incident', ...body }),
+            }),
+          )
+          const payload: unknown = await response.json()
+          return payload
+        }
+        const page = await read('library', { domain: 'orders', limit: 5, offset: 15 })
+        expect(page).toMatchObject({
+          ok: true,
+          value: {
+            total: 20,
+            limit: 5,
+            offset: 15,
+            entries: ids.slice(495).map((id) => ({ id })),
+          },
+        })
+        expect(await read('library', { query: 'item-499' })).toMatchObject({
+          ok: true,
+          value: { total: 1, entries: [expect.objectContaining({ id: 'rule.item-499' })] },
+        })
+        writeFileSync(join(root, 'docs/product/library/broken.md'), '<!-- library\n{broken}\n-->')
+        expect(await read('library')).toMatchObject({
+          ok: true,
+          value: { stale: true, total: 500 },
+        })
+        expect(await read('library-entry', { entryId: 'rule.item-499' })).toMatchObject({
+          ok: true,
+          value: { id: 'rule.item-499', content: stringContaining('Evidence') },
+        })
+      } finally {
+        runtime.close()
       }
-      const page = await read('library', { domain: 'orders', limit: 5, offset: 15 })
-      expect(page).toMatchObject({
-        ok: true,
-        value: {
-          total: 20,
-          limit: 5,
-          offset: 15,
-          entries: ids.slice(495).map((id) => ({ id })),
-        },
-      })
-      expect(await read('library', { query: 'item-499' })).toMatchObject({
-        ok: true,
-        value: { total: 1, entries: [expect.objectContaining({ id: 'rule.item-499' })] },
-      })
-      writeFileSync(join(root, 'docs/product/library/broken.md'), '<!-- library\n{broken}\n-->')
-      expect(await read('library')).toMatchObject({ ok: true, value: { stale: true, total: 500 } })
-      expect(await read('library-entry', { entryId: 'rule.item-499' })).toMatchObject({
-        ok: true,
-        value: { id: 'rule.item-499', content: stringContaining('Evidence') },
-      })
-    } finally {
-      runtime.close()
-    }
-  })
+    },
+  )
 })
 
 describe('analysis incident recovery', () => {

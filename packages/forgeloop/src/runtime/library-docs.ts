@@ -186,7 +186,8 @@ export function readLibraryDocument(input: {
     if (found) return found
     return readOneProjectEntry(input.projectPath, snapshot.path, input.id)
   }
-  if (snapshot && snapshot.path) return readOneProjectEntry(input.projectPath, snapshot.path, input.id)
+  if (snapshot && snapshot.path)
+    return readOneProjectEntry(input.projectPath, snapshot.path, input.id)
   try {
     return loadLibrary(input.projectPath).entries.find(({ entry }) => entry.id === input.id) ?? null
   } catch (error) {
