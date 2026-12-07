@@ -1552,6 +1552,13 @@ describe('refresh and cleanup edge cases', () => {
     expect(pane.props['issues']).toEqual([])
   })
 
+  it('routes a project without requirements to the workbench board so migration stays reachable', () => {
+    const node = render(baseSeed({ feed: readyFeed(makeBoard()) }))
+    const pane = oneType(node, StageBoard)
+    expect(pane.props['requirement']).toBeNull()
+    expect(pane.props['read']).toBeDefined()
+  })
+
   it('shows the plain loading failure before a board arrives', () => {
     const node = render(baseSeed({ feed: { phase: 'error', board: null, error: '加载失败' } }))
     expect(textOf(oneClass(node, 'flb-error'))).toBe('加载失败')
