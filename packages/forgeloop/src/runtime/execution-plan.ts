@@ -618,11 +618,12 @@ export class ExecutionPlan {
     digest: string
     warnings: readonly string[]
   } {
-    const loaded = refreshLibraryIndex(
-      this.deps.config.projectPath,
-      this.deps.repo,
-      this.deps.now(),
-    )
+    const loaded = refreshLibraryIndex({
+      recordsRoot: this.deps.config.recordsRoot,
+      projectPath: this.deps.config.projectPath,
+      repo: this.deps.repo,
+      now: this.deps.now(),
+    })
     const taxonomy = loadTaxonomy(this.deps.config.projectPath)
     const entries = applicableLibraryEntries(
       loaded.entries.map((item) => item.entry),

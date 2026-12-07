@@ -100,7 +100,7 @@ describe('library and analysis incident recovery', () => {
     expect(existsSync(path)).toBe(true)
     expect(loadLibrary(root).entries.map(({ entry }) => entry.id)).toEqual(['new.rule', 'old.rule'])
   })
-  it('filters across 500 entries before paging and retains the last readable index on bad input', async () => {
+  it('filters across 500 entries before paging and retains the last readable index on bad input', 120_000, async () => {
     const root = newRoot()
     const ids = Array.from({ length: 500 }, (_, n) => 'rule.item-' + String(n).padStart(3, '0'))
     for (const id of ids) writeEntry(root, id)

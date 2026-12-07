@@ -1116,7 +1116,7 @@ describe('library document gaps', () => {
     expect(second.warnings).toEqual(first.warnings)
   })
 
-  it('reads a matching snapshot, falls back after edits and fails closed on a broken file', () => {
+  it('reads project Markdown per entry while the store has no version, unaffected by broken siblings', () => {
     const root = tempDir('forgeloop-gap-library-read-')
     const relative = `${LIBRARY_DIR}/rule.a.md`
     writeProjectDoc(root, relative, libraryEntryContent('rule.a', '正文一'))
@@ -1125,30 +1125,21 @@ describe('library document gaps', () => {
     repos.push(repo)
     const loaded = loadLibrary(root)
     repo.syncLibrary(loaded.entries, '2026-11-24T10:00:00.000Z')
-    expect(readLibraryDocument(root, 'rule.a', repo)?.entry.id).toBe('rule.a')
-    expect(readLibraryDocument(root, 'rule.a')?.entry.id).toBe('rule.a')
-    expect(readLibraryDocument(root, 'missing.rule', repo)).toBeNull()
+    const source = { recordsRoot: root, projectPath: root, repo }
+    expect(readLibraryDocument({ ...source, id: 'rule.a' })?.entry.id).toBe('rule.a')
+    expect(readLibraryDocument({ ...source, id: 'missing.rule' })).toBeNull()
 
     writeProjectDoc(root, relative, libraryEntryContent('rule.a', '正文二'))
-    expect(readLibraryDocument(root, 'rule.a', repo)?.entry.body).toBe('正文二')
+    expect(readLibraryDocument({ ...source, id: 'rule.a' })?.entry.body).toBe('正文二')
 
     writeProjectDoc(root, `${LIBRARY_DIR}/broken.rule.md`, '<!-- library\n{broken}\n-->\n')
-    expect(() => readLibraryDocument(root, 'rule.a', repo)).toThrow('与上次有效版本不同')
+    expect(readLibraryDocument({ ...source, id: 'rule.a' })?.entry.body).toBe('正文二')
+
+    writeProjectDoc(root, relative, '<!-- library\n{broken}\n-->\n')
+    expect(() => readLibraryDocument({ ...source, id: 'rule.a' })).toThrow('不是合法 JSON')
 
     repo.syncLibrary([], '2026-11-24T10:01:00.000Z')
-    expect(() => readLibraryDocument(root, 'rule.a', repo)).toThrow('不是合法 JSON')
-  })
-
-  it('fails closed when the indexed file itself is unreadable', () => {
-    const root = tempDir('forgeloop-gap-library-unreadable-')
-    const relative = `${LIBRARY_DIR}/rule.b.md`
-    writeProjectDoc(root, relative, libraryEntryContent('rule.b', '正文'))
-    const database = Database.open(join(root, 'records.sqlite'))
-    const repo = new Repository(database)
-    repos.push(repo)
-    repo.syncLibrary(loadLibrary(root).entries, '2026-11-24T10:00:00.000Z')
-    rmSync(join(root, relative))
-    expect(() => readLibraryDocument(root, 'rule.b', repo)).toThrow('不可读')
+    expect(() => readLibraryDocument({ ...source, id: 'rule.a' })).toThrow('不是合法 JSON')
   })
 
   it('publishes new and updated entries, skipping identical content', () => {

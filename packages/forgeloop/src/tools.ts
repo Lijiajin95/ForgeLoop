@@ -869,7 +869,12 @@ function libraryEntryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       if (id === undefined) return Promise.resolve({ ok: false, text: 'id is required' })
       let found
       try {
-        found = readLibraryDocument(scope.config.projectPath, id, scope.runtime.repo)
+        found = readLibraryDocument({
+          recordsRoot: scope.config.recordsRoot,
+          projectPath: scope.config.projectPath,
+          id,
+          repo: scope.runtime.repo,
+        })
       } catch (error) {
         return Promise.resolve({ ok: false, text: `需求库不可用：${errorMessage(error)}` })
       }
