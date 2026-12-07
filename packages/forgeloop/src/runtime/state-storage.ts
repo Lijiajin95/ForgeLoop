@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { RuleViolationError } from '../domain/errors.js'
 import type { Repository } from '../records/repository.js'
 
@@ -56,7 +56,7 @@ export function publishStateSnapshot(input: PublishStateInput): PublishStateResu
       at: input.at,
       kind: input.kind,
       summary: input.summary,
-      bodyPath: path,
+      bodyPath: relativeToRoot(input.recordsRoot, path),
       bodySha256: sha,
     })
   } catch (error) {
@@ -68,20 +68,26 @@ export function publishStateSnapshot(input: PublishStateInput): PublishStateResu
 
 /** 读回一份已登记的状态正文；缺行或摘要不符都拒绝返回。 */
 export function readStateSnapshot(
-  _recordsRoot: string,
+  recordsRoot: string,
   repo: Repository,
   snapshotId: string,
 ): string {
   const row = repo.stateStore.list(500).find((item) => item.snapshotId === snapshotId)
   if (row === undefined) throw new RuleViolationError(`没有状态快照 ${snapshotId}`)
-  if (!existsSync(row.bodyPath)) {
+  const path = isAbsolute(row.bodyPath) ? row.bodyPath : join(recordsRoot, row.bodyPath)
+  if (!existsSync(path)) {
     throw new RuleViolationError(`状态快照正文缺失：${snapshotId}`)
   }
-  const text = readFileSync(row.bodyPath, 'utf8')
+  const text = readFileSync(path, 'utf8')
   if (sha256Of(text) !== row.bodySha256) {
     throw new RuleViolationError(`状态快照正文摘要不符：${snapshotId}`)
   }
   return text
+}
+
+/** 记录里只存相对 recordsRoot 的路径，搬移记录根后仍可解析。 */
+function relativeToRoot(recordsRoot: string, absolutePath: string): string {
+  return relative(recordsRoot, absolutePath).split(sep).join('/')
 }
 
 function errorMessage(error: unknown): string {

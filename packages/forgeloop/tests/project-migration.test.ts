@@ -88,6 +88,28 @@ describe('项目迁移执行', () => {
     expect(repo.stateStore.list(10).length).toBe(1)
   })
 
+  it('同内容的库条目第二次执行不再写新版本', () => {
+    write('docs/architecture.md', '# 架构\n\n分层说明。\n')
+    const first = migrate()
+    expect(first.libraryWritten).toBe(1)
+    expect(repo.libraryStore.latestVersion('doc.architecture')).toBe(1)
+
+    const second = migrate('2026-12-06T01:00:00.000Z')
+    expect(second.libraryWritten).toBe(0)
+    expect(second.skippedUnchanged).toBe(1)
+    expect(repo.libraryStore.latestVersion('doc.architecture')).toBe(1)
+    expect(repo.libraryStore.list()).toHaveLength(1)
+  })
+
+  it('内容变化时照常产生新版本', () => {
+    write('docs/architecture.md', '# 架构\n\n旧说明。\n')
+    migrate()
+    write('docs/architecture.md', '# 架构\n\n新说明。\n')
+    const second = migrate('2026-12-06T01:00:00.000Z')
+    expect(second.libraryWritten).toBe(1)
+    expect(repo.libraryStore.latestVersion('doc.architecture')).toBe(2)
+  })
+
   it('记录条目 path 指向真实来源文件', () => {
     write('docs/architecture.md', '# 架构\n\n分层说明。\n')
     migrate()
