@@ -1,4 +1,5 @@
 import { ReactRuntime, h } from './runtime'
+import { ProjectMigrationPanel } from './part-apply-02'
 import {
   BOARD_LIMIT,
   PAGE_VIEWS,
@@ -1517,11 +1518,8 @@ function renderBodyContent(c: BoardController) {
   if (c.filters.view === 'ops') return renderOpsPane(c)
   if (c.filters.view === 'product') return renderProductPane(c)
   if (c.filters.view === 'reliability') return renderReliabilityPane(c)
-  if (c.derived.requirements.length === 0) {
-    const query = board.query ?? ''
-    if (query === '') return renderStageBoardPane(c)
-    return renderNoRequirements({ board, setQuery: c.query.setQuery })
-  }
+  if (c.derived.requirements.length === 0)
+    return renderNoRequirements({ board, setQuery: c.query.setQuery, read: c.read })
   if (c.filters.mode === 'issues') return renderQueuePane(c)
   if (c.derived.visible.length === 0)
     return renderNoVisible({ setQuery: c.query.setQuery, setFilter: c.filters.setFilter })
@@ -1581,32 +1579,46 @@ function renderReliabilityPane(c: BoardController) {
   })
 }
 
-function renderNoRequirements(input: { board: BoardView; setQuery: (value: string) => void }) {
+function renderNoRequirements(input: {
+  board: BoardView
+  setQuery: (value: string) => void
+  read: Reader
+}) {
   const board = input.board
   if (board.query !== undefined && board.query !== '') {
     return h(
       'div',
-      { className: 'flb-empty flb-empty-large' },
-      h('div', null, t('wb.noMatch')),
-      h('div', { className: 'flb-muted' }, t('search.noResults', { query: board.query ?? '' })),
+      { className: 'flb-stageboard-wrap' },
+      h(ProjectMigrationPanel, { read: input.read }),
       h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-card-action',
-          onClick: () => {
-            input.setQuery('')
+        'div',
+        { className: 'flb-empty flb-empty-large' },
+        h('div', null, t('wb.noMatch')),
+        h('div', { className: 'flb-muted' }, t('search.noResults', { query: board.query ?? '' })),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'flb-card-action',
+            onClick: () => {
+              input.setQuery('')
+            },
           },
-        },
-        t('search.clear'),
+          t('search.clear'),
+        ),
       ),
     )
   }
   return h(
     'div',
-    { className: 'flb-empty flb-empty-large' },
-    h('div', null, t('page.empty')),
-    h('div', { className: 'flb-muted' }, t('overview.next.submit')),
+    { className: 'flb-stageboard-wrap' },
+    h(ProjectMigrationPanel, { read: input.read }),
+    h(
+      'div',
+      { className: 'flb-empty flb-empty-large' },
+      h('div', null, t('page.empty')),
+      h('div', { className: 'flb-muted' }, t('overview.next.submit')),
+    ),
   )
 }
 
