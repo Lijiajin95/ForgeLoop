@@ -1203,7 +1203,6 @@ export function ProductPane(props: {
     { className: 'flb-product-pane' },
     header,
     h(ProductWarnings, { t, warnings }),
-    h(ProjectMigrationPanel, { read: props.read }),
     h(
       'div',
       { className: 'flb-library' },

@@ -1683,6 +1683,7 @@ function renderStageBoardPane(c: BoardController) {
     tasks: stageRequirement ? wbTasksOf(derived.allTasks, stageRequirement) : [],
     issues: stageRequirement ? derived.requirementIssues(stageRequirement.reqId) : [],
     detail: c.details.requirement,
+    read: c.read,
     selectedPoint: c.navigation.selectedPoint,
     onSelectPoint: c.navigation.setSelectedPoint,
     onOpenTask: (taskId: string, nextTab: string) => {
