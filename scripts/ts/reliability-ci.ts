@@ -1,5 +1,5 @@
 /**
- * 把 CI 工件（nightly / quality 的 Actions artifact 目录）映射成可靠性快照。
+ * 把 CI 工件（Actions artifact 目录）映射成可靠性快照。
  *
  * 页面只读 `reports/reliability/latest.json`；本模块让同一份 schema 也能承载 CI 结果：
  * - 行为测试：优先读 `vitest.json`（若 CI 上传），否则用 `reliability-advanced.json` 里

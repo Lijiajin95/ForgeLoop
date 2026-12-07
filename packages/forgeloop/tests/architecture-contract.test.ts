@@ -23,7 +23,6 @@ beforeEach(() => {
     'pnpm-workspace.yaml',
     'scripts/docker/verification/Dockerfile',
     '.github/workflows/quality.yml',
-    '.github/workflows/nightly.yml',
     '.github/workflows/local-full.yml',
     '.github/workflows/local-win.yml',
     '.github/workflows/release.yml',

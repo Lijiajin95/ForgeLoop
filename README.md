@@ -69,7 +69,7 @@ make build       # Compile the plugin
 make package     # Build a candidate tarball and artifact manifest
 ```
 
-`make check` does not run mutation testing by default. Set `MUTATION=1` for a one-off run, or export `FORGELOOP_MUTATION=1` on a machine that should include it in every full check; `make check-fast` and `make precommit` never run mutation. CI keeps mutation in the nightly shard matrix rather than the quick quality job.
+`make check` does not run mutation testing by default. Set `MUTATION=1` for a one-off run, or export `FORGELOOP_MUTATION=1` on a machine that should include it in every full check; `make check-fast` and `make precommit` never run mutation. Mutation is a local opt-in (`make mutation`, `make mutation-shard`, `make mutation-incremental`); no scheduled CI job runs it.
 
 For installation, model configuration, and profile selection, follow the library entry `ops.deployment` and the [plugin guide](packages/forgeloop/README.md). `make verify-plugin` runs a real host/model smoke test, and `make verify-e2e` runs the full real-model, real-tool delivery path from a candidate tarball; both require model authentication and are described in the deployment guide.
 
