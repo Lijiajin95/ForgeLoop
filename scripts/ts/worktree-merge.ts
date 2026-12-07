@@ -8,6 +8,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
+import { acquireMergeLock } from './merge-lock.ts'
 import { findWorkspaceLinks, unlinkWorkspaceLink } from './worktree-links.ts'
 
 function fail(message: string): never {
@@ -80,6 +81,9 @@ if (entry) {
   console.log(`[worktree-merge] 合并 ${branch}（无 worktree）`)
 }
 
+const lock = acquireMergeLock(join(git(['rev-parse', '--show-toplevel']), '.cache', 'worktrees'))
+process.on('exit', () => lock.release())
+
 git(['merge', '--ff-only', branch])
 if (entry) {
   // 先摘掉复用依赖的链接：递归删除工作树会顺着链接删到主工作树的 node_modules。
@@ -101,3 +105,4 @@ if (entry) {
 }
 git(['branch', '-d', branch])
 console.log(`[worktree-merge] 已删除分支 ${branch}`)
+lock.release()
