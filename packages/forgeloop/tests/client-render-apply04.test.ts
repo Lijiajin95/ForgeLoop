@@ -1162,6 +1162,18 @@ describe('stage task row', () => {
     expect(onOpenTaskActivity).toHaveBeenCalledWith('t-9')
   })
 
+  it('mounts the project migration panel on the workbench board', async () => {
+    const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02')
+    const node = StageBoard(
+      boardProps({
+        requirement: { reqId: 'req-1', title: '需求', status: 'plan_proposed' },
+        read: { projectMigrationPlan: () => Promise.resolve({}), projectMigrationRun: () => Promise.resolve({}) },
+      }),
+    )
+    const mounted = elementsOf(node).filter((element) => element.type === ProjectMigrationPanel)
+    expect(mounted).toHaveLength(1)
+  })
+
   it('keeps a failed run and its failure reason on the task row', () => {
     const node = StageTaskRow({
       t: translate,

@@ -9,6 +9,7 @@ import {
 import { Chip } from './shared'
 import { formatMoment, shortSha } from './shared'
 import { BulletList, Kv, Section } from './part-04'
+import { ProjectMigrationPanel } from './part-apply-02'
 import {
   OPS_MONITOR_TONE,
   OPS_SEVERITY_TONE,
@@ -53,6 +54,7 @@ type StageBoardProps = {
   tasks: readonly TaskView[]
   issues: readonly IssueView[]
   detail: DetailStateView
+  read?: Reader | undefined
   selectedPoint?: string
   onStageActivity: (stage: string) => void
   onSelectPoint: (pointId: string) => void
@@ -1203,6 +1205,7 @@ export function StageBoard(props: StageBoardProps) {
   return h(
     'div',
     { className: 'flb-stageboard-wrap' },
+    props.read === undefined ? null : h(ProjectMigrationPanel, { read: props.read }),
     h(StageSummaryBar, { t, statuses, onJump: stageJump }),
     h(
       'div',
