@@ -101,4 +101,18 @@ describe('business dialogue intent', () => {
       '把导出失败也修一下',
     ])
   })
+
+  it('承认以连接词开头的交办部分，不把整轮降级成讨论', () => {
+    for (const text of [
+      '讨论一下订单多选的影响，然后帮我实现导出',
+      '评估一下这个方案，接着把列表改成多选',
+      '说说风险，然后再加一个筛选',
+    ]) {
+      const intent = classifyDialogue(text)
+      expect(intent.shape, text).toBe('compound')
+      expect(intent.write, text).toBe(true)
+      const parts = dialogueParts(text)
+      expect(parts.filter((part) => part.kind === 'handover'), text).toHaveLength(1)
+    }
+  })
 })

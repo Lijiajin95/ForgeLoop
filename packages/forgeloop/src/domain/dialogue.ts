@@ -28,6 +28,9 @@ const HANDOVER_EXPLICIT =
   /(?:按刚才|按上面|按这个范围|按确认的|照这个|就这么做|开始做|现在做|直接做|交给你|交办|开工|按方案做)/u
 const HANDOVER_TARGET = /^\s*(?:请|麻烦|帮我|帮忙|需要你|请你)?\s*(?:把|将|给|在|对|从|为)/u
 const HANDOVER_IMPERATIVE = /^\s*(?:请|麻烦|帮我|帮忙|需要你|请你)\s*(?:把|将|给|在|对|从|为)?/u
+/** 动词直接开头的短指令：剥离连接词后「加一个筛选」「导出一份报表」这类仍是交办。 */
+const HANDOVER_BARE_LEAD =
+  /^\s*(?:新增|添加|增加|实现|修复|优化|重构|接入|删除|移除|迁移|拆分|合并|导出|导入|替换|调整|扩展|支持|加|改|做|修|删)\s*[^。！？?]*$/u
 const DEFECT_REPORT =
   /(?:总是失败|总是报错|无法|不能|卡住|卡了|打不开|白屏|闪退|崩溃|报错|异常|失效|不生效|不起作用|丢数据|不一致|超时|挂了|乱了|错乱|重复|丢失)/u
 const FEATURE_WISH = /(?:希望|想要|需要|应该|能不能|可以)加|希望支持|想要|需要支持/u
@@ -62,13 +65,29 @@ function isHandover(clause: string): boolean {
   if (HANDOVER_TARGET.test(clause) && HANDOVER_TARGET_ACTION.test(clause)) return true
   if (HANDOVER_VERB_LEAD.test(clause)) return true
   if (HANDOVER_IMPERATIVE.test(clause) && HANDOVER_ACTION.test(clause)) return true
+  if (HANDOVER_BARE_LEAD.test(clause)) return true
   return FEATURE_WISH.test(clause)
 }
 
+/** 复合消息的连接词落在子句开头，判定前先剥掉，否则交办动词不在句首就漏判。 */
+const CLAUSE_LEAD_FILLER =
+  /^\s*(?:(?:然后|接着|随后|另外|以及|并且)+|再|并|还|同时)\s*/u
+
+function stripLeadFiller(clause: string): string {
+  let current = clause
+  for (let guard = 0; guard < 4; guard += 1) {
+    const next = current.replace(CLAUSE_LEAD_FILLER, '')
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
 function clauseKind(clause: string): ClauseKind {
-  if (isQuery(clause)) return 'query'
-  if (isHandover(clause)) return 'handover'
-  if (isDiscussion(clause)) return 'discussion'
+  const stripped = stripLeadFiller(clause)
+  if (isQuery(clause) || isQuery(stripped)) return 'query'
+  if (isHandover(clause) || isHandover(stripped)) return 'handover'
+  if (isDiscussion(clause) || isDiscussion(stripped)) return 'discussion'
   return 'statement'
 }
 
