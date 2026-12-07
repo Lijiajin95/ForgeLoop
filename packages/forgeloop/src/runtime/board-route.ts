@@ -370,11 +370,12 @@ function libraryPage(body: BoardBody | null, context: BoardContext) {
   let warnings: readonly string[]
   let stale = false
   try {
-    warnings = refreshLibraryIndex(
-      config.projectPath,
-      repository,
-      new Date().toISOString(),
-    ).warnings
+    warnings = refreshLibraryIndex({
+      recordsRoot: config.recordsRoot,
+      projectPath: config.projectPath,
+      repo: repository,
+      now: new Date().toISOString(),
+    }).warnings
   } catch (error) {
     if (!repository.libraryEntries().some((entry) => !entry.missing)) throw error
     stale = true
@@ -513,7 +514,12 @@ function handleLibraryEntry(body: BoardBody | null, context: BoardContext): Resp
   }
   let found
   try {
-    found = readLibraryDocument(projectPath, entryId, context.runtime.repo)
+    found = readLibraryDocument({
+      recordsRoot: context.config.recordsRoot,
+      projectPath,
+      id: entryId,
+      repo: context.runtime.repo,
+    })
   } catch (error) {
     return boardResponse(boardFailure('bad_request', `需求库不可用：${errorMessage(error)}`), 400)
   }
