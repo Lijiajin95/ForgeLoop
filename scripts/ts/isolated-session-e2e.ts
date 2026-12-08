@@ -68,6 +68,8 @@ const FAILURE = process.env['FORGELOOP_ISOLATED_FAILURE'] === '1'
 const KEEP = process.env['FORGELOOP_ISOLATED_KEEP'] === '1'
 const TIMEOUT_MS = Number(process.env['FORGELOOP_ISOLATED_TIMEOUT_MS'] ?? 900_000)
 const PATCH = envValue('FORGELOOP_ISOLATED_PATCH') ?? ''
+const AGENT_PROVIDER = envValue('FORGELOOP_ISOLATED_AGENT_PROVIDER') ?? ''
+const AGENT_MODEL = envValue('FORGELOOP_ISOLATED_AGENT_MODEL') ?? ''
 /** 派生模板兜底模型 deepseek-official/deepseek-flash 的密钥；有本地 patch 时按 patch 声明。 */
 const DEFAULT_KEY_ENV = 'DEEPSEEK_API_KEY'
 
@@ -219,7 +221,15 @@ function configFor(projectDir: string, recordsRoot: string): Record<string, unkn
     },
     ...(FAILURE
       ? { agent: { provider: 'forgeloop-isolated-missing', model: 'missing', timeoutSeconds: 60 } }
-      : {}),
+      : AGENT_PROVIDER === ''
+        ? {}
+        : {
+            agent: {
+              provider: AGENT_PROVIDER,
+              model: AGENT_MODEL,
+              timeoutSeconds: 300,
+            },
+          }),
   }
 }
 
