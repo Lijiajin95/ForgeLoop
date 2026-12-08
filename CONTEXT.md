@@ -1,9 +1,9 @@
 # ForgeLoop 领域语言
 
 本文定义**当前 TypeScript／DSH 实现**中的业务对象及其区别，不重复命令手册和配置数值。
-对象出现不表示能力已验收，实际缺口见[状态记录](docs/verification/status.md#41-当前实现缺口2026-10-28-整理)。
+对象出现不表示能力已验收，实际缺口以 `forgeloop_system_state` 读取的状态记录为准。
 当前的五个 Agent（含只做研发子 Agent 路由的主控 Agent）统一以任务来源父会话下的 DSH 原生子 Agent 执行；
-按子 Agent 复用的研发工作区、系统准入、授权内自动交付、候选与受控提交、正式送验轮次以[统一方案](docs/product/product.md)为准；本文件与代码同批同步。
+按子 Agent 复用的研发工作区、系统准入、授权内自动交付、候选与受控提交、正式送验轮次以 `forgeloop_read_library_entry id=product.requirements` 为准；本文件与代码同批同步。
 
 ## 工作对象
 
@@ -151,5 +151,5 @@
 | 停止 Stop | 保留可继续的对象与现场、记录停止原因并撤销待执行请求 | 请求停止不等于实际停稳，当前需求级在途取消未接通 |
 | 取消 Cancel | 需求进入终态，不再推进，保留版本、批准与交付历史 | 不等于删记录、停止进程或卸载插件 |
 
-当前状态流转、存储布局与执行接线见[架构](docs/development/architecture.md)，用户操作见[插件说明](packages/forgeloop/README.md)。
+当前状态流转、存储布局与执行接线见 `forgeloop_read_library_entry id=architecture.layers` 与 `architecture.runtime-ops`，用户操作见[插件说明](packages/forgeloop/README.md)。
 `serve`、旧 Web 操作台、热升级启动器、邮件轮询、PI 会话壳与 LangGraph 检查点仅在历史资料中使用。
