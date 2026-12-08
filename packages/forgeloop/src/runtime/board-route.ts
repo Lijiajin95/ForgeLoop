@@ -28,6 +28,7 @@ const BOARD_ENDPOINTS = [
   'task',
   'execution',
   'advance',
+  'plan-approve',
   'verify',
   'requeue',
   'retry-analysis',
@@ -638,6 +639,37 @@ function handleLibraryRebuildConfirm(body: BoardBody | null, context: BoardConte
   }
 }
 
+/**
+ * 认证板面的人工批准入口：所有者确认当前任务包。来源固定写为 web-decision，
+ * 模型工具不能调用这条路径，也不能改写来源或所有者身份。
+ */
+function handlePlanApprove(body: BoardBody | null, context: BoardContext): Response {
+  const { runtime, config } = context
+  const reqId = text(body?.['reqId'])
+  if (!reqId) return boardResponse(boardFailure('bad_request', '批准需要 reqId'), 400)
+  const sessionId = text(body?.['sessionId'])
+  const requestedVersion = body?.['planVersion']
+  const plan =
+    typeof requestedVersion === 'number'
+      ? runtime.repo.taskPlan(reqId, requestedVersion)
+      : runtime.repo.latestTaskPlan(reqId)
+  if (!plan)
+    return boardResponse(
+      boardFailure('plan_missing', `需求 ${reqId} 还没有可批准的任务包；先推进研发规划`),
+      409,
+    )
+  const result = runtime.approvePlan({
+    reqId,
+    planVersion: plan.planVersion,
+    by: config.owner,
+    source: `web-decision:${sessionId || 'unknown-session'}:plan-approval`,
+  })
+  return boardResponse(
+    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
+    result.ok ? 200 : 409,
+  )
+}
+
 function handleAdvance(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
   const reqId = text(body?.['reqId'])
@@ -1029,6 +1061,8 @@ function handleLegacyWrite(
   context: BoardContext,
 ): Response | Promise<Response> | null {
   if (endpoint === 'advance') return handleAdvance(body, context)
+
+  if (endpoint === 'plan-approve') return handlePlanApprove(body, context)
 
   if (endpoint === 'verify') return handleVerify(body, context)
 
