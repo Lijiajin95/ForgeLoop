@@ -201,6 +201,55 @@ describe('structured requirement spec parsing', () => {
 describe('deterministic spec validation', () => {
   const specOf = (overrides: Record<string, unknown> = {}) => analysisSpecOf(analysisOf(overrides))
 
+  it('认得来澄清后合成的原文引用，不因澄清标记格式不同而判非法', () => {
+    // 回答澄清后，需求版本正文形如「原文 + 澄清回答（问题 Q1-1（分析 v1））：答复」，
+    // 模型常把整段合成文本当作 user 原文依据，并用「澄清回答（Q1-1）：」这类别名标记。
+    const versionText =
+      '按刚才确认的范围做\n\n澄清回答（问题 Q1-1（分析 v1））：\n范围是订单列表页支持按状态多选筛选，只改列表页，不改详情页与导出'
+    const base = analysisSpecOf(analysisOf())
+    const composed = first(base.points)
+    expect(() => {
+      validateSpec({
+        spec: {
+          ...base,
+          points: [
+            {
+              ...composed,
+              basis: 'user_requirement',
+              source:
+                '需求原文：按刚才确认的范围做；澄清回答（Q1-1）：范围是订单列表页支持按状态多选筛选，只改列表页，不改详情页与导出',
+            },
+          ],
+        },
+        complete: true,
+        inputKind: 'requirement',
+        requirementTexts: [versionText],
+      })
+    }).not.toThrow()
+  })
+
+
+  it('仍然拒绝编造的用户原文依据', () => {
+    const base = analysisSpecOf(analysisOf())
+    expect(() => {
+      validateSpec({
+        spec: {
+          ...base,
+          points: [
+            {
+              ...first(base.points),
+              basis: 'user_requirement',
+              source: '需求原文：用户从来没有说过这一句',
+            },
+          ],
+        },
+        complete: true,
+        inputKind: 'requirement',
+        requirementTexts: ['按刚才确认的范围做'],
+      })
+    }).toThrow('用户原文依据无法在需求版本中逐字核对')
+  })
+
   it('accepts a complete spec and rejects a point without acceptance', () => {
     expect(() => {
       validateSpec({
