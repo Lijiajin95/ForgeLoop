@@ -837,6 +837,30 @@ describe('clarification loop', () => {
   })
 })
 
+describe('handover resend', () => {
+  it('重复发同一条交办只建一条需求，而不是每条消息各建一条', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-intake-'))
+    roots.push(root)
+    const runtime = runtimeWithQueue(root, [analysisText])
+    const intake = new SessionIntake({ runtime, config: runtime.config })
+    const session = new FakeSession()
+    const next = enterNext()
+
+    const handover = '按刚才确认的范围做'
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('msg-1', handover)], turn: 1 },
+      next,
+    )
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('msg-2', handover)], turn: 2 },
+      next,
+    )
+
+    expect(runtime.repo.listRequirements('testproj')).toHaveLength(1)
+    runtime.close()
+  })
+})
+
 describe('session requirement summary', () => {
   it('returns only requirements from the addressed session, newest first', async () => {
     const root = mkdtempSync(join(tmpdir(), 'forgeloop-intake-'))
