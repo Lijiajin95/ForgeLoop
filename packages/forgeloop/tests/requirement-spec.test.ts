@@ -229,6 +229,26 @@ describe('deterministic spec validation', () => {
   })
 
 
+  it('用 2026-12-08 真实失败样本回归：澄清回答后的合成引用可以通过', () => {
+    // 取自 req-20261208034743-4b4b81 的需求版本 2 正文与失败尝试里的 source 原文。
+    const versionText =
+      '按刚才确认的范围做\n\n澄清回答（问题 Q1-1（分析 v1））：\n范围是订单列表页支持按状态多选筛选，只改列表页，不改详情页与导出'
+    const failedSource =
+      '需求原文：按刚才确认的范围做；澄清回答（Q1-1）：范围是订单列表页支持按状态多选筛选，只改列表页，不改详情页与导出'
+    const base = analysisSpecOf(analysisOf())
+    expect(() => {
+      validateSpec({
+        spec: {
+          ...base,
+          points: [{ ...first(base.points), basis: 'user_requirement', source: failedSource }],
+        },
+        complete: true,
+        inputKind: 'requirement',
+        requirementTexts: [versionText],
+      })
+    }).not.toThrow()
+  })
+
   it('仍然拒绝编造的用户原文依据', () => {
     const base = analysisSpecOf(analysisOf())
     expect(() => {
