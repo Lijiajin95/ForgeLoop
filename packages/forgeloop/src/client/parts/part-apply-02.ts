@@ -617,6 +617,64 @@ interface MigrationPlanState {
  * 项目迁移面板：先看计划去向再执行；不调用模型，执行是同步的。
  * 与重建共用 flb-product-rebuild 系列样式，避免重复一套外观。
  */
+function planVersionText(value: unknown) {
+  if (typeof value !== 'object' || value === null || !('planVersion' in value)) return ''
+  const version = value.planVersion
+  return typeof version === 'number' ? String(version) : ''
+}
+
+/**
+ * 所有者在界面上确认当前任务包。批准来源与身份由服务端固定写入，
+ * 这里只负责发起与回显结果。
+ */
+export function ApprovalControl(props: {
+  t: Translator
+  requirement: RequirementView
+  read: Reader
+}) {
+  const approval = props.requirement.approval
+  const [state, setState] = ReactRuntime.useState<{ phase: string; text: string }>({
+    phase: 'idle',
+    text: '',
+  })
+  if (approval === 'approved' || approval === 'admitted') return null
+  const action = props.read.planApprove
+  if (typeof action !== 'function') return null
+  const onClick = () => {
+    setState({ phase: 'running', text: '' })
+    action
+      .call(props.read, { reqId: props.requirement.reqId })
+      .then((value: unknown) => {
+        const version = planVersionText(value)
+        setState({
+          phase: 'done',
+          text: version === '' ? props.t('wb.approveDone') : `v${version}`,
+        })
+      })
+      .catch((error: unknown) => setState({ phase: 'error', text: messageOf(error) }))
+  }
+  return h(
+    'div',
+    { className: 'flb-wb-approve' },
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'flb-wb-action',
+        disabled: state.phase === 'running',
+        onClick,
+      },
+      props.t('wb.approvePlan'),
+    ),
+    state.phase === 'done'
+      ? h('div', { className: 'flb-wb-sub' }, `${props.t('wb.approved')} ${state.text}`)
+      : null,
+    state.phase === 'error'
+      ? h('div', { className: 'flb-error-inline', role: 'alert' }, state.text)
+      : null,
+  )
+}
+
 export function ProjectMigrationPanel(props: { read: Reader }) {
   if (!supportsMigration(props.read)) return null
   return h(MigrationControls, { read: props.read })
