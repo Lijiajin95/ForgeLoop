@@ -1612,6 +1612,8 @@ export function createReader(t: Translator, sessionId: string | undefined): Read
         isRecord,
         'library-rebuild-confirm',
       ),
+    planApprove: async (body, signal) =>
+      parse(await read('plan-approve', body, signal), isRecord, 'plan-approve'),
     projectMigrationPlan: async (body, signal) =>
       parse(
         await read('project-migration-plan', body, signal),
