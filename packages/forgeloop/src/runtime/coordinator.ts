@@ -144,14 +144,16 @@ export class Coordinator {
     setTimeout(() => {
       void this.sampleReliability()
     }, 150).unref()
-    this.opsFactsTimer = setInterval(
-      () => {
-        this.sampleOpsFacts()
-      },
-      Math.max(300, this.pollSeconds * 12) * 1000,
-    )
-    this.opsFactsTimer.unref()
-    setTimeout(() => this.sampleOpsFacts(), 900).unref()
+    if (this.runtime.ops.enabled) {
+      this.opsFactsTimer = setInterval(
+        () => {
+          this.sampleOpsFacts()
+        },
+        Math.max(300, this.pollSeconds * 12) * 1000,
+      )
+      this.opsFactsTimer.unref()
+      setTimeout(() => this.sampleOpsFacts(), 900).unref()
+    }
     setTimeout(() => void this.kick(), 50).unref()
   }
 
@@ -257,7 +259,7 @@ export class Coordinator {
     const config = this.runtime.config
     const at = new Date(this.now()).toISOString()
     try {
-      captureOpsFacts({
+      const outcome = captureOpsFacts({
         recordsRoot: config.recordsRoot,
         repo: this.runtime.repo,
         logPath: pluginLogPath(config),
@@ -266,6 +268,11 @@ export class Coordinator {
         capturedAt: at,
         now: at,
       })
+      if (!outcome.ok) {
+        this.logger.error(`[forgeloop] 运维事实采集失败：${outcome.reason}`, {
+          event: 'coordinator.ops-facts',
+        })
+      }
     } catch (error) {
       this.logger.error(`[forgeloop] 运维事实采集失败：${errorMessage(error)}`, {
         event: 'coordinator.ops-facts',
