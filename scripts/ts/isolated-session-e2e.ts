@@ -32,6 +32,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { zstdDecompressSync } from 'node:zlib'
 import { mintSessionCookie, readBrowserSecret } from './web-credential.ts'
 import {
+  credentialSourceAvailable,
+  credentialsSourcePath,
+  seedCredentialsInto,
+} from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
+import {
   arrayFieldOf,
   isRecord,
   recordFieldOf,
@@ -333,11 +338,11 @@ function requireOptIn(): void {
   }
   if (FAILURE) return
   const names = requiredKeyEnvs()
-  if (names.length > 0 && !names.some((name) => (process.env[name] ?? '').trim() !== '')) {
+  if (!credentialSourceAvailable(process.env, names)) {
     fail(
-      `隔离 profile 需要模型密钥：请导出 ${
+      `隔离 profile 需要模型认证：请导出 ${
         names.length === 1 ? requireValue(names[0]) : `${names.join(' / ')} 之一`
-      }（派生模板或本地 patch 声明的 apiKeyEnv；只用于临时宿主进程，不写入配置或记录）`,
+      }，或确保正式 DSH 凭据库 ${credentialsSourcePath()} 可用（隔离实例会复制只读副本）`,
     )
   }
 }
@@ -349,6 +354,8 @@ function createSite(pkg: string): Site {
   const recordsRoot = join(root, 'records')
   const configPath = join(root, 'forgeloop-config.json')
   mkdirSync(home, { recursive: true })
+  const seeded = seedCredentialsInto({ home })
+  if (seeded.copied) process.stdout.write(`[isolated-session-e2e] 已复制正式凭据副本用于隔离认证\n`)
   mkdirSync(recordsRoot, { recursive: true })
   writeProject(projectDir)
   if (PATCH !== '' && !existsSync(resolve(PATCH))) {
