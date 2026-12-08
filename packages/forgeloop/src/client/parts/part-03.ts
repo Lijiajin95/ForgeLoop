@@ -505,6 +505,8 @@ export const workbenchEn = {
   'wb.failureRounds': 'Failure rounds',
   'wb.versionHistory': 'Version history',
   'wb.approval': 'Approval',
+  'wb.approvePlan': 'Approve task package',
+  'wb.approveDone': 'Approval recorded',
   'wb.planReview': 'Pre-implementation review',
   'wb.verification': 'Independent verification',
   'wb.approved': 'Approval valid',

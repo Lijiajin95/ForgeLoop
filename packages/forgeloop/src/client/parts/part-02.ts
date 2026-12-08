@@ -467,6 +467,8 @@ export const workbenchZh = {
   'wb.failureRounds': '失败轮次',
   'wb.versionHistory': '版本历史',
   'wb.approval': '批准',
+  'wb.approvePlan': '批准任务包',
+  'wb.approveDone': '已记录批准',
   'wb.planReview': '实现前评审',
   'wb.verification': '独立验证',
   'wb.approved': '批准有效',
