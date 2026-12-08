@@ -402,13 +402,19 @@ export class AnalysisStore {
    * 这里以库里已有的最大值兜底，既保留每条尝试也不触发唯一约束。
    */
   private attemptNumberFor(reqId: string, requirementVersion: number, requested: number): number {
+    const taken = this.db
+      .prepare(
+        'SELECT 1 AS hit FROM requirement_analysis_attempts WHERE req_id = ? AND requirement_version = ? AND attempt = ?',
+      )
+      .get(reqId, requirementVersion, requested)
+    if (taken === undefined) return requested
     const row = this.db
       .prepare(
         'SELECT COALESCE(MAX(attempt), 0) AS latest FROM requirement_analysis_attempts WHERE req_id = ? AND requirement_version = ?',
       )
       .get(reqId, requirementVersion)
     const latest = row === undefined ? 0 : num(row, 'latest')
-    return requested > latest ? requested : latest + 1
+    return latest + 1
   }
 
   recordInvalidation(input: {
