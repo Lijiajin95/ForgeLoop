@@ -939,15 +939,33 @@ function normalizeQuote(text: string): string {
     .replace(/\s+/gu, '')
 }
 
+/**
+ * 回答澄清后，需求版本正文是「原文 + 澄清回答（问题 Q1-x（分析 vN））：答复」。
+ * 模型常把整段合成文本当作 user 原文依据，并用「澄清回答（Q1-x）：」这类别名标记；
+ * 逐字比对会因为标记写法不同而误判。这里剥掉标记与分隔符，只比对实质内容。
+ */
+function quoteSubstance(text: string): string {
+  return normalizeQuote(
+    text
+      .replace(/澄清回答[^：:]*[：:]/gu, '')
+      .replace(/(?:需求原文|用户原文|用户要求)\s*[：:]/gu, ''),
+  ).replaceAll(/[；;、,，。]/gu, '')
+}
+
 function validatePointSource(point: BusinessPoint, input: SpecValidationInput): void {
   const source = point.source.trim()
   if (point.basis === 'user_requirement') {
     const texts = (input.requirementTexts ?? []).map(normalizeQuote)
     const quote = normalizeQuote(source)
     if (quote.length < 2 || !texts.some((text) => text.includes(quote))) {
-      throw new MalformedError(
-        `业务要点 ${point.id} 的用户原文依据无法在需求版本中逐字核对：${source}`,
-      )
+      // 逐字不中时按实质内容再比一次：澄清标记的别名写法不同不算伪造引用。
+      const substances = (input.requirementTexts ?? []).map(quoteSubstance)
+      const quoted = quoteSubstance(source)
+      if (quoted.length < 2 || !substances.some((text) => text.includes(quoted))) {
+        throw new MalformedError(
+          `业务要点 ${point.id} 的用户原文依据无法在需求版本中逐字核对：${source}`,
+        )
+      }
     }
     return
   }
