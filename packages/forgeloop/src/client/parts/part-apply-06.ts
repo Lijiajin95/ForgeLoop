@@ -21,6 +21,15 @@ function planVersionText(value: unknown) {
   return typeof version === 'number' ? String(version) : ''
 }
 
+export function approvalActionable(requirement: {
+  approval?: string
+  planVersion: number | null
+}): boolean {
+  if (requirement.planVersion === null) return false
+  if (requirement.approval === 'approved' || requirement.approval === 'admitted') return false
+  return true
+}
+
 /**
  * 所有者在界面上确认当前任务包。批准来源与身份由服务端固定写入，
  * 这里只负责发起与回显结果。
@@ -30,12 +39,11 @@ export function ApprovalControl(props: {
   requirement: RequirementView
   read: Reader
 }) {
-  const approval = props.requirement.approval
   const [state, setState] = ReactRuntime.useState<{ phase: string; text: string }>({
     phase: 'idle',
     text: '',
   })
-  if (approval === 'approved' || approval === 'admitted') return null
+  if (!approvalActionable(props.requirement)) return null
   const action = props.read.planApprove
   if (typeof action !== 'function') return null
   const onClick = () => {
