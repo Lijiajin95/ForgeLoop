@@ -1,4 +1,4 @@
-import { asRecord } from './json.js'
+import { asRecord, parseJsonText } from './json.js'
 import { MalformedError, RuleViolationError, errorMessage } from './errors.js'
 import { AWAITING_CLARIFICATION, SPECIFIED } from './status.js'
 import type { ClarificationUpdate } from './analysis.js'
@@ -363,7 +363,7 @@ export function parseJsonLoose(text: string, what: string): unknown {
         ? candidate.slice(start, end + 1)
         : candidate
   try {
-    return JSON.parse(body)
+    return parseJsonText(body)
   } catch (error) {
     throw new MalformedError(`${what}不是可解析的 JSON：${errorMessage(error)}`)
   }
