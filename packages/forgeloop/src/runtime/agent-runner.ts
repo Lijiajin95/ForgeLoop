@@ -285,7 +285,9 @@ export class AgentRunner {
     const selection = this.selectionFor(null)
     if (selection.source === 'none') {
       throw new Error(
-        '没有可用的模型选择：子 Agent 会继承父会话的模型；无父会话时需要配置 agent.subagentModels.defaultModel',
+        '没有可用的模型选择：子 Agent 会继承父会话的模型；' +
+          '父会话没有可用模型时，请在插件配置里设置 agent.provider 与 agent.model，' +
+          '或设置 agent.subagentModels.defaultModel（需要先启用 agent.subagentModels.enabled）',
       )
     }
     return { provider: selection.provider, model: selection.model }

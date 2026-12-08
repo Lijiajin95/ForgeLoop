@@ -79,6 +79,20 @@ describe('子 Agent 模型选择遵守启用与白名单', () => {
     expect(() => runner.resolveSelection()).toThrow('没有可用的模型选择')
   })
 
+  it('没有可用选择时，报错要点出可操作的配置键', () => {
+    const runner = runnerWith({})
+    let message = ''
+    try {
+      runner.resolveSelection()
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error)
+    }
+    // 只提醒「会继承父会话的模型」会让运维无从下手，必须给出可配置的键名。
+    expect(message).toContain('agent.provider')
+    expect(message).toContain('agent.model')
+    expect(message).toContain('agent.subagentModels.defaultModel')
+  })
+
   it('请求显式路由时按白名单校验', () => {
     const runner = runnerWith({
       enabled: true,
