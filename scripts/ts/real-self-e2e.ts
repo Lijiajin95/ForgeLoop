@@ -733,13 +733,13 @@ async function waitForDatabase(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (existsSync(dbPath)) return
     if (child.exitCode !== null) {
       throw new Error(`协调宿主提前退出（code=${String(child.exitCode)}）：${tail(logPath)}`)
     }
+    if (existsSync(dbPath)) return
     await sleep(500)
   }
-  throw new Error(`协调宿主没有创建记录库 ${dbPath}：${tail(logPath)}`)
+  throw new Error(`协调宿主没有提供记录库 ${dbPath}：${tail(logPath)}`)
 }
 
 function parseRequirementId(output: string): string {
@@ -1884,23 +1884,15 @@ async function launchRunHost(
   summary['coordinatorPort'] = port
   const coordinator = startCoordinator(paths, env, port)
   log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
-  await waitForDatabase(coordinator, paths.dbPath, paths.coordinatorLog)
   return { coordinator, port }
 }
 
-function submitRealRequirement(paths: Paths, env: NodeJS.ProcessEnv, summary: Row): string {
+function submitRealRequirement(env: NodeJS.ProcessEnv, summary: Row): string {
   const clientKey = `m1-self-${Date.now().toString(36)}`
   const reqId = submitRequirement(env, clientKey)
   summary['reqId'] = reqId
   summary['clientKey'] = clientKey
   log(`真实模型已提交需求 ${reqId}`)
-
-  const submitted = readSnapshot(paths.dbPath, reqId)
-  if (!submitted.requirement) {
-    throw new Error(`记录库中没有提交后的需求 ${reqId}`)
-  }
-  summary['submittedBy'] = rowString(submitted.requirement, 'submitted_by')
-  summary['requirementSource'] = rowString(submitted.requirement, 'source')
   return reqId
 }
 
@@ -2076,7 +2068,14 @@ async function main(): Promise<void> {
     tarballInfo = prepared.tarballInfo
     const host = await launchRunHost(paths, prepared.env, summary)
     coordinator = host.coordinator
-    reqId = submitRealRequirement(paths, prepared.env, summary)
+    reqId = submitRealRequirement(prepared.env, summary)
+    await waitForDatabase(host.coordinator, paths.dbPath, paths.coordinatorLog)
+    const submitted = readSnapshot(paths.dbPath, reqId)
+    if (!submitted.requirement) {
+      throw new Error(`记录库中没有提交后的需求 ${reqId}`)
+    }
+    summary['submittedBy'] = rowString(submitted.requirement, 'submitted_by')
+    summary['requirementSource'] = rowString(submitted.requirement, 'source')
     log('等待分析 → 准入 → 规划 → 研发 → 验证 → 终审 → 提交 → 构建 → 部署核对')
     const interrupted = INTERRUPT
       ? await interruptRun({
