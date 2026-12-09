@@ -71,4 +71,20 @@ describe('credentials seeding for isolated verification', () => {
     const emptyRoot = tempRoot()
     expect(credentialSourceAvailable({ DSH_HOME: join(emptyRoot, 'none') }, ['SOME_KEY'])).toBe(false)
   })
+
+  it('容器内可用 FORGELOOP_VERIFICATION_CREDENTIALS 指定挂载进来的凭据文件', () => {
+    const root = tempRoot()
+    const mounted = join(root, 'mounted-credentials.yaml')
+    writeFileSync(mounted, 'token: mounted\n')
+    const isolated = join(root, 'isolated')
+    mkdirSync(isolated, { recursive: true })
+
+    const env = { FORGELOOP_VERIFICATION_CREDENTIALS: mounted }
+    expect(credentialsSourcePath(env)).toBe(mounted)
+    expect(credentialSourceAvailable(env, ['SOME_KEY'])).toBe(true)
+
+    const result = seedCredentialsInto({ home: isolated, env })
+    expect(result.copied).toBe(true)
+    expect(readFileSync(join(isolated, '.credentials.yaml'), 'utf8')).toBe('token: mounted\n')
+  })
 })
