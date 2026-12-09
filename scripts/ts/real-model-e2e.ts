@@ -30,6 +30,7 @@ import { ForgeLoopRuntime } from '../../packages/forgeloop/lib/runtime/service.j
 import { resolveConfig } from '../../packages/forgeloop/lib/config.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { pnpmLaunch } from './platform.ts'
 import { asyncResult, isRecord, parseJsonRecord, recordOf } from './support/runtime.ts'
 
@@ -1251,6 +1252,7 @@ async function main(): Promise<void> {
   armModelPatch(workspace)
   buildForgeloopPlugin()
   prepareRunDirectories(site)
+  seedCredentialsInto({ home })
   // 打包脚本读取服务器模板：由本进程注入，不写入仓库。
   process.env['FORGELOOP_M1_SERVER_SOURCE'] = SERVER_SOURCE
   const deploy = DEPLOY ? prepareDeployment(projectDir, recordsRoot, home) : undefined

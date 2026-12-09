@@ -29,6 +29,8 @@ export function seedCredentialsInto(input: {
 }
 
 export function credentialsSourcePath(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = (env['FORGELOOP_VERIFICATION_CREDENTIALS'] ?? '').trim()
+  if (explicit !== '') return explicit
   return join(realDshHome(env), CREDENTIALS_FILE)
 }
 
