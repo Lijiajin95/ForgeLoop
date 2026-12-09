@@ -188,7 +188,7 @@ export class VerificationAgent {
     readonly signal?: AbortSignal
   }): Promise<VerificationPlan> {
     let feedback = ''
-    let lastIssues: string[] = []
+    const failures: string[] = []
     const projectPath = this.deps.projectPath
     for (let attempt = 1; attempt <= VerificationAgent.MAX_PLAN_ATTEMPTS; attempt += 1) {
       const transcriptPath =
@@ -208,14 +208,15 @@ export class VerificationAgent {
       try {
         plan = parseRequirementVerificationPlan(run.text)
       } catch (error) {
+        const reason = `测试方案 JSON 畸形：${errorMessage(error)}`
         // 次数仍受 MAX_PLAN_ATTEMPTS 限制，连续畸形同样留证并阻断。
-        lastIssues = [`测试方案 JSON 畸形：${errorMessage(error)}`]
+        failures.push(`第${attempt}次：${reason}`)
         feedback = [
           '',
           '',
           `上一次输出不是可解析的测试方案 JSON：${errorMessage(error)}`,
-          '请只输出一个完整的 JSON 对象，字段值用双引号，不要代码围栏、注释或多余文字。',
-          '结构参考：{"scenarios":[{"scenario":"...","acceptance_criterion":"...","method":"...","checks":[...]}]}',
+          '必须只输出一个 JSON 对象，不要代码围栏、注释或多余文字：scenarios 必须至少一个场景，每个场景必须带布尔 required，本阶段 checks 必须为空数组。',
+          '结构参考：{"scenarios":[{"scenario":"...","acceptance_criterion":"...","method":"...","required":true,"checks":[]}]}',
         ].join('\n')
         continue
       }
@@ -228,7 +229,7 @@ export class VerificationAgent {
           : []),
       ]
       if (issues.length === 0) return plan
-      lastIssues = issues
+      failures.push(`第${attempt}次：${issues.join('；')}`)
       feedback = [
         '',
         '',
@@ -246,7 +247,7 @@ export class VerificationAgent {
         '请补全后重新输出完整 JSON。',
       ].join('\n')
     }
-    throw new MalformedError(`测试方案未覆盖需求说明：${lastIssues.join('；')}`)
+    throw new MalformedError(`测试方案未覆盖需求说明：${failures.join('；')}`)
   }
 }
 

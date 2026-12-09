@@ -1565,27 +1565,14 @@ describe('requirement-derived verification plan', () => {
     expect(validateRequirementVerificationPlan(analysis, plan)).toEqual([])
     expect(harness.turns).toHaveLength(2)
     // 具体解析错误要回到同一会话，模型才能定向修正。
-    expect(turnAt(harness.turns, 1).prompt).toContain('不是可解析的测试方案 JSON')
-    expect(turnAt(harness.turns, 1).prompt).toContain('JSON')
+    const repairPrompt = turnAt(harness.turns, 1).prompt
+    expect(repairPrompt).toContain('不是可解析的测试方案 JSON')
+    // 补正结构必须与解析器一致：required 是布尔、本阶段 checks 为空、scenarios 至少一条。
+    expect(repairPrompt).toContain('"required":true')
+    expect(repairPrompt).toContain('"checks":[]')
+    expect(repairPrompt).toContain('scenarios 必须至少一个场景')
+    expect(repairPrompt).toContain('checks 必须为空数组')
     expect(turnAt(harness.turns, 1).transcriptPath).toContain('-a2.jsonl')
-  })
-
-  it('blocks with evidence after three malformed plans', async () => {
-    const { requirement, analysis } = requirementForVerificationPlan()
-    const harness = makeVerificationAgent({
-      planTexts: ['{ 坏 JSON', '{"scenarios": }', '仍然不是 JSON'],
-    })
-
-    await expect(
-      harness.agent.plan({
-        requirement,
-        analysis,
-        plan: taskPlanForVerification(),
-        transcriptPath: VERIFY_PLAN_TRANSCRIPT(),
-      }),
-    ).rejects.toThrow('测试方案 JSON 畸形')
-    expect(harness.turns).toHaveLength(3)
-    expect(turnAt(harness.turns, 2).prompt).toContain('不是可解析的测试方案 JSON')
   })
 
   it('requires an executable assertion for the output marker named by an exception', () => {
@@ -1740,6 +1727,52 @@ describe('requirement-derived verification plan', () => {
     expect(() =>
       parseRequirementVerificationPlan(JSON.stringify({ scenarios: optionalOnly })),
     ).toThrow('至少要有一个必过场景')
+  })
+})
+
+describe('verification plan retry', () => {
+  it('blocks with evidence after three malformed plans', async () => {
+    const { requirement, analysis } = requirementForVerificationPlan()
+    const harness = makeVerificationAgent({
+      planTexts: ['{ 坏 JSON', '{"scenarios": }', '仍然不是 JSON'],
+    })
+
+    const message = String(
+      await harness.agent
+        .plan({
+          requirement,
+          analysis,
+          plan: taskPlanForVerification(),
+          transcriptPath: VERIFY_PLAN_TRANSCRIPT(),
+        })
+        .catch((reason: unknown) => reason),
+    )
+    expect(message).toContain('测试方案未覆盖需求说明')
+    // 失败详情保留三次尝试的问题，避免再被误读成“一次即终止”。
+    expect(message).toContain('第1次：测试方案 JSON 畸形')
+    expect(message).toContain('第2次：测试方案 JSON 畸形')
+    expect(message).toContain('第3次：测试方案 JSON 畸形')
+    expect(harness.turns).toHaveLength(3)
+    expect(turnAt(harness.turns, 2).prompt).toContain('不是可解析的测试方案 JSON')
+  })
+
+  it('passes when the third attempt repairs the malformed JSON', async () => {
+    const { requirement, analysis } = requirementForVerificationPlan()
+    const harness = makeVerificationAgent({
+      planTexts: ['{ 坏 JSON', '{"scenarios": }', requirementVerificationPlanOf()],
+    })
+
+    const plan = await harness.agent.plan({
+      requirement,
+      analysis,
+      plan: taskPlanForVerification(),
+      transcriptPath: VERIFY_PLAN_TRANSCRIPT(),
+    })
+
+    expect(harness.turns).toHaveLength(3)
+    expect(turnAt(harness.turns, 2).prompt).toContain('不是可解析的测试方案 JSON')
+    expect(plan.scenarios).toHaveLength(2)
+    expect(validateRequirementVerificationPlan(analysis, plan)).toEqual([])
   })
 })
 
