@@ -1,10 +1,9 @@
 import { ReactRuntime, h } from './runtime'
 import { messageOf, searchScopeText } from './part-01'
-import { Chip } from './shared'
+import { Chip, hasText } from './shared'
 import { ISSUE_TONES, REQUIREMENT_TONES, TASK_TONES, statusLabel } from './part-03'
 import { formatMoment } from './shared'
 import { ActionButtons, BulletList, Kv, RequirementDetail, heartbeatStale } from './part-04'
-import { ApprovalControl, reviewSummary } from './part-apply-06'
 
 const has = (value?: string | null): value is string => value != null && value !== ''
 
@@ -1231,10 +1230,18 @@ interface VersionPanelProps {
     { phase: string; reqId?: string; data?: DetailDataView | null; error?: string } | undefined
   issue?: IssueView | null | undefined
   reqDetail: DetailStateView
-  read: Reader
 }
 
-function requirementRows(t: Translator, requirement: RequirementView, read: Reader) {
+function reviewSummary(t: Translator, review: ReviewView | undefined, fallback: string) {
+  if (!review) return fallback
+  return [
+    t(`detail.verdict.${String(review.verdict)}`),
+    review.fresh === true ? t('detail.verificationFresh') : t('detail.verificationStale'),
+    hasText(review.summary) ? review.summary : '—',
+  ].join(' · ')
+}
+
+function requirementRows(t: Translator, requirement: RequirementView) {
   const approval = requirement.approval
   const candidate = requirement.candidate
   const deployment = requirement.deployment
@@ -1250,7 +1257,6 @@ function requirementRows(t: Translator, requirement: RequirementView, read: Read
             ? t('wb.stale')
             : t('requirement.approvalMissing'),
     ),
-    h(ApprovalControl, { t, requirement, read }),
     h(
       Kv,
       { label: t('wb.planReview') },
@@ -1352,7 +1358,7 @@ export function VersionPanel(props: VersionPanelProps) {
           null,
           h('div', { className: 'flb-label' }, t('wb.versionHistory')),
           versionList(t, detail),
-          ...requirementRows(t, requirement, props.read),
+          ...requirementRows(t, requirement),
         )
       : null,
     failureRoundsSection(t, props.task, props.taskDetail),
@@ -1620,7 +1626,6 @@ function detailTabContent(
     task: selection.task,
     taskDetail: props.taskDetail,
     issue: selection.issue,
-    read: props.read,
   })
 }
 

@@ -486,29 +486,7 @@ describe('board route', () => {
     expect(calls.some((call) => call.method === 'sessionSummary')).toBe(true)
   })
 
-  it('records a manual plan approval with owner and web-decision source', async () => {
-    const { fetch, calls } = setup({
-      repo: {
-        latestTaskPlan: () => ({ reqId: 'r1', planVersion: 2 }),
-        taskPlan: () => ({ reqId: 'r1', planVersion: 2 }),
-      },
-    })
-    const res = await post(fetch, { endpoint: 'plan-approve', reqId: 'r1', sessionId: 's1' })
-    expect(res.status).toBe(200)
-    expect(calls.find((call) => call.method === 'approvePlan')?.input).toMatchObject({
-      reqId: 'r1',
-      planVersion: 2,
-      by: 'owner',
-      source: 'web-decision:s1:plan-approval',
-    })
-  })
 
-  it('refuses manual approval when the requirement has no task plan yet', async () => {
-    const { fetch } = setup({
-      repo: { latestTaskPlan: () => null, taskPlan: () => null },
-    })
-    expect((await post(fetch, { endpoint: 'plan-approve', reqId: 'r1' })).status).toBe(409)
-  })
 
   it('dispatches write endpoints with owner and web-decision source', async () => {
     const { fetch, calls, aborted } = setup()
@@ -538,7 +516,6 @@ describe('board route', () => {
     const { fetch } = setup()
     for (const body of [
       { endpoint: 'advance' },
-      { endpoint: 'plan-approve' },
       { endpoint: 'verify' },
       { endpoint: 'requeue' },
       { endpoint: 'retry-analysis' },
