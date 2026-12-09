@@ -22,7 +22,7 @@ MUTATION_ENABLED := $(filter 1,$(MUTATION))
 	precommit web-auth web-smoke package worktree-start $(DOCKER_VERIFY_TARGETS) \
 	coverage mutation mutation-shard mutation-merge mutation-incremental audit security help \
 	reliability-report reliability-report-fast reliability-registry hook-check stability reliability-advanced \
-	isolated-session-e2e
+	isolated-session-e2e container-e2e
 
 help:
 	@echo "make hooks                 安装 pre-commit（check-static + format）"
@@ -41,6 +41,7 @@ help:
 	@echo "make budget                Agent 上下文 token 预算（文件 25k）"
 	@echo "make assertions            类型断言预算（只减不增）"
 	@echo "make e2e                   Docker 内的 DSH 装载与 Web E2E（不依赖模型）"
+	@echo "make container-e2e         串行跑容器验收 e2e 与 e2e-board，任一失败即非零退出"
 	@echo "make real-model-e2e        真实模型闭环 E2E（opt-in，会产生模型费用）"
 	@echo "make isolated-session-e2e  隔离 DSH_HOME/profile 装候选包，用真实需求验证受理与分析会话事件"
 	@echo "                            需要 FORGELOOP_ISOLATED_E2E=1；成功路径还需导出默认 web profile 的模型密钥"
@@ -152,6 +153,10 @@ package: build
 
 $(DOCKER_VERIFY_TARGETS):
 	$(NODE) scripts/ts/docker-verify.ts $@
+
+container-e2e:
+	$(NODE) scripts/ts/docker-verify.ts e2e
+	$(NODE) scripts/ts/docker-verify.ts e2e-board
 
 # 本机 Web 浏览器凭据：从 DSH 持久化 browser-session 密钥派生签名 Cookie。
 # 只写 .cache/web-auth（0600），用于部署后的页面只读核对。

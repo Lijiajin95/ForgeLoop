@@ -139,6 +139,11 @@ function mutationShard(): void {
   node('mutation-shard.ts', [shard])
 }
 
+function containerE2e(): void {
+  node('docker-verify.ts', ['e2e'])
+  node('docker-verify.ts', ['e2e-board'])
+}
+
 function closeHooks(): void {
   run('git', ['config', 'core.hooksPath', '.githooks'])
 }
@@ -173,6 +178,7 @@ const targets: Record<string, Step> = {
     pnpmWorkspace('build')()
     pnpmWorkspace('candidate')()
   },
+  'container-e2e': containerE2e,
   coverage: pnpmWorkspace('coverage'),
   mutation,
   'mutation-shard': mutationShard,
@@ -230,6 +236,7 @@ function help(): void {
   make.cmd mutation-incremental [SCOPE=incremental|controlled] [BASE=<ref>]
   make.cmd reliability-report|reliability-report-fast|reliability-advanced|stability
   Docker 验收目标：${Object.keys(VERIFICATION_TARGETS).join('、')}
+  make.cmd container-e2e          串行跑容器验收 e2e 与 e2e-board
   make.cmd worktree-start TASK=<task> [BRANCH=<branch>]
   make.cmd worktree-merge BRANCH=<branch>
   make.cmd audit|security`)
