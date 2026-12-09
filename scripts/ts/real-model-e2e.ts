@@ -1281,6 +1281,7 @@ async function main(): Promise<void> {
   let residentHost: ReturnType<typeof spawn> | undefined
   try {
     installProfiles(env)
+    residentHost = await startResidentHost(env, recordsRoot)
     const port = await freePort()
     const [webCommand, webArgs] = dshCommand(
       launchArgs(WEB_PROFILE, ['--port', String(port), '--no-open']),
@@ -1290,7 +1291,6 @@ async function main(): Promise<void> {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    residentHost = await startResidentHost(env, recordsRoot)
     await prepareWebHost(child)
     const startedAt = new Date().toISOString()
     const submittedOutput = submitRequirement(env)
