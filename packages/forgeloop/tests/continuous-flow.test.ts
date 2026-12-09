@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { evidenceDir, resolveConfig } from '../src/config.js'
@@ -642,6 +643,7 @@ function makeRuntime(
     commitCheckCommand?: string[]
     failureRoundsPerGrant?: number
     activeRoots?: string[]
+    architectureGovernance?: { checkerPath: string; policySha256: string; checkerSha256: string }
   } = {},
 ): ForgeLoopRuntime {
   const config = resolveConfig(
@@ -659,6 +661,9 @@ function makeRuntime(
       maxVerificationAttempts: 3,
       failureRoundsPerGrant: autonomy.failureRoundsPerGrant ?? 3,
       ...(autonomy.activeRoots ? { activeRoots: autonomy.activeRoots } : {}),
+      ...(autonomy.architectureGovernance
+        ? { architectureGovernance: autonomy.architectureGovernance }
+        : {}),
       autonomy: {
         enabled: true,
         allowCodeCommit: autonomy.allowCodeCommit ?? true,
@@ -701,6 +706,34 @@ afterEach(() => {
   runtime.close()
   rmSync(project, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
+
+function fixtureArchitecture(trusted: string) {
+  const checkerPath = join(trusted, 'scripts/ts/contracts.mjs')
+  const policyText = '{"layers":[{"name":"governed-domain"}]}'
+  const policySha256 = createHash('sha256').update(policyText).digest('hex')
+  const checkerSha256 = 'a'.repeat(64)
+  const header = { kind: 'architecture-report', schemaVersion: 1, policySha256, checkerSha256 }
+  mkdirSync(join(trusted, 'scripts/ts'), { recursive: true })
+  mkdirSync(join(trusted, 'contracts'))
+  writeFileSync(join(trusted, 'contracts/architecture.json'), policyText)
+  writeFileSync(
+    checkerPath,
+    [
+      "import { readFileSync } from 'node:fs'",
+      "import { join } from 'node:path'",
+      "const path = join(process.argv.at(-1), 'docs/a.md')",
+      "const fixed = readFileSync(path, 'utf8').startsWith('fixed ')",
+      "const status = fixed ? 'passed' : 'violations'",
+      "const violations = fixed ? [] : [{ message: 'domain-to-runtime' }]",
+      "const sourceSha256 = fixed ? '1'.repeat(64) : '2'.repeat(64)",
+      'console.log(JSON.stringify({ ...' +
+        JSON.stringify(header) +
+        ', status, sourceSha256, violations }))',
+      'process.exit(fixed ? 0 : 1)',
+    ].join('\n'),
+  )
+  return { checkerPath, policySha256, checkerSha256 }
+}
 
 describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
   it('takes one trusted requirement from product analysis to a controlled commit without human approvals', async () => {
@@ -808,27 +841,40 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
     ])
   })
 
-  it('keeps delivered work and repairs only the verified defect before a new candidate is committed', async () => {
-    const repaired = makeRuntime(fakeRunner({ failFirstVerification: true }))
-    runtime.close()
-    runtime = repaired
-    const submitted = runtime.submit({
-      text: '实现一个需要修复的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-2:msg-1',
-    })
-    const reqId = reqIdOf(submitted)
-
-    await runNext(reqId, 'analyze')
-    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
-    const advance = await runNext(reqId, 'advance')
-    expect(advance.state, advance.detail).toBe('done')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe(COMMITTED)
-    expect(runtime.repo.codeCandidates(reqId, 1)).toHaveLength(2)
-    expect(runtime.repo.taskArtifacts(reqId, 1)).toHaveLength(2)
-    expect(runtime.repo.failureRounds(reqId)).toHaveLength(1)
-    expect(runtime.repo.failureRounds(reqId)[0]?.stage).toBe('verification')
-  })
+  it.each(['functional', 'architecture'])(
+    'repairs the %s defect before committing a new candidate',
+    async (kind) => {
+      const trusted = mkdtempSync(join(tmpdir(), 'forgeloop-architecture-checker-'))
+      try {
+        const agent = fakeRunner({ failFirstVerification: kind === 'functional' })
+        const settings =
+          kind === 'architecture' ? { architectureGovernance: fixtureArchitecture(trusted) } : {}
+        runtime.close()
+        runtime = makeRuntime(agent, settings)
+        const reqId = reqIdOf(
+          runtime.submit({
+            text: '实现一个需要修复的小功能',
+            by: 'owner',
+            source: 'dsh-session:sess-2:msg-1',
+          }),
+        )
+        await runNext(reqId, 'analyze')
+        runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
+        const advance = await runNext(reqId, 'advance')
+        expect(advance.state, advance.detail).toBe('done')
+        expect(runtime.repo.getRequirement(reqId)?.status).toBe(COMMITTED)
+        expect(runtime.repo.codeCandidates(reqId, 1)).toHaveLength(2)
+        expect(runtime.repo.taskArtifacts(reqId, 1)).toHaveLength(2)
+        expect(runtime.repo.failureRounds(reqId)).toHaveLength(1)
+        expect(runtime.repo.failureRounds(reqId)[0]?.stage).toBe('verification')
+        expect(agent.devPrompts.some((prompt) => prompt.includes('governed-domain'))).toBe(
+          kind === 'architecture',
+        )
+      } finally {
+        rmSync(trusted, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('blocks a dirty real project instead of mixing other work into the commit', async () => {
     const submitted = runtime.submit({

@@ -1,11 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { exportCandidate, integrateCandidate } from '../src/runtime/integration.js'
 import { sha256OfText } from '../src/domain/delivery.js'
-import { asyncResult } from './support/runtime.js'
+import { asyncResult, parseJsonRecord, requireValue } from './support/runtime.js'
+import { candidatesDir, resolveConfig } from '../src/config.js'
+import { assessCandidateArchitecture } from '../src/runtime/architecture-governance.js'
 
 const dirs: string[] = []
 
@@ -377,5 +387,181 @@ describe('candidate export and controlled integration', () => {
       recursive: true,
       force: true,
     })
+  })
+})
+
+describe('architecture gate evidence', () => {
+  it('requires a trusted absolute checker path and a pinned rule configuration', async () => {
+    const projectPath = await repo()
+    const trusted = evidence()
+    const checkerPath = join(trusted, 'scripts/ts/contracts.mjs')
+    mkdirSync(join(trusted, 'scripts/ts'), { recursive: true })
+    mkdirSync(join(trusted, 'contracts'))
+    writeFileSync(checkerPath, '')
+    writeFileSync(join(trusted, 'contracts/architecture.json'), '{}')
+    const config = {
+      projectPath,
+      architectureGovernance: {
+        checkerPath,
+        policySha256: 'a'.repeat(64),
+        checkerSha256: 'b'.repeat(64),
+      },
+    }
+    expect(() => resolveConfig(config)).toThrow('生效架构规则摘要与配置不符')
+    expect(() =>
+      resolveConfig({
+        ...config,
+        architectureGovernance: { ...config.architectureGovernance, checkerPath: 'contracts.mjs' },
+      }),
+    ).toThrow('绝对路径')
+    expect(() =>
+      resolveConfig({
+        ...config,
+        architectureGovernance: {
+          ...config.architectureGovernance,
+          checkerPath: join(projectPath, 'README.md'),
+        },
+      }),
+    ).toThrow('受管项目之外')
+    expect(() =>
+      resolveConfig({
+        ...config,
+        architectureGovernance: { ...config.architectureGovernance, checkerSha256: 'bad' },
+      }),
+    ).toThrow('SHA-256')
+  })
+
+  it.each([
+    { name: 'no report', stdout: 'not JSON', exit: 1, status: 'unavailable' },
+    {
+      name: 'stale checker',
+      report: { checkerSha256: 'b'.repeat(64) },
+      exit: 0,
+      status: 'unavailable',
+    },
+    { name: 'missing findings', report: { violations: null }, exit: 0, status: 'unavailable' },
+    { name: 'no snapshot', report: { sourceSha256: null }, exit: 2, status: 'unavailable' },
+    { name: 'inconsistent exit', report: {}, exit: 1, status: 'unavailable' },
+    {
+      name: 'missing detail',
+      report: { status: 'violations', violations: [{}] },
+      exit: 1,
+      status: 'unavailable',
+    },
+    {
+      name: 'executable rule',
+      report: { status: 'violations', violations: [{ message: 'domain-to-runtime' }] },
+      exit: 1,
+      status: 'violations',
+    },
+    { name: 'valid report', report: {}, exit: 0, status: 'passed' },
+  ])('records $name without assuming a successful exit', async (example) => {
+    const project = await repo()
+    const { workspace, record } = await candidate(project)
+    const trusted = evidence()
+    const checkerPath = join(trusted, 'scripts/ts/contracts.mjs')
+    const policy = '{"schema_version":3}'
+    const policySha256 = sha256OfText(policy)
+    const checkerSha256 = 'a'.repeat(64)
+    const report = {
+      kind: 'architecture-report',
+      schemaVersion: 1,
+      status: 'passed',
+      policySha256,
+      checkerSha256,
+      sourceSha256: '1'.repeat(64),
+      violations: [],
+      ...example.report,
+    }
+    mkdirSync(join(trusted, 'scripts/ts'), { recursive: true })
+    mkdirSync(join(trusted, 'contracts'))
+    writeFileSync(join(trusted, 'contracts/architecture.json'), policy)
+    writeFileSync(
+      checkerPath,
+      'console.log(' +
+        JSON.stringify(example.stdout ?? JSON.stringify(report)) +
+        ')\n' +
+        'process.exit(' +
+        String(example.exit) +
+        ')\n',
+    )
+    const config = resolveConfig({
+      projectPath: project,
+      recordsRoot: evidence(),
+      architectureGovernance: { checkerPath, policySha256, checkerSha256 },
+    })
+    const assessment = await assessCandidateArchitecture({
+      config,
+      candidate: record,
+      workspace,
+      phase: 'candidate',
+    })
+    expect(assessment.status).toBe(example.status)
+    const dir = join(candidatesDir(config, record.reqId, record.planVersion), 'architecture')
+    const artifact = requireValue(readdirSync(dir)[0])
+    expect(parseJsonRecord(readFileSync(join(dir, artifact), 'utf8'))).toMatchObject({
+      candidateSha256: record.candidateSha256,
+      diffSha256: record.diffSha256,
+      result: { status: example.status },
+    })
+  })
+
+  it('blocks changed evidence and an unauthorized policy update before running the checker', async () => {
+    const project = await repo()
+    const { workspace, record } = await candidate(project)
+    const config = {
+      ...resolveConfig({ projectPath: project, recordsRoot: evidence() }),
+      architectureGovernance: {
+        checkerPath: '/no-checker-is-needed.mjs',
+        policySha256: 'a'.repeat(64),
+        checkerSha256: 'b'.repeat(64),
+        policyText: '{}',
+      },
+    }
+    const diff = 'diff --git a/contracts/architecture.json b/contracts/architecture.json\n'
+    writeFileSync(record.diffPath, diff)
+    const changed = await assessCandidateArchitecture({
+      config,
+      candidate: record,
+      workspace,
+      phase: 'candidate',
+    })
+    expect(changed).toMatchObject({
+      status: 'unavailable',
+      details: ['候选 diff 内容与登记摘要不符'],
+    })
+    const changedPolicy = await assessCandidateArchitecture({
+      config,
+      candidate: { ...record, diffSha256: sha256OfText(diff) },
+      workspace,
+      phase: 'candidate',
+    })
+    expect(changedPolicy).toMatchObject({
+      status: 'unavailable',
+      details: ['候选修改架构规则或检查器，等待所有者决定：contracts/architecture.json'],
+    })
+  })
+
+  it('refuses a governance check after the candidate has been applied to the integration tree', async () => {
+    const project = await repo()
+    const { record } = await candidate(project)
+    const result = await integrateCandidate({
+      projectPath: project,
+      candidateDiffPath: record.diffPath,
+      candidateBaseline: record.baselineCommit,
+      expectedDiffSha256: record.diffSha256,
+      checkCommand: ['node', '-e', 'process.exit(0)'],
+      commitMessage: 'feat: candidate',
+      evidenceDir: evidence(),
+      timeoutMs: 30_000,
+      checkArchitecture: (workspace) =>
+        asyncResult(() => {
+          expect(readFileSync(join(workspace, 'docs/a.md'), 'utf8')).toBe('change\n')
+          return { ok: false as const, detail: 'verified architecture snapshot differs' }
+        }),
+    })
+    expect(result.ok).toBe(false)
+    expect(result.detail).toBe('verified architecture snapshot differs')
+    expect(git(project, ['rev-parse', 'HEAD'])).toBe(record.baselineCommit)
   })
 })

@@ -19,6 +19,7 @@ export interface CandidateFile {
   readonly diffPath: string
   readonly diffSha256: string
   readonly createdAt: string
+  readonly architectureSourceSha256?: string
 }
 
 export function candidateIdentity(input: {
@@ -245,6 +246,7 @@ async function applyAndCheck(
     readonly candidateBaseline: string
     readonly checkCommand: readonly string[]
     readonly timeoutMs: number
+    readonly checkArchitecture?: IntegrateCandidateInput['checkArchitecture']
   },
   worktree: string,
   checkPath: string,
@@ -295,6 +297,10 @@ async function applyAndCheck(
   await writeFile(checkPath, checkOutput, 'utf8')
   const checkSha256 = sha256OfText(checkOutput)
   if (!checkPassed) return failure(checkDetail, { checkLogPath: checkPath, checkSha256 })
+  const architecture = await input.checkArchitecture?.(worktree)
+  if (architecture?.ok === false) {
+    return failure(architecture.detail, { checkLogPath: checkPath, checkSha256 })
+  }
   return { ok: true, checkOutput, checkSha256 }
 }
 
@@ -303,6 +309,9 @@ async function preWriteRefusal(
     readonly projectPath: string
     readonly candidateDiffPath: string
     readonly preWrite?: () => { ok: true } | { ok: false; detail: string }
+    readonly checkArchitecture?: (
+      worktree: string,
+    ) => Promise<{ ok: true } | { ok: false; detail: string }>
   },
   files: readonly string[],
   checkLogPath: string,
@@ -340,6 +349,9 @@ export interface IntegrateCandidateInput {
   readonly evidenceDir: string
   readonly timeoutMs: number
   readonly preWrite?: () => { ok: true } | { ok: false; detail: string }
+  readonly checkArchitecture?: (
+    worktree: string,
+  ) => Promise<{ ok: true } | { ok: false; detail: string }>
 }
 
 async function commitInWorktree(input: {

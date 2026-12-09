@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto'
 import { asRecord } from './domain/json.js'
 import { BUSINESS_CONTEXT_DOC } from './domain/analysis.js'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { errorMessage } from './domain/errors.js'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { RuleViolationError } from './domain/errors.js'
 import {
@@ -410,7 +411,48 @@ function parseCiConfig(raw: RawCiConfig | undefined): CiConfig {
   }
 }
 
+interface RawArchitectureGovernance {
+  readonly checkerPath: string
+  readonly policySha256: string
+  readonly checkerSha256: string
+}
+
+interface ArchitectureGovernance extends RawArchitectureGovernance {
+  readonly policyText: string
+}
+
+function parseArchitectureGovernance(
+  raw: RawArchitectureGovernance,
+  projectPath: string,
+): ArchitectureGovernance {
+  const checkerPath = requiredText(raw.checkerPath, 'architectureGovernance.checkerPath')
+  if (!isAbsolute(checkerPath)) {
+    throw new RuleViolationError('架构检查器必须是项目外受控脚本的绝对路径')
+  }
+  const resolvedChecker = realpathSync(checkerPath)
+  if (!statSync(resolvedChecker).isFile() || isInside(realpathSync(projectPath), resolvedChecker)) {
+    throw new RuleViolationError('架构检查器必须位于受管项目之外')
+  }
+  const policySha256 = requiredText(raw.policySha256, 'architectureGovernance.policySha256')
+  const checkerSha256 = requiredText(raw.checkerSha256, 'architectureGovernance.checkerSha256')
+  if (![policySha256, checkerSha256].every((value) => /^[a-f0-9]{64}$/.test(value))) {
+    throw new RuleViolationError('架构规则和检查器必须绑定 SHA-256')
+  }
+  const policyPath = realpathSync(
+    resolve(dirname(resolvedChecker), '../../contracts/architecture.json'),
+  )
+  if (isInside(realpathSync(projectPath), policyPath)) {
+    throw new RuleViolationError('生效架构规则必须位于受管项目之外')
+  }
+  const policyText = readFileSync(policyPath, 'utf8')
+  if (createHash('sha256').update(policyText).digest('hex') !== policySha256) {
+    throw new RuleViolationError('生效架构规则摘要与配置不符')
+  }
+  return { checkerPath: resolvedChecker, policySha256, checkerSha256, policyText }
+}
+
 export interface ForgeLoopConfig {
+  readonly architectureGovernance?: ArchitectureGovernance
   readonly recordsRoot: string
   readonly project: string
   readonly projectPath: string
@@ -454,6 +496,7 @@ export interface ForgeLoopConfig {
 }
 
 export interface RawConfig {
+  architectureGovernance?: RawArchitectureGovernance
   recordsRoot?: string
   project?: string
   projectPath?: string
@@ -1464,6 +1507,14 @@ function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig 
     recordsRoot,
     project,
     projectPath,
+    ...(raw.architectureGovernance === undefined
+      ? {}
+      : {
+          architectureGovernance: parseArchitectureGovernance(
+            raw.architectureGovernance,
+            projectPath,
+          ),
+        }),
     // 显式声明（即使空数组）以项目配置为准；空数组表示不做范围限制。
     ...(Array.isArray(raw.activeRoots) ? { activeRoots } : {}),
     owner: textOr(raw.owner, 'local-owner'),

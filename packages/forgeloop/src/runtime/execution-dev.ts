@@ -23,6 +23,7 @@ import { outsideActiveFiles, outsideActiveSource, unknownPackages } from '../dom
 import type { Repository } from '../records/repository.js'
 import type { AgentRunResult, AgentSession, AgentTurnRequest } from './agent-runner.js'
 import { devPlanningPrompt, devPrompt } from './prompts.js'
+import { architectureContext } from './architecture-governance.js'
 import { summarizeActivity } from './service-helpers.js'
 import {
   captureCandidate,
@@ -170,7 +171,9 @@ export class ExecutionDev {
           devPlanningPrompt(input.requirement, input.analysis, {
             tools: 'read',
             engineeringFacts: this.deps.config.engineeringFacts,
-          }) + feedback,
+          }) +
+          architectureContext(this.deps.config) +
+          feedback,
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
         transcriptPath: join(
           sessionsDir(this.deps.config),
@@ -561,7 +564,9 @@ export class ExecutionDev {
             plan: input.plan,
             task: input.task,
             workdir: input.workspace,
-          }) + feedback,
+          }) +
+          architectureContext(this.deps.config) +
+          feedback,
         timeoutMs: turnTimeoutMs,
         transcriptPath: join(attemptDir, 'dev.jsonl'),
         onActivity: (events: readonly Record<string, unknown>[]) => {

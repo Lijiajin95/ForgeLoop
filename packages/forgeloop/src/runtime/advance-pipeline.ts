@@ -61,6 +61,7 @@ import { sha256OfText } from '../domain/delivery.js'
 import { exportCandidate, integrateCandidate, type CandidateFile } from './integration.js'
 import { git, runCommand } from './workspace.js'
 import type { CiGate } from './ci-gate.js'
+import { assessCandidateArchitecture } from './architecture-governance.js'
 import type { VerificationRecord } from '../records/repository.js'
 import {
   buildRequirementIssue,
@@ -304,6 +305,24 @@ export class AdvancePipeline {
       evidenceDir: integrationDir(this.deps.config, input.reqId, input.candidate.candidateSha256),
       timeoutMs: this.deps.config.formalTestTimeoutSeconds * 1000,
       preWrite: () => this.commitBindingGuard(input),
+      ...(this.deps.config.architectureGovernance
+        ? {
+            checkArchitecture: async (worktree: string) => {
+              const result = await assessCandidateArchitecture({
+                config: this.deps.config,
+                candidate: input.candidate,
+                workspace: worktree,
+                phase: 'integration',
+              })
+              if (result.status !== 'passed') {
+                return { ok: false, detail: '提交前架构复核阻断：' + result.details.join('、') }
+              }
+              return result.sourceSha256 === input.candidate.architectureSourceSha256
+                ? { ok: true }
+                : { ok: false, detail: '提交前架构复核阻断：源码快照与候选验证记录不一致' }
+            },
+          }
+        : {}),
     })
     if (!commit.ok) return { ok: false, detail: commit.detail }
     this.deps.repo.recordCommit({
@@ -446,6 +465,7 @@ export class AdvancePipeline {
     candidate: { readonly candidateSha256: string }
     signal: AbortSignal
     round: number
+    source?: 'architecture'
   }): Promise<{ ok: true } | { ok: false; reason: string }> {
     const inactive = this.inactiveReason(input.reqId)
     if (inactive !== null) return { ok: false, reason: inactive }
@@ -459,7 +479,7 @@ export class AdvancePipeline {
       'repair',
     )
     mkdirSync(reportDir, { recursive: true })
-    const prompt = `你是 ForgeLoop 的研发 Agent。测试 Agent 在候选 ${input.candidate.candidateSha256.slice(0, 16)}… 上发现缺陷。
+    const prompt = `你是 ForgeLoop 的研发 Agent。${input.source === 'architecture' ? '确定性架构检查' : '测试 Agent'}在候选 ${input.candidate.candidateSha256.slice(0, 16)}… 上发现缺陷。
 当前工作区就是候选的工作现场，已有成果必须保留；只修复下面列出的缺陷，不要重做全部任务，不要修改需求或验收标准，不要改版本号。
 
 需求：${requirementTitle(input.requirement)}
@@ -930,6 +950,11 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       }
       const inactive = this.inactiveReason(reqId)
       if (inactive !== null) return { state: 'failed', detail: inactive }
+      if (round > 1) {
+        const governed = await this.governCandidate({ ...input, candidate, allowRepair: false })
+        if (!governed.ok) return this.blockArchitecture(reqId, governed.detail)
+        candidate = governed.candidate
+      }
       this.deps.repo.setStatus(
         reqId,
         VERIFYING,
@@ -1126,6 +1151,96 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     return { state: 'failed', detail: gate.detail }
   }
 
+  private governanceStopReason(reqId: string, signal: AbortSignal): string | null {
+    return this.inactiveReason(reqId) ?? (signal.aborted ? '架构检查已取消' : null)
+  }
+
+  private blockArchitecture(reqId: string, detail: string): { state: 'failed'; detail: string } {
+    if (this.inactiveReason(reqId) === null) this.deps.repo.setStatus(reqId, 'blocked', detail)
+    return { state: 'failed', detail }
+  }
+
+  private canSelfVerify(input: {
+    analysis: RequirementAnalysis
+    plan: TaskPlan
+    candidate: CandidateFile
+    reports: ReadonlyArray<{ taskId: string; report: SelfVerificationReport | null }>
+  }): boolean {
+    const { analysis, plan, candidate, reports } = input
+    if (this.needsInstallableDelivery(candidate.reqId) || !existsSync(candidate.diffPath))
+      return false
+    const diffGate = selfModeAllowedByDiff({
+      paths: changedPathsFromDiff(readFileSync(candidate.diffPath, 'utf8')),
+      reports: reports.flatMap((item) => (item.report ? [item.report] : [])),
+    })
+    return (
+      diffGate.ok &&
+      reports.length === plan.tasks.length &&
+      candidateSelfVerification({ inputKind: inputKindOf(analysis), reports }).ok
+    )
+  }
+
+  private async governCandidate(input: {
+    reqId: string
+    requirement: Requirement
+    plan: TaskPlan
+    workspaceInfo: { workspace: string; baselineCommit: string; snapshotCommit: string }
+    session: AgentSession
+    signal: AbortSignal
+    candidate: CandidateFile
+    allowRepair?: false
+  }): Promise<
+    { ok: true; candidate: CandidateFile; repaired: boolean } | { ok: false; detail: string }
+  > {
+    const { workspace } = input.workspaceInfo
+    let candidate = input.candidate
+    if (!this.deps.config.architectureGovernance) return { ok: true, candidate, repaired: false }
+    for (let repaired = false; ; repaired = true) {
+      const inactive = this.governanceStopReason(input.reqId, input.signal)
+      if (inactive !== null) return { ok: false, detail: inactive }
+      const result = await assessCandidateArchitecture({
+        config: this.deps.config,
+        candidate,
+        workspace,
+        phase: 'candidate',
+      })
+      const stopped = this.governanceStopReason(input.reqId, input.signal)
+      if (stopped !== null) return { ok: false, detail: stopped }
+      if (result.status === 'passed') {
+        return {
+          ok: true,
+          candidate: { ...candidate, architectureSourceSha256: result.sourceSha256 },
+          repaired,
+        }
+      }
+      const detail = '候选架构检查阻断：' + result.details.join('、')
+      if (result.status === 'unavailable') return { ok: false, detail }
+      const recorded = this.deps.repo.recordFailureRound(input.reqId, {
+        roundId: 'architecture-' + candidate.candidateSha256,
+        stage: FAILURE_VERIFICATION,
+        summary: detail.slice(0, 1000),
+        occurredAt: this.deps.now(),
+      })
+      if (repaired || input.allowRepair === false || !recorded) return { ok: false, detail }
+      const binding = this.commitBindingGuard({ reqId: input.reqId, plan: input.plan, candidate })
+      if (!binding.ok) return binding
+      const repair = await this.repairCandidate({
+        ...input,
+        workspace,
+        candidate,
+        blocking: result.details,
+        round: 1,
+        source: 'architecture',
+      })
+      if (!repair.ok) return { ok: false, detail: '架构定向修复未完成：' + repair.reason }
+      candidate = await this.finalizeCandidate({
+        reqId: input.reqId,
+        plan: input.plan,
+        ...input.workspaceInfo,
+      })
+    }
+  }
+
   private async developUnderVerification(input: {
     reqId: string
     requestId: string
@@ -1186,29 +1301,22 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       signal,
     })
     if (!repairedIssue.ok) return { state: 'failed', detail: repairedIssue.detail }
-    const candidate = await this.finalizeCandidate({
+    const initial = await this.finalizeCandidate({
       reqId,
       plan,
       workspace,
       baselineCommit: workspaceInfo.baselineCommit,
       snapshotCommit: workspaceInfo.snapshotCommit,
     })
+    const governed = await this.governCandidate({ ...input, candidate: initial })
+    if (!governed.ok) return this.blockArchitecture(reqId, governed.detail)
+    const { candidate } = governed
     const ciBlocked = await this.ciGateOutcome({ reqId, workspace, signal })
     if (ciBlocked) return ciBlocked
-    const inputKind = inputKindOf(analysis)
-    const diffAvailable = existsSync(candidate.diffPath)
-    const diff = diffAvailable ? readFileSync(candidate.diffPath, 'utf8') : ''
-    const diffGate = selfModeAllowedByDiff({
-      paths: changedPathsFromDiff(diff),
-      reports: developed.reports.flatMap((item) => (item.report ? [item.report] : [])),
-    })
-    const selfMode =
-      !this.needsInstallableDelivery(reqId) &&
-      diffAvailable &&
-      diffGate.ok &&
-      developed.reports.length === plan.tasks.length &&
-      candidateSelfVerification({ inputKind, reports: developed.reports }).ok
-    if (selfMode) {
+    if (
+      !governed.repaired &&
+      this.canSelfVerify({ analysis, plan, candidate, reports: developed.reports })
+    ) {
       const reportPath = this.recordSelfVerification(reqId, plan, candidate, developed.reports)
       const commit = await this.commitCandidate({
         reqId,
