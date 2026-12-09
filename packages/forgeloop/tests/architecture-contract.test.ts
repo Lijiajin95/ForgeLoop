@@ -259,6 +259,8 @@ describe('architecture evidence', () => {
         removed: [{ source: baselineOnly, target }],
       },
     })
+    expect(outcome['edgeChanges']).toMatchObject({ added: 1, removed: 1 })
+    expect(recordOf(outcome['metrics'])['dependencyCount']).toMatchObject({ delta: 0 })
     const violations = recordOf(outcome['violations'])
     for (const [key, source, line] of [
       ['introduced', candidateOnly, 1],
@@ -283,6 +285,15 @@ describe('architecture evidence', () => {
       status: 'incomparable',
       reason: 'policy-changed',
     })
+    const markdown = check(
+      '--compare',
+      'architecture-baseline.json',
+      'architecture-candidate.json',
+      '--markdown',
+    )
+    expect(markdown.status).toBe(2)
+    expect(markdown.stdout).toContain('规则版本不同')
+    expect(markdown.stdout).not.toContain('结构度量')
   })
 
   it('reports an unavailable comparison when a snapshot cannot be assessed', () => {
@@ -336,6 +347,108 @@ describe('architecture evidence', () => {
     expect(arrayFieldOf(report, 'violations')[0]).toMatchObject({
       rule: 'dependency-direction',
       source: relative,
+    })
+  })
+})
+
+describe('architecture metrics and fitness comparisons', () => {
+  it('shows before and after counts, changed layer pairs and independent fitness results', () => {
+    const domain = 'src/domain/core.ts'
+    const entry = 'src/runtime/entry.ts'
+    const worker = 'src/runtime/worker.ts'
+    const jobs = 'src/runtime/jobs.ts'
+    const baseline = {
+      kind: 'architecture-report',
+      schemaVersion: 1,
+      policySha256: 'a'.repeat(64),
+      checkerSha256: 'b'.repeat(64),
+      sourceSha256: 'c'.repeat(64),
+      status: 'passed',
+      violations: [],
+      moduleGraph: [
+        { path: domain, layer: 'domain', dependsOn: [] },
+        { path: entry, layer: 'runtime', dependsOn: [domain, worker] },
+        { path: worker, layer: 'runtime', dependsOn: [] },
+      ],
+    }
+    const candidate = {
+      ...baseline,
+      sourceSha256: 'd'.repeat(64),
+      status: 'violations',
+      violations: [
+        {
+          id: 'e'.repeat(64),
+          rule: 'dependency-direction',
+          source: domain,
+          target: jobs,
+          message: 'domain may not depend on runtime',
+        },
+      ],
+      moduleGraph: [
+        { path: domain, layer: 'domain', dependsOn: [jobs] },
+        { path: entry, layer: 'runtime', dependsOn: [domain] },
+        { path: worker, layer: 'runtime', dependsOn: [jobs] },
+        { path: jobs, layer: 'runtime', dependsOn: [] },
+      ],
+    }
+    addFileContent('metrics-baseline.json', JSON.stringify(baseline))
+    addFileContent('metrics-candidate.json', JSON.stringify(candidate))
+
+    const args = ['--compare', 'metrics-baseline.json', 'metrics-candidate.json']
+    const compared = check(...args)
+    expect(compared.status, compared.stderr).toBe(0)
+    const output = parseJsonRecord(compared.stdout)
+    expect(output).toMatchObject({
+      metrics: {
+        moduleCount: { baseline: 3, candidate: 4, delta: 1 },
+        dependencyCount: { baseline: 2, candidate: 3, delta: 1 },
+        crossLayerDependencyCount: { baseline: 1, candidate: 2, delta: 1 },
+      },
+      edgeChanges: { added: 2, removed: 1, retained: 1 },
+    })
+    const share = recordOf(recordOf(output['metrics'])['crossLayerShare'])
+    expect(numberFieldOf(share, 'delta')).toBeCloseTo(1 / 6)
+    expect(arrayFieldOf(output, 'layerPairs')).toContainEqual({
+      from: 'domain',
+      to: 'runtime',
+      baseline: 0,
+      candidate: 1,
+      delta: 1,
+    })
+    expect(arrayFieldOf(output, 'fitnessFunctions')).toContainEqual({
+      id: 'dependency-direction',
+      label: '禁止的层间依赖',
+      threshold: 0,
+      baseline: { observed: 0, status: 'passed' },
+      candidate: { observed: 1, status: 'violated' },
+    })
+
+    const markdown = check(...args, '--markdown')
+    expect(markdown.status, markdown.stderr).toBe(0)
+    expect(markdown.stdout).toContain('| 依赖边 | 2 | 3 | +1 |')
+    expect(markdown.stdout).toContain('| 跨层依赖占比 | 50.00% | 66.67% | +16.67 个百分点 |')
+    expect(markdown.stdout).toContain('| 禁止的层间依赖 | ≤ 0 | 0（通过） | 1（违规） |')
+  })
+
+  it('reports unavailable measurements instead of passing unevaluated fitness functions', () => {
+    const source = 'packages/forgeloop/src/domain/unresolved-probe.ts'
+    addFileContent(source, "export { ghost } from './ghost.js'\n")
+    const incomplete = check('--report')
+    expect(incomplete.status, incomplete.stderr).toBe(1)
+    const incompleteRows = arrayFieldOf(parseJsonRecord(incomplete.stdout), 'fitnessFunctions')
+    expect(incompleteRows).toContainEqual({
+      id: 'dependency-cycle',
+      label: '循环依赖分量',
+      threshold: 0,
+      observed: null,
+      status: 'unavailable',
+    })
+    expect(incompleteRows).toContainEqual({
+      id: 'scope-integrity',
+      label: '结构扫描缺口',
+      threshold: 0,
+      observed: 1,
+      status: 'violated',
     })
   })
 })
