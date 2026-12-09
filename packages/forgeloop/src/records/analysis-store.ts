@@ -363,6 +363,11 @@ export class AnalysisStore {
   }
 
   recordAttempt(attempt: AnalysisAttempt): void {
+    const attemptNumber = this.attemptNumberFor(
+      attempt.reqId,
+      attempt.requirementVersion,
+      attempt.attempt,
+    )
     this.db
       .prepare(
         `INSERT INTO requirement_analysis_attempts
@@ -374,7 +379,7 @@ export class AnalysisStore {
       .run(
         attempt.reqId,
         attempt.requirementVersion,
-        attempt.attempt,
+        attemptNumber,
         attempt.kind,
         attempt.outcome,
         attempt.detail,
@@ -390,6 +395,20 @@ export class AnalysisStore {
         attempt.childSessionId ?? '',
         attempt.createdAt,
       )
+  }
+
+  /**
+   * 同一需求版本的尝试序号必须单调递增：调用方可能因重试而重复提交同一序号，
+   * 这里以库里已有的最大值兜底，既保留每条尝试也不触发唯一约束。
+   */
+  private attemptNumberFor(reqId: string, requirementVersion: number, requested: number): number {
+    const row = this.db
+      .prepare(
+        'SELECT COALESCE(MAX(attempt), 0) AS latest FROM requirement_analysis_attempts WHERE req_id = ? AND requirement_version = ?',
+      )
+      .get(reqId, requirementVersion)
+    const latest = row === undefined ? 0 : num(row, 'latest')
+    return requested > latest ? requested : latest + 1
   }
 
   recordInvalidation(input: {
