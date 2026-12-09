@@ -13,6 +13,7 @@
  * 需要启动环境提供对应密钥；脚本不改动生产记录与正式 profile。
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   appendFileSync,
   existsSync,
@@ -30,12 +31,19 @@ import { ForgeLoopRuntime } from '../../packages/forgeloop/lib/runtime/service.j
 import { resolveConfig } from '../../packages/forgeloop/lib/config.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import { mintSessionCookie, readBrowserSecret } from './web-credential.ts'
 import {
   credentialsSourcePath,
   seedCredentialsInto,
 } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { pnpmLaunch } from './platform.ts'
-import { asyncResult, isRecord, parseJsonRecord, recordOf } from './support/runtime.ts'
+import {
+  asyncResult,
+  isRecord,
+  parseJsonRecord,
+  recordOf,
+  requireValue,
+} from './support/runtime.ts'
 
 requireVerificationContainer()
 
@@ -62,7 +70,6 @@ let PATCH = process.env['FORGELOOP_REAL_MODEL_PATCH']
 /** opt-in：提交后再构建候选、验收并走真实部署工具到隔离目标。 */
 const DEPLOY = process.env['FORGELOOP_REAL_MODEL_DEPLOY'] === '1'
 const TIMEOUT_MS = Number(process.env['FORGELOOP_REAL_MODEL_TIMEOUT_MS'] ?? 1_800_000)
-const HEADLESS_TIMEOUT_MS = Number(process.env['FORGELOOP_REAL_MODEL_SUBMIT_TIMEOUT_MS'] ?? 600_000)
 /** blocked 的宽限期：默认可自动重排，持续阻塞超过该时长才判失败。 */
 const BLOCKED_GRACE_MS = Number(process.env['FORGELOOP_REAL_MODEL_BLOCKED_GRACE_MS'] ?? 240_000)
 /** 需求阶段允许分析失败后被协调器自动重排的观察窗口。 */
@@ -98,19 +105,6 @@ const REQUIREMENT =
         '验证异常分支时，请用自建的临时目录复制该测试命令的行为，不要读取本仓库当前状态。',
       ].join('\n')
 
-function submitPrompt(): string {
-  if (SCOPE !== 'requirement') {
-    return `只调用一次工具 forgeloop_submit_requirement 提交下面的需求原文；不要修改任何文件，也不要调用其他工具。\n\n${REQUIREMENT}`
-  }
-  return [
-    '先调用一次工具 forgeloop_submit_requirement 提交下面的需求原文。',
-    '提交成功后，立即调用 bash 工具执行命令 sleep 480，并把该次调用的 timeoutMs 设为 600000，等待命令自然结束。',
-    '这条命令只用于保持宿主进程存活，让系统完成自动分析。除这两个工具外不要调用其他工具，也不要修改任何文件。',
-    '',
-    REQUIREMENT,
-  ].join('\n')
-}
-
 interface RequirementRow {
   readonly req_id: string
   readonly status: string
@@ -144,17 +138,6 @@ function dshSync(args: string[], env: NodeJS.ProcessEnv): void {
 /** 给一次启动拼上 profile 与可选的覆盖层；`--patch` 放在 `--profile` 之后、app 参数之前。 */
 function launchArgs(profile: string, appArgs: string[]): string[] {
   return ['--profile', profile, ...patchArgs(), ...appArgs]
-}
-
-function headlessLaunchArgs(appArgs: string[]): string[] {
-  return [
-    '--profile',
-    HEADLESS_PROFILE,
-    ...patchArgs(),
-    '--patch',
-    join(ROOT, 'scripts/docker/verification/headless-presets.yml'),
-    ...appArgs,
-  ]
 }
 
 function patchArgs(): string[] {
@@ -1004,24 +987,6 @@ async function deployCommitted(input: {
   }
 }
 
-async function waitForHostOwner(
-  ownerFile: string,
-  pid: number | undefined,
-  timeoutMs: number,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    try {
-      const owner = parseJsonRecord(readFileSync(ownerFile, 'utf8'), '宿主锁')
-      if (owner['pid'] === pid) return
-    } catch {
-      // 锁文件尚未写入或仍是旧宿主；继续等待。
-    }
-    await sleep(200)
-  }
-  throw new Error(`等待 web 宿主取得单消费者锁超时：${ownerFile}`)
-}
-
 interface RunSite {
   readonly workspace: string
   readonly home: string
@@ -1082,51 +1047,74 @@ function installProfiles(env: NodeJS.ProcessEnv): void {
   dshSync(['plugin', '--profile', HEADLESS_PROFILE, 'add', '--offline', pluginDir], env)
 }
 
-async function prepareWebHost(child: ReturnType<typeof spawn>): Promise<void> {
-  captureHostLog(child, join(ROOT, 'reports', 'real-model-web.log'))
-  await waitForToken(child, 90_000)
+interface WebProbe {
+  readonly base: string
+  readonly headers: Record<string, string>
 }
 
-async function startResidentHost(
-  env: NodeJS.ProcessEnv,
-  recordsRoot: string,
-): Promise<ReturnType<typeof spawn>> {
-  const resident = spawn(
-    ...dshCommand(
-      headlessLaunchArgs([
-        '--json',
-        '只做一件事：调用 shell 工具执行 sleep 3600 并等待它结束；命令结束前不要结束回合，也不要调用任何 forgeloop 工具。',
-      ]),
-    ),
-    { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] },
+function webProbe(tokenUrl: string, home: string): WebProbe {
+  const base = new URL(tokenUrl).origin
+  const minted = recordOf(
+    mintSessionCookie({
+      baseUrl: base,
+      secret: readBrowserSecret(join(home, '.credentials.yaml')),
+      days: 1,
+    }),
+    'cookie',
   )
-  captureHostLog(resident, join(ROOT, 'reports', 'real-model-resident.log'))
-  await waitForHostOwner(
-    join(recordsRoot, 'projects', PROJECT, 'host.lock', 'owner.json'),
-    resident.pid,
-    120_000,
-  )
-  return resident
-}
-
-function submitRequirement(env: NodeJS.ProcessEnv): string {
-  const [submitCommand, submitArgs] = dshCommand(headlessLaunchArgs(['--json', submitPrompt()]))
-  const submitted = spawnSync(submitCommand, submitArgs, {
-    cwd: ROOT,
-    env,
-    encoding: 'utf8',
-    timeout: HEADLESS_TIMEOUT_MS,
-    maxBuffer: 32 * 1024 * 1024,
-  })
-  mkdirSync(join(ROOT, 'reports'), { recursive: true })
-  writeFileSync(
-    join(ROOT, 'reports', 'real-model-headless.log'),
-    `${submitted.stdout}${submitted.stderr}`,
-  )
-  if (submitted.status !== 0) {
-    throw new Error(`真实模型提交需求失败：${submitted.stderr || submitted.stdout}`)
+  return {
+    base,
+    headers: {
+      cookie: `${String(minted['cookieName'])}=${String(minted['cookieValue'])}`,
+      origin: base,
+      'content-type': 'application/json',
+    },
   }
-  return submitted.stdout || submitted.stderr
+}
+
+async function webRpc(probe: WebProbe, endpoint: string, args: Record<string, unknown>): Promise<unknown> {
+  const rpcId = randomUUID()
+  const response = await fetch(`${probe.base}/api/${endpoint}`, {
+    method: 'POST',
+    headers: probe.headers,
+    body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args } }),
+  })
+  const body = parseJsonRecord(await response.text(), 'RPC 响应')
+  const result = recordOf(requireValue(body['result']), 'RPC result')
+  if (response.status !== 200 || result['ok'] !== true) {
+    const error = recordOf(requireValue(result['error']), 'RPC error')
+    throw new Error(`RPC ${endpoint} 失败：HTTP ${response.status} ${String(error['code'])} ${String(error['message'])}`.trim())
+  }
+  return result['value']
+}
+
+async function submitViaWeb(probe: WebProbe, projectPath: string): Promise<string> {
+  const workspace = recordOf(
+    requireValue(await webRpc(probe, 'workspace/create', { request: { path: projectPath } })),
+    'workspace',
+  )
+  const workspaceId = String(recordOf(requireValue(workspace['workspace']), 'workspace 值')['workspaceId'])
+  const created = recordOf(
+    requireValue(
+      await webRpc(probe, 'session/create', { request: { workspaceId, agentPreset: 'forgeloop' } }),
+    ),
+    'session',
+  )
+  const sessionId = String(created['sessionId'])
+  await webRpc(probe, 'session/prompt', {
+    request: {
+      requestId: randomUUID(),
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: REQUIREMENT }],
+    },
+  })
+  return sessionId
+}
+
+async function prepareWebHost(child: ReturnType<typeof spawn>): Promise<string> {
+  captureHostLog(child, join(ROOT, 'reports', 'real-model-web.log'))
+  return await waitForToken(child, 90_000)
 }
 
 async function waitForSubmittedRequirement(dbPath: string, output: string): Promise<void> {
@@ -1285,7 +1273,6 @@ async function main(): Promise<void> {
   let residentHost: ReturnType<typeof spawn> | undefined
   try {
     installProfiles(env)
-    residentHost = await startResidentHost(env, recordsRoot)
     const port = await freePort()
     const [webCommand, webArgs] = dshCommand(
       launchArgs(WEB_PROFILE, ['--port', String(port), '--no-open']),
@@ -1295,10 +1282,11 @@ async function main(): Promise<void> {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    await prepareWebHost(child)
+    const tokenUrl = await prepareWebHost(child)
+    const probe = webProbe(tokenUrl, home)
     const startedAt = new Date().toISOString()
-    const submittedOutput = submitRequirement(env)
-    await waitForSubmittedRequirement(dbPath, submittedOutput)
+    await submitViaWeb(probe, projectDir)
+    await waitForSubmittedRequirement(dbPath, '')
     if (SCOPE === 'requirement') {
       await runRequirementScope(dbPath, startedAt)
       return
