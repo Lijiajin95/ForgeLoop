@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { sessionsDir } from '../config.js'
 import type { AnalysisDraft, Requirement, RequirementAnalysis } from '../domain/requirement.js'
+import { nextAttemptNumber } from '../domain/analysis-attempt.js'
 import { parseAnalysisDraft, statusForAnalysis } from '../domain/requirement.js'
 import type { TaskPlan } from '../domain/task-plan.js'
 import { parseTaskPlanDraft } from '../domain/task-plan.js'
@@ -137,6 +138,7 @@ export interface ExecuteAnalysisResult {
 
 export class ExecutionPlan {
   private readonly inflight = new Map<string, Promise<ExecuteAnalysisResult>>()
+  private readonly reservedAttempts = new Map<string, number>()
 
   constructor(private readonly deps: ExecutionPlanDeps) {}
 
@@ -186,6 +188,12 @@ export class ExecutionPlan {
     }
   }
 
+  private persistedAttemptMax(reqId: string, requirementVersion: number): number {
+    return this.deps.repo
+      .analysisAttempts(reqId, requirementVersion)
+      .reduce((max, attempt) => Math.max(max, attempt.attempt), 0)
+  }
+
   private async callAnalysis(input: {
     reqId: string
     requirement: Requirement
@@ -196,7 +204,11 @@ export class ExecutionPlan {
     correction: AnalysisCorrection | null
   }): Promise<{ recorded: RecordedAnalysis; result: Awaited<ReturnType<AgentRunner['run']>> }> {
     const { reqId, requirement, version, signal, mode, library } = input
-    const attempt = this.deps.repo.analysisAttempts(reqId, version).length + 1
+    const attempt = nextAttemptNumber(
+      this.persistedAttemptMax(reqId, version),
+      this.reservedAttempts.get(`${reqId}:${version}`) ?? 0,
+    )
+    this.reservedAttempts.set(`${reqId}:${version}`, attempt)
     // 不带版本号会让 v2/a1 覆盖 v1/a1 的历史证据。
     const transcript = join(
       sessionsDir(this.deps.config),
