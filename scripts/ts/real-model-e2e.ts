@@ -1091,9 +1091,13 @@ async function startResidentHost(
   env: NodeJS.ProcessEnv,
   recordsRoot: string,
 ): Promise<ReturnType<typeof spawn>> {
-  const port = await freePort()
   const resident = spawn(
-    ...dshCommand(launchArgs(WEB_PROFILE, ['--port', String(port), '--no-open'])),
+    ...dshCommand(
+      headlessLaunchArgs([
+        '--json',
+        '只做一件事：调用 shell 工具执行 sleep 3600 并等待它结束；命令结束前不要结束回合，也不要调用任何 forgeloop 工具。',
+      ]),
+    ),
     { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   captureHostLog(resident, join(ROOT, 'reports', 'real-model-resident.log'))
