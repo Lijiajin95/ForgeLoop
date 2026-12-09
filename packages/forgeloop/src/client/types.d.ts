@@ -1185,10 +1185,6 @@ interface Reader {
     body?: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>>
-  planApprove(
-    body?: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<Record<string, unknown>>
   projectMigrationPlan(
     body?: Record<string, unknown>,
     signal?: AbortSignal,
