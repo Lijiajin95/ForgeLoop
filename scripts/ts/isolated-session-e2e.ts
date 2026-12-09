@@ -515,8 +515,13 @@ function assertSessionEvents(events: readonly RecordedEvent[], check: Checker): 
   return reqId
 }
 
-function expectedStatus(): string {
-  return FAILURE ? 'analysis_failed' : 'specified'
+function acceptableStatuses(): readonly string[] {
+  // 真实模型对隔离需求提出澄清是合法结果：分析成功但需求停在 awaiting_clarification。
+  return FAILURE ? ['analysis_failed'] : ['specified', 'awaiting_clarification']
+}
+
+function expectedStatusLabel(): string {
+  return acceptableStatuses().join(' 或 ')
 }
 
 function requirementRowOf(row: Record<string, unknown>): RequirementRow {
@@ -558,8 +563,11 @@ function assertRequirement(
     row?.reqId === session.reqId,
     `DB=${row?.reqId ?? '无'} 事件=${session.reqId}`,
   )
-  const expected = expectedStatus()
-  check(`需求状态为 ${expected}`, row?.status === expected, `实际 ${row?.status}`)
+  check(
+    `需求状态为 ${expectedStatusLabel()}`,
+    acceptableStatuses().includes(row?.status ?? ''),
+    `实际 ${row?.status}`,
+  )
   if (FAILURE) {
     check(
       '失败原因写入需求',
@@ -590,7 +598,7 @@ async function assertBoard(probe: Probe, session: SessionInfo, check: Checker): 
   check('看板返回同一需求', view?.['reqId'] === session.reqId, `看板 ${textOf(view?.['reqId'])}`)
   check(
     '看板状态与记录一致',
-    view?.['status'] === expectedStatus(),
+    acceptableStatuses().includes(textOf(view?.['status'])),
     `看板 ${textOf(view?.['status'])}`,
   )
   if (FAILURE) {
