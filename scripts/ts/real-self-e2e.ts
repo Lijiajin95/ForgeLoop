@@ -65,6 +65,15 @@ const BLOCKED_GRACE_MS = Number(process.env['FORGELOOP_REAL_SELF_BLOCKED_GRACE_M
 const TURN_TIMEOUT_SECONDS = Number(process.env['FORGELOOP_REAL_SELF_TURN_TIMEOUT_SECONDS'] ?? 2400)
 const MAX_TASK_ATTEMPTS = Number(process.env['FORGELOOP_REAL_SELF_MAX_TASK_ATTEMPTS'] ?? 3)
 const MAX_FAILURE_ROUNDS = Number(process.env['FORGELOOP_REAL_SELF_MAX_FAILURE_ROUNDS'] ?? 5)
+/** 子 Agent 继承的模型路由；未配置时分析会以「没有可用的模型选择」失败。 */
+const AGENT_PROVIDER =
+  process.env['FORGELOOP_REAL_SELF_AGENT_PROVIDER']?.trim() ??
+  process.env['FORGELOOP_REAL_MODEL_AGENT_PROVIDER']?.trim() ??
+  ''
+const AGENT_MODEL =
+  process.env['FORGELOOP_REAL_SELF_AGENT_MODEL']?.trim() ??
+  process.env['FORGELOOP_REAL_MODEL_AGENT_MODEL']?.trim() ??
+  ''
 
 const PROJECT = 'm1-self'
 const COORDINATOR_PROFILE = 'm1-self-coordinator'
@@ -625,8 +634,8 @@ function writeCoordinatorConfig(paths: Paths): void {
     owner: OWNER,
     autoAdvance: true,
     agent: {
-      provider: '',
-      model: '',
+      provider: AGENT_PROVIDER,
+      model: AGENT_MODEL,
       timeoutSeconds: TURN_TIMEOUT_SECONDS,
       maxTurnSeconds: TURN_TIMEOUT_SECONDS,
       idleTimeoutSeconds: 600,
