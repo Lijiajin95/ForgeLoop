@@ -2,27 +2,19 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**Multi-agent software development and operations, built on [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness).**
+**An architecture governance plugin for AI-assisted development, built on DeepSeek Harness (DSH).**
 
-ForgeLoop aims to help people who need software but do not work in software engineering turn business goals into running applications. Customers define the goals and authorization boundaries; agents handle routine engineering and bring exceptions back for a human decision. Requirements, changes, verification results, and delivery evidence remain traceable throughout the process.
+ForgeLoop asks how teams can detect and control architectural erosion as AI agents deliver successive rounds of requirements, while allowing the architecture to evolve for documented business reasons. ForgeLoop itself is the first system under governance, and the experiments build on its existing native TypeScript plugin. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
-> **Early development.** ForgeLoop has a native TypeScript plugin foundation. The complete autonomous development, deployment, and operations workflow is still being built and validated. Product goals are not claims of completed capability.
+> **Early development.** The repository already has deterministic architecture checks and dependency metrics. Cross-version erosion detection, a governance feedback loop, and a controlled experiment across successive changes are goals for this phase.
 
-## What ForgeLoop is building
+## Goals for this phase
 
-- **A path from requirements to running software.** Coordinate analysis, technical planning, implementation, independent verification, release, and checks in the running environment.
-- **Clear customer decisions.** Escalate conflicting goals, changes to authorization boundaries, major architecture changes, and other defined exceptions with evidence and understandable options.
-- **Delivery you can inspect.** Connect each requirement to its tasks, candidate changes, test results, review findings, and release artifacts.
-- **Continuous improvement.** Turn authorized operational feedback into recovery work and follow-up development requirements.
+1. **Establish a comparable architecture baseline.** Start with the existing layer, dependency direction, and cycle constraints. Bind the dependency graph and check results to code and rule revisions to identify new, resolved, and persistent violations in each round.
+2. **Apply governance to a real change.** Give the DSH agent the relevant rules before implementation. Run deterministic checks on the candidate, block violations, and give the agent the relevant dependency and rule evidence to repair them. Independently rerun the architecture checks and functional tests on the repaired candidate. The project owner decides changes to rules or baselines and records the rationale, impact, and verification results.
+3. **Measure the effect across successive changes.** All three groups run the same functional tests. The second group adds a static architecture gate, and the third also receives ForgeLoop's upfront constraints and repair feedback. Start each group at the same commit in an isolated copy. Hold the DSH and model versions, requirement sequence, and execution budget constant. Repeat the experiment and use the same independent checks to assess every group's candidates each round.
 
-The intended workflow is:
-
-```text
-Requirements → Analysis & planning → Implementation → Independent verification
-             → Business acceptance → Deployment → Checks in the running environment
-```
-
-The first use case is ForgeLoop itself: build a usable seed, use it for real improvements, and measure how much external help each iteration requires. Development and operations are assessed separately; the long-term target is less than 10% human intervention in each, not a result already achieved.
+This phase calls for a real improvement to ForgeLoop and a reproducible experiment report. Evidence should cover a compliant change, a violation that is blocked and repaired, and an owner-approved change to the architecture. Track functional pass rates, new and remaining violations, how many rounds violations persist, repair success rates, elapsed time, token use, and human interventions. Use the results to test whether governance reduces erosion while sustaining functional delivery. Autonomous development, delivery, and operations remain the long-term vision.
 
 ## Built for DeepSeek Harness
 
@@ -39,20 +31,15 @@ The active implementation lives in [`packages/forgeloop`](packages/forgeloop). I
 
 The target design defines five identities: **Product Agent**, **Orchestrator Agent**, **Development Agent**, **Verification Agent**, and **Operations Agent**. The implementation now dispatches every role as a native DSH subagent under the task-source parent session (the business session, or a persisted root session for work with no originating session). The Orchestrator Agent only routes work: it reads a new requirement plus the existing development subagents and picks the child session to run it in (creating one when none fits). Each development subagent keeps a fixed workspace, is never deleted on its own, and leaves a summary tied to its parent/child session ids when a round ends; a requirement that targets a busy subagent waits for it instead of running in parallel. The Verification Agent runs independent verification and business review in one continuous child identity. These are in-process Agent sessions with runtime checks, not OS-level role isolation. See the library entries `architecture.layers` and `product.goals` for the distinction.
 
-A first-version **Operations Agent** is also in place: registered resource checks, a periodic active monitor that samples host CPU, memory and load, process aggregates, HTTP latency, log tails, alert files and the last result of every check, a small catalog of recovery actions, a tool-free review and diagnosis session, recovery actions executed only with catalog or owner authorization and re-checked afterwards, one best-effort webhook alert per new event, and linked fix requirements when a diagnosis calls for permanent repair. Actions run in the host account with no OS isolation, nothing is collected until `ops.monitor` is enabled, and online incidents have not been exercised yet — see the [operations design](docs/development/ops-agent.md).
+A first-version **Operations Agent** is also in place: registered resource checks, a periodic active monitor that samples host CPU, memory and load, process aggregates, HTTP latency, log tails, alert files and the last result of every check, a small catalog of recovery actions, a tool-free review and diagnosis session, recovery actions executed only with catalog or owner authorization and re-checked afterwards, one best-effort webhook alert per new event, and linked fix requirements when a diagnosis calls for permanent repair. Actions run in the host account with no OS isolation, nothing is collected until `ops.monitor` is enabled, and online incidents have not been exercised yet. See the library entry `ops.ops-agent`.
 
-## Current foundation and priorities
+## Current implementation
 
 The repository includes versioned requirements and task plans, development workspaces scoped to reusable native dev subagents, orchestrator subagent routing, candidate diffs, independent verification and business review, formal test execution, durable requests, and evidence records; pre-implementation review, independent diff review, and approval/acceptance are kept only for historical compatibility. DSH tools and a web board expose project information.
 
 Some workflow operations remain internal, and availability depends on the revision being used. A successful tool call, test run, or package installation does not by itself prove complete delivery. The `forgeloop_system_state` tool reads the current status snapshot: implementation, actual validation, and known gaps.
 
-Current priorities are:
-
-1. **A usable DSH workbench:** unified navigation, requirement and task details, execution activity, errors, and evidence for everyday use and debugging.
-2. **Controlled execution:** role permissions, reliable stopping and recovery, and consistent authorization and failure accounting at action boundaries.
-3. **A verified delivery loop:** carry the same candidate through verification, controlled deployment, and checks of the running version.
-4. **Real self-improvement:** record outcomes, failures, external intervention, and operational recovery before assessing autonomy.
+`make contracts` checks constraints including layers, dependency direction, and cycles. `node scripts/ts/contracts.ts --metrics` emits the module dependency graph and dependency metrics after the checks pass. This output can serve as input for the architecture baseline. [Architecture contract](contracts/architecture.json) · [Check script](scripts/ts/contracts.ts)
 
 ## Development
 
