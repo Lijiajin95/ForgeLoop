@@ -298,7 +298,7 @@ function verdictOf(row: Record<string, unknown>): string | null {
  */
 function toolSubmittedSource(source: string): boolean {
   return (
-    source === 'dsh-tool:submit_requirement' || /^dsh-session:session-[\w-]+:tool$/u.test(source)
+    source === 'dsh-tool:submit_requirement' || /^dsh-session:session-[\w-]+:[^:\s]+$/u.test(source)
   )
 }
 
