@@ -16,6 +16,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -31,6 +32,7 @@ import { ForgeLoopRuntime } from '../../packages/forgeloop/lib/runtime/service.j
 import { resolveConfig } from '../../packages/forgeloop/lib/config.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import { verificationEvidenceFiles } from './verification-evidence.ts'
 import { mintSessionCookie, readBrowserSecret } from './web-credential.ts'
 import {
   credentialsSourcePath,
@@ -1299,6 +1301,7 @@ async function cleanupRun(input: {
 }): Promise<void> {
   if (input.residentHost !== undefined) await stopChild(input.residentHost)
   if (input.webChild !== undefined) await stopChild(input.webChild)
+  exportVerificationEvidence(input.site.recordsRoot)
   if (process.env['FORGELOOP_REAL_MODEL_KEEP'] === '1') {
     console.log(
       `[real-model-e2e] 保留现场：DSH_HOME=${input.site.home}；项目=${input.site.projectDir}；记录=${input.site.dbPath}`,
@@ -1312,6 +1315,22 @@ async function cleanupRun(input: {
     writeFileSync(join(reports, 'real-model-host-lock.json'), readFileSync(lockFile))
   }
   rmSync(input.site.workspace, { recursive: true, force: true })
+}
+
+function exportVerificationEvidence(recordsRoot: string): void {
+  const source = join(recordsRoot, 'projects', PROJECT, 'verifications')
+  const target = join(ROOT, 'reports', 'real-model-verifications')
+  try {
+    for (const relative of verificationEvidenceFiles(source)) {
+      const destination = join(target, relative)
+      mkdirSync(dirname(destination), { recursive: true })
+      copyFileSync(join(source, relative), destination)
+    }
+  } catch (error) {
+    process.stderr.write(
+      `[real-model-e2e] 验证轨迹导出失败（${source} → ${target}）：${error instanceof Error ? error.message : String(error)}\n`,
+    )
+  }
 }
 
 async function main(): Promise<void> {
