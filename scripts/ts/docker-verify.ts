@@ -326,6 +326,11 @@ function stageVerificationInputs(request: VerificationInputsRequest): void {
     mountTargets.push('--mount', fileMount(patch, '/tmp/verification-model.patch.yml'))
     env['FORGELOOP_REAL_MODEL_PATCH'] = '/tmp/verification-model.patch.yml'
   }
+  const credentials = join(homedir(), '.dsh', '.credentials.yaml')
+  if (existsSync(credentials)) {
+    mountTargets.push('--mount', fileMount(realpathSync(credentials), '/home/node/.dsh/.credentials.yaml'))
+    env['FORGELOOP_VERIFICATION_CREDENTIALS'] = '/home/node/.dsh/.credentials.yaml'
+  }
 }
 
 interface VerificationEvidenceRequest {
