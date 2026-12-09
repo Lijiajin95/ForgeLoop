@@ -17,6 +17,7 @@ RUN chown node:node /opt/forgeloop
 COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY --chown=node:node packages/forgeloop/package.json ./packages/forgeloop/
 USER node
+RUN mkdir -p /home/node/.dsh
 RUN if [ -n "$NPM_REGISTRY" ]; then pnpm config set --global registry "$NPM_REGISTRY"; fi \
     && pnpm install --frozen-lockfile
 
