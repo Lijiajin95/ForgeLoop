@@ -656,6 +656,11 @@ class NativeSubagentSession implements AgentSession {
     this.sessionId = options.childId
   }
 
+  private refuseUnmarkedResume(existing: boolean, missingMarker: boolean): boolean {
+    if (this.options.mode !== 'reconcile' || !existing || !missingMarker) return false
+    return this.options.runner['lineage']?.sessionLink(this.sessionId) !== null
+  }
+
   private toolLimitOf(): number {
     const limit = this.options.runner['toolLimit']
     return typeof limit === 'number' ? limit : -1
@@ -690,6 +695,17 @@ class NativeSubagentSession implements AgentSession {
         )
       }
       const prior = existing ? await this.readMarker(this.sessionId, marker) : undefined
+      if (this.refuseUnmarkedResume(existing, prior === undefined)) {
+        const refused = this.resultFromEvents({
+          events: [],
+          started,
+          turn,
+          status: 'error',
+          reason: `子会话 ${this.sessionId} 已存在但没有本次派发记录；保留现场等待核对，不重复派发`,
+        })
+        this.markPending(refused)
+        return refused
+      }
       if (existing && prior !== undefined) {
         if (prior.completed) {
           const result = this.resultFromEvents({
