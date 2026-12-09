@@ -26,6 +26,19 @@
 | `packages/forgeloop/README.md` | npm 包说明页（`files` 字段要求）                   |
 | `docs/README.md`               | 本文件：寻址指针                                   |
 
+## 仓库内仍保留的验收脚本
+
+容器验收目标由 `make <target>` 调起，清单见 `make help`。正式凭据库只被读取：容器只读挂载，
+隔离会话复制副本。`FORGELOOP_VERIFICATION_CREDENTIALS` 指定凭据文件路径，未设置时按
+`DSH_HOME` 或 `~/.dsh/.credentials.yaml` 推导。
+
+| 文件                                                                                                          | 用途                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| [`scripts/ts/verification-credentials.ts`](../scripts/ts/verification-credentials.ts)                         | `credentialsFor` 只返回调用方点名的键，容器验收据此从正式凭据库取模型 patch 的 `apiKeyEnv` 值           |
+| [`scripts/ts/docker-verify.ts`](../scripts/ts/docker-verify.ts)                                               | 只读挂载正式 `.credentials.yaml` 到容器 `/home/node/.dsh/`，并设置 `FORGELOOP_VERIFICATION_CREDENTIALS` |
+| [`scripts/ts/isolated-session-e2e.ts`](../scripts/ts/isolated-session-e2e.ts)                                 | 隔离会话把正式凭据播种进临时 `DSH_HOME`，成功路径不再要求导出环境密钥                                   |
+| [`packages/forgeloop/src/runtime/credentials-seed.ts`](../packages/forgeloop/src/runtime/credentials-seed.ts) | 播种与来源解析；隔离 home 已有副本时不覆盖                                                              |
+
 ## 迁移状态
 
 正文迁入系统的进度与阻塞项以系统记录为准，不在本文件固化：
