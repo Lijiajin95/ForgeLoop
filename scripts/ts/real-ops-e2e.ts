@@ -40,6 +40,7 @@ const PYTHON =
       : 'python3'
 
 import { requireVerificationContainer } from './verification-container.ts'
+import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { parseJsonRecord, recordOf, requireValue, stringFieldOf } from './support/runtime.ts'
 
 requireVerificationContainer()
@@ -188,6 +189,7 @@ function makeLayout(root: string): Layout {
   const dshHome = join(root, 'dsh-home')
   const opsDir = join(root, 'ops')
   for (const dir of [project, recordsRoot, dshHome, opsDir]) mkdirSync(dir, { recursive: true })
+  seedCredentialsInto({ home: dshHome })
   const targetDir = join(root, 'target')
   const toolDir = join(recordsRoot, 'projects', PROJECT, 'deployments', 'tools')
   mkdirSync(toolDir, { recursive: true })
