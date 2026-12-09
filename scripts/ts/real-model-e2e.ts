@@ -1290,8 +1290,8 @@ async function main(): Promise<void> {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    await prepareWebHost(child)
     residentHost = await startResidentHost(env, recordsRoot)
+    await prepareWebHost(child)
     const startedAt = new Date().toISOString()
     const submittedOutput = submitRequirement(env)
     await waitForSubmittedRequirement(dbPath, submittedOutput)
