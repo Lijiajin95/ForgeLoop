@@ -32,10 +32,10 @@ describe('analysis attempt numbering', () => {
     expect(rows[1]?.detail).toBe('重试却复用了同一序号')
   })
 
-  it('调用方给出更大的序号时按原值记录', () => {
+  it('序号不冲突时按调用方给出的值记录，包括乱序写入', () => {
     const repo = new Repository(Database.open(':memory:'))
-    repo.recordAnalysisAttempt(attemptOf({ attempt: 1 }))
     repo.recordAnalysisAttempt(attemptOf({ attempt: 5 }))
+    repo.recordAnalysisAttempt(attemptOf({ attempt: 1 }))
 
     expect(repo.analysisAttempts('req-attempt', 1).map((row) => row.attempt)).toEqual([1, 5])
   })
