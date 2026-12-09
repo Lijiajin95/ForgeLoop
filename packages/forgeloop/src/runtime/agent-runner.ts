@@ -622,6 +622,34 @@ function dispatchMarker(childId: string, prompt: string): string {
   return `<!-- forgeloop-dispatch:${sha256OfText(`${childId}\u0000${prompt}`).slice(0, 24)} -->`
 }
 
+const DISPATCH_MARKER_PREFIX = '<!-- forgeloop-dispatch:'
+
+function dispatchHashes(text: string): string[] {
+  const hashes: string[] = []
+  let index = text.indexOf(DISPATCH_MARKER_PREFIX)
+  while (index >= 0) {
+    const start = index + DISPATCH_MARKER_PREFIX.length
+    hashes.push(text.slice(start, start + 24))
+    index = text.indexOf(DISPATCH_MARKER_PREFIX, start)
+  }
+  return hashes
+}
+
+function dispatchOnlyEvents(events: readonly AnyRecord[], marker: string): readonly AnyRecord[] {
+  const ours = dispatchHashes(marker)
+  const dispatch: AnyRecord[] = []
+  for (const event of events) {
+    if (
+      dispatch.length > 0 &&
+      dispatchHashes(JSON.stringify(event)).some((hash) => !ours.includes(hash))
+    )
+      break
+    dispatch.push(event)
+    if (event['type'] === 'turn/end') break
+  }
+  return dispatch
+}
+
 function withMarker(prompt: string, marker: string): string {
   return `${marker}\n${prompt}`
 }
@@ -796,9 +824,8 @@ class NativeSubagentSession implements AgentSession {
     const events = await readChildEvents(this.options.runner['ctx'], childId)
     const markerIndex = events.findIndex((event) => JSON.stringify(event).includes(marker))
     if (markerIndex < 0) return undefined
-    const after = events.slice(markerIndex)
-    const turn = turnEndOf(after)
-    return { completed: turn.kind === 'completed', events: after }
+    const after = dispatchOnlyEvents(events.slice(markerIndex), marker)
+    return { completed: turnEndOf(after).kind === 'completed', events: after }
   }
 
   private resultFromEvents(input: {
