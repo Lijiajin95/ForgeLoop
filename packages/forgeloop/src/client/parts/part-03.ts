@@ -505,8 +505,6 @@ export const workbenchEn = {
   'wb.failureRounds': 'Failure rounds',
   'wb.versionHistory': 'Version history',
   'wb.approval': 'Approval',
-  'wb.approvePlan': 'Approve task package',
-  'wb.approveDone': 'Approval recorded',
   'wb.planReview': 'Pre-implementation review',
   'wb.verification': 'Independent verification',
   'wb.approved': 'Approval valid',
@@ -1612,8 +1610,6 @@ export function createReader(t: Translator, sessionId: string | undefined): Read
         isRecord,
         'library-rebuild-confirm',
       ),
-    planApprove: async (body, signal) =>
-      parse(await read('plan-approve', body, signal), isRecord, 'plan-approve'),
     projectMigrationPlan: async (body, signal) =>
       parse(
         await read('project-migration-plan', body, signal),
