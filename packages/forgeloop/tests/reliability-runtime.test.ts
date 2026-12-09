@@ -113,7 +113,7 @@ function snapshot(overrides: Record<string, unknown> = {}) {
         id: 'typecheck',
         label: '类型检查',
         status: 'pass',
-        command: 'make typecheck',
+        command: 'just typecheck',
         measured: 0,
         unit: 'errors',
         threshold: 0,

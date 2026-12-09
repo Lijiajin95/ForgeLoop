@@ -80,7 +80,10 @@
     "legacy",
     "src/forgeloop",
     "frontend",
-    "scripts/install_local_service.sh"
+    "scripts/install_local_service.sh",
+    "Makefile",
+    "make.cmd",
+    "scripts/ts/make-windows.ts"
   ],
   "session_surface": {
     "preset_id": "forgeloop",

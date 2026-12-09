@@ -5,7 +5,7 @@
  * 由真实模型通过 forgeloop_submit_requirement 提交需求 →
  * 轮询权威 SQLite，直到需求完成准入、研发、独立验证与受控提交。
  *
- * 默认跳过；`make real-model-e2e` 或 `FORGELOOP_REAL_MODEL=1` 才运行。
+ * 默认跳过；`just real-model-e2e` 或 `FORGELOOP_REAL_MODEL=1` 才运行。
  * 设置 FORGELOOP_REAL_MODEL_DEPLOY=1 时，提交后继续构建候选、所有者验收并调用登记部署工具
  * 部署到隔离目标 profile；默认只验证到受控提交。
  * 派生 profile 默认沿用官方模板的模型；把 `FORGELOOP_REAL_MODEL_PATCH` 指向一个
@@ -1240,7 +1240,7 @@ async function cleanupRun(input: {
 async function main(): Promise<void> {
   if (process.env['FORGELOOP_REAL_MODEL'] !== '1') {
     console.log(
-      '[real-model-e2e] 跳过：设置 FORGELOOP_REAL_MODEL=1 或运行 make real-model-e2e（会调用真实模型并产生费用）',
+      '[real-model-e2e] 跳过：设置 FORGELOOP_REAL_MODEL=1 或运行 just real-model-e2e（会调用真实模型并产生费用）',
     )
     return
   }

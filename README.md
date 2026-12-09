@@ -39,24 +39,25 @@ The repository includes versioned requirements and task plans, development works
 
 Some workflow operations remain internal, and availability depends on the revision being used. A successful tool call, test run, or package installation does not by itself prove complete delivery. The `forgeloop_system_state` tool reads the current status snapshot: implementation, actual validation, and known gaps.
 
-`make contracts` checks constraints including layers, dependency direction, and cycles. `node scripts/ts/contracts.ts --metrics` emits the module dependency graph and dependency metrics after the checks pass. This output can serve as input for the architecture baseline. [Architecture contract](contracts/architecture.json) · [Check script](scripts/ts/contracts.ts)
+`just contracts` checks constraints including layers, dependency direction, and cycles. `node scripts/ts/contracts.ts --metrics` emits the module dependency graph and dependency metrics after the checks pass. This output can serve as input for the architecture baseline. [Architecture contract](contracts/architecture.json) · [Check script](scripts/ts/contracts.ts)
 
 ## Development
 
-Use Node 26 and the pnpm version declared in the [workspace manifest](package.json).
+Install [`just`](https://github.com/casey/just) (`brew install just`) and use Node 26 and the pnpm version
+declared in the [workspace manifest](package.json).
 macOS is the daily development environment. GitHub Actions runs full checks, native compatibility tests, and isolated Docker scenarios.
 
 ```sh
 git clone https://github.com/Lijiajin95/ForgeLoop.git
 cd ForgeLoop
-make setup
-make check-fast
-make format
+just setup
+just check-fast
+just format
 ```
 
 See the [development and CI commands](CONTRIBUTING.md#日常研发) for targeted tests, the local commit gate, and cloud verification.
 
-For installation, model configuration, and profile selection, follow the library entry `ops.deployment` and the [plugin guide](packages/forgeloop/README.md). `make verify-plugin` runs a real host/model smoke test, and `make verify-e2e` runs the full real-model, real-tool delivery path from a candidate tarball; both require model authentication and are described in the deployment guide.
+For installation, model configuration, and profile selection, follow the library entry `ops.deployment` and the [plugin guide](packages/forgeloop/README.md). `just verify-plugin` runs a real host/model smoke test, and `just verify-e2e` runs the full real-model, real-tool delivery path from a candidate tarball; both require model authentication and are described in the deployment guide.
 
 ## Documentation
 

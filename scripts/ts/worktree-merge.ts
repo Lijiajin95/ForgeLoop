@@ -4,7 +4,7 @@
  * 2) 分支必须在 worktree 中（若有）保持干净；
  * 3) 合并后移除 worktree，删除已合并分支。
  *
- * 用法：make worktree-merge BRANCH=fix/xxx
+ * 用法：just worktree-merge fix/xxx
  */
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
@@ -58,7 +58,7 @@ function worktrees(): WorktreeEntry[] {
 }
 
 const branch = process.argv[2]?.trim() ?? ''
-if (!branch) fail('用法：make worktree-merge BRANCH=<branch>')
+if (!branch) fail('用法：just worktree-merge <branch>')
 if (branch === 'main') fail('不能合并 main 自身')
 
 if (git(['rev-parse', '--abbrev-ref', 'HEAD']) !== 'main') fail('必须在 main 工作树中执行')

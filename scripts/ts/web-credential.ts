@@ -169,7 +169,7 @@ export function readSession(path: string): WebSession {
   if (!isWebSession(parsed)) throw new Error(`会话文件格式不正确：${path}`)
   if (parsed.expiresAt <= Date.now()) {
     throw new Error(
-      `浏览器凭据已于 ${new Date(parsed.expiresAt).toISOString()} 过期，请重新运行 make web-auth`,
+      `浏览器凭据已于 ${new Date(parsed.expiresAt).toISOString()} 过期，请重新运行 just web-auth`,
     )
   }
   return parsed
@@ -219,7 +219,7 @@ export async function checkWebSession(
   })
   if (index.status !== 200) {
     throw new Error(
-      `首页返回 HTTP ${index.status}。Cookie 可能已过期或 DSH_HOME/authority 不匹配；重新运行 make web-auth`,
+      `首页返回 HTTP ${index.status}。Cookie 可能已过期或 DSH_HOME/authority 不匹配；重新运行 just web-auth`,
     )
   }
   const response = await fetch(new URL('/api/forgeloop/board', session.baseUrl), {

@@ -1,6 +1,6 @@
 /**
- * 跨平台仓库检查：与 make check 的步骤保持一致，供 commitCheckCommand 在 Linux/Windows 使用。
- * 不依赖 GNU make；pnpm 与 node 通过 scripts/ts/platform.ts 启动。
+ * 跨平台仓库检查：与 just check / just commit-check 的步骤保持一致，供 commitCheckCommand
+ * 在 Linux/Windows 使用。不依赖 just；pnpm 与 node 通过 scripts/ts/platform.ts 启动。
  *
  * `--coverage` 把最后一步从“跑测试”换成“跑带覆盖率门槛的测试”（`pnpm run coverage`）：
  * 行为测试在覆盖率下同样全部执行，并且逐文件门槛（lines 90 / functions 95 / branches 85）不达标即失败。

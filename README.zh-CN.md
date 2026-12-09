@@ -48,23 +48,23 @@ DSH 是唯一常驻宿主，提供会话、模型接入、工具、UI 集成和�
 
 部分工作流操作仍是内部能力，具体可用功能取决于所用版本。工具调用、测试或安装成功，都不能单独证明完整交付。用 `forgeloop_system_state` 读取当前状态快照：实现情况、实际验证与已知缺口。
 
-`make contracts` 校验分层、依赖方向和循环依赖等约束。`node scripts/ts/contracts.ts --metrics` 在校验通过后输出模块依赖图与依赖度量，可作为建立架构基线的输入。[架构契约](contracts/architecture.json) · [检查脚本](scripts/ts/contracts.ts)
+`just contracts` 校验分层、依赖方向和循环依赖等约束。`node scripts/ts/contracts.ts --metrics` 在校验通过后输出模块依赖图与依赖度量，可作为建立架构基线的输入。[架构契约](contracts/architecture.json) · [检查脚本](scripts/ts/contracts.ts)
 
 ## 开发
 
-使用[工作区清单](package.json)声明的 Node 26 和 pnpm 版本。日常在 Mac 上研发，由 GitHub Actions 执行完整检查、原生兼容性测试和隔离 Docker 验收。
+安装 [`just`](https://github.com/casey/just)（`brew install just`），并使用[工作区清单](package.json)声明的 Node 26 和 pnpm 版本。日常在 Mac 上研发，由 GitHub Actions 执行完整检查、原生兼容性测试和隔离 Docker 验收。
 
 ```sh
 git clone https://github.com/Lijiajin95/ForgeLoop.git
 cd ForgeLoop
-make setup
-make check-fast
-make format
+just setup
+just check-fast
+just format
 ```
 
 定向测试、本地提交门禁和云端验证命令见[贡献规范](CONTRIBUTING.md#日常研发)。
 
-安装、模型配置与 profile 选择见需求库条目 `ops.deployment` 和[插件说明](packages/forgeloop/README.md)。`make verify-plugin` 执行真实宿主与模型冒烟，需要独立测试 DSH home 和可用的模型认证；执行前请阅读部署指南。
+安装、模型配置与 profile 选择见需求库条目 `ops.deployment` 和[插件说明](packages/forgeloop/README.md)。`just verify-plugin` 执行真实宿主与模型冒烟，需要独立测试 DSH home 和可用的模型认证；执行前请阅读部署指南。
 
 ## 文档
 

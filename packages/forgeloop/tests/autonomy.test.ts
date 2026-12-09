@@ -185,7 +185,7 @@ describe('autonomy records', () => {
       candidateSha256: `candidate-${reqId}`,
       commitSha: 'abc123',
       commitMessage: 'feat: demo',
-      checkCommand: ['make', 'check'],
+      checkCommand: ['just', 'check'],
       checkLogPath: join(dir, 'check.log'),
       checkSha256: 'check',
       files: ['docs/a.md'],

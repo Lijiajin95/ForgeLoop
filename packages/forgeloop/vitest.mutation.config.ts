@@ -9,7 +9,7 @@ import { defineConfig } from 'vitest/config'
  *
  * tests/monitor.test.ts 的进程聚合用例需要读取宿主的 ps 进程表；Stryker 的
  * worker 沙箱里该采集会返回空表（环境假失败），因此只排除这一个用例。
- * 该用例仍在 make test / make coverage 中运行，monitor 源码也仍在变异范围内。
+ * 该用例仍在 just test / just coverage 中运行，monitor 源码也仍在变异范围内。
  */
 export default defineConfig({
   test: {

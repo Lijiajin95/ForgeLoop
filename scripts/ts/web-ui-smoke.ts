@@ -3,7 +3,7 @@
  * 浏览器 UI 冒烟：用本机会话 Cookie 打开真实 Web，进入「天工」并核对页脚运行身份。
  *
  * 这是部署后的只读自验证材料：不做批准/推进/验收，不修改业务记录。
- * 依赖 `make web-auth` 生成的 `.cache/web-auth/session.json`；截图落在同目录。
+ * 依赖 `just web-auth` 生成的 `.cache/web-auth/session.json`；截图落在同目录。
  */
 import { existsSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'

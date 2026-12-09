@@ -208,9 +208,7 @@ export function requireVerificationContainer(): void {
     process.env['FORGELOOP_VERIFICATION_CONTAINER'] !== '1' ||
     !existsSync('/.dockerenv')
   ) {
-    throw new Error(
-      '真实环境验收只能在 ForgeLoop Docker 验证容器内执行，请使用 make 或 make.cmd 的验收入口',
-    )
+    throw new Error('真实环境验收只能在 ForgeLoop Docker 验证容器内执行，请使用 just 的验收入口')
   }
 }
 

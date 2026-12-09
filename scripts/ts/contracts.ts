@@ -455,7 +455,7 @@ function checkNoPython(): void {
     ...filesUnder('packages/forgeloop/src'),
     ...filesUnder('scripts/ts'),
     'package.json',
-    'Makefile',
+    'justfile',
   ].filter((file) => existsSync(join(ROOT, file)))
   const pattern =
     /['"`]python[0-9.]*['"`]|\bpython3?\s+-m\b|\buv\s+run\b|\.venv\/bin\/python|forgeloop\.cli/i

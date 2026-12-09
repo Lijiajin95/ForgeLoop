@@ -760,7 +760,7 @@ export const workbenchZh = {
   'reliability.snapshot.behind': '落后当前 HEAD {count} 个提交',
   'reliability.snapshot.dirty': '包含未提交改动',
   'reliability.snapshot.missingHint':
-    '运行 make reliability-report 生成质量快照；生成前门禁与覆盖率显示为未采集。',
+    '运行 just reliability-report 生成质量快照；生成前门禁与覆盖率显示为未采集。',
   'reliability.snapshot.invalidHint': '快照损坏或格式不符；修正后重新生成，页面不渲染半份数据。',
   'reliability.snapshot.path': '快照路径',
   'reliability.warnings': '提醒',

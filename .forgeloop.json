@@ -9,7 +9,7 @@
     "README.md",
     "CONTRIBUTING.md",
     "CONTEXT.md",
-    "Makefile",
+    "justfile",
     "package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",

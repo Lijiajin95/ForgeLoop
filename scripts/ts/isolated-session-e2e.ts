@@ -175,7 +175,7 @@ function packagePath(): string {
         .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)
     : []
   if (candidates.length === 0) {
-    fail('没有候选安装包：先运行 `make package`，或设置 FORGELOOP_ISOLATED_PACKAGE')
+    fail('没有候选安装包：先运行 `just package`，或设置 FORGELOOP_ISOLATED_PACKAGE')
   }
   return requireValue(candidates[0])
 }
@@ -325,7 +325,7 @@ interface RunOutcome {
 function requireOptIn(): void {
   if (process.env['FORGELOOP_ISOLATED_E2E'] !== '1') {
     fail(
-      '隔离会话验证需要显式 opt-in：FORGELOOP_ISOLATED_E2E=1 make isolated-session-e2e；' +
+      '隔离会话验证需要显式 opt-in：FORGELOOP_ISOLATED_E2E=1 just isolated-session-e2e；' +
         (FAILURE
           ? '（失败路径不需要模型密钥）'
           : `成功路径还需要导出模型密钥 ${requiredKeyEnvs().join(' / ') || DEFAULT_KEY_ENV}`),

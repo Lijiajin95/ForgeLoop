@@ -12,7 +12,7 @@ describe('commit coverage scope', () => {
 
   it('requires coverage for build entry files', () => {
     for (const path of [
-      'Makefile',
+      'justfile',
       'package.json',
       'pnpm-lock.yaml',
       'pnpm-workspace.yaml',
@@ -52,6 +52,6 @@ describe('commit coverage scope', () => {
 
   it('labels the staged scope for the hook', () => {
     expect(scopeOfStaged(['docs/verification/status.md'])).toBe('docs')
-    expect(scopeOfStaged(['docs/verification/status.md', 'Makefile'])).toBe('code')
+    expect(scopeOfStaged(['docs/verification/status.md', 'justfile'])).toBe('code')
   })
 })

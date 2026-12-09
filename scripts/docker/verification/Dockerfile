@@ -8,7 +8,7 @@ RUN if [ -n "$APT_MIRROR" ]; then \
         [ -f "$f" ] && sed -i "s|http://deb.debian.org/debian|$APT_MIRROR|g" "$f"; \
       done; \
     fi \
-    && apt-get update && apt-get install -y --no-install-recommends git ca-certificates make python3 procps curl \
+    && apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 procps curl \
     && rm -rf /var/lib/apt/lists/* \
     && npm $([ -n "$NPM_REGISTRY" ] && echo "--registry=$NPM_REGISTRY") install --global --no-audit --no-fund @deepseek-ai/dsh@0.2.3-alpha.3 pnpm@11.28.5
 

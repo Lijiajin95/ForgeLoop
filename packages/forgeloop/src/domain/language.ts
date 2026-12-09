@@ -17,7 +17,7 @@ export const DEFAULT_ACTIVE_ROOTS = [
   'README.md',
   'CONTRIBUTING.md',
   'CONTEXT.md',
-  'Makefile',
+  'justfile',
   'package.json',
   'package-lock.json',
   'pnpm-lock.yaml',

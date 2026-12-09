@@ -143,7 +143,7 @@ describe('CI artifact ingestion', () => {
     ]) {
       expect(byId.get(id)?.status).toBe('skipped')
     }
-    // 没有 vitest.json 时，行为测试由 coverage 段推断（job 的 make coverage 包含全量测试）。
+    // 没有 vitest.json 时，行为测试由 coverage 段推断（job 的 just coverage 包含全量测试）。
     expect(byId.get('tests')).toMatchObject({ status: 'pass', measured: 0 })
     expect(byId.get('coverage')).toMatchObject({ status: 'pass', measured: 98.5 })
     expect(byId.get('mutation')).toMatchObject({ status: 'pass', measured: 95.1 })

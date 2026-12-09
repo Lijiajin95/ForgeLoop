@@ -3,7 +3,7 @@
  *
  * 页面只读 `reports/reliability/latest.json`；本模块让同一份 schema 也能承载 CI 结果：
  * - 行为测试：优先读 `vitest.json`（若 CI 上传），否则用 `reliability-advanced.json` 里
- *   coverage 段的 PASS/FAIL 推断（该 job 的 `make coverage` 会跑全量行为测试）。
+ *   coverage 段的 PASS/FAIL 推断（该 job 的 `just coverage` 会跑全量行为测试）。
  * - 覆盖率：`coverage-summary.json`（istanbul 格式，路径带 `/home/runner/...` 前缀，需归一）。
  * - 变异：`mutation-incremental.json`（受控范围）的 score / threshold。
  * 只读文件，不执行命令；不把缺失的数据伪造成通过。
@@ -318,7 +318,7 @@ function testsGateOf(
       id: 'tests',
       label: '行为测试',
       status: passed ? 'pass' : 'fail',
-      command: 'CI: make coverage（内含全量行为测试）',
+      command: 'CI: just coverage（内含全量行为测试）',
       measured: passed ? 0 : null,
       unit: 'failed tests',
       threshold: 0,
@@ -361,7 +361,7 @@ function coverageGateOf(
     id: 'coverage',
     label: '覆盖率',
     status: coveragePasses(coverage) ? 'pass' : 'fail',
-    command: 'CI: make coverage',
+    command: 'CI: just coverage',
     measured: typeof coverage['lines'] === 'number' ? coverage['lines'] : null,
     unit: '% lines',
     threshold: num(record(coverage['thresholds'])?.['lines'], 90),

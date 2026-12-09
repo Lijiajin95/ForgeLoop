@@ -28,7 +28,7 @@ const CODE_PREFIXES = requireValue([
   '.githooks/',
 ])
 const CODE_FILES = new Set([
-  'Makefile',
+  'justfile',
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
@@ -58,8 +58,8 @@ export function checkWorktree(input: WorktreeGuardInput): WorktreeGuardResult {
       ok: false,
       message:
         `主工作树禁止直接提交代码：${code.join('、')}\n` +
-        '请先执行 make worktree-start TASK=<task>，在 .cache/worktrees/<task> 中修改并提交，' +
-        '再用 make worktree-merge 快进合并；主工作树只接收合并与纯文档改动。',
+        '请先执行 just worktree-start <task>，在 .cache/worktrees/<task> 中修改并提交，' +
+        '再用 just worktree-merge <branch> 快进合并；主工作树只接收合并与纯文档改动。',
     }
   }
   return { ok: true, message: 'main worktree: docs-only' }

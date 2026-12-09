@@ -806,7 +806,7 @@ export const workbenchEn = {
   'reliability.snapshot.behind': '{count} commits behind HEAD',
   'reliability.snapshot.dirty': 'Includes uncommitted changes',
   'reliability.snapshot.missingHint':
-    'Run make reliability-report to generate a quality snapshot; gates and coverage show as not collected until then.',
+    'Run just reliability-report to generate a quality snapshot; gates and coverage show as not collected until then.',
   'reliability.snapshot.invalidHint':
     'The snapshot is corrupt or malformed; fix and regenerate it. Partial data is not rendered.',
   'reliability.snapshot.path': 'Snapshot path',

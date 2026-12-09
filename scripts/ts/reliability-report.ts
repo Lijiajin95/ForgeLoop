@@ -140,20 +140,8 @@ function run(command: string, args: readonly string[], cwd: string, timeoutMs: n
   }
 }
 
-/**
- * 本机门禁统一经 make 运行；Windows 没有 GNU make，改走同目标的 make-windows.ts。
- * CI 与 POSIX 仍执行 Makefile。
- */
-function runMake(target: string, timeoutMs: number): RunResult {
-  if (process.platform === 'win32') {
-    return run(
-      process.execPath,
-      [join(ROOT, 'scripts', 'ts', 'make-windows.ts'), target],
-      ROOT,
-      timeoutMs,
-    )
-  }
-  return run('make', [target], ROOT, timeoutMs)
+function runJust(target: string, timeoutMs: number): RunResult {
+  return run('just', [target], ROOT, timeoutMs)
 }
 
 interface GateInput {
@@ -544,75 +532,75 @@ interface StaticGates {
 
 function staticGates(): StaticGates {
   const gates: GateRow[] = []
-  const typecheck = runMake('typecheck', 180_000)
+  const typecheck = runJust('typecheck', 180_000)
   gates.push(
     gate({
       id: 'typecheck',
       label: '类型检查',
       result: typecheck,
-      command: 'make typecheck',
+      command: 'just typecheck',
       measured: null,
       unit: 'errors',
       threshold: 0,
     }),
   )
-  const lint = runMake('lint', 180_000)
+  const lint = runJust('lint', 180_000)
   gates.push(
     gate({
       id: 'lint',
       label: 'oxlint',
       result: lint,
-      command: 'make lint',
+      command: 'just lint',
       measured: null,
       unit: 'errors',
       threshold: 0,
     }),
   )
-  const format = runMake('format', 120_000)
+  const format = runJust('format', 120_000)
   gates.push(
     gate({
       id: 'format',
       label: '格式',
       result: format,
-      command: 'make format',
+      command: 'just format',
       measured: null,
       unit: 'files',
       threshold: 0,
     }),
   )
-  const contracts = runMake('contracts', 120_000)
+  const contracts = runJust('contracts', 120_000)
   gates.push(
     gate({
       id: 'contracts',
       label: '架构契约',
       result: contracts,
-      command: 'make contracts',
+      command: 'just contracts',
       measured: null,
       unit: 'violations',
       threshold: 0,
     }),
   )
-  const budget = runMake('budget', 120_000)
+  const budget = runJust('budget', 120_000)
   const tokens = parseTokens(`${budget.stdout}\n${budget.stderr}`)
   gates.push(
     gate({
       id: 'token-budget',
       label: 'Token 预算',
       result: budget,
-      command: 'make budget',
+      command: 'just budget',
       measured: tokens.overLimit,
       unit: 'over-limit files',
       threshold: 0,
     }),
   )
-  const assertionsRun = runMake('assertions', 120_000)
+  const assertionsRun = runJust('assertions', 120_000)
   const assertions = parseAssertions(`${assertionsRun.stdout}\n${assertionsRun.stderr}`)
   gates.push(
     gate({
       id: 'assertion-budget',
       label: '断言预算',
       result: assertionsRun,
-      command: 'make assertions',
+      command: 'just assertions',
       measured: assertions.current,
       unit: 'assertions',
       threshold: assertions.baseline,
@@ -671,9 +659,9 @@ function testGates(): TestGates {
 }
 
 function mutationGate(): { gate: GateRow; mutation: MutationSummary | null } {
-  if (FAST) return { gate: notRun('mutation', '变异测试', 'make mutation'), mutation: null }
+  if (FAST) return { gate: notRun('mutation', '变异测试', 'just mutation'), mutation: null }
   const started = Date.now()
-  const result = runMake('mutation', 1_800_000)
+  const result = runJust('mutation', 1_800_000)
   const mutation = parseMutation(started)
   const passing =
     mutation !== null && mutation.score !== null && mutation.score >= mutation.thresholds.break
@@ -682,7 +670,7 @@ function mutationGate(): { gate: GateRow; mutation: MutationSummary | null } {
       id: 'mutation',
       label: '变异测试',
       result,
-      command: 'make mutation',
+      command: 'just mutation',
       measured: mutation?.score ?? null,
       unit: '% score',
       threshold: mutation?.thresholds.break ?? 80,

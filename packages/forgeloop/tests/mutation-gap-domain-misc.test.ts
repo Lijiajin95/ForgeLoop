@@ -66,11 +66,11 @@ describe('language boundaries', () => {
   })
 
   it('accepts compliant plans and checks active source roots', () => {
-    const roots = ['packages/', 'docs/', 'Makefile', 'README.md', 'CONTRIBUTING.md']
+    const roots = ['packages/', 'docs/', 'justfile', 'README.md', 'CONTRIBUTING.md']
     const good = plan([
       {
         taskId: 't',
-        files: ['packages/forgeloop/src/a.ts', 'Makefile'],
+        files: ['packages/forgeloop/src/a.ts', 'justfile'],
         testCommand: ['npm', 'test'],
       },
     ])

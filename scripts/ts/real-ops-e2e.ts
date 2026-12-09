@@ -6,7 +6,7 @@
  * 注入已标注的真实故障（SIGKILL）→ 真实模型诊断并在授权内恢复 →
  * 修复需求由真实模型研发/验证/提交 → 自动部署新制品 → 原检查复核 → 事件关闭。
  *
- * 默认跳过；`make real-ops-e2e` 或 `FORGELOOP_REAL_OPS=1` 才运行。
+ * 默认跳过；`just real-ops-e2e` 或 `FORGELOOP_REAL_OPS=1` 才运行。
  * 不改动生产记录、正式 profile 与版本号。
  */
 import {

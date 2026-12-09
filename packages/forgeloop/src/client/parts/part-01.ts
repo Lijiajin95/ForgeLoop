@@ -556,7 +556,7 @@ export const zh = {
   'focus.needsInput': '等待澄清或人工输入',
   'focus.running': '正在推进',
   'reliability.verdict.missing': '质量快照未采集',
-  'reliability.verdict.missingHint': '运行 make reliability-report 生成门禁、覆盖率与变异数据。',
+  'reliability.verdict.missingHint': '运行 just reliability-report 生成门禁、覆盖率与变异数据。',
   'reliability.verdict.invalid': '质量快照不可读',
   'reliability.verdict.invalidHint': '快照存在但无法解析；查看告警或重新生成。',
   'reliability.verdict.failed': '质量门禁未通过',
@@ -803,7 +803,7 @@ export const en = {
   'focus.running': 'In progress',
   'reliability.verdict.missing': 'Quality snapshot missing',
   'reliability.verdict.missingHint':
-    'Run make reliability-report to collect gates, coverage and mutation data.',
+    'Run just reliability-report to collect gates, coverage and mutation data.',
   'reliability.verdict.invalid': 'Quality snapshot unreadable',
   'reliability.verdict.invalidHint':
     'The snapshot exists but cannot be parsed; inspect warnings or regenerate.',

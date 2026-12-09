@@ -29,8 +29,8 @@ dsh --profile <name> --dump-config   # 应出现 "# == forgeloop-dsh" 层
 （`allowAnySource=true`、`requireOwner=false`）：任何非空来源都可进入，来源与提交者完整记录；
 需要收紧时显式设置 `allowAnySource=false` 并维护 `trustedSources`。`allowCodeCommit=true`；
 `commitCheckCommand` 为空时拒绝提交并提示先配置和修复，不再把“未配置”视为通过。推荐跨平台配置
-`["npm","run","check:commit"]`：静态检查 + 带**逐文件覆盖率门槛**的全量行为测试（等价 `make commit-check`，
-Linux/Windows 都可用）；`["npm","run","check:repo"]` 仍等于 `make check`，不含覆盖率。发布/部署仍需独立授权，
+`["npm","run","check:commit"]`：静态检查 + 带**逐文件覆盖率门槛**的全量行为测试（等价 `just commit-check`，
+Linux/Windows 都可用）；`["npm","run","check:repo"]` 仍等于 `just check`，不含覆盖率。发布/部署仍需独立授权，
 研发 Agent 没有部署工具。
 限额统一用 `-1` 表示不限（界面显示 MAX），正数恢复原行为；任务工时、需求工时、任务尝试、
 失败轮次与验证次数默认不限，规划/评审/分析/诊断的格式重试仍有正数上限。
@@ -140,7 +140,7 @@ preset 只接管 `agentPreset=forgeloop` 且非子 Agent 的会话；普通会�
 停止/取消、人工请求与多版本修订；研发自主成功要求验证通过且完成受控提交，运维自主成功要求
 自动恢复/关闭且未记录人工介入。需求或事件为零时显示“无样本”，不把空样本算成 0% 或 100%。
 原始分子、分母在 `/api/forgeloop/board` 的 `autonomy` 字段中返回，可从需求、请求、授权、工时延长
-与运维事件回查。真实模型闭环可用 `make real-model-e2e` 验证（opt-in，会产生模型费用）：
+与运维事件回查。真实模型闭环可用 `just real-model-e2e` 验证（opt-in，会产生模型费用）：
 脚本先构建插件，再在隔离 DSH_HOME 中安装 web 与 headless 两个派生 profile；隔离环境不会带上
 默认 profile 的凭据，运行前需在启动环境导出所用模型的密钥（默认 DeepSeek 为 `DEEPSEEK_API_KEY`）。
 
@@ -215,7 +215,7 @@ Web 工作台：DSH Web 会话区「天工」页（与「对话」「轨迹」�
 直接扫描 `docs/product/library/`；默认只显示索引与摘要，每条可展开按需读取正文，引用条目展开
 被引用文档的正文）；可靠性页只读展示代码可靠性快照（门禁、测试、覆盖率、变异、预算、
 质量问题）与交付可靠性聚合（验证、终审、上线、失败轮次、运维恢复）；快照由
-`make reliability-report`（完整，含变异）或 `make reliability-report-fast`（跳过变异）生成，页面请求
+`just reliability-report`（完整，含变异）或 `just reliability-report-fast`（跳过变异）生成，页面请求
 不执行检查。运维页顶部显示主动监控状态、最近扫描、CPU/内存/负载、来源计数与告警配置；
 左侧需求树按需求 → 任务 → 关联问题展开；中间是当前需求的目标、状态、版本、
 交付进度、待处理事项和任务/依赖切换；右侧是需求、任务或问题详情，分为概览、前后序、Agent 执行过程、
@@ -259,7 +259,7 @@ pnpm --filter forgeloop-dsh run check
 （与 profile patch 同格式）叠加，密钥按 patch 里的 `apiKeyEnv` 从启动环境读取：
 
 ```sh
-make package
+just package
 cat > ~/.config/forgeloop/isolated-model.patch.yml <<'YAML'
 - id: llm-pi-ai
   config:
@@ -279,10 +279,10 @@ cat > ~/.config/forgeloop/isolated-model.patch.yml <<'YAML'
 YAML
 export FORGELOOP_ISOLATED_PATCH=~/.config/forgeloop/isolated-model.patch.yml
 export <PROVIDER_API_KEY>=...        # patch 声明的 apiKeyEnv
-FORGELOOP_ISOLATED_E2E=1 make isolated-session-e2e
+FORGELOOP_ISOLATED_E2E=1 just isolated-session-e2e
 
 # 强制分析失败路径（验证 error 事件，不需要模型密钥）：
-FORGELOOP_ISOLATED_E2E=1 FORGELOOP_ISOLATED_FAILURE=1 make isolated-session-e2e
+FORGELOOP_ISOLATED_E2E=1 FORGELOOP_ISOLATED_FAILURE=1 just isolated-session-e2e
 ```
 
 `FORGELOOP_ISOLATED_PACKAGE` 指定 tarball，`FORGELOOP_ISOLATED_KEEP=1` 保留临时现场。

@@ -895,7 +895,7 @@ export class ReliabilityDashboard {
     }
     if (snapshot.availability === 'missing') {
       warnings.push(
-        '未找到质量快照；运行指标截至当前，未绑定测量点。运行 make reliability-report 生成。',
+        '未找到质量快照；运行指标截至当前，未绑定测量点。运行 just reliability-report 生成。',
       )
     }
     if (snapshot.availability === 'invalid') {

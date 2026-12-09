@@ -115,10 +115,10 @@ describe('project profile', () => {
     const root = projectDir()
     writeProfile(root, {
       activeRoots: ['src/', 'test/'],
-      candidateBuildCommand: ['make', 'build'],
-      candidatePackageCommand: ['make', 'pack'],
+      candidateBuildCommand: ['just', 'build'],
+      candidatePackageCommand: ['just', 'pack'],
       candidateArtifactPath: 'dist/artifact.json',
-      worktreePrepareCommand: ['make', 'setup'],
+      worktreePrepareCommand: ['just', 'setup'],
       formalTestTimeoutSeconds: 33,
       maxTaskAttempts: 4,
     })
@@ -139,17 +139,17 @@ describe('project profile', () => {
     )
 
     expect(config.activeRoots).toEqual(['src/', 'test/'])
-    expect(config.candidateBuildCommand).toEqual(['make', 'build'])
-    expect(config.candidatePackageCommand).toEqual(['make', 'pack'])
+    expect(config.candidateBuildCommand).toEqual(['just', 'build'])
+    expect(config.candidatePackageCommand).toEqual(['just', 'pack'])
     expect(config.candidateArtifactPath).toBe('dist/artifact.json')
-    expect(config.worktreePrepareCommand).toEqual(['make', 'setup'])
+    expect(config.worktreePrepareCommand).toEqual(['just', 'setup'])
     expect(config.formalTestTimeoutSeconds).toBe(33)
     expect(config.maxTaskAttempts).toBe(4)
   })
 
   it('keeps the global value for every key the profile does not set', () => {
     const root = projectDir()
-    writeProfile(root, { candidateBuildCommand: ['make', 'build'] })
+    writeProfile(root, { candidateBuildCommand: ['just', 'build'] })
 
     const config = resolveConfig(
       {
@@ -162,7 +162,7 @@ describe('project profile', () => {
       root,
     )
 
-    expect(config.candidateBuildCommand).toEqual(['make', 'build'])
+    expect(config.candidateBuildCommand).toEqual(['just', 'build'])
     expect(config.owner).toBe('owner-a')
     expect(config.pollSeconds).toBe(7)
   })

@@ -4,7 +4,7 @@
  * 1) 构建插件产物；2) 在隔离 DSH_HOME/独立 profile 中安装当前源码包；
  * 3) `--dump-config` 校验 forgeloop-dsh 层与工具/会话面已装载。
  *
- * 真实模型链路仍由 make verify-plugin 覆盖；本脚本只证明“安装→装载→组合”闭环。
+ * 真实模型链路仍由 just verify-plugin 覆盖；本脚本只证明“安装→装载→组合”闭环。
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'

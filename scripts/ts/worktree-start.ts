@@ -1,7 +1,7 @@
 /**
  * 从干净的 main 创建任务 worktree，并复用主工作树依赖。
  *
- * 用法：make worktree-start TASK=<task> [BRANCH=<branch>]
+ * 用法：just worktree-start <task> [branch]
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -19,7 +19,7 @@ function git(args: readonly string[]): string {
 const task = (process.argv[2] ?? '').trim()
 const branch = (process.argv[3] ?? `feat/${task}`).trim()
 if (!/^[a-z0-9][a-z0-9-]*$/.test(task)) {
-  fail('用法：make worktree-start TASK=<task> [BRANCH=<branch>]；TASK 只允许小写字母、数字和连字符')
+  fail('用法：just worktree-start <task> [branch]；task 只允许小写字母、数字和连字符')
 }
 if (!/^[a-z][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/.test(branch)) {
   fail(`分支名不合法：${branch}`)
@@ -40,5 +40,5 @@ git(['worktree', 'add', path, '-b', branch, 'HEAD'])
 console.log(`[worktree-start] 已创建 ${path}`)
 console.log('[worktree-start] 进入后先运行 pnpm install（共享 pnpm store）')
 console.log(
-  `[worktree-start] 分支 ${branch}；进入后开始修改，提交后回到 main 执行 make worktree-merge BRANCH=${branch}`,
+  `[worktree-start] 分支 ${branch}；进入后开始修改，提交后回到 main 执行 just worktree-merge ${branch}`,
 )

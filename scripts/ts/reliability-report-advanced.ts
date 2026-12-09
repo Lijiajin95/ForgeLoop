@@ -358,7 +358,7 @@ function coverageFallback(input: {
     denominator: input.denominator,
     unit: 'source files',
     scope: input.scope,
-    command: 'make coverage',
+    command: 'just coverage',
     durationMs: null,
     detail: input.detail,
     reportPath: input.reportPath,
@@ -429,9 +429,9 @@ function coverageSection(): Section {
       status: 'NOT_APPLICABLE',
       numerator: null,
       denominator: null,
-      scope: 'make coverage（独立门禁）',
+      scope: 'just coverage（独立门禁）',
       detail:
-        '本次未生成 coverage-summary.json；覆盖率由 make coverage 单独门禁，未运行不记为通过。',
+        '本次未生成 coverage-summary.json；覆盖率由 just coverage 单独门禁，未运行不记为通过。',
     })
   }
   const ageMs = Date.now() - statSync(absolute).mtimeMs
@@ -441,8 +441,8 @@ function coverageSection(): Section {
       status: 'NOT_APPLICABLE',
       numerator: null,
       denominator: null,
-      scope: 'make coverage（独立门禁）',
-      detail: '覆盖率报告超过 24 小时，未用于本次结论；请先运行 make coverage。',
+      scope: 'just coverage（独立门禁）',
+      detail: '覆盖率报告超过 24 小时，未用于本次结论；请先运行 just coverage。',
     })
   }
   const raw = readJson(absolute)
@@ -452,7 +452,7 @@ function coverageSection(): Section {
       status: 'ERROR',
       numerator: 0,
       denominator: 0,
-      scope: 'make coverage',
+      scope: 'just coverage',
       detail: '覆盖率报告无法解析',
     })
   }
@@ -478,7 +478,7 @@ function coverageSection(): Section {
     denominator: files.length,
     unit: 'source files',
     scope: `per-file lines>=${defaults.lines} functions>=${defaults.functions} branches>=${defaults.branches}`,
-    command: 'make coverage',
+    command: 'just coverage',
     durationMs: null,
     detail:
       files.length === 0

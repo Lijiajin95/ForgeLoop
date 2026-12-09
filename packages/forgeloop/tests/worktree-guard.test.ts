@@ -38,7 +38,7 @@ describe('worktree guard', () => {
       'contracts/architecture.json',
       '.github/workflows/quality.yml',
       '.githooks/pre-commit',
-      'Makefile',
+      'justfile',
       'package.json',
     ]) {
       expect(isCodePath(path)).toBe(true)

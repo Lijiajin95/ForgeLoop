@@ -1,22 +1,18 @@
 #!/bin/sh
 # ForgeLoop 提交前硬约束：
 # 1) worktree-guard：主工作树不得提交代码改动（代码先在 .cache/worktrees/<task> 修改）；
-# 2) 暂存区含代码路径时执行 make commit-check（静态检查 + 全量行为测试 + 逐文件覆盖率门槛），
-#    仅文档/状态记录时只跑 make check-static，避免无意义的全量覆盖率；
-# 3) 最后统一跑 make format。
+# 2) 暂存区含代码路径时执行 just commit-check（静态检查 + 全量行为测试 + 逐文件覆盖率门槛），
+#    仅文档/状态记录时只跑 just check-static，避免无意义的全量覆盖率；
+# 3) 最后统一跑 just format。
 # 覆盖率失败即非零退出阻止 commit；不能只打印报告或吞掉失败。
 # 注意：pre-commit 可被 git commit --no-verify 绕过，这是本地约束而非不可绕过保证。
 set -e
 cd "$(git rev-parse --show-toplevel)"
 
-# 门禁入口跨平台：POSIX 有 make；Windows 的 Git Bash 通常没有 GNU make，
-# 改用仓库自带、与 Makefile 同名的 make.cmd（实现在 scripts/ts/make-windows.ts）。
-if command -v make >/dev/null 2>&1; then
-  MAKE=make
-elif [ -f ./make.cmd ]; then
-  MAKE=./make.cmd
+if command -v just >/dev/null 2>&1; then
+  JUST=$(command -v just)
 else
-  echo "[pre-commit] 找不到 make 或 make.cmd，无法执行提交门禁" >&2
+  echo "[pre-commit] 找不到 just，无法执行提交门禁；请先安装 just" >&2
   exit 1
 fi
 
@@ -42,7 +38,7 @@ unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
 case "$SCOPE" in
   code)
     echo "[pre-commit] commit-check（含逐文件覆盖率门槛）"
-    if ! "$MAKE" commit-check; then
+    if ! "$JUST" commit-check; then
       restore_coverage_artifact
       echo "[pre-commit] 覆盖率或静态检查未通过，提交被阻止" >&2
       exit 1
@@ -51,7 +47,7 @@ case "$SCOPE" in
     ;;
   docs)
     echo "[pre-commit] check-static（文档改动，不跑覆盖率）"
-    "$MAKE" check-static
+    "$JUST" check-static
     ;;
   *)
     echo "[pre-commit] 无法判定暂存范围：$SCOPE" >&2
@@ -60,5 +56,5 @@ case "$SCOPE" in
 esac
 
 echo "[pre-commit] format"
-"$MAKE" format
+"$JUST" format
 echo "[pre-commit] OK"

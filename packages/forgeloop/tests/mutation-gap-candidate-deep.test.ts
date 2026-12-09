@@ -154,7 +154,7 @@ function makeCommit(): RequirementCommitRecord {
     candidateSha256: CANDIDATE_SHA,
     commitSha: 'e'.repeat(40),
     commitMessage: 'feat: demo',
-    checkCommand: ['make', 'check'],
+    checkCommand: ['just', 'check'],
     checkLogPath: join(root, 'check.log'),
     checkSha256: 'f'.repeat(64),
     files: [],

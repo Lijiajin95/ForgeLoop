@@ -89,6 +89,9 @@ describe('retired implementation admission', () => {
     ['src/forgeloop', 'src/forgeloop/__init__.py'],
     ['frontend', 'frontend/src/app.ts'],
     ['scripts/install_local_service.sh', 'scripts/install_local_service.sh'],
+    ['Makefile', 'Makefile'],
+    ['make.cmd', 'make.cmd'],
+    ['scripts/ts/make-windows.ts', 'scripts/ts/make-windows.ts'],
   ])('rejects reintroducing %s', (path, file) => {
     addFile(file)
     const result = check()

@@ -467,9 +467,9 @@ describe('missing verification materials', () => {
 
 describe('verification layer boundary', () => {
   it('refuses the commit-gate full command while allowing a targeted check', async () => {
-    const config = { autonomy: { commitCheckCommand: ['make', 'commit-check'] } }
+    const config = { autonomy: { commitCheckCommand: ['just', 'commit-check'] } }
     const full = await harness({
-      plan: planWith('full', { argv: ['make', 'commit-check'] }),
+      plan: planWith('full', { argv: ['just', 'commit-check'] }),
       config,
     })
     const refused = await full.registry.run(full.reqId, 'full')

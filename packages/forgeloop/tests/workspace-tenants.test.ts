@@ -157,11 +157,11 @@ describe('workspace tenant binding', () => {
     mkdirSync(a.path, { recursive: true })
     writeFileSync(
       join(a.path, '.forgeloop.json'),
-      JSON.stringify({ candidateBuildCommand: ['make', 'build'] }),
+      JSON.stringify({ candidateBuildCommand: ['just', 'build'] }),
       'utf8',
     )
 
-    expect(tenants.configFor(a).candidateBuildCommand).toEqual(['make', 'build'])
+    expect(tenants.configFor(a).candidateBuildCommand).toEqual(['just', 'build'])
     expect(tenants.configFor(b).candidateBuildCommand).toEqual([])
   })
 
