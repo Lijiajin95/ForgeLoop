@@ -63,6 +63,10 @@ const PROJECT = 'forgeloop-real-model'
 const PROJECT_DIR = process.env['FORGELOOP_REAL_MODEL_PROJECT_DIR']?.trim() ?? ''
 /** 受控提交门禁命令（JSON 数组）；缺省沿用夹具的 docs 标记检查。 */
 const COMMIT_CHECK = process.env['FORGELOOP_REAL_MODEL_COMMIT_CHECK']?.trim() ?? ''
+/** 子 Agent 继承插件侧的模型路由；经 HTTP 会话提交时宿主不会替它推断，必须显式配置。 */
+const AGENT_PROVIDER = process.env['FORGELOOP_REAL_MODEL_AGENT_PROVIDER']?.trim() ?? 'opendesign-go'
+const AGENT_MODEL =
+  process.env['FORGELOOP_REAL_MODEL_AGENT_MODEL']?.trim() ?? 'deepseek-v4.1-flash-eco'
 /** 候选工作区依赖准备命令（JSON 数组），例如把主仓库 node_modules 链接进来。 */
 const WORKTREE_PREPARE = process.env['FORGELOOP_REAL_MODEL_WORKTREE_PREPARE']?.trim() ?? ''
 /** 可选 loader patch：叠加在派生 profile 之后，只影响隔离实例的模型路由。 */
@@ -847,7 +851,12 @@ function configFor(projectDir: string, recordsRoot: string, deploy?: DeploymentF
     pollSeconds: 1,
     autoAdvance: true,
     owner: 'real-model-e2e',
-    agent: { timeoutSeconds: TURN_TIMEOUT_SECONDS, maxTurnSeconds: TURN_TIMEOUT_SECONDS },
+    agent: {
+      provider: AGENT_PROVIDER,
+      model: AGENT_MODEL,
+      timeoutSeconds: TURN_TIMEOUT_SECONDS,
+      maxTurnSeconds: TURN_TIMEOUT_SECONDS,
+    },
     formalTestTimeoutSeconds: 120,
     // 无限失败轮次会让“业务终审重复阻断同一证据缺口”变成无限重建候选；
     // 这里给出有界额度，失败时停在 blocked 并留下原因，便于人工判断。
