@@ -343,7 +343,8 @@ async function poll(dbPath: string, startedAt: string): Promise<PollResult> {
         requirementRowOf,
       )
       if (requirement !== undefined) {
-        if (!dumpedFailure && requirement.status === 'analysis_failed') {
+        await settleClarifications(dbPath)
+      if (!dumpedFailure && requirement.status === 'analysis_failed') {
           dumpedFailure = true
           dumpAnalysisAttempts(db, requirement.req_id)
         }
@@ -392,7 +393,8 @@ async function poll(dbPath: string, startedAt: string): Promise<PollResult> {
         if (requirement.status === 'committed' || requirement.status === 'accepted') {
           return { requirement, summary }
         }
-        if (requirement.status === 'cancelled' || requirement.status === 'rejected') {
+        await settleClarifications(dbPath)
+    if (requirement.status === 'cancelled' || requirement.status === 'rejected') {
           throw new Error(`需求停在 ${requirement.status}：${line}`)
         }
         // blocked 不是终态：默认 MAX 限额下协调器会自动重排。只有持续阻塞超过宽限期才判失败。
@@ -1121,6 +1123,59 @@ async function submitViaWeb(probe: WebProbe, projectPath: string): Promise<strin
   return sessionId
 }
 
+function beginClarificationSession(probe: WebProbe, sessionId: string): void {
+  clarificationProbe = probe
+  clarificationSessionId = sessionId
+}
+
+let clarificationProbe: WebProbe | undefined
+let clarificationSessionId = ''
+
+async function settleClarifications(dbPath: string): Promise<void> {
+  const probe = clarificationProbe
+  if (probe === undefined || clarificationSessionId === '') return
+  let db: DatabaseSync
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true })
+  } catch {
+    return
+  }
+  try {
+    const requirement = queryOne(
+      db,
+      'SELECT req_id, status FROM requirements ORDER BY created_at DESC LIMIT 1',
+      (row) => ({ reqId: textOf(row['req_id']), status: textOf(row['status']) }),
+    )
+    if (requirement === undefined || requirement.status !== 'awaiting_clarification') return
+    const versions = count(db, 'SELECT COUNT(*) AS count FROM requirement_versions WHERE req_id = ?', [
+      requirement.reqId,
+    ])
+    const open = db
+      .prepare(
+        "SELECT analysis_version, question_index FROM requirement_clarification_questions WHERE req_id = ? AND status <> 'resolved' ORDER BY analysis_version, question_index",
+      )
+      .all(requirement.reqId)
+    for (const question of open) {
+      const request = {
+        endpoint: 'answer-clarification',
+        reqId: requirement.reqId,
+        sessionId: clarificationSessionId,
+        questionId: `Q${String(question['analysis_version'])}-${String(question['question_index'])}`,
+        requirementVersion: versions,
+        answer: '按产品文档与现有实现处理，不需要额外确认。',
+      }
+      const response = await fetch(`${probe.base}/api/forgeloop/board`, {
+        method: 'POST',
+        headers: probe.headers,
+        body: JSON.stringify(request),
+      })
+      if (response.status !== 200) await response.text()
+    }
+  } finally {
+    db.close()
+  }
+}
+
 async function prepareWebHost(child: ReturnType<typeof spawn>): Promise<string> {
   captureHostLog(child, join(ROOT, 'reports', 'real-model-web.log'))
   return await waitForToken(child, 90_000)
@@ -1294,7 +1349,7 @@ async function main(): Promise<void> {
     const tokenUrl = await prepareWebHost(child)
     const probe = webProbe(tokenUrl, home)
     const startedAt = new Date().toISOString()
-    await submitViaWeb(probe, projectDir)
+    beginClarificationSession(probe, await submitViaWeb(probe, projectDir))
     await waitForSubmittedRequirement(dbPath, '')
     if (SCOPE === 'requirement') {
       await runRequirementScope(dbPath, startedAt)
