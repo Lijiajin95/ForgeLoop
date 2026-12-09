@@ -130,7 +130,10 @@ function loadStoredLibrary(input: LibrarySource): LoadedLibrary {
   for (const item of loadLibraryFromStore(input.recordsRoot, input.repo).entries) {
     entries.push({
       entry: item.entry,
-      sha256: item.entry.bodySha256 ?? digestOf(item.content),
+      sha256:
+        item.entry.bodySha256 === undefined || item.entry.bodySha256 === ''
+          ? digestOf(item.content)
+          : item.entry.bodySha256,
       bytes: Buffer.byteLength(item.content, 'utf8'),
       content: item.content,
     })
