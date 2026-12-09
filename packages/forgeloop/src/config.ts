@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { RuleViolationError } from './domain/errors.js'
 import {
+  assertLegacyRouteAllowed,
   assertSubagentModelSetting,
   parseSubagentModelSetting,
   type SubagentModelSetting,
@@ -1444,6 +1445,7 @@ function resolveSubagentModels(raw: RawAgentConfig | undefined): SubagentModelSe
     defaultModel: setting.defaultModel ?? (setting.enabled ? legacy : null),
   }
   assertSubagentModelSetting(resolved)
+  assertLegacyRouteAllowed(resolved, legacy)
   return resolved
 }
 
