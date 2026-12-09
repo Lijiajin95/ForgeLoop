@@ -67,6 +67,8 @@ const COMMIT_CHECK = process.env['FORGELOOP_REAL_MODEL_COMMIT_CHECK']?.trim() ??
 const AGENT_PROVIDER = process.env['FORGELOOP_REAL_MODEL_AGENT_PROVIDER']?.trim() ?? 'opendesign-go'
 const AGENT_MODEL =
   process.env['FORGELOOP_REAL_MODEL_AGENT_MODEL']?.trim() ?? 'deepseek-v4.1-flash-eco'
+/** 回滚保留版本数：验收按所有者要求默认 3。 */
+const DEPLOY_KEEP = Number(process.env['FORGELOOP_REAL_MODEL_DEPLOY_KEEP'] ?? 3)
 /** 候选工作区依赖准备命令（JSON 数组），例如把主仓库 node_modules 链接进来。 */
 const WORKTREE_PREPARE = process.env['FORGELOOP_REAL_MODEL_WORKTREE_PREPARE']?.trim() ?? ''
 /** 可选 loader patch：叠加在派生 profile 之后，只影响隔离实例的模型路由。 */
@@ -912,7 +914,7 @@ function configFor(projectDir: string, recordsRoot: string, deploy?: DeploymentF
                 approval: 'auto',
                 autoDeliver: true,
                 params: { target: deploy.targetDir },
-                rollback: { keep: 1 },
+                rollback: { keep: DEPLOY_KEEP },
               },
             ],
           },
