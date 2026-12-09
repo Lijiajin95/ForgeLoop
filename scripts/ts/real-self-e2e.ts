@@ -36,6 +36,7 @@ import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { asyncResult } from './support/runtime.ts'
+import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 
 requireVerificationContainer()
 
@@ -327,14 +328,6 @@ function countInstalls(paths: Paths): number {
   return readFileSync(path, 'utf8')
     .split('\n')
     .filter((line) => line.trim().length > 0).length
-}
-
-function tail(path: string, bytes = 2000): string {
-  try {
-    return readFileSync(path, 'utf8').slice(-bytes)
-  } catch {
-    return '(无日志)'
-  }
 }
 
 function sha256File(path: string): string {
@@ -723,23 +716,6 @@ function startCoordinator(paths: Paths, env: NodeJS.ProcessEnv, port: number): C
     '--no-open',
   ])
   return spawnLogged(spec, { cwd: ROOT, env, logPath: paths.coordinatorLog })
-}
-
-async function waitForDatabase(
-  child: ChildProcess,
-  dbPath: string,
-  logPath: string,
-  timeoutMs = 120_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`协调宿主提前退出（code=${String(child.exitCode)}）：${tail(logPath)}`)
-    }
-    if (existsSync(dbPath)) return
-    await sleep(500)
-  }
-  throw new Error(`协调宿主没有提供记录库 ${dbPath}：${tail(logPath)}`)
 }
 
 function parseRequirementId(output: string): string {
@@ -1884,6 +1860,7 @@ async function launchRunHost(
   summary['coordinatorPort'] = port
   const coordinator = startCoordinator(paths, env, port)
   log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
+  await attachCoordinatorTenant(coordinator, paths)
   return { coordinator, port }
 }
 
