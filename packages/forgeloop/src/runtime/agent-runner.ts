@@ -712,17 +712,6 @@ class NativeSubagentSession implements AgentSession {
         this.markPending(result)
         return result
       }
-      if (this.options.mode === 'reconcile' && existing && prior === undefined) {
-        const result = this.resultFromEvents({
-          events: [],
-          started,
-          turn,
-          status: 'error',
-          reason: `子会话 ${this.sessionId} 已存在但没有本次派发记录；保留现场等待核对，不重复派发`,
-        })
-        this.markPending(result)
-        return result
-      }
       const linkParent = parent.sessionId
       runner['recordLink']({
         request: this.linkRequest(turn),
