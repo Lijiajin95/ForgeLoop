@@ -108,7 +108,7 @@ pnpm run ci:rerun <run-id>
 pnpm run ci:cancel <run-id>
 ```
 
-配置 GitHub Required Checks 时，选择工程门禁中的静态、全量覆盖率、原生兼容性、容器验收和依赖审计作业。
+分支保护要求 `quality` 与 `security`。快速检查、全量覆盖率、原生兼容性、容器验收和依赖审计均成功后，`quality` 才通过。
 影响核心可靠性的改动追加同一 SHA 的深度验证。候选包验收应使用拟交付的 SHA。
 
 ## Windows
