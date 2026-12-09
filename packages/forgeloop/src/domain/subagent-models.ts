@@ -86,6 +86,20 @@ function allowsRoute(setting: SubagentModelSetting, route: SubagentModelRoute): 
   return setting.allowedModels.some((allowed) => sameModelRoute(allowed, route))
 }
 
+/**
+ * 运行时优先采用 agent.provider/model，其次才是 defaultModel；启用白名单后，
+ * 这条旧路由同样必须落在 allowedModels 内，否则会绕过授权。
+ */
+export function assertLegacyRouteAllowed(
+  setting: SubagentModelSetting,
+  legacy: SubagentModelRoute | null,
+): void {
+  if (!setting.enabled || legacy === null || allowsRoute(setting, legacy)) return
+  throw new RuleViolationError(
+    `配置 agent.provider/model ${legacy.provider}/${legacy.model} 未被 allowedModels 允许`,
+  )
+}
+
 export function assertSubagentModelSetting(setting: SubagentModelSetting): void {
   if (!setting.enabled) return
   if (setting.allowedModels.length === 0) {

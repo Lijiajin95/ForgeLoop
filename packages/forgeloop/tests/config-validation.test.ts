@@ -286,6 +286,49 @@ describe('configuration validation', () => {
     expect(resolveConfig({}, cwd).agent.subagentModels.defaultModel).toBeNull()
   })
 
+  it('rejects a legacy agent route outside the enabled allowlist at load time', () => {
+    expect(() =>
+      resolveConfig(
+        {
+          agent: {
+            provider: 'legacy',
+            model: 'legacy-model',
+            subagentModels: {
+              enabled: true,
+              allowedModels: [{ provider: 'allowed', model: 'allowed-model' }],
+              defaultModel: { provider: 'allowed', model: 'allowed-model' },
+            },
+          },
+        },
+        cwd,
+      ),
+    ).toThrow(/agent\.provider\/model/)
+  })
+
+  it('keeps a legacy agent route that the enabled allowlist covers', () => {
+    const config = resolveConfig(
+      {
+        agent: {
+          provider: 'allowed',
+          model: 'allowed-model',
+          subagentModels: {
+            enabled: true,
+            allowedModels: [
+              { provider: 'allowed', model: 'allowed-model' },
+              { provider: 'other', model: 'other-model' },
+            ],
+            defaultModel: { provider: 'other', model: 'other-model' },
+          },
+        },
+      },
+      cwd,
+    )
+    expect(config.agent.subagentModels.defaultModel).toEqual({
+      provider: 'other',
+      model: 'other-model',
+    })
+  })
+
   it('rejects an enabled setting that authorizes no route at load time', () => {
     expect(() => resolveConfig({ agent: { subagentModels: { enabled: true } } }, cwd)).toThrow(
       /至少/,
