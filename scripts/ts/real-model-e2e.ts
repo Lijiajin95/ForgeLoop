@@ -266,6 +266,20 @@ function queryOne<T>(
   return row === undefined ? undefined : read(recordOf(row, '查询行'))
 }
 
+function dumpAnalysisAttempts(db: DatabaseSync, reqId: string): void {
+  const reports = join(ROOT, 'reports')
+  mkdirSync(reports, { recursive: true })
+  const rows = db
+    .prepare(
+      'SELECT attempt, kind, outcome, detail, child_session_id FROM requirement_analysis_attempts WHERE req_id = ? ORDER BY attempt',
+    )
+    .all(reqId)
+  writeFileSync(
+    join(reports, 'real-model-analysis.json'),
+    `${JSON.stringify({ reqId, rows }, null, 2)}\n`,
+  )
+}
+
 function count(db: DatabaseSync, sql: string, params: SQLInputValue[] = []): number {
   const row = db.prepare(sql).get(...params)
   const value = row?.['count']
@@ -328,6 +342,7 @@ async function poll(dbPath: string, startedAt: string): Promise<PollResult> {
   let lastLine = ''
   /** 首次进入 blocked 的时间；离开 blocked 即清零。 */
   let blockedSince: number | null = null
+  let dumpedFailure = false
   while (Date.now() < deadline) {
     if (!existsSync(dbPath)) {
       await sleep(5_000)
@@ -341,6 +356,10 @@ async function poll(dbPath: string, startedAt: string): Promise<PollResult> {
         requirementRowOf,
       )
       if (requirement !== undefined) {
+        if (!dumpedFailure && requirement.status === 'analysis_failed') {
+          dumpedFailure = true
+          dumpAnalysisAttempts(db, requirement.req_id)
+        }
         const verdict =
           queryOne(
             db,
