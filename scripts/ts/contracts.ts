@@ -5,12 +5,14 @@
  * 契约只描述稳定规则：分层、允许的依赖方向、外部表面、退役路径。
  * 源码文件、工具名和 Web 端点从实现自动发现，避免“新增文件先登记”的重复维护。
  * 用法：node scripts/ts/contracts.ts [--metrics | --report [--target <目录>]]
+ *       node scripts/ts/contracts.ts --compare <基线报告> <候选报告>
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { inspectArchitecture, measureDependencies } from './support/architecture.ts'
+import { compareArchitectureReports } from './support/architecture-history.ts'
 import { requireValue } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -589,7 +591,37 @@ function printArchitectureReport(): void {
   if (report.status === 'unavailable') process.exitCode = 2
 }
 
-if (process.argv.includes('--report')) {
+function printArchitectureComparison(index: number): void {
+  try {
+    const baselinePath = requireValue(process.argv[index + 1], '基线报告路径')
+    const candidatePath = requireValue(process.argv[index + 2], '候选报告路径')
+    const baseline: unknown = JSON.parse(readFileSync(baselinePath, 'utf8'))
+    const candidate: unknown = JSON.parse(readFileSync(candidatePath, 'utf8'))
+    const comparison = compareArchitectureReports(baseline, candidate)
+    console.log(JSON.stringify(comparison, null, 2))
+    if (comparison.status === 'incomparable') process.exitCode = 2
+  } catch (error) {
+    console.log(
+      JSON.stringify(
+        {
+          kind: 'architecture-comparison',
+          schemaVersion: 1,
+          status: 'incomparable',
+          reason: 'invalid-report',
+          detail: messageOf(error),
+        },
+        null,
+        2,
+      ),
+    )
+    process.exitCode = 2
+  }
+}
+
+const comparisonIndex = process.argv.indexOf('--compare')
+if (comparisonIndex >= 0) {
+  printArchitectureComparison(comparisonIndex)
+} else if (process.argv.includes('--report')) {
   printArchitectureReport()
 } else {
   runContracts()

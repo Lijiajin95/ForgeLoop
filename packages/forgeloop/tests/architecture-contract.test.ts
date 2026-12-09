@@ -152,7 +152,9 @@ describe('retired implementation admission', () => {
     expect(result.stderr).toContain('domain')
     expect(result.stderr).toContain('runtime')
   })
+})
 
+describe('architecture evidence', () => {
   it('reports a compliant source graph and its policy and source identities', () => {
     const result = check('--report')
     expect(result.status, result.stderr).toBe(0)
@@ -226,6 +228,119 @@ describe('retired implementation admission', () => {
     })
   })
 
+  it('compares added and removed edges and keeps a moved violation under the same identity', () => {
+    const domain = 'packages/forgeloop/src/domain/'
+    const target = 'packages/forgeloop/src/runtime/workspace.ts'
+    const invalid = "export { git } from '../runtime/workspace.js'\n"
+    const baselineOnly = domain + 'baseline-only.ts'
+    const shared = domain + 'shared-edge.ts'
+    const candidateOnly = domain + 'candidate-only.ts'
+    addFileContent(baselineOnly, invalid)
+    addFileContent(shared, invalid)
+    addFileContent('architecture-baseline.json', check('--report').stdout)
+    addFileContent(baselineOnly, 'export const valid = 1\n')
+    addFileContent(shared, '\n\n' + invalid)
+    addFileContent(candidateOnly, invalid)
+    addFileContent('architecture-candidate.json', check('--report').stdout)
+
+    const comparison = check(
+      '--compare',
+      'architecture-baseline.json',
+      'architecture-candidate.json',
+    )
+    expect(comparison.status, comparison.stderr).toBe(0)
+    const outcome = parseJsonRecord(comparison.stdout)
+    expect(outcome).toMatchObject<Record<string, unknown>>({
+      kind: 'architecture-comparison',
+      schemaVersion: 1,
+      status: 'compared',
+      edges: {
+        added: [{ source: candidateOnly, target }],
+        removed: [{ source: baselineOnly, target }],
+      },
+    })
+    const violations = recordOf(outcome['violations'])
+    for (const [key, source, line] of [
+      ['introduced', candidateOnly, 1],
+      ['persistent', shared, 3],
+      ['resolved', baselineOnly, 1],
+    ] as const) {
+      const matches = arrayFieldOf(violations, key)
+      expect(matches).toHaveLength(1)
+      expect(matches[0]).toMatchObject({ source, target, line })
+    }
+  })
+
+  it('reports an unavailable comparison when the rule version differs', () => {
+    addFileContent('architecture-baseline.json', check('--report').stdout)
+    const path = join(fixture, 'contracts/architecture.json')
+    writeFileSync(path, readFileSync(path, 'utf8') + '\n', 'utf8')
+    addFileContent('architecture-candidate.json', check('--report').stdout)
+
+    const result = check('--compare', 'architecture-baseline.json', 'architecture-candidate.json')
+    expect(result.status).toBe(2)
+    expect(parseJsonRecord(result.stdout)).toMatchObject({
+      status: 'incomparable',
+      reason: 'policy-changed',
+    })
+  })
+
+  it('reports an unavailable comparison when a snapshot cannot be assessed', () => {
+    addFileContent('architecture-baseline.json', check('--report').stdout)
+    const candidate = check('--report', '--target', join(fixture, 'missing'))
+    expect(candidate.status).toBe(2)
+    addFileContent('architecture-candidate.json', candidate.stdout)
+    const result = check('--compare', 'architecture-baseline.json', 'architecture-candidate.json')
+    expect(result.status).toBe(2)
+    expect(parseJsonRecord(result.stdout)).toMatchObject({
+      status: 'incomparable',
+      reason: 'scan-unavailable',
+    })
+  })
+
+  it('does not publish deltas for a different checker or malformed evidence', () => {
+    const baseline = parseJsonRecord(check('--report').stdout)
+    addFileContent('architecture-baseline.json', JSON.stringify(baseline))
+    addFileContent(
+      'architecture-candidate.json',
+      JSON.stringify({ ...baseline, checkerSha256: '1'.repeat(64) }),
+    )
+    const different = check(
+      '--compare',
+      'architecture-baseline.json',
+      'architecture-candidate.json',
+    )
+    expect(different.status).toBe(2)
+    expect(parseJsonRecord(different.stdout)).toMatchObject({ reason: 'checker-changed' })
+
+    addFileContent('architecture-candidate.json', JSON.stringify({ ...baseline, moduleGraph: [] }))
+    const invalid = check('--compare', 'architecture-baseline.json', 'architecture-candidate.json')
+    expect(invalid.status).toBe(2)
+    expect(parseJsonRecord(invalid.stdout)).toMatchObject({ reason: 'invalid-report' })
+  })
+
+  it('reads the checker policy rather than the policy in the measured workspace', () => {
+    const relative = 'packages/forgeloop/src/domain/report-target.ts'
+    const target = join(fixture, 'candidate')
+    cpSync(join(fixture, 'packages/forgeloop/src'), join(target, 'packages/forgeloop/src'), {
+      recursive: true,
+    })
+    addFileContent('candidate/' + relative, "export { git } from '../runtime/workspace.js'\n")
+    addFileContent('candidate/contracts/architecture.json', '{')
+    const baseline = parseJsonRecord(check('--report').stdout)
+    const result = check('--report', '--target', target)
+    expect(result.status, result.stderr).toBe(1)
+    const report = parseJsonRecord(result.stdout)
+    expect(report['policySha256']).toEqual(baseline['policySha256'])
+    expect(report['sourceSha256']).not.toEqual(baseline['sourceSha256'])
+    expect(arrayFieldOf(report, 'violations')[0]).toMatchObject({
+      rule: 'dependency-direction',
+      source: relative,
+    })
+  })
+})
+
+describe('architecture boundaries', () => {
   it('rejects a source import cycle', () => {
     addFileContent(
       'packages/forgeloop/src/domain/cycle-a.ts',
