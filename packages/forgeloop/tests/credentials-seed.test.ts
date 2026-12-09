@@ -44,15 +44,33 @@ describe('credentials seeding for isolated verification', () => {
 
     const result = seedCredentialsInto({ home: isolated, env: { DSH_HOME: realHome } })
     expect(result.copied).toBe(false)
+    expect(result.reason).toContain('已有')
+    expect(result.source).toBe(join(realHome, '.credentials.yaml'))
     expect(readFileSync(join(isolated, '.credentials.yaml'), 'utf8')).toBe('token: isolated\n')
+    expect(readFileSync(join(realHome, '.credentials.yaml'), 'utf8')).toBe('token: real\n')
   })
 
   it('正式凭据不存在时不复制，并指出原因', () => {
     const root = tempRoot()
     const isolated = join(root, 'isolated')
     mkdirSync(isolated, { recursive: true })
-    const result = seedCredentialsInto({ home: isolated, env: { DSH_HOME: join(root, 'missing') } })
+    const realHome = join(root, 'missing')
+    const result = seedCredentialsInto({ home: isolated, env: { DSH_HOME: realHome } })
     expect(result.copied).toBe(false)
+    expect(result.source).toBe(join(realHome, '.credentials.yaml'))
+    expect(result.reason).toContain('不存在')
+    expect(existsSync(join(isolated, '.credentials.yaml'))).toBe(false)
+  })
+
+  it('显式指定挂载凭据缺失时同样不复制并指出原因', () => {
+    const root = tempRoot()
+    const isolated = join(root, 'isolated')
+    mkdirSync(isolated, { recursive: true })
+    const missing = join(root, 'no-mount', 'credentials.yaml')
+
+    const result = seedCredentialsInto({ home: isolated, env: { FORGELOOP_VERIFICATION_CREDENTIALS: missing } })
+    expect(result.copied).toBe(false)
+    expect(result.source).toBe(missing)
     expect(result.reason).toContain('不存在')
     expect(existsSync(join(isolated, '.credentials.yaml'))).toBe(false)
   })
