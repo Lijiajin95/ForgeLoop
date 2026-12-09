@@ -62,9 +62,54 @@ make hooks      # 等价于 git config core.hooksPath .githooks
 # 或 make setup（安装依赖并装 hook）
 ```
 
-- 不做完整测试、覆盖率与变异测试（这些在 `make check` 与 CI 中）；
 - hook 只影响本机克隆，`core.hooksPath` 不随仓库分发；
 - 紧急绕过需显式 `git commit --no-verify`，不应成为常态。
+
+## 日常研发
+
+Mac 上使用仓库声明的 Node 26 与 pnpm 版本。在独立 worktree 中执行 `pnpm install --frozen-lockfile`。
+日常运行 `make check-fast`、`make format`，或在构建客户端后执行指定测试文件。
+
+```sh
+make build-client
+pnpm --filter forgeloop-dsh exec vitest run tests/command-launch.test.ts
+```
+
+日常检查和提交门禁都可以离线于 DSH、Docker 和模型服务运行。代码提交仍须执行上文的全量覆盖率门禁。
+
+## 云端验证
+
+GitHub Actions 在托管 Runner 上执行仓库验证。工程门禁在 PR、`main` 更新和手动触发时执行。
+
+| 验证 | 工作流 | 内容 |
+| --- | --- | --- |
+| 工程门禁 | [quality.yml](.github/workflows/quality.yml) | Ubuntu x64 静态检查、全量逐文件覆盖率与依赖审计。Windows x64 静态检查及 Windows x64、macOS ARM64、Ubuntu ARM64 原生兼容性。Ubuntu x64 离线 DSH Docker 验收 |
+| 深度验证 | [local-full.yml](.github/workflows/local-full.yml) | 手动运行稳定性试验、扩大属性测试样本，以及隔离的 M0 和部署中断场景 |
+| 候选包验证 | [release.yml](.github/workflows/release.yml) | 手动运行质量门禁、打包、SBOM 与同一 tarball 的离线 DSH 安装验收 |
+
+Linux 容器使用仓库维护的验证镜像和隔离启动器。离线场景使用无网络的临时容器。
+测试和容器证据通过 Actions 工件按尝试次数保存，运行日志记录安装、构建及超时等基础设施错误。
+真实模型验证限默认分支，需人工选中 `real_host` 并配置 `ENABLE_REAL_HOST` 和专用测试密钥。
+Stryker 变异仍按需执行。定时任务曾因 runner 插件装载失败被撤下。
+
+从 Mac 使用已登录的 GitHub CLI，工作流可接收 GitHub 已有的分支。使用运行详情中的 SHA 核对被测提交，
+PR 的测试可能针对 GitHub 生成的合并提交。工作流派发需要仓库写权限。
+
+```sh
+pnpm run ci:check --ref <远端分支>
+pnpm run ci:deep --ref <远端分支>
+pnpm run ci:release --ref <远端分支>
+pnpm run ci:list --branch <远端分支>
+pnpm run ci:status <run-id>
+pnpm run ci:watch <run-id>
+pnpm run ci:report <run-id> --dir <下载目录>
+pnpm run ci:logs <run-id>
+pnpm run ci:rerun <run-id>
+pnpm run ci:cancel <run-id>
+```
+
+分支保护要求 `quality` 与 `security`。快速检查、全量覆盖率、原生兼容性、容器验收和依赖审计均成功后，`quality` 才通过。
+影响核心可靠性的改动追加同一 SHA 的深度验证。候选包验收应使用拟交付的 SHA。
 
 ## Windows
 

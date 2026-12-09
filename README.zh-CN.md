@@ -65,16 +65,17 @@ DSH 是唯一常驻宿主，提供会话、模型接入、工具、UI 集成和�
 
 ## 开发
 
-使用符合[工作区](package.json)与[插件](packages/forgeloop/package.json)声明的 Node.js、npm 和 DSH 版本。首个目标环境为 macOS。
+使用[工作区清单](package.json)声明的 Node 26 和 pnpm 版本。日常在 Mac 上研发，由 GitHub Actions 执行完整检查、原生兼容性测试和隔离 Docker 验收。
 
 ```sh
 git clone https://github.com/Lijiajin95/ForgeLoop.git
 cd ForgeLoop
-make setup       # 安装依赖
-make check       # 类型检查、架构契约与行为测试
-make build       # 编译插件
-make package     # 构建候选 tarball 与产物清单
+make setup
+make check-fast
+make format
 ```
+
+定向测试、本地提交门禁和云端验证命令见[贡献规范](CONTRIBUTING.md#日常研发)。
 
 安装、模型配置与 profile 选择见需求库条目 `ops.deployment` 和[插件说明](packages/forgeloop/README.md)。`make verify-plugin` 执行真实宿主与模型冒烟，需要独立测试 DSH home 和可用的模型认证；执行前请阅读部署指南。
 

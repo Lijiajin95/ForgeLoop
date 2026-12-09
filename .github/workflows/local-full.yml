@@ -1,23 +1,15 @@
-name: Local full check
+name: Deep verification
 
-# 推送后在 GitHub-hosted Ubuntu runner 上跑全量检查：类型、lint、契约、预算与全部行为测试。
-# public 仓库使用 standard GitHub-hosted runner 不按分钟计费；不再依赖本机到 GitHub 的网络。
-# 只监听 push，fork 的 pull_request 不进入正式仓库检查。
 on:
-  push:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: local-full-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  full:
+  stability:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -27,8 +19,49 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
-      - name: Show toolchain
-        run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
-      # 全量门禁：make check = 静态检查（类型/lint/契约/预算/断言）+ 全部行为测试。
-      - run: make check
+      - run: make build
+      - run: make stability
+        env:
+          FORGELOOP_STABILITY_ROUNDS: "5"
+          FORGELOOP_PROPERTY_RUNS: "1000"
+          FORGELOOP_PROPERTY_SEED: ${{ github.run_number }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: stability-evidence-attempt-${{ github.run_attempt }}
+          path: |
+            reports/stability.json
+            reports/stability-*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  isolated-scenarios:
+    name: Isolated scenario (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [m0-loop-e2e, real-deploy-interrupt]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+      - name: Run offline DSH scenario
+        shell: bash
+        run: |
+          mkdir -p reports/docker-verification
+          make "$SCENARIO" 2>&1 | tee "reports/docker-verification/$SCENARIO.log"
+        env:
+          SCENARIO: ${{ matrix.target }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: docker-${{ matrix.target }}-evidence-attempt-${{ github.run_attempt }}
+          path: reports/docker-verification/
+          if-no-files-found: error
+          retention-days: 14

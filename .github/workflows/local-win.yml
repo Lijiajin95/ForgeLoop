@@ -1,22 +1,15 @@
-name: Local Windows check
-
-# Windows 宿主相关行为只能在 Windows runner 上验证；这里跑静态门禁与命令/路径相关的测试子集，
-# 全量测试仍由 quality.yml 的 Linux full 任务负责。
+name: Native compatibility
 
 on:
-  push:
-  pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: local-win-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   static:
+    name: Windows static checks
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
@@ -38,7 +31,12 @@ jobs:
         run: node scripts/ts/make-windows.ts check-static
 
   tests:
-    runs-on: windows-2022
+    name: Native tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
       run:
@@ -54,7 +52,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter forgeloop-dsh run build
-      - name: Run Windows behaviour subset
+      - name: Run platform-sensitive behaviour tests
         working-directory: packages/forgeloop
         run: >-
           pnpm exec vitest run
@@ -66,7 +64,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: windows-test-evidence
+          name: native-tests-${{ matrix.os }}-attempt-${{ github.run_attempt }}
           path: packages/forgeloop/reports/junit.xml
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
