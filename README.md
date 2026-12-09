@@ -56,20 +56,18 @@ Current priorities are:
 
 ## Development
 
-Use Node.js, npm, and a DSH version compatible with the [workspace](package.json) and [plugin](packages/forgeloop/package.json) manifests. The first target environment is macOS.
+Use Node 26 and the pnpm version declared in the [workspace manifest](package.json).
+macOS is the daily development environment. GitHub Actions runs full checks, native compatibility tests, and isolated Docker scenarios.
 
 ```sh
 git clone https://github.com/Lijiajin95/ForgeLoop.git
 cd ForgeLoop
-make setup       # Install dependencies
-make check       # Full checks: type checking, contracts, all behavior tests
-make check-fast  # Quick checks; never runs mutation testing
-make check MUTATION=1  # Full checks plus full Stryker mutation (slow, opt-in)
-make build       # Compile the plugin
-make package     # Build a candidate tarball and artifact manifest
+make setup
+make check-fast
+make format
 ```
 
-`make check` does not run mutation testing by default. Set `MUTATION=1` for a one-off run, or export `FORGELOOP_MUTATION=1` on a machine that should include it in every full check; `make check-fast` and `make precommit` never run mutation. Mutation is a local opt-in (`make mutation`, `make mutation-shard`, `make mutation-incremental`); no scheduled CI job runs it.
+See the [development and CI commands](CONTRIBUTING.md#日常研发) for targeted tests, the local commit gate, and cloud verification.
 
 For installation, model configuration, and profile selection, follow the library entry `ops.deployment` and the [plugin guide](packages/forgeloop/README.md). `make verify-plugin` runs a real host/model smoke test, and `make verify-e2e` runs the full real-model, real-tool delivery path from a candidate tarball; both require model authentication and are described in the deployment guide.
 

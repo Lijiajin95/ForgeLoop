@@ -1,43 +1,80 @@
 name: Release candidate
 
-# 手动发布门禁：全量检查、候选包、SBOM；ENABLE_REAL_HOST 控制 Docker 真实模型验收。
 on:
   workflow_dispatch:
+    inputs:
+      real_host:
+        description: Run the paid real-model checks on the default branch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   candidate:
+    outputs:
+      artifact-id: ${{ steps.candidate-upload.outputs.artifact-id }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rm -f packages/forgeloop/coverage/coverage-summary.json
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: make check
+      - run: make check-static
       - run: make coverage
+      - run: make format
       - run: make sbom
       - run: make package
+      - name: Install and verify the candidate without a model
+        shell: bash
+        run: |
+          files=(packages/forgeloop/dist/forgeloop-dsh-*.tgz)
+          test "${#files[@]}" -eq 1
+          test -f "${files[0]}"
+          mkdir -p reports/docker-verification
+          FORGELOOP_CANDIDATE_TARBALL="${files[0]}" make e2e 2>&1 | tee reports/docker-verification/e2e.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: candidate-upload
         with:
-          name: forgeloop-candidate
+          name: forgeloop-candidate-attempt-${{ github.run_attempt }}
           path: |
             packages/forgeloop/dist/forgeloop-dsh-*.tgz
             packages/forgeloop/dist/artifact.json
             packages/forgeloop/dist/sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: release-candidate-evidence-attempt-${{ github.run_attempt }}
+          path: |
+            packages/forgeloop/coverage/
+            packages/forgeloop/reports/junit.xml
+            reports/docker-verification/
+          if-no-files-found: error
           retention-days: 14
 
   real-host:
-    if: vars.ENABLE_REAL_HOST == 'true'
+    if: inputs.real_host
     needs: candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - name: Check real-model authorization
+        if: >-
+          vars.ENABLE_REAL_HOST != 'true' ||
+          github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        run: |
+          echo "::error::Real-model checks require ENABLE_REAL_HOST=true and the default branch."
+          exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -46,13 +83,14 @@ jobs:
           node-version: 26
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: forgeloop-candidate
+          artifact-ids: ${{ needs.candidate.outputs.artifact-id }}
           path: packages/forgeloop/dist
       - name: Real DSH + model + tool end-to-end
         shell: bash
         run: |
           files=(packages/forgeloop/dist/forgeloop-dsh-*.tgz)
-          test "${#files[@]}" -eq 1 && test -f "${files[0]}"
+          test "${#files[@]}" -eq 1
+          test -f "${files[0]}"
           export FORGELOOP_CANDIDATE_TARBALL="${files[0]}"
           make verify-plugin verify-e2e
         env:
@@ -60,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: docker-release-verification
+          name: docker-release-verification-attempt-${{ github.run_attempt }}
           path: reports/docker-verification/
           if-no-files-found: warn
           retention-days: 14

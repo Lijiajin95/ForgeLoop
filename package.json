@@ -15,7 +15,17 @@
     "format:check": "prettier --check \"packages/forgeloop/{src,tests}/**/*.ts\" \"scripts/ts/**/*.ts\" \"docs/**/*.md\"",
     "check:repo": "node scripts/ts/check-repo.ts",
     "check:commit": "node scripts/ts/check-repo.ts --coverage",
-    "lint:client": "node scripts/ts/lint-client.ts"
+    "lint:client": "node scripts/ts/lint-client.ts",
+    "ci:check": "gh workflow run quality.yml",
+    "ci:deep": "gh workflow run local-full.yml",
+    "ci:release": "gh workflow run release.yml",
+    "ci:list": "gh run list",
+    "ci:status": "gh run view --json attempt,conclusion,event,headSha,jobs,status,url,workflowName",
+    "ci:watch": "gh run watch --exit-status",
+    "ci:report": "gh run download",
+    "ci:logs": "gh run view --log-failed",
+    "ci:rerun": "gh run rerun --failed",
+    "ci:cancel": "gh run cancel"
   },
   "devDependencies": {
     "@stryker-mutator/core": "^10.1.1",
