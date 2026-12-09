@@ -1,15 +1,37 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { numberFieldOf, parseJsonRecord, requireValue } from './support/runtime.js'
+import {
+  arrayFieldOf,
+  numberFieldOf,
+  parseJsonRecord,
+  recordOf,
+  requireValue,
+} from './support/runtime.js'
 
 const root = resolve(import.meta.dirname, '../../..')
 let fixture = ''
 
 beforeEach(() => {
   fixture = mkdtempSync(join(tmpdir(), 'forgeloop-contract-'))
+  const dependencies = join(fixture, 'node_modules')
+  mkdirSync(dependencies)
+  symlinkSync(
+    realpathSync(join(root, 'node_modules/typescript')),
+    join(dependencies, 'typescript'),
+    'junction',
+  )
   for (const path of [
     'packages/forgeloop/src',
     'packages/forgeloop/client.js',
@@ -129,6 +151,79 @@ describe('retired implementation admission', () => {
     expect(result.stdout).toBe('')
     expect(result.stderr).toContain('domain')
     expect(result.stderr).toContain('runtime')
+  })
+
+  it('reports a compliant source graph and its policy and source identities', () => {
+    const result = check('--report')
+    expect(result.status, result.stderr).toBe(0)
+    const report = parseJsonRecord(result.stdout)
+    expect(report).toMatchObject<Record<string, unknown>>({
+      kind: 'architecture-report',
+      schemaVersion: 1,
+      status: 'passed',
+      policySha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      checkerSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      sourceSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      violations: [],
+      errors: [],
+    })
+    expect(report['moduleGraph']).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: 'packages/forgeloop/src/runtime/workspace.ts' }),
+      ]),
+    )
+  })
+
+  it('retains the graph and blocked edge when a candidate violates a rule', () => {
+    const source = 'packages/forgeloop/src/domain/report-edge.ts'
+    const target = 'packages/forgeloop/src/runtime/workspace.ts'
+    addFileContent(source, "export { git } from '../runtime/workspace.js'\n")
+    const result = check('--report')
+    expect(result.status, result.stderr).toBe(1)
+    const report = parseJsonRecord(result.stdout)
+    expect(report).toMatchObject<Record<string, unknown>>({
+      status: 'violations',
+      errors: [],
+      moduleGraph: expect.arrayContaining([{ path: source, layer: 'domain', dependsOn: [target] }]),
+    })
+    const violations = arrayFieldOf(report, 'violations')
+    expect(violations).toHaveLength(1)
+    const violation = recordOf(requireValue(violations[0]))
+    expect(violation).toMatchObject({ rule: 'dependency-direction', source, target, line: 1 })
+    expect(violation['id']).toMatch(/^[a-f0-9]{64}$/)
+  })
+
+  it('distinguishes an unavailable scan from a code violation', () => {
+    addFileContent('contracts/architecture.json', '{')
+    const result = check('--report')
+    expect(result.status).toBe(2)
+    expect(parseJsonRecord(result.stdout)).toMatchObject<Record<string, unknown>>({
+      status: 'unavailable',
+      policySha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      sourceSha256: null,
+      violations: [],
+      errors: [expect.any(String)],
+    })
+  })
+
+  it('uses syntax to find imports and skips dependency-looking comments and strings', () => {
+    const source = 'packages/forgeloop/src/domain/report-parser.ts'
+    addFileContent(
+      source,
+      [
+        "// export { git } from '../runtime/workspace.js'",
+        'export const example = \'import("../runtime/workspace.js")\'',
+        "export type Example = import('../domain/json.js').JsonObject",
+      ].join('\n'),
+    )
+    const result = check('--report')
+    expect(result.status, result.stderr).toBe(0)
+    expect(parseJsonRecord(result.stdout)).toMatchObject<Record<string, unknown>>({
+      status: 'passed',
+      moduleGraph: expect.arrayContaining([
+        { path: source, layer: 'domain', dependsOn: ['packages/forgeloop/src/domain/json.ts'] },
+      ]),
+    })
   })
 
   it('rejects a source import cycle', () => {

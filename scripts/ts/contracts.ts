@@ -4,12 +4,13 @@
  *
  * 契约只描述稳定规则：分层、允许的依赖方向、外部表面、退役路径。
  * 源码文件、工具名和 Web 端点从实现自动发现，避免“新增文件先登记”的重复维护。
- * 用法：node scripts/ts/contracts.ts [--metrics]
+ * 用法：node scripts/ts/contracts.ts [--metrics | --report [--target <目录>]]
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
+import { inspectArchitecture, measureDependencies } from './support/architecture.ts'
 import { requireValue } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -57,249 +58,6 @@ function filesUnder(path: string): string[] {
     else if (entry.name.endsWith('.ts')) result.push(child)
   }
   return result
-}
-
-function inside(parent: string, child: string): boolean {
-  const rel = relative(parent, child)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
-}
-
-interface Layer {
-  readonly name: string
-  readonly path: string
-  readonly may_import: readonly string[]
-  /** 该层禁止依赖的宿主副作用模块；裸名与 node: 前缀等价，例如 fs 命中 fs/promises。 */
-  readonly forbidden_modules?: readonly string[]
-}
-
-/** 所有模块说明符：静态导入、副作用导入、动态导入、require 与再导出。 */
-function moduleSpecifiers(source: string): string[] {
-  const patterns = [
-    /\bfrom\s*['"]([^'"]+)['"]/g,
-    /\bimport\s+['"]([^'"]+)['"]/g,
-    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-  ]
-  const found = new Set<string>()
-  for (const pattern of patterns) {
-    for (const match of source.matchAll(pattern)) {
-      if (match[1] !== undefined) found.add(match[1])
-    }
-  }
-  return [...found]
-}
-
-function hostModule(specifier: string): string {
-  return specifier.replace(/^node:/, '').split('/')[0] ?? specifier
-}
-
-function layerOf(file: string, layers: readonly Layer[]): Layer | undefined {
-  const candidates = layers.filter(
-    (layer) => file === layer.path || file.startsWith(`${layer.path}/`),
-  )
-  candidates.sort((left, right) => right.path.length - left.path.length)
-  return candidates[0]
-}
-
-function localImport(fromFile: string, specifier: string): string | null {
-  let target = resolve(dirname(join(ROOT, fromFile)), specifier)
-  if (target.endsWith('.js')) target = `${target.slice(0, -3)}.ts`
-  else if (!target.endsWith('.ts')) {
-    if (existsSync(`${target}.ts`)) target = `${target}.ts`
-    else if (existsSync(join(target, 'index.ts'))) target = join(target, 'index.ts')
-  }
-  const rel = relative(ROOT, target).split(sep).join('/')
-  if (rel.startsWith('..') || isAbsolute(rel)) return null
-  return existsSync(join(ROOT, rel)) ? rel : null
-}
-
-function importSpecifiers(source: string): string[] {
-  const staticImports = [...source.matchAll(/(?:from|import)\s+['"](\.[^'"]+)['"]/g)].map((match) =>
-    requireValue(match[1]),
-  )
-  const dynamicImports = [...source.matchAll(/import\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g)].map(
-    (match) => requireValue(match[1]),
-  )
-  const reExports = [
-    ...source.matchAll(/export\s+(?:\*|\{[^}]*\})\s+from\s+['"](\.[^'"]+)['"]/g),
-  ].map((match) => requireValue(match[1]))
-  return [...new Set([...staticImports, ...dynamicImports, ...reExports])]
-}
-
-function parseLayer(
-  raw: unknown,
-  sourceRoot: string,
-  names: Set<string>,
-  paths: Set<string>,
-): Layer | null {
-  const name = field(raw, 'name')
-  if (typeof name !== 'string' || !name.trim()) {
-    fail('layers.name 必须是非空字符串')
-    return null
-  }
-  const layerPath = field(raw, 'path')
-  if (typeof layerPath !== 'string' || !layerPath.trim()) {
-    fail(`分层 ${name} 缺少 path`)
-    return null
-  }
-  if (names.has(name)) fail(`分层名称重复：${name}`)
-  if (paths.has(layerPath)) fail(`分层路径重复：${layerPath}`)
-  names.add(name)
-  paths.add(layerPath)
-  const mayImport = field(raw, 'may_import')
-  if (!isStringArray(mayImport)) {
-    fail(`分层 ${name} 的 may_import 必须是字符串数组`)
-    return null
-  }
-  const absolute = join(ROOT, layerPath)
-  if (!existsSync(absolute)) fail(`分层路径不存在：${layerPath}`)
-  if (!inside(join(ROOT, sourceRoot), absolute))
-    fail(`分层路径必须位于 ${sourceRoot} 内：${layerPath}`)
-  const forbiddenField = field(raw, 'forbidden_modules')
-  const forbidden = isStringArray(forbiddenField) ? forbiddenField : undefined
-  if (forbiddenField !== undefined && !forbidden) {
-    fail(`分层 ${name} 的 forbidden_modules 必须是字符串数组`)
-    return null
-  }
-  return {
-    name,
-    path: layerPath,
-    may_import: mayImport,
-    ...(forbidden ? { forbidden_modules: forbidden } : {}),
-  }
-}
-
-function checkLayers(
-  contract: unknown,
-): { sourceRoot: string; layers: Layer[]; sourceFiles: string[] } | null {
-  const packagePath = field(field(contract, 'runtime'), 'package')
-  if (typeof packagePath !== 'string' || !packagePath) {
-    fail('runtime.package 缺失')
-    return null
-  }
-  const sourceRoot = `${packagePath}/src`
-  if (!existsSync(join(ROOT, sourceRoot))) {
-    fail(`活动源码目录不存在：${sourceRoot}`)
-    return null
-  }
-  const rawLayers = field(contract, 'layers')
-  if (!isArray(rawLayers) || rawLayers.length === 0) {
-    fail('layers 不能为空')
-    return null
-  }
-  const layers: Layer[] = []
-  const names = new Set<string>()
-  const paths = new Set<string>()
-  for (const raw of rawLayers) {
-    const layer = parseLayer(raw, sourceRoot, names, paths)
-    if (layer) layers.push(layer)
-  }
-  for (const layer of layers) {
-    for (const dependency of layer.may_import) {
-      if (!names.has(dependency)) fail(`分层 ${layer.name} 引用了不存在的依赖层 ${dependency}`)
-    }
-  }
-  const sourceFiles = filesUnder(sourceRoot).sort()
-  if (sourceFiles.length === 0) fail(`没有扫描到源码：${sourceRoot}`)
-  return { sourceRoot, layers, sourceFiles }
-}
-
-function checkDependencies(
-  sourceRoot: string,
-  layers: Layer[],
-  sourceFiles: string[],
-): ReadonlyMap<string, readonly string[]> {
-  const graph = new Map<string, string[]>()
-  const used = new Set<string>()
-  for (const file of sourceFiles) {
-    const layer = layerOf(file, layers)
-    if (!layer) {
-      fail(`无法判定分层：${file}`)
-      continue
-    }
-    used.add(layer.name)
-    const text = readFileSync(join(ROOT, file), 'utf8')
-    checkForbiddenModules(file, layer, text)
-    graph.set(file, dependencyEdges({ file, sourceRoot, layers, layer, text }))
-  }
-  for (const layer of layers) {
-    if (!used.has(layer.name)) fail(`分层 ${layer.name} 没有覆盖任何源码文件`)
-  }
-  detectCycles(graph)
-  return graph
-}
-
-function checkForbiddenModules(file: string, layer: Layer, text: string): void {
-  const forbidden = layer.forbidden_modules ?? []
-  if (forbidden.length === 0) return
-  const allowed = new Set(forbidden.map(hostModule))
-  for (const specifier of moduleSpecifiers(text)) {
-    if (allowed.has(hostModule(specifier))) {
-      fail(`${file}（${layer.name}）不得依赖宿主副作用模块 ${specifier}`)
-      break
-    }
-  }
-}
-
-function dependencyEdges(input: {
-  file: string
-  sourceRoot: string
-  layers: readonly Layer[]
-  layer: Layer
-  text: string
-}): string[] {
-  const { file, sourceRoot, layers, layer, text } = input
-  const dependencies: string[] = []
-  for (const specifier of importSpecifiers(text)) {
-    const target = localImport(file, specifier)
-    if (target === null) {
-      fail(`${file} 的相对导入无法解析：${specifier}`)
-      continue
-    }
-    if (!inside(join(ROOT, sourceRoot), join(ROOT, target))) {
-      fail(`${file} 导入了活动源码外模块：${specifier}`)
-      continue
-    }
-    dependencies.push(target)
-    if (target === file) continue
-    const targetLayer = layerOf(target, layers)
-    if (!targetLayer) {
-      fail(`${file} 导入了契约外模块 ${target}`)
-      continue
-    }
-    if (targetLayer.name !== layer.name && !layer.may_import.includes(targetLayer.name)) {
-      fail(`${file}（${layer.name}）不得依赖 ${targetLayer.name}（${specifier}）`)
-    }
-  }
-  return dependencies
-}
-
-function detectCycles(graph: Map<string, string[]>): void {
-  const state = new Map<string, 0 | 1 | 2>()
-  const stack: string[] = []
-  const reported = new Set<string>()
-  const visit = (file: string): void => {
-    state.set(file, 1)
-    stack.push(file)
-    for (const dependency of graph.get(file) ?? []) {
-      const status = state.get(dependency)
-      if (status === 1) {
-        const start = stack.indexOf(dependency)
-        const cycle = [...stack.slice(start), dependency].join(' -> ')
-        if (!reported.has(cycle)) {
-          reported.add(cycle)
-          fail(`循环依赖：${cycle}`)
-        }
-      } else if (status !== 2) {
-        visit(dependency)
-      }
-    }
-    stack.pop()
-    state.set(file, 2)
-  }
-  for (const file of graph.keys()) {
-    if (!state.has(file)) visit(file)
-  }
 }
 
 function checkPersistence(contract: unknown): void {
@@ -703,13 +461,13 @@ function checkNoPython(): void {
   }
 }
 
-function checkArchitecture():
-  { layers: readonly Layer[]; graph: ReadonlyMap<string, readonly string[]> } | undefined {
+const ARCHITECTURE_POLICY = join(ROOT, 'contracts/architecture.json')
+
+function checkArchitecture() {
   const contract = readJson('contracts/architecture.json')
-  if (field(contract, 'schema_version') !== 3) fail('architecture.json schema_version 必须是 3')
-  const layout = checkLayers(contract)
-  if (!layout) return
-  const graph = checkDependencies(layout.sourceRoot, layout.layers, layout.sourceFiles)
+  const report = inspectArchitecture(ROOT, ARCHITECTURE_POLICY)
+  for (const error of report.errors) fail(error)
+  for (const violation of report.violations) fail(violation.message)
   checkPersistence(contract)
   checkModelSurface(contract)
   checkUiSurface(contract)
@@ -724,30 +482,7 @@ function checkArchitecture():
       else if (existsSync(join(ROOT, path))) fail(`已退役路径不得重新进入工作树：${path}`)
     }
   }
-  return { layers: layout.layers, graph }
-}
-
-function measureDependencies(
-  layers: readonly Layer[],
-  graph: ReadonlyMap<string, readonly string[]>,
-) {
-  const modules = Array.from(graph, ([path, dependencies]) => ({
-    path,
-    layer: layerOf(path, layers)?.name ?? '',
-    dependsOn: [...new Set(dependencies.filter((target) => graph.has(target)))].sort(),
-  }))
-  const layerByPath = new Map(modules.map(({ path, layer }) => [path, layer]))
-  return {
-    moduleCount: modules.length,
-    dependencyCount: modules.reduce((total, module) => total + module.dependsOn.length, 0),
-    crossLayerDependencyCount: modules.reduce(
-      (total, module) =>
-        total +
-        module.dependsOn.filter((target) => layerByPath.get(target) !== module.layer).length,
-      0,
-    ),
-    modules,
-  }
+  return report
 }
 
 function gitOr(args: readonly string[]): string {
@@ -760,11 +495,11 @@ function gitOr(args: readonly string[]): string {
 
 function architectureMetrics(
   days: number,
-  layout: NonNullable<ReturnType<typeof checkArchitecture>>,
+  layout: ReturnType<typeof checkArchitecture>,
 ): Record<string, unknown> {
   const contract = readJson('contracts/architecture.json')
   const packagePath = String(field(field(contract, 'runtime'), 'package'))
-  const dependencies = measureDependencies(layout.layers, layout.graph)
+  const dependencies = measureDependencies(layout.moduleGraph)
   const localEdges = dependencies.dependencyCount
   const crossLayerEdges = dependencies.crossLayerDependencyCount
   const since = String(days) + ' days ago'
@@ -819,11 +554,11 @@ function architectureMetrics(
       dirty: gitOr(['status', '--porcelain']).trim() !== '',
     },
     modules: dependencies.moduleCount,
-    layers: layout.layers.length,
+    layers: layout.layerCount,
     moduleCount: dependencies.moduleCount,
     dependencyCount: localEdges,
     crossLayerDependencyCount: crossLayerEdges,
-    moduleGraph: dependencies.modules,
+    moduleGraph: layout.moduleGraph,
     localEdges,
     crossLayerEdges,
     crossLayerRatio:
@@ -833,24 +568,53 @@ function architectureMetrics(
   }
 }
 
-let architecture: ReturnType<typeof checkArchitecture>
-try {
-  architecture = checkArchitecture()
-  checkNoPython()
-} catch (error) {
-  fail(`契约校验异常：${messageOf(error)}`)
+function printArchitectureReport(): void {
+  const targetIndex = process.argv.indexOf('--target')
+  const target = targetIndex === -1 ? ROOT : process.argv[targetIndex + 1]
+  if (target === undefined || target.startsWith('--')) {
+    console.log(
+      JSON.stringify({
+        kind: 'architecture-report',
+        schemaVersion: 1,
+        status: 'unavailable',
+        errors: ['--target 需要目录'],
+      }),
+    )
+    process.exitCode = 2
+    return
+  }
+  const report = inspectArchitecture(target, ARCHITECTURE_POLICY)
+  console.log(JSON.stringify(report, null, 2))
+  if (report.status === 'violations') process.exitCode = 1
+  if (report.status === 'unavailable') process.exitCode = 2
 }
 
-if (failures.length > 0) {
-  for (const failure of failures) console.error(`[contracts] FAIL ${failure}`)
-  process.exitCode = 1
-} else if (architecture && process.argv.includes('--metrics')) {
-  const index = process.argv.indexOf('--days')
-  const raw = index >= 0 ? Number(process.argv[index + 1]) : 30
-  const days = Number.isFinite(raw) && raw > 0 ? raw : 30
-  console.log(JSON.stringify(architectureMetrics(days, architecture), null, 2))
+if (process.argv.includes('--report')) {
+  printArchitectureReport()
 } else {
-  console.log(
-    '[contracts] OK：分层、依赖、循环、退役路径、工具、UI 与会话边界一致；活动代码未引用 Python',
-  )
+  runContracts()
+}
+
+function runContracts(): void {
+  let architecture: ReturnType<typeof checkArchitecture> | undefined
+  try {
+    architecture = checkArchitecture()
+    checkNoPython()
+  } catch (error) {
+    fail(`契约校验异常：${messageOf(error)}`)
+  }
+
+  if (failures.length > 0) {
+    for (const failure of failures) console.error(`[contracts] FAIL ${failure}`)
+    process.exitCode = 1
+  } else if (architecture && process.argv.includes('--metrics')) {
+    const index = process.argv.indexOf('--days')
+    const raw = index >= 0 ? Number(process.argv[index + 1]) : 30
+    const days = Number.isFinite(raw) && raw > 0 ? raw : 30
+    console.log(JSON.stringify(architectureMetrics(days, architecture), null, 2))
+  } else {
+    console.log(
+      '[contracts] OK：分层、依赖、循环、退役路径、工具、UI 与会话边界一致；活动代码未引用 Python',
+    )
+  }
 }
