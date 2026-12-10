@@ -5,6 +5,7 @@
  * 契约只描述稳定规则：分层、允许的依赖方向、外部表面、退役路径。
  * 源码文件、工具名和 Web 端点从实现自动发现，避免“新增文件先登记”的重复维护。
  * 用法：node scripts/ts/contracts.ts [--metrics | --report [--target <目录>]]
+ *       node scripts/ts/contracts.ts --compare <基线报告> <候选报告> [--markdown]
  */
 
 import { existsSync, readFileSync, readdirSync, statSync, writeSync } from 'node:fs'
@@ -12,6 +13,11 @@ import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { waitPrimitiveIssues } from '../../packages/forgeloop/src/domain/wait-primitives.ts'
 import { inspectArchitecture } from './support/architecture.ts'
+import {
+  architectureComparisonMarkdown,
+  architectureFitness,
+  compareArchitectureReports,
+} from './support/architecture-history.ts'
 import { requireValue } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -26,23 +32,63 @@ function printArchitectureReport(): number {
   const targetIndex = process.argv.indexOf('--target')
   const target = targetIndex === -1 ? ROOT : process.argv[targetIndex + 1]
   if (target === undefined || target.startsWith('--')) {
-    console.log(
-      JSON.stringify({
+    writeSync(
+      1,
+      `${JSON.stringify({
         kind: 'architecture-report',
         schemaVersion: 1,
         status: 'unavailable',
         errors: ['--target 需要目录'],
-      }),
+        fitnessFunctions: architectureFitness(null),
+      })}\n`,
     )
     return 2
   }
   const report = inspectArchitecture(target, ARCHITECTURE_POLICY)
+  const fitnessFunctions = architectureFitness(
+    report.status === 'unavailable' ? null : report.violations,
+  )
   // 报告常超过 64KB：同步写入 fd 1，避免 process.exit 截断管道里尚未刷出的内容。
-  writeSync(1, `${JSON.stringify(report, null, 2)}\n`)
+  writeSync(1, `${JSON.stringify({ ...report, fitnessFunctions }, null, 2)}\n`)
   return report.status === 'violations' ? 1 : report.status === 'unavailable' ? 2 : 0
 }
 
-if (process.argv.includes('--report')) {
+function printArchitectureComparison(index: number): number {
+  try {
+    const baselinePath = requireValue(process.argv[index + 1], '基线报告路径')
+    const candidatePath = requireValue(process.argv[index + 2], '候选报告路径')
+    const baseline: unknown = JSON.parse(readFileSync(baselinePath, 'utf8'))
+    const candidate: unknown = JSON.parse(readFileSync(candidatePath, 'utf8'))
+    const comparison = compareArchitectureReports(baseline, candidate)
+    if (process.argv.includes('--markdown')) {
+      writeSync(1, architectureComparisonMarkdown(comparison))
+    } else {
+      writeSync(1, `${JSON.stringify(comparison, null, 2)}\n`)
+    }
+    return comparison.status === 'incomparable' ? 2 : 0
+  } catch (error) {
+    writeSync(
+      1,
+      `${JSON.stringify(
+        {
+          kind: 'architecture-comparison',
+          schemaVersion: 1,
+          status: 'incomparable',
+          reason: 'invalid-report',
+          detail: messageOf(error),
+        },
+        null,
+        2,
+      )}\n`,
+    )
+    return 2
+  }
+}
+
+const comparisonIndex = process.argv.indexOf('--compare')
+if (comparisonIndex >= 0) {
+  process.exit(printArchitectureComparison(comparisonIndex))
+} else if (process.argv.includes('--report')) {
   process.exit(printArchitectureReport())
 }
 
