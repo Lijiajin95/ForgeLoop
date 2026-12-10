@@ -52,7 +52,7 @@ DSH 是唯一常驻宿主，提供会话、模型接入、工具、UI 集成和�
 
 ## 开发
 
-安装 [`just`](https://github.com/casey/just)（`brew install just`），并使用[工作区清单](package.json)声明的 Node 26 和 pnpm 版本。日常在 Mac 上研发，由 GitHub Actions 执行完整检查、原生兼容性测试和隔离 Docker 验收。
+安装 [`just`](https://github.com/casey/just)（`brew install just`；CI 固定 1.59.0），并使用[工作区清单](package.json)声明的 Node 26 和 pnpm 版本。日常在 Mac 上研发，由 GitHub Actions 执行完整检查、原生兼容性测试和隔离 Docker 验收。
 
 ```sh
 git clone https://github.com/Lijiajin95/ForgeLoop.git

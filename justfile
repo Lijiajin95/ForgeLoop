@@ -185,7 +185,7 @@ reliability-report-fast:
 stability:
     {{ node }} scripts/ts/stability.ts
 
-# 增量/受控变异（默认 SCOPE=incremental）
+# 增量/受控变异（默认 incremental）
 mutation-incremental scope="" base="":
     {{ node }} scripts/ts/mutation-incremental.ts {{ if scope != "" { "--scope " + quote(scope) } else { "" } }} {{ if base != "" { "--base " + quote(base) } else { "" } }}
 

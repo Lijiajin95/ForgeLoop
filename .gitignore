@@ -51,6 +51,8 @@ frontend/stryker.log
 .pnpm-store/
 packages/*/lib/
 .runtime/
+packages/forgeloop/.cache-cov*/
+packages/forgeloop/coverage/
 
 # Stryker 变异测试现场产物（JSON 报告在已忽略的 reports/ 下）
 packages/forgeloop/.stryker-tmp/

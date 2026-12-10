@@ -43,8 +43,8 @@ Some workflow operations remain internal, and availability depends on the revisi
 
 ## Development
 
-Install [`just`](https://github.com/casey/just) (`brew install just`) and use Node 26 and the pnpm version
-declared in the [workspace manifest](package.json).
+Install [`just`](https://github.com/casey/just) (`brew install just`; CI pins 1.59.0) and use Node 26 and
+the pnpm version declared in the [workspace manifest](package.json).
 macOS is the daily development environment. GitHub Actions runs full checks, native compatibility tests, and isolated Docker scenarios.
 
 ```sh

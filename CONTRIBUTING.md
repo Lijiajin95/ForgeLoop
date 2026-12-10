@@ -54,7 +54,7 @@
 
 注意边界：pre-commit 是**本地**约束，`git commit --no-verify` 能绕过；远端 CI 只能约束 push/merge，
 不能阻止本地提交。`just commit-check` 生成的 `packages/forgeloop/coverage/coverage-summary.json`
-属于生成物，hook 在检查后恢复它，不应进入暂存区。
+属于生成物，已在 `.gitignore` 中忽略，不应进入提交。
 任务开始用 `just worktree-start <task>` 创建独立现场；纯文档改动可在主工作树提交。新克隆执行一次安装：
 
 ```bash
@@ -67,7 +67,8 @@ just hooks      # 等价于 git config core.hooksPath .githooks
 
 ## 日常研发
 
-Mac 上使用仓库声明的 Node 26 与 pnpm 版本。在独立 worktree 中执行 `pnpm install --frozen-lockfile`。
+Mac 上使用仓库声明的 Node 26 与 pnpm 版本，并安装 `just`（`brew install just`；CI 固定 1.59.0；
+Windows 见下文）。在独立 worktree 中执行 `pnpm install --frozen-lockfile`。
 日常运行 `just check-fast`、`just format`，或在构建客户端后执行指定测试文件。
 需要全量变异时用 `MUTATION=1 just check`（慢，默认不运行）。
 
