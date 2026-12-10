@@ -13,6 +13,7 @@ import {
 } from './runtime/board-route.js'
 import { installSessionSurface, type SessionTenantSource } from './session/index.js'
 import { installRecoveredPublisher } from './session/recovery.js'
+import { installStagePublisher } from './session/stage-progress.js'
 import {
   WorkspaceTenants,
   type LegacyProject,
@@ -327,6 +328,7 @@ export function apply(
   const createTenant = (runtimeConfig: ForgeLoopConfig) => {
     const runtime = new ForgeLoopRuntime({ ctx, config: runtimeConfig })
     installRecoveredPublisher(ctx, runtime)
+    installStagePublisher(ctx, runtime)
     const coordinator = new Coordinator({
       runtime,
       pollSeconds: runtimeConfig.pollSeconds,

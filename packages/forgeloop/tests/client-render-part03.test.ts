@@ -16,6 +16,7 @@ import {
   PlanNodeView,
   REQUIREMENT_TONES,
   RequirementsTail,
+  StageNodeView,
   TASK_TONES,
   actionRequest,
   actionSuccessKey,
@@ -339,7 +340,7 @@ describe('part-03 flow node definition', () => {
     ).toMatchObject({ data: {} })
   })
 
-  it('lists the seven registered flow nodes in order', () => {
+  it('lists the eight registered flow nodes in order', () => {
     expect(FLOW_NODES.map((node) => node.key)).toEqual([
       'forgeloop-intake',
       'forgeloop-analysis',
@@ -347,6 +348,7 @@ describe('part-03 flow node definition', () => {
       'forgeloop-clarification',
       'forgeloop-answer',
       'forgeloop-plan',
+      'forgeloop-stage',
       'forgeloop-dialogue',
     ])
     expect(FLOW_NODES.map((node) => node.definition.kind)).toEqual([
@@ -356,6 +358,7 @@ describe('part-03 flow node definition', () => {
       'forgeloop-clarification',
       'forgeloop-answer',
       'forgeloop-plan',
+      'forgeloop-stage',
       'forgeloop-dialogue',
     ])
     expect(FLOW_NODES.every((node) => typeof node.component === 'function')).toBe(true)
@@ -570,6 +573,8 @@ describe('part-03 chat node views', () => {
     expect(missing).toContain('runtime')
 
     expect(textOf(DialogueNodeView({ t }))).not.toBe('')
+    if (!isVNode(query)) throw new Error('对话回执不是会话块')
+    expect(query.props['data-kind']).toBe('receipt')
   })
 
   it('labels every dialogue shape so a receipt never reads as a query by default', () => {
@@ -592,6 +597,35 @@ describe('part-03 chat node views', () => {
       node: { data: { shape: 'unexpected', answer: 'outcome', evidence: { version: 0 } } },
     })
     expect(textOf(unknown)).toContain('node.dialogue.statement')
+  })
+})
+
+describe('part-03 background stage update', () => {
+  const stageData = {
+    reqId: 'req-2',
+    title: 'second requirement',
+    stage: 'developing',
+    previousStage: 'approved',
+    at: '2026-12-10T02:00:00.000Z',
+  }
+
+  it('shows the requirement identity and actual stage as a background update', () => {
+    const tree = StageNodeView({ t, node: { data: stageData } })
+    if (!isVNode(tree)) throw new Error('后台进展不是会话块')
+    expect(tree.props['data-kind']).toBe('plan-progress')
+    const text = textOf(tree)
+    expect(text).toContain('chat.backgroundUpdate')
+    expect(text).toContain('node.intake.req(reqId=req-2)')
+    expect(text).toContain('stage=developing')
+    expect(text).toContain('previousStage=approved')
+    expect(text).toContain('chat.backgroundUpdateHint')
+  })
+
+  it('degrades without a stage instead of pretending to be a reply', () => {
+    const tree = StageNodeView({ t, node: { data: { reqId: 'req-3' } } })
+    if (!isVNode(tree)) throw new Error('后台进展不是会话块')
+    expect(tree.props['data-kind']).toBe('plan-progress')
+    expect(textOf(tree)).toContain('req-3')
   })
 })
 
@@ -1537,7 +1571,7 @@ describe('part-03 requirements tail', () => {
     await flushPromises()
   })
 
-  it('shows the requirement progress summary with goals and sibling requirements', async () => {
+  it('shows background updates with each requirement identity and stage', async () => {
     resetRender()
     queueStates(
       readyState([
@@ -1555,20 +1589,24 @@ describe('part-03 requirements tail', () => {
     )
     installFetch(() => jsonResponse({}))
     const tree = RequirementsTail({ t, sessionId, useProjection, useChat, turn: 2 })
+    if (!isVNode(tree)) throw new Error('需求进展不是会话块')
+    expect(tree.props['data-kind']).toBe('plan-progress')
     const text = textOf(tree)
-    expect(text).toContain('chat.progress')
-    expect(text).toContain('status=analysis_failed')
+    expect(text).toContain('chat.backgroundUpdate')
+    expect(text).toContain('chat.backgroundUpdateHint')
+    expect(text).toContain('chat.backgroundProgress(reqId=req-1')
+    expect(text).toContain('chat.backgroundProgress(reqId=req-2')
+    expect(text).toContain('chat.backgroundProgress(reqId=req-3')
+    expect(text).toContain('stage=analysis_failed')
+    expect(text).toContain('stage=draft')
+    expect(text).toContain('stage=specified')
     expect(text).toContain('blocked by dependency')
     expect(text).toContain('chat.seeProgress')
-    expect(text).toContain('chat.currentSummary')
     expect(text).toContain('finish the work')
-    expect(text).toContain('chat.otherProgress')
-    expect(text).toContain('chat.draft')
-    expect(text).toContain('chat.specified')
     await flushPromises()
   })
 
-  it('renders a draft requirement without blocked or goal details', async () => {
+  it('renders a draft requirement with its identity and stage instead of folding it', async () => {
     resetRender()
     queueStates(
       readyState([{ reqId: 'req-1', title: 'draft title', status: 'draft', clarifications: [] }]),
@@ -1576,10 +1614,26 @@ describe('part-03 requirements tail', () => {
     installFetch(() => jsonResponse({}))
     const tree = RequirementsTail({ t, sessionId, useProjection, useChat, turn: 2 })
     const text = textOf(tree)
-    expect(text).toContain('chat.draft')
-    expect(text).not.toContain('chat.otherProgress')
-    expect(text).not.toContain('chat.currentSummary')
+    expect(text).toContain('chat.backgroundProgress(reqId=req-1')
+    expect(text).toContain('stage=draft')
     expect(text).not.toContain('blocked by dependency')
+    await flushPromises()
+  })
+
+  it('does not present background updates as a reply to the current query', async () => {
+    resetRender()
+    queueStates(readyState([{ reqId: 'req-1', title: 'query target', status: 'developing' }]))
+    installFetch(() => jsonResponse({}))
+    const tree = RequirementsTail({ t, sessionId, useProjection, useChat, turn: 2 })
+    if (!isVNode(tree)) throw new Error('需求进展不是会话块')
+    expect(tree.props['data-kind']).toBe('plan-progress')
+    const receipt = DialogueNodeView({
+      t,
+      node: { data: { shape: 'query', answer: 'current answer', evidence: { reqId: 'req-1' } } },
+    })
+    if (!isVNode(receipt)) throw new Error('对话回执不是会话块')
+    expect(receipt.props['data-kind']).toBe('receipt')
+    expect(receipt.props['data-kind']).not.toBe(tree.props['data-kind'])
     await flushPromises()
   })
 

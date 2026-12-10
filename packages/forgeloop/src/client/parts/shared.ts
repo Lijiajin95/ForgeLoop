@@ -69,6 +69,7 @@ export const CONVERSATION_STYLE = `
 .flb-conversation{margin:6px 0 14px;color:inherit;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
 .flb-conversation[data-kind=receipt]{font-size:12px;color:var(--dsw-alias-label-secondary)}
 .flb-conversation[data-kind=progress]{margin-top:10px}
+.flb-conversation[data-kind=plan-progress]{margin-top:10px;padding-left:10px;border-left:2px solid var(--dsw-alias-state-business-primary)}
 .flb-conversation[data-kind=error] .flb-conversation-text:first-of-type{color:var(--dsw-alias-state-error-primary)}
 .flb-conversation-author{font-size:12px;font-weight:650}
 .flb-conversation-text{margin:0 0 5px;white-space:pre-wrap}

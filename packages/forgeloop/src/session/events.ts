@@ -8,6 +8,8 @@ export const FORGELOOP_PLAN_EVENT = 'plugin:forgeloop/plan'
 export const FORGELOOP_ERROR_EVENT = 'plugin:forgeloop/error'
 /** 查询、讨论与非交办输入的对话回执；不建立需求，不进入模型历史。 */
 export const FORGELOOP_DIALOGUE_EVENT = 'plugin:forgeloop/dialogue'
+/** 后台阶段推进：载荷带所属需求与实际阶段，不按当前查询的回执呈现。 */
+export const FORGELOOP_STAGE_EVENT = 'plugin:forgeloop/stage'
 
 import { asRecord } from '../domain/json.js'
 import { inputKindOf } from '../domain/requirement.js'

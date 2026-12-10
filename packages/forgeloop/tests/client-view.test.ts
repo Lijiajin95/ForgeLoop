@@ -385,37 +385,6 @@ describe('client conversation view', () => {
     expect(registrations.map((entry) => entry.id)).not.toContain('forgeloop-mode')
   })
 
-  it('registers custom chat nodes for ForgeLoop intake, analysis and errors', () => {
-    const nodes = registrations.filter((entry) => entry.name === 'conversation.chat.node')
-    expect(nodes.map((entry) => entry.key).sort()).toEqual([
-      'forgeloop-analysis',
-      'forgeloop-answer',
-      'forgeloop-clarification',
-      'forgeloop-dialogue',
-      'forgeloop-error',
-      'forgeloop-intake',
-      'forgeloop-plan',
-    ])
-    expect(nodes.every((entry) => typeof entry.component === 'function')).toBe(true)
-    expect(definitions.map((definition) => definition.kind).sort()).toEqual([
-      'forgeloop-analysis',
-      'forgeloop-answer',
-      'forgeloop-clarification',
-      'forgeloop-dialogue',
-      'forgeloop-error',
-      'forgeloop-intake',
-      'forgeloop-plan',
-    ])
-    expect(definitions.every((definition) => definition.target === 'chat')).toBe(true)
-    const tail = registeredSlot('conversation.chat.turnTail')
-    expect(tail).toMatchObject({
-      id: 'forgeloop-requirements',
-      order: 80,
-      locale: 'forgeloop-board',
-    })
-    expect(typeof tail.component).toBe('function')
-  })
-
   it('folds ForgeLoop intake and analysis events into chat nodes', () => {
     const intake = conversationDefinition('forgeloop-intake')
     const analysis = conversationDefinition('forgeloop-analysis')
@@ -523,6 +492,41 @@ describe('client conversation view', () => {
       expect(dicts['zh'][key], key).toBeUndefined()
       expect(dicts['en'][key], key).toBeUndefined()
     }
+  })
+})
+
+describe('client chat node registration', () => {
+  it('registers custom chat nodes for ForgeLoop intake, analysis and errors', () => {
+    const nodes = registrations.filter((entry) => entry.name === 'conversation.chat.node')
+    expect(nodes.map((entry) => entry.key).sort()).toEqual([
+      'forgeloop-analysis',
+      'forgeloop-answer',
+      'forgeloop-clarification',
+      'forgeloop-dialogue',
+      'forgeloop-error',
+      'forgeloop-intake',
+      'forgeloop-plan',
+      'forgeloop-stage',
+    ])
+    expect(nodes.every((entry) => typeof entry.component === 'function')).toBe(true)
+    expect(definitions.map((definition) => definition.kind).sort()).toEqual([
+      'forgeloop-analysis',
+      'forgeloop-answer',
+      'forgeloop-clarification',
+      'forgeloop-dialogue',
+      'forgeloop-error',
+      'forgeloop-intake',
+      'forgeloop-plan',
+      'forgeloop-stage',
+    ])
+    expect(definitions.every((definition) => definition.target === 'chat')).toBe(true)
+    const tail = registeredSlot('conversation.chat.turnTail')
+    expect(tail).toMatchObject({
+      id: 'forgeloop-requirements',
+      order: 80,
+      locale: 'forgeloop-board',
+    })
+    expect(typeof tail.component).toBe('function')
   })
 })
 
@@ -636,7 +640,9 @@ describe('business conversation presentation', () => {
   it('summarizes the clarified requirement in a sentence without an empty clarification column', () => {
     const update = renderLatestUpdate([METRICS_REQUIREMENT])
     const reply = conversationText(update)
-    expect(reply).toContain('「度量页支持历史数据对比」的需求说明已整理好')
+    expect(reply).toContain('当前阶段：已澄清')
+    expect(reply).toContain(METRICS_REQUIREMENT.reqId)
+    expect(reply).toContain('后台更新')
     expect(reply).toContain('天工')
     expect(reply).not.toMatch(/本会话需求|不需要澄清|暂无需求|用折线图查看/)
     expect(reply).toContain('查看需求摘要')
