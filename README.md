@@ -41,6 +41,12 @@ Some workflow operations remain internal, and availability depends on the revisi
 
 `just contracts` checks constraints including layers, dependency direction, and cycles. `node scripts/ts/contracts.ts --metrics` emits the module dependency graph and dependency metrics after the checks pass. This output can serve as input for the architecture baseline. [Architecture contract](contracts/architecture.json) · [Check script](scripts/ts/contracts.ts)
 
+### Architecture metric methods and readings
+
+Select a commit under Reliability → Architecture evolution, then expand **Architecture metric methods and readings**. The catalog covers conformance, static structure, modularity, change history, contracts and data, runtime quality, and governance experiments. Each unavailable reading lists the evidence it requires.
+
+Run `node scripts/ts/architecture-commits.ts --limit 30` in the ForgeLoop repository to refresh `reports/reliability/architecture-history.json`. For a custom reliability snapshot path, use `--out` to put the history beside that snapshot. The collector scans committed TypeScript source along the first-parent chain using the HEAD policy and the current checker. It reports propagation cost, cycle size, dependency depth, fan-in and fan-out, source changes, and changes in findings. Readings that require a missing parent or a complete graph remain unavailable. [Collector](scripts/ts/architecture-commits.ts)
+
 ## Development
 
 Install [`just`](https://github.com/casey/just) (`brew install just`; CI pins 1.59.0) and use Node 26 and

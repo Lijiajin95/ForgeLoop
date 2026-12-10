@@ -1452,4 +1452,51 @@ describe('architecture metrics by commit', () => {
     expect(textOf(node)).toContain('d'.repeat(40))
     expect(textOf(node)).toContain('903')
   })
+
+  it('shows methods, zero and unknown readings for a selected commit', () => {
+    const first = 'a'.repeat(40)
+    const second = 'b'.repeat(40)
+    const point = {
+      committedAt: AT,
+      policySha256: 'c'.repeat(64),
+      checkerSha256: 'd'.repeat(64),
+      measurementSha256: 'e'.repeat(64),
+      metrics: null,
+      fitnessFunctions: [],
+    }
+    const history = makeHistory({
+      architecture: [
+        { ...point, commit: first, observations: { propagationCost: 0.25, maximumCycleSize: 0 } },
+        {
+          ...point,
+          commit: second,
+          parentCommit: first,
+          measurementSha256: 'f'.repeat(64),
+          observations: { propagationCost: 0.5, maximumCycleSize: 3 },
+        },
+      ],
+    })
+    const pane = (commit: string) =>
+      elementsOf(renderPane({ data: makeReport({ history }) }, [0, 1, commit, 'propagationCost']))
+    const row = (view: readonly ElementNode[], key: string) =>
+      must(
+        view.find(({ props }) => props['data-architecture-metric'] === key),
+        key,
+      )
+    const before = pane(first)
+    const after = pane(second)
+    expect(textOf(row(before, 'propagationCost'))).toContain('25.00%')
+    expect(textOf(row(after, 'propagationCost'))).toContain('50.00%')
+    expect(textOf(row(before, 'maximumCycleSize'))).toContain('0')
+    expect(textOf(row(after, 'maximumCycleSize'))).toContain('3')
+    expect(textOf(row(after, 'scan-coverage'))).toContain('reliability.architecture.unavailable')
+    expect(textOf(row(after, 'scan-coverage'))).toContain('Git source inventory')
+    const chart = must(
+      after.find((item) => classNameOf(item).split(' ').includes('flb-arch-chart')),
+      'architecture chart',
+    )
+    expect(chart.props['aria-label']).toBe('Propagation cost (PC)')
+    expect(matchingClass(chart, 'flb-arch-segment')).toHaveLength(0)
+    expect(after.some((item) => item.type === 'code' && item.props['title'] === first)).toBe(true)
+  })
 })

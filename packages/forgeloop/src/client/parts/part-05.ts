@@ -722,8 +722,11 @@ export const RELIABILITY_CSS = `
 .flb-rel-table th{font-weight:600;color:var(--dsw-alias-label-secondary);font-size:10px}
 .flb-rel-table tbody tr:first-child td{border-top:0}
 .flb-rel-table td:first-child{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-secondary)}
-.flb-rel-table-wrap{overflow-x:auto}
+.flb-rel-table-wrap,.flb-arch-methods-wrap{overflow-x:auto}
 .flb-rel-trend-table summary{cursor:pointer;font-size:11px;color:var(--dsw-alias-brand-primary)}
+.flb-arch-methods th,.flb-arch-methods td{white-space:normal;vertical-align:top;overflow-wrap:anywhere}
+.flb-arch-methods th[scope=row]{width:24%;font-size:inherit;color:inherit}
+.flb-arch-methods td:nth-child(2){width:14%;font-variant-numeric:tabular-nums}
 .flb-rel-events{display:flex;flex-direction:column;gap:6px}
 .flb-rel-event{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;padding:6px 0;border-top:.5px solid var(--dsw-alias-border-l1)}
 .flb-rel-event:first-child{border-top:0;padding-top:0}

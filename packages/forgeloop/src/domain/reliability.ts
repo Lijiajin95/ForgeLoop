@@ -871,6 +871,9 @@ export interface ArchitectureCommitPoint {
   readonly committedAt: string
   readonly policySha256: string | null
   readonly checkerSha256: string | null
+  readonly measurementSha256?: string
+  readonly parentCommit?: string | null
+  readonly observations?: Readonly<Record<string, number | null>>
   readonly metrics: {
     readonly modules: number
     readonly dependencyEdges: number

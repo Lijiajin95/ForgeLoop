@@ -303,6 +303,18 @@ function architectureFitnessOf(raw: unknown): ArchitectureCommitPoint['fitnessFu
   })
 }
 
+function validArchitectureObservation(key: string, value: unknown): value is number | null {
+  if (value === null) return true
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return false
+  if (
+    ['density', 'propagationCost', 'cyclicModuleRatio', 'edge-jaccard', 'scan-coverage'].includes(
+      key,
+    )
+  )
+    return value <= 1
+  return key === 'averageFanOut' || Number.isSafeInteger(value)
+}
+
 function architectureCommitOf(raw: unknown): ArchitectureCommitPoint | null {
   const point = asRecord(raw)
   if (!point) return null
@@ -310,6 +322,11 @@ function architectureCommitOf(raw: unknown): ArchitectureCommitPoint | null {
   const committedAt = point['committedAt']
   if (typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) return null
   if (typeof committedAt !== 'string' || !Number.isFinite(Date.parse(committedAt))) return null
+  const measurementSha256 = digestOfArchitecture(point['measurementSha256'])
+  const observations = asRecord(point['observations'])
+  const parent = point['parentCommit']
+  const parentCommit =
+    typeof parent === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(parent) ? parent : null
   return {
     commit,
     committedAt,
@@ -317,6 +334,17 @@ function architectureCommitOf(raw: unknown): ArchitectureCommitPoint | null {
     checkerSha256: digestOfArchitecture(point['checkerSha256']),
     metrics: architectureMetricsOf(point['metrics']),
     fitnessFunctions: architectureFitnessOf(point['fitnessFunctions']),
+    ...(measurementSha256 !== null && observations !== undefined
+      ? {
+          measurementSha256,
+          parentCommit,
+          observations: Object.fromEntries(
+            Object.entries(observations).filter((entry): entry is [string, number | null] =>
+              validArchitectureObservation(...entry),
+            ),
+          ),
+        }
+      : {}),
   }
 }
 

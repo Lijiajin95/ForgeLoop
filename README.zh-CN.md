@@ -50,6 +50,12 @@ DSH 是唯一常驻宿主，提供会话、模型接入、工具、UI 集成和�
 
 `just contracts` 校验分层、依赖方向和循环依赖等约束。`node scripts/ts/contracts.ts --metrics` 在校验通过后输出模块依赖图与依赖度量，可作为建立架构基线的输入。[架构契约](contracts/architecture.json) · [检查脚本](scripts/ts/contracts.ts)
 
+### 架构度量方法与数据
+
+在可靠性页的「架构演进」中选择提交，展开「架构度量方法与数据」。目录包含架构合规、静态结构、模块化、变更历史、接口和数据、运行质量、治理实验。可从仓库重算的项目显示实测值，待采集的项目列出所需证据。
+
+在 ForgeLoop 仓库执行 `node scripts/ts/architecture-commits.ts --limit 30` 可刷新 `reports/reliability/architecture-history.json`。如果配置了自定义可靠性快照，使用 `--out` 将历史写到该快照同目录。采集按第一父提交回放，所有快照使用本次采集的 HEAD 契约与检查器，只读取已提交的活动 TypeScript 源码。历史记录包含传播成本、循环规模、依赖深度、扇入扇出、代码变更和新增／消除违规。缺少父提交或扫描不完整的读数保留为未评估。 [采集入口](scripts/ts/architecture-commits.ts)
+
 ## 开发
 
 安装 [`just`](https://github.com/casey/just)（`brew install just`；CI 固定 1.59.0），并使用[工作区清单](package.json)声明的 Node 26 和 pnpm 版本。日常在 Mac 上研发，由 GitHub Actions 执行完整检查、原生兼容性测试和隔离 Docker 验收。

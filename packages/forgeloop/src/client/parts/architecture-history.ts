@@ -1,5 +1,6 @@
 import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortSha } from './shared'
+import { architectureMetricGroups } from './architecture-metrics-catalog'
 
 type Point = ReliabilityContract.ArchitectureCommitPoint
 type StructuralMetric = keyof NonNullable<Point['metrics']>
@@ -18,18 +19,26 @@ const fitness = [
   { key: 'scope-integrity', label: 'reliability.architecture.scope' },
 ] as const
 
-const series = [...structural, ...fitness]
-type Series = (typeof series)[number]
-
-function reading(point: Point, key: Series['key']): number | null {
-  const shape = structural.find((item) => item.key === key)
-  if (shape) return point.metrics?.[shape.key] ?? null
-  return point.fitnessFunctions.find((item) => item.id === key)?.observed ?? null
+type Series = {
+  readonly key: string
+  readonly label: string
+  readonly unit?: 'ratio' | 'decimal' | undefined
 }
 
-function display(key: Series['key'], value: number | null): string {
+const definitions = architectureMetricGroups.flatMap(({ metrics }) => metrics)
+
+function reading(point: Point | undefined, key: string): number | null {
+  if (!point) return null
+  const shape = structural.find((item) => item.key === key)
+  if (shape) return point.metrics?.[shape.key] ?? null
+  const rule = point.fitnessFunctions.find((item) => item.id === key)
+  return rule ? rule.observed : (point.observations?.[key] ?? null)
+}
+
+function display(unit: Series['unit'], value: number | null): string {
   if (value === null) return '—'
-  return key === 'crossLayerRatio' ? (100 * value).toFixed(2) + '%' : String(value)
+  if (unit === 'ratio') return (100 * value).toFixed(2) + '%'
+  return unit === 'decimal' ? value.toFixed(2) : String(value)
 }
 
 function sameMethod(before: Point, after: Point): boolean {
@@ -37,7 +46,8 @@ function sameMethod(before: Point, after: Point): boolean {
     before.policySha256 !== null &&
     before.checkerSha256 !== null &&
     before.policySha256 === after.policySha256 &&
-    before.checkerSha256 === after.checkerSha256
+    before.checkerSha256 === after.checkerSha256 &&
+    before.measurementSha256 === after.measurementSha256
   )
 }
 
@@ -53,7 +63,7 @@ function metricChart(props: {
   if (known.length === 0) {
     return h('p', { className: 'flb-rel-empty' }, props.t('reliability.architecture.emptyMetric'))
   }
-  const ratio = props.metric.key === 'crossLayerRatio'
+  const ratio = props.metric.unit === 'ratio'
   const min = ratio ? 0 : Math.max(0, Math.min(...known) - 1)
   const max = ratio ? 1 : Math.max(...known) + 1
   const x = (index: number) => 52 + (586 * index) / Math.max(1, values.length - 1)
@@ -64,14 +74,14 @@ function metricChart(props: {
       className: 'flb-rel-chart flb-arch-chart',
       viewBox: '0 0 660 176',
       role: 'img',
-      'aria-label': props.t(props.metric.label),
+      'aria-label': props.metric.label,
     },
     [min, max].map((tick) =>
       h(
         'g',
         { key: tick },
         h('line', { className: 'flb-rel-chart-grid', x1: 52, x2: 638, y1: y(tick), y2: y(tick) }),
-        h('text', { x: 3, y: y(tick) + 3 }, display(props.metric.key, tick)),
+        h('text', { x: 3, y: y(tick) + 3 }, display(props.metric.unit, tick)),
       ),
     ),
     props.points.map((point, index) => {
@@ -112,7 +122,7 @@ function metricChart(props: {
             r: picked ? 5 : 3,
             onClick: () => props.onSelect(point.commit),
           },
-          h('title', null, shortSha(point.commit) + ' ' + display(props.metric.key, value)),
+          h('title', null, shortSha(point.commit) + ' ' + display(props.metric.unit, value)),
         ),
         index === 0 || index === values.length - 1
           ? h(
@@ -136,6 +146,15 @@ function snapshotDetails(t: Translator, point: Point) {
       h('code', null, point.commit),
       formatMoment(point.committedAt),
     ),
+    point.parentCommit != null
+      ? h(
+          'p',
+          { className: 'flb-rel-note' },
+          t('reliability.architecture.parent'),
+          ' ',
+          h('code', { title: point.parentCommit }, shortSha(point.parentCommit)),
+        )
+      : null,
     h(
       'dl',
       { className: 'flb-arch-values' },
@@ -144,7 +163,11 @@ function snapshotDetails(t: Translator, point: Point) {
           'div',
           { key },
           h('dt', null, t(label)),
-          h('dd', null, display(key, reading(point, key))),
+          h(
+            'dd',
+            null,
+            display(key === 'crossLayerRatio' ? 'ratio' : undefined, reading(point, key)),
+          ),
         ),
       ),
     ),
@@ -195,7 +218,7 @@ function historyTable(t: Translator, points: readonly Point[], metric: Series) {
             null,
             h('th', { scope: 'col' }, t('reliability.history.commit')),
             h('th', { scope: 'col' }, t('reliability.history.time')),
-            h('th', { scope: 'col' }, t(metric.label)),
+            h('th', { scope: 'col' }, metric.label),
           ),
         ),
         h(
@@ -209,9 +232,71 @@ function historyTable(t: Translator, points: readonly Point[], metric: Series) {
                 { key: point.commit },
                 h('td', { title: point.commit }, shortSha(point.commit)),
                 h('td', null, formatMoment(point.committedAt)),
-                h('td', null, display(metric.key, reading(point, metric.key))),
+                h('td', null, display(metric.unit, reading(point, metric.key))),
               ),
             ),
+        ),
+      ),
+    ),
+  )
+}
+
+function measurementCatalog(t: Translator, point: Point | undefined, language: 0 | 1) {
+  return h(
+    'details',
+    { className: 'flb-rel-trend-table' },
+    h('summary', null, t('reliability.architecture.catalog')),
+    h('p', { className: 'flb-rel-note' }, t('reliability.architecture.catalogScope')),
+    architectureMetricGroups.map((group) =>
+      h(
+        'details',
+        { className: 'flb-rel-trend-table', key: group.title[1] },
+        h('summary', null, group.title[language]),
+        h(
+          'div',
+          { className: 'flb-arch-methods-wrap' },
+          h(
+            'table',
+            { className: 'flb-rel-table flb-arch-methods' },
+            h(
+              'thead',
+              null,
+              h(
+                'tr',
+                null,
+                h('th', { scope: 'col' }, t('reliability.architecture.metricName')),
+                h('th', { scope: 'col' }, t('reliability.architecture.reading')),
+                h('th', { scope: 'col' }, t('reliability.architecture.method')),
+              ),
+            ),
+            h(
+              'tbody',
+              null,
+              group.metrics.map((definition) => {
+                const value = reading(point, definition.key)
+                const method = definition.method[language]
+                const missing = (definition.missing ?? group.missing)[language]
+                return h(
+                  'tr',
+                  { key: definition.key, 'data-architecture-metric': definition.key },
+                  h('th', { scope: 'row' }, definition.label[language]),
+                  h(
+                    'td',
+                    null,
+                    value === null
+                      ? t('reliability.architecture.unavailable')
+                      : display(definition.unit, value),
+                  ),
+                  h(
+                    'td',
+                    null,
+                    method,
+                    value === null ? h('p', { className: 'flb-rel-note' }, missing) : null,
+                  ),
+                )
+              }),
+            ),
+          ),
         ),
       ),
     ),
@@ -223,7 +308,21 @@ export function ArchitectureHistory(props: { t: Translator; points: readonly Poi
   const [selected, setSelected] = ReactRuntime.useState('')
   const [metricKey, setMetric] = ReactRuntime.useState<string>('dependencyEdges')
   const current = points.find(({ commit }) => commit === selected) ?? points.at(-1)
-  const metric = series.find(({ key }) => key === metricKey) ?? structural[0]
+  const language = t('reliability.architecture.catalogLanguage') === 'zh' ? 0 : 1
+  const series: readonly Series[] = [
+    ...[...structural, ...fitness].map(({ key, label }): Series => ({
+      key,
+      label: t(label),
+      unit: key === 'crossLayerRatio' ? 'ratio' : undefined,
+    })),
+    ...definitions
+      .filter(({ key }) => points.some((point) => point.observations?.[key] != null))
+      .map(({ key, label, unit }) => ({ key, label: label[language], unit })),
+  ]
+  const metric = series.find(({ key }) => key === metricKey) ?? {
+    key: structural[0].key,
+    label: t(structural[0].label),
+  }
   return h(
     'section',
     { className: 'flb-rel-section flb-arch-section' },
@@ -259,7 +358,7 @@ export function ArchitectureHistory(props: { t: Translator; points: readonly Poi
                   onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
                     setMetric(event.currentTarget.value),
                 },
-                series.map(({ key, label }) => h('option', { key, value: key }, t(label))),
+                series.map(({ key, label }) => h('option', { key, value: key }, label)),
               ),
             ),
             h(
@@ -291,6 +390,7 @@ export function ArchitectureHistory(props: { t: Translator; points: readonly Poi
           historyTable(t, points, metric),
         )
       : h('p', { className: 'flb-rel-empty' }, t('reliability.architecture.empty')),
+    measurementCatalog(t, current, language),
   )
 }
 
@@ -309,6 +409,13 @@ export const architectureZh = {
   'reliability.architecture.unavailable': '未评估',
   'reliability.architecture.fitnessValue': '{value} / 上限 {limit}',
   'reliability.architecture.history': '查看逐 commit 数据',
+  'reliability.architecture.parent': '对比的第一父提交',
+  'reliability.architecture.catalog': '架构度量方法与数据',
+  'reliability.architecture.catalogLanguage': 'zh',
+  'reliability.architecture.catalogScope': '实测值对应所选提交。未评估项列出所需证据。',
+  'reliability.architecture.metricName': '指标',
+  'reliability.architecture.reading': '观测值',
+  'reliability.architecture.method': '测量方法',
   'reliability.architecture.scopeNote':
     '横轴按主线 commit 顺序排列。缺失数据或测量口径变化时，折线断开。',
 }
@@ -329,6 +436,14 @@ export const architectureEn = {
   'reliability.architecture.unavailable': 'Not assessed',
   'reliability.architecture.fitnessValue': '{value} / limit {limit}',
   'reliability.architecture.history': 'Show data by commit',
+  'reliability.architecture.parent': 'First parent used for comparison',
+  'reliability.architecture.catalog': 'Architecture metric methods and readings',
+  'reliability.architecture.catalogLanguage': 'en',
+  'reliability.architecture.catalogScope':
+    'Readings apply to the selected commit. Unavailable readings list the evidence required.',
+  'reliability.architecture.metricName': 'Metric',
+  'reliability.architecture.reading': 'Reading',
+  'reliability.architecture.method': 'Measurement method',
   'reliability.architecture.scopeNote':
     'The horizontal axis follows mainline commit order. Gaps mark missing data or different measurement methods.',
 }

@@ -130,6 +130,18 @@ describe('metrics page verification inputs', () => {
       committedAt: '2026-11-20T09:00:00.000Z',
       policySha256: 'invalid',
       checkerSha256: null,
+      measurementSha256: 'c'.repeat(64),
+      parentCommit: 'b'.repeat(40),
+      observations: {
+        propagationCost: 0.25,
+        averageFanOut: 1.5,
+        linesAdded: 0,
+        linesRemoved: null,
+        invalid: -7,
+        invalidText: '17',
+        density: 1.1,
+        maximumCycleSize: 1.2,
+      },
       metrics: { modules: 7, dependencyEdges: 0, crossLayerEdges: 0 },
       fitnessFunctions: [
         { id: 'scope-integrity', threshold: 0, observed: null, status: 'unavailable' },
@@ -149,6 +161,8 @@ describe('metrics page verification inputs', () => {
           {
             ...point,
             commit: 'e'.repeat(40),
+            measurementSha256: 'untrusted',
+            parentCommit: 'none',
             metrics: { ...point.metrics, crossLayerEdges: 1 },
             fitnessFunctions: null,
           },
@@ -161,6 +175,14 @@ describe('metrics page verification inputs', () => {
         commit,
         policySha256: null,
         checkerSha256: null,
+        measurementSha256: 'c'.repeat(64),
+        parentCommit: 'b'.repeat(40),
+        observations: {
+          propagationCost: 0.25,
+          averageFanOut: 1.5,
+          linesAdded: 0,
+          linesRemoved: null,
+        },
         metrics: { dependencyEdges: 0, crossLayerRatio: null },
         fitnessFunctions: [
           { id: 'scope-integrity', observed: null, status: 'unavailable' },
@@ -169,6 +191,11 @@ describe('metrics page verification inputs', () => {
       },
       { commit: 'e'.repeat(40), metrics: null, fitnessFunctions: [] },
     ])
+    expect(after.history.architecture?.[0]?.observations).not.toHaveProperty('invalid')
+    expect(after.history.architecture?.[0]?.observations).not.toHaveProperty('invalidText')
+    expect(after.history.architecture?.[0]?.observations).not.toHaveProperty('density')
+    expect(after.history.architecture?.[0]?.observations).not.toHaveProperty('maximumCycleSize')
+    expect(after.history.architecture?.[1]?.observations).toBeUndefined()
     writeFileSync(file, '{"schemaVersion":2,"points":[]}')
     const invalid = await project.report('all')
     expect(invalid.history.architecture).toBeUndefined()
