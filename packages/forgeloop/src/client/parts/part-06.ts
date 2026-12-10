@@ -2,6 +2,7 @@ import { NS, en, zh } from './part-01'
 import { FLOW_NODES, RequirementsTail } from './part-03'
 import { t, setT } from './part-apply-01'
 import { BoardView } from './part-apply-05'
+import { ReplyReferenceDock } from './reply-target'
 
 export function apply(ctx: ClientContext) {
   ctx.effect(() => {
@@ -50,6 +51,18 @@ export function apply(ctx: ClientContext) {
         label: () => t('view.label'),
       },
       BoardView,
+    )
+  })
+
+  ctx.slots.inject('conversation.input.dock', () => {
+    ctx.slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'forgeloop-reply-target',
+        order: 90,
+        locale: NS,
+      },
+      ReplyReferenceDock,
     )
   })
 }
