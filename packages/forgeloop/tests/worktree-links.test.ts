@@ -77,4 +77,29 @@ describe('workspace link cleanup', () => {
     expect(findWorkspaceLinks(worktree)).toEqual([])
     expect(existsSync(target)).toBe(true)
   })
+
+  it('ignores package-manager links that stay inside the worktree', () => {
+    const worktree = join(dir, 'worktree')
+    const store = join(worktree, 'node_modules', '.pnpm', 'pkg@1.0.0', 'node_modules', 'pkg')
+    mkdirSync(store, { recursive: true })
+    writeFileSync(join(store, 'index.js'), 'export {}\n', 'utf8')
+    const hoisted = join(worktree, 'node_modules', '.pnpm', 'node_modules')
+    mkdirSync(hoisted, { recursive: true })
+    symlinkSync(store, join(hoisted, 'pkg'), process.platform === 'win32' ? 'junction' : 'dir')
+
+    expect(findWorkspaceLinks(worktree)).toEqual([])
+    expect(existsSync(join(hoisted, 'pkg', 'index.js'))).toBe(true)
+  })
+
+  it('still reports links that point outside even when nested in node_modules', () => {
+    const worktree = join(dir, 'worktree')
+    const hoisted = join(worktree, 'node_modules', '.pnpm', 'node_modules')
+    mkdirSync(hoisted, { recursive: true })
+    const outside = join(dir, 'outside-store')
+    mkdirSync(outside, { recursive: true })
+    const link = join(hoisted, 'escaped')
+    symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+
+    expect(findWorkspaceLinks(worktree)).toEqual([link])
+  })
 })

@@ -3,8 +3,8 @@
  * Windows 目录联接）。递归删除工作树会顺着链接删到主工作树的依赖甚至更远，
  * 因此清理前必须先只摘掉链接本身，再删除工作树。
  */
-import { lstatSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
+import { isAbsolute, join, relative } from 'node:path'
 
 /** 路径是否是目录链接（符号链接或 Windows 目录联接）；不存在或不可读时为 false。 */
 export function isWorkspaceLink(path: string): boolean {
@@ -15,9 +15,19 @@ export function isWorkspaceLink(path: string): boolean {
   }
 }
 
+function escapes(root: string, link: string): boolean {
+  try {
+    const target = relative(realpathSync(root), realpathSync(link))
+    return target.startsWith('..') || isAbsolute(target)
+  } catch {
+    return true
+  }
+}
+
 /**
- * 找出工作树内的全部目录链接，且不进入链接目标。
- * 递归删除前用它兜底：任何残留链接都可能让删除越界。
+ * 找出工作树内指向工作树之外的目录链接，且不进入链接目标。
+ * 递归删除前用它兜底：只有指向外部的链接会让删除越界；
+ * 包管理器在 node_modules 内部建的相对链接（pnpm 虚拟store）随工作树一起删除是安全的。
  */
 export function findWorkspaceLinks(root: string): string[] {
   const found: string[] = []
@@ -32,7 +42,7 @@ export function findWorkspaceLinks(root: string): string[] {
       if (entry.name === '.git') continue
       const full = join(dir, entry.name)
       if (isWorkspaceLink(full)) {
-        found.push(full)
+        if (escapes(root, full)) found.push(full)
         continue
       }
       if (entry.isDirectory()) walk(full)
