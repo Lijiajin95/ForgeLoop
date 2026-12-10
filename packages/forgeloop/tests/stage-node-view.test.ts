@@ -3,9 +3,15 @@ import { initReactRuntime } from '../src/client/parts/runtime.js'
 import { StageNodeView } from '../src/client/parts/part-07.js'
 
 beforeAll(() => {
-  initReactRuntime((name) => {
-    if (name !== 'react') throw new Error(`意外的模块请求：${name}`)
-    return { createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }) }
+  initReactRuntime((name: string) => {
+    if (name !== 'react') throw new Error('意外的模块请求：' + name)
+    return {
+      createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({
+        type,
+        props,
+        children,
+      }),
+    }
   })
 })
 
@@ -40,7 +46,7 @@ function textsOf(node: unknown): string[] {
       return
     }
     if (typeof value === 'object') {
-      const record = value as Record<string, unknown>
+      const record: Record<string, unknown> = Object.fromEntries(Object.entries(value))
       for (const key of Object.keys(record)) {
         if (key === 'children') visit(record[key])
       }
