@@ -1152,6 +1152,7 @@ async function settleClarifications(dbPath: string): Promise<void> {
     const pending = pendingClarifications(dbPath)
     if (pending.length === 0) return
     const question = pending.find((item) => !attempted.has(item.questionId)) ?? pending[0]
+    if (question === undefined) return
     attempted.add(question.questionId)
     const request = {
       endpoint: 'answer-clarification',

@@ -28,7 +28,6 @@ function make(opsEnabled: boolean): ForgeLoopRuntime {
                 id: 'disk-pressure',
                 resourceId: 'disk',
                 command: ['echo', 'ok'],
-                intervalSeconds: 3600,
                 severity: 'major',
               },
             ],
