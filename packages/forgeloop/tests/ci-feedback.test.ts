@@ -10,7 +10,7 @@ import {
   type MutationFinding,
   type StabilityFinding,
 } from '../../../scripts/ts/ci-feedback.ts'
-import { evaluateChecks, type CheckRun } from '../../../scripts/ts/ci-gate.ts'
+import { commitShaOf, evaluateChecks, type CheckRun } from '../../../scripts/ts/ci-gate.ts'
 
 function makeReport(): CiFeedbackReport {
   return {
@@ -389,5 +389,16 @@ describe('未上传 reliability-advanced.json 时的可靠性推断', () => {
       mutation: { status: 'PASS', score: 92, killed: 40, survived: 2, threshold: 80, passes: true },
     })
     expect(finding).toEqual({ overall: null, failing: [] })
+  })
+})
+
+describe('云端门禁的提交解析', () => {
+  it('把本地引用解析成完整 SHA，而不是交给远端解释', () => {
+    expect(commitShaOf('HEAD')).toMatch(/^[0-9a-f]{40}$/)
+    expect(commitShaOf('HEAD~0')).toBe(commitShaOf('HEAD'))
+  })
+
+  it('无法解析的引用返回 null，不冒充某个提交', () => {
+    expect(commitShaOf('no-such-ref-4c1d2e')).toBeNull()
   })
 })

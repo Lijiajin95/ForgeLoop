@@ -143,16 +143,32 @@ function readOriginRepo(): string | null {
   return result.ok ? remoteRepo(result.stdout) : null
 }
 
+/**
+ * 把本地引用解析成完整提交 SHA；解析不了返回 null。
+ * 不能把 `HEAD`、分支名或短 SHA 直接交给 GitHub API：远端会按自己的解释解析，
+ * 可能拿另一个提交的 check 结果冒充本地提交。
+ */
+export function commitShaOf(ref: string): string | null {
+  const result = runProcess('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+  if (!result.ok) return null
+  const sha = result.stdout.trim()
+  return /^[0-9a-f]{40}$/.test(sha) ? sha : null
+}
+
 function readGitHead(): string {
-  const result = runProcess('git', ['rev-parse', 'HEAD'])
-  if (!result.ok) throw new Error(`无法读取当前提交：${detailOf(result)}`)
-  const head = result.stdout.trim()
-  if (head === '') throw new Error('git rev-parse HEAD 没有输出')
+  const head = commitShaOf('HEAD')
+  if (head === null) throw new Error('无法读取当前提交')
   return head
 }
 
 function resolveSha(options: GateOptions, repo: string): string {
-  if (options.sha !== null) return options.sha
+  if (options.sha !== null) {
+    const sha = commitShaOf(options.sha)
+    if (sha === null) {
+      throw new Error(`无法在本地解析提交 ${options.sha}；--sha 必须是可验证的本地提交`)
+    }
+    return sha
+  }
   if (options.branch !== null) {
     const response = ghApi(`repos/${repo}/commits/${options.branch}`)
     if (!isRecord(response)) throw new Error(`无法解析分支 ${options.branch} 的提交`)
