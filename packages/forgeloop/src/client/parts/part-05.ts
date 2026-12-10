@@ -865,6 +865,8 @@ export const PAGE_CSS = `
 .flb-activity-row[data-tone=error]{border-left-color:var(--dsw-alias-state-error-primary)}
 .flb-activity-row[data-tone=success]{border-left-color:var(--dsw-alias-state-success-primary)}
 .flb-activity-row[data-tone=warn]{border-left-color:var(--dsw-alias-state-warning-primary)}
+.flb-activity-row[data-located=true]{border-left-width:4px;box-shadow:inset 0 0 0 1px var(--dsw-alias-state-business-primary)}
+.flb-activity-located{font-size:11px;font-weight:600;color:var(--dsw-alias-state-business-primary);white-space:nowrap}
 .flb-activity-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .flb-activity-title{font-size:12px;font-weight:600}
 .flb-activity-text{margin:0;font-size:12px;line-height:18px;overflow-wrap:anywhere}

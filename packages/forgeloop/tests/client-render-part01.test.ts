@@ -15,6 +15,7 @@ import {
   messageOf,
   reliabilityRateTone,
   reliabilityVerdict,
+  referencedVerificationAttempt,
   requirementFocus,
   searchScopeText,
   shortReqId,
@@ -1143,6 +1144,139 @@ describe('client stage activity', () => {
     const rows = directChildrenByTag(byClass(rendered, 'flb-stage-activity-list')[0], 'li')
     expect(rows).toHaveLength(1)
     expect(textOf(rows[0])).toContain('stage.activity.verdict.pass')
+  })
+
+  it('locates the attempt behind the verdict instead of the newest round when the history expands', () => {
+    const rendered = renderTree(
+      StageActivity({
+        t: translate,
+        stage: 'verification',
+        detail: {
+          phase: 'ready',
+          error: '',
+          data: {
+            verification: { candidateSha256: 'sha-v1', verifiedAt: '2026-01-02T00:00:00.000Z' },
+            verificationActivity: [
+              {
+                attemptId: 'attempt-v1',
+                attemptNumber: 1,
+                planVersion: 1,
+                candidateSha256: 'sha-v1',
+                verdict: 'block',
+                blocking: ['上次阻塞'],
+                verifiedAt: '2026-01-02T00:00:00.000Z',
+              },
+              {
+                attemptId: 'attempt-v2',
+                attemptNumber: 2,
+                planVersion: 1,
+                candidateSha256: 'sha-v2',
+                verdict: 'pass',
+                verifiedAt: '2026-01-03T00:00:00.000Z',
+              },
+            ],
+          },
+        },
+      }),
+    )
+    const rows = directChildrenByTag(byClass(rendered, 'flb-stage-activity-list')[0], 'li')
+    expect(rows).toHaveLength(2)
+    expect(textOf(rows[0])).toContain('第 2 次')
+    expect(rows[0]?.props['data-located']).toBe('false')
+    expect(textOf(rows[1])).toContain('第 1 次')
+    expect(rows[1]?.props['data-located']).toBe('true')
+    expect(textOf(rows[1])).toContain('stage.activity.located')
+  })
+})
+
+describe('client verification location', () => {
+  it('locates the recorded attempt behind the verdict even when a newer attempt exists', () => {
+    const attempt = referencedVerificationAttempt({
+      phase: 'ready',
+      error: '',
+      data: {
+        verification: { candidateSha256: 'sha-v1', verifiedAt: '2026-01-02T00:00:00.000Z' },
+        verificationActivity: [
+          {
+            attemptId: 'attempt-v1',
+            attemptNumber: 1,
+            candidateSha256: 'sha-v1',
+            verdict: 'block',
+            blocking: ['场景失败'],
+            verifiedAt: '2026-01-02T00:00:00.000Z',
+          },
+          {
+            attemptId: 'attempt-v2',
+            attemptNumber: 2,
+            candidateSha256: 'sha-v2',
+            verdict: 'pass',
+            verifiedAt: '2026-01-03T00:00:00.000Z',
+          },
+        ],
+      },
+    })
+    expect(attempt?.attemptId).toBe('attempt-v1')
+    expect(attempt?.attemptNumber).toBe(1)
+  })
+
+  it('matches a retried candidate by its recorded time rather than its latest attempt', () => {
+    const attempt = referencedVerificationAttempt({
+      phase: 'ready',
+      error: '',
+      data: {
+        verification: { candidateSha256: 'sha-v1', verifiedAt: '2026-01-02T00:00:00.000Z' },
+        verificationActivity: [
+          {
+            attemptId: 'attempt-v1-a1',
+            attemptNumber: 1,
+            candidateSha256: 'sha-v1',
+            verifiedAt: '2026-01-02T00:00:00.000Z',
+          },
+          {
+            attemptId: 'attempt-v1-a2',
+            attemptNumber: 2,
+            candidateSha256: 'sha-v1',
+            verifiedAt: '2026-01-04T00:00:00.000Z',
+          },
+        ],
+      },
+    })
+    expect(attempt?.attemptId).toBe('attempt-v1-a1')
+  })
+
+  it('has nothing to locate when no recorded attempt matches the verdict', () => {
+    expect(
+      referencedVerificationAttempt({
+        phase: 'ready',
+        error: '',
+        data: {
+          verification: { candidateSha256: 'sha-missing' },
+          verificationActivity: [
+            { attemptId: 'attempt-old', attemptNumber: 1, candidateSha256: 'sha-old' },
+          ],
+        },
+      }),
+    ).toBeNull()
+  })
+
+  it('has nothing to locate without a verdict or recorded attempts', () => {
+    expect(referencedVerificationAttempt({ phase: 'ready', data: null, error: '' })).toBeNull()
+    expect(
+      referencedVerificationAttempt({
+        phase: 'ready',
+        error: '',
+        data: {
+          verificationActivity: [{ attemptId: 'attempt-old', attemptNumber: 1 }],
+        },
+      }),
+    ).toBeNull()
+    expect(
+      referencedVerificationAttempt({
+        phase: 'ready',
+        error: '',
+        data: { verification: { candidateSha256: 'sha-v1' }, verificationActivity: [] },
+      }),
+    ).toBeNull()
   })
 })
 

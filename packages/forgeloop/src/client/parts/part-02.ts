@@ -377,6 +377,7 @@ export const workbenchZh = {
   'stage.activity.blocking': '阻塞原因',
   'stage.activity.failureKind': '失败分类',
   'stage.activity.model': '模型 {model}',
+  'stage.activity.located': '已定位到这次尝试',
   'stage.activity.verdict.pass': '通过',
   'stage.activity.verdict.block': '阻断',
   'stage.issues': '需要处理 {count} 项',

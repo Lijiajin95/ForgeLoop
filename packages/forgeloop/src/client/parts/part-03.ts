@@ -413,6 +413,7 @@ export const workbenchEn = {
   'stage.activity.blocking': 'Blocking reasons',
   'stage.activity.failureKind': 'Failure kind',
   'stage.activity.model': 'Model {model}',
+  'stage.activity.located': 'Located at this attempt',
   'stage.activity.verdict.pass': 'Pass',
   'stage.activity.verdict.block': 'Block',
   'stage.issues': '{count} need attention',
