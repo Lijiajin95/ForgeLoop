@@ -47,7 +47,7 @@ export function DialogueNodeView(props: { t: Translator; node?: { data?: Dialogu
   const data = props.node?.data || {}
   const missing = data.evidence?.missing
   return conversationMessage(
-    'progress',
+    'receipt',
     h('strong', { className: 'flb-conversation-author' }, 'ForgeLoop'),
     conversationBody(firstText(data.answer)),
     conversationMeta(evidenceMeta(translator, data)),
@@ -56,5 +56,40 @@ export function DialogueNodeView(props: { t: Translator; node?: { data?: Dialogu
           `${translator('node.dialogue.missing')} · ${missing.map(String).join('、')}`,
         )
       : null,
+  )
+}
+type StageNodeData = {
+  reqId?: string
+  title?: string
+  stage?: string
+  previousStage?: string
+  at?: string
+}
+function stageLabel(translator: Translator, status: string): string {
+  const key = `status.${status}`
+  const label = translator(key)
+  return label === key ? status || '—' : label
+}
+export function StageNodeView(props: { t: Translator; node?: { data?: StageNodeData } }) {
+  const translator = props.t
+  const data = props.node?.data || {}
+  const reqId = hasText(data.reqId) ? data.reqId : ''
+  const title = hasText(data.title) ? data.title : reqId
+  const body = hasText(data.stage)
+    ? translator(hasText(data.previousStage) ? 'chat.backgroundStage' : 'chat.backgroundProgress', {
+        reqId,
+        title,
+        stage: stageLabel(translator, data.stage),
+        previousStage: hasText(data.previousStage)
+          ? stageLabel(translator, data.previousStage)
+          : '',
+      })
+    : translator('chat.backgroundUpdateHint')
+  return conversationMessage(
+    'plan-progress',
+    h('strong', { className: 'flb-conversation-author' }, translator('chat.backgroundUpdate')),
+    conversationBody(body),
+    hasText(reqId) ? conversationMeta(translator('node.intake.req', { reqId })) : null,
+    conversationMeta(translator('chat.backgroundUpdateHint')),
   )
 }

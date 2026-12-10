@@ -66,3 +66,11 @@ export const ACTOR_USER = 'user'
 export const ACTOR_AGENT = 'agent'
 
 export type Actor = typeof ACTOR_USER | typeof ACTOR_AGENT
+
+/** 需求阶段（即持久化的 status）真的发生变化时的事实；at 由记录层在写入后给出。 */
+export interface StageTransition {
+  readonly reqId: string
+  readonly from: string
+  readonly to: string
+  readonly at: string
+}

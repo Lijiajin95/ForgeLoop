@@ -5,6 +5,7 @@ import type { ForgeLoopRuntime } from '../runtime/service.js'
 import { createPluginLogger } from '../runtime/log.js'
 import { FORGELOOP_ERROR_EVENT, appendSessionEvent } from './events.js'
 import { installRecoveredPublisher } from './recovery.js'
+import { installStagePublisher } from './stage-progress.js'
 import {
   SessionIntake,
   isForgeLoopSession,
@@ -65,6 +66,7 @@ export function installSessionSurface(
     : undefined
   if (options.runtime !== undefined) {
     installRecoveredPublisher(ctx, options.runtime)
+    installStagePublisher(ctx, options.runtime)
   }
 
   const intake =

@@ -1,6 +1,7 @@
 import { asRecord } from '../domain/json.js'
 import { randomUUID } from 'node:crypto'
 import { isoNow } from './db.js'
+import { setRequirementStatus } from './stage-transition.js'
 import { RuleViolationError } from '../domain/errors.js'
 import { chargeWindow } from '../domain/work-time.js'
 import type { Requirement, RequirementAnalysis, RequirementVersion } from '../domain/requirement.js'
@@ -297,10 +298,7 @@ export class Repository extends DevSessionStore {
   }
 
   setStatus(reqId: string, status: string, reason = ''): void {
-    const result = this.db
-      .prepare('UPDATE requirements SET status = ?, blocked_reason = ? WHERE req_id = ?')
-      .run(status, reason, reqId)
-    if (result.changes === 0) throw new RuleViolationError(`未找到需求 ${reqId}`)
+    setRequirementStatus(this, reqId, status, reason)
   }
 
   recordAcceptance(input: {

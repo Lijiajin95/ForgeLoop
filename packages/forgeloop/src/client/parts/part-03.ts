@@ -12,9 +12,9 @@ import {
   conversationBody,
   conversationMeta,
 } from './shared'
-import { DialogueNodeView } from './part-07'
+import { DialogueNodeView, StageNodeView } from './part-07'
 
-export { DialogueNodeView }
+export { DialogueNodeView, StageNodeView }
 export { conversationBody, conversationMeta, conversationMessage } from './shared'
 export const workbenchEn = {
   ...architectureEn,
@@ -1389,6 +1389,11 @@ export const FLOW_NODES = [
     component: PlanNodeView,
   },
   {
+    definition: flowNodeDefinition('forgeloop-stage', 'plugin:forgeloop/stage'),
+    key: 'forgeloop-stage',
+    component: StageNodeView,
+  },
+  {
     definition: flowNodeDefinition('forgeloop-dialogue', 'plugin:forgeloop/dialogue'),
     key: 'forgeloop-dialogue',
     component: DialogueNodeView,
@@ -1836,11 +1841,13 @@ function pendingClarifications(requirements: readonly ItemView[]) {
       item.clarifications.length > 0,
   )
 }
-function requirementProgressText(t: Translator, item: ItemView) {
+function requirementStageText(t: Translator, item: ItemView) {
   const title = item.title || item.reqId
-  if (item.status === 'draft') return t('chat.draft', { title })
-  if (item.status === 'specified') return t('chat.specified', { title })
-  return t('chat.progress', { title, status: statusLabel(t, item.status) })
+  return t('chat.backgroundProgress', {
+    reqId: item.reqId,
+    title,
+    stage: statusLabel(t, item.status),
+  })
 }
 function useSessionSnapshot(
   t: Translator,
@@ -1882,32 +1889,30 @@ function requirementProgressMessage(t: Translator, requirements: readonly ItemVi
   const requirement = requirements[0]
   if (!requirement) return null
   return conversationMessage(
-    'progress',
-    conversationBody(requirementProgressText(t, requirement)),
-    requirement.status === 'analysis_failed' && hasText(requirement.blockedReason)
-      ? h(
-          'p',
-          { className: 'flb-conversation-text', 'data-tone': 'error' },
-          requirement.blockedReason,
-        )
-      : null,
+    'plan-progress',
+    h('strong', { className: 'flb-conversation-author' }, t('chat.backgroundUpdate')),
+    conversationBody(t('chat.backgroundUpdateHint')),
+    h(
+      'ul',
+      null,
+      requirements.map((item: ItemView) =>
+        h(
+          'li',
+          { key: item.reqId },
+          requirementStageText(t, item),
+          item.status === 'analysis_failed' && hasText(item.blockedReason)
+            ? h(
+                'p',
+                { className: 'flb-conversation-text', 'data-tone': 'error' },
+                item.blockedReason,
+              )
+            : null,
+        ),
+      ),
+    ),
     conversationMeta(t('chat.seeProgress')),
     hasText(requirement.goal)
       ? conversationDetails(t('chat.currentSummary'), conversationBody(requirement.goal))
-      : null,
-    requirements.length > 1
-      ? conversationDetails(
-          t('chat.otherProgress'),
-          h(
-            'ul',
-            null,
-            requirements
-              .slice(1)
-              .map((item: ItemView) =>
-                h('li', { key: item.reqId }, requirementProgressText(t, item)),
-              ),
-          ),
-        )
       : null,
   )
 }

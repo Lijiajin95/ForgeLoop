@@ -78,6 +78,6 @@ describe('client entry registration', () => {
       effects.filter(
         (label) => label.startsWith('forgeloop: ') && label !== 'forgeloop: dictionaries',
       ),
-    ).toHaveLength(7)
+    ).toHaveLength(8)
   })
 })
