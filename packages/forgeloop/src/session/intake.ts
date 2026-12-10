@@ -28,6 +28,15 @@ import {
 
 type AnyRecord = Record<string, unknown>
 
+interface DialogueView {
+  readonly answer: string
+  readonly meta: string
+  readonly source: AnyRecord
+  readonly reqId: string
+  readonly status: string
+  readonly version: number
+}
+
 const STATUS_LABELS: Readonly<Record<string, string>> = {
   draft: '草稿',
   awaiting_clarification: '待澄清',
@@ -325,7 +334,7 @@ export class SessionIntake {
       await this.submitOne({ ...input, text: handoverTextOf(intent, text) })
       return
     }
-    this.appendDialogue(session, input, intent, text)
+    this.appendDialogue(session, { ...input, pendingReqId: only?.reqId }, intent, text)
   }
 
   private async answerOpenQuestion(input: {
@@ -355,7 +364,13 @@ export class SessionIntake {
       })
     }
     const rest = dialogueParts(input.text).some((part) => part.kind !== 'statement')
-    if (rest || !answerText) this.appendDialogue(input.session, input, input.intent, input.text)
+    if (rest || !answerText)
+      this.appendDialogue(
+        input.session,
+        { ...input, pendingReqId: input.only.reqId },
+        input.intent,
+        input.text,
+      )
   }
 
   private async submitNewDirective(input: {
@@ -730,10 +745,21 @@ export class SessionIntake {
 
   private appendDialogue(
     session: SessionViewLike | undefined,
-    target: { sessionId: string; messageId: string; turn: number; at: string },
+    target: {
+      sessionId: string
+      messageId: string
+      turn: number
+      at: string
+      pendingReqId?: string | undefined
+    },
     intent: DialogueIntent,
     text: string,
   ): void {
+    const requirements = this.sessionRequirements(target.sessionId)
+    const viewed =
+      intent.shape === 'query'
+        ? this.viewedRequirement(requirements, text, target.pendingReqId)
+        : undefined
     const data: DialogueEventData = {
       eventId: `forgeloop:dialogue:${target.sessionId}:${target.messageId}`,
       sessionId: target.sessionId,
@@ -741,27 +767,34 @@ export class SessionIntake {
       turn: target.turn,
       shape: intent.shape === 'handover' ? 'statement' : intent.shape,
       text,
-      answer: this.dialogueAnswer(target.sessionId, intent, text),
-      ...this.dialogueEvidence(target.sessionId),
+      answer: this.dialogueAnswer({ intent, text, requirements, viewed }),
+      ...this.dialogueEvidence(viewed, text),
       at: target.at,
     }
     appendSessionEvent(session, FORGELOOP_DIALOGUE_EVENT, data, this.log)
   }
 
-  private dialogueAnswer(sessionId: string, intent: DialogueIntent, text: string): string {
+  private dialogueAnswer(input: {
+    intent: DialogueIntent
+    text: string
+    requirements: readonly AnyRecord[]
+    viewed: DialogueView | undefined
+  }): string {
+    const { intent, text, requirements, viewed } = input
     if (intent.shape === 'discussion') {
       const scope = text.trim()
       const head = scope === '' ? '本轮按讨论处理' : `本轮按讨论处理，讨论的范围是「${scope}」`
       return `${head}，没有建立需求。需要正式交办时说“请把……改成……”或“按刚才确认的范围做”。`
     }
     if (intent.shape !== 'query') return intent.reason
-    const requirements = this.sessionRequirements(sessionId)
     if (requirements.length === 0) {
       return '本会话还没有需求记录；可以先用一句话交办需要改动的事。'
     }
-    const viewed = this.viewedRequirement(requirements, text)
-    if (viewed === undefined)
-      return '本会话没有与这处查询对应的对象；请指明需求编号或说清要查的阶段。'
+    if (viewed === undefined) {
+      return /req-[A-Za-z0-9-]+/u.test(text)
+        ? '本会话没有与这处查询对应的对象；请指明需求编号或说清要查的阶段。'
+        : `本会话有 ${requirements.length} 条需求，无法判断这处查询指向哪一条；请指明需求编号。`
+    }
     const stage = queryStageOf(text)
     const reference = referencedCandidateOf(text)
     const history =
@@ -791,23 +824,45 @@ export class SessionIntake {
   private viewedRequirement(
     requirements: readonly AnyRecord[],
     text: string,
-  ):
-    | {
-        answer: string
-        meta: string
-        source: AnyRecord
-        reqId: string
-        status: string
-        version: number
-      }
-    | undefined {
+    pendingReqId: string | undefined,
+  ): DialogueView | undefined {
     const match = /req-[A-Za-z0-9-]+/u.exec(text)
-    const explicit = match === null ? undefined : match[0]
-    const target =
-      explicit === undefined
-        ? requirements[0]
-        : requirements.find((item) => item['reqId'] === explicit)
-    if (target === undefined) return undefined
+    if (match !== null) {
+      const explicit = requirements.find((item) => item['reqId'] === match[0])
+      return explicit === undefined ? undefined : this.dialogueViewOf(explicit)
+    }
+    if (requirements.length === 1) {
+      const only = requirements[0]
+      return only === undefined ? undefined : this.dialogueViewOf(only)
+    }
+    const awaiting =
+      pendingReqId === undefined
+        ? undefined
+        : requirements.find((item) => item['reqId'] === pendingReqId)
+    if (awaiting !== undefined) return this.dialogueViewOf(awaiting)
+    const latest = this.latestVersionRequirement(requirements)
+    return latest === undefined ? undefined : this.dialogueViewOf(latest)
+  }
+
+  private latestVersionRequirement(requirements: readonly AnyRecord[]): AnyRecord | undefined {
+    let best: AnyRecord | undefined
+    let bestAt = ''
+    let tied = false
+    for (const item of requirements) {
+      const updatedAt = typeof item['updatedAt'] === 'string' ? item['updatedAt'] : ''
+      if (updatedAt === '') continue
+      if (updatedAt > bestAt) {
+        best = item
+        bestAt = updatedAt
+        tied = false
+      } else if (updatedAt === bestAt) {
+        tied = true
+      }
+    }
+    return tied ? undefined : best
+  }
+
+  private dialogueViewOf(target: AnyRecord): DialogueView {
     const reqId = typeof target['reqId'] === 'string' ? target['reqId'] : ''
     const status = typeof target['status'] === 'string' ? target['status'] : ''
     const version = typeof target['version'] === 'number' ? target['version'] : 0
@@ -825,18 +880,18 @@ export class SessionIntake {
     }
   }
 
-  private dialogueEvidence(sessionId: string): Pick<DialogueEventData, 'evidence'> {
-    const requirements = this.sessionRequirements(sessionId)
-    const first = requirements[0]
-    if (first === undefined) return {}
-    const reqId = typeof first['reqId'] === 'string' ? first['reqId'] : undefined
-    const status = typeof first['status'] === 'string' ? first['status'] : undefined
-    const version = typeof first['version'] === 'number' ? first['version'] : undefined
+  private dialogueEvidence(
+    viewed: DialogueView | undefined,
+    text: string,
+  ): Pick<DialogueEventData, 'evidence'> {
+    if (viewed === undefined) return {}
+    const stage = queryStageOf(text)
     return {
       evidence: {
-        ...(reqId === undefined ? {} : { reqId }),
-        ...(status === undefined ? {} : { status }),
-        ...(version === undefined ? {} : { version }),
+        ...(viewed.reqId === '' ? {} : { reqId: viewed.reqId }),
+        ...(viewed.status === '' ? {} : { status: viewed.status }),
+        ...(viewed.version > 0 ? { version: viewed.version } : {}),
+        ...(stage === 'unknown' ? {} : { stage }),
         recordedAt: this.now().toISOString(),
       },
     }

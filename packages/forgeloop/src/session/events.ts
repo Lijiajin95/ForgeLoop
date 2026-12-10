@@ -12,6 +12,7 @@ export const FORGELOOP_DIALOGUE_EVENT = 'plugin:forgeloop/dialogue'
 export const FORGELOOP_STAGE_EVENT = 'plugin:forgeloop/stage'
 
 import { asRecord } from '../domain/json.js'
+import type { QueryStage } from '../domain/dialogue-stage.js'
 import { inputKindOf } from '../domain/requirement.js'
 import type { RequirementAnalysis } from '../domain/requirement.js'
 import type { InputKind } from '../domain/requirement.js'
@@ -157,7 +158,7 @@ export interface ErrorEventData {
 
 /**
  * 对话回执：查询、讨论与普通陈述只读返回，不建立需求、不写业务状态。
- * 查询结果携带可定位的对象身份与读取时间，缺失时明确说明。
+ * 查询结果携带可定位的对象身份、阶段与读取时间，缺失时明确说明。
  */
 export interface DialogueEventData {
   readonly eventId: string
@@ -169,12 +170,12 @@ export interface DialogueEventData {
   readonly text: string
   /** 面向用户的一行结果；查询先给结论。 */
   readonly answer: string
-  /** 结果依据：对象、版本与读取时间。 */
+  /** 结果依据：对象、版本、阶段与读取时间；未绑定对象时整段省略。 */
   readonly evidence?: {
     readonly reqId?: string
     readonly status?: string
     readonly version?: number
-    readonly stage?: string
+    readonly stage?: QueryStage
     readonly recordedAt?: string
     readonly missing?: readonly string[]
   }
