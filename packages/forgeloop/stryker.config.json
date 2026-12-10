@@ -4,21 +4,21 @@
   ],
   "testRunner": "vitest",
   "vitest": {
-    "configFile": "vitest.mutation.config.ts"
+    "configFile": "packages/forgeloop/vitest.mutation.config.ts"
   },
   "mutate": [
-    "src/**/*.ts"
+    "packages/forgeloop/src/**/*.ts"
   ],
   "coverageAnalysis": "perTest",
   "incremental": true,
-  "incrementalFile": "reports/mutation-incremental.json",
+  "incrementalFile": "packages/forgeloop/reports/mutation-incremental.json",
   "reporters": [
     "clear-text",
     "progress",
     "json"
   ],
   "jsonReporter": {
-    "fileName": "reports/mutation.json"
+    "fileName": "packages/forgeloop/reports/mutation.json"
   },
   "thresholds": {
     "high": 95,

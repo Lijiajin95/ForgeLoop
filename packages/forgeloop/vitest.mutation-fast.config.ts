@@ -11,6 +11,7 @@ import { SLOW_TEST_FILES } from './vitest.fast.config.js'
 const SANDBOX_UNAVAILABLE = ['tests/requirement-detail-view.test.ts', 'tests/monitor.test.ts']
 
 export default defineConfig({
+  root: import.meta.dirname,
   test: {
     include: ['tests/**/*.test.ts'],
     exclude: [...SLOW_TEST_FILES, ...SANDBOX_UNAVAILABLE],

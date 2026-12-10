@@ -14,6 +14,7 @@ import { defineConfig } from 'vitest/config'
  * 这两个用例仍在 just test / just coverage 中运行，对应源码也仍在变异范围内。
  */
 export default defineConfig({
+  root: import.meta.dirname,
   test: {
     include: ['tests/**/*.test.ts'],
     exclude: ['tests/monitor.test.ts', 'tests/requirement-detail-view.test.ts'],

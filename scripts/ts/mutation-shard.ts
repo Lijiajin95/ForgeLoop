@@ -19,6 +19,7 @@ import { parseJsonRecord, recordFieldOf, requireValue } from './support/runtime.
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const PKG = join(ROOT, 'packages', 'forgeloop')
+const REPORTS = join(ROOT, 'reports')
 const SRC = join(PKG, 'src')
 // @stryker-mutator/core 是根 devDependency，pnpm 工作区会把它提升到仓库根；
 // 只有不提升的安装才落在包内。先找根，再回退包内。
@@ -155,6 +156,7 @@ console.log(`[mutation-shard] shard=${requested} files=${files.length}`)
 // 全局门槛由 mutation-merge 读取 stryker.config.json 的 thresholds 统一判定。
 const reportsDir = join(PKG, 'reports')
 mkdirSync(reportsDir, { recursive: true })
+mkdirSync(REPORTS, { recursive: true })
 const base = parseJsonRecord(readFileSync(join(PKG, 'stryker.config.json'), 'utf8'), 'stryker 配置')
 // 全量测试配置能显著提高 runtime 杀伤，但单分片 2–4 小时；nightly 默认仍用快速配置，
 // 需要完整测量时显式设置 FORGELOOP_MUTATION_FULL=1。
@@ -163,16 +165,16 @@ const vitestConfig =
   fullMutation && requested.startsWith('runtime-')
     ? 'vitest.mutation.config.ts'
     : 'vitest.mutation-fast.config.ts'
-const configPath = join(reportsDir, `stryker-shard-${requested}.json`)
+const configPath = join(REPORTS, `stryker-shard-${requested}.json`)
 writeFileSync(
   configPath,
   `${JSON.stringify(
     {
       ...base,
-      vitest: { configFile: vitestConfig },
-      jsonReporter: { fileName: `reports/mutation-${requested}.json` },
-      mutate: files,
-      incrementalFile: `reports/mutation-incremental-${requested}.json`,
+      vitest: { configFile: `packages/forgeloop/${vitestConfig}` },
+      jsonReporter: { fileName: `packages/forgeloop/reports/mutation-${requested}.json` },
+      mutate: files.map((file) => `packages/forgeloop/${file}`),
+      incrementalFile: `packages/forgeloop/reports/mutation-incremental-${requested}.json`,
       thresholds: { ...recordFieldOf(base, 'thresholds'), break: 0 },
     },
     null,
@@ -186,7 +188,7 @@ if (CONCURRENCY !== undefined && CONCURRENCY !== '' && /^\d+$/.test(CONCURRENCY)
 }
 const command = launch(STRYKER_BIN, args)
 const result = spawnSync(command.file, [...command.args], {
-  cwd: PKG,
+  cwd: ROOT,
   stdio: 'inherit',
   env: { ...process.env },
   ...(command.spawnOptions ?? {}),

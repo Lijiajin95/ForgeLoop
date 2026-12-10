@@ -163,7 +163,7 @@ if (selected.length === 0) {
   process.exit(0)
 }
 
-const mutate = selected.map((file) => file.replace('packages/forgeloop/', ''))
+const mutate = [...selected]
 if (args.includes('--list')) {
   console.log(mutate.join('\n'))
   process.exit(0)
@@ -176,8 +176,8 @@ const digest = createHash('sha256')
 const tag = `${scopeArg}-${digest}`
 const reportRelative = `reports/mutation-${tag}.json`
 const incrementalRelative = `reports/mutation-incremental-${tag}.json`
-const configPath = join(PKG, 'reports', `stryker-${tag}.json`)
-mkdirSync(join(PKG, 'reports'), { recursive: true })
+const configPath = join(REPORTS, `stryker-${tag}.json`)
+mkdirSync(REPORTS, { recursive: true })
 
 const strykerBase = parseJsonRecord(
   readFileSync(join(PKG, 'stryker.config.json'), 'utf8'),
@@ -187,9 +187,12 @@ const config = {
   ...strykerBase,
   // 受控范围是 domain/records 的稳定文件，快速测试即可覆盖；全量测试会让 703 个变异
   // 超过 30 分钟 CI 预算，nightly 门禁因此固定用快速配置。
-  ...(scopeArg === 'controlled'
-    ? { vitest: { configFile: 'vitest.mutation-fast.config.ts' } }
-    : {}),
+  vitest: {
+    configFile:
+      scopeArg === 'controlled'
+        ? 'packages/forgeloop/vitest.mutation-fast.config.ts'
+        : 'packages/forgeloop/vitest.mutation.config.ts',
+  },
   mutate,
   incremental: true,
   incrementalFile: incrementalRelative,
@@ -214,9 +217,9 @@ console.log(
   `[mutation-incremental] timeout=${timeoutBudget.minutes}m concurrency=${concurrency ?? '2'}`,
 )
 const started = Date.now()
-const result = run(STRYKER_BIN, [STRYKER_CLI, ...strykerArgs], { cwd: PKG, timeoutMs })
+const result = run(STRYKER_BIN, [STRYKER_CLI, ...strykerArgs], { cwd: ROOT, timeoutMs })
 const durationMs = Date.now() - started
-const reportAbsolute = join(PKG, reportRelative)
+const reportAbsolute = join(ROOT, reportRelative)
 rmSync(configPath, { force: true })
 
 if (!existsSync(reportAbsolute)) {
@@ -345,7 +348,7 @@ const report = {
   output: result.ok ? '' : tail(`${result.stdout}\n${result.stderr}`, 20),
 }
 writeJson(join(REPORTS, 'mutation-incremental.json'), report)
-rmSync(join(PKG, incrementalRelative), { force: true })
+rmSync(join(ROOT, incrementalRelative), { force: true })
 
 console.log(
   `[mutation-incremental] ${status}：score=${String(score)}% 分母=${denominator} ` +
