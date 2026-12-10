@@ -57,6 +57,10 @@ test-slow:
 commit-check:
     {{ node }} scripts/ts/check-repo.ts --coverage
 
+# 轻量提交门禁：静态检查 + 快速用例（本地提交与 Agent 自动提交使用，跨平台等价入口）
+commit-check-light:
+    {{ node }} scripts/ts/check-repo.ts --fast
+
 # 类型检查 + 架构契约 + 全量行为测试（默认不含变异）
 check: check-static test
     @if [ "{{ mutation_flag }}" = "1" ]; then \
@@ -66,6 +70,9 @@ check: check-static test
 
 # 快速检查：静态检查 + 快速用例，永不运行变异
 check-fast: check-static test-fast
+
+# 本地轻量门禁：静态检查 + 快速用例；全量行为、覆盖率、稳定性、变异与场景验收在 GitHub Actions
+check-light: check-fast
 
 # 静态检查：构建、类型检查、lint、契约、预算、断言与可靠性注册表
 check-static: build-server typecheck typecheck-tests lint build-client contracts budget assertions reliability-registry
@@ -102,9 +109,9 @@ worktree-start task branch="":
 worktree-merge branch:
     {{ node }} scripts/ts/worktree-merge.ts {{ quote(branch) }}
 
-# 提交前本地门禁（强制关闭变异）
+# 提交前本地轻量门禁（强制关闭变异）
 precommit:
-    MUTATION=0 FORGELOOP_MUTATION=0 "{{ just_executable() }}" check
+    MUTATION=0 FORGELOOP_MUTATION=0 "{{ just_executable() }}" commit-check-light
 
 # 生成 SBOM 并复制到候选产物目录
 sbom:
@@ -211,6 +218,14 @@ audit:
 
 # audit 的兼容别名
 security: audit
+
+# 关联 GitHub Actions 运行结果：下载工件、解析失败用例与覆盖率缺口并生成修复简报
+ci-feedback run="" sha="" branch="":
+    {{ node }} scripts/ts/ci-feedback.ts{{ if run != "" { " --run " + quote(run) } else { "" } }}{{ if sha != "" { " --sha " + quote(sha) } else { "" } }}{{ if branch != "" { " --branch " + quote(branch) } else { "" } }}
+
+# 校验指定提交的云端门禁是否全部通过；缺证据、待定或读不到与失败同等对待
+ci-gate sha="" branch="" required="quality,security":
+    {{ node }} scripts/ts/ci-gate.ts{{ if sha != "" { " --sha " + quote(sha) } else { "" } }}{{ if branch != "" { " --branch " + quote(branch) } else { "" } }} --require {{ quote(required) }}
 
 # 检查 Prettier 格式（just format-write 写入）
 format:

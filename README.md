@@ -57,7 +57,7 @@ macOS is the daily development environment. GitHub Actions runs full checks, nat
 git clone https://github.com/Lijiajin95/ForgeLoop.git
 cd ForgeLoop
 just setup
-just check-fast
+just check-light
 just format
 ```
 

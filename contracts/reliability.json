@@ -8,8 +8,12 @@
       "description": "校验本清单结构、文件存在、门禁/NA、状态机闭包与变异门槛。"
     },
     "property": {
-      "command": "node scripts/ts/reliability-properties.ts",
+      "command": "node scripts/ts/reliability-tests.ts properties",
       "description": "运行登记的全部 fast-check 属性测试，每项至少 200 次，失败打印 seed。"
+    },
+    "ci-quality": {
+      "command": "just ci-gate",
+      "description": "云端必需 check（quality、security）全部 success 才算通过；缺失、待定与读不到按未通过处理。"
     },
     "state-machine": {
       "command": "node scripts/ts/reliability-tests.ts state-machine",

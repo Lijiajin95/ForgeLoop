@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config'
  * 清单按 2026-11-01 实测单文件耗时 ≥2s 划定；新增慢用例时同步加入。
  */
 export const SLOW_TEST_FILES = [
+  'tests/board-channel.test.ts',
   'tests/candidate-build.test.ts',
   'tests/continuous-flow.test.ts',
   'tests/verification.test.ts',

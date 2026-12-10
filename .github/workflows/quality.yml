@@ -105,13 +105,128 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level=high
 
+  reliability:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: '1.59.0'
+      - run: pnpm install --frozen-lockfile
+      - run: just build
+      - run: just stability
+        env:
+          FORGELOOP_PROPERTY_RUNS: '500'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: reliability-evidence-attempt-${{ github.run_attempt }}
+          path: |
+            reports/stability.json
+            reports/stability-*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  mutation:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: '1.59.0'
+      - run: pnpm install --frozen-lockfile
+      - run: just build
+      - run: just mutation-incremental scope=controlled
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: mutation-evidence-attempt-${{ github.run_attempt }}
+          path: |
+            packages/forgeloop/reports/mutation.json
+            packages/forgeloop/reports/mutation-incremental.json
+            reports/mutation-incremental.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  interrupt:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: '1.59.0'
+      - run: pnpm install --frozen-lockfile
+      - run: just build
+      - name: Run deployment interruption drill
+        shell: bash
+        run: |
+          mkdir -p reports/docker-verification
+          just real-deploy-interrupt 2>&1 | tee reports/docker-verification/real-deploy-interrupt.log
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: docker-real-deploy-interrupt-evidence-attempt-${{ github.run_attempt }}
+          path: |
+            reports/docker-verification/
+            reports/m1/
+          if-no-files-found: warn
+          retention-days: 14
+
   quality:
-    needs: [fast, full, native, e2e, security]
+    needs: [fast, full, native, e2e, security, reliability, mutation, interrupt]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require all engineering checks to pass
         env:
-          ALL_CHECKS_PASSED: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}
-        run: test "$ALL_CHECKS_PASSED" = true
+          EVENT: ${{ github.event_name }}
+          ALWAYS_ON: ${{ needs.fast.result }}|${{ needs.full.result }}|${{ needs.native.result }}|${{ needs.e2e.result }}|${{ needs.security.result }}
+          HEAVY: ${{ needs.reliability.result }}|${{ needs.mutation.result }}|${{ needs.interrupt.result }}
+        run: |
+          case "$ALWAYS_ON" in
+            *failure*|*cancelled*|*skipped*)
+              echo "::error::常规门禁未全部通过：$ALWAYS_ON"
+              exit 1
+              ;;
+          esac
+          case "$HEAVY" in
+            *failure*|*cancelled*)
+              echo "::error::重型门禁未通过：$HEAVY"
+              exit 1
+              ;;
+          esac
+          if [ "$EVENT" != "pull_request" ]; then
+            case "$HEAVY" in
+              *skipped*)
+                echo "::error::非 PR 运行不得跳过重型门禁：$HEAVY"
+                exit 1
+                ;;
+            esac
+          fi
+          test "$ALWAYS_ON" = "success|success|success|success|success"

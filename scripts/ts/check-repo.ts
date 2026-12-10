@@ -2,9 +2,14 @@
  * 跨平台仓库检查：与 just check / just commit-check 的步骤保持一致，供 commitCheckCommand
  * 在 Linux/Windows 使用。不依赖 just；pnpm 与 node 通过 scripts/ts/platform.ts 启动。
  *
- * `--coverage` 把最后一步从“跑测试”换成“跑带覆盖率门槛的测试”（`pnpm run coverage`）：
- * 行为测试在覆盖率下同样全部执行，并且逐文件门槛（lines 90 / functions 95 / branches 85）不达标即失败。
- * 这是提交前检查入口，不能用一个跳过未覆盖源码的“报告生成成功”代替。
+ * 三种模式，最后一步分别是：
+ * - 默认 `pnpm run test`：全量行为测试，用于本地手工核对；
+ * - `--fast`：快速用例（`pnpm run test:fast`，排除依赖真实 Git/构建/多进程的慢文件），
+ *   本地提交与 Agent 自动提交使用；
+ * - `--coverage`：全量行为测试 + 逐文件覆盖率门槛（lines 90 / functions 95 / branches 85），
+ *   GitHub Actions 的完整门禁使用，不能用一个跳过未覆盖源码的“报告生成成功”代替。
+ *
+ * `--fast` 与 `--coverage` 互斥：快速用例不带覆盖率统计，混用会得到虚假的覆盖率结论。
  */
 import { spawnSync } from 'node:child_process'
 import { launch, pnpmLaunch, type Launch } from './platform.ts'
@@ -17,6 +22,12 @@ interface Step {
 const node = (script: string): Launch => launch(process.execPath, [script])
 
 const withCoverage = process.argv.includes('--coverage')
+const fast = process.argv.includes('--fast')
+
+if (withCoverage && fast) {
+  process.stderr.write('[check-repo] --fast 与 --coverage 不能同时使用\n')
+  process.exit(2)
+}
 
 const steps: readonly Step[] = [
   {
@@ -28,14 +39,23 @@ const steps: readonly Step[] = [
     command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'build:client']),
   },
   { name: 'typecheck', command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'typecheck']) },
+  {
+    name: 'typecheck-tests',
+    command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'typecheck:tests']),
+  },
   { name: 'lint', command: pnpmLaunch(['run', 'lint']) },
   { name: 'contracts', command: node('scripts/ts/contracts.ts') },
   { name: 'budget', command: node('scripts/ts/token-budget.ts') },
   { name: 'assertions', command: node('scripts/ts/assertion-budget.ts') },
   { name: 'reliability-registry', command: node('scripts/ts/reliability-registry.ts') },
   {
-    name: withCoverage ? 'coverage' : 'test',
-    command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', withCoverage ? 'coverage' : 'test']),
+    name: withCoverage ? 'coverage' : fast ? 'test:fast' : 'test',
+    command: pnpmLaunch([
+      '--filter',
+      'forgeloop-dsh',
+      'run',
+      withCoverage ? 'coverage' : fast ? 'test:fast' : 'test',
+    ]),
   },
 ]
 
@@ -53,4 +73,6 @@ for (const step of steps) {
   }
 }
 if (failed) process.exit(1)
-process.stdout.write(`[check-repo] 全部通过${withCoverage ? '（含逐文件覆盖率门槛）' : ''}\n`)
+process.stdout.write(
+  `[check-repo] 全部通过${withCoverage ? '（含逐文件覆盖率门槛）' : fast ? '（快速用例）' : ''}\n`,
+)

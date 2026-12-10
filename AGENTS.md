@@ -38,7 +38,7 @@
 - 约束先落成机制再删注释：判别联合或非空类型、装载期/运行时校验、行为测试、`contracts/` 或 lint 规则。
   落不进去的按“发现但不碰”记录并报告，不靠注释长期兜底；不得用注释代替批准、校验或测试。
 - 清理按批执行：用独立只读审查（如 pstack `no-comments` 的 Comment Sicko）逐条判定，调用方只接受有证据的例外；
-  每批通过 `just check` 后单独提交，删除数、保留证据与未落实项写入状态或批次记录，不在本文件固化。
+  每批通过本地轻量门禁与云端重型门禁后单独提交，删除数、保留证据与未落实项写入状态或批次记录，不在本文件固化。
 
 ## 工作现场与 Git worktree
 
@@ -68,18 +68,20 @@
   必须在实际动作入口校验；决定入口与协调器领取路径共用判定，异常或依据缺失时阻塞并说明原因。
 - 当前模型工具不能批准、验收、推进或追加授权，工具不得提交 `by=owner` 或 `approved=true`。
   新方案的客户决定入口尚未实现；不得用工具、参数或文档声明冒充人类批准。
-- 强制位置包括 `packages/forgeloop/src/domain`、`records`、装载期配置校验、`just check` 和 CI；
+- 强制位置包括 `packages/forgeloop/src/domain`、`records`、装载期配置校验、本地轻量门禁和 CI 重型门禁；
   新增规则须有通过／拒绝两侧的行为测试，不能将任意一层视为可跳过的完整保障。
 - 只有声明、没有机制的限制标为“未落实”。当前缺口用 `forgeloop_system_state` 读取状态快照确认；
   不得放宽规则、补造批准或改写失败使结果看起来通过。
 
 ## 研发环境与 CI
 
-- Mac 承担日常研发、调试与快速反馈。优先执行变更相关测试、`just check-fast` 与 `just format`。
-- GitHub 托管 Runner 承担完整 CI、跨平台验证、离线 Docker 验收、深度稳定性检查与候选包验证。
-  日常研发命令无需 Docker、模型凭据或其他个人设备。
-- 提交按下文执行本地覆盖率门禁。用 [贡献规范](CONTRIBUTING.md#云端验证)中的命令按远端分支发起验证，
-  按 run ID 与提交 SHA 核对结果和证据。待执行、取消、超时、跳过或证据缺失不得记作通过。
+- 本地只跑轻量门禁：静态检查 + 快速用例（`just check-light`，跨平台等价 `just commit-check-light`）。
+  Mac 承担日常研发、调试与快速反馈，本地命令不需要 Docker、模型凭据或其他个人设备。
+- GitHub 托管 Runner 承担全部重型验证：全量行为测试与逐文件覆盖率（PR 与 main）、稳定性试验与扩大属性样本、
+  受控范围变异、真实中断演练（main 与手动）、跨平台原生兼容、离线 Docker 验收与候选包验证。
+- 覆盖率、稳定性、变异与中断演练不在本地执行，结论只以 Actions 工件与日志为准。
+  用 [贡献规范](CONTRIBUTING.md#云端验证)中的命令按远端分支发起验证，按 run ID 与提交 SHA 核对结果和证据；
+  待执行、取消、超时、跳过或证据缺失不得记作通过。
 
 ## 关键行为测试与工程检查
 
@@ -95,7 +97,8 @@
   单元测试覆盖业务不变量，DSH Agent、子进程、Git、构建、测试与安装包等外部边界另做真实集成。
 - 错误样例纳入回归；覆盖率、性质／变异测试及真实集成按风险和有效方案采用，不以单一数字代替正确性。
   文档、格式和其他低风险改动按影响选择验证，未接入或未运行的工具不能计为已检查。
-- 运行 `just check`；按影响运行 `just verify-plugin`、`just package` 与候选场景。
+- 本地运行 `just check-light`；全量行为测试、覆盖率、稳定性与变异交给 GitHub Actions，
+  合并前用 `just ci-gate` 核对同一 SHA 的云端结论；按影响运行 `just verify-plugin`、`just package` 与候选场景。
   门槛以 [justfile](justfile)、vitest 配置及 `contracts/` 为准。
 - 模块增删改名换层、依赖方向、持久化表／介质、现场产物约定、外部接缝及工具表面变化，
   同批更新需求库的 `architecture.*` 条目；分层、依赖方向、外部表面或退役路径变化时更新
@@ -116,17 +119,22 @@
 ## 提交与交付
 
 - **测试通过即可提交**：一个可独立审阅的小改动完成、相关检查通过后，立即创建 commit，不再逐次等待用户授权。
-  最少运行与改动相关的检查；代码/行为改动必须通过 `just check`，契约/文档改动必须通过 `just contracts`；
+  最少运行与改动相关的检查；代码/行为改动必须通过 `just check-light`，契约/文档改动必须通过 `just contracts`；
   文档改动另需人工核对相对路径与标题锚点（`just contracts` 不含链接检查，当前也没有自动链接门禁），
   涉及插件或安装时按影响运行 `just verify-plugin` / `just package`。检查未通过不提交。
-- **自动提交前检查包含覆盖率**：`autonomy.commitCheckCommand` 使用 `just commit-check`（跨平台等价
-  `pnpm run check:commit`），它等于 `just check` 的静态检查加上带**逐文件覆盖率门槛**的全量行为测试；
-  覆盖率不达标即拒绝提交。不要把它换成只跑测试或只生成报告的入口。
+- **自动提交使用轻量门禁**：`autonomy.commitCheckCommand` 使用 `just commit-check-light`（跨平台等价
+  `pnpm run check:commit:light`），即静态检查 + 快速用例；全量行为测试与覆盖率由云端执行。
+  不要把它换成跳过测试或只生成报告的入口，也不要在本地重复跑云端重型门禁。
   **该键默认为空**，未配置时受控提交直接拒绝并提示先配置；只在 profile 的 `autonomy` 下生效，
   项目级 `.forgeloop.json` 不支持覆盖。
-- **本地 pre-commit 同样包含覆盖率**：`.githooks/pre-commit` 按暂存范围分流，含代码路径时执行
-  `just commit-check`（覆盖率失败即阻止提交），纯文档改动只执行 `just check-static`；两者都再跑
+- **本地 pre-commit 只跑轻量门禁**：`.githooks/pre-commit` 按暂存范围分流，含代码路径时执行
+  `just commit-check-light`（静态检查 + 快速用例），纯文档改动只执行 `just check-static`；两者都再跑
   `just format`。这是本地约束：`git commit --no-verify` 可绕过，远端 CI 只能约束 push/merge。
+- **云端门禁是合并与交付的权威结论**：`just ci-gate --sha <sha>`（或 `--branch`）要求 `quality` 与
+  `security` 全部 success；待定、跳过、超时与读不到证据按未通过处理。本地通过不等于云端通过。
+- **CI 报告关联与自动修复**：`just ci-feedback`（`--run` / `--sha` / `--branch`）下载工件、解析失败用例、
+  覆盖率缺口、稳定性与变异结果，生成 `reports/ci-feedback/<runId>.md` 修复简报；修复在独立 worktree 内
+  完成并提交，`git push` 仍需用户明确要求。
 - **小型多次提交（small diff smart）**：一次 commit 只解决一个目标，优先拆成“实现 / 测试 / 契约与文档 /
   安装记录”等可独立验证的步骤。提交前用路径或 hunk 暂存，禁止把无关重构、全仓格式化、生成物或他人在途
   改动混入同一提交。一个 diff 应能被一次审阅解释清楚；跨模块大改先拆成可独立运行的步骤。

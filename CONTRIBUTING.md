@@ -6,12 +6,12 @@
 ## 提交
 
 - 一个可独立审阅的小改动完成且相关检查通过后，即可创建 commit，不再逐次等待所有者授权。
-  代码/行为改动至少运行 `just check`；契约/文档改动运行 `just contracts`，
+  代码/行为改动至少运行 `just check-light`（静态检查 + 快速用例）；契约/文档改动运行 `just contracts`，
   文档另需人工核对相对路径与标题锚点（`just contracts` 不含链接检查，当前没有自动链接门禁）；
   插件或安装相关改动按影响补充 `just verify-plugin` / `just package`。检查未通过不提交。
-- 自动提交（研发 Agent 应用候选后）使用 `autonomy.commitCheckCommand`，当前指向 `just commit-check`
-  （跨平台等价 `pnpm run check:commit`）：静态检查 + 全量行为测试 + `vitest` 逐文件覆盖率门槛
-  （lines 90 / functions 95 / branches 85）。覆盖率不达标即拒绝提交，不能只看测试通过或报告已生成。
+- 自动提交（研发 Agent 应用候选后）使用 `autonomy.commitCheckCommand`，当前指向 `just commit-check-light`
+  （跨平台等价 `pnpm run check:commit:light`）：静态检查 + 快速用例。全量行为测试与逐文件覆盖率
+  （lines 90 / functions 95 / branches 85）由 GitHub Actions 执行，本地不重复运行。
   该键**默认为空**，未配置时受控提交直接拒绝；只在 profile 的 `autonomy` 下生效，
   项目级 `.forgeloop.json` 不支持覆盖。
 - 采用小型多次提交（small diff smart）：一次提交只解决一个目标，按实现、测试、契约/文档、安装记录
@@ -45,16 +45,17 @@
 再按暂存范围选择检查：
 
 - **含代码路径**（`packages/`、`scripts/`、`contracts/`、`.github/`、`.githooks/`、`justfile`、
-  包清单等，判定见 `scripts/ts/commit-scope.ts`）：运行 `just commit-check`，即静态检查 +
-  全量行为测试 + `vitest` 逐文件覆盖率门槛（lines 90 / functions 95 / branches 85）；覆盖率不达标
-  即非零退出，提交被阻止。
+  包清单等，判定见 `scripts/ts/commit-scope.ts`）：运行 `just commit-check-light`，即静态检查 +
+  快速用例（`vitest.fast.config.ts` 排除依赖真实 Git/构建/多进程的慢文件）；失败即非零退出，
+  提交被阻止。
 - **纯文档/状态记录**：只运行 `just check-static`（类型、lint、架构契约、token/断言预算），
-  不跑全量覆盖率，避免无意义的等待。
+  不跑行为测试，避免无意义的等待。
 - 两类都要再运行 `just format`，失败即阻止提交。
 
 注意边界：pre-commit 是**本地**约束，`git commit --no-verify` 能绕过；远端 CI 只能约束 push/merge，
-不能阻止本地提交。`just commit-check` 生成的 `packages/forgeloop/coverage/coverage-summary.json`
-属于生成物，已在 `.gitignore` 中忽略，不应进入提交。
+不能阻止本地提交。本地门禁通过不代表重型验证通过：全量行为测试、覆盖率、稳定性、变异与中断演练
+只在 GitHub Actions 执行，结论以工件与日志为准。`just commit-check` 生成的
+`packages/forgeloop/coverage/coverage-summary.json` 属于生成物，已在 `.gitignore` 中忽略，不应进入提交。
 任务开始用 `just worktree-start <task>` 创建独立现场；纯文档改动可在主工作树提交。新克隆执行一次安装：
 
 ```bash
@@ -69,15 +70,15 @@ just hooks      # 等价于 git config core.hooksPath .githooks
 
 Mac 上使用仓库声明的 Node 26 与 pnpm 版本，并安装 `just`（`brew install just`；CI 固定 1.59.0；
 Windows 见下文）。在独立 worktree 中执行 `pnpm install --frozen-lockfile`。
-日常运行 `just check-fast`、`just format`，或在构建客户端后执行指定测试文件。
-需要全量变异时用 `MUTATION=1 just check`（慢，默认不运行）。
+日常运行 `just check-light`、`just format`，或在构建客户端后执行指定测试文件。
+全量行为测试、覆盖率、稳定性与变异都在云端执行；本地可用 `just check` 主动复现全量行为测试，但不必作为提交条件。
 
 ```sh
 just build-client
 pnpm --filter forgeloop-dsh exec vitest run tests/command-launch.test.ts
 ```
 
-日常检查和提交门禁都可以离线于 DSH、Docker 和模型服务运行。代码提交仍须执行上文的全量覆盖率门禁。
+日常检查和提交门禁都可以离线于 DSH、Docker 和模型服务运行；重型门禁需要 push 到远端才能执行。
 
 ## 云端验证
 
@@ -85,8 +86,8 @@ GitHub Actions 在托管 Runner 上执行仓库验证。工程门禁在 PR、`ma
 
 | 验证 | 工作流 | 内容 |
 | --- | --- | --- |
-| 工程门禁 | [quality.yml](.github/workflows/quality.yml) | Ubuntu x64 静态检查、全量逐文件覆盖率与依赖审计。Windows x64 静态检查及 Windows x64、macOS ARM64、Ubuntu ARM64 原生兼容性。Ubuntu x64 离线 DSH Docker 验收 |
-| 深度验证 | [local-full.yml](.github/workflows/local-full.yml) | 手动运行稳定性试验、扩大属性测试样本，以及隔离的 M0 和部署中断场景 |
+| 工程门禁 | [quality.yml](.github/workflows/quality.yml) | PR 与 main：Ubuntu x64 静态检查、全量行为测试与逐文件覆盖率、依赖审计、Windows/macOS/ARM 原生兼容性、离线 DSH Docker 验收。main 与手动额外执行稳定性试验、扩大属性样本、受控范围变异与真实部署中断演练 |
+| 深度验证 | [local-full.yml](.github/workflows/local-full.yml) | 手动运行稳定性试验、扩大属性测试样本、隔离的 M0 与部署中断场景；勾选 `mutation` 追加全量变异 |
 | 候选包验证 | [release.yml](.github/workflows/release.yml) | 手动运行质量门禁、打包、SBOM 与同一 tarball 的离线 DSH 安装验收 |
 
 Linux 容器使用仓库维护的验证镜像和隔离启动器。离线场景使用无网络的临时容器。
@@ -112,6 +113,20 @@ pnpm run ci:cancel <run-id>
 
 分支保护要求 `quality` 与 `security`。快速检查、全量覆盖率、原生兼容性、容器验收和依赖审计均成功后，`quality` 才通过。
 影响核心可靠性的改动追加同一 SHA 的深度验证。候选包验收应使用拟交付的 SHA。
+
+### 报告关联与修复
+
+```sh
+pnpm run ci:feedback -- --run <run-id>     # 也可用 --sha <sha> / --branch <branch>
+pnpm run ci:gate -- --sha <sha>            # 合并前核对同一 SHA 的云端结论
+```
+
+`ci-feedback` 用 `gh` 解析 `quality.yml` 的运行，失败时下载 `full`、`reliability`、`mutation` 与 Docker
+工件，解析失败用例、覆盖率缺口、稳定性与变异结果，生成 `reports/ci-feedback/<runId>.json` 与同名
+Markdown 修复简报（每条含复现命令、目标文件与优先级）。退出码 0=全绿、1=有失败、2=读不到证据；
+后两者都不算通过。按简报在独立 worktree 修复并提交，push 后重跑 `quality.yml` 复验；
+`ci-gate` 要求 `quality` 与 `security` 全部 success，待定、跳过、超时与缺证据一律不通过。
+修复不会自动 push：推送、合并与发布仍需所有者明确要求。
 
 ## Windows
 
