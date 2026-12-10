@@ -1295,6 +1295,7 @@ async function cleanupRun(input: {
   if (input.residentHost !== undefined) await stopChild(input.residentHost)
   if (input.webChild !== undefined) await stopChild(input.webChild)
   exportVerificationEvidence(input.site.recordsRoot)
+  exportRecordsDatabase(input.site.dbPath)
   if (process.env['FORGELOOP_REAL_MODEL_KEEP'] === '1') {
     console.log(
       `[real-model-e2e] 保留现场：DSH_HOME=${input.site.home}；项目=${input.site.projectDir}；记录=${input.site.dbPath}`,
@@ -1308,6 +1309,20 @@ async function cleanupRun(input: {
     writeFileSync(join(reports, 'real-model-host-lock.json'), readFileSync(lockFile))
   }
   rmSync(input.site.workspace, { recursive: true, force: true })
+}
+
+function exportRecordsDatabase(dbPath: string): void {
+  const target = join(ROOT, 'reports', 'real-model-records.sqlite')
+  try {
+    if (!existsSync(dbPath)) return
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(dbPath, target)
+    for (const suffix of ['-wal', '-shm']) {
+      if (existsSync(`${dbPath}${suffix}`)) copyFileSync(`${dbPath}${suffix}`, `${target}${suffix}`)
+    }
+  } catch (error) {
+    process.stderr.write(`[real-model-e2e] 记录库导出失败：${String(error)}\n`)
+  }
 }
 
 function exportVerificationEvidence(recordsRoot: string): void {
