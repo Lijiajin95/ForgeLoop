@@ -58,7 +58,7 @@ jobs:
       - name: Controlled mutation
         id: mutation
         continue-on-error: true
-        run: just mutation-incremental scope=controlled
+        run: just mutation-incremental controlled
         env:
           FORGELOOP_MUTATION_TIMEOUT_MINUTES: '90'
       - name: Deployment interruption drill

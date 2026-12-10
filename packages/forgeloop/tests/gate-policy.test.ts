@@ -43,7 +43,7 @@ describe('light local gate, heavy cloud gate', () => {
       )
     }
     expect(workflow).toContain('just stability')
-    expect(workflow).toContain('just mutation-incremental scope=controlled')
+    expect(workflow).toContain('just mutation-incremental controlled')
     expect(workflow).toContain('just real-deploy-interrupt')
   })
 

@@ -395,7 +395,7 @@ function mutationFailureSection(mutation: MutationFinding | null): ReliabilitySe
       title: '受控范围变异',
       status: mutation.status ?? 'FAIL',
       detail: `score=${mutation.score ?? '—'} break=${mutation.threshold ?? '—'} survived=${mutation.survived}`,
-      command: 'just mutation-incremental scope=controlled',
+      command: 'just mutation-incremental controlled',
     },
   ]
 }

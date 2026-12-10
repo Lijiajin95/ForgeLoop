@@ -383,7 +383,7 @@ describe('未上传 reliability-advanced.json 时的可靠性推断', () => {
     expect(finding.overall).toBe('FAIL')
     expect(finding.failing[0]).toMatchObject({
       id: 'mutation',
-      command: 'just mutation-incremental scope=controlled',
+      command: 'just mutation-incremental controlled',
     })
     expect(finding.failing[0]?.detail).toContain('score=75')
   })
