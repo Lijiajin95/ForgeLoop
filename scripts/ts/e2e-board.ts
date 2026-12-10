@@ -188,6 +188,6 @@ try {
   exitCode = 1
 } finally {
   terminate(child)
-  rmSync(workspace, { recursive: true, force: true })
+  rmSync(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 process.exitCode = exitCode
