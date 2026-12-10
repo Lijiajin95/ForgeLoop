@@ -512,7 +512,7 @@ function makeReport(overrides: Overrides = {}) {
   }
 }
 
-function renderPane(overrides: Overrides = {}, states: readonly number[] = []): ElementNode {
+function renderPane(overrides: Overrides = {}, states: readonly unknown[] = []): ElementNode {
   stateQueue.length = 0
   stateQueue.push(...states)
   stateWrites = []
@@ -1364,5 +1364,92 @@ describe('reliability pane', () => {
     })
     expect(textOf(node)).not.toContain('reliability.compare.title')
     expect(textOf(node)).toContain('reliability.history.emptySnapshots')
+  })
+})
+
+describe('architecture metrics by commit', () => {
+  it('selects commits and metrics while separating incompatible readings', () => {
+    const a = 'a'.repeat(40)
+    const b = 'b'.repeat(40)
+    const c = 'c'.repeat(40)
+    const point = {
+      commit: a,
+      committedAt: AT,
+      policySha256: '1'.repeat(64),
+      checkerSha256: '2'.repeat(64),
+      metrics: { modules: 200, dependencyEdges: 900, crossLayerEdges: 450, crossLayerRatio: 0.5 },
+      fitnessFunctions: [
+        { id: 'dependency-direction', threshold: 0, observed: 1, status: 'violated' },
+        { id: 'dependency-cycle', threshold: 0, observed: 0, status: 'passed' },
+      ],
+    }
+    const history = makeHistory({
+      architecture: [
+        point,
+        { ...point, commit: b, checkerSha256: '3'.repeat(64) },
+        { ...point, commit: c, checkerSha256: null },
+      ],
+    })
+    const view = renderPane({ data: makeReport({ history }) }, [0, 1, a, 'dependency-direction'])
+    const section = must(
+      elementsOf(view).find((item) => classNameOf(item).includes('flb-arch-section')),
+      'commit metrics',
+    )
+    const children = elementsOf(section)
+    expect(matchingClass(section, 'flb-arch-segment')).toHaveLength(0)
+    expect(textOf(section)).toContain('reliability.status.fail')
+    expect(textOf(section)).toContain('reliability.status.pass')
+    const [metric, commit] = children.filter((item) => item.type === 'select')
+    const select = (control: ElementNode | undefined, value: string) => {
+      const handler = must(control, 'picker').props['onChange']
+      if (!isElementHandler(handler)) throw new Error('picker has no change handler')
+      handler({ currentTarget: { value } })
+    }
+    select(metric, 'crossLayerRatio')
+    select(commit, b)
+    clickElement(
+      must(
+        children.find((item) => item.type === 'circle' && item.props['data-commit'] === c),
+        'chart point',
+      ),
+    )
+    expect(stateWrites.flat()).toEqual(expect.arrayContaining(['crossLayerRatio', b, c]))
+    const ratio = renderPane({ data: makeReport({ history }) }, [0, 1, b, 'crossLayerRatio'])
+    expect(textOf(ratio)).toContain('100.00%')
+    const missing = renderPane({ data: makeReport({ history }) }, [0, 1, b, 'scope-integrity'])
+    expect(textOf(missing)).toContain('reliability.architecture.emptyMetric')
+  })
+  it('renders full commit identities and gaps in the metric trend', () => {
+    const policy = 'a'.repeat(64)
+    const metric = {
+      modules: 210,
+      dependencyEdges: 900,
+      crossLayerEdges: 450,
+      crossLayerRatio: 0.5,
+    }
+    const points = ['a', 'b', 'c', 'd'].map((id, index) => ({
+      commit: id.repeat(40),
+      committedAt: AT,
+      policySha256: policy,
+      checkerSha256: 'b'.repeat(64),
+      metrics: index === 2 ? null : { ...metric, dependencyEdges: metric.dependencyEdges + index },
+      fitnessFunctions: [],
+    }))
+    const node = renderPane({
+      data: makeReport({ history: makeHistory({ architecture: points }) }),
+    })
+    const chart = must(
+      elementsOf(node).find((element) =>
+        classNameOf(element).split(' ').includes('flb-arch-chart'),
+      ),
+      'architecture chart',
+    )
+    const plotted = elementsOf(chart)
+    expect(
+      plotted.filter((point) => point.type === 'circle').map((point) => point.props['data-commit']),
+    ).toEqual(['a', 'b', 'd'].map((id) => id.repeat(40)))
+    expect(matchingClass(chart, 'flb-arch-segment')).toHaveLength(1)
+    expect(textOf(node)).toContain('d'.repeat(40))
+    expect(textOf(node)).toContain('903')
   })
 })

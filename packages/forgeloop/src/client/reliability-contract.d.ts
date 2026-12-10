@@ -229,6 +229,25 @@ declare namespace ReliabilityContract {
     readonly revision: string
   }
 
+  interface ArchitectureCommitPoint {
+    readonly commit: string
+    readonly committedAt: string
+    readonly policySha256: string | null
+    readonly checkerSha256: string | null
+    readonly metrics: {
+      readonly modules: number
+      readonly dependencyEdges: number
+      readonly crossLayerEdges: number
+      readonly crossLayerRatio: number | null
+    } | null
+    readonly fitnessFunctions: readonly {
+      readonly id: string
+      readonly threshold: number
+      readonly observed: number | null
+      readonly status: 'passed' | 'violated' | 'unavailable'
+    }[]
+  }
+
   interface SnapshotArchitecture {
     readonly modules: number
     readonly layers: number
@@ -585,6 +604,7 @@ declare namespace ReliabilityContract {
   }
 
   interface ReliabilityHistoryView {
+    readonly architecture?: readonly ArchitectureCommitPoint[]
     readonly samples: readonly ReliabilitySample[]
     readonly snapshots: readonly SnapshotHistoryPoint[]
     readonly sampleLimit: number

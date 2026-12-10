@@ -1,3 +1,4 @@
+import { architectureEn } from './architecture-history'
 import { ReactRuntime, h } from './runtime'
 import { BOARD_PATH, en, messageOf, zh } from './part-01'
 import { workbenchZh } from './part-02'
@@ -16,6 +17,7 @@ import { DialogueNodeView } from './part-07'
 export { DialogueNodeView }
 export { conversationBody, conversationMeta, conversationMessage } from './shared'
 export const workbenchEn = {
+  ...architectureEn,
   'nav.overview': 'Overview',
   'nav.requirements': 'Requirements',
   'nav.tasks': 'Tasks',

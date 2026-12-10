@@ -121,6 +121,87 @@ function dashboard(): ReliabilityDashboard {
 }
 
 describe('metrics page verification inputs', () => {
+  it('keeps unknown readings and excludes malformed commit measurements', async () => {
+    const project = dashboard()
+    const file = join(dir, 'reports/reliability/architecture-history.json')
+    const commit = 'a'.repeat(40)
+    const point = {
+      commit,
+      committedAt: '2026-11-20T09:00:00.000Z',
+      policySha256: 'invalid',
+      checkerSha256: null,
+      metrics: { modules: 7, dependencyEdges: 0, crossLayerEdges: 0 },
+      fitnessFunctions: [
+        { id: 'scope-integrity', threshold: 0, observed: null, status: 'unavailable' },
+        { id: 'dependency-direction', threshold: 0, observed: 4, status: 'passed' },
+        { id: 'dependency-cycle', threshold: 0, observed: 2, status: 'violated' },
+        { id: '', threshold: -1, observed: -1, status: 'passed' },
+      ],
+    }
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schemaVersion: 1,
+        points: [
+          point,
+          null,
+          { ...point, commit: 'd'.repeat(40), committedAt: 'unknown' },
+          {
+            ...point,
+            commit: 'e'.repeat(40),
+            metrics: { ...point.metrics, crossLayerEdges: 1 },
+            fitnessFunctions: null,
+          },
+        ],
+      }),
+    )
+    const after = await project.report('all')
+    expect(after.history.architecture).toMatchObject([
+      {
+        commit,
+        policySha256: null,
+        checkerSha256: null,
+        metrics: { dependencyEdges: 0, crossLayerRatio: null },
+        fitnessFunctions: [
+          { id: 'scope-integrity', observed: null, status: 'unavailable' },
+          { id: 'dependency-cycle', observed: 2, status: 'violated' },
+        ],
+      },
+      { commit: 'e'.repeat(40), metrics: null, fitnessFunctions: [] },
+    ])
+    writeFileSync(file, '{"schemaVersion":2,"points":[]}')
+    const invalid = await project.report('all')
+    expect(invalid.history.architecture).toBeUndefined()
+  })
+
+  it('returns full-commit architecture history and updates the view revision when it changes', async () => {
+    const view = dashboard()
+    const before = await view.report('all')
+    const first = 'a'.repeat(40)
+    const second = 'b'.repeat(40)
+    const point = {
+      commit: first,
+      committedAt: '2026-11-20T09:00:00.000Z',
+      policySha256: 'a'.repeat(64),
+      checkerSha256: 'b'.repeat(64),
+      metrics: { modules: 10, dependencyEdges: 20, crossLayerEdges: 5, crossLayerRatio: 0.25 },
+      fitnessFunctions: [
+        { id: 'dependency-direction', threshold: 0, observed: 0, status: 'passed' },
+      ],
+    }
+    const unknown = { ...point, commit: second, metrics: null, fitnessFunctions: [] }
+    writeFileSync(
+      join(dir, 'reports/reliability/architecture-history.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        points: [point, unknown, { ...point, commit: 'aaaaaa' }],
+      }),
+    )
+    const after = await view.report('all')
+    expect(after.history.architecture).toEqual([point, unknown])
+    expect(after.revision).not.toBe(before.revision)
+  })
+
   it('compares two quality snapshots and two runtime samples with visible missing states', async () => {
     const view = await dashboard().report('all')
     expect(view.dev.previous).not.toBeNull()

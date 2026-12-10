@@ -1,4 +1,6 @@
+import { architectureZh } from './architecture-history'
 export const workbenchZh = {
+  ...architectureZh,
   'nav.overview': '总览',
   'nav.requirements': '需求',
   'nav.tasks': '任务',

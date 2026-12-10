@@ -17,6 +17,7 @@ import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import config from '../../packages/forgeloop/vitest.config.ts'
 import { assertArtifactDir, buildCiSnapshot } from './reliability-ci.ts'
+import { collectArchitectureCommits } from './architecture-commits.ts'
 import { recordOf } from './support/runtime.ts'
 
 const ROOT = process.cwd()
@@ -762,6 +763,13 @@ function main(): void {
   const gates = [...staticParts.gates, ...testParts.gates, mutation.gate]
   const target = OUT ?? LATEST
   writeSnapshot(buildSnapshot(gates, staticParts, testParts, mutation.mutation), target)
+  try {
+    collectArchitectureCommits(ROOT, join(dirname(target), 'architecture-history.json'))
+  } catch (error) {
+    console.warn(
+      '[reliability] 架构历史未采集：' + (error instanceof Error ? error.message : String(error)),
+    )
+  }
   printSnapshotSummary(gates, target)
 }
 

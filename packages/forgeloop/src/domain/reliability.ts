@@ -866,6 +866,25 @@ export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
   }
 }
 
+export interface ArchitectureCommitPoint {
+  readonly commit: string
+  readonly committedAt: string
+  readonly policySha256: string | null
+  readonly checkerSha256: string | null
+  readonly metrics: {
+    readonly modules: number
+    readonly dependencyEdges: number
+    readonly crossLayerEdges: number
+    readonly crossLayerRatio: number | null
+  } | null
+  readonly fitnessFunctions: readonly {
+    readonly id: string
+    readonly threshold: number
+    readonly observed: number | null
+    readonly status: 'passed' | 'violated' | 'unavailable'
+  }[]
+}
+
 export interface SnapshotArchitecture {
   readonly modules: number
   readonly layers: number

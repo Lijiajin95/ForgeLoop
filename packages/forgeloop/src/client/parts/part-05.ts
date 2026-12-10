@@ -683,6 +683,24 @@ export const RELIABILITY_CSS = `
 .flb-rel-stage-count{text-align:right;font-variant-numeric:tabular-nums}
 .flb-rel-note{font-size:10px;line-height:15px;color:var(--dsw-alias-label-secondary);margin-top:6px}
 .flb-rel-chart{width:100%;height:auto;display:block}
+.flb-arch-title{margin:0}
+.flb-arch-controls{display:flex;flex-wrap:wrap;gap:8px 16px;margin-bottom:8px}
+.flb-arch-controls label{display:flex;align-items:center;gap:6px;font-size:11px;min-width:0}
+.flb-arch-controls select{font:inherit;color:inherit;min-width:0;max-width:100%;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:5px;padding:4px 6px}
+.flb-arch-controls select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.flb-arch-chart{max-height:235px}
+.flb-arch-segment{stroke:var(--dsw-alias-brand-primary);stroke-width:1.75}
+.flb-arch-selected{stroke:var(--dsw-alias-border-l2);stroke-dasharray:3 3}
+.flb-arch-point{fill:var(--dsw-alias-brand-primary);stroke:var(--dsw-alias-bg-layer-1);stroke-width:1.2;cursor:pointer}
+.flb-arch-point[data-selected=true]{stroke:var(--dsw-alias-label-primary);stroke-width:1.5}
+.flb-arch-snapshot{border-top:.5px solid var(--dsw-alias-border-l1);margin-top:10px;padding-top:8px}
+.flb-arch-identity{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.flb-arch-identity code{overflow-wrap:anywhere;color:var(--dsw-alias-label-primary)}
+.flb-arch-values{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0}
+.flb-arch-values dt{font-size:11px;color:var(--dsw-alias-label-secondary)}
+.flb-arch-values dd{font-variant-numeric:tabular-nums;font-weight:600;margin:2px 0 0}
+@media(max-width:640px){.flb-arch-values{grid-template-columns:repeat(2,minmax(0,1fr))}.flb-rel-chart.flb-arch-chart text{font-size:16px}}
+
 .flb-rel-chart text{fill:var(--dsw-alias-label-secondary);font-size:9px}
 .flb-rel-chart .flb-rel-chart-grid{stroke:var(--dsw-alias-border-l1);stroke-width:.5}
 .flb-rel-chart rect[data-tone=success]{fill:var(--dsw-alias-state-success-primary)}

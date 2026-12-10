@@ -12,6 +12,7 @@ import {
   reliabilityUnit,
 } from './part-apply-01'
 import { ReliabilityBar, ReliabilityTrend } from './part-apply-02'
+import { ArchitectureHistory } from './architecture-history'
 
 type ReliabilitySnapshotView = ReliabilityContract.ReliabilitySnapshotView
 type ReliabilitySnapshot = ReliabilitySnapshotView
@@ -66,6 +67,7 @@ export function ReliabilityPane(props: {
     reliabilityHead({ t, report, checkedAt: props.checkedAt }),
     reliabilityVerdictBanner({ t, report }),
     reliabilityWarnings({ t, report }),
+    h(ArchitectureHistory, { t, points: report.history.architecture ?? [] }),
     reliabilityDevSection({ t, report }),
     reliabilityFailureStagesSection({ t, report }),
     reliabilityDispatchSection({ t, report }),
