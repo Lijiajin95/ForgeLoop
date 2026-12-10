@@ -1138,11 +1138,45 @@ let clarificationSessionId = ''
 async function settleClarifications(dbPath: string): Promise<void> {
   const probe = clarificationProbe
   if (probe === undefined || clarificationSessionId === '') return
+  // 答完一条会刷新问题集，所以要逐条重读；每个问题最多重试一次，避免被「问题已更新」反复拒绝。
+  const attempted = new Set<string>()
+  for (let round = 0; round < 6; round += 1) {
+    const pending = pendingClarifications(dbPath)
+    if (pending.length === 0) return
+    const question = pending.find((item) => !attempted.has(item.questionId)) ?? pending[0]
+    attempted.add(question.questionId)
+    const request = {
+      endpoint: 'answer-clarification',
+      reqId: question.reqId,
+      sessionId: clarificationSessionId,
+      questionId: question.questionId,
+      requirementVersion: question.requirementVersion,
+      answer: '按产品文档与现有实现处理，不需要额外确认。',
+    }
+    const response = await fetch(`${probe.base}/api/forgeloop/board`, {
+      method: 'POST',
+      headers: probe.headers,
+      body: JSON.stringify(request),
+    })
+    if (response.status !== 200) {
+      const body = await response.text().catch(() => '')
+      const line = `[real-model-e2e] 澄清作答未受理：${request.questionId} HTTP ${response.status} ${body.slice(0, 300)}\n`
+      process.stderr.write(line)
+      appendFileSync(join(ROOT, 'reports', 'real-model-clarifications.log'), line)
+    }
+  }
+}
+
+function pendingClarifications(dbPath: string): readonly {
+  readonly reqId: string
+  readonly questionId: string
+  readonly requirementVersion: number
+}[] {
   let db: DatabaseSync
   try {
     db = new DatabaseSync(dbPath, { readOnly: true })
   } catch {
-    return
+    return []
   }
   try {
     const requirement = queryOne(
@@ -1150,38 +1184,22 @@ async function settleClarifications(dbPath: string): Promise<void> {
       'SELECT req_id, status FROM requirements ORDER BY created_at DESC LIMIT 1',
       (row) => ({ reqId: textOf(row['req_id']), status: textOf(row['status']) }),
     )
-    if (requirement === undefined || requirement.status !== 'awaiting_clarification') return
-    const versions = count(
+    if (requirement === undefined || requirement.status !== 'awaiting_clarification') return []
+    const version = count(
       db,
       'SELECT COALESCE(MAX(version), 0) AS count FROM requirement_versions WHERE req_id = ?',
       [requirement.reqId],
     )
-    const open = db
+    const rows = db
       .prepare(
         "SELECT analysis_version, question_index FROM requirement_clarification_questions WHERE req_id = ? AND status <> 'resolved' ORDER BY analysis_version, question_index",
       )
       .all(requirement.reqId)
-    for (const question of open) {
-      const request = {
-        endpoint: 'answer-clarification',
-        reqId: requirement.reqId,
-        sessionId: clarificationSessionId,
-        questionId: `Q${String(question['analysis_version'])}-${String(question['question_index'])}`,
-        requirementVersion: versions,
-        answer: '按产品文档与现有实现处理，不需要额外确认。',
-      }
-      const response = await fetch(`${probe.base}/api/forgeloop/board`, {
-        method: 'POST',
-        headers: probe.headers,
-        body: JSON.stringify(request),
-      })
-      if (response.status !== 200) {
-        const body = await response.text().catch(() => '')
-        const line = `[real-model-e2e] 澄清作答未受理：${request.questionId} HTTP ${response.status} ${body.slice(0, 300)}\n`
-        process.stderr.write(line)
-        appendFileSync(join(ROOT, 'reports', 'real-model-clarifications.log'), line)
-      }
-    }
+    return rows.map((row) => ({
+      reqId: requirement.reqId,
+      questionId: `Q${String(row['analysis_version'])}-${String(row['question_index'])}`,
+      requirementVersion: version,
+    }))
   } finally {
     db.close()
   }
