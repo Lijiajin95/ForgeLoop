@@ -13,6 +13,7 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { VerificationRecord } from '../src/records/rows.js'
+import type { AgentRunResult, AgentSession } from '../src/runtime/agent-runner.js'
 import {
   arrayFieldOf,
   asyncResult,
@@ -122,6 +123,16 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     recordVerification: (value: VerificationRecord): void => {
       recorded.push(value)
     },
+    verificationAttemptsForCandidate: () =>
+      recorded.map((value, index) => ({
+        ...value,
+        attemptId: `ver-attempt-${index + 1}`,
+        attemptNumber: index + 1,
+        previousAttemptId: '',
+        failureKind: value.failureKind ?? '',
+        blocking: value.blocking ?? [],
+        reason: '',
+      })),
     recordFailureRound: (value: unknown) => failureRounds.push(value),
     verifications: {
       beginPreparation: () => undefined,
@@ -215,7 +226,19 @@ function analysisRecord(): RequirementAnalysis {
   }
 }
 
-function verify(planOverride?: VerificationPlan) {
+function completed(text: string): AgentRunResult {
+  return {
+    status: 'completed',
+    text,
+    sessionId: 'session-verify',
+    reason: '',
+    transcriptPath: join(root, 'transcript.jsonl'),
+    durationMs: 1,
+    toolCalls: [],
+  }
+}
+
+function verify(planOverride?: VerificationPlan, agentSend?: AgentSession['send']) {
   const diffPath = join(root, 'candidate.diff')
   writeFileSync(diffPath, 'diff --git a/a.ts b/a.ts\n', 'utf8')
   return verification.verifyCandidate({
@@ -248,18 +271,20 @@ function verify(planOverride?: VerificationPlan) {
     verification: {
       session: {
         sessionId: 'session-verify',
-        send: () => {
-          const next = responses.shift()
-          return Promise.resolve({
-            status: next?.status ?? sendStatus,
-            text: next?.text ?? '',
-            sessionId: 'session-verify',
-            reason: 'verification stopped',
-            transcriptPath: join(root, 'transcript.jsonl'),
-            durationMs: 1,
-            toolCalls: [],
-          })
-        },
+        send:
+          agentSend ??
+          (() => {
+            const next = responses.shift()
+            return Promise.resolve({
+              status: next?.status ?? sendStatus,
+              text: next?.text ?? '',
+              sessionId: 'session-verify',
+              reason: 'verification stopped',
+              transcriptPath: join(root, 'transcript.jsonl'),
+              durationMs: 1,
+              toolCalls: [],
+            })
+          }),
         close: () => Promise.resolve(),
       },
       sessionId: 'session-verify',
@@ -486,5 +511,142 @@ describe('legacy verification failure paths', () => {
     const outcome = await verify()
     expect(outcome.state).toBe('block')
     expect(outcome.blocking.join('；')).toContain('测试命令修改了固定候选：extra.ts')
+  })
+})
+
+describe('legacy verification script repair', () => {
+  const repairDesign: VerificationPlan = {
+    scenarios: [
+      {
+        scenario: '完成改动',
+        acceptanceCriterion: '改动可见',
+        method: '检查文件',
+        required: true,
+        checks: [],
+      },
+    ],
+  }
+
+  function preparation(kind: 'broken' | 'fixed'): string {
+    const checks =
+      kind === 'fixed'
+        ? [
+            {
+              label: 'check-ok',
+              argv: ['node', '-e', 'console.log("check ok")'],
+              expected_output: 'check ok',
+              category: 'acceptance',
+              expect_failure: false,
+            },
+          ]
+        : [
+            {
+              label: 'check-broken',
+              argv: ['node', '-e', 'process.exit(4)'],
+              expected_output: '',
+              category: 'acceptance',
+              expect_failure: false,
+            },
+          ]
+    return JSON.stringify({
+      scenarios: [
+        {
+          scenario: '完成改动',
+          checks: [
+            ...checks,
+            {
+              label: 'check-guard',
+              argv: ['node', '-e', 'process.exit(1)'],
+              expected_output: '',
+              category: 'regression',
+              expect_failure: true,
+            },
+          ],
+        },
+      ],
+    })
+  }
+
+  const repairedBusinessReview = JSON.stringify({
+    verdict: 'pass',
+    summary: '改动可见',
+    findings: [],
+    blocking: [],
+    scenarios: [
+      { scenario: '完成改动', status: 'pass', evidence: 'check ok', commands: ['check-ok'] },
+    ],
+    acceptance: [
+      { criterion: '改动可见', status: 'pass', evidence: 'check ok', commands: ['check-ok'] },
+    ],
+    business_rules: [],
+    exceptions: [],
+    points: [],
+  })
+
+  const executionSummary = JSON.stringify({ executed: 'done', summary: 'done' })
+
+  const scripts = {
+    runs: [
+      runRecord({
+        label: 'check-broken',
+        category: 'acceptance',
+        exitCode: 4,
+        output: 'ReferenceError: require is not defined in ES module scope',
+      }),
+      runRecord({
+        label: 'check-ok',
+        category: 'acceptance',
+        exitCode: 0,
+        output: 'check ok',
+      }),
+      runRecord({
+        label: 'check-guard',
+        category: 'regression',
+        expectFailure: true,
+        exitCode: 1,
+        output: 'missing input',
+      }),
+    ],
+    integrityIssues: [],
+    startedAt: '2026-11-03T10:00:00.000Z',
+  }
+
+  it('feeds the failed command output back so the test agent repairs its scripts', async () => {
+    snapshot = scripts
+    const send: AgentSession['send'] = (turn) => {
+      if (turn.prompt.includes('只做执行准备')) {
+        const repaired = turn.prompt.includes('require is not defined in ES module scope')
+        return Promise.resolve(completed(preparation(repaired ? 'fixed' : 'broken')))
+      }
+      if (turn.prompt.includes('必须使用工具')) return Promise.resolve(completed(executionSummary))
+      return Promise.resolve(completed(repairedBusinessReview))
+    }
+    const first = await verify(repairDesign, send)
+    expect(first.state).toBe('block')
+    expect(first.failureKind).toBe('test_error')
+    expect(first.blocking.join('；')).toContain('测试命令失败：check-broken（退出码 4）')
+
+    const second = await verify(repairDesign, send)
+    expect(recorded).toHaveLength(2)
+    expect(recorded[0]?.verdict).toBe('block')
+    expect(recorded[1]?.verdict).toBe('pass')
+    expect(second.state).toBe('pass')
+  })
+
+  it('stays blocked when the repaired preparation still cannot pass', async () => {
+    snapshot = scripts
+    const send: AgentSession['send'] = (turn) => {
+      if (turn.prompt.includes('只做执行准备')) {
+        return Promise.resolve(completed(preparation('broken')))
+      }
+      if (turn.prompt.includes('必须使用工具')) return Promise.resolve(completed(executionSummary))
+      return Promise.resolve(completed(repairedBusinessReview))
+    }
+    const first = await verify(repairDesign, send)
+    expect(first.state).toBe('block')
+    const second = await verify(repairDesign, send)
+    expect(second.state).toBe('block')
+    expect(recorded[1]?.verdict).toBe('block')
+    expect(recorded[1]?.failureKind).toBe('test_error')
   })
 })

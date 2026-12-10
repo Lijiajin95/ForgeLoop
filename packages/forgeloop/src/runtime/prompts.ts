@@ -1162,6 +1162,7 @@ export function verificationPreparationPrompt(input: {
   readonly candidateSha256: string
   readonly plan: VerificationPlan
   readonly interfaceFacts: readonly string[]
+  readonly previousIssues?: readonly string[]
 }): string {
   const design = input.plan.scenarios
     .map(
@@ -1183,6 +1184,16 @@ ${design}
 
 候选公开接口（只读）：
 ${input.interfaceFacts.map((fact) => `- ${fact}`).join('\n') || '- （未发现 package.json scripts 或根目录说明）'}
+${
+  input.previousIssues && input.previousIssues.length > 0
+    ? `
+同一候选上一次测试执行未通过；下面是运行时真实得到的阻断原因与输出摘录：
+${input.previousIssues.map((issue) => `- ${issue}`).join('\n')}
+
+这些证据说明上一版命令或验证脚本本身有问题（例如找不到入口、错误对照没有真正失败、命令改动了候选、脚本自身报错）。请据此修正命令与脚本，再给出完整 JSON；不要原样重复已经失败的命令或同一套入口猜测。
+`
+    : ''
+}
 
 只输出一个 JSON 对象：
 {"scenarios":[{"scenario":"设计里的场景原文","checks":[{"label":"全局唯一标签","argv":["可执行程序","参数"],"expected_output":"输出中逐字出现的片段，可省略","category":"acceptance","expect_failure":false}]}]}
@@ -1196,6 +1207,7 @@ ${input.interfaceFacts.map((fact) => `- ${fact}`).join('\n') || '- （未发现 
 - 每个场景必须原样返回，checks 覆盖该场景的预期；每个必过场景至少一条正向 acceptance 检查，并至少一条 \`expect_failure: true\` 的错误对照。错误对照用无效输入、缺失依赖或越权操作触发，必须真实非零退出；不得读取或修改源码来制造失败。
 - 命令总数 1 到 30 条，label 全局唯一；同一场景内合并同类检查，单场景不超过 5 条，避免为每个条目单独造命令。优先引用公开 scripts、bin 或已有测试入口，不按实现细节猜内部函数。
 - 命令不得交互、联网或修改候选；需要脚本时先用测试材料工具写入 \`verification/\`，再在 argv 引用。
+- 上一次已失败的命令必须改写；候选没有公开 scripts 或 bin 时，用公开接口事实里的真实文件作为入口，不要扫描猜测。
 - 候选工作区是已提交的固定快照，\`git status\` 干净；范围检查应与基线提交比较，不能依赖未提交改动。
 - 异常/边界断言必须自建临时输入，不能依赖候选仓库当前状态。
 - 执行准备结果会与研发前设计合并，编号和原文不得改写。`

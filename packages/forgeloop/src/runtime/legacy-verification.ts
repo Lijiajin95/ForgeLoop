@@ -973,7 +973,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     plan: TaskPlan,
     candidate: { readonly candidateSha256: string },
   ): string[] {
-    let attempts: Array<{ blocking?: readonly string[] }>
+    let attempts: Array<{ blocking?: readonly string[]; reportJson?: string }>
     try {
       attempts = this.deps.repo.verificationAttemptsForCandidate(
         reqId,
@@ -985,7 +985,32 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
     const latest = attempts[attempts.length - 1]
     if (!latest) return []
-    return [...(latest.blocking ?? [])].slice(0, 8)
+    return [
+      ...[...(latest.blocking ?? [])].slice(0, 8),
+      ...this.previousFailureEvidence(latest.reportJson ?? ''),
+    ].slice(0, 14)
+  }
+
+  private previousFailureEvidence(reportJson: string): string[] {
+    let report: Record<string, unknown> | undefined
+    try {
+      report = asRecord(parseJsonObject(reportJson))
+    } catch {
+      return []
+    }
+    if (!report) return []
+    const evidence: string[] = []
+    const guidance =
+      typeof report['failureGuidance'] === 'string' ? report['failureGuidance'].trim() : ''
+    if (guidance !== '') evidence.push(`上一次失败指引：${guidance.slice(0, 200)}`)
+    const scenarios = Array.isArray(report['scenarios']) ? report['scenarios'] : []
+    for (const raw of scenarios.slice(0, 4)) {
+      const scenario = asRecord(raw)
+      const output = scenario?.['evidence']
+      const text = typeof output === 'string' ? output.trim() : ''
+      if (text !== '') evidence.push(`上一次命令输出：${text.slice(0, 200)}`)
+    }
+    return evidence
   }
 
   private async ensureCommandsExecuted(input: {
@@ -1074,17 +1099,26 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     reqId: string
     analysis: RequirementAnalysis
     plan: VerificationPlan
+    taskPlan: TaskPlan
     candidateSha256: string
     workspace: string
     dir: string
     session: AgentSession
     signal: AbortSignal
   }): Promise<{ ok: true; plan: VerificationPlan } | { ok: false; detail: string }> {
+    const priorFailures = this.previousVerificationIssues(input.reqId, input.taskPlan, {
+      candidateSha256: input.candidateSha256,
+    })
+    const priorText =
+      priorFailures.length > 0
+        ? `同一候选上一次测试执行未通过：\n${priorFailures.map((item) => `- ${item}`).join('\n')}\n\n`
+        : ''
     const basePrompt = verificationPreparationPrompt({
       reqId: input.reqId,
       candidateSha256: input.candidateSha256,
       plan: input.plan,
       interfaceFacts: this.publicInterfaceFacts(input.workspace),
+      previousIssues: priorFailures,
     })
     let previousIssues = ''
     const failures: string[] = []
@@ -1096,7 +1130,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
           prompt:
             turn === 1
               ? basePrompt
-              : `上一次测试执行准备未通过校验：\n${previousIssues}\n\n请只输出修正后的完整 JSON：` +
+              : `${priorText}上一次测试执行准备未通过校验：\n${previousIssues}\n\n请只输出修正后的完整 JSON：` +
                 `每个 required 场景至少一条 category=acceptance 且 expect_failure=false 的检查；` +
                 `引用 acceptance_ids 的必过场景必须自带该正向检查；每个 required 场景至少一条 ` +
                 `expect_failure=true 的真实错误对照；场景原文不得改写。只输出 JSON。`,
@@ -1181,6 +1215,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         reqId: input.reqId,
         analysis: input.analysis,
         plan: verificationPlan,
+        taskPlan: input.plan,
         candidateSha256: input.candidate.candidateSha256,
         workspace,
         dir,
