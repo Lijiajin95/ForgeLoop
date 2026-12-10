@@ -1166,6 +1166,36 @@ describe('stage board', () => {
     )
     expect(matchingClass(stageColumn(current, 'verification'), 'flb-stage-anomaly')).toHaveLength(0)
   })
+
+  it('expands the recorded verification history through a button that opens the stage activity', () => {
+    const onStageActivity = vi.fn()
+    const node = StageBoard(
+      boardProps({
+        requirement: { reqId: 'req-1', status: 'verifying', version: 1, planVersion: 1 },
+        detail: {
+          phase: 'ready',
+          reqId: 'req-1',
+          error: '',
+          data: {
+            verification: { candidateSha256: 'sha-current' },
+            verificationActivity: [
+              {
+                attemptId: 'attempt-old',
+                attemptNumber: 1,
+                candidateSha256: 'sha-old',
+                blocking: ['上次阻塞'],
+              },
+              { attemptId: 'attempt-new', attemptNumber: 2, candidateSha256: 'sha-current' },
+            ],
+          },
+        },
+        onStageActivity,
+      }),
+    )
+    const verification = stageColumn(node, 'verification')
+    clickElement(buttonByText(verification, 'stage.verification.history(count=2)'))
+    expect(onStageActivity).toHaveBeenCalledWith('verification')
+  })
 })
 
 describe('stage task row', () => {

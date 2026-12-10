@@ -346,6 +346,29 @@ export function stageStatuses(
   return { product, development, verification: verificationStatus }
 }
 /**
+ * 当前验证结论对应的那一次尝试：按候选与记录时间定位。展开历史证据时用它，
+ * 列表里即使已有更新的尝试也不改位置；找不到对应记录时返回 null，不拿最近一轮冒充。
+ */
+export function referencedVerificationAttempt(detail: DetailStateView): VerificationAttempt | null {
+  const data = detail.data || {}
+  const verification = data.verification
+  if (!verification) return null
+  const candidate = verification.candidateSha256 ?? ''
+  if (candidate === '') return null
+  const expectedAt = verification.verifiedAt ?? ''
+  const activity = data.verificationActivity ?? []
+  const matches = activity.filter(
+    (attempt) =>
+      attempt.candidateSha256 === candidate &&
+      (expectedAt === '' || attempt.verifiedAt === expectedAt),
+  )
+  return matches[matches.length - 1] ?? null
+}
+function verificationAttemptKey(attempt: VerificationAttempt): string {
+  if (hasText(attempt.attemptId)) return attempt.attemptId
+  return `${attempt.candidateSha256 ?? ''}:${String(attempt.attemptNumber)}`
+}
+/**
  * 当前候选之外的最近验证异常：只引用记录里能确认的失败分类与阻塞原因，
  * 与“尚无结论”并存显示，不改写成“验证未通过”。
  */
@@ -391,6 +414,8 @@ export function StageActivity(props: {
       : Array.isArray(data.verificationActivity)
         ? data.verificationActivity
         : []
+  const referenced = stage === 'product' ? null : referencedVerificationAttempt(detail)
+  const referencedKey = referenced === null ? '' : verificationAttemptKey(referenced)
   return h(
     'div',
     { className: 'flb-stage-activity' },
@@ -421,6 +446,8 @@ export function StageActivity(props: {
                     t,
                     key: `v-${String(hasText(attempt.attemptId) ? attempt.attemptId : index)}-${String(index)}`,
                     attempt,
+                    located:
+                      referencedKey !== '' && verificationAttemptKey(attempt) === referencedKey,
                   }),
             ),
         ),
@@ -467,15 +494,21 @@ export function AnalysisAttemptRow(props: { t: Translator; attempt: AnalysisAtte
       : null,
   )
 }
-export function VerificationAttemptRow(props: { t: Translator; attempt: VerificationAttempt }) {
+export function VerificationAttemptRow(props: {
+  t: Translator
+  attempt: VerificationAttempt
+  located?: boolean
+}) {
   const t = props.t
   const attempt = props.attempt
   const blocking = attempt.blocking ?? []
+  const located = props.located === true
   return h(
     'li',
     {
       className: 'flb-activity-row',
       'data-tone': attempt.verdict === 'pass' ? 'success' : 'error',
+      'data-located': located ? 'true' : 'false',
     },
     h(
       'div',
@@ -485,6 +518,9 @@ export function VerificationAttemptRow(props: { t: Translator; attempt: Verifica
         { className: 'flb-activity-title' },
         t('stage.activity.attempt', { attempt: attempt.attemptNumber }),
       ),
+      located
+        ? h('span', { className: 'flb-activity-located' }, t('stage.activity.located'))
+        : null,
       h(
         Chip,
         { tone: attempt.verdict === 'pass' ? 'success' : 'error' },
