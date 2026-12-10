@@ -25,10 +25,10 @@ const translations: Record<string, string> = {
   'status.verifying': '验证中',
 }
 
-function translator(key: string, params?: Record<string, string>): string {
+function translator(key: string, params?: Readonly<Record<string, string | number>>): string {
   const template = translations[key] ?? key
-  return Object.entries(params ?? {}).reduce(
-    (text, [name, value]) => text.replaceAll(`{${name}}`, value),
+  return Object.entries(params ?? {}).reduce<string>(
+    (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
     template,
   )
 }
