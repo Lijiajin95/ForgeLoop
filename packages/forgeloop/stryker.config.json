@@ -1,4 +1,7 @@
 {
+  "plugins": [
+    "@stryker-mutator/vitest-runner"
+  ],
   "testRunner": "vitest",
   "vitest": {
     "configFile": "vitest.mutation.config.ts"

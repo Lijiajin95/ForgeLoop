@@ -8,13 +8,15 @@ import { defineConfig } from 'vitest/config'
  * 排除它们会把已覆盖的代码记成 NoCoverage，分数失真。
  *
  * tests/monitor.test.ts 的进程聚合用例需要读取宿主的 ps 进程表；Stryker 的
- * worker 沙箱里该采集会返回空表（环境假失败），因此只排除这一个用例。
- * 该用例仍在 just test / just coverage 中运行，monitor 源码也仍在变异范围内。
+ * worker 沙箱里该采集会返回空表（环境假失败）。
+ * tests/requirement-detail-view.test.ts 动态 import 构建产物 client.js，而沙箱只复制
+ * 受版本控制的文件，构建产物不在其中，初始测试必然失败。
+ * 这两个用例仍在 just test / just coverage 中运行，对应源码也仍在变异范围内。
  */
 export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
-    exclude: ['tests/monitor.test.ts'],
+    exclude: ['tests/monitor.test.ts', 'tests/requirement-detail-view.test.ts'],
     environment: 'node',
     pool: 'forks',
     testTimeout: 120_000,
