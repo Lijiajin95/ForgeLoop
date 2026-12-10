@@ -1,0 +1,331 @@
+import { describe, expect, it } from 'vitest'
+import {
+  coverageViolations,
+  parseJunit,
+  renderBrief,
+  type CiFeedbackReport,
+  type CoverageViolation,
+  type JunitFailure,
+  type MutationFinding,
+} from '../../../scripts/ts/ci-feedback.ts'
+import { evaluateChecks, type CheckRun } from '../../../scripts/ts/ci-gate.ts'
+
+function makeReport(): CiFeedbackReport {
+  return {
+    schemaVersion: 1,
+    run: {
+      id: '1234567890',
+      attempt: 1,
+      sha: 'abc1234def',
+      branch: 'feat/ci-light',
+      workflow: 'Engineering quality',
+      url: 'https://github.com/example/ForgeLoop/actions/runs/1234567890',
+      conclusion: 'failure',
+    },
+    generatedAt: '2026-12-10T00:00:00.000Z',
+    pass: false,
+    jobs: [],
+    tests: [],
+    coverage: [],
+    stability: { status: 'PASS', failing: [], regression: null },
+    reliability: { overall: 'PASS', failing: [] },
+    mutation: null,
+    logs: [],
+    infrastructure: false,
+  }
+}
+
+function coverageMetrics(pct: {
+  readonly lines: number
+  readonly functions: number
+  readonly branches: number
+  readonly statements: number
+}): Record<string, unknown> {
+  return {
+    lines: { total: 10, covered: 1, skipped: 0, pct: pct.lines },
+    functions: { total: 4, covered: 1, skipped: 0, pct: pct.functions },
+    branches: { total: 4, covered: 1, skipped: 0, pct: pct.branches },
+    statements: { total: 10, covered: 1, skipped: 0, pct: pct.statements },
+  }
+}
+
+const WORK = '/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/src'
+
+describe('JUnit 解析', () => {
+  it('同时收集 failure 与 error，message 只保留首行', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites>
+  <testsuite name="tests/admission.test.ts">
+    <testcase classname="packages/forgeloop/tests/admission.test.ts" name="rejects empty id" time="0.01">
+      <failure message="expected 1 to be 2&#10;at src/domain/admission.ts:42">stack</failure>
+    </testcase>
+    <testcase classname="packages/forgeloop/tests/admission.test.ts" name="reports boom" time="0.01">
+      <error message="Cannot read properties of undefined">stack</error>
+    </testcase>
+    <testcase classname="packages/forgeloop/tests/admission.test.ts" name="passes" time="0.01"/>
+  </testsuite>
+</testsuites>`
+    expect(parseJunit(xml)).toEqual([
+      {
+        file: 'packages/forgeloop/tests/admission.test.ts',
+        name: 'rejects empty id',
+        message: 'expected 1 to be 2',
+      },
+      {
+        file: 'packages/forgeloop/tests/admission.test.ts',
+        name: 'reports boom',
+        message: 'Cannot read properties of undefined',
+      },
+    ])
+  })
+
+  it('classname 里的仓库绝对路径归一成仓库相对路径，并去掉 ANSI', () => {
+    const xml = `<testsuite>
+  <testcase classname="/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/tests/domain/work.test.ts" name="fails">
+    <failure message="\u001b[31mexpected 2 to be 1\u001b[0m"/>
+  </testcase>
+  <testcase classname="tests/relative.test.ts" name="kept">
+    <failure message="boom"/>
+  </testcase>
+</testsuite>`
+    const failures = parseJunit(xml)
+    expect(failures).toEqual([
+      {
+        file: 'packages/forgeloop/tests/domain/work.test.ts',
+        name: 'fails',
+        message: 'expected 2 to be 1',
+      },
+      { file: 'tests/relative.test.ts', name: 'kept', message: 'boom' },
+    ])
+  })
+
+  it('没有失败用例时返回空列表', () => {
+    expect(
+      parseJunit('<testsuite><testcase classname="tests/a.test.ts" name="ok"/></testsuite>'),
+    ).toEqual([])
+  })
+})
+
+describe('逐文件覆盖率越界', () => {
+  it('按默认门槛与单文件更高门槛报告越界，忽略 total 与排除路径', () => {
+    const summary: Record<string, unknown> = {
+      total: {
+        lines: { pct: 99 },
+        functions: { pct: 99 },
+        branches: { pct: 99 },
+        statements: { pct: 99 },
+      },
+      [`${WORK}/domain/at-threshold.ts`]: coverageMetrics({
+        lines: 90,
+        functions: 95,
+        branches: 85,
+        statements: 90,
+      }),
+      [`${WORK}/domain/short.ts`]: coverageMetrics({
+        lines: 89.5,
+        functions: 95,
+        branches: 85,
+        statements: 90,
+      }),
+      [`${WORK}/records/repository.ts`]: coverageMetrics({
+        lines: 96,
+        functions: 98,
+        branches: 86,
+        statements: 90,
+      }),
+      [`${WORK}/domain/verification.ts`]: coverageMetrics({
+        lines: 94,
+        functions: 99,
+        branches: 88,
+        statements: 90,
+      }),
+      [`${WORK}/domain/partial.ts`]: { lines: { total: 4, covered: 2, skipped: 0, pct: 50 } },
+      [`${WORK}/node_modules/dep/index.ts`]: coverageMetrics({
+        lines: 0,
+        functions: 0,
+        branches: 0,
+        statements: 0,
+      }),
+      [`${WORK}/dist/bundle.ts`]: coverageMetrics({
+        lines: 0,
+        functions: 0,
+        branches: 0,
+        statements: 0,
+      }),
+      [`${WORK}/coverage/tmp.ts`]: coverageMetrics({
+        lines: 0,
+        functions: 0,
+        branches: 0,
+        statements: 0,
+      }),
+      [`${WORK}/types.d.ts`]: coverageMetrics({
+        lines: 0,
+        functions: 0,
+        branches: 0,
+        statements: 0,
+      }),
+      [`${WORK}/__assertion_probe_1.ts`]: coverageMetrics({
+        lines: 0,
+        functions: 0,
+        branches: 0,
+        statements: 0,
+      }),
+    }
+    expect(coverageViolations(summary)).toEqual([
+      {
+        file: 'packages/forgeloop/src/domain/partial.ts',
+        metric: 'lines',
+        actual: 50,
+        threshold: 90,
+        deficit: 40,
+      },
+      {
+        file: 'packages/forgeloop/src/domain/short.ts',
+        metric: 'lines',
+        actual: 89.5,
+        threshold: 90,
+        deficit: 0.5,
+      },
+      {
+        file: 'packages/forgeloop/src/records/repository.ts',
+        metric: 'lines',
+        actual: 96,
+        threshold: 97,
+        deficit: 1,
+      },
+    ])
+  })
+
+  it('逐文件覆盖值刚好达到更高门槛时不报告', () => {
+    const summary: Record<string, unknown> = {
+      total: { lines: { pct: 99 } },
+      [`${WORK}/records/repository.ts`]: coverageMetrics({
+        lines: 97,
+        functions: 98,
+        branches: 86,
+        statements: 90,
+      }),
+    }
+    expect(coverageViolations(summary)).toEqual([])
+  })
+
+  it('拒绝不是对象的覆盖率报告', () => {
+    expect(() => coverageViolations([1, 2, 3])).toThrow('覆盖率报告不是对象')
+  })
+})
+
+describe('修复简报渲染', () => {
+  const tests: readonly JunitFailure[] = [
+    {
+      file: 'packages/forgeloop/tests/admission.test.ts',
+      name: 'rejects empty id',
+      message: 'expected 1 to be 2',
+    },
+  ]
+  const coverage: readonly CoverageViolation[] = [
+    {
+      file: 'packages/forgeloop/src/domain/admission.ts',
+      metric: 'branches',
+      actual: 70,
+      threshold: 100,
+      deficit: 30,
+    },
+  ]
+
+  it('给出复现命令、目标文件与 P0/P1 优先级', () => {
+    const mutation: MutationFinding = {
+      status: 'FAIL',
+      score: 72.5,
+      killed: 29,
+      survived: 11,
+      threshold: 80,
+      passes: false,
+    }
+    const brief = renderBrief({
+      ...makeReport(),
+      tests,
+      coverage,
+      mutation,
+      logs: [
+        {
+          file: 'docker-e2e-evidence-attempt-1/e2e.log',
+          scenario: 'e2e',
+          lines: ['[e2e] failed'],
+        },
+      ],
+    })
+    expect(brief).toContain('P0')
+    expect(brief).toContain('P1')
+    expect(brief).toContain('packages/forgeloop/tests/admission.test.ts')
+    expect(brief).toContain(
+      'pnpm --filter forgeloop-dsh exec vitest run tests/admission.test.ts -t "rejects empty id"',
+    )
+    expect(brief).toContain('just coverage')
+    expect(brief).toContain('just mutation-incremental')
+    expect(brief).toContain('just e2e')
+    expect(brief).toContain('72.5')
+  })
+
+  it('全部通过时返回带“全绿”的简报', () => {
+    const brief = renderBrief({
+      ...makeReport(),
+      run: { ...makeReport().run, conclusion: 'success' },
+      pass: true,
+    })
+    expect(brief).toContain('全绿')
+    expect(brief).not.toContain('P0')
+    expect(brief).not.toContain('复现命令')
+  })
+})
+
+describe('CI 门禁判定', () => {
+  const required = ['quality', 'security'] as const
+  const success: readonly CheckRun[] = [
+    { name: 'quality', status: 'completed', conclusion: 'success' },
+    { name: 'security', status: 'completed', conclusion: 'success' },
+  ]
+
+  it('必需 check 全部 success 时通过', () => {
+    expect(evaluateChecks({ required, checks: success }).state).toBe('pass')
+  })
+
+  it('含 failure 时失败，且不受非必需 check 影响', () => {
+    const verdict = evaluateChecks({
+      required,
+      checks: [
+        { name: 'quality', status: 'completed', conclusion: 'failure' },
+        { name: 'security', status: 'completed', conclusion: 'success' },
+        { name: 'unlisted', status: 'completed', conclusion: 'failure' },
+      ],
+    })
+    expect(verdict.state).toBe('fail')
+    expect(verdict.failed).toEqual(['quality'])
+  })
+
+  it('含 in_progress 时待定', () => {
+    expect(
+      evaluateChecks({
+        required,
+        checks: [
+          { name: 'quality', status: 'in_progress', conclusion: null },
+          { name: 'security', status: 'completed', conclusion: 'success' },
+        ],
+      }).state,
+    ).toBe('pending')
+  })
+
+  it('必需 check 缺失时待定，不会当作通过', () => {
+    const verdict = evaluateChecks({
+      required,
+      checks: [{ name: 'quality', status: 'completed', conclusion: 'success' }],
+    })
+    expect(verdict.state).toBe('pending')
+    expect(verdict.pending).toEqual(['security'])
+  })
+
+  it('读不到 check 时标记 unavailable', () => {
+    const verdict = evaluateChecks({ required, checks: null })
+    expect(verdict.state).toBe('unavailable')
+    expect(verdict.state).not.toBe('pass')
+  })
+})
