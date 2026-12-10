@@ -337,6 +337,7 @@ export interface RawDeploymentTarget {
   id?: string
   toolId?: string
   requirementId?: string
+  autoDeliver?: boolean
   params?: Record<string, unknown>
   data?: RawDeploymentData
   approval?: string
