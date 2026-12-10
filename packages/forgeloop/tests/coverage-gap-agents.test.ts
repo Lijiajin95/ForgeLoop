@@ -457,6 +457,66 @@ describe('verification agent plan attempts', () => {
     expect(requireValue(turns[1]).transcriptPath).toBe('/tmp/cov-agents/plan-a2.jsonl')
   })
 
+  it('gives every malformed retry its own attempt identity so an earlier answer cannot be replayed', async () => {
+    const malformed = '{"executed":["label-1"],"summary":"没有 scenarios"}'
+    const { session, turns } = sessionHarness([malformed, malformed, planJson()])
+    const agent = new VerificationAgent({ session, timeoutMs: 5_000 })
+
+    const plan = await agent.plan({
+      requirement: requirementFixture(),
+      analysis: simpleAnalysis(),
+      plan: taskPlanFixture(),
+      transcriptPath: '/tmp/cov-agents/plan.jsonl',
+    })
+
+    expect(plan.scenarios).toHaveLength(2)
+    expect(turns).toHaveLength(3)
+    expect(new Set(turns.map((turn) => turn.prompt)).size).toBe(3)
+    expect(requireValue(turns[1]).prompt).toContain('第 2 次尝试')
+    expect(requireValue(turns[2]).prompt).toContain('第 3 次尝试')
+  })
+
+  it('gives a coverage correction retry its own attempt identity as well', async () => {
+    const missing = planJson([
+      {
+        scenario: SCENARIO,
+        criterion: CRITERION,
+        method: `业务规则：${RULE}；异常与边界：${EDGE}`,
+      },
+    ])
+    const { session, turns } = sessionHarness([missing, missing, planJson()])
+    const agent = new VerificationAgent({ session, timeoutMs: 5_000 })
+
+    const plan = await agent.plan({
+      requirement: requirementFixture(),
+      analysis: simpleAnalysis(),
+      plan: taskPlanFixture(),
+      transcriptPath: '/tmp/cov-agents/plan.jsonl',
+    })
+
+    expect(plan.scenarios).toHaveLength(2)
+    expect(turns).toHaveLength(3)
+    expect(new Set(turns.map((turn) => turn.prompt)).size).toBe(3)
+    expect(requireValue(turns[1]).prompt).toContain('第 2 次尝试')
+    expect(requireValue(turns[2]).prompt).toContain('第 3 次尝试')
+  })
+
+  it('reproduces the retry prompts for the same attempt sequence', async () => {
+    const malformed = '{"executed":["label-1"],"summary":"没有 scenarios"}'
+    const first = sessionHarness([malformed, planJson()])
+    const second = sessionHarness([malformed, planJson()])
+    for (const harness of [first, second]) {
+      await new VerificationAgent({ session: harness.session, timeoutMs: 5_000 }).plan({
+        requirement: requirementFixture(),
+        analysis: simpleAnalysis(),
+        plan: taskPlanFixture(),
+        transcriptPath: '/tmp/cov-agents/plan.jsonl',
+      })
+    }
+
+    expect(first.turns.map((turn) => turn.prompt)).toEqual(second.turns.map((turn) => turn.prompt))
+  })
+
   it('aborts when the session does not complete', async () => {
     const { session } = sessionHarness([planJson()], { status: 'timeout' })
     const agent = new VerificationAgent({ session, timeoutMs: 5_000 })

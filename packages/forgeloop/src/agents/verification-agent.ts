@@ -59,6 +59,10 @@ ${quality || '（无）'}
 ${data || '（无）'}`
 }
 
+function correctionIdentity(attempt: number): string {
+  return `这是第 ${attempt + 1} 次尝试（上一次是第 ${attempt} 次尝试）。`
+}
+
 export interface VerificationSessionResult {
   readonly status: 'completed' | 'aborted' | 'timeout' | 'error'
   readonly text: string
@@ -214,6 +218,7 @@ export class VerificationAgent {
         feedback = [
           '',
           '',
+          correctionIdentity(attempt),
           `上一次输出不是可解析的测试方案 JSON：${errorMessage(error)}`,
           '必须只输出一个 JSON 对象，不要代码围栏、注释或多余文字：scenarios 必须至少一个场景，每个场景必须带布尔 required，本阶段 checks 必须为空数组。',
           '结构参考：{"scenarios":[{"scenario":"...","acceptance_criterion":"...","method":"...","required":true,"checks":[]}]}',
@@ -233,6 +238,7 @@ export class VerificationAgent {
       feedback = [
         '',
         '',
+        correctionIdentity(attempt),
         '上一次方案未通过覆盖校验。下列条目必须**逐字复制**到指定字段：',
         '保留全部标点与空格，不要改写、不要翻译、不要省略、不要用同义句概括；',
         '每条单独成句即可，可以在前面加“本场景验证：”。',
