@@ -13,9 +13,10 @@ interface RequirementStore {
 const handlers = new WeakMap<RequirementStore, StageTransitionHandler>()
 
 export function setStageTransitionHandler(
-  store: RequirementStore,
+  store: RequirementStore | undefined,
   handler: StageTransitionHandler,
 ): void {
+  if (store === undefined || typeof store !== 'object') return
   handlers.set(store, handler)
 }
 
