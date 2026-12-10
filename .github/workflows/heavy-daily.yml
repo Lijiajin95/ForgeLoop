@@ -127,9 +127,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           path: .cache/ci-artifacts
@@ -167,13 +170,18 @@ jobs:
         shell: bash
         run: |
           gh label create ci-heavy --color B60205 --description "每日重型验证失败" --force >/dev/null 2>&1 || true
+          brief="reports/ci-feedback/${RUN_ID}.md"
+          if [ ! -f "$brief" ]; then
+            echo "::error::缺少修复简报 $brief"
+            exit 2
+          fi
           body="/tmp/repair-issue.md"
           {
             echo "<!-- forgeloop:repair-request run=${RUN_ID} sha=${SHA} -->"
             echo
             echo "自动生成于 [运行 #${RUN_ID}](${RUN_URL})。修复在独立 worktree 内完成；推送与合并仍需所有者授权。"
             echo
-            cat "reports/ci-feedback/${RUN_ID}.md"
+            cat "$brief"
             echo
             echo "### 机器可读证据"
             echo
