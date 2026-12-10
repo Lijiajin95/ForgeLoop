@@ -17,8 +17,10 @@ export function credentialsFor(names: readonly string[], file: string): Record<s
     const match = /^([A-Z][A-Z0-9_]*)\s*:\s*(.+)$/u.exec(line.trim())
     if (!match) continue
     const name = match[1]
+    const rawText = match[2]
+    if (name === undefined || rawText === undefined) continue
     if (!names.includes(name)) continue
-    const raw = match[2].trim()
+    const raw = rawText.trim()
     const value = raw.replace(/^['"]/u, '').replace(/['"]$/u, '')
     if (value !== '') values[name] = value
   }
