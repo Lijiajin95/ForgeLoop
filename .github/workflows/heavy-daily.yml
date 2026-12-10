@@ -1,0 +1,292 @@
+name: Daily heavy verification
+
+on:
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: heavy-daily
+  cancel-in-progress: false
+
+jobs:
+  heavy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: '1.59.0'
+      - run: pnpm install --frozen-lockfile
+      - run: just build
+      - name: Coverage and full behaviour tests
+        id: coverage
+        continue-on-error: true
+        run: just coverage
+      - name: Stability rounds
+        id: stability
+        continue-on-error: true
+        run: just stability
+        env:
+          FORGELOOP_STABILITY_ROUNDS: '5'
+          FORGELOOP_PROPERTY_RUNS: '1000'
+      - name: Property tests
+        id: properties
+        continue-on-error: true
+        run: node scripts/ts/reliability-tests.ts properties
+        env:
+          FORGELOOP_PROPERTY_RUNS: '1000'
+      - name: State machine tests
+        id: state-machine
+        continue-on-error: true
+        run: node scripts/ts/reliability-tests.ts state-machine
+      - name: P0 scenario tests
+        id: scenarios
+        continue-on-error: true
+        run: node scripts/ts/reliability-tests.ts scenarios
+      - name: Controlled mutation
+        id: mutation
+        continue-on-error: true
+        run: just mutation-incremental scope=controlled
+        env:
+          FORGELOOP_MUTATION_TIMEOUT_MINUTES: '90'
+      - name: Deployment interruption drill
+        id: interrupt
+        continue-on-error: true
+        shell: bash
+        run: |
+          mkdir -p reports/docker-verification
+          just real-deploy-interrupt 2>&1 | tee reports/docker-verification/real-deploy-interrupt.log
+      - name: Aggregate heavy outcomes
+        if: always()
+        env:
+          COVERAGE: ${{ steps.coverage.outcome }}
+          STABILITY: ${{ steps.stability.outcome }}
+          PROPERTIES: ${{ steps.properties.outcome }}
+          STATE_MACHINE: ${{ steps.state-machine.outcome }}
+          SCENARIOS: ${{ steps.scenarios.outcome }}
+          MUTATION: ${{ steps.mutation.outcome }}
+          INTERRUPT: ${{ steps.interrupt.outcome }}
+        run: |
+          {
+            echo "## 每日重型验证"
+            echo ""
+            echo "| 门禁 | 结果 |"
+            echo "| --- | --- |"
+            printf '| 全量行为 + 逐文件覆盖率 | %s |\n' "$COVERAGE"
+            printf '| 稳定性（5 轮 × 1000 样本） | %s |\n' "$STABILITY"
+            printf '| 属性测试（1000 样本） | %s |\n' "$PROPERTIES"
+            printf '| 状态机 | %s |\n' "$STATE_MACHINE"
+            printf '| P0 场景 | %s |\n' "$SCENARIOS"
+            printf '| 受控范围变异 | %s |\n' "$MUTATION"
+            printf '| 部署中断演练 | %s |\n' "$INTERRUPT"
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for outcome in "$COVERAGE" "$STABILITY" "$PROPERTIES" "$STATE_MACHINE" "$SCENARIOS" "$MUTATION" "$INTERRUPT"; do
+            case "$outcome" in
+              success|skipped) ;;
+              *) failed=1 ;;
+            esac
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: heavy-evidence-attempt-${{ github.run_attempt }}
+          path: |
+            packages/forgeloop/coverage/
+            packages/forgeloop/reports/junit.xml
+            reports/stability.json
+            reports/stability-*.json
+            reports/mutation-incremental.json
+            reports/reliability-*-tests.json
+            reports/docker-verification/
+          if-no-files-found: warn
+          retention-days: 14
+
+  triage:
+    needs: heavy
+    if: always() && needs.heavy.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: .cache/ci-artifacts
+      - name: Build the repair brief from this run
+        shell: bash
+        run: |
+          set +e
+          node scripts/ts/ci-feedback.ts \
+            --from-dir .cache/ci-artifacts \
+            --run-id "${{ github.run_id }}" \
+            --attempt "${{ github.run_attempt }}" \
+            --sha "${{ github.sha }}" \
+            --branch "${{ github.ref_name }}" \
+            --workflow heavy-daily.yml \
+            --conclusion "${{ needs.heavy.result == 'success' && 'success' || 'failure' }}"
+          code=$?
+          set -e
+          if [ "$code" = "2" ]; then
+            echo "::error::无法把本次运行的工件解析成修复简报"
+            exit 2
+          fi
+      - name: Publish the brief in the run summary
+        if: always()
+        shell: bash
+        run: |
+          brief="reports/ci-feedback/${{ github.run_id }}.md"
+          if [ -f "$brief" ]; then cat "$brief" >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Open or update the repair issue
+        if: needs.heavy.result != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          gh label create ci-heavy --color B60205 --description "每日重型验证失败" --force >/dev/null 2>&1 || true
+          body="/tmp/repair-issue.md"
+          {
+            echo "<!-- forgeloop:repair-request run=${RUN_ID} sha=${SHA} -->"
+            echo
+            echo "自动生成于 [运行 #${RUN_ID}](${RUN_URL})。修复在独立 worktree 内完成；推送与合并仍需所有者授权。"
+            echo
+            cat "reports/ci-feedback/${RUN_ID}.md"
+            echo
+            echo "### 机器可读证据"
+            echo
+            echo '```json'
+            cat "reports/ci-feedback/${RUN_ID}.json"
+            echo '```'
+          } > "$body"
+          existing=$(gh issue list --label ci-heavy --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$body"
+          else
+            gh issue create --title "每日重型验证失败 $(date -u +%F)" --body-file "$body" --label ci-heavy
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: ci-feedback-attempt-${{ github.run_attempt }}
+          path: reports/ci-feedback/
+          if-no-files-found: warn
+          retention-days: 14
+
+  repair:
+    needs: [heavy, triage]
+    if: >-
+      vars.ENABLE_AUTO_FIX == 'true' &&
+      needs.heavy.result != 'success' &&
+      needs.heavy.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEEPSEEK_API_KEY: ${{ secrets.FORGELOOP_TEST_DEEPSEEK_API_KEY }}
+      RUN_ID: ${{ github.run_id }}
+      DSH_VERSION: 0.2.3-alpha.4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: '1.59.0'
+      - run: pnpm install --frozen-lockfile
+      - name: Rebuild this run's brief
+        shell: bash
+        run: |
+          gh run download "$RUN_ID" --dir .cache/ci-artifacts
+          node scripts/ts/ci-feedback.ts \
+            --from-dir .cache/ci-artifacts \
+            --run-id "$RUN_ID" \
+            --sha "${{ github.sha }}" \
+            --branch "${{ github.ref_name }}" \
+            --workflow heavy-daily.yml \
+            --conclusion failure || test $? = 1
+      - name: Install the agent runtime
+        run: npm install --global "@deepseek-ai/dsh@${DSH_VERSION}"
+      - name: Ask the agent to repair only the reported failures
+        shell: bash
+        env:
+          BRIEF: reports/ci-feedback/${{ github.run_id }}.md
+          EVIDENCE: reports/ci-feedback/${{ github.run_id }}.json
+          PROMPT: |-
+            你在 ForgeLoop 仓库根目录修复每日重型验证的失败。
+            先读 BRIEF 与 EVIDENCE 两个文件；只修其中列出的失败项。
+            禁止修改 .github/、禁止降低覆盖率或变异门槛、禁止删除或跳过测试、禁止改写数据使结果看起来通过。
+            修完运行 `just check-light` 直到通过，然后停止；不要 push、不要合并、不要创建 tag。
+            如果无法在预算内修好，把尝试与未解决项写入 reports/ci-feedback/repair-attempt.md 后停止。
+        run: |
+          set +e
+          timeout 2700 dsh --json "$PROMPT" > reports/ci-feedback/agent-trace.json 2>&1
+          code=$?
+          set -e
+          echo "agent exit=$code" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f reports/ci-feedback/repair-attempt.md ]; then
+            cat reports/ci-feedback/repair-attempt.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Open a reviewable pull request
+        shell: bash
+        run: |
+          if git diff --quiet && git diff --cached --quiet; then
+            echo "::notice::自动修复没有产生改动"
+            exit 0
+          fi
+          just check-light
+          just format-write
+          branch="ci/auto-fix-${RUN_ID}"
+          git config user.name "forgeloop-ci"
+          git config user.email "forgeloop-ci@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add -A
+          git commit -m "fix(ci): 自动修复每日重型验证失败 ${RUN_ID}"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
+          gh label create ci-heavy --color B60205 --description "每日重型验证失败" --force >/dev/null 2>&1 || true
+          body="/tmp/repair-pr.md"
+          {
+            echo "自动修复提交，来自 [运行 #${RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID})。"
+            echo "只经过本地轻量门禁；请按云端口径复验后人工合并。"
+            echo
+            sed -n '1,200p' "reports/ci-feedback/${RUN_ID}.md" || true
+          } > "$body"
+          gh pr create --head "$branch" --base main --title "fix(ci): 自动修复每日重型验证失败 ${RUN_ID}" --body-file "$body" --label ci-heavy
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: repair-attempt-${{ github.run_attempt }}
+          path: |
+            reports/ci-feedback/
+          if-no-files-found: warn
+          retention-days: 14

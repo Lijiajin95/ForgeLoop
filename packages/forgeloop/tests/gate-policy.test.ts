@@ -66,3 +66,44 @@ describe('light local gate, heavy cloud gate', () => {
     }
   })
 })
+
+describe('每日重型验证', () => {
+  const workflow = read('.github/workflows/heavy-daily.yml')
+
+  it('每天定时运行并保留手动触发', () => {
+    expect(workflow).toContain("cron: '0 18 * * *'")
+    expect(workflow).toContain('workflow_dispatch:')
+  })
+
+  it('逐项执行重型门禁，任一失败都让作业失败', () => {
+    for (const id of [
+      'coverage',
+      'stability',
+      'properties',
+      'state-machine',
+      'scenarios',
+      'mutation',
+      'interrupt',
+    ]) {
+      expect(workflow).toContain(`id: ${id}`)
+    }
+    expect(workflow.match(/continue-on-error: true/g)?.length).toBe(7)
+    expect(workflow).toContain('Aggregate heavy outcomes')
+    expect(workflow).toContain('exit "$failed"')
+  })
+
+  it('自动获取报告：从本次运行工件生成简报并登记修复任务', () => {
+    expect(workflow).toContain('--from-dir .cache/ci-artifacts')
+    expect(workflow).toContain('issues: write')
+    expect(workflow).toContain('gh issue create')
+    expect(workflow).toContain('gh issue comment')
+    expect(workflow).toContain('forgeloop:repair-request')
+  })
+
+  it('自动修复默认关闭，只产出可评审的 PR，从不自动合并', () => {
+    expect(workflow).toContain("vars.ENABLE_AUTO_FIX == 'true'")
+    expect(workflow).toContain('gh pr create')
+    expect(workflow).not.toMatch(/gh pr merge/)
+    expect(workflow).toContain('git push "https://x-access-token:${GH_TOKEN}')
+  })
+})

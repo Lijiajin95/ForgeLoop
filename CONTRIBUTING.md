@@ -89,6 +89,7 @@ GitHub Actions 在托管 Runner 上执行仓库验证。工程门禁在 PR、`ma
 | 工程门禁 | [quality.yml](.github/workflows/quality.yml) | PR 与 main：Ubuntu x64 静态检查、全量行为测试与逐文件覆盖率、依赖审计、Windows/macOS/ARM 原生兼容性、离线 DSH Docker 验收。main 与手动额外执行稳定性试验、扩大属性样本、受控范围变异与真实部署中断演练 |
 | 深度验证 | [local-full.yml](.github/workflows/local-full.yml) | 手动运行稳定性试验、扩大属性测试样本、隔离的 M0 与部署中断场景；勾选 `mutation` 追加全量变异 |
 | 候选包验证 | [release.yml](.github/workflows/release.yml) | 手动运行质量门禁、打包、SBOM 与同一 tarball 的离线 DSH 安装验收 |
+| 每日重型验证 | [heavy-daily.yml](.github/workflows/heavy-daily.yml) | 每天一次：全量行为与覆盖率、稳定性 5 轮 × 1000 样本、属性、状态机、P0 场景、受控变异、部署中断演练；失败时自动生成修复简报与问题单 |
 
 Linux 容器使用仓库维护的验证镜像和隔离启动器。离线场景使用无网络的临时容器。
 测试和容器证据通过 Actions 工件按尝试次数保存，运行日志记录安装、构建及超时等基础设施错误。
@@ -127,6 +128,28 @@ Markdown 修复简报（每条含复现命令、目标文件与优先级）。�
 后两者都不算通过。按简报在独立 worktree 修复并提交，push 后重跑 `quality.yml` 复验；
 `ci-gate` 要求 `quality` 与 `security` 全部 success，待定、跳过、超时与缺证据一律不通过。
 修复不会自动 push：推送、合并与发布仍需所有者明确要求。
+
+### 每日重型验证与自动修复
+
+[heavy-daily.yml](.github/workflows/heavy-daily.yml) 每天 UTC 18:00（Asia/Shanghai 02:00）运行一次，
+也可手动触发。逐项执行重型门禁，某一项失败不阻断其余项，最后统一判定；所有证据作为工件保留 14 天。
+
+运行结束后 `triage` 作业自动完成三件事：
+
+1. `ci-feedback --from-dir` 解析本次工件，生成 `reports/ci-feedback/<runId>.json` 与 Markdown 简报；
+2. 把简报写进运行摘要，可直接在 Actions 页面看到失败用例、覆盖率缺口与复现命令；
+3. 失败时创建或更新带 `ci-heavy` 标签的问题单，正文含机器可读证据与
+   `<!-- forgeloop:repair-request -->` 标记，供修复 Agent 或人工领取。
+
+自动修复默认关闭。要启用它，在仓库设置中配置：
+
+- 变量 `ENABLE_AUTO_FIX=true`；
+- 密钥 `FORGELOOP_TEST_DEEPSEEK_API_KEY`（与 `release.yml` 的真实模型验证共用）。
+
+启用后失败会额外运行 `repair` 作业：安装 `@deepseek-ai/dsh@0.2.3-alpha.4`，把失败简报交给
+headless Agent 修复，本地 `just check-light` 通过后推送到 `ci/auto-fix-<runId>` 分支并创建 PR。
+**它只开 PR，从不自动合并**；PR 只经过本地轻量门禁，合并前仍要按云端口径复验。
+未启用时失败只产生问题单与简报，不会有一行代码被自动修改。
 
 ## Windows
 
