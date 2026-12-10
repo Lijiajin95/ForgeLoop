@@ -1151,9 +1151,11 @@ async function settleClarifications(dbPath: string): Promise<void> {
       (row) => ({ reqId: textOf(row['req_id']), status: textOf(row['status']) }),
     )
     if (requirement === undefined || requirement.status !== 'awaiting_clarification') return
-    const versions = count(db, 'SELECT COUNT(*) AS count FROM requirement_versions WHERE req_id = ?', [
-      requirement.reqId,
-    ])
+    const versions = count(
+      db,
+      'SELECT COALESCE(MAX(version), 0) AS count FROM requirement_versions WHERE req_id = ?',
+      [requirement.reqId],
+    )
     const open = db
       .prepare(
         "SELECT analysis_version, question_index FROM requirement_clarification_questions WHERE req_id = ? AND status <> 'resolved' ORDER BY analysis_version, question_index",
@@ -1173,7 +1175,12 @@ async function settleClarifications(dbPath: string): Promise<void> {
         headers: probe.headers,
         body: JSON.stringify(request),
       })
-      if (response.status !== 200) await response.text()
+      if (response.status !== 200) {
+        const body = await response.text().catch(() => '')
+        const line = `[real-model-e2e] 澄清作答未受理：${request.questionId} HTTP ${response.status} ${body.slice(0, 300)}\n`
+        process.stderr.write(line)
+        appendFileSync(join(ROOT, 'reports', 'real-model-clarifications.log'), line)
+      }
     }
   } finally {
     db.close()
