@@ -12,7 +12,7 @@
 import {
   acceptanceVerdict,
   archiveRunEvidence,
-} from '../../packages/forgeloop/src/records/evidence-archive.js'
+} from '../../packages/forgeloop/src/records/evidence-archive.ts'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import {
   existsSync,
