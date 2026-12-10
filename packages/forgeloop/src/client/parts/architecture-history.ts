@@ -6,11 +6,11 @@ type Point = ReliabilityContract.ArchitectureCommitPoint
 type StructuralMetric = keyof NonNullable<Point['metrics']>
 
 const structural = [
-  { key: 'dependencyEdges', label: 'reliability.compare.localEdges' },
-  { key: 'modules', label: 'reliability.compare.modules' },
-  { key: 'crossLayerEdges', label: 'reliability.architecture.crossLayerEdges' },
-  { key: 'crossLayerRatio', label: 'reliability.compare.crossLayerRatio' },
-] as const satisfies readonly { key: StructuralMetric; label: string }[]
+  'dependencyEdges',
+  'modules',
+  'crossLayerEdges',
+  'crossLayerRatio',
+] as const satisfies readonly StructuralMetric[]
 
 const fitness = [
   { key: 'dependency-direction', label: 'reliability.architecture.direction' },
@@ -26,11 +26,43 @@ type Series = {
 }
 
 const definitions = architectureMetricGroups.flatMap(({ metrics }) => metrics)
+const observations = ['boundary', 'propagation', 'diffusion', 'capabilities'] as const
+type Observation = (typeof observations)[number]
+
+const boundaryReadings = ['introducedViolations', 'persistentViolations', 'resolvedViolations']
+const propagationReadings = [
+  'propagationCost',
+  'reachablePairs',
+  'maxPropagationImpact',
+  'modules',
+  'dependencyEdges',
+  'crossLayerEdges',
+  'crossLayerRatio',
+]
+const diffusionReadings = [
+  'changedFiles',
+  'changedLayers',
+  'linesAdded',
+  'linesRemoved',
+  'edgesAdded',
+  'edgesRemoved',
+]
+const boundaryMetrics = new Set([
+  ...fitness.map(({ key }) => key),
+  ...boundaryReadings,
+  'maximumCycleSize',
+  'cyclicModules',
+  'cyclicModuleRatio',
+  'crossLayerCycles',
+  'scan-coverage',
+  'expectedFiles',
+])
+const changeMetrics = new Set([...diffusionReadings, 'edge-jaccard'])
 
 function reading(point: Point | undefined, key: string): number | null {
   if (!point) return null
-  const shape = structural.find((item) => item.key === key)
-  if (shape) return point.metrics?.[shape.key] ?? null
+  const shape = structural.find((item) => item === key)
+  if (shape) return point.metrics?.[shape] ?? null
   const rule = point.fitnessFunctions.find((item) => item.id === key)
   return rule ? rule.observed : (point.observations?.[key] ?? null)
 }
@@ -39,6 +71,15 @@ function display(unit: Series['unit'], value: number | null): string {
   if (value === null) return '—'
   if (unit === 'ratio') return (100 * value).toFixed(2) + '%'
   return unit === 'decimal' ? value.toFixed(2) : String(value)
+}
+
+function metricOf(language: 0 | 1, key: string): Series {
+  const extra = definitions.find((item) => item.key === key)
+  return {
+    key,
+    label: extra?.label[language] ?? key,
+    unit: extra?.unit,
+  }
 }
 
 function sameMethod(before: Point, after: Point): boolean {
@@ -51,11 +92,20 @@ function sameMethod(before: Point, after: Point): boolean {
   )
 }
 
+function deltaText(series: Series, before: number | null, after: number | null) {
+  if (before === null || after === null) return '—'
+  const difference = after - before
+  const sign = difference > 0 ? '+' : ''
+  if (series.unit === 'ratio') return sign + (100 * difference).toFixed(2) + ' pp'
+  return sign + display(series.unit, difference)
+}
+
 function metricChart(props: {
   t: Translator
   points: readonly Point[]
   metric: Series
   selected: string
+  baseline?: string | undefined
   onSelect: (commit: string) => void
 }) {
   const values = props.points.map((point) => reading(point, props.metric.key))
@@ -64,8 +114,11 @@ function metricChart(props: {
     return h('p', { className: 'flb-rel-empty' }, props.t('reliability.architecture.emptyMetric'))
   }
   const ratio = props.metric.unit === 'ratio'
-  const min = ratio ? 0 : Math.max(0, Math.min(...known) - 1)
-  const max = ratio ? 1 : Math.max(...known) + 1
+  const low = Math.min(...known)
+  const high = Math.max(...known)
+  const padding = ratio ? Math.max((high - low) * 0.15, 0.001) : 1
+  const min = Math.max(0, low - padding)
+  const max = ratio ? Math.min(1, high + padding) : high + padding
   const x = (index: number) => 52 + (586 * index) / Math.max(1, values.length - 1)
   const y = (value: number) => 146 - (128 * (value - min)) / (max - min)
   return h(
@@ -117,9 +170,10 @@ function metricChart(props: {
             className: 'flb-arch-point',
             'data-commit': point.commit,
             'data-selected': picked ? 'true' : undefined,
+            'data-baseline': point.commit === props.baseline ? 'true' : undefined,
             cx: x(index),
             cy: y(value),
-            r: picked ? 5 : 3,
+            r: picked || point.commit === props.baseline ? 5 : 3,
             onClick: () => props.onSelect(point.commit),
           },
           h('title', null, shortSha(point.commit) + ' ' + display(props.metric.unit, value)),
@@ -136,65 +190,173 @@ function metricChart(props: {
   )
 }
 
-function snapshotDetails(t: Translator, point: Point) {
+function snapshotIdentity(t: Translator, point: Point) {
   return h(
     'div',
-    { className: 'flb-arch-snapshot' },
-    h(
-      'div',
-      { className: 'flb-arch-identity' },
-      h('code', null, point.commit),
-      formatMoment(point.committedAt),
-    ),
+    { className: 'flb-arch-identity' },
+    h('code', { title: point.commit }, point.commit),
+    formatMoment(point.committedAt),
     point.parentCommit != null
       ? h(
-          'p',
-          { className: 'flb-rel-note' },
+          'span',
+          null,
           t('reliability.architecture.parent'),
           ' ',
           h('code', { title: point.parentCommit }, shortSha(point.parentCommit)),
         )
       : null,
+  )
+}
+
+function ruleReadings(t: Translator, point: Point | undefined) {
+  return h(
+    'div',
+    { className: 'flb-rel-budgets flb-arch-fitness' },
+    fitness.map(({ key, label }) => {
+      const rule = point?.fitnessFunctions.find((item) => item.id === key)
+      if (rule?.observed == null)
+        return h(
+          Chip,
+          { key, tone: 'muted' },
+          t(label) + ' · ' + t('reliability.architecture.unavailable'),
+        )
+      return h(
+        Chip,
+        { key, tone: rule.status === 'passed' ? 'success' : 'error' },
+        t(label) +
+          ' ' +
+          t('reliability.architecture.fitnessValue', {
+            value: rule.observed,
+            limit: rule.threshold,
+          }) +
+          ' · ' +
+          t(rule.status === 'passed' ? 'reliability.status.pass' : 'reliability.status.fail'),
+      )
+    }),
+  )
+}
+
+function pointReadings(series: readonly Series[], point: Point | undefined) {
+  return h(
+    'dl',
+    { className: 'flb-arch-values' },
+    series.map((metric) =>
+      h(
+        'div',
+        { key: metric.key, 'data-arch-reading': metric.key },
+        h('dt', null, metric.label),
+        h('dd', null, display(metric.unit, reading(point, metric.key))),
+      ),
+    ),
+  )
+}
+
+function comparisonTable(
+  t: Translator,
+  series: readonly Series[],
+  point: Point,
+  baseline: Point | undefined,
+) {
+  const comparable = baseline !== undefined && sameMethod(baseline, point)
+  return h(
+    'div',
+    null,
+    baseline && !comparable
+      ? h('p', { className: 'flb-arch-notice' }, t('reliability.architecture.incomparable'))
+      : null,
     h(
-      'dl',
-      { className: 'flb-arch-values' },
-      structural.map(({ key, label }) =>
+      'div',
+      { className: 'flb-arch-methods-wrap' },
+      h(
+        'table',
+        {
+          className: 'flb-rel-table flb-arch-comparison',
+          'aria-label': t('reliability.architecture.comparison'),
+        },
         h(
-          'div',
-          { key },
-          h('dt', null, t(label)),
+          'thead',
+          null,
           h(
-            'dd',
+            'tr',
             null,
-            display(key === 'crossLayerRatio' ? 'ratio' : undefined, reading(point, key)),
+            ['metricName', 'baseline', 'current', 'delta'].map((key) =>
+              h('th', { key, scope: 'col' }, t('reliability.architecture.' + key)),
+            ),
           ),
+        ),
+        h(
+          'tbody',
+          null,
+          series.map((metric) => {
+            const before = reading(baseline, metric.key)
+            const after = reading(point, metric.key)
+            return h(
+              'tr',
+              { key: metric.key, 'data-arch-reading': metric.key },
+              h('th', { scope: 'row' }, metric.label),
+              h('td', null, display(metric.unit, before)),
+              h('td', null, display(metric.unit, after)),
+              h('td', null, comparable ? deltaText(metric, before, after) : '—'),
+            )
+          }),
         ),
       ),
     ),
-    h(
-      'div',
-      { className: 'flb-rel-budgets flb-arch-fitness' },
-      fitness.map(({ key, label }) => {
-        const rule = point.fitnessFunctions.find((item) => item.id === key)
-        if (rule?.observed == null)
-          return h(
-            Chip,
-            { key, tone: 'muted' },
-            t(label) + ' · ' + t('reliability.architecture.unavailable'),
-          )
-        return h(
-          Chip,
-          { key, tone: rule.status === 'passed' ? 'success' : 'error' },
-          t(label) +
-            ' ' +
-            t('reliability.architecture.fitnessValue', {
-              value: rule.observed,
-              limit: rule.threshold,
-            }) +
-            ' · ' +
-            t(rule.status === 'passed' ? 'reliability.status.pass' : 'reliability.status.fail'),
-        )
-      }),
+  )
+}
+
+function boundaryStatus(t: Translator, current: Point | undefined) {
+  const checks = current?.fitnessFunctions ?? []
+  if (checks.some(({ status }) => status === 'violated'))
+    return { tone: 'error', value: t('reliability.architecture.boundaryFailed') }
+  if (
+    fitness.every(({ key }) => checks.some(({ id, status }) => id === key && status === 'passed'))
+  ) {
+    return { tone: 'success', value: t('reliability.architecture.boundaryPassed') }
+  }
+  return { tone: 'idle', value: t('reliability.architecture.unavailable') }
+}
+
+function observationPicker(props: {
+  t: Translator
+  active: Observation
+  point: Point | undefined
+  onChange: (value: Observation) => void
+}) {
+  const { t, point } = props
+  const bound = boundaryStatus(t, point)
+  const pc = reading(point, 'propagationCost')
+  const files = reading(point, 'changedFiles')
+  const noData = t('reliability.architecture.unavailable')
+  const values = {
+    boundary: bound.value,
+    propagation: pc === null ? noData : 'PC ' + display('ratio', pc),
+    diffusion:
+      files === null ? noData : t('reliability.architecture.changedFiles', { count: files }),
+    capabilities: noData,
+  }
+  return h(
+    'div',
+    {
+      className: 'flb-arch-points',
+      role: 'group',
+      'aria-label': t('reliability.architecture.title'),
+    },
+    observations.map((key) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          key,
+          className: 'flb-arch-observation',
+          'data-arch-observation': key,
+          'data-tone': key === 'boundary' ? bound.tone : undefined,
+          'aria-pressed': props.active === key,
+          onClick: () => props.onChange(key),
+        },
+        h('span', null, t('reliability.architecture.observation.' + key)),
+        h('strong', null, values[key]),
+      ),
     ),
   )
 }
@@ -303,26 +465,234 @@ function measurementCatalog(t: Translator, point: Point | undefined, language: 0
   )
 }
 
-export function ArchitectureHistory(props: { t: Translator; points: readonly Point[] }) {
-  const { t, points } = props
-  const [selected, setSelected] = ReactRuntime.useState('')
-  const [metricKey, setMetric] = ReactRuntime.useState<string>('dependencyEdges')
-  const current = points.find(({ commit }) => commit === selected) ?? points.at(-1)
-  const language = t('reliability.architecture.catalogLanguage') === 'zh' ? 0 : 1
-  const series: readonly Series[] = [
-    ...[...structural, ...fitness].map(({ key, label }): Series => ({
-      key,
-      label: t(label),
-      unit: key === 'crossLayerRatio' ? 'ratio' : undefined,
-    })),
+function commitPicker(props: {
+  t: Translator
+  points: readonly Point[]
+  selected: Point
+  earlier: readonly Point[]
+  baseline: string
+  automatic: Point | undefined
+  compare: boolean
+  onSelect: (value: string) => void
+  onBaseline: (value: string) => void
+}) {
+  const { t, selected, earlier, automatic } = props
+  function options(points: readonly Point[]) {
+    return [...points]
+      .reverse()
+      .map((point) =>
+        h(
+          'option',
+          { key: point.commit, value: point.commit },
+          shortSha(point.commit) + ' · ' + formatMoment(point.committedAt),
+        ),
+      )
+  }
+  return h(
+    'div',
+    { className: 'flb-arch-controls flb-arch-commits' },
+    h(
+      'label',
+      null,
+      t('reliability.architecture.commit'),
+      h(
+        'select',
+        {
+          value: selected.commit,
+          onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
+            props.onSelect(event.currentTarget.value),
+        },
+        options(props.points),
+      ),
+    ),
+    props.compare
+      ? h(
+          'label',
+          null,
+          t('reliability.architecture.baseline'),
+          h(
+            'select',
+            {
+              value: props.baseline,
+              onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
+                props.onBaseline(event.currentTarget.value),
+            },
+            h(
+              'option',
+              { value: '' },
+              automatic
+                ? t('reliability.architecture.automaticBaseline', {
+                    commit: shortSha(automatic.commit),
+                  })
+                : t('reliability.architecture.noBaseline'),
+            ),
+            options(earlier),
+          ),
+        )
+      : null,
+  )
+}
+
+function observationDetails(props: {
+  t: Translator
+  language: 0 | 1
+  observation: Observation
+  selected: Point | undefined
+  baseline: Point | undefined
+  onOpenEvidence: (() => void) | undefined
+}) {
+  const { t, language, selected, baseline } = props
+  const metrics = (keys: readonly string[]) => keys.map((key) => metricOf(language, key))
+  if (props.observation === 'capabilities') {
+    return h(
+      'div',
+      { className: 'flb-arch-capabilities' },
+      h(
+        'p',
+        { className: 'flb-arch-description' },
+        t('reliability.architecture.capabilitiesMissing'),
+      ),
+      h(
+        'ul',
+        null,
+        ['recovery', 'idempotency-consistency', 'platform-compatibility', 'replacement-cost'].map(
+          (key) =>
+            h(
+              'li',
+              { key },
+              metricOf(language, key).label,
+              h(Chip, { tone: 'idle' }, t('reliability.architecture.unavailable')),
+            ),
+        ),
+      ),
+      props.onOpenEvidence
+        ? h(
+            'button',
+            { type: 'button', className: 'flb-card-action', onClick: props.onOpenEvidence },
+            t('reliability.architecture.openEvidence'),
+          )
+        : null,
+    )
+  }
+  if (!selected) return h('p', { className: 'flb-rel-empty' }, t('reliability.architecture.empty'))
+  if (props.observation === 'boundary') {
+    return h(
+      'div',
+      null,
+      ruleReadings(t, selected),
+      pointReadings(metrics(boundaryReadings), selected),
+      h('p', { className: 'flb-arch-description' }, t('reliability.architecture.boundaryScope')),
+    )
+  }
+  if (props.observation === 'diffusion') {
+    return h(
+      'div',
+      null,
+      pointReadings(metrics(diffusionReadings), selected),
+      h('p', { className: 'flb-arch-description' }, t('reliability.architecture.diffusionMissing')),
+    )
+  }
+  return h(
+    'div',
+    null,
+    comparisonTable(t, metrics(propagationReadings), selected, baseline),
+    h('p', { className: 'flb-arch-description' }, t('reliability.architecture.propagationScope')),
+  )
+}
+
+function trendMetrics(language: 0 | 1, points: readonly Point[], observation: Observation) {
+  const keys = new Set([
+    ...structural,
+    ...fitness.map(({ key }) => key),
     ...definitions
       .filter(({ key }) => points.some((point) => point.observations?.[key] != null))
-      .map(({ key, label, unit }) => ({ key, label: label[language], unit })),
-  ]
-  const metric = series.find(({ key }) => key === metricKey) ?? {
-    key: structural[0].key,
-    label: t(structural[0].label),
+      .map(({ key }) => key),
+  ])
+  return [...keys]
+    .filter((key) => {
+      if (observation === 'boundary') return boundaryMetrics.has(key)
+      if (observation === 'diffusion') return changeMetrics.has(key)
+      return observation === 'propagation' && !boundaryMetrics.has(key) && !changeMetrics.has(key)
+    })
+    .map((key) => metricOf(language, key))
+}
+
+function observationTrend(props: {
+  t: Translator
+  points: readonly Point[]
+  current: Point
+  series: readonly Series[]
+  metric: Series
+  baseline: Point | undefined
+  onMetric: (value: string) => void
+  onCommit: (value: string) => void
+}) {
+  const { t, points, current, metric } = props
+  return h(
+    'div',
+    { className: 'flb-arch-trend' },
+    h(
+      'div',
+      { className: 'flb-arch-controls' },
+      h(
+        'label',
+        null,
+        t('reliability.architecture.metric'),
+        h(
+          'select',
+          {
+            value: metric.key,
+            onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
+              props.onMetric(event.currentTarget.value),
+          },
+          props.series.map(({ key, label }) => h('option', { key, value: key }, label)),
+        ),
+      ),
+    ),
+    metricChart({
+      t,
+      points,
+      metric,
+      selected: current.commit,
+      baseline: props.baseline?.commit,
+      onSelect: props.onCommit,
+    }),
+    h('p', { className: 'flb-rel-note' }, t('reliability.architecture.scopeNote')),
+    historyTable(t, points, metric),
+  )
+}
+
+export function ArchitectureHistory(props: {
+  t: Translator
+  points: readonly Point[]
+  onOpenEvidence?: () => void
+}) {
+  const { t, points } = props
+  const [selected, setSelected] = ReactRuntime.useState('')
+  const [metricKey, setMetric] = ReactRuntime.useState('')
+  const [observation, setObservation] = ReactRuntime.useState<Observation>('propagation')
+  const [baselineKey, setBaseline] = ReactRuntime.useState('')
+  const selectedIndex = points.findIndex(({ commit }) => commit === selected)
+  const index = selectedIndex < 0 ? points.length - 1 : selectedIndex
+  const current = points[index]
+  const earlier = points.slice(0, Math.max(0, index))
+  const parentCommit = current?.parentCommit
+  const automatic =
+    parentCommit == null ? earlier.at(-1) : earlier.find(({ commit }) => commit === parentCommit)
+  const explicit = earlier.find(({ commit }) => commit === baselineKey)
+  const baseline = explicit ?? automatic
+  const language = t('reliability.architecture.catalogLanguage') === 'zh' ? 0 : 1
+  const series = trendMetrics(language, points, observation)
+  const preferred = {
+    boundary: 'introducedViolations',
+    propagation: 'propagationCost',
+    diffusion: 'changedFiles',
+    capabilities: '',
   }
+  const metric =
+    series.find(({ key }) => key === metricKey) ??
+    series.find(({ key }) => key === preferred[observation]) ??
+    series[0]
   return h(
     'section',
     { className: 'flb-rel-section flb-arch-section' },
@@ -341,83 +711,99 @@ export function ArchitectureHistory(props: { t: Translator; points: readonly Poi
       ),
     ),
     current
-      ? h(
-          'div',
-          null,
-          h(
-            'div',
-            { className: 'flb-arch-controls' },
-            h(
-              'label',
-              null,
-              t('reliability.architecture.metric'),
-              h(
-                'select',
-                {
-                  value: metric.key,
-                  onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
-                    setMetric(event.currentTarget.value),
-                },
-                series.map(({ key, label }) => h('option', { key, value: key }, label)),
-              ),
-            ),
-            h(
-              'label',
-              null,
-              t('reliability.architecture.commit'),
-              h(
-                'select',
-                {
-                  value: current.commit,
-                  onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
-                    setSelected(event.currentTarget.value),
-                },
-                [...points]
-                  .reverse()
-                  .map((point) =>
-                    h(
-                      'option',
-                      { key: point.commit, value: point.commit },
-                      shortSha(point.commit) + ' ' + formatMoment(point.committedAt),
-                    ),
-                  ),
-              ),
-            ),
-          ),
-          metricChart({ t, points, metric, selected: current.commit, onSelect: setSelected }),
-          h('p', { className: 'flb-rel-note' }, t('reliability.architecture.scopeNote')),
-          snapshotDetails(t, current),
-          historyTable(t, points, metric),
-        )
-      : h('p', { className: 'flb-rel-empty' }, t('reliability.architecture.empty')),
+      ? commitPicker({
+          t,
+          points,
+          selected: current,
+          earlier,
+          baseline: explicit?.commit ?? '',
+          automatic,
+          compare: observation === 'propagation',
+          onSelect: setSelected,
+          onBaseline: setBaseline,
+        })
+      : null,
+    observationPicker({ t, active: observation, point: current, onChange: setObservation }),
+    h(
+      'section',
+      {
+        className: 'flb-arch-observation-panel',
+        'aria-label': t('reliability.architecture.observation.' + observation),
+      },
+      h('h4', null, t('reliability.architecture.observation.' + observation)),
+      current ? snapshotIdentity(t, current) : null,
+      observationDetails({
+        t,
+        language,
+        observation,
+        selected: current,
+        baseline,
+        onOpenEvidence: props.onOpenEvidence,
+      }),
+      current && metric
+        ? observationTrend({
+            t,
+            points,
+            current,
+            series,
+            metric,
+            baseline: observation === 'propagation' ? baseline : undefined,
+            onMetric: setMetric,
+            onCommit: setSelected,
+          })
+        : null,
+    ),
     measurementCatalog(t, current, language),
   )
 }
 
 export const architectureZh = {
   'reliability.architecture.title': '架构演进',
-  'reliability.architecture.count': '{count} 个 commit',
+  'reliability.architecture.count': '{count} 个主线提交',
   'reliability.architecture.crossLayerEdges': '跨层依赖边',
   'reliability.architecture.direction': '禁止的层间依赖',
   'reliability.architecture.cycles': '循环依赖分量',
   'reliability.architecture.forbidden': '禁止的宿主模块依赖',
   'reliability.architecture.scope': '结构扫描缺口',
   'reliability.architecture.metric': '趋势指标',
-  'reliability.architecture.commit': '快照 commit',
+  'reliability.architecture.commit': '分析提交',
   'reliability.architecture.empty': '暂无架构快照。采集提交后刷新度量页。',
   'reliability.architecture.emptyMetric': '该指标暂无可绘制的数据。',
   'reliability.architecture.unavailable': '未评估',
   'reliability.architecture.fitnessValue': '{value} / 上限 {limit}',
-  'reliability.architecture.history': '查看逐 commit 数据',
-  'reliability.architecture.parent': '对比的第一父提交',
+  'reliability.architecture.history': '查看逐提交数据',
+  'reliability.architecture.parent': '第一父提交',
   'reliability.architecture.catalog': '架构度量方法与数据',
   'reliability.architecture.catalogLanguage': 'zh',
   'reliability.architecture.catalogScope': '实测值对应所选提交。未评估项列出所需证据。',
   'reliability.architecture.metricName': '指标',
   'reliability.architecture.reading': '观测值',
   'reliability.architecture.method': '测量方法',
+  'reliability.architecture.observation.boundary': '架构边界',
+  'reliability.architecture.observation.propagation': '结构传播',
+  'reliability.architecture.observation.diffusion': '真实变更扩散',
+  'reliability.architecture.observation.capabilities': '关键架构能力',
+  'reliability.architecture.baseline': '比较基线',
+  'reliability.architecture.current': '当前提交',
+  'reliability.architecture.delta': '变化',
+  'reliability.architecture.comparison': '架构结构对比',
+  'reliability.architecture.automaticBaseline': '自动 · {commit}',
+  'reliability.architecture.noBaseline': '暂无自动基线',
+  'reliability.architecture.incomparable': '规则、检查器或计算口径不一致，无法计算差值。',
+  'reliability.architecture.boundaryPassed': '契约检查通过',
+  'reliability.architecture.boundaryFailed': '发现契约问题',
+  'reliability.architecture.boundaryScope': '新增、存续和已消除违规按第一父提交计算。',
+  'reliability.architecture.changedFiles': '提交改动 {count} 个文件',
+  'reliability.architecture.propagationScope':
+    'PC 按各快照的完整源码图计算。文件数变化时，请同时看可达对和文件数。固定文件范围的 PC 尚未采集。',
+  'reliability.architecture.diffusionMissing':
+    '这里是相对第一父提交的源码变更。按需求统计的业务组件数、跨界修改和返工尚未采集。',
+  'reliability.architecture.capabilitiesMissing':
+    '当前没有与所选提交绑定的架构场景验收记录。工程与运行证据按项目时间窗汇总。',
+  'reliability.architecture.evidenceTitle': '工程与运行证据',
+  'reliability.architecture.openEvidence': '展开工程与运行证据',
   'reliability.architecture.scopeNote':
-    '横轴按主线 commit 顺序排列。缺失数据或测量口径变化时，折线断开。',
+    '横轴按主线提交顺序排列。缺失数据或测量口径变化时，折线断开。',
 }
 
 export const architectureEn = {
@@ -436,7 +822,7 @@ export const architectureEn = {
   'reliability.architecture.unavailable': 'Not assessed',
   'reliability.architecture.fitnessValue': '{value} / limit {limit}',
   'reliability.architecture.history': 'Show data by commit',
-  'reliability.architecture.parent': 'First parent used for comparison',
+  'reliability.architecture.parent': 'First parent',
   'reliability.architecture.catalog': 'Architecture metric methods and readings',
   'reliability.architecture.catalogLanguage': 'en',
   'reliability.architecture.catalogScope':
@@ -444,6 +830,31 @@ export const architectureEn = {
   'reliability.architecture.metricName': 'Metric',
   'reliability.architecture.reading': 'Reading',
   'reliability.architecture.method': 'Measurement method',
+  'reliability.architecture.observation.boundary': 'Architecture boundaries',
+  'reliability.architecture.observation.propagation': 'Structural propagation',
+  'reliability.architecture.observation.diffusion': 'Change spread',
+  'reliability.architecture.observation.capabilities': 'Key architecture capabilities',
+  'reliability.architecture.baseline': 'Baseline',
+  'reliability.architecture.current': 'Selected commit',
+  'reliability.architecture.delta': 'Change',
+  'reliability.architecture.comparison': 'Architecture comparison',
+  'reliability.architecture.automaticBaseline': 'Automatic · {commit}',
+  'reliability.architecture.noBaseline': 'No automatic baseline',
+  'reliability.architecture.incomparable':
+    'The policy, checker, or measurement method differs. A change cannot be calculated.',
+  'reliability.architecture.boundaryPassed': 'Contract checks passed',
+  'reliability.architecture.boundaryFailed': 'Contract issues found',
+  'reliability.architecture.boundaryScope':
+    'New, retained and resolved findings are measured against the first parent.',
+  'reliability.architecture.changedFiles': '{count} files in commit',
+  'reliability.architecture.propagationScope':
+    'PC uses each snapshot’s full source graph. Read reachable pairs alongside file count when scope changes. Fixed-scope PC has no readings yet.',
+  'reliability.architecture.diffusionMissing':
+    'Source changes are relative to the first parent. Business components touched, cross-boundary changes and rework per requirement have no readings yet.',
+  'reliability.architecture.capabilitiesMissing':
+    'Architecture scenario results are unavailable for this commit. Engineering and runtime evidence covers the project reporting window.',
+  'reliability.architecture.evidenceTitle': 'Engineering and runtime evidence',
+  'reliability.architecture.openEvidence': 'Open engineering and runtime evidence',
   'reliability.architecture.scopeNote':
     'The horizontal axis follows mainline commit order. Gaps mark missing data or different measurement methods.',
 }

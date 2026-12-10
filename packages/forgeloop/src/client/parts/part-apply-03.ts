@@ -50,6 +50,7 @@ export function ReliabilityPane(props: {
   const wire = props.data
   const [compareCurrent, setCompareCurrent] = ReactRuntime.useState(0)
   const [compareBaseline, setCompareBaseline] = ReactRuntime.useState(1)
+  const evidence = ReactRuntime.useRef<HTMLDetailsElement>(null)
   if (!wire || !wire.snapshot) {
     return h(
       'main',
@@ -64,31 +65,46 @@ export function ReliabilityPane(props: {
     'main',
     { className: 'flb-main-pane flb-rel-pane' },
     reliabilityErrorBanner({ t, error: props.error, onRetry: props.onRetry }),
-    reliabilityHead({ t, report, checkedAt: props.checkedAt }),
-    reliabilityVerdictBanner({ t, report }),
-    reliabilityWarnings({ t, report }),
-    h(ArchitectureHistory, { t, points: report.history.architecture ?? [] }),
-    reliabilityDevSection({ t, report }),
-    reliabilityFailureStagesSection({ t, report }),
-    reliabilityDispatchSection({ t, report }),
-    reliabilityDeliverySection({ t, report }),
-    reliabilityCompareSection({
+    h(ArchitectureHistory, {
       t,
-      report,
-      current: compareCurrent,
-      baseline: compareBaseline,
-      onCurrent: setCompareCurrent,
-      onBaseline: setCompareBaseline,
+      points: report.history.architecture ?? [],
+      onOpenEvidence: () => {
+        const details = evidence.current
+        if (!details) return
+        details.open = true
+        details.scrollIntoView({ block: 'start' })
+        details.querySelector('summary')?.focus({ preventScroll: true })
+      },
     }),
-    reliabilityKpiSection({ t, report }),
-    reliabilityGatesSection({ t, report }),
-    reliabilityCoverageSection({ t, report }),
-    reliabilityRuntimeSection({ t, report }),
-    reliabilitySamplesSection({ t, report }),
-    reliabilitySnapshotsSection({ t, report }),
-    reliabilityTrendSection({ t, report }),
-    reliabilityEventsSection({ t, report, onOpenRequirement: props.onOpenRequirement }),
-    h('div', { className: 'flb-rel-footnote' }, t('reliability.footnote')),
+    h(
+      'details',
+      { className: 'flb-rel-evidence', ref: evidence },
+      h('summary', null, t('reliability.architecture.evidenceTitle')),
+      reliabilityHead({ t, report, checkedAt: props.checkedAt }),
+      reliabilityVerdictBanner({ t, report }),
+      reliabilityWarnings({ t, report }),
+      reliabilityDevSection({ t, report }),
+      reliabilityFailureStagesSection({ t, report }),
+      reliabilityDispatchSection({ t, report }),
+      reliabilityDeliverySection({ t, report }),
+      reliabilityCompareSection({
+        t,
+        report,
+        current: compareCurrent,
+        baseline: compareBaseline,
+        onCurrent: setCompareCurrent,
+        onBaseline: setCompareBaseline,
+      }),
+      reliabilityKpiSection({ t, report }),
+      reliabilityGatesSection({ t, report }),
+      reliabilityCoverageSection({ t, report }),
+      reliabilityRuntimeSection({ t, report }),
+      reliabilitySamplesSection({ t, report }),
+      reliabilitySnapshotsSection({ t, report }),
+      reliabilityTrendSection({ t, report }),
+      reliabilityEventsSection({ t, report, onOpenRequirement: props.onOpenRequirement }),
+      h('div', { className: 'flb-rel-footnote' }, t('reliability.footnote')),
+    ),
   )
 }
 

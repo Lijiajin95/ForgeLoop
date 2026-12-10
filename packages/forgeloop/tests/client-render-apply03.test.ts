@@ -615,7 +615,8 @@ function clickElement(element: ElementNode): void {
 function changeElement(element: ElementNode, value: string): void {
   const handler = element.props['onChange']
   if (!isElementHandler(handler)) throw new Error('元素缺少 onChange')
-  handler({ target: { value } })
+  const target = { value }
+  handler({ target, currentTarget: target })
 }
 
 function isElementHandler(value: unknown): value is (event?: unknown) => void {
@@ -1368,6 +1369,106 @@ describe('reliability pane', () => {
 })
 
 describe('architecture metrics by commit', () => {
+  it('compares propagation against a baseline and keeps commit churn separate from task evidence', () => {
+    const first = 'a'.repeat(40)
+    const second = 'b'.repeat(40)
+    const base = {
+      committedAt: AT,
+      policySha256: 'c'.repeat(64),
+      checkerSha256: 'd'.repeat(64),
+      measurementSha256: 'e'.repeat(64),
+      metrics: { modules: 20, dependencyEdges: 30, crossLayerEdges: 10, crossLayerRatio: 1 / 3 },
+      fitnessFunctions: [],
+    }
+    const history = makeHistory({
+      architecture: [
+        { ...base, commit: first, observations: { propagationCost: 0.25, reachablePairs: 100 } },
+        {
+          ...base,
+          commit: second,
+          parentCommit: first,
+          observations: {
+            propagationCost: 0.3125,
+            reachablePairs: 125,
+            changedFiles: 4,
+            changedLayers: 2,
+          },
+        },
+      ],
+    })
+    const render = (group: string) =>
+      elementsOf(renderPane({ data: makeReport({ history }) }, [0, 1, second, '', group]))
+    const propagation = render('propagation')
+    const choices = propagation.filter(
+      ({ props }) => typeof props['data-arch-observation'] === 'string',
+    )
+    expect(choices.map(({ props }) => props['data-arch-observation'])).toEqual([
+      'boundary',
+      'propagation',
+      'diffusion',
+      'capabilities',
+    ])
+    const row = must(
+      propagation.find(({ props }) => props['data-arch-reading'] === 'propagationCost'),
+      'propagation comparison',
+    )
+    expect(textOf(row)).toContain('25.00%')
+    expect(textOf(row)).toContain('31.25%')
+    expect(textOf(row)).toContain('+6.25 pp')
+    expect(
+      propagation.find(({ props }) => props['data-baseline'] === 'true')?.props['data-commit'],
+    ).toBe(first)
+    const baselinePicker = must(
+      propagation.filter(({ type }) => type === 'select')[1],
+      'baseline picker',
+    )
+    changeElement(baselinePicker, first)
+    expect(stateWrites.flat()).toContain(first)
+    clickElement(must(choices[2], 'diffusion observation'))
+    expect(stateWrites.flat()).toContain('diffusion')
+    const diffusion = render('diffusion')
+    const changes = must(
+      diffusion.find(({ props }) => props['data-arch-reading'] === 'changedFiles'),
+      'commit file count',
+    )
+    expect(textOf(changes)).toContain('4')
+    expect(
+      diffusion.some(({ children }) =>
+        children.includes('reliability.architecture.diffusionMissing'),
+      ),
+    ).toBe(true)
+  })
+
+  it('leaves unverified architecture capabilities unknown and opens project evidence', () => {
+    const view = renderPane({ data: makeReport() }, [0, 1, '', '', 'capabilities'])
+    const nodes = elementsOf(view)
+    const capabilities = must(
+      nodes.find((item) => classNameOf(item) === 'flb-arch-capabilities'),
+      'capabilities',
+    )
+    expect(textOf(capabilities)).toContain('reliability.architecture.capabilitiesMissing')
+    expect(matchingClass(capabilities, 'flb-chip')).toHaveLength(4)
+    const evidence = must(
+      nodes.find((item) => classNameOf(item) === 'flb-rel-evidence'),
+      'evidence disclosure',
+    )
+    const ref = evidence.props['ref']
+    if (typeof ref !== 'object' || ref === null || !('current' in ref))
+      throw new Error('missing evidence reference')
+    const button = must(
+      elementsOf(capabilities).find((item) => item.type === 'button'),
+      'open evidence button',
+    )
+    clickElement(button)
+    const focus = vi.fn()
+    const target = { open: false, scrollIntoView: vi.fn(), querySelector: () => ({ focus }) }
+    ref.current = target
+    clickElement(button)
+    expect(target.open).toBe(true)
+    expect(target.scrollIntoView).toHaveBeenCalledOnce()
+    expect(focus).toHaveBeenCalledOnce()
+  })
+
   it('selects commits and metrics while separating incompatible readings', () => {
     const a = 'a'.repeat(40)
     const b = 'b'.repeat(40)
@@ -1390,7 +1491,13 @@ describe('architecture metrics by commit', () => {
         { ...point, commit: c, checkerSha256: null },
       ],
     })
-    const view = renderPane({ data: makeReport({ history }) }, [0, 1, a, 'dependency-direction'])
+    const view = renderPane({ data: makeReport({ history }) }, [
+      0,
+      1,
+      a,
+      'dependency-direction',
+      'boundary',
+    ])
     const section = must(
       elementsOf(view).find((item) => classNameOf(item).includes('flb-arch-section')),
       'commit metrics',
@@ -1399,13 +1506,13 @@ describe('architecture metrics by commit', () => {
     expect(matchingClass(section, 'flb-arch-segment')).toHaveLength(0)
     expect(textOf(section)).toContain('reliability.status.fail')
     expect(textOf(section)).toContain('reliability.status.pass')
-    const [metric, commit] = children.filter((item) => item.type === 'select')
+    const [commit, metric] = children.filter((item) => item.type === 'select')
     const select = (control: ElementNode | undefined, value: string) => {
       const handler = must(control, 'picker').props['onChange']
       if (!isElementHandler(handler)) throw new Error('picker has no change handler')
       handler({ currentTarget: { value } })
     }
-    select(metric, 'crossLayerRatio')
+    select(metric, 'scope-integrity')
     select(commit, b)
     clickElement(
       must(
@@ -1413,10 +1520,18 @@ describe('architecture metrics by commit', () => {
         'chart point',
       ),
     )
-    expect(stateWrites.flat()).toEqual(expect.arrayContaining(['crossLayerRatio', b, c]))
+    expect(stateWrites.flat()).toEqual(expect.arrayContaining(['scope-integrity', b, c]))
     const ratio = renderPane({ data: makeReport({ history }) }, [0, 1, b, 'crossLayerRatio'])
-    expect(textOf(ratio)).toContain('100.00%')
-    const missing = renderPane({ data: makeReport({ history }) }, [0, 1, b, 'scope-integrity'])
+    const ratioText = textOf(ratio)
+    expect(ratioText).toContain('50.00%')
+    expect(ratioText).toContain('reliability.architecture.incomparable')
+    const missing = renderPane({ data: makeReport({ history }) }, [
+      0,
+      1,
+      b,
+      'scope-integrity',
+      'boundary',
+    ])
     expect(textOf(missing)).toContain('reliability.architecture.emptyMetric')
   })
   it('renders full commit identities and gaps in the metric trend', () => {

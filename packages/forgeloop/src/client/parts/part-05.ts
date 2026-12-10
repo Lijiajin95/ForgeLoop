@@ -683,23 +683,42 @@ export const RELIABILITY_CSS = `
 .flb-rel-stage-count{text-align:right;font-variant-numeric:tabular-nums}
 .flb-rel-note{font-size:10px;line-height:15px;color:var(--dsw-alias-label-secondary);margin-top:6px}
 .flb-rel-chart{width:100%;height:auto;display:block}
-.flb-arch-title{margin:0}
-.flb-arch-controls{display:flex;flex-wrap:wrap;gap:8px 16px;margin-bottom:8px}
-.flb-arch-controls label{display:flex;align-items:center;gap:6px;font-size:11px;min-width:0}
-.flb-arch-controls select{font:inherit;color:inherit;min-width:0;max-width:100%;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:5px;padding:4px 6px}
-.flb-arch-controls select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.flb-arch-section{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.flb-arch-title{margin:0;font-size:16px}
+.flb-arch-controls{display:flex;flex-wrap:wrap;gap:8px 16px}
+.flb-arch-controls label{display:flex;align-items:center;gap:6px;font-size:12px;min-width:0}
+.flb-arch-controls select{font:inherit;color:inherit;min-width:0;max-width:100%;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:5px;padding:6px 8px}
+.flb-arch-controls select:focus-visible,.flb-arch-observation:focus-visible,.flb-rel-evidence>summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.flb-arch-points{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.flb-arch-observation{min-width:0;display:grid;gap:4px;align-content:center;text-align:start;font:inherit;color:inherit;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:8px 10px;cursor:pointer;overflow-wrap:anywhere}
+.flb-arch-observation span{font-size:11px;color:var(--dsw-alias-label-secondary)}
+.flb-arch-observation strong{font-size:13px;font-variant-numeric:tabular-nums}
+.flb-arch-observation[data-tone=error] strong{color:var(--dsw-alias-state-error-primary)}
+.flb-arch-observation[data-tone=success] strong{color:var(--dsw-alias-state-success-primary)}
+.flb-arch-observation[aria-pressed=true]{border-color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,var(--dsw-alias-bg-base))}
+.flb-arch-observation-panel{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:12px 0 2px;border-block-start:1px solid var(--dsw-alias-border-l1)}
+.flb-arch-observation-panel h4{margin:0;font-size:14px}
+.flb-arch-description,.flb-arch-notice{margin:6px 0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
+.flb-arch-notice{padding-inline-start:8px;border-inline-start:2px solid var(--dsw-alias-state-warning-primary)}
+.flb-arch-trend{border-block-start:1px solid var(--dsw-alias-border-l1);padding-block-start:10px}
 .flb-arch-chart{max-height:235px}
 .flb-arch-segment{stroke:var(--dsw-alias-brand-primary);stroke-width:1.75}
 .flb-arch-selected{stroke:var(--dsw-alias-border-l2);stroke-dasharray:3 3}
 .flb-arch-point{fill:var(--dsw-alias-brand-primary);stroke:var(--dsw-alias-bg-layer-1);stroke-width:1.2;cursor:pointer}
 .flb-arch-point[data-selected=true]{stroke:var(--dsw-alias-label-primary);stroke-width:1.5}
-.flb-arch-snapshot{border-top:.5px solid var(--dsw-alias-border-l1);margin-top:10px;padding-top:8px}
+.flb-arch-point[data-baseline=true]{fill:var(--dsw-alias-bg-layer-1);stroke:var(--dsw-alias-brand-primary);stroke-width:2}
 .flb-arch-identity{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11px;color:var(--dsw-alias-label-secondary)}
 .flb-arch-identity code{overflow-wrap:anywhere;color:var(--dsw-alias-label-primary)}
-.flb-arch-values{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0}
-.flb-arch-values dt{font-size:11px;color:var(--dsw-alias-label-secondary)}
-.flb-arch-values dd{font-variant-numeric:tabular-nums;font-weight:600;margin:2px 0 0}
-@media(max-width:640px){.flb-arch-values{grid-template-columns:repeat(2,minmax(0,1fr))}.flb-rel-chart.flb-arch-chart text{font-size:16px}}
+.flb-arch-values{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px;margin:8px 0}
+.flb-arch-values dt{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.flb-arch-values dd{font-variant-numeric:tabular-nums;font-weight:600;font-size:15px;margin:2px 0 0}
+.flb-arch-capabilities ul{list-style:none;margin:0 0 10px;padding:0}
+.flb-arch-capabilities li{display:flex;align-items:baseline;justify-content:space-between;gap:6px;padding:6px 0;border-block-end:1px solid var(--dsw-alias-border-l1);font-size:12px}
+.flb-arch-capabilities li .flb-chip{flex:none}
+.flb-rel-evidence{display:block;min-width:0}
+.flb-rel-evidence>summary{padding:10px 0;font-size:13px;font-weight:600;cursor:pointer}
+.flb-rel-evidence[open]>*+*{margin-top:8px}
+@media(max-width:640px){.flb-arch-points{grid-template-columns:repeat(2,minmax(0,1fr))}.flb-arch-commits label{flex:1 1 100%}.flb-arch-commits select{flex:1}.flb-rel-chart.flb-arch-chart text{font-size:16px}}
 
 .flb-rel-chart text{fill:var(--dsw-alias-label-secondary);font-size:9px}
 .flb-rel-chart .flb-rel-chart-grid{stroke:var(--dsw-alias-border-l1);stroke-width:.5}
@@ -724,6 +743,10 @@ export const RELIABILITY_CSS = `
 .flb-rel-table td:first-child{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-secondary)}
 .flb-rel-table-wrap,.flb-arch-methods-wrap{overflow-x:auto}
 .flb-rel-trend-table summary{cursor:pointer;font-size:11px;color:var(--dsw-alias-brand-primary)}
+.flb-arch-comparison th,.flb-arch-comparison td{padding:6px;font-size:12px}
+.flb-arch-comparison th[scope=row]{white-space:normal;min-width:95px;color:inherit}
+.flb-arch-comparison td{font-variant-numeric:tabular-nums}
+.flb-arch-comparison td:nth-child(3){font-weight:600}
 .flb-arch-methods th,.flb-arch-methods td{white-space:normal;vertical-align:top;overflow-wrap:anywhere}
 .flb-arch-methods th[scope=row]{width:24%;font-size:inherit;color:inherit}
 .flb-arch-methods td:nth-child(2){width:14%;font-variant-numeric:tabular-nums}
