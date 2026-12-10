@@ -31,10 +31,7 @@ const fakeReact = {
 beforeAll(async () => {
   vi.stubGlobal('window', {
     __ModuleLoader__: {
-      load(options: {
-        id: string
-        factory(require: (name: string) => unknown): unknown
-      }): void {
+      load(options: { id: string; factory(require: (name: string) => unknown): unknown }): void {
         options.factory((name) => {
           if (name === 'react') return fakeReact
           throw new Error(`client part 只允许 require('react')，收到 ${name}`)

@@ -28,7 +28,8 @@ export function ReplyReferenceDock(props: {
   useInput?: ((selector: (input: Record<string, unknown>) => unknown) => unknown) | undefined
   inputActions?: InputActionsView | undefined
 }) {
-  const draft = typeof props.useInput === 'function' ? props.useInput((input) => input['draft']) : null
+  const draft =
+    typeof props.useInput === 'function' ? props.useInput((input) => input['draft']) : null
   if (typeof draft !== 'string') return null
   const target = replyTargetOfDraft(draft)
   if (target === null) return null
