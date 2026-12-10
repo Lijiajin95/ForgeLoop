@@ -36,6 +36,7 @@ import {
   MAX_VERIFICATION_EVIDENCE_FILE_BYTES,
   verificationEvidenceFiles,
 } from './verification-evidence.ts'
+import { realModelDeployConfig, realModelProjectSkeleton } from './deploy-fixture-config.ts'
 import { mintSessionCookie, readBrowserSecret } from './web-credential.ts'
 import {
   credentialsSourcePath,
@@ -185,26 +186,7 @@ function waitForToken(child: ReturnType<typeof spawn>, timeoutMs: number): Promi
  * 在真实项目里成立、在裸目录里必然失败。
  */
 function writeProjectSkeleton(projectDir: string): void {
-  writeFileSync(
-    join(projectDir, 'package.json'),
-    `${JSON.stringify({ name: 'forgeloop-real-model', private: true, workspaces: ['packages/*'] }, null, 2)}\n`,
-  )
-  mkdirSync(join(projectDir, 'packages', 'forgeloop'), { recursive: true })
-  writeFileSync(
-    join(projectDir, 'packages', 'forgeloop', 'package.json'),
-    `${JSON.stringify(
-      {
-        name: 'forgeloop-dsh',
-        version: '1.0.0',
-        scripts: {
-          check:
-            "node -e \"const fs=require('node:fs');const p=require('node:path').resolve(process.cwd(),'../..','docs/real-model-e2e.md');const t=fs.readFileSync(p,'utf8');if(!t.includes('real model e2e ok')){console.log('missing');process.exit(1)}console.log('real-model-e2e-ok')\"",
-        },
-      },
-      null,
-      2,
-    )}\n`,
-  )
+  realModelProjectSkeleton(projectDir)
 }
 
 function initProject(projectDir: string): void {
@@ -709,12 +691,6 @@ function prepareDeployment(
   recordsRoot: string,
   home: string,
 ): DeploymentFixture {
-  // 候选构建要求项目内有插件包清单；这是隔离夹具的基线内容，不属于需求改动。
-  mkdirSync(join(projectDir, 'packages', 'forgeloop'), { recursive: true })
-  writeFileSync(
-    join(projectDir, 'packages', 'forgeloop', 'package.json'),
-    `${JSON.stringify({ name: 'forgeloop-dsh', version: '1.0.0' }, null, 2)}\n`,
-  )
   const scripts = join(projectDir, 'scripts')
   mkdirSync(scripts, { recursive: true })
   writeFileSync(
@@ -895,35 +871,12 @@ function configFor(projectDir: string, recordsRoot: string, deploy?: DeploymentF
           ),
         }),
     ...(deploy
-      ? {
-          candidateBuildCommand: ['node', '-e', 'process.exit(0)'],
-          candidatePackageCommand: ['node', 'scripts/package.mjs'],
-          candidateArtifactPath: 'dist/artifact.json',
-          deployments: {
-            enabled: true,
-            alerts: { webhook: 'http://127.0.0.1:9/unreachable', timeoutSeconds: 5 },
-            tools: [
-              {
-                id: 'real-model-tool',
-                kind: 'python',
-                path: deploy.toolPath,
-                capabilities: ['preflight', 'apply', 'status', 'rollback', 'data-rollback'],
-                timeoutSeconds: 60,
-              },
-            ],
-            targets: [
-              {
-                id: 'real-model-target',
-                toolId: 'real-model-tool',
-                requirementId: '',
-                approval: 'auto',
-                autoDeliver: true,
-                params: { target: deploy.targetDir },
-                rollback: { keep: DEPLOY_KEEP },
-              },
-            ],
-          },
-        }
+      ? realModelDeployConfig({
+          toolPath: deploy.toolPath,
+          targetDir: deploy.targetDir,
+          rollbackKeep: DEPLOY_KEEP,
+          toolKind: 'python',
+        })
       : {}),
   }
 }

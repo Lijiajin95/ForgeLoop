@@ -40,6 +40,7 @@ const PYTHON =
       : 'python3'
 
 import { attachCoordinatorTenant, type TenantHostPaths } from './real-self-tenant.ts'
+import { realOpsRuntimeConfig } from './deploy-fixture-config.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import { seedCredentialsInto } from '../../packages/forgeloop/lib/runtime/credentials-seed.js'
 import { runCommand } from './support/run-command.ts'
@@ -609,100 +610,19 @@ function writeConfig(layout: Layout): void {
   writeFileSync(
     configPath,
     `${JSON.stringify(
-      {
-        project: PROJECT,
+      realOpsRuntimeConfig({
         projectPath: project,
-        activeRoots: [
-          'src/',
-          'scripts/',
-          'docs/',
-          'evidence/',
-          'server.mjs',
-          'README.md',
-          'package.json',
-        ],
         recordsRoot,
-        pollSeconds: 2,
-        owner: 'real-ops-e2e',
-        autoAdvance: true,
-        ops: {
-          enabled: true,
-          intervalSeconds: 30,
-          resources: [{ id: 'svc', kind: 'app', label: 'M1 受控服务' }],
-          artifacts: [
-            {
-              id: 'svc',
-              label: 'M1 受控服务',
-              logs: [{ id: 'svc-log', path: serverLog }],
-            },
-          ],
-          checks: [
-            {
-              id: 'svc-health',
-              resourceId: 'svc',
-              command: ['node', checkScript],
-              timeoutSeconds: 15,
-              severity: 'major',
-            },
-          ],
-          actions: [
-            {
-              id: 'restart-svc',
-              resourceId: 'svc',
-              command: ['node', restartScript],
-              params: [],
-              timeoutSeconds: 20,
-              auto: true,
-              verifyCheckId: 'svc-health',
-            },
-          ],
-        },
-        autonomy: {
-          enabled: true,
-          allowAnySource: true,
-          allowCodeCommit: true,
-          requireOwner: false,
-          // 提交检查必须是真正验证候选的命令；失败时不得提交（config 只读 autonomy.commitCheckCommand）。
-          commitCheckCommand: ['node', 'scripts/check.mjs'],
-        },
-        formalTestTimeoutSeconds: 900,
-        candidateBuildCommand: ['node', '-e', 'process.exit(0)'],
-        candidatePackageCommand: ['node', 'scripts/package.mjs'],
-        candidateArtifactPath: 'dist/artifact.json',
-        failureRoundsPerGrant: 3,
-        maxVerificationAttempts: 3,
-        maxTaskAttempts: 3,
-        agent: {
-          provider: AGENT_PROVIDER,
-          model: AGENT_MODEL,
-          timeoutSeconds: 2400,
-          maxTurnSeconds: 2400,
-        },
-        deployments: {
-          enabled: true,
-          verifyTimeoutSeconds: INTERRUPT ? 35 : 120,
-          alerts: { webhook: 'http://127.0.0.1:9/unreachable', timeoutSeconds: 5 },
-          tools: [
-            {
-              id: 'ops-install',
-              kind: 'python',
-              path: installScript,
-              capabilities: ['preflight', 'apply', 'status', 'rollback', 'data-rollback'],
-              timeoutSeconds: 120,
-            },
-          ],
-          targets: [
-            {
-              id: 'ops-target',
-              toolId: 'ops-install',
-              requirementId: '',
-              autoDeliver: true,
-              approval: 'auto',
-              params: { target: targetDir },
-            },
-          ],
-        },
-      },
+        serverLog,
+        targetDir,
+        installScript,
+        checkScript,
+        restartScript,
+        agentProvider: AGENT_PROVIDER,
+        agentModel: AGENT_MODEL,
+        toolKind: 'python',
+        interrupt: INTERRUPT,
+      }),
       null,
       2,
     )}\n`,
