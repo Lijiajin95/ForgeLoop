@@ -67,7 +67,7 @@ function dshCommand(args: string[]): [string, string[]] {
 const PROJECT = 'forgeloop-real-model'
 /** 自动作答要给出可判定的口径，否则模型会不断追问并反复追加需求版本。 */
 const CLARIFICATION_ANSWER =
-  '以仓库内 docs/real-model-e2e.md 的验收清单与当前实现行为为准；本需求只修改该文档并补充测试脚本，不新增业务能力。异常分支按该文档列出的清单逐条验证，结果以命令退出码和文档中的标记行为判断。不需要额外确认。'
+  '以本需求正文列出的异常分支清单与仓库当前实现行为为准；本需求只新增文档 docs/real-model-e2e.md 并补充校验脚本，不新增业务能力，因此分析阶段不必引用该文档（它在本需求交付后才存在）。判据为命令退出码与正文要求的标记行为。不需要额外确认。'
 /** 用既有 git 目录当受控项目（真实仓库副本）；用于以自身缺陷为需求的自举闭环。 */
 const PROJECT_DIR = process.env['FORGELOOP_REAL_MODEL_PROJECT_DIR']?.trim() ?? ''
 /** 受控提交门禁命令（JSON 数组）；缺省沿用夹具的 docs 标记检查。 */
