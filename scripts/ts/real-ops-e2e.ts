@@ -39,6 +39,7 @@ const PYTHON =
       ? CONFIGURED_PYTHON
       : 'python3'
 
+import { attachCoordinatorTenant, type TenantHostPaths } from './real-self-tenant.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import { seedCredentialsInto } from '../../packages/forgeloop/lib/runtime/credentials-seed.js'
 import { runCommand } from './support/run-command.ts'
@@ -205,6 +206,19 @@ function makeLayout(root: string): Layout {
     restartScript: join(opsDir, 'restart.mjs'),
     configPath: join(root, 'config.json'),
     dbPath: join(recordsRoot, 'projects', PROJECT, 'records.sqlite'),
+  }
+}
+
+function hostLogPath(layout: Layout): string {
+  return join(layout.root, 'host.log')
+}
+
+function tenantPathsOf(layout: Layout): TenantHostPaths {
+  return {
+    project: layout.project,
+    dbPath: layout.dbPath,
+    coordinatorLog: hostLogPath(layout),
+    coordinatorHome: layout.dshHome,
   }
 }
 
@@ -765,7 +779,6 @@ interface HostHandle {
 }
 
 async function startHost(layout: Layout, env: NodeJS.ProcessEnv): Promise<HostHandle> {
-  const { root } = layout
   const port = await freePort()
   const [command, args] = dshCommand([
     '--profile',
@@ -775,7 +788,7 @@ async function startHost(layout: Layout, env: NodeJS.ProcessEnv): Promise<HostHa
     String(port),
     '--no-open',
   ])
-  const hostLog = openSync(join(root, 'host.log'), 'w')
+  const hostLog = openSync(hostLogPath(layout), 'w')
   const hostLaunch = launch(command, args)
   const host = spawn(hostLaunch.file, hostLaunch.args, {
     cwd: ROOT,
@@ -794,19 +807,6 @@ function readPid(path: string): number {
   } catch {
     return 0
   }
-}
-
-async function waitForDatabase(layout: Layout, started: number): Promise<void> {
-  while (Date.now() - started < 60_000) {
-    if (existsSync(layout.dbPath)) return
-    await sleep(500)
-  }
-  if (existsSync(layout.dbPath)) return
-  const hostLogPath = join(layout.root, 'host.log')
-  const logTail = existsSync(hostLogPath)
-    ? readFileSync(hostLogPath, 'utf8').slice(-1500)
-    : '(无宿主日志)'
-  throw new Error(`记录库未出现：${layout.dbPath}\n宿主日志：${logTail}`)
 }
 
 interface FoundEvent {
@@ -956,7 +956,8 @@ interface ObservationOptions extends HostContext {
 
 async function observeOutcome(options: ObservationOptions): Promise<Observation> {
   try {
-    await waitForDatabase(options.layout, options.started)
+    await attachCoordinatorTenant(options.host, tenantPathsOf(options.layout))
+    log('工作区租户已建立，记录库就绪')
     await sleep(3_000)
     killPid(options.beforePid)
     log(`已注入故障（SIGKILL pid=${options.beforePid}，${options.injectedAt}）`)
