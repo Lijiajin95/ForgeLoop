@@ -12,7 +12,7 @@
 import {
   acceptanceVerdict,
   archiveRunEvidence,
-} from '../../packages/forgeloop/src/records/evidence-archive.ts'
+} from '../../packages/forgeloop/lib/records/evidence-archive.js'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import {
   existsSync,
@@ -40,7 +40,7 @@ const PYTHON =
       : 'python3'
 
 import { requireVerificationContainer } from './verification-container.ts'
-import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
+import { seedCredentialsInto } from '../../packages/forgeloop/lib/runtime/credentials-seed.js'
 import { parseJsonRecord, recordOf, requireValue, stringFieldOf } from './support/runtime.ts'
 
 requireVerificationContainer()
