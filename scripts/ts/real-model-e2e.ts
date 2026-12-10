@@ -86,7 +86,7 @@ const TIMEOUT_MS = Number(process.env['FORGELOOP_REAL_MODEL_TIMEOUT_MS'] ?? 1_80
 const BLOCKED_GRACE_MS = Number(process.env['FORGELOOP_REAL_MODEL_BLOCKED_GRACE_MS'] ?? 240_000)
 /** 需求阶段允许分析失败后被协调器自动重排的观察窗口。 */
 const STAGE_RETRY_GRACE_MS = 420_000
-const REVIEW_WAIT_MS = 300_000
+const REVIEW_WAIT_MS = Number(process.env['FORGELOOP_REAL_MODEL_REVIEW_WAIT_MS'] ?? 300_000)
 const EXPECTED_ANALYSIS_PROMPT = 'analysis-v10'
 /** 单回合上限：真实模型规划/实现可能超过 10 分钟，默认放宽到 30 分钟。 */
 const TURN_TIMEOUT_SECONDS = Number(
