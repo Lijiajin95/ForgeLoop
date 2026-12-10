@@ -56,15 +56,16 @@ describe('client entry registration', () => {
   it('registers the requirements tail and board view without conversation events', () => {
     const { registrations, effects } = host()
     expect(effects).toEqual(['forgeloop: dictionaries'])
-    expect(registrations).toHaveLength(2)
+    expect(registrations).toHaveLength(3)
     expect(registrations[0]).toMatchObject({ id: 'forgeloop-requirements', order: 80 })
     expect(registrations[1]).toMatchObject({ id: 'forgeloop', order: 20 })
     expect(viewRegistrationOf(requireValue(registrations[1])).label()).toBe('view.label')
+    expect(registrations[2]).toMatchObject({ id: 'forgeloop-reply-target', order: 90 })
   })
 
   it('skips flow nodes when the event registry is absent or unusable', () => {
-    expect(host({ events: {} }).registrations).toHaveLength(2)
-    expect(host({ events: { register: undefined } }).registrations).toHaveLength(2)
+    expect(host({ events: {} }).registrations).toHaveLength(3)
+    expect(host({ events: { register: undefined } }).registrations).toHaveLength(3)
   })
 
   it('registers every flow node when the host exposes an event registry', () => {
@@ -72,7 +73,7 @@ describe('client entry registration', () => {
       events: { register: () => () => undefined },
       register: () => () => undefined,
     })
-    expect(registrations).toHaveLength(9)
+    expect(registrations).toHaveLength(10)
     expect(
       effects.filter(
         (label) => label.startsWith('forgeloop: ') && label !== 'forgeloop: dictionaries',

@@ -1143,6 +1143,7 @@ interface SessionStateView {
 
 interface InputActionsView {
   insertText?(text: string, options: { start: number; end: number; draftRev: number }): boolean
+  setDraft?(text: string): void
 }
 
 interface ActivityItemView {
