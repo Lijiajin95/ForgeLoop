@@ -206,6 +206,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      issues: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       DEEPSEEK_API_KEY: ${{ secrets.FORGELOOP_TEST_DEEPSEEK_API_KEY }}
