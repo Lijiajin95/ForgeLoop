@@ -1588,6 +1588,55 @@
         "line": 155,
         "mutator": "BlockStatement",
         "reason": "该 catch 只有在 buildAcceptanceBinding 抛错时才可达，而唯一会抛错的缺失产物情形已由 128 行 catch 提前返回 []，因此 155 行 catch 不可达。"
+      },
+      {
+        "file": "packages/forgeloop/src/domain/task-plan.ts",
+        "line": 277,
+        "mutator": "BooleanLiteral",
+        "reason": "parseTaskPlanDraft 之后 validateTaskPlan 会以 allowEmpty=false 再校验 technical_solution.approach（task-plan.ts:168），这里放宽为 true 观察不到。",
+        "snippet": "approach: toStringList(data['approach'], 'technical_solution.approach', false),"
+      },
+      {
+        "file": "packages/forgeloop/src/domain/task-plan.ts",
+        "line": 348,
+        "mutator": "MethodExpression",
+        "reason": "该表达式只做 map/trim；过滤或映射的差异只影响空串，而 testCommand 经 toStringList 保证非空，sameArgv 先比较长度，空串只会让长度不等，命中判定不变。",
+        "snippet": "const fullSuite = (context.fullSuiteCommand ?? [])"
+      },
+      {
+        "file": "packages/forgeloop/src/domain/task-plan.ts",
+        "line": 350,
+        "mutator": "ConditionalExpression",
+        "reason": "谓词恒真只保留空串；command 元素非空且 sameArgv 先比较长度，空串不改变命中结果。",
+        "snippet": ".filter((part) => part.length > 0)"
+      },
+      {
+        "file": "packages/forgeloop/src/domain/task-plan.ts",
+        "line": 350,
+        "mutator": "EqualityOperator",
+        "reason": "part.length >= 0 恒真，仅多保留空串；command 元素非空且先比较长度，行为不变。",
+        "snippet": ".filter((part) => part.length > 0)"
+      },
+      {
+        "file": "packages/forgeloop/src/domain/task-plan.ts",
+        "line": 351,
+        "mutator": "ConditionalExpression",
+        "reason": "fullSuite 为空时循环体内的 sameArgv 对非空 command 必为 false，强制进入循环没有可观察差异。",
+        "snippet": "if (fullSuite.length > 0) {"
+      },
+      {
+        "file": "packages/forgeloop/src/domain/task-plan.ts",
+        "line": 351,
+        "mutator": "EqualityOperator",
+        "reason": "数组长度恒 >= 0，与 > 0 只在空数组时有差异，而空数组走循环体同样不命中。",
+        "snippet": "if (fullSuite.length > 0) {"
+      },
+      {
+        "file": "packages/forgeloop/src/domain/task-plan.ts",
+        "line": 353,
+        "mutator": "MethodExpression",
+        "reason": "testCommand 已经过 toStringList 逐项 trim，这里再 trim 是幂等操作。",
+        "snippet": "const command = task.testCommand.map((part) => part.trim())"
       }
     ],
     "note": "全量 92 源文件变异仍低于 80（2026-11 实测 56.28%）；本清单只声明今晚的受控范围，不改 stryker break，不排除业务源码。"
