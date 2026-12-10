@@ -32,7 +32,10 @@ import { ForgeLoopRuntime } from '../../packages/forgeloop/lib/runtime/service.j
 import { resolveConfig } from '../../packages/forgeloop/lib/config.js'
 
 import { requireVerificationContainer } from './verification-container.ts'
-import { verificationEvidenceFiles } from './verification-evidence.ts'
+import {
+  MAX_VERIFICATION_EVIDENCE_FILE_BYTES,
+  verificationEvidenceFiles,
+} from './verification-evidence.ts'
 import { mintSessionCookie, readBrowserSecret } from './web-credential.ts'
 import {
   credentialsSourcePath,
@@ -1355,10 +1358,17 @@ function exportVerificationEvidence(recordsRoot: string): void {
   const source = join(recordsRoot, 'projects', PROJECT, 'verifications')
   const target = join(ROOT, 'reports', 'real-model-verifications')
   try {
-    for (const relative of verificationEvidenceFiles(source)) {
+    const evidence = verificationEvidenceFiles(source)
+    for (const relative of evidence.files) {
       const destination = join(target, relative)
       mkdirSync(dirname(destination), { recursive: true })
       copyFileSync(join(source, relative), destination)
+    }
+    if (evidence.skippedLarge.length > 0) {
+      const limitMb = MAX_VERIFICATION_EVIDENCE_FILE_BYTES / (1024 * 1024)
+      process.stderr.write(
+        `[real-model-e2e] 验证证据超过单文件 ${limitMb} MB 上限已跳过：${evidence.skippedLarge.join('、')}\n`,
+      )
     }
   } catch (error) {
     process.stderr.write(
