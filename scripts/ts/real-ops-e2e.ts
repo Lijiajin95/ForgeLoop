@@ -41,6 +41,7 @@ const PYTHON =
 
 import { requireVerificationContainer } from './verification-container.ts'
 import { seedCredentialsInto } from '../../packages/forgeloop/lib/runtime/credentials-seed.js'
+import { runCommand } from './support/run-command.ts'
 import { parseJsonRecord, recordOf, requireValue, stringFieldOf } from './support/runtime.ts'
 
 requireVerificationContainer()
@@ -90,13 +91,9 @@ function run(
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
 ): void {
-  const launched = launch(file, args)
-  execFileSync(launched.file, launched.args, {
+  runCommand(file, args, {
     cwd: options.cwd ?? ROOT,
     env: options.env ?? process.env,
-    stdio: 'ignore',
-    timeout: 300_000,
-    ...launched.spawnOptions,
   })
 }
 
