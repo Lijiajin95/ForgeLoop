@@ -190,7 +190,7 @@ function handleRead(
   body: BoardBody | null,
   endpoint: unknown,
   context: BoardContext,
-): Response | null {
+): Response | Promise<Response> | null {
   if (endpoint === 'attention') return handleAttention(body, context)
 
   if (endpoint === 'detail') return handleDetail(body, context)
@@ -351,12 +351,12 @@ async function handleDeploymentRollback(
   )
 }
 
-function handleReliability(body: BoardBody | null, context: BoardContext): Response {
+async function handleReliability(body: BoardBody | null, context: BoardContext): Promise<Response> {
   const window = parseReliabilityWindow(body?.['window'])
   if (!window) {
     return boardResponse(boardFailure('bad_request', '可靠性窗口只能是 7d、30d、90d 或 all'), 400)
   }
-  return boardResponse({ ok: true, value: context.runtime.reliability(window) })
+  return boardResponse({ ok: true, value: await context.runtime.reliability(window) })
 }
 
 function hasLibraryStatus(status: string, selected: string): boolean {

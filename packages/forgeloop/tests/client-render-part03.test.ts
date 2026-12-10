@@ -935,11 +935,22 @@ describe('part-03 chips, stamp and time', () => {
 })
 
 describe('part-03 reader', () => {
+  it.each([null, {}, { snapshot: { availability: 'missing' } }, { snapshot: null, history: {} }])(
+    'rejects a successful envelope with incomplete metrics data',
+    async (value) => {
+      installFetch(() => jsonResponse(value))
+      await expect(createReader(t, 'session-1').reliability({})).rejects.toThrow(
+        'error.request：reliability',
+      )
+    },
+  )
+
   it('guards every endpoint and returns the envelope value', async () => {
     const bodies: Record<string, unknown>[] = []
+    const metrics = { snapshot: { availability: 'missing' }, history: { architecture: [] } }
     installFetch((body) => {
       bodies.push(body)
-      return jsonResponse({ marked: true })
+      return jsonResponse(body['endpoint'] === 'reliability' ? metrics : { marked: true })
     })
     const reader = createReader(t, 'session-1')
     const expected = { marked: true }
@@ -953,7 +964,7 @@ describe('part-03 reader', () => {
     await expect(reader.attention({})).resolves.toEqual(expected)
     await expect(reader.ops({})).resolves.toEqual(expected)
     await expect(reader.opsDetail({})).resolves.toEqual(expected)
-    await expect(reader.reliability({})).resolves.toEqual(expected)
+    await expect(reader.reliability({})).resolves.toEqual(metrics)
     await expect(reader.product({})).resolves.toEqual(expected)
     await expect(reader.library({})).resolves.toEqual(expected)
     await expect(reader.libraryEntry({})).resolves.toEqual(expected)

@@ -1493,7 +1493,7 @@ export function createReader(t: Translator, sessionId: string | undefined): Read
   function isReliabilityReportView(
     value: unknown,
   ): value is ReliabilityContract.ReliabilityReportView {
-    return isRecord(value)
+    return isRecord(value) && isRecord(value['snapshot']) && isRecord(value['history'])
   }
   function isProductDataView(value: unknown): value is ProductDataView {
     return isRecord(value)

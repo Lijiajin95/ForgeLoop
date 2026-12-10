@@ -1158,9 +1158,17 @@ describe('ops feed', () => {
     }))
 })
 
+function metricsReport(revision?: string) {
+  return {
+    ...(revision === undefined ? {} : { revision }),
+    snapshot: { availability: 'missing' },
+    history: { architecture: [] },
+  }
+}
+
 describe('reliability feed', () => {
   it('loads the reliability report and keeps the data for the same revision', async () => {
-    const report = { revision: 'rev-1', snapshot: { availability: 'ok' } }
+    const report = metricsReport('rev-1')
     const calls = stubFetch({ board: () => makeBoard(), reliability: () => report })
     render(baseSeed({ view: 'reliability', auto: false }))
     runEffects()
@@ -1179,14 +1187,15 @@ describe('reliability feed', () => {
     expect(calls.filter((call) => call.endpoint === 'reliability').length).toBe(2)
   })
 
-  it('reloads when the report has no revision and reports failures', async () => {
-    stubFetch({ board: () => makeBoard(), reliability: () => ({}) })
+  it('accepts a complete report without a revision and preserves it on failure', async () => {
+    const report = metricsReport()
+    stubFetch({ board: () => makeBoard(), reliability: () => report })
     render(baseSeed({ view: 'reliability', auto: false }))
     runEffects()
     await flushMicrotasks()
-    expect(recordOf(stateOf('reliability'))['data']).toEqual({})
+    expect(recordOf(stateOf('reliability'))['data']).toEqual(report)
 
-    const previous = { revision: 'old', snapshot: null }
+    const previous = metricsReport('old')
     stubFetch({
       board: () => makeBoard(),
       reliability: () => Promise.reject(new Error('度量失败')),
@@ -1208,6 +1217,18 @@ describe('reliability feed', () => {
     })
   })
 
+  it('ends loading when a successful response contains an empty metrics report', async () => {
+    stubFetch({ board: () => makeBoard(), reliability: () => ({}) })
+    render(baseSeed({ view: 'reliability', auto: false }))
+    runEffects()
+    await flushMicrotasks()
+    expect(stateOf('reliability')).toMatchObject({
+      phase: 'error',
+      data: null,
+      error: 'error.request：reliability',
+    })
+  })
+
   it('skips the reliability read on other pages', () => {
     const calls = stubFetch({ board: () => makeBoard() })
     render(baseSeed({ view: 'hierarchy' }))
@@ -1217,7 +1238,7 @@ describe('reliability feed', () => {
 
   it('polls the reliability report while auto refresh is on', async () => {
     vi.useFakeTimers()
-    const calls = stubFetch({ board: () => makeBoard(), reliability: () => ({ revision: 'a' }) })
+    const calls = stubFetch({ board: () => makeBoard(), reliability: () => metricsReport('a') })
     render(baseSeed({ view: 'reliability', auto: true }))
     runEffects()
     await vi.advanceTimersByTimeAsync(10_000)
@@ -1510,7 +1531,7 @@ describe('refresh and cleanup edge cases', () => {
     render(baseSeed({ view: 'reliability', auto: false }))
     runEffects()
     clearEffectCleanups()
-    resolved.resolve({ revision: 'r1' })
+    resolved.resolve(metricsReport('r1'))
     await flushMicrotasks()
     expect(stateOf('reliability')).toEqual({
       phase: 'idle',

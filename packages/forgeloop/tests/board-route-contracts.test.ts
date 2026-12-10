@@ -28,6 +28,7 @@ interface SetupOptions {
   readonly repo?: Record<string, unknown>
   readonly deployment?: Record<string, unknown>
   readonly aborted?: boolean
+  readonly reliabilityError?: string
 }
 
 interface Route {
@@ -151,10 +152,16 @@ function setup(options: SetupOptions = {}) {
       record('statusBoard', { limit, query })
       return { requirements: [], limit, query }
     },
-    reliability: (window: string) => {
-      record('reliability', window)
-      return { window: { key: window } }
-    },
+    reliability: (window: string) =>
+      asyncResult(() => {
+        record('reliability', window)
+        if (options.reliabilityError !== undefined) throw new Error(options.reliabilityError)
+        return {
+          window: { key: window },
+          snapshot: { availability: 'missing' },
+          history: { architecture: [{ commit: 'a'.repeat(40) }] },
+        }
+      }),
     repo: options.repo ?? {},
     deploymentService: {
       rollouts: (limit: number) => {
@@ -411,13 +418,24 @@ describe('read endpoints', () => {
     )
   })
 
+  it('reports a rejected reliability read through the HTTP error envelope', async () => {
+    const { fetch } = setup({ reliabilityError: 'snapshot read failed' })
+    expect(await post(fetch, { endpoint: 'reliability' })).toEqual(
+      failure(500, 'internal', '看板读取失败：snapshot read failed'),
+    )
+  })
+
   it('validates the reliability window and defaults to all', async () => {
     const { fetch, last } = setup()
     expect((await post(fetch, { endpoint: 'reliability' })).status).toBe(200)
     expect(last()?.input).toBe('all')
     for (const window of ['7d', '30d', '90d', 'all']) {
       expect(await post(fetch, { endpoint: 'reliability', window })).toEqual(
-        ok({ window: { key: window } }),
+        ok({
+          window: { key: window },
+          snapshot: { availability: 'missing' },
+          history: { architecture: [{ commit: 'a'.repeat(40) }] },
+        }),
       )
       expect(last()?.input).toBe(window)
     }
