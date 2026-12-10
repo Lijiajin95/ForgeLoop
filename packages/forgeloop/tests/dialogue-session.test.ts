@@ -101,6 +101,39 @@ function makeIntake(root: string, prompt: string = analysisText) {
   return { runtime, intake }
 }
 
+function makeSequencedIntake(root: string, prompts: readonly string[]) {
+  let call = 0
+  let clock = new Date('2026-12-04T10:00:00.000Z')
+  const runner: AgentLike = {
+    run(request: AgentRunRequest): Promise<AgentRunResult> {
+      const prompt = prompts[Math.min(call, prompts.length - 1)] ?? analysisText
+      call += 1
+      return asyncResult(() => ({
+        status: 'completed',
+        text: withPromptRequirementSource(request.prompt, prompt),
+        sessionId: 'session-requirement-agent',
+        reason: '',
+        transcriptPath: request.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+      }))
+    },
+  }
+  const runtime = new ForgeLoopRuntime({
+    ctx: {},
+    config: configFor(root),
+    runner,
+    now: () => clock,
+  })
+  return {
+    runtime,
+    intake: new SessionIntake({ runtime, config: runtime.config }),
+    advance(ms: number) {
+      clock = new Date(clock.getTime() + ms)
+    },
+  }
+}
+
 async function say(input: {
   intake: SessionIntake
   session: FakeSession
@@ -527,5 +560,125 @@ describe('dialogue receipts and stage evidence', () => {
 
     expect(session.events.map((event) => event.type)).toEqual(['plugin:forgeloop/error'])
     expect(String(session.events[0]?.data['message'])).toContain('设计文档受理异常')
+  })
+})
+
+describe('dialogue object binding', () => {
+  it('attaches a follow-up query to the unanswered object, not the object whose status changed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-dialogue-'))
+    roots.push(root)
+    const clarification = structuredSpecOf({
+      goal: '订单保留期',
+      scenarios: ['历史订单查询'],
+      acceptance_criteria: ['保留期满后不可见'],
+      clarifications: ['历史订单保留多长时间？'],
+    })
+    const settled = structuredSpecOf({
+      goal: '导出页筛选',
+      scenarios: ['按状态筛选导出'],
+      acceptance_criteria: ['只导出匹配项'],
+      clarifications: [],
+    })
+    const { runtime, intake, advance } = makeSequencedIntake(root, [clarification, settled])
+    const session = new FakeSession()
+
+    await say({ intake, session, text: '给订单页加保留期提示', turn: 1 })
+    advance(60_000)
+    await say({ intake, session, text: '给导出页加筛选', turn: 2 })
+    const requirements = runtime.sessionSummary(session.id).requirements
+    const awaiting = requirements.find((item) => item.status === 'awaiting_clarification')
+    const progressed = requirements.find((item) => item.reqId !== awaiting?.reqId)
+    expect(awaiting).toBeDefined()
+    expect(progressed).toBeDefined()
+    runtime.repo.setStatus(progressed?.reqId ?? '', 'executing')
+
+    await say({ intake, session, text: '现在做到哪一步了？', turn: 3 })
+
+    const receipt = session.events
+      .filter((event) => event.type === 'plugin:forgeloop/dialogue')
+      .at(-1)
+    expect(receipt?.data['evidence']).toMatchObject({
+      reqId: awaiting?.reqId,
+      stage: 'development',
+    })
+    expect(String(receipt?.data['answer'])).toContain('给订单页加保留期提示')
+    expect(String(receipt?.data['answer'])).not.toContain('给导出页加筛选')
+    runtime.close()
+  })
+
+  it('binds an unnumbered follow-up to the requirement latest in the dialogue, not the first listed', async () => {
+    const first = {
+      reqId: 'req-20261204090000-aaaaaa',
+      title: '看板状态过滤',
+      status: 'specified',
+      version: 1,
+      updatedAt: '2026-12-04T09:00:00.000Z',
+      goal: '看板支持按状态过滤',
+    }
+    const second = {
+      reqId: 'req-20261204100000-bbbbbb',
+      title: '导出保留期提示',
+      status: 'executing',
+      version: 2,
+      updatedAt: '2026-12-04T10:00:00.000Z',
+      goal: '导出页保留期提示',
+    }
+    const intake = new SessionIntake({
+      runtime: runtimeStub({
+        pendingClarifications: () => [],
+        sessionSummary: () => ({ requirements: [first, second] }),
+      }),
+      config: configStub({ owner: 'owner' }),
+    })
+    const session = new FakeSession()
+
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('m-second', '现在做到哪一步了')], turn: 1 },
+      enterNext(),
+    )
+
+    const receipt = session.events[0]?.data ?? {}
+    expect(recordOf(receipt['evidence'], '查询依据')).toMatchObject({
+      reqId: second.reqId,
+      stage: 'development',
+    })
+    expect(String(receipt['answer'])).toContain(second.title)
+    expect(String(receipt['answer'])).not.toContain(first.title)
+  })
+
+  it('asks for the requirement id instead of picking one when two are equally recent', async () => {
+    const first = {
+      reqId: 'req-20261204100000-aaaaaa',
+      title: '看板状态过滤',
+      status: 'specified',
+      version: 1,
+      updatedAt: '2026-12-04T10:00:00.000Z',
+      goal: '看板支持按状态过滤',
+    }
+    const second = {
+      reqId: 'req-20261204100000-bbbbbb',
+      title: '导出保留期提示',
+      status: 'executing',
+      version: 1,
+      updatedAt: '2026-12-04T10:00:00.000Z',
+      goal: '导出页保留期提示',
+    }
+    const intake = new SessionIntake({
+      runtime: runtimeStub({
+        pendingClarifications: () => [],
+        sessionSummary: () => ({ requirements: [first, second] }),
+      }),
+      config: configStub({ owner: 'owner' }),
+    })
+    const session = new FakeSession()
+
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('m-tie', '现在做到哪一步了')], turn: 1 },
+      enterNext(),
+    )
+
+    const receipt = session.events[0]?.data ?? {}
+    expect(String(receipt['answer'])).toContain('指明需求编号')
+    expect(receipt['evidence']).toBeUndefined()
   })
 })
