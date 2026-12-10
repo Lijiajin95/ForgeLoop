@@ -10,6 +10,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { waitPrimitiveIssues } from '../../packages/forgeloop/src/domain/wait-primitives.ts'
 import { requireValue } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -666,6 +667,80 @@ function checkSessionSurface(contract: unknown): void {
   if (events.length === 0) fail('session/events.ts 没有发现会话事件')
   assertClientRegisters(events, client)
   assertEventsDeclared(events, sessionEvents(client))
+  checkSubagentSurface(contract)
+}
+
+function checkSubagentSurface(contract: unknown): void {
+  const surface = field(contract, 'subagent_surface')
+  if (!isObject(surface)) {
+    fail('subagent_surface 缺失')
+    return
+  }
+  const runner = readFileSync(join(ROOT, 'packages/forgeloop/src/runtime/agent-runner.ts'), 'utf8')
+  const parent = readFileSync(
+    join(ROOT, 'packages/forgeloop/src/runtime/parent-session.ts'),
+    'utf8',
+  )
+  const agents = readFileSync(join(ROOT, 'packages/forgeloop/src/domain/agents.ts'), 'utf8')
+  const db = readFileSync(join(ROOT, 'packages/forgeloop/src/records/db.ts'), 'utf8')
+  const provider = surface['provider']
+  if (typeof provider !== 'string' || !runner.includes(`'${provider}'`)) {
+    fail(`subagent_surface.provider 未出现在 agent-runner.ts：${String(provider)}`)
+  }
+  const delivery = surface['delivery']
+  if (typeof delivery !== 'string' || !runner.includes(`delivery: '${delivery}'`)) {
+    fail(`subagent_surface.delivery 未出现在 agent-runner.ts：${String(delivery)}`)
+  }
+  const parentPrefix = surface['auto_parent_prefix']
+  if (
+    typeof parentPrefix !== 'string' ||
+    !parent.includes(`session-fl-parent-`) ||
+    !parent.includes(parentPrefix)
+  ) {
+    fail('subagent_surface.auto_parent_prefix 与 parent-session.ts 不一致')
+  }
+  checkSubagentSourcePrefixes(surface, parent)
+  checkSubagentPresets(surface, agents)
+  checkSubagentTables(surface, db)
+}
+
+function checkSubagentSourcePrefixes(surface: JsonObject, parent: string): void {
+  const prefixes = surface['source_prefixes']
+  if (!isArray(prefixes)) {
+    fail('subagent_surface.source_prefixes 缺失')
+    return
+  }
+  for (const prefix of prefixes) {
+    if (typeof prefix !== 'string' || !parent.includes(prefix.replace(/-$/, ''))) {
+      fail(`subagent_surface.source_prefixes 与 parent-session.ts 不一致：${String(prefix)}`)
+    }
+  }
+}
+
+function checkSubagentPresets(surface: JsonObject, agents: string): void {
+  const presets = surface['presets']
+  if (!isObject(presets)) {
+    fail('subagent_surface.presets 缺失')
+    return
+  }
+  for (const [role, preset] of Object.entries(presets)) {
+    if (typeof preset !== 'string' || !agents.includes(`'${preset}'`)) {
+      fail(`subagent_surface.presets.${role} 未出现在 domain/agents.ts：${String(preset)}`)
+    }
+  }
+}
+
+function checkSubagentTables(surface: JsonObject, db: string): void {
+  const tables = surface['tables']
+  if (!isArray(tables)) {
+    fail('subagent_surface.tables 缺失')
+    return
+  }
+  for (const table of tables) {
+    if (typeof table !== 'string' || !db.includes(`CREATE TABLE IF NOT EXISTS ${table}`)) {
+      fail(`subagent_surface.tables 未出现在 db.ts：${String(table)}`)
+    }
+  }
 }
 
 /**
@@ -685,6 +760,22 @@ const PYTHON_TOOL_REFERENCE_FILES = new Set([
   // 自身需求到运行 E2E 的目标 profile 安装/启动同样由外部 python 工具完成，理由同上。
   'scripts/ts/real-self-e2e.ts',
 ])
+
+function checkWaitPrimitives(contract: unknown): void {
+  const spec = field(contract, 'wait_primitives')
+  const declared = field(spec, 'scan_root')
+  const scanRoot = typeof declared === 'string' ? declared : ''
+  if (!scanRoot) {
+    fail('architecture.json 缺少 wait_primitives.scan_root')
+    return
+  }
+  const sources = new Map<string, string>()
+  for (const file of filesUnder(scanRoot)) {
+    const name = relative(join(ROOT, scanRoot), join(ROOT, file)).split(sep).join('/')
+    sources.set(name, readFileSync(join(ROOT, file), 'utf8'))
+  }
+  for (const issue of waitPrimitiveIssues(spec, sources)) fail(issue)
+}
 
 function checkNoPython(): void {
   const files = [
@@ -714,6 +805,7 @@ function checkArchitecture():
   checkModelSurface(contract)
   checkUiSurface(contract)
   checkSessionSurface(contract)
+  checkWaitPrimitives(contract)
 
   const retiredPaths = field(contract, 'retired_paths')
   if (!isArray(retiredPaths) || retiredPaths.length === 0) {

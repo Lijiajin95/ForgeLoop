@@ -92,9 +92,9 @@
       {
         "file": "coordinator.ts",
         "kind": "setInterval",
-        "count": 6,
-        "purpose": "协调器 tick、看门狗、交付、可靠性采样、运维与 action 心跳",
-        "bound": "每个定时器只做一次有界 tick；执行中的动作由 Agent 超时与看门狗收口，action 结束后清理心跳"
+        "count": 7,
+        "purpose": "协调器 tick、看门狗、交付、可靠性采样、运维轮询、action 心跳与运维事实采样",
+        "bound": "每个定时器只做一次有界 tick；执行中的动作由 Agent 超时与看门狗收口，action 结束后清理心跳；运维事实采样按 max(300, pollSeconds*12) 秒周期，启动 900ms 后先采一次，定时器 unref 且停止时清理"
       },
       {
         "file": "agent-runner.ts",
