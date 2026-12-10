@@ -44,7 +44,7 @@ jobs:
           test -f "${files[0]}"
           mkdir -p reports/docker-verification
           FORGELOOP_CANDIDATE_TARBALL="${files[0]}" just e2e 2>&1 | tee reports/docker-verification/e2e.log
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         id: candidate-upload
         with:
           name: forgeloop-candidate-attempt-${{ github.run_attempt }}
@@ -54,7 +54,7 @@ jobs:
             packages/forgeloop/dist/sbom.cdx.json
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: release-candidate-evidence-attempt-${{ github.run_attempt }}
@@ -87,7 +87,7 @@ jobs:
       - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
         with:
           just-version: '1.59.0'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           artifact-ids: ${{ needs.candidate.outputs.artifact-id }}
           path: packages/forgeloop/dist
@@ -101,7 +101,7 @@ jobs:
           just verify-plugin verify-e2e
         env:
           FORGELOOP_TEST_DEEPSEEK_API_KEY: ${{ secrets.FORGELOOP_TEST_DEEPSEEK_API_KEY }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: docker-release-verification-attempt-${{ github.run_attempt }}
