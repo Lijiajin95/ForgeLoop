@@ -1288,6 +1288,32 @@ describe('reliability pane', () => {
     expect(textOf(node)).not.toContain('reliability.compare.needTwo')
   })
 
+  it('uses eight-character commit labels in engineering evidence and keeps the full hover text', () => {
+    const view = renderPane({
+      data: makeReport({
+        history: makeHistory({ snapshots: [makePoint(), makePoint({ commit: 'b'.repeat(40) })] }),
+      }),
+    })
+    const nodes = elementsOf(view)
+    const measurement = must(
+      nodes.find((item) => classNameOf(item).split(' ').includes('flb-rel-measurement')),
+      'measurement identity',
+    )
+    expect(measurement.props['title']).toBe(SHA)
+    expect(textOf(measurement)).toContain('commit=abcdef12,')
+    const selected = must(
+      nodes.find((item) => item.type === 'select' && item.props['title'] === SHA),
+      'snapshot selector',
+    )
+    expect(textOf(selected.children[0])).toMatch(/^abcdef12 · /)
+    const historyLabels = nodes.filter(
+      (item) => item.type === 'span' && item.props['title'] === SHA,
+    )
+    expect(historyLabels).toHaveLength(3)
+    expect(historyLabels.some((item) => textOf(item) === 'abcdef12')).toBe(true)
+    expect(historyLabels.some((item) => textOf(item).startsWith('abcdef12 · '))).toBe(true)
+  })
+
   it('compares snapshots, selects indices and clamps out-of-range choices', () => {
     const point = makePoint()
     const pointWithoutQuality = makePointWithoutQuality()
@@ -1563,7 +1589,10 @@ describe('architecture metrics by commit', () => {
     ])
     expect(textOf(missing)).toContain('reliability.architecture.emptyMetric')
   })
-  it('renders full commit identities and gaps in the metric trend', () => {
+})
+
+describe('commit identities in architecture metrics', () => {
+  it('shows short commit labels with full hover identities and gaps in the metric trend', () => {
     const policy = 'a'.repeat(64)
     const metric = {
       modules: 210,
@@ -1593,8 +1622,46 @@ describe('architecture metrics by commit', () => {
       plotted.filter((point) => point.type === 'circle').map((point) => point.props['data-commit']),
     ).toEqual(['a', 'b', 'd'].map((id) => id.repeat(40)))
     expect(matchingClass(chart, 'flb-arch-segment')).toHaveLength(1)
-    expect(textOf(node)).toContain('d'.repeat(40))
-    expect(textOf(node)).toContain('903')
+    const selected = 'd'.repeat(40)
+    const nodes = elementsOf(node)
+    const identity = must(
+      nodes.find((item) => item.type === 'code' && item.props['title'] === selected),
+      'snapshot identity',
+    )
+    expect(textOf(identity)).toBe('dddddddd')
+    const picker = must(
+      nodes.find((item) => item.type === 'select' && item.props['value'] === selected),
+      'commit picker',
+    )
+    expect(picker.props['title']).toBe(selected)
+    const option = must(
+      nodes.find((item) => item.type === 'option' && item.props['value'] === selected),
+      'commit option',
+    )
+    expect(option.props['title']).toBe(selected)
+    expect(textOf(option)).toMatch(/^dddddddd · /)
+    const baseline = must(
+      nodes.find((item) => item.type === 'select' && item.props['title'] === 'c'.repeat(40)),
+      'baseline picker',
+    )
+    expect(textOf(baseline.children[0])).toContain('commit=cccccccc)')
+    const history = must(
+      nodes.find((item) => item.type === 'td' && item.props['title'] === selected),
+      'commit history',
+    )
+    expect(textOf(history)).toBe('dddddddd')
+    const point = must(
+      plotted.find((item) => item.type === 'circle' && item.props['data-commit'] === selected),
+      'selected point',
+    )
+    expect(textOf(point)).toBe(selected + ' 903')
+    const tick = must(
+      plotted.find((item) => item.type === 'text' && item.children.includes('dddddddd')),
+      'commit axis label',
+    )
+    expect(
+      elementsOf(tick).some((item) => item.type === 'title' && textOf(item) === selected),
+    ).toBe(true)
   })
 
   it('shows methods, zero and unknown readings for a selected commit', () => {
@@ -1641,6 +1708,10 @@ describe('architecture metrics by commit', () => {
     )
     expect(chart.props['aria-label']).toBe('Propagation cost (PC)')
     expect(matchingClass(chart, 'flb-arch-segment')).toHaveLength(0)
-    expect(after.some((item) => item.type === 'code' && item.props['title'] === first)).toBe(true)
+    const parent = must(
+      after.find((item) => item.type === 'code' && item.props['title'] === first),
+      'first parent',
+    )
+    expect(textOf(parent)).toBe('aaaaaaaa')
   })
 })

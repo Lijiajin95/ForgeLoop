@@ -26,6 +26,10 @@ export function shortSha(value: unknown): string {
   return text.length > 16 ? `${text.slice(0, 16)}…` : text
 }
 
+export function shortCommitId(value: string | null | undefined): string {
+  return (value ?? '').slice(0, 8) || '—'
+}
+
 export function formatMoment(value: unknown): string {
   if (isEmptyValue(value)) return '—'
   const text = scalarText(value)

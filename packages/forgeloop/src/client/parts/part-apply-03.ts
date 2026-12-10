@@ -1,7 +1,7 @@
 import { ReactRuntime, h } from './runtime'
 import { reliabilityRateTone, reliabilityVerdict } from './part-01'
 import { Chip } from './shared'
-import { formatMoment, scalarText, shortSha } from './shared'
+import { formatMoment, scalarText, shortCommitId } from './shared'
 import { Kv } from './part-04'
 import {
   GATE_TONES,
@@ -148,7 +148,7 @@ function reliabilityMeasurementMeta(
   return measurement.source === 'snapshot'
     ? t('reliability.measurement.meta', {
         branch: measurement.branch || '—',
-        commit: shortSha(measurement.commit),
+        commit: shortCommitId(measurement.commit),
         time: formatMoment(measurement.asOf),
       })
     : t('reliability.measurement.current', {
@@ -203,7 +203,13 @@ function reliabilityHead(props: {
     ),
     h(
       'span',
-      { className: 'flb-rel-meta flb-rel-measurement' },
+      {
+        className: 'flb-rel-meta flb-rel-measurement',
+        title:
+          report.measurement.source === 'snapshot'
+            ? report.measurement.commit || undefined
+            : undefined,
+      },
       reliabilityMeasurementMeta(t, report.measurement),
     ),
     snapshot.behindCommits !== null && snapshot.behindCommits > 0
@@ -798,6 +804,7 @@ function reliabilityCompareSelect(props: {
     {
       className: 'flb-card-action',
       value: String(props.value),
+      title: props.points[props.value]?.commit,
       onChange: (event: DomEvent) => {
         props.onChange(Number(event.target.value))
       },
@@ -805,8 +812,8 @@ function reliabilityCompareSelect(props: {
     props.points.map((point, index) =>
       h(
         'option',
-        { key: index, value: String(index) },
-        `${(point.commit || '').slice(0, 12) || '—'} · ${point.generatedAt}`,
+        { key: index, value: String(index), title: point.commit || undefined },
+        `${shortCommitId(point.commit)} · ${point.generatedAt}`,
       ),
     ),
   )
@@ -1644,7 +1651,7 @@ function reliabilityRuntimeSection(props: ReliabilitySectionProps) {
 
 function reliabilityHistoryTable(props: {
   headers: readonly string[]
-  rows: readonly (readonly string[])[]
+  rows: readonly (readonly React.ReactNode[])[]
 }) {
   return h(
     'div',
@@ -1664,11 +1671,11 @@ function reliabilityHistoryTable(props: {
       h(
         'tbody',
         null,
-        props.rows.map((cells: readonly string[], index: number) =>
+        props.rows.map((cells, index) =>
           h(
             'tr',
             { key: index },
-            cells.map((cell: string, cellIndex: number) => h('td', { key: cellIndex }, cell)),
+            cells.map((cell, cellIndex) => h('td', { key: cellIndex }, cell)),
           ),
         ),
       ),
@@ -1684,7 +1691,11 @@ function reliabilitySampleRows(samples: readonly SampleRateView[]) {
   return samples.map((sample: SampleRateView) => [
     formatMoment(sample.sampledAt),
     sample.commit !== undefined && sample.commit !== ''
-      ? `${shortSha(sample.commit)} · ${formatMoment(sample.asOf)}`
+      ? h(
+          'span',
+          { title: sample.commit },
+          `${shortCommitId(sample.commit)} · ${formatMoment(sample.asOf)}`,
+        )
       : '—',
     reliabilityRateCell(sample.verification),
     reliabilityRateCell(sample.firstPassVerification),
@@ -1740,7 +1751,11 @@ function reliabilitySnapshotRows(snapshots: readonly ReliabilityHistoryPoint[]) 
     const gates = point.gates
     return [
       formatMoment(point.generatedAt),
-      `${shortSha(point.commit)}${point.dirty ? ' *' : ''}`,
+      h(
+        'span',
+        { title: point.commit || undefined },
+        `${shortCommitId(point.commit)}${point.dirty ? ' *' : ''}`,
+      ),
       `${String(gates.pass)}/${String(gates.pass + gates.fail)}`,
       point.tests
         ? `${String(point.tests.passed === null ? '—' : point.tests.passed)}/${String(

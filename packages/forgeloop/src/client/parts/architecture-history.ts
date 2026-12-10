@@ -1,5 +1,5 @@
 import { ReactRuntime, h } from './runtime'
-import { Chip, formatMoment, shortSha } from './shared'
+import { Chip, formatMoment, shortCommitId } from './shared'
 import { architectureMetricGroups } from './architecture-metrics-catalog'
 
 type Point = ReliabilityContract.ArchitectureCommitPoint
@@ -182,13 +182,14 @@ function metricChart(props: {
             r: picked || point.commit === props.baseline ? 5 : 3,
             onClick: () => props.onSelect(point.commit),
           },
-          h('title', null, shortSha(point.commit) + ' ' + display(props.metric.unit, value)),
+          h('title', null, point.commit + ' ' + display(props.metric.unit, value)),
         ),
         index === 0 || index === values.length - 1
           ? h(
               'text',
               { x: x(index), y: 166, textAnchor: index === 0 ? 'start' : 'end' },
-              shortSha(point.commit),
+              h('title', null, point.commit),
+              shortCommitId(point.commit),
             )
           : null,
       )
@@ -200,7 +201,7 @@ function snapshotIdentity(t: Translator, point: Point) {
   return h(
     'div',
     { className: 'flb-arch-identity' },
-    h('code', { title: point.commit }, point.commit),
+    h('code', { title: point.commit }, shortCommitId(point.commit)),
     formatMoment(point.committedAt),
     point.parentCommit != null
       ? h(
@@ -208,7 +209,7 @@ function snapshotIdentity(t: Translator, point: Point) {
           null,
           t('reliability.architecture.parent'),
           ' ',
-          h('code', { title: point.parentCommit }, shortSha(point.parentCommit)),
+          h('code', { title: point.parentCommit }, shortCommitId(point.parentCommit)),
         )
       : null,
   )
@@ -401,7 +402,7 @@ function historyTable(t: Translator, points: readonly Point[], metric: Series) {
               h(
                 'tr',
                 { key: point.commit },
-                h('td', { title: point.commit }, shortSha(point.commit)),
+                h('td', { title: point.commit }, shortCommitId(point.commit)),
                 h('td', null, formatMoment(point.committedAt)),
                 h('td', null, display(metric.unit, reading(point, metric.key))),
               ),
@@ -492,8 +493,8 @@ function commitPicker(props: {
       .map((point) =>
         h(
           'option',
-          { key: point.commit, value: point.commit },
-          shortSha(point.commit) + ' · ' + formatMoment(point.committedAt),
+          { key: point.commit, value: point.commit, title: point.commit },
+          shortCommitId(point.commit) + ' · ' + formatMoment(point.committedAt),
         ),
       )
   }
@@ -508,6 +509,7 @@ function commitPicker(props: {
         'select',
         {
           value: selected.commit,
+          title: selected.commit,
           onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
             props.onSelect(event.currentTarget.value),
         },
@@ -523,15 +525,16 @@ function commitPicker(props: {
             'select',
             {
               value: props.baseline,
+              title: props.baseline || automatic?.commit,
               onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
                 props.onBaseline(event.currentTarget.value),
             },
             h(
               'option',
-              { value: '' },
+              { value: '', title: automatic?.commit },
               automatic
                 ? t('reliability.architecture.automaticBaseline', {
-                    commit: shortSha(automatic.commit),
+                    commit: shortCommitId(automatic.commit),
                   })
                 : t('reliability.architecture.noBaseline'),
             ),
