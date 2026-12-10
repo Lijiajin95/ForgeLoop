@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { resolveConfig, type RawConfig } from '../src/config.js'
+import { resolveConfig, type RawConfig, type RawDeploymentTarget } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { CandidatePipeline } from '../src/runtime/candidate-pipeline.js'
@@ -312,6 +312,26 @@ function withoutVersionFile(raw: RawConfig): RawConfig {
 }
 
 describe('deployment fixture configuration', () => {
+  it('does not deploy automatically when no target opts into autoDeliver', async () => {
+    const raw = realModelRaw()
+    const targets: RawDeploymentTarget[] = (raw.deployments?.targets ?? []).map((target) => ({
+      ...(target.id === undefined ? {} : { id: target.id }),
+      ...(target.toolId === undefined ? {} : { toolId: target.toolId }),
+      ...(target.requirementId === undefined ? {} : { requirementId: target.requirementId }),
+      ...(target.params === undefined ? {} : { params: target.params }),
+      ...(target.approval === undefined ? {} : { approval: target.approval }),
+      ...(target.rollback === undefined ? {} : { rollback: target.rollback }),
+    }))
+    const withoutAuto: RawConfig = { ...raw, deployments: { ...raw.deployments, targets } }
+    expect(resolveConfig(withoutAuto, project).deployments.targets[0]?.autoDeliver).toBe(false)
+    const outcome = await tickUntilIntent(withoutAuto, 'forgeloop-real-model')
+    try {
+      expect(outcome.intents).toBe(0)
+    } finally {
+      outcome.repo.close()
+    }
+  })
+
   it('creates a deployment intent after commit for a real-ops style config', async () => {
     const raw = realOpsRaw()
     expect(resolveConfig(raw, project).candidateVersionFile).toBe('package.json')
