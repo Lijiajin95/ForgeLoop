@@ -138,7 +138,9 @@ const EMPTY_EVIDENCE: Evidence = {
 }
 
 const USAGE = `用法：node scripts/ts/ci-feedback.ts [--run <id>] [--sha <sha>] [--branch <branch>] [--workflow <file>] [--no-download] [--json] [--out <dir>]
+       node scripts/ts/ci-feedback.ts --from-dir <工件目录> --run-id <id> [--attempt <n>] [--sha <sha>] [--branch <branch>] [--workflow <name>] [--conclusion <success|failure>] [--json] [--out <dir>]
 
+--from-dir 直接解析已下载的工件目录（调度任务在同一次运行内使用），不调用 gh。
 退出码：0=运行结论为 success（全绿）；1=有真实失败；2=基础设施错误（gh 不可用、退出非 0、JSON 无法解析、工件缺失且无法下载）。`
 
 function isUnknownArray(value: unknown): value is readonly unknown[] {
@@ -883,8 +885,7 @@ function logPathsOf(byName: ReadonlyMap<string, readonly string[]>): readonly st
   return paths.sort()
 }
 
-function collectEvidence(summary: RunSummary, options: CliOptions): Evidence {
-  const dir = ensureArtifactDir(summary, options)
+function collectEvidenceFrom(dir: string): Evidence {
   const byName = groupByBasename(walkFiles(dir))
   const junitPaths = byName.get('junit.xml') ?? []
   const coveragePaths = byName.get('coverage-summary.json') ?? []
@@ -985,6 +986,10 @@ interface CliOptions {
   readonly noDownload: boolean
   readonly json: boolean
   readonly out: string | null
+  readonly fromDir: string | null
+  readonly runId: string | null
+  readonly attempt: number
+  readonly conclusion: string
 }
 
 type ParsedArguments =
@@ -996,7 +1001,91 @@ function valueAt(argv: readonly string[], index: number, flag: string): string {
   return value
 }
 
+function positiveInteger(value: string, flag: string): number {
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed <= 0) throw new Error(`${flag} 必须是正整数`)
+  return parsed
+}
+
+const LOCAL_CONCLUSIONS = ['success', 'failure', 'cancelled', 'timed_out', 'startup_failure']
+
+export function localSummary(input: {
+  readonly runId: string
+  readonly attempt: number
+  readonly sha: string
+  readonly branch: string
+  readonly workflow: string
+  readonly conclusion: string
+}): RunSummary {
+  if (!LOCAL_CONCLUSIONS.includes(input.conclusion)) {
+    throw new Error(`无法识别的运行结论：${input.conclusion}`)
+  }
+  return {
+    id: input.runId,
+    attempt: input.attempt,
+    sha: input.sha,
+    branch: input.branch,
+    workflow: input.workflow,
+    url: '',
+    conclusion: input.conclusion,
+  }
+}
+
+export function localReport(input: {
+  readonly dir: string
+  readonly summary: RunSummary
+}): CiFeedbackReport {
+  const absolute = resolve(ROOT, input.dir)
+  if (!isNonEmptyDir(absolute)) {
+    throw new Error(`工件目录不存在或为空：${absolute}`)
+  }
+  const evidence = collectEvidenceFrom(absolute)
+  return buildReport({ summary: input.summary, jobs: [], evidence, infrastructure: false })
+}
+
+interface LocalArguments {
+  readonly fromDir: string | null
+  readonly runId: string | null
+  readonly attempt: number
+  readonly conclusion: string
+  readonly rest: readonly string[]
+}
+
+function splitLocalArguments(argv: readonly string[]): LocalArguments {
+  const rest: string[] = []
+  let fromDir: string | null = null
+  let runId: string | null = null
+  let attempt = 1
+  let conclusion = 'failure'
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] ?? ''
+    const value = argv[index + 1]
+    const take = (): string => {
+      if (value === undefined || value.startsWith('-')) throw new Error(`${arg} 缺少参数值`)
+      return value
+    }
+    if (arg === '--from-dir') {
+      fromDir = take()
+      index += 1
+    } else if (arg === '--run-id') {
+      runId = take()
+      index += 1
+    } else if (arg === '--attempt') {
+      attempt = positiveInteger(take(), arg)
+      index += 1
+    } else if (arg === '--conclusion') {
+      conclusion = take()
+      index += 1
+    } else {
+      rest.push(arg)
+    }
+  }
+  return { fromDir, runId, attempt, conclusion, rest }
+}
+
 function parseArguments(argv: readonly string[]): ParsedArguments {
+  const local = splitLocalArguments(argv)
+  const args = local.rest
   let run: string | null = null
   let sha: string | null = null
   let branch: string | null = null
@@ -1004,30 +1093,30 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
   let out: string | null = null
   let noDownload = false
   let json = false
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index] ?? ''
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? ''
     switch (arg) {
       case '--help':
       case '-h':
         return { help: true }
       case '--run':
-        run = valueAt(argv, index, '--run')
+        run = valueAt(args, index, '--run')
         index += 1
         break
       case '--sha':
-        sha = valueAt(argv, index, '--sha')
+        sha = valueAt(args, index, '--sha')
         index += 1
         break
       case '--branch':
-        branch = valueAt(argv, index, '--branch')
+        branch = valueAt(args, index, '--branch')
         index += 1
         break
       case '--workflow':
-        workflow = valueAt(argv, index, '--workflow')
+        workflow = valueAt(args, index, '--workflow')
         index += 1
         break
       case '--out':
-        out = valueAt(argv, index, '--out')
+        out = valueAt(args, index, '--out')
         index += 1
         break
       case '--no-download':
@@ -1040,10 +1129,43 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
         throw new Error(`未知参数：${arg}`)
     }
   }
-  return { help: false, options: { run, sha, branch, workflow, noDownload, json, out } }
+  if (local.fromDir !== null && local.runId === null) {
+    throw new Error('--from-dir 需要同时提供 --run-id')
+  }
+  return {
+    help: false,
+    options: {
+      run,
+      sha,
+      branch,
+      workflow,
+      noDownload,
+      json,
+      out,
+      fromDir: local.fromDir,
+      runId: local.runId,
+      attempt: local.attempt,
+      conclusion: local.conclusion,
+    },
+  }
 }
 
 function runFeedback(options: CliOptions): number {
+  if (options.fromDir !== null && options.runId !== null) {
+    const report = localReport({
+      dir: options.fromDir,
+      summary: localSummary({
+        runId: options.runId,
+        attempt: options.attempt,
+        sha: options.sha ?? '',
+        branch: options.branch ?? '',
+        workflow: options.workflow,
+        conclusion: options.conclusion,
+      }),
+    })
+    writeReport(report, options)
+    return report.pass ? 0 : 1
+  }
   const view = loadRunView(options)
   const summary = parseRunView(view)
   const jobs = parseJobFailures(view)
@@ -1056,7 +1178,7 @@ function runFeedback(options: CliOptions): number {
   }
   let evidence: Evidence
   try {
-    evidence = collectEvidence(summary, options)
+    evidence = collectEvidenceFrom(ensureArtifactDir(summary, options))
   } catch (error) {
     writeReport(
       buildReport({ summary, jobs, evidence: EMPTY_EVIDENCE, infrastructure: true }),

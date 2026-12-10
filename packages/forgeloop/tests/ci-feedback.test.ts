@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   coverageViolations,
   derivedReliability,
+  localReport,
+  localSummary,
   parseJunit,
   renderBrief,
   type CiFeedbackReport,
@@ -400,5 +405,74 @@ describe('云端门禁的提交解析', () => {
 
   it('无法解析的引用返回 null，不冒充某个提交', () => {
     expect(commitShaOf('no-such-ref-4c1d2e')).toBeNull()
+  })
+})
+
+describe('--from-dir：同一次运行内直接解析工件', () => {
+  function artifactDir(): string {
+    return mkdtempSync(join(tmpdir(), 'forgeloop-ci-feedback-'))
+  }
+
+  function stableSummary(conclusion: string) {
+    return localSummary({
+      runId: '9001',
+      attempt: 2,
+      sha: 'abc1234def',
+      branch: 'main',
+      workflow: 'heavy-daily.yml',
+      conclusion,
+    })
+  }
+
+  it('把失败工件解析成与 gh 路径一致的报告', () => {
+    const dir = artifactDir()
+    try {
+      writeFileSync(
+        join(dir, 'junit.xml'),
+        `<?xml version="1.0"?><testsuites><testsuite name="suite">
+          <testcase classname="packages/forgeloop/tests/property-invariants.test.ts" name="only allows retry">
+            <failure message="expected false to be true">stack</failure>
+          </testcase>
+        </testsuite></testsuites>`,
+      )
+      writeFileSync(
+        join(dir, 'stability.json'),
+        JSON.stringify({ status: 'FAIL', tests: [{ file: 'tests/a.test.ts', status: 'FAIL' }] }),
+      )
+      const report = localReport({ dir, summary: stableSummary('failure') })
+      expect(report.pass).toBe(false)
+      expect(report.tests).toHaveLength(1)
+      expect(report.stability.status).toBe('FAIL')
+      expect(report.reliability.overall).toBe('FAIL')
+      expect(renderBrief(report)).toContain('just stability')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('结论为 success 时报告全绿，不制造失败项', () => {
+    const dir = artifactDir()
+    try {
+      writeFileSync(join(dir, 'coverage-summary.json'), JSON.stringify({ total: {} }))
+      const report = localReport({ dir, summary: stableSummary('success') })
+      expect(report.pass).toBe(true)
+      expect(report.tests).toEqual([])
+      expect(renderBrief(report)).toContain('全部通过')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('工件目录为空时失败，不当成通过', () => {
+    const dir = artifactDir()
+    try {
+      expect(() => localReport({ dir, summary: stableSummary('failure') })).toThrow('工件目录')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('拒绝无法识别的运行结论', () => {
+    expect(() => stableSummary('weird')).toThrow('无法识别的运行结论')
   })
 })
