@@ -608,6 +608,104 @@ describe('AgentRunner reconciliation', () => {
   })
 })
 
+describe('AgentRunner dispatch replay', () => {
+  it('reuses the completed dispatch answer instead of a later turn in the same child session', async () => {
+    const fake = host({ liveParent: 'session-biz', existingChildren: ['child-replay'] })
+    const session = await runner(fake).open({
+      role: AGENT_VERIFY,
+      cwd: root,
+      permission: 'workspace-write',
+      sessionId: 'child-replay',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    await session.send({ prompt: '设计测试方案', transcriptPath: transcriptPath('replay-first') })
+    fake.emit('child-replay', promptEvent('执行阶段提示词'))
+    fake.emit('child-replay', textEvent('执行阶段回答'))
+    fake.emit('child-replay', turnEndEvent())
+    const reused = await session.send({
+      prompt: '设计测试方案',
+      transcriptPath: transcriptPath('replay-second'),
+    })
+    expect(reused.status).toBe('completed')
+    expect(reused.text).toBe('followup-1')
+    expect(fake.sends).toHaveLength(1)
+  })
+
+  it('stops the replay at a newer dispatch instead of borrowing its answer', async () => {
+    let calls = 0
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-supersede'],
+      sendMessage: (_childId, content, emit) => {
+        calls += 1
+        emit(promptEvent(firstText(content)))
+        if (calls === 2) {
+          emit(textEvent('另一派发的回答'))
+          emit(turnEndEvent())
+        }
+      },
+    })
+    const session = await runner(fake).open({
+      role: AGENT_VERIFY,
+      cwd: root,
+      permission: 'workspace-write',
+      sessionId: 'child-supersede',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    const first = await session.send({
+      prompt: '设计测试方案',
+      timeoutMs: 20,
+      transcriptPath: transcriptPath('supersede-first'),
+    })
+    expect(first.status).toBe('timeout')
+    const newer = await session.send({
+      prompt: '另一个提示词',
+      timeoutMs: 20,
+      transcriptPath: transcriptPath('supersede-newer'),
+    })
+    expect(newer.status).toBe('completed')
+    expect(newer.text).toBe('另一派发的回答')
+    const replayed = await session.send({
+      prompt: '设计测试方案',
+      timeoutMs: 20,
+      transcriptPath: transcriptPath('supersede-replayed'),
+    })
+    expect(replayed.status).toBe('error')
+    expect(replayed.reason).toContain('已有同一派发但回合未收口')
+  })
+
+  it('keeps an unfinished dispatch fail-closed without replaying it', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-unsettled'],
+      sendMessage: (_childId, content, emit) => {
+        emit(promptEvent(firstText(content)))
+      },
+    })
+    const session = await runner(fake).open({
+      role: AGENT_VERIFY,
+      cwd: root,
+      permission: 'workspace-write',
+      sessionId: 'child-unsettled',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    const first = await session.send({
+      prompt: '设计测试方案',
+      timeoutMs: 20,
+      transcriptPath: transcriptPath('unsettled-first'),
+    })
+    expect(first.status).toBe('timeout')
+    const again = await session.send({
+      prompt: '设计测试方案',
+      timeoutMs: 20,
+      transcriptPath: transcriptPath('unsettled-again'),
+    })
+    expect(again.status).toBe('error')
+    expect(again.reason).toContain('已有同一派发但回合未收口')
+    expect(fake.sends).toHaveLength(1)
+  })
+})
+
 describe('AgentRunner follow-up results', () => {
   it('maps an aborted child turn to aborted', async () => {
     const fake = host({
