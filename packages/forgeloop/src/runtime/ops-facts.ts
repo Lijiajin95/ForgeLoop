@@ -14,7 +14,12 @@ export interface OpsFactsInput {
 }
 
 export type OpsFactsResult =
-  | { readonly ok: true; readonly snapshotId: string; readonly errorLines: number; readonly alerts: number }
+  | {
+      readonly ok: true
+      readonly snapshotId: string
+      readonly errorLines: number
+      readonly alerts: number
+    }
   | { readonly ok: false; readonly reason: string }
 
 const MAX_FACT_LINES = 40
@@ -27,14 +32,12 @@ export function captureOpsFacts(input: OpsFactsInput): OpsFactsResult {
     return { ok: false, reason: `状态快照已存在：${input.snapshotId}` }
   }
   const log = readLogFacts(input.logPath)
-  const external = input.repo
-    .listOpsEvents(input.project, 50)
-    .flatMap((event) => {
-      const observations = input.repo.opsObservations(event.eventId)
-      return observations
-        .filter((observation) => isExternalAlert(observation.kind))
-        .map((observation) => ({ event, observation }))
-    })
+  const external = input.repo.listOpsEvents(input.project, 50).flatMap((event) => {
+    const observations = input.repo.opsObservations(event.eventId)
+    return observations
+      .filter((observation) => isExternalAlert(observation.kind))
+      .map((observation) => ({ event, observation }))
+  })
   const body = renderFacts({
     project: input.project,
     capturedAt: input.capturedAt,
@@ -90,7 +93,12 @@ function renderFacts(input: {
   log: LogFacts
   external: readonly ExternalFact[]
 }): string {
-  const lines: string[] = ['# 运维事实', '', `- 项目：${input.project}`, `- 采集时间：${input.capturedAt}`]
+  const lines: string[] = [
+    '# 运维事实',
+    '',
+    `- 项目：${input.project}`,
+    `- 采集时间：${input.capturedAt}`,
+  ]
   if (!input.log.readable) {
     lines.push('- 日志文件不可读：未提供路径或文件不存在')
   } else if (input.log.errors.length === 0) {

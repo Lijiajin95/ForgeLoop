@@ -337,7 +337,10 @@ function stageVerificationInputs(request: VerificationInputsRequest): void {
   }
   const credentials = join(homedir(), '.dsh', '.credentials.yaml')
   if (existsSync(credentials)) {
-    mountTargets.push('--mount', fileMount(realpathSync(credentials), '/home/node/.dsh/.credentials.yaml'))
+    mountTargets.push(
+      '--mount',
+      fileMount(realpathSync(credentials), '/home/node/.dsh/.credentials.yaml'),
+    )
     env['FORGELOOP_VERIFICATION_CREDENTIALS'] = '/home/node/.dsh/.credentials.yaml'
   }
 }

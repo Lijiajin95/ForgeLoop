@@ -1,12 +1,25 @@
 import { describe, expect, it, afterEach } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, statSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+  readFileSync,
+  statSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { credentialSourceAvailable, credentialsSourcePath, seedCredentialsInto } from '../src/runtime/credentials-seed.js'
+import {
+  credentialSourceAvailable,
+  credentialsSourcePath,
+  seedCredentialsInto,
+} from '../src/runtime/credentials-seed.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, maxRetries: 10, retryDelay: 50, force: true })
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, maxRetries: 10, retryDelay: 50, force: true })
 })
 
 function tempRoot(): string {
@@ -68,7 +81,10 @@ describe('credentials seeding for isolated verification', () => {
     mkdirSync(isolated, { recursive: true })
     const missing = join(root, 'no-mount', 'credentials.yaml')
 
-    const result = seedCredentialsInto({ home: isolated, env: { FORGELOOP_VERIFICATION_CREDENTIALS: missing } })
+    const result = seedCredentialsInto({
+      home: isolated,
+      env: { FORGELOOP_VERIFICATION_CREDENTIALS: missing },
+    })
     expect(result.copied).toBe(false)
     expect(result.source).toBe(missing)
     expect(result.reason).toContain('不存在')
@@ -87,7 +103,9 @@ describe('credentials seeding for isolated verification', () => {
     expect(credentialsSourcePath(env)).toBe(join(realHome, '.credentials.yaml'))
 
     const emptyRoot = tempRoot()
-    expect(credentialSourceAvailable({ DSH_HOME: join(emptyRoot, 'none') }, ['SOME_KEY'])).toBe(false)
+    expect(credentialSourceAvailable({ DSH_HOME: join(emptyRoot, 'none') }, ['SOME_KEY'])).toBe(
+      false,
+    )
   })
 
   it('容器内可用 FORGELOOP_VERIFICATION_CREDENTIALS 指定挂载进来的凭据文件', () => {

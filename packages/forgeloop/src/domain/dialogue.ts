@@ -70,8 +70,7 @@ function isHandover(clause: string): boolean {
 }
 
 /** 复合消息的连接词落在子句开头，判定前先剥掉，否则交办动词不在句首就漏判。 */
-const CLAUSE_LEAD_FILLER =
-  /^\s*(?:(?:然后|接着|随后|另外|以及|并且)+|再|并|还|同时)\s*/u
+const CLAUSE_LEAD_FILLER = /^\s*(?:(?:然后|接着|随后|另外|以及|并且)+|再|并|还|同时)\s*/u
 
 function stripLeadFiller(clause: string): string {
   let current = clause

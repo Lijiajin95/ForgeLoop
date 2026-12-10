@@ -486,8 +486,6 @@ describe('board route', () => {
     expect(calls.some((call) => call.method === 'sessionSummary')).toBe(true)
   })
 
-
-
   it('dispatches write endpoints with owner and web-decision source', async () => {
     const { fetch, calls, aborted } = setup()
     const bodies = [

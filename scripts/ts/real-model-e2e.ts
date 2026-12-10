@@ -348,7 +348,7 @@ async function poll(dbPath: string, startedAt: string): Promise<PollResult> {
       )
       if (requirement !== undefined) {
         await settleClarifications(dbPath)
-      if (!dumpedFailure && requirement.status === 'analysis_failed') {
+        if (!dumpedFailure && requirement.status === 'analysis_failed') {
           dumpedFailure = true
           dumpAnalysisAttempts(db, requirement.req_id)
         }
@@ -398,7 +398,7 @@ async function poll(dbPath: string, startedAt: string): Promise<PollResult> {
           return { requirement, summary }
         }
         await settleClarifications(dbPath)
-    if (requirement.status === 'cancelled' || requirement.status === 'rejected') {
+        if (requirement.status === 'cancelled' || requirement.status === 'rejected') {
           throw new Error(`需求停在 ${requirement.status}：${line}`)
         }
         // blocked 不是终态：默认 MAX 限额下协调器会自动重排。只有持续阻塞超过宽限期才判失败。
@@ -1087,7 +1087,11 @@ function webProbe(tokenUrl: string, home: string): WebProbe {
   }
 }
 
-async function webRpc(probe: WebProbe, endpoint: string, args: Record<string, unknown>): Promise<unknown> {
+async function webRpc(
+  probe: WebProbe,
+  endpoint: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
   const rpcId = randomUUID()
   const response = await fetch(`${probe.base}/api/${endpoint}`, {
     method: 'POST',
@@ -1098,7 +1102,9 @@ async function webRpc(probe: WebProbe, endpoint: string, args: Record<string, un
   const result = recordOf(requireValue(body['result']), 'RPC result')
   if (response.status !== 200 || result['ok'] !== true) {
     const error = recordOf(requireValue(result['error']), 'RPC error')
-    throw new Error(`RPC ${endpoint} 失败：HTTP ${response.status} ${String(error['code'])} ${String(error['message'])}`.trim())
+    throw new Error(
+      `RPC ${endpoint} 失败：HTTP ${response.status} ${String(error['code'])} ${String(error['message'])}`.trim(),
+    )
   }
   return result['value']
 }
@@ -1108,7 +1114,9 @@ async function submitViaWeb(probe: WebProbe, projectPath: string): Promise<strin
     requireValue(await webRpc(probe, 'workspace/create', { request: { path: projectPath } })),
     'workspace',
   )
-  const workspaceId = String(recordOf(requireValue(workspace['workspace']), 'workspace 值')['workspaceId'])
+  const workspaceId = String(
+    recordOf(requireValue(workspace['workspace']), 'workspace 值')['workspaceId'],
+  )
   const created = recordOf(
     requireValue(
       await webRpc(probe, 'session/create', { request: { workspaceId, agentPreset: 'forgeloop' } }),
@@ -1372,7 +1380,10 @@ async function main(): Promise<void> {
   armModelPatch(workspace)
   buildForgeloopPlugin()
   prepareRunDirectories(site)
-  if (!seedCredentialsInto({ home }).copied) process.stderr.write(`[real-model-e2e] 凭据未播种：来源=${credentialsSourcePath()}；变量=${process.env['FORGELOOP_VERIFICATION_CREDENTIALS'] ?? '(未设置)'}\n`)
+  if (!seedCredentialsInto({ home }).copied)
+    process.stderr.write(
+      `[real-model-e2e] 凭据未播种：来源=${credentialsSourcePath()}；变量=${process.env['FORGELOOP_VERIFICATION_CREDENTIALS'] ?? '(未设置)'}\n`,
+    )
   // 打包脚本读取服务器模板：由本进程注入，不写入仓库。
   process.env['FORGELOOP_M1_SERVER_SOURCE'] = SERVER_SOURCE
   const deploy = DEPLOY ? prepareDeployment(projectDir, recordsRoot, home) : undefined

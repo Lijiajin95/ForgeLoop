@@ -1700,8 +1700,10 @@ function preparePaths(root: string): Paths {
   const targetHome = join(root, 'target-home')
   const recordsRoot = join(root, 'records')
   const targetDir = join(root, 'target')
-  mkdirSync(coordinatorHome, { recursive: true }); seedCredentialsInto({ home: coordinatorHome })
-  mkdirSync(targetHome, { recursive: true }); seedCredentialsInto({ home: targetHome })
+  mkdirSync(coordinatorHome, { recursive: true })
+  seedCredentialsInto({ home: coordinatorHome })
+  mkdirSync(targetHome, { recursive: true })
+  seedCredentialsInto({ home: targetHome })
   return {
     root,
     project,
