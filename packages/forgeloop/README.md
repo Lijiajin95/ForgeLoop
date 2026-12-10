@@ -23,7 +23,18 @@ dsh --profile <name> --dump-config   # 应出现 "# == forgeloop-dsh" 层
 `project`/`projectPath` 只用于旧目录兼容（仅当某个工作区路径与旧 `projectPath` 完全相同时复用旧项目名）。
 业务会话、模型工具与天工看板都按会话所属工作区读写，未绑定工作区的会话被拒绝；
 天工页的每个看板请求必须携带会话身份。没有工作区服务的 headless profile 保持单项目模式。
-部署目标与运维检查清单仍是 profile 级配置，记录按工作区隔离，这一缺口见架构 §4.3.1。
+部署目标与运维检查清单不再只限 profile 级：项目可在自己的 `.forgeloop.json` 声明 `deployments`
+与 `ops`（自 `e1c44c29` 支持）。两个对象按字段一层合并，项目只覆盖自己声明的字段
+（声明数组时整体替换），`owner`、`agent`、`recordsRoot`、`project`、`projectPath` 仍只来自 profile。
+最小部署登记：`deployments.enabled` 设为 `true`；工具脚本放在工具根下
+（默认 `<recordsRoot>/projects/<project>/deployments/tools`），并在项目 `.forgeloop.json` 的
+`deployments` 段登记：
+
+- `tools[]`：必填 `id`、`kind`、`path`、`capabilities`；`kind` 取 `python`、`shell` 或 `k8s`，
+  `path` 为工具根内实际存在的绝对路径，`capabilities` 至少含 `preflight` 与 `apply`；
+- `targets[]`：必填 `id`、`toolId`，`toolId` 必须引用已登记工具；`approval` 默认 `owner`；
+- 显式指定 `toolRoot` 时，必须是 `<recordsRoot>/projects/<project>/deployments` 的子目录；
+- `targets[].approval=auto` 时必须同时配置非空 http(s) URL 的 `deployments.alerts.webhook`，否则装载失败。
 
 `autonomy` 默认启用系统准入并放开来源
 （`allowAnySource=true`、`requireOwner=false`）：任何非空来源都可进入，来源与提交者完整记录；
