@@ -60,6 +60,14 @@ const TIMEOUT_MS = Number(process.env['FORGELOOP_REAL_OPS_TIMEOUT_MS'] ?? 3_600_
 const KEEP = process.env['FORGELOOP_REAL_OPS_KEEP'] === '1'
 const PROJECT = 'real-ops'
 const VERSION = '1.0.0'
+const AGENT_PROVIDER =
+  process.env['FORGELOOP_REAL_OPS_AGENT_PROVIDER']?.trim() ??
+  process.env['FORGELOOP_REAL_MODEL_AGENT_PROVIDER']?.trim() ??
+  ''
+const AGENT_MODEL =
+  process.env['FORGELOOP_REAL_OPS_AGENT_MODEL']?.trim() ??
+  process.env['FORGELOOP_REAL_MODEL_AGENT_MODEL']?.trim() ??
+  ''
 
 function log(message: string): void {
   console.log(`[real-ops] ${message}`)
@@ -664,7 +672,12 @@ function writeConfig(layout: Layout): void {
         failureRoundsPerGrant: 3,
         maxVerificationAttempts: 3,
         maxTaskAttempts: 3,
-        agent: { timeoutSeconds: 2400, maxTurnSeconds: 2400 },
+        agent: {
+          provider: AGENT_PROVIDER,
+          model: AGENT_MODEL,
+          timeoutSeconds: 2400,
+          maxTurnSeconds: 2400,
+        },
         deployments: {
           enabled: true,
           verifyTimeoutSeconds: INTERRUPT ? 35 : 120,
