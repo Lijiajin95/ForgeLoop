@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   coverageViolations,
+  derivedReliability,
   parseJunit,
   renderBrief,
   type CiFeedbackReport,
   type CoverageViolation,
   type JunitFailure,
   type MutationFinding,
+  type StabilityFinding,
 } from '../../../scripts/ts/ci-feedback.ts'
 import { evaluateChecks, type CheckRun } from '../../../scripts/ts/ci-gate.ts'
 
@@ -327,5 +329,65 @@ describe('CI 门禁判定', () => {
     const verdict = evaluateChecks({ required, checks: null })
     expect(verdict.state).toBe('unavailable')
     expect(verdict.state).not.toBe('pass')
+  })
+})
+
+describe('未上传 reliability-advanced.json 时的可靠性推断', () => {
+  const passingStability: StabilityFinding = { status: 'PASS', failing: [], regression: null }
+
+  it('稳定性报告失败时还原为稳定性门禁失败', () => {
+    const finding = derivedReliability({
+      stability: {
+        status: 'FAIL',
+        failing: [{ file: 'tests/property-invariants.test.ts', status: 'FAIL', reason: 'flaky' }],
+        regression: null,
+      },
+      mutation: null,
+    })
+    expect(finding.overall).toBe('FAIL')
+    expect(finding.failing).toEqual([
+      expect.objectContaining({ id: 'stability', command: 'just stability' }),
+    ])
+  })
+
+  it('只有回归证据失败时指向回归门禁', () => {
+    const finding = derivedReliability({
+      stability: {
+        ...passingStability,
+        regression: { status: 'FAIL', detail: 'seed 61697261 失败' },
+      },
+      mutation: null,
+    })
+    expect(finding.overall).toBe('FAIL')
+    expect(finding.failing[0]?.id).toBe('regression')
+    expect(finding.failing[0]?.detail).toContain('61697261')
+  })
+
+  it('变异低于门槛时给出分数与复现命令', () => {
+    const finding = derivedReliability({
+      stability: passingStability,
+      mutation: {
+        status: 'FAIL',
+        score: 75,
+        killed: 30,
+        survived: 10,
+        threshold: 80,
+        passes: false,
+      },
+    })
+    expect(finding.overall).toBe('FAIL')
+    expect(finding.failing[0]).toMatchObject({
+      id: 'mutation',
+      command: 'just mutation-incremental scope=controlled',
+    })
+    expect(finding.failing[0]?.detail).toContain('score=75')
+  })
+
+  it('稳定性与变异都通过时不产生失败项', () => {
+    const finding = derivedReliability({
+      stability: passingStability,
+      mutation: { status: 'PASS', score: 92, killed: 40, survived: 2, threshold: 80, passes: true },
+    })
+    expect(finding).toEqual({ overall: null, failing: [] })
   })
 })

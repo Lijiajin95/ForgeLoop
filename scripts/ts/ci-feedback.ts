@@ -352,6 +352,72 @@ export function reliabilityFindings(value: unknown): ReliabilityFinding {
   return { overall: textOrNull(raw['overall']), failing }
 }
 
+/**
+ * GitHub Actions 不产出 reliability-advanced.json 时，用本次已上传的稳定性与变异证据
+ * 还原可靠性结论：只有真实失败才出现在 failing 里，两者都通过时 overall 为 null。
+ */
+function stabilityFailureSections(stability: StabilityFinding): ReliabilitySectionFinding[] {
+  const status = stability.status
+  if (status === 'FAIL' || status === 'ERROR') {
+    return [
+      {
+        id: 'stability',
+        title: '稳定性（串行独立运行）',
+        status,
+        detail:
+          stability.failing.length === 0
+            ? '稳定性报告未通过'
+            : stability.failing.map((test) => `${test.file}：${test.status}`).join('\n'),
+        command: 'just stability',
+      },
+    ]
+  }
+  const regressionStatus = stability.regression?.status ?? null
+  if (regressionStatus === null || regressionStatus === 'PASS') return []
+  return [
+    {
+      id: 'regression',
+      title: '已知 flaky 回归（seed 61697261）',
+      status: regressionStatus,
+      detail: stability.regression?.detail ?? '回归证据未通过',
+      command: 'FORGELOOP_PROPERTY_SEED=61697261 just test',
+    },
+  ]
+}
+
+function mutationFailureSection(mutation: MutationFinding | null): ReliabilitySectionFinding[] {
+  if (mutation === null || mutation.passes) return []
+  return [
+    {
+      id: 'mutation',
+      title: '受控范围变异',
+      status: mutation.status ?? 'FAIL',
+      detail: `score=${mutation.score ?? '—'} break=${mutation.threshold ?? '—'} survived=${mutation.survived}`,
+      command: 'just mutation-incremental scope=controlled',
+    },
+  ]
+}
+
+/**
+ * GitHub Actions 不产出 reliability-advanced.json 时，用本次已上传的稳定性与变异证据
+ * 还原可靠性结论：只有真实失败才出现在 failing 里，两者都通过时 overall 为 null。
+ */
+export function derivedReliability(input: {
+  readonly stability: StabilityFinding
+  readonly mutation: MutationFinding | null
+}): ReliabilityFinding {
+  const failing = [
+    ...stabilityFailureSections(input.stability),
+    ...mutationFailureSection(input.mutation),
+  ]
+  const overall = failing.some((item) => item.status === 'ERROR')
+    ? 'ERROR'
+    : failing.length > 0
+      ? 'FAIL'
+      : null
+  return { overall, failing }
+}
+
 function mutationCountOf(
   totals: Record<string, unknown>,
   statuses: Record<string, unknown>,
@@ -849,6 +915,8 @@ function collectEvidence(summary: RunSummary, options: CliOptions): Evidence {
   const stabilityRaw = firstJson(stabilityPaths)
   const reliabilityRaw = firstJson(reliabilityPaths)
   const mutationRaw = firstJson(mutationPaths)
+  const stability = stabilityRaw === null ? EMPTY_STABILITY : stabilityFindings(stabilityRaw)
+  const mutation = mutationRaw === null ? null : mutationFinding(mutationRaw)
   const logs = logPaths.map((path) => {
     const relativePath = relativeArtifactPath(dir, path)
     return logExcerpt(relativePath, scenarioOf(relativePath), readText(path))
@@ -856,9 +924,12 @@ function collectEvidence(summary: RunSummary, options: CliOptions): Evidence {
   return {
     tests,
     coverage,
-    stability: stabilityRaw === null ? EMPTY_STABILITY : stabilityFindings(stabilityRaw),
-    reliability: reliabilityRaw === null ? EMPTY_RELIABILITY : reliabilityFindings(reliabilityRaw),
-    mutation: mutationRaw === null ? null : mutationFinding(mutationRaw),
+    stability,
+    reliability:
+      reliabilityRaw === null
+        ? derivedReliability({ stability, mutation })
+        : reliabilityFindings(reliabilityRaw),
+    mutation,
     logs,
   }
 }
