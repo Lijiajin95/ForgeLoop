@@ -185,9 +185,11 @@ function makeLayout(root: string): Layout {
   const recordsRoot = join(root, 'records')
   const dshHome = join(root, 'dsh-home')
   const opsDir = join(root, 'ops')
-  for (const dir of [project, recordsRoot, dshHome, opsDir]) mkdirSync(dir, { recursive: true })
-  seedCredentialsInto({ home: dshHome })
   const targetDir = join(root, 'target')
+  for (const dir of [project, recordsRoot, dshHome, opsDir, targetDir]) {
+    mkdirSync(dir, { recursive: true })
+  }
+  seedCredentialsInto({ home: dshHome })
   const toolDir = join(recordsRoot, 'projects', PROJECT, 'deployments', 'tools')
   mkdirSync(toolDir, { recursive: true })
   return {
