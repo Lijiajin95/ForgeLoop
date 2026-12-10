@@ -700,6 +700,9 @@ export const RELIABILITY_CSS = `
 .flb-arch-observation-panel h4{margin:0;font-size:14px}
 .flb-arch-description,.flb-arch-notice{margin:6px 0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
 .flb-arch-notice{padding-inline-start:8px;border-inline-start:2px solid var(--dsw-alias-state-warning-primary)}
+.flb-arch-guide ul{margin:5px 0 0;padding-inline-start:18px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6}
+.flb-arch-guide li+li{margin-block-start:4px}
+.flb-arch-trend-note{display:flex;flex-wrap:wrap;gap:2px 10px;margin:6px 0 0;font-size:11px;line-height:1.45;color:var(--dsw-alias-label-secondary)}
 .flb-arch-trend{border-block-start:1px solid var(--dsw-alias-border-l1);padding-block-start:10px}
 .flb-arch-chart{max-height:235px}
 .flb-arch-segment{stroke:var(--dsw-alias-brand-primary);stroke-width:1.75}

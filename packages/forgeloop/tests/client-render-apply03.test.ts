@@ -1369,6 +1369,25 @@ describe('reliability pane', () => {
 })
 
 describe('architecture metrics by commit', () => {
+  it('offers collapsed guidance for the active observation', () => {
+    for (const [observation, guidance] of [
+      ['boundary', 'guideBoundaryChecks'],
+      ['propagation', 'guidePropagationBaseline'],
+      ['diffusion', 'guideDiffusionTasks'],
+      ['capabilities', 'guideCapabilitiesProof'],
+    ]) {
+      const view = renderPane({ data: makeReport() }, [0, 1, '', '', observation])
+      const guide = must(
+        elementsOf(view).find((item) => classNameOf(item).split(' ').includes('flb-arch-guide')),
+        'observation guidance',
+      )
+      expect(guide.type).toBe('details')
+      expect(guide.props['open']).toBeUndefined()
+      expect(textOf(guide)).toContain('reliability.architecture.readingGuide')
+      expect(textOf(guide)).toContain('reliability.architecture.' + guidance)
+    }
+  })
+
   it('compares propagation against a baseline and keeps commit churn separate from task evidence', () => {
     const first = 'a'.repeat(40)
     const second = 'b'.repeat(40)
@@ -1415,6 +1434,15 @@ describe('architecture metrics by commit', () => {
     expect(textOf(row)).toContain('25.00%')
     expect(textOf(row)).toContain('31.25%')
     expect(textOf(row)).toContain('+6.25 pp')
+    expect(
+      propagation.some(({ children }) => children.includes('reliability.architecture.deltaNote')),
+    ).toBe(true)
+    const legend = must(
+      propagation.find((item) => classNameOf(item) === 'flb-arch-trend-note'),
+      'trend legend',
+    )
+    expect(textOf(legend)).toContain('reliability.architecture.trendCurrent')
+    expect(textOf(legend)).toContain('reliability.architecture.trendBaseline')
     expect(
       propagation.find(({ props }) => props['data-baseline'] === 'true')?.props['data-commit'],
     ).toBe(first)
@@ -1525,6 +1553,7 @@ describe('architecture metrics by commit', () => {
     const ratioText = textOf(ratio)
     expect(ratioText).toContain('50.00%')
     expect(ratioText).toContain('reliability.architecture.incomparable')
+    expect(ratioText).not.toContain('reliability.architecture.deltaNote')
     const missing = renderPane({ data: makeReport({ history }) }, [
       0,
       1,

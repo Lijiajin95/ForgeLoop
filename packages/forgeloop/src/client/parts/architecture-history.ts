@@ -28,6 +28,12 @@ type Series = {
 const definitions = architectureMetricGroups.flatMap(({ metrics }) => metrics)
 const observations = ['boundary', 'propagation', 'diffusion', 'capabilities'] as const
 type Observation = (typeof observations)[number]
+const guideTopics = {
+  boundary: ['guideBoundaryChecks', 'guideBoundaryChanges'],
+  propagation: ['guidePropagationBaseline', 'guidePropagationScale'],
+  diffusion: ['guideDiffusionFiles', 'guideDiffusionTasks'],
+  capabilities: ['guideCapabilitiesProof', 'guideCapabilitiesWindow'],
+} satisfies Record<Observation, readonly string[]>
 
 const boundaryReadings = ['introducedViolations', 'persistentViolations', 'resolvedViolations']
 const propagationReadings = [
@@ -302,6 +308,9 @@ function comparisonTable(
         ),
       ),
     ),
+    comparable
+      ? h('p', { className: 'flb-rel-note' }, t('reliability.architecture.deltaNote'))
+      : null,
   )
 }
 
@@ -600,6 +609,21 @@ function observationDetails(props: {
   )
 }
 
+function readingGuide(t: Translator, observation: Observation) {
+  return h(
+    'details',
+    { className: 'flb-rel-trend-table flb-arch-guide' },
+    h('summary', null, t('reliability.architecture.readingGuide')),
+    h(
+      'ul',
+      null,
+      guideTopics[observation].map((topic) =>
+        h('li', { key: topic }, t('reliability.architecture.' + topic)),
+      ),
+    ),
+  )
+}
+
 function trendMetrics(language: 0 | 1, points: readonly Point[], observation: Observation) {
   const keys = new Set([
     ...structural,
@@ -657,7 +681,17 @@ function observationTrend(props: {
       baseline: props.baseline?.commit,
       onSelect: props.onCommit,
     }),
-    h('p', { className: 'flb-rel-note' }, t('reliability.architecture.scopeNote')),
+    h(
+      'p',
+      { className: 'flb-arch-trend-note' },
+      h('span', null, t('reliability.architecture.scopeNote')),
+      reading(current, metric.key) === null
+        ? null
+        : h('span', null, t('reliability.architecture.trendCurrent')),
+      reading(props.baseline, metric.key) === null
+        ? null
+        : h('span', null, t('reliability.architecture.trendBaseline')),
+    ),
     historyTable(t, points, metric),
   )
 }
@@ -740,6 +774,7 @@ export function ArchitectureHistory(props: {
         baseline,
         onOpenEvidence: props.onOpenEvidence,
       }),
+      readingGuide(t, observation),
       current && metric
         ? observationTrend({
             t,
@@ -795,15 +830,34 @@ export const architectureZh = {
   'reliability.architecture.boundaryScope': '新增、存续和已消除违规按第一父提交计算。',
   'reliability.architecture.changedFiles': '提交改动 {count} 个文件',
   'reliability.architecture.propagationScope':
-    'PC 按各快照的完整源码图计算。文件数变化时，请同时看可达对和文件数。固定文件范围的 PC 尚未采集。',
-  'reliability.architecture.diffusionMissing':
-    '这里是相对第一父提交的源码变更。按需求统计的业务组件数、跨界修改和返工尚未采集。',
+    '全图 PC = 可达有向对 ÷ 文件数²，包含文件到自身。固定文件范围的 PC 尚未采集。',
+  'reliability.architecture.diffusionMissing': '按需求统计的业务组件数、跨界修改和返工尚未采集。',
   'reliability.architecture.capabilitiesMissing':
     '当前没有与所选提交绑定的架构场景验收记录。工程与运行证据按项目时间窗汇总。',
   'reliability.architecture.evidenceTitle': '工程与运行证据',
   'reliability.architecture.openEvidence': '展开工程与运行证据',
-  'reliability.architecture.scopeNote':
-    '横轴按主线提交顺序排列。缺失数据或测量口径变化时，折线断开。',
+  'reliability.architecture.scopeNote': '横轴按主线提交顺序排列。缺少读数或口径变化时断线。',
+  'reliability.architecture.trendCurrent': '竖线标记当前提交。点击数据点可切换提交。',
+  'reliability.architecture.trendBaseline': '空心点标记比较基线。',
+  'reliability.architecture.deltaNote':
+    '变化按原始读数计算。正值表示增加，百分比的变化用百分点（pp）表示。',
+  'reliability.architecture.readingGuide': '如何解读',
+  'reliability.architecture.guideBoundaryChecks':
+    '「通过」表示所选快照符合已检查的契约规则。出现扫描缺口时，先核对文件归属和无法解析的引用。',
+  'reliability.architecture.guideBoundaryChanges':
+    '新增违规帮助定位本次引入的问题。存续违规是仍待处理的旧问题。核对对应提交的依赖改动可进一步定位来源。',
+  'reliability.architecture.guidePropagationBaseline':
+    '自动基线优先用第一父提交。历史记录缺少父提交标识时，用上一个测点。也可手动选择更早的提交。',
+  'reliability.architecture.guidePropagationScale':
+    '文件数增加时，PC 下降仍可能伴随更多可达关系。一起看文件数和可达有向对，再展开逐提交数据定位变化。',
+  'reliability.architecture.guideDiffusionFiles':
+    '文件、架构层和代码行数来自当前提交与第一父提交的差异。文件移动按旧路径删除和新路径新增计数。',
+  'reliability.architecture.guideDiffusionTasks':
+    '一项需求可以跨多个提交。判断修改是否变难，要统计整项需求触及的业务组件，并与同类需求比较。',
+  'reliability.architecture.guideCapabilitiesProof':
+    '恢复和幂等需要故障或重试场景的实际结果。兼容和替换需要受支持版本组合或同一验收场景的结果。',
+  'reliability.architecture.guideCapabilitiesWindow':
+    '可在工程与运行证据中查找相关记录。用提交身份、场景和验收条件核对后，再用记录判断当前提交。',
 }
 
 export const architectureEn = {
@@ -848,13 +902,35 @@ export const architectureEn = {
     'New, retained and resolved findings are measured against the first parent.',
   'reliability.architecture.changedFiles': '{count} files in commit',
   'reliability.architecture.propagationScope':
-    'PC uses each snapshot’s full source graph. Read reachable pairs alongside file count when scope changes. Fixed-scope PC has no readings yet.',
+    'Full-graph PC divides reachable ordered pairs by the square of the file count, including each file’s path to itself. Fixed-scope PC has no readings yet.',
   'reliability.architecture.diffusionMissing':
-    'Source changes are relative to the first parent. Business components touched, cross-boundary changes and rework per requirement have no readings yet.',
+    'Business components touched, cross-boundary changes and rework per requirement have no readings yet.',
   'reliability.architecture.capabilitiesMissing':
     'Architecture scenario results are unavailable for this commit. Engineering and runtime evidence covers the project reporting window.',
   'reliability.architecture.evidenceTitle': 'Engineering and runtime evidence',
   'reliability.architecture.openEvidence': 'Open engineering and runtime evidence',
   'reliability.architecture.scopeNote':
-    'The horizontal axis follows mainline commit order. Gaps mark missing data or different measurement methods.',
+    'Commits are shown in mainline order. Gaps mark missing readings or a different measurement method.',
+  'reliability.architecture.trendCurrent':
+    'The vertical line marks the selected commit. Select a point to inspect its commit.',
+  'reliability.architecture.trendBaseline': 'The hollow point marks the baseline.',
+  'reliability.architecture.deltaNote':
+    'Changes use unrounded readings. Positive values indicate increases. Differences between percentages are shown in percentage points (pp).',
+  'reliability.architecture.readingGuide': 'How to read this view',
+  'reliability.architecture.guideBoundaryChecks':
+    'Passing means the selected snapshot meets the rules that were checked. If the scan has gaps, check file ownership and unresolved references first.',
+  'reliability.architecture.guideBoundaryChanges':
+    'New findings identify issues introduced by this commit. Retained findings are earlier issues still present. Inspect the commit’s dependency changes to locate their source.',
+  'reliability.architecture.guidePropagationBaseline':
+    'The automatic baseline uses the first parent. Older snapshots without a parent ID use the preceding reading. You can also select an earlier commit.',
+  'reliability.architecture.guidePropagationScale':
+    'When the file count grows, PC can fall while reachable pairs increase. Read both values alongside the file count, then open the per-commit data to locate the change.',
+  'reliability.architecture.guideDiffusionFiles':
+    'File, layer and line counts come from the diff against the first parent. Renames count as removal of the old path and addition of the new path.',
+  'reliability.architecture.guideDiffusionTasks':
+    'A requirement can span several commits. To tell whether changes are getting harder, count business components across the entire requirement and compare similar requirements.',
+  'reliability.architecture.guideCapabilitiesProof':
+    'Recovery and idempotency need observed fault or retry results. Compatibility and replacement need results from supported version combinations or the same acceptance scenario.',
+  'reliability.architecture.guideCapabilitiesWindow':
+    'Look for related records in Engineering and runtime evidence. Match the commit, scenario and acceptance criteria before using a result to assess this commit.',
 }
