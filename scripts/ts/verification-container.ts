@@ -59,7 +59,14 @@ export const VERIFICATION_TARGETS = {
     model: 'either',
     enable: 'FORGELOOP_REAL_OPS',
     hostPathOption: 'FORGELOOP_REAL_OPS_ROOT',
-    options: ['FORGELOOP_REAL_OPS_INTERRUPT', 'FORGELOOP_REAL_OPS_TIMEOUT_MS'],
+    options: [
+      'FORGELOOP_REAL_OPS_INTERRUPT',
+      'FORGELOOP_REAL_OPS_TIMEOUT_MS',
+      'FORGELOOP_REAL_OPS_AGENT_PROVIDER',
+      'FORGELOOP_REAL_OPS_AGENT_MODEL',
+      'FORGELOOP_REAL_MODEL_AGENT_PROVIDER',
+      'FORGELOOP_REAL_MODEL_AGENT_MODEL',
+    ],
   },
   'real-self-e2e': {
     scripts: ['real-self-e2e'],
