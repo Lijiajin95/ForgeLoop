@@ -112,7 +112,10 @@ describe('business dialogue intent', () => {
       expect(intent.shape, text).toBe('compound')
       expect(intent.write, text).toBe(true)
       const parts = dialogueParts(text)
-      expect(parts.filter((part) => part.kind === 'handover'), text).toHaveLength(1)
+      expect(
+        parts.filter((part) => part.kind === 'handover'),
+        text,
+      ).toHaveLength(1)
     }
   })
 })

@@ -699,11 +699,7 @@ function MigrationControls(props: { read: Reader }) {
           'ul',
           { className: 'flb-product-rebuild-batches' },
           ...state.failures.map((item) =>
-            h(
-              'li',
-              null,
-              item.path === '' ? item.reason : `${item.path}：${item.reason}`,
-            ),
+            h('li', null, item.path === '' ? item.reason : `${item.path}：${item.reason}`),
           ),
         ),
     h(

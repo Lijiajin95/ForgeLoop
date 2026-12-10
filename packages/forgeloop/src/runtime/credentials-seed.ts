@@ -43,7 +43,10 @@ export function realDshHome(env: NodeJS.ProcessEnv = process.env): string {
  * 成功路径的模型认证来源：环境里导出的密钥，或正式 DSH 的凭据副本。
  * 两者都没有时隔离实例无法认证，调用方应报告环境未就绪。
  */
-export function credentialSourceAvailable(env: NodeJS.ProcessEnv, keyEnvs: readonly string[]): boolean {
+export function credentialSourceAvailable(
+  env: NodeJS.ProcessEnv,
+  keyEnvs: readonly string[],
+): boolean {
   if (keyEnvs.some((name) => (env[name] ?? '').trim() !== '')) return true
   return existsSync(credentialsSourcePath(env))
 }

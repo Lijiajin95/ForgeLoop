@@ -352,26 +352,38 @@ describe('项目迁移面板的交互', () => {
     expect(textOf(treeOf(mount))).toContain('迁移失败：执行服务不可用')
   })
 })
-  it('列出失败条目的具体原因，而不是只给一个失败计数', async () => {
-    const mount = mountPanel({
-      read: {
-        projectMigrationPlan: () => Promise.resolve({}),
-        projectMigrationRun: () =>
-          Promise.resolve({
-            libraryWritten: 0,
-            stateWritten: 0,
-            failed: 1,
-            results: [
-              { path: 'CONTEXT.md', target: 'library', id: 'doc.context', ok: false, reason: '需求库条目 id 只能是小写字母' },
-              { path: 'README.md', target: 'library', id: 'doc.readme', ok: true, reason: '写入需求库' },
-            ],
-          }),
-      },
-    })
-    click(buttonWithText(treeOf(mount), '执行迁移'))
-    await settle()
-    const text = textOf(treeOf(mount))
-    expect(text).toContain('CONTEXT.md')
-    expect(text).toContain('需求库条目 id 只能是小写字母')
-    expect(text).not.toContain('doc.readme')
+it('列出失败条目的具体原因，而不是只给一个失败计数', async () => {
+  const mount = mountPanel({
+    read: {
+      projectMigrationPlan: () => Promise.resolve({}),
+      projectMigrationRun: () =>
+        Promise.resolve({
+          libraryWritten: 0,
+          stateWritten: 0,
+          failed: 1,
+          results: [
+            {
+              path: 'CONTEXT.md',
+              target: 'library',
+              id: 'doc.context',
+              ok: false,
+              reason: '需求库条目 id 只能是小写字母',
+            },
+            {
+              path: 'README.md',
+              target: 'library',
+              id: 'doc.readme',
+              ok: true,
+              reason: '写入需求库',
+            },
+          ],
+        }),
+    },
   })
+  click(buttonWithText(treeOf(mount), '执行迁移'))
+  await settle()
+  const text = textOf(treeOf(mount))
+  expect(text).toContain('CONTEXT.md')
+  expect(text).toContain('需求库条目 id 只能是小写字母')
+  expect(text).not.toContain('doc.readme')
+})

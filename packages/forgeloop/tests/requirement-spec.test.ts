@@ -228,7 +228,6 @@ describe('deterministic spec validation', () => {
     }).not.toThrow()
   })
 
-
   it('用 2026-12-08 真实失败样本回归：澄清回答后的合成引用可以通过', () => {
     // 取自 req-20261208034743-4b4b81 的需求版本 2 正文与失败尝试里的 source 原文。
     const versionText =
