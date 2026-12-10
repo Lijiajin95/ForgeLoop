@@ -4,20 +4,46 @@
  *
  * 契约只描述稳定规则：分层、允许的依赖方向、外部表面、退役路径。
  * 源码文件、工具名和 Web 端点从实现自动发现，避免“新增文件先登记”的重复维护。
- * 用法：node scripts/ts/contracts.ts [--metrics]
+ * 用法：node scripts/ts/contracts.ts [--metrics | --report [--target <目录>]]
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync, writeSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { waitPrimitiveIssues } from '../../packages/forgeloop/src/domain/wait-primitives.ts'
+import { inspectArchitecture } from './support/architecture.ts'
 import { requireValue } from './support/runtime.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
+const ARCHITECTURE_POLICY = join(ROOT, 'contracts', 'architecture.json')
 const failures: string[] = []
 
 function fail(message: string): void {
   failures.push(message)
+}
+
+function printArchitectureReport(): number {
+  const targetIndex = process.argv.indexOf('--target')
+  const target = targetIndex === -1 ? ROOT : process.argv[targetIndex + 1]
+  if (target === undefined || target.startsWith('--')) {
+    console.log(
+      JSON.stringify({
+        kind: 'architecture-report',
+        schemaVersion: 1,
+        status: 'unavailable',
+        errors: ['--target 需要目录'],
+      }),
+    )
+    return 2
+  }
+  const report = inspectArchitecture(target, ARCHITECTURE_POLICY)
+  // 报告常超过 64KB：同步写入 fd 1，避免 process.exit 截断管道里尚未刷出的内容。
+  writeSync(1, `${JSON.stringify(report, null, 2)}\n`)
+  return report.status === 'violations' ? 1 : report.status === 'unavailable' ? 2 : 0
+}
+
+if (process.argv.includes('--report')) {
+  process.exit(printArchitectureReport())
 }
 
 function messageOf(error: unknown): string {
