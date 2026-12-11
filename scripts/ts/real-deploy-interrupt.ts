@@ -216,6 +216,7 @@ function readState(site: Site): { state: string; intentId: string; decisions: st
   let db: DatabaseSync
   try {
     db = new DatabaseSync(dbPathOf(site), { readOnly: true })
+    db.exec('PRAGMA busy_timeout = 5000')
   } catch {
     // 子进程可能正在初始化数据库；下一轮轮询再读。
     return { state: '', intentId: '', decisions: [] }
@@ -236,6 +237,9 @@ function readState(site: Site): { state: string; intentId: string; decisions: st
       intentId: textOf(intent?.['intent_id']),
       decisions,
     }
+  } catch {
+    // 被杀宿主或仍在收尾的工具进程会短暂持有写锁：交给轮询重试，不把瞬时锁当成中断结论。
+    return { state: '', intentId: '', decisions: [] }
   } finally {
     db.close()
   }
@@ -450,6 +454,7 @@ function copyRecordDatabases(results: readonly Record<string, unknown>[], dir: s
     const target = join(dir, `records-${String(item['scenario'])}.sqlite`)
     const source = new DatabaseSync(db, { readOnly: true })
     try {
+      source.exec('PRAGMA busy_timeout = 5000')
       source.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`)
     } finally {
       source.close()
