@@ -131,8 +131,9 @@ Markdown 修复简报（每条含复现命令、目标文件与优先级）。�
 
 ### 每日重型验证与自动修复
 
-[heavy-daily.yml](.github/workflows/heavy-daily.yml) 每天 UTC 18:00（Asia/Shanghai 02:00）运行一次，
-也可手动触发。逐项执行重型门禁，某一项失败不阻断其余项，最后统一判定；所有证据作为工件保留 14 天。
+[heavy-daily.yml](.github/workflows/heavy-daily.yml) 每天 UTC 18:23（Asia/Shanghai 02:23）运行一次，也可手动触发。
+刻意错开整点：GitHub 在整点前后调度拥塞时会延迟甚至跳过 `schedule` 事件，
+漏跑时用 `gh workflow run heavy-daily.yml` 手动补一次。逐项执行重型门禁，某一项失败不阻断其余项，最后统一判定；所有证据作为工件保留 14 天。
 
 运行结束后 `triage` 作业自动完成三件事：
 

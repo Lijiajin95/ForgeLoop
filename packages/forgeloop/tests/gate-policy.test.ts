@@ -71,7 +71,7 @@ describe('每日重型验证', () => {
   const workflow = read('.github/workflows/heavy-daily.yml')
 
   it('每天定时运行并保留手动触发', () => {
-    expect(workflow).toContain("cron: '0 18 * * *'")
+    expect(workflow).toContain("cron: '23 18 * * *'")
     expect(workflow).toContain('workflow_dispatch:')
   })
 
