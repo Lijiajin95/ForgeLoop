@@ -351,10 +351,25 @@ describe('rebuild model output parsing', () => {
     expect(parsed.rejected[0]?.reason).toContain('id')
   })
 
+  it('skips invalid embedded objects and keeps the candidate payload', () => {
+    const text = `结果：\n{not json}\n{"foo": 1}\n${payload()}\n} 结束。`
+    const parsed = parseRebuildOutput(text)
+    expect(parsed.candidates.map((item) => item.id)).toEqual([ID])
+  })
+
+  it('extracts an embedded payload containing escaped quotes', () => {
+    const body = JSON.stringify({
+      candidates: [candidate({ summary: '含"引号"的说明' })],
+    })
+    const parsed = parseRebuildOutput(`分析：\n${body}\n结束`)
+    expect(parsed.candidates).toHaveLength(1)
+  })
+
   it('records non-object candidates and rejects output without JSON', () => {
     const parsed = parseRebuildOutput('{"candidates":[null]}')
     expect(parsed.candidates).toEqual([])
     expect(parsed.rejected[0]?.reason).toContain('对象')
     expect(() => parseRebuildOutput('not json')).toThrow(/JSON/)
+    expect(() => parseRebuildOutput('[]')).toThrow(/JSON 对象/)
   })
 })

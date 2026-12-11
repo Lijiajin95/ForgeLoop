@@ -701,7 +701,7 @@ function stripJsonFence(text: string): string {
 
 function tryJsonObject(text: string): Record<string, unknown> | undefined {
   try {
-    return asRecord(JSON.parse(text)) ?? undefined
+    return asRecord(JSON.parse(text))
   } catch {
     return undefined
   }
@@ -732,7 +732,7 @@ function topLevelObjects(text: string): string[] {
     }
     if (char === '}' && depth > 0) {
       depth -= 1
-      if (depth === 0 && start >= 0) {
+      if (depth === 0) {
         objects.push(text.slice(start, index + 1))
         start = -1
       }
@@ -764,6 +764,7 @@ function parseJsonPayload(text: string): unknown {
 function parseCandidatesFrom(
   record: Record<string, unknown>,
   strict: boolean,
+  withNodes: boolean,
 ): {
   readonly candidates: RebuildCandidate[]
   readonly rejected: RejectedCandidate[]
@@ -772,7 +773,9 @@ function parseCandidatesFrom(
   const list = record['candidates']
   if (!Array.isArray(list)) throw new RebuildError('重建输出缺少 candidates 数组')
   const nodes =
-    record['taxonomy_nodes'] === undefined ? [] : parseTaxonomyNodeList(record['taxonomy_nodes'])
+    !withNodes || record['taxonomy_nodes'] === undefined
+      ? []
+      : parseTaxonomyNodeList(record['taxonomy_nodes'])
   const candidates: RebuildCandidate[] = []
   const rejected: RejectedCandidate[] = []
   for (const [index, item] of list.entries()) {
@@ -800,12 +803,12 @@ export function parseRebuildOutput(text: string): {
 } {
   const record = asRecord(parseJsonPayload(text))
   if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
-  const parsed = parseCandidatesFrom(record, false)
+  const parsed = parseCandidatesFrom(record, false, true)
   return { candidates: parsed.candidates, nodes: parsed.nodes, rejected: parsed.rejected }
 }
 
 export function parseRebuildCandidates(text: string): RebuildCandidate[] {
   const record = asRecord(parseJsonPayload(text))
   if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
-  return parseCandidatesFrom(record, true).candidates
+  return parseCandidatesFrom(record, true, false).candidates
 }
