@@ -1248,7 +1248,7 @@ describe('client product pane', () => {
     expect(textOf(headerOf(pane))).toContain('采集：完成 1/3，材料 5')
     expect(textOf(headerOf(pane))).toContain('重建批次（3）')
     expect(textOf(headerOf(pane))).toContain('批次 1 失败：材料缺失')
-    expect(textOf(headerOf(pane))).toContain('批次 2 · 材料 0 · 候选 0 · 0.0s')
+    expect(textOf(headerOf(pane))).toContain('批次 2 · 材料 10 · 候选 4 · 2.5s')
     expect(textOf(headerOf(pane))).toContain('批次 0 · 材料 0 · 候选 0 · 0.0s')
 
     click(buttonWithText(headerOf(pane), '取消重建'))

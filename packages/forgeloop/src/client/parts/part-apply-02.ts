@@ -413,6 +413,9 @@ function rebuildBatchesOf(rebuild: RebuildStateView | null): RebuildBatchView[] 
         index: typeof item['index'] === 'number' ? item['index'] : undefined,
         status: typeof item['status'] === 'string' ? item['status'] : undefined,
         error: typeof item['error'] === 'string' ? item['error'] : undefined,
+        materials: typeof item['materials'] === 'number' ? item['materials'] : undefined,
+        candidates: typeof item['candidates'] === 'number' ? item['candidates'] : undefined,
+        durationMs: typeof item['durationMs'] === 'number' ? item['durationMs'] : undefined,
       })
     }
     return batches
