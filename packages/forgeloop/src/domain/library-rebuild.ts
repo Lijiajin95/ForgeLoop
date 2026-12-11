@@ -687,52 +687,125 @@ function candidateFromRecord(record: Record<string, unknown>, index: number): Re
   return candidate
 }
 
-export function parseRebuildOutput(text: string): {
-  readonly candidates: RebuildCandidate[]
-  readonly nodes: TaxonomyNode[]
-} {
-  const cleaned = text
+export interface RejectedCandidate {
+  readonly index: number
+  readonly reason: string
+}
+
+function stripJsonFence(text: string): string {
+  return text
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
-  let payload: unknown
+}
+
+function tryJsonObject(text: string): Record<string, unknown> | undefined {
   try {
-    payload = JSON.parse(cleaned)
+    return asRecord(JSON.parse(text)) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+function topLevelObjects(text: string): string[] {
+  const objects: string[] = []
+  let depth = 0
+  let start = -1
+  let inString = false
+  let escaped = false
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') {
+      inString = true
+      continue
+    }
+    if (char === '{') {
+      if (depth === 0) start = index
+      depth += 1
+      continue
+    }
+    if (char === '}' && depth > 0) {
+      depth -= 1
+      if (depth === 0 && start >= 0) {
+        objects.push(text.slice(start, index + 1))
+        start = -1
+      }
+    }
+  }
+  return objects
+}
+
+function embeddedJsonObject(text: string): Record<string, unknown> | undefined {
+  let found: Record<string, unknown> | undefined
+  for (const object of topLevelObjects(text)) {
+    const parsed = tryJsonObject(object)
+    if (parsed !== undefined && Array.isArray(parsed['candidates'])) found = parsed
+  }
+  return found
+}
+
+function parseJsonPayload(text: string): unknown {
+  const cleaned = stripJsonFence(text)
+  try {
+    return JSON.parse(cleaned)
   } catch (error) {
+    const embedded = embeddedJsonObject(cleaned)
+    if (embedded !== undefined) return embedded
     throw new RebuildError(`重建输出不是合法 JSON：${errorMessage(error)}`)
   }
-  const record = asRecord(payload)
-  if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
+}
+
+function parseCandidatesFrom(
+  record: Record<string, unknown>,
+  strict: boolean,
+): {
+  readonly candidates: RebuildCandidate[]
+  readonly rejected: RejectedCandidate[]
+  readonly nodes: TaxonomyNode[]
+} {
   const list = record['candidates']
   if (!Array.isArray(list)) throw new RebuildError('重建输出缺少 candidates 数组')
   const nodes =
     record['taxonomy_nodes'] === undefined ? [] : parseTaxonomyNodeList(record['taxonomy_nodes'])
-  const candidates = list.map((item, index) => {
+  const candidates: RebuildCandidate[] = []
+  const rejected: RejectedCandidate[] = []
+  for (const [index, item] of list.entries()) {
     const candidate = asRecord(item)
-    if (!candidate) throw new RebuildError(`重建候选 candidates[${index}] 必须是对象`)
-    return candidateFromRecord(candidate, index)
-  })
-  return { candidates, nodes }
+    if (!candidate) {
+      const reason = `重建候选 candidates[${index}] 必须是对象`
+      if (strict) throw new RebuildError(reason)
+      rejected.push({ index, reason })
+      continue
+    }
+    try {
+      candidates.push(candidateFromRecord(candidate, index))
+    } catch (error) {
+      if (strict) throw error
+      rejected.push({ index, reason: errorMessage(error) })
+    }
+  }
+  return { candidates, rejected, nodes }
+}
+
+export function parseRebuildOutput(text: string): {
+  readonly candidates: RebuildCandidate[]
+  readonly nodes: TaxonomyNode[]
+  readonly rejected: readonly RejectedCandidate[]
+} {
+  const record = asRecord(parseJsonPayload(text))
+  if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
+  const parsed = parseCandidatesFrom(record, false)
+  return { candidates: parsed.candidates, nodes: parsed.nodes, rejected: parsed.rejected }
 }
 
 export function parseRebuildCandidates(text: string): RebuildCandidate[] {
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '')
-  let payload: unknown
-  try {
-    payload = JSON.parse(cleaned)
-  } catch (error) {
-    throw new RebuildError(`重建输出不是合法 JSON：${errorMessage(error)}`)
-  }
-  const record = asRecord(payload)
+  const record = asRecord(parseJsonPayload(text))
   if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
-  const list = record['candidates']
-  if (!Array.isArray(list)) throw new RebuildError('重建输出缺少 candidates 数组')
-  return list.map((item, index) => {
-    const candidate = asRecord(item)
-    if (!candidate) throw new RebuildError(`重建候选 candidates[${index}] 必须是对象`)
-    return candidateFromRecord(candidate, index)
-  })
+  return parseCandidatesFrom(record, true).candidates
 }

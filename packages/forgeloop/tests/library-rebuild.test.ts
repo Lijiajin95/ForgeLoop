@@ -6,6 +6,7 @@ import {
   candidateSource,
   orderEvidence,
   parseRebuildCandidates,
+  parseRebuildOutput,
   planRebuild,
   renderCandidateEntry,
   summarizeRebuildPlan,
@@ -332,5 +333,28 @@ describe('rebuild model output parsing', () => {
     const parsed = parseRebuildCandidates(JSON.stringify({ candidates: [withoutGaps] }))
     expect(parsed[0]?.gaps).toEqual([])
     expect(() => parseRebuildCandidates(payload({ topics: 'rule' }))).toThrow(/topics/)
+  })
+
+  it('extracts the JSON object from prose and tool markup', () => {
+    const text = `分析完毕。\n<｜DSML｜ ...>pwd && ls</｜DSML｜>\n\n${payload()}\n\n以上是结果。`
+    const parsed = parseRebuildOutput(text)
+    expect(parsed.candidates.map((item) => item.id)).toEqual([ID])
+    expect(parsed.rejected).toEqual([])
+  })
+
+  it('keeps valid candidates when another candidate is malformed', () => {
+    const parsed = parseRebuildOutput(
+      JSON.stringify({ candidates: [candidate(), candidate({ id: 'Bad Id' })] }),
+    )
+    expect(parsed.candidates.map((item) => item.id)).toEqual([ID])
+    expect(parsed.rejected).toHaveLength(1)
+    expect(parsed.rejected[0]?.reason).toContain('id')
+  })
+
+  it('records non-object candidates and rejects output without JSON', () => {
+    const parsed = parseRebuildOutput('{"candidates":[null]}')
+    expect(parsed.candidates).toEqual([])
+    expect(parsed.rejected[0]?.reason).toContain('对象')
+    expect(() => parseRebuildOutput('not json')).toThrow(/JSON/)
   })
 })

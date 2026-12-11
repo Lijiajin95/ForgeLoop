@@ -227,6 +227,24 @@ describe('library rebuild run', () => {
     expect(store.get(runId)?.finishedAt).toBe(NOW)
   })
 
+  it('keeps valid candidates when the model emits a malformed one', async () => {
+    const { service } = setup(() =>
+      asyncResult(() =>
+        completed(
+          JSON.stringify({
+            candidates: [candidateJson(), candidateJson({ id: 'Bad Id' })],
+          }),
+        ),
+      ),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'done', candidates: 1, published: 1 })
+    expect(readFileSync(join(run.reportPath, 'run.json'), 'utf8')).toContain('丢弃 1 条候选')
+  })
+
   it('keeps an unchanged draft untouched on rerun', async () => {
     const { service, entryPath } = setup(() =>
       asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),

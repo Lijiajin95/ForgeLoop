@@ -18,6 +18,7 @@ import {
   type RebuildEntrySnapshot,
   type RebuildPlan,
   type RebuildReviewSummary,
+  type RejectedCandidate,
 } from '../domain/library-rebuild.js'
 import {
   mergeTaxonomyNodes,
@@ -498,6 +499,10 @@ export class LibraryRebuildService {
       })
       const durationMs = Date.now() - startedAt
       if (result.error) input.errors.push(result.error)
+      if (result.rejected.length > 0) {
+        const first = result.rejected[0]?.reason ?? ''
+        input.errors.push(`批次 ${index + 1} 丢弃 ${result.rejected.length} 条候选：${first}`)
+      }
       nodes.push(...result.nodes)
       const valid: RebuildCandidate[] = []
       for (const candidate of result.candidates) {
@@ -506,7 +511,11 @@ export class LibraryRebuildService {
         else invalid.push({ candidate, reasons: [...check.reasons] })
       }
       if (valid.length > 0) mergeCandidateConflicts(merged, valid, input.conflicts)
-      if (!result.error && valid.length === result.candidates.length) {
+      if (
+        !result.error &&
+        result.rejected.length === 0 &&
+        valid.length === result.candidates.length
+      ) {
         processedEvidence.push(...batch.map(({ evidenceId }) => evidenceId))
       }
       log.push({
@@ -541,6 +550,7 @@ export class LibraryRebuildService {
     readonly candidates: readonly RebuildCandidate[]
     readonly nodes: readonly TaxonomyNode[]
     readonly error: string
+    readonly rejected: readonly RejectedCandidate[]
   }> {
     const prompt = libraryRebuildPrompt({
       materials: input.batch,
@@ -571,6 +581,7 @@ export class LibraryRebuildService {
         candidates: [],
         nodes: [],
         error: `批次 ${input.index + 1} 调用失败：${errorMessage(error)}`,
+        rejected: [],
       }
     }
     if (result.status !== 'completed') {
@@ -578,16 +589,23 @@ export class LibraryRebuildService {
         candidates: [],
         nodes: [],
         error: `批次 ${input.index + 1} 未完成：${result.reason || result.status}`,
+        rejected: [],
       }
     }
     try {
       const parsed = parseRebuildOutput(result.text)
-      return { candidates: parsed.candidates, nodes: parsed.nodes, error: '' }
+      return {
+        candidates: parsed.candidates,
+        nodes: parsed.nodes,
+        error: '',
+        rejected: parsed.rejected,
+      }
     } catch (error) {
       return {
         candidates: [],
         nodes: [],
         error: `批次 ${input.index + 1} 输出不可用：${errorMessage(error)}`,
+        rejected: [],
       }
     }
   }
