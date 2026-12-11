@@ -30,7 +30,11 @@ describe('library rebuild prompt', () => {
     expect(text).toContain('不要向用户提问')
     expect(text).toContain('evidence')
     expect(text).toContain('至少一条')
-    expect(LIBRARY_REBUILD_PROMPT_VERSION).toBe('library-rebuild-v1')
+    expect(text).toContain('ref: docs/order.md')
+    expect(text).toContain('locator: 取消规则')
+    expect(text).toContain('time: 2026-11-01')
+    expect(text).toContain('digest: sha256:8968cc9af11d9faf9c5cff57239cb184')
+    expect(LIBRARY_REBUILD_PROMPT_VERSION).toBe('library-rebuild-v2')
   })
 
   it('renders placeholders when there are no materials or library entries', () => {
@@ -39,7 +43,7 @@ describe('library rebuild prompt', () => {
     expect(text).toContain('（库为空）')
   })
 
-  it('marks unknown evidence time and keeps source kinds visible', () => {
+  it('labels evidence fields and omits empty time and digest lines', () => {
     const text = libraryRebuildPrompt({
       materials: [
         {
@@ -55,7 +59,10 @@ describe('library rebuild prompt', () => {
       batch: 1,
       batches: 1,
     })
-    expect(text).toContain('时间未知')
-    expect(text).toContain('[git] abc1234')
+    expect(text).toContain('[EV-abc1234] [git]')
+    expect(text).toContain('ref: abc1234')
+    expect(text).toContain('locator: docs/order.md')
+    expect(text).not.toContain('time: ')
+    expect(text).not.toContain('digest: ')
   })
 })
