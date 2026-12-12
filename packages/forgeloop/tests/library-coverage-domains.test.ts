@@ -19,6 +19,25 @@ function material(ref: string, text: string, locator = '正文') {
 }
 
 describe('domain material inventory', () => {
+  it('fills batches across small domains and reserves room for unclassified evidence', () => {
+    const mixed = [
+      material('a', '订单'),
+      material('b', '取消'),
+      material('c', '支付'),
+      material('d', '其它'),
+    ]
+    const plan = planDomainBatches(mixed, NODES, { perBatch: 3, maxBatches: 2 })
+    expect(plan.batches.map((group) => group.materials.length)).toEqual([3, 1])
+    expect(plan.overBudget).toEqual({})
+    const limited = planDomainBatches(
+      [...Array.from({ length: 10 }, (_, i) => material(String(i), '订单')), ...mixed],
+      NODES,
+      { perBatch: 3, maxBatches: 1 },
+    )
+    expect(limited.batches[0]?.materials.map((m) => m.ref)).toContain('d')
+    expect(new Set(limited.batches.flatMap((b) => b.materials)).size).toBe(3)
+  })
+
   it('assigns materials to the most specific matching domain', () => {
     expect(domainOfMaterial(material('docs/cancel.md', '已发货订单取消规则'), NODES)).toBe(
       'orders.cancel',

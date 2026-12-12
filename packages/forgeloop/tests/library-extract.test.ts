@@ -44,6 +44,35 @@ function commit(root: string, date: string, message: string): Promise<void> {
 }
 
 describe('multi-source extraction', () => {
+  it('reserves bounded current source for baseline, changed and classified paths', async () => {
+    const root = project()
+    git(root, ['init', '-q'])
+    write(root, 'src/q-latest.ts', 'export const current=1')
+    await commit(root, '2026-10-01T00:00:00Z', 'latest')
+    for (const name of ['a', 'b', 'c']) write(root, `docs/${name}.md`, '# doc')
+    write(root, 'src/a.ts', 'unrelated')
+    write(root, 'src/z-rule.ts', '退款'.repeat(5000))
+    write(root, 'src/checkout.ts', 'checkout')
+    write(root, 'src/z-cart.ts', 'cart')
+    write(root, 'records/report.ts', 'ignored')
+    const result = await collectRebuildMaterials(root, {
+      source: 'always',
+      recordsRoot: join(root, 'records'),
+      sourceFiles: 4,
+      sourceHints: { paths: ['src/z-rule.ts'], topics: ['checkout'], categories: ['cart'] },
+    })
+    const source = result.materials.filter((item) => item.kind === 'source')
+    expect(source.map((item) => item.ref).sort()).toEqual([
+      'src/checkout.ts',
+      'src/q-latest.ts',
+      'src/z-cart.ts',
+      'src/z-rule.ts',
+    ])
+    expect(
+      source.every((item) => Buffer.byteLength(item.text) <= 8000 && !item.text.includes('�')),
+    ).toBe(true)
+  })
+
   it('collects docs, acceptance titles and source fallback without touching the library dir', async () => {
     const root = project()
     write(root, 'README.md', '# 订单系统\n\n支持取消。\n')

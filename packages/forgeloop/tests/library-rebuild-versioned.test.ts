@@ -64,8 +64,13 @@ describe('versioned library rebuild', () => {
     repo.syncLibrary([], '2026-12-01')
     mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
     writeFileSync(join(dir, 'docs/product/library/rule.file.md'), doc('rule.file'))
+    let prompt = ''
     const service = createLibraryRebuild(config, repo, {
-      run: () => asyncResult(() => completed('{"candidates":[]}')),
+      run: (request) =>
+        asyncResult(() => {
+          prompt = request.prompt
+          return completed('{"candidates":[]}')
+        }),
     })
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
@@ -75,6 +80,9 @@ describe('versioned library rebuild', () => {
     expect(JSON.parse(report)).toMatchObject({
       baseline: { total: 94, readable: 1, missing: 93, incomplete: true },
     })
+    expect(prompt).toContain('rule.a92')
+    expect(prompt).toContain('正文缺失')
+    expect(prompt).toContain('[rule.file] confirmed v1\n正文')
     expect(report).toContain('rule.a92')
     expect(readFileSync(join(run.reportPath, 'report.md'), 'utf8')).toContain('93 条')
   })

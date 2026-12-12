@@ -30,6 +30,11 @@ describe('library rebuild prompt', () => {
     expect(text).toContain('不要向用户提问')
     expect(text).toContain('evidence')
     expect(text).toContain('至少一条')
+    expect(text).toContain('代码是当前事实')
+    expect(text).toContain('文档是意图')
+    expect(text).toContain('沿用原条目 id')
+    expect(text).not.toContain('同主题规则发生变化时用新的 id')
+
     expect(text).toContain('ref: docs/order.md')
     expect(text).toContain('locator: 取消规则')
     expect(text).toContain('time: 2026-11-01')

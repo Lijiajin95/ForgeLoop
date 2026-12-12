@@ -3,7 +3,7 @@ import { bestEffort } from './best-effort.js'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { projectDir, sessionsDir, type ForgeLoopConfig } from '../config.js'
-import { parseLibraryEntry } from '../domain/library.js'
+import { parseLibraryEntry, renderLibraryIndex } from '../domain/library.js'
 import { AGENT_PRODUCT } from '../domain/agents.js'
 import { errorMessage } from '../domain/errors.js'
 import {
@@ -27,12 +27,7 @@ import {
   type TaxonomyAssignment,
   type TaxonomyNode,
 } from '../domain/library-taxonomy.js'
-import {
-  applicableLibraryEntries,
-  loadTaxonomy,
-  renderAnalysisLibraryBatches,
-  saveTaxonomy,
-} from './library-taxonomy.js'
+import { applicableLibraryEntries, loadTaxonomy, saveTaxonomy } from './library-taxonomy.js'
 import {
   compareToLibrary,
   groupMaterialsByDomain,
@@ -53,6 +48,7 @@ import {
 import { publishLibraryEntry, type PublishResult } from './library-storage.js'
 import {
   collectRebuildMaterials,
+  redactSecrets,
   type RebuildMaterial,
   type RebuildMaterials,
 } from './library-extract.js'
@@ -380,11 +376,14 @@ export class LibraryRebuildService {
     const taxonomyErrors: string[] = []
     const taxonomy = this.readTaxonomy(projectPath, taxonomyErrors)
     const baseline = this.baselineOf(projectPath)
-    const existing = snapshots(baseline.entries)
-    const libraryEntries = baseline.entries.map(({ entry }) => entry)
+    const existing = snapshots(baseline)
     const materials = await (this.deps.collect
       ? this.deps.collect(projectPath)
-      : collectRebuildMaterials(projectPath, { recordsRoot: this.deps.config.recordsRoot }))
+      : collectRebuildMaterials(projectPath, {
+          recordsRoot: this.deps.config.recordsRoot,
+          source: 'always',
+          sourceHints: sourceHints(baseline, taxonomy),
+        }))
     const remaining = materials.materials.filter(
       ({ evidenceId }) => !completedEvidence.has(evidenceId),
     )
@@ -408,17 +407,7 @@ export class LibraryRebuildService {
       parentSessionId: sourceSessionId === 'unknown-session' ? undefined : sourceSessionId,
       projectPath,
       batches: domainPlan.batches,
-      libraryIndex: (domainId, batch) =>
-        renderAnalysisLibraryBatches(
-          applicableLibraryEntries(
-            libraryEntries,
-            taxonomy,
-            [
-              taxonomy.nodes.find((node) => node.id === domainId)?.name,
-              ...batch.map((item) => item.text),
-            ].join('\n'),
-          ),
-        ),
+      libraryIndex: (domainId, batch) => baselineContext(baseline, taxonomy, domainId, batch),
       taxonomyText: taxonomyTextOf(taxonomy),
       controller,
       errors,
@@ -437,7 +426,7 @@ export class LibraryRebuildService {
       candidates,
       existing,
       taxonomy,
-      entryIds: baseline.entries.map((item) => item.entry.id),
+      entryIds: existing.map((item) => item.id),
       nodes,
       materials: materials.materials,
     })
@@ -1124,17 +1113,89 @@ function baselineSummary(baseline: LibraryBaseline) {
   }
 }
 
-function snapshots(entries: readonly LoadedLibraryEntry[]): RebuildEntrySnapshot[] {
-  return entries.map((item) => ({
-    id: item.entry.id,
-    status: item.entry.status,
-    path: item.entry.path,
-    sha256: item.sha256,
-    source: item.entry.source,
-    title: item.entry.title,
-    topics: item.entry.topics,
-    summary: item.entry.summary,
-  }))
+function sourceHints(baseline: LibraryBaseline, taxonomy: LibraryTaxonomy) {
+  const paths = new Set<string>()
+  for (const { entry } of baseline.entries) {
+    for (const match of entry.body.matchAll(/[\w./-]+\.[a-z0-9]+/giu)) paths.add(match[0])
+  }
+  return {
+    paths: [...paths],
+    topics: [
+      ...new Set(
+        snapshots(baseline)
+          .flatMap((row) => row.topics ?? [])
+          .flatMap((topic) => topic.split(/[._-]/u))
+          .filter((word) => word.length > 2),
+      ),
+    ],
+    categories: taxonomy.nodes.flatMap((node) => [node.name, node.id, ...node.aliases]),
+  }
+}
+
+function baselineContext(
+  baseline: LibraryBaseline,
+  taxonomy: LibraryTaxonomy,
+  domainId: string,
+  batch: readonly RebuildMaterial[],
+): string {
+  const question = [
+    taxonomy.nodes.find((node) => node.id === domainId)?.name,
+    ...batch.map((item) => item.ref + ' ' + item.text),
+  ].join('\n')
+  const relevant = applicableLibraryEntries(
+    baseline.entries.map(({ entry }) => entry),
+    taxonomy,
+    question,
+  )
+  const byId = new Map(baseline.entries.map((item) => [item.entry.id, item]))
+  const missing = baseline.metadata.filter((row) => !byId.has(row.id))
+  const sourcePaths = batch.filter((item) => item.kind === 'source').map((item) => item.ref)
+  const referenced = relevant.filter((entry) =>
+    sourcePaths.some((path) => entry.body.includes(path)),
+  )
+  const selected = [...new Set([...referenced, ...relevant])].slice(0, 16)
+  const bodies = selected.map((entry) => {
+    const item = byId.get(entry.id)
+    const content = (item?.entry.bodySha256 ?? '') !== '' ? entry.body : (item?.content ?? '')
+    const excerpt = redactSecrets(content).slice(0, 3000)
+    return `[${entry.id}] ${entry.status} v${entry.entryVersion ?? 1}\n${excerpt}${content.length > 3000 ? '（正文截断）' : ''}`
+  })
+  return [
+    redactSecrets(renderLibraryIndex(relevant)),
+    ...bodies,
+    ...missing.map(
+      (row) => `[${row.id}] ${row.status} 正文缺失，保留元数据：${row.title} · ${row.summary}`,
+    ),
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+function snapshots(baseline: LibraryBaseline): RebuildEntrySnapshot[] {
+  const rows = new Map<string, RebuildEntrySnapshot>()
+  for (const row of baseline.metadata)
+    rows.set(row.id, {
+      id: row.id,
+      status: row.status,
+      path: row.path,
+      sha256: row.sha256,
+      source: row.source,
+      title: row.title,
+      topics: row.topics,
+      summary: row.summary,
+    })
+  for (const item of baseline.entries)
+    rows.set(item.entry.id, {
+      id: item.entry.id,
+      status: item.entry.status,
+      path: item.entry.path,
+      sha256: item.sha256,
+      source: item.entry.source,
+      title: item.entry.title,
+      topics: item.entry.topics,
+      summary: item.entry.summary,
+    })
+  return [...rows.values()]
 }
 
 function sha256Of(text: string): string {
