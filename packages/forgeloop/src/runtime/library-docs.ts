@@ -22,9 +22,8 @@ import {
 } from '../domain/library.js'
 import { MAX_DOC_READ_BYTES, readProjectDoc, resolveProjectDoc } from './project-docs.js'
 import { acquireHostLock } from './lock.js'
-import { loadLibraryFromStore } from './library-storage.js'
 import type { Repository } from '../records/repository.js'
-import type { LibraryEntryRow } from '../records/library-store.js'
+import type { LibraryEntryRow, LibraryStore } from '../records/library-store.js'
 
 /** 读取需求库所需的现场：记录根决定系统存储位置，项目路径只用于引导回落。 */
 export interface LibrarySource {
@@ -107,37 +106,100 @@ function loadEntryFile(projectPath: string, path: string): LoadedLibraryEntry | 
   return item
 }
 
-/**
- * 需求库读取入口：条目一旦发布到系统存储，存储就是权威，不再扫项目目录。
- * 索引里只有项目内文件同步来的条目（尚无版本行）时，仍未迁入系统，按文件读取。
- */
-function loadAuthoritativeLibrary(input: LibrarySource): LoadedLibrary {
-  return hasStoredVersions(input.repo) ? loadStoredLibrary(input) : loadLibrary(input.projectPath)
+export interface LibraryBaselineIssue {
+  readonly id: string
+  readonly reason: string
 }
 
-/**
- * 部分条目有版本行、部分没有，说明迁移只做了一半：此时按存储严格读取，
- * 缺版本行的那条会作为损坏报出来，而不是静默回落到项目文件。
- */
-function hasStoredVersions(repo: Repository): boolean {
-  return repo.libraryStore
-    .list()
-    .some((row) => !row.missing && repo.libraryStore.version(row.id, row.entryVersion) !== null)
+export interface LibraryBaseline {
+  readonly entries: readonly LoadedLibraryEntry[]
+  readonly metadata: readonly LibraryEntryRow[]
+  readonly issues: readonly LibraryBaselineIssue[]
+  readonly warnings?: readonly string[]
+  readonly incomplete: boolean
+  readonly source: 'empty' | 'store' | 'docs' | 'mixed' | 'metadata'
 }
 
-function loadStoredLibrary(input: LibrarySource): LoadedLibrary {
-  const entries: LoadedLibraryEntry[] = []
-  for (const item of loadLibraryFromStore(input.recordsRoot, input.repo).entries) {
-    entries.push({
-      entry: item.entry,
-      sha256:
-        item.entry.bodySha256 === undefined || item.entry.bodySha256 === ''
-          ? digestOf(item.content)
-          : item.entry.bodySha256,
-      bytes: Buffer.byteLength(item.content, 'utf8'),
-      content: item.content,
-    })
+function baselineFiles(projectPath: string, issues: LibraryBaselineIssue[], warnings: string[]) {
+  const files = new Map<string, LoadedLibraryEntry>()
+  const duplicates = new Set<string>()
+  for (const path of markdownFiles(projectPath)) {
+    try {
+      const item = loadEntryFile(projectPath, path)
+      if (!item) {
+        warnings.push(`跳过非条目文档：${path}`)
+        continue
+      }
+      const id = item.entry.id
+      if (files.has(id) || duplicates.has(id)) {
+        files.delete(id)
+        duplicates.add(id)
+        issues.push({ id, reason: '项目文件的条目 id 重复' })
+        continue
+      }
+      const raw = readProjectDoc(projectPath, path)
+      if (!raw.ok || raw.truncated) throw new LibraryError('无法读取原始条目')
+      files.set(id, {
+        ...item,
+        sha256: digestOf(raw.content),
+        bytes: Buffer.byteLength(raw.content, 'utf8'),
+      })
+    } catch (error) {
+      issues.push({ id: path, reason: `项目文档不可读：${errorMessage(error)}` })
+    }
   }
+  return files
+}
+
+export function loadLibraryBaseline(input: {
+  readonly recordsRoot: string
+  readonly projectPath: string
+  readonly library: LibraryStore
+}): LibraryBaseline {
+  const metadata = input.library.list()
+  const issues: LibraryBaselineIssue[] = []
+  const warnings: string[] = []
+  const files = baselineFiles(input.projectPath, issues, warnings)
+  const entries: LoadedLibraryEntry[] = []
+  let storedCount = 0
+  for (const row of metadata) {
+    const file = files.get(row.id)
+    files.delete(row.id)
+    try {
+      const version = storedEntry(input.library, input.recordsRoot, row)
+      if (version) {
+        entries.push(version)
+        storedCount++
+        continue
+      }
+    } catch (error) {
+      issues.push({ id: row.id, reason: errorMessage(error) })
+    }
+    if (
+      file &&
+      file.entry.status === row.status &&
+      (!row.bodySha256 || file.sha256 === row.bodySha256)
+    ) {
+      entries.push(file)
+      issues.push({ id: row.id, reason: '系统正文不可用，读取项目文件' })
+    } else {
+      issues.push({ id: row.id, reason: '正文缺失，仅保留元数据' })
+    }
+  }
+  for (const item of files.values()) {
+    entries.push(item)
+    issues.push({ id: item.entry.id, reason: '项目条目尚未登记到系统存储' })
+  }
+  let source: LibraryBaseline['source'] = metadata.length ? 'metadata' : 'empty'
+  if (entries.length) source = storedCount > 0 ? 'store' : 'docs'
+  if (storedCount > 0 && storedCount < entries.length) source = 'mixed'
+  return { entries, metadata, issues, warnings, incomplete: issues.length > 0, source }
+}
+
+function loadedLibraryOf(
+  entries: readonly LoadedLibraryEntry[],
+  warnings: readonly string[],
+): LoadedLibrary {
   validateLibrary(entries.map((item) => item.entry))
   return {
     entries,
@@ -151,12 +213,33 @@ function loadStoredLibrary(input: LibrarySource): LoadedLibrary {
         ref: item.entry.ref,
       })),
     },
-    warnings: [],
+    warnings,
   }
 }
 
 export function refreshLibraryIndex(input: LibrarySource): LoadedLibrary {
-  const loaded = loadAuthoritativeLibrary(input)
+  const baseline = loadLibraryBaseline({
+    recordsRoot: input.recordsRoot,
+    projectPath: input.projectPath,
+    library: input.repo.libraryStore,
+  })
+  const damaged = baseline.issues.find(
+    ({ reason }) => reason.startsWith('项目文档不可读') || reason.includes('条目 id 重复'),
+  )
+  if (damaged && baseline.source !== 'store' && baseline.source !== 'mixed')
+    throw new LibraryError(damaged.reason)
+  if (
+    !baseline.entries.length &&
+    baseline.metadata.some((row) => !row.missing && row.bodySha256 !== '')
+  ) {
+    throw new LibraryError(baseline.issues[0]?.reason ?? '需求库正文缺失')
+  }
+  const loaded = loadedLibraryOf(baseline.entries, [
+    ...(baseline.warnings ?? []),
+    ...baseline.issues
+      .filter((issue) => issue.reason !== '项目条目尚未登记到系统存储')
+      .map((issue) => (issue.id ? `${issue.id}：${issue.reason}` : issue.reason)),
+  ])
   const identity = digestOf(
     JSON.stringify(
       loaded.entries.map(({ entry, sha256 }) => ({
@@ -167,7 +250,7 @@ export function refreshLibraryIndex(input: LibrarySource): LoadedLibrary {
     ),
   )
   if (syncedLibraries.get(input.repo) !== identity) {
-    input.repo.syncLibrary(loaded.entries, input.now)
+    input.repo.libraryStore.syncProjectFiles(loaded.entries, input.now)
     syncedLibraries.set(input.repo, identity)
   }
   return loaded
@@ -185,7 +268,7 @@ export function readLibraryDocument(input: {
 }): LoadedLibraryEntry | null {
   const snapshot = input.repo?.libraryStore.byId(input.id)
   if (input.repo && snapshot && !snapshot.missing) {
-    const found = storedEntry(input.repo, input.recordsRoot, snapshot)
+    const found = storedEntry(input.repo.libraryStore, input.recordsRoot, snapshot)
     if (found) return found
     return readOneProjectEntry(input.projectPath, snapshot.path, input.id)
   }
@@ -210,11 +293,11 @@ function readOneProjectEntry(
 }
 
 function storedEntry(
-  repo: Repository,
+  library: LibraryStore,
   recordsRoot: string,
   snapshot: LibraryEntryRow,
 ): LoadedLibraryEntry | null {
-  const version = repo.libraryStore.version(snapshot.id, snapshot.entryVersion)
+  const version = library.version(snapshot.id, snapshot.entryVersion)
   if (!version) return null
   const full = isAbsolute(version.path) ? version.path : join(recordsRoot, version.path)
   if (!existsSync(full)) {
@@ -225,6 +308,13 @@ function storedEntry(
     throw new LibraryError(`条目 ${snapshot.id} 版本 ${version.version} 正文摘要不符`)
   }
   const entry = parseLibraryEntry(content, snapshot.path)
+  if (
+    entry.id !== snapshot.id ||
+    entry.status !== version.status ||
+    entry.status !== snapshot.status
+  ) {
+    throw new LibraryError(`条目 ${snapshot.id} 版本身份或状态不一致`)
+  }
   return {
     entry: { ...entry, entryVersion: snapshot.entryVersion, bodySha256: version.bodySha256 },
     sha256: version.bodySha256,

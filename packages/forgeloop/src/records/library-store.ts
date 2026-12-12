@@ -75,6 +75,23 @@ export class LibraryStore {
     })
   }
 
+  syncProjectFiles(entries: readonly LibrarySyncEntry[], now: string): void {
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE library_entries SET missing = 1
+        WHERE missing = 0 AND body_sha256 = '' AND NOT EXISTS (
+          SELECT 1 FROM library_entry_versions WHERE id = library_entries.id
+        )`,
+        )
+        .run()
+      for (const item of entries) {
+        if ((item.entry.bodySha256 ?? '') !== '' || this.latestVersion(item.entry.id) > 0) continue
+        this.upsert(item, now)
+      }
+    })
+  }
+
   list(): LibraryEntryRow[] {
     return this.db
       .prepare('SELECT * FROM library_entries ORDER BY id')

@@ -11,7 +11,7 @@ import {
 } from '../domain/library.js'
 import { RuleViolationError } from '../domain/errors.js'
 import type { Repository } from '../records/repository.js'
-import type { LibraryVersionRow } from '../records/library-store.js'
+import type { LibraryStore, LibraryVersionRow } from '../records/library-store.js'
 
 export const LIBRARY_STORAGE_DIR = 'library/entries'
 
@@ -40,7 +40,7 @@ export function libraryEntryPath(
 
 export interface PublishInput {
   readonly recordsRoot: string
-  readonly repo: Repository
+  readonly repo: { readonly libraryStore: LibraryStore }
   readonly body: string
   readonly changeReason: string
   readonly changedBy: string
@@ -153,6 +153,7 @@ export function loadLibraryFromStore(
     if (row.missing) continue
     const version = repo.libraryStore.version(row.id, row.entryVersion)
     if (!version) {
+      if (!row.bodySha256 && repo.libraryStore.latestVersion(row.id) === 0) continue
       throw new LibraryError(`条目 ${row.id} 缺少版本 ${row.entryVersion} 记录`)
     }
     const bodyPath = toAbsolute(recordsRoot, version.path)
@@ -163,7 +164,13 @@ export function loadLibraryFromStore(
     if (sha256Of(content) !== version.bodySha256) {
       throw new RuleViolationError(`条目 ${row.id} 版本 ${version.version} 正文摘要不符`)
     }
-    entries.push({ entry: parseLibraryEntry(content, row.path), content })
+    const entry = parseLibraryEntry(content, row.path)
+    if (entry.id !== row.id || entry.status !== version.status || row.status !== version.status)
+      throw new LibraryError(`条目 ${row.id} 版本身份不匹配`)
+    entries.push({
+      entry: { ...entry, entryVersion: version.version, bodySha256: version.bodySha256 },
+      content,
+    })
   }
   return { entries }
 }

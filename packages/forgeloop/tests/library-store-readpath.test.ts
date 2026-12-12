@@ -58,7 +58,7 @@ function seed(id: string, text: string): void {
 }
 
 describe('需求库读取以系统存储为准', () => {
-  it('存储条目缺少正文摘要时按正文计算，等字节的正文变化会改变分析摘要', () => {
+  it('保留系统版本摘要，等字节的正文变化会改变分析摘要', () => {
     seed('product.goals', '目标正文AAAA。')
     const first = refreshLibraryIndex({
       recordsRoot: records,
@@ -67,7 +67,7 @@ describe('需求库读取以系统存储为准', () => {
       now: '2026-12-05T00:00:00.000Z',
     })
     const firstEntry = first.entries.find((item) => item.entry.id === 'product.goals')
-    expect(firstEntry?.entry.bodySha256).toBe('')
+    expect(firstEntry?.entry.bodySha256).toBe(firstEntry?.sha256)
     expect(firstEntry?.sha256).toBeTruthy()
 
     seed('product.goals', '目标正文BBBB。')
@@ -78,7 +78,7 @@ describe('需求库读取以系统存储为准', () => {
       now: '2026-12-05T00:00:01.000Z',
     })
     const secondEntry = second.entries.find((item) => item.entry.id === 'product.goals')
-    expect(secondEntry?.entry.bodySha256).toBe('')
+    expect(secondEntry?.entry.bodySha256).toBe(secondEntry?.sha256)
     expect(secondEntry?.sha256).not.toBe(firstEntry?.sha256)
     expect(secondEntry?.sha256).toBeTruthy()
   })
