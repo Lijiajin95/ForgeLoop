@@ -17,9 +17,15 @@ import {
   LibraryRebuildStore,
   type LibraryRebuildRun,
 } from '../src/records/library-rebuild-store.js'
+import { createHash } from 'node:crypto'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
-import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
-import { loadLibrary } from '../src/runtime/library-docs.js'
+import { LibraryRebuildService, type PublishRequest } from '../src/runtime/library-rebuild.js'
+import {
+  loadLibrary,
+  type LibraryBaseline,
+  type LoadedLibraryEntry,
+} from '../src/runtime/library-docs.js'
+import { parseLibraryEntry } from '../src/domain/library.js'
 import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { RebuildMaterials } from '../src/runtime/library-extract.js'
 import { requireValue } from './support/runtime.js'
@@ -136,6 +142,14 @@ class ThrowingInterruptStore extends LibraryRebuildStore {
   }
 }
 
+function emptyBaseline(): LibraryBaseline {
+  return { entries: [], metadata: [], issues: [], incomplete: false, source: 'empty' }
+}
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
 function setup(
   runner: (request: AgentRunRequest) => Promise<AgentRunResult>,
   options: {
@@ -143,6 +157,13 @@ function setup(
     omitSync?: boolean
     seed?: (store: LibraryRebuildStore) => void
     collect?: (projectPath: string) => RebuildMaterials
+    baseline?: () => LibraryBaseline
+    publishVersion?: (input: PublishRequest) => {
+      readonly ok: true
+      readonly id: string
+      readonly version: number
+      readonly path: string
+    }
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'forgeloop-rebuild-run-'))
@@ -173,6 +194,8 @@ function setup(
     },
     load: loadLibrary,
     ...(options.collect ? { collect: options.collect } : {}),
+    ...(options.baseline ? { baseline: options.baseline } : {}),
+    ...(options.publishVersion ? { publishVersion: options.publishVersion } : {}),
     ...(options.omitSync === true ? {} : { sync: options.sync ?? (() => undefined) }),
     now: () => NOW,
   })
@@ -472,6 +495,69 @@ describe('library rebuild run', () => {
     const run = requireValue(service.status(runId))
     expect(run).toMatchObject({ status: 'done', candidates: 1, published: 1 })
     expect(readFileSync(join(run.reportPath, 'run.json'), 'utf8')).toContain('丢弃 1 条候选')
+  })
+
+  it('publishes drafts through the version writer when available', async () => {
+    const published: PublishRequest[] = []
+    const { service } = setup(
+      () => asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
+      {
+        baseline: emptyBaseline,
+        publishVersion: (input) => {
+          published.push(input)
+          return { ok: true, id: input.id, version: 1, path: 'version.md' }
+        },
+      },
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+
+    expect(published).toHaveLength(1)
+    expect(published[0]?.expectedSha).toBeUndefined()
+    expect(published[0]?.body).toContain('"status": "draft"')
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+  })
+
+  it('confirms a published draft by writing a confirmed version', async () => {
+    let baselineEntries: LoadedLibraryEntry[] = []
+    let draftBody = ''
+    const calls: PublishRequest[] = []
+    const { service } = setup(
+      () => asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
+      {
+        baseline: () => ({
+          entries: baselineEntries,
+          metadata: [],
+          issues: [],
+          incomplete: false,
+          source: baselineEntries.length === 0 ? 'empty' : 'store',
+        }),
+        publishVersion: (input) => {
+          calls.push(input)
+          if (calls.length === 1) draftBody = input.body
+          return { ok: true, id: input.id, version: calls.length, path: `v${calls.length}.md` }
+        },
+      },
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const path = 'docs/product/library/rules.cancel-shipped-order.md'
+    baselineEntries = [
+      {
+        entry: parseLibraryEntry(draftBody, path),
+        sha256: sha256(draftBody),
+        bytes: Buffer.byteLength(draftBody, 'utf8'),
+        content: draftBody,
+      },
+    ]
+
+    const result = service.confirm(runId, 'owner-confirm:test')
+    expect(result.confirmed).toEqual(['rules.cancel-shipped-order'])
+    expect(result.skipped).toEqual([])
+    expect(calls).toHaveLength(2)
+    expect(calls[1]?.body).toContain('"status": "confirmed"')
+    expect(calls[1]?.body).toContain('owner-confirm:test')
+    expect(calls[1]?.expectedSha).toBe(sha256(draftBody))
   })
 
   it('keeps an unchanged draft untouched on rerun', async () => {
