@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { parseLibraryEntry } from '../src/domain/library.js'
 import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
@@ -35,6 +36,49 @@ const CONFIG: RawConfig = {
 }
 
 describe('versioned library rebuild', () => {
+  it('counts metadata-only records and project-only entries once and reports all missing ids', async () => {
+    const config = resolveConfig(
+      { ...CONFIG, projectPath: dir, recordsRoot: join(dir, 'records') },
+      dir,
+    )
+    db = Database.open(join(projectDir(config), 'records.sqlite'))
+    repo = new Repository(db)
+    const doc = (id: string) =>
+      '<!-- library\n' +
+      JSON.stringify({
+        id,
+        status: 'confirmed',
+        title: id,
+        topics: ['x'],
+        source: 'user:test',
+        summary: '旧规则',
+        updatedAt: '2026-12-01',
+      }) +
+      '\n-->\n正文'
+    for (let i = 0; i < 93; i++) {
+      repo.libraryStore.upsertOne(
+        { entry: parseLibraryEntry(doc('rule.a' + i), ''), sha256: 'old', bytes: 2 },
+        '2026-12-01',
+      )
+    }
+    repo.syncLibrary([], '2026-12-01')
+    mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
+    writeFileSync(join(dir, 'docs/product/library/rule.file.md'), doc('rule.file'))
+    const service = createLibraryRebuild(config, repo, {
+      run: () => asyncResult(() => completed('{"candidates":[]}')),
+    })
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = service.status(runId)
+    if (!run) throw new Error('缺少运行报告')
+    const report = readFileSync(join(run.reportPath, 'run.json'), 'utf8')
+    expect(JSON.parse(report)).toMatchObject({
+      baseline: { total: 94, readable: 1, missing: 93, incomplete: true },
+    })
+    expect(report).toContain('rule.a92')
+    expect(readFileSync(join(run.reportPath, 'report.md'), 'utf8')).toContain('93 条')
+  })
+
   it('writes a draft version to the store instead of a project document', async () => {
     const config = resolveConfig(
       { ...CONFIG, projectPath: dir, recordsRoot: join(dir, 'records') },
@@ -78,6 +122,22 @@ describe('versioned library rebuild', () => {
     await service.whenIdle()
 
     expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+    const reportPath = service.status(runId)?.reportPath
+    if (reportPath === undefined) throw new Error('缺少运行报告')
+    expect(JSON.parse(readFileSync(join(reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      baseline: {
+        total: 0,
+        readable: 0,
+        missing: 0,
+        incomplete: false,
+        source: 'empty',
+        issues: [],
+      },
+      reviews: [{ kind: 'create' }],
+      processedMaterials: 1,
+      totalMaterials: 1,
+    })
+
     expect(repo.libraryStore.latestVersion('rules.cancel-shipped-order')).toBe(1)
     const loaded = readLibraryDocument({
       recordsRoot: config.recordsRoot,

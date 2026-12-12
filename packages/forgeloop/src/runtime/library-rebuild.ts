@@ -471,6 +471,7 @@ export class LibraryRebuildService {
     if (!failure) this.saveTaxonomyIfNeeded(projectPath, nodes, assignments, errors)
     const reportPath = this.writeReport({
       runId,
+      baseline: baselineSummary(baseline),
       plan,
       summary,
       published,
@@ -900,6 +901,7 @@ export class LibraryRebuildService {
 
   private writeReport(input: {
     runId: string
+    baseline: ReturnType<typeof baselineSummary>
     plan: RebuildPlan
     summary: RebuildReviewSummary
     published: readonly PublishedEntry[]
@@ -926,6 +928,9 @@ export class LibraryRebuildService {
       runId: input.runId,
       project: this.deps.config.project,
       generatedAt: this.now(),
+      baseline: input.baseline,
+      totalMaterials: input.materials.materials.length,
+      processedMaterials: input.completedEvidence.length,
       materials: input.materials.counts,
       skipped: input.materials.skipped,
       errors: input.errors,
@@ -951,6 +956,9 @@ export class LibraryRebuildService {
       `- 材料：${Object.entries(input.materials.counts)
         .map(([kind, count]) => `${kind} ${count}`)
         .join('、')}`,
+      `- 基线共 ${input.baseline.total} 条，可读 ${input.baseline.readable} 条，缺失 ${input.baseline.missing} 条，来源 ${input.baseline.source}${input.baseline.incomplete ? '（不完整）' : ''}`,
+      ...input.baseline.issues.map((issue) => `- ${issue.id} ${issue.reason}`),
+      `- 已处理材料 ${input.completedEvidence.length}/${input.materials.materials.length}`,
       `- 发布：${input.published.length} 条（新建/更新，均为 draft）`,
       `- 保留：${input.summary.unchanged}；冲突：${input.summary.conflicts}；未决：${input.summary.unresolved}；超容量：${input.summary.overflow}`,
       '',
@@ -1101,6 +1109,19 @@ function mergeAssignments(
     })
   }
   return [...merged.values()].sort((left, right) => left.entryId.localeCompare(right.entryId))
+}
+
+function baselineSummary(baseline: LibraryBaseline) {
+  const ids = new Set(baseline.entries.map(({ entry }) => entry.id))
+  const missing = baseline.metadata.filter((row) => !ids.has(row.id)).length
+  return {
+    total: ids.size + missing,
+    readable: ids.size,
+    missing,
+    source: baseline.source,
+    incomplete: baseline.incomplete || missing > 0,
+    issues: baseline.issues,
+  }
 }
 
 function snapshots(entries: readonly LoadedLibraryEntry[]): RebuildEntrySnapshot[] {
