@@ -829,6 +829,98 @@ function ProductWarnings(props: { t: Translator; warnings: readonly string[] }) 
   )
 }
 
+function ProductProposals(props: {
+  t: Translator
+  data: ProductDataView
+  read: Reader
+  onConfirmed: () => void
+}) {
+  const { t, data } = props
+  const [pending, setPending] = ReactRuntime.useState('')
+  const [failure, setFailure] = ReactRuntime.useState('')
+  const [confirmed, setConfirmed] = ReactRuntime.useState<string[]>([])
+  const proposals = data.proposals ?? []
+  const report = data.rebuild
+  const baseline = report?.baseline
+  const accept = (proposal: LibraryProposalView) => {
+    const { runId, entryId, digest } = proposal
+    setPending(digest)
+    setFailure('')
+    props.read
+      .read('library-rebuild-proposal-confirm', { runId, entryId, digest })
+      .then(() => {
+        setConfirmed((previous) => [...previous, digest])
+        props.onConfirmed()
+      })
+      .catch((error: unknown) => setFailure(messageOf(error)))
+      .finally(() => setPending(''))
+  }
+  if (!baseline && !proposals.length) return null
+  return h(
+    'section',
+    { className: 'flb-proposals' },
+    baseline
+      ? h(
+          'div',
+          { className: baseline.incomplete ? 'flb-block-warn' : 'flb-muted' },
+          t('product.proposal.baseline', {
+            total: baseline.total,
+            missing: baseline.missing,
+            done: report.processedMaterials ?? 0,
+            count: report.totalMaterials ?? 0,
+          }),
+        )
+      : null,
+    proposals.length ? h('strong', null, t('product.proposal.title')) : null,
+    failure ? h('div', { role: 'alert', className: 'flb-block-warn' }, failure) : null,
+    ...proposals.map((proposal) =>
+      h(
+        'details',
+        { key: proposal.digest, className: 'flb-proposal' },
+        h(
+          'summary',
+          null,
+          proposal.kind === 'stale' ? t('product.proposal.stale') + ' · ' : '',
+          proposal.title,
+          ' · ',
+          proposal.entryId,
+        ),
+        h('p', null, proposal.reason),
+        h(
+          'div',
+          { className: 'flb-proposal-columns' },
+          h(
+            'section',
+            null,
+            h('strong', null, t('product.proposal.before', { version: proposal.baseVersion })),
+            h('pre', { className: 'flb-product-body-text' }, proposal.beforeBody),
+          ),
+          h(
+            'section',
+            null,
+            h('strong', null, t('product.proposal.after')),
+            h('pre', { className: 'flb-product-body-text' }, proposal.afterBody),
+          ),
+        ),
+        confirmed.includes(proposal.digest)
+          ? h('span', { role: 'status' }, t('product.proposal.done'))
+          : h(
+              'button',
+              {
+                type: 'button',
+                className: 'flb-card-action',
+                disabled: pending !== '',
+                onClick: () => accept(proposal),
+              },
+              pending === proposal.digest
+                ? t('product.rebuild.confirming')
+                : t('product.proposal.confirm'),
+            ),
+      ),
+    ),
+  )
+}
+
 function ProductMergeSuggestions(props: { t: Translator; data: ProductDataView }) {
   const suggestions = props.data.rebuild?.mergeSuggestions
   if (!Array.isArray(suggestions) || suggestions.length === 0) return null
@@ -1142,6 +1234,8 @@ export function ProductPane(props: {
       if (typeof props.onRebuildDone === 'function') props.onRebuildDone()
     },
     onConfirmed: () => {
+      setBodies({})
+      setOpenEntry('')
       if (typeof props.onRebuildDone === 'function') props.onRebuildDone()
     },
   })
@@ -1251,6 +1345,16 @@ export function ProductPane(props: {
           onQuery: setQuery,
           onStatus: setStatus,
           onType: setType,
+        }),
+        h(ProductProposals, {
+          t,
+          data,
+          read: props.read,
+          onConfirmed: () => {
+            setBodies({})
+            setOpenEntry('')
+            props.onRebuildDone()
+          },
         }),
         h(ProductMergeSuggestions, { t, data }),
         h(ProductEntries, {

@@ -75,7 +75,8 @@
     "view_id": "forgeloop",
     "order": 20,
     "data_path": "/api/forgeloop/board",
-    "clarification_answer_endpoint": "answer-clarification"
+    "clarification_answer_endpoint": "answer-clarification",
+    "library_proposal_confirmation_endpoint": "library-rebuild-proposal-confirm"
   },
   "retired_paths": [
     "legacy",

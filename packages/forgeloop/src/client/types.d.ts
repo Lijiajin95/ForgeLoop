@@ -978,11 +978,33 @@ interface DeploymentView {
   readonly failedChecks?: readonly string[]
 }
 
+interface LibraryProposalView {
+  readonly entryId: string
+  readonly runId: string
+  readonly title: string
+  readonly digest: string
+  readonly kind: 'proposed' | 'stale'
+  readonly baseVersion: number
+  readonly reason: string
+  readonly beforeBody: string
+  readonly afterBody: string
+}
+
 interface ProductDataView {
+  readonly proposals?: readonly LibraryProposalView[]
   readonly entries?: readonly LibraryEntryView[]
   readonly taxonomy?: { readonly nodes?: readonly LibraryTopicView[] }
   readonly warnings?: readonly string[]
-  readonly rebuild?: { readonly mergeSuggestions?: readonly ItemView[] }
+  readonly rebuild?: {
+    readonly mergeSuggestions?: readonly ItemView[]
+    readonly baseline?: {
+      readonly total: number
+      readonly missing: number
+      readonly incomplete: boolean
+    }
+    readonly processedMaterials?: number
+    readonly totalMaterials?: number
+  }
 }
 
 interface RebuildBatchView {
