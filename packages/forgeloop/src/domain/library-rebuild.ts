@@ -16,6 +16,12 @@ export class RebuildError extends Error {
   }
 }
 
+export class RebuildToolCallError extends RebuildError {
+  constructor() {
+    super('模型只返回了 DSML 工具调用，缺少候选 JSON')
+  }
+}
+
 export type RebuildSourceKind = 'doc' | 'acceptance' | 'git' | 'source' | 'library'
 
 export const REBUILD_SOURCE_KINDS: readonly RebuildSourceKind[] = [
@@ -774,7 +780,11 @@ function parseJsonPayload(text: string): unknown {
   try {
     return JSON.parse(cleaned)
   } catch (error) {
-    const embedded = embeddedJsonObject(cleaned)
+    const payload = cleaned
+      .replace(/<｜+DSML｜+\s*(?:tool_)?calls>[\s\S]*?(?:<\/｜+DSML｜+\s*(?:tool_)?calls>|$)/gu, '')
+      .trim()
+    if (cleaned && !payload) throw new RebuildToolCallError()
+    const embedded = embeddedJsonObject(payload)
     if (embedded !== undefined) return embedded
     throw new RebuildError(`重建输出不是合法 JSON：${errorMessage(error)}`)
   }

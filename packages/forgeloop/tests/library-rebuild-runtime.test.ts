@@ -178,6 +178,117 @@ function setup(
   return { dir, service, store, calls, entryPath: join(dir, 'docs/product/library') }
 }
 
+describe('library rebuild batch recovery', () => {
+  it('requests JSON once more when only DSML was returned and preserves both attempts', async () => {
+    const markup =
+      '<｜DSML｜ calls><｜DSML｜ invoke name="bash">pwd</｜DSML｜ invoke></｜DSML｜ calls>'
+    const responses = [markup, JSON.stringify({ candidates: [candidateJson()] })]
+    const { service, calls } = setup(() =>
+      asyncResult(() => completed(requireValue(responses.shift()))),
+    )
+    const { runId } = await service.start({
+      by: 'owner',
+      source: 'web-decision:session-board:library-rebuild',
+    })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'done', published: 1, batchesDone: 1 })
+    expect(calls).toHaveLength(2)
+    const first = requireValue(calls[0])
+    const second = requireValue(calls[1])
+    expect(second).toMatchObject({
+      parentSessionId: 'session-board',
+      workKey: first.workKey,
+      attempt: 2,
+      tools: 'none',
+    })
+    expect(second.transcriptPath).not.toBe(first.transcriptPath)
+    expect(second.prompt).toContain('EV-67a46f1fd9b2')
+    expect(second.prompt).not.toContain('pwd')
+    expect(second.prompt).not.toBe(first.prompt)
+    expect(readFileSync(join(run.reportPath, 'report.md'), 'utf8')).toContain('DSML')
+  })
+
+  it('stops after two tool-only outputs and never publishes tool arguments', async () => {
+    const payload = JSON.stringify({ candidates: [candidateJson()] })
+    const markup = `<｜DSML｜ calls><｜DSML｜ invoke name="write">${payload}</｜DSML｜ invoke></｜DSML｜ calls>`
+    const { service, calls, dir } = setup(() => asyncResult(() => completed(markup)))
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run.error).toContain('DSML')
+    expect(calls).toHaveLength(2)
+    expect(loadLibrary(dir).entries).toEqual([])
+    expect(JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      completedEvidence: [],
+      remainingMaterials: 1,
+    })
+  })
+
+  it('continues to the next batch after a failed batch and leaves failed evidence for resume', async () => {
+    const { service, dir, calls } = setup((request) =>
+      asyncResult(() =>
+        request.prompt.includes('批次 1/2') ? failed('model down') : completed('{"candidates":[]}'),
+      ),
+    )
+    for (let i = 0; i < 16; i += 1) writeFileSync(join(dir, 'docs', `test-${i}.md`), 'other')
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'done', batchesDone: 2 })
+    expect(batchLogOf(run)).toMatchObject([{ status: 'failed' }, { status: 'ok' }])
+    expect(calls).toHaveLength(2)
+    const resumed = await service.start({ by: 'owner', source: 'test', resumeFrom: runId })
+    await service.whenIdle()
+    expect(service.status(resumed.runId)).toMatchObject({
+      materials: 16,
+      batches: 1,
+      status: 'done',
+    })
+  })
+
+  it('does not replay a completed turn with actual tool calls', async () => {
+    const { service, calls } = setup(() =>
+      asyncResult(() => ({
+        ...completed('<｜DSML｜ calls>ignored</｜DSML｜ calls>'),
+        toolCalls: ['read'],
+      })),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(calls).toHaveLength(1)
+    expect(service.status(runId)).toMatchObject({ status: 'failed', published: 0 })
+  })
+
+  it('uses the separate JSON answer even when a tool argument follows it', async () => {
+    const payload = JSON.stringify({ candidates: [candidateJson()] })
+    const { service, calls } = setup(() =>
+      asyncResult(() =>
+        completed(`${payload}\n<｜DSML｜ calls>{"candidates":[]}</｜DSML｜ calls>`),
+      ),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(calls).toHaveLength(1)
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+  })
+
+  it('does not retry a cancelled tool-only response', async () => {
+    const { service, calls } = setup(() =>
+      asyncResult(() => {
+        const current = requireValue(service.status())
+        service.cancel(current.runId)
+        return completed('<｜DSML｜ calls>ignored</｜DSML｜ calls>')
+      }),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(calls).toHaveLength(1)
+    expect(service.status(runId)?.status).toBe('cancelled')
+  })
+})
+
 describe('library rebuild run', () => {
   it('resumes with the evidence that did not fit in the first twelve batches', async () => {
     const materials: RebuildMaterials['materials'] = Array.from({ length: 193 }, (_, i) => ({
@@ -359,7 +470,8 @@ describe('library rebuild run', () => {
     await service.whenIdle()
 
     const run = service.status()
-    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run?.error).toContain('model down')
     expect(loadLibrary(dir).entries).toEqual([])
     const report = readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')
     expect(report).toContain('model down')
@@ -419,7 +531,7 @@ describe('library rebuild run', () => {
     )
     await throwing.service.start({ by: 'owner', source: 'test' })
     await throwing.service.whenIdle()
-    expect(throwing.service.status()).toMatchObject({ status: 'done', published: 0 })
+    expect(throwing.service.status()).toMatchObject({ status: 'failed', published: 0 })
     expect(
       readFileSync(join(requireValue(throwing.service.status()).reportPath, 'run.json'), 'utf8'),
     ).toContain('调用失败')
@@ -427,7 +539,7 @@ describe('library rebuild run', () => {
     const invalid = setup(() => asyncResult(() => completed('not-json')))
     await invalid.service.start({ by: 'owner', source: 'test' })
     await invalid.service.whenIdle()
-    expect(invalid.service.status()).toMatchObject({ status: 'done', published: 0 })
+    expect(invalid.service.status()).toMatchObject({ status: 'failed', published: 0 })
     expect(
       readFileSync(join(requireValue(invalid.service.status()).reportPath, 'run.json'), 'utf8'),
     ).toContain('输出不可用')

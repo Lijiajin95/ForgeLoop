@@ -190,7 +190,8 @@ describe('rebuild evidence gate', () => {
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     const run = service.status(runId)
-    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run?.error).toContain('不在本轮材料中')
     expect(existsSync(join(dir, 'docs/product/library'))).toBe(false)
     if (!run) throw new Error('重建运行记录缺失')
     const detail = invalidCandidatesOf(

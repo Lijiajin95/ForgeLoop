@@ -38,7 +38,7 @@ import {
   planDomainBatches,
 } from '../domain/library-coverage.js'
 import { unclassifiedEntryIds } from '../domain/library-taxonomy.js'
-import { RebuildError } from '../domain/library-rebuild.js'
+import { RebuildError, RebuildToolCallError } from '../domain/library-rebuild.js'
 import { asRecord } from '../domain/json.js'
 import {
   loadLibrary,
@@ -87,6 +87,27 @@ export interface RebuildBatchLogEntry {
   readonly status: 'ok' | 'failed'
   readonly durationMs: number
   readonly error: string
+}
+
+interface BatchResult {
+  readonly candidates: readonly RebuildCandidate[]
+  readonly nodes: readonly TaxonomyNode[]
+  readonly error: string
+  readonly rejected: readonly RejectedCandidate[]
+}
+
+function checkBatchEvidence(result: BatchResult, batch: readonly RebuildMaterial[]) {
+  const valid: RebuildCandidate[] = []
+  const invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }> = []
+  for (const candidate of result.candidates) {
+    const check = validateCandidateEvidence(candidate, batch)
+    if (check.ok) valid.push(candidate)
+    else invalid.push({ candidate, reasons: [...check.reasons] })
+  }
+  const rejection = result.rejected[0]?.reason ?? invalid[0]?.reasons[0] ?? ''
+  const error = result.error || (valid.length === 0 ? rejection : '')
+  const complete = !result.error && result.rejected.length === 0 && invalid.length === 0
+  return { valid, invalid, error, complete }
 }
 
 export interface LibraryConfirmResult {
@@ -255,7 +276,9 @@ export class LibraryRebuildService {
     const loaded = (this.deps.load ?? loadLibrary)(projectPath)
     const existing = snapshots(loaded, projectPath)
     const libraryEntries = loaded.entries.map(({ entry }) => entry)
-    const materials = await (this.deps.collect ?? collectRebuildMaterials)(projectPath)
+    const materials = await (this.deps.collect
+      ? this.deps.collect(projectPath)
+      : collectRebuildMaterials(projectPath, { recordsRoot: this.deps.config.recordsRoot }))
     const remaining = materials.materials.filter(
       ({ evidenceId }) => !completedEvidence.has(evidenceId),
     )
@@ -273,6 +296,7 @@ export class LibraryRebuildService {
       invalid: invalidCandidates,
       nodes: proposedNodes,
       processedEvidence,
+      failure,
     } = await this.synthesize({
       runId,
       parentSessionId: sourceSessionId === 'unknown-session' ? undefined : sourceSessionId,
@@ -338,7 +362,7 @@ export class LibraryRebuildService {
       taxonomy.assignments,
       candidates.filter(({ id }) => publishedIds.has(id)),
     )
-    this.saveTaxonomyIfNeeded(projectPath, nodes, assignments, errors)
+    if (!failure) this.saveTaxonomyIfNeeded(projectPath, nodes, assignments, errors)
     const reportPath = this.writeReport({
       runId,
       plan,
@@ -369,7 +393,8 @@ export class LibraryRebuildService {
       ).length,
     })
     this.patch(runId, {
-      status: 'done',
+      status: failure ? 'failed' : 'done',
+      error: failure,
       stage: 'done',
       published: published.length,
       drafts: published.length,
@@ -475,6 +500,7 @@ export class LibraryRebuildService {
     invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }>
     nodes: TaxonomyNode[]
     processedEvidence: string[]
+    failure: string
   }> {
     const merged = new Map<string, RebuildCandidate>()
     const invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }> = []
@@ -495,7 +521,7 @@ export class LibraryRebuildService {
         parentSessionId: input.parentSessionId,
         projectPath: input.projectPath,
         batch,
-        domainId: plan.domainId,
+        errors: input.errors,
         index,
         total: input.batches.length,
         libraryIndex: input.libraryIndex(plan.domainId, batch),
@@ -508,29 +534,21 @@ export class LibraryRebuildService {
         const first = result.rejected[0]?.reason ?? ''
         input.errors.push(`批次 ${index + 1} 丢弃 ${result.rejected.length} 条候选：${first}`)
       }
-      nodes.push(...result.nodes)
-      const valid: RebuildCandidate[] = []
-      for (const candidate of result.candidates) {
-        const check = validateCandidateEvidence(candidate, batch)
-        if (check.ok) valid.push(candidate)
-        else invalid.push({ candidate, reasons: [...check.reasons] })
-      }
-      if (valid.length > 0) mergeCandidateConflicts(merged, valid, input.conflicts)
-      if (
-        !result.error &&
-        result.rejected.length === 0 &&
-        valid.length === result.candidates.length
-      ) {
+      const checked = checkBatchEvidence(result, batch)
+      invalid.push(...checked.invalid)
+      if (!checked.error) nodes.push(...result.nodes)
+      mergeCandidateConflicts(merged, checked.valid, input.conflicts)
+      if (checked.complete) {
         processedEvidence.push(...batch.map(({ evidenceId }) => evidenceId))
       }
       log.push({
         index: index + 1,
         domain: plan.domainId,
         materials: batch.length,
-        candidates: result.candidates.length,
-        status: result.error ? 'failed' : 'ok',
+        candidates: checked.valid.length,
+        status: checked.error ? 'failed' : 'ok',
         durationMs,
-        error: result.error,
+        error: checked.error,
       })
       this.patch(input.runId, {
         batchesDone: index + 1,
@@ -538,7 +556,12 @@ export class LibraryRebuildService {
         batchLogJson: JSON.stringify(log),
       })
     }
-    return { merged, invalid, nodes, processedEvidence }
+    const firstError = log[0]?.error ?? ''
+    const failure =
+      firstError && log.every((batch) => batch.status === 'failed')
+        ? `全部 ${log.length} 个批次失败。首个错误：${firstError}`
+        : ''
+    return { merged, invalid, nodes, processedEvidence, failure }
   }
 
   private async runBatch(input: {
@@ -546,18 +569,15 @@ export class LibraryRebuildService {
     parentSessionId: string | undefined
     projectPath: string
     batch: readonly RebuildMaterial[]
-    domainId: string
+    errors: string[]
+    attempt?: 1 | 2
     index: number
     total: number
     libraryIndex: string
     taxonomyText: string
     controller: AbortController
-  }): Promise<{
-    readonly candidates: readonly RebuildCandidate[]
-    readonly nodes: readonly TaxonomyNode[]
-    readonly error: string
-    readonly rejected: readonly RejectedCandidate[]
-  }> {
+  }): Promise<BatchResult> {
+    const attempt = input.attempt ?? 1
     const prompt = libraryRebuildPrompt({
       materials: input.batch,
       libraryIndex: input.libraryIndex,
@@ -567,7 +587,7 @@ export class LibraryRebuildService {
     })
     const transcriptPath = join(
       sessionsDir(this.deps.config),
-      `library-rebuild-${input.runId}-b${input.index + 1}.jsonl`,
+      `library-rebuild-${input.runId}-b${input.index + 1}${attempt === 2 ? '-retry' : ''}.jsonl`,
     )
     mkdirSync(dirname(transcriptPath), { recursive: true })
     const parentWorkKey = `library-rebuild:${input.runId}`
@@ -576,7 +596,11 @@ export class LibraryRebuildService {
       result = await this.deps.runner.run({
         role: AGENT_PRODUCT,
         cwd: input.projectPath,
-        prompt,
+        attempt,
+        prompt:
+          attempt === 1
+            ? prompt
+            : `上次仅返回了工具调用。本轮无法执行工具，请直接根据所附证据返回候选 JSON。\n${prompt}`,
         permission: 'workspace-write',
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
         transcriptPath,
@@ -611,6 +635,15 @@ export class LibraryRebuildService {
         rejected: parsed.rejected,
       }
     } catch (error) {
+      if (
+        error instanceof RebuildToolCallError &&
+        attempt === 1 &&
+        result.toolCalls.length === 0 &&
+        !input.controller.signal.aborted
+      ) {
+        input.errors.push(`批次 ${input.index + 1} 首次输出不可用：${error.message}，补问一次`)
+        return this.runBatch({ ...input, attempt: 2 })
+      }
       return {
         candidates: [],
         nodes: [],
