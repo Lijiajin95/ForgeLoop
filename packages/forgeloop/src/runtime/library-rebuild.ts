@@ -325,7 +325,7 @@ export class LibraryRebuildService {
       return
     }
 
-    const nodes = mergeTaxonomyNodes(taxonomy.nodes, proposedNodes)
+    const nodes = mergeRebuildNodes(taxonomy.nodes, proposedNodes, errors)
     const candidates = this.placeCandidates(merged, nodes, invalidCandidates)
     const comparison = this.compareBeforePublish({
       candidates,
@@ -900,6 +900,36 @@ function taxonomyTextOf(taxonomy: LibraryTaxonomy): string {
     ),
     ...(taxonomy.assignments.length > 0 ? [`已归属条目：${taxonomy.assignments.length} 条`] : []),
   ].join('\n')
+}
+
+function mergeRebuildNodes(
+  existing: readonly TaxonomyNode[],
+  proposed: readonly TaxonomyNode[],
+  errors: string[],
+): TaxonomyNode[] {
+  const existingAliases = new Set(existing.flatMap((node) => node.aliases))
+  const available = proposed.filter((node) => {
+    if (!existingAliases.has(node.id) && !existingAliases.has(node.parent)) return true
+    errors.push(`分类索引跳过与已有别名冲突的节点：${node.id}`)
+    return false
+  })
+  const nodes = mergeTaxonomyNodes(existing, available)
+  const seen = new Set(nodes.map((node) => node.id))
+  const conflicts = new Set<string>()
+  for (const node of nodes) {
+    for (const alias of new Set(node.aliases)) {
+      if (seen.has(alias)) conflicts.add(alias)
+      seen.add(alias)
+    }
+  }
+  if (conflicts.size === 0) return nodes
+
+  const existingIds = new Set(existing.map((node) => node.id))
+  errors.push(`分类索引跳过冲突别名：${[...conflicts].join('、')}`)
+  return nodes.map((node) => {
+    if (existingIds.has(node.id)) return node
+    return { ...node, aliases: node.aliases.filter((alias) => !conflicts.has(alias)) }
+  })
 }
 
 function mergeAssignments(

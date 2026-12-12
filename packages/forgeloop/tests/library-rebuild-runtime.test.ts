@@ -20,6 +20,7 @@ import {
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
+import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { RebuildMaterials } from '../src/runtime/library-extract.js'
 import { requireValue } from './support/runtime.js'
 import { asyncResult } from './support/runtime.js'
@@ -179,6 +180,71 @@ function setup(
 }
 
 describe('library rebuild batch recovery', () => {
+  it('keeps both domains when batches propose the same alias and protects existing names', async () => {
+    const nodes = [
+      { id: 'returns', name: '退款售后', aliases: ['售后', '退款', '现有别名'] },
+      { id: 'aftersales', name: '售后服务', aliases: ['售后', '客户服务', 'returns'] },
+    ]
+    const { service, dir } = setup((request) =>
+      asyncResult(() => {
+        const first = request.prompt.includes('批次 1/2')
+        return completed(
+          JSON.stringify({
+            taxonomy_nodes: [first ? nodes[0] : nodes[1]],
+            candidates: first ? [candidateJson({ domain: 'returns', type: 'rule' })] : [],
+          }),
+        )
+      }),
+    )
+    saveTaxonomy(dir, {
+      nodes: [{ id: 'orders', name: '原有订单', scope: '', parent: '', aliases: ['现有别名'] }],
+      assignments: [],
+    })
+    for (let i = 0; i < 16; i += 1) writeFileSync(join(dir, 'docs', `test-${i}.md`), 'other')
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const taxonomy = loadTaxonomy(dir)
+    expect(taxonomy.nodes).toMatchObject([
+      { id: 'aftersales', aliases: ['客户服务'] },
+      { id: 'orders', aliases: ['现有别名'] },
+      { id: 'returns', aliases: ['退款'] },
+    ])
+    expect(taxonomy.assignments).toMatchObject([
+      { entryId: 'rules.cancel-shipped-order', domain: 'returns' },
+    ])
+    const run = requireValue(service.status(runId))
+    const report = readFileSync(join(run.reportPath, 'report.md'), 'utf8')
+    expect(report).toContain('跳过冲突别名')
+    expect(report).toContain('售后')
+    expect(report).not.toContain('分类索引写入失败')
+  })
+
+  it('does not replace an existing alias with a generated node id', async () => {
+    const { service, dir } = setup(() =>
+      asyncResult(() =>
+        completed(
+          JSON.stringify({
+            taxonomy_nodes: [
+              { id: 'purchase', name: '新订单' },
+              { id: 'payments', name: '支付' },
+            ],
+            candidates: [candidateJson({ domain: 'payments', type: 'rule' })],
+          }),
+        ),
+      ),
+    )
+    saveTaxonomy(dir, {
+      nodes: [{ id: 'orders', name: '原有订单', scope: '', parent: '', aliases: ['purchase'] }],
+      assignments: [],
+    })
+    await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(loadTaxonomy(dir).nodes).toMatchObject([
+      { id: 'orders', aliases: ['purchase'] },
+      { id: 'payments', aliases: [] },
+    ])
+  })
+
   it('requests JSON once more when only DSML was returned and preserves both attempts', async () => {
     const markup =
       '<｜DSML｜ calls><｜DSML｜ invoke name="bash">pwd</｜DSML｜ invoke></｜DSML｜ calls>'
