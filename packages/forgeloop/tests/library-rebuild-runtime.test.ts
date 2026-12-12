@@ -227,6 +227,58 @@ describe('library rebuild run', () => {
     expect(store.get(runId)?.finishedAt).toBe(NOW)
   })
 
+  it('publishes compact citations with the exact source metadata from the batch', async () => {
+    const citation = { evidence_id: 'EV-67a46f1fd9b2', excerpt: '已发货订单在签收前可以取消' }
+    const { service, entryPath } = setup(() =>
+      asyncResult(() =>
+        completed(JSON.stringify({ candidates: [candidateJson({ evidence: [citation] })] })),
+      ),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+    const body = readFileSync(join(entryPath, 'rules.cancel-shipped-order.md'), 'utf8')
+    expect(body).toContain('[EV-67a46f1fd9b2] [doc] docs/order.md · 取消规则')
+    expect(body).toContain('sha256:8968cc9af11d9faf9c5cff57239cb184')
+    expect(body).toContain('摘录：已发货订单在签收前可以取消')
+  })
+
+  it('isolates an overlong legacy ref and refuses invented or mismatched citations', async () => {
+    const citation = { evidence_id: 'EV-67a46f1fd9b2', excerpt: '已发货订单在签收前可以取消' }
+    const legacy = {
+      ...citation,
+      kind: 'doc',
+      ref: 'docs/order.md',
+      locator: '取消规则',
+      time: '',
+      digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+    }
+    const entries = [
+      { ...legacy, ref: 'a'.repeat(40) + '｜' + 'docs/order.md,'.repeat(20) },
+      { ...citation, evidence_id: 'EV-000000000000' },
+      { ...citation, excerpt: '已签收的订单也能取消' },
+      { ...legacy, locator: '其他章节' },
+      { ...legacy, digest: 'sha256:other' },
+      { ...legacy, time: '2026-11-01' },
+      { ...citation, ref: 'docs/other.md' },
+      citation,
+    ]
+    const candidates = entries.map((item, index) =>
+      candidateJson({ id: `rules.order-${index}`, evidence: [item] }),
+    )
+    const { service, dir } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates }))),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(loadLibrary(dir).entries.map(({ entry }) => entry.id)).toEqual(['rules.order-7'])
+    const report = readFileSync(join(run.reportPath, 'run.json'), 'utf8')
+    expect(report).toContain('ref 超过 300')
+    expect(report).toContain('摘录不在本轮材料中')
+    expect(JSON.parse(report)).toMatchObject({ completedEvidence: [], remainingMaterials: 1 })
+  })
+
   it('keeps valid candidates when the model emits a malformed one', async () => {
     const { service } = setup(() =>
       asyncResult(() =>

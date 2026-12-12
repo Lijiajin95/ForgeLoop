@@ -603,7 +603,7 @@ export class LibraryRebuildService {
       }
     }
     try {
-      const parsed = parseRebuildOutput(result.text)
+      const parsed = parseRebuildOutput(result.text, input.batch)
       return {
         candidates: parsed.candidates,
         nodes: parsed.nodes,

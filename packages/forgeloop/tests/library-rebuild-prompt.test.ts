@@ -34,7 +34,11 @@ describe('library rebuild prompt', () => {
     expect(text).toContain('locator: 取消规则')
     expect(text).toContain('time: 2026-11-01')
     expect(text).toContain('digest: sha256:8968cc9af11d9faf9c5cff57239cb184')
-    expect(LIBRARY_REBUILD_PROMPT_VERSION).toBe('library-rebuild-v2')
+    expect(text).toContain('只返回 evidence_id 和 excerpt')
+    expect(text).not.toContain('"locator":')
+    expect(text).not.toContain('"ref":')
+    expect(text).not.toContain('"digest":')
+    expect(LIBRARY_REBUILD_PROMPT_VERSION).toBe('library-rebuild-v3')
   })
 
   it('renders placeholders when there are no materials or library entries', () => {
