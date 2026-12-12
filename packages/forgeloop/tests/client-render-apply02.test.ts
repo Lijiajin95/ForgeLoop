@@ -1114,6 +1114,11 @@ describe('client product pane', () => {
     expect(overlay.props['role']).toBe('dialog')
     expect(overlay.props['aria-modal']).toBe('true')
     expectOverlayBody(pane, rebuilt)
+    const download = must(
+      findAll(overlay, (node) => node.type === 'a' && node.props['download'] === 'entry-1.md')[0],
+      '缺少 Markdown 导出',
+    )
+    expect(decodeURIComponent(String(download.props['href']).split(',')[1] ?? '')).toBe('登录正文')
 
     click(buttonWithText(firstByClass(pane.tree, 'flb-overlay-panel'), '关闭'))
     expect(nodesByClass(pane.tree, 'flb-overlay')).toEqual([])

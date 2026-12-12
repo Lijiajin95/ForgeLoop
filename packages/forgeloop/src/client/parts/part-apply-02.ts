@@ -483,6 +483,17 @@ function bodyBlockOf(t: Translator, entry: LibraryEntryView, state: EntryBodySta
     entry.ref !== undefined && entry.ref !== ''
       ? h('div', { className: 'flb-product-meta' }, t('product.body.ref'), '：', entry.ref)
       : null,
+    state.content !== undefined && state.content !== ''
+      ? h(
+          'a',
+          {
+            className: 'flb-link-button',
+            href: `data:text/markdown;charset=utf-8,${encodeURIComponent(state.content)}`,
+            download: `${entry.id}.md`,
+          },
+          t('product.export'),
+        )
+      : null,
     h(
       'div',
       { className: 'flb-product-body-text flb-md-body' },

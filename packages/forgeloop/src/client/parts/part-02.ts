@@ -1,5 +1,6 @@
 import { architectureZh } from './architecture-history'
 export const proposalEn = {
+  'product.export': 'Download Markdown',
   'product.proposal.title': 'Proposed changes',
   'product.proposal.stale': 'Potentially obsolete',
   'product.proposal.before': 'Current version v{version}',
@@ -11,6 +12,7 @@ export const proposalEn = {
 }
 
 export const workbenchZh = {
+  'product.export': '导出 Markdown',
   ...architectureZh,
   'nav.overview': '总览',
   'nav.requirements': '需求',
