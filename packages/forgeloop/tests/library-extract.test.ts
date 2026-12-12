@@ -44,6 +44,30 @@ function commit(root: string, date: string, message: string): Promise<void> {
 }
 
 describe('multi-source extraction', () => {
+  it('retains recent and multiply referenced baseline paths under a tight budget', async () => {
+    const root = project()
+    git(root, ['init', '-q'])
+    write(root, 'src/z-recent.ts', 'changed')
+    await commit(root, '2026-11-01T10:00:00Z', 'newer')
+    write(root, 'src/a.ts', 'old')
+    write(root, 'src/y-shared.ts', 'shared')
+    const { materials } = await collectRebuildMaterials(root, {
+      source: 'always',
+      sourceFiles: 2,
+      sourceHints: {
+        paths: ['src/a.ts', 'src/y-shared.ts', 'src/y-shared.ts', 'src/z-recent.ts'],
+        topics: [],
+        categories: [],
+      },
+    })
+    expect(
+      materials
+        .filter((item) => item.kind === 'source')
+        .map((item) => item.ref)
+        .sort(),
+    ).toEqual(['src/y-shared.ts', 'src/z-recent.ts'])
+  })
+
   it('reserves bounded current source for baseline, changed and classified paths', async () => {
     const root = project()
     git(root, ['init', '-q'])

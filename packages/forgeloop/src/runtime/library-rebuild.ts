@@ -1270,12 +1270,11 @@ function baselineSummary(baseline: LibraryBaseline) {
 }
 
 function sourceHints(baseline: LibraryBaseline, taxonomy: LibraryTaxonomy) {
-  const paths = new Set<string>()
-  for (const { entry } of baseline.entries) {
-    for (const match of entry.body.matchAll(/[\w./-]+\.[a-z0-9]+/giu)) paths.add(match[0])
-  }
+  const paths = baseline.entries.flatMap(({ entry }) => [
+    ...new Set(Array.from(entry.body.matchAll(/[\w./-]+\.[a-z0-9]+/giu), (match) => match[0])),
+  ])
   return {
-    paths: [...paths],
+    paths,
     topics: [
       ...new Set(
         snapshots(baseline)

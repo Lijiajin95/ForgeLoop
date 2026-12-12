@@ -360,7 +360,8 @@ async function collectGit(input: {
 }
 
 function rankedSources(files: string[], times: Map<string, string>, hints: SourceHints): string[] {
-  const paths = new Set(hints.paths)
+  const paths = new Map<string, number>()
+  for (const ref of hints.paths) paths.set(ref, (paths.get(ref) ?? 0) + 1)
   const recent = new Map(Array.from(times.keys(), (path, index) => [path, index]))
   const pathsFromBaseline: string[] = []
   const topicMatches: string[] = []
@@ -377,7 +378,11 @@ function rankedSources(files: string[], times: Map<string, string>, hints: Sourc
     else if (matches(normalized, hints.categories)) classified.push(path)
     else fallback.push(path)
   }
-  changed.sort((a, b) => (recent.get(a) ?? 0) - (recent.get(b) ?? 0))
+  const recency = (ref: string) => recent.get(ref) ?? Number.MAX_SAFE_INTEGER
+  const relevance = (ref: string) => (paths.get(ref) ?? 0) + Number(recent.has(ref))
+  for (const group of [pathsFromBaseline, topicMatches, changed, classified]) {
+    group.sort((a, b) => relevance(b) - relevance(a) || recency(a) - recency(b))
+  }
   const groups = [pathsFromBaseline, topicMatches, changed, classified]
   const selected: string[] = []
   const rounds = Math.max(...groups.map((group) => group.length))
