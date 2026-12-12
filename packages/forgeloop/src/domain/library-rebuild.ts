@@ -16,6 +16,12 @@ export class RebuildError extends Error {
   }
 }
 
+export class RebuildToolCallError extends RebuildError {
+  constructor() {
+    super('模型只返回了 DSML 工具调用，缺少候选 JSON')
+  }
+}
+
 export type RebuildSourceKind = 'doc' | 'acceptance' | 'git' | 'source' | 'library'
 
 export const REBUILD_SOURCE_KINDS: readonly RebuildSourceKind[] = [
@@ -92,6 +98,9 @@ export function validateCandidateEvidence(
     }
     if (evidence.locator !== material.locator) {
       reasons.push(`证据 ${evidence.evidenceId} 的位置与本轮材料不一致`)
+    }
+    if (evidence.time && evidence.time !== material.time) {
+      reasons.push(`证据 ${evidence.evidenceId} 的时间与本轮材料不一致`)
     }
     if (evidence.digest && evidence.digest !== material.digest) {
       reasons.push(`证据 ${evidence.evidenceId} 的摘要与本轮材料不一致`)
@@ -267,7 +276,10 @@ function isSourceKind(value: unknown): value is RebuildSourceKind {
   return typeof value === 'string' && SOURCE_KIND_SET.has(value)
 }
 
-function evidenceList(value: unknown): RebuildEvidence[] {
+function evidenceList(
+  value: unknown,
+  materials?: ReadonlyMap<string, EvidenceMaterial>,
+): RebuildEvidence[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw new RebuildError('重建候选必须包含至少一条证据')
   }
@@ -275,15 +287,6 @@ function evidenceList(value: unknown): RebuildEvidence[] {
     const record = asRecord(item)
     if (!record) {
       throw new RebuildError(`重建候选 evidence[${index}] 必须是对象`)
-    }
-    if (!isSourceKind(record['kind'])) {
-      throw new RebuildError(
-        `重建候选 evidence[${index}].kind 只能是 ${REBUILD_SOURCE_KINDS.join('、')}`,
-      )
-    }
-    const time = typeof record['time'] === 'string' ? record['time'].trim() : ''
-    if (time && !TIME_PATTERN.test(time)) {
-      throw new RebuildError(`重建候选 evidence[${index}].time 必须是日期或 ISO 时间`)
     }
     const evidenceId = nonEmpty(
       record['evidence_id'] ?? record['evidenceId'],
@@ -294,6 +297,24 @@ function evidenceList(value: unknown): RebuildEvidence[] {
       throw new RebuildError(`重建候选 evidence[${index}].evidence_id 必须是 EV- 开头的 12 位编号`)
     }
     const excerpt = nonEmpty(record['excerpt'], `evidence[${index}].excerpt`, 400)
+    if (
+      materials &&
+      Object.keys(record).every((key) => key === 'evidence_id' || key === 'excerpt')
+    ) {
+      const material = materials.get(evidenceId)
+      if (!material) throw new RebuildError(`证据 ${evidenceId} 不在本轮材料中`)
+      const { kind, ref, locator, time, digest } = material
+      return { evidenceId, kind, ref, locator, time, digest, excerpt }
+    }
+    if (!isSourceKind(record['kind'])) {
+      throw new RebuildError(
+        `重建候选 evidence[${index}].kind 只能是 ${REBUILD_SOURCE_KINDS.join('、')}`,
+      )
+    }
+    const time = typeof record['time'] === 'string' ? record['time'].trim() : ''
+    if (time && !TIME_PATTERN.test(time)) {
+      throw new RebuildError(`重建候选 evidence[${index}].time 必须是日期或 ISO 时间`)
+    }
     return {
       evidenceId,
       kind: record['kind'],
@@ -654,7 +675,11 @@ function placementOf(
   return { domain: domain.trim(), type: found, crossRefs }
 }
 
-function candidateFromRecord(record: Record<string, unknown>, index: number): RebuildCandidate {
+function candidateFromRecord(
+  record: Record<string, unknown>,
+  index: number,
+  materials: ReadonlyMap<string, EvidenceMaterial>,
+): RebuildCandidate {
   const confidence = record['confidence']
   if (confidence !== 'low' && confidence !== 'medium' && confidence !== 'high') {
     throw new RebuildError(`重建候选 candidates[${index}].confidence 只能是 low、medium 或 high`)
@@ -679,7 +704,7 @@ function candidateFromRecord(record: Record<string, unknown>, index: number): Re
     rules: textList(record['rules'], `candidates[${index}].rules`),
     exceptions: textList(record['exceptions'], `candidates[${index}].exceptions`),
     acceptance: textList(record['acceptance'], `candidates[${index}].acceptance`),
-    evidence: evidenceList(record['evidence']),
+    evidence: evidenceList(record['evidence'], materials),
     confidence,
     gaps: record['gaps'] === undefined ? [] : textList(record['gaps'], `candidates[${index}].gaps`),
   }
@@ -755,7 +780,11 @@ function parseJsonPayload(text: string): unknown {
   try {
     return JSON.parse(cleaned)
   } catch (error) {
-    const embedded = embeddedJsonObject(cleaned)
+    const payload = cleaned
+      .replace(/<｜+DSML｜+\s*(?:tool_)?calls>[\s\S]*?(?:<\/｜+DSML｜+\s*(?:tool_)?calls>|$)/gu, '')
+      .trim()
+    if (cleaned && !payload) throw new RebuildToolCallError()
+    const embedded = embeddedJsonObject(payload)
     if (embedded !== undefined) return embedded
     throw new RebuildError(`重建输出不是合法 JSON：${errorMessage(error)}`)
   }
@@ -765,6 +794,7 @@ function parseCandidatesFrom(
   record: Record<string, unknown>,
   strict: boolean,
   withNodes: boolean,
+  materials: readonly EvidenceMaterial[] = [],
 ): {
   readonly candidates: RebuildCandidate[]
   readonly rejected: RejectedCandidate[]
@@ -778,6 +808,7 @@ function parseCandidatesFrom(
       : parseTaxonomyNodeList(record['taxonomy_nodes'])
   const candidates: RebuildCandidate[] = []
   const rejected: RejectedCandidate[] = []
+  const byId = new Map(materials.map((item) => [evidenceIdOf(item), item]))
   for (const [index, item] of list.entries()) {
     const candidate = asRecord(item)
     if (!candidate) {
@@ -787,7 +818,7 @@ function parseCandidatesFrom(
       continue
     }
     try {
-      candidates.push(candidateFromRecord(candidate, index))
+      candidates.push(candidateFromRecord(candidate, index, byId))
     } catch (error) {
       if (strict) throw error
       rejected.push({ index, reason: errorMessage(error) })
@@ -796,14 +827,17 @@ function parseCandidatesFrom(
   return { candidates, rejected, nodes }
 }
 
-export function parseRebuildOutput(text: string): {
+export function parseRebuildOutput(
+  text: string,
+  materials: readonly EvidenceMaterial[] = [],
+): {
   readonly candidates: RebuildCandidate[]
   readonly nodes: TaxonomyNode[]
   readonly rejected: readonly RejectedCandidate[]
 } {
   const record = asRecord(parseJsonPayload(text))
   if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
-  const parsed = parseCandidatesFrom(record, false, true)
+  const parsed = parseCandidatesFrom(record, false, true, materials)
   return { candidates: parsed.candidates, nodes: parsed.nodes, rejected: parsed.rejected }
 }
 
