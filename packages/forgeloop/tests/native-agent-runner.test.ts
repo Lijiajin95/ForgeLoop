@@ -8,12 +8,14 @@ import { AGENT_DEV, AGENT_OPS, AGENT_PRODUCT, AGENT_VERIFY } from '../src/domain
 import { AgentRunner, type AgentRunRequest } from '../src/runtime/agent-runner.js'
 import { ParentSessionError } from '../src/runtime/parent-session.js'
 import { Database } from '../src/records/db.js'
+import { LibraryRebuildStore } from '../src/records/library-rebuild-store.js'
 import {
   SessionLineageStore,
   type SessionLinkInput,
   type SessionLinkRecord,
   type WorkParentRecord,
 } from '../src/records/session-lineage-store.js'
+import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
 import { requireValue } from './support/runtime.js'
 import { asyncResult } from './support/runtime.js'
 
@@ -316,6 +318,66 @@ function budgetRunner(fake: ReturnType<typeof host>, limit: number): AgentRunner
     lineage: fakeLineage(),
   })
 }
+
+describe('native Agent dispatch for library rebuild', () => {
+  it.each([
+    { sourceSession: 'session-board', createsParent: false },
+    { sourceSession: 'unknown-session', createsParent: true },
+  ])(
+    'runs both batches with the parent for $sourceSession',
+    async ({ sourceSession, createsParent }) => {
+      const fake = host({
+        liveParent: 'session-board',
+        activationResult: () =>
+          asyncResult(() => ({
+            output: [{ type: 'text', text: '{"candidates":[]}' }],
+            stopReason: 'completed',
+          })),
+      })
+      const db = Database.open(':memory:')
+      try {
+        const service = new LibraryRebuildService({
+          config,
+          store: new LibraryRebuildStore(db),
+          runner: runner(fake),
+          collect: () => ({
+            materials: Array.from({ length: 17 }, (_, index) => ({
+              evidenceId: `EV-${index}`,
+              kind: 'doc',
+              ref: 'docs/orders.md',
+              locator: `Line ${index + 1}`,
+              digest: String(index),
+              text: `Evidence ${index + 1}`,
+              time: '',
+            })),
+            counts: { doc: 17, acceptance: 0, git: 0, source: 0, library: 0 },
+            skipped: [],
+          }),
+        })
+        const { runId } = await service.start({
+          by: 'owner',
+          source: `web-decision:${sourceSession}:library-rebuild`,
+        })
+        await service.whenIdle()
+
+        const run = requireValue(service.status(runId))
+        expect(JSON.parse(run.batchLogJson)).toMatchObject([
+          { index: 1, status: 'ok' },
+          { index: 2, status: 'ok' },
+        ])
+        expect(fake.created).toHaveLength(createsParent ? 1 : 0)
+        const parentId = createsParent ? requireValue(fake.created[0]) : sourceSession
+        expect(fake.starts.map((start) => start['parent'])).toMatchObject([
+          { id: parentId },
+          { id: parentId },
+        ])
+        expect(fake.starts[1]?.['childId']).not.toBe(fake.starts[0]?.['childId'])
+      } finally {
+        db.close()
+      }
+    },
+  )
+})
 
 describe('AgentRunner tool-call budget', () => {
   it('fails a turn whose child exceeds the per-turn tool-call budget', async () => {
