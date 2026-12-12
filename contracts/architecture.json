@@ -64,7 +64,8 @@
   "persistence": {
     "engine": "sqlite",
     "driver": "node:sqlite",
-    "database": "<recordsRoot>/projects/<project>/records.sqlite"
+    "database": "<recordsRoot>/projects/<project>/records.sqlite",
+    "library_proposals": "library_rebuild_proposals"
   },
   "model_surface": {
     "prefix": "forgeloop_"

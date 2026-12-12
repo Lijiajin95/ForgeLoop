@@ -958,6 +958,22 @@ CREATE TABLE IF NOT EXISTS knowledge_chunks (
   PRIMARY KEY (source_id, seq)
 );
 
+CREATE TABLE IF NOT EXISTS library_rebuild_proposals (
+    project TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('proposed','stale')),
+    base_version INTEGER NOT NULL,
+    base_sha256 TEXT NOT NULL,
+    draft_body TEXT NOT NULL,
+    source_json TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    confirmed_at TEXT NOT NULL DEFAULT '',
+    confirmed_by TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (project,run_id,entry_id)
+);
+
 CREATE TABLE IF NOT EXISTS library_rebuilds (
   run_id TEXT PRIMARY KEY,
   project TEXT NOT NULL,

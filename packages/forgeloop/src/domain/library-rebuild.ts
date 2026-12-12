@@ -119,6 +119,8 @@ export interface CandidatePlacement {
 }
 
 export interface RebuildCandidate {
+  readonly change?: 'stale'
+  readonly changeReason?: string
   readonly id: string
   readonly placement?: CandidatePlacement | undefined
   readonly title: string
@@ -138,6 +140,8 @@ export interface RebuildCandidate {
 }
 
 export interface RebuildEntrySnapshot {
+  readonly body?: string
+  readonly metadataOnly?: boolean
   readonly id: string
   readonly status: LibraryStatus
   readonly path: string
@@ -155,6 +159,12 @@ export interface PreviousPublishedEntry {
 }
 
 export type RebuildReview =
+  | {
+      readonly kind: 'proposed' | 'stale'
+      readonly id: string
+      readonly candidate: RebuildCandidate
+      readonly reason: string
+    }
   | { readonly kind: 'unchanged'; readonly id: string; readonly reason: string }
   | { readonly kind: 'create'; readonly candidate: RebuildCandidate }
   | {
@@ -217,20 +227,38 @@ export function conclusionFingerprint(candidate: RebuildCandidate): string {
   })
 }
 
+function hasSource(candidate: RebuildCandidate): boolean {
+  return candidate.evidence.some((item) => item.kind === 'source')
+}
+
 export function mergeCandidateConflicts(
   target: Map<string, RebuildCandidate>,
   incoming: readonly RebuildCandidate[],
   conflicts: RebuildCandidateConflict[],
 ): void {
   for (const candidate of incoming) {
-    const conflicted = conflicts.some((item) => item.id === candidate.id)
-    if (conflicted) continue
+    const conflicted = conflicts.findIndex((item) => item.id === candidate.id)
+    if (conflicted >= 0) {
+      const conflict = conflicts[conflicted]
+      if (
+        !conflict ||
+        !hasSource(candidate) ||
+        hasSource(conflict.left) ||
+        hasSource(conflict.right)
+      )
+        continue
+      conflicts.splice(conflicted, 1)
+    }
     const existing = target.get(candidate.id)
     if (!existing) {
       target.set(candidate.id, candidate)
       continue
     }
     if (conclusionFingerprint(existing) !== conclusionFingerprint(candidate)) {
+      if (hasSource(existing) !== hasSource(candidate)) {
+        if (hasSource(candidate)) target.set(candidate.id, candidate)
+        continue
+      }
       target.delete(candidate.id)
       conflicts.push({
         id: candidate.id,
@@ -528,6 +556,34 @@ export interface ReviewCandidatesInput {
   readonly conflicts?: readonly RebuildCandidateConflict[]
 }
 
+function codeProposal(
+  candidate: RebuildCandidate,
+  existing: RebuildEntrySnapshot,
+  previous: PreviousPublishedEntry | undefined,
+): RebuildReview | undefined {
+  const sources = candidate.evidence.filter((item) => item.kind === 'source')
+  const reason = candidate.changeReason?.trim() ?? ''
+  if (candidate.change === 'stale') {
+    const retired = sources.some((item) =>
+      /@deprecated\b|\b(?:retired|removed|deprecated)\b|disabled\s*[:=]\s*true\b|不再支持|已废弃|已下线|已停用|已移除/iu.test(
+        item.excerpt,
+      ),
+    )
+    if (!reason || !retired)
+      return { kind: 'unresolved', id: candidate.id, candidate, reason: '未提供明确的源码失效证据' }
+    return { kind: 'stale', id: candidate.id, candidate, reason }
+  }
+  if (!sources.length) return undefined
+  const generated = existing.status === 'draft' && existing.source.startsWith(REBUILD_SOURCE_PREFIX)
+  if (generated && previous?.sha256 === existing.sha256) return undefined
+  return {
+    kind: 'proposed',
+    id: candidate.id,
+    candidate,
+    reason: reason || '源码与原条目存在差异，等待所有者确认',
+  }
+}
+
 function reviewOne(input: {
   candidate: RebuildCandidate
   existing: RebuildEntrySnapshot | undefined
@@ -535,6 +591,22 @@ function reviewOne(input: {
 }): RebuildReview {
   const { candidate, existing, previous } = input
   if (!existing) return { kind: 'create', candidate }
+  if (existing.metadataOnly === true)
+    return {
+      kind: 'unresolved',
+      id: candidate.id,
+      candidate,
+      reason: '缺少基线正文，等待恢复后比对',
+    }
+  if (
+    existing.body?.trim() === renderCandidateBody(candidate).trim() &&
+    existing.title === candidate.title &&
+    existing.summary === candidate.summary
+  ) {
+    return { kind: 'unchanged', id: candidate.id, reason: '正文与现有规则一致' }
+  }
+  const proposal = codeProposal(candidate, existing, previous)
+  if (proposal) return proposal
   if (existing.status !== 'draft' || !existing.source.startsWith(REBUILD_SOURCE_PREFIX)) {
     return {
       kind: 'conflict',
@@ -568,7 +640,21 @@ function reviewOne(input: {
 export function planRebuild(input: ReviewCandidatesInput): RebuildPlan {
   const capacity = input.capacity ?? Number.POSITIVE_INFINITY
   const existingById = new Map(input.existing.map((entry) => [entry.id, entry]))
-  const ordered = orderCandidates(input.candidates)
+  const aligned = new Map<string, RebuildCandidate>()
+  const conflicts = [...(input.conflicts ?? [])]
+  for (const candidate of input.candidates) {
+    const matches = existingById.has(candidate.id)
+      ? []
+      : input.existing.filter(
+          (entry) =>
+            entry.title === candidate.title &&
+            entry.topics?.some((topic) => candidate.topics.includes(topic)) === true,
+        )
+    const matched = matches.length === 1 ? matches[0] : undefined
+    const target = matched && hasSource(candidate) ? { ...candidate, id: matched.id } : candidate
+    mergeCandidateConflicts(aligned, [target], conflicts)
+  }
+  const ordered = orderCandidates([...aligned.values()])
   const reviews: RebuildReview[] = []
   const publish: RebuildPublishItem[] = []
   const overflow: string[] = []
@@ -613,7 +699,7 @@ export function planRebuild(input: ReviewCandidatesInput): RebuildPlan {
       })
     }
   }
-  for (const conflict of input.conflicts ?? []) {
+  for (const conflict of conflicts) {
     reviews.push({
       kind: 'conflict',
       id: conflict.id,
@@ -625,6 +711,8 @@ export function planRebuild(input: ReviewCandidatesInput): RebuildPlan {
 }
 
 export interface RebuildReviewSummary {
+  readonly proposed: number
+  readonly stale: number
   readonly unchanged: number
   readonly created: number
   readonly updated: number
@@ -635,6 +723,8 @@ export interface RebuildReviewSummary {
 
 export function summarizeRebuildPlan(plan: RebuildPlan): RebuildReviewSummary {
   const summary = {
+    proposed: 0,
+    stale: 0,
     unchanged: 0,
     created: 0,
     updated: 0,
@@ -643,6 +733,8 @@ export function summarizeRebuildPlan(plan: RebuildPlan): RebuildReviewSummary {
     overflow: plan.overflow.length,
   }
   for (const review of plan.reviews) {
+    if (review.kind === 'proposed') summary.proposed++
+    if (review.kind === 'stale') summary.stale++
     if (review.kind === 'unchanged') summary.unchanged += 1
     if (review.kind === 'create') summary.created += 1
     if (review.kind === 'update') summary.updated += 1
@@ -691,6 +783,10 @@ function candidateFromRecord(
   const candidate: RebuildCandidate = {
     id: nonEmpty(record['id'], `candidates[${index}].id`, 64),
     ...(placement ? { placement } : {}),
+    ...(record['change'] === 'stale' ? { change: 'stale' } : {}),
+    ...(record['change_reason'] === undefined || record['change_reason'] === ''
+      ? {}
+      : { changeReason: nonEmpty(record['change_reason'], 'change_reason', 500) }),
     title: nonEmpty(record['title'], `candidates[${index}].title`, MAX_TITLE_CHARS),
     topics: record['topics'].map((topic, topicIndex) =>
       nonEmpty(topic, `candidates[${index}].topics[${topicIndex}]`, MAX_TOPIC_CHARS),

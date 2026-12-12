@@ -8,6 +8,7 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { createLibraryRebuild } from '../src/runtime/library-rebuild.js'
 import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
+import { publishLibraryEntry } from '../src/runtime/library-storage.js'
 import { readLibraryDocument } from '../src/runtime/library-docs.js'
 import { asyncResult } from './support/runtime.js'
 
@@ -35,7 +36,125 @@ const CONFIG: RawConfig = {
   autoAdvance: false,
 }
 
+async function proposalFixture() {
+  const config = resolveConfig(
+    { ...CONFIG, projectPath: dir, recordsRoot: join(dir, 'records') },
+    dir,
+  )
+  db = Database.open(join(projectDir(config), 'records.sqlite'))
+  repo = new Repository(db)
+  const sourceFile = join(dir, 'orders.ts')
+  const source = 'export const cancelUntil = "shipped"'
+  writeFileSync(sourceFile, source)
+  const material = (await collectRebuildMaterials(dir, { source: 'always' })).materials.find(
+    (entry) => entry.kind === 'source',
+  )
+  if (!material) throw new Error('缺失代码')
+  const id = 'rules.order'
+  const old =
+    '<!-- library\n' +
+    JSON.stringify({
+      id,
+      status: 'confirmed',
+      title: '取消',
+      topics: ['order'],
+      summary: '签收前可取消',
+      source: 'user:initial',
+      updatedAt: '2026-11-11',
+    }) +
+    '\n-->\n允许签收前取消'
+  const publish = {
+    repo,
+    recordsRoot: config.recordsRoot,
+    body: old,
+    changeReason: '初版',
+    changedBy: 'user:initial',
+    now: '2026-11-11T00:00:00Z',
+  }
+  expect(publishLibraryEntry(publish).ok).toBe(true)
+  const change = {
+    id,
+    title: '取消',
+    topics: ['order'],
+    summary: '发货前可取消',
+    scope: '订单',
+    goal: '取消订单',
+    actors: ['买家'],
+    trigger: '点击取消',
+    behavior: '发货后拒绝',
+    rules: ['仅发货前可取消'],
+    exceptions: [],
+    acceptance: ['已发货订单不能取消'],
+    evidence: [{ evidence_id: material.evidenceId, excerpt: source }],
+    confidence: 'high',
+  }
+  let prompt = ''
+  const service = createLibraryRebuild(config, repo, {
+    run: (request) =>
+      asyncResult(() => {
+        prompt = request.prompt
+        return completed(JSON.stringify({ candidates: [change] }))
+      }),
+  })
+  const start = async () => {
+    const { runId } = await service.start({
+      by: 'owner',
+      source: 'web-decision:session-first:library-rebuild',
+    })
+    await service.whenIdle()
+    return runId
+  }
+
+  return { service, start, source, sourceFile, id, publish, readPrompt: () => prompt }
+}
+
 describe('versioned library rebuild', () => {
+  it('only offers the most recent proposal for the same entry across reruns', async () => {
+    const { service, start } = await proposalFixture()
+    await start()
+    const original = service.pendingProposals()[0]
+    if (!original) throw new Error('缺少原提案')
+    const runId = await start()
+    expect(service.pendingProposals().map((item) => item.runId)).toEqual([runId])
+    expect(() => service.confirmProposal(original, 'owner-confirm:web-decision:test')).toThrow()
+    expect(repo.libraryStore.latestVersion(original.entryId)).toBe(1)
+  })
+
+  it('binds one protected change to its version, evidence, digest and owner decision', async () => {
+    const { service, start, source, sourceFile, id, publish, readPrompt } = await proposalFixture()
+    const runId = await start()
+    expect(readPrompt()).toContain('允许签收前取消')
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 0 })
+    const proposal = service.pendingProposals().find((item) => item.runId === runId)
+    if (!proposal) throw new Error('缺少待确认提案')
+    expect(proposal).toMatchObject({ entryId: id, kind: 'proposed', baseVersion: 1 })
+    expect(proposal.draftBody).toContain('发货前可取消')
+    const decision = 'owner-confirm:web-decision:session-first'
+    expect(service.confirm(runId, decision).confirmed).toEqual([])
+    expect(repo.libraryStore.latestVersion(id)).toBe(1)
+    expect(() => service.confirmProposal({ ...proposal, digest: 'wrong' }, decision)).toThrow()
+    writeFileSync(sourceFile, 'export const cancelUntil = "signed"')
+    expect(() => service.confirmProposal(proposal, decision)).toThrow(/源码/)
+    writeFileSync(sourceFile, source)
+    expect(repo.libraryStore.latestVersion(id)).toBe(1)
+    expect(service.confirmProposal(proposal, decision).confirmed).toEqual([id])
+    expect(repo.libraryStore.byId(id)).toMatchObject({ status: 'confirmed', entryVersion: 2 })
+    expect(repo.libraryStore.version(id, 1)?.status).toBe('confirmed')
+    expect(service.confirmProposal(proposal, decision).confirmed).toEqual([])
+    expect(repo.libraryStore.latestVersion(id)).toBe(2)
+    expect(service.pendingProposals()).toEqual([])
+    const same = await start()
+    expect(service.status(same)?.published).toBe(0)
+    expect(service.pendingProposals()).toEqual([])
+    expect(publishLibraryEntry(publish).ok).toBe(true)
+    const next = await start()
+    const stale = service.pendingProposals().find((item) => item.runId === next)
+    if (!stale) throw new Error('缺少第二份提案')
+    expect(publishLibraryEntry(publish).ok).toBe(true)
+    expect(() => service.confirmProposal(stale, decision)).toThrow(/版本|变化/)
+    expect(repo.libraryStore.latestVersion(id)).toBe(4)
+  })
+
   it('counts metadata-only records and project-only entries once and reports all missing ids', async () => {
     const config = resolveConfig(
       { ...CONFIG, projectPath: dir, recordsRoot: join(dir, 'records') },
