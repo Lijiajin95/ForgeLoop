@@ -1391,6 +1391,17 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     const planRef: { plan: TaskPlan | null } = { plan: null }
     let outcome = '研发请求未正常结束'
     try {
+      const blocker = this.repairBlocker(
+        reqId,
+        requirementVersion,
+        acquired.sessionId,
+        acquired.workspace,
+      )
+      if (blocker !== null) {
+        outcome = blocker
+        this.deps.repo.setStatus(reqId, 'blocked', blocker)
+        return { state: 'failed', detail: blocker }
+      }
       const result = await this.developInDevSession({
         reqId,
         requirement,
@@ -1439,6 +1450,48 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     }
   }
 
+  private repairBlocker(
+    reqId: string,
+    requirementVersion: number,
+    sessionId: string,
+    workspace: string,
+  ): string | null {
+    const issue = this.deps.issues.latestOpen(reqId)
+    if (!issue) return null
+    const { repo } = this.deps
+    const bound = repo.requirementDevSession(reqId, requirementVersion)
+    const env = issue.evidence.environment
+    const plan = repo.latestTaskPlan(reqId)
+    if (!bound || bound.sessionId !== sessionId || env.devWorkspace !== workspace || !workspace) {
+      return `问题单 ${issue.issueId} 原研发会话或工作区不匹配，保留现场等待核对`
+    }
+    if (
+      issue.requirementId !== reqId ||
+      issue.project !== this.deps.config.project ||
+      !plan ||
+      plan.requirementVersion !== requirementVersion ||
+      env.requirementVersion !== requirementVersion ||
+      env.planVersion !== plan.planVersion
+    ) {
+      return `问题单 ${issue.issueId} 与当前项目、需求或任务包版本不匹配`
+    }
+    return this.repairCandidateBlocker(issue, plan)
+  }
+
+  private repairCandidateBlocker(issue: RequirementIssue, plan: TaskPlan): string | null {
+    const env = issue.evidence.environment
+    const candidate = this.deps.repo.latestCodeCandidate(issue.requirementId, plan.planVersion)
+    if (
+      !candidate ||
+      candidate.requirementVersion !== plan.requirementVersion ||
+      candidate.candidateSha256 !== issue.candidateSha256 ||
+      env.candidateSha256 !== issue.candidateSha256
+    ) {
+      return `问题单 ${issue.issueId} 缺少匹配的当前候选，不能复用旧验证结果`
+    }
+    return null
+  }
+
   private async resolveDevSession(input: {
     reqId: string
     requirement: Requirement
@@ -1449,6 +1502,15 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
   }): Promise<AcquireDevSessionResult> {
     const { reqId, requirement, analysis, requirementVersion, requestKey, signal } = input
     const bound = this.deps.repo.requirementDevSession(reqId, requirementVersion)
+    const repair = this.deps.issues.latestOpen(reqId)
+    if (repair && !bound) {
+      return {
+        ok: false,
+        state: 'unavailable',
+        sessionId: '',
+        detail: `问题单 ${repair.issueId} 缺少原研发会话绑定，不能自动改派`,
+      }
+    }
     const choice =
       bound === null
         ? await this.deps.orchestrator.choose({
@@ -1473,7 +1535,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         allowRebind: overrides.allowRebind === true,
       })
     const first = await acquire(selection.selectedSessionId)
-    if (first.ok || first.state === 'busy') return first
+    if (first.ok || first.state === 'busy' || repair) return first
     for (const alternative of choice?.alternatives ?? []) {
       const retried = await acquire(alternative, {
         reason: `${selection.selectionReason}；选中的会话不可用（${first.detail}），改用备选会话`,

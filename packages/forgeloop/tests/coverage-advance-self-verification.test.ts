@@ -1008,13 +1008,63 @@ describe('advance pipeline self verification and dev clarification', () => {
 })
 
 describe('advance pipeline self verification and dev clarification', () => {
-  it('keeps an open issue on failed repair and fixes it on a later success', async () => {
+  function arrangeRepair() {
+    boundSession = devSessionRecordStub({
+      reqId: 'req-1',
+      requirementVersion: 1,
+      sessionId: 'session-1',
+      selectedBy: 'requirement-binding',
+      reason: '修复原候选',
+    })
+    codeCandidateRecords = [candidateFor(9)]
     latestOpenIssue = requirementIssueStub({
       issueId: 'issue-open-1',
+      requirementId: 'req-1',
+      project: 'demo',
       attempt: 2,
       candidateSha256: '9'.repeat(64),
-      evidence: { blocking: ['缺陷仍在'] },
+      evidence: {
+        blocking: ['缺陷仍在'],
+        environment: {
+          requirementVersion: 1,
+          planVersion: 1,
+          candidateSha256: '9'.repeat(64),
+          devWorkspace: root,
+        },
+      },
     })
+  }
+
+  it.each(['missing', 'unavailable', 'stale', 'workspace', 'plan', 'project'])(
+    'blocks repair on %s evidence',
+    async (kind) => {
+      arrangeRepair()
+      if (kind === 'plan') latestPlan = { ...plan, planVersion: 2 }
+      if (kind === 'project' && latestOpenIssue)
+        latestOpenIssue = { ...latestOpenIssue, project: 'other' }
+      if (kind === 'missing') boundSession = null
+      if (kind === 'unavailable')
+        acquireQueue = [
+          { ok: false, state: 'unavailable', sessionId: 'session-1', detail: '无法恢复' },
+        ]
+      if (kind === 'stale') codeCandidateRecords.push(candidateFor(10))
+      if (kind === 'workspace' && acquireOutcome.ok)
+        acquireOutcome = { ...acquireOutcome, workspace: join(root, 'other') }
+      const result = await makePipeline().executeContinuousAdvance(
+        'req-1',
+        new AbortController().signal,
+      )
+      expect(result.state).toBe('failed')
+      expect(statuses.at(-1)?.[1]).toBe('blocked')
+      expect(devCalls).toEqual([])
+      expect(repairCalls).toEqual([])
+      expect(issueUpdates).toEqual([])
+      expect(commitCalls).toEqual([])
+    },
+  )
+
+  it('keeps an open issue on failed repair and fixes it on a later success', async () => {
+    arrangeRepair()
     repairOutcome = { ok: false, reason: '没有可用改动' }
     const pipeline = makePipeline()
 
