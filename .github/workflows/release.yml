@@ -136,11 +136,36 @@ jobs:
         with:
           just-version: '1.59.0'
       - name: Verify isolated FL-001 self-delivery
-        run: just real-self-e2e
         env:
-          FORGELOOP_TEST_DEEPSEEK_API_KEY: ${{ secrets.FORGELOOP_TEST_DEEPSEEK_API_KEY }}
-          FORGELOOP_REAL_SELF_AGENT_PROVIDER: deepseek-official
-          FORGELOOP_REAL_SELF_AGENT_MODEL: deepseek-flash
+          OPENCODE_GO_API_KEY: ${{ secrets.FORGELOOP_TEST_OPENCODE_GO_API_KEY }}
+          FORGELOOP_TEST_MODEL_HOSTS: opencode.ai
+          FORGELOOP_TEST_MODEL_KEY_ENV: OPENCODE_GO_API_KEY
+          FORGELOOP_REAL_SELF_AGENT_PROVIDER: opencode-go
+          FORGELOOP_REAL_SELF_AGENT_MODEL: deepseek-v4.1-flash
+        run: |
+          set -eu
+          : "${OPENCODE_GO_API_KEY:?Missing FORGELOOP_TEST_OPENCODE_GO_API_KEY}"
+          export FORGELOOP_TEST_MODEL_PATCH="$RUNNER_TEMP/fl-001-model.yml"
+          cat > "$FORGELOOP_TEST_MODEL_PATCH" <<EOF
+          - id: llm-pi-ai
+            config:
+              providers:
+                $FORGELOOP_REAL_SELF_AGENT_PROVIDER:
+                  apiKeyEnv: OPENCODE_GO_API_KEY
+                  models:
+                    - id: $FORGELOOP_REAL_SELF_AGENT_MODEL
+                      name: DeepSeek V4.1 Flash
+                      contextWindow: 1000000
+                      maxTokens: 384000
+                      input: [text, image]
+          - id: agent-default-model
+            name: '@deepseek-ai/dsh-agent-default-model'
+            config:
+              provider: $FORGELOOP_REAL_SELF_AGENT_PROVIDER
+              model: $FORGELOOP_REAL_SELF_AGENT_MODEL
+              reasoningEffort: max
+          EOF
+          just real-self-e2e
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
