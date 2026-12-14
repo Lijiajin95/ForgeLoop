@@ -414,6 +414,7 @@ export const workbenchZh = {
   'wb.planLabel': '任务包',
   'wb.version': '需求 v{version}',
   'wb.attempt': '执行尝试',
+  'wb.workspace': '研发工作区',
   'wb.session': '会话',
   'wb.started': '开始时间',
   'wb.lastActivity': '最后活动',

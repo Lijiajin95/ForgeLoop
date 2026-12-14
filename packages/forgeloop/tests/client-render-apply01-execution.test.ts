@@ -768,6 +768,31 @@ describe('client execution events', () => {
     ).toBeDefined()
   })
 
+  it('keeps candidate evidence and the original failure separate', () => {
+    const data = {
+      ...makeExecutionData(),
+      evidence: { workspacePath: '/dev/work-a' },
+      artifact: { taskId: 'task-a', baselineCommit: 'base-a', candidateSha256: 'sha-a' },
+      attempts: [
+        { attemptId: 'a1', label: 'current', available: true },
+        { attemptId: 'round:r2', label: 'failed', summary: 'type mismatch', stage: 'build' },
+      ],
+    }
+    beginMount([{ phase: 'ready', data, error: '' }, 'a1', false, null, ''])
+    const current = textOf(ExecutionProcess(executionProps(stubRead())))
+    expect(current).toContain('/dev/work-a')
+    expect(current).toContain('base-a')
+    expect(current).toContain('sha-a')
+    expect(current).not.toContain('type mismatch')
+    beginMount([{ phase: 'ready', data, error: '' }, 'round:r2', false, null, ''])
+    const failed = ExecutionProcess(executionProps(stubRead()))
+    expect(textOf(failed)).toContain('type mismatch')
+    expect(textOf(failed)).toContain('build')
+    expect(textOf(failed)).not.toContain('sha-a')
+    expect(textOf(failed)).not.toContain('dev-session')
+    expect(byClass(failed, 'flb-hier-actions')).toHaveLength(0)
+  })
+
   it('shows a historical attempt placeholder instead of a timeline', () => {
     const data = makeExecutionData({
       attempts: [

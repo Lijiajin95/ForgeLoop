@@ -342,6 +342,9 @@ interface QuestionView {
 }
 
 interface ExecutionAttempt {
+  readonly stage?: string
+  readonly summary?: string
+  readonly lastActivity?: string
   readonly attemptId: string
   readonly label: string
   readonly available?: boolean
@@ -694,6 +697,8 @@ interface ArtifactView {
 }
 
 interface ExecutionDataView {
+  readonly evidence?: { readonly workspacePath?: string }
+  readonly artifact?: ArtifactView
   readonly attempts?: readonly ExecutionAttempt[] | undefined
   readonly events?: readonly ActivityEvent[] | undefined
   readonly stages?: readonly StageView[] | undefined
@@ -707,7 +712,13 @@ interface ExecutionDataView {
   readonly stepCount?: number | undefined
   readonly startedAt?: string | undefined
   readonly sessionIds?: readonly string[] | undefined
-  readonly requirement?: { readonly version?: number | undefined } | undefined
+  readonly requirement?:
+    | {
+        readonly version?: number | undefined
+        readonly status?: string
+        readonly blockedReason?: string
+      }
+    | undefined
   readonly session?: { readonly dev?: string | undefined } | undefined
   readonly dev?: string | undefined
   readonly reviewPath?: string | undefined

@@ -1,3 +1,4 @@
+import { execIdentity, isHistorical } from './execution-identity'
 import { ReactRuntime, h } from './runtime'
 import { messageOf, searchScopeText } from './part-01'
 import { Chip, hasText } from './shared'
@@ -714,25 +715,6 @@ function execViewOf(data: ExecutionDataView) {
   }
 }
 
-function execIdentity(t: Translator, data: ExecutionDataView, task: TaskView, attemptId: string) {
-  const session = data.session || {}
-  return h(
-    'div',
-    { className: 'flb-exec-identity' },
-    h(
-      Kv,
-      { label: t('wb.requirement') },
-      `${String(data.reqId)} · v${String(data.requirement ? data.requirement.version : '?')}`,
-    ),
-    h(Kv, { label: t('wb.planLabel') }, t('wb.plan', { plan: data.planVersion ?? 0 })),
-    h(Kv, { label: t('wb.task') }, `${task.taskId} / v${String(task.planVersion)}`),
-    h(Kv, { label: t('wb.attempt') }, attemptId || t('wb.missing')),
-    h(Kv, { label: t('wb.session') }, or(session.dev, t('wb.sessionUnavailable'))),
-    h(Kv, { label: t('wb.started') }, formatMoment(data.startedAt)),
-    h(Kv, { label: t('wb.lastActivity') }, formatMoment(data.lastActivity)),
-  )
-}
-
 function execStageText(t: Translator, stage: StageView) {
   if (stage.id === 'dev') {
     return (
@@ -857,12 +839,7 @@ function execTimeline(
     readonly onLoadMore: () => void
   },
 ) {
-  const { attemptId, currentAttempt } = view
-  const historical =
-    attemptId && currentAttempt && currentAttempt.attemptId !== attemptId
-      ? view.attempts.find((attempt: ExecutionAttempt) => attempt.attemptId === attemptId)
-      : null
-  if (historical) return h('div', { className: 'flb-exec-empty' }, t('wb.attemptUnavailable'))
+  const { currentAttempt } = view
   const showEvents = currentAttempt !== null && currentAttempt.available === true
   if (!showEvents) {
     return h(
@@ -1033,6 +1010,8 @@ export function ExecutionProcess(props: {
   const data = state.data
   if (!data) return execMissing(t, state)
   const view = execViewOf(data)
+  const historical = isHistorical(data, attemptId)
+  const copySession = historical ? undefined : view.session.dev
   return h(
     'div',
     { className: 'flb-exec' },
@@ -1040,7 +1019,13 @@ export function ExecutionProcess(props: {
       'div',
       { className: 'flb-exec-toolbar' },
       h('span', { className: 'flb-wb-title' }, t('wb.execution')),
-      h('span', { className: 'flb-wb-sub' }, t('wb.executionTotal', { count: data.total ?? 0 })),
+      historical
+        ? null
+        : h(
+            'span',
+            { className: 'flb-wb-sub' },
+            t('wb.executionTotal', { count: data.total ?? 0 }),
+          ),
       h('div', { className: 'flb-wb-spacer' }),
       h(
         'button',
@@ -1109,14 +1094,14 @@ export function ExecutionProcess(props: {
           ),
         ),
       ),
-      has(view.session.dev)
+      has(copySession)
         ? h(
             'button',
             {
               type: 'button',
               className: 'flb-copy',
               onClick: () => {
-                wbCopy(view.session.dev ?? '', t, setMessage)
+                wbCopy(copySession, t, setMessage)
               },
             },
             t('wb.copy'),
@@ -1125,49 +1110,53 @@ export function ExecutionProcess(props: {
       h('span', { className: 'flb-wb-sub' }, t('wb.attemptNote')),
     ),
     message ? h('div', { className: 'flb-card-action-message' }, message) : null,
-    execStages(t, view.stages),
-    execTimeline(t, data, {
-      attempts: view.attempts,
-      events: view.events,
-      attemptId,
-      currentAttempt: view.currentAttempt,
-      scrollRef,
-      onScroll: (scrollTopValue: number) => {
-        scrollTop.current = scrollTopValue
-      },
-      onLoadMore: () => {
-        load(view.events.length, 100, false)
-      },
-    }),
-    h(
-      'div',
-      { className: 'flb-hier-actions' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-link-button',
-          onClick: () => {
-            wbCopy(data.reviewPath ?? '', t, setMessage)
-          },
-        },
-        t('wb.copy') + ' · ' + t('task.review'),
-      ),
-      has(view.test.path)
-        ? h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-link-button',
-              onClick: () => {
-                wbCopy(view.test.path ?? '', t, setMessage)
-              },
+    ...(historical
+      ? []
+      : [
+          execStages(t, view.stages),
+          execTimeline(t, data, {
+            attempts: view.attempts,
+            events: view.events,
+            attemptId,
+            currentAttempt: view.currentAttempt,
+            scrollRef,
+            onScroll: (scrollTopValue: number) => {
+              scrollTop.current = scrollTopValue
             },
-            t('wb.copy') + ' · ' + t('task.testLog'),
-          )
-        : null,
-      h('span', { className: 'flb-wb-sub' }, t('task.reviewNote')),
-    ),
+            onLoadMore: () => {
+              load(view.events.length, 100, false)
+            },
+          }),
+          h(
+            'div',
+            { className: 'flb-hier-actions' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'flb-link-button',
+                onClick: () => {
+                  wbCopy(data.reviewPath ?? '', t, setMessage)
+                },
+              },
+              t('wb.copy') + ' · ' + t('task.review'),
+            ),
+            has(view.test.path)
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'flb-link-button',
+                    onClick: () => {
+                      wbCopy(view.test.path ?? '', t, setMessage)
+                    },
+                  },
+                  t('wb.copy') + ' · ' + t('task.testLog'),
+                )
+              : null,
+            h('span', { className: 'flb-wb-sub' }, t('task.reviewNote')),
+          ),
+        ]),
   )
 }
 
@@ -1644,6 +1633,11 @@ function detailBody(props: DetailPaneProps, selection: DetailSelection) {
       { className: props.tab === 'activity' ? 'flb-exec-slot' : 'flb-hidden' },
       executionTask
         ? h(ExecutionProcess, {
+            key: JSON.stringify([
+              executionTask.reqId,
+              executionTask.planVersion,
+              executionTask.taskId,
+            ]),
             t,
             read: props.read,
             task: executionTask,

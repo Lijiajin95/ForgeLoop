@@ -451,6 +451,7 @@ export const workbenchEn = {
   'wb.planLabel': 'Task package',
   'wb.version': 'Requirement v{version}',
   'wb.attempt': 'Attempt',
+  'wb.workspace': 'Development workspace',
   'wb.session': 'Session',
   'wb.started': 'Started',
   'wb.lastActivity': 'Last activity',
