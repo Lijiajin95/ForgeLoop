@@ -4,7 +4,7 @@
  *
  * 隔离现场（临时 Git 工作树 / 协调宿主 home / 目标宿主 home / 独立 records）→
  * 安装当前插件 tarball 的协调宿主，由真实模型通过 forgeloop_submit_requirement 提交
- * 一条真实自身需求（docs/verification/status.md §160 的控制补丁缺陷）→
+ * 一条真实自身需求（FL-001 看门狗停滞诊断）→
  * 协调器完成分析、准入、规划、研发、独立验证、业务终审、受控提交与候选构建 →
  * 真实 Python 安装器把新 tarball 装进隔离目标 profile、写入安装制品摘要并重启真实宿主 →
  * 上线核对 verified 后，用固定 reqId 从 SQLite 与运行身份逐项核对。
@@ -36,6 +36,7 @@ import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { asyncResult } from './support/runtime.ts'
+import { REQUIREMENT, REQUIREMENT_DOC, checkSelfRequirement } from './real-self-evidence.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 
 requireVerificationContainer()
@@ -82,52 +83,6 @@ const TARGET_PROFILE = 'm1-self-target'
 const TARGET_ID = 'm1-self-target'
 const TOOL_ID = 'm1-self-install'
 const OWNER = 'm1-self-agent'
-
-/**
- * 需求原文：来源是 docs/verification/status.md §160 记录的真实待办，不是 fixture、不是测试造数。
- * 提交者按脚本 Agent 身份记录；这里不声明 owner 批准，也不冒充所有者验收。
- */
-const REQUIREMENT = [
-  '在看门狗收口挂起请求时，把“最后一次可观测进展时间”写进请求与动作的收口说明',
-  '（来源：docs/verification/status.md 记录的挂起排查困难；不是 fixture 或测试造数）。',
-  '',
-  '背景：协调器现在能判定“无进展”并收口动作与请求，但收口说明只写了动作心跳早于哪个截止时间，',
-  '没有记录该请求最后一次真正有进展的时刻，也没有说明是“从未有过进展”还是“进展后停滞”。',
-  '排查时无法区分这两种情况，也无法回看模型最后动作的时间点。',
-  '',
-  '要求：',
-  '1. 收口说明必须包含最后一次可观测进展的时间（ISO 8601）；从未有过进展时写明“无进展记录”。',
-  '2. 说明中必须写明本次停滞阈值与该阈值来源（配置的每回合上限 + 宽限）。',
-  '3. 收口行为不变：动作、请求、研发会话租约与取消信号仍按同一规则处理，迟到结果仍被拒绝。',
-  '4. 新增行为测试覆盖“有进展后停滞”和“从未有进展”两种收口说明。',
-  '',
-  '允许修改的文件（仅限）：',
-  '- packages/forgeloop/src/runtime/coordinator.ts',
-  '- packages/forgeloop/tests/coordinator-stall.test.ts',
-  '',
-  '非目标：不改状态机、不改记录表结构、不改看门狗阈值判定逻辑。',
-  '',
-  '验收标准：',
-  '- 有进展后停滞时，收口说明包含最后进展时间；从未有进展时写明“无进展记录”。',
-  '- 现有协调器与看门狗相关测试通过。',
-  '- TypeScript 类型检查通过。',
-  '',
-  '测试命令：node scripts/m1-check.mjs',
-  '需求来源：docs/verification/status.md 挂起排查记录。提交者：脚本 Agent（m1-self-e2e）；不是 owner 批准，也不代表所有者验收。',
-].join('\n')
-
-const REQUIREMENT_DOC = [
-  '# M1-2 真实自身需求基线：看门狗收口说明中的最后进展时间',
-  '',
-  '- 需求来源：docs/verification/status.md 记录的挂起排查困难，非 fixture、非测试造数。',
-  '- 提交者：脚本 Agent（m1-self-e2e）。本文不是 owner 批准，也不代表所有者验收。',
-  '- 生成方式：由 scripts/ts/real-self-e2e.ts 写入并随现场基线提交；提交给 ForgeLoop 的原文与下方完全一致。',
-  '',
-  '## 需求原文',
-  '',
-  REQUIREMENT,
-  '',
-].join('\n')
 
 /**
  * 基线检查脚本（不属于模型需求改动）：
@@ -180,6 +135,13 @@ if (!existsSync(link)) {
 let code = 0
 try {
   execFileSync(process.execPath, [tsc, '-p', 'packages/forgeloop/tsconfig.json', '--noEmit'], { cwd, stdio: 'inherit' })
+  execFileSync(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run', 'tests/coordinator-stall.test.ts', '--reporter=default'], {
+    cwd: join(cwd, 'packages', 'forgeloop'),
+    stdio: 'inherit',
+  })
+  if (process.argv.includes('--commit')) {
+    execFileSync(process.execPath, ['scripts/ts/check-repo.ts', '--fast'], { cwd, stdio: 'inherit' })
+  }
 } catch (error) {
   code = error && typeof error.status === 'number' && error.status > 0 ? error.status : 1
 } finally {
@@ -655,7 +617,7 @@ function writeCoordinatorConfig(paths: Paths): void {
       allowCodeCommit: true,
       requireOwner: false,
       // 提交检查必须是真实验证候选的命令；m1-check 会跑 tsc 与定向 vitest，失败即拒绝提交。
-      commitCheckCommand: ['node', 'scripts/m1-check.mjs'],
+      commitCheckCommand: ['node', 'scripts/m1-check.mjs', '--commit'],
     },
     ops: { enabled: false },
     deployments: {
@@ -1491,6 +1453,7 @@ function requirementChecks(reqId: string, evidence: Row): EvidenceCheck[] {
   const taskRuns = asRowList(evidence['taskRuns'])
   const latestVersionText =
     versions.length > 0 ? rowString(versions[versions.length - 1], 'text') : ''
+  const baseline = checkSelfRequirement(latestVersionText)
   // prettier-ignore
   return [
     [rowString(requirement, 'req_id') === reqId, '记录库中没有固定 reqId 对应的需求'],
@@ -1500,8 +1463,8 @@ function requirementChecks(reqId: string, evidence: Row): EvidenceCheck[] {
     [rowString(requirement, 'source') === 'dsh-tool:submit_requirement' || /^dsh-session:session-[\w-]+:tool$/u.test(rowString(requirement, 'source')), `需求来源不是真实模型工具：${rowString(requirement, 'source')}`],
     [rowString(requirement, 'submitted_by') === `agent:${OWNER}`, `提交者不是脚本 Agent 身份：${rowString(requirement, 'submitted_by')}`],
     [rowString(requirement, 'accepted_by') === '', `需求被写入了验收人，脚本不应伪造验收：${rowString(requirement, 'accepted_by')}`],
-    [latestVersionText === REQUIREMENT, '需求原文与基线记录不一致'],
-    [latestVersionText.includes('docs/verification/status.md §160'), '需求原文没有标注 docs/verification/status.md §160 来源'],
+    [baseline.exact, '需求原文与基线记录不一致'],
+    [baseline.source, '需求原文缺少 FL-001 看门狗诊断来源'],
     [Number(evidence['analysisCount']) >= 1, '需求没有分析记录'],
     [rowString(admission, 'decision') === 'admit', `系统准入没有通过：${rowString(admission, 'decision')}`],
     [rowNumber(evidence, 'planVersion') >= 1, '需求没有任务包'],

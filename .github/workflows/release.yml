@@ -3,6 +3,10 @@ name: Release candidate
 on:
   workflow_dispatch:
     inputs:
+      real_self:
+        description: Run one paid isolated FL-001 self-delivery on the default branch
+        type: boolean
+        default: false
       real_host:
         description: Run the paid real-model checks on the default branch
         type: boolean
@@ -107,4 +111,40 @@ jobs:
           name: docker-release-verification-attempt-${{ github.run_attempt }}
           path: reports/docker-verification/
           if-no-files-found: warn
+          retention-days: 14
+
+  real-self:
+    if: inputs.real_self
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check real-model authorization
+        if: >-
+          vars.ENABLE_REAL_HOST != 'true' ||
+          github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        run: |
+          echo "::error::Real-model checks require ENABLE_REAL_HOST=true and the default branch."
+          exit 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: '1.59.0'
+      - name: Verify isolated FL-001 self-delivery
+        run: just real-self-e2e
+        env:
+          FORGELOOP_TEST_DEEPSEEK_API_KEY: ${{ secrets.FORGELOOP_TEST_DEEPSEEK_API_KEY }}
+          FORGELOOP_REAL_SELF_AGENT_PROVIDER: deepseek-official
+          FORGELOOP_REAL_SELF_AGENT_MODEL: deepseek-flash
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: fl-001-self-delivery-attempt-${{ github.run_attempt }}
+          path: reports/docker-verification/
+          if-no-files-found: error
           retention-days: 14

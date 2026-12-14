@@ -1,0 +1,48 @@
+const SOURCE =
+  '需求来源：FL-001，packages/forgeloop/src/runtime/coordinator.ts 看门狗收口说明缺少最后进展信息。'
+
+export const REQUIREMENT = [
+  '在看门狗收口挂起请求时，把“最后一次可观测进展时间”写进请求与动作的收口说明',
+  SOURCE,
+  '',
+  '背景：协调器现在能判定“无进展”并收口动作与请求，但收口说明只写了动作心跳早于哪个截止时间，',
+  '没有记录该请求最后一次真正有进展的时刻，也没有说明是“从未有过进展”还是“进展后停滞”。',
+  '排查时无法区分这两种情况，也无法回看模型最后动作的时间点。',
+  '',
+  '要求：',
+  '1. 收口说明必须包含最后一次可观测进展的时间（ISO 8601）；从未有过进展时写明“无进展记录”。',
+  '2. 说明中必须写明本次停滞阈值与该阈值来源（配置的每回合上限 + 宽限）。',
+  '3. 收口行为不变：动作、请求、研发会话租约与取消信号仍按同一规则处理，迟到结果仍被拒绝。',
+  '4. 新增行为测试覆盖“有进展后停滞”和“从未有进展”两种收口说明。',
+  '',
+  '允许修改的文件（仅限）：',
+  '- packages/forgeloop/src/runtime/coordinator.ts',
+  '- packages/forgeloop/tests/coordinator-stall.test.ts',
+  '',
+  '非目标：不改状态机、不改记录表结构、不改看门狗阈值判定逻辑。',
+  '',
+  '验收标准：',
+  '- 有进展后停滞时，收口说明包含最后进展时间；从未有进展时写明“无进展记录”。',
+  '- 现有协调器与看门狗相关测试通过。',
+  '- TypeScript 类型检查通过。',
+  '',
+  '测试命令：node scripts/m1-check.mjs',
+  '提交者：脚本 Agent（m1-self-e2e）；不是 owner 批准，也不代表所有者验收。',
+].join('\n')
+
+export const REQUIREMENT_DOC = [
+  '# M1-2 真实自身需求基线：看门狗收口说明中的最后进展时间',
+  '',
+  `- ${SOURCE}`,
+  '- 提交者：脚本 Agent（m1-self-e2e）。本文不是 owner 批准，也不代表所有者验收。',
+  '- 生成方式：由 scripts/ts/real-self-e2e.ts 写入并随现场基线提交；提交给 ForgeLoop 的原文与下方完全一致。',
+  '',
+  '## 需求原文',
+  '',
+  REQUIREMENT,
+  '',
+].join('\n')
+
+export function checkSelfRequirement(text: string) {
+  return { source: text.split('\n').includes(SOURCE), exact: text === REQUIREMENT }
+}
