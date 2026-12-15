@@ -36,7 +36,13 @@ import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { asyncResult } from './support/runtime.ts'
-import { REQUIREMENT, REQUIREMENT_DOC, checkSelfRequirement } from './real-self-evidence.ts'
+import {
+  REQUIREMENT,
+  REQUIREMENT_DOC,
+  checkSelfRequirement,
+  publicSelfReport,
+  safeDiagnostic,
+} from './real-self-evidence.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 
 requireVerificationContainer()
@@ -863,7 +869,10 @@ function describeSnapshot(snapshot: Snapshot): string {
     build: rowString(snapshot.build, 'artifact_sha256').slice(0, 12),
     intent: rowString(snapshot.intent, 'state'),
     handoff: rowString(snapshot.handoff, 'state'),
-    blocked: rowString(snapshot.requirement, 'blocked_reason').slice(0, 120),
+    blocked:
+      rowString(snapshot.requirement, 'status') === 'blocked'
+        ? safeDiagnostic(rowString(snapshot.requirement, 'blocked_reason'))
+        : '',
   })
 }
 
@@ -1985,7 +1994,8 @@ function finalizeRun(request: FinalizeRunRequest): void {
   summary['failures'] = failures
   const reports = join(ROOT, 'reports')
   mkdirSync(reports, { recursive: true })
-  writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(summary, null, 2)}\n`)
+  const report = publicSelfReport(summary)
+  writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(report, null, 2)}\n`)
   if (keep) {
     summary['kept'] = true
     writeSummary(paths, summary)
@@ -2052,7 +2062,7 @@ async function main(): Promise<void> {
     finalizeRun({ paths, root, summary, failures, coordinator })
   }
   if (failures.length > 0) {
-    log(`FAIL：${failures.join('；')}`)
+    log(`FAIL：${failures.map(safeDiagnostic).join('；')}`)
     log(`现场与 summary.json：${paths.summaryPath}`)
     process.exitCode = 1
     return

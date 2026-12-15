@@ -538,6 +538,7 @@ export class ExecutionDev {
     )
     mkdirSync(taskDir, { recursive: true })
     const turnTimeoutMs = this.devTurnTimeoutMs(input.task)
+    let lastFailure = '研发回合未完成'
     let feedback = this.deps.previousTaskFailure(
       input.reqId,
       input.plan.planVersion,
@@ -597,6 +598,7 @@ export class ExecutionDev {
           state: TASK_RUN_FAILED,
           reason: result.reason,
         })
+        lastFailure = '研发回合未完成'
         feedback = `\n\n上一次研发回合未完成：${result.reason}。请继续完成同一个任务。`
         continue
       }
@@ -625,12 +627,13 @@ export class ExecutionDev {
         text: result.text,
       })
       if ('retry' in outcome) {
+        lastFailure = outcome.failure
         feedback = outcome.retry
         continue
       }
       return outcome.done
     }
-    const reason = `任务 ${input.task.taskId} 已尝试多次仍未通过自验；现场保留，等待自动重试`
+    const reason = `任务 ${input.task.taskId} 已尝试多次仍未通过自验，末轮${lastFailure}；现场保留，等待自动重试`
     this.deps.recordRun(input.reqId, input.plan, input.task, {
       state: TASK_RUN_BLOCKED,
       reason: reason,
@@ -660,11 +663,14 @@ export class ExecutionDev {
     attempt: number
     headBefore: string
     text: string
-  }): Promise<{ retry: string } | { done: DevelopTaskResult }> {
+  }): Promise<{ retry: string; failure: string } | { done: DevelopTaskResult }> {
     const { input, attemptDir, taskDir, attempt, headBefore, text } = context
     const status = await git(input.workspace, ['status', '--porcelain=v1', '--untracked-files=all'])
     if (needsNoChangeRetry(status)) {
-      return { retry: this.taskNoChangeFeedback(input) }
+      return {
+        retry: this.taskNoChangeFeedback(input),
+        failure: status.code === 0 ? '未产生改动' : '读取工作区状态失败',
+      }
     }
     const test = await this.deps.formalTest({
       ctx: this.deps.ctx,
@@ -707,6 +713,7 @@ export class ExecutionDev {
         reason: `研发自验退出码 ${test.exitCode}，日志 ${test.logPath}`,
       })
       return {
+        failure: test.exitCode === null ? '自验无退出码' : `自验退出码 ${test.exitCode}`,
         retry: `\n\n研发自验未通过（退出码 ${test.exitCode}）。日志：${test.logPath}\n${test.output.slice(-4000)}\n请在同一工作区修复后继续。`,
       }
     }
@@ -715,7 +722,7 @@ export class ExecutionDev {
       diffPath: join(attemptDir, 'candidate.diff'),
     })
     if (capture.changedFiles.length === 0) {
-      return { retry: this.taskNoChangeFeedback(input) }
+      return { retry: this.taskNoChangeFeedback(input), failure: '候选改动为空' }
     }
     const outside = outsideActiveFiles(capture.changedFiles, this.deps.config.activeRoots)
     if (outside.length > 0) {

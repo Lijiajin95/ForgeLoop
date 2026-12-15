@@ -46,3 +46,38 @@ export const REQUIREMENT_DOC = [
 export function checkSelfRequirement(text: string) {
   return { source: text.split('\n').includes(SOURCE), exact: text === REQUIREMENT }
 }
+
+export function safeDiagnostic(reason: string): string {
+  const match =
+    /已尝试多次仍未通过自验，(末轮(?:研发回合未完成|未产生改动|读取工作区状态失败|候选改动为空|自验无退出码|自验退出码 -?[0-9]{1,10}))；现场保留，等待自动重试$/u.exec(
+      reason,
+    )
+  return match?.[1] ?? '未分类失败'
+}
+
+export function publicSelfReport(summary: Record<string, unknown>) {
+  const reqId = summary['reqId']
+  const failures = summary['failures']
+  const values = summary['values']
+  const hashes: Record<string, string> = {}
+  if (values !== null && typeof values === 'object') {
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value !== 'string') continue
+      if (key === 'commitSha' && /^[a-f0-9]{40}$/u.test(value)) hashes[key] = value
+      if (
+        ['candidateSha256', 'buildSha', 'moduleShaInTarball'].includes(key) &&
+        /^[a-f0-9]{64}$/u.test(value)
+      )
+        hashes[key] = value
+    }
+  }
+  return {
+    mode: 'real-self-e2e',
+    ...(summary['intentState'] === 'verified' ? { intentState: 'verified' } : {}),
+    ...(Object.keys(hashes).length ? { values: hashes } : {}),
+    ...(typeof reqId === 'string' && /^req-[0-9]{14}-[a-f0-9]{6}$/u.test(reqId) ? { reqId } : {}),
+    failures: Array.isArray(failures)
+      ? failures.map((item: unknown) => safeDiagnostic(typeof item === 'string' ? item : ''))
+      : ['未分类失败'],
+  }
+}
