@@ -1014,6 +1014,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
   }
 
   private async ensureCommandsExecuted(input: {
+    sessionId: string
+    attemptId: string
     reqId: string
     dir: string
     plan: VerificationPlan
@@ -1031,7 +1033,16 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     const retry = await input.session.send({
       prompt: [
         '你还没有用测试工具执行下列命令，因此不能给出结论：',
-        ...missing.map((label) => `- ${label}`),
+        `逐条调用 ${VERIFICATION_CHECK_TOOL}，每次使用下列一组完整参数：`,
+        ...missing.map((label) =>
+          JSON.stringify({
+            req_id: input.reqId,
+            session_id: input.sessionId,
+            attempt_id: input.attemptId,
+            label,
+          }),
+        ),
+        ...(before?.rejections ? [`本轮工具拒绝：${before.rejections.join('、')}`] : []),
         '',
         '请逐条调用测试工具执行它们（不要新写命令、不要只描述结果），执行完再给出结论。',
       ].join('\n'),
@@ -1055,7 +1066,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       .filter((check) => !byLabel.has(check.label))
       .map((check) => check.label)
     if (missing.length > 0) {
-      const detail = `测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}`
+      const refused = snapshot.rejections ? `本轮工具拒绝：${snapshot.rejections.join('、')}；` : ''
+      const detail = `${refused}测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}`
       return { state: 'block', detail, blocking: [detail] }
     }
     if (snapshot.runs.some((run) => run.aborted)) {
@@ -1421,6 +1433,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         }
       }
       const executedRetry = await this.ensureCommandsExecuted({
+        sessionId: session.sessionId,
+        attemptId: attempt.id,
         reqId: request.reqId,
         dir,
         plan,

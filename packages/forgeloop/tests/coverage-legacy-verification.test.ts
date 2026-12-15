@@ -68,6 +68,7 @@ let verification: LegacyVerification
 let recorded: VerificationRecord[]
 let failureRounds: unknown[]
 let snapshot: {
+  rejections?: string[]
   runs: readonly VerificationCheckRecord[]
   integrityIssues: string[]
   startedAt: string
@@ -389,6 +390,32 @@ describe('legacy verification failure paths', () => {
     })
     expect(recorded).toHaveLength(1)
     expect(failureRounds).toHaveLength(1)
+  })
+
+  it('binds the retry to the exact verification attempt and reports refusals without crediting a run', async () => {
+    snapshot = {
+      runs: [],
+      integrityIssues: [],
+      rejections: ['命令不在方案中'],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const prompts: string[] = []
+    const result = await verify(plan, (turn) => {
+      prompts.push(turn.prompt)
+      return Promise.resolve(completed(''))
+    })
+    expect(prompts[1]).toContain('forgeloop_run_verification_check')
+    expect(prompts[1]).toContain(
+      JSON.stringify({
+        req_id: 'req-1',
+        session_id: 'session-verify',
+        attempt_id: 'verification-v1-cccccccccccc-a1',
+        label: 'check-1',
+      }),
+    )
+    expect(result.detail).toContain('工具拒绝：命令不在方案中')
+    expect(result.verification?.failureKind).toBe('test_error')
+    expect(result.state).toBe('block')
   })
 
   it('blocks when the agent skipped a planned command', async () => {
