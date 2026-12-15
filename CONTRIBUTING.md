@@ -147,7 +147,7 @@ Markdown 修复简报（每条含复现命令、目标文件与优先级）。�
 - 变量 `ENABLE_AUTO_FIX=true`；
 - 密钥 `FORGELOOP_TEST_DEEPSEEK_API_KEY`（与 `release.yml` 的真实模型验证共用）。
 
-启用后失败会额外运行 `repair` 作业：安装 `@deepseek-ai/dsh@0.2.3-alpha.4`，把失败简报交给
+启用后失败会额外运行 `repair` 作业：安装 `@deepseek-ai/dsh@0.3.0-rc.2`，把失败简报交给
 headless Agent 修复，本地 `just check-light` 通过后推送到 `ci/auto-fix-<runId>` 分支并创建 PR。
 **它只开 PR，从不自动合并**；PR 只经过本地轻量门禁，合并前仍要按云端口径复验。
 未启用时失败只产生问题单与简报，不会有一行代码被自动修改。
