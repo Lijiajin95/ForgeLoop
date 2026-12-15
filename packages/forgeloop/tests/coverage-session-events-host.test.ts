@@ -31,11 +31,15 @@ describe('host session append record', () => {
     originalArgv = process.argv[1] ?? ''
     const entry = join(dir, 'entry.mjs')
     writeFileSync(entry, '', 'utf8')
-    const hostPackage = join(dir, 'node_modules', '@deepseek-ai', 'dsh-session')
+    const hostPackage = join(dir, 'node_modules', '@deepseek-ai', 'dsh-session-store')
     mkdirSync(hostPackage, { recursive: true })
     writeFileSync(
       join(hostPackage, 'package.json'),
-      JSON.stringify({ name: '@deepseek-ai/dsh-session', type: 'module', main: 'index.js' }),
+      JSON.stringify({
+        name: '@deepseek-ai/dsh-session-store',
+        type: 'module',
+        main: 'index.js',
+      }),
       'utf8',
     )
     writeFileSync(
@@ -76,11 +80,15 @@ describe('host session append record', () => {
     originalArgv = process.argv[1] ?? ''
     const entry = join(dir, 'entry.mjs')
     writeFileSync(entry, '', 'utf8')
-    const hostPackage = join(dir, 'node_modules', '@deepseek-ai', 'dsh-session')
+    const hostPackage = join(dir, 'node_modules', '@deepseek-ai', 'dsh-session-store')
     mkdirSync(hostPackage, { recursive: true })
     writeFileSync(
       join(hostPackage, 'package.json'),
-      JSON.stringify({ name: '@deepseek-ai/dsh-session', type: 'module', main: 'index.js' }),
+      JSON.stringify({
+        name: '@deepseek-ai/dsh-session-store',
+        type: 'module',
+        main: 'index.js',
+      }),
       'utf8',
     )
     writeFileSync(join(hostPackage, 'index.js'), 'export const unrelated = true\n', 'utf8')
@@ -100,12 +108,16 @@ describe('host appender candidate dispatch', () => {
     const created = mkdtempSync(join(tmpdir(), 'forgeloop-candidates-'))
     const root = realpathSync(created)
     try {
-      const pkg = join(root, 'node_modules', '@deepseek-ai', 'dsh-session')
+      const pkg = join(root, 'node_modules', '@deepseek-ai', 'dsh-session-store')
       mkdirSync(join(pkg, 'src'), { recursive: true })
       mkdirSync(join(pkg, 'lib'), { recursive: true })
       writeFileSync(
         join(pkg, 'package.json'),
-        JSON.stringify({ name: '@deepseek-ai/dsh-session', type: 'module', main: 'lib/index.js' }),
+        JSON.stringify({
+          name: '@deepseek-ai/dsh-session-store',
+          type: 'module',
+          main: 'lib/index.js',
+        }),
         'utf8',
       )
       writeFileSync(join(pkg, 'lib', 'index.js'), '', 'utf8')
@@ -191,11 +203,15 @@ describe('host appender guards', () => {
     try {
       const entry = join(root, 'entry.mjs')
       writeFileSync(entry, '', 'utf8')
-      const pkg = join(root, 'node_modules', '@deepseek-ai', 'dsh-session')
+      const pkg = join(root, 'node_modules', '@deepseek-ai', 'dsh-session-store')
       mkdirSync(pkg, { recursive: true })
       writeFileSync(
         join(pkg, 'package.json'),
-        JSON.stringify({ name: '@deepseek-ai/dsh-session', type: 'module', main: 'index.js' }),
+        JSON.stringify({
+          name: '@deepseek-ai/dsh-session-store',
+          type: 'module',
+          main: 'index.js',
+        }),
         'utf8',
       )
       writeFileSync(join(pkg, 'index.js'), 'export const nothing = 1', 'utf8')

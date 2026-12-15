@@ -33,8 +33,8 @@ function hostEntry(): string | undefined {
 export function sessionModuleCandidates(entry: string): string[] {
   try {
     const requireFromDsh = createRequire(entry)
-    const root = dirname(requireFromDsh.resolve('@deepseek-ai/dsh-session/package.json'))
-    const main = requireFromDsh.resolve('@deepseek-ai/dsh-session')
+    const root = dirname(requireFromDsh.resolve('@deepseek-ai/dsh-session-store/package.json'))
+    const main = requireFromDsh.resolve('@deepseek-ai/dsh-session-store')
     const source = join(root, 'src', 'index.ts')
     const candidates = entry.endsWith('.ts') ? [source, main] : [main, source]
     return candidates.filter((path) => existsSync(path))
