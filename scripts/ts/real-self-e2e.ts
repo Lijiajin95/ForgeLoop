@@ -1992,7 +1992,6 @@ function finalizeRun(request: FinalizeRunRequest): void {
   summary['failures'] = failures
   const reports = join(ROOT, 'reports')
   mkdirSync(reports, { recursive: true })
-  writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(summary, null, 2)}\n`)
   if (failures.length > 0) {
     const archiveDir = join(reports, 'real-self-evidence')
     const selection = selectEvidenceFiles(paths.recordsRoot)
@@ -2012,6 +2011,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
       skipped: selection.skipped,
     }
   }
+  writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(summary, null, 2)}\n`)
   if (keep) {
     summary['kept'] = true
     writeSummary(paths, summary)
