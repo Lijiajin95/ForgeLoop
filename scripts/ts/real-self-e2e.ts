@@ -47,6 +47,7 @@ import {
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
+import { submitOutcome } from './real-self-submit.ts'
 
 requireVerificationContainer()
 
@@ -700,11 +701,6 @@ function startCoordinator(paths: Paths, env: NodeJS.ProcessEnv, port: number): C
   return spawnLogged(spec, { cwd: ROOT, env, logPath: paths.coordinatorLog })
 }
 
-function parseRequirementId(output: string): string {
-  const match = /req-\d{14}-[a-z0-9]{6}/i.exec(output)
-  return match ? match[0] : ''
-}
-
 function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
   const prompt = [
     'You are running a ForgeLoop end-to-end check.',
@@ -720,29 +716,23 @@ function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
     '--json',
     prompt,
   ])
-  const result = spawnSync(spec.file, [...spec.args], {
-    cwd: ROOT,
-    env,
-    encoding: 'utf8',
-    timeout: SUBMIT_TIMEOUT_MS,
-    maxBuffer: 64 * 1024 * 1024,
-    ...(spec.spawnOptions ?? {}),
-  })
-  const stdout = result.stdout
-  const stderr = result.stderr
-  if (result.status !== 0) {
-    throw new Error(
-      `真实模型提交需求失败（退出码 ${String(result.status)}）：${(stderr || stdout).slice(-1200)}`,
+  for (let attempt = 1; ; attempt += 1) {
+    const result = spawnSync(spec.file, [...spec.args], {
+      cwd: ROOT,
+      env,
+      encoding: 'utf8',
+      timeout: SUBMIT_TIMEOUT_MS,
+      maxBuffer: 64 * 1024 * 1024,
+      ...(spec.spawnOptions ?? {}),
+    })
+    const outcome = submitOutcome(
+      { status: result.status, stdout: result.stdout, stderr: result.stderr },
+      attempt,
     )
+    if (outcome.kind === 'submitted') return outcome.reqId
+    if (outcome.kind === 'failed') throw new Error(outcome.detail)
+    log(`提交需求未成功（${outcome.reason}），用同一 client_key 重试第 ${attempt + 1} 次`)
   }
-  if (!stdout.includes('"tool":"forgeloop_submit_requirement"')) {
-    throw new Error(`模型没有调用 forgeloop_submit_requirement；输出：${stdout.slice(-1200)}`)
-  }
-  const reqId = parseRequirementId(stdout)
-  if (!reqId) {
-    throw new Error(`模型输出里没有需求 ID；输出：${stdout.slice(-1200)}`)
-  }
-  return reqId
 }
 
 function openDatabase(dbPath: string): DatabaseSync {
