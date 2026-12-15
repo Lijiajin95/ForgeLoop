@@ -7,6 +7,10 @@ on:
         description: Run one paid isolated FL-001 self-delivery on the default branch
         type: boolean
         default: false
+      evidence:
+        description: Archive raw self-delivery transcripts (contains model output; diagnostic runs only)
+        type: boolean
+        default: false
       real_host:
         description: Run the paid real-model checks on the default branch
         type: boolean
@@ -142,6 +146,7 @@ jobs:
           FORGELOOP_TEST_MODEL_KEY_ENV: OPENCODE_GO_API_KEY
           FORGELOOP_REAL_SELF_AGENT_PROVIDER: opencode-go
           FORGELOOP_REAL_SELF_AGENT_MODEL: deepseek-v4.1-flash
+          FORGELOOP_REAL_SELF_EVIDENCE: ${{ inputs.evidence && '1' || '0' }}
         run: |
           set -eu
           : "${OPENCODE_GO_API_KEY:?Missing FORGELOOP_TEST_OPENCODE_GO_API_KEY}"
