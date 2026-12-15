@@ -17,6 +17,7 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_pr
 import { createHash } from 'node:crypto'
 import {
   closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -36,7 +37,13 @@ import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { asyncResult } from './support/runtime.ts'
-import { REQUIREMENT, REQUIREMENT_DOC, checkSelfRequirement } from './real-self-evidence.ts'
+import {
+  REQUIREMENT,
+  REQUIREMENT_DOC,
+  checkSelfRequirement,
+  copyEvidence,
+  selectEvidenceFiles,
+} from './real-self-evidence.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 
 requireVerificationContainer()
@@ -1986,6 +1993,25 @@ function finalizeRun(request: FinalizeRunRequest): void {
   const reports = join(ROOT, 'reports')
   mkdirSync(reports, { recursive: true })
   writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(summary, null, 2)}\n`)
+  if (failures.length > 0) {
+    const archiveDir = join(reports, 'real-self-evidence')
+    const selection = selectEvidenceFiles(paths.recordsRoot)
+    copyEvidence({
+      root: paths.recordsRoot,
+      targetDir: join(archiveDir, 'records'),
+      files: selection.files,
+    })
+    if (existsSync(paths.coordinatorLog)) {
+      mkdirSync(archiveDir, { recursive: true })
+      copyFileSync(paths.coordinatorLog, join(archiveDir, 'coordinator.log'))
+    }
+    summary['evidenceArchive'] = {
+      dir: archiveDir,
+      bytes: selection.bytes,
+      files: selection.files,
+      skipped: selection.skipped,
+    }
+  }
   if (keep) {
     summary['kept'] = true
     writeSummary(paths, summary)

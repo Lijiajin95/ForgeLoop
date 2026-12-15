@@ -1,3 +1,6 @@
+import { copyFileSync, mkdirSync, readdirSync, statSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+
 const SOURCE =
   '需求来源：FL-001，packages/forgeloop/src/runtime/coordinator.ts 看门狗收口说明缺少最后进展信息。'
 
@@ -45,4 +48,82 @@ export const REQUIREMENT_DOC = [
 
 export function checkSelfRequirement(text: string) {
   return { source: text.split('\n').includes(SOURCE), exact: text === REQUIREMENT }
+}
+
+const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'coverage'])
+
+const EVIDENCE_PRIORITY: readonly RegExp[] = [
+  /verification-execution[^/\\]*\.jsonl$/u,
+  /verification-plan[^/\\]*\.jsonl$/u,
+  /dev\.jsonl$/u,
+  /records\.sqlite$/u,
+  /[^/\\]*\.jsonl$/u,
+]
+
+export const EVIDENCE_ARCHIVE_LIMIT_BYTES = 24 * 1024 * 1024
+const EVIDENCE_MAX_FILE_BYTES = 8 * 1024 * 1024
+const EVIDENCE_MAX_SQLITE_BYTES = 16 * 1024 * 1024
+
+export interface EvidenceArchiveSelection {
+  readonly files: readonly string[]
+  readonly skipped: readonly string[]
+  readonly bytes: number
+}
+
+function listEvidenceFiles(root: string, current: string, out: string[]): void {
+  for (const entry of readdirSync(current, { withFileTypes: true })) {
+    if (SKIPPED_DIRECTORIES.has(entry.name)) continue
+    const path = join(current, entry.name)
+    if (entry.isDirectory()) listEvidenceFiles(root, path, out)
+    else if (entry.isFile()) out.push(relative(root, path))
+  }
+}
+
+/**
+ * 从失败现场里挑出可核对的最小证据集合：先取验证与研发轨迹，再取记录库；
+ * 超过单文件或总量上限的文件记入 skipped，不静默截断内容。
+ */
+export function selectEvidenceFiles(
+  root: string,
+  limitBytes = EVIDENCE_ARCHIVE_LIMIT_BYTES,
+): EvidenceArchiveSelection {
+  const found: string[] = []
+  listEvidenceFiles(root, root, found)
+  const ranked = found
+    .map((file) => {
+      const rank = EVIDENCE_PRIORITY.findIndex((pattern) => pattern.test(file))
+      return { file, rank: rank < 0 ? EVIDENCE_PRIORITY.length : rank }
+    })
+    .sort((left, right) => left.rank - right.rank || left.file.localeCompare(right.file))
+  const files: string[] = []
+  const skipped: string[] = []
+  let bytes = 0
+  for (const item of ranked) {
+    const size = statSync(join(root, item.file)).size
+    const cap = /records\.sqlite$/u.test(item.file)
+      ? EVIDENCE_MAX_SQLITE_BYTES
+      : EVIDENCE_MAX_FILE_BYTES
+    if (size > cap || bytes + size > limitBytes) {
+      skipped.push(item.file)
+      continue
+    }
+    files.push(item.file)
+    bytes += size
+  }
+  return { files, skipped, bytes }
+}
+
+export function copyEvidence(input: {
+  readonly root: string
+  readonly targetDir: string
+  readonly files: readonly string[]
+}): readonly string[] {
+  const copied: string[] = []
+  for (const file of input.files) {
+    const target = join(input.targetDir, file)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(join(input.root, file), target)
+    copied.push(file)
+  }
+  return copied
 }
