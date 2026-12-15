@@ -104,6 +104,7 @@ function testResult(
 }
 
 interface HarnessOptions {
+  sessionId?: string
   plan?: VerificationPlan
   workspace?: string
   formalTest?: (request: TestRunRequest) => Promise<TestRunResult> | TestRunResult
@@ -134,6 +135,7 @@ function harness(options: HarnessOptions = {}) {
     })
     const reqId = options.reqId ?? REQ_ID
     const activation: VerificationCheckActivation = {
+      ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
       reqId,
       candidateSha256: 'a'.repeat(64),
       workspace,
@@ -466,6 +468,30 @@ describe('missing verification materials', () => {
 })
 
 describe('verification layer boundary', () => {
+  it('keeps rejected session details out of evidence and accepts the correct session', async () => {
+    const { registry, reqId, handle } = await harness({ sessionId: 'valid-session' })
+    expect((await registry.run(reqId, 'smoke', { sessionId: 'wrong-session' })).ok).toBe(false)
+    const rejected = registry.snapshot(reqId, handle.token)
+    expect(rejected?.rejections).toEqual(['会话或验证尝试不匹配'])
+    expect(rejected?.runs).toEqual([])
+    expect(JSON.stringify(rejected)).not.toContain('wrong-session')
+    expect((await registry.run(reqId, 'smoke', { sessionId: 'valid-session' })).ok).toBe(true)
+    expect(registry.snapshot(reqId, handle.token)?.runs).toHaveLength(1)
+  })
+
+  it('records only bounded rejection categories for the active attempt', async () => {
+    const { registry, reqId, handle } = await harness({ plan: planWith('planned') })
+    for (const label of ['private-label-1', 'private-label-2']) {
+      expect((await registry.run(reqId, label)).ok).toBe(false)
+    }
+    const snapshot = registry.snapshot(reqId, handle.token)
+    expect(snapshot?.rejections).toEqual(['命令不在方案中'])
+    expect(snapshot?.runs).toEqual([])
+    expect(JSON.stringify(snapshot)).not.toContain('private-label')
+    handle.release()
+    expect(registry.snapshot(reqId, handle.token)).toBeNull()
+  })
+
   it('refuses the commit-gate full command while allowing a targeted check', async () => {
     const config = { autonomy: { commitCheckCommand: ['just', 'commit-check'] } }
     const full = await harness({
@@ -478,6 +504,9 @@ describe('verification layer boundary', () => {
       '命令 full 是提交门全量命令，不能在验证阶段执行；请改用定向验收命令。',
     )
     expect(full.registry.snapshot(full.reqId, full.handle.token)?.runs).toEqual([])
+    expect(full.registry.snapshot(full.reqId, full.handle.token)?.rejections).toEqual([
+      '提交门命令禁止执行',
+    ])
 
     const targeted = await harness({
       plan: planWith('targeted', { argv: ['node', '-e', 'process.exit(0)'] }),

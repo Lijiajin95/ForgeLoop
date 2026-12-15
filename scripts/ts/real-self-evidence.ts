@@ -50,6 +50,66 @@ export function checkSelfRequirement(text: string) {
   return { source: text.split('\n').includes(SOURCE), exact: text === REQUIREMENT }
 }
 
+/** 验证阶段拒绝类别是运行时固定文案，属于可公开诊断；其余模型文本不进入报告。 */
+const VERIFICATION_REFUSAL_CATEGORIES: ReadonlySet<string> = new Set([
+  '会话或验证尝试不匹配',
+  '命令不在方案中',
+  '提交门命令禁止执行',
+])
+
+/**
+ * 把失败原因收敛成可公开的分类，未知文本一律记为“未分类失败”，避免把路径、
+ * 提示词与模型输出带进上传工件。
+ */
+export function safeDiagnostic(reason: string): string {
+  const selfCheck =
+    /已尝试多次仍未通过自验，(末轮(?:研发回合未完成|未产生改动|读取工作区状态失败|候选改动为空|自验无退出码|自验退出码 -?[0-9]{1,10}))；现场保留，等待自动重试$/u.exec(
+      reason,
+    )
+  if (selfCheck?.[1] !== undefined) return selfCheck[1]
+  if (reason.includes('测试 Agent 没有通过工具执行方案中的命令')) {
+    const refused = /本轮工具拒绝：([^；\n]*)/u.exec(reason)?.[1] ?? ''
+    const categories = refused
+      .split('、')
+      .map((item) => item.trim())
+      .filter((item) => VERIFICATION_REFUSAL_CATEGORIES.has(item))
+    return categories.length > 0
+      ? `独立验证未执行方案命令（工具拒绝：${categories.join('、')}）`
+      : '独立验证未执行方案命令'
+  }
+  if (reason.startsWith('测试未通过（test_error）：')) return '独立验证报错（test_error）'
+  if (reason.includes('独立验证未通过')) return '独立验证未通过'
+  if (reason.includes('业务终审未通过')) return '业务终审未通过'
+  return '未分类失败'
+}
+
+export function publicSelfReport(summary: Record<string, unknown>) {
+  const reqId = summary['reqId']
+  const failures = summary['failures']
+  const values = summary['values']
+  const hashes: Record<string, string> = {}
+  if (values !== null && typeof values === 'object') {
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value !== 'string') continue
+      if (key === 'commitSha' && /^[a-f0-9]{40}$/u.test(value)) hashes[key] = value
+      if (
+        ['candidateSha256', 'buildSha', 'moduleShaInTarball'].includes(key) &&
+        /^[a-f0-9]{64}$/u.test(value)
+      )
+        hashes[key] = value
+    }
+  }
+  return {
+    mode: 'real-self-e2e',
+    ...(summary['intentState'] === 'verified' ? { intentState: 'verified' } : {}),
+    ...(Object.keys(hashes).length ? { values: hashes } : {}),
+    ...(typeof reqId === 'string' && /^req-[0-9]{14}-[a-f0-9]{6}$/u.test(reqId) ? { reqId } : {}),
+    failures: Array.isArray(failures)
+      ? failures.map((item: unknown) => safeDiagnostic(typeof item === 'string' ? item : ''))
+      : ['未分类失败'],
+  }
+}
+
 const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'coverage'])
 
 const EVIDENCE_PRIORITY: readonly RegExp[] = [

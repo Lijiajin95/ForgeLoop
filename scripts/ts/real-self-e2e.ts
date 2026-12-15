@@ -42,6 +42,8 @@ import {
   REQUIREMENT_DOC,
   checkSelfRequirement,
   copyEvidence,
+  publicSelfReport,
+  safeDiagnostic,
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
@@ -63,6 +65,8 @@ function pythonCommand(): string {
 const PYTHON = pythonCommand()
 const ENABLED = process.env['FORGELOOP_REAL_SELF'] === '1' || process.argv.includes('--self')
 const KEEP = process.env['KEEP'] === '1' || process.env['FORGELOOP_REAL_SELF_KEEP'] === '1'
+/** 原始轨迹含模型输出，默认不进入上传工件；诊断运行显式开启。 */
+const ARCHIVE_EVIDENCE = process.env['FORGELOOP_REAL_SELF_EVIDENCE'] === '1'
 /** 中断验收模式：部署进入 applying 后真实杀掉协调宿主，重启后核对恢复。 */
 const INTERRUPT = process.env['FORGELOOP_REAL_SELF_INTERRUPT'] === '1'
 /** 中断模式下安装动作先等待若干秒，保证宿主在安装完成前被杀。 */
@@ -870,7 +874,10 @@ function describeSnapshot(snapshot: Snapshot): string {
     build: rowString(snapshot.build, 'artifact_sha256').slice(0, 12),
     intent: rowString(snapshot.intent, 'state'),
     handoff: rowString(snapshot.handoff, 'state'),
-    blocked: rowString(snapshot.requirement, 'blocked_reason').slice(0, 120),
+    blocked:
+      rowString(snapshot.requirement, 'status') === 'blocked'
+        ? safeDiagnostic(rowString(snapshot.requirement, 'blocked_reason'))
+        : '',
   })
 }
 
@@ -1992,7 +1999,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
   summary['failures'] = failures
   const reports = join(ROOT, 'reports')
   mkdirSync(reports, { recursive: true })
-  if (failures.length > 0) {
+  if (failures.length > 0 && (KEEP || ARCHIVE_EVIDENCE)) {
     const archiveDir = join(reports, 'real-self-evidence')
     const selection = selectEvidenceFiles(paths.recordsRoot)
     copyEvidence({
@@ -2010,8 +2017,13 @@ function finalizeRun(request: FinalizeRunRequest): void {
       files: selection.files,
       skipped: selection.skipped,
     }
+    writeFileSync(
+      join(archiveDir, 'archive.json'),
+      `${JSON.stringify(summary['evidenceArchive'], null, 2)}\n`,
+    )
   }
-  writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(summary, null, 2)}\n`)
+  const report = publicSelfReport(summary)
+  writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(report, null, 2)}\n`)
   if (keep) {
     summary['kept'] = true
     writeSummary(paths, summary)
@@ -2078,7 +2090,7 @@ async function main(): Promise<void> {
     finalizeRun({ paths, root, summary, failures, coordinator })
   }
   if (failures.length > 0) {
-    log(`FAIL：${failures.join('；')}`)
+    log(`FAIL：${failures.map(safeDiagnostic).join('；')}`)
     log(`现场与 summary.json：${paths.summaryPath}`)
     process.exitCode = 1
     return

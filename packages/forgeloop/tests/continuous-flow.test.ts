@@ -1348,7 +1348,7 @@ describe('continuous four-Agent flow', () => {
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('已尝试多次仍未通过自验')
+    expect(advance.detail).toContain('已尝试多次仍未通过自验，末轮未产生改动')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
   })
 

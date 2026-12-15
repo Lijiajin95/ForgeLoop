@@ -788,7 +788,25 @@ describe('execution dev task turns', () => {
     const outcome = await develop(fixture, session)
     expect(outcome.state).toBe('blocked')
     expect(outcome.reason).toContain('已尝试多次仍未通过自验')
+    expect(outcome.reason).toContain('末轮研发回合未完成')
+    expect(outcome.reason).not.toContain('timeout')
     expect(session.calls.length).toBe(60)
+  })
+
+  it('reports only the last failed test exit code after retries', async () => {
+    const fixture = devFixture({
+      formalTest: (request) =>
+        asyncResult(() => testResult(request, { exitCode: 17, output: '授权 secret' })),
+    })
+    const session = devSession((turn, index) => {
+      if (index === 0) return devResult(turn, { status: 'error', reason: 'private' })
+      writeFileSync(join(fixture.workspace, 'change.md'), 'changed')
+      return devResult(turn)
+    })
+    const outcome = await develop(fixture, session)
+    expect(outcome.state).toBe('blocked')
+    expect(outcome.reason).toContain('末轮自验退出码 17')
+    expect(outcome.reason).not.toMatch(/secret|private|授权|formal-test.log/u)
   })
 
   it('delivers a task whose self verification covers the change', async () => {

@@ -57,6 +57,7 @@ export interface VerificationCheckActivation {
 }
 
 export interface VerificationCheckSnapshot {
+  readonly rejections?: readonly string[]
   readonly runs: readonly VerificationCheckRecord[]
   readonly integrityIssues: readonly string[]
   readonly startedAt: string
@@ -74,6 +75,7 @@ export interface VerificationCheckOutcome {
 }
 
 interface ActiveContext {
+  readonly rejections: Set<string>
   readonly token: string
   readonly activation: VerificationCheckActivation
   readonly runs: Map<string, VerificationCheckRecord>
@@ -221,6 +223,7 @@ export class VerificationCheckRegistry {
       token,
       activation,
       runs: new Map(),
+      rejections: new Set(),
       integrityIssues: [],
       startedAt: this.deps.now(),
     })
@@ -238,6 +241,7 @@ export class VerificationCheckRegistry {
     if (!context || context.token !== token) return null
     return {
       runs: [...context.runs.values()],
+      ...(context.rejections.size ? { rejections: [...context.rejections] } : {}),
       integrityIssues: [...context.integrityIssues],
       startedAt: context.startedAt,
     }
@@ -256,20 +260,33 @@ export class VerificationCheckRegistry {
       }
     }
     const identity = callerIssue(context, caller)
-    if (identity !== null) return { ok: false, text: identity }
+    if (identity !== null) {
+      context.rejections.add('会话或验证尝试不匹配')
+      return { ok: false, text: identity }
+    }
     const check = planChecks(context.activation.plan).find((item) => item.label === label)
     if (!check) {
+      context.rejections.add('命令不在方案中')
       return {
         ok: false,
         text: `命令 ${label} 不在当前测试方案中；只能执行方案里已经列出的 label。`,
       }
     }
     if (isFullSuiteCommand(check.argv, this.deps.config.autonomy.commitCheckCommand)) {
+      context.rejections.add('提交门命令禁止执行')
       return {
         ok: false,
         text: `命令 ${label} 是提交门全量命令，不能在验证阶段执行；请改用定向验收命令。`,
       }
     }
+    return this.executePlannedCheck(context, check)
+  }
+
+  private async executePlannedCheck(
+    context: ActiveContext,
+    check: VerificationCheckPlan,
+  ): Promise<VerificationCheckOutcome> {
+    const { label } = check
     const existing = context.runs.get(label)
     if (existing) return this.outcome(existing, context, true)
     context.materialsSha256 ??= verificationMaterialsDigest(context.activation.workspace)
@@ -293,6 +310,7 @@ export class VerificationCheckRegistry {
     }
     const headBefore = await this.headOf(context)
     if (headBefore !== context.activation.head) {
+      context.rejections.add('候选提交变化')
       this.addIntegrityIssue(context, '验证期间候选提交发生变化')
       return {
         ok: false,

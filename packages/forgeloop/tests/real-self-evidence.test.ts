@@ -7,6 +7,8 @@ import {
   REQUIREMENT_DOC,
   checkSelfRequirement,
   copyEvidence,
+  publicSelfReport,
+  safeDiagnostic,
   selectEvidenceFiles,
 } from '../../../scripts/ts/real-self-evidence.ts'
 
@@ -26,6 +28,83 @@ it('rejects a substituted source even when the goal is unchanged', () => {
 
 it('rejects changed instructions even with the original source', () => {
   expect(checkSelfRequirement(REQUIREMENT + '\n扩大范围')).toEqual({ source: true, exact: false })
+})
+
+it('failure report excludes raw errors, paths and nested evidence', () => {
+  const report = publicSelfReport({
+    reqId: 'req-20261215052050-4ac148',
+    coordinatorLog: '/secret',
+    evidence: { token: 'secret' },
+    failures: [
+      '执行失败：secret 已尝试多次仍未通过自验，末轮自验退出码 17；现场保留，等待自动重试',
+    ],
+  })
+  expect(report).toEqual({
+    mode: 'real-self-e2e',
+    reqId: 'req-20261215052050-4ac148',
+    failures: ['末轮自验退出码 17'],
+  })
+})
+
+it('failure report rejects unknown text and malformed identifiers', () => {
+  expect(publicSelfReport({ reqId: 'secret', failures: ['末轮自验退出码 1secret'] })).toEqual({
+    mode: 'real-self-e2e',
+    failures: ['未分类失败'],
+  })
+})
+
+it('success report retains verified hashes without nested records or arbitrary values', () => {
+  const commitSha = 'a'.repeat(40)
+  expect(
+    publicSelfReport({
+      failures: [],
+      intentState: 'verified',
+      evidence: { token: 'secret' },
+      values: { commitSha, buildSha: 'secret', tarball: 'secret' },
+    }),
+  ).toEqual({ mode: 'real-self-e2e', failures: [], intentState: 'verified', values: { commitSha } })
+})
+
+it.each([
+  '末轮未产生改动',
+  '末轮研发回合未完成',
+  '末轮自验无退出码',
+  '末轮候选改动为空',
+  '末轮读取工作区状态失败',
+])('failure report preserves %s', (reason) => {
+  expect(
+    publicSelfReport({
+      failures: [`任务 secret 已尝试多次仍未通过自验，${reason}；现场保留，等待自动重试`],
+    }).failures,
+  ).toEqual([reason])
+})
+
+it('verification block keeps only the fixed refusal categories', () => {
+  expect(
+    safeDiagnostic(
+      '测试未通过（test_error）：本轮工具拒绝：会话或验证尝试不匹配；测试 Agent 没有通过工具执行方案中的命令：v4-s1-acceptance-check、v4-s2-acceptance-check',
+    ),
+  ).toBe('独立验证未执行方案命令（工具拒绝：会话或验证尝试不匹配）')
+})
+
+it('verification block without a recorded refusal stays classified', () => {
+  expect(safeDiagnostic('测试 Agent 没有通过工具执行方案中的命令：v4-s1-acceptance-check')).toBe(
+    '独立验证未执行方案命令',
+  )
+})
+
+it('verification block does not publish model-authored label text', () => {
+  expect(
+    safeDiagnostic('本轮工具拒绝：秘密提示词；测试 Agent 没有通过工具执行方案中的命令：secret'),
+  ).toBe('独立验证未执行方案命令')
+})
+
+it('classifies the remaining verification outcomes', () => {
+  expect(safeDiagnostic('测试未通过（test_error）：外部命令崩溃')).toBe(
+    '独立验证报错（test_error）',
+  )
+  expect(safeDiagnostic('独立验证未通过：block')).toBe('独立验证未通过')
+  expect(safeDiagnostic('业务终审未通过：block')).toBe('业务终审未通过')
 })
 
 function withSite<T>(build: (root: string) => void, check: (root: string) => T): T {

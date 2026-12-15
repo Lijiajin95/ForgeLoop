@@ -782,7 +782,7 @@ describe('execution-dev task turns', () => {
     const formalTest = formalTestScript([{ exitCode: 0 }])
     const fixture = await developFixture({ maxTaskAttempts: 2, formalTest })
     const session = scriptedSession((request) => completedRun(request))
-    const reason = '任务 t1 已尝试多次仍未通过自验；现场保留，等待自动重试'
+    const reason = '任务 t1 已尝试多次仍未通过自验，末轮未产生改动；现场保留，等待自动重试'
 
     const outcome = await developTask(fixture, session)
 
