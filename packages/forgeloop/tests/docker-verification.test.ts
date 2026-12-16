@@ -22,6 +22,21 @@ describe('Docker verification inputs', () => {
     ])
   })
 
+  it('forwards the self-delivery keep and evidence switches into the container', () => {
+    const settings = verificationSettings('real-self-e2e', {
+      FORGELOOP_TEST_MODEL_PATCH: '/tmp/model.yml',
+      FORGELOOP_TEST_MODEL_HOSTS: 'opencode.ai',
+      FORGELOOP_REAL_SELF: '1',
+      FORGELOOP_REAL_SELF_KEEP: '1',
+      FORGELOOP_REAL_SELF_EVIDENCE: '1',
+      FORGELOOP_REAL_SELF_UNRELATED: '1',
+    })
+    expect(settings.env['FORGELOOP_REAL_SELF']).toBe('1')
+    expect(settings.env['FORGELOOP_REAL_SELF_KEEP']).toBe('1')
+    expect(settings.env['FORGELOOP_REAL_SELF_EVIDENCE']).toBe('1')
+    expect(settings.env['FORGELOOP_REAL_SELF_UNRELATED']).toBeUndefined()
+  })
+
   it('isolates offline runs from the launching shell and its model credentials', () => {
     const settings = verificationSettings('e2e', {
       DSH_HOME: '/production/dsh',

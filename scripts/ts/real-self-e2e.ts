@@ -2001,6 +2001,8 @@ function finalizeRun(request: FinalizeRunRequest): void {
       mkdirSync(archiveDir, { recursive: true })
       copyFileSync(paths.coordinatorLog, join(archiveDir, 'coordinator.log'))
     }
+    mkdirSync(archiveDir, { recursive: true })
+    writeFileSync(join(archiveDir, 'summary.raw.json'), `${JSON.stringify(summary, null, 2)}\n`)
     summary['evidenceArchive'] = {
       dir: archiveDir,
       bytes: selection.bytes,
