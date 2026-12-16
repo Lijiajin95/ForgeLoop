@@ -59,6 +59,7 @@ interface HostOptions {
   readonly lineage?: Record<string, string> | null
   readonly project?: string
   readonly timeoutMs?: number
+  readonly retryDelayMs?: number
   readonly useGetter?: boolean
 }
 
@@ -79,6 +80,7 @@ function host(options: HostOptions = {}) {
     agent: {},
     resolveSelection: () => selection,
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
   })
   return { parents, ctx, services, lineage, selection }
 }
@@ -222,6 +224,59 @@ describe('ParentSessions.resolve explicit and source parents', () => {
       'parent_unavailable',
     )
     expect(create).not.toHaveBeenCalled()
+  })
+})
+
+describe('ParentSessions retries a briefly busy parent session', () => {
+  const busy = 'session "session-1" is already owned by an active write handle'
+  it('retries while the submitting session still holds its write handle', async () => {
+    let calls = 0
+    const resolveAgent = vi.fn(() => {
+      calls += 1
+      return calls < 3
+        ? asyncResult(() => ({ error: { message: busy } }))
+        : asyncResult(() => ({ agent: fakeAgent('session-1') }))
+    })
+    const h = host({
+      agents: { get: () => undefined },
+      sessionController: { resolveAgent },
+      retryDelayMs: 1,
+    })
+    const resolved = await h.parents.resolve({ parentSessionId: 'session-1', cwd: '/repo' })
+    expect(resolved.sessionId).toBe('session-1')
+    expect(resolveAgent).toHaveBeenCalledTimes(3)
+  })
+
+  it('gives up after the bounded retries and keeps the busy reason', async () => {
+    const resolveAgent = vi.fn(() => asyncResult(() => ({ error: { message: busy } })))
+    const h = host({
+      agents: { get: () => undefined },
+      sessionController: { resolveAgent },
+      retryDelayMs: 1,
+    })
+    const failure = await failureOf(
+      h.parents.resolve({ parentSessionId: 'session-1', cwd: '/repo' }),
+      'parent_unavailable',
+    )
+    expect(failure.message).toContain('active write handle')
+    expect(resolveAgent.mock.calls.length).toBeGreaterThan(1)
+    expect(resolveAgent.mock.calls.length).toBeLessThanOrEqual(8)
+  })
+
+  it('does not retry an unavailable parent that is not a write conflict', async () => {
+    const resolveAgent = vi.fn(() =>
+      asyncResult(() => ({ error: { message: 'session store is corrupt' } })),
+    )
+    const h = host({
+      agents: { get: () => undefined },
+      sessionController: { resolveAgent },
+      retryDelayMs: 1,
+    })
+    await failureOf(
+      h.parents.resolve({ parentSessionId: 'session-1', cwd: '/repo' }),
+      'parent_unavailable',
+    )
+    expect(resolveAgent).toHaveBeenCalledTimes(1)
   })
 })
 

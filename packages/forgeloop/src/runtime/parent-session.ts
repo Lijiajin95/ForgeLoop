@@ -67,6 +67,7 @@ export interface ParentSessionOptions {
   readonly agent: { readonly provider?: string | undefined; readonly model?: string | undefined }
   readonly resolveSelection: () => { provider: string; model: string }
   readonly timeoutMs?: number
+  readonly retryDelayMs?: number
 }
 
 function stringOf(value: unknown): string | undefined {
@@ -199,6 +200,19 @@ function failureReason(record: AnyRecord | undefined): string {
   return '宿主未返回 Agent'
 }
 
+const SESSION_BUSY_ATTEMPTS = 8
+
+/** DSH 会话存储同一时间只允许一个写句柄：提交会话通常在工具返回后数秒内退出。 */
+function isSessionBusy(reason: string): boolean {
+  return /already owned by an active write handle|session .* (?:is )?busy/i.test(reason)
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((done) => {
+    setTimeout(done, ms)
+  })
+}
+
 export function autoParentSessionId(project: string, workKey: string): string {
   return `session-fl-parent-${sha256OfText(`${project}\u0000${workKey}`).slice(0, 20)}`
 }
@@ -225,6 +239,7 @@ export class ParentSessions {
   private readonly lineage: SessionLineageStore | undefined
   private readonly resolveSelection: () => { provider: string; model: string }
   private readonly timeoutMs: number
+  private readonly retryDelayMs: number
   private readonly pendingWork = new Map<string, Promise<ResolvedParent>>()
 
   constructor(options: ParentSessionOptions) {
@@ -233,6 +248,7 @@ export class ParentSessions {
     this.lineage = options.lineage
     this.resolveSelection = options.resolveSelection
     this.timeoutMs = options.timeoutMs ?? 60_000
+    this.retryDelayMs = options.retryDelayMs ?? 2_000
   }
 
   async resolve(request: ParentResolveRequest): Promise<ResolvedParent> {
@@ -283,22 +299,29 @@ export class ParentSessions {
     if (typeof resolveAgent !== 'function') {
       throw new ParentSessionError('parent_unavailable', '宿主没有 sessionController.resolveAgent')
     }
-    let resolved: unknown
-    try {
-      resolved = await Reflect.apply(resolveAgent, controller, [sessionId])
-    } catch (error) {
+    for (let attempt = 1; ; attempt += 1) {
+      let resolved: unknown
+      try {
+        resolved = await Reflect.apply(resolveAgent, controller, [sessionId])
+      } catch (error) {
+        throw new ParentSessionError(
+          'parent_unavailable',
+          `恢复父会话 ${sessionId} 失败：${errorMessage(error)}`,
+        )
+      }
+      const record = asRecord(resolved)
+      const agent = record?.['agent']
+      if (agent !== undefined && agent !== null) return { sessionId, agent }
+      const reason = failureReason(record)
+      if (attempt < SESSION_BUSY_ATTEMPTS && isSessionBusy(reason)) {
+        await delay(this.retryDelayMs)
+        continue
+      }
       throw new ParentSessionError(
         'parent_unavailable',
-        `恢复父会话 ${sessionId} 失败：${errorMessage(error)}`,
+        `父会话 ${sessionId} 当前不可用：${reason}；保留请求等待恢复或重试`,
       )
     }
-    const record = asRecord(resolved)
-    const agent = record?.['agent']
-    if (agent !== undefined && agent !== null) return { sessionId, agent }
-    throw new ParentSessionError(
-      'parent_unavailable',
-      `父会话 ${sessionId} 当前不可用：${failureReason(record)}；保留请求等待恢复或重试`,
-    )
   }
 
   private async resolveViaResume(

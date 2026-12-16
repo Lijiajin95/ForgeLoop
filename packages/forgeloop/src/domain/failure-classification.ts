@@ -16,6 +16,8 @@ const TRANSIENT_PATTERNS: readonly RegExp[] = [
   /connection reset/i,
   /network error/i,
   /temporarily unavailable/i,
+  /already owned by an active write handle/i,
+  /session .* (?:is )?busy/i,
   /service unavailable/i,
   /too many requests/i,
   /rate limit/i,
