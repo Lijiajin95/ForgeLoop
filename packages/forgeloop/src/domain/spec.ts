@@ -1047,6 +1047,11 @@ function validateReferenceLocator(
   projectDocExists: ((relative: string) => boolean) | undefined,
 ): void {
   const locator = reference.locator.split('#')[0]?.trim() ?? ''
+  if (reference.kind === 'project_doc' && !/\.md$/iu.test(locator)) {
+    throw new MalformedError(
+      `查证依据 ${reference.id} 的 project_doc 必须是项目内 Markdown 文档（.md），实际 ${reference.locator}；代码文件不能作为查证依据，用户原文请改用 user_requirement，否则写成待澄清问题`,
+    )
+  }
   if (reference.kind === 'project_doc' && (!locator || projectDocExists?.(locator) !== true)) {
     throw new MalformedError(
       `查证依据 ${reference.id} 引用的项目文档不存在或不可读：${reference.locator}`,
@@ -1387,12 +1392,38 @@ export function validateSpec(input: SpecValidationInput): void {
   if (spec.problem) {
     throw new MalformedError('问题说明只用于问题输入；功能需求不要带 problem 块')
   }
-  validateIds(spec, previous, input.historicalIds ?? [])
-  validateReferences(spec)
-  for (const point of spec.points) validatePointSource(point, input)
-  validateArtifacts(spec, input)
-  validateConflicts(spec, input)
-  if (complete) validateComplete(spec)
+  const problems: string[] = []
+  const collect = (validate: () => void): void => {
+    try {
+      validate()
+    } catch (error) {
+      if (!(error instanceof MalformedError)) throw error
+      problems.push(error.message)
+    }
+  }
+  collect(() => {
+    validateIds(spec, previous, input.historicalIds ?? [])
+  })
+  collect(() => {
+    validateReferences(spec)
+  })
+  collect(() => {
+    for (const point of spec.points) validatePointSource(point, input)
+  })
+  collect(() => {
+    validateArtifacts(spec, input)
+  })
+  collect(() => {
+    validateConflicts(spec, input)
+  })
+  if (complete) {
+    collect(() => {
+      validateComplete(spec)
+    })
+  }
+  if (problems.length > 0) {
+    throw new MalformedError(problems.slice(0, 6).join('；'))
+  }
 }
 
 function validateConflicts(spec: AnalysisSpec, input: SpecValidationInput): void {
