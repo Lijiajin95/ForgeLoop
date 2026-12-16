@@ -69,7 +69,16 @@ export function proxyAuthority(raw: string | undefined): ProxyAuthority | undefi
   if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) return undefined
   const host = url.hostname.replace(/^\[|\]$/gu, '')
   if (!CONTAINER_HOST.test(host)) return undefined
-  const authorization = `Basic ${Buffer.from(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`).toString('base64')}`
+  let username: string
+  let password: string
+  try {
+    username = decodeURIComponent(url.username)
+    password = decodeURIComponent(url.password)
+  } catch {
+    return undefined
+  }
+  if (username === '' || password === '') return undefined
+  const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`
   return { host, port, authorization }
 }
 

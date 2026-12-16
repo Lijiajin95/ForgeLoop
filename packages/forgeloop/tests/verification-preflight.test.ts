@@ -28,6 +28,8 @@ it.each([
   ['socks5://forge:token@proxy:1080', undefined],
   ['http://forge:token@proxy:not-a-port', undefined],
   ['http://forge:token@proxy', 80],
+  ['http://proxy:8123', undefined],
+  ['http://forge:%zz@proxy:8123', undefined],
 ] as const)('rejects a proxy URL that is not a plain HTTP CONNECT endpoint (%s)', (raw, port) => {
   expect(proxyAuthority(raw)?.port).toBe(port)
 })
