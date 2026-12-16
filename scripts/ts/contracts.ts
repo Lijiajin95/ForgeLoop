@@ -20,6 +20,8 @@ import {
 } from './support/architecture-history.ts'
 import { requireValue } from './support/runtime.ts'
 
+import { parseImagePin } from './verification-image.ts'
+
 const ROOT = resolve(import.meta.dirname, '../..')
 const ARCHITECTURE_POLICY = join(ROOT, 'contracts', 'architecture.json')
 const failures: string[] = []
@@ -581,28 +583,50 @@ function checkWorkflowNodeAnchors(lower: string): void {
   }
 }
 
-function checkDockerNodeAnchor(lower: string): void {
-  const dockerfile = join(ROOT, 'scripts/docker/verification/Dockerfile')
-  if (!existsSync(dockerfile)) {
-    fail('缺少验证容器 Dockerfile')
-    return
-  }
-  const baseLine = readFileSync(dockerfile, 'utf8')
+function firstFromLine(path: string): string | undefined {
+  return readFileSync(path, 'utf8')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find((line) => line.startsWith('FROM '))
-  if (baseLine === undefined) {
-    fail('验证容器 Dockerfile 未以 node 官方镜像作为基础层')
+}
+
+function checkDockerNodeAnchor(lower: string): void {
+  const base = join(ROOT, 'scripts/docker/verification/Dockerfile.base')
+  const candidate = join(ROOT, 'scripts/docker/verification/Dockerfile')
+  const pinPath = join(ROOT, 'scripts/docker/verification/base-pin.json')
+  if (!existsSync(base) || !existsSync(candidate)) {
+    fail('缺少验证容器 Dockerfile.base 或 Dockerfile')
     return
   }
-  const from = /^FROM\s+node:([^\s@]+)@sha256:([0-9a-f]{64})/.exec(baseLine)
+  if (!existsSync(pinPath)) {
+    fail('缺少验证镜像 base pin：scripts/docker/verification/base-pin.json')
+    return
+  }
+  const baseLine = firstFromLine(base)
+  if (baseLine === undefined) {
+    fail('验证容器 base Dockerfile 未以 node 官方镜像作为基础层')
+    return
+  }
+  const from = /^FROM\s+node:([^\s@]+)@sha256:([0-9a-f]{64})/u.exec(baseLine)
   if (!from) {
-    fail('Dockerfile 基础层必须是 node 官方镜像并固定 digest')
+    fail('base Dockerfile 基础层必须是 node 官方镜像并固定 digest')
     return
   }
   const tag = String(from[1] ?? '')
   if (majorOf(tag) !== majorOf(lower)) {
-    fail(`Dockerfile 基础层 node:${tag} 必须与 engines.node 同属 Node 26`)
+    fail(`base Dockerfile 基础层 node:${tag} 必须与 engines.node 同属 Node 26`)
+  }
+  const pin = parseImagePin(readFileSync(pinPath, 'utf8'))
+  if (pin === null) {
+    fail('验证镜像 base pin 无法解析')
+    return
+  }
+  if (!baseLine.includes(pin.nodeImage)) {
+    fail('base pin 的 nodeImage 必须与 base Dockerfile 的基础层一致')
+  }
+  const candidateFrom = firstFromLine(candidate)
+  if (candidateFrom !== 'FROM ${BASE_IMAGE}') {
+    fail('候选 Dockerfile 必须以 FROM ${BASE_IMAGE} 复用固定 base')
   }
 }
 

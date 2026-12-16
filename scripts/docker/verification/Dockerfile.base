@@ -1,0 +1,25 @@
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
+
+ARG NPM_REGISTRY
+ARG APT_MIRROR
+
+RUN if [ -n "$APT_MIRROR" ]; then \
+      for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do \
+        [ -f "$f" ] && sed -i "s|http://deb.debian.org/debian|$APT_MIRROR|g" "$f"; \
+      done; \
+    fi \
+    && apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 procps curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm $([ -n "$NPM_REGISTRY" ] && echo "--registry=$NPM_REGISTRY") install --global --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.2 pnpm@11.28.5
+
+RUN mkdir -p /opt/forgeloop && chown node:node /opt/forgeloop
+USER node
+RUN mkdir -p /home/node/.dsh /home/node/verification-pnpm-store \
+    && git config --global user.name 'ForgeLoop verification' \
+    && git config --global user.email verification@example.invalid \
+    && pnpm config set --global store-dir /home/node/verification-pnpm-store
+
+WORKDIR /opt/forgeloop
+ENV DSH_AGENTS_HOME=/home/node/verification-agents \
+    DSH_TELEMETRY_DISABLED=1 \
+    FORGELOOP_DSH_CLI=/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js

@@ -132,6 +132,22 @@ e2e-board:
     {{ node }} scripts/ts/docker-verify.ts e2e-board
 
 # Docker 内的真实模型工具冒烟（需测试凭据）
+# 受控重建验证镜像 base，并同批更新 scripts/docker/verification/base-pin.json
+verify-image-build:
+    {{ node }} scripts/ts/verification-image.ts build-base
+
+# 校验 base pin 与本机镜像摘要、lockfile、dsh/pnpm 版本一致（缺失或不符即失败）
+verify-image-check:
+    {{ node }} scripts/ts/verification-image.ts check
+
+# 把固定 base 导出为可离线分发的 tar + 摘要
+verify-image-save:
+    {{ node }} scripts/ts/verification-image.ts save
+
+# 从 tar 加载 base 并校验摘要（离线机器）
+verify-image-load archive:
+    {{ node }} scripts/ts/verification-image.ts load {{ archive }}
+
 verify-plugin:
     {{ node }} scripts/ts/docker-verify.ts verify-plugin
 

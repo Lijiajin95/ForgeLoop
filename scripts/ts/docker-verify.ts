@@ -27,6 +27,14 @@ import {
   type VerificationSettings,
   type VerificationTarget,
 } from './verification-container.ts'
+import {
+  BASE_DSH_VERSION,
+  BASE_PNPM_VERSION,
+  assertImagePin,
+  candidateBuildArgs,
+  loadImagePin,
+  lockfileSha256,
+} from './verification-image.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const DOCKERFILE = 'scripts/docker/verification/Dockerfile'
@@ -271,6 +279,7 @@ function inside(target: VerificationTarget): number {
 interface VerificationIdentity {
   readonly sourceSha256: string
   readonly image: string
+  readonly baseImage: string
   candidateSha256: string
 }
 
@@ -321,9 +330,23 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
   const { docker, context, imageId, signal } = request
   try {
     const sourceSha256 = snapshot(context)
+    const pin = loadImagePin()
+    const observedBase = docker.sync(['image', 'inspect', '--format', '{{.Id}}', pin.tag], {}, true)
+    if (observedBase === '') {
+      throw new Error(
+        `验证镜像 base 未就绪：${pin.tag}；先运行 just verify-image-build（离线机器用 just verify-image-load <tar>）`,
+      )
+    }
+    assertImagePin(pin, {
+      lockfileSha256: lockfileSha256(),
+      dshVersion: BASE_DSH_VERSION,
+      pnpmVersion: BASE_PNPM_VERSION,
+      observedImageId: observedBase,
+    })
     const npmRegistry = process.env['FORGELOOP_VERIFICATION_NPM_REGISTRY']?.trim() ?? ''
     const aptMirror = process.env['FORGELOOP_VERIFICATION_APT_MIRROR']?.trim() ?? ''
     const buildArgs = [
+      ...candidateBuildArgs(pin),
       ...(npmRegistry === '' ? [] : ['--build-arg', `NPM_REGISTRY=${npmRegistry}`]),
       ...(aptMirror === '' ? [] : ['--build-arg', `APT_MIRROR=${aptMirror}`]),
     ]
@@ -334,7 +357,7 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
     if (build !== 0) throw new Error('验证镜像构建失败')
     const image = readFileSync(imageId, 'utf8').trim()
     if (!/^sha256:[0-9a-f]{64}$/.test(image)) throw new Error('验证镜像没有有效摘要')
-    return { sourceSha256, image, candidateSha256: '' }
+    return { sourceSha256, image, baseImage: pin.imageId, candidateSha256: '' }
   } finally {
     rmSync(context, { recursive: true, force: true })
   }
