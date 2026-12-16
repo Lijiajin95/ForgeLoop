@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /**
@@ -40,6 +48,13 @@ function packageSource(projectPath: string, sharedPackages: string, name: string
 }
 
 function mirrorEntries(source: string, target: string): string {
+  let linked: boolean
+  try {
+    linked = lstatSync(target).isSymbolicLink()
+  } catch {
+    linked = false
+  }
+  if (linked) rmSync(target, { force: true })
   mkdirSync(target, { recursive: true })
   let entries: string[]
   try {

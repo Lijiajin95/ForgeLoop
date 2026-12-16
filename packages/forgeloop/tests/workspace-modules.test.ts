@@ -54,6 +54,16 @@ describe('dependency layout mirroring', () => {
     expect(linkDependencyLayout(source, target)).toBe('')
   })
 
+  it('replaces a symlinked node_modules with a real directory', () => {
+    const source = project()
+    const target = temp('forgeloop-modules-linked-')
+    symlinkSync(join(source, 'node_modules'), join(target, 'node_modules'), 'dir')
+    expect(lstatSync(join(target, 'node_modules')).isSymbolicLink()).toBe(true)
+    expect(linkDependencyLayout(source, target)).toBe('')
+    expect(lstatSync(join(target, 'node_modules')).isSymbolicLink()).toBe(false)
+    expect(existsSync(join(target, 'node_modules/root-dep'))).toBe(true)
+  })
+
   it('prepares the verification snapshot with package-level dependencies', async () => {
     const source = project()
     const baseline = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' })
