@@ -1,5 +1,7 @@
+import { lookup } from 'node:dns/promises'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
+import type { Duplex } from 'node:stream'
 import { QWEN_TOKEN_PLAN_CN_HOSTS } from './verification-container.ts'
 
 export function modelHostFor(
@@ -23,6 +25,36 @@ export function egressLine(
   return reason
     ? `[egress] ${verdict} target=${target ?? ''} reason=${reason} auth=${auth}`
     : `[egress] ${verdict} target=${target ?? ''} auth=${auth}`
+}
+
+const DNS_ATTEMPTS = 4
+const DNS_RETRY_MS = 250
+
+function errnoCode(error: unknown): string {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string'
+  ) {
+    return error.code
+  }
+  return 'unknown'
+}
+
+async function resolveUpstream(
+  host: string,
+): Promise<{ address: string; family: number } | { code: string }> {
+  for (let attempt = 0; attempt < DNS_ATTEMPTS; attempt += 1) {
+    try {
+      const result = await lookup(host)
+      return { address: result.address, family: result.family }
+    } catch (error) {
+      if (attempt === DNS_ATTEMPTS - 1) return { code: errnoCode(error) }
+      await new Promise((resolve) => setTimeout(resolve, DNS_RETRY_MS * (attempt + 1)))
+    }
+  }
+  return { code: 'unknown' }
 }
 
 function start(): void {
@@ -50,7 +82,17 @@ function start(): void {
       return
     }
     process.stdout.write(`${egressLine('allow', request.url, '', authPresent)}\n`)
-    const upstream = connect({ host, port: 443 })
+    void tunnel(host, client, head)
+  })
+
+  async function tunnel(host: string, client: Duplex, head: Buffer): Promise<void> {
+    const resolved = await resolveUpstream(host)
+    if ('code' in resolved) {
+      process.stdout.write(`${egressFailureLine(host, resolved.code)}\n`)
+      client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
+      return
+    }
+    const upstream = connect({ host: resolved.address, port: 443, family: resolved.family })
     const deadline = setTimeout(() => {
       process.stdout.write(`${egressFailureLine(host, 'connect_timeout')}\n`)
       upstream.destroy()
@@ -72,7 +114,7 @@ function start(): void {
       if (head.length > 0) upstream.write(head)
       upstream.pipe(client).pipe(upstream)
     })
-  })
+  }
   server.listen(8123, '0.0.0.0')
 }
 
