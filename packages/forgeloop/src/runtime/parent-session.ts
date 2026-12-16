@@ -116,7 +116,7 @@ async function observeParent(
   }
 }
 
-const WRITE_HANDLE_RETRY_MS = [400, 900, 1800, 3500, 6000] as const
+const WRITE_HANDLE_RETRY_MS = [1000, 2000, 4000, 8000, 15000, 15000, 15000] as const
 
 function waitForTurnRelease(ms: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve) => {

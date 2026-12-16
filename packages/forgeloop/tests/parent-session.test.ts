@@ -156,9 +156,32 @@ describe('ParentSessions retries a parent still owned by an active turn', () => 
       })
       const h = host({ agents: { get: () => undefined }, sessionController: { resolveAgent } })
       const pending = h.parents.resolveExisting('session-1')
-      await vi.advanceTimersByTimeAsync(2000)
+      await vi.advanceTimersByTimeAsync(7000)
       expect(await pending).toEqual({ sessionId: 'session-1', agent: live })
       expect(calls).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps waiting through the whole submit turn instead of failing once', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = fakeAgent('session-1')
+      let calls = 0
+      const resolveAgent = vi.fn(() => {
+        calls += 1
+        return calls < 6
+          ? asyncResult(() => ({
+              error: { message: 'session "session-1" is already owned by an active write handle' },
+            }))
+          : asyncResult(() => ({ agent: live }))
+      })
+      const h = host({ agents: { get: () => undefined }, sessionController: { resolveAgent } })
+      const pending = h.parents.resolveExisting('session-1')
+      await vi.advanceTimersByTimeAsync(40000)
+      expect(await pending).toEqual({ sessionId: 'session-1', agent: live })
+      expect(calls).toBe(6)
     } finally {
       vi.useRealTimers()
     }
