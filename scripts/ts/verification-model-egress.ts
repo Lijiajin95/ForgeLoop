@@ -9,6 +9,10 @@ export function modelHostFor(
   return hosts.find((host) => authority?.toLowerCase() === `${host}:443`)
 }
 
+export function egressFailureLine(target: string, code: string): string {
+  return `[egress] fail target=${target} code=${code}`
+}
+
 export function egressLine(
   verdict: 'allow' | 'reject',
   target: string | undefined,
@@ -47,12 +51,19 @@ function start(): void {
     }
     process.stdout.write(`${egressLine('allow', request.url, '', authPresent)}\n`)
     const upstream = connect({ host, port: 443 })
-    const deadline = setTimeout(() => upstream.destroy(), 30_000)
+    const deadline = setTimeout(() => {
+      process.stdout.write(`${egressFailureLine(host, 'connect_timeout')}\n`)
+      upstream.destroy()
+    }, 30_000)
     upstream.once('close', () => {
       clearTimeout(deadline)
       client.destroy()
     })
-    upstream.on('error', () => client.destroy())
+    upstream.on('error', (error: Error) => {
+      const code = 'code' in error && typeof error.code === 'string' ? error.code : 'unknown'
+      process.stdout.write(`${egressFailureLine(host, code)}\n`)
+      client.destroy()
+    })
     client.on('error', () => upstream.destroy())
     client.once('close', () => upstream.destroy())
     upstream.once('connect', () => {

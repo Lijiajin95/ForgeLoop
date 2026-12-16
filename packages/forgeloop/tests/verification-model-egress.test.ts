@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { egressLine, modelHostFor } from '../../../scripts/ts/verification-model-egress.ts'
+import {
+  egressFailureLine,
+  egressLine,
+  modelHostFor,
+} from '../../../scripts/ts/verification-model-egress.ts'
 
 describe('verification model egress', () => {
   it('matches only the registered model hosts on port 443', () => {
@@ -20,6 +24,15 @@ describe('verification model egress', () => {
     )
     expect(egressLine('allow', 'api.deepseek.com:443', '', true)).toBe(
       '[egress] allow target=api.deepseek.com:443 auth=present',
+    )
+  })
+
+  it('reports why an allowed tunnel could not reach its upstream', () => {
+    expect(egressFailureLine('opencode.ai', 'ENETUNREACH')).toBe(
+      '[egress] fail target=opencode.ai code=ENETUNREACH',
+    )
+    expect(egressFailureLine('opencode.ai', 'connect_timeout')).toBe(
+      '[egress] fail target=opencode.ai code=connect_timeout',
     )
   })
 
