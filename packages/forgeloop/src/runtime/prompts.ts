@@ -370,7 +370,7 @@ ${library || '（项目尚未建立需求库；本轮按无背景处理）'}
 - 业务要点是业务粒度，不是文件清单、实现步骤或研发任务；不要输出要改哪个文件、用什么库或怎么做。
 - 依据必须可回查：user_requirement 的 source 必须逐字引用当前需求版本中的用户原文（可带“需求原文：”前缀，但不要改写）；project_convention 的 source 必须是项目中真实存在的 Markdown 文档路径（如 docs/xxx.md，可带 #小节）；external_material 的 source 必须是 http(s) 地址。外部资料不能自动当成用户要求，模型推断只能写进 assumptions，不能写成业务要点或已确认规则。
 - 冲突处理：只有当这次输入与项目事实中的已有承诺无法同时满足时，才写 conflicts；existing_req_id 必须是项目事实里真实存在的其他需求，options 至少两种取舍，decision_needed 写清要所有者决定什么。没有真实冲突就留空数组，不要为了显得严谨编造冲突。
-- 查证依据：basis 为 project_convention 或 external_material 的业务要点必须在 references 里有一条覆盖它的记录，写清 locator、适用版本 version 和原文摘录 excerpt；用到的需求库条目与所有者决定也写进 references。摘录必须真的支持该要点的行为，不能只写路径或“见文档”。没有可回查摘录时，把它写成待澄清问题，不要凭印象下结论。
+- 查证依据：basis 为 project_convention 或 external_material 的业务要点必须在 references 里有一条覆盖它的记录，写清 locator、适用版本 version 和原文摘录 excerpt；用到的需求库条目与所有者决定也写进 references。摘录必须真的支持该要点的行为，不能只写路径或“见文档”。没有可回查摘录时，把它写成待澄清问题，不要凭印象下结论。references 只服务这四类依据，用户原文依据不需要 references；project_doc 的 locator 只能是项目内真实存在的 Markdown 路径，不能写代码文件路径，代码文件不能作为查证依据。
 - 功能地图：需求涉及界面或用户路径变化时给出 ui_map，写清入口、操作路径、可见反馈、适用状态，并关联对应的 BP 与 AC；已有原型或设计稿时写 prototype_ref 与 prototype_version。纯后端或规则变化的需求留空数组。
 - 验收样例：为关键验收项写 samples，固定数据、前置条件、逐步操作、独立预期和观察位置都要写实；预期要能判断对错，不能写“正常”“符合预期”。界面变化的需求再加一条 kind 为 counter_example 的样例，用能暴露错误实现的数据说明应该被拒绝或提示什么。适用对象确实不可运行时，仍要写出样例与预期。
 - 异常与边界必须写明状态：assessed 表示已经评估并列出条目；not_applicable 表示评估后确认不适用并给出理由；unanalyzed 表示尚未分析，必须在 clarifications 里提出对应问题。没有待澄清项时不允许留下 unanalyzed。
