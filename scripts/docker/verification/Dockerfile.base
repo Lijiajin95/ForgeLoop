@@ -19,6 +19,10 @@ RUN mkdir -p /home/node/.dsh /home/node/verification-pnpm-store \
     && git config --global user.email verification@example.invalid \
     && pnpm config set --global store-dir /home/node/verification-pnpm-store
 
+COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml /tmp/base/
+COPY --chown=node:node packages/forgeloop/package.json /tmp/base/packages/forgeloop/
+RUN cd /tmp/base && pnpm fetch
+
 WORKDIR /opt/forgeloop
 ENV DSH_AGENTS_HOME=/home/node/verification-agents \
     DSH_TELEMETRY_DISABLED=1 \

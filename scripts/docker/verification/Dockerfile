@@ -1,12 +1,9 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
-ARG NPM_REGISTRY
-
 COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY --chown=node:node packages/forgeloop/package.json ./packages/forgeloop/
-RUN if [ -n "$NPM_REGISTRY" ]; then pnpm config set --global registry "$NPM_REGISTRY"; fi \
-    && pnpm install --frozen-lockfile
+RUN pnpm install --frozen-lockfile --offline
 
 COPY --chown=node:node . .
 RUN git init -q \
@@ -16,7 +13,6 @@ RUN git init -q \
     && pnpm --filter forgeloop-dsh run candidate \
     && mkdir -p reports
 RUN set -eu; \
-    if [ -n "${NPM_REGISTRY:-}" ]; then pnpm config set --global registry "$NPM_REGISTRY"; fi; \
     export DSH_HOME=/tmp/verification-prefetch; \
     tarball=$(ls packages/forgeloop/dist/forgeloop-dsh-*.tgz); \
     dsh --profile verification-web --from-default-profile web --dump-config >/dev/null \

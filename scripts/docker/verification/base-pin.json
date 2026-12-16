@@ -1,9 +1,9 @@
 {
   "tag": "forgeloop-verification-base:0.3.0-rc.2",
-  "imageId": "sha256:76cd1d769387aca5083c36f9d2fba78d17081a8c6e51a81dc02334e439858104",
+  "imageId": "sha256:8495073320a4986231cf3345920c158995ecbe81e2ef905598d0fb00e73ab93e",
   "nodeImage": "node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c",
   "dshVersion": "0.3.0-rc.2",
   "pnpmVersion": "11.28.5",
   "lockfileSha256": "468ecbbaba5c3499f22b8e46feceaa8759b00e8a6cd0a0dfde0e18030f1f2f8b",
-  "builtAt": "2026-12-16T07:16:47.722Z"
+  "builtAt": "2026-12-16T16:37:32.689Z"
 }

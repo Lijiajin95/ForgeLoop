@@ -343,13 +343,7 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
       pnpmVersion: BASE_PNPM_VERSION,
       observedImageId: observedBase,
     })
-    const npmRegistry = process.env['FORGELOOP_VERIFICATION_NPM_REGISTRY']?.trim() ?? ''
-    const aptMirror = process.env['FORGELOOP_VERIFICATION_APT_MIRROR']?.trim() ?? ''
-    const buildArgs = [
-      ...candidateBuildArgs(pin),
-      ...(npmRegistry === '' ? [] : ['--build-arg', `NPM_REGISTRY=${npmRegistry}`]),
-      ...(aptMirror === '' ? [] : ['--build-arg', `APT_MIRROR=${aptMirror}`]),
-    ]
+    const buildArgs = candidateBuildArgs(pin)
     const build = await docker.attached(
       ['build', '--file', join(context, DOCKERFILE), '--iidfile', imageId, ...buildArgs, context],
       signal,

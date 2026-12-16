@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -108,6 +116,34 @@ export function imagePinIssues(pin: VerificationImagePin, expected: ImagePinExpe
   return issues
 }
 
+export interface StaticPinExpectation {
+  readonly lockfileSha256: string
+  readonly dshVersion: string
+  readonly pnpmVersion: string
+  readonly candidateDockerfile: string
+}
+
+export function staticPinIssues(
+  pin: VerificationImagePin,
+  expected: StaticPinExpectation,
+): string[] {
+  const issues = imagePinIssues(pin, {
+    lockfileSha256: expected.lockfileSha256,
+    dshVersion: expected.dshVersion,
+    pnpmVersion: expected.pnpmVersion,
+  })
+  if (/^ARG\s+(?:APT_MIRROR|NPM_REGISTRY)\b/mu.test(expected.candidateDockerfile)) {
+    issues.push('候选 Dockerfile 不得声明 APT_MIRROR 或 NPM_REGISTRY；镜像源只允许出现在 base 构建')
+  }
+  if (
+    /pnpm install[^\n]*--frozen-lockfile/u.test(expected.candidateDockerfile) &&
+    !/pnpm install[^\n]*--offline/u.test(expected.candidateDockerfile)
+  ) {
+    issues.push('候选 Dockerfile 的 pnpm install 必须使用 --offline，依赖只能来自固定 base')
+  }
+  return issues
+}
+
 export function loadImagePin(root = ROOT): VerificationImagePin {
   const path = join(root, BASE_PIN_PATH)
   if (!existsSync(path)) {
@@ -146,6 +182,15 @@ function buildBase(): VerificationImagePin {
   const aptMirror = process.env['FORGELOOP_VERIFICATION_APT_MIRROR']?.trim() ?? ''
   const context = mkdtempSync(join(tmpdir(), 'forgeloop-base-'))
   try {
+    for (const file of [
+      'package.json',
+      'pnpm-lock.yaml',
+      'pnpm-workspace.yaml',
+      'packages/forgeloop/package.json',
+    ]) {
+      mkdirSync(dirname(join(context, file)), { recursive: true })
+      cpSync(join(ROOT, file), join(context, file))
+    }
     dockerText([
       'build',
       '--file',
@@ -180,6 +225,20 @@ function observedImageId(tag: string): string | undefined {
     encoding: 'utf8',
   })
   return result.status === 0 ? result.stdout.trim() : undefined
+}
+
+function verifyStatic(): void {
+  const pin = loadImagePin()
+  const issues = staticPinIssues(pin, {
+    lockfileSha256: lockfileSha256(),
+    dshVersion: BASE_DSH_VERSION,
+    pnpmVersion: BASE_PNPM_VERSION,
+    candidateDockerfile: readFileSync(join(ROOT, CANDIDATE_DOCKERFILE), 'utf8'),
+  })
+  if (issues.length > 0) throw new Error(`验证镜像静态校验失败：${issues.join('；')}`)
+  process.stdout.write(
+    `[verify-image] 静态校验通过：${pin.tag}（lockfile ${pin.lockfileSha256.slice(0, 12)}）\n`,
+  )
 }
 
 function verify(): void {
@@ -230,6 +289,8 @@ if (!import.meta.main) {
   process.stdout.write(`[verify-image] base 已固定：${pin.tag} ${pin.imageId}\n`)
 } else if (command === 'check') {
   verify()
+} else if (command === 'check-static') {
+  verifyStatic()
 } else if (command === 'save') {
   save()
 } else if (command === 'load') {
@@ -238,6 +299,6 @@ if (!import.meta.main) {
   load(argument)
 } else {
   process.stdout.write(
-    '用法：node scripts/ts/verification-image.ts <build-base|check|save|load <tar>>\n',
+    '用法：node scripts/ts/verification-image.ts <build-base|check|check-static|save|load <tar>>\n',
   )
 }

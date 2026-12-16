@@ -87,14 +87,16 @@
 
 ### 验证镜像：任务无关环境固定复用
 
-- 验证镜像必须分两层：任务无关的 base（基础镜像、apt 包、全局 dsh/pnpm、pnpm store、目录与 ENV、
-  git 身份）一次构建、按摘要固定、每次复用；每轮只构建候选相关层（清单、代码、candidate 构建与 profile 安装）。
-- base 以 `@sha256` 引用，pin 文件记录镜像摘要、node 摘要、dsh/pnpm 版本、lockfile 摘要与镜像源；
-  运行前校验，缺失或摘要不符时失败关闭，不隐式重建。
-- base 只经受控入口重建并同批更新 pin；镜像源只出现在该入口，不得在每次运行的构建参数间变化。
-- base 与镜像必须可离线分发（tar + 摘要），离线验收从工件加载；证据记录 base 摘要与候选镜像摘要。
-- 禁止把候选代码、构建产物、凭据、模型 patch 或验证结论烘焙进 base。
-- 机制未落地前，改动验证镜像的提交必须同批补齐 base 定义、pin、运行前校验与受控重建入口。
+- 验证镜像分两层：任务无关环境（基础镜像、apt、全局 dsh/pnpm、pnpm store、目录与 ENV、git 身份）
+  在 [Dockerfile.base](scripts/docker/verification/Dockerfile.base) 一次构建，由
+  [base-pin.json](scripts/docker/verification/base-pin.json) 记录镜像摘要、node 摘要、dsh/pnpm 版本与
+  lockfile 摘要；每轮只构建候选层（清单、代码、candidate 构建与 profile 安装）。
+- `just verify-image-static` 在 `check-static` 中校验 pin、lockfile、工具版本与候选 Dockerfile 一致；
+  候选层不得声明镜像源参数，`pnpm install` 必须离线使用 base 预热的 store。
+- base 只经受控入口 `just verify-image-build` 重建并同批更新 pin；镜像源只在该入口传入。
+- `docker-verify` 构建前校验本机镜像摘要、lockfile 与版本，缺失或不一致失败关闭；证据记录 base 摘要。
+- base 与镜像可离线分发（`just verify-image-save` / `verify-image-load`，tar + 摘要）；禁止把候选代码、
+  构建产物、凭据、模型 patch 或验证结论烘焙进 base。
 
 ## 关键行为测试与工程检查
 

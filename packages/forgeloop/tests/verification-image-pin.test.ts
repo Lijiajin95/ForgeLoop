@@ -4,6 +4,7 @@ import {
   candidateBuildArgs,
   imagePinIssues,
   parseImagePin,
+  staticPinIssues,
   type VerificationImagePin,
 } from '../../../scripts/ts/verification-image.ts'
 
@@ -60,5 +61,58 @@ describe('verification base image pin', () => {
     expect(imagePinIssues(PIN, { ...EXPECTED, dshVersion: '0.3.0-rc.3' })).toContain(
       'base 的 dsh 版本 0.3.0-rc.2 与要求 0.3.0-rc.3 不一致',
     )
+  })
+})
+
+describe('verification base static gate', () => {
+  const CANDIDATE = [
+    'ARG BASE_IMAGE',
+    'FROM ${BASE_IMAGE}',
+    'RUN pnpm install --frozen-lockfile --offline',
+    'COPY . .',
+    '',
+  ].join('\n')
+
+  it('accepts a pin that matches the lockfile, versions and offline candidate layer', () => {
+    expect(
+      staticPinIssues(PIN, {
+        lockfileSha256: PIN.lockfileSha256,
+        dshVersion: PIN.dshVersion,
+        pnpmVersion: PIN.pnpmVersion,
+        candidateDockerfile: CANDIDATE,
+      }),
+    ).toEqual([])
+  })
+
+  it('fails when the lockfile or tool versions drift from the pin', () => {
+    const issues = staticPinIssues(PIN, {
+      lockfileSha256: 'd'.repeat(64),
+      dshVersion: '0.3.0-rc.3',
+      pnpmVersion: '11.28.6',
+      candidateDockerfile: CANDIDATE,
+    })
+    expect(issues).toContain('base pin 的 lockfile 摘要与当前仓库不一致')
+    expect(issues.some((issue) => issue.includes('dsh 版本'))).toBe(true)
+    expect(issues.some((issue) => issue.includes('pnpm 版本'))).toBe(true)
+  })
+
+  it('rejects mirror build arguments in the candidate layer', () => {
+    const issues = staticPinIssues(PIN, {
+      lockfileSha256: PIN.lockfileSha256,
+      dshVersion: PIN.dshVersion,
+      pnpmVersion: PIN.pnpmVersion,
+      candidateDockerfile: `ARG BASE_IMAGE\nFROM \${BASE_IMAGE}\nARG NPM_REGISTRY\nRUN pnpm install --frozen-lockfile --offline\n`,
+    })
+    expect(issues.some((issue) => issue.includes('APT_MIRROR 或 NPM_REGISTRY'))).toBe(true)
+  })
+
+  it('rejects a candidate layer that installs from the network', () => {
+    const issues = staticPinIssues(PIN, {
+      lockfileSha256: PIN.lockfileSha256,
+      dshVersion: PIN.dshVersion,
+      pnpmVersion: PIN.pnpmVersion,
+      candidateDockerfile: `ARG BASE_IMAGE\nFROM \${BASE_IMAGE}\nRUN pnpm install --frozen-lockfile\n`,
+    })
+    expect(issues.some((issue) => issue.includes('--offline'))).toBe(true)
   })
 })

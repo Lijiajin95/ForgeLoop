@@ -92,6 +92,8 @@ GitHub Actions 在托管 Runner 上执行仓库验证。工程门禁在 PR、`ma
 | 每日重型验证 | [heavy-daily.yml](.github/workflows/heavy-daily.yml) | 每天一次：全量行为与覆盖率、稳定性 5 轮 × 1000 样本、属性、状态机、P0 场景、受控变异、部署中断演练；失败时自动生成修复简报与问题单 |
 
 Linux 容器使用仓库维护的验证镜像和隔离启动器。离线场景使用无网络的临时容器。
+验证镜像的 base 固定与候选层约束由 `just verify-image-static` 在静态门禁校验；
+重建 base 用 `just verify-image-build`，镜像源只在该入口传入。
 测试和容器证据通过 Actions 工件按尝试次数保存，运行日志记录安装、构建及超时等基础设施错误。
 真实模型验证限默认分支，需人工选中 `real_host` 并配置 `ENABLE_REAL_HOST` 和专用测试密钥。
 Stryker 变异仍按需执行。定时任务曾因 runner 插件装载失败被撤下。

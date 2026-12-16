@@ -75,7 +75,7 @@ check-fast: check-static test-fast
 check-light: check-fast
 
 # 静态检查：构建、类型检查、lint、契约、预算、断言与可靠性注册表
-check-static: build-server typecheck typecheck-tests lint build-client contracts budget assertions reliability-registry
+check-static: build-server typecheck typecheck-tests lint build-client verify-image-static contracts budget assertions reliability-registry
 
 # 校验 contracts/reliability.json
 reliability-registry:
@@ -139,6 +139,10 @@ verify-image-build:
 # 校验 base pin 与本机镜像摘要、lockfile、dsh/pnpm 版本一致（缺失或不符即失败）
 verify-image-check:
     {{ node }} scripts/ts/verification-image.ts check
+
+# 静态校验 base pin 与 lockfile、版本、候选 Dockerfile 一致（不依赖 Docker）
+verify-image-static:
+    {{ node }} scripts/ts/verification-image.ts check-static
 
 # 把固定 base 导出为可离线分发的 tar + 摘要
 verify-image-save:
