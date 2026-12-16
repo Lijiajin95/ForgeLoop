@@ -656,7 +656,7 @@ describe('verification result judgement', () => {
     expect(result.verdict).toBe('failed')
     expect(result.failures).toEqual([
       '测试命令超时：slow',
-      '测试命令输出缺少预期片段：noisy（预期 READY）',
+      '测试命令输出缺少预期片段：noisy（预期 READY）；输出：done',
     ])
   })
 

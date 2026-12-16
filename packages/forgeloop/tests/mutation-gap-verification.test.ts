@@ -470,13 +470,14 @@ describe('verification judge', () => {
   })
 
   it('fails on missing, aborted, timed out, failed and mismatched checks', () => {
+    const tail = '；输出：prefix login ok suffix'
     const cases: Array<[VerificationCheckRun[], string]> = [
       [[], '缺少测试命令执行结果：smoke'],
-      [[run({ aborted: true })], '测试命令被中止：smoke'],
-      [[run({ timedOut: true })], '测试命令超时：smoke'],
-      [[run({ exitCode: null })], '测试命令失败：smoke（退出码 null）'],
-      [[run({ exitCode: 2 })], '测试命令失败：smoke（退出码 2）'],
-      [[run({ output: 'other' })], '测试命令输出缺少预期片段：smoke（预期 login ok）'],
+      [[run({ aborted: true })], `测试命令被中止：smoke${tail}`],
+      [[run({ timedOut: true })], `测试命令超时：smoke${tail}`],
+      [[run({ exitCode: null })], `测试命令失败：smoke（退出码 null）${tail}`],
+      [[run({ exitCode: 2 })], `测试命令失败：smoke（退出码 2）${tail}`],
+      [[run({ output: 'other' })], '测试命令输出缺少预期片段：smoke（预期 login ok）；输出：other'],
     ]
     for (const [checks, message] of cases) {
       const result = judgeVerificationResult({
@@ -491,6 +492,23 @@ describe('verification judge', () => {
       expect(result.summary).toContain(message)
       expect(result.scenarios[0]?.status).toBe('fail')
     }
+  })
+
+  it('keeps a bounded tail of the failing command output as repair evidence', () => {
+    const noisy = `head ${'x'.repeat(600)} 关键 失败`
+    const result = judgeVerificationResult({
+      plan: parsedPlan(),
+      artifact,
+      checks: [run({ exitCode: 2, output: noisy })],
+      environment,
+      finishedAt: '2026-11-04T00:01:00.000Z',
+    })
+    const failure = result.failures[0] ?? ''
+    expect(failure.startsWith('测试命令失败：smoke（退出码 2）；输出：')).toBe(true)
+    expect(failure).toContain('关键 失败')
+    expect(failure.length).toBeLessThanOrEqual(
+      '测试命令失败：smoke（退出码 2）；输出：'.length + 400,
+    )
   })
 
   it('reports several failures and treats empty expected output as exit-code only', () => {
@@ -517,8 +535,8 @@ describe('verification judge', () => {
     })
     expect(result.verdict).toBe('failed')
     expect(result.failures).toEqual([
-      '测试命令输出缺少预期片段：a（预期 alpha）',
-      '测试命令输出缺少预期片段：b（预期 needle）',
+      '测试命令输出缺少预期片段：a（预期 alpha）；输出：other',
+      '测试命令输出缺少预期片段：b（预期 needle）；输出：other',
     ])
     expect(result.summary).toContain('等 2 项问题')
   })

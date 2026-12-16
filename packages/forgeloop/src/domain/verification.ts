@@ -782,9 +782,18 @@ const UNRELATED_FAILURES: readonly RegExp[] = [
   /command not found/i,
 ]
 
+const FAILURE_OUTPUT_LIMIT = 400
+
+function failureOutput(output: string): string {
+  const text = output.replace(/\s+/gu, ' ').trim()
+  if (text === '') return ''
+  const tail = text.length <= FAILURE_OUTPUT_LIMIT ? text : text.slice(-FAILURE_OUTPUT_LIMIT)
+  return `；输出：${tail}`
+}
+
 function judgeCheck(check: VerificationCheckPlan, run: VerificationCheckRun): string | null {
-  if (run.aborted) return `测试命令被中止：${check.label}`
-  if (run.timedOut) return `测试命令超时：${check.label}`
+  if (run.aborted) return `测试命令被中止：${check.label}${failureOutput(run.output)}`
+  if (run.timedOut) return `测试命令超时：${check.label}${failureOutput(run.output)}`
   if (check.expectFailure) {
     if (run.exitCode === null) return `错误对照没有真实退出码，不能证明其失败：${check.label}`
     if (run.exitCode === 0) return `错误对照预期失败但命令成功：${check.label}`
@@ -797,10 +806,10 @@ function judgeCheck(check: VerificationCheckPlan, run: VerificationCheckRun): st
     return null
   }
   if (run.exitCode !== 0) {
-    return `测试命令失败：${check.label}（退出码 ${run.exitCode === null ? 'null' : run.exitCode}）`
+    return `测试命令失败：${check.label}（退出码 ${run.exitCode === null ? 'null' : run.exitCode}）${failureOutput(run.output)}`
   }
   if (!outputContains(run.output, check.expectedOutput)) {
-    return `测试命令输出缺少预期片段：${check.label}（预期 ${check.expectedOutput}）`
+    return `测试命令输出缺少预期片段：${check.label}（预期 ${check.expectedOutput}）${failureOutput(run.output)}`
   }
   return null
 }
