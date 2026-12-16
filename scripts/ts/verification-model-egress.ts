@@ -153,22 +153,35 @@ function start(): void {
       return
     }
     const upstream = connect({ host: resolved.address, port: 443, family: resolved.family })
-    const deadline = setTimeout(() => {
-      process.stdout.write(`${egressFailureLine(host, 'connect_timeout')}\n`)
+    let established = false
+    let failed = false
+    const fail = (code: string) => {
+      if (failed) return
+      failed = true
+      clearTimeout(deadline)
+      process.stdout.write(`${egressFailureLine(host, code)}\n`)
+      if (established) {
+        client.destroy()
+        return
+      }
+      client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
       upstream.destroy()
+    }
+    const deadline = setTimeout(() => {
+      fail('connect_timeout')
     }, 30_000)
     upstream.once('close', () => {
       clearTimeout(deadline)
       client.destroy()
     })
     upstream.on('error', (error: Error) => {
-      process.stdout.write(`${egressFailureLine(host, errorCodeOf(error))}\n`)
-      client.destroy()
+      fail(errorCodeOf(error))
     })
     client.on('error', () => upstream.destroy())
     client.once('close', () => upstream.destroy())
     upstream.once('connect', () => {
       clearTimeout(deadline)
+      established = true
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head.length > 0) upstream.write(head)
       upstream.pipe(client).pipe(upstream)

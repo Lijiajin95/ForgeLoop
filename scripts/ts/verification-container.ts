@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { explicitModelCredentials } from './verification-credentials.ts'
 
 interface VerificationSuite {
   readonly scripts: readonly string[]
-  readonly model: 'none' | 'deepseek' | 'either'
+  readonly model: 'none' | 'deepseek' | 'either' | 'preflight'
   readonly candidate?: boolean
   readonly options?: readonly string[]
   readonly enable?: string
@@ -21,7 +22,15 @@ export const QWEN_TOKEN_PLAN_CN_HOSTS: readonly string[] = [
   'token-plan.maas.qianwenaiapi.com',
 ]
 
+const MODEL_PATCH_ALLOWED_HOSTS: ReadonlySet<string> = new Set([
+  'api.deepseek.com',
+  ...QWEN_TOKEN_PLAN_CN_HOSTS,
+  'opencode.ai',
+  'amr-link.open-design.ai',
+])
+
 export const VERIFICATION_TARGETS = {
+  'model-preflight': { scripts: ['verification-preflight'], model: 'preflight' },
   e2e: { scripts: ['e2e', 'e2e-board'], model: 'none', candidate: true },
   'e2e-board': { scripts: ['e2e-board'], model: 'none', candidate: true },
   'verify-plugin': { scripts: ['verify-plugin'], model: 'deepseek', candidate: true },
@@ -95,6 +104,19 @@ export function isVerificationTarget(value: string): value is VerificationTarget
   return Object.hasOwn(VERIFICATION_TARGETS, value)
 }
 
+export const REAL_SELF_CONTAINER_RESOURCE_ARGS = [
+  '--cpus',
+  '4',
+  '--memory',
+  '6g',
+  '--pids-limit',
+  '512',
+] as const
+
+export function verificationContainerResourceArgs(target: VerificationTarget): readonly string[] {
+  return target === 'real-self-e2e' ? REAL_SELF_CONTAINER_RESOURCE_ARGS : []
+}
+
 export interface VerificationSettings {
   readonly env: Record<string, string>
   readonly modelHosts: readonly string[]
@@ -120,14 +142,28 @@ function modelPatchHostsOf(shell: NodeJS.ProcessEnv): readonly string[] {
     .filter((host) => host.length > 0)
 }
 
+function preflightCredentials(shell: NodeJS.ProcessEnv): ModelCredentials {
+  const hosts = modelPatchHostsOf(shell).map((host) => host.toLowerCase())
+  if (hosts.length === 0) {
+    throw new Error('网络预检需要 FORGELOOP_TEST_MODEL_HOSTS 指明本轮模型域名')
+  }
+  for (const host of hosts) {
+    if (!MODEL_PATCH_ALLOWED_HOSTS.has(host)) {
+      throw new Error('模型验收拒绝未指定的模型域名：FORGELOOP_TEST_MODEL_HOSTS')
+    }
+  }
+  return { env: {}, hosts }
+}
+
 function modelPatchKeyEnvOf(shell: NodeJS.ProcessEnv): readonly string[] {
   return (shell['FORGELOOP_TEST_MODEL_KEY_ENV'] ?? '')
     .split(',')
     .map((name) => name.trim())
-    .filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name))
+    .filter((name) => name.length > 0)
 }
 
 function applyModelPatch(
+  target: VerificationTarget,
   shell: NodeJS.ProcessEnv,
   env: Record<string, string>,
   modelHosts: string[],
@@ -136,11 +172,15 @@ function applyModelPatch(
   if (patchHosts.length === 0 && modelHosts.length === 0) {
     throw new Error('仅靠模型补丁提供凭据时需要 FORGELOOP_TEST_MODEL_HOSTS 指明允许的模型域名')
   }
-  modelHosts.push(...patchHosts)
-  for (const name of modelPatchKeyEnvOf(shell)) {
-    const value = shell[name]?.trim()
-    if (isNonEmptyString(value)) env[name] = value
+  for (const host of patchHosts) {
+    const normalized = host.toLowerCase()
+    if (target === 'real-self-e2e' && !MODEL_PATCH_ALLOWED_HOSTS.has(normalized)) {
+      throw new Error('模型验收拒绝未指定的模型域名：FORGELOOP_TEST_MODEL_HOSTS')
+    }
+    modelHosts.push(normalized)
   }
+  const injected = explicitModelCredentials(modelPatchKeyEnvOf(shell), shell)
+  Object.assign(env, injected)
 }
 
 function modelCredentials(
@@ -172,7 +212,12 @@ function modelCredentials(
     env['QWEN_TOKEN_PLAN_CN_API_KEY'] = qwen
     hosts.push(...QWEN_TOKEN_PLAN_CN_HOSTS)
   }
-  if (isNonEmptyString(modelPatch)) applyModelPatch(shell, env, hosts)
+  if (isNonEmptyString(modelPatch)) applyModelPatch(target, shell, env, hosts)
+  if (!Object.keys(env).length) {
+    throw new Error(
+      '真实模型验收需要非空测试凭据：FORGELOOP_TEST_DEEPSEEK_API_KEY、专用 Qwen 测试凭据或 FORGELOOP_TEST_MODEL_KEY_ENV',
+    )
+  }
   return { env, hosts }
 }
 
@@ -199,7 +244,9 @@ export function verificationSettings(
   const credentials: ModelCredentials =
     suite.model === 'none'
       ? { env: {}, hosts: [] }
-      : modelCredentials(suite, target, shell, modelPatch)
+      : suite.model === 'preflight'
+        ? preflightCredentials(shell)
+        : modelCredentials(suite, target, shell, modelPatch)
   return {
     env: { ...env, ...credentials.env },
     modelHosts: credentials.hosts,
