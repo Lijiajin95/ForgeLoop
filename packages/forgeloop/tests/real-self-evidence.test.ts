@@ -79,6 +79,37 @@ it.each([
   ).toEqual([reason])
 })
 
+it('keeps the sanitized tool activity next to the verification classification', () => {
+  const reason =
+    '测试未通过（test_error）：测试 Agent 没有通过工具执行方案中的命令：v4-s1-acceptance-check；' +
+    '本轮调用 forgeloop_run_verification_check 2 次；尝试的 label：v4-s1-acceptance-check；其中 1 个 label 未在方案中执行'
+  expect(safeDiagnostic(reason)).toBe(
+    '独立验证未执行方案命令；检查工具调用 2 次；尝试的 label：v4-s1-acceptance-check；其中 1 个 label 未在方案中执行',
+  )
+})
+
+it('reports a turn that used only other tools', () => {
+  expect(
+    safeDiagnostic(
+      '测试 Agent 没有通过工具执行方案中的命令：ok；本轮调用了 3 次其他工具，但没有调用 forgeloop_run_verification_check',
+    ),
+  ).toBe('独立验证未执行方案命令；本轮调用 3 次其他工具')
+})
+
+it('reports a turn that used no tools at all', () => {
+  expect(safeDiagnostic('测试 Agent 没有通过工具执行方案中的命令：ok；本轮没有调用任何工具')).toBe(
+    '独立验证未执行方案命令；本轮没有调用任何工具',
+  )
+})
+
+it('drops label text that is not a plan label from the activity summary', () => {
+  expect(
+    safeDiagnostic(
+      '测试 Agent 没有通过工具执行方案中的命令：ok；本轮调用 forgeloop_run_verification_check 1 次；尝试的 label：把结果写在回答里',
+    ),
+  ).toBe('独立验证未执行方案命令；检查工具调用 1 次')
+})
+
 it('verification block keeps only the fixed refusal categories', () => {
   expect(
     safeDiagnostic(

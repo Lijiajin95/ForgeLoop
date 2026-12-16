@@ -57,6 +57,31 @@ const VERIFICATION_REFUSAL_CATEGORIES: ReadonlySet<string> = new Set([
   '提交门命令禁止执行',
 ])
 
+const CHECK_TOOL_NAME = 'forgeloop_run_verification_check'
+
+/**
+ * 从 block detail 里还原可公开的工具活动：只接受固定句式与方案 label（字符集、
+ * 长度与条数受限），其他文本一律丢弃，因此可以随脱敏报告上传。
+ */
+export function sanitizedToolActivity(reason: string): string {
+  const parts: string[] = []
+  if (reason.includes('本轮没有调用任何工具')) {
+    parts.push('本轮没有调用任何工具')
+  } else {
+    const other = /本轮调用了 (\d{1,3}) 次其他工具/u.exec(reason)
+    if (other?.[1] !== undefined) parts.push(`本轮调用 ${other[1]} 次其他工具`)
+    const calls = new RegExp(`本轮调用 ${CHECK_TOOL_NAME} (\\d{1,3}) 次`, 'u').exec(reason)
+    if (calls?.[1] !== undefined) parts.push(`检查工具调用 ${calls[1]} 次`)
+  }
+  const missingId = /其中 (\d{1,3}) 次缺少 req_id/u.exec(reason)
+  if (missingId?.[1] !== undefined) parts.push(`${missingId[1]} 次缺少 req_id`)
+  const labels = /尝试的 label：([a-z0-9-]{1,64}(?:、[a-z0-9-]{1,64}){0,7})/u.exec(reason)
+  if (labels?.[1] !== undefined) parts.push(`尝试的 label：${labels[1]}`)
+  const notExecuted = /其中 (\d{1,3}) 个 label 未在方案中执行/u.exec(reason)
+  if (notExecuted?.[1] !== undefined) parts.push(`其中 ${notExecuted[1]} 个 label 未在方案中执行`)
+  return parts.join('；')
+}
+
 /**
  * 把失败原因收敛成可公开的分类，未知文本一律记为“未分类失败”，避免把路径、
  * 提示词与模型输出带进上传工件。
@@ -73,9 +98,12 @@ export function safeDiagnostic(reason: string): string {
       .split('、')
       .map((item) => item.trim())
       .filter((item) => VERIFICATION_REFUSAL_CATEGORIES.has(item))
-    return categories.length > 0
-      ? `独立验证未执行方案命令（工具拒绝：${categories.join('、')}）`
-      : '独立验证未执行方案命令'
+    const activity = sanitizedToolActivity(reason)
+    const base =
+      categories.length > 0
+        ? `独立验证未执行方案命令（工具拒绝：${categories.join('、')}）`
+        : '独立验证未执行方案命令'
+    return activity === '' ? base : `${base}；${activity}`
   }
   if (reason.startsWith('测试未通过（test_error）：')) return '独立验证报错（test_error）'
   if (reason.includes('独立验证未通过')) return '独立验证未通过'
