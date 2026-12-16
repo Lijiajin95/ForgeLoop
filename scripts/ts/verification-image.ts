@@ -129,7 +129,7 @@ export function assertImagePin(pin: VerificationImagePin, expected: ImagePinExpe
 }
 
 export function candidateBuildArgs(pin: VerificationImagePin): string[] {
-  return ['--build-arg', `BASE_IMAGE=${pin.repoDigest ?? pin.imageId}`]
+  return ['--build-arg', `BASE_IMAGE=${pin.repoDigest ?? pin.tag}`]
 }
 
 function dockerText(args: readonly string[]): string {

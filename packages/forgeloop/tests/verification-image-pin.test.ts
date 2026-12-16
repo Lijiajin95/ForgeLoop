@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   BASE_NODE_IMAGE,
+  candidateBuildArgs,
   imagePinIssues,
   parseImagePin,
   type VerificationImagePin,
@@ -34,6 +35,13 @@ describe('verification base image pin', () => {
     expect(parseImagePin(JSON.stringify({ ...PIN, imageId: 'forgeloop-base:latest' }))).toBeNull()
     expect(parseImagePin(JSON.stringify({ ...PIN, nodeImage: 'node:26' }))).toBeNull()
     expect(parseImagePin(JSON.stringify({ ...PIN, lockfileSha256: 'abc' }))).toBeNull()
+  })
+
+  it('references the base by tag locally, or by registry digest when published', () => {
+    expect(candidateBuildArgs(PIN)).toEqual(['--build-arg', `BASE_IMAGE=${PIN.tag}`])
+    const digest = `forgeloop-verification-base@sha256:${'e'.repeat(64)}`
+    const published = { ...PIN, repoDigest: digest }
+    expect(candidateBuildArgs(published)).toEqual(['--build-arg', `BASE_IMAGE=${digest}`])
   })
 
   it('passes only when the local image, lockfile and tool versions match', () => {
