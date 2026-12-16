@@ -116,6 +116,26 @@ async function observeParent(
   }
 }
 
+const WRITE_HANDLE_RETRY_MS = [400, 900, 1800, 3500, 6000] as const
+
+function waitForTurnRelease(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted === true) {
+      resolve()
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 function ownedHandle(value: unknown): { dispose(): Promise<void> } | undefined {
   const handle = asRecord(value)
   const dispose = handle?.['dispose']
@@ -270,7 +290,7 @@ export class ParentSessions {
 
     const controller = asRecord(serviceOf(this.ctx, 'sessionController'))
     if (typeof controller?.['resolveAgent'] === 'function') {
-      return await this.resolveViaController(controller, sessionId)
+      return await this.resolveViaController(controller, sessionId, signal)
     }
     return await this.resolveViaResume(agents, sessionId, signal, allowUnobservedResume)
   }
@@ -278,26 +298,33 @@ export class ParentSessions {
   private async resolveViaController(
     controller: AnyRecord,
     sessionId: string,
+    signal?: AbortSignal,
   ): Promise<ResolvedParent> {
     const resolveAgent = controller['resolveAgent']
     if (typeof resolveAgent !== 'function') {
       throw new ParentSessionError('parent_unavailable', '宿主没有 sessionController.resolveAgent')
     }
-    let resolved: unknown
-    try {
-      resolved = await Reflect.apply(resolveAgent, controller, [sessionId])
-    } catch (error) {
-      throw new ParentSessionError(
-        'parent_unavailable',
-        `恢复父会话 ${sessionId} 失败：${errorMessage(error)}`,
-      )
+    let lastReason = ''
+    for (const waitMs of WRITE_HANDLE_RETRY_MS) {
+      let resolved: unknown
+      try {
+        resolved = await Reflect.apply(resolveAgent, controller, [sessionId])
+      } catch (error) {
+        throw new ParentSessionError(
+          'parent_unavailable',
+          `恢复父会话 ${sessionId} 失败：${errorMessage(error)}`,
+        )
+      }
+      const record = asRecord(resolved)
+      const agent = record?.['agent']
+      if (agent !== undefined && agent !== null) return { sessionId, agent }
+      lastReason = failureReason(record)
+      if (!lastReason.includes('already owned by an active write handle')) break
+      await waitForTurnRelease(waitMs, signal)
     }
-    const record = asRecord(resolved)
-    const agent = record?.['agent']
-    if (agent !== undefined && agent !== null) return { sessionId, agent }
     throw new ParentSessionError(
       'parent_unavailable',
-      `父会话 ${sessionId} 当前不可用：${failureReason(record)}；保留请求等待恢复或重试`,
+      `父会话 ${sessionId} 当前不可用：${lastReason}；保留请求等待恢复或重试`,
     )
   }
 

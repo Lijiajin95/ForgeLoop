@@ -140,6 +140,42 @@ describe('autoParentSessionId', () => {
   })
 })
 
+describe('ParentSessions retries a parent still owned by an active turn', () => {
+  it('waits for the write handle to be released instead of failing the attempt', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = fakeAgent('session-1')
+      let calls = 0
+      const resolveAgent = vi.fn(() => {
+        calls += 1
+        return calls < 3
+          ? asyncResult(() => ({
+              error: { message: 'session "session-1" is already owned by an active write handle' },
+            }))
+          : asyncResult(() => ({ agent: live }))
+      })
+      const h = host({ agents: { get: () => undefined }, sessionController: { resolveAgent } })
+      const pending = h.parents.resolveExisting('session-1')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(await pending).toEqual({ sessionId: 'session-1', agent: live })
+      expect(calls).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry other unavailability reasons', async () => {
+    const resolveAgent = vi.fn(() =>
+      asyncResult(() => ({ error: { message: 'session store missing' } })),
+    )
+    const h = host({ agents: { get: () => undefined }, sessionController: { resolveAgent } })
+    await expect(h.parents.resolveExisting('session-1')).rejects.toMatchObject({
+      code: 'parent_unavailable',
+    })
+    expect(resolveAgent).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('ParentSessions.resolve explicit and source parents', () => {
   it('reuses a live explicit parent and trims its id', async () => {
     const live = fakeAgent('session-1')
