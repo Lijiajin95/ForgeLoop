@@ -131,6 +131,10 @@ e2e:
 e2e-board:
     {{ node }} scripts/ts/docker-verify.ts e2e-board
 
+# 无密钥网络预检：真实镜像、真实隔离网络与真实模型代理（需声明模型域名）
+model-preflight:
+    {{ node }} scripts/ts/docker-verify.ts model-preflight
+
 # Docker 内的真实模型工具冒烟（需测试凭据）
 verify-plugin:
     {{ node }} scripts/ts/docker-verify.ts verify-plugin

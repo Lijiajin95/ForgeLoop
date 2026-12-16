@@ -17,6 +17,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { launch } from './platform.ts'
 import { modelProxyProbe } from './verification-model-probe.ts'
+import { isRecord } from './support/runtime.ts'
 import {
   assertLocalDockerHost,
   isVerificationTarget,
@@ -32,24 +33,12 @@ const ROOT = resolve(import.meta.dirname, '../..')
 const DOCKERFILE = 'scripts/docker/verification/Dockerfile'
 const REPORTS = '/opt/forgeloop/reports'
 const GATEWAY_MODE = 'com.docker.network.bridge.gateway_mode_ipv4'
-export const MODEL_PROXY_SUBNET = '172.31.240.0/24'
-export const MODEL_PROXY_ADDRESS = '172.31.240.2'
-
 export function modelNetworkCreateArgs(name: string): string[] {
-  return [
-    'network',
-    'create',
-    '--internal',
-    '--subnet',
-    MODEL_PROXY_SUBNET,
-    '--opt',
-    `${GATEWAY_MODE}=isolated`,
-    name,
-  ]
+  return ['network', 'create', '--internal', '--opt', `${GATEWAY_MODE}=isolated`, name]
 }
 
 export function modelProxyConnectArgs(name: string, proxy: string): string[] {
-  return ['network', 'connect', '--ip', MODEL_PROXY_ADDRESS, name, proxy]
+  return ['network', 'connect', name, proxy]
 }
 
 function git(args: readonly string[]): string {
@@ -175,20 +164,43 @@ interface ModelNetworkRequest {
   readonly password: string
 }
 
-async function pinnedUpstreams(hosts: readonly string[]): Promise<string> {
+export async function pinnedUpstreams(
+  hosts: readonly string[],
+  resolveHost: (host: string) => Promise<string> = async (host) =>
+    (await lookup(host, { family: 4 })).address,
+): Promise<string> {
   const entries: string[] = []
   for (const host of hosts) {
     try {
-      const resolved = await lookup(host, { family: 4 })
-      entries.push(`${host}=${resolved.address}`)
-    } catch {
-      continue
+      const address = await resolveHost(host)
+      if (address === '' || address === '0.0.0.0') throw new Error('模型域名没有有效 IPv4 地址')
+      entries.push(`${host}=${address}`)
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
+      const reason = code === '' ? (error instanceof Error ? error.message : '未知错误') : code
+      throw new Error(`模型域名解析失败：${host}（${reason}）`)
     }
   }
   return entries.join(',')
 }
 
-async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
+export function proxyAddress(output: string): string | undefined {
+  const address = output.trim()
+  const octets = address.split('.')
+  if (octets.length !== 4) return undefined
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/u.test(address)) return undefined
+  if (octets.some((octet) => Number(octet) > 255)) return undefined
+  if (address === '0.0.0.0') return undefined
+  return address
+}
+
+interface ModelNetwork {
+  readonly address: string
+  readonly upstreams: string
+}
+
+async function modelNetwork(request: ModelNetworkRequest): Promise<ModelNetwork> {
   const { docker, name, proxy, image, hosts, password } = request
   const upstreams = await pinnedUpstreams(hosts)
   docker.sync(modelNetworkCreateArgs(name))
@@ -235,12 +247,25 @@ async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
   )
   docker.sync(['start', proxy])
   docker.sync(modelProxyConnectArgs(name, proxy))
+  const address = proxyAddress(
+    docker.sync([
+      'inspect',
+      '--format',
+      `{{with (index .NetworkSettings.Networks "${name}")}}{{.IPAddress}}{{end}}`,
+      proxy,
+    ]),
+  )
+  if (address === undefined) throw new Error('模型代理没有获得内部网络地址')
   const probe = modelProxyProbe(proxy)
   for (let retry = 0; retry < 20; retry += 1) {
-    if (docker.sync(probe, {}, true) === 'ready') return
+    if (docker.sync(probe, {}, true) === 'ready') return { address, upstreams }
     await delay(250)
   }
   throw new Error('测试模型代理未就绪')
+}
+
+export function preflightGateNeeded(target: VerificationTarget): boolean {
+  return VERIFICATION_TARGETS[target].model !== 'none' && target !== 'model-preflight'
 }
 
 function inside(target: VerificationTarget): number {
@@ -249,6 +274,16 @@ function inside(target: VerificationTarget): number {
   const runs: Array<{ script: string; exitCode: number }> = []
   mkdirSync(join(ROOT, 'reports'), { recursive: true })
   try {
+    if (preflightGateNeeded(target)) {
+      const gate = spawnSync(process.execPath, ['scripts/ts/verification-preflight.ts'], {
+        cwd: ROOT,
+        stdio: 'inherit',
+      })
+      const gateCode = gate.status ?? 1
+      runs.push({ script: 'verification-preflight', exitCode: gateCode })
+      if (gate.error) throw gate.error
+      if (gateCode !== 0) return gateCode
+    }
     for (const script of scripts) {
       const result = spawnSync(process.execPath, [`scripts/ts/${script}.ts`], {
         cwd: ROOT,
@@ -381,16 +416,38 @@ interface VerificationEvidenceRequest {
   readonly docker: DockerCommand | undefined
   readonly usesModel: boolean
   readonly proxy: string
+  readonly modelPins?: string
+}
+
+function failedKinds(checks: readonly unknown[]): string[] {
+  const failed: string[] = []
+  for (const check of checks) {
+    if (!isRecord(check)) continue
+    if (check['ok'] !== false) continue
+    if (typeof check['kind'] === 'string') failed.push(check['kind'])
+  }
+  return failed
+}
+
+function readPreflight(report: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(report, 'model-preflight.json'), 'utf8'))
+    if (!isRecord(parsed)) return undefined
+    const checks = Array.isArray(parsed['checks']) ? parsed['checks'] : []
+    return {
+      ok: parsed['ok'] === true,
+      checked: checks.length,
+      failed: failedKinds(checks),
+    }
+  } catch {
+    return undefined
+  }
 }
 
 export function recordVerificationEvidence(request: VerificationEvidenceRequest): void {
   const { report, target, run, network, identity, exitCode, launched, docker, usesModel, proxy } =
     request
   mkdirSync(report, { recursive: true })
-  writeFileSync(
-    join(report, 'container.json'),
-    `${JSON.stringify({ target, run, network, identity, exitCode }, null, 2)}\n`,
-  )
   if (launched && docker) {
     docker.sync(['cp', `${run}:${REPORTS}/.`, report], {}, true)
     const containerLog = docker.sync(['logs', run], {}, true)
@@ -400,6 +457,25 @@ export function recordVerificationEvidence(request: VerificationEvidenceRequest)
     const proxyLog = docker.sync(['logs', proxy], {}, true)
     if (proxyLog) writeFileSync(join(report, 'model-proxy.log'), proxyLog)
   }
+  const preflight = usesModel ? readPreflight(report) : undefined
+  writeFileSync(
+    join(report, 'container.json'),
+    `${JSON.stringify(
+      {
+        target,
+        run,
+        network,
+        identity,
+        exitCode,
+        ...(request.modelPins === undefined || request.modelPins === ''
+          ? {}
+          : { modelPins: request.modelPins }),
+        ...(preflight === undefined ? {} : { preflight }),
+      },
+      null,
+      2,
+    )}\n`,
+  )
   console.log(`[docker-verify] 验收证据 ${report}`)
 }
 
@@ -422,6 +498,28 @@ function releaseVerification(request: VerificationReleaseRequest): void {
   rmSync(pending, { recursive: true, force: true })
 }
 
+interface ModelEnvironmentRequest {
+  readonly env: Record<string, string>
+  readonly proxy: string
+  readonly password: string
+  readonly hosts: readonly string[]
+  readonly upstreams: string
+  readonly address: string
+}
+
+export function modelEnvironment(request: ModelEnvironmentRequest): Record<string, string> {
+  const { proxy, password, hosts, upstreams, address } = request
+  const env = { ...request.env }
+  env['HTTPS_PROXY'] = `http://forge:${password}@${proxy}:8123`
+  env['HTTP_PROXY'] = env['HTTPS_PROXY']
+  env['NO_PROXY'] = 'localhost,127.0.0.1,::1'
+  env['NODE_USE_ENV_PROXY'] = '1'
+  env['FORGELOOP_MODEL_HOSTS'] = hosts.join(',')
+  env['FORGELOOP_MODEL_PINNED_UPSTREAM'] = upstreams
+  env['FORGELOOP_MODEL_PROXY_ADDRESS'] = address
+  return env
+}
+
 async function verify(target: VerificationTarget): Promise<number> {
   const settings = verificationSettings(target, process.env)
   const run = `forgeloop-verify-${randomUUID()}`
@@ -440,6 +538,7 @@ async function verify(target: VerificationTarget): Promise<number> {
     run,
   )
   let identity: VerificationIdentity | null = null
+  let modelPins = ''
   try {
     docker = prepareDockerClient(pending)
     if (docker.sync(['info', '--format', '{{.OSType}}']) !== 'linux') {
@@ -456,9 +555,10 @@ async function verify(target: VerificationTarget): Promise<number> {
     const env = { ...settings.env }
     const mountTargets: string[] = []
     stageVerificationInputs({ settings, pending, mountTargets, env, identity: built })
+    let proxyAddressForRun = ''
     if (usesModel) {
       const password = randomUUID()
-      await modelNetwork({
+      const model = await modelNetwork({
         docker,
         name: network,
         proxy,
@@ -466,10 +566,19 @@ async function verify(target: VerificationTarget): Promise<number> {
         hosts: settings.modelHosts,
         password,
       })
-      env['HTTPS_PROXY'] = `http://forge:${password}@${proxy}:8123`
-      env['HTTP_PROXY'] = env['HTTPS_PROXY']
-      env['NO_PROXY'] = 'localhost,127.0.0.1,::1'
-      env['NODE_USE_ENV_PROXY'] = '1'
+      proxyAddressForRun = model.address
+      modelPins = model.upstreams
+      Object.assign(
+        env,
+        modelEnvironment({
+          env,
+          proxy,
+          password,
+          hosts: settings.modelHosts,
+          upstreams: model.upstreams,
+          address: model.address,
+        }),
+      )
     }
 
     docker.sync(
@@ -479,8 +588,7 @@ async function verify(target: VerificationTarget): Promise<number> {
         run,
         '--network',
         network,
-        '--add-host',
-        `${proxy}:${MODEL_PROXY_ADDRESS}`,
+        ...(proxyAddressForRun === '' ? [] : ['--add-host', `${proxy}:${proxyAddressForRun}`]),
         '--init',
         '--cap-drop',
         'ALL',
@@ -513,6 +621,7 @@ async function verify(target: VerificationTarget): Promise<number> {
         docker,
         usesModel,
         proxy,
+        modelPins,
       })
     } finally {
       releaseVerification({ docker, run, proxy, network, usesModel, pending })

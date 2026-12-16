@@ -5,7 +5,7 @@ import { explicitModelCredentials } from './verification-credentials.ts'
 
 interface VerificationSuite {
   readonly scripts: readonly string[]
-  readonly model: 'none' | 'deepseek' | 'either'
+  readonly model: 'none' | 'deepseek' | 'either' | 'preflight'
   readonly candidate?: boolean
   readonly options?: readonly string[]
   readonly enable?: string
@@ -30,6 +30,7 @@ const MODEL_PATCH_ALLOWED_HOSTS: ReadonlySet<string> = new Set([
 ])
 
 export const VERIFICATION_TARGETS = {
+  'model-preflight': { scripts: ['verification-preflight'], model: 'preflight' },
   e2e: { scripts: ['e2e', 'e2e-board'], model: 'none', candidate: true },
   'e2e-board': { scripts: ['e2e-board'], model: 'none', candidate: true },
   'verify-plugin': { scripts: ['verify-plugin'], model: 'deepseek', candidate: true },
@@ -141,6 +142,19 @@ function modelPatchHostsOf(shell: NodeJS.ProcessEnv): readonly string[] {
     .filter((host) => host.length > 0)
 }
 
+function preflightCredentials(shell: NodeJS.ProcessEnv): ModelCredentials {
+  const hosts = modelPatchHostsOf(shell).map((host) => host.toLowerCase())
+  if (hosts.length === 0) {
+    throw new Error('网络预检需要 FORGELOOP_TEST_MODEL_HOSTS 指明本轮模型域名')
+  }
+  for (const host of hosts) {
+    if (!MODEL_PATCH_ALLOWED_HOSTS.has(host)) {
+      throw new Error('模型验收拒绝未指定的模型域名：FORGELOOP_TEST_MODEL_HOSTS')
+    }
+  }
+  return { env: {}, hosts }
+}
+
 function modelPatchKeyEnvOf(shell: NodeJS.ProcessEnv): readonly string[] {
   return (shell['FORGELOOP_TEST_MODEL_KEY_ENV'] ?? '')
     .split(',')
@@ -230,7 +244,9 @@ export function verificationSettings(
   const credentials: ModelCredentials =
     suite.model === 'none'
       ? { env: {}, hosts: [] }
-      : modelCredentials(suite, target, shell, modelPatch)
+      : suite.model === 'preflight'
+        ? preflightCredentials(shell)
+        : modelCredentials(suite, target, shell, modelPatch)
   return {
     env: { ...env, ...credentials.env },
     modelHosts: credentials.hosts,

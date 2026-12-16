@@ -10,29 +10,65 @@ import {
   VERIFICATION_TARGETS,
 } from '../../../scripts/ts/verification-container.ts'
 import {
-  MODEL_PROXY_ADDRESS,
-  MODEL_PROXY_SUBNET,
   modelNetworkCreateArgs,
   modelProxyConnectArgs,
+  pinnedUpstreams,
+  preflightGateNeeded,
+  proxyAddress,
   recordVerificationEvidence,
 } from '../../../scripts/ts/docker-verify.ts'
 import { modelHostFor } from '../../../scripts/ts/verification-model-egress.ts'
 
-it('pins the model proxy to a static address on the isolated network', () => {
+it('gives every run its own isolated network instead of a shared fixed subnet', () => {
   const created = modelNetworkCreateArgs('net-1')
   expect(created.slice(0, 2)).toEqual(['network', 'create'])
   expect(created).toContain('--internal')
-  expect(created).toContain('--subnet')
-  expect(created).toContain(MODEL_PROXY_SUBNET)
+  expect(created).not.toContain('--subnet')
   expect(created.at(-1)).toBe('net-1')
   expect(modelProxyConnectArgs('net-1', 'proxy-1')).toEqual([
     'network',
     'connect',
-    '--ip',
-    MODEL_PROXY_ADDRESS,
     'net-1',
     'proxy-1',
   ])
+})
+
+it.each([
+  ['172.31.240.2\n', '172.31.240.2'],
+  ['', undefined],
+  ['0.0.0.0', undefined],
+  ['172.31.240', undefined],
+  ['172.31.240.999', undefined],
+  ['fe80::1', undefined],
+] as const)('accepts only a container IPv4 address from inspect (%s)', (output, address) => {
+  expect(proxyAddress(output)).toBe(address)
+})
+
+it('pins every approved model host once on the host side', async () => {
+  const asked: string[] = []
+  const pinned = await pinnedUpstreams(['a.example', 'b.example'], (host) => {
+    asked.push(host)
+    return Promise.resolve(host === 'a.example' ? '198.18.0.23' : '198.18.0.24')
+  })
+  expect(asked).toEqual(['a.example', 'b.example'])
+  expect(pinned).toBe('a.example=198.18.0.23,b.example=198.18.0.24')
+})
+
+it('refuses to start the proxy when a model host cannot be pinned', async () => {
+  await expect(
+    pinnedUpstreams(['a.example', 'b.example'], (host) =>
+      host === 'b.example'
+        ? Promise.reject(Object.assign(new Error('query failed'), { code: 'EAI_AGAIN' }))
+        : Promise.resolve('198.18.0.23'),
+    ),
+  ).rejects.toThrow('模型域名解析失败：b.example（EAI_AGAIN）')
+})
+
+it('gates every model scenario behind the network preflight', () => {
+  expect(preflightGateNeeded('real-self-e2e')).toBe(true)
+  expect(preflightGateNeeded('real-model-e2e')).toBe(true)
+  expect(preflightGateNeeded('model-preflight')).toBe(false)
+  expect(preflightGateNeeded('e2e')).toBe(false)
 })
 
 describe('verification evidence', () => {
@@ -73,6 +109,7 @@ describe('Docker verification inputs', () => {
       'e2e-board',
       'm0-loop-e2e',
       'm1-seed',
+      'model-preflight',
       'real-deploy-interrupt',
       'real-model-e2e',
       'real-ops-e2e',
