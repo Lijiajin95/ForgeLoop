@@ -242,3 +242,34 @@ it('copies the selected evidence under the report directory', () => {
   )
   expect(text).toBe('{"turn":1}\n')
 })
+
+it.each([
+  ['authentication', '需求提交失败：authentication'],
+  ['rate_limit', '需求提交失败：rate_limit'],
+  ['upstream', '需求提交失败：upstream'],
+  ['network', '需求提交失败：network'],
+  ['timeout', '需求提交失败：timeout'],
+  ['process', '需求提交失败：process'],
+  ['tool_unobserved', '需求提交失败：tool_unobserved'],
+  ['id_missing', '需求提交失败：id_missing'],
+] as const)('publishes the submission stage only as %s', (kind, expected) => {
+  expect(safeDiagnostic(`执行失败：需求提交失败：${kind}`)).toBe(expected)
+  expect(
+    publicSelfReport({
+      failures: [`执行失败：需求提交失败：${kind} /private/path sk-private`],
+    }).failures,
+  ).toEqual(['未分类失败'])
+})
+
+it('classifies tenant registration and database failures without copying paths', () => {
+  expect(
+    safeDiagnostic(
+      '执行失败：协调宿主没有可消费的租户：注册工作区 /private/project 失败：connect ECONNREFUSED',
+    ),
+  ).toBe('工作区注册失败')
+  expect(
+    safeDiagnostic(
+      '执行失败：协调宿主没有可消费的租户：工作区 ws-1 已注册但租户没有建立记录库：/private/db',
+    ),
+  ).toBe('租户建库失败')
+})
