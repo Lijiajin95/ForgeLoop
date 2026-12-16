@@ -1,28 +1,30 @@
-import { readFileSync } from 'node:fs'
+const CREDENTIAL_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:API_KEY|TOKEN|SECRET|KEY)$/u
+const TEST_PREFIX = 'FORGELOOP_TEST_'
+const DESIGNATED_KEY_ENVS = new Set(['OPENCODE_GO_API_KEY'])
 
-/**
- * 正式 DSH 把 provider 密钥按 `apiKeyEnv` 名称存进 .credentials.yaml。容器内的
- * 验收进程需要它们，但按产品约定不要求所有者导出环境变量、也不共享可写的正式
- * 凭据库。这里只从该文件读出调用方明确需要的键名，其余内容不解析、不外传。
- */
-export function credentialsFor(names: readonly string[], file: string): Record<string, string> {
-  let text: string
-  try {
-    text = readFileSync(file, 'utf8')
-  } catch {
-    return {}
-  }
+export function isSafeModelCredentialEnvName(name: string): boolean {
+  if (!CREDENTIAL_NAME.test(name)) return false
+  if (DESIGNATED_KEY_ENVS.has(name)) return true
+  return name.startsWith(TEST_PREFIX)
+}
+
+export function explicitModelCredentials(
+  names: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Record<string, string> {
   const values: Record<string, string> = {}
-  for (const line of text.split('\n')) {
-    const match = /^([A-Z][A-Z0-9_]*)\s*:\s*(.+)$/u.exec(line.trim())
-    if (!match) continue
-    const name = match[1]
-    const rawText = match[2]
-    if (name === undefined || rawText === undefined) continue
-    if (!names.includes(name)) continue
-    const raw = rawText.trim()
-    const value = raw.replace(/^['"]/u, '').replace(/['"]$/u, '')
-    if (value !== '') values[name] = value
+  for (const name of names) {
+    if (!isSafeModelCredentialEnvName(name)) {
+      throw new Error('模型补丁拒绝不安全的测试凭据环境变量：FORGELOOP_TEST_MODEL_KEY_ENV')
+    }
+    const value = env[name]?.trim()
+    if (value === undefined || value === '') {
+      throw new Error(`模型补丁测试凭据缺少非空值：${name}（FORGELOOP_TEST_MODEL_KEY_ENV）`)
+    }
+    if (/[\u0000\r\n]/u.test(value)) {
+      throw new Error('模型补丁测试凭据值包含不安全控制字符（FORGELOOP_TEST_MODEL_KEY_ENV）')
+    }
+    values[name] = value
   }
   return values
 }
