@@ -116,6 +116,7 @@ let sendStatus: 'completed' | 'aborted' | 'timeout' | 'error'
 let attemptNumber = 1
 let preparations: Array<Record<string, unknown>> = []
 let prompts: string[] = []
+let activityEvents: Array<Record<string, unknown>> = []
 let preparationUpdates: Array<[string, Record<string, unknown>]> = []
 let controlsMode: 'results' | 'null' = 'results'
 let responses: Array<{
@@ -364,8 +365,12 @@ function verify(planOverride?: VerificationPlan) {
     verification: {
       session: {
         sessionId: 'session-verify',
-        send: (turn: { prompt: string }) => {
+        send: (turn: {
+          prompt: string
+          onActivity?: (events: readonly Record<string, unknown>[]) => void
+        }) => {
           prompts.push(turn.prompt)
+          turn.onActivity?.(activityEvents)
           const next = responses.shift()
           return Promise.resolve({
             status: next?.status ?? sendStatus,
@@ -388,6 +393,7 @@ function verify(planOverride?: VerificationPlan) {
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'forgeloop-legacy-branches-'))
+  activityEvents = []
   state.addCode = 0
   state.addStdout = ''
   state.addStderr = ''
@@ -533,6 +539,30 @@ describe('legacy verification commands and controls', () => {
       blocking: ['测试命令补充执行未完成：retry stopped；本轮没有调用任何工具'],
       failureKind: 'test_error',
     })
+    expect(recorded).toHaveLength(1)
+  })
+
+  it('reports what the test agent did with the check tool when commands stay unexecuted', async () => {
+    snapshot = { runs: [], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
+    activityEvents = [
+      {
+        type: 'tool/call',
+        data: {
+          name: 'forgeloop_run_verification_check',
+          arguments: JSON.stringify({ req_id: 'req-1', label: 'check-1' }),
+        },
+      },
+      { type: 'tool/call', data: { name: 'read', arguments: '{}' } },
+    ]
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: '' },
+    ]
+    const outcome = await verify()
+    expect(outcome.state).toBe('block')
+    expect(outcome.detail).toContain('本轮调用 forgeloop_run_verification_check 1 次')
+    expect(outcome.detail).toContain('尝试的 label：check-1')
+    expect(outcome.detail).toContain('其中 1 个 label 未在方案中执行')
     expect(recorded).toHaveLength(1)
   })
 

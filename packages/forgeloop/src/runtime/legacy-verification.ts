@@ -1071,6 +1071,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
   private preJudgeBlock(
     snapshot: VerificationCheckSnapshot,
     plan: VerificationPlan,
+    toolActivity = '',
   ): { state: 'block'; detail: string; blocking: string[] } | null {
     const byLabel = new Map(snapshot.runs.map((run) => [run.label, run]))
     const missing = plan.scenarios
@@ -1079,7 +1080,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       .map((check) => check.label)
     if (missing.length > 0) {
       const refused = snapshot.rejections ? `本轮工具拒绝：${snapshot.rejections.join('、')}；` : ''
-      const detail = `${refused}测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}`
+      const activity = toolActivity === '' ? '' : `；${toolActivity}`
+      const detail = `${refused}测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}${activity}`
       return { state: 'block', detail, blocking: [detail] }
     }
     if (snapshot.runs.some((run) => run.aborted)) {
@@ -1295,7 +1297,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
     const { snapshot, controlOutcome } = executed
     const recorded = snapshot
-    const preJudge = this.preJudgeBlock(recorded, verificationPlan)
+    const preJudge = this.preJudgeBlock(recorded, verificationPlan, executed.toolActivity)
     if (preJudge) {
       return this.recordBlockedAttempt({
         reqId: input.reqId,

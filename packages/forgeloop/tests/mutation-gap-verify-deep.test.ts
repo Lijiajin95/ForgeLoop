@@ -664,7 +664,7 @@ describe('LegacyVerification candidate fixing and execution', () => {
     const built = await makeLegacyFixture({ skipCommands: true })
     const outcome = await built.verify()
     expect(outcome.state).toBe('block')
-    expect(outcome.detail).toBe('测试 Agent 没有通过工具执行方案中的命令：ok')
+    expect(outcome.detail).toBe('测试 Agent 没有通过工具执行方案中的命令：ok；本轮没有调用任何工具')
     expect(outcome.verification?.failureKind).toBe('test_error')
     expect(built.verifications).toHaveLength(1)
     expect(built.failureRounds).toHaveLength(1)
