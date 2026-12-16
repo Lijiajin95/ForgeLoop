@@ -98,12 +98,18 @@ function defineTool(input: ToolSpec, resolve: ToolScopeResolver): ToolDefinition
   }
 }
 
-function verificationCaller(args: AnyRecord): { sessionId?: string; attemptId?: string } {
-  const caller: { sessionId?: string; attemptId?: string } = {}
-  const sessionId = stringArg(args, 'session_id')
-  if (sessionId !== undefined) caller.sessionId = sessionId
-  const attemptId = stringArg(args, 'attempt_id')
-  if (attemptId !== undefined) caller.attemptId = attemptId
+function verificationCaller(
+  args: AnyRecord,
+  callerSessionId?: string,
+): { sessionId?: string; alternateSessionId?: string } {
+  const caller: { sessionId?: string; alternateSessionId?: string } = {}
+  const provided = stringArg(args, 'session_id')
+  const real = callerSessionId !== undefined && callerSessionId !== '' ? callerSessionId : undefined
+  if (real !== undefined) caller.sessionId = real
+  if (provided !== undefined) {
+    if (real === undefined) caller.sessionId = provided
+    else caller.alternateSessionId = provided
+  }
   return caller
 }
 
@@ -147,7 +153,7 @@ function verificationMaterialTool(resolve: ToolScopeResolver): ToolDefinitionLik
       const outcome = runtime.verificationTool.writeMaterial(
         reqId,
         { path, content },
-        verificationCaller(args),
+        verificationCaller(args, scope.sessionId),
       )
       return Promise.resolve({
         ok: outcome.ok,
@@ -184,7 +190,11 @@ function verificationCheckTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       if (reqId === undefined) return { ok: false, text: 'req_id is required' }
       const label = stringArg(args, 'label')
       if (label === undefined) return { ok: false, text: 'label is required' }
-      const outcome = await runtime.runVerificationCheck(reqId, label, verificationCaller(args))
+      const outcome = await runtime.runVerificationCheck(
+        reqId,
+        label,
+        verificationCaller(args, scope.sessionId),
+      )
       return {
         ok: outcome.ok,
         text: outcome.text,

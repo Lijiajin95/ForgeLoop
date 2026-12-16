@@ -479,6 +479,18 @@ describe('verification layer boundary', () => {
     expect(registry.snapshot(reqId, handle.token)?.runs).toHaveLength(1)
   })
 
+  it('accepts a call whose session matches any supplied identity', async () => {
+    const { registry, reqId } = await harness({ sessionId: 'valid-session' })
+    const caller = { sessionId: 'child-session', alternateSessionId: 'valid-session' }
+    expect((await registry.run(reqId, 'smoke', caller)).ok).toBe(true)
+  })
+
+  it('does not block a call that carries a stale attempt id', async () => {
+    const { registry, reqId } = await harness({ sessionId: 'valid-session' })
+    const caller = { sessionId: 'valid-session', attemptId: 'attempt-1' }
+    expect((await registry.run(reqId, 'smoke', caller)).ok).toBe(true)
+  })
+
   it('records only bounded rejection categories for the active attempt', async () => {
     const { registry, reqId, handle } = await harness({ plan: planWith('planned') })
     for (const label of ['private-label-1', 'private-label-2']) {

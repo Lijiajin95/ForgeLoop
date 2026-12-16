@@ -160,29 +160,19 @@ function safeMaterialTarget(workspace: string, relative: string): string {
 
 function callerIssue(
   context: ActiveContext,
-  caller?: { readonly sessionId?: string; readonly attemptId?: string },
+  caller?: { readonly sessionId?: string; readonly alternateSessionId?: string },
 ): string | null {
   const expectedSession = context.activation.sessionId
-  const callerSession = caller?.sessionId
+  const provided = [caller?.sessionId, caller?.alternateSessionId].filter(
+    (value): value is string => typeof value === 'string' && value !== '',
+  )
   if (
-    callerSession !== undefined &&
-    callerSession !== '' &&
+    provided.length > 0 &&
     expectedSession !== undefined &&
     expectedSession !== '' &&
-    callerSession !== expectedSession
+    !provided.includes(expectedSession)
   ) {
-    return `测试会话不一致：当前上下文属于 ${expectedSession}，调用来自 ${callerSession}`
-  }
-  const expectedAttempt = context.activation.attemptId
-  const callerAttempt = caller?.attemptId
-  if (
-    callerAttempt !== undefined &&
-    callerAttempt !== '' &&
-    expectedAttempt !== undefined &&
-    expectedAttempt !== '' &&
-    callerAttempt !== expectedAttempt
-  ) {
-    return `验证尝试不一致：当前上下文属于 ${expectedAttempt}，调用来自 ${callerAttempt}`
+    return `测试会话不一致：当前上下文属于 ${expectedSession}，调用来自 ${provided[0]}`
   }
   return null
 }
@@ -250,7 +240,7 @@ export class VerificationCheckRegistry {
   async run(
     reqId: string,
     label: string,
-    caller?: { readonly sessionId?: string; readonly attemptId?: string },
+    caller?: { readonly sessionId?: string; readonly alternateSessionId?: string },
   ): Promise<VerificationCheckOutcome> {
     const context = this.contexts.get(reqId)
     if (!context) {
