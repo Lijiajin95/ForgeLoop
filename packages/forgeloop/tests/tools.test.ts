@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { buildTools, registerTools } from '../src/tools.js'
+import { buildScopedTools, buildTools, registerTools } from '../src/tools.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
@@ -641,5 +641,25 @@ describe('requirement intake tool', () => {
       if (savedBase === undefined) delete process.env['FORGELOOP_WEB_BASE_URL']
       else process.env['FORGELOOP_WEB_BASE_URL'] = savedBase
     }
+  })
+})
+
+describe('verification check caller identity', () => {
+  it('judges a verification check by the real caller session', async () => {
+    const checkTool = toolDefinitionsOf(
+      buildScopedTools(() =>
+        Promise.resolve({ ok: true, scope: { runtime, config, sessionId: 'real-session' } }),
+      ),
+    ).find((tool) => tool.name === 'forgeloop_run_verification_check')
+    expect(checkTool).toBeDefined()
+    const run = vi
+      .spyOn(runtime, 'runVerificationCheck')
+      .mockResolvedValue({ ok: true, text: 'executed' })
+    await checkTool?.execute({ req_id: 'req-1', label: 'smoke', session_id: 'stale-session' }, {})
+    expect(run).toHaveBeenCalledWith('req-1', 'smoke', {
+      sessionId: 'real-session',
+      alternateSessionId: 'stale-session',
+    })
+    run.mockRestore()
   })
 })
