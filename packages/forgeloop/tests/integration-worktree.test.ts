@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
@@ -82,6 +83,35 @@ it('mirrors per-package dependency links so committed checks can typecheck', asy
       "process.exit(require('fs').existsSync('packages/app/node_modules/dep') ? 0 : 3)",
     ],
     commitMessage: 'feat: worktree deps',
+    evidenceDir: temp('forgeloop-worktree-evidence-'),
+    timeoutMs: 30_000,
+  })
+  expect(result.ok, result.detail).toBe(true)
+})
+
+it('mirrors package dependencies from the shared install root into the check worktree', async () => {
+  const store = temp('forgeloop-worktree-store-')
+  mkdirSync(join(store, 'node_modules'), { recursive: true })
+  mkdirSync(join(store, 'packages/app/node_modules/shared-dep'), { recursive: true })
+  const project = await repo()
+  symlinkSync(join(store, 'node_modules'), join(project, 'node_modules'), 'dir')
+  writeFileSync(join(project, '.gitignore'), 'node_modules\n')
+  mkdirSync(join(project, 'packages/app/src'), { recursive: true })
+  writeFileSync(join(project, 'packages/app/src/index.ts'), 'export const value = 1\n')
+  git(project, ['add', '-A'])
+  git(project, ['commit', '-qm', 'packages'])
+  const { record } = await candidate(project)
+  const result = await integrateCandidate({
+    projectPath: project,
+    candidateDiffPath: record.diffPath,
+    candidateBaseline: record.baselineCommit,
+    expectedDiffSha256: record.diffSha256,
+    checkCommand: [
+      'node',
+      '-e',
+      "process.exit(require('fs').existsSync('packages/app/node_modules/shared-dep') ? 0 : 4)",
+    ],
+    commitMessage: 'feat: shared package deps',
     evidenceDir: temp('forgeloop-worktree-evidence-'),
     timeoutMs: 30_000,
   })

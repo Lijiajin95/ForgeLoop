@@ -1,12 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { bestEffort } from './best-effort.js'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { sha256OfText } from '../domain/delivery.js'
 import { changedPathsFromDiff } from '../domain/self-verification.js'
 import { RuleViolationError } from '../domain/errors.js'
 import { redactText } from './log.js'
 import { git, requireGit, runCommand } from './workspace.js'
+import { linkDependencyLayout } from './workspace-modules.js'
 
 export interface CandidateFile {
   readonly reqId: string
@@ -272,37 +272,6 @@ async function recheckBeforeCommit(
   })
 }
 
-/**
- * 已安装依赖，才能运行 tsc/vitest 等真实检查，而不是把缺依赖误判为候选失败。
- * pnpm 把直接依赖装在 `packages/<name>/node_modules`，只链根目录会让工作树的
- * 类型检查找不到这些包（例如 pino），因此每个包层的依赖链接也要镜像过来。
- */
-function mirrorInstalledModules(projectPath: string, worktree: string): void {
-  const sharedModules = join(projectPath, 'node_modules')
-  if (existsSync(sharedModules) && !existsSync(join(worktree, 'node_modules'))) {
-    bestEffort(() => {
-      symlinkSync(sharedModules, join(worktree, 'node_modules'), 'dir')
-    })
-  }
-  const packagesRoot = join(projectPath, 'packages')
-  if (!existsSync(packagesRoot)) return
-  let names: string[]
-  try {
-    names = readdirSync(packagesRoot)
-  } catch {
-    return
-  }
-  for (const name of names) {
-    const source = join(packagesRoot, name, 'node_modules')
-    const target = join(worktree, 'packages', name, 'node_modules')
-    if (!existsSync(source) || existsSync(target)) continue
-    bestEffort(() => {
-      mkdirSync(dirname(target), { recursive: true })
-      symlinkSync(source, target, 'dir')
-    })
-  }
-}
-
 async function applyAndCheck(
   input: {
     readonly projectPath: string
@@ -316,7 +285,7 @@ async function applyAndCheck(
   checkPath: string,
 ): Promise<{ ok: true; checkOutput: string; checkSha256: string } | IntegrationResult> {
   await worktreeAdd(input.projectPath, worktree, input.candidateBaseline)
-  mirrorInstalledModules(input.projectPath, worktree)
+  linkDependencyLayout(input.projectPath, worktree)
   const applied = await runCommand(
     'git',
     ['apply', '--binary', input.candidateDiffPath],
