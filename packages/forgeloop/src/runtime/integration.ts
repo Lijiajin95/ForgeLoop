@@ -198,12 +198,31 @@ async function readCandidateDiff(input: {
   return diff
 }
 
+function docOnlyStatus(statusText: string, projectDocPath: string): boolean {
+  const target = projectDocPath.replaceAll('\\', '/').replace(/^\.\//u, '')
+  const entries = statusText
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line.length > 3)
+    .map((line) => line.slice(3))
+    .flatMap((entry) => (entry.includes(' -> ') ? entry.split(' -> ') : [entry]))
+    .map((entry) => entry.replace(/^"|"$/gu, '').replace(/^\.\//u, ''))
+  return entries.length > 0 && entries.every((entry) => entry === target)
+}
+
 async function preflightProject(input: {
   readonly projectPath: string
   readonly candidateBaseline: string
+  readonly projectDocPath?: string
 }): Promise<IntegrationResult | null> {
   const status = await git(input.projectPath, ['status', '--porcelain=v1', '--untracked-files=all'])
-  if (status.code !== 0 || status.stdout.trim()) {
+  const dirty = status.code !== 0 || status.stdout.trim() !== ''
+  const tolerated =
+    dirty &&
+    status.code === 0 &&
+    input.projectDocPath !== undefined &&
+    docOnlyStatus(status.stdout, input.projectDocPath)
+  if (dirty && !tolerated) {
     return failure('真实项目工作树有未提交改动；不能把本次需求与其他改动混入同一提交')
   }
   const head = (await requireGit(input.projectPath, ['rev-parse', 'HEAD'])).trim()
@@ -216,18 +235,32 @@ async function preflightProject(input: {
 }
 
 async function recheckBeforeCommit(
-  input: { readonly projectPath: string; readonly candidateBaseline: string },
+  input: {
+    readonly projectPath: string
+    readonly candidateBaseline: string
+    readonly projectDocPath?: string
+  },
   checkPath: string,
   checkOutput: string,
 ): Promise<IntegrationResult | null> {
   const status = await git(input.projectPath, ['status', '--porcelain=v1', '--untracked-files=all'])
   const head = (await requireGit(input.projectPath, ['rev-parse', 'HEAD'])).trim()
   const index = await git(input.projectPath, ['diff', '--cached', '--name-only'])
+  const docPath = input.projectDocPath?.replace(/^\.\//u, '')
+  const toleratedIndex =
+    docPath !== undefined &&
+    index.code === 0 &&
+    index.stdout.trim() !== '' &&
+    index.stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+      .every((line) => line === docPath)
   const changed =
     status.code !== 0 ||
-    Boolean(status.stdout.trim()) ||
+    (Boolean(status.stdout.trim()) && !docOnlyStatus(status.stdout, input.projectDocPath ?? '')) ||
     index.code !== 0 ||
-    Boolean(index.stdout.trim()) ||
+    (Boolean(index.stdout.trim()) && !toleratedIndex) ||
     head !== input.candidateBaseline
   if (!changed) return null
   const content = `${checkOutput}\n提交前复核失败：工作树/暂存区/HEAD 在检查期间发生变化。\n`
@@ -373,6 +406,7 @@ export interface IntegrateCandidateInput {
   readonly commitMessage: string
   readonly evidenceDir: string
   readonly timeoutMs: number
+  readonly projectDocPath?: string
   readonly preWrite?: () => { ok: true } | { ok: false; detail: string }
   readonly checkArchitecture?: (
     worktree: string,
@@ -446,7 +480,13 @@ async function fastForwardTarget(
 ): Promise<IntegrationResult | null> {
   const status = await git(input.projectPath, ['status', '--porcelain=v1', '--untracked-files=all'])
   const head = (await requireGit(input.projectPath, ['rev-parse', 'HEAD'])).trim()
-  if (status.code !== 0 || status.stdout.trim() || head !== input.candidateBaseline) {
+  const dirty = status.code !== 0 || status.stdout.trim() !== ''
+  const tolerated =
+    dirty &&
+    status.code === 0 &&
+    input.projectDocPath !== undefined &&
+    docOnlyStatus(status.stdout, input.projectDocPath)
+  if ((dirty && !tolerated) || head !== input.candidateBaseline) {
     return {
       ...result,
       ok: false,

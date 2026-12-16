@@ -565,3 +565,31 @@ describe('architecture gate evidence', () => {
     expect(git(project, ['rev-parse', 'HEAD'])).toBe(record.baselineCommit)
   })
 })
+
+describe('business context doc tolerance', () => {
+  it('tolerates the program-synced business context doc', async () => {
+    const project = await repo()
+    const { record } = await candidate(project)
+    const base = {
+      projectPath: project,
+      candidateDiffPath: record.diffPath,
+      candidateBaseline: record.baselineCommit,
+      expectedDiffSha256: record.diffSha256,
+      checkCommand: ['node', '-e', 'process.exit(0)'],
+      commitMessage: 'feat: doc tolerance',
+      evidenceDir: evidence(),
+      timeoutMs: 30_000,
+      projectDocPath: 'docs/product/business-context.md',
+    }
+    mkdirSync(join(project, 'docs/product'), { recursive: true })
+    writeFileSync(join(project, 'docs/product/business-context.md'), 'context\n')
+    const integrated = await integrateCandidate(base)
+    expect(integrated.ok).toBe(true)
+    expect(git(project, ['status', '--porcelain=v1', '--untracked-files=all'])).toContain(
+      'docs/product/business-context.md',
+    )
+
+    writeFileSync(join(project, 'extra.txt'), 'extra\n')
+    expect((await integrateCandidate(base)).detail).toContain('未提交改动')
+  })
+})

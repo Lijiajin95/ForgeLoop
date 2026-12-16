@@ -304,6 +304,7 @@ export class AdvancePipeline {
       ].join('\n'),
       evidenceDir: integrationDir(this.deps.config, input.reqId, input.candidate.candidateSha256),
       timeoutMs: this.deps.config.formalTestTimeoutSeconds * 1000,
+      projectDocPath: this.deps.config.businessContextDoc,
       preWrite: () => this.commitBindingGuard(input),
       ...(this.deps.config.architectureGovernance
         ? {
