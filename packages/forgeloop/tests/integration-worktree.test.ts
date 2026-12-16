@@ -64,6 +64,30 @@ async function candidate(repoPath: string) {
   return { record }
 }
 
+it('mirrors per-package dependency links so committed checks can typecheck', async () => {
+  const project = await repo()
+  mkdirSync(join(project, 'packages/app/node_modules/dep'), { recursive: true })
+  writeFileSync(join(project, '.gitignore'), '**/node_modules\n')
+  git(project, ['add', '.gitignore'])
+  git(project, ['commit', '-qm', 'ignore deps'])
+  const { record } = await candidate(project)
+  const result = await integrateCandidate({
+    projectPath: project,
+    candidateDiffPath: record.diffPath,
+    candidateBaseline: record.baselineCommit,
+    expectedDiffSha256: record.diffSha256,
+    checkCommand: [
+      'node',
+      '-e',
+      "process.exit(require('fs').existsSync('packages/app/node_modules/dep') ? 0 : 3)",
+    ],
+    commitMessage: 'feat: worktree deps',
+    evidenceDir: temp('forgeloop-worktree-evidence-'),
+    timeoutMs: 30_000,
+  })
+  expect(result.ok, result.detail).toBe(true)
+})
+
 afterEach(() => {
   for (const dir of dirs.splice(0))
     rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
