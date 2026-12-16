@@ -537,9 +537,18 @@ export function modelEnvironment(request: ModelEnvironmentRequest): Record<strin
   return env
 }
 
+export function verificationRunName(prefix: string | undefined): string {
+  const configured = prefix?.trim() ?? ''
+  const value = configured === '' ? 'forgeloop-verify' : configured
+  if (!/^[a-z][a-z0-9-]{0,40}$/u.test(value)) {
+    throw new Error('FORGELOOP_VERIFICATION_RUN_PREFIX 必须是合法容器名前缀')
+  }
+  return value
+}
+
 async function verify(target: VerificationTarget): Promise<number> {
   const settings = verificationSettings(target, process.env)
-  const run = `forgeloop-verify-${randomUUID()}`
+  const run = `${verificationRunName(process.env['FORGELOOP_VERIFICATION_RUN_PREFIX'])}-${randomUUID()}`
   const proxy = `${run}-model`
   const usesModel = settings.modelHosts.length > 0
   const network = usesModel ? run : 'none'

@@ -16,8 +16,18 @@ import {
   preflightGateNeeded,
   proxyAddress,
   recordVerificationEvidence,
+  verificationRunName,
 } from '../../../scripts/ts/docker-verify.ts'
 import { modelHostFor } from '../../../scripts/ts/verification-model-egress.ts'
+
+it('names each run with an explicit prefix so operators can tell runs apart', () => {
+  expect(verificationRunName(undefined)).toBe('forgeloop-verify')
+  expect(verificationRunName('')).toBe('forgeloop-verify')
+  expect(verificationRunName('  fl-lead  ')).toBe('fl-lead')
+  for (const invalid of ['Lead', '1lead', 'fl lead', 'fl_lead']) {
+    expect(() => verificationRunName(invalid), invalid).toThrow('FORGELOOP_VERIFICATION_RUN_PREFIX')
+  }
+})
 
 it('gives every run its own isolated network instead of a shared fixed subnet', () => {
   const created = modelNetworkCreateArgs('net-1')
