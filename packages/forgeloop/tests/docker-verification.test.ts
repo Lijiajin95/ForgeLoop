@@ -7,8 +7,31 @@ import {
   verificationSettings,
   VERIFICATION_TARGETS,
 } from '../../../scripts/ts/verification-container.ts'
-import { recordVerificationEvidence } from '../../../scripts/ts/docker-verify.ts'
+import {
+  MODEL_PROXY_ADDRESS,
+  MODEL_PROXY_SUBNET,
+  modelNetworkCreateArgs,
+  modelProxyConnectArgs,
+  recordVerificationEvidence,
+} from '../../../scripts/ts/docker-verify.ts'
 import { modelHostFor } from '../../../scripts/ts/verification-model-egress.ts'
+
+it('pins the model proxy to a static address on the isolated network', () => {
+  const created = modelNetworkCreateArgs('net-1')
+  expect(created.slice(0, 2)).toEqual(['network', 'create'])
+  expect(created).toContain('--internal')
+  expect(created).toContain('--subnet')
+  expect(created).toContain(MODEL_PROXY_SUBNET)
+  expect(created.at(-1)).toBe('net-1')
+  expect(modelProxyConnectArgs('net-1', 'proxy-1')).toEqual([
+    'network',
+    'connect',
+    '--ip',
+    MODEL_PROXY_ADDRESS,
+    'net-1',
+    'proxy-1',
+  ])
+})
 
 describe('verification evidence', () => {
   it('keeps the run container log next to the copied report', () => {

@@ -32,6 +32,25 @@ const ROOT = resolve(import.meta.dirname, '../..')
 const DOCKERFILE = 'scripts/docker/verification/Dockerfile'
 const REPORTS = '/opt/forgeloop/reports'
 const GATEWAY_MODE = 'com.docker.network.bridge.gateway_mode_ipv4'
+export const MODEL_PROXY_SUBNET = '172.31.240.0/24'
+export const MODEL_PROXY_ADDRESS = '172.31.240.2'
+
+export function modelNetworkCreateArgs(name: string): string[] {
+  return [
+    'network',
+    'create',
+    '--internal',
+    '--subnet',
+    MODEL_PROXY_SUBNET,
+    '--opt',
+    `${GATEWAY_MODE}=isolated`,
+    name,
+  ]
+}
+
+export function modelProxyConnectArgs(name: string, proxy: string): string[] {
+  return ['network', 'connect', '--ip', MODEL_PROXY_ADDRESS, name, proxy]
+}
 
 function git(args: readonly string[]): string {
   return execFileSync('git', [...args], { cwd: ROOT, encoding: 'utf8' }).trim()
@@ -172,7 +191,7 @@ async function pinnedUpstreams(hosts: readonly string[]): Promise<string> {
 async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
   const { docker, name, proxy, image, hosts, password } = request
   const upstreams = await pinnedUpstreams(hosts)
-  docker.sync(['network', 'create', '--internal', '--opt', `${GATEWAY_MODE}=isolated`, name])
+  docker.sync(modelNetworkCreateArgs(name))
   const isolation = docker.sync([
     'network',
     'inspect',
@@ -215,7 +234,7 @@ async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
     },
   )
   docker.sync(['start', proxy])
-  docker.sync(['network', 'connect', name, proxy])
+  docker.sync(modelProxyConnectArgs(name, proxy))
   const probe = modelProxyProbe(proxy)
   for (let retry = 0; retry < 20; retry += 1) {
     if (docker.sync(probe, {}, true) === 'ready') return
@@ -476,6 +495,8 @@ async function verify(target: VerificationTarget): Promise<number> {
         run,
         '--network',
         network,
+        '--add-host',
+        `${proxy}:${MODEL_PROXY_ADDRESS}`,
         '--init',
         '--cap-drop',
         'ALL',
