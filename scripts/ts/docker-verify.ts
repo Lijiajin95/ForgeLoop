@@ -174,7 +174,7 @@ async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
       '--name',
       proxy,
       '--network',
-      name,
+      'bridge',
       '--cap-drop',
       'ALL',
       '--security-opt',
@@ -197,7 +197,7 @@ async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
     },
   )
   docker.sync(['start', proxy])
-  docker.sync(['network', 'connect', 'bridge', proxy])
+  docker.sync(['network', 'connect', name, proxy])
   const probe = modelProxyProbe(proxy)
   for (let retry = 0; retry < 20; retry += 1) {
     if (docker.sync(probe, {}, true) === 'ready') return
