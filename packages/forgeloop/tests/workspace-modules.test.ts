@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { linkDependencyLayout } from '../src/runtime/workspace-modules.js'
@@ -19,9 +27,11 @@ function project(): string {
   execFileSync('git', ['init', '-q'], { cwd: dir })
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir })
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir })
+  const store = temp('forgeloop-modules-store-')
+  mkdirSync(join(store, 'node_modules/root-dep'), { recursive: true })
+  mkdirSync(join(store, 'packages/app/node_modules/app-dep'), { recursive: true })
   mkdirSync(join(dir, 'packages/app/src'), { recursive: true })
-  mkdirSync(join(dir, 'node_modules/root-dep'), { recursive: true })
-  mkdirSync(join(dir, 'packages/app/node_modules/app-dep'), { recursive: true })
+  symlinkSync(join(store, 'node_modules'), join(dir, 'node_modules'), 'dir')
   writeFileSync(join(dir, 'packages/app/src/index.ts'), 'export const value = 1\n')
   writeFileSync(join(dir, '.gitignore'), 'node_modules\n')
   execFileSync('git', ['add', '-A'], { cwd: dir })
@@ -38,7 +48,8 @@ describe('dependency layout mirroring', () => {
     const source = project()
     const target = temp('forgeloop-modules-target-')
     expect(linkDependencyLayout(source, target)).toBe('')
-    expect(existsSync(join(target, 'node_modules'))).toBe(true)
+    expect(lstatSync(join(target, 'node_modules')).isDirectory()).toBe(true)
+    expect(lstatSync(join(target, 'node_modules')).isSymbolicLink()).toBe(false)
     expect(existsSync(join(target, 'packages/app/node_modules/app-dep'))).toBe(true)
     expect(linkDependencyLayout(source, target)).toBe('')
   })

@@ -1,15 +1,16 @@
-import { existsSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /**
- * pnpm 把直接依赖装在 `packages/<name>/node_modules`，只链根 `node_modules`
- * 会让工作树里的 tsc/vitest 找不到这些包（例如 pino）。快照工作树与提交工作树
- * 都按同一布局镜像依赖链接。
+ * pnpm 把直接依赖装在 `packages/<name>/node_modules`，且 `pnpm run` 拒绝把符号链接
+ * 当作任务状态目录。工作树里的依赖镜像因此用「真实目录 + 逐项符号链接」：
+ * 根依赖取自 `<project>/node_modules` 的真实目标，包级依赖优先取项目内的目录，
+ * 其次取共享安装根下的同名包目录。
  */
 export function linkDependencyLayout(projectPath: string, targetPath: string): string {
-  const shared = join(projectPath, 'node_modules')
-  if (existsSync(shared) && !existsSync(join(targetPath, 'node_modules'))) {
-    const error = link(shared, join(targetPath, 'node_modules'))
+  const rootSource = realpathOf(join(projectPath, 'node_modules'))
+  if (rootSource !== '' && existsSync(rootSource)) {
+    const error = mirrorEntries(rootSource, join(targetPath, 'node_modules'))
     if (error !== '') return error
   }
   const packagesRoot = join(projectPath, 'packages')
@@ -20,23 +21,49 @@ export function linkDependencyLayout(projectPath: string, targetPath: string): s
   } catch {
     return ''
   }
+  const sharedPackages = dirname(rootSource)
   for (const name of names) {
-    const source = join(packagesRoot, name, 'node_modules')
-    const linkPath = join(targetPath, 'packages', name, 'node_modules')
-    if (!existsSync(source) || existsSync(linkPath)) continue
-    mkdirSync(dirname(linkPath), { recursive: true })
-    const error = link(source, linkPath)
+    const source = packageSource(projectPath, sharedPackages, name)
+    if (source === '') continue
+    const error = mirrorEntries(source, join(targetPath, 'packages', name, 'node_modules'))
     if (error !== '') return error
   }
   return ''
 }
 
-function link(target: string, linkPath: string): string {
+function packageSource(projectPath: string, sharedPackages: string, name: string): string {
+  const local = join(projectPath, 'packages', name, 'node_modules')
+  if (existsSync(local)) return realpathOf(local)
+  const shared = join(sharedPackages, 'packages', name, 'node_modules')
+  if (existsSync(shared)) return realpathOf(shared)
+  return ''
+}
+
+function mirrorEntries(source: string, target: string): string {
+  mkdirSync(target, { recursive: true })
+  let entries: string[]
   try {
-    symlinkSync(target, linkPath, 'dir')
+    entries = readdirSync(source)
+  } catch {
     return ''
-  } catch (error) {
-    if (existsSync(linkPath)) return ''
-    return `无法链接共享依赖 ${target} -> ${linkPath}：${error instanceof Error ? error.message : String(error)}`
+  }
+  for (const entry of entries) {
+    const linkPath = join(target, entry)
+    if (existsSync(linkPath)) continue
+    try {
+      symlinkSync(join(source, entry), linkPath, 'dir')
+    } catch (error) {
+      if (existsSync(linkPath)) continue
+      return `无法链接依赖 ${entry}：${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+  return ''
+}
+
+function realpathOf(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return ''
   }
 }
