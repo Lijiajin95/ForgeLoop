@@ -24,8 +24,6 @@ import {
   openSync,
   readFileSync,
   rmSync,
-  rmdirSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
@@ -46,6 +44,11 @@ import {
   safeDiagnostic,
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
+import {
+  currentVerification,
+  prepareSelfWorkspace,
+  workspaceRefusal,
+} from './real-self-workspace.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { submitOutcome } from './real-self-submit.ts'
 
@@ -497,29 +500,6 @@ function createProjectWorktree(project: string): void {
   }
 }
 
-/** 依赖复用仓库现有的 node_modules，不复制记录、缓存或构建产物。 */
-function linkDependencies(project: string): void {
-  const link = join(project, 'node_modules')
-  if (existsSync(link)) return
-  const target = join(ROOT, 'node_modules')
-  if (!existsSync(target)) throw new Error(`仓库依赖不存在：${target}`)
-  if (process.platform === 'win32') {
-    const command = `mklink /J "${link}" "${target}"`
-    const result = spawnSync(process.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', command], {
-      encoding: 'utf8',
-      windowsVerbatimArguments: true,
-    })
-    if (result.status !== 0) {
-      throw new Error(
-        `建立 node_modules junction 失败（${command}）：${result.stderr || result.stdout || '无输出'}`,
-      )
-    }
-  } else {
-    symlinkSync(target, link, 'dir')
-  }
-  if (!existsSync(link)) throw new Error(`node_modules 链接没有建立：${link}`)
-}
-
 function writeBaseline(project: string): void {
   mkdirSync(join(project, 'docs'), { recursive: true })
   mkdirSync(join(project, 'scripts'), { recursive: true })
@@ -698,10 +678,10 @@ function startCoordinator(paths: Paths, env: NodeJS.ProcessEnv, port: number): C
     String(port),
     '--no-open',
   ])
-  return spawnLogged(spec, { cwd: ROOT, env, logPath: paths.coordinatorLog })
+  return spawnLogged(spec, { cwd: paths.project, env, logPath: paths.coordinatorLog })
 }
 
-function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
+function submitRequirement(cwd: string, env: NodeJS.ProcessEnv, clientKey: string): string {
   const prompt = [
     'You are running a ForgeLoop end-to-end check.',
     'Call the forgeloop_submit_requirement tool exactly once with these arguments:',
@@ -718,7 +698,7 @@ function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
   ])
   for (let attempt = 1; ; attempt += 1) {
     const result = spawnSync(spec.file, [...spec.args], {
-      cwd: ROOT,
+      cwd,
       env,
       encoding: 'utf8',
       timeout: SUBMIT_TIMEOUT_MS,
@@ -814,11 +794,7 @@ function readSnapshot(dbPath: string, reqId: string): Snapshot {
         'SELECT COUNT(*) AS count FROM requirement_code_candidates WHERE req_id = ?',
         [reqId],
       ),
-      verification: queryOne(
-        db,
-        'SELECT * FROM requirement_verifications WHERE req_id = ? ORDER BY verified_at DESC LIMIT 1',
-        [reqId],
-      ),
+      verification: currentVerification(db, reqId),
       review: queryOne(
         db,
         'SELECT * FROM requirement_business_reviews WHERE req_id = ? ORDER BY reviewed_at DESC LIMIT 1',
@@ -879,6 +855,8 @@ const TERMINAL_INTENT_STATES = new Set([
   'rolled_back',
 ])
 
+class WorkspaceRefusalError extends Error {}
+
 /** 只按固定 reqId 等待；任何“最新一行”都不能替代本次需求。 */
 async function waitForDelivery(dbPath: string, reqId: string): Promise<Snapshot> {
   const deadline = Date.now() + TIMEOUT_MS
@@ -905,6 +883,10 @@ async function waitForDelivery(dbPath: string, reqId: string): Promise<Snapshot>
       throw new Error(`自动交付失败：${rowString(snapshot.handoff, 'detail')}`)
     }
     if (status === 'blocked') {
+      if (workspaceRefusal(dbPath, reqId, snapshot.verification)) {
+        log('独立验证工具被拒绝：会话未绑定 DSH 工作区，结束本次验收')
+        throw new WorkspaceRefusalError('独立验证未通过：会话未绑定 DSH 工作区')
+      }
       blockedSince ??= Date.now()
       if (Date.now() - blockedSince > BLOCKED_GRACE_MS) {
         throw new Error(
@@ -1692,14 +1674,6 @@ function writeSummary(paths: Paths, summary: Row): void {
 }
 
 function cleanupWorktree(project: string): void {
-  const link = join(project, 'node_modules')
-  if (existsSync(link)) {
-    try {
-      rmdirSync(link)
-    } catch {
-      // node_modules 不是本脚本建立的链接时保持原样；工作树移除会自行处理。
-    }
-  }
   runCommand(GIT, ['worktree', 'remove', '--force', project], { cwd: ROOT })
   runCommand(GIT, ['worktree', 'prune'], { cwd: ROOT })
 }
@@ -1775,6 +1749,7 @@ function prepareRun(
 ): {
   env: NodeJS.ProcessEnv
   tarballInfo: { tarball: string; sha256: string; version: string }
+  cwd: string
 } {
   for (const dir of [
     paths.project,
@@ -1787,11 +1762,10 @@ function prepareRun(
   }
   const recordsProjectRoot = join(paths.recordsRoot, 'projects', PROJECT)
   mkdirSync(recordsProjectRoot, { recursive: true })
-  linkDependencies(recordsProjectRoot)
   requireEnvironment()
   log('创建真实项目工作树并准备基线文件')
   createProjectWorktree(paths.project)
-  linkDependencies(paths.project)
+  const workspace = prepareSelfWorkspace(ROOT, paths.project)
   writeBaseline(paths.project)
   summary['baselineCommit'] = commitBaseline(paths.project)
 
@@ -1806,7 +1780,7 @@ function prepareRun(
     ...gitIdentityEnv(),
     DSH_HOME: paths.coordinatorHome,
     FORGELOOP_CONFIG: paths.coordinatorConfig,
-    FORGELOOP_SELF_NODE_MODULES: join(paths.project, 'node_modules'),
+    FORGELOOP_SELF_NODE_MODULES: workspace.modules,
     FORGELOOP_DSH_CLI: DSH_CLI,
   }
   installProfile({
@@ -1826,7 +1800,7 @@ function prepareRun(
   writeCoordinatorConfig(paths)
   writeTargetConfig(paths)
   writeInstaller(paths)
-  return { env, tarballInfo }
+  return { env, tarballInfo, cwd: workspace.cwd }
 }
 
 async function launchRunHost(
@@ -1842,9 +1816,9 @@ async function launchRunHost(
   return { coordinator, port }
 }
 
-function submitRealRequirement(env: NodeJS.ProcessEnv, summary: Row): string {
+function submitRealRequirement(cwd: string, env: NodeJS.ProcessEnv, summary: Row): string {
   const clientKey = `m1-self-${Date.now().toString(36)}`
-  const reqId = submitRequirement(env, clientKey)
+  const reqId = submitRequirement(cwd, env, clientKey)
   summary['reqId'] = reqId
   summary['clientKey'] = clientKey
   log(`真实模型已提交需求 ${reqId}`)
@@ -2015,6 +1989,8 @@ function finalizeRun(request: FinalizeRunRequest): void {
     )
   }
   const report = publicSelfReport(summary)
+  if (summary['workspaceRefusal'] === true)
+    report.failures = ['独立验证未通过：会话未绑定 DSH 工作区']
   writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(report, null, 2)}\n`)
   if (keep) {
     summary['kept'] = true
@@ -2049,7 +2025,7 @@ async function main(): Promise<void> {
     tarballInfo = prepared.tarballInfo
     const host = await launchRunHost(paths, prepared.env, summary)
     coordinator = host.coordinator
-    reqId = submitRealRequirement(prepared.env, summary)
+    reqId = submitRealRequirement(prepared.cwd, prepared.env, summary)
     await waitForDatabase(host.coordinator, paths.dbPath, paths.coordinatorLog)
     const submitted = readSnapshot(paths.dbPath, reqId)
     if (!submitted.requirement) {
@@ -2077,6 +2053,7 @@ async function main(): Promise<void> {
       interruptResult: interrupted?.result,
     })
   } catch (error) {
+    if (error instanceof WorkspaceRefusalError) summary['workspaceRefusal'] = true
     failures.push(`执行失败：${errorText(error)}`)
   } finally {
     finalizeRun({ paths, root, summary, failures, coordinator })
