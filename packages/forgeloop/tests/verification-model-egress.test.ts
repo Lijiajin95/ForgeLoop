@@ -3,6 +3,7 @@ import {
   egressFailureLine,
   egressLine,
   modelHostFor,
+  parsePinnedUpstreams,
 } from '../../../scripts/ts/verification-model-egress.ts'
 
 describe('verification model egress', () => {
@@ -34,6 +35,16 @@ describe('verification model egress', () => {
     expect(egressFailureLine('opencode.ai', 'connect_timeout')).toBe(
       '[egress] fail target=opencode.ai code=connect_timeout',
     )
+  })
+
+  it('parses pinned upstream addresses handed over by the host', () => {
+    const pinned = parsePinnedUpstreams(
+      'opencode.ai=198.18.0.41, API.DEEPSEEK.COM=2001:2::e,broken,=x,host=',
+    )
+    expect(pinned.get('opencode.ai')).toEqual({ address: '198.18.0.41', family: 4 })
+    expect(pinned.get('api.deepseek.com')).toEqual({ address: '2001:2::e', family: 6 })
+    expect(pinned.size).toBe(2)
+    expect(parsePinnedUpstreams(undefined).size).toBe(0)
   })
 
   it('never writes the proxy credential into the log line', () => {

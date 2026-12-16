@@ -11,6 +11,21 @@ export function modelHostFor(
   return hosts.find((host) => authority?.toLowerCase() === `${host}:443`)
 }
 
+export function parsePinnedUpstreams(
+  raw: string | undefined,
+): Map<string, { address: string; family: number }> {
+  const pinned = new Map<string, { address: string; family: number }>()
+  for (const entry of (raw ?? '').split(',')) {
+    const separator = entry.indexOf('=')
+    if (separator <= 0) continue
+    const host = entry.slice(0, separator).trim().toLowerCase()
+    const address = entry.slice(separator + 1).trim()
+    if (host === '' || address === '') continue
+    pinned.set(host, { address, family: address.includes(':') ? 6 : 4 })
+  }
+  return pinned
+}
+
 export function egressFailureLine(target: string, code: string): string {
   return `[egress] fail target=${target} code=${code}`
 }
@@ -64,7 +79,10 @@ async function lookupWithRetry(
 
 async function resolveUpstream(
   host: string,
+  pinned: Map<string, { address: string; family: number }>,
 ): Promise<{ address: string; family: number } | { code: string }> {
+  const fixed = pinned.get(host.toLowerCase())
+  if (fixed) return fixed
   const cached = resolvedHosts.get(host)
   if (cached) return cached
   const pending = pendingLookups.get(host)
@@ -88,6 +106,7 @@ function start(): void {
   if (password === '' || hosts.length === 0 || hosts.some((host) => !approved.has(host))) {
     throw new Error('模型代理需要本轮授权令牌和已登记的模型域名')
   }
+  const pinned = parsePinnedUpstreams(process.env['FORGELOOP_MODEL_PINNED_UPSTREAM'])
   const authorization = `Basic ${Buffer.from(`forge:${password}`).toString('base64')}`
   const server = createServer((_request, response) => {
     response.writeHead(403).end()
@@ -106,7 +125,7 @@ function start(): void {
   })
 
   async function tunnel(host: string, client: Duplex, head: Buffer): Promise<void> {
-    const resolved = await resolveUpstream(host)
+    const resolved = await resolveUpstream(host, pinned)
     if ('code' in resolved) {
       process.stdout.write(`${egressFailureLine(host, resolved.code)}\n`)
       client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')

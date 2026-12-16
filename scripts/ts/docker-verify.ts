@@ -1,3 +1,4 @@
+import { lookup } from 'node:dns/promises'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
@@ -155,8 +156,22 @@ interface ModelNetworkRequest {
   readonly password: string
 }
 
+async function pinnedUpstreams(hosts: readonly string[]): Promise<string> {
+  const entries: string[] = []
+  for (const host of hosts) {
+    try {
+      const resolved = await lookup(host, { family: 4 })
+      entries.push(`${host}=${resolved.address}`)
+    } catch {
+      continue
+    }
+  }
+  return entries.join(',')
+}
+
 async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
   const { docker, name, proxy, image, hosts, password } = request
+  const upstreams = await pinnedUpstreams(hosts)
   docker.sync(['network', 'create', '--internal', '--opt', `${GATEWAY_MODE}=isolated`, name])
   const isolation = docker.sync([
     'network',
@@ -185,6 +200,8 @@ async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
       'FORGELOOP_MODEL_EXTRA_HOSTS',
       '--env',
       'FORGELOOP_MODEL_PROXY_PASSWORD',
+      '--env',
+      'FORGELOOP_MODEL_PINNED_UPSTREAM',
       '--entrypoint',
       'node',
       image,
@@ -194,6 +211,7 @@ async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
       FORGELOOP_MODEL_HOSTS: hosts.join(','),
       FORGELOOP_MODEL_EXTRA_HOSTS: hosts.join(','),
       FORGELOOP_MODEL_PROXY_PASSWORD: password,
+      FORGELOOP_MODEL_PINNED_UPSTREAM: upstreams,
     },
   )
   docker.sync(['start', proxy])
