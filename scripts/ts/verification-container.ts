@@ -26,6 +26,7 @@ const MODEL_PATCH_ALLOWED_HOSTS: ReadonlySet<string> = new Set([
   'api.deepseek.com',
   ...QWEN_TOKEN_PLAN_CN_HOSTS,
   'opencode.ai',
+  'amr-link.open-design.ai',
 ])
 
 export const VERIFICATION_TARGETS = {

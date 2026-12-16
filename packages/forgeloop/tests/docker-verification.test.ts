@@ -244,3 +244,21 @@ it('preserves explicitly configured model endpoints for non-self scenarios', () 
     }).modelHosts,
   ).toEqual(['amr-link.open-design.ai'])
 })
+
+it('allows the exact OpenDesign model host for isolated self-delivery', () => {
+  const settings = {
+    FORGELOOP_TEST_MODEL_PATCH: '/test/provider.yml',
+    FORGELOOP_TEST_MODEL_HOSTS: 'amr-link.open-design.ai',
+    FORGELOOP_TEST_MODEL_KEY_ENV: 'FORGELOOP_TEST_OPENDESIGN_GO_API_KEY',
+    FORGELOOP_TEST_OPENDESIGN_GO_API_KEY: 'test-key',
+  }
+  expect(verificationSettings('real-self-e2e', settings).modelHosts).toEqual([
+    'amr-link.open-design.ai',
+  ])
+  expect(() =>
+    verificationSettings('real-self-e2e', {
+      ...settings,
+      FORGELOOP_TEST_MODEL_HOSTS: 'amr-link.open-design.ai.invalid',
+    }),
+  ).toThrow('FORGELOOP_TEST_MODEL_HOSTS')
+})
