@@ -16,6 +16,27 @@ function run(overrides: Partial<VerificationCheckRun> = {}): VerificationCheckRu
 }
 
 describe('pre-business failure classification', () => {
+  it('treats unexecuted plan commands as a test execution error, not an implementation defect', () => {
+    const result = classifyVerificationFailure({
+      blocking: ['测试 Agent 没有通过工具执行方案中的命令：v4-s1-acceptance-check'],
+      commandRuns: [],
+    })
+    expect(result).toMatchObject({
+      kind: 'test_error',
+      requiresCodeChange: false,
+      evidence: ['方案命令未执行'],
+    })
+    expect(result.guidance).toContain('同一候选')
+  })
+
+  it('keeps unexecuted evidence undetermined when the block is not about the check tool', () => {
+    const result = classifyVerificationFailure({
+      blocking: ['独立测试流程异常'],
+      commandRuns: [],
+    })
+    expect(result.kind).toBe('undetermined')
+  })
+
   it('treats environment issues as environment errors before anything else', () => {
     const result = classifyVerificationFailure({
       blocking: ['缺少依赖'],

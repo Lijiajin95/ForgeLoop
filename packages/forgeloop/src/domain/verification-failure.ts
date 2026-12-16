@@ -59,10 +59,30 @@ function runEvidence(run: VerificationCheckRun): string {
   return `${run.label}（${state}）`
 }
 
+const COMMANDS_NOT_EXECUTED = '测试 Agent 没有通过工具执行方案中的命令'
+
+function unexecutedCommandsFailure(
+  input: VerificationFailureInput,
+  blocking: readonly string[],
+): VerificationFailureClassification | null {
+  if (input.commandRuns.length > 0) return null
+  if (!blocking.some((item) => item.includes(COMMANDS_NOT_EXECUTED))) return null
+  return {
+    kind: 'test_error',
+    reasons: blocking,
+    evidence: ['方案命令未执行'],
+    requiresCodeChange: false,
+    guidance:
+      '测试 Agent 没有执行方案命令（工具调用、会话或验证现场问题）；保持同一候选与测试方案，修正测试执行条件后复验，不要求研发改代码。',
+  }
+}
+
 function preBusinessFailure(
   input: VerificationFailureInput,
   blocking: readonly string[],
 ): VerificationFailureClassification | null {
+  const unexecuted = unexecutedCommandsFailure(input, blocking)
+  if (unexecuted) return unexecuted
   const environmentIssues = input.environmentIssues ?? []
   if (environmentIssues.length > 0) {
     return {
