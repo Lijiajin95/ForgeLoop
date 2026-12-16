@@ -47,6 +47,12 @@ function packageSource(projectPath: string, sharedPackages: string, name: string
   return ''
 }
 
+function isPnpmInternal(entry: string): boolean {
+  return (
+    entry === '.pnpm' || entry === '.modules.yaml' || entry === '.bin' || entry.startsWith('.pnpm-')
+  )
+}
+
 function mirrorEntries(source: string, target: string): string {
   let linked: boolean
   try {
@@ -63,6 +69,7 @@ function mirrorEntries(source: string, target: string): string {
     return ''
   }
   for (const entry of entries) {
+    if (isPnpmInternal(entry)) continue
     const linkPath = join(target, entry)
     if (existsSync(linkPath)) continue
     try {

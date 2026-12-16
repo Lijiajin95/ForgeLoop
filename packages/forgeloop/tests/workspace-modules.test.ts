@@ -54,6 +54,19 @@ describe('dependency layout mirroring', () => {
     expect(linkDependencyLayout(source, target)).toBe('')
   })
 
+  it('leaves pnpm internal entries for pnpm itself to recreate', () => {
+    const source = project()
+    mkdirSync(join(source, 'node_modules/.pnpm'), { recursive: true })
+    writeFileSync(join(source, 'node_modules/.modules.yaml'), 'layoutVersion: 5\n')
+    mkdirSync(join(source, 'node_modules/.bin'), { recursive: true })
+    const target = temp('forgeloop-modules-internal-')
+    expect(linkDependencyLayout(source, target)).toBe('')
+    expect(existsSync(join(target, 'node_modules/root-dep'))).toBe(true)
+    expect(existsSync(join(target, 'node_modules/.pnpm'))).toBe(false)
+    expect(existsSync(join(target, 'node_modules/.modules.yaml'))).toBe(false)
+    expect(existsSync(join(target, 'node_modules/.bin'))).toBe(false)
+  })
+
   it('replaces a symlinked node_modules with a real directory', () => {
     const source = project()
     const target = temp('forgeloop-modules-linked-')
