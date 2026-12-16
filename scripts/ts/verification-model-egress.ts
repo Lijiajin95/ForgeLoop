@@ -27,8 +27,13 @@ export function egressLine(
     : `[egress] ${verdict} target=${target ?? ''} auth=${auth}`
 }
 
-const DNS_ATTEMPTS = 4
-const DNS_RETRY_MS = 250
+const DNS_ATTEMPTS = 5
+const DNS_RETRY_MS = 500
+const resolvedHosts = new Map<string, { address: string; family: number }>()
+const pendingLookups = new Map<
+  string,
+  Promise<{ address: string; family: number } | { code: string }>
+>()
 
 function errnoCode(error: unknown): string {
   if (
@@ -42,7 +47,7 @@ function errnoCode(error: unknown): string {
   return 'unknown'
 }
 
-async function resolveUpstream(
+async function lookupWithRetry(
   host: string,
 ): Promise<{ address: string; family: number } | { code: string }> {
   for (let attempt = 0; attempt < DNS_ATTEMPTS; attempt += 1) {
@@ -55,6 +60,21 @@ async function resolveUpstream(
     }
   }
   return { code: 'unknown' }
+}
+
+async function resolveUpstream(
+  host: string,
+): Promise<{ address: string; family: number } | { code: string }> {
+  const cached = resolvedHosts.get(host)
+  if (cached) return cached
+  const pending = pendingLookups.get(host)
+  if (pending) return pending
+  const lookupPromise = lookupWithRetry(host)
+  pendingLookups.set(host, lookupPromise)
+  const result = await lookupPromise
+  pendingLookups.delete(host)
+  if ('address' in result) resolvedHosts.set(host, result)
+  return result
 }
 
 function start(): void {
