@@ -24,3 +24,6 @@ RUN set -eu; \
     && dsh --profile verification-headless --from-default-profile headless --dump-config >/dev/null \
     && dsh plugin --profile verification-headless add "$PWD/$tarball" \
     && rm -rf "$DSH_HOME"
+
+ENV npm_config_offline=true FORGELOOP_VERIFICATION_CONTAINER=1
+ENTRYPOINT ["node", "scripts/ts/docker-verify.ts", "--inside"]
