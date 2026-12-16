@@ -17,6 +17,7 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_pr
 import { createHash } from 'node:crypto'
 import {
   closeSync,
+  appendFileSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -43,6 +44,7 @@ import {
   publicSelfReport,
   collectVerificationRounds,
   safeDiagnostic,
+  submissionDiagnostic,
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
 import {
@@ -686,6 +688,17 @@ function parseRequirementId(output: string): string {
   return match ? match[0] : ''
 }
 
+function checkpoint(
+  stage: 'tenant' | 'submission' | 'record_lookup',
+  submission?: ReturnType<typeof submissionDiagnostic>,
+) {
+  const dir = join(ROOT, 'reports')
+  mkdirSync(dir, { recursive: true })
+  const line = JSON.stringify({ stage, at: new Date().toISOString(), submission })
+  appendFileSync(join(dir, 'real-self-stages.jsonl'), line + '\n')
+  log(line)
+}
+
 function submitRequirement(cwd: string, env: NodeJS.ProcessEnv, clientKey: string): string {
   const prompt = [
     'You are running a ForgeLoop end-to-end check.',
@@ -709,20 +722,11 @@ function submitRequirement(cwd: string, env: NodeJS.ProcessEnv, clientKey: strin
     maxBuffer: 64 * 1024 * 1024,
     ...(spec.spawnOptions ?? {}),
   })
-  const stdout = result.stdout
-  const stderr = result.stderr
-  if (result.status !== 0) {
-    throw new Error(
-      `真实模型提交需求失败（退出码 ${String(result.status)}）：${(stderr || stdout).slice(-1200)}`,
-    )
-  }
-  if (!stdout.includes('"tool":"forgeloop_submit_requirement"')) {
-    throw new Error(`模型没有调用 forgeloop_submit_requirement；输出：${stdout.slice(-1200)}`)
-  }
-  const reqId = parseRequirementId(stdout)
-  if (!reqId) {
-    throw new Error(`模型输出里没有需求 ID；输出：${stdout.slice(-1200)}`)
-  }
+  const diagnostic = submissionDiagnostic(result)
+  checkpoint('submission', diagnostic)
+  if (diagnostic.kind !== 'receipt') throw new Error('需求提交失败：' + diagnostic.kind)
+  const reqId = parseRequirementId(result.stdout)
+  if (!reqId) throw new Error('需求提交失败：id_missing')
   return reqId
 }
 
@@ -1823,6 +1827,7 @@ async function launchRunHost(
   summary['coordinatorPort'] = port
   const coordinator = startCoordinator(paths, env, port)
   log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
+  checkpoint('tenant')
   await attachCoordinatorTenant(coordinator, paths)
   return { coordinator, port }
 }
@@ -2035,7 +2040,9 @@ async function main(): Promise<void> {
     tarballInfo = prepared.tarballInfo
     const host = await launchRunHost(paths, prepared.env, summary)
     coordinator = host.coordinator
+    checkpoint('submission')
     reqId = submitRealRequirement(prepared.cwd, prepared.env, summary)
+    checkpoint('record_lookup')
     await waitForDatabase(host.coordinator, paths.dbPath, paths.coordinatorLog)
     const submitted = readSnapshot(paths.dbPath, reqId)
     if (!submitted.requirement) {

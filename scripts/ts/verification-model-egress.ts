@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { connect } from 'node:net'
+import { connect, type Socket } from 'node:net'
 import { QWEN_TOKEN_PLAN_CN_HOSTS } from './verification-container.ts'
 
 export function modelHostFor(
@@ -19,6 +19,27 @@ export function egressLine(
   return reason
     ? `[egress] ${verdict} target=${target ?? ''} reason=${reason} auth=${auth}`
     : `[egress] ${verdict} target=${target ?? ''} auth=${auth}`
+}
+
+export function trackConnection(
+  socket: Socket,
+  record: (event: 'connect' | 'timeout' | 'error' | 'close') => void,
+  ms = 30000,
+) {
+  let done = false
+  const timer = setTimeout(() => {
+    finish('timeout')
+    socket.destroy()
+  }, ms)
+  function finish(event: 'connect' | 'timeout' | 'error' | 'close') {
+    if (done) return
+    done = true
+    clearTimeout(timer)
+    record(event)
+  }
+  socket.once('connect', () => finish('connect'))
+  socket.once('error', () => finish('error'))
+  socket.once('close', () => finish('close'))
 }
 
 function start(): void {
@@ -41,22 +62,22 @@ function start(): void {
     const authPresent = request.headers['proxy-authorization'] !== undefined
     if (host === undefined || request.headers['proxy-authorization'] !== authorization) {
       const reason = host === undefined ? 'host' : 'auth'
-      process.stdout.write(`${egressLine('reject', request.url, reason, authPresent)}\n`)
+      process.stdout.write(`${egressLine('reject', host, reason, authPresent)}\n`)
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
     process.stdout.write(`${egressLine('allow', request.url, '', authPresent)}\n`)
     const upstream = connect({ host, port: 443 })
-    const deadline = setTimeout(() => upstream.destroy(), 30_000)
+    trackConnection(upstream, (event) =>
+      process.stdout.write('[egress] upstream=' + event + ' host=' + host + '\n'),
+    )
     upstream.once('close', () => {
-      clearTimeout(deadline)
       client.destroy()
     })
     upstream.on('error', () => client.destroy())
     client.on('error', () => upstream.destroy())
     client.once('close', () => upstream.destroy())
     upstream.once('connect', () => {
-      clearTimeout(deadline)
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head.length > 0) upstream.write(head)
       upstream.pipe(client).pipe(upstream)

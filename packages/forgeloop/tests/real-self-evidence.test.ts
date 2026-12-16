@@ -541,3 +541,38 @@ it('keeps the attempt without assigning evidence from a different requirement or
     })
   }
 })
+
+import { submissionDiagnostic } from '../../../scripts/ts/real-self-evidence.ts'
+
+it.each([
+  [1, 'HTTP 401', 'authentication'],
+  [1, 'HTTP 429', 'rate_limit'],
+  [1, 'HTTP 503', 'upstream'],
+  [1, 'ECONNRESET', 'network'],
+  [1, 'ETIMEDOUT', 'timeout'],
+  [1, 'unknown', 'process'],
+  [0, '', 'tool_unobserved'],
+  [0, '"tool":"forgeloop_submit_requirement"', 'id_missing'],
+  [0, '"tool":"forgeloop_submit_requirement" req-20261215052050-4ac148', 'receipt'],
+] as const)('classifies submission %s %s without copying output', (status, stdout, kind) => {
+  const result = submissionDiagnostic({
+    status,
+    stdout,
+    stderr: 'sk-private /private',
+    signal: null,
+  })
+  expect(result.kind).toBe(kind)
+  expect(JSON.stringify(result)).not.toContain('private')
+})
+
+it('publishes only fixed submission and tenant labels', () => {
+  expect(
+    publicSelfReport({
+      failures: [
+        '执行失败：需求提交失败：authentication',
+        '执行失败：需求提交失败：sk-private',
+        '执行失败：协调宿主没有可消费的租户：注册工作区 /private 失败',
+      ],
+    }).failures,
+  ).toEqual(['需求提交失败：authentication', '未分类失败', '工作区注册失败'])
+})

@@ -28,3 +28,18 @@ describe('verification model egress', () => {
     expect(line).not.toMatch(/Basic|forge:|password/)
   })
 })
+
+import { trackConnection } from '../../../scripts/ts/verification-model-egress.ts'
+import { Socket } from 'node:net'
+it.each(['connect', 'error', 'timeout'] as const)(
+  'records one upstream outcome for %s',
+  async (event) => {
+    const socket = new Socket()
+    const outcomes: string[] = []
+    trackConnection(socket, (outcome) => outcomes.push(outcome), 5)
+    if (event === 'timeout') await new Promise((resolve) => setTimeout(resolve, 20))
+    else socket.emit(event)
+    socket.destroy()
+    expect(outcomes).toEqual([event])
+  },
+)

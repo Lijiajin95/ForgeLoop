@@ -82,7 +82,20 @@ export function safeDiagnostic(reason: string): string {
   return stageFailure(reason)
 }
 
+function submissionFailure(reason: string): string | undefined {
+  const submission =
+    /^执行失败：需求提交失败：(authentication|rate_limit|upstream|network|timeout|process|tool_unobserved|id_missing)$/u.exec(
+      reason,
+    )
+  if (submission) return '需求提交失败：' + submission[1]
+  if (reason.startsWith('执行失败：协调宿主没有可消费的租户：注册工作区')) return '工作区注册失败'
+  if (reason.startsWith('执行失败：协调宿主没有可消费的租户：工作区')) return '租户建库失败'
+
+  return undefined
+}
 function stageFailure(reason: string): string {
+  const early = submissionFailure(reason)
+  if (early !== undefined) return early
   if (reason.includes('等待需求到 verified 超时')) return '等待交付超时'
   if (reason.includes('独立测试 Agent 超时') || reason.includes('测试命令超时'))
     return '独立测试超时'
@@ -355,5 +368,39 @@ export function collectVerificationRounds(summary: Diagnostic, dbPath: string): 
     } catch {
       console.error('无法读取验证轮次，诊断证据缺失')
     }
+  }
+}
+
+function failureHint(text: string) {
+  if (/ETIMEDOUT|timeout|timed out/i.test(text)) return 'timeout'
+  if (/\b(?:401|403)\b|unauthorized|invalid api key/i.test(text)) return 'authentication'
+  if (/\b429\b|rate limit/i.test(text)) return 'rate_limit'
+  if (/\b5\d\d\b/.test(text)) return 'upstream'
+  if (/ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|connection error/i.test(text))
+    return 'network'
+  return undefined
+}
+
+export function submissionDiagnostic(result: {
+  status: number | null
+  stdout: string | null
+  stderr: string | null
+  signal: string | null
+  error?: NodeJS.ErrnoException
+}) {
+  const output = result.stdout ?? ''
+  const toolObserved = output.includes('"tool":"forgeloop_submit_requirement"')
+  const idObserved = /req-\d{14}-[a-z0-9]{6}/i.test(output)
+  const hint = failureHint([result.error?.code, result.stderr, output].join('\n'))
+  let kind = 'receipt'
+  if (result.status !== 0 || result.error) kind = hint ?? 'process'
+  else if (!toolObserved) kind = hint ?? 'tool_unobserved'
+  else if (!idObserved) kind = hint ?? 'id_missing'
+  return {
+    kind,
+    exitCode: result.status,
+    signalled: result.signal !== null,
+    toolObserved,
+    idObserved,
   }
 }
