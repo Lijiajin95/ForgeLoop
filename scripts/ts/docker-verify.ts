@@ -363,6 +363,10 @@ function stageVerificationInputs(request: VerificationInputsRequest): void {
   }
 }
 
+export interface DockerCommand {
+  sync(args: readonly string[], extra?: Record<string, string>, quiet?: boolean): string
+}
+
 interface VerificationEvidenceRequest {
   readonly report: string
   readonly target: VerificationTarget
@@ -371,12 +375,12 @@ interface VerificationEvidenceRequest {
   readonly identity: VerificationIdentity | null
   readonly exitCode: number
   readonly launched: boolean
-  readonly docker: Docker | undefined
+  readonly docker: DockerCommand | undefined
   readonly usesModel: boolean
   readonly proxy: string
 }
 
-function recordVerificationEvidence(request: VerificationEvidenceRequest): void {
+export function recordVerificationEvidence(request: VerificationEvidenceRequest): void {
   const { report, target, run, network, identity, exitCode, launched, docker, usesModel, proxy } =
     request
   mkdirSync(report, { recursive: true })
@@ -384,7 +388,11 @@ function recordVerificationEvidence(request: VerificationEvidenceRequest): void 
     join(report, 'container.json'),
     `${JSON.stringify({ target, run, network, identity, exitCode }, null, 2)}\n`,
   )
-  if (launched && docker) docker.sync(['cp', `${run}:${REPORTS}/.`, report])
+  if (launched && docker) {
+    docker.sync(['cp', `${run}:${REPORTS}/.`, report], {}, true)
+    const containerLog = docker.sync(['logs', run], {}, true)
+    if (containerLog !== '') writeFileSync(join(report, 'container.log'), containerLog)
+  }
   if (usesModel && docker) {
     const proxyLog = docker.sync(['logs', proxy], {}, true)
     if (proxyLog) writeFileSync(join(report, 'model-proxy.log'), proxyLog)

@@ -1,10 +1,45 @@
 import { describe, expect, it } from 'vitest'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   assertLocalDockerHost,
   verificationSettings,
   VERIFICATION_TARGETS,
 } from '../../../scripts/ts/verification-container.ts'
+import { recordVerificationEvidence } from '../../../scripts/ts/docker-verify.ts'
 import { modelHostFor } from '../../../scripts/ts/verification-model-egress.ts'
+
+describe('verification evidence', () => {
+  it('keeps the run container log next to the copied report', () => {
+    const report = mkdtempSync(join(tmpdir(), 'forgeloop-report-'))
+    const calls: string[][] = []
+    const docker = {
+      sync: (args: readonly string[]): string => {
+        calls.push([...args])
+        return args[0] === 'logs' ? 'coordinator exited 1' : ''
+      },
+    }
+    try {
+      recordVerificationEvidence({
+        report,
+        target: 'real-self-e2e',
+        run: 'run-1',
+        network: 'net-1',
+        identity: null,
+        exitCode: 1,
+        launched: true,
+        docker,
+        usesModel: false,
+        proxy: 'proxy-1',
+      })
+      expect(readFileSync(join(report, 'container.log'), 'utf8')).toBe('coordinator exited 1')
+      expect(calls.some((args) => args[0] === 'cp')).toBe(true)
+    } finally {
+      rmSync(report, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('Docker verification inputs', () => {
   it('registers every automated real-host, installer, and model scenario', () => {
