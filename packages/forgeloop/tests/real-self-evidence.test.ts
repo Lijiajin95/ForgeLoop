@@ -232,7 +232,7 @@ it('classifies a confirmed timed-out command without recording a missing exit co
       verdict: 'block',
       failureKind: 'timeout',
       commandCount: 2,
-      exitCodes: [2],
+      exitCodes: [null, 2],
       timedOutCommands: 1,
       reportSha256: REPORT_SHA,
     },
@@ -291,7 +291,7 @@ it('records an observed empty command list as zero and keeps only bounded observ
   })
   expect(sanitizeVerificationRounds([invalidCodes])[0]).toMatchObject({
     commandCount: 4,
-    exitCodes: [0, -17],
+    exitCodes: [0, null, null, -17],
     timedOutCommands: 0,
   })
 })
@@ -509,6 +509,18 @@ it('reads only the requested attempt and matches the recorded version even for i
       )
     }
     expect(readVerificationRounds(db, 'wanted')).toEqual(sanitizeVerificationRounds([row]))
+    for (const mismatch of [
+      { reqId: 'other', candidateVersion: 2 },
+      { reqId: 'wanted', candidateVersion: 9 },
+    ]) {
+      const invalid = verificationAttempt({ report: { planVersion: 1, ...mismatch } })
+      db.prepare(
+        "UPDATE requirement_verification_attempts SET report_json=? WHERE req_id='wanted'",
+      ).run(String(invalid['report_json']))
+      expect(readVerificationRounds(db, 'wanted')).toEqual([
+        { attemptNumber: 1, candidateSha256: CANDIDATE_A, verdict: 'block' },
+      ])
+    }
     expect(readVerificationRounds(db, 'missing')).toEqual([])
   } finally {
     db.close()

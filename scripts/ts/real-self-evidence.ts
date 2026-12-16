@@ -230,13 +230,15 @@ function publicRound(value: unknown): Diagnostic[] {
     timedOutCommands,
   } = value
   if (
-    !bounded(candidateVersion, 1_000_000, 1) ||
     !bounded(attemptNumber, 1_000_000, 1) ||
     !digest(candidateSha256) ||
     (verdict !== 'block' && verdict !== 'pass')
   )
     return []
-  const result: Diagnostic = { candidateVersion, attemptNumber, candidateSha256, verdict }
+  const result: Diagnostic = { attemptNumber, candidateSha256, verdict }
+  if (candidateVersion === undefined) return [result]
+  if (!bounded(candidateVersion, 1_000_000, 1)) return []
+  result['candidateVersion'] = candidateVersion
   if (typeof failureKind === 'string' && failureKinds.has(failureKind))
     result['failureKind'] = failureKind
   if (digest(reportSha256)) result['reportSha256'] = reportSha256
@@ -247,7 +249,7 @@ function publicRound(value: unknown): Diagnostic[] {
     bounded(timedOutCommands, commandCount)
   ) {
     result['commandCount'] = commandCount
-    result['exitCodes'] = exitCodes.filter((code: unknown) => bounded(code, 255, -255))
+    result['exitCodes'] = exitCodes.map((code: unknown) => (bounded(code, 255, -255) ? code : null))
     result['timedOutCommands'] = timedOutCommands
   }
   return [result]
@@ -274,13 +276,15 @@ function matchesAttempt(report: Diagnostic, row: Diagnostic, base: Diagnostic): 
 export function sanitizeVerificationRounds(rows: readonly Diagnostic[]): Diagnostic[] {
   return rows.slice(-MAX_VERIFICATION_DIAGNOSTIC_ROUNDS).flatMap((row) => {
     const base = {
-      candidateVersion: row['candidate_version'],
+      candidateVersion: row['candidate_version'] ?? row['reported_version'],
       candidateSha256: row['candidate_sha256'],
       attemptNumber: row['attempt_number'],
       verdict: row['verdict'],
     }
     const report = parseReport(row['report_json'])
-    if (report && !matchesAttempt(report, row, base)) return publicRound(base)
+    if (report && !matchesAttempt(report, row, base)) {
+      return publicRound({ ...base, candidateVersion: row['candidate_version'] ?? undefined })
+    }
     const diagnostic: Diagnostic = {
       ...base,
       failureKind: row['failure_kind'],
@@ -305,14 +309,15 @@ export function readVerificationRounds(db: DatabaseSync, reqId: string): Diagnos
     .prepare(
       `SELECT a.req_id, a.plan_version, a.candidate_sha256, a.attempt_number, a.verdict,
               a.failure_kind, a.report_sha256, a.report_json,
-              (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(c.candidate_version)
-                         ELSE MAX(CASE WHEN json_valid(a.report_json) THEN
-                           CASE WHEN c.candidate_version = json_extract(a.report_json, '$.candidateVersion')
-                                THEN c.candidate_version END END)
-                      END
+              (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(c.candidate_version) END
                  FROM requirement_code_candidates c
                 WHERE c.req_id = a.req_id AND c.plan_version = a.plan_version
-                  AND c.candidate_sha256 = a.candidate_sha256) AS candidate_version
+                  AND c.candidate_sha256 = a.candidate_sha256) AS candidate_version,
+              (SELECT c.candidate_version FROM requirement_code_candidates c
+                WHERE c.req_id = a.req_id AND c.plan_version = a.plan_version
+                  AND c.candidate_sha256 = a.candidate_sha256
+                  AND c.candidate_version = CASE WHEN json_valid(a.report_json)
+                    THEN json_extract(a.report_json, '$.candidateVersion') END) AS reported_version
          FROM requirement_verification_attempts a
         WHERE a.req_id = ?
         ORDER BY a.verified_at DESC, a.rowid DESC LIMIT ?`,
