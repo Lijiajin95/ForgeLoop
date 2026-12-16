@@ -6,6 +6,7 @@ import {
   proxyAuthority,
   runPreflight,
   sanitizedDetail,
+  tunnelFailure,
 } from '../../../scripts/ts/verification-preflight.ts'
 import { verificationSettings } from '../../../scripts/ts/verification-container.ts'
 
@@ -76,6 +77,14 @@ it('keeps error tokens but drops paths and free text from details', () => {
   expect(sanitizedDetail('/private/path with space')).toBe('error')
   expect(sanitizedDetail('https://user:secret@host')).toBe('error')
   expect(sanitizedDetail(undefined)).toBeUndefined()
+})
+
+it('separates an upstream tunnel failure from an unreachable proxy', () => {
+  expect(tunnelFailure({ status: 502 })).toBe('upstream_unreachable')
+  expect(tunnelFailure({ status: 0, code: 'ETIMEDOUT' })).toBe('upstream_timeout')
+  expect(tunnelFailure({ status: -1, code: 'ECONNREFUSED' })).toBe('proxy_unreachable')
+  expect(tunnelFailure({ status: 407 })).toBe('proxy_auth_failed')
+  expect(tunnelFailure({ status: 403 })).toBe('proxy_target_rejected')
 })
 
 it('fails closed when the preflight has no proxy or model hosts', async () => {

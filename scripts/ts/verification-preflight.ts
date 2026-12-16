@@ -4,7 +4,6 @@
  */
 import { lookup } from 'node:dns/promises'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { request } from 'node:http'
 import { connect } from 'node:net'
 import { join, resolve } from 'node:path'
 import { connect as tlsConnect } from 'node:tls'
@@ -26,6 +25,7 @@ export type PreflightKind =
   | 'proxy_target_rejected'
   | 'proxy_whitelist_open'
   | 'upstream_timeout'
+  | 'upstream_unreachable'
   | 'upstream_closed'
   | 'tls_handshake_failed'
   | 'tls_certificate_failed'
@@ -54,7 +54,7 @@ export interface ProxyAuthority {
 const HOSTNAME =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u
 const CONTAINER_HOST = /^[a-z0-9][a-z0-9._-]{0,252}$/u
-const DETAIL = /^[A-Za-z0-9_.-]{1,80}$/u
+const DETAIL = /^[A-Za-z0-9_,.-]{1,80}$/u
 
 export function proxyAuthority(raw: string | undefined): ProxyAuthority | undefined {
   if (raw === undefined || raw === '') return undefined
@@ -124,30 +124,47 @@ interface TunnelOutcome {
 
 function tunnel(authority: ProxyAuthority, target: string): Promise<TunnelOutcome> {
   return new Promise((done) => {
+    const socket = connect({ host: authority.host, port: authority.port })
     let settled = false
+    let buffer = Buffer.alloc(0)
     const finish = (outcome: TunnelOutcome) => {
       if (settled) return
       settled = true
+      clearTimeout(deadline)
       done(outcome)
     }
-    const call = request({
-      host: authority.host,
-      port: authority.port,
-      method: 'CONNECT',
-      path: target,
-      timeout: CONNECT_TIMEOUT_MS,
-      headers: { host: target, 'proxy-authorization': authority.authorization },
-    })
-    call.on('connect', (response, socket) => finish({ status: response.statusCode ?? 0, socket }))
-    call.on('timeout', () => {
-      call.destroy()
+    const deadline = setTimeout(() => {
+      socket.destroy()
       finish({ status: 0, code: 'ETIMEDOUT' })
+    }, CONNECT_TIMEOUT_MS)
+    const onData = (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk])
+      const headerEnd = buffer.indexOf('\r\n\r\n')
+      if (headerEnd < 0) return
+      socket.removeListener('data', onData)
+      socket.pause()
+      const statusLine = buffer.subarray(0, buffer.indexOf('\r\n')).toString('latin1')
+      const status = Number(/^HTTP\/1\.[01] (\d{3})/u.exec(statusLine)?.[1] ?? 0)
+      if (status !== 200) {
+        socket.destroy()
+        finish({ status })
+        return
+      }
+      finish({ status, socket })
+    }
+    socket.once('connect', () => {
+      socket.write(
+        `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nProxy-Authorization: ${authority.authorization}\r\n\r\n`,
+      )
     })
-    call.on('error', (error) => {
+    socket.on('data', onData)
+    socket.once('error', (error) => {
       const code = errorCode(error)
       finish(code === undefined ? { status: -1 } : { status: -1, code })
     })
-    call.end()
+    socket.once('close', () => {
+      finish({ status: -1, code: 'ECONNRESET' })
+    })
   })
 }
 
@@ -159,10 +176,14 @@ function errorCode(error: unknown): string | undefined {
   return undefined
 }
 
-function tunnelFailure(outcome: TunnelOutcome): PreflightCheck['kind'] {
+export function tunnelFailure(outcome: {
+  readonly status: number
+  readonly code?: string
+}): PreflightCheck['kind'] {
   if (outcome.code === 'ETIMEDOUT') return 'upstream_timeout'
   if (outcome.status === 407) return 'proxy_auth_failed'
   if (outcome.status === 403) return 'proxy_target_rejected'
+  if (outcome.status === 502) return 'upstream_unreachable'
   if (outcome.status === 0 || outcome.status === -1) return 'proxy_unreachable'
   if (outcome.status >= 500) return 'upstream_closed'
   return 'proxy_unreachable'
@@ -177,6 +198,7 @@ function tlsOver(socket: Duplex, host: string): Promise<PreflightCheck['kind']> 
       done(kind)
     }
     const secured = tlsConnect({ socket, servername: host, rejectUnauthorized: true })
+    socket.resume()
     const deadline = setTimeout(() => {
       secured.destroy()
       finish('upstream_timeout')
