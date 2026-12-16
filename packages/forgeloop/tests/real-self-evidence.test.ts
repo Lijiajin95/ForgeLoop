@@ -184,6 +184,35 @@ it('selects verification and dev transcripts ahead of other site files', () => {
   expect(selection.skipped).toEqual([])
 })
 
+it('leaves transient host locks out of the evidence archive', () => {
+  const selection = withSite(
+    (root) => {
+      const project = join(root, 'projects', 'm1-self')
+      mkdirSync(join(project, 'host.lock'), { recursive: true })
+      writeFileSync(join(project, 'host.lock', 'owner.json'), '{}')
+      writeFileSync(join(project, 'dev.jsonl'), '{"turn":1}\n')
+    },
+    (root) => selectEvidenceFiles(root),
+  )
+  expect(selection.files).toEqual([join('projects', 'm1-self', 'dev.jsonl')])
+})
+
+it('skips a selected file that disappears before it is copied', () => {
+  const copied = withSite(
+    (root) => {
+      mkdirSync(join(root, 'projects', 'm1-self'), { recursive: true })
+      writeFileSync(join(root, 'projects', 'm1-self', 'dev.jsonl'), 'x')
+    },
+    (root) =>
+      copyEvidence({
+        root,
+        targetDir: join(root, 'out'),
+        files: ['projects/m1-self/gone.jsonl', 'projects/m1-self/dev.jsonl'],
+      }),
+  )
+  expect(copied).toEqual(['projects/m1-self/dev.jsonl'])
+})
+
 it('skips a site file that exceeds the whole archive budget instead of truncating it', () => {
   const selection = withSite(
     (root) => {

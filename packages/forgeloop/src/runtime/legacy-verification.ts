@@ -90,6 +90,11 @@ export interface LegacyVerificationSession {
   close(): Promise<void>
 }
 
+function agentNoteOf(text: string): string {
+  const line = text.replace(/\s+/gu, ' ').trim()
+  return line.length > 240 ? `${line.slice(0, 240)}…` : line
+}
+
 type LegacyExecutionOutcome =
   | {
       readonly ok: true
@@ -98,6 +103,7 @@ type LegacyExecutionOutcome =
         Awaited<ReturnType<VerificationCheckRegistry['executeControls']>>
       >
       readonly toolActivity: string
+      readonly agentNote: string
     }
   | {
       readonly ok: false
@@ -1072,6 +1078,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     snapshot: VerificationCheckSnapshot,
     plan: VerificationPlan,
     toolActivity = '',
+    agentNote = '',
   ): { state: 'block'; detail: string; blocking: string[] } | null {
     const byLabel = new Map(snapshot.runs.map((run) => [run.label, run]))
     const missing = plan.scenarios
@@ -1081,7 +1088,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     if (missing.length > 0) {
       const refused = snapshot.rejections ? `本轮工具拒绝：${snapshot.rejections.join('、')}；` : ''
       const activity = toolActivity === '' ? '' : `；${toolActivity}`
-      const detail = `${refused}测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}${activity}`
+      const note = agentNote === '' ? '' : `；测试 Agent 结论：${agentNote}`
+      const detail = `${refused}测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}${activity}${note}`
       return { state: 'block', detail, blocking: [detail] }
     }
     if (snapshot.runs.some((run) => run.aborted)) {
@@ -1297,7 +1305,12 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
     const { snapshot, controlOutcome } = executed
     const recorded = snapshot
-    const preJudge = this.preJudgeBlock(recorded, verificationPlan, executed.toolActivity)
+    const preJudge = this.preJudgeBlock(
+      recorded,
+      verificationPlan,
+      executed.toolActivity,
+      executed.agentNote,
+    )
     if (preJudge) {
       return this.recordBlockedAttempt({
         reqId: input.reqId,
@@ -1419,6 +1432,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     let snapshot: VerificationCheckSnapshot | null
     let controlOutcome: Awaited<ReturnType<VerificationCheckRegistry['executeControls']>>
     const activityEvents: Record<string, unknown>[] = []
+    let agentNote = ''
     const executionStarted = Date.now()
     try {
       const run = await session.session.send({
@@ -1439,6 +1453,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         signal: request.signal,
         onActivity: (events) => activityEvents.push(...events),
       })
+      agentNote = agentNoteOf(run.text)
       if (run.status !== 'completed') {
         const detail = `测试执行未取得结论：${run.reason}`
         return {
@@ -1509,6 +1524,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       ok: true,
       snapshot,
       controlOutcome,
+      agentNote,
       toolActivity: describeVerificationToolActivity(
         summarizeVerificationToolCalls(activityEvents, VERIFICATION_CHECK_TOOL),
         snapshot.runs.map((run) => run.label),

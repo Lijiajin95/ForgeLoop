@@ -566,6 +566,21 @@ describe('legacy verification commands and controls', () => {
     expect(recorded).toHaveLength(1)
   })
 
+  it('records the test agent conclusion when the plan commands stay unexecuted', async () => {
+    snapshot = { runs: [], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
+    responses = [
+      {
+        status: 'completed',
+        text: '{"executed":[],"summary":"工具报错：当前会话没有绑定 DSH 工作区"}',
+      },
+      { status: 'completed', text: '' },
+    ]
+    const outcome = await verify()
+    expect(outcome.state).toBe('block')
+    expect(outcome.detail).toContain('测试 Agent 结论')
+    expect(outcome.detail).toContain('当前会话没有绑定 DSH 工作区')
+  })
+
   it('treats scenarios without checks as empty when part of the plan already has commands', async () => {
     responses = [{ status: 'completed', text: '' }]
     const outcome = await verify(designMixed)

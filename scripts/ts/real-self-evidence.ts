@@ -177,7 +177,8 @@ export function selectEvidenceFiles(
 ): EvidenceArchiveSelection {
   const found: string[] = []
   listEvidenceFiles(root, root, found)
-  const ranked = found
+  const stable = found.filter((file) => !/(^|\/)host\.lock(\/|$)/u.test(file))
+  const ranked = stable
     .map((file) => {
       const rank = EVIDENCE_PRIORITY.findIndex((pattern) => pattern.test(file))
       return { file, rank: rank < 0 ? EVIDENCE_PRIORITY.length : rank }
@@ -201,6 +202,16 @@ export function selectEvidenceFiles(
   return { files, skipped, bytes }
 }
 
+function isMissingFileError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    error.code === 'ENOENT'
+  )
+}
+
 export function copyEvidence(input: {
   readonly root: string
   readonly targetDir: string
@@ -210,7 +221,12 @@ export function copyEvidence(input: {
   for (const file of input.files) {
     const target = join(input.targetDir, file)
     mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(join(input.root, file), target)
+    try {
+      copyFileSync(join(input.root, file), target)
+    } catch (error) {
+      if (isMissingFileError(error)) continue
+      throw error
+    }
     copied.push(file)
   }
   return copied
