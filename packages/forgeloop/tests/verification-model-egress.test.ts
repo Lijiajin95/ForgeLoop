@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  egressCrashLine,
   egressFailureLine,
   egressLine,
   modelHostFor,
@@ -35,6 +36,10 @@ describe('verification model egress', () => {
     expect(egressFailureLine('opencode.ai', 'connect_timeout')).toBe(
       '[egress] fail target=opencode.ai code=connect_timeout',
     )
+  })
+
+  it('records a socket crash without the credential or host details', () => {
+    expect(egressCrashLine('ECONNRESET')).toBe('[egress] crash code=ECONNRESET')
   })
 
   it('parses pinned upstream addresses handed over by the host', () => {

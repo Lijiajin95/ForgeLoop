@@ -30,6 +30,19 @@ export function egressFailureLine(target: string, code: string): string {
   return `[egress] fail target=${target} code=${code}`
 }
 
+export function egressCrashLine(code: string): string {
+  return `[egress] crash code=${code}`
+}
+
+function errorCodeOf(error: unknown): string {
+  return typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string'
+    ? error.code
+    : 'unknown'
+}
+
 export function egressLine(
   verdict: 'allow' | 'reject',
   target: string | undefined,
@@ -111,7 +124,15 @@ function start(): void {
   const server = createServer((_request, response) => {
     response.writeHead(403).end()
   })
+  server.on('clientError', (error, socket) => {
+    process.stdout.write(`${egressCrashLine(errorCodeOf(error))}\n`)
+    socket.destroy()
+  })
+  process.on('uncaughtException', (error) => {
+    process.stdout.write(`${egressCrashLine(errorCodeOf(error))}\n`)
+  })
   server.on('connect', (request, client, head) => {
+    client.on('error', () => {})
     const host = modelHostFor(request.url, hosts)
     const authPresent = request.headers['proxy-authorization'] !== undefined
     if (host === undefined || request.headers['proxy-authorization'] !== authorization) {
@@ -141,8 +162,7 @@ function start(): void {
       client.destroy()
     })
     upstream.on('error', (error: Error) => {
-      const code = 'code' in error && typeof error.code === 'string' ? error.code : 'unknown'
-      process.stdout.write(`${egressFailureLine(host, code)}\n`)
+      process.stdout.write(`${egressFailureLine(host, errorCodeOf(error))}\n`)
       client.destroy()
     })
     client.on('error', () => upstream.destroy())
