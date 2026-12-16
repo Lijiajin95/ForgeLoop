@@ -11,7 +11,7 @@ import type { Duplex } from 'node:stream'
 import { parsePinnedUpstreams } from './verification-model-egress.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
-const CONNECT_TIMEOUT_MS = 10_000
+const CONNECT_TIMEOUT_MS = 35_000
 const TLS_TIMEOUT_MS = 10_000
 const DIRECT_TIMEOUT_MS = 3_000
 
