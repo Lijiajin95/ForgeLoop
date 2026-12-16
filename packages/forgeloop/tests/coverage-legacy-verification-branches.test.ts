@@ -530,7 +530,7 @@ describe('legacy verification commands and controls', () => {
     const outcome = await verify()
     expect(outcome).toMatchObject({
       state: 'block',
-      blocking: ['测试命令补充执行未完成：retry stopped'],
+      blocking: ['测试命令补充执行未完成：retry stopped；本轮没有调用任何工具'],
       failureKind: 'test_error',
     })
     expect(recorded).toHaveLength(1)

@@ -22,6 +22,10 @@ import {
   decideVerificationOutcome,
 } from '../domain/verification-outcome.js'
 import {
+  describeVerificationToolActivity,
+  summarizeVerificationToolCalls,
+} from '../domain/verification-tool-activity.js'
+import {
   parseBusinessReview,
   validateBusinessReview,
   type BusinessReview,
@@ -93,6 +97,7 @@ type LegacyExecutionOutcome =
       readonly controlOutcome: NonNullable<
         Awaited<ReturnType<VerificationCheckRegistry['executeControls']>>
       >
+      readonly toolActivity: string
     }
   | {
       readonly ok: false
@@ -1022,10 +1027,16 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     token: string
     session: VerificationSession
     signal?: AbortSignal
+    events: readonly Record<string, unknown>[]
   }): Promise<{ ok: true } | { ok: false; detail: string }> {
     const planned = input.plan.scenarios.flatMap((scenario) => scenario.checks ?? [])
     const before = this.deps.checks.snapshot(input.reqId, input.token)
     const executed = new Set((before?.runs ?? []).map((item) => item.label))
+    const activity = describeVerificationToolActivity(
+      summarizeVerificationToolCalls(input.events, VERIFICATION_CHECK_TOOL),
+      [...executed],
+      VERIFICATION_CHECK_TOOL,
+    )
     const missing = planned
       .filter((check) => !executed.has(check.label))
       .map((check) => check.label)
@@ -1043,6 +1054,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
           }),
         ),
         ...(before?.rejections ? [`本轮工具拒绝：${before.rejections.join('、')}`] : []),
+        `本轮工具活动：${activity}`,
         '',
         '请逐条调用测试工具执行它们（不要新写命令、不要只描述结果），执行完再给出结论。',
       ].join('\n'),
@@ -1051,7 +1063,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       ...(input.signal ? { signal: input.signal } : {}),
     })
     if (retry.status !== 'completed') {
-      return { ok: false, detail: `测试命令补充执行未完成：${retry.reason}` }
+      return { ok: false, detail: `测试命令补充执行未完成：${retry.reason}；${activity}` }
     }
     return { ok: true }
   }
@@ -1404,6 +1416,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     })
     let snapshot: VerificationCheckSnapshot | null
     let controlOutcome: Awaited<ReturnType<VerificationCheckRegistry['executeControls']>>
+    const activityEvents: Record<string, unknown>[] = []
     const executionStarted = Date.now()
     try {
       const run = await session.session.send({
@@ -1422,6 +1435,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
         transcriptPath: join(dir, 'verification-execution.jsonl'),
         signal: request.signal,
+        onActivity: (events) => activityEvents.push(...events),
       })
       if (run.status !== 'completed') {
         const detail = `测试执行未取得结论：${run.reason}`
@@ -1441,6 +1455,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         token: handle.token,
         session: session.session,
         signal: request.signal,
+        events: activityEvents,
       })
       if (!executedRetry.ok) {
         return {
@@ -1488,6 +1503,15 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         runs: snapshot.runs,
       }
     }
-    return { ok: true, snapshot, controlOutcome }
+    return {
+      ok: true,
+      snapshot,
+      controlOutcome,
+      toolActivity: describeVerificationToolActivity(
+        summarizeVerificationToolCalls(activityEvents, VERIFICATION_CHECK_TOOL),
+        snapshot.runs.map((run) => run.label),
+        VERIFICATION_CHECK_TOOL,
+      ),
+    }
   }
 }
