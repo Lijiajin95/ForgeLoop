@@ -12,7 +12,8 @@ import { basename, join } from 'node:path'
 import { candidatesDir } from '../config.js'
 import type { ForgeLoopConfig } from '../config.js'
 import { sha256OfBytes, sha256OfText } from '../domain/delivery.js'
-import { linkSharedModules, verificationBlocking } from './service-helpers.js'
+import { verificationBlocking } from './service-helpers.js'
+import { linkDependencyLayout } from './workspace-modules.js'
 import type { Requirement } from '../domain/requirement.js'
 import { candidateAcceptanceBinding } from './acceptance-binding.js'
 import { runCommand } from './workspace.js'
@@ -269,12 +270,9 @@ export class CandidatePipeline {
     rmSync(dir, { recursive: true, force: true })
     cpSync(source, dir, { recursive: true })
     writeFileSync(join(dir, basename(candidate.diffPath)), diffText, 'utf8')
-    const sharedModules = join(this.deps.config.projectPath, 'node_modules')
-    if (existsSync(sharedModules)) {
-      rmSync(join(dir, 'node_modules'), { recursive: true, force: true })
-      const linkError = linkSharedModules(sharedModules, join(dir, 'node_modules'))
-      if (linkError) return { ok: false, result: fail('candidate_env_unavailable', linkError) }
-    }
+    rmSync(join(dir, 'node_modules'), { recursive: true, force: true })
+    const linkError = linkDependencyLayout(this.deps.config.projectPath, dir)
+    if (linkError) return { ok: false, result: fail('candidate_env_unavailable', linkError) }
     const versionError = this.patchCandidateVersion(dir, input.version)
     if (versionError) return { ok: false, result: versionError }
     const versioned = this.candidateVersionOf(dir, input.version)

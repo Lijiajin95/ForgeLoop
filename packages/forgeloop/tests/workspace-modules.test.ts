@@ -1,0 +1,59 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { linkDependencyLayout } from '../src/runtime/workspace-modules.js'
+import { prepareSnapshotWorkspace } from '../src/runtime/workspace.js'
+
+const dirs: string[] = []
+
+function temp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+
+function project(): string {
+  const dir = temp('forgeloop-modules-')
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir })
+  mkdirSync(join(dir, 'packages/app/src'), { recursive: true })
+  mkdirSync(join(dir, 'node_modules/root-dep'), { recursive: true })
+  mkdirSync(join(dir, 'packages/app/node_modules/app-dep'), { recursive: true })
+  writeFileSync(join(dir, 'packages/app/src/index.ts'), 'export const value = 1\n')
+  writeFileSync(join(dir, '.gitignore'), 'node_modules\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'base'], { cwd: dir })
+  return dir
+}
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+describe('dependency layout mirroring', () => {
+  it('links the root and every package-level node_modules', () => {
+    const source = project()
+    const target = temp('forgeloop-modules-target-')
+    expect(linkDependencyLayout(source, target)).toBe('')
+    expect(existsSync(join(target, 'node_modules'))).toBe(true)
+    expect(existsSync(join(target, 'packages/app/node_modules/app-dep'))).toBe(true)
+    expect(linkDependencyLayout(source, target)).toBe('')
+  })
+
+  it('prepares the verification snapshot with package-level dependencies', async () => {
+    const source = project()
+    const baseline = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' })
+    const workspace = temp('forgeloop-modules-snapshot-')
+    const result = await prepareSnapshotWorkspace({
+      projectPath: source,
+      workspacePath: workspace,
+      baselineCommit: baseline.trim(),
+    })
+    expect(result.fileCount).toBeGreaterThan(0)
+    expect(existsSync(join(workspace, 'packages/app/node_modules/app-dep'))).toBe(true)
+    expect(existsSync(join(workspace, 'node_modules/root-dep'))).toBe(true)
+  })
+})

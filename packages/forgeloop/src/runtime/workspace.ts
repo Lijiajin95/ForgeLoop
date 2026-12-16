@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { sha256OfText } from '../domain/delivery.js'
 import { prepareCommand } from './command-launch.js'
 import { RuleViolationError } from '../domain/errors.js'
+import { linkDependencyLayout } from './workspace-modules.js'
 
 export interface CommandResult {
   readonly code: number
@@ -165,6 +166,9 @@ export async function prepareSnapshotWorkspace(input: {
   await requireGit(input.workspacePath, ['config', 'user.name', 'ForgeLoop Snapshot'])
   // 副本本身也写入 longpaths，后续由 Agent 或测试发起的 git 命令同样受益。
   await requireGit(input.workspacePath, ['config', 'core.longpaths', 'true'])
+  // 验证命令要在快照里跑 tsc/vitest，pnpm 的直接依赖装在 packages/<name>/node_modules，
+  // 只链根目录会让类型检查找不到这些包。
+  linkDependencyLayout(input.projectPath, input.workspacePath)
   await requireGit(input.workspacePath, ['add', '-A'])
   await requireGit(input.workspacePath, ['commit', '-qm', 'forgeloop baseline snapshot'])
   return {
