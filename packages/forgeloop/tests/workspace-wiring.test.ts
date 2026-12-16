@@ -209,6 +209,36 @@ describe('plugin wiring with DSH workspaces', () => {
     expect(hosted.tools.length).toBeGreaterThan(0)
   })
 
+  it('resolves the tenant from the requirement when the session cwd is unbound', async () => {
+    const hosted = host({
+      workspaces: [workspace('a')],
+      sessions: { 'session-a': workspace('a').path },
+    })
+    apply(hosted.ctx, rawConfig())
+    const bound = { agent: { session: { header: { cwd: workspace('a').path } } } }
+    const submit = requireValue(
+      hosted.tools.find((tool) => tool.name === 'forgeloop_submit_requirement'),
+    )
+    const submitted = await submit.execute({ text: '需求：展示停滞原因与最后进展' }, bound)
+    const status = requireValue(hosted.tools.find((tool) => tool.name === 'forgeloop_status'))
+    const listed = `${JSON.stringify(await status.execute({}, bound))}${JSON.stringify(submitted)}`
+    const reqId = /req-[0-9]{8,}-[a-z0-9]+/u.exec(listed)?.[0]
+    expect(reqId).toBeDefined()
+
+    const check = requireValue(
+      hosted.tools.find((tool) => tool.name === 'forgeloop_run_verification_check'),
+    )
+    const unbound = { agent: { session: { header: { cwd: join(dir, 'not-a-workspace') } } } }
+    const resolved = toolStatus(await check.execute({ req_id: reqId, label: 'smoke' }, unbound))
+    expect(resolved.text).toContain('没有正在进行的验证')
+    expect(resolved.text).not.toContain('没有绑定 DSH 工作区')
+
+    const missing = toolStatus(
+      await check.execute({ req_id: 'req-19990101-nope', label: 'smoke' }, unbound),
+    )
+    expect(missing.text).toContain('没有绑定 DSH 工作区')
+  })
+
   it('rejects tool calls and board requests that are not bound to a workspace', async () => {
     const hosted = host({
       workspaces: [workspace('a')],

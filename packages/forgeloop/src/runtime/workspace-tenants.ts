@@ -103,6 +103,13 @@ export class WorkspaceTenants {
     return workspace ? this.ensure(workspace) : undefined
   }
 
+  forRequirement(reqId: string): Tenant | undefined {
+    for (const tenant of this.tenants.values()) {
+      if (tenant.runtime.repo.getRequirement(reqId) !== null) return tenant
+    }
+    return undefined
+  }
+
   async forSession(sessionId: string): Promise<Tenant | undefined> {
     const cwd = await this.options.sessionCwd(sessionId)
     if (cwd === undefined || cwd === '') {

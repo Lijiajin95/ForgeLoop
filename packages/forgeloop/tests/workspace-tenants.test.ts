@@ -92,6 +92,10 @@ function setup(options: BuildOptions = {}) {
           close: () => {
             closed.push(config.project)
           },
+          repo: {
+            getRequirement: (reqId: string) =>
+              reqId === `req-${config.project}` ? { reqId } : null,
+          },
         }),
         coordinator: coordinatorStub({
           start: () => {
@@ -122,6 +126,16 @@ function setup(options: BuildOptions = {}) {
     legacyProjectPath,
   }
 }
+
+it('finds the tenant that owns a requirement', async () => {
+  const built = setup({ workspaceIds: ['a', 'b'] })
+  const tenant = await built.tenants.forCwd(join(built.dir, 'a'))
+  expect(tenant).toBeDefined()
+  if (!tenant) throw new Error('工作区 a 应解析出租户')
+  const owner = built.tenants.forRequirement(`req-${tenant.config.project}`)
+  expect(owner?.workspace.id).toBe('a')
+  expect(built.tenants.forRequirement('req-missing')).toBeUndefined()
+})
 
 function legacyWorkspace(path: string): WorkspaceIdentity {
   return { id: 'legacy-id', path, title: 'legacy' }

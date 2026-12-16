@@ -44,7 +44,7 @@ export interface ToolScope {
 export type ToolScopeResolution =
   { readonly ok: true; readonly scope: ToolScope } | { readonly ok: false; readonly text: string }
 
-export type ToolScopeResolver = (exec: AnyRecord) => Promise<ToolScopeResolution>
+export type ToolScopeResolver = (exec: AnyRecord, args?: AnyRecord) => Promise<ToolScopeResolution>
 
 interface ToolSpec {
   name: string
@@ -85,7 +85,7 @@ function defineTool(input: ToolSpec, resolve: ToolScopeResolver): ToolDefinition
     // 工具永远不因模型自述而改变授权；只读与受理都不消耗授权额度。
     // 作用域只认调用者会话本身：未绑定 DSH 工作区的调用一律拒绝，不回退到默认项目。
     async execute(rawArgs, exec) {
-      const resolution = await resolve(exec)
+      const resolution = await resolve(exec, asRecord(rawArgs) ?? {})
       if (!resolution.ok) return { ok: false, text: resolution.text }
       const args = asRecord(rawArgs) ?? {}
       const result = await input.run(args, resolution.scope)

@@ -17,6 +17,7 @@ import { installStagePublisher } from './session/stage-progress.js'
 import {
   WorkspaceTenants,
   type LegacyProject,
+  type Tenant,
   type WorkspaceIdentity,
 } from './runtime/workspace-tenants.js'
 import { setBuildSourcePath, writeRuntimeIdentity } from './runtime/identity.js'
@@ -300,6 +301,16 @@ function toolScopeFor(
   }
 }
 
+function tenantOfRequirement(
+  tenants: WorkspaceTenants,
+  args: AnyRecord | undefined,
+): Tenant | undefined {
+  const raw = args?.['req_id']
+  const reqId = typeof raw === 'string' ? raw.trim() : ''
+  if (reqId === '') return undefined
+  return tenants.forRequirement(reqId)
+}
+
 export function apply(
   ctx: AnyRecord,
   rawConfig: RawConfig = {},
@@ -380,7 +391,7 @@ export function apply(
     logger.error(`[forgeloop] 宿主模式判定失败：${errorMessage(error)}`)
   })
 
-  const definitions = buildScopedTools(async (exec) => {
+  const definitions = buildScopedTools(async (exec, args) => {
     const mode = await modePromise
     if (mode.kind === 'single') {
       return { ok: true, scope: toolScopeFor(exec, { runtime: mode.runtime, config }) }
@@ -394,7 +405,8 @@ export function apply(
         text: '当前工具调用没有会话目录：ForgeLoop 只在已绑定 DSH 工作区的会话中工作',
       }
     }
-    const tenant = await mode.tenants.forCwd(cwd)
+    const bound = await mode.tenants.forCwd(cwd)
+    const tenant = bound ?? tenantOfRequirement(mode.tenants, args)
     if (!tenant) {
       return { ok: false, text: '当前会话没有绑定 DSH 工作区；ForgeLoop 不跨工作区读写' }
     }
