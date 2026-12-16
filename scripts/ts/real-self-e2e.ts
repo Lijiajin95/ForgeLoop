@@ -43,6 +43,7 @@ import {
   checkSelfRequirement,
   copyEvidence,
   publicSelfReport,
+  collectVerificationRounds,
   safeDiagnostic,
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
@@ -2022,6 +2023,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
       `${JSON.stringify(summary['evidenceArchive'], null, 2)}\n`,
     )
   }
+  collectVerificationRounds(summary, paths.dbPath)
   const report = publicSelfReport(summary)
   writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(report, null, 2)}\n`)
   if (keep) {
