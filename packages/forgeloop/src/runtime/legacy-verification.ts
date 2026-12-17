@@ -59,6 +59,7 @@ import {
   workspaceChanges,
 } from './service-helpers.js'
 import { requireGit, runCommand } from './workspace.js'
+import { linkDependencyLayout } from './workspace-modules.js'
 
 export interface LegacyVerificationDeps {
   config: ForgeLoopConfig
@@ -952,6 +953,18 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     return Promise.resolve({ ok: true, verification, failureKind: '', repairRecommended: false })
   }
 
+  private ensureWorkspaceDependencies(
+    attemptId: string,
+    dir: string,
+    workspace: string,
+  ): null | { state: 'block'; detail: string; blocking: string[]; verification: null } {
+    const error = linkDependencyLayout(this.deps.config.projectPath, workspace)
+    if (error === '') return null
+    const detail = `测试工作区依赖准备失败：${error}`
+    this.failPreparation({ attemptId, dir, detail, label: '测试工作区依赖准备失败' })
+    return { state: 'block', detail, blocking: ['测试工作区依赖准备失败'], verification: null }
+  }
+
   private async prepareLegacyVerificationWorkspace(input: {
     reqId: string
     plan: TaskPlan
@@ -1048,6 +1061,8 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
     await runCommand('git', ['add', '-A'], workspace)
     await runCommand('git', ['commit', '-qm', 'forgeloop: verification candidate'], workspace)
+    const linkFailure = this.ensureWorkspaceDependencies(attemptId, dir, workspace)
+    if (linkFailure !== null) return { ok: false, result: linkFailure }
     if (this.deps.config.worktreePrepareCommand.length > 0) {
       const prepare = await runCommand(
         this.deps.config.worktreePrepareCommand[0] ?? '',
