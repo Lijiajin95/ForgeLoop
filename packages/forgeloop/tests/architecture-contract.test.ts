@@ -39,11 +39,14 @@ beforeEach(() => {
     'packages/forgeloop/icon.svg',
     'packages/forgeloop/locale',
     'scripts/ts/contracts.ts',
+    'scripts/ts/verification-image.ts',
     'scripts/ts/support',
     'contracts/architecture.json',
     'package.json',
     'pnpm-workspace.yaml',
     'scripts/docker/verification/Dockerfile',
+    'scripts/docker/verification/Dockerfile.base',
+    'scripts/docker/verification/base-pin.json',
     '.github/workflows/quality.yml',
     '.github/workflows/local-full.yml',
     '.github/workflows/local-win.yml',
@@ -569,12 +572,12 @@ describe('architecture boundaries', () => {
     })
 
     it('rejects a Docker base layer on another major version', () => {
-      const path = join(fixture, 'scripts/docker/verification/Dockerfile')
+      const path = join(fixture, 'scripts/docker/verification/Dockerfile.base')
       const text = readFileSync(path, 'utf8')
       writeFileSync(path, text.replace('node:26.', 'node:24.'))
       const result = check()
       expect(result.status, result.stderr).toBe(1)
-      expect(result.stderr).toContain('Dockerfile 基础层')
+      expect(result.stderr).toContain('base Dockerfile 基础层')
     })
 
     it('rejects two engines declarations that disagree', () => {
