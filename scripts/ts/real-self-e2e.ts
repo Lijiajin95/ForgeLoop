@@ -1993,7 +1993,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
   summary['failures'] = failures
   const reports = join(ROOT, 'reports')
   mkdirSync(reports, { recursive: true })
-  if (failures.length > 0 && (KEEP || ARCHIVE_EVIDENCE)) {
+  if (failures.length > 0 || KEEP || ARCHIVE_EVIDENCE) {
     const archiveDir = join(reports, 'real-self-evidence')
     const selection = selectEvidenceFiles(paths.recordsRoot)
     copyEvidence({
