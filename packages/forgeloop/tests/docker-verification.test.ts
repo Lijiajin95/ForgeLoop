@@ -10,10 +10,9 @@ import {
   VERIFICATION_TARGETS,
 } from '../../../scripts/ts/verification-container.ts'
 import {
-  MODEL_PROXY_ADDRESS,
-  MODEL_PROXY_SUBNET,
   modelNetworkCreateArgs,
   modelProxyConnectArgs,
+  proxyAddress,
   recordVerificationEvidence,
   verificationRunName,
 } from '../../../scripts/ts/docker-verify.ts'
@@ -28,21 +27,29 @@ it('names each run with an explicit prefix so operators can tell runs apart', ()
   }
 })
 
-it('pins the model proxy to a static address on the isolated network', () => {
+it('gives every run its own isolated network instead of a shared fixed subnet', () => {
   const created = modelNetworkCreateArgs('net-1')
   expect(created.slice(0, 2)).toEqual(['network', 'create'])
   expect(created).toContain('--internal')
-  expect(created).toContain('--subnet')
-  expect(created).toContain(MODEL_PROXY_SUBNET)
+  expect(created).not.toContain('--subnet')
   expect(created.at(-1)).toBe('net-1')
   expect(modelProxyConnectArgs('net-1', 'proxy-1')).toEqual([
     'network',
     'connect',
-    '--ip',
-    MODEL_PROXY_ADDRESS,
     'net-1',
     'proxy-1',
   ])
+})
+
+it.each([
+  ['172.18.0.5\n', '172.18.0.5'],
+  ['', undefined],
+  ['0.0.0.0', undefined],
+  ['172.18.0', undefined],
+  ['172.18.0.999', undefined],
+  ['fe80::1', undefined],
+] as const)('accepts only a container IPv4 address from inspect (%s)', (output, address) => {
+  expect(proxyAddress(output)).toBe(address)
 })
 
 describe('verification evidence', () => {

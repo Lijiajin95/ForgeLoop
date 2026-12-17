@@ -40,24 +40,12 @@ const ROOT = resolve(import.meta.dirname, '../..')
 const DOCKERFILE = 'scripts/docker/verification/Dockerfile'
 const REPORTS = '/opt/forgeloop/reports'
 const GATEWAY_MODE = 'com.docker.network.bridge.gateway_mode_ipv4'
-export const MODEL_PROXY_SUBNET = '172.31.240.0/24'
-export const MODEL_PROXY_ADDRESS = '172.31.240.2'
-
 export function modelNetworkCreateArgs(name: string): string[] {
-  return [
-    'network',
-    'create',
-    '--internal',
-    '--subnet',
-    MODEL_PROXY_SUBNET,
-    '--opt',
-    `${GATEWAY_MODE}=isolated`,
-    name,
-  ]
+  return ['network', 'create', '--internal', '--opt', `${GATEWAY_MODE}=isolated`, name]
 }
 
 export function modelProxyConnectArgs(name: string, proxy: string): string[] {
-  return ['network', 'connect', '--ip', MODEL_PROXY_ADDRESS, name, proxy]
+  return ['network', 'connect', name, proxy]
 }
 
 function git(args: readonly string[]): string {
@@ -196,7 +184,44 @@ async function pinnedUpstreams(hosts: readonly string[]): Promise<string> {
   return entries.join(',')
 }
 
-async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
+interface ModelSetupRequest {
+  readonly docker: Docker
+  readonly name: string
+  readonly proxy: string
+  readonly image: string
+  readonly hosts: readonly string[]
+  readonly env: Record<string, string>
+}
+
+async function setupModelNetwork(request: ModelSetupRequest): Promise<string> {
+  const { docker, name, proxy, image, hosts, env } = request
+  const password = randomUUID()
+  const model = await modelNetwork({ docker, name, proxy, image, hosts, password })
+  env['HTTPS_PROXY'] = `http://forge:${password}@${proxy}:8123`
+  env['HTTP_PROXY'] = env['HTTPS_PROXY']
+  env['NO_PROXY'] = 'localhost,127.0.0.1,::1'
+  env['NODE_USE_ENV_PROXY'] = '1'
+  env['FORGELOOP_MODEL_HOSTS'] = hosts.join(',')
+  env['FORGELOOP_MODEL_PINNED_UPSTREAM'] = model.upstreams
+  return model.address
+}
+
+export function proxyAddress(output: string): string | undefined {
+  const address = output.trim()
+  const octets = address.split('.')
+  if (octets.length !== 4) return undefined
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/u.test(address)) return undefined
+  if (octets.some((octet) => Number(octet) > 255)) return undefined
+  if (address === '0.0.0.0') return undefined
+  return address
+}
+
+interface ModelNetwork {
+  readonly address: string
+  readonly upstreams: string
+}
+
+async function modelNetwork(request: ModelNetworkRequest): Promise<ModelNetwork> {
   const { docker, name, proxy, image, hosts, password } = request
   const upstreams = await pinnedUpstreams(hosts)
   docker.sync(modelNetworkCreateArgs(name))
@@ -243,9 +268,18 @@ async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
   )
   docker.sync(['start', proxy])
   docker.sync(modelProxyConnectArgs(name, proxy))
+  const address = proxyAddress(
+    docker.sync([
+      'inspect',
+      '--format',
+      `{{with (index .NetworkSettings.Networks "${name}")}}{{.IPAddress}}{{end}}`,
+      proxy,
+    ]),
+  )
+  if (address === undefined) throw new Error('模型代理没有获得内部网络地址')
   const probe = modelProxyProbe(proxy)
   for (let retry = 0; retry < 20; retry += 1) {
-    if (docker.sync(probe, {}, true) === 'ready') return
+    if (docker.sync(probe, {}, true) === 'ready') return { address, upstreams }
     await delay(250)
   }
   throw new Error('测试模型代理未就绪')
@@ -482,21 +516,16 @@ async function verify(target: VerificationTarget): Promise<number> {
     const env = { ...settings.env }
     const mountTargets: string[] = []
     stageVerificationInputs({ settings, pending, mountTargets, env, identity: built })
-    if (usesModel) {
-      const password = randomUUID()
-      await modelNetwork({
-        docker,
-        name: network,
-        proxy,
-        image: built.image,
-        hosts: settings.modelHosts,
-        password,
-      })
-      env['HTTPS_PROXY'] = `http://forge:${password}@${proxy}:8123`
-      env['HTTP_PROXY'] = env['HTTPS_PROXY']
-      env['NO_PROXY'] = 'localhost,127.0.0.1,::1'
-      env['NODE_USE_ENV_PROXY'] = '1'
-    }
+    const proxyAddressForRun = usesModel
+      ? await setupModelNetwork({
+          docker,
+          name: network,
+          proxy,
+          image: built.image,
+          hosts: settings.modelHosts,
+          env,
+        })
+      : ''
 
     docker.sync(
       [
@@ -505,8 +534,7 @@ async function verify(target: VerificationTarget): Promise<number> {
         run,
         '--network',
         network,
-        '--add-host',
-        `${proxy}:${MODEL_PROXY_ADDRESS}`,
+        ...(proxyAddressForRun === '' ? [] : ['--add-host', `${proxy}:${proxyAddressForRun}`]),
         '--init',
         '--cap-drop',
         'ALL',
