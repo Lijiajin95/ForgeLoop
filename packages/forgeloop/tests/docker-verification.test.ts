@@ -10,6 +10,7 @@ import {
   VERIFICATION_TARGETS,
 } from '../../../scripts/ts/verification-container.ts'
 import {
+  explicitDockerSocket,
   modelNetworkCreateArgs,
   modelProxyConnectArgs,
   proxyAddress,
@@ -17,6 +18,17 @@ import {
   verificationRunName,
 } from '../../../scripts/ts/docker-verify.ts'
 import { modelHostFor } from '../../../scripts/ts/verification-model-egress.ts'
+
+it('accepts an explicit local Docker socket instead of a Colima profile', () => {
+  expect(explicitDockerSocket(undefined)).toBeUndefined()
+  expect(explicitDockerSocket('  ')).toBeUndefined()
+  expect(explicitDockerSocket('unix:///tmp/fl-colima/lead/docker.sock')).toBe(
+    'unix:///tmp/fl-colima/lead/docker.sock',
+  )
+  for (const invalid of ['tcp://127.0.0.1:2375', 'unix:///tmp/x y.sock', 'docker.sock']) {
+    expect(() => explicitDockerSocket(invalid), invalid).toThrow('FORGELOOP_VERIFY_DOCKER_SOCKET')
+  }
+})
 
 it('names each run with an explicit prefix so operators can tell runs apart', () => {
   expect(verificationRunName(undefined)).toBe('forgeloop-verify')

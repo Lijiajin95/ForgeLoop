@@ -59,7 +59,18 @@ function dockerFile(): string {
   return process.platform === 'darwin' && existsSync(brewDocker) ? brewDocker : 'docker'
 }
 
+export function explicitDockerSocket(raw: string | undefined): string | undefined {
+  const value = raw?.trim() ?? ''
+  if (value === '') return undefined
+  if (!/^unix:\/\/\/[^\s]+$/u.test(value)) {
+    throw new Error('FORGELOOP_VERIFY_DOCKER_SOCKET 必须是本地 unix socket')
+  }
+  return value
+}
+
 function dockerHost(file: string): string {
+  const explicit = explicitDockerSocket(process.env['FORGELOOP_VERIFY_DOCKER_SOCKET'])
+  if (explicit !== undefined) return explicit
   if (process.platform === 'darwin') {
     const configured = process.env['FORGELOOP_VERIFY_COLIMA_PROFILE']?.trim()
     const profile = configured === undefined || configured === '' ? 'forgeloop-verify' : configured
