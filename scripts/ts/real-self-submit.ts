@@ -27,6 +27,26 @@ export interface SubmissionDiagnostic {
   readonly idObserved: boolean
 }
 
+export function observeSubmission(result: {
+  readonly status: number | null
+  readonly signal?: NodeJS.Signals | null
+  readonly error?: Error | undefined
+  readonly stdout: string
+  readonly stderr: string
+}): SubmitAttempt {
+  const code =
+    result.error !== undefined && 'code' in result.error && typeof result.error.code === 'string'
+      ? result.error.code
+      : undefined
+  return {
+    status: result.status,
+    signal: result.signal ?? null,
+    ...(code === undefined ? {} : { errorCode: code }),
+    stdout: result.stdout,
+    stderr: result.stderr,
+  }
+}
+
 export type SubmitOutcome =
   | { readonly kind: 'submitted'; readonly reqId: string }
   | { readonly kind: 'retry'; readonly reason: string }

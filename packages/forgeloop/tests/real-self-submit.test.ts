@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import {
   MAX_SUBMIT_ATTEMPTS,
+  observeSubmission,
   submissionDiagnostic,
   submitOutcome,
   type SubmitAttempt,
@@ -12,6 +13,27 @@ const REQUIREMENT_ID = 'req-20261215083918-4b812e'
 function attempt(overrides: Partial<SubmitAttempt> = {}): SubmitAttempt {
   return { status: 0, stdout: '', stderr: '', signal: null, ...overrides }
 }
+
+it('observes the spawn result fields the diagnostic needs', () => {
+  const observed = observeSubmission({
+    status: null,
+    signal: 'SIGTERM',
+    error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }),
+    stdout: 'out',
+    stderr: 'err',
+  })
+  expect(observed).toEqual({
+    status: null,
+    signal: 'SIGTERM',
+    errorCode: 'ETIMEDOUT',
+    stdout: 'out',
+    stderr: 'err',
+  })
+  expect(observeSubmission({ status: 0, stdout: '', stderr: '' })).toMatchObject({
+    status: 0,
+    signal: null,
+  })
+})
 
 it('accepts a submission whose tool result arrived before a dropped transport', () => {
   expect(
