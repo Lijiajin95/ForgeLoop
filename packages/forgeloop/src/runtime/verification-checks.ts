@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join, relative as relativePath } from 'node:path'
+import { isAbsolute, join, relative as relativePath } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { bestEffort } from './best-effort.js'
 import type { ForgeLoopConfig } from '../config.js'
@@ -340,6 +340,7 @@ export class VerificationCheckRegistry {
         logPath,
         signal: context.activation.signal,
       })
+      const guidance = checkGuidance(check.argv, context.activation.workspace, test.exitCode)
       execution = {
         label,
         argv: check.argv,
@@ -351,6 +352,7 @@ export class VerificationCheckRegistry {
         aborted: test.aborted,
         durationMs: test.durationMs,
         output: test.output,
+        ...(guidance === '' ? {} : { guidance }),
       }
       const record: VerificationCheckRecord = {
         ...execution,
@@ -661,5 +663,22 @@ export class VerificationCheckRegistry {
         integrityIssues: [...context.integrityIssues],
       },
     }
+  }
+}
+
+function checkGuidance(
+  argv: readonly string[],
+  workspace: string,
+  exitCode: number | null,
+): string {
+  if (exitCode === 0 || argv[0] !== 'node') return ''
+  const script = argv[1] ?? ''
+  if (!script.endsWith('.mjs') && !script.endsWith('.js')) return ''
+  const path = isAbsolute(script) ? script : join(workspace, script)
+  if (!path.startsWith(workspace)) return ''
+  try {
+    return readFileSync(path, 'utf8').slice(0, 2000)
+  } catch {
+    return ''
   }
 }

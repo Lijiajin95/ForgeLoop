@@ -735,6 +735,7 @@ export interface VerificationCheckRun {
   readonly aborted: boolean
   readonly durationMs: number
   readonly output: string
+  readonly guidance?: string
 }
 
 export interface VerificationArtifact {
@@ -782,6 +783,16 @@ const UNRELATED_FAILURES: readonly RegExp[] = [
   /command not found/i,
 ]
 
+const GUIDANCE_LIMIT = 1200
+
+function guidanceOf(run: VerificationCheckRun): string {
+  const guidance = (run.guidance ?? '').replace(/\s+/gu, ' ').trim()
+  if (guidance === '') return ''
+  const text =
+    guidance.length <= GUIDANCE_LIMIT ? guidance : `${guidance.slice(0, GUIDANCE_LIMIT)}…`
+  return `；检查脚本：${text}`
+}
+
 const FAILURE_OUTPUT_LIMIT = 400
 
 function failureOutput(output: string): string {
@@ -806,10 +817,10 @@ function judgeCheck(check: VerificationCheckPlan, run: VerificationCheckRun): st
     return null
   }
   if (run.exitCode !== 0) {
-    return `测试命令失败：${check.label}（退出码 ${run.exitCode === null ? 'null' : run.exitCode}）${failureOutput(run.output)}`
+    return `测试命令失败：${check.label}（退出码 ${run.exitCode === null ? 'null' : run.exitCode}）${failureOutput(run.output)}${guidanceOf(run)}`
   }
   if (!outputContains(run.output, check.expectedOutput)) {
-    return `测试命令输出缺少预期片段：${check.label}（预期 ${check.expectedOutput}）${failureOutput(run.output)}`
+    return `测试命令输出缺少预期片段：${check.label}（预期 ${check.expectedOutput}）${failureOutput(run.output)}${guidanceOf(run)}`
   }
   return null
 }

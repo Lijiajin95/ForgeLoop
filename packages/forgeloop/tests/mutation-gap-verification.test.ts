@@ -494,6 +494,18 @@ describe('verification judge', () => {
     }
   })
 
+  it('carries the failing check script as repair guidance', () => {
+    const result = judgeVerificationResult({
+      plan: parsedPlan(),
+      artifact,
+      checks: [run({ exitCode: 3, output: 'FAIL(suite)', guidance: 'assert(note.includes(ISO))' })],
+      environment,
+      finishedAt: '2026-11-04T00:01:00.000Z',
+    })
+    expect(result.failures[0]).toContain('；检查脚本：assert(note.includes(ISO))')
+    expect(result.failures[0]).toContain('测试命令失败：smoke（退出码 3）')
+  })
+
   it('keeps a bounded tail of the failing command output as repair evidence', () => {
     const noisy = `head ${'x'.repeat(600)} 关键 失败`
     const result = judgeVerificationResult({
