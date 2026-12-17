@@ -67,6 +67,7 @@ import {
   buildRequirementIssue,
   nextIssueAttempt,
   ISSUE_FIXED,
+  ISSUE_RESOLVED,
   ISSUE_OPEN,
   ISSUE_STAGE_VERIFICATION,
   type IssueCommandEvidence,
@@ -1482,13 +1483,21 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
   private repairCandidateBlocker(issue: RequirementIssue, plan: TaskPlan): string | null {
     const env = issue.evidence.environment
     const candidate = this.deps.repo.latestCodeCandidate(issue.requirementId, plan.planVersion)
+    if (!candidate) {
+      return `问题单 ${issue.issueId} 缺少匹配的当前候选，不能复用旧验证结果`
+    }
     if (
-      !candidate ||
       candidate.requirementVersion !== plan.requirementVersion ||
       candidate.candidateSha256 !== issue.candidateSha256 ||
       env.candidateSha256 !== issue.candidateSha256
     ) {
-      return `问题单 ${issue.issueId} 缺少匹配的当前候选，不能复用旧验证结果`
+      this.deps.issues.updateStatus(
+        issue.issueId,
+        ISSUE_RESOLVED,
+        this.deps.now(),
+        '候选已更新，旧问题单不再用于修复',
+      )
+      return null
     }
     return null
   }
