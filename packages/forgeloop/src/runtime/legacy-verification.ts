@@ -38,7 +38,7 @@ import { AGENT_VERIFY } from '../domain/agents.js'
 import type { Repository, VerificationRecord } from '../records/repository.js'
 import { VerificationAgent } from '../agents/verification-agent.js'
 import type { VerificationSession } from '../agents/verification-agent.js'
-import type { AgentOpenRequest, AgentSession } from './agent-runner.js'
+import type { AgentOpenRequest, AgentRunResult, AgentSession } from './agent-runner.js'
 import type { CandidateFile } from './integration.js'
 import {
   businessReviewPrompt,
@@ -81,6 +81,21 @@ export interface LegacyVerifyInput {
   signal: AbortSignal
   verification: LegacyVerificationSession
   requestId?: string
+}
+
+export interface LegacyBusinessReviewInput {
+  readonly reqId: string
+  readonly requirement: Requirement
+  readonly analysis: RequirementAnalysis
+  readonly plan: TaskPlan
+  readonly verificationPlan: VerificationPlan
+  readonly candidate: CandidateFile
+  readonly session: AgentSession
+  readonly dir: string
+  readonly signal: AbortSignal
+  readonly runs: readonly VerificationCheckRecord[]
+  readonly verification: VerificationRecord
+  readonly attemptId: string
 }
 
 export interface LegacyVerificationSession {
@@ -194,6 +209,140 @@ export class LegacyVerification {
     }
   }
 
+  private async sendBusinessReviewTurn(input: {
+    readonly input: LegacyBusinessReviewInput
+    readonly basePrompt: string
+    readonly chargeFrom: number
+    readonly transcript: string
+    readonly extra?: string
+  }): Promise<
+    | { readonly ok: true; readonly run: AgentRunResult }
+    | {
+        readonly ok: false
+        readonly result: {
+          ok: false
+          result: {
+            state: 'block'
+            detail: string
+            blocking: string[]
+            verification: VerificationRecord
+            repairRecommended?: boolean
+          }
+        }
+      }
+  > {
+    const run = await input.input.session.send({
+      prompt:
+        input.extra === undefined ? input.basePrompt : `${input.basePrompt}\n\n${input.extra}`,
+      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+      transcriptPath: join(input.input.dir, input.transcript),
+      signal: input.input.signal,
+    })
+    this.deps.charge(input.input.reqId, input.chargeFrom)
+    if (run.status === 'completed') return { ok: true, run }
+    const detail = `业务验收未取得结论：${run.reason}`
+    this.recordBusinessReviewError({
+      ...input.input,
+      detail,
+      kind: 'test_error',
+      blocking: [run.reason],
+    })
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        result: {
+          state: 'block',
+          detail,
+          blocking: [run.reason],
+          verification: input.input.verification,
+          repairRecommended: false,
+        },
+      },
+    }
+  }
+
+  private async repairBusinessReviewJson(input: {
+    readonly input: LegacyBusinessReviewInput
+    readonly basePrompt: string
+    readonly verification: VerificationRecord
+    readonly parseError: string
+  }): Promise<
+    | { readonly ok: true; readonly review: BusinessReview; readonly run: AgentRunResult }
+    | {
+        readonly ok: false
+        readonly result: {
+          ok: false
+          result: {
+            state: 'block'
+            detail: string
+            blocking: string[]
+            verification: VerificationRecord
+            repairRecommended: boolean
+          }
+        }
+      }
+  > {
+    const repairStarted = Date.now()
+    const repairRun = await input.input.session.send({
+      prompt: `${input.basePrompt}
+
+上一次输出不是可解析的 JSON：${input.parseError}。
+必须只输出完整、合法的 JSON 对象：不要解释、不要代码块、不要省略字段，字符串中的引号必须转义。`,
+      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+      transcriptPath: join(input.input.dir, 'business-review-repair.jsonl'),
+      signal: input.input.signal,
+    })
+    this.deps.charge(input.input.reqId, repairStarted)
+    if (repairRun.status !== 'completed') {
+      const detail = `业务验收补充未取得结论：${repairRun.reason}`
+      this.recordBusinessReviewError({
+        ...input.input,
+        detail,
+        kind: 'test_error',
+        blocking: [detail],
+      })
+      return { ok: false, result: this.businessReviewBlock(detail, input.verification) }
+    }
+    try {
+      return { ok: true, review: parseBusinessReview(repairRun.text), run: repairRun }
+    } catch (error) {
+      const detail = `业务验收材料畸形：${errorMessage(error)}`
+      this.recordBusinessReviewError({
+        ...input.input,
+        detail,
+        kind: 'insufficient_evidence',
+        blocking: [detail],
+      })
+      return { ok: false, result: this.businessReviewBlock(detail, input.verification) }
+    }
+  }
+
+  private businessReviewBlock(
+    detail: string,
+    verification: VerificationRecord,
+  ): {
+    ok: false
+    result: {
+      state: 'block'
+      detail: string
+      blocking: string[]
+      verification: VerificationRecord
+      repairRecommended: boolean
+    }
+  } {
+    return {
+      ok: false,
+      result: {
+        state: 'block',
+        detail,
+        blocking: [detail],
+        verification,
+        repairRecommended: false,
+      },
+    }
+  }
+
   async runLegacyBusinessReview(input: {
     reqId: string
     requirement: Requirement
@@ -231,7 +380,7 @@ export class LegacyVerification {
         }
       }
   > {
-    const { runs, session, dir, verification } = input
+    const { runs, verification } = input
     const facts = runs.map((item) => ({
       label: item.label,
       argv: item.argv,
@@ -247,55 +396,60 @@ export class LegacyVerification {
       candidateSha256: input.candidate.candidateSha256,
       commands: facts,
     })
-    let businessRun = await session.send({
-      prompt: basePrompt,
-      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-      transcriptPath: join(dir, 'business-review.jsonl'),
-      signal: input.signal,
+    const first = await this.sendBusinessReviewTurn({
+      input,
+      basePrompt,
+      chargeFrom: businessStarted,
+      transcript: 'business-review.jsonl',
     })
-    this.deps.charge(input.reqId, businessStarted)
-    if (businessRun.status !== 'completed') {
-      const detail = `业务验收未取得结论：${businessRun.reason}`
-      this.recordBusinessReviewError({
-        ...input,
-        detail,
-        kind: 'test_error',
-        blocking: [businessRun.reason],
-      })
-      return {
-        ok: false,
-        result: {
-          state: 'block',
-          detail,
-          blocking: [businessRun.reason],
-          verification,
-          repairRecommended: false,
-        },
-      }
-    }
+    if (!first.ok) return first.result
+    let businessRun = first.run
     let review: BusinessReview
     try {
       review = parseBusinessReview(businessRun.text)
     } catch (error) {
-      const detail = `业务验收材料畸形：${errorMessage(error)}`
-      this.recordBusinessReviewError({
-        ...input,
-        detail,
-        kind: 'insufficient_evidence',
-        blocking: [detail],
+      const repaired = await this.repairBusinessReviewJson({
+        input,
+        basePrompt,
+        verification,
+        parseError: errorMessage(error),
       })
-      return {
-        ok: false,
-        result: {
-          state: 'block',
-          detail,
-          blocking: [detail],
-          verification,
-          repairRecommended: false,
-        },
-      }
+      if (!repaired.ok) return repaired.result
+      review = repaired.review
+      businessRun = repaired.run
     }
-    let issues = validateBusinessReview({
+    const checkRuns = runs.map((run) => ({
+      label: run.label,
+      output: run.output,
+      exitCode: run.exitCode,
+    }))
+    let issues = this.validateReview(input, review, checkRuns)
+    if (review.verdict === 'pass' && issues.length > 0) {
+      const retried = await this.retryBusinessReview({
+        input,
+        basePrompt,
+        verification,
+        issues,
+        checkRuns,
+      })
+      if (!retried.ok) return retried.result
+      review = retried.review
+      businessRun = retried.run
+      issues = retried.issues
+    }
+    return { ok: true, facts, review, businessRun, issues }
+  }
+
+  private validateReview(
+    input: LegacyBusinessReviewInput,
+    review: BusinessReview,
+    runs: readonly {
+      readonly label: string
+      readonly output: string
+      readonly exitCode: number | null
+    }[],
+  ): string[] {
+    return validateBusinessReview({
       scenarios: input.analysis.scenarios,
       acceptanceCriteria: input.analysis.acceptanceCriteria,
       businessRules: input.analysis.businessRules,
@@ -303,69 +457,91 @@ export class LegacyVerification {
       businessPoints: input.analysis.businessPoints,
       acceptanceItems: input.analysis.acceptanceItems,
       review,
-      runs: runs.map((run) => ({
-        label: run.label,
-        output: run.output,
-        exitCode: run.exitCode,
-      })),
+      runs,
     })
-    if (review.verdict === 'pass' && issues.length > 0) {
-      const retryStarted = Date.now()
-      const retryRun = await session.send({
-        prompt: `${basePrompt}
+  }
+
+  private async retryBusinessReview(input: {
+    readonly input: LegacyBusinessReviewInput
+    readonly basePrompt: string
+    readonly verification: VerificationRecord
+    readonly issues: readonly string[]
+    readonly checkRuns: readonly {
+      readonly label: string
+      readonly output: string
+      readonly exitCode: number | null
+    }[]
+  }): Promise<
+    | {
+        readonly ok: true
+        readonly review: BusinessReview
+        readonly run: AgentRunResult
+        readonly issues: string[]
+      }
+    | {
+        readonly ok: false
+        readonly result: {
+          ok: false
+          result: {
+            state: 'block'
+            detail: string
+            blocking: string[]
+            verification: VerificationRecord
+          }
+        }
+      }
+  > {
+    const retryStarted = Date.now()
+    const retryRun = await input.input.session.send({
+      prompt: `${input.basePrompt}
 
 上一次终审未通过校验，必须补齐以下条目后重新输出完整 JSON（不要只输出差异）：
-${issues.map((issue) => `- ${issue}`).join('\n')}`,
-        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-        transcriptPath: join(dir, 'business-review-retry.jsonl'),
-        signal: input.signal,
+${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
+      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+      transcriptPath: join(input.input.dir, 'business-review-retry.jsonl'),
+      signal: input.input.signal,
+    })
+    this.deps.charge(input.input.reqId, retryStarted)
+    if (retryRun.status !== 'completed') {
+      const detail = `业务验收补充未取得结论：${retryRun.reason}`
+      this.recordBusinessReviewError({
+        ...input.input,
+        detail,
+        kind: 'test_error',
+        blocking: [detail],
       })
-      this.deps.charge(input.reqId, retryStarted)
-      if (retryRun.status !== 'completed') {
-        const detail = `业务验收补充未取得结论：${retryRun.reason}`
-        this.recordBusinessReviewError({
-          ...input,
-          detail,
-          kind: 'test_error',
-          blocking: [detail],
-        })
-        return {
+      return {
+        ok: false,
+        result: {
           ok: false,
-          result: { state: 'block', detail, blocking: [detail], verification },
-        }
+          result: { state: 'block', detail, blocking: [detail], verification: input.verification },
+        },
       }
-      try {
-        review = parseBusinessReview(retryRun.text)
-      } catch (error) {
-        const detail = `业务验收材料畸形：${errorMessage(error)}`
-        this.recordBusinessReviewError({
-          ...input,
-          detail,
-          kind: 'insufficient_evidence',
-          blocking: [detail],
-        })
-        return {
-          ok: false,
-          result: { state: 'block', detail, blocking: [detail], verification },
-        }
-      }
-      businessRun = retryRun
-      issues = validateBusinessReview({
-        scenarios: input.analysis.scenarios,
-        acceptanceCriteria: input.analysis.acceptanceCriteria,
-        businessRules: input.analysis.businessRules,
-        exceptions: input.analysis.exceptions,
-        businessPoints: input.analysis.businessPoints,
-        acceptanceItems: input.analysis.acceptanceItems,
-        review,
-        runs: runs.map((run) => ({
-          label: run.label,
-          output: run.output,
-          exitCode: run.exitCode,
-        })),
-      })
     }
-    return { ok: true, facts, review, businessRun, issues }
+    try {
+      const review = parseBusinessReview(retryRun.text)
+      return {
+        ok: true,
+        review,
+        run: retryRun,
+        issues: this.validateReview(input.input, review, input.checkRuns),
+      }
+    } catch (error) {
+      const detail = `业务验收材料畸形：${errorMessage(error)}`
+      this.recordBusinessReviewError({
+        ...input.input,
+        detail,
+        kind: 'insufficient_evidence',
+        blocking: [detail],
+      })
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          result: { state: 'block', detail, blocking: [detail], verification: input.verification },
+        },
+      }
+    }
   }
 
   private recordBusinessReviewError(input: {

@@ -927,3 +927,41 @@ describe('LegacyVerification candidate fixing and execution', () => {
 // ---------------------------------------------------------------------------
 // VerificationPipeline：候选固定、命令重放、证据核对与问题单生成
 // ---------------------------------------------------------------------------
+
+describe('business review JSON repair', () => {
+  it('repairs a malformed business review JSON once before blocking', async () => {
+    const built = await makeLegacyFixture({
+      controls: 'valid',
+      business: {
+        status: 'completed',
+        turns: [
+          { status: 'completed', text: '{"verdict": "pass", "scenarios": [ broken' },
+          { status: 'completed', text: businessReviewText() },
+        ],
+      },
+    })
+    const outcome = await built.verify()
+    expect(outcome.state, outcome.detail).toBe('pass')
+    expect(built.sent.filter((prompt) => prompt.includes('做业务验收'))).toHaveLength(2)
+    expect(built.businessReviews).toHaveLength(1)
+    expect(built.failureRounds).toHaveLength(0)
+  })
+
+  it('blocks with the parse error when the repaired review is still malformed', async () => {
+    const built = await makeLegacyFixture({
+      controls: 'valid',
+      business: {
+        status: 'completed',
+        turns: [
+          { status: 'completed', text: '{"verdict": "pass", "scenarios": [ broken' },
+          { status: 'completed', text: 'still not json' },
+        ],
+      },
+    })
+    const outcome = await built.verify()
+    expect(outcome.state).toBe('block')
+    expect(outcome.detail).toContain('业务验收材料畸形')
+    expect(built.businessReviews).toHaveLength(0)
+    expect(built.failureRounds).toHaveLength(1)
+  })
+})
