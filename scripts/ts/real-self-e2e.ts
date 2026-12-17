@@ -16,6 +16,7 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  appendFileSync,
   closeSync,
   copyFileSync,
   existsSync,
@@ -47,7 +48,12 @@ import {
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
-import { submitOutcome } from './real-self-submit.ts'
+import {
+  submissionDiagnostic,
+  submitOutcome,
+  type SubmissionDiagnostic,
+  type SubmitAttempt,
+} from './real-self-submit.ts'
 
 requireVerificationContainer()
 
@@ -701,6 +707,21 @@ function startCoordinator(paths: Paths, env: NodeJS.ProcessEnv, port: number): C
   return spawnLogged(spec, { cwd: ROOT, env, logPath: paths.coordinatorLog })
 }
 
+function checkpoint(
+  stage: 'tenant' | 'submission' | 'record_lookup',
+  submission?: SubmissionDiagnostic,
+): void {
+  const dir = join(ROOT, 'reports')
+  mkdirSync(dir, { recursive: true })
+  const line = JSON.stringify({
+    stage,
+    at: new Date().toISOString(),
+    ...(submission === undefined ? {} : { submission }),
+  })
+  appendFileSync(join(dir, 'real-self-stages.jsonl'), `${line}\n`)
+  log(line)
+}
+
 function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
   const prompt = [
     'You are running a ForgeLoop end-to-end check.',
@@ -725,12 +746,22 @@ function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
       maxBuffer: 64 * 1024 * 1024,
       ...(spec.spawnOptions ?? {}),
     })
-    const outcome = submitOutcome(
-      { status: result.status, stdout: result.stdout, stderr: result.stderr },
-      attempt,
-    )
+    const failure =
+      result.error !== undefined && 'code' in result.error && typeof result.error.code === 'string'
+        ? result.error.code
+        : undefined
+    const observed: SubmitAttempt = {
+      status: result.status,
+      signal: result.signal,
+      ...(failure === undefined ? {} : { errorCode: failure }),
+      stdout: result.stdout,
+      stderr: result.stderr,
+    }
+    const diagnostic = submissionDiagnostic(observed)
+    checkpoint('submission', diagnostic)
+    const outcome = submitOutcome(observed, attempt)
     if (outcome.kind === 'submitted') return outcome.reqId
-    if (outcome.kind === 'failed') throw new Error(outcome.detail)
+    if (outcome.kind === 'failed') throw new Error(`需求提交失败：${diagnostic.kind}`)
     log(`提交需求未成功（${outcome.reason}），用同一 client_key 重试第 ${attempt + 1} 次`)
   }
 }
@@ -1840,6 +1871,7 @@ async function launchRunHost(
   summary['coordinatorPort'] = port
   const coordinator = startCoordinator(paths, env, port)
   log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
+  checkpoint('tenant')
   await attachCoordinatorTenant(coordinator, paths)
   return { coordinator, port }
 }
@@ -2051,7 +2083,9 @@ async function main(): Promise<void> {
     tarballInfo = prepared.tarballInfo
     const host = await launchRunHost(paths, prepared.env, summary)
     coordinator = host.coordinator
+    checkpoint('submission')
     reqId = submitRealRequirement(prepared.env, summary)
+    checkpoint('record_lookup')
     await waitForDatabase(host.coordinator, paths.dbPath, paths.coordinatorLog)
     const submitted = readSnapshot(paths.dbPath, reqId)
     if (!submitted.requirement) {

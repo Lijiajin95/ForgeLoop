@@ -17,12 +17,12 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { launch } from './platform.ts'
 import { modelProxyProbe } from './verification-model-probe.ts'
-import { credentialsFor } from './verification-credentials.ts'
 import {
   assertLocalDockerHost,
   isVerificationTarget,
   requireVerificationContainer,
   VERIFICATION_TARGETS,
+  verificationContainerResourceArgs,
   verificationSettings,
   type VerificationSettings,
   type VerificationTarget,
@@ -380,22 +380,6 @@ function stageVerificationInputs(request: VerificationInputsRequest): void {
     const patch = stageInput(patchPath, pending, 'model.patch.yml')
     mountTargets.push('--mount', fileMount(patch, '/tmp/verification-model.patch.yml'))
     env['FORGELOOP_REAL_MODEL_PATCH'] = '/tmp/verification-model.patch.yml'
-    const names = [...readFileSync(patch, 'utf8').matchAll(/apiKeyEnv:\s*([A-Z][A-Z0-9_]*)/gu)]
-      .map((match) => match[1])
-      .filter((name): name is string => name !== undefined)
-    for (const [name, value] of Object.entries(
-      credentialsFor([...new Set(names)], join(homedir(), '.dsh', '.credentials.yaml')),
-    )) {
-      env[name] = value
-    }
-  }
-  const credentials = join(homedir(), '.dsh', '.credentials.yaml')
-  if (existsSync(credentials)) {
-    mountTargets.push(
-      '--mount',
-      fileMount(realpathSync(credentials), '/home/node/.dsh/.credentials.yaml'),
-    )
-    env['FORGELOOP_VERIFICATION_CREDENTIALS'] = '/home/node/.dsh/.credentials.yaml'
   }
 }
 
@@ -455,9 +439,18 @@ function releaseVerification(request: VerificationReleaseRequest): void {
   rmSync(pending, { recursive: true, force: true })
 }
 
+export function verificationRunName(prefix: string | undefined): string {
+  const configured = prefix?.trim() ?? ''
+  const value = configured === '' ? 'forgeloop-verify' : configured
+  if (!/^[a-z][a-z0-9-]{0,40}$/u.test(value)) {
+    throw new Error('FORGELOOP_VERIFICATION_RUN_PREFIX 必须是合法容器名前缀')
+  }
+  return value
+}
+
 async function verify(target: VerificationTarget): Promise<number> {
   const settings = verificationSettings(target, process.env)
-  const run = `forgeloop-verify-${randomUUID()}`
+  const run = `${verificationRunName(process.env['FORGELOOP_VERIFICATION_RUN_PREFIX'])}-${randomUUID()}`
   const proxy = `${run}-model`
   const usesModel = settings.modelHosts.length > 0
   const network = usesModel ? run : 'none'
@@ -519,6 +512,7 @@ async function verify(target: VerificationTarget): Promise<number> {
         'ALL',
         '--security-opt',
         'no-new-privileges',
+        ...verificationContainerResourceArgs(target),
         ...mountTargets,
         ...Object.keys(env).flatMap((key) => ['--env', key]),
         built.image,

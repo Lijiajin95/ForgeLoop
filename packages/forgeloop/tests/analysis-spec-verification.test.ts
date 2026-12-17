@@ -184,6 +184,64 @@ describe('business point sources', () => {
     missingRuntime.close()
   })
 
+  it('reports every structural problem at once so one correction can fix them all', async () => {
+    const root = tempProject()
+    mkdirSync(join(root, 'src'), { recursive: true })
+    writeFileSync(join(root, 'src', 'coordinator.ts'), 'export const coordinator = {}\n')
+    const runtime = makeRuntime(
+      root,
+      requirementAnalysis({
+        business_points: [point({ source: '用户想要一个更好的列表' })],
+        references: [
+          {
+            id: 'REF-1',
+            kind: 'project_doc',
+            locator: 'src/coordinator.ts',
+            version: '2026-12-16',
+            excerpt: '看门狗收口说明缺少最后进展信息。',
+            point_ids: ['BP-1'],
+            acceptance_ids: ['AC-1'],
+          },
+        ],
+      }),
+    )
+    const reqId = submit(runtime)
+    const outcome = await runtime.analyzeRequirement(reqId)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.message).toContain('用户原文依据无法在需求版本中逐字核对')
+    expect(outcome.message).toContain('代码文件不能作为查证依据')
+    runtime.close()
+  })
+
+  it('asks for a Markdown document when a reference points at a code file', async () => {
+    const root = tempProject()
+    mkdirSync(join(root, 'src'), { recursive: true })
+    writeFileSync(join(root, 'src', 'coordinator.ts'), 'export const coordinator = {}\n')
+    const runtime = makeRuntime(
+      root,
+      requirementAnalysis({
+        references: [
+          {
+            id: 'REF-1',
+            kind: 'project_doc',
+            locator: 'src/coordinator.ts',
+            version: '2026-12-16',
+            excerpt: '看门狗收口说明缺少最后进展信息。',
+            point_ids: ['BP-1'],
+            acceptance_ids: ['AC-1'],
+          },
+        ],
+      }),
+    )
+    const reqId = submit(runtime)
+    const outcome = await runtime.analyzeRequirement(reqId)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.message).toContain('必须是项目内 Markdown 文档')
+    expect(outcome.message).toContain('代码文件不能作为查证依据')
+    expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
+    runtime.close()
+  })
+
   it('requires external material to be an http(s) URL', async () => {
     const root = tempProject()
     const runtime = makeRuntime(
