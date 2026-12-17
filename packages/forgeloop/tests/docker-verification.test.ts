@@ -10,11 +10,23 @@ import {
 import {
   MODEL_PROXY_ADDRESS,
   MODEL_PROXY_SUBNET,
+  explicitDockerSocket,
   modelNetworkCreateArgs,
   modelProxyConnectArgs,
   recordVerificationEvidence,
 } from '../../../scripts/ts/docker-verify.ts'
 import { modelHostFor } from '../../../scripts/ts/verification-model-egress.ts'
+
+it('accepts an explicit local Docker socket instead of a Colima profile', () => {
+  expect(explicitDockerSocket(undefined)).toBeUndefined()
+  expect(explicitDockerSocket('  ')).toBeUndefined()
+  expect(explicitDockerSocket('unix:///tmp/fl-colima/lead/docker.sock')).toBe(
+    'unix:///tmp/fl-colima/lead/docker.sock',
+  )
+  for (const invalid of ['tcp://127.0.0.1:2375', 'unix:///tmp/x y.sock', 'docker.sock']) {
+    expect(() => explicitDockerSocket(invalid), invalid).toThrow('FORGELOOP_VERIFY_DOCKER_SOCKET')
+  }
+})
 
 it('pins the model proxy to a static address on the isolated network', () => {
   const created = modelNetworkCreateArgs('net-1')
