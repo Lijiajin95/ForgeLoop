@@ -339,7 +339,7 @@ describe('verification failure issue loop', () => {
     expect(issue.candidateSha256).toMatch(/^[0-9a-f]{64}$/)
 
     // 证据包含测试命令、退出码、日志路径、环境与状态。
-    expect(issue.evidence.blocking).toContain('测试命令失败：smoke（退出码 1）')
+    expect(issue.evidence.blocking[0]).toContain('测试命令失败：smoke（退出码 1）')
     expect(issue.evidence.commands).toHaveLength(1)
     expect(issue.evidence.commands[0]).toMatchObject({
       label: 'smoke',
@@ -440,7 +440,7 @@ describe('verification failure issue loop', () => {
     const issues = runtime.issues.issuesFor(reqId)
     expect(issues).toHaveLength(1)
     expect(issues[0]?.status).toBe('open')
-    expect(issues[0]?.evidence.blocking).toContain('测试命令失败：smoke（退出码 1）')
+    expect(issues[0]?.evidence.blocking[0]).toContain('测试命令失败：smoke（退出码 1）')
     expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
     expect(runtime.issues.latestOpen(reqId)?.issueId).toBe(issues[0]?.issueId)
   })

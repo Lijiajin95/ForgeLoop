@@ -39,11 +39,12 @@ beforeEach(() => {
     'packages/forgeloop/icon.svg',
     'packages/forgeloop/locale',
     'scripts/ts/contracts.ts',
+    'scripts/ts/verification-image.ts',
     'scripts/ts/support',
     'contracts/architecture.json',
     'package.json',
     'pnpm-workspace.yaml',
-    'scripts/docker/verification/Dockerfile',
+    'scripts/docker/verification',
     '.github/workflows/quality.yml',
     '.github/workflows/local-full.yml',
     '.github/workflows/local-win.yml',
@@ -569,7 +570,7 @@ describe('architecture boundaries', () => {
     })
 
     it('rejects a Docker base layer on another major version', () => {
-      const path = join(fixture, 'scripts/docker/verification/Dockerfile')
+      const path = join(fixture, 'scripts/docker/verification/Dockerfile.base')
       const text = readFileSync(path, 'utf8')
       writeFileSync(path, text.replace('node:26.', 'node:24.'))
       const result = check()
