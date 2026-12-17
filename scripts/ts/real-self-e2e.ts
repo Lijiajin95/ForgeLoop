@@ -1983,6 +1983,17 @@ interface FinalizeRunRequest {
   readonly coordinator: ChildProcess | undefined
 }
 
+function checkpointRecords(dbPath: string): void {
+  if (!existsSync(dbPath)) return
+  try {
+    const db = new DatabaseSync(dbPath)
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    db.close()
+  } catch {
+    // 归档证据尽最大努力；checkpoint 失败不改变交付结论。
+  }
+}
+
 function finalizeRun(request: FinalizeRunRequest): void {
   const { paths, root, summary, failures, coordinator } = request
   summary['finishedAt'] = new Date().toISOString()
@@ -1994,6 +2005,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
   const reports = join(ROOT, 'reports')
   mkdirSync(reports, { recursive: true })
   if (failures.length > 0 || KEEP || ARCHIVE_EVIDENCE) {
+    checkpointRecords(paths.dbPath)
     const archiveDir = join(reports, 'real-self-evidence')
     const selection = selectEvidenceFiles(paths.recordsRoot)
     copyEvidence({
