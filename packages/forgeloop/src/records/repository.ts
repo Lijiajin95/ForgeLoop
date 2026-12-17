@@ -1034,7 +1034,7 @@ export class Repository extends DevSessionStore {
       .prepare(
         `UPDATE requirement_task_runs
          SET state = 'running', reason = ?, updated_at = ?
-         WHERE req_id = ? AND plan_version = ? AND task_id = ?`,
+         WHERE req_id = ? AND plan_version = ? AND task_id = ? AND state <> 'delivered'`,
       )
       .run(input.reason, input.updatedAt, input.requirementId, input.planVersion, input.taskId)
   }
