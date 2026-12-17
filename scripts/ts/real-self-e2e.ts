@@ -807,7 +807,7 @@ function readSnapshot(dbPath: string, reqId: string): Snapshot {
       ),
       tasksCompleted: queryCount(
         db,
-        "SELECT COUNT(*) AS count FROM requirement_task_runs WHERE req_id = ? AND state = 'completed'",
+        "SELECT COUNT(*) AS count FROM requirement_task_runs WHERE req_id = ? AND state = 'delivered'",
         [reqId],
       ),
       codeCandidateCount: queryCount(
@@ -1475,7 +1475,7 @@ function requirementChecks(reqId: string, evidence: Row): EvidenceCheck[] {
     [Number(evidence['analysisCount']) >= 1, '需求没有分析记录'],
     [rowString(admission, 'decision') === 'admit', `系统准入没有通过：${rowString(admission, 'decision')}`],
     [rowNumber(evidence, 'planVersion') >= 1, '需求没有任务包'],
-    [taskRuns.length > 0 && taskRuns.every((run) => rowString(run, 'state') === 'completed'), `任务没有全部完成：${taskRuns.map((run) => `${rowString(run, 'task_id')}=${rowString(run, 'state')}`).join('、')}`],
+    [taskRuns.length > 0 && taskRuns.every((run) => rowString(run, 'state') === 'delivered'), `任务没有全部完成：${taskRuns.map((run) => `${rowString(run, 'task_id')}=${rowString(run, 'state')}`).join('、')}`],
   ]
 }
 
@@ -1993,7 +1993,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
   summary['failures'] = failures
   const reports = join(ROOT, 'reports')
   mkdirSync(reports, { recursive: true })
-  if (failures.length > 0 && (KEEP || ARCHIVE_EVIDENCE)) {
+  if ((failures.length > 0 && KEEP) || ARCHIVE_EVIDENCE) {
     const archiveDir = join(reports, 'real-self-evidence')
     const selection = selectEvidenceFiles(paths.recordsRoot)
     copyEvidence({
