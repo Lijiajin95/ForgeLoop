@@ -674,6 +674,44 @@ describe('AgentRunner dispatch replay', () => {
     expect(replayed.reason).toContain('已有同一派发但回合未收口')
   })
 
+  it('redispatches the same prompt after the previous turn ended in error', async () => {
+    let calls = 0
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-error-retry'],
+      sendMessage: (_childId, content, emit) => {
+        calls += 1
+        emit(promptEvent(firstText(content)))
+        if (calls === 1) {
+          emit(turnEndEvent('error', 'Connection error: ECONNRESET'))
+          return
+        }
+        emit(textEvent('重试后的回答'))
+        emit(turnEndEvent())
+      },
+    })
+    const session = await runner(fake).open({
+      role: AGENT_VERIFY,
+      cwd: root,
+      permission: 'workspace-write',
+      sessionId: 'child-error-retry',
+      source: 'dsh-session:session-biz:m-1',
+    })
+    const first = await session.send({
+      prompt: '设计测试方案',
+      transcriptPath: transcriptPath('error-first'),
+    })
+    expect(first.status).toBe('error')
+    expect(first.reason).toContain('原生子 Agent 未正常完成')
+    const retried = await session.send({
+      prompt: '设计测试方案',
+      transcriptPath: transcriptPath('error-retry'),
+    })
+    expect(retried.status).toBe('completed')
+    expect(retried.text).toBe('重试后的回答')
+    expect(fake.sends).toHaveLength(2)
+  })
+
   it('keeps an unfinished dispatch fail-closed without replaying it', async () => {
     const fake = host({
       liveParent: 'session-biz',

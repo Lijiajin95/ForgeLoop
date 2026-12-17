@@ -746,15 +746,17 @@ class NativeSubagentSession implements AgentSession {
           this.settleLink(result)
           return result
         }
-        const result = this.resultFromEvents({
-          events: prior.events,
-          started,
-          turn,
-          status: 'error',
-          reason: '已有同一派发但回合未收口；保留现场等待核对，不重复派发',
-        })
-        this.markPending(result)
-        return result
+        if (!prior.ended) {
+          const result = this.resultFromEvents({
+            events: prior.events,
+            started,
+            turn,
+            status: 'error',
+            reason: '已有同一派发但回合未收口；保留现场等待核对，不重复派发',
+          })
+          this.markPending(result)
+          return result
+        }
       }
       const linkParent = parent.sessionId
       runner['recordLink']({
@@ -820,12 +822,22 @@ class NativeSubagentSession implements AgentSession {
   private async readMarker(
     childId: string,
     marker: string,
-  ): Promise<{ completed: boolean; events: readonly AnyRecord[] } | undefined> {
+  ): Promise<{ completed: boolean; ended: boolean; events: readonly AnyRecord[] } | undefined> {
     const events = await readChildEvents(this.options.runner['ctx'], childId)
-    const markerIndex = events.findIndex((event) => JSON.stringify(event).includes(marker))
+    let markerIndex = -1
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      if (JSON.stringify(events[index]).includes(marker)) {
+        markerIndex = index
+        break
+      }
+    }
     if (markerIndex < 0) return undefined
     const after = dispatchOnlyEvents(events.slice(markerIndex), marker)
-    return { completed: turnEndOf(after).kind === 'completed', events: after }
+    return {
+      completed: turnEndOf(after).kind === 'completed',
+      ended: after.some((event) => event['type'] === 'turn/end'),
+      events: after,
+    }
   }
 
   private resultFromEvents(input: {
