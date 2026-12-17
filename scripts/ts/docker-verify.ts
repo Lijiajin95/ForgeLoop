@@ -187,8 +187,9 @@ async function pinnedUpstreams(hosts: readonly string[]): Promise<string> {
   const entries: string[] = []
   for (const host of hosts) {
     try {
-      const resolved = await lookup(host, { family: 4 })
-      entries.push(`${host}=${resolved.address}`)
+      const resolved = await lookup(host, { family: 4, all: true })
+      const addresses = resolved.map((entry) => entry.address)
+      if (addresses.length > 0) entries.push(`${host}=${addresses.join('|')}`)
     } catch {
       continue
     }

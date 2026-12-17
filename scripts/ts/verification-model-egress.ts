@@ -11,17 +11,27 @@ export function modelHostFor(
   return hosts.find((host) => authority?.toLowerCase() === `${host}:443`)
 }
 
+export interface UpstreamAddress {
+  readonly address: string
+  readonly family: number
+}
+
 export function parsePinnedUpstreams(
   raw: string | undefined,
-): Map<string, { address: string; family: number }> {
-  const pinned = new Map<string, { address: string; family: number }>()
+): Map<string, readonly UpstreamAddress[]> {
+  const pinned = new Map<string, readonly UpstreamAddress[]>()
   for (const entry of (raw ?? '').split(',')) {
     const separator = entry.indexOf('=')
     if (separator <= 0) continue
     const host = entry.slice(0, separator).trim().toLowerCase()
-    const address = entry.slice(separator + 1).trim()
-    if (host === '' || address === '') continue
-    pinned.set(host, { address, family: address.includes(':') ? 6 : 4 })
+    if (host === '') continue
+    const addresses = entry
+      .slice(separator + 1)
+      .split('|')
+      .map((value) => value.trim())
+      .filter((value) => value !== '')
+      .map((address) => ({ address, family: address.includes(':') ? 6 : 4 }))
+    if (addresses.length > 0) pinned.set(host, addresses)
   }
   return pinned
 }
@@ -57,10 +67,10 @@ export function egressLine(
 
 const DNS_ATTEMPTS = 5
 const DNS_RETRY_MS = 500
-const resolvedHosts = new Map<string, { address: string; family: number }>()
+const resolvedHosts = new Map<string, readonly UpstreamAddress[]>()
 const pendingLookups = new Map<
   string,
-  Promise<{ address: string; family: number } | { code: string }>
+  Promise<{ addresses: readonly UpstreamAddress[] } | { code: string }>
 >()
 
 function errnoCode(error: unknown): string {
@@ -77,11 +87,13 @@ function errnoCode(error: unknown): string {
 
 async function lookupWithRetry(
   host: string,
-): Promise<{ address: string; family: number } | { code: string }> {
+): Promise<{ addresses: readonly UpstreamAddress[] } | { code: string }> {
   for (let attempt = 0; attempt < DNS_ATTEMPTS; attempt += 1) {
     try {
-      const result = await lookup(host)
-      return { address: result.address, family: result.family }
+      const results = await lookup(host, { all: true })
+      if (results.length > 0) {
+        return { addresses: results.map((result) => ({ ...result })) }
+      }
     } catch (error) {
       if (attempt === DNS_ATTEMPTS - 1) return { code: errnoCode(error) }
       await new Promise((resolve) => setTimeout(resolve, DNS_RETRY_MS * (attempt + 1)))
@@ -92,20 +104,33 @@ async function lookupWithRetry(
 
 async function resolveUpstream(
   host: string,
-  pinned: Map<string, { address: string; family: number }>,
-): Promise<{ address: string; family: number } | { code: string }> {
-  const fixed = pinned.get(host.toLowerCase())
-  if (fixed) return fixed
-  const cached = resolvedHosts.get(host)
-  if (cached) return cached
+  refresh = false,
+): Promise<{ addresses: readonly UpstreamAddress[] } | { code: string }> {
+  if (!refresh) {
+    const cached = resolvedHosts.get(host)
+    if (cached !== undefined) return { addresses: cached }
+  }
   const pending = pendingLookups.get(host)
   if (pending) return pending
   const lookupPromise = lookupWithRetry(host)
   pendingLookups.set(host, lookupPromise)
   const result = await lookupPromise
   pendingLookups.delete(host)
-  if ('address' in result) resolvedHosts.set(host, result)
+  if ('addresses' in result) resolvedHosts.set(host, result.addresses)
   return result
+}
+
+export async function connectAnyAddress(
+  addresses: readonly UpstreamAddress[],
+  attempt: (address: UpstreamAddress) => Promise<{ ok: true } | { ok: false; code: string }>,
+): Promise<{ ok: true; address: UpstreamAddress } | { ok: false; code: string }> {
+  let code = 'no_address'
+  for (const address of addresses) {
+    const outcome = await attempt(address)
+    if (outcome.ok) return { ok: true, address }
+    code = outcome.code
+  }
+  return { ok: false, code }
 }
 
 function start(): void {
@@ -145,34 +170,81 @@ function start(): void {
     void tunnel(host, client, head)
   })
 
+  function connectUpstream(
+    host: string,
+    address: UpstreamAddress,
+    client: Duplex,
+    head: Buffer,
+  ): Promise<{ ok: true } | { ok: false; code: string }> {
+    return new Promise((done) => {
+      let state: 'connecting' | 'connected' | 'failed' = 'connecting'
+      let deadline: ReturnType<typeof setTimeout> | undefined
+      const upstream = connect({ host: address.address, port: 443, family: address.family })
+      const onClientClose = (): void => {
+        upstream.destroy()
+      }
+      const onClientError = (): void => {
+        upstream.destroy()
+      }
+      client.once('close', onClientClose)
+      client.on('error', onClientError)
+      const settle = (value: { ok: true } | { ok: false; code: string }): void => {
+        if (state !== 'connecting') return
+        if (deadline !== undefined) clearTimeout(deadline)
+        state = value.ok ? 'connected' : 'failed'
+        if (!value.ok) {
+          client.off('close', onClientClose)
+          client.off('error', onClientError)
+        }
+        done(value)
+      }
+      deadline = setTimeout(() => {
+        settle({ ok: false, code: 'connect_timeout' })
+        upstream.destroy()
+      }, 30_000)
+      upstream.once('connect', () => {
+        settle({ ok: true })
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head.length > 0) upstream.write(head)
+        upstream.pipe(client).pipe(upstream)
+      })
+      upstream.on('error', (error: Error) => {
+        if (state === 'connecting') settle({ ok: false, code: errorCodeOf(error) })
+        else if (state === 'connected') {
+          process.stdout.write(`${egressFailureLine(host, errorCodeOf(error))}\n`)
+          client.destroy()
+        }
+      })
+      upstream.once('close', () => {
+        if (state === 'connecting') settle({ ok: false, code: 'ECONNCLOSED' })
+        else if (state === 'connected') client.destroy()
+      })
+    })
+  }
+
   async function tunnel(host: string, client: Duplex, head: Buffer): Promise<void> {
-    const resolved = await resolveUpstream(host, pinned)
-    if ('code' in resolved) {
-      process.stdout.write(`${egressFailureLine(host, resolved.code)}\n`)
-      client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
-      return
+    const attempt = (addresses: readonly UpstreamAddress[]) =>
+      connectAnyAddress(addresses, (address) => connectUpstream(host, address, client, head))
+    let code = 'no_address'
+    const pinnedAddresses = pinned.get(host.toLowerCase())
+    if (pinnedAddresses !== undefined) {
+      const outcome = await attempt(pinnedAddresses)
+      if (outcome.ok) return
+      code = outcome.code
     }
-    const upstream = connect({ host: resolved.address, port: 443, family: resolved.family })
-    const deadline = setTimeout(() => {
-      process.stdout.write(`${egressFailureLine(host, 'connect_timeout')}\n`)
-      upstream.destroy()
-    }, 30_000)
-    upstream.once('close', () => {
-      clearTimeout(deadline)
-      client.destroy()
-    })
-    upstream.on('error', (error: Error) => {
-      process.stdout.write(`${egressFailureLine(host, errorCodeOf(error))}\n`)
-      client.destroy()
-    })
-    client.on('error', () => upstream.destroy())
-    client.once('close', () => upstream.destroy())
-    upstream.once('connect', () => {
-      clearTimeout(deadline)
-      client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-      if (head.length > 0) upstream.write(head)
-      upstream.pipe(client).pipe(upstream)
-    })
+    for (let round = 0; round < 2; round += 1) {
+      const resolved = await resolveUpstream(host, round > 0 || pinnedAddresses !== undefined)
+      if ('code' in resolved) {
+        code = resolved.code
+        break
+      }
+      const outcome = await attempt(resolved.addresses)
+      if (outcome.ok) return
+      code = outcome.code
+      resolvedHosts.delete(host)
+    }
+    process.stdout.write(`${egressFailureLine(host, code)}\n`)
+    client.destroy()
   }
   server.listen(8123, '0.0.0.0')
 }

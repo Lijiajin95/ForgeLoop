@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  connectAnyAddress,
   egressCrashLine,
   egressFailureLine,
   egressLine,
@@ -46,10 +47,47 @@ describe('verification model egress', () => {
     const pinned = parsePinnedUpstreams(
       'opencode.ai=198.18.0.41, API.DEEPSEEK.COM=2001:2::e,broken,=x,host=',
     )
-    expect(pinned.get('opencode.ai')).toEqual({ address: '198.18.0.41', family: 4 })
-    expect(pinned.get('api.deepseek.com')).toEqual({ address: '2001:2::e', family: 6 })
+    expect(pinned.get('opencode.ai')).toEqual([{ address: '198.18.0.41', family: 4 }])
+    expect(pinned.get('api.deepseek.com')).toEqual([{ address: '2001:2::e', family: 6 }])
     expect(pinned.size).toBe(2)
     expect(parsePinnedUpstreams(undefined).size).toBe(0)
+  })
+
+  it('parses every pinned address of a host so a refused one can be skipped', () => {
+    const pinned = parsePinnedUpstreams('opencode.ai=198.18.0.41|198.18.0.42')
+    expect(pinned.get('opencode.ai')).toEqual([
+      { address: '198.18.0.41', family: 4 },
+      { address: '198.18.0.42', family: 4 },
+    ])
+  })
+
+  it('falls back to the next pinned address when the first refuses the connection', async () => {
+    const tried: string[] = []
+    const result = await connectAnyAddress(
+      [
+        { address: '198.18.0.41', family: 4 },
+        { address: '198.18.0.42', family: 4 },
+      ],
+      (address) => {
+        tried.push(address.address)
+        return Promise.resolve(
+          address.address === '198.18.0.41' ? { ok: false, code: 'ECONNREFUSED' } : { ok: true },
+        )
+      },
+    )
+    expect(result).toEqual({ ok: true, address: { address: '198.18.0.42', family: 4 } })
+    expect(tried).toEqual(['198.18.0.41', '198.18.0.42'])
+  })
+
+  it('reports the last failure code when every pinned address refuses', async () => {
+    const result = await connectAnyAddress(
+      [
+        { address: '198.18.0.41', family: 4 },
+        { address: '198.18.0.42', family: 4 },
+      ],
+      () => Promise.resolve({ ok: false, code: 'ECONNREFUSED' }),
+    )
+    expect(result).toEqual({ ok: false, code: 'ECONNREFUSED' })
   })
 
   it('never writes the proxy credential into the log line', () => {
