@@ -58,6 +58,10 @@ function makeProject(): Promise<string> {
   })
 }
 
+function submitReq(source: string): ReturnType<ForgeLoopRuntime['submit']> {
+  return runtime.submit({ text: '实现一个可验证的小功能', by: 'owner', source })
+}
+
 function reqIdOf(outcome: { data?: unknown }): string {
   return stringFieldOf(requireValue(outcome.data, '需求结果'), 'reqId')
 }
@@ -440,9 +444,10 @@ function answerDevTask(context: FakeTurnContext): AgentRunResult {
 }
 
 function answerDevRepair(context: FakeTurnContext): AgentRunResult {
-  const { options, request, turn } = context
+  const { options, request, state, turn } = context
   const transcriptPath = turn.transcriptPath
   const role = request.role
+  state.devPrompts.push(turn.prompt)
   if (options.repairTimeout === true) {
     return turnResult(transcriptPath, 'repair-timeout', 'timeout', 'repair timeout')
   }
@@ -737,11 +742,7 @@ function fixtureArchitecture(trusted: string) {
 
 describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
   it('takes one trusted requirement from product analysis to a controlled commit without human approvals', async () => {
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-1:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-1:msg-1')
     expect(submitted.ok, submitted.message).toBe(true)
     const reqId = reqIdOf(submitted)
 
@@ -796,11 +797,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
     const spying = verificationSpy(base, openRequests, turns)
     runtime.close()
     runtime = makeRuntime(spying)
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-split:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-split:msg-1')
     const reqId = reqIdOf(submitted)
 
     await runNext(reqId, 'analyze')
@@ -877,11 +874,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
   )
 
   it('blocks a dirty real project instead of mixing other work into the commit', async () => {
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-3:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-3:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests()
@@ -896,11 +889,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
   it('blocks before commit when code commit is not authorized', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner(), { allowCodeCommit: false })
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-4:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-4:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -914,11 +903,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
   it('blocks without committing when the configured commit check fails', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner(), { commitCheckCommand: ['node', '-e', 'process.exit(2)'] })
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-5:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-5:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -927,6 +912,39 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
     expect(advance.detail).toContain('受控提交未完成')
     expect(runtime.repo.latestCommit(reqId)).toBeNull()
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
+  })
+
+  it('feeds a failing commit check back to the dev session and commits after the repair', async () => {
+    runtime.close()
+    const agent = fakeRunner()
+    runtime = makeRuntime(agent, {
+      commitCheckCommand: [
+        'node',
+        '-e',
+        "const fs=require('node:fs');const t=fs.existsSync('docs/a.md')?fs.readFileSync('docs/a.md','utf8'):'';if(!t.startsWith('fixed')){console.error('x eslint(max-statements): function has too many statements (46)');process.exit(1)}console.log('commit check ok')",
+      ],
+    })
+    const submitted = submitReq('dsh-session:sess-5b:msg-1')
+    const reqId = reqIdOf(submitted)
+    await runNext(reqId, 'analyze')
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
+    const first = await runNext(reqId, 'advance')
+    expect(first.state).toBe('failed')
+    expect(first.detail).toContain('受控提交未完成')
+    const issue = runtime.issues.latestOpen(reqId)
+    expect(issue).not.toBeNull()
+    expect(issue?.evidence.blocking.join('\n')).toContain('eslint(max-statements)')
+    expect(issue?.candidateSha256).toBe(
+      requireValue(runtime.repo.latestCodeCandidate(reqId, 1)).candidateSha256,
+    )
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
+    expect(runtime.repo.latestCommit(reqId)).toBeNull()
+
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
+    const second = await runNext(reqId, 'advance')
+    expect(second.state, second.detail).toBe('done')
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe(COMMITTED)
+    expect(agent.devPrompts.some((prompt) => prompt.includes('eslint(max-statements)'))).toBe(true)
   })
 
   it('records a verifiable failure when the verification agent produces no usable plan', async () => {
@@ -964,11 +982,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
     }
     runtime.close()
     runtime = makeRuntime(silent)
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-6:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-6:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1022,11 +1036,7 @@ describe('continuous four-Agent flow', () => {
   it('blocks when the development turn times out and keeps the workspace for recovery', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ devTimeout: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-8:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-8:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1041,11 +1051,7 @@ describe('continuous four-Agent flow', () => {
     for (const mode of verifierModes) {
       runtime.close()
       runtime = makeRuntime(fakeRunner({ verifyMode: mode }))
-      const submitted = runtime.submit({
-        text: '实现一个可验证的小功能',
-        by: 'owner',
-        source: `dsh-session:sess-${mode}:msg-1`,
-      })
+      const submitted = submitReq(`dsh-session:sess-${mode}:msg-1`)
       const reqId = reqIdOf(submitted)
       await runNext(reqId, 'analyze')
       runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1058,11 +1064,7 @@ describe('continuous four-Agent flow', () => {
   it('blocks when business acceptance is malformed', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ verifyMode: 'business-malformed' }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-9:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-9:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1076,11 +1078,7 @@ describe('continuous four-Agent flow', () => {
     runtime = makeRuntime(fakeRunner({ failFirstVerification: true }), {
       failureRoundsPerGrant: 1,
     })
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-1:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-1:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests()
@@ -1092,11 +1090,7 @@ describe('continuous four-Agent flow', () => {
   it('stops after a repair round that produces no changes', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ failFirstVerification: true, repairNoChange: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-10:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-10:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1109,11 +1103,7 @@ describe('continuous four-Agent flow', () => {
   it('retries an invalid plan in the same development session', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ badPlanFirst: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-11:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-11:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1125,11 +1115,7 @@ describe('continuous four-Agent flow', () => {
   it('reuses the persisted development workspace after an interrupted task', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ devTimeout: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-12:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-12:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests()
@@ -1157,11 +1143,7 @@ describe('continuous four-Agent flow', () => {
   it('writes a session summary bound to the session and requirement', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner())
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-13:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-13:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1180,11 +1162,7 @@ describe('continuous four-Agent flow', () => {
   })
 
   it('records a stopped development turn without leaving the task running', async () => {
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-14:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-14:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests()
@@ -1208,11 +1186,7 @@ describe('continuous four-Agent flow', () => {
   it('saves an undelivered diff when the development turn times out', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ devTimeoutAfterEdit: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-13b:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-13b:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1228,11 +1202,7 @@ describe('continuous four-Agent flow', () => {
   it('blocks when the verification model itself fails', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ verifyError: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-15:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-15:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1245,11 +1215,7 @@ describe('continuous four-Agent flow', () => {
   it('blocks when the verification session never runs the planned commands through the tool', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ skipExecution: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-15b:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-15b:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1266,11 +1232,7 @@ describe('continuous four-Agent flow', () => {
   it('blocks when the business acceptance model fails', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ businessError: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-16:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-16:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1282,11 +1244,7 @@ describe('continuous four-Agent flow', () => {
   it('rejects a plan that leaves the TypeScript project boundary and retries', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ languageViolationFirst: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-17:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-17:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1303,11 +1261,7 @@ describe('continuous four-Agent flow', () => {
   it('records a blocked planning timeout that the auto queue retries after backoff', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ planTimeout: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-18:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-18:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1322,11 +1276,7 @@ describe('continuous four-Agent flow', () => {
   it('blocks when the repair turn times out', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ failFirstVerification: true, repairTimeout: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-19:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-19:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1338,11 +1288,7 @@ describe('continuous four-Agent flow', () => {
   it('blocks after repeated development turns that produce no file changes', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ devNoChange: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-20:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-20:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1355,11 +1301,7 @@ describe('continuous four-Agent flow', () => {
   it('rejects a business acceptance that skips every required scenario', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ businessIncomplete: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-21:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-21:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1372,11 +1314,7 @@ describe('continuous four-Agent flow', () => {
   it('blocks when the business acceptance reports a real failure', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ businessBlock: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-22:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-22:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1386,11 +1324,7 @@ describe('continuous four-Agent flow', () => {
   }, 300_000)
 
   it('does not duplicate an advance request that is already queued', async () => {
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-23:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-23:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     expect(
@@ -1409,11 +1343,7 @@ describe('continuous four-Agent flow', () => {
   it('retries a model error during planning before forming the plan', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ planError: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-24:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-24:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1426,11 +1356,7 @@ describe('continuous four-Agent flow', () => {
   it('auto-requeues an interrupted plan within quota but stops at exhausted quota', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ devTimeout: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-25:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-25:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests()
@@ -1453,11 +1379,7 @@ describe('continuous four-Agent flow', () => {
   it('records an aborted planning turn without creating a plan', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ planAborted: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-26:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-26:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1470,11 +1392,7 @@ describe('continuous four-Agent flow', () => {
   it('blocks when verification is aborted', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ verifyAborted: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-27:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-27:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1486,11 +1404,7 @@ describe('continuous four-Agent flow', () => {
   it('rebuilds a workspace whose git metadata disappeared', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ devTimeout: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-28:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-28:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests()
@@ -1513,11 +1427,7 @@ describe('continuous four-Agent flow', () => {
   it('waits for a busy development session instead of starting another', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner())
-    const first = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-29a:msg-1',
-    })
+    const first = submitReq('dsh-session:sess-29a:msg-1')
     const firstId = reqIdOf(first)
     await runNext(firstId, 'analyze')
     runtime.autoQueueRequests()
@@ -1561,11 +1471,7 @@ describe('continuous four-Agent flow', () => {
   it('restores delivered task diffs into a fresh workspace before continuing', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ failFirstVerification: true, repairNoChange: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-30:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-30:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests()
@@ -1588,11 +1494,7 @@ describe('continuous four-Agent flow', () => {
     let routed = ''
     runtime.close()
     runtime = makeRuntime(fakeRunner({ orchestratorSessionId: () => routed || null }))
-    const first = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-31a:msg-1',
-    })
+    const first = submitReq('dsh-session:sess-31a:msg-1')
     const firstId = reqIdOf(first)
     await runNext(firstId, 'analyze')
     runtime.autoQueueRequests()
@@ -1617,11 +1519,7 @@ describe('continuous four-Agent flow', () => {
   })
 
   it('blocks before development when the execution budget is exhausted', async () => {
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-32:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-32:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     // 显式设一个已经用尽的 1 秒限额；额度只记录，不再阻断推进。
@@ -1636,11 +1534,7 @@ describe('continuous four-Agent flow', () => {
   it('records an aborted development turn as blocked without a running task', async () => {
     runtime.close()
     runtime = makeRuntime(fakeRunner({ devAborted: true }))
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-33:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-33:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1651,11 +1545,7 @@ describe('continuous four-Agent flow', () => {
   })
 
   it('does not auto-resume an explicitly stopped requirement until an explicit decision', async () => {
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-stop:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-stop:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
@@ -1678,11 +1568,7 @@ describe('continuous four-Agent flow', () => {
   })
 
   it('keeps a stop request open while a claimed request is still winding down', async () => {
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-stop-live:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-stop-live:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests()
@@ -1700,11 +1586,7 @@ describe('continuous four-Agent flow', () => {
 
   it('records, settles, resumes and re-records a stop without losing audit fields', () =>
     asyncResult(() => {
-      const submitted = runtime.submit({
-        text: '实现一个可验证的小功能',
-        by: 'owner',
-        source: 'dsh-session:sess-fault:msg-1',
-      })
+      const submitted = submitReq('dsh-session:sess-fault:msg-1')
       const reqId = reqIdOf(submitted)
       runtime.stop({ reqId, by: 'owner', reason: '' })
       expect(runtime.repo.stop(reqId)?.reason).toBe('未说明')
@@ -1740,11 +1622,7 @@ describe('continuous four-Agent flow', () => {
         ok: false,
         code: 'not_found',
       })
-      const submitted = runtime.submit({
-        text: '实现一个可验证的小功能',
-        by: 'owner',
-        source: 'dsh-session:sess-fault:msg-1',
-      })
+      const submitted = submitReq('dsh-session:sess-fault:msg-1')
       const reqId = reqIdOf(submitted)
       expect(runtime.cancel({ reqId, by: 'owner', reason: 'test' }).ok).toBe(true)
       expect(runtime.stop({ reqId, by: 'owner', reason: 'x' })).toMatchObject({
@@ -1793,11 +1671,7 @@ describe('continuous four-Agent flow', () => {
     try {
       runtime.close()
       runtime = makeRuntime(fakeRunner())
-      const submitted = runtime.submit({
-        text: '实现一个可验证的小功能',
-        by: 'owner',
-        source: 'dsh-session:sess-fault:msg-1',
-      })
+      const submitted = submitReq('dsh-session:sess-fault:msg-1')
       const reqId = reqIdOf(submitted)
       await runNext(reqId, 'analyze')
       runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -1834,11 +1708,7 @@ describe('continuous four-Agent flow', () => {
         // 会让 afterEach 的 rmSync 报 EPERM。
         runtime.close()
         runtime = makeRuntime(fakeRunner())
-        const submitted = runtime.submit({
-          text: '实现一个可验证的小功能',
-          by: 'owner',
-          source: 'dsh-session:sess-fault-bad:msg-1',
-        })
+        const submitted = submitReq('dsh-session:sess-fault-bad:msg-1')
         reqId = reqIdOf(submitted)
         await runNext(reqId, 'analyze')
         runtime.autoQueueRequests()
@@ -1864,11 +1734,7 @@ describe('continuous four-Agent flow', () => {
       // 换新运行时前先关闭旧库句柄：Windows 下未释放的 SQLite 会让 afterEach 清理报 EPERM。
       runtime.close()
       runtime = makeRuntime(fakeRunner())
-      const submitted = runtime.submit({
-        text: '实现一个可验证的小功能',
-        by: 'owner',
-        source: 'dsh-session:sess-fault-replace:msg-1',
-      })
+      const submitted = submitReq('dsh-session:sess-fault-replace:msg-1')
       const reqId = reqIdOf(submitted)
       await runNext(reqId, 'analyze')
       runtime.autoQueueRequests()
@@ -2036,11 +1902,7 @@ describe('development session routing failures', () => {
     // 换新运行时前先关闭旧库句柄，否则 Windows 下 afterEach 清理会报 EPERM。
     runtime.close()
     runtime = makeRuntime(runner)
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-cancel:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-cancel:msg-1')
     reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -2055,11 +1917,7 @@ describe('development session routing failures', () => {
     runner = fakeRunner({ clarification: true })
     runtime.close()
     runtime = makeRuntime(runner)
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-clarify:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-clarify:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
@@ -2075,11 +1933,7 @@ describe('development session routing failures', () => {
     runner = fakeRunner({ devExtraFile: 'src/evil.ts' })
     runtime.close()
     runtime = makeRuntime(runner, { activeRoots: ['docs/'] })
-    const submitted = runtime.submit({
-      text: '实现一个可验证的小功能',
-      by: 'owner',
-      source: 'dsh-session:sess-scope:msg-1',
-    })
+    const submitted = submitReq('dsh-session:sess-scope:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())

@@ -28,7 +28,7 @@ import {
 } from '../domain/status.js'
 import { attemptAllowed } from '../domain/limits.js'
 import { commitBindingDecision } from '../domain/commit-binding.js'
-import { FAILURE_PLANNING, FAILURE_VERIFICATION } from '../domain/counting.js'
+import { FAILURE_FORMAL_TEST, FAILURE_PLANNING, FAILURE_VERIFICATION } from '../domain/counting.js'
 import { MAX_AUTO_RETRIES } from '../domain/auto-retry.js'
 
 const MAX_REPAIR_ROUNDS = 3
@@ -76,6 +76,14 @@ import {
   type RequirementIssueEvidence,
 } from '../domain/issue.js'
 import { parseVerificationReport } from '../domain/verification.js'
+
+const COMMIT_CHECK_EXCERPT_LIMIT = 1500
+
+function commitCheckExcerpt(output: string): string {
+  const text = output.replace(/\u001b\[[0-9;]*m/g, '').trim()
+  if (text === '') return ''
+  return text.length <= COMMIT_CHECK_EXCERPT_LIMIT ? text : text.slice(-COMMIT_CHECK_EXCERPT_LIMIT)
+}
 
 function commandEvidence(raw: unknown): IssueCommandEvidence | null {
   const item = asRecord(raw)
@@ -362,6 +370,87 @@ export class AdvancePipeline {
       'utf8',
     )
     return { ok: true, commitSha: commit.commitSha }
+  }
+
+  private recordCommitCheckIssue(input: {
+    reqId: string
+    requirement: Requirement
+    plan: TaskPlan
+    candidate: CandidateFile
+    detail: string
+    workspace: string
+  }): RequirementIssue | null {
+    if (!input.detail.startsWith('提交检查退出码')) return null
+    const checkLogPath = join(
+      integrationDir(this.deps.config, input.reqId, input.candidate.candidateSha256),
+      'commit-check.log',
+    )
+    let output: string
+    try {
+      output = readFileSync(checkLogPath, 'utf8')
+    } catch {
+      output = ''
+    }
+    const excerpt = commitCheckExcerpt(output)
+    const blocking = [
+      `${input.detail}：受控提交前的检查未通过，提交被拒绝`,
+      ...(excerpt === '' ? [] : [`提交检查输出（尾部）：${excerpt}`]),
+    ]
+    const now = this.deps.now()
+    const attempt = nextIssueAttempt(this.deps.issues.issuesFor(input.reqId))
+    const verification = this.deps.repo.verification(input.reqId, input.plan.planVersion)
+    const issue = buildRequirementIssue({
+      issueId: `issue-${now.replace(/[-:TZ.]/g, '').slice(0, 14)}-${randomUUID().slice(0, 6)}`,
+      requirementId: input.reqId,
+      project: this.deps.config.project,
+      attempt,
+      stage: ISSUE_STAGE_VERIFICATION,
+      status: ISSUE_OPEN,
+      summary: `提交检查阻断（attempt ${attempt}）：${input.detail}`.slice(0, 1000),
+      evidence: {
+        blocking,
+        summary: '受控提交前的检查未通过，提交被拒绝',
+        commands: [],
+        logs: [checkLogPath],
+        environment: {
+          project: this.deps.config.project,
+          projectPath: this.deps.config.projectPath,
+          platform: process.platform,
+          nodeVersion: process.version,
+          pid: process.pid,
+          hostname: hostname(),
+          pluginVersion: PLUGIN_VERSION,
+          requirementStatus: input.requirement.status,
+          requirementVersion: input.requirement.versions.length,
+          planVersion: input.plan.planVersion,
+          candidateSha256: input.candidate.candidateSha256,
+          candidateVersion: input.candidate.candidateVersion,
+          candidateDiffPath: input.candidate.diffPath,
+          verificationReportPath: verification?.reportPath ?? '',
+          verificationReportSha256: verification?.reportSha256 ?? '',
+          verificationEvidenceDir: verification?.evidenceDir ?? '',
+          devWorkspace: input.workspace,
+        },
+        state: {
+          attempt,
+          stage: ISSUE_STAGE_VERIFICATION,
+          verificationVerdict: verification?.verdict ?? '',
+        },
+      },
+      verificationSha256: verification?.reportSha256 ?? '',
+      candidateSha256: input.candidate.candidateSha256,
+      createdAt: now,
+      updatedAt: now,
+      resolvedAt: '',
+    })
+    this.deps.issues.record(issue)
+    this.deps.repo.recordFailureRound(input.reqId, {
+      roundId: `commit-check-${input.candidate.candidateSha256}-${attempt}`,
+      stage: FAILURE_FORMAL_TEST,
+      summary: `受控提交前检查失败：${input.detail}`.slice(0, 1000),
+      occurredAt: now,
+    })
+    return issue
   }
 
   recordVerificationIssue(input: {
@@ -886,8 +975,10 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
   private async commitVerifiedCandidate(input: {
     reqId: string
     plan: TaskPlan
+    requirement: Requirement
     candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>>
     requirementTitle: string
+    workspace: string
   }): Promise<{ state: 'done' | 'failed'; detail: string }> {
     const commit = await this.commitCandidate({
       reqId: input.reqId,
@@ -896,10 +987,24 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       requirementTitle: input.requirementTitle,
     })
     if (!commit.ok) {
+      const issue = this.recordCommitCheckIssue({
+        reqId: input.reqId,
+        requirement: input.requirement,
+        plan: input.plan,
+        candidate: input.candidate,
+        detail: commit.detail,
+        workspace: input.workspace,
+      })
+      const suffix =
+        issue === null ? '' : `；问题单 ${issue.issueId} 保留在研发队列，等待按提交检查输出修复`
       if (this.deps.repo.getRequirement(input.reqId)?.status !== CANCELLED) {
-        this.deps.repo.setStatus(input.reqId, 'blocked', `受控提交未完成：${commit.detail}`)
+        this.deps.repo.setStatus(
+          input.reqId,
+          'blocked',
+          `受控提交未完成：${commit.detail}${suffix}`,
+        )
       }
-      return { state: 'failed', detail: `受控提交未完成：${commit.detail}` }
+      return { state: 'failed', detail: `受控提交未完成：${commit.detail}${suffix}` }
     }
     this.deps.repo.setStatus(input.reqId, COMMITTED, `已提交 ${commit.commitSha.slice(0, 12)}`)
     return {
@@ -986,8 +1091,10 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         return await this.commitVerifiedCandidate({
           reqId,
           plan,
+          requirement,
           candidate,
           requirementTitle: requirementTitle(requirement),
+          workspace,
         })
       }
       const recorded = verification.verification
