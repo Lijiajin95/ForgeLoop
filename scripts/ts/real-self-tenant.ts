@@ -1,9 +1,12 @@
-import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { errorOf, parseJsonRecord, recordOf, requireValue } from './support/runtime.ts'
 import { mintSessionCookie, readBrowserSecret } from './web-credential.ts'
+
+export interface HostLiveness {
+  readonly exitCode: number | null
+}
 
 export interface TenantHostPaths {
   readonly project: string
@@ -35,7 +38,7 @@ function tail(path: string, bytes = 2000): string {
 }
 
 export async function waitForDatabase(
-  child: ChildProcess,
+  child: HostLiveness,
   dbPath: string,
   logPath: string,
   timeoutMs = TENANT_TIMEOUT_MS,
@@ -56,7 +59,7 @@ function webTokenOf(logPath: string): string | undefined {
   return match?.[1]
 }
 
-async function waitForToken(child: ChildProcess, logPath: string): Promise<string> {
+async function waitForToken(child: HostLiveness, logPath: string): Promise<string> {
   const deadline = Date.now() + TOKEN_TIMEOUT_MS
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
@@ -125,7 +128,7 @@ async function registerWorkspace(probe: WebProbe, projectPath: string): Promise<
 }
 
 async function registerCoordinatorWorkspace(
-  child: ChildProcess,
+  child: HostLiveness,
   paths: TenantHostPaths,
 ): Promise<string> {
   try {
@@ -140,7 +143,7 @@ async function registerCoordinatorWorkspace(
 }
 
 async function waitForTenantDatabase(
-  child: ChildProcess,
+  child: HostLiveness,
   paths: TenantHostPaths,
   workspaceId: string,
 ): Promise<void> {
@@ -159,7 +162,7 @@ async function waitForTenantDatabase(
  * 注册或建库失败都收口为“没有可消费的租户”，避免把租户缺失误报成库文件缺失。
  */
 export async function attachCoordinatorTenant(
-  child: ChildProcess,
+  child: HostLiveness,
   paths: TenantHostPaths,
 ): Promise<void> {
   const workspaceId = await registerCoordinatorWorkspace(child, paths)

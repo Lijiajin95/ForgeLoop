@@ -47,6 +47,7 @@ import {
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
+import { installerSource } from './real-self-installer.ts'
 import { submitOutcome } from './real-self-submit.ts'
 
 requireVerificationContainer()
@@ -66,6 +67,39 @@ function pythonCommand(): string {
 const PYTHON = pythonCommand()
 const ENABLED = process.env['FORGELOOP_REAL_SELF'] === '1' || process.argv.includes('--self')
 const KEEP = process.env['KEEP'] === '1' || process.env['FORGELOOP_REAL_SELF_KEEP'] === '1'
+const SUCCESSOR = process.env['FORGELOOP_REAL_SELF_SUCCESSOR'] === '1'
+const SUCCESSOR_HEADLESS_PROFILE = 'm1-self-target-headless'
+const SUCCESSOR_TIMEOUT_MS = Number(
+  process.env['FORGELOOP_REAL_SELF_SUCCESSOR_TIMEOUT_MS'] ?? 3_600_000,
+)
+
+const SUCCESSOR_REQUIREMENT = [
+  '明确展示需求无法自动推进的原因',
+  '需求来源：FL-002，需求提交后若未自动推进，用户无法知道卡在哪个环节、缺少什么条件、下一步能做什么。',
+  '',
+  '背景：用户提交需求后，若任务没有继续运行，目前只能看到需求状态与一段 blocked_reason 文本，',
+  '无法直接知道当前卡在哪个环节、缺少什么条件、下一步可以做什么，也不知道谁能够处理。',
+  '',
+  '要求：',
+  '1. 后端提供“无法自动推进原因”的统一判定：复用现有 auto-queue / auto-retry / admission 等真实判定，',
+  '   给出当前状态、相关证据、等待条件与可处理者（owner / system / 研发会话）。',
+  '2. 同一需求版本与状态下，该判定与协调器领取逻辑使用同一套依据。',
+  '3. 对无法确定的状态明确标记未知，不得猜测。',
+  '4. 不改变现有准入、授权与执行条件，不新增越权执行操作。',
+  '',
+  '需要覆盖的状态：自动推进关闭、自治未启用、需求未就绪、有待澄清内容、缺少准入、缺少任务包、',
+  '任务依赖未满足、当前研发会话繁忙、原研发会话不可恢复、工作区异常、已有请求正在执行、正在退避等待、',
+  '超过工时、失败额度不足、人工决定未完成、停止状态、存在未核对副作用、候选版本变化、独立验证未通过、',
+  '宿主工作区未正确注册、必要配置缺失。',
+  '',
+  '验收标准：',
+  '- 需求详情视图能从后端取得上述判定，包含状态、证据、等待条件、可处理者；无法确定时明确标记未知。',
+  '- 新增行为测试覆盖“自动推进关闭 / 缺少准入 / 正在退避等待 / 研发会话繁忙”等状态的判定与展示。',
+  '- 相关行为测试通过；TypeScript 类型检查通过；node scripts/m1-check.mjs 通过。',
+  '',
+  '测试命令：node scripts/m1-check.mjs',
+  '提交者：脚本 Agent（m1-self-e2e）；不是 owner 批准，也不代表所有者验收。',
+].join('\n')
 /** 原始轨迹含模型输出，默认不进入上传工件；诊断运行显式开启。 */
 const ARCHIVE_EVIDENCE = process.env['FORGELOOP_REAL_SELF_EVIDENCE'] === '1'
 /** 中断验收模式：部署进入 applying 后真实杀掉协调宿主，重启后核对恢复。 */
@@ -673,16 +707,36 @@ function writeCoordinatorConfig(paths: Paths): void {
   writeFileSync(paths.coordinatorConfig, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
 }
 
-/** 目标宿主只需要被动加载插件并写出运行身份；独立 records、不自动推进。 */
+/** 目标宿主加载候选插件后即升级实例：装好即可继续承接下一条需求（B06）。 */
 function writeTargetConfig(paths: Paths): void {
   const config = {
-    project: 'm1-self-target',
+    project: TARGET_ID,
     projectPath: paths.project,
     recordsRoot: join(paths.targetDir, 'records'),
-    pollSeconds: 3600,
-    owner: 'm1-self-target',
-    autoAdvance: false,
-    autonomy: { enabled: false },
+    pollSeconds: 2,
+    owner: TARGET_ID,
+    autoAdvance: true,
+    agent: {
+      provider: AGENT_PROVIDER,
+      model: AGENT_MODEL,
+      timeoutSeconds: TURN_TIMEOUT_SECONDS,
+      maxTurnSeconds: TURN_TIMEOUT_SECONDS,
+      idleTimeoutSeconds: 600,
+    },
+    formalTestTimeoutSeconds: 300,
+    maxTaskAttempts: MAX_TASK_ATTEMPTS,
+    failureRoundsPerGrant: MAX_FAILURE_ROUNDS,
+    maxVerificationAttempts: 3,
+    candidateBuildCommand: ['node', '-e', 'process.exit(0)'],
+    candidatePackageCommand: ['node', 'scripts/m1-package.mjs'],
+    candidateArtifactPath: 'dist/artifact.json',
+    autonomy: {
+      enabled: true,
+      allowAnySource: true,
+      allowCodeCommit: true,
+      requireOwner: false,
+      commitCheckCommand: ['node', 'scripts/m1-check.mjs', '--commit'],
+    },
     ops: { enabled: false },
     deployments: { enabled: false },
   }
@@ -701,17 +755,22 @@ function startCoordinator(paths: Paths, env: NodeJS.ProcessEnv, port: number): C
   return spawnLogged(spec, { cwd: ROOT, env, logPath: paths.coordinatorLog })
 }
 
-function submitRequirement(env: NodeJS.ProcessEnv, clientKey: string): string {
+function submitRequirement(
+  env: NodeJS.ProcessEnv,
+  clientKey: string,
+  text: string = REQUIREMENT,
+  profile: string = HEADLESS_PROFILE,
+): string {
   const prompt = [
     'You are running a ForgeLoop end-to-end check.',
     'Call the forgeloop_submit_requirement tool exactly once with these arguments:',
-    `text: ${JSON.stringify(REQUIREMENT)}`,
+    `text: ${JSON.stringify(text)}`,
     `client_key: ${JSON.stringify(clientKey)}`,
     'After the tool returns, answer with the requirement id exactly as returned. Do not call other tools and do not modify files.',
   ].join('\n')
   const spec = dshCommand([
     '--profile',
-    HEADLESS_PROFILE,
+    profile,
     ...(PATCH ? ['--patch', PATCH] : []),
     '--json',
     prompt,
@@ -923,345 +982,21 @@ async function waitForDelivery(dbPath: string, reqId: string): Promise<Snapshot>
   )
 }
 
-function installerEnvironmentLines(paths: Paths): string[] {
-  return [
-    'import hashlib, json, os, signal, socket, subprocess, sys, time',
-    '',
-    `NODE_EXE = ${JSON.stringify(process.execPath)}`,
-    `DSH_CLI = ${JSON.stringify(DSH_CLI)}`,
-    `TARGET_HOME = ${JSON.stringify(paths.targetHome)}`,
-    `TARGET_PROFILE = ${JSON.stringify(TARGET_PROFILE)}`,
-    `TARGET_CONFIG = ${JSON.stringify(paths.targetConfig)}`,
-    `SYSTEM_ROOT = ${JSON.stringify(process.env['SystemRoot'] ?? '')}`,
-    '',
-    'args = sys.argv',
-    'op = args[args.index("--op") + 1]',
-    'with open(args[args.index("--plan") + 1], "r", encoding="utf-8") as handle:',
-    '    plan = json.load(handle)',
-    'target = plan["params"]["target"]',
-    'profile_dir = os.path.join(TARGET_HOME, "profiles", TARGET_PROFILE)',
-    'installed = os.path.join(profile_dir, "node_modules", "forgeloop-dsh")',
-    'identity_path = os.path.join(installed, "runtime-identity.json")',
-    'pid_file = os.path.join(target, "host.pid")',
-    'port_file = os.path.join(target, "port")',
-    'host_log = os.path.join(target, "host.log")',
-    'install_record = os.path.join(target, "install.json")',
-    '',
-    'def sha256(path):',
-    '    digest = hashlib.sha256()',
-    '    with open(path, "rb") as handle:',
-    '        for chunk in iter(lambda: handle.read(65536), b""):',
-    '            digest.update(chunk)',
-    '    return digest.hexdigest()',
-    '',
-    'def read_json(path):',
-    '    with open(path, "r", encoding="utf-8") as handle:',
-    '        return json.load(handle)',
-    '',
-    'def write_text(path, text):',
-    '    parent = os.path.dirname(path)',
-    '    if parent:',
-    '        os.makedirs(parent, exist_ok=True)',
-    '    with open(path, "w", encoding="utf-8") as handle:',
-    '        handle.write(text)',
-    '',
-    'def tail(path, limit=2000):',
-    '    try:',
-    '        with open(path, "r", encoding="utf-8", errors="replace") as handle:',
-    '            return handle.read()[-limit:]',
-    '    except Exception:',
-    '        return "(无日志)"',
-    '',
-    'def alive(pid):',
-    '    if not pid or pid <= 0:',
-    '        return False',
-    '    try:',
-    '        os.kill(pid, 0)',
-    '        return True',
-    '    except Exception:',
-    '        return False',
-    '',
-    'def host_env():',
-    '    env = dict(os.environ)',
-    '    if SYSTEM_ROOT and not env.get("SystemRoot"):',
-    '        env["SystemRoot"] = SYSTEM_ROOT',
-    '    env["DSH_HOME"] = TARGET_HOME',
-    '    env["FORGELOOP_CONFIG"] = TARGET_CONFIG',
-    '    env["FORGELOOP_DSH_CLI"] = DSH_CLI',
-    '    return env',
-    '',
-    'def run_cli(cli_args, timeout=600):',
-    '    command = [NODE_EXE, DSH_CLI] + cli_args',
-    '    proc = subprocess.run(command, cwd=target, env=host_env(), capture_output=True, text=True,',
-    '                          encoding="utf-8", errors="replace", timeout=timeout)',
-    '    if proc.returncode != 0:',
-    '        raise RuntimeError("dsh " + " ".join(cli_args) + " 退出码 " + str(proc.returncode) + "："',
-    '                           + (proc.stderr or proc.stdout or "")[-800:])',
-    '    return proc.stdout',
-    '',
-    'def stop_host():',
-    '    pid = 0',
-    '    try:',
-    '        with open(pid_file, "r", encoding="utf-8") as handle:',
-    '            pid = int(handle.read().strip())',
-    '    except Exception:',
-    '        pid = 0',
-    '    if pid and alive(pid):',
-    '        try:',
-    '            os.kill(pid, signal.SIGKILL)',
-    '        except Exception:',
-    '            subprocess.run(["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True, text=True)',
-    '        for _ in range(100):',
-    '            if not alive(pid):',
-    '                break',
-    '            time.sleep(0.1)',
-    '    try:',
-    '        os.remove(pid_file)',
-    '    except Exception:',
-    '        pass',
-    '',
-    'def free_port():',
-    '    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)',
-    '    sock.bind(("127.0.0.1", 0))',
-    '    port = sock.getsockname()[1]',
-    '    sock.close()',
-    '    return port',
-    '',
-  ]
-}
-
-function installerHelperLines(): string[] {
-  return [
-    'def ensure_profile():',
-    '    if os.path.isfile(os.path.join(profile_dir, "package.json")):',
-    '        return',
-    '    run_cli(["--profile", TARGET_PROFILE, "--from-default-profile", "web", "--dump-config"])',
-    '',
-    'def install_tarball(tarball):',
-    '    if not os.path.isfile(tarball):',
-    '        raise RuntimeError("制品不存在：" + tarball)',
-    '    digest = sha256(tarball)',
-    '    ensure_profile()',
-    '    run_cli(["plugin", "--profile", TARGET_PROFILE, "add", "--offline", tarball])',
-    '    if not os.path.isdir(installed):',
-    '        raise RuntimeError("安装后没有找到插件包目录：" + installed)',
-    '    if os.path.islink(installed):',
-    '        raise RuntimeError("目标 profile 使用链接安装，不能证明真实 tarball 安装")',
-    '    write_text(os.path.join(installed, "artifact.sha256"), digest + "\\n")',
-    '    return digest',
-    '',
-    'def start_host():',
-    '    try:',
-    '        os.remove(identity_path)',
-    '    except Exception:',
-    '        pass',
-    '    port = free_port()',
-    '    patch = os.environ.get("FORGELOOP_REAL_MODEL_PATCH", "").strip()',
-    '    model_args = ["--patch", patch] if patch else []',
-    '    with open(host_log, "w", encoding="utf-8") as log_handle:',
-    '        proc = subprocess.Popen(',
-    '            [NODE_EXE, DSH_CLI, "--profile", TARGET_PROFILE, *model_args, "--port", str(port), "--no-open"],',
-    '            cwd=target,',
-    '            env=host_env(),',
-    '            stdin=subprocess.DEVNULL,',
-    '            stdout=log_handle,',
-    '            stderr=log_handle,',
-    '            start_new_session=True,',
-    '        )',
-    '    write_text(pid_file, str(proc.pid) + "\\n")',
-    '    write_text(port_file, str(port) + "\\n")',
-    '    deadline = time.time() + 120',
-    '    while time.time() < deadline:',
-    '        if proc.poll() is not None:',
-    '            raise RuntimeError("target host 提前退出（退出码 " + str(proc.returncode) + "）：" + tail(host_log))',
-    '        try:',
-    '            identity = read_json(identity_path)',
-    '        except Exception:',
-    '            identity = None',
-    '        if identity and int(identity.get("pid", 0) or 0) == proc.pid:',
-    '            return {"pid": proc.pid, "port": port, "identity": identity}',
-    '        time.sleep(0.2)',
-    '    raise RuntimeError("target host 120 秒内没有写出与进程 pid 一致的 runtime-identity.json：" + tail(host_log))',
-    '',
-    'def installed_digest(relative):',
-    '    try:',
-    '        return sha256(os.path.join(installed, relative))',
-    '    except Exception:',
-    '        return ""',
-    '',
-    'def status_result():',
-    '    installed_version = ""',
-    '    try:',
-    '        installed_version = str(read_json(os.path.join(installed, "package.json")).get("version", ""))',
-    '    except Exception:',
-    '        installed_version = ""',
-    '    marker = ""',
-    '    try:',
-    '        with open(os.path.join(installed, "artifact.sha256"), "r", encoding="utf-8") as handle:',
-    '            marker = handle.read().strip()',
-    '    except Exception:',
-    '        marker = ""',
-    '    identity = None',
-    '    try:',
-    '        identity = read_json(identity_path)',
-    '    except Exception:',
-    '        identity = None',
-    '    identity = identity or {}',
-    '    host_pid = 0',
-    '    try:',
-    '        with open(pid_file, "r", encoding="utf-8") as handle:',
-    '            host_pid = int(handle.read().strip())',
-    '    except Exception:',
-    '        host_pid = 0',
-    '    pid = int(identity.get("pid", 0) or 0)',
-    '    running = alive(pid)',
-    '    index_sha = str(identity.get("indexSha256", ""))',
-    '    service_sha = str(identity.get("serviceSha256", ""))',
-    '    client_sha = str(identity.get("clientSha256", ""))',
-    '    installed_index = installed_digest(os.path.join("lib", "index.js"))',
-    '    installed_service = installed_digest(os.path.join("lib", "runtime", "service.js"))',
-    '    installed_client = installed_digest("client.js")',
-    '    issues = []',
-    '    if not installed_version:',
-    '        issues.append("安装包缺少版本号")',
-    '    if len(marker) != 64:',
-    '        issues.append("安装包缺少 artifact.sha256")',
-    '    if not identity:',
-    '        issues.append("缺少 runtime-identity.json")',
-    '    if identity and identity.get("kind") != "forgeloop-runtime-identity":',
-    '        issues.append("运行身份 kind 不符")',
-    '    if identity and installed_version and identity.get("version") != installed_version:',
-    '        issues.append("运行版本与安装版本不一致")',
-    '    if identity and marker and identity.get("artifactSha256") != marker:',
-    '        issues.append("运行进程制品摘要与安装摘要不一致")',
-    '    if identity and host_pid and pid != host_pid:',
-    '        issues.append("运行身份 pid 与 host.pid 不一致")',
-    '    if identity and not running:',
-    '        issues.append("运行进程不存活")',
-    '    if identity and index_sha != installed_index:',
-    '        issues.append("入口摘要与安装内容不一致")',
-    '    if identity and service_sha != installed_service:',
-    '        issues.append("服务摘要与安装内容不一致")',
-    '    if identity and client_sha != installed_client:',
-    '        issues.append("客户端摘要与安装内容不一致")',
-    '    result = {',
-    '        "ok": len(issues) == 0,',
-    '        "state": "running" if len(issues) == 0 else "unknown",',
-    '        "version": installed_version or str(identity.get("version", "")),',
-    '        "artifactSha256": marker,',
-    '        "runningArtifactSha256": str(identity.get("artifactSha256", "")),',
-    '        "runningPid": pid,',
-    '        "runningStartedAt": str(identity.get("startedAt", "")),',
-    '        "installedVersion": installed_version,',
-    '        "identityVersion": str(identity.get("version", "")),',
-    '        "identityKind": str(identity.get("kind", "")),',
-    '        "indexSha256": index_sha,',
-    '        "serviceSha256": service_sha,',
-    '        "clientSha256": client_sha,',
-    '        "installedIndexSha256": installed_index,',
-    '        "installedServiceSha256": installed_service,',
-    '        "installedClientSha256": installed_client,',
-    '        "hostPid": host_pid,',
-    '        "detail": "；".join(issues) if issues else "安装与运行身份一致",',
-    '    }',
-    '    try:',
-    '        with open(port_file, "r", encoding="utf-8") as handle:',
-    '            result["port"] = int(handle.read().strip())',
-    '    except Exception:',
-    '        result["port"] = 0',
-    '    return result',
-    '',
-  ]
-}
-
-function installerOperationLines(): string[] {
-  return [
-    'if op == "preflight":',
-    '    restorable = os.path.isdir(installed)',
-    '    print(json.dumps({"ok": True, "state": "ready", "detail": "preflight ok",',
-    '                      "restorePoint": "profile:" + TARGET_PROFILE if restorable else ""}))',
-    'elif op == "apply":',
-    '    artifact = plan["artifact"]',
-    '    tarball = artifact["path"]',
-    '    expected = str(artifact.get("sha256", ""))',
-    '    actual = sha256(tarball)',
-    '    if expected and actual != expected:',
-    '        print(json.dumps({"ok": False, "state": "failed", "detail": "制品摘要与计划不一致"}))',
-    '        sys.exit(0)',
-    '    with open(os.path.join(target, "installs.log"), "a", encoding="utf-8") as handle:',
-    '        handle.write(str(time.time()) + " " + str(artifact.get("sha256", "")) + "\\n")',
-    '    time.sleep(' + String(INSTALL_DELAY_SECONDS) + ')',
-    '    stop_host()',
-    '    try:',
-    '        marker = install_tarball(tarball)',
-    '        started = start_host()',
-    '    except Exception as error:',
-    '        try:',
-    '            stop_host()',
-    '        except Exception:',
-    '            pass',
-    '        print(json.dumps({"ok": False, "state": "failed", "detail": str(error)}))',
-    '        sys.exit(0)',
-    '    identity = started["identity"]',
-    '    with open(install_record, "w", encoding="utf-8") as handle:',
-    '        json.dump({"version": str(artifact.get("version", "")), "artifactSha256": marker,',
-    '                   "pid": started["pid"], "port": started["port"],',
-    '                   "startedAt": str(identity.get("startedAt", "")),',
-    '                   "appliedAtEpoch": time.time()}, handle)',
-    '    print(json.dumps({"ok": True, "state": "applied", "version": str(artifact.get("version", "")),',
-    '                      "artifactSha256": marker, "runningArtifactSha256": str(identity.get("artifactSha256", "")),',
-    '                      "runningPid": started["pid"], "runningStartedAt": str(identity.get("startedAt", "")),',
-    '                      "detail": "已安装并重启 target host pid=" + str(started["pid"])}))',
-    'elif op == "status":',
-    '    print(json.dumps(status_result(), ensure_ascii=False))',
-    'elif op == "rollback":',
-    '    previous = plan.get("previous")',
-    '    if not previous:',
-    '        print(json.dumps({"ok": False, "state": "failed", "detail": "没有上一已验证制品"}))',
-    '        sys.exit(0)',
-    '    path = str(previous.get("path", ""))',
-    '    expected = str(previous.get("sha256", ""))',
-    '    if not os.path.isfile(path):',
-    '        print(json.dumps({"ok": False, "state": "failed", "detail": "上一已验证制品不存在"}))',
-    '        sys.exit(0)',
-    '    if expected and sha256(path) != expected:',
-    '        print(json.dumps({"ok": False, "state": "failed", "detail": "上一已验证制品摘要不一致"}))',
-    '        sys.exit(0)',
-    '    stop_host()',
-    '    try:',
-    '        marker = install_tarball(path)',
-    '        started = start_host()',
-    '    except Exception as error:',
-    '        try:',
-    '            stop_host()',
-    '        except Exception:',
-    '            pass',
-    '        print(json.dumps({"ok": False, "state": "failed", "detail": str(error)}))',
-    '        sys.exit(0)',
-    '    identity = started["identity"]',
-    '    print(json.dumps({"ok": True, "state": "rolled_back", "version": str(previous.get("version", "")),',
-    '                      "artifactSha256": marker, "runningArtifactSha256": str(identity.get("artifactSha256", "")),',
-    '                      "runningPid": started["pid"], "runningStartedAt": str(identity.get("startedAt", "")),',
-    '                      "detail": "已回退并重启 target host pid=" + str(started["pid"])}))',
-    'elif op == "data-rollback":',
-    '    print(json.dumps({"ok": True, "state": "rolled_back", "detail": "no data scope"}))',
-    'else:',
-    '    print(json.dumps({"ok": False, "state": "failed", "detail": "unknown op"}))',
-    '',
-  ]
-}
-
-function installerSource(paths: Paths): string {
-  return [
-    ...installerEnvironmentLines(paths),
-    ...installerHelperLines(),
-    ...installerOperationLines(),
-  ].join('\n')
-}
-
 function writeInstaller(paths: Paths): void {
   mkdirSync(dirname(paths.installScript), { recursive: true })
-  writeFileSync(paths.installScript, installerSource(paths), 'utf8')
+  writeFileSync(
+    paths.installScript,
+    installerSource({
+      targetHome: paths.targetHome,
+      targetConfig: paths.targetConfig,
+      nodeExe: process.execPath,
+      dshCli: DSH_CLI,
+      targetProfile: TARGET_PROFILE,
+      systemRoot: process.env['SystemRoot'] ?? '',
+      installDelaySeconds: INSTALL_DELAY_SECONDS,
+    }),
+    'utf8',
+  )
 }
 
 function runInstaller(paths: Paths, op: string, planPath: string): Row {
@@ -1773,6 +1508,158 @@ async function interruptDuringDeploy(request: InterruptRequest): Promise<Interru
   throw new Error('等待部署进入 applying 超时，未能注入中断')
 }
 
+function successorDbPath(paths: Paths): string {
+  return join(paths.targetDir, 'records', 'projects', TARGET_ID, 'records.sqlite')
+}
+
+async function waitForSuccessor(dbPath: string, reqId: string): Promise<Snapshot> {
+  const deadline = Date.now() + SUCCESSOR_TIMEOUT_MS
+  let lastLine = ''
+  let blockedSince: number | null = null
+  while (Date.now() < deadline) {
+    const snapshot = readSnapshot(dbPath, reqId)
+    const line = describeSnapshot(snapshot)
+    if (line !== lastLine) {
+      log(`升级后进度：${line}`)
+      lastLine = line
+    }
+    const status = rowString(snapshot.requirement, 'status')
+    if (status === 'cancelled' || status === 'rejected') {
+      throw new Error(
+        `第二条需求停在 ${status}：${rowString(snapshot.requirement, 'blocked_reason')}`,
+      )
+    }
+    if (rowString(snapshot.handoff, 'state')) {
+      throw new Error(`第二条需求自动交付失败：${rowString(snapshot.handoff, 'detail')}`)
+    }
+    if (status === 'blocked') {
+      blockedSince ??= Date.now()
+      if (Date.now() - blockedSince > BLOCKED_GRACE_MS) {
+        throw new Error(
+          `第二条需求持续阻塞超过 ${Math.round(BLOCKED_GRACE_MS / 1000)} 秒：${rowString(snapshot.requirement, 'blocked_reason')}`,
+        )
+      }
+    } else {
+      blockedSince = null
+    }
+    if ((status === 'committed' || status === 'accepted') && snapshot.build !== undefined) {
+      return snapshot
+    }
+    await sleep(5_000)
+  }
+  throw new Error(
+    `等待第二条需求到 committed 超时（${Math.round(SUCCESSOR_TIMEOUT_MS / 1000)} 秒）；最后状态：${lastLine}`,
+  )
+}
+
+interface SuccessorRequest {
+  readonly paths: Paths
+  readonly summary: Row
+  readonly failures: string[]
+  readonly reqId: string
+}
+
+async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
+  const { paths, summary, failures, reqId } = request
+  const delivered = readSnapshot(paths.dbPath, reqId)
+  const tarball = rowString(delivered.build, 'tarball')
+  const buildSha = rowString(delivered.build, 'artifact_sha256')
+  const targetDb = successorDbPath(paths)
+  if (tarball === '' || buildSha === '') {
+    failures.push('升级后承接：交付记录缺少候选构建，无法继续')
+    return
+  }
+  const successorEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...gitIdentityEnv(),
+    DSH_HOME: paths.targetHome,
+    FORGELOOP_CONFIG: paths.targetConfig,
+    FORGELOOP_SELF_NODE_MODULES: join(paths.project, 'node_modules'),
+    FORGELOOP_DSH_CLI: DSH_CLI,
+  }
+  log('升级后承接：为目标宿主绑定工作区租户，并准备候选版本的提交入口')
+  await attachCoordinatorTenant(
+    { exitCode: null },
+    {
+      project: paths.project,
+      dbPath: targetDb,
+      coordinatorLog: join(paths.targetDir, 'host.log'),
+      coordinatorHome: paths.targetHome,
+    },
+  )
+  installProfile({
+    home: paths.targetHome,
+    profile: SUCCESSOR_HEADLESS_PROFILE,
+    template: 'headless',
+    tarball,
+    env: successorEnv,
+  })
+  const clientKey = `m1-successor-${Date.now().toString(36)}`
+  const successorReqId = submitRequirement(
+    successorEnv,
+    clientKey,
+    SUCCESSOR_REQUIREMENT,
+    SUCCESSOR_HEADLESS_PROFILE,
+  )
+  summary['successorReqId'] = successorReqId
+  summary['successorClientKey'] = clientKey
+  log(`升级后的实例已受理第二条需求 ${successorReqId}`)
+  const second = await waitForSuccessor(targetDb, successorReqId)
+  const after = readSnapshot(paths.dbPath, reqId)
+  summary['successor'] = {
+    reqId: successorReqId,
+    status: rowString(second.requirement, 'status'),
+    analyses: second.analysisCount,
+    admission: rowString(second.admission, 'decision'),
+    plans: second.planCount,
+    tasks: `${second.tasksCompleted}/${second.tasksTotal}`,
+    candidates: second.codeCandidateCount,
+    verification: rowString(second.verification, 'verdict'),
+    review: rowString(second.review, 'verdict'),
+    commitSha: rowString(second.commit, 'commit_sha'),
+    buildSha: rowString(second.build, 'artifact_sha256'),
+    originalStatus: rowString(after.requirement, 'status'),
+  }
+  applyEvidenceChecks(failures, [
+    [
+      rowString(second.requirement, 'status') === 'committed',
+      `第二条需求状态不是 committed：${rowString(second.requirement, 'status')}`,
+    ],
+    [
+      rowString(second.requirement, 'project') === TARGET_ID,
+      `第二条需求项目不符：${rowString(second.requirement, 'project')}`,
+    ],
+    [second.analysisCount >= 1, '第二条需求没有分析记录'],
+    [
+      rowString(second.admission, 'decision') === 'admit',
+      `第二条需求未通过系统准入：${rowString(second.admission, 'decision')}`,
+    ],
+    [second.planCount >= 1, '第二条需求没有任务包'],
+    [
+      second.tasksTotal > 0 && second.tasksCompleted === second.tasksTotal,
+      '第二条需求的任务未全部完成',
+    ],
+    [second.codeCandidateCount >= 1, '第二条需求没有代码候选'],
+    [
+      rowString(second.verification, 'verdict') === 'pass',
+      `第二条需求独立验证未通过：${rowString(second.verification, 'verdict')}`,
+    ],
+    [
+      rowString(second.review, 'verdict') === 'pass',
+      `第二条需求业务终审未通过：${rowString(second.review, 'verdict')}`,
+    ],
+    [rowString(second.commit, 'commit_sha') !== '', '第二条需求没有受控提交'],
+    [rowString(second.build, 'artifact_sha256') !== '', '第二条需求没有候选构建'],
+    [
+      rowString(after.requirement, 'status') === 'committed',
+      '第一条需求在升级后不再保留 committed 状态',
+    ],
+  ])
+  log(
+    `升级后的实例完成第二条需求：${successorReqId} → ${rowString(second.commit, 'commit_sha').slice(0, 12)}`,
+  )
+}
+
 function prepareRun(
   paths: Paths,
   summary: Row,
@@ -2017,6 +1904,15 @@ function finalizeRun(request: FinalizeRunRequest): void {
       mkdirSync(archiveDir, { recursive: true })
       copyFileSync(paths.coordinatorLog, join(archiveDir, 'coordinator.log'))
     }
+    const successorDb = successorDbPath(paths)
+    if (existsSync(successorDb)) {
+      checkpointRecords(successorDb)
+      copyFileSync(successorDb, join(archiveDir, 'successor-records.sqlite'))
+      const successorHostLog = join(paths.targetDir, 'host.log')
+      if (existsSync(successorHostLog)) {
+        copyFileSync(successorHostLog, join(archiveDir, 'successor-host.log'))
+      }
+    }
     mkdirSync(archiveDir, { recursive: true })
     writeFileSync(join(archiveDir, 'summary.raw.json'), `${JSON.stringify(summary, null, 2)}\n`)
     summary['evidenceArchive'] = {
@@ -2092,6 +1988,9 @@ async function main(): Promise<void> {
       failures,
       interruptResult: interrupted?.result,
     })
+    if (SUCCESSOR) {
+      await runSuccessorStep({ paths, summary, failures, reqId })
+    }
   } catch (error) {
     failures.push(`执行失败：${errorText(error)}`)
   } finally {
