@@ -999,11 +999,19 @@ function writeInstaller(paths: Paths): void {
   )
 }
 
+function installerRuntimeEnv(paths: Paths): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    ...gitIdentityEnv(),
+    FORGELOOP_SELF_NODE_MODULES: join(paths.project, 'node_modules'),
+  }
+}
+
 function runInstaller(paths: Paths, op: string, planPath: string): Row {
   const spec = launch(PYTHON, [paths.installScript, '--op', op, '--plan', planPath])
   const result = spawnSync(spec.file, [...spec.args], {
     cwd: dirname(paths.installScript),
-    env: process.env,
+    env: installerRuntimeEnv(paths),
     encoding: 'utf8',
     timeout: 900_000,
     maxBuffer: 16 * 1024 * 1024,
