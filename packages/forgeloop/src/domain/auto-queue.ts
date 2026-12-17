@@ -108,8 +108,11 @@ function blockedRetry(facts: AutoQueueFacts): AutoQueueDecision | null {
 function transientRetry(facts: AutoQueueFacts): AutoQueueDecision | null {
   const request = facts.latestRequest
   if (!request || request.state !== 'failed') return null
-  if (classifyFailure(request.detail) !== 'transient') return null
   if (!TRANSIENT_RETRY_ACTIONS.has(request.action)) return null
+  // 分析请求幂等且自带调用额度：主控异常（评审未完成等）一律按原动作重排，避免需求永久停住。
+  if (request.action !== 'analyze' && classifyFailure(request.detail) !== 'transient') {
+    return null
+  }
   return {
     action: request.action,
     planVersion: request.planVersion,

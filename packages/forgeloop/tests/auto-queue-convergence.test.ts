@@ -220,12 +220,34 @@ describe('自动排队判定（纯函数）', () => {
       autoQueueDecision({
         ...transient,
         latestRequest: {
-          action: 'analyze',
+          action: 'advance',
           state: 'failed',
           detail: '执行异常：spawn npm ENOENT；按失败收口',
           resolvedAt: T0,
           planVersion: 0,
         },
+      }),
+    ).toBeNull()
+  })
+
+  it('非瞬态失败的分析请求也按原动作重排，其它动作仍然挡住', () => {
+    const analyzeFailed = factsOf({
+      latestRequest: {
+        action: 'analyze',
+        state: 'failed',
+        detail: '执行异常：自动评审未完成；按失败收口，可重新执行',
+        resolvedAt: T0,
+        planVersion: 0,
+      },
+      now: NOW_MS + 31_000,
+    })
+    expect(autoQueueDecision(analyzeFailed)).toMatchObject({ action: 'analyze', retry: true })
+    const request = analyzeFailed.latestRequest
+    if (request === null) throw new Error('fixture 缺少失败请求')
+    expect(
+      autoQueueDecision({
+        ...analyzeFailed,
+        latestRequest: { ...request, action: 'advance' },
       }),
     ).toBeNull()
   })
