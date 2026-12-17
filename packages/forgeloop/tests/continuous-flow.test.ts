@@ -921,7 +921,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
       commitCheckCommand: [
         'node',
         '-e',
-        "const fs=require('node:fs');const t=fs.existsSync('docs/a.md')?fs.readFileSync('docs/a.md','utf8'):'';if(!t.startsWith('fixed')){console.error('x eslint(max-statements): function has too many statements (46)');process.exit(1)}console.log('commit check ok')",
+        "const fs=require('node:fs');const t=fs.existsSync('docs/a.md')?fs.readFileSync('docs/a.md','utf8'):'';if(!t.startsWith('fixed')){console.log('noise '.repeat(400));console.error('  x eslint(max-statements): function has too many statements (46). Maximum allowed is 40.');console.error('     ,-[packages/forgeloop/tests/coordinator-stall.test.ts:177:84]');console.error('noise '.repeat(400));process.exit(1)}console.log('commit check ok')",
       ],
     })
     const submitted = submitReq('dsh-session:sess-5b:msg-1')
@@ -934,6 +934,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
     const issue = runtime.issues.latestOpen(reqId)
     expect(issue).not.toBeNull()
     expect(issue?.evidence.blocking.join('\n')).toContain('eslint(max-statements)')
+    expect(issue?.evidence.blocking.join('\n')).toContain('coordinator-stall.test.ts:177:84')
     expect(issue?.candidateSha256).toBe(
       requireValue(runtime.repo.latestCodeCandidate(reqId, 1)).candidateSha256,
     )

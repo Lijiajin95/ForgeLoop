@@ -78,11 +78,34 @@ import {
 import { parseVerificationReport } from '../domain/verification.js'
 
 const COMMIT_CHECK_EXCERPT_LIMIT = 1500
+const COMMIT_CHECK_SIGNAL =
+  /^(?:x|×|✗)\s|^(?:error|Error)(?::|\s+TS\d+)|^FAIL\b|^(?:AssertionError|TypeError|ReferenceError|SyntaxError|RangeError)\b|^Expected\b|^Received\b/u
 
 function commitCheckExcerpt(output: string): string {
-  const text = output.replace(/\u001b\[[0-9;]*m/g, '').trim()
-  if (text === '') return ''
-  return text.length <= COMMIT_CHECK_EXCERPT_LIMIT ? text : text.slice(-COMMIT_CHECK_EXCERPT_LIMIT)
+  const text = output.replace(/\u001b\[[0-9;]*m/g, '')
+  const lines = text
+    .split('\n')
+    .map((line) => line.replace(/\s+$/, ''))
+    .filter((line) => line.trim() !== '')
+  const signals: string[] = []
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = (lines[index] ?? '').trim()
+    if (!COMMIT_CHECK_SIGNAL.test(line)) continue
+    const next = (lines[index + 1] ?? '').trim()
+    const locator = /^(?:,-|-)\[.+\]$/u.test(next) ? next.replace(/^(?:,-|-)\[|\]$/gu, '') : ''
+    signals.push(locator === '' ? line : `${line} @ ${locator}`)
+  }
+  if (signals.length > 0) {
+    const summary = lines
+      .map((line) => line.trim())
+      .filter((line) => /^Found \d+ warnings? and \d+ errors?/u.test(line))
+    return [...summary, ...signals].join('\n').slice(0, COMMIT_CHECK_EXCERPT_LIMIT)
+  }
+  const trimmed = text.trim()
+  if (trimmed === '') return ''
+  return trimmed.length <= COMMIT_CHECK_EXCERPT_LIMIT
+    ? trimmed
+    : trimmed.slice(-COMMIT_CHECK_EXCERPT_LIMIT)
 }
 
 function commandEvidence(raw: unknown): IssueCommandEvidence | null {
