@@ -590,7 +590,8 @@ describe('task run state machine', () => {
     }
     expect(pairs).toBe(STATES.length ** 2)
 
-    // 心跳只刷新已有行；不存在的任务不隐式插入。
+    // 心跳只刷新正在运行的行；不存在的任务不隐式插入，已交付的任务不被迟到活动改回运行。
+    repo.recordTaskRun({ ...base, state: TASK_RUN_RUNNING })
     repo.heartbeatTaskRun({
       requirementId: 'req-runs',
       planVersion: 1,
@@ -599,6 +600,15 @@ describe('task run state machine', () => {
       updatedAt: clock.toISOString(),
     })
     expect(repo.taskRuns('req-runs', 1)[0]?.state).toBe(TASK_RUN_RUNNING)
+    repo.recordTaskRun({ ...base, state: TASK_RUN_DELIVERED })
+    repo.heartbeatTaskRun({
+      requirementId: 'req-runs',
+      planVersion: 1,
+      taskId: 't1',
+      reason: 'heartbeat',
+      updatedAt: clock.toISOString(),
+    })
+    expect(repo.taskRuns('req-runs', 1)[0]?.state).toBe(TASK_RUN_DELIVERED)
     repo.heartbeatTaskRun({
       requirementId: 'req-runs',
       planVersion: 1,

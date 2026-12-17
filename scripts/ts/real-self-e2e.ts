@@ -1474,9 +1474,11 @@ function requirementChecks(reqId: string, evidence: Row): EvidenceCheck[] {
     [Number(evidence['analysisCount']) >= 1, '需求没有分析记录'],
     [rowString(admission, 'decision') === 'admit', `系统准入没有通过：${rowString(admission, 'decision')}`],
     [rowNumber(evidence, 'planVersion') >= 1, '需求没有任务包'],
-    [taskRuns.length > 0 && taskRuns.every((run) => rowString(run, 'state') === 'completed'), `任务没有全部完成：${taskRuns.map((run) => `${rowString(run, 'task_id')}=${rowString(run, 'state')}`).join('、')}`],
+    [taskRuns.length > 0 && taskRuns.every((run) => DELIVERED_TASK_STATES.has(rowString(run, 'state'))), `任务没有全部完成：${taskRuns.map((run) => `${rowString(run, 'task_id')}=${rowString(run, 'state')}`).join('、')}`],
   ]
 }
+
+const DELIVERED_TASK_STATES: ReadonlySet<string> = new Set(['delivered', 'completed'])
 
 function candidateChecks(evidence: Row): EvidenceCheck[] {
   const versions = asRowList(evidence['versions'])
