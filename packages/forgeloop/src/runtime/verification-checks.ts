@@ -666,19 +666,26 @@ export class VerificationCheckRegistry {
   }
 }
 
-function checkGuidance(
+export function checkGuidance(
   argv: readonly string[],
   workspace: string,
   exitCode: number | null,
 ): string {
-  if (exitCode === 0 || argv[0] !== 'node') return ''
+  if (exitCode === null || exitCode === 0 || argv[0] !== 'node') return ''
   const script = argv[1] ?? ''
+  if (script === '-e' || script === '--eval') return boundedScript(argv[2] ?? '')
   if (!script.endsWith('.mjs') && !script.endsWith('.js')) return ''
   const path = isAbsolute(script) ? script : join(workspace, script)
   if (!path.startsWith(workspace)) return ''
   try {
-    return readFileSync(path, 'utf8').slice(0, 2000)
+    return boundedScript(readFileSync(path, 'utf8'))
   } catch {
     return ''
   }
+}
+
+function boundedScript(source: string): string {
+  const text = source.trim()
+  if (text.length <= 2400) return text
+  return `${text.slice(0, 800)}…${text.slice(-1400)}`
 }
