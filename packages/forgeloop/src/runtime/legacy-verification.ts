@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { verificationAttemptDir, verificationPlanDir } from '../config.js'
+import { linkDependencyLayout } from './workspace-modules.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
 import type { TaskPlan } from '../domain/task-plan.js'
 import type { VerificationPlan, VerificationResult } from '../domain/verification.js'
@@ -1027,6 +1028,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         },
       }
     }
+    linkDependencyLayout(this.deps.config.projectPath, workspace)
     const applied = await runCommand(
       'git',
       ['apply', '--binary', input.candidate.diffPath],
