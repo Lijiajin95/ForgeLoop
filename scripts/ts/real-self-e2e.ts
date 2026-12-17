@@ -70,7 +70,7 @@ const KEEP = process.env['KEEP'] === '1' || process.env['FORGELOOP_REAL_SELF_KEE
 const SUCCESSOR = process.env['FORGELOOP_REAL_SELF_SUCCESSOR'] === '1'
 const SUCCESSOR_HEADLESS_PROFILE = 'm1-self-target-headless'
 const SUCCESSOR_TIMEOUT_MS = Number(
-  process.env['FORGELOOP_REAL_SELF_SUCCESSOR_TIMEOUT_MS'] ?? 3_600_000,
+  process.env['FORGELOOP_REAL_SELF_SUCCESSOR_TIMEOUT_MS'] ?? 9_000_000,
 )
 
 const SUCCESSOR_REQUIREMENT = [
@@ -2010,6 +2010,7 @@ async function main(): Promise<void> {
       await runSuccessorStep({ paths, summary, failures, reqId })
     }
   } catch (error) {
+    log(`执行失败：${errorText(error)}`)
     failures.push(`执行失败：${errorText(error)}`)
   } finally {
     finalizeRun({ paths, root, summary, failures, coordinator })

@@ -1,4 +1,5 @@
 import { copyFileSync, mkdirSync, readdirSync, statSync } from 'node:fs'
+import type { Dirent } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 
 const SOURCE =
@@ -159,7 +160,14 @@ export interface EvidenceArchiveSelection {
 }
 
 function listEvidenceFiles(root: string, current: string, out: string[]): void {
-  for (const entry of readdirSync(current, { withFileTypes: true })) {
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(current, { withFileTypes: true })
+  } catch (error) {
+    if (isMissingFileError(error)) return
+    throw error
+  }
+  for (const entry of entries) {
     if (SKIPPED_DIRECTORIES.has(entry.name)) continue
     const path = join(current, entry.name)
     if (entry.isDirectory()) listEvidenceFiles(root, path, out)
@@ -188,7 +196,13 @@ export function selectEvidenceFiles(
   const skipped: string[] = []
   let bytes = 0
   for (const item of ranked) {
-    const size = statSync(join(root, item.file)).size
+    let size: number
+    try {
+      size = statSync(join(root, item.file)).size
+    } catch (error) {
+      if (isMissingFileError(error)) continue
+      throw error
+    }
     const cap = /records\.sqlite$/u.test(item.file)
       ? EVIDENCE_MAX_SQLITE_BYTES
       : EVIDENCE_MAX_FILE_BYTES
