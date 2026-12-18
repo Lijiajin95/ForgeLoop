@@ -465,6 +465,65 @@ const STATUS_KEYS = [
   'detail',
 ] as const
 
+export function configSnapshot(configPath: string): { digest: string; problems: string[] } {
+  const raw = readFileSync(configPath, 'utf8')
+  const digest = createHash('sha256').update(raw).digest('hex')
+  const problems: string[] = []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return { digest, problems: ['目标配置不是合法 JSON'] }
+  }
+  if (!isRow(parsed)) return { digest, problems: ['目标配置不是对象'] }
+  const autonomy = parsed['autonomy']
+  if (!isRow(autonomy) || autonomy['enabled'] !== true || autonomy['allowCodeCommit'] !== true) {
+    problems.push('目标配置的 autonomy 授权在升级后不可用')
+  }
+  if (
+    !isRow(autonomy) ||
+    !Array.isArray(autonomy['commitCheckCommand']) ||
+    autonomy['commitCheckCommand'].length === 0
+  ) {
+    problems.push('目标配置缺少 commitCheckCommand')
+  }
+  const agent = parsed['agent']
+  if (!isRow(agent) || text(agent['provider']) === '' || text(agent['model']) === '') {
+    problems.push('目标配置缺少模型路由')
+  }
+  return { digest, problems }
+}
+
+function negativeShaProbe(
+  options: UpgradeCheckOptions,
+  state: { readonly buildSha: string; readonly version: string; readonly tarball: string },
+  previousPid: number,
+  report: UpgradeRow,
+): string[] {
+  const failures: string[] = []
+  const plan = planFor('apply', { targetDir: options.targetDir, ...state })
+  plan['artifact'] = { sha256: '0'.repeat(64), path: state.tarball, version: state.version }
+  const rejected = options.installer(
+    'apply',
+    writePlan(options.root, 'm3-upgrade-negative-sha.json', plan),
+  )
+  report['negativeShaMismatch'] = pick(rejected, [...STATUS_KEYS])
+  if (rejected['ok'] !== false) failures.push('制品摘要不符的安装计划没有被拒绝')
+  const still = options.installer(
+    'status',
+    writePlan(
+      options.root,
+      'm3-status-after-negative.json',
+      planFor('status', { targetDir: options.targetDir, ...state }),
+    ),
+  )
+  report['afterNegativeSha'] = pick(still, [...STATUS_KEYS])
+  if (still['ok'] !== true || countOf(still['runningPid']) !== previousPid) {
+    failures.push('制品摘要不符的安装尝试破坏了现有宿主（不是安全停止）')
+  }
+  return failures
+}
+
 function tarballState(evidence: SuccessorEvidence): {
   readonly buildSha: string
   readonly version: string
@@ -522,6 +581,7 @@ function applySecondUpgrade(
   if (text(before['runningArtifactSha256']) !== previous.sha256) {
     failures.push('第二次安装前宿主运行的不是 FL-001 的 buildSha，不是 V2→V3 升级')
   }
+  failures.push(...negativeShaProbe(options, state, previous.pid, report))
   const plan = planFor('apply', { targetDir: options.targetDir, ...state })
   plan['intentId'] = `m3-upgrade-${options.now()}`
   plan['previous'] = { path: previous.tarball, sha256: previous.sha256, version: previous.version }
@@ -609,6 +669,7 @@ export async function runUpgradeCheck(options: UpgradeCheckOptions): Promise<Upg
   if (failures.length > 0) return { summary: report, failures }
 
   const beforeDigest = continuityDigest(options.successorDb)
+  const configBefore = configSnapshot(options.targetConfig)
   const previous = {
     tarball: text(first.build?.['tarball']),
     sha256: text(first.build?.['artifact_sha256']),
@@ -616,6 +677,14 @@ export async function runUpgradeCheck(options: UpgradeCheckOptions): Promise<Upg
     pid: 0,
   }
   failures.push(...applySecondUpgrade(options, state, previous, report))
+  const configAfter = configSnapshot(options.targetConfig)
+  report['config'] = {
+    digestBefore: configBefore.digest,
+    digestAfter: configAfter.digest,
+    ok: configBefore.digest === configAfter.digest,
+  }
+  if (configBefore.digest !== configAfter.digest) failures.push('升级后目标配置发生变化')
+  failures.push(...configAfter.problems)
   const afterDigest = continuityDigest(options.successorDb)
   report['continuity'] = {
     before: beforeDigest,

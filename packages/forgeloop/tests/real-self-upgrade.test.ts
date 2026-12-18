@@ -1,9 +1,11 @@
 import { expect, it } from 'vitest'
+import { writeFileSync } from 'node:fs'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  configSnapshot,
   continuityDigest,
   readSuccessorEvidence,
   successorIdentityProblems,
@@ -285,6 +287,33 @@ it('reads the final candidate evidence by time, not by the per-candidate attempt
         evidence,
       ),
     ).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('snapshots the target config and flags a missing autonomy or model route', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-upgrade-config-'))
+  const path = join(dir, 'config.json')
+  try {
+    writeFileSync(
+      path,
+      JSON.stringify({
+        autonomy: { enabled: true, allowCodeCommit: true, commitCheckCommand: ['node', 'x.mjs'] },
+        agent: { provider: 'qwen-token-plan-cn', model: 'deepseek-v4.1-flash-1017' },
+      }),
+    )
+    const ok = configSnapshot(path)
+    expect(ok.problems).toEqual([])
+    expect(ok.digest).toHaveLength(64)
+
+    writeFileSync(path, JSON.stringify({ autonomy: { enabled: false }, agent: {} }))
+    const broken = configSnapshot(path)
+    expect(broken.problems).toEqual([
+      expect.stringContaining('autonomy'),
+      expect.stringContaining('commitCheckCommand'),
+      expect.stringContaining('模型路由'),
+    ])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
