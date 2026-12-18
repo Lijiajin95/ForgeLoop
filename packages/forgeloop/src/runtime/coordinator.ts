@@ -299,12 +299,15 @@ export class Coordinator {
     return Math.max(5, Math.min(15, this.pollSeconds)) * 1000
   }
 
-  private stallClosureDetail(taskId: string): string {
+  private stallClosureDetail(taskId: string, requestId: string): string {
     const lastProgressAt = this.runtime.progress.last(taskId)
+    const observedFromStart = requestId !== '' && this.startedAt.has(requestId)
     const progress =
       lastProgressAt > 0
         ? `最后一次可观测进展时间：${new Date(lastProgressAt).toISOString()}`
-        : '无进展记录'
+        : observedFromStart
+          ? '无进展记录'
+          : '无法判断：本进程没有该请求的可观测进展记录'
     return (
       `执行无进展：${progress}；` +
       `${stallThresholdText(this.runtime.config.agent.maxTurnSeconds)}；` +
@@ -327,7 +330,7 @@ export class Coordinator {
         this.runtime.repo.touchAction(action.actionId, now)
         continue
       }
-      const detail = this.stallClosureDetail(action.taskId)
+      const detail = this.stallClosureDetail(action.taskId, requestId)
       if (!this.runtime.repo.finishActionIfStarted(action.actionId, 'interrupted', detail, now)) {
         continue
       }

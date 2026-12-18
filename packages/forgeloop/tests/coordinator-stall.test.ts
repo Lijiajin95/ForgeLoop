@@ -253,6 +253,56 @@ describe('coordinator stall detection', () => {
     expect(signal?.aborted).toBe(true)
   })
 
+  it('reports that progress is unknown when this process holds no record for the action', async () => {
+    replaceTurnLimit(1800)
+    clock = Date.parse('2026-12-17T16:20:00.000Z')
+    const reqId = submit('重启前遗留需求')
+    const requestId = 'rq-unknown-progress'
+    const coordinator = makeCoordinator()
+    coordinator.start()
+    await settle(220)
+
+    runtime.repo.recordRequest({
+      requestId,
+      reqId,
+      project: 'testproj',
+      planVersion: 1,
+      action: 'advance',
+      requestedBy: 'test',
+      source: 'test',
+      now: new Date(clock).toISOString(),
+    })
+    runtime.repo.claimNextRequest('test-owner', new Date(clock).toISOString())
+    runtime.repo.startAction({
+      actionId: `act-${requestId}`,
+      taskId: reqId,
+      node: 'advance',
+      role: 'coordinator',
+      detail: `advance 请求 ${requestId}`,
+      now: new Date(clock).toISOString(),
+      pid: 1,
+    })
+
+    clock = Date.parse('2026-12-17T17:00:00.000Z')
+    await expect(coordinator.runWatchdog()).resolves.toBe(1)
+
+    const actionDetail = runtime.repo.action(`act-${requestId}`)?.detail ?? ''
+    const requestDetail = runtime.repo.request(requestId)?.detail ?? ''
+    reportWatchdogEvidence({
+      scenario: 'insufficient-progress-evidence',
+      actionDetail,
+      requestDetail,
+      actionState: runtime.repo.action(`act-${requestId}`)?.state ?? '',
+    })
+    for (const detail of [actionDetail, requestDetail]) {
+      expect(detail).toContain('无法判断')
+      expect(detail).not.toContain('无进展记录')
+      expect(detail).not.toMatch(ISO_TIMESTAMP)
+      expect(detail).toContain('停滞阈值 35 分钟')
+      expect(detail).toContain('配置的每回合上限 + 宽限')
+    }
+  })
+
   it('reports no progress record without timestamps when the request never progressed', async () => {
     replaceTurnLimit(1800)
     clock = Date.parse('2026-12-17T16:20:00.000Z')
