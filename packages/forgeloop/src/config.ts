@@ -467,6 +467,8 @@ export interface ForgeLoopConfig {
   readonly agent: AgentConfig
   /** 正式测试命令的超时；-1 表示不限。 */
   readonly formalTestTimeoutSeconds: number
+  /** 研发自验通过后、候选形成前运行的确定性预检命令；空数组表示不预检。 */
+  readonly devPrecheckCommand: readonly string[]
   /** 同一任务的研发尝试次数；-1 表示不限。 */
   readonly maxTaskAttempts: number
   /** 每次授权可用的失败轮次；-1 表示不限（仍逐轮记录）。 */
@@ -509,6 +511,7 @@ export interface RawConfig {
   autoReview?: boolean
   agent?: RawAgentConfig
   formalTestTimeoutSeconds?: number
+  devPrecheckCommand?: string[]
   maxTaskAttempts?: number
   failureRoundsPerGrant?: number
   maxVerificationAttempts?: number
@@ -568,6 +571,7 @@ export const PROJECT_PROFILE_FILE = '.forgeloop.json'
 
 export const PROJECT_PROFILE_KEYS = [
   'activeRoots',
+  'devPrecheckCommand',
   'candidateBuildCommand',
   'candidatePackageCommand',
   'candidateArtifactPath',
@@ -1546,6 +1550,7 @@ function resolveEffective(raw: RawConfig, projectPath: string): ForgeLoopConfig 
       'formalTestTimeoutSeconds',
       -1,
     ),
+    devPrecheckCommand: stringList(raw.devPrecheckCommand, 'devPrecheckCommand', []),
     maxTaskAttempts: limitInteger(raw.maxTaskAttempts, 'maxTaskAttempts', -1),
     failureRoundsPerGrant: limitInteger(raw.failureRoundsPerGrant, 'failureRoundsPerGrant', -1),
     maxVerificationAttempts: limitInteger(

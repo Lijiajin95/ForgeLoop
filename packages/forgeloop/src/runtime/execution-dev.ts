@@ -656,6 +656,40 @@ export class ExecutionDev {
     }
   }
 
+  private async devPrecheck(context: {
+    input: Parameters<ExecutionDev['developTaskInSession']>[0]
+    attemptDir: string
+  }): Promise<{ failure: string; retry: string } | null> {
+    const { input, attemptDir } = context
+    const argv = this.deps.config.devPrecheckCommand
+    if (argv.length === 0) return null
+    const result = await this.deps.formalTest({
+      ctx: this.deps.ctx,
+      config: this.deps.config,
+      cwd: input.workspace,
+      argv,
+      timeoutMs: this.deps.config.formalTestTimeoutSeconds * 1000,
+      logPath: join(attemptDir, 'dev-precheck.log'),
+      signal: input.signal,
+    })
+    if (result.exitCode === 0 && !result.aborted && !result.timedOut) return null
+    const failure = result.aborted
+      ? '研发预检被停止'
+      : result.timedOut
+        ? '研发预检超时'
+        : `研发预检未通过（退出码 ${result.exitCode}）`
+    return {
+      failure,
+      retry: [
+        '',
+        '',
+        `${failure}。日志：${result.logPath}`,
+        result.output.slice(-4000),
+        '这是候选形成前的确定性工程约束：请在同一工作区修复后继续。不要修改预算基线或检查脚本来绕过，也不要删减验收要求或功能。',
+      ].join('\n'),
+    }
+  }
+
   private async completeTaskAttempt(context: {
     input: Parameters<ExecutionDev['developTaskInSession']>[0]
     attemptDir: string
@@ -716,6 +750,14 @@ export class ExecutionDev {
         failure: test.exitCode === null ? '自验无退出码' : `自验退出码 ${test.exitCode}`,
         retry: `\n\n研发自验未通过（退出码 ${test.exitCode}）。日志：${test.logPath}\n${test.output.slice(-4000)}\n请在同一工作区修复后继续。`,
       }
+    }
+    const precheck = await this.devPrecheck({ input, attemptDir })
+    if (precheck !== null) {
+      this.deps.recordRun(input.reqId, input.plan, input.task, {
+        state: TASK_RUN_FAILED,
+        reason: `研发预检未通过：${precheck.failure}`,
+      })
+      return { failure: precheck.failure, retry: precheck.retry }
     }
     const capture = await captureCandidate({
       worktreePath: input.workspace,

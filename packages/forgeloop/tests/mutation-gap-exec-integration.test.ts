@@ -324,6 +324,7 @@ interface DevFixtureOptions {
   previousTaskFailure?: ExecutionDevDeps['previousTaskFailure']
   applyDiffFile?: ExecutionDevDeps['applyDiffFile']
   workspaceFiles?: Record<string, string>
+  devPrecheckCommand?: string[]
 }
 
 async function developFixture(options: DevFixtureOptions = {}): Promise<DevFixture> {
@@ -337,6 +338,9 @@ async function developFixture(options: DevFixtureOptions = {}): Promise<DevFixtu
     maxTaskAttempts: options.maxTaskAttempts ?? -1,
     formalTestTimeoutSeconds: options.formalTestTimeoutSeconds ?? -1,
     agent: { timeoutSeconds: -1, maxTurnSeconds: -1 },
+    ...(options.devPrecheckCommand === undefined
+      ? {}
+      : { devPrecheckCommand: options.devPrecheckCommand }),
   })
   const repo = newRepo(dir)
   const task = makeTask(options.task)
@@ -1171,5 +1175,97 @@ describe('candidate integration failure branches', () => {
       detail: `真实项目 HEAD 已从候选基线 ${candidate.baseline.slice(0, 12)} 变为 ${movedHead.slice(0, 12)}；需重新研发`,
     })
     expect(existsSync(join(project.dir, '.git', 'forgeloop-commit.lock'))).toBe(false)
+  })
+})
+
+describe('dev precheck before candidate capture', () => {
+  it('feeds a failing dev precheck back before capturing the candidate', async () => {
+    const formalTest = formalTestScript([
+      { exitCode: 0, output: 'formal test ok' },
+      {
+        exitCode: 1,
+        output:
+          '[token-budget] packages/forgeloop/src/runtime/service.ts: 21804 tokens > 21800（文件上限 25000）',
+      },
+      { exitCode: 0, output: 'formal test ok' },
+      { exitCode: 0, output: '[token-budget] OK：全部文件在 token 预算内' },
+    ])
+    const fixture = await developFixture({
+      formalTest,
+      devPrecheckCommand: ['node', 'scripts/ts/token-budget.ts'],
+    })
+    let turn = 0
+    const session = scriptedSession((request) => {
+      turn += 1
+      mkdirSync(join(fixture.workspace, 'src'), { recursive: true })
+      writeFileSync(join(fixture.workspace, 'src/a.ts'), turn === 1 ? 'too-long\n' : 'ok\n')
+      return completedRun(request)
+    })
+
+    const outcome = await developTask(fixture, session)
+
+    expect(outcome).toEqual({ state: 'delivered', reason: '' })
+    expect(formalTest.calls).toHaveLength(4)
+    expect(formalTest.calls[0]?.argv).toEqual(fixture.task.testCommand)
+    expect(formalTest.calls[1]?.argv).toEqual(['node', 'scripts/ts/token-budget.ts'])
+    expect(formalTest.calls[1]?.cwd).toBe(fixture.workspace)
+    expect(formalTest.calls[1]?.logPath).toMatch(/[\\/]dev-precheck\.log$/)
+    expect(session.calls).toHaveLength(2)
+    expect(session.calls[1]?.prompt).toContain('研发预检未通过（退出码 1）')
+    expect(session.calls[1]?.prompt).toContain('21804 tokens > 21800')
+    expect(session.calls[1]?.prompt).toContain('不要修改预算基线或检查脚本')
+    expect(git(fixture.workspace, ['log', '-1', '--pretty=%s'])).toBe('forgeloop: task t1')
+  })
+
+  it('delivers without an extra dev turn when the precheck passes', async () => {
+    const formalTest = formalTestScript([
+      { exitCode: 0, output: 'formal test ok' },
+      { exitCode: 0, output: '[token-budget] OK：全部文件在 token 预算内' },
+    ])
+    const fixture = await developFixture({
+      formalTest,
+      devPrecheckCommand: ['node', 'scripts/ts/token-budget.ts'],
+    })
+    const session = scriptedSession((request) => {
+      mkdirSync(join(fixture.workspace, 'src'), { recursive: true })
+      writeFileSync(join(fixture.workspace, 'src/a.ts'), 'ok\n')
+      return completedRun(request)
+    })
+
+    const outcome = await developTask(fixture, session)
+
+    expect(outcome).toEqual({ state: 'delivered', reason: '' })
+    expect(formalTest.calls).toHaveLength(2)
+    expect(formalTest.calls[1]?.argv).toEqual(['node', 'scripts/ts/token-budget.ts'])
+    expect(session.calls).toHaveLength(1)
+  })
+
+  it('feeds an unreadable budget baseline error back to the dev instead of passing', async () => {
+    const formalTest = formalTestScript([
+      { exitCode: 0, output: 'formal test ok' },
+      {
+        exitCode: 1,
+        output: 'Error: token 预算基线格式无效：scripts/token-budget-baseline.json',
+      },
+      { exitCode: 0, output: 'formal test ok' },
+      { exitCode: 0, output: '[token-budget] OK' },
+    ])
+    const fixture = await developFixture({
+      formalTest,
+      devPrecheckCommand: ['node', 'scripts/ts/token-budget.ts'],
+    })
+    let turn = 0
+    const session = scriptedSession((request) => {
+      turn += 1
+      mkdirSync(join(fixture.workspace, 'src'), { recursive: true })
+      writeFileSync(join(fixture.workspace, 'src/a.ts'), `turn ${turn}\n`)
+      return completedRun(request)
+    })
+
+    const outcome = await developTask(fixture, session)
+
+    expect(outcome).toEqual({ state: 'delivered', reason: '' })
+    expect(session.calls).toHaveLength(2)
+    expect(session.calls[1]?.prompt).toContain('token 预算基线格式无效')
   })
 })

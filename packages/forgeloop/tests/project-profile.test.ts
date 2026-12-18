@@ -31,6 +31,17 @@ describe('project profile', () => {
     expect(config.allowNewPackages).toBe(true)
   })
 
+  it('takes the dev precheck command from the project profile', () => {
+    const root = projectDir()
+    writeProfile(root, { devPrecheckCommand: ['node', 'scripts/ts/token-budget.ts'] })
+    const config = resolveConfig({ project: 'demo', projectPath: root }, root)
+    expect(config.devPrecheckCommand).toEqual(['node', 'scripts/ts/token-budget.ts'])
+    const empty = projectDir()
+    expect(
+      resolveConfig({ project: 'demo', projectPath: empty }, empty).devPrecheckCommand,
+    ).toEqual([])
+  })
+
   it('defaults the client entry to the ForgeLoop path and forbids new packages', () => {
     const root = projectDir()
     const config = resolveConfig({ project: 'demo', projectPath: root }, root)
