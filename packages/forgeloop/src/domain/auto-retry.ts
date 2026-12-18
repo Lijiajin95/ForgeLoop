@@ -50,8 +50,14 @@ const HUMAN_REASON_PATTERNS: readonly RegExp[] = [
   /取消/,
 ]
 
+const VERIFICATION_BLOCK_PREFIX = '测试未通过（'
+
 export function humanBlockedReason(reason: string): boolean {
-  return HUMAN_REASON_PATTERNS.some((pattern) => pattern.test(reason))
+  const text = reason.trim()
+  if (text.startsWith(VERIFICATION_BLOCK_PREFIX)) {
+    return text.startsWith(`${VERIFICATION_BLOCK_PREFIX}requirement_dispute）`)
+  }
+  return HUMAN_REASON_PATTERNS.some((pattern) => pattern.test(text))
 }
 
 export function autoRetryDelayMs(attempts: number): number {

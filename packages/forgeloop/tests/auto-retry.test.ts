@@ -201,6 +201,15 @@ describe('auto retry source and stage helpers', () => {
     expect(humanBlockedReason('transient network error')).toBe(false)
   })
 
+  it('does not treat verification blocking text with incidental keywords as a human block', () => {
+    const blocked =
+      '测试未通过（test_error）：必过场景缺少本次验收（acceptance）检查：用户查看判定前后，需求状态、任务包、准入与授权记录均无变化'
+    expect(humanBlockedReason(blocked)).toBe(false)
+    expect(humanBlockedReason('测试未通过（requirement_dispute）：需求歧义：验收标准不清')).toBe(
+      true,
+    )
+  })
+
   it('backs off exponentially and caps the delay', () => {
     expect(autoRetryDelayMs(0)).toBe(30_000)
     expect(autoRetryDelayMs(1)).toBe(60_000)
