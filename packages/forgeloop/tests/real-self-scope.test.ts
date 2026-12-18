@@ -8,9 +8,18 @@ describe('real self requirement check-script scope', () => {
     )
     expect(updated).toContain('"activeRoots"')
     expect(updated).toContain('"packages/"')
-    expect(updated).toContain('"scripts/ts/"')
     expect(updated).toContain('"scripts/m1-check.mjs"')
     expect(updated).toContain('"other": 1')
+    expect(updated).not.toContain('"scripts/ts/"')
+  })
+
+  it('removes the protected gate implementation root so candidates cannot raise their own bar', () => {
+    const profiles = addCheckScriptActiveRoot(
+      JSON.stringify({ activeRoots: ['packages/', 'scripts/ts/', 'scripts/ts'] }),
+    )
+    expect(JSON.parse(profiles)).toEqual({
+      activeRoots: ['packages/', 'scripts/m1-check.mjs'],
+    })
   })
 
   it('is idempotent and leaves malformed profiles unchanged', () => {
