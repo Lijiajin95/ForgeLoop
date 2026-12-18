@@ -1,0 +1,593 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+export type UpgradeRow = Record<string, unknown>
+
+function isRow(value: unknown): value is UpgradeRow {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function countOf(value: unknown): number {
+  return typeof value === 'number' ? value : 0
+}
+
+function rowOfQuery(db: DatabaseSync, sql: string, reqId: string): UpgradeRow | undefined {
+  const row = db.prepare(sql).get(reqId)
+  return isRow(row) ? row : undefined
+}
+
+export interface SuccessorEvidence {
+  readonly requirement: UpgradeRow | undefined
+  readonly candidate: UpgradeRow | undefined
+  readonly commit: UpgradeRow | undefined
+  readonly build: UpgradeRow | undefined
+  readonly review: UpgradeRow | undefined
+  readonly verification: UpgradeRow | undefined
+  readonly admission: UpgradeRow | undefined
+  readonly planVersion: number
+  readonly requirementVersionCount: number
+}
+
+export function readSuccessorEvidence(dbPath: string, reqId: string): SuccessorEvidence {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const count = db
+      .prepare('SELECT COUNT(*) AS n FROM requirement_versions WHERE req_id = ?')
+      .get(reqId)
+    const latestPlan = db
+      .prepare('SELECT MAX(plan_version) AS n FROM requirement_task_plans WHERE req_id = ?')
+      .get(reqId)
+    return {
+      requirement: rowOfQuery(db, 'SELECT * FROM requirements WHERE req_id = ?', reqId),
+      candidate: rowOfQuery(
+        db,
+        'SELECT candidate_version, candidate_sha256, requirement_version, plan_version, snapshot_commit FROM requirement_code_candidates WHERE req_id = ? ORDER BY candidate_version DESC LIMIT 1',
+        reqId,
+      ),
+      commit: rowOfQuery(
+        db,
+        'SELECT candidate_sha256, commit_sha, committed_at FROM requirement_commits WHERE req_id = ? ORDER BY committed_at DESC LIMIT 1',
+        reqId,
+      ),
+      build: rowOfQuery(
+        db,
+        'SELECT candidate_sha256, artifact_sha256, package_version, tarball, built_at FROM requirement_candidate_builds WHERE req_id = ? ORDER BY built_at DESC LIMIT 1',
+        reqId,
+      ),
+      review: rowOfQuery(
+        db,
+        'SELECT verdict, candidate_sha256 FROM requirement_business_reviews WHERE req_id = ? ORDER BY reviewed_at DESC LIMIT 1',
+        reqId,
+      ),
+      verification: rowOfQuery(
+        db,
+        'SELECT verdict, candidate_sha256 FROM requirement_verification_attempts WHERE req_id = ? ORDER BY attempt_number DESC LIMIT 1',
+        reqId,
+      ),
+      admission: rowOfQuery(
+        db,
+        'SELECT decision FROM requirement_admissions WHERE req_id = ? ORDER BY created_at DESC LIMIT 1',
+        reqId,
+      ),
+      planVersion: countOf(isRow(latestPlan) ? latestPlan['n'] : 0),
+      requirementVersionCount: countOf(isRow(count) ? count['n'] : 0),
+    }
+  } finally {
+    db.close()
+  }
+}
+
+function candidateIdentityProblems(evidence: SuccessorEvidence): string[] {
+  const problems: string[] = []
+  const sha = text(evidence.candidate?.['candidate_sha256'])
+  if (text(evidence.requirement?.['status']) !== 'committed') {
+    problems.push(
+      `FL-002 需求状态不是 committed：${text(evidence.requirement?.['status']) || '缺失'}`,
+    )
+  }
+  if (sha === '') problems.push('FL-002 没有最终候选记录')
+  if (text(evidence.commit?.['candidate_sha256']) !== sha) {
+    problems.push('FL-002 受控提交的候选与最终候选不一致')
+  }
+  if (text(evidence.build?.['candidate_sha256']) !== sha) {
+    problems.push('FL-002 候选构建的候选与最终候选不一致')
+  }
+  if (countOf(evidence.candidate?.['plan_version']) !== evidence.planVersion) {
+    problems.push('FL-002 最终候选的 plan_version 与最新方案不一致')
+  }
+  if (countOf(evidence.candidate?.['requirement_version']) !== evidence.requirementVersionCount) {
+    problems.push('FL-002 最终候选的 requirement_version 与需求版本数不一致')
+  }
+  return problems
+}
+
+function verificationIdentityProblems(evidence: SuccessorEvidence): string[] {
+  const problems: string[] = []
+  const sha = text(evidence.candidate?.['candidate_sha256'])
+  if (
+    text(evidence.verification?.['verdict']) !== 'pass' ||
+    text(evidence.verification?.['candidate_sha256']) !== sha
+  ) {
+    problems.push('FL-002 最新验证不是针对最终候选的 pass')
+  }
+  if (
+    text(evidence.review?.['verdict']) !== 'pass' ||
+    text(evidence.review?.['candidate_sha256']) !== sha
+  ) {
+    problems.push('FL-002 最新业务终审不是针对最终候选的 pass')
+  }
+  if (text(evidence.admission?.['decision']) !== 'admit') {
+    problems.push('FL-002 没有 admit 的系统准入记录')
+  }
+  return problems
+}
+
+function summaryIdentityProblems(successor: UpgradeRow, evidence: SuccessorEvidence): string[] {
+  const problems: string[] = []
+  if (text(successor['commitSha']) !== text(evidence.commit?.['commit_sha'])) {
+    problems.push('summary.successor.commitSha 与记录库提交不一致')
+  }
+  if (text(successor['buildSha']) !== text(evidence.build?.['artifact_sha256'])) {
+    problems.push('summary.successor.buildSha 与候选构建摘要不一致')
+  }
+  if (text(successor['tarball']) !== text(evidence.build?.['tarball'])) {
+    problems.push('summary.successor.tarball 与候选构建记录不一致')
+  }
+  return problems
+}
+
+/** M3 第 1/2 项：FL-002 的需求、方案、最终候选、提交、验证、终审、构建必须是同一身份。 */
+export function successorIdentityProblems(
+  successor: UpgradeRow,
+  evidence: SuccessorEvidence,
+): string[] {
+  return [
+    ...candidateIdentityProblems(evidence),
+    ...verificationIdentityProblems(evidence),
+    ...summaryIdentityProblems(successor, evidence),
+  ]
+}
+
+export interface InstallExpectation {
+  readonly buildSha256: string
+  readonly version: string
+  readonly previousPid: number
+}
+
+/** M3 第 3/4 项：tarball 存在且重新计算的 sha256 与候选构建一致。 */
+export function tarballProblems(input: {
+  readonly tarball: string
+  readonly existence: boolean
+  readonly actualSha256: string
+  readonly expectedSha256: string
+  readonly bytes: number
+}): string[] {
+  const problems: string[] = []
+  if (input.tarball === '' || !input.existence) {
+    problems.push(`FL-002 真实 tarball 不存在：${input.tarball || '未记录路径'}`)
+    return problems
+  }
+  if (input.bytes <= 0) problems.push('FL-002 tarball 为空文件')
+  if (input.actualSha256 !== input.expectedSha256) {
+    problems.push(
+      `FL-002 tarball 重新计算的 sha256 不符：实际 ${input.actualSha256}，记录 ${input.expectedSha256}`,
+    )
+  }
+  return problems
+}
+
+/** M3 第 5/7 项：第二次受控安装（installer apply）成功并把宿主换成了新进程。 */
+export function upgradeApplyProblems(applied: UpgradeRow, expected: InstallExpectation): string[] {
+  const problems: string[] = []
+  if (applied['ok'] !== true) {
+    problems.push(`第二次安装 apply 未成功：${text(applied['detail']) || '无 detail'}`)
+  }
+  if (text(applied['state']) !== 'applied') {
+    problems.push(`第二次安装 state 不是 applied：${text(applied['state']) || '缺失'}`)
+  }
+  if (text(applied['artifactSha256']) !== expected.buildSha256) {
+    problems.push('第二次安装产物摘要不是 FL-002 的 buildSha')
+  }
+  if (text(applied['runningArtifactSha256']) !== expected.buildSha256) {
+    problems.push('第二次安装后运行身份摘要不是 FL-002 的 buildSha')
+  }
+  if (text(applied['version']) !== expected.version) {
+    problems.push(`第二次安装版本不是 ${expected.version}：${text(applied['version']) || '缺失'}`)
+  }
+  const runningPid = countOf(applied['runningPid'])
+  if (runningPid <= 0) problems.push('第二次安装没有返回运行 pid')
+  if (runningPid === expected.previousPid) {
+    problems.push('第二次安装后 runningPid 与升级前相同，无法证明宿主已重启')
+  }
+  if (text(applied['runningStartedAt']) === '') {
+    problems.push('第二次安装没有返回运行身份 startedAt')
+  }
+  return problems
+}
+
+function statusStateProblems(status: UpgradeRow): string[] {
+  const problems: string[] = []
+  if (status['ok'] !== true) {
+    problems.push(`第二次安装后 installer status 不 ok：${text(status['detail']) || '无 detail'}`)
+  }
+  if (text(status['state']) !== 'running') {
+    problems.push(`第二次安装后宿主状态不是 running：${text(status['state']) || '缺失'}`)
+  }
+  if (text(status['identityKind']) !== 'forgeloop-runtime-identity') {
+    problems.push('installer status.identityKind 不是 forgeloop-runtime-identity')
+  }
+  return problems
+}
+
+function statusVersionProblems(status: UpgradeRow, expected: InstallExpectation): string[] {
+  const problems: string[] = []
+  for (const key of ['version', 'installedVersion', 'identityVersion'] as const) {
+    if (text(status[key]) !== expected.version) {
+      problems.push(`installer status.${key} 不是 ${expected.version}`)
+    }
+  }
+  if (countOf(status['port']) <= 0) problems.push('installer status 没有运行端口')
+  return problems
+}
+
+function statusProcessProblems(status: UpgradeRow, expected: InstallExpectation): string[] {
+  const problems: string[] = []
+  const runningPid = countOf(status['runningPid'])
+  if (runningPid <= 0 || countOf(status['hostPid']) !== runningPid) {
+    problems.push('installer status 的 hostPid 与 runningPid 不一致')
+  }
+  if (runningPid === expected.previousPid) {
+    problems.push('installer status 的 runningPid 仍是升级前的进程')
+  }
+  return problems
+}
+
+function statusDigestProblems(status: UpgradeRow, expected: InstallExpectation): string[] {
+  const problems: string[] = []
+  for (const key of ['artifactSha256', 'runningArtifactSha256'] as const) {
+    if (text(status[key]) !== expected.buildSha256) {
+      problems.push(`installer status.${key} 不是 FL-002 的 buildSha`)
+    }
+  }
+  const pairs = [
+    ['indexSha256', 'installedIndexSha256'],
+    ['serviceSha256', 'installedServiceSha256'],
+    ['clientSha256', 'installedClientSha256'],
+  ] as const
+  for (const [live, installed] of pairs) {
+    if (text(status[live]) === '' || text(status[live]) !== text(status[installed])) {
+      problems.push(`installer status 的 ${live} 与安装内容摘要不一致`)
+    }
+  }
+  return problems
+}
+
+/** M3 第 6/7 项：安装器 status 证明真实加载的模块身份与升级前宿主进程。 */
+export function upgradeIdentityProblems(
+  status: UpgradeRow,
+  expected: InstallExpectation,
+): string[] {
+  return [
+    ...statusStateProblems(status),
+    ...statusVersionProblems(status, expected),
+    ...statusProcessProblems(status, expected),
+    ...statusDigestProblems(status, expected),
+  ]
+}
+
+export const CONTINUITY_TABLES: readonly string[] = [
+  'requirements',
+  'requirement_versions',
+  'requirement_code_candidates',
+  'requirement_commits',
+  'requirement_candidate_builds',
+  'requirement_verification_attempts',
+  'requirement_business_reviews',
+  'requirement_task_artifacts',
+  'requirement_admissions',
+]
+
+/** M3 第 8 项：历史业务记录、需求与任务的连续性指纹（升级前后必须相等）。 */
+export function continuityDigest(dbPath: string): string {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const parts: string[] = []
+    for (const table of CONTINUITY_TABLES) {
+      const row = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()
+      parts.push(`${table}=${countOf(isRow(row) ? row['n'] : 0)}`)
+    }
+    const requirements = db
+      .prepare('SELECT req_id, status, blocked_reason FROM requirements ORDER BY req_id')
+      .all()
+    for (const requirement of requirements) {
+      if (!isRow(requirement)) continue
+      parts.push(
+        `${text(requirement['req_id'])}:${text(requirement['status'])}:${text(requirement['blocked_reason'])}`,
+      )
+    }
+    return createHash('sha256').update(parts.join('\n')).digest('hex')
+  } finally {
+    db.close()
+  }
+}
+
+export function workspaceOfRequirement(dbPath: string, reqId: string): string {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const row = db
+      .prepare(
+        'SELECT workspace FROM requirement_dev_sessions WHERE req_id = ? ORDER BY assigned_at DESC LIMIT 1',
+      )
+      .get(reqId)
+    return isRow(row) ? text(row['workspace']) : ''
+  } finally {
+    db.close()
+  }
+}
+
+export interface UpgradeCheckOptions {
+  readonly root: string
+  readonly targetDir: string
+  readonly targetHome: string
+  readonly targetConfig: string
+  readonly project: string
+  readonly successorDb: string
+  readonly coordinatorDb: string
+  readonly successorReqId: string
+  readonly firstReqId: string
+  readonly successor: UpgradeRow
+  readonly installer: (op: string, planPath: string) => UpgradeRow
+  readonly sleep: (ms: number) => Promise<void>
+  readonly now: () => string
+  readonly log: (message: string) => void
+  readonly settleMs?: number
+}
+
+export interface UpgradeCheckResult {
+  readonly summary: UpgradeRow
+  readonly failures: string[]
+}
+
+interface RunOutcome {
+  readonly code: number
+  readonly tail: string
+}
+
+function runWorkspaceCheck(
+  workspace: string,
+  projectNodeModules: string,
+  argv: readonly string[],
+  cwd = workspace,
+): RunOutcome {
+  const result = spawnSync(process.execPath, [...argv], {
+    cwd,
+    env: { ...process.env, FORGELOOP_SELF_NODE_MODULES: projectNodeModules },
+    encoding: 'utf8',
+    timeout: 600_000,
+    maxBuffer: 32 * 1024 * 1024,
+  })
+  const output = `${result.stdout}${result.stderr}`
+  return { code: result.status ?? 1, tail: output.slice(-1500) }
+}
+
+interface UpgradeState {
+  readonly targetDir: string
+  readonly buildSha: string
+  readonly tarball: string
+  readonly version: string
+}
+
+function planFor(op: string, state: UpgradeState): UpgradeRow {
+  return {
+    intentId: `m3-upgrade-${op}`,
+    op,
+    artifact: { sha256: state.buildSha, path: state.tarball, version: state.version },
+    previous: null,
+    params: { target: state.targetDir },
+    device: { id: 'local', transport: 'local' },
+    data: { volumes: [], migrations: [] },
+    timeoutSeconds: 300,
+  }
+}
+
+function pick(row: UpgradeRow, keys: readonly string[]): UpgradeRow {
+  const out: UpgradeRow = {}
+  for (const key of keys) {
+    if (key in row) out[key] = row[key]
+  }
+  return out
+}
+
+const STATUS_KEYS = [
+  'ok',
+  'state',
+  'version',
+  'artifactSha256',
+  'runningArtifactSha256',
+  'runningPid',
+  'runningStartedAt',
+  'hostPid',
+  'port',
+  'detail',
+] as const
+
+function tarballState(evidence: SuccessorEvidence): {
+  readonly buildSha: string
+  readonly version: string
+  readonly tarball: string
+  readonly problems: string[]
+  readonly report: UpgradeRow
+} {
+  const buildSha = text(evidence.build?.['artifact_sha256'])
+  const version = text(evidence.build?.['package_version'])
+  const tarball = text(evidence.build?.['tarball'])
+  const exists = tarball !== '' && existsSync(tarball)
+  const bytes = exists ? readFileSync(tarball).byteLength : 0
+  const actualSha256 = exists
+    ? createHash('sha256').update(readFileSync(tarball)).digest('hex')
+    : ''
+  const problems = tarballProblems({
+    tarball,
+    existence: exists,
+    actualSha256,
+    expectedSha256: buildSha,
+    bytes,
+  })
+  return {
+    buildSha,
+    version,
+    tarball,
+    problems,
+    report: { path: tarball, sha256: actualSha256, expectedSha256: buildSha, bytes },
+  }
+}
+
+function applySecondUpgrade(
+  options: UpgradeCheckOptions,
+  state: { readonly buildSha: string; readonly version: string; readonly tarball: string },
+  previous: {
+    readonly tarball: string
+    readonly sha256: string
+    readonly version: string
+    pid: number
+  },
+  report: UpgradeRow,
+): string[] {
+  const failures: string[] = []
+  const before = options.installer(
+    'status',
+    writePlan(
+      options.root,
+      'm3-status-before.json',
+      planFor('status', { targetDir: options.targetDir, ...state }),
+    ),
+  )
+  report['before'] = pick(before, [...STATUS_KEYS])
+  previous.pid = countOf(before['runningPid'])
+  if (before['ok'] !== true) failures.push('第二次安装前 installer status 不 ok')
+  if (text(before['runningArtifactSha256']) !== previous.sha256) {
+    failures.push('第二次安装前宿主运行的不是 FL-001 的 buildSha，不是 V2→V3 升级')
+  }
+  const plan = planFor('apply', { targetDir: options.targetDir, ...state })
+  plan['intentId'] = `m3-upgrade-${options.now()}`
+  plan['previous'] = { path: previous.tarball, sha256: previous.sha256, version: previous.version }
+  const applied = options.installer('apply', writePlan(options.root, 'm3-upgrade-apply.json', plan))
+  report['applied'] = pick(applied, [...STATUS_KEYS])
+  failures.push(
+    ...upgradeApplyProblems(applied, {
+      buildSha256: state.buildSha,
+      version: state.version,
+      previousPid: previous.pid,
+    }),
+  )
+  const after = options.installer(
+    'status',
+    writePlan(
+      options.root,
+      'm3-status-after.json',
+      planFor('status', { targetDir: options.targetDir, ...state }),
+    ),
+  )
+  report['after'] = pick(after, [...STATUS_KEYS])
+  failures.push(
+    ...upgradeIdentityProblems(after, {
+      buildSha256: state.buildSha,
+      version: state.version,
+      previousPid: previous.pid,
+    }),
+  )
+  return failures
+}
+
+function runRegressionChecks(options: UpgradeCheckOptions, report: UpgradeRow): string[] {
+  const failures: string[] = []
+  const workspace = workspaceOfRequirement(options.successorDb, options.successorReqId)
+  report['workspace'] = workspace
+  const moduleRoot = join(
+    options.targetHome,
+    'profiles',
+    'm1-self-target',
+    'node_modules',
+    'forgeloop-dsh',
+  )
+  const installedModule = existsSync(join(moduleRoot, 'lib', 'domain', 'advance-blocker.js'))
+  report['installedModule'] = installedModule
+  if (!installedModule) failures.push('第二次安装后的模块缺少 FL-002 的 advance-blocker 实现')
+  if (workspace === '' || !existsSync(workspace)) {
+    failures.push('找不到 FL-002 的回归工作区')
+    return failures
+  }
+  const deps = join(options.project, 'node_modules')
+  const m1 = runWorkspaceCheck(workspace, deps, ['scripts/m1-check.mjs'])
+  report['m1Check'] = m1
+  if (m1.code !== 0) failures.push('第二次升级后 FL-001 回归（m1-check）未通过')
+  const fl002 = runWorkspaceCheck(
+    workspace,
+    deps,
+    [
+      join(deps, 'vitest', 'vitest.mjs'),
+      'run',
+      'tests/advance-blocker.test.ts',
+      '--reporter=default',
+    ],
+    join(workspace, 'packages', 'forgeloop'),
+  )
+  report['fl002Blockers'] = fl002
+  if (fl002.code !== 0) failures.push('第二次升级后 FL-002 四种阻塞状态行为测试未通过')
+  return failures
+}
+
+/** M3 第二次自身升级（V2→V3）的独立验收；任何一项失败都进入 failures 使整体验收失败。 */
+export async function runUpgradeCheck(options: UpgradeCheckOptions): Promise<UpgradeCheckResult> {
+  const failures: string[] = []
+  const report: UpgradeRow = {}
+  const evidence = readSuccessorEvidence(options.successorDb, options.successorReqId)
+  const first = readSuccessorEvidence(options.coordinatorDb, options.firstReqId)
+  failures.push(...successorIdentityProblems(options.successor, evidence))
+  if (text(first.requirement?.['status']) !== 'committed') {
+    failures.push('升级后 FL-001 需求不再保留 committed 状态')
+  }
+  const state = tarballState(evidence)
+  failures.push(...state.problems)
+  report['tarball'] = state.report
+  report['buildSha'] = state.buildSha
+  report['version'] = state.version
+  if (failures.length > 0) return { summary: report, failures }
+
+  const beforeDigest = continuityDigest(options.successorDb)
+  const previous = {
+    tarball: text(first.build?.['tarball']),
+    sha256: text(first.build?.['artifact_sha256']),
+    version: text(first.build?.['package_version']),
+    pid: 0,
+  }
+  failures.push(...applySecondUpgrade(options, state, previous, report))
+  const afterDigest = continuityDigest(options.successorDb)
+  report['continuity'] = {
+    before: beforeDigest,
+    after: afterDigest,
+    ok: beforeDigest === afterDigest,
+  }
+  if (beforeDigest !== afterDigest) failures.push('第二次升级破坏了历史业务记录的连续性')
+  await options.sleep(options.settleMs ?? 8000)
+  const settledDigest = continuityDigest(options.successorDb)
+  report['settle'] = { digest: settledDigest, changed: settledDigest !== afterDigest }
+  if (settledDigest !== afterDigest)
+    failures.push('第二次升级后仍有业务记录变化（可能存在重复执行）')
+  failures.push(...runRegressionChecks(options, report))
+  options.log(`M3 第二次升级检查：${failures.length === 0 ? '通过' : `失败 ${failures.length} 项`}`)
+  return { summary: report, failures }
+}
+
+function writePlan(root: string, name: string, plan: UpgradeRow): string {
+  const path = join(root, name)
+  writeFileSync(path, `${JSON.stringify(plan, null, 2)}\n`, 'utf8')
+  return path
+}

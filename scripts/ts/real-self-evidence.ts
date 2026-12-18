@@ -346,3 +346,60 @@ export function archiveSelfArtifacts(input: {
   }
   return records
 }
+
+export function archiveSuccessorEvidence(input: {
+  readonly targetDir: string
+  readonly archiveDir: string
+  readonly summary: Record<string, unknown>
+}): void {
+  const root = join(input.targetDir, 'records')
+  if (!existsSync(root)) return
+  const selection = selectEvidenceFiles(root)
+  copyEvidence({
+    root,
+    targetDir: join(input.archiveDir, 'successor-records'),
+    files: selection.files,
+  })
+  input.summary['successorEvidence'] = {
+    dir: join(input.archiveDir, 'successor-records'),
+    bytes: selection.bytes,
+    files: selection.files.length,
+    skipped: selection.skipped.length,
+  }
+}
+
+function artifactField(value: Record<string, unknown> | undefined, key: string): string {
+  const field = value?.[key]
+  return typeof field === 'string' ? field : ''
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function archiveSummaryArtifacts(
+  summary: Record<string, unknown>,
+  archiveDir: string,
+): ArchivedArtifactRecord[] {
+  const first = summary['values']
+  const successor = summary['successor']
+  const firstRow = isPlainRecord(first) ? first : undefined
+  const successorRow = isPlainRecord(successor) ? successor : undefined
+  return archiveSelfArtifacts({
+    archiveDir,
+    first:
+      firstRow === undefined
+        ? null
+        : {
+            tarball: artifactField(firstRow, 'tarball'),
+            expectedSha256: artifactField(firstRow, 'buildSha'),
+          },
+    successor:
+      successorRow === undefined
+        ? null
+        : {
+            tarball: artifactField(successorRow, 'tarball'),
+            expectedSha256: artifactField(successorRow, 'buildSha'),
+          },
+  })
+}

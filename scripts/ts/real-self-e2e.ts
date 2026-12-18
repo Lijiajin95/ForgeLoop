@@ -40,9 +40,9 @@ import { asyncResult } from './support/runtime.ts'
 import {
   REQUIREMENT,
   REQUIREMENT_DOC,
-  archiveSelfArtifacts,
+  archiveSuccessorEvidence,
+  archiveSummaryArtifacts,
   archivedArtifactProblems,
-  type ArchivedArtifactRecord,
   checkSelfRequirement,
   copyEvidence,
   evidenceDiskProblems,
@@ -52,6 +52,7 @@ import {
 } from './real-self-evidence.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource } from './real-self-installer.ts'
+import { runUpgradeCheck } from './real-self-upgrade.ts'
 import { submitOutcome } from './real-self-submit.ts'
 import { addCheckScriptActiveRoot } from './real-self-scope.ts'
 import { currentPlanTasksDelivered } from './real-self-task-delivery.ts'
@@ -79,6 +80,7 @@ const PYTHON = pythonCommand()
 const ENABLED = process.env['FORGELOOP_REAL_SELF'] === '1' || process.argv.includes('--self')
 const KEEP = process.env['KEEP'] === '1' || process.env['FORGELOOP_REAL_SELF_KEEP'] === '1'
 const SUCCESSOR = process.env['FORGELOOP_REAL_SELF_SUCCESSOR'] === '1'
+const UPGRADE_CHECK = process.env['FORGELOOP_REAL_SELF_UPGRADE_CHECK'] === '1'
 const SUCCESSOR_HEADLESS_PROFILE = 'm1-self-target-headless'
 const SUCCESSOR_TIMEOUT_MS = Number(
   process.env['FORGELOOP_REAL_SELF_SUCCESSOR_TIMEOUT_MS'] ?? 9_000_000,
@@ -1722,6 +1724,26 @@ async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
   )
 }
 
+async function runSuccessorAndUpgrade(request: SuccessorRequest): Promise<void> {
+  await runSuccessorStep(request)
+  if (!UPGRADE_CHECK) return
+  const { paths, summary, failures } = request
+  const upgrade = await runUpgradeCheck({
+    ...paths,
+    successorDb: successorDbPath(paths),
+    coordinatorDb: paths.dbPath,
+    successorReqId: rowString(asRow(summary['successor']), 'reqId'),
+    firstReqId: request.reqId,
+    successor: asRow(summary['successor']) ?? {},
+    installer: (op, planPath) => runInstaller(paths, op, planPath),
+    sleep,
+    now: () => new Date().toISOString(),
+    log,
+  })
+  summary['upgrade'] = upgrade.summary
+  failures.push(...upgrade.failures)
+}
+
 function prepareRun(
   paths: Paths,
   summary: Row,
@@ -1943,41 +1965,6 @@ function checkpointRecords(dbPath: string): void {
   }
 }
 
-function archiveSummaryArtifacts(summary: Row, archiveDir: string): ArchivedArtifactRecord[] {
-  const first = asRow(summary['values'])
-  const successor = asRow(summary['successor'])
-  return archiveSelfArtifacts({
-    archiveDir,
-    first:
-      first === undefined
-        ? null
-        : { tarball: rowString(first, 'tarball'), expectedSha256: rowString(first, 'buildSha') },
-    successor:
-      successor === undefined
-        ? null
-        : {
-            tarball: rowString(successor, 'tarball'),
-            expectedSha256: rowString(successor, 'buildSha'),
-          },
-  })
-}
-
-function archiveSuccessorEvidence(paths: Paths, archiveDir: string, summary: Row): void {
-  const successorRoot = join(paths.targetDir, 'records')
-  const selection = selectEvidenceFiles(successorRoot)
-  copyEvidence({
-    root: successorRoot,
-    targetDir: join(archiveDir, 'successor-records'),
-    files: selection.files,
-  })
-  summary['successorEvidence'] = {
-    dir: join(archiveDir, 'successor-records'),
-    bytes: selection.bytes,
-    files: selection.files.length,
-    skipped: selection.skipped.length,
-  }
-}
-
 function finalizeRun(request: FinalizeRunRequest): void {
   const { paths, root, summary, failures, coordinator } = request
   summary['finishedAt'] = new Date().toISOString()
@@ -2010,7 +1997,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
       if (existsSync(successorHostLog)) {
         copyFileSync(successorHostLog, join(archiveDir, 'successor-host.log'))
       }
-      archiveSuccessorEvidence(paths, archiveDir, summary)
+      archiveSuccessorEvidence({ targetDir: paths.targetDir, archiveDir, summary })
     }
     mkdirSync(archiveDir, { recursive: true })
     for (const problem of archivedArtifactProblems(archiveSummaryArtifacts(summary, archiveDir))) {
@@ -2090,9 +2077,7 @@ async function main(): Promise<void> {
       failures,
       interruptResult: interrupted?.result,
     })
-    if (SUCCESSOR) {
-      await runSuccessorStep({ paths, summary, failures, reqId })
-    }
+    if (SUCCESSOR) await runSuccessorAndUpgrade({ paths, summary, failures, reqId })
   } catch (error) {
     log(`执行失败：${errorText(error)}`)
     failures.push(`执行失败：${errorText(error)}`)
