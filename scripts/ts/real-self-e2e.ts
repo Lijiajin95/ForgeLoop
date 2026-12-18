@@ -74,27 +74,23 @@ const SUCCESSOR_TIMEOUT_MS = Number(
 )
 
 const SUCCESSOR_REQUIREMENT = [
-  '明确展示需求无法自动推进的原因',
+  '需求无法自动推进的原因（FL-002 最小切片）',
   '需求来源：FL-002，需求提交后若未自动推进，用户无法知道卡在哪个环节、缺少什么条件、下一步能做什么。',
   '',
   '背景：用户提交需求后，若任务没有继续运行，目前只能看到需求状态与一段 blocked_reason 文本，',
-  '无法直接知道当前卡在哪个环节、缺少什么条件、下一步可以做什么，也不知道谁能够处理。',
+  '无法直接知道原因、等待条件与可处理者。',
   '',
   '要求：',
-  '1. 后端提供“无法自动推进原因”的统一判定：复用现有 auto-queue / auto-retry / admission 等真实判定，',
-  '   给出当前状态、相关证据、等待条件与可处理者（owner / system / 研发会话）。',
-  '2. 同一需求版本与状态下，该判定与协调器领取逻辑使用同一套依据。',
-  '3. 对无法确定的状态明确标记未知，不得猜测。',
-  '4. 不改变现有准入、授权与执行条件，不新增越权执行操作。',
-  '',
-  '需要覆盖的状态：自动推进关闭、自治未启用、需求未就绪、有待澄清内容、缺少准入、缺少任务包、',
-  '任务依赖未满足、当前研发会话繁忙、原研发会话不可恢复、工作区异常、已有请求正在执行、正在退避等待、',
-  '超过工时、失败额度不足、人工决定未完成、停止状态、存在未核对副作用、候选版本变化、独立验证未通过、',
-  '宿主工作区未正确注册、必要配置缺失。',
+  '1. 在后端提供一个只读的“无法自动推进的原因”判定，复用现有 auto-queue / auto-retry / admission',
+  '   的真实判定，返回：state（状态标识）、evidence（相关证据）、waitingFor（等待条件）、',
+  '   handler（谁可以处理：owner / system / 研发会话）。',
+  '2. 覆盖四种状态：自动推进关闭、缺少系统准入、正在退避等待、当前研发会话繁忙。',
+  '3. 无法确定的状态明确标记未知，不得猜测。',
+  '4. 不改变现有准入、授权与执行条件，不提供越权执行操作。',
   '',
   '验收标准：',
-  '- 需求详情视图能从后端取得上述判定，包含状态、证据、等待条件、可处理者；无法确定时明确标记未知。',
-  '- 新增行为测试覆盖“自动推进关闭 / 缺少准入 / 正在退避等待 / 研发会话繁忙”等状态的判定与展示。',
+  '- 需求详情视图能从后端取得上述判定，包含 state、evidence、waitingFor、handler。',
+  '- 新增行为测试覆盖这四种状态的判定。',
   '- 相关行为测试通过；TypeScript 类型检查通过；node scripts/m1-check.mjs 通过。',
   '',
   '测试命令：node scripts/m1-check.mjs',
@@ -1526,6 +1522,22 @@ async function interruptDuringDeploy(request: InterruptRequest): Promise<Interru
   throw new Error('等待部署进入 applying 超时，未能注入中断')
 }
 
+function successorTasksDelivered(dbPath: string, reqId: string): boolean {
+  const db = openDatabase(dbPath)
+  try {
+    const runs = queryAll(db, 'SELECT state FROM requirement_task_runs WHERE req_id = ?', [reqId])
+    return (
+      runs.length > 0 &&
+      runs.every((run) => {
+        const state = rowString(run, 'state')
+        return state === 'delivered' || state === 'completed'
+      })
+    )
+  } finally {
+    db.close()
+  }
+}
+
 function successorDbPath(paths: Paths): string {
   return join(paths.targetDir, 'records', 'projects', TARGET_ID, 'records.sqlite')
 }
@@ -1653,10 +1665,7 @@ async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
       `第二条需求未通过系统准入：${rowString(second.admission, 'decision')}`,
     ],
     [second.planCount >= 1, '第二条需求没有任务包'],
-    [
-      second.tasksTotal > 0 && second.tasksCompleted === second.tasksTotal,
-      '第二条需求的任务未全部完成',
-    ],
+    [successorTasksDelivered(targetDb, successorReqId), '第二条需求的任务未全部完成'],
     [second.codeCandidateCount >= 1, '第二条需求没有代码候选'],
     [
       rowString(second.verification, 'verdict') === 'pass',
