@@ -49,6 +49,7 @@ import {
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource } from './real-self-installer.ts'
 import { submitOutcome } from './real-self-submit.ts'
+import { addCheckScriptActiveRoot } from './real-self-scope.ts'
 import { currentPlanTasksDelivered } from './real-self-task-delivery.ts'
 import {
   DELIVERED_TASK_STATES,
@@ -556,12 +557,19 @@ function linkDependencies(project: string): void {
   if (!existsSync(link)) throw new Error(`node_modules 链接没有建立：${link}`)
 }
 
+function allowRequirementCheckScriptScope(project: string): void {
+  const path = join(project, '.forgeloop.json')
+  if (!existsSync(path)) return
+  writeFileSync(path, addCheckScriptActiveRoot(readFileSync(path, 'utf8')), 'utf8')
+}
+
 function writeBaseline(project: string): void {
   mkdirSync(join(project, 'docs'), { recursive: true })
   mkdirSync(join(project, 'scripts'), { recursive: true })
   writeFileSync(join(project, 'docs', 'm1-self-requirement.md'), REQUIREMENT_DOC, 'utf8')
   writeFileSync(join(project, 'scripts', 'm1-check.mjs'), CHECK_SCRIPT, 'utf8')
   writeFileSync(join(project, 'scripts', 'm1-package.mjs'), PACKAGE_SCRIPT, 'utf8')
+  allowRequirementCheckScriptScope(project)
 }
 
 /** 基线文件先提交，保证需求提交时项目干净、候选 diff 只含模型改动。 */
