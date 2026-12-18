@@ -3,6 +3,7 @@ import {
   BASE_NODE_IMAGE,
   candidateBuildArgs,
   imagePinIssues,
+  isVerificationCandidateHistory,
   parseImagePin,
   staticPinIssues,
   type VerificationImagePin,
@@ -114,5 +115,20 @@ describe('verification base static gate', () => {
       candidateDockerfile: `ARG BASE_IMAGE\nFROM \${BASE_IMAGE}\nRUN pnpm install --frozen-lockfile\n`,
     })
     expect(issues.some((issue) => issue.includes('--offline'))).toBe(true)
+  })
+})
+
+describe('verification candidate image fingerprint', () => {
+  it('recognises the candidate Dockerfile entrypoint and rejects unrelated images', () => {
+    expect(
+      isVerificationCandidateHistory([
+        'ENTRYPOINT ["node" "scripts/ts/docker-verify.ts" "--inside"]',
+        'ENV npm_config_offline=true FORGELOOP_VERIFICATION_CONTAINER=1',
+      ]),
+    ).toBe(true)
+    expect(isVerificationCandidateHistory(['/bin/sh -c #(nop) CMD ["nginx"]'])).toBe(false)
+    expect(isVerificationCandidateHistory(['ENTRYPOINT ["node" "scripts/ts/other.ts"]'])).toBe(
+      false,
+    )
   })
 })

@@ -281,8 +281,14 @@ function load(archive: string): void {
   process.stdout.write('[verify-image] 离线 base 已加载并校验\n')
 }
 
-/** 只清理带归属标签、且未被任何容器使用的候选验证镜像。 */
-function gc(): void {
+/** 旧版候选镜像是 dangling 且无标签：用候选 Dockerfile 的 ENTRYPOINT 指纹认归属。 */
+export function isVerificationCandidateHistory(lines: readonly string[]): boolean {
+  return lines.some(
+    (line) => line.includes('scripts/ts/docker-verify.ts') && line.includes('--inside'),
+  )
+}
+
+function gcCandidateIds(): string[] {
   const listed = dockerText([
     'image',
     'ls',
@@ -291,10 +297,25 @@ function gc(): void {
     '--format',
     '{{.ID}}',
   ])
+  const ids = new Set(listed.split(/\s+/u).filter((value) => value !== ''))
+  const dangling = dockerText(['image', 'ls', '--filter', 'dangling=true', '--format', '{{.ID}}'])
+  for (const id of new Set(dangling.split(/\s+/u).filter((value) => value !== ''))) {
+    const history = dockerText(['history', '--no-trunc', '--format', '{{.CreatedBy}}', id])
+    if (isVerificationCandidateHistory(history.split('\n'))) ids.add(id)
+  }
+  return [...ids]
+}
+
+/** 只清理带归属标签或带候选 Dockerfile 指纹、且未被任何容器使用的验证候选镜像。 */
+function gc(): void {
   let removed = 0
-  for (const id of new Set(listed.split(/\s+/u).filter((value) => value !== ''))) {
+  let skipped = 0
+  for (const id of gcCandidateIds()) {
     const used = dockerText(['ps', '-a', '--filter', `ancestor=${id}`, '--format', '{{.ID}}'])
-    if (used !== '') continue
+    if (used !== '') {
+      skipped += 1
+      continue
+    }
     try {
       dockerText(['image', 'rm', id])
       removed += 1
@@ -303,7 +324,7 @@ function gc(): void {
     }
   }
   process.stdout.write(
-    `[verify-image] 已清理 ${removed} 个未被使用的候选验证镜像（标签 forgeloop.verification.candidate=1）\n`,
+    `[verify-image] 已清理 ${removed} 个未被使用的验证候选镜像；跳过 ${skipped} 个仍被容器占用的\n`,
   )
 }
 
