@@ -49,6 +49,7 @@ import {
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource } from './real-self-installer.ts'
 import { submitOutcome } from './real-self-submit.ts'
+import { currentPlanTasksDelivered } from './real-self-task-delivery.ts'
 
 requireVerificationContainer()
 
@@ -1227,7 +1228,7 @@ function requirementChecks(reqId: string, evidence: Row): EvidenceCheck[] {
   ]
 }
 
-const DELIVERED_TASK_STATES: ReadonlySet<string> = new Set(['delivered', 'completed'])
+const DELIVERED_TASK_STATES: ReadonlySet<string> = new Set(['delivered'])
 
 function candidateChecks(evidence: Row): EvidenceCheck[] {
   const versions = asRowList(evidence['versions'])
@@ -1525,14 +1526,7 @@ async function interruptDuringDeploy(request: InterruptRequest): Promise<Interru
 function successorTasksDelivered(dbPath: string, reqId: string): boolean {
   const db = openDatabase(dbPath)
   try {
-    const runs = queryAll(db, 'SELECT state FROM requirement_task_runs WHERE req_id = ?', [reqId])
-    return (
-      runs.length > 0 &&
-      runs.every((run) => {
-        const state = rowString(run, 'state')
-        return state === 'delivered' || state === 'completed'
-      })
-    )
+    return currentPlanTasksDelivered(db, reqId)
   } finally {
     db.close()
   }
