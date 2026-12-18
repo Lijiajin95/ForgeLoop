@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { AdvancePipeline } from '../src/runtime/advance-pipeline.js'
@@ -78,7 +78,7 @@ let issueUpdates: Array<[string, string, string]>
 let issueResolves: Array<[string, string]>
 let latestOpenIssue: RequirementIssue | null
 let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
-let repairSend: (turn: { transcriptPath?: string }) => Promise<AgentRunResult>
+let repairSend: (turn: { prompt?: string; transcriptPath?: string }) => Promise<AgentRunResult>
 let repairSends: number
 let runtimes: ForgeLoopRuntime[]
 
@@ -232,6 +232,7 @@ function configWith(
     allowCodeCommit?: boolean
     maxVerificationAttempts?: number
     maxTaskAttempts?: number
+    activeRoots?: string[]
   } = {},
 ): ForgeLoopConfig {
   return resolveConfig({
@@ -241,6 +242,7 @@ function configWith(
     agent: { timeoutSeconds: 10 },
     maxVerificationAttempts: options.maxVerificationAttempts ?? -1,
     maxTaskAttempts: options.maxTaskAttempts ?? -1,
+    ...(options.activeRoots === undefined ? {} : { activeRoots: options.activeRoots }),
     autonomy: { allowCodeCommit: options.allowCodeCommit ?? false },
   })
 }
@@ -921,5 +923,42 @@ describe('advance pipeline issue and commit gaps', () => {
     expect(
       execFileSync('git', ['log', '-1', '--pretty=%s'], { cwd: root, encoding: 'utf8' }).trim(),
     ).toBe('forgeloop: repair round 2')
+  })
+})
+
+describe('repair scope guard', () => {
+  it('feeds repair changes outside the active roots back to the dev instead of committing them', async () => {
+    config = configWith({ activeRoots: ['src'], maxTaskAttempts: 1 })
+    const pipeline = makePipeline({ stubRepair: false })
+    const prompts: string[] = []
+    let turns = 0
+    repairSend = (turn) => {
+      prompts.push(turn.prompt ?? '')
+      turns += 1
+      return asyncResult(() => {
+        if (turns === 1) {
+          writeFileSync(join(root, 'scripts-outside.mjs'), 'scope escape\n')
+          return completedResult('越界修改')
+        }
+        rmSync(join(root, 'scripts-outside.mjs'), { force: true })
+        mkdirSync(join(root, 'src'), { recursive: true })
+        writeFileSync(join(root, 'src/fixed.ts'), 'fixed in scope\n')
+        return completedResult('已撤销范围外改动并在范围内修复')
+      })
+    }
+
+    expect(await pipeline.repairCandidate(repairInput(new AbortController().signal))).toEqual({
+      ok: true,
+    })
+
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain('越过活动工程范围')
+    expect(prompts[1]).toContain('scripts-outside.mjs')
+    expect(prompts[1]).toContain('所有者')
+    expect(existsSync(join(root, 'scripts-outside.mjs'))).toBe(false)
+    expect(existsSync(join(root, 'src/fixed.ts'))).toBe(true)
+    expect(
+      execFileSync('git', ['log', '-1', '--pretty=%s'], { cwd: root, encoding: 'utf8' }).trim(),
+    ).toBe('forgeloop: repair round 1')
   })
 })

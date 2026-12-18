@@ -593,7 +593,7 @@ export class AdvancePipeline {
       'repair',
     )
     mkdirSync(reportDir, { recursive: true })
-    const prompt = `你是 ForgeLoop 的研发 Agent。${input.source === 'architecture' ? '确定性架构检查' : '测试 Agent'}在候选 ${input.candidate.candidateSha256.slice(0, 16)}… 上发现缺陷。
+    const basePrompt = `你是 ForgeLoop 的研发 Agent。${input.source === 'architecture' ? '确定性架构检查' : '测试 Agent'}在候选 ${input.candidate.candidateSha256.slice(0, 16)}… 上发现缺陷。
 当前工作区就是候选的工作现场，已有成果必须保留；只修复下面列出的缺陷，不要重做全部任务，不要修改需求或验收标准，不要改版本号。
 
 需求：${requirementTitle(input.requirement)}
@@ -602,6 +602,8 @@ export class AdvancePipeline {
 ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给出具体阻断项'}
 
 请在同一工作区定位并修复，完成后用简短文本说明改了什么、如何验证。不要执行 git commit/push，程序会采集并固定新候选。`
+    let prompt = basePrompt
+    let lastRejection = ''
     for (let attempt = 1; attemptAllowed(attempt, MAX_AUTO_RETRIES); attempt += 1) {
       if (input.signal.aborted) return { ok: false, reason: '停止请求：修复未完成，现场保留' }
       const result = await input.session.send({
@@ -626,6 +628,22 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         continue
       }
       await runCommand('git', ['add', '-A'], input.workspace)
+      const staged = await git(input.workspace, ['diff', '--cached', '--name-only'])
+      const changed = staged.stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line !== '')
+      const outside = outsideActiveFiles(changed, this.deps.config.activeRoots)
+      if (outside.length > 0) {
+        lastRejection = `修复改动越过活动工程范围：${outside.join('、')}`
+        prompt = `${basePrompt}
+
+上一次修复改动越过活动工程范围：${outside.join('、')}。
+这些文件不在允许修改的活动工程范围内；请撤销它们的改动（例如 git checkout -- <file> 或删除新增文件），只在活动工程范围内完成修复。
+若修复确实需要范围外文件，请停止并说明需要的范围变更，由所有者决定；不得自行扩大范围。`
+        await runCommand('git', ['reset', '-q'], input.workspace)
+        continue
+      }
       await runCommand(
         'git',
         ['commit', '-qm', `forgeloop: repair round ${input.round}`],
@@ -633,7 +651,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       )
       return { ok: true }
     }
-    return { ok: false, reason: '修复回合没有产生可用改动' }
+    return { ok: false, reason: lastRejection === '' ? '修复回合没有产生可用改动' : lastRejection }
   }
 
   private continuousInputs(reqId: string):
