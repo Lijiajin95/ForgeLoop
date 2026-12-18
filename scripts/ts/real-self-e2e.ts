@@ -50,6 +50,11 @@ import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource } from './real-self-installer.ts'
 import { submitOutcome } from './real-self-submit.ts'
 import { currentPlanTasksDelivered } from './real-self-task-delivery.ts'
+import {
+  DELIVERED_TASK_STATES,
+  planRequirementVersion,
+  taskRunCounts,
+} from './real-self-snapshot.ts'
 
 requireVerificationContainer()
 
@@ -834,6 +839,9 @@ interface Snapshot {
   readonly analysisCount: number
   readonly admission?: Row | undefined
   readonly planCount: number
+  readonly planVersion: number
+  readonly planRequirementVersion: number
+  readonly requirementVersionCount: number
   readonly tasksTotal: number
   readonly tasksCompleted: number
   readonly codeCandidateCount: number
@@ -848,6 +856,21 @@ interface Snapshot {
 function readSnapshot(dbPath: string, reqId: string): Snapshot {
   const db = openDatabase(dbPath)
   try {
+    const latestPlan = queryOne(
+      db,
+      'SELECT plan_version, plan FROM requirement_task_plans WHERE req_id = ? ORDER BY plan_version DESC LIMIT 1',
+      [reqId],
+    )
+    const planVersion = rowNumber(latestPlan, 'plan_version')
+    const runs = queryAll(
+      db,
+      'SELECT plan_version, state FROM requirement_task_runs WHERE req_id = ?',
+      [reqId],
+    ).map((run) => ({
+      planVersion: rowNumber(run, 'plan_version'),
+      state: rowString(run, 'state'),
+    }))
+    const counts = taskRunCounts(runs, planVersion)
     return {
       requirement: queryOne(db, 'SELECT * FROM requirements WHERE req_id = ?', [reqId]),
       analysisCount: queryCount(
@@ -865,16 +888,15 @@ function readSnapshot(dbPath: string, reqId: string): Snapshot {
         'SELECT COUNT(*) AS count FROM requirement_task_plans WHERE req_id = ?',
         [reqId],
       ),
-      tasksTotal: queryCount(
+      planVersion,
+      planRequirementVersion: planRequirementVersion(rowString(latestPlan, 'plan')),
+      requirementVersionCount: queryCount(
         db,
-        'SELECT COUNT(*) AS count FROM requirement_task_runs WHERE req_id = ?',
+        'SELECT COUNT(*) AS count FROM requirement_versions WHERE req_id = ?',
         [reqId],
       ),
-      tasksCompleted: queryCount(
-        db,
-        "SELECT COUNT(*) AS count FROM requirement_task_runs WHERE req_id = ? AND state = 'completed'",
-        [reqId],
-      ),
+      tasksTotal: counts.total,
+      tasksCompleted: counts.completed,
       codeCandidateCount: queryCount(
         db,
         'SELECT COUNT(*) AS count FROM requirement_code_candidates WHERE req_id = ?',
@@ -922,6 +944,8 @@ function describeSnapshot(snapshot: Snapshot): string {
     analyses: snapshot.analysisCount,
     admission: rowString(snapshot.admission, 'decision'),
     plans: snapshot.planCount,
+    planVersion: snapshot.planVersion,
+    requirementVersion: snapshot.requirementVersionCount,
     tasks: `${snapshot.tasksCompleted}/${snapshot.tasksTotal}`,
     candidates: snapshot.codeCandidateCount,
     verification: rowString(snapshot.verification, 'verdict'),
@@ -1210,6 +1234,7 @@ function requirementChecks(reqId: string, evidence: Row): EvidenceCheck[] {
   const latestVersionText =
     versions.length > 0 ? rowString(versions[versions.length - 1], 'text') : ''
   const baseline = checkSelfRequirement(latestVersionText)
+  const planRequirement = planRequirementVersion(rowString(asRow(evidence['plan']) ?? {}, 'plan'))
   // prettier-ignore
   return [
     [rowString(requirement, 'req_id') === reqId, '记录库中没有固定 reqId 对应的需求'],
@@ -1224,11 +1249,10 @@ function requirementChecks(reqId: string, evidence: Row): EvidenceCheck[] {
     [Number(evidence['analysisCount']) >= 1, '需求没有分析记录'],
     [rowString(admission, 'decision') === 'admit', `系统准入没有通过：${rowString(admission, 'decision')}`],
     [rowNumber(evidence, 'planVersion') >= 1, '需求没有任务包'],
+    [planRequirement === versions.length, `任务包绑定的需求版本已过期：${String(planRequirement)} != ${String(versions.length)}`],
     [taskRuns.length > 0 && taskRuns.every((run) => DELIVERED_TASK_STATES.has(rowString(run, 'state'))), `任务没有全部完成：${taskRuns.map((run) => `${rowString(run, 'task_id')}=${rowString(run, 'state')}`).join('、')}`],
   ]
 }
-
-const DELIVERED_TASK_STATES: ReadonlySet<string> = new Set(['delivered'])
 
 function candidateChecks(evidence: Row): EvidenceCheck[] {
   const versions = asRowList(evidence['versions'])
@@ -1636,6 +1660,8 @@ async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
     analyses: second.analysisCount,
     admission: rowString(second.admission, 'decision'),
     plans: second.planCount,
+    planVersion: second.planVersion,
+    requirementVersion: second.requirementVersionCount,
     tasks: `${second.tasksCompleted}/${second.tasksTotal}`,
     candidates: second.codeCandidateCount,
     verification: rowString(second.verification, 'verdict'),
