@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -11,15 +11,16 @@ let dir = ''
 let runtime: ForgeLoopRuntime
 let coordinators: Coordinator[] = []
 let clock = 0
+const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/
 
-function makeRuntime(): ForgeLoopRuntime {
+function makeRuntime(maxTurnSeconds = 300): ForgeLoopRuntime {
   const config = resolveConfig(
     {
       project: 'testproj',
       projectPath: dir,
       recordsRoot: join(dir, '.forgeloop'),
       pollSeconds: 3600,
-      agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30, maxTurnSeconds: 300 },
+      agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30, maxTurnSeconds },
       autoAdvance: false,
       formalTestTimeoutSeconds: 30,
       maxTaskAttempts: 2,
@@ -29,6 +30,11 @@ function makeRuntime(): ForgeLoopRuntime {
     dir,
   )
   return new ForgeLoopRuntime({ ctx: {}, config })
+}
+
+function replaceTurnLimit(maxTurnSeconds: number): void {
+  runtime.close()
+  runtime = makeRuntime(maxTurnSeconds)
 }
 
 function makeCoordinator(): Coordinator {
@@ -63,6 +69,10 @@ function queue(reqId: string, requestId: string): string {
 
 async function settle(ms = 40): Promise<void> {
   await new Promise((done) => setTimeout(done, ms))
+}
+
+function reportWatchdogEvidence(evidence: Record<string, unknown>): void {
+  console.log(`[watchdog-stall-evidence] ${JSON.stringify(evidence)}`)
 }
 
 beforeEach(() => {
@@ -146,10 +156,21 @@ describe('coordinator stall detection', () => {
     await expect(coordinator.runWatchdog()).resolves.toBe(1)
     await expect(coordinator.runWatchdog()).resolves.toBe(0)
 
+    const closedAction = runtime.repo.action(`act-${requestId}`)
+    const closedRequest = runtime.repo.request(requestId)
     finish?.({ state: 'done', detail: '迟到的成功' })
     await settle(220)
-    expect(runtime.repo.action(`act-${requestId}`)?.state).toBe('interrupted')
-    expect(runtime.repo.request(requestId)?.state).toBe('failed')
+    const lateAction = runtime.repo.action(`act-${requestId}`)
+    const lateRequest = runtime.repo.request(requestId)
+    reportWatchdogEvidence({
+      scenario: 'late-result',
+      closureAction: closedAction,
+      closureRequest: closedRequest,
+      lateAction,
+      lateRequest,
+    })
+    expect(lateAction?.state).toBe('interrupted')
+    expect(lateRequest?.state).toBe('failed')
   })
 
   it('keeps scheduling after closing a stuck request', async () => {
@@ -172,5 +193,98 @@ describe('coordinator stall detection', () => {
     await settle(120)
     expect(calls).toBeGreaterThanOrEqual(2)
     expect(runtime.repo.request('rq-second')?.state).toBe('done')
+  })
+
+  it('reports the last observable progress and the configured stall threshold', async () => {
+    replaceTurnLimit(1800)
+    clock = Date.parse('2026-12-17T16:20:00.000Z')
+    const reqId = submit('进展后停滞需求')
+    const requestId = queue(reqId, 'rq-progress-stall')
+    runtime.repo.upsertDevSession({
+      sessionId: 'sess-progress-stall',
+      project: 'testproj',
+      workspace: join(dir, 'ws-progress'),
+      now: new Date(clock).toISOString(),
+    })
+    runtime.repo.leaseDevSession('sess-progress-stall', requestId, new Date(clock).toISOString())
+    let signal: AbortSignal | undefined
+    runtime.executeRequest = (_request, abortSignal) => {
+      signal = abortSignal
+      return new Promise(() => {})
+    }
+    const coordinator = makeCoordinator()
+    coordinator.start()
+    await settle(220)
+
+    const actionId = `act-${requestId}`
+    expect(runtime.repo.action(actionId)?.state).toBe('started')
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(clock)
+    runtime.progress.note(reqId)
+    nowSpy.mockRestore()
+
+    clock = Date.parse('2026-12-17T17:00:00.000Z')
+    await expect(coordinator.runWatchdog()).resolves.toBe(1)
+
+    const actionDetail = runtime.repo.action(actionId)?.detail ?? ''
+    const requestDetail = runtime.repo.request(requestId)?.detail ?? ''
+    const actionState = runtime.repo.action(actionId)?.state ?? ''
+    const requestState = runtime.repo.request(requestId)?.state ?? ''
+    const sessionState = runtime.repo.devSession('sess-progress-stall')?.state ?? ''
+    reportWatchdogEvidence({
+      scenario: 'progress-then-stall',
+      actionDetail,
+      requestDetail,
+      actionState,
+      requestState,
+      sessionState,
+      aborted: signal?.aborted === true,
+    })
+    for (const detail of [actionDetail, requestDetail]) {
+      expect(detail).toContain('最后一次可观测进展时间：2026-12-17T16:20:00.000Z')
+      expect(detail).not.toContain('2026-12-17T17:00:00.000Z')
+      expect(detail).not.toContain('无进展记录')
+      expect(detail).toContain('停滞阈值 35 分钟')
+      expect(detail).toContain('配置的每回合上限 + 宽限')
+      expect(detail).toContain('30 分钟 + 5 分钟')
+    }
+    expect(actionState).toBe('interrupted')
+    expect(requestState).toBe('failed')
+    expect(sessionState).toBe('idle')
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it('reports no progress record without timestamps when the request never progressed', async () => {
+    replaceTurnLimit(1800)
+    clock = Date.parse('2026-12-17T16:20:00.000Z')
+    const reqId = submit('从未进展需求')
+    const requestId = queue(reqId, 'rq-no-progress')
+    runtime.executeRequest = () => new Promise(() => {})
+    const coordinator = makeCoordinator()
+    coordinator.start()
+    await settle(220)
+
+    const actionId = `act-${requestId}`
+    expect(runtime.repo.action(actionId)?.state).toBe('started')
+    clock = Date.parse('2026-12-17T17:00:00.000Z')
+    await expect(coordinator.runWatchdog()).resolves.toBe(1)
+
+    const actionDetail = runtime.repo.action(actionId)?.detail ?? ''
+    const requestDetail = runtime.repo.request(requestId)?.detail ?? ''
+    reportWatchdogEvidence({
+      scenario: 'never-progress',
+      actionDetail,
+      requestDetail,
+      actionState: runtime.repo.action(actionId)?.state ?? '',
+      requestState: runtime.repo.request(requestId)?.state ?? '',
+      timestampFree: !ISO_TIMESTAMP.test(actionDetail) && !ISO_TIMESTAMP.test(requestDetail),
+    })
+    for (const detail of [actionDetail, requestDetail]) {
+      expect(detail).toContain('无进展记录')
+      expect(detail).not.toMatch(ISO_TIMESTAMP)
+      expect(detail).toContain('停滞阈值 35 分钟')
+      expect(detail).toContain('配置的每回合上限 + 宽限')
+      expect(detail).toContain('30 分钟 + 5 分钟')
+      expect(detail.length).toBeGreaterThan(0)
+    }
   })
 })

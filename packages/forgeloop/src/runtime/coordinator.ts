@@ -299,6 +299,19 @@ export class Coordinator {
     return Math.max(5, Math.min(15, this.pollSeconds)) * 1000
   }
 
+  private stallClosureDetail(taskId: string): string {
+    const lastProgressAt = this.runtime.progress.last(taskId)
+    const progress =
+      lastProgressAt > 0
+        ? `最后一次可观测进展时间：${new Date(lastProgressAt).toISOString()}`
+        : '无进展记录'
+    return (
+      `执行无进展：${progress}；` +
+      `${stallThresholdText(this.runtime.config.agent.maxTurnSeconds)}；` +
+      '由看门狗收口；可能已产生副作用，需人工核对后重新排队，未自动重放'
+    )
+  }
+
   runWatchdog(now = new Date(this.now()).toISOString()): Promise<number> {
     if (this.stopped) return Promise.resolve(0)
     const cutoff = new Date(
@@ -314,9 +327,7 @@ export class Coordinator {
         this.runtime.repo.touchAction(action.actionId, now)
         continue
       }
-      const detail =
-        `执行无进展：动作心跳早于 ${cutoff}，由看门狗收口（${now}）；` +
-        '可能已产生副作用，需人工核对后重新排队，未自动重放'
+      const detail = this.stallClosureDetail(action.taskId)
       if (!this.runtime.repo.finishActionIfStarted(action.actionId, 'interrupted', detail, now)) {
         continue
       }
@@ -457,6 +468,22 @@ export class Coordinator {
       record: this.runtime.repo.action(`act-${request.requestId}`),
     }))
   }
+}
+
+function stallThresholdText(maxTurnSeconds: number | null | undefined): string {
+  const thresholdMs = staleActionMs(maxTurnSeconds)
+  const limitMs = Math.max(0, maxTurnSeconds ?? 0) * 1000
+  if (limitMs === 0) {
+    return `停滞阈值 ${minutesText(thresholdMs)}（来源：默认阈值，未配置每回合上限）`
+  }
+  return (
+    `停滞阈值 ${minutesText(thresholdMs)}（来源：配置的每回合上限 + 宽限 = ` +
+    `${minutesText(limitMs)} + ${minutesText(thresholdMs - limitMs)}）`
+  )
+}
+
+function minutesText(ms: number): string {
+  return `${Number((ms / 60_000).toFixed(2))} 分钟`
 }
 
 function abortRejection(signal: AbortSignal): Promise<never> {
