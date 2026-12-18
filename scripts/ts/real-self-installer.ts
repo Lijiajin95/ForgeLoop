@@ -1,3 +1,6 @@
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 export interface InstallerSourceInput {
   readonly targetHome: string
   readonly targetConfig: string
@@ -342,4 +345,32 @@ export function installerSource(input: InstallerSourceInput): string {
     ...installerHelperLines(),
     ...installerOperationLines(input),
   ].join('\n')
+}
+
+function textOf(row: Record<string, unknown>, key: string): string {
+  const field = row[key]
+  return typeof field === 'string' ? field : ''
+}
+
+export function writeStatusPlan(
+  paths: { readonly root: string; readonly targetDir: string },
+  build: Record<string, unknown>,
+): string {
+  const planPath = join(paths.root, 'status-plan.json')
+  const plan = {
+    intentId: 'self-e2e-status',
+    op: 'status',
+    artifact: {
+      sha256: textOf(build, 'artifact_sha256'),
+      path: textOf(build, 'tarball'),
+      version: textOf(build, 'package_version'),
+    },
+    previous: null,
+    params: { target: paths.targetDir },
+    device: { id: 'local', transport: 'local' },
+    data: { volumes: [], migrations: [] },
+    timeoutSeconds: 300,
+  }
+  writeFileSync(planPath, `${JSON.stringify(plan, null, 2)}\n`, 'utf8')
+  return planPath
 }

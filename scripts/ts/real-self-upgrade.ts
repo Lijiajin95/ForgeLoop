@@ -332,6 +332,52 @@ export function workspaceOfRequirement(dbPath: string, reqId: string): string {
   }
 }
 
+export interface FollowupAcceptance {
+  readonly reqId: string
+  readonly status: string
+  readonly source: string
+  readonly accepted: boolean
+}
+
+/** M3 第 12 项：V3 能受理新的已授权需求——目标库里出现该需求，且不是 rejected/cancelled。 */
+export async function waitForFollowupAcceptance(input: {
+  readonly dbPath: string
+  readonly reqId: string
+  readonly sleep: (ms: number) => Promise<void>
+  readonly timeoutMs?: number
+}): Promise<FollowupAcceptance> {
+  const deadline = Date.now() + (input.timeoutMs ?? 180_000)
+  let last: FollowupAcceptance = {
+    reqId: input.reqId,
+    status: '',
+    source: '',
+    accepted: false,
+  }
+  for (;;) {
+    const db = new DatabaseSync(input.dbPath, { readOnly: true })
+    try {
+      const row = db
+        .prepare('SELECT status, source FROM requirements WHERE req_id = ?')
+        .get(input.reqId)
+      if (isRow(row)) {
+        const status = text(row['status'])
+        const source = text(row['source'])
+        last = {
+          reqId: input.reqId,
+          status,
+          source,
+          accepted: source !== '' && status !== 'rejected' && status !== 'cancelled',
+        }
+      }
+    } finally {
+      db.close()
+    }
+    if (last.accepted) return last
+    if (Date.now() >= deadline) return last
+    await input.sleep(2_000)
+  }
+}
+
 export interface UpgradeCheckOptions {
   readonly root: string
   readonly targetDir: string
@@ -348,6 +394,7 @@ export interface UpgradeCheckOptions {
   readonly now: () => string
   readonly log: (message: string) => void
   readonly settleMs?: number
+  readonly submitFollowup?: (() => string) | undefined
 }
 
 export interface UpgradeCheckResult {
@@ -582,6 +629,17 @@ export async function runUpgradeCheck(options: UpgradeCheckOptions): Promise<Upg
   if (settledDigest !== afterDigest)
     failures.push('第二次升级后仍有业务记录变化（可能存在重复执行）')
   failures.push(...runRegressionChecks(options, report))
+  if (options.submitFollowup !== undefined) {
+    const followupReqId = options.submitFollowup()
+    report['followupReqId'] = followupReqId
+    const acceptance = await waitForFollowupAcceptance({
+      dbPath: options.successorDb,
+      reqId: followupReqId,
+      sleep: options.sleep,
+    })
+    report['followupAcceptance'] = acceptance
+    if (!acceptance.accepted) failures.push(`V3 升级后没有受理新的已授权需求：${followupReqId}`)
+  }
   options.log(`M3 第二次升级检查：${failures.length === 0 ? '通过' : `失败 ${failures.length} 项`}`)
   return { summary: report, failures }
 }

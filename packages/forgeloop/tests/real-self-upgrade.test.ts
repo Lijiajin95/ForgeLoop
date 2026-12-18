@@ -9,6 +9,7 @@ import {
   tarballProblems,
   upgradeApplyProblems,
   upgradeIdentityProblems,
+  waitForFollowupAcceptance,
   workspaceOfRequirement,
   type SuccessorEvidence,
 } from '../../../scripts/ts/real-self-upgrade.ts'
@@ -168,7 +169,7 @@ function recordsDb(): { dir: string; path: string } {
   const path = join(dir, 'records.sqlite')
   const db = new DatabaseSync(path)
   db.exec(`
-    CREATE TABLE requirements (req_id TEXT, status TEXT, blocked_reason TEXT);
+    CREATE TABLE requirements (req_id TEXT, status TEXT, blocked_reason TEXT, source TEXT);
     CREATE TABLE requirement_versions (req_id TEXT);
     CREATE TABLE requirement_code_candidates (req_id TEXT);
     CREATE TABLE requirement_commits (req_id TEXT);
@@ -189,7 +190,9 @@ it('keeps a stable continuity digest until a historical record changes', () => {
     const before = continuityDigest(path)
     expect(continuityDigest(path)).toBe(before)
     const db = new DatabaseSync(path)
-    db.exec("INSERT INTO requirements VALUES ('req-1', 'committed', '已提交')")
+    db.exec(
+      "INSERT INTO requirements (req_id, status, blocked_reason) VALUES ('req-1', 'committed', '已提交')",
+    )
     db.close()
     expect(continuityDigest(path)).not.toBe(before)
   } finally {
@@ -207,6 +210,33 @@ it('finds the FL-002 workspace recorded on the dev session binding', () => {
     db.close()
     expect(workspaceOfRequirement(path, 'req-2')).toBe('/tmp/ws-2')
     expect(workspaceOfRequirement(path, 'missing')).toBe('')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('recognises a newly submitted requirement as accepted by the upgraded instance', async () => {
+  const { dir, path } = recordsDb()
+  try {
+    const db = new DatabaseSync(path)
+    db.exec(
+      "INSERT INTO requirements (req_id, status, blocked_reason, source) VALUES ('req-3', 'analysis_pending', '', 'dsh-session:sess:tool')",
+    )
+    db.close()
+    const accepted = await waitForFollowupAcceptance({
+      dbPath: path,
+      reqId: 'req-3',
+      sleep: () => Promise.resolve(),
+      timeoutMs: 0,
+    })
+    expect(accepted).toMatchObject({ reqId: 'req-3', accepted: true, status: 'analysis_pending' })
+    const missing = await waitForFollowupAcceptance({
+      dbPath: path,
+      reqId: 'missing',
+      sleep: () => Promise.resolve(),
+      timeoutMs: 0,
+    })
+    expect(missing.accepted).toBe(false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
