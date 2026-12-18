@@ -631,6 +631,15 @@ export function verificationControlReadinessIssues(plan: VerificationPlan): stri
   return issues
 }
 
+export function verificationPlanBudgetIssues(plan: VerificationPlan): string[] {
+  const required = plan.scenarios.filter((scenario) => scenario.required).length
+  const minimum = required * 2
+  if (minimum <= MAX_VERIFICATION_COMMANDS) return []
+  return [
+    `必过场景 ${required} 个：每个 required 场景至少一条正向检查加一条错误对照，至少需要 ${minimum} 条命令，超过 ${MAX_VERIFICATION_COMMANDS} 条上限；请合并同类场景，必过场景不超过 ${Math.floor(MAX_VERIFICATION_COMMANDS / 2)} 个`,
+  ]
+}
+
 export function validateRequirementVerificationPlan(
   analysis: {
     readonly scenarios: readonly string[]
@@ -669,6 +678,7 @@ export function validateRequirementVerificationPlan(
     issues.push(...validateExceptionMarkers(analysis.exceptions ?? [], plan))
     issues.push(...verificationControlReadinessIssues(plan))
   }
+  issues.push(...verificationPlanBudgetIssues(plan))
   return issues
 }
 

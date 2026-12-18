@@ -517,6 +517,16 @@ describe('verification agent plan attempts', () => {
     expect(first.turns.map((turn) => turn.prompt)).toEqual(second.turns.map((turn) => turn.prompt))
   })
 
+  it('tells the planner the 30-command and 20-scenario budget up front', () => {
+    const prompt = verificationPlanPrompt({
+      requirement: requirementFixture(),
+      analysis: simpleAnalysis(),
+      plan: taskPlanFixture(),
+    })
+    expect(prompt).toContain('场景最多 20 个、命令最多 30 条')
+    expect(prompt).toContain('required 场景不要超过 15 个')
+  })
+
   it('aborts when the session does not complete', async () => {
     const { session } = sessionHarness([planJson()], { status: 'timeout' })
     const agent = new VerificationAgent({ session, timeoutMs: 5_000 })
