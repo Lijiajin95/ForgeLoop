@@ -40,6 +40,8 @@ import { asyncResult } from './support/runtime.ts'
 import {
   REQUIREMENT,
   REQUIREMENT_DOC,
+  archiveBuildArtifact,
+  type ArchivedArtifactRecord,
   checkSelfRequirement,
   copyEvidence,
   publicSelfReport,
@@ -1678,6 +1680,7 @@ async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
     review: rowString(second.review, 'verdict'),
     commitSha: rowString(second.commit, 'commit_sha'),
     buildSha: rowString(second.build, 'artifact_sha256'),
+    tarball: rowString(second.build, 'tarball'),
     originalStatus: rowString(after.requirement, 'status'),
   }
   applyEvidenceChecks(failures, [
@@ -1938,6 +1941,33 @@ function checkpointRecords(dbPath: string): void {
   }
 }
 
+function archiveCandidateArtifacts(summary: Row, archiveDir: string): void {
+  const artifacts: ArchivedArtifactRecord[] = []
+  const values = asRow(summary['values'])
+  if (values !== undefined) {
+    artifacts.push(
+      archiveBuildArtifact({
+        label: 'fl-001',
+        tarball: rowString(values, 'tarball'),
+        expectedSha256: rowString(values, 'buildSha'),
+        archiveDir,
+      }),
+    )
+  }
+  const successor = asRow(summary['successor'])
+  if (successor !== undefined) {
+    artifacts.push(
+      archiveBuildArtifact({
+        label: 'fl-002',
+        tarball: rowString(successor, 'tarball'),
+        expectedSha256: rowString(successor, 'buildSha'),
+        archiveDir,
+      }),
+    )
+  }
+  if (artifacts.length > 0) summary['archivedArtifacts'] = artifacts
+}
+
 function finalizeRun(request: FinalizeRunRequest): void {
   const { paths, root, summary, failures, coordinator } = request
   summary['finishedAt'] = new Date().toISOString()
@@ -1971,6 +2001,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
       }
     }
     mkdirSync(archiveDir, { recursive: true })
+    archiveCandidateArtifacts(summary, archiveDir)
     writeFileSync(join(archiveDir, 'summary.raw.json'), `${JSON.stringify(summary, null, 2)}\n`)
     summary['evidenceArchive'] = {
       dir: archiveDir,

@@ -1,6 +1,7 @@
-import { copyFileSync, mkdirSync, readdirSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import type { Dirent } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 
 const SOURCE =
   '需求来源：FL-001，packages/forgeloop/src/runtime/coordinator.ts 看门狗收口说明缺少最后进展信息。'
@@ -244,4 +245,46 @@ export function copyEvidence(input: {
     copied.push(file)
   }
   return copied
+}
+
+export interface ArchivedArtifactRecord {
+  readonly label: string
+  readonly file: string
+  readonly sha256: string
+  readonly expectedSha256: string
+  readonly ok: boolean
+  readonly detail: string
+}
+
+/** 归档交付的候选 tarball 并复算摘要；原件缺失或摘要不符必须显式记失败，不能只留摘要。 */
+export function archiveBuildArtifact(input: {
+  readonly label: string
+  readonly tarball: string
+  readonly expectedSha256: string
+  readonly archiveDir: string
+}): ArchivedArtifactRecord {
+  const file = join('artifacts', `${input.label}-${basename(input.tarball)}`)
+  if (input.tarball === '' || !existsSync(input.tarball)) {
+    return {
+      label: input.label,
+      file,
+      sha256: '',
+      expectedSha256: input.expectedSha256,
+      ok: false,
+      detail: `候选 tarball 不存在：${input.tarball === '' ? '未记录路径' : input.tarball}`,
+    }
+  }
+  const target = join(input.archiveDir, file)
+  mkdirSync(dirname(target), { recursive: true })
+  copyFileSync(input.tarball, target)
+  const sha256 = createHash('sha256').update(readFileSync(target)).digest('hex')
+  const ok = sha256 === input.expectedSha256
+  return {
+    label: input.label,
+    file,
+    sha256,
+    expectedSha256: input.expectedSha256,
+    ok,
+    detail: ok ? '已归档并复算摘要一致' : '归档 tarball 摘要与候选构建摘要不一致',
+  }
 }

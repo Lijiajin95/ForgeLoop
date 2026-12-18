@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,7 @@ import {
   checkSelfRequirement,
   copyEvidence,
   publicSelfReport,
+  archiveBuildArtifact,
   safeDiagnostic,
   selectEvidenceFiles,
 } from '../../../scripts/ts/real-self-evidence.ts'
@@ -241,4 +243,46 @@ it('copies the selected evidence under the report directory', () => {
     },
   )
   expect(text).toBe('{"turn":1}\n')
+})
+
+it('archives a candidate tarball and recomputes its digest', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-artifact-'))
+  try {
+    const tarball = join(dir, 'forgeloop-dsh-0.0.2.tgz')
+    writeFileSync(tarball, 'tarball-bytes')
+    const expected = createHash('sha256').update('tarball-bytes').digest('hex')
+    const archiveDir = join(dir, 'archive')
+    const record = archiveBuildArtifact({
+      label: 'fl-002',
+      tarball,
+      expectedSha256: expected,
+      archiveDir,
+    })
+
+    expect(record.ok).toBe(true)
+    expect(record.sha256).toBe(expected)
+    expect(record.expectedSha256).toBe(expected)
+    expect(record.file).toBe('artifacts/fl-002-forgeloop-dsh-0.0.2.tgz')
+    expect(readFileSync(join(archiveDir, record.file), 'utf8')).toBe('tarball-bytes')
+
+    const mismatch = archiveBuildArtifact({
+      label: 'fl-002',
+      tarball,
+      expectedSha256: '0'.repeat(64),
+      archiveDir,
+    })
+    expect(mismatch.ok).toBe(false)
+    expect(mismatch.detail).toContain('不一致')
+
+    const missing = archiveBuildArtifact({
+      label: 'fl-002',
+      tarball: join(dir, 'missing.tgz'),
+      expectedSha256: expected,
+      archiveDir,
+    })
+    expect(missing.ok).toBe(false)
+    expect(missing.detail).toContain('不存在')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
