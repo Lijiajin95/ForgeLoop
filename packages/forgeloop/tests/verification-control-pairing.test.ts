@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { judgeVerificationResult } from '../src/domain/verification.js'
+import {
+  judgeVerificationResult,
+  validateRequirementVerificationPlan,
+  verificationControlReadinessIssues,
+} from '../src/domain/verification.js'
 import type {
   VerificationArtifact,
   VerificationCheckPlan,
@@ -129,5 +133,88 @@ describe('per-scenario negative control', () => {
     const result = judge(plan, [{ ...run('neg', 1), output: 'target rule broken' }])
     expect(result.verdict).toBe('failed')
     expect(result.failures.join('；')).toContain('必过场景缺少正向验收检查：错误路径')
+  })
+})
+
+describe('pre-execution negative control readiness', () => {
+  it('reports a required scenario whose control belongs to another scenario before commands run', () => {
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: '主路径',
+          acceptanceCriterion: '可见',
+          method: '命令',
+          required: true,
+          checks: [positive('pos')],
+        },
+        {
+          scenario: '错误路径',
+          acceptanceCriterion: '被拒绝',
+          method: '命令',
+          required: true,
+          checks: [positive('pos-2'), negative('neg-2')],
+        },
+      ],
+    }
+    expect(verificationControlReadinessIssues(plan)).toContain('必过场景缺少自己的错误对照：主路径')
+    expect(
+      validateRequirementVerificationPlan(
+        { scenarios: ['主路径', '错误路径'], acceptanceCriteria: ['可见', '被拒绝'] },
+        plan,
+      ),
+    ).toContain('必过场景缺少自己的错误对照：主路径')
+  })
+
+  it('accepts a plan where every required scenario has its own control and positive check', () => {
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: '主路径',
+          acceptanceCriterion: '可见',
+          method: '命令',
+          required: true,
+          checks: [positive('pos'), negative('neg')],
+        },
+        {
+          scenario: '错误路径',
+          acceptanceCriterion: '被拒绝',
+          method: '命令',
+          required: true,
+          checks: [positive('pos-2'), negative('neg-2')],
+        },
+      ],
+    }
+    expect(verificationControlReadinessIssues(plan)).toEqual([])
+  })
+
+  it('reports a required scenario with only negative checks but skips scenarios without checks', () => {
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: '空场景',
+          acceptanceCriterion: '可见',
+          method: '命令',
+          required: true,
+          checks: [],
+        },
+        {
+          scenario: '只有对照',
+          acceptanceCriterion: '被拒绝',
+          method: '命令',
+          required: true,
+          checks: [negative('neg')],
+        },
+        {
+          scenario: '有对照的场景',
+          acceptanceCriterion: '被拒绝',
+          method: '命令',
+          required: true,
+          checks: [positive('pos'), negative('neg-2')],
+        },
+      ],
+    }
+    const issues = verificationControlReadinessIssues(plan)
+    expect(issues).toContain('必过场景缺少正向验收检查：只有对照')
+    expect(issues.some((issue) => issue.includes('空场景'))).toBe(false)
   })
 })

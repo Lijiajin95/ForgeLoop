@@ -611,6 +611,26 @@ function moduleSpecifiersOf(text: string): string[] {
   return [...names]
 }
 
+export function verificationControlReadinessIssues(plan: VerificationPlan): string[] {
+  const required = plan.scenarios.filter((scenario) => scenario.required)
+  if (!required.some((scenario) => (scenario.checks ?? []).length > 0)) return []
+  const hasAnyControl = plan.scenarios.some((scenario) =>
+    (scenario.checks ?? []).some((check) => check.expectFailure),
+  )
+  const issues: string[] = []
+  for (const scenario of required) {
+    const checks = scenario.checks ?? []
+    if (checks.length === 0) continue
+    if (hasAnyControl && !checks.some((check) => check.expectFailure)) {
+      issues.push(`必过场景缺少自己的错误对照：${scenario.scenario}`)
+    }
+    if (!checks.some((check) => !check.expectFailure)) {
+      issues.push(`必过场景缺少正向验收检查：${scenario.scenario}`)
+    }
+  }
+  return issues
+}
+
 export function validateRequirementVerificationPlan(
   analysis: {
     readonly scenarios: readonly string[]
@@ -647,6 +667,7 @@ export function validateRequirementVerificationPlan(
   }
   if (plan.scenarios.some((scenario) => (scenario.checks ?? []).length > 0)) {
     issues.push(...validateExceptionMarkers(analysis.exceptions ?? [], plan))
+    issues.push(...verificationControlReadinessIssues(plan))
   }
   return issues
 }
