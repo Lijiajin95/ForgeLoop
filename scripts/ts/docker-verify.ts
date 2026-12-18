@@ -346,7 +346,17 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
     })
     const buildArgs = candidateBuildArgs(pin)
     const build = await docker.attached(
-      ['build', '--file', join(context, DOCKERFILE), '--iidfile', imageId, ...buildArgs, context],
+      [
+        'build',
+        '--file',
+        join(context, DOCKERFILE),
+        '--iidfile',
+        imageId,
+        ...buildArgs,
+        '--label',
+        'forgeloop.verification.candidate=1',
+        context,
+      ],
       signal,
     )
     if (build !== 0) throw new Error('验证镜像构建失败')
@@ -444,16 +454,48 @@ interface VerificationReleaseRequest {
   readonly network: string
   readonly usesModel: boolean
   readonly pending: string
+  readonly image?: string | undefined
 }
 
-function releaseVerification(request: VerificationReleaseRequest): void {
-  const { docker, run, proxy, network, usesModel, pending } = request
+export function releaseVerification(request: VerificationReleaseRequest): void {
+  const { docker, run, proxy, network, usesModel, pending, image } = request
   docker?.sync(['rm', '--force', run], {}, true)
   if (usesModel) {
     docker?.sync(['rm', '--force', proxy], {}, true)
     docker?.sync(['network', 'rm', network], {}, true)
   }
+  if (image !== undefined && image !== '') docker?.sync(['image', 'rm', image], {}, true)
   rmSync(pending, { recursive: true, force: true })
+}
+
+export function parseDiskAvailableBytes(output: string): number | null {
+  for (const line of output.trim().split('\n')) {
+    const columns = line.trim().split(/\s+/u)
+    if (columns.length >= 4 && /^\d+$/u.test(columns[3] ?? '')) {
+      return Number(columns[3]) * 1024
+    }
+  }
+  return null
+}
+
+const MIN_VERIFICATION_DISK_BYTES = 3 * 1024 * 1024 * 1024
+
+function assertVerificationDiskSpace(docker: Docker): void {
+  const pin = loadImagePin()
+  const output = docker.sync(
+    ['run', '--rm', '--network', 'none', '--entrypoint', 'df', pin.imageId, '-Pk', '/'],
+    {},
+    true,
+  )
+  const available = parseDiskAvailableBytes(output)
+  if (available === null) return
+  if (available < MIN_VERIFICATION_DISK_BYTES) {
+    throw new Error(
+      `验证容器可用磁盘空间不足：${Math.floor(available / 1024 / 1024)} MiB，` +
+        `要求至少 ${MIN_VERIFICATION_DISK_BYTES / 1024 / 1024} MiB；` +
+        '请清理本工具的旧候选镜像（just verify-image-gc）或扩容 Colima 磁盘后重试',
+    )
+  }
 }
 
 async function verify(target: VerificationTarget): Promise<number> {
@@ -479,6 +521,7 @@ async function verify(target: VerificationTarget): Promise<number> {
     if (docker.sync(['info', '--format', '{{.OSType}}']) !== 'linux') {
       throw new Error('ForgeLoop 验证镜像需要 Linux Docker 引擎')
     }
+    assertVerificationDiskSpace(docker)
     const built = await buildVerificationImage({
       docker,
       context: join(tmpdir(), run),
@@ -548,7 +591,15 @@ async function verify(target: VerificationTarget): Promise<number> {
         proxy,
       })
     } finally {
-      releaseVerification({ docker, run, proxy, network, usesModel, pending })
+      releaseVerification({
+        docker,
+        run,
+        proxy,
+        network,
+        usesModel,
+        pending,
+        image: identity?.image,
+      })
       process.removeListener('SIGINT', stop)
       process.removeListener('SIGTERM', stop)
     }

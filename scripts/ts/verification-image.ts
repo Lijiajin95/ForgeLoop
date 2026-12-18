@@ -281,6 +281,32 @@ function load(archive: string): void {
   process.stdout.write('[verify-image] 离线 base 已加载并校验\n')
 }
 
+/** 只清理带归属标签、且未被任何容器使用的候选验证镜像。 */
+function gc(): void {
+  const listed = dockerText([
+    'image',
+    'ls',
+    '--filter',
+    'label=forgeloop.verification.candidate=1',
+    '--format',
+    '{{.ID}}',
+  ])
+  let removed = 0
+  for (const id of new Set(listed.split(/\s+/u).filter((value) => value !== ''))) {
+    const used = dockerText(['ps', '-a', '--filter', `ancestor=${id}`, '--format', '{{.ID}}'])
+    if (used !== '') continue
+    try {
+      dockerText(['image', 'rm', id])
+      removed += 1
+    } catch {
+      continue
+    }
+  }
+  process.stdout.write(
+    `[verify-image] 已清理 ${removed} 个未被使用的候选验证镜像（标签 forgeloop.verification.candidate=1）\n`,
+  )
+}
+
 const [command, argument] = process.argv.slice(2)
 if (!import.meta.main) {
   // 被测试或其它模块导入时只导出纯函数
@@ -291,6 +317,8 @@ if (!import.meta.main) {
   verify()
 } else if (command === 'check-static') {
   verifyStatic()
+} else if (command === 'gc') {
+  gc()
 } else if (command === 'save') {
   save()
 } else if (command === 'load') {
@@ -299,6 +327,6 @@ if (!import.meta.main) {
   load(argument)
 } else {
   process.stdout.write(
-    '用法：node scripts/ts/verification-image.ts <build-base|check|check-static|save|load <tar>>\n',
+    '用法：node scripts/ts/verification-image.ts <build-base|check|check-static|save|load <tar>|gc>\n',
   )
 }

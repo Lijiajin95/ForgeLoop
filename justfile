@@ -144,6 +144,10 @@ verify-image-check:
 verify-image-static:
     {{ node }} scripts/ts/verification-image.ts check-static
 
+# 只清理带归属标签且未被使用的候选验证镜像（不动 base 与其他资源）
+verify-image-gc:
+    {{ node }} scripts/ts/verification-image.ts gc
+
 # 把固定 base 导出为可离线分发的 tar + 摘要
 verify-image-save:
     {{ node }} scripts/ts/verification-image.ts save

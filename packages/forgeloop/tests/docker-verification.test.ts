@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -12,7 +12,9 @@ import {
   MODEL_PROXY_SUBNET,
   modelNetworkCreateArgs,
   modelProxyConnectArgs,
+  parseDiskAvailableBytes,
   recordVerificationEvidence,
+  releaseVerification,
 } from '../../../scripts/ts/docker-verify.ts'
 import { modelHostFor } from '../../../scripts/ts/verification-model-egress.ts'
 
@@ -199,6 +201,72 @@ describe('model egress authority', () => {
       'token-plan.cn-beijing.maas.aliyuncs.com:443',
     ]) {
       expect(modelHostFor(authority, hosts)).toBeUndefined()
+    }
+  })
+})
+
+describe('verification image lifecycle', () => {
+  it('reads the available bytes from df output', () => {
+    expect(
+      parseDiskAvailableBytes(
+        'Filesystem 1024-blocks Used Available Capacity Mounted on\noverlay 25148416 1234 9876543 40% /\n',
+      ),
+    ).toBe(9876543 * 1024)
+    expect(parseDiskAvailableBytes('')).toBeNull()
+    expect(parseDiskAvailableBytes('garbage')).toBeNull()
+  })
+
+  it('removes this run candidate image but never the shared base image', () => {
+    const pending = mkdtempSync(join(tmpdir(), 'forgeloop-pending-'))
+    const calls: string[][] = []
+    const docker = {
+      sync: (args: readonly string[]): string => {
+        calls.push([...args])
+        return ''
+      },
+      attached: (): Promise<number> => Promise.resolve(0),
+    }
+    try {
+      releaseVerification({
+        docker,
+        run: 'run-1',
+        proxy: 'proxy-1',
+        network: 'net-1',
+        usesModel: true,
+        pending,
+        image: `sha256:${'a'.repeat(64)}`,
+      })
+      expect(calls).toContainEqual(['rm', '--force', 'run-1'])
+      expect(calls).toContainEqual(['image', 'rm', `sha256:${'a'.repeat(64)}`])
+      expect(calls.some((args) => args.includes('forgeloop-verification-base'))).toBe(false)
+      expect(existsSync(pending)).toBe(false)
+    } finally {
+      rmSync(pending, { recursive: true, force: true })
+    }
+  })
+
+  it('does not touch an image when no candidate image was built', () => {
+    const pending = mkdtempSync(join(tmpdir(), 'forgeloop-pending-'))
+    const calls: string[][] = []
+    const docker = {
+      sync: (args: readonly string[]): string => {
+        calls.push([...args])
+        return ''
+      },
+      attached: (): Promise<number> => Promise.resolve(0),
+    }
+    try {
+      releaseVerification({
+        docker,
+        run: 'run-1',
+        proxy: 'proxy-1',
+        network: 'net-1',
+        usesModel: false,
+        pending,
+      })
+      expect(calls.some((args) => args[0] === 'image')).toBe(false)
+    } finally {
+      rmSync(pending, { recursive: true, force: true })
     }
   })
 })
