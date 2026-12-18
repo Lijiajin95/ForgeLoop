@@ -68,7 +68,7 @@ export function readSuccessorEvidence(dbPath: string, reqId: string): SuccessorE
       ),
       verification: rowOfQuery(
         db,
-        'SELECT verdict, candidate_sha256 FROM requirement_verification_attempts WHERE req_id = ? ORDER BY attempt_number DESC LIMIT 1',
+        'SELECT verdict, candidate_sha256 FROM requirement_verification_attempts WHERE req_id = ? ORDER BY verified_at DESC, attempt_number DESC LIMIT 1',
         reqId,
       ),
       admission: rowOfQuery(

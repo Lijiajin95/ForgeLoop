@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
   continuityDigest,
+  readSuccessorEvidence,
   successorIdentityProblems,
   tarballProblems,
   upgradeApplyProblems,
@@ -237,6 +238,53 @@ it('recognises a newly submitted requirement as accepted by the upgraded instanc
       timeoutMs: 0,
     })
     expect(missing.accepted).toBe(false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('reads the final candidate evidence by time, not by the per-candidate attempt number', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-upgrade-evidence-'))
+  const path = join(dir, 'records.sqlite')
+  try {
+    const db = new DatabaseSync(path)
+    db.exec(`
+      CREATE TABLE requirements (req_id TEXT, status TEXT);
+      CREATE TABLE requirement_versions (req_id TEXT);
+      CREATE TABLE requirement_code_candidates (req_id TEXT, plan_version INTEGER, candidate_version INTEGER, candidate_sha256 TEXT, requirement_version INTEGER, snapshot_commit TEXT);
+      CREATE TABLE requirement_commits (req_id TEXT, candidate_sha256 TEXT, commit_sha TEXT, committed_at TEXT);
+      CREATE TABLE requirement_candidate_builds (req_id TEXT, candidate_sha256 TEXT, artifact_sha256 TEXT, package_version TEXT, tarball TEXT, built_at TEXT);
+      CREATE TABLE requirement_verification_attempts (req_id TEXT, candidate_sha256 TEXT, attempt_number INTEGER, verdict TEXT, verified_at TEXT);
+      CREATE TABLE requirement_business_reviews (req_id TEXT, candidate_sha256 TEXT, verdict TEXT, reviewed_at TEXT);
+      CREATE TABLE requirement_admissions (req_id TEXT, decision TEXT, created_at TEXT);
+      CREATE TABLE requirement_task_plans (req_id TEXT, plan_version INTEGER);
+    `)
+    db.exec(`
+      INSERT INTO requirements VALUES ('req-3', 'committed');
+      INSERT INTO requirement_versions VALUES ('req-3');
+      INSERT INTO requirement_task_plans VALUES ('req-3', 1);
+      INSERT INTO requirement_code_candidates VALUES ('req-3', 1, 1, '${'1'.repeat(64)}', 1, 's1');
+      INSERT INTO requirement_code_candidates VALUES ('req-3', 1, 2, '${BUILD}', 1, 's2');
+      INSERT INTO requirement_commits VALUES ('req-3', '${BUILD}', '${COMMIT}', '2026-12-18T11:07:52.000Z');
+      INSERT INTO requirement_candidate_builds VALUES ('req-3', '${BUILD}', '${BUILD}', '0.0.2', '/tmp/fl-002.tgz', '2026-12-18T11:07:57.000Z');
+      INSERT INTO requirement_verification_attempts VALUES ('req-3', '${'1'.repeat(64)}', 1, 'pass', '2026-12-18T10:59:01.000Z');
+      INSERT INTO requirement_verification_attempts VALUES ('req-3', '${BUILD}', 1, 'pass', '2026-12-18T11:05:59.000Z');
+      INSERT INTO requirement_business_reviews VALUES ('req-3', '${'1'.repeat(64)}', 'pass', '2026-12-18T10:59:37.000Z');
+      INSERT INTO requirement_business_reviews VALUES ('req-3', '${BUILD}', 'pass', '2026-12-18T11:06:13.000Z');
+      INSERT INTO requirement_admissions VALUES ('req-3', 'admit', '2026-12-18T10:19:21.000Z');
+    `)
+    db.close()
+
+    const evidence = readSuccessorEvidence(path, 'req-3')
+    expect(evidence.candidate?.['candidate_sha256']).toBe(BUILD)
+    expect(evidence.verification?.['candidate_sha256']).toBe(BUILD)
+    expect(evidence.review?.['candidate_sha256']).toBe(BUILD)
+    expect(
+      successorIdentityProblems(
+        { commitSha: COMMIT, buildSha: BUILD, tarball: '/tmp/fl-002.tgz' },
+        evidence,
+      ),
+    ).toEqual([])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
