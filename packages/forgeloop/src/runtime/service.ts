@@ -165,6 +165,7 @@ export class ForgeLoopRuntime {
   private readonly formalTest: typeof runFormalTest
   private readonly ctx: Record<string, unknown>
   private readonly clock: () => Date
+  private readonly taskRunStartedAt = new Map<string, number>()
 
   constructor(options: RuntimeOptions) {
     this.ctx = options.ctx
@@ -1997,14 +1998,27 @@ ${answer}`
     },
   ): void {
     const { state, reason } = outcome
+    const now = this.now()
+    const key = `${reqId}:${plan.planVersion}:${task.taskId}`
+    let executedSeconds = 0
+    if (state === TASK_RUN_RUNNING) {
+      this.taskRunStartedAt.set(key, Date.parse(now))
+    } else {
+      const startedAt = this.taskRunStartedAt.get(key)
+      this.taskRunStartedAt.delete(key)
+      if (startedAt !== undefined) {
+        const elapsedMs = Date.parse(now) - startedAt
+        if (elapsedMs > 0) executedSeconds = Math.round(elapsedMs / 1000)
+      }
+    }
     this.repo.recordTaskRun({
       requirementId: reqId,
       planVersion: plan.planVersion,
       taskId: task.taskId,
       state,
       reason,
-      executedSeconds: 0,
-      updatedAt: this.now(),
+      executedSeconds,
+      updatedAt: now,
     })
   }
 

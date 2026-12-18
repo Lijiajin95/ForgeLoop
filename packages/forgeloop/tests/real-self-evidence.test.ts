@@ -10,6 +10,8 @@ import {
   copyEvidence,
   publicSelfReport,
   archiveBuildArtifact,
+  archivedArtifactProblems,
+  evidenceDiskProblems,
   safeDiagnostic,
   selectEvidenceFiles,
 } from '../../../scripts/ts/real-self-evidence.ts'
@@ -282,6 +284,43 @@ it('archives a candidate tarball and recomputes its digest', () => {
     })
     expect(missing.ok).toBe(false)
     expect(missing.detail).toContain('不存在')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('turns a failed candidate artifact archive into an explicit acceptance problem', () => {
+  const problems = archivedArtifactProblems([
+    {
+      label: 'fl-001',
+      file: 'artifacts/fl-001-a.tgz',
+      sha256: 'a'.repeat(64),
+      expectedSha256: 'a'.repeat(64),
+      ok: true,
+      detail: '已归档并复算摘要一致',
+    },
+    {
+      label: 'fl-002',
+      file: 'artifacts/fl-002-b.tgz',
+      sha256: '',
+      expectedSha256: 'b'.repeat(64),
+      ok: false,
+      detail: '候选 tarball 不存在：/tmp/x.tgz',
+    },
+  ])
+
+  expect(problems).toHaveLength(1)
+  expect(problems[0]).toContain('fl-002')
+  expect(problems[0]).toContain('候选 tarball 不存在')
+})
+
+it('fails the archive when free disk space is below the required reserve', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-evidence-disk-'))
+  try {
+    expect(evidenceDiskProblems(dir, 0)).toEqual([])
+    const problems = evidenceDiskProblems(dir, Number.MAX_SAFE_INTEGER)
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toContain('剩余空间')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

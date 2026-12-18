@@ -1,4 +1,12 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  statfsSync,
+} from 'node:fs'
 import { createHash } from 'node:crypto'
 import type { Dirent } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
@@ -287,4 +295,54 @@ export function archiveBuildArtifact(input: {
     ok,
     detail: ok ? '已归档并复算摘要一致' : '归档 tarball 摘要与候选构建摘要不一致',
   }
+}
+
+/** 把归档失败的候选制品转成验收失败原因；健康的记录不产生噪音。 */
+export function archivedArtifactProblems(records: readonly ArchivedArtifactRecord[]): string[] {
+  return records
+    .filter((record) => !record.ok)
+    .map((record) => `候选制品归档失败（${record.label}）：${record.detail}`)
+}
+
+export const EVIDENCE_MIN_FREE_BYTES = 256 * 1024 * 1024
+
+/** 归档前检查磁盘余量；低于保留值时明确失败，不把写满磁盘当成成功。 */
+export function evidenceDiskProblems(
+  path: string,
+  requiredBytes = EVIDENCE_MIN_FREE_BYTES,
+): string[] {
+  const stats = statfsSync(path)
+  const freeBytes = stats.bavail * stats.bsize
+  if (freeBytes >= requiredBytes) return []
+  return [`归档磁盘剩余空间不足：${freeBytes} 字节 < 需要保留 ${requiredBytes} 字节`]
+}
+
+/** 按调用方给出的 FL-001 / FL-002 制品信息归档；缺失的条目记 null，不伪造。 */
+export function archiveSelfArtifacts(input: {
+  readonly archiveDir: string
+  readonly first: { readonly tarball: string; readonly expectedSha256: string } | null
+  readonly successor: { readonly tarball: string; readonly expectedSha256: string } | null
+}): ArchivedArtifactRecord[] {
+  const records: ArchivedArtifactRecord[] = []
+  if (input.first !== null) {
+    records.push(
+      archiveBuildArtifact({
+        label: 'fl-001',
+        tarball: input.first.tarball,
+        expectedSha256: input.first.expectedSha256,
+        archiveDir: input.archiveDir,
+      }),
+    )
+  }
+  if (input.successor !== null) {
+    records.push(
+      archiveBuildArtifact({
+        label: 'fl-002',
+        tarball: input.successor.tarball,
+        expectedSha256: input.successor.expectedSha256,
+        archiveDir: input.archiveDir,
+      }),
+    )
+  }
+  return records
 }

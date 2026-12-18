@@ -40,10 +40,12 @@ import { asyncResult } from './support/runtime.ts'
 import {
   REQUIREMENT,
   REQUIREMENT_DOC,
-  archiveBuildArtifact,
+  archiveSelfArtifacts,
+  archivedArtifactProblems,
   type ArchivedArtifactRecord,
   checkSelfRequirement,
   copyEvidence,
+  evidenceDiskProblems,
   publicSelfReport,
   safeDiagnostic,
   selectEvidenceFiles,
@@ -1941,31 +1943,39 @@ function checkpointRecords(dbPath: string): void {
   }
 }
 
-function archiveCandidateArtifacts(summary: Row, archiveDir: string): void {
-  const artifacts: ArchivedArtifactRecord[] = []
-  const values = asRow(summary['values'])
-  if (values !== undefined) {
-    artifacts.push(
-      archiveBuildArtifact({
-        label: 'fl-001',
-        tarball: rowString(values, 'tarball'),
-        expectedSha256: rowString(values, 'buildSha'),
-        archiveDir,
-      }),
-    )
-  }
+function archiveSummaryArtifacts(summary: Row, archiveDir: string): ArchivedArtifactRecord[] {
+  const first = asRow(summary['values'])
   const successor = asRow(summary['successor'])
-  if (successor !== undefined) {
-    artifacts.push(
-      archiveBuildArtifact({
-        label: 'fl-002',
-        tarball: rowString(successor, 'tarball'),
-        expectedSha256: rowString(successor, 'buildSha'),
-        archiveDir,
-      }),
-    )
+  return archiveSelfArtifacts({
+    archiveDir,
+    first:
+      first === undefined
+        ? null
+        : { tarball: rowString(first, 'tarball'), expectedSha256: rowString(first, 'buildSha') },
+    successor:
+      successor === undefined
+        ? null
+        : {
+            tarball: rowString(successor, 'tarball'),
+            expectedSha256: rowString(successor, 'buildSha'),
+          },
+  })
+}
+
+function archiveSuccessorEvidence(paths: Paths, archiveDir: string, summary: Row): void {
+  const successorRoot = join(paths.targetDir, 'records')
+  const selection = selectEvidenceFiles(successorRoot)
+  copyEvidence({
+    root: successorRoot,
+    targetDir: join(archiveDir, 'successor-records'),
+    files: selection.files,
+  })
+  summary['successorEvidence'] = {
+    dir: join(archiveDir, 'successor-records'),
+    bytes: selection.bytes,
+    files: selection.files.length,
+    skipped: selection.skipped.length,
   }
-  if (artifacts.length > 0) summary['archivedArtifacts'] = artifacts
 }
 
 function finalizeRun(request: FinalizeRunRequest): void {
@@ -1979,6 +1989,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
   const reports = join(ROOT, 'reports')
   mkdirSync(reports, { recursive: true })
   if (failures.length > 0 || KEEP || ARCHIVE_EVIDENCE) {
+    for (const problem of evidenceDiskProblems(reports)) failures.push(problem)
     checkpointRecords(paths.dbPath)
     const archiveDir = join(reports, 'real-self-evidence')
     const selection = selectEvidenceFiles(paths.recordsRoot)
@@ -1999,9 +2010,12 @@ function finalizeRun(request: FinalizeRunRequest): void {
       if (existsSync(successorHostLog)) {
         copyFileSync(successorHostLog, join(archiveDir, 'successor-host.log'))
       }
+      archiveSuccessorEvidence(paths, archiveDir, summary)
     }
     mkdirSync(archiveDir, { recursive: true })
-    archiveCandidateArtifacts(summary, archiveDir)
+    for (const problem of archivedArtifactProblems(archiveSummaryArtifacts(summary, archiveDir))) {
+      failures.push(problem)
+    }
     writeFileSync(join(archiveDir, 'summary.raw.json'), `${JSON.stringify(summary, null, 2)}\n`)
     summary['evidenceArchive'] = {
       dir: archiveDir,
