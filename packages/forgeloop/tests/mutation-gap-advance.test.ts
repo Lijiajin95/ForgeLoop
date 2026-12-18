@@ -19,7 +19,6 @@ import type { VerificationRecord } from '../src/records/rows.js'
 import type { AgentRunResult, AgentSession } from '../src/runtime/agent-runner.js'
 import type { AcquireDevSessionResult } from '../src/runtime/dev-sessions.js'
 import type { CandidateFile } from '../src/runtime/integration.js'
-import type { DeliverOutcome } from '../src/runtime/task-delivery.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import {
   asyncResult,
@@ -78,9 +77,6 @@ let issueRecords: RequirementIssue[]
 let issueUpdates: Array<[string, string, string]>
 let issueResolves: Array<[string, string]>
 let latestOpenIssue: RequirementIssue | null
-let deliverOutcomeQueue: DeliverOutcome[]
-let deliverThrows: boolean
-let deliverCalls: unknown[]
 let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
 let repairSend: (turn: { transcriptPath?: string }) => Promise<AgentRunResult>
 let repairSends: number
@@ -332,18 +328,6 @@ function makePipeline(
           return verifyQueue.shift() ?? passVerify()
         }),
     },
-    deliverTask: (input: unknown) =>
-      asyncResult(() => {
-        deliverCalls.push(input)
-        if (deliverThrows) throw new Error('delivery exploded')
-        return (
-          deliverOutcomeQueue.shift() ?? {
-            state: 'delivered',
-            reason: '',
-            requirementStatus: 'executing',
-          }
-        )
-      }),
     devSessions: {
       acquire: (input: unknown) =>
         asyncResult(() => {
@@ -475,9 +459,6 @@ function resetScenarioState(): void {
   issueUpdates = []
   issueResolves = []
   latestOpenIssue = null
-  deliverOutcomeQueue = []
-  deliverThrows = false
-  deliverCalls = []
   verificationOutcomes = []
   repairSend = () => asyncResult(() => completedResult())
   repairSends = 0

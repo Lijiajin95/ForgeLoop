@@ -88,28 +88,19 @@ export function ActionButtons(props: {
   const skip = props.skip instanceof Set ? props.skip : null
   const actions = props.actions.filter((action: string) => skip === null || !skip.has(action))
   const labels: Record<string, string> = {
-    plan: t('action.plan'),
-    approve: t('action.approve'),
     advance: t('action.advance'),
     verify: t('action.verify'),
     requeue: t('action.requeue'),
-    'extend-budget': t('action.extendBudget'),
-    'grant-rounds': t('action.grantRounds'),
     'retry-analysis': t('action.retryAnalysis'),
     build: t('action.build'),
-    deploy: t('action.deploy'),
     stop: t('action.stop'),
     cancel: t('action.cancel'),
   }
   const titles: Record<string, string> = {
-    plan: t('action.planHelp'),
     verify: t('action.verifyHelp'),
     requeue: t('action.requeueHelp'),
-    'extend-budget': t('action.extendBudgetHelp'),
-    'grant-rounds': t('action.grantRoundsHelp'),
     'retry-analysis': t('action.retryAnalysisHelp'),
     build: t('action.buildHelp'),
-    deploy: t('action.deployHelp'),
     stop: t('action.stopHelp'),
   }
   return h(

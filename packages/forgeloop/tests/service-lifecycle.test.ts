@@ -3,8 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
-import { extendWorkBudget } from '../src/runtime/budget.js'
-import { grantFailureRounds } from '../src/runtime/grants.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { candidateIdentityOf, sha256OfText } from '../src/domain/delivery.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
@@ -305,17 +303,6 @@ describe('requirement lifecycle commands', () => {
       code: 'not_found',
     })
   })
-
-  it('adds grants without clearing the failure count', () => {
-    const reqId = submit()
-    const granted = runtime.grant({ reqId, by: 'owner' })
-    expect(granted.ok).toBe(true)
-    expect(granted.data).toEqual({ grants: 2 })
-    expect(runtime.grant({ reqId: 'req-missing', by: 'owner' })).toMatchObject({
-      ok: false,
-      code: 'not_found',
-    })
-  })
 })
 
 describe('operation requests', () => {
@@ -568,7 +555,7 @@ describe('acceptance rules', () => {
   })
 })
 
-describe('execution guards and directory summary', () => {
+describe('execution guards', () => {
   it('refuses to execute work for unknown or terminal requirements', async () => {
     const missing: ServiceRequestRecord = runtime.repo.request('nope') ?? {
       requestId: 'rq-x',
@@ -602,15 +589,6 @@ describe('execution guards and directory summary', () => {
       'failed',
     )
   })
-
-  it('summarizes the records layout and the resolved agent selection', () => {
-    const summary = recordOf(runtime.directorySummary(), '目录摘要')
-    expect(summary['recordsRoot']).toBe(config.recordsRoot)
-    expect(summary['database']).toContain('records.sqlite')
-    expect(summary['projectPath']).toBe(dir)
-    expect(summary['autoAdvance']).toBe(true)
-    expect(summary['agent']).toEqual({ provider: 'fake', model: 'fake' })
-  })
 })
 
 describe('approval boundaries', () => {
@@ -638,92 +616,6 @@ describe('approval boundaries', () => {
     ).toMatchObject({
       ok: false,
       code: 'stale_requirement',
-    })
-  })
-})
-
-describe('work budget extension', () => {
-  it('raises the limit without clearing consumption and unblocks work-hours exhaustion', () => {
-    const reqId = submit()
-    runtime.repo.ensureBudget(reqId, 7200)
-    runtime.repo.chargeBudget(reqId, 7300)
-    runtime.repo.setStatus(reqId, 'blocked', '执行工时已用尽；需显式延长或拆分任务')
-    const result = extendWorkBudget(runtime.repo, {
-      reqId,
-      seconds: 3600,
-      by: 'owner',
-      source: 'test',
-    })
-    expect(result.ok, result.message).toBe(true)
-    const budget = runtime.repo.budget(reqId)
-    expect(budget.limit).toBe(7200 + 3600)
-    expect(budget.consumedSeconds).toBe(7300)
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('approved')
-    expect(runtime.repo.getRequirement(reqId)?.blockedReason).not.toContain('工时已用尽')
-  })
-
-  it('refuses invalid durations and terminal requirements', () => {
-    const reqId = submit()
-    expect(
-      extendWorkBudget(runtime.repo, { reqId, seconds: 30, by: 'owner', source: 'test' }),
-    ).toMatchObject({
-      ok: false,
-      code: 'bad_seconds',
-    })
-    expect(
-      extendWorkBudget(runtime.repo, { reqId, seconds: 90000, by: 'owner', source: 'test' }),
-    ).toMatchObject({ ok: false, code: 'bad_seconds' })
-    runtime.repo.setStatus(reqId, 'accepted')
-    expect(
-      extendWorkBudget(runtime.repo, { reqId, seconds: 3600, by: 'owner', source: 'test' }),
-    ).toMatchObject({
-      ok: false,
-      code: 'terminal',
-    })
-  })
-})
-
-describe('failure round grants', () => {
-  it('adds three rounds for a blocked requirement without clearing history', () => {
-    const reqId = submit()
-    const before = runtime.repo.grantCount(reqId)
-    runtime.repo.setStatus(reqId, 'blocked', '失败轮次额度已用尽；需要追加授权')
-    const result = grantFailureRounds(runtime.repo, {
-      reqId,
-      by: 'owner',
-      source: 'test',
-      now: '2026-11-02T00:00:00.000Z',
-    })
-    expect(result.ok, result.message).toBe(true)
-    expect(runtime.repo.grantCount(reqId)).toBe(before + 1)
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('approved')
-    expect(runtime.repo.getRequirement(reqId)?.blockedReason).toContain('追加授权')
-  })
-
-  it('records an unlimited grant with the current clock and rejects a missing requirement', () => {
-    expect(
-      grantFailureRounds(runtime.repo, { reqId: 'req-missing', by: 'owner', source: 'test' }),
-    ).toMatchObject({ ok: false, code: 'not_found' })
-
-    const reqId = submit()
-    runtime.repo.setStatus(reqId, 'blocked', '失败轮次额度已用尽；需要追加授权')
-    const unlimited = grantFailureRounds(runtime.repo, { reqId, by: 'owner', source: 'test' }, -1)
-    expect(unlimited).toMatchObject({ ok: true, data: { addedRounds: 0 } })
-    expect(unlimited.message).toContain('MAX')
-    expect(runtime.repo.getRequirement(reqId)?.blockedReason).toContain('不限')
-    expect(runtime.repo.getRequirement(reqId)?.status).toBe('approved')
-  })
-
-  it('refuses grants while the requirement is not blocked or is terminal', () => {
-    const reqId = submit()
-    expect(grantFailureRounds(runtime.repo, { reqId, by: 'owner', source: 'test' })).toMatchObject({
-      ok: false,
-      code: 'not_blocked',
-    })
-    runtime.repo.setStatus(reqId, 'accepted')
-    expect(grantFailureRounds(runtime.repo, { reqId, by: 'owner', source: 'test' })).toMatchObject({
-      ok: false,
-      code: 'terminal',
     })
   })
 })

@@ -19,15 +19,13 @@ export const BOARD_LIMIT = 100
 /** 待办队列每页条数；服务端另有 1..100 的校验。 */
 export const QUEUE_PAGE_SIZE = 20
 export const STAGE_ACTION_ORDER: Record<string, readonly string[]> = {
-  all: ['plan', 'retry-analysis', 'approve', 'advance', 'requeue', 'verify'],
-  product: ['plan', 'retry-analysis'],
-  development: ['approve', 'advance', 'requeue'],
+  all: ['retry-analysis', 'advance', 'requeue', 'verify'],
+  product: ['retry-analysis'],
+  development: ['advance', 'requeue'],
   verification: ['verify'],
 }
 export const STAGE_ACTIONS = new Set(Object.values(STAGE_ACTION_ORDER).flat())
 export const STAGE_ACTION_LABEL: Record<string, string> = {
-  plan: 'stage.action.plan',
-  approve: 'stage.action.approve',
   advance: 'stage.action.advance',
   verify: 'stage.action.verify',
   requeue: 'stage.action.requeue',
@@ -196,11 +194,8 @@ export function reliabilityRateTone(rate: RateView | null | undefined, threshold
   return rate.rate >= threshold - 10 ? 'warn' : 'error'
 }
 function focusForAction(t: Translator, actions: readonly string[]) {
-  if (actions.includes('plan')) return { tone: 'brand', text: t('focus.plan') }
-  if (actions.includes('approve')) return { tone: 'brand', text: t('focus.approve') }
   if (actions.includes('advance')) return { tone: 'brand', text: t('focus.advance') }
   if (actions.includes('verify')) return { tone: 'brand', text: t('focus.verify') }
-  if (actions.includes('deploy')) return { tone: 'success', text: t('focus.deploy') }
   if (actions.includes('build')) return { tone: 'brand', text: t('focus.build') }
   if (actions.includes('requeue')) return { tone: 'warn', text: t('focus.requeue') }
   if (actions.includes('retry-analysis')) return { tone: 'warn', text: t('focus.analyze') }
@@ -578,10 +573,7 @@ export const zh = {
   'build.missing': '运行版本未记录',
   'page.project': '{project}',
   'page.readAt': '上次读取 {time}',
-  'focus.deploy': '可以核对上线',
   'focus.build': '可以构建候选安装包',
-  'focus.plan': '可生成任务包进入研发',
-  'focus.approve': '任务包待批准',
   'focus.advance': '已批准，可执行任务',
   'focus.verify': '任务已交付，可运行验证',
   'focus.requeue': '任务失败后可重新执行',
@@ -607,39 +599,23 @@ export const zh = {
   'reliability.verdict.pass': '质量门禁通过',
   'reliability.verdict.passHint': '门禁、测试与覆盖率均达到当前门槛。',
   'reliability.sampleSmall': '样本不足（n={count}）',
-  'action.approve': '批准任务包',
   'action.advance': '推进任务',
-  'action.plan': '重新生成任务包',
-  'action.planHelp': '实现前评审缺失或阻断时重新生成任务包；新任务包仍需评审与批准。',
   'action.verify': '独立验证',
   'action.verifyHelp': '对全部已交付任务的固定候选执行验证计划，通过后才能验收。',
   'action.cancel': '取消需求',
   'action.busy': '处理中…',
-  'action.approved': '任务包已批准',
   'action.advanced': '已受理推进请求',
-  'action.planned': '已受理重新生成任务包请求',
   'action.verified': '已受理独立验证请求',
   'action.requeue': '重新执行',
   'action.requeueHelp': '任务失败后重新排队一次执行；任务包不变、失败额度照常累计。',
   'action.requeued': '已重新排队执行',
   'action.requeueBlocked': '暂不能重新执行',
-  'action.extendBudget': '延长工时',
-  'action.extendBudgetHelp': '延长该需求的执行工时；只加上限、不清零已消耗，延长后可重新执行。',
-  'action.extendBudgetPrompt': '延长多少小时？（0.5–24；输入 MAX 表示不限）',
-  'action.extendedBudget': '已延长工时',
-  'action.grantRounds': '追加授权',
-  'action.grantRoundsHelp': '失败轮次额度用尽后追加一份授权；累计失败保留，不清零。',
-  'action.grantedRounds': '已追加授权',
   'action.retryAnalysis': '重新分析',
   'action.retryAnalysisHelp': '产品分析失败后重新排队一次分析；不改需求版本，失败记录保留。',
   'action.retryAnalysisQueued': '已受理重新分析',
   'action.build': '构建安装包',
   'action.buildHelp': '只从已通过验证的候选工作区构建安装包；验收后才能构建。',
   'action.built': '候选包已构建',
-  'action.deploy': '核对上线',
-  'action.deployHelp': '安装后核对安装文件、运行版本、需求模块与业务记录。',
-  'action.deployPrompt': '输入目标 DSH profile 名称（例如 web）：',
-  'action.deployed': '上线核对通过',
   'action.cancelled': '需求已取消',
   'error.transport': '当前页面没有连接服务，无法读取看板。',
   'error.request': '读取看板失败。',
@@ -831,10 +807,7 @@ export const en = {
   'build.missing': 'running version not recorded',
   'page.project': '{project}',
   'page.readAt': 'Read at {time}',
-  'focus.deploy': 'Ready to verify deployment',
   'focus.build': 'Ready to build a candidate package',
-  'focus.plan': 'Ready to plan development',
-  'focus.approve': 'Task plan awaiting approval',
   'focus.advance': 'Approved; ready to execute tasks',
   'focus.verify': 'Tasks delivered; ready to verify',
   'focus.requeue': 'Task failed; retry when ready',
@@ -863,34 +836,19 @@ export const en = {
   'reliability.verdict.pass': 'Quality gates passing',
   'reliability.verdict.passHint': 'Gates, tests and coverage all meet the current thresholds.',
   'reliability.sampleSmall': 'small sample (n={count})',
-  'action.approve': 'Approve task package',
   'action.advance': 'Advance tasks',
-  'action.plan': 'Regenerate task package',
-  'action.planHelp':
-    'Regenerate the task package when the pre-implementation review is missing or blocking; the new package still needs review and approval.',
   'action.verify': 'Independent verification',
   'action.verifyHelp':
     'Run the verification plan against the fixed candidate after every task is delivered; acceptance requires a passing result.',
   'action.cancel': 'Cancel requirement',
   'action.busy': 'Working…',
-  'action.approved': 'Task package approved',
   'action.advanced': 'Advance request accepted',
-  'action.planned': 'Regeneration request accepted',
   'action.verified': 'Verification request accepted',
   'action.requeue': 'Re-run',
   'action.requeueHelp':
     'Queue one more execution after a failure; the plan stays the same and failure rounds still count.',
   'action.requeued': 'Re-execution queued',
   'action.requeueBlocked': 'Cannot re-run yet',
-  'action.extendBudget': 'Extend budget',
-  'action.extendBudgetHelp':
-    'Extend this requirement’s work budget; consumed time is preserved and it can be re-run afterwards.',
-  'action.extendBudgetPrompt': 'How many hours to extend? (0.5–24; type MAX for unlimited)',
-  'action.extendedBudget': 'Budget extended',
-  'action.grantRounds': 'Grant more rounds',
-  'action.grantRoundsHelp':
-    'Grant one more failure-round allowance after the quota is exhausted; history is preserved.',
-  'action.grantedRounds': 'Failure rounds granted',
   'action.retryAnalysis': 'Retry analysis',
   'action.retryAnalysisHelp':
     'Queue one more product analysis after a failure; the requirement version stays the same and failure records are kept.',
@@ -899,11 +857,6 @@ export const en = {
   'action.buildHelp':
     'Build only from the verified candidate workspace; acceptance is required first.',
   'action.built': 'Candidate package built',
-  'action.deploy': 'Check deployment',
-  'action.deployHelp':
-    'After installation, check installed files, running version, requirement modules and business records.',
-  'action.deployPrompt': 'Target DSH profile name (for example web):',
-  'action.deployed': 'Deployment checks passed',
   'action.cancelled': 'Requirement cancelled',
   'error.transport': 'This page has no connection service, so the board cannot be read.',
   'error.request': 'Reading the board failed.',

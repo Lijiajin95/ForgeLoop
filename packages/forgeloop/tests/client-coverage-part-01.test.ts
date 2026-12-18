@@ -197,11 +197,8 @@ describe('client terminal status', () => {
 
 describe('client stage action filtering', () => {
   it('keeps stage order instead of incoming action order', () => {
-    expect(stageActionsFor(['cancel', 'verify', 'approve'], 'all')).toEqual(['approve', 'verify'])
-    expect(stageActionsFor(['plan', 'retry-analysis', 'approve'], 'product')).toEqual([
-      'plan',
-      'retry-analysis',
-    ])
+    expect(stageActionsFor(['cancel', 'verify', 'requeue'], 'all')).toEqual(['requeue', 'verify'])
+    expect(stageActionsFor(['advance', 'retry-analysis'], 'product')).toEqual(['retry-analysis'])
   })
 
   it('drops actions from other stages and unknown stages', () => {

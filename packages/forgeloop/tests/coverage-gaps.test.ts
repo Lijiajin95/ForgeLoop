@@ -939,13 +939,11 @@ describe('runtime surface responses for absent records', () => {
     expect(
       runtime.approvePlan({ reqId: unknown, planVersion: 1, by: 'owner', source: 'test' }),
     ).toBeDefined()
-    expect(runtime.grant({ reqId: unknown, by: 'owner' })).toBeDefined()
     expect(runtime.recoverInterrupted()).toBeDefined()
     expect(runtime.requirementDetail(unknown)).toBeDefined()
     expect(runtime.showPlan(unknown)).toBeDefined()
     expect(runtime.evidence(unknown)).toBeDefined()
     expect(runtime.listRequests(unknown)).toBeDefined()
-    expect(runtime.directorySummary()).toBeDefined()
     expect(runtime.status(unknown)).toBeDefined()
     expect(runtime.opsStatus()).toBeDefined()
     expect(runtime.opsClose({ eventId: 'e', by: 'owner', reason: 'r' })).toBeDefined()

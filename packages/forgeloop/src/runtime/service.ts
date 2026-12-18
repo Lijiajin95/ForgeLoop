@@ -125,7 +125,7 @@ export interface RuntimeOptions {
   readonly formalTest?: typeof runFormalTest
 }
 
-import { directorySummaryOf, existingPackageNames, planReviewBlocking } from './service-helpers.js'
+import { existingPackageNames, planReviewBlocking } from './service-helpers.js'
 
 import { AnalysisQueue, analysisModeOf } from './analysis-queue.js'
 
@@ -518,36 +518,6 @@ ${answer}`
       requirementVersion: refreshed?.versions.length,
       answeredQuestionIds: questions.map((question) => question.questionId),
       analysis: next.analysis,
-    }
-  }
-
-  async planDevTasks(
-    reqId: string,
-    signal?: AbortSignal,
-  ): Promise<{
-    ok: boolean
-    code: string
-    message: string
-    plan?: TaskPlan | undefined
-    analysis?: RequirementAnalysis | undefined
-  }> {
-    const requirement = this.repo.getRequirement(reqId)
-    if (!requirement) return { ok: false, code: 'not_found', message: `未找到需求 ${reqId}` }
-    const analysis = this.repo.latestAnalysis(reqId) ?? undefined
-    const outcome = await this.executionPlan.executeDevPlanning(
-      reqId,
-      signal ?? new AbortController().signal,
-    )
-    const plan = this.repo.latestTaskPlan(reqId)
-    if (outcome.state !== 'done' || !plan) {
-      return { ok: false, code: 'plan_failed', message: outcome.detail || '任务包未生成', analysis }
-    }
-    return {
-      ok: true,
-      code: 'ok',
-      message: outcome.detail,
-      plan,
-      analysis,
     }
   }
 
@@ -1403,22 +1373,6 @@ ${answer}`
     )
   }
 
-  grant(input: { reqId: string; by: string }): OperationResult {
-    const requirement = this.repo.getRequirement(input.reqId)
-    if (!requirement) return fail('not_found', `未找到需求 ${input.reqId}`)
-    const count = this.repo.appendGrant(input.reqId, input.by, this.now())
-    if (requirement.status === 'blocked') {
-      this.repo.setStatus(
-        input.reqId,
-        APPROVED,
-        `已追加第 ${count} 次失败轮次授权（累计不清零），恢复推进`,
-      )
-    }
-    return ok(`已为需求 ${input.reqId} 追加第 ${count} 次失败轮次授权（累计不清零）`, {
-      grants: count,
-    })
-  }
-
   recoverInterrupted(now = this.now()): {
     interruptedRequests: string[]
     migratedUnknown: number
@@ -2060,10 +2014,6 @@ ${answer}`
 
   private charge(reqId: string, startedAt: number): void {
     this.repo.chargeBudgetOnce(reqId, startedAt, Date.now())
-  }
-
-  directorySummary(): unknown {
-    return directorySummaryOf(this.config, this.runner)
   }
 }
 

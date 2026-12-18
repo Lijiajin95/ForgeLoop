@@ -50,7 +50,6 @@ describe('runtime empty-state payloads', () => {
     expect(stable(await runtime.reliability('all'))).toMatchSnapshot('reliability-empty')
     expect(stable(runtime.opsStatus())).toMatchSnapshot('ops-empty')
     expect(stable(runtime.listRequests())).toMatchSnapshot('requests-empty')
-    expect(stable(runtime.directorySummary())).toMatchSnapshot('directory-empty')
     expect(stable(runtime.requirementDetail('missing'))).toMatchSnapshot(
       'requirement-detail-missing',
     )

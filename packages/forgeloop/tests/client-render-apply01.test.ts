@@ -446,7 +446,7 @@ function makeRequirement(overrides: Partial<RequirementView> = {}): RequirementV
     version: 3,
     title: '客户端详情需求',
     planVersion: 2,
-    actions: ['plan', 'approve'],
+    actions: ['advance', 'requeue'],
     ...overrides,
   }
 }
@@ -1506,10 +1506,10 @@ describe('client detail pane', () => {
     expect(onTab).toHaveBeenCalledWith('relations')
 
     const actionsNode = first(node, (element) => element.type === ActionButtons)
-    expect(actionsNode?.props['actions']).toEqual(['plan', 'approve'])
+    expect(actionsNode?.props['actions']).toEqual(['advance', 'requeue'])
     const renderedActions = renderComponent(actionsNode)
-    invoke(buttonByText(renderedActions, translate('action.plan')), 'onClick', domEvent())
-    expect(onAction).toHaveBeenCalledWith(requirement, 'plan')
+    invoke(buttonByText(renderedActions, translate('action.advance')), 'onClick', domEvent())
+    expect(onAction).toHaveBeenCalledWith(requirement, 'advance')
   })
 
   it('renders the empty selection when no requirement is loaded', () => {

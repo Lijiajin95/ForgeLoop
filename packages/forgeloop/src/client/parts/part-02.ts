@@ -349,8 +349,6 @@ export const workbenchZh = {
   'stage.noCovers': '未关联业务要点',
   'stage.execution': 'Agent 执行过程 ↗',
   'stage.next': '下一步',
-  'stage.action.plan': '进入研发',
-  'stage.action.approve': '批准任务包',
   'stage.action.advance': '执行任务',
   'stage.action.verify': '运行验证',
   'stage.action.requeue': '重新执行',

@@ -1134,16 +1134,7 @@ describe('part-03 action requests', () => {
     planVersion: 3,
   }
 
-  function withPrompt(value: string | null): void {
-    vi.stubGlobal('window', { prompt: () => value })
-  }
-
-  it('adds the plan version for approve and build', () => {
-    expect(actionRequest(t, requirement, 'approve', 's1')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's1',
-      planVersion: 3,
-    })
+  it('adds the plan version for build', () => {
     expect(actionRequest(t, requirement, 'build', 's1')).toEqual({
       reqId: 'req-1',
       sessionId: 's1',
@@ -1169,73 +1160,19 @@ describe('part-03 action requests', () => {
       reqId: 'req-1',
       sessionId: 's1',
     })
-    expect(actionRequest(t, requirement, 'grant-rounds', undefined)).toEqual({
+    expect(actionRequest(t, requirement, 'retry-analysis', undefined)).toEqual({
       reqId: 'req-1',
       sessionId: undefined,
     })
   })
 
-  it('cancels deploy and budget requests when the prompt is unavailable', () => {
-    vi.stubGlobal('window', undefined)
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toBeNull()
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toBeNull()
-    vi.stubGlobal('window', { prompt: 42 })
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toBeNull()
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toBeNull()
-    vi.stubGlobal('window', {})
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toBeNull()
-  })
-
-  it('trims the deploy target profile and rejects an empty one', () => {
-    withPrompt('  web  ')
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's1',
-      targetProfile: 'web',
-    })
-    withPrompt('   ')
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toBeNull()
-    withPrompt(null)
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toBeNull()
-  })
-
-  it('converts accepted hour ranges and unlimited markers into seconds', () => {
-    const cases: Array<[string, number]> = [
-      ['0.5', 1800],
-      ['24', 86400],
-      [' 2 ', 7200],
-      ['MAX', -1],
-      ['-1', -1],
-    ]
-    for (const [prompt, seconds] of cases) {
-      withPrompt(prompt)
-      expect(actionRequest(t, requirement, 'extend-budget', 's1'), prompt).toEqual({
-        reqId: 'req-1',
-        sessionId: 's1',
-        seconds,
-      })
-    }
-  })
-
-  it('rejects out-of-range and non-numeric budget input', () => {
-    for (const prompt of ['0.4', '24.1', 'abc', '', null]) {
-      withPrompt(prompt)
-      expect(actionRequest(t, requirement, 'extend-budget', 's1'), String(prompt)).toBeNull()
-    }
-  })
-
   it('maps every known endpoint to its success key', () => {
     const keys: Record<string, string> = {
-      approve: 'approved',
       advance: 'advanced',
-      plan: 'planned',
       verify: 'verified',
       requeue: 'requeued',
-      'extend-budget': 'extendedBudget',
-      'grant-rounds': 'grantedRounds',
       'retry-analysis': 'retryAnalysisQueued',
       build: 'built',
-      deploy: 'deployed',
       stop: 'stopped',
       cancel: 'cancelled',
     }

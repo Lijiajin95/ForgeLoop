@@ -152,8 +152,21 @@ describe('requirement stage auto approval', () => {
     const runtime = runtimeFor(makeProject())
     const reqId = submitted(runtime, '给看板加状态过滤', 'dsh-session:s5:m1')
     await runtime.analyzeRequirement(reqId)
-    const planned = await runtime.planDevTasks(reqId)
-    expect(planned.ok, planned.message).toBe(true)
+    for (const pending of runtime.repo.pendingRequests('demo')) {
+      runtime.repo.resolveRequest(pending.requestId, 'done', '', new Date().toISOString())
+    }
+    const queued = runtime.requestOperation({ reqId, action: 'plan', by: 'owner', source: 'test' })
+    expect(queued.ok, queued.message).toBe(true)
+    const claimed = runtime.repo.claimNextRequest('owner', new Date().toISOString())
+    if (!claimed) throw new Error('缺少排队中的计划请求')
+    const planned = await runtime.executeRequest(claimed, new AbortController().signal)
+    expect(planned.state, planned.detail).toBe('done')
+    runtime.repo.resolveRequest(
+      claimed.requestId,
+      planned.state,
+      planned.detail,
+      new Date().toISOString(),
+    )
 
     const approved = runtime.autoApprovePlan(reqId)
     expect(approved.ok, approved.message).toBe(true)

@@ -957,7 +957,6 @@ function useBoardActions(input: {
       if (!confirmed) return
     }
     const body = actionRequest(t, requirement, endpoint, sessionId)
-    if (!body) return
     setAction({ busy: endpoint, message: '' })
     read
       .read(endpoint, body)

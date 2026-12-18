@@ -555,10 +555,6 @@ describe('summary rail and quality verdict', () => {
 describe('requirement focus', () => {
   it('summarizes the next action from status and available actions', () => {
     const focus = exportsValue.__rules.requirementFocus
-    expect(focus(t, requirementView({ status: 'committed', actions: ['deploy'] }))).toMatchObject({
-      tone: 'success',
-      text: '可以核对上线',
-    })
     expect(focus(t, requirementView({ status: 'specified', actions: ['build'] }))).toMatchObject({
       tone: 'brand',
       text: '可以构建候选安装包',
@@ -567,15 +563,6 @@ describe('requirement focus', () => {
       tone: 'error',
     })
     expect(focus(t, requirementView({ status: 'cancelled', actions: [] }))).toBeNull()
-    expect(
-      focus(t, requirementView({ status: 'specified', actions: ['plan', 'cancel'] })),
-    ).toMatchObject({
-      tone: 'brand',
-      text: '可生成任务包进入研发',
-    })
-    expect(
-      focus(t, requirementView({ status: 'plan_proposed', actions: ['approve', 'cancel'] })),
-    ).toMatchObject({ tone: 'brand', text: '任务包待批准' })
     expect(
       focus(t, requirementView({ status: 'executing', actions: ['advance', 'stop', 'cancel'] })),
     ).toMatchObject({ tone: 'brand', text: '已批准，可执行任务' })
@@ -591,17 +578,17 @@ describe('requirement focus', () => {
 describe('stage action buttons', () => {
   it('shows only the actions that belong to each stage column', () => {
     const rules = exportsValue.__rules
-    expect(rules.stageActionsFor(['plan', 'cancel'], 'product')).toEqual(['plan'])
-    expect(rules.stageActionsFor(['approve', 'advance', 'stop', 'cancel'], 'development')).toEqual([
-      'approve',
+    expect(rules.stageActionsFor(['retry-analysis', 'cancel'], 'product')).toEqual([
+      'retry-analysis',
+    ])
+    expect(rules.stageActionsFor(['advance', 'requeue', 'stop', 'cancel'], 'development')).toEqual([
       'advance',
+      'requeue',
     ])
     expect(rules.stageActionsFor(['verify', 'cancel'], 'verification')).toEqual(['verify'])
-    expect(rules.stageActionsFor(['verify', 'plan', 'cancel', 'approve'], 'all')).toEqual([
-      'plan',
-      'approve',
-      'verify',
-    ])
+    expect(
+      rules.stageActionsFor(['verify', 'requeue', 'retry-analysis', 'cancel', 'advance'], 'all'),
+    ).toEqual(['retry-analysis', 'advance', 'requeue', 'verify'])
     expect(rules.stageActionsFor(['plan'], 'development')).toEqual([])
     expect(rules.stageActionsFor(undefined, 'product')).toEqual([])
     expect(rules.STAGE_ACTIONS.has('advance')).toBe(true)

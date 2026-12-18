@@ -562,7 +562,7 @@ function assertLoadedBoardSelection(node: unknown): void {
   const gate = oneType(node, Chip)
   expect(propText(gate, 'tone')).toBe('brand')
   expect(textOf(gate)).toBe('developing')
-  expect(textOf(oneClass(node, 'flb-focus'))).toBe('focus.plan')
+  expect(textOf(oneClass(node, 'flb-focus'))).toBe('focus.advance')
   expect(byClass(node, 'flb-actions-menu')).toHaveLength(1)
   expect(textOf(oneClass(node, 'flb-actions-menu'))).toContain('wb.more')
 }
@@ -589,8 +589,8 @@ function assertLoadedBoardStageActions(node: unknown): void {
   expect(propText(stageActions, 'stage')).toBe('all')
   expect(propText(stageActions, 'busy')).toBe('')
   invoke(stageActions, 'onToggle')
-  invoke(stageActions, 'onAction', 'plan')
-  expect(stateOf('action')).toMatchObject({ busy: 'plan' })
+  invoke(stageActions, 'onAction', 'advance')
+  expect(stateOf('action')).toMatchObject({ busy: 'advance' })
 }
 
 function assertLoadedBoardPanes(node: unknown): void {
@@ -668,7 +668,7 @@ describe('board shell', () => {
     const board = makeBoard({
       requirements: [
         makeRequirement({
-          actions: ['plan', 'cancel'],
+          actions: ['advance', 'cancel'],
           progress: { total: 2, delivered: 1 },
         }),
       ],
@@ -875,7 +875,7 @@ describe('board chrome controls', () => {
 
   it('opens the extra action menu and reports the action message', () => {
     const board = makeBoard({
-      requirements: [makeRequirement({ actions: ['cancel', 'deploy', 'plan'] })],
+      requirements: [makeRequirement({ actions: ['cancel', 'verify', 'advance'] })],
     })
     const node = render(
       baseSeed({
@@ -887,14 +887,7 @@ describe('board chrome controls', () => {
     const menu = oneClass(node, 'flb-actions-menu')
     expect(textOf(menu)).toContain('wb.more')
     const buttons = oneType(node, ActionButtons)
-    expect(buttons.props['skip']).toEqual([
-      'plan',
-      'retry-analysis',
-      'approve',
-      'advance',
-      'requeue',
-      'verify',
-    ])
+    expect(buttons.props['skip']).toEqual(['retry-analysis', 'advance', 'requeue', 'verify'])
     expect(propText(buttons, 'busy')).toBe('')
     invoke(buttons, 'onAction', 'cancel')
     expect(stateOf('action')).toMatchObject({ busy: 'cancel' })
@@ -905,13 +898,13 @@ describe('board chrome controls', () => {
   it('skips the extra menu when every action belongs to the stage bar', () => {
     const node = render(
       baseSeed({
-        feed: readyFeed(makeBoard({ requirements: [makeRequirement({ actions: ['plan'] })] })),
+        feed: readyFeed(makeBoard({ requirements: [makeRequirement({ actions: ['verify'] })] })),
         selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
       }),
     )
     expect(byClass(node, 'flb-actions-menu')).toHaveLength(0)
     expect(byClass(node, 'flb-stagebar')).toHaveLength(1)
-    expect(oneType(node, StageActions).props['actions']).toEqual(['plan'])
+    expect(oneType(node, StageActions).props['actions']).toEqual(['verify'])
   })
 
   it('skips the stage bar when the requirement has no stage action', () => {

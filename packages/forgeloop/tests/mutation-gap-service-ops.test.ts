@@ -50,7 +50,6 @@ describe('service operations on missing requirements', () => {
         runtime.cancel({ reqId: 'missing', by: 'owner', reason: 'x' }),
         runtime.stop({ reqId: 'missing', by: 'owner', reason: 'x' }),
         runtime.requeue({ reqId: 'missing', by: 'owner', source: 'test' }),
-        runtime.grant({ reqId: 'missing', by: 'owner' }),
         runtime.retryTask({
           reqId: 'missing',
           planVersion: 1,
@@ -100,7 +99,6 @@ describe('service operation sequences', () => {
       )
       const results = [
         runtime.revise({ reqId, text: '实现登录 v2', by: 'owner', source: 'test' }),
-        runtime.grant({ reqId, by: 'owner' }),
         runtime.cancel({ reqId, by: 'owner', reason: '不再需要' }),
         runtime.revise({ reqId, text: 'after cancel', by: 'owner', source: 'test' }),
         runtime.cancel({ reqId, by: 'owner', reason: '重复取消' }),

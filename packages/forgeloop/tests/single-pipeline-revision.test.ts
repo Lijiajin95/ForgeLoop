@@ -271,12 +271,21 @@ describe('修订后重新分析、准入与同版任务包', () => {
     runtime.repo.recordAnalysis({ ...analysisOf(2), reqId: REQ })
     admit(2)
     runtime.repo.setStatus(REQ, 'specified', '')
+    clearPending()
 
-    const planned = await runtime.planDevTasks(REQ)
-    expect(planned.ok, planned.message).toBe(true)
-    expect(planned.plan?.requirementVersion).toBe(2)
-    expect(planned.plan?.planVersion).toBe(2)
+    const queued = runtime.requestOperation({
+      reqId: REQ,
+      action: 'plan',
+      by: 'owner',
+      source: 'test',
+    })
+    expect(queued.ok, queued.message).toBe(true)
+    const claimed = runtime.repo.claimNextRequest('tester', new Date().toISOString())
+    if (!claimed) throw new Error('缺少待执行的计划请求')
+    const planned = await runtime.executeRequest(claimed, new AbortController().signal)
+    expect(planned.state, planned.detail).toBe('done')
     expect(runtime.repo.latestTaskPlan(REQ)?.requirementVersion).toBe(2)
+    expect(runtime.repo.latestTaskPlan(REQ)?.planVersion).toBe(2)
   })
 
   it('修订后旧批准不能单独授权新版本', () => {

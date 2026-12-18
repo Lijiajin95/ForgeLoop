@@ -11,10 +11,6 @@ let runtime: ForgeLoopRuntime
 
 const SCAN_AT = '2026-11-06T00:00:00.000Z'
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'forgeloop-service-lifecycle-'))
   const config = resolveConfig(
@@ -132,18 +128,6 @@ describe('intake and clarifications', () => {
 })
 
 describe('views', () => {
-  it('summarises the directory with an explicit agent selection', () => {
-    const summary = runtime.directorySummary()
-    if (!isRecord(summary)) throw new Error('directorySummary 未返回对象')
-    expect(summary).toMatchObject({
-      recordsRoot: join(dir, '.forgeloop'),
-      projectPath: dir,
-      agent: { provider: 'demo', model: 'demo' },
-      autoAdvance: true,
-    })
-    expect(summary['database']).toContain('records.sqlite')
-  })
-
   it('reports board and reliability payloads', async () => {
     expect(runtime.statusBoard()).toMatchObject({ project: 'demo' })
     expect(await runtime.reliability('7d')).toMatchObject({ window: { key: '7d' } })

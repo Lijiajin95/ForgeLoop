@@ -49,14 +49,6 @@ exports[`service operation sequences > revises, cancels and refuses terminal mut
   },
   {
     "code": "ok",
-    "data": {
-      "grants": 2,
-    },
-    "message": "已为需求 req-fixed 追加第 2 次失败轮次授权（累计不清零）",
-    "ok": true,
-  },
-  {
-    "code": "ok",
     "data": undefined,
     "message": "已取消需求 req-fixed；身份、版本、批准与交付记录保留",
     "ok": true,
@@ -113,11 +105,6 @@ exports[`service operations on missing requirements > rejects empty submissions 
 
 exports[`service operations on missing requirements > returns stable not-found/validation failures 1`] = `
 [
-  {
-    "code": "not_found",
-    "message": "未找到需求 missing",
-    "ok": false,
-  },
   {
     "code": "not_found",
     "message": "未找到需求 missing",

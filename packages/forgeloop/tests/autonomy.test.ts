@@ -14,7 +14,6 @@ import {
 } from '../src/domain/autonomy.js'
 import { buildAutonomyStats } from '../src/runtime/autonomy-stats.js'
 import { buildStatusBoard } from '../src/runtime/board.js'
-import { extendWorkBudget } from '../src/runtime/budget.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 
 const PROJECT = 'forgeloop'
@@ -257,32 +256,6 @@ describe('autonomy records', () => {
       denominator: 3,
       rate: 1 / 3,
     })
-  })
-
-  it('records budget extensions and counts them as human involvement', () => {
-    const reqId = submit('req-extended')
-    // 默认工时不限；这里先给一个有限上限，延长到 -1 才有审计记录。
-    repository.ensureBudget(reqId, 3600)
-    const result = extendWorkBudget(repository, {
-      reqId,
-      seconds: -1,
-      by: 'owner',
-      source: 'web:extend-budget',
-      now: NOW,
-    })
-    expect(result.ok).toBe(true)
-    expect(repository.budget(reqId).limit).toBe('unlimited')
-    expect(repository.budgetExtensions(reqId)).toEqual([
-      {
-        seconds: 'unlimited',
-        extendedBy: 'owner',
-        source: 'web:extend-budget',
-        extendedAt: NOW,
-      },
-    ])
-    const stats = buildAutonomyStats(repository, PROJECT, 'owner')
-    expect(stats.requirements.humanInvolved).toBe(1)
-    expect(stats.requirements.involvementRate.rate).toBe(1)
   })
 
   it('counts owner requests and human web decisions as involvement', () => {

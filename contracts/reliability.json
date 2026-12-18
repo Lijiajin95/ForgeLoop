@@ -686,7 +686,7 @@
       "id": "requirement-status",
       "title": "需求状态与守卫",
       "module": "packages/forgeloop/src/domain/status.ts",
-      "enforcement": "状态词表与终态集合在 domain/status.ts；写入入口在 service/execution-plan/advance-pipeline/grants/budget，入口先查 isTerminal，终态拒绝分析/规划/推进/修订/取消/停止；committed 冻结但允许最终验收落 accepted。",
+      "enforcement": "状态词表与终态集合在 domain/status.ts；写入入口在 service/execution-plan/advance-pipeline，入口先查 isTerminal，终态拒绝分析/规划/推进/修订/取消/停止；committed 冻结但允许最终验收落 accepted。",
       "initial": "analysis_pending",
       "states": [
         "analysis_pending",
@@ -813,12 +813,6 @@
           "to": "approved",
           "via": "所有者批准任务包",
           "tested": false
-        },
-        {
-          "from": "blocked",
-          "to": "approved",
-          "via": "追加授权/延长工时后重新可执行",
-          "tested": true
         },
         {
           "from": "approved",

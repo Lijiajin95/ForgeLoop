@@ -938,8 +938,8 @@ describe('part-04 primitives and action surfaces', () => {
     const onAction = vi.fn()
     const node = ActionButtons({
       t,
-      actions: ['plan', 'cancel', 'stop', 'deploy', 'custom'],
-      busy: 'plan',
+      actions: ['verify', 'cancel', 'stop', 'build', 'custom'],
+      busy: 'verify',
       onAction,
     })
     const buttons = matchingClass(node, 'flb-card-action')
@@ -947,7 +947,7 @@ describe('part-04 primitives and action surfaces', () => {
       'action.busy',
       'action.cancel',
       'action.stop',
-      'action.deploy',
+      'action.build',
       'custom',
     ])
     expect(buttons.map((button) => propText(button, 'data-tone'))).toEqual([
@@ -957,21 +957,21 @@ describe('part-04 primitives and action surfaces', () => {
       '',
       '',
     ])
-    expect(at(buttons, 0).props['disabled']).toBe('plan')
-    expect(at(buttons, 1).props['disabled']).toBe('plan')
-    expect(propText(at(buttons, 0), 'title')).toBe('action.planHelp')
-    expect(propText(at(buttons, 3), 'title')).toBe('action.deployHelp')
+    expect(at(buttons, 0).props['disabled']).toBe('verify')
+    expect(at(buttons, 1).props['disabled']).toBe('verify')
+    expect(propText(at(buttons, 0), 'title')).toBe('action.verifyHelp')
+    expect(propText(at(buttons, 3), 'title')).toBe('action.buildHelp')
     expect(at(buttons, 4).props['title']).toBeUndefined()
 
     const stop = stopEvent()
     clickElement(nthClass(node, 'flb-card-action', 0), stop)
     expect(stop.stopPropagation).toHaveBeenCalledOnce()
-    expect(onAction).toHaveBeenCalledWith('plan')
+    expect(onAction).toHaveBeenCalledWith('verify')
 
-    const idle = ActionButtons({ t, actions: ['approve'], onAction })
+    const idle = ActionButtons({ t, actions: ['advance'], onAction })
     const idleButton = oneClass(idle, 'flb-card-action')
     expect(idleButton.props['disabled']).toBeUndefined()
-    expect(textOf(idleButton)).toBe('action.approve')
+    expect(textOf(idleButton)).toBe('action.advance')
     expect(idleButton.props['title']).toBeUndefined()
   })
 
@@ -980,22 +980,22 @@ describe('part-04 primitives and action surfaces', () => {
     const requirement = requirementView({})
     const product = StageActions({
       t,
-      actions: ['plan', 'approve'],
+      actions: ['retry-analysis'],
       stage: 'product',
       requirement,
       tasks: [],
-      busy: 'plan',
+      busy: 'retry-analysis',
       onAction,
       onToggle: () => undefined,
     })
     const productButton = oneClass(product, 'flb-stage-action')
-    expect(propText(productButton, 'data-action')).toBe('plan')
+    expect(propText(productButton, 'data-action')).toBe('retry-analysis')
     expect(textOf(productButton)).toBe('action.busy')
     expect(productButton.props['disabled']).toBe(true)
 
     const development = StageActions({
       t,
-      actions: ['approve', 'advance', 'requeue'],
+      actions: ['advance', 'requeue'],
       stage: 'development',
       requirement,
       tasks: [],
@@ -1004,12 +1004,11 @@ describe('part-04 primitives and action surfaces', () => {
     })
     const buttons = matchingClass(development, 'flb-stage-action')
     expect(buttons.map((button) => textOf(button))).toEqual([
-      'stage.action.approve',
       'stage.action.advance',
       'stage.action.requeue',
     ])
     expect(buttons.every((button) => button.props['disabled'] === false)).toBe(true)
-    clickElement(nthClass(development, 'flb-stage-action', 1))
+    clickElement(nthClass(development, 'flb-stage-action', 0))
     expect(onAction).toHaveBeenCalledWith('advance')
 
     const empty = StageActions({
@@ -1044,7 +1043,7 @@ describe('part-04 requirement card', () => {
           failureRounds: 2,
           remainingRounds: 1,
           progress: { total: 2, delivered: 1, failed: 1 },
-          actions: ['plan', 'retry-analysis'],
+          actions: ['advance', 'retry-analysis'],
         }),
         tasks: [
           taskView({
@@ -1086,11 +1085,12 @@ describe('part-04 requirement card', () => {
     expect(onToggle).toHaveBeenCalledWith('req-1')
 
     const actions = matchingClass(node, 'flb-card-action')
-    expect(actions.map((button) => textOf(button))).toEqual(['action.plan', 'action.retryAnalysis'])
+    const actionTexts = actions.map((button) => textOf(button))
+    expect(actionTexts).toEqual(['action.advance', 'action.retryAnalysis'])
     const event = stopEvent()
     clickElement(at(actions, 0), event)
     expect(event.stopPropagation).toHaveBeenCalledOnce()
-    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ reqId: 'req-1' }), 'plan')
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ reqId: 'req-1' }), 'advance')
   })
 
   it('falls back to no plan, unlimited rounds and the busy label', () => {

@@ -353,20 +353,6 @@ exports[`runtime empty-state payloads > keeps a submitted requirement view stabl
 }
 `;
 
-exports[`runtime empty-state payloads > keeps status, reliability, ops, requests and directory payloads stable > directory-empty 1`] = `
-{
-  "agent": {
-    "model": "demo",
-    "provider": "demo",
-  },
-  "autoAdvance": true,
-  "database": "/tmp/ws/.forgeloop/projects/demo/records.sqlite",
-  "projectDir": "/tmp/ws/.forgeloop/projects/demo",
-  "projectPath": "/tmp/ws",
-  "recordsRoot": "/tmp/ws/.forgeloop",
-}
-`;
-
 exports[`runtime empty-state payloads > keeps status, reliability, ops, requests and directory payloads stable > evidence-missing 1`] = `
 {
   "code": "not_found",

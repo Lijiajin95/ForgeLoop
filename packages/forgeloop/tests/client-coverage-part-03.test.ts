@@ -9,16 +9,11 @@ import {
 } from '../src/client/parts/part-03'
 
 const endpointSuccessKeys: Record<string, string> = {
-  approve: 'approved',
   advance: 'advanced',
-  plan: 'planned',
   verify: 'verified',
   requeue: 'requeued',
-  'extend-budget': 'extendedBudget',
-  'grant-rounds': 'grantedRounds',
   'retry-analysis': 'retryAnalysisQueued',
   build: 'built',
-  deploy: 'deployed',
   stop: 'stopped',
   cancel: 'cancelled',
 }
@@ -75,12 +70,7 @@ describe('client action request bodies', () => {
     planVersion: 3,
   }
 
-  it('adds the plan version for approve and build requests', () => {
-    expect(actionRequest(t, requirement, 'approve', 's1')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's1',
-      planVersion: 3,
-    })
+  it('adds the plan version for build requests', () => {
     expect(actionRequest(t, requirement, 'build', 's1')).toEqual({
       reqId: 'req-1',
       sessionId: 's1',
@@ -106,60 +96,10 @@ describe('client action request bodies', () => {
       reqId: 'req-1',
       sessionId: 's1',
     })
-    expect(actionRequest(t, requirement, 'grant-rounds', 's1')).toEqual({
+    expect(actionRequest(t, requirement, 'retry-analysis', 's1')).toEqual({
       reqId: 'req-1',
       sessionId: 's1',
     })
-  })
-
-  it('cancels prompt-driven actions when the prompt is unavailable', () => {
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toBeNull()
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toBeNull()
-  })
-
-  it('trims the deploy target profile and rejects an empty one', () => {
-    vi.stubGlobal('window', { prompt: () => '  web  ' })
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's1',
-      targetProfile: 'web',
-    })
-    vi.stubGlobal('window', { prompt: () => '   ' })
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toBeNull()
-    vi.stubGlobal('window', { prompt: () => null })
-    expect(actionRequest(t, requirement, 'deploy', 's1')).toBeNull()
-  })
-
-  it('converts hours to seconds inside the accepted range', () => {
-    vi.stubGlobal('window', { prompt: () => '0.5' })
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's1',
-      seconds: 1800,
-    })
-    vi.stubGlobal('window', { prompt: () => '24' })
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's1',
-      seconds: 86400,
-    })
-    vi.stubGlobal('window', { prompt: () => ' 2 ' })
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's1',
-      seconds: 7200,
-    })
-  })
-
-  it('rejects out-of-range and non-numeric budget input', () => {
-    vi.stubGlobal('window', { prompt: () => '0.4' })
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toBeNull()
-    vi.stubGlobal('window', { prompt: () => '24.1' })
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toBeNull()
-    vi.stubGlobal('window', { prompt: () => 'abc' })
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toBeNull()
-    vi.stubGlobal('window', { prompt: () => null })
-    expect(actionRequest(t, requirement, 'extend-budget', 's1')).toBeNull()
   })
 })
 

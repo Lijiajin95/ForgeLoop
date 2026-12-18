@@ -7,7 +7,6 @@ import { resolveConfig, type RawConfig } from '../src/config.js'
 import { GrantLedger, type FailureRound } from '../src/domain/counting.js'
 import { ExecutionBudget, attemptAllowed, unlimitedLimit } from '../src/domain/limits.js'
 import { planLimitSeconds, type TaskPlan } from '../src/domain/task-plan.js'
-import { extendWorkBudget } from '../src/runtime/budget.js'
 import { turnTimeoutSeconds } from '../src/runtime/execution-dev.js'
 import { arrayFieldOf, recordFieldOf, requireValue, stringFieldOf } from './support/runtime.js'
 
@@ -268,25 +267,5 @@ describe('runtime defaults', () => {
       source: 'test-retry',
     })
     expect(retried.ok).toBe(true)
-  })
-
-  it('keeps charging and reporting work time while the budget stays unlimited', () => {
-    const reqId = 'req-unlimited-budget'
-    seedFailedTask(reqId)
-    runtime.repo.ensureBudget(reqId, -1)
-    runtime.repo.chargeBudget(reqId, 5400)
-
-    expect(runtime.repo.budget(reqId)).toEqual({ limit: 'unlimited', consumedSeconds: 5400 })
-    const extended = extendWorkBudget(runtime.repo, {
-      reqId,
-      seconds: 3600,
-      by: 'owner',
-      source: 'test',
-    })
-    expect(extended).toMatchObject({
-      ok: true,
-      message: '当前为 MAX 工时，无需延长',
-      data: { limitSeconds: -1, consumedSeconds: 5400, extendedSeconds: 0 },
-    })
   })
 })

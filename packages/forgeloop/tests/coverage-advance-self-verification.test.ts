@@ -23,7 +23,6 @@ import type {
 import type { AgentSession } from '../src/runtime/agent-runner.js'
 import type { AcquireDevSessionResult } from '../src/runtime/dev-sessions.js'
 import type { CandidateFile } from '../src/runtime/integration.js'
-import type { DeliverOutcome } from '../src/runtime/task-delivery.js'
 import { requireValue } from './support/runtime.js'
 import { asyncResult } from './support/runtime.js'
 
@@ -154,7 +153,6 @@ let devClarifications: Array<Record<string, unknown>>
 let commitRecords: RequirementCommitRecord[]
 let codeCandidates: CandidateFile[]
 let codeCandidateRecords: CandidateFile[]
-let deliverOutcomes: DeliverOutcome[]
 let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
 
 function planOf(): TaskPlan {
@@ -459,16 +457,6 @@ function makePipeline(
           return verifyQueue.shift() ?? passVerify()
         }),
     },
-    deliverTask: () =>
-      asyncResult(() => {
-        return (
-          deliverOutcomes.shift() ?? {
-            state: 'delivered',
-            reason: '',
-            requirementStatus: 'executing',
-          }
-        )
-      }),
     devSessions: {
       acquire: (input: Record<string, unknown>) =>
         asyncResult(() => {
@@ -629,7 +617,6 @@ function resetSessionState(): void {
   commitRecords = []
   codeCandidates = []
   codeCandidateRecords = []
-  deliverOutcomes = []
   verificationOutcomes = []
 }
 

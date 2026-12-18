@@ -340,7 +340,7 @@ describe('需求历史存储的畸形字段', () => {
 })
 
 describe('运行时只读入口的空结果', () => {
-  it('未知需求与空记录返回可解释结果', async () => {
+  it('未知需求与空记录返回可解释结果', () => {
     const root = mkdtempSync(join(tmpdir(), 'forgeloop-service-gaps-'))
     const config = resolveConfig(
       {
@@ -354,14 +354,12 @@ describe('运行时只读入口的空结果', () => {
     const runtime = new ForgeLoopRuntime({ ctx: {}, config })
     try {
       expect(runtime.remainingFailureRounds('missing')).toBe(Number.POSITIVE_INFINITY)
-      expect((await runtime.planDevTasks('missing')).code).toBe('not_found')
       expect(runtime.showPlan('missing').ok).toBe(false)
       expect(runtime.evidence('missing').ok).toBe(false)
       expect(runtime.opsStatus('missing').ok).toBe(false)
       expect(runtime.opsStatus().ok).toBe(true)
       expect(runtime.listRequests().ok).toBe(true)
       expect(runtime.status().ok).toBe(true)
-      expect(runtime.directorySummary()).toBeDefined()
     } finally {
       runtime.close()
       rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })

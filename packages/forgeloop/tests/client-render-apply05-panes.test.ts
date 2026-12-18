@@ -1296,7 +1296,7 @@ describe('product feed', () => {
 
 describe('board actions', () => {
   const actionBoard = makeBoard({
-    requirements: [makeRequirement({ actions: ['cancel', 'stop', 'deploy', 'approve'] })],
+    requirements: [makeRequirement({ actions: ['cancel', 'stop', 'verify', 'advance'] })],
   })
 
   function actionNode(seed: SlotSeed = {}): unknown {
@@ -1311,7 +1311,7 @@ describe('board actions', () => {
 
   it('ignores another action while one is busy', () => {
     const calls = stubFetch({})
-    const node = actionNode({ action: { busy: 'approve', message: '' } })
+    const node = actionNode({ action: { busy: 'advance', message: '' } })
     invoke(oneType(node, ActionButtons), 'onAction', 'cancel')
     expect(calls).toHaveLength(0)
   })
@@ -1336,29 +1336,23 @@ describe('board actions', () => {
     expect(acceptedCalls.map((call) => call.endpoint)).toEqual(['stop', 'board'])
   })
 
-  it('treats a missing window or prompt as permission to continue without an action body', async () => {
+  it('treats a missing window as permission to continue without an action body', async () => {
     vi.stubGlobal('window', undefined)
     const calls = stubFetch({ stop: () => ({}), board: () => actionBoard })
     const node = actionNode()
     invoke(oneType(node, ActionButtons), 'onAction', 'stop')
     await flushMicrotasks()
     expect(calls.map((call) => call.endpoint)).toEqual(['stop', 'board'])
-
-    const deployCalls = stubFetch({})
-    const deploy = actionNode()
-    invoke(oneType(deploy, ActionButtons), 'onAction', 'deploy')
-    expect(deployCalls).toHaveLength(0)
-    expect(stateOf('action')).toEqual({ busy: '', message: '' })
   })
 
   it('reports action success and failure messages', async () => {
-    const approveCalls = stubFetch({ approve: () => ({}), board: () => actionBoard })
-    const approved = actionNode()
-    invoke(oneType(approved, ActionButtons), 'onAction', 'approve')
+    const verifyCalls = stubFetch({ verify: () => ({}), board: () => actionBoard })
+    const verified = actionNode()
+    invoke(oneType(verified, ActionButtons), 'onAction', 'verify')
     await flushMicrotasks()
-    expect(stateOf('action')).toEqual({ busy: '', message: 'action.approved' })
+    expect(stateOf('action')).toEqual({ busy: '', message: 'action.verified' })
     expect(stateOf('detailNonce')).toBe(1)
-    expect(approveCalls.map((call) => call.endpoint)).toEqual(['approve', 'board'])
+    expect(verifyCalls.map((call) => call.endpoint)).toEqual(['verify', 'board'])
 
     stubFetch({ cancel: () => Promise.reject(new Error('动作失败')) })
     const failing = actionNode()

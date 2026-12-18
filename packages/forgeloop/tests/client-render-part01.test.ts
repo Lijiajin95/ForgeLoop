@@ -263,13 +263,9 @@ describe('client value normalization', () => {
 
 describe('client stage actions', () => {
   it('keeps the stage order instead of the incoming action order', () => {
-    expect(stageActionsFor(['cancel', 'verify', 'approve'], 'all')).toEqual(['approve', 'verify'])
-    expect(stageActionsFor(['retry-analysis', 'plan', 'advance'], 'product')).toEqual([
-      'plan',
-      'retry-analysis',
-    ])
-    expect(stageActionsFor(['verify', 'approve', 'advance', 'requeue'], 'development')).toEqual([
-      'approve',
+    expect(stageActionsFor(['cancel', 'verify', 'requeue'], 'all')).toEqual(['requeue', 'verify'])
+    expect(stageActionsFor(['advance', 'retry-analysis'], 'product')).toEqual(['retry-analysis'])
+    expect(stageActionsFor(['verify', 'advance', 'requeue'], 'development')).toEqual([
       'advance',
       'requeue',
     ])
@@ -566,23 +562,12 @@ describe('client reliability rate tone', () => {
 
 describe('client requirement focus', () => {
   it('prefers the next action over the status fallback', () => {
-    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['plan']))).toEqual({
-      tone: 'brand',
-      text: 'focus.plan',
-    })
-    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['approve']))).toEqual(
-      { tone: 'brand', text: 'focus.approve' },
-    )
     expect(requirementFocus(translate, requirementView('req-1', 'executing', ['advance']))).toEqual(
       { tone: 'brand', text: 'focus.advance' },
     )
     expect(requirementFocus(translate, requirementView('req-1', 'executing', ['verify']))).toEqual({
       tone: 'brand',
       text: 'focus.verify',
-    })
-    expect(requirementFocus(translate, requirementView('req-1', 'executing', ['deploy']))).toEqual({
-      tone: 'success',
-      text: 'focus.deploy',
     })
     expect(requirementFocus(translate, requirementView('req-1', 'executing', ['build']))).toEqual({
       tone: 'brand',

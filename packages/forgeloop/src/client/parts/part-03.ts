@@ -385,8 +385,6 @@ export const workbenchEn = {
   'stage.noCovers': 'No linked business point',
   'stage.execution': 'Agent execution ↗',
   'stage.next': 'Next step',
-  'stage.action.plan': 'Start development',
-  'stage.action.approve': 'Approve plan',
   'stage.action.advance': 'Execute tasks',
   'stage.action.verify': 'Run verification',
   'stage.action.requeue': 'Retry task',
@@ -1638,28 +1636,8 @@ export function boardProjectLabel(board: BoardView) {
   const title = board.workspace && board.workspace.title
   return typeof title === 'string' && title.trim() ? title : board.project
 }
-function promptValue(message: string, initial: string): string | null {
-  if (typeof window === 'undefined' || typeof window.prompt !== 'function') return ''
-  return window.prompt(message, initial)
-}
-function deployTargetProfile(t: Translator): string | null {
-  const raw = promptValue(t('action.deployPrompt'), 'web')
-  if (raw === null) return null
-  const targetProfile = raw.trim()
-  return targetProfile ? targetProfile : null
-}
-function extendBudgetSeconds(t: Translator): number | null {
-  const raw = promptValue(t('action.extendBudgetPrompt'), '1')
-  if (raw === null) return null
-  const value = raw.trim()
-  if (value.toUpperCase() === 'MAX' || value === '-1') return -1
-  const hours = Number(value)
-  if (!Number.isFinite(hours) || hours < 0.5 || hours > 24) return null
-  return Math.round(hours * 3600)
-}
 /**
  * 统一的动作请求体：卡片与工作台共用，避免两处入口漂移。
- * 返回 null 表示用户取消或输入非法，调用方不得发请求。
  */
 export function actionRequest(
   t: Translator,
@@ -1668,35 +1646,19 @@ export function actionRequest(
   sessionId: string | undefined,
 ) {
   const body: Record<string, unknown> = { reqId: requirement.reqId, sessionId }
-  if (endpoint === 'approve') body['planVersion'] = requirement.planVersion
   if (endpoint === 'cancel') body['reason'] = t('action.cancelReason')
   if (endpoint === 'stop') body['reason'] = t('action.stopReason')
   if (endpoint === 'build') body['planVersion'] = requirement.planVersion
-  if (endpoint === 'deploy') {
-    const targetProfile = deployTargetProfile(t)
-    if (targetProfile === null) return null
-    body['targetProfile'] = targetProfile
-  }
-  if (endpoint === 'extend-budget') {
-    const seconds = extendBudgetSeconds(t)
-    if (seconds === null) return null
-    body['seconds'] = seconds
-  }
   return body
 }
 /** 动作成功后的提示 key；未知动作回退为取消文案。 */
 export function actionSuccessKey(endpoint: string) {
   const keys: Record<string, string> = {
-    approve: 'approved',
     advance: 'advanced',
-    plan: 'planned',
     verify: 'verified',
     requeue: 'requeued',
-    'extend-budget': 'extendedBudget',
-    'grant-rounds': 'grantedRounds',
     'retry-analysis': 'retryAnalysisQueued',
     build: 'built',
-    deploy: 'deployed',
     stop: 'stopped',
     cancel: 'cancelled',
   }

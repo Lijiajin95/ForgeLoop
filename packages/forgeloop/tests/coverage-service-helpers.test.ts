@@ -2,11 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { resolveConfig } from '../src/config.js'
 import {
   businessReviewEvidenceWindow,
   linkSharedModules,
-  directorySummaryOf,
   parseFormalTestHeader,
   planReviewBlocking,
   readActivity,
@@ -26,40 +24,6 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
-
-function config() {
-  return resolveConfig(
-    {
-      project: 'testproj',
-      projectPath: dir,
-      recordsRoot: join(dir, '.forgeloop'),
-      pollSeconds: 3600,
-      owner: 'owner',
-      agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
-      formalTestTimeoutSeconds: 30,
-      maxTaskAttempts: 2,
-    },
-    dir,
-  )
-}
-
-interface DirectorySummary {
-  agent: { provider: string; model: string }
-  autoAdvance: boolean
-  projectDir: string
-  database: string
-}
-
-function isDirectorySummary(value: unknown): value is DirectorySummary {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'agent' in value &&
-    'autoAdvance' in value &&
-    'projectDir' in value &&
-    'database' in value
-  )
-}
 
 describe('activity summaries', () => {
   it('summarises each known event type from the newest event first', () => {
@@ -241,17 +205,6 @@ describe('formal test headers', () => {
       aborted: null,
       exitCode: null,
     })
-  })
-})
-
-describe('directory summary', () => {
-  it('reports the configured agent when the runner is not an AgentRunner', () => {
-    const summary = directorySummaryOf(config(), {})
-    if (!isDirectorySummary(summary)) throw new Error('expected a directory summary')
-    expect(summary.agent).toEqual({ provider: 'fake', model: 'fake' })
-    expect(summary.autoAdvance).toBe(true)
-    expect(summary.projectDir).toContain('testproj')
-    expect(summary.database).toContain('records.sqlite')
   })
 })
 

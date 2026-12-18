@@ -30,7 +30,6 @@ import {
   type OpsEventState,
 } from '../src/domain/ops.js'
 import { resolveConfig, workspaceDir, type ForgeLoopConfig } from '../src/config.js'
-import { grantFailureRounds } from '../src/runtime/grants.js'
 import { loadReliabilityContract } from './contract-support.js'
 import { asyncResult } from './support/runtime.js'
 
@@ -424,7 +423,6 @@ describe('requirement state machine', () => {
         runtime.requestOperation({ reqId, action: 'plan', by: 'owner', source: 'test' }),
       (reqId: string) =>
         runtime.requestOperation({ reqId, action: 'advance', by: 'owner', source: 'test' }),
-      (reqId: string) => grantFailureRounds(runtime.repo, { reqId, by: 'owner', source: 'test' }),
     ]
     for (const state of states) {
       for (const operation of guarded) {
@@ -494,15 +492,6 @@ describe('requirement state machine', () => {
     reqId = repeated
     check('blocked', 'blocked', runtime.stop({ reqId, by: 'owner', reason: '再次停下' }))
 
-    // 追加授权：blocked -> approved。
-    reqId = await submitRequirement(runtime)
-    runtime.repo.setStatus(reqId, 'blocked')
-    check(
-      'blocked',
-      'approved',
-      grantFailureRounds(runtime.repo, { reqId, by: 'owner', source: 'test' }),
-    )
-
     // 重复取消：终态后再次取消必须被拒绝且状态不变。
     reqId = await submitRequirement(runtime)
     runtime.repo.setStatus(reqId, 'analysis_pending')
@@ -512,7 +501,7 @@ describe('requirement state machine', () => {
     expect(again.code).toBe('terminal')
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('cancelled')
 
-    expect(new Set(exercised).size).toBe(34)
+    expect(new Set(exercised).size).toBe(33)
     for (const edge of exercised) expect(legal.has(edge)).toBe(true)
     const untested = machine.transitions.filter(
       (edge) => !exercised.includes(`${edge.from}->${edge.to}`),

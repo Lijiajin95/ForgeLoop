@@ -810,59 +810,21 @@ describe('client action request', () => {
     return exports
   }
 
-  function withPrompt(value: string | null): void {
-    fakeWindow.prompt = () => value
-  }
-
-  it('converts hours to seconds for extend-budget instead of sending hours', () => {
-    withPrompt('2')
-    expect(actions().body(t, requirement, 'extend-budget', 'session-1')).toEqual({
+  it('builds plain action bodies from the requirement identity', () => {
+    expect(actions().body(t, requirement, 'verify', 'session-1')).toEqual({
       reqId: 'req-1',
       sessionId: 'session-1',
-      seconds: 7200,
     })
-  })
-
-  it('sends -1 for an unlimited budget when the user types MAX', () => {
-    withPrompt('MAX')
-    expect(actions().body(t, requirement, 'extend-budget', 's')).toEqual({
+    expect(actions().body(t, requirement, 'build', 'session-1')).toEqual({
       reqId: 'req-1',
-      sessionId: 's',
-      seconds: -1,
-    })
-    withPrompt('-1')
-    expect(actions().body(t, requirement, 'extend-budget', 's')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's',
-      seconds: -1,
-    })
-  })
-
-  it('cancels extend-budget on null or out-of-range input', () => {
-    withPrompt(null)
-    expect(actions().body(t, requirement, 'extend-budget', 's')).toBeNull()
-    withPrompt('25')
-    expect(actions().body(t, requirement, 'extend-budget', 's')).toBeNull()
-    withPrompt('abc')
-    expect(actions().body(t, requirement, 'extend-budget', 's')).toBeNull()
-  })
-
-  it('builds grant and deploy bodies without leaking prompt values', () => {
-    expect(actions().body(t, requirement, 'grant-rounds', 's')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's',
-    })
-    withPrompt('web')
-    expect(actions().body(t, requirement, 'deploy', 's')).toEqual({
-      reqId: 'req-1',
-      sessionId: 's',
-      targetProfile: 'web',
+      sessionId: 'session-1',
+      planVersion: 3,
     })
   })
 
   it('maps action endpoints to their success keys', () => {
-    expect(actions().successKey('extend-budget')).toBe('extendedBudget')
-    expect(actions().successKey('grant-rounds')).toBe('grantedRounds')
+    expect(actions().successKey('verify')).toBe('verified')
+    expect(actions().successKey('retry-analysis')).toBe('retryAnalysisQueued')
     expect(actions().successKey('unknown')).toBe('cancelled')
   })
 })

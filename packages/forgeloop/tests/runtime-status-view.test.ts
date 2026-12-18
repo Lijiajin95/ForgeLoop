@@ -121,8 +121,7 @@ describe('requirement status view failure visibility', () => {
 
   it('keeps remaining unlimited and the full details after the granted quota is exceeded', () => {
     const reqId = submitRequirement()
-    const granted = runtime.grant({ reqId, by: 'owner' })
-    expect(granted.ok, granted.message).toBe(true)
+    runtime.repo.appendGrant(reqId, 'owner', new Date().toISOString())
     const rounds = Array.from({ length: 6 }, (_, index) =>
       failureRound(`task-a-a${index + 1}`, `2026-10-22T11:0${index}:00.000Z`),
     )

@@ -31,15 +31,20 @@ afterEach(() => {
 })
 
 describe('runtime entry functions', () => {
-  it('plans tasks through the public entry and fails closed without analysis', async () => {
-    const missing = await runtime.planDevTasks('req-missing', undefined)
-    expect(missing).toMatchObject({ ok: false, code: 'not_found' })
+  it('queues plan requests through the public entry and fails closed without analysis', () => {
+    expect(
+      runtime.requestOperation({
+        reqId: 'req-missing',
+        action: 'plan',
+        by: 'owner',
+        source: 'test',
+      }),
+    ).toMatchObject({ ok: false, code: 'not_found' })
     const submitted = runtime.submit({ text: '覆盖运行时入口', by: 'owner', source: 'test' })
     const reqId = stringFieldOf(submitted.data, 'reqId')
-    const outcome = await runtime.planDevTasks(reqId, undefined)
-    expect(outcome.ok).toBe(false)
-    expect(outcome.ok).toBe(false)
-    expect(outcome.code).toBe('plan_failed')
+    expect(
+      runtime.requestOperation({ reqId, action: 'plan', by: 'owner', source: 'test' }),
+    ).toMatchObject({ ok: false, code: 'analysis_missing' })
   })
 
   it('reports unlimited failure rounds and runs an ops tick', async () => {
