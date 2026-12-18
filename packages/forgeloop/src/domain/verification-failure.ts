@@ -138,7 +138,12 @@ function preBusinessFailure(
   // 只在“确实失败”且“没有任何业务断言失败”时才这样归类：对照组正常输出里的同类文本、
   // 或被别的命令的业务断言遮蔽时，不能把真实缺陷判成测试材料问题。
   const failedRuns = input.commandRuns.filter(
-    (run) => !run.aborted && !run.timedOut && run.exitCode !== null && run.exitCode !== 0,
+    (run) =>
+      !run.aborted &&
+      !run.timedOut &&
+      run.exitCode !== null &&
+      run.exitCode !== 0 &&
+      run.expectFailure !== true,
   )
   const hasAssertionFailure = failedRuns.some((run) => hasAssertionSignature(run.output))
   // 这是测试材料写法问题，不是候选业务缺陷。
@@ -196,7 +201,9 @@ function failedCommandFailure(
   input: VerificationFailureInput,
   blocking: readonly string[],
 ): VerificationFailureClassification | null {
-  const failedRuns = input.commandRuns.filter((run) => run.exitCode !== null && run.exitCode !== 0)
+  const failedRuns = input.commandRuns.filter(
+    (run) => run.exitCode !== null && run.exitCode !== 0 && run.expectFailure !== true,
+  )
   if (failedRuns.length === 0) return null
   if (failedRuns.some((run) => hasAssertionSignature(run.output))) {
     return {

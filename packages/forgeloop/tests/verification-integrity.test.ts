@@ -52,6 +52,44 @@ describe('verification failure classification', () => {
     expect(result.reasons.join('；')).toContain('业务断言失败')
   })
 
+  it('does not count a correctly failing negative control as a business assertion', () => {
+    const result = classifyVerificationFailure({
+      blocking: ['测试命令失败：positive 退出码 1'],
+      commandRuns: [
+        run({ label: 'positive', exitCode: 1, output: 'broken candidate: marker missing' }),
+        run({
+          label: 'negative',
+          exitCode: 1,
+          expectFailure: true,
+          output: 'AssertionError: invalid input rejected',
+        }),
+      ],
+    })
+    expect(result.kind).toBe('undetermined')
+    expect(result.requiresCodeChange).toBe(false)
+  })
+
+  it('still reports a real assertion failure when a negative control also failed as expected', () => {
+    const result = classifyVerificationFailure({
+      blocking: ['测试命令失败：positive 退出码 1'],
+      commandRuns: [
+        run({
+          label: 'positive',
+          exitCode: 1,
+          output: 'AssertionError: expected 2 rounds, got 1',
+        }),
+        run({
+          label: 'negative',
+          exitCode: 1,
+          expectFailure: true,
+          output: 'AssertionError: invalid input rejected',
+        }),
+      ],
+    })
+    expect(result.kind).toBe('implementation_defect')
+    expect(result.requiresCodeChange).toBe(true)
+  })
+
   it('classifies a verification script that mixes CommonJS into an ESM project as a test error', () => {
     const result = classifyVerificationFailure({
       blocking: ['测试命令失败：check 退出码 1'],
