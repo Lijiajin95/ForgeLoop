@@ -401,6 +401,8 @@ function makePipeline(
       ) ?? null,
     activeStop: () => null,
     cancellation: () => null,
+    verificationAttemptsForCandidate: () => [],
+    requestsFor: () => [],
   }
   const deps = {
     config,

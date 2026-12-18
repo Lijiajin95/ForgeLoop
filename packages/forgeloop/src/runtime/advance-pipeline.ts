@@ -28,7 +28,13 @@ import {
 } from '../domain/status.js'
 import { attemptAllowed } from '../domain/limits.js'
 import { commitBindingDecision } from '../domain/commit-binding.js'
-import { FAILURE_FORMAL_TEST, FAILURE_PLANNING, FAILURE_VERIFICATION } from '../domain/counting.js'
+import {
+  FAILURE_FORMAL_TEST,
+  FAILURE_PLANNING,
+  FAILURE_USER_ACCEPTANCE,
+  FAILURE_VERIFICATION,
+} from '../domain/counting.js'
+import { classifyFailure } from '../domain/failure-classification.js'
 import { MAX_AUTO_RETRIES } from '../domain/auto-retry.js'
 
 const MAX_REPAIR_ROUNDS = 3
@@ -42,7 +48,7 @@ function businessReviewStopped(state: string, detail: string): boolean {
 import { RuleViolationError, errorMessage } from '../domain/errors.js'
 import type { Repository } from '../records/repository.js'
 import type { IssueStore } from '../records/issues.js'
-import type { RequirementDevSessionRecord } from '../records/rows.js'
+import type { RequirementDevSessionRecord, VerificationAttemptRecord } from '../records/rows.js'
 import type { AgentSession } from './agent-runner.js'
 import type { ExecutionDev } from './execution-dev.js'
 import type { VerificationPipeline } from './verification-pipeline.js'
@@ -151,6 +157,31 @@ export interface AdvancePipelineDeps {
     | { ok: false; result: OperationResult }
   remainingFailureRounds: (reqId: string) => number
   readonly ciGate: CiGate
+}
+
+function verificationPrepBlocked(verification: {
+  state: 'pass' | 'block'
+  verification: unknown
+}): boolean {
+  return verification.verification === null && verification.state === 'block'
+}
+
+function normalizedBlocking(items: readonly string[]): string {
+  return [...new Set(items.map((item) => item.trim()).filter((item) => item !== ''))]
+    .sort()
+    .join('\n')
+}
+
+/** 同一候选、同一 workspace 身份、同一 failureKind、同一阻断原文，且不是瞬态网络故障。 */
+function sameVerificationFailure(
+  previous: VerificationAttemptRecord,
+  last: VerificationAttemptRecord,
+): boolean {
+  if (previous.failureKind === '' || previous.failureKind !== last.failureKind) return false
+  if (previous.workspaceSha256 !== last.workspaceSha256) return false
+  if (normalizedBlocking(previous.blocking) !== normalizedBlocking(last.blocking)) return false
+  const text = `${last.blocking.join('\n')}\n${last.reason}`
+  return classifyFailure(text) !== 'transient'
 }
 
 export class AdvancePipeline {
@@ -1103,6 +1134,8 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         if (!governed.ok) return this.blockArchitecture(reqId, governed.detail)
         candidate = governed.candidate
       }
+      const stagnant = this.stagnantVerificationBlock({ reqId, plan, candidate })
+      if (stagnant !== null) return stagnant
       this.deps.repo.setStatus(
         reqId,
         VERIFYING,
@@ -1121,7 +1154,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       })
       const afterVerifyInactive = this.inactiveReason(reqId)
       if (afterVerifyInactive !== null) return { state: 'failed', detail: afterVerifyInactive }
-      if (verification.verification === null && verification.state === 'block') {
+      if (verificationPrepBlocked(verification)) {
         return this.recordVerificationPrepFailure(reqId, verification.detail)
       }
       if (businessReviewStopped(verification.state, verification.detail)) {
@@ -1181,6 +1214,48 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         snapshotCommit: workspaceInfo.snapshotCommit,
       })
     }
+  }
+
+  private stagnantVerificationBlock(input: {
+    reqId: string
+    plan: TaskPlan
+    candidate: CandidateFile
+  }): { state: 'failed'; detail: string } | null {
+    const attempts = this.deps.repo.verificationAttemptsForCandidate(
+      input.reqId,
+      input.plan.planVersion,
+      input.candidate.candidateSha256,
+    )
+    const blocked = attempts.filter((attempt) => attempt.verdict === 'block')
+    const last = blocked.at(-1)
+    const previous = blocked.at(-2)
+    if (last === undefined || previous === undefined) return null
+    if (!sameVerificationFailure(previous, last)) return null
+    if (this.ownerRequestedRetry(input.reqId, last.verifiedAt)) return null
+    const blocking = last.blocking.join('；') || last.reason || '无阻断项'
+    const detail =
+      `同一候选的同一确定性失败已重复（${last.failureKind || '未分类'}：${blocking}）；` +
+      `候选 ${input.candidate.candidateSha256.slice(0, 12)}… 的代码与失败指纹均未变化，不再自动重验。` +
+      '请按该反馈修复并产生新候选，或确认环境已修复后由所有者重新推进。'
+    this.deps.repo.recordFailureRound(input.reqId, {
+      roundId: `verification-stagnant-${input.candidate.candidateSha256.slice(0, 12)}-${last.attemptNumber}`,
+      stage: FAILURE_USER_ACCEPTANCE,
+      summary: detail.slice(0, 1000),
+      occurredAt: this.deps.now(),
+    })
+    this.deps.repo.setStatus(input.reqId, 'blocked', detail)
+    return { state: 'failed', detail }
+  }
+
+  private ownerRequestedRetry(reqId: string, since: string): boolean {
+    return this.deps.repo
+      .requestsFor(reqId)
+      .some(
+        (request) =>
+          (request.action === 'advance' || request.action === 'verify') &&
+          request.createdAt > since &&
+          request.source.startsWith('web-decision:'),
+      )
   }
 
   private async finishDevSession(input: {

@@ -15,7 +15,11 @@ import {
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { TaskPlan } from '../src/domain/task-plan.js'
 import { AWAITING_DEV_SESSION, COMMITTED, DEVELOPING, VERIFYING } from '../src/domain/status.js'
-import type { VerificationRecord } from '../src/records/rows.js'
+import type {
+  ServiceRequestRecord,
+  VerificationAttemptRecord,
+  VerificationRecord,
+} from '../src/records/rows.js'
 import type { AgentRunResult, AgentSession } from '../src/runtime/agent-runner.js'
 import type { AcquireDevSessionResult } from '../src/runtime/dev-sessions.js'
 import type { CandidateFile } from '../src/runtime/integration.js'
@@ -61,6 +65,8 @@ let restoreOutcome: { ok: boolean; reason?: string }
 let devOutcomes: Record<string, { state: 'delivered' | 'blocked'; reason: string }>
 let devCalls: string[]
 let verifyQueue: VerifyOutcome[]
+let verificationAttempts: VerificationAttemptRecord[]
+let serviceRequests: ServiceRequestRecord[]
 let verifyInputs: Array<Record<string, unknown>>
 let repairOutcome: { ok: true } | { ok: false; reason: string }
 let repairCalls: Array<Parameters<AdvancePipeline['repairCandidate']>[0]>
@@ -280,6 +286,12 @@ function makePipeline(
     recordCommit: () => undefined,
     activeStop: () => false,
     cancellation: () => null,
+    verificationAttemptsForCandidate: (
+      _reqId: string,
+      _planVersion: number,
+      candidateSha256: string,
+    ) => verificationAttempts.filter((attempt) => attempt.candidateSha256 === candidateSha256),
+    requestsFor: () => serviceRequests,
   }
   const deps = {
     config,
@@ -424,6 +436,8 @@ function resetScenarioState(): void {
   devOutcomes = {}
   devCalls = []
   verifyQueue = []
+  verificationAttempts = []
+  serviceRequests = []
   verifyInputs = []
   repairOutcome = { ok: true }
   repairCalls = []
@@ -960,5 +974,97 @@ describe('repair scope guard', () => {
     expect(
       execFileSync('git', ['log', '-1', '--pretty=%s'], { cwd: root, encoding: 'utf8' }).trim(),
     ).toBe('forgeloop: repair round 1')
+  })
+})
+
+function blockedAttempt(
+  attemptNumber: number,
+  overrides: Partial<VerificationAttemptRecord> = {},
+): VerificationAttemptRecord {
+  return {
+    ...verificationRecord('block'),
+    candidateSha256: '1'.repeat(64),
+    attemptId: `attempt-${attemptNumber}`,
+    attemptNumber,
+    previousAttemptId: attemptNumber > 1 ? `attempt-${attemptNumber - 1}` : '',
+    failureKind: 'undetermined',
+    blocking: ['同一断言失败：expected 1 got 2'],
+    reason: '',
+    ...overrides,
+  }
+}
+
+function serviceRequest(overrides: Partial<ServiceRequestRecord> = {}): ServiceRequestRecord {
+  return {
+    requestId: 'rq-owner-advance',
+    reqId: 'req-1',
+    project: 'demo',
+    planVersion: 1,
+    action: 'advance',
+    state: 'done',
+    requestedBy: 'owner',
+    source: 'web-decision:sess-1:advance',
+    createdAt: '2026-11-04T10:00:00.000Z',
+    resolvedAt: '2026-11-04T10:00:01.000Z',
+    detail: '',
+    owner: 'owner',
+    claimedAt: '2026-11-04T10:00:00.000Z',
+    attempts: 1,
+    ...overrides,
+  }
+}
+
+describe('verification stagnation guard', () => {
+  it('stops automatic re-verification when the same deterministic failure repeats for one candidate', async () => {
+    verificationAttempts = [blockedAttempt(1), blockedAttempt(2)]
+    verifyQueue = [passVerify()]
+    const pipeline = makePipeline()
+
+    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('不再自动重验')
+    expect(outcome.detail).toContain('同一断言失败')
+    expect(verifyInputs).toHaveLength(0)
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(failureRounds.some((round) => round['stage'] === 'user_acceptance')).toBe(true)
+  })
+
+  it('keeps re-verifying when the blocking reason differs', async () => {
+    verificationAttempts = [
+      blockedAttempt(1),
+      blockedAttempt(2, { blocking: ['另一个断言失败：expected 2 got 3'] }),
+    ]
+    const pipeline = makePipeline()
+
+    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+
+    expect(outcome.state).toBe('done')
+    expect(verifyInputs).toHaveLength(1)
+  })
+
+  it('allows a retry for a transient network failure with the same message', async () => {
+    const transient = ['测试执行准备未完成：Client network socket disconnected: read ECONNRESET']
+    verificationAttempts = [
+      blockedAttempt(1, { blocking: transient }),
+      blockedAttempt(2, { blocking: transient }),
+    ]
+    const pipeline = makePipeline()
+
+    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+
+    expect(outcome.state).toBe('done')
+    expect(verifyInputs).toHaveLength(1)
+  })
+
+  it('re-verifies when the owner explicitly requested an advance after the failed attempt', async () => {
+    verificationAttempts = [blockedAttempt(1), blockedAttempt(2)]
+    serviceRequests = [serviceRequest()]
+    const pipeline = makePipeline()
+
+    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+
+    expect(outcome.state).toBe('done')
+    expect(verifyInputs).toHaveLength(1)
   })
 })
