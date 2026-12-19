@@ -87,6 +87,7 @@ export const VERIFICATION_TARGETS = {
       'FORGELOOP_REAL_SELF_EVIDENCE',
       'FORGELOOP_REAL_SELF_SUCCESSOR',
       'FORGELOOP_REAL_SELF_SUCCESSOR_TIMEOUT_MS',
+      'FORGELOOP_REAL_SELF_UPGRADE_CHECK',
     ],
   },
 } satisfies Record<string, VerificationSuite>

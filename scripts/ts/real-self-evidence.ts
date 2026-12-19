@@ -385,7 +385,7 @@ export function archiveSummaryArtifacts(
   const successor = summary['successor']
   const firstRow = isPlainRecord(first) ? first : undefined
   const successorRow = isPlainRecord(successor) ? successor : undefined
-  return archiveSelfArtifacts({
+  const records = archiveSelfArtifacts({
     archiveDir,
     first:
       firstRow === undefined
@@ -402,4 +402,6 @@ export function archiveSummaryArtifacts(
             expectedSha256: artifactField(successorRow, 'buildSha'),
           },
   })
+  if (records.length > 0) summary['archivedArtifacts'] = records
+  return records
 }

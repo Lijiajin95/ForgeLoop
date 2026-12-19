@@ -97,6 +97,17 @@ describe('Docker verification inputs', () => {
     expect(settings.env['FORGELOOP_REAL_SELF_UNRELATED']).toBeUndefined()
   })
 
+  it('forwards the M3 second-upgrade switch into the container', () => {
+    const settings = verificationSettings('real-self-e2e', {
+      FORGELOOP_TEST_MODEL_PATCH: '/tmp/model.yml',
+      FORGELOOP_TEST_MODEL_HOSTS: 'opencode.ai',
+      FORGELOOP_REAL_SELF: '1',
+      FORGELOOP_REAL_SELF_SUCCESSOR: '1',
+      FORGELOOP_REAL_SELF_UPGRADE_CHECK: '1',
+    })
+    expect(settings.env['FORGELOOP_REAL_SELF_UPGRADE_CHECK']).toBe('1')
+  })
+
   it('isolates offline runs from the launching shell and its model credentials', () => {
     const settings = verificationSettings('e2e', {
       DSH_HOME: '/production/dsh',

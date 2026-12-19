@@ -10,6 +10,7 @@ import {
   copyEvidence,
   publicSelfReport,
   archiveBuildArtifact,
+  archiveSummaryArtifacts,
   archivedArtifactProblems,
   evidenceDiskProblems,
   safeDiagnostic,
@@ -284,6 +285,27 @@ it('archives a candidate tarball and recomputes its digest', () => {
     })
     expect(missing.ok).toBe(false)
     expect(missing.detail).toContain('不存在')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('writes the archived artifact records back into the run summary', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-artifact-summary-'))
+  try {
+    const first = join(dir, 'first.tgz')
+    const second = join(dir, 'second.tgz')
+    writeFileSync(first, 'first-bytes')
+    writeFileSync(second, 'second-bytes')
+    const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+    const summary: Record<string, unknown> = {
+      values: { tarball: first, buildSha: sha('first-bytes') },
+      successor: { tarball: second, buildSha: sha('second-bytes') },
+    }
+    const records = archiveSummaryArtifacts(summary, join(dir, 'archive'))
+
+    expect(records.map((record) => record.ok)).toEqual([true, true])
+    expect(summary['archivedArtifacts']).toEqual(records)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
