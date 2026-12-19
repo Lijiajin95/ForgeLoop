@@ -281,6 +281,7 @@ if (!existsSync(link)) {
 }
 
 try {
+  execFileSync(process.execPath, ['--experimental-strip-types', join(cwd, 'packages', 'forgeloop', 'scripts', 'build-client.ts')], { cwd: join(cwd, 'packages', 'forgeloop'), stdio: 'inherit' })
   execFileSync(process.execPath, [tsc, '-p', 'packages/forgeloop/tsconfig.json'], { cwd, stdio: 'inherit' })
   execFileSync(process.execPath, [join(cwd, 'packages', 'forgeloop', 'lib', 'cli', 'pack.js')], { cwd, stdio: 'inherit' })
   const packedPath = join(cwd, 'packages', 'forgeloop', 'dist', 'artifact.json')

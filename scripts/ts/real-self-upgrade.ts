@@ -613,6 +613,48 @@ function applySecondUpgrade(
   return failures
 }
 
+/** FL-002 受控提交的文件的清单（用于动态推导要核对的模块与回归测试，不硬编码某一轮的命名）。 */
+export function committedFiles(dbPath: string, reqId: string): string[] {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const row = db
+      .prepare(
+        'SELECT files_json FROM requirement_commits WHERE req_id = ? ORDER BY committed_at DESC LIMIT 1',
+      )
+      .get(reqId)
+    if (!isRow(row)) return []
+    const raw = row['files_json']
+    if (typeof raw !== 'string') return []
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is string => typeof item === 'string')
+        : []
+    } catch {
+      return []
+    }
+  } finally {
+    db.close()
+  }
+}
+
+export function fl002ModuleFiles(files: readonly string[]): string[] {
+  return files
+    .filter(
+      (file) =>
+        file.startsWith('packages/forgeloop/src/') &&
+        file.endsWith('.ts') &&
+        !file.endsWith('.d.ts'),
+    )
+    .map((file) => `lib/${file.slice('packages/forgeloop/src/'.length).replace(/\.ts$/, '.js')}`)
+}
+
+export function fl002TestFiles(files: readonly string[]): string[] {
+  return files
+    .filter((file) => file.startsWith('packages/forgeloop/tests/') && file.endsWith('.test.ts'))
+    .map((file) => file.slice('packages/forgeloop/'.length))
+}
+
 function runRegressionChecks(options: UpgradeCheckOptions, report: UpgradeRow): string[] {
   const failures: string[] = []
   const workspace = workspaceOfRequirement(options.successorDb, options.successorReqId)
@@ -624,9 +666,15 @@ function runRegressionChecks(options: UpgradeCheckOptions, report: UpgradeRow): 
     'node_modules',
     'forgeloop-dsh',
   )
-  const installedModule = existsSync(join(moduleRoot, 'lib', 'domain', 'advance-blocker.js'))
-  report['installedModule'] = installedModule
-  if (!installedModule) failures.push('第二次安装后的模块缺少 FL-002 的 advance-blocker 实现')
+  const files = committedFiles(options.successorDb, options.successorReqId)
+  const moduleFiles = fl002ModuleFiles(files)
+  const missingModules = moduleFiles.filter((file) => !existsSync(join(moduleRoot, file)))
+  report['installedModule'] = { expected: moduleFiles, missing: missingModules }
+  if (moduleFiles.length === 0) {
+    failures.push('FL-002 受控提交里没有可核对的 src 模块文件')
+  } else if (missingModules.length > 0) {
+    failures.push(`第二次安装后的模块缺少 FL-002 实现文件：${missingModules.join('、')}`)
+  }
   if (workspace === '' || !existsSync(workspace)) {
     failures.push('找不到 FL-002 的回归工作区')
     return failures
@@ -635,15 +683,16 @@ function runRegressionChecks(options: UpgradeCheckOptions, report: UpgradeRow): 
   const m1 = runWorkspaceCheck(workspace, deps, ['scripts/m1-check.mjs'])
   report['m1Check'] = m1
   if (m1.code !== 0) failures.push('第二次升级后 FL-001 回归（m1-check）未通过')
+  const tests = fl002TestFiles(files)
+  report['fl002Tests'] = tests
+  if (tests.length === 0) {
+    failures.push('FL-002 受控提交里没有行为测试文件可回归')
+    return failures
+  }
   const fl002 = runWorkspaceCheck(
     workspace,
     deps,
-    [
-      join(deps, 'vitest', 'vitest.mjs'),
-      'run',
-      'tests/advance-blocker.test.ts',
-      '--reporter=default',
-    ],
+    [join(deps, 'vitest', 'vitest.mjs'), 'run', ...tests, '--reporter=default'],
     join(workspace, 'packages', 'forgeloop'),
   )
   report['fl002Blockers'] = fl002

@@ -6,7 +6,10 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
   configSnapshot,
+  committedFiles,
   continuityDigest,
+  fl002ModuleFiles,
+  fl002TestFiles,
   readSuccessorEvidence,
   successorIdentityProblems,
   tarballProblems,
@@ -314,6 +317,44 @@ it('snapshots the target config and flags a missing autonomy or model route', ()
       expect.stringContaining('commitCheckCommand'),
       expect.stringContaining('模型路由'),
     ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('derives the FL-002 modules and tests to verify from its committed files', () => {
+  const files = [
+    'packages/forgeloop/src/domain/advance-block.ts',
+    'packages/forgeloop/src/domain/auto-queue.ts',
+    'packages/forgeloop/src/runtime/service.ts',
+    'packages/forgeloop/tests/advance-block-reason.test.ts',
+    'packages/forgeloop/tests/advance-block-detail.test.ts',
+    'packages/forgeloop/tests/__snapshots__/mutation-gap-service.test.ts.snap',
+    'scripts/m1-check.mjs',
+  ]
+  expect(fl002ModuleFiles(files)).toEqual([
+    'lib/domain/advance-block.js',
+    'lib/domain/auto-queue.js',
+    'lib/runtime/service.js',
+  ])
+  expect(fl002TestFiles(files)).toEqual([
+    'tests/advance-block-reason.test.ts',
+    'tests/advance-block-detail.test.ts',
+  ])
+})
+
+it('reads the committed files list from the successor database', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-upgrade-commit-files-'))
+  const path = join(dir, 'records.sqlite')
+  try {
+    const db = new DatabaseSync(path)
+    db.exec('CREATE TABLE requirement_commits (req_id TEXT, files_json TEXT, committed_at TEXT)')
+    db.exec(
+      `INSERT INTO requirement_commits VALUES ('req-1', '["packages/forgeloop/src/a.ts"]', '2026-12-19T00:00:00.000Z')`,
+    )
+    db.close()
+    expect(committedFiles(path, 'req-1')).toEqual(['packages/forgeloop/src/a.ts'])
+    expect(committedFiles(path, 'missing')).toEqual([])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
