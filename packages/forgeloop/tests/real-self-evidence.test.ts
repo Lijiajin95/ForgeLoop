@@ -10,6 +10,7 @@ import {
   copyEvidence,
   publicSelfReport,
   archiveBuildArtifact,
+  archiveSuccessorEvidence,
   archiveSummaryArtifacts,
   archivedArtifactProblems,
   evidenceDiskProblems,
@@ -343,6 +344,29 @@ it('fails the archive when free disk space is below the required reserve', () =>
     const problems = evidenceDiskProblems(dir, Number.MAX_SAFE_INTEGER)
     expect(problems).toHaveLength(1)
     expect(problems[0]).toContain('剩余空间')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('archives successor evidence beyond the coordinator 24MB cap so plan and dev sessions survive', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-successor-archive-'))
+  try {
+    const sessions = join(dir, 'target', 'records', 'projects', 'm1-self-target', 'sessions')
+    mkdirSync(sessions, { recursive: true })
+    for (let index = 1; index <= 4; index += 1) {
+      writeFileSync(join(sessions, `execution-${index}.jsonl`), 'x'.repeat(7 * 1024 * 1024))
+    }
+    writeFileSync(join(sessions, 'plan.jsonl'), 'small plan transcript')
+    const summary: Record<string, unknown> = {}
+
+    archiveSuccessorEvidence({
+      targetDir: join(dir, 'target'),
+      archiveDir: join(dir, 'archive'),
+      summary,
+    })
+
+    expect(summary['successorEvidence']).toMatchObject({ files: 5, skipped: 0 })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

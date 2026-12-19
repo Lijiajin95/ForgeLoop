@@ -347,6 +347,9 @@ export function archiveSelfArtifacts(input: {
   return records
 }
 
+/** 升级后实例的轨迹包含多次验证与修复，24MB 装不下 plan/dev/prep；只放宽归档预算，不改验收门槛。 */
+export const SUCCESSOR_EVIDENCE_LIMIT_BYTES = 96 * 1024 * 1024
+
 export function archiveSuccessorEvidence(input: {
   readonly targetDir: string
   readonly archiveDir: string
@@ -354,7 +357,7 @@ export function archiveSuccessorEvidence(input: {
 }): void {
   const root = join(input.targetDir, 'records')
   if (!existsSync(root)) return
-  const selection = selectEvidenceFiles(root)
+  const selection = selectEvidenceFiles(root, SUCCESSOR_EVIDENCE_LIMIT_BYTES)
   copyEvidence({
     root,
     targetDir: join(input.archiveDir, 'successor-records'),
