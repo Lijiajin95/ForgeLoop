@@ -1825,7 +1825,10 @@ async function launchRunHost(
   summary['coordinatorPort'] = port
   const coordinator = startCoordinator(paths, env, port)
   log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
-  await attachCoordinatorTenant(coordinator, paths)
+  await attachCoordinatorTenant(coordinator, paths).catch((error: unknown) => {
+    terminate(coordinator)
+    throw error
+  })
   return { coordinator, port }
 }
 

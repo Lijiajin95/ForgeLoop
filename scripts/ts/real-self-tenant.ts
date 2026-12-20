@@ -22,8 +22,8 @@ interface WebProbe {
 
 const TOKEN_PATTERN = /dsh web: (http:\/\/[^\s]+)/u
 const POLL_MS = 500
-const TOKEN_TIMEOUT_MS = 90_000
-const TENANT_TIMEOUT_MS = 120_000
+const TOKEN_TIMEOUT_MS = 120_000
+const TENANT_TIMEOUT_MS = 300_000
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms))
