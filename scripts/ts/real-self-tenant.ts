@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { errorOf, parseJsonRecord, recordOf, requireValue } from './support/runtime.ts'
 import { mintSessionCookie, readBrowserSecret } from './web-credential.ts'
 
@@ -142,6 +142,51 @@ async function registerCoordinatorWorkspace(
   }
 }
 
+function listNames(root: string, depth: number): string[] {
+  let entries: string[]
+  try {
+    entries = readdirSync(root)
+  } catch {
+    return []
+  }
+  const out: string[] = []
+  for (const name of entries.slice(0, 40)) {
+    out.push(name)
+    if (depth > 1) {
+      const child = join(root, name)
+      try {
+        if (statSync(child).isDirectory()) {
+          out.push(...listNames(child, depth - 1).map((item) => `${name}/${item}`))
+        }
+      } catch {
+        continue
+      }
+    }
+  }
+  return out
+}
+
+function tenantAttachDiagnostics(paths: TenantHostPaths): string {
+  const recordsRoot = dirname(dirname(dirname(paths.dbPath)))
+  const logsDir = join(recordsRoot, 'logs')
+  const logNames = listNames(logsDir, 1)
+  const pluginLog = logNames
+    .filter((name) => name.endsWith('.log'))
+    .map((name) => {
+      try {
+        return readFileSync(join(logsDir, name), 'utf8').slice(-800)
+      } catch {
+        return ''
+      }
+    })
+    .join(' | ')
+  return [
+    `coordinatorHome=[${listNames(paths.coordinatorHome, 2).join(', ')}]`,
+    `recordsRoot=[${listNames(recordsRoot, 2).join(', ')}]`,
+    `pluginLog=${pluginLog}`,
+  ].join('；')
+}
+
 async function waitForTenantDatabase(
   child: HostLiveness,
   paths: TenantHostPaths,
@@ -152,7 +197,7 @@ async function waitForTenantDatabase(
   } catch (error) {
     throw new Error(
       `协调宿主没有可消费的租户：工作区 ${workspaceId} 已注册但租户没有建立记录库：` +
-        `${errorOf(error).message}`,
+        `${errorOf(error).message}；诊断：${tenantAttachDiagnostics(paths)}`,
     )
   }
 }
