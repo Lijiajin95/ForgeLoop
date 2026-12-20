@@ -55,7 +55,7 @@ import { installerSource, writeStatusPlan } from './real-self-installer.ts'
 import { runUpgradeCheck } from './real-self-upgrade.ts'
 import { submitOutcome } from './real-self-submit.ts'
 import { addCheckScriptActiveRoot } from './real-self-scope.ts'
-import { currentPlanTasksDelivered } from './real-self-task-delivery.ts'
+import * as taskDelivery from './real-self-task-delivery.ts'
 import {
   DELIVERED_TASK_STATES,
   planRequirementVersion,
@@ -1560,19 +1560,6 @@ async function interruptDuringDeploy(request: InterruptRequest): Promise<Interru
   throw new Error('等待部署进入 applying 超时，未能注入中断')
 }
 
-function successorTasksDelivered(dbPath: string, reqId: string): boolean {
-  const db = openDatabase(dbPath)
-  try {
-    return currentPlanTasksDelivered(db, reqId)
-  } finally {
-    db.close()
-  }
-}
-
-function successorDbPath(paths: Paths): string {
-  return join(paths.targetDir, 'records', 'projects', TARGET_ID, 'records.sqlite')
-}
-
 async function waitForSuccessor(dbPath: string, reqId: string): Promise<Snapshot> {
   const deadline = Date.now() + SUCCESSOR_TIMEOUT_MS
   let lastLine = ''
@@ -1603,7 +1590,18 @@ async function waitForSuccessor(dbPath: string, reqId: string): Promise<Snapshot
     } else {
       blockedSince = null
     }
-    if ((status === 'committed' || status === 'accepted') && snapshot.build !== undefined) {
+    const intentState = rowString(snapshot.intent, 'state')
+    if (TERMINAL_INTENT_STATES.has(intentState)) {
+      throw new Error(
+        `第二条需求的部署 intent 停在 ${intentState}（制品 ${rowString(snapshot.intent, 'artifact_version')}）`,
+      )
+    }
+    if (
+      (status === 'committed' || status === 'accepted') &&
+      snapshot.build !== undefined &&
+      intentState === 'verified' &&
+      taskDelivery.successorAdvanceSettled(dbPath, reqId)
+    ) {
       return snapshot
     }
     await sleep(5_000)
@@ -1625,7 +1623,7 @@ async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
   const delivered = readSnapshot(paths.dbPath, reqId)
   const tarball = rowString(delivered.build, 'tarball')
   const buildSha = rowString(delivered.build, 'artifact_sha256')
-  const targetDb = successorDbPath(paths)
+  const targetDb = taskDelivery.successorDbPath(paths.targetDir, TARGET_ID)
   if (tarball === '' || buildSha === '') {
     failures.push('升级后承接：交付记录缺少候选构建，无法继续')
     return
@@ -1682,6 +1680,7 @@ async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
     commitSha: rowString(second.commit, 'commit_sha'),
     buildSha: rowString(second.build, 'artifact_sha256'),
     tarball: rowString(second.build, 'tarball'),
+    intent: rowString(second.intent, 'state'),
     originalStatus: rowString(after.requirement, 'status'),
   }
   applyEvidenceChecks(failures, [
@@ -1699,7 +1698,7 @@ async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
       `第二条需求未通过系统准入：${rowString(second.admission, 'decision')}`,
     ],
     [second.planCount >= 1, '第二条需求没有任务包'],
-    [successorTasksDelivered(targetDb, successorReqId), '第二条需求的任务未全部完成'],
+    [taskDelivery.successorTasksDelivered(targetDb, successorReqId), '第二条需求的任务未全部完成'],
     [second.codeCandidateCount >= 1, '第二条需求没有代码候选'],
     [
       rowString(second.verification, 'verdict') === 'pass',
@@ -1735,7 +1734,7 @@ async function runSuccessorAndUpgrade(request: SuccessorRequest): Promise<void> 
   }
   const upgrade = await runUpgradeCheck({
     ...paths,
-    successorDb: successorDbPath(paths),
+    successorDb: taskDelivery.successorDbPath(paths.targetDir, TARGET_ID),
     coordinatorDb: paths.dbPath,
     successorReqId: rowString(asRow(summary['successor']), 'reqId'),
     firstReqId: request.reqId,
@@ -2004,7 +2003,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
       mkdirSync(archiveDir, { recursive: true })
       copyFileSync(paths.coordinatorLog, join(archiveDir, 'coordinator.log'))
     }
-    const successorDb = successorDbPath(paths)
+    const successorDb = taskDelivery.successorDbPath(paths.targetDir, TARGET_ID)
     if (existsSync(successorDb)) {
       checkpointRecords(successorDb)
       copyFileSync(successorDb, join(archiveDir, 'successor-records.sqlite'))

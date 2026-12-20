@@ -327,6 +327,8 @@ it('derives the FL-002 modules and tests to verify from its committed files', ()
     'packages/forgeloop/src/domain/advance-block.ts',
     'packages/forgeloop/src/domain/auto-queue.ts',
     'packages/forgeloop/src/runtime/service.ts',
+    'packages/forgeloop/src/client/parts/part-02.ts',
+    'packages/forgeloop/src/client/types.d.ts',
     'packages/forgeloop/tests/advance-block-reason.test.ts',
     'packages/forgeloop/tests/advance-block-detail.test.ts',
     'packages/forgeloop/tests/__snapshots__/mutation-gap-service.test.ts.snap',

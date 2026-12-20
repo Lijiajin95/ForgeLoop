@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from '../src/records/db.js'
-import { currentPlanTasksDelivered } from '../../../scripts/ts/real-self-task-delivery.ts'
+import {
+  currentPlanTasksDelivered,
+  successorAdvanceSettled,
+} from '../../../scripts/ts/real-self-task-delivery.ts'
 
 let dir = ''
 let database: Database
@@ -105,5 +109,32 @@ describe('current plan task delivery', () => {
     expect(delivered()).toBe(false)
     plan(1, 1, ['t1'])
     expect(delivered()).toBe(false)
+  })
+})
+
+describe('successor advance settlement', () => {
+  it('is only settled after the latest advance action is done', () => {
+    const path = join(dir, 'actions.sqlite')
+    const db = new DatabaseSync(path)
+    try {
+      db.exec('CREATE TABLE actions (action_id TEXT, task_id TEXT, node TEXT, state TEXT)')
+      db.prepare('INSERT INTO actions VALUES (?,?,?,?)').run('a1', 'req-1', 'advance', 'started')
+      expect(successorAdvanceSettled(path, 'req-1')).toBe(false)
+      db.prepare('INSERT INTO actions VALUES (?,?,?,?)').run('a2', 'req-1', 'advance', 'done')
+      expect(successorAdvanceSettled(path, 'req-1')).toBe(true)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('treats a requirement without any advance action as settled', () => {
+    const path = join(dir, 'empty-actions.sqlite')
+    const db = new DatabaseSync(path)
+    try {
+      db.exec('CREATE TABLE actions (action_id TEXT, task_id TEXT, node TEXT, state TEXT)')
+      expect(successorAdvanceSettled(path, 'req-1')).toBe(true)
+    } finally {
+      db.close()
+    }
   })
 })

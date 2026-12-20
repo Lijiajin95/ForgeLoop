@@ -1,4 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
 
 type Row = Record<string, unknown>
 
@@ -57,4 +58,32 @@ export function currentPlanTasksDelivered(db: DatabaseSync, reqId: string): bool
     }
   }
   return taskIds.every((taskId) => delivered.has(taskId))
+}
+
+/** 第二条需求的 advance 动作是否已正常收口（升级前必须等它结束，否则新宿主会按中断恢复重放）。 */
+export function successorAdvanceSettled(dbPath: string, reqId: string): boolean {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const row = db
+      .prepare(
+        "SELECT state FROM actions WHERE task_id = ? AND node = 'advance' ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(reqId)
+    return row === undefined || (isRow(row) && row['state'] === 'done')
+  } finally {
+    db.close()
+  }
+}
+
+export function successorTasksDelivered(dbPath: string, reqId: string): boolean {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    return currentPlanTasksDelivered(db, reqId)
+  } finally {
+    db.close()
+  }
+}
+
+export function successorDbPath(targetDir: string, targetId: string): string {
+  return join(targetDir, 'records', 'projects', targetId, 'records.sqlite')
 }

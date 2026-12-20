@@ -643,6 +643,7 @@ export function fl002ModuleFiles(files: readonly string[]): string[] {
     .filter(
       (file) =>
         file.startsWith('packages/forgeloop/src/') &&
+        !file.startsWith('packages/forgeloop/src/client/') &&
         file.endsWith('.ts') &&
         !file.endsWith('.d.ts'),
     )
