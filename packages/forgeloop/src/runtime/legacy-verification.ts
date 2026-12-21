@@ -63,6 +63,25 @@ import {
 } from './service-helpers.js'
 import { requireGit, runCommand } from './workspace.js'
 
+function commandExecutionSummary(runs: readonly VerificationCheckRecord[]): {
+  records: number
+  executed: number
+  reused: number
+  executedDurationMs: number
+  reusedOriginalDurationMs: number
+} {
+  const reused = runs.filter((run) => run.reusedFrom !== undefined)
+  return {
+    records: runs.length,
+    executed: runs.length - reused.length,
+    reused: reused.length,
+    executedDurationMs: runs
+      .filter((run) => run.reusedFrom === undefined)
+      .reduce((sum, run) => sum + run.durationMs, 0),
+    reusedOriginalDurationMs: reused.reduce((sum, run) => sum + (run.originalDurationMs ?? 0), 0),
+  }
+}
+
 export interface LegacyVerificationDeps {
   config: ForgeLoopConfig
   repo: Repository
@@ -736,7 +755,11 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         durationMs: run.durationMs,
         logPath: run.logPath,
         logSha256: run.logSha256,
+        ...(run.reusedFrom === undefined
+          ? {}
+          : { reusedFrom: run.reusedFrom, originalDurationMs: run.originalDurationMs }),
       })),
+      commandExecution: commandExecutionSummary(input.runs),
       sessionId: input.sessionId,
       at: this.deps.now(),
     }
@@ -852,6 +875,9 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       durationMs: check.durationMs,
       logPath: check.logPath,
       logSha256: check.logSha256,
+      ...(check.reusedFrom === undefined
+        ? {}
+        : { reusedFrom: check.reusedFrom, originalDurationMs: check.originalDurationMs }),
     }))
     const kind = classification?.kind ?? 'undetermined'
     const failureGuidance = classification?.guidance ?? ''
@@ -891,6 +917,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       blocking,
       scenarios,
       commands,
+      commandExecution: commandExecutionSummary(input.checks),
       checksByCategory: Object.fromEntries(
         ['acceptance', 'regression', 'integration', 'artifact'].map((category) => [
           category,

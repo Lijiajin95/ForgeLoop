@@ -449,6 +449,42 @@ describe('legacy verification failure paths', () => {
     expect(stringFieldOf(command, 'logPath')).toContain('check-1.log')
   })
 
+  it('projects reusedFrom and separated durations into the verification report', async () => {
+    snapshot = {
+      runs: [
+        runRecord({ label: 'check-1', durationMs: 120 }),
+        runRecord({
+          label: 'check-2',
+          durationMs: 0,
+          originalDurationMs: 120,
+          reusedFrom: 'check-1',
+        }),
+      ],
+      integrityIssues: ['验证期间候选提交发生变化'],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const outcome = await verify()
+    expect(outcome.state).toBe('block')
+    const report = parseJsonRecord(
+      readFileSync(requireValue(outcome.verification).reportPath, 'utf8'),
+      '验证报告',
+    )
+    const commands = arrayFieldOf(report, 'commands')
+    expect(recordOf(commands[1])).toMatchObject({
+      label: 'check-2',
+      reusedFrom: 'check-1',
+      originalDurationMs: 120,
+      durationMs: 0,
+    })
+    expect(recordOf(report['commandExecution'])).toMatchObject({
+      records: 2,
+      executed: 1,
+      reused: 1,
+      executedDurationMs: 120,
+      reusedOriginalDurationMs: 120,
+    })
+  })
+
   it('prepares execution commands after the candidate is fixed', async () => {
     snapshot = {
       runs: [runRecord({ label: 'prepared-check', output: 'prepared ok' })],

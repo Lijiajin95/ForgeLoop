@@ -818,6 +818,7 @@ export interface VerificationCheckRun {
   readonly output: string
   readonly guidance?: string
   readonly reusedFrom?: string
+  readonly originalDurationMs?: number
 }
 
 export interface VerificationArtifact {

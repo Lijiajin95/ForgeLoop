@@ -781,6 +781,62 @@ describe('verification check result reuse on the real tool path', () => {
     expect(spawns).toBe(4)
   })
 
+  it('does not reuse or report success after the attempt is aborted', async () => {
+    let spawns = 0
+    const controller = new AbortController()
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'first', argv: ['node', '-e', 'process.exit(0)'] },
+        { label: 'second', argv: ['node', '-e', 'process.exit(0)'] },
+      ]),
+      signal: controller.signal,
+      formalTest: (request) => {
+        spawns += 1
+        return testResult(request)
+      },
+    })
+    await registry.run(reqId, 'first')
+    controller.abort()
+    const second = await registry.run(reqId, 'second')
+    expect(spawns).toBe(1)
+    expect(second.data?.['reusedFrom']).toBeUndefined()
+    expect(second.data?.['aborted']).toBe(true)
+    const repeat = await registry.run(reqId, 'first')
+    expect(repeat.ok).toBe(false)
+    expect(spawns).toBe(1)
+  })
+
+  it('re-executes after a workspace input change instead of reusing a stale result', async () => {
+    writeFileSync(join(project, 'input.txt'), 'v1\n')
+    git(project, ['add', '-A'])
+    git(project, ['commit', '-qm', 'input'])
+    let spawns = 0
+    const argv = [
+      'node',
+      '-e',
+      "console.log(require('node:fs').readFileSync('input.txt','utf8').trim())",
+    ]
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'first', argv },
+        { label: 'second', argv },
+      ]),
+      formalTest: (request) => {
+        spawns += 1
+        const output = execFileSync('node', argv.slice(1), { cwd: project, encoding: 'utf8' })
+        return testResult(request, { output })
+      },
+    })
+    const first = await registry.run(reqId, 'first')
+    expect(first.ok).toBe(true)
+    expect(spawns).toBe(1)
+    writeFileSync(join(project, 'input.txt'), 'v2\n')
+    const second = await registry.run(reqId, 'second')
+    expect(spawns).toBe(2)
+    expect(second.data?.['reusedFrom']).toBeUndefined()
+    expect(second.text).toContain('v2')
+  })
+
   it('invalidates reuse after new verification material is written', async () => {
     let spawns = 0
     const { registry, reqId } = await harness({

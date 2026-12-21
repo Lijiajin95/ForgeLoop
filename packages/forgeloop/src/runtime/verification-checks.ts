@@ -274,37 +274,58 @@ export class VerificationCheckRegistry {
     return this.executePlannedCheck(context, check)
   }
 
+  private abortedCheckOutcome(
+    context: ActiveContext,
+    check: VerificationCheckPlan,
+  ): VerificationCheckOutcome | null {
+    if (!context.activation.signal.aborted) return null
+    context.materialsSha256 ??= verificationMaterialsDigest(context.activation.workspace)
+    if (context.runs.has(check.label)) {
+      return {
+        ok: false,
+        text: `验证已停止：${check.label} 的既有结果不能再作为新的成功结果返回，也不会启动新进程。`,
+        data: { label: check.label, aborted: true },
+      }
+    }
+    const aborted: VerificationCheckRecord = {
+      label: check.label,
+      argv: check.argv,
+      expectFailure: check.expectFailure,
+      ...(check.category ? { category: check.category } : {}),
+      materialsSha256: context.materialsSha256,
+      exitCode: null,
+      timedOut: false,
+      aborted: true,
+      durationMs: 0,
+      output: '测试命令未执行：收到停止请求',
+      logPath: '',
+      logSha256: '',
+    }
+    context.runs.set(check.label, aborted)
+    return this.outcome(aborted, context, false)
+  }
+
   private async executePlannedCheck(
     context: ActiveContext,
     check: VerificationCheckPlan,
   ): Promise<VerificationCheckOutcome> {
     const { label } = check
+    const stopped = this.abortedCheckOutcome(context, check)
+    if (stopped !== null) return stopped
     const existing = context.runs.get(label)
     if (existing) return this.outcome(existing, context, true)
     context.materialsSha256 ??= verificationMaterialsDigest(context.activation.workspace)
-    const reusable = this.reusableFor(context, check)
+    const reusable = await this.reusableFor(context, check)
     if (reusable !== undefined) {
-      const record: VerificationCheckRecord = { ...reusable, label, reusedFrom: reusable.label }
+      const record: VerificationCheckRecord = {
+        ...reusable,
+        label,
+        reusedFrom: reusable.label,
+        durationMs: 0,
+        originalDurationMs: reusable.durationMs,
+      }
       context.runs.set(label, record)
       return this.outcome(record, context, false, true)
-    }
-    if (context.activation.signal.aborted) {
-      const aborted: VerificationCheckRecord = {
-        label,
-        argv: check.argv,
-        expectFailure: check.expectFailure,
-        ...(check.category ? { category: check.category } : {}),
-        materialsSha256: context.materialsSha256,
-        exitCode: null,
-        timedOut: false,
-        aborted: true,
-        durationMs: 0,
-        output: '测试命令未执行：收到停止请求',
-        logPath: '',
-        logSha256: '',
-      }
-      context.runs.set(label, aborted)
-      return this.outcome(aborted, context, false)
     }
     const headBefore = await this.headOf(context)
     if (headBefore !== context.activation.head) {
@@ -635,15 +656,22 @@ export class VerificationCheckRegistry {
     })
   }
 
-  private reusableFor(
+  private async reusableFor(
     context: ActiveContext,
     check: VerificationCheckPlan,
-  ): VerificationCheckRecord | undefined {
+  ): Promise<VerificationCheckRecord | undefined> {
     if (check.expectFailure) return undefined
     const entry = context.reusable.get(JSON.stringify(check.argv))
     if (entry === undefined) return undefined
+    const materials = verificationMaterialsDigest(context.activation.workspace)
+    if (materials !== context.materialsSha256) {
+      context.materialsSha256 = materials
+      context.reusable.clear()
+      return undefined
+    }
+    if (entry.record.materialsSha256 !== materials) return undefined
+    await this.checkIntegrity(context)
     if (context.integrityIssues.length !== entry.integrityCount) return undefined
-    if (entry.record.materialsSha256 !== context.materialsSha256) return undefined
     return entry.record
   }
 
