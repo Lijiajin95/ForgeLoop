@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { verificationPlanChange, type VerificationPlan } from '../src/domain/verification.js'
+import {
+  parseRequirementVerificationPlan,
+  verificationPlanChange,
+  type VerificationPlan,
+} from '../src/domain/verification.js'
 
 function plan(labels: string[]): VerificationPlan {
   return {
@@ -73,5 +77,55 @@ describe('verification plan change', () => {
     expect(change?.removedRequiredScenarios).toEqual(['有进展后停滞'])
     expect(change?.removedPointIds).toEqual(['BP-1'])
     expect(change?.removedAcceptanceIds).toEqual(['AC-1'])
+  })
+})
+
+describe('verification plan change semantics', () => {
+  it('reports a check whose argv or expected output changed under the same label', () => {
+    const before = plan(['a'])
+    const base = before.scenarios[0]
+    if (base === undefined) throw new Error('missing scenario fixture')
+    const after: VerificationPlan = {
+      scenarios: [
+        {
+          ...base,
+          checks: [
+            {
+              label: 'a',
+              argv: ['node', '-e', '1'],
+              expectedOutput: 'different',
+              expectFailure: false,
+            },
+          ],
+        },
+      ],
+    }
+    const change = verificationPlanChange(before, after)
+    expect(change?.changedChecks).toEqual(['a'])
+    expect(change?.removedChecks).toEqual([])
+    expect(change?.addedChecks).toEqual([])
+  })
+
+  it('excludes changeReason from the plan digest so only scenarios count', () => {
+    const withReason: VerificationPlan = { ...plan(['a']), changeReason: '修复脚本自身错误' }
+    expect(verificationPlanChange(plan(['a']), withReason)).toBeNull()
+  })
+
+  it('parses change_reason from the preparation JSON', () => {
+    const parsed = parseRequirementVerificationPlan(
+      JSON.stringify({
+        scenarios: [
+          {
+            scenario: 's',
+            acceptance_criterion: 'ac',
+            method: 'm',
+            required: true,
+            checks: [{ label: 'a', argv: ['node', '-e', '0'] }],
+          },
+        ],
+        change_reason: '上一轮脚本 TypeError，等价重写',
+      }),
+    )
+    expect(parsed.changeReason).toBe('上一轮脚本 TypeError，等价重写')
   })
 })

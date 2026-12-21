@@ -994,25 +994,42 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     failureKind: string
   } | null {
     if (input.attempt.number <= 1) return null
-    const previousPath = join(
-      dirname(input.dir),
-      `attempt-${input.attempt.number - 1}`,
-      'verification-plan.json',
-    )
-    if (!existsSync(previousPath)) return null
+    const previousDir = join(dirname(input.dir), `attempt-${input.attempt.number - 1}`)
+    const previousPath = join(previousDir, 'verification-plan.json')
+    const block = (detail: string) => ({
+      state: 'block' as const,
+      detail,
+      blocking: [detail],
+      verification: null,
+      failureKind: 'test_error',
+    })
+    if (!existsSync(previousPath)) {
+      if (!existsSync(join(previousDir, 'verification-execution.jsonl'))) return null
+      return block(
+        '上一轮验证计划缺失，无法确认本次变更是否保留必要业务断言与覆盖；补证：恢复上一轮 verification-plan.json 后重试，或重新开始新的验证尝试',
+      )
+    }
     let previous: VerificationPlan
     try {
       previous = parseRequirementVerificationPlan(readFileSync(previousPath, 'utf8'))
     } catch {
-      return null
+      return block(
+        '上一轮验证计划无法解析，无法确认本次变更是否保留必要业务断言与覆盖；补证：修复上一轮 verification-plan.json 后重试',
+      )
     }
     const change = verificationPlanChange(previous, input.plan)
     if (change === null) return null
+    const reason = input.plan.changeReason ?? ''
     writeFileSync(
       join(input.dir, 'verification-plan-change.json'),
-      `${JSON.stringify(change, null, 2)}\n`,
+      `${JSON.stringify({ ...change, changeReason: reason }, null, 2)}\n`,
       'utf8',
     )
+    if (reason === '') {
+      return block(
+        `验证计划在同候选重验中发生变化（移除检查：${change.removedChecks.join('、') || '无'}；变更检查：${change.changedChecks.join('、') || '无'}），但方案未提供 change_reason；请在测试方案顶层补充 change_reason（变更依据与新旧覆盖对照）后重试`,
+      )
+    }
     const shrunk = [
       ...change.removedRequiredScenarios.map((item) => `必需场景：${item}`),
       ...change.removedPointIds.map((item) => `业务点：${item}`),
@@ -1020,13 +1037,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     ]
     if (shrunk.length === 0) return null
     const detail = `验证计划变更缩水了原需求覆盖：${shrunk.join('、')}；同一候选不得放宽验收要求`
-    return {
-      state: 'block',
-      detail,
-      blocking: [detail],
-      verification: null,
-      failureKind: 'test_error',
-    }
+    return block(detail)
   }
 
   private async prepareLegacyVerificationWorkspace(input: {

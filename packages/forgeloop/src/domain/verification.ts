@@ -335,6 +335,7 @@ export interface VerificationPlanScenario extends VerificationScenarioPlan {
 
 export interface VerificationPlan {
   readonly scenarios: readonly VerificationPlanScenario[]
+  readonly changeReason?: string
 }
 
 export function parseRequirementVerificationPlan(raw: string): VerificationPlan {
@@ -409,7 +410,12 @@ export function parseRequirementVerificationPlan(raw: string): VerificationPlan 
   if (!scenarios.some((scenario) => scenario.required)) {
     throw new MalformedError('测试方案至少要有一个必过场景')
   }
-  return { scenarios }
+  const rawReason = data['change_reason'] ?? data['changeReason']
+  if (rawReason !== undefined && typeof rawReason !== 'string') {
+    throw new MalformedError('测试方案 change_reason 必须是字符串')
+  }
+  const changeReason = typeof rawReason === 'string' ? rawReason.trim() : ''
+  return changeReason === '' ? { scenarios } : { scenarios, changeReason }
 }
 
 function planReferences(plan: VerificationPlan, source: string): boolean {
@@ -688,13 +694,43 @@ export interface VerificationPlanChange {
   readonly currentDigest: string
   readonly removedChecks: readonly string[]
   readonly addedChecks: readonly string[]
+  readonly changedChecks: readonly string[]
   readonly removedRequiredScenarios: readonly string[]
   readonly removedPointIds: readonly string[]
   readonly removedAcceptanceIds: readonly string[]
 }
 
+function canonicalPlanScenarios(plan: VerificationPlan): unknown {
+  return plan.scenarios.map((scenario) => ({
+    scenario: scenario.scenario,
+    acceptanceCriterion: scenario.acceptanceCriterion,
+    method: scenario.method,
+    required: scenario.required,
+    pointIds: scenario.pointIds ?? [],
+    acceptanceIds: scenario.acceptanceIds ?? [],
+    checks: (scenario.checks ?? []).map((check) => ({
+      label: check.label,
+      argv: check.argv,
+      expectedOutput: check.expectedOutput,
+      expectFailure: check.expectFailure,
+      category: check.category ?? 'acceptance',
+    })),
+  }))
+}
+
 function verificationPlanDigest(plan: VerificationPlan): string {
-  return createHash('sha256').update(JSON.stringify(plan)).digest('hex')
+  return createHash('sha256')
+    .update(JSON.stringify({ scenarios: canonicalPlanScenarios(plan) }))
+    .digest('hex')
+}
+
+function verificationCheckSignature(check: VerificationCheckPlan): string {
+  return JSON.stringify({
+    argv: check.argv,
+    expectedOutput: check.expectedOutput,
+    expectFailure: check.expectFailure,
+    category: check.category ?? 'acceptance',
+  })
 }
 
 function verificationCheckLabels(plan: VerificationPlan): string[] {
@@ -718,11 +754,29 @@ export function verificationPlanChange(
     plan.scenarios.filter((scenario) => scenario.required).map((scenario) => scenario.scenario)
   const ids = (plan: VerificationPlan, key: 'pointIds' | 'acceptanceIds'): string[] =>
     plan.scenarios.flatMap((scenario) => scenario[key] ?? [])
+  const checksOf = (plan: VerificationPlan): Map<string, VerificationCheckPlan> =>
+    new Map(
+      plan.scenarios.flatMap((scenario) =>
+        (scenario.checks ?? []).map((check): [string, VerificationCheckPlan] => [
+          check.label,
+          check,
+        ]),
+      ),
+    )
+  const beforeChecks = checksOf(previous)
+  const afterChecks = checksOf(current)
+  const changedChecks = [...beforeChecks.keys()].filter((label) => {
+    const before = beforeChecks.get(label)
+    const after = afterChecks.get(label)
+    if (before === undefined || after === undefined) return false
+    return verificationCheckSignature(before) !== verificationCheckSignature(after)
+  })
   return {
     previousDigest,
     currentDigest,
     removedChecks: missingFrom(verificationCheckLabels(previous), verificationCheckLabels(current)),
     addedChecks: missingFrom(verificationCheckLabels(current), verificationCheckLabels(previous)),
+    changedChecks,
     removedRequiredScenarios: missingFrom(requiredScenarios(previous), requiredScenarios(current)),
     removedPointIds: missingFrom(ids(previous, 'pointIds'), ids(current, 'pointIds')),
     removedAcceptanceIds: missingFrom(
@@ -786,6 +840,7 @@ export function parseVerificationCheckPreparation(
     if (byScenario.has(canonical)) throw new MalformedError(`执行准备重复场景：${canonical}`)
     byScenario.set(canonical, record['checks'])
   }
+  const rawReason = data['change_reason'] ?? data['changeReason']
   const merged = {
     scenarios: design.scenarios.map((scenario) => ({
       scenario: scenario.scenario,
@@ -796,6 +851,9 @@ export function parseVerificationCheckPreparation(
       ...(scenario.acceptanceIds ? { acceptance_ids: scenario.acceptanceIds } : {}),
       checks: byScenario.get(scenario.scenario) ?? [],
     })),
+    ...(typeof rawReason === 'string' && rawReason.trim() !== ''
+      ? { change_reason: rawReason }
+      : {}),
   }
   for (const name of byScenario.keys()) {
     if (!design.scenarios.some((scenario) => scenario.scenario === name)) {

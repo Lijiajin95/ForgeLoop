@@ -485,6 +485,49 @@ describe('legacy verification failure paths', () => {
     })
   })
 
+  it('blocks a same-candidate plan change without a change reason and allows one with it', async () => {
+    snapshot = {
+      runs: [runRecord({ aborted: true, exitCode: null })],
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const first = await verify()
+    expect(first.state).toBe('block')
+
+    const baseScenario = plan.scenarios[0]
+    if (baseScenario === undefined) throw new Error('missing scenario fixture')
+    const changed: VerificationPlan = {
+      scenarios: [
+        {
+          ...baseScenario,
+          checks: [
+            {
+              label: 'check-1-v2',
+              argv: ['node', '-e', 'process.exit(0)'],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+          ],
+        },
+      ],
+    }
+    snapshot = {
+      runs: [runRecord({ label: 'check-1-v2' })],
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const second = await verify(changed)
+    expect(second.state).toBe('block')
+    expect(second.blocking.join('；')).toContain('change_reason')
+
+    const withReason: VerificationPlan = {
+      ...changed,
+      changeReason: '上一轮命令被中止，重写等价检查',
+    }
+    const third = await verify(withReason)
+    expect(third.blocking.join('；')).not.toContain('change_reason')
+  })
+
   it('prepares execution commands after the candidate is fixed', async () => {
     snapshot = {
       runs: [runRecord({ label: 'prepared-check', output: 'prepared ok' })],
@@ -627,6 +670,9 @@ describe('legacy verification script repair', () => {
           ],
         },
       ],
+      ...(kind === 'fixed'
+        ? { change_reason: '上一轮脚本在 ESM 下 require 报错，等价重写检查脚本' }
+        : {}),
     })
   }
 
