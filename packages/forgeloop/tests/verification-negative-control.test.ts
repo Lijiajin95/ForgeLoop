@@ -96,6 +96,21 @@ describe('negative control judgement', () => {
     expect(result.failures.join('；')).toContain('错误对照的失败不是目标业务断言：neg')
   })
 
+  it('rejects a pnpm missing-script failure or a script syntax error as a negative control', () => {
+    for (const output of [
+      'ERR_PNPM_NO_SCRIPT  Missing script: nonexistent',
+      'SyntaxError: Unexpected token',
+      'ReferenceError: require is not defined in ES module scope',
+    ]) {
+      const result = judge(
+        [positive('pos'), negative('neg')],
+        [run({ label: 'pos' }), run({ label: 'neg', exitCode: 1, output })],
+      )
+      expect(result.verdict).toBe('failed')
+      expect(result.failures.join('；')).toContain('错误对照的失败不是目标业务断言：neg')
+    }
+  })
+
   it('keeps abort, timeout and missing exit code as failures', () => {
     for (const [override, expected] of requireValue<
       readonly (readonly [Partial<VerificationCheckRun>, string])[]

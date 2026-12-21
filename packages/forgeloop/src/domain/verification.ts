@@ -864,6 +864,10 @@ const UNRELATED_FAILURES: readonly RegExp[] = [
   /ERR_MODULE_NOT_FOUND/,
   /MODULE_NOT_FOUND/,
   /command not found/i,
+  /ERR_PNPM_NO_SCRIPT/,
+  /Missing script/i,
+  /SyntaxError/,
+  /ReferenceError/,
 ]
 
 const GUIDANCE_LIMIT = 1200
