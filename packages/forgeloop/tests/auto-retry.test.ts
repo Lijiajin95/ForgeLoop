@@ -210,6 +210,27 @@ describe('auto retry source and stage helpers', () => {
     )
   })
 
+  it('treats a dev turn timeout as an automatic block, not a human block', () => {
+    const timedOut =
+      '研发回合超时：原生子 Agent 超过 1500 秒上限，已取消；现场保留，未交付改动已保存到 /tmp/x/checkpoint-a1.diff，可继续修复'
+    expect(humanBlockedReason(timedOut)).toBe(false)
+    expect(
+      humanBlockedReason('研发回合被停止：原生子 Agent 因停止请求被取消；回合未正常完成；现场保留'),
+    ).toBe(false)
+    expect(humanBlockedReason('需求已取消')).toBe(true)
+  })
+
+  it('auto-retries a dev turn timeout block after the first backoff', () => {
+    seedBlocked(
+      undefined,
+      '2026-11-03T00:00:00.000Z',
+      '研发回合超时：原生子 Agent 超过 1500 秒上限，已取消；现场保留，未交付改动已保存到 /tmp/x/checkpoint-a1.diff，可继续修复',
+    )
+    expect(runtime.autoQueueRequests('2026-11-03T00:00:10.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-03T00:01:00.000Z')).toEqual([REQ])
+    expect(pendingSource()).toBe(autoRetrySource(1))
+  })
+
   it('backs off exponentially and caps the delay', () => {
     expect(autoRetryDelayMs(0)).toBe(30_000)
     expect(autoRetryDelayMs(1)).toBe(60_000)
