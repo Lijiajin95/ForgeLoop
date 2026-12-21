@@ -1285,4 +1285,28 @@ describe('advance pipeline self verification and dev clarification', () => {
     expect(again).toEqual({ ok: true, commitSha })
     expect(commitRecords).toHaveLength(1)
   })
+
+  it('reuses the same candidate record when a re-finalize produces the same diff', async () => {
+    const { projectPath, workspace, base } = prepareIntegrationRepo()
+    config = configWith({
+      allowCodeCommit: true,
+      projectPath,
+      recordsRoot: join(root, 'records'),
+    })
+    const pipeline = makePipeline({ stubFinalize: false, stubCommit: false })
+    writeFileSync(join(workspace, 'docs', 'a.md'), 'candidate change\n')
+    const input = {
+      reqId: 'req-1',
+      plan,
+      workspace,
+      baselineCommit: base,
+      snapshotCommit: base,
+    }
+    const first = await pipeline.finalizeCandidate(input)
+    expect(first.candidateVersion).toBe(1)
+    const again = await pipeline.finalizeCandidate(input)
+    expect(again.candidateVersion).toBe(1)
+    expect(again.candidateSha256).toBe(first.candidateSha256)
+    expect(codeCandidateRecords).toHaveLength(1)
+  })
 })

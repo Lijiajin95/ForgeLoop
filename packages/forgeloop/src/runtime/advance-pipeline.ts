@@ -1,6 +1,6 @@
 import { parseJsonObject } from '../domain/json.js'
 import { asRecord } from '../domain/json.js'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -262,6 +262,22 @@ export class AdvancePipeline {
       outputPath,
       now: this.deps.now(),
     })
+    const latest = this.deps.repo.latestCodeCandidate(input.reqId, input.plan.planVersion)
+    if (latest !== null && latest.candidateSha256 === candidate.candidateSha256) {
+      rmSync(outputPath, { force: true })
+      return {
+        reqId: latest.requirementId,
+        planVersion: latest.planVersion,
+        candidateVersion: latest.candidateVersion,
+        candidateSha256: latest.candidateSha256,
+        requirementVersion: latest.requirementVersion,
+        baselineCommit: latest.baselineCommit,
+        snapshotCommit: latest.snapshotCommit,
+        diffPath: latest.diffPath,
+        diffSha256: latest.diffSha256,
+        createdAt: latest.createdAt,
+      }
+    }
     this.deps.repo.recordCodeCandidate({ requirementId: candidate.reqId, ...candidate })
     return candidate
   }
