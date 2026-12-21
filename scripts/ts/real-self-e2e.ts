@@ -1596,10 +1596,10 @@ async function waitForSuccessor(dbPath: string, reqId: string): Promise<Snapshot
         `第二条需求的部署 intent 停在 ${intentState}（制品 ${rowString(snapshot.intent, 'artifact_version')}）`,
       )
     }
+    // 目标宿主 deployments.enabled=false：第二条需求不产生 deployment intent，等 advance 收口即可。
     if (
       (status === 'committed' || status === 'accepted') &&
       snapshot.build !== undefined &&
-      intentState === 'verified' &&
       taskDelivery.successorAdvanceSettled(dbPath, reqId)
     ) {
       return snapshot
