@@ -59,7 +59,7 @@ import type {
 } from './legacy-verification.js'
 import type { OperationResult } from './operation-result.js'
 import { changedFilesFromDiff, outsideActiveFiles } from '../domain/language.js'
-import { outsideRequirementFiles, requirementAllowedFiles } from '../domain/file-scope.js'
+import { outsideRequirementFiles, requirementFileScope } from '../domain/file-scope.js'
 import { requirementTitle } from './board.js'
 import type { AcquireDevSessionResult, DevSessionRegistry } from './dev-sessions.js'
 import type { OrchestratorChoice, SessionOrchestrator } from './orchestrator.js'
@@ -344,8 +344,12 @@ export class AdvancePipeline {
     if (outside.length > 0) {
       return { ok: false, detail: `候选越过活动工程范围：${outside.join('、')}` }
     }
+    const scope = requirementFileScope(this.requirementTextOf(input.reqId))
+    if (scope.kind === 'invalid') {
+      return { ok: false, detail: `需求范围声明无效：${scope.reason}` }
+    }
     const outOfScope = outsideRequirementFiles(
-      requirementAllowedFiles(this.requirementTextOf(input.reqId)),
+      scope.kind === 'declared' ? scope.files : null,
       changedFiles,
     )
     if (outOfScope.length > 0) {
@@ -1423,8 +1427,12 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     changed: readonly string[],
     prefix: string,
   ): string | null {
+    const scope = requirementFileScope(
+      requirement.versions[requirement.versions.length - 1]?.text ?? '',
+    )
+    if (scope.kind === 'invalid') return `${prefix}需求范围声明无效：${scope.reason}`
     const outOfScope = outsideRequirementFiles(
-      requirementAllowedFiles(requirement.versions[requirement.versions.length - 1]?.text ?? ''),
+      scope.kind === 'declared' ? scope.files : null,
       changed,
     )
     return outOfScope.length > 0

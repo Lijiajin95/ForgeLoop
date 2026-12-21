@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { outsideRequirementFiles, requirementAllowedFiles } from '../src/domain/file-scope.js'
+import {
+  outsideRequirementFiles,
+  requirementAllowedFiles,
+  requirementFileScope,
+} from '../src/domain/file-scope.js'
 import { changedFilesFromDiff } from '../src/domain/language.js'
 
 const REQUIREMENT = [
@@ -69,5 +73,53 @@ describe('requirement file scope', () => {
       '+++ /dev/null',
     ].join('\n')
     expect(changedFilesFromDiff(diff)).toContain('packages/forgeloop/src/gone.ts')
+  })
+})
+
+describe('requirement file scope declaration states', () => {
+  it('treats a requirement without the header as undeclared', () => {
+    expect(requirementFileScope('实现一个可验证的小功能').kind).toBe('undeclared')
+    expect(requirementFileScope('提到允许修改的文件但没有清单的正文').kind).toBe('undeclared')
+  })
+
+  it('treats an empty declaration as invalid instead of unrestricted', () => {
+    const scope = requirementFileScope('允许修改的文件（仅限）：\n\n正文')
+    expect(scope.kind).toBe('invalid')
+    if (scope.kind === 'invalid') expect(scope.reason).toContain('清单为空')
+  })
+
+  it('treats a malformed declaration as invalid', () => {
+    const broken = requirementFileScope('允许修改的文件（仅限）：\n- src/a.ts\n这不是列表项')
+    expect(broken.kind).toBe('invalid')
+    const badPath = requirementFileScope('允许修改的文件（仅限）：\n- ../outside.ts')
+    expect(badPath.kind).toBe('invalid')
+    const glob = requirementFileScope('允许修改的文件（仅限）：\n- src/*.ts')
+    expect(glob.kind).toBe('invalid')
+    const absolute = requirementFileScope('允许修改的文件（仅限）：\n- /etc/passwd')
+    expect(absolute.kind).toBe('invalid')
+  })
+
+  it('treats a damaged header as invalid', () => {
+    const scope = requirementFileScope('允许修改的文件：\n- src/a.ts')
+    expect(scope.kind).toBe('invalid')
+  })
+
+  it('treats conflicting duplicate declarations as invalid', () => {
+    const conflicting = requirementFileScope(
+      '允许修改的文件（仅限）：\n- src/a.ts\n\n补充说明\n\n允许修改的文件（仅限）：\n- src/b.ts',
+    )
+    expect(conflicting.kind).toBe('invalid')
+    if (conflicting.kind === 'invalid') expect(conflicting.reason).toContain('冲突')
+  })
+
+  it('accepts identical duplicate declarations', () => {
+    const same = requirementFileScope(
+      '允许修改的文件（仅限）：\n- src/a.ts\n\n补充说明\n\n允许修改的文件（仅限）：\n- src/a.ts',
+    )
+    expect(same).toEqual({ kind: 'declared', files: ['src/a.ts'] })
+  })
+
+  it('keeps requirementAllowedFiles compatible: invalid declarations return null', () => {
+    expect(requirementAllowedFiles('允许修改的文件（仅限）：\n\n正文')).toBeNull()
   })
 })

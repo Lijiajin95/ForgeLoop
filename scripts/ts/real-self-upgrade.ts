@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
   outsideRequirementFiles,
-  requirementAllowedFiles,
+  requirementFileScope,
 } from '../../packages/forgeloop/src/domain/file-scope.ts'
 
 export type UpgradeRow = Record<string, unknown>
@@ -652,11 +652,12 @@ export function committedScopeProblems(dbPath: string, reqId: string): string[] 
       )
       .get(reqId)
     if (!isRow(version)) return []
-    const allowed = requirementAllowedFiles(text(version['text']))
-    if (allowed === null) return []
+    const scope = requirementFileScope(text(version['text']))
+    if (scope.kind === 'invalid') return [`需求 ${reqId} 范围声明无效：${scope.reason}`]
+    if (scope.kind === 'undeclared') return []
     const files = committedFiles(dbPath, reqId)
     if (files.length === 0) return [`需求 ${reqId} 缺少受控提交文件清单，无法核对允许的文件范围`]
-    return outsideRequirementFiles(allowed, files).map(
+    return outsideRequirementFiles(scope.files, files).map(
       (file) => `受控提交超出需求允许修改的文件（${reqId}）：${file}`,
     )
   } finally {

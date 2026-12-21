@@ -20,7 +20,7 @@ import { MAX_AUTO_RETRIES } from '../domain/auto-retry.js'
 import { sha256OfText } from '../domain/delivery.js'
 import { errorMessage } from '../domain/errors.js'
 import { outsideActiveFiles, outsideActiveSource, unknownPackages } from '../domain/language.js'
-import { outsideRequirementFiles, requirementAllowedFiles } from '../domain/file-scope.js'
+import { outsideRequirementFiles, requirementFileScope } from '../domain/file-scope.js'
 import type { Repository } from '../records/repository.js'
 import type { AgentRunResult, AgentSession, AgentTurnRequest } from './agent-runner.js'
 import { devPlanningPrompt, devPrompt } from './prompts.js'
@@ -697,10 +697,14 @@ export class ExecutionDev {
   ): string | null {
     const outside = outsideActiveFiles(changedFiles, this.deps.config.activeRoots)
     if (outside.length > 0) return `实际改动越过活动工程范围：${outside.join('、')}`
-    const allowed = requirementAllowedFiles(
+    const scope = requirementFileScope(
       requirement.versions[requirement.versions.length - 1]?.text ?? '',
     )
-    const outOfScope = outsideRequirementFiles(allowed, changedFiles)
+    if (scope.kind === 'invalid') return `实际改动无法核对需求范围声明：${scope.reason}`
+    const outOfScope = outsideRequirementFiles(
+      scope.kind === 'declared' ? scope.files : null,
+      changedFiles,
+    )
     return outOfScope.length > 0 ? `实际改动超出需求允许修改的文件：${outOfScope.join('、')}` : null
   }
 
