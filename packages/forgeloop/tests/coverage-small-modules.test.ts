@@ -303,7 +303,7 @@ describe('verification command runner', () => {
       dir: '/tmp',
       commands: [
         { label: 'slow', argv: ['true'] },
-        { label: 'null', argv: ['true'] },
+        { label: 'null', argv: ['false'] },
       ],
       run: () =>
         asyncResult(() => {
@@ -323,6 +323,42 @@ describe('verification command runner', () => {
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.failedCommands).toEqual(['slow 超时', 'null 退出码 null'])
+    }
+  })
+
+  it('reuses the first result for identical argv within one verification attempt', async () => {
+    const calls: string[] = []
+    const result = await runVerificationCommands({
+      reqId: 'req-1',
+      dir: '/tmp',
+      commands: [
+        { label: 'first', argv: ['node', '-e', '0'] },
+        { label: 'same', argv: ['node', '-e', '0'] },
+        { label: 'other', argv: ['node', '-e', '1'] },
+      ],
+      run: (argv, logPath) =>
+        asyncResult(() => {
+          calls.push(logPath)
+          return {
+            exitCode: argv[2] === '1' ? 1 : 0,
+            timedOut: false,
+            aborted: false,
+            logPath,
+            logSha256: 'sha',
+            durationMs: 1,
+            output: 'out',
+          }
+        }),
+      setBlocked: () => undefined,
+    })
+    expect(calls).toHaveLength(2)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.commandRuns.map((command) => command.label)).toEqual(['first', 'same', 'other'])
+      expect(result.commandRuns[1]?.reusedFrom).toBe('first')
+      expect(result.commandRuns[1]?.logPath).toBe(result.commandRuns[0]?.logPath)
+      expect(result.commandRuns[1]?.output).toBe('out')
+      expect(result.failedCommands).toEqual(['other 退出码 1'])
     }
   })
 

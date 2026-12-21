@@ -11,6 +11,7 @@ export interface VerificationCommandRun {
   logSha256: string
   durationMs: number
   output: string
+  reusedFrom?: string
 }
 
 export interface VerificationCommandTestResult {
@@ -36,11 +37,25 @@ export async function runVerificationCommands(input: {
   const { dir, commands, run, setBlocked } = input
   const commandRuns: VerificationCommandRun[] = []
   const failedCommands: string[] = []
+  const completed = new Map<string, VerificationCommandRun>()
   for (const [index, command] of commands.entries()) {
     const label =
       command.label.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || `command-${index + 1}`
-    const test = await run(command.argv, join(dir, `verification-${index + 1}-${label}.log`))
-    commandRuns.push({
+    const key = JSON.stringify(command.argv)
+    const earlier = completed.get(key)
+    const test =
+      earlier === undefined
+        ? await run(command.argv, join(dir, `verification-${index + 1}-${label}.log`))
+        : {
+            exitCode: earlier.exitCode,
+            timedOut: earlier.timedOut,
+            aborted: earlier.aborted,
+            logPath: earlier.logPath,
+            logSha256: earlier.logSha256,
+            durationMs: earlier.durationMs,
+            output: earlier.output,
+          }
+    const entry: VerificationCommandRun = {
       label: command.label,
       argv: command.argv,
       exitCode: test.exitCode,
@@ -50,7 +65,10 @@ export async function runVerificationCommands(input: {
       logSha256: test.logSha256,
       durationMs: test.durationMs,
       output: test.output,
-    })
+      ...(earlier === undefined ? {} : { reusedFrom: earlier.label }),
+    }
+    commandRuns.push(entry)
+    if (earlier === undefined) completed.set(key, entry)
     if (test.aborted) {
       setBlocked('独立测试命令被停止；测试工作区可丢弃，可重新验证')
       return {
