@@ -1,4 +1,5 @@
 import { builtinModules } from 'node:module'
+import { createHash } from 'node:crypto'
 import { asRecord as recordOf } from './json.js'
 import { MalformedError } from './errors.js'
 import { parseJsonLoose } from './requirement.js'
@@ -680,6 +681,55 @@ export function validateRequirementVerificationPlan(
   }
   issues.push(...verificationPlanBudgetIssues(plan))
   return issues
+}
+
+export interface VerificationPlanChange {
+  readonly previousDigest: string
+  readonly currentDigest: string
+  readonly removedChecks: readonly string[]
+  readonly addedChecks: readonly string[]
+  readonly removedRequiredScenarios: readonly string[]
+  readonly removedPointIds: readonly string[]
+  readonly removedAcceptanceIds: readonly string[]
+}
+
+function verificationPlanDigest(plan: VerificationPlan): string {
+  return createHash('sha256').update(JSON.stringify(plan)).digest('hex')
+}
+
+function verificationCheckLabels(plan: VerificationPlan): string[] {
+  return plan.scenarios.flatMap((scenario) => (scenario.checks ?? []).map((check) => check.label))
+}
+
+function missingFrom(before: readonly string[], after: readonly string[]): string[] {
+  const current = new Set(after)
+  return [...new Set(before)].filter((item) => !current.has(item))
+}
+
+/** 同一候选在两次验证 attempt 之间的测试方案变化；相同返回 null。 */
+export function verificationPlanChange(
+  previous: VerificationPlan,
+  current: VerificationPlan,
+): VerificationPlanChange | null {
+  const previousDigest = verificationPlanDigest(previous)
+  const currentDigest = verificationPlanDigest(current)
+  if (previousDigest === currentDigest) return null
+  const requiredScenarios = (plan: VerificationPlan): string[] =>
+    plan.scenarios.filter((scenario) => scenario.required).map((scenario) => scenario.scenario)
+  const ids = (plan: VerificationPlan, key: 'pointIds' | 'acceptanceIds'): string[] =>
+    plan.scenarios.flatMap((scenario) => scenario[key] ?? [])
+  return {
+    previousDigest,
+    currentDigest,
+    removedChecks: missingFrom(verificationCheckLabels(previous), verificationCheckLabels(current)),
+    addedChecks: missingFrom(verificationCheckLabels(current), verificationCheckLabels(previous)),
+    removedRequiredScenarios: missingFrom(requiredScenarios(previous), requiredScenarios(current)),
+    removedPointIds: missingFrom(ids(previous, 'pointIds'), ids(current, 'pointIds')),
+    removedAcceptanceIds: missingFrom(
+      ids(previous, 'acceptanceIds'),
+      ids(current, 'acceptanceIds'),
+    ),
+  }
 }
 
 export function needsExecutionPreparation(plan: VerificationPlan): boolean {

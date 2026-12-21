@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { verificationAttemptDir, verificationPlanDir } from '../config.js'
 import { linkDependencyLayout } from './workspace-modules.js'
@@ -9,8 +9,10 @@ import type { VerificationPlan, VerificationResult } from '../domain/verificatio
 import {
   judgeVerificationResult,
   needsExecutionPreparation,
+  parseRequirementVerificationPlan,
   parseVerificationCheckPreparation,
   validateRequirementVerificationPlan,
+  verificationPlanChange,
 } from '../domain/verification.js'
 import {
   CONTROLS_FILE,
@@ -953,6 +955,53 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     return Promise.resolve({ ok: true, verification, failureKind: '', repairRecommended: false })
   }
 
+  private recordVerificationPlanChange(input: {
+    dir: string
+    attempt: { number: number }
+    plan: VerificationPlan
+  }): {
+    state: 'block'
+    detail: string
+    blocking: string[]
+    verification: null
+    failureKind: string
+  } | null {
+    if (input.attempt.number <= 1) return null
+    const previousPath = join(
+      dirname(input.dir),
+      `attempt-${input.attempt.number - 1}`,
+      'verification-plan.json',
+    )
+    if (!existsSync(previousPath)) return null
+    let previous: VerificationPlan
+    try {
+      previous = parseRequirementVerificationPlan(readFileSync(previousPath, 'utf8'))
+    } catch {
+      return null
+    }
+    const change = verificationPlanChange(previous, input.plan)
+    if (change === null) return null
+    writeFileSync(
+      join(input.dir, 'verification-plan-change.json'),
+      `${JSON.stringify(change, null, 2)}\n`,
+      'utf8',
+    )
+    const shrunk = [
+      ...change.removedRequiredScenarios.map((item) => `必需场景：${item}`),
+      ...change.removedPointIds.map((item) => `业务点：${item}`),
+      ...change.removedAcceptanceIds.map((item) => `验收项：${item}`),
+    ]
+    if (shrunk.length === 0) return null
+    const detail = `验证计划变更缩水了原需求覆盖：${shrunk.join('、')}；同一候选不得放宽验收要求`
+    return {
+      state: 'block',
+      detail,
+      blocking: [detail],
+      verification: null,
+      failureKind: 'test_error',
+    }
+  }
+
   private async prepareLegacyVerificationWorkspace(input: {
     reqId: string
     plan: TaskPlan
@@ -1457,6 +1506,12 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         'utf8',
       )
     }
+    const planChangeBlock = this.recordVerificationPlanChange({
+      dir,
+      attempt,
+      plan: verificationPlan,
+    })
+    if (planChangeBlock !== null) return planChangeBlock
     const executed = await this.executeVerification({
       request: input,
       workspace,
