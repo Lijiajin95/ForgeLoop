@@ -81,6 +81,7 @@ interface ActiveContext {
   readonly runs: Map<string, VerificationCheckRecord>
   readonly integrityIssues: string[]
   readonly startedAt: string
+  readonly reusable: Map<string, { record: VerificationCheckRecord; integrityCount: number }>
   materialsSha256?: string
 }
 
@@ -215,6 +216,7 @@ export class VerificationCheckRegistry {
       runs: new Map(),
       rejections: new Set(),
       integrityIssues: [],
+      reusable: new Map(),
       startedAt: this.deps.now(),
     })
     return {
@@ -280,6 +282,12 @@ export class VerificationCheckRegistry {
     const existing = context.runs.get(label)
     if (existing) return this.outcome(existing, context, true)
     context.materialsSha256 ??= verificationMaterialsDigest(context.activation.workspace)
+    const reusable = this.reusableFor(context, check)
+    if (reusable !== undefined) {
+      const record: VerificationCheckRecord = { ...reusable, label, reusedFrom: reusable.label }
+      context.runs.set(label, record)
+      return this.outcome(record, context, false, true)
+    }
     if (context.activation.signal.aborted) {
       const aborted: VerificationCheckRecord = {
         label,
@@ -361,6 +369,7 @@ export class VerificationCheckRegistry {
       }
       context.runs.set(label, record)
       await this.checkIntegrity(context)
+      this.rememberReusable(context, check, record)
       return this.outcome(record, context, false)
     } catch (error) {
       execution = {
@@ -490,6 +499,8 @@ export class VerificationCheckRegistry {
     try {
       const target = safeMaterialTarget(context.activation.workspace, relative)
       writeFileSync(target, input.content, 'utf8')
+      delete context.materialsSha256
+      context.reusable.clear()
       return { ok: true, text: `已写入测试材料 ${relative}。`, data: { path: relative } }
     } catch (error) {
       return { ok: false, text: `写入测试材料失败：${errorMessage(error)}` }
@@ -610,6 +621,32 @@ export class VerificationCheckRegistry {
     }
   }
 
+  private rememberReusable(
+    context: ActiveContext,
+    check: VerificationCheckPlan,
+    record: VerificationCheckRecord,
+  ): void {
+    if (check.expectFailure) return
+    if (record.exitCode !== 0 || record.timedOut || record.aborted) return
+    if (context.integrityIssues.length > 0) return
+    context.reusable.set(JSON.stringify(check.argv), {
+      record,
+      integrityCount: context.integrityIssues.length,
+    })
+  }
+
+  private reusableFor(
+    context: ActiveContext,
+    check: VerificationCheckPlan,
+  ): VerificationCheckRecord | undefined {
+    if (check.expectFailure) return undefined
+    const entry = context.reusable.get(JSON.stringify(check.argv))
+    if (entry === undefined) return undefined
+    if (context.integrityIssues.length !== entry.integrityCount) return undefined
+    if (entry.record.materialsSha256 !== context.materialsSha256) return undefined
+    return entry.record
+  }
+
   private async checkIntegrity(context: ActiveContext): Promise<void> {
     const head = await this.headOf(context)
     if (head !== null && head !== context.activation.head) {
@@ -635,6 +672,7 @@ export class VerificationCheckRegistry {
     record: VerificationCheckRecord,
     context: ActiveContext,
     repeated: boolean,
+    reused = false,
   ): VerificationCheckOutcome {
     const status = record.aborted
       ? '已中止'
@@ -643,7 +681,11 @@ export class VerificationCheckRegistry {
         : record.exitCode === null
           ? '没有退出码'
           : `退出码 ${record.exitCode}`
-    const prefix = repeated ? '该命令已在本候选上执行过，返回上一次的真实结果。' : '命令已执行。'
+    const prefix = reused
+      ? `相同命令已在本尝试执行过；复用 ${record.reusedFrom ?? ''} 的原始结果，未重复启动进程。`
+      : repeated
+        ? '该命令已在本候选上执行过，返回上一次的真实结果。'
+        : '命令已执行。'
     const issues =
       context.integrityIssues.length > 0
         ? `\n候选完整性告警：${context.integrityIssues.join('；')}`
@@ -660,6 +702,7 @@ export class VerificationCheckRegistry {
         durationMs: record.durationMs,
         logPath: record.logPath,
         logSha256: record.logSha256,
+        ...(record.reusedFrom === undefined ? {} : { reusedFrom: record.reusedFrom }),
         integrityIssues: [...context.integrityIssues],
       },
     }

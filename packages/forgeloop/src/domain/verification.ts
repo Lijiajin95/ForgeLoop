@@ -817,6 +817,7 @@ export interface VerificationCheckRun {
   readonly durationMs: number
   readonly output: string
   readonly guidance?: string
+  readonly reusedFrom?: string
 }
 
 export interface VerificationArtifact {

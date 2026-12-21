@@ -702,3 +702,104 @@ describe('verification result judgement', () => {
     expect(empty.failures).toEqual([`测试场景没有可执行命令：${SCENARIO}`])
   })
 })
+
+describe('verification check result reuse on the real tool path', () => {
+  function reusePlan(
+    checks: readonly { label: string; argv: readonly string[]; expectFailure?: boolean }[],
+  ): VerificationPlan {
+    return {
+      scenarios: [
+        {
+          scenario: '相同命令的多个场景断言',
+          acceptanceCriterion: '同一只读命令输出被多个场景引用',
+          method: '运行同一命令',
+          required: true,
+          checks: checks.map((check) => ({
+            label: check.label,
+            argv: check.argv,
+            expectedOutput: '',
+            expectFailure: check.expectFailure ?? false,
+          })),
+        },
+      ],
+    }
+  }
+
+  it('reuses a successful check result for identical argv in the same attempt', async () => {
+    let spawns = 0
+    const { registry, reqId, handle } = await harness({
+      plan: reusePlan([
+        { label: 'first', argv: ['node', '-e', 'process.exit(0)'] },
+        { label: 'second', argv: ['node', '-e', 'process.exit(0)'] },
+        { label: 'other', argv: ['node', '-e', 'process.exit(0)', 'x'] },
+      ]),
+      formalTest: (request) => {
+        spawns += 1
+        return testResult(request, { durationMs: 7 })
+      },
+    })
+
+    const first = await registry.run(reqId, 'first')
+    expect(first.ok).toBe(true)
+    expect(spawns).toBe(1)
+
+    const second = await registry.run(reqId, 'second')
+    expect(second.ok).toBe(true)
+    expect(spawns).toBe(1)
+    expect(second.text).toContain('复用')
+    expect(second.data?.['reusedFrom']).toBe('first')
+    expect(second.data?.['logPath']).toBe(first.data?.['logPath'])
+
+    const snapshot = registry.snapshot(reqId, handle.token)
+    expect(snapshot?.runs.map((run) => run.label)).toEqual(['first', 'second'])
+    expect(snapshot?.runs[1]?.reusedFrom).toBe('first')
+
+    const other = await registry.run(reqId, 'other')
+    expect(other.ok).toBe(true)
+    expect(spawns).toBe(2)
+  })
+
+  it('does not reuse a failed check or an error control', async () => {
+    let spawns = 0
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'fail-a', argv: ['node', '-e', 'process.exit(1)'] },
+        { label: 'fail-b', argv: ['node', '-e', 'process.exit(1)'] },
+        { label: 'neg-a', argv: ['node', '-e', 'process.exit(1)'], expectFailure: true },
+        { label: 'neg-b', argv: ['node', '-e', 'process.exit(1)'], expectFailure: true },
+      ]),
+      formalTest: (request) => {
+        spawns += 1
+        return testResult(request, { exitCode: 1, output: 'failed' })
+      },
+    })
+    await registry.run(reqId, 'fail-a')
+    await registry.run(reqId, 'fail-b')
+    expect(spawns).toBe(2)
+    await registry.run(reqId, 'neg-a')
+    await registry.run(reqId, 'neg-b')
+    expect(spawns).toBe(4)
+  })
+
+  it('invalidates reuse after new verification material is written', async () => {
+    let spawns = 0
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'first', argv: ['node', '-e', 'process.exit(0)'] },
+        { label: 'second', argv: ['node', '-e', 'process.exit(0)'] },
+      ]),
+      formalTest: (request) => {
+        spawns += 1
+        return testResult(request)
+      },
+    })
+    await registry.run(reqId, 'first')
+    const written = registry.writeMaterial(reqId, {
+      path: 'verification/extra.cjs',
+      content: 'console.log(1)\n',
+    })
+    expect(written.ok).toBe(true)
+    await registry.run(reqId, 'second')
+    expect(spawns).toBe(2)
+  })
+})
