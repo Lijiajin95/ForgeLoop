@@ -3,6 +3,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import {
+  outsideRequirementFiles,
+  requirementAllowedFiles,
+} from '../../packages/forgeloop/src/domain/file-scope.ts'
 
 export type UpgradeRow = Record<string, unknown>
 
@@ -638,6 +642,28 @@ export function committedFiles(dbPath: string, reqId: string): string[] {
   }
 }
 
+/** M3 第 2 项：受控提交的文件必须落在需求正文「允许修改的文件（仅限）」的声明范围内。 */
+export function committedScopeProblems(dbPath: string, reqId: string): string[] {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const version = db
+      .prepare(
+        'SELECT text FROM requirement_versions WHERE req_id = ? ORDER BY version DESC LIMIT 1',
+      )
+      .get(reqId)
+    if (!isRow(version)) return []
+    const allowed = requirementAllowedFiles(text(version['text']))
+    if (allowed === null) return []
+    const files = committedFiles(dbPath, reqId)
+    if (files.length === 0) return [`需求 ${reqId} 缺少受控提交文件清单，无法核对允许的文件范围`]
+    return outsideRequirementFiles(allowed, files).map(
+      (file) => `受控提交超出需求允许修改的文件（${reqId}）：${file}`,
+    )
+  } finally {
+    db.close()
+  }
+}
+
 export function fl002ModuleFiles(files: readonly string[]): string[] {
   return files
     .filter(
@@ -708,6 +734,8 @@ export async function runUpgradeCheck(options: UpgradeCheckOptions): Promise<Upg
   const evidence = readSuccessorEvidence(options.successorDb, options.successorReqId)
   const first = readSuccessorEvidence(options.coordinatorDb, options.firstReqId)
   failures.push(...successorIdentityProblems(options.successor, evidence))
+  failures.push(...committedScopeProblems(options.coordinatorDb, options.firstReqId))
+  failures.push(...committedScopeProblems(options.successorDb, options.successorReqId))
   if (text(first.requirement?.['status']) !== 'committed') {
     failures.push('升级后 FL-001 需求不再保留 committed 状态')
   }

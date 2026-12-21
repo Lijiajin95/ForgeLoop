@@ -52,6 +52,13 @@ export function changedFilesFromDiff(diff: string): string[] {
     const plus = /^\+\+\+ b\/(.+)$/.exec(line)
     const plusTarget = plus?.[1]
     if (plusTarget !== undefined && plusTarget !== '/dev/null') files.add(plusTarget)
+    const minus = /^--- a\/(.+)$/.exec(line)
+    const minusTarget = minus?.[1]
+    if (minusTarget !== undefined) files.add(minusTarget)
+    const renameFrom = /^rename from (.+)$/.exec(line)
+    if (renameFrom?.[1] !== undefined) files.add(renameFrom[1])
+    const renameTo = /^rename to (.+)$/.exec(line)
+    if (renameTo?.[1] !== undefined) files.add(renameTo[1])
   }
   return [...files]
 }

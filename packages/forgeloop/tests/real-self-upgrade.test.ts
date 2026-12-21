@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   configSnapshot,
   committedFiles,
+  committedScopeProblems,
   continuityDigest,
   fl002ModuleFiles,
   fl002TestFiles,
@@ -357,6 +358,58 @@ it('reads the committed files list from the successor database', () => {
     db.close()
     expect(committedFiles(path, 'req-1')).toEqual(['packages/forgeloop/src/a.ts'])
     expect(committedFiles(path, 'missing')).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('rejects committed files outside the requirement declared scope', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-upgrade-scope-'))
+  const path = join(dir, 'records.sqlite')
+  try {
+    const db = new DatabaseSync(path)
+    db.exec('CREATE TABLE requirement_versions (req_id TEXT, version INTEGER, text TEXT)')
+    db.exec('CREATE TABLE requirement_commits (req_id TEXT, files_json TEXT, committed_at TEXT)')
+    db.prepare('INSERT INTO requirement_versions VALUES (?,?,?)').run(
+      'req-1',
+      1,
+      '允许修改的文件（仅限）：\n- packages/forgeloop/src/a.ts\n\n非目标：不改状态机',
+    )
+    db.prepare('INSERT INTO requirement_commits VALUES (?,?,?)').run(
+      'req-1',
+      JSON.stringify(['packages/forgeloop/src/a.ts']),
+      '2026-12-21T00:00:00.000Z',
+    )
+    expect(committedScopeProblems(path, 'req-1')).toEqual([])
+    db.prepare('INSERT INTO requirement_commits VALUES (?,?,?)').run(
+      'req-1',
+      JSON.stringify(['packages/forgeloop/src/a.ts', 'packages/forgeloop/package.json']),
+      '2026-12-21T00:00:01.000Z',
+    )
+    expect(committedScopeProblems(path, 'req-1')).toEqual([
+      '受控提交超出需求允许修改的文件（req-1）：packages/forgeloop/package.json',
+    ])
+    db.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('does not constrain committed files when the requirement declares no scope', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-upgrade-scope-none-'))
+  const path = join(dir, 'records.sqlite')
+  try {
+    const db = new DatabaseSync(path)
+    db.exec('CREATE TABLE requirement_versions (req_id TEXT, version INTEGER, text TEXT)')
+    db.exec('CREATE TABLE requirement_commits (req_id TEXT, files_json TEXT, committed_at TEXT)')
+    db.prepare('INSERT INTO requirement_versions VALUES (?,?,?)').run('req-1', 1, '实现一个功能')
+    db.prepare('INSERT INTO requirement_commits VALUES (?,?,?)').run(
+      'req-1',
+      JSON.stringify(['any/file.ts']),
+      '2026-12-21T00:00:00.000Z',
+    )
+    expect(committedScopeProblems(path, 'req-1')).toEqual([])
+    db.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -59,6 +59,7 @@ import type {
 } from './legacy-verification.js'
 import type { OperationResult } from './operation-result.js'
 import { changedFilesFromDiff, outsideActiveFiles } from '../domain/language.js'
+import { outsideRequirementFiles, requirementAllowedFiles } from '../domain/file-scope.js'
 import { requirementTitle } from './board.js'
 import type { AcquireDevSessionResult, DevSessionRegistry } from './dev-sessions.js'
 import type { OrchestratorChoice, SessionOrchestrator } from './orchestrator.js'
@@ -338,12 +339,17 @@ export class AdvancePipeline {
     if (!existsSync(input.candidate.diffPath)) {
       return { ok: false, detail: `候选 diff 不存在：${input.candidate.diffPath}` }
     }
-    const outside = outsideActiveFiles(
-      changedFilesFromDiff(readFileSync(input.candidate.diffPath, 'utf8')),
-      this.deps.config.activeRoots,
-    )
+    const changedFiles = changedFilesFromDiff(readFileSync(input.candidate.diffPath, 'utf8'))
+    const outside = outsideActiveFiles(changedFiles, this.deps.config.activeRoots)
     if (outside.length > 0) {
       return { ok: false, detail: `候选越过活动工程范围：${outside.join('、')}` }
+    }
+    const outOfScope = outsideRequirementFiles(
+      requirementAllowedFiles(this.requirementTextOf(input.reqId)),
+      changedFiles,
+    )
+    if (outOfScope.length > 0) {
+      return { ok: false, detail: `候选超出需求允许修改的文件：${outOfScope.join('、')}` }
     }
     const existing = this.deps.repo.commitForCandidate(
       input.reqId,
@@ -664,13 +670,14 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         .split('\n')
         .map((line) => line.trim())
         .filter((line) => line !== '')
-      const outside = outsideActiveFiles(changed, this.deps.config.activeRoots)
-      if (outside.length > 0) {
-        lastRejection = `修复改动越过活动工程范围：${outside.join('、')}`
+      const scopeRejection = this.repairScopeRejection(input.requirement, changed)
+      if (scopeRejection !== null) {
+        lastRejection = scopeRejection
         prompt = `${basePrompt}
 
-上一次修复改动越过活动工程范围：${outside.join('、')}。
-这些文件不在允许修改的活动工程范围内；请撤销它们的改动（例如 git checkout -- <file> 或删除新增文件），只在活动工程范围内完成修复。
+上一次${scopeRejection}。
+这些文件不在允许修改的范围内（活动工程范围与需求正文的「允许修改的文件（仅限）」都是硬性约束）；
+请撤销它们的改动（例如 git checkout -- <file> 或删除新增文件），只在允许的范围内完成修复。
 若修复确实需要范围外文件，请停止并说明需要的范围变更，由所有者决定；不得自行扩大范围。`
         await runCommand('git', ['reset', '-q'], input.workspace)
         continue
@@ -1134,8 +1141,8 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         if (!governed.ok) return this.blockArchitecture(reqId, governed.detail)
         candidate = governed.candidate
       }
-      const stagnant = this.stagnantVerificationBlock({ reqId, plan, candidate })
-      if (stagnant !== null) return stagnant
+      const entryBlock = this.verificationEntryBlock({ reqId, plan, requirement, candidate })
+      if (entryBlock !== null) return entryBlock
       this.deps.repo.setStatus(
         reqId,
         VERIFYING,
@@ -1403,6 +1410,63 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       reports.length === plan.tasks.length &&
       candidateSelfVerification({ inputKind: inputKindOf(analysis), reports }).ok
     )
+  }
+
+  private requirementTextOf(reqId: string): string {
+    const requirement = this.deps.repo.getRequirement(reqId)
+    if (requirement === null) return ''
+    return requirement.versions[requirement.versions.length - 1]?.text ?? ''
+  }
+
+  private requirementScopeRejection(
+    requirement: Requirement,
+    changed: readonly string[],
+    prefix: string,
+  ): string | null {
+    const outOfScope = outsideRequirementFiles(
+      requirementAllowedFiles(requirement.versions[requirement.versions.length - 1]?.text ?? ''),
+      changed,
+    )
+    return outOfScope.length > 0
+      ? `${prefix}超出需求允许修改的文件：${outOfScope.join('、')}`
+      : null
+  }
+
+  private repairScopeRejection(
+    requirement: Requirement,
+    changed: readonly string[],
+  ): string | null {
+    const outside = outsideActiveFiles(changed, this.deps.config.activeRoots)
+    if (outside.length > 0) return `修复改动越过活动工程范围：${outside.join('、')}`
+    return this.requirementScopeRejection(requirement, changed, '修复改动')
+  }
+
+  private candidateScopeViolation(
+    requirement: Requirement,
+    candidate: { readonly diffPath: string },
+  ): string | null {
+    if (!existsSync(candidate.diffPath)) return null
+    return this.requirementScopeRejection(
+      requirement,
+      changedFilesFromDiff(readFileSync(candidate.diffPath, 'utf8')),
+      '候选',
+    )
+  }
+
+  private verificationEntryBlock(input: {
+    reqId: string
+    plan: TaskPlan
+    requirement: Requirement
+    candidate: CandidateFile
+  }): { state: 'failed'; detail: string } | null {
+    const stagnant = this.stagnantVerificationBlock({
+      reqId: input.reqId,
+      plan: input.plan,
+      candidate: input.candidate,
+    })
+    if (stagnant !== null) return stagnant
+    const scopeViolation = this.candidateScopeViolation(input.requirement, input.candidate)
+    return scopeViolation === null ? null : { state: 'failed', detail: scopeViolation }
   }
 
   private async governCandidate(input: {

@@ -1930,6 +1930,25 @@ describe('development session routing failures', () => {
     expect(runtime.repo.taskArtifacts(reqId, 1)).toEqual([])
   })
 
+  it('rejects a candidate outside the requirement allowed-file declaration', async () => {
+    runner = fakeRunner({ devExtraFile: 'src/evil.ts' })
+    runtime.close()
+    runtime = makeRuntime(runner)
+    const submitted = runtime.submit({
+      text: '实现一个可验证的小功能\n\n允许修改的文件（仅限）：\n- docs/\n\n非目标：不改状态机',
+      by: 'owner',
+      source: 'dsh-session:sess-req-scope:msg-1',
+    })
+    const reqId = reqIdOf(submitted)
+    await runNext(reqId, 'analyze')
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
+    const advance = await runNext(reqId, 'advance')
+    expect(advance.state).toBe('failed')
+    expect(advance.detail).toContain('实际改动超出需求允许修改的文件：src/evil.ts')
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
+    expect(runtime.repo.latestCommit(reqId)).toBeNull()
+  })
+
   it('rejects an actual out-of-scope diff even when plan files are allowed', async () => {
     runner = fakeRunner({ devExtraFile: 'src/evil.ts' })
     runtime.close()

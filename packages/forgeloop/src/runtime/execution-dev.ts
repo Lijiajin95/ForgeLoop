@@ -20,6 +20,7 @@ import { MAX_AUTO_RETRIES } from '../domain/auto-retry.js'
 import { sha256OfText } from '../domain/delivery.js'
 import { errorMessage } from '../domain/errors.js'
 import { outsideActiveFiles, outsideActiveSource, unknownPackages } from '../domain/language.js'
+import { outsideRequirementFiles, requirementAllowedFiles } from '../domain/file-scope.js'
 import type { Repository } from '../records/repository.js'
 import type { AgentRunResult, AgentSession, AgentTurnRequest } from './agent-runner.js'
 import { devPlanningPrompt, devPrompt } from './prompts.js'
@@ -690,6 +691,19 @@ export class ExecutionDev {
     }
   }
 
+  private captureScopeRejection(
+    requirement: Requirement,
+    changedFiles: readonly string[],
+  ): string | null {
+    const outside = outsideActiveFiles(changedFiles, this.deps.config.activeRoots)
+    if (outside.length > 0) return `实际改动越过活动工程范围：${outside.join('、')}`
+    const allowed = requirementAllowedFiles(
+      requirement.versions[requirement.versions.length - 1]?.text ?? '',
+    )
+    const outOfScope = outsideRequirementFiles(allowed, changedFiles)
+    return outOfScope.length > 0 ? `实际改动超出需求允许修改的文件：${outOfScope.join('、')}` : null
+  }
+
   private async completeTaskAttempt(context: {
     input: Parameters<ExecutionDev['developTaskInSession']>[0]
     attemptDir: string
@@ -766,14 +780,13 @@ export class ExecutionDev {
     if (capture.changedFiles.length === 0) {
       return { retry: this.taskNoChangeFeedback(input), failure: '候选改动为空' }
     }
-    const outside = outsideActiveFiles(capture.changedFiles, this.deps.config.activeRoots)
-    if (outside.length > 0) {
-      const reason = `实际改动越过活动工程范围：${outside.join('、')}`
+    const scopeRejection = this.captureScopeRejection(input.requirement, capture.changedFiles)
+    if (scopeRejection !== null) {
       this.deps.recordRun(input.reqId, input.plan, input.task, {
         state: TASK_RUN_FAILED,
-        reason,
+        reason: scopeRejection,
       })
-      return { done: { state: 'blocked', reason } }
+      return { done: { state: 'blocked', reason: scopeRejection } }
     }
     this.recordAttemptCandidate({ attemptDir, taskDir, capture })
     await runCommand(
