@@ -6,6 +6,7 @@
  */
 export const REQUIREMENT_FILE_SCOPE_HEADER = '允许修改的文件（仅限）：'
 const SCOPE_HEADER_HINT = '允许修改的文件'
+const SCOPE_HEADER_PATTERN = /^允许修改的文件\s*[（(]仅限[）)]\s*[:：]?$/
 
 export type RequirementFileScope =
   | { readonly kind: 'undeclared' }
@@ -45,13 +46,13 @@ function parseScopeBlock(
   if (files.length === 0) {
     return { kind: 'invalid', reason: '范围声明存在但允许修改的文件清单为空' }
   }
-  return { kind: 'ok', files }
+  return { kind: 'ok', files: [...new Set(files)] }
 }
 
 function sameFiles(left: readonly string[], right: readonly string[]): boolean {
-  if (left.length !== right.length) return false
+  const leftSet = new Set(left)
   const rightSet = new Set(right)
-  return left.every((file) => rightSet.has(file))
+  return leftSet.size === rightSet.size && [...leftSet].every((file) => rightSet.has(file))
 }
 
 export function requirementFileScope(text: string): RequirementFileScope {
@@ -59,9 +60,12 @@ export function requirementFileScope(text: string): RequirementFileScope {
   const starts: number[] = []
   for (let index = 0; index < lines.length; index += 1) {
     const line = (lines[index] ?? '').trim()
-    if (line === REQUIREMENT_FILE_SCOPE_HEADER) {
+    if (SCOPE_HEADER_PATTERN.test(line)) {
       starts.push(index)
-    } else if (line.startsWith(SCOPE_HEADER_HINT) && line.includes('：') && line.endsWith('：')) {
+    } else if (
+      line.startsWith(SCOPE_HEADER_HINT) &&
+      (line.endsWith(':') || line.endsWith('：') || line === SCOPE_HEADER_HINT)
+    ) {
       return { kind: 'invalid', reason: `范围声明标题格式损坏：${line.slice(0, 80)}` }
     }
   }

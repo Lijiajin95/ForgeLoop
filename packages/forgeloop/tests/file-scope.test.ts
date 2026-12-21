@@ -123,3 +123,43 @@ describe('requirement file scope declaration states', () => {
     expect(requirementAllowedFiles('允许修改的文件（仅限）：\n\n正文')).toBeNull()
   })
 })
+
+describe('requirement file scope header variants and duplicate blocks', () => {
+  it('accepts an English colon and a missing colon on the standard title', () => {
+    expect(requirementFileScope('允许修改的文件（仅限）:\n- src/a.ts')).toEqual({
+      kind: 'declared',
+      files: ['src/a.ts'],
+    })
+    expect(requirementFileScope('允许修改的文件（仅限）\n- src/a.ts')).toEqual({
+      kind: 'declared',
+      files: ['src/a.ts'],
+    })
+  })
+
+  it('still treats a damaged title with scope intent as invalid, not undeclared', () => {
+    expect(requirementFileScope('允许修改的文件：\n- src/a.ts').kind).toBe('invalid')
+    expect(requirementFileScope('允许修改的文件（仅限）如下：\n- src/a.ts').kind).toBe('invalid')
+  })
+
+  it('keeps ordinary prose that mentions the phrase undeclared', () => {
+    expect(requirementFileScope('允许修改的文件由 owner 决定，见文档。').kind).toBe('undeclared')
+  })
+
+  it('compares duplicate declaration blocks as sets symmetrically', () => {
+    const forward = requirementFileScope(
+      '允许修改的文件（仅限）：\n- a\n- b\n- c\n\n说明\n\n允许修改的文件（仅限）：\n- a\n- a\n- b',
+    )
+    const reverse = requirementFileScope(
+      '允许修改的文件（仅限）：\n- a\n- a\n- b\n\n说明\n\n允许修改的文件（仅限）：\n- a\n- b\n- c',
+    )
+    expect(forward.kind).toBe('invalid')
+    expect(reverse.kind).toBe('invalid')
+  })
+
+  it('deduplicates repeated entries inside one block', () => {
+    expect(requirementFileScope('允许修改的文件（仅限）：\n- a\n- a\n- b')).toEqual({
+      kind: 'declared',
+      files: ['a', 'b'],
+    })
+  })
+})
