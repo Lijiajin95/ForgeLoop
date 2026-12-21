@@ -46,6 +46,7 @@ import {
   checkSelfRequirement,
   copyEvidence,
   evidenceDiskProblems,
+  parseStringArray,
   publicSelfReport,
   safeDiagnostic,
   selectEvidenceFiles,
@@ -700,6 +701,7 @@ function writeCoordinatorConfig(paths: Paths): void {
       commitCheckCommand: ['node', 'scripts/m1-check.mjs', '--commit'],
     },
     ops: { enabled: false },
+    worktreePrepareCommand: ['pnpm', '--filter', 'forgeloop-dsh', 'run', 'build'],
     deployments: {
       enabled: true,
       verifyTimeoutSeconds: INTERRUPT ? 35 : 300,
@@ -783,6 +785,7 @@ function writeTargetConfig(paths: Paths): void {
       commitCheckCommand: ['node', 'scripts/m1-check.mjs', '--commit'],
     },
     ops: { enabled: false },
+    worktreePrepareCommand: ['pnpm', '--filter', 'forgeloop-dsh', 'run', 'build'],
     deployments: { enabled: false },
   }
   writeFileSync(paths.targetConfig, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
@@ -1097,17 +1100,6 @@ function stopTargetHost(paths: Paths): void {
   if (!existsSync(pidFile)) return
   const pid = Number(readFileSync(pidFile, 'utf8').trim())
   if (Number.isFinite(pid) && pid > 0) killPid(pid)
-}
-
-function parseStringArray(json: string): string[] {
-  try {
-    const value: unknown = JSON.parse(json)
-    return Array.isArray(value)
-      ? value.filter((item): item is string => typeof item === 'string')
-      : []
-  } catch {
-    return []
-  }
 }
 
 function tarballMember(tarball: string, member: string): Buffer | null {

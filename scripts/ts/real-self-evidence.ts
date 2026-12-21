@@ -56,6 +56,17 @@ export const REQUIREMENT_DOC = [
   '',
 ].join('\n')
 
+export function parseStringArray(json: string): string[] {
+  try {
+    const value: unknown = JSON.parse(json)
+    return Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
 export function checkSelfRequirement(text: string) {
   return { source: text.split('\n').includes(SOURCE), exact: text === REQUIREMENT }
 }

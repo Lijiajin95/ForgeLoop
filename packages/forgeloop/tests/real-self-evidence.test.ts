@@ -371,3 +371,14 @@ it('archives successor evidence beyond the coordinator 24MB cap so plan and dev 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('builds the verification workspace before package test checks run there', () => {
+  const source = readFileSync(
+    new URL('../../../scripts/ts/real-self-e2e.ts', import.meta.url),
+    'utf8',
+  )
+  const matches = source.match(
+    /worktreePrepareCommand: \['pnpm', '--filter', 'forgeloop-dsh', 'run', 'build'\]/g,
+  )
+  expect(matches).toHaveLength(2)
+})
