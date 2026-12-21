@@ -467,6 +467,22 @@ describe('missing verification materials', () => {
   })
 })
 
+describe('missing verification materials', () => {
+  it('does not treat verification/ inside a bash -c script string as a missing material file', async () => {
+    const plan = planWith('shell-filter', {
+      argv: [
+        'bash',
+        '-c',
+        'test -z "$(git status --porcelain | grep -v verification/)" && echo OK',
+      ],
+    })
+    const built = await harness({ plan })
+    await built.registry.run(built.reqId, 'shell-filter')
+    const runs = built.registry.snapshot(built.reqId, built.handle.token)?.runs ?? []
+    expect(runs[0]?.output).not.toContain('验证脚本未创建')
+  })
+})
+
 describe('verification layer boundary', () => {
   it('keeps rejected session details out of evidence and accepts the correct session', async () => {
     const { registry, reqId, handle } = await harness({ sessionId: 'valid-session' })

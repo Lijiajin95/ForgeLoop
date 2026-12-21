@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { isAbsolute, join, relative as relativePath } from 'node:path'
+import { basename, isAbsolute, join, relative as relativePath } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { bestEffort } from './best-effort.js'
 import type { ForgeLoopConfig } from '../config.js'
@@ -183,9 +183,13 @@ function safeLabel(label: string): string {
   return cleaned || 'check'
 }
 
+const SHELL_COMMANDS = new Set(['bash', 'sh', 'zsh', 'dash'])
+
 function missingMaterialPaths(workspace: string, argv: readonly string[]): string[] {
   const missing: string[] = []
-  for (const arg of argv) {
+  const shell = SHELL_COMMANDS.has(basename(argv[0] ?? ''))
+  for (const [index, arg] of argv.entries()) {
+    if (shell && argv[index - 1] === '-c') continue
     const match = /(?:^|[\s'"=])(verification\/[^\s'"]+)/.exec(arg)
     if (!match) continue
     const relative = match[1] ?? ''
