@@ -537,6 +537,30 @@ function makeTestMetrics(overrides: Overrides = {}) {
         { kind: 'test_error', count: 2 },
       ],
     },
+    evidence: makeEvidence(),
+    ...overrides,
+  }
+}
+
+function makeEvidence(overrides: Overrides = {}) {
+  return {
+    evaluatedRequirements: 4,
+    unreadableReports: 0,
+    attemptsWithReport: 9,
+    identityMismatches: 0,
+    requiredScenarios: 10,
+    requiredScenariosPassed: 8,
+    requiredScenarioRate: 80,
+    acceptanceCriteria: 6,
+    acceptanceCovered: 5,
+    acceptanceCoverage: 83.3,
+    positiveCovered: 7,
+    positiveCoverage: 70,
+    negativeCovered: 4,
+    negativeCoverage: 40,
+    integrityViolations: 0,
+    planChangeReasons: 2,
+    planChangesWithoutReason: 0,
     ...overrides,
   }
 }
@@ -1750,6 +1774,12 @@ describe('metrics test tab', () => {
     expect(textOf(tests)).toContain('reliability.tests.repairSuccess')
     expect(textOf(tests)).toContain('66.7%')
     expect(textOf(tests)).toContain('reliability.tests.kind.undetermined')
+    expect(textOf(tests)).toContain('reliability.evidence.title')
+    expect(textOf(tests)).toContain('reliability.evidence.requiredScenario')
+    expect(textOf(tests)).toContain('reliability.evidence.acceptance')
+    expect(textOf(tests)).toContain('reliability.evidence.negative')
+    expect(textOf(tests)).toContain('reliability.evidence.identity')
+    expect(textOf(tests)).toContain('80%')
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 

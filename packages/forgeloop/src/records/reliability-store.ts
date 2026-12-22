@@ -14,6 +14,7 @@ import { OpsStore } from './ops-store.js'
 import { num, text, type Row } from './rows.js'
 import { asRecord } from '../domain/json.js'
 import type { DevMetricFacts } from '../domain/dev-metrics.js'
+import type { VerificationReportFact } from '../domain/test-metrics.js'
 
 function parseChecks(value: string): unknown[] {
   try {
@@ -222,6 +223,31 @@ export class ReliabilityStore extends OpsStore {
       reqId: text(row, 'req_id'),
       verdict: text(row, 'verdict') === 'pass' ? 'pass' : 'block',
       reviewedAt: text(row, 'reviewed_at'),
+    }))
+  }
+
+  reliabilityVerificationReports(project: string): VerificationReportFact[] {
+    const rows = this.db
+      .prepare(
+        `SELECT a.attempt_id, a.req_id, a.plan_version, a.candidate_sha256, a.attempt_number,
+                a.requirement_version, a.verdict, a.failure_kind, a.report_json, a.verified_at
+         FROM requirement_verification_attempts AS a
+         JOIN requirements AS r ON r.req_id = a.req_id
+         WHERE r.project = ?
+         ORDER BY a.verified_at, a.candidate_sha256, a.attempt_number`,
+      )
+      .all(project)
+    return rows.map((row: Row) => ({
+      attemptId: text(row, 'attempt_id'),
+      reqId: text(row, 'req_id'),
+      planVersion: num(row, 'plan_version'),
+      candidateSha256: text(row, 'candidate_sha256'),
+      attemptNumber: num(row, 'attempt_number'),
+      requirementVersion: num(row, 'requirement_version'),
+      verdict: text(row, 'verdict') === 'pass' ? 'pass' : 'block',
+      failureKind: text(row, 'failure_kind'),
+      reportJson: text(row, 'report_json'),
+      verifiedAt: text(row, 'verified_at'),
     }))
   }
 

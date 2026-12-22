@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { DevMetricFacts } from '../src/domain/dev-metrics.js'
-import { computeVerificationMetrics } from '../src/domain/test-metrics.js'
+import {
+  computeVerificationEvidence,
+  computeVerificationMetrics,
+  type VerificationReportFact,
+} from '../src/domain/test-metrics.js'
 
 function facts(): DevMetricFacts {
   return {
@@ -146,5 +150,202 @@ describe('verification attempt metrics', () => {
     )
     const metrics = computeVerificationMetrics({ facts: { ...data, attempts }, from: null, to })
     expect(metrics.failureKinds).toEqual([{ kind: 'unspecified', count: 1 }])
+  })
+})
+
+function reportFact(input: {
+  attemptId: string
+  reqId?: string
+  attemptNumber?: number
+  candidateSha256?: string
+  requirementVersion?: number
+  verifiedAt?: string
+  json: unknown
+}): VerificationReportFact {
+  return {
+    attemptId: input.attemptId,
+    reqId: input.reqId ?? 'r1',
+    planVersion: 1,
+    candidateSha256: input.candidateSha256 ?? 'sha1',
+    attemptNumber: input.attemptNumber ?? 1,
+    requirementVersion: input.requirementVersion ?? 1,
+    verdict: 'block',
+    failureKind: 'undetermined',
+    reportJson: typeof input.json === 'string' ? input.json : JSON.stringify(input.json),
+    verifiedAt: input.verifiedAt ?? '2026-12-01T00:00:00.000Z',
+  }
+}
+
+function reportJson(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    candidateSha256: 'sha1',
+    requirementVersion: 1,
+    attemptNumber: 1,
+    verificationPlan: {
+      scenarios: [
+        {
+          scenario: 's1',
+          required: true,
+          acceptanceIds: ['AC-1'],
+          checks: [
+            { label: 'p1', expectFailure: false },
+            { label: 'n1', expectFailure: true },
+          ],
+        },
+        {
+          scenario: 's2',
+          required: true,
+          acceptanceIds: ['AC-2'],
+          checks: [{ label: 'p2', expectFailure: false }],
+        },
+        { scenario: 's3', required: false, checks: [] },
+      ],
+      changeReason: 'first plan',
+    },
+    scenarios: [
+      { scenario: 's1', status: 'pass' },
+      { scenario: 's2', status: 'fail' },
+      { scenario: 's3', status: 'pass' },
+    ],
+    acceptanceItems: ['AC-1', 'AC-2', 'AC-3'],
+    candidateIntegrity: { changes: ['verification/a.ts'], allowedPaths: ['verification/'] },
+    ...overrides,
+  }
+}
+
+describe('verification evidence metrics', () => {
+  const to = new Date('2026-12-04T00:00:00.000Z')
+
+  it('counts required scenario, acceptance, positive and negative control coverage', () => {
+    const evidence = computeVerificationEvidence({
+      reports: [reportFact({ attemptId: 'a1', json: reportJson() })],
+      from: null,
+      to,
+    })
+    expect(evidence).toMatchObject({
+      evaluatedRequirements: 1,
+      unreadableReports: 0,
+      attemptsWithReport: 1,
+      identityMismatches: 0,
+      requiredScenarios: 2,
+      requiredScenariosPassed: 1,
+      requiredScenarioRate: 50,
+      acceptanceCriteria: 3,
+      acceptanceCovered: 1,
+      acceptanceCoverage: 33.3,
+      positiveCovered: 1,
+      positiveCoverage: 50,
+      negativeCovered: 1,
+      negativeCoverage: 50,
+      integrityViolations: 0,
+      planChangeReasons: 0,
+      planChangesWithoutReason: 0,
+    })
+  })
+
+  it('flags report identity mismatch and a change outside allowed paths', () => {
+    const evidence = computeVerificationEvidence({
+      reports: [
+        reportFact({
+          attemptId: 'a1',
+          json: reportJson({
+            candidateSha256: 'other-sha',
+            candidateIntegrity: {
+              changes: ['verification/a.ts', 'src/runtime/service.ts'],
+              allowedPaths: ['verification/'],
+            },
+          }),
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(evidence.identityMismatches).toBe(1)
+    expect(evidence.integrityViolations).toBe(1)
+  })
+
+  it('counts a plan change with and without a change reason', () => {
+    const first = reportJson()
+    const changed = reportJson({
+      verificationPlan: {
+        scenarios: [
+          {
+            scenario: 's1',
+            required: true,
+            checks: [{ label: 'p1', expectFailure: false }],
+          },
+        ],
+      },
+    })
+    const withoutReason = computeVerificationEvidence({
+      reports: [
+        reportFact({
+          attemptId: 'a1',
+          json: first,
+          verifiedAt: '2026-12-01T00:00:00.000Z',
+        }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: changed,
+          verifiedAt: '2026-12-02T00:00:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(withoutReason.planChangesWithoutReason).toBe(1)
+    expect(withoutReason.planChangeReasons).toBe(0)
+    const changedPlan = {
+      scenarios: [
+        {
+          scenario: 's1',
+          required: true,
+          checks: [{ label: 'p1', expectFailure: false }],
+        },
+      ],
+      changeReason: 'previous plan missed the boundary case',
+    }
+    const withReason = computeVerificationEvidence({
+      reports: [
+        reportFact({ attemptId: 'a1', json: first }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: reportJson({ verificationPlan: changedPlan }),
+          verifiedAt: '2026-12-02T00:00:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(withReason.planChangeReasons).toBe(1)
+    expect(withReason.planChangesWithoutReason).toBe(0)
+  })
+
+  it('uses the latest attempt per requirement and reports unreadable latest reports', () => {
+    const evidence = computeVerificationEvidence({
+      reports: [
+        reportFact({ attemptId: 'a1', json: reportJson() }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: reportJson({ acceptanceItems: ['AC-1'] }),
+          verifiedAt: '2026-12-02T00:00:00.000Z',
+        }),
+        reportFact({
+          attemptId: 'a3',
+          reqId: 'r2',
+          json: '{not-json',
+          verifiedAt: '2026-12-03T00:00:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(evidence.evaluatedRequirements).toBe(1)
+    expect(evidence.attemptsWithReport).toBe(2)
+    expect(evidence.unreadableReports).toBe(1)
+    expect(evidence.acceptanceCriteria).toBe(1)
   })
 })

@@ -12,6 +12,80 @@ function rateTone(rate: { readonly rate: number | null }): string {
   return rate.rate === null ? 'idle' : 'brand'
 }
 
+function evidenceSection(t: Translator, evidence: ReliabilityContract.VerificationEvidenceMetrics) {
+  const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
+  const rows: readonly (readonly [string, number | string])[] = [
+    ['evaluatedRequirements', evidence.evaluatedRequirements],
+    ['attemptsWithReport', evidence.attemptsWithReport],
+    ['unreadableReports', evidence.unreadableReports],
+    ['positiveCovered', mathText(evidence.positiveCovered, evidence.requiredScenarios)],
+    ['integrityViolations', evidence.integrityViolations],
+    ['planChangeReasons', evidence.planChangeReasons],
+    ['planChangesWithoutReason', evidence.planChangesWithoutReason],
+  ]
+  return h(
+    'section',
+    { className: 'flb-rel-block flb-test-evidence' },
+    h('div', { className: 'flb-rel-block-title' }, t('reliability.evidence.title')),
+    h(
+      'div',
+      { className: 'flb-rel-kpis' },
+      h(ReliabilityKpi, {
+        label: t('reliability.evidence.requiredScenario'),
+        value: percent(evidence.requiredScenarioRate),
+        note: `${String(evidence.requiredScenariosPassed)}/${String(evidence.requiredScenarios)}`,
+        tone: evidence.requiredScenarioRate === null ? 'idle' : 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.evidence.acceptance'),
+        value: percent(evidence.acceptanceCoverage),
+        note: `${String(evidence.acceptanceCovered)}/${String(evidence.acceptanceCriteria)}`,
+        tone: evidence.acceptanceCoverage === null ? 'idle' : 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.evidence.negative'),
+        value: percent(evidence.negativeCoverage),
+        note: `${String(evidence.negativeCovered)}/${String(evidence.requiredScenarios)}`,
+        tone: evidence.negativeCoverage === null ? 'idle' : 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.evidence.identity'),
+        value: String(evidence.identityMismatches),
+        note: t('reliability.sample', { count: evidence.attemptsWithReport }),
+        tone:
+          evidence.attemptsWithReport === 0
+            ? 'idle'
+            : evidence.identityMismatches === 0
+              ? 'success'
+              : 'error',
+      }),
+    ),
+    evidence.evaluatedRequirements === 0
+      ? h('div', { className: 'flb-rel-empty' }, t('reliability.evidence.noSample'))
+      : h(
+          'table',
+          { className: 'flb-rel-table flb-test-evidence-table' },
+          h(
+            'tbody',
+            null,
+            rows.map(([key, value]) =>
+              h(
+                'tr',
+                { key },
+                h('th', { scope: 'row' }, t(`reliability.evidence.${key}`)),
+                h('td', null, String(value)),
+              ),
+            ),
+          ),
+        ),
+    h('div', { className: 'flb-rel-footnote' }, t('reliability.evidence.footnote')),
+  )
+}
+
+function mathText(covered: number, total: number): string {
+  return `${String(covered)}/${String(total)}`
+}
+
 export function TestMetricsPanel(props: {
   readonly t: Translator
   readonly metrics: ReliabilityContract.TestMetricsView
@@ -105,6 +179,7 @@ export function TestMetricsPanel(props: {
           ),
         )
       : null,
+    evidenceSection(t, view.evidence),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.tests.footnote')),
   )
 }

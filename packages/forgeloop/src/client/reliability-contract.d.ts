@@ -689,6 +689,27 @@ declare namespace ReliabilityContract {
       readonly to: string
     }
     readonly verification: VerificationAttemptMetrics
+    readonly evidence: VerificationEvidenceMetrics
+  }
+
+  interface VerificationEvidenceMetrics {
+    readonly evaluatedRequirements: number
+    readonly unreadableReports: number
+    readonly attemptsWithReport: number
+    readonly identityMismatches: number
+    readonly requiredScenarios: number
+    readonly requiredScenariosPassed: number
+    readonly requiredScenarioRate: number | null
+    readonly acceptanceCriteria: number
+    readonly acceptanceCovered: number
+    readonly acceptanceCoverage: number | null
+    readonly positiveCovered: number
+    readonly positiveCoverage: number | null
+    readonly negativeCovered: number
+    readonly negativeCoverage: number | null
+    readonly integrityViolations: number
+    readonly planChangeReasons: number
+    readonly planChangesWithoutReason: number
   }
 
   interface ReliabilityDashboardOptions {

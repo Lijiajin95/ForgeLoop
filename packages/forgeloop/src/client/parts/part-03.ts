@@ -2,6 +2,7 @@ import { architectureEn } from './architecture-history'
 import { ReactRuntime, h } from './runtime'
 import { BOARD_PATH, en, messageOf, zh } from './part-01'
 import { workbenchZh } from './part-02'
+import { metricsEvidenceEn, metricsEvidenceZh } from './metrics-evidence-locale'
 import {
   formatMoment,
   shortSha,
@@ -986,8 +987,8 @@ export const workbenchEn = {
     'A stop request dismisses pending requests; it does not prove the task has stopped.',
 }
 export function initDictionaries() {
-  Object.assign(zh, workbenchZh)
-  Object.assign(en, workbenchEn)
+  Object.assign(zh, workbenchZh, metricsEvidenceZh)
+  Object.assign(en, workbenchEn, metricsEvidenceEn)
 }
 export const REQUIREMENT_TONES: Record<string, string> = {
   draft: 'idle',

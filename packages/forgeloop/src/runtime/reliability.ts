@@ -50,7 +50,11 @@ import {
   type TaskRunFact,
   type VerificationFact,
 } from '../domain/reliability.js'
-import { computeVerificationMetrics, type TestMetricsView } from '../domain/test-metrics.js'
+import {
+  computeVerificationEvidence,
+  computeVerificationMetrics,
+  type TestMetricsView,
+} from '../domain/test-metrics.js'
 import type { Repository } from '../records/repository.js'
 import { git, headCommit } from './workspace.js'
 
@@ -440,6 +444,11 @@ export class ReliabilityDashboard {
       },
       verification: computeVerificationMetrics({
         facts: this.repository.devMetricFacts(this.project),
+        from: range.from,
+        to: range.to,
+      }),
+      evidence: computeVerificationEvidence({
+        reports: this.repository.reliabilityVerificationReports(this.project),
         from: range.from,
         to: range.to,
       }),
