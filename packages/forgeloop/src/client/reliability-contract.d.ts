@@ -628,6 +628,7 @@ declare namespace ReliabilityContract {
     readonly population: readonly [string, string]
     readonly status: 'missing' | 'partial' | 'measured'
     readonly state: 'missing' | 'no-applicable-samples' | 'measured'
+    readonly completeness: 'missing' | 'partial' | 'complete'
     readonly sources: readonly string[]
     readonly cohort: string | null
     readonly commit: string | null

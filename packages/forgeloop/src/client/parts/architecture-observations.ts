@@ -45,7 +45,14 @@ const text = {
     'Evidence batches exist, but no sample applies in this window.',
   ],
   zeroNote: ['已观测到零值，不是缺失证据。', 'Observed zero; this is not missing evidence.'],
+  completeness: ['完整度', 'Completeness'],
 } as const
+
+const completenessLabels = {
+  missing: ['缺失', 'Missing'],
+  partial: ['部分', 'Partial'],
+  complete: ['完整', 'Complete'],
+} satisfies Record<Observation['completeness'], readonly [string, string]>
 
 function valueText(value: Value): string {
   if (value.value === null) return '—'
@@ -139,6 +146,7 @@ interface RowStatus {
   readonly applicable: boolean
   readonly state: Observation['state']
   readonly status: Observation['status']
+  readonly completeness: Observation['completeness']
   readonly zero: boolean
 }
 
@@ -148,6 +156,7 @@ function rowStatusOf(reading: Observation, selected: string | undefined): RowSta
     applicable,
     state: applicable ? reading.state : 'missing',
     status: applicable ? reading.status : 'missing',
+    completeness: applicable ? reading.completeness : 'missing',
     zero: applicable && isMeasuredZero(reading),
   }
 }
@@ -167,8 +176,8 @@ function observationHeader(reading: Observation, language: Language, row: RowSta
   )
 }
 
-function observationMeta(reading: Observation, language: Language, applicable: boolean) {
-  if (!applicable) {
+function observationMeta(reading: Observation, language: Language, row: RowStatus) {
+  if (!row.applicable) {
     return h('p', { className: 'flb-arch-observed-meta' }, text.select[language])
   }
   return h(
@@ -179,6 +188,15 @@ function observationMeta(reading: Observation, language: Language, applicable: b
     scopeNote(reading, language),
     ' ',
     text.samples[language] + ' ' + reading.samples,
+    ' ',
+    h(
+      'span',
+      {
+        className: 'flb-arch-observed-completeness',
+        'data-observation-completeness': row.completeness,
+      },
+      text.completeness[language] + ' ' + completenessLabels[row.completeness][language],
+    ),
   )
 }
 
@@ -227,6 +245,7 @@ function observationRow(reading: Observation, language: Language, selected: stri
       key: reading.key + ':' + (reading.cohort ?? ''),
       'data-architecture-scope-metric': reading.key,
       'data-observation-state': row.state,
+      'data-observation-completeness': row.completeness,
     },
     observationHeader(reading, language, row),
     h(
@@ -234,7 +253,7 @@ function observationRow(reading: Observation, language: Language, selected: stri
       { className: 'flb-rel-note' },
       text.eligible[language] + '  ' + reading.population[language],
     ),
-    observationMeta(reading, language, row.applicable),
+    observationMeta(reading, language, row),
     observationNotes(reading, language, row),
     observationValues(reading, language, row.state),
     row.applicable ? exclusions(reading, language) : null,

@@ -60,6 +60,7 @@ function observation(overrides: Partial<ObservationView> = {}): ObservationView 
     population: ['具有边界归属的跨界引用', 'Cross-boundary references with ownership'],
     status: 'measured',
     state: 'measured',
+    completeness: 'complete',
     sources: ['git:scan-1'],
     cohort: 'commit-cohort',
     commit: SHA,
@@ -215,6 +216,7 @@ describe('architecture observations', () => {
         observation({
           status: 'missing',
           state: 'missing',
+          completeness: 'missing',
           samples: 0,
           values: [ratioValue({ value: null, numerator: null, denominator: 0 })],
         }),
@@ -238,6 +240,7 @@ describe('architecture observations', () => {
         observation({
           status: 'missing',
           state: 'no-applicable-samples',
+          completeness: 'partial',
           samples: 0,
           exclusions: [{ reason: 'no-final-commit', count: 3 }],
           values: [ratioValue({ value: null, numerator: null, denominator: 0 })],
@@ -275,14 +278,37 @@ describe('architecture observations', () => {
   })
 
   it('shows partial evidence alongside the measured state', () => {
-    const node = render([observation({ status: 'partial', state: 'measured' })], {
-      language: 1,
-      selected: SHA,
-    })
+    const node = render(
+      [observation({ status: 'partial', state: 'measured', completeness: 'partial' })],
+      {
+        language: 1,
+        selected: SHA,
+      },
+    )
     const row = oneClass(node, 'flb-arch-observed-row')
     expect(chipTexts(row)).toEqual(['Observed', 'Partial evidence'])
     expect(textOf(row)).toContain('25.0%')
     expect(textOf(row)).not.toContain('Observed · zero')
+  })
+
+  it('shows evidence completeness for partial and complete batches', () => {
+    const partial = render([observation({ status: 'partial', completeness: 'partial' })], {
+      language: 1,
+      selected: SHA,
+    })
+    const partialRow = oneClass(partial, 'flb-arch-observed-row')
+    expect(propText(partialRow, 'data-observation-completeness')).toBe('partial')
+    expect(chipTexts(partialRow)).toEqual(['Observed', 'Partial evidence'])
+    expect(textOf(partialRow)).toContain('Completeness Partial')
+
+    const complete = render([observation({ completeness: 'complete' })], {
+      language: 1,
+      selected: SHA,
+    })
+    const completeRow = oneClass(complete, 'flb-arch-observed-row')
+    expect(propText(completeRow, 'data-observation-completeness')).toBe('complete')
+    expect(chipTexts(completeRow)).toEqual(['Observed'])
+    expect(textOf(completeRow)).toContain('Completeness Complete')
   })
 
   it('lists exclusion reasons with counts and Chinese labels', () => {
@@ -291,6 +317,7 @@ describe('architecture observations', () => {
         observation({
           status: 'partial',
           state: 'measured',
+          completeness: 'partial',
           exclusions: [
             { reason: 'no-artifact', count: 2 },
             { reason: 'wrong-version', count: 1 },

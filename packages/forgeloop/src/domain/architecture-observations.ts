@@ -48,12 +48,15 @@ export interface ObservationValue {
 
 export type ObservationState = 'missing' | 'no-applicable-samples' | 'measured'
 
+export type ObservationCompleteness = 'missing' | 'partial' | 'complete'
+
 export interface ArchitectureObservationView {
   readonly key: string
   readonly scope: ObservationScope
   readonly population: ObservationText
   readonly status: 'missing' | 'partial' | 'measured'
   readonly state: ObservationState
+  readonly completeness: ObservationCompleteness
   readonly sources: readonly string[]
   readonly cohort: string | null
   readonly commit: string | null
@@ -270,6 +273,11 @@ function observationState(
   return 'measured'
 }
 
+function observationCompleteness(batches: readonly ObservationBatch[]): ObservationCompleteness {
+  if (batches.length === 0) return 'missing'
+  return batches.some(({ completeness }) => completeness === 'partial') ? 'partial' : 'complete'
+}
+
 function exclusionsOfBatches(
   batches: readonly ObservationBatch[],
 ): readonly ObservationExclusion[] {
@@ -317,6 +325,7 @@ export function observationView(
       batches.some(({ completeness }) => completeness === 'partial'),
     ),
     state: observationState(batches, samples.length, ranked),
+    completeness: observationCompleteness(batches),
     cohort: first?.cohort ?? null,
     commit: first?.commit ?? (definition.scope === 'commit' ? requested.commit : null),
     sources: [...new Set(batches.map(({ source }) => source.ref))].slice(0, 8),

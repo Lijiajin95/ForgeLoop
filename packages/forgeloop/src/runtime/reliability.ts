@@ -233,6 +233,44 @@ interface CachedSnapshotHistory {
   readonly points: readonly SnapshotHistoryPoint[]
 }
 
+const evidenceWindowScopes: ReadonlySet<ArchitectureObservationView['scope']> = new Set([
+  'commit',
+  'scenario',
+  'experiment',
+])
+
+/**
+ * Time-window scopes expose the requested window, whose bounds follow the report clock; the report
+ * window key stands for those bounds so a clock tick alone cannot move the revision. Fixed scopes
+ * carry an evidence window only once a batch exists; a missing view falls back to the report clock.
+ */
+function observationRevision(
+  observations: readonly ArchitectureObservationView[],
+  window: ReliabilityWindow,
+): string {
+  return JSON.stringify({
+    window,
+    observations: observations.map((view) => ({
+      key: view.key,
+      scope: view.scope,
+      population: view.population,
+      status: view.status,
+      state: view.state,
+      completeness: view.completeness,
+      sources: view.sources,
+      cohort: view.cohort,
+      commit: view.commit,
+      samples: view.samples,
+      exclusions: view.exclusions,
+      values: view.values,
+      evidenceWindow:
+        evidenceWindowScopes.has(view.scope) && view.state !== 'missing'
+          ? { from: view.from, to: view.to }
+          : null,
+    })),
+  })
+}
+
 function samplePayloadOf(
   core: ReliabilityRuntimeCore,
   measurement: ReliabilityMeasurement,
@@ -320,7 +358,8 @@ export class ReliabilityDashboard {
       ),
     ]
     const hasObservations =
-      architectureHead !== undefined || architectureObservations.some(({ samples }) => samples > 0)
+      architectureHead !== undefined ||
+      architectureObservations.some(({ state }) => state !== 'missing')
     const previousRevision = this.revisionOf(facts, measurement)
     const revision =
       architecture.length === 0 && !hasObservations
@@ -329,21 +368,7 @@ export class ReliabilityDashboard {
             .update(previousRevision)
             .update(architectureHead ?? '')
             .update(JSON.stringify(architecture))
-            .update(
-              JSON.stringify(
-                architectureObservations.map(
-                  ({ key, cohort, commit, status, samples, values, sources }) => [
-                    key,
-                    cohort,
-                    commit,
-                    status,
-                    samples,
-                    values,
-                    sources,
-                  ],
-                ),
-              ),
-            )
+            .update(observationRevision(architectureObservations, window))
             .digest('hex')
             .slice(0, 16)
     const dev = this.devMetricsOf(window, range)
