@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import type { DevMetricFacts } from '../src/domain/dev-metrics.js'
 import {
   computeVerificationEfficiency,
@@ -162,8 +163,12 @@ function reportFact(input: {
   requirementVersion?: number
   verifiedAt?: string
   preparedStartedAt?: string | null
+  workspaceSha256?: string
+  reportSha256?: string
+  project?: string
   json: unknown
 }): VerificationReportFact {
+  const reportJson = typeof input.json === 'string' ? input.json : JSON.stringify(input.json)
   return {
     attemptId: input.attemptId,
     reqId: input.reqId ?? 'r1',
@@ -173,17 +178,23 @@ function reportFact(input: {
     requirementVersion: input.requirementVersion ?? 1,
     verdict: 'block',
     failureKind: 'undetermined',
-    reportJson: typeof input.json === 'string' ? input.json : JSON.stringify(input.json),
+    reportJson,
     verifiedAt: input.verifiedAt ?? '2026-12-01T00:00:00.000Z',
     preparedStartedAt: input.preparedStartedAt ?? null,
+    workspaceSha256: input.workspaceSha256 ?? 'ws1',
+    reportSha256: input.reportSha256 ?? createHash('sha256').update(reportJson).digest('hex'),
+    project: input.project ?? 'forgeloop',
   }
 }
 
 function reportJson(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
+    reqId: 'r1',
+    planVersion: 1,
     candidateSha256: 'sha1',
     requirementVersion: 1,
     attemptNumber: 1,
+    workspaceSha256: 'ws1',
     verificationPlan: {
       scenarios: [
         {
@@ -264,7 +275,108 @@ describe('verification evidence metrics', () => {
       to,
     })
     expect(evidence.identityMismatches).toBe(1)
-    expect(evidence.integrityViolations).toBe(1)
+    expect(evidence.evaluatedRequirements).toBe(0)
+    expect(evidence.integrityViolations).toBe(0)
+  })
+
+  it('excludes every coverage contribution from an identity-mismatched report', () => {
+    const tampered: readonly (readonly [string, Record<string, unknown>])[] = [
+      ['reqId', { reqId: 'other-requirement' }],
+      ['planVersion', { planVersion: 99 }],
+      ['requirementVersion', { requirementVersion: 99 }],
+      ['candidateSha256', { candidateSha256: 'other-sha' }],
+      ['attemptNumber', { attemptNumber: 99 }],
+      ['workspaceSha256', { workspaceSha256: 'other-workspace' }],
+      ['attemptId', { attemptId: 'other-attempt' }],
+      ['project', { project: 'other-project' }],
+    ]
+    for (const [field, patch] of tampered) {
+      const evidence = computeVerificationEvidence({
+        reports: [reportFact({ attemptId: 'a1', json: reportJson(patch) })],
+        from: null,
+        to,
+      })
+      expect(evidence.evaluatedRequirements, field).toBe(0)
+      expect(evidence.validReports, field).toBe(0)
+      expect(evidence.invalidReports, field).toBe(1)
+      expect(evidence.identityMismatches, field).toBe(1)
+      expect(evidence.identityMismatchFields, field).toEqual([{ field, count: 1 }])
+      expect(evidence.requiredScenarios, field).toBe(0)
+      expect(evidence.requiredScenarioRate, field).toBeNull()
+      expect(evidence.acceptanceCoverage, field).toBeNull()
+      expect(evidence.positiveCoverage, field).toBeNull()
+      expect(evidence.negativeCoverage, field).toBeNull()
+    }
+  })
+
+  it('rejects a report whose bytes do not match the stored report sha256', () => {
+    const evidence = computeVerificationEvidence({
+      reports: [reportFact({ attemptId: 'a1', json: reportJson(), reportSha256: 'deadbeef' })],
+      from: null,
+      to,
+    })
+    expect(evidence.reportHashMismatches).toBe(1)
+    expect(evidence.validReports).toBe(0)
+    expect(evidence.evaluatedRequirements).toBe(0)
+    expect(evidence.requiredScenarioRate).toBeNull()
+  })
+
+  it('counts a report missing core identity fields separately from zero coverage', () => {
+    const incomplete = { ...reportJson() }
+    delete incomplete['reqId']
+    const evidence = computeVerificationEvidence({
+      reports: [reportFact({ attemptId: 'a1', json: incomplete })],
+      from: null,
+      to,
+    })
+    expect(evidence.identityIncomplete).toBe(1)
+    expect(evidence.validReports).toBe(0)
+    expect(evidence.evaluatedRequirements).toBe(0)
+    expect(evidence.requiredScenarioRate).toBeNull()
+  })
+
+  it('does not fall back to an earlier valid report when the latest attempt is invalid', () => {
+    const evidence = computeVerificationEvidence({
+      reports: [
+        reportFact({ attemptId: 'a1', json: reportJson(), verifiedAt: '2026-12-01T00:00:00.000Z' }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: reportJson({ candidateSha256: 'other-sha' }),
+          verifiedAt: '2026-12-02T00:00:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(evidence.validReports).toBe(1)
+    expect(evidence.invalidReports).toBe(1)
+    expect(evidence.invalidLatestReports).toBe(1)
+    expect(evidence.evaluatedRequirements).toBe(0)
+    expect(evidence.requiredScenarios).toBe(0)
+    expect(evidence.requiredScenarioRate).toBeNull()
+  })
+
+  it('counts blank reports as missing and keeps legacy reports without anchors distinguishable', () => {
+    const missing = computeVerificationEvidence({
+      reports: [reportFact({ attemptId: 'a1', json: '' })],
+      from: null,
+      to,
+    })
+    expect(missing.missingReports).toBe(1)
+    expect(missing.unreadableReports).toBe(0)
+    expect(missing.invalidReports).toBe(1)
+    expect(missing.evaluatedRequirements).toBe(0)
+
+    const legacy = computeVerificationEvidence({
+      reports: [reportFact({ attemptId: 'a1', json: reportJson(), reportSha256: '' })],
+      from: null,
+      to,
+    })
+    expect(legacy.validReports).toBe(1)
+    expect(legacy.legacyReports).toBe(1)
+    expect(legacy.evaluatedRequirements).toBe(1)
+    expect(legacy.requiredScenarioRate).toBe(50)
   })
 
   it('counts a plan change with and without a change reason', () => {
@@ -333,7 +445,7 @@ describe('verification evidence metrics', () => {
         reportFact({
           attemptId: 'a2',
           attemptNumber: 2,
-          json: reportJson({ acceptanceItems: ['AC-1'] }),
+          json: reportJson({ acceptanceItems: ['AC-1'], attemptNumber: 2 }),
           verifiedAt: '2026-12-02T00:00:00.000Z',
         }),
         reportFact({

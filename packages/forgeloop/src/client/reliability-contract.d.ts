@@ -769,6 +769,14 @@ declare namespace ReliabilityContract {
     readonly unreadableReports: number
     readonly attemptsWithReport: number
     readonly identityMismatches: number
+    readonly identityMismatchFields: readonly VerificationIdentityMismatch[]
+    readonly identityIncomplete: number
+    readonly missingReports: number
+    readonly reportHashMismatches: number
+    readonly legacyReports: number
+    readonly validReports: number
+    readonly invalidReports: number
+    readonly invalidLatestReports: number
     readonly requiredScenarios: number
     readonly requiredScenariosPassed: number
     readonly requiredScenarioRate: number | null
@@ -782,6 +790,11 @@ declare namespace ReliabilityContract {
     readonly integrityViolations: number
     readonly planChangeReasons: number
     readonly planChangesWithoutReason: number
+  }
+
+  interface VerificationIdentityMismatch {
+    readonly field: string
+    readonly count: number
   }
 
   interface DeliveryRunArchive {

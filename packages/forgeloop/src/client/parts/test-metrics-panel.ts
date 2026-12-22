@@ -25,6 +25,13 @@ function evidenceSection(t: Translator, evidence: ReliabilityContract.Verificati
   const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
   const rows: readonly (readonly [string, number | string])[] = [
     ['evaluatedRequirements', evidence.evaluatedRequirements],
+    ['validReports', evidence.validReports],
+    ['invalidReports', evidence.invalidReports],
+    ['invalidLatestReports', evidence.invalidLatestReports],
+    ['identityIncomplete', evidence.identityIncomplete],
+    ['missingReports', evidence.missingReports],
+    ['reportHashMismatches', evidence.reportHashMismatches],
+    ['legacyReports', evidence.legacyReports],
     ['attemptsWithReport', evidence.attemptsWithReport],
     ['unreadableReports', evidence.unreadableReports],
     ['positiveCovered', mathText(evidence.positiveCovered, evidence.requiredScenarios)],
@@ -87,6 +94,13 @@ function evidenceSection(t: Translator, evidence: ReliabilityContract.Verificati
             ),
           ),
         ),
+    evidence.identityMismatchFields.length > 0
+      ? h(
+          'p',
+          { className: 'flb-rel-note' },
+          `${t('reliability.evidence.identityMismatchFields')}: ${evidence.identityMismatchFields.map((item) => `${item.field}×${String(item.count)}`).join(', ')}`,
+        )
+      : null,
     h('div', { className: 'flb-rel-footnote' }, t('reliability.evidence.footnote')),
   )
 }
