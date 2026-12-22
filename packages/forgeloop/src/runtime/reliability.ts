@@ -12,7 +12,11 @@ import {
   parseFaultInjectionArchive,
   type FaultInjectionRecord,
 } from '../domain/fault-injection.js'
-import { summarizeDeliveryArchive, type DeliveryArchive } from '../domain/delivery-archive.js'
+import {
+  summarizeDeliveryArchive,
+  windowDeliveryArchive,
+  type DeliveryArchive,
+} from '../domain/delivery-archive.js'
 import { buildDeliveryMetrics, type DeliveryMetrics } from '../domain/delivery-metrics.js'
 import { asRecord } from '../domain/json.js'
 import {
@@ -424,8 +428,15 @@ export class ReliabilityDashboard {
         from: range.from,
         to: range.to,
       }),
-      faultInjection: computeFaultInjectionMetrics(this.faultInjectionRecords()),
-      deliveryArchive: this.deliveryArchiveOf(),
+      faultInjection: computeFaultInjectionMetrics(
+        this.faultInjectionRecords().filter((record) =>
+          withinWindow(record.at, range.from, range.to),
+        ),
+      ),
+      deliveryArchive: (() => {
+        const archive = this.deliveryArchiveOf()
+        return archive === null ? null : windowDeliveryArchive(archive, range.from, range.to)
+      })(),
     }
     const runtime: ReliabilityRuntimeView = {
       ...core,

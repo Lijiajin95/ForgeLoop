@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { summarizeDeliveryArchive } from '../src/domain/delivery-archive.js'
+import { summarizeDeliveryArchive, windowDeliveryArchive } from '../src/domain/delivery-archive.js'
 
 function run(overrides: Record<string, unknown> = {}) {
   return {
     run: '1',
     main: 'abc12345',
+    startedAt: '2026-12-22T00:00:00.000Z',
+    finishedAt: '2026-12-22T01:00:00.000Z',
     outcome: 'pass',
     exitCode: 0,
     requirements: 2,
@@ -87,5 +89,24 @@ describe('delivery archive summary', () => {
     expect(summary?.totals.failedRuns).toBe(1)
     expect(summary?.totals.attempts).toBe(0)
     expect(summary?.runs[0]?.outcome).toBe('fail')
+  })
+
+  it('keeps only runs whose finish time belongs to the requested window', () => {
+    const archive = summarizeDeliveryArchive({
+      runs: [
+        run({ run: 'old', finishedAt: '2026-11-01T00:00:00.000Z' }),
+        run({ run: 'recent', finishedAt: '2026-12-20T00:00:00.000Z' }),
+      ],
+    })
+    if (archive === null) throw new Error('fixture must summarize')
+    const windowed = windowDeliveryArchive(
+      archive,
+      new Date('2026-12-01T00:00:00.000Z'),
+      new Date('2026-12-31T00:00:00.000Z'),
+    )
+    expect(windowed.runs.map((item) => item.run)).toEqual(['recent'])
+    expect(windowed.totals).toMatchObject({ runs: 1, requirements: 2, attempts: 6 })
+    const all = windowDeliveryArchive(archive, null, new Date('2026-12-31T00:00:00.000Z'))
+    expect(all.totals.runs).toBe(2)
   })
 })

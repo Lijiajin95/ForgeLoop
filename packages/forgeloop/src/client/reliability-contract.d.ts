@@ -994,6 +994,8 @@ declare namespace ReliabilityContract {
   interface DeliveryRunArchive {
     readonly run: string
     readonly main: string
+    readonly startedAt: string
+    readonly finishedAt: string
     readonly outcome: string
     readonly exitCode: number
     readonly requirements: number

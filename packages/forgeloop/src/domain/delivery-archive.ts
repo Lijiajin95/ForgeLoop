@@ -1,6 +1,8 @@
 export interface DeliveryRunArchive {
   readonly run: string
   readonly main: string
+  readonly startedAt: string
+  readonly finishedAt: string
   readonly outcome: string
   readonly exitCode: number
   readonly requirements: number
@@ -66,6 +68,8 @@ function runOf(item: unknown): DeliveryRunArchive | null {
   return {
     run,
     main,
+    startedAt: textOf(item['startedAt']),
+    finishedAt: textOf(item['finishedAt']),
     outcome: textOf(item['outcome']),
     exitCode: countOf(item['exitCode']),
     requirements: countOf(item['requirements']),
@@ -94,6 +98,15 @@ export function summarizeDeliveryArchive(value: unknown): DeliveryArchive | null
     if (run === null) return null
     runs.push(run)
   }
+  return {
+    generatedAt: textOf(value['generatedAt']),
+    source: textOf(value['source']),
+    runs,
+    totals: deliveryTotals(runs),
+  }
+}
+
+export function deliveryTotals(runs: readonly DeliveryRunArchive[]): DeliveryArchiveTotals {
   let passedRuns = 0
   let failedRuns = 0
   let invalidRuns = 0
@@ -129,27 +142,41 @@ export function summarizeDeliveryArchive(value: unknown): DeliveryArchive | null
     totalDurationSeconds += run.durationSeconds
   }
   return {
-    generatedAt: textOf(value['generatedAt']),
-    source: textOf(value['source']),
-    runs,
-    totals: {
-      runs: runs.length,
-      passedRuns,
-      failedRuns,
-      invalidRuns,
-      requirements,
-      committed,
-      blocked,
-      candidates,
-      distinctCandidates,
-      attempts,
-      passedAttempts,
-      blockedAttempts,
-      firstAttemptPass,
-      firstCandidateSuccess,
-      selfUpgradeComplete,
-      selfUpgradePartial,
-      totalDurationSeconds,
-    },
+    runs: runs.length,
+    passedRuns,
+    failedRuns,
+    invalidRuns,
+    requirements,
+    committed,
+    blocked,
+    candidates,
+    distinctCandidates,
+    attempts,
+    passedAttempts,
+    blockedAttempts,
+    firstAttemptPass,
+    firstCandidateSuccess,
+    selfUpgradeComplete,
+    selfUpgradePartial,
+    totalDurationSeconds,
   }
+}
+
+export function windowDeliveryArchive(
+  archive: DeliveryArchive,
+  from: Date | null,
+  to: Date,
+): DeliveryArchive {
+  const runs = archive.runs.filter((run) => {
+    const finished = Date.parse(run.finishedAt)
+    if (Number.isFinite(finished)) {
+      return (from === null || finished >= from.getTime()) && finished <= to.getTime()
+    }
+    const started = Date.parse(run.startedAt)
+    if (Number.isFinite(started)) {
+      return (from === null || started >= from.getTime()) && started <= to.getTime()
+    }
+    return from === null
+  })
+  return { ...archive, runs, totals: deliveryTotals(runs) }
 }
