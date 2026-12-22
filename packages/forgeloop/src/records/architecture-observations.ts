@@ -113,6 +113,22 @@ export class ArchitectureObservationStore {
     for (const batch of batches) this.record(project, batch)
   }
 
+  replaceEvaluatorBatches(
+    project: string,
+    commit: string,
+    batches: readonly ObservationBatch[],
+  ): void {
+    const prefix = 'Git ' + commit + ' / collector '
+    this.db
+      .prepare(
+        `DELETE FROM architecture_observation_batches WHERE project = ? AND commit_sha = ?
+           AND metric_key <> 'policy-exceptions'
+           AND substr(json_extract(payload_json, '$.source.ref'), 1, ?) = ?`,
+      )
+      .run(project, commit, prefix.length, prefix)
+    for (const batch of batches) this.record(project, batch)
+  }
+
   recordBoardRequest(project: string, at: string, latencyMs: number): void {
     this.db
       .prepare(

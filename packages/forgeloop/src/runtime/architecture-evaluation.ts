@@ -69,8 +69,7 @@ export async function evaluateArchitecture(
       { ...point, evidence: { ...point.evidence, 'library-mapping-review': library.review } },
       () => {
         repo.architectureObservations.replaceLibraryBatches(config.project, commit, library.batches)
-        for (const observation of observations)
-          repo.architectureObservations.record(config.project, observation)
+        repo.architectureObservations.replaceEvaluatorBatches(config.project, commit, observations)
       },
     )
     return ok('已评估架构度量', { commit })

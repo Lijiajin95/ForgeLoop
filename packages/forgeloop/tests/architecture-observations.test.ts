@@ -6,6 +6,7 @@ import { Database } from '../src/records/db.js'
 import { ArchitectureMetricsStore } from '../src/records/architecture-metrics.js'
 import { ArchitectureObservationStore } from '../src/records/architecture-observations.js'
 import { architectureObservationCatalog } from '../src/domain/architecture-observation-catalog.js'
+import type { ObservationBatch } from '../src/domain/architecture-observations.js'
 
 const root = mkdtempSync(join(tmpdir(), 'forgeloop-observations-'))
 const db = Database.open(join(root, 'records.sqlite'))
@@ -205,6 +206,38 @@ it('rolls back source observations together with a failed commit evaluation', ()
       .read('evaluation', { from: at, to: until, commit })
       .find(({ key }) => key === 'required-relations')?.samples,
   ).toBe(1)
+})
+
+it('replaces evaluator batches for a commit when the same commit is evaluated again', () => {
+  const batch = (at: string): ObservationBatch => ({
+    metric: 'boundary-leaks',
+    cohort: 'commit-boundaries',
+    commit,
+    from: at,
+    to: at,
+    source: { kind: 'contract', ref: 'Git ' + commit + ' / collector abc' },
+    completeness: 'partial',
+    samples: [
+      {
+        id: 'boundary-1',
+        at,
+        values: { privateUses: 1, classified: 2, approved: 1, disallowed: 0, layerCrossings: 1 },
+      },
+    ],
+  })
+  store.replaceEvaluatorBatches('eval', commit, [batch('2026-12-11T10:00:00.000Z')])
+  store.replaceEvaluatorBatches('eval', commit, [batch('2026-12-11T11:00:00.000Z')])
+  const rows = db.handle
+    .prepare(
+      'SELECT payload_json FROM architecture_observation_batches WHERE project = ? AND commit_sha = ?',
+    )
+    .all('eval', commit)
+  expect(rows).toHaveLength(1)
+  const row = store
+    .read('eval', { from: at, to: until, commit })
+    .find(({ key }) => key === 'boundary-leaks')
+  expect(row?.samples).toBe(1)
+  expect(row?.values[0]).toMatchObject({ value: 0.5, numerator: 1, denominator: 2 })
 })
 
 afterAll(() => {
