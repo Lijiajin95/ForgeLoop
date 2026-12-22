@@ -24,6 +24,16 @@ CREATE TABLE IF NOT EXISTS architecture_measurement_sources (
     payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
     PRIMARY KEY (project, kind, sha256)
 );
+CREATE TABLE IF NOT EXISTS architecture_commit_comparisons (
+    project TEXT NOT NULL,
+    base_commit TEXT NOT NULL,
+    target_commit TEXT NOT NULL,
+    algorithm_version TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project, base_commit, target_commit, algorithm_version)
+);
 CREATE TABLE IF NOT EXISTS architecture_metric_evidence (
     project TEXT NOT NULL,
     commit_sha TEXT NOT NULL,
@@ -209,6 +219,62 @@ export class ArchitectureMetricsStore {
         'INSERT INTO architecture_commit_points (project, position, commit_sha, payload_json) VALUES (?, ?, ?, ?)',
       )
       .run(project, position, point.commit, JSON.stringify(point))
+  }
+
+  recordComparison(input: {
+    readonly project: string
+    readonly baseCommit: string
+    readonly targetCommit: string
+    readonly algorithmVersion: string
+    readonly status: string
+    readonly payload: unknown
+    readonly createdAt: string
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO architecture_commit_comparisons
+          (project, base_commit, target_commit, algorithm_version, status, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project, base_commit, target_commit, algorithm_version) DO UPDATE SET
+           status = excluded.status,
+           payload_json = excluded.payload_json,
+           created_at = excluded.created_at`,
+      )
+      .run(
+        input.project,
+        input.baseCommit,
+        input.targetCommit,
+        input.algorithmVersion,
+        input.status,
+        JSON.stringify(input.payload),
+        input.createdAt,
+      )
+  }
+
+  comparisons(project: string, targetCommit?: string) {
+    const rows =
+      targetCommit === undefined
+        ? this.db
+            .prepare(
+              `SELECT * FROM architecture_commit_comparisons WHERE project = ?
+               ORDER BY target_commit, base_commit, algorithm_version`,
+            )
+            .all(project)
+        : this.db
+            .prepare(
+              `SELECT * FROM architecture_commit_comparisons WHERE project = ? AND target_commit = ?
+               ORDER BY base_commit, algorithm_version`,
+            )
+            .all(project, targetCommit)
+    return rows.map((row) => ({
+      project: String(row['project']),
+      baseCommit: String(row['base_commit']),
+      targetCommit: String(row['target_commit']),
+      algorithmVersion: String(row['algorithm_version']),
+      status: String(row['status']),
+      payload: parsed(String(row['payload_json'])),
+      createdAt: String(row['created_at']),
+    }))
   }
 
   recordEvidence(
