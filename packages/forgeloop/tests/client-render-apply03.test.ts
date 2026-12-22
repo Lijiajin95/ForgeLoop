@@ -737,6 +737,10 @@ function textOf(node: unknown): string {
   return node.children.map((child) => textOf(child)).join(' ')
 }
 
+function expectContainsAll(text: string, needles: readonly string[]): void {
+  for (const needle of needles) expect(text).toContain(needle)
+}
+
 function classNameOf(element: ElementNode): string {
   const value = element.props['className']
   return typeof value === 'string' ? value : ''
@@ -1873,36 +1877,45 @@ describe('metrics test tab', () => {
     expect(textOf(overview)).not.toContain('reliability.tests.title')
 
     const tests = renderPane({ data: makeReport() }, [0, 1, 'tests'])
-    expect(textOf(tests)).toContain('reliability.tests.title')
-    expect(textOf(tests)).toContain('55.6%')
-    expect(textOf(tests)).toContain('reliability.tests.firstAttempt')
-    expect(textOf(tests)).toContain('50%')
-    expect(textOf(tests)).toContain('reliability.tests.firstCandidate')
-    expect(textOf(tests)).toContain('25%')
-    expect(textOf(tests)).toContain('reliability.tests.repairSuccess')
-    expect(textOf(tests)).toContain('66.7%')
-    expect(textOf(tests)).toContain('reliability.tests.kind.undetermined')
-    expect(textOf(tests)).toContain('reliability.evidence.title')
-    expect(textOf(tests)).toContain('reliability.evidence.requiredScenario')
-    expect(textOf(tests)).toContain('reliability.evidence.acceptance')
-    expect(textOf(tests)).toContain('reliability.evidence.negative')
-    expect(textOf(tests)).toContain('reliability.evidence.identity')
-    expect(textOf(tests)).toContain('80%')
-    expect(textOf(tests)).toContain('reliability.efficiency.title')
-    expect(textOf(tests)).toContain('reliability.efficiency.commandReuseRate')
-    expect(textOf(tests)).toContain('reliability.efficiency.wallClockP50')
-    expect(textOf(tests)).toContain('reliability.version.title')
-    expect(textOf(tests)).toContain('reliability.version.runId')
-    expect(textOf(tests)).toContain('43132824985')
-    expect(textOf(tests)).toContain('reliability.version.lockfileSha256')
-    expect(textOf(tests)).toContain('v26.14.0')
-    expect(textOf(tests)).toContain('reliability.fault.title')
-    expect(textOf(tests)).toContain('reliability.fault.scenarioCoverage')
-    expect(textOf(tests)).toContain('reliability.fault.scenario.claim-crash')
-    expect(textOf(tests)).toContain('reliability.fault.level.isolated-real')
-    expect(textOf(tests)).toContain('reliability.stability.title')
-    expect(textOf(tests)).toContain('reliability.stability.flakyRate')
-    expect(textOf(tests)).toContain('reliability.stability.repeatConsistency')
+    expectContainsAll(textOf(tests), [
+      'reliability.tests.title',
+      '55.6%',
+      'reliability.tests.firstAttempt',
+      '50%',
+      'reliability.tests.firstCandidate',
+      '25%',
+      'reliability.tests.repairSuccess',
+      '66.7%',
+      'reliability.tests.kind.undetermined',
+      'reliability.evidence.title',
+      'reliability.evidence.requiredScenario',
+      'reliability.evidence.acceptance',
+      'reliability.evidence.negative',
+      'reliability.evidence.identity',
+      '80%',
+      'reliability.efficiency.title',
+      'reliability.efficiency.commandReuseRate',
+      'reliability.efficiency.wallClockP50',
+      'reliability.version.title',
+      'reliability.version.runId',
+      '43132824985',
+      'reliability.version.lockfileSha256',
+      'v26.14.0',
+      'reliability.fault.title',
+      'reliability.fault.scenarioCoverage',
+      'reliability.fault.scenario.claim-crash',
+      'reliability.fault.level.isolated-real',
+      'reliability.stability.title',
+      'reliability.stability.flakyRate',
+      'reliability.stability.repeatConsistency',
+      'reliability.sections.summary',
+      'reliability.sections.execution',
+      'reliability.sections.coverage',
+      'reliability.sections.mutation',
+      'reliability.sections.delivery',
+      'reliability.sections.scope',
+      'reliability.sections.uncovered.diffCoverage',
+    ])
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 

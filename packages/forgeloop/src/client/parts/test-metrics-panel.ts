@@ -1,6 +1,14 @@
 import { h } from './runtime'
 import { Chip } from './shared'
 import { ReliabilityKpi, reliabilityDuration } from './part-apply-01'
+import {
+  snapshotCoverageSection,
+  snapshotDeliverySection,
+  snapshotExecutionSection,
+  snapshotMutationSection,
+  snapshotScopeSection,
+  snapshotSummarySection,
+} from './test-metrics-snapshot-sections'
 
 type AttemptMetrics = ReliabilityContract.VerificationAttemptMetrics
 
@@ -437,7 +445,11 @@ export function TestMetricsPanel(props: {
         t('reliability.tests.window', { key: view.window.key }),
       ),
     ),
+    snapshotSummarySection({ t, snapshot: props.snapshot }),
     versionSection({ t, snapshot: props.snapshot, measurement: props.measurement }),
+    snapshotExecutionSection({ t, snapshot: props.snapshot }),
+    snapshotCoverageSection({ t, snapshot: props.snapshot }),
+    snapshotMutationSection({ t, snapshot: props.snapshot }),
     stabilitySection(t, props.snapshot.stability),
     value.attempts === 0
       ? h('div', { className: 'flb-rel-empty' }, t('reliability.tests.noSamples'))
@@ -515,6 +527,8 @@ export function TestMetricsPanel(props: {
     evidenceSection(t, view.evidence),
     efficiencySection(t, view.efficiency),
     faultInjectionSection(t, view.faultInjection),
+    snapshotDeliverySection({ t }),
+    snapshotScopeSection({ t, snapshot: props.snapshot }),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.tests.footnote')),
   )
 }
