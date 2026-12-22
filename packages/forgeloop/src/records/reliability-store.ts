@@ -242,7 +242,8 @@ export class ReliabilityStore extends OpsStore {
     const rows = this.db
       .prepare(
         `SELECT a.attempt_id, a.req_id, a.plan_version, a.candidate_sha256, a.attempt_number,
-                a.requirement_version, a.verdict, a.failure_kind, a.report_json, a.verified_at,
+                a.requirement_version, a.workspace_sha256, a.verdict, a.failure_kind,
+                a.report_json, a.report_sha256, a.verified_at, r.project AS project,
                 (SELECT p.started_at FROM verification_attempt_preparations AS p
                   WHERE p.req_id = a.req_id AND p.plan_version = a.plan_version
                     AND p.candidate_sha256 = a.candidate_sha256
@@ -266,6 +267,9 @@ export class ReliabilityStore extends OpsStore {
       reportJson: text(row, 'report_json'),
       verifiedAt: text(row, 'verified_at'),
       preparedStartedAt: text(row, 'prepared_started_at') || null,
+      workspaceSha256: text(row, 'workspace_sha256'),
+      reportSha256: text(row, 'report_sha256'),
+      project: text(row, 'project'),
     }))
   }
 
