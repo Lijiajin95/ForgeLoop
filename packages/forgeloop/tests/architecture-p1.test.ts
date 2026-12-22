@@ -349,3 +349,307 @@ describe('architecture P1 layer order', () => {
     }
   })
 })
+
+describe('architecture P1 view sparse inputs', () => {
+  it('defaults a sparse snapshot payload and a sparse file payload', () => {
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_B,
+      algorithmVersion: 'architecture-p1-v1',
+      generatedAt: NOW,
+      payload: {},
+    })
+    const file = sampleFile('packages/forgeloop/src/a.ts', 'export const a = 1\n')
+    store.replaceFileComplexity('p', COMMIT_B, [file])
+    db.handle
+      .prepare(
+        'UPDATE architecture_file_complexity SET payload_json = ? WHERE project = ? AND commit_sha = ?',
+      )
+      .run(JSON.stringify({ path: 'packages/forgeloop/src/sparse.ts' }), 'p', COMMIT_B)
+    const view = architectureP1View(repo, 'p')
+    expect(view?.series[0]).toMatchObject({
+      committedAt: '',
+      moduleCount: null,
+      fileCount: 0,
+      decouplingScore: null,
+      riskActive: null,
+    })
+    expect(view?.files[0]).toMatchObject({
+      path: 'packages/forgeloop/src/sparse.ts',
+      layer: null,
+      sloc: 0,
+      cyclomaticMedian: null,
+      fanIn: null,
+    })
+  })
+
+  it('defaults a sparse window payload and trims oversized lists', () => {
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_B,
+      algorithmVersion: 'architecture-p1-v1',
+      generatedAt: NOW,
+      payload: {},
+    })
+    store.replaceEvolution(
+      'p',
+      COMMIT_B,
+      'sparse-window',
+      evaluateEvolutionWindow(evolutionInput()),
+    )
+    db.handle
+      .prepare(
+        'UPDATE architecture_evolution_windows SET payload_json = ? WHERE project = ? AND commit_sha = ? AND window_key = ?',
+      )
+      .run(
+        JSON.stringify({
+          missingReasons: [{ code: '' }, { code: 'layer-map-missing' }],
+          files: Array.from({ length: 22 }, (_, index) => ({ path: 'f' + String(index) + '.ts' })),
+          coChanges: Array.from({ length: 12 }, (_, index) => ({ left: 'a' + String(index) })),
+        }),
+        'p',
+        COMMIT_B,
+        'sparse-window',
+      )
+    const view = architectureP1View(repo, 'p')
+    const sparseWindow = view?.windows.find((window) => window.status === 'missing')
+    expect(sparseWindow?.topFiles).toHaveLength(20)
+    expect(sparseWindow?.coChanges).toHaveLength(10)
+    expect(sparseWindow?.missingReasons).toEqual(['layer-map-missing'])
+  })
+
+  it('defaults sparse propagation and semantic payloads', () => {
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_B,
+      algorithmVersion: 'architecture-p1-v1',
+      generatedAt: NOW,
+      payload: {},
+    })
+    store.replaceWeightedPropagation(
+      'p',
+      COMMIT_B,
+      'last-90-commits',
+      evaluateWeightedPropagationCost({
+        ...evolutionInput(),
+        graphSnapshots: [
+          {
+            commit: COMMIT_B,
+            nodes: [{ path: 'packages/forgeloop/src/a.ts', layer: 'domain', dependsOn: [] }],
+          },
+        ],
+      }),
+    )
+    db.handle
+      .prepare(
+        'UPDATE architecture_weighted_propagation SET payload_json = ? WHERE project = ? AND commit_sha = ? AND window_key = ?',
+      )
+      .run(
+        JSON.stringify({
+          missingReasons: [{ code: '' }, { code: 'graph-incomplete' }],
+          topExposure: Array.from({ length: 22 }, (_, index) => ({ path: 'e' + String(index) })),
+          topHighFrequencyHighImpact: [],
+        }),
+        'p',
+        COMMIT_B,
+        'last-90-commits',
+      )
+    store.replaceSemanticMapping(
+      'p',
+      COMMIT_B,
+      'semantic-mapping-v1',
+      analyzeSemanticMapping({ productionFiles: [] }),
+    )
+    db.handle
+      .prepare(
+        'UPDATE architecture_semantic_mappings SET payload_json = ? WHERE project = ? AND commit_sha = ?',
+      )
+      .run(
+        JSON.stringify({
+          diagnostics: Array.from({ length: 25 }, (_, index) => 'd' + String(index)),
+        }),
+        'p',
+        COMMIT_B,
+      )
+    const view = architectureP1View(repo, 'p')
+    expect(view?.propagation).toMatchObject({ status: 'missing', totalExposure: null })
+    expect(view?.propagation?.topExposure).toHaveLength(20)
+    expect(view?.propagation?.missingReasons).toEqual(['graph-incomplete'])
+    expect(view?.semantic?.gaps.unmappedProductionFiles).toBe(0)
+    expect(view?.semantic?.diagnostics).toHaveLength(20)
+  })
+
+  it('sorts handcrafted risk rows and defaults missing fields', () => {
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_B,
+      algorithmVersion: 'architecture-p1-v1',
+      generatedAt: NOW,
+      payload: {},
+    })
+    const insertRisk = db.handle.prepare(
+      `INSERT INTO architecture_risk_instances
+        (project, commit_sha, finding_id, kind, detection_object, status, classification,
+         confidence_min, confidence_max, sustained_commit_count, first_seen, last_seen,
+         observed_at, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    insertRisk.run('p', COMMIT_B, 'sparse', '', '', '', '', null, null, 0, null, null, NOW, '{}')
+    for (const [id, kind, object] of [
+      ['full-1', 'god-function', 'b.ts#f'],
+      ['full-2', 'god-function', 'a.ts#f'],
+      ['full-3', 'god-module', 'c.ts'],
+    ] as const)
+      insertRisk.run(
+        'p',
+        COMMIT_B,
+        id,
+        kind,
+        object,
+        'new',
+        'candidate-risk',
+        0.5,
+        0.75,
+        2,
+        NOW,
+        NOW,
+        NOW,
+        JSON.stringify({
+          id,
+          kind,
+          detectionObject: object,
+          status: 'new',
+          classification: 'candidate-risk',
+          confidence: { min: 0.5, max: 0.75 },
+          condition: 'x',
+          evidence: { a: 1 },
+          falsePositiveReasons: ['p', 'q'],
+          files: ['b.ts', 3],
+          functions: [],
+          commits: ['abc'],
+          firstSeen: NOW,
+          lastSeen: NOW,
+          sustainedCommitCount: 2,
+        }),
+      )
+    const view = architectureP1View(repo, 'p')
+    expect(view?.riskTotal).toBe(4)
+    expect(view?.risks[0]).toMatchObject({ id: 'full-2', detectionObject: 'a.ts#f' })
+    expect(view?.risks[1]?.detectionObject).toBe('b.ts#f')
+    expect(view?.risks[2]?.kind).toBe('god-module')
+    expect(view?.risks[3]).toMatchObject({ id: '', confidence: { min: 0, max: 0 } })
+  })
+
+  it('returns null when the project has no snapshot', () => {
+    expect(architectureP1View(repo, 'empty-project')).toBeNull()
+  })
+})
+
+describe('architecture P1 store edge cases', () => {
+  it('reads one snapshot, rolls back failed function/evolution replacements, stores findings and null hotspot flags', () => {
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_B,
+      algorithmVersion: 'architecture-p1-v1',
+      generatedAt: NOW,
+      payload: { commit: COMMIT_B, committedAt: NOW },
+    })
+    expect(store.snapshot('p', COMMIT_B)?.commitSha).toBe(COMMIT_B)
+    expect(store.snapshot('p', COMMIT_A)).toBeNull()
+
+    const file = sampleFile(
+      'packages/forgeloop/src/a.ts',
+      'export function f(a: number): number { if (a > 1) { return a } return 0 }\n',
+    )
+    store.replaceFileComplexity('p', COMMIT_B, [file])
+    const entries = file.functions.map((value, ordinal) => ({ path: file.path, ordinal, value }))
+    store.replaceFunctionComplexity('p', COMMIT_B, entries)
+    db.handle.exec(
+      "CREATE TRIGGER fail_functions BEFORE INSERT ON architecture_function_complexity BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    )
+    expect(() => store.replaceFunctionComplexity('p', COMMIT_B, entries)).toThrow('boom')
+    expect(store.functions('p', COMMIT_B)).toHaveLength(1)
+    db.handle.exec('DROP TRIGGER fail_functions')
+
+    store.replaceEvolution(
+      'p',
+      COMMIT_B,
+      'last-2-commits',
+      evaluateEvolutionWindow(evolutionInput()),
+    )
+    db.handle.exec(
+      "CREATE TRIGGER fail_hotspots BEFORE INSERT ON architecture_evolution_hotspots BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    )
+    expect(() =>
+      store.replaceEvolution(
+        'p',
+        COMMIT_B,
+        'last-2-commits',
+        evaluateEvolutionWindow(evolutionInput()),
+      ),
+    ).toThrow('boom')
+    expect(store.evolutionWindows('p', COMMIT_B)).toHaveLength(1)
+    db.handle.exec('DROP TRIGGER fail_hotspots')
+
+    const detection = detectArchitectureRisks({
+      observedAt: NOW,
+      commit: COMMIT_B,
+      files: [
+        {
+          path: 'packages/forgeloop/src/big.ts',
+          sloc: 120,
+          functionCount: 1,
+          cyclomaticTotal: 20,
+          fanIn: 0,
+          fanOut: 0,
+          changeCount: 1,
+          churn: 10,
+          functions: [
+            {
+              name: 'big',
+              line: 1,
+              sloc: 100,
+              cyclomaticComplexity: 20,
+              cognitiveComplexity: 30,
+              maxNestingDepth: 5,
+              parameterCount: 1,
+            },
+          ],
+        },
+      ],
+      graph: {
+        nodes: [{ path: 'packages/forgeloop/src/big.ts', layer: 'domain', dependsOn: [] }],
+        complete: true,
+      },
+      history: {
+        commits: [
+          {
+            sha: COMMIT_A,
+            at: '2026-12-21T09:00:00.000Z',
+            files: ['packages/forgeloop/src/big.ts'],
+          },
+        ],
+      },
+    })
+    expect(detection.findings.length).toBeGreaterThan(0)
+    store.replaceRisks('p', COMMIT_B, detection)
+    expect(store.risks('p', COMMIT_B).length).toBe(detection.findings.length)
+
+    const baseReport = evaluateEvolutionWindow(evolutionInput())
+    const flagged = {
+      ...baseReport,
+      files: baseReport.files.map((entry, index) =>
+        index === 0 ? { ...entry, highComplexity: true, highPropagation: true } : entry,
+      ),
+    }
+    store.replaceEvolution('p', COMMIT_B, 'flag-hotspots', flagged)
+    expect(store.evolutionHotspots('p', COMMIT_B, 'flag-hotspots').length).toBeGreaterThan(0)
+
+    db.handle.exec(
+      "CREATE TRIGGER fail_risks BEFORE INSERT ON architecture_risk_instances BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    )
+    expect(() => store.replaceRisks('p', COMMIT_B, detection)).toThrow('boom')
+    expect(store.risks('p', COMMIT_B).length).toBe(detection.findings.length)
+    db.handle.exec('DROP TRIGGER fail_risks')
+  })
+})
