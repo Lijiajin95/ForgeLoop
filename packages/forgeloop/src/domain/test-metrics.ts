@@ -143,19 +143,6 @@ function inWindow(at: string, from: Date | null, to: Date): boolean {
   return value <= to.getTime()
 }
 
-function firstOf<T>(items: readonly T[], key: (item: T) => number): T | null {
-  let best: T | null = null
-  let bestKey = Number.POSITIVE_INFINITY
-  for (const item of items) {
-    const value = key(item)
-    if (value < bestKey) {
-      best = item
-      bestKey = value
-    }
-  }
-  return best
-}
-
 type Attempt = DevMetricFacts['attempts'][number]
 
 function groupAttempts(attempts: readonly Attempt[]): Map<string, Attempt[]> {
@@ -168,16 +155,55 @@ function groupAttempts(attempts: readonly Attempt[]): Map<string, Attempt[]> {
   return byRequirement
 }
 
-function firstAttemptPasses(byRequirement: ReadonlyMap<string, Attempt[]>): number {
+function attemptGroupKey(attempt: Attempt): string {
+  return `${attempt.reqId}\u0000${String(attempt.requirementVersion)}`
+}
+
+function attemptTimeSort(left: Attempt, right: Attempt): number {
+  const leftTime = Date.parse(left.at)
+  const rightTime = Date.parse(right.at)
+  const leftMs = Number.isFinite(leftTime) ? leftTime : 0
+  const rightMs = Number.isFinite(rightTime) ? rightTime : 0
+  return (
+    leftMs - rightMs ||
+    left.attemptNumber - right.attemptNumber ||
+    left.candidateSha256.localeCompare(right.candidateSha256)
+  )
+}
+
+function firstAttemptPasses(
+  allAttempts: readonly Attempt[],
+  cohort: ReadonlySet<string>,
+  to: Date,
+): number {
+  const ordered = allAttempts
+    .filter((attempt) => cohort.has(attemptGroupKey(attempt)) && inWindow(attempt.at, null, to))
+    .sort(attemptTimeSort)
+  const seen = new Set<string>()
   let firstPass = 0
-  for (const list of byRequirement.values()) {
-    const first = firstOf(list, (item) => {
-      const time = Date.parse(item.at)
-      return (Number.isFinite(time) ? time : 0) * 1000 + item.attemptNumber
-    })
-    if (first?.verdict === 'pass') firstPass += 1
+  for (const attempt of ordered) {
+    const key = attemptGroupKey(attempt)
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (attempt.verdict === 'pass') firstPass += 1
   }
   return firstPass
+}
+
+function candidateGroupKey(candidate: DevCandidateFact): string {
+  return `${candidate.reqId}\u0000${String(candidate.requirementVersion)}`
+}
+
+function candidateTimeSort(left: DevCandidateFact, right: DevCandidateFact): number {
+  const leftTime = Date.parse(left.at)
+  const rightTime = Date.parse(right.at)
+  const leftMs = Number.isFinite(leftTime) ? leftTime : 0
+  const rightMs = Number.isFinite(rightTime) ? rightTime : 0
+  return (
+    left.candidateVersion - right.candidateVersion ||
+    leftMs - rightMs ||
+    left.candidateSha256.localeCompare(right.candidateSha256)
+  )
 }
 
 function firstCandidateSuccesses(input: {
@@ -185,28 +211,32 @@ function firstCandidateSuccesses(input: {
   readonly from: Date | null
   readonly to: Date
 }): { readonly pass: number; readonly total: number } {
-  const candidatesByRequirement = new Map<string, DevCandidateFact[]>()
-  const candidates = input.facts.candidates.filter((candidate) =>
-    inWindow(candidate.at, input.from, input.to),
-  )
-  for (const candidate of candidates) {
-    const list = candidatesByRequirement.get(candidate.reqId) ?? []
-    list.push(candidate)
-    candidatesByRequirement.set(candidate.reqId, list)
+  const cohort = new Set<string>()
+  for (const candidate of input.facts.candidates) {
+    if (inWindow(candidate.at, input.from, input.to)) cohort.add(candidateGroupKey(candidate))
+  }
+  const firstByGroup = new Map<string, DevCandidateFact>()
+  const ordered = input.facts.candidates
+    .filter(
+      (candidate) =>
+        cohort.has(candidateGroupKey(candidate)) && inWindow(candidate.at, null, input.to),
+    )
+    .sort(candidateTimeSort)
+  for (const candidate of ordered) {
+    const key = candidateGroupKey(candidate)
+    if (!firstByGroup.has(key)) firstByGroup.set(key, candidate)
   }
   let firstCandidatePass = 0
-  for (const [reqId, list] of candidatesByRequirement) {
-    const first = firstOf(list, (item) => item.candidateVersion)
-    if (first === null) continue
+  for (const first of firstByGroup.values()) {
     const committed = input.facts.commits.some(
       (commit) =>
-        commit.reqId === reqId &&
+        commit.reqId === first.reqId &&
         commit.candidateSha256 === first.candidateSha256 &&
         inWindow(commit.at, null, input.to),
     )
     if (committed) firstCandidatePass += 1
   }
-  return { pass: firstCandidatePass, total: candidatesByRequirement.size }
+  return { pass: firstCandidatePass, total: cohort.size }
 }
 
 function repairSuccesses(
@@ -246,6 +276,7 @@ export function computeVerificationMetrics(input: {
     inWindow(attempt.at, input.from, input.to),
   )
   const byRequirement = groupAttempts(attempts)
+  const attemptCohort = new Set(attempts.map(attemptGroupKey))
   const candidateKeys = new Set(
     attempts.map((item) => `${item.reqId}\u0000${item.candidateSha256}`),
   )
@@ -264,7 +295,10 @@ export function computeVerificationMetrics(input: {
         : Math.round((attempts.length / byRequirement.size) * 10) / 10,
     distinctCandidates: candidateKeys.size,
     repeatedAttempts: attempts.length - candidateKeys.size,
-    firstAttempt: rateOf(firstAttemptPasses(byRequirement), byRequirement.size),
+    firstAttempt: rateOf(
+      firstAttemptPasses(input.facts.attempts, attemptCohort, input.to),
+      attemptCohort.size,
+    ),
     firstCandidateSuccess: rateOf(firstCandidate.pass, firstCandidate.total),
     repairSuccess: rateOf(repair.pass, repair.total),
     failureKinds: failureKindsOf(attempts),

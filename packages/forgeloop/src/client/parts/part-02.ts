@@ -920,7 +920,7 @@ export const workbenchZh = {
   'reliability.tests.repairSuccess': '验证失败后修复成功率',
   'reliability.tests.failureKinds': '阻断原因分布',
   'reliability.tests.footnote':
-    '按 requirement_verification_attempts 计：同一候选的重复验证不增加候选；首候选交付按需求去重，未提交计未成功。',
+    '按 requirement_verification_attempts 计：窗口只决定哪些需求版本（reqId+requirementVersion）纳入队列，首次验证与首候选仍取该组完整生命周期的最早事件，窗口内的二次成功不会被当成首次成功。同一候选 SHA 的重复验证不增加候选；首候选交付按需求版本去重，未提交计未成功。',
   'reliability.tests.kind.undetermined': '无法判定',
   'reliability.tests.kind.test_error': '测试错误',
   'reliability.tests.kind.implementation_defect': '实现缺陷',

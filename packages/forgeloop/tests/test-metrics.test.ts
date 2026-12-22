@@ -106,7 +106,7 @@ describe('verification attempt metrics', () => {
       requirements: 1,
       distinctCandidates: 1,
       repeatedAttempts: 0,
-      firstAttempt: { pass: 1, total: 1, rate: 100 },
+      firstAttempt: { pass: 0, total: 1, rate: 0 },
       firstCandidateSuccess: { pass: 0, total: 0, rate: null },
       repairSuccess: { pass: 0, total: 0, rate: null },
     })
@@ -152,6 +152,104 @@ describe('verification attempt metrics', () => {
     )
     const metrics = computeVerificationMetrics({ facts: { ...data, attempts }, from: null, to })
     expect(metrics.failureKinds).toEqual([{ kind: 'unspecified', count: 1 }])
+  })
+
+  it('does not treat a later-window retry as the first attempt or first candidate', () => {
+    const data: DevMetricFacts = {
+      ...facts(),
+      candidates: [
+        ...facts().candidates,
+        {
+          reqId: 'r1',
+          planVersion: 1,
+          candidateVersion: 2,
+          candidateSha256: 'sha3',
+          requirementVersion: 1,
+          at: '2026-12-02T00:00:00.000Z',
+        },
+      ],
+      commits: [
+        {
+          reqId: 'r1',
+          planVersion: 1,
+          candidateSha256: 'sha3',
+          at: '2026-12-02T00:00:00.000Z',
+        },
+      ],
+    }
+    const metrics = computeVerificationMetrics({
+      facts: data,
+      from: new Date('2026-12-02T00:00:00.000Z'),
+      to,
+    })
+    expect(metrics.attempts).toBe(1)
+    expect(metrics.firstAttempt).toEqual({ pass: 0, total: 1, rate: 0 })
+    expect(metrics.firstCandidateSuccess).toEqual({ pass: 0, total: 1, rate: 0 })
+  })
+
+  it('starts a new first-attempt cohort when the requirement version changes', () => {
+    const data: DevMetricFacts = {
+      ...facts(),
+      attempts: [
+        ...facts().attempts,
+        {
+          reqId: 'r1',
+          requirementVersion: 2,
+          candidateSha256: 'sha1',
+          attemptNumber: 1,
+          verdict: 'pass',
+          failureKind: '',
+          at: '2026-12-03T00:00:00.000Z',
+        },
+      ],
+    }
+    const metrics = computeVerificationMetrics({
+      facts: data,
+      from: new Date('2026-12-03T00:00:00.000Z'),
+      to,
+    })
+    expect(metrics.attempts).toBe(1)
+    expect(metrics.firstAttempt).toEqual({ pass: 1, total: 1, rate: 100 })
+  })
+
+  it('breaks identical-timestamp ties by attempt number and candidate sha deterministically', () => {
+    const at = '2026-12-01T10:00:00.000Z'
+    const ordered = {
+      attempts: [
+        {
+          reqId: 'r1',
+          requirementVersion: 1,
+          candidateSha256: 'sha1',
+          attemptNumber: 1,
+          verdict: 'block' as const,
+          failureKind: 'undetermined',
+          at,
+        },
+        {
+          reqId: 'r1',
+          requirementVersion: 1,
+          candidateSha256: 'sha1',
+          attemptNumber: 2,
+          verdict: 'pass' as const,
+          failureKind: '',
+          at,
+        },
+      ],
+      candidates: [],
+      commits: [],
+      admissions: [],
+      bindings: [],
+      interventions: [],
+      requirements: [],
+    }
+    const forward = computeVerificationMetrics({ facts: ordered, from: null, to })
+    const reversed = computeVerificationMetrics({
+      facts: { ...ordered, attempts: [...ordered.attempts].reverse() },
+      from: null,
+      to,
+    })
+    expect(forward.firstAttempt).toEqual({ pass: 0, total: 1, rate: 0 })
+    expect(reversed.firstAttempt).toEqual(forward.firstAttempt)
   })
 })
 

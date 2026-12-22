@@ -977,7 +977,7 @@ export const workbenchEn = {
   'reliability.tests.repairSuccess': 'Repair success after a block',
   'reliability.tests.failureKinds': 'Block reasons',
   'reliability.tests.footnote':
-    'Counted from requirement_verification_attempts: retrying one candidate does not add a candidate; first-candidate delivery is deduplicated per requirement and uncommitted work counts as not delivered.',
+    'Counted from requirement_verification_attempts: the window only selects which requirement versions (reqId+requirementVersion) enter the cohort; first-attempt and first-candidate outcomes come from the earliest event over the full lifecycle, so a later-window retry success is not counted as a first success. Retrying one candidate SHA does not add a candidate; first-candidate delivery is deduplicated per requirement version and uncommitted work counts as not delivered.',
   'reliability.tests.kind.undetermined': 'Undetermined',
   'reliability.tests.kind.test_error': 'Test error',
   'reliability.tests.kind.implementation_defect': 'Implementation defect',
