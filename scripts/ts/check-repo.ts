@@ -23,13 +23,18 @@ const node = (script: string): Launch => launch(process.execPath, [script])
 
 const withCoverage = process.argv.includes('--coverage')
 const fast = process.argv.includes('--fast')
+const staticOnly = process.argv.includes('--static')
 
 if (withCoverage && fast) {
   process.stderr.write('[check-repo] --fast 与 --coverage 不能同时使用\n')
   process.exit(2)
 }
+if (staticOnly && (withCoverage || fast)) {
+  process.stderr.write('[check-repo] --static 不能与 --fast 或 --coverage 同时使用\n')
+  process.exit(2)
+}
 
-const steps: readonly Step[] = [
+const staticSteps: readonly Step[] = [
   {
     name: 'build-server',
     command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'build:server']),
@@ -48,16 +53,19 @@ const steps: readonly Step[] = [
   { name: 'budget', command: node('scripts/ts/token-budget.ts') },
   { name: 'assertions', command: node('scripts/ts/assertion-budget.ts') },
   { name: 'reliability-registry', command: node('scripts/ts/reliability-registry.ts') },
-  {
-    name: withCoverage ? 'coverage' : fast ? 'test:fast' : 'test',
-    command: pnpmLaunch([
-      '--filter',
-      'forgeloop-dsh',
-      'run',
-      withCoverage ? 'coverage' : fast ? 'test:fast' : 'test',
-    ]),
-  },
 ]
+
+const testStep: Step = {
+  name: withCoverage ? 'coverage' : fast ? 'test:fast' : 'test',
+  command: pnpmLaunch([
+    '--filter',
+    'forgeloop-dsh',
+    'run',
+    withCoverage ? 'coverage' : fast ? 'test:fast' : 'test',
+  ]),
+}
+
+const steps: readonly Step[] = staticOnly ? staticSteps : [...staticSteps, testStep]
 
 let failed = false
 for (const step of steps) {
@@ -74,5 +82,5 @@ for (const step of steps) {
 }
 if (failed) process.exit(1)
 process.stdout.write(
-  `[check-repo] 全部通过${withCoverage ? '（含逐文件覆盖率门槛）' : fast ? '（快速用例）' : ''}\n`,
+  `[check-repo] 全部通过${withCoverage ? '（含逐文件覆盖率门槛）' : fast ? '（快速用例）' : staticOnly ? '（静态检查）' : ''}\n`,
 )
