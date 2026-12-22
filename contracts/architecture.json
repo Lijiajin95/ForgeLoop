@@ -73,7 +73,17 @@
       "architecture_request_samples",
       "requirement_task_candidate_links",
       "requirement_candidate_lineage",
-      "requirement_task_change_evidence"
+      "requirement_task_change_evidence",
+      "architecture_commit_comparisons",
+      "architecture_p1_snapshots",
+      "architecture_file_complexity",
+      "architecture_function_complexity",
+      "architecture_evolution_windows",
+      "architecture_evolution_hotspots",
+      "architecture_weighted_propagation",
+      "architecture_risk_instances",
+      "architecture_semantic_mappings",
+      "architecture_p1_runs"
     ]
   },
   "model_surface": {

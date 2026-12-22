@@ -1,3 +1,4 @@
+import { architectureP1View, type ArchitectureP1View } from './architecture-p1-view.js'
 import type { ArchitectureObservationView } from '../domain/architecture-observations.js'
 import { architectureCommitSha } from '../records/architecture-metrics.js'
 import { createHash } from 'node:crypto'
@@ -159,6 +160,7 @@ export interface FailureStageCount {
 export interface ReliabilityHistoryView {
   readonly architectureHead?: string
   readonly architectureObservations?: readonly ArchitectureObservationView[]
+  readonly architectureP1?: ArchitectureP1View
   readonly architecture?: readonly ArchitectureCommitPoint[]
   readonly samples: readonly ReliabilitySample[]
   readonly snapshots: readonly SnapshotHistoryPoint[]
@@ -360,17 +362,16 @@ export class ReliabilityDashboard {
     const hasObservations =
       architectureHead !== undefined ||
       architectureObservations.some(({ state }) => state !== 'missing')
+    const architectureP1 = architectureP1View(this.repository, this.project)
     const previousRevision = this.revisionOf(facts, measurement)
-    const revision =
-      architecture.length === 0 && !hasObservations
-        ? previousRevision
-        : createHash('sha256')
-            .update(previousRevision)
-            .update(architectureHead ?? '')
-            .update(JSON.stringify(architecture))
-            .update(observationRevision(architectureObservations, window))
-            .digest('hex')
-            .slice(0, 16)
+    const revision = this.architectureRevision({
+      previousRevision,
+      architectureHead,
+      architecture,
+      architectureObservations,
+      architectureP1,
+      window,
+    })
     const dev = this.devMetricsOf(window, range)
     const failureStages = this.failureStagesOf(facts.rounds, range)
     const dispatch = this.dispatchOf(range)
@@ -414,6 +415,7 @@ export class ReliabilityDashboard {
       runtime,
       history: {
         ...(hasObservations ? { architectureObservations } : {}),
+        ...(architectureP1 === null ? {} : { architectureP1 }),
         ...(architectureHead === undefined ? {} : { architectureHead }),
         ...(architecture.length === 0 ? {} : { architecture }),
         samples,
@@ -428,6 +430,29 @@ export class ReliabilityDashboard {
       scenarioCoverage,
       warnings,
     }
+  }
+
+  private architectureRevision(input: {
+    readonly previousRevision: string
+    readonly architectureHead: string | undefined
+    readonly architecture: readonly ArchitectureCommitPoint[]
+    readonly architectureObservations: readonly ArchitectureObservationView[]
+    readonly architectureP1: ArchitectureP1View | null
+    readonly window: ReliabilityWindow
+  }): string {
+    const observed =
+      input.architectureHead !== undefined ||
+      input.architectureObservations.some(({ state }) => state !== 'missing')
+    if (input.architecture.length === 0 && !observed && input.architectureP1 === null)
+      return input.previousRevision
+    return createHash('sha256')
+      .update(input.previousRevision)
+      .update(input.architectureHead ?? '')
+      .update(JSON.stringify(input.architecture))
+      .update(observationRevision(input.architectureObservations, input.window))
+      .update(JSON.stringify(input.architectureP1))
+      .digest('hex')
+      .slice(0, 16)
   }
 
   private devMetricsOf(

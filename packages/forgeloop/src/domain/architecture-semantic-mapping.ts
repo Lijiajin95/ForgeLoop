@@ -1,6 +1,9 @@
-import { asRecord } from './json.js'
-
 export const SEMANTIC_MAPPING_ALGORITHM_VERSION = 'semantic-mapping-v1'
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  return Object.fromEntries(Object.entries(value))
+}
 
 export type LibraryStatus = 'confirmed' | 'draft' | 'superseded'
 

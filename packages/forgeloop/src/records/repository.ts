@@ -1,6 +1,7 @@
 import { asRecord } from '../domain/json.js'
 import { randomUUID } from 'node:crypto'
 import { ArchitectureObservationStore, isoNow } from './db.js'
+import { ArchitectureP1Store } from './architecture-p1.js'
 import { setRequirementStatus } from './stage-transition.js'
 import { RuleViolationError } from '../domain/errors.js'
 import { chargeWindow } from '../domain/work-time.js'
@@ -106,6 +107,7 @@ export class Repository extends DevSessionStore {
   readonly installableDeliveryStore = new InstallableDeliveryStore(this.db)
   readonly architectureObservations = new ArchitectureObservationStore(this.db.handle)
   readonly architectureMetrics = new ArchitectureMetricsStore(this.db.handle)
+  readonly architectureP1 = new ArchitectureP1Store(this.db.handle)
   readonly taskEvidence = new TaskEvidenceStore(this.db.handle)
   readonly metricsStore = new MetricsStore(this.db)
   readonly analysisStore = new AnalysisStore(this.db)

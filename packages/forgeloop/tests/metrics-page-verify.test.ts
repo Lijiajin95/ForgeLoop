@@ -326,4 +326,27 @@ describe('metrics page verification inputs', () => {
     expect(states.has(view.dev.startup.state)).toBe(true)
     expect(view.dev.previous === null || states.has(view.dev.previous.startup.state)).toBe(true)
   })
+
+  it('exposes the architecture P1 view and moves the revision when P1 snapshots appear', async () => {
+    const view = dashboard()
+    const before = await view.report('all')
+    expect(before.history.architectureP1).toBeUndefined()
+    repository.architectureP1.replaceSnapshot({
+      project: PROJECT,
+      commit: 'c'.repeat(40),
+      algorithmVersion: 'architecture-p1-v1',
+      generatedAt: NOW.toISOString(),
+      payload: {
+        commit: 'c'.repeat(40),
+        committedAt: NOW.toISOString(),
+        fileCount: 1,
+        sloc: 10,
+        cyclomaticSum: 2,
+      },
+    })
+    const after = await view.report('all')
+    expect(after.history.architectureP1?.head).toBe('c'.repeat(40))
+    expect(after.history.architectureP1?.series).toHaveLength(1)
+    expect(after.revision).not.toBe(before.revision)
+  })
 })
