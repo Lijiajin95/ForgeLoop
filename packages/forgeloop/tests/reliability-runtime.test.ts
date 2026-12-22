@@ -531,4 +531,45 @@ describe('reliability dashboard', () => {
     expect(combined.testMetrics.faultInjection.records).toBe(2)
     expect(combined.testMetrics.faultInjection.coveredScenarios).toBe(2)
   })
+
+  it('changes the revision for fault records, report content and archive edits with unchanged counts', async () => {
+    const instance = dashboard({ snapshot: snapshot() })
+    const base = await instance.report('30d')
+
+    repository.db
+      .prepare(
+        `INSERT INTO fault_injection_runs (run_id, project, scenario_id, level, at)
+         VALUES ('rev-f1', ?, 'claim-crash', 'simulated', '2026-11-02T00:00:00.000Z')`,
+      )
+      .run(PROJECT)
+    const afterFault = await instance.report('30d')
+    expect(afterFault.revision).not.toBe(base.revision)
+
+    repository.db
+      .prepare('UPDATE fault_injection_runs SET detected = 1 WHERE run_id = ?')
+      .run('rev-f1')
+    const afterFaultUpdate = await instance.report('30d')
+    expect(afterFaultUpdate.revision).not.toBe(afterFault.revision)
+
+    verification('req-rev', 'pass', '2026-11-02T00:00:00.000Z')
+    const afterVerification = await instance.report('30d')
+    expect(afterVerification.revision).not.toBe(afterFaultUpdate.revision)
+
+    repository.db
+      .prepare('UPDATE requirement_verification_attempts SET report_json = ? WHERE req_id = ?')
+      .run('{"changed":true}', 'req-rev')
+    const afterReportChange = await instance.report('30d')
+    expect(afterReportChange.revision).not.toBe(afterVerification.revision)
+
+    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    mkdirSync(folder, { recursive: true })
+    const ledger = join(folder, 'real-delivery-ledger.json')
+    writeFileSync(ledger, JSON.stringify({ runs: [] }))
+    const afterLedger = await instance.report('30d')
+    expect(afterLedger.revision).not.toBe(afterReportChange.revision)
+
+    writeFileSync(ledger, JSON.stringify({ runs: [], generatedAt: '2026-12-22T00:00:00.000Z' }))
+    const afterLedgerEdit = await instance.report('30d')
+    expect(afterLedgerEdit.revision).not.toBe(afterLedger.revision)
+  })
 })

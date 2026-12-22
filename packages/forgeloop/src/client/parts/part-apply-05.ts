@@ -853,12 +853,15 @@ function useReliabilityFeed(input: {
   ReactRuntime.useEffect(() => {
     if (view !== 'reliability') return undefined
     let alive = true
+    let requestSeq = 0
     const checkedAt = () => new Date().toISOString()
     const loadReliability = () => {
+      const request = requestSeq + 1
+      requestSeq = request
       read
         .reliability({ window: windowKey }, undefined)
         .then((value) => {
-          if (!alive) return
+          if (!alive || request !== requestSeq) return
           const revision = typeof value.revision === 'string' ? value.revision : ''
           // 版本一致说明指标没变：保留当前数据，不重渲染也不闪动。
           // 窗口必须参与比较：revision 只由事实决定，切换窗口后同一版本仍是不同视图。
@@ -881,7 +884,7 @@ function useReliabilityFeed(input: {
           })
         })
         .catch((error: unknown) => {
-          if (!alive) return
+          if (!alive || request !== requestSeq) return
           setReliability((previous) => ({
             phase: 'error',
             data: previous.data,

@@ -446,4 +446,33 @@ describe('reliability feed refresh consistency', () => {
     unmount()
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it('keeps the newest response when an older reliability request resolves later', async () => {
+    vi.useFakeTimers()
+    const pending: Array<(value: unknown) => void> = []
+    vi.stubGlobal('fetch', (_input: unknown, init?: unknown) => {
+      const call = parseCall(init)
+      if (call.endpoint !== 'reliability') return Promise.resolve(envelope(makeBoard()))
+      return new Promise<unknown>((resolve) => {
+        pending.push((value) => {
+          resolve(envelope(value))
+        })
+      })
+    })
+    render(baseSeed({ view: 'reliability', auto: true }))
+    runEffects()
+    await flushMicrotasks()
+    expect(pending).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(pending).toHaveLength(2)
+
+    pending[1]?.(metricsReport('rev-2', 'fresh'))
+    await flushMicrotasks()
+    expect(recordOf(stateOf('reliability'))['data']).toMatchObject({ marker: 'fresh' })
+
+    pending[0]?.(metricsReport('rev-1', 'stale'))
+    await flushMicrotasks()
+    expect(recordOf(stateOf('reliability'))['data']).toMatchObject({ marker: 'fresh' })
+  })
 })

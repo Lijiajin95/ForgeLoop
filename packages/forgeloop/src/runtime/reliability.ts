@@ -669,15 +669,7 @@ export class ReliabilityDashboard {
 
   private deliveryArchiveOf(): DeliveryArchive | null {
     try {
-      const text = readFileSync(
-        join(
-          this.projectPath,
-          'reports',
-          'test-metrics-investigation-2026-12-22',
-          'real-delivery-ledger.json',
-        ),
-        'utf8',
-      )
+      const text = readFileSync(this.archivePath('real-delivery-ledger.json'), 'utf8')
       return summarizeDeliveryArchive(JSON.parse(text))
     } catch {
       return null
@@ -693,15 +685,7 @@ export class ReliabilityDashboard {
 
   private faultInjectionArchiveRecords(): readonly FaultInjectionRecord[] {
     try {
-      const text = readFileSync(
-        join(
-          this.projectPath,
-          'reports',
-          'test-metrics-investigation-2026-12-22',
-          'fault-injection-ledger.json',
-        ),
-        'utf8',
-      )
+      const text = readFileSync(this.archivePath('fault-injection-ledger.json'), 'utf8')
       return parseFaultInjectionArchive(JSON.parse(text)) ?? []
     } catch {
       return []
@@ -776,22 +760,72 @@ export class ReliabilityDashboard {
       hash.update(`|${measurement.asOf}|${measurement.commit}`)
     }
     hash.update(
-      [
-        facts.verifications.filter((fact) => upTo(fact.verifiedAt)).length,
-        facts.verifications.filter((fact) => upTo(fact.verifiedAt)).at(-1)?.verifiedAt ?? '',
-        facts.reviews.filter((fact) => upTo(fact.reviewedAt)).length,
-        facts.deployments.filter((fact) => upTo(fact.recordedAt)).length,
-        facts.rounds.filter((fact) => upTo(fact.occurredAt)).length,
-        facts.opsEvents.filter((fact) => upTo(fact.openedAt)).length,
-        facts.opsEvents
-          .filter((fact) => upTo(fact.openedAt))
-          .map((fact) => `${fact.state}:${fact.recoveredAt}:${fact.closedAt ?? ''}`)
-          .join(','),
-        facts.taskRuns.map((fact) => fact.state).join(','),
-        facts.builds.filter((fact) => upTo(fact.builtAt)).length,
-      ].join('|'),
+      JSON.stringify({
+        verifications: facts.verifications.filter((fact) => upTo(fact.verifiedAt)),
+        reviews: facts.reviews.filter((fact) => upTo(fact.reviewedAt)),
+        deployments: facts.deployments.filter((fact) => upTo(fact.recordedAt)),
+        rounds: facts.rounds.filter((fact) => upTo(fact.occurredAt)),
+        opsEvents: facts.opsEvents.filter((fact) => upTo(fact.openedAt)),
+        taskRuns: facts.taskRuns,
+        builds: facts.builds.filter((fact) => upTo(fact.builtAt)),
+      }),
     )
+    hash.update(`|reports:${this.verificationReportRevision(asOf)}`)
+    hash.update(`|faults:${this.faultInjectionRevision(asOf)}`)
+    hash.update(`|archive:${this.archiveRevision()}`)
     return hash.digest('hex').slice(0, 16)
+  }
+
+  private verificationReportRevision(asOf: Date): string {
+    const hash = createHash('sha1')
+    for (const report of this.repository.reliabilityVerificationReports(this.project)) {
+      if (!withinWindow(report.verifiedAt, null, asOf)) continue
+      hash.update(
+        [
+          report.attemptId,
+          report.reqId,
+          report.planVersion,
+          report.candidateSha256,
+          report.attemptNumber,
+          report.requirementVersion,
+          report.verdict,
+          report.failureKind,
+          report.verifiedAt,
+          report.preparedStartedAt ?? '',
+          report.workspaceSha256,
+          report.reportSha256,
+          report.project,
+        ].join('\u0000'),
+      )
+      hash.update('\u0000')
+      hash.update(report.reportJson)
+    }
+    return hash.digest('hex').slice(0, 16)
+  }
+
+  private faultInjectionRevision(asOf: Date): string {
+    const hash = createHash('sha1')
+    for (const record of this.repository.faultInjectionRecords(this.project)) {
+      if (!withinWindow(record.at, null, asOf)) continue
+      hash.update(JSON.stringify(record))
+    }
+    return hash.digest('hex').slice(0, 16)
+  }
+
+  private archiveRevision(): string {
+    const hash = createHash('sha1')
+    for (const name of ['real-delivery-ledger.json', 'fault-injection-ledger.json']) {
+      try {
+        hash.update(readFileSync(this.archivePath(name)))
+      } catch {
+        hash.update('missing')
+      }
+    }
+    return hash.digest('hex').slice(0, 16)
+  }
+
+  private archivePath(name: string): string {
+    return join(this.projectPath, 'reports', 'test-metrics-investigation-2026-12-22', name)
   }
 
   private statSnapshot(): { mtimeMs: number; size: number } | null {
