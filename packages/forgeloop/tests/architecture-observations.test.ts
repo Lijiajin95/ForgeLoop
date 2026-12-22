@@ -15,8 +15,8 @@ const at = '2026-12-11T00:00:00.000Z'
 const until = '2026-12-12T00:00:00.000Z'
 const commit = 'a'.repeat(40)
 
-it('defines the 32 metrics and keeps exact commit evidence independent from project windows', () => {
-  expect(Object.keys(architectureObservationCatalog)).toHaveLength(32)
+it('defines the 33 metrics and keeps exact commit evidence independent from project windows', () => {
+  expect(Object.keys(architectureObservationCatalog)).toHaveLength(33)
   store.record('example', {
     metric: 'required-relations',
     cohort: 'contract-v1',

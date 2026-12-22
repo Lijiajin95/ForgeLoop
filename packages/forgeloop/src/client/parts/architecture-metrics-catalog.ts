@@ -593,6 +593,14 @@ export const architectureMetricGroups: readonly ArchitectureMetricGroup[] = [
         ],
       },
       {
+        key: 'task-retention',
+        label: ['任务变化保留证据', 'Task-change retention evidence'],
+        method: [
+          '已关联提交的任务中，用任务 diff 的新增行与最终候选 diff 逐行比对，区分完整保留、部分保留、被覆盖或删除；缺少保留记录的任务单列，不按零值处理。',
+          'For tasks linked to a commit, compare task-diff added lines with the final candidate diff to classify full, partial, overwritten or removed retention; tasks without retention records are listed separately, never counted as zero.',
+        ],
+      },
+      {
         key: 'task-impact',
         label: ['任务扩散与跨界任务率', 'Task spread and cross-boundary task share'],
         method: [

@@ -384,6 +384,24 @@ CREATE TABLE IF NOT EXISTS requirement_candidate_lineage (
       req_id, plan_version, predecessor_candidate_sha256, successor_candidate_sha256, relation
     )
 );
+CREATE TABLE IF NOT EXISTS requirement_task_change_evidence (
+    req_id TEXT NOT NULL,
+    plan_version INTEGER NOT NULL,
+    task_id TEXT NOT NULL,
+    candidate_sha256 TEXT NOT NULL,
+    task_diff_sha256 TEXT NOT NULL,
+    candidate_diff_sha256 TEXT NOT NULL,
+    evidence_level TEXT NOT NULL CHECK (evidence_level IN ('diff', 'file', 'unknown')),
+    retention TEXT NOT NULL CHECK (retention IN ('full', 'partial', 'overwritten', 'removed', 'unknown')),
+    files_total INTEGER NOT NULL DEFAULT 0,
+    files_retained INTEGER NOT NULL DEFAULT 0,
+    added_total INTEGER NOT NULL DEFAULT 0,
+    added_retained INTEGER NOT NULL DEFAULT 0,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    algorithm_version TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (req_id, plan_version, task_id, candidate_sha256)
+);
 CREATE TABLE IF NOT EXISTS requirement_budget (
     req_id TEXT PRIMARY KEY,
     limit_seconds REAL NOT NULL,

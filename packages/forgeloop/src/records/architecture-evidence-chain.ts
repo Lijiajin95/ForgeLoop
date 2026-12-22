@@ -15,9 +15,24 @@ export interface TaskEvidenceChain {
   readonly runAt: string | null
   readonly singleTaskDirect: boolean
   readonly linkedCandidateSha256: string | null
+  readonly evidenceCandidateSha256: string | null
   readonly commitSha: string | null
   readonly commitFiles: readonly string[]
   readonly reasons: readonly string[]
+  readonly linkRelation: 'direct' | 'integration' | 'legacy' | null
+  readonly retention: 'full' | 'partial' | 'overwritten' | 'removed' | 'unknown'
+  readonly retentionLevel: 'diff' | 'file' | 'unknown'
+  readonly retentionDetail: {
+    readonly filesTotal: number
+    readonly filesRetained: number
+    readonly addedTotal: number
+    readonly addedRetained: number
+  } | null
+  readonly verificationAttempts: number
+  readonly verificationVerdict: string | null
+  readonly acceptanceVerdict: string | null
+  readonly delivered: boolean
+  readonly deployed: boolean
 }
 
 export interface TaskEvidenceScope {
@@ -52,7 +67,15 @@ type Loaded = {
   readonly lineage: Map<string, readonly Row[]>
   readonly commits: Map<string, readonly Commit[]>
   readonly artifactCounts: Map<string, number>
+  readonly changeEvidence: Map<string, Row>
+  readonly reviews: Map<string, string>
+  readonly attempts: Map<string, AttemptSummary>
+  readonly deliveries: Map<string, Delivery>
+  readonly intents: Map<string, string>
 }
+
+type AttemptSummary = { readonly attempts: number; readonly verdict: string | null }
+type Delivery = { readonly commitSha: string; readonly artifactSha256: string }
 
 const sha64 = /^[a-f0-9]{64}$/
 const shaAny = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
@@ -206,6 +229,83 @@ function loadCommits(db: DatabaseSync, project: string): Map<string, readonly Co
   return result
 }
 
+function loadChangeEvidence(db: DatabaseSync, project: string): Map<string, Row> {
+  const result = new Map<string, Row>()
+  for (const row of joined(
+    db,
+    project,
+    'requirement_task_change_evidence',
+    `req_id, plan_version, task_id, candidate_sha256, evidence_level, retention,
+     files_total, files_retained, added_total, added_retained`,
+  ))
+    result.set(taskKey(row) + '|' + text(row['candidate_sha256']), row)
+  return result
+}
+
+function loadReviews(db: DatabaseSync, project: string): Map<string, string> {
+  const latest = new Map<string, { readonly at: string; readonly verdict: string }>()
+  for (const row of joined(
+    db,
+    project,
+    'requirement_business_reviews',
+    'req_id, plan_version, candidate_sha256, verdict, reviewed_at',
+  )) {
+    const id = planKey(row) + '|' + text(row['candidate_sha256'])
+    const at = text(row['reviewed_at'])
+    const current = latest.get(id)
+    if (current === undefined || at >= current.at)
+      latest.set(id, { at, verdict: text(row['verdict']) })
+  }
+  return new Map([...latest].map(([id, value]) => [id, value.verdict]))
+}
+
+function loadAttempts(db: DatabaseSync, project: string): Map<string, AttemptSummary> {
+  const ordered = joined(
+    db,
+    project,
+    'requirement_verification_attempts',
+    'req_id, plan_version, candidate_sha256, verdict, attempt_number, verified_at',
+  ).sort((left, right) => text(left['verified_at']).localeCompare(text(right['verified_at'])))
+  const result = new Map<string, AttemptSummary>()
+  for (const row of ordered) {
+    const id = planKey(row) + '|' + text(row['candidate_sha256'])
+    const previous = result.get(id)
+    result.set(id, {
+      attempts: (previous?.attempts ?? 0) + 1,
+      verdict: text(row['verdict']),
+    })
+  }
+  return result
+}
+
+function loadDeliveries(db: DatabaseSync, project: string): Map<string, Delivery> {
+  const result = new Map<string, Delivery>()
+  for (const row of joined(
+    db,
+    project,
+    'requirement_installable_deliveries',
+    'req_id, plan_version, commit_sha, candidate_sha256, artifact_sha256',
+  ))
+    result.set(text(row['req_id']) + '|' + text(row['commit_sha']), {
+      commitSha: text(row['commit_sha']),
+      artifactSha256: text(row['artifact_sha256']),
+    })
+  return result
+}
+
+function loadIntents(db: DatabaseSync, project: string): Map<string, string> {
+  const result = new Map<string, string>()
+  for (const row of rowsOf(
+    db
+      .prepare(
+        'SELECT requirement_id, artifact_sha256, state FROM deployment_intents WHERE project = ?',
+      )
+      .all(project),
+  ))
+    result.set(text(row['requirement_id']) + '|' + text(row['artifact_sha256']), text(row['state']))
+  return result
+}
+
 function loadProject(db: DatabaseSync, project: string): Loaded {
   const statuses = new Map(
     rowsOf(
@@ -282,6 +382,11 @@ function loadProject(db: DatabaseSync, project: string): Loaded {
     lineage,
     commits: loadCommits(db, project),
     artifactCounts,
+    changeEvidence: loadChangeEvidence(db, project),
+    reviews: loadReviews(db, project),
+    attempts: loadAttempts(db, project),
+    deliveries: loadDeliveries(db, project),
+    intents: loadIntents(db, project),
   }
 }
 
@@ -291,6 +396,7 @@ function inWindow(at: number | null, from: number | null, to: number): boolean {
 
 type Resolution = {
   readonly linkedCandidateSha256: string | null
+  readonly evidenceCandidateSha256: string | null
   readonly commitSha: string | null
   readonly commitFiles: readonly string[]
   readonly singleTaskDirect: boolean
@@ -300,6 +406,7 @@ type Resolution = {
 function emptyResolution(): Resolution {
   return {
     linkedCandidateSha256: null,
+    evidenceCandidateSha256: null,
     commitSha: null,
     commitFiles: [],
     singleTaskDirect: false,
@@ -437,8 +544,10 @@ function resolveCommit(input: {
   const commit = [...distinct.values()][0]
   if (commit === undefined) {
     const anyCommit = input.commits.some((item) => item.committedAt <= input.toMs)
+    const only = input.visited.size === 1 ? ([...input.visited][0] ?? null) : null
     return {
       ...emptyResolution(),
+      evidenceCandidateSha256: only,
       reasons: [anyCommit ? 'missing-candidate-lineage' : 'no-final-commit'],
     }
   }
@@ -452,6 +561,7 @@ function resolveCommit(input: {
     (input.start.legacy || (candidate?.diffSha256 ?? '') === input.taskDiff)
   return {
     linkedCandidateSha256: commit.candidateSha256,
+    evidenceCandidateSha256: commit.candidateSha256,
     commitSha: commit.commitSha,
     commitFiles: commit.files,
     singleTaskDirect,
@@ -542,6 +652,96 @@ function resolveTask(input: {
   return { ...resolution, reasons: [...reasons] }
 }
 
+function retentionValue(value: string): TaskEvidenceChain['retention'] {
+  if (value === 'full' || value === 'partial' || value === 'overwritten' || value === 'removed')
+    return value
+  return 'unknown'
+}
+
+function retentionLevelValue(value: string): TaskEvidenceChain['retentionLevel'] {
+  return value === 'diff' || value === 'file' ? value : 'unknown'
+}
+
+function linkRelationOf(
+  loaded: Loaded,
+  id: string,
+  taskDiff: string,
+  candidate: string | null,
+): TaskEvidenceChain['linkRelation'] {
+  if (candidate === null) return null
+  const link = (loaded.links.get(id) ?? []).find(
+    (row) => text(row['candidate_sha256']) === candidate,
+  )
+  if (link !== undefined) return text(link['relation']) === 'direct' ? 'direct' : 'integration'
+  return candidate === taskDiff ? 'legacy' : 'direct'
+}
+
+function chainDetails(
+  loaded: Loaded,
+  input: {
+    readonly id: string
+    readonly planKey: string
+    readonly requirementId: string
+    readonly taskDiff: string
+    readonly evidenceCandidateSha256: string | null
+    readonly commitSha: string | null
+  },
+): Omit<
+  TaskEvidenceChain,
+  | 'id'
+  | 'requirementId'
+  | 'planVersion'
+  | 'taskId'
+  | 'at'
+  | 'requirementStatus'
+  | 'taskDiffSha256'
+  | 'baselineCommit'
+  | 'files'
+  | 'runSeconds'
+  | 'runAt'
+  | 'singleTaskDirect'
+  | 'linkedCandidateSha256'
+  | 'evidenceCandidateSha256'
+  | 'commitSha'
+  | 'commitFiles'
+  | 'reasons'
+> {
+  const candidate = input.evidenceCandidateSha256
+  const evidence =
+    candidate === null ? undefined : loaded.changeEvidence.get(input.id + '|' + candidate)
+  const attempt =
+    candidate === null ? undefined : loaded.attempts.get(input.planKey + '|' + candidate)
+  const acceptance =
+    candidate === null ? undefined : loaded.reviews.get(input.planKey + '|' + candidate)
+  const delivery =
+    input.commitSha === null
+      ? undefined
+      : loaded.deliveries.get(input.requirementId + '|' + input.commitSha)
+  const deployed =
+    delivery !== undefined &&
+    loaded.intents.get(input.requirementId + '|' + delivery.artifactSha256) === 'verified'
+  return {
+    linkRelation: linkRelationOf(loaded, input.id, input.taskDiff, candidate),
+    retention: evidence === undefined ? 'unknown' : retentionValue(text(evidence['retention'])),
+    retentionLevel:
+      evidence === undefined ? 'unknown' : retentionLevelValue(text(evidence['evidence_level'])),
+    retentionDetail:
+      evidence === undefined
+        ? null
+        : {
+            filesTotal: number(evidence['files_total']),
+            filesRetained: number(evidence['files_retained']),
+            addedTotal: number(evidence['added_total']),
+            addedRetained: number(evidence['added_retained']),
+          },
+    verificationAttempts: attempt?.attempts ?? 0,
+    verificationVerdict: attempt?.verdict ?? null,
+    acceptanceVerdict: acceptance ?? null,
+    delivered: delivery !== undefined,
+    deployed,
+  }
+}
+
 function chainOf(
   id: string,
   loaded: Loaded,
@@ -566,7 +766,16 @@ function chainOf(
   })
   const run = loaded.runs.get(id)
   const runAtValue = run === undefined ? null : millis(run['updated_at'])
+  const details = chainDetails(loaded, {
+    id,
+    planKey: key(requirementId, planVersion),
+    requirementId,
+    taskDiff,
+    evidenceCandidateSha256: resolution.evidenceCandidateSha256,
+    commitSha: resolution.commitSha,
+  })
   return {
+    ...details,
     id: requirementId + '/' + String(planVersion) + '/' + taskId,
     requirementId,
     planVersion,
@@ -583,6 +792,7 @@ function chainOf(
     runAt: runAtValue === null ? null : iso(runAtValue),
     singleTaskDirect: resolution.singleTaskDirect,
     linkedCandidateSha256: resolution.linkedCandidateSha256,
+    evidenceCandidateSha256: resolution.evidenceCandidateSha256,
     commitSha: resolution.commitSha,
     commitFiles: resolution.commitFiles,
     reasons: resolution.reasons,

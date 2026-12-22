@@ -294,6 +294,24 @@ export const architectureObservationCatalog: Readonly<Record<string, Observation
     rate('complete', 'eligible', ['证据完整关联率', 'Complete traceability rate']),
     sum('unmatched', '无法关联的记录', 'Unmatched records'),
   ),
+  'task-retention': definition(
+    'task',
+    ['workflow'],
+    ['已建立候选与提交关联的任务', 'Tasks linked to a candidate and commit'],
+    rate('fullyRetained', 'assessed', ['任务变化完整保留率', 'Full task-change retention rate']),
+    rate('partiallyRetained', 'assessed', [
+      '任务变化部分保留率',
+      'Partial task-change retention rate',
+    ]),
+    rate('removed', 'assessed', [
+      '任务变化被覆盖或删除比例',
+      'Overwritten or removed task-change rate',
+    ]),
+    sum('unassessed', '缺少保留证据的任务', 'Tasks without retention evidence'),
+    sum('assessed', '有保留证据的任务', 'Tasks with retention evidence'),
+    sum('filesTotal', '任务文件总数', 'Task files'),
+    statistic('mean', 'filesRetained', ['每任务保留文件数', 'Retained files per task'], 'count'),
+  ),
   'dora-outcomes': definition(
     'deployment',
     ['workflow', 'ci'],

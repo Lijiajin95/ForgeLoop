@@ -66,6 +66,10 @@ import type { OrchestratorChoice, SessionOrchestrator } from './orchestrator.js'
 import { PLUGIN_VERSION } from './version.js'
 import { sha256OfText } from '../domain/delivery.js'
 import { exportCandidate, integrateCandidate, type CandidateFile } from './integration.js'
+import {
+  compareTaskRetention,
+  RETENTION_ALGORITHM_VERSION,
+} from '../domain/architecture-retention.js'
 import { git, runCommand } from './workspace.js'
 import type { CiGate } from './ci-gate.js'
 import { assessCandidateArchitecture } from './architecture-governance.js'
@@ -287,6 +291,57 @@ export class AdvancePipeline {
     return resolved
   }
 
+  private readDiffText(path: string): string | null {
+    if (path === '' || !existsSync(path)) return null
+    try {
+      return readFileSync(path, 'utf8')
+    } catch {
+      return null
+    }
+  }
+
+  private candidateTaskIdentity(
+    input: { readonly reqId: string; readonly planVersion: number },
+    taskId: string,
+    candidateDiff: string | null,
+    candidate: CandidateFile,
+  ) {
+    const artifact = this.deps.repo.taskArtifact(input.reqId, input.planVersion, taskId)
+    if (artifact === null || artifact.candidateSha256 === '') return undefined
+    const evidence = this.deps.repo.evidence(input.reqId, input.planVersion, taskId)
+    const taskDiff = this.readDiffText(evidence?.candidatePath ?? '')
+    const retention =
+      taskDiff === null || candidateDiff === null
+        ? {
+            level: 'unknown' as const,
+            state: 'unknown' as const,
+            filesTotal: 0,
+            filesRetained: 0,
+            addedTotal: 0,
+            addedRetained: 0,
+            files: [],
+          }
+        : compareTaskRetention(taskDiff, candidateDiff)
+    return {
+      taskId,
+      taskDiffSha256: artifact.candidateSha256,
+      relation:
+        artifact.candidateSha256 === candidate.diffSha256
+          ? ('direct' as const)
+          : ('integration' as const),
+      retention: {
+        level: retention.level,
+        state: retention.state,
+        filesTotal: retention.filesTotal,
+        filesRetained: retention.filesRetained,
+        addedTotal: retention.addedTotal,
+        addedRetained: retention.addedRetained,
+        details: JSON.stringify({ files: retention.files }),
+        algorithmVersion: RETENTION_ALGORITHM_VERSION,
+      },
+    }
+  }
+
   private recordCandidateIdentity(
     input: {
       reqId: string
@@ -298,33 +353,40 @@ export class AdvancePipeline {
     candidate: CandidateFile,
   ): void {
     const createdAt = this.deps.now()
+    const candidateDiff = this.readDiffText(candidate.diffPath)
+    const tasks = []
     for (const task of input.plan.tasks) {
-      const artifact = this.deps.repo.taskArtifact(input.reqId, input.plan.planVersion, task.taskId)
-      if (artifact === null || artifact.candidateSha256 === '') continue
-      this.deps.repo.taskEvidence.recordTaskCandidateLink({
-        requirementId: input.reqId,
-        planVersion: input.plan.planVersion,
-        taskId: task.taskId,
-        taskDiffSha256: artifact.candidateSha256,
-        candidateSha256: candidate.candidateSha256,
-        relation: artifact.candidateSha256 === candidate.diffSha256 ? 'direct' : 'integration',
-        requirementVersion: input.plan.requirementVersion,
-        baselineCommit: input.baselineCommit,
-        createdAt,
-      })
+      const identity = this.candidateTaskIdentity(
+        { reqId: input.reqId, planVersion: input.plan.planVersion },
+        task.taskId,
+        candidateDiff,
+        candidate,
+      )
+      if (identity !== undefined) tasks.push(identity)
     }
     const predecessor = input.predecessorCandidateSha256
-    if (predecessor === undefined || predecessor === '') return
-    this.deps.repo.taskEvidence.recordCandidateLineage({
+    if (tasks.length === 0 && (predecessor === undefined || predecessor === '')) return
+    this.deps.repo.taskEvidence.recordCandidateIdentity({
       requirementId: input.reqId,
       planVersion: input.plan.planVersion,
-      predecessorCandidateSha256: predecessor,
-      successorCandidateSha256: candidate.candidateSha256,
-      relation: predecessor === candidate.candidateSha256 ? 'reverify' : 'repair',
       requirementVersion: input.plan.requirementVersion,
       baselineCommit: input.baselineCommit,
-      source: input.lineageSource ?? 'verification-repair',
+      candidateSha256: candidate.candidateSha256,
+      diffSha256: candidate.diffSha256,
       createdAt,
+      tasks,
+      ...(predecessor === undefined || predecessor === ''
+        ? {}
+        : {
+            lineage: {
+              predecessorCandidateSha256: predecessor,
+              relation:
+                predecessor === candidate.candidateSha256
+                  ? ('reverify' as const)
+                  : ('repair' as const),
+              source: input.lineageSource ?? 'verification-repair',
+            },
+          }),
     })
   }
 

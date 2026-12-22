@@ -72,7 +72,8 @@
       "architecture_observation_batches",
       "architecture_request_samples",
       "requirement_task_candidate_links",
-      "requirement_candidate_lineage"
+      "requirement_candidate_lineage",
+      "requirement_task_change_evidence"
     ]
   },
   "model_surface": {

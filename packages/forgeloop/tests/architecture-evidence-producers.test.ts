@@ -109,6 +109,8 @@ describe('architecture evidence producers', () => {
       encoding: 'utf8',
     })
     const taskDiffSha = SHA(taskDiff)
+    const taskDiffPath = join(root, 'task-t1.diff')
+    writeFileSync(taskDiffPath, taskDiff)
     repo.recordTaskArtifact({
       requirementId: 'r1',
       planVersion: 1,
@@ -128,7 +130,7 @@ describe('architecture evidence producers', () => {
       taskId: 't1',
       baselineCommit: base,
       workspacePath: workspace,
-      candidatePath: '',
+      candidatePath: taskDiffPath,
       testLogPath: '',
       reviewPath: '',
       devSession: '',
@@ -165,6 +167,18 @@ describe('architecture evidence producers', () => {
       },
     ])
     expect(repo.taskEvidence.candidateLineage('r1', 1)).toEqual([])
+    expect(repo.taskEvidence.taskChangeEvidence('r1', 1, 't1')).toMatchObject([
+      {
+        candidateSha256: first.candidateSha256,
+        level: 'diff',
+        state: 'full',
+        filesTotal: 1,
+        filesRetained: 1,
+        addedTotal: 1,
+        addedRetained: 1,
+        algorithmVersion: 'retention-diff-v1',
+      },
+    ])
 
     writeFileSync(join(workspace, 'src/a.ts'), 'export const a = 3\n')
     git(workspace, 'add', '-A')
@@ -195,6 +209,17 @@ describe('architecture evidence producers', () => {
       }),
     )
 
+    expect(repo.taskEvidence.taskChangeEvidence('r1', 1, 't1')).toContainEqual(
+      expect.objectContaining({
+        candidateSha256: repaired.candidateSha256,
+        level: 'diff',
+        state: 'overwritten',
+        filesTotal: 1,
+        filesRetained: 1,
+        addedTotal: 1,
+        addedRetained: 0,
+      }),
+    )
     repo.recordCommit({
       requirementId: 'r1',
       planVersion: 1,

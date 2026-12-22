@@ -5,7 +5,7 @@ import type {
   ObservationSample,
   ObservationWindow,
 } from '../domain/architecture-observations.js'
-import { taskEvidenceChains } from './architecture-evidence-chain.js'
+import { taskEvidenceChains, type TaskEvidenceChain } from './architecture-evidence-chain.js'
 
 function timestamp(raw: unknown): string | null {
   if (typeof raw !== 'string' || !Number.isFinite(Date.parse(raw))) return null
@@ -60,6 +60,44 @@ function countExclusions(reasons: Iterable<string>): ObservationExclusion[] {
     .map(([reason, count]) => ({ reason, count }))
 }
 
+function retentionBatch(
+  chains: readonly TaskEvidenceChain[],
+  window: ObservationWindow,
+): ObservationBatch | undefined {
+  const samples: ObservationSample[] = []
+  const reasons: string[] = []
+  for (const chain of chains) {
+    if (chain.commitSha === null) {
+      reasons.push(...chain.reasons)
+      continue
+    }
+    const assessed = chain.retention !== 'unknown'
+    samples.push({
+      id: chain.id,
+      at: chain.at,
+      values: {
+        assessed: assessed ? 1 : 0,
+        fullyRetained: assessed ? Number(chain.retention === 'full') : null,
+        partiallyRetained: assessed ? Number(chain.retention === 'partial') : null,
+        removed: assessed
+          ? Number(chain.retention === 'overwritten' || chain.retention === 'removed')
+          : null,
+        unassessed: assessed ? 0 : 1,
+        filesTotal: assessed ? (chain.retentionDetail?.filesTotal ?? 0) : null,
+        filesRetained: assessed ? (chain.retentionDetail?.filesRetained ?? 0) : null,
+      },
+    })
+  }
+  return batch({
+    metric: 'task-retention',
+    cohort: '已关联提交的任务 / 变化保留证据',
+    source: 'SQLite / requirement_task_change_evidence',
+    samples,
+    exclusions: countExclusions(reasons),
+    window,
+  })
+}
+
 function taskBatches(db: DatabaseSync, project: string, window: ObservationWindow) {
   const chains = taskEvidenceChains(db, { project, from: window.from, to: window.to })
   const traceSamples: ObservationSample[] = chains.map((chain) => ({
@@ -105,7 +143,9 @@ function taskBatches(db: DatabaseSync, project: string, window: ObservationWindo
     exclusions: countExclusions(impactReasons),
     window,
   })
-  return [trace, impact].filter((item): item is ObservationBatch => item !== undefined)
+  return [trace, impact, retentionBatch(chains, window)].filter(
+    (item): item is ObservationBatch => item !== undefined,
+  )
 }
 
 function dispatchBatch(db: DatabaseSync, project: string, window: ObservationWindow) {
