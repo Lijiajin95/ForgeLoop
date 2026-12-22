@@ -48,6 +48,21 @@ describe('requirement field evidence gate', () => {
     expect(issue).toContain('state、evidence、waitingFor、handler')
   })
 
+  it('reads the full check output, not only the 200-char evidence excerpt', () => {
+    const issue = missingFieldEvidence(
+      PLAN,
+      [
+        {
+          scenario: '四态判定',
+          evidence: 'PLAIN_RUN_OK ✓ tests/auto-advance-reason.test.ts ...',
+          checks: [{ output: `${'x'.repeat(500)}\n state=auto_advance_disabled` }],
+        },
+      ],
+      ['state', 'evidence', 'waitingFor', 'handler'],
+    )
+    expect(issue).toBeNull()
+  })
+
   it('passes when required scenario evidence contains a field token, and skips without tokens', () => {
     expect(
       missingFieldEvidence(
