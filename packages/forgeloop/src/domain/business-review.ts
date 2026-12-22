@@ -13,6 +13,26 @@ export interface BusinessReviewItem {
   readonly commands: readonly string[]
 }
 
+export const BUSINESS_REVIEW_ATTRIBUTION_KINDS = [
+  'implementation_defect',
+  'missing_evidence',
+  'verification_script_error',
+  'verification_plan_error',
+  'environment_error',
+  'tool_error',
+  'requirement_ambiguity',
+  'authorization_required',
+  'unknown',
+] as const
+
+export type BusinessReviewAttributionKind = (typeof BUSINESS_REVIEW_ATTRIBUTION_KINDS)[number]
+
+export interface BusinessReviewAttribution {
+  readonly kind: BusinessReviewAttributionKind
+  readonly requiresCodeChange: boolean
+  readonly reason: string
+}
+
 export interface BusinessReview {
   readonly verdict: 'pass' | 'block'
   readonly summary: string
@@ -23,6 +43,7 @@ export interface BusinessReview {
   readonly businessRules: readonly BusinessReviewItem[]
   readonly exceptions: readonly BusinessReviewItem[]
   readonly points: readonly BusinessReviewItem[]
+  readonly attribution?: BusinessReviewAttribution
 }
 
 export interface BusinessReviewCommandRun {
@@ -109,6 +130,7 @@ export function parseBusinessReview(raw: string): BusinessReview {
   const businessRules = itemList(data['business_rules'], 'rule', 'business_rules')
   const exceptions = itemList(data['exceptions'], 'exception', 'exceptions')
   const points = itemList(data['points'], 'id', 'points')
+  const attribution = parseAttribution(data['attribution'] ?? data['failure_attribution'])
   return {
     verdict,
     summary: nonEmpty(data['summary'], 'summary'),
@@ -119,7 +141,22 @@ export function parseBusinessReview(raw: string): BusinessReview {
     businessRules,
     exceptions,
     points,
+    ...(attribution === undefined ? {} : { attribution }),
   }
+}
+
+function parseAttribution(value: unknown): BusinessReviewAttribution | undefined {
+  if (value === undefined) return undefined
+  const record = asRecord(value, '业务终审 attribution')
+  const rawKind = record['kind']
+  const kindText = typeof rawKind === 'string' ? rawKind.trim() : ''
+  const kind = BUSINESS_REVIEW_ATTRIBUTION_KINDS.find((item) => item === kindText) ?? 'unknown'
+  const requires = record['requires_code_change'] ?? record['requiresCodeChange']
+  if (typeof requires !== 'boolean') {
+    throw new MalformedError('业务终审 attribution.requires_code_change 必须是布尔值')
+  }
+  const reason = typeof record['reason'] === 'string' ? record['reason'].trim() : ''
+  return { kind, requiresCodeChange: requires, reason }
 }
 
 function matchesExitCodeEvidence(run: BusinessReviewCommandRun, evidence: string): boolean {

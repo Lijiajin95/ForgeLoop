@@ -319,3 +319,40 @@ describe('business review coverage validation', () => {
     ).toContain(`业务终审验收标准证据无法在验证输出中核对：${CRITERION}`)
   })
 })
+
+describe('business review attribution', () => {
+  it('parses attribution with kind, requiresCodeChange and reason', () => {
+    const parsed = parseBusinessReview(
+      review({
+        verdict: 'block',
+        blocking: ['缺少可核对的业务字段'],
+        attribution: {
+          kind: 'missing_evidence',
+          requires_code_change: false,
+          reason: '命令输出缺少字段实际取值',
+        },
+      }),
+    )
+    expect(parsed.attribution).toEqual({
+      kind: 'missing_evidence',
+      requiresCodeChange: false,
+      reason: '命令输出缺少字段实际取值',
+    })
+  })
+
+  it('maps unknown kinds to unknown and requires a boolean requires_code_change', () => {
+    const parsed = parseBusinessReview(
+      review({
+        attribution: { kind: 'made_up_kind', requires_code_change: true, reason: 'x' },
+      }),
+    )
+    expect(parsed.attribution?.kind).toBe('unknown')
+    expect(() => parseBusinessReview(review({ attribution: { kind: 'x', reason: 'y' } }))).toThrow(
+      'requires_code_change',
+    )
+  })
+
+  it('leaves attribution undefined when the review omits it', () => {
+    expect(parseBusinessReview(review()).attribution).toBeUndefined()
+  })
+})

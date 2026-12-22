@@ -714,4 +714,72 @@ describe('legacy verification public interface facts', () => {
     expect(failureRounds).toHaveLength(1)
     expect(businessReviews[0]).toMatchObject({ verdict: 'block' })
   })
+
+  it('does not send a missing-evidence business review block to code repair', async () => {
+    state.packageJson = JSON.stringify({ name: 'demo', scripts: { test: 'vitest run' } })
+    state.controls = JSON.stringify({
+      controls: [
+        {
+          label: 'check-1',
+          patch: 'verification/controls/fault.patch',
+          expected_failure_output: 'marker-missing',
+        },
+      ],
+    })
+    responses = [
+      { status: 'completed', text: preparation([check]) },
+      { status: 'completed', text: '' },
+      {
+        status: 'completed',
+        text: businessReview({
+          verdict: 'block',
+          blocking: ['缺少可核对的业务字段'],
+          summary: '阻断',
+          attribution: {
+            kind: 'missing_evidence',
+            requires_code_change: false,
+            reason: '命令输出缺少字段实际取值',
+          },
+        }),
+      },
+    ]
+    const outcome = await verify(designWithoutChecks)
+    expect(outcome.state).toBe('block')
+    expect(outcome.failureKind).toBe('missing_evidence')
+    expect(outcome.repairRecommended).toBe(false)
+  })
+
+  it('routes an implementation-defect business review block to code repair', async () => {
+    state.packageJson = JSON.stringify({ name: 'demo', scripts: { test: 'vitest run' } })
+    state.controls = JSON.stringify({
+      controls: [
+        {
+          label: 'check-1',
+          patch: 'verification/controls/fault.patch',
+          expected_failure_output: 'marker-missing',
+        },
+      ],
+    })
+    responses = [
+      { status: 'completed', text: preparation([check]) },
+      { status: 'completed', text: '' },
+      {
+        status: 'completed',
+        text: businessReview({
+          verdict: 'block',
+          blocking: ['业务不达标'],
+          summary: '阻断',
+          attribution: {
+            kind: 'implementation_defect',
+            requires_code_change: true,
+            reason: '候选实现与已批准验收标准矛盾',
+          },
+        }),
+      },
+    ]
+    const outcome = await verify(designWithoutChecks)
+    expect(outcome.state).toBe('block')
+    expect(outcome.failureKind).toBe('implementation_defect')
+    expect(outcome.repairRecommended).toBe(true)
+  })
 })

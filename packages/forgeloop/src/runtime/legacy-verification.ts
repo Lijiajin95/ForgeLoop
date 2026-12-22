@@ -624,6 +624,8 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     detail: string
     blocking: string[]
     verification: VerificationRecord
+    failureKind?: string
+    repairRecommended?: boolean
   } {
     const { issues, verification, review, businessRun, runs } = input
     const businessVerdict: 'pass' | 'block' =
@@ -671,11 +673,14 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         summary: `业务验收阻断：${businessBlocking.join('；') || review.summary}`.slice(0, 1000),
         occurredAt: this.deps.now(),
       })
+      const attribution = review.attribution
       return {
         state: 'block',
         detail: `业务验收阻断：${businessBlocking.join('；') || review.summary}；证据 ${businessPath}`,
         blocking: [...businessBlocking],
         verification,
+        failureKind: attribution?.kind ?? 'undetermined',
+        repairRecommended: attribution?.requiresCodeChange === true,
       }
     }
     return {
@@ -683,6 +688,8 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       detail: `候选 ${input.candidate.candidateSha256.slice(0, 16)}… 通过独立测试与业务验收（${runs.length} 条命令）`,
       blocking: [],
       verification,
+      failureKind: '',
+      repairRecommended: false,
     }
   }
 

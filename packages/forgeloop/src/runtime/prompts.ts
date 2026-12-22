@@ -10,6 +10,7 @@ import { hasStructuredSpec } from '../domain/spec.js'
 import { VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL } from './verification-checks.js'
 import { BUSINESS_CONTEXT_DOC } from '../domain/analysis.js'
 import type { ClarificationAnswer, ClarificationQuestion } from '../domain/analysis.js'
+import { ATTRIBUTION_CONTRACT } from './attribution.js'
 
 /** 研发、测试与业务终审共用的验收证据契约。 */
 export const ACCEPTANCE_EVIDENCE_CONTRACT = `验收证据契约（研发、测试、终审共同遵守）：
@@ -1339,7 +1340,7 @@ ${ACCEPTANCE_EVIDENCE_CONTRACT}
     {
       "scenario": "必须与上面的业务场景原文一致",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ],
@@ -1348,7 +1349,7 @@ ${ACCEPTANCE_EVIDENCE_CONTRACT}
       "id": "有结构化验收项时填 AC 编号，例如 AC-1",
       "criterion": "必须与上面的验收标准原文一致",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ],
@@ -1356,7 +1357,7 @@ ${ACCEPTANCE_EVIDENCE_CONTRACT}
     {
       "rule": "必须与上面的业务规则原文一致",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ],
@@ -1364,7 +1365,7 @@ ${ACCEPTANCE_EVIDENCE_CONTRACT}
     {
       "exception": "必须与上面的异常与边界原文一致",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ],
@@ -1372,11 +1373,13 @@ ${ACCEPTANCE_EVIDENCE_CONTRACT}
     {
       "id": "业务要点编号，例如 BP-1；有结构化要点时必须逐条出现",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ]
 }
+
+${ATTRIBUTION_CONTRACT}
 
 规则：
 - 有结构化业务要点时，每个业务要点必须出现在 points 中并按编号核对；旧需求没有业务要点时，每个业务场景、验收标准、业务规则和异常边界都必须出现。所有条目都要引用实际执行的命令与可在其输出中逐字核对的证据；非目标不是验收项。

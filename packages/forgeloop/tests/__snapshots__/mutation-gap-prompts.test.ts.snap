@@ -461,7 +461,7 @@ exports[`remaining prompt snapshots > keeps planning, review, dev, orchestration
     {
       "scenario": "必须与上面的业务场景原文一致",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ],
@@ -470,7 +470,7 @@ exports[`remaining prompt snapshots > keeps planning, review, dev, orchestration
       "id": "有结构化验收项时填 AC 编号，例如 AC-1",
       "criterion": "必须与上面的验收标准原文一致",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ],
@@ -478,7 +478,7 @@ exports[`remaining prompt snapshots > keeps planning, review, dev, orchestration
     {
       "rule": "必须与上面的业务规则原文一致",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ],
@@ -486,7 +486,7 @@ exports[`remaining prompt snapshots > keeps planning, review, dev, orchestration
     {
       "exception": "必须与上面的异常与边界原文一致",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ],
@@ -494,11 +494,16 @@ exports[`remaining prompt snapshots > keeps planning, review, dev, orchestration
     {
       "id": "业务要点编号，例如 BP-1；有结构化要点时必须逐条出现",
       "status": "pass" 或 "fail" 或 "not_verified",
-      "evidence": "命令输出中的原文片段（至少 8 个字符，逐字复制）",
+      "evidence": "命令输出中的原文片段（至少 8 字，逐字复制）",
       "commands": ["上面命令的 label"]
     }
   ]
 }
+
+失败归因（verdict=block 时必须给出 attribution，verdict=pass 时可省略）：
+在 JSON 顶层增加 "attribution": {"kind": "...", "requires_code_change": true 或 false, "reason": "归因依据"}。
+kind 取值：implementation_defect（候选实现确实违反已批准需求）、missing_evidence（命令输出缺少可核对证据）、verification_script_error（验证脚本自身报错）、verification_plan_error（验证计划错误）、environment_error（环境故障）、tool_error（工具故障）、requirement_ambiguity（需求不清）、authorization_required（等待授权）、unknown（无法判断）。
+只有确认候选实现违反已批准需求时 requires_code_change 才能为 true；证据不足、脚本错误、环境/工具故障、需求不清或无法判断时必须为 false。不得为了触发修复把证据不足归为 implementation_defect。
 
 规则：
 - 有结构化业务要点时，每个业务要点必须出现在 points 中并按编号核对；旧需求没有业务要点时，每个业务场景、验收标准、业务规则和异常边界都必须出现。所有条目都要引用实际执行的命令与可在其输出中逐字核对的证据；非目标不是验收项。
