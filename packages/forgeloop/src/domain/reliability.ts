@@ -467,6 +467,13 @@ export interface ReliabilityCoverage extends CoveragePercentages {
     readonly branches: number
   }
   readonly files: readonly CoverageFile[]
+  readonly perFile?: PerFileCoverage
+}
+
+interface PerFileCoverage {
+  readonly total: number
+  readonly passed: number
+  readonly failedFiles: readonly string[]
 }
 
 export const KEY_COVERAGE_THRESHOLDS = {
@@ -638,11 +645,38 @@ function parseTests(value: unknown): ReliabilityTests | null {
   }
 }
 
+function parsePerFileCoverage(value: unknown): PerFileCoverage | undefined {
+  if (value === undefined || value === null) return undefined
+  const row = requireRecord(value, 'coverage.perFile')
+  const total = row['total']
+  const passed = row['passed']
+  const failures = row['failedFiles']
+  if (
+    typeof total !== 'number' ||
+    !Number.isSafeInteger(total) ||
+    total < 1 ||
+    typeof passed !== 'number' ||
+    !Number.isSafeInteger(passed) ||
+    passed < 0 ||
+    passed > total ||
+    !Array.isArray(failures) ||
+    failures.length !== Math.min(total - passed, SNAPSHOT_MAX_FILES)
+  ) {
+    throw new MalformedError('可靠性快照 coverage.perFile 逐文件数量不一致')
+  }
+  return {
+    total,
+    passed,
+    failedFiles: failures.map((path: unknown) => nonEmpty(path, 'coverage.perFile.failedFiles')),
+  }
+}
+
 function parseCoverage(value: unknown): ReliabilityCoverage | null {
   if (value === null || value === undefined) return null
   const record = requireRecord(value, 'coverage')
   const thresholds = requireRecord(record['thresholds'], 'coverage.thresholds')
   const files = Array.isArray(record['files']) ? record['files'] : []
+  const perFile = parsePerFileCoverage(record['perFile'])
   if (files.length > SNAPSHOT_MAX_FILES) {
     throw new MalformedError(`可靠性快照 coverage.files 超过 ${SNAPSHOT_MAX_FILES} 项`)
   }
@@ -657,6 +691,7 @@ function parseCoverage(value: unknown): ReliabilityCoverage | null {
       functions: numberValue(thresholds['functions'], 'coverage.thresholds.functions') ?? 0,
       branches: numberValue(thresholds['branches'], 'coverage.thresholds.branches') ?? 0,
     },
+    ...(perFile === undefined ? {} : { perFile }),
     files: files.map((item, index) => {
       const file = requireRecord(item, `coverage.files[${index}]`)
       return {
@@ -866,6 +901,16 @@ export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
   }
 }
 
+export interface ArchitectureMetricEvidence {
+  readonly status: 'partial' | 'pass' | 'fail'
+  readonly source: string
+  readonly summary: readonly [zh: string, en: string]
+  readonly values?: readonly {
+    readonly label: readonly [zh: string, en: string]
+    readonly value: string
+  }[]
+}
+
 export interface ArchitectureCommitPoint {
   readonly commit: string
   readonly committedAt: string
@@ -874,6 +919,7 @@ export interface ArchitectureCommitPoint {
   readonly measurementSha256?: string
   readonly parentCommit?: string | null
   readonly observations?: Readonly<Record<string, number | null>>
+  readonly evidence?: Readonly<Record<string, ArchitectureMetricEvidence>>
   readonly metrics: {
     readonly modules: number
     readonly dependencyEdges: number

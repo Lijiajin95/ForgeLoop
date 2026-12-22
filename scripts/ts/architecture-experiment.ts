@@ -4,6 +4,7 @@
  * 清单的 tasks 为固定任务序列；runs 各自记录组别、重复轮、实际 setup 与 rounds。
  * firstCandidate / retained 指向清单相对目录内的架构报告。未取得的观测用 null。
  */
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { compareArchitectureReports } from './support/architecture-history.ts'
@@ -96,6 +97,8 @@ function roundOf(raw: unknown, directory: string, setup: ReturnType<typeof setup
   }
   return {
     taskId: textAt(round, 'taskId'),
+    at: round['at'],
+    produced: typeof round['firstCandidate'] === 'string',
     outcome,
     firstCandidate: findViolations({
       path: round['firstCandidate'],
@@ -123,7 +126,8 @@ function summarize(
   setup: ReturnType<typeof setupOf>,
 ) {
   const first = rounds.map((round) => round.firstCandidate)
-  const retained = totals(rounds.map((round) => round.retained))
+  const retainedReadings = rounds.map((round) => round.retained)
+  const retained = totals(retainedReadings)
   const elapsed = rounds.map((round) => round.elapsedMs)
   const tokens = rounds.map((round) => round.tokens)
   return {
@@ -139,7 +143,8 @@ function summarize(
     },
     retained: {
       observed: rounds.length - retained.missing,
-      violationRounds: retained.observedTotal,
+      violationRounds: retainedReadings.filter((value) => value !== null && value > 0).length,
+      violationCount: retained.observedTotal,
       missing: retained.missing,
     },
     elapsedMs: totals(elapsed),
@@ -154,6 +159,80 @@ function matchesTasks(rounds: readonly { taskId: string }[], tasks: readonly unk
   return (
     rounds.length === tasks.length && rounds.every(({ taskId }, index) => taskId === tasks[index])
   )
+}
+
+type MeasuredRun = {
+  group: Group
+  repetition: number
+  rounds: readonly ReturnType<typeof roundOf>[]
+}
+
+function sampleValues(
+  round: ReturnType<typeof roundOf>,
+): Readonly<Record<string, Record<string, number | null>>> {
+  const delivered = Number(round.outcome === 'delivered')
+  return {
+    'first-candidate-violations': {
+      produced: Number(round.produced),
+      round: 1,
+      violated: round.firstCandidate === null ? null : Number(round.firstCandidate > 0),
+      assessed: round.firstCandidate === null ? null : 1,
+    },
+    'retained-violations': {
+      violated: round.retained === null ? null : Number(round.retained > 0),
+      assessed: round.retained === null ? null : 1,
+      violations: round.retained,
+    },
+    'delivery-outcomes': {
+      round: 1,
+      delivered,
+      blocked: Number(round.outcome === 'blocked'),
+      dependencyBlocked: Number(round.outcome === 'dependency-blocked'),
+      notProduced: Number(round.outcome === 'not-produced'),
+    },
+    'experiment-cost': {
+      elapsedMs: round.elapsedMs,
+      tokens: round.tokens,
+      interventions: round.interventions,
+      delivered,
+    },
+  }
+}
+
+function evidenceExport(
+  path: string,
+  setup: ReturnType<typeof setupOf>,
+  runs: readonly MeasuredRun[],
+) {
+  const source = resolve(path)
+  const digest = createHash('sha256').update(readFileSync(source)).digest('hex')
+  const observations = groups.flatMap((group) => {
+    const samples = runs
+      .filter((run) => run.group === group)
+      .flatMap(({ repetition, rounds }) =>
+        rounds.map((round) => {
+          const parsed = typeof round.at === 'string' ? Date.parse(round.at) : NaN
+          if (!Number.isFinite(parsed)) throw new Error('实验观察导入需要原始轮次的 at 时间')
+          return {
+            id: String(repetition) + '/' + round.taskId,
+            at: new Date(parsed).toISOString(),
+            values: sampleValues(round),
+          }
+        }),
+      )
+    const dates = samples.map(({ at }) => at).sort()
+    return Object.keys(samples[0]?.values ?? {}).map((metric) => ({
+      metric,
+      cohort: digest.slice(0, 12) + ' / ' + group,
+      commit: setup.startCommit,
+      from: dates[0],
+      to: dates.at(-1),
+      source: { kind: 'experiment', ref: source + '#' + digest },
+      completeness: 'complete',
+      samples: samples.map(({ id, at, values }) => ({ id, at, values: values[metric] })),
+    }))
+  })
+  return { schemaVersion: 1, observations }
 }
 
 function experimentOf(path: string) {
@@ -182,6 +261,7 @@ function experimentOf(path: string) {
   if ([...repetitions.values()].some((present) => present.size !== groups.length)) {
     throw new Error('每个重复轮必须覆盖 A/B/C/D')
   }
+  if (process.argv.includes('--observations')) return evidenceExport(path, setup, runs)
   return {
     kind: 'architecture-experiment',
     schemaVersion: 1,

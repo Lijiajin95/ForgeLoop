@@ -64,7 +64,14 @@
   "persistence": {
     "engine": "sqlite",
     "driver": "node:sqlite",
-    "database": "<recordsRoot>/projects/<project>/records.sqlite"
+    "database": "<recordsRoot>/projects/<project>/records.sqlite",
+    "architecture_metrics_tables": [
+      "architecture_commit_points",
+      "architecture_measurement_sources",
+      "architecture_metric_evidence",
+      "architecture_observation_batches",
+      "architecture_request_samples"
+    ]
   },
   "model_surface": {
     "prefix": "forgeloop_"
@@ -74,7 +81,8 @@
     "view_id": "forgeloop",
     "order": 20,
     "data_path": "/api/forgeloop/board",
-    "clarification_answer_endpoint": "answer-clarification"
+    "clarification_answer_endpoint": "answer-clarification",
+    "architecture_evaluation_endpoint": "architecture-evaluate"
   },
   "retired_paths": [
     "legacy",
@@ -96,36 +104,36 @@
         "file": "coordinator.ts",
         "kind": "setInterval",
         "count": 7,
-        "purpose": "协调器 tick、看门狗、交付、可靠性采样、运维轮询、action 心跳与运维事实采样",
-        "bound": "每个定时器只做一次有界 tick；执行中的动作由 Agent 超时与看门狗收口，action 结束后清理心跳；运维事实采样按 max(300, pollSeconds*12) 秒周期，启动 900ms 后先采一次，定时器 unref 且停止时清理"
+        "purpose": "\u534f\u8c03\u5668 tick\u3001\u770b\u95e8\u72d7\u3001\u4ea4\u4ed8\u3001\u53ef\u9760\u6027\u91c7\u6837\u3001\u8fd0\u7ef4\u8f6e\u8be2\u3001action \u5fc3\u8df3\u4e0e\u8fd0\u7ef4\u4e8b\u5b9e\u91c7\u6837",
+        "bound": "\u6bcf\u4e2a\u5b9a\u65f6\u5668\u53ea\u505a\u4e00\u6b21\u6709\u754c tick\uff1b\u6267\u884c\u4e2d\u7684\u52a8\u4f5c\u7531 Agent \u8d85\u65f6\u4e0e\u770b\u95e8\u72d7\u6536\u53e3\uff0caction \u7ed3\u675f\u540e\u6e05\u7406\u5fc3\u8df3\uff1b\u8fd0\u7ef4\u4e8b\u5b9e\u91c7\u6837\u6309 max(300, pollSeconds*12) \u79d2\u5468\u671f\uff0c\u542f\u52a8 900ms \u540e\u5148\u91c7\u4e00\u6b21\uff0c\u5b9a\u65f6\u5668 unref \u4e14\u505c\u6b62\u65f6\u6e05\u7406"
       },
       {
         "file": "agent-runner.ts",
         "kind": "setInterval",
         "count": 3,
-        "purpose": "回合活动快照与宿主无事件订阅时的轮询兜底",
-        "bound": "活动快照与轮询随回合结束清理；回合本身受 agent.timeoutSeconds 与 agent.idleTimeoutSeconds 约束，超限即中断子会话"
+        "purpose": "\u56de\u5408\u6d3b\u52a8\u5feb\u7167\u4e0e\u5bbf\u4e3b\u65e0\u4e8b\u4ef6\u8ba2\u9605\u65f6\u7684\u8f6e\u8be2\u515c\u5e95",
+        "bound": "\u6d3b\u52a8\u5feb\u7167\u4e0e\u8f6e\u8be2\u968f\u56de\u5408\u7ed3\u675f\u6e05\u7406\uff1b\u56de\u5408\u672c\u8eab\u53d7 agent.timeoutSeconds \u4e0e agent.idleTimeoutSeconds \u7ea6\u675f\uff0c\u8d85\u9650\u5373\u4e2d\u65ad\u5b50\u4f1a\u8bdd"
       },
       {
         "file": "log.ts",
         "kind": "setInterval",
         "count": 1,
-        "purpose": "日志按天维护与压缩",
-        "bound": "固定维护周期；进程退出时清理"
+        "purpose": "\u65e5\u5fd7\u6309\u5929\u7ef4\u62a4\u4e0e\u538b\u7f29",
+        "bound": "\u56fa\u5b9a\u7ef4\u62a4\u5468\u671f\uff1b\u8fdb\u7a0b\u9000\u51fa\u65f6\u6e05\u7406"
       },
       {
         "file": "workspace-tenants.ts",
         "kind": "setInterval",
         "count": 1,
-        "purpose": "工作区租约对账",
-        "bound": "固定周期只做一次对账；停止时清理"
+        "purpose": "\u5de5\u4f5c\u533a\u79df\u7ea6\u5bf9\u8d26",
+        "bound": "\u56fa\u5b9a\u5468\u671f\u53ea\u505a\u4e00\u6b21\u5bf9\u8d26\uff1b\u505c\u6b62\u65f6\u6e05\u7406"
       },
       {
         "file": "ci-gate.ts",
         "kind": "sleep-loop",
         "count": 1,
-        "purpose": "外部 CI 检查轮询",
-        "bound": "以 ci.timeoutSeconds 为截止时间，最多 ceil(timeoutSeconds / pollSeconds) + 1 次"
+        "purpose": "\u5916\u90e8 CI \u68c0\u67e5\u8f6e\u8be2",
+        "bound": "\u4ee5 ci.timeoutSeconds \u4e3a\u622a\u6b62\u65f6\u95f4\uff0c\u6700\u591a ceil(timeoutSeconds / pollSeconds) + 1 \u6b21"
       }
     ]
   },

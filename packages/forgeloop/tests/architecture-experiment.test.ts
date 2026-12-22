@@ -45,6 +45,13 @@ function fixture() {
           target: 'runtime/example.ts',
           message: 'a violation identified by the independent checker',
         },
+        {
+          id: 'd'.repeat(64),
+          rule: 'dependency-direction',
+          source: 'domain/second.ts',
+          target: 'runtime/second.ts',
+          message: 'a second violation in the same round',
+        },
       ],
     }),
   )
@@ -98,7 +105,7 @@ describe('architecture experiment report', () => {
         rounds: 2,
         delivered: 1,
         firstCandidate: { observed: 1, withViolations: 1, missing: 1 },
-        retained: { observed: 2, violationRounds: 1, missing: 0 },
+        retained: { observed: 2, violationRounds: 1, violationCount: 2, missing: 0 },
         tokens: { observedTotal: 72, missing: 1 },
         interventions: { observedTotal: 0, missing: 1 },
       })

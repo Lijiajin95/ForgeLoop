@@ -37,7 +37,7 @@
   },
   "scripts": {
     "build": "pnpm run build:server && pnpm run build:client",
-    "build:server": "tsc -p tsconfig.json",
+    "build:server": "tsc -p tsconfig.json && node scripts/build-architecture.ts",
     "build:client": "node --experimental-strip-types scripts/build-client.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "test": "vitest run",

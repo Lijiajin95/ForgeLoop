@@ -44,6 +44,7 @@ export function ReliabilityPane(props: {
   error?: string
   checkedAt?: string | undefined
   onRetry: () => void
+  onEvaluate?: (commit: string) => Promise<void>
   onOpenRequirement: (reqId: string) => void
 }) {
   const t = props.t
@@ -68,6 +69,9 @@ export function ReliabilityPane(props: {
     h(ArchitectureHistory, {
       t,
       points: report.history.architecture ?? [],
+      scopedReadings: report.history.architectureObservations,
+      head: report.history.architectureHead,
+      onEvaluate: props.onEvaluate,
       onOpenEvidence: () => {
         const details = evidence.current
         if (!details) return

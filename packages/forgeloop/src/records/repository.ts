@@ -1,6 +1,6 @@
 import { asRecord } from '../domain/json.js'
 import { randomUUID } from 'node:crypto'
-import { isoNow } from './db.js'
+import { ArchitectureObservationStore, isoNow } from './db.js'
 import { setRequirementStatus } from './stage-transition.js'
 import { RuleViolationError } from '../domain/errors.js'
 import { chargeWindow } from '../domain/work-time.js'
@@ -41,6 +41,7 @@ import { DeploymentStore } from './deployment-store.js'
 import { DeliveryStore } from './delivery-store.js'
 import { DesignDocumentStore } from './design-document-store.js'
 import { InstallableDeliveryStore } from './installable-delivery-store.js'
+import { ArchitectureMetricsStore } from './architecture-metrics.js'
 import { MetricsStore } from './metrics-store.js'
 import type { RequirementDocumentRecord } from './design-document-store.js'
 import type { DocumentKind } from '../domain/design-document.js'
@@ -102,6 +103,8 @@ export class Repository extends DevSessionStore {
   readonly deliveryStore = new DeliveryStore(this.db)
   readonly designDocumentStore = new DesignDocumentStore(this.db)
   readonly installableDeliveryStore = new InstallableDeliveryStore(this.db)
+  readonly architectureObservations = new ArchitectureObservationStore(this.db.handle)
+  readonly architectureMetrics = new ArchitectureMetricsStore(this.db.handle)
   readonly metricsStore = new MetricsStore(this.db)
   readonly analysisStore = new AnalysisStore(this.db)
   readonly reviewStore = new ReviewStore(this.db)

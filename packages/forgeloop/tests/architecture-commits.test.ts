@@ -1,9 +1,25 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { it, expect } from 'vitest'
 import { arrayFieldOf, parseJsonRecord, recordFieldOf, recordOf } from './support/runtime.js'
+
+function readHistory(root: string) {
+  const db = new DatabaseSync(join(root, 'records.sqlite'), { readOnly: true })
+  try {
+    const points = db
+      .prepare(
+        "SELECT payload_json FROM architecture_commit_points WHERE project = 'example' ORDER BY position",
+      )
+      .all()
+      .map((row): unknown => JSON.parse(String(row['payload_json'])))
+    return { points }
+  } finally {
+    db.close()
+  }
+}
 
 function verifyScopeGap(
   root: string,
@@ -14,14 +30,16 @@ function verifyScopeGap(
   writeFileSync(join(root, 'packages/example/src/d.ts'), "export { other } from './missing.js'\n")
   git('add', 'packages/example/src/d.ts')
   git('commit', '-qm', 'leaves a dependency unresolved')
-  const partial = spawnSync(process.execPath, [cli, '--limit', '1'], {
-    cwd: root,
-    encoding: 'utf8',
-  })
-  expect(partial.status, partial.stderr).toBe(0)
-  const history = parseJsonRecord(
-    readFileSync(join(root, 'reports/reliability/architecture-history.json'), 'utf8'),
+  const partial = spawnSync(
+    process.execPath,
+    [cli, '--limit', '1', '--db', join(root, 'records.sqlite'), '--project', 'example'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+    },
   )
+  expect(partial.status, partial.stderr).toBe(0)
+  const history = readHistory(root)
   const point = recordOf(arrayFieldOf(history, 'points')[0])
   expect(point).toMatchObject({
     parentCommit: parent,
@@ -37,6 +55,29 @@ function verifyScopeGap(
   const readings = recordFieldOf(point, 'observations')
   expect(readings).not.toHaveProperty('propagationCost')
   expect(readings).not.toHaveProperty('edgesAdded')
+}
+
+function verifySingleCommit(root: string, cli: string, candidate: string, baseline: string) {
+  const evaluation = spawnSync(process.execPath, [cli, '--commit', candidate], {
+    cwd: root,
+    encoding: 'utf8',
+  })
+  expect(evaluation.status, evaluation.stderr).toBe(0)
+  expect(parseJsonRecord(evaluation.stdout)).toMatchObject({
+    commit: candidate,
+    parentCommit: baseline,
+    metrics: { modules: 2, dependencyEdges: 1 },
+    observations: { propagationCost: 0.75, changedFiles: 1 },
+    evidence: {
+      'abstractness-distance': { values: [{ label: ['entry', 'entry'], value: '66.67% / —' }] },
+      'class-cohesion': { values: [{ value: '1 / 1 / 1' }] },
+      'object-oriented-metrics': { values: [{ value: '1 / 2 / 2' }] },
+      'external-dependency-concentration': {
+        values: [{ value: '1' }, { label: ['node:path', 'node:path'], value: '1 / 1' }],
+      },
+      'api-surface': { values: [{ value: '1 / +0 / −0' }, { value: '0 / +0 / −0' }] },
+    },
+  })
 }
 
 it('collects committed metrics in first-parent order without measuring dirty files', () => {
@@ -58,7 +99,11 @@ it('collects committed metrics in first-parent order without measuring dirty fil
         layers: [{ name: 'entry', path: 'packages/example/src', may_import: [] }],
       }),
     )
-    writeFileSync(join(root, 'packages/example/src/a.ts'), 'export const a = 1\n')
+    writeFileSync(join(root, 'packages/example/package.json'), '{"exports":{".":"./src/a.ts"}}')
+    writeFileSync(
+      join(root, 'packages/example/src/a.ts'),
+      'import "node:path"; export const a = 1; interface I {} abstract class A {} class C { x = 0; y = 0; first() { return this.x } second() { return this.y } }\n',
+    )
     git('add', '-A')
     git('commit', '-qm', 'initial')
     const baseline = git('rev-parse', 'HEAD')
@@ -78,13 +123,17 @@ it('collects committed metrics in first-parent order without measuring dirty fil
     const cycle = git('rev-parse', 'HEAD')
     writeFileSync(join(root, 'packages/example/src/local.ts'), 'export const local = 1\n')
 
-    const run = spawnSync(process.execPath, [cli, '--limit', '2'], { cwd: root, encoding: 'utf8' })
+    const run = spawnSync(
+      process.execPath,
+      [cli, '--limit', '2', '--db', join(root, 'records.sqlite'), '--project', 'example'],
+      { cwd: root, encoding: 'utf8' },
+    )
     expect(run.status, run.stderr).toBe(0)
-    const history = parseJsonRecord(
-      readFileSync(join(root, 'reports/reliability/architecture-history.json'), 'utf8'),
+    const history = readHistory(root)
+    expect(existsSync(join(root, 'reports', 'reliability', 'architecture-history.json'))).toBe(
+      false,
     )
     expect(history).toMatchObject({
-      schemaVersion: 1,
       points: [
         {
           commit: candidate,
@@ -106,6 +155,27 @@ it('collects committed metrics in first-parent order without measuring dirty fil
           commit: cycle,
           parentCommit: candidate,
           metrics: { modules: 4, dependencyEdges: 3, crossLayerRatio: 0 },
+          evidence: {
+            'cycle-change-detail': {
+              values: [{ value: '0 → 1' }, { value: '1' }, { value: '1' }, { value: '1' }],
+            },
+            'finding-lifetime': {
+              values: [{ value: '2 / 2' }, { value: '1' }, { value: '1' }, { value: '0.0000' }],
+            },
+            'component-size': {
+              status: 'partial',
+              values: [{ label: ['entry', 'entry'], value: '4' }],
+            },
+            'historical-cochange': {
+              status: 'partial',
+              values: [
+                {
+                  label: ['共变文件对 / 至少两次的文件对', 'Observed pairs / repeated pairs'],
+                  value: '6 / 0',
+                },
+              ],
+            },
+          },
           observations: {
             expectedFiles: 4,
             'scan-coverage': 1,
@@ -135,6 +205,8 @@ it('collects committed metrics in first-parent order without measuring dirty fil
     expect(baselinePoint['measurementSha256']).toMatch(/^[a-f0-9]{64}$/)
     expect(git('rev-parse', 'HEAD')).toBe(cycle)
 
+    verifySingleCommit(root, cli, candidate, baseline)
+    expect(readHistory(root)).toEqual(history)
     verifyScopeGap(root, cli, git, cycle)
   } finally {
     rmSync(root, { recursive: true, force: true })

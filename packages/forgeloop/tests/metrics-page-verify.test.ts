@@ -123,7 +123,6 @@ function dashboard(): ReliabilityDashboard {
 describe('metrics page verification inputs', () => {
   it('keeps unknown readings and excludes malformed commit measurements', async () => {
     const project = dashboard()
-    const file = join(dir, 'reports/reliability/architecture-history.json')
     const commit = 'a'.repeat(40)
     const point = {
       commit,
@@ -150,25 +149,18 @@ describe('metrics page verification inputs', () => {
         { id: '', threshold: -1, observed: -1, status: 'passed' },
       ],
     }
-    writeFileSync(
-      file,
-      JSON.stringify({
-        schemaVersion: 1,
-        points: [
-          point,
-          null,
-          { ...point, commit: 'd'.repeat(40), committedAt: 'unknown' },
-          {
-            ...point,
-            commit: 'e'.repeat(40),
-            measurementSha256: 'untrusted',
-            parentCommit: 'none',
-            metrics: { ...point.metrics, crossLayerEdges: 1 },
-            fitnessFunctions: null,
-          },
-        ],
-      }),
-    )
+    expect(() => repository.architectureMetrics.replaceHistory(PROJECT, [point, null])).toThrow()
+    repository.architectureMetrics.replaceHistory(PROJECT, [
+      point,
+      {
+        ...point,
+        commit: 'e'.repeat(40),
+        measurementSha256: 'untrusted',
+        parentCommit: 'none',
+        metrics: { ...point.metrics, crossLayerEdges: 1 },
+        fitnessFunctions: null,
+      },
+    ])
     const after = await project.report('all')
     expect(after.history.architecture).toMatchObject([
       {
@@ -196,9 +188,13 @@ describe('metrics page verification inputs', () => {
     expect(after.history.architecture?.[0]?.observations).not.toHaveProperty('density')
     expect(after.history.architecture?.[0]?.observations).not.toHaveProperty('maximumCycleSize')
     expect(after.history.architecture?.[1]?.observations).toBeUndefined()
-    writeFileSync(file, '{"schemaVersion":2,"points":[]}')
-    const invalid = await project.report('all')
-    expect(invalid.history.architecture).toBeUndefined()
+    expect(() =>
+      repository.architectureMetrics.replaceHistory(PROJECT, [
+        { ...point, commit: 'bad-identity' },
+      ]),
+    ).toThrow()
+    const unchanged = await project.report('all')
+    expect(unchanged.history.architecture).toEqual(after.history.architecture)
   })
 
   it('returns full-commit architecture history and updates the view revision when it changes', async () => {
@@ -217,16 +213,94 @@ describe('metrics page verification inputs', () => {
       ],
     }
     const unknown = { ...point, commit: second, metrics: null, fitnessFunctions: [] }
+    repository.architectureMetrics.replaceHistory(PROJECT, [point, unknown])
+    repository.architectureMetrics.replaceHistory('other-project', [
+      { ...point, commit: 'f'.repeat(40) },
+    ])
     writeFileSync(
       join(dir, 'reports/reliability/architecture-history.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        points: [point, unknown, { ...point, commit: 'aaaaaa' }],
-      }),
+      JSON.stringify({ schemaVersion: 1, points: [{ ...point, commit: 'c'.repeat(40) }] }),
     )
     const after = await view.report('all')
     expect(after.history.architecture).toEqual([point, unknown])
     expect(after.revision).not.toBe(before.revision)
+  })
+
+  it('attaches stored scenario evidence only to its commit and survives history refresh', async () => {
+    const view = dashboard()
+    const first = 'a'.repeat(40)
+    const second = 'b'.repeat(40)
+    const point = {
+      committedAt: NOW.toISOString(),
+      metrics: null,
+      fitnessFunctions: [],
+    }
+    const points = [
+      { ...point, commit: first },
+      { ...point, commit: second },
+    ]
+    const store = repository.architectureMetrics
+    store.replaceHistory(PROJECT, points)
+    const before = await view.report('all')
+    const source = { kind: 'ci' as const, commit: second, raw: '{"run":42}' }
+    const evidence = {
+      recovery: {
+        status: 'pass' as const,
+        source: 'Actions #42',
+        summary: ['两项通过', 'Two scenarios passed'] as const,
+      },
+    }
+    store.recordEvidence(PROJECT, source, NOW.toISOString(), evidence)
+    store.recordEvidence(PROJECT, source, NOW.toISOString(), evidence)
+    store.recordEvidence(PROJECT, { ...source, raw: '{"run":16}' }, '2026-11-20T09:00:00Z', {
+      recovery: { ...evidence.recovery, status: 'fail' },
+    })
+    store.replaceHistory(PROJECT, points)
+    const after = await view.report('all')
+    expect(after.history.architecture?.[0]?.evidence).toBeUndefined()
+    expect(after.history.architecture?.[1]?.evidence).toEqual(evidence)
+    expect(after.revision).not.toBe(before.revision)
+  })
+
+  it('keeps history, window readings and CI evidence when refreshing one commit', async () => {
+    const first = 'a'.repeat(40)
+    const second = 'b'.repeat(40)
+    const head = 'c'.repeat(40)
+    const point = {
+      committedAt: NOW.toISOString(),
+      policySha256: null,
+      checkerSha256: null,
+      metrics: null,
+      fitnessFunctions: [],
+    }
+    const scope = {
+      summary: ['窗口', 'Window'] as const,
+      status: 'partial' as const,
+      source: 'Git',
+    }
+    const store = repository.architectureMetrics
+    store.replaceHistory(PROJECT, [
+      { ...point, commit: first },
+      { ...point, commit: second, evidence: { 'historical-cochange': scope } },
+    ])
+    store.recordEvidence(
+      PROJECT,
+      { kind: 'ci', commit: second, raw: '{"run":1}' },
+      NOW.toISOString(),
+      {
+        recovery: { ...scope, status: 'pass' },
+      },
+    )
+    store.savePoint(PROJECT, { ...point, commit: second, evidence: { 'component-size': scope } })
+    store.savePoint(PROJECT, { ...point, commit: head })
+    const view = await dashboard().report('all')
+    expect(view.history.architecture?.map(({ commit }) => commit)).toEqual([first, second, head])
+    expect(view.history.architecture?.[1]?.evidence).toMatchObject({
+      recovery: { status: 'pass' },
+      'historical-cochange': { source: 'Git' },
+      'component-size': { source: 'Git' },
+    })
+    expect(view.history.architecture?.[2]?.evidence).toBeUndefined()
   })
 
   it('compares two quality snapshots and two runtime samples with visible missing states', async () => {

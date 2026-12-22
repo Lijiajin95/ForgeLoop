@@ -1,9 +1,15 @@
+import { messageOf } from './part-01'
 import { ReactRuntime, h } from './runtime'
-import { Chip, formatMoment, shortSha } from './shared'
+import { Chip, formatMoment, shortCommitId } from './shared'
+import { ArchitectureObservations } from './architecture-observations'
 import { architectureMetricGroups } from './architecture-metrics-catalog'
 
 type Point = ReliabilityContract.ArchitectureCommitPoint
 type StructuralMetric = keyof NonNullable<Point['metrics']>
+type CapabilityCheck = {
+  readonly metric: string
+  readonly evidence: ReliabilityContract.ArchitectureMetricEvidence
+}
 
 const structural = [
   'dependencyEdges',
@@ -28,6 +34,12 @@ type Series = {
 const definitions = architectureMetricGroups.flatMap(({ metrics }) => metrics)
 const observations = ['boundary', 'propagation', 'diffusion', 'capabilities'] as const
 type Observation = (typeof observations)[number]
+const capabilityRows = [
+  'recovery',
+  'idempotency-consistency',
+  'platform-compatibility',
+  'replacement-cost',
+] as const
 const guideTopics = {
   boundary: ['guideBoundaryChecks', 'guideBoundaryChanges'],
   propagation: ['guidePropagationBaseline', 'guidePropagationScale'],
@@ -182,13 +194,14 @@ function metricChart(props: {
             r: picked || point.commit === props.baseline ? 5 : 3,
             onClick: () => props.onSelect(point.commit),
           },
-          h('title', null, shortSha(point.commit) + ' ' + display(props.metric.unit, value)),
+          h('title', null, point.commit + ' ' + display(props.metric.unit, value)),
         ),
         index === 0 || index === values.length - 1
           ? h(
               'text',
               { x: x(index), y: 166, textAnchor: index === 0 ? 'start' : 'end' },
-              shortSha(point.commit),
+              h('title', null, point.commit),
+              shortCommitId(point.commit),
             )
           : null,
       )
@@ -200,7 +213,7 @@ function snapshotIdentity(t: Translator, point: Point) {
   return h(
     'div',
     { className: 'flb-arch-identity' },
-    h('code', { title: point.commit }, point.commit),
+    h('code', { title: point.commit }, shortCommitId(point.commit)),
     formatMoment(point.committedAt),
     point.parentCommit != null
       ? h(
@@ -208,7 +221,7 @@ function snapshotIdentity(t: Translator, point: Point) {
           null,
           t('reliability.architecture.parent'),
           ' ',
-          h('code', { title: point.parentCommit }, shortSha(point.parentCommit)),
+          h('code', { title: point.parentCommit }, shortCommitId(point.parentCommit)),
         )
       : null,
   )
@@ -326,10 +339,24 @@ function boundaryStatus(t: Translator, current: Point | undefined) {
   return { tone: 'idle', value: t('reliability.architecture.unavailable') }
 }
 
+function readCapabilityEvidence(current: Point | undefined, points: readonly Point[]) {
+  const checks = capabilityRows.flatMap((metric) => {
+    const evidence = current?.evidence?.[metric]
+    return evidence ? [{ metric, evidence }] : []
+  })
+  const evidenceCommit =
+    checks.length === 0
+      ? points.findLast((point) => capabilityRows.some((metric) => point.evidence?.[metric]))
+          ?.commit
+      : undefined
+  return { checks, evidenceCommit }
+}
+
 function observationPicker(props: {
   t: Translator
   active: Observation
   point: Point | undefined
+  capabilityCount: number
   onChange: (value: Observation) => void
 }) {
   const { t, point } = props
@@ -342,7 +369,13 @@ function observationPicker(props: {
     propagation: pc === null ? noData : 'PC ' + display('ratio', pc),
     diffusion:
       files === null ? noData : t('reliability.architecture.changedFiles', { count: files }),
-    capabilities: noData,
+    capabilities:
+      props.capabilityCount === 0
+        ? noData
+        : t('reliability.architecture.capabilityCount', {
+            count: props.capabilityCount,
+            total: capabilityRows.length,
+          }),
   }
   return h(
     'div',
@@ -401,7 +434,7 @@ function historyTable(t: Translator, points: readonly Point[], metric: Series) {
               h(
                 'tr',
                 { key: point.commit },
-                h('td', { title: point.commit }, shortSha(point.commit)),
+                h('td', { title: point.commit }, shortCommitId(point.commit)),
                 h('td', null, formatMoment(point.committedAt)),
                 h('td', null, display(metric.unit, reading(point, metric.key))),
               ),
@@ -412,7 +445,121 @@ function historyTable(t: Translator, points: readonly Point[], metric: Series) {
   )
 }
 
-function measurementCatalog(t: Translator, point: Point | undefined, language: 0 | 1) {
+const definitionsNeeded = new Set([
+  'required-relations',
+  'boundary-leaks',
+  'rule-evidence',
+  'policy-exceptions',
+  'weighted-propagation',
+  'external-dependency-concentration',
+  'decoupling-level',
+  'semantic-cohesion',
+  'architectural-smells',
+  'compatibility-and-retirement',
+  'data-ownership-coupling',
+  'testability',
+  'availability',
+  'authorization-coverage',
+])
+
+function libraryMappingDetails(point: Point | undefined, language: 0 | 1) {
+  const review = point?.evidence?.['library-mapping-review']
+  if (!review) return null
+  return h(
+    'details',
+    { className: 'flb-arch-guide', 'data-architecture-library': true },
+    h(
+      'summary',
+      null,
+      language === 0 ? '需求库与实现映射' : 'Requirement library and implementation mappings',
+    ),
+    h('p', null, review.summary[language]),
+    h(
+      'p',
+      null,
+      language === 0
+        ? '在需求库的已确认版本中登记组件职责和适用提交。下列源码引用可用于复核职责。'
+        : 'Record responsibilities and the applicable commit in a confirmed library version. Review cited sources before assigning responsibility.',
+    ),
+    h(
+      'dl',
+      null,
+      review.values?.map((item, i) =>
+        h(
+          'div',
+          { key: i },
+          h('dt', null, item.label[language]),
+          h(
+            'dd',
+            { style: { overflowWrap: 'anywhere' } },
+            item.label[1] === 'Suggested component mapping'
+              ? h(
+                  'details',
+                  null,
+                  h('summary', null, language === 0 ? '查看可编辑的草案' : 'View editable draft'),
+                  h('pre', { style: { whiteSpace: 'pre-wrap' } }, item.value),
+                )
+              : item.value,
+          ),
+        ),
+      ),
+    ),
+  )
+}
+
+function catalogReading(
+  t: Translator,
+  language: 0 | 1,
+  point: Point | undefined,
+  definition: (typeof definitions)[number],
+) {
+  const value = reading(point, definition.key)
+  if (value !== null) return display(definition.unit, value)
+  const evidence = point?.evidence?.[definition.key]
+  if (!evidence) {
+    const status = definitionsNeeded.has(definition.key) ? 'needsDefinition' : 'needsData'
+    return t('reliability.architecture.catalogStatus.' + status)
+  }
+  const { status, source, summary, values } = evidence
+  const label = status === 'partial' ? 'catalogStatus.partial' : 'capabilityScenario.' + status
+  return h(
+    'div',
+    null,
+    h(
+      Chip,
+      { tone: status === 'pass' ? 'success' : status === 'fail' ? 'error' : 'idle' },
+      t('reliability.architecture.' + label),
+    ),
+    h('p', { className: 'flb-rel-note' }, summary[language]),
+    values?.[0]
+      ? h('p', { className: 'flb-rel-note' }, values[0].label[language] + ' · ' + values[0].value)
+      : null,
+    values !== undefined && values.length > 1
+      ? h(
+          'details',
+          null,
+          h('summary', null, t('reliability.architecture.catalogValues')),
+          h(
+            'ul',
+            null,
+            values
+              .slice(1)
+              .map(({ label, value }) =>
+                h('li', { key: label[1] }, label[language] + ' · ' + value),
+              ),
+          ),
+        )
+      : null,
+    h('p', { className: 'flb-rel-note' }, source),
+  )
+}
+
+function measurementCatalog(
+  t: Translator,
+  point: Point | undefined,
+  language: 0 | 1,
+  scoped: ReadonlySet<string>,
+) {
   return h(
     'details',
     { className: 'flb-rel-trend-table' },
@@ -443,29 +590,25 @@ function measurementCatalog(t: Translator, point: Point | undefined, language: 0
             h(
               'tbody',
               null,
-              group.metrics.map((definition) => {
-                const value = reading(point, definition.key)
-                const method = definition.method[language]
-                const missing = (definition.missing ?? group.missing)[language]
-                return h(
-                  'tr',
-                  { key: definition.key, 'data-architecture-metric': definition.key },
-                  h('th', { scope: 'row' }, definition.label[language]),
-                  h(
-                    'td',
-                    null,
-                    value === null
-                      ? t('reliability.architecture.unavailable')
-                      : display(definition.unit, value),
-                  ),
-                  h(
-                    'td',
-                    null,
-                    method,
-                    value === null ? h('p', { className: 'flb-rel-note' }, missing) : null,
-                  ),
-                )
-              }),
+              group.metrics
+                .filter(({ key }) => !scoped.has(key) || point?.evidence?.[key] !== undefined)
+                .map((definition) => {
+                  const value = reading(point, definition.key)
+                  const method = definition.method[language]
+                  const missing = (definition.missing ?? group.missing)[language]
+                  return h(
+                    'tr',
+                    { key: definition.key, 'data-architecture-metric': definition.key },
+                    h('th', { scope: 'row' }, definition.label[language]),
+                    h('td', null, catalogReading(t, language, point, definition)),
+                    h(
+                      'td',
+                      null,
+                      method,
+                      value === null ? h('p', { className: 'flb-rel-note' }, missing) : null,
+                    ),
+                  )
+                }),
             ),
           ),
         ),
@@ -474,16 +617,76 @@ function measurementCatalog(t: Translator, point: Point | undefined, language: 0
   )
 }
 
+function EvaluationButton(props: {
+  t: Translator
+  commit: string
+  onEvaluate: (commit: string) => Promise<void>
+}) {
+  const { t, commit, onEvaluate } = props
+  const [progress, setProgress] = ReactRuntime.useState<{
+    busy: boolean
+    commit: string
+    error: string
+  }>({
+    busy: false,
+    commit: '',
+    error: '',
+  })
+  const evaluate = () => {
+    if (progress.busy) return
+    setProgress({ busy: true, commit, error: '' })
+    void onEvaluate(commit).then(
+      () => setProgress({ busy: false, commit, error: '' }),
+      (error: unknown) => setProgress({ busy: false, commit, error: messageOf(error) }),
+    )
+  }
+  return h(
+    'div',
+    { className: 'flb-card-actions' },
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'flb-refresh',
+        title: commit,
+        disabled: progress.busy,
+        'aria-busy': progress.busy,
+        onClick: evaluate,
+      },
+      t(
+        progress.busy ? 'reliability.architecture.evaluating' : 'reliability.architecture.evaluate',
+      ),
+    ),
+    progress.commit === '' || progress.busy
+      ? null
+      : h(
+          'span',
+          {
+            role: progress.error === '' ? 'status' : 'alert',
+            className: progress.error === '' ? 'flb-card-action-message' : 'flb-card-failure',
+          },
+          progress.error === ''
+            ? t('reliability.architecture.evaluated', { commit: shortCommitId(progress.commit) })
+            : t('reliability.architecture.evaluateFailed', {
+                commit: shortCommitId(progress.commit),
+                error: progress.error,
+              }),
+        ),
+  )
+}
+
 function commitPicker(props: {
   t: Translator
   points: readonly Point[]
-  selected: Point
+  selected: string
+  unmeasuredHead: string | undefined
   earlier: readonly Point[]
   baseline: string
   automatic: Point | undefined
   compare: boolean
   onSelect: (value: string) => void
   onBaseline: (value: string) => void
+  onEvaluate: ((commit: string) => Promise<void>) | undefined
 }) {
   const { t, selected, earlier, automatic } = props
   function options(points: readonly Point[]) {
@@ -492,8 +695,8 @@ function commitPicker(props: {
       .map((point) =>
         h(
           'option',
-          { key: point.commit, value: point.commit },
-          shortSha(point.commit) + ' · ' + formatMoment(point.committedAt),
+          { key: point.commit, value: point.commit, title: point.commit },
+          shortCommitId(point.commit) + ' · ' + formatMoment(point.committedAt),
         ),
       )
   }
@@ -507,10 +710,20 @@ function commitPicker(props: {
       h(
         'select',
         {
-          value: selected.commit,
+          value: selected,
+          title: selected,
           onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
             props.onSelect(event.currentTarget.value),
         },
+        props.unmeasuredHead === undefined
+          ? null
+          : h(
+              'option',
+              { value: props.unmeasuredHead, title: props.unmeasuredHead },
+              t('reliability.architecture.headUnmeasured', {
+                commit: shortCommitId(props.unmeasuredHead),
+              }),
+            ),
         options(props.points),
       ),
     ),
@@ -523,20 +736,98 @@ function commitPicker(props: {
             'select',
             {
               value: props.baseline,
+              title: props.baseline || automatic?.commit,
               onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
                 props.onBaseline(event.currentTarget.value),
             },
             h(
               'option',
-              { value: '' },
+              { value: '', title: automatic?.commit },
               automatic
                 ? t('reliability.architecture.automaticBaseline', {
-                    commit: shortSha(automatic.commit),
+                    commit: shortCommitId(automatic.commit),
                   })
                 : t('reliability.architecture.noBaseline'),
             ),
             options(earlier),
           ),
+        )
+      : null,
+    props.onEvaluate
+      ? h(EvaluationButton, { t, commit: selected, onEvaluate: props.onEvaluate })
+      : null,
+  )
+}
+
+function capabilityDetails(props: {
+  t: Translator
+  language: 0 | 1
+  checks: readonly CapabilityCheck[]
+  evidenceCommit: string | undefined
+  onSelect: (commit: string) => void
+  onOpenEvidence: (() => void) | undefined
+}) {
+  const { t, language, checks, evidenceCommit } = props
+  return h(
+    'div',
+    { className: 'flb-arch-capabilities' },
+    h(
+      'p',
+      { className: 'flb-arch-description' },
+      t(
+        checks.length === 0
+          ? 'reliability.architecture.capabilitiesMissing'
+          : 'reliability.architecture.capabilitiesScoped',
+      ),
+    ),
+    h(
+      'ul',
+      null,
+      capabilityRows.map((metric) => {
+        const check = checks.find((item) => item.metric === metric)?.evidence
+        const outcome = check?.status
+        return h(
+          'li',
+          { key: metric, 'data-architecture-capability': metric },
+          h(
+            'div',
+            null,
+            metricOf(language, metric).label,
+            check ? h('p', { className: 'flb-rel-note' }, check.summary[language]) : null,
+          ),
+          check
+            ? h(
+                Chip,
+                { tone: outcome === 'pass' ? 'success' : outcome === 'fail' ? 'error' : 'idle' },
+                t(
+                  outcome === 'partial'
+                    ? 'reliability.architecture.catalogStatus.partial'
+                    : 'reliability.architecture.capabilityScenario.' + outcome,
+                ),
+              )
+            : h(Chip, { tone: 'idle' }, t('reliability.architecture.unavailable')),
+        )
+      }),
+    ),
+    evidenceCommit !== undefined
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'flb-card-action',
+            title: evidenceCommit,
+            onClick: () => props.onSelect(evidenceCommit),
+          },
+          t('reliability.architecture.openCapabilityCommit', {
+            commit: shortCommitId(evidenceCommit),
+          }),
+        )
+      : null,
+    props.onOpenEvidence
+      ? h(
+          'button',
+          { type: 'button', className: 'flb-card-action', onClick: props.onOpenEvidence },
+          t('reliability.architecture.openEvidence'),
         )
       : null,
   )
@@ -548,40 +839,15 @@ function observationDetails(props: {
   observation: Observation
   selected: Point | undefined
   baseline: Point | undefined
+  checks: readonly CapabilityCheck[]
+  evidenceCommit: string | undefined
+  onSelect: (commit: string) => void
   onOpenEvidence: (() => void) | undefined
 }) {
   const { t, language, selected, baseline } = props
   const metrics = (keys: readonly string[]) => keys.map((key) => metricOf(language, key))
   if (props.observation === 'capabilities') {
-    return h(
-      'div',
-      { className: 'flb-arch-capabilities' },
-      h(
-        'p',
-        { className: 'flb-arch-description' },
-        t('reliability.architecture.capabilitiesMissing'),
-      ),
-      h(
-        'ul',
-        null,
-        ['recovery', 'idempotency-consistency', 'platform-compatibility', 'replacement-cost'].map(
-          (key) =>
-            h(
-              'li',
-              { key },
-              metricOf(language, key).label,
-              h(Chip, { tone: 'idle' }, t('reliability.architecture.unavailable')),
-            ),
-        ),
-      ),
-      props.onOpenEvidence
-        ? h(
-            'button',
-            { type: 'button', className: 'flb-card-action', onClick: props.onOpenEvidence },
-            t('reliability.architecture.openEvidence'),
-          )
-        : null,
-    )
+    return capabilityDetails(props)
   }
   if (!selected) return h('p', { className: 'flb-rel-empty' }, t('reliability.architecture.empty'))
   if (props.observation === 'boundary') {
@@ -696,9 +962,34 @@ function observationTrend(props: {
   )
 }
 
+function commitSelection(
+  points: readonly Point[],
+  head: string | undefined,
+  selected: string,
+  baselineKey: string,
+) {
+  const unmeasuredHead = points.some(({ commit }) => commit === head) ? undefined : head
+  const selectedCommit =
+    selected === head || points.some(({ commit }) => commit === selected)
+      ? selected
+      : (head ?? points.at(-1)?.commit)
+  const index = points.findIndex(({ commit }) => commit === selectedCommit)
+  const current = points[index]
+  const earlier = index < 0 ? points : points.slice(0, index)
+  const parentCommit = current?.parentCommit
+  const automatic =
+    parentCommit == null ? earlier.at(-1) : earlier.find(({ commit }) => commit === parentCommit)
+  const explicit = earlier.find(({ commit }) => commit === baselineKey)
+  const baseline = explicit ?? automatic
+  return { selectedCommit, current, earlier, unmeasuredHead, automatic, explicit, baseline }
+}
+
 export function ArchitectureHistory(props: {
   t: Translator
   points: readonly Point[]
+  scopedReadings?: readonly ReliabilityContract.ArchitectureObservationView[] | undefined
+  head?: string | undefined
+  onEvaluate?: ((commit: string) => Promise<void>) | undefined
   onOpenEvidence?: () => void
 }) {
   const { t, points } = props
@@ -706,15 +997,9 @@ export function ArchitectureHistory(props: {
   const [metricKey, setMetric] = ReactRuntime.useState('')
   const [observation, setObservation] = ReactRuntime.useState<Observation>('propagation')
   const [baselineKey, setBaseline] = ReactRuntime.useState('')
-  const selectedIndex = points.findIndex(({ commit }) => commit === selected)
-  const index = selectedIndex < 0 ? points.length - 1 : selectedIndex
-  const current = points[index]
-  const earlier = points.slice(0, Math.max(0, index))
-  const parentCommit = current?.parentCommit
-  const automatic =
-    parentCommit == null ? earlier.at(-1) : earlier.find(({ commit }) => commit === parentCommit)
-  const explicit = earlier.find(({ commit }) => commit === baselineKey)
-  const baseline = explicit ?? automatic
+  const { selectedCommit, current, earlier, unmeasuredHead, automatic, explicit, baseline } =
+    commitSelection(points, props.head, selected, baselineKey)
+  const { checks, evidenceCommit } = readCapabilityEvidence(current, points)
   const language = t('reliability.architecture.catalogLanguage') === 'zh' ? 0 : 1
   const series = trendMetrics(language, points, observation)
   const preferred = {
@@ -744,20 +1029,28 @@ export function ArchitectureHistory(props: {
         t('reliability.architecture.count', { count: points.length }),
       ),
     ),
-    current
+    selectedCommit !== undefined
       ? commitPicker({
           t,
           points,
-          selected: current,
+          selected: selectedCommit,
+          unmeasuredHead,
           earlier,
           baseline: explicit?.commit ?? '',
           automatic,
-          compare: observation === 'propagation',
+          compare: current !== undefined && observation === 'propagation',
           onSelect: setSelected,
           onBaseline: setBaseline,
+          onEvaluate: props.onEvaluate,
         })
       : null,
-    observationPicker({ t, active: observation, point: current, onChange: setObservation }),
+    observationPicker({
+      t,
+      active: observation,
+      point: current,
+      capabilityCount: checks.length,
+      onChange: setObservation,
+    }),
     h(
       'section',
       {
@@ -772,6 +1065,9 @@ export function ArchitectureHistory(props: {
         observation,
         selected: current,
         baseline,
+        checks,
+        evidenceCommit,
+        onSelect: setSelected,
         onOpenEvidence: props.onOpenEvidence,
       }),
       readingGuide(t, observation),
@@ -788,7 +1084,15 @@ export function ArchitectureHistory(props: {
           })
         : null,
     ),
-    measurementCatalog(t, current, language),
+    libraryMappingDetails(current, language),
+    props.scopedReadings === undefined
+      ? null
+      : h(ArchitectureObservations, {
+          readings: props.scopedReadings,
+          language,
+          selected: selectedCommit,
+        }),
+    measurementCatalog(t, current, language, new Set(props.scopedReadings?.map(({ key }) => key))),
   )
 }
 
@@ -802,6 +1106,11 @@ export const architectureZh = {
   'reliability.architecture.scope': '结构扫描缺口',
   'reliability.architecture.metric': '趋势指标',
   'reliability.architecture.commit': '分析提交',
+  'reliability.architecture.headUnmeasured': '{commit} · HEAD 尚未评估',
+  'reliability.architecture.evaluate': '立即评估',
+  'reliability.architecture.evaluating': '正在评估…',
+  'reliability.architecture.evaluated': '{commit} 的架构度量已更新',
+  'reliability.architecture.evaluateFailed': '{commit} 评估失败 · {error}',
   'reliability.architecture.empty': '暂无架构快照。采集提交后刷新度量页。',
   'reliability.architecture.emptyMetric': '该指标暂无可绘制的数据。',
   'reliability.architecture.unavailable': '未评估',
@@ -810,7 +1119,11 @@ export const architectureZh = {
   'reliability.architecture.parent': '第一父提交',
   'reliability.architecture.catalog': '架构度量方法与数据',
   'reliability.architecture.catalogLanguage': 'zh',
-  'reliability.architecture.catalogScope': '实测值对应所选提交。未评估项列出所需证据。',
+  'reliability.architecture.catalogScope': '数值和证据对应所选提交。窗口统计另列样本范围。',
+  'reliability.architecture.catalogStatus.partial': '已有部分数据',
+  'reliability.architecture.catalogStatus.needsDefinition': '缺测量定义',
+  'reliability.architecture.catalogStatus.needsData': '缺采集或样本',
+  'reliability.architecture.catalogValues': '查看观测明细',
   'reliability.architecture.metricName': '指标',
   'reliability.architecture.reading': '观测值',
   'reliability.architecture.method': '测量方法',
@@ -834,6 +1147,12 @@ export const architectureZh = {
   'reliability.architecture.diffusionMissing': '按需求统计的业务组件数、跨界修改和返工尚未采集。',
   'reliability.architecture.capabilitiesMissing':
     '当前没有与所选提交绑定的架构场景验收记录。工程与运行证据按项目时间窗汇总。',
+  'reliability.architecture.capabilitiesScoped':
+    '这些结果与所选提交绑定。检查结论仅覆盖各项列出的场景。',
+  'reliability.architecture.capabilityCount': '{count}/{total} 项有证据',
+  'reliability.architecture.capabilityScenario.pass': '局部场景通过',
+  'reliability.architecture.capabilityScenario.fail': '局部场景失败',
+  'reliability.architecture.openCapabilityCommit': '查看有证据的提交 {commit}',
   'reliability.architecture.evidenceTitle': '工程与运行证据',
   'reliability.architecture.openEvidence': '展开工程与运行证据',
   'reliability.architecture.scopeNote': '横轴按主线提交顺序排列。缺少读数或口径变化时断线。',
@@ -870,6 +1189,11 @@ export const architectureEn = {
   'reliability.architecture.scope': 'Structural scan gaps',
   'reliability.architecture.metric': 'Trend metric',
   'reliability.architecture.commit': 'Snapshot commit',
+  'reliability.architecture.headUnmeasured': '{commit} · Unmeasured HEAD',
+  'reliability.architecture.evaluate': 'Evaluate now',
+  'reliability.architecture.evaluating': 'Evaluating…',
+  'reliability.architecture.evaluated': 'Architecture metrics updated for {commit}',
+  'reliability.architecture.evaluateFailed': 'Evaluation failed for {commit} · {error}',
   'reliability.architecture.empty':
     'No architecture snapshots yet. Collect commit metrics, then refresh this tab.',
   'reliability.architecture.emptyMetric': 'No measurements to plot for this metric.',
@@ -879,6 +1203,10 @@ export const architectureEn = {
   'reliability.architecture.parent': 'First parent',
   'reliability.architecture.catalog': 'Architecture metric methods and readings',
   'reliability.architecture.catalogLanguage': 'en',
+  'reliability.architecture.catalogStatus.partial': 'Partial data',
+  'reliability.architecture.catalogStatus.needsDefinition': 'Definition needed',
+  'reliability.architecture.catalogStatus.needsData': 'Collection or samples needed',
+  'reliability.architecture.catalogValues': 'View observations',
   'reliability.architecture.catalogScope':
     'Readings apply to the selected commit. Unavailable readings list the evidence required.',
   'reliability.architecture.metricName': 'Metric',
@@ -907,6 +1235,12 @@ export const architectureEn = {
     'Business components touched, cross-boundary changes and rework per requirement have no readings yet.',
   'reliability.architecture.capabilitiesMissing':
     'Architecture scenario results are unavailable for this commit. Engineering and runtime evidence covers the project reporting window.',
+  'reliability.architecture.capabilitiesScoped':
+    'These results are bound to the selected commit. Each outcome covers only the scenario shown.',
+  'reliability.architecture.capabilityCount': '{count}/{total} with evidence',
+  'reliability.architecture.capabilityScenario.pass': 'Scoped check passed',
+  'reliability.architecture.capabilityScenario.fail': 'Scoped check failed',
+  'reliability.architecture.openCapabilityCommit': 'View evidence for {commit}',
   'reliability.architecture.evidenceTitle': 'Engineering and runtime evidence',
   'reliability.architecture.openEvidence': 'Open engineering and runtime evidence',
   'reliability.architecture.scopeNote':

@@ -696,6 +696,17 @@ export const RELIABILITY_CSS = `
 .flb-arch-observation[data-tone=error] strong{color:var(--dsw-alias-state-error-primary)}
 .flb-arch-observation[data-tone=success] strong{color:var(--dsw-alias-state-success-primary)}
 .flb-arch-observation[aria-pressed=true]{border-color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,var(--dsw-alias-bg-base))}
+.flb-arch-observed{border-block-start:1px solid var(--dsw-alias-border-l1);padding-block:10px;display:grid;gap:6px}
+.flb-arch-observed h4{font-size:14px;margin:0}
+.flb-arch-observed-group{border:1px solid var(--dsw-alias-border-l1);border-inline-start:3px solid var(--dsw-alias-border-l2);border-radius:4px;padding:8px 10px}
+.flb-arch-observed-group>summary{cursor:pointer}
+.flb-arch-observed-group>summary span{margin-inline-start:10px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.flb-arch-observed-group>summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.flb-arch-observed-row{padding-block:8px;border-block-start:1px solid var(--dsw-alias-border-l1);overflow-wrap:anywhere}
+.flb-arch-observed-row:first-of-type{margin-top:7px}
+.flb-arch-observed-row header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.flb-arch-observed-row h5{margin:0;font-size:12px}
+.flb-arch-observed-meta{font-variant-numeric:tabular-nums;font-size:11px;line-height:1.6;margin:3px 0;color:var(--dsw-alias-label-secondary)}
 .flb-arch-observation-panel{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:12px 0 2px;border-block-start:1px solid var(--dsw-alias-border-l1)}
 .flb-arch-observation-panel h4{margin:0;font-size:14px}
 .flb-arch-description,.flb-arch-notice{margin:6px 0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}

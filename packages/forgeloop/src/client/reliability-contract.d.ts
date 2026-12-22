@@ -143,6 +143,11 @@ declare namespace ReliabilityContract {
       readonly branches: number
     }
     readonly files: readonly CoverageFile[]
+    readonly perFile?: {
+      readonly total: number
+      readonly passed: number
+      readonly failedFiles: readonly string[]
+    }
   }
 
   interface KeyCoverageFile extends CoveragePercentages {
@@ -229,6 +234,16 @@ declare namespace ReliabilityContract {
     readonly revision: string
   }
 
+  interface ArchitectureMetricEvidence {
+    readonly status: 'partial' | 'pass' | 'fail'
+    readonly source: string
+    readonly summary: readonly [zh: string, en: string]
+    readonly values?: readonly {
+      readonly label: readonly [zh: string, en: string]
+      readonly value: string
+    }[]
+  }
+
   interface ArchitectureCommitPoint {
     readonly commit: string
     readonly committedAt: string
@@ -237,6 +252,7 @@ declare namespace ReliabilityContract {
     readonly measurementSha256?: string
     readonly parentCommit?: string | null
     readonly observations?: Readonly<Record<string, number | null>>
+    readonly evidence?: Readonly<Record<string, ArchitectureMetricEvidence>>
     readonly metrics: {
       readonly modules: number
       readonly dependencyEdges: number
@@ -606,7 +622,28 @@ declare namespace ReliabilityContract {
     readonly previous: number
   }
 
+  interface ArchitectureObservationView {
+    readonly key: string
+    readonly scope: 'commit' | 'task' | 'deployment' | 'runtime' | 'scenario' | 'experiment'
+    readonly population: readonly [string, string]
+    readonly status: 'missing' | 'partial' | 'measured'
+    readonly sources: readonly string[]
+    readonly cohort: string | null
+    readonly commit: string | null
+    readonly from: string | null
+    readonly to: string
+    readonly samples: number
+    readonly values: readonly {
+      readonly label: readonly [string, string]
+      readonly value: number | null
+      readonly denominator: number
+      readonly unit: 'count' | 'ratio' | 'ms' | 'seconds' | 'decimal'
+    }[]
+  }
+
   interface ReliabilityHistoryView {
+    readonly architectureHead?: string
+    readonly architectureObservations?: readonly ArchitectureObservationView[]
     readonly architecture?: readonly ArchitectureCommitPoint[]
     readonly samples: readonly ReliabilitySample[]
     readonly snapshots: readonly SnapshotHistoryPoint[]

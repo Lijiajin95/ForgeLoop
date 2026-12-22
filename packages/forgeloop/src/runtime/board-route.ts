@@ -3,6 +3,8 @@ import type { ForgeLoopConfig } from '../config.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { errorMessage, RuleViolationError } from '../domain/errors.js'
+import { architectureCommitSha } from '../records/architecture-metrics.js'
+import { evaluateArchitecture } from './architecture-evaluation.js'
 import { parseReliabilityWindow } from '../domain/reliability.js'
 import { attentionView, BOARD_MAX_LIMIT } from './board.js'
 import type { Coordinator } from './coordinator.js'
@@ -45,6 +47,7 @@ const BOARD_ENDPOINTS = [
   'stop',
   'cancel',
   'reliability',
+  'architecture-evaluate',
   'delivery-metrics',
   'library',
   'library-entry',
@@ -358,6 +361,20 @@ async function handleReliability(body: BoardBody | null, context: BoardContext):
     return boardResponse(boardFailure('bad_request', '可靠性窗口只能是 7d、30d、90d 或 all'), 400)
   }
   return boardResponse({ ok: true, value: await context.runtime.reliability(window) })
+}
+
+async function handleArchitectureEvaluate(
+  body: BoardBody | null,
+  context: BoardContext,
+): Promise<Response> {
+  const commit = body?.['commit']
+  if (!architectureCommitSha(commit)) {
+    return boardResponse(boardFailure('bad_request', '需要完整的 Git 提交 SHA'), 400)
+  }
+  const result = await evaluateArchitecture(context.runtime.repo, context.config, commit)
+  if (result.ok) return boardResponse({ ok: true, value: result.data })
+  const status = result.code === 'busy' ? 409 : result.code === 'not_found' ? 404 : 422
+  return boardResponse(boardFailure(result.code, result.message), status)
 }
 
 function hasLibraryStatus(status: string, selected: string): boolean {
@@ -973,6 +990,8 @@ function handleWrite(
   endpoint: unknown,
   context: BoardContext,
 ): Response | Promise<Response> | null {
+  if (endpoint === 'architecture-evaluate') return handleArchitectureEvaluate(body, context)
+
   if (endpoint === 'answer-clarification') return handleAnswerClarification(body, context)
 
   if (endpoint === 'deployment-intent') return handleDeploymentIntent(body, context)
@@ -1239,6 +1258,18 @@ export function createScopedBoardFetch(
   return createBoardHandler(source, true)
 }
 
+function recordBoardTiming(context: BoardContext, started: number): void {
+  try {
+    context.runtime.repo.architectureObservations.recordBoardRequest(
+      context.config.project,
+      new Date().toISOString(),
+      performance.now() - started,
+    )
+  } catch {
+    return
+  }
+}
+
 function createBoardHandler(
   source: BoardScopeSource,
   scoped: boolean,
@@ -1282,15 +1313,27 @@ function createBoardHandler(
       }
       context = resolved
     }
-    try {
-      const handled =
-        handleRead(body, endpoint, context) ??
-        handleWrite(body, endpoint, context) ??
-        handleOps(body, endpoint, context) ??
-        handleBoardQuery(body, context)
-      return handled instanceof Promise ? await handled : handled
-    } catch (error) {
-      return boardResponse(boardFailure('internal', `看板读取失败：${errorMessage(error)}`), 500)
-    }
+    return boardDispatch(body, endpoint, context, scoped)
+  }
+}
+
+async function boardDispatch(
+  body: BoardBody | null,
+  endpoint: unknown,
+  context: BoardContext,
+  scoped: boolean,
+): Promise<Response> {
+  const started = performance.now()
+  try {
+    const handled =
+      handleRead(body, endpoint, context) ??
+      handleWrite(body, endpoint, context) ??
+      handleOps(body, endpoint, context) ??
+      handleBoardQuery(body, context)
+    const response = handled instanceof Promise ? await handled : handled
+    if (!scoped) recordBoardTiming(context, started)
+    return response
+  } catch (error) {
+    return boardResponse(boardFailure('internal', `看板读取失败：${errorMessage(error)}`), 500)
   }
 }

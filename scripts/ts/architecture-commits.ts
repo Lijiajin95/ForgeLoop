@@ -1,32 +1,61 @@
 #!/usr/bin/env node
-/** 从主线提交生成架构度量。用法：node scripts/ts/architecture-commits.ts [--limit 30] [--out <文件>] */
+/** 从第一父提交采集架构度量到项目记录库。 */
 
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix, resolve } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import {
+  ARCHITECTURE_HISTORY_LIMIT,
+  architectureCommitSha,
+  withArchitectureMetrics,
+} from '../../packages/forgeloop/src/records/architecture-metrics.ts'
+import {
+  observationPolicyPath,
+  observedSource,
+  removedSurfaceObservations,
+} from './support/architecture-observed-source.ts'
+import type { ObservationBatch } from '../../packages/forgeloop/src/domain/architecture-observations.js'
 import { inspectArchitecture, measureDependencies } from './support/architecture.ts'
 import { architectureFitness } from './support/architecture-history.ts'
 import {
+  architectureFileChanges,
+  changeWindowEvidence,
   compareMeasurements,
   completeGraph,
+  cycleCatalogEvidence,
+  findingHistoryEvidence,
+  type FindingObservation,
+  graphCatalogEvidence,
   graphMeasurements,
 } from './support/architecture-measurements.ts'
-import { parseJsonRecord, recordFieldOf, requireValue, stringFieldOf } from './support/runtime.ts'
+import {
+  apiCatalogEvidence,
+  apiSurface,
+  sourceCatalogEvidence,
+} from './support/architecture-source-facts.ts'
+import {
+  isRecord,
+  parseJsonRecord,
+  recordFieldOf,
+  requireValue,
+  stringFieldOf,
+} from './support/runtime.ts'
 
-const DEFAULT_LIMIT = 30
-const MAX_LIMIT = 90
+const DEFAULT_LIMIT = ARCHITECTURE_HISTORY_LIMIT
 
 interface CommitSource {
   readonly root: string
   readonly scratch: string
   readonly policyPath: string
   readonly source: string
+  readonly manifest: string
+  readonly toolPrefix: string | undefined
 }
 
 function git(root: string, args: readonly string[], input?: string): Buffer {
-  return execFileSync('git', [...args], {
+  return execFileSync('git', ['--no-replace-objects', ...args], {
     cwd: root,
     input,
     timeout: 30_000,
@@ -34,8 +63,16 @@ function git(root: string, args: readonly string[], input?: string): Buffer {
   })
 }
 
-function readTree(root: string, commit: string, source: string) {
-  const files = git(root, ['ls-tree', '-rz', commit, '--', source])
+function readTree(input: CommitSource, commit: string) {
+  const files = git(input.root, [
+    'ls-tree',
+    '-rz',
+    commit,
+    '--',
+    input.source,
+    input.manifest,
+    observationPolicyPath,
+  ])
     .toString('utf8')
     .split('\0')
     .filter(Boolean)
@@ -45,7 +82,9 @@ function readTree(root: string, commit: string, source: string) {
     const header = /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})$/.exec(file.slice(0, tab))
     if (
       !header ||
-      !path.startsWith(source + '/') ||
+      (!path.startsWith(input.source + '/') &&
+        path !== input.manifest &&
+        path !== observationPolicyPath) ||
       path !== posix.normalize(path) ||
       path.includes('\\')
     ) {
@@ -55,10 +94,14 @@ function readTree(root: string, commit: string, source: string) {
   })
 }
 
-function materialize(root: string, directory: string, commit: string, source: string): number {
-  const files = readTree(root, commit, source)
+function materialize(input: CommitSource, directory: string, commit: string): number {
+  const files = readTree(input, commit)
   if (files.length === 0) return 0
-  const blobs = git(root, ['cat-file', '--batch'], files.map(({ oid }) => oid).join('\n') + '\n')
+  const blobs = git(
+    input.root,
+    ['cat-file', '--batch'],
+    files.map(({ oid }) => oid).join('\n') + '\n',
+  )
   let offset = 0
   for (const file of files) {
     const newline = blobs.indexOf(10, offset)
@@ -82,13 +125,19 @@ function materialize(root: string, directory: string, commit: string, source: st
   return files.filter(({ path }) => path.endsWith('.ts')).length
 }
 
-function readCommit(input: CommitSource, commit: string) {
+function readCommit(input: CommitSource, commit: string, collectObservations: boolean) {
   const directory = join(input.scratch, commit)
   mkdirSync(directory)
   try {
-    const expectedFiles = materialize(input.root, directory, commit, input.source)
+    const expectedFiles = materialize(input, directory, commit)
     const report = inspectArchitecture(directory, input.policyPath)
-    return { report, expectedFiles }
+    return {
+      report,
+      expectedFiles,
+      scopedObservations: collectObservations ? observedSource(directory, report) : [],
+      sourceEvidence: sourceCatalogEvidence(directory, report),
+      surfaces: apiSurface(directory, input.source, input.manifest, input.toolPrefix),
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -117,36 +166,132 @@ function measureCommit(report: ReturnType<typeof inspectArchitecture>) {
   }
 }
 
+declare const __forgeloopMeasurementSha256: string | undefined
+
 function measurementDigest(): string {
+  if (typeof __forgeloopMeasurementSha256 === 'string') return __forgeloopMeasurementSha256
   return createHash('sha256')
     .update(readFileSync(import.meta.filename))
+    .update(
+      readFileSync(
+        new URL(
+          '../../packages/forgeloop/src/domain/architecture-declarations.ts',
+          import.meta.url,
+        ),
+      ),
+    )
     .update(readFileSync(new URL('./support/architecture-measurements.ts', import.meta.url)))
+    .update(readFileSync(new URL('./support/architecture-source-facts.ts', import.meta.url)))
+    .update(
+      readFileSync(new URL('./support/architecture-declared-observations.ts', import.meta.url)),
+    )
+    .update(readFileSync(new URL('./support/architecture-observed-source.ts', import.meta.url)))
     .digest('hex')
 }
 
-function writeHistory(outPath: string, content: string): void {
-  mkdirSync(dirname(outPath), { recursive: true })
-  const temporary = outPath + '.' + randomUUID() + '.tmp'
-  try {
-    writeFileSync(temporary, content, { flag: 'wx' })
-    renameSync(temporary, outPath)
-  } finally {
-    rmSync(temporary, { force: true })
+type CommitReport = ReturnType<typeof readCommit>
+
+function scopedEvidence(input: {
+  commit: string
+  current: CommitReport
+  previous: CommitReport | undefined
+  method: string
+}): readonly ObservationBatch[] {
+  if (input.current.scopedObservations.length === 0) return []
+  const related = [
+    ...input.current.scopedObservations,
+    ...removedSurfaceObservations(input.current.surfaces, input.previous?.surfaces),
+  ]
+  const at = new Date().toISOString()
+  return related.map(({ metric, cohort, kind, values }) => ({
+    metric,
+    cohort,
+    commit: input.commit,
+    from: at,
+    to: at,
+    completeness: 'partial',
+    source: { kind, ref: 'Git ' + input.commit + ' / collector ' + input.method },
+    samples: values.map((sample) => ({ ...sample, at })),
+  }))
+}
+
+function pointOf(input: {
+  commit: string
+  committedAt: string
+  measurementSha256: string
+  current: CommitReport
+  previous: (CommitReport & { commit: string }) | undefined
+  files: ReturnType<typeof architectureFileChanges>
+  findingSamples: readonly FindingObservation[]
+}) {
+  const { commit, committedAt, measurementSha256, current, previous, files, findingSamples } = input
+  const { report, expectedFiles, sourceEvidence, surfaces } = current
+  const changes = previous ? compareMeasurements(previous.report, report, files) : {}
+  return {
+    commit,
+    committedAt,
+    parentCommit: previous?.commit ?? null,
+    measurementSha256,
+    ...measureCommit(report),
+    observationBatches: scopedEvidence({ commit, current, previous, method: measurementSha256 }),
+    evidence: {
+      ...graphCatalogEvidence(report),
+      ...sourceEvidence,
+      ...apiCatalogEvidence(surfaces, previous?.surfaces),
+      ...cycleCatalogEvidence(previous?.report, report),
+      ...findingHistoryEvidence(findingSamples),
+    },
+    observations: {
+      expectedFiles,
+      'scan-coverage':
+        report.status === 'unavailable' || expectedFiles === 0
+          ? null
+          : report.moduleGraph.length / expectedFiles,
+      ...graphMeasurements(report),
+      ...changes,
+    },
   }
 }
 
-function measureCommits(input: CommitSource, commits: readonly string[][], includeFirst: boolean) {
+function selectionForLibrary(history: boolean, commits: readonly string[][]) {
+  if (history) return undefined
+  return commits.at(-1)?.[0]
+}
+
+function graphForSelection(
+  report: ReturnType<typeof inspectArchitecture>,
+  commit: string,
+  selected: string | undefined,
+) {
+  return selected === commit && completeGraph(report) ? { libraryGraph: report.moduleGraph } : {}
+}
+
+function measureCommits(
+  input: CommitSource,
+  commits: readonly string[][],
+  includeFirst: boolean,
+  includeWindow: boolean,
+) {
   const measurementSha256 = measurementDigest()
   const points = []
-  let previous: { commit: string; report: ReturnType<typeof inspectArchitecture> } | undefined
+  const selected = selectionForLibrary(includeWindow, commits)
+  const window: { committedAt: string; files: readonly string[] }[] = []
+  const findingSamples: FindingObservation[] = []
+  let previous: (CommitReport & { commit: string }) | undefined
   for (const [object, at] of commits) {
     const commit = requireValue(object)
-    const { report, expectedFiles } = readCommit(input, commit)
+    const current = readCommit(input, commit, !includeWindow)
+    const { report } = current
+    const committedAt = requireValue(at)
+    if (!includeWindow || previous || includeFirst) {
+      findingSamples.push({
+        at: committedAt,
+        findings: completeGraph(report) ? new Set(report.violations.map(({ id }) => id)) : null,
+      })
+    }
     if (previous || includeFirst) {
-      const changes = previous
-        ? compareMeasurements(
-            previous.report,
-            report,
+      const files = previous
+        ? architectureFileChanges(
             git(input.root, [
               'diff',
               '--numstat',
@@ -161,40 +306,40 @@ function measureCommits(input: CommitSource, commits: readonly string[][], inclu
               input.source,
             ]).toString('utf8'),
           )
-        : {}
+        : []
+      if (includeWindow && previous)
+        window.push({ committedAt, files: files.map(({ path }) => path) })
       points.push({
-        commit,
-        committedAt: requireValue(at),
-        parentCommit: previous?.commit ?? null,
-        measurementSha256,
-        ...measureCommit(report),
-        observations: {
-          expectedFiles,
-          'scan-coverage':
-            report.status === 'unavailable' || expectedFiles === 0
-              ? null
-              : report.moduleGraph.length / expectedFiles,
-          ...graphMeasurements(report),
-          ...changes,
-        },
+        ...graphForSelection(report, commit, selected),
+        ...pointOf({
+          commit,
+          committedAt,
+          measurementSha256,
+          current,
+          previous,
+          files,
+          findingSamples,
+        }),
       })
     }
-    previous = { commit, report }
+    previous = { commit, ...current }
   }
+  const latest = points.at(-1)
+  if (includeWindow && latest)
+    latest.evidence = { ...latest.evidence, ...changeWindowEvidence(window) }
   return points
 }
 
-export function collectArchitectureCommits(
+function withCommitSource<T>(
   root: string,
-  outPath: string,
-  limit = DEFAULT_LIMIT,
-): number {
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
-    throw new Error('历史快照数量必须在 1 到 ' + String(MAX_LIMIT) + ' 之间')
-  }
-  const base = git(root, ['rev-parse', 'HEAD']).toString('utf8').trim()
+  base: string,
+  operation: (source: CommitSource) => T,
+): T {
   const policy = git(root, ['show', base + ':contracts/architecture.json']).toString('utf8')
-  const pkg = stringFieldOf(recordFieldOf(parseJsonRecord(policy), 'runtime'), 'package')
+  const contract = parseJsonRecord(policy)
+  const registry = contract['model_surface']
+  const prefix = isRecord(registry) ? registry['prefix'] : undefined
+  const pkg = stringFieldOf(recordFieldOf(contract, 'runtime'), 'package')
   const source = pkg + '/src'
   if (
     !pkg ||
@@ -207,53 +352,122 @@ export function collectArchitectureCommits(
   ) {
     throw new Error('架构契约的源码目录不合法')
   }
-  const commits = git(root, [
+  const scratch = mkdtempSync(join(tmpdir(), 'forgeloop-architecture-commits-'))
+  try {
+    const policyPath = join(scratch, 'policy.json')
+    writeFileSync(policyPath, policy)
+    return operation({
+      root,
+      scratch,
+      policyPath,
+      source,
+      manifest: pkg + '/package.json',
+      toolPrefix: typeof prefix === 'string' && prefix !== '' ? prefix : undefined,
+    })
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+function firstParentCommits(root: string, commit: string, limit: number): readonly string[][] {
+  return git(root, [
     'log',
     '--first-parent',
     '-n',
-    String(limit + 1),
+    String(limit),
     '--format=%H%x09%cI',
-    base,
+    commit,
+    '--',
   ])
     .toString('utf8')
     .trim()
     .split('\n')
     .map((line) => line.split('\t'))
     .reverse()
-  const scratch = mkdtempSync(join(tmpdir(), 'forgeloop-architecture-commits-'))
-  try {
-    const policyPath = join(scratch, 'policy.json')
-    writeFileSync(policyPath, policy)
-    const points = measureCommits(
-      { root, scratch, policyPath, source },
-      commits,
-      commits.length <= limit,
-    )
-    if (git(root, ['rev-parse', 'HEAD']).toString('utf8').trim() !== base) {
-      throw new Error('采集期间 HEAD 已切换，请重新采集')
+}
+
+export function evaluateArchitectureCommit(root: string, commit: string) {
+  if (!architectureCommitSha(commit)) throw new Error('需要完整的 Git 提交 SHA')
+  const repository = git(root, ['rev-parse', '--show-toplevel']).toString('utf8').trim()
+  if (realpathSync(repository) !== realpathSync(root))
+    throw new Error('工作区不是 Git 项目的根目录')
+  const base = git(root, ['rev-parse', 'HEAD']).toString('utf8').trim()
+  const commits = firstParentCommits(root, commit, 2)
+  if (commits.at(-1)?.[0] !== commit) throw new Error('Git 提交身份不匹配')
+  return withCommitSource(root, base, (source) => {
+    const point = requireValue(measureCommits(source, commits, commits.length === 1, false).at(-1))
+    if (point.fitnessFunctions.every(({ status }) => status === 'unavailable')) {
+      throw new Error('架构评估无法读取该提交的有效源码和契约')
     }
-    writeHistory(outPath, JSON.stringify({ schemaVersion: 1, points }, null, 2) + '\n')
-    return points.length
-  } finally {
-    rmSync(scratch, { recursive: true, force: true })
+    return commit === base
+      ? point
+      : {
+          ...point,
+          observationBatches: point.observationBatches.filter(
+            ({ metric }) => metric !== 'policy-exceptions',
+          ),
+        }
+  })
+}
+
+export function collectArchitectureCommits(
+  root: string,
+  databasePath: string,
+  project: string,
+  limit = DEFAULT_LIMIT,
+): number {
+  if (!Number.isInteger(limit) || limit < 1 || limit > ARCHITECTURE_HISTORY_LIMIT) {
+    throw new Error('历史快照数量必须在 1 到 ' + String(ARCHITECTURE_HISTORY_LIMIT) + ' 之间')
   }
+  const base = git(root, ['rev-parse', 'HEAD']).toString('utf8').trim()
+  const commits = firstParentCommits(root, base, limit + 1)
+  const points = withCommitSource(root, base, (source) =>
+    measureCommits(source, commits, commits.length <= limit, true),
+  )
+  if (git(root, ['rev-parse', 'HEAD']).toString('utf8').trim() !== base) {
+    throw new Error('采集期间 HEAD 已切换，请重新采集')
+  }
+  withArchitectureMetrics(databasePath, (store) => {
+    store.replaceHistory(project, points)
+  })
+  return points.length
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.filename) {
   try {
     const root = process.cwd()
     const limitIndex = process.argv.indexOf('--limit')
-    const outIndex = process.argv.indexOf('--out')
-    const limit = limitIndex < 0 ? DEFAULT_LIMIT : Number(process.argv[limitIndex + 1])
-    const path =
-      outIndex < 0
-        ? join(root, 'reports/reliability/architecture-history.json')
-        : resolve(requireValue(process.argv[outIndex + 1], '输出路径'))
-    console.log(
-      '已采集 ' + String(collectArchitectureCommits(root, path, limit)) + ' 个 commit：' + path,
-    )
+    const flag = (name: string) => {
+      const index = process.argv.indexOf(name)
+      const value = index < 0 ? undefined : process.argv[index + 1]
+      if (value === undefined || value === '' || value.startsWith('--'))
+        throw new Error('需要指定 ' + name)
+      return value
+    }
+    if (process.argv.includes('--commit')) {
+      const evaluated = evaluateArchitectureCommit(root, flag('--commit'))
+      const output = process.argv.includes('--observation-artifact')
+        ? { schemaVersion: 1, observations: evaluated.observationBatches }
+        : evaluated
+      console.log(JSON.stringify(output))
+    } else {
+      collectHistoryFromArgs(root, flag, limitIndex)
+    }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error))
-    process.exitCode = 1
+    process.exitCode = 2
   }
+}
+
+function collectHistoryFromArgs(root: string, flag: (name: string) => string, limitIndex: number) {
+  if (process.argv.includes('--out')) throw new Error('请用 --db 指定项目 SQLite')
+  const path = resolve(flag('--db'))
+  const project = flag('--project')
+  const limit = limitIndex < 0 ? DEFAULT_LIMIT : Number(flag('--limit'))
+  console.log(
+    '已写入 ' +
+      collectArchitectureCommits(root, path, project, limit) +
+      ' 个提交的架构度量：' +
+      path,
+  )
 }

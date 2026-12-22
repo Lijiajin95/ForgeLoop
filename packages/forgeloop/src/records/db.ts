@@ -1,7 +1,11 @@
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { ARCHITECTURE_OBSERVATIONS_SCHEMA } from './architecture-observations.js'
+import { ARCHITECTURE_METRICS_SCHEMA } from './architecture-metrics.js'
 import { ANALYSIS_PENDING } from '../domain/status.js'
+
+export { ArchitectureObservationStore } from './architecture-observations.js'
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS requirements (
@@ -958,6 +962,22 @@ CREATE TABLE IF NOT EXISTS knowledge_chunks (
   PRIMARY KEY (source_id, seq)
 );
 
+CREATE TABLE IF NOT EXISTS library_rebuild_proposals (
+    project TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('proposed','stale')),
+    base_version INTEGER NOT NULL,
+    base_sha256 TEXT NOT NULL,
+    draft_body TEXT NOT NULL,
+    source_json TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    confirmed_at TEXT NOT NULL DEFAULT '',
+    confirmed_by TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (project,run_id,entry_id)
+);
+
 CREATE TABLE IF NOT EXISTS library_rebuilds (
   run_id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
@@ -1021,6 +1041,8 @@ export class Database {
       handle.exec('PRAGMA journal_mode = WAL')
       handle.exec('PRAGMA foreign_keys = OFF')
       handle.exec(SCHEMA)
+      handle.exec(ARCHITECTURE_METRICS_SCHEMA)
+      handle.exec(ARCHITECTURE_OBSERVATIONS_SCHEMA)
       ensureColumn(
         handle,
         'requirement_commitment_resolutions',

@@ -137,8 +137,7 @@ function importedLiteral(node: ts.Node): ts.StringLiteralLike | undefined {
   return value && ts.isStringLiteralLike(value) ? value : undefined
 }
 
-function importsOf(path: string, text: string): ReadonlyMap<string, number> {
-  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
+export function importsOf(source: ts.SourceFile): ReadonlyMap<string, number> {
   const imports = new Map<string, number>()
   const visit = (node: ts.Node): void => {
     const imported = importedLiteral(node)
@@ -179,7 +178,9 @@ function dependencyFindings(input: {
   const { root, file, text, layer, layerByFile, findings } = input
   const targets = new Set<string>()
   const forbidden = new Set(layer.forbiddenModules.map(hostModule))
-  for (const [specifier, line] of importsOf(file, text)) {
+  for (const [specifier, line] of importsOf(
+    ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true),
+  )) {
     const module = hostModule(specifier)
     if (forbidden.has(module)) {
       findings.push({
@@ -332,8 +333,13 @@ function scan(root: string, policyText: string) {
   }
 }
 
+declare const __forgeloopCheckerSha256: string | undefined
+
 export function inspectArchitecture(root: string, policyPath: string): ArchitectureReport {
-  const checkerSha256 = sha256(ts.version + '\n' + readFileSync(import.meta.filename, 'utf8'))
+  const checkerSha256 =
+    typeof __forgeloopCheckerSha256 === 'string'
+      ? __forgeloopCheckerSha256
+      : sha256(ts.version + '\n' + readFileSync(import.meta.filename, 'utf8'))
   const identity = { kind: 'architecture-report', schemaVersion: 1, checkerSha256 } as const
   let policySha256: string | null = null
   try {

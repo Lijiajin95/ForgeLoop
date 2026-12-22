@@ -1,3 +1,5 @@
+import type { ArchitectureObservationView } from '../domain/architecture-observations.js'
+import { architectureCommitSha } from '../records/architecture-metrics.js'
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync, type Stats } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -155,6 +157,8 @@ export interface FailureStageCount {
 }
 
 export interface ReliabilityHistoryView {
+  readonly architectureHead?: string
+  readonly architectureObservations?: readonly ArchitectureObservationView[]
   readonly architecture?: readonly ArchitectureCommitPoint[]
   readonly samples: readonly ReliabilitySample[]
   readonly snapshots: readonly SnapshotHistoryPoint[]
@@ -256,117 +260,6 @@ function samplePayloadOf(
   }
 }
 
-function digestOfArchitecture(value: unknown): string | null {
-  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : null
-}
-
-function metricCount(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
-}
-
-function architectureMetricsOf(raw: unknown): ArchitectureCommitPoint['metrics'] {
-  const metrics = asRecord(raw)
-  if (!metrics) return null
-  const modules = metricCount(metrics['modules'])
-  const dependencyEdges = metricCount(metrics['dependencyEdges'])
-  const crossLayerEdges = metricCount(metrics['crossLayerEdges'])
-  if (
-    modules === null ||
-    dependencyEdges === null ||
-    crossLayerEdges === null ||
-    crossLayerEdges > dependencyEdges
-  ) {
-    return null
-  }
-  return {
-    modules,
-    dependencyEdges,
-    crossLayerEdges,
-    crossLayerRatio: dependencyEdges === 0 ? null : crossLayerEdges / dependencyEdges,
-  }
-}
-
-function architectureFitnessOf(raw: unknown): ArchitectureCommitPoint['fitnessFunctions'] {
-  if (!Array.isArray(raw)) return []
-  return raw.flatMap((value: unknown): ArchitectureCommitPoint['fitnessFunctions'] => {
-    const rule = asRecord(value)
-    const id = rule?.['id']
-    const status = rule?.['status']
-    const threshold = metricCount(rule?.['threshold'])
-    const observed = metricCount(rule?.['observed'])
-    if (typeof id !== 'string' || id === '' || threshold === null) return []
-    if (status === 'unavailable') return [{ id, status, threshold, observed: null }]
-    if (observed === null) return []
-    const verdict = observed <= threshold ? 'passed' : 'violated'
-    if (status !== verdict) return []
-    return [{ id, status: verdict, threshold, observed }]
-  })
-}
-
-function validArchitectureObservation(key: string, value: unknown): value is number | null {
-  if (value === null) return true
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return false
-  if (
-    ['density', 'propagationCost', 'cyclicModuleRatio', 'edge-jaccard', 'scan-coverage'].includes(
-      key,
-    )
-  )
-    return value <= 1
-  return key === 'averageFanOut' || Number.isSafeInteger(value)
-}
-
-function architectureCommitOf(raw: unknown): ArchitectureCommitPoint | null {
-  const point = asRecord(raw)
-  if (!point) return null
-  const commit = point['commit']
-  const committedAt = point['committedAt']
-  if (typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) return null
-  if (typeof committedAt !== 'string' || !Number.isFinite(Date.parse(committedAt))) return null
-  const measurementSha256 = digestOfArchitecture(point['measurementSha256'])
-  const observations = asRecord(point['observations'])
-  const parent = point['parentCommit']
-  const parentCommit =
-    typeof parent === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(parent) ? parent : null
-  return {
-    commit,
-    committedAt,
-    policySha256: digestOfArchitecture(point['policySha256']),
-    checkerSha256: digestOfArchitecture(point['checkerSha256']),
-    metrics: architectureMetricsOf(point['metrics']),
-    fitnessFunctions: architectureFitnessOf(point['fitnessFunctions']),
-    ...(measurementSha256 !== null && observations !== undefined
-      ? {
-          measurementSha256,
-          parentCommit,
-          observations: Object.fromEntries(
-            Object.entries(observations).filter((entry): entry is [string, number | null] =>
-              validArchitectureObservation(...entry),
-            ),
-          ),
-        }
-      : {}),
-  }
-}
-
-function readArchitectureCommits(snapshotPath: string): readonly ArchitectureCommitPoint[] {
-  try {
-    const path = join(dirname(snapshotPath), 'architecture-history.json')
-    if (statSync(path).size > SNAPSHOT_MAX_BYTES) return []
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    const manifest = asRecord(value)
-    const points = manifest?.['points']
-    if (manifest?.['schemaVersion'] !== 1 || !Array.isArray(points) || points.length > 90) return []
-    const history = new Map<string, ArchitectureCommitPoint>()
-    for (const raw of points) {
-      const point = architectureCommitOf(raw)
-      if (point) history.set(point.commit, point)
-    }
-    return [...history.values()]
-  } catch {
-    return []
-  }
-}
-
 export class ReliabilityDashboard {
   private readonly repository: Repository
   private readonly project: string
@@ -380,9 +273,6 @@ export class ReliabilityDashboard {
   private readonly sampleHeartbeatMs: number
   private snapshotCache: CachedSnapshot | null = null
   private historyCache: CachedSnapshotHistory | null = null
-  private headValue: string | null = null
-  private headLoaded = false
-  private headAt = 0
   private readonly behindCache = new Map<string, number | null>()
 
   constructor(options: ReliabilityDashboardOptions) {
@@ -401,7 +291,8 @@ export class ReliabilityDashboard {
 
   async report(window: ReliabilityWindow): Promise<ReliabilityReportView> {
     const now = this.now()
-    const snapshot = await this.snapshotView(now)
+    const head = await this.currentHead()
+    const snapshot = await this.snapshotView(now, head)
     const measurement = this.measurementOf(snapshot, now)
     const asOf = new Date(measurement.asOf)
     const range = reliabilityWindowRange(window, asOf)
@@ -409,14 +300,50 @@ export class ReliabilityDashboard {
     const core = this.runtimeCore(facts, range)
     const samples = this.repository.reliabilitySamples(this.project, this.sampleLimit)
     const snapshots = this.snapshotHistory()
-    const architecture = readArchitectureCommits(this.snapshotPath)
+    const architecture = this.repository.architectureMetrics.history(this.project)
+    const architectureHead = architectureCommitSha(head) ? head : undefined
+    const observationRange = reliabilityWindowRange(window, now)
+    const observationWindow = {
+      from: observationRange.from?.toISOString() ?? null,
+      to: observationRange.to.toISOString(),
+      commit: architectureHead ?? null,
+    }
+    const observationStore = this.repository.architectureObservations
+    const architectureObservations = [
+      ...observationStore.read(this.project, observationWindow),
+      ...observationStore.commitHistory(
+        this.project,
+        observationWindow,
+        architecture
+          .filter((point) => point.commit !== architectureHead)
+          .map((point) => point.commit),
+      ),
+    ]
+    const hasObservations =
+      architectureHead !== undefined || architectureObservations.some(({ samples }) => samples > 0)
     const previousRevision = this.revisionOf(facts, measurement)
     const revision =
-      architecture.length === 0
+      architecture.length === 0 && !hasObservations
         ? previousRevision
         : createHash('sha256')
             .update(previousRevision)
+            .update(architectureHead ?? '')
             .update(JSON.stringify(architecture))
+            .update(
+              JSON.stringify(
+                architectureObservations.map(
+                  ({ key, cohort, commit, status, samples, values, sources }) => [
+                    key,
+                    cohort,
+                    commit,
+                    status,
+                    samples,
+                    values,
+                    sources,
+                  ],
+                ),
+              ),
+            )
             .digest('hex')
             .slice(0, 16)
     const dev = this.devMetricsOf(window, range)
@@ -461,6 +388,8 @@ export class ReliabilityDashboard {
       snapshot,
       runtime,
       history: {
+        ...(hasObservations ? { architectureObservations } : {}),
+        ...(architectureHead === undefined ? {} : { architectureHead }),
         ...(architecture.length === 0 ? {} : { architecture }),
         samples,
         snapshots,
@@ -768,15 +697,11 @@ export class ReliabilityDashboard {
   }
 
   private async readCurrentHead(): Promise<string | null> {
-    if (this.headLoaded && Date.now() - this.headAt < 60_000) return this.headValue
     try {
-      this.headValue = await headCommit(this.projectPath)
+      return await headCommit(this.projectPath)
     } catch {
-      this.headValue = null
+      return null
     }
-    this.headLoaded = true
-    this.headAt = Date.now()
-    return this.headValue
   }
 
   private async commitsBehind(oldHead: string, currentHead: string): Promise<number | null> {
@@ -827,7 +752,7 @@ export class ReliabilityDashboard {
     return read
   }
 
-  private async snapshotView(now: Date): Promise<ReliabilitySnapshotView> {
+  private async snapshotView(now: Date, head?: string | null): Promise<ReliabilitySnapshotView> {
     const read = this.readSnapshot()
     if (read.kind === 'missing') {
       return {
@@ -874,7 +799,7 @@ export class ReliabilityDashboard {
       }
     }
     const snapshot = read.snapshot
-    const current = await this.currentHead()
+    const current = head === undefined ? await this.currentHead() : head
     const staleness = snapshotStaleness(snapshot, current, now)
     const behindCommits =
       current === null || current === ''

@@ -1633,7 +1633,9 @@ describe('architecture metrics by commit', () => {
     expect(textOf(row(after, 'propagationCost'))).toContain('50.00%')
     expect(textOf(row(before, 'maximumCycleSize'))).toContain('0')
     expect(textOf(row(after, 'maximumCycleSize'))).toContain('3')
-    expect(textOf(row(after, 'scan-coverage'))).toContain('reliability.architecture.unavailable')
+    expect(textOf(row(after, 'scan-coverage'))).toContain(
+      'reliability.architecture.catalogStatus.needsData',
+    )
     expect(textOf(row(after, 'scan-coverage'))).toContain('Git source inventory')
     const chart = must(
       after.find((item) => classNameOf(item).split(' ').includes('flb-arch-chart')),
