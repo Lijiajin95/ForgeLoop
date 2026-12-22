@@ -333,9 +333,182 @@ export interface VerificationPlanScenario extends VerificationScenarioPlan {
   readonly checks?: readonly VerificationCheckPlan[]
 }
 
+export interface VerificationFailureClosure {
+  readonly argv: readonly string[]
+  readonly reason: string
+  readonly replacementLabel?: string
+}
+
 export interface VerificationPlan {
   readonly scenarios: readonly VerificationPlanScenario[]
   readonly changeReason?: string
+  readonly failureClosures?: readonly VerificationFailureClosure[]
+}
+
+export interface VerificationFailureAttempt {
+  readonly candidateSha256: string
+  readonly attemptNumber: number
+  readonly failureKind: string
+  readonly reportJson: string
+  readonly verifiedAt: string
+  readonly blocking?: readonly string[]
+}
+
+export interface VerificationFailureItem {
+  readonly signature: string
+  readonly argv: readonly string[]
+  readonly label: string
+  readonly candidateSha256: string
+  readonly attemptNumber: number
+  readonly failureKind: string
+  readonly reason: string
+  readonly firstSeenAt: string
+  readonly lastSeenAt: string
+}
+
+export function verificationFailureSignature(argv: readonly string[]): string {
+  return createHash('sha256').update(JSON.stringify(argv)).digest('hex')
+}
+
+interface VerificationReportCommand {
+  readonly label: string
+  readonly argv: readonly string[]
+  readonly exitCode: number | null
+  readonly timedOut: boolean
+  readonly aborted: boolean
+}
+
+function expectFailureByLabel(report: Record<string, unknown>): Map<string, boolean> {
+  const expectFailure = new Map<string, boolean>()
+  const plan = asRecord(report['verificationPlan'], '验证报告.verificationPlan')
+  const scenarios = Array.isArray(plan['scenarios']) ? plan['scenarios'] : []
+  for (const raw of scenarios) {
+    const scenario = asRecord(raw, '验证报告场景')
+    const checks = Array.isArray(scenario['checks']) ? scenario['checks'] : []
+    for (const rawCheck of checks) {
+      const check = asRecord(rawCheck, '验证报告检查')
+      const label = check['label']
+      if (typeof label !== 'string') continue
+      expectFailure.set(label, check['expectFailure'] === true || check['expect_failure'] === true)
+    }
+  }
+  return expectFailure
+}
+
+function reportCommands(report: Record<string, unknown>): VerificationReportCommand[] {
+  const commands = Array.isArray(report['commands']) ? report['commands'] : []
+  const parsed: VerificationReportCommand[] = []
+  for (const raw of commands) {
+    const command = asRecord(raw, '验证命令')
+    const label = typeof command['label'] === 'string' ? command['label'] : ''
+    const argv = Array.isArray(command['argv'])
+      ? command['argv'].filter((item): item is string => typeof item === 'string')
+      : []
+    if (label === '' || argv.length === 0) continue
+    parsed.push({
+      label,
+      argv,
+      exitCode: typeof command['exitCode'] === 'number' ? command['exitCode'] : null,
+      timedOut: command['timedOut'] === true,
+      aborted: command['aborted'] === true,
+    })
+  }
+  return parsed
+}
+
+export function openVerificationFailures(
+  attempts: readonly VerificationFailureAttempt[],
+): VerificationFailureItem[] {
+  const open = new Map<string, VerificationFailureItem>()
+  for (const attempt of attempts) {
+    let report: Record<string, unknown>
+    let expectFailure: Map<string, boolean>
+    try {
+      report = asRecord(parseJsonLoose(attempt.reportJson, '验证报告'), '验证报告')
+      expectFailure = expectFailureByLabel(report)
+    } catch {
+      continue
+    }
+    const reason = (attempt.blocking ?? []).join('；').slice(0, 200)
+    for (const command of reportCommands(report)) {
+      if (expectFailure.get(command.label) === true || command.aborted) continue
+      const signature = verificationFailureSignature(command.argv)
+      if (command.exitCode === 0 && !command.timedOut) {
+        open.delete(signature)
+        continue
+      }
+      const existing = open.get(signature)
+      open.set(signature, {
+        signature,
+        argv: command.argv,
+        label: command.label,
+        candidateSha256: attempt.candidateSha256,
+        attemptNumber: attempt.attemptNumber,
+        failureKind: attempt.failureKind,
+        reason,
+        firstSeenAt: existing?.firstSeenAt ?? attempt.verifiedAt,
+        lastSeenAt: attempt.verifiedAt,
+      })
+    }
+  }
+  return [...open.values()]
+}
+
+export function unclosedVerificationFailures(input: {
+  attempts: readonly VerificationFailureAttempt[]
+  plan: VerificationPlan
+  commands: readonly VerificationReportCommand[]
+}): VerificationFailureItem[] {
+  const open = openVerificationFailures(input.attempts)
+  if (open.length === 0) return []
+  const expectFailure = new Map(
+    input.plan.scenarios.flatMap((scenario) =>
+      (scenario.checks ?? []).map((check): [string, boolean] => [check.label, check.expectFailure]),
+    ),
+  )
+  const passedSignatures = new Set<string>()
+  const passedLabels = new Set<string>()
+  for (const command of input.commands) {
+    if (command.exitCode !== 0 || command.timedOut || command.aborted) continue
+    if (expectFailure.get(command.label) === true) continue
+    passedSignatures.add(verificationFailureSignature(command.argv))
+    passedLabels.add(command.label)
+  }
+  const closures = input.plan.failureClosures ?? []
+  return open.filter((item) => {
+    if (passedSignatures.has(item.signature)) return false
+    const closure = closures.find(
+      (candidate) => verificationFailureSignature(candidate.argv) === item.signature,
+    )
+    if (closure === undefined || closure.reason.trim() === '') return true
+    const replacement = closure.replacementLabel ?? ''
+    return replacement !== '' && !passedLabels.has(replacement)
+  })
+}
+
+function parseFailureClosures(raw: unknown): VerificationFailureClosure[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw)) throw new MalformedError('测试方案 failure_closures 必须是数组')
+  const closures: VerificationFailureClosure[] = []
+  for (const [index, item] of raw.entries()) {
+    const closure = asRecord(item, `failure_closures[${index}]`)
+    const argv = stringList(closure['argv'], `failure_closures[${index}].argv`, false)
+    const reason = nonEmpty(closure['reason'], `failure_closures[${index}].reason`)
+    const replacement = closure['replacement_label'] ?? closure['replacementLabel']
+    if (replacement !== undefined && typeof replacement !== 'string') {
+      throw new MalformedError(`failure_closures[${index}].replacement_label 必须是字符串`)
+    }
+    const replacementLabel = typeof replacement === 'string' ? replacement.trim() : ''
+    closures.push({ argv, reason, ...(replacementLabel === '' ? {} : { replacementLabel }) })
+  }
+  return closures
+}
+
+export function unclosedFailureMessage(items: readonly VerificationFailureItem[]): string {
+  const list = items
+    .map((item) => `${item.label}（${item.argv.join(' ').slice(0, 120)}）`)
+    .join('、')
+  return `历史失败项未闭环：${list}；请重新执行原检查（相同 argv）并在本次通过，或在测试方案 failure_closures 中声明等价替代（replacement_label 必须本轮通过）`
 }
 
 export function parseRequirementVerificationPlan(raw: string): VerificationPlan {
@@ -415,7 +588,12 @@ export function parseRequirementVerificationPlan(raw: string): VerificationPlan 
     throw new MalformedError('测试方案 change_reason 必须是字符串')
   }
   const changeReason = typeof rawReason === 'string' ? rawReason.trim() : ''
-  return changeReason === '' ? { scenarios } : { scenarios, changeReason }
+  const failureClosures = parseFailureClosures(data['failure_closures'] ?? data['failureClosures'])
+  return {
+    scenarios,
+    ...(changeReason === '' ? {} : { changeReason }),
+    ...(failureClosures.length === 0 ? {} : { failureClosures }),
+  }
 }
 
 function planReferences(plan: VerificationPlan, source: string): boolean {

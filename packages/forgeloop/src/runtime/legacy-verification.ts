@@ -17,6 +17,8 @@ import {
   parseRequirementVerificationPlan,
   parseVerificationCheckPreparation,
   requirementFieldTokens,
+  unclosedFailureMessage,
+  unclosedVerificationFailures,
   validateRequirementVerificationPlan,
   verificationPlanChange,
 } from '../domain/verification.js'
@@ -713,6 +715,44 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
   }
 
+  private failureClosureGate(input: {
+    reqId: string
+    verificationPlan: VerificationPlan
+    commands: readonly VerificationCheckRecord[]
+    verdict: 'pass' | 'block'
+    classification: ReturnType<LegacyVerification['legacyConclusion']>['classification']
+  }): {
+    verdict: 'pass' | 'block'
+    classification: ReturnType<LegacyVerification['legacyConclusion']>['classification']
+    issue: string | null
+  } {
+    if (input.verdict !== 'pass') {
+      return { verdict: input.verdict, classification: input.classification, issue: null }
+    }
+    let open: ReturnType<typeof unclosedVerificationFailures>
+    try {
+      open = unclosedVerificationFailures({
+        attempts: this.deps.repo.verificationAttempts(input.reqId),
+        plan: input.verificationPlan,
+        commands: input.commands,
+      })
+    } catch {
+      return { verdict: 'pass', classification: input.classification, issue: null }
+    }
+    if (open.length === 0) {
+      return { verdict: 'pass', classification: input.classification, issue: null }
+    }
+    const issue = unclosedFailureMessage(open)
+    return {
+      verdict: 'block',
+      classification: classifyVerificationFailure({
+        blocking: [issue],
+        commandRuns: input.commands,
+      }),
+      issue,
+    }
+  }
+
   private legacyConclusion(input: {
     result: VerificationResult
     blocking: readonly string[]
@@ -746,6 +786,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
   private recordBlockedAttempt(input: {
     reqId: string
     plan: TaskPlan
+    verificationPlan: VerificationPlan
     candidate: CandidateFile
     workspaceSha256: string
     dir: string
@@ -775,6 +816,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       attemptNumber: input.attempt.number,
       previousAttemptId: input.attempt.previousAttemptId,
       workspaceSha256: input.workspaceSha256,
+      verificationPlan: input.verificationPlan,
       verdict: 'block',
       failureKind: input.failureKind,
       blocking: input.blocking,
@@ -907,9 +949,16 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       verdict: conclusion.verdict,
       classification: conclusion.classification,
     })
-    const verdict = gated.verdict
-    const classification = gated.classification
-    if (gated.issue !== null) blocking.push(gated.issue)
+    const closed = this.failureClosureGate({
+      reqId: input.reqId,
+      verificationPlan: input.verificationPlan,
+      commands: input.checks,
+      verdict: gated.verdict,
+      classification: gated.classification,
+    })
+    const verdict = closed.verdict
+    const classification = closed.classification
+    blocking.push(...[gated.issue, closed.issue].filter((issue): issue is string => issue !== null))
     const commands = input.checks.map((check) => ({
       label: check.label,
       argv: check.argv,
@@ -1571,6 +1620,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         return this.recordBlockedAttempt({
           reqId: input.reqId,
           plan: input.plan,
+          verificationPlan,
           candidate: input.candidate,
           workspaceSha256,
           dir,
@@ -1609,6 +1659,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       return this.recordBlockedAttempt({
         reqId: input.reqId,
         plan: input.plan,
+        verificationPlan,
         candidate: input.candidate,
         workspaceSha256,
         dir,
@@ -1632,6 +1683,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       return this.recordBlockedAttempt({
         reqId: input.reqId,
         plan: input.plan,
+        verificationPlan,
         candidate: input.candidate,
         workspaceSha256,
         dir,

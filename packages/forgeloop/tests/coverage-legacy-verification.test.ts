@@ -124,6 +124,16 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     recordVerification: (value: VerificationRecord): void => {
       recorded.push(value)
     },
+    verificationAttempts: () =>
+      recorded.map((value, index) => ({
+        ...value,
+        attemptId: `ver-attempt-${index + 1}`,
+        attemptNumber: index + 1,
+        previousAttemptId: '',
+        failureKind: value.failureKind ?? '',
+        blocking: value.blocking ?? [],
+        reason: '',
+      })),
     verificationAttemptsForCandidate: () =>
       recorded.map((value, index) => ({
         ...value,
@@ -633,7 +643,7 @@ describe('legacy verification script repair', () => {
     ],
   }
 
-  function preparation(kind: 'broken' | 'fixed'): string {
+  function preparation(kind: 'broken' | 'fixed', closures = true): string {
     const checks =
       kind === 'fixed'
         ? [
@@ -671,7 +681,20 @@ describe('legacy verification script repair', () => {
         },
       ],
       ...(kind === 'fixed'
-        ? { change_reason: '上一轮脚本在 ESM 下 require 报错，等价重写检查脚本' }
+        ? {
+            change_reason: '上一轮脚本在 ESM 下 require 报错，等价重写检查脚本',
+            ...(closures
+              ? {
+                  failure_closures: [
+                    {
+                      argv: ['node', '-e', 'process.exit(4)'],
+                      reason: '上一轮脚本自身 ESM 报错，等价重写为 check-ok',
+                      replacement_label: 'check-ok',
+                    },
+                  ],
+                }
+              : {}),
+          }
         : {}),
     })
   }
@@ -740,6 +763,30 @@ describe('legacy verification script repair', () => {
     expect(recorded[0]?.verdict).toBe('block')
     expect(recorded[1]?.verdict).toBe('pass')
     expect(second.state).toBe('pass')
+  })
+
+  it('blocks a pass when a previous failed check is dropped without a declared closure', async () => {
+    snapshot = {
+      ...scripts,
+      runs: scripts.runs.map((run) =>
+        run.label === 'check-ok'
+          ? { ...run, argv: ['node', '-e', 'console.log("check ok")'] }
+          : run,
+      ),
+    }
+    const send: AgentSession['send'] = (turn) => {
+      if (turn.prompt.includes('只做执行准备')) {
+        const repaired = turn.prompt.includes('require is not defined in ES module scope')
+        return Promise.resolve(completed(preparation(repaired ? 'fixed' : 'broken', false)))
+      }
+      if (turn.prompt.includes('必须使用工具')) return Promise.resolve(completed(executionSummary))
+      return Promise.resolve(completed(repairedBusinessReview))
+    }
+    const first = await verify(repairDesign, send)
+    expect(first.state).toBe('block')
+    const second = await verify(repairDesign, send)
+    expect(second.state).toBe('block')
+    expect(second.blocking.join('；')).toContain('历史失败项未闭环')
   })
 
   it('stays blocked when the repaired preparation still cannot pass', async () => {

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  openVerificationFailures,
   parseRequirementVerificationPlan,
+  unclosedVerificationFailures,
   verificationPlanChange,
+  type VerificationFailureAttempt,
   type VerificationPlan,
 } from '../src/domain/verification.js'
 
@@ -127,5 +130,148 @@ describe('verification plan change semantics', () => {
       }),
     )
     expect(parsed.changeReason).toBe('上一轮脚本 TypeError，等价重写')
+  })
+})
+
+function attemptReport(
+  commands: readonly {
+    label: string
+    argv: string[]
+    exitCode: number | null
+    aborted?: boolean
+  }[],
+): string {
+  return JSON.stringify({
+    verificationPlan: {
+      scenarios: [
+        {
+          scenario: 's',
+          checks: [
+            { label: 'a', argv: ['node', '-e', '1'], expectFailure: false },
+            { label: 'b', argv: ['node', '-e', '2'], expectFailure: false },
+            { label: 'neg', argv: ['node', '-e', 'neg'], expectFailure: true },
+          ],
+        },
+      ],
+    },
+    commands: commands.map((command) => ({
+      ...command,
+      timedOut: false,
+      aborted: command.aborted ?? false,
+    })),
+  })
+}
+
+const failedA: VerificationFailureAttempt = {
+  candidateSha256: 'c1',
+  attemptNumber: 1,
+  failureKind: 'undetermined',
+  verifiedAt: '2026-12-22T00:00:00.000Z',
+  blocking: ['测试命令失败：a（退出码 1）'],
+  reportJson: attemptReport([
+    { label: 'a', argv: ['node', '-e', '1'], exitCode: 1 },
+    { label: 'b', argv: ['node', '-e', '2'], exitCode: 0 },
+    { label: 'neg', argv: ['node', '-e', 'neg'], exitCode: 1 },
+  ]),
+}
+
+describe('verification failure closure', () => {
+  it('opens a failure for a failed positive check and ignores negative controls', () => {
+    const open = openVerificationFailures([failedA])
+    expect(open).toHaveLength(1)
+    expect(open[0]?.label).toBe('a')
+    expect(open[0]?.argv).toEqual(['node', '-e', '1'])
+  })
+
+  it('closes the failure when the same argv passes in a later attempt', () => {
+    const passed: VerificationFailureAttempt = {
+      ...failedA,
+      attemptNumber: 2,
+      verifiedAt: '2026-12-22T00:10:00.000Z',
+      reportJson: attemptReport([
+        { label: 'a-renamed', argv: ['node', '-e', '1'], exitCode: 0 },
+        { label: 'b', argv: ['node', '-e', '2'], exitCode: 0 },
+      ]),
+    }
+    expect(openVerificationFailures([failedA, passed])).toEqual([])
+  })
+
+  it('keeps the failure open when a different check passes instead', () => {
+    const other: VerificationFailureAttempt = {
+      ...failedA,
+      attemptNumber: 2,
+      reportJson: attemptReport([
+        { label: 'b', argv: ['node', '-e', '2'], exitCode: 0 },
+        { label: 'neg', argv: ['node', '-e', 'neg'], exitCode: 1 },
+      ]),
+    }
+    expect(openVerificationFailures([failedA, other])).toHaveLength(1)
+  })
+
+  it('requires a closure declaration with a passing replacement check', () => {
+    const commands = [
+      { label: 'b', argv: ['node', '-e', '2'], exitCode: 0, timedOut: false, aborted: false },
+    ]
+    const withoutClosure = unclosedVerificationFailures({
+      attempts: [failedA],
+      plan: plan(['b']),
+      commands,
+    })
+    expect(withoutClosure).toHaveLength(1)
+    const badReplacement = unclosedVerificationFailures({
+      attempts: [failedA],
+      plan: {
+        ...plan(['b']),
+        failureClosures: [
+          {
+            argv: ['node', '-e', '1'],
+            reason: '等价重写',
+            replacementLabel: 'missing-label',
+          },
+        ],
+      },
+      commands,
+    })
+    expect(badReplacement).toHaveLength(1)
+    const closed = unclosedVerificationFailures({
+      attempts: [failedA],
+      plan: {
+        ...plan(['b']),
+        failureClosures: [{ argv: ['node', '-e', '1'], reason: '等价重写', replacementLabel: 'b' }],
+      },
+      commands,
+    })
+    expect(closed).toEqual([])
+  })
+
+  it('parses failure_closures from the preparation JSON', () => {
+    const parsed = parseRequirementVerificationPlan(
+      JSON.stringify({
+        scenarios: [
+          {
+            scenario: 's',
+            acceptance_criterion: 'ac',
+            method: 'm',
+            required: true,
+            checks: [{ label: 'a', argv: ['node', '-e', '1'] }],
+          },
+        ],
+        change_reason: '上一轮脚本自身报错，等价重写',
+        failure_closures: [
+          {
+            argv: ['node', '-e', '1'],
+            reason: '上一轮脚本自身报错，等价重写为 b',
+            replacement_label: 'a',
+          },
+        ],
+      }),
+    )
+    expect(parsed.failureClosures).toEqual([
+      {
+        argv: ['node', '-e', '1'],
+        reason: '上一轮脚本自身报错，等价重写为 b',
+        replacementLabel: 'a',
+      },
+    ])
   })
 })
