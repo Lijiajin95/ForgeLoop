@@ -100,6 +100,23 @@ export const metricsEvidenceZh = {
   'reliability.fault.scenario.recovery-unknown': '恢复时副作用可确认和无法确认',
   'reliability.fault.scenario.restart-disconnect': '宿主重启、客户端断开和后台持续推进',
   'reliability.fault.scenario.ops-recovery': '服务故障后的运维恢复',
+  'reliability.stability.title': '测试稳定性（重复执行）',
+  'reliability.stability.flakyRate': 'Flaky 文件率',
+  'reliability.stability.repeatConsistency': '重复执行一致率',
+  'reliability.stability.rounds': '重复轮数',
+  'reliability.stability.status': '稳定性结论',
+  'reliability.stability.generatedAt': '生成时间',
+  'reliability.stability.files': '文件数',
+  'reliability.stability.attempts': '尝试数',
+  'reliability.stability.passed': '通过尝试',
+  'reliability.stability.failed': '失败尝试',
+  'reliability.stability.errors': '环境错误尝试',
+  'reliability.stability.flakyFiles': 'flaky 文件数',
+  'reliability.stability.consistentFiles': '全轮一致文件数',
+  'reliability.stability.seed': '属性测试 seed',
+  'reliability.stability.noData': '未采集：快照未包含 stability.json 摘要。',
+  'reliability.stability.footnote':
+    'Flaky 文件率 = 同文件多次重跑既通过又失败的文件数 ÷ 重跑文件数；重复执行一致率 = 全部尝试通过的文件数 ÷ 重跑文件数。环境错误（error）单列，不计 flaky 也不计一致；文件级口径，不是单测级。',
 }
 
 export const metricsEvidenceEn = {
@@ -208,4 +225,21 @@ export const metricsEvidenceEn = {
   'reliability.fault.scenario.restart-disconnect':
     'Host restart, client disconnect and background progress',
   'reliability.fault.scenario.ops-recovery': 'Operational recovery after a service fault',
+  'reliability.stability.title': 'Test stability (repeated runs)',
+  'reliability.stability.flakyRate': 'Flaky file rate',
+  'reliability.stability.repeatConsistency': 'Repeat consistency',
+  'reliability.stability.rounds': 'Repeated rounds',
+  'reliability.stability.status': 'Stability verdict',
+  'reliability.stability.generatedAt': 'Generated at',
+  'reliability.stability.files': 'Files',
+  'reliability.stability.attempts': 'Attempts',
+  'reliability.stability.passed': 'Passed attempts',
+  'reliability.stability.failed': 'Failed attempts',
+  'reliability.stability.errors': 'Environment-error attempts',
+  'reliability.stability.flakyFiles': 'Flaky files',
+  'reliability.stability.consistentFiles': 'All-round consistent files',
+  'reliability.stability.seed': 'Property-test seed',
+  'reliability.stability.noData': 'Not collected: the snapshot has no stability.json summary.',
+  'reliability.stability.footnote':
+    'Flaky file rate = files with both a pass and a fail across repeated runs / rerun files; repeat consistency = files whose every attempt passed / rerun files. Environment errors are separate and count as neither. File-level, not per-test.',
 }

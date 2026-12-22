@@ -292,4 +292,77 @@ describe('CI artifact ingestion', () => {
     }
     expect(coverageSummaryOf(raw)).toBeNull()
   })
+
+  it('uses junit.xml counts when vitest.json is absent', () => {
+    const dir = seedNightly()
+    const path = join(root, 'ci', '43132824985', 'test-report', 'junit.xml')
+    mkdirSync(join(path, '..'), { recursive: true })
+    writeFileSync(
+      path,
+      [
+        '<?xml version="1.0" encoding="UTF-8" ?>',
+        '<testsuites name="vitest tests" tests="5" failures="1" errors="0" time="2.5">',
+        '  <testsuite name="a.test.ts" tests="3" failures="1" errors="0" skipped="1" time="1.0">',
+        '    <testcase name="a" time="0.1"></testcase>',
+        '  </testsuite>',
+        '  <testsuite name="b.test.ts" tests="2" failures="0" errors="0" skipped="0" time="1.5" />',
+        '</testsuites>',
+      ].join('\n'),
+      'utf8',
+    )
+    const built = buildCiSnapshot({ dir })
+    expect(gatesOf(built.snapshot).find((item) => item.id === 'tests')).toMatchObject({
+      status: 'fail',
+      measured: 1,
+    })
+    expect(built.snapshot['tests']).toEqual({
+      files: 2,
+      total: 5,
+      passed: 3,
+      failed: 1,
+      skipped: 1,
+      durationMs: 2500,
+    })
+    expect(built.warnings.join('；')).not.toContain('coverage 段推断')
+  })
+
+  it('rejects a junit.xml whose suite counts disagree with the root', () => {
+    const dir = seedNightly()
+    const path = join(root, 'ci', '43132824985', 'test-report', 'junit.xml')
+    mkdirSync(join(path, '..'), { recursive: true })
+    writeFileSync(
+      path,
+      '<testsuites tests="5" failures="0" errors="0" time="1.0"><testsuite tests="1" failures="0" errors="0" skipped="0" time="1" /></testsuites>',
+      'utf8',
+    )
+    const built = buildCiSnapshot({ dir })
+    expect(built.warnings.join('；')).toContain('junit.xml 无法解析用例计数')
+  })
+
+  it('stores a summarized stability report and keeps error attempts separate', () => {
+    const dir = seedNightly()
+    writeArtifact('ci/43132824985/reliability-stability/stability.json', {
+      generatedAt: '2026-11-12T01:20:00.000Z',
+      rounds: 3,
+      seed: '20261103',
+      status: 'FAIL',
+      tests: [
+        { file: 'a.test.ts', attempts: [{ status: 'pass' }, { status: 'pass' }] },
+        { file: 'b.test.ts', attempts: [{ status: 'pass' }, { status: 'fail' }] },
+        { file: 'c.test.ts', attempts: [{ status: 'pass' }, { status: 'error' }] },
+      ],
+    })
+    const built = buildCiSnapshot({ dir })
+    expect(built.snapshot['stability']).toMatchObject({
+      files: 3,
+      attempts: 6,
+      passed: 4,
+      failed: 1,
+      errors: 1,
+      flakyFiles: 1,
+      consistentFiles: 1,
+      flakyRate: 33.3,
+      repeatConsistency: 33.3,
+    })
+  })
 })

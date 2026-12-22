@@ -551,6 +551,7 @@ declare namespace ReliabilityContract {
     readonly suppressions: number
     readonly provenance: ReliabilitySnapshotProvenance | null
     readonly environment: ReliabilitySnapshotEnvironment | null
+    readonly stability: ReliabilityStability | null
     readonly error: string
     readonly warnings: readonly string[]
   }
@@ -574,6 +575,22 @@ declare namespace ReliabilityContract {
     readonly baseImageDigest: string
     readonly baseImage: string
     readonly basePinBuiltAt: string
+  }
+
+  interface ReliabilityStability {
+    readonly generatedAt: string
+    readonly rounds: number
+    readonly seed: string
+    readonly status: string
+    readonly files: number
+    readonly attempts: number
+    readonly passed: number
+    readonly failed: number
+    readonly errors: number
+    readonly flakyFiles: number
+    readonly consistentFiles: number
+    readonly flakyRate: number | null
+    readonly repeatConsistency: number | null
   }
 
   interface ReliabilityOpsView {

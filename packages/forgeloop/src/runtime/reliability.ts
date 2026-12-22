@@ -45,6 +45,7 @@ import {
   type ReliabilitySnapshot,
   type ReliabilitySnapshotEnvironment,
   type ReliabilitySnapshotProvenance,
+  type ReliabilityStability,
   type ReliabilityTests,
   type ReliabilityWindow,
   type ReliabilityWindowRange,
@@ -89,6 +90,7 @@ export interface ReliabilitySnapshotView {
   readonly suppressions: number
   readonly provenance: ReliabilitySnapshotProvenance | null
   readonly environment: ReliabilitySnapshotEnvironment | null
+  readonly stability: ReliabilityStability | null
   readonly error: string
   readonly warnings: readonly string[]
 }
@@ -888,6 +890,7 @@ export class ReliabilityDashboard {
         suppressions: 0,
         provenance: null,
         environment: null,
+        stability: null,
         error: '',
         warnings: [],
       }
@@ -912,6 +915,7 @@ export class ReliabilityDashboard {
         suppressions: 0,
         provenance: null,
         environment: null,
+        stability: null,
         error: read.error,
         warnings: [read.error],
       }
@@ -944,6 +948,7 @@ export class ReliabilityDashboard {
       suppressions: snapshot.suppressions,
       provenance: snapshot.provenance ?? null,
       environment: snapshot.environment ?? null,
+      stability: snapshot.stability ?? null,
       error: '',
       warnings: staleness.reasons,
     }

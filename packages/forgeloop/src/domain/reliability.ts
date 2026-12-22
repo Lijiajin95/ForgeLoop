@@ -9,6 +9,10 @@ import {
 } from './counting.js'
 import { MalformedError } from './errors.js'
 import { asRecord } from './json.js'
+import { parseStabilitySummary } from './stability.js'
+import type { ReliabilityStability } from './stability.js'
+
+export type { ReliabilityStability } from './stability.js'
 import { isCoverageMetric } from './coverage.js'
 import type { CoverageFile, CoverageGap, CoveragePercentages, PerFileCoverage } from './coverage.js'
 
@@ -563,6 +567,7 @@ export interface ReliabilitySnapshot {
   readonly artifacts: Readonly<Record<string, string>>
   readonly provenance: ReliabilitySnapshotProvenance | null
   readonly environment: ReliabilitySnapshotEnvironment | null
+  readonly stability: ReliabilityStability | null
 }
 
 export interface ReliabilitySnapshotProvenance {
@@ -995,6 +1000,7 @@ export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
     artifacts: Object.fromEntries(artifactEntries.map(([key, item]) => [key, stringValue(item)])),
     provenance: parseProvenance(record),
     environment: parseSnapshotEnvironment(record['environment']),
+    stability: parseStabilitySummary(record['stability']),
   }
 }
 

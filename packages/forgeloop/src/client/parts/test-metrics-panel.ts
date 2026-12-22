@@ -173,6 +173,78 @@ function versionSection(props: {
   )
 }
 
+function stabilitySection(
+  t: Translator,
+  stability: ReliabilityContract.ReliabilityStability | null,
+) {
+  const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
+  if (stability === null) {
+    return h(
+      'section',
+      { className: 'flb-rel-block flb-test-stability' },
+      h('div', { className: 'flb-rel-block-title' }, t('reliability.stability.title')),
+      h('div', { className: 'flb-rel-empty' }, t('reliability.stability.noData')),
+    )
+  }
+  const rows: readonly (readonly [string, string])[] = [
+    ['status', stability.status],
+    ['generatedAt', stability.generatedAt],
+    ['rounds', String(stability.rounds)],
+    ['files', String(stability.files)],
+    ['attempts', String(stability.attempts)],
+    ['passed', String(stability.passed)],
+    ['failed', String(stability.failed)],
+    ['errors', String(stability.errors)],
+    ['flakyFiles', String(stability.flakyFiles)],
+    ['consistentFiles', String(stability.consistentFiles)],
+    ['seed', stability.seed],
+  ]
+  return h(
+    'section',
+    { className: 'flb-rel-block flb-test-stability' },
+    h('div', { className: 'flb-rel-block-title' }, t('reliability.stability.title')),
+    h(
+      'div',
+      { className: 'flb-rel-kpis' },
+      h(ReliabilityKpi, {
+        label: t('reliability.stability.flakyRate'),
+        value: percent(stability.flakyRate),
+        note: `${String(stability.flakyFiles)}/${String(stability.files)}`,
+        tone: stability.flakyRate === null ? 'idle' : 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.stability.repeatConsistency'),
+        value: percent(stability.repeatConsistency),
+        note: `${String(stability.consistentFiles)}/${String(stability.files)}`,
+        tone: stability.repeatConsistency === null ? 'idle' : 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.stability.rounds'),
+        value: String(stability.rounds),
+        note: t('reliability.sample', { count: stability.attempts }),
+        tone: 'brand',
+      }),
+    ),
+    h(
+      'table',
+      { className: 'flb-rel-table flb-test-stability-table' },
+      h(
+        'tbody',
+        null,
+        rows.map(([key, value]) =>
+          h(
+            'tr',
+            { key },
+            h('th', { scope: 'row' }, t(`reliability.stability.${key}`)),
+            h('td', null, value),
+          ),
+        ),
+      ),
+    ),
+    h('div', { className: 'flb-rel-footnote' }, t('reliability.stability.footnote')),
+  )
+}
+
 function efficiencySection(
   t: Translator,
   efficiency: ReliabilityContract.VerificationEfficiencyMetrics,
@@ -366,6 +438,7 @@ export function TestMetricsPanel(props: {
       ),
     ),
     versionSection({ t, snapshot: props.snapshot, measurement: props.measurement }),
+    stabilitySection(t, props.snapshot.stability),
     value.attempts === 0
       ? h('div', { className: 'flb-rel-empty' }, t('reliability.tests.noSamples'))
       : null,

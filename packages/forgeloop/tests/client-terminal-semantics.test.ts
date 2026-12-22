@@ -195,6 +195,7 @@ function reliabilityReport(
       suppressions: 0,
       provenance: null,
       environment: null,
+      stability: null,
       error: '',
       warnings: [],
       ...snapshot,

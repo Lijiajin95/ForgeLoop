@@ -23,6 +23,7 @@ import {
   coveragePolicyFrom,
 } from '../../packages/forgeloop/src/domain/coverage.ts'
 import type { PerFileCoverage } from '../../packages/forgeloop/src/domain/coverage.ts'
+import { summarizeStability } from '../../packages/forgeloop/src/domain/stability.ts'
 import { assertArtifactDir, buildCiSnapshot } from './reliability-ci.ts'
 import { collectArchitectureCommits } from './architecture-commits.ts'
 import { recordOf } from './support/runtime.ts'
@@ -35,6 +36,7 @@ const LATEST = join(REPORT_DIR, 'latest.json')
 const VITEST_REPORT = join(ROOT, 'reports', 'vitest.json')
 const COVERAGE_REPORT = join(PKG_DIR, 'coverage', 'coverage-summary.json')
 const MUTATION_REPORT = join(PKG_DIR, 'reports', 'mutation.json')
+const STABILITY_REPORT = join(ROOT, 'reports', 'stability.json')
 const HISTORY_LIMIT = 30
 const VITEST_BIN = join(
   dirname(fileURLToPath(import.meta.resolve('vitest/package.json'))),
@@ -671,11 +673,20 @@ function buildSnapshot(
     suppressions: suppressionCount(),
     architecture: architectureMetrics(),
     environment: snapshotEnvironment(),
+    stability: stabilitySummaryOf(),
     artifacts: {
       vitest: 'reports/vitest.json',
       coverage: 'packages/forgeloop/coverage/coverage-summary.json',
       mutation: 'packages/forgeloop/reports/mutation.json',
     },
+  }
+}
+
+function stabilitySummaryOf(): unknown {
+  try {
+    return summarizeStability(JSON.parse(readFileSync(STABILITY_REPORT, 'utf8')))
+  } catch {
+    return null
   }
 }
 

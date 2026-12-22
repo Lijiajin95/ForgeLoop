@@ -16,6 +16,7 @@ import {
   coveragePolicyFrom,
 } from '../../packages/forgeloop/src/domain/coverage.ts'
 import type { ReliabilityCoverage } from '../../packages/forgeloop/src/domain/reliability.ts'
+import { summarizeStability } from '../../packages/forgeloop/src/domain/stability.ts'
 import config from '../../packages/forgeloop/vitest.config.ts'
 import { isRecord, requireValue } from './support/runtime.ts'
 
@@ -34,6 +35,8 @@ export interface CiSnapshotResult {
     readonly coverage: string | null
     readonly mutation: string | null
     readonly vitest: string | null
+    readonly stability: string | null
+    readonly junit: string | null
   }
 }
 
@@ -43,6 +46,7 @@ const ARTIFACT_NAMES = requireValue({
   mutation: 'mutation-incremental.json',
   coverage: 'coverage-summary.json',
   vitest: 'vitest.json',
+  junit: 'junit.xml',
 })
 
 const STATIC_GATES: readonly { id: string; label: string }[] = [
@@ -250,6 +254,8 @@ interface CiArtifacts {
   readonly coverageRaw: Record<string, unknown> | null
   readonly mutationRaw: Record<string, unknown> | null
   readonly vitestRaw: Record<string, unknown> | null
+  readonly stabilityRaw: Record<string, unknown> | null
+  readonly junitTests: CiTestsSummary | null
 }
 
 function artifactPathsOf(dir: string): CiSnapshotResult['sources'] {
@@ -258,15 +264,20 @@ function artifactPathsOf(dir: string): CiSnapshotResult['sources'] {
     coverage: findArtifactFile(dir, ARTIFACT_NAMES.coverage),
     mutation: findArtifactFile(dir, ARTIFACT_NAMES.mutation),
     vitest: findArtifactFile(dir, ARTIFACT_NAMES.vitest),
+    stability: findArtifactFile(dir, ARTIFACT_NAMES.stability),
+    junit: findArtifactFile(dir, ARTIFACT_NAMES.junit),
   }
 }
 
 function readCiArtifacts(paths: CiSnapshotResult['sources']): CiArtifacts {
+  const vitestRaw = paths.vitest === null ? null : readJson(paths.vitest)
   return {
     advanced: paths.reliabilityAdvanced === null ? null : readJson(paths.reliabilityAdvanced),
     coverageRaw: paths.coverage === null ? null : readJson(paths.coverage),
     mutationRaw: paths.mutation === null ? null : readJson(paths.mutation),
-    vitestRaw: paths.vitest === null ? null : readJson(paths.vitest),
+    vitestRaw,
+    stabilityRaw: paths.stability === null ? null : readJson(paths.stability),
+    junitTests: vitestRaw === null && paths.junit !== null ? readJUnitTests(paths.junit) : null,
   }
 }
 
@@ -281,10 +292,101 @@ function artifactWarningsOf(paths: CiSnapshotResult['sources'], raws: CiArtifact
   if (paths.mutation !== null && raws.mutationRaw === null) {
     warnings.push('mutation-incremental.json 无法解析')
   }
+  if (paths.stability !== null && raws.stabilityRaw === null) {
+    warnings.push('stability.json 无法解析')
+  }
+  if (paths.junit !== null && raws.vitestRaw === null && raws.junitTests === null) {
+    warnings.push('junit.xml 无法解析用例计数')
+  }
   return warnings
 }
 
-function testsSummaryOf(vitestRaw: Record<string, unknown> | null): Record<string, unknown> | null {
+interface CiTestsSummary {
+  readonly files: number
+  readonly total: number
+  readonly passed: number
+  readonly failed: number
+  readonly skipped: number
+  readonly durationMs: number
+}
+
+function junitAttributes(tag: string): ReadonlyMap<string, string> {
+  const values = new Map<string, string>()
+  for (const match of tag.matchAll(/(?:^|\s)(\w+)="([^"]*)"/g)) {
+    const key = match[1]
+    const value = match[2]
+    if (key !== undefined && value !== undefined) values.set(key, value)
+  }
+  return values
+}
+
+function junitCount(attributes: ReadonlyMap<string, string>, name: string): number | null {
+  const raw = attributes.get(name)
+  if (raw === undefined || !/^\d+$/.test(raw)) return null
+  const value = Number(raw)
+  return Number.isSafeInteger(value) ? value : null
+}
+
+function junitSuiteTotals(body: string): {
+  readonly files: number
+  readonly cases: number
+  readonly failures: number
+  readonly errors: number
+  readonly skipped: number
+} | null {
+  let files = 0
+  let cases = 0
+  let failures = 0
+  let errors = 0
+  let skipped = 0
+  for (const suite of body.matchAll(/<testsuite\b([^>]*)>/g)) {
+    const attributes = junitAttributes(suite[1] ?? '')
+    const suiteTotal = junitCount(attributes, 'tests')
+    const suiteFailures = junitCount(attributes, 'failures')
+    const suiteErrors = junitCount(attributes, 'errors') ?? 0
+    const suiteSkipped = junitCount(attributes, 'skipped') ?? 0
+    if (suiteTotal === null || suiteFailures === null) return null
+    files += 1
+    cases += suiteTotal
+    failures += suiteFailures
+    errors += suiteErrors
+    skipped += suiteSkipped
+  }
+  return { files, cases, failures, errors, skipped }
+}
+
+function readJUnitTests(path: string): CiTestsSummary | null {
+  try {
+    const xml = readFileSync(path, 'utf8')
+    const match = /<testsuites\b([^>]*)>([\s\S]*)<\/testsuites>\s*$/.exec(xml)
+    if (match === null) return null
+    const root = junitAttributes(match[1] ?? '')
+    const total = junitCount(root, 'tests')
+    const failures = junitCount(root, 'failures')
+    const errors = junitCount(root, 'errors') ?? 0
+    const seconds = root.get('time')
+    if (total === null || failures === null || seconds === undefined) return null
+    if (!/^\d+(?:\.\d+)?$/.test(seconds)) return null
+    const totals = junitSuiteTotals(match[2] ?? '')
+    if (totals === null) return null
+    if (totals.cases !== total || totals.failures !== failures || totals.errors !== errors) {
+      return null
+    }
+    const failed = failures + errors
+    return {
+      files: totals.files,
+      total,
+      passed: Math.max(0, total - failed - totals.skipped),
+      failed,
+      skipped: totals.skipped,
+      durationMs: Math.round(Number(seconds) * 1000),
+    }
+  } catch {
+    return null
+  }
+}
+
+function testsSummaryOf(vitestRaw: Record<string, unknown> | null): CiTestsSummary | null {
   if (vitestRaw === null) return null
   const results = vitestRaw['testResults']
   return {
@@ -297,29 +399,31 @@ function testsSummaryOf(vitestRaw: Record<string, unknown> | null): Record<strin
   }
 }
 
-function testsGateOf(
-  vitestRaw: Record<string, unknown> | null,
-  coverageSection: Record<string, unknown> | null,
-  generatedAt: string,
-  warnings: string[],
-): Record<string, unknown> {
-  if (vitestRaw !== null) {
-    const failed = num(vitestRaw['numFailedTests'])
+function testsGateOf(input: {
+  readonly tests: CiTestsSummary | null
+  readonly junit: boolean
+  readonly coverageSection: Record<string, unknown> | null
+  readonly generatedAt: string
+  readonly warnings: string[]
+}): Record<string, unknown> {
+  const tests = input.tests
+  if (tests !== null) {
     return gate({
       id: 'tests',
       label: '行为测试',
-      status: failed === 0 ? 'pass' : 'fail',
-      command: 'CI: vitest run',
-      measured: failed,
+      status: tests.failed === 0 ? 'pass' : 'fail',
+      command: input.junit ? 'CI: junit.xml' : 'CI: vitest run',
+      measured: tests.failed,
       unit: 'failed tests',
       threshold: 0,
-      durationMs: num(vitestRaw['durationMs']) || null,
-      at: generatedAt,
+      durationMs: tests.durationMs || null,
+      at: input.generatedAt,
     })
   }
+  const coverageSection = input.coverageSection
   if (coverageSection !== null) {
     const passed = coverageSection['status'] === 'PASS'
-    warnings.push('没有 vitest.json；行为测试结果由 coverage 段推断（job 失败即证据）')
+    input.warnings.push('没有 vitest.json；行为测试结果由 coverage 段推断（job 失败即证据）')
     return gate({
       id: 'tests',
       label: '行为测试',
@@ -330,7 +434,7 @@ function testsGateOf(
       threshold: 0,
       durationMs:
         typeof coverageSection['durationMs'] === 'number' ? coverageSection['durationMs'] : null,
-      at: typeof coverageSection['at'] === 'string' ? coverageSection['at'] : generatedAt,
+      at: typeof coverageSection['at'] === 'string' ? coverageSection['at'] : input.generatedAt,
     })
   }
   return gate({
@@ -342,7 +446,7 @@ function testsGateOf(
     unit: 'failed tests',
     threshold: 0,
     durationMs: null,
-    at: generatedAt,
+    at: input.generatedAt,
   })
 }
 
@@ -424,6 +528,8 @@ function artifactsOf(
     vitest: paths.vitest === null ? null : relativeArtifact(dir, paths.vitest),
     coverage: paths.coverage === null ? null : relativeArtifact(dir, paths.coverage),
     mutation: paths.mutation === null ? null : relativeArtifact(dir, paths.mutation),
+    stability: paths.stability === null ? null : relativeArtifact(dir, paths.stability),
+    junit: paths.junit === null ? null : relativeArtifact(dir, paths.junit),
     reliability:
       paths.reliabilityAdvanced === null ? null : relativeArtifact(dir, paths.reliabilityAdvanced),
   }
@@ -440,16 +546,22 @@ function workflowOf(input: CiSnapshotInput, artifacts: Record<string, string | n
     : 'Engineering quality'
 }
 
+function hasRecognizableReport(paths: CiSnapshotResult['sources']): boolean {
+  return (
+    paths.reliabilityAdvanced !== null ||
+    paths.coverage !== null ||
+    paths.mutation !== null ||
+    paths.vitest !== null ||
+    paths.stability !== null ||
+    paths.junit !== null
+  )
+}
+
 export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
   const now = input.now ?? new Date()
   const generatedAt = now.toISOString()
   const paths = artifactPathsOf(input.dir)
-  if (
-    paths.reliabilityAdvanced === null &&
-    paths.coverage === null &&
-    paths.mutation === null &&
-    paths.vitest === null
-  ) {
+  if (!hasRecognizableReport(paths)) {
     throw new Error(
       `CI artifact 目录里没有可识别的报告（需要 ${Object.values(ARTIFACT_NAMES).join(' / ')}）：${input.dir}`,
     )
@@ -476,7 +588,17 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
 
   const coverage = raws.coverageRaw === null ? null : coverageSummaryOf(raws.coverageRaw)
   const mutation = raws.mutationRaw === null ? null : mutationSummaryOf(raws.mutationRaw)
-  gates.push(testsGateOf(raws.vitestRaw, sectionOf(advanced, 'coverage'), generatedAt, warnings))
+  const vitestTests = testsSummaryOf(raws.vitestRaw)
+  const tests = vitestTests ?? raws.junitTests
+  gates.push(
+    testsGateOf({
+      tests,
+      junit: vitestTests === null && raws.junitTests !== null,
+      coverageSection: sectionOf(advanced, 'coverage'),
+      generatedAt,
+      warnings,
+    }),
+  )
   gates.push(coverageGateOf(coverage, generatedAt))
   gates.push(mutationGateOf(mutation, raws.mutationRaw, generatedAt))
 
@@ -503,7 +625,8 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
     git: { head, branch: '', dirty: false },
     package: { name: 'forgeloop-dsh', version: '' },
     gates,
-    tests: testsSummaryOf(raws.vitestRaw),
+    tests,
+    stability: summarizeStability(raws.stabilityRaw),
     coverage,
     mutation,
     budgets: null,

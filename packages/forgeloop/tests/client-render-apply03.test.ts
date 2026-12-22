@@ -203,8 +203,28 @@ function makeSnapshot(overrides: Overrides = {}) {
     suppressions: 0,
     provenance: makeProvenance(),
     environment: makeEnvironment(),
+    stability: makeStability(),
     error: '',
     warnings: [],
+    ...overrides,
+  }
+}
+
+function makeStability(overrides: Overrides = {}) {
+  return {
+    generatedAt: AT,
+    rounds: 3,
+    seed: '20261103',
+    status: 'PASS',
+    files: 7,
+    attempts: 21,
+    passed: 21,
+    failed: 0,
+    errors: 0,
+    flakyFiles: 0,
+    consistentFiles: 7,
+    flakyRate: 0,
+    repeatConsistency: 100,
     ...overrides,
   }
 }
@@ -1880,6 +1900,9 @@ describe('metrics test tab', () => {
     expect(textOf(tests)).toContain('reliability.fault.scenarioCoverage')
     expect(textOf(tests)).toContain('reliability.fault.scenario.claim-crash')
     expect(textOf(tests)).toContain('reliability.fault.level.isolated-real')
+    expect(textOf(tests)).toContain('reliability.stability.title')
+    expect(textOf(tests)).toContain('reliability.stability.flakyRate')
+    expect(textOf(tests)).toContain('reliability.stability.repeatConsistency')
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 

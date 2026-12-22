@@ -766,6 +766,7 @@ exports[`runtime empty-state payloads > keeps status, reliability, ops, requests
     "packageVersion": "",
     "path": "/tmp/ws/reports/reliability/latest.json",
     "provenance": null,
+    "stability": null,
     "suppressions": 0,
     "tests": null,
     "warnings": [],
