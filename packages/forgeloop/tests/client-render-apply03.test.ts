@@ -589,6 +589,57 @@ function makeTestMetrics(overrides: Overrides = {}) {
     evidence: makeEvidence(),
     efficiency: makeEfficiency(),
     faultInjection: makeFaultInjection(),
+    deliveryArchive: makeDeliveryArchive(),
+    ...overrides,
+  }
+}
+
+function makeDeliveryArchive(overrides: Overrides = {}) {
+  return {
+    generatedAt: AT,
+    source: 'reports/test-metrics-investigation-2026-12-22/real-delivery-ledger.json',
+    runs: [
+      {
+        run: '88',
+        main: 'e060304d',
+        outcome: 'pass',
+        exitCode: 0,
+        requirements: 2,
+        committed: 2,
+        blocked: 0,
+        candidates: 8,
+        distinctCandidates: 8,
+        attempts: 11,
+        passedAttempts: 7,
+        blockedAttempts: 4,
+        firstAttemptPass: 0,
+        firstCandidateSuccess: 0,
+        selfUpgrade: 'complete',
+        durationSeconds: 11081,
+        evidence:
+          'reports/docker-verification/forgeloop-verify-3faadd63/real-self-evidence/summary.raw.json',
+        note: 'FL-001 → V2 → FL-002 → V3',
+      },
+    ],
+    totals: {
+      runs: 1,
+      passedRuns: 1,
+      failedRuns: 0,
+      invalidRuns: 0,
+      requirements: 2,
+      committed: 2,
+      blocked: 0,
+      candidates: 8,
+      distinctCandidates: 8,
+      attempts: 11,
+      passedAttempts: 7,
+      blockedAttempts: 4,
+      firstAttemptPass: 0,
+      firstCandidateSuccess: 0,
+      selfUpgradeComplete: 1,
+      selfUpgradePartial: 0,
+      totalDurationSeconds: 11081,
+    },
     ...overrides,
   }
 }
@@ -1915,6 +1966,12 @@ describe('metrics test tab', () => {
       'reliability.sections.delivery',
       'reliability.sections.scope',
       'reliability.sections.uncovered.diffCoverage',
+      'reliability.sections.deliveryPassedRuns',
+      'reliability.sections.deliveryFirstAttempt',
+      'reliability.sections.deliveryOutcome.pass',
+      'reliability.sections.deliveryUpgrade.complete',
+      'e060304d',
+      'reliability.sections.deliveryDerived',
     ])
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })

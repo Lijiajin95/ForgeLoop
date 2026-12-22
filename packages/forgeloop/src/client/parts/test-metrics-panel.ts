@@ -527,7 +527,7 @@ export function TestMetricsPanel(props: {
     evidenceSection(t, view.evidence),
     efficiencySection(t, view.efficiency),
     faultInjectionSection(t, view.faultInjection),
-    snapshotDeliverySection({ t }),
+    snapshotDeliverySection({ t, archive: view.deliveryArchive }),
     snapshotScopeSection({ t, snapshot: props.snapshot }),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.tests.footnote')),
   )

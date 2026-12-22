@@ -328,13 +328,163 @@ export function snapshotMutationSection(props: {
   )
 }
 
-export function snapshotDeliverySection(props: { readonly t: Translator }) {
+function deliveryDurationText(seconds: number): string {
+  const totalMinutes = Math.round(seconds / 60)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  return hours > 0 ? `${String(hours)}h${String(minutes)}m` : `${String(minutes)}m`
+}
+
+function deliveryOutcomeTone(outcome: string): string {
+  if (outcome === 'pass') return 'success'
+  if (outcome === 'fail') return 'error'
+  return 'warn'
+}
+
+export function snapshotDeliverySection(props: {
+  readonly t: Translator
+  readonly archive: ReliabilityContract.DeliveryArchive | null
+}) {
   const t = props.t
+  const archive = props.archive
+  if (archive === null) {
+    return h(
+      'section',
+      { className: 'flb-rel-block flb-test-delivery' },
+      h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.delivery')),
+      h('div', { className: 'flb-rel-empty' }, t('reliability.sections.deliveryNotCollected')),
+    )
+  }
+  const totals = archive.totals
+  const firstAttemptRate =
+    totals.requirements === 0
+      ? null
+      : Math.round((totals.firstAttemptPass / totals.requirements) * 1000) / 10
+  const firstCandidateRate =
+    totals.requirements === 0
+      ? null
+      : Math.round((totals.firstCandidateSuccess / totals.requirements) * 1000) / 10
+  const attemptsPerRequirement =
+    totals.requirements === 0 ? '—' : (totals.attempts / totals.requirements).toFixed(2)
+  const distinctPerRequirement =
+    totals.requirements === 0 ? '—' : (totals.distinctCandidates / totals.requirements).toFixed(2)
   return h(
     'section',
     { className: 'flb-rel-block flb-test-delivery' },
     h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.delivery')),
-    h('div', { className: 'flb-rel-empty' }, t('reliability.sections.deliveryNotCollected')),
+    h(
+      'div',
+      { className: 'flb-rel-kpis' },
+      h(ReliabilityKpi, {
+        label: t('reliability.sections.deliveryPassedRuns'),
+        value: `${String(totals.passedRuns)}/${String(totals.runs)}`,
+        note: `${t('reliability.sections.deliveryOutcome.fail')} ${String(totals.failedRuns)} · ${t('reliability.sections.deliveryOutcome.invalid')} ${String(totals.invalidRuns)}`,
+        tone: totals.passedRuns > 0 ? 'success' : 'idle',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.sections.deliveryRequirements'),
+        value: String(totals.requirements),
+        note: `${t('reliability.sections.deliveryCommitted')} ${String(totals.committed)} · ${t('reliability.sections.deliveryBlocked')} ${String(totals.blocked)}`,
+        tone: 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.sections.deliveryFirstAttempt'),
+        value: rateText(firstAttemptRate),
+        note: `${String(totals.firstAttemptPass)}/${String(totals.requirements)}`,
+        tone: firstAttemptRate === null ? 'idle' : 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.sections.deliveryFirstCandidate'),
+        value: rateText(firstCandidateRate),
+        note: `${String(totals.firstCandidateSuccess)}/${String(totals.requirements)}`,
+        tone: firstCandidateRate === null ? 'idle' : 'brand',
+      }),
+    ),
+    h(
+      'table',
+      { className: 'flb-rel-table flb-test-delivery-table' },
+      h(
+        'thead',
+        null,
+        h(
+          'tr',
+          null,
+          h('th', null, t('reliability.sections.deliveryRun')),
+          h('th', null, t('reliability.sections.deliveryMain')),
+          h('th', null, t('reliability.sections.deliveryOutcome')),
+          h('th', null, t('reliability.sections.deliveryRequirementsShort')),
+          h('th', null, t('reliability.sections.deliveryCandidates')),
+          h('th', null, t('reliability.sections.deliveryAttempts')),
+          h('th', null, t('reliability.sections.deliveryFirstAttemptShort')),
+          h('th', null, t('reliability.sections.deliveryFirstCandidateShort')),
+          h('th', null, t('reliability.sections.deliveryUpgrade')),
+          h('th', null, t('reliability.sections.deliveryDuration')),
+        ),
+      ),
+      h(
+        'tbody',
+        null,
+        archive.runs.map((run) =>
+          h(
+            'tr',
+            { key: run.run },
+            h('td', null, run.run),
+            h('td', null, run.main),
+            h(
+              'td',
+              null,
+              h(
+                Chip,
+                { tone: deliveryOutcomeTone(run.outcome) },
+                t(`reliability.sections.deliveryOutcome.${run.outcome}`),
+              ),
+            ),
+            h('td', null, `${String(run.committed)}/${String(run.blocked)}`),
+            h('td', null, `${String(run.candidates)}/${String(run.distinctCandidates)}`),
+            h(
+              'td',
+              null,
+              `${String(run.attempts)} (${String(run.passedAttempts)}/${String(run.blockedAttempts)})`,
+            ),
+            h('td', null, `${String(run.firstAttemptPass)}/${String(run.requirements)}`),
+            h('td', null, `${String(run.firstCandidateSuccess)}/${String(run.requirements)}`),
+            h('td', null, t(`reliability.sections.deliveryUpgrade.${run.selfUpgrade}`)),
+            h('td', null, deliveryDurationText(run.durationSeconds)),
+          ),
+        ),
+      ),
+    ),
+    h(
+      'p',
+      { className: 'flb-rel-note' },
+      t('reliability.sections.deliveryDerived', {
+        attemptsPerRequirement,
+        distinctPerRequirement,
+        repeated: totals.attempts - totals.distinctCandidates,
+        complete: totals.selfUpgradeComplete,
+        partial: totals.selfUpgradePartial,
+      }),
+    ),
+    h(
+      'p',
+      { className: 'flb-rel-note' },
+      t('reliability.sections.deliveryTotalDuration'),
+      deliveryDurationText(totals.totalDurationSeconds),
+    ),
+    h(
+      'details',
+      null,
+      h('summary', null, t('reliability.sections.deliveryNotes')),
+      h(
+        'ul',
+        null,
+        archive.runs.map((run) =>
+          h('li', { key: run.run }, `${run.run} · ${run.note} · ${run.evidence}`),
+        ),
+      ),
+      h('p', { className: 'flb-rel-footnote' }, archive.source),
+    ),
+    h('div', { className: 'flb-rel-footnote' }, t('reliability.sections.deliveryFootnote')),
   )
 }
 

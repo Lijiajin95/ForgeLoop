@@ -772,6 +772,7 @@ exports[`runtime empty-state payloads > keeps status, reliability, ops, requests
     "warnings": [],
   },
   "testMetrics": {
+    "deliveryArchive": null,
     "efficiency": {
       "attempts": 0,
       "attemptsWithCommandStats": 0,

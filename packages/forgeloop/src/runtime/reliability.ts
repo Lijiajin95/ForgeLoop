@@ -5,6 +5,7 @@ import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
 import { computeDevMetrics, previousWindow, type DevMetricsView } from '../domain/dev-metrics.js'
 import { computeFaultInjectionMetrics } from '../domain/fault-injection.js'
+import { summarizeDeliveryArchive, type DeliveryArchive } from '../domain/delivery-archive.js'
 import { buildDeliveryMetrics, type DeliveryMetrics } from '../domain/delivery-metrics.js'
 import { asRecord } from '../domain/json.js'
 import {
@@ -469,6 +470,7 @@ export class ReliabilityDashboard {
       faultInjection: computeFaultInjectionMetrics(
         this.repository.faultInjectionRecords(this.project),
       ),
+      deliveryArchive: this.deliveryArchiveOf(),
     }
     const runtime: ReliabilityRuntimeView = {
       ...core,
@@ -682,6 +684,23 @@ export class ReliabilityDashboard {
       payload: samplePayloadOf(this.runtimeCore(facts, range), measurement),
     })
     return true
+  }
+
+  private deliveryArchiveOf(): DeliveryArchive | null {
+    try {
+      const text = readFileSync(
+        join(
+          this.projectPath,
+          'reports',
+          'test-metrics-investigation-2026-12-22',
+          'real-delivery-ledger.json',
+        ),
+        'utf8',
+      )
+      return summarizeDeliveryArchive(JSON.parse(text))
+    } catch {
+      return null
+    }
   }
 
   private measurementOf(snapshot: ReliabilitySnapshotView, now: Date): ReliabilityMeasurement {

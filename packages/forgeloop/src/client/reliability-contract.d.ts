@@ -732,6 +732,7 @@ declare namespace ReliabilityContract {
     readonly evidence: VerificationEvidenceMetrics
     readonly efficiency: VerificationEfficiencyMetrics
     readonly faultInjection: FaultInjectionMetrics
+    readonly deliveryArchive: DeliveryArchive | null
   }
 
   interface FaultScenarioCoverage {
@@ -781,6 +782,54 @@ declare namespace ReliabilityContract {
     readonly integrityViolations: number
     readonly planChangeReasons: number
     readonly planChangesWithoutReason: number
+  }
+
+  interface DeliveryRunArchive {
+    readonly run: string
+    readonly main: string
+    readonly outcome: string
+    readonly exitCode: number
+    readonly requirements: number
+    readonly committed: number
+    readonly blocked: number
+    readonly candidates: number
+    readonly distinctCandidates: number
+    readonly attempts: number
+    readonly passedAttempts: number
+    readonly blockedAttempts: number
+    readonly firstAttemptPass: number
+    readonly firstCandidateSuccess: number
+    readonly selfUpgrade: string
+    readonly durationSeconds: number
+    readonly evidence: string
+    readonly note: string
+  }
+
+  interface DeliveryArchiveTotals {
+    readonly runs: number
+    readonly passedRuns: number
+    readonly failedRuns: number
+    readonly invalidRuns: number
+    readonly requirements: number
+    readonly committed: number
+    readonly blocked: number
+    readonly candidates: number
+    readonly distinctCandidates: number
+    readonly attempts: number
+    readonly passedAttempts: number
+    readonly blockedAttempts: number
+    readonly firstAttemptPass: number
+    readonly firstCandidateSuccess: number
+    readonly selfUpgradeComplete: number
+    readonly selfUpgradePartial: number
+    readonly totalDurationSeconds: number
+  }
+
+  interface DeliveryArchive {
+    readonly generatedAt: string
+    readonly source: string
+    readonly runs: readonly DeliveryRunArchive[]
+    readonly totals: DeliveryArchiveTotals
   }
 
   interface VerificationEfficiencyMetrics {

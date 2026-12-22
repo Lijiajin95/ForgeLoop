@@ -447,4 +447,51 @@ describe('reliability dashboard', () => {
     })
     expect(report.runtime.recentEvents.some((event) => event.kind === 'ops')).toBe(true)
   })
+
+  it('loads the archived M1–M4 delivery ledger and leaves it null when it is malformed', async () => {
+    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    mkdirSync(folder, { recursive: true })
+    const path = join(folder, 'real-delivery-ledger.json')
+    writeFileSync(
+      path,
+      JSON.stringify({
+        generatedAt: '2026-12-22T20:45:00.000Z',
+        source: 'audit',
+        runs: [
+          {
+            run: '84',
+            main: 'b382b165',
+            outcome: 'pass',
+            requirements: 2,
+            committed: 2,
+            blocked: 0,
+            candidates: 6,
+            distinctCandidates: 5,
+            attempts: 6,
+            passedAttempts: 5,
+            blockedAttempts: 1,
+            firstAttemptPass: 2,
+            firstCandidateSuccess: 1,
+            selfUpgrade: 'complete',
+            durationSeconds: 6911,
+          },
+        ],
+      }),
+    )
+    const report = await dashboard({ snapshot: snapshot() }).report('30d')
+    expect(report.testMetrics.deliveryArchive?.totals).toMatchObject({
+      runs: 1,
+      passedRuns: 1,
+      requirements: 2,
+      firstAttemptPass: 2,
+    })
+    expect(report.testMetrics.deliveryArchive?.runs[0]).toMatchObject({
+      run: '84',
+      main: 'b382b165',
+    })
+
+    writeFileSync(path, '{bad')
+    const broken = await dashboard({ snapshot: snapshot() }).report('30d')
+    expect(broken.testMetrics.deliveryArchive).toBeNull()
+  })
 })

@@ -298,6 +298,7 @@ function reliabilityReport(
         reuseViolations: 0,
       },
       faultInjection: emptyFaultInjection(),
+      deliveryArchive: null,
     },
     warnings: [],
   }
