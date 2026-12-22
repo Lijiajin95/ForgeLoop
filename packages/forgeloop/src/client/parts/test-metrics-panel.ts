@@ -240,6 +240,109 @@ function efficiencySection(
   )
 }
 
+function faultInjectionSection(t: Translator, fault: ReliabilityContract.FaultInjectionMetrics) {
+  const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
+  const collected = fault.records > 0
+  const rows: readonly (readonly [string, string])[] = [
+    ['classificationAccuracy', percent(fault.classificationAccuracy)],
+    ['autoRecovery', percent(fault.autoRecoverySuccessRate)],
+    ['consistencyAnomalies', String(fault.consistencyAnomalies)],
+    ['recoveryP50Ms', reliabilityDuration(fault.recoveryP50Ms)],
+    ['recoveryP95Ms', reliabilityDuration(fault.recoveryP95Ms)],
+    ['recoverySamples', String(fault.recoverySamples)],
+    ['failed', String(fault.failed)],
+    ['alerts', String(fault.alerts)],
+    ['humanInterventions', String(fault.humanInterventions)],
+  ]
+  return h(
+    'section',
+    { className: 'flb-rel-block flb-test-fault' },
+    h('div', { className: 'flb-rel-block-title' }, t('reliability.fault.title')),
+    collected ? null : h('div', { className: 'flb-rel-empty' }, t('reliability.fault.noRecords')),
+    h(
+      'div',
+      { className: 'flb-rel-kpis' },
+      h(ReliabilityKpi, {
+        label: t('reliability.fault.scenarioCoverage'),
+        value: collected ? percent(fault.scenarioCoverageRate) : '—',
+        note: `${String(fault.coveredScenarios)}/${String(fault.totalScenarios)}`,
+        tone: collected ? 'brand' : 'idle',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.fault.detection'),
+        value: percent(fault.detectionRate),
+        note: t('reliability.sample', { count: fault.records }),
+        tone: fault.detectionRate === null ? 'idle' : 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.fault.recoveryCorrect'),
+        value: percent(fault.recoveryCorrectRate),
+        note: t('reliability.sample', { count: fault.records }),
+        tone: fault.recoveryCorrectRate === null ? 'idle' : 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.fault.duplicateSideEffects'),
+        value: collected ? String(fault.duplicateSideEffects) : '—',
+        note: t('reliability.sample', { count: fault.records }),
+        tone: collected && fault.duplicateSideEffects === 0 ? 'success' : 'idle',
+      }),
+    ),
+    h(
+      'table',
+      { className: 'flb-rel-table flb-test-fault-table' },
+      h(
+        'thead',
+        null,
+        h(
+          'tr',
+          null,
+          h('th', null, t('reliability.fault.scenario')),
+          h('th', null, t('reliability.fault.level')),
+          h('th', null, t('reliability.fault.runs')),
+          h('th', null, t('reliability.fault.lastAt')),
+        ),
+      ),
+      h(
+        'tbody',
+        null,
+        fault.scenarios.map((scenario) =>
+          h(
+            'tr',
+            { key: scenario.id },
+            h('td', null, t(`reliability.fault.scenario.${scenario.id}`)),
+            h(
+              'td',
+              null,
+              scenario.level === null
+                ? t('reliability.value.notCollected')
+                : t(`reliability.fault.level.${scenario.level}`),
+            ),
+            h('td', null, String(scenario.runs)),
+            h('td', null, scenario.lastAt === '' ? '—' : scenario.lastAt),
+          ),
+        ),
+      ),
+    ),
+    h(
+      'table',
+      { className: 'flb-rel-table flb-test-fault-metrics' },
+      h(
+        'tbody',
+        null,
+        rows.map(([key, value]) =>
+          h(
+            'tr',
+            { key },
+            h('th', { scope: 'row' }, t(`reliability.fault.${key}`)),
+            h('td', null, value),
+          ),
+        ),
+      ),
+    ),
+    h('div', { className: 'flb-rel-footnote' }, t('reliability.fault.footnote')),
+  )
+}
+
 export function TestMetricsPanel(props: {
   readonly t: Translator
   readonly metrics: ReliabilityContract.TestMetricsView
@@ -338,6 +441,7 @@ export function TestMetricsPanel(props: {
       : null,
     evidenceSection(t, view.evidence),
     efficiencySection(t, view.efficiency),
+    faultInjectionSection(t, view.faultInjection),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.tests.footnote')),
   )
 }

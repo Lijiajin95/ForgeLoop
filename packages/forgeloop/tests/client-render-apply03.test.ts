@@ -568,6 +568,46 @@ function makeTestMetrics(overrides: Overrides = {}) {
     },
     evidence: makeEvidence(),
     efficiency: makeEfficiency(),
+    faultInjection: makeFaultInjection(),
+    ...overrides,
+  }
+}
+
+function makeFaultInjection(overrides: Overrides = {}) {
+  return {
+    scenarios: [
+      {
+        id: 'claim-crash',
+        title: '任务领取后进程崩溃',
+        level: 'isolated-real',
+        runs: 1,
+        lastAt: AT,
+      },
+      {
+        id: 'db-failure',
+        title: '数据库锁竞争、写入失败和事务中断',
+        level: null,
+        runs: 0,
+        lastAt: '',
+      },
+    ],
+    totalScenarios: 15,
+    coveredScenarios: 1,
+    scenarioCoverageRate: 6.7,
+    records: 3,
+    byLevel: { 'isolated-real': 3 },
+    detectionRate: 66.7,
+    classificationAccuracy: 50,
+    recoveryCorrectRate: 33.3,
+    autoRecoverySuccessRate: 33.3,
+    duplicateSideEffects: 0,
+    consistencyAnomalies: 0,
+    recoveryP50Ms: 1200,
+    recoveryP95Ms: 2400,
+    recoverySamples: 2,
+    failed: 1,
+    alerts: 1,
+    humanInterventions: 1,
     ...overrides,
   }
 }
@@ -1836,6 +1876,10 @@ describe('metrics test tab', () => {
     expect(textOf(tests)).toContain('43132824985')
     expect(textOf(tests)).toContain('reliability.version.lockfileSha256')
     expect(textOf(tests)).toContain('v26.14.0')
+    expect(textOf(tests)).toContain('reliability.fault.title')
+    expect(textOf(tests)).toContain('reliability.fault.scenarioCoverage')
+    expect(textOf(tests)).toContain('reliability.fault.scenario.claim-crash')
+    expect(textOf(tests)).toContain('reliability.fault.level.isolated-real')
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 

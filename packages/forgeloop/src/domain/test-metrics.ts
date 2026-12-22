@@ -1,4 +1,5 @@
 import type { DevCandidateFact, DevMetricFacts } from './dev-metrics.js'
+import type { FaultInjectionMetrics } from './fault-injection.js'
 import { asRecord } from './json.js'
 import { rateOf, type ReliabilityRate } from './reliability.js'
 
@@ -33,6 +34,7 @@ export interface TestMetricsView {
   readonly verification: VerificationAttemptMetrics
   readonly evidence: VerificationEvidenceMetrics
   readonly efficiency: VerificationEfficiencyMetrics
+  readonly faultInjection: FaultInjectionMetrics
 }
 
 export interface VerificationReportFact {

@@ -580,6 +580,28 @@ CREATE TABLE IF NOT EXISTS requirement_candidate_builds (
     PRIMARY KEY (req_id, plan_version, candidate_sha256)
 );
 
+CREATE TABLE IF NOT EXISTS fault_injection_runs (
+    run_id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    scenario_id TEXT NOT NULL,
+    level TEXT NOT NULL,
+    commit_sha TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL,
+    detected INTEGER,
+    classified_correctly INTEGER,
+    recovery_correct INTEGER,
+    duplicate_side_effects INTEGER NOT NULL DEFAULT 0,
+    consistency_anomalies INTEGER NOT NULL DEFAULT 0,
+    auto_recovered INTEGER,
+    recovery_ms INTEGER,
+    failed INTEGER,
+    alert INTEGER,
+    human_intervention INTEGER,
+    evidence TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS fault_injection_runs_by_project
+    ON fault_injection_runs(project, at);
+
 CREATE TABLE IF NOT EXISTS requirement_installable_deliveries (
     delivery_id TEXT PRIMARY KEY,
     req_id TEXT NOT NULL,

@@ -273,4 +273,40 @@ describe('reliability records', () => {
     expect(repository.reliabilityVerifications(PROJECT)).toEqual([])
     expect(repository.reliabilityVerifications('other')).toHaveLength(1)
   })
+
+  it('reads structured fault-injection records for one project', () => {
+    const insert = repository.db.prepare(
+      `INSERT INTO fault_injection_runs
+         (run_id, project, scenario_id, level, commit_sha, at, detected, classified_correctly,
+          recovery_correct, duplicate_side_effects, consistency_anomalies, auto_recovered,
+          recovery_ms, failed, alert, human_intervention, evidence)
+       VALUES (?, ?, 'claim-crash', 'isolated-real', 'abc', ?, 1, 1, 0, 0, 1, 0, 250, 0, 1, 0, 'ev')`,
+    )
+    insert.run('run-1', PROJECT, NOW)
+    insert.run('run-2', 'other', NOW)
+
+    expect(repository.faultInjectionRecords(PROJECT)).toEqual([
+      {
+        runId: 'run-1',
+        scenarioId: 'claim-crash',
+        level: 'isolated-real',
+        commitSha: 'abc',
+        at: NOW,
+        detected: true,
+        classifiedCorrectly: true,
+        recoveryCorrect: false,
+        duplicateSideEffects: 0,
+        consistencyAnomalies: 1,
+        autoRecovered: false,
+        recoveryMs: 250,
+        failed: false,
+        alert: true,
+        humanIntervention: false,
+        evidence: 'ev',
+      },
+    ])
+    expect(repository.faultInjectionRecords('other').map((record) => record.runId)).toEqual([
+      'run-2',
+    ])
+  })
 })

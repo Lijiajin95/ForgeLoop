@@ -714,6 +714,36 @@ declare namespace ReliabilityContract {
     readonly verification: VerificationAttemptMetrics
     readonly evidence: VerificationEvidenceMetrics
     readonly efficiency: VerificationEfficiencyMetrics
+    readonly faultInjection: FaultInjectionMetrics
+  }
+
+  interface FaultScenarioCoverage {
+    readonly id: string
+    readonly title: string
+    readonly level: string | null
+    readonly runs: number
+    readonly lastAt: string
+  }
+
+  interface FaultInjectionMetrics {
+    readonly scenarios: readonly FaultScenarioCoverage[]
+    readonly totalScenarios: number
+    readonly coveredScenarios: number
+    readonly scenarioCoverageRate: number | null
+    readonly records: number
+    readonly byLevel: Readonly<Record<string, number>>
+    readonly detectionRate: number | null
+    readonly classificationAccuracy: number | null
+    readonly recoveryCorrectRate: number | null
+    readonly autoRecoverySuccessRate: number | null
+    readonly duplicateSideEffects: number
+    readonly consistencyAnomalies: number
+    readonly recoveryP50Ms: number | null
+    readonly recoveryP95Ms: number | null
+    readonly recoverySamples: number
+    readonly failed: number
+    readonly alerts: number
+    readonly humanInterventions: number
   }
 
   interface VerificationEvidenceMetrics {

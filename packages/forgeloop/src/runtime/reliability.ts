@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
 import { computeDevMetrics, previousWindow, type DevMetricsView } from '../domain/dev-metrics.js'
+import { computeFaultInjectionMetrics } from '../domain/fault-injection.js'
 import { buildDeliveryMetrics, type DeliveryMetrics } from '../domain/delivery-metrics.js'
 import { asRecord } from '../domain/json.js'
 import {
@@ -463,6 +464,9 @@ export class ReliabilityDashboard {
         from: range.from,
         to: range.to,
       }),
+      faultInjection: computeFaultInjectionMetrics(
+        this.repository.faultInjectionRecords(this.project),
+      ),
     }
     const runtime: ReliabilityRuntimeView = {
       ...core,

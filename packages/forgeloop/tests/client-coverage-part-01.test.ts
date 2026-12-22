@@ -61,6 +61,29 @@ function reliabilityGate(
   }
 }
 
+function emptyFaultInjection(): ReliabilityContract.FaultInjectionMetrics {
+  return {
+    scenarios: [],
+    totalScenarios: 15,
+    coveredScenarios: 0,
+    scenarioCoverageRate: null,
+    records: 0,
+    byLevel: {},
+    detectionRate: null,
+    classificationAccuracy: null,
+    recoveryCorrectRate: null,
+    autoRecoverySuccessRate: null,
+    duplicateSideEffects: 0,
+    consistencyAnomalies: 0,
+    recoveryP50Ms: null,
+    recoveryP95Ms: null,
+    recoverySamples: 0,
+    failed: 0,
+    alerts: 0,
+    humanInterventions: 0,
+  }
+}
+
 function reliabilityReport(
   snapshot: Partial<ReliabilityContract.ReliabilitySnapshotView>,
 ): ReliabilityContract.ReliabilityReportView {
@@ -204,6 +227,7 @@ function reliabilityReport(
         wallClockP95Ms: null,
         reuseViolations: 0,
       },
+      faultInjection: emptyFaultInjection(),
     },
     warnings: [],
   }

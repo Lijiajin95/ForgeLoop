@@ -15,6 +15,7 @@ import { num, text, type Row } from './rows.js'
 import { asRecord } from '../domain/json.js'
 import type { DevMetricFacts } from '../domain/dev-metrics.js'
 import type { VerificationReportFact } from '../domain/test-metrics.js'
+import type { FaultInjectionRecord } from '../domain/fault-injection.js'
 
 function parseChecks(value: string): unknown[] {
   try {
@@ -23,6 +24,17 @@ function parseChecks(value: string): unknown[] {
   } catch {
     return []
   }
+}
+
+function nullableFlag(row: Row, key: string): boolean | null {
+  const value = row[key]
+  if (typeof value !== 'number') return null
+  return value !== 0
+}
+
+function nullableNumber(row: Row, key: string): number | null {
+  const value = row[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
 export class ReliabilityStore extends OpsStore {
@@ -254,6 +266,37 @@ export class ReliabilityStore extends OpsStore {
       reportJson: text(row, 'report_json'),
       verifiedAt: text(row, 'verified_at'),
       preparedStartedAt: text(row, 'prepared_started_at') || null,
+    }))
+  }
+
+  faultInjectionRecords(project: string): FaultInjectionRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT run_id, scenario_id, level, commit_sha, at, detected, classified_correctly,
+                recovery_correct, duplicate_side_effects, consistency_anomalies, auto_recovered,
+                recovery_ms, failed, alert, human_intervention, evidence
+         FROM fault_injection_runs
+         WHERE project = ?
+         ORDER BY at, run_id`,
+      )
+      .all(project)
+    return rows.map((row: Row) => ({
+      runId: text(row, 'run_id'),
+      scenarioId: text(row, 'scenario_id'),
+      level: text(row, 'level'),
+      commitSha: text(row, 'commit_sha'),
+      at: text(row, 'at'),
+      detected: nullableFlag(row, 'detected'),
+      classifiedCorrectly: nullableFlag(row, 'classified_correctly'),
+      recoveryCorrect: nullableFlag(row, 'recovery_correct'),
+      duplicateSideEffects: num(row, 'duplicate_side_effects'),
+      consistencyAnomalies: num(row, 'consistency_anomalies'),
+      autoRecovered: nullableFlag(row, 'auto_recovered'),
+      recoveryMs: nullableNumber(row, 'recovery_ms'),
+      failed: nullableFlag(row, 'failed'),
+      alert: nullableFlag(row, 'alert'),
+      humanIntervention: nullableFlag(row, 'human_intervention'),
+      evidence: text(row, 'evidence'),
     }))
   }
 
