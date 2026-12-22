@@ -70,6 +70,7 @@ export function ReliabilityPane(props: {
       t,
       points: report.history.architecture ?? [],
       scopedReadings: report.history.architectureObservations,
+      architectureP1: report.history.architectureP1,
       head: report.history.architectureHead,
       onEvaluate: props.onEvaluate,
       onOpenEvidence: () => {
