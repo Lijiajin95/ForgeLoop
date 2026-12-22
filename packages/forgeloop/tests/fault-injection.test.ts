@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   FAULT_SCENARIOS,
   computeFaultInjectionMetrics,
+  parseFaultInjectionArchive,
   type FaultInjectionRecord,
 } from '../src/domain/fault-injection.js'
 
@@ -107,5 +108,87 @@ describe('fault injection metrics', () => {
     expect(metrics.records).toBe(1)
     expect(metrics.coveredScenarios).toBe(0)
     expect(metrics.scenarioCoverageRate).toBe(0)
+  })
+
+  it('parses archived interrupt-drill records and keeps unknown fields null', () => {
+    const records = parseFaultInjectionArchive({
+      records: [
+        {
+          runId: 'interrupt-1',
+          scenarioId: 'recovery-unknown',
+          level: 'isolated-real',
+          at: '2026-12-10T17:03:43.855Z',
+          detected: null,
+          classifiedCorrectly: null,
+          recoveryCorrect: true,
+          duplicateSideEffects: 0,
+          consistencyAnomalies: 0,
+          autoRecovered: true,
+          recoveryMs: null,
+          failed: false,
+          alert: false,
+          humanIntervention: null,
+          evidence: 'summary.json',
+        },
+      ],
+    })
+    expect(records).toHaveLength(1)
+    expect(records?.[0]).toMatchObject({
+      runId: 'interrupt-1',
+      scenarioId: 'recovery-unknown',
+      level: 'isolated-real',
+      recoveryCorrect: true,
+      detected: null,
+      recoveryMs: null,
+      evidence: 'summary.json',
+    })
+  })
+
+  it('rejects malformed archives and summarizes only fields the drill recorded', () => {
+    expect(parseFaultInjectionArchive(null)).toBeNull()
+    expect(parseFaultInjectionArchive({ records: [{ runId: 'x' }] })).toBeNull()
+
+    const records = parseFaultInjectionArchive({
+      records: [
+        {
+          runId: 'interrupt-1',
+          scenarioId: 'recovery-unknown',
+          level: 'isolated-real',
+          recoveryCorrect: true,
+          autoRecovered: true,
+          alert: false,
+          duplicateSideEffects: 0,
+          consistencyAnomalies: 0,
+          failed: false,
+        },
+        {
+          runId: 'interrupt-2',
+          scenarioId: 'recovery-unknown',
+          level: 'isolated-real',
+          recoveryCorrect: true,
+          autoRecovered: false,
+          alert: true,
+          duplicateSideEffects: 0,
+          consistencyAnomalies: 0,
+          failed: false,
+        },
+      ],
+    })
+    const metrics = computeFaultInjectionMetrics(records ?? [])
+    expect(metrics).toMatchObject({
+      records: 2,
+      coveredScenarios: 1,
+      scenarioCoverageRate: 6.7,
+      detectionRate: null,
+      classificationAccuracy: null,
+      recoveryCorrectRate: 100,
+      autoRecoverySuccessRate: 50,
+      duplicateSideEffects: 0,
+      consistencyAnomalies: 0,
+      recoverySamples: 0,
+      recoveryP50Ms: null,
+      failed: 0,
+      alerts: 1,
+    })
   })
 })

@@ -84,7 +84,9 @@ export const metricsEvidenceZh = {
   'reliability.fault.level.host-integration': '真实宿主集成',
   'reliability.fault.level.production-record': '生产记录',
   'reliability.fault.footnote':
-    '仅结构化 fault_injection_runs 记录参与比率：场景覆盖率＝有记录场景数/15；检出率、分类率、恢复正确率只对有该字段的注入计票；小样本只报计数，不把未采集当 0 或 100%。',
+    '结构化故障注入记录（fault_injection_runs 或 reports 归档台账）参与比率：场景覆盖率＝有记录场景数/15；检出率、分类率、恢复正确率只对有该字段的注入计票；小样本只报计数，不把未采集当 0 或 100%。',
+  'reliability.fault.archiveNote':
+    '已并入 2026-12-10 CI 中断演练的 2 条 isolated-real 记录（head 07371585）；该演练早于当前 HEAD，不能当当前 HEAD 的结论；detected、classifiedCorrectly、recoveryMs 未采集。',
   'reliability.fault.scenario.claim-crash': '任务领取后进程崩溃',
   'reliability.fault.scenario.dev-interrupt': '研发执行中断',
   'reliability.fault.scenario.candidate-fault': '候选工作区缺陷注入',
@@ -275,7 +277,9 @@ export const metricsEvidenceEn = {
   'reliability.fault.level.host-integration': 'Host integration',
   'reliability.fault.level.production-record': 'Production record',
   'reliability.fault.footnote':
-    'Only structured fault_injection_runs records count toward rates: scenario coverage = recorded scenarios / 15; detection, classification and recovery correctness vote only on records carrying that field. Small samples show counts; uncollected is never zero or 100%.',
+    'Structured fault-injection records (fault_injection_runs or the reports archive ledger) count toward rates: scenario coverage = recorded scenarios / 15; detection, classification and recovery correctness vote only on records carrying that field. Small samples show counts; uncollected is never zero or 100%.',
+  'reliability.fault.archiveNote':
+    'Includes two isolated-real records from the 2026-12-10 CI interrupt drill (head 07371585); that drill predates the current HEAD and is not a current-HEAD conclusion. detected, classifiedCorrectly and recoveryMs are not collected.',
   'reliability.fault.scenario.claim-crash': 'Crash after claiming a task',
   'reliability.fault.scenario.dev-interrupt': 'Development turn interrupted',
   'reliability.fault.scenario.candidate-fault': 'Candidate workspace fault injection',

@@ -1956,6 +1956,7 @@ describe('metrics test tab', () => {
       'reliability.fault.scenarioCoverage',
       'reliability.fault.scenario.claim-crash',
       'reliability.fault.level.isolated-real',
+      'reliability.fault.archiveNote',
       'reliability.stability.title',
       'reliability.stability.flakyRate',
       'reliability.stability.repeatConsistency',

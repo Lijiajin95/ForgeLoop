@@ -494,4 +494,41 @@ describe('reliability dashboard', () => {
     const broken = await dashboard({ snapshot: snapshot() }).report('30d')
     expect(broken.testMetrics.deliveryArchive).toBeNull()
   })
+
+  it('merges archived fault-injection records with the project store', async () => {
+    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(
+      join(folder, 'fault-injection-ledger.json'),
+      JSON.stringify({
+        records: [
+          {
+            runId: 'interrupt-1',
+            scenarioId: 'recovery-unknown',
+            level: 'isolated-real',
+            recoveryCorrect: true,
+            autoRecovered: true,
+            alert: false,
+            failed: false,
+          },
+        ],
+      }),
+    )
+    const archived = await dashboard({ snapshot: snapshot() }).report('30d')
+    expect(archived.testMetrics.faultInjection).toMatchObject({
+      records: 1,
+      coveredScenarios: 1,
+      recoveryCorrectRate: 100,
+    })
+
+    repository.db
+      .prepare(
+        `INSERT INTO fault_injection_runs (run_id, project, scenario_id, level, at)
+         VALUES ('db-1', ?, 'claim-crash', 'simulated', '2026-11-02T00:00:00.000Z')`,
+      )
+      .run(PROJECT)
+    const combined = await dashboard({ snapshot: snapshot() }).report('30d')
+    expect(combined.testMetrics.faultInjection.records).toBe(2)
+    expect(combined.testMetrics.faultInjection.coveredScenarios).toBe(2)
+  })
 })

@@ -420,6 +420,7 @@ function faultInjectionSection(t: Translator, fault: ReliabilityContract.FaultIn
       ),
     ),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.fault.footnote')),
+    h('div', { className: 'flb-rel-footnote' }, t('reliability.fault.archiveNote')),
   )
 }
 

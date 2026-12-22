@@ -160,3 +160,61 @@ export function computeFaultInjectionMetrics(
     humanInterventions: records.filter((record) => record.humanIntervention === true).length,
   }
 }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function flagOf(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null
+}
+
+function nullableCountOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function countOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+}
+
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function archiveRecordOf(item: unknown): FaultInjectionRecord | null {
+  if (!isRecord(item)) return null
+  const runId = textOf(item['runId'])
+  const scenarioId = textOf(item['scenarioId'])
+  const level = textOf(item['level'])
+  if (runId === '' || scenarioId === '' || level === '') return null
+  return {
+    runId,
+    scenarioId,
+    level,
+    commitSha: textOf(item['commitSha']),
+    at: textOf(item['at']),
+    detected: flagOf(item['detected']),
+    classifiedCorrectly: flagOf(item['classifiedCorrectly']),
+    recoveryCorrect: flagOf(item['recoveryCorrect']),
+    duplicateSideEffects: countOf(item['duplicateSideEffects']),
+    consistencyAnomalies: countOf(item['consistencyAnomalies']),
+    autoRecovered: flagOf(item['autoRecovered']),
+    recoveryMs: nullableCountOf(item['recoveryMs']),
+    failed: flagOf(item['failed']),
+    alert: flagOf(item['alert']),
+    humanIntervention: flagOf(item['humanIntervention']),
+    evidence: textOf(item['evidence']),
+  }
+}
+
+/** 读取 reports 里的故障注入归档台账（只含从原始 summary 可核对字段）；损坏返回 null。 */
+export function parseFaultInjectionArchive(value: unknown): readonly FaultInjectionRecord[] | null {
+  if (!isRecord(value) || !Array.isArray(value['records'])) return null
+  const records: FaultInjectionRecord[] = []
+  for (const item of value['records']) {
+    const record = archiveRecordOf(item)
+    if (record === null) return null
+    records.push(record)
+  }
+  return records
+}

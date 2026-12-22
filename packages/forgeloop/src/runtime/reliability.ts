@@ -4,7 +4,11 @@ import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
 import { computeDevMetrics, previousWindow, type DevMetricsView } from '../domain/dev-metrics.js'
-import { computeFaultInjectionMetrics } from '../domain/fault-injection.js'
+import {
+  computeFaultInjectionMetrics,
+  parseFaultInjectionArchive,
+  type FaultInjectionRecord,
+} from '../domain/fault-injection.js'
 import { summarizeDeliveryArchive, type DeliveryArchive } from '../domain/delivery-archive.js'
 import { buildDeliveryMetrics, type DeliveryMetrics } from '../domain/delivery-metrics.js'
 import { asRecord } from '../domain/json.js'
@@ -467,9 +471,7 @@ export class ReliabilityDashboard {
         from: range.from,
         to: range.to,
       }),
-      faultInjection: computeFaultInjectionMetrics(
-        this.repository.faultInjectionRecords(this.project),
-      ),
+      faultInjection: computeFaultInjectionMetrics(this.faultInjectionRecords()),
       deliveryArchive: this.deliveryArchiveOf(),
     }
     const runtime: ReliabilityRuntimeView = {
@@ -700,6 +702,30 @@ export class ReliabilityDashboard {
       return summarizeDeliveryArchive(JSON.parse(text))
     } catch {
       return null
+    }
+  }
+
+  private faultInjectionRecords(): FaultInjectionRecord[] {
+    return [
+      ...this.repository.faultInjectionRecords(this.project),
+      ...this.faultInjectionArchiveRecords(),
+    ]
+  }
+
+  private faultInjectionArchiveRecords(): readonly FaultInjectionRecord[] {
+    try {
+      const text = readFileSync(
+        join(
+          this.projectPath,
+          'reports',
+          'test-metrics-investigation-2026-12-22',
+          'fault-injection-ledger.json',
+        ),
+        'utf8',
+      )
+      return parseFaultInjectionArchive(JSON.parse(text)) ?? []
+    } catch {
+      return []
     }
   }
 
