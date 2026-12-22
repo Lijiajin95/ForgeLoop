@@ -1310,3 +1310,77 @@ describe('advance pipeline self verification and dev clarification', () => {
     expect(codeCandidateRecords).toHaveLength(1)
   })
 })
+
+describe('commit check transient retry', () => {
+  it('retries the commit check once when its output is a transient timeout', async () => {
+    const { projectPath, workspace, base } = prepareIntegrationRepo()
+    const counter = join(root, 'commit-check-count.txt')
+    config = configWith({
+      allowCodeCommit: true,
+      projectPath,
+      recordsRoot: join(root, 'records'),
+    })
+    config = {
+      ...config,
+      autonomy: {
+        ...config.autonomy,
+        commitCheckCommand: [
+          'bash',
+          '-c',
+          `echo x >> ${counter}; echo "Test timed out in 20000ms"; exit 1`,
+        ],
+      },
+    }
+    const pipeline = makePipeline({ stubFinalize: false, stubCommit: false })
+    writeFileSync(join(workspace, 'docs', 'a.md'), 'candidate change\n')
+    const candidate = await pipeline.finalizeCandidate({
+      reqId: 'req-1',
+      plan,
+      workspace,
+      baselineCommit: base,
+      snapshotCommit: base,
+    })
+    const result = await pipeline.commitCandidate({
+      reqId: 'req-1',
+      plan,
+      candidate,
+      requirementTitle: '实现改动',
+    })
+    expect(result.ok).toBe(false)
+    expect(readFileSync(counter, 'utf8').trim().split('\n')).toHaveLength(2)
+  })
+
+  it('does not retry a deterministic commit check failure', async () => {
+    const { projectPath, workspace, base } = prepareIntegrationRepo()
+    const counter = join(root, 'commit-check-count.txt')
+    config = configWith({
+      allowCodeCommit: true,
+      projectPath,
+      recordsRoot: join(root, 'records'),
+    })
+    config = {
+      ...config,
+      autonomy: {
+        ...config.autonomy,
+        commitCheckCommand: ['bash', '-c', `echo x >> ${counter}; echo "assertion failed"; exit 1`],
+      },
+    }
+    const pipeline = makePipeline({ stubFinalize: false, stubCommit: false })
+    writeFileSync(join(workspace, 'docs', 'a.md'), 'candidate change\n')
+    const candidate = await pipeline.finalizeCandidate({
+      reqId: 'req-1',
+      plan,
+      workspace,
+      baselineCommit: base,
+      snapshotCommit: base,
+    })
+    const result = await pipeline.commitCandidate({
+      reqId: 'req-1',
+      plan,
+      candidate,
+      requirementTitle: '实现改动',
+    })
+    expect(result.ok).toBe(false)
+    expect(readFileSync(counter, 'utf8').trim().split('\n')).toHaveLength(1)
+  })
+})
