@@ -304,7 +304,7 @@ function preparation(checks: unknown[]): string {
   })
 }
 
-function verify(planOverride?: VerificationPlan) {
+function verify(planOverride?: VerificationPlan, requirementText = '实现改动') {
   const diffPath = join(root, 'candidate.diff')
   writeFileSync(diffPath, 'diff --git a/a.ts b/a.ts\n', 'utf8')
   const requirement: Requirement = {
@@ -315,7 +315,7 @@ function verify(planOverride?: VerificationPlan) {
     versions: [
       {
         version: 1,
-        text: '实现改动',
+        text: requirementText,
         createdAt: '2026-11-03T10:00:00.000Z',
         revisedBy: 'owner',
         source: 'test',
@@ -670,6 +670,30 @@ describe('legacy verification public interface facts', () => {
     expect(stringFieldOf(recordOf(arrayFieldOf(scenario, 'checks')[0]), 'label')).toBe('check-1')
     expect(businessReviews).toHaveLength(1)
     expect(businessReviews[0]).toMatchObject({ verdict: 'pass' })
+  })
+
+  it('leaves field-value judgement to the business review instead of a token gate', async () => {
+    state.packageJson = JSON.stringify({ name: 'demo', scripts: { test: 'vitest run' } })
+    state.controls = JSON.stringify({
+      controls: [
+        {
+          label: 'check-1',
+          patch: 'verification/controls/fault.patch',
+          expected_failure_output: 'marker-missing',
+        },
+      ],
+    })
+    responses = [
+      { status: 'completed', text: preparation([check]) },
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(
+      designWithoutChecks,
+      '返回 state（状态标识）与 evidence（相关证据）字段',
+    )
+    expect(outcome.state).toBe('pass')
+    expect(businessReviews).toHaveLength(1)
   })
 
   it('accepts a string bin entry as a public interface fact', async () => {

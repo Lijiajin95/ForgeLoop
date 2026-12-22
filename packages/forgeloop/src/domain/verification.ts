@@ -964,42 +964,6 @@ export function verificationPlanChange(
   }
 }
 
-/** 需求正文用 `identifier（中文说明）` 形式点名的业务字段（如 state（状态标识））。 */
-export function requirementFieldTokens(text: string): string[] {
-  const tokens: string[] = []
-  for (const match of text.matchAll(
-    /([A-Za-z][A-Za-z0-9_]{2,})\s*[（(][^）)]*[\u4e00-\u9fff][^）)]*[）)]/g,
-  )) {
-    const token = match[1]
-    if (token !== undefined && !tokens.includes(token)) tokens.push(token)
-  }
-  return tokens
-}
-
-/** 需求点名了业务字段，但必过场景的 evidence 一个字段 token 都没有 → 返回阻断原因。 */
-export function missingFieldEvidence(
-  plan: VerificationPlan,
-  scenarios: readonly {
-    readonly scenario: string
-    readonly evidence: string
-    readonly checks?: readonly { readonly output: string }[]
-  }[],
-  tokens: readonly string[],
-): string | null {
-  if (tokens.length === 0) return null
-  const required = new Set(
-    plan.scenarios.filter((scenario) => scenario.required).map((scenario) => scenario.scenario),
-  )
-  const evidence = scenarios
-    .filter((scenario) => required.has(scenario.scenario))
-    .map((scenario) =>
-      [scenario.evidence, ...(scenario.checks ?? []).map((check) => check.output)].join('\n'),
-    )
-    .join('\n')
-  if (tokens.some((token) => evidence.includes(token))) return null
-  return `必过场景的证据未包含需求点名的业务字段取值（${tokens.join('、')}）；请补充字段级可核对证据`
-}
-
 export function needsExecutionPreparation(plan: VerificationPlan): boolean {
   return plan.scenarios.every((scenario) => (scenario.checks ?? []).length === 0)
 }

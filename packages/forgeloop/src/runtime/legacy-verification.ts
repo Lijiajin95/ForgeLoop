@@ -5,18 +5,12 @@ import { verificationAttemptDir, verificationPlanDir } from '../config.js'
 import { linkDependencyLayout } from './workspace-modules.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
 import type { TaskPlan } from '../domain/task-plan.js'
-import type {
-  VerificationPlan,
-  VerificationResult,
-  VerificationScenarioRun,
-} from '../domain/verification.js'
+import type { VerificationPlan, VerificationResult } from '../domain/verification.js'
 import {
   judgeVerificationResult,
-  missingFieldEvidence,
   needsExecutionPreparation,
   parseRequirementVerificationPlan,
   parseVerificationCheckPreparation,
-  requirementFieldTokens,
   unclosedFailureMessage,
   unclosedVerificationFailures,
   validateRequirementVerificationPlan,
@@ -693,35 +687,6 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
   }
 
-  private fieldEvidenceGate(input: {
-    requirementText: string
-    verificationPlan: VerificationPlan
-    scenarios: readonly VerificationScenarioRun[]
-    verdict: 'pass' | 'block'
-    classification: ReturnType<LegacyVerification['legacyConclusion']>['classification']
-  }): {
-    verdict: 'pass' | 'block'
-    classification: ReturnType<LegacyVerification['legacyConclusion']>['classification']
-    issue: string | null
-  } {
-    if (input.verdict !== 'pass') {
-      return { verdict: input.verdict, classification: input.classification, issue: null }
-    }
-    const tokens = requirementFieldTokens(input.requirementText)
-    const issue = missingFieldEvidence(input.verificationPlan, input.scenarios, tokens)
-    if (issue === null) {
-      return { verdict: 'pass', classification: input.classification, issue: null }
-    }
-    return {
-      verdict: 'block',
-      classification: classifyVerificationFailure({
-        blocking: [issue],
-        commandRuns: input.scenarios.flatMap((scenario) => scenario.checks),
-      }),
-      issue,
-    }
-  }
-
   private failureClosureGate(input: {
     reqId: string
     verificationPlan: VerificationPlan
@@ -888,7 +853,6 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
 
   private recordAgentVerification(input: {
     reqId: string
-    requirementText: string
     plan: TaskPlan
     candidate: CandidateFile
     dir: string
@@ -949,23 +913,16 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       integrityIssues,
       controlIssues: input.controlIssues,
     })
-    const gated = this.fieldEvidenceGate({
-      requirementText: input.requirementText,
-      verificationPlan: input.verificationPlan,
-      scenarios: result.scenarios,
-      verdict: conclusion.verdict,
-      classification: conclusion.classification,
-    })
     const closed = this.failureClosureGate({
       reqId: input.reqId,
       verificationPlan: input.verificationPlan,
       commands: input.checks,
-      verdict: gated.verdict,
-      classification: gated.classification,
+      verdict: conclusion.verdict,
+      classification: conclusion.classification,
     })
     const verdict = closed.verdict
     const classification = closed.classification
-    blocking.push(...[gated.issue, closed.issue].filter((issue): issue is string => issue !== null))
+    if (closed.issue !== null) blocking.push(closed.issue)
     const commands = input.checks.map((check) => ({
       label: check.label,
       argv: check.argv,
@@ -1737,8 +1694,6 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     })
     const recordedVerification = await this.recordAgentVerification({
       reqId: input.reqId,
-      requirementText:
-        input.requirement.versions[input.requirement.versions.length - 1]?.text ?? '',
       plan: input.plan,
       candidate: input.candidate,
       dir,
