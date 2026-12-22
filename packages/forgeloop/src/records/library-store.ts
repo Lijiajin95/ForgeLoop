@@ -65,7 +65,15 @@ export class LibraryStore {
   sync(entries: readonly LibrarySyncEntry[], now: string): void {
     this.db.transaction(() => {
       this.db.prepare('UPDATE library_entries SET missing = 1 WHERE missing = 0').run()
-      for (const item of entries) this.upsert(item, now)
+      for (const item of entries) {
+        if (this.latestVersion(item.entry.id) > 0) {
+          this.db
+            .prepare('UPDATE library_entries SET missing = 0, synced_at = ? WHERE id = ?')
+            .run(now, item.entry.id)
+          continue
+        }
+        this.upsert(item, now)
+      }
     })
   }
 
@@ -105,6 +113,16 @@ export class LibraryStore {
       readonly bytes: number
       readonly source: string
       readonly provenanceKind: string
+      readonly status?: LibraryStatus | undefined
+      readonly title?: string | undefined
+      readonly domain?: string | undefined
+      readonly topics?: readonly string[] | undefined
+      readonly summary?: string | undefined
+      readonly always?: boolean | undefined
+      readonly path?: string | undefined
+      readonly ref?: string | undefined
+      readonly provenanceDetail?: string | undefined
+      readonly declaredAt?: string | undefined
     }[],
     now: string,
   ): void {
@@ -112,7 +130,17 @@ export class LibraryStore {
       const update = this.db.prepare(
         `UPDATE library_entries
          SET entry_version = ?, body_sha256 = ?, sha256 = ?, bytes = ?, source = ?,
-             provenance_kind = ?, synced_at = ?
+             provenance_kind = ?, synced_at = ?,
+             status = COALESCE(?, status),
+             title = COALESCE(?, title),
+             domain = COALESCE(?, domain),
+             topics_json = COALESCE(?, topics_json),
+             summary = COALESCE(?, summary),
+             always = COALESCE(?, always),
+             path = COALESCE(?, path),
+             ref = COALESCE(?, ref),
+             provenance_detail = COALESCE(?, provenance_detail),
+             declared_at = COALESCE(?, declared_at)
          WHERE id = ?`,
       )
       for (const item of entries) {
@@ -124,6 +152,16 @@ export class LibraryStore {
           item.source,
           item.provenanceKind,
           now,
+          item.status ?? null,
+          item.title ?? null,
+          item.domain ?? null,
+          item.topics === undefined ? null : JSON.stringify(item.topics),
+          item.summary ?? null,
+          item.always === undefined ? null : item.always ? 1 : 0,
+          item.path ?? null,
+          item.ref ?? null,
+          item.provenanceDetail ?? null,
+          item.declaredAt ?? null,
           item.id,
         )
       }

@@ -16,6 +16,7 @@ import {
   LIBRARY_HEADER,
   LibraryError,
   parseLibraryEntry,
+  provenanceOfSource,
   validateLibrary,
   type LibraryDigest,
   type LibraryEntry,
@@ -121,8 +122,11 @@ export interface LibraryBaselineEntry {
   readonly domain: string
   readonly source: string
   readonly indexedVersion: number
+  readonly latestEditedVersion: number
   readonly currentVersion: number
   readonly historicalMaxVersion: number
+  readonly latestConfirmedVersion: number
+  readonly pendingVersion: number
   readonly confirmedVersion: number
   readonly bodySha256: string
   readonly confirmed: boolean
@@ -144,6 +148,16 @@ export interface LibraryBaseline {
     readonly bytes: number
     readonly source: string
     readonly provenanceKind: string
+    readonly status?: LibraryStatus | undefined
+    readonly title?: string | undefined
+    readonly domain?: string | undefined
+    readonly topics?: readonly string[] | undefined
+    readonly summary?: string | undefined
+    readonly always?: boolean | undefined
+    readonly path?: string | undefined
+    readonly ref?: string | undefined
+    readonly provenanceDetail?: string | undefined
+    readonly declaredAt?: string | undefined
   }[]
   readonly versions: readonly LibraryBaselineEntry[]
 }
@@ -191,6 +205,8 @@ function resolveVersionMetadata(input: {
   const resolution = resolveLibraryVersion(input)
   if (!resolution.ok) return { ok: false as const, issues: resolution.issues }
   const value = resolution.value
+  const effective = value.entry
+  const provenanceKind = provenanceOfSource(effective.source)
   return {
     ok: true as const,
     entry: {
@@ -204,18 +220,31 @@ function resolveVersionMetadata(input: {
       version: value.currentVersion,
       bodySha256: value.version.bodySha256,
       bytes: value.bytes,
-      source: value.entry.source,
-      provenanceKind: value.row.provenanceKind,
+      source: effective.source,
+      provenanceKind,
+      status: effective.status,
+      title: effective.title,
+      domain: effective.domain ?? value.row.domain,
+      topics: effective.topics,
+      summary: effective.summary,
+      always: effective.always,
+      path: effective.path,
+      ref: effective.ref,
+      provenanceDetail: effective.provenanceDetail ?? '{}',
+      declaredAt: effective.updatedAt,
     },
     metadata: {
       id: value.row.id,
-      path: value.row.path,
-      status: value.row.status,
-      domain: value.row.domain,
-      source: value.row.source,
+      path: effective.path,
+      status: effective.status,
+      domain: effective.domain ?? value.row.domain,
+      source: effective.source,
       indexedVersion: value.indexedVersion,
+      latestEditedVersion: value.latestEditedVersion,
       currentVersion: value.currentVersion,
       historicalMaxVersion: value.historicalMaxVersion,
+      latestConfirmedVersion: value.latestConfirmedVersion,
+      pendingVersion: value.pendingVersion,
       confirmedVersion: value.confirmedVersion,
       bodySha256: value.sha256,
       confirmed: value.confirmed,
@@ -364,13 +393,23 @@ export function refreshLibraryIndex(input: LibrarySource): LoadedLibrary {
       .map((item) => (item.id ? `${item.id}：${item.reason}` : item.reason)),
   ])
   const identity = digestOf(
-    JSON.stringify(
-      loaded.entries.map(({ entry, sha256 }) => ({
+    JSON.stringify({
+      entries: loaded.entries.map(({ entry, sha256 }) => ({
         ...entry,
         body: undefined,
         sha256,
       })),
-    ),
+      index: baseline.metadata.map((row) => ({
+        id: row.id,
+        entryVersion: row.entryVersion,
+        bodySha256: row.bodySha256,
+        sha256: row.sha256,
+        source: row.source,
+        provenanceKind: row.provenanceKind,
+        status: row.status,
+        missing: row.missing,
+      })),
+    }),
   )
   if (syncedLibraries.get(input.repo) !== identity) {
     input.repo.libraryStore.syncProjectFiles(loaded.entries, input.now)
@@ -395,6 +434,7 @@ export interface LibraryConsistencyReport {
     readonly confirmed: number
     readonly draft: number
     readonly superseded: number
+    readonly pending: number
     readonly versions: number
   }
   readonly entries: readonly LibraryBaselineEntry[]
@@ -428,6 +468,7 @@ export function libraryConsistencyReport(input: {
         confirmed: 0,
         draft: 0,
         superseded: 0,
+        pending: 0,
         versions: 0,
       },
       entries: [],
@@ -449,15 +490,21 @@ export function libraryConsistencyReport(input: {
   })
   const metadata = baseline.metadata
   const readable = baseline.entries.length
+  const effective = new Map(baseline.versions.map((entry) => [entry.id, entry]))
+  const effectiveStatus = (row: LibraryEntryRow): LibraryStatus =>
+    effective.get(row.id)?.status ?? row.status
   return {
     project: input.project ?? null,
     counts: {
       indexed: metadata.filter((row) => !row.missing).length,
       readable,
       missing: metadata.filter((row) => row.missing).length,
-      confirmed: metadata.filter((row) => !row.missing && row.status === 'confirmed').length,
-      draft: metadata.filter((row) => !row.missing && row.status === 'draft').length,
-      superseded: metadata.filter((row) => !row.missing && row.status === 'superseded').length,
+      confirmed: metadata.filter((row) => !row.missing && effectiveStatus(row) === 'confirmed')
+        .length,
+      draft: metadata.filter((row) => !row.missing && effectiveStatus(row) === 'draft').length,
+      superseded: metadata.filter((row) => !row.missing && effectiveStatus(row) === 'superseded')
+        .length,
+      pending: baseline.versions.filter((entry) => entry.pendingVersion > 0).length,
       versions: metadata.reduce(
         (sum, row) => sum + input.repo.libraryStore.versions(row.id).length,
         0,

@@ -10,6 +10,11 @@ export interface LibraryVersionIssue {
   readonly version?: number
 }
 
+export interface ConfirmedLibraryVersion {
+  readonly version: number
+  readonly sha256: string
+}
+
 export interface ResolvedLibraryVersion {
   readonly row: LibraryEntryRow
   readonly version: LibraryVersionRow
@@ -18,23 +23,30 @@ export interface ResolvedLibraryVersion {
   readonly sha256: string
   readonly bytes: number
   readonly indexedVersion: number
-  readonly currentVersion: number
+  readonly latestEditedVersion: number
   readonly historicalMaxVersion: number
+  readonly latestConfirmedVersion: number
+  readonly currentVersion: number
   readonly confirmedVersion: number
   readonly confirmed: boolean
   readonly confirmationBasis: string
+  readonly pendingVersion: number
+  readonly confirmedVersions: readonly ConfirmedLibraryVersion[]
   readonly legacyDigest: boolean
   readonly issues: readonly LibraryVersionIssue[]
 }
 
+export interface LibraryVersionFailure {
+  readonly ok: false
+  readonly indexedVersion: number
+  readonly latestEditedVersion: number
+  readonly historicalMaxVersion: number
+  readonly latestConfirmedVersion: number
+  readonly issues: readonly LibraryVersionIssue[]
+}
+
 export type LibraryVersionResolution =
-  | { readonly ok: true; readonly value: ResolvedLibraryVersion }
-  | {
-      readonly ok: false
-      readonly indexedVersion: number
-      readonly historicalMaxVersion: number
-      readonly issues: readonly LibraryVersionIssue[]
-    }
+  { readonly ok: true; readonly value: ResolvedLibraryVersion } | LibraryVersionFailure
 
 function digest(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
@@ -48,96 +60,49 @@ function issue(kind: string, message: string, version?: number): LibraryVersionI
   return version === undefined ? { kind, message } : { kind, message, version }
 }
 
-function failure(
-  indexedVersion: number,
-  historicalMaxVersion: number,
-  issues: readonly LibraryVersionIssue[],
-): LibraryVersionResolution {
-  return { ok: false, indexedVersion, historicalMaxVersion, issues }
+interface VerifiedVersion {
+  readonly version: LibraryVersionRow
+  readonly entry: LibraryEntry
+  readonly content: string
+  readonly bytes: number
 }
 
-function confirmationOf(
-  row: LibraryEntryRow,
-  version: LibraryVersionRow,
-  entry: LibraryEntry,
-  currentVersion: number,
-): { confirmed: boolean; confirmedVersion: number; basis: string; issues: LibraryVersionIssue[] } {
-  const issues: LibraryVersionIssue[] = []
-  const explicit = row.confirmedVersion > 0 ? row.confirmedVersion : 0
-  if (explicit > 0 && explicit !== currentVersion) {
-    issues.push(
-      issue(
-        'confirmed-version-mismatch',
-        `确认版本 v${explicit} 与当前生效版本 v${currentVersion} 不一致`,
-      ),
-    )
-  }
-  if (entry.status !== 'confirmed' || version.status !== 'confirmed') {
-    return { confirmed: false, confirmedVersion: 0, basis: '', issues }
-  }
-  const metadata =
-    explicit === currentVersion && row.confirmedBy.trim() !== '' && row.confirmedAt.trim() !== ''
-  if (metadata) {
-    return {
-      confirmed: true,
-      confirmedVersion: explicit,
-      basis: `confirmed_version=${explicit} by=${row.confirmedBy} at=${row.confirmedAt}`,
-      issues,
-    }
-  }
-  const provenance = provenanceOfSource(entry.source)
-  if (explicit === 0 && provenance === 'user' && row.provenanceKind === 'user') {
-    return {
-      confirmed: true,
-      confirmedVersion: currentVersion,
-      basis: `source:${entry.source}`,
-      issues,
-    }
-  }
-  issues.push(
-    issue(
-      'confirmation-basis-missing',
-      `条目 ${row.id} 的确认状态缺少可核实的确认版本、确认人或用户来源`,
-    ),
-  )
-  return { confirmed: false, confirmedVersion: 0, basis: '', issues }
-}
-
-function parseLatest(input: {
-  readonly recordsRoot: string
-  readonly row: LibraryEntryRow
-  readonly latest: LibraryVersionRow
-}):
+type VersionCheck =
   | {
       readonly ok: true
-      readonly content: string
-      readonly parsed: LibraryEntry
-      readonly bytes: number
+      readonly value: VerifiedVersion
+      readonly issues: readonly LibraryVersionIssue[]
     }
-  | { readonly ok: false; readonly issues: readonly LibraryVersionIssue[] } {
-  const { recordsRoot, row, latest } = input
-  const fullPath = versionPath(recordsRoot, latest.path)
+  | { readonly ok: false; readonly issues: readonly LibraryVersionIssue[] }
+
+function verifyVersion(input: {
+  readonly recordsRoot: string
+  readonly row: LibraryEntryRow
+  readonly version: LibraryVersionRow
+}): VersionCheck {
+  const { recordsRoot, row, version } = input
+  const fullPath = versionPath(recordsRoot, version.path)
   if (!existsSync(fullPath)) {
     return {
       ok: false,
       issues: [
         issue(
           'version-body-missing',
-          `条目 ${row.id} 版本 ${latest.version} 正文缺失：${latest.path}`,
-          latest.version,
+          `条目 ${row.id} 版本 ${version.version} 正文缺失：${version.path}`,
+          version.version,
         ),
       ],
     }
   }
   const content = readFileSync(fullPath, 'utf8')
-  if (digest(content) !== latest.bodySha256) {
+  if (digest(content) !== version.bodySha256) {
     return {
       ok: false,
       issues: [
         issue(
           'version-body-digest-mismatch',
-          `条目 ${row.id} 版本 ${latest.version} 正文摘要不符`,
-          latest.version,
+          `条目 ${row.id} 版本 ${version.version} 正文摘要不符`,
+          version.version,
         ),
       ],
     }
@@ -151,42 +116,48 @@ function parseLatest(input: {
       issues: [
         issue(
           'version-body-invalid',
-          `条目 ${row.id} 版本 ${latest.version} 正文无法解析：${error instanceof Error ? error.message : String(error)}`,
-          latest.version,
+          `条目 ${row.id} 版本 ${version.version} 正文无法解析：${error instanceof Error ? error.message : String(error)}`,
+          version.version,
         ),
       ],
     }
   }
-  const mismatch = bodyMismatch(row, latest, parsed)
-  return mismatch
-    ? { ok: false, issues: [mismatch] }
-    : { ok: true, content, parsed, bytes: Buffer.byteLength(content, 'utf8') }
-}
-
-function bodyMismatch(
-  row: LibraryEntryRow,
-  latest: LibraryVersionRow,
-  parsed: LibraryEntry,
-): LibraryVersionIssue | null {
-  if (parsed.id !== row.id)
-    return issue(
-      'identity-mismatch',
-      `条目 ${row.id} 版本 ${latest.version} 的 id 为 ${parsed.id}`,
-      latest.version,
+  if (parsed.id !== row.id) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'identity-mismatch',
+          `条目 ${row.id} 版本 ${version.version} 的 id 为 ${parsed.id}`,
+          version.version,
+        ),
+      ],
+    }
+  }
+  if (parsed.status !== version.status) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'version-status-mismatch',
+          `条目 ${row.id} 版本 ${version.version} 状态为 ${version.status}，正文状态为 ${parsed.status}`,
+          version.version,
+        ),
+      ],
+    }
+  }
+  const bytes = Buffer.byteLength(content, 'utf8')
+  const issues: LibraryVersionIssue[] = []
+  if (version.bytes !== bytes) {
+    issues.push(
+      issue(
+        'version-bytes-mismatch',
+        `条目 ${row.id} 版本 ${version.version} 记录字节数与正文不一致`,
+        version.version,
+      ),
     )
-  if (parsed.status !== latest.status)
-    return issue(
-      'version-status-mismatch',
-      `条目 ${row.id} 版本 ${latest.version} 状态为 ${latest.status}，正文状态为 ${parsed.status}`,
-      latest.version,
-    )
-  if (parsed.status !== row.status)
-    return issue(
-      'status-mismatch',
-      `条目 ${row.id} 索引状态为 ${row.status}，正文状态为 ${parsed.status}`,
-      latest.version,
-    )
-  return null
+  }
+  return { ok: true, value: { version, entry: parsed, content, bytes }, issues }
 }
 
 function legacySourceMatches(input: {
@@ -210,55 +181,24 @@ function legacySourceMatches(input: {
   })
 }
 
-function sourceIssues(input: {
+interface IndexCheckInput {
   readonly recordsRoot: string
   readonly row: LibraryEntryRow
-  readonly latest: LibraryVersionRow
-  readonly parsed: LibraryEntry
   readonly versions: readonly LibraryVersionRow[]
-}): { readonly fatal: boolean; readonly issue?: LibraryVersionIssue } {
-  const { recordsRoot, row, latest, parsed, versions } = input
-  if (parsed.source !== row.source) {
-    if (
-      row.entryVersion !== latest.version &&
-      legacySourceMatches({ recordsRoot, row, versions })
-    ) {
-      return {
-        fatal: false,
-        issue: issue(
-          'index-metadata-stale',
-          `条目 ${row.id} 索引来源 ${row.source} 落后于当前生效版本 v${latest.version} 的来源 ${parsed.source}`,
-          latest.version,
-        ),
-      }
-    }
-    return {
-      fatal: true,
-      issue: issue(
-        'source-mismatch',
-        `条目 ${row.id} 索引来源与版本正文来源不一致`,
-        latest.version,
-      ),
-    }
-  }
-  const provenance = provenanceOfSource(parsed.source)
-  if (provenance === 'unknown' || row.provenanceKind !== provenance)
-    return {
-      fatal: true,
-      issue: issue(
-        'provenance-mismatch',
-        `条目 ${row.id} 来源 ${parsed.source} 与索引来源类型 ${row.provenanceKind} 不一致`,
-        latest.version,
-      ),
-    }
-  return { fatal: false }
+  readonly indexed: LibraryVersionRow | undefined
+  readonly indexedEntry: LibraryEntry | undefined
+  readonly latestEdited: LibraryVersionRow
+  readonly latestEntry: LibraryEntry | undefined
+  readonly effective: LibraryVersionRow
+  readonly effectiveEntry: LibraryEntry | undefined
 }
 
-function digestIssues(
-  row: LibraryEntryRow,
-  versions: readonly LibraryVersionRow[],
-  latest: LibraryVersionRow,
-): { readonly compatible: boolean; readonly issues: readonly LibraryVersionIssue[] } {
+function digestCheck(input: IndexCheckInput): {
+  readonly fatal: boolean
+  readonly legacyDigest: boolean
+  readonly issues: readonly LibraryVersionIssue[]
+} {
+  const { row, versions, indexed, latestEdited } = input
   if (row.bodySha256 === '') {
     const verifiable = versions.some(
       (candidate) =>
@@ -266,9 +206,10 @@ function digestIssues(
         candidate.status === row.status &&
         candidate.bodySha256.length === 64,
     )
-    if (!verifiable)
+    if (!verifiable) {
       return {
-        compatible: false,
+        fatal: true,
+        legacyDigest: true,
         issues: [
           issue(
             'legacy-digest-unverifiable',
@@ -276,42 +217,277 @@ function digestIssues(
           ),
         ],
       }
-    const issues: LibraryVersionIssue[] = [
-      issue('index-body-digest-missing', `条目 ${row.id} 索引缺少正文摘要，旧摘要可核对到历史版本`),
-    ]
-    if (row.entryVersion !== latest.version)
-      issues.push(
-        issue(
-          'index-version-stale',
-          `条目 ${row.id} 索引版本 v${row.entryVersion} 落后于当前生效版本 v${latest.version}`,
-          latest.version,
-        ),
-      )
-    return { compatible: true, issues }
-  }
-  if (row.bodySha256 !== latest.bodySha256 || row.sha256 !== latest.bodySha256)
+    }
     return {
-      compatible: false,
+      fatal: false,
+      legacyDigest: true,
+      issues: [
+        issue(
+          'index-body-digest-missing',
+          `条目 ${row.id} 索引缺少正文摘要，旧摘要可核对到历史版本`,
+        ),
+      ],
+    }
+  }
+  const reference = indexed ?? latestEdited
+  if (row.bodySha256 !== reference.bodySha256 || row.sha256 !== reference.bodySha256) {
+    return {
+      fatal: true,
+      legacyDigest: false,
       issues: [
         issue(
           'index-digest-conflict',
-          `条目 ${row.id} 索引摘要与当前生效版本 v${latest.version} 不一致`,
-          latest.version,
+          `条目 ${row.id} 索引摘要与索引版本 v${reference.version} 不一致`,
+          reference.version,
         ),
       ],
     }
-  if (row.entryVersion !== latest.version)
+  }
+  return { fatal: false, legacyDigest: false, issues: [] }
+}
+
+function sourceCheck(input: IndexCheckInput): {
+  readonly fatal: boolean
+  readonly issues: readonly LibraryVersionIssue[]
+} {
+  const { recordsRoot, row, versions, indexed, indexedEntry, latestEdited, latestEntry } = input
+  const { effective, effectiveEntry } = input
+  const reference = indexed ?? latestEdited
+  const referenceEntry = indexedEntry ?? latestEntry
+  if (referenceEntry === undefined) return { fatal: false, issues: [] }
+  const issues: LibraryVersionIssue[] = []
+  if (row.source !== referenceEntry.source) {
+    if (
+      row.entryVersion !== latestEdited.version &&
+      legacySourceMatches({ recordsRoot, row, versions })
+    ) {
+      issues.push(
+        issue(
+          'index-metadata-stale',
+          `条目 ${row.id} 索引来源 ${row.source} 落后于当前生效版本 v${effective.version} 的来源 ${referenceEntry.source}`,
+          effective.version,
+        ),
+      )
+    } else {
+      return {
+        fatal: true,
+        issues: [
+          issue(
+            'source-mismatch',
+            `条目 ${row.id} 索引来源与版本正文来源不一致`,
+            reference.version,
+          ),
+        ],
+      }
+    }
+  }
+  const provenance = provenanceOfSource(referenceEntry.source)
+  if (provenance === 'unknown' || row.provenanceKind !== provenance) {
     return {
-      compatible: true,
+      fatal: true,
       issues: [
         issue(
-          'index-version-stale',
-          `条目 ${row.id} 索引版本 v${row.entryVersion} 落后于当前生效版本 v${latest.version}`,
-          latest.version,
+          'provenance-mismatch',
+          `条目 ${row.id} 来源 ${referenceEntry.source} 与索引来源类型 ${row.provenanceKind} 不一致`,
+          reference.version,
         ),
       ],
     }
-  return { compatible: true, issues: [] }
+  }
+  if (row.status !== reference.status) {
+    issues.push(
+      issue(
+        'index-status-stale',
+        `条目 ${row.id} 索引状态 ${row.status} 与索引版本 v${reference.version} 状态 ${reference.status} 不一致`,
+        reference.version,
+      ),
+    )
+  }
+  if (
+    effectiveEntry !== undefined &&
+    row.source === referenceEntry.source &&
+    row.source !== effectiveEntry.source
+  ) {
+    issues.push(
+      issue(
+        'index-metadata-stale',
+        `条目 ${row.id} 索引来源 ${row.source} 对应版本 v${reference.version}，当前生效版本 v${effective.version} 的来源为 ${effectiveEntry.source}`,
+        effective.version,
+      ),
+    )
+  }
+  return { fatal: false, issues }
+}
+
+function checkIndex(input: IndexCheckInput): {
+  readonly fatal: boolean
+  readonly legacyDigest: boolean
+  readonly issues: readonly LibraryVersionIssue[]
+} {
+  const digestResult = digestCheck(input)
+  if (digestResult.fatal) return digestResult
+  const sourceResult = sourceCheck(input)
+  return {
+    fatal: sourceResult.fatal,
+    legacyDigest: digestResult.legacyDigest,
+    issues: [...digestResult.issues, ...sourceResult.issues],
+  }
+}
+
+function confirmationBasisOf(
+  row: LibraryEntryRow,
+  version: LibraryVersionRow,
+  entry: LibraryEntry,
+): string | null {
+  if (version.status !== 'confirmed' || entry.status !== 'confirmed') return null
+  if (
+    row.confirmedVersion === version.version &&
+    row.confirmedBy.trim() !== '' &&
+    row.confirmedAt.trim() !== ''
+  )
+    return `confirmed_version=${version.version} by=${row.confirmedBy} at=${row.confirmedAt}`
+  if (provenanceOfSource(entry.source) === 'user') return `source:${entry.source}`
+  return null
+}
+
+function confirmedVersionsOf(input: {
+  readonly row: LibraryEntryRow
+  readonly versions: readonly LibraryVersionRow[]
+  readonly verify: (version: LibraryVersionRow) => VersionCheck
+}): {
+  readonly confirmedVersions: readonly ConfirmedLibraryVersion[]
+  readonly latestConfirmedVersion: number
+  readonly latestConfirmedBasis: string
+  readonly latestConfirmedRecorded: LibraryVersionRow | undefined
+} {
+  const { row, versions, verify } = input
+  const confirmedVersions: ConfirmedLibraryVersion[] = []
+  let latestConfirmedVersion = 0
+  let latestConfirmedBasis = ''
+  let latestConfirmedRecorded: LibraryVersionRow | undefined
+  for (const version of [...versions].reverse()) {
+    if (version.status !== 'confirmed') continue
+    latestConfirmedRecorded ??= version
+    const check = verify(version)
+    if (!check.ok) continue
+    const basis = confirmationBasisOf(row, version, check.value.entry)
+    if (basis === null) continue
+    confirmedVersions.push({ version: version.version, sha256: version.bodySha256 })
+    if (latestConfirmedVersion === 0) {
+      latestConfirmedVersion = version.version
+      latestConfirmedBasis = basis
+    }
+  }
+  confirmedVersions.reverse()
+  return {
+    confirmedVersions,
+    latestConfirmedVersion,
+    latestConfirmedBasis,
+    latestConfirmedRecorded,
+  }
+}
+
+function effectiveVersionOf(input: {
+  readonly row: LibraryEntryRow
+  readonly latestEdited: LibraryVersionRow
+  readonly latestConfirmedRecorded: LibraryVersionRow | undefined
+  readonly latestConfirmedVersion: number
+  readonly byVersion: ReadonlyMap<number, LibraryVersionRow>
+  readonly verify: (version: LibraryVersionRow) => VersionCheck
+}): LibraryVersionRow {
+  const { row, latestEdited, latestConfirmedRecorded, latestConfirmedVersion, byVersion } = input
+  if (latestEdited.status === 'superseded') return latestEdited
+  if (latestConfirmedRecorded === undefined) return latestEdited
+  const recordedCheck = input.verify(latestConfirmedRecorded)
+  if (!recordedCheck.ok) return latestConfirmedRecorded
+  if (confirmationBasisOf(row, latestConfirmedRecorded, recordedCheck.value.entry) !== null)
+    return latestConfirmedRecorded
+  return byVersion.get(latestConfirmedVersion) ?? latestEdited
+}
+
+function pendingIssues(input: {
+  readonly row: LibraryEntryRow
+  readonly versions: readonly LibraryVersionRow[]
+  readonly effective: LibraryVersionRow
+  readonly latestConfirmedVersion: number
+  readonly verify: (version: LibraryVersionRow) => VersionCheck
+}): LibraryVersionIssue[] {
+  const { row, versions, effective, latestConfirmedVersion, verify } = input
+  const issues: LibraryVersionIssue[] = []
+  for (const version of versions) {
+    if (version.version <= effective.version) continue
+    if (version.status === 'draft') {
+      issues.push(
+        issue(
+          'pending-draft-version',
+          `条目 ${row.id} 版本 v${version.version} 为待确认草稿，当前生效版本仍为 v${effective.version}`,
+          version.version,
+        ),
+      )
+      const check = verify(version)
+      if (!check.ok) issues.push(...check.issues)
+      continue
+    }
+    if (version.status !== 'confirmed' || latestConfirmedVersion >= version.version) continue
+    const check = verify(version)
+    if (!check.ok) {
+      issues.push(...check.issues)
+      continue
+    }
+    issues.push(
+      issue(
+        'confirmation-basis-missing',
+        `条目 ${row.id} 版本 v${version.version} 已标记确认但缺少可核实的确认依据，未作为当前生效版本`,
+        version.version,
+      ),
+    )
+  }
+  return issues
+}
+
+function confirmationIssues(input: {
+  readonly row: LibraryEntryRow
+  readonly effective: LibraryVersionRow
+  readonly effectiveStatus: string
+  readonly isConfirmed: boolean
+}): LibraryVersionIssue[] {
+  const { row, effective, effectiveStatus, isConfirmed } = input
+  const issues: LibraryVersionIssue[] = []
+  if (effectiveStatus === 'confirmed' && !isConfirmed) {
+    issues.push(
+      issue(
+        'confirmation-basis-missing',
+        `条目 ${row.id} 版本 v${effective.version} 的确认状态缺少可核实的确认版本、确认人或用户来源`,
+        effective.version,
+      ),
+    )
+  }
+  if (row.confirmedVersion > 0 && row.confirmedVersion !== effective.version) {
+    issues.push(
+      issue(
+        'confirmed-version-mismatch',
+        `确认版本 v${row.confirmedVersion} 与当前生效版本 v${effective.version} 不一致`,
+        row.confirmedVersion,
+      ),
+    )
+  }
+  return issues
+}
+
+function verifiedEntry(check: VersionCheck | undefined): LibraryEntry | undefined {
+  return check !== undefined && check.ok ? check.value.entry : undefined
+}
+
+function dedupeIssues(issues: readonly LibraryVersionIssue[]): LibraryVersionIssue[] {
+  const seen = new Set<string>()
+  const result: LibraryVersionIssue[] = []
+  for (const item of issues) {
+    const key = item.kind + ':' + String(item.version ?? '') + ':' + item.message
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(item)
+  }
+  return result
 }
 
 export function resolveLibraryVersion(input: {
@@ -322,61 +498,116 @@ export function resolveLibraryVersion(input: {
   const { recordsRoot, library, row } = input
   const versions = library.versions(row.id)
   const indexedVersion = row.entryVersion
-  const historicalMaxVersion = versions.at(-1)?.version ?? 0
-  const latest = versions.at(-1)
-  if (!latest) {
-    return failure(indexedVersion, historicalMaxVersion, [
-      issue('version-record-missing', `条目 ${row.id} 缺少版本记录`),
-    ])
+  const latestEditedVersion = versions.at(-1)?.version ?? 0
+  const historicalMaxVersion = Math.max(latestEditedVersion, indexedVersion)
+  const fail = (
+    issues: readonly LibraryVersionIssue[],
+    latestConfirmedVersion = 0,
+  ): LibraryVersionFailure => ({
+    ok: false,
+    indexedVersion,
+    latestEditedVersion,
+    historicalMaxVersion,
+    latestConfirmedVersion,
+    issues: dedupeIssues(issues),
+  })
+  const latestEdited = versions[versions.length - 1]
+  if (latestEdited === undefined) {
+    return fail([issue('version-record-missing', `条目 ${row.id} 缺少版本记录`)])
   }
-  const body = parseLatest({ recordsRoot, row, latest })
-  if (!body.ok) return failure(indexedVersion, historicalMaxVersion, body.issues)
-  const sourceResult = sourceIssues({
+
+  const checks = new Map<number, VersionCheck>()
+  const verify = (version: LibraryVersionRow): VersionCheck => {
+    const cached = checks.get(version.version)
+    if (cached) return cached
+    const result = verifyVersion({ recordsRoot, row, version })
+    checks.set(version.version, result)
+    return result
+  }
+  const byVersion = new Map<number, LibraryVersionRow>(
+    versions.map((version): [number, LibraryVersionRow] => [version.version, version]),
+  )
+  const indexed = byVersion.get(indexedVersion)
+  const indexedCheck = indexed === undefined ? undefined : verify(indexed)
+  const latestCheck = verify(latestEdited)
+  const confirmed = confirmedVersionsOf({ row, versions, verify })
+  const effective = effectiveVersionOf({
+    row,
+    latestEdited,
+    latestConfirmedRecorded: confirmed.latestConfirmedRecorded,
+    latestConfirmedVersion: confirmed.latestConfirmedVersion,
+    byVersion,
+    verify,
+  })
+  const effectiveCheck = verify(effective)
+  const indexResult = checkIndex({
     recordsRoot,
     row,
-    latest,
-    parsed: body.parsed,
     versions,
+    indexed,
+    indexedEntry: verifiedEntry(indexedCheck),
+    latestEdited,
+    latestEntry: verifiedEntry(latestCheck),
+    effective,
+    effectiveEntry: verifiedEntry(effectiveCheck),
   })
-  if (sourceResult.fatal) {
-    return failure(indexedVersion, historicalMaxVersion, [
-      ...(sourceResult.issue === undefined ? [] : [sourceResult.issue]),
-    ])
+  if (indexResult.fatal) return fail(indexResult.issues, confirmed.latestConfirmedVersion)
+  if (!effectiveCheck.ok) {
+    return fail([...indexResult.issues, ...effectiveCheck.issues], confirmed.latestConfirmedVersion)
   }
-  const legacy = digestIssues(row, versions, latest)
-  if (!legacy.compatible) return failure(indexedVersion, historicalMaxVersion, legacy.issues)
-  const issues = [
-    ...legacy.issues,
-    ...(sourceResult.issue === undefined ? [] : [sourceResult.issue]),
+  const effectiveEntry = effectiveCheck.value.entry
+  const isConfirmed = confirmed.latestConfirmedVersion === effective.version
+  const issues: LibraryVersionIssue[] = [
+    ...indexResult.issues,
+    ...effectiveCheck.issues,
+    ...(indexedVersion !== effective.version
+      ? [
+          issue(
+            'index-version-stale',
+            `条目 ${row.id} 索引版本 v${indexedVersion} 不是当前生效版本 v${effective.version}`,
+            effective.version,
+          ),
+        ]
+      : []),
+    ...confirmationIssues({
+      row,
+      effective,
+      effectiveStatus: effectiveEntry.status,
+      isConfirmed,
+    }),
+    ...pendingIssues({
+      row,
+      versions,
+      effective,
+      latestConfirmedVersion: confirmed.latestConfirmedVersion,
+      verify,
+    }),
   ]
-  if (latest.bytes !== body.bytes) {
-    issues.push(
-      issue(
-        'version-bytes-mismatch',
-        `条目 ${row.id} 版本 ${latest.version} 记录字节数与正文不一致`,
-        latest.version,
-      ),
-    )
-  }
-  const confirmation = confirmationOf(row, latest, body.parsed, latest.version)
-  issues.push(...confirmation.issues)
   return {
     ok: true,
     value: {
       row,
-      version: latest,
-      entry: { ...body.parsed, entryVersion: latest.version, bodySha256: latest.bodySha256 },
-      content: body.content,
-      sha256: latest.bodySha256,
-      bytes: body.bytes,
+      version: effective,
+      entry: {
+        ...effectiveEntry,
+        entryVersion: effective.version,
+        bodySha256: effective.bodySha256,
+      },
+      content: effectiveCheck.value.content,
+      sha256: effective.bodySha256,
+      bytes: effectiveCheck.value.bytes,
       indexedVersion,
-      currentVersion: latest.version,
+      latestEditedVersion,
       historicalMaxVersion,
-      confirmedVersion: confirmation.confirmedVersion,
-      confirmed: confirmation.confirmed,
-      confirmationBasis: confirmation.basis,
-      legacyDigest: row.bodySha256 === '',
-      issues,
+      latestConfirmedVersion: confirmed.latestConfirmedVersion,
+      currentVersion: effective.version,
+      confirmedVersion: confirmed.latestConfirmedVersion,
+      confirmed: isConfirmed,
+      confirmationBasis: isConfirmed ? confirmed.latestConfirmedBasis : '',
+      pendingVersion: latestEditedVersion > effective.version ? latestEditedVersion : 0,
+      confirmedVersions: confirmed.confirmedVersions,
+      legacyDigest: indexResult.legacyDigest,
+      issues: dedupeIssues(issues),
     },
   }
 }
