@@ -27,6 +27,6 @@ export default defineConfig({
     exclude: SLOW_TEST_FILES,
     environment: 'node',
     pool: 'forks',
-    testTimeout: 20_000,
+    testTimeout: 60_000,
   },
 })

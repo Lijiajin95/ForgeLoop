@@ -423,7 +423,7 @@ export class AdvancePipeline {
       input.candidate.candidateSha256,
     )
     if (existing) return { ok: true, commitSha: existing.commitSha }
-    const commit = await integrateCandidate({
+    const integration: Parameters<typeof integrateCandidate>[0] = {
       projectPath: this.deps.config.projectPath,
       candidateDiffPath: input.candidate.diffPath,
       candidateBaseline: input.candidate.baselineCommit,
@@ -459,7 +459,17 @@ export class AdvancePipeline {
             },
           }
         : {}),
-    })
+    }
+    let commit = await integrateCandidate(integration)
+    if (!commit.ok && commit.checkLogPath !== '') {
+      let transient: boolean
+      try {
+        transient = classifyFailure(readFileSync(commit.checkLogPath, 'utf8')) === 'transient'
+      } catch {
+        transient = false
+      }
+      if (transient) commit = await integrateCandidate(integration)
+    }
     if (!commit.ok) return { ok: false, detail: commit.detail }
     this.deps.repo.recordCommit({
       requirementId: input.reqId,
