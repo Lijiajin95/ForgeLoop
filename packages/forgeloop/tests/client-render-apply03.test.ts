@@ -597,7 +597,7 @@ function makeTestMetrics(overrides: Overrides = {}) {
 function makeDeliveryArchive(overrides: Overrides = {}) {
   return {
     generatedAt: AT,
-    source: 'reports/test-metrics-investigation-2026-12-22/real-delivery-ledger.json',
+    source: 'reports/test-metrics/ledger/real-delivery-ledger.json',
     runs: [
       {
         run: '88',

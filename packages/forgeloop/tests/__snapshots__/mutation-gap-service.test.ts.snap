@@ -587,7 +587,7 @@ exports[`runtime empty-state payloads > keeps status, reliability, ops, requests
     "source": "current",
   },
   "project": "demo",
-  "revision": "8df73ccf06a4dcb7",
+  "revision": "66144b06fc7a8e39",
   "runtime": {
     "businessReview": {
       "pass": 0,

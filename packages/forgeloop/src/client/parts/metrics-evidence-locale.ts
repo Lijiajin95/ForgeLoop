@@ -196,7 +196,7 @@ export const metricsEvidenceZh = {
   'reliability.sections.deliveryTotalDuration': '全部 run 总耗时 ',
   'reliability.sections.deliveryNotes': 'run 备注与证据路径',
   'reliability.sections.deliveryFootnote':
-    '数据来源：reports/test-metrics-investigation-2026-12-22 真实 run 审计台账（含 run-88 补充），非实时 SQLite 复算；合规成功以审计结论为准，exit 0 不等于合规成功。SQLite human_interventions 0 行不含 owner 授权，不能据此说没有人工介入。',
+    '数据来源：reports/test-metrics/ledger 真实 run 审计台账（含 run-88 补充），非实时 SQLite 复算；合规成功以审计结论为准，exit 0 不等于合规成功。SQLite human_interventions 0 行不含 owner 授权，不能据此说没有人工介入。',
   'reliability.method.title': '计算方法与用途',
   'reliability.method.metric': '指标',
   'reliability.method.purpose': '用途',
@@ -419,7 +419,7 @@ export const metricsEvidenceEn = {
   'reliability.sections.deliveryTotalDuration': 'All runs total duration ',
   'reliability.sections.deliveryNotes': 'Run notes and evidence paths',
   'reliability.sections.deliveryFootnote':
-    'Source: reports/test-metrics-investigation-2026-12-22 real-run audit ledger (with run-88 addendum), not a live SQLite recount; compliant-pass is the audit verdict — exit 0 alone is not compliant. Zero SQLite human_interventions rows exclude owner authorization and do not prove no human intervention.',
+    'Source: reports/test-metrics/ledger real-run audit ledger (with run-88 addendum), not a live SQLite recount; compliant-pass is the audit verdict — exit 0 alone is not compliant. Zero SQLite human_interventions rows exclude owner authorization and do not prove no human intervention.',
   'reliability.method.title': 'Calculation method and intended use',
   'reliability.method.metric': 'Metric',
   'reliability.method.purpose': 'Use',

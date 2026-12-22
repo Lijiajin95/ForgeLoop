@@ -824,19 +824,34 @@ export class ReliabilityDashboard {
   }
 
   private archiveRevision(): string {
+    const directory = this.archiveDirectory()
     const hash = createHash('sha1')
-    for (const name of ['real-delivery-ledger.json', 'fault-injection-ledger.json']) {
+    let names: string[]
+    try {
+      names = readdirSync(directory)
+        .filter((name) => name.endsWith('.json'))
+        .sort()
+    } catch {
+      return 'missing'
+    }
+    for (const name of names) {
       try {
-        hash.update(readFileSync(this.archivePath(name)))
+        hash.update(name)
+        hash.update('\u0000')
+        hash.update(readFileSync(join(directory, name)))
       } catch {
-        hash.update('missing')
+        hash.update('unreadable')
       }
     }
     return hash.digest('hex').slice(0, 16)
   }
 
+  private archiveDirectory(): string {
+    return join(this.projectPath, 'reports', 'test-metrics', 'ledger')
+  }
+
   private archivePath(name: string): string {
-    return join(this.projectPath, 'reports', 'test-metrics-investigation-2026-12-22', name)
+    return join(this.archiveDirectory(), name)
   }
 
   private statSnapshot(): { mtimeMs: number; size: number } | null {
