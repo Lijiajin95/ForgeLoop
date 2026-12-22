@@ -561,6 +561,29 @@ export interface ReliabilitySnapshot {
   readonly suppressions: number
   readonly architecture?: SnapshotArchitecture | null
   readonly artifacts: Readonly<Record<string, string>>
+  readonly provenance: ReliabilitySnapshotProvenance | null
+  readonly environment: ReliabilitySnapshotEnvironment | null
+}
+
+export interface ReliabilitySnapshotProvenance {
+  readonly source: string
+  readonly runId: string
+  readonly workflow: string
+  readonly head: string
+  readonly conclusion: string
+  readonly event: string
+  readonly runUrl: string
+}
+
+export interface ReliabilitySnapshotEnvironment {
+  readonly nodeVersion: string
+  readonly platform: string
+  readonly pnpmVersion: string
+  readonly lockfileSha256: string
+  readonly dshVersion: string
+  readonly baseImageDigest: string
+  readonly baseImage: string
+  readonly basePinBuiltAt: string
 }
 
 function nonEmpty(value: unknown, field: string): string {
@@ -901,6 +924,36 @@ function parseSnapshotArchitecture(value: unknown): SnapshotArchitecture | null 
   return { modules, layers, localEdges, crossLayerEdges, crossLayerRatio }
 }
 
+function parseProvenance(record: Record<string, unknown>): ReliabilitySnapshotProvenance | null {
+  const ci = asRecord(record['ci'])
+  const source = stringValue(record['source'])
+  if (ci === undefined && source === '') return null
+  return {
+    source,
+    runId: stringValue(ci?.['runId']),
+    workflow: stringValue(ci?.['workflow']),
+    head: stringValue(ci?.['head']),
+    conclusion: stringValue(ci?.['conclusion']),
+    event: stringValue(ci?.['event']),
+    runUrl: stringValue(ci?.['runUrl']),
+  }
+}
+
+function parseSnapshotEnvironment(value: unknown): ReliabilitySnapshotEnvironment | null {
+  if (value === undefined || value === null) return null
+  const record = requireRecord(value, 'environment')
+  return {
+    nodeVersion: stringValue(record['nodeVersion']),
+    platform: stringValue(record['platform']),
+    pnpmVersion: stringValue(record['pnpmVersion']),
+    lockfileSha256: stringValue(record['lockfileSha256']),
+    dshVersion: stringValue(record['dshVersion']),
+    baseImageDigest: stringValue(record['baseImageDigest']),
+    baseImage: stringValue(record['baseImage']),
+    basePinBuiltAt: stringValue(record['basePinBuiltAt']),
+  }
+}
+
 export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
   const record = requireRecord(value, 'root')
   if (record['schemaVersion'] !== 1) {
@@ -940,6 +993,8 @@ export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
     architecture: parseSnapshotArchitecture(record['architecture']),
     suppressions: numberValue(record['suppressions'], 'suppressions') ?? 0,
     artifacts: Object.fromEntries(artifactEntries.map(([key, item]) => [key, stringValue(item)])),
+    provenance: parseProvenance(record),
+    environment: parseSnapshotEnvironment(record['environment']),
   }
 }
 

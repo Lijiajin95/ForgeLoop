@@ -12,6 +12,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -637,6 +638,7 @@ function buildSnapshot(
   return {
     schemaVersion: 1,
     project: 'ForgeLoop',
+    source: 'local',
     generatedAt: new Date().toISOString(),
     git: {
       head: gitText(['rev-parse', 'HEAD']),
@@ -668,11 +670,44 @@ function buildSnapshot(
     },
     suppressions: suppressionCount(),
     architecture: architectureMetrics(),
+    environment: snapshotEnvironment(),
     artifacts: {
       vitest: 'reports/vitest.json',
       coverage: 'packages/forgeloop/coverage/coverage-summary.json',
       mutation: 'packages/forgeloop/reports/mutation.json',
     },
+  }
+}
+
+function snapshotEnvironment(): Record<string, string> | null {
+  try {
+    const root: Record<string, unknown> =
+      record(JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))) ?? {}
+    const packageManager = typeof root['packageManager'] === 'string' ? root['packageManager'] : ''
+    const pin: Record<string, unknown> =
+      record(
+        JSON.parse(
+          readFileSync(join(ROOT, 'scripts', 'docker', 'verification', 'base-pin.json'), 'utf8'),
+        ),
+      ) ?? {}
+    const pinText = (key: string): string => {
+      const value = pin[key]
+      return typeof value === 'string' ? value : ''
+    }
+    return {
+      nodeVersion: process.version,
+      platform: `${process.platform}-${process.arch}`,
+      pnpmVersion: packageManager.replace(/^pnpm@/, ''),
+      lockfileSha256: createHash('sha256')
+        .update(readFileSync(join(ROOT, 'pnpm-lock.yaml')))
+        .digest('hex'),
+      dshVersion: pinText('dshVersion'),
+      baseImageDigest: pinText('imageId'),
+      baseImage: pinText('nodeImage'),
+      basePinBuiltAt: pinText('builtAt'),
+    }
+  } catch {
+    return null
   }
 }
 

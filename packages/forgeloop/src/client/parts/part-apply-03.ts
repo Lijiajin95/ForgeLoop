@@ -88,7 +88,12 @@ export function ReliabilityPane(props: {
       ),
     ),
     tab === 'tests'
-      ? h(TestMetricsPanel, { t, metrics: report.testMetrics })
+      ? h(TestMetricsPanel, {
+          t,
+          metrics: report.testMetrics,
+          snapshot: report.snapshot,
+          measurement: report.measurement,
+        })
       : [
           h(ArchitectureHistory, {
             t,

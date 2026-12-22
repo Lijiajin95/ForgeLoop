@@ -86,6 +86,93 @@ function mathText(covered: number, total: number): string {
   return `${String(covered)}/${String(total)}`
 }
 
+function versionValue(t: Translator, value: string | number | null | undefined): string {
+  return value === null || value === undefined || value === ''
+    ? t('reliability.value.notCollected')
+    : String(value)
+}
+
+function versionRows(
+  t: Translator,
+  snapshot: ReliabilityContract.ReliabilitySnapshotView,
+  measurement: ReliabilityContract.ReliabilityMeasurement,
+): (readonly [string, string])[] {
+  const provenance = snapshot.provenance
+  const environment = snapshot.environment
+  const show = (value: string | number | null | undefined): string => versionValue(t, value)
+  const rows: (readonly [string, string])[] = [
+    ['measurementSource', show(measurement.source)],
+    ['measurementAsOf', show(measurement.asOf)],
+    ['measurementCommit', show(measurement.commit)],
+    ['measurementBranch', show(measurement.branch)],
+    ['availability', show(snapshot.availability)],
+    ['generatedAt', show(snapshot.generatedAt)],
+    ['snapshotCommit', show(snapshot.commit)],
+    ['snapshotBranch', show(snapshot.branch)],
+    ['dirty', snapshot.dirty ? t('reliability.version.yes') : t('reliability.version.no')],
+    ['behindCommits', show(snapshot.behindCommits)],
+    ['ageSeconds', show(snapshot.ageSeconds)],
+    ['path', show(snapshot.path)],
+  ]
+  if (provenance !== null) {
+    rows.push(
+      ['provenanceSource', show(provenance.source)],
+      ['runId', show(provenance.runId)],
+      ['workflow', show(provenance.workflow)],
+      ['conclusion', show(provenance.conclusion)],
+      ['event', show(provenance.event)],
+      ['runUrl', show(provenance.runUrl)],
+    )
+  }
+  if (environment !== null) {
+    rows.push(
+      ['nodeVersion', show(environment.nodeVersion)],
+      ['platform', show(environment.platform)],
+      ['pnpmVersion', show(environment.pnpmVersion)],
+      ['dshVersion', show(environment.dshVersion)],
+      ['lockfileSha256', show(environment.lockfileSha256)],
+      ['baseImageDigest', show(environment.baseImageDigest)],
+      ['baseImage', show(environment.baseImage)],
+    )
+  }
+  return rows
+}
+
+function versionSection(props: {
+  readonly t: Translator
+  readonly snapshot: ReliabilityContract.ReliabilitySnapshotView
+  readonly measurement: ReliabilityContract.ReliabilityMeasurement
+}) {
+  const t = props.t
+  const snapshot = props.snapshot
+  const rows = versionRows(t, snapshot, props.measurement)
+  return h(
+    'section',
+    { className: 'flb-rel-block flb-test-version' },
+    h('div', { className: 'flb-rel-block-title' }, t('reliability.version.title')),
+    h(
+      'table',
+      { className: 'flb-rel-table flb-test-version-table' },
+      h(
+        'tbody',
+        null,
+        rows.map(([key, value]) =>
+          h(
+            'tr',
+            { key },
+            h('th', { scope: 'row' }, t(`reliability.version.${key}`)),
+            h('td', null, value),
+          ),
+        ),
+      ),
+    ),
+    snapshot.warnings.length > 0
+      ? h('p', { className: 'flb-rel-note' }, snapshot.warnings.join('；'))
+      : null,
+    h('div', { className: 'flb-rel-footnote' }, t('reliability.version.footnote')),
+  )
+}
+
 function efficiencySection(
   t: Translator,
   efficiency: ReliabilityContract.VerificationEfficiencyMetrics,
@@ -156,6 +243,8 @@ function efficiencySection(
 export function TestMetricsPanel(props: {
   readonly t: Translator
   readonly metrics: ReliabilityContract.TestMetricsView
+  readonly snapshot: ReliabilityContract.ReliabilitySnapshotView
+  readonly measurement: ReliabilityContract.ReliabilityMeasurement
 }) {
   const t = props.t
   const view = props.metrics
@@ -173,6 +262,7 @@ export function TestMetricsPanel(props: {
         t('reliability.tests.window', { key: view.window.key }),
       ),
     ),
+    versionSection({ t, snapshot: props.snapshot, measurement: props.measurement }),
     value.attempts === 0
       ? h('div', { className: 'flb-rel-empty' }, t('reliability.tests.noSamples'))
       : null,

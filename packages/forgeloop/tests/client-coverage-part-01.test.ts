@@ -101,6 +101,8 @@ function reliabilityReport(
       mutation: null,
       budgets: null,
       suppressions: 0,
+      provenance: null,
+      environment: null,
       error: '',
       warnings: [],
       ...snapshot,

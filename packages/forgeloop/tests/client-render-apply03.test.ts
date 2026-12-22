@@ -201,8 +201,37 @@ function makeSnapshot(overrides: Overrides = {}) {
     mutation: makeMutation(),
     budgets: makeBudgets(),
     suppressions: 0,
+    provenance: makeProvenance(),
+    environment: makeEnvironment(),
     error: '',
     warnings: [],
+    ...overrides,
+  }
+}
+
+function makeProvenance(overrides: Overrides = {}) {
+  return {
+    source: 'ci',
+    runId: '43132824985',
+    workflow: 'Engineering quality',
+    head: SHA,
+    conclusion: 'success',
+    event: 'push',
+    runUrl: 'https://github.com/example/actions/runs/43132824985',
+    ...overrides,
+  }
+}
+
+function makeEnvironment(overrides: Overrides = {}) {
+  return {
+    nodeVersion: 'v26.14.0',
+    platform: 'linux-x64',
+    pnpmVersion: '11.28.5',
+    lockfileSha256: 'a'.repeat(64),
+    dshVersion: '0.3.0-rc.2',
+    baseImageDigest: 'sha256:' + 'b'.repeat(64),
+    baseImage: 'node:26.14.0-bookworm-slim',
+    basePinBuiltAt: AT,
     ...overrides,
   }
 }
@@ -1802,6 +1831,11 @@ describe('metrics test tab', () => {
     expect(textOf(tests)).toContain('reliability.efficiency.title')
     expect(textOf(tests)).toContain('reliability.efficiency.commandReuseRate')
     expect(textOf(tests)).toContain('reliability.efficiency.wallClockP50')
+    expect(textOf(tests)).toContain('reliability.version.title')
+    expect(textOf(tests)).toContain('reliability.version.runId')
+    expect(textOf(tests)).toContain('43132824985')
+    expect(textOf(tests)).toContain('reliability.version.lockfileSha256')
+    expect(textOf(tests)).toContain('v26.14.0')
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 

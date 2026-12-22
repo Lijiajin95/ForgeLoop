@@ -549,8 +549,31 @@ declare namespace ReliabilityContract {
     readonly mutation: ReliabilityMutation | null
     readonly budgets: ReliabilityBudgets | null
     readonly suppressions: number
+    readonly provenance: ReliabilitySnapshotProvenance | null
+    readonly environment: ReliabilitySnapshotEnvironment | null
     readonly error: string
     readonly warnings: readonly string[]
+  }
+
+  interface ReliabilitySnapshotProvenance {
+    readonly source: string
+    readonly runId: string
+    readonly workflow: string
+    readonly head: string
+    readonly conclusion: string
+    readonly event: string
+    readonly runUrl: string
+  }
+
+  interface ReliabilitySnapshotEnvironment {
+    readonly nodeVersion: string
+    readonly platform: string
+    readonly pnpmVersion: string
+    readonly lockfileSha256: string
+    readonly dshVersion: string
+    readonly baseImageDigest: string
+    readonly baseImage: string
+    readonly basePinBuiltAt: string
   }
 
   interface ReliabilityOpsView {
