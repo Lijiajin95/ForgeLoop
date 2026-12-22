@@ -50,6 +50,7 @@ function plan(reqId: string): TaskPlan {
 }
 
 function verification(reqId: string, verdict: 'pass' | 'block', at: string): void {
+  ensureRequirement(reqId)
   repository.recordVerification({
     requirementId: reqId,
     planVersion: 1,
@@ -66,7 +67,17 @@ function verification(reqId: string, verdict: 'pass' | 'block', at: string): voi
   })
 }
 
+function ensureRequirement(reqId: string): void {
+  repository.db
+    .prepare(
+      `INSERT OR IGNORE INTO requirements (req_id, project, created_at, status, blocked_reason)
+       VALUES (?, ?, '2026-10-01T00:00:00.000Z', 'in_progress', '')`,
+    )
+    .run(reqId, PROJECT)
+}
+
 function deployment(reqId: string, state: 'verified' | 'failed', at: string): void {
+  ensureRequirement(reqId)
   repository.recordDeployment({
     reqId,
     planVersion: 1,

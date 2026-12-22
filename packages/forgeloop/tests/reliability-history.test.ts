@@ -127,6 +127,12 @@ function first<T>(items: readonly T[]): T {
 }
 
 function verification(reqId: string, verdict: 'pass' | 'block', at: string): void {
+  repository.db
+    .prepare(
+      `INSERT OR IGNORE INTO requirements (req_id, project, created_at, status, blocked_reason)
+       VALUES (?, ?, '2026-10-01T00:00:00.000Z', 'in_progress', '')`,
+    )
+    .run(reqId, PROJECT)
   repository.recordVerification({
     requirementId: reqId,
     planVersion: 1,

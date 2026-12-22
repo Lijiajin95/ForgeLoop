@@ -661,13 +661,13 @@ export class ReliabilityDashboard {
 
   private facts(): ReliabilityFacts {
     return {
-      verifications: this.repository.reliabilityVerifications(),
-      reviews: this.repository.reliabilityBusinessReviews(),
-      deployments: this.repository.reliabilityDeployments(),
-      rounds: this.repository.reliabilityFailureRounds(),
+      verifications: this.repository.reliabilityVerifications(this.project),
+      reviews: this.repository.reliabilityBusinessReviews(this.project),
+      deployments: this.repository.reliabilityDeployments(this.project),
+      rounds: this.repository.reliabilityFailureRounds(this.project),
       opsEvents: this.repository.reliabilityOpsEvents(this.project),
-      taskRuns: this.repository.reliabilityTaskRuns(),
-      builds: this.repository.reliabilityCandidateBuilds(),
+      taskRuns: this.repository.reliabilityTaskRuns(this.project),
+      builds: this.repository.reliabilityCandidateBuilds(this.project),
     }
   }
 

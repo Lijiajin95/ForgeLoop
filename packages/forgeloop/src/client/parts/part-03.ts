@@ -879,8 +879,8 @@ export const workbenchEn = {
   'reliability.runtime.title': 'Delivery reliability',
   'reliability.runtime.all': 'All records',
   'reliability.runtime.range': 'Record window {from} to {to}',
-  'reliability.runtime.verification': 'Independent verification',
-  'reliability.runtime.firstPass': 'First-pass verification',
+  'reliability.runtime.verification': 'Independent verification (per attempt)',
+  'reliability.runtime.firstPass': 'First verification (requirement first try)',
   'reliability.runtime.businessReview': 'Business review',
   'reliability.runtime.deployment': 'Deployment checks',
   'reliability.runtime.failureRounds': 'Failure rounds',
@@ -903,7 +903,7 @@ export const workbenchEn = {
   'reliability.runtime.noDeploymentFailures': 'No failed deployment checks in this window.',
   'reliability.runtime.noSamples': 'No delivery reliability records in this window.',
   'reliability.runtime.ratesNote':
-    'Rates count records; first-pass verification counts requirements.',
+    'Verification rates count every attempt; first verification counts one first attempt per requirement.',
   'reliability.trend.title': 'Last 8 weeks',
   'reliability.trend.summary':
     'In 8 weeks: verification passed {pass}, blocked {block}, failure rounds {rounds}, deployments verified {verified}, failed {failed}.',

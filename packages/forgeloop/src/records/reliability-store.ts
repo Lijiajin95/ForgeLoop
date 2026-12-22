@@ -191,14 +191,16 @@ export class ReliabilityStore extends OpsStore {
     return { admissions, bindings, candidates, commits, attempts, interventions, requirements }
   }
 
-  reliabilityVerifications(): VerificationFact[] {
+  reliabilityVerifications(project: string): VerificationFact[] {
     const rows = this.db
       .prepare(
-        `SELECT req_id, verdict, verified_at
-         FROM requirement_verifications
-         ORDER BY verified_at, candidate_sha256`,
+        `SELECT a.req_id, a.verdict, a.verified_at
+         FROM requirement_verification_attempts AS a
+         JOIN requirements AS r ON r.req_id = a.req_id
+         WHERE r.project = ?
+         ORDER BY a.verified_at, a.candidate_sha256, a.attempt_number`,
       )
-      .all()
+      .all(project)
     return rows.map((row: Row) => ({
       reqId: text(row, 'req_id'),
       verdict: text(row, 'verdict') === 'pass' ? 'pass' : 'block',
@@ -206,14 +208,16 @@ export class ReliabilityStore extends OpsStore {
     }))
   }
 
-  reliabilityBusinessReviews(): ReviewFact[] {
+  reliabilityBusinessReviews(project: string): ReviewFact[] {
     const rows = this.db
       .prepare(
-        `SELECT req_id, verdict, reviewed_at
-         FROM requirement_business_reviews
-         ORDER BY reviewed_at, candidate_sha256`,
+        `SELECT b.req_id, b.verdict, b.reviewed_at
+         FROM requirement_business_reviews AS b
+         JOIN requirements AS r ON r.req_id = b.req_id
+         WHERE r.project = ?
+         ORDER BY b.reviewed_at, b.candidate_sha256`,
       )
-      .all()
+      .all(project)
     return rows.map((row: Row) => ({
       reqId: text(row, 'req_id'),
       verdict: text(row, 'verdict') === 'pass' ? 'pass' : 'block',
@@ -221,14 +225,16 @@ export class ReliabilityStore extends OpsStore {
     }))
   }
 
-  reliabilityDeployments(): DeploymentFact[] {
+  reliabilityDeployments(project: string): DeploymentFact[] {
     const rows = this.db
       .prepare(
-        `SELECT req_id, state, recorded_at, checks_json
-         FROM requirement_deployments
-         ORDER BY recorded_at, candidate_sha256, target_profile`,
+        `SELECT d.req_id, d.state, d.recorded_at, d.checks_json
+         FROM requirement_deployments AS d
+         JOIN requirements AS r ON r.req_id = d.req_id
+         WHERE r.project = ?
+         ORDER BY d.recorded_at, d.candidate_sha256, d.target_profile`,
       )
-      .all()
+      .all(project)
     return rows.map((row: Row) => ({
       reqId: text(row, 'req_id'),
       state: text(row, 'state'),
@@ -237,14 +243,16 @@ export class ReliabilityStore extends OpsStore {
     }))
   }
 
-  reliabilityFailureRounds(): FailureRoundFact[] {
+  reliabilityFailureRounds(project: string): FailureRoundFact[] {
     const rows = this.db
       .prepare(
-        `SELECT req_id, stage, occurred_at
-         FROM requirement_failure_rounds
-         ORDER BY occurred_at, round_id`,
+        `SELECT f.req_id, f.stage, f.occurred_at
+         FROM requirement_failure_rounds AS f
+         JOIN requirements AS r ON r.req_id = f.req_id
+         WHERE r.project = ?
+         ORDER BY f.occurred_at, f.round_id`,
       )
-      .all()
+      .all(project)
     return rows.map((row: Row) => ({
       reqId: text(row, 'req_id'),
       stage: text(row, 'stage'),
@@ -252,20 +260,22 @@ export class ReliabilityStore extends OpsStore {
     }))
   }
 
-  reliabilityTaskRuns(): TaskRunFact[] {
+  reliabilityTaskRuns(project: string): TaskRunFact[] {
     const rows = this.db
       .prepare(
         `SELECT runs.req_id, runs.state
          FROM requirement_task_runs AS runs
+         JOIN requirements AS r ON r.req_id = runs.req_id
          JOIN (
            SELECT req_id, MAX(plan_version) AS plan_version
            FROM requirement_task_plans
            GROUP BY req_id
          ) AS latest
            ON latest.req_id = runs.req_id AND latest.plan_version = runs.plan_version
+         WHERE r.project = ?
          ORDER BY runs.req_id, runs.task_id`,
       )
-      .all()
+      .all(project)
     return rows.map((row: Row) => ({
       reqId: text(row, 'req_id'),
       state: text(row, 'state'),
@@ -292,12 +302,16 @@ export class ReliabilityStore extends OpsStore {
     }))
   }
 
-  reliabilityCandidateBuilds(): CandidateBuildFact[] {
+  reliabilityCandidateBuilds(project: string): CandidateBuildFact[] {
     const rows = this.db
       .prepare(
-        'SELECT req_id, built_at FROM requirement_candidate_builds ORDER BY built_at, candidate_sha256',
+        `SELECT b.req_id, b.built_at
+         FROM requirement_candidate_builds AS b
+         JOIN requirements AS r ON r.req_id = b.req_id
+         WHERE r.project = ?
+         ORDER BY b.built_at, b.candidate_sha256`,
       )
-      .all()
+      .all(project)
     return rows.map((row: Row) => ({
       reqId: text(row, 'req_id'),
       builtAt: text(row, 'built_at'),

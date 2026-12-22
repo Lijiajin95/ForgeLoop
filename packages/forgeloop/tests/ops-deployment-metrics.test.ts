@@ -199,6 +199,7 @@ describe('deployment and ops metrics recomputation', () => {
   })
 
   it('keeps deployment intents separate from legacy deployment checks and windows them', async () => {
+    submit('req-window')
     const states: readonly DeploymentAttemptState[] = [
       'verified',
       'failed',
