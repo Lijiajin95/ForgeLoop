@@ -388,6 +388,10 @@ export class LegacyVerification {
           argv: readonly string[]
           exitCode: number | null
           logTail: string
+          logPath: string
+          logSha256: string
+          candidateSha256: string
+          attemptId: string
         }>
         review: BusinessReview
         businessRun: Awaited<ReturnType<AgentSession['send']>>
@@ -410,6 +414,10 @@ export class LegacyVerification {
       argv: item.argv,
       exitCode: item.exitCode,
       logTail: businessReviewEvidenceWindow(item.output),
+      logPath: item.logPath,
+      logSha256: item.logSha256,
+      candidateSha256: input.candidate.candidateSha256,
+      attemptId: input.attemptId,
     }))
     const businessStarted = Date.now()
     const basePrompt = businessReviewPrompt({
@@ -642,6 +650,14 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       businessRules: review.businessRules,
       exceptions: review.exceptions,
       sessionId: businessRun.sessionId,
+      evidenceReferences: runs.map((run) => ({
+        commandId: run.label,
+        exitCode: run.exitCode,
+        logPath: run.logPath,
+        logSha256: run.logSha256,
+        candidateSha256: input.candidate.candidateSha256,
+        attemptId: verification.attemptId ?? '',
+      })),
       at: this.deps.now(),
     }
     const businessJson = `${JSON.stringify(businessReport, null, 2)}\n`
@@ -879,7 +895,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       issue: string
     }[]
     controlIssues: readonly string[]
-    attempt: { number: number; previousAttemptId: string; dir: string }
+    attempt: { number: number; id: string; previousAttemptId: string; dir: string }
   }): Promise<
     | {
         ok: true
@@ -1010,6 +1026,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       evidenceDir: dir,
       sessionId: input.sessionId,
       verifiedAt: this.deps.now(),
+      attemptId: input.attempt.id,
       attemptNumber: input.attempt.number,
       previousAttemptId: input.attempt.previousAttemptId,
     }

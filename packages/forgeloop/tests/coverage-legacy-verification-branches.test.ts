@@ -670,6 +670,18 @@ describe('legacy verification public interface facts', () => {
     expect(stringFieldOf(recordOf(arrayFieldOf(scenario, 'checks')[0]), 'label')).toBe('check-1')
     expect(businessReviews).toHaveLength(1)
     expect(businessReviews[0]).toMatchObject({ verdict: 'pass' })
+    const businessReport = parseJsonRecord(
+      readFileSync(stringFieldOf(recordOf(businessReviews[0]), 'reportPath'), 'utf8'),
+    )
+    const references = arrayFieldOf(businessReport, 'evidenceReferences')
+    expect(references).toHaveLength(1)
+    expect(recordOf(references[0])).toMatchObject({
+      commandId: 'check-1',
+      exitCode: 0,
+      logSha256: 'sha',
+    })
+    expect(stringFieldOf(recordOf(references[0]), 'candidateSha256')).toBe('c'.repeat(64))
+    expect(stringFieldOf(recordOf(references[0]), 'attemptId')).not.toBe('')
   })
 
   it('leaves field-value judgement to the business review instead of a token gate', async () => {
