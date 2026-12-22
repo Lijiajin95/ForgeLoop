@@ -1,0 +1,560 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
+import { workflowObservationBatches } from '../src/records/architecture-workflow-observations.js'
+import { libraryWorkflowEvidence } from '../src/records/architecture-library-workflow.js'
+import { observationView } from '../src/domain/architecture-observations.js'
+import { architectureObservationCatalog } from '../src/domain/architecture-observation-catalog.js'
+
+const NOW = '2026-12-21T12:00:00.000Z'
+const BASELINE = 'b'.repeat(40)
+const COMMIT = 'c'.repeat(40)
+const SHA = (value: string) => createHash('sha256').update(value).digest('hex')
+
+let root = ''
+let db: Database
+let repo: Repository
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'forgeloop-evidence-chain-'))
+  db = Database.open(join(root, 'records.sqlite'))
+  repo = new Repository(db)
+})
+
+afterEach(() => {
+  db.close()
+  rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+})
+
+function requirement(id: string, project = 'p', status = 'committed') {
+  db.handle
+    .prepare(
+      'INSERT INTO requirements(req_id,project,created_at,status,blocked_reason) VALUES(?,?,?,?,?)',
+    )
+    .run(id, project, '2026-12-21T09:00:00.000Z', status, status === 'blocked' ? 'blocked' : '')
+}
+
+function plan(reqId: string, version: number, tasks: readonly string[], requirementVersion = 1) {
+  db.handle
+    .prepare(
+      'INSERT INTO requirement_task_plans(req_id,plan_version,task_plan_id,plan,created_at) VALUES(?,?,?,?,?)',
+    )
+    .run(
+      reqId,
+      version,
+      'plan-' + reqId + '-' + version,
+      JSON.stringify({
+        task_plan_id: 'plan-' + reqId + '-' + version,
+        requirement_id: reqId,
+        plan_version: version,
+        requirement_version: requirementVersion,
+        tasks: tasks.map((task_id) => ({ task_id })),
+      }),
+      '2026-12-21T09:01:00.000Z',
+    )
+}
+
+function run(reqId: string, taskId: string, seconds: number) {
+  repo.recordTaskRun({
+    requirementId: reqId,
+    planVersion: 1,
+    taskId,
+    state: 'delivered',
+    reason: '',
+    executedSeconds: seconds,
+    updatedAt: '2026-12-21T09:30:00.000Z',
+  })
+}
+
+function artifact(
+  reqId: string,
+  taskId: string,
+  diffSha: string,
+  options: {
+    baseline?: string
+    files?: readonly string[]
+    at?: string
+    planVersion?: number
+  } = {},
+) {
+  const at = options.at ?? '2026-12-21T09:20:00.000Z'
+  repo.recordTaskArtifact({
+    requirementId: reqId,
+    planVersion: options.planVersion ?? 1,
+    taskId,
+    candidateSha256: diffSha,
+    testEvidenceSha256: SHA(reqId + taskId + 'test'),
+    reviewSha256: SHA(reqId + taskId + 'review'),
+    acceptance: 'acceptance',
+    authorizationSource: 'system-admission:adm-1',
+    recordedAt: at,
+    baselineCommit: options.baseline ?? BASELINE,
+    ...(options.files === undefined ? {} : { diffFiles: options.files }),
+  })
+  repo.recordEvidence({
+    requirementId: reqId,
+    planVersion: options.planVersion ?? 1,
+    taskId,
+    baselineCommit: options.baseline ?? BASELINE,
+    workspacePath: '',
+    candidatePath: '',
+    testLogPath: '',
+    reviewPath: '',
+    devSession: '',
+    reviewSession: '',
+    recordedAt: at,
+  })
+}
+
+function candidate(reqId: string, version: number, identity: string, diffSha: string) {
+  repo.recordCodeCandidate({
+    requirementId: reqId,
+    planVersion: 1,
+    candidateVersion: version,
+    candidateSha256: identity,
+    requirementVersion: 1,
+    baselineCommit: BASELINE,
+    snapshotCommit: 's'.repeat(40),
+    diffPath: '/tmp/' + identity + '.diff',
+    diffSha256: diffSha,
+    createdAt: '2026-12-21T09:25:00.000Z',
+  })
+}
+
+function commit(
+  reqId: string,
+  identity: string,
+  files: readonly string[],
+  options: { commitSha?: string; at?: string } = {},
+) {
+  repo.recordCommit({
+    requirementId: reqId,
+    planVersion: 1,
+    candidateSha256: identity,
+    commitSha: options.commitSha ?? COMMIT,
+    commitMessage: 'delivery',
+    checkCommand: ['node', 'scripts/m1-check.mjs'],
+    checkLogPath: '',
+    checkSha256: '',
+    files,
+    committedAt: options.at ?? '2026-12-21T10:00:00.000Z',
+  })
+}
+
+function viewOf(
+  batches: ReturnType<typeof workflowObservationBatches>,
+  key: string,
+  commitSha: string | null = COMMIT,
+  to = NOW,
+) {
+  const definition = architectureObservationCatalog[key]
+  if (!definition) throw new Error('missing definition ' + key)
+  return observationView(
+    key,
+    definition,
+    { from: null, to, commit: commitSha },
+    batches.filter((batch) => batch.metric === key),
+  )
+}
+
+describe('architecture task evidence chain', () => {
+  it('links a single-task diff to the candidate identity and commit, and counts runs without artifacts', () => {
+    requirement('r1')
+    plan('r1', 1, ['t1'])
+    const diff1 = SHA('diff-1')
+    candidate('r1', 1, 'a'.repeat(64), diff1)
+    artifact('r1', 't1', diff1)
+    run('r1', 't1', 12)
+    commit('r1', 'a'.repeat(64), ['src/a.ts', 'src/b.ts'])
+
+    requirement('r2')
+    plan('r2', 1, ['t2'])
+    run('r2', 't2', 5)
+
+    const batches = workflowObservationBatches(db.handle, 'p', {
+      from: null,
+      to: NOW,
+      commit: null,
+    })
+    for (const batch of batches) repo.architectureObservations.record('p', batch)
+    const views = repo.architectureObservations.read('p', { from: null, to: NOW, commit: null })
+    const trace = views.find((row) => row.key === 'traceability')
+    expect(
+      trace?.values.find((value) => value.label[1] === 'Complete traceability rate'),
+    ).toMatchObject({
+      value: 0.5,
+      numerator: 1,
+      denominator: 2,
+    })
+    expect(trace?.exclusions.map((item) => item.reason)).toContain('no-artifact')
+    const impact = views.find((row) => row.key === 'task-impact')
+    expect(
+      impact?.values.find((value) => value.label[1] === 'Files per linked task'),
+    ).toMatchObject({
+      value: 2,
+      denominator: 1,
+    })
+  })
+
+  it('follows explicit repair lineage and keeps per-task files separate from final commit files', () => {
+    requirement('r3')
+    plan('r3', 1, ['t1', 't2'])
+    const diffA = SHA('task-a')
+    const diffB = SHA('task-b')
+    const combined = SHA('combined')
+    const v1 = '1'.repeat(64)
+    const v2 = '2'.repeat(64)
+    candidate('r3', 1, v1, combined)
+    candidate('r3', 2, v2, SHA('repaired'))
+    commit('r3', v2, ['src/a.ts', 'src/b.ts', 'src/c.ts'], { commitSha: COMMIT })
+    artifact('r3', 't1', diffA, { files: ['src/a.ts'] })
+    artifact('r3', 't2', diffB, { files: ['src/b.ts'] })
+    run('r3', 't1', 10)
+    run('r3', 't2', 10)
+    repo.taskEvidence.recordTaskCandidateLink({
+      requirementId: 'r3',
+      planVersion: 1,
+      taskId: 't1',
+      taskDiffSha256: diffA,
+      candidateSha256: v1,
+      relation: 'integration',
+      requirementVersion: 1,
+      baselineCommit: BASELINE,
+      createdAt: '2026-12-21T09:25:00.000Z',
+    })
+    repo.taskEvidence.recordTaskCandidateLink({
+      requirementId: 'r3',
+      planVersion: 1,
+      taskId: 't2',
+      taskDiffSha256: diffB,
+      candidateSha256: v1,
+      relation: 'integration',
+      requirementVersion: 1,
+      baselineCommit: BASELINE,
+      createdAt: '2026-12-21T09:25:00.000Z',
+    })
+    repo.taskEvidence.recordCandidateLineage({
+      requirementId: 'r3',
+      planVersion: 1,
+      predecessorCandidateSha256: v1,
+      successorCandidateSha256: v2,
+      relation: 'repair',
+      requirementVersion: 1,
+      baselineCommit: BASELINE,
+      source: 'verification:issue-1',
+      createdAt: '2026-12-21T09:50:00.000Z',
+    })
+
+    const workflow = workflowObservationBatches(db.handle, 'p', {
+      from: null,
+      to: NOW,
+      commit: null,
+    })
+    for (const batch of workflow) repo.architectureObservations.record('p', batch)
+    const views = repo.architectureObservations.read('p', { from: null, to: NOW, commit: null })
+    const trace = views.find((row) => row.key === 'traceability')
+    expect(
+      trace?.values.find((value) => value.label[1] === 'Complete traceability rate'),
+    ).toMatchObject({
+      value: 1,
+      denominator: 2,
+    })
+    const impact = libraryWorkflowEvidence(
+      db.handle,
+      { project: 'p', commit: COMMIT, at: NOW },
+      {
+        definitions: [{ ref: 'mapping@1', block: { commit: COMMIT } }],
+        components: [{ id: 'core', files: ['src/a.ts', 'src/b.ts', 'src/c.ts'] }],
+        componentRef: 'mapping@1',
+      },
+    )
+    const taskImpact = viewOf(impact, 'task-impact')
+    expect(taskImpact.status).not.toBe('missing')
+    expect(
+      taskImpact.values.find((value) => value.label[1] === 'Files per linked task'),
+    ).toMatchObject({
+      value: 1,
+      denominator: 2,
+    })
+    expect(
+      impact
+        .flatMap((batch) => batch.samples)
+        .every((sample) => sample.values['touchedFiles'] === 1),
+    ).toBe(true)
+  })
+
+  it('keeps a blocked requirement with delivered tasks and no commit out of success and zero-file results', () => {
+    requirement('r4', 'p', 'blocked')
+    plan('r4', 1, ['core', 'backend', 'client'])
+    candidate('r4', 1, '4'.repeat(64), SHA('r4-combined'))
+    for (const task of ['core', 'backend', 'client']) {
+      artifact('r4', task, SHA('r4-' + task), { files: ['src/' + task + '.ts'] })
+      run('r4', task, 100)
+    }
+    const batches = workflowObservationBatches(db.handle, 'p', {
+      from: null,
+      to: NOW,
+      commit: null,
+    })
+    for (const batch of batches) repo.architectureObservations.record('p', batch)
+    const views = repo.architectureObservations.read('p', { from: null, to: NOW, commit: null })
+    const trace = views.find((row) => row.key === 'traceability')
+    expect(
+      trace?.values.find((value) => value.label[1] === 'Complete traceability rate'),
+    ).toMatchObject({
+      value: 0,
+      numerator: 0,
+      denominator: 3,
+    })
+    expect(trace?.exclusions.map((item) => item.reason)).toContain('no-final-commit')
+    const impact = views.find((row) => row.key === 'task-impact')
+    expect(
+      impact?.values.find((value) => value.label[1] === 'Files per linked task'),
+    ).toMatchObject({
+      value: null,
+      denominator: 0,
+    })
+    expect(impact?.state).toBe('no-applicable-samples')
+    expect(impact?.samples).toBe(0)
+    expect(
+      batches
+        .filter((batch) => batch.metric === 'task-impact')
+        .flatMap((batch) => batch.samples)
+        .every((sample) => (sample.values['touchedFiles'] ?? 0) > 0),
+    ).toBe(true)
+  })
+})
+
+describe('architecture task evidence chain exclusions', () => {
+  it('excludes cross-project, wrong-version, wrong-baseline and post-cutoff evidence and dedupes attempts', () => {
+    requirement('other', 'other')
+    plan('other', 1, ['t1'])
+    artifact('other', 't1', SHA('other'))
+    candidate('other', 1, '9'.repeat(64), SHA('other'))
+
+    requirement('wrong-version')
+    plan('wrong-version', 1, ['t1'])
+    artifact('wrong-version', 't1', SHA('wv'))
+    candidate('wrong-version', 1, '8'.repeat(64), SHA('wv'))
+    db.handle
+      .prepare('UPDATE requirement_code_candidates SET requirement_version = 2 WHERE req_id = ?')
+      .run('wrong-version')
+
+    requirement('wrong-baseline')
+    plan('wrong-baseline', 1, ['t1'])
+    artifact('wrong-baseline', 't1', SHA('wb'), { baseline: BASELINE })
+    candidate('wrong-baseline', 1, '7'.repeat(64), SHA('wb'))
+    db.handle
+      .prepare('UPDATE requirement_code_candidates SET baseline_commit = ? WHERE req_id = ?')
+      .run('d'.repeat(40), 'wrong-baseline')
+
+    requirement('late-commit')
+    plan('late-commit', 1, ['t1'])
+    const lateDiff = SHA('late')
+    artifact('late-commit', 't1', lateDiff, { at: '2026-12-21T11:00:00.000Z' })
+    candidate('late-commit', 1, '6'.repeat(64), lateDiff)
+    commit('late-commit', '6'.repeat(64), ['src/late.ts'], { at: '2026-12-21T13:00:00.000Z' })
+
+    requirement('duplicates')
+    plan('duplicates', 1, ['t1'])
+    const dupDiff = SHA('dup')
+    artifact('duplicates', 't1', dupDiff)
+    candidate('duplicates', 1, '5'.repeat(64), dupDiff)
+    candidate('duplicates', 2, '5'.repeat(64), dupDiff)
+    commit('duplicates', '5'.repeat(64), ['src/dup.ts'])
+    for (const attempt of [1, 2]) {
+      db.handle
+        .prepare(
+          `INSERT INTO requirement_verification_attempts
+            (attempt_id, req_id, plan_version, candidate_sha256, attempt_number, previous_attempt_id,
+             requirement_version, workspace_sha256, verdict, failure_kind, blocking_json, reason,
+             report_json, report_path, report_sha256, evidence_dir, session_id, verified_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          'dup-a' + attempt,
+          'duplicates',
+          1,
+          '5'.repeat(64),
+          attempt,
+          attempt === 1 ? '' : 'dup-a1',
+          1,
+          '',
+          'block',
+          '',
+          '[]',
+          '',
+          '{}',
+          '',
+          '',
+          '',
+          '',
+          '2026-12-21T09:40:00.000Z',
+        )
+    }
+
+    const batches = workflowObservationBatches(db.handle, 'p', {
+      from: null,
+      to: NOW,
+      commit: null,
+    })
+    const trace = viewOf(batches, 'traceability', null)
+    expect(trace.samples).toBe(4)
+    expect(
+      trace.values.find((value) => value.label[1] === 'Complete traceability rate'),
+    ).toMatchObject({
+      value: 0.25,
+      numerator: 1,
+      denominator: 4,
+    })
+    const reasons = trace.exclusions.map((item) => item.reason)
+    expect(reasons).toEqual(
+      expect.arrayContaining(['wrong-requirement-version', 'baseline-mismatch', 'no-final-commit']),
+    )
+  })
+
+  it('attributes rework only to linked tasks with valid durations and dedupes cost declarations', () => {
+    requirement('costs')
+    plan('costs', 1, ['t1', 't2', 't3', 't4', 't5'])
+    const tasks = ['t1', 't2', 't3', 't4', 't5']
+    for (const task of tasks) {
+      const diff = SHA('cost-' + task)
+      artifact('costs', task, diff, { files: ['src/' + task + '.ts'] })
+      run('costs', task, task === 't5' ? 0 : 10)
+      if (task !== 't3')
+        candidate('costs', task === 't1' ? 1 : Number(task.slice(1)) + 10, 'id-' + task, diff)
+    }
+    commit('costs', 'id-t1', ['src/t1.ts'])
+    for (const task of ['t2', 't4', 't5']) {
+      candidate('costs', 20 + Number(task.slice(1)), 'id-' + task, SHA('cost-' + task))
+    }
+    commit('costs', 'id-t2', ['src/t2.ts'])
+    commit('costs', 'id-t4', ['src/t4.ts'])
+    commit('costs', 'id-t5', ['src/t5.ts'])
+    for (const task of tasks) {
+      const diff = SHA('cost-' + task)
+      if (task === 't3') {
+        repo.taskEvidence.recordTaskCandidateLink({
+          requirementId: 'costs',
+          planVersion: 1,
+          taskId: task,
+          taskDiffSha256: diff,
+          candidateSha256: 'id-t1',
+          relation: 'direct',
+          requirementVersion: 1,
+          baselineCommit: BASELINE,
+          createdAt: '2026-12-21T09:25:00.000Z',
+        })
+      }
+    }
+    // Replace the direct fallback plan by explicit direct links for single-task matching per task.
+    const links = libraryWorkflowEvidence(
+      db.handle,
+      { project: 'p', commit: COMMIT, at: NOW },
+      {
+        definitions: [
+          {
+            ref: 'costs@1',
+            block: {
+              commit: COMMIT,
+              taskCosts: [
+                {
+                  requirement: 'costs',
+                  planVersion: 1,
+                  task: 't1',
+                  reason: 'rework',
+                  reworkMs: 2000,
+                },
+                {
+                  requirement: 'costs',
+                  planVersion: 1,
+                  task: 't2',
+                  reason: 'too much',
+                  reworkMs: 20000,
+                },
+                {
+                  requirement: 'costs',
+                  planVersion: 1,
+                  task: 't3',
+                  reason: 'blocked',
+                  reworkMs: 1000,
+                },
+                {
+                  requirement: 'costs',
+                  planVersion: 1,
+                  task: 't1',
+                  reason: 'duplicate',
+                  reworkMs: 1000,
+                },
+                {
+                  requirement: 'costs',
+                  planVersion: 1,
+                  task: 't5',
+                  reason: 'zero effort',
+                  reworkMs: 0,
+                },
+              ],
+            },
+          },
+        ],
+        components: [
+          { id: 'core', files: ['src/t1.ts', 'src/t2.ts', 'src/t3.ts', 'src/t4.ts', 'src/t5.ts'] },
+        ],
+        componentRef: 'costs@1',
+      },
+    )
+    const debt = viewOf(links, 'change-burden-debt')
+    expect(debt.values.find((value) => value.label[1] === 'Rework time share')).toMatchObject({
+      value: 0.2,
+      numerator: 2000,
+      denominator: 10000,
+    })
+    expect(debt.exclusions.map((item) => item.reason)).toEqual(
+      expect.arrayContaining(['invalid-rework-duration', 'duplicate-cost-declaration']),
+    )
+  })
+
+  it('persists task file lists and explicit candidate lineage from repository writes', () => {
+    requirement('writes')
+    plan('writes', 1, ['t1'])
+    const diff = SHA('write-diff')
+    artifact('writes', 't1', diff, { files: ['src/a.ts', 'src/b.ts'] })
+    expect(repo.taskArtifact('writes', 1, 't1')?.diffFiles).toEqual(['src/a.ts', 'src/b.ts'])
+    repo.taskEvidence.recordTaskCandidateLink({
+      requirementId: 'writes',
+      planVersion: 1,
+      taskId: 't1',
+      taskDiffSha256: diff,
+      candidateSha256: 'e'.repeat(64),
+      relation: 'direct',
+      requirementVersion: 1,
+      baselineCommit: BASELINE,
+      createdAt: NOW,
+    })
+    repo.taskEvidence.recordCandidateLineage({
+      requirementId: 'writes',
+      planVersion: 1,
+      predecessorCandidateSha256: 'e'.repeat(64),
+      successorCandidateSha256: 'f'.repeat(64),
+      relation: 'repair',
+      requirementVersion: 1,
+      baselineCommit: BASELINE,
+      source: 'test',
+      createdAt: NOW,
+    })
+    expect(repo.taskEvidence.taskCandidateLinks('writes', 1, 't1')).toMatchObject([
+      { taskDiffSha256: diff, candidateSha256: 'e'.repeat(64), relation: 'direct' },
+    ])
+    expect(repo.taskEvidence.candidateLineage('writes', 1)).toMatchObject([
+      {
+        predecessorCandidateSha256: 'e'.repeat(64),
+        successorCandidateSha256: 'f'.repeat(64),
+        relation: 'repair',
+      },
+    ])
+  })
+})

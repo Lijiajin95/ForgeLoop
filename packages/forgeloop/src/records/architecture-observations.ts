@@ -1,5 +1,6 @@
 import { workflowObservationBatches } from './architecture-workflow-observations.js'
 import { createHash } from 'node:crypto'
+import { asRecord } from '../domain/json.js'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   architectureObservationCatalog,
@@ -42,6 +43,21 @@ CREATE INDEX IF NOT EXISTS architecture_request_sample_window
 function textOf(raw: unknown): string {
   if (typeof raw === 'string') return raw
   throw new Error('架构度量记录缺少文本字段')
+}
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
+  const record = asRecord(value)
+  if (record !== undefined)
+    return (
+      '{' +
+      Object.keys(record)
+        .sort()
+        .map((key) => JSON.stringify(key) + ':' + canonical(record[key]))
+        .join(',') +
+      '}'
+    )
+  return JSON.stringify(value)
 }
 
 function storedBatch(raw: unknown): ObservationBatch[] {
@@ -171,14 +187,21 @@ export class ArchitectureObservationStore {
       const observed = this.boardBatch(project, window)
       if (observed) batches.push(observed)
     }
-    batches.sort((a, b) => b.to.localeCompare(a.to))
-    const first = batches[0]
+    const seen = new Set<string>()
+    const unique = batches.filter((batch) => {
+      const digest = canonical(batch)
+      if (seen.has(digest)) return false
+      seen.add(digest)
+      return true
+    })
+    unique.sort((a, b) => b.to.localeCompare(a.to))
+    const first = unique[0]
     if (!first) return []
     if (scope === 'experiment')
-      return batches.filter((batch) => batch.source.ref === first.source.ref)
+      return unique.filter((batch) => batch.source.ref === first.source.ref)
     if (commitBound) return [first]
-    if (scope === 'scenario') return batches
-    return batches.map((batch) => ({
+    if (scope === 'scenario') return unique
+    return unique.map((batch) => ({
       ...batch,
       samples: batch.samples.filter(
         ({ at }) => (window.from === null || at >= window.from) && at <= window.to,

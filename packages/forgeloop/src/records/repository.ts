@@ -42,6 +42,7 @@ import { DeliveryStore } from './delivery-store.js'
 import { DesignDocumentStore } from './design-document-store.js'
 import { InstallableDeliveryStore } from './installable-delivery-store.js'
 import { ArchitectureMetricsStore } from './architecture-metrics.js'
+import { TaskEvidenceStore } from './task-evidence-store.js'
 import { MetricsStore } from './metrics-store.js'
 import type { RequirementDocumentRecord } from './design-document-store.js'
 import type { DocumentKind } from '../domain/design-document.js'
@@ -105,6 +106,7 @@ export class Repository extends DevSessionStore {
   readonly installableDeliveryStore = new InstallableDeliveryStore(this.db)
   readonly architectureObservations = new ArchitectureObservationStore(this.db.handle)
   readonly architectureMetrics = new ArchitectureMetricsStore(this.db.handle)
+  readonly taskEvidence = new TaskEvidenceStore(this.db.handle)
   readonly metricsStore = new MetricsStore(this.db)
   readonly analysisStore = new AnalysisStore(this.db)
   readonly reviewStore = new ReviewStore(this.db)
@@ -1060,113 +1062,23 @@ export class Repository extends DevSessionStore {
   }
 
   recordTaskArtifact(artifact: TaskArtifact): void {
-    this.db
-      .prepare(
-        `INSERT INTO requirement_task_artifacts
-          (req_id, plan_version, task_id, candidate_sha256, test_evidence_sha256, review_sha256,
-           acceptance, authorization_source, recorded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(req_id, plan_version, task_id) DO UPDATE SET
-           candidate_sha256 = excluded.candidate_sha256,
-           test_evidence_sha256 = excluded.test_evidence_sha256,
-           review_sha256 = excluded.review_sha256,
-           acceptance = excluded.acceptance,
-           authorization_source = excluded.authorization_source,
-           recorded_at = excluded.recorded_at`,
-      )
-      .run(
-        artifact.requirementId,
-        artifact.planVersion,
-        artifact.taskId,
-        artifact.candidateSha256,
-        artifact.testEvidenceSha256,
-        artifact.reviewSha256,
-        artifact.acceptance,
-        artifact.authorizationSource,
-        artifact.recordedAt,
-      )
+    this.taskEvidence.recordTaskArtifact(artifact)
   }
 
   taskArtifact(reqId: string, planVersion: number, taskId: string): TaskArtifact | null {
-    const row = this.db
-      .prepare(
-        'SELECT * FROM requirement_task_artifacts WHERE req_id = ? AND plan_version = ? AND task_id = ?',
-      )
-      .get(reqId, planVersion, taskId)
-    if (!row) return null
-    return {
-      requirementId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      taskId: text(row, 'task_id'),
-      candidateSha256: text(row, 'candidate_sha256'),
-      testEvidenceSha256: text(row, 'test_evidence_sha256'),
-      reviewSha256: text(row, 'review_sha256'),
-      acceptance: text(row, 'acceptance'),
-      authorizationSource: text(row, 'authorization_source'),
-      recordedAt: text(row, 'recorded_at'),
-      baselineCommit: this.evidence(reqId, planVersion, taskId)?.baselineCommit ?? '',
-    }
+    return this.taskEvidence.taskArtifact(reqId, planVersion, taskId)
   }
 
   taskArtifacts(reqId: string, planVersion: number): TaskArtifact[] {
-    const rows = this.db
-      .prepare(
-        'SELECT task_id FROM requirement_task_artifacts WHERE req_id = ? AND plan_version = ? ORDER BY task_id',
-      )
-      .all(reqId, planVersion)
-    return rows
-      .map((row) => this.taskArtifact(reqId, planVersion, text(row, 'task_id')))
-      .filter((artifact): artifact is TaskArtifact => artifact !== null)
+    return this.taskEvidence.taskArtifacts(reqId, planVersion)
   }
 
   recordEvidence(evidence: RequirementEvidence): void {
-    this.db
-      .prepare(
-        `INSERT INTO requirement_task_evidence
-          (req_id, plan_version, task_id, baseline_commit, workspace_path, candidate_path,
-           test_log_path, review_path, dev_session, review_session, recorded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(req_id, plan_version, task_id) DO UPDATE SET
-           baseline_commit = excluded.baseline_commit, workspace_path = excluded.workspace_path,
-           candidate_path = excluded.candidate_path, test_log_path = excluded.test_log_path,
-           review_path = excluded.review_path, dev_session = excluded.dev_session,
-           review_session = excluded.review_session, recorded_at = excluded.recorded_at`,
-      )
-      .run(
-        evidence.requirementId,
-        evidence.planVersion,
-        evidence.taskId,
-        evidence.baselineCommit,
-        evidence.workspacePath,
-        evidence.candidatePath,
-        evidence.testLogPath,
-        evidence.reviewPath,
-        evidence.devSession,
-        evidence.reviewSession,
-        evidence.recordedAt,
-      )
+    this.taskEvidence.recordEvidence(evidence)
   }
 
   evidence(reqId: string, planVersion: number, taskId: string): RequirementEvidence | null {
-    const row = this.db
-      .prepare(
-        'SELECT * FROM requirement_task_evidence WHERE req_id = ? AND plan_version = ? AND task_id = ?',
-      )
-      .get(reqId, planVersion, taskId)
-    if (!row) return null
-    return {
-      requirementId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      taskId: text(row, 'task_id'),
-      baselineCommit: text(row, 'baseline_commit'),
-      workspacePath: text(row, 'workspace_path'),
-      candidatePath: text(row, 'candidate_path'),
-      testLogPath: text(row, 'test_log_path'),
-      reviewPath: text(row, 'review_path'),
-      devSession: text(row, 'dev_session'),
-      reviewSession: text(row, 'review_session'),
-      recordedAt: text(row, 'recorded_at'),
-    }
+    return this.taskEvidence.evidence(reqId, planVersion, taskId)
   }
 
   markRunningTaskRunsInterrupted(now: string): number {

@@ -395,6 +395,7 @@ export class ExecutionDev {
       authorizationSource: input.authorizationSource,
       recordedAt: this.deps.now(),
       baselineCommit: await headCommit(this.deps.config.projectPath),
+      diffFiles: input.capture.changedFiles,
     })
     this.deps.repo.recordEvidence({
       requirementId: input.reqId,

@@ -1,145 +1,111 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type {
   ObservationBatch,
+  ObservationExclusion,
   ObservationSample,
   ObservationWindow,
 } from '../domain/architecture-observations.js'
+import { taskEvidenceChains } from './architecture-evidence-chain.js'
 
 function timestamp(raw: unknown): string | null {
   if (typeof raw !== 'string' || !Number.isFinite(Date.parse(raw))) return null
   return new Date(raw).toISOString()
 }
 
-function batch(
-  metric: string,
-  cohort: string,
-  source: string | ObservationBatch['source'],
+type BatchInput = {
+  readonly metric: string
+  readonly cohort: string
+  readonly source: string | ObservationBatch['source']
+  readonly samples: readonly ObservationSample[]
+  readonly exclusions?: readonly ObservationExclusion[]
+  readonly window?: ObservationWindow
+}
+
+function batchRange(
   samples: readonly ObservationSample[],
-): ObservationBatch | undefined {
-  const from = samples.at(0)?.at
-  const to = samples.at(-1)?.at
+  window: ObservationWindow | undefined,
+): { readonly from: string; readonly to: string } | undefined {
+  const from = samples.at(0)?.at ?? window?.from ?? window?.to
+  const to = samples.at(-1)?.at ?? window?.to
   if (from === undefined || to === undefined) return undefined
+  return { from, to }
+}
+
+function batchSource(source: string | ObservationBatch['source']): ObservationBatch['source'] {
+  return typeof source === 'string' ? { kind: 'workflow', ref: source } : source
+}
+
+function batch(input: BatchInput): ObservationBatch | undefined {
+  const exclusions = input.exclusions ?? []
+  if (input.samples.length === 0 && exclusions.length === 0) return undefined
+  const range = batchRange(input.samples, input.window)
+  if (range === undefined) return undefined
   return {
-    metric,
-    cohort,
-    from,
-    to,
-    source: typeof source === 'string' ? { kind: 'workflow', ref: source } : source,
-    samples,
+    metric: input.metric,
+    cohort: input.cohort,
+    from: range.from,
+    to: range.to,
+    source: batchSource(input.source),
+    samples: input.samples,
     completeness: 'partial',
+    ...(exclusions.length === 0 ? {} : { exclusions }),
   }
 }
 
-function statusKnown(row: Record<string, unknown>, key: string): boolean {
-  const value = row[key]
-  return typeof value === 'string' && value !== ''
+function countExclusions(reasons: Iterable<string>): ObservationExclusion[] {
+  const counts = new Map<string, number>()
+  for (const reason of reasons) counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  return [...counts.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([reason, count]) => ({ reason, count }))
 }
 
 function taskBatches(db: DatabaseSync, project: string, window: ObservationWindow) {
-  const rows = db
-    .prepare(
-      `SELECT a.req_id, a.plan_version, a.task_id, a.candidate_sha256, a.recorded_at,
-            a.test_evidence_sha256, a.review_sha256, a.authorization_source,
-            e.baseline_commit, c.commit_sha, CASE WHEN json_valid(c.files_json) THEN c.files_json END AS files_json
-     FROM requirement_task_artifacts a
-     JOIN requirements r ON a.req_id = r.req_id
-     LEFT JOIN requirement_task_evidence e ON e.req_id = a.req_id AND e.plan_version = a.plan_version AND e.task_id = a.task_id
-     LEFT JOIN requirement_commits c ON c.req_id = a.req_id AND c.plan_version = a.plan_version AND c.candidate_sha256 = a.candidate_sha256
-     WHERE r.project = ? AND julianday(a.recorded_at) BETWEEN julianday(?) AND julianday(?)
-     ORDER BY julianday(a.recorded_at), a.rowid`,
-    )
-    .all(project, window.from ?? '0001-01-01T00:00:00.000Z', window.to)
-  const fields = [
-    'candidate_sha256',
-    'test_evidence_sha256',
-    'review_sha256',
-    'authorization_source',
-    'baseline_commit',
-    'commit_sha',
-  ]
-  const samples = rows.flatMap((row) => {
-    const at = timestamp(row['recorded_at'])
-    if (at === null) return []
-    const joined = fields.every((key) => statusKnown(row, key))
-    return [
-      {
-        id: [row['req_id'], row['plan_version'], row['task_id']].map(String).join('/'),
-        at,
-        values: { unmatched: Number(!joined), eligible: 1 },
-      },
-    ]
+  const chains = taskEvidenceChains(db, { project, from: window.from, to: window.to })
+  const traceSamples: ObservationSample[] = chains.map((chain) => ({
+    id: chain.id,
+    at: chain.at,
+    values: {
+      complete: Number(chain.reasons.length === 0),
+      eligible: 1,
+      unmatched: Number(chain.reasons.length > 0),
+    },
+  }))
+  const trace = batch({
+    metric: 'traceability',
+    cohort: '已记录执行的任务 / 完整证据链',
+    source:
+      'SQLite / requirement_task_runs + requirement_task_artifacts + requirement_task_evidence + requirement_candidate_lineage + requirement_commits',
+    samples: traceSamples,
+    exclusions: countExclusions(chains.flatMap((chain) => chain.reasons)),
+    window,
   })
-  return [
-    batch(
-      'traceability',
-      '任务产物 · 基线、提交、测试、审查及授权来源',
-      'SQLite / requirement_task_artifacts + requirement_task_evidence + requirement_commits',
-      samples,
-    ),
-    batch(
-      'task-impact',
-      '候选摘要与任务精确匹配的变更文件',
-      'SQLite / requirement_task_artifacts + requirement_commits.files_json',
-      taskSamples(rows),
-    ),
-  ].filter((item) => item !== undefined)
-}
-
-function taskSamples(rows: readonly Record<string, unknown>[]): readonly ObservationSample[] {
-  return rows.flatMap((row) => {
-    const at = timestamp(row['recorded_at'])
-    const files = row['files_json']
-    if (at === null || typeof files !== 'string') return []
-    const paths: unknown = JSON.parse(files)
-    if (!Array.isArray(paths) || paths.some((item: unknown) => typeof item !== 'string')) return []
-    return [
-      {
-        id: [row['req_id'], row['plan_version'], row['task_id']].map(String).join('/'),
-        at,
-        values: { touchedFiles: new Set(paths).size },
-      },
-    ]
+  const impactSamples: ObservationSample[] = []
+  const impactReasons: string[] = chains.flatMap((chain) => chain.reasons)
+  for (const chain of chains) {
+    if (chain.reasons.length > 0) continue
+    const files =
+      chain.files.length > 0 ? chain.files : chain.singleTaskDirect ? chain.commitFiles : []
+    if (files.length === 0) {
+      impactReasons.push('task-files-unrecorded')
+      continue
+    }
+    impactSamples.push({
+      id: chain.id,
+      at: chain.at,
+      values: { touchedFiles: new Set(files).size },
+    })
+  }
+  const impact = batch({
+    metric: 'task-impact',
+    cohort: '候选摘要与任务精确匹配的变更文件',
+    source:
+      'SQLite / requirement_task_artifacts + requirement_task_candidate_links + requirement_candidate_lineage + requirement_commits',
+    samples: impactSamples,
+    exclusions: countExclusions(impactReasons),
+    window,
   })
-}
-
-function executionTrace(db: DatabaseSync, project: string, window: ObservationWindow) {
-  const rows = db
-    .prepare(
-      `SELECT t.req_id,t.plan_version,t.task_id,t.updated_at,
-      a.candidate_sha256,a.test_evidence_sha256,a.review_sha256,a.authorization_source,e.baseline_commit,c.commit_sha
-    FROM requirement_task_runs t JOIN requirements r ON r.req_id=t.req_id
-    LEFT JOIN requirement_task_artifacts a ON a.req_id=t.req_id AND a.plan_version=t.plan_version AND a.task_id=t.task_id AND julianday(a.recorded_at)<=julianday(:cutoff)
-    LEFT JOIN requirement_task_evidence e ON e.req_id=t.req_id AND e.plan_version=t.plan_version AND e.task_id=t.task_id AND julianday(e.recorded_at)<=julianday(:cutoff)
-    LEFT JOIN requirement_commits c ON c.req_id=t.req_id AND c.plan_version=t.plan_version AND c.candidate_sha256=a.candidate_sha256 AND julianday(c.committed_at)<=julianday(:cutoff)
-    WHERE r.project=:project AND julianday(t.updated_at) BETWEEN julianday(:start) AND julianday(:cutoff)
-    ORDER BY julianday(t.updated_at),t.rowid`,
-    )
-    .all({ project, start: window.from ?? '0001-01-01', cutoff: window.to })
-  const samples = rows.flatMap((row) => {
-    const at = timestamp(row['updated_at'])
-    if (at === null) return []
-    const complete =
-      ['candidate_sha256', 'test_evidence_sha256', 'review_sha256'].every((key) =>
-        /^[a-f0-9]{64}$/.test(String(row[key])),
-      ) &&
-      ['baseline_commit', 'commit_sha'].every((key) =>
-        /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(String(row[key])),
-      ) &&
-      statusKnown(row, 'authorization_source')
-    return [
-      {
-        id: JSON.stringify([row['req_id'], row['plan_version'], row['task_id']]),
-        at,
-        values: { complete: Number(complete), unmatched: Number(!complete), eligible: 1 },
-      },
-    ]
-  })
-  return batch(
-    'traceability',
-    '已记录执行的任务 / 完整证据链',
-    'SQLite / requirement_task_runs + artifacts + evidence + commits',
-    samples,
-  )
+  return [trace, impact].filter((item): item is ObservationBatch => item !== undefined)
 }
 
 function dispatchBatch(db: DatabaseSync, project: string, window: ObservationWindow) {
@@ -159,12 +125,12 @@ function dispatchBatch(db: DatabaseSync, project: string, window: ObservationWin
       { id: String(row['request_id']), at, values: { delayMs: Date.parse(at) - Date.parse(from) } },
     ]
   })
-  return batch(
-    'event-coupling',
-    '服务请求创建至领取',
-    { kind: 'runtime', ref: 'SQLite / service_requests.created_at + claimed_at' },
+  return batch({
+    metric: 'event-coupling',
+    cohort: '服务请求创建至领取',
+    source: { kind: 'runtime', ref: 'SQLite / service_requests.created_at + claimed_at' },
     samples,
-  )
+  })
 }
 
 function applyBatches(db: DatabaseSync, project: string, window: ObservationWindow) {
@@ -192,12 +158,12 @@ function applyBatches(db: DatabaseSync, project: string, window: ObservationWind
     targets.set(target, samples)
   }
   return [...targets].flatMap(([target, samples]) => {
-    const anchored = batch(
-      'dora-outcomes',
-      '部署 apply 尝试 / ' + target,
-      'SQLite / deployment_attempts + deployment_intents',
+    const anchored = batch({
+      metric: 'dora-outcomes',
+      cohort: '部署 apply 尝试 / ' + target,
+      source: 'SQLite / deployment_attempts + deployment_intents',
       samples,
-    )
+    })
     return anchored === undefined ? [] : [anchored]
   })
 }
@@ -224,12 +190,12 @@ function effortBatch(db: DatabaseSync, project: string, window: ObservationWindo
       },
     ]
   })
-  return batch(
-    'change-burden-debt',
-    '已计费任务的基础工时，返工归因另计',
-    'SQLite / requirement_task_runs.executed_seconds',
+  return batch({
+    metric: 'change-burden-debt',
+    cohort: '已计费任务的基础工时，返工归因另计',
+    source: 'SQLite / requirement_task_runs.executed_seconds',
     samples,
-  )
+  })
 }
 
 function releaseBatch(db: DatabaseSync, project: string, window: ObservationWindow) {
@@ -254,12 +220,12 @@ function releaseBatch(db: DatabaseSync, project: string, window: ObservationWind
       },
     ]
   })
-  return batch(
-    'coordinated-release',
-    '同一需求及产物的已核验目标，协调要求另计',
-    'SQLite / verified deployment_intents',
+  return batch({
+    metric: 'coordinated-release',
+    cohort: '同一需求及产物的已核验目标，协调要求另计',
+    source: 'SQLite / verified deployment_intents',
     samples,
-  )
+  })
 }
 
 export function workflowObservationBatches(
@@ -268,7 +234,6 @@ export function workflowObservationBatches(
   window: ObservationWindow,
 ): readonly ObservationBatch[] {
   const additional = [
-    executionTrace(db, project, window),
     dispatchBatch(db, project, window),
     effortBatch(db, project, window),
     releaseBatch(db, project, window),

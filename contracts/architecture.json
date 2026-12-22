@@ -70,7 +70,9 @@
       "architecture_measurement_sources",
       "architecture_metric_evidence",
       "architecture_observation_batches",
-      "architecture_request_samples"
+      "architecture_request_samples",
+      "requirement_task_candidate_links",
+      "requirement_candidate_lineage"
     ]
   },
   "model_surface": {

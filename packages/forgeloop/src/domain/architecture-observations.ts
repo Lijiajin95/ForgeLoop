@@ -15,6 +15,11 @@ export interface ObservationSample {
   readonly values: Readonly<Record<string, number | null>>
 }
 
+export interface ObservationExclusion {
+  readonly reason: string
+  readonly count: number
+}
+
 export interface ObservationBatch {
   readonly metric: string
   readonly cohort: string
@@ -24,6 +29,7 @@ export interface ObservationBatch {
   readonly source: { readonly kind: ObservationSource; readonly ref: string }
   readonly completeness: 'partial' | 'complete'
   readonly samples: readonly ObservationSample[]
+  readonly exclusions?: readonly ObservationExclusion[]
 }
 
 export interface ObservationWindow {
@@ -35,21 +41,26 @@ export interface ObservationWindow {
 export interface ObservationValue {
   readonly label: ObservationText
   readonly value: number | null
+  readonly numerator: number | null
   readonly denominator: number
   readonly unit: ObservationUnit
 }
+
+export type ObservationState = 'missing' | 'no-applicable-samples' | 'measured'
 
 export interface ArchitectureObservationView {
   readonly key: string
   readonly scope: ObservationScope
   readonly population: ObservationText
   readonly status: 'missing' | 'partial' | 'measured'
+  readonly state: ObservationState
   readonly sources: readonly string[]
   readonly cohort: string | null
   readonly commit: string | null
   readonly from: string | null
   readonly to: string
   readonly samples: number
+  readonly exclusions: readonly ObservationExclusion[]
   readonly values: readonly ObservationValue[]
 }
 
@@ -136,8 +147,13 @@ export function observationBatchOf(raw: unknown): ObservationBatch {
   if (!definition) throw new Error('未登记的架构指标 ' + metric)
   const range = { from: iso(row['from'], '起始时间'), to: iso(row['to'], '结束时间') }
   if (range.from > range.to) throw new Error('观察窗口的起始时间晚于结束时间')
+  const exclusions = exclusionsOf(row['exclusions'])
   const sampleList = row['samples']
-  if (!Array.isArray(sampleList) || sampleList.length === 0 || sampleList.length > MAX_SAMPLES) {
+  if (
+    !Array.isArray(sampleList) ||
+    sampleList.length > MAX_SAMPLES ||
+    (sampleList.length === 0 && exclusions.length === 0)
+  ) {
     throw new Error('观察证据批次的样本数应为 1–' + MAX_SAMPLES)
   }
   const samples = sampleList.map((sample: unknown) => sampleOf(sample, range, definition))
@@ -156,7 +172,31 @@ export function observationBatchOf(raw: unknown): ObservationBatch {
     source: sourceOf(row['source'], definition),
     completeness,
     samples,
+    ...(exclusions.length === 0 ? {} : { exclusions }),
   }
+}
+
+function exclusionsOf(raw: unknown): readonly ObservationExclusion[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length > 64) throw new Error('排除原因必须是数组且不超过 64 项')
+  const result: ObservationExclusion[] = []
+  for (const value of raw) {
+    const item = asRecord(value)
+    const reason = item?.['reason']
+    const count = item?.['count']
+    if (
+      typeof reason !== 'string' ||
+      reason.trim() === '' ||
+      reason.length > MAX_TEXT ||
+      typeof count !== 'number' ||
+      !Number.isSafeInteger(count) ||
+      count < 0
+    ) {
+      throw new Error('排除原因需要非空原因和有效数量')
+    }
+    result.push({ reason: reason.trim(), count })
+  }
+  return result
 }
 
 function scalarValue(kind: ObservationReading['kind'], values: readonly number[]): number | null {
@@ -186,7 +226,12 @@ function ratioValue(samples: readonly ObservationSample[], field: string, base: 
     denominator += weight
     known += 1
   }
-  return { value: denominator === 0 ? null : numerator / denominator, denominator, known }
+  return {
+    value: denominator === 0 ? null : numerator / denominator,
+    numerator,
+    denominator,
+    known,
+  }
 }
 
 function summarize(reading: ObservationReading, samples: readonly ObservationSample[]) {
@@ -198,6 +243,7 @@ function summarize(reading: ObservationReading, samples: readonly ObservationSam
   })
   return {
     value: scalarValue(reading.kind, values),
+    numerator: null,
     denominator: values.length,
     known: values.length,
   }
@@ -212,6 +258,30 @@ function missingStatus(
   return partial || values.some(({ value, known }) => value === null || known !== n)
     ? 'partial'
     : 'measured'
+}
+
+function observationState(
+  batches: readonly ObservationBatch[],
+  samples: number,
+  ranked: readonly { known: number }[],
+): ObservationState {
+  if (batches.length === 0) return 'missing'
+  if (samples === 0 || ranked.every(({ known }) => known === 0)) return 'no-applicable-samples'
+  return 'measured'
+}
+
+function exclusionsOfBatches(
+  batches: readonly ObservationBatch[],
+): readonly ObservationExclusion[] {
+  const counts = new Map<string, number>()
+  for (const batch of batches) {
+    for (const item of batch.exclusions ?? []) {
+      counts.set(item.reason, (counts.get(item.reason) ?? 0) + item.count)
+    }
+  }
+  return [...counts.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([reason, count]) => ({ reason, count }))
 }
 
 function uniqueSamples(batches: readonly ObservationBatch[]): readonly ObservationSample[] {
@@ -246,16 +316,19 @@ export function observationView(
       samples.length,
       batches.some(({ completeness }) => completeness === 'partial'),
     ),
+    state: observationState(batches, samples.length, ranked),
     cohort: first?.cohort ?? null,
     commit: first?.commit ?? (definition.scope === 'commit' ? requested.commit : null),
     sources: [...new Set(batches.map(({ source }) => source.ref))].slice(0, 8),
     from: fixed ? (first?.from ?? null) : requested.from,
     to: fixed ? (first?.to ?? requested.to) : requested.to,
     samples: samples.length,
+    exclusions: exclusionsOfBatches(batches),
     values: definition.readings.map(({ label, unit }, i) => ({
       label,
       unit,
       value: ranked[i]?.value ?? null,
+      numerator: ranked[i]?.numerator ?? null,
       denominator: ranked[i]?.denominator ?? 0,
     })),
   }

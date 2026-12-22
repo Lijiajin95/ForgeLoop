@@ -627,15 +627,18 @@ declare namespace ReliabilityContract {
     readonly scope: 'commit' | 'task' | 'deployment' | 'runtime' | 'scenario' | 'experiment'
     readonly population: readonly [string, string]
     readonly status: 'missing' | 'partial' | 'measured'
+    readonly state: 'missing' | 'no-applicable-samples' | 'measured'
     readonly sources: readonly string[]
     readonly cohort: string | null
     readonly commit: string | null
     readonly from: string | null
     readonly to: string
     readonly samples: number
+    readonly exclusions: readonly { readonly reason: string; readonly count: number }[]
     readonly values: readonly {
       readonly label: readonly [string, string]
       readonly value: number | null
+      readonly numerator: number | null
       readonly denominator: number
       readonly unit: 'count' | 'ratio' | 'ms' | 'seconds' | 'decimal'
     }[]

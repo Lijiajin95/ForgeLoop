@@ -355,7 +355,34 @@ CREATE TABLE IF NOT EXISTS requirement_task_artifacts (
     acceptance TEXT NOT NULL DEFAULT '',
     authorization_source TEXT NOT NULL DEFAULT '',
     recorded_at TEXT NOT NULL,
+    diff_files_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (req_id, plan_version, task_id)
+);
+CREATE TABLE IF NOT EXISTS requirement_task_candidate_links (
+    req_id TEXT NOT NULL,
+    plan_version INTEGER NOT NULL,
+    task_id TEXT NOT NULL,
+    task_diff_sha256 TEXT NOT NULL,
+    candidate_sha256 TEXT NOT NULL,
+    relation TEXT NOT NULL CHECK (relation IN ('direct', 'integration')),
+    requirement_version INTEGER NOT NULL,
+    baseline_commit TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (req_id, plan_version, task_id, task_diff_sha256, candidate_sha256)
+);
+CREATE TABLE IF NOT EXISTS requirement_candidate_lineage (
+    req_id TEXT NOT NULL,
+    plan_version INTEGER NOT NULL,
+    predecessor_candidate_sha256 TEXT NOT NULL,
+    successor_candidate_sha256 TEXT NOT NULL,
+    relation TEXT NOT NULL CHECK (relation IN ('repair', 'reverify')),
+    requirement_version INTEGER NOT NULL,
+    baseline_commit TEXT NOT NULL,
+    source TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (
+      req_id, plan_version, predecessor_candidate_sha256, successor_candidate_sha256, relation
+    )
 );
 CREATE TABLE IF NOT EXISTS requirement_budget (
     req_id TEXT PRIMARY KEY,
@@ -1086,6 +1113,12 @@ export class Database {
         "TEXT NOT NULL DEFAULT ''",
       )
       ensureColumn(handle, 'requirement_reviews', 'child_session_id', "TEXT NOT NULL DEFAULT ''")
+      ensureColumn(
+        handle,
+        'requirement_task_artifacts',
+        'diff_files_json',
+        "TEXT NOT NULL DEFAULT '[]'",
+      )
       ensureColumn(handle, 'library_rebuilds', 'pid', 'INTEGER NOT NULL DEFAULT 0')
       ensureColumn(handle, 'library_rebuilds', 'batch_log_json', "TEXT NOT NULL DEFAULT '[]'")
       ensureColumn(handle, 'dev_sessions', 'session_kind', "TEXT NOT NULL DEFAULT 'legacy'")

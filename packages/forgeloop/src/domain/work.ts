@@ -11,6 +11,7 @@ export interface TaskArtifact {
   readonly authorizationSource: string
   readonly recordedAt: string
   readonly baselineCommit: string
+  readonly diffFiles?: readonly string[] | undefined
 }
 
 export interface TaskRun {

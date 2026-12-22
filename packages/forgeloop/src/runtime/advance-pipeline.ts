@@ -238,6 +238,8 @@ export class AdvancePipeline {
     workspace: string
     baselineCommit: string
     snapshotCommit: string
+    predecessorCandidateSha256?: string
+    lineageSource?: string
   }): Promise<CandidateFile> {
     this.injectCandidateFault(input.reqId, input.plan.planVersion, input.workspace)
     const status = await git(input.workspace, ['status', '--porcelain=v1', '--untracked-files=all'])
@@ -263,9 +265,10 @@ export class AdvancePipeline {
       now: this.deps.now(),
     })
     const latest = this.deps.repo.latestCodeCandidate(input.reqId, input.plan.planVersion)
+    let resolved: CandidateFile = candidate
     if (latest !== null && latest.candidateSha256 === candidate.candidateSha256) {
       rmSync(outputPath, { force: true })
-      return {
+      resolved = {
         reqId: latest.requirementId,
         planVersion: latest.planVersion,
         candidateVersion: latest.candidateVersion,
@@ -277,9 +280,52 @@ export class AdvancePipeline {
         diffSha256: latest.diffSha256,
         createdAt: latest.createdAt,
       }
+    } else {
+      this.deps.repo.recordCodeCandidate({ requirementId: candidate.reqId, ...candidate })
     }
-    this.deps.repo.recordCodeCandidate({ requirementId: candidate.reqId, ...candidate })
-    return candidate
+    this.recordCandidateIdentity(input, resolved)
+    return resolved
+  }
+
+  private recordCandidateIdentity(
+    input: {
+      reqId: string
+      plan: TaskPlan
+      baselineCommit: string
+      predecessorCandidateSha256?: string
+      lineageSource?: string
+    },
+    candidate: CandidateFile,
+  ): void {
+    const createdAt = this.deps.now()
+    for (const task of input.plan.tasks) {
+      const artifact = this.deps.repo.taskArtifact(input.reqId, input.plan.planVersion, task.taskId)
+      if (artifact === null || artifact.candidateSha256 === '') continue
+      this.deps.repo.taskEvidence.recordTaskCandidateLink({
+        requirementId: input.reqId,
+        planVersion: input.plan.planVersion,
+        taskId: task.taskId,
+        taskDiffSha256: artifact.candidateSha256,
+        candidateSha256: candidate.candidateSha256,
+        relation: artifact.candidateSha256 === candidate.diffSha256 ? 'direct' : 'integration',
+        requirementVersion: input.plan.requirementVersion,
+        baselineCommit: input.baselineCommit,
+        createdAt,
+      })
+    }
+    const predecessor = input.predecessorCandidateSha256
+    if (predecessor === undefined || predecessor === '') return
+    this.deps.repo.taskEvidence.recordCandidateLineage({
+      requirementId: input.reqId,
+      planVersion: input.plan.planVersion,
+      predecessorCandidateSha256: predecessor,
+      successorCandidateSha256: candidate.candidateSha256,
+      relation: predecessor === candidate.candidateSha256 ? 'reverify' : 'repair',
+      requirementVersion: input.plan.requirementVersion,
+      baselineCommit: input.baselineCommit,
+      source: input.lineageSource ?? 'verification-repair',
+      createdAt,
+    })
   }
 
   private async verifyCandidate(input: LegacyVerifyInput): Promise<{
@@ -968,6 +1014,8 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         workspace,
         baselineCommit: workspaceInfo.baselineCommit,
         snapshotCommit: workspaceInfo.snapshotCommit,
+        predecessorCandidateSha256: input.candidate.candidateSha256,
+        lineageSource: 'verification-repair',
       }),
     }
   }
@@ -1239,6 +1287,8 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         workspace,
         baselineCommit: workspaceInfo.baselineCommit,
         snapshotCommit: workspaceInfo.snapshotCommit,
+        predecessorCandidateSha256: candidate.candidateSha256,
+        lineageSource: 'verification-repair',
       })
     }
   }
@@ -1550,6 +1600,8 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         reqId: input.reqId,
         plan: input.plan,
         ...input.workspaceInfo,
+        predecessorCandidateSha256: candidate.candidateSha256,
+        lineageSource: 'architecture-repair',
       })
     }
   }
