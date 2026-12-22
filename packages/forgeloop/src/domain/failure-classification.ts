@@ -21,6 +21,8 @@ const TRANSIENT_PATTERNS: readonly RegExp[] = [
   /rate limit/i,
   /overloaded/i,
   /\b(?:429|500|502|503|504)\b/,
+  /停止请求被取消/,
+  /回合未正常完成/,
 ]
 
 export function classifyFailure(reason: string): FailureClass {
