@@ -12,6 +12,7 @@ import type { ArchitectureMetricEvidence } from '../domain/reliability.js'
 import type { LibraryEntryRow } from '../records/library-store.js'
 import type { Repository } from '../records/repository.js'
 import { readProjectDoc } from './project-docs.js'
+import { resolveLibraryVersion } from './library-versions.js'
 import type { ForgeLoopConfig } from '../config.js'
 import { libraryWorkflowEvidence } from '../records/architecture-library-workflow.js'
 
@@ -25,28 +26,33 @@ function digest(text: string) {
 }
 
 function bodyOf(repo: Repository, context: Context, row: LibraryEntryRow) {
-  const version = repo.libraryStore.version(row.id, row.entryVersion)
-  const ref = row.id + '@' + row.entryVersion
-  if (version) {
-    const file = readProjectDoc(context.recordsRoot, version.path)
-    if (
-      !file.ok ||
-      file.truncated ||
-      digest(file.content) !== version.bodySha256 ||
-      version.bodySha256 !== row.bodySha256
-    )
-      throw new Error('版本正文缺失或摘要不符')
-    const entry = parseLibraryEntry(file.content, row.path)
-    if (entry.id !== row.id || entry.status !== row.status || version.status !== row.status)
-      throw new Error('版本身份或状态不符')
-    return { ref, sha: version.bodySha256, body: entry.body, confirmed: row.status === 'confirmed' }
+  if (repo.libraryStore.latestVersion(row.id) > 0) {
+    const resolution = resolveLibraryVersion({
+      recordsRoot: context.recordsRoot,
+      library: repo.libraryStore,
+      row,
+    })
+    if (!resolution.ok) throw new Error(resolution.issues[0]?.message ?? '版本正文摘要不符')
+    const value = resolution.value
+    const ref = row.id + '@' + value.currentVersion
+    const details = value.issues
+      .filter((item) => item.kind !== 'confirmation-metadata-missing')
+      .map((item) => item.message)
+    return {
+      ref,
+      sha: value.sha256,
+      body: value.entry.body,
+      confirmed: value.confirmed,
+      issues: details,
+    }
   }
+  const ref = row.id + '@' + row.entryVersion
   const file = readProjectDoc(context.projectPath, row.path)
   if (!file.ok || file.truncated) throw new Error('缺少版本和可核对的条目正文')
   const entry = parseLibraryEntry(file.content, row.path)
   if (entry.ref || entry.id !== row.id || digest(entry.body) !== row.sha256)
     throw new Error('索引与正文摘要不符')
-  return { ref, sha: row.sha256, body: entry.body, confirmed: false }
+  return { ref, sha: row.sha256, body: entry.body, confirmed: false, issues: [] }
 }
 
 function citedFiles(body: string, nodes: ReadonlySet<string>, workspace: string) {
@@ -111,6 +117,12 @@ function readDeclarations(
       readable++
       if (entry.confirmed) confirmed.set(entry.ref, entry.sha)
       const identity = entry.ref + ' · SHA256 ' + entry.sha
+      for (const issue of entry.issues) {
+        details.push({
+          label: [entry.ref + ' · 版本核对', entry.ref + ' · version check'],
+          value: issue,
+        })
+      }
       const citations = citedFiles(entry.body, nodes, context.projectPath)
       const declared = blocks(entry.body)
       if (citations.length) {

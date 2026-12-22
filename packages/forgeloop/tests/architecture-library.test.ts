@@ -52,7 +52,7 @@ function publish(id: string, status: 'draft' | 'confirmed', block?: unknown) {
     title: id,
     topics: ['governance'],
     summary: id,
-    source: 'code:test',
+    source: status === 'confirmed' ? 'owner-confirm:test' : 'code:test',
     updatedAt: '2026-12-09',
   }
   const body =

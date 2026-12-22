@@ -67,8 +67,8 @@ describe('需求库读取以系统存储为准', () => {
       now: '2026-12-05T00:00:00.000Z',
     })
     const firstEntry = first.entries.find((item) => item.entry.id === 'product.goals')
-    expect(firstEntry?.entry.bodySha256).toBe('')
-    expect(firstEntry?.sha256).toBeTruthy()
+    expect(firstEntry?.entry.bodySha256).toBeTruthy()
+    expect(firstEntry?.sha256).toBe(firstEntry?.entry.bodySha256)
 
     seed('product.goals', '目标正文BBBB。')
     const second = refreshLibraryIndex({
@@ -78,7 +78,8 @@ describe('需求库读取以系统存储为准', () => {
       now: '2026-12-05T00:00:01.000Z',
     })
     const secondEntry = second.entries.find((item) => item.entry.id === 'product.goals')
-    expect(secondEntry?.entry.bodySha256).toBe('')
+    expect(secondEntry?.entry.bodySha256).toBeTruthy()
+    expect(secondEntry?.entry.bodySha256).not.toBe(firstEntry?.entry.bodySha256)
     expect(secondEntry?.sha256).not.toBe(firstEntry?.sha256)
     expect(secondEntry?.sha256).toBeTruthy()
   })

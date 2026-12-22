@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   LibraryError,
@@ -9,7 +9,7 @@ import {
   parseLibraryEntry,
   type LibraryEntry,
 } from '../domain/library.js'
-import { RuleViolationError } from '../domain/errors.js'
+import { resolveLibraryVersion } from './library-versions.js'
 import type { Repository } from '../records/repository.js'
 import type { LibraryVersionRow } from '../records/library-store.js'
 
@@ -138,11 +138,6 @@ function relativeToRoot(recordsRoot: string, absolutePath: string): string {
   return target.startsWith(`${root}/`) ? target.slice(root.length + 1) : target
 }
 
-/** 把记录里的版本路径还原成可读取的绝对路径。 */
-function toAbsolute(recordsRoot: string, storedPath: string): string {
-  return isAbsolute(storedPath) ? storedPath : join(recordsRoot, storedPath)
-}
-
 /** 从系统目录装载全部条目；不读取项目内 Markdown。 */
 export function loadLibraryFromStore(
   recordsRoot: string,
@@ -151,19 +146,22 @@ export function loadLibraryFromStore(
   const entries: LoadedEntry[] = []
   for (const row of repo.libraryStore.list()) {
     if (row.missing) continue
-    const version = repo.libraryStore.version(row.id, row.entryVersion)
-    if (!version) {
-      throw new LibraryError(`条目 ${row.id} 缺少版本 ${row.entryVersion} 记录`)
+    if (repo.libraryStore.latestVersion(row.id) === 0) {
+      if (row.bodySha256 === '') continue
+      throw new LibraryError(`条目 ${row.id} 缺少版本记录`)
     }
-    const bodyPath = toAbsolute(recordsRoot, version.path)
-    if (!existsSync(bodyPath)) {
-      throw new LibraryError(`条目 ${row.id} 版本 ${version.version} 正文缺失：${version.path}`)
+    const resolution = resolveLibraryVersion({
+      recordsRoot,
+      library: repo.libraryStore,
+      row,
+    })
+    if (!resolution.ok) {
+      throw new LibraryError(resolution.issues[0]?.message ?? `条目 ${row.id} 版本正文不可用`)
     }
-    const content = readFileSync(bodyPath, 'utf8')
-    if (sha256Of(content) !== version.bodySha256) {
-      throw new RuleViolationError(`条目 ${row.id} 版本 ${version.version} 正文摘要不符`)
-    }
-    entries.push({ entry: parseLibraryEntry(content, row.path), content })
+    entries.push({
+      entry: resolution.value.entry,
+      content: resolution.value.content,
+    })
   }
   return { entries }
 }

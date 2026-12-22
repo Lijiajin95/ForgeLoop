@@ -36,6 +36,11 @@ export interface LibraryEntryRow {
   readonly declaredAt: string
   readonly syncedAt: string
   readonly missing: boolean
+  readonly confirmedVersion: number
+  readonly confirmedBy: string
+  readonly confirmedAt: string
+  readonly reviewedBy: string
+  readonly reviewedAt: string
 }
 
 export interface LibraryVersionRow {
@@ -72,6 +77,56 @@ export class LibraryStore {
   upsertOne(item: LibrarySyncEntry, now: string): void {
     this.db.transaction(() => {
       this.upsert(item, now)
+    })
+  }
+
+  syncProjectFiles(entries: readonly LibrarySyncEntry[], now: string): void {
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE library_entries SET missing = 1
+           WHERE missing = 0 AND body_sha256 = '' AND NOT EXISTS (
+             SELECT 1 FROM library_entry_versions WHERE id = library_entries.id
+           )`,
+        )
+        .run()
+      for (const item of entries) {
+        if ((item.entry.bodySha256 ?? '') !== '' || this.latestVersion(item.entry.id) > 0) continue
+        this.upsert(item, now)
+      }
+    })
+  }
+
+  reconcileVersioned(
+    entries: readonly {
+      readonly id: string
+      readonly version: number
+      readonly bodySha256: string
+      readonly bytes: number
+      readonly source: string
+      readonly provenanceKind: string
+    }[],
+    now: string,
+  ): void {
+    this.db.transaction(() => {
+      const update = this.db.prepare(
+        `UPDATE library_entries
+         SET entry_version = ?, body_sha256 = ?, sha256 = ?, bytes = ?, source = ?,
+             provenance_kind = ?, synced_at = ?
+         WHERE id = ?`,
+      )
+      for (const item of entries) {
+        update.run(
+          item.version,
+          item.bodySha256,
+          item.bodySha256,
+          item.bytes,
+          item.source,
+          item.provenanceKind,
+          now,
+          item.id,
+        )
+      }
     })
   }
 
@@ -166,6 +221,13 @@ export class LibraryStore {
     return row ? num(row, 'version') : 0
   }
 
+  versions(id: string): LibraryVersionRow[] {
+    return this.db
+      .prepare('SELECT * FROM library_entry_versions WHERE id = ? ORDER BY version')
+      .all(id)
+      .map((row: Row) => versionRow(row))
+  }
+
   insertVersion(row: LibraryVersionRow): void {
     if (row.changeReason.trim() === '') {
       throw new RuleViolationError(`需求库条目 ${row.id} 版本 ${row.version} 必须给出变更理由`)
@@ -217,6 +279,11 @@ function entryRow(row: Row): LibraryEntryRow {
     declaredAt: text(row, 'declared_at'),
     syncedAt: text(row, 'synced_at'),
     missing: num(row, 'missing') === 1,
+    confirmedVersion: num(row, 'confirmed_version'),
+    confirmedBy: text(row, 'confirmed_by'),
+    confirmedAt: text(row, 'confirmed_at'),
+    reviewedBy: text(row, 'reviewed_by'),
+    reviewedAt: text(row, 'reviewed_at'),
   }
 }
 
