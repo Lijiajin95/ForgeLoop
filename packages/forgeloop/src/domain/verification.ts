@@ -801,7 +801,11 @@ export function requirementFieldTokens(text: string): string[] {
 /** 需求点名了业务字段，但必过场景的 evidence 一个字段 token 都没有 → 返回阻断原因。 */
 export function missingFieldEvidence(
   plan: VerificationPlan,
-  scenarios: readonly { readonly scenario: string; readonly evidence: string }[],
+  scenarios: readonly {
+    readonly scenario: string
+    readonly evidence: string
+    readonly checks?: readonly { readonly output: string }[]
+  }[],
   tokens: readonly string[],
 ): string | null {
   if (tokens.length === 0) return null
@@ -810,7 +814,9 @@ export function missingFieldEvidence(
   )
   const evidence = scenarios
     .filter((scenario) => required.has(scenario.scenario))
-    .map((scenario) => scenario.evidence)
+    .map((scenario) =>
+      [scenario.evidence, ...(scenario.checks ?? []).map((check) => check.output)].join('\n'),
+    )
     .join('\n')
   if (tokens.some((token) => evidence.includes(token))) return null
   return `必过场景的证据未包含需求点名的业务字段取值（${tokens.join('、')}）；请补充字段级可核对证据`
