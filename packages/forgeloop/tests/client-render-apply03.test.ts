@@ -1644,3 +1644,44 @@ describe('architecture metrics by commit', () => {
     expect(after.some((item) => item.type === 'code' && item.props['title'] === first)).toBe(true)
   })
 })
+
+describe('per-file coverage', () => {
+  it('shows the pass count and every failing metric gap', () => {
+    const node = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          coverage: makeCoverage({
+            perFile: {
+              total: 2,
+              passed: 1,
+              failures: [
+                {
+                  path: 'src/bad.ts',
+                  gaps: [{ metric: 'branches', actual: 75, target: 85 }],
+                },
+              ],
+              omittedFailures: 0,
+            },
+          }),
+        }),
+      }),
+    })
+    expect(textOf(node)).toContain('reliability.coverage.perFilePass(passed=1,total=2)')
+    expect(textOf(node)).toContain('reliability.coverage.perFileFailures(count=1)')
+    expect(textOf(node)).toContain('src/bad.ts')
+    expect(textOf(node)).toContain('reliability.coverage.branches')
+    expect(textOf(node)).toContain('75%')
+    expect(textOf(node)).toContain('85%')
+  })
+
+  it('says per-file data was not collected for legacy snapshots', () => {
+    const node = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          coverage: makeCoverage({ perFile: undefined }),
+        }),
+      }),
+    })
+    expect(textOf(node)).toContain('reliability.coverage.perFileMissing')
+  })
+})

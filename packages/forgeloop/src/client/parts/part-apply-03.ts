@@ -1308,6 +1308,97 @@ function reliabilityBudgetChips(props: {
   )
 }
 
+function reliabilityPerFileCoverageTable(props: {
+  t: Translator
+  coverage: ReliabilityCoverageView
+}) {
+  const t = props.t
+  const perFile = props.coverage.perFile
+  if (perFile === undefined) {
+    return h('p', { className: 'flb-rel-note' }, t('reliability.coverage.perFileMissing'))
+  }
+  const failed = perFile.total - perFile.passed
+  return h(
+    'div',
+    { className: 'flb-rel-perfile' },
+    h(
+      Chip,
+      { tone: perFile.total > 0 && failed === 0 ? 'success' : 'error' },
+      t('reliability.coverage.perFilePass', {
+        passed: perFile.passed,
+        total: perFile.total,
+      }),
+    ),
+    failed === 0
+      ? null
+      : h(
+          'details',
+          { className: 'flb-rel-key' },
+          h('summary', null, t('reliability.coverage.perFileFailures', { count: failed })),
+          perFile.failures.length === 0
+            ? h('p', { className: 'flb-rel-note' }, t('reliability.coverage.perFileLegacy'))
+            : h(
+                'table',
+                { className: 'flb-rel-table' },
+                h(
+                  'thead',
+                  null,
+                  h(
+                    'tr',
+                    null,
+                    h('th', null, t('reliability.coverage.file')),
+                    h('th', null, t('reliability.coverage.metric')),
+                    h('th', null, t('reliability.coverage.actual')),
+                    h('th', null, t('reliability.coverage.target')),
+                    h('th', null, t('reliability.coverage.gap')),
+                  ),
+                ),
+                h(
+                  'tbody',
+                  null,
+                  perFile.failures.flatMap((failure: ReliabilityContract.CoverageFailure) =>
+                    failure.gaps.length === 0
+                      ? [
+                          h(
+                            'tr',
+                            { key: failure.path },
+                            h('td', null, failure.path),
+                            h('td', { colSpan: 4 }, t('reliability.coverage.perFileLegacyGap')),
+                          ),
+                        ]
+                      : failure.gaps.map((gap: ReliabilityContract.CoverageGap) =>
+                          h(
+                            'tr',
+                            { key: `${failure.path}-${gap.metric}` },
+                            h('td', null, failure.path),
+                            h('td', null, t(`reliability.coverage.${gap.metric}`)),
+                            h('td', null, gap.actual === null ? '—' : `${String(gap.actual)}%`),
+                            h('td', null, `${String(gap.target)}%`),
+                            h(
+                              'td',
+                              null,
+                              gap.actual === null
+                                ? '—'
+                                : `${String(Math.round((gap.target - gap.actual) * 10) / 10)}%`,
+                            ),
+                          ),
+                        ),
+                  ),
+                ),
+              ),
+          perFile.omittedFailures > 0
+            ? h(
+                'p',
+                { className: 'flb-rel-note' },
+                t('reliability.coverage.perFileOmitted', {
+                  count: perFile.omittedFailures,
+                }),
+              )
+            : null,
+        ),
+  )
+}
+
 function reliabilityCoverageSection(props: ReliabilitySectionProps) {
   const t = props.t
   const snapshot = props.report.snapshot
@@ -1347,6 +1438,7 @@ function reliabilityCoverageSection(props: ReliabilitySectionProps) {
           'div',
           null,
           reliabilityCoverageBars(t, coverage),
+          reliabilityPerFileCoverageTable({ t, coverage }),
           keyCoverage ? reliabilityKeyCoverageTable({ t, keyCoverage }) : null,
           budgets || snapshot.suppressions
             ? reliabilityBudgetChips({ t, budgets, suppressions: snapshot.suppressions })

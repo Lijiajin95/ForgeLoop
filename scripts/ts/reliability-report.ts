@@ -16,6 +16,12 @@ import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSy
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import config from '../../packages/forgeloop/vitest.config.ts'
+import {
+  assessCoverage,
+  coverageGatePasses,
+  coveragePolicyFrom,
+} from '../../packages/forgeloop/src/domain/coverage.ts'
+import type { PerFileCoverage } from '../../packages/forgeloop/src/domain/coverage.ts'
 import { assertArtifactDir, buildCiSnapshot } from './reliability-ci.ts'
 import { collectArchitectureCommits } from './architecture-commits.ts'
 import { recordOf } from './support/runtime.ts'
@@ -93,6 +99,7 @@ interface CoverageSummary {
     readonly branches: number
   }
   readonly files: CoverageFileRow[]
+  readonly perFile: PerFileCoverage
 }
 
 interface MutationSummary {
@@ -230,7 +237,7 @@ function coverageFilesOf(row: Record<string, unknown>): CoverageFileRow[] {
     })
   }
   files.sort((left, right) => left.path.localeCompare(right.path))
-  return files.slice(0, 200)
+  return files
 }
 
 function parseCoverage(since: number): CoverageSummary | null {
@@ -241,100 +248,29 @@ function parseCoverage(since: number): CoverageSummary | null {
     if (!row) return null
     const total = record(row['total'])
     const thresholdsRow = record(config.test?.coverage?.thresholds) ?? {}
+    const policy = coveragePolicyFrom(thresholdsRow)
+    const files = coverageFilesOf(row)
     return {
       lines: pct(total?.['lines']),
       statements: pct(total?.['statements']),
       functions: pct(total?.['functions']),
       branches: pct(total?.['branches']),
-      thresholds: {
-        lines: num(thresholdsRow['lines'], 90),
-        statements: num(thresholdsRow['statements'], 90),
-        functions: num(thresholdsRow['functions'], 95),
-        branches: num(thresholdsRow['branches'], 85),
-      },
-      files: coverageFilesOf(row),
+      thresholds: policy.thresholds,
+      files: files.slice(0, 200),
+      perFile: assessCoverage(files, policy),
     }
   } catch {
     return null
   }
 }
 
-interface CoverageThresholds {
-  readonly lines: number
-  readonly functions: number
-  readonly branches: number
-}
-
-function filePasses(file: CoverageFileRow, expected: CoverageThresholds): boolean {
-  if (file.lines === null || file.functions === null || file.branches === null) return false
-  return (
-    file.lines >= expected.lines &&
-    file.functions >= expected.functions &&
-    file.branches >= expected.branches
-  )
-}
-
-function fileMeetsExpected(file: CoverageFileRow, expected: Record<string, unknown>): boolean {
-  return (
-    file.lines !== null &&
-    file.branches !== null &&
-    file.functions !== null &&
-    file.lines >= num(expected['lines']) &&
-    file.branches >= num(expected['branches']) &&
-    file.functions >= num(expected['functions'])
-  )
-}
-
-function coverageOverridesOf(
-  configured: Record<string, unknown>,
-  coverage: CoverageSummary,
-  defaults: CoverageThresholds,
-): Map<string, CoverageThresholds> | null {
-  const overrides = new Map<string, CoverageThresholds>()
-  for (const [path, expectedValue] of Object.entries(configured)) {
-    if (path === 'lines' || path === 'statements' || path === 'functions' || path === 'branches') {
-      continue
-    }
-    // perFile 之类的开关是布尔值，不是按文件门槛，跳过。
-    if (typeof expectedValue !== 'object' || expectedValue === null) continue
-    const expected = record(expectedValue)
-    const file = coverage.files.find(
-      (item) => item.path.endsWith(`/${path}`) || item.path.endsWith(path),
-    )
-    if (!expected || !file) return null
-    if (!fileMeetsExpected(file, expected)) return null
-    const threshold = {
-      lines: num(expected['lines'], defaults.lines),
-      functions: num(expected['functions'], defaults.functions),
-      branches: num(expected['branches'], defaults.branches),
-    }
-    overrides.set(file.path, threshold)
-  }
-  return overrides
-}
-
 function coveragePasses(coverage: CoverageSummary | null): boolean {
   if (!coverage) return false
-  if (coverage.lines === null || coverage.functions === null || coverage.branches === null) {
-    return false
-  }
-  if (coverage.lines < coverage.thresholds.lines) return false
-  if (coverage.functions < coverage.thresholds.functions) return false
-  if (coverage.branches < coverage.thresholds.branches) return false
-  const configured = record(config.test?.coverage?.thresholds)
-  if (!configured) return true
-  const defaults = {
-    lines: num(configured['lines'], 90),
-    functions: num(configured['functions'], 95),
-    branches: num(configured['branches'], 85),
-  }
-  const overrides = coverageOverridesOf(configured, coverage, defaults)
-  if (overrides === null) return false
-  // 配置开启 perFile 时，每个源文件都要达到默认门槛，快照必须与真实门禁一致。
-  if (configured['perFile'] === true) {
-    return coverage.files.every((file) => filePasses(file, overrides.get(file.path) ?? defaults))
-  }
-  return true
+  return coverageGatePasses({
+    totals: coverage,
+    thresholds: coverage.thresholds,
+    perFile: coverage.perFile,
+  })
 }
 
 function countMutants(files: Record<string, unknown>): {

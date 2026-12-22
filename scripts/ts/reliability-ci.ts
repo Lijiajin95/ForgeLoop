@@ -10,6 +10,12 @@
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import {
+  assessCoverage,
+  coverageGatePasses,
+  coveragePolicyFrom,
+} from '../../packages/forgeloop/src/domain/coverage.ts'
+import type { ReliabilityCoverage } from '../../packages/forgeloop/src/domain/reliability.ts'
 import config from '../../packages/forgeloop/vitest.config.ts'
 import { isRecord, requireValue } from './support/runtime.ts'
 
@@ -71,7 +77,12 @@ function text(value: unknown, fallback = ''): string {
 function pct(value: unknown): number | null {
   const row = record(value)
   const valueNum = row ? row['pct'] : undefined
-  return typeof valueNum === 'number' && Number.isFinite(valueNum) ? valueNum : null
+  return typeof valueNum === 'number' &&
+    Number.isFinite(valueNum) &&
+    valueNum >= 0 &&
+    valueNum <= 100
+    ? valueNum
+    : null
 }
 
 /** 在 artifact 目录里按文件名找（最多三层，容忍 nightly-* / 直接平铺两种结构）。 */
@@ -118,70 +129,65 @@ function relativeArtifact(root: string, path: string): string {
     .join('/')
 }
 
-/** 覆盖率门槛与本地同源：从 vitest 配置读取，页面不复制第二份门槛。 */
-function coverageThresholds(): {
-  lines: number
-  statements: number
-  functions: number
-  branches: number
-} {
-  const configured = record(config.test?.coverage?.thresholds) ?? {}
-  return {
-    lines: num(configured['lines'], 90),
-    statements: num(configured['statements'], 90),
-    functions: num(configured['functions'], 95),
-    branches: num(configured['branches'], 85),
-  }
+const DISPLAYED_COVERAGE_FILES = 200
+
+function coveragePath(path: string): string | null {
+  const normalized = path.replaceAll('\\', '/')
+  const marker = '/packages/forgeloop/'
+  const index = normalized.indexOf(marker)
+  const relative =
+    index >= 0
+      ? normalized.slice(index + 1)
+      : normalized.startsWith('packages/forgeloop/')
+        ? normalized
+        : normalized.startsWith('src/')
+          ? `packages/forgeloop/${normalized}`
+          : null
+  if (relative === null || !relative.startsWith('packages/forgeloop/src/')) return null
+  return relative
 }
 
 /** istanbul 汇总 → 快照覆盖率结构；把 CI 绝对路径归一成 packages/forgeloop/...。 */
-export function coverageSummaryOf(raw: Record<string, unknown>): Record<string, unknown> | null {
+export function coverageSummaryOf(raw: Record<string, unknown>): ReliabilityCoverage | null {
   const total = record(raw['total'])
   if (!total) return null
-  const files: Record<string, unknown>[] = []
-  for (const [absolute, value] of Object.entries(raw)) {
-    if (absolute === 'total') continue
-    const marker = absolute.replace(/\\/g, '/').indexOf('/packages/forgeloop/')
-    if (marker < 0) continue
-    const relativePath = `packages/forgeloop/${absolute
-      .replace(/\\/g, '/')
-      .slice(marker + '/packages/forgeloop/'.length)}`
-    if (!relativePath.startsWith('packages/forgeloop/src/')) continue
+  const records = new Map<string, Record<string, unknown>>()
+  for (const [path, value] of Object.entries(raw)) {
+    if (path === 'total') continue
+    const normalized = coveragePath(path)
+    if (normalized === null) continue
     const metrics = record(value)
-    if (!metrics) continue
-    files.push({
-      path: relativePath,
-      lines: pct(metrics['lines']),
-      statements: pct(metrics['statements']),
-      functions: pct(metrics['functions']),
-      branches: pct(metrics['branches']),
-    })
+    if (metrics === null || records.has(normalized)) return null
+    records.set(normalized, metrics)
   }
-  files.sort((left, right) => String(left['path']).localeCompare(String(right['path'])))
+  const policy = coveragePolicyFrom(record(config.test?.coverage?.thresholds) ?? {})
+  const files = [...records]
+    .map(([path, stats]) => ({
+      path,
+      lines: pct(stats['lines']),
+      statements: pct(stats['statements']),
+      functions: pct(stats['functions']),
+      branches: pct(stats['branches']),
+    }))
+    .sort((left, right) => left.path.localeCompare(right.path))
   return {
     lines: pct(total['lines']),
     statements: pct(total['statements']),
     functions: pct(total['functions']),
     branches: pct(total['branches']),
-    thresholds: coverageThresholds(),
-    files: files.slice(0, 200),
+    thresholds: policy.thresholds,
+    files: files.slice(0, DISPLAYED_COVERAGE_FILES),
+    perFile: assessCoverage(files, policy),
   }
 }
 
-function coveragePasses(coverage: Record<string, unknown> | null): boolean {
+function coveragePasses(coverage: ReliabilityCoverage | null): boolean {
   if (!coverage) return false
-  const thresholds = record(coverage['thresholds']) ?? {}
-  const lines = coverage['lines']
-  const functions = coverage['functions']
-  const branches = coverage['branches']
-  if (typeof lines !== 'number' || typeof functions !== 'number' || typeof branches !== 'number') {
-    return false
-  }
-  return (
-    lines >= num(thresholds['lines'], 90) &&
-    functions >= num(thresholds['functions'], 95) &&
-    branches >= num(thresholds['branches'], 85)
-  )
+  return coverageGatePasses({
+    totals: coverage,
+    thresholds: coverage.thresholds,
+    perFile: coverage.perFile,
+  })
 }
 
 export function mutationSummaryOf(raw: Record<string, unknown>): Record<string, unknown> | null {
@@ -341,7 +347,7 @@ function testsGateOf(
 }
 
 function coverageGateOf(
-  coverage: Record<string, unknown> | null,
+  coverage: ReliabilityCoverage | null,
   generatedAt: string,
 ): Record<string, unknown> {
   if (coverage === null) {

@@ -9,6 +9,17 @@ import {
 } from './counting.js'
 import { MalformedError } from './errors.js'
 import { asRecord } from './json.js'
+import { isCoverageMetric } from './coverage.js'
+import type { CoverageFile, CoverageGap, CoveragePercentages, PerFileCoverage } from './coverage.js'
+
+export type {
+  CoverageFailure,
+  CoverageFile,
+  CoverageGap,
+  CoverageMetric,
+  CoveragePercentages,
+  PerFileCoverage,
+} from './coverage.js'
 
 export const RELIABILITY_WINDOWS = ['7d', '30d', '90d', 'all'] as const
 export type ReliabilityWindow = (typeof RELIABILITY_WINDOWS)[number]
@@ -448,17 +459,6 @@ export interface ReliabilityTests {
   readonly durationMs: number | null
 }
 
-export interface CoveragePercentages {
-  readonly lines: number | null
-  readonly statements: number | null
-  readonly functions: number | null
-  readonly branches: number | null
-}
-
-export interface CoverageFile extends CoveragePercentages {
-  readonly path: string
-}
-
 export interface ReliabilityCoverage extends CoveragePercentages {
   readonly thresholds: {
     readonly lines: number
@@ -467,6 +467,7 @@ export interface ReliabilityCoverage extends CoveragePercentages {
     readonly branches: number
   }
   readonly files: readonly CoverageFile[]
+  readonly perFile?: PerFileCoverage
 }
 
 export const KEY_COVERAGE_THRESHOLDS = {
@@ -638,6 +639,80 @@ function parseTests(value: unknown): ReliabilityTests | null {
   }
 }
 
+function countValue(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new MalformedError(`可靠性快照字段 ${field} 必须是非负整数`)
+  }
+  return value
+}
+
+function parseCoverageGap(value: unknown, field: string): CoverageGap {
+  const row = requireRecord(value, field)
+  const metric = row['metric']
+  if (!isCoverageMetric(metric)) {
+    throw new MalformedError(`可靠性快照字段 ${field}.metric 取值非法`)
+  }
+  const target = numberValue(row['target'], `${field}.target`)
+  if (target === null) throw new MalformedError(`可靠性快照字段 ${field}.target 不能为空`)
+  return {
+    metric,
+    actual: percentValue(row['actual'], `${field}.actual`),
+    target,
+  }
+}
+
+function parsePerFileCoverage(value: unknown): PerFileCoverage | undefined {
+  if (value === undefined || value === null) return undefined
+  const row = requireRecord(value, 'coverage.perFile')
+  const total = countValue(row['total'], 'coverage.perFile.total')
+  const passed = countValue(row['passed'], 'coverage.perFile.passed')
+  if (passed > total) {
+    throw new MalformedError('可靠性快照字段 coverage.perFile.passed 不能大于 total')
+  }
+  if (Array.isArray(row['failedFiles']) && row['failures'] === undefined) {
+    const failedFiles = row['failedFiles']
+    if (failedFiles.length > total - passed) {
+      throw new MalformedError('可靠性快照字段 coverage.perFile.failedFiles 数量不一致')
+    }
+    return {
+      total,
+      passed,
+      failures: failedFiles.map((path: unknown, index: number) => ({
+        path: nonEmpty(path, `coverage.perFile.failedFiles[${index}]`),
+        gaps: [],
+      })),
+      omittedFailures: total - passed - failedFiles.length,
+    }
+  }
+  const failures = Array.isArray(row['failures']) ? row['failures'] : []
+  if (failures.length > SNAPSHOT_MAX_FILES) {
+    throw new MalformedError(`可靠性快照 coverage.perFile.failures 超过 ${SNAPSHOT_MAX_FILES} 项`)
+  }
+  const omitted = countValue(row['omittedFailures'], 'coverage.perFile.omittedFailures')
+  if (passed + failures.length + omitted !== total) {
+    throw new MalformedError('可靠性快照 coverage.perFile 未达标数量与总数不一致')
+  }
+  const seen = new Set<string>()
+  const parsed = failures.map((item, index) => {
+    const failure = requireRecord(item, `coverage.perFile.failures[${index}]`)
+    const path = nonEmpty(failure['path'], `coverage.perFile.failures[${index}].path`)
+    if (seen.has(path)) {
+      throw new MalformedError(`可靠性快照 coverage.perFile.failures 文件重复：${path}`)
+    }
+    seen.add(path)
+    if (!Array.isArray(failure['gaps']) || failure['gaps'].length === 0) {
+      throw new MalformedError(`可靠性快照 coverage.perFile.failures[${index}].gaps 不能为空`)
+    }
+    return {
+      path,
+      gaps: failure['gaps'].map((gap, gapIndex) =>
+        parseCoverageGap(gap, `coverage.perFile.failures[${index}].gaps[${gapIndex}]`),
+      ),
+    }
+  })
+  return { total, passed, failures: parsed, omittedFailures: omitted }
+}
+
 function parseCoverage(value: unknown): ReliabilityCoverage | null {
   if (value === null || value === undefined) return null
   const record = requireRecord(value, 'coverage')
@@ -646,6 +721,7 @@ function parseCoverage(value: unknown): ReliabilityCoverage | null {
   if (files.length > SNAPSHOT_MAX_FILES) {
     throw new MalformedError(`可靠性快照 coverage.files 超过 ${SNAPSHOT_MAX_FILES} 项`)
   }
+  const perFile = parsePerFileCoverage(record['perFile'])
   return {
     lines: percentValue(record['lines'], 'coverage.lines'),
     statements: percentValue(record['statements'], 'coverage.statements'),
@@ -667,6 +743,7 @@ function parseCoverage(value: unknown): ReliabilityCoverage | null {
         branches: percentValue(file['branches'], `coverage.files[${index}].branches`),
       }
     }),
+    ...(perFile === undefined ? {} : { perFile }),
   }
 }
 

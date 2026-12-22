@@ -135,6 +135,24 @@ declare namespace ReliabilityContract {
     readonly path: string
   }
 
+  interface CoverageGap {
+    readonly metric: 'lines' | 'statements' | 'functions' | 'branches'
+    readonly actual: number | null
+    readonly target: number
+  }
+
+  interface CoverageFailure {
+    readonly path: string
+    readonly gaps: readonly CoverageGap[]
+  }
+
+  interface PerFileCoverage {
+    readonly total: number
+    readonly passed: number
+    readonly failures: readonly CoverageFailure[]
+    readonly omittedFailures: number
+  }
+
   interface ReliabilityCoverage extends CoveragePercentages {
     readonly thresholds: {
       readonly lines: number
@@ -143,6 +161,7 @@ declare namespace ReliabilityContract {
       readonly branches: number
     }
     readonly files: readonly CoverageFile[]
+    readonly perFile?: PerFileCoverage
   }
 
   interface KeyCoverageFile extends CoveragePercentages {

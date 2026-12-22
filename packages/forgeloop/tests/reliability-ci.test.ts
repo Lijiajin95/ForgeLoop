@@ -56,7 +56,7 @@ const COVERAGE = {
     lines: { total: 10, covered: 9, skipped: 0, pct: 90 },
     statements: { total: 10, covered: 9, skipped: 0, pct: 90 },
     functions: { total: 2, covered: 2, skipped: 0, pct: 100 },
-    branches: { total: 4, covered: 3, skipped: 0, pct: 75 },
+    branches: { total: 4, covered: 4, skipped: 0, pct: 100 },
   },
   '/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/tests/x.ts': {
     lines: { total: 1, covered: 1, skipped: 0, pct: 100 },
@@ -220,5 +220,76 @@ describe('CI artifact ingestion', () => {
     const summary = coverageSummaryOf(COVERAGE)
     expect(summary).not.toBeNull()
     expect(arrayFieldOf(summary, 'files')).toHaveLength(1)
+  })
+
+  it('fails the coverage gate on a per-file threshold gap and shows actual/target', () => {
+    const dir = seedNightly()
+    writeArtifact('ci/43132824985/nightly-coverage/coverage-summary.json', {
+      ...COVERAGE,
+      '/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/src/domain/work.ts': {
+        ...COVERAGE['/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/src/domain/work.ts'],
+        branches: { total: 4, covered: 3, skipped: 0, pct: 75 },
+      },
+    })
+    const built = buildCiSnapshot({ dir })
+    expect(gatesOf(built.snapshot).find((item) => item.id === 'coverage')?.status).toBe('fail')
+    const coverage = recordFieldOf(built.snapshot, 'coverage')
+    expect(recordFieldOf(coverage, 'perFile')).toMatchObject({ total: 1, passed: 0 })
+    expect(arrayFieldOf(recordFieldOf(coverage, 'perFile'), 'failures')).toMatchObject([
+      {
+        path: 'packages/forgeloop/src/domain/work.ts',
+        gaps: [{ metric: 'branches', actual: 75, target: 85 }],
+      },
+    ])
+  })
+
+  it('checks every file before capping the display list at 200', () => {
+    const files: Record<string, unknown> = {}
+    for (let index = 0; index < 200; index += 1) {
+      files[`/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/src/domain/f${index}.ts`] = {
+        lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
+        statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
+        functions: { total: 2, covered: 2, skipped: 0, pct: 100 },
+        branches: { total: 4, covered: 4, skipped: 0, pct: 100 },
+      }
+    }
+    const failing = '/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/src/domain/z-late.ts'
+    files[failing] = {
+      lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
+      statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
+      functions: { total: 2, covered: 2, skipped: 0, pct: 100 },
+      branches: { total: 4, covered: 3, skipped: 0, pct: 75 },
+    }
+    const summary = coverageSummaryOf({ total: COVERAGE.total, ...files })
+    expect(summary).not.toBeNull()
+    if (summary === null) return
+    expect(summary.files).toHaveLength(200)
+    expect(summary.files.some((file) => file.path.endsWith('z-late.ts'))).toBe(false)
+    expect(summary.perFile).toMatchObject({
+      total: 201,
+      passed: 200,
+      omittedFailures: 0,
+    })
+    expect(summary.perFile?.failures.map((failure) => failure.path)).toEqual([
+      'packages/forgeloop/src/domain/z-late.ts',
+    ])
+    const dir = seedNightly()
+    writeArtifact('ci/43132824985/nightly-coverage/coverage-summary.json', {
+      total: COVERAGE.total,
+      ...files,
+    })
+    const built = buildCiSnapshot({ dir })
+    expect(gatesOf(built.snapshot).find((item) => item.id === 'coverage')?.status).toBe('fail')
+  })
+
+  it('rejects duplicate normalized coverage paths instead of keeping both', () => {
+    const raw = {
+      total: COVERAGE.total,
+      '/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/src/domain/work.ts':
+        COVERAGE['/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/src/domain/work.ts'],
+      'packages/forgeloop/src/domain/work.ts':
+        COVERAGE['/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/src/domain/work.ts'],
+    }
+    expect(coverageSummaryOf(raw)).toBeNull()
   })
 })
