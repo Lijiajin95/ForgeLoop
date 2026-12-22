@@ -9,6 +9,21 @@ import {
 } from './counting.js'
 import { MalformedError } from './errors.js'
 import { asRecord } from './json.js'
+import { parseStabilitySummary } from './stability.js'
+import type { ReliabilityStability } from './stability.js'
+
+export type { ReliabilityStability } from './stability.js'
+import { isCoverageMetric } from './coverage.js'
+import type { CoverageFile, CoverageGap, CoveragePercentages, PerFileCoverage } from './coverage.js'
+
+export type {
+  CoverageFailure,
+  CoverageFile,
+  CoverageGap,
+  CoverageMetric,
+  CoveragePercentages,
+  PerFileCoverage,
+} from './coverage.js'
 
 export const RELIABILITY_WINDOWS = ['7d', '30d', '90d', 'all'] as const
 export type ReliabilityWindow = (typeof RELIABILITY_WINDOWS)[number]
@@ -448,17 +463,6 @@ export interface ReliabilityTests {
   readonly durationMs: number | null
 }
 
-export interface CoveragePercentages {
-  readonly lines: number | null
-  readonly statements: number | null
-  readonly functions: number | null
-  readonly branches: number | null
-}
-
-export interface CoverageFile extends CoveragePercentages {
-  readonly path: string
-}
-
 export interface ReliabilityCoverage extends CoveragePercentages {
   readonly thresholds: {
     readonly lines: number
@@ -468,12 +472,6 @@ export interface ReliabilityCoverage extends CoveragePercentages {
   }
   readonly files: readonly CoverageFile[]
   readonly perFile?: PerFileCoverage
-}
-
-interface PerFileCoverage {
-  readonly total: number
-  readonly passed: number
-  readonly failedFiles: readonly string[]
 }
 
 export const KEY_COVERAGE_THRESHOLDS = {
@@ -567,6 +565,30 @@ export interface ReliabilitySnapshot {
   readonly suppressions: number
   readonly architecture?: SnapshotArchitecture | null
   readonly artifacts: Readonly<Record<string, string>>
+  readonly provenance: ReliabilitySnapshotProvenance | null
+  readonly environment: ReliabilitySnapshotEnvironment | null
+  readonly stability: ReliabilityStability | null
+}
+
+export interface ReliabilitySnapshotProvenance {
+  readonly source: string
+  readonly runId: string
+  readonly workflow: string
+  readonly head: string
+  readonly conclusion: string
+  readonly event: string
+  readonly runUrl: string
+}
+
+export interface ReliabilitySnapshotEnvironment {
+  readonly nodeVersion: string
+  readonly platform: string
+  readonly pnpmVersion: string
+  readonly lockfileSha256: string
+  readonly dshVersion: string
+  readonly baseImageDigest: string
+  readonly baseImage: string
+  readonly basePinBuiltAt: string
 }
 
 function nonEmpty(value: unknown, field: string): string {
@@ -645,30 +667,78 @@ function parseTests(value: unknown): ReliabilityTests | null {
   }
 }
 
+function countValue(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new MalformedError(`可靠性快照字段 ${field} 必须是非负整数`)
+  }
+  return value
+}
+
+function parseCoverageGap(value: unknown, field: string): CoverageGap {
+  const row = requireRecord(value, field)
+  const metric = row['metric']
+  if (!isCoverageMetric(metric)) {
+    throw new MalformedError(`可靠性快照字段 ${field}.metric 取值非法`)
+  }
+  const target = numberValue(row['target'], `${field}.target`)
+  if (target === null) throw new MalformedError(`可靠性快照字段 ${field}.target 不能为空`)
+  return {
+    metric,
+    actual: percentValue(row['actual'], `${field}.actual`),
+    target,
+  }
+}
+
 function parsePerFileCoverage(value: unknown): PerFileCoverage | undefined {
   if (value === undefined || value === null) return undefined
   const row = requireRecord(value, 'coverage.perFile')
-  const total = row['total']
-  const passed = row['passed']
-  const failures = row['failedFiles']
-  if (
-    typeof total !== 'number' ||
-    !Number.isSafeInteger(total) ||
-    total < 1 ||
-    typeof passed !== 'number' ||
-    !Number.isSafeInteger(passed) ||
-    passed < 0 ||
-    passed > total ||
-    !Array.isArray(failures) ||
-    failures.length !== Math.min(total - passed, SNAPSHOT_MAX_FILES)
-  ) {
-    throw new MalformedError('可靠性快照 coverage.perFile 逐文件数量不一致')
+  const total = countValue(row['total'], 'coverage.perFile.total')
+  const passed = countValue(row['passed'], 'coverage.perFile.passed')
+  if (passed > total) {
+    throw new MalformedError('可靠性快照字段 coverage.perFile.passed 不能大于 total')
   }
-  return {
-    total,
-    passed,
-    failedFiles: failures.map((path: unknown) => nonEmpty(path, 'coverage.perFile.failedFiles')),
+  if (Array.isArray(row['failedFiles']) && row['failures'] === undefined) {
+    const failedFiles = row['failedFiles']
+    if (failedFiles.length > total - passed) {
+      throw new MalformedError('可靠性快照字段 coverage.perFile.failedFiles 数量不一致')
+    }
+    return {
+      total,
+      passed,
+      failures: failedFiles.map((path: unknown, index: number) => ({
+        path: nonEmpty(path, `coverage.perFile.failedFiles[${index}]`),
+        gaps: [],
+      })),
+      omittedFailures: total - passed - failedFiles.length,
+    }
   }
+  const failures = Array.isArray(row['failures']) ? row['failures'] : []
+  if (failures.length > SNAPSHOT_MAX_FILES) {
+    throw new MalformedError(`可靠性快照 coverage.perFile.failures 超过 ${SNAPSHOT_MAX_FILES} 项`)
+  }
+  const omitted = countValue(row['omittedFailures'], 'coverage.perFile.omittedFailures')
+  if (passed + failures.length + omitted !== total) {
+    throw new MalformedError('可靠性快照 coverage.perFile 未达标数量与总数不一致')
+  }
+  const seen = new Set<string>()
+  const parsed = failures.map((item, index) => {
+    const failure = requireRecord(item, `coverage.perFile.failures[${index}]`)
+    const path = nonEmpty(failure['path'], `coverage.perFile.failures[${index}].path`)
+    if (seen.has(path)) {
+      throw new MalformedError(`可靠性快照 coverage.perFile.failures 文件重复：${path}`)
+    }
+    seen.add(path)
+    if (!Array.isArray(failure['gaps']) || failure['gaps'].length === 0) {
+      throw new MalformedError(`可靠性快照 coverage.perFile.failures[${index}].gaps 不能为空`)
+    }
+    return {
+      path,
+      gaps: failure['gaps'].map((gap, gapIndex) =>
+        parseCoverageGap(gap, `coverage.perFile.failures[${index}].gaps[${gapIndex}]`),
+      ),
+    }
+  })
+  return { total, passed, failures: parsed, omittedFailures: omitted }
 }
 
 function parseCoverage(value: unknown): ReliabilityCoverage | null {
@@ -702,6 +772,7 @@ function parseCoverage(value: unknown): ReliabilityCoverage | null {
         branches: percentValue(file['branches'], `coverage.files[${index}].branches`),
       }
     }),
+    ...(perFile === undefined ? {} : { perFile }),
   }
 }
 
@@ -859,6 +930,36 @@ function parseSnapshotArchitecture(value: unknown): SnapshotArchitecture | null 
   return { modules, layers, localEdges, crossLayerEdges, crossLayerRatio }
 }
 
+function parseProvenance(record: Record<string, unknown>): ReliabilitySnapshotProvenance | null {
+  const ci = asRecord(record['ci'])
+  const source = stringValue(record['source'])
+  if (ci === undefined && source === '') return null
+  return {
+    source,
+    runId: stringValue(ci?.['runId']),
+    workflow: stringValue(ci?.['workflow']),
+    head: stringValue(ci?.['head']),
+    conclusion: stringValue(ci?.['conclusion']),
+    event: stringValue(ci?.['event']),
+    runUrl: stringValue(ci?.['runUrl']),
+  }
+}
+
+function parseSnapshotEnvironment(value: unknown): ReliabilitySnapshotEnvironment | null {
+  if (value === undefined || value === null) return null
+  const record = requireRecord(value, 'environment')
+  return {
+    nodeVersion: stringValue(record['nodeVersion']),
+    platform: stringValue(record['platform']),
+    pnpmVersion: stringValue(record['pnpmVersion']),
+    lockfileSha256: stringValue(record['lockfileSha256']),
+    dshVersion: stringValue(record['dshVersion']),
+    baseImageDigest: stringValue(record['baseImageDigest']),
+    baseImage: stringValue(record['baseImage']),
+    basePinBuiltAt: stringValue(record['basePinBuiltAt']),
+  }
+}
+
 export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
   const record = requireRecord(value, 'root')
   if (record['schemaVersion'] !== 1) {
@@ -898,6 +999,9 @@ export function parseReliabilitySnapshot(value: unknown): ReliabilitySnapshot {
     architecture: parseSnapshotArchitecture(record['architecture']),
     suppressions: numberValue(record['suppressions'], 'suppressions') ?? 0,
     artifacts: Object.fromEntries(artifactEntries.map(([key, item]) => [key, stringValue(item)])),
+    provenance: parseProvenance(record),
+    environment: parseSnapshotEnvironment(record['environment']),
+    stability: parseStabilitySummary(record['stability']),
   }
 }
 

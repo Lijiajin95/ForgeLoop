@@ -7,6 +7,12 @@ import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
 import { computeDevMetrics, previousWindow, type DevMetricsView } from '../domain/dev-metrics.js'
+import {
+  computeFaultInjectionMetrics,
+  parseFaultInjectionArchive,
+  type FaultInjectionRecord,
+} from '../domain/fault-injection.js'
+import { summarizeDeliveryArchive, type DeliveryArchive } from '../domain/delivery-archive.js'
 import { buildDeliveryMetrics, type DeliveryMetrics } from '../domain/delivery-metrics.js'
 import { asRecord } from '../domain/json.js'
 import {
@@ -45,6 +51,9 @@ import {
   type ReliabilitySample,
   type ReliabilitySamplePayload,
   type ReliabilitySnapshot,
+  type ReliabilitySnapshotEnvironment,
+  type ReliabilitySnapshotProvenance,
+  type ReliabilityStability,
   type ReliabilityTests,
   type ReliabilityWindow,
   type ReliabilityWindowRange,
@@ -53,6 +62,12 @@ import {
   type TaskRunFact,
   type VerificationFact,
 } from '../domain/reliability.js'
+import {
+  computeVerificationEfficiency,
+  computeVerificationEvidence,
+  computeVerificationMetrics,
+  type TestMetricsView,
+} from '../domain/test-metrics.js'
 import type { Repository } from '../records/repository.js'
 import { git, headCommit } from './workspace.js'
 
@@ -81,6 +96,9 @@ export interface ReliabilitySnapshotView {
   readonly mutation: ReliabilityMutation | null
   readonly budgets: ReliabilityBudgets | null
   readonly suppressions: number
+  readonly provenance: ReliabilitySnapshotProvenance | null
+  readonly environment: ReliabilitySnapshotEnvironment | null
+  readonly stability: ReliabilityStability | null
   readonly error: string
   readonly warnings: readonly string[]
 }
@@ -193,6 +211,7 @@ export interface ReliabilityReportView {
   readonly failureStages: readonly FailureStageCount[]
   readonly dispatch: readonly DispatchCount[]
   readonly scenarioCoverage: readonly DispatchCount[]
+  readonly testMetrics: TestMetricsView
   readonly warnings: readonly string[]
 }
 
@@ -383,6 +402,31 @@ export class ReliabilityDashboard {
       deliveries: deliveryStore.deliveries(this.project),
       interventions: deliveryStore.interventions(),
     })
+    const verificationReports = this.repository.reliabilityVerificationReports(this.project)
+    const testMetrics: TestMetricsView = {
+      window: {
+        key: window,
+        from: range.from?.toISOString() ?? null,
+        to: range.to.toISOString(),
+      },
+      verification: computeVerificationMetrics({
+        facts: this.repository.devMetricFacts(this.project),
+        from: range.from,
+        to: range.to,
+      }),
+      evidence: computeVerificationEvidence({
+        reports: verificationReports,
+        from: range.from,
+        to: range.to,
+      }),
+      efficiency: computeVerificationEfficiency({
+        reports: verificationReports,
+        from: range.from,
+        to: range.to,
+      }),
+      faultInjection: computeFaultInjectionMetrics(this.faultInjectionRecords()),
+      deliveryArchive: this.deliveryArchiveOf(),
+    }
     const runtime: ReliabilityRuntimeView = {
       ...core,
       trend: weeklyReliability({
@@ -428,6 +472,7 @@ export class ReliabilityDashboard {
       failureStages,
       dispatch,
       scenarioCoverage,
+      testMetrics,
       warnings,
     }
   }
@@ -622,6 +667,47 @@ export class ReliabilityDashboard {
     return true
   }
 
+  private deliveryArchiveOf(): DeliveryArchive | null {
+    try {
+      const text = readFileSync(
+        join(
+          this.projectPath,
+          'reports',
+          'test-metrics-investigation-2026-12-22',
+          'real-delivery-ledger.json',
+        ),
+        'utf8',
+      )
+      return summarizeDeliveryArchive(JSON.parse(text))
+    } catch {
+      return null
+    }
+  }
+
+  private faultInjectionRecords(): FaultInjectionRecord[] {
+    return [
+      ...this.repository.faultInjectionRecords(this.project),
+      ...this.faultInjectionArchiveRecords(),
+    ]
+  }
+
+  private faultInjectionArchiveRecords(): readonly FaultInjectionRecord[] {
+    try {
+      const text = readFileSync(
+        join(
+          this.projectPath,
+          'reports',
+          'test-metrics-investigation-2026-12-22',
+          'fault-injection-ledger.json',
+        ),
+        'utf8',
+      )
+      return parseFaultInjectionArchive(JSON.parse(text)) ?? []
+    } catch {
+      return []
+    }
+  }
+
   private measurementOf(snapshot: ReliabilitySnapshotView, now: Date): ReliabilityMeasurement {
     const generated = Date.parse(snapshot.generatedAt)
     const hasSnapshot =
@@ -640,13 +726,13 @@ export class ReliabilityDashboard {
 
   private facts(): ReliabilityFacts {
     return {
-      verifications: this.repository.reliabilityVerifications(),
-      reviews: this.repository.reliabilityBusinessReviews(),
-      deployments: this.repository.reliabilityDeployments(),
-      rounds: this.repository.reliabilityFailureRounds(),
+      verifications: this.repository.reliabilityVerifications(this.project),
+      reviews: this.repository.reliabilityBusinessReviews(this.project),
+      deployments: this.repository.reliabilityDeployments(this.project),
+      rounds: this.repository.reliabilityFailureRounds(this.project),
       opsEvents: this.repository.reliabilityOpsEvents(this.project),
-      taskRuns: this.repository.reliabilityTaskRuns(),
-      builds: this.repository.reliabilityCandidateBuilds(),
+      taskRuns: this.repository.reliabilityTaskRuns(this.project),
+      builds: this.repository.reliabilityCandidateBuilds(this.project),
     }
   }
 
@@ -822,6 +908,9 @@ export class ReliabilityDashboard {
         mutation: null,
         budgets: null,
         suppressions: 0,
+        provenance: null,
+        environment: null,
+        stability: null,
         error: '',
         warnings: [],
       }
@@ -844,6 +933,9 @@ export class ReliabilityDashboard {
         mutation: null,
         budgets: null,
         suppressions: 0,
+        provenance: null,
+        environment: null,
+        stability: null,
         error: read.error,
         warnings: [read.error],
       }
@@ -874,6 +966,9 @@ export class ReliabilityDashboard {
       mutation: snapshot.mutation,
       budgets: snapshot.budgets,
       suppressions: snapshot.suppressions,
+      provenance: snapshot.provenance ?? null,
+      environment: snapshot.environment ?? null,
+      stability: snapshot.stability ?? null,
       error: '',
       warnings: staleness.reasons,
     }

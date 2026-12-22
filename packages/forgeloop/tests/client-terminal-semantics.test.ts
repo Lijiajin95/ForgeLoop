@@ -144,6 +144,29 @@ function reliabilityGate(
   }
 }
 
+function emptyFaultInjection(): ReliabilityContract.FaultInjectionMetrics {
+  return {
+    scenarios: [],
+    totalScenarios: 15,
+    coveredScenarios: 0,
+    scenarioCoverageRate: null,
+    records: 0,
+    byLevel: {},
+    detectionRate: null,
+    classificationAccuracy: null,
+    recoveryCorrectRate: null,
+    autoRecoverySuccessRate: null,
+    duplicateSideEffects: 0,
+    consistencyAnomalies: 0,
+    recoveryP50Ms: null,
+    recoveryP95Ms: null,
+    recoverySamples: 0,
+    failed: 0,
+    alerts: 0,
+    humanInterventions: 0,
+  }
+}
+
 function reliabilityReport(
   snapshot: Partial<ReliabilityContract.ReliabilitySnapshotView> = {},
 ): ReliabilityContract.ReliabilityReportView {
@@ -170,6 +193,9 @@ function reliabilityReport(
       mutation: null,
       budgets: null,
       suppressions: 0,
+      provenance: null,
+      environment: null,
+      stability: null,
       error: '',
       warnings: [],
       ...snapshot,
@@ -222,6 +248,58 @@ function reliabilityReport(
     failureStages: [],
     dispatch: [],
     scenarioCoverage: [],
+    testMetrics: {
+      window: { key: 'all', from: null, to: NOW },
+      verification: {
+        attempts: 0,
+        passed: 0,
+        blocked: 0,
+        passRate: null,
+        requirements: 0,
+        attemptsPerRequirement: null,
+        distinctCandidates: 0,
+        repeatedAttempts: 0,
+        firstAttempt: RATE,
+        firstCandidateSuccess: RATE,
+        repairSuccess: RATE,
+        failureKinds: [],
+      },
+      evidence: {
+        evaluatedRequirements: 0,
+        unreadableReports: 0,
+        attemptsWithReport: 0,
+        identityMismatches: 0,
+        requiredScenarios: 0,
+        requiredScenariosPassed: 0,
+        requiredScenarioRate: null,
+        acceptanceCriteria: 0,
+        acceptanceCovered: 0,
+        acceptanceCoverage: null,
+        positiveCovered: 0,
+        positiveCoverage: null,
+        negativeCovered: 0,
+        negativeCoverage: null,
+        integrityViolations: 0,
+        planChangeReasons: 0,
+        planChangesWithoutReason: 0,
+      },
+      efficiency: {
+        attempts: 0,
+        attemptsWithCommandStats: 0,
+        commandRecords: 0,
+        commandsExecuted: 0,
+        commandsReused: 0,
+        commandReuseRate: null,
+        executedDurationMs: 0,
+        reusedOriginalDurationMs: 0,
+        wallClockSamples: 0,
+        wallClockP50Ms: null,
+        wallClockP95Ms: null,
+        reuseViolations: 0,
+      },
+      faultInjection: emptyFaultInjection(),
+      deliveryArchive: null,
+    },
     warnings: [],
   }
 }

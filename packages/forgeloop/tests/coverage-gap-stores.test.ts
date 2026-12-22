@@ -669,8 +669,12 @@ describe('reliability store projections', () => {
 
   it('keeps passing and blocking verdicts apart in reliability facts', () => {
     const store = seed()
-    expect(store.reliabilityVerifications().map((fact) => fact.verdict)).toEqual(['pass', 'block'])
-    expect(store.reliabilityBusinessReviews().map((fact) => fact.verdict)).toEqual([
+    expect(store.reliabilityVerifications('proj').map((fact) => fact.verdict)).toEqual([
+      'pass',
+      'block',
+      'block',
+    ])
+    expect(store.reliabilityBusinessReviews('proj').map((fact) => fact.verdict)).toEqual([
       'pass',
       'block',
     ])
@@ -678,7 +682,7 @@ describe('reliability store projections', () => {
 
   it('parses deployment checks from arrays and tolerates broken payloads', () => {
     const store = seed()
-    const checks = store.reliabilityDeployments().map((fact) => fact.checks)
+    const checks = store.reliabilityDeployments('proj').map((fact) => fact.checks)
     expect(checks).toEqual([[], [{ ok: false, id: 'check-1' }], []])
   })
 

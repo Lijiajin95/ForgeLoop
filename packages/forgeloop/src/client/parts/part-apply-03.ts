@@ -13,6 +13,7 @@ import {
 } from './part-apply-01'
 import { ReliabilityBar, ReliabilityTrend } from './part-apply-02'
 import { ArchitectureHistory } from './architecture-history'
+import { TestMetricsPanel } from './test-metrics-panel'
 
 type ReliabilitySnapshotView = ReliabilityContract.ReliabilitySnapshotView
 type ReliabilitySnapshot = ReliabilitySnapshotView
@@ -51,6 +52,7 @@ export function ReliabilityPane(props: {
   const wire = props.data
   const [compareCurrent, setCompareCurrent] = ReactRuntime.useState(0)
   const [compareBaseline, setCompareBaseline] = ReactRuntime.useState(1)
+  const [tab, setTab] = ReactRuntime.useState<'overview' | 'tests'>('overview')
   const evidence = ReactRuntime.useRef<HTMLDetailsElement>(null)
   if (!wire || !wire.snapshot) {
     return h(
@@ -66,50 +68,79 @@ export function ReliabilityPane(props: {
     'main',
     { className: 'flb-main-pane flb-rel-pane' },
     reliabilityErrorBanner({ t, error: props.error, onRetry: props.onRetry }),
-    h(ArchitectureHistory, {
-      t,
-      points: report.history.architecture ?? [],
-      scopedReadings: report.history.architectureObservations,
-      architectureP1: report.history.architectureP1,
-      head: report.history.architectureHead,
-      onEvaluate: props.onEvaluate,
-      onOpenEvidence: () => {
-        const details = evidence.current
-        if (!details) return
-        details.open = true
-        details.scrollIntoView({ block: 'start' })
-        details.querySelector('summary')?.focus({ preventScroll: true })
-      },
-    }),
     h(
-      'details',
-      { className: 'flb-rel-evidence', ref: evidence },
-      h('summary', null, t('reliability.architecture.evidenceTitle')),
-      reliabilityHead({ t, report, checkedAt: props.checkedAt }),
-      reliabilityVerdictBanner({ t, report }),
-      reliabilityWarnings({ t, report }),
-      reliabilityDevSection({ t, report }),
-      reliabilityFailureStagesSection({ t, report }),
-      reliabilityDispatchSection({ t, report }),
-      reliabilityDeliverySection({ t, report }),
-      reliabilityCompareSection({
-        t,
-        report,
-        current: compareCurrent,
-        baseline: compareBaseline,
-        onCurrent: setCompareCurrent,
-        onBaseline: setCompareBaseline,
-      }),
-      reliabilityKpiSection({ t, report }),
-      reliabilityGatesSection({ t, report }),
-      reliabilityCoverageSection({ t, report }),
-      reliabilityRuntimeSection({ t, report }),
-      reliabilitySamplesSection({ t, report }),
-      reliabilitySnapshotsSection({ t, report }),
-      reliabilityTrendSection({ t, report }),
-      reliabilityEventsSection({ t, report, onOpenRequirement: props.onOpenRequirement }),
-      h('div', { className: 'flb-rel-footnote' }, t('reliability.footnote')),
+      'div',
+      { className: 'flb-hier-tabs', role: 'tablist', 'aria-label': t('reliability.tabs.label') },
+      (['overview', 'tests'] as const).map((key) =>
+        h(
+          'button',
+          {
+            key,
+            type: 'button',
+            className: 'flb-hier-tab',
+            role: 'tab',
+            'aria-selected': tab === key,
+            onClick: () => {
+              setTab(key)
+            },
+          },
+          t(`reliability.tab.${key}`),
+        ),
+      ),
     ),
+    tab === 'tests'
+      ? h(TestMetricsPanel, {
+          t,
+          metrics: report.testMetrics,
+          snapshot: report.snapshot,
+          measurement: report.measurement,
+        })
+      : [
+          h(ArchitectureHistory, {
+            t,
+            points: report.history.architecture ?? [],
+            scopedReadings: report.history.architectureObservations,
+            architectureP1: report.history.architectureP1,
+            head: report.history.architectureHead,
+            onEvaluate: props.onEvaluate,
+            onOpenEvidence: () => {
+              const details = evidence.current
+              if (!details) return
+              details.open = true
+              details.scrollIntoView({ block: 'start' })
+              details.querySelector('summary')?.focus({ preventScroll: true })
+            },
+          }),
+          h(
+            'details',
+            { className: 'flb-rel-evidence', ref: evidence },
+            h('summary', null, t('reliability.architecture.evidenceTitle')),
+            reliabilityHead({ t, report, checkedAt: props.checkedAt }),
+            reliabilityVerdictBanner({ t, report }),
+            reliabilityWarnings({ t, report }),
+            reliabilityDevSection({ t, report }),
+            reliabilityFailureStagesSection({ t, report }),
+            reliabilityDispatchSection({ t, report }),
+            reliabilityDeliverySection({ t, report }),
+            reliabilityCompareSection({
+              t,
+              report,
+              current: compareCurrent,
+              baseline: compareBaseline,
+              onCurrent: setCompareCurrent,
+              onBaseline: setCompareBaseline,
+            }),
+            reliabilityKpiSection({ t, report }),
+            reliabilityGatesSection({ t, report }),
+            reliabilityCoverageSection({ t, report }),
+            reliabilityRuntimeSection({ t, report }),
+            reliabilitySamplesSection({ t, report }),
+            reliabilitySnapshotsSection({ t, report }),
+            reliabilityTrendSection({ t, report }),
+            reliabilityEventsSection({ t, report, onOpenRequirement: props.onOpenRequirement }),
+            h('div', { className: 'flb-rel-footnote' }, t('reliability.footnote')),
+          ),
+        ],
   )
 }
 
@@ -1313,6 +1344,97 @@ function reliabilityBudgetChips(props: {
   )
 }
 
+function reliabilityPerFileCoverageTable(props: {
+  t: Translator
+  coverage: ReliabilityCoverageView
+}) {
+  const t = props.t
+  const perFile = props.coverage.perFile
+  if (perFile === undefined) {
+    return h('p', { className: 'flb-rel-note' }, t('reliability.coverage.perFileMissing'))
+  }
+  const failed = perFile.total - perFile.passed
+  return h(
+    'div',
+    { className: 'flb-rel-perfile' },
+    h(
+      Chip,
+      { tone: perFile.total > 0 && failed === 0 ? 'success' : 'error' },
+      t('reliability.coverage.perFilePass', {
+        passed: perFile.passed,
+        total: perFile.total,
+      }),
+    ),
+    failed === 0
+      ? null
+      : h(
+          'details',
+          { className: 'flb-rel-key' },
+          h('summary', null, t('reliability.coverage.perFileFailures', { count: failed })),
+          perFile.failures.length === 0
+            ? h('p', { className: 'flb-rel-note' }, t('reliability.coverage.perFileLegacy'))
+            : h(
+                'table',
+                { className: 'flb-rel-table' },
+                h(
+                  'thead',
+                  null,
+                  h(
+                    'tr',
+                    null,
+                    h('th', null, t('reliability.coverage.file')),
+                    h('th', null, t('reliability.coverage.metric')),
+                    h('th', null, t('reliability.coverage.actual')),
+                    h('th', null, t('reliability.coverage.target')),
+                    h('th', null, t('reliability.coverage.gap')),
+                  ),
+                ),
+                h(
+                  'tbody',
+                  null,
+                  perFile.failures.flatMap((failure: ReliabilityContract.CoverageFailure) =>
+                    failure.gaps.length === 0
+                      ? [
+                          h(
+                            'tr',
+                            { key: failure.path },
+                            h('td', null, failure.path),
+                            h('td', { colSpan: 4 }, t('reliability.coverage.perFileLegacyGap')),
+                          ),
+                        ]
+                      : failure.gaps.map((gap: ReliabilityContract.CoverageGap) =>
+                          h(
+                            'tr',
+                            { key: `${failure.path}-${gap.metric}` },
+                            h('td', null, failure.path),
+                            h('td', null, t(`reliability.coverage.${gap.metric}`)),
+                            h('td', null, gap.actual === null ? '—' : `${String(gap.actual)}%`),
+                            h('td', null, `${String(gap.target)}%`),
+                            h(
+                              'td',
+                              null,
+                              gap.actual === null
+                                ? '—'
+                                : `${String(Math.round((gap.target - gap.actual) * 10) / 10)}%`,
+                            ),
+                          ),
+                        ),
+                  ),
+                ),
+              ),
+          perFile.omittedFailures > 0
+            ? h(
+                'p',
+                { className: 'flb-rel-note' },
+                t('reliability.coverage.perFileOmitted', {
+                  count: perFile.omittedFailures,
+                }),
+              )
+            : null,
+        ),
+  )
+}
+
 function reliabilityCoverageSection(props: ReliabilitySectionProps) {
   const t = props.t
   const snapshot = props.report.snapshot
@@ -1352,6 +1474,7 @@ function reliabilityCoverageSection(props: ReliabilitySectionProps) {
           'div',
           null,
           reliabilityCoverageBars(t, coverage),
+          reliabilityPerFileCoverageTable({ t, coverage }),
           keyCoverage ? reliabilityKeyCoverageTable({ t, keyCoverage }) : null,
           budgets || snapshot.suppressions
             ? reliabilityBudgetChips({ t, budgets, suppressions: snapshot.suppressions })

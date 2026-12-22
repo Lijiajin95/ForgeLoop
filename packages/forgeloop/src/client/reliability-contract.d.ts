@@ -135,6 +135,24 @@ declare namespace ReliabilityContract {
     readonly path: string
   }
 
+  interface CoverageGap {
+    readonly metric: 'lines' | 'statements' | 'functions' | 'branches'
+    readonly actual: number | null
+    readonly target: number
+  }
+
+  interface CoverageFailure {
+    readonly path: string
+    readonly gaps: readonly CoverageGap[]
+  }
+
+  interface PerFileCoverage {
+    readonly total: number
+    readonly passed: number
+    readonly failures: readonly CoverageFailure[]
+    readonly omittedFailures: number
+  }
+
   interface ReliabilityCoverage extends CoveragePercentages {
     readonly thresholds: {
       readonly lines: number
@@ -143,11 +161,7 @@ declare namespace ReliabilityContract {
       readonly branches: number
     }
     readonly files: readonly CoverageFile[]
-    readonly perFile?: {
-      readonly total: number
-      readonly passed: number
-      readonly failedFiles: readonly string[]
-    }
+    readonly perFile?: PerFileCoverage
   }
 
   interface KeyCoverageFile extends CoveragePercentages {
@@ -546,8 +560,48 @@ declare namespace ReliabilityContract {
     readonly mutation: ReliabilityMutation | null
     readonly budgets: ReliabilityBudgets | null
     readonly suppressions: number
+    readonly provenance: ReliabilitySnapshotProvenance | null
+    readonly environment: ReliabilitySnapshotEnvironment | null
+    readonly stability: ReliabilityStability | null
     readonly error: string
     readonly warnings: readonly string[]
+  }
+
+  interface ReliabilitySnapshotProvenance {
+    readonly source: string
+    readonly runId: string
+    readonly workflow: string
+    readonly head: string
+    readonly conclusion: string
+    readonly event: string
+    readonly runUrl: string
+  }
+
+  interface ReliabilitySnapshotEnvironment {
+    readonly nodeVersion: string
+    readonly platform: string
+    readonly pnpmVersion: string
+    readonly lockfileSha256: string
+    readonly dshVersion: string
+    readonly baseImageDigest: string
+    readonly baseImage: string
+    readonly basePinBuiltAt: string
+  }
+
+  interface ReliabilityStability {
+    readonly generatedAt: string
+    readonly rounds: number
+    readonly seed: string
+    readonly status: string
+    readonly files: number
+    readonly attempts: number
+    readonly passed: number
+    readonly failed: number
+    readonly errors: number
+    readonly flakyFiles: number
+    readonly consistentFiles: number
+    readonly flakyRate: number | null
+    readonly repeatConsistency: number | null
   }
 
   interface ReliabilityOpsView {
@@ -838,7 +892,153 @@ declare namespace ReliabilityContract {
     readonly failureStages: readonly FailureStageCount[]
     readonly dispatch: readonly DispatchCount[]
     readonly scenarioCoverage: readonly DispatchCount[]
+    readonly testMetrics: TestMetricsView
     readonly warnings: readonly string[]
+  }
+
+  interface VerificationFailureKind {
+    readonly kind: string
+    readonly count: number
+  }
+
+  interface VerificationAttemptMetrics {
+    readonly attempts: number
+    readonly passed: number
+    readonly blocked: number
+    readonly passRate: number | null
+    readonly requirements: number
+    readonly attemptsPerRequirement: number | null
+    readonly distinctCandidates: number
+    readonly repeatedAttempts: number
+    readonly firstAttempt: ReliabilityRateView
+    readonly firstCandidateSuccess: ReliabilityRateView
+    readonly repairSuccess: ReliabilityRateView
+    readonly failureKinds: readonly VerificationFailureKind[]
+  }
+
+  interface TestMetricsView {
+    readonly window: {
+      readonly key: string
+      readonly from: string | null
+      readonly to: string
+    }
+    readonly verification: VerificationAttemptMetrics
+    readonly evidence: VerificationEvidenceMetrics
+    readonly efficiency: VerificationEfficiencyMetrics
+    readonly faultInjection: FaultInjectionMetrics
+    readonly deliveryArchive: DeliveryArchive | null
+  }
+
+  interface FaultScenarioCoverage {
+    readonly id: string
+    readonly title: string
+    readonly level: string | null
+    readonly runs: number
+    readonly lastAt: string
+  }
+
+  interface FaultInjectionMetrics {
+    readonly scenarios: readonly FaultScenarioCoverage[]
+    readonly totalScenarios: number
+    readonly coveredScenarios: number
+    readonly scenarioCoverageRate: number | null
+    readonly records: number
+    readonly byLevel: Readonly<Record<string, number>>
+    readonly detectionRate: number | null
+    readonly classificationAccuracy: number | null
+    readonly recoveryCorrectRate: number | null
+    readonly autoRecoverySuccessRate: number | null
+    readonly duplicateSideEffects: number
+    readonly consistencyAnomalies: number
+    readonly recoveryP50Ms: number | null
+    readonly recoveryP95Ms: number | null
+    readonly recoverySamples: number
+    readonly failed: number
+    readonly alerts: number
+    readonly humanInterventions: number
+  }
+
+  interface VerificationEvidenceMetrics {
+    readonly evaluatedRequirements: number
+    readonly unreadableReports: number
+    readonly attemptsWithReport: number
+    readonly identityMismatches: number
+    readonly requiredScenarios: number
+    readonly requiredScenariosPassed: number
+    readonly requiredScenarioRate: number | null
+    readonly acceptanceCriteria: number
+    readonly acceptanceCovered: number
+    readonly acceptanceCoverage: number | null
+    readonly positiveCovered: number
+    readonly positiveCoverage: number | null
+    readonly negativeCovered: number
+    readonly negativeCoverage: number | null
+    readonly integrityViolations: number
+    readonly planChangeReasons: number
+    readonly planChangesWithoutReason: number
+  }
+
+  interface DeliveryRunArchive {
+    readonly run: string
+    readonly main: string
+    readonly outcome: string
+    readonly exitCode: number
+    readonly requirements: number
+    readonly committed: number
+    readonly blocked: number
+    readonly candidates: number
+    readonly distinctCandidates: number
+    readonly attempts: number
+    readonly passedAttempts: number
+    readonly blockedAttempts: number
+    readonly firstAttemptPass: number
+    readonly firstCandidateSuccess: number
+    readonly selfUpgrade: string
+    readonly durationSeconds: number
+    readonly evidence: string
+    readonly note: string
+  }
+
+  interface DeliveryArchiveTotals {
+    readonly runs: number
+    readonly passedRuns: number
+    readonly failedRuns: number
+    readonly invalidRuns: number
+    readonly requirements: number
+    readonly committed: number
+    readonly blocked: number
+    readonly candidates: number
+    readonly distinctCandidates: number
+    readonly attempts: number
+    readonly passedAttempts: number
+    readonly blockedAttempts: number
+    readonly firstAttemptPass: number
+    readonly firstCandidateSuccess: number
+    readonly selfUpgradeComplete: number
+    readonly selfUpgradePartial: number
+    readonly totalDurationSeconds: number
+  }
+
+  interface DeliveryArchive {
+    readonly generatedAt: string
+    readonly source: string
+    readonly runs: readonly DeliveryRunArchive[]
+    readonly totals: DeliveryArchiveTotals
+  }
+
+  interface VerificationEfficiencyMetrics {
+    readonly attempts: number
+    readonly attemptsWithCommandStats: number
+    readonly commandRecords: number
+    readonly commandsExecuted: number
+    readonly commandsReused: number
+    readonly commandReuseRate: number | null
+    readonly executedDurationMs: number
+    readonly reusedOriginalDurationMs: number
+    readonly wallClockSamples: number
+    readonly wallClockP50Ms: number | null
+    readonly wallClockP95Ms: number | null
+    readonly reuseViolations: number
   }
 
   interface ReliabilityDashboardOptions {

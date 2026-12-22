@@ -428,6 +428,54 @@ describe('snapshot parsing', () => {
     expect(parseReliabilitySnapshot(missing).gates[0]?.measured).toBeNull()
   })
 
+  it('keeps snapshot provenance and environment identity when present', () => {
+    const parsed = parseReliabilitySnapshot(
+      snapshot({
+        source: 'ci',
+        ci: {
+          runId: '48599950826',
+          workflow: 'Engineering quality',
+          head: 'abc123',
+          conclusion: 'success',
+          event: 'push',
+          runUrl: 'https://github.com/example/actions/runs/48599950826',
+        },
+        environment: {
+          nodeVersion: 'v26.14.0',
+          platform: 'linux-x64',
+          pnpmVersion: '11.28.5',
+          lockfileSha256: 'e'.repeat(64),
+          dshVersion: '0.3.0-rc.2',
+          baseImageDigest: 'sha256:abc',
+          baseImage: 'node:26.14.0-bookworm-slim',
+          basePinBuiltAt: '2026-12-16T16:37:32.689Z',
+        },
+      }),
+    )
+    expect(parsed.provenance).toEqual({
+      source: 'ci',
+      runId: '48599950826',
+      workflow: 'Engineering quality',
+      head: 'abc123',
+      conclusion: 'success',
+      event: 'push',
+      runUrl: 'https://github.com/example/actions/runs/48599950826',
+    })
+    expect(parsed.environment).toMatchObject({
+      nodeVersion: 'v26.14.0',
+      platform: 'linux-x64',
+      pnpmVersion: '11.28.5',
+      lockfileSha256: 'e'.repeat(64),
+      dshVersion: '0.3.0-rc.2',
+    })
+  })
+
+  it('keeps legacy snapshots without provenance or environment readable as null', () => {
+    const parsed = parseReliabilitySnapshot(snapshot())
+    expect(parsed.provenance).toBeNull()
+    expect(parsed.environment).toBeNull()
+  })
+
   it('rejects empty strings and non-finite numbers in snapshot fields', () => {
     expect(() => parseReliabilitySnapshot(snapshot({ project: '' }))).toThrow(
       '可靠性快照字段 project 必须是非空字符串',

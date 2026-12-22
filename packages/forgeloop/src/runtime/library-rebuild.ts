@@ -53,6 +53,7 @@ import {
 } from './library-extract.js'
 import { libraryRebuildPrompt } from './prompts.js'
 import type { AgentRunRequest, AgentRunResult } from './agent-runner.js'
+import { parseSourceSessionId } from './parent-session.js'
 import type { LibraryRebuildRun, LibraryRebuildStore } from '../records/library-rebuild-store.js'
 import type { LibrarySyncEntry } from '../records/library-store.js'
 
@@ -266,6 +267,7 @@ export class LibraryRebuildService {
     this.patch(runId, { batches: domainPlan.batches.length })
     const errors = [...materials.skipped, ...taxonomyErrors]
     const conflicts: RebuildCandidateConflict[] = []
+    const sourceSessionId = parseSourceSessionId(initial.source)
     const {
       merged,
       invalid: invalidCandidates,
@@ -273,6 +275,7 @@ export class LibraryRebuildService {
       processedEvidence,
     } = await this.synthesize({
       runId,
+      parentSessionId: sourceSessionId === 'unknown-session' ? undefined : sourceSessionId,
       projectPath,
       batches: domainPlan.batches,
       libraryIndex: (domainId, batch) =>
@@ -456,6 +459,7 @@ export class LibraryRebuildService {
 
   private async synthesize(input: {
     runId: string
+    parentSessionId: string | undefined
     projectPath: string
     batches: ReadonlyArray<{
       readonly domainId: string
@@ -488,6 +492,7 @@ export class LibraryRebuildService {
       const startedAt = Date.now()
       const result = await this.runBatch({
         runId: input.runId,
+        parentSessionId: input.parentSessionId,
         projectPath: input.projectPath,
         batch,
         domainId: plan.domainId,
@@ -538,6 +543,7 @@ export class LibraryRebuildService {
 
   private async runBatch(input: {
     runId: string
+    parentSessionId: string | undefined
     projectPath: string
     batch: readonly RebuildMaterial[]
     domainId: string
@@ -564,6 +570,7 @@ export class LibraryRebuildService {
       `library-rebuild-${input.runId}-b${input.index + 1}.jsonl`,
     )
     mkdirSync(dirname(transcriptPath), { recursive: true })
+    const parentWorkKey = `library-rebuild:${input.runId}`
     let result: AgentRunResult
     try {
       result = await this.deps.runner.run({
@@ -573,6 +580,9 @@ export class LibraryRebuildService {
         permission: 'workspace-write',
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
         transcriptPath,
+        parentSessionId: input.parentSessionId,
+        parentWorkKey,
+        workKey: `${parentWorkKey}:batch:${input.index + 1}`,
         signal: input.controller.signal,
         tools: 'none',
       })

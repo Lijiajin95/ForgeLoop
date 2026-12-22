@@ -201,8 +201,57 @@ function makeSnapshot(overrides: Overrides = {}) {
     mutation: makeMutation(),
     budgets: makeBudgets(),
     suppressions: 0,
+    provenance: makeProvenance(),
+    environment: makeEnvironment(),
+    stability: makeStability(),
     error: '',
     warnings: [],
+    ...overrides,
+  }
+}
+
+function makeStability(overrides: Overrides = {}) {
+  return {
+    generatedAt: AT,
+    rounds: 3,
+    seed: '20261103',
+    status: 'PASS',
+    files: 7,
+    attempts: 21,
+    passed: 21,
+    failed: 0,
+    errors: 0,
+    flakyFiles: 0,
+    consistentFiles: 7,
+    flakyRate: 0,
+    repeatConsistency: 100,
+    ...overrides,
+  }
+}
+
+function makeProvenance(overrides: Overrides = {}) {
+  return {
+    source: 'ci',
+    runId: '43132824985',
+    workflow: 'Engineering quality',
+    head: SHA,
+    conclusion: 'success',
+    event: 'push',
+    runUrl: 'https://github.com/example/actions/runs/43132824985',
+    ...overrides,
+  }
+}
+
+function makeEnvironment(overrides: Overrides = {}) {
+  return {
+    nodeVersion: 'v26.14.0',
+    platform: 'linux-x64',
+    pnpmVersion: '11.28.5',
+    lockfileSha256: 'a'.repeat(64),
+    dshVersion: '0.3.0-rc.2',
+    baseImageDigest: 'sha256:' + 'b'.repeat(64),
+    baseImage: 'node:26.14.0-bookworm-slim',
+    basePinBuiltAt: AT,
     ...overrides,
   }
 }
@@ -507,7 +556,170 @@ function makeReport(overrides: Overrides = {}) {
       { key: 'scenarios.total', current: 5, previous: 4 },
       { key: 'scenarios.passed', current: 4, previous: 4 },
     ],
+    testMetrics: makeTestMetrics(),
     warnings: [],
+    ...overrides,
+  }
+}
+
+function makeTestMetrics(overrides: Overrides = {}) {
+  return {
+    window: {
+      key: '30d',
+      from: '2026-11-01T00:00:00Z',
+      to: '2026-12-01T00:00:00Z',
+    },
+    verification: {
+      attempts: 9,
+      passed: 5,
+      blocked: 4,
+      passRate: 55.6,
+      requirements: 4,
+      attemptsPerRequirement: 2.3,
+      distinctCandidates: 6,
+      repeatedAttempts: 3,
+      firstAttempt: { pass: 2, total: 4, rate: 50 },
+      firstCandidateSuccess: { pass: 1, total: 4, rate: 25 },
+      repairSuccess: { pass: 2, total: 3, rate: 66.7 },
+      failureKinds: [
+        { kind: 'undetermined', count: 2 },
+        { kind: 'test_error', count: 2 },
+      ],
+    },
+    evidence: makeEvidence(),
+    efficiency: makeEfficiency(),
+    faultInjection: makeFaultInjection(),
+    deliveryArchive: makeDeliveryArchive(),
+    ...overrides,
+  }
+}
+
+function makeDeliveryArchive(overrides: Overrides = {}) {
+  return {
+    generatedAt: AT,
+    source: 'reports/test-metrics-investigation-2026-12-22/real-delivery-ledger.json',
+    runs: [
+      {
+        run: '88',
+        main: 'e060304d',
+        outcome: 'pass',
+        exitCode: 0,
+        requirements: 2,
+        committed: 2,
+        blocked: 0,
+        candidates: 8,
+        distinctCandidates: 8,
+        attempts: 11,
+        passedAttempts: 7,
+        blockedAttempts: 4,
+        firstAttemptPass: 0,
+        firstCandidateSuccess: 0,
+        selfUpgrade: 'complete',
+        durationSeconds: 11081,
+        evidence:
+          'reports/docker-verification/forgeloop-verify-3faadd63/real-self-evidence/summary.raw.json',
+        note: 'FL-001 → V2 → FL-002 → V3',
+      },
+    ],
+    totals: {
+      runs: 1,
+      passedRuns: 1,
+      failedRuns: 0,
+      invalidRuns: 0,
+      requirements: 2,
+      committed: 2,
+      blocked: 0,
+      candidates: 8,
+      distinctCandidates: 8,
+      attempts: 11,
+      passedAttempts: 7,
+      blockedAttempts: 4,
+      firstAttemptPass: 0,
+      firstCandidateSuccess: 0,
+      selfUpgradeComplete: 1,
+      selfUpgradePartial: 0,
+      totalDurationSeconds: 11081,
+    },
+    ...overrides,
+  }
+}
+
+function makeFaultInjection(overrides: Overrides = {}) {
+  return {
+    scenarios: [
+      {
+        id: 'claim-crash',
+        title: '任务领取后进程崩溃',
+        level: 'isolated-real',
+        runs: 1,
+        lastAt: AT,
+      },
+      {
+        id: 'db-failure',
+        title: '数据库锁竞争、写入失败和事务中断',
+        level: null,
+        runs: 0,
+        lastAt: '',
+      },
+    ],
+    totalScenarios: 15,
+    coveredScenarios: 1,
+    scenarioCoverageRate: 6.7,
+    records: 3,
+    byLevel: { 'isolated-real': 3 },
+    detectionRate: 66.7,
+    classificationAccuracy: 50,
+    recoveryCorrectRate: 33.3,
+    autoRecoverySuccessRate: 33.3,
+    duplicateSideEffects: 0,
+    consistencyAnomalies: 0,
+    recoveryP50Ms: 1200,
+    recoveryP95Ms: 2400,
+    recoverySamples: 2,
+    failed: 1,
+    alerts: 1,
+    humanInterventions: 1,
+    ...overrides,
+  }
+}
+
+function makeEvidence(overrides: Overrides = {}) {
+  return {
+    evaluatedRequirements: 4,
+    unreadableReports: 0,
+    attemptsWithReport: 9,
+    identityMismatches: 0,
+    requiredScenarios: 10,
+    requiredScenariosPassed: 8,
+    requiredScenarioRate: 80,
+    acceptanceCriteria: 6,
+    acceptanceCovered: 5,
+    acceptanceCoverage: 83.3,
+    positiveCovered: 7,
+    positiveCoverage: 70,
+    negativeCovered: 4,
+    negativeCoverage: 40,
+    integrityViolations: 0,
+    planChangeReasons: 2,
+    planChangesWithoutReason: 0,
+    ...overrides,
+  }
+}
+
+function makeEfficiency(overrides: Overrides = {}) {
+  return {
+    attempts: 9,
+    attemptsWithCommandStats: 3,
+    commandRecords: 54,
+    commandsExecuted: 42,
+    commandsReused: 12,
+    commandReuseRate: 22.2,
+    executedDurationMs: 120000,
+    reusedOriginalDurationMs: 45000,
+    wallClockSamples: 8,
+    wallClockP50Ms: 60000,
+    wallClockP95Ms: 180000,
+    reuseViolations: 0,
     ...overrides,
   }
 }
@@ -574,6 +786,10 @@ function textOf(node: unknown): string {
   if (node.type === 'style') return ''
   if (typeof node.type === 'function') return textOf(childNodes(node)[0])
   return node.children.map((child) => textOf(child)).join(' ')
+}
+
+function expectContainsAll(text: string, needles: readonly string[]): void {
+  for (const needle of needles) expect(text).toContain(needle)
 }
 
 function classNameOf(element: ElementNode): string {
@@ -1376,7 +1592,7 @@ describe('architecture metrics by commit', () => {
       ['diffusion', 'guideDiffusionTasks'],
       ['capabilities', 'guideCapabilitiesProof'],
     ]) {
-      const view = renderPane({ data: makeReport() }, [0, 1, '', '', observation])
+      const view = renderPane({ data: makeReport() }, [0, 1, 'overview', '', '', observation])
       const guide = must(
         elementsOf(view).find((item) => classNameOf(item).split(' ').includes('flb-arch-guide')),
         'observation guidance',
@@ -1416,7 +1632,9 @@ describe('architecture metrics by commit', () => {
       ],
     })
     const render = (group: string) =>
-      elementsOf(renderPane({ data: makeReport({ history }) }, [0, 1, second, '', group]))
+      elementsOf(
+        renderPane({ data: makeReport({ history }) }, [0, 1, 'overview', second, '', group]),
+      )
     const propagation = render('propagation')
     const choices = propagation.filter(
       ({ props }) => typeof props['data-arch-observation'] === 'string',
@@ -1468,7 +1686,7 @@ describe('architecture metrics by commit', () => {
   })
 
   it('leaves unverified architecture capabilities unknown and opens project evidence', () => {
-    const view = renderPane({ data: makeReport() }, [0, 1, '', '', 'capabilities'])
+    const view = renderPane({ data: makeReport() }, [0, 1, 'overview', '', '', 'capabilities'])
     const nodes = elementsOf(view)
     const capabilities = must(
       nodes.find((item) => classNameOf(item) === 'flb-arch-capabilities'),
@@ -1522,6 +1740,7 @@ describe('architecture metrics by commit', () => {
     const view = renderPane({ data: makeReport({ history }) }, [
       0,
       1,
+      'overview',
       a,
       'dependency-direction',
       'boundary',
@@ -1549,7 +1768,13 @@ describe('architecture metrics by commit', () => {
       ),
     )
     expect(stateWrites.flat()).toEqual(expect.arrayContaining(['scope-integrity', b, c]))
-    const ratio = renderPane({ data: makeReport({ history }) }, [0, 1, b, 'crossLayerRatio'])
+    const ratio = renderPane({ data: makeReport({ history }) }, [
+      0,
+      1,
+      'overview',
+      b,
+      'crossLayerRatio',
+    ])
     const ratioText = textOf(ratio)
     expect(ratioText).toContain('50.00%')
     expect(ratioText).toContain('reliability.architecture.incomparable')
@@ -1557,6 +1782,7 @@ describe('architecture metrics by commit', () => {
     const missing = renderPane({ data: makeReport({ history }) }, [
       0,
       1,
+      'overview',
       b,
       'scope-integrity',
       'boundary',
@@ -1621,7 +1847,15 @@ describe('architecture metrics by commit', () => {
       ],
     })
     const pane = (commit: string) =>
-      elementsOf(renderPane({ data: makeReport({ history }) }, [0, 1, commit, 'propagationCost']))
+      elementsOf(
+        renderPane({ data: makeReport({ history }) }, [
+          0,
+          1,
+          'overview',
+          commit,
+          'propagationCost',
+        ]),
+      )
     const row = (view: readonly ElementNode[], key: string) =>
       must(
         view.find(({ props }) => props['data-architecture-metric'] === key),
@@ -1644,5 +1878,136 @@ describe('architecture metrics by commit', () => {
     expect(chart.props['aria-label']).toBe('Propagation cost (PC)')
     expect(matchingClass(chart, 'flb-arch-segment')).toHaveLength(0)
     expect(after.some((item) => item.type === 'code' && item.props['title'] === first)).toBe(true)
+  })
+})
+
+describe('per-file coverage', () => {
+  it('shows the pass count and every failing metric gap', () => {
+    const node = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          coverage: makeCoverage({
+            perFile: {
+              total: 2,
+              passed: 1,
+              failures: [
+                {
+                  path: 'src/bad.ts',
+                  gaps: [{ metric: 'branches', actual: 75, target: 85 }],
+                },
+              ],
+              omittedFailures: 0,
+            },
+          }),
+        }),
+      }),
+    })
+    expect(textOf(node)).toContain('reliability.coverage.perFilePass(passed=1,total=2)')
+    expect(textOf(node)).toContain('reliability.coverage.perFileFailures(count=1)')
+    expect(textOf(node)).toContain('src/bad.ts')
+    expect(textOf(node)).toContain('reliability.coverage.branches')
+    expect(textOf(node)).toContain('75%')
+    expect(textOf(node)).toContain('85%')
+  })
+
+  it('says per-file data was not collected for legacy snapshots', () => {
+    const node = renderPane({
+      data: makeReport({
+        snapshot: makeSnapshot({
+          coverage: makeCoverage({ perFile: undefined }),
+        }),
+      }),
+    })
+    expect(textOf(node)).toContain('reliability.coverage.perFileMissing')
+  })
+})
+
+describe('metrics test tab', () => {
+  it('shows attempt-based verification metrics only after selecting the tests tab', () => {
+    const overview = renderPane({ data: makeReport() })
+    expect(textOf(overview)).toContain('reliability.tab.overview')
+    expect(textOf(overview)).toContain('reliability.tab.tests')
+    expect(textOf(overview)).not.toContain('reliability.tests.title')
+
+    const tests = renderPane({ data: makeReport() }, [0, 1, 'tests'])
+    expectContainsAll(textOf(tests), [
+      'reliability.tests.title',
+      '55.6%',
+      'reliability.tests.firstAttempt',
+      '50%',
+      'reliability.tests.firstCandidate',
+      '25%',
+      'reliability.tests.repairSuccess',
+      '66.7%',
+      'reliability.tests.kind.undetermined',
+      'reliability.evidence.title',
+      'reliability.evidence.requiredScenario',
+      'reliability.evidence.acceptance',
+      'reliability.evidence.negative',
+      'reliability.evidence.identity',
+      '80%',
+      'reliability.efficiency.title',
+      'reliability.efficiency.commandReuseRate',
+      'reliability.efficiency.wallClockP50',
+      'reliability.version.title',
+      'reliability.version.runId',
+      '43132824985',
+      'reliability.version.lockfileSha256',
+      'v26.14.0',
+      'reliability.fault.title',
+      'reliability.fault.scenarioCoverage',
+      'reliability.fault.scenario.claim-crash',
+      'reliability.fault.level.isolated-real',
+      'reliability.fault.archiveNote',
+      'reliability.stability.title',
+      'reliability.stability.flakyRate',
+      'reliability.stability.repeatConsistency',
+      'reliability.sections.summary',
+      'reliability.sections.execution',
+      'reliability.sections.coverage',
+      'reliability.sections.mutation',
+      'reliability.sections.delivery',
+      'reliability.sections.scope',
+      'reliability.sections.uncovered.diffCoverage',
+      'reliability.sections.deliveryPassedRuns',
+      'reliability.sections.deliveryFirstAttempt',
+      'reliability.sections.deliveryOutcome.pass',
+      'reliability.sections.deliveryUpgrade.complete',
+      'e060304d',
+      'reliability.sections.deliveryDerived',
+      'reliability.method.title',
+      'reliability.method.formula',
+      'reliability.method.purpose.diagnosis',
+      'requiredScenariosPassed / requiredScenarios',
+    ])
+    expect(textOf(tests)).not.toContain('reliability.coverage.title')
+  })
+
+  it('shows an explicit empty message when there are no attempts', () => {
+    const tests = renderPane(
+      {
+        data: makeReport({
+          testMetrics: makeTestMetrics({
+            verification: {
+              attempts: 0,
+              passed: 0,
+              blocked: 0,
+              passRate: null,
+              requirements: 0,
+              attemptsPerRequirement: null,
+              distinctCandidates: 0,
+              repeatedAttempts: 0,
+              firstAttempt: { pass: 0, total: 0, rate: null },
+              firstCandidateSuccess: { pass: 0, total: 0, rate: null },
+              repairSuccess: { pass: 0, total: 0, rate: null },
+              failureKinds: [],
+            },
+          }),
+        }),
+      },
+      [0, 1, 'tests'],
+    )
+    expect(textOf(tests)).toContain('reliability.tests.noSamples')
+    expect(textOf(tests)).toContain('—')
   })
 })

@@ -2,6 +2,7 @@ import { architectureEn } from './architecture-history'
 import { ReactRuntime, h } from './runtime'
 import { BOARD_PATH, en, messageOf, zh } from './part-01'
 import { workbenchZh } from './part-02'
+import { metricsEvidenceEn, metricsEvidenceZh } from './metrics-evidence-locale'
 import {
   formatMoment,
   shortSha,
@@ -861,6 +862,17 @@ export const workbenchEn = {
   'reliability.coverage.file': 'File',
   'reliability.coverage.recorded': 'Recorded',
   'reliability.coverage.absent': 'Missing record',
+  'reliability.coverage.perFilePass': 'Per-file thresholds {passed}/{total} passing',
+  'reliability.coverage.perFileFailures': '{count} file(s) below threshold',
+  'reliability.coverage.perFileMissing': 'Per-file compliance was not collected (older snapshot).',
+  'reliability.coverage.perFileLegacy':
+    'This older snapshot only lists failing file names without metric detail.',
+  'reliability.coverage.perFileLegacyGap': 'Metric gap not recorded',
+  'reliability.coverage.perFileOmitted': '{count} more failing file(s) not shown.',
+  'reliability.coverage.metric': 'Metric',
+  'reliability.coverage.actual': 'Actual',
+  'reliability.coverage.target': 'Target',
+  'reliability.coverage.gap': 'Gap',
   'reliability.budget.title': 'Budgets and suppressions',
   'reliability.budget.assertions': 'Assertions {current}/{baseline}',
   'reliability.budget.tokens': 'Token over-limit files {over} · max {max}',
@@ -868,8 +880,8 @@ export const workbenchEn = {
   'reliability.runtime.title': 'Delivery reliability',
   'reliability.runtime.all': 'All records',
   'reliability.runtime.range': 'Record window {from} to {to}',
-  'reliability.runtime.verification': 'Independent verification',
-  'reliability.runtime.firstPass': 'First-pass verification',
+  'reliability.runtime.verification': 'Independent verification (per attempt)',
+  'reliability.runtime.firstPass': 'First verification (requirement first try)',
   'reliability.runtime.businessReview': 'Business review',
   'reliability.runtime.deployment': 'Deployment checks',
   'reliability.runtime.failureRounds': 'Failure rounds',
@@ -892,7 +904,7 @@ export const workbenchEn = {
   'reliability.runtime.noDeploymentFailures': 'No failed deployment checks in this window.',
   'reliability.runtime.noSamples': 'No delivery reliability records in this window.',
   'reliability.runtime.ratesNote':
-    'Rates count records; first-pass verification counts requirements.',
+    'Verification rates count every attempt; first verification counts one first attempt per requirement.',
   'reliability.trend.title': 'Last 8 weeks',
   'reliability.trend.summary':
     'In 8 weeks: verification passed {pass}, blocked {block}, failure rounds {rounds}, deployments verified {verified}, failed {failed}.',
@@ -946,12 +958,37 @@ export const workbenchEn = {
   'reliability.history.mutation': 'Mutation',
   'reliability.footnote':
     'Not collected or not run is never a pass; fewer than 5 samples is marked as a small sample; times use the local time zone.',
+  'reliability.tabs.label': 'Metrics views',
+  'reliability.tab.overview': 'Overview',
+  'reliability.tab.tests': 'Tests',
+  'reliability.tests.title': 'Test verification',
+  'reliability.tests.window': 'Window {key}',
+  'reliability.tests.noSamples': 'No verification attempts in this window.',
+  'reliability.tests.attempts': 'Verification attempts',
+  'reliability.tests.passed': 'Passed attempts',
+  'reliability.tests.blocked': 'Blocked attempts',
+  'reliability.tests.requirements': 'Requirements',
+  'reliability.tests.attemptsPerRequirement': 'Attempts per requirement',
+  'reliability.tests.distinctCandidates': 'Distinct candidate SHAs',
+  'reliability.tests.repeatedAttempts': 'Repeated attempts on one candidate',
+  'reliability.tests.attemptPass': 'Attempt pass rate',
+  'reliability.tests.firstAttempt': 'First verification pass rate',
+  'reliability.tests.firstCandidate': 'First-candidate delivery rate',
+  'reliability.tests.repairSuccess': 'Repair success after a block',
+  'reliability.tests.failureKinds': 'Block reasons',
+  'reliability.tests.footnote':
+    'Counted from requirement_verification_attempts: retrying one candidate does not add a candidate; first-candidate delivery is deduplicated per requirement and uncommitted work counts as not delivered.',
+  'reliability.tests.kind.undetermined': 'Undetermined',
+  'reliability.tests.kind.test_error': 'Test error',
+  'reliability.tests.kind.implementation_defect': 'Implementation defect',
+  'reliability.tests.kind.insufficient_evidence': 'Insufficient evidence',
+  'reliability.tests.kind.unspecified': 'Unspecified',
   'wb.stopHelp':
     'A stop request dismisses pending requests; it does not prove the task has stopped.',
 }
 export function initDictionaries() {
-  Object.assign(zh, workbenchZh)
-  Object.assign(en, workbenchEn)
+  Object.assign(zh, workbenchZh, metricsEvidenceZh)
+  Object.assign(en, workbenchEn, metricsEvidenceEn)
 }
 export const REQUIREMENT_TONES: Record<string, string> = {
   draft: 'idle',

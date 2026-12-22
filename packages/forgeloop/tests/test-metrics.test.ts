@@ -1,0 +1,446 @@
+import { describe, expect, it } from 'vitest'
+import type { DevMetricFacts } from '../src/domain/dev-metrics.js'
+import {
+  computeVerificationEfficiency,
+  computeVerificationEvidence,
+  computeVerificationMetrics,
+  type VerificationReportFact,
+} from '../src/domain/test-metrics.js'
+
+function facts(): DevMetricFacts {
+  return {
+    admissions: [],
+    bindings: [],
+    interventions: [],
+    requirements: [],
+    candidates: [
+      {
+        reqId: 'r1',
+        planVersion: 1,
+        candidateVersion: 1,
+        candidateSha256: 'sha1',
+        requirementVersion: 1,
+        at: '2026-12-01T08:00:00.000Z',
+      },
+      {
+        reqId: 'r2',
+        planVersion: 1,
+        candidateVersion: 1,
+        candidateSha256: 'sha2',
+        requirementVersion: 1,
+        at: '2026-12-01T08:00:00.000Z',
+      },
+    ],
+    commits: [
+      {
+        reqId: 'r1',
+        planVersion: 1,
+        candidateSha256: 'sha1',
+        at: '2026-12-03T00:00:00.000Z',
+      },
+    ],
+    attempts: [
+      {
+        reqId: 'r1',
+        requirementVersion: 1,
+        candidateSha256: 'sha1',
+        attemptNumber: 1,
+        verdict: 'block',
+        failureKind: 'undetermined',
+        at: '2026-12-01T10:00:00.000Z',
+      },
+      {
+        reqId: 'r1',
+        requirementVersion: 1,
+        candidateSha256: 'sha1',
+        attemptNumber: 2,
+        verdict: 'pass',
+        failureKind: '',
+        at: '2026-12-02T10:00:00.000Z',
+      },
+      {
+        reqId: 'r2',
+        requirementVersion: 1,
+        candidateSha256: 'sha2',
+        attemptNumber: 1,
+        verdict: 'pass',
+        failureKind: '',
+        at: '2026-12-01T11:00:00.000Z',
+      },
+    ],
+  }
+}
+
+describe('verification attempt metrics', () => {
+  const to = new Date('2026-12-04T00:00:00.000Z')
+
+  it('counts attempts, distinct candidates, first attempt and repair outcomes', () => {
+    const metrics = computeVerificationMetrics({ facts: facts(), from: null, to })
+    expect(metrics).toMatchObject({
+      attempts: 3,
+      passed: 2,
+      blocked: 1,
+      passRate: 66.7,
+      requirements: 2,
+      attemptsPerRequirement: 1.5,
+      distinctCandidates: 2,
+      repeatedAttempts: 1,
+      firstAttempt: { pass: 1, total: 2, rate: 50 },
+      firstCandidateSuccess: { pass: 1, total: 2, rate: 50 },
+      repairSuccess: { pass: 1, total: 1, rate: 100 },
+      failureKinds: [{ kind: 'undetermined', count: 1 }],
+    })
+  })
+
+  it('windows attempts and only counts candidates created inside the window', () => {
+    const metrics = computeVerificationMetrics({
+      facts: facts(),
+      from: new Date('2026-12-02T00:00:00.000Z'),
+      to,
+    })
+    expect(metrics).toMatchObject({
+      attempts: 1,
+      passed: 1,
+      blocked: 0,
+      requirements: 1,
+      distinctCandidates: 1,
+      repeatedAttempts: 0,
+      firstAttempt: { pass: 1, total: 1, rate: 100 },
+      firstCandidateSuccess: { pass: 0, total: 0, rate: null },
+      repairSuccess: { pass: 0, total: 0, rate: null },
+    })
+  })
+
+  it('returns empty, not-zero semantics with no attempts', () => {
+    const metrics = computeVerificationMetrics({
+      facts: { ...facts(), attempts: [], candidates: [], commits: [] },
+      from: null,
+      to,
+    })
+    expect(metrics).toMatchObject({
+      attempts: 0,
+      passed: 0,
+      blocked: 0,
+      passRate: null,
+      requirements: 0,
+      attemptsPerRequirement: null,
+      distinctCandidates: 0,
+      repeatedAttempts: 0,
+      firstAttempt: { pass: 0, total: 0, rate: null },
+      firstCandidateSuccess: { pass: 0, total: 0, rate: null },
+      repairSuccess: { pass: 0, total: 0, rate: null },
+      failureKinds: [],
+    })
+  })
+
+  it('does not count a commit made after the measurement point', () => {
+    const late = facts()
+    const metrics = computeVerificationMetrics({
+      facts: late,
+      from: null,
+      to: new Date('2026-12-02T00:00:00.000Z'),
+    })
+    expect(metrics.firstCandidateSuccess).toEqual({ pass: 0, total: 2, rate: 0 })
+    expect(metrics.repairSuccess).toEqual({ pass: 0, total: 1, rate: 0 })
+  })
+
+  it('groups an empty failure kind as unspecified', () => {
+    const data = facts()
+    const attempts = data.attempts.map((attempt) =>
+      attempt.verdict === 'block' ? { ...attempt, failureKind: '' } : attempt,
+    )
+    const metrics = computeVerificationMetrics({ facts: { ...data, attempts }, from: null, to })
+    expect(metrics.failureKinds).toEqual([{ kind: 'unspecified', count: 1 }])
+  })
+})
+
+function reportFact(input: {
+  attemptId: string
+  reqId?: string
+  attemptNumber?: number
+  candidateSha256?: string
+  requirementVersion?: number
+  verifiedAt?: string
+  preparedStartedAt?: string | null
+  json: unknown
+}): VerificationReportFact {
+  return {
+    attemptId: input.attemptId,
+    reqId: input.reqId ?? 'r1',
+    planVersion: 1,
+    candidateSha256: input.candidateSha256 ?? 'sha1',
+    attemptNumber: input.attemptNumber ?? 1,
+    requirementVersion: input.requirementVersion ?? 1,
+    verdict: 'block',
+    failureKind: 'undetermined',
+    reportJson: typeof input.json === 'string' ? input.json : JSON.stringify(input.json),
+    verifiedAt: input.verifiedAt ?? '2026-12-01T00:00:00.000Z',
+    preparedStartedAt: input.preparedStartedAt ?? null,
+  }
+}
+
+function reportJson(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    candidateSha256: 'sha1',
+    requirementVersion: 1,
+    attemptNumber: 1,
+    verificationPlan: {
+      scenarios: [
+        {
+          scenario: 's1',
+          required: true,
+          acceptanceIds: ['AC-1'],
+          checks: [
+            { label: 'p1', expectFailure: false },
+            { label: 'n1', expectFailure: true },
+          ],
+        },
+        {
+          scenario: 's2',
+          required: true,
+          acceptanceIds: ['AC-2'],
+          checks: [{ label: 'p2', expectFailure: false }],
+        },
+        { scenario: 's3', required: false, checks: [] },
+      ],
+      changeReason: 'first plan',
+    },
+    scenarios: [
+      { scenario: 's1', status: 'pass' },
+      { scenario: 's2', status: 'fail' },
+      { scenario: 's3', status: 'pass' },
+    ],
+    acceptanceItems: ['AC-1', 'AC-2', 'AC-3'],
+    candidateIntegrity: { changes: ['verification/a.ts'], allowedPaths: ['verification/'] },
+    ...overrides,
+  }
+}
+
+describe('verification evidence metrics', () => {
+  const to = new Date('2026-12-04T00:00:00.000Z')
+
+  it('counts required scenario, acceptance, positive and negative control coverage', () => {
+    const evidence = computeVerificationEvidence({
+      reports: [reportFact({ attemptId: 'a1', json: reportJson() })],
+      from: null,
+      to,
+    })
+    expect(evidence).toMatchObject({
+      evaluatedRequirements: 1,
+      unreadableReports: 0,
+      attemptsWithReport: 1,
+      identityMismatches: 0,
+      requiredScenarios: 2,
+      requiredScenariosPassed: 1,
+      requiredScenarioRate: 50,
+      acceptanceCriteria: 3,
+      acceptanceCovered: 1,
+      acceptanceCoverage: 33.3,
+      positiveCovered: 1,
+      positiveCoverage: 50,
+      negativeCovered: 1,
+      negativeCoverage: 50,
+      integrityViolations: 0,
+      planChangeReasons: 0,
+      planChangesWithoutReason: 0,
+    })
+  })
+
+  it('flags report identity mismatch and a change outside allowed paths', () => {
+    const evidence = computeVerificationEvidence({
+      reports: [
+        reportFact({
+          attemptId: 'a1',
+          json: reportJson({
+            candidateSha256: 'other-sha',
+            candidateIntegrity: {
+              changes: ['verification/a.ts', 'src/runtime/service.ts'],
+              allowedPaths: ['verification/'],
+            },
+          }),
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(evidence.identityMismatches).toBe(1)
+    expect(evidence.integrityViolations).toBe(1)
+  })
+
+  it('counts a plan change with and without a change reason', () => {
+    const first = reportJson()
+    const changed = reportJson({
+      verificationPlan: {
+        scenarios: [
+          {
+            scenario: 's1',
+            required: true,
+            checks: [{ label: 'p1', expectFailure: false }],
+          },
+        ],
+      },
+    })
+    const withoutReason = computeVerificationEvidence({
+      reports: [
+        reportFact({
+          attemptId: 'a1',
+          json: first,
+          verifiedAt: '2026-12-01T00:00:00.000Z',
+        }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: changed,
+          verifiedAt: '2026-12-02T00:00:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(withoutReason.planChangesWithoutReason).toBe(1)
+    expect(withoutReason.planChangeReasons).toBe(0)
+    const changedPlan = {
+      scenarios: [
+        {
+          scenario: 's1',
+          required: true,
+          checks: [{ label: 'p1', expectFailure: false }],
+        },
+      ],
+      changeReason: 'previous plan missed the boundary case',
+    }
+    const withReason = computeVerificationEvidence({
+      reports: [
+        reportFact({ attemptId: 'a1', json: first }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: reportJson({ verificationPlan: changedPlan }),
+          verifiedAt: '2026-12-02T00:00:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(withReason.planChangeReasons).toBe(1)
+    expect(withReason.planChangesWithoutReason).toBe(0)
+  })
+
+  it('uses the latest attempt per requirement and reports unreadable latest reports', () => {
+    const evidence = computeVerificationEvidence({
+      reports: [
+        reportFact({ attemptId: 'a1', json: reportJson() }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: reportJson({ acceptanceItems: ['AC-1'] }),
+          verifiedAt: '2026-12-02T00:00:00.000Z',
+        }),
+        reportFact({
+          attemptId: 'a3',
+          reqId: 'r2',
+          json: '{not-json',
+          verifiedAt: '2026-12-03T00:00:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(evidence.evaluatedRequirements).toBe(1)
+    expect(evidence.attemptsWithReport).toBe(2)
+    expect(evidence.unreadableReports).toBe(1)
+    expect(evidence.acceptanceCriteria).toBe(1)
+  })
+})
+
+describe('verification efficiency metrics', () => {
+  const to = new Date('2026-12-04T00:00:00.000Z')
+
+  it('sums command records, executions, reuse and wall-clock durations independently', () => {
+    const json = reportJson({
+      commandExecution: {
+        records: 5,
+        executed: 3,
+        reused: 2,
+        executedDurationMs: 1000,
+        reusedOriginalDurationMs: 2500,
+      },
+      commands: [
+        { label: 'a', argv: ['x'] },
+        { label: 'b', argv: ['x'], reusedFrom: 'a' },
+        { label: 'c', argv: ['x'], reusedFrom: 'a' },
+      ],
+    })
+    const efficiency = computeVerificationEfficiency({
+      reports: [
+        reportFact({
+          attemptId: 'a1',
+          json,
+          preparedStartedAt: '2026-12-01T00:00:00.000Z',
+          verifiedAt: '2026-12-01T00:01:00.000Z',
+        }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: reportJson(),
+          preparedStartedAt: '2026-12-02T00:00:00.000Z',
+          verifiedAt: '2026-12-02T00:02:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(efficiency).toMatchObject({
+      attempts: 2,
+      attemptsWithCommandStats: 1,
+      commandRecords: 5,
+      commandsExecuted: 3,
+      commandsReused: 2,
+      commandReuseRate: 40,
+      executedDurationMs: 1000,
+      reusedOriginalDurationMs: 2500,
+      wallClockSamples: 2,
+      wallClockP50Ms: 60000,
+      wallClockP95Ms: 120000,
+      reuseViolations: 0,
+    })
+  })
+
+  it('counts a reused command whose source is missing or has a different argv', () => {
+    const json = reportJson({
+      commandExecution: {
+        records: 2,
+        executed: 1,
+        reused: 1,
+        executedDurationMs: 1,
+        reusedOriginalDurationMs: 2,
+      },
+      commands: [
+        { label: 'a', argv: ['x'] },
+        { label: 'b', argv: ['different'], reusedFrom: 'a' },
+        { label: 'c', argv: ['y'], reusedFrom: 'missing' },
+      ],
+    })
+    const efficiency = computeVerificationEfficiency({
+      reports: [reportFact({ attemptId: 'a1', json })],
+      from: null,
+      to,
+    })
+    expect(efficiency.reuseViolations).toBe(2)
+  })
+
+  it('returns null rates and quantiles when no attempt has command stats', () => {
+    const efficiency = computeVerificationEfficiency({
+      reports: [reportFact({ attemptId: 'a1', json: reportJson() })],
+      from: null,
+      to,
+    })
+    expect(efficiency).toMatchObject({
+      attemptsWithCommandStats: 0,
+      commandReuseRate: null,
+      wallClockSamples: 0,
+      wallClockP50Ms: null,
+      wallClockP95Ms: null,
+    })
+  })
+})

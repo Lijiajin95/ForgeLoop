@@ -50,6 +50,7 @@ function plan(reqId: string): TaskPlan {
 }
 
 function verification(reqId: string, verdict: 'pass' | 'block', at: string): void {
+  ensureRequirement(reqId)
   repository.recordVerification({
     requirementId: reqId,
     planVersion: 1,
@@ -66,7 +67,17 @@ function verification(reqId: string, verdict: 'pass' | 'block', at: string): voi
   })
 }
 
+function ensureRequirement(reqId: string): void {
+  repository.db
+    .prepare(
+      `INSERT OR IGNORE INTO requirements (req_id, project, created_at, status, blocked_reason)
+       VALUES (?, ?, '2026-10-01T00:00:00.000Z', 'in_progress', '')`,
+    )
+    .run(reqId, PROJECT)
+}
+
 function deployment(reqId: string, state: 'verified' | 'failed', at: string): void {
+  ensureRequirement(reqId)
   repository.recordDeployment({
     reqId,
     planVersion: 1,
@@ -435,5 +446,89 @@ describe('reliability dashboard', () => {
       mttrSeconds: null,
     })
     expect(report.runtime.recentEvents.some((event) => event.kind === 'ops')).toBe(true)
+  })
+
+  it('loads the archived M1–M4 delivery ledger and leaves it null when it is malformed', async () => {
+    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    mkdirSync(folder, { recursive: true })
+    const path = join(folder, 'real-delivery-ledger.json')
+    writeFileSync(
+      path,
+      JSON.stringify({
+        generatedAt: '2026-12-22T20:45:00.000Z',
+        source: 'audit',
+        runs: [
+          {
+            run: '84',
+            main: 'b382b165',
+            outcome: 'pass',
+            requirements: 2,
+            committed: 2,
+            blocked: 0,
+            candidates: 6,
+            distinctCandidates: 5,
+            attempts: 6,
+            passedAttempts: 5,
+            blockedAttempts: 1,
+            firstAttemptPass: 2,
+            firstCandidateSuccess: 1,
+            selfUpgrade: 'complete',
+            durationSeconds: 6911,
+          },
+        ],
+      }),
+    )
+    const report = await dashboard({ snapshot: snapshot() }).report('30d')
+    expect(report.testMetrics.deliveryArchive?.totals).toMatchObject({
+      runs: 1,
+      passedRuns: 1,
+      requirements: 2,
+      firstAttemptPass: 2,
+    })
+    expect(report.testMetrics.deliveryArchive?.runs[0]).toMatchObject({
+      run: '84',
+      main: 'b382b165',
+    })
+
+    writeFileSync(path, '{bad')
+    const broken = await dashboard({ snapshot: snapshot() }).report('30d')
+    expect(broken.testMetrics.deliveryArchive).toBeNull()
+  })
+
+  it('merges archived fault-injection records with the project store', async () => {
+    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(
+      join(folder, 'fault-injection-ledger.json'),
+      JSON.stringify({
+        records: [
+          {
+            runId: 'interrupt-1',
+            scenarioId: 'recovery-unknown',
+            level: 'isolated-real',
+            recoveryCorrect: true,
+            autoRecovered: true,
+            alert: false,
+            failed: false,
+          },
+        ],
+      }),
+    )
+    const archived = await dashboard({ snapshot: snapshot() }).report('30d')
+    expect(archived.testMetrics.faultInjection).toMatchObject({
+      records: 1,
+      coveredScenarios: 1,
+      recoveryCorrectRate: 100,
+    })
+
+    repository.db
+      .prepare(
+        `INSERT INTO fault_injection_runs (run_id, project, scenario_id, level, at)
+         VALUES ('db-1', ?, 'claim-crash', 'simulated', '2026-11-02T00:00:00.000Z')`,
+      )
+      .run(PROJECT)
+    const combined = await dashboard({ snapshot: snapshot() }).report('30d')
+    expect(combined.testMetrics.faultInjection.records).toBe(2)
+    expect(combined.testMetrics.faultInjection.coveredScenarios).toBe(2)
   })
 })
