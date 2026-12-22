@@ -507,7 +507,36 @@ function makeReport(overrides: Overrides = {}) {
       { key: 'scenarios.total', current: 5, previous: 4 },
       { key: 'scenarios.passed', current: 4, previous: 4 },
     ],
+    testMetrics: makeTestMetrics(),
     warnings: [],
+    ...overrides,
+  }
+}
+
+function makeTestMetrics(overrides: Overrides = {}) {
+  return {
+    window: {
+      key: '30d',
+      from: '2026-11-01T00:00:00Z',
+      to: '2026-12-01T00:00:00Z',
+    },
+    verification: {
+      attempts: 9,
+      passed: 5,
+      blocked: 4,
+      passRate: 55.6,
+      requirements: 4,
+      attemptsPerRequirement: 2.3,
+      distinctCandidates: 6,
+      repeatedAttempts: 3,
+      firstAttempt: { pass: 2, total: 4, rate: 50 },
+      firstCandidateSuccess: { pass: 1, total: 4, rate: 25 },
+      repairSuccess: { pass: 2, total: 3, rate: 66.7 },
+      failureKinds: [
+        { kind: 'undetermined', count: 2 },
+        { kind: 'test_error', count: 2 },
+      ],
+    },
     ...overrides,
   }
 }
@@ -1376,7 +1405,7 @@ describe('architecture metrics by commit', () => {
       ['diffusion', 'guideDiffusionTasks'],
       ['capabilities', 'guideCapabilitiesProof'],
     ]) {
-      const view = renderPane({ data: makeReport() }, [0, 1, '', '', observation])
+      const view = renderPane({ data: makeReport() }, [0, 1, 'overview', '', '', observation])
       const guide = must(
         elementsOf(view).find((item) => classNameOf(item).split(' ').includes('flb-arch-guide')),
         'observation guidance',
@@ -1416,7 +1445,9 @@ describe('architecture metrics by commit', () => {
       ],
     })
     const render = (group: string) =>
-      elementsOf(renderPane({ data: makeReport({ history }) }, [0, 1, second, '', group]))
+      elementsOf(
+        renderPane({ data: makeReport({ history }) }, [0, 1, 'overview', second, '', group]),
+      )
     const propagation = render('propagation')
     const choices = propagation.filter(
       ({ props }) => typeof props['data-arch-observation'] === 'string',
@@ -1468,7 +1499,7 @@ describe('architecture metrics by commit', () => {
   })
 
   it('leaves unverified architecture capabilities unknown and opens project evidence', () => {
-    const view = renderPane({ data: makeReport() }, [0, 1, '', '', 'capabilities'])
+    const view = renderPane({ data: makeReport() }, [0, 1, 'overview', '', '', 'capabilities'])
     const nodes = elementsOf(view)
     const capabilities = must(
       nodes.find((item) => classNameOf(item) === 'flb-arch-capabilities'),
@@ -1522,6 +1553,7 @@ describe('architecture metrics by commit', () => {
     const view = renderPane({ data: makeReport({ history }) }, [
       0,
       1,
+      'overview',
       a,
       'dependency-direction',
       'boundary',
@@ -1549,7 +1581,13 @@ describe('architecture metrics by commit', () => {
       ),
     )
     expect(stateWrites.flat()).toEqual(expect.arrayContaining(['scope-integrity', b, c]))
-    const ratio = renderPane({ data: makeReport({ history }) }, [0, 1, b, 'crossLayerRatio'])
+    const ratio = renderPane({ data: makeReport({ history }) }, [
+      0,
+      1,
+      'overview',
+      b,
+      'crossLayerRatio',
+    ])
     const ratioText = textOf(ratio)
     expect(ratioText).toContain('50.00%')
     expect(ratioText).toContain('reliability.architecture.incomparable')
@@ -1557,6 +1595,7 @@ describe('architecture metrics by commit', () => {
     const missing = renderPane({ data: makeReport({ history }) }, [
       0,
       1,
+      'overview',
       b,
       'scope-integrity',
       'boundary',
@@ -1621,7 +1660,15 @@ describe('architecture metrics by commit', () => {
       ],
     })
     const pane = (commit: string) =>
-      elementsOf(renderPane({ data: makeReport({ history }) }, [0, 1, commit, 'propagationCost']))
+      elementsOf(
+        renderPane({ data: makeReport({ history }) }, [
+          0,
+          1,
+          'overview',
+          commit,
+          'propagationCost',
+        ]),
+      )
     const row = (view: readonly ElementNode[], key: string) =>
       must(
         view.find(({ props }) => props['data-architecture-metric'] === key),
@@ -1683,5 +1730,54 @@ describe('per-file coverage', () => {
       }),
     })
     expect(textOf(node)).toContain('reliability.coverage.perFileMissing')
+  })
+})
+
+describe('metrics test tab', () => {
+  it('shows attempt-based verification metrics only after selecting the tests tab', () => {
+    const overview = renderPane({ data: makeReport() })
+    expect(textOf(overview)).toContain('reliability.tab.overview')
+    expect(textOf(overview)).toContain('reliability.tab.tests')
+    expect(textOf(overview)).not.toContain('reliability.tests.title')
+
+    const tests = renderPane({ data: makeReport() }, [0, 1, 'tests'])
+    expect(textOf(tests)).toContain('reliability.tests.title')
+    expect(textOf(tests)).toContain('55.6%')
+    expect(textOf(tests)).toContain('reliability.tests.firstAttempt')
+    expect(textOf(tests)).toContain('50%')
+    expect(textOf(tests)).toContain('reliability.tests.firstCandidate')
+    expect(textOf(tests)).toContain('25%')
+    expect(textOf(tests)).toContain('reliability.tests.repairSuccess')
+    expect(textOf(tests)).toContain('66.7%')
+    expect(textOf(tests)).toContain('reliability.tests.kind.undetermined')
+    expect(textOf(tests)).not.toContain('reliability.coverage.title')
+  })
+
+  it('shows an explicit empty message when there are no attempts', () => {
+    const tests = renderPane(
+      {
+        data: makeReport({
+          testMetrics: makeTestMetrics({
+            verification: {
+              attempts: 0,
+              passed: 0,
+              blocked: 0,
+              passRate: null,
+              requirements: 0,
+              attemptsPerRequirement: null,
+              distinctCandidates: 0,
+              repeatedAttempts: 0,
+              firstAttempt: { pass: 0, total: 0, rate: null },
+              firstCandidateSuccess: { pass: 0, total: 0, rate: null },
+              repairSuccess: { pass: 0, total: 0, rate: null },
+              failureKinds: [],
+            },
+          }),
+        }),
+      },
+      [0, 1, 'tests'],
+    )
+    expect(textOf(tests)).toContain('reliability.tests.noSamples')
+    expect(textOf(tests)).toContain('—')
   })
 })

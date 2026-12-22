@@ -50,6 +50,7 @@ import {
   type TaskRunFact,
   type VerificationFact,
 } from '../domain/reliability.js'
+import { computeVerificationMetrics, type TestMetricsView } from '../domain/test-metrics.js'
 import type { Repository } from '../records/repository.js'
 import { git, headCommit } from './workspace.js'
 
@@ -187,6 +188,7 @@ export interface ReliabilityReportView {
   readonly failureStages: readonly FailureStageCount[]
   readonly dispatch: readonly DispatchCount[]
   readonly scenarioCoverage: readonly DispatchCount[]
+  readonly testMetrics: TestMetricsView
   readonly warnings: readonly string[]
 }
 
@@ -430,6 +432,18 @@ export class ReliabilityDashboard {
       deliveries: deliveryStore.deliveries(this.project),
       interventions: deliveryStore.interventions(),
     })
+    const testMetrics: TestMetricsView = {
+      window: {
+        key: window,
+        from: range.from?.toISOString() ?? null,
+        to: range.to.toISOString(),
+      },
+      verification: computeVerificationMetrics({
+        facts: this.repository.devMetricFacts(this.project),
+        from: range.from,
+        to: range.to,
+      }),
+    }
     const runtime: ReliabilityRuntimeView = {
       ...core,
       trend: weeklyReliability({
@@ -472,6 +486,7 @@ export class ReliabilityDashboard {
       failureStages,
       dispatch,
       scenarioCoverage,
+      testMetrics,
       warnings,
     }
   }

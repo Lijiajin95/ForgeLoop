@@ -13,6 +13,7 @@ import {
 } from './part-apply-01'
 import { ReliabilityBar, ReliabilityTrend } from './part-apply-02'
 import { ArchitectureHistory } from './architecture-history'
+import { TestMetricsPanel } from './test-metrics-panel'
 
 type ReliabilitySnapshotView = ReliabilityContract.ReliabilitySnapshotView
 type ReliabilitySnapshot = ReliabilitySnapshotView
@@ -50,6 +51,7 @@ export function ReliabilityPane(props: {
   const wire = props.data
   const [compareCurrent, setCompareCurrent] = ReactRuntime.useState(0)
   const [compareBaseline, setCompareBaseline] = ReactRuntime.useState(1)
+  const [tab, setTab] = ReactRuntime.useState<'overview' | 'tests'>('overview')
   const evidence = ReactRuntime.useRef<HTMLDetailsElement>(null)
   if (!wire || !wire.snapshot) {
     return h(
@@ -65,46 +67,70 @@ export function ReliabilityPane(props: {
     'main',
     { className: 'flb-main-pane flb-rel-pane' },
     reliabilityErrorBanner({ t, error: props.error, onRetry: props.onRetry }),
-    h(ArchitectureHistory, {
-      t,
-      points: report.history.architecture ?? [],
-      onOpenEvidence: () => {
-        const details = evidence.current
-        if (!details) return
-        details.open = true
-        details.scrollIntoView({ block: 'start' })
-        details.querySelector('summary')?.focus({ preventScroll: true })
-      },
-    }),
     h(
-      'details',
-      { className: 'flb-rel-evidence', ref: evidence },
-      h('summary', null, t('reliability.architecture.evidenceTitle')),
-      reliabilityHead({ t, report, checkedAt: props.checkedAt }),
-      reliabilityVerdictBanner({ t, report }),
-      reliabilityWarnings({ t, report }),
-      reliabilityDevSection({ t, report }),
-      reliabilityFailureStagesSection({ t, report }),
-      reliabilityDispatchSection({ t, report }),
-      reliabilityDeliverySection({ t, report }),
-      reliabilityCompareSection({
-        t,
-        report,
-        current: compareCurrent,
-        baseline: compareBaseline,
-        onCurrent: setCompareCurrent,
-        onBaseline: setCompareBaseline,
-      }),
-      reliabilityKpiSection({ t, report }),
-      reliabilityGatesSection({ t, report }),
-      reliabilityCoverageSection({ t, report }),
-      reliabilityRuntimeSection({ t, report }),
-      reliabilitySamplesSection({ t, report }),
-      reliabilitySnapshotsSection({ t, report }),
-      reliabilityTrendSection({ t, report }),
-      reliabilityEventsSection({ t, report, onOpenRequirement: props.onOpenRequirement }),
-      h('div', { className: 'flb-rel-footnote' }, t('reliability.footnote')),
+      'div',
+      { className: 'flb-hier-tabs', role: 'tablist', 'aria-label': t('reliability.tabs.label') },
+      (['overview', 'tests'] as const).map((key) =>
+        h(
+          'button',
+          {
+            key,
+            type: 'button',
+            className: 'flb-hier-tab',
+            role: 'tab',
+            'aria-selected': tab === key,
+            onClick: () => {
+              setTab(key)
+            },
+          },
+          t(`reliability.tab.${key}`),
+        ),
+      ),
     ),
+    tab === 'tests'
+      ? h(TestMetricsPanel, { t, metrics: report.testMetrics })
+      : [
+          h(ArchitectureHistory, {
+            t,
+            points: report.history.architecture ?? [],
+            onOpenEvidence: () => {
+              const details = evidence.current
+              if (!details) return
+              details.open = true
+              details.scrollIntoView({ block: 'start' })
+              details.querySelector('summary')?.focus({ preventScroll: true })
+            },
+          }),
+          h(
+            'details',
+            { className: 'flb-rel-evidence', ref: evidence },
+            h('summary', null, t('reliability.architecture.evidenceTitle')),
+            reliabilityHead({ t, report, checkedAt: props.checkedAt }),
+            reliabilityVerdictBanner({ t, report }),
+            reliabilityWarnings({ t, report }),
+            reliabilityDevSection({ t, report }),
+            reliabilityFailureStagesSection({ t, report }),
+            reliabilityDispatchSection({ t, report }),
+            reliabilityDeliverySection({ t, report }),
+            reliabilityCompareSection({
+              t,
+              report,
+              current: compareCurrent,
+              baseline: compareBaseline,
+              onCurrent: setCompareCurrent,
+              onBaseline: setCompareBaseline,
+            }),
+            reliabilityKpiSection({ t, report }),
+            reliabilityGatesSection({ t, report }),
+            reliabilityCoverageSection({ t, report }),
+            reliabilityRuntimeSection({ t, report }),
+            reliabilitySamplesSection({ t, report }),
+            reliabilitySnapshotsSection({ t, report }),
+            reliabilityTrendSection({ t, report }),
+            reliabilityEventsSection({ t, report, onOpenRequirement: props.onOpenRequirement }),
+            h('div', { className: 'flb-rel-footnote' }, t('reliability.footnote')),
+          ),
+        ],
   )
 }
 

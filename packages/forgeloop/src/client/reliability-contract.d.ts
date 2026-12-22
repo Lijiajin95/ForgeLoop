@@ -658,7 +658,37 @@ declare namespace ReliabilityContract {
     readonly failureStages: readonly FailureStageCount[]
     readonly dispatch: readonly DispatchCount[]
     readonly scenarioCoverage: readonly DispatchCount[]
+    readonly testMetrics: TestMetricsView
     readonly warnings: readonly string[]
+  }
+
+  interface VerificationFailureKind {
+    readonly kind: string
+    readonly count: number
+  }
+
+  interface VerificationAttemptMetrics {
+    readonly attempts: number
+    readonly passed: number
+    readonly blocked: number
+    readonly passRate: number | null
+    readonly requirements: number
+    readonly attemptsPerRequirement: number | null
+    readonly distinctCandidates: number
+    readonly repeatedAttempts: number
+    readonly firstAttempt: ReliabilityRateView
+    readonly firstCandidateSuccess: ReliabilityRateView
+    readonly repairSuccess: ReliabilityRateView
+    readonly failureKinds: readonly VerificationFailureKind[]
+  }
+
+  interface TestMetricsView {
+    readonly window: {
+      readonly key: string
+      readonly from: string | null
+      readonly to: string
+    }
+    readonly verification: VerificationAttemptMetrics
   }
 
   interface ReliabilityDashboardOptions {

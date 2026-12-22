@@ -222,6 +222,23 @@ function reliabilityReport(
     failureStages: [],
     dispatch: [],
     scenarioCoverage: [],
+    testMetrics: {
+      window: { key: 'all', from: null, to: NOW },
+      verification: {
+        attempts: 0,
+        passed: 0,
+        blocked: 0,
+        passRate: null,
+        requirements: 0,
+        attemptsPerRequirement: null,
+        distinctCandidates: 0,
+        repeatedAttempts: 0,
+        firstAttempt: RATE,
+        firstCandidateSuccess: RATE,
+        repairSuccess: RATE,
+        failureKinds: [],
+      },
+    },
     warnings: [],
   }
 }
