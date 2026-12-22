@@ -874,4 +874,59 @@ describe('verification check result reuse on the real tool path', () => {
     await registry.run(reqId, 'second')
     expect(spawns).toBe(2)
   })
+
+  it('does not reuse a result after a git-ignored input file changes', async () => {
+    writeFileSync(join(project, '.gitignore'), '.forgeloop/\nignored.txt\n')
+    writeFileSync(join(project, 'ignored.txt'), 'A\n')
+    git(project, ['add', '.gitignore'])
+    git(project, ['commit', '-qm', 'ignore input'])
+    let spawns = 0
+    const argv = [
+      'node',
+      '-e',
+      "console.log(require('node:fs').readFileSync('ignored.txt','utf8').trim())",
+    ]
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'first', argv },
+        { label: 'second', argv },
+      ]),
+      formalTest: (request) => {
+        spawns += 1
+        const output = execFileSync('node', argv.slice(1), { cwd: project, encoding: 'utf8' })
+        return testResult(request, { output })
+      },
+    })
+    const first = await registry.run(reqId, 'first')
+    expect(first.ok).toBe(true)
+    expect(spawns).toBe(1)
+    writeFileSync(join(project, 'ignored.txt'), 'B\n')
+    const second = await registry.run(reqId, 'second')
+    expect(spawns).toBe(2)
+    expect(second.data?.['reusedFrom']).toBeUndefined()
+    expect(second.text).toContain('B')
+  })
+
+  it('does not return a cached success when the attempt is aborted during the async reuse check', async () => {
+    let spawns = 0
+    const controller = new AbortController()
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'first', argv: ['node', '-e', 'process.exit(0)'] },
+        { label: 'second', argv: ['node', '-e', 'process.exit(0)'] },
+      ]),
+      signal: controller.signal,
+      formalTest: (request) => {
+        spawns += 1
+        return testResult(request)
+      },
+    })
+    await registry.run(reqId, 'first')
+    const pending = registry.run(reqId, 'second')
+    controller.abort()
+    const second = await pending
+    expect(spawns).toBe(1)
+    expect(second.data?.['reusedFrom']).toBeUndefined()
+    expect(second.data?.['aborted']).toBe(true)
+  })
 })

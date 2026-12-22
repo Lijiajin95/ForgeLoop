@@ -26,7 +26,7 @@ import {
   businessReviewEvidenceWindow,
   workspaceChanges,
 } from './service-helpers.js'
-import { requireGit } from './workspace.js'
+import { git, requireGit } from './workspace.js'
 import { executeVerificationControls } from './verification-controls.js'
 import {
   parseVerificationControls,
@@ -81,7 +81,10 @@ interface ActiveContext {
   readonly runs: Map<string, VerificationCheckRecord>
   readonly integrityIssues: string[]
   readonly startedAt: string
-  readonly reusable: Map<string, { record: VerificationCheckRecord; integrityCount: number }>
+  readonly reusable: Map<
+    string,
+    { record: VerificationCheckRecord; integrityCount: number; ignoredDigest: string }
+  >
   materialsSha256?: string
 }
 
@@ -184,6 +187,38 @@ function safeLabel(label: string): string {
 }
 
 const SHELL_COMMANDS = new Set(['bash', 'sh', 'zsh', 'dash'])
+
+async function ignoredInputsDigest(workspace: string): Promise<string> {
+  const listed = await git(workspace, [
+    'ls-files',
+    '--others',
+    '--ignored',
+    '--exclude-standard',
+    '-z',
+  ])
+  if (listed.code !== 0) {
+    throw new RuleViolationError(
+      `无法枚举被忽略的输入文件：${listed.stderr.trim() || listed.stdout.trim()}`,
+    )
+  }
+  const lines: string[] = []
+  for (const path of listed.stdout
+    .split('\0')
+    .filter((item) => item !== '')
+    .sort()) {
+    try {
+      const stat = lstatSync(join(workspace, path))
+      if (stat.isSymbolicLink()) {
+        lines.push(`${path}:link:${readlinkSync(join(workspace, path))}`)
+      } else if (stat.isFile()) {
+        lines.push(`${path}:${stat.size}:${stat.mtimeMs}`)
+      }
+    } catch {
+      lines.push(`${path}:missing`)
+    }
+  }
+  return createHash('sha256').update(lines.join('\n')).digest('hex')
+}
 
 function missingMaterialPaths(workspace: string, argv: readonly string[]): string[] {
   const missing: string[] = []
@@ -309,6 +344,30 @@ export class VerificationCheckRegistry {
     return this.outcome(aborted, context, false)
   }
 
+  private missingMaterialOutcome(
+    context: ActiveContext,
+    check: VerificationCheckPlan,
+    missing: readonly string[],
+  ): VerificationCheckOutcome {
+    const record: VerificationCheckRecord = {
+      label: check.label,
+      argv: check.argv,
+      expectFailure: check.expectFailure,
+      ...(check.category ? { category: check.category } : {}),
+      materialsSha256:
+        context.materialsSha256 ?? verificationMaterialsDigest(context.activation.workspace),
+      exitCode: 1,
+      timedOut: false,
+      aborted: false,
+      durationMs: 0,
+      output: `验证脚本未创建：${missing.join('、')}；请先用测试材料工具写入后再执行该命令`,
+      logPath: '',
+      logSha256: '',
+    }
+    context.runs.set(check.label, record)
+    return this.outcome(record, context, false)
+  }
+
   private async executePlannedCheck(
     context: ActiveContext,
     check: VerificationCheckPlan,
@@ -320,6 +379,8 @@ export class VerificationCheckRegistry {
     if (existing) return this.outcome(existing, context, true)
     context.materialsSha256 ??= verificationMaterialsDigest(context.activation.workspace)
     const reusable = await this.reusableFor(context, check)
+    const stoppedAfterReuse = this.abortedCheckOutcome(context, check)
+    if (stoppedAfterReuse !== null) return stoppedAfterReuse
     if (reusable !== undefined) {
       const record: VerificationCheckRecord = {
         ...reusable,
@@ -332,6 +393,8 @@ export class VerificationCheckRegistry {
       return this.outcome(record, context, false, true)
     }
     const headBefore = await this.headOf(context)
+    const stoppedAfterHead = this.abortedCheckOutcome(context, check)
+    if (stoppedAfterHead !== null) return stoppedAfterHead
     if (headBefore !== context.activation.head) {
       context.rejections.add('候选提交变化')
       this.addIntegrityIssue(context, '验证期间候选提交发生变化')
@@ -342,24 +405,7 @@ export class VerificationCheckRegistry {
       }
     }
     const missing = missingMaterialPaths(context.activation.workspace, check.argv)
-    if (missing.length > 0) {
-      const record: VerificationCheckRecord = {
-        label,
-        argv: check.argv,
-        expectFailure: check.expectFailure,
-        ...(check.category ? { category: check.category } : {}),
-        materialsSha256: context.materialsSha256,
-        exitCode: 1,
-        timedOut: false,
-        aborted: false,
-        durationMs: 0,
-        output: `验证脚本未创建：${missing.join('、')}；请先用测试材料工具写入后再执行该命令`,
-        logPath: '',
-        logSha256: '',
-      }
-      context.runs.set(label, record)
-      return this.outcome(record, context, false)
-    }
+    if (missing.length > 0) return this.missingMaterialOutcome(context, check, missing)
     const index = context.runs.size + 1
     const logPath = join(context.activation.dir, `verification-${index}-${safeLabel(label)}.log`)
     let execution: VerificationCheckRun
@@ -394,7 +440,7 @@ export class VerificationCheckRegistry {
       }
       context.runs.set(label, record)
       await this.checkIntegrity(context)
-      this.rememberReusable(context, check, record)
+      await this.rememberReusable(context, check, record)
       return this.outcome(record, context, false)
     } catch (error) {
       execution = {
@@ -646,17 +692,24 @@ export class VerificationCheckRegistry {
     }
   }
 
-  private rememberReusable(
+  private async rememberReusable(
     context: ActiveContext,
     check: VerificationCheckPlan,
     record: VerificationCheckRecord,
-  ): void {
+  ): Promise<void> {
     if (check.expectFailure) return
     if (record.exitCode !== 0 || record.timedOut || record.aborted) return
     if (context.integrityIssues.length > 0) return
+    let ignoredDigest: string
+    try {
+      ignoredDigest = await ignoredInputsDigest(context.activation.workspace)
+    } catch {
+      return
+    }
     context.reusable.set(JSON.stringify(check.argv), {
       record,
       integrityCount: context.integrityIssues.length,
+      ignoredDigest,
     })
   }
 
@@ -676,6 +729,13 @@ export class VerificationCheckRegistry {
     if (entry.record.materialsSha256 !== materials) return undefined
     await this.checkIntegrity(context)
     if (context.integrityIssues.length !== entry.integrityCount) return undefined
+    let ignoredDigest: string
+    try {
+      ignoredDigest = await ignoredInputsDigest(context.activation.workspace)
+    } catch {
+      return undefined
+    }
+    if (ignoredDigest !== entry.ignoredDigest) return undefined
     return entry.record
   }
 
