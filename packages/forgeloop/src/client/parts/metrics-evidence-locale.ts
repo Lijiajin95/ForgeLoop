@@ -14,6 +14,21 @@ export const metricsEvidenceZh = {
   'reliability.evidence.noSample': '窗口内没有可解析的验证证据报告。',
   'reliability.evidence.footnote':
     '按窗口内每个需求最新验证尝试的 report_json 统计：必过场景需 status=pass；有效正向/负向要求 plan 中相应 check；身份不一致 = 报告内 candidate/version/attempt 与行记录不符。',
+  'reliability.efficiency.title': '测试稳定性与验证效率',
+  'reliability.efficiency.commandReuseRate': '命令复用率',
+  'reliability.efficiency.executedCommandTime': '实际命令执行耗时',
+  'reliability.efficiency.wallClockP50': '验证端到端墙钟 P50',
+  'reliability.efficiency.wallClockP95Ms': '验证端到端墙钟 P95',
+  'reliability.efficiency.reuseViolations': '复用疑点数',
+  'reliability.efficiency.attemptsWithCommandStats': '有命令统计的尝试',
+  'reliability.efficiency.commandRecords': '命令记录数',
+  'reliability.efficiency.commandsExecuted': '实际子进程执行数',
+  'reliability.efficiency.commandsReused': '缓存复用数',
+  'reliability.efficiency.executedDurationMs': '实际执行耗时合计',
+  'reliability.efficiency.reusedOriginalDurationMs': '复用原始耗时（潜在节省）',
+  'reliability.efficiency.wallClockSamples': '墙钟样本数',
+  'reliability.efficiency.footnote':
+    '命令记录数、实际执行数与复用数分别来自每次尝试的 commandExecution，互不推导；复用原始耗时只是潜在节省，不代表实际收益。墙钟 = verified_at − 同一尝试的准备 started_at。复用疑点 = reusedFrom 指向缺失、本身也被复用或 argv 不同的记录。',
 }
 
 export const metricsEvidenceEn = {
@@ -32,4 +47,19 @@ export const metricsEvidenceEn = {
   'reliability.evidence.noSample': 'No parsable verification evidence reports in this window.',
   'reliability.evidence.footnote':
     'From the latest verification attempt per requirement in this window: required scenarios need status=pass; valid positive and negative coverage require the matching plan check; identity mismatch means the report candidate/version/attempt differs from the stored attempt row.',
+  'reliability.efficiency.title': 'Test stability and verification efficiency',
+  'reliability.efficiency.commandReuseRate': 'Command reuse rate',
+  'reliability.efficiency.executedCommandTime': 'Executed command time',
+  'reliability.efficiency.wallClockP50': 'End-to-end wall clock P50',
+  'reliability.efficiency.wallClockP95Ms': 'End-to-end wall clock P95',
+  'reliability.efficiency.reuseViolations': 'Reuse concerns',
+  'reliability.efficiency.attemptsWithCommandStats': 'Attempts with command stats',
+  'reliability.efficiency.commandRecords': 'Command records',
+  'reliability.efficiency.commandsExecuted': 'Actual subprocess executions',
+  'reliability.efficiency.commandsReused': 'Cache reuse count',
+  'reliability.efficiency.executedDurationMs': 'Executed duration total',
+  'reliability.efficiency.reusedOriginalDurationMs': 'Reused original duration (potential saving)',
+  'reliability.efficiency.wallClockSamples': 'Wall-clock samples',
+  'reliability.efficiency.footnote':
+    'Command records, actual executions and reuse counts each come from commandExecution and are not derived from one another. Reused original duration is only potential savings. Wall clock = verified_at − preparation started_at for the same attempt. Reuse concern = reusedFrom missing, pointing at another reused record, or a different argv.',
 }

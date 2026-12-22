@@ -769,6 +769,20 @@ exports[`runtime empty-state payloads > keeps status, reliability, ops, requests
     "warnings": [],
   },
   "testMetrics": {
+    "efficiency": {
+      "attempts": 0,
+      "attemptsWithCommandStats": 0,
+      "commandRecords": 0,
+      "commandReuseRate": null,
+      "commandsExecuted": 0,
+      "commandsReused": 0,
+      "executedDurationMs": 0,
+      "reuseViolations": 0,
+      "reusedOriginalDurationMs": 0,
+      "wallClockP50Ms": null,
+      "wallClockP95Ms": null,
+      "wallClockSamples": 0,
+    },
     "evidence": {
       "acceptanceCoverage": null,
       "acceptanceCovered": 0,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DevMetricFacts } from '../src/domain/dev-metrics.js'
 import {
+  computeVerificationEfficiency,
   computeVerificationEvidence,
   computeVerificationMetrics,
   type VerificationReportFact,
@@ -160,6 +161,7 @@ function reportFact(input: {
   candidateSha256?: string
   requirementVersion?: number
   verifiedAt?: string
+  preparedStartedAt?: string | null
   json: unknown
 }): VerificationReportFact {
   return {
@@ -173,6 +175,7 @@ function reportFact(input: {
     failureKind: 'undetermined',
     reportJson: typeof input.json === 'string' ? input.json : JSON.stringify(input.json),
     verifiedAt: input.verifiedAt ?? '2026-12-01T00:00:00.000Z',
+    preparedStartedAt: input.preparedStartedAt ?? null,
   }
 }
 
@@ -347,5 +350,97 @@ describe('verification evidence metrics', () => {
     expect(evidence.attemptsWithReport).toBe(2)
     expect(evidence.unreadableReports).toBe(1)
     expect(evidence.acceptanceCriteria).toBe(1)
+  })
+})
+
+describe('verification efficiency metrics', () => {
+  const to = new Date('2026-12-04T00:00:00.000Z')
+
+  it('sums command records, executions, reuse and wall-clock durations independently', () => {
+    const json = reportJson({
+      commandExecution: {
+        records: 5,
+        executed: 3,
+        reused: 2,
+        executedDurationMs: 1000,
+        reusedOriginalDurationMs: 2500,
+      },
+      commands: [
+        { label: 'a', argv: ['x'] },
+        { label: 'b', argv: ['x'], reusedFrom: 'a' },
+        { label: 'c', argv: ['x'], reusedFrom: 'a' },
+      ],
+    })
+    const efficiency = computeVerificationEfficiency({
+      reports: [
+        reportFact({
+          attemptId: 'a1',
+          json,
+          preparedStartedAt: '2026-12-01T00:00:00.000Z',
+          verifiedAt: '2026-12-01T00:01:00.000Z',
+        }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: reportJson(),
+          preparedStartedAt: '2026-12-02T00:00:00.000Z',
+          verifiedAt: '2026-12-02T00:02:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(efficiency).toMatchObject({
+      attempts: 2,
+      attemptsWithCommandStats: 1,
+      commandRecords: 5,
+      commandsExecuted: 3,
+      commandsReused: 2,
+      commandReuseRate: 40,
+      executedDurationMs: 1000,
+      reusedOriginalDurationMs: 2500,
+      wallClockSamples: 2,
+      wallClockP50Ms: 60000,
+      wallClockP95Ms: 120000,
+      reuseViolations: 0,
+    })
+  })
+
+  it('counts a reused command whose source is missing or has a different argv', () => {
+    const json = reportJson({
+      commandExecution: {
+        records: 2,
+        executed: 1,
+        reused: 1,
+        executedDurationMs: 1,
+        reusedOriginalDurationMs: 2,
+      },
+      commands: [
+        { label: 'a', argv: ['x'] },
+        { label: 'b', argv: ['different'], reusedFrom: 'a' },
+        { label: 'c', argv: ['y'], reusedFrom: 'missing' },
+      ],
+    })
+    const efficiency = computeVerificationEfficiency({
+      reports: [reportFact({ attemptId: 'a1', json })],
+      from: null,
+      to,
+    })
+    expect(efficiency.reuseViolations).toBe(2)
+  })
+
+  it('returns null rates and quantiles when no attempt has command stats', () => {
+    const efficiency = computeVerificationEfficiency({
+      reports: [reportFact({ attemptId: 'a1', json: reportJson() })],
+      from: null,
+      to,
+    })
+    expect(efficiency).toMatchObject({
+      attemptsWithCommandStats: 0,
+      commandReuseRate: null,
+      wallClockSamples: 0,
+      wallClockP50Ms: null,
+      wallClockP95Ms: null,
+    })
   })
 })

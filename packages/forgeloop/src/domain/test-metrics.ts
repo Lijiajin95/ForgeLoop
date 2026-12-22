@@ -32,6 +32,7 @@ export interface TestMetricsView {
   readonly window: TestMetricsWindow
   readonly verification: VerificationAttemptMetrics
   readonly evidence: VerificationEvidenceMetrics
+  readonly efficiency: VerificationEfficiencyMetrics
 }
 
 export interface VerificationReportFact {
@@ -45,6 +46,7 @@ export interface VerificationReportFact {
   readonly failureKind: string
   readonly reportJson: string
   readonly verifiedAt: string
+  readonly preparedStartedAt: string | null
 }
 
 export interface VerificationEvidenceMetrics {
@@ -67,6 +69,21 @@ export interface VerificationEvidenceMetrics {
   readonly planChangesWithoutReason: number
 }
 
+export interface VerificationEfficiencyMetrics {
+  readonly attempts: number
+  readonly attemptsWithCommandStats: number
+  readonly commandRecords: number
+  readonly commandsExecuted: number
+  readonly commandsReused: number
+  readonly commandReuseRate: number | null
+  readonly executedDurationMs: number
+  readonly reusedOriginalDurationMs: number
+  readonly wallClockSamples: number
+  readonly wallClockP50Ms: number | null
+  readonly wallClockP95Ms: number | null
+  readonly reuseViolations: number
+}
+
 interface ReportEvidence {
   readonly candidateSha256: string | null
   readonly requirementVersion: number | null
@@ -80,6 +97,16 @@ interface ReportEvidence {
   readonly integrityViolations: number
   readonly changeReason: string
   readonly planDigest: string
+  readonly commandStats: CommandStats | null
+  readonly reuseViolations: number
+}
+
+interface CommandStats {
+  readonly records: number
+  readonly executed: number
+  readonly reused: number
+  readonly executedDurationMs: number
+  readonly reusedOriginalDurationMs: number
 }
 
 function inWindow(at: string, from: Date | null, to: Date): boolean {
@@ -271,6 +298,48 @@ function changedValidation(report: Record<string, unknown>): {
   }
 }
 
+function nonNegativeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+}
+
+function commandStatsOf(report: Record<string, unknown>): CommandStats | null {
+  const row = asRecord(report['commandExecution'])
+  if (row === undefined || typeof row['records'] !== 'number') return null
+  return {
+    records: nonNegativeNumber(row['records']),
+    executed: nonNegativeNumber(row['executed']),
+    reused: nonNegativeNumber(row['reused']),
+    executedDurationMs: nonNegativeNumber(row['executedDurationMs']),
+    reusedOriginalDurationMs: nonNegativeNumber(row['reusedOriginalDurationMs']),
+  }
+}
+
+function reuseViolationsOf(report: Record<string, unknown>): number {
+  const commands = records(report['commands'])
+  const byLabel = new Map<string, Record<string, unknown>>()
+  for (const command of commands) {
+    if (typeof command['label'] === 'string') byLabel.set(command['label'], command)
+  }
+  let violations = 0
+  for (const command of commands) {
+    const from = command['reusedFrom']
+    if (typeof from !== 'string' || from === '') continue
+    const source = byLabel.get(from)
+    const sourceReused =
+      source !== undefined &&
+      typeof source['reusedFrom'] === 'string' &&
+      source['reusedFrom'] !== ''
+    if (
+      source === undefined ||
+      sourceReused ||
+      JSON.stringify(source['argv']) !== JSON.stringify(command['argv'])
+    ) {
+      violations += 1
+    }
+  }
+  return violations
+}
+
 function parseReportEvidence(json: string): ReportEvidence | null {
   let raw: unknown
   try {
@@ -316,6 +385,8 @@ function parseReportEvidence(json: string): ReportEvidence | null {
     integrityViolations: validation.violations,
     changeReason: validation.changeReason,
     planDigest: JSON.stringify(plans),
+    commandStats: commandStatsOf(report),
+    reuseViolations: reuseViolationsOf(report),
   }
 }
 
@@ -443,5 +514,65 @@ export function computeVerificationEvidence(input: {
     integrityViolations,
     planChangeReasons: changes.withReason,
     planChangesWithoutReason: changes.withoutReason,
+  }
+}
+
+function percentile(values: readonly number[], fraction: number): number | null {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((left, right) => left - right)
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(fraction * sorted.length) - 1))
+  return Math.round(sorted[index] ?? 0)
+}
+
+export function computeVerificationEfficiency(input: {
+  readonly reports: readonly VerificationReportFact[]
+  readonly from: Date | null
+  readonly to: Date
+}): VerificationEfficiencyMetrics {
+  const attempts = input.reports.filter((attempt) =>
+    inWindow(attempt.verifiedAt, input.from, input.to),
+  )
+  let attemptsWithCommandStats = 0
+  let commandRecords = 0
+  let commandsExecuted = 0
+  let commandsReused = 0
+  let executedDurationMs = 0
+  let reusedOriginalDurationMs = 0
+  let reuseViolations = 0
+  const wallClocks: number[] = []
+  for (const attempt of attempts) {
+    const evidence = parseReportEvidence(attempt.reportJson)
+    if (evidence !== null) {
+      reuseViolations += evidence.reuseViolations
+      if (evidence.commandStats !== null) {
+        attemptsWithCommandStats += 1
+        commandRecords += evidence.commandStats.records
+        commandsExecuted += evidence.commandStats.executed
+        commandsReused += evidence.commandStats.reused
+        executedDurationMs += evidence.commandStats.executedDurationMs
+        reusedOriginalDurationMs += evidence.commandStats.reusedOriginalDurationMs
+      }
+    }
+    if (attempt.preparedStartedAt !== null && attempt.preparedStartedAt !== '') {
+      const start = Date.parse(attempt.preparedStartedAt)
+      const end = Date.parse(attempt.verifiedAt)
+      if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+        wallClocks.push(end - start)
+      }
+    }
+  }
+  return {
+    attempts: attempts.length,
+    attemptsWithCommandStats,
+    commandRecords,
+    commandsExecuted,
+    commandsReused,
+    commandReuseRate: rateOf(commandsReused, commandRecords).rate,
+    executedDurationMs,
+    reusedOriginalDurationMs,
+    wallClockSamples: wallClocks.length,
+    wallClockP50Ms: percentile(wallClocks, 0.5),
+    wallClockP95Ms: percentile(wallClocks, 0.95),
+    reuseViolations,
   }
 }

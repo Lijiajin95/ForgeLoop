@@ -230,7 +230,12 @@ export class ReliabilityStore extends OpsStore {
     const rows = this.db
       .prepare(
         `SELECT a.attempt_id, a.req_id, a.plan_version, a.candidate_sha256, a.attempt_number,
-                a.requirement_version, a.verdict, a.failure_kind, a.report_json, a.verified_at
+                a.requirement_version, a.verdict, a.failure_kind, a.report_json, a.verified_at,
+                (SELECT p.started_at FROM verification_attempt_preparations AS p
+                  WHERE p.req_id = a.req_id AND p.plan_version = a.plan_version
+                    AND p.candidate_sha256 = a.candidate_sha256
+                    AND p.attempt_number = a.attempt_number
+                  ORDER BY p.started_at DESC LIMIT 1) AS prepared_started_at
          FROM requirement_verification_attempts AS a
          JOIN requirements AS r ON r.req_id = a.req_id
          WHERE r.project = ?
@@ -248,6 +253,7 @@ export class ReliabilityStore extends OpsStore {
       failureKind: text(row, 'failure_kind'),
       reportJson: text(row, 'report_json'),
       verifiedAt: text(row, 'verified_at'),
+      preparedStartedAt: text(row, 'prepared_started_at') || null,
     }))
   }
 

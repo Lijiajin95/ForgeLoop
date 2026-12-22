@@ -51,6 +51,7 @@ import {
   type VerificationFact,
 } from '../domain/reliability.js'
 import {
+  computeVerificationEfficiency,
   computeVerificationEvidence,
   computeVerificationMetrics,
   type TestMetricsView,
@@ -436,6 +437,7 @@ export class ReliabilityDashboard {
       deliveries: deliveryStore.deliveries(this.project),
       interventions: deliveryStore.interventions(),
     })
+    const verificationReports = this.repository.reliabilityVerificationReports(this.project)
     const testMetrics: TestMetricsView = {
       window: {
         key: window,
@@ -448,7 +450,12 @@ export class ReliabilityDashboard {
         to: range.to,
       }),
       evidence: computeVerificationEvidence({
-        reports: this.repository.reliabilityVerificationReports(this.project),
+        reports: verificationReports,
+        from: range.from,
+        to: range.to,
+      }),
+      efficiency: computeVerificationEfficiency({
+        reports: verificationReports,
         from: range.from,
         to: range.to,
       }),

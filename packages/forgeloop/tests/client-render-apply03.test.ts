@@ -538,6 +538,7 @@ function makeTestMetrics(overrides: Overrides = {}) {
       ],
     },
     evidence: makeEvidence(),
+    efficiency: makeEfficiency(),
     ...overrides,
   }
 }
@@ -561,6 +562,24 @@ function makeEvidence(overrides: Overrides = {}) {
     integrityViolations: 0,
     planChangeReasons: 2,
     planChangesWithoutReason: 0,
+    ...overrides,
+  }
+}
+
+function makeEfficiency(overrides: Overrides = {}) {
+  return {
+    attempts: 9,
+    attemptsWithCommandStats: 3,
+    commandRecords: 54,
+    commandsExecuted: 42,
+    commandsReused: 12,
+    commandReuseRate: 22.2,
+    executedDurationMs: 120000,
+    reusedOriginalDurationMs: 45000,
+    wallClockSamples: 8,
+    wallClockP50Ms: 60000,
+    wallClockP95Ms: 180000,
+    reuseViolations: 0,
     ...overrides,
   }
 }
@@ -1780,6 +1799,9 @@ describe('metrics test tab', () => {
     expect(textOf(tests)).toContain('reliability.evidence.negative')
     expect(textOf(tests)).toContain('reliability.evidence.identity')
     expect(textOf(tests)).toContain('80%')
+    expect(textOf(tests)).toContain('reliability.efficiency.title')
+    expect(textOf(tests)).toContain('reliability.efficiency.commandReuseRate')
+    expect(textOf(tests)).toContain('reliability.efficiency.wallClockP50')
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 

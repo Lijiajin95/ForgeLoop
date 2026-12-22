@@ -690,6 +690,7 @@ declare namespace ReliabilityContract {
     }
     readonly verification: VerificationAttemptMetrics
     readonly evidence: VerificationEvidenceMetrics
+    readonly efficiency: VerificationEfficiencyMetrics
   }
 
   interface VerificationEvidenceMetrics {
@@ -710,6 +711,21 @@ declare namespace ReliabilityContract {
     readonly integrityViolations: number
     readonly planChangeReasons: number
     readonly planChangesWithoutReason: number
+  }
+
+  interface VerificationEfficiencyMetrics {
+    readonly attempts: number
+    readonly attemptsWithCommandStats: number
+    readonly commandRecords: number
+    readonly commandsExecuted: number
+    readonly commandsReused: number
+    readonly commandReuseRate: number | null
+    readonly executedDurationMs: number
+    readonly reusedOriginalDurationMs: number
+    readonly wallClockSamples: number
+    readonly wallClockP50Ms: number | null
+    readonly wallClockP95Ms: number | null
+    readonly reuseViolations: number
   }
 
   interface ReliabilityDashboardOptions {

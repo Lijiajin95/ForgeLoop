@@ -1,6 +1,6 @@
 import { h } from './runtime'
 import { Chip } from './shared'
-import { ReliabilityKpi } from './part-apply-01'
+import { ReliabilityKpi, reliabilityDuration } from './part-apply-01'
 
 type AttemptMetrics = ReliabilityContract.VerificationAttemptMetrics
 
@@ -84,6 +84,73 @@ function evidenceSection(t: Translator, evidence: ReliabilityContract.Verificati
 
 function mathText(covered: number, total: number): string {
   return `${String(covered)}/${String(total)}`
+}
+
+function efficiencySection(
+  t: Translator,
+  efficiency: ReliabilityContract.VerificationEfficiencyMetrics,
+) {
+  const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
+  const rows: readonly (readonly [string, number | string])[] = [
+    ['attemptsWithCommandStats', efficiency.attemptsWithCommandStats],
+    ['commandRecords', efficiency.commandRecords],
+    ['commandsExecuted', efficiency.commandsExecuted],
+    ['commandsReused', efficiency.commandsReused],
+    ['executedDurationMs', reliabilityDuration(efficiency.executedDurationMs)],
+    ['reusedOriginalDurationMs', reliabilityDuration(efficiency.reusedOriginalDurationMs)],
+    ['wallClockSamples', efficiency.wallClockSamples],
+    ['wallClockP95Ms', reliabilityDuration(efficiency.wallClockP95Ms)],
+  ]
+  return h(
+    'section',
+    { className: 'flb-rel-block flb-test-efficiency' },
+    h('div', { className: 'flb-rel-block-title' }, t('reliability.efficiency.title')),
+    h(
+      'div',
+      { className: 'flb-rel-kpis' },
+      h(ReliabilityKpi, {
+        label: t('reliability.efficiency.commandReuseRate'),
+        value: percent(efficiency.commandReuseRate),
+        note: `${String(efficiency.commandsReused)}/${String(efficiency.commandRecords)}`,
+        tone: efficiency.commandReuseRate === null ? 'idle' : 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.efficiency.executedCommandTime'),
+        value: reliabilityDuration(efficiency.executedDurationMs),
+        note: t('reliability.sample', { count: efficiency.attemptsWithCommandStats }),
+        tone: 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.efficiency.wallClockP50'),
+        value: reliabilityDuration(efficiency.wallClockP50Ms),
+        note: t('reliability.sample', { count: efficiency.wallClockSamples }),
+        tone: 'brand',
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.efficiency.reuseViolations'),
+        value: String(efficiency.reuseViolations),
+        note: t('reliability.sample', { count: efficiency.commandsReused }),
+        tone: efficiency.reuseViolations === 0 ? 'success' : 'error',
+      }),
+    ),
+    h(
+      'table',
+      { className: 'flb-rel-table flb-test-efficiency-table' },
+      h(
+        'tbody',
+        null,
+        rows.map(([key, value]) =>
+          h(
+            'tr',
+            { key },
+            h('th', { scope: 'row' }, t(`reliability.efficiency.${key}`)),
+            h('td', null, String(value)),
+          ),
+        ),
+      ),
+    ),
+    h('div', { className: 'flb-rel-footnote' }, t('reliability.efficiency.footnote')),
+  )
 }
 
 export function TestMetricsPanel(props: {
@@ -180,6 +247,7 @@ export function TestMetricsPanel(props: {
         )
       : null,
     evidenceSection(t, view.evidence),
+    efficiencySection(t, view.efficiency),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.tests.footnote')),
   )
 }
