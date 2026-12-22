@@ -1,9 +1,14 @@
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   BASE_NODE_IMAGE,
   candidateBuildArgs,
   imagePinIssues,
   isVerificationCandidateHistory,
+  lockfileSha256,
   parseImagePin,
   staticPinIssues,
   type VerificationImagePin,
@@ -130,5 +135,23 @@ describe('verification candidate image fingerprint', () => {
     expect(isVerificationCandidateHistory(['ENTRYPOINT ["node" "scripts/ts/other.ts"]'])).toBe(
       false,
     )
+  })
+})
+
+describe('lockfileSha256', () => {
+  it('hashes LF and CRLF checkouts to the same digest', () => {
+    const lf = mkdtempSync(join(tmpdir(), 'forgeloop-lockfile-lf-'))
+    const crlf = mkdtempSync(join(tmpdir(), 'forgeloop-lockfile-crlf-'))
+    try {
+      const content = 'lockfileVersion: 9.0\nimporters:\n  .:\n'
+      writeFileSync(join(lf, 'pnpm-lock.yaml'), content, 'utf8')
+      writeFileSync(join(crlf, 'pnpm-lock.yaml'), content.replaceAll('\n', '\r\n'), 'utf8')
+      const expected = createHash('sha256').update(content, 'utf8').digest('hex')
+      expect(lockfileSha256(lf)).toBe(expected)
+      expect(lockfileSha256(crlf)).toBe(expected)
+    } finally {
+      rmSync(lf, { recursive: true, force: true })
+      rmSync(crlf, { recursive: true, force: true })
+    }
   })
 })

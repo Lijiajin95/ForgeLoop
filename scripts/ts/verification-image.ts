@@ -47,9 +47,8 @@ function text(value: unknown): string | undefined {
 }
 
 export function lockfileSha256(root = ROOT): string {
-  return createHash('sha256')
-    .update(readFileSync(join(root, 'pnpm-lock.yaml')))
-    .digest('hex')
+  const lockfile = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8').replaceAll('\r\n', '\n')
+  return createHash('sha256').update(lockfile, 'utf8').digest('hex')
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
