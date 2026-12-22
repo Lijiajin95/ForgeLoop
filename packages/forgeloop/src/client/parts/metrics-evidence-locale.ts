@@ -189,6 +189,23 @@ export const metricsEvidenceZh = {
   'reliability.sections.deliveryNotes': 'run 备注与证据路径',
   'reliability.sections.deliveryFootnote':
     '数据来源：reports/test-metrics-investigation-2026-12-22 真实 run 审计台账（含 run-88 补充），非实时 SQLite 复算；合规成功以审计结论为准，exit 0 不等于合规成功。SQLite human_interventions 0 行不含 owner 授权，不能据此说没有人工介入。',
+  'reliability.method.title': '计算方法与用途',
+  'reliability.method.metric': '指标',
+  'reliability.method.purpose': '用途',
+  'reliability.method.formula': '计算公式',
+  'reliability.method.source': '数据来源',
+  'reliability.method.limitsTitle': '已知局限与缺失处理',
+  'reliability.method.limits1': '比率分母为 0 时返回 null 并显示「—（无样本）」，不显示 0%。',
+  'reliability.method.limits2':
+    '门禁类指标沿用现有阈值（逐文件四项门槛、mutation break），页面不新增门禁。',
+  'reliability.method.limits3':
+    '缺失、未运行、跳过、证据不足都不计为通过；跨版本比较必须对齐同一快照测量点与可比窗口。',
+  'reliability.method.limits4':
+    'testMetrics 是按测量点向前窗口的 SQLite 实时聚合，snapshot 是快照当时的值；两者不混算。',
+  'reliability.method.purpose.gate': '强制质量门禁',
+  'reliability.method.purpose.warning': '风险预警',
+  'reliability.method.purpose.trend': '趋势观察',
+  'reliability.method.purpose.diagnosis': '调查诊断',
 }
 
 export const metricsEvidenceEn = {
@@ -387,4 +404,22 @@ export const metricsEvidenceEn = {
   'reliability.sections.deliveryNotes': 'Run notes and evidence paths',
   'reliability.sections.deliveryFootnote':
     'Source: reports/test-metrics-investigation-2026-12-22 real-run audit ledger (with run-88 addendum), not a live SQLite recount; compliant-pass is the audit verdict — exit 0 alone is not compliant. Zero SQLite human_interventions rows exclude owner authorization and do not prove no human intervention.',
+  'reliability.method.title': 'Calculation method and intended use',
+  'reliability.method.metric': 'Metric',
+  'reliability.method.purpose': 'Use',
+  'reliability.method.formula': 'Formula',
+  'reliability.method.source': 'Source',
+  'reliability.method.limitsTitle': 'Known limits and missing-data handling',
+  'reliability.method.limits1':
+    'A zero denominator returns null and renders “— (no sample)”, never 0%.',
+  'reliability.method.limits2':
+    'Gate metrics keep the existing thresholds (four per-file coverage gates, mutation break); the page adds no new gate.',
+  'reliability.method.limits3':
+    'Missing, not-run, skipped and insufficient-evidence cases are never counted as pass; version comparisons must align the same snapshot measurement point and a comparable window.',
+  'reliability.method.limits4':
+    'testMetrics is a SQLite aggregate over the window ending at the measurement point; snapshot values are as of the snapshot. The two are not mixed.',
+  'reliability.method.purpose.gate': 'Required gate',
+  'reliability.method.purpose.warning': 'Risk warning',
+  'reliability.method.purpose.trend': 'Trend observation',
+  'reliability.method.purpose.diagnosis': 'Investigation',
 }

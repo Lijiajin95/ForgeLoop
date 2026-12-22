@@ -9,6 +9,7 @@ import {
   snapshotScopeSection,
   snapshotSummarySection,
 } from './test-metrics-snapshot-sections'
+import { testMethodSection } from './test-metrics-method-section'
 
 type AttemptMetrics = ReliabilityContract.VerificationAttemptMetrics
 
@@ -530,6 +531,7 @@ export function TestMetricsPanel(props: {
     faultInjectionSection(t, view.faultInjection),
     snapshotDeliverySection({ t, archive: view.deliveryArchive }),
     snapshotScopeSection({ t, snapshot: props.snapshot }),
+    testMethodSection(t),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.tests.footnote')),
   )
 }

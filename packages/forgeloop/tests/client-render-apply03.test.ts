@@ -1973,6 +1973,10 @@ describe('metrics test tab', () => {
       'reliability.sections.deliveryUpgrade.complete',
       'e060304d',
       'reliability.sections.deliveryDerived',
+      'reliability.method.title',
+      'reliability.method.formula',
+      'reliability.method.purpose.diagnosis',
+      'requiredScenariosPassed / requiredScenarios',
     ])
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
