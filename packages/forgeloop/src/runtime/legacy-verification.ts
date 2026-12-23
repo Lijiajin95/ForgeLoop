@@ -725,7 +725,15 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         commands: input.commands,
       })
     } catch {
-      return { verdict: 'pass', classification: input.classification, issue: null }
+      const issue = '历史验证记录无法核对，请恢复记录后再验证'
+      return {
+        verdict: 'block',
+        classification: classifyVerificationFailure({
+          blocking: [issue],
+          commandRuns: input.commands,
+        }),
+        issue,
+      }
     }
     if (open.length === 0) {
       return { verdict: 'pass', classification: input.classification, issue: null }

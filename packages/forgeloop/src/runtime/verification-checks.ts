@@ -81,10 +81,7 @@ interface ActiveContext {
   readonly runs: Map<string, VerificationCheckRecord>
   readonly integrityIssues: string[]
   readonly startedAt: string
-  readonly reusable: Map<
-    string,
-    { record: VerificationCheckRecord; integrityCount: number; ignoredDigest: string }
-  >
+  readonly reusable: Map<string, { record: VerificationCheckRecord; integrityCount: number }>
   materialsSha256?: string
 }
 
@@ -188,36 +185,16 @@ function safeLabel(label: string): string {
 
 const SHELL_COMMANDS = new Set(['bash', 'sh', 'zsh', 'dash'])
 
-async function ignoredInputsDigest(workspace: string): Promise<string> {
+async function hasNoIgnoredInputs(workspace: string): Promise<boolean> {
   const listed = await git(workspace, [
     'ls-files',
     '--others',
     '--ignored',
+    '--directory',
     '--exclude-standard',
     '-z',
   ])
-  if (listed.code !== 0) {
-    throw new RuleViolationError(
-      `无法枚举被忽略的输入文件：${listed.stderr.trim() || listed.stdout.trim()}`,
-    )
-  }
-  const lines: string[] = []
-  for (const path of listed.stdout
-    .split('\0')
-    .filter((item) => item !== '')
-    .sort()) {
-    try {
-      const stat = lstatSync(join(workspace, path))
-      if (stat.isSymbolicLink()) {
-        lines.push(`${path}:link:${readlinkSync(join(workspace, path))}`)
-      } else if (stat.isFile()) {
-        lines.push(`${path}:${stat.size}:${stat.mtimeMs}`)
-      }
-    } catch {
-      lines.push(`${path}:missing`)
-    }
-  }
-  return createHash('sha256').update(lines.join('\n')).digest('hex')
+  return listed.code === 0 && listed.stdout.length === 0
 }
 
 function missingMaterialPaths(workspace: string, argv: readonly string[]): string[] {
@@ -700,16 +677,14 @@ export class VerificationCheckRegistry {
     if (check.expectFailure) return
     if (record.exitCode !== 0 || record.timedOut || record.aborted) return
     if (context.integrityIssues.length > 0) return
-    let ignoredDigest: string
     try {
-      ignoredDigest = await ignoredInputsDigest(context.activation.workspace)
+      if (!(await hasNoIgnoredInputs(context.activation.workspace))) return
     } catch {
       return
     }
     context.reusable.set(JSON.stringify(check.argv), {
       record,
       integrityCount: context.integrityIssues.length,
-      ignoredDigest,
     })
   }
 
@@ -729,13 +704,11 @@ export class VerificationCheckRegistry {
     if (entry.record.materialsSha256 !== materials) return undefined
     await this.checkIntegrity(context)
     if (context.integrityIssues.length !== entry.integrityCount) return undefined
-    let ignoredDigest: string
     try {
-      ignoredDigest = await ignoredInputsDigest(context.activation.workspace)
+      if (!(await hasNoIgnoredInputs(context.activation.workspace))) return undefined
     } catch {
       return undefined
     }
-    if (ignoredDigest !== entry.ignoredDigest) return undefined
     return entry.record
   }
 
