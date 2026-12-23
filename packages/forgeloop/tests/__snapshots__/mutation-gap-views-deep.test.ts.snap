@@ -365,6 +365,7 @@ kind 取值：implementation_defect（候选实现确实违反已批准需求）
 - 有结构化业务要点时，每个业务要点必须出现在 points 中并按编号核对；旧需求没有业务要点时，每个业务场景、验收标准、业务规则和异常边界都必须出现。所有条目都要引用实际执行的命令与可在其输出中逐字核对的证据；非目标不是验收项。
 - blocking 只能针对已批准需求、验收标准、业务规则与异常边界里已经写明的条目。原始需求没有写的新场景、新字段或新边界（例如需求未提及的优先级、恢复、回退）只能写入 findings 或建议走需求评审，不得作为 blocking。
 - 不能只复述测试 Agent 的结论，也不能用“代码看起来正确”“测试通过”代替业务结果；缺证据就判 not_verified。
+- 命令输出摘录被截断（出现“中间省略”）时，不得把被省略的中段当作已核对；需要时按“证据引用”的 log 路径/摘要反查原始日志，无法取得就如实判 not_verified。
 - verdict=pass 时 blocking 必须为空；verdict=block 时至少一条 blocking。
 - 这是测试 Agent 的业务判断，不是所有者验收；不要声称或伪造所有者批准。
 - 只输出 JSON。"
@@ -418,6 +419,7 @@ exports[`prompt builders: full-string branches > renders business review with ex
 同一会话执行的测试方案：
 场景 1：按状态筛选
 验收标准：只显示匹配项
+覆盖：（旧文本覆盖）
 方法：运行筛选命令
 必过：是
 命令：
@@ -505,6 +507,7 @@ kind 取值：implementation_defect（候选实现确实违反已批准需求）
 - 有结构化业务要点时，每个业务要点必须出现在 points 中并按编号核对；旧需求没有业务要点时，每个业务场景、验收标准、业务规则和异常边界都必须出现。所有条目都要引用实际执行的命令与可在其输出中逐字核对的证据；非目标不是验收项。
 - blocking 只能针对已批准需求、验收标准、业务规则与异常边界里已经写明的条目。原始需求没有写的新场景、新字段或新边界（例如需求未提及的优先级、恢复、回退）只能写入 findings 或建议走需求评审，不得作为 blocking。
 - 不能只复述测试 Agent 的结论，也不能用“代码看起来正确”“测试通过”代替业务结果；缺证据就判 not_verified。
+- 命令输出摘录被截断（出现“中间省略”）时，不得把被省略的中段当作已核对；需要时按“证据引用”的 log 路径/摘要反查原始日志，无法取得就如实判 not_verified。
 - verdict=pass 时 blocking 必须为空；verdict=block 时至少一条 blocking。
 - 这是测试 Agent 的业务判断，不是所有者验收；不要声称或伪造所有者批准。
 - 只输出 JSON。"
@@ -1566,6 +1569,7 @@ exports[`prompt builders: full-string branches > renders verification execution 
 测试方案：
 场景 1：场景一
 验收标准：标准一
+覆盖：（旧文本覆盖）
 方法：方法一
 必过：是
 命令：
@@ -1577,6 +1581,7 @@ exports[`prompt builders: full-string branches > renders verification execution 
 
 场景 2：场景二
 验收标准：标准二
+覆盖：（旧文本覆盖）
 方法：方法二
 必过：否
 命令：

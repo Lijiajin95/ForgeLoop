@@ -10,15 +10,9 @@ import { hasStructuredSpec } from '../domain/spec.js'
 import { VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL } from './verification-checks.js'
 import { BUSINESS_CONTEXT_DOC } from '../domain/analysis.js'
 import type { ClarificationAnswer, ClarificationQuestion } from '../domain/analysis.js'
-import { ATTRIBUTION_CONTRACT } from './attribution.js'
+import { ACCEPTANCE_EVIDENCE_CONTRACT, ATTRIBUTION_CONTRACT } from './attribution.js'
 
-/** 研发、测试与业务终审共用的验收证据契约。 */
-export const ACCEPTANCE_EVIDENCE_CONTRACT = `验收证据契约（研发、测试、终审共同遵守）：
-- 需求点名的业务字段（如 state、evidence、waitingFor、handler）必须给出命令输出中逐字可核对的实际取值，不能只写「测试通过」计数或模型自述。
-- 每个业务场景 / 验收项的 evidence 必须引用命令输出原文（至少 8 个字符）。
-- 错误对照必须命中业务断言（期望的字段或状态值）；准备失败、缺脚本、缺文件不算反例通过。
-- 非功能要求（只读性、权限拒绝、幂等）同样需要可核对证据：操作前后快照、403 响应不含四字段等。
-- 可以脱敏，但脱敏不得破坏字段名与取值的可核对性。`
+export { ACCEPTANCE_EVIDENCE_CONTRACT } from './attribution.js'
 
 export function requirementContext(requirement: Requirement): string {
   const versions = requirement.versions
@@ -1147,6 +1141,10 @@ export interface BusinessReviewCommandFact {
   readonly argv: readonly string[]
   readonly exitCode: number | null
   readonly logTail: string
+  readonly logPath?: string
+  readonly logSha256?: string
+  readonly candidateSha256?: string
+  readonly attemptId?: string
 }
 
 function verificationPlanContext(plan: VerificationPlan): string {
@@ -1155,6 +1153,7 @@ function verificationPlanContext(plan: VerificationPlan): string {
       (scenario, index) =>
         `场景 ${index + 1}：${scenario.scenario}
 验收标准：${scenario.acceptanceCriterion}
+覆盖：${[...(scenario.pointIds ?? []), ...(scenario.acceptanceIds ?? [])].join('、') || '（旧文本覆盖）'}
 方法：${scenario.method}
 必过：${scenario.required ? '是' : '否'}
 命令：
@@ -1281,7 +1280,11 @@ export function businessReviewPrompt(input: {
   const commands = input.commands
     .map(
       (command) =>
-        `### ${command.label}\nargv: ${JSON.stringify(command.argv)}\nexit_code: ${command.exitCode === null ? 'null' : command.exitCode}\n输出摘录（开头与末尾，中间可能省略）：\n${command.logTail || '（无输出）'}`,
+        `### ${command.label}\nargv: ${JSON.stringify(command.argv)}\nexit_code: ${command.exitCode === null ? 'null' : command.exitCode}\n${
+          command.logPath === undefined
+            ? ''
+            : `证据引用: label=${command.label} log=${command.logPath} log_sha256=${command.logSha256 ?? ''} candidate_sha256=${command.candidateSha256 ?? ''} attempt_id=${command.attemptId ?? ''}\n`
+        }输出摘录（开头与末尾，中间可能省略）：\n${command.logTail || '（无输出）'}`,
     )
     .join('\n\n')
   const rules = input.analysis.businessRules ?? []
@@ -1385,6 +1388,7 @@ ${ATTRIBUTION_CONTRACT}
 - 有结构化业务要点时，每个业务要点必须出现在 points 中并按编号核对；旧需求没有业务要点时，每个业务场景、验收标准、业务规则和异常边界都必须出现。所有条目都要引用实际执行的命令与可在其输出中逐字核对的证据；非目标不是验收项。
 - blocking 只能针对已批准需求、验收标准、业务规则与异常边界里已经写明的条目。原始需求没有写的新场景、新字段或新边界（例如需求未提及的优先级、恢复、回退）只能写入 findings 或建议走需求评审，不得作为 blocking。
 - 不能只复述测试 Agent 的结论，也不能用“代码看起来正确”“测试通过”代替业务结果；缺证据就判 not_verified。
+- 命令输出摘录被截断（出现“中间省略”）时，不得把被省略的中段当作已核对；需要时按“证据引用”的 log 路径/摘要反查原始日志，无法取得就如实判 not_verified。
 - verdict=pass 时 blocking 必须为空；verdict=block 时至少一条 blocking。
 - 这是测试 Agent 的业务判断，不是所有者验收；不要声称或伪造所有者批准。
 - 只输出 JSON。`

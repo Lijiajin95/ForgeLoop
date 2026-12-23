@@ -602,6 +602,8 @@ function makeDeliveryArchive(overrides: Overrides = {}) {
       {
         run: '88',
         main: 'e060304d',
+        startedAt: '2026-12-22T06:11:30.630Z',
+        finishedAt: '2026-12-22T09:16:11.796Z',
         outcome: 'pass',
         exitCode: 0,
         requirements: 2,

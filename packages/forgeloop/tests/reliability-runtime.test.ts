@@ -461,6 +461,8 @@ describe('reliability dashboard', () => {
           {
             run: '84',
             main: 'b382b165',
+            startedAt: '2026-10-20T00:00:00.000Z',
+            finishedAt: '2026-10-20T01:00:00.000Z',
             outcome: 'pass',
             requirements: 2,
             committed: 2,
@@ -506,6 +508,7 @@ describe('reliability dashboard', () => {
             runId: 'interrupt-1',
             scenarioId: 'recovery-unknown',
             level: 'isolated-real',
+            at: '2026-10-20T00:00:00.000Z',
             recoveryCorrect: true,
             autoRecovered: true,
             alert: false,
@@ -531,7 +534,9 @@ describe('reliability dashboard', () => {
     expect(combined.testMetrics.faultInjection.records).toBe(2)
     expect(combined.testMetrics.faultInjection.coveredScenarios).toBe(2)
   })
+})
 
+describe('reliability metric trust', () => {
   it('changes the revision for fault records, report content and archive edits with unchanged counts', async () => {
     const instance = dashboard({ snapshot: snapshot() })
     const base = await instance.report('30d')
@@ -571,5 +576,57 @@ describe('reliability dashboard', () => {
     writeFileSync(ledger, JSON.stringify({ runs: [], generatedAt: '2026-12-22T00:00:00.000Z' }))
     const afterLedgerEdit = await instance.report('30d')
     expect(afterLedgerEdit.revision).not.toBe(afterLedger.revision)
+  })
+
+  it('applies the report window to fault records and delivery archive runs', async () => {
+    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(
+      join(folder, 'fault-injection-ledger.json'),
+      JSON.stringify({
+        records: [
+          {
+            runId: 'old',
+            scenarioId: 'claim-crash',
+            level: 'simulated',
+            at: '2026-09-01T00:00:00.000Z',
+          },
+          {
+            runId: 'recent',
+            scenarioId: 'claim-crash',
+            level: 'simulated',
+            at: '2026-10-20T00:00:00.000Z',
+          },
+        ],
+      }),
+    )
+    writeFileSync(
+      join(folder, 'real-delivery-ledger.json'),
+      JSON.stringify({
+        runs: [
+          {
+            run: 'old',
+            main: 'a',
+            startedAt: '2026-09-01T00:00:00.000Z',
+            finishedAt: '2026-09-01T01:00:00.000Z',
+            outcome: 'pass',
+          },
+          {
+            run: 'recent',
+            main: 'b',
+            startedAt: '2026-10-20T00:00:00.000Z',
+            finishedAt: '2026-10-20T01:00:00.000Z',
+            outcome: 'pass',
+          },
+        ],
+      }),
+    )
+    const ranged = await dashboard({ snapshot: snapshot() }).report('30d')
+    expect(ranged.testMetrics.faultInjection.records).toBe(1)
+    expect(ranged.testMetrics.deliveryArchive?.totals.runs).toBe(1)
+
+    const all = await dashboard({ snapshot: snapshot() }).report('all')
+    expect(all.testMetrics.faultInjection.records).toBe(2)
+    expect(all.testMetrics.deliveryArchive?.totals.runs).toBe(2)
   })
 })
