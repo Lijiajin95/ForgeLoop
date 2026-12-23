@@ -449,7 +449,7 @@ describe('reliability dashboard', () => {
   })
 
   it('loads the archived M1–M4 delivery ledger and leaves it null when it is malformed', async () => {
-    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    const folder = join(dir, 'reports', 'test-metrics', 'ledger')
     mkdirSync(folder, { recursive: true })
     const path = join(folder, 'real-delivery-ledger.json')
     writeFileSync(
@@ -498,7 +498,7 @@ describe('reliability dashboard', () => {
   })
 
   it('merges archived fault-injection records with the project store', async () => {
-    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    const folder = join(dir, 'reports', 'test-metrics', 'ledger')
     mkdirSync(folder, { recursive: true })
     writeFileSync(
       join(folder, 'fault-injection-ledger.json'),
@@ -566,7 +566,7 @@ describe('reliability metric trust', () => {
     const afterReportChange = await instance.report('30d')
     expect(afterReportChange.revision).not.toBe(afterVerification.revision)
 
-    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    const folder = join(dir, 'reports', 'test-metrics', 'ledger')
     mkdirSync(folder, { recursive: true })
     const ledger = join(folder, 'real-delivery-ledger.json')
     writeFileSync(ledger, JSON.stringify({ runs: [] }))
@@ -579,7 +579,7 @@ describe('reliability metric trust', () => {
   })
 
   it('applies the report window to fault records and delivery archive runs', async () => {
-    const folder = join(dir, 'reports', 'test-metrics-investigation-2026-12-22')
+    const folder = join(dir, 'reports', 'test-metrics', 'ledger')
     mkdirSync(folder, { recursive: true })
     writeFileSync(
       join(folder, 'fault-injection-ledger.json'),
