@@ -811,6 +811,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
     expect(openRequest.allowTools).toEqual([
       'forgeloop_run_verification_check',
       'forgeloop_write_verification_material',
+      'forgeloop_read_verification_evidence',
     ])
     expect(openRequest.cwd).toBe(project)
 
@@ -1481,7 +1482,7 @@ describe('continuous four-Agent flow', () => {
     const sessionId = boundSessionId(reqId)
     rmSync(boundWorkspace(reqId), { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     runtime.close()
-    runtime = makeRuntime(fakeRunner())
+    runtime = makeRuntime(fakeRunner({ failFirstVerification: true }))
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state, advance.detail).toBe('done')

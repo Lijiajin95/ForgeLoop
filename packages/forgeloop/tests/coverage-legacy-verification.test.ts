@@ -65,6 +65,7 @@ vi.mock('../src/runtime/workspace.js', () => ({
 let root = ''
 let config: ForgeLoopConfig
 let verification: LegacyVerification
+let registry: VerificationCheckRegistry
 let recorded: VerificationRecord[]
 let failureRounds: unknown[]
 let snapshot: {
@@ -191,6 +192,7 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
         })),
     },
   )
+  registry = checks
   return new LegacyVerification({
     config,
     repo,
@@ -742,6 +744,32 @@ describe('legacy verification script repair', () => {
     integrityIssues: [],
     startedAt: '2026-11-03T10:00:00.000Z',
   }
+
+  it('serves omitted output only during the matching read-only business review', async () => {
+    const output = 'A'.repeat(4200) + 'hidden-fact' + 'B'.repeat(4200) + 'check ok'
+    snapshot = {
+      ...scripts,
+      runs: scripts.runs.map((r) => (r.label === 'check-ok' ? { ...r, output } : r)),
+    }
+    const read = () =>
+      registry.readEvidence(
+        'req-1',
+        { label: 'check-ok', offset: 4200, limit: 11 },
+        { sessionId: 'session-verify' },
+      )
+    let observed = ''
+    const send: AgentSession['send'] = (turn) => {
+      if (turn.prompt.includes('只做执行准备'))
+        return Promise.resolve(completed(preparation('fixed', false)))
+      if (turn.prompt.includes('必须使用工具')) return Promise.resolve(completed(executionSummary))
+      observed = read().text
+      return Promise.resolve(completed(repairedBusinessReview))
+    }
+    expect(read().ok).toBe(false)
+    await verify(repairDesign, send)
+    expect(observed).toContain('hidden-fact')
+    expect(read().ok).toBe(false)
+  })
 
   it('feeds the failed command output back so the test agent repairs its scripts', async () => {
     snapshot = scripts

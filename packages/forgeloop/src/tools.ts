@@ -11,6 +11,7 @@ import { LIBRARY_DOC_DIR } from './domain/library.js'
 import { TAXONOMY_PATH } from './domain/library-taxonomy.js'
 import {
   VERIFICATION_CHECK_TOOL,
+  VERIFICATION_EVIDENCE_TOOL,
   VERIFICATION_MATERIAL_TOOL,
 } from './runtime/verification-checks.js'
 import { readArtifactLog, readArtifactState } from './runtime/ops-artifacts.js'
@@ -200,6 +201,52 @@ function verificationCheckTool(resolve: ToolScopeResolver): ToolDefinitionLike {
         text: outcome.text,
         ...(outcome.data === undefined ? {} : { data: outcome.data }),
       }
+    },
+  })
+}
+
+function verificationEvidenceTool(resolve: ToolScopeResolver): ToolDefinitionLike {
+  const tool = (input: ToolSpec) => defineTool(input, resolve)
+  return tool({
+    name: VERIFICATION_EVIDENCE_TOOL,
+    description:
+      'Read a bounded slice of one verification command output by label (offset/limit, max 8000 chars). Use it when the business review excerpt shows 「中间省略」 and the omitted middle evidence is needed; only labels executed in the current verification attempt are readable.',
+    parameters: {
+      type: 'object',
+      properties: {
+        req_id: { type: 'string', description: 'Exact requirement id under verification' },
+        label: { type: 'string', description: 'Command label from the current verification plan' },
+        offset: { type: 'number', description: 'Character offset into the output (default 0)' },
+        limit: { type: 'number', description: 'Characters to return, 1-8000 (default 4000)' },
+        session_id: { type: 'string', description: 'Verification session id from the prompt' },
+      },
+      required: ['req_id', 'label'],
+      additionalProperties: false,
+    },
+    run(args, scope) {
+      const { runtime } = scope
+      const reqId = stringArg(args, 'req_id')
+      if (reqId === undefined) return Promise.resolve({ ok: false, text: 'req_id is required' })
+      const label = stringArg(args, 'label')
+      if (label === undefined) return Promise.resolve({ ok: false, text: 'label is required' })
+      const offset = typeof args['offset'] === 'number' ? args['offset'] : undefined
+      const limit = typeof args['limit'] === 'number' ? args['limit'] : undefined
+      if (scope.sessionId === undefined || scope.sessionId === '')
+        return Promise.resolve({ ok: false, text: '无法核对证据读取会话' })
+      const outcome = runtime.verificationTool.readEvidence(
+        reqId,
+        {
+          label,
+          ...(offset === undefined ? {} : { offset }),
+          ...(limit === undefined ? {} : { limit }),
+        },
+        { sessionId: scope.sessionId },
+      )
+      return Promise.resolve({
+        ok: outcome.ok,
+        text: outcome.text,
+        ...(outcome.data === undefined ? {} : { data: outcome.data }),
+      })
     },
   })
 }
@@ -466,6 +513,7 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
     rolloutTool(resolve),
     verificationCheckTool(resolve),
     verificationMaterialTool(resolve),
+    verificationEvidenceTool(resolve),
     tool({
       name: 'forgeloop_read_project_doc',
       description:

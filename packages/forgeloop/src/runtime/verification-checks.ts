@@ -35,6 +35,7 @@ import {
 } from '../domain/verification-controls.js'
 
 export const VERIFICATION_CHECK_TOOL = 'forgeloop_run_verification_check'
+export const VERIFICATION_EVIDENCE_TOOL = 'forgeloop_read_verification_evidence'
 export const VERIFICATION_CONTROL_TOOL = 'forgeloop_write_verification_control'
 export const VERIFICATION_MATERIAL_TOOL = 'forgeloop_write_verification_material'
 
@@ -214,13 +215,21 @@ function missingMaterialPaths(workspace: string, argv: readonly string[]): strin
 }
 
 export class VerificationCheckRegistry {
+  private readonly reviews = new Map<
+    string,
+    {
+      sessionId: string
+      signal: AbortSignal
+      runs: ReadonlyMap<string, VerificationCheckRecord>
+    }
+  >()
   private readonly contexts = new Map<string, ActiveContext>()
 
   constructor(private readonly deps: VerificationCheckRegistryDeps) {}
 
   activate(activation: VerificationCheckActivation): VerificationCheckActivationHandle {
     const existing = this.contexts.get(activation.reqId)
-    if (existing) {
+    if (existing || this.reviews.has(activation.reqId)) {
       throw new RuleViolationError(
         `需求 ${activation.reqId} 已有进行中的测试执行上下文；不能并发验证同一需求`,
       )
@@ -252,6 +261,82 @@ export class VerificationCheckRegistry {
       ...(context.rejections.size ? { rejections: [...context.rejections] } : {}),
       integrityIssues: [...context.integrityIssues],
       startedAt: context.startedAt,
+    }
+  }
+
+  async withReviewEvidence<T>(
+    {
+      reqId,
+      sessionId,
+      signal,
+      records,
+    }: {
+      reqId: string
+      sessionId: string
+      signal: AbortSignal
+      records: readonly VerificationCheckRecord[]
+    },
+    review: () => Promise<T>,
+  ): Promise<T> {
+    if (this.contexts.has(reqId) || this.reviews.has(reqId))
+      throw new RuleViolationError('该需求已有验证或终审上下文')
+    this.reviews.set(reqId, {
+      sessionId,
+      signal,
+      runs: new Map(records.map((record) => [record.label, record])),
+    })
+    try {
+      return await review()
+    } finally {
+      this.reviews.delete(reqId)
+    }
+  }
+
+  readEvidence(
+    reqId: string,
+    input: { readonly label: string; readonly offset?: number; readonly limit?: number },
+    caller?: { readonly sessionId?: string; readonly alternateSessionId?: string },
+  ): VerificationCheckOutcome {
+    const active = this.contexts.get(reqId)
+    const review = this.reviews.get(reqId)
+    const access = active?.activation ?? review
+    if (!access || access.signal.aborted) return { ok: false, text: '没有正在进行的验证或终审' }
+    if (
+      access.sessionId !== undefined &&
+      (!access.sessionId || caller?.sessionId !== access.sessionId)
+    )
+      return { ok: false, text: '测试会话不一致' }
+    const record = active ? active.runs.get(input.label) : review?.runs.get(input.label)
+    if (record === undefined) {
+      return { ok: false, text: `命令 ${input.label} 尚未执行，没有可读取的证据输出。` }
+    }
+    return this.evidenceSlice(record, input)
+  }
+
+  private evidenceSlice(
+    record: VerificationCheckRecord,
+    input: { label: string; offset?: number; limit?: number },
+  ): VerificationCheckOutcome {
+    const output = record.output
+    const limit = Math.min(Math.max(Math.trunc(input.limit ?? 4000), 1), 8000)
+    const offset = Math.min(Math.max(Math.trunc(input.offset ?? 0), 0), output.length)
+    const slice = output.slice(offset, offset + limit)
+    const nextOffset = offset + slice.length
+    const tail =
+      nextOffset < output.length ? `还有 ${output.length - nextOffset} 字符可继续读取` : '已到末尾'
+    return {
+      ok: true,
+      text: `命令 ${input.label} 输出片段（offset ${offset}，limit ${limit}，总长 ${output.length}，exitCode ${record.exitCode ?? 'null'}，${tail}）：\n${slice}`,
+      data: {
+        label: input.label,
+        offset,
+        limit,
+        total: output.length,
+        nextOffset,
+        exitCode: record.exitCode,
+        logPath: record.logPath,
+        logSha256: record.logSha256,
+      },
     }
   }
 

@@ -52,6 +52,7 @@ import {
 } from './prompts.js'
 import {
   VERIFICATION_CHECK_TOOL,
+  VERIFICATION_EVIDENCE_TOOL,
   VERIFICATION_MATERIAL_TOOL,
   VerificationCheckRegistry,
   verificationMaterialsDigest,
@@ -180,7 +181,11 @@ export class LegacyVerification {
         role: AGENT_VERIFY,
         cwd: this.deps.config.projectPath,
         permission: 'workspace-write',
-        allowTools: [VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL],
+        allowTools: [
+          VERIFICATION_CHECK_TOOL,
+          VERIFICATION_MATERIAL_TOOL,
+          VERIFICATION_EVIDENCE_TOOL,
+        ],
         reqId: input.reqId,
         source: input.requirement.source,
         workKey: `verify-session:${input.reqId}:v${input.plan.planVersion}`,
@@ -1737,20 +1742,29 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     if (!recordedVerification.ok) return recordedVerification.result
     const verification = recordedVerification.verification
 
-    const business = await this.runLegacyBusinessReview({
-      reqId: input.reqId,
-      requirement: input.requirement,
-      analysis: input.analysis,
-      plan: input.plan,
-      verificationPlan: verificationPlan,
-      candidate: input.candidate,
-      session: verificationSession.session,
-      dir,
-      signal: input.signal,
-      runs: recorded.runs,
-      verification,
-      attemptId: attempt.id,
-    })
+    const business = await this.deps.checks.withReviewEvidence(
+      {
+        reqId: input.reqId,
+        sessionId: verificationSession.sessionId,
+        signal: input.signal,
+        records: recorded.runs,
+      },
+      () =>
+        this.runLegacyBusinessReview({
+          reqId: input.reqId,
+          requirement: input.requirement,
+          analysis: input.analysis,
+          plan: input.plan,
+          verificationPlan: verificationPlan,
+          candidate: input.candidate,
+          session: verificationSession.session,
+          dir,
+          signal: input.signal,
+          runs: recorded.runs,
+          verification,
+          attemptId: attempt.id,
+        }),
+    )
     if (!business.ok) return business.result
     const { review, businessRun, issues } = business
     return this.recordLegacyBusinessReview({
