@@ -142,18 +142,31 @@ const BUSINESS_REVIEW = structuredReviewOf({
 })
 
 /** 需求说明派生的测试方案；同一个测试会话通过工具执行命令。 */
-function verificationPlan(fail = false, outside = false): string {
+function verificationSmokeArgv(fail: boolean, outside: boolean): string[] {
   const faultCheck =
     "const fs=require('node:fs');if(fs.existsSync('verification-fault.txt')){console.error('target rule broken: fault injected');process.exit(1)}"
   const repaired = `${faultCheck}const t=fs.existsSync('docs/a.md')?fs.readFileSync('docs/a.md','utf8'):'';if(t.startsWith('fixed')){console.log('verified ok');process.exit(0)}console.error('AssertionError: expected fixed content, got broken');process.exit(1)`
-  const argv = outside
+  return outside
     ? [
         'node',
         '-e',
         `${faultCheck}fs.mkdirSync('docs',{recursive:true});fs.writeFileSync('docs/outside.md','outside');`,
       ]
     : ['node', '-e', fail ? repaired : `${faultCheck}console.log('${SMOKE}')`]
+}
+
+function verificationPlan(
+  fail = false,
+  outside = false,
+  failureClosures?: readonly {
+    argv: readonly string[]
+    reason: string
+    replacement_label: string
+  }[],
+): string {
+  const argv = verificationSmokeArgv(fail, outside)
   return structuredVerificationOf({
+    ...(failureClosures ? { failure_closures: failureClosures } : {}),
     scenarios: [
       {
         scenario: SCENARIO,
@@ -351,13 +364,18 @@ function answerVerifyPlan(context: FakeTurnContext): AgentRunResult {
   if (options.verifyError === true) return reply('', 'error', 'model unavailable')
   if (options.verifyAborted === true) return reply('', 'aborted', 'verify aborted')
   state.verifications += 1
+  const failing = options.failFirstVerification === true && state.verifications === 1
+  const failureClosures = [
+    {
+      argv: verificationSmokeArgv(true, options.verifyMode === 'outside'),
+      reason: '上一轮验证失败，本轮改写检查脚本并改跑冒烟检查',
+      replacement_label: 'smoke',
+    },
+  ]
   return reply(
     options.verifyMode === 'malformed'
       ? 'not json'
-      : verificationPlan(
-          options.failFirstVerification === true && state.verifications === 1,
-          options.verifyMode === 'outside',
-        ),
+      : verificationPlan(failing, options.verifyMode === 'outside', failureClosures),
   )
 }
 
