@@ -107,3 +107,16 @@ describe('每日重型验证', () => {
     expect(workflow).toContain('git push "https://x-access-token:${GH_TOKEN}')
   })
 })
+
+it('shares one pinned image between offline and interruption jobs', () => {
+  const workflow = read('.github/workflows/quality.yml')
+  expect(workflow.match(/just verify-image-build/g)).toHaveLength(1)
+  expect(workflow).toContain('just verify-image-save')
+  for (const job of ['e2e', 'interrupt']) {
+    const content = workflow.split('  ' + job + ':\n')[1]?.split('\n\n')[0] ?? ''
+    expect(content).toContain('needs: verification-base')
+    expect(content).toContain('actions/download-artifact@')
+    expect(content).toContain('base-pin.json')
+    expect(content).toContain('just verify-image-load')
+  }
+})

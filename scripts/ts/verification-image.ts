@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto'
 import {
   cpSync,
+  openSync,
+  closeSync,
+  readSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -168,6 +171,12 @@ export function candidateBuildArgs(pin: VerificationImagePin): string[] {
 }
 
 function dockerText(args: readonly string[]): string {
+  if (args[0] === 'build') {
+    const build = spawnSync('docker', args, { cwd: ROOT, stdio: 'inherit' })
+    if (build.error) throw build.error
+    if (build.status !== 0) throw new Error('验证镜像构建失败')
+    return ''
+  }
   const result = spawnSync('docker', args, { cwd: ROOT, encoding: 'utf8' })
   if (result.error !== undefined)
     throw new Error(`docker ${args[0] ?? ''} 无法执行：${result.error.message}`)
@@ -252,12 +261,28 @@ function verify(): void {
   process.stdout.write(`[verify-image] base 固定为 ${pin.tag}（${pin.imageId}）\n`)
 }
 
+function archiveDigest(path: string): string {
+  const sha = createHash('sha256')
+  const buffer = Buffer.alloc(1024 * 1024)
+  const fd = openSync(path, 'r')
+  try {
+    for (;;) {
+      const size = readSync(fd, buffer, 0, buffer.length, null)
+      if (size === 0) return sha.digest('hex')
+      sha.update(buffer.subarray(0, size))
+    }
+  } finally {
+    closeSync(fd)
+  }
+}
+
 function save(): void {
   const pin = loadImagePin()
   verify()
   const artifact = join(ROOT, 'reports', 'verification-base', `${pin.tag.replace(':', '-')}.tar`)
-  dockerText(['save', '--output', artifact, pin.imageId])
-  const digest = createHash('sha256').update(readFileSync(artifact)).digest('hex')
+  mkdirSync(dirname(artifact), { recursive: true })
+  dockerText(['save', '--output', artifact, pin.tag])
+  const digest = archiveDigest(artifact)
   writeFileSync(`${artifact}.sha256`, `${digest}\n`)
   process.stdout.write(`[verify-image] 已离线导出 ${artifact}（sha256 ${digest}）\n`)
 }
@@ -267,7 +292,7 @@ function load(archive: string): void {
   const digestFile = `${archive}.sha256`
   if (!existsSync(digestFile)) throw new Error(`离线工件缺少摘要文件：${digestFile}`)
   const expected = readFileSync(digestFile, 'utf8').trim()
-  const actual = createHash('sha256').update(readFileSync(archive)).digest('hex')
+  const actual = archiveDigest(archive)
   if (expected !== actual) throw new Error('离线 base 工件摘要与摘要文件不一致')
   dockerText(['load', '--input', archive])
   const observed = observedImageId(pin.tag)
