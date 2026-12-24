@@ -90,6 +90,22 @@ type DevelopTaskResult = {
   clarification?: { question: string; context: string }
 }
 
+function spawnFailureReason(error: unknown): string {
+  if (
+    !(error instanceof Error) ||
+    !('code' in error) ||
+    !('syscall' in error) ||
+    typeof error.syscall !== 'string' ||
+    !error.syscall.startsWith('spawn')
+  )
+    throw error
+  const code =
+    error.code === 'ENOENT' || error.code === 'EACCES' || error.code === 'EPERM'
+      ? error.code
+      : 'spawn'
+  return '研发自验命令启动失败（' + code + '），请核对任务包 argv 与执行环境'
+}
+
 export class ExecutionDev {
   constructor(private readonly deps: ExecutionDevDeps) {}
 
@@ -620,14 +636,24 @@ export class ExecutionDev {
         })
         return earlySelf.blocked
       }
-      const outcome = await this.completeTaskAttempt({
-        input,
-        attemptDir,
-        taskDir,
-        attempt,
-        headBefore,
-        text: result.text,
-      })
+      let outcome
+      try {
+        outcome = await this.completeTaskAttempt({
+          input,
+          attemptDir,
+          taskDir,
+          attempt,
+          headBefore,
+          text: result.text,
+        })
+      } catch (error) {
+        const reason = spawnFailureReason(error)
+        this.deps.recordRun(input.reqId, input.plan, input.task, {
+          state: TASK_RUN_BLOCKED,
+          reason,
+        })
+        return { state: 'blocked', reason }
+      }
       if ('retry' in outcome) {
         lastFailure = outcome.failure
         feedback = outcome.retry

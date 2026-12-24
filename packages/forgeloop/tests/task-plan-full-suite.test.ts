@@ -111,9 +111,9 @@ describe('task plan submission gate', () => {
     }
   })
 
-  it('ignores the placeholder default when no full suite is configured', () => {
+  it('accepts an executable path containing spaces when no full suite is configured', () => {
     expect(() =>
-      parseTaskPlanDraft(draft({ test_command: ['Stryker was here'] }), context),
+      parseTaskPlanDraft(draft({ test_command: ['./Stryker was here'] }), context),
     ).not.toThrow()
   })
 
@@ -125,4 +125,19 @@ describe('task plan submission gate', () => {
       }),
     ).toThrow(/t1.*process.exit/)
   })
+})
+
+it('rejects complete shell commands masquerading as argv before scheduling', () => {
+  expect(() =>
+    parseTaskPlanDraft(
+      draft({ test_command: ['npm run build:client --workspace forgeloop-dsh', 'npm run test'] }),
+      context,
+    ),
+  ).toThrow(/argv/)
+  expect(
+    parseTaskPlanDraft(
+      draft({ test_command: ['npm', 'run', 'test', '--', 'file with spaces'] }),
+      context,
+    ).tasks[0]?.testCommand[4],
+  ).toBe('file with spaces')
 })

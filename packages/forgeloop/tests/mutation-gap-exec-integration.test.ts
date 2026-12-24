@@ -1269,3 +1269,24 @@ describe('dev precheck before candidate capture', () => {
     expect(session.calls[1]?.prompt).toContain('token 预算基线格式无效')
   })
 })
+
+it('settles the dev task on a missing test executable', async () => {
+  const fixture = await developFixture({
+    formalTest: () => {
+      throw Object.assign(new Error('private'), { code: 'ENOENT', syscall: 'spawn missing' })
+    },
+  })
+  const session = scriptedSession((request) => {
+    mkdirSync(join(fixture.workspace, 'src'), { recursive: true })
+    writeFileSync(join(fixture.workspace, 'src/a.ts'), 'changed')
+    return completedRun(request)
+  })
+  const outcome = await developTask(fixture, session)
+  expect(outcome.state).toBe('blocked')
+  expect(fixture.repo.taskRuns(REQ_ID, 1)[0]).toMatchObject({
+    state: 'blocked',
+    reason: outcome.reason,
+  })
+  expect(outcome.reason).toContain('ENOENT')
+  expect(outcome.reason).not.toContain('private')
+})
