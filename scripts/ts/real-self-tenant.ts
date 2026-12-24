@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { errorOf, parseJsonRecord, recordOf, requireValue } from './support/runtime.ts'
-import { mintSessionCookie, readBrowserSecret } from './web-credential.ts'
 
 export interface HostLiveness {
   readonly exitCode: number | null
@@ -74,17 +73,28 @@ async function waitForToken(child: HostLiveness, logPath: string): Promise<strin
   )
 }
 
-function webProbeOf(tokenUrl: string, credentialsPath: string): WebProbe {
-  const base = new URL(tokenUrl).origin
-  const minted = mintSessionCookie({
-    baseUrl: base,
-    secret: readBrowserSecret(credentialsPath),
-    days: 1,
-  })
+async function webProbeOf(tokenUrl: string): Promise<WebProbe> {
+  const url = new URL(tokenUrl)
+  if (
+    url.protocol !== 'http:' ||
+    !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.pathname !== '/' ||
+    (url.searchParams.get('token') ?? '') === ''
+  )
+    throw new Error('需要带启动令牌的回环 Web 地址')
+  const base = url.origin
+  const response = await fetch(url.href, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
+  const cookie = response.headers
+    .getSetCookie()
+    .map((value) => value.split(';')[0] ?? '')
+    .find((value) => /^dsh-auth-[A-Za-z0-9_-]+=[^\s;]+$/u.test(value))
+  if (response.status !== 303 || cookie === undefined) throw new Error('隔离宿主未返回会话凭据')
   return {
     base,
     headers: {
-      cookie: `${minted.cookieName}=${minted.cookieValue}`,
+      cookie,
       origin: base,
       'content-type': 'application/json',
     },
@@ -99,6 +109,7 @@ async function webRpc(
   const rpcId = randomUUID()
   const response = await fetch(`${probe.base}/api/${endpoint}`, {
     method: 'POST',
+    redirect: 'error',
     headers: probe.headers,
     body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args } }),
     signal: AbortSignal.timeout(30_000),
@@ -133,7 +144,7 @@ async function registerCoordinatorWorkspace(
 ): Promise<string> {
   try {
     const tokenUrl = await waitForToken(child, paths.coordinatorLog)
-    const probe = webProbeOf(tokenUrl, join(paths.coordinatorHome, '.credentials.yaml'))
+    const probe = await webProbeOf(tokenUrl)
     return await registerWorkspace(probe, paths.project)
   } catch (error) {
     throw new Error(
