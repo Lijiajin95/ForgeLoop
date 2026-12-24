@@ -1,3 +1,4 @@
+import { selectedCredentials } from './verification-credentials.ts'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -127,7 +128,7 @@ function modelPatchKeyEnvOf(shell: NodeJS.ProcessEnv): readonly string[] {
   return (shell['FORGELOOP_TEST_MODEL_KEY_ENV'] ?? '')
     .split(',')
     .map((name) => name.trim())
-    .filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name))
+    .filter(Boolean)
 }
 
 function applyModelPatch(
@@ -140,10 +141,7 @@ function applyModelPatch(
     throw new Error('仅靠模型补丁提供凭据时需要 FORGELOOP_TEST_MODEL_HOSTS 指明允许的模型域名')
   }
   modelHosts.push(...patchHosts)
-  for (const name of modelPatchKeyEnvOf(shell)) {
-    const value = shell[name]?.trim()
-    if (isNonEmptyString(value)) env[name] = value
-  }
+  Object.assign(env, selectedCredentials(modelPatchKeyEnvOf(shell), shell))
 }
 
 function modelCredentials(
