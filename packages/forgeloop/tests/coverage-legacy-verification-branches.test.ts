@@ -119,6 +119,7 @@ let prompts: string[] = []
 let activityEvents: Array<Record<string, unknown>> = []
 let preparationUpdates: Array<[string, Record<string, unknown>]> = []
 let controlsMode: 'results' | 'null' = 'results'
+let devPrecheckCommand: string[] = []
 let responses: Array<{
   status: 'completed' | 'aborted' | 'timeout' | 'error'
   text: string
@@ -200,6 +201,7 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     agent: { timeoutSeconds: 10 },
     formalTestTimeoutSeconds: 10,
     worktreePrepareCommand: [...prepareCommand],
+    ...(devPrecheckCommand.length > 0 ? { devPrecheckCommand } : {}),
   })
   const repo = new Repository(Database.open(':memory:'))
   repository = repo
@@ -415,6 +417,7 @@ beforeEach(() => {
   preparationUpdates = []
   prompts = []
   controlsMode = 'results'
+  devPrecheckCommand = []
   responses = []
   snapshot = { runs: [runRecord()], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
   sendStatus = 'completed'
@@ -682,6 +685,46 @@ describe('legacy verification public interface facts', () => {
     })
     expect(stringFieldOf(recordOf(references[0]), 'candidateSha256')).toBe('c'.repeat(64))
     expect(stringFieldOf(recordOf(references[0]), 'attemptId')).not.toBe('')
+  })
+
+  it('requires the configured engineering static gate in the prepared verification plan', async () => {
+    state.packageJson = JSON.stringify({ name: 'demo', scripts: { test: 'vitest run' } })
+    state.controls = JSON.stringify({
+      controls: [
+        {
+          label: 'check-1',
+          patch: 'verification/controls/fault.patch',
+          expected_failure_output: 'marker-missing',
+        },
+      ],
+    })
+    devPrecheckCommand = ['node', 'scripts/ts/dev-precheck.ts']
+    verification = buildVerification()
+    snapshot = {
+      runs: [
+        runRecord(),
+        runRecord({ label: 'engineering-static', argv: ['node', 'scripts/ts/dev-precheck.ts'] }),
+      ],
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const gate = {
+      label: 'engineering-static',
+      argv: ['node', 'scripts/ts/dev-precheck.ts'],
+      expectedOutput: '',
+      expectFailure: false,
+      category: 'regression',
+    }
+    responses = [
+      { status: 'completed', text: preparation([check]) },
+      { status: 'completed', text: preparation([check, gate]) },
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(designWithoutChecks)
+    expect(outcome.state, outcome.detail).toBe('pass')
+    expect(prompts[0]).toContain('scripts/ts/dev-precheck.ts')
+    expect(prompts[1]).toContain('验证计划缺少工程静态门禁检查')
   })
 
   it('leaves field-value judgement to the business review instead of a token gate', async () => {
