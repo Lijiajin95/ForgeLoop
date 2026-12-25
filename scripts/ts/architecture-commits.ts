@@ -433,7 +433,11 @@ export function collectArchitectureCommits(
   return points.length
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.filename) {
+if (
+  !import.meta.filename.endsWith('architecture-p1.js') &&
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === import.meta.filename
+) {
   try {
     const root = process.cwd()
     const limitIndex = process.argv.indexOf('--limit')

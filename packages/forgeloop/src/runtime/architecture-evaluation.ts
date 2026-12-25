@@ -1,5 +1,8 @@
 import { libraryArchitectureEvidence, observationGraph } from './architecture-library.js'
 import { observationBatchOf } from '../domain/architecture-observations.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ForgeLoopConfig } from '../config.js'
 import { parseJsonObject } from '../domain/json.js'
@@ -12,6 +15,7 @@ import { headCommit, runCommand } from './workspace.js'
 const evaluatorPath = fileURLToPath(
   new URL('../../lib/cli/architecture-evaluator.js', import.meta.url),
 )
+const p1Path = fileURLToPath(new URL('../../lib/cli/architecture-p1.js', import.meta.url))
 const underway = new WeakSet<Repository>()
 
 export async function evaluateArchitecture(
@@ -64,15 +68,54 @@ export async function evaluateArchitecture(
       at: new Date().toISOString(),
       isHead,
     })
-    store.savePoint(
-      config.project,
-      { ...point, evidence: { ...point.evidence, 'library-mapping-review': library.review } },
-      () => {
-        repo.architectureObservations.replaceLibraryBatches(config.project, commit, library.batches)
-        repo.architectureObservations.replaceEvaluatorBatches(config.project, commit, observations)
-      },
-    )
-    return ok('已评估架构度量', { commit })
+    const temp = mkdtempSync(join(tmpdir(), 'forgeloop-evaluate-'))
+    try {
+      const path = join(temp, 'stage.sqlite')
+      const collected = await runCommand(
+        process.execPath,
+        [
+          p1Path,
+          '--db',
+          path,
+          '--project',
+          config.project,
+          '--ref',
+          commit,
+          '--limit',
+          '90',
+          '--library-root',
+          config.recordsRoot,
+        ],
+        config.projectPath,
+        900_000,
+      )
+      if (collected.code !== 0)
+        return fail(
+          'evaluation_failed',
+          redactText(collected.stderr.trim()).slice(-600) || 'P1 评估未完成',
+        )
+      repo.architectureP1.publishStaged(path, config.project, commit, () =>
+        store.savePoint(
+          config.project,
+          { ...point, evidence: { ...point.evidence, 'library-mapping-review': library.review } },
+          () => {
+            repo.architectureObservations.replaceLibraryBatches(
+              config.project,
+              commit,
+              library.batches,
+            )
+            repo.architectureObservations.replaceEvaluatorBatches(
+              config.project,
+              commit,
+              observations,
+            )
+          },
+        ),
+      )
+      return ok('已评估架构度量', { commit })
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
   } finally {
     underway.delete(repo)
   }

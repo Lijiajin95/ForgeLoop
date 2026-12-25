@@ -223,6 +223,49 @@ export class ArchitectureP1Store {
     this.db = db
   }
 
+  publishStaged(path: string, project: string, commit: string, savePoint: () => void): void {
+    const tables = [
+      'architecture_p1_snapshots',
+      'architecture_file_complexity',
+      'architecture_function_complexity',
+      'architecture_evolution_windows',
+      'architecture_evolution_hotspots',
+      'architecture_weighted_propagation',
+      'architecture_risk_instances',
+      'architecture_semantic_mappings',
+      'architecture_p1_runs',
+    ]
+    this.db.prepare('ATTACH DATABASE ? AS staged_p1').run(path)
+    try {
+      const match = this.db
+        .prepare(
+          `SELECT 1 FROM staged_p1.architecture_p1_snapshots s JOIN staged_p1.architecture_p1_runs r
+        ON s.project=r.project AND s.commit_sha=r.ref_commit AND s.generated_at=r.generated_at
+        WHERE s.project=? AND s.commit_sha=? AND json_extract(s.payload_json,'$.commit')=s.commit_sha`,
+        )
+        .get(project, commit)
+      if (!match) throw new Error('P1 暂存结果与项目或提交不匹配')
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        for (const table of tables) {
+          const key = table === 'architecture_p1_runs' ? 'ref_commit' : 'commit_sha'
+          const filter = ' WHERE project=? AND ' + key + '=?'
+          this.db.prepare('DELETE FROM main.' + table + filter).run(project, commit)
+          this.db
+            .prepare('INSERT INTO main.' + table + ' SELECT * FROM staged_p1.' + table + filter)
+            .run(project, commit)
+        }
+        savePoint()
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+    } finally {
+      this.db.exec('DETACH DATABASE staged_p1')
+    }
+  }
+
   replaceSnapshot(input: {
     readonly project: string
     readonly commit: string
@@ -268,7 +311,7 @@ export class ArchitectureP1Store {
   }
 
   replaceFileComplexity(project: string, commit: string, files: readonly P1FileComplexity[]): void {
-    this.db.exec('BEGIN IMMEDIATE')
+    this.db.exec('SAVEPOINT p1_replace')
     try {
       this.db
         .prepare('DELETE FROM architecture_file_complexity WHERE project = ? AND commit_sha = ?')
@@ -320,9 +363,9 @@ export class ArchitectureP1Store {
           JSON.stringify(summary),
         )
       }
-      this.db.exec('COMMIT')
+      this.db.exec('RELEASE p1_replace')
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
       throw error
     }
   }
@@ -346,7 +389,7 @@ export class ArchitectureP1Store {
       readonly value: P1FunctionComplexity
     }[],
   ): void {
-    this.db.exec('BEGIN IMMEDIATE')
+    this.db.exec('SAVEPOINT p1_replace')
     try {
       this.db
         .prepare(
@@ -385,9 +428,9 @@ export class ArchitectureP1Store {
           Number(entry.value.highComplexity),
           Number(entry.value.highCognitive),
         )
-      this.db.exec('COMMIT')
+      this.db.exec('RELEASE p1_replace')
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
       throw error
     }
   }
@@ -437,7 +480,7 @@ export class ArchitectureP1Store {
     windowKey: string,
     report: EvolutionHotspotReport,
   ): void {
-    this.db.exec('BEGIN IMMEDIATE')
+    this.db.exec('SAVEPOINT p1_replace')
     try {
       this.db
         .prepare(
@@ -479,9 +522,9 @@ export class ArchitectureP1Store {
             coChanges: report.coChanges.slice(0, 50),
           }),
         )
-      this.db.exec('COMMIT')
+      this.db.exec('RELEASE p1_replace')
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
       throw error
     }
   }
@@ -546,7 +589,7 @@ export class ArchitectureP1Store {
   }
 
   replaceRisks(project: string, commit: string, detection: ArchitectureRiskDetection): void {
-    this.db.exec('BEGIN IMMEDIATE')
+    this.db.exec('SAVEPOINT p1_replace')
     try {
       this.db
         .prepare('DELETE FROM architecture_risk_instances WHERE project = ? AND commit_sha = ?')
@@ -558,7 +601,11 @@ export class ArchitectureP1Store {
            observed_at, payload_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      for (const finding of detection.findings)
+      for (const finding of [
+        ...detection.findings,
+        ...detection.resolved,
+        ...detection.unobserved.map((item) => ({ ...item, status: 'unobserved' })),
+      ])
         insert.run(
           project,
           commit,
@@ -575,9 +622,9 @@ export class ArchitectureP1Store {
           finding.observedAt,
           JSON.stringify(finding),
         )
-      this.db.exec('COMMIT')
+      this.db.exec('RELEASE p1_replace')
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
       throw error
     }
   }

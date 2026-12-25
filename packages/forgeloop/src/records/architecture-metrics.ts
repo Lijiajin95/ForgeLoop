@@ -316,6 +316,7 @@ export class ArchitectureMetricsStore {
   }
 
   private transaction(write: () => void): void {
+    if (this.db.isTransaction) return write()
     this.db.exec('BEGIN IMMEDIATE')
     try {
       write()

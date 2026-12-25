@@ -25,8 +25,11 @@ const measurementSha256 = createHash('sha256')
   .digest('hex')
 
 await build({
-  entryPoints: [fileURLToPath(entry)],
-  outfile: 'lib/cli/architecture-evaluator.js',
+  entryPoints: {
+    'architecture-evaluator': fileURLToPath(entry),
+    'architecture-p1': fileURLToPath(new URL('./architecture-p1.ts', entry)),
+  },
+  outdir: 'lib/cli',
   bundle: true,
   format: 'esm',
   platform: 'node',

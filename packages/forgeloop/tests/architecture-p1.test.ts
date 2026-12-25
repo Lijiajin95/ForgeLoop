@@ -635,6 +635,14 @@ describe('architecture P1 store edge cases', () => {
     store.replaceRisks('p', COMMIT_B, detection)
     expect(store.risks('p', COMMIT_B).length).toBe(detection.findings.length)
 
+    store.replaceRisks('p', COMMIT_A, {
+      ...detection,
+      findings: [],
+      resolved: detection.findings.map((f) => ({ ...f, status: 'resolved' })),
+    })
+    expect(store.risks('p', COMMIT_A)).toContainEqual(
+      expect.objectContaining({ status: 'resolved' }),
+    )
     const baseReport = evaluateEvolutionWindow(evolutionInput())
     const flagged = {
       ...baseReport,
@@ -652,4 +660,31 @@ describe('architecture P1 store edge cases', () => {
     expect(store.risks('p', COMMIT_B).length).toBe(detection.findings.length)
     db.handle.exec('DROP TRIGGER fail_risks')
   })
+})
+
+it('publishes only the exact staged reference and rolls back when the point write fails', () => {
+  const staged = join(root, 'stage.sqlite')
+  const stage = Database.open(staged)
+  const source = new Repository(stage).architectureP1
+  for (const project of ['p', 'other']) {
+    source.replaceSnapshot({
+      project,
+      commit: COMMIT_A,
+      algorithmVersion: 'v1',
+      generatedAt: NOW,
+      payload: { commit: COMMIT_A },
+    })
+    source.recordRun({ project, refCommit: COMMIT_A, generatedAt: NOW, payload: { ref: COMMIT_A } })
+  }
+  stage.close()
+  expect(() => store.publishStaged(staged, 'p', COMMIT_B, () => {})).toThrow('提交')
+  expect(() =>
+    store.publishStaged(staged, 'p', COMMIT_A, () => {
+      throw new Error('point failed')
+    }),
+  ).toThrow('point failed')
+  expect(store.snapshots('p')).toHaveLength(0)
+  store.publishStaged(staged, 'p', COMMIT_A, () => {})
+  expect(store.snapshots('p').map((row) => row.commitSha)).toEqual([COMMIT_A])
+  expect(store.snapshots('other')).toHaveLength(0)
 })

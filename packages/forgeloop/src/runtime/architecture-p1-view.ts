@@ -381,7 +381,10 @@ export function architectureP1View(
         left.startLine - right.startLine,
     )
     .slice(0, 150)
-  const riskRows: readonly ArchitectureP1RiskRow[] = store.risks(project, head).map(riskRow)
+  const riskRows: readonly ArchitectureP1RiskRow[] = store
+    .risks(project, head)
+    .map(riskRow)
+    .filter((row) => row.status !== 'resolved' && row.status !== 'unobserved')
   const riskSorted = riskRows
     .slice()
     .sort(

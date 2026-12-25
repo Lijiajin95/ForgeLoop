@@ -478,9 +478,10 @@ function libraryStatusOf(value: unknown): LibraryStatus {
   return value === 'confirmed' || value === 'superseded' ? value : 'draft'
 }
 
-function librarySnapshots(recordsRoot: string | null): LibraryEntrySnapshot[] {
+function librarySnapshots(recordsRoot: string | null, project: string): LibraryEntrySnapshot[] {
   if (recordsRoot === null) return []
-  const database = join(recordsRoot, 'projects', 'forgeloop', 'records.sqlite')
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(project)) throw new Error('无效项目身份')
+  const database = join(recordsRoot, 'projects', project, 'records.sqlite')
   if (!existsSync(database)) return []
   const db = new DatabaseSync(database, { readOnly: true })
   try {
@@ -516,6 +517,7 @@ function librarySnapshots(recordsRoot: string | null): LibraryEntrySnapshot[] {
 }
 
 function semanticMappingOf(input: {
+  readonly project: string
   readonly history: readonly EvolutionCommit[]
   readonly files: readonly FileComplexity[]
   readonly graph: readonly GraphNode[]
@@ -537,7 +539,7 @@ function semanticMappingOf(input: {
     .filter((path) => /(^|\/)(tests?|__tests__)\//.test(path) || /\.test\.ts$/.test(path))
   const tests = [...new Set(testFiles)].sort().map((testPath) => ({ testPath }))
   return analyzeSemanticMapping({
-    library: librarySnapshots(input.libraryRoot),
+    library: librarySnapshots(input.libraryRoot, input.project),
     commits,
     sourceReferences,
     tests,
@@ -664,11 +666,13 @@ function buildSeries(input: {
   readonly log: (line: string) => void
 }): {
   readonly series: readonly SeriesEntry[]
+  readonly riskHistory: ReadonlyMap<string, ArchitectureRiskDetection>
   readonly refDecoupling: StructuralDecouplingResult | null
   readonly riskSummary: Record<string, unknown>
   readonly refRisks: ArchitectureRiskDetection | undefined
 } {
   const series: SeriesEntry[] = []
+  const riskHistory = new Map<string, ArchitectureRiskDetection>()
   let previousDecoupling: StructuralDecouplingResult | undefined
   let previousRisk: ArchitectureRiskDetection | undefined
   let riskSummary: Record<string, unknown> = {}
@@ -689,13 +693,14 @@ function buildSeries(input: {
     })
     previousDecoupling = point.decoupling
     previousRisk = point.risks
+    riskHistory.set(info.sha, point.risks)
     series.push(point.entry)
     if (info.sha === input.ref) {
       refDecoupling = point.decoupling
       riskSummary = riskSummaryOf(point.risks)
     }
   }
-  return { series, refDecoupling, riskSummary, refRisks: previousRisk }
+  return { series, riskHistory, refDecoupling, riskSummary, refRisks: previousRisk }
 }
 
 function baselineIndexOf(
@@ -782,7 +787,8 @@ function prepareCollection(
 ): Prepared {
   const ref = git(root, ['rev-parse', refInput]).trim()
   const all = firstParentCommits(root, ref, 4000)
-  if (all.length < limit) throw new Error('history is shorter than ' + limit)
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4000) throw new Error('无效历史窗口')
+  limit = Math.min(all.length, limit)
   const window = all.slice(-limit)
   const first = window[0]
   const last = window.at(-1)
@@ -790,7 +796,9 @@ function prepareCollection(
   const threshold90 = last.time - 90 * DAY_MS
   let firstWithin90 = all.findIndex((commit) => commit.time >= threshold90)
   if (firstWithin90 < 0) firstWithin90 = 0
-  const history = all.slice(Math.max(0, firstWithin90 - 1))
+  const history = all.slice(
+    Math.max(0, Math.min(firstWithin90, all.length - Math.max(90, limit)) - 1),
+  )
   const cutoffIndex = history.length - 1
   const windowSpecs: EvolutionWindow[] = [
     ...STANDARD_EVOLUTION_WINDOWS,
@@ -849,6 +857,7 @@ interface PersistInput {
   readonly reports: ReturnType<typeof evaluateEvolutionWindow>[]
   readonly propagationReports: ReturnType<typeof evaluateWeightedPropagationCost>[]
   readonly series: readonly SeriesEntry[]
+  readonly riskHistory: ReadonlyMap<string, ArchitectureRiskDetection>
   readonly refAggregate: ReturnType<typeof aggregateComplexity>
   readonly refDecoupling: StructuralDecouplingResult | null
   readonly riskSummary: Record<string, unknown>
@@ -863,6 +872,7 @@ function persistCollection(input: PersistInput): void {
     database.exec('PRAGMA busy_timeout = 5000')
     database.exec(ARCHITECTURE_P1_SCHEMA)
     const store = new ArchitectureP1Store(database)
+    database.exec('BEGIN IMMEDIATE')
     writeWindowRows(store, input)
     writeRefRows(store, input)
     store.recordRun({
@@ -896,6 +906,7 @@ function persistCollection(input: PersistInput): void {
         },
       },
     })
+    database.exec('COMMIT')
   } finally {
     database.close()
   }
@@ -932,19 +943,23 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
           : {}),
       },
     })
-    if (facts.files !== null) store.replaceFileComplexity(input.project, info.sha, facts.files)
+    if (facts.files !== null) {
+      store.replaceFileComplexity(input.project, info.sha, facts.files)
+      store.replaceFunctionComplexity(
+        input.project,
+        info.sha,
+        facts.files.flatMap((file) =>
+          file.functions.map((value, ordinal) => ({ path: file.path, ordinal, value })),
+        ),
+      )
+    }
+    const risk = input.riskHistory.get(info.sha)
+    if (risk) store.replaceRisks(input.project, info.sha, risk)
   }
 }
 
 function writeRefRows(store: ArchitectureP1Store, input: PersistInput): void {
   const { prepared } = input
-  store.replaceFunctionComplexity(
-    input.project,
-    prepared.ref,
-    input.refFiles.flatMap((file) =>
-      file.functions.map((value, ordinal) => ({ path: file.path, ordinal, value })),
-    ),
-  )
   for (const report of input.reports) {
     store.replaceEvolution(
       input.project,
@@ -961,7 +976,7 @@ function writeRefRows(store: ArchitectureP1Store, input: PersistInput): void {
       report,
     )
   }
-  if (input.refRisks !== undefined) store.replaceRisks(input.project, prepared.ref, input.refRisks)
+
   store.replaceSemanticMapping(
     input.project,
     prepared.ref,
@@ -1143,8 +1158,15 @@ export function collectArchitectureP1(input: {
     log,
   })
   const endFacts = factsFor(input.root, prepared.last, cache, log)
+  if (
+    endFacts.graph === null ||
+    endFacts.graph.length === 0 ||
+    endFacts.files === null ||
+    endFacts.files.length === 0
+  )
+    throw new Error('目标提交的 P1 源码或依赖图不可用')
   const layerMap: Record<string, string> = {}
-  for (const node of endFacts.graph ?? []) layerMap[node.path] = node.layer
+  for (const node of endFacts.graph) layerMap[node.path] = node.layer
   const reports = prepared.windowSpecs.map((spec) =>
     evaluateEvolutionWindow({
       commits: prepared.historyCommits,
@@ -1185,11 +1207,12 @@ export function collectArchitectureP1(input: {
     cache,
     log,
   })
-  const refFiles = endFacts.files ?? []
+  const refFiles = endFacts.files
   const semantic = semanticMappingOf({
+    project: input.project,
     history: prepared.historyCommits,
     files: refFiles,
-    graph: endFacts.graph ?? [],
+    graph: endFacts.graph,
     libraryRoot: input.libraryRoot ?? null,
   })
   persistCollection({
@@ -1206,6 +1229,7 @@ export function collectArchitectureP1(input: {
     reports,
     propagationReports,
     series: built.series,
+    riskHistory: built.riskHistory,
     refAggregate,
     refDecoupling: built.refDecoupling,
     riskSummary: built.riskSummary,
