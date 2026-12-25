@@ -52,6 +52,7 @@ import {
 } from './prompts.js'
 import {
   VERIFICATION_CHECK_TOOL,
+  VERIFICATION_EVIDENCE_TOOL,
   VERIFICATION_MATERIAL_TOOL,
   VerificationCheckRegistry,
   verificationMaterialsDigest,
@@ -180,7 +181,11 @@ export class LegacyVerification {
         role: AGENT_VERIFY,
         cwd: this.deps.config.projectPath,
         permission: 'workspace-write',
-        allowTools: [VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL],
+        allowTools: [
+          VERIFICATION_CHECK_TOOL,
+          VERIFICATION_MATERIAL_TOOL,
+          VERIFICATION_EVIDENCE_TOOL,
+        ],
         reqId: input.reqId,
         source: input.requirement.source,
         workKey: `verify-session:${input.reqId}:v${input.plan.planVersion}`,

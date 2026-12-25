@@ -811,6 +811,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
     expect(openRequest.allowTools).toEqual([
       'forgeloop_run_verification_check',
       'forgeloop_write_verification_material',
+      'forgeloop_read_verification_evidence',
     ])
     expect(openRequest.cwd).toBe(project)
 

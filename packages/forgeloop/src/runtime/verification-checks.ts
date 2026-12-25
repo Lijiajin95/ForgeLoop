@@ -35,6 +35,7 @@ import {
 } from '../domain/verification-controls.js'
 
 export const VERIFICATION_CHECK_TOOL = 'forgeloop_run_verification_check'
+export const VERIFICATION_EVIDENCE_TOOL = 'forgeloop_read_verification_evidence'
 export const VERIFICATION_CONTROL_TOOL = 'forgeloop_write_verification_control'
 export const VERIFICATION_MATERIAL_TOOL = 'forgeloop_write_verification_material'
 
@@ -275,6 +276,47 @@ export class VerificationCheckRegistry {
       ...(context.rejections.size ? { rejections: [...context.rejections] } : {}),
       integrityIssues: [...context.integrityIssues],
       startedAt: context.startedAt,
+    }
+  }
+
+  readEvidence(
+    reqId: string,
+    input: { readonly label: string; readonly offset?: number; readonly limit?: number },
+    caller?: { readonly sessionId?: string; readonly alternateSessionId?: string },
+  ): VerificationCheckOutcome {
+    const context = this.contexts.get(reqId)
+    if (!context) {
+      return {
+        ok: false,
+        text: `没有正在进行的验证：${reqId}。只有测试会话可以读取当前验证尝试的证据输出。`,
+      }
+    }
+    const identity = callerIssue(context, caller)
+    if (identity !== null) return { ok: false, text: identity }
+    const record = context.runs.get(input.label)
+    if (record === undefined) {
+      return { ok: false, text: `命令 ${input.label} 尚未执行，没有可读取的证据输出。` }
+    }
+    const output = record.output
+    const limit = Math.min(Math.max(Math.trunc(input.limit ?? 4000), 1), 8000)
+    const offset = Math.min(Math.max(Math.trunc(input.offset ?? 0), 0), output.length)
+    const slice = output.slice(offset, offset + limit)
+    const nextOffset = offset + slice.length
+    const tail =
+      nextOffset < output.length ? `还有 ${output.length - nextOffset} 字符可继续读取` : '已到末尾'
+    return {
+      ok: true,
+      text: `命令 ${input.label} 输出片段（offset ${offset}，limit ${limit}，总长 ${output.length}，exitCode ${record.exitCode ?? 'null'}，${tail}）：\n${slice}`,
+      data: {
+        label: input.label,
+        offset,
+        limit,
+        total: output.length,
+        nextOffset,
+        exitCode: record.exitCode,
+        logPath: record.logPath,
+        logSha256: record.logSha256,
+      },
     }
   }
 
