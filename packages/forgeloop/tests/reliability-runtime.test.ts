@@ -384,7 +384,7 @@ describe('reliability dashboard', () => {
     expect(stale.warnings.join(' ')).toContain('均按测量点')
   })
 
-  it('pins every metric to the snapshot measurement point', async () => {
+  it('pins snapshot metrics while refreshing later verification attempts', async () => {
     seed()
     const instance = dashboard({ snapshot: snapshot() })
     const report = await instance.report('all')
@@ -397,12 +397,14 @@ describe('reliability dashboard', () => {
     expect(report.window.to).toBe('2026-11-03T09:00:00.000Z')
     expect(report.runtime.verification.total).toBe(3)
 
-    // 测量点之后产生的记录不能进入页面，也不能改变整页版本。
     verification('req-late', 'pass', '2026-11-03T09:30:00.000Z')
     const again = await instance.report('all')
     expect(again.measurement.asOf).toBe('2026-11-03T09:00:00.000Z')
     expect(again.runtime.verification.total).toBe(3)
-    expect(again.revision).toBe(report.revision)
+    expect(again.testMetrics.verification.attempts).toBe(
+      report.testMetrics.verification.attempts + 1,
+    )
+    expect(again.revision).not.toBe(report.revision)
   })
 
   it('falls back to the current time and marks the measurement unbound without a snapshot', async () => {
@@ -576,6 +578,17 @@ describe('reliability metric trust', () => {
     writeFileSync(ledger, JSON.stringify({ runs: [], generatedAt: '2026-12-22T00:00:00.000Z' }))
     const afterLedgerEdit = await instance.report('30d')
     expect(afterLedgerEdit.revision).not.toBe(afterLedger.revision)
+  })
+
+  it('keeps new runs visible after the last quality measurement', async () => {
+    const folder = join(dir, 'reports', 'test-metrics', 'ledger')
+    mkdirSync(folder, { recursive: true })
+    const run = { run: 'new', main: 'abc', outcome: 'pass', finishedAt: '2026-11-03T09:30:00Z' }
+    writeFileSync(join(folder, 'real-delivery-ledger.json'), JSON.stringify({ runs: [run] }))
+    const report = await dashboard({ snapshot: snapshot() }).report('all')
+    expect(report.measurement.asOf).toBe('2026-11-03T09:00:00.000Z')
+    expect(report.testMetrics.deliveryArchive?.totals.runs).toBe(1)
+    expect(report.testMetrics.window.to).toBe(NOW.toISOString())
   })
 
   it('applies the report window to fault records and delivery archive runs', async () => {

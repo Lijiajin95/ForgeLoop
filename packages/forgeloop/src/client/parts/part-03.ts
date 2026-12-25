@@ -962,7 +962,7 @@ export const workbenchEn = {
   'reliability.tab.overview': 'Overview',
   'reliability.tab.tests': 'Tests',
   'reliability.tests.title': 'Test verification',
-  'reliability.tests.window': 'Window {key}',
+  'reliability.tests.window': 'Development and drills · {key} · through {time}',
   'reliability.tests.noSamples': 'No verification attempts in this window.',
   'reliability.tests.attempts': 'Verification attempts',
   'reliability.tests.passed': 'Passed attempts',
@@ -973,7 +973,6 @@ export const workbenchEn = {
   'reliability.tests.repeatedAttempts': 'Repeated attempts on one candidate',
   'reliability.tests.attemptPass': 'Attempt pass rate',
   'reliability.tests.firstAttempt': 'First verification pass rate',
-  'reliability.tests.firstCandidate': 'First-candidate delivery rate',
   'reliability.tests.repairSuccess': 'Repair success after a block',
   'reliability.tests.failureKinds': 'Block reasons',
   'reliability.tests.footnote':

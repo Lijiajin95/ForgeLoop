@@ -912,6 +912,10 @@ declare namespace ReliabilityContract {
     readonly repeatedAttempts: number
     readonly firstAttempt: ReliabilityRateView
     readonly firstCandidateSuccess: ReliabilityRateView
+    readonly firstCandidateVerification: ReliabilityRateView
+    readonly firstCandidateReview: ReliabilityRateView
+    readonly firstCandidateDelivery: ReliabilityRateView
+    readonly finalDeliverySuccess: ReliabilityRateView
     readonly repairSuccess: ReliabilityRateView
     readonly failureKinds: readonly VerificationFailureKind[]
   }

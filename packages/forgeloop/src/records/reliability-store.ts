@@ -14,7 +14,11 @@ import { OpsStore } from './ops-store.js'
 import { num, text, type Row } from './rows.js'
 import { asRecord } from '../domain/json.js'
 import type { DevMetricFacts } from '../domain/dev-metrics.js'
-import type { VerificationReportFact } from '../domain/test-metrics.js'
+import type {
+  VerificationDeliveryFact,
+  VerificationReportFact,
+  VerificationReviewFact,
+} from '../domain/test-metrics.js'
 import type { FaultInjectionRecord } from '../domain/fault-injection.js'
 
 function parseChecks(value: string): unknown[] {
@@ -235,6 +239,42 @@ export class ReliabilityStore extends OpsStore {
       reqId: text(row, 'req_id'),
       verdict: text(row, 'verdict') === 'pass' ? 'pass' : 'block',
       reviewedAt: text(row, 'reviewed_at'),
+    }))
+  }
+
+  reliabilityReviewFacts(project: string): VerificationReviewFact[] {
+    const rows = this.db
+      .prepare(
+        `SELECT b.req_id, b.plan_version, b.candidate_sha256, b.verdict, b.reviewed_at
+         FROM requirement_business_reviews AS b
+         JOIN requirements AS r ON r.req_id = b.req_id
+         WHERE r.project = ?
+         ORDER BY b.reviewed_at, b.candidate_sha256`,
+      )
+      .all(project)
+    return rows.map((row: Row) => ({
+      reqId: text(row, 'req_id'),
+      planVersion: num(row, 'plan_version'),
+      candidateSha256: text(row, 'candidate_sha256'),
+      verdict: text(row, 'verdict') === 'pass' ? 'pass' : 'block',
+      reviewedAt: text(row, 'reviewed_at'),
+    }))
+  }
+
+  reliabilityDeliveryFacts(project: string): VerificationDeliveryFact[] {
+    const rows = this.db
+      .prepare(
+        `SELECT req_id, requirement_version, candidate_sha256, available_at
+         FROM requirement_installable_deliveries
+         WHERE project = ?
+         ORDER BY available_at, delivery_version`,
+      )
+      .all(project)
+    return rows.map((row: Row) => ({
+      reqId: text(row, 'req_id'),
+      requirementVersion: num(row, 'requirement_version'),
+      candidateSha256: text(row, 'candidate_sha256'),
+      availableAt: text(row, 'available_at'),
     }))
   }
 

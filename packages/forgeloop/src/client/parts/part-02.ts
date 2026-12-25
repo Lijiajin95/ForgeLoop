@@ -905,7 +905,7 @@ export const workbenchZh = {
   'reliability.tab.overview': '总览',
   'reliability.tab.tests': '测试',
   'reliability.tests.title': '测试验证',
-  'reliability.tests.window': '窗口 {key}',
+  'reliability.tests.window': '研发与演练 · {key} · 截至 {time}',
   'reliability.tests.noSamples': '窗口内没有验证尝试记录。',
   'reliability.tests.attempts': '验证尝试',
   'reliability.tests.passed': '通过尝试',
@@ -916,7 +916,6 @@ export const workbenchZh = {
   'reliability.tests.repeatedAttempts': '同一候选重复验证次数',
   'reliability.tests.attemptPass': '验证尝试通过率',
   'reliability.tests.firstAttempt': '首次验证通过率',
-  'reliability.tests.firstCandidate': '首候选交付成功率',
   'reliability.tests.repairSuccess': '验证失败后修复成功率',
   'reliability.tests.failureKinds': '阻断原因分布',
   'reliability.tests.footnote':

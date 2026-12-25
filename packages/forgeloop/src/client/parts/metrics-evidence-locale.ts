@@ -1,4 +1,9 @@
 export const metricsEvidenceZh = {
+  'reliability.tests.firstCandidate': '首候选受控提交成功率',
+  'reliability.tests.firstCandidateVerification': '首候选验证通过率',
+  'reliability.tests.firstCandidateReview': '首候选终审通过率',
+  'reliability.tests.firstCandidateDelivery': '首候选交付成功率',
+  'reliability.tests.finalDeliverySuccess': '最终交付成功率',
   'reliability.evidence.title': '验收场景与验证证据',
   'reliability.evidence.requiredScenario': '必过场景通过覆盖率',
   'reliability.evidence.acceptance': '验收标准覆盖率',
@@ -217,6 +222,11 @@ export const metricsEvidenceZh = {
 }
 
 export const metricsEvidenceEn = {
+  'reliability.tests.firstCandidate': 'First-candidate commit rate',
+  'reliability.tests.firstCandidateVerification': 'First-candidate verification rate',
+  'reliability.tests.firstCandidateReview': 'First-candidate review rate',
+  'reliability.tests.firstCandidateDelivery': 'First-candidate delivery rate',
+  'reliability.tests.finalDeliverySuccess': 'Final delivery success rate',
   'reliability.evidence.title': 'Acceptance scenarios and verification evidence',
   'reliability.evidence.requiredScenario': 'Required scenario pass coverage',
   'reliability.evidence.acceptance': 'Acceptance criterion coverage',

@@ -27,8 +27,27 @@ export interface VerificationAttemptMetrics {
   readonly repeatedAttempts: number
   readonly firstAttempt: ReliabilityRate
   readonly firstCandidateSuccess: ReliabilityRate
+  readonly firstCandidateVerification: ReliabilityRate
+  readonly firstCandidateReview: ReliabilityRate
+  readonly firstCandidateDelivery: ReliabilityRate
+  readonly finalDeliverySuccess: ReliabilityRate
   readonly repairSuccess: ReliabilityRate
   readonly failureKinds: readonly VerificationFailureKind[]
+}
+
+export interface VerificationReviewFact {
+  readonly reqId: string
+  readonly planVersion: number
+  readonly candidateSha256: string
+  readonly verdict: 'pass' | 'block'
+  readonly reviewedAt: string
+}
+
+export interface VerificationDeliveryFact {
+  readonly reqId: string
+  readonly requirementVersion: number
+  readonly candidateSha256: string
+  readonly availableAt: string
 }
 
 export interface TestMetricsView {
@@ -206,11 +225,21 @@ function candidateTimeSort(left: DevCandidateFact, right: DevCandidateFact): num
   )
 }
 
-function firstCandidateSuccesses(input: {
+interface FirstCandidateOutcomes {
+  readonly total: number
+  readonly verified: number
+  readonly reviewed: number
+  readonly committed: number
+  readonly delivered: number
+}
+
+function firstCandidateOutcomes(input: {
   readonly facts: DevMetricFacts
+  readonly reviews?: readonly VerificationReviewFact[]
+  readonly deliveries?: readonly VerificationDeliveryFact[]
   readonly from: Date | null
   readonly to: Date
-}): { readonly pass: number; readonly total: number } {
+}): FirstCandidateOutcomes {
   const cohort = new Set<string>()
   for (const candidate of input.facts.candidates) {
     if (inWindow(candidate.at, input.from, input.to)) cohort.add(candidateGroupKey(candidate))
@@ -226,17 +255,80 @@ function firstCandidateSuccesses(input: {
     const key = candidateGroupKey(candidate)
     if (!firstByGroup.has(key)) firstByGroup.set(key, candidate)
   }
-  let firstCandidatePass = 0
+  let verified = 0
+  let reviewed = 0
+  let committed = 0
+  let delivered = 0
   for (const first of firstByGroup.values()) {
-    const committed = input.facts.commits.some(
+    const committedFirst = input.facts.commits.some(
       (commit) =>
         commit.reqId === first.reqId &&
+        commit.planVersion === first.planVersion &&
         commit.candidateSha256 === first.candidateSha256 &&
         inWindow(commit.at, null, input.to),
     )
-    if (committed) firstCandidatePass += 1
+    if (committedFirst) committed += 1
+    if (
+      input.facts.attempts.some(
+        (attempt) =>
+          attempt.reqId === first.reqId &&
+          attempt.requirementVersion === first.requirementVersion &&
+          attempt.candidateSha256 === first.candidateSha256 &&
+          attempt.verdict === 'pass' &&
+          inWindow(attempt.at, null, input.to),
+      )
+    ) {
+      verified += 1
+    }
+    if (
+      (input.reviews ?? []).some(
+        (review) =>
+          review.reqId === first.reqId &&
+          review.planVersion === first.planVersion &&
+          review.candidateSha256 === first.candidateSha256 &&
+          review.verdict === 'pass' &&
+          inWindow(review.reviewedAt, null, input.to),
+      )
+    ) {
+      reviewed += 1
+    }
+    if (
+      (input.deliveries ?? []).some(
+        (delivery) =>
+          delivery.reqId === first.reqId &&
+          delivery.requirementVersion === first.requirementVersion &&
+          delivery.candidateSha256 === first.candidateSha256 &&
+          inWindow(delivery.availableAt, null, input.to),
+      )
+    ) {
+      delivered += 1
+    }
   }
-  return { pass: firstCandidatePass, total: cohort.size }
+  return { total: cohort.size, verified, reviewed, committed, delivered }
+}
+
+function finalDeliverySuccesses(input: {
+  readonly requirements: ReadonlyMap<string, readonly Attempt[]>
+  readonly deliveries?: readonly VerificationDeliveryFact[]
+  readonly to: Date
+}): { readonly pass: number; readonly total: number } {
+  let pass = 0
+  for (const attempts of input.requirements.values()) {
+    const matched = input.deliveries?.some(
+      (delivery) =>
+        inWindow(delivery.availableAt, null, input.to) &&
+        attempts.some(
+          (attempt) =>
+            attempt.reqId === delivery.reqId &&
+            attempt.requirementVersion === delivery.requirementVersion &&
+            attempt.candidateSha256 === delivery.candidateSha256 &&
+            attempt.verdict === 'pass' &&
+            Date.parse(attempt.at) <= Date.parse(delivery.availableAt),
+        ),
+    )
+    if (matched === true) pass += 1
+  }
+  return { pass, total: input.requirements.size }
 }
 
 function repairSuccesses(
@@ -271,6 +363,8 @@ export function computeVerificationMetrics(input: {
   readonly facts: DevMetricFacts
   readonly from: Date | null
   readonly to: Date
+  readonly reviews?: readonly VerificationReviewFact[]
+  readonly deliveries?: readonly VerificationDeliveryFact[]
 }): VerificationAttemptMetrics {
   const attempts = input.facts.attempts.filter((attempt) =>
     inWindow(attempt.at, input.from, input.to),
@@ -280,7 +374,12 @@ export function computeVerificationMetrics(input: {
   const candidateKeys = new Set(
     attempts.map((item) => `${item.reqId}\u0000${item.candidateSha256}`),
   )
-  const firstCandidate = firstCandidateSuccesses(input)
+  const firstCandidate = firstCandidateOutcomes(input)
+  const finalDelivery = finalDeliverySuccesses({
+    requirements: byRequirement,
+    deliveries: input.deliveries ?? [],
+    to: input.to,
+  })
   const repair = repairSuccesses(byRequirement, input.facts.commits, input.to)
   const passed = attempts.filter((attempt) => attempt.verdict === 'pass').length
   return {
@@ -299,7 +398,11 @@ export function computeVerificationMetrics(input: {
       firstAttemptPasses(input.facts.attempts, attemptCohort, input.to),
       attemptCohort.size,
     ),
-    firstCandidateSuccess: rateOf(firstCandidate.pass, firstCandidate.total),
+    firstCandidateSuccess: rateOf(firstCandidate.committed, firstCandidate.total),
+    firstCandidateVerification: rateOf(firstCandidate.verified, firstCandidate.total),
+    firstCandidateReview: rateOf(firstCandidate.reviewed, firstCandidate.total),
+    firstCandidateDelivery: rateOf(firstCandidate.delivered, firstCandidate.total),
+    finalDeliverySuccess: rateOf(finalDelivery.pass, finalDelivery.total),
     repairSuccess: rateOf(repair.pass, repair.total),
     failureKinds: failureKindsOf(attempts),
   }
@@ -761,7 +864,7 @@ export function computeVerificationEfficiency(input: {
   const wallClocks: number[] = []
   for (const attempt of attempts) {
     const evidence = parseReportEvidence(attempt.reportJson)
-    if (evidence !== null) {
+    if (evidence !== null && evidenceAccepted(attempt, evidence)) {
       reuseViolations += evidence.reuseViolations
       if (evidence.commandStats !== null) {
         attemptsWithCommandStats += 1

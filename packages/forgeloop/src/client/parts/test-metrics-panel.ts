@@ -1,5 +1,5 @@
 import { h } from './runtime'
-import { Chip } from './shared'
+import { Chip, formatMoment } from './shared'
 import { ReliabilityKpi, reliabilityDuration } from './part-apply-01'
 import {
   snapshotCoverageSection,
@@ -458,7 +458,7 @@ export function TestMetricsPanel(props: {
       h(
         'span',
         { className: 'flb-rel-section-meta' },
-        t('reliability.tests.window', { key: view.window.key }),
+        t('reliability.tests.window', { key: view.window.key, time: formatMoment(view.window.to) }),
       ),
     ),
     snapshotSummarySection({ t, snapshot: props.snapshot }),
@@ -496,6 +496,34 @@ export function TestMetricsPanel(props: {
         value: ratePercent(value.repairSuccess),
         note: t('reliability.sample', { count: value.repairSuccess.total }),
         tone: rateTone(value.repairSuccess),
+      }),
+    ),
+    h(
+      'div',
+      { className: 'flb-rel-kpis' },
+      h(ReliabilityKpi, {
+        label: t('reliability.tests.firstCandidateVerification'),
+        value: ratePercent(value.firstCandidateVerification),
+        note: t('reliability.sample', { count: value.firstCandidateVerification.total }),
+        tone: rateTone(value.firstCandidateVerification),
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.tests.firstCandidateReview'),
+        value: ratePercent(value.firstCandidateReview),
+        note: t('reliability.sample', { count: value.firstCandidateReview.total }),
+        tone: rateTone(value.firstCandidateReview),
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.tests.firstCandidateDelivery'),
+        value: ratePercent(value.firstCandidateDelivery),
+        note: t('reliability.sample', { count: value.firstCandidateDelivery.total }),
+        tone: rateTone(value.firstCandidateDelivery),
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.tests.finalDeliverySuccess'),
+        value: ratePercent(value.finalDeliverySuccess),
+        note: t('reliability.sample', { count: value.finalDeliverySuccess.total }),
+        tone: rateTone(value.finalDeliverySuccess),
       }),
     ),
     h(

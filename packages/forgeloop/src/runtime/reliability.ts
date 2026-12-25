@@ -407,35 +407,40 @@ export class ReliabilityDashboard {
       interventions: deliveryStore.interventions(),
     })
     const verificationReports = this.repository.reliabilityVerificationReports(this.project)
+    const liveRange = reliabilityWindowRange(window, now)
     const testMetrics: TestMetricsView = {
       window: {
         key: window,
-        from: range.from?.toISOString() ?? null,
-        to: range.to.toISOString(),
+        from: liveRange.from?.toISOString() ?? null,
+        to: liveRange.to.toISOString(),
       },
       verification: computeVerificationMetrics({
         facts: this.repository.devMetricFacts(this.project),
-        from: range.from,
-        to: range.to,
+        from: liveRange.from,
+        to: liveRange.to,
+        reviews: this.repository.reliabilityReviewFacts(this.project),
+        deliveries: this.repository.reliabilityDeliveryFacts(this.project),
       }),
       evidence: computeVerificationEvidence({
         reports: verificationReports,
-        from: range.from,
-        to: range.to,
+        from: liveRange.from,
+        to: liveRange.to,
       }),
       efficiency: computeVerificationEfficiency({
         reports: verificationReports,
-        from: range.from,
-        to: range.to,
+        from: liveRange.from,
+        to: liveRange.to,
       }),
       faultInjection: computeFaultInjectionMetrics(
         this.faultInjectionRecords().filter((record) =>
-          withinWindow(record.at, range.from, range.to),
+          withinWindow(record.at, liveRange.from, liveRange.to),
         ),
       ),
       deliveryArchive: (() => {
         const archive = this.deliveryArchiveOf()
-        return archive === null ? null : windowDeliveryArchive(archive, range.from, range.to)
+        return archive === null
+          ? null
+          : windowDeliveryArchive(archive, liveRange.from, liveRange.to)
       })(),
     }
     const runtime: ReliabilityRuntimeView = {
@@ -459,7 +464,11 @@ export class ReliabilityDashboard {
     return {
       project: this.project,
       generatedAt: now.toISOString(),
-      revision,
+      revision: createHash('sha256')
+        .update(revision)
+        .update(JSON.stringify({ ...testMetrics, window: window }))
+        .digest('hex')
+        .slice(0, 16),
       measurement,
       window: {
         key: window,
