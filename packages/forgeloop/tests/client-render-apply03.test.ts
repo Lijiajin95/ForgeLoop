@@ -565,10 +565,12 @@ function makeReport(overrides: Overrides = {}) {
 
 function renderPane(overrides: Overrides = {}, states: readonly unknown[] = []): ElementNode {
   stateQueue.length = 0
-  stateQueue.push(...states)
+  const [current = 0, baseline = 1, tab, ...nested] = states
+  stateQueue.push(current, baseline, ...nested)
   stateWrites = []
   stateSetters = []
   const rendered: unknown = ReliabilityPane({
+    tab: tab === 'tests' ? 'tests' : 'overview',
     t: translate,
     onRetry: () => undefined,
     onOpenRequirement: () => undefined,
@@ -1872,14 +1874,18 @@ describe('per-file coverage', () => {
 describe('metrics test tab', () => {
   it('opens the tests tab and returns to the delivery overview', () => {
     const data = makeReport()
-    const overview = renderPane({ data, architectureReader: { read: vi.fn() } })
+    let active: 'overview' | 'tests' = 'overview'
+    const onTab = (tab: 'overview' | 'tests') => {
+      active = tab
+    }
+    const overview = renderPane({ data, architectureReader: { read: vi.fn() }, onTab })
     expect(textOf(overview)).toContain('Delivery and verification costs')
     clickElement(buttonByText(overview, 'reliability.tab.tests'))
-    const next = renderPane({ data }, [0, 1, stateWrites[2]?.[0]])
+    const next = renderPane({ data, tab: active, onTab })
     expect(propText(buttonByText(next, 'reliability.tab.tests'), 'aria-selected')).toBe('true')
     expect(textOf(next)).toContain('reliability.tests.title')
     clickElement(buttonByText(next, 'reliability.tab.overview'))
-    const back = renderPane({ data }, [0, 1, stateWrites[2]?.[0]])
+    const back = renderPane({ data, tab: active, onTab })
     expect(propText(buttonByText(back, 'reliability.tab.overview'), 'aria-selected')).toBe('true')
     expect(textOf(back)).not.toContain('reliability.tests.title')
   })

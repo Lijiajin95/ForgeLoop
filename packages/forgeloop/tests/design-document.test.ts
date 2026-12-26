@@ -627,7 +627,7 @@ it('keeps a single analysis queued when version one is pending during a document
   }
 })
 
-it('keeps the original queue position across concurrent document revisions and a reopen', async () => {
+it('reuses the same revision when two connections read the old binding before either writes', async () => {
   const root = projectRoot()
   const path = 'docs/product/queue.md'
   writeDoc(root, path, DOC)
@@ -638,21 +638,23 @@ it('keeps the original queue position across concurrent document revisions and a
   other.coordinatorOwner = false
   let reqId = ''
   try {
-    reqId = dataOf(designDocumentIntakeOf(writer).intake(input)).reqId
+    const leading = designDocumentIntakeOf(writer, () => writer.now())
+    reqId = dataOf(leading.intake(input)).reqId
     const followerPath = 'docs/product/follower.md'
     writeDoc(root, followerPath, DOC)
-    const follower = dataOf(designDocumentIntakeOf(writer).intake({ ...input, path: followerPath }))
+    const follower = dataOf(leading.intake({ ...input, path: followerPath }))
     const firstPosition = writer.requirementQueue.pending()
     expect(firstPosition.map((entry) => entry.requirementId)).toEqual([reqId, follower.reqId])
 
     writeDoc(root, path, DOC_REVISED)
-    const revisions = await Promise.all(
-      [writer, other].map((runtime) =>
-        Promise.resolve().then(() => dataOf(designDocumentIntakeOf(runtime).intake(input))),
-      ),
-    )
-    expect(revisions.map(({ outcome }) => outcome).sort()).toEqual(['duplicate', 'revised'])
-    expect(revisions.map(({ requirementVersion }) => requirementVersion)).toEqual([2, 2])
+    let accepted: IntakeData | undefined
+    const overlapping = designDocumentIntakeOf(other, () => {
+      accepted = dataOf(leading.intake(input))
+      return other.now()
+    })
+    const repeated = dataOf(overlapping.intake(input))
+    expect(accepted).toMatchObject({ reqId, outcome: 'revised', requirementVersion: 2 })
+    expect(repeated).toMatchObject({ reqId, outcome: 'duplicate', requirementVersion: 2 })
     expect(other.requirementQueue.pending()).toEqual(firstPosition)
   } finally {
     writer.close()
@@ -673,6 +675,53 @@ it('keeps the original queue position across concurrent document revisions and a
     expect(reopened.repo.versions(reqId).map(({ text }) => text)).toEqual([DOC, DOC_REVISED])
   } finally {
     reopened.close()
+  }
+})
+
+it('appends both distinct revisions when another connection writes before the transaction opens', () => {
+  const root = projectRoot()
+  const path = 'docs/product/overlap.md'
+  const delayedBody = '# 可安装交付\n\n试装必须记录候选版本。'
+  writeDoc(root, path, DOC)
+  const leading = runtimeFor(root)
+  const delayed = runtimeFor(root)
+  leading.coordinatorOwner = false
+  delayed.coordinatorOwner = false
+  try {
+    const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+    const intake = designDocumentIntakeOf(leading, () => leading.now())
+    const { reqId } = dataOf(intake.intake(input))
+    writeDoc(root, path, delayedBody)
+
+    const transaction = delayed.repo.db.transaction.bind(delayed.repo.db)
+    const beforeAppend = vi
+      .spyOn(delayed.repo.db, 'transaction')
+      .mockImplementationOnce(<T>(operation: () => T): T => {
+        writeDoc(root, path, DOC_REVISED)
+        expect(dataOf(intake.intake(input))).toMatchObject({
+          reqId,
+          outcome: 'revised',
+          requirementVersion: 2,
+        })
+        return transaction(operation)
+      })
+    try {
+      const result = designDocumentIntakeOf(delayed, () => delayed.now()).intake(input)
+      expect(dataOf(result)).toMatchObject({ reqId, outcome: 'revised', requirementVersion: 3 })
+    } finally {
+      beforeAppend.mockRestore()
+    }
+    expect(leading.repo.versions(reqId).map(({ text }) => text)).toEqual([
+      DOC,
+      DOC_REVISED,
+      delayedBody,
+    ])
+    expect(leading.requirementQueue.pending().map(({ requirementId }) => requirementId)).toEqual([
+      reqId,
+    ])
+  } finally {
+    delayed.close()
+    leading.close()
   }
 })
 

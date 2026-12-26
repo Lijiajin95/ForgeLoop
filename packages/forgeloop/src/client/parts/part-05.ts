@@ -319,7 +319,7 @@ export const BOARD_CSS = `
 .flb-tabs{display:flex;align-items:stretch;gap:2px;width:100%;overflow-x:auto;margin-top:2px}
 .flb-tab{display:inline-flex;align-items:center;gap:6px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;padding:7px 10px;cursor:pointer;white-space:nowrap}
 .flb-tab:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1)}
-.flb-tab[aria-selected=true]{color:var(--dsw-alias-brand-primary);border-bottom-color:var(--dsw-alias-brand-primary);font-weight:600}
+.flb-tab[aria-current=page]{color:var(--dsw-alias-brand-primary);border-bottom-color:var(--dsw-alias-brand-primary);font-weight:600}
 .flb-tab-count{font-size:10px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);border-radius:999px;padding:0 6px;line-height:15px}
 .flb-search-meta{width:100%;padding:6px 0 8px;font-size:11px;color:var(--dsw-alias-label-secondary);display:flex;gap:8px;flex-wrap:wrap;align-items:baseline}
 .flb-body{box-sizing:border-box;flex:1;min-height:0;overflow:visible;padding:12px 16px 0}
@@ -345,8 +345,8 @@ export const BOARD_CSS = `
 .flb-card-running{margin-top:3px;font-size:11px;color:var(--dsw-alias-state-warning-primary);overflow-wrap:anywhere}
 .flb-card-failure{margin-top:2px;font-size:11px;line-height:16px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
 .flb-card-advice{margin-top:2px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
-.flb-link-button{border:0;background:transparent;color:var(--dsw-alias-brand-primary);font:inherit;font-size:11px;cursor:pointer;padding:2px 0;text-align:left}
-.flb-link-button:hover{text-decoration:underline}
+.flb-link-button,.flb-project-link{border:0;background:transparent;color:var(--dsw-alias-brand-primary);font:inherit;font-size:11px;cursor:pointer;padding:2px 0;text-align:left}
+.flb-link-button:hover,.flb-project-link:hover{text-decoration:underline}
 .flb-muted{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .flb-empty{padding:10px 12px;border:.5px dashed var(--dsw-alias-border-l1);border-radius:7px;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .flb-empty-large{display:flex;flex-direction:column;gap:8px;align-items:flex-start;padding:22px;margin-top:12px}
@@ -843,11 +843,15 @@ export const POLISH_CSS = `
 export const PAGE_CSS = `
 .flb-readat{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .flb-auto{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;cursor:pointer}
-.flb-pagenav{display:flex;align-items:flex-end;gap:10px;padding:0 16px;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
+.flb-pagenav{display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
 .flb-pagenav .flb-tabs{width:auto;flex:1;margin-top:0}
+.flb-pagenav .flb-tab,.flb-project-menu summary,.flb-project-menu button,.flb-reqscope button{box-sizing:border-box;min-height:44px}
+.flb-project-menu summary{display:flex;align-items:center}
+.flb-project-menu button[aria-current=page]{font-weight:600}
 .flb-pagebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 16px 0}
-.flb-queue-link{margin-left:auto;border:0;background:transparent;color:var(--dsw-alias-brand-primary);font:inherit;font-size:12px;cursor:pointer;padding:4px 0;white-space:nowrap}
-.flb-queue-link:hover{text-decoration:underline}
+.flb-reqscope{display:flex;gap:4px;width:100%}
+.flb-reqscope button{border:.5px solid var(--dsw-alias-border-l2);border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;padding:4px 12px;cursor:pointer}
+.flb-reqscope button[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);font-weight:600}
 .flb-reqpick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%}
 .flb-reqpick-label{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 320px}
 .flb-select{box-sizing:border-box;max-width:100%;min-width:220px;height:28px;border:.5px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;padding:0 6px}
@@ -914,10 +918,10 @@ export const PAGE_CSS = `
 .flb-narrow-stages{display:none}
 .flb-narrow-stage{display:inline-flex;align-items:center;gap:6px;border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit;font-size:11px;padding:3px 9px;cursor:pointer}
 .flb-narrow-stage-label{font-weight:600}
-.flb-actions-menu{position:relative;display:inline-flex}
-.flb-actions-menu summary{cursor:pointer;font-size:11px;color:var(--dsw-alias-brand-primary);padding:2px 6px;border:.5px solid var(--dsw-alias-border-l2);border-radius:5px;list-style:none;white-space:nowrap}
-.flb-actions-menu summary::-webkit-details-marker{display:none}
-.flb-actions-menu .flb-card-actions{position:absolute;top:100%;right:0;z-index:5;display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 6px 18px rgba(0,0,0,.16);min-width:140px}
+.flb-actions-menu,.flb-project-menu{position:relative;display:inline-flex}
+.flb-actions-menu summary,.flb-project-menu summary{cursor:pointer;font-size:11px;color:var(--dsw-alias-brand-primary);padding:2px 6px;border:.5px solid var(--dsw-alias-border-l2);border-radius:5px;list-style:none;white-space:nowrap}
+.flb-actions-menu summary::-webkit-details-marker,.flb-project-menu summary::-webkit-details-marker{display:none}
+.flb-actions-menu .flb-card-actions,.flb-project-menu .flb-card-actions{position:absolute;top:100%;right:0;z-index:5;display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 6px 18px rgba(0,0,0,.16);min-width:140px}
 /* 详情与阶段活动窗口：覆盖主体，关闭后回到发起的位置。 */
 .flb-overlay{position:fixed;inset:0;z-index:300;background:rgba(0,0,0,.32);display:flex;justify-content:flex-end}
 .flb-overlay-panel{box-sizing:border-box;width:min(920px,96vw);height:100%;overflow:auto;background:var(--dsw-alias-bg-layer-1);border-left:.5px solid var(--dsw-alias-border-l2);box-shadow:-8px 0 24px rgba(0,0,0,.2);padding:14px}

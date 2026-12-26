@@ -858,7 +858,9 @@ describe('board library reporting', () => {
         '\n-->\n\nBody\n'
       mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
       writeFileSync(join(dir, 'docs/product/library/example.md'), entry)
-      const rebuildStore = { latestDone: () => ({ reportPath: dir }) }
+      const completed = { runId: 'run', status: 'done', reportPath: dir }
+      let current = completed
+      const rebuildStore = { latestDone: () => completed, latest: () => current }
       const libraryRebuild = {
         pendingProposals: () => [
           {
@@ -914,12 +916,20 @@ describe('board library reporting', () => {
       expect((await query({ status: 'all', type: 'unrelated' })).body.value.total).toBe(0)
       expect((await query({ topic: 'other' })).body.value.total).toBe(0)
       expect((await query({ topic: 'all', type: 'all' })).body.value.total).toBe(1)
-      writeFileSync(join(dir, 'run.json'), '{}')
+      current = { ...completed, runId: 'later', status: 'failed', reportPath: '' }
+      expect((await query({})).body.value).toHaveProperty('rebuild', null)
+      current = { ...completed, runId: 'later' }
+      expect((await query({})).body.value).toHaveProperty('rebuild', null)
+      current = { ...completed, status: 'running' }
+      expect((await query({})).body.value).toHaveProperty('rebuild', null)
+      current = completed
+      writeFileSync(join(dir, 'run.json'), '{"runId":"run"}')
       expect((await query({})).body.value).toHaveProperty('rebuild', {
+        runId: 'run',
         errors: [],
         invalidCandidates: 0,
       })
-      for (const data of ['null', '{unreadable']) {
+      for (const data of ['null', '{}', '{unreadable']) {
         writeFileSync(join(dir, 'run.json'), data)
         expect((await query({})).body.value).toHaveProperty('rebuild', null)
       }

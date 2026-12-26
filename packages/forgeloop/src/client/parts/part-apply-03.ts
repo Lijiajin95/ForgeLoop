@@ -45,6 +45,8 @@ export function ReliabilityPane(props: {
   data?: WireReliabilityReport | null
   error?: string
   checkedAt?: string | undefined
+  tab?: 'overview' | 'tests'
+  onTab?: (tab: 'overview' | 'tests') => void
   onRetry: () => void
   architectureReader?: Reader | undefined
   onEvaluate?: (commit: string, ticket?: string) => Promise<void>
@@ -54,7 +56,7 @@ export function ReliabilityPane(props: {
   const wire = props.data
   const [compareCurrent, setCompareCurrent] = ReactRuntime.useState(0)
   const [compareBaseline, setCompareBaseline] = ReactRuntime.useState(1)
-  const [tab, setTab] = ReactRuntime.useState<'overview' | 'tests'>('overview')
+  const tab = props.tab ?? 'overview'
   const evidence = ReactRuntime.useRef<HTMLDetailsElement>(null)
   if (!wire || !wire.snapshot) {
     return h(
@@ -83,7 +85,7 @@ export function ReliabilityPane(props: {
             role: 'tab',
             'aria-selected': tab === key,
             onClick: () => {
-              setTab(key)
+              props.onTab?.(key)
             },
           },
           t(`reliability.tab.${key}`),

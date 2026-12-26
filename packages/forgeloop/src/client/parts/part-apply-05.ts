@@ -14,7 +14,7 @@ import {
   showsLegacyGateWarnings,
   stageActionsFor,
 } from './part-01'
-import { Chip } from './shared'
+import { Chip, formatMoment } from './shared'
 import {
   BuildStamp,
   REQUIREMENT_TONES,
@@ -24,7 +24,6 @@ import {
   createReader,
   statusLabel,
 } from './part-03'
-import { formatMoment } from './shared'
 import { ActionButtons, StageActions } from './part-04'
 import { BOARD_CSS, OPS_CSS, PAGE_CSS, POLISH_CSS, PRODUCT_CSS, RELIABILITY_CSS } from './part-05'
 import { DetailPane, QueuePane, RELIABILITY_WINDOW_KEYS, t, wbTasksOf } from './part-apply-01'
@@ -192,12 +191,17 @@ function SessionBoard(props: { sessionId: string }) {
   )
 }
 
+function isReliabilityPage(view: string) {
+  return view === 'reliability' || view === 'checks'
+}
+
 function useBoardController(sessionId: string): BoardController {
   const read = ReactRuntime.useMemo(() => createReader(t, sessionId), [t, sessionId])
   const query = useBoardQuery()
   const [auto, setAuto] = ReactRuntime.useState(true)
   const feed = useBoardFeed({ read, appliedQuery: query.appliedQuery, auto })
   const filters = useBoardFilters()
+  const reliabilityPage = isReliabilityPage(filters.view)
   const board = feed.state.board
   const navigation = useBoardNavigation({ setMode: filters.setMode, board })
   const nonces = useBoardNonces()
@@ -237,7 +241,7 @@ function useBoardController(sessionId: string): BoardController {
   })
   const reliability = useReliabilityFeed({
     read,
-    view: filters.view,
+    view: reliabilityPage ? 'reliability' : filters.view,
     auto,
     reliabilityNonce: nonces.reliability,
   })
@@ -251,16 +255,15 @@ function useBoardController(sessionId: string): BoardController {
   })
   const attention = typeof board?.summary.attention === 'number' ? board.summary.attention : 0
   const refreshing = feed.state.phase === 'loading' || feed.state.phase === 'refreshing'
-  const pageReadAt =
-    filters.view === 'reliability'
-      ? reliability.state.checkedAt
-      : filters.view === 'ops'
-        ? ops.readAt
-        : filters.view === 'product'
-          ? product.readAt
-          : feed.readAt
+  const pageReadAt = reliabilityPage
+    ? reliability.state.checkedAt
+    : filters.view === 'ops'
+      ? ops.readAt
+      : filters.view === 'product'
+        ? product.readAt
+        : feed.readAt
   const refresh = () => {
-    if (filters.view === 'reliability') nonces.bumpReliability()
+    if (reliabilityPage) nonces.bumpReliability()
     else if (filters.view === 'ops') nonces.bumpOps()
     else if (filters.view === 'product') nonces.bumpProduct()
     else if (filters.mode === 'issues') {
@@ -1119,35 +1122,87 @@ function renderBoardHeader(c: BoardController) {
 }
 
 function renderPageNav(c: BoardController) {
-  const labels: Record<string, string> = {
-    hierarchy: t('wb.hierarchy'),
-    product: t('nav.product'),
-    reliability: t('nav.reliability'),
-    ops: t('nav.ops'),
+  const view = c.filters.view
+  const labels = { hierarchy: 'nav.requirements', reliability: 'nav.reliability' }
+  const openPage = (next: string) => {
+    c.filters.setView(next)
+    c.navigation.setOverlay('')
   }
-  const tabs = PAGE_VIEWS.map((key) => [key, labels[key]] as const)
   return h(
     'div',
     { className: 'flb-pagenav' },
     h(
       'nav',
-      { className: 'flb-tabs', role: 'tablist', 'aria-label': t('nav.label') },
-      tabs.map(([key, label]) =>
+      { className: 'flb-tabs', 'aria-label': t('nav.label') },
+      PAGE_VIEWS.map((key) =>
         h(
           'button',
           {
             type: 'button',
             key,
-            role: 'tab',
             className: 'flb-tab',
-            'aria-selected': c.filters.view === key,
+            'aria-current': view === key ? 'page' : undefined,
             onClick: () => {
-              c.filters.setView(key)
-              c.navigation.setOverlay('')
+              openPage(key)
             },
           },
-          label,
+          t(labels[key]),
         ),
+      ),
+    ),
+    h(
+      'details',
+      { className: 'flb-project-menu' },
+      h('summary', null, t('nav.projectMaterials')),
+      h(
+        'nav',
+        { className: 'flb-card-actions', 'aria-label': t('nav.projectMaterials') },
+        (['product', 'checks', 'ops'] as const).map((page) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'flb-project-link',
+              key: page,
+              'aria-current': view === page ? 'page' : undefined,
+              onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+                const menu = event.currentTarget.closest('details')
+                if (menu) {
+                  menu.open = false
+                  menu.querySelector('summary')?.focus()
+                }
+                openPage(page)
+              },
+            },
+            t(`nav.${page}`),
+          ),
+        ),
+      ),
+    ),
+  )
+}
+
+function renderRequirementScope(c: BoardController) {
+  const count = c.board?.summary.requirements ?? c.derived.requirements.length
+  const scopes = [
+    ['requirement', `${t('filter.requirement.all')} · ${String(count)}`],
+    ['issues', t('wb.queue', { count: c.attention })],
+  ] as const
+  return h(
+    'div',
+    { className: 'flb-reqscope', role: 'group', 'aria-label': t('nav.requirements') },
+    scopes.map(([mode, label]) =>
+      h(
+        'button',
+        {
+          key: mode,
+          type: 'button',
+          'aria-pressed': c.filters.mode === mode,
+          onClick: () => {
+            c.filters.setMode(mode)
+          },
+        },
+        label,
       ),
     ),
   )
@@ -1159,33 +1214,21 @@ function renderPageBar(c: BoardController) {
   return h(
     'div',
     { className: 'flb-pagebar' },
-    view === 'hierarchy'
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'flb-queue-link',
-            onClick: () => {
-              c.filters.setMode('issues')
-            },
-          },
-          `${t('wb.queue', { count: c.attention })} ›`,
-        )
-      : null,
+    view === 'hierarchy' ? renderRequirementScope(c) : null,
     requirementMode ? renderRequirementPicker(c) : null,
     requirementMode ? renderStageBar(c) : null,
-    view === 'hierarchy' ? renderSearchBox(c) : null,
+    requirementMode ? renderSearchBox(c) : null,
     requirementMode
       ? renderFilterToolbar({ filter: c.filters.filter, setFilter: c.filters.setFilter })
       : null,
-    c.query.query && view === 'hierarchy'
+    c.query.query && requirementMode
       ? renderSearchMeta({
           board: c.board,
           query: c.query.query,
           count: c.derived.requirements.length,
         })
       : null,
-    view === 'reliability'
+    isReliabilityPage(view)
       ? renderReliabilityWindowBar({
           windowKey: c.reliability.windowKey,
           setWindowKey: c.reliability.setWindowKey,
@@ -1204,7 +1247,6 @@ function renderRequirementPicker(c: BoardController) {
       visible: c.derived.visible,
       openRequirement: c.navigation.openRequirement,
     }),
-    h('span', { className: 'flb-muted' }, t('selector.count', { count: c.derived.visible.length })),
     renderRequirementGateStatus(current),
     renderRequirementFocus(current),
     renderRequirementDetailButton({
@@ -1473,14 +1515,14 @@ function renderPageBody(c: BoardController) {
 }
 
 function renderBodyContent(c: BoardController) {
-  const board = c.board
-  if (!board) return renderBoardLoading({ error: c.error })
   if (c.filters.view === 'ops') return renderOpsPane(c)
   if (c.filters.view === 'product') return renderProductPane(c)
-  if (c.filters.view === 'reliability') return renderReliabilityPane(c)
+  if (isReliabilityPage(c.filters.view)) return renderReliabilityPane(c)
+  const board = c.board
+  if (!board) return renderBoardLoading({ error: c.error })
   if (c.filters.mode === 'issues') return renderQueuePane(c)
   if (c.derived.requirements.length === 0)
-    return renderNoRequirements({ board, setQuery: c.query.setQuery, read: c.read })
+    return renderNoRequirements(board.query, c.query.setQuery)
   const first = c.derived.visible[0]
   if (!first) return renderNoVisible({ setQuery: c.query.setQuery, setFilter: c.filters.setFilter })
   return renderStageBoardPane(c, c.derived.activeRequirement || first)
@@ -1493,18 +1535,23 @@ function renderBoardLoading(input: { error: string }) {
 }
 
 function renderOpsPane(c: BoardController) {
-  return h(OpsPane, {
-    t,
-    data: c.ops.data,
-    error: c.ops.error,
-    detail: c.ops.detail,
-    selectedId: c.ops.selectedId,
-    filter: c.ops.filter,
-    busy: c.ops.busy,
-    onSelect: c.ops.setSelectedId,
-    onFilter: c.ops.setFilter,
-    onAction: c.ops.runAction,
-  })
+  return h(
+    'div',
+    { className: 'flb-stageboard-wrap' },
+    h(ProjectMigrationPanel, { read: c.read }),
+    h(OpsPane, {
+      t,
+      data: c.ops.data,
+      error: c.ops.error,
+      detail: c.ops.detail,
+      selectedId: c.ops.selectedId,
+      filter: c.ops.filter,
+      busy: c.ops.busy,
+      onSelect: c.ops.setSelectedId,
+      onFilter: c.ops.setFilter,
+      onAction: c.ops.runAction,
+    }),
+  )
 }
 
 function renderProductPane(c: BoardController) {
@@ -1529,6 +1576,10 @@ function renderReliabilityPane(c: BoardController) {
     architectureReader: c.read,
     error: c.reliability.state.error,
     checkedAt: c.reliability.state.checkedAt,
+    tab: c.filters.view === 'checks' ? 'tests' : 'overview',
+    onTab: (tab: 'overview' | 'tests') => {
+      c.filters.setView(tab === 'tests' ? 'checks' : 'reliability')
+    },
     onEvaluate: async (commit: string, ticket?: string) => {
       await c.read.read('architecture-evaluate', { commit, ticket })
       c.nonces.bumpReliability()
@@ -1537,52 +1588,38 @@ function renderReliabilityPane(c: BoardController) {
       c.nonces.bumpReliability()
     },
     onOpenRequirement: (reqId: string) => {
+      revealRequirement(c, reqId)
       c.filters.setView('hierarchy')
-      c.navigation.openRequirement(reqId)
+      c.navigation.openRequirementDetail(reqId)
     },
   })
 }
 
-function renderNoRequirements(input: {
-  board: BoardView
-  setQuery: (value: string) => void
-  read: Reader
-}) {
-  const board = input.board
-  if (board.query !== undefined && board.query !== '') {
+function renderNoRequirements(query: BoardView['query'] | null, setQuery: (value: string) => void) {
+  if (query !== undefined && query !== '') {
     return h(
       'div',
-      { className: 'flb-stageboard-wrap' },
-      h(ProjectMigrationPanel, { read: input.read }),
+      { className: 'flb-empty flb-empty-large' },
+      h('div', null, t('wb.noMatch')),
+      h('div', { className: 'flb-muted' }, t('search.noResults', { query: query ?? '' })),
       h(
-        'div',
-        { className: 'flb-empty flb-empty-large' },
-        h('div', null, t('wb.noMatch')),
-        h('div', { className: 'flb-muted' }, t('search.noResults', { query: board.query ?? '' })),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'flb-card-action',
-            onClick: () => {
-              input.setQuery('')
-            },
+        'button',
+        {
+          type: 'button',
+          className: 'flb-card-action',
+          onClick: () => {
+            setQuery('')
           },
-          t('search.clear'),
-        ),
+        },
+        t('search.clear'),
       ),
     )
   }
   return h(
     'div',
-    { className: 'flb-stageboard-wrap' },
-    h(ProjectMigrationPanel, { read: input.read }),
-    h(
-      'div',
-      { className: 'flb-empty flb-empty-large' },
-      h('div', null, t('page.empty')),
-      h('div', { className: 'flb-muted' }, t('overview.next.submit')),
-    ),
+    { className: 'flb-empty flb-empty-large' },
+    h('div', null, t('page.empty')),
+    h('div', { className: 'flb-muted' }, t('overview.next.submit')),
   )
 }
 
@@ -1609,6 +1646,13 @@ function renderNoVisible(input: {
   )
 }
 
+function revealRequirement(c: BoardController, reqId: string) {
+  if (!c.derived.requirements.some((requirement) => requirement.reqId === reqId))
+    c.query.setQuery(reqId)
+  if (!c.derived.visible.some((requirement) => requirement.reqId === reqId))
+    c.filters.setFilter('all')
+}
+
 function renderQueuePane(c: BoardController) {
   const data = c.queue.state.data
   return h(QueuePane, {
@@ -1633,10 +1677,7 @@ function renderQueuePane(c: BoardController) {
       const reqId = row.reqId
       const taskId = row.taskId
       if (typeof reqId !== 'string' || !reqId) return
-      if (!c.derived.requirements.some((requirement) => requirement.reqId === reqId))
-        c.query.setQuery(reqId)
-      if (!c.derived.visible.some((requirement) => requirement.reqId === reqId))
-        c.filters.setFilter('all')
+      revealRequirement(c, reqId)
       if (typeof taskId === 'string' && taskId !== '')
         c.navigation.openTask(reqId, taskId, 'overview')
       else c.navigation.openRequirementDetail(reqId)
@@ -1652,7 +1693,6 @@ function renderStageBoardPane(c: BoardController, stageRequirement: RequirementV
     tasks: wbTasksOf(derived.allTasks, stageRequirement),
     issues: derived.requirementIssues(stageRequirement.reqId),
     detail: c.details.requirement,
-    read: c.read,
     selectedPoint: c.navigation.selectedPoint,
     onSelectPoint: c.navigation.setSelectedPoint,
     onOpenTask: (taskId: string, nextTab: string) => {

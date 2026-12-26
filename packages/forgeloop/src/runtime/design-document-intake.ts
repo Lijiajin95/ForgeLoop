@@ -8,6 +8,7 @@ import {
 } from '../domain/design-document.js'
 import type { Requirement } from '../domain/requirement.js'
 import { isTerminal } from '../domain/status.js'
+import { DuplicateDesignDocumentWrite } from '../records/design-document-store.js'
 import type { Repository } from '../records/repository.js'
 import { recordRevisionInvalidation } from './analysis-lifecycle.js'
 import { MAX_DOC_READ_BYTES, resolveProjectDoc } from './project-docs.js'
@@ -92,20 +93,27 @@ export class DesignDocumentIntake {
     if (!read.ok) return fail(read.code, read.message)
 
     const document = designDocumentSnapshot(read.text, { kind: 'project-doc', path: read.path })
-    const bound = this.runtime.repo.latestDocumentByPath(this.runtime.config.project, read.path)
+    try {
+      return this.accept(input, read.text, document)
+    } catch (error) {
+      if (!(error instanceof DuplicateDesignDocumentWrite)) throw error
+      const requirement = this.runtime.repo.getRequirement(error.existing.reqId)
+      if (!requirement) throw error
+      return this.duplicate(requirement, error.existing.requirementVersion, document)
+    }
+  }
+
+  private accept(
+    input: DesignDocumentIntakeRequest,
+    text: string,
+    document: DesignDocumentSnapshot,
+  ): OperationResult {
+    const { path } = document
+    const bound = this.runtime.repo.latestDocumentByPath(this.runtime.config.project, path)
     if (bound && bound.sha256 === document.sha256) {
       const requirement = this.runtime.repo.getRequirement(bound.reqId)
       if (requirement) {
-        return ok(
-          `设计文档 ${read.path} 已受理为需求 ${requirement.reqId}（版本 ${bound.requirementVersion}），未重复创建`,
-          {
-            reqId: requirement.reqId,
-            requirementVersion: bound.requirementVersion,
-            outcome: 'duplicate',
-            document,
-            requirement: this.runtime.requirementView(requirement),
-          },
-        )
+        return this.duplicate(requirement, bound.requirementVersion, document)
       }
     }
 
@@ -113,8 +121,8 @@ export class DesignDocumentIntake {
     if (previous && !isTerminal(previous.status)) {
       return this.reviseFromDocument({
         requirement: previous,
-        text: read.text,
-        path: read.path,
+        text,
+        path,
         by: input.by,
         source: input.source,
         analyze: input.analyze ?? true,
@@ -122,8 +130,8 @@ export class DesignDocumentIntake {
       })
     }
     return this.create({
-      text: read.text,
-      path: read.path,
+      text,
+      path,
       by: input.by,
       source: input.source,
       clientKey: input.clientKey,
@@ -132,6 +140,23 @@ export class DesignDocumentIntake {
       replaced: previous?.reqId ?? '',
       document,
     })
+  }
+
+  private duplicate(
+    requirement: Requirement,
+    requirementVersion: number,
+    document: DesignDocumentSnapshot,
+  ): OperationResult {
+    return ok(
+      `设计文档 ${document.path} 已受理为需求 ${requirement.reqId}（版本 ${requirementVersion}），未重复创建`,
+      {
+        reqId: requirement.reqId,
+        requirementVersion,
+        outcome: 'duplicate',
+        document,
+        requirement: this.runtime.requirementView(requirement),
+      },
+    )
   }
 
   private reviseFromDocument(input: {
