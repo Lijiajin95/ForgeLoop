@@ -1,3 +1,4 @@
+import { RiskHistoryPanel } from './architecture-risk-history'
 import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
 
@@ -739,6 +740,9 @@ const RISK_STATUS_KEYS: Readonly<Record<string, string>> = {
 }
 
 function riskStatusLabel(t: Translator, status: string): string {
+  const zh = t('reliability.architecture.catalogLanguage') === 'zh'
+  if (status === 'observed') return zh ? '起点已见' : 'Present at start'
+  if (status === 'incomparable') return zh ? '不可比' : 'Incomparable'
   const key = RISK_STATUS_KEYS[status]
   return key === undefined ? status : t(key)
 }
@@ -1715,17 +1719,17 @@ function riskSummaryOf(view: P1View): RiskSummaryView | null {
   const summary = recordOf(raw['summary'])
   return {
     active: numberValue(summary['active']),
-    newCount: numberValue(summary['new']),
+    newCount: view.riskHistory?.latest.new ?? numberValue(summary['new']),
     persisting: numberValue(summary['persisting']),
-    reappeared: numberValue(summary['reappeared']),
+    reappeared: view.riskHistory?.latest.reappeared ?? numberValue(summary['reappeared']),
     resolved: numberValue(summary['resolved']),
-    newlyResolved: numberValue(summary['newlyResolved']),
+    newlyResolved: view.riskHistory?.latest.resolved ?? numberValue(summary['newlyResolved']),
     unobserved: numberValue(summary['unobserved']),
     evaluatedKinds: numberValue(summary['evaluatedKinds']),
     notEvaluatedKinds: numberValue(summary['notEvaluatedKinds']),
     totalKinds: numberValue(summary['totalKinds']),
     kinds: countEntries(raw['kinds']),
-    statuses: countEntries(raw['statuses']),
+    statuses: view.riskHistory ? [] : countEntries(raw['statuses']),
     assessments: listOf(raw['assessments']).map((item) => {
       const row = recordOf(item)
       return {
@@ -2007,6 +2011,7 @@ function renderDetail(t: Translator, view: P1View) {
       selectedWindow === undefined ? null : evolutionWindowContent(t, selectedWindow),
       propagationSection(t, view, selectedKey),
       riskLifecycleSection(t, view),
+      view.riskHistory ? h(RiskHistoryPanel, { t, history: view.riskHistory }) : null,
     ),
   )
 }

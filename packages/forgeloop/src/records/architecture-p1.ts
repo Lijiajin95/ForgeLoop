@@ -1,3 +1,4 @@
+import { readRiskHistory } from './architecture-risk-history.js'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
   EvolutionHotspotFile,
@@ -627,6 +628,10 @@ export class ArchitectureP1Store {
       this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
       throw error
     }
+  }
+
+  riskHistory(project: string, history: readonly { commitSha: string; payload: unknown }[]) {
+    return readRiskHistory(this.db, project, history)
   }
 
   risks(project: string, commit: string) {

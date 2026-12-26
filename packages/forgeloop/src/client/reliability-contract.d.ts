@@ -838,7 +838,41 @@ declare namespace ReliabilityContract {
     readonly taskImpactSummary: unknown
   }
 
+  interface ArchitectureRiskHistory {
+    readonly counts: Readonly<Record<string, number>>
+    readonly latest: {
+      readonly new: number
+      readonly resolved: number
+      readonly reappeared: number
+    }
+    readonly instances: readonly {
+      readonly id: string
+      readonly object: string
+      readonly kind: string
+      readonly state: string
+      readonly first: string | null
+      readonly last: string | null
+      readonly activeCommits: number
+      readonly recurrences: number
+      readonly leftTruncated: boolean
+      readonly rightTruncated: boolean
+    }[]
+    readonly events: readonly {
+      readonly id: string
+      readonly object: string
+      readonly kind: string
+      readonly commit: string
+      readonly state: string
+      readonly changes: readonly {
+        readonly key: string
+        readonly before: number
+        readonly after: number
+      }[]
+    }[]
+  }
+
   interface ArchitectureP1View {
+    readonly riskHistory?: ArchitectureRiskHistory | undefined
     readonly head: string | null
     readonly generatedAt: string | null
     readonly algorithmVersion: string | null

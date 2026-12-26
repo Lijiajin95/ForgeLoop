@@ -1917,3 +1917,55 @@ describe('reliability pane P1 wiring', () => {
     expect(byAttr(node, 'data-arch-observation')).toHaveLength(4)
   })
 })
+
+it('displays resolution events separately from inactive observations and anchors the evidence on the selected history', () => {
+  const node = renderSection(
+    makeView({
+      riskHistory: {
+        counts: {
+          observed: 1,
+          resolved: 1,
+          reappeared: 1,
+          new: 0,
+          mixed: 0,
+          improving: 0,
+          worsening: 0,
+          unobserved: 0,
+          incomparable: 0,
+        },
+        latest: { new: 0, resolved: 0, reappeared: 1 },
+        events: [
+          {
+            id: 'risk-a',
+            kind: 'god-module',
+            object: TOP_FILE,
+            state: 'resolved',
+            commit: P1_PREV,
+            changes: [],
+          },
+        ],
+        instances: [
+          {
+            id: 'risk-a',
+            kind: 'god-module',
+            object: TOP_FILE,
+            first: P1_OLD,
+            last: P1_HEAD,
+            leftTruncated: true,
+            rightTruncated: true,
+            state: 'reappeared',
+            activeCommits: 1,
+            recurrences: 1,
+          },
+        ],
+      },
+    }),
+  )
+  const panel = oneByAttr(node, 'data-p1-risk-history')
+  expect(textOf(panel)).toContain('消除事件 1')
+  expect(textOf(panel)).toContain('窗口起点')
+  expect(textOf(panel)).toContain('复发 1')
+  expect(textOf(panel)).toContain('615d8013')
+  expect(elementsOf(panel).some((element) => element.props['title'] === P1_PREV)).toBe(true)
+  expect(textOf(oneByAttr(node, 'data-p1-lifecycle-count', 'newlyResolved'))).toContain('0')
+})
