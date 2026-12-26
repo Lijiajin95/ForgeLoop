@@ -1,0 +1,781 @@
+import { createHash } from 'node:crypto'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { projectDeliveryCosts } from '../src/records/architecture-delivery.js'
+import { taskEvidenceChains } from '../src/records/architecture-evidence-chain.js'
+import { libraryWorkflowEvidence } from '../src/records/architecture-library-workflow.js'
+import { workflowObservationBatches } from '../src/records/architecture-workflow-observations.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
+
+const start = '2026-12-20T00:00:00.000Z'
+const at = '2026-12-20T00:01:00.000Z'
+const end = '2026-12-20T00:02:00.000Z'
+const commit = 'c'.repeat(40)
+const baseline = 'b'.repeat(40)
+const artifact = 'f'.repeat(64)
+const window = { from: null, to: end, commit }
+const identity = {
+  reqId: 'r',
+  planVersion: 1,
+  requirementVersion: 1,
+  candidateSha256: 'a'.repeat(64),
+}
+const task = { requirementId: 'r', planVersion: 1, taskId: 'pack' }
+let db: Database
+let repo: Repository
+
+beforeEach(() => {
+  db = Database.open(':memory:')
+  repo = new Repository(db)
+})
+
+afterEach(() => db.close())
+
+function hash(text: string) {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+function candidate() {
+  db.prepare(
+    "INSERT INTO requirements(req_id,project,created_at,status) VALUES('r','p',?,'committed')",
+  ).run(start)
+  repo.recordCodeCandidate({
+    ...identity,
+    requirementId: 'r',
+    candidateVersion: 1,
+    baselineCommit: baseline,
+    snapshotCommit: baseline,
+    diffPath: 'change.diff',
+    diffSha256: hash('change'),
+    createdAt: at,
+  })
+}
+
+function recordCommit() {
+  repo.recordCommit({
+    ...identity,
+    requirementId: 'r',
+    commitSha: commit,
+    commitMessage: 'package',
+    checkCommand: ['pnpm', 'test'],
+    checkLogPath: 'checks.log',
+    checkSha256: hash('checks'),
+    files: ['src/z.ts', 'src/a.ts', 'src/z.ts'],
+    committedAt: end,
+  })
+}
+
+function verify(report: unknown) {
+  const reportJson = JSON.stringify(report)
+  const reportSha256 = hash(reportJson)
+  repo.recordVerification({
+    ...identity,
+    attemptId: 'check',
+    requirementId: 'r',
+    workspaceSha256: hash('work'),
+    verdict: 'pass',
+    reportJson,
+    reportSha256,
+    reportPath: 'report.json',
+    evidenceDir: 'evidence',
+    sessionId: 'qa',
+    verifiedAt: at,
+  })
+  return reportSha256
+}
+
+function review(verificationSha256: string) {
+  const reportJson = JSON.stringify({
+    ...identity,
+    verdict: 'pass',
+    attribution: { kind: 'acceptance' },
+  })
+  repo.recordBusinessReview({
+    ...identity,
+    requirementId: 'r',
+    verdict: 'pass',
+    reportJson,
+    reportSha256: hash(reportJson),
+    verificationSha256,
+    reportPath: 'review.json',
+    sessionId: 'review',
+    reviewedAt: at,
+  })
+}
+
+describe('delivery costs', () => {
+  beforeEach(candidate)
+
+  it('binds reviews to the exact attempt and reports task, commit and build costs at their cutoffs', () => {
+    repo.recordTaskRun({
+      ...task,
+      state: 'delivered',
+      reason: '',
+      executedSeconds: 12,
+      updatedAt: at,
+    })
+    const verificationSha256 = verify({
+      ...identity,
+      verdict: 'pass',
+      commands: [{ durationMs: 25 }, { reusedFrom: 'first' }],
+    })
+    review(verificationSha256)
+    recordCommit()
+    repo.recordCandidateBuild({
+      ...identity,
+      verificationSha256,
+      packageVersion: '1',
+      artifactSha256: artifact,
+      tarball: 'package.tgz',
+      files: ['index.js'],
+      gitHead: commit,
+      builtAt: end,
+      evidenceDir: 'build',
+    })
+    expect(projectDeliveryCosts(db.handle, 'p', { from: start, to: at }).items).toMatchObject([
+      {
+        taskSeconds: 12,
+        taskCount: 1,
+        executed: 1,
+        reused: 1,
+        commandMs: 25,
+        reviews: [{ attempt: 'check', kind: 'acceptance', verdict: 'pass' }],
+        reviewBlocks: 0,
+        committed: false,
+        files: null,
+        builds: [],
+        leadMs: null,
+        buildLeadMs: null,
+      },
+    ])
+    expect(projectDeliveryCosts(db.handle, 'p', window)).toMatchObject({
+      exclusions: [],
+      items: [
+        {
+          tasks: [{ task: 'pack', plan: 1, state: 'delivered', seconds: 12 }],
+          committed: true,
+          firstCandidateCommitted: true,
+          files: ['src/a.ts', 'src/z.ts'],
+          commitHistory: [{ commit, candidate: identity.candidateSha256, at: end }],
+          builds: [{ artifact, candidate: identity.candidateSha256, at: end }],
+          candidateLeadMs: 60000,
+          leadMs: 120000,
+          buildLeadMs: 120000,
+        },
+      ],
+    })
+  })
+
+  it.each([
+    { commands: undefined },
+    { commands: [null] },
+    { commands: [{ durationMs: -1 }] },
+    { commands: [{ reusedFrom: '  ', durationMs: '42' }] },
+  ])('keeps incomplete command totals unknown (%j)', ({ commands }) => {
+    verify({ ...identity, verdict: 'pass', commands })
+    expect(projectDeliveryCosts(db.handle, 'p', window).items).toMatchObject([
+      {
+        attempts: 1,
+        firstVerification: 'pass',
+        executed: null,
+        reused: null,
+        commandMs: null,
+      },
+    ])
+  })
+
+  it.each([
+    null,
+    { ...identity, reqId: 'other' },
+    { ...identity, planVersion: 2 },
+    { ...identity, requirementVersion: 2 },
+    { ...identity, candidateSha256: artifact },
+    { ...identity, verdict: 'block' },
+  ])('excludes a correctly hashed report with a conflicting identity (%j)', (report) => {
+    verify(report)
+    expect(projectDeliveryCosts(db.handle, 'p', window)).toMatchObject({
+      items: [],
+      exclusions: [{ id: 'r', reason: '验证报告身份不一致' }],
+    })
+  })
+
+  it('rejects a detached review, orphaned commit and corrupt file manifest separately', () => {
+    verify({ ...identity, verdict: 'pass', commands: [] })
+    review(hash('unrelated'))
+    const read = () => projectDeliveryCosts(db.handle, 'p', window).exclusions
+    expect(read()).toEqual([{ id: 'r', reason: '终审未关联验证尝试' }])
+    db.handle.exec('DELETE FROM requirement_business_reviews')
+    recordCommit()
+    db.handle.exec('UPDATE requirement_commits SET plan_version=2')
+    expect(read()).toEqual([{ id: 'r', reason: '缺少候选关联 r' }])
+    db.handle.exec(`UPDATE requirement_commits SET plan_version=1,files_json='["file",42]'`)
+    expect(read()).toEqual([{ id: 'r', reason: '提交文件清单无效' }])
+    expect(() => repo.latestCommit('r')).toThrow('期望字符串数组')
+    db.handle.exec("UPDATE requirement_commits SET files_json='{}'")
+    expect(() => repo.latestCommit('r')).toThrow('期望字符串数组')
+    db.handle.exec("UPDATE requirement_commits SET files_json=' '")
+    expect(repo.latestCommit('r')?.files).toEqual([])
+  })
+})
+
+it('applies legacy defaults and preserves the recorded limits and valid file paths', () => {
+  const insert = db.prepare(
+    "INSERT INTO requirement_task_plans(req_id,plan_version,task_plan_id,plan,created_at) VALUES('r',?,'legacy',?,?)",
+  )
+  insert.run(1, 'null', start)
+  insert.run(
+    2,
+    JSON.stringify({
+      project: 'p',
+      technical_solution: { summary: 'migrate', approach: ['read', 42] },
+      tasks: [
+        { task_id: 'pack', files: ['a', null], limits: { limit_seconds: 30 } },
+        { task_id: 'review' },
+        null,
+      ],
+    }),
+    at,
+  )
+  expect(repo.taskPlans('r')).toMatchObject([
+    { requirementVersion: 1, planVersion: 1, tasks: [] },
+    {
+      requirementVersion: 1,
+      planVersion: 2,
+      technicalSolution: { summary: 'migrate', approach: ['read'], risks: [] },
+      tasks: [
+        { taskId: 'pack', files: ['a'], limits: { limitSeconds: 30, maxFailureRounds: -1 } },
+        { taskId: 'review', files: [], limits: { limitSeconds: -1, maxFailureRounds: -1 } },
+        { taskId: '', goal: '', files: [], dependsOn: [] },
+      ],
+    },
+  ])
+})
+
+describe('architecture history', () => {
+  const point = {
+    commit,
+    committedAt: start,
+    metrics: null,
+    policySha256: null,
+    checkerSha256: null,
+    fitnessFunctions: [],
+  }
+
+  it('retains the latest 90 distinct points and preserves window evidence on reevaluation', () => {
+    const store = repo.architectureMetrics
+    const history = Array.from({ length: 90 }, (_, i) => ({ ...point, commit: hash('point-' + i) }))
+    store.replaceHistory('p', history)
+    const partial = { status: 'partial', source: 'git', summary: ['历史', 'History'] } as const
+    store.savePoint('p', {
+      ...point,
+      evidence: {
+        'change-concentration': partial,
+        'historical-cochange': partial,
+        'finding-lifetime': partial,
+        'one-off': partial,
+      },
+    })
+    store.savePoint('p', { ...point, committedAt: at })
+    const retained = store.history('p')
+    expect(retained).toHaveLength(90)
+    expect(retained[0]?.commit).toBe(hash('point-1'))
+    expect(retained.at(-1)).toEqual({
+      ...point,
+      committedAt: at,
+      evidence: {
+        'change-concentration': partial,
+        'historical-cochange': partial,
+        'finding-lifetime': partial,
+      },
+    })
+    expect(() => store.replaceHistory('p', [point, point])).toThrow('重复')
+    expect(store.history('p')).toEqual(retained)
+  })
+
+  it('discards conflicting fitness verdicts and malformed values when importing history', () => {
+    const store = repo.architectureMetrics
+    const rules = [
+      { id: 'available', status: 'passed', threshold: 2, observed: 2 },
+      { id: 'violating', status: 'violated', threshold: 1, observed: 2 },
+      { id: 'absent', status: 'unavailable', threshold: 0, observed: null },
+    ]
+    const summary = ['证据', 'Evidence']
+    const value = { label: ['模块', 'Modules'], value: '2' }
+    store.replaceHistory('p', [
+      {
+        ...point,
+        fitnessFunctions: [
+          ...rules,
+          null,
+          { id: '', threshold: 1 },
+          { id: 'invalid', threshold: -1 },
+          { id: 'no-count', threshold: 2, status: 'passed' },
+          { id: 'wrong-verdict', status: 'passed', threshold: 1, observed: 2 },
+        ],
+        evidence: {
+          history: {
+            status: 'partial',
+            source: 'git',
+            summary,
+            values: [value, null, { label: ['a', 42], value: '1' }, { label: summary, value: 2 }],
+          },
+          invalid: { status: 'partial', source: 'git', summary: ['missing'] },
+          overstated: { status: 'pass', source: 'git', summary },
+        },
+        measurementSha256: artifact,
+        observations: { density: 2, averageFanOut: 1.5, modules: 1.5, edges: -1, cycles: null },
+        metrics: { modules: 2, dependencyEdges: 1, crossLayerEdges: 2 },
+      },
+    ])
+    expect(store.history('p')).toEqual([
+      {
+        ...point,
+        fitnessFunctions: rules,
+        measurementSha256: artifact,
+        parentCommit: null,
+        observations: { averageFanOut: 1.5, cycles: null },
+        evidence: { history: { status: 'partial', source: 'git', summary, values: [value] } },
+      },
+    ])
+  })
+
+  it('filters comparisons by target and rolls evidence back with the caller transaction', () => {
+    const store = repo.architectureMetrics
+    store.savePoint('p', point)
+    const comparison = {
+      project: 'p',
+      baseCommit: baseline,
+      targetCommit: commit,
+      algorithmVersion: 'v1',
+      createdAt: start,
+      status: 'ready',
+      payload: { added: ['src/a.ts'] },
+    }
+    store.recordComparison(comparison)
+    store.recordComparison({ ...comparison, targetCommit: artifact })
+    expect(store.comparisons('p', commit)).toEqual([comparison])
+    expect(store.comparisons('p')).toHaveLength(2)
+    const source = { kind: 'ci', commit, raw: '{}' } as const
+    expect(() => store.recordEvidence('p', source, 'invalid', {})).toThrow('观测时间')
+    expect(() => store.recordEvidence('p', { ...source, commit: 'bad' }, at, {})).toThrow(
+      '有效的提交',
+    )
+    expect(() =>
+      db.transaction(() => {
+        store.recordEvidence('p', source, at, {
+          ci: { status: 'pass', summary: ['通过', 'OK'], source: 'ci' },
+        })
+        expect(store.history('p')[0]?.evidence?.['ci']?.status).toBe('pass')
+        throw new Error('cancel import')
+      }),
+    ).toThrow('cancel import')
+    expect(store.history('p')).toEqual([point])
+  })
+})
+
+describe('observation windows', () => {
+  it('counts board latency from the latest process only and skips malformed samples', () => {
+    const store = repo.architectureObservations
+    db.prepare(
+      'INSERT INTO architecture_request_samples(project,cohort,recorded_at,latency_ms) VALUES(?,?,?,?)',
+    ).run('p', 'old process', start, 800)
+    store.recordBoardRequest('p', at, 12)
+    store.recordBoardRequest('p', end, 32)
+    store.recordBoardRequest('other', end, 2000)
+    const latency = () => store.read('p', window).find((row) => row.key === 'runtime-performance')
+    expect(latency()).toMatchObject({
+      status: 'partial',
+      samples: 2,
+      cohort: 'DSH Web / board / PID ' + String(process.pid),
+    })
+    expect(latency()?.values[1]).toMatchObject({ value: 32, denominator: 2 })
+    db.prepare(
+      "UPDATE architecture_request_samples SET latency_ms='missing' WHERE recorded_at=?",
+    ).run(end)
+    expect(latency()?.values[0]).toMatchObject({ value: 12, denominator: 1 })
+    db.prepare(
+      "UPDATE architecture_request_samples SET latency_ms='missing' WHERE recorded_at=?",
+    ).run(at)
+    expect(latency()).toMatchObject({ status: 'missing', samples: 0 })
+    expect(() => store.recordBoardRequest('p', at, -1)).toThrow(/CHECK/)
+  })
+
+  it('replaces only the chosen library commit and leaves unrelated observations intact', () => {
+    const store = repo.architectureObservations
+    const batch = {
+      metric: 'task-impact',
+      cohort: '需求库 / task-impact',
+      source: { kind: 'workflow', ref: 'Library / tasks' },
+      commit,
+      from: at,
+      to: at,
+      completeness: 'partial',
+      samples: [{ id: 'first', at, values: { touchedFiles: 4 } }],
+    } as const
+    store.record('p', {
+      ...batch,
+      commit: baseline,
+      samples: [{ id: 'other', at, values: { touchedFiles: 2 } }],
+    })
+    store.record('p', { ...batch, source: { kind: 'workflow', ref: 'Manual' }, cohort: 'Manual' })
+    store.replaceLibraryBatches('p', commit, [batch])
+    store.replaceLibraryBatches('p', commit, [
+      { ...batch, samples: [{ id: 'new', at, values: { touchedFiles: 8 } }] },
+    ])
+    const impacts = () => store.read('p', window).filter((row) => row.key === 'task-impact')
+    expect(impacts().find((row) => row.cohort === batch.cohort)?.values[2]).toMatchObject({
+      value: 5,
+      denominator: 2,
+    })
+    expect(impacts().find((row) => row.cohort === 'Manual')?.values[2]?.value).toBe(4)
+    expect(store.commitHistory('p', window, [commit])).toEqual([])
+    expect(store.commitHistory('p', window, [])).toEqual([])
+    db.handle.exec(
+      `UPDATE architecture_observation_batches SET payload_json='{}' WHERE cohort='Manual'`,
+    )
+    expect(impacts().map((row) => row.cohort)).toEqual([batch.cohort])
+  })
+})
+
+function linkedTask(taskId: string, files: string[], updatedAt = at) {
+  const key = { ...task, taskId }
+  const taskDiffSha256 = hash(taskId)
+  repo.recordTaskRun({ ...key, state: 'delivered', reason: '', executedSeconds: 10, updatedAt })
+  repo.recordTaskArtifact({
+    ...key,
+    candidateSha256: taskDiffSha256,
+    testEvidenceSha256: hash('tests'),
+    reviewSha256: hash('review'),
+    acceptance: 'passed',
+    authorizationSource: 'system-admission:fixture',
+    recordedAt: at,
+    baselineCommit: baseline,
+    diffFiles: files,
+  })
+  repo.recordEvidence({
+    ...key,
+    baselineCommit: baseline,
+    workspacePath: 'work',
+    candidatePath: 'patch',
+    testLogPath: 'checks.log',
+    reviewPath: 'review',
+    devSession: 'dev',
+    reviewSession: 'qa',
+    recordedAt: at,
+  })
+  repo.taskEvidence.recordTaskCandidateLink({
+    ...key,
+    taskDiffSha256,
+    candidateSha256: identity.candidateSha256,
+    relation: 'integration',
+    requirementVersion: 1,
+    baselineCommit: baseline,
+    createdAt: at,
+  })
+}
+
+function evidence(block: Record<string, unknown>) {
+  return libraryWorkflowEvidence(
+    db.handle,
+    { project: 'p', commit, at: end },
+    {
+      definitions: [{ ref: 'delivery', block }],
+      components: [
+        null,
+        { id: 'ignored' },
+        { id: 'core', files: ['a.ts', null] },
+        { id: 'server', files: ['b.ts'] },
+      ],
+      componentRef: 'components',
+    },
+  )
+}
+
+describe('task evidence', () => {
+  beforeEach(() => {
+    candidate()
+    recordCommit()
+  })
+
+  it('keeps incomplete, invalid and unlinked artifacts out of file impact counts', () => {
+    linkedTask('good', ['a.ts', 'b.ts'])
+    linkedTask('empty', [])
+    linkedTask('unmapped', ['unknown.ts'])
+    linkedTask('partial', ['a.ts'])
+    linkedTask('invalid', ['a.ts'])
+    db.handle.exec(`UPDATE requirement_task_artifacts SET review_sha256='' WHERE task_id='partial';
+      UPDATE requirement_task_artifacts SET candidate_sha256='invalid' WHERE task_id='invalid'`)
+    expect(
+      taskEvidenceChains(db.handle, { project: 'p', ...window }).map((chain) => chain.taskId),
+    ).toEqual(['empty', 'good', 'partial', 'unmapped'])
+    expect(taskEvidenceChains(db.handle, { project: 'p', ...window, commit: baseline })).toEqual([])
+    expect(
+      taskEvidenceChains(db.handle, { project: 'p', from: null, to: end }).find(
+        (chain) => chain.taskId === 'invalid',
+      )?.reasons,
+    ).toEqual(['invalid-task-diff'])
+    expect(evidence({})).toMatchObject([
+      {
+        metric: 'task-impact',
+        samples: [
+          { id: 'r/1/good', values: { cross: 1, components: 2, touchedFiles: 2, eligible: 1 } },
+        ],
+        exclusions: [
+          { reason: 'incomplete-evidence', count: 1 },
+          { reason: 'task-files-unrecorded', count: 1 },
+          { reason: 'unmapped-task-files', count: 1 },
+        ],
+      },
+    ])
+    const impact = workflowObservationBatches(db.handle, 'p', window).find(
+      (row) => row.metric === 'task-impact',
+    )
+    expect(impact?.samples.map((sample) => sample.id)).toEqual(['r/1/good', 'r/1/unmapped'])
+    expect(impact?.exclusions).toContainEqual({ reason: 'task-files-unrecorded', count: 1 })
+  })
+
+  it('keeps unassessed retention distinct from removed files and partial retention', () => {
+    linkedTask('unknown', ['a.ts'])
+    for (const state of ['removed', 'partial', 'overwritten'] as const) {
+      linkedTask(state, ['a.ts', 'b.ts'])
+      repo.taskEvidence.recordTaskChangeEvidence({
+        ...task,
+        taskId: state,
+        candidateSha256: identity.candidateSha256,
+        taskDiffSha256: hash(state),
+        candidateDiffSha256: hash('change'),
+        level: 'file',
+        state,
+        filesTotal: 2,
+        filesRetained: state === 'partial' ? 1 : 0,
+        addedTotal: 0,
+        addedRetained: 0,
+        details: '{}',
+        algorithmVersion: '1',
+        recordedAt: at,
+      })
+    }
+    const retention = workflowObservationBatches(db.handle, 'p', window).find(
+      (row) => row.metric === 'task-retention',
+    )
+    expect(retention?.samples).toMatchObject([
+      { id: 'r/1/overwritten', values: { assessed: 1, removed: 1, filesRetained: 0 } },
+      {
+        id: 'r/1/partial',
+        values: { assessed: 1, partiallyRetained: 1, removed: 0, filesRetained: 1, filesTotal: 2 },
+      },
+      { id: 'r/1/removed', values: { assessed: 1, removed: 1, filesRetained: 0 } },
+      {
+        id: 'r/1/unknown',
+        values: { assessed: 0, unassessed: 1, removed: null, filesRetained: null },
+      },
+    ])
+  })
+
+  it('rejects malformed or out-of-window cost declarations before adding up linked work', () => {
+    linkedTask('valid', ['a.ts'])
+    linkedTask('late', ['a.ts'], '2026-12-21T00:00:00.000Z')
+    linkedTask('bad-debt', ['a.ts'])
+    linkedTask('no-run', ['a.ts'])
+    db.handle.exec("DELETE FROM requirement_task_runs WHERE task_id='no-run'")
+    const cost = {
+      requirement: 'r',
+      planVersion: 1,
+      task: 'valid',
+      reason: 'fix packaging',
+      reworkMs: 800,
+    }
+    const taskCosts = [
+      null,
+      {},
+      { ...cost, reason: ' ' },
+      { ...cost, requirement: null },
+      { ...cost, planVersion: '1' },
+      { ...cost, task: null },
+      { ...cost, task: 'unknown' },
+      { ...cost, task: 'late' },
+      { ...cost, task: 'bad-debt', debtMs: 900 },
+      { ...cost, task: 'no-run' },
+      cost,
+      cost,
+    ]
+    expect(
+      evidence({ taskCosts }).find((row) => row.metric === 'change-burden-debt'),
+    ).toMatchObject({
+      samples: [{ id: 'r/1/valid', at, values: { totalMs: 10000, reworkMs: 800 } }],
+      exclusions: [
+        { reason: 'cost-after-window', count: 1 },
+        { reason: 'duplicate-cost-declaration', count: 1 },
+        { reason: 'invalid-cost-declaration', count: 6 },
+        { reason: 'invalid-rework-duration', count: 2 },
+        { reason: 'unknown-task', count: 1 },
+      ],
+    })
+    expect(evidence({ taskCosts: false }).map((row) => row.metric)).toEqual(['task-impact'])
+  })
+})
+
+function deployment(intentId: string, targetId: string, artifactSha256 = artifact) {
+  repo.deploymentStore.recordDeploymentIntent({
+    intentId,
+    targetId,
+    artifactSha256,
+    project: 'p',
+    requirementId: 'r',
+    artifactPath: 'pkg.tgz',
+    artifactVersion: '1',
+    source: 'test',
+    approval: 'auto',
+    state: 'verified',
+    createdAt: start,
+    updatedAt: at,
+  })
+}
+
+it('groups apply failures by target and dispatch times by valid request clocks', () => {
+  deployment('a', 'east')
+  deployment('b', 'west')
+  db.prepare(
+    `INSERT INTO deployment_attempts(intent_id,op,state,started_at,finished_at) VALUES
+    ('a','apply','failed',?,?),('a','apply','applied_pending_verify',?,?),
+    ('b','apply','failed',?,?),('a','status','failed',?,?)`,
+  ).run(start, at, at, end, start, end, at, end)
+  db.prepare(
+    `INSERT INTO service_requests(request_id,req_id,project,plan_version,state,created_at,claimed_at) VALUES
+    ('queued','r','p',1,'claimed',?,?),('reversed','r','p',1,'claimed',?,?),
+    ('broken','r','p',1,'claimed','invalid',?)`,
+  ).run(start, at, end, at, at)
+  const views = repo.architectureObservations.read('p', window)
+  expect(
+    views
+      .filter((view) => view.key === 'dora-outcomes')
+      .map((view) => [view.cohort, view.samples, view.values[2]?.value]),
+  ).toEqual([
+    ['部署 apply 尝试 / east', 2, 0.5],
+    ['部署 apply 尝试 / west', 1, 1],
+  ])
+  expect(views.find((view) => view.key === 'event-coupling')?.values[0]).toMatchObject({
+    value: 60000,
+    denominator: 1,
+  })
+  expect(views.find((view) => view.key === 'coordinated-release')?.values[1]).toMatchObject({
+    value: 2,
+    denominator: 1,
+  })
+})
+
+it('requires distinct verified artifacts for a coordinated release and counts each intent only once', () => {
+  const second = hash('api')
+  deployment('east', 'east')
+  deployment('west', 'west')
+  deployment('api', 'api', second)
+  for (const artifactSha256 of [artifact, second]) {
+    repo.installableDeliveryStore.record({
+      ...identity,
+      artifactSha256,
+      commitSha: commit,
+      project: 'p',
+      deliveryId: artifactSha256,
+      deliveryVersion: 1,
+      packageVersion: '1',
+      tarball: 'pkg.tgz',
+      instructionsPath: 'install.md',
+      instructionsSha256: hash('install'),
+      instructionsBytes: 7,
+      verificationSha256: hash('verified'),
+      businessReviewSha256: hash('review'),
+      trialTarget: 'test',
+      trialRuntimeVersion: '1',
+      trialArtifactSha256: artifactSha256,
+      availableAt: start,
+      recordedAt: start,
+      evidenceDir: 'evidence',
+    })
+  }
+  const release = {
+    requirement: 'r',
+    requiredTogether: true,
+    reason: 'protocol change',
+    units: { client: 'east', server: 'api' },
+  }
+  const releases = [
+    null,
+    { ...release, reason: ' ' },
+    { ...release, units: {} },
+    { ...release, units: { only: 'east' } },
+    { ...release, units: { a: 'east', b: 'east' } },
+    { ...release, units: { a: 'east', b: 'west' } },
+    { ...release, units: { a: 2, b: 'west' } },
+    { ...release, requirement: 'other' },
+    release,
+    release,
+  ]
+  expect(evidence({ releases })).toMatchObject([
+    {
+      metric: 'coordinated-release',
+      samples: [{ id: '["api","east"]', at, values: { coordinated: 1, releases: 1 } }],
+    },
+  ])
+  expect(evidence({ releases: 'unavailable' })).toEqual([])
+})
+
+it('preserves charged time across finite extensions and an unlimited budget', () => {
+  repo.ensureBudget('r', 60)
+  repo.chargeBudgetOnce('r', 1000, 13000)
+  expect(repo.extendBudget('r', 20)).toBe(80)
+  expect(repo.extendBudget('r', -10)).toBe(80)
+  expect(repo.budget('r')).toEqual({ limit: 80, consumedSeconds: 12 })
+  expect(repo.extendBudget('r', 'unlimited')).toBe('unlimited')
+  expect(repo.extendBudget('r', 15)).toBe('unlimited')
+  expect(repo.budget('r')).toEqual({ limit: 'unlimited', consumedSeconds: 12 })
+})
+
+it('keeps deployment identity but does not expose malformed checks as verification results', () => {
+  repo.recordDeployment({
+    ...identity,
+    packageVersion: '1',
+    targetProfile: 'test',
+    artifactSha256: artifact,
+    runtimeVersion: '1',
+    state: 'failed',
+    checks: [{ passed: false }],
+    evidenceDir: 'logs',
+    recordedBy: 'test',
+    source: 'fixture',
+    recordedAt: at,
+  })
+  expect(repo.deployment('r', 1)?.checks).toEqual([{ passed: false }])
+  for (const raw of ['{"passed":true}', 'invalid']) {
+    db.prepare("UPDATE requirement_deployments SET checks_json=? WHERE req_id='r'").run(raw)
+    expect(repo.deployment('r', 1)).toMatchObject({
+      artifactSha256: artifact,
+      state: 'failed',
+      checks: [],
+    })
+  }
+})
+
+it('rejects links with a stale version, wrong baseline, missing candidate or mismatched direct diff', () => {
+  candidate()
+  recordCommit()
+  const tasks = ['version', 'baseline', 'orphan', 'diff']
+  db.prepare(
+    "INSERT INTO requirement_task_plans(req_id,plan_version,task_plan_id,plan,created_at) VALUES('r',1,'plan',?,?)",
+  ).run(
+    JSON.stringify({ requirement_version: 1, tasks: tasks.map((task_id) => ({ task_id })) }),
+    start,
+  )
+  for (const name of tasks) linkedTask(name, ['src/a.ts'])
+  db.handle.exec(`
+    UPDATE requirement_task_candidate_links SET requirement_version=2 WHERE task_id='version';
+    UPDATE requirement_task_candidate_links SET baseline_commit='other' WHERE task_id='baseline';
+    UPDATE requirement_task_candidate_links SET candidate_sha256='missing' WHERE task_id='orphan';
+    UPDATE requirement_task_candidate_links SET relation='direct' WHERE task_id='diff';
+  `)
+  expect(taskEvidenceChains(db.handle, { project: 'p', from: start, to: end })).toMatchObject([
+    { taskId: 'baseline', commitSha: null, reasons: ['baseline-mismatch'] },
+    { taskId: 'diff', commitSha: null, reasons: ['invalid-task-link'] },
+    { taskId: 'orphan', commitSha: null, reasons: ['invalid-task-link'] },
+    { taskId: 'version', commitSha: null, reasons: ['wrong-requirement-version'] },
+  ])
+})
