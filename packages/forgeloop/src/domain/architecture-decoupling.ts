@@ -320,9 +320,7 @@ function finishOrderOf(graph: PreparedGraph): string[] {
     if (visited.has(start)) continue
     visited.add(start)
     const stack: { node: string; index: number }[] = [{ node: start, index: 0 }]
-    while (stack.length > 0) {
-      const frame = stack[stack.length - 1]
-      if (frame === undefined) break
+    for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
       const neighbours = graph.outgoing.get(frame.node) ?? []
       const next = neighbours[frame.index]
       if (next === undefined) {
@@ -343,9 +341,7 @@ function collectScc(graph: PreparedGraph, start: string, assigned: Set<string>):
   const component: string[] = []
   const stack = [start]
   assigned.add(start)
-  while (stack.length > 0) {
-    const current = stack.pop()
-    if (current === undefined) continue
+  for (let current = stack.pop(); current !== undefined; current = stack.pop()) {
     component.push(current)
     for (const previous of graph.incoming.get(current) ?? []) {
       if (assigned.has(previous)) continue
@@ -680,7 +676,7 @@ function computeScore(
   const weightSum = parameters.boundaryWeight + parameters.upwardWeight + parameters.cyclicWeight
   const boundaryCrossingShare = state.edgeCount === 0 ? 0 : state.crossModuleEdges / state.edgeCount
   const upwardLayerShare = state.edgeCount === 0 ? 0 : state.upwardEdges / state.edgeCount
-  const cyclicFileShare = state.fileCount === 0 ? 0 : state.cyclicFiles / state.fileCount
+  const cyclicFileShare = state.cyclicFiles / state.fileCount
   const boundaryPenalty = (parameters.boundaryWeight * boundaryCrossingShare) / weightSum
   const upwardPenalty = (parameters.upwardWeight * upwardLayerShare) / weightSum
   const cyclicPenalty = (parameters.cyclicWeight * cyclicFileShare) / weightSum

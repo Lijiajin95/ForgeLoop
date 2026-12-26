@@ -310,7 +310,11 @@ export function observationView(
 ): ArchitectureObservationView {
   const first = batches[0]
   const samples = uniqueSamples(batches)
-  const ranked = definition.readings.map((item) => summarize(item, samples))
+  const ranked = definition.readings.map((item) => ({
+    label: item.label,
+    unit: item.unit,
+    ...summarize(item, samples),
+  }))
   const fixed =
     definition.scope === 'commit' ||
     definition.scope === 'scenario' ||
@@ -333,12 +337,12 @@ export function observationView(
     to: fixed ? (first?.to ?? requested.to) : requested.to,
     samples: samples.length,
     exclusions: exclusionsOfBatches(batches),
-    values: definition.readings.map(({ label, unit }, i) => ({
+    values: ranked.map(({ label, unit, value, numerator, denominator }) => ({
       label,
       unit,
-      value: ranked[i]?.value ?? null,
-      numerator: ranked[i]?.numerator ?? null,
-      denominator: ranked[i]?.denominator ?? 0,
+      value,
+      numerator,
+      denominator,
     })),
   }
 }
