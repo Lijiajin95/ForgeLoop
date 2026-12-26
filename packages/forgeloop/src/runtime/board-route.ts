@@ -5,7 +5,11 @@ import { join } from 'node:path'
 import { errorMessage, RuleViolationError } from '../domain/errors.js'
 import { architectureCommitSha } from '../records/architecture-metrics.js'
 import { architectureP1View } from './architecture-p1-view.js'
-import { evaluateArchitecture } from './architecture-evaluation.js'
+import {
+  evaluateArchitecture,
+  architectureProgress,
+  cancelArchitectureEvaluation,
+} from './architecture-evaluation.js'
 import { parseReliabilityWindow } from '../domain/reliability.js'
 import { attentionView, BOARD_MAX_LIMIT } from './board.js'
 import type { Coordinator } from './coordinator.js'
@@ -391,7 +395,21 @@ async function handleArchitectureEvaluate(
   if (!architectureCommitSha(commit)) {
     return boardResponse(boardFailure('bad_request', '需要完整的 Git 提交 SHA'), 400)
   }
-  const result = await evaluateArchitecture(context.runtime.repo, context.config, commit)
+  const ticket = text(body?.['ticket'])
+  const action = body?.['action']
+  if (action === 'progress')
+    return boardResponse({
+      ok: true,
+      value: architectureProgress(context.runtime.repo, commit, ticket),
+    })
+  if (action === 'cancel')
+    return boardResponse({
+      ok: true,
+      value: cancelArchitectureEvaluation(context.runtime.repo, commit, ticket),
+    })
+  if (action !== undefined || ticket.length > 100)
+    return boardResponse(boardFailure('bad_request', '评估请求无效'), 400)
+  const result = await evaluateArchitecture(context.runtime.repo, context.config, commit, ticket)
   if (result.ok) return boardResponse({ ok: true, value: result.data })
   const status = result.code === 'busy' ? 409 : result.code === 'not_found' ? 404 : 422
   return boardResponse(boardFailure(result.code, result.message), status)

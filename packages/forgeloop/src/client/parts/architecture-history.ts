@@ -619,14 +619,82 @@ function measurementCatalog(
   )
 }
 
+function EvaluationProgress(props: {
+  t: Translator
+  reader: Reader
+  ticket: string
+  commit: string
+}) {
+  const { reader, ticket, commit, t } = props
+  const zh = t('reliability.architecture.catalogLanguage') === 'zh'
+  const [history, setHistory] = ReactRuntime.useState(false)
+  const [note, setNote] = ReactRuntime.useState('')
+  ReactRuntime.useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const update = async () => {
+      try {
+        const result = await reader.read(
+          'architecture-evaluate',
+          { commit, ticket, action: 'progress' },
+          controller.signal,
+        )
+        if (
+          !controller.signal.aborted &&
+          typeof result === 'object' &&
+          result !== null &&
+          'phase' in result
+        )
+          setHistory(result.phase === 'history')
+      } catch (error) {
+        if (!controller.signal.aborted) setNote(messageOf(error))
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void update(), 3000)
+    }
+    timer = setTimeout(() => void update(), 1000)
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [reader, ticket, commit])
+  const cancel = () => {
+    void reader.read('architecture-evaluate', { commit, ticket, action: 'cancel' }).then(
+      (value) => {
+        if (value === true) setNote(zh ? '正在取消…' : 'Cancelling…')
+      },
+      (error: unknown) => setNote(messageOf(error)),
+    )
+  }
+  const stages = zh
+    ? ['扫描提交', '计算历史窗口和风险']
+    : ['Scanning commit', 'Computing history and risks']
+  return h(
+    'span',
+    { role: 'status' },
+    h('code', { title: commit }, shortCommitId(commit)),
+    ' ',
+    stages[history ? 1 : 0],
+    ' ',
+    note,
+    ' ',
+    h(
+      'button',
+      { type: 'button', className: 'flb-refresh', onClick: cancel },
+      zh ? '取消评估' : 'Cancel evaluation',
+    ),
+  )
+}
+
 function EvaluationButton(props: {
   t: Translator
   commit: string
-  onEvaluate: (commit: string) => Promise<void>
+  reader?: Reader | undefined
+  onEvaluate: (commit: string, ticket?: string) => Promise<void>
 }) {
   const { t, commit, onEvaluate } = props
   const [progress, setProgress] = ReactRuntime.useState<{
     busy: boolean
+    ticket?: string
     commit: string
     error: string
   }>({
@@ -636,8 +704,9 @@ function EvaluationButton(props: {
   })
   const evaluate = () => {
     if (progress.busy) return
-    setProgress({ busy: true, commit, error: '' })
-    void onEvaluate(commit).then(
+    const ticket = crypto.randomUUID()
+    setProgress({ busy: true, commit, ticket, error: '' })
+    void onEvaluate(commit, ticket).then(
       () => setProgress({ busy: false, commit, error: '' }),
       (error: unknown) => setProgress({ busy: false, commit, error: messageOf(error) }),
     )
@@ -659,6 +728,14 @@ function EvaluationButton(props: {
         progress.busy ? 'reliability.architecture.evaluating' : 'reliability.architecture.evaluate',
       ),
     ),
+    progress.busy && progress.ticket !== undefined && props.reader
+      ? h(EvaluationProgress, {
+          t,
+          reader: props.reader,
+          ticket: progress.ticket,
+          commit: progress.commit,
+        })
+      : null,
     progress.commit === '' || progress.busy
       ? null
       : h(
@@ -688,7 +765,8 @@ function commitPicker(props: {
   compare: boolean
   onSelect: (value: string) => void
   onBaseline: (value: string) => void
-  onEvaluate: ((commit: string) => Promise<void>) | undefined
+  reader?: Reader | undefined
+  onEvaluate: ((commit: string, ticket?: string) => Promise<void>) | undefined
 }) {
   const { t, selected, earlier, automatic } = props
   function options(points: readonly Point[]) {
@@ -756,7 +834,12 @@ function commitPicker(props: {
         )
       : null,
     props.onEvaluate
-      ? h(EvaluationButton, { t, commit: selected, onEvaluate: props.onEvaluate })
+      ? h(EvaluationButton, {
+          t,
+          commit: selected,
+          reader: props.reader,
+          onEvaluate: props.onEvaluate,
+        })
       : null,
   )
 }
@@ -994,7 +1077,7 @@ export function ArchitectureHistory(props: {
   revision?: string | undefined
   architectureP1?: ReliabilityContract.ArchitectureP1View | undefined
   head?: string | undefined
-  onEvaluate?: ((commit: string) => Promise<void>) | undefined
+  onEvaluate?: ((commit: string, ticket?: string) => Promise<void>) | undefined
   onOpenEvidence?: () => void
 }) {
   const { t, points } = props
@@ -1046,6 +1129,7 @@ export function ArchitectureHistory(props: {
           compare: current !== undefined && observation === 'propagation',
           onSelect: setSelected,
           onBaseline: setBaseline,
+          reader: props.reader,
           onEvaluate: props.onEvaluate,
         })
       : null,

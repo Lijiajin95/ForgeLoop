@@ -1572,8 +1572,8 @@ function renderReliabilityPane(c: BoardController) {
     architectureReader: c.read,
     error: c.reliability.state.error,
     checkedAt: c.reliability.state.checkedAt,
-    onEvaluate: async (commit: string) => {
-      await c.read.read('architecture-evaluate', { commit })
+    onEvaluate: async (commit: string, ticket?: string) => {
+      await c.read.read('architecture-evaluate', { commit, ticket })
       c.nonces.bumpReliability()
     },
     onRetry: () => {

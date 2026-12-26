@@ -13,6 +13,7 @@ export interface CommandResult {
 }
 
 export interface RunCommandOptions {
+  signal?: AbortSignal
   timeoutMs?: number
   env?: NodeJS.ProcessEnv
 }
@@ -59,6 +60,13 @@ export function runCommand(
       resolve({ code: 1, stdout: '', stderr: `无法在 ${cwd} 启动 ${command}` })
       return
     }
+    const signal = typeof options === 'number' ? undefined : options.signal
+    const cancel = () => {
+      child.kill('SIGTERM')
+    }
+    if (signal?.aborted === true) cancel()
+    else signal?.addEventListener('abort', cancel, { once: true })
+    child.once('close', () => signal?.removeEventListener('abort', cancel))
     const stdout: Buffer[] = []
     const stderr: Buffer[] = []
     let captured = 0

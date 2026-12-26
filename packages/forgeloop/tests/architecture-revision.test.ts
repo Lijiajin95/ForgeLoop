@@ -448,3 +448,20 @@ describe('architecture observation revision refresh scenarios', () => {
     expect(withCommit.revision).not.toBe(withMeasurement.revision)
   })
 })
+
+it('cancels only the active job for a matching commit and ticket and preserves the last snapshot', async () => {
+  const { cancelArchitectureEvaluation, architectureProgress } =
+    await import('../src/runtime/architecture-evaluation.js')
+  const config = { project: PROJECT, projectPath: WORKTREE, recordsRoot: dir }
+  repository.architectureMetrics.savePoint(PROJECT, architecturePoint(HEAD_A))
+  const before = repository.architectureMetrics.history(PROJECT)
+  const pending = evaluateArchitecture(repository, config, HEAD_A, 'ticket')
+  expect(architectureProgress(repository, HEAD_A, 'ticket')).toMatchObject({ phase: 'scan' })
+  expect((await evaluateArchitecture(repository, config, HEAD_A, 'duplicate')).code).toBe('busy')
+  expect(cancelArchitectureEvaluation(repository, HEAD_B, 'ticket')).toBe(false)
+  expect(cancelArchitectureEvaluation(repository, HEAD_A, 'expired')).toBe(false)
+  expect(cancelArchitectureEvaluation(repository, HEAD_A, 'ticket')).toBe(true)
+  expect((await pending).code).toBe('cancelled')
+  expect(cancelArchitectureEvaluation(repository, HEAD_A, 'ticket')).toBe(false)
+  expect(repository.architectureMetrics.history(PROJECT)).toEqual(before)
+})

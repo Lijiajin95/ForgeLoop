@@ -46,7 +46,7 @@ export function ReliabilityPane(props: {
   checkedAt?: string | undefined
   onRetry: () => void
   architectureReader?: Reader | undefined
-  onEvaluate?: (commit: string) => Promise<void>
+  onEvaluate?: (commit: string, ticket?: string) => Promise<void>
   onOpenRequirement: (reqId: string) => void
 }) {
   const t = props.t
