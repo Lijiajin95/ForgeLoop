@@ -4,11 +4,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { deflateSync, inflateSync } from 'node:zlib'
 import ts from 'typescript'
 import { isRecord } from './runtime.ts'
-import type { FileComplexity } from './architecture-complexity.ts'
 import type { EvolutionFileChange } from '../../../packages/forgeloop/src/domain/architecture-evolution.ts'
-import type { P1FactCache, P1CommitFacts } from '../architecture-p1.ts'
+import type { P1FactCache, P1CommitFacts, SourceFacts } from '../architecture-p1.ts'
 
-type StoredFacts = Omit<P1CommitFacts, 'files' | 'changes'> & { readonly keys: readonly string[] }
+type StoredFacts = Omit<P1CommitFacts, 'files' | 'changes' | 'signals'> & {
+  readonly keys: readonly string[]
+}
 
 function digest(scope: string, key: string, bytes: Uint8Array) {
   return createHash('sha256').update(scope).update(key).update(bytes).digest('hex')
@@ -24,6 +25,8 @@ export function analysisScope(policy: string, project: string, root: string) {
       '../architecture-commits.ts',
       './architecture.ts',
       './architecture-complexity.ts',
+      './architecture-risk-signals.ts',
+      './architecture-risk-evidence.ts',
       './architecture-measurements.ts',
       './architecture-source-facts.ts',
       './architecture-observed-source.ts',
@@ -35,14 +38,20 @@ export function analysisScope(policy: string, project: string, root: string) {
   return hash.update(readFileSync(import.meta.filename)).digest('hex')
 }
 
-function validFile(raw: unknown): raw is FileComplexity {
+function validFile(value: unknown): value is SourceFacts {
+  if (!isRecord(value)) return false
+  const raw = value['complexity']
+  const signals = value['signals']
   return (
     isRecord(raw) &&
     typeof raw['path'] === 'string' &&
     Array.isArray(raw['functions']) &&
     raw['functionCount'] === raw['functions'].length &&
     isRecord(raw['cyclomatic']) &&
-    isRecord(raw['cognitive'])
+    isRecord(raw['cognitive']) &&
+    isRecord(signals) &&
+    signals['path'] === raw['path'] &&
+    ['errors', 'machines', 'guards', 'actions'].every((name) => Array.isArray(signals[name]))
   )
 }
 function validChange(raw: unknown): raw is EvolutionFileChange {
