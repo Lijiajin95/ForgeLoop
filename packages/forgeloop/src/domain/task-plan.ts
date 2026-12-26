@@ -358,13 +358,12 @@ export function parseTaskPlanDraft(
         : { covers: normalizeCovers(toStringList(task['covers'], 'covers', true)) }),
     } satisfies PlannedTask
   })
-  const fullSuite = (context.fullSuiteCommand ?? [])
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0)
-  if (fullSuite.length > 0) {
+  if (context.fullSuiteCommand) {
+    const fullSuite = context.fullSuiteCommand
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
     for (const task of tasks) {
-      const command = task.testCommand.map((part) => part.trim())
-      if (sameArgv(command, fullSuite)) {
+      if (sameArgv(task.testCommand, fullSuite)) {
         throw new MalformedError(
           `任务 ${task.taskId} 的测试命令等于提交门全量命令 ${JSON.stringify(fullSuite)}；研发阶段只能跑定向测试，全量命令只在提交门执行`,
         )

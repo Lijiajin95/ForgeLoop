@@ -96,6 +96,25 @@ describe('task validation', () => {
     }).not.toThrow()
   })
 
+  it('rejects malformed program names while allowing multiline data in individual arguments', () => {
+    const script = 'const a = 1\r\nconsole.log(a)'
+    expect(() => validateTask(task({ testCommand: ['node', '-e', script] }))).not.toThrow()
+    for (const executable of ['   ', '/bin/node\r', './test\nrunner', 'tools/test runner']) {
+      expect(() => validateTask(task({ testCommand: [executable, '--version'] }))).toThrow(
+        'test_command',
+      )
+    }
+  })
+
+  it('rejects a null byte even after several valid arguments and accepts a spaced Windows program path', () => {
+    const program = 'Z:\\Build Tools\\check.exe'
+    const argv = [program, '--verify', 'dir with spaces/source.ts']
+    expect(() => validateTask(task({ testCommand: argv }))).not.toThrow()
+    expect(() => validateTask(task({ testCommand: [...argv, 'bad\u0000suffix'] }))).toThrow(
+      /test_command.*argv/u,
+    )
+  })
+
   it('requires files for every task; verification task type is removed', () => {
     expect(() => {
       validateTask(task({ files: [] }))
