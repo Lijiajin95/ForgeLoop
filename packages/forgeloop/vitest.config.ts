@@ -18,7 +18,7 @@ export default defineConfig({
     maxWorkers: 4,
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'json-summary'],
+      reporter: ['text', 'json-summary', 'json'],
       include: ['src/**/*.ts'],
       // 入口装配与打包 CLI 同样纳入逐文件门槛；不再排除任何源码。
       // 默认排除项会把 formal-test.ts 当成测试文件；这里只保留真正的构建/依赖目录。
