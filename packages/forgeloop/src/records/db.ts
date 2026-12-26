@@ -787,6 +787,18 @@ CREATE TABLE IF NOT EXISTS requirement_stops (
     resumed_at TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS architecture_execution_baselines (
+    project TEXT NOT NULL,
+    req_id TEXT NOT NULL,
+    requirement_version INTEGER NOT NULL,
+    plan_version INTEGER NOT NULL,
+    baseline_commit TEXT NOT NULL,
+    snapshot_commit TEXT NOT NULL,
+    measured_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+    digest TEXT NOT NULL,
+    PRIMARY KEY (project,req_id,requirement_version,plan_version,baseline_commit,snapshot_commit)
+);
 CREATE TABLE IF NOT EXISTS requirement_code_candidates (
     req_id TEXT NOT NULL,
     plan_version INTEGER NOT NULL,
