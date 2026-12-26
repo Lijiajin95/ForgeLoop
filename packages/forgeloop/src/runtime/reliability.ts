@@ -1158,15 +1158,7 @@ export class ReliabilityDashboard {
         detail: '截至测量点未恢复',
       })
     }
-    return events
-      .sort((left, right) => {
-        const leftTime = Date.parse(left.at)
-        const rightTime = Date.parse(right.at)
-        return (
-          (Number.isFinite(rightTime) ? rightTime : 0) - (Number.isFinite(leftTime) ? leftTime : 0)
-        )
-      })
-      .slice(0, 8)
+    return events.sort((left, right) => Date.parse(right.at) - Date.parse(left.at)).slice(0, 8)
   }
 
   private warnings(

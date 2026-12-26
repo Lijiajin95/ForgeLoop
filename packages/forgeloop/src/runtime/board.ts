@@ -836,15 +836,16 @@ function buildRequirementIssues(context: IssueContext): BoardIssueView[] {
 
 function clarificationIssues(context: IssueContext): BoardIssueView[] {
   const { requirement, latestAnalysis } = context
-  const updatedAt = updatedAtOf(requirement)
+  const analysisVersion = latestAnalysis?.analysisVersion ?? 1
+  const createdAt = latestAnalysis?.createdAt ?? updatedAtOf(requirement)
   return (latestAnalysis?.clarifications ?? []).map((clarification, index) => ({
-    issueId: `clarification:${requirement.reqId}:v${latestAnalysis?.analysisVersion ?? 1}:${index}`,
+    issueId: `clarification:${requirement.reqId}:v${analysisVersion}:${index}`,
     reqId: requirement.reqId,
     kind: ISSUE_CLARIFICATION,
     severity: 'blocking',
     title: clarification,
-    detail: `分析 v${latestAnalysis?.analysisVersion ?? 1} 有待澄清项；回答前不进入实现`,
-    createdAt: latestAnalysis?.createdAt ?? updatedAt,
+    detail: `分析 v${analysisVersion} 有待澄清项；回答前不进入实现`,
+    createdAt,
   }))
 }
 
@@ -949,7 +950,7 @@ function approvalIssues(context: IssueContext): BoardIssueView[] {
         kind: ISSUE_APPROVAL,
         severity: 'attention',
         title: `任务包 v${plan.planVersion} 待批准`,
-        detail: execution.reason || '任务包尚未获得授权',
+        detail: execution.reason,
         createdAt: plan.createdAt,
       },
     ]
@@ -998,26 +999,28 @@ function buildTaskViews(context: {
     pending: 0,
   }
   const tasks: BoardTaskView[] = []
+  const planVersion = plan?.planVersion ?? 0
   for (const task of plan?.tasks ?? []) {
     const run = runByTask.get(task.taskId)
     const state = boardTaskState({ delivered: delivered.has(task.taskId), run })
     progress[state === BOARD_TASK_DELIVERED ? 'delivered' : progressKey(state)] += 1
+    const reason = run?.reason ?? ''
     const failureAdvice = taskAdvice({
       state,
-      run,
+      reason,
       files: task.files,
       remainingRounds,
       failureStage: latestFailureStage(plan, failureRounds, task.taskId),
     })
     tasks.push({
       reqId: requirement.reqId,
-      planVersion: plan?.planVersion ?? 0,
+      planVersion,
       taskId: task.taskId,
       goal: task.goal,
       state,
       dependsOn: task.dependsOn,
       lastActivity: run?.updatedAt ?? '',
-      failureReason: failureAdvice ? (run?.reason ?? '') : '',
+      failureReason: failureAdvice ? reason : '',
       failureAdvice,
     })
   }
@@ -1026,7 +1029,7 @@ function buildTaskViews(context: {
 
 function taskAdvice(input: {
   state: BoardTaskState
-  run: ReturnType<Repository['taskRuns']>[number] | undefined
+  reason: string
   files: readonly string[]
   remainingRounds: number
   failureStage: FailureStage | undefined
@@ -1036,7 +1039,7 @@ function taskAdvice(input: {
   if (!needsAdvice) return null
   return buildTaskFailureAdvice({
     state: input.state,
-    reason: input.run?.reason ?? '',
+    reason: input.reason,
     files: input.files,
     remainingRounds: input.remainingRounds,
     failureStage: input.failureStage,
