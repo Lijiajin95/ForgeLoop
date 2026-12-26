@@ -630,7 +630,7 @@ export const workbenchZh = {
   'reliability.compare.missing': '未采集',
   'reliability.compare.incomparable': '口径不可比',
   'reliability.compare.incomparableHint':
-    '两份快照的 schemaVersion 不同，字段口径可能已变化；保留原值但不比较变化量。',
+    '快照格式、覆盖范围或验证环境不同，或缺少可比较依据。请查看各版本原始值。',
   'reliability.compare.sameSnapshot': '当前与基准是同一份快照',
   'reliability.compare.needTwo': '至少需要两份历史快照才能对比',
   'reliability.compare.gates': '门禁通过率',

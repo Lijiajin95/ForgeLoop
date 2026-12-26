@@ -673,7 +673,7 @@ export const workbenchEn = {
   'reliability.compare.missing': 'Not collected',
   'reliability.compare.incomparable': 'Incomparable definition',
   'reliability.compare.incomparableHint':
-    'The two snapshots use different schema versions; values are kept but deltas are not compared.',
+    'Snapshot formats, coverage scopes or environments differ or lack comparison evidence. See the original values.',
   'reliability.compare.sameSnapshot': 'Current and baseline are the same snapshot',
   'reliability.compare.needTwo': 'At least two snapshots are required for comparison',
   'reliability.compare.gates': 'Gate pass rate',

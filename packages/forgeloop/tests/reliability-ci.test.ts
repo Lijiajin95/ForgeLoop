@@ -263,6 +263,13 @@ describe('CI artifact ingestion', () => {
     const summary = coverageSummaryOf({ total: COVERAGE.total, ...files })
     expect(summary).not.toBeNull()
     if (summary === null) return
+    expect(summary.scopeSha256).toMatch(/^[a-f0-9]{64}$/)
+    const extra = coverageSummaryOf({
+      total: COVERAGE.total,
+      ...files,
+      'src/z-extra.ts': files[failing],
+    })
+    expect(extra?.scopeSha256).not.toBe(summary.scopeSha256)
     expect(summary.files).toHaveLength(200)
     expect(summary.files.some((file) => file.path.endsWith('z-late.ts'))).toBe(false)
     expect(summary.perFile).toMatchObject({

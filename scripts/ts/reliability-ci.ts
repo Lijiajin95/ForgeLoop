@@ -8,6 +8,7 @@
  * - 变异：`mutation-incremental.json`（受控范围）的 score / threshold。
  * 只读文件，不执行命令；不把缺失的数据伪造成通过。
  */
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -151,6 +152,15 @@ function coveragePath(path: string): string | null {
   return relative
 }
 
+export function coverageScopeDigest(
+  files: readonly { readonly path: string }[],
+  policy: unknown,
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify({ method: 1, policy, paths: files.map((file) => file.path).sort() }))
+    .digest('hex')
+}
+
 /** istanbul 汇总 → 快照覆盖率结构；把 CI 绝对路径归一成 packages/forgeloop/...。 */
 export function coverageSummaryOf(raw: Record<string, unknown>): ReliabilityCoverage | null {
   const total = record(raw['total'])
@@ -180,6 +190,7 @@ export function coverageSummaryOf(raw: Record<string, unknown>): ReliabilityCove
     functions: pct(total['functions']),
     branches: pct(total['branches']),
     thresholds: policy.thresholds,
+    scopeSha256: coverageScopeDigest(files, policy),
     files: files.slice(0, DISPLAYED_COVERAGE_FILES),
     perFile: assessCoverage(files, policy),
   }

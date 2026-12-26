@@ -24,7 +24,7 @@ import {
 } from '../../packages/forgeloop/src/domain/coverage.ts'
 import type { PerFileCoverage } from '../../packages/forgeloop/src/domain/coverage.ts'
 import { summarizeStability } from '../../packages/forgeloop/src/domain/stability.ts'
-import { assertArtifactDir, buildCiSnapshot } from './reliability-ci.ts'
+import { assertArtifactDir, buildCiSnapshot, coverageScopeDigest } from './reliability-ci.ts'
 import { recordOf } from './support/runtime.ts'
 
 const ROOT = process.cwd()
@@ -90,6 +90,7 @@ interface CoverageFileRow {
 }
 
 interface CoverageSummary {
+  readonly scopeSha256: string
   readonly lines: number | null
   readonly statements: number | null
   readonly functions: number | null
@@ -258,6 +259,7 @@ function parseCoverage(since: number): CoverageSummary | null {
       functions: pct(total?.['functions']),
       branches: pct(total?.['branches']),
       thresholds: policy.thresholds,
+      scopeSha256: coverageScopeDigest(files, policy),
       files: files.slice(0, 200),
       perFile: assessCoverage(files, policy),
     }

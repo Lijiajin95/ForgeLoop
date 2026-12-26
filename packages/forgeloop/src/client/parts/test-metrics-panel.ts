@@ -2,6 +2,7 @@ import { h } from './runtime'
 import { Chip, formatMoment } from './shared'
 import { ReliabilityKpi, reliabilityDuration } from './part-apply-01'
 import {
+  TestScopeCatalog,
   snapshotCoverageSection,
   snapshotDeliverySection,
   snapshotExecutionSection,
@@ -559,6 +560,7 @@ function containerHistory(
 }
 
 export function TestMetricsPanel(props: {
+  readonly project: string
   readonly t: Translator
   readonly metrics: ReliabilityContract.TestMetricsView
   readonly snapshot: ReliabilityContract.ReliabilitySnapshotView
@@ -693,6 +695,7 @@ export function TestMetricsPanel(props: {
     faultInjectionSection(t, view.faultInjection),
     containerHistory(t, view.containerRuns),
     snapshotDeliverySection({ t, archive: view.deliveryArchive }),
+    h(TestScopeCatalog, { t, project: props.project, gates: props.snapshot.gates }),
     snapshotScopeSection({ t, snapshot: props.snapshot, metrics: view }),
     testMethodSection(t),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.tests.footnote')),

@@ -1,4 +1,53 @@
 export const metricsEvidenceZh = {
+  'reliability.testScope.title': '测试项与范围',
+  'reliability.testScope.item': '测试项',
+  'reliability.testScope.scope': '测试范围',
+  'reliability.testScope.result': '快照结果',
+  'reliability.testScope.unreported': '无单项记录',
+  'reliability.testScope.behavior.name': '行为与集成测试',
+  'reliability.testScope.behavior.scope':
+    '验证项目记录的自动化行为用例，包括业务规则、流程和回归场景。',
+  'reliability.testScope.coverage.name': '逐文件覆盖率',
+  'reliability.testScope.coverage.scope':
+    '对纳入统计的每个源码文件分别检查行、语句、分支和函数覆盖率。',
+  'reliability.testScope.mutation.name': '变异测试',
+  'reliability.testScope.mutation.scope':
+    '用 Stryker 修改选定的源码，检查现有测试能否发现引入的行为变化。',
+  'reliability.testScope.properties.name': '属性测试',
+  'reliability.testScope.properties.scope': '生成多组输入，验证已登记的业务不变量和边界条件。',
+  'reliability.testScope.stateMachine.name': '状态机测试',
+  'reliability.testScope.stateMachine.scope':
+    '核对合法和非法的状态迁移、终止状态、中断恢复及持久化一致性。',
+  'reliability.testScope.priorityScenarios.name': 'P0 边界与异常',
+  'reliability.testScope.priorityScenarios.scope':
+    '覆盖非法输入、超时、工具和数据库失败、重复请求与取消等登记场景。',
+  'reliability.testScope.taskInterruption.name': '故障注入 · 任务中断',
+  'reliability.testScope.taskInterruption.scope':
+    '强制终止已领取任务的测试子进程，核对请求失败和未完成工作区的清理。',
+  'reliability.testScope.candidateFault.name': '故障注入 · 候选改动',
+  'reliability.testScope.candidateFault.scope':
+    '在隔离候选工作区注入文件改动，核对注入记录、重复注入和非法参数处理。',
+  'reliability.testScope.deploymentRecovery.name': '故障注入 · 部署中断',
+  'reliability.testScope.deploymentRecovery.scope':
+    '在隔离容器中强制终止部署进程，验证安装结果可确认时进入待核验、无法确认时记录告警。',
+  'reliability.testScope.deploymentIdempotency.name': '部署防重复安装',
+  'reliability.testScope.deploymentIdempotency.scope':
+    '在两种部署中断场景中核对恢复前后的安装次数，验证恢复不会重复安装。',
+  'reliability.testScope.stability.name': '稳定性测试',
+  'reliability.testScope.stability.scope':
+    '独立重复运行登记的关键用例，检查属性、状态机和异常场景的结果是否稳定。',
+  'reliability.testScope.offlineHost.name': '离线 DSH 宿主冒烟',
+  'reliability.testScope.offlineHost.scope':
+    '在隔离容器验证候选包安装、DSH 装载和 Web 看板的基本流程。',
+  'reliability.testScope.native.name': '跨平台原生兼容',
+  'reliability.testScope.native.scope': '在 CI 选定的操作系统和架构组合上验证原生装载及兼容性。',
+  'reliability.testScope.regression.name': '回归测试',
+  'reliability.testScope.regression.scope': '使用历史失败种子复验属性测试。',
+  'reliability.testScope.candidatePackage.name': '候选包安装',
+  'reliability.testScope.candidatePackage.scope': '核对候选制品摘要、安装和装载结果。',
+  'reliability.testScope.selfDelivery.name': '真实自主研发与连续升级',
+  'reliability.testScope.selfDelivery.scope':
+    '跟踪需求交付、升级与后继需求受理，逐次核对交付审计记录。',
   'reliability.trace.review': '验证通过后终审阻断率',
   'reliability.trace.note':
     '按窗口内已通过验证且有匹配终审的尝试统计，终审按需求、版本、候选和报告摘要关联。下列明细显示最近 50 次尝试。',
@@ -237,6 +286,58 @@ export const metricsEvidenceZh = {
 }
 
 export const metricsEvidenceEn = {
+  'reliability.testScope.title': 'Test items and scope',
+  'reliability.testScope.item': 'Test item',
+  'reliability.testScope.scope': 'Scope',
+  'reliability.testScope.result': 'Snapshot result',
+  'reliability.testScope.unreported': 'No individual result',
+  'reliability.testScope.behavior.name': 'Behavior and integration tests',
+  'reliability.testScope.behavior.scope':
+    'Automated cases recorded for this project, including business rules, workflows, and regressions.',
+  'reliability.testScope.coverage.name': 'Per-file coverage',
+  'reliability.testScope.coverage.scope':
+    'Checks line, statement, branch, and function coverage for each source file in scope.',
+  'reliability.testScope.mutation.name': 'Mutation testing',
+  'reliability.testScope.mutation.scope':
+    'Uses Stryker to change selected source code and checks whether existing tests detect those changes.',
+  'reliability.testScope.properties.name': 'Property tests',
+  'reliability.testScope.properties.scope':
+    'Generates inputs to verify registered business invariants and boundary conditions.',
+  'reliability.testScope.stateMachine.name': 'State machine tests',
+  'reliability.testScope.stateMachine.scope':
+    'Checks allowed and rejected transitions, terminal states, interruption recovery, and persistence.',
+  'reliability.testScope.priorityScenarios.name': 'P0 boundary and failure scenarios',
+  'reliability.testScope.priorityScenarios.scope':
+    'Covers registered scenarios such as invalid input, timeouts, tool and database failures, duplicate requests, and cancellation.',
+  'reliability.testScope.taskInterruption.name': 'Fault injection — task interruption',
+  'reliability.testScope.taskInterruption.scope':
+    'Terminates a test process after it claims work and checks that the request fails and the incomplete workspace is removed.',
+  'reliability.testScope.candidateFault.name': 'Fault injection — candidate changes',
+  'reliability.testScope.candidateFault.scope':
+    'Changes files in an isolated candidate workspace and checks evidence, repeated injection, and invalid inputs.',
+  'reliability.testScope.deploymentRecovery.name': 'Fault injection — deployment interruption',
+  'reliability.testScope.deploymentRecovery.scope':
+    'Terminates the deployment process in a container and checks both pending verification for a known install and alert recording for an unknown outcome.',
+  'reliability.testScope.deploymentIdempotency.name': 'Deployment idempotency',
+  'reliability.testScope.deploymentIdempotency.scope':
+    'Compares install counts before and after recovery in both interruption scenarios to verify that installation happens once.',
+  'reliability.testScope.stability.name': 'Stability tests',
+  'reliability.testScope.stability.scope':
+    'Repeats registered critical tests independently to check consistency across property, state machine, and failure cases.',
+  'reliability.testScope.offlineHost.name': 'Offline DSH host smoke test',
+  'reliability.testScope.offlineHost.scope':
+    'Checks candidate installation, DSH loading, and the basic web board flow in an isolated container.',
+  'reliability.testScope.native.name': 'Native platform compatibility',
+  'reliability.testScope.native.scope':
+    'Checks native loading and compatibility on selected CI operating systems and architectures.',
+  'reliability.testScope.regression.name': 'Regression tests',
+  'reliability.testScope.regression.scope': 'Reruns property tests with a previously failing seed.',
+  'reliability.testScope.candidatePackage.name': 'Candidate installation',
+  'reliability.testScope.candidatePackage.scope':
+    'Checks the artifact digest, package installation and loading.',
+  'reliability.testScope.selfDelivery.name': 'Self-delivery and successive upgrades',
+  'reliability.testScope.selfDelivery.scope':
+    'Tracks delivery, upgrades and subsequent intake using audited run records.',
   'reliability.trace.review': 'Review block rate after verification',
   'reliability.trace.note':
     'Counts passed attempts with matching reviews in this window, linked by requirement, version, candidate and report digest. Details show the latest 50 attempts.',

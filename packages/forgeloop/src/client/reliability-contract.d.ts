@@ -290,6 +290,7 @@ declare namespace ReliabilityContract {
   }
 
   interface SnapshotHistoryPoint {
+    readonly comparisonKey?: string | undefined
     readonly schemaVersion: number
     readonly generatedAt: string
     readonly commit: string
@@ -309,6 +310,7 @@ declare namespace ReliabilityContract {
       readonly durationMs: number | null
     } | null
     readonly coverage: {
+      readonly statements?: number | null
       readonly lines: number | null
       readonly functions: number | null
       readonly branches: number | null
