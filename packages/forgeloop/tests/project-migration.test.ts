@@ -6,7 +6,7 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { runProjectMigration, scanMigrationFiles } from '../src/runtime/project-migration.js'
 import { loadLibraryFromStore } from '../src/runtime/library-storage.js'
-import { readStateSnapshot } from '../src/runtime/state-storage.js'
+import { publishStateSnapshot, readStateSnapshot } from '../src/runtime/state-storage.js'
 
 let dir = ''
 let records = ''
@@ -54,6 +54,60 @@ describe('扫描迁移文件', () => {
       .list()
       .map((row) => readStateSnapshot(records, repo, row.snapshotId))
     expect(history.sort()).toEqual(['first handoff', 'new handoff', 'not verified'])
+  })
+
+  it('reports conflicting restored snapshot contents without treating the migration as unchanged', () => {
+    write('HANDOFF.md', 'Original handoff')
+    const original = migrate().results[0]?.id
+    write('HANDOFF.md', 'Revised handoff')
+    const revised = migrate().results[0]?.id
+    if (original === undefined || revised === undefined)
+      throw new Error('missing migrated handoff identities')
+    const restoredRoot = join(records, 'restored')
+    const restoredDb = Database.open(':memory:')
+    try {
+      const restored = new Repository(restoredDb)
+      const input = {
+        repo: restored,
+        recordsRoot: restoredRoot,
+        at: '2026-12-06T00:00:00Z',
+        kind: 'migrated-document',
+        summary: 'Fixture handoff',
+      }
+      expect(
+        publishStateSnapshot({ ...input, snapshotId: original, body: 'Original handoff' }).ok,
+      ).toBe(true)
+      expect(
+        publishStateSnapshot({ ...input, snapshotId: revised, body: 'Different archived handoff' })
+          .ok,
+      ).toBe(true)
+      const before = restored.stateStore.list()
+      const result = runProjectMigration({
+        repo: restored,
+        recordsRoot: restoredRoot,
+        projectPath: dir,
+        now: '2026-12-07T00:00:00Z',
+      })
+      expect(result).toMatchObject({
+        failed: 1,
+        skippedUnchanged: 0,
+        stateWritten: 0,
+        libraryWritten: 0,
+        results: [
+          {
+            id: revised,
+            path: 'HANDOFF.md',
+            target: 'state',
+            ok: false,
+            reason: '迁移状态快照正文不匹配',
+          },
+        ],
+      })
+      expect(restored.stateStore.list()).toEqual(before)
+      expect(readStateSnapshot(restoredRoot, restored, revised)).toBe('Different archived handoff')
+    } finally {
+      restoredDb.close()
+    }
   })
 
   it('keeps taxonomy node IDs and inline examples out of entry identity', () => {

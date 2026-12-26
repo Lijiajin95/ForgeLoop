@@ -9,6 +9,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import * as planning from '../src/domain/library-rebuild.js'
 import { asRecord } from '../src/domain/json.js'
@@ -17,6 +19,7 @@ import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { createLibraryRebuild } from '../src/runtime/library-rebuild.js'
+import type { AgentRunRequest } from '../src/runtime/agent-runner.js'
 import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
 import { publishLibraryEntry } from '../src/runtime/library-storage.js'
 import { readLibraryDocument } from '../src/runtime/library-docs.js'
@@ -260,6 +263,22 @@ async function draftFixture() {
   return { service, candidate, config }
 }
 
+async function interruptAfterResponse(afterLog = false) {
+  const fixture = await draftFixture()
+  const store = repo.libraryRebuildStore
+  const update = store.update.bind(store)
+  const fault = vi.spyOn(store, 'update').mockImplementation((id, patch) => {
+    if (afterLog ? patch.stage === 'review' : patch.batchesDone === 1)
+      throw new Error('fixture interrupted after model response')
+    update(id, patch)
+  })
+  const { runId } = await fixture.service.start({ by: 'fixture', source: 'test' })
+  await fixture.service.whenIdle()
+  fault.mockRestore()
+  expect(fixture.service.status(runId)).toMatchObject({ status: 'failed', published: 0 })
+  return { ...fixture, runId }
+}
+
 describe('versioned draft publication', () => {
   it('preserves the complete versioned baseline across rebuild, confirmation and clarification', async () => {
     const { service, config, candidate } = await draftFixture()
@@ -331,21 +350,6 @@ describe('versioned draft publication', () => {
     checkBaseline()
     expect(repo.libraryEntry(candidate.id)).toMatchObject({ missing: false, status: 'confirmed' })
   })
-
-  async function interruptAfterResponse() {
-    const fixture = await draftFixture()
-    const store = repo.libraryRebuildStore
-    const update = store.update.bind(store)
-    const fault = vi.spyOn(store, 'update').mockImplementation((id, patch) => {
-      if (patch.batchesDone === 1) throw new Error('fixture interrupted after model response')
-      update(id, patch)
-    })
-    const { runId } = await fixture.service.start({ by: 'fixture', source: 'test' })
-    await fixture.service.whenIdle()
-    fault.mockRestore()
-    expect(fixture.service.status(runId)).toMatchObject({ status: 'failed', published: 0 })
-    return { ...fixture, runId }
-  }
 
   it('resumes a verified pre-publication response without a second model call', async () => {
     const { config, candidate, runId } = await interruptAfterResponse()
@@ -569,3 +573,241 @@ function completed(text: string) {
     toolCalls: [],
   }
 }
+
+describe('archived rebuild receipts', () => {
+  async function recoveryFixture(afterLog = false) {
+    const { candidate, config, runId } = await interruptAfterResponse(afterLog)
+    const dispatch = vi.fn(() => Promise.reject(new Error('unexpected model call')))
+    const restored = createLibraryRebuild(config, repo, { run: dispatch })
+    const resume = (id = runId) => restored.start({ by: 'fixture', source: 'test', resumeFrom: id })
+    const path = join(projectDir(config), 'library-rebuild', runId)
+    return { candidate, runId, dispatch, restored, resume, path }
+  }
+
+  it.each([
+    ['legacy identity', '运行身份待核对'],
+    ['missing plan', '缺少该运行的批次回执'],
+    ['invalid owner PID', '原宿主仍在运行或存活状态不明'],
+    ['malformed plan', '回执内容无法解析'],
+  ])('holds a failed run with %s before claiming it', async (caseName, reason) => {
+    const { runId, dispatch, resume, path, candidate } = await recoveryFixture()
+    const store = repo.libraryRebuildStore
+    let target = runId
+    if (caseName === 'legacy identity') {
+      const initial = store.get(runId)
+      if (!initial) throw new Error('missing failed run')
+      target = 'legacy-rebuild'
+      store.save({ ...initial, runId: target })
+    } else if (caseName === 'missing plan') rmSync(join(path, 'batch-plan.json'))
+    else if (caseName === 'invalid owner PID') store.update(runId, { pid: 0 })
+    else writeFileSync(join(path, 'batch-plan.json'), '{')
+    const before = store.get(target)
+    await expect(resume(target)).rejects.toThrow(reason)
+    expect(store.get(target)).toEqual(before)
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it.each(['unchanged', 'altered'])(
+    'checks the %s interrupted history snapshot after a claim was rejected',
+    async (mode) => {
+      const { runId, dispatch, resume, path, restored, candidate } = await recoveryFixture()
+      const before = repo.libraryRebuildStore.get(runId)
+      db.prepare(
+        "CREATE TRIGGER hold_retry BEFORE UPDATE OF status ON library_rebuilds WHEN NEW.status='queued' BEGIN SELECT RAISE(ABORT,'retry held'); END",
+      ).run()
+      await expect(resume()).rejects.toThrow('retry held')
+      db.prepare('DROP TRIGGER hold_retry').run()
+      expect(repo.libraryRebuildStore.get(runId)).toEqual(before)
+      const history = readdirSync(path).filter((file) => file.startsWith('interrupted-'))
+      expect(history).toHaveLength(1)
+      const file = history[0]
+      if (file === undefined) throw new Error('missing interrupted history')
+      const original = readFileSync(join(path, file), 'utf8')
+      expect(JSON.parse(original)).toMatchObject({ runId, status: 'failed', published: 0 })
+      if (mode === 'altered') {
+        writeFileSync(join(path, file), original + ' ')
+        await expect(resume()).rejects.toThrow('原中断记录摘要不符')
+        expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+        expect(readFileSync(join(path, file), 'utf8')).toBe(original + ' ')
+      } else {
+        await resume()
+        await restored.whenIdle()
+        expect(restored.status(runId)).toMatchObject({ status: 'done', published: 1 })
+        expect(repo.libraryStore.latestVersion(candidate.id)).toBe(1)
+        expect(readFileSync(join(path, file), 'utf8')).toBe(original)
+      }
+      expect(dispatch).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ['missing', '缺少完整调用回执'],
+    ['invalid JSON', '回执内容无法解析'],
+    ['incomplete payload', '批次回执内容缺失'],
+  ])('stops on a %s receipt for a batch already logged as finished', async (damage, reason) => {
+    const { runId, dispatch, resume, path, restored, candidate } = await recoveryFixture(true)
+    expect(repo.libraryRebuildStore.get(runId)?.batchesDone).toBe(1)
+    const name = 'batch-1-1.json'
+    const file = join(path, name)
+    if (damage === 'missing') rmSync(file)
+    else if (damage === 'invalid JSON') writeFileSync(file, '{')
+    else {
+      const payload = JSON.stringify({ completed: true, calledTools: false, reason: 'completed' })
+      const digest = createHash('sha256')
+        .update(JSON.stringify([runId, name, payload]))
+        .digest('hex')
+      writeFileSync(file, JSON.stringify({ payload, digest }))
+    }
+    await resume()
+    await restored.whenIdle()
+    expect(restored.status(runId)).toMatchObject({ status: 'failed', published: 0 })
+    expect(restored.status(runId)?.error).toContain(reason)
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('recovers a verified batch after the recorded host process has exited', async () => {
+    const { runId, dispatch, resume, restored, candidate } = await recoveryFixture()
+    const host = spawnSync(process.execPath, ['--version'], { stdio: 'ignore' })
+    expect(host.status).toBe(0)
+    repo.libraryRebuildStore.update(runId, { pid: host.pid })
+    await resume()
+    await restored.whenIdle()
+    expect(restored.status(runId)).toMatchObject({ status: 'done', published: 1, error: '' })
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(1)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('leaves the draft unpublished when the returned batch cannot be checkpointed', async () => {
+    const { config, candidate } = await draftFixture()
+    const run = vi.fn((request: AgentRunRequest) =>
+      asyncResult(() => {
+        const runId = request.parentWorkKey?.replace('library-rebuild:', '')
+        if (runId === undefined) throw new Error('missing run identity')
+        const file = join(projectDir(config), 'library-rebuild', runId, 'batch-1-1.json')
+        rmSync(file)
+        mkdirSync(file)
+        writeFileSync(join(file, 'original'), 'retain')
+        return completed(JSON.stringify({ candidates: [candidate] }))
+      }),
+    )
+    const service = createLibraryRebuild(config, repo, { run })
+    const { runId } = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    const result = service.status(runId)
+    expect(result).toMatchObject({ status: 'failed', published: 0 })
+    expect(result?.error).toContain('回执 batch-1-1.json 未能写入')
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(
+      readFileSync(
+        join(projectDir(config), 'library-rebuild', runId, 'batch-1-1.json', 'original'),
+        'utf8',
+      ),
+    ).toBe('retain')
+  })
+
+  it('retains both draft identities when a later rebuild revisits entries from the same run', async () => {
+    const { config, candidate } = await draftFixture()
+    const other = { ...candidate, id: 'rules.refund', title: '退款操作', topics: ['refund'] }
+    const service = createLibraryRebuild(config, repo, {
+      run: () => asyncResult(() => completed(JSON.stringify({ candidates: [candidate, other] }))),
+    })
+    const first = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    expect(service.status(first.runId)).toMatchObject({ status: 'done', published: 2 })
+    const rerun = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    const result = service.status(rerun.runId)
+    expect(result).toMatchObject({ status: 'done', published: 0 })
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(1)
+    expect(repo.libraryStore.latestVersion(other.id)).toBe(1)
+    if (!result) throw new Error('missing repeat report')
+    expect(JSON.parse(readFileSync(join(result.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      summary: { unchanged: 2 },
+      remainingMaterials: 0,
+    })
+  })
+})
+
+describe('legacy directory rebuilds', () => {
+  it('requires a registered baseline before a versioned publisher updates a file-only draft', async () => {
+    const { candidate, config } = await draftFixture()
+    const fileOnly = createLibraryRebuild(
+      config,
+      {
+        libraryRebuildStore: repo.libraryRebuildStore,
+        syncLibrary: () => {},
+      },
+      { run: () => asyncResult(() => completed(JSON.stringify({ candidates: [candidate] }))) },
+    )
+    const original = await fileOnly.start({ by: 'fixture', source: 'test' })
+    await fileOnly.whenIdle()
+    expect(fileOnly.status(original.runId)?.published).toBe(1)
+    const path = join(dir, 'docs/product/library', candidate.id + '.md')
+    const firstBody = readFileSync(path, 'utf8')
+    expect(repo.libraryStore.byId(candidate.id)).toBeNull()
+
+    const revised = { ...candidate, rules: ['发货后不可取消。'] }
+    const service = createLibraryRebuild(config, repo, {
+      run: () => asyncResult(() => completed(JSON.stringify({ candidates: [revised] }))),
+    })
+    const start = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    const run = service.status(start.runId)
+    if (!run) throw new Error('missing rebuild report')
+    expect(run.published).toBe(0)
+    expect(readFileSync(join(run.reportPath, 'run.json'), 'utf8')).toContain('版本或摘要已变化')
+    expect(readFileSync(path, 'utf8')).toBe(firstBody)
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+  })
+
+  it('keeps a source-backed proposal pending when rebuilding into project files without version storage', async () => {
+    const { candidate, config } = await draftFixture()
+    const source = 'export const canCancel = false'
+    writeFileSync(join(dir, 'order.ts'), source)
+    const material = (await collectRebuildMaterials(dir, { source: 'always' })).materials.find(
+      (m) => m.ref === 'order.ts',
+    )
+    if (!material) throw new Error('missing source fixture')
+    const directory = join(dir, 'docs/product/library')
+    mkdirSync(directory, { recursive: true })
+    const path = join(directory, candidate.id + '.md')
+    const firstBody =
+      '<!-- library\n' +
+      JSON.stringify({
+        id: candidate.id,
+        title: candidate.title,
+        status: 'confirmed',
+        topics: candidate.topics,
+        summary: candidate.summary,
+        source: 'owner-confirm:fixture',
+        updatedAt: '2026-12-01',
+      }) +
+      '\n-->\n先前确认的结论'
+    writeFileSync(path, firstBody)
+    const proposed = {
+      ...candidate,
+      behavior: '系统拒绝取消。',
+      evidence: [{ evidence_id: material.evidenceId, excerpt: source }],
+    }
+    const service = createLibraryRebuild(
+      config,
+      { libraryRebuildStore: repo.libraryRebuildStore, syncLibrary: () => {} },
+      { run: () => asyncResult(() => completed(JSON.stringify({ candidates: [proposed] }))) },
+    )
+    const { runId } = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    const result = service.status(runId)
+    if (!result) throw new Error('missing proposal report')
+    expect(result).toMatchObject({ published: 0, status: 'done' })
+    expect(JSON.parse(readFileSync(join(result.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      reviews: [{ id: candidate.id, kind: 'proposed' }],
+      remainingEvidence: [material.evidenceId],
+      summary: { proposed: 1 },
+    })
+    expect(service.pendingProposals()).toEqual([])
+    expect(readFileSync(path, 'utf8')).toBe(firstBody)
+  })
+})
