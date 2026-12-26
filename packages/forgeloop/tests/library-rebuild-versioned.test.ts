@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  readdirSync,
+  readFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as planning from '../src/domain/library-rebuild.js'
@@ -208,49 +216,51 @@ describe('versioned library rebuild', () => {
     expect(report).toContain('rule.a92')
     expect(readFileSync(join(run.reportPath, 'report.md'), 'utf8')).toContain('93 条')
   })
+})
 
-  async function draftFixture() {
-    const config = resolveConfig(
-      { ...CONFIG, projectPath: dir, recordsRoot: join(dir, 'records') },
-      dir,
-    )
-    db = Database.open(join(projectDir(config), 'records.sqlite'))
-    repo = new Repository(db)
-    const material = (await collectRebuildMaterials(dir)).materials[0]
-    if (!material) throw new Error('没有采集到材料')
-    const candidate = {
-      id: 'rules.cancel-shipped-order',
-      title: '已发货订单的取消',
-      topics: ['order.cancel'],
-      summary: '已发货订单在签收前可以取消。',
-      scope: '订单履约',
-      goal: '允许用户取消已发货订单。',
-      actors: ['下单用户'],
-      trigger: '订单已发货且未签收。',
-      behavior: '系统接受取消。',
-      rules: ['签收后不允许取消'],
-      exceptions: ['已签收：拒绝取消'],
-      acceptance: ['用户看到已取消'],
-      evidence: [
-        {
-          evidence_id: material.evidenceId,
-          kind: material.kind,
-          ref: material.ref,
-          locator: material.locator,
-          time: material.time,
-          digest: material.digest,
-          excerpt: material.text.slice(0, 20),
-        },
-      ],
-      confidence: 'high',
-      gaps: [],
-    }
-    const service = createLibraryRebuild(config, repo, {
-      run: () => asyncResult(() => completed(JSON.stringify({ candidates: [candidate] }))),
-    })
-    return { service, candidate, config }
+async function draftFixture() {
+  const config = resolveConfig(
+    { ...CONFIG, projectPath: dir, recordsRoot: join(dir, 'records') },
+    dir,
+  )
+  db = Database.open(join(projectDir(config), 'records.sqlite'))
+  repo = new Repository(db)
+  const material = (await collectRebuildMaterials(dir)).materials[0]
+  if (!material) throw new Error('没有采集到材料')
+  const candidate = {
+    id: 'rules.cancel-shipped-order',
+    title: '已发货订单的取消',
+    topics: ['order.cancel'],
+    summary: '已发货订单在签收前可以取消。',
+    scope: '订单履约',
+    goal: '允许用户取消已发货订单。',
+    actors: ['下单用户'],
+    trigger: '订单已发货且未签收。',
+    behavior: '系统接受取消。',
+    rules: ['签收后不允许取消'],
+    exceptions: ['已签收：拒绝取消'],
+    acceptance: ['用户看到已取消'],
+    evidence: [
+      {
+        evidence_id: material.evidenceId,
+        kind: material.kind,
+        ref: material.ref,
+        locator: material.locator,
+        time: material.time,
+        digest: material.digest,
+        excerpt: material.text.slice(0, 20),
+      },
+    ],
+    confidence: 'high',
+    gaps: [],
   }
+  const service = createLibraryRebuild(config, repo, {
+    run: () => asyncResult(() => completed(JSON.stringify({ candidates: [candidate] }))),
+  })
+  return { service, candidate, config }
+}
 
+describe('versioned draft publication', () => {
   it('preserves the complete versioned baseline across rebuild, confirmation and clarification', async () => {
     const { service, config, candidate } = await draftFixture()
     const now = '2026-12-26T12:00:00Z'
@@ -320,6 +330,161 @@ describe('versioned library rebuild', () => {
     })
     checkBaseline()
     expect(repo.libraryEntry(candidate.id)).toMatchObject({ missing: false, status: 'confirmed' })
+  })
+
+  async function interruptAfterResponse() {
+    const fixture = await draftFixture()
+    const store = repo.libraryRebuildStore
+    const update = store.update.bind(store)
+    const fault = vi.spyOn(store, 'update').mockImplementation((id, patch) => {
+      if (patch.batchesDone === 1) throw new Error('fixture interrupted after model response')
+      update(id, patch)
+    })
+    const { runId } = await fixture.service.start({ by: 'fixture', source: 'test' })
+    await fixture.service.whenIdle()
+    fault.mockRestore()
+    expect(fixture.service.status(runId)).toMatchObject({ status: 'failed', published: 0 })
+    return { ...fixture, runId }
+  }
+
+  it('resumes a verified pre-publication response without a second model call', async () => {
+    const { config, candidate, runId } = await interruptAfterResponse()
+    const runner = vi.fn(() => Promise.reject(new Error('duplicate model call')))
+    const restored = createLibraryRebuild(config, repo, { run: runner })
+    expect((await restored.start({ by: 'fixture', source: 'test', resumeFrom: runId })).runId).toBe(
+      runId,
+    )
+    await restored.whenIdle()
+    expect(restored.status(runId)).toMatchObject({ status: 'done', published: 1, error: '' })
+    const run = restored.status(runId)
+    if (!run) throw new Error('missing resumed run')
+    expect(JSON.parse(run.batchLogJson)).toMatchObject([{ reusedOutput: true }])
+    const original = readdirSync(run.reportPath).find((file) => file.startsWith('interrupted-'))
+    if (original === undefined) throw new Error('missing original failure')
+    expect(JSON.parse(readFileSync(join(run.reportPath, original), 'utf8'))).toMatchObject({
+      runId,
+      status: 'failed',
+      error: 'fixture interrupted after model response',
+    })
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(1)
+    expect(runner).not.toHaveBeenCalled()
+  })
+
+  it.each(['material', 'library', 'receipt'])(
+    'blocks changed %s before replaying a saved response',
+    async (change) => {
+      const { config, candidate, runId } = await interruptAfterResponse()
+      if (change === 'material') writeFileSync(join(dir, 'docs/order.md'), 'changed evidence')
+      else if (change === 'receipt')
+        writeFileSync(join(projectDir(config), 'library-rebuild', runId, 'batch-1-1.json'), '{}')
+      else {
+        const body =
+          '<!-- library\n' +
+          JSON.stringify({
+            id: 'fixture.new',
+            title: 'new',
+            status: 'draft',
+            topics: ['fixture'],
+            summary: 'new baseline',
+            source: 'user:fixture',
+            updatedAt: '2026-12-26',
+          }) +
+          '\n-->\nnew baseline'
+        expect(
+          publishLibraryEntry({
+            repo,
+            recordsRoot: config.recordsRoot,
+            body,
+            now: '2026-12-26',
+            changedBy: 'fixture',
+            changeReason: 'fixture revision',
+          }).ok,
+        ).toBe(true)
+      }
+      const runner = vi.fn(() => Promise.reject(new Error('unexpected call')))
+      const restored = createLibraryRebuild(config, repo, { run: runner })
+      await restored.start({ by: 'fixture', source: 'test', resumeFrom: runId })
+      await restored.whenIdle()
+      expect(restored.status(runId)).toMatchObject({ status: 'failed', published: 0 })
+      expect(restored.status(runId)?.error).toContain('待核对')
+      expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+      expect(runner).not.toHaveBeenCalled()
+    },
+  )
+
+  it('waits for reconciliation if another host still owns the interrupted run', async () => {
+    const { runId, config } = await interruptAfterResponse()
+    repo.libraryRebuildStore.update(runId, { pid: process.ppid })
+    const runner = vi.fn(() => Promise.reject(new Error('unexpected call')))
+    const service = createLibraryRebuild(config, repo, { run: runner })
+    await expect(
+      service.start({ by: 'fixture', source: 'test', resumeFrom: runId }),
+    ).rejects.toThrow(/原宿主.*待核对/)
+    expect(repo.libraryRebuildStore.get(runId)?.status).toBe('failed')
+    expect(runner).not.toHaveBeenCalled()
+  })
+
+  it('holds an issued call without a return receipt for reconciliation', async () => {
+    const { config } = await draftFixture()
+    const run = vi.fn(() => Promise.reject(new Error('fixture lost response')))
+    const first = createLibraryRebuild(config, repo, { run })
+    const { runId } = await first.start({ by: 'fixture', source: 'test' })
+    await first.whenIdle()
+    const restored = createLibraryRebuild(config, repo, { run })
+    await restored.start({ by: 'fixture', source: 'test', resumeFrom: runId })
+    await restored.whenIdle()
+    expect(restored.status(runId)?.error).toContain('待核对')
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains the durable version receipt across interruption and blocks blind post-publication replay', async () => {
+    const { service, candidate, config } = await draftFixture()
+    const store = repo.libraryRebuildStore
+    const update = store.update.bind(store)
+    const fault = vi.spyOn(store, 'update').mockImplementation((id, patch) => {
+      if (patch.status === 'done') throw new Error('fixture stopped before final status')
+      update(id, patch)
+    })
+    const { runId } = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    fault.mockRestore()
+    const before = repo.libraryStore.versions(candidate.id)
+    expect(before).toHaveLength(1)
+    const interrupted = service.status(runId)
+    expect(interrupted).toMatchObject({ status: 'failed', published: 1 })
+    if (!interrupted) throw new Error('missing run')
+    expect(JSON.parse(interrupted.publishedJson)).toMatchObject([
+      { id: candidate.id, sha256: before[0]?.bodySha256 },
+    ])
+    const run = vi.fn(() => Promise.reject(new Error('duplicate dispatch')))
+    const restored = createLibraryRebuild(config, repo, { run })
+    await expect(
+      restored.start({ by: 'fixture', source: 'test', resumeFrom: runId }),
+    ).rejects.toThrow(/发布.*待核对/)
+    expect(repo.libraryStore.versions(candidate.id)).toEqual(before)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('rolls back the version and its file if the publication receipt cannot commit', async () => {
+    const { service, candidate, config } = await draftFixture()
+    const store = repo.libraryRebuildStore
+    const update = store.update.bind(store)
+    const fault = vi.spyOn(store, 'update').mockImplementation((id, patch) => {
+      if (patch.published === 1) throw new Error('receipt fixture refused')
+      update(id, patch)
+    })
+    const { runId } = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    fault.mockRestore()
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+    const run = service.status(runId)
+    if (!run) throw new Error('missing run')
+    expect(run.published).toBe(0)
+    expect(JSON.parse(run.publishedJson)).toEqual([])
+    expect(readFileSync(join(run.reportPath, 'run.json'), 'utf8')).toContain(
+      'receipt fixture refused',
+    )
+    expect(readdirSync(join(config.recordsRoot, 'library/entries', candidate.id))).toEqual([])
   })
 
   it('refuses to publish when the planned entry id disagrees with the header in its body', async () => {
