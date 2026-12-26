@@ -143,31 +143,29 @@ export class ExecutionDev {
     baselineCommit: string,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     for (const taskId of executionOrder(plan)) {
-      const task = plan.tasks.find((candidate) => candidate.taskId === taskId)
-      if (!task) continue
-      const artifact = this.deps.repo.taskArtifact(reqId, plan.planVersion, task.taskId)
+      const artifact = this.deps.repo.taskArtifact(reqId, plan.planVersion, taskId)
       if (!artifact) continue
       if (artifact.baselineCommit !== baselineCommit) {
         return {
           ok: false,
-          reason: `任务 ${task.taskId} 的交付基线 ${artifact.baselineCommit.slice(0, 12)} 与当前现场 ${baselineCommit.slice(0, 12)} 不一致；不能自动拼接`,
+          reason: `任务 ${taskId} 的交付基线 ${artifact.baselineCommit.slice(0, 12)} 与当前现场 ${baselineCommit.slice(0, 12)} 不一致；不能自动拼接`,
         }
       }
-      const evidence = this.deps.repo.evidence(reqId, plan.planVersion, task.taskId)
+      const evidence = this.deps.repo.evidence(reqId, plan.planVersion, taskId)
       if (!evidence || !existsSync(evidence.candidatePath)) {
-        return { ok: false, reason: `任务 ${task.taskId} 缺交付证据，不能恢复现场` }
+        return { ok: false, reason: `任务 ${taskId} 缺交付证据，不能恢复现场` }
       }
       const applied = await this.deps.applyDiffFile(
         workspace,
         evidence.candidatePath,
-        task.taskId,
-        task.taskId,
+        taskId,
+        taskId,
       )
       if (!applied.ok) {
-        return { ok: false, reason: `恢复任务 ${task.taskId} 的 diff 失败：${applied.detail}` }
+        return { ok: false, reason: `恢复任务 ${taskId} 的 diff 失败：${applied.detail}` }
       }
       await runCommand('git', ['add', '-A'], workspace)
-      await runCommand('git', ['commit', '-qm', `forgeloop: restore ${task.taskId}`], workspace)
+      await runCommand('git', ['commit', '-qm', `forgeloop: restore ${taskId}`], workspace)
     }
     return { ok: true }
   }

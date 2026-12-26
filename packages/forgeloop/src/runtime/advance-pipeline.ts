@@ -16,7 +16,7 @@ import {
   type SelfVerificationReport,
 } from '../domain/self-verification.js'
 import type { PlannedTask, TaskPlan } from '../domain/task-plan.js'
-import { executionOrder, planLimitSeconds } from '../domain/task-plan.js'
+import { executionOrder, findTask, planLimitSeconds } from '../domain/task-plan.js'
 import {
   AWAITING_DEV_SESSION,
   CANCELLED,
@@ -922,8 +922,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       input
     const reports: Array<{ taskId: string; report: SelfVerificationReport | null }> = []
     for (const taskId of executionOrder(plan)) {
-      const task = plan.tasks.find((candidate) => candidate.taskId === taskId)
-      if (!task) continue
+      const task = findTask(plan, taskId)
       if (this.deps.repo.taskArtifact(reqId, plan.planVersion, taskId)) {
         reports.push({ taskId, report: this.readSelfVerification(reqId, plan, taskId) })
         continue

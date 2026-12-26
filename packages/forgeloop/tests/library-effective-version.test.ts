@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -640,5 +640,57 @@ describe('mapping trust and refresh stability', () => {
     })
     expect(baseline.issues.map((item) => item.kind)).toContain('pending-draft-version')
     expect(baseline.issues.map((item) => item.kind)).not.toContain('legacy-digest-unverifiable')
+  })
+})
+
+describe('library snapshot consistency under repeated storage rows', () => {
+  it('reports only one pending change for a duplicate draft record', () => {
+    const id = 'design.repeat'
+    publish(id, 'confirmed', 'confirmed baseline')
+    publish(id, 'draft', 'pending draft')
+    const rows = repo.libraryStore.versions(id)
+    const draft = rows.at(-1)
+    if (!draft) throw new Error('missing draft')
+    const history = vi.spyOn(repo.libraryStore, 'versions').mockReturnValueOnce([...rows, draft])
+    try {
+      const result = resolve(id)
+      if (!result.ok) throw new Error(JSON.stringify(result.issues))
+      expect(result.value).toMatchObject({
+        currentVersion: 1,
+        confirmedVersion: 1,
+        pendingVersion: 2,
+      })
+      expect(
+        result.value.issues.filter((item) => item.kind === 'pending-draft-version'),
+      ).toMatchObject([{ version: 2 }])
+    } finally {
+      history.mockRestore()
+    }
+  })
+
+  it('does not promote a draft whose version number also appears in a contradictory confirmation row', () => {
+    const id = 'design.conflicting'
+    publish(id, 'confirmed', 'approved baseline')
+    publish(id, 'draft', 'unconfirmed revision', { source: 'owner-confirm:test' })
+    const [baseline, draft] = repo.libraryStore.versions(id)
+    if (!baseline || !draft) throw new Error('missing version history')
+    const history = vi
+      .spyOn(repo.libraryStore, 'versions')
+      .mockReturnValueOnce([baseline, { ...draft, status: 'confirmed' }, draft])
+    try {
+      const result = resolve(id)
+      if (!result.ok) throw new Error(JSON.stringify(result.issues))
+      expect(result.value).toMatchObject({
+        currentVersion: 1,
+        latestConfirmedVersion: 1,
+        pendingVersion: 2,
+      })
+      expect(result.value.confirmedVersions).toEqual([{ version: 1, sha256: baseline.bodySha256 }])
+      expect(result.value.content).toContain('approved baseline')
+      expect(result.value.content).not.toContain('unconfirmed revision')
+      expect(result.value.issues.map((item) => item.kind)).toContain('confirmation-basis-missing')
+    } finally {
+      history.mockRestore()
+    }
   })
 })

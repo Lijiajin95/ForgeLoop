@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -316,6 +316,7 @@ beforeEach(() => {
   artifact = null
   approval = { planVersion: 1, approvedBy: 'owner', approvedAt: NOW, source: 'test' }
   remainingRounds = 3
+  plan = planOf()
   authorizedPlanResult = {
     ok: true,
     value: { plan, authorizationSource: 'system-admission:adm-1' },
@@ -323,7 +324,6 @@ beforeEach(() => {
   verifyResults = []
   commitResult = { ok: true, commitSha: 'a'.repeat(40) }
   finishThrows = false
-  plan = planOf()
 })
 
 afterEach(() => {
@@ -937,4 +937,52 @@ it('marks retention unknown for a task diff that cannot be read from disk', asyn
     },
   ])
   expect(readFileSync(finalized.diffPath, 'utf8')).toContain('new content')
+})
+
+it('rejects the commit when the requirement disappears after the initial activity check', async () => {
+  config = {
+    ...config,
+    autonomy: {
+      ...config.autonomy,
+      allowCodeCommit: true,
+      commitCheckCommand: [process.execPath, '-e', 'process.exit(0)'],
+    },
+  }
+  writeFileSync(join(root, '.git', 'info', 'exclude'), '.forgeloop/\n')
+  const pipeline = makePipeline()
+  const runtime = runtimes.at(-1)
+  if (!runtime) throw new Error('missing runtime')
+  const workspace = join(root, '.forgeloop', 'work')
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  const baseline = git(root, 'rev-parse', 'HEAD')
+  git(root, 'clone', '-q', root, workspace)
+  git(workspace, 'config', 'user.name', 'Test')
+  git(workspace, 'config', 'user.email', 'test@example.invalid')
+  writeFileSync(join(workspace, 'change.md'), 'new evidence\n')
+  const built = await pipeline.finalizeCandidate({
+    reqId: 'req-1',
+    plan,
+    workspace,
+    baselineCommit: baseline,
+    snapshotCommit: baseline,
+  })
+  const lookup = vi
+    .spyOn(runtime.repo, 'getRequirement')
+    .mockReturnValueOnce(requirementOf())
+    .mockReturnValue(null)
+  try {
+    const result = await pipeline.commitCandidate({
+      reqId: 'req-1',
+      plan,
+      candidate: built,
+      requirementTitle: '检查候选',
+    })
+    expect(result).toEqual({ ok: false, detail: '需求已不存在；旧候选不能提交' })
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(baseline)
+    expect(git(root, 'status', '--porcelain')).toBe('')
+    expect(runtime.repo.latestCommit('req-1')).toBeNull()
+  } finally {
+    lookup.mockRestore()
+  }
 })
