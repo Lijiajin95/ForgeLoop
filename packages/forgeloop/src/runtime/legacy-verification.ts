@@ -7,6 +7,7 @@ import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
 import type { TaskPlan } from '../domain/task-plan.js'
 import type { VerificationPlan, VerificationResult } from '../domain/verification.js'
 import {
+  engineeringCheckIssue,
   judgeVerificationResult,
   needsExecutionPreparation,
   parseRequirementVerificationPlan,
@@ -45,13 +46,11 @@ import { VerificationAgent } from '../agents/verification-agent.js'
 import type { VerificationSession } from '../agents/verification-agent.js'
 import type { AgentOpenRequest, AgentRunResult, AgentSession } from './agent-runner.js'
 import type { CandidateFile } from './integration.js'
-import {
-  businessReviewPrompt,
-  verificationExecutionPrompt,
-  verificationPreparationPrompt,
-} from './prompts.js'
+import { businessReviewPrompt, verificationExecutionPrompt } from './prompts.js'
+import { verificationPreparationPrompt } from './verification-preparation-prompt.js'
 import {
   VERIFICATION_CHECK_TOOL,
+  VERIFICATION_EVIDENCE_TOOL,
   VERIFICATION_MATERIAL_TOOL,
   VerificationCheckRegistry,
   verificationMaterialsDigest,
@@ -180,7 +179,11 @@ export class LegacyVerification {
         role: AGENT_VERIFY,
         cwd: this.deps.config.projectPath,
         permission: 'workspace-write',
-        allowTools: [VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL],
+        allowTools: [
+          VERIFICATION_CHECK_TOOL,
+          VERIFICATION_MATERIAL_TOOL,
+          VERIFICATION_EVIDENCE_TOOL,
+        ],
         reqId: input.reqId,
         source: input.requirement.source,
         workKey: `verify-session:${input.reqId}:v${input.plan.planVersion}`,
@@ -1494,6 +1497,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       plan: input.plan,
       interfaceFacts: this.publicInterfaceFacts(input.workspace),
       previousIssues: priorFailures,
+      engineeringCheck: this.deps.config.devPrecheckCommand,
     })
     let previousIssues = ''
     const failures: string[] = []
@@ -1525,6 +1529,8 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       try {
         const plan = parseVerificationCheckPreparation(run.text, input.plan)
         const issues = validateRequirementVerificationPlan(input.analysis, plan)
+        const engineeringIssue = engineeringCheckIssue(plan, this.deps.config.devPrecheckCommand)
+        if (engineeringIssue !== null) issues.push(engineeringIssue)
         if (issues.length === 0) {
           writeFileSync(
             join(input.dir, 'verification-plan.json'),

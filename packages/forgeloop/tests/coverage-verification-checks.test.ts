@@ -930,3 +930,49 @@ describe('verification check result reuse on the real tool path', () => {
     expect(second.data?.['aborted']).toBe(true)
   })
 })
+
+describe('verification evidence reading boundaries', () => {
+  it('reads a bounded slice of an executed command output by label', async () => {
+    const { registry, reqId } = await harness({
+      plan: planWith('smoke'),
+      formalTest: (request) => testResult(request, { output: '0123456789' }),
+    })
+    const ran = await registry.run(reqId, 'smoke')
+    expect(ran.ok).toBe(true)
+    const slice = registry.readEvidence(reqId, { label: 'smoke', offset: 2, limit: 4 })
+    expect(slice.ok).toBe(true)
+    expect(slice.text).toContain('2345')
+    expect(slice.data).toMatchObject({
+      label: 'smoke',
+      offset: 2,
+      limit: 4,
+      total: 10,
+      nextOffset: 6,
+      exitCode: 0,
+    })
+    const tail = registry.readEvidence(reqId, { label: 'smoke', offset: 8, limit: 5000 })
+    expect(tail.ok).toBe(true)
+    expect(tail.text).toContain('已到末尾')
+    expect(tail.data).toMatchObject({ offset: 8, nextOffset: 10 })
+    const clamped = registry.readEvidence(reqId, { label: 'smoke', offset: 999, limit: 0 })
+    expect(clamped.ok).toBe(true)
+    expect(clamped.data).toMatchObject({ offset: 10, limit: 1, nextOffset: 10 })
+  })
+
+  it('rejects unknown labels, absent context and foreign sessions', async () => {
+    const { registry, reqId } = await harness({ plan: planWith('smoke'), sessionId: 'sess-1' })
+    const absent = registry.readEvidence('req-missing', { label: 'smoke' })
+    expect(absent.ok).toBe(false)
+    expect(absent.text).toContain('没有正在进行的验证')
+    const unexecuted = registry.readEvidence(reqId, { label: 'smoke' }, { sessionId: 'sess-1' })
+    expect(unexecuted.ok).toBe(false)
+    expect(unexecuted.text).toContain('尚未执行')
+    await registry.run(reqId, 'smoke', { sessionId: 'sess-1' })
+    const unknown = registry.readEvidence(reqId, { label: 'nope' }, { sessionId: 'sess-1' })
+    expect(unknown.ok).toBe(false)
+    expect(unknown.text).toContain('尚未执行')
+    const foreign = registry.readEvidence(reqId, { label: 'smoke' }, { sessionId: 'other' })
+    expect(foreign.ok).toBe(false)
+    expect(foreign.text).toContain('测试会话不一致')
+  })
+})

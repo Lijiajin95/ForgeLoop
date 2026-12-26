@@ -1167,64 +1167,6 @@ ${(scenario.checks ?? [])
     .join('\n\n')
 }
 
-export function verificationPreparationPrompt(input: {
-  readonly reqId: string
-  readonly candidateSha256: string
-  readonly plan: VerificationPlan
-  readonly interfaceFacts: readonly string[]
-  readonly previousIssues?: readonly string[]
-}): string {
-  const design = input.plan.scenarios
-    .map(
-      (scenario, index) =>
-        `${index + 1}. 场景：${scenario.scenario}
-验收标准：${scenario.acceptanceCriterion}
-方法/预期：${scenario.method}
-必过：${scenario.required ? '是' : '否'}
-覆盖：${[...(scenario.pointIds ?? []), ...(scenario.acceptanceIds ?? [])].join('、') || '（旧文本覆盖）'}`,
-    )
-    .join('\n')
-  return `你是 ForgeLoop 的测试 Agent。候选已经固定。现在只做执行准备：依据下面研发前固定的业务设计，以及候选工程公开的只读接口，准备稍后由运行时执行的命令；不要执行命令、不要读取源码、不要修改任何文件。
-
-需求身份：${input.reqId}
-候选：${input.candidateSha256}
-
-研发前固定的验证设计：
-${design}
-
-候选公开接口（只读）：
-${input.interfaceFacts.map((fact) => `- ${fact}`).join('\n') || '- （未发现 package.json scripts 或根目录说明）'}
-${
-  input.previousIssues && input.previousIssues.length > 0
-    ? `
-同一候选上一次测试执行未通过；下面是运行时真实得到的阻断原因与输出摘录：
-${input.previousIssues.map((issue) => `- ${issue}`).join('\n')}
-
-这些证据说明上一版命令或脚本本身有问题（找不到入口、错误对照未失败、改动候选、脚本报错）。请修正命令与脚本后再给完整 JSON；不要重复已失败的命令或猜测入口。
-`
-    : ''
-}
-
-只输出一个 JSON 对象：
-{"scenarios":[{"scenario":"设计里的场景原文","checks":[{"label":"全局唯一标签","argv":["可执行程序","参数"],"expected_output":"输出中逐字出现的片段，可省略","category":"acceptance","expect_failure":false}]}]}
-
-通过校验的最小示例（仅示意结构，必须替换为真实命令）：
-{"scenarios":[{"scenario":"设计里的场景原文","checks":[
-{"label":"acceptance-main","argv":["node","verification/check.js"],"expected_output":"ok","category":"acceptance","expect_failure":false},
-{"label":"acceptance-main-counter","argv":["node","verification/check.js","--invalid"],"category":"regression","expect_failure":true}]}]}
-
-规则：
-- 每个场景必须原样返回，checks 覆盖该场景的预期；每个必过场景至少一条正向 acceptance 检查，并至少一条 \`expect_failure: true\` 的错误对照。错误对照用无效输入、缺失依赖或越权操作触发，必须真实非零退出；不得读取或修改源码来制造失败。
-- 命令总数 1 到 30 条，label 全局唯一；同一场景内合并同类检查，单场景不超过 5 条，避免为每个条目单独造命令。优先引用公开 scripts、bin 或已有测试入口，不按实现细节猜内部函数。
-- 命令不得交互、联网或修改候选；需要脚本时先用测试材料工具写入 \`verification/\`，再在 argv 引用。
-- 上一次已失败的命令必须改写；候选没有公开 scripts 或 bin 时，用公开接口事实里的真实文件作为入口，不要扫描猜测。
-- 候选工作区是已提交的固定快照，\`git status\` 干净；范围检查应与基线提交比较，不能依赖未提交改动。
-- 异常/边界断言必须自建临时输入，不能依赖候选仓库当前状态。
-- 同一候选重验且改动上一版验证计划时，JSON 顶层必须给 "change_reason"：上一轮失败原因、改动依据、覆盖不降低的保证。
-- 历史失败检查本轮不再以相同 argv 重跑时，顶层须给 "failure_closures": [{"argv": 原失败 argv, "reason": 依据, "replacement_label": "本轮通过并替代的 label"}]；缺声明或替代 label 未通过即阻断。
-- 执行准备结果会与研发前设计合并，编号和原文不得改写。`
-}
-
 export function verificationExecutionPrompt(input: {
   readonly reqId: string
   readonly candidateSha256: string

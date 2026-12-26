@@ -471,6 +471,59 @@ exports[`tool surface > keeps names, descriptions, parameters and output schemas
     },
   },
   {
+    "description": "Read a bounded slice of one verification command output by label (offset/limit, max 8000 chars). Use it when the business review excerpt shows 「中间省略」 and the omitted middle evidence is needed; only labels executed in the current verification attempt are readable.",
+    "name": "forgeloop_read_verification_evidence",
+    "output": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "type": "object",
+        },
+        "ok": {
+          "type": "boolean",
+        },
+        "text": {
+          "type": "string",
+        },
+      },
+      "required": [
+        "ok",
+        "text",
+      ],
+      "type": "object",
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "description": "Command label from the current verification plan",
+          "type": "string",
+        },
+        "limit": {
+          "description": "Characters to return, 1-8000 (default 4000)",
+          "type": "number",
+        },
+        "offset": {
+          "description": "Character offset into the output (default 0)",
+          "type": "number",
+        },
+        "req_id": {
+          "description": "Exact requirement id under verification",
+          "type": "string",
+        },
+        "session_id": {
+          "description": "Verification session id from the prompt",
+          "type": "string",
+        },
+      },
+      "required": [
+        "req_id",
+        "label",
+      ],
+      "type": "object",
+    },
+  },
+  {
     "description": "Read one Markdown document inside the current project. Only .md files inside the project are allowed; code and files outside the project are rejected. Used by the product Agent to review existing docs and business context.",
     "name": "forgeloop_read_project_doc",
     "output": {
