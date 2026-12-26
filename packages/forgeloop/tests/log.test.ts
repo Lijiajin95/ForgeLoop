@@ -1,9 +1,17 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import pino from 'pino'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveConfig, type RawLoggingConfig } from '../src/config.js'
 import {
   clipText,
@@ -317,4 +325,41 @@ describe('redaction helpers', () => {
     expect(names.length).toBeGreaterThan(0)
     expect(pluginLogPath(config)).toContain('plugin.')
   })
+})
+
+it('continues log retention after one stale path becomes unreadable', () => {
+  const root = tempDir()
+  const failedName = 'plugin.2026-11-01.1.log'
+  mkdirSync(join(root, failedName))
+  writeFileSync(join(root, 'plugin.2026-11-02.1.log'), 'keep')
+  expect(maintainLogFiles(root, { now: new Date(ISO) })).toEqual({ compressed: 1, deleted: 0 })
+  expect(readdirSync(root).sort()).toEqual([failedName, 'plugin.2026-11-02.1.log.gz'])
+})
+
+it('retains a clipped diagnostic for non-serializable values', () => {
+  expect(clipText(123456789n, 4)).toBe('1234…[truncated]')
+})
+
+it('keeps logging redacted messages with an unavailable records directory and an injected clock', () => {
+  const config = {
+    ...configOf(tempDir()),
+    get recordsRoot(): string {
+      throw new Error('directory unavailable')
+    },
+  }
+  const clock = vi.fn(() => new Date(ISO))
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    loggerFor(config).warn('token=confidential')
+    createHostLogger(config, clock).warn('host')
+    createPluginLogger(config, clock).warn('plugin')
+    expect(warn.mock.calls.map((call) => String(call[0]))).toEqual([
+      'WARN token=[REDACTED]',
+      'WARN host',
+      'WARN plugin',
+    ])
+    expect(clock).toHaveBeenCalled()
+  } finally {
+    warn.mockRestore()
+  }
 })

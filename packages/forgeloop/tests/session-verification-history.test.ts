@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { sessionVerificationHistory } from '../src/runtime/execution-views.js'
+import {
+  sessionVerificationHistory,
+  verificationHistoryOf,
+} from '../src/runtime/execution-views.js'
 import { Repository } from '../src/records/repository.js'
 
 function isRepository(value: unknown): value is Repository {
@@ -91,4 +94,21 @@ describe('session verification history', () => {
     )
     expect(history[0]).toMatchObject({ verdict: 'block', blocking: [] })
   })
+})
+
+it('resolves an exact previous candidate once even after duplicate verification runs', () => {
+  const repo = repositoryOf({
+    verificationsFor: () => [
+      recordAt('new', 2, '2026-01-04T00:00:00Z', 'pass'),
+      recordAt('new', 2, '2026-01-03T00:00:00Z', 'block'),
+      recordAt('previous-hash', 1, '2026-01-02T00:00:00Z', 'block'),
+    ],
+  })
+  expect(verificationHistoryOf(repo, 'req-1', 'new')).toMatchObject([
+    { candidateSha256: 'new', verdict: 'pass' },
+  ])
+  expect(verificationHistoryOf(repo, 'req-1', 'previous')).toMatchObject([
+    { candidateSha256: 'previous-hash', verdict: 'block' },
+  ])
+  expect(verificationHistoryOf(repo, 'req-1', 'absent')).toEqual([])
 })

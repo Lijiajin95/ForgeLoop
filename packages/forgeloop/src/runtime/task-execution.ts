@@ -60,8 +60,7 @@ function clip(text: string): { text: string; truncated: boolean } {
   return { text: text.slice(-MAX_TEXT), truncated: true }
 }
 
-function atOf(value: unknown): string {
-  const time = typeof value === 'number' ? value : Number(value)
+function atOf(time: number): string {
   if (!Number.isFinite(time) || time <= 0) return ''
   return new Date(time).toISOString()
 }

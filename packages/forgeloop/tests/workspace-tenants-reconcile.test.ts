@@ -1,7 +1,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { resolveConfig, type RawConfig } from '../src/config.js'
 import { Coordinator } from '../src/runtime/coordinator.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
@@ -173,4 +173,29 @@ describe('workspace tenant reconciliation', () => {
     expect(log.some((line) => line.includes('停止工作区'))).toBe(true)
     expect(log.some((line) => line.includes('关闭工作区'))).toBe(true)
   })
+})
+
+it('discovers and releases workspaces on interval ticks and stops on disposal', async () => {
+  vi.useFakeTimers()
+  const { tenants, workspace: make, setRegistered, stopped, closed } = setup()
+  try {
+    setRegistered([make('alpha')])
+    tenants.startReconcile(500)
+    await vi.advanceTimersByTimeAsync(499)
+    expect(tenants.list()).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(tenants.get('alpha')?.config.project).toBe('ws-alpha')
+    setRegistered([make('beta')])
+    await vi.advanceTimersByTimeAsync(500)
+    expect(tenants.list().map((item) => item.workspace.id)).toEqual(['beta'])
+    expect(stopped).toEqual(['ws-alpha'])
+    expect(closed).toEqual(['ws-alpha'])
+    await tenants.dispose()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(tenants.list()).toEqual([])
+    expect(closed).toEqual(['ws-alpha', 'ws-beta'])
+  } finally {
+    await tenants.dispose()
+    vi.useRealTimers()
+  }
 })

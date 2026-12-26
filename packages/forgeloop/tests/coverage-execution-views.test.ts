@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  analysisProgressView,
   buildExecutionAttempts,
   buildExecutionStages,
   sessionRequirementView,
@@ -196,6 +197,93 @@ describe('execution view fallbacks', () => {
       approved: true,
       delivered: 2,
       taskCount: 0,
+    })
+  })
+})
+
+describe('historical task and deployment evidence', () => {
+  it('shows a delivered artifact even when the live run and timeline are gone', () => {
+    const artifact = {
+      requirementId: 'req-1',
+      taskId: 'a',
+      planVersion: 2,
+      candidateSha256: 'verified',
+      testEvidenceSha256: 'test',
+      reviewSha256: 'review',
+      acceptance: 'ok',
+      authorizationSource: 'fixture',
+      recordedAt: '2026-01-03T00:00:00Z',
+      baselineCommit: 'base',
+    }
+    const common = { page, artifact, run: null, sessionId: '' }
+    const attempts = buildExecutionAttempts({
+      ...common,
+      plan: plan(),
+      task: { taskId: 'a' },
+      hasDev: false,
+      rounds: [],
+    })
+    const stages = buildExecutionStages({
+      ...common,
+      review: null,
+      reviewSession: '',
+      evidence: null,
+      reviewPath: '',
+      testLog: '',
+      testLogPath: '',
+      testHeader: header,
+    })
+    expect(attempts[0]).toMatchObject({ state: 'delivered', available: false })
+    expect(stages[0]).toMatchObject({ id: 'dev', state: 'delivered' })
+    expect(stages[3]).toMatchObject({ delivered: true, candidateSha256: 'verified' })
+  })
+
+  it('uses the newest pending deployment without calling it verified', () => {
+    const intent = {
+      intentId: 'd1',
+      state: 'applying',
+      targetId: 'test',
+      artifactSha256: 'evidence',
+      updatedAt: '2026-01-01T00:00:00Z',
+    }
+    const repo = repositoryOf({
+      deploymentStore: { deploymentIntentsForRequirement: () => [intent] },
+    })
+    expect(sessionRequirementView(repo, requirement()).deployment).toEqual({
+      pending: 1,
+      verified: 0,
+      latest: intent,
+    })
+    const verified = { ...intent, intentId: 'd0', state: 'verified', artifactSha256: 'released' }
+    const mixed = repositoryOf({
+      deploymentStore: { deploymentIntentsForRequirement: () => [intent, verified] },
+    })
+    expect(sessionRequirementView(mixed, requirement()).deployment).toEqual({
+      pending: 1,
+      verified: 1,
+      latest: verified,
+    })
+    expect(sessionRequirementView(repositoryOf(), requirement()).deployment).toBeNull()
+  })
+
+  it('does not invent a retry timestamp for a requirement with no attempts or recorded version', () => {
+    const repo = repositoryOf({
+      analysisAttempts: () => [],
+      activeStop: () => null,
+      requestsFor: () => [],
+      analysisStore: { preparation: () => null },
+    })
+    const view = analysisProgressView(
+      repo,
+      { ...requirement(), versions: [], status: 'analysis_failed' },
+      false,
+      false,
+    )
+    expect(view).toMatchObject({
+      attemptCount: 0,
+      retryNotBefore: null,
+      phase: 'awaiting_retry',
+      requirementVersion: 0,
     })
   })
 })

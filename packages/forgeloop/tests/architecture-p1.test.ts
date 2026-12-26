@@ -427,7 +427,7 @@ describe('architecture P1 view sparse inputs', () => {
       )
       .run(
         JSON.stringify({
-          missingReasons: [{ code: '' }, { code: 'layer-map-missing' }],
+          missingReasons: [null, {}, { code: '' }, { code: 'layer-map-missing' }],
           files: Array.from({ length: 22 }, (_, index) => ({ path: 'f' + String(index) + '.ts' })),
           coChanges: Array.from({ length: 12 }, (_, index) => ({ left: 'a' + String(index) })),
         }),
@@ -470,7 +470,7 @@ describe('architecture P1 view sparse inputs', () => {
       )
       .run(
         JSON.stringify({
-          missingReasons: [{ code: '' }, { code: 'graph-incomplete' }],
+          missingReasons: [{}, null, { code: '' }, { code: 'graph-incomplete' }],
           topExposure: Array.from({ length: 22 }, (_, index) => ({ path: 'e' + String(index) })),
           topHighFrequencyHighImpact: [],
         }),
@@ -711,4 +711,140 @@ it('publishes only the exact staged reference and rolls back when the point writ
   store.publishStaged(staged, 'p', COMMIT_A, () => {})
   expect(store.snapshots('p').map((row) => row.commitSha)).toEqual([COMMIT_A])
   expect(store.snapshots('other')).toHaveLength(0)
+})
+
+describe('architecture history across partial measurements', () => {
+  it('ranks functions by cyclomatic then cognitive complexity, path and source line', () => {
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_A,
+      algorithmVersion: 'v1',
+      generatedAt: NOW,
+      payload: { algorithmVersion: 'v1' },
+    })
+    const sample = sampleFile('src/a.ts', 'export function count(){return 1}').functions[0]
+    if (!sample) throw new Error('Missing measured function')
+    const entries = [
+      { path: 'src/b.ts', name: 'other', line: 2, cyclomaticComplexity: 4, cognitiveComplexity: 5 },
+      { path: 'src/a.ts', name: 'late', line: 44, cyclomaticComplexity: 4, cognitiveComplexity: 5 },
+      { path: 'src/a.ts', name: 'early', line: 3, cyclomaticComplexity: 4, cognitiveComplexity: 5 },
+      {
+        path: 'src/a.ts',
+        name: 'cognitive',
+        line: 25,
+        cyclomaticComplexity: 4,
+        cognitiveComplexity: 8,
+      },
+      {
+        path: 'src/c.ts',
+        name: 'cyclomatic',
+        line: 1,
+        cyclomaticComplexity: 6,
+        cognitiveComplexity: 2,
+      },
+    ]
+    store.replaceFunctionComplexity(
+      'p',
+      COMMIT_A,
+      entries.map(({ path, ...row }, ordinal) => ({
+        path,
+        ordinal,
+        value: { ...sample, ...row, endLine: row.line },
+      })),
+    )
+    const view = architectureP1View(repo, 'p', COMMIT_A)
+    expect(view?.functions.map((item) => item.name)).toEqual([
+      'cyclomatic',
+      'cognitive',
+      'early',
+      'late',
+      'other',
+    ])
+  })
+
+  it('retains the identity of a legacy snapshot and degrades its non-object fields independently', () => {
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_B,
+      algorithmVersion: 'legacy',
+      generatedAt: NOW,
+      payload: null,
+    })
+    store.replaceFileComplexity('p', COMMIT_B, [sampleFile('src/a.ts', 'export const one=1')])
+    store.replaceEvolution('p', COMMIT_B, 'old', evaluateEvolutionWindow(evolutionInput()))
+    db.handle
+      .prepare('UPDATE architecture_file_complexity SET payload_json=? WHERE project=?')
+      .run(Buffer.from('{"path":"untrusted.ts"}'), 'p')
+    db.handle.exec(
+      "UPDATE architecture_evolution_windows SET payload_json='null' WHERE project='p'",
+    )
+    db.handle
+      .prepare(
+        `INSERT INTO architecture_risk_instances
+      (project, commit_sha, finding_id, kind, detection_object, status, classification,
+       confidence_min, confidence_max, sustained_commit_count, first_seen, last_seen, observed_at, payload_json)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        'p',
+        COMMIT_B,
+        'legacy',
+        'god-module',
+        'src/a.ts',
+        'new',
+        'candidate',
+        0,
+        0,
+        1,
+        NOW,
+        NOW,
+        NOW,
+        'null',
+      )
+    expect(store.files('p', COMMIT_B)).toEqual([undefined])
+    const view = architectureP1View(repo, 'p', COMMIT_B)
+    expect(view).toMatchObject({ head: COMMIT_B, algorithmVersion: null, generatedAt: NOW })
+    expect(view?.series[0]).toMatchObject({ commit: COMMIT_B, fileCount: 0, moduleCount: null })
+    expect(view?.files[0]).toMatchObject({ path: '', layer: null, sloc: 0 })
+    expect(view?.windows[0]).toMatchObject({ status: 'missing', missingReasons: [] })
+    expect(view?.risks[0]).toMatchObject({ id: '', kind: '', evidence: null })
+  })
+
+  it('preserves an unobserved risk as historical evidence without ranking it as active', () => {
+    const previous = detectArchitectureRisks({
+      observedAt: NOW,
+      commit: COMMIT_A,
+      files: [
+        {
+          path: 'src/big.ts',
+          sloc: 2500,
+          functionCount: 170,
+          cyclomaticTotal: 520,
+          fanIn: 0,
+          fanOut: 0,
+          changeCount: 1,
+          churn: 10,
+          functions: [],
+        },
+      ],
+    })
+    const next = detectArchitectureRisks({
+      observedAt: NOW,
+      commit: COMMIT_B,
+      errorHandling: [],
+      previousFindings: previous.findings,
+    })
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_B,
+      algorithmVersion: 'v1',
+      generatedAt: NOW,
+      payload: {},
+    })
+    store.replaceRisks('p', COMMIT_B, next)
+    expect(store.risks('p', COMMIT_B)).toContainEqual(
+      expect.objectContaining({ id: 'god-module::src/big.ts', status: 'unobserved' }),
+    )
+    expect(architectureP1View(repo, 'p', COMMIT_B)).toMatchObject({ risks: [], riskTotal: 0 })
+  })
 })

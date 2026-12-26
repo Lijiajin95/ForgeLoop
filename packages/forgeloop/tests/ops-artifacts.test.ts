@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
+import * as logTail from '../src/runtime/log-tail.js'
 import { readArtifactLog, readArtifactState } from '../src/runtime/ops-artifacts.js'
 import { sha256OfBytes } from '../src/domain/delivery.js'
 import { requireValue } from './support/runtime.js'
@@ -465,4 +466,51 @@ describe('artifact runtime state', () => {
       reason: '未登记研发制品：nope',
     })
   })
+})
+
+it('distinguishes an unconfigured runtime entry from a single-file installation', async () => {
+  installProfile()
+  const host = requireValue(
+    config.ops.artifacts.find((item) => item.id === 'host'),
+    'missing artifact',
+  )
+  const read = (entryFiles: string[]) =>
+    readArtifactState(
+      { ...config, ops: { ...config.ops, artifacts: [{ ...host, entryFiles }] } },
+      'host',
+    )
+  const noEntry = await read([])
+  expect(noEntry).toMatchObject({
+    ok: true,
+    data: {
+      runtime: {
+        identityPresent: true,
+        matchesInstalled: false,
+      },
+    },
+  })
+  if (!noEntry.ok) throw new Error(noEntry.reason)
+  expect(noEntry.data.runtime?.detail).toContain('未配置入口文件')
+  expect(await read(['lib/index.js'])).toMatchObject({
+    ok: true,
+    data: { runtime: { matchesInstalled: true } },
+  })
+})
+
+it('keeps already-read lines if rotation removes the file before metadata is read', () => {
+  const original = logTail.readLogTail
+  const rotate = vi.spyOn(logTail, 'readLogTail').mockImplementationOnce((path, limit) => {
+    const lines = original(path, limit)
+    rmSync(path)
+    return lines
+  })
+  try {
+    const result = readArtifactLog(config, { artifactId: 'host', logId: 'run', lines: 1 })
+    expect(result).toMatchObject({
+      ok: true,
+      data: { lines: ['INFO tail'], sizeBytes: 0, modifiedAt: '' },
+    })
+  } finally {
+    rotate.mockRestore()
+  }
 })

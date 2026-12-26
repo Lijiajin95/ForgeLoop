@@ -1056,10 +1056,10 @@ function isDuplicateEnqueue(error: unknown): boolean {
 }
 
 function handleAnswerClarification(
-  body: BoardBody | null,
+  body: BoardBody,
   context: BoardContext,
 ): Response | Promise<Response> {
-  const input = readInlineAnswer(body ?? {})
+  const input = readInlineAnswer(body)
   if (!input)
     return boardResponse(
       boardFailure('bad_request', '回答需要当前对话、需求版本、问题与回答正文'),
@@ -1100,7 +1100,7 @@ function handleAnswerClarification(
 }
 
 function handleWrite(
-  body: BoardBody | null,
+  body: BoardBody,
   endpoint: unknown,
   context: BoardContext,
 ): Response | Promise<Response> | null {
@@ -1359,7 +1359,7 @@ export function createBoardFetch(
   config: ForgeLoopConfig,
   coordinator: Coordinator,
 ): (request: Request) => Promise<Response> {
-  return createBoardHandler(() => Promise.resolve({ runtime, config, coordinator }), false)
+  return createBoardHandler({ runtime, config, coordinator })
 }
 
 /**
@@ -1370,7 +1370,7 @@ export function createBoardFetch(
 export function createScopedBoardFetch(
   source: BoardScopeSource,
 ): (request: Request) => Promise<Response> {
-  return createBoardHandler(source, true)
+  return createBoardHandler(source)
 }
 
 function recordBoardTiming(context: BoardContext, started: number): void {
@@ -1386,9 +1386,9 @@ function recordBoardTiming(context: BoardContext, started: number): void {
 }
 
 function createBoardHandler(
-  source: BoardScopeSource,
-  scoped: boolean,
+  source: BoardScopeSource | BoardContext,
 ): (request: Request) => Promise<Response> {
+  const scoped = typeof source === 'function'
   return async (request: Request): Promise<Response> => {
     let payload: unknown
     try {
@@ -1396,14 +1396,14 @@ function createBoardHandler(
     } catch {
       return boardResponse(boardFailure('bad_request', '请求体不是 JSON'), 400)
     }
-    const body: BoardBody | null = asRecord(payload) ?? null
-    const endpoint = body?.['endpoint']
+    const body: BoardBody = asRecord(payload) ?? {}
+    const endpoint = body['endpoint']
     if (!BOARD_ENDPOINTS.includes(String(endpoint))) {
       return boardResponse(boardFailure('not_found', `未知的看板端点 ${String(endpoint)}`), 404)
     }
     let context: BoardContext
     if (scoped) {
-      const sessionId = text(body?.['sessionId'])
+      const sessionId = text(body['sessionId'])
       if (!sessionId) {
         return boardResponse(
           boardFailure('session_required', '看板请求缺少会话身份 sessionId'),
@@ -1421,19 +1421,13 @@ function createBoardHandler(
         )
       }
       context = resolved
-    } else {
-      const resolved = await source('')
-      if (!resolved) {
-        return boardResponse(boardFailure('internal', '看板作用域未就绪'), 500)
-      }
-      context = resolved
-    }
+    } else context = source
     return boardDispatch(body, endpoint, context, scoped)
   }
 }
 
 async function boardDispatch(
-  body: BoardBody | null,
+  body: BoardBody,
   endpoint: unknown,
   context: BoardContext,
   scoped: boolean,

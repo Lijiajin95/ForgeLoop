@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import * as workspace from '../src/runtime/workspace.js'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -22,6 +23,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
 
@@ -227,4 +229,50 @@ describe('shared module links', () => {
     expect(linkSharedModules(target, existing)).toBe('')
     expect(lstatSync(existing).isDirectory()).toBe(true)
   })
+})
+
+it('keeps incomplete activity records readable without printing raw argument objects', () => {
+  const path = join(dir, 'events.jsonl')
+  writeFileSync(
+    path,
+    [
+      { type: 'tool/call', data: { arguments: { secret: 'hidden' } } },
+      { type: 'assistant/message', data: { message: {} } },
+      { type: 'step/start', data: { step: 'n/a' } },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n'),
+  )
+  expect(readActivity(path, 10).items.map((item) => item.summary)).toEqual([
+    '调用 工具',
+    '模型回复',
+    '步骤',
+  ])
+})
+
+it('extracts only destination paths from renamed and copied material, ignoring empty paths', async () => {
+  const stdout = [
+    'R  moved file',
+    'old1',
+    'C  copy',
+    'old2',
+    '?? ',
+    ' M normal',
+    '?? copy',
+    '',
+  ].join('\0')
+  const status = vi.spyOn(workspace, 'git').mockResolvedValueOnce({ code: 0, stderr: '', stdout })
+  await expect(workspaceChanges(dir)).resolves.toEqual(['copy', 'moved file', 'normal'])
+  status.mockResolvedValueOnce({ code: 1, stderr: '', stdout: 'worktree missing' })
+  await expect(workspaceChanges(dir)).rejects.toThrow('git status 失败：worktree missing')
+})
+
+it('does not follow a link out of the verification material directory', () => {
+  const root = join(dir, 'workspace', 'verification')
+  const outside = join(dir, 'existing')
+  mkdirSync(root, { recursive: true })
+  mkdirSync(outside)
+  writeFileSync(join(outside, 'unrelated.txt'), 'private')
+  expect(linkSharedModules(outside, join(root, 'linked'))).toBe('')
+  expect(verificationMaterials(dir)).toEqual([])
 })
