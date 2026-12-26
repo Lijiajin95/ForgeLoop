@@ -182,7 +182,8 @@ export class LibraryStore {
 
   private upsert(item: LibrarySyncEntry, now: string): void {
     const { entry } = item
-    if (!isEntryProvenance(entry.provenanceKind ?? '')) {
+    const provenanceKind = entry.provenanceKind ?? ''
+    if (!isEntryProvenance(provenanceKind)) {
       throw new RuleViolationError(
         `需求库条目 ${entry.id} 来源无法核实（${entry.source}）：须由人或代码依据确认后才能入库`,
       )
@@ -190,7 +191,6 @@ export class LibraryStore {
     const domain = domainOf(entry.domain)
     const entryVersion = entry.entryVersion ?? 1
     const bodySha256 = entry.bodySha256 ?? ''
-    const provenanceKind = entry.provenanceKind ?? ''
     const provenanceDetail = entry.provenanceDetail ?? '{}'
     this.db
       .prepare(

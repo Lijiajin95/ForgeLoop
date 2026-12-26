@@ -177,14 +177,14 @@ function questionIdsOf(bracket: string | undefined, repeated: string | undefined
 
 export function parseIntakeDirective(text: string): IntakeDirective {
   const answer = ANSWER_TARGET_PREFIX.exec(text)
-  if (answer) {
+  if (answer?.[1] !== undefined) {
     const remainder = text.slice(answer[0].length).trim()
     if (remainder.split(/\r?\n/).some((line) => ANSWER_TARGET_PREFIX.test(line))) {
-      return { kind: 'invalid_answer', reqId: answer[1] ?? '' }
+      return { kind: 'invalid_answer', reqId: answer[1] }
     }
     return {
       kind: 'answer',
-      reqId: answer[1] ?? '',
+      reqId: answer[1],
       questionIds: questionIdsOf(answer[2], answer[3]),
       text: remainder,
     }
@@ -783,7 +783,7 @@ export class SessionIntake {
     const { intent, text, requirements, viewed } = input
     if (intent.shape === 'discussion') {
       const scope = text.trim()
-      const head = scope === '' ? '本轮按讨论处理' : `本轮按讨论处理，讨论的范围是「${scope}」`
+      const head = `本轮按讨论处理，讨论的范围是「${scope}」`
       return `${head}，没有建立需求。需要正式交办时说“请把……改成……”或“按刚才确认的范围做”。`
     }
     if (intent.shape !== 'query') return intent.reason
@@ -831,10 +831,8 @@ export class SessionIntake {
       const explicit = requirements.find((item) => item['reqId'] === match[0])
       return explicit === undefined ? undefined : this.dialogueViewOf(explicit)
     }
-    if (requirements.length === 1) {
-      const only = requirements[0]
-      return only === undefined ? undefined : this.dialogueViewOf(only)
-    }
+    const only = requirements.length === 1 ? requirements[0] : undefined
+    if (only) return this.dialogueViewOf(only)
     const awaiting =
       pendingReqId === undefined
         ? undefined

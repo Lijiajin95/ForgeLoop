@@ -44,6 +44,12 @@ function syncEntry(value: LibraryEntry, sha256 = 'aa', bytes = 2): LibrarySyncEn
 }
 
 describe('library index store', () => {
+  it('refuses an imported draft without a provenance kind before storing it', () => {
+    const draft = entry({ provenanceKind: undefined })
+    expect(() => store.upsertOne(syncEntry(draft), 't1')).toThrow('来源无法核实')
+    expect(store.byId(draft.id)).toBeNull()
+  })
+
   it('preserves confirmed content across stale writes and project-file refreshes', () => {
     const version = {
       id: 'a',

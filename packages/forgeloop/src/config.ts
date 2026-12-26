@@ -706,10 +706,9 @@ function objectList(value: unknown, field: string): Array<Record<string, unknown
   if (value === undefined) return []
   if (!Array.isArray(value)) throw new RuleViolationError(`配置 ${field} 必须是数组`)
   return value.map((item, index) => {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      throw new RuleViolationError(`配置 ${field}[${index}] 必须是对象`)
-    }
-    return asRecord(item) ?? {}
+    const record = asRecord(item)
+    if (!record) throw new RuleViolationError(`配置 ${field}[${index}] 必须是对象`)
+    return record
   })
 }
 
@@ -1149,7 +1148,6 @@ function parseDeploymentTargets(
     const keep = positiveInteger(rollback['keep'], `${field}.rollback.keep`, 1)
     if (keep > 10) throw new RuleViolationError(`配置 ${field}.rollback.keep 不能大于 10`)
     if (approval === 'auto') {
-      if (keep < 1) throw new RuleViolationError(`配置 ${field} 启用 auto 时必须保留回退产物`)
       if (!alerts.webhook) {
         throw new RuleViolationError(
           `配置 ${field} 启用 auto 时必须配置 deployments.alerts.webhook（重载失败告警）`,
@@ -1414,11 +1412,12 @@ function parseOpsConfig(raw: RawOpsConfig | undefined): OpsConfig {
   const actions: OpsAction[] = objectList(source.actions, 'ops.actions').map((item, index) => {
     const resourceId = requiredText(item['resourceId'], `ops.actions[${index}].resourceId`)
     const candidates = checksByResource.get(resourceId) ?? []
+    const [first, second] = candidates
     const verifyCheckId =
       typeof item['verifyCheckId'] === 'string' && item['verifyCheckId'].trim()
         ? item['verifyCheckId'].trim()
-        : candidates.length === 1
-          ? (candidates[0]?.id ?? '')
+        : second === undefined
+          ? (first?.id ?? '')
           : ''
     if (!verifyCheckId) {
       throw new RuleViolationError(
