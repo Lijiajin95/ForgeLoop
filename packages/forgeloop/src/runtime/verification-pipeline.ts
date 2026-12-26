@@ -559,11 +559,7 @@ export class VerificationPipeline {
     integrityIssues: readonly string[]
     controls: readonly { label: string }[]
     controlIssues: readonly string[]
-  }): {
-    verdict: 'pass' | 'block'
-    blocking: string[]
-    classification: ReturnType<typeof classifyVerificationFailure> | null
-  } {
+  }) {
     const coverageIssues = validateVerificationCoverage(
       input.planReview.verificationPlan,
       input.report,
@@ -589,21 +585,19 @@ export class VerificationPipeline {
       integrityIssues: input.integrityIssues,
       controlIssues,
     })
-    const classification =
-      verdict === 'block'
-        ? classifyVerificationFailure({
-            blocking,
-            commandRuns: input.commandRuns,
-            failedScenarios: input.report.scenarios
-              .filter((scenario) => scenario.status === 'fail')
-              .map((scenario) => scenario.scenario),
-            coverageIssues,
-            evidenceIssues,
-            integrityIssues: input.integrityIssues,
-            controlIssues,
-          })
-        : null
-    return { verdict, blocking, classification }
+    if (verdict === 'pass') return { verdict, blocking, classification: null } as const
+    const classification = classifyVerificationFailure({
+      blocking,
+      commandRuns: input.commandRuns,
+      failedScenarios: input.report.scenarios
+        .filter((scenario) => scenario.status === 'fail')
+        .map((scenario) => scenario.scenario),
+      coverageIssues,
+      evidenceIssues,
+      integrityIssues: input.integrityIssues,
+      controlIssues,
+    })
+    return { verdict, blocking, classification } as const
   }
 
   private verificationCanonical(
@@ -679,12 +673,12 @@ export class VerificationPipeline {
     report: VerificationReport
     attempt: { number: number; previousAttemptId: string }
     blocking: readonly string[]
-    classification: ReturnType<typeof classifyVerificationFailure> | null
+    classification: ReturnType<typeof classifyVerificationFailure>
     reportPath: string
   }): { state: 'failed' | 'repair'; detail: string } {
     const { reqId, plan, candidateSha256, attempt, classification } = input
     const blockingText = input.blocking.join('；') || input.report.summary
-    const kind = classification?.kind ?? 'undetermined'
+    const kind = classification.kind
     this.deps.repo.recordFailureRound(reqId, {
       roundId: `verification-${plan.planVersion}-${candidateSha256.slice(0, 12)}-a${attempt.number}`,
       stage: FAILURE_VERIFICATION,
@@ -693,7 +687,7 @@ export class VerificationPipeline {
     })
     const budgetLeft = remainingRoundsOf(this.deps, reqId)
     const rounds = this.deps.repo.failureRounds(reqId).length
-    if (classification?.requiresCodeChange === true && budgetLeft > 0) {
+    if (classification.requiresCodeChange === true && budgetLeft > 0) {
       const logs = input.commandRuns
         .filter((command) => command.exitCode !== 0 || command.timedOut)
         .map((command) => `${command.label}:${command.logPath}`)
@@ -732,11 +726,11 @@ export class VerificationPipeline {
     this.deps.repo.setStatus(
       reqId,
       'blocked',
-      `独立测试阻断（${kind}，候选 ${candidateSha256.slice(0, 16)}…，尝试 ${attempt.number}）：${blockingText}；失败轮次 ${rounds}；${classification?.guidance ?? ''}`,
+      `独立测试阻断（${kind}，候选 ${candidateSha256.slice(0, 16)}…，尝试 ${attempt.number}）：${blockingText}；失败轮次 ${rounds}；${classification.guidance}`,
     )
     return {
       state: 'failed',
-      detail: `独立测试阻断（${kind}）：${blockingText}；${classification?.guidance ?? ''}；证据 ${input.reportPath}`,
+      detail: `独立测试阻断（${kind}）：${blockingText}；${classification.guidance}；证据 ${input.reportPath}`,
     }
   }
 
@@ -1252,20 +1246,21 @@ export class VerificationPipeline {
       reviewedAt: this.deps.now(),
     })
     if (verdict === 'block') {
+      const blockingText = blocking.join('；') || review.summary
       this.deps.repo.recordFailureRound(reqId, {
         roundId: `business-review-${plan.planVersion}-${candidateSha256.slice(0, 12)}`,
         stage: FAILURE_BUSINESS_REVIEW,
-        summary: `业务终审阻断：${blocking.join('；') || review.summary}`.slice(0, 1000),
+        summary: `业务终审阻断：${blockingText}`.slice(0, 1000),
         occurredAt: this.deps.now(),
       })
       this.deps.repo.setStatus(
         reqId,
         'blocked',
-        `业务终审阻断（候选 ${candidateSha256.slice(0, 16)}…）：${blocking.join('；') || review.summary}`,
+        `业务终审阻断（候选 ${candidateSha256.slice(0, 16)}…）：${blockingText}`,
       )
       return {
         state: 'failed',
-        detail: `业务终审阻断：${blocking.join('；') || review.summary}；证据 ${reportPath}`,
+        detail: `业务终审阻断：${blockingText}；证据 ${reportPath}`,
       }
     }
     this.deps.repo.setStatus(reqId, EXECUTING)

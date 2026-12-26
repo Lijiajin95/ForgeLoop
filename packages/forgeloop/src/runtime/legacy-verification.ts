@@ -63,6 +63,7 @@ import {
   workspaceChanges,
 } from './service-helpers.js'
 import { requireGit, runCommand } from './workspace.js'
+import { blockingOf } from './review-facts.js'
 
 function commandExecutionSummary(runs: readonly VerificationCheckRecord[]): {
   records: number
@@ -241,7 +242,6 @@ export class LegacyVerification {
     readonly basePrompt: string
     readonly chargeFrom: number
     readonly transcript: string
-    readonly extra?: string
   }): Promise<
     | { readonly ok: true; readonly run: AgentRunResult }
     | {
@@ -259,8 +259,7 @@ export class LegacyVerification {
       }
   > {
     const run = await input.input.session.send({
-      prompt:
-        input.extra === undefined ? input.basePrompt : `${input.basePrompt}\n\n${input.extra}`,
+      prompt: input.basePrompt,
       timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
       transcriptPath: join(input.input.dir, input.transcript),
       signal: input.input.signal,
@@ -635,8 +634,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     const { issues, verification, review, businessRun, runs } = input
     const businessVerdict: 'pass' | 'block' =
       review.verdict === 'pass' && issues.length === 0 ? 'pass' : 'block'
-    const businessBlocking =
-      businessVerdict === 'block' ? (issues.length > 0 ? issues : review.blocking) : []
+    const businessBlocking = blockingOf(businessVerdict, issues, review.blocking)
     const businessReport = {
       kind: 'business-review',
       attribution: review.attribution,
@@ -681,16 +679,17 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       reviewedAt: this.deps.now(),
     })
     if (businessVerdict === 'block') {
+      const reason = businessBlocking.join('；') || review.summary
       this.deps.repo.recordFailureRound(input.reqId, {
         roundId: `business-review-${input.plan.planVersion}-${input.candidate.candidateSha256.slice(0, 12)}`,
         stage: FAILURE_BUSINESS_REVIEW,
-        summary: `业务验收阻断：${businessBlocking.join('；') || review.summary}`.slice(0, 1000),
+        summary: `业务验收阻断：${reason}`.slice(0, 1000),
         occurredAt: this.deps.now(),
       })
       const attribution = review.attribution
       return {
         state: 'block',
-        detail: `业务验收阻断：${businessBlocking.join('；') || review.summary}；证据 ${businessPath}`,
+        detail: `业务验收阻断：${reason}；证据 ${businessPath}`,
         blocking: [...businessBlocking],
         verification,
         failureKind: attribution?.kind ?? 'undetermined',
@@ -1044,14 +1043,12 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
     this.deps.repo.recordVerification(verification)
     if (verdict === 'block') {
+      const blockingText = blocking.join('；') || result.summary
       if (repairRecommended) {
         this.deps.repo.recordFailureRound(input.reqId, {
           roundId: `verification-${input.plan.planVersion}-${input.candidate.candidateSha256.slice(0, 12)}-a${input.attempt.number}`,
           stage: FAILURE_VERIFICATION,
-          summary: `独立测试阻断（${kind}）：${blocking.join('；') || result.summary}`.slice(
-            0,
-            1000,
-          ),
+          summary: `独立测试阻断（${kind}）：${blockingText}`.slice(0, 1000),
           occurredAt: this.deps.now(),
         })
       }
@@ -1059,7 +1056,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         ok: false,
         result: {
           state: 'block',
-          detail: `独立测试阻断（${kind}）：${blocking.join('；') || result.summary}；${failureGuidance}；证据 ${verificationPath}`,
+          detail: `独立测试阻断（${kind}）：${blockingText}；${failureGuidance}；证据 ${verificationPath}`,
           blocking,
           verification,
           failureKind: kind,
@@ -1384,7 +1381,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     plan: VerificationPlan
     token: string
     session: VerificationSession
-    signal?: AbortSignal
+    signal: AbortSignal
     events: readonly Record<string, unknown>[]
   }): Promise<{ ok: true } | { ok: false; detail: string }> {
     const planned = input.plan.scenarios.flatMap((scenario) => scenario.checks ?? [])
@@ -1418,7 +1415,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       ].join('\n'),
       timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
       transcriptPath: join(input.dir, 'verification-execution-retry.jsonl'),
-      ...(input.signal ? { signal: input.signal } : {}),
+      signal: input.signal,
     })
     if (retry.status !== 'completed') {
       return { ok: false, detail: `测试命令补充执行未完成：${retry.reason}；${activity}` }
@@ -1429,8 +1426,8 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
   private preJudgeBlock(
     snapshot: VerificationCheckSnapshot,
     plan: VerificationPlan,
-    toolActivity = '',
-    agentNote = '',
+    toolActivity: string,
+    agentNote: string,
   ): { state: 'block'; detail: string; blocking: string[] } | null {
     const byLabel = new Map(snapshot.runs.map((run) => [run.label, run]))
     const missing = plan.scenarios
@@ -1439,9 +1436,8 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       .map((check) => check.label)
     if (missing.length > 0) {
       const refused = snapshot.rejections ? `本轮工具拒绝：${snapshot.rejections.join('、')}；` : ''
-      const activity = toolActivity === '' ? '' : `；${toolActivity}`
       const note = agentNote === '' ? '' : `；测试 Agent 结论：${agentNote}`
-      const detail = `${refused}测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}${activity}${note}`
+      const detail = `${refused}测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}；${toolActivity}${note}`
       return { state: 'block', detail, blocking: [detail] }
     }
     if (snapshot.runs.some((run) => run.aborted)) {
@@ -1592,7 +1588,6 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
   }> {
     const prepared = await this.prepareLegacyVerificationWorkspace({
       ...input,
-      requestId: input.requestId ?? '',
       sessionId: input.verification.sessionId,
     })
     if (!prepared.ok) return prepared.result
