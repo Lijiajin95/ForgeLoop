@@ -12,7 +12,6 @@ import {
   requirementFocus,
   searchScopeText,
   showsLegacyGateWarnings,
-  stageActionsFor,
 } from './part-01'
 import { Chip, formatMoment } from './shared'
 import {
@@ -138,7 +137,7 @@ interface BoardDerivedView {
   selectedIssue: IssueView | null
   activeTask: TaskView | null
   activeRequirement: RequirementView | null
-  stageBarTarget: RequirementView | null
+  currentRequirement: RequirementView | null
   requirementIssues: (reqId: string) => IssueView[]
 }
 
@@ -1051,7 +1050,7 @@ function deriveBoard(input: {
       (issue) => issue.reqId === selection.reqId && issue.issueId === selection.issueId,
     ) ?? null
   const activeTask = selectedTask ?? findTask(selectedIssue?.taskId)
-  const stageBarTarget = activeRequirement || visible[0] || null
+  const currentRequirement = activeRequirement ?? visible[0] ?? null
   const requirementIssues = (reqId: string) =>
     allIssues.filter((issue: IssueView) => issue.reqId === reqId)
   return {
@@ -1062,7 +1061,7 @@ function deriveBoard(input: {
     selectedIssue,
     activeTask,
     activeRequirement,
-    stageBarTarget,
+    currentRequirement,
     requirementIssues,
   }
 }
@@ -1216,7 +1215,6 @@ function renderPageBar(c: BoardController) {
     { className: 'flb-pagebar' },
     view === 'hierarchy' ? renderRequirementScope(c) : null,
     requirementMode ? renderRequirementPicker(c) : null,
-    requirementMode ? renderStageBar(c) : null,
     requirementMode ? renderSearchBox(c) : null,
     requirementMode
       ? renderFilterToolbar({ filter: c.filters.filter, setFilter: c.filters.setFilter })
@@ -1238,7 +1236,8 @@ function renderPageBar(c: BoardController) {
 }
 
 function renderRequirementPicker(c: BoardController) {
-  const current = c.derived.activeRequirement || c.derived.visible[0] || null
+  const current = c.derived.currentRequirement
+  const actions = current?.actions ?? []
   return h(
     'div',
     { className: 'flb-reqpick' },
@@ -1253,6 +1252,22 @@ function renderRequirementPicker(c: BoardController) {
       current,
       openRequirementDetail: c.navigation.openRequirementDetail,
     }),
+    current && actions.some((action) => STAGE_ACTIONS.has(action))
+      ? h(
+          'div',
+          { className: 'flb-stage-next' },
+          h('span', { className: 'flb-muted' }, t('stage.next')),
+          h(StageActions, {
+            t,
+            stage: 'all',
+            actions,
+            busy: c.actions.action.busy,
+            onAction: (endpoint: string) => {
+              c.actions.runAction(current, endpoint)
+            },
+          }),
+        )
+      : null,
     renderRequirementExtraActions({
       current,
       busy: c.actions.action.busy,
@@ -1354,31 +1369,6 @@ function renderRequirementExtraActions(input: {
       busy: input.busy,
       onAction: (endpoint: string) => {
         input.runAction(current, endpoint)
-      },
-    }),
-  )
-}
-
-function renderStageBar(c: BoardController) {
-  const target = c.derived.stageBarTarget
-  if (target === null) return null
-  const actions = target.actions ?? []
-  if (stageActionsFor(actions, 'all').length === 0) return null
-  return h(
-    'div',
-    { className: 'flb-stagebar' },
-    h('span', { className: 'flb-stagebar-label' }, t('stage.next')),
-    h(StageActions, {
-      t,
-      stage: 'all',
-      actions,
-      busy: c.actions.action.busy,
-      requirement: target,
-      tasks: [],
-      open: false,
-      onToggle: () => undefined,
-      onAction: (endpoint: string) => {
-        c.actions.runAction(target, endpoint)
       },
     }),
   )
@@ -1670,9 +1660,6 @@ function renderQueuePane(c: BoardController) {
       c.nonces.bumpQueue()
     },
     onLoadMore: c.queue.loadMore,
-    onBack: () => {
-      c.filters.setMode('requirement')
-    },
     onOpen: (row: AttentionRowView) => {
       const reqId = row.reqId
       const taskId = row.taskId
@@ -1753,7 +1740,7 @@ function renderOverlay(c: BoardController) {
 function renderDetailPane(c: BoardController) {
   const derived = c.derived
   const selection = c.navigation.selection
-  const requirement = selection.reqId ? derived.activeRequirement : derived.stageBarTarget
+  const requirement = selection.reqId ? derived.activeRequirement : derived.currentRequirement
   const missingTask = selection.kind === 'task' && !derived.selectedTask
   return h(DetailPane, {
     t,

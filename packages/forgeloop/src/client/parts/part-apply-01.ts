@@ -1801,7 +1801,6 @@ export function QueuePane(props: {
   total: number
   blockedOnly?: boolean
   hasMore?: boolean
-  onBack: () => void
   onRefresh: () => void
   onBlockedOnly: (value: boolean) => void
   onOpen: (row: AttentionRowView) => void
@@ -1816,11 +1815,6 @@ export function QueuePane(props: {
     h(
       'div',
       { className: 'flb-queue-head' },
-      h(
-        'button',
-        { type: 'button', className: 'flb-link-button', onClick: props.onBack },
-        t('queue.back.requirement'),
-      ),
       h('h2', { className: 'flb-queue-title' }, t('queue.title')),
       h('span', { className: 'flb-muted' }, t('queue.scope', { count: props.total })),
     ),

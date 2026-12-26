@@ -590,10 +590,9 @@ function assertLoadedBoardSearch(node: unknown): void {
 }
 
 function assertLoadedBoardStageActions(node: unknown): void {
-  const stageActions = oneType(node, StageActions)
+  const stageActions = oneType(oneClass(node, 'flb-reqpick'), StageActions)
   expect(propText(stageActions, 'stage')).toBe('all')
   expect(propText(stageActions, 'busy')).toBe('')
-  invoke(stageActions, 'onToggle')
   invoke(stageActions, 'onAction', 'advance')
   expect(stateOf('action')).toMatchObject({ busy: 'advance' })
 }
@@ -659,7 +658,7 @@ describe('board shell', () => {
     expect(matchingClassTexts(node, 'flb-empty')).toContain('wb.loading')
     expect(textOf(oneClass(node, 'flb-footer'))).toContain('overview.boundarySource')
     expect(byClass(node, 'flb-overlay')).toHaveLength(0)
-    expect(byClass(node, 'flb-stagebar')).toHaveLength(0)
+    expect(byClass(node, 'flb-stage-next')).toHaveLength(0)
     expect(byClass(node, 'flb-point')).toHaveLength(0)
   })
 
@@ -893,8 +892,9 @@ describe('board chrome controls', () => {
     expect(byClass(node, 'flb-switch-btn')).toHaveLength(0)
     expect(oneType(node, StageBoard).props['requirement']).toMatchObject({ reqId: 'req-2' })
     invoke(buttonByText(oneClass(node, 'flb-reqscope'), 'wb.queue(count=0)'), 'onClick')
-    const queue = oneType(rerender(), QueuePane)
-    invoke(queue, 'onBack')
+    const queue = rerender()
+    expect(oneType(queue, QueuePane)).toBeDefined()
+    invoke(buttonByText(queue, 'filter.requirement.all · 0'), 'onClick')
     expect(oneType(rerender(), StageBoard).props['requirement']).toMatchObject({ reqId: 'req-2' })
   })
 
@@ -908,7 +908,7 @@ describe('board chrome controls', () => {
     expect(byClass(node, 'flb-actions-menu')).toHaveLength(0)
     expect(byType(node, Chip)).toHaveLength(0)
     expect(byClass(node, 'flb-link-button')).toHaveLength(0)
-    expect(byClass(node, 'flb-stagebar')).toHaveLength(0)
+    expect(byClass(node, 'flb-stage-next')).toHaveLength(0)
   })
 
   it('hides the gate and focus for terminal requirements and falls back to an idle tone', () => {
@@ -972,7 +972,7 @@ describe('board chrome controls', () => {
       }),
     )
     expect(byClass(node, 'flb-actions-menu')).toHaveLength(0)
-    expect(byClass(node, 'flb-stagebar')).toHaveLength(1)
+    expect(byClass(node, 'flb-stage-next')).toHaveLength(1)
     expect(oneType(node, StageActions).props['actions']).toEqual(['verify'])
   })
 
@@ -983,7 +983,7 @@ describe('board chrome controls', () => {
         selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
       }),
     )
-    expect(byClass(node, 'flb-stagebar')).toHaveLength(0)
+    expect(byClass(node, 'flb-stage-next')).toHaveLength(0)
   })
 
   it('opens the requirement detail from the picker and resets the selection', () => {
@@ -1177,8 +1177,6 @@ describe('board body content', () => {
     expect(stateOf('priority')).toBe('all')
     invoke(pane, 'onRefresh')
     expect(stateOf('queueNonce')).toBe(1)
-    invoke(pane, 'onBack')
-    expect(stateOf('mode')).toBe('requirement')
     invoke(pane, 'onOpen', rows[0])
     expect(stateOf('selection')).toEqual({
       kind: 'task',

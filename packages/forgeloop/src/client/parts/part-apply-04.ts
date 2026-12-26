@@ -1134,8 +1134,6 @@ function StageVerificationBody(props: {
   verification: VerificationView | null
   anomaly: ReturnType<typeof verificationAnomaly>
   scenarios: readonly StageScenarioRow[]
-  historyCount: number
-  onOpenActivity: () => void
 }) {
   const [allScenarios, setAllScenarios] = ReactRuntime.useState(false)
   const t = props.t
@@ -1167,23 +1165,6 @@ function StageVerificationBody(props: {
         setAllScenarios(true)
       },
     }),
-    props.historyCount > 0
-      ? h(
-          'div',
-          { className: 'flb-muted' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-link-button',
-              onClick: () => {
-                props.onOpenActivity()
-              },
-            },
-            t('stage.verification.history', { count: props.historyCount }),
-          ),
-        )
-      : null,
   )
 }
 
@@ -1197,6 +1178,7 @@ export function StageBoard(props: StageBoardProps) {
   if (!requirement) return h('div', { className: 'flb-empty' }, t('page.empty'))
   const detail = props.detail
   const data = detail.data || {}
+  const verificationHistory = stageActivityCount(data, 'verification')
   const analysis = data.analysis || null
   const plan = data.latestPlan || null
   const planTasks = plan?.tasks ?? []
@@ -1261,16 +1243,12 @@ export function StageBoard(props: StageBoardProps) {
           verification,
           anomaly,
           scenarios,
-          historyCount: stageActivityCount(data, 'verification'),
-          onOpenActivity: () => {
-            props.onStageActivity('verification')
-          },
         }),
         footer: h(StageActivityButton, {
           t,
           stage: 'verification',
-          count: stageActivityCount(data, 'verification'),
-          label: t('stage.execution'),
+          count: verificationHistory,
+          label: t('stage.verification.history', { count: verificationHistory }),
           onStageActivity: props.onStageActivity,
         }),
       }),
