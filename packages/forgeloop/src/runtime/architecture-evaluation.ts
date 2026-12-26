@@ -83,6 +83,7 @@ export async function evaluateArchitecture(
           commit,
           '--limit',
           '90',
+          '--reference-only',
           '--library-root',
           config.recordsRoot,
         ],

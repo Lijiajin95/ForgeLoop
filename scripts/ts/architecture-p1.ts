@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { semanticLibraryInput } from '../../packages/forgeloop/lib/runtime/architecture-semantic-input.js'
 import { DatabaseSync } from 'node:sqlite'
 import { asRecord } from '../../packages/forgeloop/src/domain/json.ts'
@@ -11,13 +12,14 @@ import {
   ArchitectureP1Store,
   ARCHITECTURE_P1_SCHEMA,
 } from '../../packages/forgeloop/src/records/architecture-p1.ts'
-import { evaluateArchitectureCommit } from './architecture-commits.ts'
+import { inspectCommittedSources } from './architecture-commits.ts'
 import {
   aggregateComplexity,
   COMPLEXITY_ALGORITHM,
   COMPLEXITY_THRESHOLD_SOURCES,
   DEFAULT_COMPLEXITY_THRESHOLDS,
-  measureFilesComplexity,
+  applyGraphComplexity,
+  measureFileComplexity,
   type FileComplexity,
 } from './support/architecture-complexity.ts'
 import {
@@ -81,6 +83,7 @@ export interface P1CommitFacts {
 }
 
 export interface P1FactCache {
+  readonly sourceFacts: Map<string, FileComplexity>
   readonly facts: Map<string, P1CommitFacts>
   readonly changes: Map<string, readonly EvolutionFileChange[]>
   readonly timings: { evaluatorMs: number; complexityMs: number; gitMs: number }
@@ -88,6 +91,7 @@ export interface P1FactCache {
 
 export function newP1Cache(): P1FactCache {
   return {
+    sourceFacts: new Map(),
     facts: new Map(),
     changes: new Map(),
     timings: { evaluatorMs: 0, complexityMs: 0, gitMs: 0 },
@@ -98,13 +102,6 @@ function git(root: string, args: readonly string[]): string {
   return execFileSync('git', ['--no-replace-objects', ...args], {
     cwd: root,
     encoding: 'utf8',
-    maxBuffer: 128 * 1024 * 1024,
-  })
-}
-
-function gitBuffer(root: string, args: readonly string[]): Buffer {
-  return execFileSync('git', ['--no-replace-objects', ...args], {
-    cwd: root,
     maxBuffer: 128 * 1024 * 1024,
   })
 }
@@ -204,26 +201,6 @@ export function parseEvolutionChanges(root: string, sha: string): EvolutionFileC
   return changes
 }
 
-function sourcesAtCommit(root: string, sha: string): { path: string; source: string }[] {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-p1-src-'))
-  try {
-    const tarPath = join(dir, 'src.tar')
-    writeFileSync(tarPath, gitBuffer(root, ['archive', '--format=tar', sha, SOURCE_ROOT]))
-    execFileSync('tar', ['-xf', tarPath, '-C', dir])
-    const base = join(dir, ...SOURCE_ROOT.split('/'))
-    const paths = readdirSync(base, { recursive: true })
-      .map((entry) => String(entry).split(sep).join('/'))
-      .filter((entry) => entry.endsWith('.ts'))
-      .sort()
-    return paths.map((entry) => ({
-      path: SOURCE_ROOT + '/' + entry,
-      source: readFileSync(join(base, entry), 'utf8'),
-    }))
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-
 export function parseAddedRanges(
   diffText: string,
 ): Record<string, { start: number; end: number }[]> {
@@ -280,26 +257,6 @@ function addedRangesFor(
   return parseAddedRanges(text)
 }
 
-function graphNodesOf(value: unknown): readonly GraphNode[] | null {
-  if (!Array.isArray(value)) return null
-  const nodes: GraphNode[] = []
-  for (const item of value) {
-    const record = asRecord(item)
-    const path = record?.['path']
-    const layer = record?.['layer']
-    const dependsOn = record?.['dependsOn']
-    if (typeof path !== 'string' || typeof layer !== 'string' || !Array.isArray(dependsOn)) continue
-    nodes.push({
-      path,
-      layer,
-      dependsOn: dependsOn.filter(
-        (dependency): dependency is string => typeof dependency === 'string',
-      ),
-    })
-  }
-  return nodes
-}
-
 function changesFor(root: string, sha: string, cache: P1FactCache): readonly EvolutionFileChange[] {
   const cached = cache.changes.get(sha)
   if (cached !== undefined) return cached
@@ -320,6 +277,7 @@ function factsFor(
   if (cached !== undefined) return cached
   const changes = changesFor(root, info.sha, cache)
 
+  let files: readonly FileComplexity[] | null = null
   let graph: readonly GraphNode[] | null = null
   let digests: P1CommitFacts['evaluatorDigests'] = {
     policySha256: null,
@@ -328,33 +286,28 @@ function factsFor(
   }
   const evalStart = performance.now()
   try {
-    const point = asRecord(evaluateArchitectureCommit(root, info.sha)) ?? {}
-    graph = graphNodesOf(point['libraryGraph'])
+    const scan = inspectCommittedSources(root, info.sha)
+    cache.timings.evaluatorMs += Math.round(performance.now() - evalStart)
+    graph = scan.graph.map((node) => ({ ...node, dependsOn: [...node.dependsOn] }))
     digests = {
-      policySha256: typeof point['policySha256'] === 'string' ? point['policySha256'] : null,
-      checkerSha256: typeof point['checkerSha256'] === 'string' ? point['checkerSha256'] : null,
-      measurementSha256:
-        typeof point['measurementSha256'] === 'string' ? point['measurementSha256'] : null,
+      policySha256: scan.policySha256,
+      checkerSha256: scan.checkerSha256,
+      measurementSha256: scan.measurementSha256,
     }
+    const start = performance.now()
+    const raw = scan.sources.map(({ path, source }) => {
+      const key = path + '@' + createHash('sha256').update(source).digest('hex')
+      const prior = cache.sourceFacts.get(key)
+      if (prior) return prior
+      const measured = measureFileComplexity(path, source)
+      cache.sourceFacts.set(key, measured)
+      return measured
+    })
+    files = applyGraphComplexity(raw, graph)
+    cache.timings.complexityMs += Math.round(performance.now() - start)
   } catch (error) {
-    log(
-      `evaluator unavailable for ${info.sha}: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    log('历史图不可用 ' + info.sha + ' ' + String(error))
   }
-  cache.timings.evaluatorMs += Math.round(performance.now() - evalStart)
-
-  let files: readonly FileComplexity[] | null = null
-  const complexityStart = performance.now()
-  try {
-    const sources = sourcesAtCommit(root, info.sha)
-    files = measureFilesComplexity(sources, graph === null ? undefined : { graph })
-  } catch (error) {
-    log(
-      `complexity unavailable for ${info.sha}: ${error instanceof Error ? error.message : String(error)}`,
-    )
-  }
-  cache.timings.complexityMs += Math.round(performance.now() - complexityStart)
-
   const facts: P1CommitFacts = {
     sha: info.sha,
     committedAt: info.committedAt,
@@ -449,7 +402,7 @@ function changeHistory(history: readonly EvolutionCommit[], index: number): Chan
   const commits: RiskCommitFact[] = []
   const changeCount = new Map<string, number>()
   const churn = new Map<string, number>()
-  for (let position = 0; position <= index; position += 1) {
+  for (let position = Math.max(0, index - 89); position <= index; position += 1) {
     const commit = history[position]
     if (commit === undefined) continue
     const production = commit.files
@@ -574,7 +527,7 @@ function commitSeriesEntry(input: {
     files: fileFacts,
     graph: { nodes: graphNodes, complete: input.facts.graph !== null },
     history: { commits: historyForRisk.commits },
-    layers: input.layerMap,
+    layers: Object.fromEntries(graphNodes.map((node) => [node.path, node.layer])),
     ...(input.previousRisk === undefined
       ? {}
       : {
@@ -649,7 +602,7 @@ function buildSeries(input: {
       layerOrder: input.layerOrder,
       layerMap: input.layerMap,
       windowCommits: input.windowCommits,
-      windowIndex: index - input.windowStart,
+      windowIndex: index,
       previousDecoupling,
       previousRisk,
     })
@@ -755,12 +708,10 @@ function prepareCollection(
   const first = window[0]
   const last = window.at(-1)
   if (first === undefined || last === undefined) throw new Error('empty window')
-  const threshold90 = last.time - 90 * DAY_MS
+  const threshold90 = Math.min(...window.map((item) => item.time)) - 90 * DAY_MS
   let firstWithin90 = all.findIndex((commit) => commit.time >= threshold90)
   if (firstWithin90 < 0) firstWithin90 = 0
-  const history = all.slice(
-    Math.max(0, Math.min(firstWithin90, all.length - Math.max(90, limit)) - 1),
-  )
+  const history = all.slice(Math.max(0, Math.min(firstWithin90, all.length - limit - 90) - 1))
   const cutoffIndex = history.length - 1
   const windowSpecs: EvolutionWindow[] = [
     ...STANDARD_EVOLUTION_WINDOWS,
@@ -806,6 +757,8 @@ function refComplexity(input: {
 }
 
 interface PersistInput {
+  readonly referenceOnly: boolean
+  readonly libraryRoot: string | null
   readonly root: string
   readonly databasePath: string
   readonly project: string
@@ -874,12 +827,87 @@ function persistCollection(input: PersistInput): void {
   }
 }
 
+function writeHistoricalDetails(
+  store: ArchitectureP1Store,
+  input: PersistInput,
+  info: CommitInfo,
+  facts: P1CommitFacts,
+) {
+  const index = input.prepared.history.findIndex((item) => item.sha === info.sha)
+  const first = input.prepared.history[Math.max(0, index - 89)] ?? info
+  const history = input.prepared.historyCommits.slice(0, index + 1)
+  const windowSpecs: EvolutionWindow[] = [
+    ...STANDARD_EVOLUTION_WINDOWS,
+    { kind: 'range', from: first.sha, to: info.sha },
+  ]
+  const snapshot = snapshotFacts({
+    root: input.root,
+    history: input.prepared.history,
+    cutoffIndex: index,
+    cutoffTime: info.time,
+    windowSpecs,
+    cache: input.cache,
+    log: input.log,
+  })
+  const graph = facts.graph ?? []
+  const layerMap = Object.fromEntries(graph.map((node) => [node.path, node.layer]))
+  for (const window of windowSpecs) {
+    const params = {
+      commits: history,
+      cutoff: info.sha,
+      window,
+      graphSnapshots: snapshot.graphSnapshots,
+    }
+    const label = evolutionWindowLabel(window)
+    store.replaceEvolution(
+      input.project,
+      info.sha,
+      label,
+      evaluateEvolutionWindow({
+        ...params,
+        complexitySnapshots: snapshot.complexitySnapshots,
+        layerMap,
+      }),
+    )
+    store.replaceWeightedPropagation(
+      input.project,
+      info.sha,
+      label,
+      evaluateWeightedPropagationCost({ ...params, topLimit: 20 }),
+    )
+  }
+  const semantic = semanticMappingOf({
+    history,
+    graph,
+    project: input.project,
+    files: facts.files ?? [],
+    cutoff: info.committedAt,
+    libraryRoot: input.libraryRoot,
+  })
+  store.replaceSemanticMapping(
+    input.project,
+    info.sha,
+    SEMANTIC_MAPPING_ALGORITHM_VERSION,
+    semantic,
+  )
+  return {
+    windowStart: first.sha,
+    windowEnd: info.sha,
+    layerOrder: input.prepared.layerOrder,
+    complexity: aggregateComplexity(facts.files ?? [], { graph, topN: 20 }),
+  }
+}
+
 function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void {
   const { prepared } = input
   for (const info of prepared.window) {
     const facts = factsFor(input.root, info, input.cache, input.log)
     const point = input.series.find((entry) => entry.commit === info.sha)
     const isRef = info.sha === prepared.ref
+    if (!isRef && input.referenceOnly) continue
+    if (facts.files === null || facts.graph === null) throw new Error('历史快照不完整 ' + info.sha)
+    const risk = input.riskHistory.get(info.sha)
+    const detail = isRef ? {} : writeHistoricalDetails(store, input, info, facts)
     store.replaceSnapshot({
       project: input.project,
       commit: info.sha,
@@ -890,11 +918,13 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
         committedAt: info.committedAt,
         parent: info.parent,
         algorithmVersion: P1_ALGORITHM_VERSION,
-        moduleCount: facts.graph?.length ?? null,
+        moduleCount: facts.graph.length,
         ...point,
         evaluatorDigests: facts.evaluatorDigests,
         windowStart: prepared.first.sha,
         windowEnd: prepared.ref,
+        ...detail,
+        ...(risk ? { riskSummary: riskSummaryOf(risk) } : {}),
         ...(isRef
           ? {
               complexity: input.refAggregate,
@@ -905,17 +935,14 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
           : {}),
       },
     })
-    if (facts.files !== null) {
-      store.replaceFileComplexity(input.project, info.sha, facts.files)
-      store.replaceFunctionComplexity(
-        input.project,
-        info.sha,
-        facts.files.flatMap((file) =>
-          file.functions.map((value, ordinal) => ({ path: file.path, ordinal, value })),
-        ),
-      )
-    }
-    const risk = input.riskHistory.get(info.sha)
+    store.replaceFileComplexity(input.project, info.sha, facts.files)
+    store.replaceFunctionComplexity(
+      input.project,
+      info.sha,
+      facts.files.flatMap((file) =>
+        file.functions.map((value, ordinal) => ({ path: file.path, ordinal, value })),
+      ),
+    )
     if (risk) store.replaceRisks(input.project, info.sha, risk)
   }
 }
@@ -1100,6 +1127,7 @@ export function collectArchitectureP1(input: {
   readonly databasePath: string
   readonly project: string
   readonly ref: string
+  readonly referenceOnly?: boolean
   readonly limit?: number
   readonly libraryRoot?: string | null
   readonly cache?: P1FactCache
@@ -1154,7 +1182,7 @@ export function collectArchitectureP1(input: {
     windowStart: prepared.windowStart,
     cutoffIndex: prepared.cutoffIndex,
     ref: prepared.ref,
-    windowCommits: prepared.historyCommits.slice(prepared.windowStart),
+    windowCommits: prepared.historyCommits,
     layerOrder: prepared.layerOrder,
     layerMap,
     cache,
@@ -1179,6 +1207,8 @@ export function collectArchitectureP1(input: {
     libraryRoot: input.libraryRoot ?? null,
   })
   persistCollection({
+    referenceOnly: input.referenceOnly ?? false,
+    libraryRoot: input.libraryRoot ?? null,
     root: input.root,
     databasePath: input.databasePath,
     project: input.project,
@@ -1242,6 +1272,7 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.fi
       databasePath: flag('--db'),
       project: flag('--project'),
       ref: flag('--ref'),
+      referenceOnly: process.argv.includes('--reference-only'),
       limit: process.argv.includes('--limit') ? Number(flag('--limit')) : 90,
       libraryRoot: process.argv.includes('--library-root')
         ? flag('--library-root')

@@ -125,6 +125,27 @@ function materialize(input: CommitSource, directory: string, commit: string): nu
   return files.filter(({ path }) => path.endsWith('.ts')).length
 }
 
+export function inspectCommittedSources(root: string, commit: string) {
+  if (!architectureCommitSha(commit)) throw new Error('需要完整 Git SHA')
+  return withCommitSource(root, 'HEAD', (input) => {
+    const directory = join(input.scratch, commit)
+    mkdirSync(directory)
+    materialize(input, directory, commit)
+    const report = inspectArchitecture(directory, input.policyPath)
+    if (!completeGraph(report)) throw new Error('依赖图不完整')
+    return {
+      graph: report.moduleGraph,
+      policySha256: report.policySha256,
+      checkerSha256: report.checkerSha256,
+      measurementSha256: measurementDigest(),
+      sources: report.moduleGraph.map(({ path }) => ({
+        path,
+        source: readFileSync(join(directory, path), 'utf8'),
+      })),
+    }
+  })
+}
+
 function readCommit(input: CommitSource, commit: string, collectObservations: boolean) {
   const directory = join(input.scratch, commit)
   mkdirSync(directory)
