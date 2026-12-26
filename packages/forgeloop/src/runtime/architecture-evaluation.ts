@@ -147,6 +147,8 @@ async function collectP1(
         '--limit',
         '90',
         '--reference-only',
+        '--reuse-db',
+        join(config.recordsRoot, 'projects', config.project, 'records.sqlite'),
         '--library-root',
         config.recordsRoot,
       ],

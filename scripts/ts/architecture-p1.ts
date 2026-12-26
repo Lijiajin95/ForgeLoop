@@ -1,5 +1,11 @@
 #!/usr/bin/env node
 
+import {
+  analysisScope,
+  loadFacts,
+  storeFacts,
+  type StoredFacts,
+} from './support/architecture-fact-cache.ts'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -83,6 +89,10 @@ export interface P1CommitFacts {
 }
 
 export interface P1FactCache {
+  scope: string
+  cacheHits: { snapshots: number; files: number; changes: number }
+  readonly used: Set<string>
+  readonly snapshots: Map<string, StoredFacts>
   readonly sourceFacts: Map<string, FileComplexity>
   readonly facts: Map<string, P1CommitFacts>
   readonly changes: Map<string, readonly EvolutionFileChange[]>
@@ -91,6 +101,10 @@ export interface P1FactCache {
 
 export function newP1Cache(): P1FactCache {
   return {
+    scope: '',
+    cacheHits: { snapshots: 0, files: 0, changes: 0 },
+    used: new Set(),
+    snapshots: new Map(),
     sourceFacts: new Map(),
     facts: new Map(),
     changes: new Map(),
@@ -259,12 +273,35 @@ function addedRangesFor(
 
 function changesFor(root: string, sha: string, cache: P1FactCache): readonly EvolutionFileChange[] {
   const cached = cache.changes.get(sha)
+  if (cached !== undefined && !cache.used.has(sha)) cache.cacheHits.changes++
+  cache.used.add(sha)
   if (cached !== undefined) return cached
   const started = performance.now()
   const changes = parseEvolutionChanges(root, sha)
   cache.timings.gitMs += Math.round(performance.now() - started)
   cache.changes.set(sha, changes)
   return changes
+}
+
+function restoreSnapshot(
+  info: CommitInfo,
+  changes: readonly EvolutionFileChange[],
+  cache: P1FactCache,
+): P1CommitFacts | undefined {
+  const previous = cache.snapshots.get(info.sha)
+  if (
+    !previous?.graph ||
+    previous.parent !== info.parent ||
+    previous.committedAt !== info.committedAt
+  )
+    return undefined
+  const sources = previous.keys.map((key) => cache.sourceFacts.get(key))
+  if (!sources.every((item): item is FileComplexity => item !== undefined)) return undefined
+  const facts = { ...previous, changes, files: applyGraphComplexity(sources, previous.graph) }
+  cache.facts.set(info.sha, facts)
+  cache.cacheHits.snapshots++
+  cache.cacheHits.files += sources.length
+  return facts
 }
 
 function factsFor(
@@ -274,9 +311,15 @@ function factsFor(
   log: (line: string) => void,
 ): P1CommitFacts {
   const cached = cache.facts.get(info.sha)
-  if (cached !== undefined) return cached
+  if (cached !== undefined) {
+    cache.used.add(info.sha)
+    return cached
+  }
   const changes = changesFor(root, info.sha, cache)
 
+  const restored = restoreSnapshot(info, changes, cache)
+  if (restored) return restored
+  const keys: string[] = []
   let files: readonly FileComplexity[] | null = null
   let graph: readonly GraphNode[] | null = null
   let digests: P1CommitFacts['evaluatorDigests'] = {
@@ -297,6 +340,7 @@ function factsFor(
     const start = performance.now()
     const raw = scan.sources.map(({ path, source }) => {
       const key = path + '@' + createHash('sha256').update(source).digest('hex')
+      keys.push(key)
       const prior = cache.sourceFacts.get(key)
       if (prior) return prior
       const measured = measureFileComplexity(path, source)
@@ -317,6 +361,17 @@ function factsFor(
     changes,
     addedRanges: addedRangesFor(root, info.sha, info.parent),
     evaluatorDigests: digests,
+  }
+  if (graph && files) {
+    cache.snapshots.set(info.sha, {
+      sha: info.sha,
+      parent: info.parent,
+      committedAt: info.committedAt,
+      graph,
+      keys,
+      addedRanges: facts.addedRanges,
+      evaluatorDigests: digests,
+    })
   }
   cache.facts.set(info.sha, facts)
   return facts
@@ -828,6 +883,7 @@ function persistCollection(input: PersistInput): void {
     database.exec('BEGIN IMMEDIATE')
     writeWindowRows(store, input)
     writeRefRows(store, input)
+    storeFacts(database, input.project, input.cache)
     store.recordRun({
       project: input.project,
       refCommit: input.prepared.ref,
@@ -956,6 +1012,8 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
         committedAt: info.committedAt,
         parent: info.parent,
         algorithmVersion: P1_ALGORITHM_VERSION,
+        riskAlgorithm: ARCHITECTURE_RISK_ALGORITHM,
+        riskThresholds: risk?.thresholds,
         moduleCount: facts.graph.length,
         ...point,
         evaluatorDigests: facts.evaluatorDigests,
@@ -1013,6 +1071,7 @@ function writeRefRows(store: ArchitectureP1Store, input: PersistInput): void {
 }
 
 export interface P1CollectionSummary {
+  readonly cacheHits: P1FactCache['cacheHits']
   readonly project: string
   readonly ref: string
   readonly generatedAt: string
@@ -1081,6 +1140,7 @@ function summaryOf(input: {
 }): P1CollectionSummary {
   const last = input.propagationReports.at(-1)
   return {
+    cacheHits: input.cache.cacheHits,
     project: input.project,
     ref: input.prepared.ref,
     generatedAt: input.generatedAt,
@@ -1165,6 +1225,7 @@ export function collectArchitectureP1(input: {
   readonly databasePath: string
   readonly project: string
   readonly ref: string
+  readonly reuseDatabase?: string | undefined
   readonly referenceOnly?: boolean
   readonly limit?: number
   readonly libraryRoot?: string | null
@@ -1175,6 +1236,9 @@ export function collectArchitectureP1(input: {
   const cache = input.cache ?? newP1Cache()
   const log = input.log ?? (() => undefined)
   const generatedAt = new Date().toISOString()
+  const policy = git(input.root, ['show', 'HEAD:contracts/architecture.json'])
+  const scope = analysisScope(policy, input.project, resolve(input.root))
+  loadFacts(input.reuseDatabase ?? input.databasePath, input.project, scope, cache)
   const prepared = prepareCollection(input.root, input.ref, input.limit ?? 90, cache)
   const snapshot = snapshotFacts({
     root: input.root,
@@ -1244,6 +1308,8 @@ export function collectArchitectureP1(input: {
     graph: endFacts.graph,
     libraryRoot: input.libraryRoot ?? null,
   })
+  if (git(input.root, ['show', 'HEAD:contracts/architecture.json']) !== policy)
+    throw new Error('采集时架构契约发生变化')
   persistCollection({
     referenceOnly: input.referenceOnly ?? false,
     libraryRoot: input.libraryRoot ?? null,
@@ -1314,6 +1380,7 @@ if (
       databasePath: flag('--db'),
       project: flag('--project'),
       ref: flag('--ref'),
+      reuseDatabase: process.argv.includes('--reuse-db') ? flag('--reuse-db') : undefined,
       referenceOnly: process.argv.includes('--reference-only'),
       limit: process.argv.includes('--limit') ? Number(flag('--limit')) : 90,
       libraryRoot: process.argv.includes('--library-root')
