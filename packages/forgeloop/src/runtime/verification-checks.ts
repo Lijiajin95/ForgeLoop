@@ -452,7 +452,7 @@ export class VerificationCheckRegistry {
         originalDurationMs: reusable.durationMs,
       }
       context.runs.set(label, record)
-      return this.outcome(record, context, false, true)
+      return this.outcome(record, context, false)
     }
     const headBefore = await this.headOf(context)
     const stoppedAfterHead = this.abortedCheckOutcome(context, check)
@@ -822,7 +822,6 @@ export class VerificationCheckRegistry {
     record: VerificationCheckRecord,
     context: ActiveContext,
     repeated: boolean,
-    reused = false,
   ): VerificationCheckOutcome {
     const status = record.aborted
       ? '已中止'
@@ -831,10 +830,10 @@ export class VerificationCheckRegistry {
         : record.exitCode === null
           ? '没有退出码'
           : `退出码 ${record.exitCode}`
-    const prefix = reused
-      ? `相同命令已在本尝试执行过；复用 ${record.reusedFrom ?? ''} 的原始结果，未重复启动进程。`
-      : repeated
-        ? '该命令已在本候选上执行过，返回上一次的真实结果。'
+    const prefix = repeated
+      ? '该命令已在本候选上执行过，返回上一次的真实结果。'
+      : record.reusedFrom !== undefined
+        ? `相同命令已在本尝试执行过；复用 ${record.reusedFrom} 的原始结果，未重复启动进程。`
         : '命令已执行。'
     const issues =
       context.integrityIssues.length > 0

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
+import * as transitions from '../src/domain/deployment.js'
 import { sha256OfText } from '../src/domain/delivery.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
@@ -201,4 +202,24 @@ it('does not verify either an installation or rollback when status omits the run
       .deploymentDecisions(intent.intentId)
       .some((row) => row.decision === 'alert' && row.detail === '告警发送异常：未知错误'),
   ).toBe(true)
+})
+
+it('leaves the intent at draft without running a tool when the state machine denies the transition', async () => {
+  const runTool = vi.fn(success)
+  const current = deployments({
+    runTool,
+    gate: () => ({ ok: false, reason: 'acceptance revoked' }),
+  })
+  const deny = vi.spyOn(transitions, 'canTransition').mockReturnValueOnce(false)
+  try {
+    await expect(
+      current.request({ targetId: 'staging', artifact: artifact('1.0'), source: 'test' }),
+    ).rejects.toThrow('部署状态非法：draft → preflight_failed')
+    const intent = requireValue(current.list()[0])
+    expect(intent.state).toBe('draft')
+    expect(current.detail(intent.intentId)?.attempts).toEqual([])
+    expect(runTool).not.toHaveBeenCalled()
+  } finally {
+    deny.mockRestore()
+  }
 })
