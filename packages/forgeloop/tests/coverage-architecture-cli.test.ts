@@ -117,7 +117,7 @@ it.each([undefined, 'bad-commit'])(
     await expect(import('../src/cli/architecture-drill.js')).rejects.toThrow('历史本机安装回执')
   },
 )
-it('detects an old database implementation that drops the migration witness', async () => {
+function prepareDrill(loseWitness: boolean) {
   const receipt = join(root, 'receipt.json')
   writeFileSync(receipt, JSON.stringify({ commit: 'a'.repeat(40), status: 'runtime_verified' }))
   const file = join(root, 'legacy.mjs')
@@ -127,14 +127,40 @@ it('detects an old database implementation that drops the migration witness', as
  export class Database {
  static open(path){
  const handle=new DatabaseSync(path)
- handle.exec("CREATE TABLE requirements(req_id TEXT PRIMARY KEY, project TEXT NOT NULL, created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',blocked_reason TEXT NOT NULL DEFAULT '')")
- return {handle,close(){handle.exec("DELETE FROM requirements");handle.close()}}
+ handle.exec("CREATE TABLE IF NOT EXISTS requirements(req_id TEXT PRIMARY KEY, project TEXT NOT NULL, created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',blocked_reason TEXT NOT NULL DEFAULT '')")
+ return {handle,close(){${loseWitness ? 'handle.exec("DELETE FROM requirements");' : ''}handle.close()}}
  }
  }`,
   )
   process.argv = ['node', 'drill', file, receipt]
   vi.resetModules()
+}
+
+it('detects an old database implementation that drops the migration witness', async () => {
+  prepareDrill(true)
   await expect(import('../src/cli/architecture-drill.js')).rejects.toThrow(
     '升级前记录在新版本中不可读',
   )
+})
+
+it('does not publish a passing isolation result when the write lock is ineffective', async () => {
+  prepareDrill(false)
+  const { ArchitectureObservationStore } =
+    await import('../src/records/architecture-observations.js')
+  vi.spyOn(ArchitectureObservationStore.prototype, 'recordBoardRequest').mockImplementationOnce(
+    () => undefined,
+  )
+  await expect(import('../src/cli/architecture-drill.js')).rejects.toThrow('预期的写锁没有生效')
+})
+
+it('surfaces disk errors instead of counting them as ordinary lock contention', async () => {
+  prepareDrill(false)
+  const { ArchitectureObservationStore } =
+    await import('../src/records/architecture-observations.js')
+  vi.spyOn(ArchitectureObservationStore.prototype, 'recordBoardRequest').mockImplementationOnce(
+    () => {
+      throw new Error('fixture: disk full')
+    },
+  )
+  await expect(import('../src/cli/architecture-drill.js')).rejects.toThrow('fixture: disk full')
 })
