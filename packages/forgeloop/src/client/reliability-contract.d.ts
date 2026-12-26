@@ -871,7 +871,24 @@ declare namespace ReliabilityContract {
     }[]
   }
 
+  interface ArchitectureAlerts {
+    readonly comparable: boolean
+    readonly added: number
+    readonly worsened: number
+    readonly reappeared: number
+    readonly resolved: number
+    readonly incomparable: number
+    readonly items: readonly {
+      readonly id: string
+      readonly kind: string
+      readonly object: string
+      readonly state: 'new' | 'worsening' | 'reappeared'
+      readonly changes: ArchitectureRiskHistory['events'][number]['changes']
+    }[]
+  }
+
   interface ArchitectureP1View {
+    readonly riskAlerts?: ArchitectureAlerts
     readonly riskHistory?: ArchitectureRiskHistory | undefined
     readonly head: string | null
     readonly generatedAt: string | null

@@ -625,6 +625,46 @@ function confirmedByCutoff(row: LibraryEntryRow, version: number, cutoff: number
   return Date.parse(row.confirmedAt) <= cutoff
 }
 
+function wasConfirmed(library: LibraryStore, version: LibraryVersionRow, cutoff: number) {
+  const db = library.db.handle
+  if (
+    !db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='architecture_confirmation_history'",
+      )
+      .get()
+  )
+    return false
+  const at = new Date(cutoff).toISOString()
+  return (
+    db
+      .prepare(
+        `SELECT 1 FROM architecture_confirmation_history
+   WHERE entry_id=? AND version=? AND body_sha256=? AND trim(confirmed_by)<>''
+   AND julianday(confirmed_at)<=julianday(?) AND julianday(replaced_at)>julianday(?)`,
+      )
+      .get(version.id, version.version, version.bodySha256, at, at) !== undefined
+  )
+}
+
+function confirmedAtTime(
+  row: LibraryEntryRow,
+  version: LibraryVersionRow,
+  entry: LibraryEntry,
+  input: { library: LibraryStore; cutoff: number },
+) {
+  if (
+    confirmationBasisOf(row, version, entry) !== null &&
+    confirmedByCutoff(row, version.version, input.cutoff)
+  )
+    return true
+  return (
+    version.status === 'confirmed' &&
+    entry.status === 'confirmed' &&
+    wasConfirmed(input.library, version, input.cutoff)
+  )
+}
+
 export function libraryVersionAt(input: {
   readonly library: LibraryStore
   readonly recordsRoot: string
@@ -648,9 +688,7 @@ export function libraryVersionAt(input: {
     const checked = verifyVersion({ recordsRoot, row, version })
     if (!checked.ok) return checked.issues.map((issue) => issue.kind).join(', ')
     const { entry } = checked.value
-    const confirmed =
-      confirmationBasisOf(row, version, entry) !== null &&
-      confirmedByCutoff(row, version.version, cutoff)
+    const confirmed = confirmedAtTime(row, version, entry, input)
     const value = {
       version: version.version,
       digest: version.bodySha256,

@@ -180,6 +180,85 @@ function baselineView(b: Fact, zh: boolean) {
   )
 }
 
+function readings(values: readonly [string, string][]) {
+  return h(
+    'dl',
+    { className: 'flb-arch-values' },
+    values.map(([name, value]) =>
+      h('div', { key: name }, h('dt', null, name), h('dd', null, value)),
+    ),
+  )
+}
+
+function governanceSummary(raw: unknown, zh: boolean) {
+  if (!record(raw)) return null
+  const label = (cn: string, en: string) => (zh ? cn : en)
+  const attr = { 'data-architecture-governance': true }
+  if (raw['requirements'] === 0)
+    return h(
+      'p',
+      attr,
+      zh
+        ? '该时段受理的需求中，没有产生候选的需求。'
+        : 'No requirements received in this window produced candidates.',
+    )
+  const count = (key: string) => text(raw[key])
+  return h(
+    'section',
+    attr,
+    h('h4', null, label('验证成本 · 按需求受理时间', 'Verification costs by intake date')),
+    readings([
+      [label('有候选的需求', 'Requirements with candidates'), count('requirements')],
+      [label('已提交', 'Committed'), count('delivered')],
+      [label('验证尝试', 'Attempts'), count('attempts')],
+      [label('验证阻断', 'Verification blocks'), count('blocked')],
+      [label('终审阻断', 'Review blocks'), count('reviewBlocks')],
+      [label('成本已测', 'Measured'), count('measured') + '/' + count('requirements')],
+    ]),
+    readings([
+      [label('命令执行', 'Executed'), count('executed')],
+      [label('命令复用', 'Reused'), count('reused')],
+      [label('命令累计耗时', 'Total command time'), seconds(raw['commandMs'])],
+      [label('复验命令耗时', 'Repeat command time'), seconds(raw['repeatMs'])],
+      [label('受理至提交中位数', 'Median lead time'), seconds(raw['medianLeadMs'])],
+      [label('受理至提交 P90', 'P90 lead time'), seconds(raw['p90LeadMs'])],
+      [label('耗时样本', 'Lead time samples'), count('leadSamples')],
+    ]),
+    h(
+      'p',
+      { className: 'flb-arch-description' },
+      zh
+        ? '仅统计产生候选的需求。复验耗时累计每个需求从第二次验证起实际执行的命令，排除复用，不能据此归因于架构问题。缺少证据时显示 —。'
+        : 'Only requirements with candidates are included. Lead time runs from intake to commit. Repeat time counts executed commands after each requirement’s first attempt, excluding reuse. It does not establish an architectural cause. A dash indicates missing evidence.',
+    ),
+  )
+}
+
+function eventSummary(raw: unknown, zh: boolean) {
+  if (!record(raw)) return null
+  return h(
+    'section',
+    { 'data-architecture-events': true },
+    h('h4', null, zh ? '业务记录 · 按事件发生时间' : 'Records by event time'),
+    h(
+      'p',
+      { className: 'flb-arch-description' },
+      zh
+        ? '统计窗口内新增或更新的记录，包含更早受理的需求。'
+        : 'Counts records created or updated in this window, including earlier requirements.',
+    ),
+    readings([
+      [zh ? '任务' : 'Tasks', text(raw['tasks'])],
+      [zh ? '候选' : 'Candidates', text(raw['candidates'])],
+      [zh ? '验证' : 'Verifications', text(raw['verifications'])],
+      [zh ? '终审' : 'Reviews', text(raw['reviews'])],
+      [zh ? '构建' : 'Builds', text(raw['builds'])],
+      [zh ? '部署' : 'Deployments', text(raw['deployments'])],
+      [zh ? '提交' : 'Commits', text(raw['commits'])],
+    ]),
+  )
+}
+
 function itemView(item: Fact, zh: boolean, onOpen: (id: string) => void) {
   const id = text(item['id'])
   const files = item['files']
@@ -326,6 +405,11 @@ function DeliveryDetails(props: Props & { zh: boolean }) {
       zh ? '排除 ' : 'Excluded ',
       excluded.length,
     ),
+    governanceSummary(state.data['governance'], zh),
+    eventSummary(state.data['events'], zh),
+    items.length > 0 && record(state.data['events'])
+      ? h('h4', null, zh ? '需求明细 · 按受理时间' : 'Requirements by intake date')
+      : null,
     items.map((item) => itemView(item, zh, props.onOpen)),
     excluded.map((row) =>
       h('p', { key: text(row['id']) }, text(row['id']), ' · ', text(row['reason'])),

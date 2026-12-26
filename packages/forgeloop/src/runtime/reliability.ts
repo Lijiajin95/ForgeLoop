@@ -1,3 +1,4 @@
+import { activityRevision } from '../records/architecture-activity.js'
 import {
   architectureSyncStatus,
   type ArchitectureSyncStatus,
@@ -398,6 +399,7 @@ export class ReliabilityDashboard {
     const architectureP1 = architectureP1View(this.repository, this.project)
     const architectureSync = architectureSyncStatus(this.repository.architectureP1.db, this.project)
     const previousRevision = this.revisionOf(facts, measurement)
+    const activity = activityRevision(this.repository.architectureP1.db, this.project)
     const revision = this.architectureRevision({
       previousRevision,
       architectureHead,
@@ -480,6 +482,7 @@ export class ReliabilityDashboard {
       generatedAt: now.toISOString(),
       revision: createHash('sha256')
         .update(revision)
+        .update(activity)
         .update(JSON.stringify({ ...testMetrics, window: window }))
         .digest('hex')
         .slice(0, 16),

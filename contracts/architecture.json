@@ -75,6 +75,8 @@
       "requirement_candidate_lineage",
       "requirement_task_change_evidence",
       "architecture_commit_comparisons",
+      "architecture_activity_revision",
+      "architecture_confirmation_history",
       "architecture_mainline_sync",
       "architecture_execution_baselines",
       "architecture_semantic_reviews",

@@ -116,12 +116,12 @@ export interface MainlinePoint {
 export function libraryStamp(db: DatabaseSync, project: string) {
   const entries = db
     .prepare(
-      'SELECT id,sha256,status,missing,confirmed_version,confirmed_at,confirmed_by FROM library_entries ORDER BY id',
+      'SELECT id,sha256,status,missing,source,provenance_kind,provenance_detail,entry_version,body_sha256,bytes,path,confirmed_version,confirmed_at,confirmed_by FROM library_entries ORDER BY id',
     )
     .all()
   const versions = db
     .prepare(
-      'SELECT id,version,status,body_sha256,created_at FROM library_entry_versions ORDER BY id,version',
+      'SELECT id,version,status,body_sha256,created_at,bytes,path FROM library_entry_versions ORDER BY id,version',
     )
     .all()
   const reviews = db
@@ -130,14 +130,30 @@ export function libraryStamp(db: DatabaseSync, project: string) {
     )
     .all(project)
   const hash = (raw: unknown) => createHash('sha256').update(JSON.stringify(raw)).digest('hex')
-  const all = hash([entries, versions, reviews])
+  const past = db
+    .prepare(
+      'SELECT entry_id,version,body_sha256,confirmed_by,confirmed_at,replaced_at FROM architecture_confirmation_history ORDER BY entry_id,version,confirmed_at',
+    )
+    .all()
+  const all = hash([entries, versions, reviews, past])
   const missing = entries.filter((r) => r['missing'] === 1).map((r) => r['id'])
   function at(cutoff: string) {
     const ms = Date.parse(cutoff)
     const visible = versions.filter((r) => Date.parse(String(r['created_at'])) <= ms)
     const confirmed = entries.filter((r) => Date.parse(String(r['confirmed_at'])) <= ms)
     const reviewed = reviews.filter((r) => Date.parse(String(r['reviewed_at'])) <= ms)
-    return hash([visible, confirmed, reviewed, missing])
+    const latest = new Map(visible.map((r) => [r['id'], r['version']]))
+    const index = entries.filter(
+      (r) =>
+        latest.has(r['id']) &&
+        r['entry_version'] === latest.get(r['id']) &&
+        (r['confirmed_at'] === '' || Date.parse(String(r['confirmed_at'])) <= ms),
+    )
+    const prior = past.filter(
+      (r) =>
+        Date.parse(String(r['confirmed_at'])) <= ms && ms < Date.parse(String(r['replaced_at'])),
+    )
+    return hash([visible, confirmed, reviewed, missing, index, prior])
   }
   return { all, at }
 }

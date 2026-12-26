@@ -19,6 +19,20 @@ function method(payload: Record<string, unknown>) {
   return JSON.stringify([version, algorithm, payload['riskThresholds'], digests])
 }
 
+export function comparableRiskSnapshots(history: readonly Snapshot[]) {
+  const end = history.at(-1)
+  const before = history.at(-2)
+  if (!end || !before) return false
+  const previous = frameOf(before, [])
+  const now = frameOf(end, [])
+  return (
+    now.parent === previous.commit &&
+    now.method !== null &&
+    now.method === previous.method &&
+    now.evaluated.some((k) => previous.evaluated.includes(k))
+  )
+}
+
 function frameOf(snapshot: Snapshot, samples: RiskSample[]): RiskFrame {
   const payload = asRecord(snapshot.payload) ?? {}
   const risks = asRecord(payload['riskSummary'])

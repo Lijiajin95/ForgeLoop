@@ -1,7 +1,8 @@
+import { architectureAlerts, type ArchitectureAlerts } from '../domain/architecture-alerts.js'
 import { architectureSyncStatus } from '../records/architecture-mainline.js'
 import type { RiskHistory } from '../domain/architecture-risk-history.js'
 import { asRecord } from '../domain/json.js'
-import { readRiskHistory } from '../records/architecture-risk-history.js'
+import { comparableRiskSnapshots, readRiskHistory } from '../records/architecture-risk-history.js'
 import type { Repository } from '../records/repository.js'
 
 export interface ArchitectureP1SeriesPoint {
@@ -158,6 +159,7 @@ export interface ArchitectureP1View {
   readonly risks: readonly ArchitectureP1RiskRow[]
   readonly riskTotal: number
   readonly riskHistory?: RiskHistory | undefined
+  readonly riskAlerts?: (ArchitectureAlerts & { comparable: boolean }) | undefined
   readonly windows: readonly ArchitectureP1WindowView[]
   readonly propagationByWindow?: Readonly<Record<string, ArchitectureP1PropagationView | null>>
   readonly propagation: ArchitectureP1PropagationView | null
@@ -469,6 +471,11 @@ function visibleSnapshots(
   return store.snapshots(project, synchronized)
 }
 
+function alertsAt(history: SnapshotRow[], risk: RiskHistory | undefined, head: string) {
+  if (!risk) return undefined
+  return { ...architectureAlerts(risk, head), comparable: comparableRiskSnapshots(history) }
+}
+
 export function architectureP1View(
   repository: Repository,
   project: string,
@@ -505,6 +512,7 @@ export function architectureP1View(
     counts: runPayload['counts'] ?? null,
     series: historySeries(history, riskHistory),
     riskHistory,
+    riskAlerts: alertsAt(history, riskHistory, head),
     complexity: payload['complexity'] ?? null,
     decoupling: payload['decoupling'] ?? null,
     riskSummary: payload['riskSummary'] ?? null,

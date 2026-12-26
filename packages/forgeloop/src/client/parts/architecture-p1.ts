@@ -1,6 +1,7 @@
 import { SemanticReview } from './architecture-semantic-review'
 import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
+import { commitAlerts } from './architecture-alerts'
 import { RiskHistoryPanel } from './architecture-risk-history'
 
 type P1View = ReliabilityContract.ArchitectureP1View
@@ -1726,14 +1727,22 @@ function riskSummaryOf(view: P1View): RiskSummaryView | null {
   const raw = recordOf(view.riskSummary)
   if (Object.keys(raw).length === 0) return null
   const summary = recordOf(raw['summary'])
+  const delta = (field: 'added' | 'reappeared' | 'resolved', legacy: number | null) =>
+    view.riskAlerts ? (view.riskAlerts.comparable ? view.riskAlerts[field] : null) : legacy
   return {
     scoped: raw['evidenceVersion'] === 'typescript-guards-and-declared-relationships-v1',
     active: numberValue(summary['active']),
-    newCount: view.riskHistory?.latest.new ?? numberValue(summary['new']),
+    newCount: delta('added', view.riskHistory?.latest.new ?? numberValue(summary['new'])),
     persisting: numberValue(summary['persisting']),
-    reappeared: view.riskHistory?.latest.reappeared ?? numberValue(summary['reappeared']),
+    reappeared: delta(
+      'reappeared',
+      view.riskHistory?.latest.reappeared ?? numberValue(summary['reappeared']),
+    ),
     resolved: numberValue(summary['resolved']),
-    newlyResolved: view.riskHistory?.latest.resolved ?? numberValue(summary['newlyResolved']),
+    newlyResolved: delta(
+      'resolved',
+      view.riskHistory?.latest.resolved ?? numberValue(summary['newlyResolved']),
+    ),
     unobserved: numberValue(summary['unobserved']),
     evaluatedKinds: numberValue(summary['evaluatedKinds']),
     notEvaluatedKinds: numberValue(summary['notEvaluatedKinds']),
@@ -1975,6 +1984,13 @@ function renderDetail(t: Translator, view: P1View, reader?: Reader) {
     },
     h('h4', { className: 'flb-arch-title' }, p1(t, 'title')),
     p1Meta(t, view),
+    view.riskAlerts
+      ? commitAlerts(
+          view.riskAlerts,
+          view.head,
+          t('reliability.architecture.catalogLanguage') === 'zh',
+        )
+      : null,
     h(
       'section',
       {

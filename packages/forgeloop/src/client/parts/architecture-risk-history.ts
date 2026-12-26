@@ -101,7 +101,7 @@ export function RiskHistoryPanel(props: { t: Translator; history: History }) {
   }
   const matching = history.instances.filter(
     (row) =>
-      row.id.toLowerCase().includes(needle) &&
+      [row.id, row.kind, row.object].some((field) => field.toLowerCase().includes(needle)) &&
       (!filter || events.get(row.id)?.some((event) => event.state === filter) === true),
   )
   const label = lang === 0 ? '按风险、文件或函数搜索' : 'Search risks, files or functions'

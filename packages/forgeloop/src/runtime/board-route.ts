@@ -1,3 +1,5 @@
+import { governanceCost } from '../domain/architecture-governance-cost.js'
+import { architectureActivity } from '../records/architecture-activity.js'
 import { reviewSemanticMapping } from './architecture-semantic-review.js'
 import { parseLibraryEntry } from '../domain/library.js'
 import { asRecord } from '../domain/json.js'
@@ -221,7 +223,15 @@ function handleMetricRead(body: BoardBody | null, endpoint: string, context: Boa
       context.config.project,
       { from: range.from?.toISOString() ?? null, to: range.to.toISOString() },
     )
-    return boardResponse({ ok: true, value: data })
+    const events = architectureActivity(
+      context.runtime.repo.architectureObservations.db,
+      context.config.project,
+      data.range,
+    )
+    return boardResponse({
+      ok: true,
+      value: { ...data, events, governance: governanceCost(data.items) },
+    })
   }
   if (endpoint === 'architecture-detail') {
     const commit = body?.['commit']
