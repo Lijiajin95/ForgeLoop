@@ -22,7 +22,7 @@ import { buildIdentity } from './identity.js'
 import { readLibraryDocument, refreshLibraryIndex } from './library-docs.js'
 import { planFor, summarizePlan } from '../domain/migration-plan.js'
 import { runProjectMigration, scanMigrationFiles } from './project-migration.js'
-import { migratedEntryIdOf, stateSnapshotMigrated } from './project-migration.js'
+import { migrationIsCurrent } from './project-migration.js'
 import { domainDescendants, loadTaxonomy } from './library-taxonomy.js'
 import { libraryRebuildOf } from './library-rebuild-registry.js'
 import { deliveryMetricsSnapshot, recordHumanIntervention } from './delivery-metrics.js'
@@ -470,7 +470,7 @@ function libraryPage(body: BoardBody | null, context: BoardContext) {
   }
   let taxonomy: ReturnType<typeof loadTaxonomy> = { nodes: [], assignments: [] }
   try {
-    taxonomy = loadTaxonomy(config.projectPath)
+    taxonomy = loadTaxonomy(config)
   } catch (error) {
     warnings = [...warnings, errorMessage(error)]
   }
@@ -663,10 +663,17 @@ function handleLibraryRebuildStatus(body: BoardBody | null, context: BoardContex
 function handleProjectMigrationPlan(context: BoardContext): Response {
   const files = scanMigrationFiles(context.config.projectPath)
   const planned = files.map((file) => planFor(file.path))
-  const migrated = planned.filter(
-    (entry) =>
-      (entry.toLibrary && migratedEntryIdOf(context.runtime.repo, entry.path) !== null) ||
-      (entry.toState && stateSnapshotMigrated(context.runtime.repo, entry.path)),
+  const migrated = planned.filter((entry) =>
+    migrationIsCurrent(
+      {
+        project: context.config.project,
+        projectPath: context.config.projectPath,
+        recordsRoot: context.config.recordsRoot,
+        repo: context.runtime.repo,
+        now: new Date().toISOString(),
+      },
+      entry,
+    ),
   )
   const pending = planned.filter((entry) => !migrated.includes(entry))
   const counts = summarizePlan(pending)
@@ -684,6 +691,7 @@ function handleProjectMigrationRun(body: BoardBody | null, context: BoardContext
   const sessionId = text(body?.['sessionId'])
   try {
     const outcome = runProjectMigration({
+      project: context.config.project,
       projectPath: context.config.projectPath,
       recordsRoot: context.config.recordsRoot,
       repo: context.runtime.repo,
@@ -696,6 +704,7 @@ function handleProjectMigrationRun(body: BoardBody | null, context: BoardContext
         source: `web-decision:${sessionId || 'unknown-session'}:project-migration`,
         counts: outcome.counts,
         libraryWritten: outcome.libraryWritten,
+        archiveWritten: outcome.archiveWritten,
         stateWritten: outcome.stateWritten,
         skippedUnchanged: outcome.skippedUnchanged,
         failed: outcome.failed,

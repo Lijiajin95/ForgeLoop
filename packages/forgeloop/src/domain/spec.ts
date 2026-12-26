@@ -920,6 +920,13 @@ function stableIds(
   }
 }
 
+interface LibraryCitation {
+  readonly id: string
+  readonly version: number
+  readonly body: string
+  readonly confirmed: boolean
+}
+
 export interface SpecValidationInput {
   readonly spec: SpecInput
   readonly complete: boolean
@@ -927,6 +934,7 @@ export interface SpecValidationInput {
   readonly previous?: AnalysisSpec | null | undefined
   readonly requirementTexts?: readonly string[] | undefined
   readonly projectDocExists?: ((relative: string) => boolean) | undefined
+  readonly lookupLibraryEntry?: ((id: string) => LibraryCitation | undefined) | undefined
   readonly knownRequirementIds?: readonly string[] | undefined
   readonly currentReqId?: string | undefined
   readonly historicalIds?: readonly string[] | undefined
@@ -952,6 +960,30 @@ function quoteSubstance(text: string): string {
   ).replaceAll(/[；;、,，。]/gu, '')
 }
 
+function validateConvention(point: BusinessPoint, input: SpecValidationInput): void {
+  const source = point.source.trim()
+  if (source.startsWith('library:')) {
+    const linked = input.spec.references?.some(
+      (reference) =>
+        reference.kind === 'library_entry' &&
+        source === `library:${reference.locator}` &&
+        reference.pointIds.includes(point.id),
+    )
+    if (linked !== true)
+      throw new MalformedError(`业务要点 ${point.id} 缺少对应的 library_entry 查证依据：${source}`)
+    return
+  }
+  if (!/\.md(?:#|$)/.test(source)) {
+    throw new MalformedError(
+      `业务要点 ${point.id} 引用项目约定时必须给出项目文档路径或 library:<id>`,
+    )
+  }
+  const relative = source.split('#')[0]?.trim() ?? ''
+  if (!relative || input.projectDocExists?.(relative) !== true) {
+    throw new MalformedError(`业务要点 ${point.id} 引用的项目约定文档不存在或不可读：${source}`)
+  }
+}
+
 function validatePointSource(point: BusinessPoint, input: SpecValidationInput): void {
   const source = point.source.trim()
   if (point.basis === 'user_requirement') {
@@ -970,10 +1002,7 @@ function validatePointSource(point: BusinessPoint, input: SpecValidationInput): 
     return
   }
   if (point.basis === 'project_convention') {
-    const relative = source.split('#')[0]?.trim() ?? ''
-    if (!relative || input.projectDocExists?.(relative) !== true) {
-      throw new MalformedError(`业务要点 ${point.id} 引用的项目约定文档不存在或不可读：${source}`)
-    }
+    validateConvention(point, input)
     return
   }
   if (!/^https?:\/\/\S+$/u.test(source)) {
@@ -1042,17 +1071,43 @@ function requireMappedIds(
   }
 }
 
-function validateReferenceLocator(
-  reference: EvidenceReference,
-  projectDocExists: ((relative: string) => boolean) | undefined,
-): void {
+function validateLibraryCitation(reference: EvidenceReference, input: SpecValidationInput): void {
+  const entry = input.lookupLibraryEntry?.(reference.locator)
+  if (entry?.confirmed !== true || entry.id !== reference.locator) {
+    throw new MalformedError(
+      `查证依据 ${reference.id} 的需求库条目未确认或不可读：${reference.locator}`,
+    )
+  }
+  if (
+    !Number.isSafeInteger(entry.version) ||
+    entry.version < 1 ||
+    reference.version !== `v${entry.version}`
+  ) {
+    throw new MalformedError(
+      `查证依据 ${reference.id} 的条目版本不匹配：${entry.id} 当前为 v${entry.version}`,
+    )
+  }
+  const excerpt = reference.excerpt.trim()
+  if (!/[\p{L}\p{N}].*[\p{L}\p{N}]/su.test(excerpt) || !entry.body.includes(excerpt)) {
+    throw new MalformedError(`查证依据 ${reference.id} 缺少可核对的条目正文摘录：${entry.id}`)
+  }
+}
+
+function validateReferenceLocator(reference: EvidenceReference, input: SpecValidationInput): void {
+  if (reference.kind === 'library_entry') {
+    validateLibraryCitation(reference, input)
+    return
+  }
   const locator = reference.locator.split('#')[0]?.trim() ?? ''
   if (reference.kind === 'project_doc' && !/\.md$/iu.test(locator)) {
     throw new MalformedError(
       `查证依据 ${reference.id} 的 project_doc 必须是项目内 Markdown 文档（.md），实际 ${reference.locator}；代码文件不能作为查证依据，用户原文请改用 user_requirement，否则写成待澄清问题`,
     )
   }
-  if (reference.kind === 'project_doc' && (!locator || projectDocExists?.(locator) !== true)) {
+  if (
+    reference.kind === 'project_doc' &&
+    (!locator || input.projectDocExists?.(locator) !== true)
+  ) {
     throw new MalformedError(
       `查证依据 ${reference.id} 引用的项目文档不存在或不可读：${reference.locator}`,
     )
@@ -1131,7 +1186,7 @@ function validateArtifacts(spec: AnalysisSpec, input: SpecValidationInput): void
   }
   for (const reference of spec.references) {
     requireMappedIds(reference, '查证依据', known)
-    validateReferenceLocator(reference, input.projectDocExists)
+    validateReferenceLocator(reference, input)
   }
   for (const entry of spec.uiMap) requireMappedIds(entry, '功能地图', known)
   for (const attribute of spec.quality) validateQuality(attribute, known)
@@ -1327,9 +1382,6 @@ function validateReferences(spec: AnalysisSpec): void {
   for (const point of spec.points) {
     if (!covered.has(point.id)) {
       throw new MalformedError(`业务要点 ${point.id} 没有对应的可观察验收项`)
-    }
-    if (point.basis === 'project_convention' && !/\.md(?:#|$)/.test(point.source)) {
-      throw new MalformedError(`业务要点 ${point.id} 引用项目约定时必须给出项目文档路径`)
     }
   }
 }

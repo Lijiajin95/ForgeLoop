@@ -524,7 +524,7 @@ exports[`tool surface > keeps names, descriptions, parameters and output schemas
     },
   },
   {
-    "description": "Read one Markdown document inside the current project. Only .md files inside the project are allowed; code and files outside the project are rejected. Used by the product Agent to review existing docs and business context.",
+    "description": "Read managed Markdown from project records, falling back to legacy project files. Only .md files inside the project are allowed; code and files outside the project are rejected. Used by the product Agent to review existing docs and business context.",
     "name": "forgeloop_read_project_doc",
     "output": {
       "additionalProperties": true,
@@ -560,7 +560,7 @@ exports[`tool surface > keeps names, descriptions, parameters and output schemas
     },
   },
   {
-    "description": "Read one requirement-library entry by id. Entries are project Markdown with a JSON header; the body (or the referenced document) is returned for progressive disclosure.",
+    "description": "Read a requirement-library entry by id. Stored entries include their effective version and content.",
     "name": "forgeloop_read_library_entry",
     "output": {
       "additionalProperties": true,
@@ -668,13 +668,21 @@ exports[`tool surface > keeps names, descriptions, parameters and output schemas
           "description": "How many recent snapshots to return (1-50)",
           "type": "number",
         },
+        "offset": {
+          "description": "Character offset for reading a long snapshot",
+          "type": "number",
+        },
+        "snapshot_id": {
+          "description": "Read a verified snapshot body by id instead of listing summaries",
+          "type": "string",
+        },
       },
       "required": [],
       "type": "object",
     },
   },
   {
-    "description": "Create or overwrite one Markdown document inside the current project. Only .md files inside the project are allowed; code is rejected. The business context document is written by the runtime from the analysis result, not through this tool.",
+    "description": "Save Markdown under the project records directory without changing the source checkout. Only project-relative .md paths are allowed. The business context document is written by the runtime from the analysis result, not through this tool.",
     "name": "forgeloop_write_project_doc",
     "output": {
       "additionalProperties": true,

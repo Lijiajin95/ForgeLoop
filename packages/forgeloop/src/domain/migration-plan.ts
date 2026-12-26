@@ -1,4 +1,4 @@
-export type MigrationTarget = 'library' | 'state' | 'skip'
+export type MigrationTarget = 'library' | 'state' | 'archive' | 'skip'
 
 export interface MigrationSourceFile {
   readonly path: string
@@ -12,6 +12,7 @@ export interface MigrationPlanEntry {
   readonly toLibrary: boolean
   /** 正文入状态快照（日志、验证记录等运行事实）。 */
   readonly toState: boolean
+  readonly toArchive?: boolean
   readonly reason: string
 }
 
@@ -23,9 +24,6 @@ const REPO_CONSTRAINT_FILES: ReadonlySet<string> = new Set([
   'AGENTS.md',
   'CONTRIBUTING.md',
   'README.md',
-  'README.zh-CN.md',
-  'docs/README.md',
-  'docs/product/library/README.md',
   'packages/forgeloop/README.md',
 ])
 
@@ -46,13 +44,38 @@ export function planFor(path: string): MigrationPlanEntry {
   if (normalized.startsWith('.agents/')) {
     return { path: normalized, toLibrary: false, toState: false, reason: 'Agent 技能包，留在仓库' }
   }
+  if (
+    normalized === 'docs/product/library-index.md' ||
+    /^docs\/.*\.(?:html?|png|jpe?g|webp|gif|json|ya?ml)$/iu.test(normalized)
+  ) {
+    return {
+      path: normalized,
+      toLibrary: false,
+      toState: false,
+      toArchive: true,
+      reason: normalized === 'docs/product/library-index.md' ? '分类索引' : '设计与证据附件',
+    }
+  }
+  if (
+    normalized === 'docs/product/library/README.md' ||
+    normalized === 'docs/README.md' ||
+    normalized === 'README.zh-CN.md'
+  ) {
+    return {
+      path: normalized,
+      toLibrary: false,
+      toState: false,
+      toArchive: true,
+      reason: '旧版说明',
+    }
+  }
   if (normalized.startsWith('docs/product/library/')) {
     return { path: normalized, toLibrary: true, toState: false, reason: '需求库条目源文件' }
   }
-  if (normalized === 'docs/product/library-index.md') {
-    return { path: normalized, toLibrary: true, toState: false, reason: '分类索引' }
-  }
-  if (normalized.startsWith('docs/verification/') || normalized.startsWith('docs/ops/')) {
+  if (
+    normalized === 'HANDOFF.md' ||
+    /^docs\/(?:acceptance\/|verification\/|ops\/|root-cause-)/u.test(normalized)
+  ) {
     return { path: normalized, toLibrary: false, toState: true, reason: '运行与验证事实' }
   }
   if (normalized.startsWith('packages/') || normalized.startsWith('scripts/')) {
@@ -67,6 +90,7 @@ export function planFor(path: string): MigrationPlanEntry {
 export interface MigrationCounts {
   readonly toLibrary: number
   readonly toState: number
+  readonly toArchive: number
   readonly skipped: number
   readonly total: number
 }
@@ -75,7 +99,10 @@ export function summarizePlan(entries: readonly MigrationPlanEntry[]): Migration
   return {
     toLibrary: entries.filter((entry) => entry.toLibrary).length,
     toState: entries.filter((entry) => entry.toState).length,
-    skipped: entries.filter((entry) => !entry.toLibrary && !entry.toState).length,
+    toArchive: entries.filter((entry) => entry.toArchive === true).length,
+    skipped: entries.filter(
+      (entry) => !entry.toLibrary && !entry.toState && entry.toArchive !== true,
+    ).length,
     total: entries.length,
   }
 }

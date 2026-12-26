@@ -9,8 +9,11 @@ describe('迁移去向判定', () => {
     })
   })
 
-  it('分类索引进需求库', () => {
-    expect(planFor('docs/product/library-index.md').toLibrary).toBe(true)
+  it('分类索引作为结构化资料迁移', () => {
+    expect(planFor('docs/product/library-index.md')).toMatchObject({
+      toLibrary: false,
+      toArchive: true,
+    })
   })
 
   it('验证与运维记录进状态域', () => {
@@ -43,7 +46,7 @@ describe('迁移去向判定', () => {
   })
 
   it('仓库约束文件不迁移', () => {
-    for (const file of ['AGENTS.md', 'CONTRIBUTING.md', 'README.md', 'docs/README.md']) {
+    for (const file of ['AGENTS.md', 'CONTRIBUTING.md', 'README.md']) {
       const plan = planFor(file)
       expect(plan.toLibrary).toBe(false)
       expect(plan.toState).toBe(false)
@@ -63,7 +66,7 @@ describe('迁移去向判定', () => {
       planFor('docs/verification/b.md'),
       planFor('packages/c.ts'),
     ])
-    expect(counts).toEqual({ toLibrary: 1, toState: 1, skipped: 1, total: 3 })
+    expect(counts).toEqual({ toLibrary: 1, toState: 1, toArchive: 0, skipped: 1, total: 3 })
   })
 })
 

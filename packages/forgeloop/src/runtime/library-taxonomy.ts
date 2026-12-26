@@ -1,5 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync, renameSync, rmSync, existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
+import { projectDir, type ForgeLoopConfig } from '../config.js'
+import { resolveProjectDoc } from './project-docs.js'
 import { randomUUID } from 'node:crypto'
 import { asRecord } from '../domain/json.js'
 import { FORGELOOP_LIBRARY_TAXONOMY } from '../domain/forgeloop-library-taxonomy.js'
@@ -11,9 +13,25 @@ import {
   type LibraryTaxonomy,
 } from '../domain/library-taxonomy.js'
 
-export function loadTaxonomy(projectPath: string): LibraryTaxonomy {
-  const full = join(projectPath, TAXONOMY_PATH)
-  if (existsSync(full)) return parseTaxonomy(readFileSync(full, 'utf8'))
+function storedTaxonomyPath(config: ForgeLoopConfig): string {
+  const full = join(projectDir(config), 'documents', TAXONOMY_PATH)
+  const path = relative(config.recordsRoot, full).replaceAll('\\', '/')
+  const target = resolveProjectDoc(config.recordsRoot, path)
+  if (!target.ok || target.relative !== path) throw new Error('分类索引路径无效')
+  return target.path
+}
+
+export function loadTaxonomy(source: ForgeLoopConfig | string): LibraryTaxonomy {
+  if (typeof source !== 'string' && existsSync(source.recordsRoot)) {
+    const stored = storedTaxonomyPath(source)
+    if (existsSync(stored)) return parseTaxonomy(readFileSync(stored, 'utf8'))
+  }
+  const projectPath = typeof source === 'string' ? source : source.projectPath
+  if (existsSync(join(projectPath, TAXONOMY_PATH))) {
+    const target = resolveProjectDoc(projectPath, TAXONOMY_PATH)
+    if (!target.ok) throw new Error(target.reason)
+    return parseTaxonomy(readFileSync(target.path, 'utf8'))
+  }
   try {
     const manifest: unknown = JSON.parse(readFileSync(join(projectPath, 'package.json'), 'utf8'))
     if (asRecord(manifest)?.['name'] === 'forgeloop-workspace') return FORGELOOP_LIBRARY_TAXONOMY
@@ -23,8 +41,15 @@ export function loadTaxonomy(projectPath: string): LibraryTaxonomy {
   return { nodes: [], assignments: [] }
 }
 
-export function saveTaxonomy(projectPath: string, taxonomy: LibraryTaxonomy): void {
-  const full = join(projectPath, TAXONOMY_PATH)
+export function saveTaxonomy(
+  destination: ForgeLoopConfig | string,
+  taxonomy: LibraryTaxonomy,
+): void {
+  if (typeof destination !== 'string') mkdirSync(destination.recordsRoot, { recursive: true })
+  const full =
+    typeof destination === 'string'
+      ? join(destination, TAXONOMY_PATH)
+      : storedTaxonomyPath(destination)
   mkdirSync(dirname(full), { recursive: true })
   const temporary = `${full}.tmp-${randomUUID()}`
   writeFileSync(temporary, renderTaxonomy(taxonomy), 'utf8')

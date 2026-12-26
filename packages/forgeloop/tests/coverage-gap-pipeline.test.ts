@@ -1254,14 +1254,20 @@ describe('execution plan settlement paths', () => {
     const outcome = await fixture.executionPlan.executeAnalysis(reqId, SIGNAL)
     expect(outcome.state).toBe('done')
     expect(outcome.detail).toContain('系统准入通过')
-    expect(readFileSync(join(root, 'docs', 'product', 'business-context.md'), 'utf8')).toContain(
-      '# 业务背景',
-    )
+    expect(
+      readFileSync(
+        join(root, '.forgeloop/projects/demo/documents/managed/docs/product/business-context.md'),
+        'utf8',
+      ),
+    ).toContain('# 业务背景')
   })
 
   it('fails the analysis when the business context document cannot be written', async () => {
     const reqId = 'req-business-context-fail'
-    mkdirSync(join(root, 'docs', 'product', 'business-context.md'), { recursive: true })
+    mkdirSync(
+      join(root, '.forgeloop/projects/demo/documents/managed/docs/product/business-context.md'),
+      { recursive: true },
+    )
     const fixture = planFixture({
       reqId,
       run: (request) =>

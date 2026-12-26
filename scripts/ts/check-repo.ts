@@ -39,6 +39,7 @@ const staticSteps: readonly Step[] = [
     name: 'verify-image-static',
     command: node('scripts/ts/verification-image.ts', 'check-static'),
   },
+  { name: 'document-policy', command: node('scripts/ts/document-policy.ts') },
   { name: 'hook-check', command: node('scripts/ts/hook-check.ts') },
   {
     name: 'build-server',

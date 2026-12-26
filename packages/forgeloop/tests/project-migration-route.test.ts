@@ -194,3 +194,23 @@ it('已迁移过的文档不再出现在待迁移计数里', async () => {
   expect(counts['toLibrary']).toBe(0)
   expect(counts['alreadyMigrated']).toBe(1)
 })
+
+it('counts only pending archives and changed document content in preview', async () => {
+  write('docs/product/a.html', 'demo')
+  write('HANDOFF.md', 'old')
+  write('docs/overview.md', 'before')
+  expect((await callEndpoint('project-migration-run')).payload['value']).toMatchObject({
+    archiveWritten: 1,
+    stateWritten: 1,
+    libraryWritten: 1,
+  })
+  expect((await callEndpoint('project-migration-plan')).payload['value']).toMatchObject({
+    counts: { alreadyMigrated: 3 },
+  })
+  write('docs/product/a.html', 'edited')
+  write('HANDOFF.md', 'new')
+  write('docs/overview.md', 'after')
+  expect((await callEndpoint('project-migration-plan')).payload['value']).toMatchObject({
+    counts: { alreadyMigrated: 0, toArchive: 1, toState: 1, toLibrary: 1 },
+  })
+})

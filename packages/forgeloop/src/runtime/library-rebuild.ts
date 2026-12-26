@@ -437,7 +437,7 @@ export class LibraryRebuildService {
     this.patch(runId, { status: 'running', stage: 'collect' })
 
     const taxonomyErrors: string[] = []
-    const taxonomy = this.readTaxonomy(projectPath, taxonomyErrors)
+    const taxonomy = this.readTaxonomy(taxonomyErrors)
     const baseline = this.baselineOf(projectPath)
     const existing = snapshots(baseline)
     const materials = await (this.deps.collect
@@ -525,7 +525,8 @@ export class LibraryRebuildService {
       taxonomy.assignments,
       candidates.filter(({ id }) => publishedIds.has(id)),
     )
-    if (!failure) this.saveTaxonomyIfNeeded(projectPath, nodes, assignments, errors)
+    if (!failure && taxonomyErrors.length === 0)
+      this.saveTaxonomyIfNeeded(nodes, assignments, errors)
     const reportPath = this.writeReport({
       runId,
       baseline: baselineSummary(baseline),
@@ -599,9 +600,9 @@ export class LibraryRebuildService {
     }
   }
 
-  private readTaxonomy(projectPath: string, errors: string[]): LibraryTaxonomy {
+  private readTaxonomy(errors: string[]): LibraryTaxonomy {
     try {
-      return loadTaxonomy(projectPath)
+      return loadTaxonomy(this.deps.config)
     } catch (error) {
       errors.push(`分类索引读取失败：${errorMessage(error)}`)
       return { nodes: [], assignments: [] }
@@ -633,14 +634,13 @@ export class LibraryRebuildService {
   }
 
   private saveTaxonomyIfNeeded(
-    projectPath: string,
     nodes: readonly TaxonomyNode[],
     assignments: readonly TaxonomyAssignment[],
     errors: string[],
   ): void {
     if (nodes.length === 0 && assignments.length === 0) return
     try {
-      saveTaxonomy(projectPath, { nodes, assignments })
+      saveTaxonomy(this.deps.config, { nodes, assignments })
     } catch (error) {
       errors.push(`分类索引写入失败：${errorMessage(error)}`)
     }

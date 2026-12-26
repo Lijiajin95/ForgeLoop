@@ -12,7 +12,7 @@
     "test": "pnpm --filter forgeloop-dsh run test",
     "check": "pnpm --filter forgeloop-dsh run check",
     "lint": "node scripts/ts/run-oxlint.ts",
-    "format:check": "prettier --check \"packages/forgeloop/{src,tests}/**/*.ts\" \"scripts/ts/**/*.ts\" \"docs/**/*.md\"",
+    "format:check": "prettier --check \"packages/forgeloop/{src,tests}/**/*.ts\" \"scripts/ts/**/*.ts\"",
     "check:repo": "node scripts/ts/check-repo.ts",
     "check:commit": "node scripts/ts/check-repo.ts --coverage",
     "check:commit:light": "node scripts/ts/check-repo.ts --fast",

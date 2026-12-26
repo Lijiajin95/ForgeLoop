@@ -10,6 +10,7 @@ import { createLibraryRebuild } from '../src/runtime/library-rebuild.js'
 import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
 import { publishLibraryEntry } from '../src/runtime/library-storage.js'
 import { readLibraryDocument } from '../src/runtime/library-docs.js'
+import { loadTaxonomy } from '../src/runtime/library-taxonomy.js'
 import { asyncResult } from './support/runtime.js'
 
 let dir = ''
@@ -217,6 +218,8 @@ describe('versioned library rebuild', () => {
     if (!material) throw new Error('没有采集到材料')
     const candidate = {
       id: 'rules.cancel-shipped-order',
+      domain: 'orders',
+      type: 'rule',
       title: '已发货订单的取消',
       topics: ['order.cancel'],
       summary: '已发货订单在签收前可以取消。',
@@ -243,7 +246,17 @@ describe('versioned library rebuild', () => {
       gaps: [],
     }
     const service = createLibraryRebuild(config, repo, {
-      run: () => asyncResult(() => completed(JSON.stringify({ candidates: [candidate] }))),
+      run: () =>
+        asyncResult(() =>
+          completed(
+            JSON.stringify({
+              candidates: [candidate],
+              taxonomy_nodes: [
+                { id: 'orders', name: '订单', scope: '订单', parent: '', aliases: [] },
+              ],
+            }),
+          ),
+        ),
     })
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
@@ -285,7 +298,10 @@ describe('versioned library rebuild', () => {
     expect(service.confirm(runId, 'owner-confirm:web-decision:sample').confirmed).toEqual([])
     expect(repo.libraryStore.latestVersion(candidate.id)).toBe(2)
 
-    expect(existsSync(join(dir, 'docs/product/library/rules.cancel-shipped-order.md'))).toBe(false)
+    expect(existsSync(join(dir, 'docs/product'))).toBe(false)
+    expect(loadTaxonomy(config).assignments).toEqual([
+      { entryId: candidate.id, domain: 'orders', type: 'rule', crossRefs: [] },
+    ])
   })
 })
 

@@ -2,7 +2,8 @@ import { asRecord } from './domain/json.js'
 import { randomUUID } from 'node:crypto'
 import type { ForgeLoopRuntime } from './runtime/service.js'
 import type { ForgeLoopConfig } from './config.js'
-import { readProjectDoc, resolveProjectDoc, writeProjectDoc } from './runtime/project-docs.js'
+import { readStateSnapshot } from './runtime/state-storage.js'
+import { readProjectDoc, resolveDocument, writeProjectDoc } from './runtime/project-docs.js'
 import { fetchWeb, searchWeb, WEB_KEY_NOTE } from './runtime/web-tools.js'
 import { errorMessage } from './domain/errors.js'
 import { readLibraryDocument } from './runtime/library-docs.js'
@@ -517,7 +518,7 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
     tool({
       name: 'forgeloop_read_project_doc',
       description:
-        'Read one Markdown document inside the current project. Only .md files inside the project are allowed; code and files outside the project are rejected. Used by the product Agent to review existing docs and business context.',
+        'Read managed Markdown from project records, falling back to legacy project files. Only .md files inside the project are allowed; code and files outside the project are rejected. Used by the product Agent to review existing docs and business context.',
       parameters: {
         type: 'object',
         properties: {
@@ -530,7 +531,7 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
         const config = scope.config
         const path = stringArg(args, 'path')
         if (path === undefined) return Promise.resolve({ ok: false, text: 'path is required' })
-        const outcome = readProjectDoc(config.projectPath, path)
+        const outcome = readProjectDoc(config, path)
         if (!outcome.ok) return Promise.resolve({ ok: false, text: outcome.reason })
         return Promise.resolve({
           ok: true,
@@ -547,7 +548,7 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
     tool({
       name: 'forgeloop_write_project_doc',
       description:
-        'Create or overwrite one Markdown document inside the current project. Only .md files inside the project are allowed; code is rejected. The business context document is written by the runtime from the analysis result, not through this tool.',
+        'Save Markdown under the project records directory without changing the source checkout. Only project-relative .md paths are allowed. The business context document is written by the runtime from the analysis result, not through this tool.',
       parameters: {
         type: 'object',
         properties: {
@@ -565,7 +566,7 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
           return Promise.resolve({ ok: false, text: 'content is required' })
         }
         // 路径比较忽略大小写，避免在大小写不敏感的文件系统上换一种写法绕过。
-        const target = resolveProjectDoc(config.projectPath, path)
+        const target = resolveDocument(config, path, true)
         const relative = target.ok ? target.relative.toLowerCase() : ''
         if (relative.startsWith(`${LIBRARY_DOC_DIR}/`) || relative === TAXONOMY_PATH) {
           return Promise.resolve({ ok: false, text: '需求库与分类索引由项目内的受控发布流程写入' })
@@ -579,7 +580,7 @@ export function buildScopedTools(resolve: ToolScopeResolver): ToolDefinitionLike
             text: `业务背景文档 ${config.businessContextDoc} 由程序在分析结束时同步：请在分析结果里给出 business_context，不要用工具直接写这个文件`,
           })
         }
-        const outcome = writeProjectDoc(config.projectPath, path, args['content'])
+        const outcome = writeProjectDoc(config, path, args['content'])
         if (!outcome.ok) return Promise.resolve({ ok: false, text: outcome.reason })
         return Promise.resolve({
           ok: true,
@@ -875,12 +876,37 @@ function stateTool(resolve: ToolScopeResolver): ToolDefinitionLike {
     parameters: {
       type: 'object',
       properties: {
+        snapshot_id: {
+          type: 'string',
+          description: 'Read a verified snapshot body by id instead of listing summaries',
+        },
+        offset: { type: 'number', description: 'Character offset for reading a long snapshot' },
         limit: { type: 'number', description: 'How many recent snapshots to return (1-50)' },
       },
       required: [],
       additionalProperties: false,
     },
     run(args, scope) {
+      const snapshotId = stringArg(args, 'snapshot_id')
+      if (snapshotId !== undefined) {
+        try {
+          const body = readStateSnapshot(scope.config.recordsRoot, scope.runtime.repo, snapshotId)
+          const offset =
+            typeof args['offset'] === 'number' ? Math.max(0, Math.trunc(args['offset'])) : 0
+          const end = offset + 16000
+          return Promise.resolve({
+            ok: true,
+            text: '已读取状态快照 ' + snapshotId,
+            data: {
+              snapshotId,
+              content: body.slice(offset, end),
+              nextOffset: end < body.length ? end : null,
+            },
+          })
+        } catch (error) {
+          return Promise.resolve({ ok: false, text: errorMessage(error) })
+        }
+      }
       const raw = args['limit']
       const limit =
         typeof raw === 'number' && Number.isFinite(raw)
@@ -913,7 +939,7 @@ function libraryEntryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
   return tool({
     name: 'forgeloop_read_library_entry',
     description:
-      'Read one requirement-library entry by id. Entries are project Markdown with a JSON header; the body (or the referenced document) is returned for progressive disclosure.',
+      'Read a requirement-library entry by id. Stored entries include their effective version and content.',
     parameters: {
       type: 'object',
       properties: {
@@ -940,7 +966,14 @@ function libraryEntryTool(resolve: ToolScopeResolver): ToolDefinitionLike {
       return Promise.resolve({
         ok: true,
         text: `已读取需求库条目 ${id}`,
-        data: { id, status: found.entry.status, content: found.content },
+        data: {
+          id,
+          status: found.entry.status,
+          content: found.content,
+          ...(found.entry.bodySha256?.length === 64
+            ? { version: 'v' + String(found.entry.entryVersion) }
+            : {}),
+        },
       })
     },
   })

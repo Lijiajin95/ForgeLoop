@@ -63,6 +63,7 @@ import {
   type LibraryEntry,
 } from '../domain/library.js'
 import { refreshLibraryIndex } from './library-docs.js'
+import { resolveLibraryVersion } from './library-versions.js'
 import {
   applicableLibraryEntries,
   loadTaxonomy,
@@ -486,7 +487,23 @@ export class ExecutionPlan {
       inputKind: draft.inputKind,
       previous: input.previousAnalysis ? analysisSpecOf(input.previousAnalysis) : null,
       requirementTexts: input.requirement.versions.map((version) => version.text),
-      projectDocExists: (relative) => projectDocExists(this.deps.config.projectPath, relative),
+      projectDocExists: (relative) => projectDocExists(this.deps.config, relative),
+      lookupLibraryEntry: (id) => {
+        const library = this.deps.repo.libraryStore
+        const original = input.libraryEntries.find((item) => item.id === id)
+        const row = library.byId(id)
+        if (!original || !row || row.missing) return undefined
+        const found = resolveLibraryVersion({
+          recordsRoot: this.deps.config.recordsRoot,
+          library,
+          row,
+        })
+        if (!found.ok) return undefined
+        const { entry, currentVersion, confirmed, sha256 } = found.value
+        if (original.entryVersion !== currentVersion || original.bodySha256 !== sha256)
+          return undefined
+        return { id: entry.id, version: currentVersion, body: entry.body, confirmed }
+      },
       knownRequirementIds: this.deps.repo
         .listRequirements(this.deps.config.project)
         .map((item) => item.reqId),
@@ -609,7 +626,7 @@ export class ExecutionPlan {
       currentText: requirement.versions.map((version) => version.text).join('\n'),
     })
     const docPath = this.deps.config.businessContextDoc
-    const business = readProjectDoc(this.deps.config.projectPath, docPath)
+    const business = readProjectDoc(this.deps.config, docPath)
     return analysisPrompt(requirement, facts, {
       businessContext: business.ok ? business.content : '',
       businessContextDoc: docPath,
@@ -636,7 +653,7 @@ export class ExecutionPlan {
       repo: this.deps.repo,
       now: this.deps.now(),
     })
-    const taxonomy = loadTaxonomy(this.deps.config.projectPath)
+    const taxonomy = loadTaxonomy(this.deps.config)
     const entries = applicableLibraryEntries(
       loaded.entries.map((item) => item.entry),
       taxonomy,
@@ -929,7 +946,7 @@ export class ExecutionPlan {
   }): { ok: true; sha256: string } | { ok: false; reason: string } {
     if (!input.businessContext.changed) return { ok: true, sha256: '' }
     const written = writeProjectDoc(
-      this.deps.config.projectPath,
+      this.deps.config,
       this.deps.config.businessContextDoc,
       input.businessContext.document,
     )

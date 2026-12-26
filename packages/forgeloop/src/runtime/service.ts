@@ -493,8 +493,8 @@ ${answer}`
         answeredAt: this.now(),
       })
     }
-    writeBackClarificationAnswers({
-      projectPath: this.config.projectPath,
+    const warning = writeBackClarificationAnswers({
+      recordsRoot: this.config.recordsRoot,
       repo: this.repo,
       now: this.now(),
       reqId: input.reqId,
@@ -502,11 +502,12 @@ ${answer}`
       answer,
     })
     const next = await this.analyzeRequirement(input.reqId, input.signal)
+    const message = [next.message, warning].filter(Boolean).join('\n')
     if (!next.ok) {
       return {
         ok: false,
         code: next.code,
-        message: next.message,
+        message,
         reqId: input.reqId,
         requirementVersion: refreshed?.versions.length,
       }
@@ -514,7 +515,7 @@ ${answer}`
     return {
       ok: true,
       code: 'ok',
-      message: next.message,
+      message,
       reqId: input.reqId,
       requirementVersion: refreshed?.versions.length,
       answeredQuestionIds: questions.map((question) => question.questionId),

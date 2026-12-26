@@ -1,4 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import type { ForgeLoopConfig } from '../config.js'
+import {
+  lstatSync,
+  renameSync,
+  rmSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import {
   basename,
   dirname,
@@ -99,8 +111,40 @@ export function resolveProjectDoc(projectPath: string, input: string): DocTarget
   return realTarget(root, target)
 }
 
-export function projectDocExists(projectPath: string, input: string): boolean {
-  const target = resolveProjectDoc(projectPath, input)
+type DocumentSource = string | ForgeLoopConfig
+
+export function resolveDocument(
+  source: DocumentSource,
+  input: string,
+  writing = false,
+): DocTargetResult {
+  if (typeof source === 'string') return resolveProjectDoc(source, input)
+  const original = resolveProjectDoc(source.projectPath, input)
+  if (!original.ok) return original
+  const logical = original.relative
+  if (!existsSync(source.recordsRoot)) {
+    if (!writing) return original
+    try {
+      mkdirSync(source.recordsRoot, { recursive: true })
+    } catch {
+      return { ok: false, reason: '记录目录不可用' }
+    }
+  }
+  const key = `projects/${source.project}/documents/managed/${logical}`
+  const target = resolveProjectDoc(source.recordsRoot, key)
+  if (
+    !target.ok ||
+    target.relative !== key ||
+    lstatSync(target.path, { throwIfNoEntry: false })?.isSymbolicLink() === true
+  ) {
+    return { ok: false, reason: '记录目录中的文档路径不可用' }
+  }
+  if (!writing && !existsSync(target.path)) return original
+  return { ...target, relative: logical }
+}
+
+export function projectDocExists(projectPath: DocumentSource, input: string): boolean {
+  const target = resolveDocument(projectPath, input)
   if (!target.ok) return false
   try {
     return statSync(target.path).isFile()
@@ -118,8 +162,8 @@ export type DocReadResult =
     }
   | { readonly ok: false; readonly reason: string }
 
-export function readProjectDoc(projectPath: string, input: string): DocReadResult {
-  const target = resolveProjectDoc(projectPath, input)
+export function readProjectDoc(projectPath: DocumentSource, input: string): DocReadResult {
+  const target = resolveDocument(projectPath, input)
   if (!target.ok) return target
   try {
     const size = statSync(target.path).size
@@ -143,11 +187,11 @@ export type DocWriteResult =
   | { readonly ok: false; readonly reason: string }
 
 export function writeProjectDoc(
-  projectPath: string,
+  projectPath: DocumentSource,
   input: string,
   content: string,
 ): DocWriteResult {
-  const target = resolveProjectDoc(projectPath, input)
+  const target = resolveDocument(projectPath, input, true)
   if (!target.ok) return target
   const bytes = Buffer.byteLength(content, 'utf8')
   if (bytes > MAX_DOC_WRITE_BYTES) {
@@ -155,7 +199,13 @@ export function writeProjectDoc(
   }
   try {
     mkdirSync(dirname(target.path), { recursive: true })
-    writeFileSync(target.path, content, 'utf8')
+    const temp = target.path + '.' + randomUUID() + '.tmp'
+    try {
+      writeFileSync(temp, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+      renameSync(temp, target.path)
+    } finally {
+      rmSync(temp, { force: true })
+    }
     return { ok: true, path: target.relative, bytes }
   } catch {
     return { ok: false, reason: `文档写入失败：${target.relative}` }
