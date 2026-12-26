@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { ARCHITECTURE_OBSERVATIONS_SCHEMA } from './architecture-observations.js'
 import { ARCHITECTURE_METRICS_SCHEMA } from './architecture-metrics.js'
+import { ARCHITECTURE_SEMANTIC_REVIEWS_SCHEMA } from './architecture-semantic-reviews.js'
 import { ARCHITECTURE_P1_SCHEMA } from './architecture-p1.js'
 import { ANALYSIS_PENDING } from '../domain/status.js'
 
@@ -1111,6 +1112,7 @@ export class Database {
       handle.exec(SCHEMA)
       handle.exec(ARCHITECTURE_METRICS_SCHEMA)
       handle.exec(ARCHITECTURE_P1_SCHEMA)
+      handle.exec(ARCHITECTURE_SEMANTIC_REVIEWS_SCHEMA)
       handle.exec(ARCHITECTURE_OBSERVATIONS_SCHEMA)
       ensureColumn(
         handle,

@@ -611,3 +611,48 @@ export function resolveLibraryVersion(input: {
     },
   }
 }
+
+interface AsOfVersion {
+  readonly version: number
+  readonly digest: string
+  readonly body: string
+  readonly confirmed: boolean
+}
+
+export function libraryVersionAt(input: {
+  readonly library: LibraryStore
+  readonly recordsRoot: string
+  readonly row: LibraryEntryRow
+  readonly cutoff: number
+}): AsOfVersion | string {
+  const { row, recordsRoot, cutoff, library } = input
+  const versions = library.versions(row.id)
+  const visible = versions.filter((version) => Date.parse(version.createdAt) <= cutoff)
+  const last = visible.at(-1)
+  if (!last) return 'version-outside-window'
+  if (last.status === 'superseded') return 'superseded'
+  if (versions.length === visible.length) {
+    const current = resolveLibraryVersion(input)
+    if (!current.ok) return current.issues.map((issue) => issue.kind).join(', ')
+  }
+  let draft: AsOfVersion | undefined
+  for (const version of visible.reverse()) {
+    if (version.status === 'superseded') break
+    if (draft && version.status === 'draft') continue
+    const checked = verifyVersion({ recordsRoot, row, version })
+    if (!checked.ok) return checked.issues.map((issue) => issue.kind).join(', ')
+    const { entry } = checked.value
+    const confirmed =
+      confirmationBasisOf(row, version, entry) !== null &&
+      (row.confirmedVersion !== version.version || Date.parse(row.confirmedAt) <= cutoff)
+    const value = {
+      version: version.version,
+      digest: version.bodySha256,
+      body: entry.body,
+      confirmed,
+    }
+    if (confirmed) return value
+    draft ??= value
+  }
+  return draft ?? 'version-outside-window'
+}
