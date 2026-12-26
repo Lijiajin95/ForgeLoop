@@ -1,4 +1,5 @@
 import type { Database } from './db.js'
+import { num, text, type Row } from './rows.js'
 import { QUEUE_CLAIMED, QUEUE_QUEUED } from '../domain/requirement-queue.js'
 import type {
   NewQueueEntry,
@@ -6,19 +7,12 @@ import type {
   RequirementQueueStore,
 } from '../domain/requirement-queue.js'
 
-type Row = Record<string, unknown>
-
-function text(row: Row, key: string): string {
-  const value = row[key]
-  return typeof value === 'string' ? value : ''
-}
-
 function entryFromRow(row: Row): RequirementQueueEntry {
   return {
     requirementId: text(row, 'req_id'),
     project: text(row, 'project'),
     enqueuedAt: text(row, 'enqueued_at'),
-    sequence: Number(row['sequence'] ?? 0),
+    sequence: num(row, 'sequence'),
     state: text(row, 'state') === QUEUE_CLAIMED ? QUEUE_CLAIMED : QUEUE_QUEUED,
     claimedAt: text(row, 'claimed_at'),
   }
@@ -36,7 +30,7 @@ export class SqliteRequirementQueueStore implements RequirementQueueStore {
       const row = this.db
         .prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM requirement_queue')
         .get()
-      const sequence = Number(row?.['next'] ?? 1)
+      const sequence = num(row, 'next', 1)
       this.db.handle
         .prepare(
           `INSERT INTO requirement_queue (req_id, project, enqueued_at, sequence, state, claimed_at)

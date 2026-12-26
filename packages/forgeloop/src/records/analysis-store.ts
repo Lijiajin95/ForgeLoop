@@ -87,7 +87,7 @@ export class AnalysisStore {
     const row = this.db
       .prepare('SELECT MAX(analysis_version) AS version FROM requirement_analyses WHERE req_id = ?')
       .get(reqId)
-    return (row ? num(row, 'version') : 0) + 1
+    return num(row, 'version') + 1
   }
 
   record(
@@ -413,7 +413,7 @@ export class AnalysisStore {
         'SELECT COALESCE(MAX(attempt), 0) AS latest FROM requirement_analysis_attempts WHERE req_id = ? AND requirement_version = ?',
       )
       .get(reqId, requirementVersion)
-    const latest = row === undefined ? 0 : num(row, 'latest')
+    const latest = num(row, 'latest')
     return latest + 1
   }
 

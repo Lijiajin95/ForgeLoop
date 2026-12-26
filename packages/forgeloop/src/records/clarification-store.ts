@@ -87,7 +87,7 @@ export class ClarificationStore {
            WHERE req_id = ? AND analysis_version = ? AND question_id = ?`,
         )
         .get(answer.reqId, answer.analysisVersion, answer.questionId)
-      const seq = (row ? num(row, 'seq') : 0) + 1
+      const seq = num(row, 'seq') + 1
       this.db
         .prepare(
           `INSERT INTO requirement_clarification_question_answers

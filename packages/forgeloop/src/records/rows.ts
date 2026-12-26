@@ -83,9 +83,8 @@ export function opsSeverityOf(row: Row): OpsSeverity {
   return oneOf(text(row, 'severity'), OPS_SEVERITIES, '运维事件 severity')
 }
 
-export function num(row: Row, key: string): number {
-  const value = row[key]
-  return typeof value === 'number' ? value : Number(value ?? 0)
+export function num(row: Row | undefined, key: string, fallback = 0): number {
+  return Number(row?.[key] ?? fallback)
 }
 
 export function nullableNum(row: Row, key: string): number | null {

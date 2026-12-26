@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Database } from '../src/records/db.js'
-import { admissionBasisFromJson, verificationAttemptRow } from '../src/records/rows.js'
+import {
+  admissionBasisFromJson,
+  nullableNum,
+  num,
+  verificationAttemptRow,
+} from '../src/records/rows.js'
 import { Repository } from '../src/records/repository.js'
 
 let repo: Repository
@@ -383,4 +388,17 @@ it('keeps empty or malformed legacy blocking lists out of the reported failure r
     trustedSource: false,
   })
   expect(admissionBasisFromJson('{"analysisVersion":"8"}').analysisVersion).toBe(8)
+})
+
+it('distinguishes an absent SQLite result, SQL NULL, a stored zero and a numeric legacy string', () => {
+  const none = repo.db.prepare('SELECT 1 AS n WHERE 0').get()
+  const empty = repo.db.prepare('SELECT MAX(1) AS n WHERE 0').get()
+  const zero = repo.db.prepare('SELECT 0 AS n').get()
+  expect(num(none, 'n')).toBe(0)
+  expect(num(none, 'n', 1)).toBe(1)
+  expect(num(empty, 'n')).toBe(0)
+  expect(num(zero, 'n', 1)).toBe(0)
+  expect(nullableNum({ n: null }, 'n')).toBeNull()
+  expect(nullableNum({ n: '12' }, 'n')).toBe(12)
+  expect(num({ n: '23' }, 'n')).toBe(23)
 })

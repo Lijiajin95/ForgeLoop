@@ -256,7 +256,7 @@ export class LibraryStore {
         .prepare('SELECT MAX(version) AS version FROM library_entry_versions WHERE id = ?')
         .get(id),
     )
-    return row ? num(row, 'version') : 0
+    return num(row, 'version')
   }
 
   versions(id: string): LibraryVersionRow[] {

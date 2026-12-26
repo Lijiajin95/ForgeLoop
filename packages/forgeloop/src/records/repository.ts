@@ -226,7 +226,7 @@ export class Repository extends DevSessionStore {
     const row = this.db
       .prepare('SELECT MAX(version) AS version FROM requirement_versions WHERE req_id = ?')
       .get(reqId)
-    return row ? num(row, 'version') : 0
+    return num(row, 'version')
   }
 
   appendVersion(input: {
@@ -525,7 +525,7 @@ export class Repository extends DevSessionStore {
     const row = this.db
       .prepare('SELECT MAX(plan_version) AS version FROM requirement_task_plans WHERE req_id = ?')
       .get(reqId)
-    return (row ? num(row, 'version') : 0) + 1
+    return num(row, 'version') + 1
   }
 
   recordTaskPlan(plan: TaskPlan): void {
@@ -1237,13 +1237,13 @@ export class Repository extends DevSessionStore {
     const row = this.db
       .prepare('SELECT COUNT(*) AS count FROM requirement_dev_clarifications WHERE req_id = ?')
       .get(reqId)
-    return row ? num(row, 'count') : 0
+    return num(row, 'count')
   }
   grantCount(reqId: string): number {
     const row = this.db
       .prepare('SELECT COUNT(*) AS count FROM requirement_grants WHERE req_id = ?')
       .get(reqId)
-    return 1 + (row ? num(row, 'count') : 0)
+    return 1 + num(row, 'count')
   }
 
   appendGrant(reqId: string, grantedBy: string, now: string): number {
@@ -1323,7 +1323,7 @@ export class Repository extends DevSessionStore {
            FROM requirement_budget_extensions WHERE req_id = ?`,
         )
         .get(input.reqId)
-      const seq = row ? num(row, 'next_seq') : 1
+      const seq = num(row, 'next_seq', 1)
       this.db
         .prepare(
           `INSERT INTO requirement_budget_extensions
