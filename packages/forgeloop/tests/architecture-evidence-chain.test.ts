@@ -332,6 +332,85 @@ describe('architecture task evidence chain', () => {
   })
 })
 
+it('keeps attempts and unknown retention scoped to each task candidate under one final commit', () => {
+  requirement('shared')
+  plan('shared', 1, ['t1', 't2'])
+  const firstDiff = SHA('shared-one')
+  const secondDiff = SHA('shared-two')
+  const firstId = '1'.repeat(64)
+  const secondId = '2'.repeat(64)
+  artifact('shared', 't1', firstDiff, { files: ['src/one.ts'] })
+  artifact('shared', 't2', secondDiff, { files: ['src/two.ts'] })
+  candidate('shared', 1, firstId, firstDiff)
+  candidate('shared', 2, secondId, secondDiff)
+  commit('shared', firstId, ['src/one.ts', 'src/two.ts'])
+  commit('shared', secondId, ['src/one.ts', 'src/two.ts'])
+  const attempts = [
+    { id: 'shared-a1', candidate: firstId, verdict: 'pass', at: '2026-12-21T09:40:00.000Z' },
+    { id: 'shared-a2', candidate: secondId, verdict: 'block', at: '2026-12-21T09:50:00.000Z' },
+  ]
+  for (const item of attempts) {
+    db.handle
+      .prepare(
+        `INSERT INTO requirement_verification_attempts
+            (attempt_id, req_id, plan_version, candidate_sha256, attempt_number, previous_attempt_id,
+             requirement_version, workspace_sha256, verdict, failure_kind, blocking_json, reason,
+             report_json, report_path, report_sha256, evidence_dir, session_id, verified_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        item.id,
+        'shared',
+        1,
+        item.candidate,
+        1,
+        '',
+        1,
+        '',
+        item.verdict,
+        '',
+        '[]',
+        '',
+        '{}',
+        '',
+        '',
+        '',
+        '',
+        item.at,
+      )
+  }
+  const unknownRetention = {
+    acceptanceVerdict: null,
+    retention: 'unknown',
+    retentionLevel: 'unknown',
+    retentionDetail: null,
+    delivered: false,
+    deployed: false,
+  }
+  expect(taskEvidenceChains(db.handle, { project: 'p', from: null, to: NOW })).toMatchObject([
+    {
+      id: 'shared/1/t1',
+      commitSha: COMMIT,
+      linkedCandidateSha256: firstId,
+      evidenceCandidateSha256: firstId,
+      linkRelation: 'direct',
+      verificationAttempts: 1,
+      verificationVerdict: 'pass',
+      ...unknownRetention,
+    },
+    {
+      id: 'shared/1/t2',
+      commitSha: COMMIT,
+      linkedCandidateSha256: secondId,
+      evidenceCandidateSha256: secondId,
+      linkRelation: 'direct',
+      verificationAttempts: 1,
+      verificationVerdict: 'block',
+      ...unknownRetention,
+    },
+  ])
+})
+
 describe('architecture task evidence chain exclusions', () => {
   it('excludes cross-project, wrong-version, wrong-baseline and post-cutoff evidence and dedupes attempts', () => {
     requirement('other', 'other')
