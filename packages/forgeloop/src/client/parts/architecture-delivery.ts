@@ -62,6 +62,124 @@ function timeline(item: Fact, zh: boolean) {
   )
 }
 
+function baselineReason(reason: unknown, zh: boolean) {
+  const reasons: Record<string, readonly [string, string]> = {
+    'baseline-not-captured': ['历史记录未采集基线', 'No baseline in archive'],
+    'baseline-digest-mismatch': ['基线摘要不匹配', 'Baseline digest mismatch'],
+    'missing-git-tree': ['缺少 Git 源码树', 'Git tree missing'],
+    'missing-architecture-policy': ['快照缺少架构契约', 'Architecture policy missing'],
+    'unreadable-policy': ['无法读取架构契约', 'Policy unreadable'],
+    'evaluator-unavailable': ['评估器不可用', 'Evaluator unavailable'],
+    'governance-mismatch': ['检查器或契约与配置不匹配', 'Checker or policy mismatch'],
+    'snapshot-or-policy-mismatch': ['提交或契约不匹配', 'Commit or policy mismatch'],
+    'incomplete-graph': ['扫描未覆盖全部模块', 'Incomplete graph'],
+    'baseline-collection-failed': ['基线采集失败', 'Baseline capture failed'],
+    'invalid-baseline-graph': ['基线依赖图无效', 'Invalid graph'],
+    'invalid-baseline-identity': ['基线身份无效', 'Invalid baseline identity'],
+  }
+  return reasons[text(reason)]?.[zh ? 0 : 1] ?? text(reason)
+}
+
+function baselineLinks(raw: unknown, label: string, short: boolean) {
+  if (!Array.isArray(raw) || raw.length === 0) return null
+  return h(
+    'p',
+    null,
+    label,
+    raw.map((id: unknown) => h('span', { key: text(id) }, ' ', short ? identity(id) : text(id))),
+  )
+}
+
+function baselineView(b: Fact, zh: boolean) {
+  const label = (cn: string, en: string) => (zh ? cn : en)
+  const pc = b['propagationCost']
+  const changed =
+    typeof b['snapshotTree'] === 'string' &&
+    typeof b['baselineTree'] === 'string' &&
+    b['snapshotTree'] !== b['baselineTree']
+  const observed =
+    b['status'] === 'measured' &&
+    typeof pc === 'number' &&
+    Number.isFinite(pc) &&
+    pc >= 0 &&
+    pc <= 1
+  return h(
+    'details',
+    {
+      key: JSON.stringify([
+        b['requirementVersion'],
+        b['planVersion'],
+        b['baselineCommit'],
+        b['snapshotCommit'],
+      ]),
+      'data-execution-baseline': true,
+    },
+    h(
+      'summary',
+      null,
+      label('开发前架构 · 需求 v', 'Pre-development architecture · Requirement v'),
+      text(b['requirementVersion']),
+      label(' · 方案 v', ' · Plan v'),
+      text(b['planVersion']),
+      ' · ',
+      observed ? 'PC ' + (pc * 100).toFixed(2) + '%' : baselineReason(b['reason'], zh),
+    ),
+    h(
+      'p',
+      null,
+      label('基线提交 ', 'Baseline '),
+      identity(b['baselineCommit']),
+      label(' · 执行快照 ', ' · Execution snapshot '),
+      identity(b['snapshotCommit']),
+    ),
+    changed
+      ? h(
+          'p',
+          null,
+          label(
+            '执行快照与基线源码不同，指标按执行快照计算。',
+            'Execution tree differs from baseline. Metrics use the execution snapshot.',
+          ),
+        )
+      : null,
+    observed
+      ? h(
+          'p',
+          null,
+          label('模块 ', 'Modules '),
+          text(b['modules']),
+          label(' · 依赖边 ', ' · Edges '),
+          text(b['edges']),
+          label(' · 可达对（含自身） ', ' · Reachable pairs (including self) '),
+          text(b['reachablePairs']),
+          ' / ',
+          text(b['modules']),
+          '² · ',
+          formatMoment(text(b['measuredAt'])),
+        )
+      : null,
+    baselineLinks(b['taskIds'], label('任务', 'Tasks'), false),
+    baselineLinks(b['candidateIds'], label('候选', 'Candidates'), true),
+    baselineLinks(b['commitShas'], label('提交', 'Commits'), true),
+    observed
+      ? h(
+          'p',
+          null,
+          label('源码树 ', 'Trees '),
+          identity(b['baselineTree']),
+          ' → ',
+          identity(b['snapshotTree']),
+          label(' · 契约 ', ' · Policy '),
+          identity(b['policySha256']),
+          label(' · 检查器 ', ' · Checker '),
+          identity(b['checkerSha256']),
+          label(' · 度量 ', ' · Measurement '),
+          identity(b['measurementSha256']),
+        )
+      : null,
+  )
+}
+
 function itemView(item: Fact, zh: boolean, onOpen: (id: string) => void) {
   const id = text(item['id'])
   const files = item['files']
@@ -102,6 +220,7 @@ function itemView(item: Fact, zh: boolean, onOpen: (id: string) => void) {
         h('div', { key: name }, h('dt', null, name), h('dd', null, value)),
       ),
     ),
+    rows(item['baselines']).map((b) => baselineView(b, zh)),
     rows(item['tasks']).map((task) =>
       h(
         'p',

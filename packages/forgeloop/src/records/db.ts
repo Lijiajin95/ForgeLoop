@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { ARCHITECTURE_OBSERVATIONS_SCHEMA } from './architecture-observations.js'
 import { ARCHITECTURE_METRICS_SCHEMA } from './architecture-metrics.js'
+import { ARCHITECTURE_SEMANTIC_REVIEWS_SCHEMA } from './architecture-semantic-reviews.js'
 import { ARCHITECTURE_P1_SCHEMA } from './architecture-p1.js'
 import { ANALYSIS_PENDING } from '../domain/status.js'
 
@@ -787,6 +788,18 @@ CREATE TABLE IF NOT EXISTS requirement_stops (
     resumed_at TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS architecture_execution_baselines (
+    project TEXT NOT NULL,
+    req_id TEXT NOT NULL,
+    requirement_version INTEGER NOT NULL,
+    plan_version INTEGER NOT NULL,
+    baseline_commit TEXT NOT NULL,
+    snapshot_commit TEXT NOT NULL,
+    measured_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+    digest TEXT NOT NULL,
+    PRIMARY KEY (project,req_id,requirement_version,plan_version,baseline_commit,snapshot_commit)
+);
 CREATE TABLE IF NOT EXISTS requirement_code_candidates (
     req_id TEXT NOT NULL,
     plan_version INTEGER NOT NULL,
@@ -1111,6 +1124,7 @@ export class Database {
       handle.exec(SCHEMA)
       handle.exec(ARCHITECTURE_METRICS_SCHEMA)
       handle.exec(ARCHITECTURE_P1_SCHEMA)
+      handle.exec(ARCHITECTURE_SEMANTIC_REVIEWS_SCHEMA)
       handle.exec(ARCHITECTURE_OBSERVATIONS_SCHEMA)
       ensureColumn(
         handle,

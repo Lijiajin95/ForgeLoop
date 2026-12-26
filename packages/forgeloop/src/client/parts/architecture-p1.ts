@@ -1,3 +1,4 @@
+import { SemanticReview } from './architecture-semantic-review'
 import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
 
@@ -1102,7 +1103,7 @@ function candidateList(t: Translator, items: readonly unknown[]) {
   )
 }
 
-function semanticSection(t: Translator, view: P1View) {
+function semanticSection(t: Translator, view: P1View, reader?: Reader) {
   const semantic = view.semantic
   if (semantic === null)
     return h(
@@ -1134,6 +1135,13 @@ function semanticSection(t: Translator, view: P1View) {
       ),
     ),
     candidateList(t, semantic.candidates ?? []),
+    reader && view.head !== null && (semantic.candidates?.length ?? 0) > 0
+      ? h(SemanticReview, {
+          reader,
+          commit: view.head,
+          zh: t('reliability.architecture.catalogLanguage') === 'zh',
+        })
+      : null,
     h('h6', null, p1(t, 'semantic.formalReadings')),
     readings.length === 0
       ? h('p', { className: 'flb-rel-empty' }, p1(t, 'semantic.empty'))
@@ -1925,14 +1933,14 @@ function SelectedDetail(props: {
           ? '该提交缺少复杂度与风险数据，请点击「立即评估」。'
           : 'No complexity or risk data. Select Evaluate now.'),
     )
-  return h(DetailBody, { t, view: result.view })
+  return h(DetailBody, { t, view: result.view, reader })
 }
 
-function DetailBody(props: { t: Translator; view: P1View }) {
-  return renderDetail(props.t, props.view)
+function DetailBody(props: { t: Translator; view: P1View; reader: Reader }) {
+  return renderDetail(props.t, props.view, props.reader)
 }
 
-function renderDetail(t: Translator, view: P1View) {
+function renderDetail(t: Translator, view: P1View, reader?: Reader) {
   const windows = view.windows
   const propagation = view.propagation
   const [windowKey, setWindowKey] = ReactRuntime.useState('')
@@ -1966,7 +1974,7 @@ function renderDetail(t: Translator, view: P1View) {
       topFilesTable(t, view),
       riskSection(t, view),
       decouplingSection(t, view),
-      semanticSection(t, view),
+      semanticSection(t, view, reader),
     ),
     h(
       'section',

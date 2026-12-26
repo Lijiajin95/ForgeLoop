@@ -503,17 +503,20 @@ function semanticMappingOf(input: {
     .flatMap((commit) => commit.files.map((file) => file.path))
     .filter((path) => /(^|\/)(tests?|__tests__)\//.test(path) || /\.test\.ts$/.test(path))
   const tests = [...new Set(testFiles)].sort().map((testPath) => ({ testPath }))
+  const productionFiles = input.files.map((file) => file.path)
+  const libraryQuery = {
+    recordsRoot: input.libraryRoot,
+    project: input.project,
+    cutoff: input.cutoff,
+    commits,
+    productionFiles,
+  }
   return analyzeSemanticMapping({
-    ...semanticLibraryInput({
-      recordsRoot: input.libraryRoot,
-      project: input.project,
-      cutoff: input.cutoff,
-      commits,
-    }),
+    ...semanticLibraryInput(libraryQuery),
     commits,
     sourceReferences,
     tests,
-    productionFiles: input.files.map((file) => file.path),
+    productionFiles,
   })
 }
 

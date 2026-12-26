@@ -190,6 +190,78 @@ const delivery = {
 }
 
 describe('Delivery costs by intake window', () => {
+  it.each([en, zh])(
+    'shows the precise execution tree and never fills a missing baseline with zero (%#)',
+    async (t) => {
+      const baselines = [
+        {
+          planVersion: 2,
+          requirementVersion: 1,
+          status: 'measured',
+          measuredAt: at,
+          baselineCommit: first,
+          snapshotCommit: head,
+          baselineTree: first,
+          snapshotTree: last,
+          modules: 2,
+          edges: 1,
+          reachablePairs: 3,
+          propagationCost: 0.75,
+          taskIds: ['check1'],
+          candidateIds: [last],
+          commitShas: [head],
+          policySha256: head,
+          checkerSha256: head,
+          measurementSha256: first,
+        },
+        {
+          planVersion: 3,
+          requirementVersion: 1,
+          status: 'unavailable',
+          reason: 'missing-git-tree',
+          baselineCommit: last,
+          snapshotCommit: head,
+          propagationCost: null,
+        },
+        {
+          planVersion: 4,
+          requirementVersion: 1,
+          status: 'unavailable',
+          reason: 'baseline-not-captured',
+        },
+      ]
+      const read = vi.fn<Reader['read']>().mockResolvedValue({
+        items: [{ id: 'REQ-5', status: 'delivered', createdAt: at, baselines }],
+      })
+      const withReaderForTest = withReader(read)
+      const view = mount(() =>
+        ArchitectureDelivery({
+          reader: withReaderForTest,
+          t,
+          window: 'all',
+          revision: 'test',
+          onOpen: vi.fn(),
+        }),
+      )
+      view.toggle(true)
+      const text = await view.advance()
+      expect(text).toContain('PC 75.00%')
+      expect(text).toContain('check1')
+      expect(text).toContain(
+        t === zh ? '执行快照与基线源码不同' : 'Execution tree differs from baseline',
+      )
+      expect(text).toContain(t === zh ? '缺少 Git 源码树' : 'Git tree missing')
+      expect(text).toContain(t === zh ? '历史记录未采集基线' : 'No baseline in archive')
+      expect(text).not.toContain('PC 0.00%')
+      expect(text).not.toContain(first)
+      expect(
+        view.elements.some(
+          (e) => e.tag === 'code' && e.props['title'] === first && e.text === 'aaaaaaaa',
+        ),
+      ).toBe(true)
+    },
+  )
+
   it.each([en, zh])('loads on expansion and links reviews to their own attempt (%#)', async (t) => {
     const read = vi.fn<Reader['read']>().mockResolvedValue(delivery)
     const reader = withReader(read)

@@ -1,3 +1,4 @@
+import { reviewSemanticMapping } from './architecture-semantic-review.js'
 import { parseLibraryEntry } from '../domain/library.js'
 import { asRecord } from '../domain/json.js'
 import type { ForgeLoopConfig } from '../config.js'
@@ -57,6 +58,7 @@ const BOARD_ENDPOINTS = [
   'reliability',
   'architecture-evaluate',
   'architecture-detail',
+  'architecture-semantic-review',
   'architecture-delivery',
   'delivery-metrics',
   'library',
@@ -1432,6 +1434,24 @@ function createBoardHandler(
   }
 }
 
+function semanticReview(body: BoardBody | null, context: BoardContext, scoped: boolean) {
+  if (!scoped || !body)
+    return boardResponse(boardFailure('forbidden', '需要绑定项目的看板会话'), 403)
+  try {
+    return boardResponse({
+      ok: true,
+      value: reviewSemanticMapping(
+        context.runtime.repo,
+        context.config,
+        body,
+        new Date().toISOString(),
+      ),
+    })
+  } catch (error) {
+    return boardResponse(boardFailure('conflict', errorMessage(error)), 409)
+  }
+}
+
 async function boardDispatch(
   body: BoardBody | null,
   endpoint: unknown,
@@ -1440,6 +1460,7 @@ async function boardDispatch(
 ): Promise<Response> {
   const started = performance.now()
   try {
+    if (endpoint === 'architecture-semantic-review') return semanticReview(body, context, scoped)
     const handled =
       handleRead(body, endpoint, context) ??
       handleWrite(body, endpoint, context) ??
