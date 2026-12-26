@@ -89,3 +89,13 @@ it('keeps commit context when rejecting missing or identical rename sources', ()
   expect(change('')).toThrow('重命名变更必须提供 oldPath：three src/z.ts')
   expect(change(z)).toThrow('重命名变更的 oldPath 不能等于 path：three src/z.ts')
 })
+
+it('does not count a removed change as a production commit or a co-change', () => {
+  const history = commits.slice()
+  Reflect.deleteProperty(history, '2')
+  const result = evaluateEvolutionWindow({ ...input, commits: history })
+  expect(result.window).toMatchObject({ selectedCommits: ['one', 'three'], selectedCommitCount: 2 })
+  expect(result.denominators.effectiveProductionCommitCount).toBe(2)
+  expect(result.coChanges.every((pair) => !pair.commitShas.includes('two'))).toBe(true)
+  expect(result.files.map((file) => file.path)).not.toContain(z)
+})

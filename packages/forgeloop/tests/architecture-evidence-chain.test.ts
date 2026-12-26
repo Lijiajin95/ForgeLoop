@@ -741,3 +741,36 @@ it('does not treat a corrupt plan or task linkage from a different patch as comm
     { commitSha: null, reasons: ['no-linked-candidate'] },
   ])
 })
+
+it('rejects impact samples when different archived task identities collapse to one display path', () => {
+  const fixture = [
+    ['r', 'nested/1/edit'],
+    ['r/1/nested', 'edit'],
+  ] as const
+  for (const [req, taskId] of fixture) {
+    requirement(req)
+    plan(req, 1, [taskId])
+    const diff = SHA('change ' + req)
+    const source = SHA('candidate ' + req)
+    artifact(req, taskId, diff, { files: ['src/entry.ts'] })
+    candidate(req, 1, source, diff)
+    commit(req, source, ['src/entry.ts'])
+  }
+  const chains = taskEvidenceChains(db.handle, {
+    project: 'p',
+    from: null,
+    to: NOW,
+    commit: COMMIT,
+  })
+  expect(chains.map((chain) => chain.id)).toEqual(['r/1/nested/1/edit', 'r/1/nested/1/edit'])
+  const batches = libraryWorkflowEvidence(
+    db.handle,
+    { project: 'p', commit: COMMIT, at: NOW },
+    {
+      definitions: [{ ref: 'test', block: { commit: COMMIT } }],
+      components: [{ id: 'core', files: ['src/entry.ts'] }],
+      componentRef: 'test',
+    },
+  )
+  expect(batches.find((row) => row.metric === 'task-impact')).toBeUndefined()
+})

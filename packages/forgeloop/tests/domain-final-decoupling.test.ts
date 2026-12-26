@@ -36,3 +36,20 @@ it('keeps files in path order across disjoint components sharing a layer, includ
   ])
   expect(incomplete.assignments).toEqual(complete.assignments)
 })
+
+it('preserves dependency direction if a removed intermediate layer leaves a gap in the input', () => {
+  const layerOrder = ['ui', 'legacy', 'core']
+  Reflect.deleteProperty(layerOrder, '1')
+  const result = structuralDecoupling({
+    layerOrder,
+    nodes: [
+      { path: 'view.ts', layer: 'ui', dependsOn: ['prices.ts'] },
+      { path: 'prices.ts', layer: 'core', dependsOn: [] },
+    ],
+  })
+  expect(result.status).toBe('measured')
+  expect(result.modules).toMatchObject([
+    { id: 'ui', files: ['view.ts'], outgoingEdges: 1 },
+    { id: 'core', files: ['prices.ts'], incomingEdges: 1 },
+  ])
+})

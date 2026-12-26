@@ -594,6 +594,20 @@ describe('task evidence', () => {
     recordCommit()
   })
 
+  it('preserves the exclusion count and selection time if no charged work can be attributed', () => {
+    const result = evidence({
+      taskCosts: [
+        { requirement: 'r', planVersion: 1, task: 'absent', reworkMs: 5, reason: 'retry' },
+      ],
+    })
+    expect(result.find((row) => row.metric === 'change-burden-debt')).toMatchObject({
+      from: end,
+      to: end,
+      samples: [],
+      exclusions: [{ reason: 'unknown-task', count: 1 }],
+    })
+  })
+
   it('falls back to the artifact clock for charged work if the task clock is damaged', () => {
     linkedTask('legacy-work', ['a.ts'], 'invalid')
     const item = {

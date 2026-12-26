@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   analysisSpecOf,
   classifySpecChange,
+  hasStructuredSpec,
   parsePrototypePlan,
   parseSpecFields,
   requirementStageGaps,
@@ -326,4 +327,9 @@ describe('clarification updates', () => {
     expect(invalidScopeReason(scope('one two.ts'))).toContain('包含空白')
     expect(invalidScopeReason(scope('one.ts'))).toBeNull()
   })
+})
+
+it('does not claim a structured specification for a legacy analysis with only scope text', () => {
+  expect(hasStructuredSpec({ scope: ['archive downloads'] })).toBe(false)
+  expect(hasStructuredSpec({ businessPoints: [] })).toBe(false)
 })
