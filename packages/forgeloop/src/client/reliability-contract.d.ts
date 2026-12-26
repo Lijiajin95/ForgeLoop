@@ -894,7 +894,23 @@ declare namespace ReliabilityContract {
     readonly semantic: ArchitectureP1SemanticView | null
   }
 
+  interface ArchitectureSyncView {
+    readonly state: 'queued' | 'scan' | 'history' | 'publish' | 'ready' | 'failed'
+    readonly head: string
+    readonly total: number
+    readonly complete: number
+    readonly updatedAt: string
+    readonly startedAt?: string
+    readonly lastSuccessAt?: string
+    readonly elapsedMs?: number
+    readonly nextAt?: string
+    readonly error?: string
+    readonly cacheHits?: number
+    readonly cacheTotal?: number
+  }
+
   interface ReliabilityHistoryView {
+    readonly architectureSync?: ArchitectureSyncView
     readonly architectureHead?: string
     readonly architectureObservations?: readonly ArchitectureObservationView[]
     readonly architectureP1?: ArchitectureP1View

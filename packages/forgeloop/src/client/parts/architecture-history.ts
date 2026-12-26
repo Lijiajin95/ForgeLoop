@@ -4,6 +4,7 @@ import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
 import { ArchitectureObservations } from './architecture-observations'
 import { ArchitectureP1Section } from './architecture-p1'
+import { mainlineStatus } from './architecture-sync'
 import { architectureMetricGroups } from './architecture-metrics-catalog'
 
 type Point = ReliabilityContract.ArchitectureCommitPoint
@@ -1165,6 +1166,7 @@ export function ArchitectureHistory(props: {
   reader?: Reader | undefined
   revision?: string | undefined
   architectureP1?: ReliabilityContract.ArchitectureP1View | undefined
+  architectureSync?: ReliabilityContract.ArchitectureSyncView | undefined
   head?: string | undefined
   onEvaluate?: ((commit: string, ticket?: string) => Promise<void>) | undefined
   onOpenEvidence?: () => void
@@ -1222,6 +1224,7 @@ export function ArchitectureHistory(props: {
           onEvaluate: props.onEvaluate,
         })
       : null,
+    props.architectureSync ? mainlineStatus(props.architectureSync, language === 0) : null,
     observationPicker({
       t,
       active: observation,
