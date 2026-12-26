@@ -17,7 +17,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { launch } from './platform.ts'
 import { modelProxyProbe } from './verification-model-probe.ts'
-import { credentialsFor } from './verification-credentials.ts'
+import { writeVerificationCredentials } from './verification-credentials.ts'
 import {
   assertLocalDockerHost,
   isVerificationTarget,
@@ -71,7 +71,18 @@ function dockerFile(): string {
   return process.platform === 'darwin' && existsSync(brewDocker) ? brewDocker : 'docker'
 }
 
+export function explicitDockerSocket(raw: string | undefined): string | undefined {
+  const value = raw?.trim() ?? ''
+  if (value === '') return undefined
+  if (!/^unix:\/\/\/[^\s]+$/u.test(value)) {
+    throw new Error('FORGELOOP_VERIFY_DOCKER_SOCKET 必须是本地 unix socket')
+  }
+  return value
+}
+
 function dockerHost(file: string): string {
+  const explicit = explicitDockerSocket(process.env['FORGELOOP_VERIFY_DOCKER_SOCKET'])
+  if (explicit !== undefined) return explicit
   if (process.platform === 'darwin') {
     const configured = process.env['FORGELOOP_VERIFY_COLIMA_PROFILE']?.trim()
     const profile = configured === undefined || configured === '' ? 'forgeloop-verify' : configured
@@ -254,6 +265,13 @@ async function modelNetwork(request: ModelNetworkRequest): Promise<void> {
 
 function inside(target: VerificationTarget): number {
   requireVerificationContainer()
+  const names = process.env['FORGELOOP_VERIFICATION_KEY_NAMES']
+  if (names !== undefined && names !== '')
+    process.env['FORGELOOP_VERIFICATION_CREDENTIALS'] = writeVerificationCredentials(
+      mkdtempSync(join(tmpdir(), 'fl-keys-')),
+      names.split(','),
+      process.env,
+    )
   const scripts = VERIFICATION_TARGETS[target].scripts
   const runs: Array<{ script: string; exitCode: number }> = []
   mkdirSync(join(ROOT, 'reports'), { recursive: true })
@@ -391,23 +409,9 @@ function stageVerificationInputs(request: VerificationInputsRequest): void {
     const patch = stageInput(patchPath, pending, 'model.patch.yml')
     mountTargets.push('--mount', fileMount(patch, '/tmp/verification-model.patch.yml'))
     env['FORGELOOP_REAL_MODEL_PATCH'] = '/tmp/verification-model.patch.yml'
-    const names = [...readFileSync(patch, 'utf8').matchAll(/apiKeyEnv:\s*([A-Z][A-Z0-9_]*)/gu)]
-      .map((match) => match[1])
-      .filter((name): name is string => name !== undefined)
-    for (const [name, value] of Object.entries(
-      credentialsFor([...new Set(names)], join(homedir(), '.dsh', '.credentials.yaml')),
-    )) {
-      env[name] = value
-    }
   }
-  const credentials = join(homedir(), '.dsh', '.credentials.yaml')
-  if (existsSync(credentials)) {
-    mountTargets.push(
-      '--mount',
-      fileMount(realpathSync(credentials), '/home/node/.dsh/.credentials.yaml'),
-    )
-    env['FORGELOOP_VERIFICATION_CREDENTIALS'] = '/home/node/.dsh/.credentials.yaml'
-  }
+  const names = Object.keys(settings.env).filter((name) => name.endsWith('_API_KEY'))
+  if (names.length > 0) env['FORGELOOP_VERIFICATION_KEY_NAMES'] = names.join(',')
 }
 
 export interface DockerCommand {

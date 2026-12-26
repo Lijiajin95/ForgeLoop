@@ -21,6 +21,7 @@ import { PRODUCT_TOOL_ALLOWLIST } from '../src/domain/analysis.js'
 import {
   VERIFICATION_CHECK_TOOL,
   VERIFICATION_CONTROL_TOOL,
+  VERIFICATION_EVIDENCE_TOOL,
   VERIFICATION_MATERIAL_TOOL,
 } from '../src/runtime/verification-checks.js'
 import { OPS_ARTIFACT_TOOL_NAMES } from '../src/runtime/ops-artifacts.js'
@@ -80,7 +81,12 @@ describe('subagent preset roster', () => {
       [...PRODUCT_TOOL_ALLOWLIST],
       [],
       [],
-      [VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL, VERIFICATION_CONTROL_TOOL],
+      [
+        VERIFICATION_CHECK_TOOL,
+        VERIFICATION_MATERIAL_TOOL,
+        VERIFICATION_CONTROL_TOOL,
+        VERIFICATION_EVIDENCE_TOOL,
+      ],
       [...OPS_ARTIFACT_TOOL_NAMES],
     ])
     expect(fake.definitions[0]?.plugins).toEqual([

@@ -368,6 +368,7 @@ describe('repair routing for inconsistent review attribution', () => {
     'authorization_required',
     'unknown',
     'unsupported',
+    'unrecognized',
   ])('keeps %s blocks away from code repair', (kind) => {
     const parsed = parseBusinessReview(
       review({

@@ -1,3 +1,4 @@
+import { parseLibraryEntry } from '../domain/library.js'
 import { asRecord } from '../domain/json.js'
 import type { ForgeLoopConfig } from '../config.js'
 import { readFileSync } from 'node:fs'
@@ -64,6 +65,7 @@ const BOARD_ENDPOINTS = [
   'library-rebuild-status',
   'library-rebuild-cancel',
   'library-rebuild-confirm',
+  'library-rebuild-proposal-confirm',
   'project-migration-plan',
   'project-migration-run',
   'ops',
@@ -508,6 +510,25 @@ function libraryPage(body: BoardBody | null, context: BoardContext) {
   return { entries, filtered, taxonomy, warnings, stale }
 }
 
+function proposalViews(context: BoardContext) {
+  return libraryRebuildOf(context.runtime)
+    .pendingProposals()
+    .map((item) => {
+      const draft = parseLibraryEntry(item.draftBody, '')
+      return {
+        runId: item.runId,
+        entryId: item.entryId,
+        kind: item.kind,
+        baseVersion: item.baseVersion,
+        digest: item.digest,
+        reason: item.reason,
+        beforeBody: item.beforeBody,
+        afterBody: draft.body,
+        title: draft.title,
+      }
+    })
+}
+
 function handleLibrary(body: BoardBody | null, context: BoardContext): Response {
   const projectPath = context.config.projectPath
   if (typeof projectPath !== 'string' || !projectPath) {
@@ -535,6 +556,7 @@ function handleLibrary(body: BoardBody | null, context: BoardContext): Response 
     return boardResponse({
       ok: true,
       value: {
+        proposals: proposalViews(context),
         entries: filtered.slice(offset, offset + limit),
         total: filtered.length,
         offset,
@@ -572,6 +594,9 @@ function readRebuildReport(reportPath: string): Record<string, unknown> | null {
     if (!record) return null
     return {
       runId: record['runId'],
+      baseline: record['baseline'],
+      processedMaterials: record['processedMaterials'],
+      totalMaterials: record['totalMaterials'],
       domains: record['domains'],
       mergeSuggestions: record['mergeSuggestions'],
       unclassifiedEntries: record['unclassifiedEntries'],
@@ -706,6 +731,28 @@ function handleLibraryRebuildCancel(body: BoardBody | null, context: BoardContex
   }
   const cancelled = libraryRebuildOf(context.runtime).cancel(runId)
   return boardResponse({ ok: true, value: { cancelled, runId } })
+}
+
+function handleProposalConfirm(body: BoardBody | null, context: BoardContext): Response {
+  const sessionId = text(body?.['sessionId'])
+  const runId = text(body?.['runId'])
+  const entryId = text(body?.['entryId'])
+  const digest = text(body?.['digest'])
+  if (!sessionId || !runId || !entryId || !/^[a-f0-9]{64}$/u.test(digest)) {
+    return boardResponse(
+      boardFailure('bad_request', '确认提案需要当前会话、运行、条目和提案摘要'),
+      400,
+    )
+  }
+  try {
+    const result = libraryRebuildOf(context.runtime).confirmProposal(
+      { runId, entryId, digest },
+      `owner-confirm:web-decision:${sessionId}`,
+    )
+    return boardResponse({ ok: true, value: result })
+  } catch (error) {
+    return boardResponse(boardFailure('conflict', errorMessage(error)), 409)
+  }
 }
 
 function handleLibraryRebuildConfirm(body: BoardBody | null, context: BoardContext): Response {
@@ -1068,6 +1115,7 @@ function handleWrite(
   if (endpoint === 'library-rebuild-cancel') return handleLibraryRebuildCancel(body, context)
 
   if (endpoint === 'library-rebuild-confirm') return handleLibraryRebuildConfirm(body, context)
+  if (endpoint === 'library-rebuild-proposal-confirm') return handleProposalConfirm(body, context)
 
   if (endpoint === 'deployment-approve') return handleDeploymentApprove(body, context)
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -10,6 +10,7 @@ import {
 import {
   MODEL_PROXY_ADDRESS,
   MODEL_PROXY_SUBNET,
+  explicitDockerSocket,
   modelNetworkCreateArgs,
   modelProxyConnectArgs,
   parseDiskAvailableBytes,
@@ -17,6 +18,17 @@ import {
   releaseVerification,
 } from '../../../scripts/ts/docker-verify.ts'
 import { modelHostFor } from '../../../scripts/ts/verification-model-egress.ts'
+
+it('accepts an explicit local Docker socket instead of a Colima profile', () => {
+  expect(explicitDockerSocket(undefined)).toBeUndefined()
+  expect(explicitDockerSocket('  ')).toBeUndefined()
+  expect(explicitDockerSocket('unix:///tmp/fl-colima/lead/docker.sock')).toBe(
+    'unix:///tmp/fl-colima/lead/docker.sock',
+  )
+  for (const invalid of ['tcp://127.0.0.1:2375', 'unix:///tmp/x y.sock', 'docker.sock']) {
+    expect(() => explicitDockerSocket(invalid), invalid).toThrow('FORGELOOP_VERIFY_DOCKER_SOCKET')
+  }
+})
 
 it('pins the model proxy to a static address on the isolated network', () => {
   const created = modelNetworkCreateArgs('net-1')
@@ -281,3 +293,40 @@ describe('verification image lifecycle', () => {
     }
   })
 })
+
+import { writeVerificationCredentials } from '../../../scripts/ts/verification-credentials.ts'
+import { seedCredentialsInto } from '../src/runtime/credentials-seed.ts'
+it('seeds both isolated homes from only the explicitly selected key', () => {
+  const root = mkdtempSync(join(tmpdir(), 'm5-keys-'))
+  try {
+    const key = 'QWEN_TOKEN_PLAN_CN_API_KEY'
+    const source = writeVerificationCredentials(root, [key], {
+      [key]: 'fixture',
+      OTHER_API_KEY: 'private',
+    })
+    for (const name of ['coordinator', 'target']) {
+      const home = join(root, name)
+      mkdirSync(home)
+      seedCredentialsInto({ home, env: { FORGELOOP_VERIFICATION_CREDENTIALS: source } })
+      const data: unknown = JSON.parse(readFileSync(join(home, '.credentials.yaml'), 'utf8'))
+      expect(data).toEqual({ version: 1, records: {}, refs: { [key]: 'fixture' } })
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+it.each(['PATH', 'NODE_OPTIONS', 'OTHER_API_KEY', 'OPENCODE_GO_API_KEY'])(
+  'rejects unsupported or missing patch credentials %s',
+  (name) => {
+    expect(() =>
+      verificationSettings('real-self-e2e', {
+        FORGELOOP_TEST_MODEL_PATCH: 'test.yml',
+        FORGELOOP_TEST_MODEL_HOSTS: 'opencode.ai',
+        FORGELOOP_TEST_MODEL_KEY_ENV: name,
+        PATH: 'bad',
+        NODE_OPTIONS: 'bad',
+        OTHER_API_KEY: 'bad',
+      }),
+    ).toThrow()
+  },
+)

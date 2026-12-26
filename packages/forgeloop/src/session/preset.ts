@@ -17,6 +17,7 @@ import {
 import {
   VERIFICATION_CHECK_TOOL,
   VERIFICATION_CONTROL_TOOL,
+  VERIFICATION_EVIDENCE_TOOL,
   VERIFICATION_MATERIAL_TOOL,
 } from '../runtime/verification-checks.js'
 import { OPS_ARTIFACT_TOOL_NAMES } from '../runtime/ops-artifacts.js'
@@ -111,7 +112,12 @@ const SUBAGENT_PRESETS: ReadonlyArray<{
     id: FORGELOOP_VERIFY_PRESET,
     name: 'ForgeLoop 独立验证',
     description: '独立设计、执行检查与业务复审：只暴露登记检查和材料工具',
-    allow: [VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL, VERIFICATION_CONTROL_TOOL],
+    allow: [
+      VERIFICATION_CHECK_TOOL,
+      VERIFICATION_MATERIAL_TOOL,
+      VERIFICATION_CONTROL_TOOL,
+      VERIFICATION_EVIDENCE_TOOL,
+    ],
   },
   {
     id: FORGELOOP_OPS_PRESET,

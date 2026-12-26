@@ -4,6 +4,7 @@ import type { RebuildCandidate, RebuildEntrySnapshot } from './library-rebuild.j
 export interface MaterialLike {
   readonly ref: string
   readonly locator: string
+  readonly kind?: string
   readonly text: string
 }
 
@@ -79,24 +80,40 @@ export function planDomainBatches<T extends MaterialLike>(
 } {
   const grouped = groupMaterialsByDomain(materials, nodes)
   const sequence = [
-    ...grouped.groups,
     ...(grouped.unclassified.length > 0 ? [{ domainId: '', materials: grouped.unclassified }] : []),
+    ...grouped.groups,
   ]
   const batches: Array<{ domainId: string; materials: T[] }> = []
-  const overBudget: Record<string, number> = {}
-  for (const group of sequence) {
-    for (let index = 0; index < group.materials.length; index += limits.perBatch) {
-      if (batches.length >= limits.maxBatches) {
-        const key = group.domainId || 'unclassified'
-        overBudget[key] = (overBudget[key] ?? 0) + 1
-        continue
-      }
-      batches.push({
-        domainId: group.domainId,
-        materials: group.materials.slice(index, index + limits.perBatch),
-      })
+  const overflow = new Map<string, number>()
+  const ordered = sequence.map(({ domainId, materials: items }) => ({
+    domainId,
+    items: [...items].sort((a, b) => Number(b.kind === 'source') - Number(a.kind === 'source')),
+  }))
+  const queue = ordered.flatMap(({ domainId, items }) =>
+    items.map((item, index) => ({ domainId, item, index })),
+  )
+  queue.sort((a, b) => {
+    const priority = (item: typeof a) =>
+      item.domainId === '' && item.index === 0 ? 0 : item.item.kind === 'source' ? 1 : 2
+    return priority(a) - priority(b) || a.index - b.index
+  })
+  const capacity = limits.perBatch * limits.maxBatches
+  for (const { domainId, item } of queue.slice(0, capacity)) {
+    let batch = batches.at(-1)
+    if (!batch || batch.materials.length >= limits.perBatch) {
+      batch = { domainId, materials: [] }
+      batches.push(batch)
     }
+    if (batch.domainId !== domainId) batch.domainId = 'mixed'
+    batch.materials.push(item)
   }
+  for (const { domainId } of queue.slice(capacity)) {
+    const key = domainId || 'unclassified'
+    overflow.set(key, (overflow.get(key) ?? 0) + 1)
+  }
+  const overBudget = Object.fromEntries(
+    Array.from(overflow, ([key, count]) => [key, Math.ceil(count / limits.perBatch)]),
+  )
   const covered = new Set(grouped.groups.map((group) => group.domainId))
   const insufficient = nodes.filter((node) => !covered.has(node.id)).map((node) => node.id)
   return { batches, overBudget, insufficient }

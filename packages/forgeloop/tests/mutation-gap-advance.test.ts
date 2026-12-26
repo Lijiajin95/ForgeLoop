@@ -938,6 +938,22 @@ describe('advance pipeline issue and commit gaps', () => {
       execFileSync('git', ['log', '-1', '--pretty=%s'], { cwd: root, encoding: 'utf8' }).trim(),
     ).toBe('forgeloop: repair round 2')
   })
+
+  it('surfaces the model error that stopped a repair round', async () => {
+    config = configWith({ maxTaskAttempts: 1 })
+    const pipeline = makePipeline({ stubRepair: false })
+    repairSend = () =>
+      asyncResult(() => ({
+        ...completedResult(),
+        status: 'error',
+        reason: '原生子 Agent 未正常完成：error（402: insufficient_balance）',
+      }))
+    expect(await pipeline.repairCandidate(repairInput(new AbortController().signal))).toEqual({
+      ok: false,
+      reason:
+        '修复回合没有产生可用改动：原生子 Agent 未正常完成：error（402: insufficient_balance）',
+    })
+  })
 })
 
 describe('repair scope guard', () => {

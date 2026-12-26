@@ -231,6 +231,8 @@ function verificationEvidenceTool(resolve: ToolScopeResolver): ToolDefinitionLik
       if (label === undefined) return Promise.resolve({ ok: false, text: 'label is required' })
       const offset = typeof args['offset'] === 'number' ? args['offset'] : undefined
       const limit = typeof args['limit'] === 'number' ? args['limit'] : undefined
+      if (scope.sessionId === undefined || scope.sessionId === '')
+        return Promise.resolve({ ok: false, text: '无法核对证据读取会话' })
       const outcome = runtime.verificationTool.readEvidence(
         reqId,
         {
@@ -238,7 +240,7 @@ function verificationEvidenceTool(resolve: ToolScopeResolver): ToolDefinitionLik
           ...(offset === undefined ? {} : { offset }),
           ...(limit === undefined ? {} : { limit }),
         },
-        verificationCaller(args, scope.sessionId),
+        { sessionId: scope.sessionId },
       )
       return Promise.resolve({
         ok: outcome.ok,

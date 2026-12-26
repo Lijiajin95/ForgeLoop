@@ -208,7 +208,7 @@ describe('verification failure closure', () => {
     expect(openVerificationFailures([failedA, other])).toHaveLength(1)
   })
 
-  it('requires a closure declaration with a passing replacement check', () => {
+  it('does not let a declared replacement waive an unresolved check', () => {
     const commands = [
       { label: 'b', argv: ['node', '-e', '2'], exitCode: 0, timedOut: false, aborted: false },
     ]
@@ -241,7 +241,16 @@ describe('verification failure closure', () => {
       },
       commands,
     })
-    expect(closed).toEqual([])
+    expect(closed).toHaveLength(1)
+    const reasonOnly = unclosedVerificationFailures({
+      attempts: [failedA],
+      commands,
+      plan: {
+        ...plan(['b']),
+        failureClosures: [{ argv: ['node', '-e', '1'], reason: '无需再测' }],
+      },
+    })
+    expect(reasonOnly).toHaveLength(1)
   })
 
   it('parses failure_closures from the preparation JSON', () => {
@@ -274,4 +283,14 @@ describe('verification failure closure', () => {
       },
     ])
   })
+})
+
+it('refuses unreadable failure history', () => {
+  for (const reportJson of [
+    '{',
+    '{}',
+    JSON.stringify({ verificationPlan: { scenarios: [] }, commands: [{}] }),
+  ]) {
+    expect(() => openVerificationFailures([{ ...failedA, reportJson }])).toThrow()
+  }
 })

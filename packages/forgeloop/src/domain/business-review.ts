@@ -158,7 +158,7 @@ function parseAttribution(value: unknown): BusinessReviewAttribution | undefined
   const reason = typeof record['reason'] === 'string' ? record['reason'].trim() : ''
   return {
     kind,
-    requiresCodeChange: requires && kind === 'implementation_defect' && reason.length > 0,
+    requiresCodeChange: requires && kind === 'implementation_defect' && reason !== '',
     reason,
   }
 }

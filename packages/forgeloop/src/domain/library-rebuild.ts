@@ -16,6 +16,12 @@ export class RebuildError extends Error {
   }
 }
 
+export class RebuildToolCallError extends RebuildError {
+  constructor() {
+    super('模型只返回了 DSML 工具调用，缺少候选 JSON')
+  }
+}
+
 export type RebuildSourceKind = 'doc' | 'acceptance' | 'git' | 'source' | 'library'
 
 export const REBUILD_SOURCE_KINDS: readonly RebuildSourceKind[] = [
@@ -93,6 +99,9 @@ export function validateCandidateEvidence(
     if (evidence.locator !== material.locator) {
       reasons.push(`证据 ${evidence.evidenceId} 的位置与本轮材料不一致`)
     }
+    if (evidence.time && evidence.time !== material.time) {
+      reasons.push(`证据 ${evidence.evidenceId} 的时间与本轮材料不一致`)
+    }
     if (evidence.digest && evidence.digest !== material.digest) {
       reasons.push(`证据 ${evidence.evidenceId} 的摘要与本轮材料不一致`)
     }
@@ -110,6 +119,8 @@ export interface CandidatePlacement {
 }
 
 export interface RebuildCandidate {
+  readonly change?: 'stale'
+  readonly changeReason?: string
   readonly id: string
   readonly placement?: CandidatePlacement | undefined
   readonly title: string
@@ -129,6 +140,8 @@ export interface RebuildCandidate {
 }
 
 export interface RebuildEntrySnapshot {
+  readonly body?: string
+  readonly metadataOnly?: boolean
   readonly id: string
   readonly status: LibraryStatus
   readonly path: string
@@ -146,6 +159,12 @@ export interface PreviousPublishedEntry {
 }
 
 export type RebuildReview =
+  | {
+      readonly kind: 'proposed' | 'stale'
+      readonly id: string
+      readonly candidate: RebuildCandidate
+      readonly reason: string
+    }
   | { readonly kind: 'unchanged'; readonly id: string; readonly reason: string }
   | { readonly kind: 'create'; readonly candidate: RebuildCandidate }
   | {
@@ -208,20 +227,38 @@ export function conclusionFingerprint(candidate: RebuildCandidate): string {
   })
 }
 
+function hasSource(candidate: RebuildCandidate): boolean {
+  return candidate.evidence.some((item) => item.kind === 'source')
+}
+
 export function mergeCandidateConflicts(
   target: Map<string, RebuildCandidate>,
   incoming: readonly RebuildCandidate[],
   conflicts: RebuildCandidateConflict[],
 ): void {
   for (const candidate of incoming) {
-    const conflicted = conflicts.some((item) => item.id === candidate.id)
-    if (conflicted) continue
+    const conflicted = conflicts.findIndex((item) => item.id === candidate.id)
+    if (conflicted >= 0) {
+      const conflict = conflicts[conflicted]
+      if (
+        !conflict ||
+        !hasSource(candidate) ||
+        hasSource(conflict.left) ||
+        hasSource(conflict.right)
+      )
+        continue
+      conflicts.splice(conflicted, 1)
+    }
     const existing = target.get(candidate.id)
     if (!existing) {
       target.set(candidate.id, candidate)
       continue
     }
     if (conclusionFingerprint(existing) !== conclusionFingerprint(candidate)) {
+      if (hasSource(existing) !== hasSource(candidate)) {
+        if (hasSource(candidate)) target.set(candidate.id, candidate)
+        continue
+      }
       target.delete(candidate.id)
       conflicts.push({
         id: candidate.id,
@@ -267,7 +304,10 @@ function isSourceKind(value: unknown): value is RebuildSourceKind {
   return typeof value === 'string' && SOURCE_KIND_SET.has(value)
 }
 
-function evidenceList(value: unknown): RebuildEvidence[] {
+function evidenceList(
+  value: unknown,
+  materials?: ReadonlyMap<string, EvidenceMaterial>,
+): RebuildEvidence[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw new RebuildError('重建候选必须包含至少一条证据')
   }
@@ -275,15 +315,6 @@ function evidenceList(value: unknown): RebuildEvidence[] {
     const record = asRecord(item)
     if (!record) {
       throw new RebuildError(`重建候选 evidence[${index}] 必须是对象`)
-    }
-    if (!isSourceKind(record['kind'])) {
-      throw new RebuildError(
-        `重建候选 evidence[${index}].kind 只能是 ${REBUILD_SOURCE_KINDS.join('、')}`,
-      )
-    }
-    const time = typeof record['time'] === 'string' ? record['time'].trim() : ''
-    if (time && !TIME_PATTERN.test(time)) {
-      throw new RebuildError(`重建候选 evidence[${index}].time 必须是日期或 ISO 时间`)
     }
     const evidenceId = nonEmpty(
       record['evidence_id'] ?? record['evidenceId'],
@@ -294,6 +325,24 @@ function evidenceList(value: unknown): RebuildEvidence[] {
       throw new RebuildError(`重建候选 evidence[${index}].evidence_id 必须是 EV- 开头的 12 位编号`)
     }
     const excerpt = nonEmpty(record['excerpt'], `evidence[${index}].excerpt`, 400)
+    if (
+      materials &&
+      Object.keys(record).every((key) => key === 'evidence_id' || key === 'excerpt')
+    ) {
+      const material = materials.get(evidenceId)
+      if (!material) throw new RebuildError(`证据 ${evidenceId} 不在本轮材料中`)
+      const { kind, ref, locator, time, digest } = material
+      return { evidenceId, kind, ref, locator, time, digest, excerpt }
+    }
+    if (!isSourceKind(record['kind'])) {
+      throw new RebuildError(
+        `重建候选 evidence[${index}].kind 只能是 ${REBUILD_SOURCE_KINDS.join('、')}`,
+      )
+    }
+    const time = typeof record['time'] === 'string' ? record['time'].trim() : ''
+    if (time && !TIME_PATTERN.test(time)) {
+      throw new RebuildError(`重建候选 evidence[${index}].time 必须是日期或 ISO 时间`)
+    }
     return {
       evidenceId,
       kind: record['kind'],
@@ -507,6 +556,34 @@ export interface ReviewCandidatesInput {
   readonly conflicts?: readonly RebuildCandidateConflict[]
 }
 
+function codeProposal(
+  candidate: RebuildCandidate,
+  existing: RebuildEntrySnapshot,
+  previous: PreviousPublishedEntry | undefined,
+): RebuildReview | undefined {
+  const sources = candidate.evidence.filter((item) => item.kind === 'source')
+  const reason = candidate.changeReason?.trim() ?? ''
+  if (candidate.change === 'stale') {
+    const retired = sources.some((item) =>
+      /@deprecated\b|\b(?:retired|removed|deprecated)\b|disabled\s*[:=]\s*true\b|不再支持|已废弃|已下线|已停用|已移除/iu.test(
+        item.excerpt,
+      ),
+    )
+    if (!reason || !retired)
+      return { kind: 'unresolved', id: candidate.id, candidate, reason: '未提供明确的源码失效证据' }
+    return { kind: 'stale', id: candidate.id, candidate, reason }
+  }
+  if (!sources.length) return undefined
+  const generated = existing.status === 'draft' && existing.source.startsWith(REBUILD_SOURCE_PREFIX)
+  if (generated && previous?.sha256 === existing.sha256) return undefined
+  return {
+    kind: 'proposed',
+    id: candidate.id,
+    candidate,
+    reason: reason || '源码与原条目存在差异，等待所有者确认',
+  }
+}
+
 function reviewOne(input: {
   candidate: RebuildCandidate
   existing: RebuildEntrySnapshot | undefined
@@ -514,6 +591,22 @@ function reviewOne(input: {
 }): RebuildReview {
   const { candidate, existing, previous } = input
   if (!existing) return { kind: 'create', candidate }
+  if (existing.metadataOnly === true)
+    return {
+      kind: 'unresolved',
+      id: candidate.id,
+      candidate,
+      reason: '缺少基线正文，等待恢复后比对',
+    }
+  if (
+    existing.body?.trim() === renderCandidateBody(candidate).trim() &&
+    existing.title === candidate.title &&
+    existing.summary === candidate.summary
+  ) {
+    return { kind: 'unchanged', id: candidate.id, reason: '正文与现有规则一致' }
+  }
+  const proposal = codeProposal(candidate, existing, previous)
+  if (proposal) return proposal
   if (existing.status !== 'draft' || !existing.source.startsWith(REBUILD_SOURCE_PREFIX)) {
     return {
       kind: 'conflict',
@@ -547,7 +640,21 @@ function reviewOne(input: {
 export function planRebuild(input: ReviewCandidatesInput): RebuildPlan {
   const capacity = input.capacity ?? Number.POSITIVE_INFINITY
   const existingById = new Map(input.existing.map((entry) => [entry.id, entry]))
-  const ordered = orderCandidates(input.candidates)
+  const aligned = new Map<string, RebuildCandidate>()
+  const conflicts = [...(input.conflicts ?? [])]
+  for (const candidate of input.candidates) {
+    const matches = existingById.has(candidate.id)
+      ? []
+      : input.existing.filter(
+          (entry) =>
+            entry.title === candidate.title &&
+            entry.topics?.some((topic) => candidate.topics.includes(topic)) === true,
+        )
+    const matched = matches.length === 1 ? matches[0] : undefined
+    const target = matched && hasSource(candidate) ? { ...candidate, id: matched.id } : candidate
+    mergeCandidateConflicts(aligned, [target], conflicts)
+  }
+  const ordered = orderCandidates([...aligned.values()])
   const reviews: RebuildReview[] = []
   const publish: RebuildPublishItem[] = []
   const overflow: string[] = []
@@ -592,7 +699,7 @@ export function planRebuild(input: ReviewCandidatesInput): RebuildPlan {
       })
     }
   }
-  for (const conflict of input.conflicts ?? []) {
+  for (const conflict of conflicts) {
     reviews.push({
       kind: 'conflict',
       id: conflict.id,
@@ -604,6 +711,8 @@ export function planRebuild(input: ReviewCandidatesInput): RebuildPlan {
 }
 
 export interface RebuildReviewSummary {
+  readonly proposed: number
+  readonly stale: number
   readonly unchanged: number
   readonly created: number
   readonly updated: number
@@ -614,6 +723,8 @@ export interface RebuildReviewSummary {
 
 export function summarizeRebuildPlan(plan: RebuildPlan): RebuildReviewSummary {
   const summary = {
+    proposed: 0,
+    stale: 0,
     unchanged: 0,
     created: 0,
     updated: 0,
@@ -622,6 +733,8 @@ export function summarizeRebuildPlan(plan: RebuildPlan): RebuildReviewSummary {
     overflow: plan.overflow.length,
   }
   for (const review of plan.reviews) {
+    if (review.kind === 'proposed') summary.proposed++
+    if (review.kind === 'stale') summary.stale++
     if (review.kind === 'unchanged') summary.unchanged += 1
     if (review.kind === 'create') summary.created += 1
     if (review.kind === 'update') summary.updated += 1
@@ -654,7 +767,11 @@ function placementOf(
   return { domain: domain.trim(), type: found, crossRefs }
 }
 
-function candidateFromRecord(record: Record<string, unknown>, index: number): RebuildCandidate {
+function candidateFromRecord(
+  record: Record<string, unknown>,
+  index: number,
+  materials: ReadonlyMap<string, EvidenceMaterial>,
+): RebuildCandidate {
   const confidence = record['confidence']
   if (confidence !== 'low' && confidence !== 'medium' && confidence !== 'high') {
     throw new RebuildError(`重建候选 candidates[${index}].confidence 只能是 low、medium 或 high`)
@@ -666,6 +783,10 @@ function candidateFromRecord(record: Record<string, unknown>, index: number): Re
   const candidate: RebuildCandidate = {
     id: nonEmpty(record['id'], `candidates[${index}].id`, 64),
     ...(placement ? { placement } : {}),
+    ...(record['change'] === 'stale' ? { change: 'stale' } : {}),
+    ...(record['change_reason'] === undefined || record['change_reason'] === ''
+      ? {}
+      : { changeReason: nonEmpty(record['change_reason'], 'change_reason', 500) }),
     title: nonEmpty(record['title'], `candidates[${index}].title`, MAX_TITLE_CHARS),
     topics: record['topics'].map((topic, topicIndex) =>
       nonEmpty(topic, `candidates[${index}].topics[${topicIndex}]`, MAX_TOPIC_CHARS),
@@ -679,7 +800,7 @@ function candidateFromRecord(record: Record<string, unknown>, index: number): Re
     rules: textList(record['rules'], `candidates[${index}].rules`),
     exceptions: textList(record['exceptions'], `candidates[${index}].exceptions`),
     acceptance: textList(record['acceptance'], `candidates[${index}].acceptance`),
-    evidence: evidenceList(record['evidence']),
+    evidence: evidenceList(record['evidence'], materials),
     confidence,
     gaps: record['gaps'] === undefined ? [] : textList(record['gaps'], `candidates[${index}].gaps`),
   }
@@ -755,7 +876,11 @@ function parseJsonPayload(text: string): unknown {
   try {
     return JSON.parse(cleaned)
   } catch (error) {
-    const embedded = embeddedJsonObject(cleaned)
+    const payload = cleaned
+      .replace(/<｜+DSML｜+\s*(?:tool_)?calls>[\s\S]*?(?:<\/｜+DSML｜+\s*(?:tool_)?calls>|$)/gu, '')
+      .trim()
+    if (cleaned && !payload) throw new RebuildToolCallError()
+    const embedded = embeddedJsonObject(payload)
     if (embedded !== undefined) return embedded
     throw new RebuildError(`重建输出不是合法 JSON：${errorMessage(error)}`)
   }
@@ -765,6 +890,7 @@ function parseCandidatesFrom(
   record: Record<string, unknown>,
   strict: boolean,
   withNodes: boolean,
+  materials: readonly EvidenceMaterial[] = [],
 ): {
   readonly candidates: RebuildCandidate[]
   readonly rejected: RejectedCandidate[]
@@ -778,6 +904,7 @@ function parseCandidatesFrom(
       : parseTaxonomyNodeList(record['taxonomy_nodes'])
   const candidates: RebuildCandidate[] = []
   const rejected: RejectedCandidate[] = []
+  const byId = new Map(materials.map((item) => [evidenceIdOf(item), item]))
   for (const [index, item] of list.entries()) {
     const candidate = asRecord(item)
     if (!candidate) {
@@ -787,7 +914,7 @@ function parseCandidatesFrom(
       continue
     }
     try {
-      candidates.push(candidateFromRecord(candidate, index))
+      candidates.push(candidateFromRecord(candidate, index, byId))
     } catch (error) {
       if (strict) throw error
       rejected.push({ index, reason: errorMessage(error) })
@@ -796,14 +923,17 @@ function parseCandidatesFrom(
   return { candidates, rejected, nodes }
 }
 
-export function parseRebuildOutput(text: string): {
+export function parseRebuildOutput(
+  text: string,
+  materials: readonly EvidenceMaterial[] = [],
+): {
   readonly candidates: RebuildCandidate[]
   readonly nodes: TaxonomyNode[]
   readonly rejected: readonly RejectedCandidate[]
 } {
   const record = asRecord(parseJsonPayload(text))
   if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
-  const parsed = parseCandidatesFrom(record, false, true)
+  const parsed = parseCandidatesFrom(record, false, true, materials)
   return { candidates: parsed.candidates, nodes: parsed.nodes, rejected: parsed.rejected }
 }
 
