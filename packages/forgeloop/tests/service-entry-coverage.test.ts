@@ -235,3 +235,294 @@ describe('runtime queue and evidence failure handling', () => {
     expect(runtime.repo.latestReview(reqId)).toBeNull()
   })
 })
+
+function seedTask(reqId: string, admitted = true) {
+  requestWithAnalysis(reqId)
+  const now = runtime.now()
+  const project = runtime.config.project
+  runtime.repo.recordTaskPlan({
+    taskPlanId: 'plan-' + reqId,
+    requirementId: reqId,
+    project,
+    planVersion: 1,
+    requirementVersion: 1,
+    createdAt: now,
+    tasks: [
+      {
+        taskId: 'query',
+        goal: '离线检索',
+        files: ['src/query.ts'],
+        acceptance: '返回本地结果',
+        testCommand: ['node', '--version'],
+        dependsOn: [],
+        limits: { limitSeconds: 60, maxFailureRounds: 3 },
+        authorizationSource: '',
+      },
+    ],
+  })
+  if (admitted)
+    runtime.repo.recordAdmission({
+      requirementId: reqId,
+      requirementVersion: 1,
+      decidedBy: 'system:admission',
+      createdAt: now,
+      decision: {
+        admit: true,
+        code: 'admitted',
+        reason: '受信任的回归测试',
+        basis: {
+          policyVersion: 'test',
+          source: 'test',
+          submittedBy: 'owner',
+          owner: 'owner',
+          project,
+          projectPath: dir,
+          requirementVersion: 1,
+          analysisVersion: 1,
+          trustedSource: true,
+          allowAnySource: false,
+          requireOwner: true,
+          codeCommitAllowed: true,
+        },
+      },
+    })
+  runtime.repo.setStatus(reqId, 'specified')
+}
+
+function seedRequest(reqId: string, action: string) {
+  return runtime.repo.recordRequest({
+    requestId: 'request-' + reqId,
+    reqId,
+    project: runtime.config.project,
+    planVersion: 1,
+    action,
+    requestedBy: 'owner',
+    source: 'test',
+    now: runtime.now(),
+  }).request
+}
+
+describe('runtime service recovery and admission boundaries', () => {
+  it('retains an admitted slot and an open verification issue, then skips unready queue entries', () => {
+    const config = { ...runtime.config, autoAdvance: true }
+    runtime.close()
+    runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    seedTask('admitted')
+    seedTask('open', false)
+    runtime.repo.db
+      .prepare(
+        `INSERT INTO requirement_issues
+      (issue_id,req_id,project,attempt,stage,status,summary,evidence_json,created_at,updated_at)
+      VALUES ('issue-1','open',?,1,'verification','open','未通过独立测试','{}',?,?)`,
+      )
+      .run(config.project, runtime.now(), runtime.now())
+    runtime.repo.submit({
+      reqId: 'unready',
+      project: config.project,
+      text: '无分析',
+      submittedBy: 'owner',
+      source: 'test',
+      now: runtime.now(),
+    })
+    runtime.repo.setStatus('unready', 'analysis_failed')
+    requestWithAnalysis('next')
+    for (const requirementId of ['admitted', 'open', 'unready', 'next'])
+      runtime.requirementQueue.enqueue({ requirementId, project: config.project })
+    expect(runtime.intakeQueuedRequirement()).toBe('admitted')
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+    runtime.cancel({ reqId: 'admitted', by: 'owner', reason: '结束' })
+    expect(runtime.intakeQueuedRequirement()).toBe('open')
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+    runtime.issues.resolveOpen('open', runtime.now())
+    expect(runtime.intakeQueuedRequirement()).toBe('next')
+    expect(runtime.repo.requestsFor('unready')).toEqual([])
+  })
+
+  it('holds a stop open while a task is still running even without a pending request', () => {
+    const reqId = 'running'
+    seedTask(reqId)
+    const run = {
+      requirementId: reqId,
+      planVersion: 1,
+      taskId: 'query',
+      reason: '运行中',
+      executedSeconds: 1,
+      updatedAt: runtime.now(),
+    }
+    runtime.repo.recordTaskRun({ ...run, state: 'running' })
+    expect(runtime.stop({ reqId, by: 'owner', reason: '暂停' })).toMatchObject({
+      ok: true,
+      data: { settled: false },
+    })
+    expect(runtime.repo.activeStop(reqId)?.settledAt).toBe('')
+    runtime.repo.recordTaskRun({ ...run, state: 'blocked', reason: '已取消' })
+    runtime.settleStopIfQuiet(reqId)
+    expect(runtime.repo.activeStop(reqId)?.settledAt).toMatch(/^\d{4}-/)
+  })
+
+  it('preserves interrupted requests without claiming to discard a missing task workspace', () => {
+    const now = runtime.now()
+    requestWithAnalysis('no-plan')
+    seedTask('no-workspace')
+    for (const reqId of ['no-plan', 'no-workspace']) {
+      seedRequest(reqId, 'advance')
+      expect(runtime.repo.claimNextRequest('coordinator', now)?.reqId).toBe(reqId)
+    }
+    const result = runtime.recoverInterrupted()
+    expect(result.interruptedRequests.sort()).toEqual(['request-no-plan', 'request-no-workspace'])
+    expect(result.discardedWorkspaces).toEqual([])
+    expect(runtime.repo.getRequirement('no-workspace')?.status).toBe('blocked')
+    expect(runtime.repo.activeRequests(runtime.config.project)).toEqual([])
+  })
+
+  it.each([false, true])(
+    'checks authorization again before executing an existing verification request (revised=%s)',
+    async (revised) => {
+      const reqId = 'queued-verify'
+      seedTask(reqId, revised)
+      const request = seedRequest(reqId, 'verify')
+      if (revised)
+        runtime.repo.appendVersion({
+          reqId,
+          text: '新验收标准',
+          revisedBy: 'owner',
+          source: 'test',
+          now: runtime.now(),
+        })
+      const result = await runtime.executeRequest(request, new AbortController().signal)
+      expect(result.state).toBe('failed')
+      expect(result.detail).toContain(revised ? '依据需求 v1，当前是 v2' : '任务包尚未获得授权')
+      expect(runtime.repo.verification(reqId, 1)).toBeNull()
+    },
+  )
+
+  it('does not claim a queued retry when the request store rejects the write', () => {
+    const reqId = 'failed-task'
+    seedTask(reqId)
+    runtime.repo.setStatus(reqId, 'blocked', '独立测试命令失败')
+    runtime.repo.recordTaskRun({
+      requirementId: reqId,
+      planVersion: 1,
+      taskId: 'query',
+      state: 'failed',
+      reason: '退出码 2',
+      executedSeconds: 2,
+      updatedAt: runtime.now(),
+    })
+    runtime.repo.db
+      .prepare(
+        `CREATE TEMP TRIGGER fail_queue BEFORE INSERT ON service_requests
+      BEGIN SELECT RAISE(FAIL,'queue storage unavailable'); END`,
+      )
+      .run()
+    const input = { reqId, by: 'owner', source: 'test' }
+    expect(runtime.retryTask({ ...input, taskId: 'query', planVersion: 1 })).toMatchObject({
+      ok: false,
+      code: 'rule_violation',
+      message: 'queue storage unavailable',
+    })
+    expect(runtime.requeue(input)).toMatchObject({
+      ok: false,
+      code: 'rule_violation',
+      message: 'queue storage unavailable',
+    })
+    expect(runtime.repo.requestsFor(reqId)).toEqual([])
+  })
+
+  it('does not report automatic work as started after an insert fails, then retries after storage recovery', () => {
+    const config = { ...runtime.config, autoAdvance: true }
+    runtime.close()
+    runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    seedTask('ready')
+    seedTask('proposal', false)
+    runtime.repo.setStatus('proposal', 'plan_proposed')
+    runtime.repo.db
+      .prepare(
+        `CREATE TEMP TRIGGER fail_queue BEFORE INSERT ON service_requests
+      BEGIN SELECT RAISE(FAIL,'queue unavailable'); END`,
+      )
+      .run()
+    expect(runtime.autoQueueRequests()).toEqual([])
+    expect(runtime.repo.requestsFor('ready')).toEqual([])
+    expect(runtime.repo.planApproval('proposal', 1)).toBeNull()
+    runtime.repo.db.prepare('DROP TRIGGER fail_queue').run()
+    expect(runtime.autoQueueRequests()).toEqual(['ready'])
+    expect(runtime.repo.requestsFor('ready')).toMatchObject([
+      { action: 'advance', state: 'pending' },
+    ])
+  })
+
+  it('requires an analysis, an existing assumption and evidence before accepting a result', async () => {
+    expect(await runtime.analyzeRequirement('unknown')).toMatchObject({
+      ok: false,
+      code: 'not_found',
+    })
+    const reqId = stringFieldOf(
+      runtime.submit({ text: '待分析', by: 'owner', source: 'test', analyze: false }).data,
+      'reqId',
+    )
+    expect(await runtime.reviewRequirement({ reqId, by: 'owner' })).toMatchObject({
+      ok: false,
+      code: 'analysis_required',
+    })
+    runtime.repo.recordAnalysis({
+      reqId,
+      analysisVersion: 1,
+      requirementVersion: 1,
+      goal: '查找',
+      scenarios: ['检索'],
+      acceptanceCriteria: ['显示本地结果'],
+      clarifications: [],
+      createdAt: runtime.now(),
+      assumptions: [
+        {
+          id: 'AS-1',
+          statement: '用户需要离线检索',
+          basis: 'inference',
+          source: '历史工单',
+          impact: '功能使用率',
+          needsConfirmation: false,
+          testMethod: '访谈五位用户',
+          successThreshold: '四位以上认可',
+        },
+      ],
+    })
+    const request = { reqId, assumptionId: 'AS-1', status: 'validated', by: 'owner', evidence: ' ' }
+    expect(runtime.recordAssumptionResult(request)).toMatchObject({
+      ok: false,
+      code: 'invalid_result',
+      message: '假设验证必须给出可回查的证据说明',
+    })
+    expect(
+      runtime.recordAssumptionResult({ ...request, evidence: '访谈五位用户，其中四位使用离线检索' })
+        .ok,
+    ).toBe(true)
+  })
+
+  it('returns a stored incident with its evidence even when the live check is no longer registered', () => {
+    const eventId = 'ops-gone'
+    const at = runtime.now()
+    runtime.repo.createOpsEvent({
+      eventId,
+      project: runtime.config.project,
+      resourceId: 'offline',
+      checkId: 'health',
+      signature: 'offline:health',
+      severity: 'major',
+      state: 'open',
+      title: '检查失败',
+      openedAt: at,
+      updatedAt: at,
+    })
+    runtime.repo.appendOpsObservation({ eventId, at, kind: 'check', summary: '进程不可用' })
+    expect(runtime.opsStatus(eventId)).toMatchObject({
+      ok: true,
+      data: {
+        event: { eventId, state: 'open' },
+        observations: [{ summary: '进程不可用' }],
+        resource: null,
+        check: null,
+      },
+    })
+  })
+})

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { AdvancePipeline, type AdvancePipelineDeps } from '../src/runtime/advance-pipeline.js'
 import {
   candidatesDir,
+  evidenceDir,
   integrationDir,
   resolveConfig,
   type ForgeLoopConfig,
@@ -354,7 +355,13 @@ function configWith(
 }
 
 function makePipeline(
-  options: { stubCommit?: boolean; stubRepair?: boolean; stubFinalize?: boolean } = {},
+  options: {
+    stubCommit?: boolean
+    stubRepair?: boolean
+    stubFinalize?: boolean
+    onFinalize?: () => void
+    attempts?: readonly Record<string, unknown>[]
+  } = {},
 ): AdvancePipeline {
   const repo = {
     getRequirement: () => requirement,
@@ -401,7 +408,7 @@ function makePipeline(
       ) ?? null,
     activeStop: () => null,
     cancellation: () => null,
-    verificationAttemptsForCandidate: () => [],
+    verificationAttemptsForCandidate: () => options.attempts ?? [],
     requestsFor: () => [],
   }
   const deps = {
@@ -485,6 +492,7 @@ function makePipeline(
   const pipeline = new AdvancePipeline(advanceDeps(deps))
   if (options.stubFinalize !== false) {
     pipeline.finalizeCandidate = (input: Parameters<AdvancePipeline['finalizeCandidate']>[0]) => {
+      options.onFinalize?.()
       finalizeCalls.push(input)
       return Promise.resolve(candidateFor(finalizeCalls.length))
     }
@@ -1055,6 +1063,21 @@ describe('advance pipeline self verification and dev clarification', () => {
     },
   )
 
+  it('blocks an open issue whose matching candidate has disappeared', async () => {
+    arrangeRepair()
+    codeCandidateRecords = []
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result).toEqual({
+      state: 'failed',
+      detail: '问题单 issue-open-1 缺少匹配的当前候选，不能复用旧验证结果',
+    })
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(issueUpdates).toEqual([])
+    expect(commitRecords).toEqual([])
+  })
   it('resolves a superseded issue instead of blocking when a newer candidate exists', async () => {
     arrangeRepair()
     codeCandidateRecords.push(candidateFor(10))
@@ -1382,5 +1405,157 @@ describe('commit check transient retry', () => {
     })
     expect(result.ok).toBe(false)
     expect(readFileSync(counter, 'utf8').trim().split('\n')).toHaveLength(1)
+  })
+})
+
+describe('candidate recovery evidence', () => {
+  function lowRiskDiff() {
+    writeFileSync(
+      join(root, 'candidate-1.diff'),
+      'diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-old\n+new\n',
+    )
+  }
+
+  it('injects an isolated candidate fault only once for the same requirement and plan version', () => {
+    const pipeline = makePipeline()
+    const source = join(root, 'file.txt')
+    writeFileSync(source, 'baseline')
+    vi.stubEnv('FORGELOOP_FAULT_INJECT', JSON.stringify({ file: 'file.txt', append: '-fault' }))
+    try {
+      pipeline.injectCandidateFault('req-1', 1, root)
+      const marker = join(candidatesDir(config, 'req-1', 1), 'fault-injection.json')
+      const first = readFileSync(marker, 'utf8')
+      expect(JSON.parse(first)).toMatchObject({
+        reqId: 'req-1',
+        planVersion: 1,
+        kind: 'isolated-fault-injection',
+        file: 'file.txt',
+      })
+      pipeline.injectCandidateFault('req-1', 1, root)
+      expect(readFileSync(source, 'utf8')).toBe('baseline-fault')
+      expect(readFileSync(marker, 'utf8')).toBe(first)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it.each(['missing', 'malformed'])(
+    'requires independent review when a delivered task self report is %s',
+    async (kind) => {
+      lowRiskDiff()
+      artifactsByTask.set('a', { taskId: 'a' })
+      if (kind === 'malformed') {
+        const dir = evidenceDir(config, 'req-1', 1, 'a')
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'self-verification.json'), '{')
+      }
+      devOutcomes = { b: { state: 'delivered', reason: '', selfVerification: selfVerification() } }
+      const outcome = await makePipeline().executeContinuousAdvance(
+        'req-1',
+        new AbortController().signal,
+      )
+      expect(outcome.state).toBe('done')
+      expect(outcome.detail).toContain('独立测试')
+      expect(statuses.map(([, state]) => state)).toEqual([DEVELOPING, VERIFYING, COMMITTED])
+    },
+  )
+
+  it('keeps the self-verification report and blocks when the commit is declined', async () => {
+    lowRiskDiff()
+    devOutcomes = {
+      a: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+      b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+    }
+    commitResult = { ok: false, detail: '候选已变化' }
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(outcome).toEqual({ state: 'failed', detail: '受控提交未完成：候选已变化' })
+    expect(statuses.at(-1)).toEqual(['req-1', 'blocked', outcome.detail])
+    expect(
+      existsSync(
+        join(candidatesDir(config, 'req-1', 1), 'self-verification-' + '1'.repeat(16) + '.json'),
+      ),
+    ).toBe(true)
+    expect(commitRecords).toEqual([])
+  })
+
+  it('does not start verification when the requirement is cancelled during candidate assembly', async () => {
+    const pipeline = makePipeline({
+      onFinalize: () => {
+        requirement = { ...requirementOf(), status: 'cancelled' }
+      },
+    })
+    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('已取消')
+    expect(statuses.map(([, status]) => status)).toEqual([DEVELOPING])
+    expect(commitRecords).toEqual([])
+  })
+
+  it('refuses a candidate whose allowed-file header cannot be interpreted', async () => {
+    lowRiskDiff()
+    requirement = {
+      ...requirementOf(),
+      versions: [
+        {
+          version: 1,
+          text: '允许修改的文件（仅限）：\n- ../outside.md',
+          createdAt: NOW,
+          revisedBy: 'owner',
+          source: 'test',
+        },
+      ],
+    }
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('候选需求范围声明无效')
+    expect(commitRecords).toEqual([])
+  })
+
+  it.each([
+    { kind: 'different failure', failureKind: 'environment', workspaceSha256: 'original' },
+    { kind: 'missing classification', failureKind: '', workspaceSha256: 'original' },
+    { kind: 'changed workspace', failureKind: 'test_error', workspaceSha256: 'updated' },
+  ])(
+    'does not consider two blocks identical for $kind',
+    async ({ failureKind, workspaceSha256 }) => {
+      const previous = {
+        verdict: 'block',
+        failureKind,
+        workspaceSha256,
+        blocking: ['校验失败'],
+        reason: '',
+        verifiedAt: NOW,
+      }
+      const current = { ...previous, failureKind: 'test_error', workspaceSha256: 'original' }
+      const pipeline = makePipeline({ attempts: [previous, current] })
+      const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+      expect(outcome.state, outcome.detail).toBe('done')
+      expect(outcome.detail).toContain('独立测试')
+      expect(statuses.at(-1)?.[1]).toBe(COMMITTED)
+    },
+  )
+
+  it('stops a repeated deterministic failure with an empty issue description before another run', async () => {
+    const previous = {
+      verdict: 'block',
+      failureKind: 'test_error',
+      workspaceSha256: 'original',
+      blocking: [],
+      reason: '',
+      verifiedAt: NOW,
+      attemptNumber: 1,
+    }
+    const pipeline = makePipeline({ attempts: [previous, { ...previous, attemptNumber: 2 }] })
+    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('同一候选的同一确定性失败已重复（test_error：无阻断项）')
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(commitRecords).toEqual([])
   })
 })

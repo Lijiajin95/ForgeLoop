@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as workspaceApi from '../src/runtime/workspace.js'
+import * as sharedModules from '../src/runtime/service-helpers.js'
 import {
   existsSync,
   lstatSync,
@@ -443,4 +445,61 @@ describe('failing before the patch can run', () => {
       logSha256: '',
     })
   })
+})
+
+describe('sensitivity control error evidence', () => {
+  it('records a dependency link denial without treating the copy as a tested control', async () => {
+    const { root, ws } = await workspace()
+    mkdirSync(join(ws, 'node_modules'))
+    const link = vi
+      .spyOn(sharedModules, 'linkSharedModules')
+      .mockReturnValueOnce('无法链接共享依赖：权限不足')
+    try {
+      const result = await execute({ root, ws })
+      expect(result.issues).toEqual(['无法链接共享依赖：权限不足'])
+      expect(result.results).toMatchObject([
+        { applied: false, exitCode: null, output: '敏感性对照未执行' },
+      ])
+      expect(git(ws, ['diff', '--', 'business.txt'])).toBe('')
+    } finally {
+      link.mockRestore()
+    }
+  })
+
+  it.each(['candidate-changed', 'check-no-stderr', 'apply-stdout', 'empty-status'])(
+    'keeps control evidence invalid after %s',
+    async (kind) => {
+      const { root, ws } = await workspace()
+      const actual = workspaceApi.runCommand
+      const command = vi
+        .spyOn(workspaceApi, 'runCommand')
+        .mockImplementation(async (name, args, cwd, options) => {
+          if (args[0] === 'apply' && args.includes('--check') && kind === 'check-no-stderr')
+            return { code: 7, stdout: '', stderr: '' }
+          if (args[0] === 'apply' && !args.includes('--check') && kind === 'apply-stdout')
+            return { code: 1, stdout: 'checkout read only', stderr: '' }
+          if (args[0] === 'status' && kind === 'empty-status')
+            return { code: 0, stdout: '', stderr: '' }
+          const result = await actual(name, args, cwd, options)
+          if (args[0] === 'apply' && !args.includes('--check') && kind === 'candidate-changed')
+            writeFileSync(join(ws, 'business.txt'), 'concurrent modification\n')
+          return result
+        })
+      try {
+        const result = await execute({ root, ws })
+        const reasons: Record<string, string> = {
+          'candidate-changed': '敏感性对照改动了原候选：business.txt',
+          'check-no-stderr': '敏感性对照补丁无法应用：退出码 7',
+          'apply-stdout': '敏感性对照补丁应用失败：checkout read only',
+          'empty-status': '敏感性对照补丁没有改变任何业务文件',
+        }
+        expect(result.issues).toEqual([reasons[kind]])
+        expect(result.results).toMatchObject([
+          { exitCode: null, changedFiles: [], output: '敏感性对照未执行' },
+        ])
+      } finally {
+        command.mockRestore()
+      }
+    },
+  )
 })
