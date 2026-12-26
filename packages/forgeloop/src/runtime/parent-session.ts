@@ -167,6 +167,10 @@ interface ResumeInput {
 
 async function resumeParent(agents: AnyRecord, input: ResumeInput): Promise<unknown> {
   const { sessionId, signal, timeoutMs, setup } = input
+  const resume = agents['resume']
+  if (typeof resume !== 'function') {
+    throw new ParentSessionError('parent_unavailable', '宿主没有 agents.resume，无法恢复父会话')
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -179,23 +183,21 @@ async function resumeParent(agents: AnyRecord, input: ResumeInput): Promise<unkn
     }, timeoutMs)
     timer.unref()
   })
-  const resume = agents['resume']
-  if (typeof resume !== 'function') {
-    throw new ParentSessionError('parent_unavailable', '宿主没有 agents.resume，无法恢复父会话')
-  }
-  const pending: unknown = Reflect.apply(resume, agents, [
-    { resumeSessionId: sessionId, signal, ...(setup ? { setup } : {}) },
-  ])
   try {
-    return await Promise.race([Promise.resolve(pending), deadline])
-  } catch (error) {
-    if (error instanceof ParentSessionError) throw error
-    throw new ParentSessionError(
-      'parent_unavailable',
-      `恢复父会话 ${sessionId} 失败：${errorMessage(error)}`,
-    )
+    const pending: unknown = Reflect.apply(resume, agents, [
+      { resumeSessionId: sessionId, signal, ...(setup ? { setup } : {}) },
+    ])
+    try {
+      return await Promise.race([Promise.resolve(pending), deadline])
+    } catch (error) {
+      if (error instanceof ParentSessionError) throw error
+      throw new ParentSessionError(
+        'parent_unavailable',
+        `恢复父会话 ${sessionId} 失败：${errorMessage(error)}`,
+      )
+    }
   } finally {
-    if (timer) clearTimeout(timer)
+    clearTimeout(timer)
   }
 }
 
@@ -235,43 +237,11 @@ function createRootOptions(selection: {
   return { provider: selection.provider, model: selection.model }
 }
 
-/**
- * 解析任务来源的真实父 Agent。业务会话与工具调用来源必须恢复原会话；已知父会话恢复
- * 失败时保留身份和具体原因。只有完全没有发起会话的工作才按 workKey 自动建立根会话。
- */
-export class ParentSessions {
-  private readonly ctx: AnyRecord
-  private readonly project: string
-  private readonly lineage: SessionLineageStore | undefined
-  private readonly resolveSelection: () => { provider: string; model: string }
-  private readonly timeoutMs: number
-  private readonly pendingWork = new Map<string, Promise<ResolvedParent>>()
-
-  constructor(options: ParentSessionOptions) {
-    this.ctx = options.ctx
-    this.project = options.project
-    this.lineage = options.lineage
-    this.resolveSelection = options.resolveSelection
-    this.timeoutMs = options.timeoutMs ?? 60_000
-  }
-
-  async resolve(request: ParentResolveRequest): Promise<ResolvedParent> {
-    const explicit = request.parentSessionId?.trim()
-    const sourceSessionId =
-      request.source === undefined ? undefined : parseSourceSessionId(request.source)
-    const known = explicit !== undefined && explicit !== '' ? explicit : sourceSessionId
-    if (known !== undefined && known !== '') {
-      return await this.resolveExisting(known, request.signal, true)
-    }
-    const workKey = request.workKey?.trim()
-    if (workKey === undefined || workKey === '') {
-      throw new ParentSessionError(
-        'parent_missing',
-        '这项工作没有可定位的发起会话，也没有工作键；拒绝创建无法归属的顶层角色会话',
-      )
-    }
-    return await this.resolveWorkParent(workKey, request.cwd, request.signal)
-  }
+class ExistingParentResolver {
+  constructor(
+    protected readonly ctx: AnyRecord,
+    private readonly timeoutMs: number,
+  ) {}
 
   async resolveExisting(
     sessionId: string,
@@ -379,6 +349,42 @@ export class ParentSessions {
       if (observed.dispose) await observed.dispose()
     }
   }
+}
+
+/**
+ * 解析任务来源的真实父 Agent。业务会话与工具调用来源必须恢复原会话；已知父会话恢复
+ * 失败时保留身份和具体原因。只有完全没有发起会话的工作才按 workKey 自动建立根会话。
+ */
+export class ParentSessions extends ExistingParentResolver {
+  private readonly project: string
+  private readonly lineage: SessionLineageStore | undefined
+  private readonly resolveSelection: () => { provider: string; model: string }
+  private readonly pendingWork = new Map<string, Promise<ResolvedParent>>()
+
+  constructor(options: ParentSessionOptions) {
+    super(options.ctx, options.timeoutMs ?? 60_000)
+    this.project = options.project
+    this.lineage = options.lineage
+    this.resolveSelection = options.resolveSelection
+  }
+
+  async resolve(request: ParentResolveRequest): Promise<ResolvedParent> {
+    const explicit = request.parentSessionId?.trim()
+    const sourceSessionId =
+      request.source === undefined ? undefined : parseSourceSessionId(request.source)
+    const known = explicit !== undefined && explicit !== '' ? explicit : sourceSessionId
+    if (known !== undefined && known !== '') {
+      return await this.resolveExisting(known, request.signal, true)
+    }
+    const workKey = request.workKey?.trim()
+    if (workKey === undefined || workKey === '') {
+      throw new ParentSessionError(
+        'parent_missing',
+        '这项工作没有可定位的发起会话，也没有工作键；拒绝创建无法归属的顶层角色会话',
+      )
+    }
+    return await this.resolveWorkParent(workKey, request.cwd, request.signal)
+  }
 
   private async resolveWorkParent(
     workKey: string,
@@ -392,7 +398,7 @@ export class ParentSessions {
     try {
       return await task
     } finally {
-      if (this.pendingWork.get(workKey) === task) this.pendingWork.delete(workKey)
+      this.pendingWork.delete(workKey)
     }
   }
 
@@ -509,12 +515,6 @@ export async function resolveParentAgent(
   signal: AbortSignal,
   timeoutMs = 60_000,
 ): Promise<ResolvedParent> {
-  const parents = new ParentSessions({
-    ctx,
-    project: '',
-    agent: {},
-    resolveSelection: () => ({ provider: '', model: '' }),
-    timeoutMs,
-  })
+  const parents = new ExistingParentResolver(ctx, timeoutMs)
   return await parents.resolveExisting(sessionId, signal, true)
 }
