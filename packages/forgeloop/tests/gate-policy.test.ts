@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { VERIFICATION_TARGETS } from '../../../scripts/ts/verification-container.ts'
 
 const root = join(import.meta.dirname, '..', '..', '..')
 
@@ -10,6 +11,20 @@ function read(path: string): string {
 }
 
 describe('light local gate, heavy cloud gate', () => {
+  it('connects the hook check to both static entry points', () => {
+    const just = read('justfile')
+    expect(just).toMatch(/^check-static:.*\bhook-check\b/m)
+    expect(just).toMatch(/^hook-check:\n +\{\{ node \}\} scripts\/ts\/hook-check\.ts$/m)
+    expect(just).toContain('chmod +x .githooks/pre-commit .githooks/post-commit')
+    expect(read('scripts/ts/check-repo.ts')).toContain("node('scripts/ts/hook-check.ts')")
+  })
+
+  it('restores the container shortcut without scheduling the board twice', () => {
+    expect(read('justfile')).toMatch(/^alias container-e2e := e2e$/m)
+    expect(VERIFICATION_TARGETS.e2e.scripts).toEqual(['e2e', 'e2e-board'])
+    expect(VERIFICATION_TARGETS.e2e.model).toBe('none')
+  })
+
   it('routes code commits through the light gate only', () => {
     const hook = read('.githooks/pre-commit')
     expect(hook).toContain('just commit-check-light')

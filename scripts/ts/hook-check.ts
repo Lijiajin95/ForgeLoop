@@ -5,7 +5,7 @@
  * pre-commit / post-commit 都不会运行，规则退化为文档说明。
  */
 import { execFileSync } from 'node:child_process'
-import { readdirSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { errorOf } from './support/runtime.ts'
@@ -32,14 +32,31 @@ export function checkHookInstallation(input: HookCheckInput): HookCheckResult {
       ok: false,
       message:
         `core.hooksPath 未指向 .githooks（当前：${configured === '' ? '未设置' : configured}）；` +
-        '请运行 make hooks 安装提交约束。',
+        '请运行 just hooks 安装提交约束。',
     }
   }
-  const missing = REQUIRED_HOOKS.filter((hook) => !input.present.includes(hook))
+  return checkHookFiles(input.present)
+}
+
+function checkHookFiles(present: readonly string[]): HookCheckResult {
+  const missing = REQUIRED_HOOKS.filter((hook) => !present.includes(hook))
   if (missing.length > 0) {
-    return { ok: false, message: `缺少 Hook：${missing.join('、')}；请运行 make hooks。` }
+    return {
+      ok: false,
+      message: `Hook 缺失或不可执行：${missing.join('、')}，请恢复文件并运行 just hooks。`,
+    }
   }
-  return { ok: true, message: 'hooks installed' }
+  return { ok: true, message: 'hooks ready' }
+}
+
+function executableHook(path: string): boolean {
+  try {
+    if (!lstatSync(path).isFile()) return false
+    accessSync(path, process.platform === 'win32' ? constants.R_OK : constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function gitConfig(key: string, cwd: string): string {
@@ -50,26 +67,40 @@ function gitConfig(key: string, cwd: string): string {
   }
 }
 
+function isSnapshot(root: string): boolean {
+  if (
+    process.env['FORGELOOP_VERIFICATION_CONTAINER'] === '1' &&
+    process.platform === 'linux' &&
+    existsSync('/.dockerenv')
+  )
+    return true
+  if (gitConfig('user.email', root) !== 'forgeloop@localhost') return false
+  const remote = execFileSync('git', ['remote'], { cwd: root, encoding: 'utf8' }).trim()
+  if (remote !== '') return false
+  const initial = execFileSync('git', ['log', '--max-parents=0', '--format=%s', 'HEAD'], {
+    cwd: root,
+    encoding: 'utf8',
+  })
+  return initial.trim() === 'forgeloop baseline snapshot'
+}
+
 function runCli(): void {
-  const ci = (process.env['CI'] ?? '').trim()
-  if (ci !== '' && ci !== '0') {
-    console.log('[hook-check] CI 环境跳过本地 Hook 安装检查')
-    return
-  }
-  const cwd = process.cwd()
-  const root = worktreeRoot(cwd)
+  const root = worktreeRoot(process.cwd())
   if (root === undefined) {
     console.log('[hook-check] 不在 Git 工作树中，跳过')
     return
   }
-  const hooksPath = gitConfig('core.hooksPath', root)
-  const present = readdirSync(resolve(root, '.githooks')).filter((name) => !name.startsWith('.'))
-  const result = checkHookInstallation({ root, hooksPath, present })
+  const present = REQUIRED_HOOKS.filter((hook) => executableHook(resolve(root, '.githooks', hook)))
+  const ci = (process.env['CI'] ?? '').trim()
+  const filesOnly = (ci !== '' && ci !== '0') || isSnapshot(root)
+  const result = filesOnly
+    ? checkHookFiles(present)
+    : checkHookInstallation({ root, hooksPath: gitConfig('core.hooksPath', root), present })
   if (!result.ok) {
     console.error(`[hook-check] ${result.message}`)
     process.exit(1)
   }
-  console.log('[hook-check] OK')
+  console.log(filesOnly ? '[hook-check] CI 或隔离快照的 Hook 文件检查通过' : '[hook-check] OK')
 }
 
 function worktreeRoot(cwd: string): string | undefined {

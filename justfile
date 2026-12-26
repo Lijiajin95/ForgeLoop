@@ -15,10 +15,9 @@ help:
 setup: hooks
     {{ pnpm }} install
 
-# 安装 .githooks/pre-commit
 hooks:
     git config core.hooksPath .githooks
-    chmod +x .githooks/pre-commit
+    chmod +x .githooks/pre-commit .githooks/post-commit
     @echo "core.hooksPath=.githooks"
 
 # 编译到 packages/forgeloop/lib
@@ -75,7 +74,10 @@ check-fast: check-static test-fast
 check-light: check-fast
 
 # 静态检查：构建、类型检查、lint、契约、预算、断言与可靠性注册表
-check-static: build-server typecheck typecheck-tests lint build-client verify-image-static contracts budget assertions reliability-registry
+check-static: hook-check build-server typecheck typecheck-tests lint build-client verify-image-static contracts budget assertions reliability-registry
+
+hook-check:
+    {{ node }} scripts/ts/hook-check.ts
 
 # 校验 contracts/reliability.json
 reliability-registry:
@@ -126,6 +128,8 @@ package: build
 # Docker 内的 DSH 装载与 Web E2E（不依赖模型）
 e2e:
     {{ node }} scripts/ts/docker-verify.ts e2e
+
+alias container-e2e := e2e
 
 # Docker 内的看板 Web E2E
 e2e-board:
