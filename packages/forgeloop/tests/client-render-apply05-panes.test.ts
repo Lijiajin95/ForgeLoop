@@ -668,6 +668,57 @@ describe('board feed', () => {
 })
 
 describe('requirement detail feed', () => {
+  it('hides the obsolete plan and ignores a successful detail response after selecting a different requirement', async () => {
+    const previous = makeRequirement({ planVersion: 2 })
+    const next = makeRequirement({ reqId: 'req-2', planVersion: 3 })
+    const board = makeBoard({ requirements: [previous, next] })
+    const delayed = pendingPromise<Record<string, unknown>>()
+    const current = { status: 'draft', latestPlan: { planVersion: 3 }, title: '当前需求' }
+    const calls = stubFetch({
+      board: () => board,
+      detail: (call) => (call.body['reqId'] === 'req-1' ? delayed.promise : { data: current }),
+    })
+    const workbench = render(
+      baseSeed({
+        auto: false,
+        feed: readyFeed(board),
+        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
+        requirementDetail: {
+          phase: 'ready',
+          reqId: 'req-1',
+          data: { latestPlan: { planVersion: 1 } },
+          error: '',
+        },
+      }),
+    )
+    expect(oneType(workbench, StageBoard).props['detail']).toMatchObject({
+      phase: 'idle',
+      data: null,
+    })
+    runEffects()
+    const abandoned = calls.find((call) => call.endpoint === 'detail')
+    expect(abandoned?.body).toMatchObject({ reqId: 'req-1', sessionId: SESSION })
+    const selector = first(workbench, (element) => element.type === 'select')
+    if (!selector) throw new Error('missing requirement selector')
+    invoke(selector, 'onChange', domEvent({ value: 'req-2' }))
+    rerender()
+    runEffects()
+    await flushMicrotasks()
+    expect(abandoned?.signal).toMatchObject({ aborted: true })
+    expect(oneType(rerender(), StageBoard).props['detail']).toMatchObject({
+      reqId: 'req-2',
+      data: current,
+    })
+
+    delayed.resolve({ data: { title: '旧需求', latestPlan: { planVersion: 2 } } })
+    await flushMicrotasks()
+    expect(oneType(rerender(), StageBoard).props['detail']).toMatchObject({
+      phase: 'ready',
+      reqId: 'req-2',
+      data: current,
+    })
+  })
+
   it('loads the active requirement detail on mount', async () => {
     const board = makeBoard({ requirements: [makeRequirement()] })
     const detail = { status: 'draft', planReview: { verdict: 'pass' } }
