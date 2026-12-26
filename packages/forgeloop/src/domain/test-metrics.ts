@@ -108,12 +108,14 @@ export interface VerificationEvidenceMetrics {
   }[]
 
   readonly evaluatedRequirements: number
+  readonly requirementsToEvaluate?: number
   readonly unreadableReports: number
   readonly attemptsWithReport: number
   readonly identityMismatches: number
   readonly identityMismatchFields: readonly VerificationIdentityMismatch[]
   readonly identityIncomplete: number
   readonly missingReports: number
+  readonly missingReportDigests?: number
   readonly reportHashMismatches: number
   readonly legacyReports: number
   readonly validReports: number
@@ -656,7 +658,12 @@ function attemptOrder(attempt: VerificationReportFact): number {
 interface IdentityCheck {
   readonly mismatches: readonly string[]
   readonly missing: readonly string[]
+}
+
+interface EvidenceCheck extends IdentityCheck {
+  readonly digest: 'missing' | 'mismatch' | 'verified'
   readonly legacy: boolean
+  readonly accepted: boolean
 }
 
 function identityCheck(fact: VerificationReportFact, evidence: ReportEvidence): IdentityCheck {
@@ -690,16 +697,29 @@ function identityCheck(fact: VerificationReportFact, evidence: ReportEvidence): 
   ) {
     mismatches.push('verificationMaterialsSha256')
   }
+  return { mismatches, missing }
+}
+
+function evidenceCheck(fact: VerificationReportFact, evidence: ReportEvidence): EvidenceCheck {
+  const identity = identityCheck(fact, evidence)
+  const digest = reportDigestStatus(fact)
+  const identityMatches = identity.mismatches.length === 0 && identity.missing.length === 0
   return {
-    mismatches,
-    missing,
-    legacy: evidence.attemptId === null || fact.reportSha256 === '',
+    ...identity,
+    digest,
+    legacy:
+      identityMatches &&
+      digest !== 'mismatch' &&
+      (evidence.attemptId === null || digest === 'missing'),
+    accepted: identityMatches && digest === 'verified',
   }
 }
 
-function reportHashMismatch(fact: VerificationReportFact): boolean {
-  if (fact.reportSha256 === '') return false
-  return createHash('sha256').update(fact.reportJson).digest('hex') !== fact.reportSha256
+function reportDigestStatus(fact: VerificationReportFact): EvidenceCheck['digest'] {
+  if (fact.reportSha256.trim() === '') return 'missing'
+  return createHash('sha256').update(fact.reportJson).digest('hex') === fact.reportSha256
+    ? 'verified'
+    : 'mismatch'
 }
 
 function planChangeCounts(
@@ -720,7 +740,8 @@ function planChangeCounts(
     let previous: ReportEvidence | null | undefined
     for (const attempt of ordered) {
       const before = previous
-      const after = parsed.get(attempt.attemptId)
+      const evidence = parsed.get(attempt.attemptId)
+      const after = evidence && evidenceAccepted(attempt, evidence) ? evidence : null
       previous = after
       if (!before || !after || before.planDigest === after.planDigest) continue
       if (after.changeReason === '') withoutReason += 1
@@ -787,26 +808,34 @@ export function computeVerificationEvidence(input: {
   for (const attempt of attempts) {
     parsed.set(attempt.attemptId, parseReportEvidence(attempt.reportJson))
   }
-  const summary = evidenceValidationSummary(attempts, parsed)
+  const { missingReportDigests, ...summary } = evidenceValidationSummary(attempts, parsed)
   const coverage = latestEvidenceCoverage(attempts, parsed)
   const changes = planChangeCounts(attempts, parsed)
   const requiredScenarios = coverage.requiredScenarios
+  const coverageRate = (pass: number, total: number): number | null =>
+    coverage.invalidLatestReports === 0 ? rateOf(pass, total).rate : null
   return {
     ...summary,
-    ...(attempts.length > 0 ? verificationTrace(attempts, parsed, input.to) : {}),
+    ...(attempts.length > 0
+      ? {
+          ...verificationTrace(attempts, parsed, input.to),
+          requirementsToEvaluate: coverage.evaluatedRequirements + coverage.invalidLatestReports,
+          missingReportDigests,
+        }
+      : {}),
     evaluatedRequirements: coverage.evaluatedRequirements,
     unreadableReports: coverage.unreadableReports,
     invalidLatestReports: coverage.invalidLatestReports,
     requiredScenarios,
     requiredScenariosPassed: coverage.requiredScenariosPassed,
-    requiredScenarioRate: rateOf(coverage.requiredScenariosPassed, requiredScenarios).rate,
+    requiredScenarioRate: coverageRate(coverage.requiredScenariosPassed, requiredScenarios),
     acceptanceCriteria: coverage.acceptanceCriteria,
     acceptanceCovered: coverage.acceptanceCovered,
-    acceptanceCoverage: rateOf(coverage.acceptanceCovered, coverage.acceptanceCriteria).rate,
+    acceptanceCoverage: coverageRate(coverage.acceptanceCovered, coverage.acceptanceCriteria),
     positiveCovered: coverage.positiveCovered,
-    positiveCoverage: rateOf(coverage.positiveCovered, requiredScenarios).rate,
+    positiveCoverage: coverageRate(coverage.positiveCovered, requiredScenarios),
     negativeCovered: coverage.negativeCovered,
-    negativeCoverage: rateOf(coverage.negativeCovered, requiredScenarios).rate,
+    negativeCoverage: coverageRate(coverage.negativeCovered, requiredScenarios),
     integrityViolations: coverage.integrityViolations,
     planChangeReasons: changes.withReason,
     planChangesWithoutReason: changes.withoutReason,
@@ -819,6 +848,7 @@ interface EvidenceValidationSummary {
   readonly identityMismatchFields: readonly VerificationIdentityMismatch[]
   readonly identityIncomplete: number
   readonly missingReports: number
+  readonly missingReportDigests: number
   readonly reportHashMismatches: number
   readonly legacyReports: number
   readonly validReports: number
@@ -826,8 +856,7 @@ interface EvidenceValidationSummary {
 }
 
 function evidenceAccepted(attempt: VerificationReportFact, evidence: ReportEvidence): boolean {
-  const check = identityCheck(attempt, evidence)
-  return check.mismatches.length === 0 && check.missing.length === 0 && !reportHashMismatch(attempt)
+  return evidenceCheck(attempt, evidence).accepted
 }
 
 function evidenceValidationSummary(
@@ -837,6 +866,7 @@ function evidenceValidationSummary(
   let attemptsWithReport = 0
   let identityMismatches = 0
   let identityIncomplete = 0
+  let missingReportDigests = 0
   let reportHashMismatches = 0
   let legacyReports = 0
   let validReports = 0
@@ -845,21 +875,16 @@ function evidenceValidationSummary(
     const evidence = parsed.get(attempt.attemptId)
     if (evidence === undefined || evidence === null) continue
     attemptsWithReport += 1
-    const check = identityCheck(attempt, evidence)
+    const check = evidenceCheck(attempt, evidence)
     if (check.mismatches.length > 0) identityMismatches += 1
     for (const field of check.mismatches) {
       mismatchCounts.set(field, (mismatchCounts.get(field) ?? 0) + 1)
     }
     if (check.missing.length > 0) identityIncomplete += 1
-    if (reportHashMismatch(attempt)) reportHashMismatches += 1
-    if (
-      check.mismatches.length === 0 &&
-      check.missing.length === 0 &&
-      !reportHashMismatch(attempt)
-    ) {
-      validReports += 1
-      if (check.legacy) legacyReports += 1
-    }
+    if (check.digest === 'missing') missingReportDigests += 1
+    if (check.digest === 'mismatch') reportHashMismatches += 1
+    if (check.legacy) legacyReports += 1
+    if (check.accepted) validReports += 1
   }
   return {
     attemptsWithReport,
@@ -869,6 +894,7 @@ function evidenceValidationSummary(
       .sort((left, right) => right.count - left.count || left.field.localeCompare(right.field)),
     identityIncomplete,
     missingReports: attempts.filter((attempt) => attempt.reportJson.trim() === '').length,
+    missingReportDigests,
     reportHashMismatches,
     legacyReports,
     validReports,

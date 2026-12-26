@@ -996,12 +996,14 @@ declare namespace ReliabilityContract {
     }[]
 
     readonly evaluatedRequirements: number
+    readonly requirementsToEvaluate?: number
     readonly unreadableReports: number
     readonly attemptsWithReport: number
     readonly identityMismatches: number
     readonly identityMismatchFields: readonly VerificationIdentityMismatch[]
     readonly identityIncomplete: number
     readonly missingReports: number
+    readonly missingReportDigests?: number
     readonly reportHashMismatches: number
     readonly legacyReports: number
     readonly validReports: number

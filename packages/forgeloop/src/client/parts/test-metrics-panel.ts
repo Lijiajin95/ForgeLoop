@@ -88,19 +88,38 @@ function attemptsSection(t: Translator, evidence: ReliabilityContract.Verificati
 }
 
 function evidenceSection(t: Translator, evidence: ReliabilityContract.VerificationEvidenceMetrics) {
-  const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
+  const complete = evidence.invalidLatestReports === 0
+  const requirementsToEvaluate =
+    evidence.requirementsToEvaluate ??
+    evidence.evaluatedRequirements + evidence.invalidLatestReports
+  const coverageKpi = (label: string, rate: number | null, covered: number, total: number) => {
+    const available = complete && rate !== null
+    return h(ReliabilityKpi, {
+      label: t(`reliability.evidence.${label}`),
+      value: available ? `${String(rate)}%` : '—',
+      note: available ? mathText(covered, total) : null,
+      tone: available ? 'brand' : 'idle',
+    })
+  }
   const rows: readonly (readonly [string, number | string])[] = [
-    ['evaluatedRequirements', evidence.evaluatedRequirements],
+    ['evaluatedRequirements', mathText(evidence.evaluatedRequirements, requirementsToEvaluate)],
     ['validReports', evidence.validReports],
     ['invalidReports', evidence.invalidReports],
     ['invalidLatestReports', evidence.invalidLatestReports],
     ['identityIncomplete', evidence.identityIncomplete],
     ['missingReports', evidence.missingReports],
     ['reportHashMismatches', evidence.reportHashMismatches],
-    ['legacyReports', evidence.legacyReports],
+    ...(evidence.missingReportDigests === undefined
+      ? [['legacyReports', evidence.legacyReports] as const]
+      : []),
     ['attemptsWithReport', evidence.attemptsWithReport],
     ['unreadableReports', evidence.unreadableReports],
-    ['positiveCovered', mathText(evidence.positiveCovered, evidence.requiredScenarios)],
+    [
+      'positiveCovered',
+      complete && evidence.positiveCoverage !== null
+        ? mathText(evidence.positiveCovered, evidence.requiredScenarios)
+        : '—',
+    ],
     ['integrityViolations', evidence.integrityViolations],
     ['planChangeReasons', evidence.planChangeReasons],
     ['planChangesWithoutReason', evidence.planChangesWithoutReason],
@@ -112,24 +131,24 @@ function evidenceSection(t: Translator, evidence: ReliabilityContract.Verificati
     h(
       'div',
       { className: 'flb-rel-kpis' },
-      h(ReliabilityKpi, {
-        label: t('reliability.evidence.requiredScenario'),
-        value: percent(evidence.requiredScenarioRate),
-        note: `${String(evidence.requiredScenariosPassed)}/${String(evidence.requiredScenarios)}`,
-        tone: evidence.requiredScenarioRate === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.evidence.acceptance'),
-        value: percent(evidence.acceptanceCoverage),
-        note: `${String(evidence.acceptanceCovered)}/${String(evidence.acceptanceCriteria)}`,
-        tone: evidence.acceptanceCoverage === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.evidence.negative'),
-        value: percent(evidence.negativeCoverage),
-        note: `${String(evidence.negativeCovered)}/${String(evidence.requiredScenarios)}`,
-        tone: evidence.negativeCoverage === null ? 'idle' : 'brand',
-      }),
+      coverageKpi(
+        'requiredScenario',
+        evidence.requiredScenarioRate,
+        evidence.requiredScenariosPassed,
+        evidence.requiredScenarios,
+      ),
+      coverageKpi(
+        'acceptance',
+        evidence.acceptanceCoverage,
+        evidence.acceptanceCovered,
+        evidence.acceptanceCriteria,
+      ),
+      coverageKpi(
+        'negative',
+        evidence.negativeCoverage,
+        evidence.negativeCovered,
+        evidence.requiredScenarios,
+      ),
       h(ReliabilityKpi, {
         label: t('reliability.evidence.identity'),
         value: String(evidence.identityMismatches),
@@ -160,6 +179,20 @@ function evidenceSection(t: Translator, evidence: ReliabilityContract.Verificati
                 h('td', null, String(value)),
               ),
             ),
+            evidence.missingReportDigests === undefined
+              ? null
+              : h(
+                  'tr',
+                  null,
+                  h('th', { scope: 'row' }, t('reliability.trace.report')),
+                  h(
+                    'td',
+                    null,
+                    t('reliability.value.notCollected'),
+                    ' · ',
+                    String(evidence.missingReportDigests),
+                  ),
+                ),
           ),
         ),
     evidence.identityMismatchFields.length > 0
