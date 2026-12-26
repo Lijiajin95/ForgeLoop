@@ -358,6 +358,51 @@ function verificationFact(
   }
 }
 
+it('counts windowed evidence without falling back past a mismatched or missing latest digest', () => {
+  const evidence = computeVerificationEvidence({
+    reports: [
+      verificationFact('stable', 1, true),
+      verificationFact('regressed', 1, true),
+      {
+        ...verificationFact('regressed', 2, true),
+        verifiedAt: '2026-12-01T12:00:00Z',
+        reportSha256: '0'.repeat(64),
+      },
+      verificationFact('legacy', 1, false),
+      { ...verificationFact('before', 1, false), verifiedAt: '2026-11-30T00:00:00Z' },
+      {
+        ...verificationFact('after', 1, true),
+        verifiedAt: '2026-12-03T00:00:00Z',
+        reportSha256: '0'.repeat(64),
+      },
+    ],
+    from: new Date('2026-12-01T00:00:00Z'),
+    to: new Date('2026-12-02T00:00:00Z'),
+  })
+  expect(evidence).toMatchObject({
+    attemptsWithReport: 4,
+    validReports: 2,
+    invalidReports: 2,
+    missingReportDigests: 1,
+    reportHashMismatches: 1,
+    legacyReports: 1,
+    evaluatedRequirements: 1,
+    requirementsToEvaluate: 3,
+    invalidLatestReports: 2,
+    requiredScenarios: 1,
+    requiredScenariosPassed: 1,
+    requiredScenarioRate: null,
+  })
+  const traceIds = evidence.trace?.map((row) => row.attemptId) ?? []
+  expect(traceIds).not.toContain('before-1')
+  expect(traceIds).not.toContain('after-1')
+  expect(evidence.trace?.find((row) => row.attemptId === 'regressed-2')).toMatchObject({
+    valid: false,
+    required: null,
+    passed: null,
+  })
+})
+
 describe('Verification evidence wording', () => {
   it.each([
     {

@@ -30,141 +30,9 @@ import { ProductPane } from './part-apply-02'
 import { ReliabilityPane } from './part-apply-03'
 import { OpsPane, StageBoard } from './part-apply-04'
 
-interface BoardQueryController {
-  query: string
-  setQuery: (value: string) => void
-  appliedQuery: string
-}
-
-interface BoardFeedController {
-  state: BoardStateView
-  readAt: string
-  load: () => void
-}
-
-interface BoardFilterController {
-  view: string
-  setView: (value: string) => void
-  filter: string
-  setFilter: (value: string) => void
-  mode: string
-  setMode: (value: string) => void
-}
-
-interface BoardNonceController {
-  detail: number
-  task: number
-  queue: number
-  ops: number
-  reliability: number
-  product: number
-  bumpDetail: () => void
-  bumpTask: () => void
-  bumpQueue: () => void
-  bumpOps: () => void
-  bumpReliability: () => void
-  bumpProduct: () => void
-}
-
 type BoardSelection = SelectionStateView & { planVersion?: number }
-
-interface BoardNavigationController {
-  selection: BoardSelection
-  setSelection: (value: BoardSelection) => void
-  tab: string
-  setTab: (value: string) => void
-  selectedPoint: string
-  setSelectedPoint: (value: string) => void
-  overlay: string
-  setOverlay: (value: string) => void
-  activityStage: string
-  openRequirement: (reqId: string) => void
-  openRequirementDetail: (reqId: string) => void
-  openTask: (reqId: string, taskId: string, nextTab: string) => void
-  openIssue: (issue: IssueView) => void
-  openStageActivity: (stage: string) => void
-  closeOverlay: () => void
-}
-
-interface BoardActionController {
-  action: { busy: string; message: string }
-  retry: { key: string; busy: boolean; message: string }
-  runAction: (requirement: RequirementView, endpoint: string) => void
-  retryTask: (task: TaskView) => void
-}
-
-interface BoardDetailController {
-  requirement: DetailStateView
-  task: TaskDetailStateView
-}
-
-interface BoardQueueController {
-  state: QueueStateView
-  priority: string
-  setPriority: (value: string) => void
-  loadMore: () => void
-}
-
-interface BoardOpsController {
-  data: OpsDataView | null
-  error: string
-  readAt: string
-  selectedId: string
-  setSelectedId: (value: string) => void
-  detail: OpsDetailStateView
-  filter: string
-  setFilter: (value: string) => void
-  busy: { eventId: string; message: string }
-  runAction: (event: OpsEventView, endpoint: string, extra: Record<string, unknown>) => void
-}
-
-interface BoardReliabilityController {
-  state: ReliabilityStateView
-  windowKey: string
-  setWindowKey: (value: string) => void
-}
-
-interface BoardProductController {
-  state: ProductStateView
-  readAt: string
-}
-
-interface BoardDerivedView {
-  requirements: readonly RequirementView[]
-  allTasks: readonly TaskView[]
-  visible: readonly RequirementView[]
-  selectedTask: TaskView | null
-  selectedIssue: IssueView | null
-  activeTask: TaskView | null
-  activeRequirement: RequirementView | null
-  currentRequirement: RequirementView | null
-  requirementIssues: (reqId: string) => IssueView[]
-}
-
-interface BoardController {
-  read: Reader
-  sessionId: string
-  board: BoardView | null
-  phase: string
-  error: string
-  auto: boolean
-  setAuto: (value: boolean) => void
-  refreshing: boolean
-  pageReadAt: string | undefined
-  attention: number
-  query: BoardQueryController
-  filters: BoardFilterController
-  navigation: BoardNavigationController
-  nonces: BoardNonceController
-  derived: BoardDerivedView
-  queue: BoardQueueController
-  ops: BoardOpsController
-  reliability: BoardReliabilityController
-  product: BoardProductController
-  details: BoardDetailController
-  actions: BoardActionController
-  load: () => void
-  refresh: () => void
+type SelectionPlanInput = Omit<BoardSelection, 'planVersion'> & {
+  planVersion?: number | null | undefined
 }
 
 export function BoardView(props: { sessionId: string }) {
@@ -194,17 +62,112 @@ function isReliabilityPage(view: string) {
   return view === 'reliability' || view === 'checks'
 }
 
-function useBoardController(sessionId: string): BoardController {
+function requirementSelection(reqId: string): BoardSelection {
+  return { kind: 'requirement', reqId, taskId: '', issueId: '' }
+}
+
+function selectionWithPlan(selection: SelectionPlanInput): BoardSelection {
+  const { kind, reqId, taskId, issueId, planVersion } = selection
+  if (planVersion == null) return { kind, reqId, taskId, issueId }
+  return { kind, reqId, taskId, issueId, planVersion }
+}
+
+function useNonce(): [number, () => void] {
+  const [value, setValue] = ReactRuntime.useState(0)
+  const bump = () => setValue((current: number) => current + 1)
+  return [value, bump]
+}
+
+function newAbort(): AbortController | null {
+  return typeof AbortController === 'function' ? new AbortController() : null
+}
+
+function isAborted(controller: AbortController | null): boolean {
+  return controller?.signal.aborted === true
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function readyPanel<T>(data: T): { phase: 'ready'; data: T; error: string } {
+  return { phase: 'ready', data, error: '' }
+}
+
+function errorPanel<T>(data: T, error: unknown): { phase: 'error'; data: T; error: string } {
+  return { phase: 'error', data, error: messageOf(error) }
+}
+
+function loadingPanel<T>(data: T): { phase: 'loading' | 'refreshing'; data: T; error: string } {
+  return {
+    phase: data === null || data === undefined ? 'loading' : 'refreshing',
+    data,
+    error: '',
+  }
+}
+
+function idlePanel(): { phase: 'idle'; data: null; error: string } {
+  return { phase: 'idle', data: null, error: '' }
+}
+
+function idleRequirementDetail(): DetailStateView {
+  return { phase: 'idle', reqId: '', data: null, error: '' }
+}
+
+function idleTaskDetail(key: string): TaskDetailStateView {
+  return { phase: 'idle', key, data: null, error: '' }
+}
+
+function taskDetailKey(task: TaskView): string {
+  return `${task.reqId}:${String(task.planVersion)}:${task.taskId}`
+}
+
+type PollReadInput<T> = {
+  request: () => Promise<T>
+  onValue: (value: T) => void
+  onError: (error: unknown) => void
+  auto?: boolean
+  delay?: number
+}
+
+function pollRead<T>(input: PollReadInput<T>): () => void {
+  const { request, onValue, onError, auto = false, delay = 0 } = input
+  let alive = true
+  let sequence = 0
+  const load = () => {
+    const current = ++sequence
+    request()
+      .then((value) => {
+        if (alive && current === sequence) onValue(value)
+      })
+      .catch((error: unknown) => {
+        if (alive && current === sequence) onError(error)
+      })
+  }
+  load()
+  const timer = auto ? setInterval(load, delay) : null
+  return () => {
+    alive = false
+    if (timer !== null) clearInterval(timer)
+  }
+}
+
+function confirmDialog(message: string, fallback: boolean): boolean {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') return fallback
+  return window.confirm(message)
+}
+
+function useBoardController(sessionId: string) {
   const read = ReactRuntime.useMemo(() => createReader(t, sessionId), [t, sessionId])
   const query = useBoardQuery()
   const [auto, setAuto] = ReactRuntime.useState(true)
-  const feed = useBoardFeed({ read, appliedQuery: query.appliedQuery, auto })
+  const feed = useBoardFeed(read, query.appliedQuery, auto)
   const filters = useBoardFilters()
   const reliabilityPage = isReliabilityPage(filters.view)
   const board = feed.state.board
-  const navigation = useBoardNavigation({ setMode: filters.setMode, board })
+  const navigation = useBoardNavigation(filters.setMode, board)
   const nonces = useBoardNonces()
-  const derived = deriveBoard({ board, filter: filters.filter, selection: navigation.selection })
+  const derived = deriveBoard(board, filters.filter, navigation.selection)
   useDefaultSelection({
     requirements: derived.requirements,
     visible: derived.visible,
@@ -220,16 +183,8 @@ function useBoardController(sessionId: string): BoardController {
     auto,
     queueNonce: nonces.queue,
   })
-  const requirementDetail = useRequirementDetail({
-    read,
-    activeRequirement: derived.activeRequirement,
-    detailNonce: nonces.detail,
-  })
-  const taskDetail = useTaskDetail({
-    read,
-    activeTask: derived.activeTask,
-    taskNonce: nonces.task,
-  })
+  const requirementDetail = useRequirementDetail(read, derived.activeRequirement, nonces.detail)
+  const taskDetail = useTaskDetail(read, derived.activeTask, nonces.task)
   const ops = useOpsFeed({
     read,
     view: filters.view,
@@ -238,13 +193,13 @@ function useBoardController(sessionId: string): BoardController {
     sessionId,
     bumpOps: nonces.bumpOps,
   })
-  const reliability = useReliabilityFeed({
+  const reliability = useReliabilityFeed(
     read,
-    view: reliabilityPage ? 'reliability' : filters.view,
+    reliabilityPage ? 'reliability' : filters.view,
     auto,
-    reliabilityNonce: nonces.reliability,
-  })
-  const product = useProductFeed({ read, view: filters.view, productNonce: nonces.product })
+    nonces.reliability,
+  )
+  const product = useProductFeed(read, filters.view, nonces.product)
   const actions = useBoardActions({
     read,
     sessionId,
@@ -265,10 +220,10 @@ function useBoardController(sessionId: string): BoardController {
     if (reliabilityPage) nonces.bumpReliability()
     else if (filters.view === 'ops') nonces.bumpOps()
     else if (filters.view === 'product') nonces.bumpProduct()
-    else if (filters.mode === 'issues') {
+    else {
       feed.load()
-      nonces.bumpQueue()
-    } else feed.load()
+      if (filters.mode === 'issues') nonces.bumpQueue()
+    }
   }
   return {
     read,
@@ -297,26 +252,21 @@ function useBoardController(sessionId: string): BoardController {
   }
 }
 
-function useBoardQuery(): BoardQueryController {
+type BoardController = ReturnType<typeof useBoardController>
+
+function useBoardQuery() {
   const [query, setQuery] = ReactRuntime.useState('')
   const [appliedQuery, setAppliedQuery] = ReactRuntime.useState('')
   ReactRuntime.useEffect(() => {
     const timer = setTimeout(() => {
       setAppliedQuery(query.trim())
     }, 300)
-    return () => {
-      clearTimeout(timer)
-    }
+    return () => clearTimeout(timer)
   }, [query])
   return { query, setQuery, appliedQuery }
 }
 
-function useBoardFeed(input: {
-  read: Reader
-  appliedQuery: string
-  auto: boolean
-}): BoardFeedController {
-  const { read, appliedQuery, auto } = input
+function useBoardFeed(read: Reader, appliedQuery: string, auto: boolean) {
   const [state, setState] = ReactRuntime.useState<BoardStateView>({
     phase: 'loading',
     board: null,
@@ -325,8 +275,8 @@ function useBoardFeed(input: {
   const [readAt, setReadAt] = ReactRuntime.useState('')
   const inflight = ReactRuntime.useRef<AbortController | null>(null)
   const load = ReactRuntime.useCallback(() => {
-    if (inflight.current) inflight.current.abort()
-    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    inflight.current?.abort()
+    const controller = newAbort()
     inflight.current = controller
     setState((previous) => ({
       phase: previous.board ? 'refreshing' : 'loading',
@@ -336,12 +286,12 @@ function useBoardFeed(input: {
     read
       .board({ query: appliedQuery, limit: 100 }, controller ? controller.signal : undefined)
       .then((board: BoardView) => {
-        if (controller && controller.signal.aborted) return
+        if (isAborted(controller)) return
         setState({ phase: 'ready', board, error: '' })
-        setReadAt(board.generatedAt || new Date().toISOString())
+        setReadAt(board.generatedAt || nowIso())
       })
       .catch((error: unknown) => {
-        if (controller && controller.signal.aborted) return
+        if (isAborted(controller)) return
         setState((previous) => ({
           phase: 'error',
           board: previous.board,
@@ -354,47 +304,28 @@ function useBoardFeed(input: {
     return () => inflight.current?.abort()
   }, [load])
   ReactRuntime.useEffect(() => {
-    if (!auto) return
-    const timer = setInterval(load, 15000)
+    const timer = auto ? setInterval(load, 15000) : null
     return () => {
-      clearInterval(timer)
+      if (timer !== null) clearInterval(timer)
     }
   }, [auto, load])
   return { state, readAt, load }
 }
 
-function useBoardFilters(): BoardFilterController {
+function useBoardFilters() {
   const [view, setView] = ReactRuntime.useState('hierarchy')
   const [filter, setFilter] = ReactRuntime.useState('all')
   const [mode, setMode] = ReactRuntime.useState('requirement')
   return { view, setView, filter, setFilter, mode, setMode }
 }
 
-function useBoardNonces(): BoardNonceController {
-  const [detail, setDetail] = ReactRuntime.useState(0)
-  const [task, setTask] = ReactRuntime.useState(0)
-  const [queue, setQueue] = ReactRuntime.useState(0)
-  const [ops, setOps] = ReactRuntime.useState(0)
-  const [reliability, setReliability] = ReactRuntime.useState(0)
-  const [product, setProduct] = ReactRuntime.useState(0)
-  const bumpDetail = () => {
-    setDetail((value: number) => value + 1)
-  }
-  const bumpTask = () => {
-    setTask((value: number) => value + 1)
-  }
-  const bumpQueue = () => {
-    setQueue((value: number) => value + 1)
-  }
-  const bumpOps = () => {
-    setOps((value: number) => value + 1)
-  }
-  const bumpReliability = () => {
-    setReliability((value: number) => value + 1)
-  }
-  const bumpProduct = () => {
-    setProduct((value: number) => value + 1)
-  }
+function useBoardNonces() {
+  const [detail, bumpDetail] = useNonce()
+  const [task, bumpTask] = useNonce()
+  const [queue, bumpQueue] = useNonce()
+  const [ops, bumpOps] = useNonce()
+  const [reliability, bumpReliability] = useNonce()
+  const [product, bumpProduct] = useNonce()
   return {
     detail,
     task,
@@ -411,17 +342,8 @@ function useBoardNonces(): BoardNonceController {
   }
 }
 
-function useBoardNavigation(input: {
-  setMode: (value: string) => void
-  board: BoardView | null
-}): BoardNavigationController {
-  const { setMode, board } = input
-  const [selection, setSelection] = ReactRuntime.useState<BoardSelection>({
-    kind: 'requirement',
-    reqId: '',
-    taskId: '',
-    issueId: '',
-  })
+function useBoardNavigation(setMode: (value: string) => void, board: BoardView | null) {
+  const [selection, setSelection] = ReactRuntime.useState<BoardSelection>(requirementSelection(''))
   const [tab, setTab] = ReactRuntime.useState('overview')
   const [selectedPoint, setSelectedPoint] = ReactRuntime.useState('')
   const [overlay, setOverlay] = ReactRuntime.useState('')
@@ -436,7 +358,7 @@ function useBoardNavigation(input: {
   }
   const openRequirement = (reqId: string) => {
     setMode('requirement')
-    setSelection({ kind: 'requirement', reqId, taskId: '', issueId: '' })
+    setSelection(requirementSelection(reqId))
     setSelectedPoint('')
     setTab('overview')
     setOverlay('')
@@ -450,13 +372,7 @@ function useBoardNavigation(input: {
     captureFocus()
     setMode('requirement')
     const planVersion = board?.requirements.find((item) => item.reqId === reqId)?.planVersion
-    setSelection({
-      kind: 'task',
-      reqId,
-      taskId,
-      issueId: '',
-      ...(planVersion == null ? {} : { planVersion }),
-    })
+    setSelection(selectionWithPlan({ kind: 'task', reqId, taskId, issueId: '', planVersion }))
     if (selection.reqId !== reqId) setSelectedPoint('')
     setTab(nextTab || 'overview')
     setOverlay('detail')
@@ -465,13 +381,15 @@ function useBoardNavigation(input: {
     captureFocus()
     setMode('requirement')
     const planVersion = board?.requirements.find((item) => item.reqId === issue.reqId)?.planVersion
-    setSelection({
-      kind: 'issue',
-      reqId: issue.reqId,
-      taskId: issue.taskId ?? '',
-      issueId: issue.issueId,
-      ...(planVersion == null ? {} : { planVersion }),
-    })
+    setSelection(
+      selectionWithPlan({
+        kind: 'issue',
+        reqId: issue.reqId,
+        taskId: issue.taskId ?? '',
+        issueId: issue.issueId,
+        planVersion,
+      }),
+    )
     setTab('overview')
     setOverlay('detail')
   }
@@ -484,9 +402,7 @@ function useBoardNavigation(input: {
     setOverlay('')
     const node = lastFocus.current
     if (node && typeof node.focus === 'function' && typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        node.focus()
-      })
+      requestAnimationFrame(() => node.focus())
     }
   }
   ReactRuntime.useEffect(() => {
@@ -518,14 +434,16 @@ function useBoardNavigation(input: {
   }
 }
 
-function useDefaultSelection(input: {
+type DefaultSelectionInput = {
   requirements: readonly RequirementView[]
   visible: readonly RequirementView[]
   selection: BoardSelection
   setSelection: (value: BoardSelection) => void
   detailOpen: boolean
   taskPlan: number | undefined
-}): void {
+}
+
+function useDefaultSelection(input: DefaultSelectionInput): void {
   const { requirements, visible, selection, setSelection, detailOpen, taskPlan } = input
   // 搜索或筛选把当前需求移出可见列表时，选择器跟到第一条可见需求，
   // 不让下拉框停在一个不在选项里的值上。
@@ -538,12 +456,7 @@ function useDefaultSelection(input: {
     }
     const first = requirements[0]
     if (!first) return
-    setSelection({
-      kind: 'requirement',
-      reqId: first.reqId,
-      taskId: '',
-      issueId: '',
-    })
+    setSelection(requirementSelection(first.reqId))
   }, [selection, requirements.length, taskPlan])
   ReactRuntime.useEffect(() => {
     if (detailOpen && selection.reqId) return
@@ -551,27 +464,16 @@ function useDefaultSelection(input: {
     if (!first) return
     if (visible.some((requirement: RequirementView) => requirement.reqId === selection.reqId))
       return
-    setSelection({
-      kind: 'requirement',
-      reqId: first.reqId,
-      taskId: '',
-      issueId: '',
-    })
+    setSelection(requirementSelection(first.reqId))
   }, [visibleKey, selection.reqId, detailOpen])
 }
 
-function useRequirementDetail(input: {
-  read: Reader
-  activeRequirement: RequirementView | null
-  detailNonce: number
-}): DetailStateView {
-  const { read, activeRequirement, detailNonce } = input
-  const [detail, setDetail] = ReactRuntime.useState<DetailStateView>({
-    phase: 'idle',
-    reqId: '',
-    data: null,
-    error: '',
-  })
+function useRequirementDetail(
+  read: Reader,
+  activeRequirement: RequirementView | null,
+  detailNonce: number,
+): DetailStateView {
+  const [detail, setDetail] = ReactRuntime.useState<DetailStateView>(idleRequirementDetail())
   const inflight = ReactRuntime.useRef<AbortController | null>(null)
   const planVersion = detail.data?.latestPlan?.planVersion
   const isCurrent =
@@ -580,64 +482,45 @@ function useRequirementDetail(input: {
   ReactRuntime.useEffect(() => {
     if (!activeRequirement) return
     if (isCurrent && detail.phase === 'ready') return
-    if (inflight.current) inflight.current.abort()
-    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    inflight.current?.abort()
+    const controller = newAbort()
     inflight.current = controller
-    setDetail({ phase: 'loading', reqId: activeRequirement.reqId, data: null, error: '' })
+    const reqId = activeRequirement.reqId
+    setDetail({ phase: 'loading', reqId, data: null, error: '' })
     read
-      .detail({ reqId: activeRequirement.reqId }, controller ? controller.signal : undefined)
+      .detail({ reqId }, controller ? controller.signal : undefined)
       .then((response) => {
-        if (controller?.signal.aborted === true) return
+        if (isAborted(controller)) return
         const detailData = response.data
         if (!detailData) throw new Error(t('detail.error'))
-        setDetail({
-          phase: 'ready',
-          reqId: activeRequirement.reqId,
-          data: detailData,
-          error: '',
-        })
+        setDetail({ phase: 'ready', reqId, data: detailData, error: '' })
       })
       .catch((error: unknown) => {
-        if (controller && controller.signal.aborted) return
-        setDetail({
-          phase: 'error',
-          reqId: activeRequirement.reqId,
-          data: null,
-          error: messageOf(error),
-        })
+        if (isAborted(controller)) return
+        setDetail({ phase: 'error', reqId, data: null, error: messageOf(error) })
       })
     return () => controller?.abort()
   }, [activeRequirement?.reqId, activeRequirement?.planVersion, detailNonce])
-  return detail.reqId === '' || isCurrent
-    ? detail
-    : { phase: 'idle', reqId: '', data: null, error: '' }
+  return detail.reqId === '' || isCurrent ? detail : idleRequirementDetail()
 }
 
-function useTaskDetail(input: {
-  read: Reader
-  activeTask: TaskView | null
-  taskNonce: number
-}): TaskDetailStateView {
-  const { read, activeTask, taskNonce } = input
-  const [detail, setDetail] = ReactRuntime.useState<TaskDetailStateView>({
-    phase: 'idle',
-    key: '',
-    data: null,
-    error: '',
-  })
+function useTaskDetail(
+  read: Reader,
+  activeTask: TaskView | null,
+  taskNonce: number,
+): TaskDetailStateView {
+  const [detail, setDetail] = ReactRuntime.useState<TaskDetailStateView>(idleTaskDetail(''))
   const inflight = ReactRuntime.useRef<AbortController | null>(null)
-  const key = activeTask
-    ? `${activeTask.reqId}:${String(activeTask.planVersion)}:${activeTask.taskId}`
-    : ''
+  const key = activeTask ? taskDetailKey(activeTask) : ''
   ReactRuntime.useEffect(() => {
     const task = activeTask
     if (!task) {
-      setDetail({ phase: 'idle', key: '', data: null, error: '' })
+      setDetail(idleTaskDetail(''))
       return
     }
     if (detail.key === key && detail.phase === 'ready') return
-    if (inflight.current) inflight.current.abort()
-    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    inflight.current?.abort()
+    const controller = newAbort()
     inflight.current = controller
     setDetail({ phase: 'loading', key, data: null, error: '' })
     read
@@ -646,68 +529,41 @@ function useTaskDetail(input: {
         controller ? controller.signal : undefined,
       )
       .then((data: DetailDataView) => {
-        if (controller?.signal.aborted === true) return
+        if (isAborted(controller)) return
         setDetail({ phase: 'ready', key, data, error: '' })
       })
       .catch((error: unknown) => {
-        if (controller && controller.signal.aborted) return
-        setDetail({
-          phase: 'error',
-          key,
-          data: null,
-          error: messageOf(error),
-        })
+        if (isAborted(controller)) return
+        setDetail({ phase: 'error', key, data: null, error: messageOf(error) })
       })
     return () => controller?.abort()
   }, [key, taskNonce])
-  return detail.key === key ? detail : { phase: 'idle', key, data: null, error: '' }
+  return detail.key === key ? detail : idleTaskDetail(key)
 }
 
-function useQueueFeed(input: {
+type QueueFeedInput = {
   read: Reader
   view: string
   mode: string
   auto: boolean
   queueNonce: number
-}): BoardQueueController {
+}
+
+function useQueueFeed(input: QueueFeedInput) {
   const { read, view, mode, auto, queueNonce } = input
   const [priority, setPriority] = ReactRuntime.useState('all')
-  const [state, setState] = ReactRuntime.useState<QueueStateView>({
-    phase: 'idle',
-    data: null,
-    error: '',
-  })
+  const [state, setState] = ReactRuntime.useState<QueueStateView>(idlePanel())
   // 进入待办队列时读取服务端聚合：分页、优先程度筛选与入口计数同源。
   ReactRuntime.useEffect(() => {
     if (view !== 'hierarchy' || mode !== 'issues') return undefined
-    let alive = true
-    const loadQueue = () => {
-      read
-        .attention({ offset: 0, limit: QUEUE_PAGE_SIZE, priority })
-        .then((value) => {
-          if (!alive) return
-          setState({ phase: 'ready', data: value, error: '' })
-        })
-        .catch((error: unknown) => {
-          if (!alive) return
-          setState((previous) => ({
-            phase: 'error',
-            data: previous.data,
-            error: messageOf(error),
-          }))
-        })
-    }
-    setState((previous) => ({
-      phase: previous.data ? 'refreshing' : 'loading',
-      data: previous.data,
-      error: '',
-    }))
-    loadQueue()
-    const timer = auto ? setInterval(loadQueue, 15000) : null
-    return () => {
-      alive = false
-      if (timer !== null) clearInterval(timer)
-    }
+    setState((previous) => loadingPanel(previous.data))
+    return pollRead({
+      request: () => read.attention({ offset: 0, limit: QUEUE_PAGE_SIZE, priority }),
+      onValue: (value) => setState(readyPanel(value)),
+      onError: (error) => setState((previous) => errorPanel(previous.data, error)),
+      auto,
+      delay: 15000,
+    })
   }, [view, mode, priority, queueNonce, auto])
   /** 追加下一页；翻页失败保留已读行，只显示错误。 */
   const loadMore = () => {
@@ -721,38 +577,28 @@ function useQueueFeed(input: {
       .then((value) => {
         setState((previous) => {
           const items = previous.data?.items ?? []
-          return {
-            phase: 'ready',
-            data: { ...value, offset: 0, items: [...items, ...value.items] },
-            error: '',
-          }
+          return readyPanel({ ...value, offset: 0, items: [...items, ...value.items] })
         })
       })
       .catch((error: unknown) => {
-        setState((previous) => ({
-          phase: 'error',
-          data: previous.data,
-          error: messageOf(error),
-        }))
+        setState((previous) => errorPanel(previous.data, error))
       })
   }
   return { state, priority, setPriority, loadMore }
 }
 
-function useOpsFeed(input: {
+type OpsFeedInput = {
   read: Reader
   view: string
   auto: boolean
   opsNonce: number
   sessionId: string
   bumpOps: () => void
-}): BoardOpsController {
+}
+
+function useOpsFeed(input: OpsFeedInput) {
   const { read, view, auto, opsNonce, sessionId, bumpOps } = input
-  const [ops, setOps] = ReactRuntime.useState<OpsStateView>({
-    phase: 'idle',
-    data: null,
-    error: '',
-  })
+  const [ops, setOps] = ReactRuntime.useState<OpsStateView>(idlePanel())
   const [selectedId, setSelectedId] = ReactRuntime.useState('')
   const [detail, setDetail] = ReactRuntime.useState<OpsDetailStateView>({
     phase: 'idle',
@@ -765,56 +611,38 @@ function useOpsFeed(input: {
   const [readAt, setReadAt] = ReactRuntime.useState('')
   ReactRuntime.useEffect(() => {
     if (view !== 'ops') return undefined
-    let alive = true
-    const loadOps = () => {
-      read
-        .ops({}, undefined)
-        .then((value) => {
-          if (!alive) return
-          setOps({ phase: 'ready', data: value, error: '' })
-          setReadAt(new Date().toISOString())
-          setSelectedId(
-            (current: string) =>
-              current || (value.events && value.events[0] ? value.events[0].eventId : ''),
-          )
-        })
-        .catch((error: unknown) => {
-          if (!alive) return
-          setOps((previous) => ({
-            phase: 'error',
-            data: previous.data,
-            error: messageOf(error),
-          }))
-        })
-    }
-    loadOps()
-    const timer = auto ? setInterval(loadOps, 15000) : null
-    return () => {
-      alive = false
-      if (timer !== null) clearInterval(timer)
-    }
+    return pollRead({
+      request: () => read.ops({}, undefined),
+      onValue: (value) => {
+        setOps(readyPanel(value))
+        setReadAt(nowIso())
+        setSelectedId(
+          (current: string) =>
+            current || (value.events && value.events[0] ? value.events[0].eventId : ''),
+        )
+      },
+      onError: (error) => setOps((previous) => errorPanel(previous.data, error)),
+      auto,
+      delay: 15000,
+    })
   }, [view, auto, opsNonce])
   ReactRuntime.useEffect(() => {
     if (view !== 'ops' || !selectedId) return undefined
-    let alive = true
-    setDetail({ phase: 'loading', eventId: selectedId, data: null, error: '' })
-    read
-      .opsDetail({ eventId: selectedId }, undefined)
-      .then((value) => {
-        if (alive) setDetail({ phase: 'ready', eventId: selectedId, data: value, error: '' })
-      })
-      .catch((error: unknown) => {
-        if (alive)
-          setDetail({
-            phase: 'error',
-            eventId: selectedId,
-            data: null,
-            error: messageOf(error),
-          })
-      })
-    return () => {
-      alive = false
-    }
+    return pollRead({
+      request: () => {
+        setDetail({ phase: 'loading', eventId: selectedId, data: null, error: '' })
+        return read.opsDetail({ eventId: selectedId }, undefined)
+      },
+      onValue: (value) =>
+        setDetail({ phase: 'ready', eventId: selectedId, data: value, error: '' }),
+      onError: (error) =>
+        setDetail({
+          phase: 'error',
+          eventId: selectedId,
+          data: null,
+          error: messageOf(error),
+        }),
+    })
   }, [view, selectedId, opsNonce])
   const runAction = (event: OpsEventView, endpoint: string, extra: Record<string, unknown>) => {
     if (busy.eventId) return
@@ -826,13 +654,7 @@ function useOpsFeed(input: {
         : endpoint === 'ops-close'
           ? 'ops.closeConfirm'
           : ''
-    if (confirmKey) {
-      const confirmed =
-        typeof window === 'undefined' || typeof window.confirm !== 'function'
-          ? false
-          : window.confirm(t(confirmKey))
-      if (!confirmed) return
-    }
+    if (confirmKey && !confirmDialog(t(confirmKey), false)) return
     setBusy({ eventId: event.eventId, message: '' })
     const body = { eventId: event.eventId, sessionId, ...extra }
     read
@@ -859,13 +681,7 @@ function useOpsFeed(input: {
   }
 }
 
-function useReliabilityFeed(input: {
-  read: Reader
-  view: string
-  auto: boolean
-  reliabilityNonce: number
-}): BoardReliabilityController {
-  const { read, view, auto, reliabilityNonce } = input
+function useReliabilityFeed(read: Reader, view: string, auto: boolean, reliabilityNonce: number) {
   const [windowKey, setWindowKey] = ReactRuntime.useState('all')
   const [reliability, setReliability] = ReactRuntime.useState<ReliabilityStateView>({
     phase: 'idle',
@@ -876,113 +692,71 @@ function useReliabilityFeed(input: {
   const reliabilityRevision = ReactRuntime.useRef('')
   ReactRuntime.useEffect(() => {
     if (view !== 'reliability') return undefined
-    let alive = true
-    let requestSeq = 0
-    const checkedAt = () => new Date().toISOString()
-    const loadReliability = () => {
-      const request = requestSeq + 1
-      requestSeq = request
-      read
-        .reliability({ window: windowKey }, undefined)
-        .then((value) => {
-          if (!alive || request !== requestSeq) return
-          const revision = typeof value.revision === 'string' ? value.revision : ''
-          // 版本一致说明指标没变：保留当前数据，不重渲染也不闪动。
-          // 窗口必须参与比较：revision 只由事实决定，切换窗口后同一版本仍是不同视图。
-          const key = revision === '' ? '' : `${windowKey}:${revision}`
-          if (key !== '' && key === reliabilityRevision.current) {
-            setReliability((previous) => ({
-              ...previous,
-              phase: 'ready',
-              error: '',
-              checkedAt: checkedAt(),
-            }))
-            return
-          }
-          reliabilityRevision.current = key
-          setReliability({
-            phase: 'ready',
-            data: value,
-            error: '',
-            checkedAt: checkedAt(),
-          })
-        })
-        .catch((error: unknown) => {
-          if (!alive || request !== requestSeq) return
+    return pollRead({
+      request: () => read.reliability({ window: windowKey }, undefined),
+      onValue: (value) => {
+        const revision = typeof value.revision === 'string' ? value.revision : ''
+        // 版本一致说明指标没变：保留当前数据，不重渲染也不闪动。
+        // 窗口必须参与比较：revision 只由事实决定，切换窗口后同一版本仍是不同视图。
+        const key = revision === '' ? '' : `${windowKey}:${revision}`
+        if (key !== '' && key === reliabilityRevision.current) {
           setReliability((previous) => ({
-            phase: 'error',
-            data: previous.data,
-            error: messageOf(error),
-            checkedAt: previous.checkedAt,
+            ...previous,
+            phase: 'ready',
+            error: '',
+            checkedAt: nowIso(),
           }))
-        })
-    }
-    loadReliability()
-    const timer = auto ? setInterval(loadReliability, 10000) : null
-    return () => {
-      alive = false
-      if (timer !== null) clearInterval(timer)
-    }
+          return
+        }
+        reliabilityRevision.current = key
+        setReliability({ phase: 'ready', data: value, error: '', checkedAt: nowIso() })
+      },
+      onError: (error) =>
+        setReliability((previous) => ({
+          phase: 'error',
+          data: previous.data,
+          error: messageOf(error),
+          checkedAt: previous.checkedAt,
+        })),
+      auto,
+      delay: 10000,
+    })
   }, [view, auto, windowKey, reliabilityNonce])
   return { state: reliability, windowKey, setWindowKey }
 }
 
-function useProductFeed(input: {
-  read: Reader
-  view: string
-  productNonce: number
-}): BoardProductController {
-  const { read, view, productNonce } = input
-  const [product, setProduct] = ReactRuntime.useState<ProductStateView>({
-    phase: 'idle',
-    data: null,
-    error: '',
-  })
+function useProductFeed(read: Reader, view: string, productNonce: number) {
+  const [product, setProduct] = ReactRuntime.useState<ProductStateView>(idlePanel())
   const [readAt, setReadAt] = ReactRuntime.useState('')
   ReactRuntime.useEffect(() => {
     if (view !== 'product') return undefined
-    let alive = true
-    read
-      .library({}, undefined)
-      .then((value) => {
-        if (!alive) return
-        setProduct({ phase: 'ready', data: value, error: '' })
-        setReadAt(new Date().toISOString())
-      })
-      .catch((error: unknown) => {
-        if (!alive) return
-        setProduct((previous) => ({
-          phase: 'error',
-          data: previous.data,
-          error: messageOf(error),
-        }))
-      })
-    return () => {
-      alive = false
-    }
+    return pollRead({
+      request: () => read.library({}, undefined),
+      onValue: (value) => {
+        setProduct(readyPanel(value))
+        setReadAt(nowIso())
+      },
+      onError: (error) => setProduct((previous) => errorPanel(previous.data, error)),
+    })
   }, [view, productNonce])
   return { state: product, readAt }
 }
 
-function useBoardActions(input: {
+type BoardActionsInput = {
   read: Reader
   sessionId: string
   load: () => void
   bumpDetail: () => void
   bumpTask: () => void
-}): BoardActionController {
+}
+
+function useBoardActions(input: BoardActionsInput) {
   const { read, sessionId, load, bumpDetail, bumpTask } = input
   const [action, setAction] = ReactRuntime.useState({ busy: '', message: '' })
   const [retry, setRetry] = ReactRuntime.useState({ key: '', busy: false, message: '' })
   const runAction = (requirement: RequirementView, endpoint: string) => {
     if (action.busy) return
-    if (endpoint === 'stop') {
-      const confirmed =
-        typeof window === 'undefined' || typeof window.confirm !== 'function'
-          ? true
-          : window.confirm(t('action.stopConfirm'))
-      if (!confirmed) return
-    }
+    if (endpoint === 'stop' && !confirmDialog(t('action.stopConfirm'), true)) return
     const body = actionRequest(t, requirement, endpoint, sessionId)
     setAction({ busy: endpoint, message: '' })
     read
@@ -998,7 +772,7 @@ function useBoardActions(input: {
       })
   }
   const retryTask = (task: TaskView) => {
-    const key = `${task.reqId}:${String(task.planVersion)}:${task.taskId}`
+    const key = taskDetailKey(task)
     if (retry.busy && retry.key === key) return
     setRetry({ key, busy: true, message: '' })
     read
@@ -1021,16 +795,11 @@ function useBoardActions(input: {
   return { action, retry, runAction, retryTask }
 }
 
-function deriveBoard(input: {
-  board: BoardView | null
-  filter: string
-  selection: BoardSelection
-}): BoardDerivedView {
-  const { board, selection } = input
+function deriveBoard(board: BoardView | null, filter: string, selection: BoardSelection) {
   const requirements = board ? board.requirements : []
   const allTasks = board ? board.tasks || [] : []
   const allIssues = board ? board.issues || [] : []
-  const visible = filterRequirements(requirements, input.filter, allIssues)
+  const visible = filterRequirements(requirements, filter, allIssues)
   const activeRequirement = requirements.find((item) => item.reqId === selection.reqId) ?? null
   const planVersion = activeRequirement?.planVersion
   const findTask = (taskId?: string) =>
@@ -1066,8 +835,46 @@ function deriveBoard(input: {
   }
 }
 
+function simpleButton(
+  className: string,
+  label: React.ReactNode,
+  onClick: () => void,
+  extra: Record<string, unknown> = {},
+) {
+  return h('button', { type: 'button', className, onClick, ...extra }, label)
+}
+
+type PressedButtonInput = {
+  key: string
+  label: React.ReactNode
+  pressed: boolean
+  onClick: () => void
+  className?: string
+}
+
+function pressedButton(input: PressedButtonInput) {
+  const { key, label, pressed, onClick, className } = input
+  return h('button', { type: 'button', key, className, 'aria-pressed': pressed, onClick }, label)
+}
+
+type CurrentPageButtonInput = {
+  key: string
+  label: React.ReactNode
+  current: string | undefined
+  className: string
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void
+}
+
+function currentPageButton(input: CurrentPageButtonInput) {
+  const { key, label, current, className, onClick } = input
+  return h('button', { type: 'button', key, className, 'aria-current': current, onClick }, label)
+}
+
 function renderBoardHeader(c: BoardController) {
   const board = c.board
+  const readAtSource = c.pageReadAt
+  const readAt =
+    readAtSource !== undefined && readAtSource !== '' ? formatMoment(readAtSource) : '—'
   return h(
     'header',
     { className: 'flb-head' },
@@ -1084,23 +891,12 @@ function renderBoardHeader(c: BoardController) {
     h(
       'div',
       { className: 'flb-head-tools' },
-      h(
-        'span',
-        { className: 'flb-readat' },
-        t('page.readAt', {
-          time:
-            c.pageReadAt !== undefined && c.pageReadAt !== '' ? formatMoment(c.pageReadAt) : '—',
-        }),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-refresh',
-          onClick: c.refresh,
-          disabled: c.refreshing,
-        },
+      h('span', { className: 'flb-readat' }, t('page.readAt', { time: readAt })),
+      simpleButton(
+        'flb-refresh',
         c.phase === 'refreshing' ? t('page.refreshing') : t('page.refresh'),
+        c.refresh,
+        { disabled: c.refreshing },
       ),
       c.filters.view === 'product'
         ? null
@@ -1110,9 +906,7 @@ function renderBoardHeader(c: BoardController) {
             h('input', {
               type: 'checkbox',
               checked: c.auto,
-              onChange: (event: DomEvent) => {
-                c.setAuto(event.target.checked)
-              },
+              onChange: (event: DomEvent) => c.setAuto(event.target.checked),
             }),
             ' ' + t('wb.auto'),
           ),
@@ -1127,6 +921,14 @@ function renderPageNav(c: BoardController) {
     c.filters.setView(next)
     c.navigation.setOverlay('')
   }
+  const openProjectPage = (page: string) => (event: React.MouseEvent<HTMLButtonElement>) => {
+    const menu = event.currentTarget.closest('details')
+    if (menu) {
+      menu.open = false
+      menu.querySelector('summary')?.focus()
+    }
+    openPage(page)
+  }
   return h(
     'div',
     { className: 'flb-pagenav' },
@@ -1134,19 +936,13 @@ function renderPageNav(c: BoardController) {
       'nav',
       { className: 'flb-tabs', 'aria-label': t('nav.label') },
       PAGE_VIEWS.map((key) =>
-        h(
-          'button',
-          {
-            type: 'button',
-            key,
-            className: 'flb-tab',
-            'aria-current': view === key ? 'page' : undefined,
-            onClick: () => {
-              openPage(key)
-            },
-          },
-          t(labels[key]),
-        ),
+        currentPageButton({
+          key,
+          label: t(labels[key]),
+          current: view === key ? 'page' : undefined,
+          className: 'flb-tab',
+          onClick: () => openPage(key),
+        }),
       ),
     ),
     h(
@@ -1157,24 +953,13 @@ function renderPageNav(c: BoardController) {
         'nav',
         { className: 'flb-card-actions', 'aria-label': t('nav.projectMaterials') },
         (['product', 'checks', 'ops'] as const).map((page) =>
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-project-link',
-              key: page,
-              'aria-current': view === page ? 'page' : undefined,
-              onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
-                const menu = event.currentTarget.closest('details')
-                if (menu) {
-                  menu.open = false
-                  menu.querySelector('summary')?.focus()
-                }
-                openPage(page)
-              },
-            },
-            t(`nav.${page}`),
-          ),
+          currentPageButton({
+            key: page,
+            label: t(`nav.${page}`),
+            current: view === page ? 'page' : undefined,
+            className: 'flb-project-link',
+            onClick: openProjectPage(page),
+          }),
         ),
       ),
     ),
@@ -1191,18 +976,12 @@ function renderRequirementScope(c: BoardController) {
     'div',
     { className: 'flb-reqscope', role: 'group', 'aria-label': t('nav.requirements') },
     scopes.map(([mode, label]) =>
-      h(
-        'button',
-        {
-          key: mode,
-          type: 'button',
-          'aria-pressed': c.filters.mode === mode,
-          onClick: () => {
-            c.filters.setMode(mode)
-          },
-        },
+      pressedButton({
+        key: mode,
         label,
-      ),
+        pressed: c.filters.mode === mode,
+        onClick: () => c.filters.setMode(mode),
+      }),
     ),
   )
 }
@@ -1216,21 +995,12 @@ function renderPageBar(c: BoardController) {
     view === 'hierarchy' ? renderRequirementScope(c) : null,
     requirementMode ? renderRequirementPicker(c) : null,
     requirementMode ? renderSearchBox(c) : null,
-    requirementMode
-      ? renderFilterToolbar({ filter: c.filters.filter, setFilter: c.filters.setFilter })
-      : null,
+    requirementMode ? renderFilterToolbar(c.filters.filter, c.filters.setFilter) : null,
     c.query.query && requirementMode
-      ? renderSearchMeta({
-          board: c.board,
-          query: c.query.query,
-          count: c.derived.requirements.length,
-        })
+      ? renderSearchMeta(c.board, c.query.query, c.derived.requirements.length)
       : null,
     isReliabilityPage(view)
-      ? renderReliabilityWindowBar({
-          windowKey: c.reliability.windowKey,
-          setWindowKey: c.reliability.setWindowKey,
-        })
+      ? renderReliabilityWindowBar(c.reliability.windowKey, c.reliability.setWindowKey)
       : null,
   )
 }
@@ -1241,17 +1011,10 @@ function renderRequirementPicker(c: BoardController) {
   return h(
     'div',
     { className: 'flb-reqpick' },
-    renderRequirementSelect({
-      current,
-      visible: c.derived.visible,
-      openRequirement: c.navigation.openRequirement,
-    }),
+    renderRequirementSelect(current, c.derived.visible, c.navigation.openRequirement),
     renderRequirementGateStatus(current),
     renderRequirementFocus(current),
-    renderRequirementDetailButton({
-      current,
-      openRequirementDetail: c.navigation.openRequirementDetail,
-    }),
+    renderRequirementDetailButton(current, c.navigation.openRequirementDetail),
     current && actions.some((action) => STAGE_ACTIONS.has(action))
       ? h(
           'div',
@@ -1262,17 +1025,11 @@ function renderRequirementPicker(c: BoardController) {
             stage: 'all',
             actions,
             busy: c.actions.action.busy,
-            onAction: (endpoint: string) => {
-              c.actions.runAction(current, endpoint)
-            },
+            onAction: (endpoint: string) => c.actions.runAction(current, endpoint),
           }),
         )
       : null,
-    renderRequirementExtraActions({
-      current,
-      busy: c.actions.action.busy,
-      runAction: c.actions.runAction,
-    }),
+    renderRequirementExtraActions(current, c.actions.action.busy, c.actions.runAction),
     c.actions.action.message
       ? h(
           'span',
@@ -1283,12 +1040,11 @@ function renderRequirementPicker(c: BoardController) {
   )
 }
 
-function renderRequirementSelect(input: {
-  current: RequirementView | null
-  visible: readonly RequirementView[]
-  openRequirement: (reqId: string) => void
-}) {
-  const current = input.current
+function renderRequirementSelect(
+  current: RequirementView | null,
+  visible: readonly RequirementView[],
+  openRequirement: (reqId: string) => void,
+) {
   return h(
     'label',
     { className: 'flb-reqpick-label' },
@@ -1300,10 +1056,10 @@ function renderRequirementSelect(input: {
         value: current ? current.reqId : '',
         'aria-label': t('selector.label'),
         onChange: (event: DomEvent) => {
-          if (event.target.value) input.openRequirement(event.target.value)
+          if (event.target.value) openRequirement(event.target.value)
         },
       },
-      input.visible.map((requirement: RequirementView) =>
+      visible.map((requirement: RequirementView) =>
         h(
           'option',
           { value: requirement.reqId, key: requirement.reqId },
@@ -1331,31 +1087,21 @@ function renderRequirementFocus(current: RequirementView | null) {
   return h('span', { className: 'flb-focus', 'data-tone': focus.tone }, focus.text)
 }
 
-function renderRequirementDetailButton(input: {
-  current: RequirementView | null
-  openRequirementDetail: (reqId: string) => void
-}) {
-  const current = input.current
+function renderRequirementDetailButton(
+  current: RequirementView | null,
+  openRequirementDetail: (reqId: string) => void,
+) {
   if (!current) return null
-  return h(
-    'button',
-    {
-      type: 'button',
-      className: 'flb-link-button',
-      onClick: () => {
-        input.openRequirementDetail(current.reqId)
-      },
-    },
-    `${t('selector.detail')} ›`,
-  )
+  return simpleButton('flb-link-button', `${t('selector.detail')} ›`, () => {
+    openRequirementDetail(current.reqId)
+  })
 }
 
-function renderRequirementExtraActions(input: {
-  current: RequirementView | null
-  busy: string
-  runAction: (requirement: RequirementView, endpoint: string) => void
-}) {
-  const current = input.current
+function renderRequirementExtraActions(
+  current: RequirementView | null,
+  busy: string,
+  runAction: (requirement: RequirementView, endpoint: string) => void,
+) {
   if (!current || !Array.isArray(current.actions)) return null
   if (!current.actions.some((action: string) => !STAGE_ACTIONS.has(action))) return null
   return h(
@@ -1366,10 +1112,8 @@ function renderRequirementExtraActions(input: {
       t,
       actions: current.actions,
       skip: [...STAGE_ACTIONS],
-      busy: input.busy,
-      onAction: (endpoint: string) => {
-        input.runAction(current, endpoint)
-      },
+      busy,
+      onAction: (endpoint: string) => runAction(current, endpoint),
     }),
   )
 }
@@ -1385,71 +1129,47 @@ function renderSearchBox(c: BoardController) {
       placeholder: t('search.placeholder'),
       'aria-label': t('search.label'),
       title: searchScopeText(t, c.board ? c.board.limit : BOARD_LIMIT),
-      onChange: (event: DomEvent) => {
-        c.query.setQuery(event.target.value)
-      },
+      onChange: (event: DomEvent) => c.query.setQuery(event.target.value),
     }),
     c.query.query
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'flb-search-clear',
-            onClick: () => {
-              c.query.setQuery('')
-            },
-            'aria-label': t('search.clear'),
-          },
-          '×',
-        )
+      ? simpleButton('flb-search-clear', '×', () => c.query.setQuery(''), {
+          'aria-label': t('search.clear'),
+        })
       : null,
   )
 }
 
-function renderFilterToolbar(input: { filter: string; setFilter: (value: string) => void }) {
+function renderFilterToolbar(filter: string, setFilter: (value: string) => void) {
   return h(
     'div',
     { className: 'flb-toolbar' },
     ['all', 'active', 'attention', 'draft'].map((key) =>
-      h(
-        'button',
-        {
-          type: 'button',
-          key,
-          className: 'flb-filter',
-          'aria-pressed': input.filter === key,
-          onClick: () => {
-            input.setFilter(key)
-          },
-        },
-        t(`filter.requirement.${key}`),
-      ),
+      pressedButton({
+        key,
+        label: t(`filter.requirement.${key}`),
+        pressed: filter === key,
+        onClick: () => setFilter(key),
+        className: 'flb-filter',
+      }),
     ),
   )
 }
 
-function renderSearchMeta(input: { board: BoardView | null; query: string; count: number }) {
-  const board = input.board
+function renderSearchMeta(board: BoardView | null, query: string, count: number) {
+  const truncated =
+    board && board.truncated === true
+      ? t('search.truncated', {
+          limit: board.limit === undefined || board.limit === 0 ? BOARD_LIMIT : board.limit,
+        })
+      : ''
   return h(
     'span',
     { className: 'flb-search-meta' },
-    t('search.results', {
-      query: input.query,
-      count: input.count,
-      truncated:
-        board && board.truncated === true
-          ? t('search.truncated', {
-              limit: board.limit === undefined || board.limit === 0 ? BOARD_LIMIT : board.limit,
-            })
-          : '',
-    }),
+    t('search.results', { query, count, truncated }),
   )
 }
 
-function renderReliabilityWindowBar(input: {
-  windowKey: string
-  setWindowKey: (value: string) => void
-}) {
+function renderReliabilityWindowBar(windowKey: string, setWindowKey: (value: string) => void) {
   return h(
     'div',
     {
@@ -1459,18 +1179,12 @@ function renderReliabilityWindowBar(input: {
     },
     h('span', { className: 'flb-rel-window-label' }, t('reliability.window.label')),
     RELIABILITY_WINDOW_KEYS.map((key) =>
-      h(
-        'button',
-        {
-          type: 'button',
-          key,
-          'aria-pressed': input.windowKey === key,
-          onClick: () => {
-            input.setWindowKey(key)
-          },
-        },
-        t(`reliability.window.${key}`),
-      ),
+      pressedButton({
+        key,
+        label: t(`reliability.window.${key}`),
+        pressed: windowKey === key,
+        onClick: () => setWindowKey(key),
+      }),
     ),
     h('span', { className: 'flb-muted' }, t('reliability.footnote')),
   )
@@ -1486,11 +1200,7 @@ function renderPageBody(c: BoardController) {
           'div',
           { className: 'flb-error', role: 'alert' },
           c.error,
-          h(
-            'button',
-            { type: 'button', className: 'flb-card-action', onClick: c.load },
-            t('page.retry'),
-          ),
+          simpleButton('flb-card-action', t('page.retry'), c.load),
         )
       : null,
     renderBodyContent(c),
@@ -1509,18 +1219,18 @@ function renderBodyContent(c: BoardController) {
   if (c.filters.view === 'product') return renderProductPane(c)
   if (isReliabilityPage(c.filters.view)) return renderReliabilityPane(c)
   const board = c.board
-  if (!board) return renderBoardLoading({ error: c.error })
+  if (!board) return renderBoardLoading(c.error)
   if (c.filters.mode === 'issues') return renderQueuePane(c)
   if (c.derived.requirements.length === 0)
     return renderNoRequirements(board.query, c.query.setQuery)
   const first = c.derived.visible[0]
-  if (!first) return renderNoVisible({ setQuery: c.query.setQuery, setFilter: c.filters.setFilter })
+  if (!first) return renderNoVisible(c.query.setQuery, c.filters.setFilter)
   return renderStageBoardPane(c, c.derived.activeRequirement || first)
 }
 
-function renderBoardLoading(input: { error: string }) {
-  return input.error
-    ? h('div', { className: 'flb-error', role: 'alert' }, input.error)
+function renderBoardLoading(error: string) {
+  return error
+    ? h('div', { className: 'flb-error', role: 'alert' }, error)
     : h('div', { className: 'flb-empty' }, t('wb.loading'))
 }
 
@@ -1550,12 +1260,8 @@ function renderProductPane(c: BoardController) {
     data: c.product.state.data,
     error: c.product.state.error,
     read: c.read,
-    onRetry: () => {
-      c.nonces.bumpProduct()
-    },
-    onRebuildDone: () => {
-      c.nonces.bumpProduct()
-    },
+    onRetry: c.nonces.bumpProduct,
+    onRebuildDone: c.nonces.bumpProduct,
   })
 }
 
@@ -1574,9 +1280,7 @@ function renderReliabilityPane(c: BoardController) {
       await c.read.read('architecture-evaluate', { commit, ticket })
       c.nonces.bumpReliability()
     },
-    onRetry: () => {
-      c.nonces.bumpReliability()
-    },
+    onRetry: c.nonces.bumpReliability,
     onOpenRequirement: (reqId: string) => {
       revealRequirement(c, reqId)
       c.filters.setView('hierarchy')
@@ -1592,17 +1296,7 @@ function renderNoRequirements(query: BoardView['query'] | null, setQuery: (value
       { className: 'flb-empty flb-empty-large' },
       h('div', null, t('wb.noMatch')),
       h('div', { className: 'flb-muted' }, t('search.noResults', { query: query ?? '' })),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-card-action',
-          onClick: () => {
-            setQuery('')
-          },
-        },
-        t('search.clear'),
-      ),
+      simpleButton('flb-card-action', t('search.clear'), () => setQuery('')),
     )
   }
   return h(
@@ -1613,26 +1307,15 @@ function renderNoRequirements(query: BoardView['query'] | null, setQuery: (value
   )
 }
 
-function renderNoVisible(input: {
-  setQuery: (value: string) => void
-  setFilter: (value: string) => void
-}) {
+function renderNoVisible(setQuery: (value: string) => void, setFilter: (value: string) => void) {
   return h(
     'div',
     { className: 'flb-empty flb-empty-large' },
     h('div', null, t('wb.noMatch')),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'flb-card-action',
-        onClick: () => {
-          input.setQuery('')
-          input.setFilter('all')
-        },
-      },
-      t('wb.clear'),
-    ),
+    simpleButton('flb-card-action', t('wb.clear'), () => {
+      setQuery('')
+      setFilter('all')
+    }),
   )
 }
 
@@ -1653,12 +1336,8 @@ function renderQueuePane(c: BoardController) {
     phase: c.queue.state.phase,
     error: c.queue.state.error,
     blockedOnly: c.queue.priority === 'blocked',
-    onBlockedOnly: (value: boolean) => {
-      c.queue.setPriority(value ? 'blocked' : 'all')
-    },
-    onRefresh: () => {
-      c.nonces.bumpQueue()
-    },
+    onBlockedOnly: (value: boolean) => c.queue.setPriority(value ? 'blocked' : 'all'),
+    onRefresh: c.nonces.bumpQueue,
     onLoadMore: c.queue.loadMore,
     onOpen: (row: AttentionRowView) => {
       const reqId = row.reqId
@@ -1686,9 +1365,7 @@ function renderStageBoardPane(c: BoardController, stageRequirement: RequirementV
       c.navigation.openTask(stageRequirement.reqId, taskId, nextTab)
     },
     onStageActivity: c.navigation.openStageActivity,
-    onOpenQueue: () => {
-      c.filters.setMode('issues')
-    },
+    onOpenQueue: () => c.filters.setMode('issues'),
   })
 }
 
@@ -1719,16 +1396,9 @@ function renderOverlay(c: BoardController) {
         'div',
         { className: 'flb-overlay-head' },
         h('span', { className: 'flb-overlay-kind' }, t(label)),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'flb-overlay-close',
-            onClick: c.navigation.closeOverlay,
-            autoFocus: true,
-          },
-          t('overlay.close'),
-        ),
+        simpleButton('flb-overlay-close', t('overlay.close'), c.navigation.closeOverlay, {
+          autoFocus: true,
+        }),
       ),
       overlay === 'activity'
         ? h(StageActivity, { t, stage: c.navigation.activityStage, detail: c.details.requirement })

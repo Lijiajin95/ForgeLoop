@@ -11,6 +11,7 @@ import {
   planCoverageIssues,
   specChanges,
   validateSpec,
+  type AnalysisSpec,
 } from '../src/domain/spec.js'
 import { parseAnalysisDraft, type RequirementAnalysis } from '../src/domain/requirement.js'
 import {
@@ -200,7 +201,6 @@ describe('structured requirement spec parsing', () => {
 
 describe('deterministic spec validation', () => {
   const specOf = (overrides: Record<string, unknown> = {}) => analysisSpecOf(analysisOf(overrides))
-
   it('认得来澄清后合成的原文引用，不因澄清标记格式不同而判非法', () => {
     // 回答澄清后，需求版本正文形如「原文 + 澄清回答（问题 Q1-1（分析 v1））：答复」，
     // 模型常把整段合成文本当作 user 原文依据，并用「澄清回答（Q1-1）：」这类别名标记。
@@ -455,6 +455,139 @@ describe('deterministic spec validation', () => {
         requirementTexts: ['门店按状态处理订单'],
       })
     }).toThrow('必须给出项目文档路径')
+  })
+})
+
+describe('project convention references', () => {
+  const conventionSpec = (source: string, kind: 'project_doc' | 'library_entry'): AnalysisSpec => {
+    const base = analysisSpecOf(analysisOf())
+    return {
+      ...base,
+      points: [{ ...first(base.points), basis: 'project_convention', source }],
+      references: [
+        {
+          id: 'REF-1',
+          kind,
+          locator: source,
+          version: '1',
+          excerpt: '批量操作需二次确认。',
+          pointIds: ['BP-1'],
+          acceptanceIds: [],
+        },
+      ],
+    }
+  }
+
+  it('accepts legacy Markdown paths and resolved versioned convention citations', () => {
+    expect(() => {
+      validateSpec({
+        spec: conventionSpec('docs/conventions.md#批量操作', 'project_doc'),
+        complete: true,
+        inputKind: 'requirement',
+        requirementTexts: ['门店按状态处理订单'],
+        projectDocExists: (relative) => relative === 'docs/conventions.md',
+      })
+    }).not.toThrow()
+
+    const digest = 'a'.repeat(64)
+    const source = `library:conventions@2#${digest}`
+    expect(() => {
+      validateSpec({
+        spec: conventionSpec(source, 'library_entry'),
+        complete: true,
+        inputKind: 'requirement',
+        requirementTexts: ['门店按状态处理订单'],
+        resolveLibraryCitation: (citation) =>
+          citation.id === 'conventions' && citation.version === 2 && citation.sha256 === digest,
+      })
+    }).not.toThrow()
+  })
+
+  it('rejects project convention path traversal even when the lookup reports readable', () => {
+    for (const source of [
+      '../secret.md',
+      'docs/../secret.md',
+      '/tmp/secret.md',
+      'docs\\..\\secret.md',
+    ]) {
+      expect(() => {
+        validateSpec({
+          spec: conventionSpec(source, 'project_doc'),
+          complete: true,
+          inputKind: 'requirement',
+          requirementTexts: ['门店按状态处理订单'],
+          projectDocExists: () => true,
+        })
+      }).toThrow('路径不能越出项目目录')
+    }
+  })
+
+  it('requires a real resolver for versioned project convention citations', () => {
+    const digest = 'a'.repeat(64)
+    const source = `library:conventions@2#${digest}`
+    expect(() => {
+      validateSpec({
+        spec: conventionSpec(source, 'library_entry'),
+        complete: true,
+        inputKind: 'requirement',
+        requirementTexts: ['门店按状态处理订单'],
+      })
+    }).toThrow('缺少可用校验器')
+    expect(() => {
+      validateSpec({
+        spec: conventionSpec(source, 'library_entry'),
+        complete: true,
+        inputKind: 'requirement',
+        requirementTexts: ['门店按状态处理订单'],
+        resolveLibraryCitation: () => false,
+      })
+    }).toThrow('不是本项目当前有效的已确认版本或正文摘要不匹配')
+  })
+
+  it('rejects malformed versioned project convention citations', () => {
+    const digest = 'a'.repeat(64)
+    for (const source of [
+      `library:conventions@0#${digest}`,
+      `library:conventions@-1#${digest}`,
+      `library:conventions@1#${digest.toUpperCase()}`,
+      `library:conventions@1#${'a'.repeat(63)}`,
+    ]) {
+      expect(() => {
+        validateSpec({
+          spec: conventionSpec(source, 'library_entry'),
+          complete: true,
+          inputKind: 'requirement',
+          requirementTexts: ['门店按状态处理订单'],
+          resolveLibraryCitation: () => true,
+        })
+      }).toThrow('library:<id>@<正整数>#<64位小写sha256>')
+    }
+  })
+
+  it('rejects project doc reference locators that traverse outside the project', () => {
+    const base = analysisSpecOf(analysisOf())
+    expect(() => {
+      validateSpec({
+        spec: {
+          ...base,
+          references: [
+            {
+              id: 'REF-1',
+              kind: 'project_doc',
+              locator: '../secret.md',
+              version: '1',
+              excerpt: '批量操作需二次确认。',
+              pointIds: ['BP-1'],
+              acceptanceIds: [],
+            },
+          ],
+        },
+        complete: true,
+        inputKind: 'requirement',
+        requirementTexts: ['门店按状态处理订单'],
+        projectDocExists: () => true,
+      })
+    }).toThrow('路径不能越出项目目录')
   })
 })
 

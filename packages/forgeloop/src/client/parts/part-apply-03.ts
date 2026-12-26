@@ -30,14 +30,10 @@ type ReliabilityDevView = ReliabilityContract.DevMetricsView
 type ReliabilityHistoryPoint = ReliabilityContract.SnapshotHistoryPoint
 type ReliabilitySectionProps = { readonly t: Translator; readonly report: ReliabilityReport }
 type ReliabilityCompareGetter = (point: ReliabilityHistoryPoint) => number | null
-type ReliabilityDevRow = {
-  key: string
-  label: string
-  current: MetricView
-  base: MetricView | null | undefined
-  text: (metric: MetricView) => string
-  unit: string
-  metricKey: 'value' | 'p50Minutes'
+type ReliabilityTableRow = {
+  readonly key: string | number
+  readonly cells: readonly React.ReactNode[]
+  readonly spans?: readonly (number | undefined)[]
 }
 
 export function ReliabilityPane(props: {
@@ -219,46 +215,159 @@ function reliabilityWindowText(
       })
 }
 
+function reliabilityRound1(value: number, factor: number) {
+  return Math.round(value * factor) / 10
+}
+
+function reliabilityPercentText(value: number) {
+  return `${String(reliabilityRound1(value, 1000))}%`
+}
+
+function reliabilityEmpty(text: string) {
+  return h('div', { className: 'flb-rel-empty' }, text)
+}
+
+function reliabilityNote(text: string, tag: 'div' | 'p' = 'div') {
+  return h(tag, { className: 'flb-rel-note' }, text)
+}
+
+function reliabilitySection(props: {
+  title: string
+  meta?: string | null | undefined
+  aside?: React.ReactNode
+  extraHead?: readonly React.ReactNode[]
+  children: readonly React.ReactNode[]
+}) {
+  const head: React.ReactNode[] = [h('span', { className: 'flb-rel-section-title' }, props.title)]
+  if (props.meta !== undefined && props.meta !== null)
+    head.push(h('span', { className: 'flb-rel-section-meta' }, props.meta))
+  if (props.extraHead !== undefined) head.push(...props.extraHead)
+  if (props.aside !== undefined && props.aside !== null) head.push(props.aside)
+  return h(
+    'section',
+    { className: 'flb-rel-section' },
+    h('div', { className: 'flb-rel-section-head' }, ...head),
+    ...props.children,
+  )
+}
+
+function reliabilityTableCellProps(row: ReliabilityTableRow, index: number, keyed: boolean) {
+  const span = row.spans?.[index]
+  if (span === undefined) return keyed ? { key: index } : null
+  return keyed ? { key: index, colSpan: span } : { colSpan: span }
+}
+
+function reliabilityTable(props: {
+  headers?: readonly string[]
+  rows: readonly ReliabilityTableRow[]
+  keyed?: boolean
+  wrapped?: boolean
+}) {
+  const children: React.ReactNode[] = []
+  if (props.headers !== undefined) {
+    children.push(
+      h(
+        'thead',
+        null,
+        h(
+          'tr',
+          null,
+          ...props.headers.map((header) =>
+            h('th', props.keyed === true ? { key: header } : null, header),
+          ),
+        ),
+      ),
+    )
+  }
+  children.push(
+    h(
+      'tbody',
+      null,
+      props.rows.map((row) =>
+        h(
+          'tr',
+          { key: row.key },
+          ...row.cells.map((cell, index) =>
+            h('td', reliabilityTableCellProps(row, index, props.keyed === true), cell),
+          ),
+        ),
+      ),
+    ),
+  )
+  const table = h('table', { className: 'flb-rel-table' }, ...children)
+  return props.wrapped === true ? h('div', { className: 'flb-rel-table-wrap' }, table) : table
+}
+
+function reliabilityDrilldown(props: {
+  className: string
+  summary: string
+  children: readonly React.ReactNode[]
+}) {
+  return h(
+    'details',
+    { className: props.className },
+    h('summary', null, props.summary),
+    ...props.children,
+  )
+}
+
+function reliabilityDevHeaders(t: Translator, extra: readonly string[] = []) {
+  return [
+    t('reliability.dev.metric'),
+    t('reliability.dev.current'),
+    t('reliability.dev.baseline'),
+    t('reliability.dev.delta'),
+    ...extra,
+  ]
+}
+
+function reliabilityFileCoverageCell(value: number | null, threshold: number) {
+  return `${String(value === null ? '—' : reliabilityPercent(value))} / ≥${String(threshold)}%`
+}
+
+function reliabilityRuntimeBlock(props: {
+  title: string
+  big?: React.ReactNode
+  note?: React.ReactNode
+  top?: boolean
+  children?: readonly React.ReactNode[]
+}) {
+  const content: React.ReactNode[] = [h('div', { className: 'flb-rel-block-title' }, props.title)]
+  if (props.big !== undefined) content.push(h('div', { className: 'flb-rel-big' }, props.big))
+  if (props.note !== undefined)
+    content.push(h('div', { className: 'flb-rel-rate-note' }, props.note))
+  if (props.children !== undefined) content.push(...props.children)
+  const blockProps: React.HTMLAttributes<HTMLDivElement> =
+    props.top === true
+      ? { className: 'flb-rel-block', style: { marginTop: '10px' } }
+      : { className: 'flb-rel-block' }
+  return h('div', blockProps, ...content)
+}
+
 function reliabilityHead(props: {
   t: Translator
   report: ReliabilityReport
   checkedAt?: string | undefined
 }) {
-  const t = props.t
-  const report = props.report
+  const { t, report, checkedAt } = props
   const snapshot = report.snapshot
   const availability = snapshot.availability
-  const missing = availability === 'missing'
-  const invalid = availability === 'invalid'
-  const stale = availability === 'stale'
+  const statusKey =
+    availability === 'stale' || availability === 'missing' || availability === 'invalid'
+      ? availability
+      : 'fresh'
+  const statusLabel = t(`reliability.snapshot.${statusKey}`)
+  const statusTone = statusKey === 'stale' ? 'warn' : statusKey === 'fresh' ? 'success' : 'idle'
+  const measurementTitle =
+    report.measurement.source === 'snapshot' ? report.measurement.commit || undefined : undefined
   return h(
     'div',
     { className: 'flb-rel-head' },
     h('span', { className: 'flb-rel-head-title' }, t('reliability.title')),
-    h(
-      Chip,
-      {
-        tone: stale ? 'warn' : missing || invalid ? 'idle' : 'success',
-      },
-      t(
-        stale
-          ? 'reliability.snapshot.stale'
-          : missing
-            ? 'reliability.snapshot.missing'
-            : invalid
-              ? 'reliability.snapshot.invalid'
-              : 'reliability.snapshot.fresh',
-      ),
-    ),
+    h(Chip, { tone: statusTone }, statusLabel),
     h(
       'span',
-      {
-        className: 'flb-rel-meta flb-rel-measurement',
-        title:
-          report.measurement.source === 'snapshot'
-            ? report.measurement.commit || undefined
-            : undefined,
-      },
+      { className: 'flb-rel-meta flb-rel-measurement', title: measurementTitle },
       reliabilityMeasurementMeta(t, report.measurement),
     ),
     snapshot.behindCommits !== null && snapshot.behindCommits > 0
@@ -271,11 +380,11 @@ function reliabilityHead(props: {
     snapshot.dirty ? h(Chip, { tone: 'warn' }, t('reliability.snapshot.dirty')) : null,
     h('span', { className: 'flb-rel-window-range' }, reliabilityWindowText(t, report.window)),
     h('span', { className: 'flb-rel-meta' }, t('reliability.measurement.note')),
-    props.checkedAt !== undefined && props.checkedAt !== ''
+    checkedAt !== undefined && checkedAt !== ''
       ? h(
           'span',
           { className: 'flb-rel-meta' },
-          t('reliability.checkedAt', { time: formatMoment(props.checkedAt) }),
+          t('reliability.checkedAt', { time: formatMoment(checkedAt) }),
         )
       : null,
   )
@@ -284,15 +393,12 @@ function reliabilityHead(props: {
 function reliabilityVerdictDetail(t: Translator, verdict: ReturnType<typeof reliabilityVerdict>) {
   if (verdict.code === 'failed') {
     const parts: string[] = []
-    if (verdict.failedGates > 0) {
+    if (verdict.failedGates > 0)
       parts.push(t('reliability.verdict.gatesPart', { count: verdict.failedGates }))
-    }
-    if (verdict.failedTests > 0) {
+    if (verdict.failedTests > 0)
       parts.push(t('reliability.verdict.testsPart', { count: verdict.failedTests }))
-    }
-    if (verdict.lowCoverage > 0) {
+    if (verdict.lowCoverage > 0)
       parts.push(t('reliability.verdict.coveragePart', { count: verdict.lowCoverage }))
-    }
     return parts.join(t('reliability.verdict.join'))
   }
   if (verdict.code === 'stale') return t('reliability.verdict.staleHint')
@@ -301,9 +407,8 @@ function reliabilityVerdictDetail(t: Translator, verdict: ReturnType<typeof reli
   return t('reliability.verdict.missingHint')
 }
 
-function reliabilityVerdictBanner(props: ReliabilitySectionProps) {
-  const t = props.t
-  const verdict = reliabilityVerdict(props.report)
+function reliabilityVerdictBanner({ t, report }: ReliabilitySectionProps) {
+  const verdict = reliabilityVerdict(report)
   return h(
     'div',
     { className: 'flb-rel-verdict', 'data-tone': verdict.tone },
@@ -317,10 +422,9 @@ function reliabilityVerdictBanner(props: ReliabilitySectionProps) {
   )
 }
 
-function reliabilityWarnings(props: ReliabilitySectionProps) {
-  const t = props.t
-  const warnings = [...new Set(props.report.warnings)]
-  if (warnings.length === 0 || reliabilityVerdict(props.report).code === 'missing') return null
+function reliabilityWarnings({ t, report }: ReliabilitySectionProps) {
+  const warnings = [...new Set(report.warnings)]
+  if (warnings.length === 0 || reliabilityVerdict(report).code === 'missing') return null
   return h(
     'div',
     { className: 'flb-rel-warnings', role: 'status' },
@@ -333,18 +437,21 @@ function reliabilityWarnings(props: ReliabilitySectionProps) {
   )
 }
 
-function reliabilityDevPercent(value: number | null | undefined) {
-  return value === null || value === undefined ? '—' : `${String(Math.round(value * 1000) / 10)}%`
-}
-
-function reliabilityDevStateKey(state: string | undefined) {
-  return state === undefined || state === '' ? 'no-sample' : state
+function reliabilityDevStateChip(t: Translator, state: string | undefined) {
+  const key = state === undefined || state === '' ? 'no-sample' : state
+  return h(
+    Chip,
+    { tone: state === 'measured' ? 'success' : state === 'not-run' ? 'idle' : 'warn' },
+    t(`reliability.dev.state.${key}`),
+  )
 }
 
 function reliabilityDevRatioText(t: Translator, metric: MetricView) {
+  const value = metric.value
+  const percent = value === null || value === undefined ? '—' : reliabilityPercentText(value)
   return metric.denominator === 0
     ? t('reliability.dev.state.no-sample')
-    : `${reliabilityDevPercent(metric.value)}（${String(metric.numerator)}/${String(metric.denominator)}）`
+    : `${percent}（${String(metric.numerator)}/${String(metric.denominator)}）`
 }
 
 function reliabilityDevQuantileText(t: Translator, metric: MetricView) {
@@ -361,99 +468,73 @@ function reliabilityDevDeltaText(
 ) {
   if (current === null || current === undefined) return '—'
   if (previous === null || previous === undefined) return t('reliability.dev.noBaseline')
-  const diff = Math.round((current - previous) * 1000) / 10
+  const diff = reliabilityRound1(current - previous, 1000)
   if (diff === 0) return unit === 'pp' ? '0 pp' : '0 min'
   return `${diff > 0 ? '+' : ''}${String(diff)} ${unit}`
 }
 
-function reliabilityDevRows(t: Translator, dev: ReliabilityDevView) {
+function reliabilityDevRows(
+  t: Translator,
+  dev: ReliabilityDevView,
+): readonly ReliabilityTableRow[] {
   const baseline = dev.previous
   const ratioText = (metric: MetricView) => reliabilityDevRatioText(t, metric)
   const quantileText = (metric: MetricView) => reliabilityDevQuantileText(t, metric)
-  const rows: readonly ReliabilityDevRow[] = [
-    {
-      key: 'startup',
-      label: t('reliability.dev.startup'),
-      current: dev.startup.started,
-      base: baseline ? baseline.startup.started : null,
-      text: ratioText,
-      unit: 'pp',
-      metricKey: 'value',
-    },
-    {
-      key: 'startupWait',
-      label: t('reliability.dev.startupWait'),
-      current: dev.startup.waits,
-      base: baseline ? baseline.startup.waits : null,
-      text: quantileText,
-      unit: 'min',
-      metricKey: 'p50Minutes',
-    },
-    {
-      key: 'commit',
-      label: t('reliability.dev.commit'),
-      current: dev.commit.completed,
-      base: baseline ? baseline.commit.completed : null,
-      text: ratioText,
-      unit: 'pp',
-      metricKey: 'value',
-    },
-    {
-      key: 'cycle',
-      label: t('reliability.dev.cycle'),
-      current: dev.commit.cycle,
-      base: baseline ? baseline.commit.cycle : null,
-      text: quantileText,
-      unit: 'min',
-      metricKey: 'p50Minutes',
-    },
-    {
-      key: 'firstPass',
-      label: t('reliability.dev.firstPass'),
-      current: dev.firstPass.passed,
-      base: baseline ? baseline.firstPass.passed : null,
-      text: ratioText,
-      unit: 'pp',
-      metricKey: 'value',
-    },
-    {
-      key: 'manualRate',
-      label: t('reliability.dev.manualRate'),
-      current: dev.manual.rate,
-      base: baseline ? baseline.manual.rate : null,
-      text: ratioText,
-      unit: 'pp',
-      metricKey: 'value',
-    },
-    {
+  const manualMetric = (manual: ReliabilityDevView['manual']): MetricView => ({
+    state: manual.state,
+    samples: manual.samples,
+    value: manual.minutes,
+  })
+  const makeRow = (props: {
+    key: string
+    current: MetricView
+    base: MetricView | null | undefined
+    text: (metric: MetricView) => string
+    unit: string
+    metricKey: 'value' | 'p50Minutes'
+  }): ReliabilityTableRow => ({
+    key: props.key,
+    cells: [
+      t(`reliability.dev.${props.key}`),
+      props.text(props.current),
+      props.base ? props.text(props.base) : t('reliability.dev.noBaseline'),
+      reliabilityDevDeltaText(
+        t,
+        props.current[props.metricKey],
+        props.base?.[props.metricKey],
+        props.unit,
+      ),
+      props.current.samples === undefined
+        ? String(props.current.denominator ?? '—')
+        : String(props.current.samples),
+      reliabilityDevStateChip(t, props.current.state),
+    ],
+  })
+  const ratioRow = (key: string, current: MetricView, base: MetricView | null | undefined) =>
+    makeRow({ key, current, base, text: ratioText, unit: 'pp', metricKey: 'value' })
+  const quantileRow = (key: string, current: MetricView, base: MetricView | null | undefined) =>
+    makeRow({ key, current, base, text: quantileText, unit: 'min', metricKey: 'p50Minutes' })
+  return [
+    ratioRow('startup', dev.startup.started, baseline ? baseline.startup.started : null),
+    quantileRow('startupWait', dev.startup.waits, baseline ? baseline.startup.waits : null),
+    ratioRow('commit', dev.commit.completed, baseline ? baseline.commit.completed : null),
+    quantileRow('cycle', dev.commit.cycle, baseline ? baseline.commit.cycle : null),
+    ratioRow('firstPass', dev.firstPass.passed, baseline ? baseline.firstPass.passed : null),
+    ratioRow('manualRate', dev.manual.rate, baseline ? baseline.manual.rate : null),
+    makeRow({
       key: 'manualMinutes',
-      label: t('reliability.dev.manualMinutes'),
-      current: {
-        state: dev.manual.state,
-        samples: dev.manual.samples,
-        value: dev.manual.minutes,
-      },
-      base: baseline
-        ? {
-            state: baseline.manual.state,
-            samples: baseline.manual.samples,
-            value: baseline.manual.minutes,
-          }
-        : null,
+      current: manualMetric(dev.manual),
+      base: baseline ? manualMetric(baseline.manual) : null,
       text: (metric: MetricView) =>
         metric.samples === 0 ? t('reliability.dev.state.no-sample') : `${String(metric.value)} min`,
       unit: 'min',
       metricKey: 'value',
-    },
+    }),
   ]
-  return rows
 }
 
-function reliabilityDevSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const report = props.report
+function reliabilityDevSection({ t, report }: ReliabilitySectionProps) {
   const dev = report.dev
-  const rows = reliabilityDevRows(t, dev)
   const windowFrom =
     report.window.from === null || report.window.from === ''
       ? t('reliability.dev.windowAll')
@@ -463,149 +544,47 @@ function reliabilityDevSection(props: ReliabilitySectionProps) {
     to: report.window.to,
     base: dev.previous ? dev.previous.window.to : t('reliability.dev.noBaseline'),
   })
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.dev.title')),
-      h('span', { className: 'flb-rel-section-meta' }, windowMeta),
-    ),
-    dev.startup.state === 'not-run'
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.dev.empty'))
-      : h(
-          'table',
-          { className: 'flb-rel-table' },
-          h(
-            'thead',
-            null,
-            h(
-              'tr',
-              null,
-              h('th', null, t('reliability.dev.metric')),
-              h('th', null, t('reliability.dev.current')),
-              h('th', null, t('reliability.dev.baseline')),
-              h('th', null, t('reliability.dev.delta')),
-              h('th', null, t('reliability.dev.samples')),
-              h('th', null, t('reliability.dev.state')),
-            ),
-          ),
-          h(
-            'tbody',
-            null,
-            rows.map((row) =>
-              h(
-                'tr',
-                { key: row.key },
-                h('td', null, row.label),
-                h('td', null, row.text(row.current)),
-                h('td', null, row.base ? row.text(row.base) : t('reliability.dev.noBaseline')),
-                h(
-                  'td',
-                  null,
-                  reliabilityDevDeltaText(
-                    t,
-                    row.current[row.metricKey],
-                    row.base?.[row.metricKey],
-                    row.unit,
-                  ),
-                ),
-                h(
-                  'td',
-                  null,
-                  row.current.samples === undefined
-                    ? String(row.current.denominator ?? '—')
-                    : String(row.current.samples),
-                ),
-                h(
-                  'td',
-                  null,
-                  h(
-                    Chip,
-                    {
-                      tone:
-                        row.current.state === 'measured'
-                          ? 'success'
-                          : row.current.state === 'not-run'
-                            ? 'idle'
-                            : 'warn',
-                    },
-                    t(`reliability.dev.state.${reliabilityDevStateKey(row.current.state)}`),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-  )
+  return reliabilitySection({
+    title: t('reliability.dev.title'),
+    meta: windowMeta,
+    children: [
+      dev.startup.state === 'not-run'
+        ? reliabilityEmpty(t('reliability.dev.empty'))
+        : reliabilityTable({
+            headers: reliabilityDevHeaders(t, [
+              t('reliability.dev.samples'),
+              t('reliability.dev.state'),
+            ]),
+            rows: reliabilityDevRows(t, dev),
+          }),
+    ],
+  })
 }
 
-function reliabilityFailureStagesSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const stages = props.report.failureStages
-  if (stages.length === 0) {
-    return h(
-      'section',
-      { className: 'flb-rel-section' },
-      h(
-        'div',
-        { className: 'flb-rel-section-head' },
-        h('span', { className: 'flb-rel-section-title' }, t('reliability.dev.failures')),
-      ),
-      h('div', { className: 'flb-rel-empty' }, t('reliability.dev.failuresEmpty')),
-    )
-  }
-  const rows = stages.map((item) => ({
-    key: item.stage,
-    label: item.stage,
-    current: item.current,
-    previous: item.previous,
-  }))
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.dev.failures')),
-    ),
-    h(
-      'table',
-      { className: 'flb-rel-table' },
-      h(
-        'thead',
-        null,
-        h(
-          'tr',
-          null,
-          h('th', null, t('reliability.dev.metric')),
-          h('th', null, t('reliability.dev.current')),
-          h('th', null, t('reliability.dev.baseline')),
-          h('th', null, t('reliability.dev.delta')),
-        ),
-      ),
-      h(
-        'tbody',
-        null,
-        rows.map((row) =>
-          h(
-            'tr',
-            { key: row.key },
-            h('td', null, row.label),
-            h('td', null, String(row.current)),
-            h('td', null, String(row.previous)),
-            h('td', null, String(row.current - row.previous)),
-          ),
-        ),
-      ),
-    ),
-  )
+function reliabilityFailureStagesSection({ t, report }: ReliabilitySectionProps) {
+  const stages = report.failureStages
+  return reliabilitySection({
+    title: t('reliability.dev.failures'),
+    children: [
+      stages.length === 0
+        ? reliabilityEmpty(t('reliability.dev.failuresEmpty'))
+        : reliabilityTable({
+            headers: reliabilityDevHeaders(t),
+            rows: stages.map((item) => ({
+              key: item.stage,
+              cells: [
+                item.stage,
+                String(item.current),
+                String(item.previous),
+                String(item.current - item.previous),
+              ],
+            })),
+          }),
+    ],
+  })
 }
 
-function reliabilityDispatchSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const report = props.report
+function reliabilityDispatchSection({ t, report }: ReliabilitySectionProps) {
   const labels: Record<string, string> = {
     'requests.total': t('reliability.dispatch.total'),
     'requests.autoAdvance': t('reliability.dispatch.autoAdvance'),
@@ -633,64 +612,32 @@ function reliabilityDispatchSection(props: ReliabilitySectionProps) {
   const delta = (row: { readonly current: number | null; readonly previous: number | null }) =>
     row.current === null || row.previous === null ? '—' : String(row.current - row.previous)
   const rows = [...report.dispatch, ...report.scenarioCoverage]
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.dispatch.title')),
-    ),
-    h(
-      'table',
-      { className: 'flb-rel-table' },
-      h(
-        'thead',
-        null,
-        h(
-          'tr',
-          null,
-          h('th', null, t('reliability.dev.metric')),
-          h('th', null, t('reliability.dev.current')),
-          h('th', null, t('reliability.dev.baseline')),
-          h('th', null, t('reliability.dev.delta')),
-        ),
-      ),
-      h(
-        'tbody',
-        null,
-        rows.map((row) =>
-          h(
-            'tr',
-            { key: row.key },
-            h('td', null, labelOf(row.key)),
-            h('td', null, show(row.current)),
-            h('td', null, show(row.previous)),
-            h('td', null, delta(row)),
-          ),
-        ),
-      ),
-    ),
-  )
+  return reliabilitySection({
+    title: t('reliability.dispatch.title'),
+    children: [
+      reliabilityTable({
+        headers: reliabilityDevHeaders(t),
+        rows: rows.map((row) => ({
+          key: row.key,
+          cells: [labelOf(row.key), show(row.current), show(row.previous), delta(row)],
+        })),
+      }),
+    ],
+  })
 }
 
-function reliabilityDeliverySection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const value = props.report.delivery
+function reliabilityDeliverySection({ t, report }: ReliabilitySectionProps) {
+  const value = report.delivery
   const groups = value.groups
   const durations = value.durations
-  const accepted = groups.reduce(
-    (sum: number, group: GroupCountView) => sum + (group.accepted ?? 0),
-    0,
-  )
-  const delivered = groups.reduce(
-    (sum: number, group: GroupCountView) => sum + (group.delivered ?? 0),
-    0,
-  )
+  const sumGroups = (field: 'accepted' | 'delivered') =>
+    groups.reduce((sum: number, group: GroupCountView) => sum + (group[field] ?? 0), 0)
+  const accepted = sumGroups('accepted')
+  const delivered = sumGroups('delivered')
   const percent =
     accepted === 0
       ? t('reliability.delivery.noSample')
-      : `${String(Math.round((delivered / accepted) * 1000) / 10)}%（${String(delivered)}/${String(accepted)}）`
+      : `${reliabilityPercentText(delivered / accepted)}（${String(delivered)}/${String(accepted)}）`
   const samples = durations.samples || 0
   const p50 = durations.medianMinutes
   const p90 = durations.p90Minutes
@@ -699,52 +646,29 @@ function reliabilityDeliverySection(props: ReliabilitySectionProps) {
       ? t('reliability.delivery.noSample')
       : `P50 ${String(p50)} / P90 ${String(p90)} min（n=${String(samples)}）`
   const pending = Array.isArray(durations.pending) ? durations.pending.length : 0
-  const rows = [
-    {
-      key: 'accepted',
-      label: t('reliability.delivery.accepted'),
-      value: String(accepted),
-    },
-    {
-      key: 'delivered',
-      label: t('reliability.delivery.delivered'),
-      value: String(delivered),
-    },
-    { key: 'rate', label: t('reliability.delivery.rate'), value: percent },
-    { key: 'duration', label: t('reliability.delivery.duration'), value: durationText },
-    { key: 'pending', label: t('reliability.delivery.pending'), value: String(pending) },
-    {
-      key: 'source',
-      label: t('reliability.delivery.source'),
-      value: t('reliability.delivery.sourceUnmarked'),
-    },
-    {
-      key: 'release',
-      label: t('reliability.delivery.release'),
-      value: t('reliability.delivery.releasePending'),
-    },
-  ]
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.delivery.title')),
-      h('span', { className: 'flb-rel-section-meta' }, `asOf ${value.cutoff || '—'}`),
-    ),
-    h(
-      'table',
-      { className: 'flb-rel-table' },
-      h(
-        'tbody',
-        null,
-        rows.map((row) =>
-          h('tr', { key: row.key }, h('td', null, row.label), h('td', null, row.value)),
-        ),
-      ),
-    ),
-  )
+  return reliabilitySection({
+    title: t('reliability.delivery.title'),
+    meta: `asOf ${value.cutoff || '—'}`,
+    children: [
+      reliabilityTable({
+        rows: [
+          { key: 'accepted', cells: [t('reliability.delivery.accepted'), String(accepted)] },
+          { key: 'delivered', cells: [t('reliability.delivery.delivered'), String(delivered)] },
+          { key: 'rate', cells: [t('reliability.delivery.rate'), percent] },
+          { key: 'duration', cells: [t('reliability.delivery.duration'), durationText] },
+          { key: 'pending', cells: [t('reliability.delivery.pending'), String(pending)] },
+          {
+            key: 'source',
+            cells: [t('reliability.delivery.source'), t('reliability.delivery.sourceUnmarked')],
+          },
+          {
+            key: 'release',
+            cells: [t('reliability.delivery.release'), t('reliability.delivery.releasePending')],
+          },
+        ],
+      }),
+    ],
+  })
 }
 
 const reliabilityCompareGetters = {
@@ -770,17 +694,14 @@ const reliabilityCompareGetters = {
 function reliabilityCompareShow(t: Translator, value: number | null, unit: string) {
   if (value === null) return t('reliability.compare.missing')
   if (unit === 'ratio' || unit === 'percent') {
-    return `${String(Math.round(value * (unit === 'ratio' ? 1000 : 10)) / 10)}%`
+    return `${String(reliabilityRound1(value, unit === 'ratio' ? 1000 : 10))}%`
   }
   return scalarText(value)
 }
 
 function reliabilityCompareDelta(current: number | null, baseline: number | null, unit: string) {
   if (current === null || baseline === null) return '—'
-  const diff =
-    unit === 'ratio'
-      ? Math.round((current - baseline) * 1000) / 10
-      : Math.round((current - baseline) * 10) / 10
+  const diff = reliabilityRound1(current - baseline, unit === 'ratio' ? 1000 : 10)
   if (diff === 0) return unit === 'count' ? '0' : '0 pp'
   const suffix = unit === 'count' ? '' : ' pp'
   return `${diff > 0 ? '+' : ''}${String(diff)}${suffix}`
@@ -799,27 +720,11 @@ function reliabilityCompareRows(t: Translator): readonly {
     { key: 'tests.skipped', label: t('reliability.compare.testsSkipped'), unit: 'count' },
     { key: 'coverage.statements', label: t('reliability.coverage.statements'), unit: 'percent' },
     { key: 'coverage.lines', label: t('reliability.compare.lines'), unit: 'percent' },
-    {
-      key: 'coverage.functions',
-      label: t('reliability.compare.functions'),
-      unit: 'percent',
-    },
-    {
-      key: 'coverage.branches',
-      label: t('reliability.compare.branches'),
-      unit: 'percent',
-    },
+    { key: 'coverage.functions', label: t('reliability.compare.functions'), unit: 'percent' },
+    { key: 'coverage.branches', label: t('reliability.compare.branches'), unit: 'percent' },
     { key: 'mutation.score', label: t('reliability.compare.mutation'), unit: 'percent' },
-    {
-      key: 'architecture.modules',
-      label: t('reliability.compare.modules'),
-      unit: 'count',
-    },
-    {
-      key: 'architecture.localEdges',
-      label: t('reliability.compare.localEdges'),
-      unit: 'count',
-    },
+    { key: 'architecture.modules', label: t('reliability.compare.modules'), unit: 'count' },
+    { key: 'architecture.localEdges', label: t('reliability.compare.localEdges'), unit: 'count' },
     {
       key: 'architecture.crossLayerRatio',
       label: t('reliability.compare.crossLayerRatio'),
@@ -839,9 +744,7 @@ function reliabilityCompareSelect(props: {
       className: 'flb-card-action',
       value: String(props.value),
       title: props.points[props.value]?.commit,
-      onChange: (event: DomEvent) => {
-        props.onChange(Number(event.target.value))
-      },
+      onChange: (event: DomEvent) => props.onChange(Number(event.target.value)),
     },
     props.points.map((point, index) =>
       h(
@@ -865,16 +768,10 @@ function reliabilityCompareSection(props: {
   const points = props.report.history.snapshots
   if (points.length === 0) return null
   if (points.length < 2) {
-    return h(
-      'section',
-      { className: 'flb-rel-section' },
-      h(
-        'div',
-        { className: 'flb-rel-section-head' },
-        h('span', { className: 'flb-rel-section-title' }, t('reliability.compare.title')),
-      ),
-      h('div', { className: 'flb-rel-empty' }, t('reliability.compare.needTwo')),
-    )
+    return reliabilitySection({
+      title: t('reliability.compare.title'),
+      children: [reliabilityEmpty(t('reliability.compare.needTwo'))],
+    })
   }
   const currentIndex = Math.min(props.current, points.length - 1)
   const baselineIndex = Math.min(props.baseline, points.length - 1)
@@ -890,67 +787,55 @@ function reliabilityCompareSection(props: {
   const rows = reliabilityCompareRows(t).filter(
     (row) => coverageComparable || !row.key.startsWith('coverage.'),
   )
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.compare.title')),
-      h('span', { className: 'flb-rel-section-meta' }, t('reliability.compare.current')),
+  return reliabilitySection({
+    title: t('reliability.compare.title'),
+    meta: t('reliability.compare.current'),
+    extraHead: [
       reliabilityCompareSelect({ points, value: currentIndex, onChange: props.onCurrent }),
       h('span', { className: 'flb-rel-section-meta' }, t('reliability.compare.baseline')),
       reliabilityCompareSelect({ points, value: baselineIndex, onChange: props.onBaseline }),
-    ),
-    !same && !incomparable && !coverageComparable
-      ? h('p', { className: 'flb-rel-note' }, t('reliability.compare.coverageIncomparable'))
-      : null,
-    same
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.compare.sameSnapshot'))
-      : incomparable
-        ? h('div', { className: 'flb-rel-empty' }, t('reliability.compare.incomparableHint'))
-        : h(
-            'table',
-            { className: 'flb-rel-table' },
-            h(
-              'thead',
-              null,
-              h(
-                'tr',
-                null,
-                h('th', null, t('reliability.compare.metric')),
-                h('th', null, t('reliability.compare.current')),
-                h('th', null, t('reliability.compare.baseline')),
-                h('th', null, t('reliability.compare.delta')),
-              ),
-            ),
-            h(
-              'tbody',
-              null,
-              rows.map((row) => {
+    ],
+    children: [
+      !same && !incomparable && !coverageComparable
+        ? reliabilityNote(t('reliability.compare.coverageIncomparable'), 'p')
+        : null,
+      same
+        ? reliabilityEmpty(t('reliability.compare.sameSnapshot'))
+        : incomparable
+          ? reliabilityEmpty(t('reliability.compare.incomparableHint'))
+          : reliabilityTable({
+              headers: [
+                t('reliability.compare.metric'),
+                t('reliability.compare.current'),
+                t('reliability.compare.baseline'),
+                t('reliability.compare.delta'),
+              ],
+              rows: rows.map((row) => {
                 const current = reliabilityCompareGetters[row.key](currentPoint)
                 const baseline = reliabilityCompareGetters[row.key](baselinePoint)
-                return h(
-                  'tr',
-                  { key: row.key },
-                  h('td', null, row.label),
-                  h('td', null, reliabilityCompareShow(t, current, row.unit)),
-                  h('td', null, reliabilityCompareShow(t, baseline, row.unit)),
-                  h('td', null, reliabilityCompareDelta(current, baseline, row.unit)),
-                )
+                return {
+                  key: row.key,
+                  cells: [
+                    row.label,
+                    reliabilityCompareShow(t, current, row.unit),
+                    reliabilityCompareShow(t, baseline, row.unit),
+                    reliabilityCompareDelta(current, baseline, row.unit),
+                  ],
+                }
               }),
-            ),
-          ),
-  )
+            }),
+    ],
+  })
 }
 
 function reliabilityGatesSummary(t: Translator, gates: readonly ReliabilityGateView[]) {
   const counts = { pass: 0, fail: 0, skipped: 0, not_run: 0 }
   for (const gate of gates) {
-    if (gate.status === 'pass') counts.pass += 1
-    else if (gate.status === 'fail') counts.fail += 1
-    else if (gate.status === 'skipped') counts.skipped += 1
-    else counts.not_run += 1
+    const key: keyof typeof counts =
+      gate.status === 'pass' || gate.status === 'fail' || gate.status === 'skipped'
+        ? gate.status
+        : 'not_run'
+    counts[key] += 1
   }
   const denominator = counts.pass + counts.fail
   const text = t('reliability.gates.summary', {
@@ -973,12 +858,8 @@ function reliabilityGateKpi(t: Translator, gates: readonly ReliabilityGateView[]
   return { value, tone, note: gates.length > 0 ? summary.text : '' }
 }
 
-function reliabilityTestKpi(
-  t: Translator,
-  tests: ReliabilityTestsView | null,
-  unavailableValue: string,
-) {
-  if (!tests) return { value: unavailableValue, note: '', tone: 'idle' }
+function reliabilityTestKpi(t: Translator, tests: ReliabilityTestsView | null) {
+  if (!tests) return { value: t('reliability.value.notCollected'), note: '', tone: 'idle' }
   return {
     value: tests.passed === null ? '—' : String(tests.passed),
     note: t('reliability.tests.summary', {
@@ -1001,11 +882,8 @@ function reliabilityCoverageKpi(coverage: ReliabilityCoverageView | null) {
 
 function reliabilityMutationKpi(t: Translator, mutation: ReliabilitySnapshot['mutation']) {
   if (!mutation) {
-    return {
-      value: t('reliability.value.notRun'),
-      tone: 'idle',
-      note: t('reliability.value.notRun'),
-    }
+    const notRun = t('reliability.value.notRun')
+    return { value: notRun, tone: 'idle', note: notRun }
   }
   const score = mutation.score
   return {
@@ -1022,44 +900,30 @@ function reliabilityMutationKpi(t: Translator, mutation: ReliabilitySnapshot['mu
   }
 }
 
-function reliabilityKpiSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const snapshot = props.report.snapshot
+function reliabilityKpiSection({ t, report }: ReliabilitySectionProps) {
+  const snapshot = report.snapshot
   if (!reliabilityQualityReady(snapshot)) return null
   const unavailableValue = t('reliability.value.notCollected')
   const gateKpi = reliabilityGateKpi(t, snapshot.gates)
-  const testKpi = reliabilityTestKpi(t, snapshot.tests, unavailableValue)
+  const testKpi = reliabilityTestKpi(t, snapshot.tests)
   const lineKpi = reliabilityCoverageKpi(snapshot.coverage)
   const mutationKpi = reliabilityMutationKpi(t, snapshot.mutation)
+  const kpi = (label: string, value: string, note: string, tone: string) =>
+    h(ReliabilityKpi, { label: t(label), value, note, tone })
   return h(
     'div',
     { className: 'flb-rel-kpis' },
-    h(ReliabilityKpi, {
-      label: t('reliability.kpi.gates'),
-      value: gateKpi.value,
-      note: gateKpi.note,
-      tone: gateKpi.tone,
-    }),
-    h(ReliabilityKpi, {
-      label: t('reliability.kpi.tests'),
-      value: testKpi.value,
-      note: testKpi.note,
-      tone: testKpi.tone,
-    }),
-    h(ReliabilityKpi, {
-      label: t('reliability.kpi.lines'),
-      value: lineKpi.value === null ? unavailableValue : lineKpi.value,
-      note: snapshot.coverage
+    kpi('reliability.kpi.gates', gateKpi.value, gateKpi.note, gateKpi.tone),
+    kpi('reliability.kpi.tests', testKpi.value, testKpi.note, testKpi.tone),
+    kpi(
+      'reliability.kpi.lines',
+      lineKpi.value === null ? unavailableValue : lineKpi.value,
+      snapshot.coverage
         ? t('reliability.coverage.threshold', { value: lineKpi.threshold })
         : t('reliability.value.notCollected'),
-      tone: lineKpi.tone,
-    }),
-    h(ReliabilityKpi, {
-      label: t('reliability.kpi.mutation'),
-      value: mutationKpi.value,
-      note: mutationKpi.note,
-      tone: mutationKpi.tone,
-    }),
+      lineKpi.tone,
+    ),
+    kpi('reliability.kpi.mutation', mutationKpi.value, mutationKpi.note, mutationKpi.tone),
   )
 }
 
@@ -1068,13 +932,10 @@ function reliabilityGateRow(
   gate: ReliabilityGateView,
   stale: boolean,
   snapshot: ReliabilitySnapshot,
-) {
-  return h(
-    'tr',
-    { key: gate.id },
-    h(
-      'td',
-      null,
+): ReliabilityTableRow {
+  return {
+    key: gate.id,
+    cells: [
       h(
         'div',
         { className: 'flb-rel-status' },
@@ -1085,74 +946,56 @@ function reliabilityGateRow(
         ),
         stale ? h(Chip, { tone: 'warn' }, t('reliability.gates.staleTag')) : null,
       ),
-    ),
-    h('td', null, gate.label || gate.id),
-    h('td', null, reliabilityUnit(t, gate, gate.measured)),
-    h('td', null, reliabilityUnit(t, gate, gate.threshold)),
-    h('td', null, reliabilityDuration(gate.durationMs)),
-    h('td', null, formatMoment(gate.at)),
-    h(
-      'td',
-      null,
-      h(
-        'details',
-        { className: 'flb-rel-gate-detail' },
-        h('summary', null, t('reliability.gates.details')),
-        h(
-          'div',
-          null,
-          h(Kv, { label: t('reliability.gates.command') }, gate.command || '—'),
-          h(Kv, { label: t('reliability.gates.evidence') }, snapshot.path || '—'),
-        ),
-      ),
-    ),
-  )
+      gate.label || gate.id,
+      reliabilityUnit(t, gate, gate.measured),
+      reliabilityUnit(t, gate, gate.threshold),
+      reliabilityDuration(gate.durationMs),
+      formatMoment(gate.at),
+      reliabilityDrilldown({
+        className: 'flb-rel-gate-detail',
+        summary: t('reliability.gates.details'),
+        children: [
+          h(
+            'div',
+            null,
+            h(Kv, { label: t('reliability.gates.command') }, gate.command || '—'),
+            h(Kv, { label: t('reliability.gates.evidence') }, snapshot.path || '—'),
+          ),
+        ],
+      }),
+    ],
+  }
 }
 
-function reliabilityGatesSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const snapshot = props.report.snapshot
+function reliabilityGatesSection({ t, report }: ReliabilitySectionProps) {
+  const snapshot = report.snapshot
   const gates = snapshot.gates
   if (!reliabilityQualityReady(snapshot)) return null
   const stale = snapshot.availability === 'stale'
   const summary = reliabilityGatesSummary(t, gates)
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.gates.title')),
-      gates.length > 0 ? h('span', { className: 'flb-rel-section-meta' }, summary.text) : null,
-      stale ? h(Chip, { tone: 'warn' }, t('reliability.gates.staleTag')) : null,
-    ),
-    gates.length === 0
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.gates.empty'))
-      : h(
-          'table',
-          { className: 'flb-rel-table' },
-          h(
-            'thead',
-            null,
-            h(
-              'tr',
-              null,
-              h('th', null, t('reliability.gates.status')),
-              h('th', null, t('reliability.gates.gate')),
-              h('th', null, t('reliability.gates.measured')),
-              h('th', null, t('reliability.gates.threshold')),
-              h('th', null, t('reliability.gates.duration')),
-              h('th', null, t('reliability.gates.at')),
-              h('th', null, t('reliability.gates.details')),
+  return reliabilitySection({
+    title: t('reliability.gates.title'),
+    meta: gates.length > 0 ? summary.text : undefined,
+    aside: stale ? h(Chip, { tone: 'warn' }, t('reliability.gates.staleTag')) : undefined,
+    children: [
+      gates.length === 0
+        ? reliabilityEmpty(t('reliability.gates.empty'))
+        : reliabilityTable({
+            headers: [
+              t('reliability.gates.status'),
+              t('reliability.gates.gate'),
+              t('reliability.gates.measured'),
+              t('reliability.gates.threshold'),
+              t('reliability.gates.duration'),
+              t('reliability.gates.at'),
+              t('reliability.gates.details'),
+            ],
+            rows: gates.map((gate: ReliabilityGateView) =>
+              reliabilityGateRow(t, gate, stale, snapshot),
             ),
-          ),
-          h(
-            'tbody',
-            null,
-            gates.map((gate: ReliabilityGateView) => reliabilityGateRow(t, gate, stale, snapshot)),
-          ),
-        ),
-  )
+          }),
+    ],
+  })
 }
 
 function reliabilityCoverageBars(t: Translator, coverage: ReliabilityCoverageView) {
@@ -1165,31 +1008,28 @@ function reliabilityCoverageBars(t: Translator, coverage: ReliabilityCoverageVie
   return h(
     'div',
     { className: 'flb-rel-bars' },
-    rows.map(([key, value, threshold]) =>
-      h(
+    rows.map(([key, value, threshold]) => {
+      const label = t(`reliability.coverage.${key}`)
+      const thresholdText = t('reliability.coverage.threshold', { value: threshold })
+      const percentText = value === null ? '—' : reliabilityPercent(value)
+      const text = `${String(percentText)} · ${thresholdText}`
+      return h(
         'div',
         { className: 'flb-rel-bar-row', key },
         h(
           'div',
           { className: 'flb-rel-bar-head' },
-          h('span', null, t(`reliability.coverage.${key}`)),
-          h(
-            'span',
-            { className: 'flb-rel-bar-value' },
-            `${String(value === null ? '—' : reliabilityPercent(value))} · ${t(
-              'reliability.coverage.threshold',
-              { value: threshold },
-            )}`,
-          ),
+          h('span', null, label),
+          h('span', { className: 'flb-rel-bar-value' }, text),
         ),
         h(ReliabilityBar, {
-          label: t(`reliability.coverage.${key}`),
+          label,
           value: value ?? null,
           threshold: threshold,
           tone: value === null ? 'brand' : value >= threshold ? 'success' : 'warn',
         }),
-      ),
-    ),
+      )
+    }),
   )
 }
 
@@ -1197,84 +1037,45 @@ function reliabilityKeyCoverageTable(props: {
   t: Translator
   keyCoverage: ReliabilityContract.KeyCoverageSummary
 }) {
-  const t = props.t
-  const keyCoverage = props.keyCoverage
-  return h(
-    'details',
-    { className: 'flb-rel-key' },
-    h(
-      'summary',
-      null,
-      `${t('reliability.coverage.keyTitle')}：${t('reliability.coverage.key', {
-        passed: keyCoverage.passed,
-        total: keyCoverage.total,
-      })}`,
-    ),
-    h(
-      'table',
-      { className: 'flb-rel-table' },
-      h(
-        'thead',
-        null,
-        h(
-          'tr',
-          null,
-          h('th', null, t('reliability.coverage.file')),
-          h('th', null, t('reliability.coverage.lines')),
-          h('th', null, t('reliability.coverage.functions')),
-          h('th', null, t('reliability.coverage.branches')),
-          h('th', null, t('reliability.gates.status')),
-        ),
-      ),
-      h(
-        'tbody',
-        null,
-        keyCoverage.files.map((file: FileCoverageView) =>
-          h(
-            'tr',
-            { key: file.path },
-            h('td', null, file.path),
+  const { t, keyCoverage } = props
+  return reliabilityDrilldown({
+    className: 'flb-rel-key',
+    summary: `${t('reliability.coverage.keyTitle')}：${t('reliability.coverage.key', {
+      passed: keyCoverage.passed,
+      total: keyCoverage.total,
+    })}`,
+    children: [
+      reliabilityTable({
+        headers: [
+          t('reliability.coverage.file'),
+          t('reliability.coverage.lines'),
+          t('reliability.coverage.functions'),
+          t('reliability.coverage.branches'),
+          t('reliability.gates.status'),
+        ],
+        rows: keyCoverage.files.map((file: FileCoverageView) => ({
+          key: file.path,
+          cells: [
+            file.path,
+            reliabilityFileCoverageCell(file.lines, file.thresholds.lines),
+            reliabilityFileCoverageCell(file.functions, file.thresholds.functions),
+            reliabilityFileCoverageCell(file.branches, file.thresholds.branches),
             h(
-              'td',
-              null,
-              `${String(file.lines === null ? '—' : reliabilityPercent(file.lines))} / ≥${String(
-                file.thresholds.lines,
-              )}%`,
-            ),
-            h(
-              'td',
-              null,
-              `${String(file.functions === null ? '—' : reliabilityPercent(file.functions))} / ≥${String(
-                file.thresholds.functions,
-              )}%`,
-            ),
-            h(
-              'td',
-              null,
-              `${String(file.branches === null ? '—' : reliabilityPercent(file.branches))} / ≥${String(
-                file.thresholds.branches,
-              )}%`,
-            ),
-            h(
-              'td',
-              null,
-              h(
-                Chip,
-                {
-                  tone: file.passed === true ? 'success' : file.present === true ? 'error' : 'idle',
-                },
-                t(
-                  file.present === true
-                    ? 'reliability.coverage.recorded'
-                    : 'reliability.coverage.absent',
-                ),
+              Chip,
+              {
+                tone: file.passed === true ? 'success' : file.present === true ? 'error' : 'idle',
+              },
+              t(
+                file.present === true
+                  ? 'reliability.coverage.recorded'
+                  : 'reliability.coverage.absent',
               ),
             ),
-          ),
-        ),
-      ),
-    ),
-  )
+          ],
+        })),
+      }),
+    ],
+  })
 }
 
 function reliabilityBudgetChips(props: {
@@ -1282,43 +1083,40 @@ function reliabilityBudgetChips(props: {
   budgets: ReliabilityBudgetsView | null
   suppressions: number
 }) {
-  const t = props.t
-  const budgets = props.budgets
-  return h(
-    'div',
-    { className: 'flb-rel-budgets' },
-    budgets
-      ? h(
-          Chip,
-          {
-            tone: budgets.assertions.current <= budgets.assertions.baseline ? 'success' : 'error',
-          },
-          t('reliability.budget.assertions', {
-            current: budgets.assertions.current,
-            baseline: budgets.assertions.baseline,
-          }),
-        )
-      : null,
-    budgets
-      ? h(
-          Chip,
-          { tone: budgets.tokens.overLimit === 0 ? 'success' : 'error' },
-          t('reliability.budget.tokens', {
-            over: budgets.tokens.overLimit,
-            max: budgets.tokens.maxFile
-              ? `${budgets.tokens.maxFile} · ${String(budgets.tokens.maxTokens ?? '—')}`
-              : '—',
-          }),
-        )
-      : null,
+  const { t, budgets } = props
+  const chips: React.ReactNode[] = []
+  if (budgets) {
+    chips.push(
+      h(
+        Chip,
+        { tone: budgets.assertions.current <= budgets.assertions.baseline ? 'success' : 'error' },
+        t('reliability.budget.assertions', {
+          current: budgets.assertions.current,
+          baseline: budgets.assertions.baseline,
+        }),
+      ),
+    )
+    chips.push(
+      h(
+        Chip,
+        { tone: budgets.tokens.overLimit === 0 ? 'success' : 'error' },
+        t('reliability.budget.tokens', {
+          over: budgets.tokens.overLimit,
+          max: budgets.tokens.maxFile
+            ? `${budgets.tokens.maxFile} · ${String(budgets.tokens.maxTokens ?? '—')}`
+            : '—',
+        }),
+      ),
+    )
+  }
+  chips.push(
     h(
       Chip,
       { tone: 'idle' },
-      t('reliability.budget.suppressions', {
-        count: props.suppressions || 0,
-      }),
+      t('reliability.budget.suppressions', { count: props.suppressions || 0 }),
     ),
   )
+  return h('div', { className: 'flb-rel-budgets' }, ...chips)
 }
 
 function reliabilityPerFileCoverageTable(props: {
@@ -1328,7 +1126,7 @@ function reliabilityPerFileCoverageTable(props: {
   const t = props.t
   const perFile = props.coverage.perFile
   if (perFile === undefined) {
-    return h('p', { className: 'flb-rel-note' }, t('reliability.coverage.perFileMissing'))
+    return reliabilityNote(t('reliability.coverage.perFileMissing'), 'p')
   }
   const failed = perFile.total - perFile.passed
   return h(
@@ -1337,119 +1135,87 @@ function reliabilityPerFileCoverageTable(props: {
     h(
       Chip,
       { tone: perFile.total > 0 && failed === 0 ? 'success' : 'error' },
-      t('reliability.coverage.perFilePass', {
-        passed: perFile.passed,
-        total: perFile.total,
-      }),
+      t('reliability.coverage.perFilePass', { passed: perFile.passed, total: perFile.total }),
     ),
     failed === 0
       ? null
-      : h(
-          'details',
-          { className: 'flb-rel-key' },
-          h('summary', null, t('reliability.coverage.perFileFailures', { count: failed })),
-          perFile.failures.length === 0
-            ? h('p', { className: 'flb-rel-note' }, t('reliability.coverage.perFileLegacy'))
-            : h(
-                'table',
-                { className: 'flb-rel-table' },
-                h(
-                  'thead',
-                  null,
-                  h(
-                    'tr',
-                    null,
-                    h('th', null, t('reliability.coverage.file')),
-                    h('th', null, t('reliability.coverage.metric')),
-                    h('th', null, t('reliability.coverage.actual')),
-                    h('th', null, t('reliability.coverage.target')),
-                    h('th', null, t('reliability.coverage.gap')),
-                  ),
-                ),
-                h(
-                  'tbody',
-                  null,
-                  perFile.failures.flatMap((failure: ReliabilityContract.CoverageFailure) =>
+      : reliabilityDrilldown({
+          className: 'flb-rel-key',
+          summary: t('reliability.coverage.perFileFailures', { count: failed }),
+          children: [
+            perFile.failures.length === 0
+              ? reliabilityNote(t('reliability.coverage.perFileLegacy'), 'p')
+              : reliabilityTable({
+                  headers: [
+                    t('reliability.coverage.file'),
+                    t('reliability.coverage.metric'),
+                    t('reliability.coverage.actual'),
+                    t('reliability.coverage.target'),
+                    t('reliability.coverage.gap'),
+                  ],
+                  rows: perFile.failures.flatMap((failure: ReliabilityContract.CoverageFailure) =>
                     failure.gaps.length === 0
                       ? [
-                          h(
-                            'tr',
-                            { key: failure.path },
-                            h('td', null, failure.path),
-                            h('td', { colSpan: 4 }, t('reliability.coverage.perFileLegacyGap')),
-                          ),
+                          {
+                            key: failure.path,
+                            cells: [failure.path, t('reliability.coverage.perFileLegacyGap')],
+                            spans: [undefined, 4],
+                          },
                         ]
-                      : failure.gaps.map((gap: ReliabilityContract.CoverageGap) =>
-                          h(
-                            'tr',
-                            { key: `${failure.path}-${gap.metric}` },
-                            h('td', null, failure.path),
-                            h('td', null, t(`reliability.coverage.${gap.metric}`)),
-                            h('td', null, gap.actual === null ? '—' : `${String(gap.actual)}%`),
-                            h('td', null, `${String(gap.target)}%`),
-                            h(
-                              'td',
-                              null,
-                              gap.actual === null
-                                ? '—'
-                                : `${String(Math.round((gap.target - gap.actual) * 10) / 10)}%`,
-                            ),
-                          ),
-                        ),
+                      : failure.gaps.map((gap: ReliabilityContract.CoverageGap) => ({
+                          key: `${failure.path}-${gap.metric}`,
+                          cells: [
+                            failure.path,
+                            t(`reliability.coverage.${gap.metric}`),
+                            gap.actual === null ? '—' : `${String(gap.actual)}%`,
+                            `${String(gap.target)}%`,
+                            gap.actual === null
+                              ? '—'
+                              : `${String(reliabilityRound1(gap.target - gap.actual, 10))}%`,
+                          ],
+                        })),
                   ),
-                ),
-              ),
-          perFile.omittedFailures > 0
-            ? h(
-                'p',
-                { className: 'flb-rel-note' },
-                t('reliability.coverage.perFileOmitted', {
-                  count: perFile.omittedFailures,
                 }),
-              )
-            : null,
-        ),
+            perFile.omittedFailures > 0
+              ? reliabilityNote(
+                  t('reliability.coverage.perFileOmitted', { count: perFile.omittedFailures }),
+                  'p',
+                )
+              : null,
+          ],
+        }),
   )
 }
 
-function reliabilityCoverageSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const snapshot = props.report.snapshot
+function reliabilityCoverageSection({ t, report }: ReliabilitySectionProps) {
+  const snapshot = report.snapshot
   const coverage = snapshot.coverage
   const keyCoverage = snapshot.keyCoverage
   const budgets = snapshot.budgets
   if (!reliabilityQualityReady(snapshot)) return null
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.coverage.title')),
+  return reliabilitySection({
+    title: t('reliability.coverage.title'),
+    meta: coverage
+      ? t('reliability.coverage.key', {
+          passed: keyCoverage ? keyCoverage.passed : '—',
+          total: keyCoverage ? keyCoverage.total : '—',
+        })
+      : undefined,
+    children: [
       coverage
         ? h(
-            'span',
-            { className: 'flb-rel-section-meta' },
-            t('reliability.coverage.key', {
-              passed: keyCoverage ? keyCoverage.passed : '—',
-              total: keyCoverage ? keyCoverage.total : '—',
-            }),
+            'div',
+            null,
+            reliabilityCoverageBars(t, coverage),
+            reliabilityPerFileCoverageTable({ t, coverage }),
+            keyCoverage ? reliabilityKeyCoverageTable({ t, keyCoverage }) : null,
+            budgets || snapshot.suppressions
+              ? reliabilityBudgetChips({ t, budgets, suppressions: snapshot.suppressions })
+              : null,
           )
-        : null,
-    ),
-    !coverage
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.coverage.notCollected'))
-      : h(
-          'div',
-          null,
-          reliabilityCoverageBars(t, coverage),
-          reliabilityPerFileCoverageTable({ t, coverage }),
-          keyCoverage ? reliabilityKeyCoverageTable({ t, keyCoverage }) : null,
-          budgets || snapshot.suppressions
-            ? reliabilityBudgetChips({ t, budgets, suppressions: snapshot.suppressions })
-            : null,
-        ),
-  )
+        : reliabilityEmpty(t('reliability.coverage.notCollected')),
+    ],
+  })
 }
 
 function ReliabilityRateCard(props: {
@@ -1458,8 +1224,7 @@ function ReliabilityRateCard(props: {
   rate: RateView
   threshold: number
 }) {
-  const t = props.t
-  const rate = props.rate
+  const { t, rate } = props
   const value =
     typeof rate.rate === 'number' ? `${String(rate.rate)}%` : t('reliability.value.none')
   const total = rate.total ?? 0
@@ -1478,12 +1243,36 @@ function ReliabilityRateCard(props: {
   )
 }
 
-function reliabilityFailureRoundsBlock(props: {
-  t: Translator
-  failureRounds: ReliabilityContract.ReliabilityRuntimeView['failureRounds']
-}) {
-  const t = props.t
-  const failureRounds = props.failureRounds
+function reliabilityRuntimeSampleState(report: ReliabilityReport) {
+  const runtime = report.runtime
+  const totals = [
+    runtime.verification,
+    runtime.firstPassVerification,
+    runtime.businessReview,
+    runtime.deployment,
+  ].map((rate) => rate.total || 0)
+  return {
+    hasSamples: totals.some((total) => total > 0),
+    smallSample: totals.some((total) => total > 0 && total < 5),
+  }
+}
+
+function reliabilityRuntimeRates({ t, report }: ReliabilitySectionProps) {
+  const runtime = report.runtime
+  const rateCard = (label: string, rate: RateView, threshold: number) =>
+    h(ReliabilityRateCard, { t, label: t(label), rate, threshold })
+  return h(
+    'div',
+    { className: 'flb-rel-rates' },
+    rateCard('reliability.runtime.verification', runtime.verification, 90),
+    rateCard('reliability.runtime.firstPass', runtime.firstPassVerification, 80),
+    rateCard('reliability.runtime.businessReview', runtime.businessReview, 100),
+    rateCard('reliability.runtime.deployment', runtime.deployment, 100),
+  )
+}
+
+function reliabilityRuntimeFailureRoundsBlock({ t, report }: ReliabilitySectionProps) {
+  const failureRounds = report.runtime.failureRounds
   const stages = failureRounds.byStage
   const stageNames = [
     'planning',
@@ -1495,282 +1284,191 @@ function reliabilityFailureRoundsBlock(props: {
     'user_acceptance',
   ]
   const maxStage = Math.max(1, ...stageNames.map((name) => Number(stages[name]) || 0))
-  return h(
-    'div',
-    { className: 'flb-rel-block' },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.runtime.failureRounds')),
-    h('div', { className: 'flb-rel-big' }, String(failureRounds.total || 0)),
-    h(
-      'div',
-      { className: 'flb-rel-rate-note' },
+  return reliabilityRuntimeBlock({
+    title: t('reliability.runtime.failureRounds'),
+    big: String(failureRounds.total || 0),
+    note:
       failureRounds.perRequirement === null
         ? t('reliability.value.none')
         : t('reliability.runtime.perRequirement', {
             value: failureRounds.perRequirement,
           }),
-    ),
-    h(
-      'div',
-      { className: 'flb-rel-stages' },
-      stageNames.map((name) => {
-        const count = Number(stages[name]) || 0
-        return h(
-          'div',
-          { className: 'flb-rel-stage', key: name },
-          h('span', null, t(`reliability.stage.${name}`)),
-          h(
-            'span',
-            { className: 'flb-rel-stage-bar' },
-            h('span', {
-              className: 'flb-rel-stage-fill',
-              style: { width: `${String((count / maxStage) * 100)}%` },
-            }),
-          ),
-          h('span', { className: 'flb-rel-stage-count' }, String(count)),
-        )
-      }),
-    ),
-  )
-}
-
-function reliabilityTasksBlock(props: {
-  t: Translator
-  tasks: ReliabilityContract.ReliabilityRuntimeView['tasks']
-}) {
-  const t = props.t
-  const tasks = props.tasks
-  return h(
-    'div',
-    { className: 'flb-rel-block' },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.runtime.tasks')),
-    h(
-      'div',
-      { className: 'flb-rel-big' },
-      `${String(tasks.delivered || 0)}/${String(tasks.total || 0)}`,
-    ),
-    h(
-      'div',
-      { className: 'flb-rel-rate-note' },
-      t('reliability.runtime.tasksSummary', {
-        delivered: tasks.delivered || 0,
-        total: tasks.total || 0,
-        failed: tasks.failed || 0,
-        blocked: tasks.blocked || 0,
-        awaitingUser: tasks.awaitingUser || 0,
-        running: tasks.running || 0,
-      }),
-    ),
-  )
-}
-
-function reliabilityOpsBlock(props: {
-  t: Translator
-  ops: ReliabilityContract.ReliabilityOpsView
-}) {
-  const t = props.t
-  const ops = props.ops
-  const recoveryRate =
-    (ops.closed || 0) > 0 ? Math.round(((ops.recovered || 0) / ops.closed) * 1000) / 10 : null
-  return h(
-    'div',
-    { className: 'flb-rel-block' },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.runtime.ops')),
-    h(
-      'div',
-      { className: 'flb-rel-big' },
-      recoveryRate === null ? '—' : `${String(recoveryRate)}%`,
-    ),
-    h(
-      'div',
-      { className: 'flb-rel-rate-note' },
-      t('reliability.runtime.opsSummary', {
-        recovered: ops.recovered || 0,
-        closed: ops.closed || 0,
-        unresolved: ops.unresolved || 0,
-      }),
-    ),
-    h(
-      'div',
-      { className: 'flb-rel-note' },
-      `${t('reliability.runtime.mttr')}：${reliabilitySeconds(t, ops.mttrSeconds)}`,
-    ),
-  )
-}
-
-function reliabilityCandidateBuildsBlock(props: {
-  t: Translator
-  candidateBuilds: number
-  windowText: string
-}) {
-  return h(
-    'div',
-    { className: 'flb-rel-block' },
-    h('div', { className: 'flb-rel-block-title' }, props.t('reliability.runtime.candidateBuilds')),
-    h('div', { className: 'flb-rel-big' }, String(props.candidateBuilds || 0)),
-    h('div', { className: 'flb-rel-rate-note' }, props.windowText),
-  )
-}
-
-function reliabilityDeploymentIntentsBlock(props: {
-  t: Translator
-  intents: ReliabilityContract.ReliabilityRuntimeView['deploymentIntents']
-}) {
-  const t = props.t
-  const intents = props.intents
-  return h(
-    'div',
-    { className: 'flb-rel-block', style: { marginTop: '10px' } },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.runtime.deploymentIntents')),
-    h(
-      'div',
-      { className: 'flb-rel-rate-note' },
-      t('reliability.runtime.deploymentIntentsNote', {
-        verified: intents.verified || 0,
-        failed: intents.failed || 0,
-        rolledBack: intents.rolledBack || 0,
-        pending: intents.pending || 0,
-      }),
-    ),
-  )
-}
-
-function reliabilityDeploymentFailuresBlock(props: {
-  t: Translator
-  failures: readonly { readonly checkId: string; readonly count: number }[]
-}) {
-  const t = props.t
-  const failures = props.failures
-  return h(
-    'div',
-    { className: 'flb-rel-block', style: { marginTop: '10px' } },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.runtime.deploymentFailures')),
-    failures.length === 0
-      ? h('div', { className: 'flb-rel-rate-note' }, t('reliability.runtime.noDeploymentFailures'))
-      : h(
-          'div',
-          { className: 'flb-rel-budgets' },
-          failures.map((failure) =>
+    children: [
+      h(
+        'div',
+        { className: 'flb-rel-stages' },
+        stageNames.map((name) => {
+          const count = Number(stages[name]) || 0
+          return h(
+            'div',
+            { className: 'flb-rel-stage', key: name },
+            h('span', null, t(`reliability.stage.${name}`)),
             h(
-              Chip,
-              { key: failure.checkId, tone: 'warn' },
-              `${failure.checkId} × ${String(failure.count)}`,
+              'span',
+              { className: 'flb-rel-stage-bar' },
+              h('span', {
+                className: 'flb-rel-stage-fill',
+                style: { width: `${String((count / maxStage) * 100)}%` },
+              }),
             ),
+            h('span', { className: 'flb-rel-stage-count' }, String(count)),
+          )
+        }),
+      ),
+    ],
+  })
+}
+
+function reliabilityRuntimeTasksBlock({ t, report }: ReliabilitySectionProps) {
+  const tasks = report.runtime.tasks
+  return reliabilityRuntimeBlock({
+    title: t('reliability.runtime.tasks'),
+    big: `${String(tasks.delivered || 0)}/${String(tasks.total || 0)}`,
+    note: t('reliability.runtime.tasksSummary', {
+      delivered: tasks.delivered || 0,
+      total: tasks.total || 0,
+      failed: tasks.failed || 0,
+      blocked: tasks.blocked || 0,
+      awaitingUser: tasks.awaitingUser || 0,
+      running: tasks.running || 0,
+    }),
+  })
+}
+
+function reliabilityRuntimeRecoveryRate(report: ReliabilityReport) {
+  const ops = report.runtime.ops
+  return (ops.closed || 0) > 0 ? reliabilityRound1((ops.recovered || 0) / ops.closed, 1000) : null
+}
+
+function reliabilityRuntimeOpsBlock({ t, report }: ReliabilitySectionProps) {
+  const ops = report.runtime.ops
+  const recoveryRate = reliabilityRuntimeRecoveryRate(report)
+  return reliabilityRuntimeBlock({
+    title: t('reliability.runtime.ops'),
+    big: recoveryRate === null ? '—' : `${String(recoveryRate)}%`,
+    note: t('reliability.runtime.opsSummary', {
+      recovered: ops.recovered || 0,
+      closed: ops.closed || 0,
+      unresolved: ops.unresolved || 0,
+    }),
+    children: [
+      reliabilityNote(
+        `${t('reliability.runtime.mttr')}：${reliabilitySeconds(t, ops.mttrSeconds)}`,
+      ),
+    ],
+  })
+}
+
+function reliabilityRuntimeCandidateBuildsBlock({ t, report }: ReliabilitySectionProps) {
+  return reliabilityRuntimeBlock({
+    title: t('reliability.runtime.candidateBuilds'),
+    big: String(report.runtime.candidateBuilds || 0),
+    note: reliabilityWindowText(t, report.window),
+  })
+}
+
+function reliabilityRuntimeDeploymentIntentsBlock({ t, report }: ReliabilitySectionProps) {
+  const intents = report.runtime.deploymentIntents
+  return reliabilityRuntimeBlock({
+    title: t('reliability.runtime.deploymentIntents'),
+    note: t('reliability.runtime.deploymentIntentsNote', {
+      verified: intents.verified || 0,
+      failed: intents.failed || 0,
+      rolledBack: intents.rolledBack || 0,
+      pending: intents.pending || 0,
+    }),
+    top: true,
+  })
+}
+
+function reliabilityDeploymentFailureList(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value)
+}
+
+function reliabilityDeploymentFailureChip(failure: unknown) {
+  if (
+    typeof failure !== 'object' ||
+    failure === null ||
+    !('checkId' in failure) ||
+    !('count' in failure)
+  ) {
+    return null
+  }
+  const checkId = String(failure.checkId)
+  return h(Chip, { key: checkId, tone: 'warn' }, `${checkId} × ${String(failure.count)}`)
+}
+
+function reliabilityRuntimeDeploymentFailuresBlock({ t, report }: ReliabilitySectionProps) {
+  const rawFailures: unknown = report.runtime.deploymentFailures
+  const deploymentFailures = reliabilityDeploymentFailureList(rawFailures) ? rawFailures : []
+  return reliabilityRuntimeBlock({
+    title: t('reliability.runtime.deploymentFailures'),
+    top: true,
+    children: [
+      deploymentFailures.length === 0
+        ? h(
+            'div',
+            { className: 'flb-rel-rate-note' },
+            t('reliability.runtime.noDeploymentFailures'),
+          )
+        : h(
+            'div',
+            { className: 'flb-rel-budgets' },
+            deploymentFailures.map((failure) => reliabilityDeploymentFailureChip(failure)),
           ),
-        ),
-  )
+    ],
+  })
 }
 
-function reliabilityRuntimeSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const report = props.report
-  const runtime = report.runtime
-  const totals = [
-    runtime.verification,
-    runtime.firstPassVerification,
-    runtime.businessReview,
-    runtime.deployment,
-  ].map((rate) => rate.total || 0)
-  const hasSamples = totals.some((total) => total > 0)
-  const smallSample = totals.some((total) => total > 0 && total < 5)
+function reliabilityRuntimeSection({ t, report }: ReliabilitySectionProps) {
   const windowText = reliabilityWindowText(t, report.window)
-  const deploymentFailures = Array.isArray(runtime.deploymentFailures)
-    ? runtime.deploymentFailures
-    : []
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.runtime.title')),
-      h('span', { className: 'flb-rel-section-meta' }, windowText),
-      smallSample ? h(Chip, { tone: 'warn' }, t('reliability.smallSample')) : null,
-    ),
-    !hasSamples
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.runtime.noSamples'))
-      : null,
-    h(
-      'div',
-      { className: 'flb-rel-rates' },
-      h(ReliabilityRateCard, {
-        t,
-        label: t('reliability.runtime.verification'),
-        rate: runtime.verification,
-        threshold: 90,
-      }),
-      h(ReliabilityRateCard, {
-        t,
-        label: t('reliability.runtime.firstPass'),
-        rate: runtime.firstPassVerification,
-        threshold: 80,
-      }),
-      h(ReliabilityRateCard, {
-        t,
-        label: t('reliability.runtime.businessReview'),
-        rate: runtime.businessReview,
-        threshold: 100,
-      }),
-      h(ReliabilityRateCard, {
-        t,
-        label: t('reliability.runtime.deployment'),
-        rate: runtime.deployment,
-        threshold: 100,
-      }),
-    ),
-    h(
-      'div',
-      { className: 'flb-rel-note' },
-      `${t('reliability.runtime.ratesNote')} ${t('reliability.runtime.tasksNote')}`,
-    ),
-    h(
-      'div',
-      { className: 'flb-rel-grid', style: { marginTop: '10px' } },
-      reliabilityFailureRoundsBlock({ t, failureRounds: runtime.failureRounds }),
-      reliabilityTasksBlock({ t, tasks: runtime.tasks }),
-      reliabilityOpsBlock({ t, ops: runtime.ops }),
-      reliabilityCandidateBuildsBlock({
-        t,
-        candidateBuilds: runtime.candidateBuilds,
-        windowText,
-      }),
-    ),
-    reliabilityDeploymentIntentsBlock({ t, intents: runtime.deploymentIntents }),
-    reliabilityDeploymentFailuresBlock({ t, failures: deploymentFailures }),
-  )
+  const sampleState = reliabilityRuntimeSampleState(report)
+  return reliabilitySection({
+    title: t('reliability.runtime.title'),
+    meta: windowText,
+    aside: sampleState.smallSample
+      ? h(Chip, { tone: 'warn' }, t('reliability.smallSample'))
+      : undefined,
+    children: [
+      !sampleState.hasSamples ? reliabilityEmpty(t('reliability.runtime.noSamples')) : null,
+      reliabilityRuntimeRates({ t, report }),
+      reliabilityNote(
+        `${t('reliability.runtime.ratesNote')} ${t('reliability.runtime.tasksNote')}`,
+      ),
+      h(
+        'div',
+        { className: 'flb-rel-grid', style: { marginTop: '10px' } },
+        reliabilityRuntimeFailureRoundsBlock({ t, report }),
+        reliabilityRuntimeTasksBlock({ t, report }),
+        reliabilityRuntimeOpsBlock({ t, report }),
+        reliabilityRuntimeCandidateBuildsBlock({ t, report }),
+      ),
+      reliabilityRuntimeDeploymentIntentsBlock({ t, report }),
+      reliabilityRuntimeDeploymentFailuresBlock({ t, report }),
+    ],
+  })
 }
 
-function reliabilityHistoryTable(props: {
+function reliabilityHistorySection(props: {
+  title: string
+  meta: string
+  empty: string
   headers: readonly string[]
   rows: readonly (readonly React.ReactNode[])[]
+  note?: string
 }) {
-  return h(
-    'div',
-    { className: 'flb-rel-table-wrap' },
-    h(
-      'table',
-      { className: 'flb-rel-table' },
-      h(
-        'thead',
-        null,
-        h(
-          'tr',
-          null,
-          props.headers.map((header: string) => h('th', { key: header }, header)),
-        ),
-      ),
-      h(
-        'tbody',
-        null,
-        props.rows.map((cells, index) =>
-          h(
-            'tr',
-            { key: index },
-            cells.map((cell, cellIndex) => h('td', { key: cellIndex }, cell)),
-          ),
-        ),
-      ),
-    ),
-  )
+  const children: React.ReactNode[] = [
+    props.rows.length === 0
+      ? reliabilityEmpty(props.empty)
+      : reliabilityTable({
+          headers: props.headers,
+          rows: props.rows.map((cells, index) => ({ key: index, cells })),
+          keyed: true,
+          wrapped: true,
+        }),
+  ]
+  if (props.note !== undefined) children.push(reliabilityNote(props.note))
+  return reliabilitySection({ title: props.title, meta: props.meta, children })
 }
 
 function reliabilityRateCell(rate: RateView | null | undefined) {
@@ -1796,44 +1494,27 @@ function reliabilitySampleRows(samples: readonly SampleRateView[]) {
   ])
 }
 
-function reliabilitySamplesSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const history = props.report.history
+function reliabilitySamplesSection({ t, report }: ReliabilitySectionProps) {
+  const history = report.history
   const samples = history.samples
   const samplesLimit = history.sampleLimit || samples.length
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.history.samples')),
-      h(
-        'span',
-        { className: 'flb-rel-section-meta' },
-        t('reliability.history.samplesMeta', {
-          count: samples.length,
-          limit: samplesLimit,
-        }),
-      ),
-    ),
-    samples.length === 0
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.history.emptySamples'))
-      : reliabilityHistoryTable({
-          headers: [
-            t('reliability.history.time'),
-            t('reliability.history.measurement'),
-            t('reliability.runtime.verification'),
-            t('reliability.runtime.firstPass'),
-            t('reliability.runtime.businessReview'),
-            t('reliability.runtime.deployment'),
-            t('reliability.runtime.failureRounds'),
-            t('reliability.history.unresolvedOps'),
-          ],
-          rows: reliabilitySampleRows(samples),
-        }),
-    h('div', { className: 'flb-rel-note' }, t('reliability.history.samplesNote')),
-  )
+  return reliabilityHistorySection({
+    title: t('reliability.history.samples'),
+    meta: t('reliability.history.samplesMeta', { count: samples.length, limit: samplesLimit }),
+    empty: t('reliability.history.emptySamples'),
+    headers: [
+      t('reliability.history.time'),
+      t('reliability.history.measurement'),
+      t('reliability.runtime.verification'),
+      t('reliability.runtime.firstPass'),
+      t('reliability.runtime.businessReview'),
+      t('reliability.runtime.deployment'),
+      t('reliability.runtime.failureRounds'),
+      t('reliability.history.unresolvedOps'),
+    ],
+    rows: reliabilitySampleRows(samples),
+    note: t('reliability.history.samplesNote'),
+  })
 }
 
 function reliabilitySnapshotRows(snapshots: readonly ReliabilityHistoryPoint[]) {
@@ -1860,55 +1541,34 @@ function reliabilitySnapshotRows(snapshots: readonly ReliabilityHistoryPoint[]) 
   })
 }
 
-function reliabilitySnapshotsSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  const history = props.report.history
+function reliabilitySnapshotsSection({ t, report }: ReliabilitySectionProps) {
+  const history = report.history
   const snapshots = history.snapshots
   const snapshotsLimit = history.snapshotHistoryLimit || snapshots.length
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.history.snapshots')),
-      h(
-        'span',
-        { className: 'flb-rel-section-meta' },
-        t('reliability.history.snapshotsMeta', {
-          count: snapshots.length,
-          limit: snapshotsLimit,
-        }),
-      ),
-    ),
-    snapshots.length === 0
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.history.emptySnapshots'))
-      : reliabilityHistoryTable({
-          headers: [
-            t('reliability.history.time'),
-            t('reliability.history.commit'),
-            t('reliability.history.gates'),
-            t('reliability.history.tests'),
-            t('reliability.coverage.lines'),
-            t('reliability.history.mutation'),
-          ],
-          rows: reliabilitySnapshotRows(snapshots),
-        }),
-  )
+  return reliabilityHistorySection({
+    title: t('reliability.history.snapshots'),
+    meta: t('reliability.history.snapshotsMeta', {
+      count: snapshots.length,
+      limit: snapshotsLimit,
+    }),
+    empty: t('reliability.history.emptySnapshots'),
+    headers: [
+      t('reliability.history.time'),
+      t('reliability.history.commit'),
+      t('reliability.history.gates'),
+      t('reliability.history.tests'),
+      t('reliability.coverage.lines'),
+      t('reliability.history.mutation'),
+    ],
+    rows: reliabilitySnapshotRows(snapshots),
+  })
 }
 
 function reliabilityTrendSection(props: ReliabilitySectionProps) {
-  const t = props.t
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.trend.title')),
-    ),
-    h(ReliabilityTrend, { t, rows: props.report.runtime.trend }),
-  )
+  return reliabilitySection({
+    title: props.t('reliability.trend.title'),
+    children: [h(ReliabilityTrend, { t: props.t, rows: props.report.runtime.trend })],
+  })
 }
 
 function reliabilityEventsSection(props: {
@@ -1918,47 +1578,42 @@ function reliabilityEventsSection(props: {
 }) {
   const t = props.t
   const events = props.report.runtime.recentEvents
-  return h(
-    'section',
-    { className: 'flb-rel-section' },
-    h(
-      'div',
-      { className: 'flb-rel-section-head' },
-      h('span', { className: 'flb-rel-section-title' }, t('reliability.events.title')),
-    ),
-    events.length === 0
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.events.empty'))
-      : h(
-          'div',
-          { className: 'flb-rel-events' },
-          events.map((event: ReliabilityContract.ReliabilityEventView) =>
-            h(
-              'div',
-              {
-                className: 'flb-rel-event',
-                key: `${event.kind}:${event.at}:${event.title}`,
-              },
+  return reliabilitySection({
+    title: t('reliability.events.title'),
+    children: [
+      events.length === 0
+        ? reliabilityEmpty(t('reliability.events.empty'))
+        : h(
+            'div',
+            { className: 'flb-rel-events' },
+            events.map((event: ReliabilityContract.ReliabilityEventView) =>
               h(
-                Chip,
-                { tone: event.kind === 'ops' ? 'warn' : 'error' },
-                t(`reliability.events.${event.kind}`),
-              ),
-              h('span', { className: 'flb-rel-event-time' }, formatMoment(event.at)),
-              h('span', { className: 'flb-rel-event-title' }, event.title),
-              event.detail ? h('span', { className: 'flb-rel-event-detail' }, event.detail) : null,
-              h(
-                'button',
-                {
-                  type: 'button',
-                  onClick: () => {
-                    props.onOpenRequirement(event.reqId)
+                'div',
+                { className: 'flb-rel-event', key: `${event.kind}:${event.at}:${event.title}` },
+                h(
+                  Chip,
+                  { tone: event.kind === 'ops' ? 'warn' : 'error' },
+                  t(`reliability.events.${event.kind}`),
+                ),
+                h('span', { className: 'flb-rel-event-time' }, formatMoment(event.at)),
+                h('span', { className: 'flb-rel-event-title' }, event.title),
+                event.detail
+                  ? h('span', { className: 'flb-rel-event-detail' }, event.detail)
+                  : null,
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    onClick: () => {
+                      props.onOpenRequirement(event.reqId)
+                    },
                   },
-                },
-                t('reliability.events.open', { reqId: event.reqId }),
+                  t('reliability.events.open', { reqId: event.reqId }),
+                ),
               ),
             ),
           ),
-        ),
-  )
+    ],
+  })
 }
 /** 运维视图：只读事实 + 所有者动作（批准/拒绝/关闭/生成修复需求）。 */

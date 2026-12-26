@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
+import { publishLibraryEntry } from '../src/runtime/library-storage.js'
 import { resolveConfig } from '../src/config.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { requireValue } from './support/runtime.js'
@@ -183,6 +184,129 @@ describe('business point sources', () => {
     expect(outcome.message).toContain('项目约定文档不存在或不可读')
     missingRuntime.close()
   })
+
+  it('rejects project convention paths that traverse outside the project', async () => {
+    const root = tempProject()
+    mkdirSync(join(root, 'docs'), { recursive: true })
+    writeFileSync(join(root, 'docs/conventions.md'), '# 约定\n\n批量操作需二次确认。\n')
+    writeFileSync(join(root, 'secret.md'), '# 秘密\n\n不能读取。\n')
+    const runtime = makeRuntime(
+      root,
+      requirementAnalysis({
+        business_points: [point({ basis: 'project_convention', source: 'docs/../secret.md#秘密' })],
+        references: [
+          {
+            id: 'REF-1',
+            kind: 'project_doc',
+            locator: 'docs/conventions.md#批量操作',
+            version: '2026-11-20',
+            excerpt: '批量操作需二次确认。',
+            point_ids: ['BP-1'],
+            acceptance_ids: [],
+          },
+        ],
+      }),
+    )
+    const reqId = submit(runtime)
+    const outcome = await runtime.analyzeRequirement(reqId)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.message).toContain('路径不能越出项目目录')
+    expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
+    runtime.close()
+  })
+
+  it('does not accept a versioned project convention from its string shape alone', async () => {
+    const root = tempProject()
+    const source = `library:conventions@1#${'a'.repeat(64)}`
+    const runtime = makeRuntime(
+      root,
+      requirementAnalysis({
+        business_points: [point({ basis: 'project_convention', source })],
+        references: [
+          {
+            id: 'REF-1',
+            kind: 'library_entry',
+            locator: source,
+            version: '1',
+            excerpt: '批量操作需二次确认。',
+            point_ids: ['BP-1'],
+            acceptance_ids: [],
+          },
+        ],
+      }),
+    )
+    const reqId = submit(runtime)
+    const outcome = await runtime.analyzeRequirement(reqId)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.message).toContain('不是本项目当前有效的已确认版本或正文摘要不匹配')
+    expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
+    runtime.close()
+  })
+
+  it.each(['current', 'draft', 'wrong-digest', 'old', 'damaged'])(
+    'resolves %s citations against the project version store',
+    async (mode) => {
+      const root = tempProject()
+      const seed = makeRuntime(root, '')
+      const id = 'rules.conventions'
+      const publish = (body: string) =>
+        publishLibraryEntry({
+          recordsRoot: seed.config.recordsRoot,
+          repo: seed.repo,
+          body:
+            '<!-- library\n' +
+            JSON.stringify({
+              id,
+              status: mode === 'draft' ? 'draft' : 'confirmed',
+              title: '订单',
+              source: 'user:fixture',
+              topics: ['order'],
+              summary: '订单',
+              updatedAt: '2026-11-03',
+            }) +
+            '\n-->\n\n' +
+            body,
+          now: '2026-11-03T10:00:00Z',
+          changeReason: 'fixture',
+          changedBy: 'test',
+        })
+      const original = publish('批量操作需二次确认。')
+      if (!original.ok) throw new Error(original.reason)
+      const digest = requireValue(seed.repo.libraryStore.versions(id)[0]).bodySha256
+      if (mode === 'old') expect(publish('更改后的规则。').ok).toBe(true)
+      if (mode === 'damaged') writeFileSync(original.path, 'invalid')
+      seed.close()
+      const source = `library:${id}@1#${mode === 'wrong-digest' ? '0'.repeat(64) : digest}`
+      const runtime = makeRuntime(
+        root,
+        requirementAnalysis({
+          business_points: [point({ basis: 'project_convention', source })],
+          references: [
+            {
+              id: 'REF-1',
+              kind: 'library_entry',
+              locator: source,
+              version: '1',
+              excerpt: '批量操作需二次确认。',
+              point_ids: ['BP-1'],
+              acceptance_ids: [],
+            },
+          ],
+          library_review: { reviewed: [{ id, mode: 'read' }], used: [id], gaps: [] },
+        }),
+      )
+      try {
+        const reqId = submit(runtime)
+        const outcome = await runtime.analyzeRequirement(reqId)
+        expect(outcome.ok, outcome.message).toBe(mode === 'current')
+        if (mode === 'current')
+          expect(runtime.repo.latestAnalysis(reqId)?.businessPoints?.[0]?.source).toBe(source)
+        else expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
+      } finally {
+        runtime.close()
+      }
+    },
+  )
 
   it('reports every structural problem at once so one correction can fix them all', async () => {
     const root = tempProject()

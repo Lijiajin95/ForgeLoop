@@ -63,6 +63,7 @@ import {
   type LibraryEntry,
 } from '../domain/library.js'
 import { refreshLibraryIndex } from './library-docs.js'
+import { resolveLibraryVersion } from './library-versions.js'
 import {
   applicableLibraryEntries,
   loadTaxonomy,
@@ -488,6 +489,25 @@ export class ExecutionPlan {
       previous: input.previousAnalysis ? analysisSpecOf(input.previousAnalysis) : null,
       requirementTexts: input.requirement.versions.map((version) => version.text),
       projectDocExists: (relative) => projectDocExists(this.deps.config.projectPath, relative),
+      resolveLibraryCitation: (citation) => {
+        const library = this.deps.repo.libraryStore
+        const row = library.byId(citation.id)
+        if (!row || row.missing || row.status === 'superseded') return false
+        const result = resolveLibraryVersion({
+          recordsRoot: this.deps.config.recordsRoot,
+          library,
+          row,
+        })
+        if (!result.ok) return false
+        const { value } = result
+        return (
+          value.confirmed &&
+          value.entry.status === 'confirmed' &&
+          value.currentVersion === citation.version &&
+          value.confirmedVersion === citation.version &&
+          value.sha256 === citation.sha256
+        )
+      },
       knownRequirementIds: this.deps.repo
         .listRequirements(this.deps.config.project)
         .map((item) => item.reqId),
