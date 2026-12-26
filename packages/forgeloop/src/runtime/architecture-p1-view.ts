@@ -1,5 +1,6 @@
 import type { RiskHistory } from '../domain/architecture-risk-history.js'
 import { asRecord } from '../domain/json.js'
+import { readRiskHistory } from '../records/architecture-risk-history.js'
 import type { Repository } from '../records/repository.js'
 
 export interface ArchitectureP1SeriesPoint {
@@ -427,7 +428,7 @@ function selectedHistory(
   const summary = asRecord(asRecord(asRecord(selectedRow?.payload)?.['riskSummary'])?.['summary'])
   const active = numberOrNull(summary?.['active'])
   if (active === null) return undefined
-  const result = store.riskHistory(project, history)
+  const result = readRiskHistory(store.db, project, history)
   return result.instances.filter((item) => item.rightTruncated).length === active
     ? result
     : undefined

@@ -1,6 +1,7 @@
 import { it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
@@ -124,6 +125,53 @@ it('binds static risk signals to the exact Git tree and preserves them across ca
       expect(store.risks('test', ref)).toMatchObject([
         { kind: 'scattered-error-handling', evidence: { sites: 4 } },
       ])
+    } finally {
+      db.close()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('collects a snapshot and compares commits through both native Node source entry points', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mbb-source-cli-'))
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  const cli = (name: string, ...args: string[]) =>
+    execFileSync(
+      process.execPath,
+      [fileURLToPath(new URL('../../../scripts/ts/' + name + '.ts', import.meta.url)), ...args],
+      { cwd: root, encoding: 'utf8', stdio: 'pipe' },
+    )
+  try {
+    const { a, b } = initialHistory(root, git, 'packages/forgeloop/src')
+    const path = join(root, 'source.sqlite')
+    const p1: unknown = JSON.parse(
+      cli(
+        'architecture-p1',
+        '--db',
+        path,
+        '--project',
+        'example',
+        '--ref',
+        b,
+        '--limit',
+        '2',
+        '--library-root',
+        root,
+      ),
+    )
+    expect(p1).toMatchObject({ ref: b, counts: { windowCommits: 2, evolutionWindows: 7 } })
+    const comparison: unknown = JSON.parse(cli('architecture-compare', '--base', a, '--target', b))
+    expect(comparison).toMatchObject({
+      baseCommit: a,
+      targetCommit: b,
+      comparable: true,
+      result: { commonModuleCount: 1, addedModuleCount: 1 },
+    })
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      expect(new ArchitectureP1Store(db).evolutionWindows('example', a)).toHaveLength(7)
     } finally {
       db.close()
     }

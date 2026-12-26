@@ -1,28 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { MappingDeclaration, SemanticRef } from '../domain/architecture-semantic-mapping.js'
 
-export const ARCHITECTURE_SEMANTIC_REVIEWS_SCHEMA = `
-CREATE TABLE IF NOT EXISTS architecture_semantic_reviews (
-  revision INTEGER PRIMARY KEY,
-  project TEXT NOT NULL,
-  commit_sha TEXT NOT NULL,
-  entry_id TEXT NOT NULL,
-  entry_version INTEGER NOT NULL,
-  body_sha256 TEXT NOT NULL,
-  original_path TEXT NOT NULL,
-  candidate_digest TEXT NOT NULL,
-  action TEXT NOT NULL CHECK(action IN ('confirm','reject')),
-  target_path TEXT NOT NULL,
-  capability TEXT NOT NULL,
-  component TEXT NOT NULL,
-  reason TEXT NOT NULL,
-  actor TEXT NOT NULL,
-  source TEXT NOT NULL,
-  reviewed_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS architecture_review_window ON architecture_semantic_reviews(project,reviewed_at);
-`
-
 export interface ReviewKey {
   readonly id: string
   readonly version: number
