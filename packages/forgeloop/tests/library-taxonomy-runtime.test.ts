@@ -195,7 +195,8 @@ describe('rebuild taxonomy integration', () => {
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     const run = service.status(runId)
-    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run?.error).toContain('分类目录')
     const detail = parseJsonRecord(
       readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8'),
     )
@@ -207,6 +208,34 @@ describe('rebuild taxonomy integration', () => {
     const invalidCandidate = requireValue(arrayFieldOf(detail, 'invalidCandidates')[0])
     expect(arrayFieldOf(invalidCandidate, 'reasons').join('；')).toContain('分类目录')
   })
+
+  it.each(['read', 'write'])(
+    'retains the publication receipt after a taxonomy %s failure',
+    async (boundary) => {
+      const blockIndex = () => {
+        mkdirSync(path, { recursive: true })
+        writeFileSync(join(path, 'keep'), 'original')
+      }
+      const { service, dir } = setup(() => {
+        if (boundary === 'write') blockIndex()
+        return completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] })
+      })
+      const path = join(dir, 'docs/product/library-index.md')
+      if (boundary === 'read') blockIndex()
+      const { runId } = await service.start({ by: 'owner', source: 'test' })
+      await service.whenIdle()
+      const run = requireValue(service.status(runId))
+      expect(run).toMatchObject({ status: 'failed', published: 1 })
+      expect(run.error).toContain('分类索引')
+      const report = parseJsonRecord(readFileSync(join(run.reportPath, 'run.json'), 'utf8'))
+      expect(report).toMatchObject({
+        processedMaterials: 0,
+        remainingMaterials: 1,
+        published: [{ id: 'rules.cancel-shipped-order' }],
+      })
+      expect(readFileSync(join(path, 'keep'), 'utf8')).toBe('original')
+    },
+  )
 
   it('reports per-domain batches and domains without matched materials', async () => {
     const { service } = setup(() =>

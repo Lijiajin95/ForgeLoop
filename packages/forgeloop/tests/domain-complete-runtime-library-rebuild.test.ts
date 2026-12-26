@@ -125,14 +125,14 @@ function service(overrides: Partial<LibraryRebuildDeps> = {}, days = 14) {
     ...overrides,
   })
 }
-async function run(service: LibraryRebuildService) {
+async function run(service: LibraryRebuildService, expectedStatus: 'done' | 'failed' = 'done') {
   const { runId } = await service.start({
     by: 'owner',
     source: 'web-decision:fixture:library-rebuild',
   })
   await service.whenIdle()
   const result = requireValue(service.status(runId))
-  expect(result.status, result.error).toBe('done')
+  expect(result.status, result.error).toBe(expectedStatus)
   return result
 }
 function original(status: 'confirmed' | 'draft', owner = 'user:initial') {
@@ -176,6 +176,7 @@ describe('rebuild version storage failures', () => {
           return { ok: false, reason: readonlyReason }
         },
       }),
+      'failed',
     )
     expect(attempts).toMatchObject([{ id, expectedVersion: 1, expectedSha: old.sha256 }])
     expect(rejected.published).toBe(0)
