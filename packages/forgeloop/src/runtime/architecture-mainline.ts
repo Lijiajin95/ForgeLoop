@@ -14,6 +14,7 @@ import {
   claimArchitectureWrite,
   queueArchitectureSync,
   libraryStamp,
+  invalidWindowCommits,
   missingMainline,
   mainlineOrderMatches,
   type MainlinePoint,
@@ -32,6 +33,7 @@ export const historyPath = fileURLToPath(
 )
 const workerPath = fileURLToPath(new URL('../../lib/cli/architecture-sync.js', import.meta.url))
 const minute = 60000
+const windowAuditIntervalMs = 86_400_000
 const ref = 'refs/heads/main'
 
 function hash(input: string) {
@@ -104,23 +106,66 @@ export async function mainlineInputs(repo: Repository, config: MainlineConfig, h
 }
 
 export type MainlineInputs = Awaited<ReturnType<typeof mainlineInputs>>
-export function neededPoints(repo: Repository, project: string, target: MainlineInputs) {
+export function neededPoints(
+  repo: Repository,
+  project: string,
+  target: MainlineInputs,
+  auditWindows = false,
+) {
   const db = repo.architectureP1.db
-  const gaps = missingMainline(db, project, target.points)
+  const gaps = new Set(missingMainline(db, project, target.points).map(({ sha }) => sha))
+  if (auditWindows) {
+    for (const sha of invalidWindowCommits(
+      db,
+      project,
+      target.points.map((point) => point.sha),
+    )) {
+      gaps.add(sha)
+    }
+  }
   const ordered = mainlineOrderMatches(db, project, target.points)
   const receipt = db
     .prepare(
       "SELECT json_extract(payload_json,'$.syncLibrary') AS stamp FROM architecture_p1_snapshots WHERE project=? AND commit_sha=? AND json_valid(payload_json)",
     )
     .get(project, target.head)
-  if (
-    (!ordered || receipt?.['stamp'] !== target.library) &&
-    !gaps.some((point) => point.sha === target.head)
-  ) {
-    const tip = target.points.at(-1)
-    if (tip) gaps.push(tip)
+  if (!ordered || receipt?.['stamp'] !== target.library) gaps.add(target.head)
+  return target.points.filter(({ sha }) => gaps.has(sha))
+}
+
+export function windowAuditBaseAt(status: ArchitectureSyncStatus | undefined): string | undefined {
+  return (
+    status?.windowAuditBaseAt ??
+    status?.lastSuccessAt ??
+    (status?.state === 'ready' ? status.updatedAt : undefined)
+  )
+}
+
+function windowAuditDue(status: ArchitectureSyncStatus | undefined, now: number): boolean {
+  if (status?.auditWindows === true) return true
+  const baseline = windowAuditBaseAt(status)
+  if (baseline === undefined) return false
+  const at = Date.parse(baseline)
+  return !Number.isFinite(at) || now - at >= windowAuditIntervalMs
+}
+
+function syncProgress(
+  previous: ArchitectureSyncStatus | undefined,
+  head: string,
+  now: number,
+  progress: { readonly total: number; readonly complete: number } = { total: 0, complete: 0 },
+): Omit<ArchitectureSyncStatus, 'state'> {
+  const auditWindows = windowAuditDue(previous, now)
+  const auditBase = windowAuditBaseAt(previous)
+  return {
+    head,
+    ...progress,
+    complete: auditWindows ? 0 : progress.complete,
+    updatedAt: new Date(now).toISOString(),
+    ...(previous?.lastSuccessAt !== undefined ? { lastSuccessAt: previous.lastSuccessAt } : {}),
+    ...(auditBase === undefined ? {} : { windowAuditBaseAt: auditBase }),
+    ...(auditWindows ? { auditWindows: true } : {}),
   }
-  return gaps
 }
 
 export function failureStatus(
@@ -204,7 +249,12 @@ export class MainlineMonitor {
   ) {
     if (previous?.head !== head) return false
     if (previous.nextAt !== undefined && Date.parse(previous.nextAt) > now) return true
-    return previous.state === 'ready' && key === this.checkedKey && now - this.checkedAt < 86400000
+    return (
+      previous.state === 'ready' &&
+      key === this.checkedKey &&
+      now - this.checkedAt < windowAuditIntervalMs &&
+      !windowAuditDue(previous, now)
+    )
   }
 
   private async runWorker(head: string, previous: ArchitectureSyncStatus) {
@@ -234,15 +284,10 @@ export class MainlineMonitor {
     this.controller.signal.throwIfAborted()
     const gaps = neededPoints(this.repo, project, input)
     const total = input.points.length
-    const basic = {
-      head,
-      total,
-      complete: total - gaps.length,
-      updatedAt: new Date(now).toISOString(),
-      ...(previous?.lastSuccessAt !== undefined ? { lastSuccessAt: previous.lastSuccessAt } : {}),
-    }
+    const basic = syncProgress(previous, head, now, { total, complete: total - gaps.length })
+    const auditWindows = basic.auditWindows === true
     const same = previous?.head === head
-    if (!gaps.length) {
+    if (!gaps.length && !auditWindows) {
       if (previous?.state !== 'ready' || !same)
         queueArchitectureSync(db, project, { ...basic, state: 'ready' })
       return true
@@ -254,6 +299,11 @@ export class MainlineMonitor {
         nextAt: new Date(now + minute).toISOString(),
       })
       return false
+    }
+    if (auditWindows && previous.auditWindows !== true) {
+      const auditing = { ...previous, complete: 0, auditWindows: true } as const
+      if (!queueArchitectureSync(db, project, auditing)) return false
+      return this.runWorker(head, auditing)
     }
     return this.runWorker(head, previous)
   }
@@ -271,16 +321,7 @@ export class MainlineMonitor {
       const key = head + libraryStamp(db, project).all
       if (this.skip(previous, head, key, now)) return
       if (previous?.head !== head)
-        status = {
-          head,
-          state: 'queued',
-          total: 0,
-          complete: 0,
-          updatedAt: new Date(now).toISOString(),
-          ...(previous?.lastSuccessAt !== undefined
-            ? { lastSuccessAt: previous.lastSuccessAt }
-            : {}),
-        }
+        status = { ...syncProgress(previous, head, now), state: 'queued' }
       const contract = await runCommand(
         'git',
         ['--no-replace-objects', 'ls-tree', head, '--', 'contracts/architecture.json'],

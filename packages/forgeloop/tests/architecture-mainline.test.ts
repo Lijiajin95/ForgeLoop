@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import { beforeEach, afterEach, it, expect } from 'vitest'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
@@ -247,6 +248,64 @@ it('chooses the actual mainline tip over an unrelated later timestamp, retaining
   expect(repo.architectureP1.snapshot(project, 'f'.repeat(40))).not.toBeNull()
 })
 
+it('audits compressed window bodies when due and repairs only the damaged points and tip', async () => {
+  const [first, second, tip] = setup()
+  await sync(tip)
+  const period = 86_400_000
+  const started = Date.parse(state()?.lastSuccessAt ?? '')
+  expect(Number.isFinite(started)).toBe(true)
+  const watcher = new MainlineMonitor(repo, config())
+  try {
+    await watcher.check(started + 30_000)
+    expect(state()).toMatchObject({ head: tip, state: 'ready', complete: 3 })
+    const next = commit('four', 'export const four=4')
+    await watcher.check(started + 90_000)
+    await watcher.check(started + 150_001)
+    expect(state()).toMatchObject({ head: next, state: 'ready', complete: 4 })
+
+    const db = repo.architectureP1.db
+    const otherWindow = repo.architectureP1
+      .evolutionWindows(project, first)
+      .find(({ windowKey }) => windowKey === 'last-10-commits')
+    if (otherWindow === undefined) throw new Error('missing comparison window')
+    const wrongBody = JSON.stringify({
+      deflateV1: deflateSync(JSON.stringify(otherWindow.payload)).toString('base64'),
+    })
+    db.prepare(
+      'UPDATE architecture_evolution_windows SET payload_json=? WHERE project=? AND commit_sha=? AND window_key=?',
+    ).run(wrongBody, project, first, 'last-30-days')
+    db.prepare(
+      'UPDATE architecture_weighted_propagation SET payload_json=? WHERE project=? AND commit_sha=? AND window_key=?',
+    ).run(JSON.stringify({ deflateV1: 'AAAA' }), project, second, 'last-30-days')
+
+    await watcher.check(started + 180_001)
+    expect(state()).toMatchObject({ head: next, state: 'ready', complete: 4 })
+    expect(() => repo.architectureP1.weightedPropagation(project, second, 'last-30-days')).toThrow(
+      '架构窗口记录损坏',
+    )
+    const before = [first, second, tip, next].map(version)
+
+    await watcher.check(started + period)
+    expect(state()).toMatchObject({ head: next, state: 'queued' })
+    await watcher.check(started + period + 60_001)
+    expect(state()).toMatchObject({ head: next, state: 'ready', total: 4, complete: 4 })
+    expect(version(first)).not.toBe(before[0])
+    expect(version(second)).not.toBe(before[1])
+    expect(version(tip)).toBe(before[2])
+    expect(version(next)).not.toBe(before[3])
+    expect(repo.architectureP1.weightedPropagation(project, second, 'last-30-days')).toMatchObject({
+      window: { cutoff: second, spec: { kind: 'days', days: 30 } },
+    })
+    expect(
+      repo.architectureP1
+        .evolutionWindows(project, first)
+        .find(({ windowKey }) => windowKey === 'last-30-days')?.payload,
+    ).toMatchObject({ window: { cutoff: first, spec: { kind: 'days', days: 30 } } })
+  } finally {
+    await watcher.stop()
+  }
+}, 60000)
+
 it('rolls back the entire combined publication on a late write error, then adds all queued points in one run', async () => {
   const [one, two, tip] = setup()
   await sync(tip)
@@ -302,14 +361,26 @@ it('prevents an expired writer from committing or releasing its successor and ig
   db.prepare('update architecture_mainline_sync set expires_ms=1 where project=?').run(project)
   const next = claimArchitectureWrite(db, project)
   expect(next).toBeTruthy()
-  expect(() => lease?.guard()).toThrow('写入权已失效')
+  const auditing = {
+    head: 'a'.repeat(40),
+    state: 'queued',
+    total: 90,
+    complete: 0,
+    updatedAt: new Date().toISOString(),
+    auditWindows: true,
+  } as const
+  next?.guard(auditing)
+  expect(() =>
+    lease?.guard({ ...auditing, state: 'ready', complete: 90, auditWindows: undefined }),
+  ).toThrow('写入权已失效')
+  expect(state()).toEqual(auditing)
   lease?.release()
   expect(claimArchitectureWrite(db, project)).toBeUndefined()
   next?.release()
   const watcher = new MainlineMonitor(repo, config())
   await watcher.stop()
   await watcher.check()
-  expect(state()).toBeUndefined()
+  expect(state()).toEqual(auditing)
 })
 
 it('does not schedule unsupported repositories and stops its timer cleanly', async () => {
