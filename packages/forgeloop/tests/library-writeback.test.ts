@@ -151,6 +151,26 @@ describe('answer write-back', () => {
     expect(gapsFromReviewText('{"reviewed":[]}')).toEqual([])
   })
 
+  it('rolls back the document when a directory-only adapter cannot preserve an indexed entry', () => {
+    let synchronized = false
+    writeBackClarificationAnswers({
+      projectPath: root,
+      repo: {
+        latestLibraryReview: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
+        libraryEntries: () => [{ id: 'saved.rule', status: 'confirmed', topics: ['existing'] }],
+        syncLibrary: () => {
+          synchronized = true
+        },
+      },
+      now: '2026-11-14T00:00:00.000Z',
+      reqId: 'req-1',
+      questions: [{ questionId: 'Q1-1', text: answer.question }],
+      answer: answer.answer,
+    })
+    expect(synchronized).toBe(false)
+    expect(loadLibrary(root).entries).toEqual([])
+  })
+
   it('writes from the latest review and refreshes the index once', () => {
     const synced: string[] = []
     writeBackClarificationAnswers({

@@ -52,7 +52,12 @@ export function planFor(path: string): MigrationPlanEntry {
   if (normalized === 'docs/product/library-index.md') {
     return { path: normalized, toLibrary: true, toState: false, reason: '分类索引' }
   }
-  if (normalized.startsWith('docs/verification/') || normalized.startsWith('docs/ops/')) {
+  if (
+    normalized === 'HANDOFF.md' ||
+    normalized.startsWith('docs/acceptance/') ||
+    normalized.startsWith('docs/verification/') ||
+    normalized.startsWith('docs/ops/')
+  ) {
     return { path: normalized, toLibrary: false, toState: true, reason: '运行与验证事实' }
   }
   if (normalized.startsWith('packages/') || normalized.startsWith('scripts/')) {

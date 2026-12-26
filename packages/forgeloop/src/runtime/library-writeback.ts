@@ -1,6 +1,6 @@
 import { LIBRARY_DOC_DIR, parseLibraryReview, type LibraryGap } from '../domain/library.js'
 import { bestEffort } from './best-effort.js'
-import type { LibrarySyncEntry } from '../records/library-store.js'
+import type { LibraryStore, LibrarySyncEntry } from '../records/library-store.js'
 import {
   publishLibraryDocuments,
   type LibraryDocumentChange,
@@ -163,6 +163,7 @@ export function writeAnswerDecisions(
 }
 
 export interface LibraryWriteBackRepo {
+  readonly libraryStore?: Pick<LibraryStore, 'syncProjectFiles'>
   latestLibraryReview(reqId: string): string
   libraryEntries(): ReadonlyArray<{
     readonly id: string
@@ -195,6 +196,14 @@ export function writeBackClarificationAnswers(input: {
         existing: input.repo.libraryEntries(),
       },
       (loaded) => {
+        if (input.repo.libraryStore) {
+          input.repo.libraryStore.syncProjectFiles(loaded.entries, input.now)
+          return
+        }
+        const ids = new Set(loaded.entries.map(({ entry }) => entry.id))
+        if (input.repo.libraryEntries().some(({ id }) => !ids.has(id))) {
+          throw new Error('目录不能覆盖已有需求库条目')
+        }
         input.repo.syncLibrary(loaded.entries, input.now)
       },
     )

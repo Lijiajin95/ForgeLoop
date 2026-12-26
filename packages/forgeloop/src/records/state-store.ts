@@ -27,6 +27,13 @@ export class StateStore {
       .run(row.snapshotId, row.at, row.kind, row.summary, row.bodyPath, row.bodySha256)
   }
 
+  byId(snapshotId: string): StateSnapshotRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM system_state_snapshots WHERE snapshot_id = ?')
+      .get(snapshotId)
+    return row === undefined ? null : rowOf(row)
+  }
+
   current(): StateSnapshotRow | null {
     const row = this.db
       .prepare('SELECT * FROM system_state_snapshots ORDER BY at DESC, snapshot_id DESC LIMIT 1')

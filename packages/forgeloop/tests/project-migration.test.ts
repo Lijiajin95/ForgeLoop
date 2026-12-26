@@ -6,6 +6,7 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { runProjectMigration, scanMigrationFiles } from '../src/runtime/project-migration.js'
 import { loadLibraryFromStore } from '../src/runtime/library-storage.js'
+import { readStateSnapshot } from '../src/runtime/state-storage.js'
 
 let dir = ''
 let records = ''
@@ -36,6 +37,49 @@ function migrate(now = '2026-12-06T00:00:00.000Z') {
 }
 
 describe('扫描迁移文件', () => {
+  it('routes handoffs and acceptance records to versioned state without replacing earlier evidence', () => {
+    write('HANDOFF.md', 'first handoff')
+    write('docs/acceptance/ac11-evidence-status.md', 'not verified')
+    const initial = migrate()
+    expect(initial).toMatchObject({ stateWritten: 2, libraryWritten: 0, failed: 0 })
+    expect(migrate().skippedUnchanged).toBe(2)
+    write('HANDOFF.md', 'new handoff')
+    expect(migrate('2026-12-07T00:00:00.000Z')).toMatchObject({
+      stateWritten: 1,
+      skippedUnchanged: 1,
+      failed: 0,
+    })
+    expect(migrate().skippedUnchanged).toBe(2)
+    const history = repo.stateStore
+      .list()
+      .map((row) => readStateSnapshot(records, repo, row.snapshotId))
+    expect(history.sort()).toEqual(['first handoff', 'new handoff', 'not verified'])
+  })
+
+  it('keeps taxonomy node IDs and inline examples out of entry identity', () => {
+    write(
+      'docs/product/library-index.md',
+      '<!-- library-taxonomy\n{"nodes":[{"id":"access"}]}\n-->\n# Index',
+    )
+    write('docs/guide.md', '# Guide\n\nExample {"id":"access"}')
+    write('CONTEXT.md', '# Glossary\n\nTerm means this.')
+    expect(migrate()).toMatchObject({ libraryWritten: 3, failed: 0 })
+    expect(repo.libraryStore.byId('access')).toBeNull()
+    expect(repo.libraryStore.byId('doc.library-index')?.path).toBe('docs/product/library-index.md')
+    expect(repo.libraryStore.byId('doc.guide')?.path).toBe('docs/guide.md')
+    expect(repo.libraryStore.byId('doc.context')?.domain).toBe('glossary')
+    expect(migrate().skippedUnchanged).toBe(3)
+  })
+
+  it('rejects a different source that would overwrite an unrelated document with the same basename', () => {
+    write('docs/first/design.md', '# First')
+    expect(migrate().libraryWritten).toBe(1)
+    write('docs/second/design.md', '# Second')
+    expect(migrate()).toMatchObject({ libraryWritten: 0, failed: 1, skippedUnchanged: 1 })
+    expect(repo.libraryStore.latestVersion('doc.design')).toBe(1)
+    expect(repo.libraryStore.byId('doc.design')?.path).toBe('docs/first/design.md')
+  })
+
   it('只收 .md，跳过依赖与构建目录', () => {
     write('docs/a.md', '# A\n')
     write('node_modules/x/README.md', '# X\n')

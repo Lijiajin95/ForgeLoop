@@ -48,8 +48,15 @@ export function domainDescendants(taxonomy: LibraryTaxonomy, id: string): Set<st
 
 const ANALYSIS_LIBRARY_BATCH = 16
 
+function searchText(value: string): string {
+  return value
+    .toLocaleLowerCase()
+    .replaceAll('历史数据对比', '历史对比')
+    .replaceAll('部署前门禁', '部署门禁')
+}
+
 function appearsIn(text: string, terms: readonly string[]): boolean {
-  return terms.some((term) => term.length >= 2 && text.includes(term.toLocaleLowerCase()))
+  return terms.some((term) => term.length >= 2 && text.includes(searchText(term)))
 }
 
 export function applicableLibraryEntries(
@@ -59,7 +66,7 @@ export function applicableLibraryEntries(
 ): LibraryEntry[] {
   const active = entries.filter((entry) => entry.status !== 'superseded')
   if (active.length <= ANALYSIS_LIBRARY_BATCH) return active
-  const text = requirementText.toLocaleLowerCase()
+  const text = searchText(requirementText)
   const scopes = new Set(
     taxonomy.nodes
       .filter((node) => appearsIn(text, [node.name, node.id, ...node.aliases]))
