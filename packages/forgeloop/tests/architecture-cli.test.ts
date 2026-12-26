@@ -38,6 +38,7 @@ beforeEach(() => {
 afterEach(() => {
   process.argv = argv
   process.exitCode = exit
+  vi.doUnmock('node:fs')
   vi.restoreAllMocks()
   vi.resetAllMocks()
   rmSync(root, { recursive: true, force: true })
@@ -240,4 +241,34 @@ it('reads the review for the selected commit after evaluation and propagates a l
   await import('../src/cli/architecture-library.js')
   await vi.waitFor(() => expect(errors).toContain('evaluation unavailable'))
   expect(process.exitCode).toBe(1)
+})
+
+it('rejects an oversized stdin artefact before opening the database', async () => {
+  vi.doMock('node:fs', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs')>()
+    return {
+      ...fs,
+      readFileSync: (...args: Parameters<typeof fs.readFileSync>) =>
+        args[0] === 0 ? Buffer.alloc(16 * 1024 * 1024 + 1) : fs.readFileSync(...args),
+    }
+  })
+  expect(await observe('--artifact', '-')).toBe(2)
+  expect(errors).toEqual(['证据文件过大'])
+  expect(output).toEqual([])
+})
+
+it('reports text rejections from external data sources without fabricating observations', async () => {
+  git.mockImplementationOnce(() => {
+    throw 'git unavailable'
+  })
+  expect(await observe('--ci-jobs', file(ci))).toBe(2)
+  expect(errors).toContain('git unavailable')
+  mkdirSync(join(root, 'projects', 'example'), { recursive: true })
+  new DatabaseSync(database).close()
+  evaluate.mockRejectedValueOnce('evaluation interrupted')
+  args(...libraryArgs())
+  await import('../src/cli/architecture-library.js')
+  await vi.waitFor(() => expect(errors).toContain('evaluation interrupted'))
+  expect(process.exitCode).toBe(1)
+  expect(output).toEqual([])
 })

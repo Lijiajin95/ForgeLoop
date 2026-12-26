@@ -10,11 +10,15 @@ import { asyncResult } from './support/runtime.js'
 interface PackControl {
   packOutput: string | null
   pnpmArgs: string[][]
+  beforeGit: (() => void) | null
+  packCommand: string
 }
 
 const control = vi.hoisted((): PackControl => ({
   packOutput: null,
   pnpmArgs: [],
+  beforeGit: null,
+  packCommand: '',
 }))
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -25,7 +29,13 @@ vi.mock('node:child_process', async (importOriginal) => {
     ...actual,
     execFileSync: (...args: Parameters<typeof actual.execFileSync>) => {
       const [file, argv] = args
+      if (file === 'git' && control.beforeGit) {
+        const move = control.beforeGit
+        control.beforeGit = null
+        move()
+      }
       if (isPnpm(file, argv) && Array.isArray(argv)) {
+        control.packCommand = file
         control.pnpmArgs.push(argv.map(String))
         if (control.packOutput !== null) return control.packOutput
       }
@@ -58,6 +68,7 @@ function initRepository(packageDir: string): Promise<string> {
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'forgeloop-pack-'))
   control.packOutput = null
+  control.beforeGit = null
   control.pnpmArgs = []
   logs = []
   vi.spyOn(console, 'log').mockImplementation((message: unknown) => {
@@ -66,6 +77,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
@@ -119,6 +131,33 @@ describe('candidate package cli', () => {
     const packArgs = control.pnpmArgs.at(-1) ?? []
     expect(packArgs[0]).toBe('pack')
     expect(packArgs).toContain('--pack-destination')
+  })
+
+  it('uses the Windows pnpm command and keeps the absolute filename reported by pack', () => {
+    const packageDir = packageFixture({})
+    const tarball = join(root, 'absolute.tgz')
+    writeFileSync(tarball, 'packed')
+    control.packOutput = JSON.stringify([{ filename: tarball }])
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+    expect(main(packageDir)).toBe(0)
+    expect(control.packCommand).toBe('pnpm.cmd')
+    expect(
+      parseJsonObject(readFileSync(join(packageDir, 'dist/artifact.json'), 'utf8')),
+    ).toMatchObject({
+      tarball,
+      bytes: 6,
+      files: ['lib/index.js', 'lib/nested/tool.js'],
+    })
+  })
+
+  it('does not announce success if the tarball disappears while collecting Git metadata', () => {
+    const packageDir = packageFixture({})
+    const tarball = join(root, 'removed.tgz')
+    writeFileSync(tarball, 'packed')
+    control.packOutput = JSON.stringify({ filename: tarball })
+    control.beforeGit = () => rmSync(tarball)
+    expect(() => main(packageDir)).toThrow('打包产物不存在：' + tarball)
+    expect(logs).toEqual([])
   })
 
   it('rejects a pack result without a filename', () => {

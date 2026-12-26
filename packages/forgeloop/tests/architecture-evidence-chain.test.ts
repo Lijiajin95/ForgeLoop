@@ -611,3 +611,110 @@ describe('evidence integrity at time boundaries', () => {
     expect(withArchitectureMetrics(path, (store) => store.history('p'))).toEqual([])
   })
 })
+
+describe('resolution of candidate repairs', () => {
+  const scope = { project: 'p', from: null, to: NOW }
+  const req = 'repair'
+  const original = SHA('original'),
+    replacement = SHA('replacement'),
+    diff = SHA('patch')
+
+  function prepare() {
+    requirement(req)
+    plan(req, 1, ['edit'])
+    artifact(req, 'edit', diff, { files: ['src/a.ts'] })
+    candidate(req, 1, original, diff)
+    candidate(req, 2, replacement, SHA('repair'))
+    repo.taskEvidence.recordCandidateLineage({
+      requirementId: req,
+      planVersion: 1,
+      predecessorCandidateSha256: original,
+      successorCandidateSha256: replacement,
+      relation: 'repair',
+      requirementVersion: 1,
+      baselineCommit: BASELINE,
+      source: 'verification:issue-1',
+      createdAt: '2026-12-21T09:50:00.000Z',
+    })
+  }
+
+  it.each([
+    ['stale version', 'UPDATE requirement_candidate_lineage SET requirement_version=2'],
+    ['mismatched baseline', "UPDATE requirement_candidate_lineage SET baseline_commit='other'"],
+    ['absent successor', 'DELETE FROM requirement_code_candidates WHERE candidate_version=2'],
+    [
+      'different successor version',
+      'UPDATE requirement_code_candidates SET requirement_version=2 WHERE candidate_version=2',
+    ],
+  ])('does not attribute a final commit through a repair with %s', (_, change) => {
+    prepare()
+    commit(req, replacement, ['src/final.ts'])
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: COMMIT, linkedCandidateSha256: replacement },
+    ])
+    db.handle.exec(change)
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      {
+        commitSha: null,
+        linkedCandidateSha256: null,
+        evidenceCandidateSha256: original,
+        reasons: ['missing-candidate-lineage'],
+      },
+    ])
+  })
+
+  it('rejects ambiguous final commits and omits damaged commit timestamps', () => {
+    prepare()
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      {
+        evidenceCandidateSha256: null,
+        commitSha: null,
+        reasons: ['no-final-commit'],
+      },
+    ])
+    commit(req, original, ['src/a.ts'], { commitSha: 'd'.repeat(40) })
+    commit(req, replacement, ['src/b.ts'])
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: null, reasons: ['ambiguous-final-commit'] },
+    ])
+    db.prepare(
+      "UPDATE requirement_commits SET committed_at='invalid' WHERE candidate_sha256=?",
+    ).run(original)
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: COMMIT, commitFiles: ['src/b.ts'] },
+    ])
+  })
+
+  it('keeps an invalid file list out of the file count even if the final commit is known', () => {
+    prepare()
+    commit(req, replacement, ['src/b.ts'])
+    db.handle.exec(`UPDATE requirement_commits SET files_json='["good",42]';
+      UPDATE requirement_task_artifacts SET diff_files_json='{' `)
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: COMMIT, commitFiles: [], files: [] },
+    ])
+  })
+
+  it('rejects an explicit integration link whose destination has a conflicting baseline', () => {
+    requirement(req)
+    plan(req, 1, ['edit'])
+    artifact(req, 'edit', diff)
+    candidate(req, 1, replacement, SHA('integrated'))
+    repo.taskEvidence.recordTaskCandidateLink({
+      requirementId: req,
+      planVersion: 1,
+      taskId: 'edit',
+      taskDiffSha256: diff,
+      candidateSha256: replacement,
+      relation: 'integration',
+      requirementVersion: 1,
+      baselineCommit: BASELINE,
+      createdAt: NOW,
+    })
+    commit(req, replacement, ['integrated.ts'])
+    db.prepare('UPDATE requirement_code_candidates SET baseline_commit=?').run('d'.repeat(40))
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: null, reasons: ['baseline-mismatch'] },
+    ])
+  })
+})

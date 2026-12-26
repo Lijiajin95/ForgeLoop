@@ -261,6 +261,41 @@ describe('architecture history', () => {
     fitnessFunctions: [],
   }
 
+  it('rolls back the archived source together with a failed history replacement', () => {
+    const source = { kind: 'history', commit, raw: JSON.stringify([point]) } as const
+    db.handle.exec(
+      "CREATE TRIGGER reject_new_point BEFORE INSERT ON architecture_commit_points BEGIN SELECT RAISE(ABORT,'history unavailable'); END",
+    )
+    expect(() => repo.architectureMetrics.replaceHistory('p', [point], source)).toThrow(
+      'history unavailable',
+    )
+    const sources = db.prepare(
+      'SELECT kind,commit_sha,payload_json FROM architecture_measurement_sources WHERE project=?',
+    )
+    expect(sources.all('p')).toEqual([])
+    db.handle.exec('DROP TRIGGER reject_new_point')
+    repo.architectureMetrics.replaceHistory('p', [point], source)
+    expect(sources.all('p')).toEqual([
+      { kind: 'history', commit_sha: commit, payload_json: source.raw },
+    ])
+  })
+
+  it('skips corrupt imported points both when reading and when rolling over a full window', () => {
+    const store = repo.architectureMetrics
+    const history = Array.from({ length: 90 }, (_, i) => ({
+      ...point,
+      commit: hash('sample-' + i),
+    }))
+    store.replaceHistory('p', history)
+    db.prepare(
+      "UPDATE architecture_commit_points SET payload_json='{}' WHERE position=3 AND project='p'",
+    ).run()
+    const valid = history.filter((_, index) => index !== 3)
+    expect(store.history('p')).toEqual(valid)
+    store.savePoint('p', point)
+    expect(store.history('p')).toEqual([...valid.slice(1), point])
+  })
+
   it('retains the latest 90 distinct points and preserves window evidence on reevaluation', () => {
     const store = repo.architectureMetrics
     const history = Array.from({ length: 90 }, (_, i) => ({ ...point, commit: hash('point-' + i) }))
@@ -320,6 +355,7 @@ describe('architecture history', () => {
             values: [value, null, { label: ['a', 42], value: '1' }, { label: summary, value: 2 }],
           },
           invalid: { status: 'partial', source: 'git', summary: ['missing'] },
+          failed: { status: 'fail', source: 'git', summary },
           overstated: { status: 'pass', source: 'git', summary },
         },
         measurementSha256: artifact,
@@ -532,6 +568,39 @@ describe('task evidence', () => {
     )
     expect(impact?.samples.map((sample) => sample.id)).toEqual(['r/1/good', 'r/1/unmapped'])
     expect(impact?.exclusions).toContainEqual({ reason: 'task-files-unrecorded', count: 1 })
+  })
+
+  it('keeps unknown retention out of assessed results even when a change record exists', () => {
+    linkedTask('legacy', ['a.ts'])
+    repo.taskEvidence.recordTaskChangeEvidence({
+      ...task,
+      taskId: 'legacy',
+      candidateSha256: identity.candidateSha256,
+      taskDiffSha256: hash('legacy'),
+      candidateDiffSha256: hash('change'),
+      level: 'unknown',
+      state: 'unknown',
+      filesTotal: 0,
+      filesRetained: 0,
+      addedTotal: 0,
+      addedRetained: 0,
+      details: '{}',
+      algorithmVersion: '1',
+      recordedAt: at,
+    })
+    expect(taskEvidenceChains(db.handle, { ...window, project: 'p' })).toMatchObject([
+      {
+        retention: 'unknown',
+        retentionLevel: 'unknown',
+        retentionDetail: { filesTotal: 0, filesRetained: 0 },
+      },
+    ])
+    const batch = workflowObservationBatches(db.handle, 'p', window).find(
+      (item) => item.metric === 'task-retention',
+    )
+    expect(batch?.samples).toMatchObject([
+      { values: { assessed: 0, unassessed: 1, filesRetained: null } },
+    ])
   })
 
   it('keeps unassessed retention distinct from removed files and partial retention', () => {
