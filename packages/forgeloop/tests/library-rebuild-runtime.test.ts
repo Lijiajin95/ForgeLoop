@@ -210,6 +210,25 @@ function setup(
   return { dir, service, store, calls, entryPath: join(dir, 'docs/product/library') }
 }
 
+it('refuses another run’s report and keeps other project runs out of the status view', async () => {
+  const { service, store, dir, calls } = setup(() =>
+    asyncResult(() => completed('{"candidates":[]}')),
+  )
+  store.save(doneRun({ runId: 'lrb-other-project', project: 'other' }))
+  const reportPath = join(dir, 'completed')
+  mkdirSync(reportPath)
+  writeFileSync(
+    join(reportPath, 'run.json'),
+    JSON.stringify({ runId: 'lrb-first', project: 'p', completedEvidence: [] }),
+  )
+  store.save(doneRun({ runId: 'lrb-second', reportPath }))
+  expect(service.status('lrb-other-project')).toBeNull()
+  await expect(
+    service.start({ by: 'owner', source: 'test', resumeFrom: 'lrb-second' }),
+  ).rejects.toThrow('运行或项目身份不一致')
+  expect(calls).toHaveLength(0)
+})
+
 describe('library rebuild batch recovery', () => {
   it('keeps both domains when batches propose the same alias and protects existing names', async () => {
     const nodes = [
