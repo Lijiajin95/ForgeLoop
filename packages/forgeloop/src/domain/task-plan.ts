@@ -110,9 +110,9 @@ function validateCovers(covers: readonly string[] | undefined): void {
 }
 
 function validateTestCommand(argv: readonly string[]) {
-  if (argv.length === 0) throw new RuleViolationError('任务必须给出可执行的正式测试命令')
+  const executable = argv[0]
+  if (executable === undefined) throw new RuleViolationError('任务必须给出可执行的正式测试命令')
   for (const argument of argv) requireNonEmpty(argument, 'test_command')
-  const executable = argv[0] ?? ''
   if (
     argv.some((part) => part.includes('\u0000')) ||
     /[\r\n]/u.test(executable) ||
@@ -358,13 +358,12 @@ export function parseTaskPlanDraft(
         : { covers: normalizeCovers(toStringList(task['covers'], 'covers', true)) }),
     } satisfies PlannedTask
   })
-  const fullSuite = (context.fullSuiteCommand ?? [])
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0)
-  if (fullSuite.length > 0) {
+  if (context.fullSuiteCommand) {
+    const fullSuite = context.fullSuiteCommand
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
     for (const task of tasks) {
-      const command = task.testCommand.map((part) => part.trim())
-      if (sameArgv(command, fullSuite)) {
+      if (sameArgv(task.testCommand, fullSuite)) {
         throw new MalformedError(
           `任务 ${task.taskId} 的测试命令等于提交门全量命令 ${JSON.stringify(fullSuite)}；研发阶段只能跑定向测试，全量命令只在提交门执行`,
         )

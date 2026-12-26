@@ -1,6 +1,6 @@
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
-import type { TaskPlan } from '../src/domain/task-plan.js'
+import { parseTaskPlanDraft, type TaskPlan } from '../src/domain/task-plan.js'
 import type { AgentSession } from '../src/runtime/agent-runner.js'
 import { afterEach, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
@@ -349,4 +349,60 @@ it.each([
   const result = await advance.commitCandidate({ ...input, candidate, requirementTitle: 'Update' })
   expect(result.ok ? '' : result.detail).toContain(reason)
   expect(readFileSync(join(projectPath, 'source.txt'), 'utf8')).toBe('before\n')
+})
+
+const taskContext = {
+  requirementId: 'command-scope',
+  project: 'demo',
+  planVersion: 1,
+  requirementVersion: 1,
+  now: '2026-12-01T00:00:00.000Z',
+}
+
+function commandPlan(testCommand: string[]) {
+  return {
+    tasks: [
+      {
+        taskId: 'check-source',
+        goal: 'Validate the source update',
+        files: ['source.txt'],
+        acceptance: 'The focused check succeeds',
+        testCommand,
+      },
+    ],
+  }
+}
+
+it.each([
+  ['node', 'test\u0000file.ts'],
+  ['no\u0000de', 'test.ts'],
+  ['/usr/bin/node\nversion', 'file.ts'],
+  ['node ./check.js', 'test.ts'],
+  ['1:\\Tools With Spaces\\node.exe', 'test.ts'],
+  ['C:Tools With Spaces\\node.exe', 'test.ts'],
+])('rejects an invalid executable or argument before dispatch: %s, %s', (executable, argument) => {
+  expect(() => parseTaskPlanDraft(commandPlan([executable, argument]), taskContext)).toThrow(
+    /test_command.*argv/u,
+  )
+})
+
+it.each([
+  'C:\\Program Files\\nodejs\\node.exe',
+  'd:/Node Tools/node.exe',
+  '/opt/Project Tools/check',
+  './test scripts/check',
+  '../test scripts/check',
+])('preserves executable and argument boundaries for %s', (executable) => {
+  const command = [executable, 'input with spaces.txt']
+  expect(parseTaskPlanDraft(commandPlan(command), taskContext).tasks[0]?.testCommand).toEqual(
+    command,
+  )
+})
+
+it('distinguishes an absent full suite from a configured command with blank separators', () => {
+  const task = commandPlan(['pnpm', 'test'])
+  expect(parseTaskPlanDraft(task, taskContext).tasks[0]?.testCommand).toEqual(['pnpm', 'test'])
+  expect(() =>
+    parseTaskPlanDraft(task, { ...taskContext, fullSuiteCommand: [' pnpm ', ' ', ' test '] }),
+  ).toThrow(/check-source.*提交门全量命令/u)
 })
