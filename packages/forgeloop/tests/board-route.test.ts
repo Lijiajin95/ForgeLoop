@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as architecture from '../src/runtime/architecture-evaluation.js'
-import { createBoardFetch } from '../src/runtime/board-route.js'
+import { createBoardFetch, createScopedBoardFetch } from '../src/runtime/board-route.js'
 import type { Coordinator } from '../src/runtime/coordinator.js'
 import type { ForgeLoopRuntime } from '../src/runtime/service.js'
 import type { ForgeLoopConfig } from '../src/config.js'
@@ -955,4 +955,49 @@ it('requires a workspace-bound board session to review a semantic relationship',
     action: 'confirm',
   })
   expect(response.status).toBe(403)
+})
+
+it('lists only the bound semantic snapshot and reports a conflicting stale review', async () => {
+  const recordsRoot = mkdtempSync(join(tmpdir(), 'fl-board-semantic-'))
+  const project = 'demo'
+  const repo = new Repository(
+    Database.open(join(recordsRoot, 'projects', project, 'records.sqlite')),
+  )
+  try {
+    const fetch = createScopedBoardFetch((id) =>
+      asyncResult(() =>
+        id === 'bound'
+          ? {
+              runtime: runtimeStub({ repo }),
+              config: configStub({ project, recordsRoot }),
+              coordinator: coordinatorStub({}),
+            }
+          : undefined,
+      ),
+    )
+    const commit = 'c'.repeat(40)
+    const request = {
+      endpoint: 'architecture-semantic-review',
+      action: 'list',
+      commit,
+      sessionId: 'bound',
+    }
+    repo.architectureP1.replaceSemanticMapping(project, commit, 'sample', {
+      productionFiles: [],
+      mappings: { gitHistoryCandidates: [] },
+    })
+    expect(await post(fetch, request)).toMatchObject({
+      status: 200,
+      body: { ok: true, value: { confirmed: 0, candidates: [] } },
+    })
+    expect((await post(fetch, { ...request, sessionId: 'other' })).status).toBe(403)
+    expect(await post(fetch, { ...request, action: 'confirm', digest: 'missing' })).toMatchObject({
+      status: 409,
+      body: { ok: false },
+    })
+    expect((await post(fetch, request)).body.value).toMatchObject({ confirmed: 0, candidates: [] })
+  } finally {
+    repo.close()
+    rmSync(recordsRoot, { recursive: true, force: true })
+  }
 })
