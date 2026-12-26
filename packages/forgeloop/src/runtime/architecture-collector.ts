@@ -7,6 +7,7 @@ import { observationBatchOf } from '../domain/architecture-observations.js'
 import { architectureCommitOf } from '../records/architecture-metrics.js'
 import {
   architectureSyncStatus,
+  invalidWindowCommits,
   libraryStamp,
   mainlineOrderMatches,
   missingMainline,
@@ -24,6 +25,7 @@ import {
   mainlineInputs,
   neededPoints,
   scanPath,
+  windowAuditBaseAt,
   type MainlineInputs,
   type MainlineConfig,
 } from './architecture-mainline.js'
@@ -34,6 +36,7 @@ interface Collection {
   target: MainlineInputs
   gaps: MainlinePoint[]
   signal: AbortSignal
+  auditWindows: boolean
 }
 
 async function collect(job: Collection, script: string, args: string[]) {
@@ -141,6 +144,8 @@ function publish(
     const missing = missingMainline(db, project, target.points)
     if (missing.length || !mainlineOrderMatches(db, project, target.points))
       throw new Error('主线发布校验未通过，缺少完整明细 ' + (missing[0]?.sha ?? target.head))
+    if (job.auditWindows && invalidWindowCommits(db, project, selected).size !== 0)
+      throw new Error('主线发布校验未通过，窗口正文损坏')
     assertStillCurrent(job)
     done()
   })
@@ -158,6 +163,43 @@ function cacheCounts(summary: Record<string, unknown>) {
   )
     throw new Error('缓存读数无效')
   return { cacheHits: hits, cacheTotal: total }
+}
+
+function readyStatus(status: ArchitectureSyncStatus, total: number): ArchitectureSyncStatus {
+  const auditBase =
+    status.auditWindows === true
+      ? new Date().toISOString()
+      : (windowAuditBaseAt(status) ?? new Date().toISOString())
+  return {
+    ...status,
+    state: 'ready',
+    total,
+    complete: total,
+    attempts: 0,
+    windowAuditBaseAt: auditBase,
+    auditWindows: undefined,
+  }
+}
+
+function scanningStatus(
+  head: string,
+  startedAt: string,
+  previous?: ArchitectureSyncStatus,
+): ArchitectureSyncStatus {
+  const auditBase = windowAuditBaseAt(previous)
+  const same = previous?.head === head
+  return {
+    head,
+    state: 'scan',
+    total: same ? previous.total : 0,
+    complete: same ? previous.complete : 0,
+    updatedAt: startedAt,
+    startedAt,
+    ...(same ? { attempts: previous.attempts ?? 0 } : {}),
+    ...(auditBase === undefined ? {} : { windowAuditBaseAt: auditBase }),
+    ...(previous?.lastSuccessAt === undefined ? {} : { lastSuccessAt: previous.lastSuccessAt }),
+    ...(same && previous.auditWindows === true ? { auditWindows: true } : {}),
+  }
 }
 
 async function runBatch(
@@ -200,14 +242,12 @@ async function runBatch(
   const cache = cacheCounts(summary)
   progress({ ...initial, state: 'publish', ...cache })
   publish(job, readings, stage, () =>
-    progress({
-      ...initial,
-      state: 'ready',
-      complete: target.points.length,
-      lastSuccessAt: new Date().toISOString(),
-      attempts: 0,
-      ...cache,
-    }),
+    progress(
+      readyStatus(
+        { ...initial, lastSuccessAt: new Date().toISOString(), ...cache },
+        target.points.length,
+      ),
+    ),
   )
 }
 
@@ -225,14 +265,7 @@ export async function syncArchitectureMainline(
   let dir: string | undefined
   const start = Date.now()
   const startedAt = new Date(start).toISOString()
-  let status: ArchitectureSyncStatus = {
-    head,
-    state: 'scan',
-    total: 0,
-    complete: 0,
-    updatedAt: startedAt,
-    startedAt,
-  }
+  let status = scanningStatus(head, startedAt)
   function update(next: ArchitectureSyncStatus) {
     signal.throwIfAborted()
     const nextStatus = {
@@ -245,30 +278,21 @@ export async function syncArchitectureMainline(
   }
   try {
     const prev = architectureSyncStatus(db, config.project)
-    if (prev?.lastSuccessAt !== undefined) status = { ...status, lastSuccessAt: prev.lastSuccessAt }
-    if (prev?.head === head)
-      status = {
-        ...status,
-        attempts: prev.attempts ?? 0,
-        total: prev.total,
-        complete: prev.complete,
-      }
+    status = scanningStatus(head, startedAt, prev)
+    const auditWindows = status.auditWindows === true
     const target = await mainlineInputs(repo, config, head)
-    const gaps = neededPoints(repo, config.project, target)
+    const gaps = neededPoints(repo, config.project, target, auditWindows)
+    const job = { repo, config, target, gaps, signal, auditWindows }
     const total = target.points.length
     if (!gaps.length) {
-      if (prev?.state !== 'ready' || prev.head !== head)
-        update({ ...status, state: 'ready', total, complete: total, attempts: 0 })
+      if (auditWindows) assertStillCurrent(job)
+      if (auditWindows || prev?.state !== 'ready' || prev.head !== head)
+        update(readyStatus(status, total))
       return
     }
     update({ ...status, total, complete: total - gaps.length })
     dir = mkdtempSync(join(tmpdir(), 'forgeloop-mainline-'))
-    await runBatch(
-      { repo, config, target, gaps, signal },
-      join(dir, 'stage.sqlite'),
-      update,
-      status,
-    )
+    await runBatch(job, join(dir, 'stage.sqlite'), update, status)
   } catch (error) {
     lease.guard(failureStatus(status, error))
     throw error

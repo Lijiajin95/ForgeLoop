@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { asRecord } from '../domain/json.js'
 import { architectureCommitOf, architectureCommitSha } from './architecture-metrics.js'
+import { decodeWindow } from './architecture-p1.js'
 
 export interface ArchitectureSyncStatus {
   readonly state: 'queued' | 'scan' | 'history' | 'publish' | 'ready' | 'failed'
@@ -17,6 +18,8 @@ export interface ArchitectureSyncStatus {
   readonly cacheHits?: number
   readonly cacheTotal?: number
   readonly attempts?: number
+  readonly windowAuditBaseAt?: string
+  readonly auditWindows?: true | undefined
 }
 
 function validStatus(value: unknown): value is ArchitectureSyncStatus {
@@ -222,4 +225,60 @@ export function mainlineOrderMatches(
       (row, index) => row['position'] === index && row['commit_sha'] === points[index]?.sha,
     )
   )
+}
+
+function windowKeyOf(spec: unknown): string | null {
+  const window = asRecord(spec)
+  if (window?.['kind'] === 'commits' && typeof window['count'] === 'number')
+    return `last-${window['count']}-commits`
+  if (window?.['kind'] === 'days' && typeof window['days'] === 'number')
+    return `last-${window['days']}-days`
+  if (
+    window?.['kind'] === 'range' &&
+    architectureCommitSha(window['from']) &&
+    architectureCommitSha(window['to'])
+  )
+    return `range:${window['from']}..${window['to']}`
+  return null
+}
+
+function matchingWindowBody(row: Record<string, unknown>): boolean {
+  try {
+    const body = asRecord(decodeWindow(row['payload_json']))
+    const window = asRecord(body?.['window'])
+    const selected = window?.['selectedCommits']
+    return (
+      body?.['algorithmVersion'] === row['algorithm_version'] &&
+      body?.['status'] === row['status'] &&
+      window?.['cutoff'] === row['commit_sha'] &&
+      windowKeyOf(window?.['spec']) === row['window_key'] &&
+      Array.isArray(selected) &&
+      selected.length === window?.['selectedCommitCount'] &&
+      selected.every(architectureCommitSha)
+    )
+  } catch {
+    return false
+  }
+}
+
+export function invalidWindowCommits(
+  db: DatabaseSync,
+  project: string,
+  commits: readonly string[],
+): ReadonlySet<string> {
+  const rows = db
+    .prepare(
+      `SELECT commit_sha,window_key,algorithm_version,status,payload_json
+       FROM architecture_evolution_windows WHERE project=?1 AND commit_sha IN (SELECT value FROM json_each(?2))
+       UNION ALL
+       SELECT commit_sha,window_key,algorithm_version,status,payload_json
+       FROM architecture_weighted_propagation WHERE project=?1 AND commit_sha IN (SELECT value FROM json_each(?2))`,
+    )
+    .iterate({ '?1': project, '?2': JSON.stringify(commits) })
+  const invalid = new Set<string>()
+  for (const row of rows) {
+    const commit = String(row['commit_sha'])
+    if (!invalid.has(commit) && !matchingWindowBody(row)) invalid.add(commit)
+  }
+  return invalid
 }

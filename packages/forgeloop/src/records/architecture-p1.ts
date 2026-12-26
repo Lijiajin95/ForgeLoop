@@ -234,7 +234,7 @@ function encodeWindow(value: object): string {
   return compressed.length < payload.length ? JSON.stringify({ deflateV1: compressed }) : payload
 }
 
-function decodeWindow(value: unknown): unknown {
+export function decodeWindow(value: unknown): unknown {
   const raw = parsed(value)
   if (raw === null || typeof raw !== 'object' || !('deflateV1' in raw)) return raw
   try {
