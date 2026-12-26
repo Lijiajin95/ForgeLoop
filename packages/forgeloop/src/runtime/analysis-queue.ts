@@ -53,11 +53,13 @@ export class AnalysisQueue {
     const trusted =
       this.deps.config.autonomy.enabled && sourceTrusted(input.source, this.deps.config.autonomy)
     if (!input.created || !trusted || !input.analyze) return ''
-    this.deps.queue.enqueue({
+    const entry = {
       requirementId: requirement.reqId,
       project: this.deps.config.project,
       enqueuedAt: requirement.versions[0]?.createdAt ?? this.deps.now(),
-    })
+    }
+    if (requirement.versions.length > 1) this.deps.queue.enqueueRevision(entry)
+    else this.deps.queue.enqueue(entry)
     const started = this.deps.intakeQueuedRequirement() === requirement.reqId
     return started ? '；已入队并开始自动分析' : '；已入队，等待研发任务空闲'
   }

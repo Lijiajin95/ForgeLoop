@@ -589,3 +589,93 @@ it('schedules analysis by default when revising a previously unqueued document',
     runtime.close()
   }
 })
+
+it('keeps a single analysis queued when version one is pending during a document revision', () => {
+  const root = projectRoot()
+  const path = 'docs/product/queue.md'
+  writeDoc(root, path, DOC)
+  const runtime = runtimeFor(root)
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+    const created = dataOf(intake.intake(input))
+    expect(created.outcome).toBe('created')
+    const reqId = created.reqId
+    expect(runtime.repo.requestsFor(reqId)).toMatchObject([{ action: 'analyze', state: 'pending' }])
+    writeDoc(root, path, DOC_REVISED)
+    const changed = intake.intake(input)
+    expect(dataOf(changed)).toMatchObject({ reqId, outcome: 'revised', requirementVersion: 2 })
+    expect(changed.message).toContain('已入队')
+    expect(dataOf(intake.intake(input))).toMatchObject({
+      reqId,
+      outcome: 'duplicate',
+      requirementVersion: 2,
+    })
+    expect(runtime.repo.getRequirement(reqId)?.versions).toHaveLength(2)
+    expect(
+      runtime.repo.requestsFor(reqId).filter((request) => request.state === 'pending'),
+    ).toHaveLength(1)
+  } finally {
+    runtime.close()
+  }
+})
+
+it('keeps a revision behind the active document and ahead of later arrivals', () => {
+  const root = projectRoot()
+  const runtime = runtimeFor(root)
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    const submit = (path: string, text: string) => {
+      writeDoc(root, path, text)
+      return dataOf(intake.intake({ path, by: 'owner', source: 'dsh-session:s1:doc' }))
+    }
+    const first = submit('docs/product/first.md', DOC)
+    const waiting = submit('docs/product/waiting.md', DOC + ' second')
+    const third = submit('docs/product/third.md', DOC + ' third')
+    const pending = runtime.requirementQueue.pending()
+    expect(pending.map((row) => row.requirementId)).toEqual([waiting.reqId, third.reqId])
+    const updated = submit('docs/product/waiting.md', DOC_REVISED)
+    expect(updated).toMatchObject({
+      reqId: waiting.reqId,
+      requirementVersion: 2,
+      outcome: 'revised',
+    })
+    expect(runtime.requirementQueue.pending()).toEqual(pending)
+    expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(first.reqId)
+    expect(runtime.repo.activeRequests().map((item) => item.reqId)).toEqual([first.reqId])
+  } finally {
+    runtime.close()
+  }
+})
+
+it('reschedules the newest revision once after a claimed analysis settles', () => {
+  const root = projectRoot()
+  const runtime = runtimeFor(root)
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    const path = 'docs/product/in-flight.md'
+    const input = { path, by: 'owner', source: 'dsh-session:s1:doc' }
+    writeDoc(root, path, DOC)
+    const { reqId } = dataOf(intake.intake(input))
+    const old = runtime.repo.claimNextRequest('first-worker', runtime.now())
+    if (!old) throw new Error('没有已领取请求')
+    writeDoc(root, path, DOC_REVISED)
+    expect(dataOf(intake.intake(input))).toMatchObject({
+      reqId,
+      requirementVersion: 2,
+      outcome: 'revised',
+    })
+    expect(runtime.repo.activeRequests()).toMatchObject([
+      { requestId: old.requestId, state: 'claimed' },
+    ])
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+    runtime.repo.resolveRequest(old.requestId, 'dismissed', 'superseded by revision', runtime.now())
+    expect(runtime.intakeQueuedRequirement()).toBe(reqId)
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+    const active = runtime.repo.activeRequests()
+    expect(active).toMatchObject([{ reqId, action: 'analyze', state: 'pending' }])
+    expect(active[0]?.requestId).not.toBe(old.requestId)
+  } finally {
+    runtime.close()
+  }
+})

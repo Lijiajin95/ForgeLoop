@@ -29,6 +29,7 @@ export interface RequirementQueueStore {
   find(requirementId: string): RequirementQueueEntry | null
   list(): readonly RequirementQueueEntry[]
   claimNext(claimedAt: string): RequirementQueueEntry | null
+  requeueRevision(requirementId: string, project: string): boolean
   remove(requirementId: string): boolean
 }
 
@@ -74,6 +75,10 @@ export class RequirementQueue {
       project,
       enqueuedAt: normalizeEnqueuedAt(input.enqueuedAt ?? this.now()),
     })
+  }
+
+  enqueueRevision(input: EnqueueInput): void {
+    if (!this.store.requeueRevision(input.requirementId, input.project)) this.enqueue(input)
   }
 
   claimNext(): RequirementQueueEntry | null {
@@ -129,6 +134,13 @@ export class MemoryRequirementQueueStore implements RequirementQueueStore {
     const claimed: RequirementQueueEntry = { ...next, state: QUEUE_CLAIMED, claimedAt }
     this.entries.set(claimed.requirementId, claimed)
     return claimed
+  }
+
+  requeueRevision(requirementId: string, project: string): boolean {
+    const entry = this.entries.get(requirementId)
+    if (!entry || entry.project !== project) return false
+    this.entries.set(requirementId, { ...entry, state: QUEUE_QUEUED, claimedAt: '' })
+    return true
   }
 
   remove(requirementId: string): boolean {

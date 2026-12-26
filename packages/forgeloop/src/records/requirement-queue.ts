@@ -75,6 +75,13 @@ export class SqliteRequirementQueueStore implements RequirementQueueStore {
     })
   }
 
+  requeueRevision(requirementId: string, project: string): boolean {
+    const result = this.db
+      .prepare("UPDATE requirement_queue SET state=?, claimed_at='' WHERE req_id=? AND project=?")
+      .run(QUEUE_QUEUED, requirementId, project)
+    return result.changes > 0
+  }
+
   remove(requirementId: string): boolean {
     const result = this.db
       .prepare('DELETE FROM requirement_queue WHERE req_id = ?')

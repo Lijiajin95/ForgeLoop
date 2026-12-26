@@ -263,3 +263,32 @@ describe('requirement queue (sqlite records)', () => {
     expect(drain(queue)).toEqual(submitted)
   })
 })
+
+it.each(['memory', 'sqlite'])(
+  'reuses the queue position only for the same project on revision with %s',
+  (kind) => {
+    const db = Database.open(':memory:')
+    try {
+      const store =
+        kind === 'memory' ? new MemoryRequirementQueueStore() : new SqliteRequirementQueueStore(db)
+      const queue = new RequirementQueue(store, FIXED_NOW)
+      const older = {
+        requirementId: 'earlier',
+        project: 'p',
+        enqueuedAt: '2026-10-31T10:00:00.000Z',
+      }
+      queue.enqueueRevision(older)
+      queue.enqueue({ ...older, requirementId: 'next' })
+      const first = queue.claimNext()
+      expect(first).toMatchObject({ requirementId: 'earlier', state: 'claimed' })
+      expect(() => queue.enqueueRevision({ ...older, project: 'other' })).toThrow('不能重复入队')
+      expect(queue.inFlight()).toEqual(first)
+      queue.enqueueRevision({ ...older, enqueuedAt: '2026-11-01T10:00:00.000Z' })
+      expect(queue.pending()[0]).toEqual({ ...first, state: 'queued', claimedAt: '' })
+      expect(() => queue.enqueue(older)).toThrow('不能重复入队')
+      expect(drain(queue)).toEqual(['earlier', 'next'])
+    } finally {
+      db.close()
+    }
+  },
+)
