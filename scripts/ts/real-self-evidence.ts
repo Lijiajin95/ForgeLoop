@@ -1,3 +1,5 @@
+import { DatabaseSync } from 'node:sqlite'
+import { isRecord } from './support/runtime.ts'
 import {
   copyFileSync,
   existsSync,
@@ -128,6 +130,21 @@ export function safeDiagnostic(reason: string): string {
         : '独立验证未执行方案命令'
     return activity === '' ? base : `${base}；${activity}`
   }
+  return verificationFailure(reason)
+}
+
+function verificationFailure(reason: string): string {
+  if (reason.includes('等待需求到 verified 超时')) return '等待交付超时'
+  if (reason.includes('独立测试 Agent 超时') || reason.includes('测试命令超时'))
+    return '独立测试超时'
+  if (reason.includes('业务终审 Agent 超时')) return '业务终审超时'
+  if (reason.includes('独立测试阻断')) {
+    const kind = /独立测试阻断（([^，）]+)[，）]/u.exec(reason)?.[1]
+    const label = kind === '实现缺陷' ? 'implementation_defect' : kind
+    return label !== undefined && failureKinds.has(label)
+      ? `独立验证阻断（${label}）`
+      : '独立验证阻断'
+  }
   if (reason.startsWith('测试未通过（test_error）：')) return '独立验证报错（test_error）'
   if (reason.includes('独立验证未通过')) return '独立验证未通过'
   if (reason.includes('业务终审未通过')) return '业务终审未通过'
@@ -149,20 +166,14 @@ export function publicSelfReport(summary: Record<string, unknown>) {
   const reqId = summary['reqId']
   const failures = summary['failures']
   const values = summary['values']
-  const hashes: Record<string, string> = {}
-  if (values !== null && typeof values === 'object') {
-    for (const [key, value] of Object.entries(values)) {
-      if (typeof value !== 'string') continue
-      if (key === 'commitSha' && /^[a-f0-9]{40}$/u.test(value)) hashes[key] = value
-      if (
-        ['candidateSha256', 'buildSha', 'moduleShaInTarball'].includes(key) &&
-        /^[a-f0-9]{64}$/u.test(value)
-      )
-        hashes[key] = value
-    }
-  }
+  const rounds = summary['verificationRounds']
+  const safeRounds = Array.isArray(rounds)
+    ? rounds.slice(-MAX_VERIFICATION_DIAGNOSTIC_ROUNDS).flatMap(publicRound)
+    : []
+  const hashes = publicHashes(values)
   return {
     mode: 'real-self-e2e',
+    ...(safeRounds.length ? { verificationRounds: safeRounds } : {}),
     ...(summary['intentState'] === 'verified' ? { intentState: 'verified' } : {}),
     ...(Object.keys(hashes).length ? { values: hashes } : {}),
     ...(typeof reqId === 'string' && /^req-[0-9]{14}-[a-f0-9]{6}$/u.test(reqId) ? { reqId } : {}),
@@ -431,4 +442,163 @@ export function archiveSummaryArtifacts(
   })
   if (records.length > 0) summary['archivedArtifacts'] = records
   return records
+}
+
+export const MAX_VERIFICATION_DIAGNOSTIC_ROUNDS = 20
+const failureKinds = new Set([
+  'implementation_defect',
+  'test_error',
+  'environment_error',
+  'insufficient_evidence',
+  'requirement_dispute',
+  'undetermined',
+  'timeout',
+])
+type Diagnostic = Record<string, unknown>
+function digest(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value)
+}
+function bounded(value: unknown, max: number, min = 0): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
+}
+function publicRound(value: unknown): Diagnostic[] {
+  if (!isRecord(value)) return []
+  const {
+    candidateVersion,
+    attemptNumber,
+    candidateSha256,
+    verdict,
+    failureKind,
+    reportSha256,
+    commandCount,
+    exitCodes,
+    timedOutCommands,
+  } = value
+  if (
+    !bounded(attemptNumber, 1_000_000, 1) ||
+    !digest(candidateSha256) ||
+    (verdict !== 'block' && verdict !== 'pass')
+  )
+    return []
+  const result: Diagnostic = { attemptNumber, candidateSha256, verdict }
+  if (candidateVersion === undefined) return [result]
+  if (!bounded(candidateVersion, 1_000_000, 1)) return []
+  result['candidateVersion'] = candidateVersion
+  if (typeof failureKind === 'string' && failureKinds.has(failureKind))
+    result['failureKind'] = failureKind
+  if (digest(reportSha256)) result['reportSha256'] = reportSha256
+  if (
+    bounded(commandCount, 30) &&
+    Array.isArray(exitCodes) &&
+    exitCodes.length <= commandCount &&
+    bounded(timedOutCommands, commandCount)
+  ) {
+    result['commandCount'] = commandCount
+    result['exitCodes'] = exitCodes.map((code: unknown) => (bounded(code, 255, -255) ? code : null))
+    result['timedOutCommands'] = timedOutCommands
+  }
+  return [result]
+}
+
+function parseReport(text: unknown): Diagnostic | undefined {
+  if (typeof text !== 'string') return
+  try {
+    const value: unknown = JSON.parse(text)
+    return isRecord(value) ? value : undefined
+  } catch {
+    return
+  }
+}
+
+function matchesAttempt(report: Diagnostic, row: Diagnostic, base: Diagnostic): boolean {
+  if (report['kind'] !== 'verification') return false
+  if (row['req_id'] !== undefined && report['reqId'] !== row['req_id']) return false
+  if (row['plan_version'] !== undefined && report['planVersion'] !== row['plan_version'])
+    return false
+  return Object.entries(base).every(([key, value]) => report[key] === value)
+}
+
+export function sanitizeVerificationRounds(rows: readonly Diagnostic[]): Diagnostic[] {
+  return rows.slice(-MAX_VERIFICATION_DIAGNOSTIC_ROUNDS).flatMap((row) => {
+    const base = {
+      candidateVersion: row['candidate_version'] ?? row['reported_version'],
+      candidateSha256: row['candidate_sha256'],
+      attemptNumber: row['attempt_number'],
+      verdict: row['verdict'],
+    }
+    const report = parseReport(row['report_json'])
+    if (report && !matchesAttempt(report, row, base)) {
+      return publicRound({ ...base, candidateVersion: row['candidate_version'] ?? undefined })
+    }
+    const diagnostic: Diagnostic = {
+      ...base,
+      failureKind: row['failure_kind'],
+      reportSha256: row['report_sha256'],
+    }
+    const commands = report?.['commands']
+    if (Array.isArray(commands) && commands.length <= 30 && commands.every(isRecord)) {
+      diagnostic['commandCount'] = commands.length
+      diagnostic['exitCodes'] = commands.map((command) => command['exitCode'])
+      if (commands.every((command) => typeof command['timedOut'] === 'boolean')) {
+        const timeouts = commands.filter((command) => command['timedOut'] === true).length
+        diagnostic['timedOutCommands'] = timeouts
+        if (timeouts > 0) diagnostic['failureKind'] = 'timeout'
+      }
+    }
+    return publicRound(diagnostic)
+  })
+}
+
+export function readVerificationRounds(db: DatabaseSync, reqId: string): Diagnostic[] {
+  const rows = db
+    .prepare(
+      `SELECT a.req_id, a.plan_version, a.candidate_sha256, a.attempt_number, a.verdict,
+              a.failure_kind, a.report_sha256, a.report_json,
+              (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(c.candidate_version) END
+                 FROM requirement_code_candidates c
+                WHERE c.req_id = a.req_id AND c.plan_version = a.plan_version
+                  AND c.candidate_sha256 = a.candidate_sha256) AS candidate_version,
+              (SELECT c.candidate_version FROM requirement_code_candidates c
+                WHERE c.req_id = a.req_id AND c.plan_version = a.plan_version
+                  AND c.candidate_sha256 = a.candidate_sha256
+                  AND c.candidate_version = CASE WHEN json_valid(a.report_json)
+                    THEN json_extract(a.report_json, '$.candidateVersion') END) AS reported_version
+         FROM requirement_verification_attempts a
+        WHERE a.req_id = ?
+        ORDER BY a.verified_at DESC, a.rowid DESC LIMIT ?`,
+    )
+    .all(reqId, MAX_VERIFICATION_DIAGNOSTIC_ROUNDS)
+  return sanitizeVerificationRounds(rows.reverse())
+}
+
+function publicHashes(values: unknown) {
+  const hashes: Record<string, string> = {}
+  if (values !== null && typeof values === 'object') {
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value !== 'string') continue
+      if (key === 'commitSha' && /^[a-f0-9]{40}$/u.test(value)) hashes[key] = value
+      if (
+        ['candidateSha256', 'buildSha', 'moduleShaInTarball'].includes(key) &&
+        /^[a-f0-9]{64}$/u.test(value)
+      )
+        hashes[key] = value
+    }
+  }
+  return hashes
+}
+
+export function collectVerificationRounds(summary: Diagnostic, dbPath: string): void {
+  const reqId = summary['reqId']
+  if (typeof reqId === 'string' && existsSync(dbPath)) {
+    try {
+      const db = new DatabaseSync(dbPath, { readOnly: true })
+      try {
+        summary['verificationRounds'] = readVerificationRounds(db, reqId)
+      } finally {
+        db.close()
+      }
+    } catch {
+      console.error('无法读取验证轮次，诊断证据缺失')
+    }
+  }
 }

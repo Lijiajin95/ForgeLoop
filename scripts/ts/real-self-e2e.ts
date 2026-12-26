@@ -25,7 +25,6 @@ import {
   readFileSync,
   rmSync,
   rmdirSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
@@ -48,14 +47,21 @@ import {
   evidenceDiskProblems,
   parseStringArray,
   publicSelfReport,
+  collectVerificationRounds,
   safeDiagnostic,
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
+import {
+  currentVerification,
+  prepareSelfWorkspace,
+  linkDependencies,
+  workspaceRefusal,
+} from './real-self-workspace.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource, writeStatusPlan } from './real-self-installer.ts'
 import { runUpgradeCheck } from './real-self-upgrade.ts'
 import { observeSubmission, submissionDiagnostic, submitOutcome } from './real-self-submit.ts'
-import { recordStage } from './real-self-stages.ts'
+import { recordStage, submissionPrompt } from './real-self-stages.ts'
 import { addCheckScriptActiveRoot } from './real-self-scope.ts'
 import * as taskDelivery from './real-self-task-delivery.ts'
 import {
@@ -559,29 +565,6 @@ function createProjectWorktree(project: string): void {
   }
 }
 
-/** 依赖复用仓库现有的 node_modules，不复制记录、缓存或构建产物。 */
-function linkDependencies(project: string): void {
-  const link = join(project, 'node_modules')
-  if (existsSync(link)) return
-  const target = join(ROOT, 'node_modules')
-  if (!existsSync(target)) throw new Error(`仓库依赖不存在：${target}`)
-  if (process.platform === 'win32') {
-    const command = `mklink /J "${link}" "${target}"`
-    const result = spawnSync(process.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', command], {
-      encoding: 'utf8',
-      windowsVerbatimArguments: true,
-    })
-    if (result.status !== 0) {
-      throw new Error(
-        `建立 node_modules junction 失败（${command}）：${result.stderr || result.stdout || '无输出'}`,
-      )
-    }
-  } else {
-    symlinkSync(target, link, 'dir')
-  }
-  if (!existsSync(link)) throw new Error(`node_modules 链接没有建立：${link}`)
-}
-
 function allowRequirementCheckScriptScope(project: string): void {
   const path = join(project, '.forgeloop.json')
   if (!existsSync(path)) return
@@ -801,22 +784,16 @@ function startCoordinator(paths: Paths, env: NodeJS.ProcessEnv, port: number): C
     String(port),
     '--no-open',
   ])
-  return spawnLogged(spec, { cwd: ROOT, env, logPath: paths.coordinatorLog })
+  return spawnLogged(spec, { cwd: paths.project, env, logPath: paths.coordinatorLog })
 }
 
 function submitRequirement(
-  env: NodeJS.ProcessEnv,
+  { cwd, env }: { cwd: string; env: NodeJS.ProcessEnv },
   clientKey: string,
   text: string = REQUIREMENT,
   profile: string = HEADLESS_PROFILE,
 ): string {
-  const prompt = [
-    'You are running a ForgeLoop end-to-end check.',
-    'Call the forgeloop_submit_requirement tool exactly once with these arguments:',
-    `text: ${JSON.stringify(text)}`,
-    `client_key: ${JSON.stringify(clientKey)}`,
-    'After the tool returns, answer with the requirement id exactly as returned. Do not call other tools and do not modify files.',
-  ].join('\n')
+  const prompt = submissionPrompt(text, clientKey)
   const spec = dshCommand([
     '--profile',
     profile,
@@ -826,7 +803,7 @@ function submitRequirement(
   ])
   for (let attempt = 1; ; attempt += 1) {
     const result = spawnSync(spec.file, [...spec.args], {
-      cwd: ROOT,
+      cwd,
       env,
       encoding: 'utf8',
       timeout: SUBMIT_TIMEOUT_MS,
@@ -939,11 +916,7 @@ function readSnapshot(dbPath: string, reqId: string): Snapshot {
         'SELECT COUNT(*) AS count FROM requirement_code_candidates WHERE req_id = ?',
         [reqId],
       ),
-      verification: queryOne(
-        db,
-        'SELECT * FROM requirement_verifications WHERE req_id = ? ORDER BY verified_at DESC LIMIT 1',
-        [reqId],
-      ),
+      verification: currentVerification(db, reqId),
       review: queryOne(
         db,
         'SELECT * FROM requirement_business_reviews WHERE req_id = ? ORDER BY reviewed_at DESC LIMIT 1',
@@ -1006,6 +979,8 @@ const TERMINAL_INTENT_STATES = new Set([
   'rolled_back',
 ])
 
+class WorkspaceRefusalError extends Error {}
+
 /** 只按固定 reqId 等待；任何“最新一行”都不能替代本次需求。 */
 async function waitForDelivery(dbPath: string, reqId: string): Promise<Snapshot> {
   const deadline = Date.now() + TIMEOUT_MS
@@ -1032,6 +1007,10 @@ async function waitForDelivery(dbPath: string, reqId: string): Promise<Snapshot>
       throw new Error(`自动交付失败：${rowString(snapshot.handoff, 'detail')}`)
     }
     if (status === 'blocked') {
+      if (workspaceRefusal(dbPath, reqId, snapshot.verification)) {
+        log('独立验证工具被拒绝：会话未绑定 DSH 工作区，结束本次验收')
+        throw new WorkspaceRefusalError('独立验证未通过：会话未绑定 DSH 工作区')
+      }
       blockedSince ??= Date.now()
       if (Date.now() - blockedSince > BLOCKED_GRACE_MS) {
         throw new Error(
@@ -1648,7 +1627,7 @@ async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
   })
   const clientKey = `m1-successor-${Date.now().toString(36)}`
   const successorReqId = submitRequirement(
-    successorEnv,
+    { cwd: paths.project, env: successorEnv },
     clientKey,
     SUCCESSOR_REQUIREMENT,
     SUCCESSOR_HEADLESS_PROFILE,
@@ -1738,7 +1717,7 @@ async function runSuccessorAndUpgrade(request: SuccessorRequest): Promise<void> 
     log,
     submitFollowup: () =>
       submitRequirement(
-        env,
+        { cwd: paths.project, env },
         `m3-followup-${Date.now().toString(36)}`,
         M3_FOLLOWUP_REQUIREMENT,
         SUCCESSOR_HEADLESS_PROFILE,
@@ -1754,6 +1733,7 @@ function prepareRun(
 ): {
   env: NodeJS.ProcessEnv
   tarballInfo: { tarball: string; sha256: string; version: string }
+  cwd: string
 } {
   for (const dir of [
     paths.project,
@@ -1766,11 +1746,12 @@ function prepareRun(
   }
   const recordsProjectRoot = join(paths.recordsRoot, 'projects', PROJECT)
   mkdirSync(recordsProjectRoot, { recursive: true })
-  linkDependencies(recordsProjectRoot)
   requireEnvironment()
   log('创建真实项目工作树并准备基线文件')
   createProjectWorktree(paths.project)
-  linkDependencies(paths.project)
+  linkDependencies(ROOT, recordsProjectRoot)
+  linkDependencies(ROOT, paths.project)
+  const workspace = prepareSelfWorkspace(ROOT, paths.project)
   writeBaseline(paths.project)
   summary['baselineCommit'] = commitBaseline(paths.project)
 
@@ -1805,7 +1786,7 @@ function prepareRun(
   writeCoordinatorConfig(paths)
   writeTargetConfig(paths)
   writeInstaller(paths)
-  return { env, tarballInfo }
+  return { env, tarballInfo, cwd: workspace.cwd }
 }
 
 async function launchRunHost(
@@ -1825,9 +1806,11 @@ async function launchRunHost(
   return { coordinator, port }
 }
 
-function submitRealRequirement(env: NodeJS.ProcessEnv, summary: Row): string {
+function submitRealRequirement(cwd: string, env: NodeJS.ProcessEnv, summary: Row): string {
   const clientKey = `m1-self-${Date.now().toString(36)}`
-  const reqId = submitRequirement(env, clientKey)
+  log(recordStage(join(ROOT, 'reports'), 'submission'))
+  const reqId = submitRequirement({ cwd, env }, clientKey)
+  log(recordStage(join(ROOT, 'reports'), 'record_lookup'))
   summary['reqId'] = reqId
   summary['clientKey'] = clientKey
   log(`真实模型已提交需求 ${reqId}`)
@@ -1973,6 +1956,19 @@ function checkpointRecords(dbPath: string): void {
   }
 }
 
+function archiveSuccessorSite(paths: Paths, archiveDir: string, summary: Row) {
+  const successorDb = taskDelivery.successorDbPath(paths.targetDir, TARGET_ID)
+  if (existsSync(successorDb)) {
+    checkpointRecords(successorDb)
+    copyFileSync(successorDb, join(archiveDir, 'successor-records.sqlite'))
+    const successorHostLog = join(paths.targetDir, 'host.log')
+    if (existsSync(successorHostLog)) {
+      copyFileSync(successorHostLog, join(archiveDir, 'successor-host.log'))
+    }
+    archiveSuccessorEvidence({ targetDir: paths.targetDir, archiveDir, summary })
+  }
+}
+
 function finalizeRun(request: FinalizeRunRequest): void {
   const { paths, root, summary, failures, coordinator } = request
   summary['finishedAt'] = new Date().toISOString()
@@ -1997,16 +1993,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
       mkdirSync(archiveDir, { recursive: true })
       copyFileSync(paths.coordinatorLog, join(archiveDir, 'coordinator.log'))
     }
-    const successorDb = taskDelivery.successorDbPath(paths.targetDir, TARGET_ID)
-    if (existsSync(successorDb)) {
-      checkpointRecords(successorDb)
-      copyFileSync(successorDb, join(archiveDir, 'successor-records.sqlite'))
-      const successorHostLog = join(paths.targetDir, 'host.log')
-      if (existsSync(successorHostLog)) {
-        copyFileSync(successorHostLog, join(archiveDir, 'successor-host.log'))
-      }
-      archiveSuccessorEvidence({ targetDir: paths.targetDir, archiveDir, summary })
-    }
+    archiveSuccessorSite(paths, archiveDir, summary)
     mkdirSync(archiveDir, { recursive: true })
     for (const problem of archivedArtifactProblems(archiveSummaryArtifacts(summary, archiveDir))) {
       failures.push(problem)
@@ -2023,7 +2010,10 @@ function finalizeRun(request: FinalizeRunRequest): void {
       `${JSON.stringify(summary['evidenceArchive'], null, 2)}\n`,
     )
   }
+  collectVerificationRounds(summary, paths.dbPath)
   const report = publicSelfReport(summary)
+  if (summary['workspaceRefusal'] === true)
+    report.failures[0] = '独立验证未通过：会话未绑定 DSH 工作区'
   writeFileSync(join(reports, 'real-self-e2e.json'), `${JSON.stringify(report, null, 2)}\n`)
   if (keep) {
     summary['kept'] = true
@@ -2058,9 +2048,7 @@ async function main(): Promise<void> {
     tarballInfo = prepared.tarballInfo
     const host = await launchRunHost(paths, prepared.env, summary)
     coordinator = host.coordinator
-    log(recordStage(join(ROOT, 'reports'), 'submission'))
-    reqId = submitRealRequirement(prepared.env, summary)
-    log(recordStage(join(ROOT, 'reports'), 'record_lookup'))
+    reqId = submitRealRequirement(prepared.cwd, prepared.env, summary)
     await waitForDatabase(host.coordinator, paths.dbPath, paths.coordinatorLog)
     const submitted = readSnapshot(paths.dbPath, reqId)
     if (!submitted.requirement) {
@@ -2090,6 +2078,7 @@ async function main(): Promise<void> {
     if (SUCCESSOR) await runSuccessorAndUpgrade({ paths, summary, failures, reqId })
   } catch (error) {
     log(`执行失败：${errorText(error)}`)
+    if (error instanceof WorkspaceRefusalError) summary['workspaceRefusal'] = true
     failures.push(`执行失败：${errorText(error)}`)
   } finally {
     finalizeRun({ paths, root, summary, failures, coordinator })

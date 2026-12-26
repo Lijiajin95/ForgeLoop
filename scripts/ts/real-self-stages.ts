@@ -26,3 +26,13 @@ export function recordStage(
   appendFileSync(join(reportsDir, 'real-self-stages.jsonl'), `${line}\n`)
   return line
 }
+
+export function submissionPrompt(text: string, clientKey: string) {
+  return [
+    'You are running a ForgeLoop end-to-end check.',
+    'Call the forgeloop_submit_requirement tool exactly once with these arguments:',
+    `text: ${JSON.stringify(text)}`,
+    `client_key: ${JSON.stringify(clientKey)}`,
+    'After the tool returns, answer with the requirement id exactly as returned. Do not call other tools and do not modify files.',
+  ].join('\n')
+}
