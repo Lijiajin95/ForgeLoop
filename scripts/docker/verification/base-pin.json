@@ -5,5 +5,6 @@
   "dshVersion": "0.3.0-rc.2",
   "pnpmVersion": "11.28.5",
   "lockfileSha256": "468ecbbaba5c3499f22b8e46feceaa8759b00e8a6cd0a0dfde0e18030f1f2f8b",
+  "dockerfileSha256": "cbf818c3bd1d2daf8dbb2b3fdaccd7032c5a013971c287e6a7b8cbc854a089ee",
   "builtAt": "2026-12-16T16:37:32.689Z"
 }

@@ -407,7 +407,7 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
   const { docker, context, imageId, signal } = request
   try {
     const sourceSha256 = snapshot(context)
-    const pin = loadImagePin()
+    const pin = loadImagePin(ROOT, context)
     const observedBase = docker.sync(['image', 'inspect', '--format', '{{.Id}}', pin.tag], {}, true)
     if (observedBase === '') {
       throw new Error(
@@ -415,7 +415,7 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
       )
     }
     assertImagePin(pin, {
-      lockfileSha256: lockfileSha256(),
+      lockfileSha256: lockfileSha256(context),
       dshVersion: BASE_DSH_VERSION,
       pnpmVersion: BASE_PNPM_VERSION,
       observedImageId: observedBase,

@@ -1,10 +1,14 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  BASE_DOCKERFILE,
+  BASE_PIN_PATH,
   BASE_NODE_IMAGE,
+  loadImagePin,
   candidateBuildArgs,
   imagePinIssues,
   isVerificationCandidateHistory,
@@ -21,6 +25,7 @@ const PIN: VerificationImagePin = {
   dshVersion: '0.3.0-rc.2',
   pnpmVersion: '11.28.5',
   lockfileSha256: 'b'.repeat(64),
+  dockerfileSha256: 'e'.repeat(64),
   builtAt: '2026-12-16T00:00:00.000Z',
 }
 
@@ -42,6 +47,72 @@ describe('verification base image pin', () => {
     expect(parseImagePin(JSON.stringify({ ...PIN, imageId: 'forgeloop-base:latest' }))).toBeNull()
     expect(parseImagePin(JSON.stringify({ ...PIN, nodeImage: 'node:26' }))).toBeNull()
     expect(parseImagePin(JSON.stringify({ ...PIN, lockfileSha256: 'abc' }))).toBeNull()
+  })
+
+  it('requires a full base definition digest in the pin', () => {
+    for (const digest of [undefined, '', 'invalid', 'a'.repeat(63)]) {
+      expect(parseImagePin(JSON.stringify({ ...PIN, dockerfileSha256: digest }))).toBeNull()
+    }
+  })
+
+  it('verifies the entire base definition on load and tolerates CRLF checkouts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-base-pin-'))
+    try {
+      const definition = 'FROM ' + BASE_NODE_IMAGE + '\nRUN echo original\n'
+      const path = join(dir, BASE_DOCKERFILE)
+      mkdirSync(join(dir, 'scripts/docker/verification'), { recursive: true })
+      const pin = {
+        ...PIN,
+        dockerfileSha256: createHash('sha256').update(definition).digest('hex'),
+      }
+      writeFileSync(join(dir, BASE_PIN_PATH), JSON.stringify(pin))
+      writeFileSync(path, definition.replaceAll('\n', '\r\n'))
+      expect(loadImagePin(dir)).toEqual(pin)
+      writeFileSync(path, definition.replace('original', 'changed'))
+      expect(() => loadImagePin(dir)).toThrow(/Dockerfile\.base.*verify-image-build/u)
+      const repo = join(import.meta.dirname, '../../..')
+      const script = 'scripts/ts/verification-image.ts'
+      mkdirSync(join(dir, 'scripts/ts'))
+      copyFileSync(join(repo, script), join(dir, script))
+      const result = spawnSync(
+        process.execPath,
+        [join(repo, 'scripts/ts/check-repo.ts'), '--static'],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          timeout: 10000,
+        },
+      )
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('Dockerfile.base')
+      expect(result.stdout).not.toContain('build-server')
+      rmSync(path)
+      expect(() => loadImagePin(dir)).toThrow(/Dockerfile\.base/u)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('uses the downloaded image identity but checks the staged definition too', () => {
+    const root = mkdtempSync(join(tmpdir(), 'forgeloop-image-artifact-'))
+    try {
+      const staged = join(root, 'snapshot')
+      const content = 'FROM ' + BASE_NODE_IMAGE + '\n'
+      const digest = createHash('sha256').update(content).digest('hex')
+      for (const dir of [root, staged]) {
+        mkdirSync(join(dir, 'scripts/docker/verification'), { recursive: true })
+        writeFileSync(join(dir, BASE_DOCKERFILE), content)
+      }
+      const pin = { ...PIN, dockerfileSha256: digest }
+      const downloaded = { ...pin, imageId: 'sha256:' + 'd'.repeat(64) }
+      writeFileSync(join(staged, BASE_PIN_PATH), JSON.stringify(pin))
+      writeFileSync(join(root, BASE_PIN_PATH), JSON.stringify(downloaded))
+      expect(loadImagePin(root, staged)).toEqual(downloaded)
+      writeFileSync(join(staged, BASE_DOCKERFILE), content + 'RUN echo drift\n')
+      expect(() => loadImagePin(root, staged)).toThrow(/Dockerfile\.base/u)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('references the base by tag locally, or by registry digest when published', () => {

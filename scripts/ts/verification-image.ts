@@ -32,6 +32,7 @@ export interface VerificationImagePin {
   readonly dshVersion: string
   readonly pnpmVersion: string
   readonly lockfileSha256: string
+  readonly dockerfileSha256: string
   readonly builtAt: string
   readonly repoDigest?: string
 }
@@ -49,9 +50,17 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }
 
+function parseDigest(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value) ? value : undefined
+}
+
+function textDigest(path: string): string {
+  const content = readFileSync(path, 'utf8').replaceAll('\r\n', '\n')
+  return createHash('sha256').update(content, 'utf8').digest('hex')
+}
+
 export function lockfileSha256(root = ROOT): string {
-  const lockfile = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8').replaceAll('\r\n', '\n')
-  return createHash('sha256').update(lockfile, 'utf8').digest('hex')
+  return textDigest(join(root, 'pnpm-lock.yaml'))
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -72,7 +81,8 @@ export function parseImagePin(raw: string): VerificationImagePin | null {
   const nodeImage = text(record['nodeImage'])
   const dshVersion = text(record['dshVersion'])
   const pnpmVersion = text(record['pnpmVersion'])
-  const lockfileSha256Value = text(record['lockfileSha256'])
+  const lockfileSha256Value = parseDigest(record['lockfileSha256'])
+  const dockerfileSha256 = parseDigest(record['dockerfileSha256'])
   const builtAt = text(record['builtAt'])
   if (
     tag === undefined ||
@@ -83,7 +93,7 @@ export function parseImagePin(raw: string): VerificationImagePin | null {
     dshVersion === undefined ||
     pnpmVersion === undefined ||
     lockfileSha256Value === undefined ||
-    !/^[0-9a-f]{64}$/u.test(lockfileSha256Value) ||
+    dockerfileSha256 === undefined ||
     builtAt === undefined
   ) {
     return null
@@ -96,6 +106,7 @@ export function parseImagePin(raw: string): VerificationImagePin | null {
     dshVersion,
     pnpmVersion,
     lockfileSha256: lockfileSha256Value,
+    dockerfileSha256,
     builtAt,
     ...(repoDigest === undefined ? {} : { repoDigest }),
   }
@@ -146,14 +157,20 @@ export function staticPinIssues(
   return issues
 }
 
-export function loadImagePin(root = ROOT): VerificationImagePin {
+export function loadImagePin(root = ROOT, snapshotRoot = root): VerificationImagePin {
   const path = join(root, BASE_PIN_PATH)
   if (!existsSync(path)) {
     throw new Error(`验证镜像 base 未固定：缺少 ${BASE_PIN_PATH}；先运行 just verify-image-build`)
   }
   const pin = parseImagePin(readFileSync(path, 'utf8'))
   if (pin === null) {
-    throw new Error(`验证镜像 base pin 无法解析：${BASE_PIN_PATH}`)
+    throw new Error(`验证镜像 base pin 无法解析：${BASE_PIN_PATH}，请运行 just verify-image-build`)
+  }
+  for (const dir of new Set([root, snapshotRoot])) {
+    const definition = join(dir, BASE_DOCKERFILE)
+    if (!existsSync(definition) || textDigest(definition) !== pin.dockerfileSha256) {
+      throw new Error('Dockerfile.base 缺失或与固定摘要不一致，请运行 just verify-image-build')
+    }
   }
   return pin
 }
@@ -189,8 +206,11 @@ function buildBase(): VerificationImagePin {
   const npmRegistry = process.env['FORGELOOP_VERIFICATION_NPM_REGISTRY']?.trim() ?? ''
   const aptMirror = process.env['FORGELOOP_VERIFICATION_APT_MIRROR']?.trim() ?? ''
   const context = mkdtempSync(join(tmpdir(), 'forgeloop-base-'))
+  let dockerfileSha256: string
+  let lockfileDigest: string
   try {
     for (const file of [
+      BASE_DOCKERFILE,
       'package.json',
       'pnpm-lock.yaml',
       'pnpm-workspace.yaml',
@@ -199,10 +219,13 @@ function buildBase(): VerificationImagePin {
       mkdirSync(dirname(join(context, file)), { recursive: true })
       cpSync(join(ROOT, file), join(context, file))
     }
+    const definition = join(context, BASE_DOCKERFILE)
+    dockerfileSha256 = textDigest(definition)
+    lockfileDigest = lockfileSha256(context)
     dockerText([
       'build',
       '--file',
-      join(ROOT, BASE_DOCKERFILE),
+      definition,
       '--tag',
       tag,
       ...(npmRegistry === '' ? [] : ['--build-arg', `NPM_REGISTRY=${npmRegistry}`]),
@@ -220,7 +243,8 @@ function buildBase(): VerificationImagePin {
     nodeImage: BASE_NODE_IMAGE,
     dshVersion: BASE_DSH_VERSION,
     pnpmVersion: BASE_PNPM_VERSION,
-    lockfileSha256: lockfileSha256(),
+    lockfileSha256: lockfileDigest,
+    dockerfileSha256,
     builtAt: new Date().toISOString(),
   }
   writeFileSync(join(ROOT, BASE_PIN_PATH), `${JSON.stringify(pin, null, 2)}\n`)

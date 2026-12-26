@@ -19,7 +19,7 @@ interface Step {
   readonly command: Launch
 }
 
-const node = (script: string): Launch => launch(process.execPath, [script])
+const node = (...args: string[]): Launch => launch(process.execPath, args)
 
 const withCoverage = process.argv.includes('--coverage')
 const fast = process.argv.includes('--fast')
@@ -35,6 +35,10 @@ if (staticOnly && (withCoverage || fast)) {
 }
 
 const staticSteps: readonly Step[] = [
+  {
+    name: 'verify-image-static',
+    command: node('scripts/ts/verification-image.ts', 'check-static'),
+  },
   {
     name: 'build-server',
     command: pnpmLaunch(['--filter', 'forgeloop-dsh', 'run', 'build:server']),
