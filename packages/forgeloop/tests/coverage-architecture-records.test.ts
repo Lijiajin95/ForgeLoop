@@ -106,6 +106,23 @@ function review(verificationSha256: string) {
 describe('delivery costs', () => {
   beforeEach(candidate)
 
+  it('does not infer a review attribution from the verdict alone', () => {
+    const digest = verify({ ...identity, verdict: 'pass', commands: [{ durationMs: 0 }] })
+    review(digest)
+    const report = JSON.stringify({ ...identity, verdict: 'pass' })
+    db.prepare('UPDATE requirement_business_reviews SET report_json=?, report_sha256=?').run(
+      report,
+      hash(report),
+    )
+    expect(projectDeliveryCosts(db.handle, 'p', window).items).toMatchObject([
+      {
+        executed: 1,
+        commandMs: 0,
+        reviews: [{ kind: null, attempt: 'check', verdict: 'pass' }],
+      },
+    ])
+  })
+
   it('binds reviews to the exact attempt and reports task, commit and build costs at their cutoffs', () => {
     repo.recordTaskRun({
       ...task,
@@ -280,6 +297,12 @@ describe('architecture history', () => {
     ])
   })
 
+  it('does not use legacy binary payloads as parsed architecture points', () => {
+    repo.architectureMetrics.replaceHistory('p', [point])
+    db.handle.exec('UPDATE architecture_commit_points SET payload_json=CAST(payload_json AS BLOB)')
+    expect(repo.architectureMetrics.history('p')).toEqual([])
+  })
+
   it('skips corrupt imported points both when reading and when rolling over a full window', () => {
     const store = repo.architectureMetrics
     const history = Array.from({ length: 90 }, (_, i) => ({
@@ -436,6 +459,44 @@ describe('observation windows', () => {
     expect(() => store.recordBoardRequest('p', at, -1)).toThrow(/CHECK/)
   })
 
+  it('keeps the newest measured result for each independent replacement scenario', () => {
+    const store = repo.architectureObservations
+    const trial = (cohort: string, when: string, elapsedMs: number) =>
+      store.record('p', {
+        metric: 'replacement-cost',
+        cohort,
+        source: { kind: 'scenario', ref: 'timed replacement' },
+        from: when,
+        to: when,
+        completeness: 'partial',
+        samples: [
+          {
+            id: cohort,
+            at: when,
+            values: { components: 1, contracts: 0, lines: 0, elapsedMs, attempted: 1, passed: 1 },
+          },
+        ],
+      })
+    trial('clock', start, 500)
+    trial('clock', at, 150)
+    trial('store', at, 300)
+    const results = () => store.read('p', window).filter(({ key }) => key === 'replacement-cost')
+    expect(
+      results().map((row) => [
+        row.cohort,
+        row.samples,
+        row.values.find((v) => v.label[1] === 'Median replacement time')?.value,
+      ]),
+    ).toEqual([
+      ['clock', 1, 150],
+      ['store', 1, 300],
+    ])
+    db.handle.exec(
+      "UPDATE architecture_observation_batches SET payload_json=CAST(payload_json AS BLOB) WHERE cohort='clock'",
+    )
+    expect(results().map((row) => row.cohort)).toEqual(['store'])
+  })
+
   it('replaces only the chosen library commit and leaves unrelated observations intact', () => {
     const store = repo.architectureObservations
     const batch = {
@@ -531,6 +592,21 @@ describe('task evidence', () => {
   beforeEach(() => {
     candidate()
     recordCommit()
+  })
+
+  it('falls back to the artifact clock for charged work if the task clock is damaged', () => {
+    linkedTask('legacy-work', ['a.ts'], 'invalid')
+    const item = {
+      requirement: 'r',
+      planVersion: 1,
+      task: 'legacy-work',
+      reworkMs: 800,
+      reason: 'repair',
+    }
+    const batch = evidence({ taskCosts: [item] }).find((row) => row.metric === 'change-burden-debt')
+    expect(batch?.samples).toMatchObject([
+      { id: 'r/1/legacy-work', at, values: { totalMs: 10000, reworkMs: 800 } },
+    ])
   })
 
   it('keeps incomplete, invalid and unlinked artifacts out of file impact counts', () => {
@@ -847,4 +923,24 @@ it('rejects links with a stale version, wrong baseline, missing candidate or mis
     { taskId: 'orphan', commitSha: null, reasons: ['invalid-task-link'] },
     { taskId: 'version', commitSha: null, reasons: ['wrong-requirement-version'] },
   ])
+})
+
+it('discards unreadable task and deployment clocks rather than counting them as work', () => {
+  candidate()
+  linkedTask('bad-clock', ['a.ts'])
+  deployment('old', 'staging')
+  db.prepare(
+    "INSERT INTO deployment_attempts(intent_id,op,state,started_at,finished_at) VALUES('old','apply','failed',?,?)",
+  ).run(start, at)
+  const read = () => workflowObservationBatches(db.handle, 'p', window)
+  expect(read().map((b) => b.metric)).toEqual(
+    expect.arrayContaining(['change-burden-debt', 'dora-outcomes', 'coordinated-release']),
+  )
+  db.handle.exec(`UPDATE requirement_task_runs SET updated_at='2461394.5';
+    UPDATE deployment_attempts SET finished_at='2461394.5';
+    UPDATE deployment_intents SET updated_at='2461394.5';`)
+  const metrics = read().map((b) => b.metric)
+  expect(metrics).not.toContain('change-burden-debt')
+  expect(metrics).not.toContain('dora-outcomes')
+  expect(metrics).not.toContain('coordinated-release')
 })

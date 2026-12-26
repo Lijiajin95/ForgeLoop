@@ -104,13 +104,6 @@ function iso(value: number): string {
   return new Date(value).toISOString()
 }
 
-function rowsOf(value: readonly unknown[]): Row[] {
-  return value.flatMap((item) => {
-    const row = asRecord(item)
-    return row === undefined ? [] : [row]
-  })
-}
-
 function filesOf(raw: unknown): readonly string[] {
   if (typeof raw !== 'string') return []
   try {
@@ -150,13 +143,11 @@ function joined(db: DatabaseSync, project: string, table: string, columns: strin
     .split(',')
     .map((column) => 't.' + column.trim())
     .join(', ')
-  return rowsOf(
-    db
-      .prepare(
-        `SELECT ${selected} FROM ${table} t JOIN requirements r ON r.req_id = t.req_id WHERE r.project = ?`,
-      )
-      .all(project),
-  )
+  return db
+    .prepare(
+      `SELECT ${selected} FROM ${table} t JOIN requirements r ON r.req_id = t.req_id WHERE r.project = ?`,
+    )
+    .all(project)
 }
 
 function firstBy(rows: readonly Row[], keyOf: (row: Row) => string): Map<string, Row> {
@@ -295,22 +286,21 @@ function loadDeliveries(db: DatabaseSync, project: string): Map<string, Delivery
 
 function loadIntents(db: DatabaseSync, project: string): Map<string, string> {
   const result = new Map<string, string>()
-  for (const row of rowsOf(
-    db
-      .prepare(
-        'SELECT requirement_id, artifact_sha256, state FROM deployment_intents WHERE project = ?',
-      )
-      .all(project),
-  ))
+  for (const row of db
+    .prepare(
+      'SELECT requirement_id, artifact_sha256, state FROM deployment_intents WHERE project = ?',
+    )
+    .all(project))
     result.set(text(row['requirement_id']) + '|' + text(row['artifact_sha256']), text(row['state']))
   return result
 }
 
 function loadProject(db: DatabaseSync, project: string): Loaded {
   const statuses = new Map(
-    rowsOf(
-      db.prepare('SELECT req_id, status FROM requirements WHERE project = ?').all(project),
-    ).map((row) => [text(row['req_id']), text(row['status'])]),
+    db
+      .prepare('SELECT req_id, status FROM requirements WHERE project = ?')
+      .all(project)
+      .map((row) => [text(row['req_id']), text(row['status'])]),
   )
   const plans = new Map(
     joined(db, project, 'requirement_task_plans', 'req_id, plan_version, plan').map((row) => [
@@ -505,10 +495,7 @@ function followLineage(input: {
 }): Set<string> {
   const byIdentity = new Map(input.candidates.map((item) => [item.candidateSha256, item]))
   const visited = new Set(input.start.identities)
-  const queue = [...input.start.identities]
-  while (queue.length > 0) {
-    const current = queue.shift()
-    if (current === undefined) continue
+  for (const current of visited) {
     for (const row of input.lineage) {
       if (text(row['predecessor_candidate_sha256']) !== current) continue
       if (input.planVersion !== null && number(row['requirement_version']) !== input.planVersion)
@@ -520,7 +507,6 @@ function followLineage(input: {
       if (candidate === undefined) continue
       if (candidateFailure(candidate, input.planVersion, input.baseline) !== null) continue
       visited.add(successor)
-      queue.push(successor)
     }
   }
   return visited
@@ -618,9 +604,7 @@ function resolveTask(input: {
     planVersion: planVersionValue,
     baseline: input.baseline,
     candidates,
-    links: (input.loaded.links.get(input.id) ?? []).filter(
-      (row) => text(row['task_diff_sha256']) === input.taskDiff,
-    ),
+    links: input.loaded.links.get(input.id) ?? [],
     commits,
     toMs: input.toMs,
   })
@@ -812,9 +796,8 @@ export function taskEvidenceChains(
     const artifactAt = millis(loaded.artifacts.get(id)?.['recorded_at'])
     const runAt = millis(loaded.runs.get(id)?.['updated_at'])
     const artifactIn = inWindow(artifactAt, fromMs, toMs)
-    if (!artifactIn && !inWindow(runAt, fromMs, toMs)) continue
     const at = artifactIn ? artifactAt : runAt
-    if (at === null) continue
+    if (at === null || (!artifactIn && !inWindow(at, fromMs, toMs))) continue
     result.push(chainOf(id, loaded, { at, toMs, artifactIn }))
   }
   result.sort((left, right) => left.at.localeCompare(right.at) || left.id.localeCompare(right.id))

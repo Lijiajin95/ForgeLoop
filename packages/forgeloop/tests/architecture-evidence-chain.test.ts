@@ -718,3 +718,26 @@ describe('resolution of candidate repairs', () => {
     ])
   })
 })
+
+it('does not treat a corrupt plan or task linkage from a different patch as commit evidence', () => {
+  requirement('invalid-link')
+  plan('invalid-link', 1, ['t'])
+  artifact('invalid-link', 't', SHA('current'))
+  candidate('invalid-link', 1, SHA('candidate'), SHA('other'))
+  commit('invalid-link', SHA('candidate'), ['src/a.ts'])
+  repo.taskEvidence.recordTaskCandidateLink({
+    requirementId: 'invalid-link',
+    planVersion: 1,
+    taskId: 't',
+    taskDiffSha256: SHA('other'),
+    candidateSha256: SHA('candidate'),
+    relation: 'integration',
+    requirementVersion: 1,
+    baselineCommit: BASELINE,
+    createdAt: NOW,
+  })
+  db.handle.exec('UPDATE requirement_task_plans SET plan=CAST(plan AS BLOB)')
+  expect(taskEvidenceChains(db.handle, { project: 'p', from: null, to: NOW })).toMatchObject([
+    { commitSha: null, reasons: ['no-linked-candidate'] },
+  ])
+})

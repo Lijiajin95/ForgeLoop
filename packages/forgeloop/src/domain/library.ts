@@ -49,7 +49,7 @@ export type EntryProvenance = 'user' | 'code'
 
 export const ENTRY_PROVENANCES: readonly EntryProvenance[] = ['user', 'code']
 
-export function isEntryProvenance(value: string): value is EntryProvenance {
+export function isEntryProvenance(value: unknown): value is EntryProvenance {
   return value === 'user' || value === 'code'
 }
 

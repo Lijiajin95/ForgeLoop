@@ -36,7 +36,7 @@ function backfillIssue(
   current: LibraryEntryRow | null,
 ): string {
   const entry = parseLibraryEntry(body, item.entry.path)
-  if (entry.id !== item.entry.id || !isEntryProvenance(entry.provenanceKind ?? ''))
+  if (entry.id !== item.entry.id || !isEntryProvenance(entry.provenanceKind))
     return '条目身份或来源无法核实'
   if (entry.status !== 'draft' || !entry.source.startsWith('library-rebuild:'))
     return '仅回填重建草稿'

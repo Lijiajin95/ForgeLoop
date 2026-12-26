@@ -236,3 +236,12 @@ it('rejects the replacement drill if the original clock is already wrong', async
   })
   await expect(import('../src/cli/architecture-drill.js')).rejects.toThrow('基准时钟未通过验收')
 })
+
+it('uses the relative records root when HOME is missing without writing outside the selected project', async () => {
+  vi.stubEnv('HOME', undefined)
+  const projectId = 'nonexistent-' + createHash('sha256').update(project).digest('hex').slice(0, 12)
+  const error = join('.forgeloop', 'records', 'projects', projectId, 'records.sqlite')
+  await expect(
+    backfill('--project-path', project, '--project', projectId, '--dry-run'),
+  ).rejects.toThrow(error)
+})

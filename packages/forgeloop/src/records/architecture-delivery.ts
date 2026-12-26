@@ -65,15 +65,16 @@ function attemptFacts(attempts: Row[]) {
     digest: row['report_sha256'],
     commands: commandCost(report(row)),
   }))
-  const complete = facts.length > 0 && facts.every((f) => f.commands !== null)
+  const commands = facts.map((fact) => fact.commands).filter((item) => item !== null)
+  const complete = commands.length > 0 && commands.length === facts.length
   return {
     verification: facts,
     attempts: facts.length,
     firstVerification: facts[0]?.verdict ?? null,
     blockedAttempts: facts.filter((a) => a.verdict === 'block').length,
-    executed: complete ? facts.reduce((n, a) => n + (a.commands?.executed ?? 0), 0) : null,
-    reused: complete ? facts.reduce((n, a) => n + (a.commands?.reused ?? 0), 0) : null,
-    commandMs: complete ? facts.reduce((n, a) => n + (a.commands?.ms ?? 0), 0) : null,
+    executed: complete ? commands.reduce((n, item) => n + item.executed, 0) : null,
+    reused: complete ? commands.reduce((n, item) => n + item.reused, 0) : null,
+    commandMs: complete ? commands.reduce((n, item) => n + item.ms, 0) : null,
   }
 }
 

@@ -328,13 +328,13 @@ export class SessionIntake {
       return
     }
     const only = pending[0]
-    if (only && intent.shape !== 'handover')
-      return this.answerOpenQuestion({ ...input, only, intent })
-    if (intent.write) {
+    if (intent.shape === 'handover' || (!only && intent.write)) {
       await this.submitOne({ ...input, text: handoverTextOf(intent, text) })
       return
     }
-    this.appendDialogue(session, { ...input, pendingReqId: only?.reqId }, intent, text)
+    const dialogue = { ...intent, shape: intent.shape }
+    if (only) return this.answerOpenQuestion({ ...input, only, intent: dialogue })
+    this.appendDialogue(session, input, dialogue, text)
   }
 
   private async answerOpenQuestion(input: {
@@ -346,7 +346,7 @@ export class SessionIntake {
     at: string
     text: string
     only: { reqId: string; questionIds: readonly string[]; questions: readonly string[] }
-    intent: DialogueIntent
+    intent: DialogueIntent & { shape: DialogueEventData['shape'] }
   }): Promise<void> {
     const statements = dialogueParts(input.text).filter((part) => part.kind === 'statement')
     const answerText = statements.map((part) => part.text).join('，')
@@ -752,7 +752,7 @@ export class SessionIntake {
       at: string
       pendingReqId?: string | undefined
     },
-    intent: DialogueIntent,
+    intent: DialogueIntent & { shape: DialogueEventData['shape'] },
     text: string,
   ): void {
     const requirements = this.sessionRequirements(target.sessionId)
@@ -765,7 +765,7 @@ export class SessionIntake {
       sessionId: target.sessionId,
       messageId: target.messageId,
       turn: target.turn,
-      shape: intent.shape === 'handover' ? 'statement' : intent.shape,
+      shape: intent.shape,
       text,
       answer: this.dialogueAnswer({ intent, text, requirements, viewed }),
       ...this.dialogueEvidence(viewed, text),
