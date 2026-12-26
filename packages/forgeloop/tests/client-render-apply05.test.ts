@@ -4,7 +4,7 @@ import type { ElementType } from 'react'
 
 import { BoardView } from '../src/client/parts/part-apply-05'
 import { setT } from '../src/client/parts/part-apply-01'
-import { DetailPane, QueuePane } from '../src/client/parts/part-apply-01'
+import { DetailPane, QueuePane, TaskRow } from '../src/client/parts/part-apply-01'
 import { ProductPane, ProjectMigrationPanel } from '../src/client/parts/part-apply-02'
 import { ReliabilityPane } from '../src/client/parts/part-apply-03'
 import { OpsPane, StageBoard } from '../src/client/parts/part-apply-04'
@@ -381,6 +381,11 @@ function invoke(element: ElementNode, name: string, event: unknown = domEvent())
 
 function invokeArgs(element: ElementNode, name: string, ...args: unknown[]): unknown {
   return handlerOf(element, name)(...args)
+}
+
+function renderComponent(element: ElementNode): unknown {
+  if (!isHandler(element.type)) throw new Error('expected a callable component')
+  return element.type(element.props)
 }
 
 interface EndpointCall {
@@ -781,7 +786,10 @@ describe('primary navigation and project materials', () => {
     ])
     invoke(buttonByText(node, 'nav.reliability'), 'onClick')
     expect(byClass(rerender(), 'flb-overlay')).toHaveLength(0)
-    expect(oneType(rerender(), ReliabilityPane).props['tab']).toBe('overview')
+    const overview = oneType(rerender(), ReliabilityPane)
+    expect(overview.props['tab']).toBe('overview')
+    invoke(overview, 'onTab', 'tests')
+    expect(oneType(rerender(), ReliabilityPane).props['tab']).toBe('tests')
     const menu = oneClass(rerender(), 'flb-project-menu')
     expect(textOf(menu)).toContain('nav.projectMaterials')
     invoke(buttonByText(menu, 'nav.product'), 'onClick')
@@ -801,6 +809,20 @@ describe('primary navigation and project materials', () => {
     expect(elementsOf(restored).some((element) => element.type === ProjectMigrationPanel)).toBe(
       false,
     )
+  })
+
+  it('closes project materials and returns focus to the disclosure after following its link', () => {
+    const board = makeBoard({ requirements: [makeRequirement()] })
+    const node = render(baseSeed({ feed: readyFeed(board) }))
+    const focus = vi.fn()
+    const disclosure = { open: true, querySelector: vi.fn(() => ({ focus })) }
+    invoke(buttonByText(oneClass(node, 'flb-project-menu'), 'nav.checks'), 'onClick', {
+      currentTarget: { closest: vi.fn(() => disclosure) },
+    })
+    expect(disclosure.open).toBe(false)
+    expect(disclosure.querySelector).toHaveBeenCalledExactlyOnceWith('summary')
+    expect(focus).toHaveBeenCalledOnce()
+    expect(oneType(rerender(), ReliabilityPane).props['tab']).toBe('tests')
   })
 
   it('keeps the architecture report accessible when the requirements feed is unavailable', () => {
@@ -1264,6 +1286,49 @@ describe('board body content', () => {
 })
 
 describe('requirement task navigation', () => {
+  it('opens the issue linked to the selected plan when another requirement has the same task ID', async () => {
+    const requirement = makeRequirement({ reqId: 'req-target', planVersion: 3 })
+    const task = makeTask({ reqId: 'req-target', planVersion: 3, state: 'failed' })
+    const issue = makeIssue({ reqId: 'req-target', taskId: 't1', title: '核对失败证据' })
+    const board = makeBoard({
+      requirements: [makeRequirement(), requirement],
+      tasks: [makeTask(), makeTask({ reqId: 'req-target', planVersion: 2 }), task],
+      issues: [makeIssue({ taskId: 't1' }), issue],
+    })
+    const calls = stubFetch({ board: () => board })
+    const node = render(
+      baseSeed({
+        feed: readyFeed(board),
+        auto: false,
+        overlay: 'detail',
+        tab: 'relations',
+        selection: { kind: 'requirement', reqId: 'req-target', taskId: '', issueId: '' },
+      }),
+    )
+    const relations = renderComponent(oneType(node, DetailPane))
+    const taskRow = renderComponent(oneType(relations, TaskRow))
+    invoke(buttonByText(taskRow, '⚠ 核对失败证据'), 'onClick')
+
+    const selected = oneType(rerender(), DetailPane)
+    expect(selected.props['selection']).toMatchObject({
+      kind: 'issue',
+      reqId: 'req-target',
+      taskId: 't1',
+      issueId: 'i1',
+      planVersion: 3,
+    })
+    expect(selected.props['tab']).toBe('overview')
+    expect(selected.props['issue']).toEqual(issue)
+    expect(selected.props['task']).toEqual(task)
+    runEffects()
+    await flushMicrotasks()
+    expect(calls.find((call) => call.endpoint === 'task')?.body).toMatchObject({
+      reqId: 'req-target',
+      taskId: 't1',
+      planVersion: 3,
+    })
+  })
+
   it.each(['t1', '当前任务目标'])(
     'opens the owning requirement and its current plan from search for %s',
     async (query) => {

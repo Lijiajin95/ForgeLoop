@@ -13,7 +13,7 @@ import {
   refreshLibraryIndex,
 } from '../src/runtime/library-docs.js'
 import { libraryArchitectureEvidence } from '../src/runtime/architecture-library.js'
-import { resolveLibraryVersion } from '../src/runtime/library-versions.js'
+import { libraryVersionAt, resolveLibraryVersion } from '../src/runtime/library-versions.js'
 import { loadLibraryFromStore, publishLibraryEntry } from '../src/runtime/library-storage.js'
 
 const NOW = '2026-12-18T07:19:42.923Z'
@@ -25,7 +25,7 @@ function entryBody(fields: Record<string, unknown>, text: string): string {
 
 function header(
   id: string,
-  status: 'draft' | 'confirmed',
+  status: 'draft' | 'confirmed' | 'superseded',
   source: string,
 ): Record<string, unknown> {
   return {
@@ -71,9 +71,9 @@ afterEach(() => {
 
 function publish(
   id: string,
-  status: 'draft' | 'confirmed',
+  status: 'draft' | 'confirmed' | 'superseded',
   text: string,
-  options: { source?: string; sourcePath?: string } = {},
+  options: { source?: string; sourcePath?: string; now?: string } = {},
 ) {
   const result = publishLibraryEntry({
     recordsRoot: records,
@@ -88,7 +88,7 @@ function publish(
     ),
     changeReason: status + ' revision',
     changedBy: 'test',
-    now: NOW,
+    now: options.now ?? NOW,
     ...(options.sourcePath === undefined ? {} : { sourcePath: options.sourcePath }),
   })
   if (!result.ok) throw new Error(result.reason)
@@ -692,5 +692,59 @@ describe('library snapshot consistency under repeated storage rows', () => {
     } finally {
       history.mockRestore()
     }
+  })
+})
+
+describe('historical library reads at a cutoff', () => {
+  const id = 'policy.archive'
+  const first = '2026-12-01T12:00:00.000Z'
+  const second = '2026-12-02T12:00:00.000Z'
+  const third = '2026-12-03T12:00:00.000Z'
+  const fourth = '2026-12-04T12:00:00.000Z'
+
+  function at(time: string) {
+    const row = repo.libraryStore.byId(id)
+    if (!row) throw new Error('missing history fixture')
+    return libraryVersionAt({
+      library: repo.libraryStore,
+      recordsRoot: records,
+      row,
+      cutoff: Date.parse(time),
+    })
+  }
+
+  it('keeps the earlier confirmed policy effective across successive drafts and a later confirmation', () => {
+    publish(id, 'confirmed', 'Original policy', { now: first })
+    publish(id, 'draft', 'First proposed change', { now: second })
+    publish(id, 'draft', 'Second proposed change', { now: third })
+    publish(id, 'confirmed', 'New policy', { now: fourth })
+    db.prepare(
+      'UPDATE library_entries SET confirmed_version=4, confirmed_by=?, confirmed_at=? WHERE id=?',
+    ).run('fixture', fourth, id)
+    const beforeApproval = at(third)
+    expect(beforeApproval).toMatchObject({ version: 1, confirmed: true })
+    expect(beforeApproval).toHaveProperty('body', expect.stringContaining('Original policy'))
+    const afterApproval = at(fourth)
+    expect(afterApproval).toMatchObject({ version: 4, confirmed: true })
+    expect(afterApproval).toHaveProperty('body', expect.stringContaining('New policy'))
+  })
+
+  it('keeps an earlier retirement boundary when later edits are still drafts', () => {
+    publish(id, 'confirmed', 'Retired policy', { now: first })
+    publish(id, 'superseded', 'Retirement', { now: second })
+    publish(id, 'draft', 'Replacement proposal', { now: third })
+    publish(id, 'confirmed', 'Future approval', { now: fourth })
+    expect(at(second)).toBe('superseded')
+    const replacement = at(third)
+    expect(replacement).toMatchObject({ version: 3, confirmed: false })
+    expect(replacement).toHaveProperty('body', expect.stringContaining('Replacement proposal'))
+  })
+
+  it('reports a corrupted historical body without substituting the subsequently verified policy', () => {
+    const old = publish(id, 'confirmed', 'Earlier policy', { now: first })
+    publish(id, 'confirmed', 'Later policy', { now: fourth })
+    writeFileSync(old.path, 'wrong historical body')
+    expect(at(second)).toBe('version-body-digest-mismatch')
+    expect(at(fourth)).toMatchObject({ version: 2, confirmed: true })
   })
 })

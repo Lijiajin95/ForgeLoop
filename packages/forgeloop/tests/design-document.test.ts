@@ -771,6 +771,57 @@ it('keeps an already running attempt as stale audit and schedules only the revis
   }
 })
 
+it('rejects superseded versioned and legacy claims even when they reach execution after a revision', async () => {
+  const root = projectRoot()
+  const path = 'docs/product/superseded.md'
+  writeDoc(root, path, DOC)
+  const beforeAnalyze = vi.fn(() => Promise.resolve())
+  const runtime = runtimeFor(root, { beforeAnalyze })
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+    const { reqId } = dataOf(intake.intake(input))
+    const claim = requireValue(runtime.repo.claimNextRequest('old-coordinator', runtime.now()))
+    expect(claim.source).toBe('system:intake:v1')
+    writeDoc(root, path, DOC_REVISED)
+    expect(dataOf(intake.intake(input))).toMatchObject({ reqId, requirementVersion: 2 })
+    for (const request of [claim, { ...claim, source: 'system:intake' }]) {
+      await expect(
+        runtime.executeRequest(request, new AbortController().signal),
+      ).resolves.toMatchObject({
+        state: 'failed',
+        detail: '需求已修订，原分析请求已过期',
+      })
+    }
+    expect(beforeAnalyze).not.toHaveBeenCalled()
+    expect(runtime.requirementQueue.pending()).toMatchObject([{ requirementId: reqId }])
+  } finally {
+    runtime.close()
+  }
+})
+
+it('checks the stop record again when a claimed analysis actually starts', async () => {
+  const root = projectRoot()
+  const path = 'docs/product/late-stop.md'
+  writeDoc(root, path, DOC)
+  const beforeAnalyze = vi.fn(() => Promise.resolve())
+  const runtime = runtimeFor(root, { beforeAnalyze })
+  try {
+    const { reqId } = dataOf(
+      designDocumentIntakeOf(runtime).intake({ path, by: 'owner', source: 'dsh-session:s1:m1' }),
+    )
+    const claim = requireValue(runtime.repo.claimNextRequest('old-coordinator', runtime.now()))
+    expect(runtime.stop({ reqId, by: 'owner', reason: '只读复核' }).ok).toBe(true)
+    await expect(
+      runtime.executeRequest(claim, new AbortController().signal),
+    ).resolves.toMatchObject({ state: 'failed', detail: `需求 ${reqId} 已停止` })
+    expect(beforeAnalyze).not.toHaveBeenCalled()
+    expect(runtime.repo.activeStop(reqId)).not.toBeNull()
+  } finally {
+    runtime.close()
+  }
+})
+
 it('records an interrupted superseded request and claims the revised version after restart', async () => {
   const root = projectRoot()
   const path = 'docs/product/interrupted.md'

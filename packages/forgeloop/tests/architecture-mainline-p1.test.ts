@@ -11,15 +11,18 @@ import { syncArchitectureMainline } from '../src/runtime/architecture-collector.
 import { MainlineMonitor, scanPath, historyPath } from '../src/runtime/architecture-mainline.js'
 import {
   architectureSyncStatus,
+  claimArchitectureWrite,
   queueArchitectureSync,
 } from '../src/records/architecture-mainline.js'
+import { appendReview } from '../src/records/architecture-semantic-reviews.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { recordOf } from './support/runtime.js'
+import { recordOf, requireValue } from './support/runtime.js'
 import { collectArchitectureP1 } from '../../../scripts/ts/architecture-p1.ts'
 import { ArchitectureP1Store } from '../src/records/architecture-p1.js'
 
 const cliPath = fileURLToPath(new URL('../../../scripts/ts/architecture-p1.ts', import.meta.url))
+const workerPath = fileURLToPath(new URL('../lib/cli/architecture-sync.js', import.meta.url))
 const src = 'packages/forgeloop/src'
 const project = 'sample'
 let root: string
@@ -127,11 +130,209 @@ it('restores a missing ready status from intact data without invoking a backgrou
     })
     await monitor.check(Date.now() + 86400001)
     expect(repo.architectureP1.snapshot(project, ref)?.generatedAt).toBe(date)
+
+    expect(queueArchitectureSync(db.handle, project, { ...status, auditWindows: true })).toBe(true)
+    await sync()
+    expect(architectureSyncStatus(db.handle, project)).toMatchObject({
+      state: 'ready',
+      complete: 4,
+    })
+    expect(architectureSyncStatus(db.handle, project)?.auditWindows).toBeUndefined()
+    expect(repo.architectureP1.snapshot(project, ref)?.generatedAt).toBe(date)
   } finally {
     await monitor.stop()
     repo.close()
   }
 }, 60000)
+
+it('retries a leased in-process audit without publishing a corrupt repair', async () => {
+  const { base, complex, fix, ref } = fixture()
+  const config = { project, projectPath: root, recordsRoot: join(root, 'records') }
+  const db = Database.open(join(config.recordsRoot, 'projects', project, 'records.sqlite'))
+  const repo = new Repository(db)
+  const monitor = new MainlineMonitor(repo, config)
+  const original = workspace.runCommand
+  const now = Date.now()
+  const state = () => architectureSyncStatus(db.handle, project)
+  const versions = () =>
+    [base, complex, fix, ref].map(
+      (commit) => repo.architectureP1.snapshot(project, commit)?.generatedAt,
+    )
+  const damaged = JSON.stringify({ deflateV1: 'AAAA' })
+  let corruptStage = true
+  let workerCalls = 0
+  try {
+    await syncArchitectureMainline(repo, config, ref, new AbortController().signal)
+    const before = versions()
+    db.prepare(
+      "UPDATE architecture_weighted_propagation SET payload_json=? WHERE project=? AND commit_sha=? AND window_key='last-30-days'",
+    ).run(damaged, project, complex)
+    const previous = {
+      ...requireValue(state()),
+      state: 'queued',
+      windowAuditBaseAt: new Date(now - 86_400_001).toISOString(),
+      nextAt: new Date(now - 1).toISOString(),
+    } as const
+    expect(queueArchitectureSync(db.handle, project, previous)).toBe(true)
+
+    vi.spyOn(workspace, 'runCommand').mockImplementation(async (bin, args, cwd, options) => {
+      if (args[0] === workerPath) {
+        workerCalls += 1
+        expect(args.slice(1)).toEqual([project, config.recordsRoot, ref])
+        expect(state()).toMatchObject({
+          state: workerCalls === 1 ? 'queued' : 'failed',
+          complete: workerCalls === 1 ? 0 : 3,
+          auditWindows: true,
+        })
+        try {
+          await syncArchitectureMainline(repo, config, ref, new AbortController().signal)
+          return { code: 0, stdout: '', stderr: '' }
+        } catch (error) {
+          return {
+            code: 1,
+            stdout: '',
+            stderr: error instanceof Error ? error.message : String(error),
+          }
+        }
+      }
+      const result = await original(bin, args, cwd, options)
+      if (corruptStage && args[0] === historyPath && result.code === 0) {
+        const stage = new DatabaseSync(requireValue(args[args.indexOf('--db') + 1]))
+        try {
+          const changed = stage
+            .prepare(
+              "UPDATE architecture_weighted_propagation SET payload_json=? WHERE project=? AND commit_sha=? AND window_key='last-30-days'",
+            )
+            .run(damaged, project, complex)
+          expect(changed.changes).toBe(1)
+        } finally {
+          stage.close()
+        }
+      }
+      return result
+    })
+
+    const holder = requireValue(claimArchitectureWrite(db.handle, project))
+    try {
+      await monitor.check(now)
+      expect(workerCalls).toBe(0)
+      expect(state()).toEqual(previous)
+    } finally {
+      holder.release()
+    }
+
+    await monitor.check(now)
+    expect(workerCalls).toBe(1)
+    expect(state()).toMatchObject({
+      state: 'failed',
+      auditWindows: true,
+      complete: 3,
+      error: '主线发布校验未通过，窗口正文损坏',
+    })
+    expect(versions()).toEqual(before)
+    expect(() => repo.architectureP1.weightedPropagation(project, complex, 'last-30-days')).toThrow(
+      '窗口记录损坏',
+    )
+    corruptStage = false
+    await monitor.check(Date.parse(requireValue(state()?.nextAt)) + 1)
+    expect(workerCalls).toBe(2)
+    expect(state()).toMatchObject({ state: 'ready', complete: 4, total: 4 })
+    expect(state()?.auditWindows).toBeUndefined()
+    expect(versions().map((date, index) => date !== before[index])).toEqual([
+      false,
+      true,
+      false,
+      true,
+    ])
+    expect(repo.architectureP1.weightedPropagation(project, complex, 'last-30-days')).toMatchObject(
+      {
+        window: { cutoff: complex, spec: { kind: 'days', days: 30 } },
+      },
+    )
+  } finally {
+    await monitor.stop()
+    repo.close()
+  }
+}, 60000)
+
+it.each([
+  ['changed main ref', '主线已更新'],
+  ['new library review', '需求库或复核证据已更新'],
+  ['missing batch timestamp', '主线明细与批次时间不匹配'],
+  ['missing window pair', '主线发布校验未通过，缺少完整明细'],
+  ['noncontiguous history order', '主线发布校验未通过，缺少完整明细'],
+] as const)(
+  'rejects a publish after %s without keeping staged rows',
+  async (fault, message) => {
+    const { ref, fix } = fixture()
+    const config = { project, projectPath: root, recordsRoot: join(root, 'records') }
+    const repo = new Repository(Database.open(':memory:'))
+    if (fault === 'noncontiguous history order') {
+      repo.db.handle.exec(
+        `CREATE TRIGGER displace_first_point AFTER INSERT ON architecture_commit_points
+           WHEN NEW.position=0 BEGIN
+             UPDATE architecture_commit_points SET position=9 WHERE project=NEW.project AND commit_sha=NEW.commit_sha;
+           END`,
+      )
+    }
+    const original = workspace.runCommand
+    vi.spyOn(workspace, 'runCommand').mockImplementation(async (bin, args, cwd, options) => {
+      const result = await original(bin, args, cwd, options)
+      if (args[0] !== historyPath || result.code !== 0) return result
+      if (fault === 'changed main ref') {
+        git('branch', '-f', 'main', fix)
+      } else if (fault === 'new library review') {
+        appendReview(
+          repo.db.handle,
+          project,
+          {
+            id: 'rules.mapping',
+            version: 1,
+            digest: 'a'.repeat(64),
+            path: 'src/service.ts',
+            commit: ref,
+            action: 'reject',
+            target: 'src/service.ts',
+            capability: '',
+            component: '',
+            reason: 'fixture reassessment',
+            reviewedAt: new Date().toISOString(),
+          },
+          { candidate: 'b'.repeat(64), sessionId: 'fixture' },
+        )
+      } else if (fault !== 'noncontiguous history order') {
+        const stage = new DatabaseSync(requireValue(args[args.indexOf('--db') + 1]))
+        try {
+          const statement =
+            fault === 'missing batch timestamp'
+              ? "UPDATE architecture_p1_snapshots SET generated_at='2000-01-01T00:00:00Z' WHERE project=? AND commit_sha=?"
+              : "DELETE FROM architecture_weighted_propagation WHERE project=? AND commit_sha=? AND window_key='last-30-days'"
+          expect(
+            stage.prepare(statement).run(project, fault === 'missing batch timestamp' ? fix : ref)
+              .changes,
+          ).toBe(1)
+        } finally {
+          stage.close()
+        }
+      }
+      return result
+    })
+    try {
+      await expect(
+        syncArchitectureMainline(repo, config, ref, new AbortController().signal),
+      ).rejects.toThrow(message)
+      expect(repo.architectureMetrics.history(project)).toEqual([])
+      expect(repo.architectureP1.snapshots(project)).toEqual([])
+      expect(architectureSyncStatus(repo.db.handle, project)).toMatchObject({
+        state: 'failed',
+        complete: 0,
+      })
+    } finally {
+      repo.close()
+    }
+  },
+  60000,
+)
 
 function git(...args: string[]): string {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim()
