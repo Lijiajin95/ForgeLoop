@@ -95,6 +95,7 @@
     "order": 20,
     "data_path": "/api/forgeloop/board",
     "clarification_answer_endpoint": "answer-clarification",
+    "architecture_delivery_endpoint": "architecture-delivery",
     "architecture_detail_endpoint": "architecture-detail",
     "architecture_evaluation_endpoint": "architecture-evaluate"
   },

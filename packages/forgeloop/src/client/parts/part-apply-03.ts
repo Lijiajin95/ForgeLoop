@@ -13,6 +13,7 @@ import {
 } from './part-apply-01'
 import { ReliabilityBar, ReliabilityTrend } from './part-apply-02'
 import { ArchitectureHistory } from './architecture-history'
+import { ArchitectureDelivery } from './architecture-delivery'
 import { TestMetricsPanel } from './test-metrics-panel'
 
 type ReliabilitySnapshotView = ReliabilityContract.ReliabilitySnapshotView
@@ -97,6 +98,15 @@ export function ReliabilityPane(props: {
           measurement: report.measurement,
         })
       : [
+          props.architectureReader
+            ? h(ArchitectureDelivery, {
+                reader: props.architectureReader,
+                t,
+                window: report.window.key,
+                revision: report.revision,
+                onOpen: props.onOpenRequirement,
+              })
+            : null,
           h(ArchitectureHistory, {
             t,
             points: report.history.architecture ?? [],

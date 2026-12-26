@@ -11,7 +11,8 @@ import {
   cancelArchitectureEvaluation,
   compareSelectedArchitecture,
 } from './architecture-evaluation.js'
-import { parseReliabilityWindow } from '../domain/reliability.js'
+import { projectDeliveryCosts } from '../records/architecture-delivery.js'
+import { parseReliabilityWindow, reliabilityWindowRange } from '../domain/reliability.js'
 import { attentionView, BOARD_MAX_LIMIT } from './board.js'
 import type { Coordinator } from './coordinator.js'
 import type { ForgeLoopRuntime } from './service.js'
@@ -55,6 +56,7 @@ const BOARD_ENDPOINTS = [
   'reliability',
   'architecture-evaluate',
   'architecture-detail',
+  'architecture-delivery',
   'delivery-metrics',
   'library',
   'library-entry',
@@ -198,10 +200,25 @@ function handleSession(body: BoardBody | null, context: BoardContext): Response 
 }
 
 function isMetricRead(endpoint: unknown): endpoint is string {
-  return endpoint === 'reliability' || endpoint === 'architecture-detail'
+  return (
+    endpoint === 'reliability' ||
+    endpoint === 'architecture-detail' ||
+    endpoint === 'architecture-delivery'
+  )
 }
 
 function handleMetricRead(body: BoardBody | null, endpoint: string, context: BoardContext) {
+  if (endpoint === 'architecture-delivery') {
+    const key = parseReliabilityWindow(body?.['window'])
+    if (!key) return boardResponse(boardFailure('bad_request', '无效观察窗口'), 400)
+    const range = reliabilityWindowRange(key, new Date())
+    const data = projectDeliveryCosts(
+      context.runtime.repo.architectureObservations.db,
+      context.config.project,
+      { from: range.from?.toISOString() ?? null, to: range.to.toISOString() },
+    )
+    return boardResponse({ ok: true, value: data })
+  }
   if (endpoint === 'architecture-detail') {
     const commit = body?.['commit']
     if (!architectureCommitSha(commit))

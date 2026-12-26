@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { replayDelivery } from '../../../scripts/ts/architecture-delivery-replay.ts'
+import { projectDeliveryCosts } from '../src/records/architecture-delivery.js'
 import { SCHEMA } from '../src/records/db.js'
 
 it('preserves blocked requirements, separates records from identities and rejects altered verification evidence', () => {
@@ -46,8 +47,22 @@ it('preserves blocked requirements, separates records from identities and reject
     expect(out.prepare('select count(*) as n from architecture_delivery_replay').get()?.['n']).toBe(
       1,
     )
+    db.prepare(
+      "INSERT INTO requirements(req_id,project,created_at,status) VALUES('other','external',?,'committed')",
+    ).run(at)
+    const read = () => projectDeliveryCosts(db, 'p', { from: at, to: at })
+    expect(read().items.map((item) => item.id)).toEqual(['r'])
+    expect(read().items[0]).toMatchObject({
+      attempts: 1,
+      firstCandidateCommitted: false,
+      files: null,
+    })
+    expect(
+      projectDeliveryCosts(db, 'p', { from: null, to: '2026-12-19T00:00:00Z' }).items,
+    ).toHaveLength(0)
     db.exec("update requirement_verification_attempts set report_json='{}'")
     expect(run).toThrow('摘要')
+    expect(read().exclusions).toEqual([{ id: 'r', reason: '报告摘要不匹配' }])
     expect(out.prepare('select count(*) as n from architecture_delivery_replay').get()?.['n']).toBe(
       1,
     )
