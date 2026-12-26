@@ -694,6 +694,44 @@ interface Prepared {
   readonly layerOrder: readonly string[]
 }
 
+export function historicalRange(root: string, base: string, target: string) {
+  const history = firstParentCommits(root, target, 4000)
+  const index = history.findIndex((info) => info.sha === base)
+  const first = history[index + 1]
+  const last = history.at(-1)
+  if (index < 0 || !first || !last) return null
+  const interval = history.slice(index)
+  const window: EvolutionWindow = { kind: 'range', from: first.sha, to: target }
+  const cache = newP1Cache()
+  const snapshots = snapshotFacts({
+    root,
+    history: interval,
+    cutoffIndex: interval.length - 1,
+    cutoffTime: last.time,
+    windowSpecs: [window],
+    cache,
+    log: () => undefined,
+  })
+  const commits = interval.map((info) => ({
+    sha: info.sha,
+    committedAt: info.committedAt,
+    files: changesFor(root, info.sha, cache),
+  }))
+  const args = { window, commits, cutoff: target, graphSnapshots: snapshots.graphSnapshots }
+  const layerMap: Record<string, string> = {}
+  for (const snapshot of snapshots.graphSnapshots)
+    for (const node of snapshot.nodes)
+      if (node.layer !== undefined) layerMap[node.path] = node.layer
+  return {
+    evolution: evaluateEvolutionWindow({
+      ...args,
+      layerMap,
+      complexitySnapshots: snapshots.complexitySnapshots,
+    }),
+    propagation: evaluateWeightedPropagationCost(args),
+  }
+}
+
 function prepareCollection(
   root: string,
   refInput: string,
@@ -1265,7 +1303,11 @@ function flag(name: string): string {
   return value
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.filename) {
+if (
+  !import.meta.filename.endsWith('architecture-compare.js') &&
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === import.meta.filename
+) {
   try {
     const summary = collectArchitectureP1({
       root: process.cwd(),

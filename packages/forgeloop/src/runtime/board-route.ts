@@ -9,6 +9,7 @@ import {
   evaluateArchitecture,
   architectureProgress,
   cancelArchitectureEvaluation,
+  compareSelectedArchitecture,
 } from './architecture-evaluation.js'
 import { parseReliabilityWindow } from '../domain/reliability.js'
 import { attentionView, BOARD_MAX_LIMIT } from './board.js'
@@ -397,6 +398,17 @@ async function handleArchitectureEvaluate(
   }
   const ticket = text(body?.['ticket'])
   const action = body?.['action']
+  if (action === 'compare') {
+    const result = await compareSelectedArchitecture(
+      context.runtime.repo,
+      context.config,
+      body?.['base'],
+      commit,
+    )
+    return result.ok
+      ? boardResponse({ ok: true, value: result.data })
+      : boardResponse(boardFailure(result.code, result.message), 422)
+  }
   if (action === 'progress')
     return boardResponse({
       ok: true,

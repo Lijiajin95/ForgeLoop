@@ -27,6 +27,7 @@ const measurementSha256 = createHash('sha256')
 await build({
   entryPoints: {
     'architecture-evaluator': fileURLToPath(entry),
+    'architecture-compare': fileURLToPath(new URL('./architecture-compare.ts', entry)),
     'architecture-p1': fileURLToPath(new URL('./architecture-p1.ts', entry)),
   },
   outdir: 'lib/cli',

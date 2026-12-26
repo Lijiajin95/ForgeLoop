@@ -456,6 +456,7 @@ export function collectArchitectureCommits(
 
 if (
   !import.meta.filename.endsWith('architecture-p1.js') &&
+  !import.meta.filename.endsWith('architecture-compare.js') &&
   process.argv[1] !== undefined &&
   resolve(process.argv[1]) === import.meta.filename
 ) {

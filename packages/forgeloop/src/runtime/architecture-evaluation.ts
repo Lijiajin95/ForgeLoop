@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ForgeLoopConfig } from '../config.js'
-import { parseJsonObject } from '../domain/json.js'
+import { asRecord, parseJsonObject } from '../domain/json.js'
 import { architectureCommitOf, architectureCommitSha } from '../records/architecture-metrics.js'
 import type { Repository } from '../records/repository.js'
 import { redactText } from './log.js'
@@ -164,4 +164,69 @@ async function collectP1(
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
+}
+
+export async function compareSelectedArchitecture(
+  repo: Repository,
+  config: Pick<ForgeLoopConfig, 'project' | 'projectPath'>,
+  base: unknown,
+  target: string,
+): Promise<OperationResult> {
+  if (!architectureCommitSha(base) || !architectureCommitSha(target) || base === target)
+    return fail('bad_request', '需要两个不同的完整提交')
+  const store = repo.architectureMetrics
+  if (!store.hasPoint(config.project, base) || !store.hasPoint(config.project, target))
+    return fail('not_found', '请先评估两个提交')
+  const path = fileURLToPath(new URL('../../lib/cli/architecture-compare.js', import.meta.url))
+  const execution = await runCommand(
+    process.execPath,
+    [path, '--base', base, '--target', target, '--range'],
+    config.projectPath,
+    120000,
+  )
+  if (execution.code !== 0)
+    return fail('evaluation_failed', redactText(execution.stderr).slice(-400))
+  const payload = parseJsonObject(execution.stdout)
+  const result = asRecord(payload['result'])
+  const version = payload['algorithmVersion']
+  if (
+    payload['baseCommit'] !== base ||
+    payload['targetCommit'] !== target ||
+    payload['comparable'] !== true ||
+    typeof version !== 'string' ||
+    result?.['status'] !== 'measured'
+  )
+    return fail('evaluation_failed', '没有可比的完整依赖图')
+  store.recordComparison({
+    project: config.project,
+    baseCommit: base,
+    targetCommit: target,
+    algorithmVersion: version,
+    status: 'measured',
+    payload,
+    createdAt: new Date().toISOString(),
+  })
+  return comparisonSummary(base, target, result, payload)
+}
+
+function comparisonSummary(
+  base: string,
+  target: string,
+  result: Record<string, unknown>,
+  payload: Record<string, unknown>,
+) {
+  const range = asRecord(payload['range'])
+  const evolution = asRecord(range?.['evolution'])
+  return ok('比较完成', {
+    base,
+    target,
+    common: result['commonModuleCount'],
+    before: result['pcFixedBaseline'],
+    after: result['pcFixedTarget'],
+    added: result['addedReachablePairCount'],
+    removed: result['removedReachablePairCount'],
+    selected: asRecord(evolution?.['window'])?.['selectedCommitCount'] ?? null,
+    effective: asRecord(evolution?.['denominators'])?.['effectiveProductionCommitCount'] ?? null,
+    weighted: asRecord(range?.['propagation'])?.['normalizedWeightedPropagationCost'] ?? null,
+  })
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { compareRange } from '../../../scripts/ts/architecture-compare.ts'
 import { collectArchitectureP1 } from '../../../scripts/ts/architecture-p1.ts'
 import { ArchitectureP1Store } from '../src/records/architecture-p1.js'
 
@@ -35,6 +36,11 @@ it('recomputes impact for unchanged source and gives older commits their own bou
     git('add', '.')
     git('commit', '-qm', 'caller')
     const b = git('rev-parse', 'HEAD')
+    const result = compareRange(root, a, b)
+    expect(result.result).toMatchObject({ commonModuleCount: 1, pcFixedDelta: 0 })
+    expect(result.range?.evolution.window.selectedCommits).toEqual([b])
+    expect(result.range?.propagation.effectiveProductionCommitCount).toBe(1)
+    expect(compareRange(root, b, a).range).toBeNull()
     const databasePath = join(root, 'test.sqlite')
     collectArchitectureP1({ root, databasePath, project: 'test', ref: b, limit: 90 })
     const db = new DatabaseSync(databasePath, { readOnly: true })

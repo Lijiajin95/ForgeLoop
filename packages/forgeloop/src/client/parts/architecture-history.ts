@@ -272,6 +272,95 @@ function pointReadings(series: readonly Series[], point: Point | undefined) {
   )
 }
 
+function rangeControl(input: {
+  observation: Observation
+  current: Point | undefined
+  baseline: Point | undefined
+  reader: Reader | undefined
+  zh: boolean
+}) {
+  const { observation, current, baseline, reader, zh } = input
+  if (observation !== 'propagation' || !current || !baseline || !reader) return null
+  return h(RangeComparison, {
+    reader,
+    zh,
+    key: baseline.commit + current.commit,
+    base: baseline.commit,
+    target: current.commit,
+  })
+}
+
+function RangeComparison(props: { reader: Reader; base: string; target: string; zh: boolean }) {
+  const { reader, base, target, zh } = props
+  const [text, setText] = ReactRuntime.useState('')
+  const [busy, setBusy] = ReactRuntime.useState(false)
+  const compare = async () => {
+    setBusy(true)
+    try {
+      const result = await reader.read('architecture-evaluate', {
+        action: 'compare',
+        base,
+        commit: target,
+      })
+      if (
+        result === null ||
+        typeof result !== 'object' ||
+        !('base' in result) ||
+        result.base !== base ||
+        !('target' in result) ||
+        result.target !== target
+      )
+        throw new Error(zh ? '比较版本不一致' : 'Commit mismatch')
+      setText(rangeText(new Map(Object.entries(result)), zh))
+    } catch (error) {
+      setText(messageOf(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return h(
+    'div',
+    { className: 'flb-card-actions' },
+    h(
+      'button',
+      { type: 'button', className: 'flb-refresh', disabled: busy, onClick: () => void compare() },
+      busy
+        ? zh
+          ? '比较中…'
+          : 'Comparing…'
+        : zh
+          ? '比较固定集合与所选区间'
+          : 'Compare fixed set and range',
+    ),
+    h('span', { role: 'status' }, text),
+  )
+}
+
+function rangeText(values: ReadonlyMap<string, unknown>, zh: boolean) {
+  const amount = (key: string) =>
+    typeof values.get(key) === 'number' ? String(values.get(key)) : '—'
+  const percent = (key: string) => {
+    const n = values.get(key)
+    return typeof n === 'number' ? (n * 100).toFixed(3) + '%' : '—'
+  }
+  const parts = [
+    amount('common') + (zh ? ' 个共同模块' : ' shared modules'),
+    'PC ' + percent('before') + ' → ' + percent('after'),
+    (zh ? '可达关系 ' : 'Reachable pairs ') + '+' + amount('added') + ' / −' + amount('removed'),
+  ]
+  if (values.get('selected') === null)
+    parts.push(zh ? '缺少连续第一父区间' : 'No first-parent interval')
+  else
+    parts.push(
+      (zh ? '基线之后的源码变更提交 ' : 'Source changes after baseline ') +
+        amount('effective') +
+        '/' +
+        amount('selected'),
+      (zh ? '加权传播 ' : 'Weighted propagation ') + percent('weighted'),
+    )
+  return parts.join(' · ')
+}
+
 function comparisonTable(
   t: Translator,
   series: readonly Series[],
@@ -1159,6 +1248,7 @@ export function ArchitectureHistory(props: {
         onSelect: setSelected,
         onOpenEvidence: props.onOpenEvidence,
       }),
+      rangeControl({ observation, current, baseline, reader: props.reader, zh: language === 0 }),
       readingGuide(t, observation),
       current && metric
         ? observationTrend({

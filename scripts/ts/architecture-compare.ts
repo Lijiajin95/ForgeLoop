@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { historicalRange } from './architecture-p1.ts'
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import {
@@ -137,6 +138,11 @@ export function architectureComparison(root: string, base: string, target: strin
   })
 }
 
+export function compareRange(root: string, base: string, target: string) {
+  const comparison = architectureComparison(root, base, target)
+  return { ...comparison, range: historicalRange(root, base, target) }
+}
+
 function flag(name: string): string {
   const index = process.argv.indexOf(name)
   const value = index < 0 ? undefined : process.argv[index + 1]
@@ -150,7 +156,9 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.fi
     const root = process.cwd()
     const base = flag('--base')
     const target = flag('--target')
-    const comparison = architectureComparison(root, base, target)
+    const comparison = process.argv.includes('--range')
+      ? compareRange(root, base, target)
+      : architectureComparison(root, base, target)
     const database = process.argv.indexOf('--db') < 0 ? null : flag('--db')
     const project = process.argv.indexOf('--project') < 0 ? '' : flag('--project')
     if (database !== null) {
