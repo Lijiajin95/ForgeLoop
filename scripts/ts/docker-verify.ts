@@ -15,6 +15,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { indexContainerRuns } from './metrics-archive-import.ts'
 import { launch } from './platform.ts'
 import { modelProxyProbe } from './verification-model-probe.ts'
 import { credentialsFor } from './verification-credentials.ts'
@@ -433,7 +434,7 @@ export function recordVerificationEvidence(request: VerificationEvidenceRequest)
   mkdirSync(report, { recursive: true })
   writeFileSync(
     join(report, 'container.json'),
-    `${JSON.stringify({ target, run, network, identity, exitCode }, null, 2)}\n`,
+    `${JSON.stringify({ target, run, network, identity, exitCode, recordedAt: new Date().toISOString() }, null, 2)}\n`,
   )
   if (launched && docker) {
     docker.sync(['cp', `${run}:${REPORTS}/.`, report], {}, true)
@@ -443,6 +444,12 @@ export function recordVerificationEvidence(request: VerificationEvidenceRequest)
   if (usesModel && docker) {
     const proxyLog = docker.sync(['logs', proxy], {}, true)
     if (proxyLog) writeFileSync(join(report, 'model-proxy.log'), proxyLog)
+  }
+  if (
+    target === 'real-self-e2e' &&
+    report === join(dirname(dirname(report)), 'docker-verification', run)
+  ) {
+    indexContainerRuns(dirname(dirname(report)), run)
   }
   console.log(`[docker-verify] 验收证据 ${report}`)
 }

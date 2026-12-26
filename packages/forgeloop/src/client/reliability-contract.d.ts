@@ -920,7 +920,16 @@ declare namespace ReliabilityContract {
     readonly failureKinds: readonly VerificationFailureKind[]
   }
 
+  interface ContainerRun {
+    readonly run: string
+    readonly recordedAt: string
+    readonly exitCode: number
+    readonly sourceSha256: string | null
+    readonly evidenceSha256: string
+  }
+
   interface TestMetricsView {
+    readonly containerRuns?: readonly ContainerRun[] | null
     readonly window: {
       readonly key: string
       readonly from: string | null

@@ -439,6 +439,58 @@ function faultInjectionSection(t: Translator, fault: ReliabilityContract.FaultIn
   )
 }
 
+function containerHistory(
+  t: Translator,
+  runs: ReliabilityContract.TestMetricsView['containerRuns'],
+) {
+  if (runs === undefined) return null
+  const title = t('reliability.container.title')
+  if (runs === null)
+    return h('div', { className: 'flb-rel-error' }, t('reliability.container.invalid'))
+  return h(
+    'section',
+    { className: 'flb-rel-block' },
+    h('div', { className: 'flb-rel-block-title' }, title),
+    h('p', { className: 'flb-rel-note' }, t('reliability.container.scope', { count: runs.length })),
+    runs
+      .slice(0, 30)
+      .map((row) =>
+        h(
+          'details',
+          { key: row.run, className: 'flb-rel-key' },
+          h(
+            'summary',
+            null,
+            formatMoment(row.recordedAt),
+            ' · ',
+            row.run.slice(17, 25),
+            ' · ',
+            t('reliability.container.exit', { code: row.exitCode }),
+          ),
+          h(
+            'div',
+            { className: 'flb-rel-meta' },
+            'reports/docker-verification/' + row.run + '/container.json',
+          ),
+          h(
+            'div',
+            { className: 'flb-rel-meta' },
+            t('reliability.container.source'),
+            ' ',
+            row.sourceSha256 ?? '—',
+          ),
+          h(
+            'div',
+            { className: 'flb-rel-meta' },
+            t('reliability.container.evidence'),
+            ' ',
+            row.evidenceSha256,
+          ),
+        ),
+      ),
+  )
+}
+
 export function TestMetricsPanel(props: {
   readonly t: Translator
   readonly metrics: ReliabilityContract.TestMetricsView
@@ -571,6 +623,7 @@ export function TestMetricsPanel(props: {
     evidenceSection(t, view.evidence),
     efficiencySection(t, view.efficiency),
     faultInjectionSection(t, view.faultInjection),
+    containerHistory(t, view.containerRuns),
     snapshotDeliverySection({ t, archive: view.deliveryArchive }),
     snapshotScopeSection({ t, snapshot: props.snapshot }),
     testMethodSection(t),

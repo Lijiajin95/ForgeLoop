@@ -50,7 +50,16 @@ export interface VerificationDeliveryFact {
   readonly availableAt: string
 }
 
+export interface ContainerRun {
+  readonly run: string
+  readonly recordedAt: string
+  readonly exitCode: number
+  readonly sourceSha256: string | null
+  readonly evidenceSha256: string
+}
+
 export interface TestMetricsView {
+  readonly containerRuns?: readonly ContainerRun[] | null
   readonly window: TestMetricsWindow
   readonly verification: VerificationAttemptMetrics
   readonly evidence: VerificationEvidenceMetrics

@@ -580,6 +580,30 @@ describe('reliability metric trust', () => {
     expect(afterLedgerEdit.revision).not.toBe(afterLedger.revision)
   })
 
+  it('exposes only in-window container exits and keeps them separate from delivery outcomes', async () => {
+    const folder = join(dir, 'reports', 'test-metrics', 'ledger')
+    mkdirSync(folder, { recursive: true })
+    const run = {
+      run: 'forgeloop-verify-12345678-1111-2222-3333-111111111111',
+      recordedAt: '2026-11-03T09:30:00.000Z',
+      exitCode: 143,
+      sourceSha256: null,
+      evidenceSha256: 'b'.repeat(64),
+    }
+    const future = {
+      ...run,
+      run: run.run.replace('12345678', '87654321'),
+      recordedAt: '2026-11-04T01:00:00.000Z',
+    }
+    writeFileSync(
+      join(folder, 'container-runs.json'),
+      JSON.stringify({ schemaVersion: 1, runs: [run, future] }),
+    )
+    const report = await dashboard({ snapshot: snapshot() }).report('7d')
+    expect(report.testMetrics.containerRuns).toEqual([run])
+    expect(report.testMetrics.deliveryArchive).toBeNull()
+  })
+
   it('keeps new runs visible after the last quality measurement', async () => {
     const folder = join(dir, 'reports', 'test-metrics', 'ledger')
     mkdirSync(folder, { recursive: true })

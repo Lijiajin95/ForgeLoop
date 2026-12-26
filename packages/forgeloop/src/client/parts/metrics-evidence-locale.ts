@@ -1,4 +1,11 @@
 export const metricsEvidenceZh = {
+  'reliability.container.title': '自身研发容器运行记录',
+  'reliability.container.scope':
+    '窗口内共 {count} 次，显示最近 30 次。时间取归档记录时间，旧记录沿用文件修改时间。交付结论见下方审计台账。',
+  'reliability.container.exit': '退出码 {code}',
+  'reliability.container.source': '源码 SHA-256',
+  'reliability.container.evidence': '证据 SHA-256',
+  'reliability.container.invalid': '容器运行索引不可用，请核对归档。',
   'reliability.tests.firstCandidate': '首候选受控提交成功率',
   'reliability.tests.firstCandidateVerification': '首候选验证通过率',
   'reliability.tests.firstCandidateReview': '首候选终审通过率',
@@ -222,6 +229,13 @@ export const metricsEvidenceZh = {
 }
 
 export const metricsEvidenceEn = {
+  'reliability.container.title': 'Self-development container runs',
+  'reliability.container.scope':
+    '{count} runs in this window, showing the latest 30. Older archives use the file modification time. See the audit ledger for delivery verdicts.',
+  'reliability.container.exit': 'Exit code {code}',
+  'reliability.container.source': 'Source SHA-256',
+  'reliability.container.evidence': 'Evidence SHA-256',
+  'reliability.container.invalid': 'Container index unavailable. Check the archive.',
   'reliability.tests.firstCandidate': 'First-candidate commit rate',
   'reliability.tests.firstCandidateVerification': 'First-candidate verification rate',
   'reliability.tests.firstCandidateReview': 'First-candidate review rate',

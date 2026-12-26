@@ -2,7 +2,7 @@ import { architectureP1View, type ArchitectureP1View } from './architecture-p1-v
 import type { ArchitectureObservationView } from '../domain/architecture-observations.js'
 import { architectureCommitSha } from '../records/architecture-metrics.js'
 import { createHash } from 'node:crypto'
-import { readFileSync, readdirSync, statSync, type Stats } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync, type Stats } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { errorMessage } from '../domain/errors.js'
@@ -71,6 +71,7 @@ import {
   computeVerificationEvidence,
   computeVerificationMetrics,
   type TestMetricsView,
+  type ContainerRun,
 } from '../domain/test-metrics.js'
 import type { Repository } from '../records/repository.js'
 import { git, headCommit } from './workspace.js'
@@ -408,7 +409,9 @@ export class ReliabilityDashboard {
     })
     const verificationReports = this.repository.reliabilityVerificationReports(this.project)
     const liveRange = reliabilityWindowRange(window, now)
+    const containerRuns = this.containerRuns(liveRange)
     const testMetrics: TestMetricsView = {
+      ...(containerRuns === undefined ? {} : { containerRuns }),
       window: {
         key: window,
         from: liveRange.from?.toISOString() ?? null,
@@ -685,6 +688,28 @@ export class ReliabilityDashboard {
       payload: samplePayloadOf(this.runtimeCore(facts, range), measurement),
     })
     return true
+  }
+
+  private containerRuns(range: { from: Date | null; to: Date }): ContainerRun[] | null | undefined {
+    const path = this.archivePath('container-runs.json')
+    if (!existsSync(path)) return undefined
+    try {
+      if (lstatSync(path).size > 8 * 1024 * 1024 || !lstatSync(path).isFile()) return null
+      const data = asRecord(JSON.parse(readFileSync(path, 'utf8')))
+      const rows = data?.['runs']
+      if (data?.['schemaVersion'] !== 1 || !Array.isArray(rows)) return null
+      const runs: ContainerRun[] = []
+      const seen = new Set<string>()
+      for (const item of rows) {
+        const row = containerRunOf(item)
+        if (!row || seen.has(row.run)) return null
+        seen.add(row.run)
+        if (withinWindow(row.recordedAt, range.from, range.to)) runs.push(row)
+      }
+      return runs.sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt))
+    } catch {
+      return null
+    }
   }
 
   private deliveryArchiveOf(): DeliveryArchive | null {
@@ -1219,4 +1244,24 @@ export function reliabilitySample(
   now: () => Date,
 ): Promise<boolean> {
   return dashboardFor(repository, config, now).recordSampleIfDue()
+}
+
+function containerRunOf(value: unknown): ContainerRun | null {
+  const row = asRecord(value)
+  if (!row) return null
+  const { run, recordedAt, exitCode, sourceSha256, evidenceSha256 } = row
+  if (
+    typeof run !== 'string' ||
+    !/^forgeloop-verify-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(run)
+  )
+    return null
+  if (typeof recordedAt !== 'string' || !Number.isFinite(Date.parse(recordedAt))) return null
+  if (typeof exitCode !== 'number' || !Number.isSafeInteger(exitCode)) return null
+  if (typeof evidenceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(evidenceSha256)) return null
+  if (
+    sourceSha256 !== null &&
+    (typeof sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sourceSha256))
+  )
+    return null
+  return { run, recordedAt, exitCode, sourceSha256, evidenceSha256 }
 }

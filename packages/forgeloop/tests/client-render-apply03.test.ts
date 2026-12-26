@@ -1997,6 +1997,23 @@ describe('metrics test tab', () => {
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 
+  it('exposes the actual container exit and evidence without claiming a delivery', () => {
+    const run = 'forgeloop-verify-12345678-1111-2222-3333-111111111111'
+    const testMetrics = makeTestMetrics({
+      deliveryArchive: null,
+      containerRuns: [
+        { run, recordedAt: AT, exitCode: 143, sourceSha256: null, evidenceSha256: 'b'.repeat(64) },
+      ],
+    })
+    const node = renderPane({ data: makeReport({ testMetrics }) }, [0, 1, 'tests'])
+    expectContainsAll(textOf(node), [
+      'reliability.container.exit(code=143)',
+      'reports/docker-verification/' + run + '/container.json',
+      'reliability.sections.deliveryNotCollected',
+    ])
+    expect(textOf(node)).not.toContain('reliability.sections.deliveryOutcome.pass')
+  })
+
   it('shows an explicit empty message when there are no attempts', () => {
     const tests = renderPane(
       {
