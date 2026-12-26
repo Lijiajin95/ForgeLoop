@@ -236,3 +236,27 @@ describe('host appender guards', () => {
     expect(await resolveHostSessionAppender({ appenders: [] })).toBeUndefined()
   })
 })
+
+it('tries a working source module when the installed host module fails during import', async () => {
+  const { resolveHostSessionAppender } = await import('../src/session/host-appender.js')
+  originalInstallDir = process.env['DSH_INSTALL_DIR']
+  originalArgv = process.argv[1] ?? ''
+  dir = mkdtempSync(join(tmpdir(), 'forgeloop-appender-'))
+  const entry = join(dir, 'entry.mjs')
+  writeFileSync(entry, '')
+  const pkg = join(dir, 'node_modules', '@deepseek-ai', 'dsh-session-store')
+  mkdirSync(join(pkg, 'src'), { recursive: true })
+  writeFileSync(
+    join(pkg, 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh-session-store', type: 'module', main: 'index.js' }),
+  )
+  writeFileSync(join(pkg, 'index.js'), "throw new Error('unavailable')")
+  writeFileSync(
+    join(pkg, 'src', 'index.ts'),
+    "export function appendPluginRecord(){return 'loaded'}",
+  )
+  process.env['DSH_INSTALL_DIR'] = dir
+  process.argv[1] = entry
+  const appender = await resolveHostSessionAppender()
+  expect(appender?.({}, 'plugin:test', {})).toBe('loaded')
+})

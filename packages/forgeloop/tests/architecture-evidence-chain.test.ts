@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { withArchitectureMetrics } from '../src/records/architecture-metrics.js'
+import { taskEvidenceChains } from '../src/records/architecture-evidence-chain.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { workflowObservationBatches } from '../src/records/architecture-workflow-observations.js'
@@ -556,5 +559,55 @@ describe('architecture task evidence chain exclusions', () => {
         relation: 'repair',
       },
     ])
+  })
+})
+
+describe('evidence integrity at time boundaries', () => {
+  const scope = { project: 'p', from: null, to: NOW }
+  it('refuses a malformed cutoff and ignores tasks with no in-window observation', () => {
+    expect(() => taskEvidenceChains(db.handle, { ...scope, to: 'invalid' })).toThrow(
+      '缺少有效的截止时间',
+    )
+    requirement('late')
+    plan('late', 1, ['task'])
+    artifact('late', 'task', SHA('change'), { at: '2026-12-22T00:00:00Z' })
+    expect(taskEvidenceChains(db.handle, scope)).toEqual([])
+    run('late', 'task', 20)
+    const results = taskEvidenceChains(db.handle, scope)
+    expect(results[0]?.reasons).toContain('post-cutoff-artifact')
+    expect(results[0]?.commitSha).toBeNull()
+  })
+  it.each(['{', '{}', '{"tasks":[null,{}]}'])(
+    'rejects malformed plan evidence without attributing a commit: %s',
+    (raw) => {
+      requirement('bad')
+      plan('bad', 1, ['t'])
+      run('bad', 't', 5)
+      artifact('bad', 't', SHA('change'))
+      db.prepare('UPDATE requirement_task_plans SET plan=?').run(raw)
+      expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+        { requirementId: 'bad', commitSha: null },
+      ])
+    },
+  )
+  it('persists and reopens architecture evidence and skips invalid historical payloads', () => {
+    const path = join(root, 'nested', 'measurements.sqlite')
+    withArchitectureMetrics(path, (store) => {
+      store.replaceHistory('p', [{ commit: COMMIT, committedAt: NOW }], {
+        kind: 'history',
+        commit: COMMIT,
+        raw: '{}',
+      })
+    })
+    expect(withArchitectureMetrics(path, (store) => store.history('p'))).toMatchObject([
+      { commit: COMMIT },
+    ])
+    const handle = new DatabaseSync(path)
+    try {
+      handle.prepare("UPDATE architecture_commit_points SET payload_json='{}'").run()
+    } finally {
+      handle.close()
+    }
+    expect(withArchitectureMetrics(path, (store) => store.history('p'))).toEqual([])
   })
 })

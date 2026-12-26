@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { archiveDatabase } from '../src/records/evidence-archive.js'
+import { archiveDatabase, archiveRunEvidence } from '../src/records/evidence-archive.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 
@@ -136,4 +136,15 @@ describe('archive failure paths', () => {
     const leftovers = readdirSync(dir).filter((name) => name.endsWith('.partial'))
     expect(leftovers).toEqual([])
   })
+})
+
+it('archives an interrupted run that never created its record directory', () => {
+  const sourceRoot = join(dir, 'source')
+  mkdirSync(sourceRoot)
+  writeFileSync(join(sourceRoot, 'host.log'), 'failed to initialize')
+  const targetDir = join(dir, 'evidence')
+  expect(
+    archiveRunEvidence({ sourceRoot, targetDir, project: 'demo', summary: { state: 'aborted' } }),
+  ).toMatchObject({ ok: true })
+  expect(readdirSync(targetDir).sort()).toEqual(['host.log', 'index.md'])
 })

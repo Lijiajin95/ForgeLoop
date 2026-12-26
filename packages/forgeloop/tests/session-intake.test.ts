@@ -6,7 +6,7 @@ import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { SessionIntake, isForgeLoopSession, type PreStepDecision } from '../src/session/intake.js'
 import { installSessionSurface } from '../src/session/index.js'
-import { appendSessionEvent } from '../src/session/events.js'
+import { appendSessionEvent, setSessionEventAppender } from '../src/session/events.js'
 import { presetRegistryOf, registerForgeLoopPreset } from '../src/session/preset.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
@@ -979,6 +979,73 @@ describe('ForgeLoop session intake failure paths', () => {
       },
     }
   }
+
+  it('does not submit malformed messages or combine answers to two requirements', async () => {
+    const submit = vi.fn()
+    const intake = new SessionIntake({
+      runtime: runtimeStub({ submit }),
+      config: configStub({ owner: 'tester' }),
+    })
+    const session = plainSession()
+    expect(await intake.handlePreStep({ agent: { session } }, enterNext())).toEqual({
+      kind: 'reject',
+    })
+    await intake.handlePreStep(
+      {
+        agent: { session },
+        messages: [
+          { ...human('malformed', ''), content: null },
+          human('multiple', '回答 req-a：同意\n回答 req-b：拒绝'),
+        ],
+      },
+      enterNext(),
+    )
+    expect(session.events.map((event) => event.type)).toEqual([
+      'plugin:forgeloop/error',
+      'plugin:forgeloop/error',
+    ])
+    expect(eventAt(session, 0)['message']).toContain('没有可受理的文本内容')
+    expect(eventAt(session, 1)).toMatchObject({
+      reqId: 'req-a',
+    })
+    expect(eventAt(session, 1)['message']).toContain('多条澄清回答')
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('preserves the lookup error even when no turn number is provided', async () => {
+    const intake = new SessionIntake({
+      runtime: runtimeStub({
+        pendingClarifications: () => {
+          throw new Error('offline')
+        },
+      }),
+      config: configStub({ owner: 'tester' }),
+    })
+    const session = plainSession()
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('lookup', '进度如何？')] },
+      enterNext(),
+    )
+    expect(eventAt(session, 0)).toMatchObject({
+      eventId: 'forgeloop:error:0:0',
+    })
+    expect(eventAt(session, 0)['message']).toContain('offline')
+  })
+
+  it('reports a failed host append without also invoking the fallback', () => {
+    const fallback = vi.fn()
+    const log = vi.fn()
+    setSessionEventAppender(() => {
+      throw new Error('host unavailable')
+    })
+    try {
+      expect(appendSessionEvent({ append: fallback }, 'plugin:test', {}, log)).toBe(false)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('宿主 appendPluginRecord'))
+      expect(fallback).not.toHaveBeenCalled()
+    } finally {
+      setSessionEventAppender(null)
+    }
+  })
 
   it('reports a lookup failure instead of letting the pre-step hook throw', async () => {
     const intake = new SessionIntake({

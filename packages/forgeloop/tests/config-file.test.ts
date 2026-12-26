@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { loadConfigFile, loadConfigOrThrow, mergeConfig, resolveConfig } from '../src/config.js'
@@ -80,4 +80,37 @@ describe('external config file', () => {
     expect(config.agent.timeoutSeconds).toBe(30)
     expect(config.agent.maxTurnSeconds).toBe(60)
   })
+})
+
+it('loads the explicit environment path and treats a blank override as the isolated default', () => {
+  const configPath = join(dir, 'override.json')
+  writeFileSync(configPath, JSON.stringify({ project: 'isolated' }))
+  vi.stubEnv('HOME', dir)
+  vi.stubEnv('USERPROFILE', dir)
+  vi.stubEnv('FORGELOOP_CONFIG', '  ' + configPath + '  ')
+  try {
+    expect(loadConfigFile()).toEqual({ project: 'isolated' })
+    vi.stubEnv('FORGELOOP_CONFIG', '   ')
+    expect(loadConfigFile()).toEqual({})
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it('rejects an external checker whose policy resides inside the managed project', () => {
+  const projectPath = join(dir, 'contracts')
+  const scripts = join(dir, 'scripts', 'ts')
+  mkdirSync(projectPath)
+  mkdirSync(scripts, { recursive: true })
+  const checkerPath = join(scripts, 'check.ts')
+  writeFileSync(checkerPath, 'export {}')
+  writeFileSync(join(projectPath, 'architecture.json'), '{}')
+  const architectureGovernance = {
+    checkerPath,
+    checkerSha256: 'a'.repeat(64),
+    policySha256: 'b'.repeat(64),
+  }
+  expect(() => resolveConfig({ projectPath, architectureGovernance }, dir)).toThrow(
+    '生效架构规则必须位于受管项目之外',
+  )
 })

@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply, waitForWorkspaceMode } from '../src/index.js'
 import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
 import { UNBOUND_WORKSPACE_MESSAGE, installSessionSurface } from '../src/session/index.js'
@@ -192,6 +192,23 @@ afterEach(async () => {
 })
 
 describe('plugin wiring with DSH workspaces', () => {
+  it.each([{ origin: 'subagent' }, { parentSession: 'human-session' }])(
+    'refuses child submissions even in a bound workspace with header %j',
+    async (header) => {
+      const hosted = host({ workspaces: [workspace('a')] })
+      apply(hosted.ctx, rawConfig())
+      const submit = requireValue(
+        hosted.tools.find((tool) => tool.name === 'forgeloop_submit_requirement'),
+      )
+      const session = { id: 'child-session', header: { ...header, cwd: workspace('a').path } }
+      const result = toolStatus(
+        await submit.execute({ text: '创建新需求' }, { agent: { session } }),
+      )
+      expect(result.ok).toBe(false)
+      expect(result.text).toContain('子 Agent 会话不能提交新需求')
+    },
+  )
+
   it('preloads registered workspaces into isolated record directories', async () => {
     const hosted = host({ workspaces: [workspace('a'), workspace('b')] })
     apply(hosted.ctx, rawConfig())
@@ -486,26 +503,24 @@ describe('host mode detection', () => {
   })
 
   it('switches to the web budget when web services appear after the first poll', async () => {
-    let registry: Record<string, unknown> | undefined
-    let web = false
-    setTimeout(() => {
+    vi.useFakeTimers()
+    try {
+      let web = false
+      let registry: Record<string, unknown> | undefined
+      const pending = waitForWorkspaceMode(
+        () => registry,
+        () => web,
+        { pollMs: 5, plainTimeoutMs: 40, webTimeoutMs: 400 },
+      )
+      await vi.advanceTimersByTimeAsync(20)
       web = true
-    }, 20)
-    setTimeout(() => {
+      await vi.advanceTimersByTimeAsync(80)
       registry = {}
-    }, 100)
-
-    const mode = await waitForWorkspaceMode(
-      () => registry,
-      () => web,
-      {
-        pollMs: 5,
-        plainTimeoutMs: 40,
-        webTimeoutMs: 400,
-      },
-    )
-
-    expect(mode).toBe('workspace')
+      await vi.advanceTimersByTimeAsync(5)
+      await expect(pending).resolves.toBe('workspace')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('falls back to single mode only for a non-web host', async () => {

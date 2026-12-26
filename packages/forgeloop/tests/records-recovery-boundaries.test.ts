@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Database } from '../src/records/db.js'
+import { admissionBasisFromJson, verificationAttemptRow } from '../src/records/rows.js'
 import { Repository } from '../src/records/repository.js'
 
 let repo: Repository
@@ -282,4 +283,104 @@ it('clears human involvement explicitly when a mistaken attribution is corrected
   repo.updateOpsEvent(event.eventId, { humanInvolved: true })
   expect(repo.updateOpsEvent(event.eventId, { humanInvolved: false }).humanInvolved).toBe(false)
   expect(repo.action('missing')).toBeNull()
+})
+
+it('rejects a lost revision instead of returning a stale requirement', () => {
+  repo.submit(submit)
+  repo.db.handle.exec(
+    'CREATE TEMP TRIGGER lose_revision AFTER UPDATE ON requirements BEGIN DELETE FROM requirements WHERE req_id=NEW.req_id; END',
+  )
+  expect(() =>
+    repo.appendVersion({ reqId, text: 'new text', revisedBy: 'tester', source: 'test', now }),
+  ).toThrow('修订后不可读')
+})
+
+it.each(['closed', 'recovered'])(
+  'preserves terminal incident state %s across interrupted action reconciliation',
+  (state) => {
+    repo.createOpsEvent({ ...event, state })
+    repo.recordOpsActionAttempt({
+      eventId: event.eventId,
+      actionId: 'act',
+      actionDefId: 'restart',
+      startedAt: now,
+      authorizationSource: 'test',
+      state: 'running',
+    })
+    expect(repo.markRunningOpsActionsInterrupted(now)).toEqual([
+      { actionId: 'act', eventId: event.eventId },
+    ])
+    expect(repo.opsEvent(event.eventId)?.state).toBe(state)
+    expect(repo.markRunningOpsActionsInterrupted(now)).toEqual([])
+  },
+)
+
+it('retains a re-verification edge independently of implementation repairs', () => {
+  const edge = {
+    requirementId: reqId,
+    planVersion: 1,
+    predecessorCandidateSha256: 'v1',
+    successorCandidateSha256: 'v2',
+    relation: 'reverify',
+    requirementVersion: 1,
+    baselineCommit: 'base',
+    source: 'review',
+    createdAt: now,
+  } as const
+  repo.taskEvidence.recordCandidateLineage(edge)
+  expect(repo.taskEvidence.candidateLineage(reqId, 1)).toEqual([edge])
+})
+
+it('preserves review decisions without inventing details from malformed history', () => {
+  repo.db
+    .prepare(
+      "INSERT INTO requirement_reviews(req_id,review_version,analysis_version,reviewer,verdict,summary,checks_json,prompt_version,created_at) VALUES(?,1,1,'tester','fail','missing detail',?,'v1',?)",
+    )
+    .run(reqId, JSON.stringify([{ check: 'goal', status: 'fail', detail: 4 }]), now)
+  expect(repo.reviewStore.list(reqId)).toMatchObject([
+    { checks: [{ check: 'goal', status: 'fail', detail: '' }] },
+  ])
+})
+
+it('rejects invalid proposal kinds from the persistent queue', () => {
+  const store = repo.libraryRebuildStore
+  const key = { runId: 'scan', entryId: 'a', digest: 'a'.repeat(64) }
+  repo.db
+    .prepare(
+      "INSERT INTO library_rebuilds(run_id,project,status,stage,started_at) VALUES('scan','demo','done','done',?)",
+    )
+    .run(now)
+  store.saveProposals(project, [
+    {
+      ...key,
+      kind: 'proposed',
+      baseVersion: 0,
+      baseSha256: '',
+      draftBody: 'draft',
+      sourceJson: '[]',
+      reason: 'new',
+      confirmedAt: '',
+    },
+  ])
+  expect(store.proposal(project, key)?.kind).toBe('proposed')
+  const corrupt = repo.db.prepare("UPDATE library_rebuild_proposals SET kind='unexpected'")
+  expect(() => corrupt.run()).toThrow('CHECK constraint failed')
+  repo.db.handle.exec('PRAGMA ignore_check_constraints=ON')
+  try {
+    corrupt.run()
+  } finally {
+    repo.db.handle.exec('PRAGMA ignore_check_constraints=OFF')
+  }
+  expect(() => store.pendingProposals(project)).toThrow('无效提案类型')
+})
+
+it('keeps empty or malformed legacy blocking lists out of the reported failure reasons', () => {
+  expect(verificationAttemptRow({ blocking_json: '' }).blocking).toEqual([])
+  expect(verificationAttemptRow({ blocking_json: '{}' }).blocking).toEqual([])
+  expect(admissionBasisFromJson('null')).toMatchObject({
+    analysisVersion: null,
+    codeCommitAllowed: false,
+    trustedSource: false,
+  })
+  expect(admissionBasisFromJson('{"analysisVersion":"8"}').analysisVersion).toBe(8)
 })

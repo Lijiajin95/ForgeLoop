@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { resolveConfig, type RawConfig } from '../src/config.js'
@@ -232,3 +232,22 @@ describe('deployment configuration', () => {
     expect(() => resolveConfig(raw({ tools: [tool, { ...tool }] }), dir)).toThrow('重复：t')
   })
 })
+
+it.skipIf(process.platform === 'win32')(
+  'rejects an installer symlink that resolves outside the tool root',
+  () => {
+    const outside = join(dir, 'outside.py')
+    writeFileSync(outside, 'print(1)')
+    mkdirSync(toolRoot(), { recursive: true })
+    const path = join(toolRoot(), 'linked.py')
+    symlinkSync(outside, path)
+    expect(() =>
+      resolveConfig(
+        raw({
+          tools: [{ id: 'external', kind: 'python', path, capabilities: ['preflight', 'apply'] }],
+        }),
+        dir,
+      ),
+    ).toThrow('必须位于 deployments.toolRoot 内')
+  },
+)
