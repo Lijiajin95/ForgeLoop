@@ -473,7 +473,9 @@ describe('ops failure handling', () => {
   })
 })
 
-function deploymentRaw(overrides: { enabled?: boolean; resource?: string } = {}): RawConfig {
+function deploymentRaw(
+  overrides: { enabled?: boolean; resource?: string; requirementId?: string } = {},
+): RawConfig {
   const toolDir = join(dir, '.forgeloop', 'projects', PROJECT, 'deployments', 'tools')
   mkdirSync(toolDir, { recursive: true })
   const toolPath = join(toolDir, 'tool.py')
@@ -496,7 +498,7 @@ function deploymentRaw(overrides: { enabled?: boolean; resource?: string } = {})
         {
           id: 'target',
           toolId: 'deploy-tool',
-          requirementId: 'req-1',
+          requirementId: overrides.requirementId ?? 'req-1',
           approval: 'owner',
           ...(overrides.resource !== undefined && overrides.resource !== ''
             ? { params: { resource: overrides.resource } }
@@ -529,33 +531,91 @@ describe('ops proposed deployment', () => {
     expect(detail.observations.some((item) => item.kind === 'deployment')).toBe(true)
   })
 
-  it('rejects unregistered targets, resource mismatches and disabled deployments', async () => {
-    const cases: Array<{ raw: RawConfig; deployment: string }> = [
-      { raw: deploymentRaw(), deployment: 'missing-target' },
-      { raw: deploymentRaw({ resource: 'db' }), deployment: 'target' },
-      { raw: deploymentRaw({ enabled: false }), deployment: 'target' },
-    ]
-    for (const item of cases) {
-      const calls: unknown[] = []
-      const { ops } = makeOps(
-        item.raw,
-        fakeRunner(
-          diagnosisText({ action: null, decisionRequired: true, deployment: item.deployment }),
-        ),
-        (input) =>
-          asyncResult(() => {
-            calls.push(input)
-            return { ok: true, code: 'ok', message: '不应调用' }
-          }),
-      )
-      writeFileSync(join(dir, 'down'), '1')
-      await ops.tick()
-      expect(calls).toHaveLength(0)
-      const event = requireValue(ops.list()[0])
-      const detail = requireValue(ops.detail(event.eventId))
-      expect(detail.observations.some((entry) => entry.kind === 'deployment_rejected')).toBe(true)
-      // 清理事件，避免下一轮把同一签名归并到旧事件。
-      ops.close({ eventId: event.eventId, by: 'owner', reason: 'test' })
-    }
+  it.each([
+    { deployment: 'missing-target', settings: {}, reason: '未登记的部署目标：missing-target' },
+    {
+      deployment: 'target',
+      settings: { resource: 'db' },
+      reason: '属于资源 db，与事件资源 web 不匹配',
+    },
+    { deployment: 'target', settings: { enabled: false }, reason: '部署未启用' },
+    { deployment: 'target', settings: { requirementId: '' }, reason: '未配置默认需求' },
+  ])('rejects a deployment proposal because $reason', async ({ deployment, settings, reason }) => {
+    const calls: unknown[] = []
+    const { ops } = makeOps(
+      deploymentRaw(settings),
+      fakeRunner(diagnosisText({ action: null, decisionRequired: true, deployment })),
+      (input) =>
+        asyncResult(() => {
+          calls.push(input)
+          return { ok: true, code: 'ok', message: '不应调用' }
+        }),
+    )
+    writeFileSync(join(dir, 'down'), '1')
+    const outcome = await ops.tick()
+    expect(outcome).toMatchObject({ diagnosed: 1, executed: 0, errors: [] })
+    expect(calls).toEqual([])
+    const event = requireValue(ops.list()[0])
+    const detail = requireValue(ops.detail(event.eventId))
+    const rejected = detail.observations.filter((entry) => entry.kind === 'deployment_rejected')
+    expect(rejected).toHaveLength(1)
+    expect(rejected[0]?.summary).toContain(reason)
+  })
+
+  it('does not deploy without a coordinator even with a registered target', async () => {
+    const { ops } = makeOps(
+      deploymentRaw(),
+      fakeRunner(diagnosisText({ action: null, decisionRequired: true, deployment: 'target' })),
+    )
+    writeFileSync(join(dir, 'down'), '1')
+    await ops.tick()
+    const event = requireValue(ops.list()[0])
+    expect(event.state).toBe(OPS_AWAITING_DECISION)
+    const detail = requireValue(ops.detail(event.eventId))
+    expect(detail.observations.find((item) => item.kind === 'deployment_rejected')?.summary).toBe(
+      '运行环境没有接入部署协调器',
+    )
+  })
+
+  it('links the proposed deployment to the incident fix and records a coordinator refusal', async () => {
+    const calls: unknown[] = []
+    const { ops } = makeOps(
+      deploymentRaw({ resource: 'web' }),
+      fakeRunner(diagnosisText({ action: null, decisionRequired: true, deployment: 'target' })),
+      (input) =>
+        asyncResult(() => {
+          calls.push(input)
+          return { ok: false, code: 'pending', message: '候选版本未验证' }
+        }),
+    )
+    const eventId = 'ops-fix-1'
+    const now = clock.toISOString()
+    repository.createOpsEvent({
+      eventId,
+      project: PROJECT,
+      resourceId: 'web',
+      checkId: 'web-health',
+      signature: 'web-1',
+      severity: 'major',
+      state: 'open',
+      title: '健康检查失败',
+      openedAt: now,
+      updatedAt: now,
+    })
+    repository.linkOpsFixRequirement(eventId, 'req-linked-fix', now)
+    await ops.tick()
+    expect(calls).toMatchObject([
+      {
+        targetId: 'target',
+        requirementId: 'req-linked-fix',
+        by: 'ops-agent',
+        source: 'ops:ops-fix-1',
+      },
+    ])
+    const detail = requireValue(ops.detail(eventId))
+    expect(detail.observations.filter((item) => item.kind.startsWith('deployment'))).toMatchObject([
+      { kind: 'deployment_failed', summary: '候选版本未验证' },
+    ])
+    expect(repository.opsActionAttempts(eventId)).toEqual([])
   })
 })

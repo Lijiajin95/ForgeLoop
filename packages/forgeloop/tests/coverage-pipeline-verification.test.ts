@@ -1443,3 +1443,124 @@ describe('executeBusinessReview', () => {
     expect(repo.businessReview(REQ_ID, 1)?.verdict).toBe('block')
   })
 })
+
+describe('verification evidence and host failures', () => {
+  it('reuses a verified candidate for the missing business review before entering black-box execution', async () => {
+    const built = setup()
+    const { verificationSha256 } = seedPassingVerification(built)
+    const result = await built.pipeline.executeVerificationBlackBox(REQ_ID, signal)
+    expect(result.state).toBe('done')
+    expect(built.testCalls()).toBe(0)
+    expect(built.verifyPrompts).toHaveLength(0)
+    expect(built.businessPrompts).toHaveLength(1)
+    expect(repo.businessReview(REQ_ID, 1)).toMatchObject({ verdict: 'pass', verificationSha256 })
+    expect(statusOf()).toBe(EXECUTING)
+    const second = await built.pipeline.executeVerificationBlackBox(REQ_ID, signal)
+    expect(second.state).toBe('done')
+    expect(built.businessPrompts).toHaveLength(1)
+  })
+
+  it('stops black-box verification if delivery evidence is unavailable', async () => {
+    const built = setup({ evidence: [] })
+    const result = await built.pipeline.executeVerificationBlackBox(REQ_ID, signal)
+    expect(result).toEqual({ state: 'failed', detail: '任务 a 缺少交付证据；不能验证' })
+    expect(repo.verification(REQ_ID, 1)).toBeNull()
+  })
+
+  it('blocks black-box verification if environment setup fails without crediting a candidate attempt', async () => {
+    const built = setup({ worktreePrepareCommand: [process.execPath, '-e', 'process.exit(7)'] })
+    const result = await built.pipeline.executeVerificationBlackBox(REQ_ID, signal)
+    expect(result.state).toBe('failed')
+    expect(result.detail).toContain('验证工作副本准备命令失败（退出码 7）')
+    expect(blockedReasonOf()).toContain('候选未被判定失败')
+    expect(repo.verification(REQ_ID, 1)).toBeNull()
+    expect(built.testCalls()).toBe(0)
+  })
+
+  it('blocks independent testing if the host cannot dispatch a child session', async () => {
+    const built = setup({
+      verify: () => {
+        throw new Error('host unavailable')
+      },
+    })
+    expect(await built.pipeline.executeVerification(REQ_ID, signal)).toEqual({
+      state: 'failed',
+      detail: '独立测试未取得可用结论：host unavailable',
+    })
+    expect(statusOf()).toBe('blocked')
+    expect(blockedReasonOf()).toContain('host unavailable')
+    expect(repo.verification(REQ_ID, 1)).toBeNull()
+    expect(built.testCalls()).toBe(0)
+  })
+
+  it('rejects command evidence after the command moved the candidate commit', async () => {
+    const built = setup({
+      formalTest: (request) => {
+        git(request.cwd, ['commit', '-qm', 'test changed HEAD', '--allow-empty'])
+        return testResult(request)
+      },
+    })
+    const outcome = await built.pipeline.executeVerification(REQ_ID, signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('验证期间候选提交发生变化（fail-closed）')
+    expect(repo.verification(REQ_ID, 1)).toBeNull()
+    expect(built.businessPrompts).toHaveLength(0)
+  })
+
+  it('rejects business review when the requirement is missing after plan authorization', async () => {
+    const built = setup()
+    expect(await built.pipeline.executeBusinessReview('missing', signal)).toEqual({
+      state: 'failed',
+      detail: '未找到需求 missing',
+    })
+    expect(built.businessPrompts).toHaveLength(0)
+  })
+
+  it.each([
+    { requirementVersion: 2, clarifications: [], reason: '最新分析依据需求 v2，任务包依据 v1' },
+    { requirementVersion: 1, clarifications: ['输出格式是什么？'], reason: '需求仍有待澄清项' },
+  ])(
+    'withholds business review for $reason',
+    async ({ requirementVersion, clarifications, reason }) => {
+      const built = setup()
+      const previous = requireValue(repo.latestAnalysis(REQ_ID))
+      if (requirementVersion > 1)
+        repo.appendVersion({
+          reqId: REQ_ID,
+          text: '增加验收标准',
+          revisedBy: 'owner',
+          source: 'test',
+          now: NOW,
+        })
+      repo.recordAnalysis({
+        ...previous,
+        reqId: REQ_ID,
+        analysisVersion: 2,
+        requirementVersion,
+        clarifications,
+      })
+      const outcome = await built.pipeline.executeBusinessReview(REQ_ID, signal)
+      expect(outcome.state).toBe('failed')
+      expect(outcome.detail).toContain(reason)
+      expect(built.businessPrompts).toHaveLength(0)
+      expect(repo.businessReview(REQ_ID, 1)).toBeNull()
+    },
+  )
+
+  it('preserves the technical verdict but blocks release when the business reviewer crashes', async () => {
+    const built = setup({
+      business: () => {
+        throw new Error('reviewer unavailable')
+      },
+    })
+    const { verificationSha256 } = seedPassingVerification(built)
+    expect(await built.pipeline.executeBusinessReview(REQ_ID, signal)).toEqual({
+      state: 'failed',
+      detail: '业务终审未取得结论：reviewer unavailable',
+    })
+    expect(statusOf()).toBe('blocked')
+    expect(blockedReasonOf()).toContain('reviewer unavailable')
+    expect(repo.verification(REQ_ID, 1)?.reportSha256).toBe(verificationSha256)
+    expect(repo.businessReview(REQ_ID, 1)).toBeNull()
+  })
+})

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { AdvancePipeline, type AdvancePipelineDeps } from '../src/runtime/advance-pipeline.js'
@@ -795,5 +795,103 @@ describe('advance pipeline repair boundaries', () => {
     expect(pipeline['issueCommands']('{')).toEqual([])
     expect(pipeline['issueCommands']('null')).toEqual([])
     expect(pipeline['issueCommands']('{"commands":{}}')).toEqual([])
+  })
+})
+
+describe('candidate authorization and repair boundaries', () => {
+  beforeEach(() => {
+    writeFileSync(join(root, '.git', 'info', 'exclude'), '.forgeloop/\n')
+  })
+  const request = () => ({
+    reqId: 'req-1',
+    plan,
+    candidate: candidate(),
+    requirementTitle: '检查候选',
+  })
+  it('keeps the project unchanged when the requirement is withdrawn or unauthorized', async () => {
+    const pipeline = makePipeline()
+    expect(await pipeline.commitCandidate(request())).toEqual({
+      ok: false,
+      detail: '系统授权不允许代码提交；等待所有者授权',
+    })
+    requirement = { ...requirementOf(), status: 'cancelled' }
+    expect(await pipeline.commitCandidate(request())).toEqual({
+      ok: false,
+      detail: '需求 req-1 已取消；不再产生新请求、修复或提交',
+    })
+    expect(
+      await pipeline.repairCandidate({
+        reqId: 'req-1',
+        requirement,
+        plan,
+        workspace: root,
+        session: fakeSession('repair'),
+        blocking: ['withdrawn'],
+        candidate: candidate(),
+        signal: new AbortController().signal,
+        round: 1,
+      }),
+    ).toEqual({ ok: false, reason: '需求 req-1 已取消；不再产生新请求、修复或提交' })
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' })).toBe('')
+  })
+
+  it('rejects a candidate outside the active project before integration', async () => {
+    config = {
+      ...config,
+      activeRoots: ['src/'],
+      autonomy: { ...config.autonomy, allowCodeCommit: true },
+    }
+    const pipeline = makePipeline()
+    const input = request()
+    writeFileSync(
+      input.candidate.diffPath,
+      'diff --git a/outside.ts b/outside.ts\n--- a/outside.ts\n+++ b/outside.ts\n@@ -1 +1 @@\n-before\n+after\n',
+    )
+    expect(await pipeline.commitCandidate(input)).toEqual({
+      ok: false,
+      detail: '候选越过活动工程范围：outside.ts',
+    })
+    expect(
+      execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
+    ).toBe('1')
+  })
+
+  it('keeps out-of-scope repair work unstaged after every rejected round', async () => {
+    const pipeline = makePipeline()
+    const req = requirementOf()
+    const scoped = {
+      ...req,
+      versions: req.versions.map((item) => ({
+        ...item,
+        text: '允许修改的文件（仅限）：\n- docs/a.md',
+      })),
+    }
+    const session = fakeSession('repair')
+    const send = session.send.bind(session)
+    session.send = (turn) => {
+      mkdirSync(join(root, 'docs'), { recursive: true })
+      writeFileSync(join(root, 'docs/b.md'), 'preserve')
+      return send(turn)
+    }
+    const result = await pipeline.repairCandidate({
+      reqId: 'req-1',
+      requirement: scoped,
+      plan,
+      workspace: root,
+      session,
+      blocking: ['repair evidence'],
+      candidate: candidate(),
+      signal: new AbortController().signal,
+      round: 1,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.ok ? '' : result.reason).toContain('docs/b.md')
+    expect(readFileSync(join(root, 'docs/b.md'), 'utf8')).toBe('preserve')
+    expect(
+      execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: root, encoding: 'utf8' }),
+    ).toBe('')
+    expect(
+      execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
+    ).toBe('1')
   })
 })

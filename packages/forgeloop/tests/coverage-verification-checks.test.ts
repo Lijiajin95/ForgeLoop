@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  symlinkSync,
   utimesSync,
   existsSync,
   mkdirSync,
@@ -12,6 +13,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import {
+  checkGuidance,
+  verificationMaterialsDigest,
   VerificationCheckRegistry,
   type VerificationCheckActivation,
 } from '../src/runtime/verification-checks.js'
@@ -749,6 +752,24 @@ describe('verification check result reuse on the real tool path', () => {
     }
   }
 
+  it('rechecks nested verification inputs changed outside the material writer', async () => {
+    let runs = 0
+    const argv = ['node', '-e', 'process.exit(0)']
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'a', argv },
+        { label: 'b', argv },
+      ]),
+      formalTest: (request) => testResult(request, { output: 'run-' + String(++runs) }),
+    })
+    const path = 'verification/group/input.txt'
+    expect(registry.writeMaterial(reqId, { path, content: 'v1' }).ok).toBe(true)
+    expect((await registry.run(reqId, 'a')).text).toContain('run-1')
+    writeFileSync(join(project, path), 'v2')
+    const rerun = await registry.run(reqId, 'b')
+    expect(rerun.data?.['reusedFrom']).toBeUndefined()
+    expect(rerun.text).toContain('run-2')
+  })
   it('reuses a successful check result for identical argv in the same attempt', async () => {
     let spawns = 0
     const { registry, reqId, handle } = await harness({
@@ -984,5 +1005,156 @@ describe('verification evidence reading boundaries', () => {
     const foreign = registry.readEvidence(reqId, { label: 'smoke' }, { sessionId: 'other' })
     expect(foreign.ok).toBe(false)
     expect(foreign.text).toContain('测试会话不一致')
+  })
+})
+
+describe('verification material integrity and evidence boundaries', () => {
+  it('rejects control and material writes from a different or expired session', async () => {
+    const { registry, reqId, handle } = await harness({ sessionId: 'scope-a' })
+    const caller = { sessionId: 'scope-b' }
+    const patch = {
+      label: 'smoke',
+      patch: VALID_PATCH,
+      expectedFailureOutput: 'target rule broken',
+    }
+    const material = { path: 'verification/verify.js', content: 'test' }
+    expect(registry.writeMaterial(reqId, material, caller)).toMatchObject({
+      ok: false,
+      text: '测试会话不一致：当前上下文属于 scope-a，调用来自 scope-b',
+    })
+    expect(await registry.writeControl(reqId, patch, caller)).toMatchObject({
+      ok: false,
+      text: '测试会话不一致：当前上下文属于 scope-a，调用来自 scope-b',
+    })
+    const result = await registry.executeControls(reqId, handle.token, {
+      commands: [],
+      controls: [],
+      caller,
+    })
+    expect(result).toEqual({ results: [], issues: [expect.stringContaining('测试会话不一致')] })
+    handle.release()
+    handle.release()
+    expect(await registry.writeControl(reqId, patch)).toMatchObject({
+      ok: false,
+      text: '没有正在进行的验证：req-check-cov。只有测试会话可以为已登记命令写入敏感性对照。',
+    })
+    expect(registry.writeMaterial(reqId, material)).toMatchObject({
+      ok: false,
+      text: '没有正在进行的验证：req-check-cov。只有测试会话可以写入测试材料。',
+    })
+    expect(existsSync(join(project, 'verification'))).toBe(false)
+  })
+
+  it('blocks controls changed or removed after registration and detects later material changes', async () => {
+    const { registry, reqId, handle } = await harness()
+    const commands = [{ label: 'smoke', argv: ['node', 'verification/smoke.js'] }]
+    const patch = 'verification/controls/smoke.patch'
+    const control = {
+      label: 'smoke',
+      patch,
+      expectedFailureOutput: 'target rule broken',
+      patchSha256: sha256OfText(VALID_PATCH.trimEnd()),
+    }
+    const run = () =>
+      registry.executeControls(reqId, handle.token, { commands, controls: [control] })
+    expect(await run()).toEqual({ results: [], issues: ['敏感性对照补丁在登记后发生变化：smoke'] })
+    mkdirSync(join(project, 'verification/controls'), { recursive: true })
+    writeFileSync(join(project, patch), 'modified')
+    expect(await run()).toEqual({ results: [], issues: ['敏感性对照补丁在登记后发生变化：smoke'] })
+    writeFileSync(join(project, patch), VALID_PATCH)
+    const script = join(project, 'verification/smoke.js')
+    writeFileSync(script, 'v1')
+    expect((await registry.run(reqId, 'smoke')).data?.['exitCode']).toBe(0)
+    writeFileSync(script, 'v2')
+    expect(await run()).toEqual({
+      results: [],
+      issues: ['测试材料在正向执行后发生变化；正向与对照必须使用同一版材料'],
+    })
+  })
+
+  it('does not write verification material through a redirected directory', async () => {
+    const { registry, reqId } = await harness()
+    const outside = outerDir()
+    mkdirSync(join(project, 'verification'))
+    symlinkSync(outside, join(project, 'verification', 'linked'), 'junction')
+    const result = registry.writeMaterial(reqId, {
+      path: 'verification/linked/check.js',
+      content: 'must stay local',
+    })
+    expect(result).toMatchObject({
+      ok: false,
+      text: '写入测试材料失败：测试材料路径不能经过符号链接：verification/linked/check.js',
+    })
+    expect(existsSync(join(outside, 'check.js'))).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'binds the symbolic link target to the digest without overwriting that target',
+    async () => {
+      const { registry, reqId } = await harness()
+      const original = join(project, 'README.md')
+      const alias = join(project, 'verification', 'readme-link')
+      mkdirSync(join(project, 'verification'))
+      symlinkSync(original, alias, 'file')
+      const digest = verificationMaterialsDigest(project)
+      expect(
+        registry.writeMaterial(reqId, { path: 'verification/readme-link', content: 'incorrect' }),
+      ).toMatchObject({
+        ok: false,
+        text: '写入测试材料失败：测试材料文件不能是符号链接：verification/readme-link',
+      })
+      expect(readFileSync(original, 'utf8')).toBe('fixture\n')
+      rmSync(alias)
+      symlinkSync(join(project, '.gitignore'), alias, 'file')
+      expect(verificationMaterialsDigest(project)).not.toBe(digest)
+    },
+  )
+
+  it('expires a review context after exceptions and does not leak its evidence', async () => {
+    const { registry, reqId, handle } = await harness({
+      formalTest: (request) =>
+        testResult(request, { exitCode: null, output: 'partial verification' }),
+    })
+    await registry.run(reqId, 'smoke')
+    const records = registry.snapshot(reqId, handle.token)?.runs
+    if (!records) throw new Error('missing initial check')
+    const signal = new AbortController()
+    const review = { reqId, sessionId: 'review', signal: signal.signal, records }
+    const evidence = () => registry.readEvidence(reqId, { label: 'smoke' }, { sessionId: 'review' })
+    const enter = () => registry.withReviewEvidence(review, () => Promise.resolve('accepted'))
+    await expect(enter()).rejects.toThrow('已有验证或终审上下文')
+    handle.release()
+    await expect(
+      registry.withReviewEvidence(review, async () => {
+        await expect(enter()).rejects.toThrow('已有验证或终审上下文')
+        expect(evidence()).toMatchObject({
+          ok: true,
+          data: { offset: 0, limit: 4000, exitCode: null },
+        })
+        expect(evidence().text).toContain('exitCode null')
+        signal.abort()
+        expect(evidence().ok).toBe(false)
+        throw new Error('review interrupted')
+      }),
+    ).rejects.toThrow('review interrupted')
+    expect(evidence().ok).toBe(false)
+    await expect(enter()).resolves.toBe('accepted')
+  })
+
+  it('reports missing, bounded and workspace-relative repair scripts', () => {
+    const outside = join(outerDir(), 'sensitive.mjs')
+    writeFileSync(outside, 'foreign')
+    const source = 'begin-' + 'x'.repeat(4200) + '-end'
+    writeFileSync(join(project, 'local.js'), source)
+    expect(checkGuidance(['node'], project, 1)).toBe('')
+    expect(checkGuidance(['node', '--eval'], project, 1)).toBe('')
+    expect(checkGuidance(['node', outside], project, 1)).toBe('')
+    expect(checkGuidance(['node', 'missing.mjs'], project, 1)).toBe('')
+    expect(checkGuidance(['node', 'local.ts'], project, 1)).toBe('')
+    expect(checkGuidance(['node', '--eval', '  throw new Error()  '], project, 1)).toBe(
+      'throw new Error()',
+    )
+    expect(checkGuidance(['node', 'local.js'], project, 1)).toMatch(/^begin-x+…x+-end$/)
+    expect(checkGuidance(['node', join(project, 'local.js')], project, 1)).toHaveLength(2201)
   })
 })

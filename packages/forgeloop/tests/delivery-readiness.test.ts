@@ -199,4 +199,11 @@ describe('delivery readiness', () => {
     repo.recordTaskPlan(plan(1, 3))
     expect(deliveryReadiness(repo, REQ).reason).toContain('任务包版本')
   })
+
+  it('blocks a committed and admitted build when the referenced task plan is absent', () => {
+    repo.setStatus(REQ, 'committed')
+    build()
+    admission()
+    expect(deliveryReadiness(repo, REQ)).toEqual({ ok: false, reason: '没有任务包' })
+  })
 })

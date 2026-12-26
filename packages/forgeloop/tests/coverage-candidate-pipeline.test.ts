@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
+import * as logging from '../src/runtime/log.js'
 import { CandidatePipeline } from '../src/runtime/candidate-pipeline.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { parseJsonObject } from '../src/domain/json.js'
@@ -13,6 +14,11 @@ import { Database } from '../src/records/db.js'
 import { BuildMaterialValidator } from '../src/runtime/build-materials.js'
 import { buildStatusBoard } from '../src/runtime/board.js'
 import { asyncResult, parseJsonRecord } from './support/runtime.js'
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  return { ...fs, symlinkSync: vi.fn(fs.symlinkSync) }
+})
 
 const NOW = '2026-11-03T10:00:00.000Z'
 
@@ -355,3 +361,91 @@ describe('candidate pipeline defensive paths', () => {
 function sha(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
+
+describe('candidate preparation and manifest boundaries', () => {
+  function context(version?: number) {
+    const evidenceDir = join(root, 'verification')
+    const workspace = join(evidenceDir, 'workspace')
+    mkdirSync(join(workspace, 'packages', 'forgeloop'), { recursive: true })
+    if (version !== undefined)
+      writeFileSync(
+        join(workspace, 'packages', 'forgeloop', 'package.json'),
+        JSON.stringify({ version }),
+      )
+    const diffPath = join(root, 'candidate.diff')
+    writeFileSync(diffPath, 'diff')
+    return {
+      plan: plan(),
+      candidate: candidate(diffPath),
+      verification: verification(evidenceDir),
+      materials: { diffPath, protectedFiles: [] },
+    }
+  }
+
+  it('rejects a requested version change when the source package manifest is absent', async () => {
+    const outcome = await pipeline.prepareCandidateBuild(
+      { reqId: 'req-1', version: '1.2.3' },
+      context(),
+    )
+    expect(outcome).toMatchObject({ ok: false, result: { code: 'package_missing' } })
+    if (!outcome.ok) expect(outcome.result.message).toContain('缺少版本清单')
+  })
+
+  it('rejects a numeric package version before executing a build', async () => {
+    const outcome = await pipeline.prepareCandidateBuild({ reqId: 'req-1' }, context(123))
+    expect(outcome).toMatchObject({ ok: false, result: { code: 'package_missing' } })
+    if (!outcome.ok) expect(outcome.result.message).toContain('缺少版本号')
+  })
+
+  it('does not report an unavailable dependency as a source build failure', async () => {
+    mkdirSync(join(root, 'node_modules', 'dependency'), { recursive: true })
+    vi.mocked(symlinkSync).mockImplementationOnce(() => {
+      throw new Error('dependency volume is read-only')
+    })
+    const outcome = await pipeline.prepareCandidateBuild({ reqId: 'req-1' }, context())
+    expect(outcome).toMatchObject({ ok: false, result: { code: 'candidate_env_unavailable' } })
+    if (!outcome.ok) expect(outcome.result.message).toContain('无法链接依赖 dependency')
+  })
+
+  it('logs both build results for a project without a version file and keeps the version empty', async () => {
+    const settings = {
+      ...config,
+      candidateVersionFile: '',
+      logging: { ...config.logging, level: 'debug' as const },
+    }
+    const messages: string[] = []
+    const logger = logging.createPluginLogger(settings, {
+      destination: {
+        write: (line: string) => {
+          messages.push(line)
+        },
+      },
+    })
+    const factory = vi.spyOn(logging, 'loggerFor').mockReturnValue(logger)
+    try {
+      const outcome = await pipelineFor(settings).prepareCandidateBuild(
+        { reqId: 'req-1' },
+        context(),
+      )
+      expect(outcome).toMatchObject({ ok: true, packageVersion: '' })
+      const records = messages.map((line) => parseJsonRecord(line))
+      expect(records).toMatchObject([
+        { event: 'command.end', label: 'build', exitCode: 0 },
+        { event: 'command.end', label: 'package', exitCode: 0 },
+      ])
+    } finally {
+      factory.mockRestore()
+    }
+  })
+
+  it.each([
+    { sha256: 1, tarball: 'artifact.tgz' },
+    { sha256: 'abc', tarball: null },
+  ])('rejects non-text artifact identities in $sha256 / $tarball', (manifest) => {
+    writeFileSync(join(root, 'artifact.json'), JSON.stringify(manifest))
+    expect(pipeline.readCandidateArtifact(root, '1.0.0')).toMatchObject({
+      ok: false,
+      result: { code: 'artifact_malformed' },
+    })
+  })
+})

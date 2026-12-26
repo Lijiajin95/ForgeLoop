@@ -1012,6 +1012,17 @@ describe('acceptance guards', () => {
     expect(blocked.message).toContain('review blocked')
   })
 
+  it('rejects acceptance without a controlled commit despite matching test and review reports', () => {
+    const fixture = acceptedGuardDeps()
+    const outcome = pipelineFrom(fixture.deps, { commitForCandidate: () => null }).accept({
+      reqId: 'req-1',
+      by: 'owner',
+      source: 'test',
+    })
+    expect(outcome).toMatchObject({ ok: false, code: 'not_committed' })
+    expect(fixture.recordAcceptance).not.toHaveBeenCalled()
+  })
+
   it('records the acceptance fingerprint bound to the current materials', () => {
     const fixture = acceptedGuardDeps()
     const builtCandidate = {
