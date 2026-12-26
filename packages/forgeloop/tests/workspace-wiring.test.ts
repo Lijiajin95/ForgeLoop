@@ -758,3 +758,22 @@ describe('business session intake with workspaces', () => {
     await surface.dispose()
   })
 })
+
+it('reads a persisted session without a live registry and binds a workspace whose title is missing', async () => {
+  const project = workspace('untitled')
+  const hosted = host()
+  const query = { readSession: () => Promise.resolve({ session: { cwd: project.path } }) }
+  const untitled = { id: project.id, path: project.path }
+  const registry = { list: () => [untitled], resolveByPath: () => untitled }
+  hosted.ctx['get'] = (name: string): unknown => {
+    if (name === 'workspaceRegistry') return registry
+    return name === 'sessionQuery' ? query : undefined
+  }
+  apply(hosted.ctx, rawConfig())
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'persisted',
+  })
+  expect(board.status).toBe(200)
+  expect(boardProject(board.payload)).toBe('ws-untitled')
+})

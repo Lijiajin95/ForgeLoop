@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -192,6 +192,12 @@ describe('deployment configuration', () => {
       approval: 'auto',
       data: { volumes: ['web-data'] },
     }
+    expect(() =>
+      resolveConfig(
+        raw({ tools: [tool], targets: [{ ...target, data: {}, rollback: { keep: 0 } }] }),
+        dir,
+      ),
+    ).toThrow('rollback.keep 必须是正整数')
     const toolWithData = { ...tool, capabilities: ['preflight', 'apply', 'data-rollback'] }
     expect(() => resolveConfig(raw({ tools: [toolWithData], targets: [target] }), dir)).toThrow(
       '必须配置 deployments.alerts.webhook',
@@ -251,3 +257,28 @@ it.skipIf(process.platform === 'win32')(
     ).toThrow('必须位于 deployments.toolRoot 内')
   },
 )
+
+it('refuses execution if the registered path becomes unresolvable after validation', async () => {
+  const path = writeTool()
+  vi.resetModules()
+  vi.doMock('node:fs', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs')>()
+    return {
+      ...fs,
+      realpathSync: (file: string) => {
+        if (file === path) throw new Error('volume detached')
+        return fs.realpathSync(file)
+      },
+    }
+  })
+  try {
+    const config = await import('../src/config.js')
+    const tool = { id: 'deploy', kind: 'python', path, capabilities: ['apply', 'preflight'] }
+    expect(() => config.resolveConfig(raw({ tools: [tool] }), dir)).toThrow(
+      '无法解析真实路径：volume detached',
+    )
+  } finally {
+    vi.doUnmock('node:fs')
+    vi.resetModules()
+  }
+})

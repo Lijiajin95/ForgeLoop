@@ -718,3 +718,20 @@ it('restricts review evidence to the live caller and releases it after an except
     expect((await invoke('correct')).ok).toBe(false)
   })
 })
+
+it('returns verification evidence and write receipts through registered tools', async () => {
+  const result = { ok: true, text: 'recorded', data: { path: 'verification/run.mjs', bytes: 18 } }
+  vi.spyOn(runtime.verificationTool, 'writeMaterial').mockReturnValueOnce(result)
+  expect(
+    await call('forgeloop_write_verification_material', {
+      req_id: 'req-1',
+      path: 'verification/run.mjs',
+      content: 'console.log("ok")',
+    }),
+  ).toEqual(result)
+  const outcome = { ok: true, text: 'passed', data: { label: 'unit', exitCode: 0 } }
+  vi.spyOn(runtime.verificationTool, 'run').mockResolvedValueOnce(outcome)
+  expect(
+    await call('forgeloop_run_verification_check', { req_id: 'req-1', label: 'unit' }),
+  ).toEqual(outcome)
+})

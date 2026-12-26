@@ -177,3 +177,20 @@ describe('plugin entry wiring', () => {
     }).toThrow('effect 服务')
   })
 })
+
+it('reports the registered business preset and releases it when the runtime closes', async () => {
+  const hosted = host({ inject: false })
+  const disposed: string[] = []
+  hosted.ctx['agentPresets'] = {
+    register: ({ id }: { id: string }) =>
+      Promise.resolve(() => {
+        disposed.push(id)
+        return Promise.resolve()
+      }),
+  }
+  apply(hosted.ctx, rawConfig(), FAST_MODE)
+  await vi.waitFor(() => expect(logs.join(' ')).toContain('已注册业务会话 preset forgeloop'))
+  const close = cleanups.pop()
+  await close?.()
+  expect(disposed).toContain('forgeloop')
+})

@@ -402,3 +402,11 @@ it('distinguishes an absent SQLite result, SQL NULL, a stored zero and a numeric
   expect(nullableNum({ n: '12' }, 'n')).toBe(12)
   expect(num({ n: '23' }, 'n')).toBe(23)
 })
+
+it('reads the advance action from legacy requests whose action field is empty', () => {
+  repo.recordRequest(request)
+  repo.db.prepare("UPDATE service_requests SET action='' WHERE request_id=?").run(request.requestId)
+  expect(repo.requestsFor(reqId)).toMatchObject([
+    { requestId: request.requestId, action: 'advance' },
+  ])
+})

@@ -151,6 +151,25 @@ describe('background stage progress event', () => {
     return runtime
   }
 
+  it('does not publish progress for a requirement removed between transition and notification', () => {
+    const events: Array<{ type: string; data: Record<string, unknown> }> = []
+    const runtime = runtimeWithSession(events)
+    const result = runtime.submit({
+      text: '更新导出格式',
+      by: 'owner',
+      source: 'dsh-session:session-biz:message-1',
+      analyze: false,
+    })
+    const reqId = stringFieldOf(result.data, 'reqId')
+    const count = events.length
+    runtime.repo.db.handle.exec(
+      'CREATE TEMP TRIGGER remove_on_update AFTER UPDATE OF status ON requirements BEGIN DELETE FROM requirements WHERE req_id=NEW.req_id; END',
+    )
+    runtime.repo.setStatus(reqId, 'developing')
+    expect(runtime.repo.getRequirement(reqId)).toBeNull()
+    expect(events).toHaveLength(count)
+  })
+
   it('appends the actual requirement and stage to the business session', () => {
     const appended: Array<{ type: string; data: Record<string, unknown> }> = []
     const runtime = runtimeWithSession(appended)

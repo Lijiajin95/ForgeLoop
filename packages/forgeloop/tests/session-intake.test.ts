@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
+import { DesignDocumentIntake } from '../src/runtime/design-document-intake.js'
 import { SessionIntake, isForgeLoopSession, type PreStepDecision } from '../src/session/intake.js'
 import { installSessionSurface } from '../src/session/index.js'
 import { appendSessionEvent, setSessionEventAppender } from '../src/session/events.js'
@@ -979,6 +980,142 @@ describe('ForgeLoop session intake failure paths', () => {
       },
     }
   }
+
+  it('refuses an accepted design document response without a requirement identity', async () => {
+    const analyze = vi.fn()
+    const intake = new SessionIntake({
+      runtime: runtimeStub({ pendingClarifications: () => [], analyzeRequirement: analyze }),
+      config: configStub({ owner: 'tester' }),
+    })
+    const session = plainSession()
+    const submit = vi.spyOn(DesignDocumentIntake.prototype, 'intake').mockReturnValueOnce({
+      ok: true,
+      code: 'ok',
+      message: 'saved',
+      data: {},
+    })
+    try {
+      await intake.handlePreStep(
+        { agent: { session }, messages: [human('doc', '文档：docs/product/foo.md')] },
+        enterNext(),
+      )
+      expect(session.events).toMatchObject([
+        { type: 'plugin:forgeloop/error', data: { message: '设计文档已写入但没有返回需求身份' } },
+      ])
+      expect(analyze).not.toHaveBeenCalled()
+    } finally {
+      submit.mockRestore()
+    }
+  })
+
+  it('selects the referenced verification result and discards an unusable recorded time', async () => {
+    const verificationHistory = vi.fn(() => [
+      {
+        candidateSha256: 'abcdef01234',
+        verifiedAt: '2026-12-22',
+        verdict: 'block',
+        blocking: ['构建超时'],
+      },
+    ])
+    const intake = new SessionIntake({
+      runtime: runtimeStub({
+        pendingClarifications: () => [],
+        verificationHistory,
+        sessionSummary: () => ({
+          requirements: [
+            { reqId: 'req-1', title: '候选验证', updatedAt: 'not-a-date', status: 'verifying' },
+          ],
+        }),
+      }),
+      config: configStub({ owner: 'tester' }),
+    })
+    const session = plainSession()
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('history', '候选 abcdef0 的验证结果如何？')] },
+      enterNext(),
+    )
+    expect(verificationHistory).toHaveBeenCalledWith('req-1', 'abcdef0')
+    const data = eventAt(session, 0)
+    expect(data['answer']).toContain('候选 abcdef0 结论 阻断')
+    expect(data['answer']).toContain('构建超时')
+    expect(data['answer']).not.toContain('not-a-date')
+  })
+
+  it('does not guess a requirement when the newest records are tied or missing timestamps', async () => {
+    const intake = new SessionIntake({
+      runtime: runtimeStub({
+        pendingClarifications: () => [],
+        sessionSummary: () => ({
+          requirements: [
+            { reqId: 'req-1', updatedAt: '2026-12-02' },
+            { reqId: 'req-2' },
+            { reqId: 'req-3', updatedAt: '2026-12-01' },
+            { reqId: 'req-4', updatedAt: '2026-12-02' },
+          ],
+        }),
+      }),
+      config: configStub({ owner: 'tester' }),
+    })
+    const session = plainSession()
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('tie', '进度如何？')] },
+      enterNext(),
+    )
+    expect(eventAt(session, 0)['answer']).toContain('有 4 条需求，无法判断')
+    expect(eventAt(session, 0)).not.toHaveProperty('evidence')
+  })
+
+  it('keeps a damaged session summary out of status answers', async () => {
+    const intake = new SessionIntake({
+      runtime: runtimeStub({
+        pendingClarifications: () => [],
+        sessionSummary: () => ({ requirements: 'unknown' }),
+      }),
+      config: configStub({ owner: 'tester' }),
+    })
+    const session = plainSession()
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('malformed', '进度如何？')] },
+      enterNext(),
+    )
+    expect(eventAt(session, 0)['answer']).toContain('本会话还没有需求记录')
+  })
+
+  it('preserves an answer with no matching stored label and reports failure to enqueue it', async () => {
+    const log = vi.fn()
+    const intake = new SessionIntake({
+      runtime: runtimeStub({
+        pendingClarifications: () => [{ reqId: 'req-r1', questionIds: ['Q1-1'], questions: [] }],
+        answerClarifications: () =>
+          Promise.resolve({
+            ok: true,
+            analysis: {
+              analysisVersion: 2,
+              requirementVersion: 1,
+              clarifications: [],
+              acceptanceCriteria: ['按期交付'],
+              goal: '发布',
+            },
+          }),
+        analysisQueue: { enqueue: () => ({ ok: false, message: 'queue closed' }) },
+      }),
+      config: configStub({ owner: 'tester' }),
+      log,
+    })
+    const session = plainSession()
+    await intake.handlePreStep(
+      { agent: { session }, messages: [human('old-answer', '回答 req-r1：明天发布')] },
+      enterNext(),
+    )
+    expect(eventAt(session, 0)).toMatchObject({
+      reqId: 'req-r1',
+      requirementVersion: 0,
+      questionIds: ['Q1-1'],
+      questions: ['Q1-1'],
+      answer: '明天发布',
+    })
+    expect(log).toHaveBeenCalledWith('[forgeloop] 需求 req-r1 入队失败：queue closed')
+  })
 
   it('does not submit malformed messages or combine answers to two requirements', async () => {
     const submit = vi.fn()

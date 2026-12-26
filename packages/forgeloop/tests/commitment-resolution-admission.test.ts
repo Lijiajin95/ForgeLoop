@@ -204,3 +204,18 @@ describe('commitment resolutions at the admission entry', () => {
     ])
   })
 })
+
+it('preserves one earlier conflict per requirement and excludes the current analysis', () => {
+  const req = 'req-repeat'
+  seedRequirement(req)
+  recordAnalysis(req, 1, [conflict])
+  recordAnalysis(req, 2, [
+    { ...conflict, conflict: '再次发现相同入口' },
+    { ...conflict, existingReqId: 'req-other' },
+  ])
+  recordAnalysis(req, 3, [{ ...conflict, existingReqId: 'req-current' }])
+  expect(repo.priorCommitmentConflicts(req, 3)).toEqual([
+    conflict,
+    { ...conflict, existingReqId: 'req-other' },
+  ])
+})
