@@ -16,6 +16,43 @@ function rawConfig(value: unknown): RawConfig {
 }
 
 describe('ops configuration', () => {
+  it.each([
+    [{ resources: [{ id: 'db', kind: 'unsupported' }] }, '资源 db 的类型不受支持'],
+    [
+      { checks: [{ id: 'ready', resourceId: 'db', severity: 'invalid' }] },
+      '检查 ready 的严重度不受支持',
+    ],
+    [{ alerts: { webhook: 123 } }, 'ops.alerts.webhook 必须是字符串'],
+    [{ monitor: { heartbeat: { url: 42 } } }, 'heartbeat.url 必须是字符串'],
+    [{ monitor: { processes: [{ match: 'a'.repeat(201) }] } }, 'match 超过 200'],
+    [
+      { monitor: { latency: [{ url: 'https://example.org', timeoutSeconds: 61 }] } },
+      'timeoutSeconds 不能大于 60',
+    ],
+  ] as const)('rejects invalid monitoring input %j', (ops, reason) => {
+    expect(() => resolveConfig(rawConfig({ ops }), cwd)).toThrow(reason)
+  })
+
+  it.each([0, 2])('requires an explicit verification check with %i matching checks', (count) => {
+    const checks = Array.from({ length: count }, (_, index) => ({
+      id: 'probe-' + String(index),
+      resourceId: 'web',
+      command: ['check'],
+    }))
+    expect(() =>
+      resolveConfig(
+        {
+          ops: {
+            resources: [{ id: 'web' }],
+            checks,
+            actions: [{ resourceId: 'web', id: 'restart', command: ['restart'] }],
+          },
+        },
+        cwd,
+      ),
+    ).toThrow('verifyCheckId 必填')
+  })
+
   it('is disabled by default with an empty catalog', () => {
     const config = resolveConfig({}, cwd)
     expect(config.ops).toEqual({

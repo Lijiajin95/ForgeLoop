@@ -36,6 +36,41 @@ afterEach(() => {
 })
 
 describe('deployment configuration', () => {
+  it('enforces catalog size, parameter, timeout and identity limits independently', () => {
+    const tool = {
+      id: 'deploy',
+      kind: 'python',
+      path: writeTool(),
+      capabilities: ['preflight', 'apply'],
+    }
+    const target = { id: 'web', toolId: tool.id }
+    const tools = Array.from({ length: 20 }, (_, i) => ({ ...tool, id: 'tool-' + String(i) }))
+    const targets = Array.from({ length: 50 }, (_, i) => ({ ...target, id: 'web-' + String(i) }))
+    const params = Object.fromEntries(
+      Array.from({ length: 20 }, (_, i) => ['key-' + String(i), 'value']),
+    )
+    const load = (overrides: Record<string, unknown>) =>
+      resolveConfig(raw({ tools: [tool], ...overrides }), dir).deployments
+    expect(load({ tools }).tools).toHaveLength(20)
+    expect(() => load({ tools: [...tools, tool] })).toThrow('不能超过 20')
+    expect(load({ targets }).targets).toHaveLength(50)
+    expect(() => load({ targets: [...targets, target] })).toThrow('不能超过 50')
+    expect(() => load({ targets: [target, target] })).toThrow('id 重复')
+    expect(() => load({ targets: [{ ...target, requirementId: 42 }] })).toThrow(
+      'requirementId 必须是字符串',
+    )
+    expect(load({ targets: [{ ...target, params }] }).targets[0]).toMatchObject({
+      params,
+      approval: 'owner',
+    })
+    expect(() => load({ targets: [{ ...target, params: { ...params, extra: 'x' } }] })).toThrow(
+      '不能超过 20',
+    )
+    expect(load({ tools: [{ ...tool, timeoutSeconds: 3600 }] }).tools[0]?.timeoutSeconds).toBe(3600)
+    expect(() => load({ tools: [{ ...tool, timeoutSeconds: 3601 }] })).toThrow('不能大于 3600')
+    expect(() => load({ toolRoot: '../outside' })).toThrow('必须是部署目录的子目录')
+  })
+
   it('is disabled by default with the deployment-directory tool root', () => {
     const config = resolveConfig(
       { project: 'testproj', projectPath: dir, recordsRoot: join(dir, '.forgeloop') },
