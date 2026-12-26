@@ -671,13 +671,12 @@ export class LibraryRebuildService {
     const nodes: TaxonomyNode[] = []
     const log: RebuildBatchLogEntry[] = []
     const processedEvidence: string[] = []
-    for (let index = 0; index < input.batches.length; index += 1) {
+    for (const [index, plan] of input.batches.entries()) {
       try {
         input.controller.signal.throwIfAborted()
       } catch {
         break
       }
-      const plan = input.batches[index] ?? { domainId: '', materials: [] }
       const batch = plan.materials
       const startedAt = Date.now()
       const result = await this.runBatch({
@@ -694,9 +693,11 @@ export class LibraryRebuildService {
       })
       const durationMs = Date.now() - startedAt
       if (result.error) input.errors.push(result.error)
-      if (result.rejected.length > 0) {
-        const first = result.rejected[0]?.reason ?? ''
-        input.errors.push(`批次 ${index + 1} 丢弃 ${result.rejected.length} 条候选：${first}`)
+      const firstRejected = result.rejected[0]
+      if (firstRejected) {
+        input.errors.push(
+          `批次 ${index + 1} 丢弃 ${result.rejected.length} 条候选：${firstRejected.reason}`,
+        )
       }
       const checked = checkBatchEvidence(result, batch)
       invalid.push(...checked.invalid)

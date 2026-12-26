@@ -551,7 +551,8 @@ export async function collectMonitorSnapshot(
       errors: ['采集已取消'],
     }
   }
-  const provider = providers.length > 0 ? resolveProvider(providers[0]?.id ?? '') : undefined
+  const [first] = providers
+  const provider = first === undefined ? undefined : resolveProvider(first.id)
   if (!provider) {
     errors.push('没有可用的监控提供方')
     return {

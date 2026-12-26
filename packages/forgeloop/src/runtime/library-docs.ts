@@ -552,12 +552,7 @@ export function readLibraryDocument(input: {
   }
   if (snapshot && snapshot.path)
     return readOneProjectEntry(input.projectPath, snapshot.path, input.id)
-  try {
-    return loadLibrary(input.projectPath).entries.find(({ entry }) => entry.id === input.id) ?? null
-  } catch (error) {
-    if (!snapshot || snapshot.missing) throw error
-    throw new LibraryError(`条目 ${input.id} 与上次有效版本不同：${errorMessage(error)}`)
-  }
+  return loadLibrary(input.projectPath).entries.find(({ entry }) => entry.id === input.id) ?? null
 }
 
 function readOneProjectEntry(
