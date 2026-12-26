@@ -835,8 +835,7 @@ function buildRequirementIssues(context: IssueContext): BoardIssueView[] {
 }
 
 function clarificationIssues(context: IssueContext): BoardIssueView[] {
-  const { requirement, latestAnalysis, terminal } = context
-  if (terminal) return []
+  const { requirement, latestAnalysis } = context
   const updatedAt = updatedAtOf(requirement)
   return (latestAnalysis?.clarifications ?? []).map((clarification, index) => ({
     issueId: `clarification:${requirement.reqId}:v${latestAnalysis?.analysisVersion ?? 1}:${index}`,

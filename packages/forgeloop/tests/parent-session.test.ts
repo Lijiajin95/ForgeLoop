@@ -955,3 +955,25 @@ describe('resolveParentAgent compatibility', () => {
     expect(resolved.sessionId).toBe('session-1')
   })
 })
+
+describe('host-managed parent model selection', () => {
+  it.each(['provider', 'model'] as const)(
+    'omits the entire route for a missing %s when creating a parent',
+    async (key) => {
+      const workKey = 'work-no-' + key
+      const sessionId = autoParentSessionId('demo', workKey)
+      const create = vi.fn((_request: AnyRecord) =>
+        asyncResult(() => ({ agent: fakeAgent(sessionId) })),
+      )
+      const h = host({
+        agents: { get: () => undefined, create },
+        permissionPresets: { set: () => undefined },
+      })
+      h.selection[key] = ''
+      const resolved = await h.parents.resolve({ workKey, cwd: '/work' })
+      expect(resolved.sessionId).toBe(sessionId)
+      expect(create.mock.calls[0]?.[0]).not.toHaveProperty('agentOptions')
+      expect(h.lineage.recorded).toEqual([{ workKey, project: 'demo', parentSessionId: sessionId }])
+    },
+  )
+})

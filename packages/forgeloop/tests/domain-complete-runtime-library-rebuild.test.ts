@@ -1,9 +1,10 @@
 import { beforeEach, afterEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, unlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { projectDir, resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { sha256OfText } from '../src/domain/delivery.js'
+import { LIBRARY_DOC_DIR } from '../src/domain/library.js'
 import { evidenceIdOf } from '../src/domain/library-rebuild.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
@@ -18,25 +19,16 @@ import { requireValue } from './support/runtime.js'
 
 const id = 'rules.refund'
 const now = '2026-12-09T00:00:00Z'
-const source = 'export const refundDays = 14'
 const sourceFile = 'refund.ts'
-const material = {
-  kind: 'source' as const,
-  ref: sourceFile,
-  locator: 'line 1',
-  time: '',
-  text: source,
-  digest: 'sha256:' + sha256OfText(source).slice(0, 32),
-}
-const evidenceId = evidenceIdOf(material)
 const decision = 'owner-confirm:web-decision:fixture'
 const readonlyReason = 'Version store is read-only'
+let root: string
 let config: ForgeLoopConfig
 let db: Database
 let repo: Repository
 
 beforeEach(() => {
-  const root = mkdtempSync(join(tmpdir(), 'fl-rebuild-evidence-'))
+  root = mkdtempSync(join(tmpdir(), 'fl-rebuild-evidence-'))
   config = resolveConfig(
     {
       project: 'demo',
@@ -47,13 +39,12 @@ beforeEach(() => {
     },
     root,
   )
-  writeFileSync(join(root, sourceFile), source)
   db = Database.open(join(projectDir(config), 'records.sqlite'))
   repo = new Repository(db)
 })
 afterEach(() => {
   db.close()
-  rmSync(config.projectPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 })
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 })
 })
 function baseline() {
   return loadLibraryBaseline({
@@ -79,6 +70,17 @@ function publish(input: PublishRequest) {
   })
 }
 function service(overrides: Partial<LibraryRebuildDeps> = {}, days = 14) {
+  const source = 'export const refundDays = ' + days
+  writeFileSync(join(config.projectPath, sourceFile), source)
+  const material = {
+    kind: 'source' as const,
+    ref: sourceFile,
+    locator: 'line 1',
+    time: '',
+    text: source,
+    digest: 'sha256:' + sha256OfText(source).slice(0, 32),
+  }
+  const evidenceId = evidenceIdOf(material)
   const candidate = {
     id,
     title: 'Refund window',
@@ -217,6 +219,58 @@ describe('rebuild version storage failures', () => {
       skipped: [{ id, reason: '不是本次运行的重建草稿' }],
     })
     expect(repo.libraryStore.byId(id)).toMatchObject({ entryVersion: 2, status: 'draft' })
+  })
+})
+
+describe('project document fallback during a rebuild', () => {
+  it('preserves project loading warnings in the baseline report even when no materials are eligible', async () => {
+    const root = join(config.projectPath, LIBRARY_DOC_DIR)
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, 'README.md'), '# Library')
+    const current = new LibraryRebuildService({
+      config,
+      store: repo.libraryRebuildStore,
+      now: () => now,
+      runner: { run: () => Promise.reject(new Error('no eligible materials')) },
+      collect: () => ({
+        materials: [],
+        counts: { source: 0, git: 0, doc: 0, acceptance: 0, library: 0 },
+        skipped: [],
+      }),
+    })
+    const result = await run(current)
+    const report: unknown = JSON.parse(readFileSync(join(result.reportPath, 'run.json'), 'utf8'))
+    expect(report).toMatchObject({
+      baseline: {
+        incomplete: true,
+        issues: [
+          {
+            kind: 'project-doc-unreadable',
+            reason: '跳过非条目文档：' + LIBRARY_DOC_DIR + '/README.md',
+          },
+        ],
+      },
+    })
+  })
+  it('does not confirm a body-only draft lacking its original header during a switch to versioned storage', async () => {
+    const initial = await run(service())
+    const stored = requireValue(repo.libraryStore.version(id, 1))
+    const body = readFileSync(join(config.recordsRoot, stored.path), 'utf8')
+    const root = join(config.projectPath, LIBRARY_DOC_DIR)
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, 'refund.md'), body)
+    const fallback = new LibraryRebuildService({
+      config,
+      store: repo.libraryRebuildStore,
+      now: () => now,
+      publishVersion: publish,
+      runner: { run: () => Promise.reject(new Error('unexpected execution')) },
+    })
+    expect(fallback.confirm(initial.runId, decision)).toEqual({
+      confirmed: [],
+      skipped: [{ id, reason: '无法识别条目头' }],
+    })
+    expect(repo.libraryStore.latestVersion(id)).toBe(1)
   })
 })
 

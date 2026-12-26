@@ -652,6 +652,36 @@ describe('admitted candidate build', () => {
     })
   })
 
+  it.each([
+    {
+      stage: 'verification',
+      code: 'verification_required',
+      message: '候选没有通过的独立测试；不能构建',
+    },
+    {
+      stage: 'business',
+      code: 'business_review_required',
+      message: '候选没有通过的业务验收；不能构建',
+    },
+  ])(
+    'returns the public build rejection when $stage evidence is missing',
+    async ({ stage, code, message }) => {
+      const pipeline = pipelineWith({
+        currentAdmission: () => makeAdmission(),
+        repo: {
+          getRequirement: () => makeRequirement(),
+          taskPlans: () => [makePlan()],
+          latestCodeCandidate: () => makeCandidate(join(root, 'candidate.diff')),
+          verificationForCandidate: () =>
+            stage === 'verification' ? null : makeVerification(root),
+          businessReviewForCandidate: () => null,
+        },
+      })
+      const outcome = await pipeline.buildCandidate({ reqId: 'req-1', by: 'owner' })
+      expect(outcome).toEqual({ ok: false, code, message })
+    },
+  )
+
   it('propagates build material validation failures unchanged', async () => {
     const fixture = admittedBuildFixture('req-material', {
       validateBuildMaterials: () => ({

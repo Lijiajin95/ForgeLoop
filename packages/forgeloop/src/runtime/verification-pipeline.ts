@@ -217,7 +217,6 @@ export class VerificationPipeline {
   ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string } | null> {
     const reuse = this.verificationReuse(reqId, plan, candidateSha256)
     this.verificationBudgetGuard(reqId, plan)
-    if (!reuse) return null
     if (reuse.action === 'review') {
       const review = await this.executeBusinessReview(
         reqId,
@@ -235,7 +234,7 @@ export class VerificationPipeline {
     reqId: string,
     plan: TaskPlan,
     candidateSha256: string,
-  ): ReturnType<typeof decideVerificationReuse> | null {
+  ): ReturnType<typeof decideVerificationReuse> {
     const attempts = this.deps.repo.verificationAttemptsForCandidate(
       reqId,
       plan.planVersion,

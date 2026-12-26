@@ -1649,3 +1649,102 @@ describe('deployment inspect', () => {
     })
   })
 })
+
+describe('deployment revalidation and rollback evidence', () => {
+  it('rejects approval of an unknown deployment without recording a decision', async () => {
+    const deployments = build()
+    const outcome = await deployments.approve('missing')
+    expect(outcome.ok).toBe(false)
+    expect(outcome.message).toContain('missing')
+    expect(repo.deploymentStore.deploymentDecisions('missing')).toEqual([])
+  })
+
+  it('prevents applying an artifact when the release gate closes after approval revalidation', async () => {
+    const intentId = seedIntent({
+      targetId: 'owner',
+      state: 'awaiting_approval',
+      artifact: artifact(),
+    })
+    const deployments = build({
+      gate: () => {
+        const approved = repo.deploymentStore
+          .deploymentDecisions(intentId)
+          .some((row) => row.decision === 'approve')
+        return approved ? { ok: false, reason: '授权已过期' } : { ok: true, reason: '' }
+      },
+    })
+    const result = await deployments.approve(intentId, 'owner')
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'preflight_failed',
+      message: '部署前复核未通过：授权已过期',
+    })
+    expect(deployments.detail(intentId)?.intent.state).toBe('preflight_failed')
+    expect(deployments.detail(intentId)?.attempts).toEqual([])
+  })
+
+  it('rejects data rollback when preflight observations do not contain a valid restore point', async () => {
+    const deployments = build()
+    seedIntent({
+      targetId: 'data',
+      state: 'verified',
+      artifact: artifact('1.0.0'),
+      createdAt: '2026-11-03T09:00:00.000Z',
+    })
+    const intentId = seedIntent({
+      targetId: 'data',
+      state: 'verified',
+      artifact: artifact('2.0.0'),
+    })
+    for (const resultJson of [
+      'null',
+      '{"stdout":42}',
+      JSON.stringify({ stdout: JSON.stringify({ ok: true, state: 'ready', restorePoint: '' }) }),
+    ]) {
+      repo.deploymentStore.recordDeploymentAttempt({
+        intentId,
+        op: 'preflight',
+        state: 'ready',
+        exitCode: 0,
+        resultJson,
+        detail: '',
+        toolSha256: 'seed',
+        evidencePath: evidenceDir(intentId),
+        startedAt: NOW,
+        finishedAt: NOW,
+      })
+    }
+    expect(await deployments.rollback(intentId, 'owner')).toMatchObject({
+      ok: false,
+      code: 'restore_point_missing',
+    })
+    expect(deployments.detail(intentId)?.intent.state).toBe('verified')
+    expect(deployments.detail(intentId)?.attempts.map((item) => item.op)).toEqual([
+      'preflight',
+      'preflight',
+      'preflight',
+    ])
+  })
+
+  it.each([
+    ['no-installed', '工具未提供已安装制品摘要，无法确认回退结果'],
+    ['no-running', '工具未提供运行中制品摘要，无法确认回退后的运行内容'],
+  ])('keeps rollback unverified when the tool reports %s', async (targetId, reason) => {
+    const deployments = build()
+    seedIntent({
+      targetId,
+      state: 'verified',
+      artifact: artifact('1.0.0'),
+      createdAt: '2026-11-03T09:00:00.000Z',
+    })
+    const intentId = seedIntent({ targetId, state: 'verified', artifact: artifact('2.0.0') })
+    const outcome = await deployments.rollback(intentId, 'owner')
+    expect(outcome).toMatchObject({ ok: false, code: 'rollback_verify_failed' })
+    expect(outcome.message).toContain(reason)
+    expect(deployments.detail(intentId)?.intent.state).toBe('failed')
+    expect(deployments.detail(intentId)?.attempts.map((item) => item.op)).toEqual([
+      'rollback',
+      'status',
+    ])
+  })
+})
