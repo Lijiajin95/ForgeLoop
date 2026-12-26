@@ -548,13 +548,7 @@ function handleLibrary(body: BoardBody | null, context: BoardContext): Response 
   }
   try {
     const { entries, filtered, taxonomy, warnings, stale } = libraryPage(body, context)
-    let rebuild: Record<string, unknown> | null = null
-    try {
-      const latest = context.runtime.repo.libraryRebuildStore.latestDone(context.config.project)
-      if (latest) rebuild = readRebuildReport(latest.reportPath)
-    } catch {
-      rebuild = null
-    }
+    const rebuild = readRebuildReport(context)
     return boardResponse({
       ok: true,
       value: {
@@ -589,13 +583,16 @@ function handleLibrary(body: BoardBody | null, context: BoardContext): Response 
   }
 }
 
-function readRebuildReport(reportPath: string): Record<string, unknown> | null {
+function readRebuildReport(context: BoardContext): Record<string, unknown> | null {
   try {
+    const latest = context.runtime.repo.libraryRebuildStore.latest(context.config.project)
+    if (latest?.status !== 'done' || !latest.reportPath) return null
+    const { reportPath, runId } = latest
     const raw: unknown = JSON.parse(readFileSync(join(reportPath, 'run.json'), 'utf8'))
     const record = asRecord(raw)
-    if (!record) return null
+    if (!record || record['runId'] !== runId) return null
     return {
-      runId: record['runId'],
+      runId,
       baseline: record['baseline'],
       processedMaterials: record['processedMaterials'],
       totalMaterials: record['totalMaterials'],
