@@ -314,8 +314,12 @@ function reportJson(overrides: Record<string, unknown> = {}): Record<string, unk
       ],
       changeReason: 'first plan',
     },
+    commands: [
+      { label: 'p1', exitCode: 0, aborted: false, timedOut: false },
+      { label: 'n1', exitCode: 1, aborted: false, timedOut: false },
+    ],
     scenarios: [
-      { scenario: 's1', status: 'pass' },
+      { scenario: 's1', status: 'pass', commands: ['p1', 'n1'] },
       { scenario: 's2', status: 'fail' },
       { scenario: 's3', status: 'pass' },
     ],
@@ -353,6 +357,33 @@ describe('verification evidence metrics', () => {
       planChangeReasons: 0,
       planChangesWithoutReason: 0,
     })
+  })
+
+  it('links only valid passed attempts to a timely review and withholds unexecuted controls', () => {
+    const fact = reportFact({ attemptId: 'a1', json: reportJson({ commands: [] }) })
+    const reviewed = {
+      ...fact,
+      verdict: 'pass' as const,
+      reviewedAt: '2026-12-02T00:00:00.000Z',
+      reviewVerdict: 'block' as const,
+    }
+    const evidence = computeVerificationEvidence({ reports: [reviewed], from: null, to })
+    expect(evidence.negativeCovered).toBe(0)
+    expect(evidence.reviewBlockRate).toEqual({ pass: 1, total: 1, rate: 100 })
+    expect(evidence.trace?.[0]).toMatchObject({ attemptId: 'a1', review: 'block', valid: true })
+    const invalid = computeVerificationEvidence({
+      reports: [{ ...reviewed, reportSha256: 'bad' }],
+      from: null,
+      to,
+    })
+    expect(invalid.reviewBlockRate?.total).toBe(0)
+    expect(invalid.trace?.[0]).toMatchObject({ valid: false, review: null })
+    const future = computeVerificationEvidence({
+      reports: [{ ...reviewed, reviewedAt: '2026-12-05T00:00:00Z' }],
+      from: null,
+      to,
+    })
+    expect(future.reviewBlockRate?.total).toBe(0)
   })
 
   it('flags report identity mismatch and a change outside allowed paths', () => {
@@ -566,6 +597,25 @@ describe('verification evidence metrics', () => {
 describe('verification efficiency metrics', () => {
   const to = new Date('2026-12-04T00:00:00.000Z')
 
+  it('rejects command statistics with an invalid report digest', () => {
+    const json = reportJson({
+      commandExecution: {
+        records: 1,
+        executed: 1,
+        reused: 0,
+        executedDurationMs: 100,
+        reusedOriginalDurationMs: 0,
+      },
+    })
+    const reports = [reportFact({ attemptId: 'a1', json, reportSha256: 'invalid' })]
+    expect(computeVerificationEfficiency({ reports, from: null, to })).toMatchObject({
+      attempts: 1,
+      attemptsWithCommandStats: 0,
+      commandsExecuted: 0,
+      executedDurationMs: 0,
+    })
+  })
+
   it('sums command records, executions, reuse and wall-clock durations independently', () => {
     const json = reportJson({
       commandExecution: {
@@ -652,5 +702,73 @@ describe('verification efficiency metrics', () => {
       wallClockP50Ms: null,
       wallClockP95Ms: null,
     })
+  })
+})
+
+describe('first candidate outcome funnel', () => {
+  const to = new Date('2026-12-04T00:00:00.000Z')
+  const reviews = [
+    {
+      reqId: 'r1',
+      planVersion: 1,
+      candidateSha256: 'sha1',
+      verdict: 'pass' as const,
+      reviewedAt: '2026-12-02T12:00:00.000Z',
+    },
+    {
+      reqId: 'r2',
+      planVersion: 1,
+      candidateSha256: 'sha2',
+      verdict: 'block' as const,
+      reviewedAt: '2026-12-02T12:00:00.000Z',
+    },
+  ]
+  const deliveries = [
+    {
+      reqId: 'r1',
+      requirementVersion: 1,
+      candidateSha256: 'sha1',
+      availableAt: '2026-12-03T12:00:00.000Z',
+    },
+  ]
+
+  it('separates verification, review, commit, candidate delivery and final delivery', () => {
+    const metrics = computeVerificationMetrics({
+      facts: facts(),
+      from: null,
+      to,
+      reviews,
+      deliveries,
+    })
+    expect(metrics.firstCandidateVerification).toEqual({ pass: 2, total: 2, rate: 100 })
+    expect(metrics.firstCandidateReview).toEqual({ pass: 1, total: 2, rate: 50 })
+    expect(metrics.firstCandidateSuccess).toEqual({ pass: 1, total: 2, rate: 50 })
+    expect(metrics.firstCandidateDelivery).toEqual({ pass: 1, total: 2, rate: 50 })
+    expect(metrics.finalDeliverySuccess).toEqual({ pass: 1, total: 2, rate: 50 })
+  })
+
+  it('ignores deliveries for another candidate or after the measurement point', () => {
+    const metrics = computeVerificationMetrics({
+      facts: facts(),
+      from: null,
+      to,
+      reviews,
+      deliveries: [
+        {
+          reqId: 'r1',
+          requirementVersion: 1,
+          candidateSha256: 'other-sha',
+          availableAt: '2026-12-02T00:00:00.000Z',
+        },
+        {
+          reqId: 'r2',
+          requirementVersion: 1,
+          candidateSha256: 'sha2',
+          availableAt: '2026-12-05T00:00:00.000Z',
+        },
+      ],
+    })
+    expect(metrics.firstCandidateDelivery).toEqual({ pass: 0, total: 2, rate: 0 })
+    expect(metrics.finalDeliverySuccess).toEqual({ pass: 0, total: 2, rate: 0 })
   })
 })

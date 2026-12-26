@@ -1,7 +1,8 @@
 import { h } from './runtime'
-import { Chip } from './shared'
+import { Chip, formatMoment } from './shared'
 import { ReliabilityKpi, reliabilityDuration } from './part-apply-01'
 import {
+  TestScopeCatalog,
   snapshotCoverageSection,
   snapshotDeliverySection,
   snapshotExecutionSection,
@@ -19,6 +20,71 @@ function ratePercent(rate: { readonly rate: number | null }): string {
 
 function rateTone(rate: { readonly rate: number | null }): string {
   return rate.rate === null ? 'idle' : 'brand'
+}
+
+function attemptsSection(t: Translator, evidence: ReliabilityContract.VerificationEvidenceMetrics) {
+  const rate = evidence.reviewBlockRate
+  if (!rate) return null
+  return h(
+    'section',
+    { className: 'flb-rel-block' },
+    h(
+      'div',
+      { className: 'flb-rel-block-title' },
+      t('reliability.trace.review'),
+      ' ',
+      ratePercent(rate),
+      ' · ',
+      mathText(rate.pass, rate.total),
+    ),
+    h('p', { className: 'flb-rel-note' }, t('reliability.trace.note')),
+    evidence.trace?.map((row) =>
+      h(
+        'details',
+        { className: 'flb-rel-key', key: row.attemptId },
+        h(
+          'summary',
+          null,
+          formatMoment(row.at),
+          ' · ',
+          row.reqId,
+          ' · ',
+          t('reliability.trace.' + (row.valid ? row.verdict : 'invalid')),
+        ),
+        h('div', { className: 'flb-rel-meta' }, t('reliability.trace.attempt'), ' ', row.attemptId),
+        h(
+          'div',
+          { className: 'flb-rel-meta' },
+          t('reliability.trace.candidate'),
+          ' ',
+          row.candidate,
+        ),
+        h(
+          'div',
+          { className: 'flb-rel-meta' },
+          t('reliability.trace.report'),
+          ' ',
+          row.reportSha256 || '—',
+        ),
+        h(
+          'div',
+          null,
+          t('reliability.evidence.requiredScenario'),
+          ' ',
+          row.passed ?? '—',
+          '/',
+          row.required ?? '—',
+          ' · ',
+          t('reliability.trace.result'),
+          ' ',
+          row.review !== null ? t('reliability.trace.' + row.review) : '—',
+        ),
+        row.failureKind
+          ? h('div', null, t('reliability.tests.failureKinds'), ' ', row.failureKind)
+          : null,
+      ),
+    ),
+  )
 }
 
 function evidenceSection(t: Translator, evidence: ReliabilityContract.VerificationEvidenceMetrics) {
@@ -69,14 +135,16 @@ function evidenceSection(t: Translator, evidence: ReliabilityContract.Verificati
         value: String(evidence.identityMismatches),
         note: t('reliability.sample', { count: evidence.attemptsWithReport }),
         tone:
-          evidence.attemptsWithReport === 0
-            ? 'idle'
-            : evidence.identityMismatches === 0
-              ? 'success'
-              : 'error',
+          evidence.invalidReports > 0
+            ? 'error'
+            : evidence.attemptsWithReport === 0
+              ? 'idle'
+              : evidence.identityMismatches === 0
+                ? 'success'
+                : 'error',
       }),
     ),
-    evidence.evaluatedRequirements === 0
+    evidence.evaluatedRequirements === 0 && evidence.invalidReports === 0
       ? h('div', { className: 'flb-rel-empty' }, t('reliability.evidence.noSample'))
       : h(
           'table',
@@ -439,7 +507,60 @@ function faultInjectionSection(t: Translator, fault: ReliabilityContract.FaultIn
   )
 }
 
+function containerHistory(
+  t: Translator,
+  runs: ReliabilityContract.TestMetricsView['containerRuns'],
+) {
+  if (runs === undefined) return null
+  const title = t('reliability.container.title')
+  if (runs === null)
+    return h('div', { className: 'flb-rel-error' }, t('reliability.container.invalid'))
+  return h(
+    'section',
+    { className: 'flb-rel-block' },
+    h('div', { className: 'flb-rel-block-title' }, title),
+    h('p', { className: 'flb-rel-note' }, t('reliability.container.scope', { count: runs.length })),
+    runs
+      .slice(0, 30)
+      .map((row) =>
+        h(
+          'details',
+          { key: row.run, className: 'flb-rel-key' },
+          h(
+            'summary',
+            null,
+            formatMoment(row.recordedAt),
+            ' · ',
+            row.run.slice(17, 25),
+            ' · ',
+            t('reliability.container.exit', { code: row.exitCode }),
+          ),
+          h(
+            'div',
+            { className: 'flb-rel-meta' },
+            'reports/docker-verification/' + row.run + '/container.json',
+          ),
+          h(
+            'div',
+            { className: 'flb-rel-meta' },
+            t('reliability.container.source'),
+            ' ',
+            row.sourceSha256 ?? '—',
+          ),
+          h(
+            'div',
+            { className: 'flb-rel-meta' },
+            t('reliability.container.evidence'),
+            ' ',
+            row.evidenceSha256,
+          ),
+        ),
+      ),
+  )
+}
+
 export function TestMetricsPanel(props: {
+  readonly project: string
   readonly t: Translator
   readonly metrics: ReliabilityContract.TestMetricsView
   readonly snapshot: ReliabilityContract.ReliabilitySnapshotView
@@ -458,7 +579,7 @@ export function TestMetricsPanel(props: {
       h(
         'span',
         { className: 'flb-rel-section-meta' },
-        t('reliability.tests.window', { key: view.window.key }),
+        t('reliability.tests.window', { key: view.window.key, time: formatMoment(view.window.to) }),
       ),
     ),
     snapshotSummarySection({ t, snapshot: props.snapshot }),
@@ -496,6 +617,34 @@ export function TestMetricsPanel(props: {
         value: ratePercent(value.repairSuccess),
         note: t('reliability.sample', { count: value.repairSuccess.total }),
         tone: rateTone(value.repairSuccess),
+      }),
+    ),
+    h(
+      'div',
+      { className: 'flb-rel-kpis' },
+      h(ReliabilityKpi, {
+        label: t('reliability.tests.firstCandidateVerification'),
+        value: ratePercent(value.firstCandidateVerification),
+        note: t('reliability.sample', { count: value.firstCandidateVerification.total }),
+        tone: rateTone(value.firstCandidateVerification),
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.tests.firstCandidateReview'),
+        value: ratePercent(value.firstCandidateReview),
+        note: t('reliability.sample', { count: value.firstCandidateReview.total }),
+        tone: rateTone(value.firstCandidateReview),
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.tests.firstCandidateDelivery'),
+        value: ratePercent(value.firstCandidateDelivery),
+        note: t('reliability.sample', { count: value.firstCandidateDelivery.total }),
+        tone: rateTone(value.firstCandidateDelivery),
+      }),
+      h(ReliabilityKpi, {
+        label: t('reliability.tests.finalDeliverySuccess'),
+        value: ratePercent(value.finalDeliverySuccess),
+        note: t('reliability.sample', { count: value.finalDeliverySuccess.total }),
+        tone: rateTone(value.finalDeliverySuccess),
       }),
     ),
     h(
@@ -541,10 +690,13 @@ export function TestMetricsPanel(props: {
         )
       : null,
     evidenceSection(t, view.evidence),
+    attemptsSection(t, view.evidence),
     efficiencySection(t, view.efficiency),
     faultInjectionSection(t, view.faultInjection),
+    containerHistory(t, view.containerRuns),
     snapshotDeliverySection({ t, archive: view.deliveryArchive }),
-    snapshotScopeSection({ t, snapshot: props.snapshot }),
+    h(TestScopeCatalog, { t, project: props.project, gates: props.snapshot.gates }),
+    snapshotScopeSection({ t, snapshot: props.snapshot, metrics: view }),
     testMethodSection(t),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.tests.footnote')),
   )

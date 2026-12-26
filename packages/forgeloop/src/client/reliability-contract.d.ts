@@ -290,6 +290,7 @@ declare namespace ReliabilityContract {
   }
 
   interface SnapshotHistoryPoint {
+    readonly comparisonKey?: string | undefined
     readonly schemaVersion: number
     readonly generatedAt: string
     readonly commit: string
@@ -309,6 +310,7 @@ declare namespace ReliabilityContract {
       readonly durationMs: number | null
     } | null
     readonly coverage: {
+      readonly statements?: number | null
       readonly lines: number | null
       readonly functions: number | null
       readonly branches: number | null
@@ -914,11 +916,24 @@ declare namespace ReliabilityContract {
     readonly repeatedAttempts: number
     readonly firstAttempt: ReliabilityRateView
     readonly firstCandidateSuccess: ReliabilityRateView
+    readonly firstCandidateVerification: ReliabilityRateView
+    readonly firstCandidateReview: ReliabilityRateView
+    readonly firstCandidateDelivery: ReliabilityRateView
+    readonly finalDeliverySuccess: ReliabilityRateView
     readonly repairSuccess: ReliabilityRateView
     readonly failureKinds: readonly VerificationFailureKind[]
   }
 
+  interface ContainerRun {
+    readonly run: string
+    readonly recordedAt: string
+    readonly exitCode: number
+    readonly sourceSha256: string | null
+    readonly evidenceSha256: string
+  }
+
   interface TestMetricsView {
+    readonly containerRuns?: readonly ContainerRun[] | null
     readonly window: {
       readonly key: string
       readonly from: string | null
@@ -961,6 +976,25 @@ declare namespace ReliabilityContract {
   }
 
   interface VerificationEvidenceMetrics {
+    readonly reviewBlockRate?: {
+      readonly pass: number
+      readonly total: number
+      readonly rate: number | null
+    }
+    readonly trace?: readonly {
+      readonly reqId: string
+      readonly attemptId: string
+      readonly candidate: string
+      readonly at: string
+      readonly verdict: string
+      readonly valid: boolean
+      readonly review: string | null
+      readonly reportSha256: string
+      readonly required: number | null
+      readonly passed: number | null
+      readonly failureKind: string
+    }[]
+
     readonly evaluatedRequirements: number
     readonly unreadableReports: number
     readonly attemptsWithReport: number

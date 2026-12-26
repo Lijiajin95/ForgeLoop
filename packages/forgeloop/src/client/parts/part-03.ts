@@ -673,7 +673,7 @@ export const workbenchEn = {
   'reliability.compare.missing': 'Not collected',
   'reliability.compare.incomparable': 'Incomparable definition',
   'reliability.compare.incomparableHint':
-    'The two snapshots use different schema versions; values are kept but deltas are not compared.',
+    'Snapshot formats, coverage scopes or environments differ or lack comparison evidence. See the original values.',
   'reliability.compare.sameSnapshot': 'Current and baseline are the same snapshot',
   'reliability.compare.needTwo': 'At least two snapshots are required for comparison',
   'reliability.compare.gates': 'Gate pass rate',
@@ -963,7 +963,7 @@ export const workbenchEn = {
   'reliability.tab.overview': 'Overview',
   'reliability.tab.tests': 'Tests',
   'reliability.tests.title': 'Test verification',
-  'reliability.tests.window': 'Window {key}',
+  'reliability.tests.window': 'Development and drills · {key} · through {time}',
   'reliability.tests.noSamples': 'No verification attempts in this window.',
   'reliability.tests.attempts': 'Verification attempts',
   'reliability.tests.passed': 'Passed attempts',
@@ -974,7 +974,6 @@ export const workbenchEn = {
   'reliability.tests.repeatedAttempts': 'Repeated attempts on one candidate',
   'reliability.tests.attemptPass': 'Attempt pass rate',
   'reliability.tests.firstAttempt': 'First verification pass rate',
-  'reliability.tests.firstCandidate': 'First-candidate delivery rate',
   'reliability.tests.repairSuccess': 'Repair success after a block',
   'reliability.tests.failureKinds': 'Block reasons',
   'reliability.tests.footnote':

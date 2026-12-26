@@ -761,6 +761,14 @@ export const RELIABILITY_CSS = `
 .flb-rel-table tbody tr:first-child td{border-top:0}
 .flb-rel-table td:first-child{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-secondary)}
 .flb-rel-table-wrap,.flb-arch-methods-wrap{overflow-x:auto}
+.flb-test-metrics{display:flex;flex-direction:column;gap:12px;overflow-wrap:anywhere}
+.flb-test-metrics .flb-rel-table{display:block;max-width:100%;overflow-x:auto}
+.flb-test-metrics .flb-rel-test-scopes{display:table;table-layout:fixed}
+.flb-rel-test-scopes th,.flb-rel-test-scopes td{white-space:normal;vertical-align:top;overflow-wrap:anywhere;padding:7px}
+.flb-rel-test-scopes th[scope=row]{color:var(--dsw-alias-label-primary);font-size:inherit}
+.flb-rel-test-scopes thead th:first-child{width:24%}
+.flb-rel-test-scopes thead th:last-child{width:18%}
+@media(max-width:520px){.flb-rel-test-scopes thead th:last-child{width:23%}.flb-rel-test-scopes th,.flb-rel-test-scopes td{padding:4px}}
 .flb-rel-trend-table summary{cursor:pointer;font-size:11px;color:var(--dsw-alias-brand-primary)}
 .flb-arch-comparison th,.flb-arch-comparison td{padding:6px;font-size:12px}
 .flb-arch-comparison th[scope=row]{white-space:normal;min-width:95px;color:inherit}

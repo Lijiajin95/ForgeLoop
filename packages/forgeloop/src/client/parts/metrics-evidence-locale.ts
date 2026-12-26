@@ -1,4 +1,75 @@
 export const metricsEvidenceZh = {
+  'reliability.testScope.title': '测试项与范围',
+  'reliability.testScope.item': '测试项',
+  'reliability.testScope.scope': '测试范围',
+  'reliability.testScope.result': '快照结果',
+  'reliability.testScope.unreported': '无单项记录',
+  'reliability.testScope.behavior.name': '行为与集成测试',
+  'reliability.testScope.behavior.scope':
+    '验证项目记录的自动化行为用例，包括业务规则、流程和回归场景。',
+  'reliability.testScope.coverage.name': '逐文件覆盖率',
+  'reliability.testScope.coverage.scope':
+    '对纳入统计的每个源码文件分别检查行、语句、分支和函数覆盖率。',
+  'reliability.testScope.mutation.name': '变异测试',
+  'reliability.testScope.mutation.scope':
+    '用 Stryker 修改选定的源码，检查现有测试能否发现引入的行为变化。',
+  'reliability.testScope.properties.name': '属性测试',
+  'reliability.testScope.properties.scope': '生成多组输入，验证已登记的业务不变量和边界条件。',
+  'reliability.testScope.stateMachine.name': '状态机测试',
+  'reliability.testScope.stateMachine.scope':
+    '核对合法和非法的状态迁移、终止状态、中断恢复及持久化一致性。',
+  'reliability.testScope.priorityScenarios.name': 'P0 边界与异常',
+  'reliability.testScope.priorityScenarios.scope':
+    '覆盖非法输入、超时、工具和数据库失败、重复请求与取消等登记场景。',
+  'reliability.testScope.taskInterruption.name': '故障注入 · 任务中断',
+  'reliability.testScope.taskInterruption.scope':
+    '强制终止已领取任务的测试子进程，核对请求失败和未完成工作区的清理。',
+  'reliability.testScope.candidateFault.name': '故障注入 · 候选改动',
+  'reliability.testScope.candidateFault.scope':
+    '在隔离候选工作区注入文件改动，核对注入记录、重复注入和非法参数处理。',
+  'reliability.testScope.deploymentRecovery.name': '故障注入 · 部署中断',
+  'reliability.testScope.deploymentRecovery.scope':
+    '在隔离容器中强制终止部署进程，验证安装结果可确认时进入待核验、无法确认时记录告警。',
+  'reliability.testScope.deploymentIdempotency.name': '部署防重复安装',
+  'reliability.testScope.deploymentIdempotency.scope':
+    '在两种部署中断场景中核对恢复前后的安装次数，验证恢复不会重复安装。',
+  'reliability.testScope.stability.name': '稳定性测试',
+  'reliability.testScope.stability.scope':
+    '独立重复运行登记的关键用例，检查属性、状态机和异常场景的结果是否稳定。',
+  'reliability.testScope.offlineHost.name': '离线 DSH 宿主冒烟',
+  'reliability.testScope.offlineHost.scope':
+    '在隔离容器验证候选包安装、DSH 装载和 Web 看板的基本流程。',
+  'reliability.testScope.native.name': '跨平台原生兼容',
+  'reliability.testScope.native.scope': '在 CI 选定的操作系统和架构组合上验证原生装载及兼容性。',
+  'reliability.testScope.regression.name': '回归测试',
+  'reliability.testScope.regression.scope': '使用历史失败种子复验属性测试。',
+  'reliability.testScope.candidatePackage.name': '候选包安装',
+  'reliability.testScope.candidatePackage.scope': '核对候选制品摘要、安装和装载结果。',
+  'reliability.testScope.selfDelivery.name': '真实自主研发与连续升级',
+  'reliability.testScope.selfDelivery.scope':
+    '跟踪需求交付、升级与后继需求受理，逐次核对交付审计记录。',
+  'reliability.trace.review': '验证通过后终审阻断率',
+  'reliability.trace.note':
+    '按窗口内已通过验证且有匹配终审的尝试统计，终审按需求、版本、候选和报告摘要关联。下列明细显示最近 50 次尝试。',
+  'reliability.trace.attempt': '验证尝试',
+  'reliability.trace.candidate': '候选 SHA-256',
+  'reliability.trace.report': '报告 SHA-256',
+  'reliability.trace.result': '终审',
+  'reliability.trace.pass': '通过',
+  'reliability.trace.block': '阻断',
+  'reliability.trace.invalid': '证据无效',
+  'reliability.container.title': '自身研发容器运行记录',
+  'reliability.container.scope':
+    '窗口内共 {count} 次，显示最近 30 次。时间取归档记录时间，旧记录沿用文件修改时间。交付结论见下方审计台账。',
+  'reliability.container.exit': '退出码 {code}',
+  'reliability.container.source': '源码 SHA-256',
+  'reliability.container.evidence': '证据 SHA-256',
+  'reliability.container.invalid': '容器运行索引不可用，请核对归档。',
+  'reliability.tests.firstCandidate': '首候选受控提交成功率',
+  'reliability.tests.firstCandidateVerification': '首候选验证通过率',
+  'reliability.tests.firstCandidateReview': '首候选终审通过率',
+  'reliability.tests.firstCandidateDelivery': '首候选交付成功率',
+  'reliability.tests.finalDeliverySuccess': '最终交付成功率',
   'reliability.evidence.title': '验收场景与验证证据',
   'reliability.evidence.requiredScenario': '必过场景通过覆盖率',
   'reliability.evidence.acceptance': '验收标准覆盖率',
@@ -94,7 +165,7 @@ export const metricsEvidenceZh = {
   'reliability.fault.footnote':
     '结构化故障注入记录（fault_injection_runs 或 reports 归档台账）参与比率：场景覆盖率＝有记录场景数/15；检出率、分类率、恢复正确率只对有该字段的注入计票；小样本只报计数，不把未采集当 0 或 100%。',
   'reliability.fault.archiveNote':
-    '已并入 2026-12-10 CI 中断演练的 2 条 isolated-real 记录（head 07371585）；该演练早于当前 HEAD，不能当当前 HEAD 的结论；detected、classifiedCorrectly、recoveryMs 未采集。',
+    '按当前项目和所选时间窗口统计演练。各场景的测试层级和最近执行时间见上表。',
   'reliability.fault.scenario.claim-crash': '任务领取后进程崩溃',
   'reliability.fault.scenario.dev-interrupt': '研发执行中断',
   'reliability.fault.scenario.candidate-fault': '候选工作区缺陷注入',
@@ -153,12 +224,10 @@ export const metricsEvidenceZh = {
   'reliability.sections.noCoverage': '未覆盖',
   'reliability.sections.oracleGap': '已覆盖但缺有效断言（oracle gap）',
   'reliability.sections.delivery': '真实自主研发与交付验证',
-  'reliability.sections.deliveryNotCollected':
-    '未接入：M1–M4 真实运行归档尚未导入当前项目度量；此处不显示 0。',
+  'reliability.sections.deliveryNotCollected': '缺少可读取的交付审计台账。',
   'reliability.sections.scope': '测试项、测试范围及度量方法',
   'reliability.sections.scopeUncovered': '尚未覆盖 / 未采集',
-  'reliability.sections.methodNote':
-    '指标按门禁、风险预警、趋势、诊断四类用途使用；缺失显示未采集，不补 0；所有结论绑定快照测量点。',
+  'reliability.sections.methodNote': '工程质量绑定快照提交，研发、故障和交付按实时窗口统计。',
   'reliability.sections.uncovered.diffCoverage': '新增及变更代码覆盖率',
   'reliability.sections.uncovered.moduleCoverage': '高风险业务模块覆盖率',
   'reliability.sections.uncovered.moduleMutation': '高风险模块变异结果',
@@ -166,7 +235,7 @@ export const metricsEvidenceZh = {
   'reliability.sections.uncovered.regressionCoverage': '历史缺陷回归测试覆盖',
   'reliability.sections.uncovered.escapeDefects': '测试逃逸缺陷及来源',
   'reliability.sections.uncovered.faultReal': '故障注入真实记录导入',
-  'reliability.sections.uncovered.deliveryArchive': 'M1–M4 真实运行归档接入',
+  'reliability.sections.uncovered.deliveryArchive': '交付审计台账',
   'reliability.sections.uncovered.reproducibility': '证据可复现性',
   'reliability.sections.uncovered.crossEnv': '不同运行环境兼容性结果',
   'reliability.sections.deliveryPassedRuns': '合规成功 run',
@@ -196,7 +265,7 @@ export const metricsEvidenceZh = {
   'reliability.sections.deliveryTotalDuration': '全部 run 总耗时 ',
   'reliability.sections.deliveryNotes': 'run 备注与证据路径',
   'reliability.sections.deliveryFootnote':
-    '数据来源：reports/test-metrics/ledger 真实 run 审计台账（含 run-88 补充），非实时 SQLite 复算；合规成功以审计结论为准，exit 0 不等于合规成功。SQLite human_interventions 0 行不含 owner 授权，不能据此说没有人工介入。',
+    '交付结果取自项目审计台账。容器退出码用于诊断，人工授权需另核对原始记录。',
   'reliability.method.title': '计算方法与用途',
   'reliability.method.metric': '指标',
   'reliability.method.purpose': '用途',
@@ -217,6 +286,80 @@ export const metricsEvidenceZh = {
 }
 
 export const metricsEvidenceEn = {
+  'reliability.testScope.title': 'Test items and scope',
+  'reliability.testScope.item': 'Test item',
+  'reliability.testScope.scope': 'Scope',
+  'reliability.testScope.result': 'Snapshot result',
+  'reliability.testScope.unreported': 'No individual result',
+  'reliability.testScope.behavior.name': 'Behavior and integration tests',
+  'reliability.testScope.behavior.scope':
+    'Automated cases recorded for this project, including business rules, workflows, and regressions.',
+  'reliability.testScope.coverage.name': 'Per-file coverage',
+  'reliability.testScope.coverage.scope':
+    'Checks line, statement, branch, and function coverage for each source file in scope.',
+  'reliability.testScope.mutation.name': 'Mutation testing',
+  'reliability.testScope.mutation.scope':
+    'Uses Stryker to change selected source code and checks whether existing tests detect those changes.',
+  'reliability.testScope.properties.name': 'Property tests',
+  'reliability.testScope.properties.scope':
+    'Generates inputs to verify registered business invariants and boundary conditions.',
+  'reliability.testScope.stateMachine.name': 'State machine tests',
+  'reliability.testScope.stateMachine.scope':
+    'Checks allowed and rejected transitions, terminal states, interruption recovery, and persistence.',
+  'reliability.testScope.priorityScenarios.name': 'P0 boundary and failure scenarios',
+  'reliability.testScope.priorityScenarios.scope':
+    'Covers registered scenarios such as invalid input, timeouts, tool and database failures, duplicate requests, and cancellation.',
+  'reliability.testScope.taskInterruption.name': 'Fault injection — task interruption',
+  'reliability.testScope.taskInterruption.scope':
+    'Terminates a test process after it claims work and checks that the request fails and the incomplete workspace is removed.',
+  'reliability.testScope.candidateFault.name': 'Fault injection — candidate changes',
+  'reliability.testScope.candidateFault.scope':
+    'Changes files in an isolated candidate workspace and checks evidence, repeated injection, and invalid inputs.',
+  'reliability.testScope.deploymentRecovery.name': 'Fault injection — deployment interruption',
+  'reliability.testScope.deploymentRecovery.scope':
+    'Terminates the deployment process in a container and checks both pending verification for a known install and alert recording for an unknown outcome.',
+  'reliability.testScope.deploymentIdempotency.name': 'Deployment idempotency',
+  'reliability.testScope.deploymentIdempotency.scope':
+    'Compares install counts before and after recovery in both interruption scenarios to verify that installation happens once.',
+  'reliability.testScope.stability.name': 'Stability tests',
+  'reliability.testScope.stability.scope':
+    'Repeats registered critical tests independently to check consistency across property, state machine, and failure cases.',
+  'reliability.testScope.offlineHost.name': 'Offline DSH host smoke test',
+  'reliability.testScope.offlineHost.scope':
+    'Checks candidate installation, DSH loading, and the basic web board flow in an isolated container.',
+  'reliability.testScope.native.name': 'Native platform compatibility',
+  'reliability.testScope.native.scope':
+    'Checks native loading and compatibility on selected CI operating systems and architectures.',
+  'reliability.testScope.regression.name': 'Regression tests',
+  'reliability.testScope.regression.scope': 'Reruns property tests with a previously failing seed.',
+  'reliability.testScope.candidatePackage.name': 'Candidate installation',
+  'reliability.testScope.candidatePackage.scope':
+    'Checks the artifact digest, package installation and loading.',
+  'reliability.testScope.selfDelivery.name': 'Self-delivery and successive upgrades',
+  'reliability.testScope.selfDelivery.scope':
+    'Tracks delivery, upgrades and subsequent intake using audited run records.',
+  'reliability.trace.review': 'Review block rate after verification',
+  'reliability.trace.note':
+    'Counts passed attempts with matching reviews in this window, linked by requirement, version, candidate and report digest. Details show the latest 50 attempts.',
+  'reliability.trace.attempt': 'Attempt',
+  'reliability.trace.candidate': 'Candidate SHA-256',
+  'reliability.trace.report': 'Report SHA-256',
+  'reliability.trace.result': 'Review',
+  'reliability.trace.pass': 'Passed',
+  'reliability.trace.block': 'Blocked',
+  'reliability.trace.invalid': 'Invalid evidence',
+  'reliability.container.title': 'Self-development container runs',
+  'reliability.container.scope':
+    '{count} runs in this window, showing the latest 30. Older archives use the file modification time. See the audit ledger for delivery verdicts.',
+  'reliability.container.exit': 'Exit code {code}',
+  'reliability.container.source': 'Source SHA-256',
+  'reliability.container.evidence': 'Evidence SHA-256',
+  'reliability.container.invalid': 'Container index unavailable. Check the archive.',
+  'reliability.tests.firstCandidate': 'First-candidate commit rate',
+  'reliability.tests.firstCandidateVerification': 'First-candidate verification rate',
+  'reliability.tests.firstCandidateReview': 'First-candidate review rate',
+  'reliability.tests.firstCandidateDelivery': 'First-candidate delivery rate',
+  'reliability.tests.finalDeliverySuccess': 'Final delivery success rate',
   'reliability.evidence.title': 'Acceptance scenarios and verification evidence',
   'reliability.evidence.requiredScenario': 'Required scenario pass coverage',
   'reliability.evidence.acceptance': 'Acceptance criterion coverage',
@@ -312,7 +455,7 @@ export const metricsEvidenceEn = {
   'reliability.fault.footnote':
     'Structured fault-injection records (fault_injection_runs or the reports archive ledger) count toward rates: scenario coverage = recorded scenarios / 15; detection, classification and recovery correctness vote only on records carrying that field. Small samples show counts; uncollected is never zero or 100%.',
   'reliability.fault.archiveNote':
-    'Includes two isolated-real records from the 2026-12-10 CI interrupt drill (head 07371585); that drill predates the current HEAD and is not a current-HEAD conclusion. detected, classifiedCorrectly and recoveryMs are not collected.',
+    'Drills are scoped to this project and time window. See the table for execution levels and dates.',
   'reliability.fault.scenario.claim-crash': 'Crash after claiming a task',
   'reliability.fault.scenario.dev-interrupt': 'Development turn interrupted',
   'reliability.fault.scenario.candidate-fault': 'Candidate workspace fault injection',
@@ -376,12 +519,11 @@ export const metricsEvidenceEn = {
   'reliability.sections.noCoverage': 'No coverage',
   'reliability.sections.oracleGap': 'Covered but weak assertions (oracle gap)',
   'reliability.sections.delivery': 'Real autonomous R&D and delivery',
-  'reliability.sections.deliveryNotCollected':
-    'Not wired: M1–M4 real-run archives are not imported into this project’s metrics yet; no zero is shown.',
+  'reliability.sections.deliveryNotCollected': 'No readable delivery audit ledger.',
   'reliability.sections.scope': 'Test items, scope and measurement method',
   'reliability.sections.scopeUncovered': 'Not covered / not collected',
   'reliability.sections.methodNote':
-    'Each metric has one intended use: gate, warning, trend or diagnosis. Missing data stays not collected (never zero); all conclusions bind to the snapshot measurement point.',
+    'Engineering quality uses the snapshot commit. Development, fault and delivery data use the live window.',
   'reliability.sections.uncovered.diffCoverage': 'Added/changed-code coverage',
   'reliability.sections.uncovered.moduleCoverage': 'High-risk module coverage',
   'reliability.sections.uncovered.moduleMutation': 'High-risk module mutation result',
@@ -389,7 +531,7 @@ export const metricsEvidenceEn = {
   'reliability.sections.uncovered.regressionCoverage': 'Historical defect regression coverage',
   'reliability.sections.uncovered.escapeDefects': 'Escaped defects and their source',
   'reliability.sections.uncovered.faultReal': 'Real fault-injection record import',
-  'reliability.sections.uncovered.deliveryArchive': 'M1–M4 real-run archive import',
+  'reliability.sections.uncovered.deliveryArchive': 'Delivery audit ledger',
   'reliability.sections.uncovered.reproducibility': 'Evidence reproducibility',
   'reliability.sections.uncovered.crossEnv': 'Cross-environment compatibility results',
   'reliability.sections.deliveryPassedRuns': 'Compliant runs',
@@ -419,7 +561,7 @@ export const metricsEvidenceEn = {
   'reliability.sections.deliveryTotalDuration': 'All runs total duration ',
   'reliability.sections.deliveryNotes': 'Run notes and evidence paths',
   'reliability.sections.deliveryFootnote':
-    'Source: reports/test-metrics/ledger real-run audit ledger (with run-88 addendum), not a live SQLite recount; compliant-pass is the audit verdict — exit 0 alone is not compliant. Zero SQLite human_interventions rows exclude owner authorization and do not prove no human intervention.',
+    'Delivery outcomes come from the project audit ledger. Container exits are diagnostic. Verify manual authorizations separately.',
   'reliability.method.title': 'Calculation method and intended use',
   'reliability.method.metric': 'Metric',
   'reliability.method.purpose': 'Use',

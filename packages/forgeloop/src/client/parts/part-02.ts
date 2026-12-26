@@ -643,7 +643,7 @@ export const workbenchZh = {
   'reliability.compare.missing': '未采集',
   'reliability.compare.incomparable': '口径不可比',
   'reliability.compare.incomparableHint':
-    '两份快照的 schemaVersion 不同，字段口径可能已变化；保留原值但不比较变化量。',
+    '快照格式、覆盖范围或验证环境不同，或缺少可比较依据。请查看各版本原始值。',
   'reliability.compare.sameSnapshot': '当前与基准是同一份快照',
   'reliability.compare.needTwo': '至少需要两份历史快照才能对比',
   'reliability.compare.gates': '门禁通过率',
@@ -925,7 +925,7 @@ export const workbenchZh = {
   'reliability.tab.overview': '总览',
   'reliability.tab.tests': '测试',
   'reliability.tests.title': '测试验证',
-  'reliability.tests.window': '窗口 {key}',
+  'reliability.tests.window': '研发与演练 · {key} · 截至 {time}',
   'reliability.tests.noSamples': '窗口内没有验证尝试记录。',
   'reliability.tests.attempts': '验证尝试',
   'reliability.tests.passed': '通过尝试',
@@ -936,7 +936,6 @@ export const workbenchZh = {
   'reliability.tests.repeatedAttempts': '同一候选重复验证次数',
   'reliability.tests.attemptPass': '验证尝试通过率',
   'reliability.tests.firstAttempt': '首次验证通过率',
-  'reliability.tests.firstCandidate': '首候选交付成功率',
   'reliability.tests.repairSuccess': '验证失败后修复成功率',
   'reliability.tests.failureKinds': '阻断原因分布',
   'reliability.tests.footnote':

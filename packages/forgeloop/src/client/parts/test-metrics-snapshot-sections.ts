@@ -488,6 +488,87 @@ export function snapshotDeliverySection(props: {
   )
 }
 
+const GENERAL_TESTS = [
+  { key: 'behavior', gates: ['tests'] },
+  { key: 'coverage', gates: ['coverage'] },
+  { key: 'mutation', gates: ['mutation'] },
+]
+
+const FORGELOOP_TESTS = [
+  { key: 'properties', gates: ['properties'] },
+  { key: 'stateMachine', gates: ['state-machine'] },
+  { key: 'priorityScenarios', gates: ['scenarios'] },
+  { key: 'taskInterruption', gates: [] },
+  { key: 'candidateFault', gates: [] },
+  { key: 'deploymentRecovery', gates: ['ci-deploy-recovery'] },
+  { key: 'deploymentIdempotency', gates: ['ci-deploy-idempotency'] },
+  { key: 'stability', gates: ['ci-stability', 'stability'] },
+  { key: 'offlineHost', gates: ['ci-offline-host'] },
+  { key: 'native', gates: ['ci-native'] },
+  { key: 'regression', gates: ['regression'] },
+  { key: 'candidatePackage', gates: ['ci-candidate-package'] },
+  { key: 'selfDelivery', gates: [] },
+]
+
+export function TestScopeCatalog(props: {
+  readonly t: Translator
+  readonly project: string
+  readonly gates: readonly ReliabilityContract.ReliabilityGate[]
+}) {
+  const { t, project, gates } = props
+  const items =
+    project.toLowerCase() === 'forgeloop'
+      ? [...GENERAL_TESTS, ...FORGELOOP_TESTS]
+      : GENERAL_TESTS.filter((item) => gates.some((gate) => item.gates.includes(gate.id)))
+  if (items.length === 0) return null
+  const title = t('reliability.testScope.title')
+  return h(
+    'section',
+    { className: 'flb-rel-section', 'aria-label': title },
+    h(
+      'div',
+      { className: 'flb-rel-section-head' },
+      h('span', { className: 'flb-rel-section-title' }, title),
+    ),
+    h(
+      'table',
+      { className: 'flb-rel-table flb-rel-test-scopes' },
+      h(
+        'thead',
+        null,
+        h(
+          'tr',
+          null,
+          h('th', { scope: 'col' }, t('reliability.testScope.item')),
+          h('th', { scope: 'col' }, t('reliability.testScope.scope')),
+          h('th', { scope: 'col' }, t('reliability.testScope.result')),
+        ),
+      ),
+      h(
+        'tbody',
+        null,
+        items.map((item) => {
+          const gate = gates.find((entry) => item.gates.includes(entry.id))
+          const key = 'reliability.testScope.' + item.key
+          return h(
+            'tr',
+            { key: item.key },
+            h('th', { scope: 'row' }, t(key + '.name')),
+            h('td', null, t(key + '.scope')),
+            h(
+              'td',
+              null,
+              gate
+                ? h(Chip, { tone: GATE_TONES[gate.status] }, t('reliability.status.' + gate.status))
+                : h('span', { className: 'flb-muted' }, t('reliability.testScope.unreported')),
+            ),
+          )
+        }),
+      ),
+    ),
+  )
+}
+
 const UNCOVERED_KEYS = [
   'diffCoverage',
   'moduleCoverage',
@@ -502,6 +583,7 @@ const UNCOVERED_KEYS = [
 ] as const
 
 export function snapshotScopeSection(props: {
+  readonly metrics: ReliabilityContract.TestMetricsView
   readonly t: Translator
   readonly snapshot: SnapshotView
 }) {
@@ -553,7 +635,14 @@ export function snapshotScopeSection(props: {
     h(
       'ul',
       null,
-      UNCOVERED_KEYS.map((key) => h('li', { key }, t(`reliability.sections.uncovered.${key}`))),
+      UNCOVERED_KEYS.filter((key) => {
+        if (key === 'deliveryArchive') return props.metrics.deliveryArchive === null
+        if (key === 'faultReal')
+          return !props.metrics.faultInjection.scenarios.some(
+            (s) => s.level !== null && s.level !== 'simulated',
+          )
+        return true
+      }).map((key) => h('li', { key }, t(`reliability.sections.uncovered.${key}`))),
     ),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.sections.methodNote')),
   )

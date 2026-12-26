@@ -14,7 +14,11 @@ import { OpsStore } from './ops-store.js'
 import { num, text, type Row } from './rows.js'
 import { asRecord } from '../domain/json.js'
 import type { DevMetricFacts } from '../domain/dev-metrics.js'
-import type { VerificationReportFact } from '../domain/test-metrics.js'
+import type {
+  VerificationDeliveryFact,
+  VerificationReportFact,
+  VerificationReviewFact,
+} from '../domain/test-metrics.js'
 import type { FaultInjectionRecord } from '../domain/fault-injection.js'
 
 function parseChecks(value: string): unknown[] {
@@ -238,12 +242,49 @@ export class ReliabilityStore extends OpsStore {
     }))
   }
 
+  reliabilityReviewFacts(project: string): VerificationReviewFact[] {
+    const rows = this.db
+      .prepare(
+        `SELECT b.req_id, b.plan_version, b.candidate_sha256, b.verdict, b.reviewed_at
+         FROM requirement_business_reviews AS b
+         JOIN requirements AS r ON r.req_id = b.req_id
+         WHERE r.project = ?
+         ORDER BY b.reviewed_at, b.candidate_sha256`,
+      )
+      .all(project)
+    return rows.map((row: Row) => ({
+      reqId: text(row, 'req_id'),
+      planVersion: num(row, 'plan_version'),
+      candidateSha256: text(row, 'candidate_sha256'),
+      verdict: text(row, 'verdict') === 'pass' ? 'pass' : 'block',
+      reviewedAt: text(row, 'reviewed_at'),
+    }))
+  }
+
+  reliabilityDeliveryFacts(project: string): VerificationDeliveryFact[] {
+    const rows = this.db
+      .prepare(
+        `SELECT req_id, requirement_version, candidate_sha256, available_at
+         FROM requirement_installable_deliveries
+         WHERE project = ?
+         ORDER BY available_at, delivery_version`,
+      )
+      .all(project)
+    return rows.map((row: Row) => ({
+      reqId: text(row, 'req_id'),
+      requirementVersion: num(row, 'requirement_version'),
+      candidateSha256: text(row, 'candidate_sha256'),
+      availableAt: text(row, 'available_at'),
+    }))
+  }
+
   reliabilityVerificationReports(project: string): VerificationReportFact[] {
     const rows = this.db
       .prepare(
         `SELECT a.attempt_id, a.req_id, a.plan_version, a.candidate_sha256, a.attempt_number,
                 a.requirement_version, a.workspace_sha256, a.verdict, a.failure_kind,
                 a.report_json, a.report_sha256, a.verified_at, r.project AS project,
+                b.verdict AS review_verdict, b.reviewed_at,
                 (SELECT p.started_at FROM verification_attempt_preparations AS p
                   WHERE p.req_id = a.req_id AND p.plan_version = a.plan_version
                     AND p.candidate_sha256 = a.candidate_sha256
@@ -251,6 +292,11 @@ export class ReliabilityStore extends OpsStore {
                   ORDER BY p.started_at DESC LIMIT 1) AS prepared_started_at
          FROM requirement_verification_attempts AS a
          JOIN requirements AS r ON r.req_id = a.req_id
+         LEFT JOIN requirement_business_reviews AS b
+           ON b.req_id = a.req_id AND b.plan_version = a.plan_version
+          AND b.requirement_version = a.requirement_version
+          AND b.candidate_sha256 = a.candidate_sha256
+          AND b.verification_sha256 = a.report_sha256 AND a.report_sha256 <> ''
          WHERE r.project = ?
          ORDER BY a.verified_at, a.candidate_sha256, a.attempt_number`,
       )
@@ -266,6 +312,8 @@ export class ReliabilityStore extends OpsStore {
       failureKind: text(row, 'failure_kind'),
       reportJson: text(row, 'report_json'),
       verifiedAt: text(row, 'verified_at'),
+      reviewedAt: text(row, 'reviewed_at'),
+      reviewVerdict: text(row, 'review_verdict'),
       preparedStartedAt: text(row, 'prepared_started_at') || null,
       workspaceSha256: text(row, 'workspace_sha256'),
       reportSha256: text(row, 'report_sha256'),

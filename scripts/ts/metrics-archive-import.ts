@@ -10,11 +10,16 @@ import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
+  lstatSync,
+  realpathSync,
   readdirSync,
   readFileSync,
   renameSync,
   writeFileSync,
 } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { summarizeDeliveryArchive } from '../../packages/forgeloop/src/domain/delivery-archive.ts'
 import { parseFaultInjectionArchive } from '../../packages/forgeloop/src/domain/fault-injection.ts'
@@ -100,25 +105,135 @@ function recordImport(file: string, kind: string, digest: string, source: string
   writeAtomic(MANIFEST, `${JSON.stringify({ schemaVersion: 1, entries }, null, 2)}\n`)
 }
 
+function serialized<T>(directory: string, action: () => T): T {
+  mkdirSync(directory, { recursive: true })
+  const lock = new DatabaseSync(join(directory, '.writer.sqlite'))
+  try {
+    lock.exec('PRAGMA busy_timeout=10000')
+    lock.exec('BEGIN IMMEDIATE')
+    return action()
+  } finally {
+    lock.close()
+  }
+}
+
+function ledgerOf(kind: LedgerKind, text: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(text)
+  if (!isRecord(value) || !validPayload(kind, text)) throw new Error('台账结构无效')
+  return value
+}
+
+function mergeRows(kind: LedgerKind, sources: readonly Record<string, unknown>[]) {
+  const merged = new Map<string, Record<string, unknown>>()
+  for (const source of sources) {
+    const rows = source[kind === 'delivery' ? 'runs' : 'records']
+    if (!Array.isArray(rows)) throw new Error('台账缺少记录')
+    for (const row of rows) {
+      if (!isRecord(row)) throw new Error('记录无效')
+      const key =
+        kind === 'delivery' ? String(row['run']) : JSON.stringify([row['runId'], row['scenarioId']])
+      const existing = merged.get(key)
+      if (existing && !isDeepStrictEqual(existing, row)) throw new Error('运行身份冲突：' + key)
+      merged.set(key, row)
+    }
+  }
+  return Array.from(merged.values())
+}
+
 function importFile(kind: LedgerKind, from: string, source: string): boolean {
-  const text = readFileSync(from, 'utf8')
-  if (!validPayload(kind, text)) {
-    throw new Error(`台账结构无效（${kind}）：${from}`)
-  }
-  const target = join(LEDGER_DIR, KINDS[kind])
+  const incoming = ledgerOf(kind, readBounded(from, 8 * 1024 * 1024))
+  const file = KINDS[kind]
+  const target = join(LEDGER_DIR, file)
+  const previous = existsSync(target) ? readBounded(target, 8 * 1024 * 1024) : ''
+  const prior = previous ? ledgerOf(kind, previous) : null
+  const field = kind === 'delivery' ? 'runs' : 'records'
+  const rows = mergeRows(kind, prior ? [prior, incoming] : [incoming])
+  const changed = !prior || !isDeepStrictEqual(prior[field], rows)
+  const payload = prior
+    ? {
+        schemaVersion: 1,
+        generatedAt: new Date().toISOString(),
+        source: 'incremental',
+        [field]: rows,
+      }
+    : { ...incoming, [field]: rows }
+  const text = changed ? JSON.stringify(payload, null, 2) + '\n' : previous
+  if (Buffer.byteLength(text) > 8 * 1024 * 1024) throw new Error('合并后台账超出容量')
   const digest = sha256(text)
-  let previous = ''
-  if (existsSync(target)) {
-    previous = readFileSync(target, 'utf8')
+  if (changed) writeAtomic(target, text)
+  if (changed || !readManifest().some((entry) => entry.file === file && entry.sha256 === digest)) {
+    recordImport(file, kind, digest, source)
   }
-  if (previous === text) {
-    console.log(`[metrics-import] 未变化：${KINDS[kind]} (${digest.slice(0, 12)})`)
-    return false
+  return changed
+}
+
+function readBounded(path: string, limit: number) {
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.size > limit) throw new Error('归档文件无效或过大：' + path)
+  return readFileSync(path, 'utf8')
+}
+
+const RUN_NAME = /^forgeloop-verify-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
+
+function containerRow(directory: string, run: string) {
+  if (!RUN_NAME.test(run)) throw new Error('无效运行标识')
+  const site = join(directory, run)
+  if (!lstatSync(site).isDirectory()) throw new Error('无效运行目录')
+  const path = join(site, 'container.json')
+  const content = readBounded(path, 65536)
+  const data: unknown = JSON.parse(content)
+  if (!isRecord(data) || data['run'] !== run) throw new Error('容器身份不一致')
+  if (data['target'] !== 'real-self-e2e') return null
+  const code = data['exitCode']
+  if (typeof code !== 'number' || !Number.isSafeInteger(code)) throw new Error('缺少退出码')
+  const identity = data['identity']
+  const digest = isRecord(identity) ? identity['sourceSha256'] : null
+  const at = data['recordedAt']
+  return {
+    run,
+    exitCode: code,
+    sourceSha256: typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest) ? digest : null,
+    evidenceSha256: sha256(content),
+    recordedAt:
+      typeof at === 'string' && Number.isFinite(Date.parse(at))
+        ? at
+        : lstatSync(path).mtime.toISOString(),
   }
-  writeAtomic(target, text)
-  recordImport(KINDS[kind], kind, digest, source)
-  console.log(`[metrics-import] 已导入：${KINDS[kind]} <- ${source} (${digest.slice(0, 12)})`)
-  return true
+}
+
+export function indexContainerRuns(reports: string, singleRun?: string): void {
+  const directory = join(reports, 'docker-verification')
+  const ledger = join(reports, 'test-metrics', 'ledger')
+  const path = join(ledger, 'container-runs.json')
+  serialized(ledger, () => {
+    const names =
+      singleRun === undefined
+        ? readdirSync(directory)
+            .filter((name) => RUN_NAME.test(name))
+            .sort()
+        : [singleRun]
+    const rows = new Map<string, unknown>()
+    if (existsSync(path)) {
+      const old: unknown = JSON.parse(readBounded(path, 8 * 1024 * 1024))
+      if (!isRecord(old) || !Array.isArray(old['runs'])) throw new Error('运行索引损坏')
+      for (const item of old['runs']) {
+        if (!isRecord(item) || typeof item['run'] !== 'string') throw new Error('运行索引记录损坏')
+        rows.set(item['run'], item)
+      }
+    }
+    for (const name of names) {
+      if (!existsSync(join(directory, name, 'container.json'))) continue
+      const row = containerRow(directory, name)
+      if (!row) continue
+      const previous = rows.get(name)
+      if (isRecord(previous) && previous['evidenceSha256'] !== row.evidenceSha256)
+        throw new Error('运行证据已变更：' + name)
+      if (previous === undefined) rows.set(name, row)
+    }
+    const text = JSON.stringify({ schemaVersion: 1, runs: Array.from(rows.values()) }) + '\n'
+    if (Buffer.byteLength(text) > 8 * 1024 * 1024) throw new Error('运行索引超出容量')
+    writeAtomic(path, text)
+  })
 }
 
 function kindFlag(value: string | undefined): LedgerKind {
@@ -157,7 +272,7 @@ function legacyImports(): number {
 function main(): void {
   const args = process.argv.slice(2)
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('用法：metrics-archive-import [--from <file> --kind delivery|fault]')
+    console.log('用法：metrics-archive-import [--scan | --from <file> --kind delivery|fault]')
     return
   }
   const fromIndex = args.indexOf('--from')
@@ -173,7 +288,14 @@ function main(): void {
 }
 
 try {
-  main()
+  if (
+    process.argv[1] !== undefined &&
+    existsSync(process.argv[1]) &&
+    realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+  ) {
+    if (process.argv.slice(2).includes('--scan')) indexContainerRuns(REPORTS)
+    else serialized(LEDGER_DIR, main)
+  }
 } catch (error) {
   console.error(`[metrics-import] 失败：${error instanceof Error ? error.message : String(error)}`)
   process.exitCode = 1

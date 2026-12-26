@@ -580,6 +580,10 @@ function makeTestMetrics(overrides: Overrides = {}) {
       repeatedAttempts: 3,
       firstAttempt: { pass: 2, total: 4, rate: 50 },
       firstCandidateSuccess: { pass: 1, total: 4, rate: 25 },
+      firstCandidateVerification: { pass: 1, total: 4, rate: 25 },
+      firstCandidateReview: { pass: 1, total: 4, rate: 25 },
+      firstCandidateDelivery: { pass: 0, total: 4, rate: 0 },
+      finalDeliverySuccess: { pass: 1, total: 4, rate: 25 },
       repairSuccess: { pass: 2, total: 3, rate: 66.7 },
       failureKinds: [
         { kind: 'undetermined', count: 2 },
@@ -1993,6 +1997,58 @@ describe('metrics test tab', () => {
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 
+  it('keeps project-specific scopes and suppresses deltas for snapshots without environment records', () => {
+    const history = makeHistory({ snapshots: [makePoint(), makePoint({ commit: 'another' })] })
+    const tests = renderPane({ data: makeReport({ history }) }, [0, 1, 'tests'])
+    expectContainsAll(textOf(tests), [
+      'reliability.testScope.deploymentRecovery.scope',
+      'reliability.testScope.candidateFault.scope',
+      'reliability.testScope.unreported',
+      'reliability.compare.incomparableHint',
+    ])
+    const other = renderPane({ data: makeReport({ project: 'other' }) }, [0, 1, 'tests'])
+    expect(textOf(other)).not.toContain('reliability.testScope.candidateFault.scope')
+  })
+
+  it('shows test history and hides stale coverage claims about the archive', () => {
+    const node = renderPane({ data: makeReport() }, [0, 1, 'tests'])
+    expect(textOf(node)).toContain('reliability.history.snapshots')
+    expect(textOf(node)).not.toContain('reliability.sections.uncovered.deliveryArchive')
+    expect(textOf(node)).not.toContain('reliability.sections.uncovered.faultReal')
+  })
+
+  it('compares the four coverage metrics for matching scope and environment', () => {
+    const first = makePoint({
+      comparisonKey: 'same',
+      coverage: { lines: 91, statements: 94, functions: 95, branches: 89 },
+    })
+    const second = makePoint({
+      comparisonKey: 'same',
+      commit: 'another',
+      coverage: { lines: 90, statements: 92, functions: 95, branches: 89 },
+    })
+    const history = makeHistory({ snapshots: [first, second] })
+    const tests = renderPane({ data: makeReport({ history }) }, [0, 1, 'tests'])
+    expectContainsAll(textOf(tests), ['reliability.coverage.statements', '+2 pp'])
+  })
+
+  it('exposes the actual container exit and evidence without claiming a delivery', () => {
+    const run = 'forgeloop-verify-12345678-1111-2222-3333-111111111111'
+    const testMetrics = makeTestMetrics({
+      deliveryArchive: null,
+      containerRuns: [
+        { run, recordedAt: AT, exitCode: 143, sourceSha256: null, evidenceSha256: 'b'.repeat(64) },
+      ],
+    })
+    const node = renderPane({ data: makeReport({ testMetrics }) }, [0, 1, 'tests'])
+    expectContainsAll(textOf(node), [
+      'reliability.container.exit(code=143)',
+      'reports/docker-verification/' + run + '/container.json',
+      'reliability.sections.deliveryNotCollected',
+    ])
+    expect(textOf(node)).not.toContain('reliability.sections.deliveryOutcome.pass')
+  })
+
   it('shows an explicit empty message when there are no attempts', () => {
     const tests = renderPane(
       {
@@ -2009,6 +2065,10 @@ describe('metrics test tab', () => {
               repeatedAttempts: 0,
               firstAttempt: { pass: 0, total: 0, rate: null },
               firstCandidateSuccess: { pass: 0, total: 0, rate: null },
+              firstCandidateVerification: { pass: 0, total: 0, rate: null },
+              firstCandidateReview: { pass: 0, total: 0, rate: null },
+              firstCandidateDelivery: { pass: 0, total: 0, rate: null },
+              finalDeliverySuccess: { pass: 0, total: 0, rate: null },
               repairSuccess: { pass: 0, total: 0, rate: null },
               failureKinds: [],
             },

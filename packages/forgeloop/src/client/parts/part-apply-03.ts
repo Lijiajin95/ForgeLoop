@@ -91,12 +91,27 @@ export function ReliabilityPane(props: {
       ),
     ),
     tab === 'tests'
-      ? h(TestMetricsPanel, {
-          t,
-          metrics: report.testMetrics,
-          snapshot: report.snapshot,
-          measurement: report.measurement,
-        })
+      ? h(
+          ReactRuntime.Fragment,
+          null,
+          h(TestMetricsPanel, {
+            t,
+            project: report.project,
+            metrics: report.testMetrics,
+            snapshot: report.snapshot,
+            measurement: report.measurement,
+          }),
+          reliabilitySnapshotsSection({ t, report }),
+          reliabilityCompareSection({
+            t,
+            report,
+            current: compareCurrent,
+            baseline: compareBaseline,
+            onCurrent: setCompareCurrent,
+            onBaseline: setCompareBaseline,
+            coverageOnly: true,
+          }),
+        )
       : [
           props.architectureReader
             ? h(ArchitectureDelivery, {
@@ -766,6 +781,7 @@ const reliabilityCompareGetters: Readonly<Record<string, ReliabilityCompareGette
   'tests.passed': (point) => point.tests?.passed ?? null,
   'tests.failed': (point) => point.tests?.failed ?? null,
   'tests.skipped': (point) => point.tests?.skipped ?? null,
+  'coverage.statements': (point) => point.coverage?.statements ?? null,
   'coverage.lines': (point) => point.coverage?.lines ?? null,
   'coverage.functions': (point) => point.coverage?.functions ?? null,
   'coverage.branches': (point) => point.coverage?.branches ?? null,
@@ -807,6 +823,7 @@ function reliabilityCompareRows(t: Translator) {
     { key: 'tests.passed', label: t('reliability.compare.testsPassed'), unit: 'count' },
     { key: 'tests.failed', label: t('reliability.compare.testsFailed'), unit: 'count' },
     { key: 'tests.skipped', label: t('reliability.compare.testsSkipped'), unit: 'count' },
+    { key: 'coverage.statements', label: t('reliability.coverage.statements'), unit: 'percent' },
     { key: 'coverage.lines', label: t('reliability.compare.lines'), unit: 'percent' },
     {
       key: 'coverage.functions',
@@ -862,6 +879,7 @@ function reliabilityCompareSelect(props: {
 }
 
 function reliabilityCompareSection(props: {
+  coverageOnly?: boolean
   t: Translator
   report: ReliabilityReport
   current: number
@@ -890,8 +908,14 @@ function reliabilityCompareSection(props: {
   const baselinePoint = points[baselineIndex]
   if (!currentPoint || !baselinePoint) return null
   const same = currentPoint === baselinePoint
-  const incomparable = currentPoint.schemaVersion !== baselinePoint.schemaVersion
-  const rows = reliabilityCompareRows(t)
+  const incomparable =
+    currentPoint.schemaVersion !== baselinePoint.schemaVersion ||
+    (props.coverageOnly === true &&
+      (currentPoint.comparisonKey === undefined ||
+        currentPoint.comparisonKey !== baselinePoint.comparisonKey))
+  const rows = reliabilityCompareRows(t).filter(
+    (row) => props.coverageOnly !== true || row.key.startsWith('coverage.'),
+  )
   return h(
     'section',
     { className: 'flb-rel-section' },

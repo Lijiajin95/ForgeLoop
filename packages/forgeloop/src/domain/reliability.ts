@@ -464,6 +464,7 @@ export interface ReliabilityTests {
 }
 
 export interface ReliabilityCoverage extends CoveragePercentages {
+  readonly scopeSha256?: string
   readonly thresholds: {
     readonly lines: number
     readonly statements: number
@@ -751,6 +752,9 @@ function parseCoverage(value: unknown): ReliabilityCoverage | null {
     throw new MalformedError(`可靠性快照 coverage.files 超过 ${SNAPSHOT_MAX_FILES} 项`)
   }
   return {
+    ...(typeof record['scopeSha256'] === 'string' && /^[a-f0-9]{64}$/.test(record['scopeSha256'])
+      ? { scopeSha256: record['scopeSha256'] }
+      : {}),
     lines: percentValue(record['lines'], 'coverage.lines'),
     statements: percentValue(record['statements'], 'coverage.statements'),
     functions: percentValue(record['functions'], 'coverage.functions'),
@@ -1047,6 +1051,7 @@ export interface SnapshotArchitecture {
 }
 
 export interface SnapshotHistoryPoint {
+  readonly comparisonKey?: string | undefined
   readonly schemaVersion: number
   readonly generatedAt: string
   readonly commit: string
@@ -1066,6 +1071,7 @@ export interface SnapshotHistoryPoint {
     readonly durationMs: number | null
   } | null
   readonly coverage: {
+    readonly statements?: number | null
     readonly lines: number | null
     readonly functions: number | null
     readonly branches: number | null
@@ -1078,6 +1084,23 @@ export interface SnapshotHistoryPoint {
     readonly assertionsBaseline: number
     readonly tokensOverLimit: number
   } | null
+}
+
+function comparisonKey(snapshot: ReliabilitySnapshot): string | undefined {
+  const env = snapshot.environment
+  const scope = snapshot.coverage?.scopeSha256
+  if (!env || scope === undefined || snapshot.git.dirty || !snapshot.git.head) return undefined
+  const fields = [
+    env.platform,
+    env.nodeVersion,
+    env.pnpmVersion,
+    env.lockfileSha256,
+    env.dshVersion,
+    env.baseImageDigest,
+  ]
+  return fields.every((value) => value.trim() !== '')
+    ? JSON.stringify([snapshot.project, scope, ...fields])
+    : undefined
 }
 
 export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHistoryPoint {
@@ -1109,6 +1132,7 @@ export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHis
           crossLayerRatio: snapshot.architecture.crossLayerRatio,
         }
       : null,
+    comparisonKey: comparisonKey(snapshot),
     schemaVersion: snapshot.schemaVersion,
     generatedAt: snapshot.generatedAt,
     commit: snapshot.git.head,
@@ -1127,6 +1151,7 @@ export function snapshotHistoryPoint(snapshot: ReliabilitySnapshot): SnapshotHis
     coverage: snapshot.coverage
       ? {
           lines: snapshot.coverage.lines,
+          statements: snapshot.coverage.statements,
           functions: snapshot.coverage.functions,
           branches: snapshot.coverage.branches,
         }
