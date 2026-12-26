@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as architecture from '../src/runtime/architecture-governance.js'
+import * as integration from '../src/runtime/integration.js'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -361,6 +363,7 @@ function makePipeline(
     stubFinalize?: boolean
     onFinalize?: () => void
     attempts?: readonly Record<string, unknown>[]
+    requests?: readonly Record<string, unknown>[]
   } = {},
 ): AdvancePipeline {
   const repo = {
@@ -375,6 +378,7 @@ function makePipeline(
     },
     recordFailureRound: (_reqId: string, round: Record<string, unknown>) => {
       failureRounds.push(round)
+      return true
     },
     taskArtifact: (_reqId: string, _planVersion: number, taskId: string) =>
       artifactsByTask.get(taskId) ?? null,
@@ -409,7 +413,8 @@ function makePipeline(
     activeStop: () => null,
     cancellation: () => null,
     verificationAttemptsForCandidate: () => options.attempts ?? [],
-    requestsFor: () => [],
+    requestsFor: () => options.requests ?? [],
+    verification: () => null,
   }
   const deps = {
     config,
@@ -1558,4 +1563,292 @@ describe('candidate recovery evidence', () => {
     expect(statuses.at(-1)?.[1]).toBe('blocked')
     expect(commitRecords).toEqual([])
   })
+})
+
+describe('controlled commit evidence and architecture interruptions', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function governed() {
+    config = {
+      ...config,
+      architectureGovernance: {
+        checkerPath: join(root, 'checker.mjs'),
+        policyText: '{}',
+        policySha256: 'a'.repeat(64),
+        checkerSha256: 'b'.repeat(64),
+      },
+    }
+    return vi.spyOn(architecture, 'assessCandidateArchitecture')
+  }
+
+  it('falls back to independent checks for an unreadable self-verification report', async () => {
+    artifactsByTask.set('a', { taskId: 'a' })
+    mkdirSync(join(evidenceDir(config, 'req-1', 1, 'a'), 'self-verification.json'), {
+      recursive: true,
+    })
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result.state).toBe('done')
+    expect(result.detail).toContain('独立测试')
+    expect(statuses.map(([, state]) => state)).toEqual([DEVELOPING, VERIFYING, COMMITTED])
+  })
+
+  it.each([
+    { label: 'missing', log: undefined, expected: '' },
+    { label: 'empty', log: ' \n ', expected: '' },
+    { label: 'short', log: '\ncompiler stopped\n', expected: 'compiler stopped' },
+    {
+      label: 'long',
+      log: 'omit-prefix' + 'x'.repeat(1496) + 'tail',
+      expected: 'x'.repeat(1496) + 'tail',
+    },
+    { label: 'diagnostic', log: 'setup\nError: bad format', expected: 'Error: bad format' },
+  ])(
+    'retains a failed commit as a single repair issue with a $label log',
+    async ({ log, expected }) => {
+      config = configWith({ allowCodeCommit: true })
+      const candidate = candidateFor(1)
+      writeFileSync(
+        candidate.diffPath,
+        'diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-old\n+new\n',
+      )
+      const dir = integrationDir(config, 'req-1', candidate.candidateSha256)
+      const checkLogPath = join(dir, 'commit-check.log')
+      mkdirSync(dir, { recursive: true })
+      if (log !== undefined) writeFileSync(checkLogPath, log)
+      const integrationBoundary = vi.spyOn(integration, 'integrateCandidate').mockResolvedValue({
+        ok: false,
+        checkPassed: false,
+        commitSha: '',
+        files: [],
+        checkLogPath,
+        checkSha256: '',
+        detail: '提交检查退出码 2',
+      })
+      const outcome = await makePipeline({ stubCommit: false }).executeContinuousAdvance(
+        'req-1',
+        new AbortController().signal,
+      )
+      expect(outcome.state).toBe('failed')
+      expect(outcome.detail).toContain('提交检查退出码 2')
+      expect(issueRecords).toHaveLength(1)
+      const issue = requireValue(issueRecords[0])
+      const failure = '提交检查退出码 2：受控提交前的检查未通过，提交被拒绝'
+      expect(issue.evidence.blocking).toEqual(
+        expected === '' ? [failure] : [failure, '提交检查输出（尾部）：' + expected],
+      )
+      expect(issue.evidence.logs).toEqual([checkLogPath])
+      expect(issue.evidence.environment).toMatchObject({
+        verificationReportPath: '',
+        verificationReportSha256: '',
+        verificationEvidenceDir: '',
+      })
+      expect(issue.verificationSha256).toBe('')
+      expect(failureRounds).toMatchObject([{ stage: 'formal_test' }])
+      expect(commitRecords).toEqual([])
+      expect(integrationBoundary).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('honors a stop after candidate assembly and before architecture evaluation', async () => {
+    const controller = new AbortController()
+    const assessment = governed().mockResolvedValue({
+      status: 'passed',
+      sourceSha256: 'c'.repeat(64),
+    })
+    const result = await makePipeline({
+      onFinalize: () => controller.abort(),
+    }).executeContinuousAdvance('req-1', controller.signal)
+    expect(result).toEqual({ state: 'failed', detail: '架构检查已取消' })
+    expect(assessment).not.toHaveBeenCalled()
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(commitRecords).toEqual([])
+  })
+
+  it('preserves cancellation when the architecture result arrives after withdrawal', async () => {
+    governed().mockImplementationOnce(() => {
+      requirement = { ...requirementOf(), status: 'cancelled' }
+      return Promise.resolve({ status: 'passed', sourceSha256: 'c'.repeat(64) })
+    })
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result.state).toBe('failed')
+    expect(result.detail).toContain('已取消')
+    expect(statuses.map(([, state]) => state)).toEqual([DEVELOPING])
+    expect(commitRecords).toEqual([])
+  })
+
+  it('does not run an architecture repair after plan authorization was revoked', async () => {
+    governed().mockImplementationOnce(() => {
+      authorizedPlanResult = { ok: false, result: { message: '任务包已撤销' } }
+      return Promise.resolve({ status: 'violations', details: ['layer violation'] })
+    })
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result).toEqual({ state: 'failed', detail: '任务包授权已失效：任务包已撤销' })
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(failureRounds).toHaveLength(1)
+    expect(commitRecords).toEqual([])
+  })
+
+  it('rejects a repaired candidate that introduces an architecture violation without starting another repair', async () => {
+    governed()
+      .mockResolvedValueOnce({ status: 'passed', sourceSha256: '1'.repeat(64) })
+      .mockResolvedValue({ status: 'violations', details: ['layer violation'] })
+    verifyQueue = [
+      {
+        state: 'block',
+        detail: '测试失败',
+        blocking: ['缺少断言'],
+        verification: verificationRecord('block'),
+      },
+    ]
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result).toEqual({ state: 'failed', detail: '候选架构检查阻断：layer violation' })
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(repairCalls).toHaveLength(1)
+    expect(commitRecords).toEqual([])
+  })
+
+  it('honors an explicit verification retry after two identical failed reports', async () => {
+    const previous = {
+      verdict: 'block',
+      failureKind: 'test_error',
+      workspaceSha256: 'same',
+      blocking: ['检查失败'],
+      reason: '',
+      verifiedAt: NOW,
+      attemptNumber: 1,
+    }
+    const pipeline = makePipeline({
+      attempts: [previous, { ...previous, attemptNumber: 2 }],
+      requests: [
+        { action: 'verify', source: 'web-decision:retry', createdAt: '2026-11-03T10:01:00.000Z' },
+      ],
+    })
+    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+    expect(outcome.state).toBe('done')
+    expect(outcome.detail).toContain('独立测试')
+    expect(statuses.at(-1)?.[1]).toBe(COMMITTED)
+  })
+
+  it.each([
+    { fault: 'digest', reason: '提交前架构复核阻断：源码快照与候选验证记录不一致' },
+    { fault: 'withdrawn', reason: '需求已不存在；旧候选不能提交' },
+    { fault: 'superseded', reason: '已有更新的候选；旧候选不能提交' },
+  ])(
+    'keeps the original project unchanged for a late $fault failure at integration',
+    async ({ fault, reason }) => {
+      const { projectPath, workspace, base } = prepareIntegrationRepo()
+      config = configWith({
+        allowCodeCommit: true,
+        projectPath,
+        recordsRoot: join(root, 'records'),
+      })
+      governed().mockImplementation(() => {
+        if (fault === 'withdrawn') requirement = null
+        if (fault === 'superseded') codeCandidateRecords = []
+        return Promise.resolve({
+          status: 'passed',
+          sourceSha256: (fault === 'digest' ? '2' : '1').repeat(64),
+        })
+      })
+      const pipeline = makePipeline({ stubFinalize: false, stubCommit: false })
+      writeFileSync(join(workspace, 'docs', 'a.md'), 'candidate content\n')
+      const candidate = await pipeline.finalizeCandidate({
+        reqId: 'req-1',
+        plan,
+        workspace,
+        baselineCommit: base,
+        snapshotCommit: base,
+        predecessorCandidateSha256: '',
+      })
+      const outcome = await pipeline.commitCandidate({
+        reqId: 'req-1',
+        plan,
+        candidate: { ...candidate, architectureSourceSha256: '1'.repeat(64) },
+        requirementTitle: '更新文档',
+      })
+      expect(outcome).toMatchObject({ ok: false, detail: reason })
+      expect(readFileSync(join(projectPath, 'docs', 'a.md'), 'utf8')).toBe('base\n')
+      expect(
+        execFileSync('git', ['rev-parse', 'HEAD'], { cwd: projectPath, encoding: 'utf8' }).trim(),
+      ).toBe(base)
+      expect(commitRecords).toEqual([])
+    },
+  )
+
+  it('stops after the configured number of repairs and preserves the last verification detail', async () => {
+    verifyQueue = Array.from({ length: 4 }, (_, i) => ({
+      state: 'block',
+      detail: '断言错误 ' + (i + 1),
+      blocking: [],
+      verification: verificationRecord('block'),
+    }))
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result.state).toBe('failed')
+    expect(result.detail).toContain('断言错误 4')
+    expect(issueRecords).toHaveLength(4)
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(repairCalls).toHaveLength(3)
+    expect(commitRecords).toEqual([])
+  })
+
+  it('waits for an occupied alternative session instead of bypassing its lease', async () => {
+    orchestratorChoices = [
+      { sessionId: 'prior', reason: '同模块', source: 'model', alternatives: ['busy', 'other'] },
+    ]
+    acquireQueue = [
+      { ok: false, state: 'unavailable', sessionId: 'prior', detail: '会话不存在' },
+      { ok: false, state: 'busy', sessionId: 'busy', detail: '备选会话正忙' },
+    ]
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result).toEqual({ state: 'done', detail: '备选会话正忙' })
+    expect(statuses.at(-1)).toEqual(['req-1', 'awaiting_dev_session', '备选会话正忙'])
+    expect(commitRecords).toEqual([])
+  })
+
+  it.each(['independent', 'self'])(
+    'does not overwrite a cancellation during a failed %s commit',
+    async (mode) => {
+      if (mode === 'self') {
+        writeFileSync(
+          join(root, 'candidate-1.diff'),
+          'diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-old\n+new\n',
+        )
+        devOutcomes = {
+          a: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+          b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+        }
+      }
+      const pipeline = makePipeline({ stubCommit: false })
+      vi.spyOn(pipeline, 'commitCandidate').mockImplementationOnce(() => {
+        requirement = { ...requirementOf(), status: 'cancelled' }
+        return Promise.resolve({ ok: false, detail: '提交前撤销需求' })
+      })
+      const result = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+      expect(result).toEqual({ state: 'failed', detail: '受控提交未完成：提交前撤销需求' })
+      expect(statuses.map(([, state]) => state)).toEqual(
+        mode === 'self' ? [DEVELOPING] : [DEVELOPING, VERIFYING],
+      )
+      expect(commitRecords).toEqual([])
+    },
+  )
 })

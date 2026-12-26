@@ -895,3 +895,46 @@ describe('candidate authorization and repair boundaries', () => {
     ).toBe('1')
   })
 })
+
+it('marks retention unknown for a task diff that cannot be read from disk', async () => {
+  writeFileSync(join(root, '.git', 'info', 'exclude'), '.forgeloop/\n')
+  const pipeline = makePipeline()
+  const repo = runtimes.at(-1)?.repo
+  if (!repo) throw new Error('runtime repository missing')
+  const baseline = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: root,
+    encoding: 'utf8',
+  }).trim()
+  artifact = { taskId: 'a', candidateSha256: 'a'.repeat(64) }
+  repo.recordEvidence({
+    requirementId: 'req-1',
+    planVersion: 1,
+    taskId: 'a',
+    baselineCommit: baseline,
+    workspacePath: root,
+    candidatePath: root,
+    testLogPath: 'test.log',
+    reviewPath: 'review.json',
+    devSession: 'session-1',
+    reviewSession: 'review-1',
+    recordedAt: NOW,
+  })
+  writeFileSync(join(root, 'document.md'), 'new content')
+  const finalized = await pipeline.finalizeCandidate({
+    reqId: 'req-1',
+    plan: { ...plan, tasks: plan.tasks.slice(0, 1) },
+    workspace: root,
+    baselineCommit: baseline,
+    snapshotCommit: baseline,
+  })
+  const records = repo.taskEvidence.taskChangeEvidence('req-1', 1, 'a')
+  expect(records).toMatchObject([
+    {
+      candidateSha256: finalized.candidateSha256,
+      state: 'unknown',
+      level: 'unknown',
+      filesRetained: 0,
+    },
+  ])
+  expect(readFileSync(finalized.diffPath, 'utf8')).toContain('new content')
+})

@@ -99,8 +99,8 @@ function commitCheckExcerpt(output: string): string {
     .map((line) => line.replace(/\s+$/, ''))
     .filter((line) => line.trim() !== '')
   const signals: string[] = []
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = (lines[index] ?? '').trim()
+  for (const [index, rawLine] of lines.entries()) {
+    const line = rawLine.trim()
     if (!COMMIT_CHECK_SIGNAL.test(line)) continue
     const next = (lines[index + 1] ?? '').trim()
     const locator = /^(?:,-|-)\[.+\]$/u.test(next) ? next.replace(/^(?:,-|-)\[|\]$/gu, '') : ''
@@ -112,11 +112,7 @@ function commitCheckExcerpt(output: string): string {
       .filter((line) => /^Found \d+ warnings? and \d+ errors?/u.test(line))
     return [...summary, ...signals].join('\n').slice(0, COMMIT_CHECK_EXCERPT_LIMIT)
   }
-  const trimmed = text.trim()
-  if (trimmed === '') return ''
-  return trimmed.length <= COMMIT_CHECK_EXCERPT_LIMIT
-    ? trimmed
-    : trimmed.slice(-COMMIT_CHECK_EXCERPT_LIMIT)
+  return text.trim().slice(-COMMIT_CHECK_EXCERPT_LIMIT)
 }
 
 function commandEvidence(raw: unknown): IssueCommandEvidence | null {

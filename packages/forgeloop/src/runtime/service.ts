@@ -12,7 +12,11 @@ import { ProgressTracker } from '../domain/progress.js'
 import { writeBackClarificationAnswers } from './library-writeback.js'
 import { withProgressTracking } from './agent-progress.js'
 import { RuleViolationError, errorMessage } from '../domain/errors.js'
-import { type Requirement, type RequirementAnalysis } from '../domain/requirement.js'
+import {
+  latestVersion as latestRequirementVersion,
+  type Requirement,
+  type RequirementAnalysis,
+} from '../domain/requirement.js'
 import {
   resolveRequirementAuthorization,
   type RequirementAuthorizationView,
@@ -461,15 +465,7 @@ export class ForgeLoopRuntime {
     if (!context.ok)
       return { ok: false, code: context.code, message: context.message, reqId: input.reqId }
     const { requirement, questions } = context
-    const latest = requirement.versions[requirement.versions.length - 1]
-    if (!latest) {
-      return {
-        ok: false,
-        code: 'not_found',
-        message: `需求 ${input.reqId} 没有可修订版本`,
-        reqId: input.reqId,
-      }
-    }
+    const latest = latestRequirementVersion(requirement)
     const questionIds = questions
       .map((question) => `${question.questionId}（分析 v${question.analysisVersion}）`)
       .join('、')
@@ -1131,7 +1127,7 @@ ${answer}`
       status: requirement.status,
       blockedReason: requirement.blockedReason,
       requirementVersion: requirement.versions.length,
-      versionCreatedAt: requirement.versions[requirement.versions.length - 1]?.createdAt ?? '',
+      versionCreatedAt: latestRequirementVersion(requirement).createdAt,
       terminal: isTerminal(requirement.status),
       activeStop: this.repo.activeStop(requirement.reqId) !== null,
       inFlight: requests.some((request) => ['pending', 'claimed'].includes(request.state)),
@@ -1597,7 +1593,7 @@ ${answer}`
           reqId: requirement.reqId,
           status: requirement.status,
           versions: requirement.versions.length,
-          title: requirement.versions[requirement.versions.length - 1]?.text.slice(0, 60) ?? '',
+          title: latestRequirementVersion(requirement).text.slice(0, 60),
         })),
       })
     }
@@ -1808,9 +1804,7 @@ ${answer}`
           request.requestId,
         )
       }
-      return verification.state === 'done'
-        ? { state: 'done' as const, detail: verification.detail }
-        : { state: verification.state, detail: verification.detail }
+      return { state: verification.state, detail: verification.detail }
     }
     if (!this.currentAdmission(request.reqId)) {
       return {
