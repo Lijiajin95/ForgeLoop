@@ -96,36 +96,6 @@ function boardProps(overrides: Partial<BoardProps>): BoardProps {
   }
 }
 
-function unusedRead(): Promise<never> {
-  return Promise.reject(new Error('unexpected reader call'))
-}
-
-function stageReader(): Reader {
-  return {
-    read: unusedRead,
-    detail: unusedRead,
-    execution: unusedRead,
-    task: unusedRead,
-    session: unusedRead,
-    board: unusedRead,
-    queue: unusedRead,
-    attention: unusedRead,
-    ops: unusedRead,
-    opsDetail: unusedRead,
-    reliability: unusedRead,
-    product: unusedRead,
-    library: unusedRead,
-    libraryEntry: unusedRead,
-    libraryRebuildStatus: unusedRead,
-    libraryRebuildRun: unusedRead,
-    libraryRebuildCancel: unusedRead,
-    libraryRebuildConfirm: unusedRead,
-    projectMigrationPlan: () => Promise.resolve({}),
-    projectMigrationRun: () => Promise.resolve({}),
-    retry: unusedRead,
-  }
-}
-
 function opsEvent(overrides: Partial<OpsEventView>): OpsEventView {
   return {
     eventId: 'ops-1',
@@ -1298,32 +1268,6 @@ describe('stage task row', () => {
     expect(onOpenTask).toHaveBeenCalledWith('t-9')
     clickElement(buttonByText(node, 'stage.execution'))
     expect(onOpenTaskActivity).toHaveBeenCalledWith('t-9')
-  })
-
-  it('mounts the project migration panel on the workbench board', async () => {
-    const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02')
-    const node = StageBoard(
-      boardProps({
-        requirement: {
-          reqId: 'req-1',
-          title: '需求',
-          status: 'plan_proposed',
-          version: 1,
-          planVersion: null,
-        },
-        read: stageReader(),
-      }),
-    )
-    const mounted = elementsOf(node).filter((element) => element.type === ProjectMigrationPanel)
-    expect(mounted).toHaveLength(1)
-  })
-
-  it('keeps the project migration panel reachable when the project has no requirement yet', async () => {
-    const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02')
-    const node = StageBoard(boardProps({ requirement: null, read: stageReader() }))
-    const mounted = elementsOf(node).filter((element) => element.type === ProjectMigrationPanel)
-    expect(mounted).toHaveLength(1)
-    expect(textOf(node)).toContain('page.empty')
   })
 
   it('keeps a failed run and its failure reason on the task row', () => {

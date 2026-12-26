@@ -374,7 +374,7 @@ interface EventSeed {
 }
 
 function domEvent(seed: EventSeed = {}): Record<string, unknown> {
-  const target = { value: seed.value ?? '', checked: seed.checked ?? false }
+  const target = { value: seed.value ?? '', checked: seed.checked ?? false, closest: () => null }
   const currentTarget = seed.sameTarget === false ? { value: 'other' } : target
   return { target, currentTarget, key: seed.key }
 }
@@ -1629,10 +1629,17 @@ describe('refresh and cleanup edge cases', () => {
     expect(pane.props['issues']).toEqual([])
   })
 
-  it('keeps the project migration entry on the empty workbench', async () => {
+  it('opens project migration from the empty workbench through project materials', async () => {
     const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02.js')
     const node = render(baseSeed({ feed: readyFeed(makeBoard()) }))
-    const panel = oneType(node, ProjectMigrationPanel)
+    expect(elementsOf(node).some((element) => element.type === ProjectMigrationPanel)).toBe(false)
+    const maintenance = first(
+      node,
+      (element) => element.type === 'button' && textOf(element) === 'nav.ops',
+    )
+    if (!maintenance) throw new Error('missing project maintenance')
+    invoke(maintenance, 'onClick')
+    const panel = oneType(rerender(), ProjectMigrationPanel)
     expect(panel.props['read']).toBeDefined()
     const empty = oneClass(node, 'flb-empty-large')
     expect(textOf(empty)).toContain('page.empty')

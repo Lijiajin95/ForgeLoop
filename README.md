@@ -45,6 +45,8 @@ A first-version **Operations Agent** is also in place: registered resource check
 
 The repository includes versioned requirements and task plans, development workspaces scoped to reusable native dev subagents, orchestrator subagent routing, candidate diffs, independent verification and business review, formal test execution, durable requests, and evidence records; pre-implementation review, independent diff review, and approval/acceptance are kept only for historical compatibility. DSH tools and a web board expose project information.
 
+In the web workbench, use **Requirements** to search for requirements and tasks or browse project attention items. **Architecture** shows architecture history and evaluation. The **Project resources** menu opens the requirement library, engineering checks, and project maintenance and operations. Engineering checks opens the same Tests tab available under Architecture.
+
 Some workflow operations remain internal, and availability depends on the revision being used. A successful tool call, test run, or package installation does not by itself prove complete delivery. The `forgeloop_system_state` tool reads the current status snapshot: implementation, actual validation, and known gaps.
 
 Current priorities are:
