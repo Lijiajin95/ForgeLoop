@@ -232,6 +232,8 @@ describe('transient failure classification', () => {
       '429 Too Many Requests',
       '503 Service Unavailable',
       'read ECONNRESET',
+      'session "session-1" is already owned by an active write handle',
+      '父会话 session-1 当前不可用：session is busy',
       '测试执行准备未完成：原生子 Agent 因停止请求被取消；回合未正常完成',
     ]) {
       expect(classifyFailure(reason), reason).toBe('transient')

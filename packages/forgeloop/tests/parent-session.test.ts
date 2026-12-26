@@ -141,7 +141,10 @@ describe('autoParentSessionId', () => {
 })
 
 describe('ParentSessions retries a parent still owned by an active turn', () => {
-  it('waits for the write handle to be released instead of failing the attempt', async () => {
+  it.each([
+    'session "session-1" is already owned by an active write handle',
+    'session "session-1" is busy',
+  ])('waits for a temporarily unavailable write handle (%s)', async (message) => {
     vi.useFakeTimers()
     try {
       const live = fakeAgent('session-1')
@@ -150,7 +153,7 @@ describe('ParentSessions retries a parent still owned by an active turn', () => 
         calls += 1
         return calls < 3
           ? asyncResult(() => ({
-              error: { message: 'session "session-1" is already owned by an active write handle' },
+              error: { message },
             }))
           : asyncResult(() => ({ agent: live }))
       })

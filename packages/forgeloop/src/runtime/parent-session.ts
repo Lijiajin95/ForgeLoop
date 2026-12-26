@@ -319,7 +319,8 @@ export class ParentSessions {
       const agent = record?.['agent']
       if (agent !== undefined && agent !== null) return { sessionId, agent }
       lastReason = failureReason(record)
-      if (!lastReason.includes('already owned by an active write handle')) break
+      if (!/already owned by an active write handle|session (?:.* )?(?:is )?busy/i.test(lastReason))
+        break
       await waitForTurnRelease(waitMs, signal)
     }
     throw new ParentSessionError(
