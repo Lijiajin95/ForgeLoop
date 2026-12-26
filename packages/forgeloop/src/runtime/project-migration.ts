@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { errorMessage } from '../domain/errors.js'
 import {
   LIBRARY_MAX_BODY_BYTES,
   LIBRARY_MAX_SUMMARY_CHARS,
@@ -394,14 +395,10 @@ function withHeader(id: string, chunk: string, sourcePath: string): string {
     title,
     status: 'draft',
     domain: 'reference',
-    topics: [id.split('.')[0] ?? id],
+    topics: id.split('.', 1),
     summary: summary === '' ? title : summary,
     source: `code:${sourcePath}`,
     updatedAt: '2026-01-01',
   }
   return `<!-- library\n${JSON.stringify(header, null, 2)}\n-->\n\n${chunk}`
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }

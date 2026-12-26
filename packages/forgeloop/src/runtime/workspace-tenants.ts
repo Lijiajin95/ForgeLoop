@@ -1,4 +1,5 @@
 import { isAbsolute, relative, resolve } from 'node:path'
+import { errorMessage } from '../domain/errors.js'
 import {
   loadProjectProfile,
   projectDir,
@@ -166,9 +167,7 @@ export class WorkspaceTenants {
       try {
         this.ensure(workspace)
       } catch (error) {
-        this.options.log?.(
-          `[forgeloop] 工作区 ${workspace.id} 启动失败：${error instanceof Error ? error.message : String(error)}`,
-        )
+        this.options.log?.(`[forgeloop] 工作区 ${workspace.id} 启动失败：${errorMessage(error)}`)
       }
     }
   }
@@ -203,9 +202,7 @@ export class WorkspaceTenants {
     try {
       return await this.options.workspaces.list()
     } catch (error) {
-      this.options.log?.(
-        `[forgeloop] 工作区列表读取失败：${error instanceof Error ? error.message : String(error)}`,
-      )
+      this.options.log?.(`[forgeloop] 工作区列表读取失败：${errorMessage(error)}`)
       return undefined
     }
   }
@@ -215,16 +212,12 @@ export class WorkspaceTenants {
     try {
       await tenant.coordinator.stop()
     } catch (error) {
-      this.options.log?.(
-        `[forgeloop] 停止已删除工作区 ${id} 协调器失败：${error instanceof Error ? error.message : String(error)}`,
-      )
+      this.options.log?.(`[forgeloop] 停止已删除工作区 ${id} 协调器失败：${errorMessage(error)}`)
     }
     try {
       tenant.runtime.close()
     } catch (error) {
-      this.options.log?.(
-        `[forgeloop] 关闭已删除工作区 ${id} 记录库失败：${error instanceof Error ? error.message : String(error)}`,
-      )
+      this.options.log?.(`[forgeloop] 关闭已删除工作区 ${id} 记录库失败：${errorMessage(error)}`)
     }
     this.options.log?.(`[forgeloop] 工作区 ${id} 已移除，租户已释放`)
   }
@@ -233,9 +226,7 @@ export class WorkspaceTenants {
     try {
       this.ensure(workspace)
     } catch (error) {
-      this.options.log?.(
-        `[forgeloop] 新工作区 ${workspace.id} 创建失败：${error instanceof Error ? error.message : String(error)}`,
-      )
+      this.options.log?.(`[forgeloop] 新工作区 ${workspace.id} 创建失败：${errorMessage(error)}`)
     }
   }
 
@@ -246,14 +237,14 @@ export class WorkspaceTenants {
         await tenant.coordinator.stop()
       } catch (error) {
         this.options.log?.(
-          `[forgeloop] 停止工作区 ${tenant.workspace.id} 协调器失败：${error instanceof Error ? error.message : String(error)}`,
+          `[forgeloop] 停止工作区 ${tenant.workspace.id} 协调器失败：${errorMessage(error)}`,
         )
       }
       try {
         tenant.runtime.close()
       } catch (error) {
         this.options.log?.(
-          `[forgeloop] 关闭工作区 ${tenant.workspace.id} 记录库失败：${error instanceof Error ? error.message : String(error)}`,
+          `[forgeloop] 关闭工作区 ${tenant.workspace.id} 记录库失败：${errorMessage(error)}`,
         )
       }
     }

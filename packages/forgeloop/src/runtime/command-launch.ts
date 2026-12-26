@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { delimiter, win32 } from 'node:path'
+import { win32 } from 'node:path'
 
 export interface LaunchOptions {
   readonly platform?: NodeJS.Platform
@@ -31,12 +31,8 @@ function pathCandidates(input: {
   readonly command: string
   readonly extensions: readonly string[]
   readonly env: NodeJS.ProcessEnv
-  readonly platform: NodeJS.Platform
 }): string[] {
-  const pathDelimiter = input.platform === 'win32' ? ';' : delimiter
-  const directories = (input.env['PATH'] ?? input.env['Path'] ?? '')
-    .split(pathDelimiter)
-    .filter(Boolean)
+  const directories = (input.env['PATH'] ?? input.env['Path'] ?? '').split(';').filter(Boolean)
   const candidates: string[] = []
   for (const extension of input.extensions) {
     for (const directory of directories) {
@@ -70,10 +66,10 @@ export function prepareCommand(
     argv: [...value],
     windowsVerbatimArguments: false,
   })
-  if (platform !== 'win32' || argv.length === 0) return plain(argv)
+  if (platform !== 'win32') return plain(argv)
   const command = argv[0] ?? ''
-  const rest = argv.slice(1)
   if (command === '') return plain(argv)
+  const rest = argv.slice(1)
   if (hasExtension(command)) {
     return WRAPPER_EXTENSIONS.some((extension) => command.toLowerCase().endsWith(extension))
       ? { argv: wrapWithCommandShell(command, rest, env), windowsVerbatimArguments: true }
@@ -87,14 +83,12 @@ export function prepareCommand(
     command,
     extensions: pathext.filter((extension) => DIRECT_EXTENSIONS.includes(extension)),
     env,
-    platform,
   }).find((candidate) => exists(candidate))
   if (direct !== undefined) return plain([direct, ...rest])
   const wrapper = pathCandidates({
     command,
     extensions: pathext.filter((extension) => WRAPPER_EXTENSIONS.includes(extension)),
     env,
-    platform,
   }).find((candidate) => exists(candidate))
   if (wrapper !== undefined) {
     return { argv: wrapWithCommandShell(wrapper, rest, env), windowsVerbatimArguments: true }

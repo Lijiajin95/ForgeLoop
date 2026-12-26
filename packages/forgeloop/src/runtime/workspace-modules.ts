@@ -8,6 +8,7 @@ import {
   symlinkSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { errorMessage } from '../domain/errors.js'
 
 /**
  * pnpm 把直接依赖装在 `packages/<name>/node_modules`，且 `pnpm run` 拒绝把符号链接
@@ -76,7 +77,7 @@ function mirrorEntries(source: string, target: string): string {
       symlinkSync(join(source, entry), linkPath, 'dir')
     } catch (error) {
       if (existsSync(linkPath)) continue
-      return `无法链接依赖 ${entry}：${error instanceof Error ? error.message : String(error)}`
+      return `无法链接依赖 ${entry}：${errorMessage(error)}`
     }
   }
   return ''
