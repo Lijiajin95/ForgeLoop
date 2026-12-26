@@ -8,6 +8,7 @@ import {
   renderAnalysisLibraryBatches,
 } from '../src/runtime/library-taxonomy.js'
 import { renderLibraryIndex, type LibraryEntry } from '../src/domain/library.js'
+import { FORGELOOP_LIBRARY_TAXONOMY } from '../src/domain/forgeloop-library-taxonomy.js'
 import type { LibraryTaxonomy } from '../src/domain/library-taxonomy.js'
 
 function entry(id: string, overrides: Partial<LibraryEntry> = {}): LibraryEntry {
@@ -33,6 +34,77 @@ function entries(count: number): LibraryEntry[] {
 }
 
 const EMPTY_TAXONOMY: LibraryTaxonomy = { nodes: [], assignments: [] }
+
+describe('大库分析按需求中的完整业务短语选取条目', () => {
+  const catalog = FORGELOOP_LIBRARY_TAXONOMY.assignments.map(({ entryId }) =>
+    entry(entryId, { always: entryId === 'product.summary' }),
+  )
+  const select = (text: string) =>
+    applicableLibraryEntries(catalog, FORGELOOP_LIBRARY_TAXONOMY, text).map((item) => item.id)
+
+  it.each(['历史对比', '度量标签页的指标增加支持历史数据对比，支持使用折线图查看历史数据变化'])(
+    '%s 需要可靠性、测量点和趋势口径',
+    (text) => {
+      expect(select(text)).toEqual([
+        'product.summary',
+        'metrics.reliability',
+        'rules.reliability-measurement-point',
+        'rules.reliability-trend-append-only',
+      ])
+    },
+  )
+
+  it.each(['部署门禁', '运行部署前门禁'])('%s 保留部署约束', (text) => {
+    expect(select(text)).toEqual([
+      'rules.installable-delivery',
+      'rules.auto-deployment-prerequisites',
+      'rules.deployment-gate-before-apply',
+      'rules.data-scope-requires-restore-point',
+      'product.summary',
+    ])
+  })
+
+  it.each(['历史', '对比', '部署', '门禁部署', '历史。对比', '历史查询结果对比'])(
+    '%s 不应由词片段或跨句推断分类',
+    (text) => {
+      expect(select(text)).toEqual(['product.summary'])
+    },
+  )
+
+  it('未分类草稿可按复合标题的一项命中，不由两字片段命中，不纳入退役项', () => {
+    const title = '需求库增量重建、差异提案与版本存储'
+    const items = [
+      ...catalog,
+      entry('architecture.library-incremental', { title, status: 'draft' }),
+      entry('architecture.previous', { title, status: 'superseded' }),
+      entry('architecture.other', { title: '计划与重建', status: 'draft' }),
+    ]
+    const drafts = applicableLibraryEntries(
+      items,
+      FORGELOOP_LIBRARY_TAXONOMY,
+      '请支持需求库增量重建',
+    )
+    expect(
+      drafts.filter((item) => item.id.startsWith('architecture.')).map((item) => item.id),
+    ).toEqual(['architecture.library-incremental'])
+  })
+
+  it('自定义项目同样支持限定短语，不扩大草稿上限', () => {
+    const items = entries(20).map((item) => ({ ...item, status: 'draft' as const }))
+    const taxonomy: LibraryTaxonomy = {
+      nodes: [{ id: 'orders', name: '订单通知', scope: '', parent: '', aliases: [] }],
+      assignments: items.map(({ id }) => ({
+        entryId: id,
+        domain: 'orders',
+        type: 'rule',
+        crossRefs: [],
+      })),
+    }
+    expect(applicableLibraryEntries(items, taxonomy, '开启订单退款通知')).toEqual(
+      items.slice(0, 16),
+    )
+  })
+})
 
 describe('分析轮次的需求库批次', () => {
   it('不超过 16 条时直接给完整索引', () => {

@@ -510,7 +510,7 @@ export class Repository extends DevSessionStore {
   }
 
   syncLibrary(entries: readonly LibrarySyncEntry[], now: string): void {
-    this.libraryStore.sync(entries, now)
+    this.libraryStore.syncProjectFiles(entries, now)
   }
 
   libraryEntries(): ReturnType<LibraryStore['list']> {

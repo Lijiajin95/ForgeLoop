@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import { loadLibrary, readLibraryDocument } from '../src/runtime/library-docs.js'
 import { loadLibraryFromStore, publishLibraryEntry } from '../src/runtime/library-storage.js'
+import { writeBackClarificationAnswers } from '../src/runtime/library-writeback.js'
 
 let dir = ''
 let records = ''
@@ -42,6 +44,80 @@ function body(id: string): string {
 }
 
 describe('逐条发布不误标记其它条目缺失', () => {
+  it('澄清回写只刷新项目文件，保留系统独有版本及同名文件对应的系统正文', () => {
+    const now = '2026-12-04T00:00:00.000Z'
+    const source = { recordsRoot: records, projectPath: dir, repo }
+    const files = join(dir, 'docs/product/library')
+    mkdirSync(files, { recursive: true })
+    const removed = join(files, 'removed.md')
+    writeFileSync(removed, body('file.removed'))
+    repo.syncLibrary(loadLibrary(dir).entries, now)
+    expect(repo.libraryEntry('file.removed')?.missing).toBe(false)
+    for (const id of ['storage.only', 'storage.both']) {
+      expect(
+        publishLibraryEntry({
+          ...source,
+          body: body(id),
+          changeReason: '迁移',
+          changedBy: 'migration',
+          now,
+        }).ok,
+      ).toBe(true)
+    }
+    rmSync(removed)
+    writeFileSync(
+      join(files, 'other.md'),
+      body('storage.both').replace('# storage.both', '# 旧副本'),
+    )
+    const question = '交付是否包含安装说明？'
+    repo.recordAnalysisAttempt({
+      reqId: 'req-1',
+      requirementVersion: 1,
+      attempt: 1,
+      kind: 'initial',
+      outcome: 'done',
+      model: 'test',
+      promptVersion: 'v1',
+      detail: '',
+      transcriptPath: '',
+      toolCalls: [],
+      createdAt: now,
+      libraryReview: JSON.stringify({
+        reviewed: [],
+        used: [],
+        gaps: [
+          {
+            question,
+            topic: 'delivery.guide',
+            searched: [],
+            blocking: 'scope',
+            reason: '范围待明确',
+          },
+        ],
+      }),
+    })
+    writeBackClarificationAnswers({
+      projectPath: dir,
+      repo,
+      now,
+      reqId: 'req-1',
+      questions: [{ questionId: 'Q1', text: question }],
+      answer: '包含',
+    })
+    expect(repo.libraryEntry('decision.req-1.q1')).toMatchObject({
+      missing: false,
+      status: 'confirmed',
+    })
+    expect(repo.libraryEntry('file.removed')?.missing).toBe(true)
+    expect(readLibraryDocument({ ...source, id: 'storage.only' })?.content).toBe(
+      body('storage.only'),
+    )
+    expect(readLibraryDocument({ ...source, id: 'storage.both' })?.content).toBe(
+      body('storage.both'),
+    )
+    expect(repo.libraryStore.versions('storage.both')).toHaveLength(1)
+  })
+
   it('连续发布 3 条后仍能读回 3 条', () => {
     for (const id of ['a.one', 'b.two', 'c.three']) {
       const result = publishLibraryEntry({
