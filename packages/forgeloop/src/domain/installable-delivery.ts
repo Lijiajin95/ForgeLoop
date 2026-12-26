@@ -90,9 +90,12 @@ function checkMaterials(
 }
 
 export function latestAvailableAt(times: readonly string[]): string {
-  const usable = times.filter((time) => Number.isFinite(Date.parse(time)))
-  if (usable.length !== times.length || usable.length === 0) return ''
-  return usable.slice().sort().at(-1) ?? ''
+  let latest = ''
+  for (const time of times) {
+    if (!Number.isFinite(Date.parse(time))) return ''
+    if (time > latest) latest = time
+  }
+  return latest
 }
 
 function mismatchReasons(input: CompleteMaterials): string[] {

@@ -253,9 +253,10 @@ export function validateBusinessReview(input: {
       issues.push(...checkItem(item, { runs, requireControls }, what, text))
     }
   }
-  if ((input.businessPoints?.length ?? 0) > 0) {
+  const points = input.businessPoints ?? []
+  if (points.length > 0) {
     checkAll(
-      (input.businessPoints ?? []).map((point) => point.id),
+      points.map((point) => point.id),
       input.review.points,
       '业务终审业务要点',
       '业务终审缺少业务要点',

@@ -724,17 +724,18 @@ function acceptanceItemCheckIssues(
     const scenarios = plan.scenarios.filter(
       (scenario) => scenario.required && (scenario.acceptanceIds ?? []).includes(item.id),
     )
-    const referenced = scenarios.filter((scenario) => (scenario.checks ?? []).length > 0)
+    const referenced = scenarios
+      .map((scenario) => scenario.checks ?? [])
+      .filter((checks) => checks.length > 0)
     if (referenced.length === 0) continue
     if (
-      referenced.some((scenario) =>
-        (scenario.checks ?? []).some(
+      referenced.some((checks) =>
+        checks.some(
           (check) => (check.category ?? 'acceptance') === 'acceptance' && !check.expectFailure,
         ),
       )
-    ) {
+    )
       continue
-    }
     issues.push(
       `验收项 ${item.id} 缺少正向验收检查：${scenarios.map((scenario) => scenario.scenario).join('、')}`,
     )
@@ -760,10 +761,10 @@ export function validatePlanModuleDependencies(
     for (const check of scenario.checks ?? []) {
       for (const name of moduleSpecifiersOf(check.argv.join(' '))) {
         if (name.startsWith('.') || name.startsWith('/') || name.startsWith('node:')) continue
-        if (BUILTIN_MODULES.has(name.split('/')[0] ?? name)) continue
-        const root = name.startsWith('@')
-          ? name.split('/').slice(0, 2).join('/')
-          : (name.split('/')[0] ?? name)
+        const slash = name.indexOf('/')
+        const first = slash < 0 ? name : name.slice(0, slash)
+        if (BUILTIN_MODULES.has(first)) continue
+        const root = name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : first
         if (installed.has(root)) continue
         issues.push(`测试方案命令依赖未安装的模块：${root}（${check.label}）`)
       }

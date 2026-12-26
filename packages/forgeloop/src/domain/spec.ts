@@ -1652,8 +1652,9 @@ export function planCoverageIssues(
   analysis: SpecBearingAnalysis,
   plan: TaskPlan,
 ): PlanCoverageIssue[] {
-  if (!hasStructuredSpec(analysis)) return []
-  const points = new Set((analysis.businessPoints ?? []).map((point) => point.id))
+  const businessPoints = analysis.businessPoints ?? []
+  if (businessPoints.length === 0) return []
+  const points = new Set(businessPoints.map((point) => point.id))
   const issues: PlanCoverageIssue[] = []
   for (const task of plan.tasks) {
     for (const pointId of task.covers ?? []) {

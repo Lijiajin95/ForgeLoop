@@ -233,16 +233,16 @@ function startOutcome(
   asOfMs: number,
   requirement: DevRequirementFact | undefined,
 ): { started: true; minutes: number } | { started: false; pending: DevWaitFact } {
-  const admissionMs = timeOf(admission.at)
+  const admissionMs = Date.parse(admission.at)
   const bindingMs = binding ? timeOf(binding.at) : null
-  if (admissionMs !== null && bindingMs !== null && bindingMs >= admissionMs) {
+  if (bindingMs !== null && bindingMs >= admissionMs) {
     return { started: true, minutes: minutesBetween(admissionMs, bindingMs) }
   }
   return {
     started: false,
     pending: {
       reqId: admission.reqId,
-      waitedMinutes: admissionMs === null ? 0 : minutesBetween(admissionMs, asOfMs),
+      waitedMinutes: minutesBetween(admissionMs, asOfMs),
       blockedReason: requirement?.blockedReason ?? '',
       status: requirement?.status ?? 'unknown',
     },
@@ -326,7 +326,7 @@ function validCommitOf(input: {
       )
       return newer.length === 0
     })
-    .sort((left, right) => (timeOf(left.at) ?? 0) - (timeOf(right.at) ?? 0))
+    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
   return commits[0] ?? null
 }
 
@@ -343,16 +343,16 @@ function commitOutcome(input: {
     requirementVersion: input.binding.requirementVersion,
     since: input.binding.at,
   })
-  const bindingMs = timeOf(input.binding.at)
+  const bindingMs = Date.parse(input.binding.at)
   const commitMs = commit ? timeOf(commit.at) : null
-  if (bindingMs !== null && commitMs !== null) {
+  if (commitMs !== null) {
     return { completed: true, minutes: minutesBetween(bindingMs, commitMs) }
   }
   return {
     completed: false,
     pending: {
       reqId: input.binding.reqId,
-      waitedMinutes: bindingMs === null ? 0 : minutesBetween(bindingMs, input.asOfMs),
+      waitedMinutes: minutesBetween(bindingMs, input.asOfMs),
       blockedReason: input.requirement?.blockedReason ?? '',
       status: input.requirement?.status ?? 'unknown',
     },
@@ -489,7 +489,7 @@ export function computeManualMetric(input: {
     }
     const merged = mergedMinutes(
       interventions.map((intervention) => ({
-        start: timeOf(intervention.startedAt) ?? 0,
+        start: Date.parse(intervention.startedAt),
         end: intervention.endedAt === null ? null : timeOf(intervention.endedAt),
       })),
     )

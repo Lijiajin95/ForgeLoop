@@ -209,10 +209,8 @@ function attemptGroupKey(attempt: Attempt): string {
 }
 
 function attemptTimeSort(left: Attempt, right: Attempt): number {
-  const leftTime = Date.parse(left.at)
-  const rightTime = Date.parse(right.at)
-  const leftMs = Number.isFinite(leftTime) ? leftTime : 0
-  const rightMs = Number.isFinite(rightTime) ? rightTime : 0
+  const leftMs = Date.parse(left.at)
+  const rightMs = Date.parse(right.at)
   return (
     leftMs - rightMs ||
     left.attemptNumber - right.attemptNumber ||
@@ -244,10 +242,8 @@ function candidateGroupKey(candidate: DevCandidateFact): string {
 }
 
 function candidateTimeSort(left: DevCandidateFact, right: DevCandidateFact): number {
-  const leftTime = Date.parse(left.at)
-  const rightTime = Date.parse(right.at)
-  const leftMs = Number.isFinite(leftTime) ? leftTime : 0
-  const rightMs = Number.isFinite(rightTime) ? rightTime : 0
+  const leftMs = Date.parse(left.at)
+  const rightMs = Date.parse(right.at)
   return (
     left.candidateVersion - right.candidateVersion ||
     leftMs - rightMs ||
@@ -654,8 +650,7 @@ function latestAttemptPerRequirement(
 }
 
 function attemptOrder(attempt: VerificationReportFact): number {
-  const time = Date.parse(attempt.verifiedAt)
-  return (Number.isFinite(time) ? time : 0) * 1000 + attempt.attemptNumber
+  return Date.parse(attempt.verifiedAt) * 1000 + attempt.attemptNumber
 }
 
 interface IdentityCheck {
@@ -722,18 +717,12 @@ function planChangeCounts(
   let withoutReason = 0
   for (const list of byCandidate.values()) {
     const ordered = [...list].sort((left, right) => left.attemptNumber - right.attemptNumber)
-    for (let index = 1; index < ordered.length; index += 1) {
-      const before = parsed.get(ordered[index - 1]?.attemptId ?? '')
-      const after = parsed.get(ordered[index]?.attemptId ?? '')
-      if (
-        before === undefined ||
-        before === null ||
-        after === undefined ||
-        after === null ||
-        before.planDigest === after.planDigest
-      ) {
-        continue
-      }
+    let previous: ReportEvidence | null | undefined
+    for (const attempt of ordered) {
+      const before = previous
+      const after = parsed.get(attempt.attemptId)
+      previous = after
+      if (!before || !after || before.planDigest === after.planDigest) continue
       if (after.changeReason === '') withoutReason += 1
       else withReason += 1
     }

@@ -231,11 +231,17 @@ function planTaskKey(planVersion: number, taskId: string): string {
   return `${planVersion}:${taskId}`
 }
 
+function mismatchReason(latestAnalysis: RequirementAnalysis, latestPlan: TaskPlan): ImpactReason {
+  return reason(
+    'analysis_plan_requirement_mismatch',
+    `最新分析 v${latestAnalysis.analysisVersion} 依据需求 v${latestAnalysis.requirementVersion}，最新任务包 v${latestPlan.planVersion} 依据需求 v${latestPlan.requirementVersion}；版本不一致，需核对`,
+  )
+}
+
 function buildAnalysisFacts(
   analyses: readonly RequirementAnalysis[],
   latestRequirementVersion: number,
   latestPlan: TaskPlan | undefined,
-  mismatchReason: () => ImpactReason,
 ): AnalysisImpactFact[] {
   return analyses.map((analysis, index) => {
     const isLatest = index === analyses.length - 1
@@ -265,7 +271,7 @@ function buildAnalysisFacts(
       latestPlan !== undefined &&
       latestPlan.requirementVersion !== analysis.requirementVersion
     ) {
-      pendingReasons.push(mismatchReason())
+      pendingReasons.push(mismatchReason(analysis, latestPlan))
     }
 
     return {
@@ -284,17 +290,10 @@ interface PlanFactsContext {
   readonly latestAnalysis: RequirementAnalysis | undefined
   readonly currentPlanApproval: TaskPlanApproval | undefined
   readonly deliveryByKey: Map<string, TaskArtifact>
-  readonly mismatchReason: () => ImpactReason
 }
 
 function buildPlanFacts(plans: readonly TaskPlan[], context: PlanFactsContext): PlanImpactFact[] {
-  const {
-    latestRequirementVersion,
-    latestAnalysis,
-    currentPlanApproval,
-    deliveryByKey,
-    mismatchReason,
-  } = context
+  const { latestRequirementVersion, latestAnalysis, currentPlanApproval, deliveryByKey } = context
   return plans.map((plan, index) => {
     const isLatest = index === plans.length - 1
     const staleReasons: ImpactReason[] = []
@@ -327,7 +326,7 @@ function buildPlanFacts(plans: readonly TaskPlan[], context: PlanFactsContext): 
           ),
         )
       } else if (latestAnalysis.requirementVersion !== plan.requirementVersion) {
-        pendingReasons.push(mismatchReason())
+        pendingReasons.push(mismatchReason(latestAnalysis, plan))
       }
       if (currentPlanApproval === undefined) {
         pendingReasons.push(
@@ -605,25 +604,13 @@ export function buildImpactFacts(input: ImpactInput): ImpactFacts {
     latest: version.version === latestRequirementVersion,
   }))
 
-  const mismatchReason = (): ImpactReason =>
-    reason(
-      'analysis_plan_requirement_mismatch',
-      `最新分析 v${latestAnalysis?.analysisVersion ?? '?'} 依据需求 v${latestAnalysis?.requirementVersion ?? '?'}，最新任务包 v${latestPlan?.planVersion ?? '?'} 依据需求 v${latestPlan?.requirementVersion ?? '?'}；版本不一致，需核对`,
-    )
-
-  const analysisFacts = buildAnalysisFacts(
-    analyses,
-    latestRequirementVersion,
-    latestPlan,
-    mismatchReason,
-  )
+  const analysisFacts = buildAnalysisFacts(analyses, latestRequirementVersion, latestPlan)
 
   const planFacts = buildPlanFacts(plans, {
     latestRequirementVersion,
     latestAnalysis,
     currentPlanApproval,
     deliveryByKey,
-    mismatchReason,
   })
 
   const approvalFacts = buildApprovalFacts(approvals, {

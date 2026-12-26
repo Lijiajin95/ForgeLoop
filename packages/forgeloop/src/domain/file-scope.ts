@@ -58,8 +58,8 @@ function sameFiles(left: readonly string[], right: readonly string[]): boolean {
 export function requirementFileScope(text: string): RequirementFileScope {
   const lines = text.split('\n')
   const starts: number[] = []
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = (lines[index] ?? '').trim()
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim()
     if (SCOPE_HEADER_PATTERN.test(line)) {
       starts.push(index)
     } else if (
@@ -69,14 +69,14 @@ export function requirementFileScope(text: string): RequirementFileScope {
       return { kind: 'invalid', reason: `范围声明标题格式损坏：${line.slice(0, 80)}` }
     }
   }
-  if (starts.length === 0) return { kind: 'undeclared' }
   const blocks: string[][] = []
   for (const start of starts) {
     const block = parseScopeBlock(lines, start)
     if (block.kind === 'invalid') return block
     blocks.push(block.files)
   }
-  const first = blocks[0] ?? []
+  const first = blocks[0]
+  if (first === undefined) return { kind: 'undeclared' }
   if (blocks.some((files) => !sameFiles(files, first))) {
     return { kind: 'invalid', reason: '存在多个互相冲突的范围声明' }
   }
