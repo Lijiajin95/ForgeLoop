@@ -69,6 +69,143 @@ function mutedLine(value: React.ReactNode, key?: string) {
 function metaLine(value: React.ReactNode, key?: string) {
   return h('div', { className: 'flb-card-meta', key }, value)
 }
+
+function labelLine(value: React.ReactNode, key?: string) {
+  return h('div', { className: 'flb-label', key }, value)
+}
+
+function textLine(value: React.ReactNode, key?: string) {
+  return h('div', { className: 'flb-text', key }, value)
+}
+
+function plainLine(value: React.ReactNode) {
+  return h('div', null, value)
+}
+
+function subsection(key: string, label: React.ReactNode, ...children: React.ReactNode[]) {
+  return h('div', { className: 'flb-subsection', key }, labelLine(label), ...children)
+}
+
+function itemsView({
+  key,
+  label,
+  items,
+  empty,
+  render,
+}: {
+  key: string
+  label: React.ReactNode
+  items: readonly ItemView[]
+  empty: React.ReactNode
+  render: (item: ItemView) => React.ReactNode
+}) {
+  return subsection(key, label, items.length === 0 ? mutedLine(empty) : items.map(render))
+}
+
+function mappedIds(item: ItemView) {
+  return [...(item.pointIds || []), ...(item.acceptanceIds || [])].join('、')
+}
+
+function warningList(key: string, label: React.ReactNode, items: readonly string[]) {
+  if (items.length === 0) return null
+  return h('div', { className: 'flb-block-warn', key }, labelLine(label), h(BulletList, { items }))
+}
+
+function evidenceCard(key: string, label: React.ReactNode, ...fields: React.ReactNode[]) {
+  return h('div', { className: 'flb-evidence', key }, labelLine(label), ...fields)
+}
+
+function evidencePanel(key: string | undefined, ...fields: React.ReactNode[]) {
+  return h('div', { className: 'flb-evidence', key }, ...fields)
+}
+
+function emptyEvidence(tag: string, text: React.ReactNode) {
+  return h('div', { className: 'flb-muted', 'data-evidence-empty': tag }, text)
+}
+
+function taggedEvidenceCard(
+  key: string,
+  tag: string,
+  label: React.ReactNode,
+  ...fields: React.ReactNode[]
+) {
+  return h(
+    'div',
+    { className: 'flb-evidence', key, 'data-evidence': tag },
+    labelLine(label),
+    ...fields,
+  )
+}
+
+function kvRow(label: string, value: React.ReactNode, key?: string) {
+  return h(Kv, { label, key }, value)
+}
+
+function viewSection(title: React.ReactNode, children: React.ReactNode) {
+  return Section({ title, children })
+}
+
+function retryAction({
+  t,
+  task,
+  retry,
+  onRetry,
+  stop,
+}: {
+  t: Translator
+  task: TaskView
+  retry: RetryView | null | undefined
+  onRetry: (task: TaskView) => void
+  stop: boolean
+}) {
+  return h(
+    'button',
+    {
+      type: 'button',
+      className: 'flb-card-action',
+      disabled: Boolean(retry && retry.busy),
+      title: t('task.retryHelp'),
+      onClick: (event: DomEvent) => {
+        if (stop) event.stopPropagation()
+        onRetry(task)
+      },
+    },
+    retry && retry.busy ? t('task.retrying') : t('task.retry'),
+  )
+}
+
+function openTaskButton(t: Translator, open: () => void) {
+  return h(
+    'button',
+    {
+      type: 'button',
+      className: 'flb-link-button',
+      onClick: (event: DomEvent) => {
+        event.stopPropagation()
+        open()
+      },
+    },
+    t('detail.openTask'),
+  )
+}
+
+function openRequirementButton(
+  t: Translator,
+  onOpenRequirement: (reqId: string) => void,
+  reqId: string,
+) {
+  return h(
+    'button',
+    {
+      type: 'button',
+      className: 'flb-link-button',
+      onClick: () => {
+        onOpenRequirement(reqId)
+      },
+    },
+    t('task.openRequirement'),
+  )
+}
 export function ActionButtons(props: {
   t: Translator
   actions: readonly string[]
@@ -187,21 +324,18 @@ export function clarificationHistoryView(
       return h(
         'div',
         { className: 'flb-version', key: question.questionId },
-        h(
-          'div',
-          { className: 'flb-card-meta' },
+        metaLine(
           `${question.questionId} · ${question.status === 'resolved' ? t('detail.specResolved') : t('detail.specOpen')}`,
         ),
-        h('div', null, question.text),
+        plainLine(question.text),
         ...questionAnswers.map((answer: AnswerView) =>
-          h(
-            'div',
-            { className: 'flb-muted', key: `answer-${String(answer.answerSeq)}` },
+          mutedLine(
             `${t('detail.answer')} ${String(answer.answerSeq)}：${String(answer.answer)}`,
+            `answer-${String(answer.answerSeq)}`,
           ),
         ),
         question.status === 'resolved' && hasText(question.resolution)
-          ? h('div', { className: 'flb-muted' }, question.resolution)
+          ? mutedLine(question.resolution)
           : null,
       )
     }),
@@ -209,166 +343,119 @@ export function clarificationHistoryView(
 }
 export function referenceView(t: Translator, analysis: AnalysisView) {
   const items = analysis.references ?? []
-  return h(
-    'div',
-    { className: 'flb-subsection', key: 'references' },
-    h('div', { className: 'flb-label' }, t('detail.specReferences')),
-    items.length === 0
-      ? h('div', { className: 'flb-muted' }, t('detail.specNoReferences'))
-      : items.map((item: ItemView) =>
-          h(
-            'div',
-            { key: item.id },
-            `${String(item.id)} · ${String(item.kind)} · ${String(item.locator)}`,
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specRefVersion')}：${String(item.version)} · ${t('detail.specRefMapped')}：${[...(item.pointIds || []), ...(item.acceptanceIds || [])].join('、')}`,
-            ),
-            h('div', null, `${t('detail.specRefExcerpt')}：${String(item.excerpt)}`),
-          ),
+  return itemsView({
+    key: 'references',
+    label: t('detail.specReferences'),
+    items,
+    empty: t('detail.specNoReferences'),
+    render: (item: ItemView) =>
+      h(
+        'div',
+        { key: item.id },
+        `${String(item.id)} · ${String(item.kind)} · ${String(item.locator)}`,
+        mutedLine(
+          `${t('detail.specRefVersion')}：${String(item.version)} · ${t('detail.specRefMapped')}：${mappedIds(item)}`,
         ),
-  )
+        plainLine(`${t('detail.specRefExcerpt')}：${String(item.excerpt)}`),
+      ),
+  })
 }
 export function uiMapView(t: Translator, analysis: AnalysisView) {
   const items = analysis.uiMap ?? []
-  return h(
-    'div',
-    { className: 'flb-subsection', key: 'ui-map' },
-    h('div', { className: 'flb-label' }, t('detail.specUiMap')),
-    items.length === 0
-      ? h('div', { className: 'flb-muted' }, t('detail.specNoUiMap'))
-      : items.map((item: ItemView) =>
-          h(
-            'div',
-            { key: item.id },
-            `${String(item.id)} · ${String(item.entry)} → ${String(item.path)}`,
-            h('div', null, item.feedback),
-            item.states && item.states.length > 0
-              ? h(
-                  'div',
-                  { className: 'flb-muted' },
-                  `${t('detail.specUiStates')}：${item.states.join('、')}`,
-                )
-              : null,
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specRefMapped')}：${[...(item.pointIds || []), ...(item.acceptanceIds || [])].join('、')}`,
-              hasText(item.prototypeRef)
-                ? ` · ${t('detail.specUiPrototype')}：${item.prototypeRef}${item.prototypeVersion !== undefined ? ` (${String(item.prototypeVersion)})` : ''}`
-                : '',
-            ),
-          ),
+  return itemsView({
+    key: 'ui-map',
+    label: t('detail.specUiMap'),
+    items,
+    empty: t('detail.specNoUiMap'),
+    render: (item: ItemView) =>
+      h(
+        'div',
+        { key: item.id },
+        `${String(item.id)} · ${String(item.entry)} → ${String(item.path)}`,
+        plainLine(item.feedback),
+        item.states && item.states.length > 0
+          ? mutedLine(`${t('detail.specUiStates')}：${item.states.join('、')}`)
+          : null,
+        h(
+          'div',
+          { className: 'flb-muted' },
+          `${t('detail.specRefMapped')}：${mappedIds(item)}`,
+          hasText(item.prototypeRef)
+            ? ` · ${t('detail.specUiPrototype')}：${item.prototypeRef}${item.prototypeVersion !== undefined ? ` (${String(item.prototypeVersion)})` : ''}`
+            : '',
         ),
-  )
+      ),
+  })
 }
 export function sampleView(t: Translator, analysis: AnalysisView) {
   const items = analysis.samples ?? []
-  return h(
-    'div',
-    { className: 'flb-subsection', key: 'samples' },
-    h('div', { className: 'flb-label' }, t('detail.specSamples')),
-    items.length === 0
-      ? h('div', { className: 'flb-muted' }, t('detail.specNoSamples'))
-      : items.map((item: ItemView) =>
-          h(
-            'div',
-            { key: item.id },
-            `${String(item.id)} · ${item.kind === 'counter_example' ? t('detail.specSampleCounter') : t('detail.specSampleNormal')} · ${(item.acceptanceIds || []).join('、')}`,
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specSampleData')}：${String(item.data)}`,
-            ),
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specSamplePrecondition')}：${String(item.precondition)}`,
-            ),
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specSampleSteps')}：${(item.steps || []).join(' → ')}`,
-            ),
-            h('div', null, `${t('detail.specSampleExpected')}：${String(item.expected)}`),
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specSampleObserve')}：${String(item.observeAt)}`,
-            ),
-          ),
-        ),
-  )
+  return itemsView({
+    key: 'samples',
+    label: t('detail.specSamples'),
+    items,
+    empty: t('detail.specNoSamples'),
+    render: (item: ItemView) =>
+      h(
+        'div',
+        { key: item.id },
+        `${String(item.id)} · ${item.kind === 'counter_example' ? t('detail.specSampleCounter') : t('detail.specSampleNormal')} · ${(item.acceptanceIds || []).join('、')}`,
+        mutedLine(`${t('detail.specSampleData')}：${String(item.data)}`),
+        mutedLine(`${t('detail.specSamplePrecondition')}：${String(item.precondition)}`),
+        mutedLine(`${t('detail.specSampleSteps')}：${(item.steps || []).join(' → ')}`),
+        plainLine(`${t('detail.specSampleExpected')}：${String(item.expected)}`),
+        mutedLine(`${t('detail.specSampleObserve')}：${String(item.observeAt)}`),
+      ),
+  })
 }
 export function qualityView(t: Translator, analysis: AnalysisView) {
   const items = analysis.quality ?? []
-  return h(
-    'div',
-    { className: 'flb-subsection', key: 'quality' },
-    h('div', { className: 'flb-label' }, t('detail.specQuality')),
-    items.length === 0
-      ? h('div', { className: 'flb-muted' }, t('detail.specNoQuality'))
-      : items.map((item: ItemView) =>
-          h(
-            'div',
-            { key: item.id },
-            `${String(item.id)} · ${String(item.kind)} · ${String(item.metric)}`,
-            h('div', null, `${t('detail.specQualityTarget')}：${String(item.target)}`),
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specQualityMeasure')}：${String(item.measure)}`,
-            ),
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specRefMapped')}：${[...(item.pointIds || []), ...(item.acceptanceIds || [])].join('、')}`,
-            ),
-          ),
-        ),
-  )
+  return itemsView({
+    key: 'quality',
+    label: t('detail.specQuality'),
+    items,
+    empty: t('detail.specNoQuality'),
+    render: (item: ItemView) =>
+      h(
+        'div',
+        { key: item.id },
+        `${String(item.id)} · ${String(item.kind)} · ${String(item.metric)}`,
+        plainLine(`${t('detail.specQualityTarget')}：${String(item.target)}`),
+        mutedLine(`${t('detail.specQualityMeasure')}：${String(item.measure)}`),
+        mutedLine(`${t('detail.specRefMapped')}：${mappedIds(item)}`),
+      ),
+  })
 }
 export function dataView(t: Translator, analysis: AnalysisView) {
   const items = analysis.data ?? []
-  return h(
-    'div',
-    { className: 'flb-subsection', key: 'data' },
-    h('div', { className: 'flb-label' }, t('detail.specData')),
-    items.length === 0
-      ? h('div', { className: 'flb-muted' }, t('detail.specNoData'))
-      : items.map((item: ItemView) =>
-          h(
-            'div',
-            { key: item.id },
-            `${String(item.id)} · ${String(item.entity)}`,
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specDataFields')}：${(item.fields || []).map((field: { name: string; type: string; constraints?: string }) => `${field.name}:${field.type}${hasText(field.constraints) ? `(${field.constraints})` : ''}`).join('、')}`,
-            ),
-            hasText(item.retention)
-              ? h('div', null, `${t('detail.specDataRetention')}：${item.retention}`)
-              : null,
-            item.pii === true
-              ? h('div', { className: 'flb-block-warn' }, t('detail.specDataPii'))
-              : null,
-            h(
-              'div',
-              { className: 'flb-muted' },
-              `${t('detail.specRefMapped')}：${[...(item.pointIds || []), ...(item.acceptanceIds || [])].join('、')}`,
-            ),
-          ),
+  return itemsView({
+    key: 'data',
+    label: t('detail.specData'),
+    items,
+    empty: t('detail.specNoData'),
+    render: (item: ItemView) =>
+      h(
+        'div',
+        { key: item.id },
+        `${String(item.id)} · ${String(item.entity)}`,
+        mutedLine(
+          `${t('detail.specDataFields')}：${(item.fields || []).map((field: { name: string; type: string; constraints?: string }) => `${field.name}:${field.type}${hasText(field.constraints) ? `(${field.constraints})` : ''}`).join('、')}`,
         ),
-  )
+        hasText(item.retention)
+          ? plainLine(`${t('detail.specDataRetention')}：${item.retention}`)
+          : null,
+        item.pii === true
+          ? h('div', { className: 'flb-block-warn' }, t('detail.specDataPii'))
+          : null,
+        mutedLine(`${t('detail.specRefMapped')}：${mappedIds(item)}`),
+      ),
+  })
 }
 export function traceabilityView(t: Translator, rows: readonly TraceabilityRowView[]) {
   const items = rows
   if (items.length === 0) return null
-  return h(
-    'div',
-    { className: 'flb-subsection', key: 'traceability' },
-    h('div', { className: 'flb-label' }, t('detail.specTraceability')),
+  return subsection(
+    'traceability',
+    t('detail.specTraceability'),
     ...items.map((row) =>
       h(
         'div',
@@ -384,74 +471,56 @@ export function traceabilityView(t: Translator, rows: readonly TraceabilityRowVi
 export function discoveryView(t: Translator, analysis: AnalysisView) {
   const opportunities = analysis.opportunities ?? []
   const solutions = analysis.solutions ?? []
-  return h(
-    'div',
-    { className: 'flb-subsection', key: 'discovery' },
-    h('div', { className: 'flb-label' }, t('detail.specDiscovery')),
-    opportunities.length === 0
-      ? h('div', { className: 'flb-muted' }, t('detail.specNoDiscovery'))
-      : opportunities.map((item: ItemView) =>
-          h(
-            'div',
-            { key: item.id },
-            `${String(item.id)} · ${t('detail.specOpportunity')} · ${String(item.statement)}`,
+  return itemsView({
+    key: 'discovery',
+    label: t('detail.specDiscovery'),
+    items: opportunities,
+    empty: t('detail.specNoDiscovery'),
+    render: (item: ItemView) =>
+      h(
+        'div',
+        { key: item.id },
+        `${String(item.id)} · ${t('detail.specOpportunity')} · ${String(item.statement)}`,
+        mutedLine(
+          `${String(item.kind)} · ${item.status}${hasText(item.outcome) ? ` · ${item.outcome}` : ''}`,
+        ),
+        hasText(item.evidence) ? mutedLine(`${t('detail.specSource')}：${item.evidence}`) : null,
+        ...solutions
+          .filter((solution: SolutionView) => solution.opportunityId === item.id)
+          .map((solution: SolutionView) =>
             h(
               'div',
-              { className: 'flb-muted' },
-              `${String(item.kind)} · ${item.status}${hasText(item.outcome) ? ` · ${item.outcome}` : ''}`,
+              { key: solution.id },
+              `${String(solution.id)} · ${t('detail.specSolution')} · ${String(solution.summary)}${solution.chosen === true ? ` · ${t('detail.specSolutionChosen')}` : ''}`,
+              mutedLine(`${t('detail.specSolutionTradeoffs')}：${String(solution.tradeoffs)}`),
+              hasText(solution.rationale)
+                ? mutedLine(`${t('detail.specSolutionRationale')}：${solution.rationale}`)
+                : null,
             ),
-            hasText(item.evidence)
-              ? h('div', { className: 'flb-muted' }, `${t('detail.specSource')}：${item.evidence}`)
-              : null,
-            ...solutions
-              .filter((solution: SolutionView) => solution.opportunityId === item.id)
-              .map((solution: SolutionView) =>
-                h(
-                  'div',
-                  { key: solution.id },
-                  `${String(solution.id)} · ${t('detail.specSolution')} · ${String(solution.summary)}${solution.chosen === true ? ` · ${t('detail.specSolutionChosen')}` : ''}`,
-                  h(
-                    'div',
-                    { className: 'flb-muted' },
-                    `${t('detail.specSolutionTradeoffs')}：${String(solution.tradeoffs)}`,
-                  ),
-                  hasText(solution.rationale)
-                    ? h(
-                        'div',
-                        { className: 'flb-muted' },
-                        `${t('detail.specSolutionRationale')}：${solution.rationale}`,
-                      )
-                    : null,
-                ),
-              ),
           ),
-        ),
-  )
+      ),
+  })
 }
 export function reviewView(t: Translator, reviews: readonly ReviewView[]) {
   const items = reviews
   const latest = items[items.length - 1]
-  return h(
-    'div',
-    { className: 'flb-subsection', key: 'reviews' },
-    h('div', { className: 'flb-label' }, t('detail.specReviews')),
+  return subsection(
+    'reviews',
+    t('detail.specReviews'),
     !latest
-      ? h('div', { className: 'flb-muted' }, t('detail.specNoReviews'))
+      ? mutedLine(t('detail.specNoReviews'))
       : h(
           'div',
           null,
-          h(
-            'div',
-            null,
+          plainLine(
             `v${String(latest.reviewVersion)} · ${latest.verdict === 'pass' ? t('detail.specReviewPass') : t('detail.specReviewFail')} · ${String(latest.summary)}`,
           ),
           ...(latest.checks || [])
             .filter((check: CheckView) => check.status !== 'pass')
             .map((check: CheckView) =>
-              h(
-                'div',
-                { key: check.check, className: 'flb-muted' },
+              mutedLine(
                 `${t('detail.specReviewCheck')} ${String(check.check)} · ${String(check.status)}：${String(check.detail)}`,
+                check.check,
               ),
             ),
         ),
@@ -461,24 +530,22 @@ export function pointView(t: Translator, point: PointView, acceptance: readonly 
   const items = acceptance.filter(
     (item: ItemView) => Array.isArray(item.pointIds) && item.pointIds.includes(point.id),
   )
+  const rules = arrayOf(point.rules)
   const exceptionText =
     point.exceptions && point.exceptions.status === 'assessed'
       ? arrayOf(point.exceptions.items).join('；') || '—'
       : point.exceptions
         ? `${t(`spec.exceptions.${point.exceptions.status ?? ''}`)}：${textOr(point.exceptions.reason, '—')}`
         : '—'
-  return h(
-    'div',
-    { className: 'flb-subsection', key: point.id },
-    h('div', { className: 'flb-label' }, `${point.id} · ${t(`spec.basis.${point.basis ?? ''}`)}`),
-    h('div', { className: 'flb-muted' }, `${t('detail.specSource')}：${String(point.source)}`),
-    h('div', null, `${t('detail.specPoint')}：${String(point.actor)}`),
-    h('div', null, `${t('detail.specTrigger')}：${String(point.trigger)}`),
-    h('div', null, `${t('detail.specBehavior')}：${String(point.behavior)}`),
-    arrayOf(point.rules).length > 0
-      ? h('div', null, `${t('detail.rules')}：${arrayOf(point.rules).join('；')}`)
-      : null,
-    h('div', null, `${t('detail.specExceptions')}：${exceptionText}`),
+  return subsection(
+    point.id,
+    `${point.id} · ${t(`spec.basis.${point.basis ?? ''}`)}`,
+    mutedLine(`${t('detail.specSource')}：${String(point.source)}`),
+    plainLine(`${t('detail.specPoint')}：${String(point.actor)}`),
+    plainLine(`${t('detail.specTrigger')}：${String(point.trigger)}`),
+    plainLine(`${t('detail.specBehavior')}：${String(point.behavior)}`),
+    rules.length > 0 ? plainLine(`${t('detail.rules')}：${rules.join('；')}`) : null,
+    plainLine(`${t('detail.specExceptions')}：${exceptionText}`),
     h(
       'div',
       { className: 'flb-muted' },
@@ -495,7 +562,7 @@ export function pointView(t: Translator, point: PointView, acceptance: readonly 
 function requirementGoalView(t: Translator, analysis: AnalysisView) {
   return [
     h(Kv, { key: 'goal', label: t('detail.goal') }, analysis.goal),
-    h('div', { className: 'flb-label', key: 'scope-label' }, t('detail.specScope')),
+    labelLine(t('detail.specScope'), 'scope-label'),
     analysis.scope && analysis.scope.length > 0
       ? h('div', { key: 'in-scope' }, `${t('detail.scope')}：${analysis.scope.join('；')}`)
       : null,
@@ -514,14 +581,12 @@ function problemView(t: Translator, problem: AnalysisView['problem']) {
   return h(
     'div',
     { key: 'problem' },
-    h('div', null, `${t('detail.problemPhenomenon')}：${String(problem.phenomenon)}`),
-    hasText(problem.impact)
-      ? h('div', null, `${t('detail.problemImpact')}：${problem.impact}`)
-      : null,
-    hasText(problem.repro) ? h('div', null, `${t('detail.problemRepro')}：${problem.repro}`) : null,
-    h('div', null, `${t('detail.problemFix')}：${String(problem.fixCriteria)}`),
+    plainLine(`${t('detail.problemPhenomenon')}：${String(problem.phenomenon)}`),
+    hasText(problem.impact) ? plainLine(`${t('detail.problemImpact')}：${problem.impact}`) : null,
+    hasText(problem.repro) ? plainLine(`${t('detail.problemRepro')}：${problem.repro}`) : null,
+    plainLine(`${t('detail.problemFix')}：${String(problem.fixCriteria)}`),
     hasText(problem.observation)
-      ? h('div', null, `${t('detail.problemObservation')}：${problem.observation}`)
+      ? plainLine(`${t('detail.problemObservation')}：${problem.observation}`)
       : null,
   )
 }
@@ -531,9 +596,7 @@ function prototypeView(t: Translator, prototype: AnalysisView['prototype']) {
   return h(
     'div',
     { key: 'prototype' },
-    h(
-      'div',
-      null,
+    plainLine(
       `${t('detail.prototypeStatus')}：${
         prototype.status === 'pending'
           ? t('detail.prototypePending')
@@ -543,10 +606,10 @@ function prototypeView(t: Translator, prototype: AnalysisView['prototype']) {
       }`,
     ),
     hasText(prototype.locator)
-      ? h('div', null, `${t('detail.prototypeLocator')}：${prototype.locator}`)
+      ? plainLine(`${t('detail.prototypeLocator')}：${prototype.locator}`)
       : null,
     hasText(prototype.observed)
-      ? h('div', null, `${t('detail.prototypeObserved')}：${prototype.observed}`)
+      ? plainLine(`${t('detail.prototypeObserved')}：${prototype.observed}`)
       : null,
   )
 }
@@ -556,7 +619,7 @@ function conflictsView(t: Translator, conflicts: AnalysisView['conflicts']) {
   return h(
     'div',
     { className: 'flb-block-warn', key: 'conflicts' },
-    h('div', { className: 'flb-label' }, t('detail.specConflicts')),
+    labelLine(t('detail.specConflicts')),
     ...conflicts.map((conflict: ConflictView) =>
       h(
         'div',
@@ -570,22 +633,20 @@ function conflictsView(t: Translator, conflicts: AnalysisView['conflicts']) {
 }
 
 function openClarificationsView(t: Translator, clarifications: AnalysisView['clarifications']) {
-  if (!clarifications || clarifications.length === 0) return null
-  return h(
-    'div',
-    { className: 'flb-block-warn', key: 'open' },
-    h('div', { className: 'flb-label' }, t('detail.specOpen')),
-    h(BulletList, { items: clarifications.map((item) => item.text) }),
+  if (!clarifications) return null
+  return warningList(
+    'open',
+    t('detail.specOpen'),
+    clarifications.map((item) => item.text),
   )
 }
 
 function stageGapsView(t: Translator, gaps: DetailDataView['stageGaps']) {
-  if (!Array.isArray(gaps) || gaps.length === 0) return null
-  return h(
-    'div',
-    { className: 'flb-block-warn', key: 'gaps' },
-    h('div', { className: 'flb-label' }, t('detail.specGaps')),
-    h(BulletList, { items: gaps.map((gap: { detail: string }) => gap.detail) }),
+  if (!Array.isArray(gaps)) return null
+  return warningList(
+    'gaps',
+    t('detail.specGaps'),
+    gaps.map((gap: { detail: string }) => gap.detail),
   )
 }
 
@@ -596,10 +657,9 @@ function assumptionsView(
   analysis: AnalysisView,
 ) {
   if (assumptions.length === 0) return null
-  return h(
-    'div',
-    { className: 'flb-subsection', key: 'assumptions' },
-    h('div', { className: 'flb-label' }, t('detail.specAssumptions')),
+  return subsection(
+    'assumptions',
+    t('detail.specAssumptions'),
     ...assumptions.map((item: ItemView) =>
       h(
         'div',
@@ -640,30 +700,27 @@ function changeLogView(t: Translator, data: DetailDataView) {
   const check = data.specCheck
   return [
     impact
-      ? h(
-          'div',
-          { className: 'flb-muted', key: 'change-impact' },
+      ? mutedLine(
           `${t('detail.specChangeImpact')}：${
             impact.kind === 'none'
               ? t('detail.specChangeNone')
               : `${t('detail.specChangeInvalid')}（${(impact.changed || []).join('、')}）`
           }`,
+          'change-impact',
         )
       : null,
     check
-      ? h(
-          'div',
-          { className: 'flb-muted', key: 'spec-check' },
+      ? mutedLine(
           `${t('detail.specCheck')}：${check.findings.length === 0 ? t('detail.specCheckPass') : check.findings.join('；')} · ${check.checkedAt}`,
+          'spec-check',
         )
       : null,
     ...(data.changeImpactHistory || [])
       .slice(-1)
       .map((item: ChangeImpactView) =>
-        h(
-          'div',
-          { className: 'flb-muted', key: `impact-${String(item.toAnalysisVersion)}` },
+        mutedLine(
           `${t('detail.specImpactHistory')}：v${String(item.fromAnalysisVersion)}→v${String(item.toAnalysisVersion)} · ${item.kind === 'none' ? t('detail.specChangeNone') : t('detail.specChangeInvalid')}（${(item.changedGroups || []).join('、')}）`,
+          `impact-${String(item.toAnalysisVersion)}`,
         ),
       ),
   ]
@@ -682,12 +739,10 @@ function analysisHistoryView(
       h(
         'div',
         { className: 'flb-version', key: String(item.analysisVersion ?? '') },
-        h(
-          'div',
-          { className: 'flb-card-meta' },
+        metaLine(
           `v${String(item.analysisVersion)} · ${t('detail.specAnalysisRecord')} · ${formatMoment(item.createdAt)}`,
         ),
-        h('div', null, item.goal),
+        plainLine(item.goal),
         Array.isArray(item.businessPoints)
           ? mutedLine(item.businessPoints.map((point: PointView) => point.id).join('、'))
           : null,
@@ -713,28 +768,25 @@ export function requirementSpecSection(
     prototypeView(t, analysis.prototype),
     conflictsView(t, analysis.conflicts),
     openClarificationsView(t, analysis.clarifications),
-    h('div', { className: 'flb-label', key: 'points-label' }, t('detail.specPoints')),
+    labelLine(t('detail.specPoints'), 'points-label'),
     ...points.map((point: PointView) => pointView(t, point, acceptance)),
     referenceView(t, analysis),
     traceabilityView(t, data.traceability ?? []),
     discoveryView(t, analysis),
     reviewView(t, data.reviews ?? []),
-    discoveryView(t, analysis),
-    traceabilityView(t, data.traceability ?? []),
-    referenceView(t, analysis),
     uiMapView(t, analysis),
     qualityView(t, analysis),
     dataView(t, analysis),
     sampleView(t, analysis),
     stageGapsView(t, data.stageGaps),
     assumptionsView(t, assumptions, data, analysis),
-    h('div', { className: 'flb-label', key: 'changes-label' }, t('detail.specChanges')),
+    labelLine(t('detail.specChanges'), 'changes-label'),
     ...changeLogView(t, data),
     specChangeView(t, data.specChanges, history.length > 1),
     clarificationHistoryView(t, data.clarificationHistory),
     analysisHistoryView(t, history),
   ].filter(Boolean)
-  return Section({ title: t('detail.spec'), children })
+  return viewSection(t('detail.spec'), children)
 }
 
 export function arrayOf(value: unknown): readonly unknown[] {
@@ -746,63 +798,53 @@ export function arrayOf(value: unknown): readonly unknown[] {
 function originalSection(t: Translator, data: DetailDataView) {
   const versions = data.versions ?? []
   const latest = versions[versions.length - 1]
-  return Section({
-    title: t('detail.original'),
-    children: [
-      h(
-        'div',
-        { className: 'flb-card-meta', key: 'meta' },
-        t('detail.currentVersion', { version: versions.length || 1 }),
-        h('span', null, formatMoment(latest?.createdAt)),
-      ),
-      h('pre', { className: 'flb-text-block', key: 'text' }, textOr(latest?.text, '—')),
-      versions.length > 1
-        ? h(
-            'details',
-            { className: 'flb-details', key: 'history' },
-            h('summary', null, t('detail.history', { count: versions.length - 1 })),
-            versions.map((version: VersionView) =>
-              h(
-                'div',
-                { className: 'flb-version', key: version.version },
-                h(
-                  'div',
-                  { className: 'flb-card-meta' },
-                  t('detail.versionMeta', {
-                    version: version.version,
-                    time: formatMoment(version.createdAt),
-                    by: textOr(version.revisedBy, '—'),
-                  }),
-                ),
-                h('pre', { className: 'flb-text-block' }, version.text),
+  return viewSection(t('detail.original'), [
+    h(
+      'div',
+      { className: 'flb-card-meta', key: 'meta' },
+      t('detail.currentVersion', { version: versions.length || 1 }),
+      h('span', null, formatMoment(latest?.createdAt)),
+    ),
+    h('pre', { className: 'flb-text-block', key: 'text' }, textOr(latest?.text, '—')),
+    versions.length > 1
+      ? h(
+          'details',
+          { className: 'flb-details', key: 'history' },
+          h('summary', null, t('detail.history', { count: versions.length - 1 })),
+          versions.slice(0, -1).map((version: VersionView) =>
+            h(
+              'div',
+              { className: 'flb-version', key: version.version },
+              metaLine(
+                t('detail.versionMeta', {
+                  version: version.version,
+                  time: formatMoment(version.createdAt),
+                  by: textOr(version.revisedBy, '—'),
+                }),
               ),
+              h('pre', { className: 'flb-text-block' }, version.text),
             ),
-          )
-        : null,
-    ],
-  })
+          ),
+        )
+      : null,
+  ])
 }
 
 function listBlock(key: string, label: React.ReactNode, items: readonly string[] | undefined) {
   if (!items || items.length === 0) return null
-  return h('div', { key }, h('div', { className: 'flb-label' }, label), h(BulletList, { items }))
+  return h('div', { key }, labelLine(label), h(BulletList, { items }))
 }
 
 function analysisMetaView(t: Translator, analysis: AnalysisView) {
   return [
     hasText(analysis.model) || hasText(analysis.promptVersion)
-      ? h(
-          'div',
-          { className: 'flb-muted', key: 'meta' },
+      ? mutedLine(
           `${t('detail.analysisMeta')}：${textOr(analysis.model, '—')} · ${textOr(analysis.promptVersion, '—')}`,
+          'meta',
         )
       : null,
     analysis.toolCalls && analysis.toolCalls.length > 0
-      ? h(
-          'div',
-          { className: 'flb-muted', key: 'tool-calls' },
-          `${t('detail.toolCalls')}：${analysis.toolCalls.join('、')}`,
-        )
+      ? mutedLine(`${t('detail.toolCalls')}：${analysis.toolCalls.join('、')}`, 'tool-calls')
       : null,
   ]
 }
@@ -815,40 +857,34 @@ function analysisSection(t: Translator, data: DetailDataView) {
       ? t('detail.specAnalysisRecord')
       : t('detail.analysis')
   if (!analysis) {
-    return Section({
-      title,
-      children: [h('div', { className: 'flb-muted', key: 'none' }, t('detail.noAnalysis'))],
-    })
+    return viewSection(title, [mutedLine(t('detail.noAnalysis'), 'none')])
   }
   const clarifications = analysis.clarifications ?? []
-  return Section({
-    title,
-    children: [
-      h(
-        Kv,
-        { key: 'input-kind', label: t('detail.analysisKind') },
-        t(`kind.${textOr(analysis.inputKind, 'requirement')}`),
-      ),
-      h(Kv, { key: 'goal', label: t('detail.goal') }, analysis.goal),
-      h('div', { className: 'flb-label', key: 'scenarios' }, t('detail.scenarios')),
-      h(BulletList, { key: 'scenario-list', items: analysis.scenarios }),
-      listBlock('rules', t('detail.rules'), analysis.businessRules),
-      listBlock('exceptions', t('detail.exceptions'), analysis.exceptions),
-      listBlock('non-goals', t('detail.nonGoals'), analysis.nonGoals),
-      h('div', { className: 'flb-label', key: 'acceptance' }, t('detail.acceptance')),
-      h(BulletList, { key: 'acceptance-list', items: analysis.acceptanceCriteria }),
-      clarifications.length > 0
-        ? h(
-            'div',
-            { className: 'flb-block-warn', key: 'clarifications' },
-            h('div', { className: 'flb-label' }, t('detail.clarifications')),
-            h(BulletList, { items: clarifications.map((item) => item.text) }),
-            h('div', { className: 'flb-muted' }, t('detail.clarificationHint')),
-          )
-        : null,
-      ...analysisMetaView(t, analysis),
-    ],
-  })
+  return viewSection(title, [
+    kvRow(
+      t('detail.analysisKind'),
+      t(`kind.${textOr(analysis.inputKind, 'requirement')}`),
+      'input-kind',
+    ),
+    h(Kv, { key: 'goal', label: t('detail.goal') }, analysis.goal),
+    labelLine(t('detail.scenarios'), 'scenarios'),
+    h(BulletList, { key: 'scenario-list', items: analysis.scenarios }),
+    listBlock('rules', t('detail.rules'), analysis.businessRules),
+    listBlock('exceptions', t('detail.exceptions'), analysis.exceptions),
+    listBlock('non-goals', t('detail.nonGoals'), analysis.nonGoals),
+    labelLine(t('detail.acceptance'), 'acceptance'),
+    h(BulletList, { key: 'acceptance-list', items: analysis.acceptanceCriteria }),
+    clarifications.length > 0
+      ? h(
+          'div',
+          { className: 'flb-block-warn', key: 'clarifications' },
+          labelLine(t('detail.clarifications')),
+          h(BulletList, { items: clarifications.map((item) => item.text) }),
+          mutedLine(t('detail.clarificationHint')),
+        )
+      : null,
+    ...analysisMetaView(t, analysis),
+  ])
 }
 
 function planTaskItem(t: Translator, task: TaskView, state: string, open: () => void) {
@@ -861,26 +897,13 @@ function planTaskItem(t: Translator, task: TaskView, state: string, open: () => 
       h(Chip, { tone: textOr(TASK_TONES[state], 'idle') }, t(`task.${state}`)),
       h('span', { className: 'flb-detail-code' }, task.taskId),
       task.verification != null ? h(Chip, { tone: 'idle' }, t('task.verification')) : null,
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-link-button',
-          onClick: (event: DomEvent) => {
-            event.stopPropagation()
-            open()
-          },
-        },
-        t('detail.openTask'),
-      ),
+      openTaskButton(t, open),
     ),
-    h('div', { className: 'flb-text' }, task.goal),
-    h(
-      'div',
-      { className: 'flb-card-meta' },
+    textLine(task.goal),
+    metaLine(
       `${t('detail.dependsOn')}: ${task.dependsOn.join('、') || '—'} · ${t('detail.files')}: ${task.files.join('、') || '—'}`,
     ),
-    h('div', { className: 'flb-muted' }, `${t('task.acceptance')}: ${String(task.acceptance)}`),
+    mutedLine(`${t('task.acceptance')}: ${String(task.acceptance)}`),
   )
 }
 
@@ -893,82 +916,64 @@ function planSection(props: {
   const t = props.t
   const plan = props.data.latestPlan || null
   if (!plan) {
-    return Section({
-      title: t('detail.planTasks'),
-      children: [h('div', { className: 'flb-muted', key: 'no-plan' }, t('detail.noPlanDetail'))],
-    })
+    return viewSection(t('detail.planTasks'), [mutedLine(t('detail.noPlanDetail'), 'no-plan')])
   }
   const board = new Map(props.tasks.map((task: TaskView) => [task.taskId, task]))
   const delivered = new Set((props.data.artifacts ?? []).map((artifact) => artifact.taskId))
   const planTasks = plan.tasks ?? []
   const solution = plan.technicalSolution
   const risks = solution?.risks ?? []
-  return Section({
-    title: t('detail.plan', { plan: plan.planVersion ?? 0 }),
-    children: [
-      solution
-        ? h(
-            'div',
-            { className: 'flb-subsection', key: 'solution' },
-            h('div', { className: 'flb-label' }, t('detail.technicalSolution')),
-            h('div', { className: 'flb-text' }, solution.summary),
-            h('div', { className: 'flb-label' }, t('detail.approach')),
-            h(BulletList, { items: solution.approach }),
-            risks.length > 0 ? h('div', { className: 'flb-label' }, t('detail.risks')) : null,
-            risks.length > 0 ? h(BulletList, { items: risks }) : null,
-          )
-        : null,
-      ...planTasks.map((task: TaskView) => {
-        const boardTask = board.get(task.taskId)
-        const state = boardTask
-          ? boardTask.state
-          : delivered.has(task.taskId)
-            ? 'delivered'
-            : 'pending'
-        const open = () => {
-          const target =
-            boardTask || props.tasks.find((item: TaskView) => item.taskId === task.taskId)
-          if (target) props.onOpenTask?.(target)
-        }
-        return planTaskItem(t, task, state, open)
-      }),
-    ],
-  })
+  return viewSection(t('detail.plan', { plan: plan.planVersion ?? 0 }), [
+    solution
+      ? subsection(
+          'solution',
+          t('detail.technicalSolution'),
+          textLine(solution.summary),
+          labelLine(t('detail.approach')),
+          h(BulletList, { items: solution.approach }),
+          risks.length > 0 ? labelLine(t('detail.risks')) : null,
+          risks.length > 0 ? h(BulletList, { items: risks }) : null,
+        )
+      : null,
+    ...planTasks.map((task: TaskView) => {
+      const boardTask = board.get(task.taskId)
+      const state = boardTask
+        ? boardTask.state
+        : delivered.has(task.taskId)
+          ? 'delivered'
+          : 'pending'
+      const open = () => {
+        if (boardTask) props.onOpenTask?.(boardTask)
+      }
+      return planTaskItem(t, task, state, open)
+    }),
+  ])
 }
 
 function reviewNodes(t: Translator, review: PlanReviewView | null) {
+  const blocking = review && Array.isArray(review.blocking) ? review.blocking : []
   return [
     review
-      ? h(
-          'div',
-          { className: 'flb-text', key: 'review-summary' },
+      ? textLine(
           `${t(`detail.verdict.${review.verdict ?? ''}`)} · ${textOr(review.summary, '—')}`,
+          'review-summary',
         )
-      : h('div', { className: 'flb-muted', key: 'no-review' }, t('detail.noPlanReview')),
-    review && Array.isArray(review.blocking) && review.blocking.length > 0
-      ? h('div', { className: 'flb-label', key: 'review-blocking-label' }, t('detail.blocking'))
-      : null,
-    review && Array.isArray(review.blocking) && review.blocking.length > 0
-      ? h(BulletList, { key: 'review-blocking', items: review.blocking })
-      : null,
+      : mutedLine(t('detail.noPlanReview'), 'no-review'),
+    blocking.length > 0 ? labelLine(t('detail.blocking'), 'review-blocking-label') : null,
+    blocking.length > 0 ? h(BulletList, { key: 'review-blocking', items: blocking }) : null,
   ]
 }
 
 function verificationNodes(t: Translator, verification: VerificationView | null) {
-  if (!verification) {
-    return [
-      h('div', { className: 'flb-muted', key: 'no-verification' }, t('detail.noVerification')),
-    ]
-  }
+  if (!verification) return [mutedLine(t('detail.noVerification'), 'no-verification')]
   return [
-    h(
-      'div',
-      { className: 'flb-text', key: 'verification-summary' },
+    textLine(
       [
         t(`detail.verdict.${String(verification.verdict)}`),
         verification.fresh === true ? t('detail.verificationFresh') : t('detail.verificationStale'),
         textOr(verification.summary, '—'),
       ].join(' · '),
+      'verification-summary',
     ),
   ]
 }
@@ -977,7 +982,7 @@ function verificationBlockingNodes(t: Translator, verification: VerificationView
   if (!verification || !Array.isArray(verification.blocking) || verification.blocking.length === 0)
     return []
   return [
-    h('div', { className: 'flb-label', key: 'verification-blocking-label' }, t('detail.blocking')),
+    labelLine(t('detail.blocking'), 'verification-blocking-label'),
     h(BulletList, { key: 'verification-blocking', items: verification.blocking }),
   ]
 }
@@ -990,22 +995,15 @@ function verificationScenarioNodes(t: Translator, verification: VerificationView
   )
     return []
   return [
-    h('div', { className: 'flb-label', key: 'scenarios-label' }, t('detail.scenarios')),
+    labelLine(t('detail.scenarios'), 'scenarios-label'),
     h(
       'div',
       { key: 'scenarios' },
       verification.scenarios.map((scenario: ScenarioView) =>
-        h(
-          'div',
-          { className: 'flb-evidence', key: scenario.scenario },
-          h(
-            'div',
-            { className: 'flb-text' },
-            `${String(scenario.scenario)} · ${String(scenario.status)}`,
-          ),
-          hasText(scenario.evidence)
-            ? h('div', { className: 'flb-card-meta' }, scenario.evidence)
-            : null,
+        evidencePanel(
+          scenario.scenario,
+          textLine(`${String(scenario.scenario)} · ${String(scenario.status)}`),
+          hasText(scenario.evidence) ? metaLine(scenario.evidence) : null,
         ),
       ),
     ),
@@ -1014,17 +1012,14 @@ function verificationScenarioNodes(t: Translator, verification: VerificationView
 
 function verificationSection(t: Translator, data: DetailDataView) {
   const verification = data.verification || null
-  return Section({
-    title: t('detail.verification'),
-    children: [
-      h('div', { className: 'flb-label', key: 'review-label' }, t('detail.planReview')),
-      ...reviewNodes(t, data.planReview || null),
-      h('div', { className: 'flb-label', key: 'verification-label' }, t('detail.verification')),
-      ...verificationNodes(t, verification),
-      ...verificationBlockingNodes(t, verification),
-      ...verificationScenarioNodes(t, verification),
-    ],
-  })
+  return viewSection(t('detail.verification'), [
+    labelLine(t('detail.planReview'), 'review-label'),
+    ...reviewNodes(t, data.planReview || null),
+    labelLine(t('detail.verification'), 'verification-label'),
+    ...verificationNodes(t, verification),
+    ...verificationBlockingNodes(t, verification),
+    ...verificationScenarioNodes(t, verification),
+  ])
 }
 
 function admissionDecisionText(t: Translator, admission: NonNullable<DetailDataView['admission']>) {
@@ -1041,44 +1036,28 @@ function admissionEvidence(
   t: Translator,
   admission: NonNullable<DetailDataView['admission']> | null,
 ) {
-  return h(
-    'div',
-    { className: 'flb-evidence', key: 'admission-evidence', 'data-evidence': 'admission' },
-    h('div', { className: 'flb-label' }, t('detail.admission')),
+  return taggedEvidenceCard(
+    'admission-evidence',
+    'admission',
+    t('detail.admission'),
     admission
       ? h(
           'div',
           { className: 'flb-evidence-fields' },
-          h(
-            Kv,
-            { label: t('detail.admissionDecision'), key: 'decision' },
-            admissionDecisionText(t, admission),
-          ),
-          h(
-            Kv,
-            { label: t('detail.admissionCode'), key: 'code' },
-            scalarText(textOr(admission.code, '—')),
-          ),
-          h(
-            Kv,
-            { label: t('detail.admissionReason'), key: 'reason' },
-            scalarText(textOr(admission.reason, '—')),
-          ),
-          h(Kv, { label: t('detail.admissionAt'), key: 'at' }, formatMoment(admission.createdAt)),
+          kvRow(t('detail.admissionDecision'), admissionDecisionText(t, admission), 'decision'),
+          kvRow(t('detail.admissionCode'), scalarText(textOr(admission.code, '—')), 'code'),
+          kvRow(t('detail.admissionReason'), scalarText(textOr(admission.reason, '—')), 'reason'),
+          kvRow(t('detail.admissionAt'), formatMoment(admission.createdAt), 'at'),
         )
-      : h(
-          'div',
-          { className: 'flb-muted', 'data-evidence-empty': 'admission' },
-          t('detail.admissionEmpty'),
-        ),
+      : emptyEvidence('admission', t('detail.admissionEmpty')),
   )
 }
 
 function commitEvidence(t: Translator, commit: NonNullable<DetailDataView['commit']> | null) {
-  return h(
-    'div',
-    { className: 'flb-evidence', key: 'commit-evidence', 'data-evidence': 'commit' },
-    h('div', { className: 'flb-label' }, t('detail.commitEvidence')),
+  return taggedEvidenceCard(
+    'commit-evidence',
+    'commit',
+    t('detail.commitEvidence'),
     commit
       ? h(
           'div',
@@ -1089,54 +1068,39 @@ function commitEvidence(t: Translator, commit: NonNullable<DetailDataView['commi
             `${t('detail.commitSha')}: `,
             h('span', { className: 'flb-detail-code' }, textOr(commit.commitSha, '—')),
           ),
-          h(
-            'div',
-            { className: 'flb-card-meta', key: 'message' },
+          metaLine(
             `${t('detail.commitMessage')}: ${commitMessageText(commit.commitMessage)}`,
+            'message',
           ),
-          h(
-            'div',
-            { className: 'flb-card-meta', key: 'files' },
+          metaLine(
             `${t('detail.commitFiles')}: ${
               Array.isArray(commit.files) && commit.files.length > 0 ? commit.files.join('、') : '—'
             }`,
+            'files',
           ),
-          h(
-            'div',
-            { className: 'flb-card-meta', key: 'at' },
-            `${t('detail.commitAt')}: ${formatMoment(commit.committedAt)}`,
-          ),
+          metaLine(`${t('detail.commitAt')}: ${formatMoment(commit.committedAt)}`, 'at'),
         )
-      : h(
-          'div',
-          { className: 'flb-muted', 'data-evidence-empty': 'commit' },
-          t('detail.commitEmpty'),
-        ),
+      : emptyEvidence('commit', t('detail.commitEmpty')),
   )
 }
 
 function evidenceSection(t: Translator, data: DetailDataView) {
   const admission = data.admission && typeof data.admission === 'object' ? data.admission : null
   const commit = data.commit && typeof data.commit === 'object' ? data.commit : null
-  return Section({
-    title: t('detail.evidence'),
-    children: [admissionEvidence(t, admission), commitEvidence(t, commit)],
-  })
+  return viewSection(t('detail.evidence'), [
+    admissionEvidence(t, admission),
+    commitEvidence(t, commit),
+  ])
 }
 
 function artifactRow(t: Translator, artifact: ArtifactView) {
-  return h(
-    'div',
-    { className: 'flb-evidence', key: artifact.taskId },
-    h('div', { className: 'flb-text' }, t('detail.artifactTask', { taskId: artifact.taskId })),
-    h(
-      'div',
-      { className: 'flb-card-meta' },
+  return evidencePanel(
+    artifact.taskId,
+    textLine(t('detail.artifactTask', { taskId: artifact.taskId })),
+    metaLine(
       `${t('detail.candidate')}: ${shortSha(artifact.candidateSha256)} · ${t('detail.testEvidence')}: ${shortSha(artifact.testEvidenceSha256)} · ${t('detail.reviewEvidence')}: ${shortSha(artifact.reviewSha256)}`,
     ),
-    h(
-      'div',
-      { className: 'flb-card-meta' },
+    metaLine(
       `${t('detail.authorization')}: ${textOr(artifact.authorizationSource, '—')} · ${t('detail.recordedAt')}: ${formatMoment(artifact.recordedAt)} · ${t('detail.baseline')}: ${shortSha(artifact.baselineCommit)}`,
     ),
   )
@@ -1145,31 +1109,25 @@ function artifactRow(t: Translator, artifact: ArtifactView) {
 function acceptanceNodes(t: Translator, acceptance: DetailDataView['acceptanceRecord']) {
   if (!acceptance || !hasText(acceptance.accepted_at)) return []
   return [
-    h('div', { className: 'flb-label', key: 'acceptance-label' }, t('detail.acceptanceRecord')),
-    h(
-      'div',
-      { className: 'flb-text', key: 'accepted' },
+    labelLine(t('detail.acceptanceRecord'), 'acceptance-label'),
+    textLine(
       t('detail.acceptedMeta', {
         by: textOr(acceptance.accepted_by, '—'),
         time: formatMoment(acceptance.accepted_at),
         source: textOr(acceptance.acceptance_source, '—'),
       }),
+      'accepted',
     ),
   ]
 }
 
 function candidateSection(t: Translator, candidate: DetailDataView['candidate']) {
   if (!candidate) return null
-  return h(
-    'div',
-    { className: 'flb-evidence', key: 'candidate' },
-    h('div', { className: 'flb-text' }, t('detail.candidatePackage')),
-    h('div', { className: 'flb-card-meta' }, `SHA-256: ${String(candidate.sha256)}`),
-    h(
-      'div',
-      { className: 'flb-card-meta' },
-      `${textOr(candidate.tarball, '—')} · ${formatMoment(candidate.builtAt)}`,
-    ),
+  return evidencePanel(
+    'candidate',
+    textLine(t('detail.candidatePackage')),
+    metaLine(`SHA-256: ${String(candidate.sha256)}`),
+    metaLine(`${textOr(candidate.tarball, '—')} · ${formatMoment(candidate.builtAt)}`),
   )
 }
 
@@ -1177,52 +1135,44 @@ function deliverySection(t: Translator, data: DetailDataView) {
   const progress = data.progress || { total: 0, delivered: 0 }
   const ratio = progress.total > 0 ? Math.round((progress.delivered / progress.total) * 100) : 0
   const artifacts = data.artifacts ?? []
-  return Section({
-    title: t('detail.delivery'),
-    children: [
-      h(
-        'div',
-        { className: 'flb-progress', key: 'progress' },
-        h('span', { style: { width: `${String(ratio)}%` } }),
-      ),
-      h(
-        'div',
-        { className: 'flb-card-meta', key: 'progress-meta' },
-        t('detail.progressNote', {
-          delivered: progress.delivered,
-          total: progress.total,
-          failed: progress.failed ?? 0,
-          running: progress.running ?? 0,
-          awaitingInput: progress.awaitingInput ?? 0,
-        }),
-      ),
-      h('div', { className: 'flb-label', key: 'artifacts-label' }, t('detail.artifacts')),
-      artifacts.length === 0
-        ? h('div', { className: 'flb-muted', key: 'no-artifacts' }, t('detail.noArtifacts'))
-        : artifacts.map((artifact: ArtifactView) => artifactRow(t, artifact)),
-      ...acceptanceNodes(t, data.acceptanceRecord),
-      candidateSection(t, data.candidate),
-    ],
-  })
+  return viewSection(t('detail.delivery'), [
+    h(
+      'div',
+      { className: 'flb-progress', key: 'progress' },
+      h('span', { style: { width: `${String(ratio)}%` } }),
+    ),
+    metaLine(
+      t('detail.progressNote', {
+        delivered: progress.delivered,
+        total: progress.total,
+        failed: progress.failed ?? 0,
+        running: progress.running ?? 0,
+        awaitingInput: progress.awaitingInput ?? 0,
+      }),
+      'progress-meta',
+    ),
+    labelLine(t('detail.artifacts'), 'artifacts-label'),
+    artifacts.length === 0
+      ? mutedLine(t('detail.noArtifacts'), 'no-artifacts')
+      : artifacts.map((artifact: ArtifactView) => artifactRow(t, artifact)),
+    ...acceptanceNodes(t, data.acceptanceRecord),
+    candidateSection(t, data.candidate),
+  ])
 }
 
 function approvalSection(t: Translator, data: DetailDataView) {
   const approval = data.approval
   if (!approval) return null
-  return Section({
-    title: t('detail.approval'),
-    children: [
-      h(
-        'div',
-        { className: 'flb-text', key: 'approval' },
-        t('detail.approvedBy', {
-          by: approval.approvedBy ?? '',
-          at: formatMoment(approval.approvedAt),
-          plan: approval.planVersion ?? 0,
-        }),
-      ),
-    ],
-  })
+  return viewSection(t('detail.approval'), [
+    textLine(
+      t('detail.approvedBy', {
+        by: approval.approvedBy ?? '',
+        at: formatMoment(approval.approvedAt),
+        plan: approval.planVersion ?? 0,
+      }),
+      'approval',
+    ),
+  ])
 }
 
 function failureRoundsSection(
@@ -1234,58 +1184,44 @@ function failureRoundsSection(
   const failures = data.failureRoundDetails ?? []
   if (failures.length === 0) return null
   const board = new Map(tasks.map((task: TaskView) => [task.taskId, task]))
-  return Section({
-    title: t('detail.failures'),
-    children: failures.map((round: FailureRoundView) =>
+  return viewSection(
+    t('detail.failures'),
+    failures.map((round: FailureRoundView) =>
       h(
         'div',
         { className: 'flb-list-item', key: round.roundId },
-        h(
-          'div',
-          { className: 'flb-card-meta' },
+        metaLine(
           `${String(round.stage)} · ${formatMoment(round.occurredAt)}${round.taskId ? ` · ${round.taskId}` : ''}`,
         ),
-        h('div', { className: 'flb-text' }, round.summary),
+        textLine(round.summary),
         round.taskId
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'flb-link-button',
-                onClick: (event: DomEvent) => {
-                  event.stopPropagation()
-                  const boardTask = board.get(round.taskId)
-                  if (boardTask) onOpenTask?.(boardTask)
-                },
-              },
-              t('detail.openTask'),
-            )
+          ? openTaskButton(t, () => {
+              const boardTask = board.get(round.taskId)
+              if (boardTask) onOpenTask?.(boardTask)
+            })
           : null,
       ),
     ),
-  })
+  )
 }
 
 function requestsSection(t: Translator, data: DetailDataView) {
   const requests = data.pendingRequests ?? []
-  return Section({
-    title: t('detail.requests'),
-    children:
-      requests.length === 0
-        ? [h('div', { className: 'flb-muted', key: 'none' }, t('detail.noRequests'))]
-        : requests.map((request: RequestRowView) =>
-            h(
-              'div',
-              { className: 'flb-list-item', key: request.requestId ?? '' },
-              h(
-                'div',
-                { className: 'flb-card-meta' },
-                `${String(request.action)} · ${String(request.state)} · ${formatMoment(request.createdAt)}`,
-              ),
-              h('div', { className: 'flb-text' }, textOr(request.detail, '—')),
+  return viewSection(
+    t('detail.requests'),
+    requests.length === 0
+      ? [mutedLine(t('detail.noRequests'), 'none')]
+      : requests.map((request: RequestRowView) =>
+          h(
+            'div',
+            { className: 'flb-list-item', key: request.requestId ?? '' },
+            metaLine(
+              `${String(request.action)} · ${String(request.state)} · ${formatMoment(request.createdAt)}`,
             ),
+            textLine(textOr(request.detail, '—')),
           ),
-  })
+        ),
+  )
 }
 
 export function RequirementDetail(props: {
@@ -1331,23 +1267,19 @@ export function RequirementDetail(props: {
 export function TaskMeta(props: { t: Translator; task: TaskView }) {
   const t = props.t
   const task = props.task
+  const row = (label: string, value: React.ReactNode) => h(Kv, { label }, value)
   return h(
     'div',
     { className: 'flb-task-meta' },
-    h(Kv, { label: t('task.goalTitle') }, task.goal || '—'),
-    h(Kv, { label: t('task.acceptance') }, textOr(task.acceptance, '—')),
-    h(Kv, { label: t('task.dependsOn') }, task.dependsOn.length ? task.dependsOn.join('、') : '—'),
-    h(Kv, { label: t('task.files') }, task.files.length ? task.files.join('、') : '—'),
-    h(
-      Kv,
-      { label: t('task.testCommand') },
+    row(t('task.goalTitle'), task.goal || '—'),
+    row(t('task.acceptance'), textOr(task.acceptance, '—')),
+    row(t('task.dependsOn'), task.dependsOn.length ? task.dependsOn.join('、') : '—'),
+    row(t('task.files'), task.files.length ? task.files.join('、') : '—'),
+    row(
+      t('task.testCommand'),
       task.testCommand && task.testCommand.length ? task.testCommand.join(' ') : '—',
     ),
-    h(
-      Kv,
-      { label: t('task.verification') },
-      task.verification != null ? t('common.yes') : t('common.no'),
-    ),
+    row(t('task.verification'), task.verification != null ? t('common.yes') : t('common.no')),
   )
 }
 function TaskCardHead(props: { t: Translator; task: TaskView; onOpen: (task: TaskView) => void }) {
@@ -1388,11 +1320,7 @@ function TaskCardSummary(props: {
       t('task.goal', { taskId: task.taskId, goal: task.goal }),
     ),
     task.dependsOn.length > 0
-      ? h(
-          'div',
-          { className: 'flb-card-meta' },
-          `${t('task.dependsOn')}: ${task.dependsOn.join('、')}`,
-        )
+      ? metaLine(`${t('task.dependsOn')}: ${task.dependsOn.join('、')}`)
       : null,
     hasText(task.lastActivity)
       ? h(
@@ -1441,32 +1369,9 @@ export function TaskCard(props: {
     h(
       'div',
       { className: 'flb-card-actions' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-link-button',
-          onClick: () => {
-            props.onOpenRequirement(task.reqId)
-          },
-        },
-        t('task.openRequirement'),
-      ),
+      openRequirementButton(t, props.onOpenRequirement, task.reqId),
       failed && props.canRetry
-        ? h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-card-action',
-              disabled: Boolean(retry && retry.busy),
-              title: t('task.retryHelp'),
-              onClick: (event: DomEvent) => {
-                event.stopPropagation()
-                props.onRetry(task)
-              },
-            },
-            retry && retry.busy ? t('task.retrying') : t('task.retry'),
-          )
+        ? retryAction({ t, task, retry, onRetry: props.onRetry, stop: true })
         : null,
     ),
     retry && retry.message
@@ -1511,9 +1416,7 @@ export function TaskDetailPanel(props: {
           'div',
           null,
           h('div', { className: 'flb-task-title' }, t('task.detail')),
-          h(
-            'div',
-            { className: 'flb-card-meta' },
+          metaLine(
             `${props.task.taskId} · ${props.task.reqId} · v${String(props.task.planVersion)}`,
           ),
         ),
@@ -1587,96 +1490,76 @@ function taskStatusSection(t: Translator, data: DetailDataView) {
       ? h(Banner, { tone: 'warn' }, t('task.stopBanner'))
       : null,
     stale === true ? h(Banner, { tone: 'warn' }, t('task.heartbeatStale')) : null,
-    h('div', { className: 'flb-muted' }, t('task.heartbeatNote')),
+    mutedLine(t('task.heartbeatNote')),
   )
 }
 
 function taskFailureSection(t: Translator, data: DetailDataView) {
   const run = data.run || null
   if (!run || !isFailureState(run.state) || !hasText(run.reason)) return null
-  return Section({
-    title: t('task.failureReason'),
-    children: [h('div', { className: 'flb-text', key: 'reason' }, run.reason)],
-  })
+  return viewSection(t('task.failureReason'), [textLine(run.reason, 'reason')])
 }
 
 function taskAdviceSection(t: Translator, advice: DetailDataView['advice']) {
   if (!advice) return null
-  return Section({
-    title: t('task.solution'),
-    children: [
-      h('div', { className: 'flb-text', key: 'cause' }, advice.cause ?? ''),
-      h(
-        'ol',
-        { className: 'flb-task-advice', key: 'actions' },
-        advice.actions.map((action: string, index: number) => h('li', { key: index }, action)),
-      ),
-      Array.isArray(advice.scope) && advice.scope.length > 0
-        ? h(
-            'div',
-            { className: 'flb-muted', key: 'scope' },
-            `${t('task.files')}: ${advice.scope.join('、')}`,
-          )
-        : null,
-    ],
-  })
+  return viewSection(t('task.solution'), [
+    textLine(advice.cause ?? '', 'cause'),
+    h(
+      'ol',
+      { className: 'flb-task-advice', key: 'actions' },
+      advice.actions.map((action: string, index: number) => h('li', { key: index }, action)),
+    ),
+    Array.isArray(advice.scope) && advice.scope.length > 0
+      ? mutedLine(`${t('task.files')}: ${advice.scope.join('、')}`, 'scope')
+      : null,
+  ])
 }
 
 function taskRoundsSection(t: Translator, rounds: DetailDataView['failureRounds']) {
   if (!rounds || rounds.length === 0) return null
-  return Section({
-    title: t('task.failureRounds'),
-    children: rounds.map((round: FailureRoundView) =>
+  return viewSection(
+    t('task.failureRounds'),
+    rounds.map((round: FailureRoundView) =>
       h(
         'div',
         { className: 'flb-list-item', key: round.roundId },
-        h(
-          'div',
-          { className: 'flb-card-meta' },
-          `${String(round.stage)} · ${formatMoment(round.occurredAt)}`,
-        ),
-        h('div', { className: 'flb-text' }, round.summary ?? ''),
+        metaLine(`${String(round.stage)} · ${formatMoment(round.occurredAt)}`),
+        textLine(round.summary ?? ''),
       ),
     ),
-  })
+  )
 }
 
 function taskTestLogSection(t: Translator, data: DetailDataView) {
   if (!hasText(data.testLogTail)) return null
-  return Section({
-    title: t('task.testLog'),
-    children: [
-      h(
-        'div',
-        { className: 'flb-muted', key: 'meta' },
-        t('task.testLogMeta', {
-          path: textOr(data.testLogPath, '—'),
-          bytes: data.testLogBytes ?? 0,
-        }),
-      ),
-      data.testLogTruncated === true
-        ? h('div', { className: 'flb-muted', key: 'truncated' }, t('task.testLogTruncated'))
-        : null,
-      h('pre', { className: 'flb-task-log', key: 'log' }, data.testLogTail),
-    ],
-  })
+  return viewSection(t('task.testLog'), [
+    mutedLine(
+      t('task.testLogMeta', {
+        path: textOr(data.testLogPath, '—'),
+        bytes: data.testLogBytes ?? 0,
+      }),
+      'meta',
+    ),
+    data.testLogTruncated === true ? mutedLine(t('task.testLogTruncated'), 'truncated') : null,
+    h('pre', { className: 'flb-task-log', key: 'log' }, data.testLogTail),
+  ])
 }
 
 function taskReviewSection(t: Translator, review: DetailDataView['review']) {
-  return Section({
-    title: t('task.review'),
-    children: review
+  return viewSection(
+    t('task.review'),
+    review
       ? [
-          h(Kv, { key: 'verdict', label: t('task.reviewVerdict') }, textOr(review.verdict, '—')),
-          h(Kv, { key: 'summary', label: t('task.reviewSummary') }, textOr(review.summary, '—')),
-          h('div', { className: 'flb-label', key: 'findings-label' }, t('task.reviewFindings')),
+          kvRow(t('task.reviewVerdict'), textOr(review.verdict, '—'), 'verdict'),
+          kvRow(t('task.reviewSummary'), textOr(review.summary, '—'), 'summary'),
+          labelLine(t('task.reviewFindings'), 'findings-label'),
           h(BulletList, { key: 'findings', items: review.findings || [] }),
-          h('div', { className: 'flb-label', key: 'blocking-label' }, t('task.reviewBlocking')),
+          labelLine(t('task.reviewBlocking'), 'blocking-label'),
           h(BulletList, { key: 'blocking', items: review.blocking || [] }),
-          h('div', { className: 'flb-muted', key: 'note' }, t('task.reviewNote')),
+          mutedLine(t('task.reviewNote'), 'note'),
         ]
-      : [h('div', { className: 'flb-muted', key: 'none' }, t('task.reviewNone'))],
-  })
+      : [mutedLine(t('task.reviewNone'), 'none')],
+  )
 }
 
 function taskEvidenceSection(
@@ -1684,75 +1567,66 @@ function taskEvidenceSection(
   artifact: DetailDataView['artifact'],
   evidence: DetailDataView['evidence'],
 ) {
-  return Section({
-    title: t('task.evidence'),
-    children: [
-      artifact
-        ? h(
-            'div',
-            { className: 'flb-evidence', key: 'artifact' },
-            h('div', { className: 'flb-label' }, t('task.artifact')),
-            metaLine(`${t('detail.candidate')}: ${String(artifact.candidateSha256)}`),
-            metaLine(`${t('detail.testEvidence')}: ${String(artifact.testEvidenceSha256)}`),
-            metaLine(`${t('detail.reviewEvidence')}: ${String(artifact.reviewSha256)}`),
-            metaLine(`${t('detail.authorization')}: ${textOr(artifact.authorizationSource, '—')}`),
-            metaLine(`${t('detail.baseline')}: ${String(artifact.baselineCommit)}`),
-            metaLine(`${t('detail.recordedAt')}: ${formatMoment(artifact.recordedAt)}`),
-          )
-        : h('div', { className: 'flb-muted', key: 'no-artifact' }, t('task.artifactMissing')),
-      evidence
-        ? h(
-            'div',
-            { className: 'flb-evidence', key: 'evidence' },
-            h('div', { className: 'flb-label' }, t('hint.paths')),
-            metaLine(`workspace: ${textOr(evidence.workspacePath, '—')}`),
-            metaLine(`candidate: ${textOr(evidence.candidatePath, '—')}`),
-            metaLine(`test log: ${textOr(evidence.testLogPath, '—')}`),
-            metaLine(`review: ${textOr(evidence.reviewPath, '—')}`),
-            metaLine(
-              `sessions: ${textOr(evidence.devSession, '—')} / ${textOr(evidence.reviewSession, '—')}`,
-            ),
-          )
-        : h('div', { className: 'flb-muted', key: 'no-evidence' }, t('task.evidenceMissing')),
-    ],
-  })
+  return viewSection(t('task.evidence'), [
+    artifact
+      ? evidenceCard(
+          'artifact',
+          t('task.artifact'),
+          metaLine(`${t('detail.candidate')}: ${String(artifact.candidateSha256)}`),
+          metaLine(`${t('detail.testEvidence')}: ${String(artifact.testEvidenceSha256)}`),
+          metaLine(`${t('detail.reviewEvidence')}: ${String(artifact.reviewSha256)}`),
+          metaLine(`${t('detail.authorization')}: ${textOr(artifact.authorizationSource, '—')}`),
+          metaLine(`${t('detail.baseline')}: ${String(artifact.baselineCommit)}`),
+          metaLine(`${t('detail.recordedAt')}: ${formatMoment(artifact.recordedAt)}`),
+        )
+      : mutedLine(t('task.artifactMissing'), 'no-artifact'),
+    evidence
+      ? evidenceCard(
+          'evidence',
+          t('hint.paths'),
+          metaLine(`workspace: ${textOr(evidence.workspacePath, '—')}`),
+          metaLine(`candidate: ${textOr(evidence.candidatePath, '—')}`),
+          metaLine(`test log: ${textOr(evidence.testLogPath, '—')}`),
+          metaLine(`review: ${textOr(evidence.reviewPath, '—')}`),
+          metaLine(
+            `sessions: ${textOr(evidence.devSession, '—')} / ${textOr(evidence.reviewSession, '—')}`,
+          ),
+        )
+      : mutedLine(t('task.evidenceMissing'), 'no-evidence'),
+  ])
 }
 
 function taskActivitySection(t: Translator, data: DetailDataView) {
   const activity = data.activity ?? []
-  return Section({
-    title: t('task.activity'),
-    children: [
-      data.activityTruncated === true
-        ? h(
-            'div',
-            { className: 'flb-muted', key: 'meta' },
-            t('task.activityMeta', {
-              shown: activity.length,
-              total: data.activityTotal ?? activity.length,
-            }),
-          )
-        : null,
-      activity.length === 0
-        ? h('div', { className: 'flb-muted', key: 'none' }, t('task.noActivity'))
-        : h(
-            'div',
-            { className: 'flb-task-activity', key: 'list' },
-            activity.map((item: ActivityItemView, index: number) =>
+  return viewSection(t('task.activity'), [
+    data.activityTruncated === true
+      ? mutedLine(
+          t('task.activityMeta', {
+            shown: activity.length,
+            total: data.activityTotal ?? activity.length,
+          }),
+          'meta',
+        )
+      : null,
+    activity.length === 0
+      ? mutedLine(t('task.noActivity'), 'none')
+      : h(
+          'div',
+          { className: 'flb-task-activity', key: 'list' },
+          activity.map((item: ActivityItemView, index: number) =>
+            h(
+              'div',
+              { className: 'flb-task-activity-item', key: `${item.type}:${String(index)}` },
               h(
                 'div',
-                { className: 'flb-task-activity-item', key: `${item.type}:${String(index)}` },
-                h(
-                  'div',
-                  { className: 'flb-task-activity-time' },
-                  `${hasText(item.at) ? formatMoment(item.at) : ''} · ${item.type}`,
-                ),
-                h('div', null, item.summary ?? ''),
+                { className: 'flb-task-activity-time' },
+                `${hasText(item.at) ? formatMoment(item.at) : ''} · ${item.type}`,
               ),
+              plainLine(item.summary ?? ''),
             ),
           ),
-    ],
-  })
+        ),
+  ])
 }
 
 function taskActions(props: TaskDetailBodyProps, task: TaskView, retry: RetryView | null) {
@@ -1760,19 +1634,7 @@ function taskActions(props: TaskDetailBodyProps, task: TaskView, retry: RetryVie
   return h(
     'div',
     { className: 'flb-task-actions', key: 'actions' },
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'flb-card-action',
-        disabled: Boolean(retry && retry.busy),
-        title: t('task.retryHelp'),
-        onClick: () => {
-          props.onRetry(task)
-        },
-      },
-      retry && retry.busy ? t('task.retrying') : t('task.retry'),
-    ),
+    retryAction({ t, task, retry, onRetry: props.onRetry, stop: false }),
     props.data.retry && props.data.retry.allowed !== true && hasText(props.data.retry.reason)
       ? h(
           'span',
@@ -1780,17 +1642,7 @@ function taskActions(props: TaskDetailBodyProps, task: TaskView, retry: RetryVie
           t('task.retryNotAllowed', { reason: props.data.retry.reason }),
         )
       : null,
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'flb-link-button',
-        onClick: () => {
-          props.onOpenRequirement(task.reqId)
-        },
-      },
-      t('task.openRequirement'),
-    ),
+    openRequirementButton(t, props.onOpenRequirement, task.reqId),
     retry && retry.message ? h('span', { className: 'flb-muted' }, retry.message) : null,
   )
 }
@@ -1845,7 +1697,7 @@ export function IssueCard(props: {
         : null,
     ),
     h('div', { className: 'flb-card-title', title: issue.title }, issue.title),
-    hasText(issue.detail) ? h('div', { className: 'flb-card-meta' }, issue.detail) : null,
+    hasText(issue.detail) ? metaLine(issue.detail) : null,
     h(
       'div',
       { className: 'flb-card-actions' },
