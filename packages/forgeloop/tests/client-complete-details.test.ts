@@ -2,8 +2,14 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { ArchitectureDelivery } from '../src/client/parts/architecture-delivery'
 import { ArchitectureHistory } from '../src/client/parts/architecture-history'
 import { ArchitectureP1Section } from '../src/client/parts/architecture-p1'
+import { STAGE_ACTIONS } from '../src/client/parts/part-01'
 import { createReader } from '../src/client/parts/part-03'
-import { BulletList, RequirementDetail, TaskDetailBody } from '../src/client/parts/part-04'
+import {
+  ActionButtons,
+  BulletList,
+  RequirementDetail,
+  TaskDetailBody,
+} from '../src/client/parts/part-04'
 import { initReactRuntime } from '../src/client/parts/runtime'
 import { TestMetricsPanel } from '../src/client/parts/test-metrics-panel'
 import { makeTestMetrics } from './support/test-metrics-fixture.js'
@@ -100,6 +106,24 @@ const task: TaskView = {
 }
 
 describe('partial task and stage records', () => {
+  it('keeps only extra commands when the legacy stage menu passes a set', () => {
+    const onAction = vi.fn()
+    const view = mount(() =>
+      ActionButtons({
+        t,
+        actions: ['advance', 'stop', 'retry-analysis', 'verify', 'cancel', 'requeue'],
+        skip: STAGE_ACTIONS,
+        onAction,
+      }),
+    )
+    const labels = view.nodes.filter((item) => item.tag === 'button').map((item) => item.text)
+    expect(labels).toEqual(['action.stop', 'action.cancel'])
+    const stopPropagation = vi.fn()
+    view.find('button', 'action.cancel').onClick?.({ stopPropagation })
+    expect(onAction).toHaveBeenCalledExactlyOnceWith('cancel')
+    expect(stopPropagation).toHaveBeenCalledOnce()
+  })
+
   it.each([false, 0, ''])('uses the empty marker for a suppressed bullet label (%#)', (empty) => {
     expect(mount(() => BulletList({ items: [], empty })).text).toBe('—')
   })

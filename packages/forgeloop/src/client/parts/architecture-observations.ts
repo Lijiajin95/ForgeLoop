@@ -1,15 +1,10 @@
 import { h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
-import { architectureMetricGroups } from './architecture-metrics-catalog'
+import { architectureMetric } from './architecture-metrics-catalog'
 
 type Observation = ReliabilityContract.ArchitectureObservationView
 type Language = 0 | 1
 type Value = NonNullable<Observation['values']>[number]
-const metricDefinitions = new Map(
-  architectureMetricGroups.flatMap((group) =>
-    group.metrics.map((metric) => [metric.key, metric] as const),
-  ),
-)
 
 const scopes = {
   commit: ['契约与提交', 'Contract and commit'],
@@ -161,12 +156,11 @@ function rowStatusOf(reading: Observation, selected: string | undefined): RowSta
   }
 }
 
-function observationHeader(reading: Observation, language: Language, row: RowStatus) {
-  const metric = metricDefinitions.get(reading.key)
+function observationHeader(label: string, language: Language, row: RowStatus) {
   return h(
     'header',
     null,
-    h('h5', null, metric?.label[language] ?? reading.key),
+    h('h5', null, label),
     h(
       Chip,
       { tone: row.state === 'measured' ? 'success' : 'idle' },
@@ -200,11 +194,10 @@ function observationMeta(reading: Observation, language: Language, row: RowStatu
   )
 }
 
-function observationNotes(reading: Observation, language: Language, row: RowStatus) {
-  const metric = metricDefinitions.get(reading.key)
+function observationNotes(missing: string | undefined, language: Language, row: RowStatus) {
   return [
-    row.status === 'missing' && metric?.missing !== undefined
-      ? h('p', { key: 'missing', className: 'flb-rel-note' }, metric.missing[language])
+    row.status === 'missing' && missing !== undefined
+      ? h('p', { key: 'missing', className: 'flb-rel-note' }, missing)
       : null,
     row.state === 'no-applicable-samples'
       ? h('p', { key: 'no-samples', className: 'flb-rel-note' }, text.noSamplesNote[language])
@@ -238,6 +231,7 @@ function sourcesBlock(reading: Observation, language: Language) {
 
 function observationRow(reading: Observation, language: Language, selected: string | undefined) {
   const row = rowStatusOf(reading, selected)
+  const metric = architectureMetric(language, reading.key)
   return h(
     'article',
     {
@@ -247,14 +241,14 @@ function observationRow(reading: Observation, language: Language, selected: stri
       'data-observation-state': row.state,
       'data-observation-completeness': row.completeness,
     },
-    observationHeader(reading, language, row),
+    observationHeader(metric.label, language, row),
     h(
       'p',
       { className: 'flb-rel-note' },
       text.eligible[language] + '  ' + reading.population[language],
     ),
     observationMeta(reading, language, row),
-    observationNotes(reading, language, row),
+    observationNotes(metric.missing, language, row),
     observationValues(reading, language, row.state),
     row.applicable ? exclusions(reading, language) : null,
     row.applicable ? sourcesBlock(reading, language) : null,

@@ -931,3 +931,19 @@ export const architectureMetricGroups: readonly ArchitectureMetricGroup[] = [
     ],
   },
 ]
+
+export const architectureMetricDefinitions: readonly ArchitectureMetricDefinition[] =
+  architectureMetricGroups.flatMap(({ metrics }) => metrics)
+const definitionsByKey = new Map(
+  architectureMetricDefinitions.map((metric) => [metric.key, metric]),
+)
+
+export function architectureMetric(language: 0 | 1, key: string) {
+  const definition = definitionsByKey.get(key)
+  return {
+    key,
+    label: definition?.label[language] ?? key,
+    unit: definition?.unit,
+    missing: definition?.missing?.[language],
+  }
+}

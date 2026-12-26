@@ -81,7 +81,7 @@ export function ActionButtons(props: {
   t: Translator
   actions: readonly string[]
   busy?: string | undefined
-  skip?: readonly string[]
+  skip?: readonly string[] | Set<string>
   onAction: (action: string) => void
 }) {
   const t = props.t
