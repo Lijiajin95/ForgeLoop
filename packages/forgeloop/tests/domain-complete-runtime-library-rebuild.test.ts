@@ -383,3 +383,30 @@ describe('rebuild service and planner boundaries', () => {
     expect(current.pendingProposals()).toEqual([proposal])
   })
 })
+
+it('rejects a stored proposal whose source evidence has a digest but no file reference', async () => {
+  original('confirmed')
+  const current = service()
+  await run(current)
+  const proposal = requireValue(current.pendingProposals()[0])
+  const raw = JSON.stringify([{ digest: 'sha256:' + sha256OfText('source').slice(0, 32) }])
+  const digest = sha256OfText(
+    JSON.stringify([
+      proposal.runId,
+      proposal.entryId,
+      proposal.kind,
+      proposal.baseVersion,
+      proposal.baseSha256,
+      proposal.draftBody,
+      proposal.reason,
+      raw,
+    ]),
+  )
+  db.prepare(
+    'UPDATE library_rebuild_proposals SET source_json=?, digest=? WHERE run_id=? AND entry_id=?',
+  ).run(raw, digest, proposal.runId, proposal.entryId)
+  const stored = requireValue(current.pendingProposals()[0])
+  expect(() => current.confirmProposal(stored, decision)).toThrow('提案源码路径缺失')
+  expect(repo.libraryStore.latestVersion(id)).toBe(1)
+  expect(current.pendingProposals()).toEqual([stored])
+})

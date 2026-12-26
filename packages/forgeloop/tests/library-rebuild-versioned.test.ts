@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import * as planning from '../src/domain/library-rebuild.js'
+import { asRecord } from '../src/domain/json.js'
 import { parseLibraryEntry } from '../src/domain/library.js'
 import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
@@ -206,7 +208,7 @@ describe('versioned library rebuild', () => {
     expect(readFileSync(join(run.reportPath, 'report.md'), 'utf8')).toContain('93 条')
   })
 
-  it('writes a draft version to the store instead of a project document', async () => {
+  async function draftFixture() {
     const config = resolveConfig(
       { ...CONFIG, projectPath: dir, recordsRoot: join(dir, 'records') },
       dir,
@@ -245,6 +247,36 @@ describe('versioned library rebuild', () => {
     const service = createLibraryRebuild(config, repo, {
       run: () => asyncResult(() => completed(JSON.stringify({ candidates: [candidate] }))),
     })
+    return { service, candidate, config }
+  }
+
+  it('refuses to publish when the planned entry id disagrees with the header in its body', async () => {
+    const { service, candidate } = await draftFixture()
+    const original = planning.planRebuild
+    const fault = vi.spyOn(planning, 'planRebuild').mockImplementationOnce((input) => {
+      const plan = original(input)
+      return {
+        ...plan,
+        publish: plan.publish.map((write) => ({ ...write, id: 'rules.different' })),
+      }
+    })
+    try {
+      const { runId } = await service.start({ by: 'owner', source: 'test' })
+      await service.whenIdle()
+      const run = service.status(runId)
+      if (run?.reportPath === undefined || run.reportPath === '') throw new Error('缺少运行报告')
+      const report: unknown = JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8'))
+      expect(report).toMatchObject({ published: [] })
+      expect(asRecord(report)?.['errors']).toContain('rules.different：条目身份不一致')
+      expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+      expect(repo.libraryStore.latestVersion('rules.different')).toBe(0)
+    } finally {
+      fault.mockRestore()
+    }
+  })
+
+  it('writes a draft version to the store instead of a project document', async () => {
+    const { service, candidate, config } = await draftFixture()
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
 
