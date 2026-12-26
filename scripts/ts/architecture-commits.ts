@@ -52,6 +52,7 @@ interface CommitSource {
   readonly source: string
   readonly manifest: string
   readonly toolPrefix: string | undefined
+  readonly firstParentChanges?: ReadonlyMap<string, ReturnType<typeof architectureFileChanges>>
 }
 
 function git(root: string, args: readonly string[], input?: string): Buffer {
@@ -125,9 +126,11 @@ function materialize(input: CommitSource, directory: string, commit: string): nu
   return files.filter(({ path }) => path.endsWith('.ts')).length
 }
 
-export function inspectCommittedSources(root: string, commit: string) {
+export function inspectCommittedSources(root: string, commit: string, policyRef = 'HEAD') {
   if (!architectureCommitSha(commit)) throw new Error('需要完整 Git SHA')
-  return withCommitSource(root, 'HEAD', (input) => {
+  if (policyRef !== 'HEAD' && !architectureCommitSha(policyRef))
+    throw new Error('需要完整契约版本 SHA')
+  return withCommitSource(root, policyRef, (input) => {
     const directory = join(input.scratch, commit)
     mkdirSync(directory)
     materialize(input, directory, commit)
@@ -287,12 +290,33 @@ function graphForSelection(
   return selected === commit && completeGraph(report) ? { libraryGraph: report.moduleGraph } : {}
 }
 
+function commitChanges(input: CommitSource, parent: string, commit: string) {
+  return (
+    input.firstParentChanges?.get(commit) ??
+    architectureFileChanges(
+      git(input.root, [
+        'diff',
+        '--numstat',
+        '-z',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-renames',
+        '--diff-algorithm=myers',
+        parent,
+        commit,
+        '--',
+        input.source,
+      ]).toString('utf8'),
+    )
+  )
+}
+
 function measureCommits(
   input: CommitSource,
   commits: readonly string[][],
-  includeFirst: boolean,
-  includeWindow: boolean,
+  options: { includeFirst: boolean; includeWindow: boolean; read?: typeof readCommit },
 ) {
+  const { includeFirst, includeWindow, read = readCommit } = options
   const measurementSha256 = measurementDigest()
   const points = []
   const selected = selectionForLibrary(includeWindow, commits)
@@ -301,7 +325,7 @@ function measureCommits(
   let previous: (CommitReport & { commit: string }) | undefined
   for (const [object, at] of commits) {
     const commit = requireValue(object)
-    const current = readCommit(input, commit, !includeWindow)
+    const current = read(input, commit, !includeWindow)
     const { report } = current
     const committedAt = requireValue(at)
     if (!includeWindow || previous || includeFirst) {
@@ -311,23 +335,7 @@ function measureCommits(
       })
     }
     if (previous || includeFirst) {
-      const files = previous
-        ? architectureFileChanges(
-            git(input.root, [
-              'diff',
-              '--numstat',
-              '-z',
-              '--no-ext-diff',
-              '--no-textconv',
-              '--no-renames',
-              '--diff-algorithm=myers',
-              previous.commit,
-              commit,
-              '--',
-              input.source,
-            ]).toString('utf8'),
-          )
-        : []
+      const files = previous ? commitChanges(input, previous.commit, commit) : []
       if (includeWindow && previous)
         window.push({ committedAt, files: files.map(({ path }) => path) })
       points.push({
@@ -407,28 +415,107 @@ function firstParentCommits(root: string, commit: string, limit: number): readon
     .reverse()
 }
 
-export function evaluateArchitectureCommit(root: string, commit: string) {
-  if (!architectureCommitSha(commit)) throw new Error('需要完整的 Git 提交 SHA')
+function assertRepositoryRoot(root: string) {
   const repository = git(root, ['rev-parse', '--show-toplevel']).toString('utf8').trim()
   if (realpathSync(repository) !== realpathSync(root))
     throw new Error('工作区不是 Git 项目的根目录')
+}
+
+function evaluatePair(
+  source: CommitSource,
+  commits: readonly string[][],
+  base: string,
+  read = readCommit,
+) {
+  const point = requireValue(
+    measureCommits(source, commits, {
+      includeFirst: commits.length === 1,
+      includeWindow: false,
+      read,
+    }).at(-1),
+  )
+  if (point.fitnessFunctions.every(({ status }) => status === 'unavailable')) {
+    throw new Error('架构评估无法读取该提交的有效源码和契约')
+  }
+  return point.commit === base
+    ? point
+    : {
+        ...point,
+        observationBatches: point.observationBatches.filter(
+          ({ metric }) => metric !== 'policy-exceptions',
+        ),
+      }
+}
+
+export function evaluateArchitectureCommit(root: string, commit: string) {
+  if (!architectureCommitSha(commit)) throw new Error('需要完整的 Git 提交 SHA')
+  assertRepositoryRoot(root)
   const base = git(root, ['rev-parse', 'HEAD']).toString('utf8').trim()
   const commits = firstParentCommits(root, commit, 2)
   if (commits.at(-1)?.[0] !== commit) throw new Error('Git 提交身份不匹配')
-  return withCommitSource(root, base, (source) => {
-    const point = requireValue(measureCommits(source, commits, commits.length === 1, false).at(-1))
-    if (point.fitnessFunctions.every(({ status }) => status === 'unavailable')) {
-      throw new Error('架构评估无法读取该提交的有效源码和契约')
-    }
-    return commit === base
-      ? point
-      : {
-          ...point,
-          observationBatches: point.observationBatches.filter(
-            ({ metric }) => metric !== 'policy-exceptions',
-          ),
-        }
+  return withCommitSource(root, base, (source) => evaluatePair(source, commits, base))
+}
+
+function mainTip(root: string) {
+  return git(root, ['show-ref', '--verify', '--hash', 'refs/heads/main']).toString('utf8').trim()
+}
+
+function selectedPairs(root: string, tip: string, selected: readonly string[]) {
+  const requested = new Set(selected)
+  if (
+    !selected.length ||
+    selected.length > DEFAULT_LIMIT ||
+    requested.size !== selected.length ||
+    !selected.every(architectureCommitSha)
+  )
+    throw new Error('需要 1 到 ' + String(DEFAULT_LIMIT) + ' 个不重复的完整提交 SHA')
+  const history = firstParentCommits(root, tip, DEFAULT_LIMIT + 1)
+  const pairs = []
+  for (let index = Math.max(0, history.length - DEFAULT_LIMIT); index < history.length; index++) {
+    if (requested.has(requireValue(history[index]?.[0])))
+      pairs.push(history.slice(Math.max(0, index - 1), index + 1))
+  }
+  if (pairs.length !== selected.length) throw new Error('选中提交超出 main 第一父窗口')
+  return { pairs, history }
+}
+
+function mainlineWindow(source: CommitSource, history: readonly string[][]) {
+  const firstParentChanges = new Map<string, ReturnType<typeof architectureFileChanges>>()
+  const window = history.slice(1).map(([object, at], index) => {
+    const commit = requireValue(object)
+    const files = commitChanges(source, requireValue(history[index]?.[0]), commit)
+    firstParentChanges.set(commit, files)
+    return { committedAt: requireValue(at), files: files.map(({ path }) => path) }
   })
+  return { firstParentChanges, evidence: changeWindowEvidence(window) }
+}
+
+export function evaluateArchitectureMainline(
+  root: string,
+  tip: string,
+  selected: readonly string[],
+) {
+  assertRepositoryRoot(root)
+  if (!architectureCommitSha(tip) || mainTip(root) !== tip)
+    throw new Error('main 顶端与指定 SHA 不符')
+  const { pairs, history } = selectedPairs(root, tip, selected)
+  const points = withCommitSource(root, tip, (source) => {
+    let latest: { commit: string; value: CommitReport } | undefined
+    const read: typeof readCommit = (input, commit, observations) => {
+      if (latest?.commit === commit) return latest.value
+      const value = readCommit(input, commit, observations)
+      latest = { commit, value }
+      return value
+    }
+    const window = selected.includes(tip) ? mainlineWindow(source, history) : undefined
+    const input = window ? { ...source, firstParentChanges: window.firstParentChanges } : source
+    const batch = pairs.map((pair) => evaluatePair(input, pair, tip, read))
+    const last = batch.at(-1)
+    if (last && window) last.evidence = { ...last.evidence, ...window.evidence }
+    return batch
+  })
+  if (mainTip(root) !== tip) throw new Error('采集期间 main 已切换，请重新采集')
+  return points
 }
 
 export function collectArchitectureCommits(
@@ -443,7 +530,7 @@ export function collectArchitectureCommits(
   const base = git(root, ['rev-parse', 'HEAD']).toString('utf8').trim()
   const commits = firstParentCommits(root, base, limit + 1)
   const points = withCommitSource(root, base, (source) =>
-    measureCommits(source, commits, commits.length <= limit, true),
+    measureCommits(source, commits, { includeFirst: commits.length <= limit, includeWindow: true }),
   )
   if (git(root, ['rev-parse', 'HEAD']).toString('utf8').trim() !== base) {
     throw new Error('采集期间 HEAD 已切换，请重新采集')
@@ -470,7 +557,15 @@ if (
         throw new Error('需要指定 ' + name)
       return value
     }
-    if (process.argv.includes('--commit')) {
+    if (process.argv.includes('--mainline') || process.argv.includes('--selected')) {
+      if (process.argv.length !== 6) throw new Error('批量评估只接受 --mainline 与 --selected')
+      const points = evaluateArchitectureMainline(
+        root,
+        flag('--mainline'),
+        flag('--selected').split(','),
+      )
+      console.log(JSON.stringify(points))
+    } else if (process.argv.includes('--commit')) {
       const evaluated = evaluateArchitectureCommit(root, flag('--commit'))
       const output = process.argv.includes('--observation-artifact')
         ? { schemaVersion: 1, observations: evaluated.observationBatches }

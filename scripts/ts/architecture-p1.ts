@@ -20,6 +20,7 @@ import {
   ArchitectureP1Store,
   ARCHITECTURE_P1_SCHEMA,
 } from '../../packages/forgeloop/src/records/architecture-p1.ts'
+import { architectureCommitSha } from '../../packages/forgeloop/src/records/architecture-metrics.ts'
 import { inspectCommittedSources } from './architecture-commits.ts'
 import {
   aggregateComplexity,
@@ -94,6 +95,7 @@ export interface P1CommitFacts {
 export type SourceFacts = { complexity: FileComplexity; signals: FileSignals }
 export interface P1FactCache {
   scope: string
+  policyRef?: string | undefined
   cacheHits: { snapshots: number; files: number; changes: number }
   readonly used: Set<string>
   readonly snapshots: Map<string, StoredFacts>
@@ -342,7 +344,7 @@ function factsFor(
   }
   const evalStart = performance.now()
   try {
-    const scan = inspectCommittedSources(root, info.sha)
+    const scan = inspectCommittedSources(root, info.sha, cache.policyRef)
     cache.timings.evaluatorMs += Math.round(performance.now() - evalStart)
     graph = scan.graph.map((node) => ({ ...node, dependsOn: [...node.dependsOn] }))
     digests = {
@@ -398,9 +400,16 @@ function factsFor(
   return facts
 }
 
-function layerDefinitions(root: string): readonly { name: string; mayImport: readonly string[] }[] {
+function layerDefinitions(
+  root: string,
+  policyRef?: string,
+): readonly { name: string; mayImport: readonly string[] }[] {
   const contract = asRecord(
-    JSON.parse(readFileSync(join(root, 'contracts/architecture.json'), 'utf8')),
+    JSON.parse(
+      policyRef === undefined
+        ? readFileSync(join(root, 'contracts/architecture.json'), 'utf8')
+        : git(root, ['show', policyRef + ':contracts/architecture.json']),
+    ),
   )
   const layers = contract?.['layers']
   if (!Array.isArray(layers)) return []
@@ -420,8 +429,8 @@ function layerDefinitions(root: string): readonly { name: string; mayImport: rea
   return result
 }
 
-export function layerOrderOf(root: string): readonly string[] {
-  const layers = layerDefinitions(root)
+export function layerOrderOf(root: string, policyRef?: string): readonly string[] {
+  const layers = layerDefinitions(root, policyRef)
   const names = layers.map((layer) => layer.name)
   const incoming = new Map<string, number>(names.map((name) => [name, 0]))
   for (const layer of layers)
@@ -869,7 +878,7 @@ function prepareCollection(
     windowStart: Math.max(0, cutoffIndex - limit + 1),
     windowSpecs,
     historyCommits,
-    layerOrder: layerOrderOf(root),
+    layerOrder: layerOrderOf(root, cache.policyRef),
   }
 }
 
@@ -893,7 +902,7 @@ function refComplexity(input: {
 }
 
 interface PersistInput {
-  readonly referenceOnly: boolean
+  readonly selected: ReadonlySet<string> | undefined
   readonly root: string
   readonly databasePath: string
   readonly project: string
@@ -958,6 +967,7 @@ function persistCollection(input: PersistInput): void {
         },
       },
     })
+    if (input.cache.policyRef !== undefined) assertMainline(input.root, input.prepared.ref)
     database.exec('COMMIT')
   } finally {
     database.close()
@@ -988,6 +998,7 @@ function writeHistoricalDetails(
   })
   const graph = facts.graph ?? []
   const layerMap = Object.fromEntries(graph.map((node) => [node.path, node.layer]))
+  let hotspotRows = 0
   for (const window of windowSpecs) {
     const params = {
       commits: history,
@@ -996,16 +1007,13 @@ function writeHistoricalDetails(
       graphSnapshots: snapshot.graphSnapshots,
     }
     const label = evolutionWindowLabel(window)
-    store.replaceEvolution(
-      input.project,
-      info.sha,
-      label,
-      evaluateEvolutionWindow({
-        ...params,
-        complexitySnapshots: snapshot.complexitySnapshots,
-        layerMap,
-      }),
-    )
+    const report = evaluateEvolutionWindow({
+      ...params,
+      complexitySnapshots: snapshot.complexitySnapshots,
+      layerMap,
+    })
+    hotspotRows += report.files.length
+    store.replaceEvolution(input.project, info.sha, label, report)
     store.replaceWeightedPropagation(
       input.project,
       info.sha,
@@ -1022,6 +1030,7 @@ function writeHistoricalDetails(
     semantic,
   )
   return {
+    hotspotRows,
     windowStart: first.sha,
     windowEnd: info.sha,
     layerOrder: input.prepared.layerOrder,
@@ -1032,35 +1041,37 @@ function writeHistoricalDetails(
 function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void {
   const { prepared } = input
   for (const info of prepared.window) {
+    if (input.selected && !input.selected.has(info.sha)) continue
     const facts = factsFor(input.root, info, input.cache, input.log)
     const point = input.series.find((entry) => entry.commit === info.sha)
     const isRef = info.sha === prepared.ref
-    if (!isRef && input.referenceOnly) continue
     if (facts.files === null || facts.graph === null) throw new Error('历史快照不完整 ' + info.sha)
     const risk = input.riskHistory.get(info.sha)
-    const detail = isRef ? {} : writeHistoricalDetails(store, input, info, facts)
+    if (!risk || !point) throw new Error('历史度量不完整 ' + info.sha)
+    const detail = isRef
+      ? { hotspotRows: input.reports.reduce((sum, report) => sum + report.files.length, 0) }
+      : writeHistoricalDetails(store, input, info, facts)
     store.replaceSnapshot({
       project: input.project,
       commit: info.sha,
       algorithmVersion: P1_ALGORITHM_VERSION,
       generatedAt: input.generatedAt,
       payload: {
-        commit: info.sha,
-        committedAt: info.committedAt,
+        ...point,
         parent: info.parent,
         algorithmVersion: P1_ALGORITHM_VERSION,
         riskAlgorithm: {
           ...ARCHITECTURE_RISK_ALGORITHM,
           inputs: 'typescript-guards-and-declared-relationships-v1',
         },
-        riskThresholds: risk?.thresholds,
+        riskThresholds: risk.thresholds,
+        riskRows: risk.findings.length + risk.resolved.length + risk.unobserved.length,
         moduleCount: facts.graph.length,
-        ...point,
         evaluatorDigests: facts.evaluatorDigests,
         windowStart: prepared.first.sha,
         windowEnd: prepared.ref,
         ...detail,
-        ...(risk ? { riskSummary: riskSummaryOf(risk) } : {}),
+        riskSummary: riskSummaryOf(risk),
         ...(isRef
           ? {
               complexity: input.refAggregate,
@@ -1079,7 +1090,7 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
         file.functions.map((value, ordinal) => ({ path: file.path, ordinal, value })),
       ),
     )
-    if (risk) store.replaceRisks(input.project, info.sha, risk)
+    store.replaceRisks(input.project, info.sha, risk)
   }
 }
 
@@ -1111,6 +1122,7 @@ function writeRefRows(store: ArchitectureP1Store, input: PersistInput): void {
 }
 
 export interface P1CollectionSummary {
+  readonly snapshotReads: number
   readonly cacheHits: P1FactCache['cacheHits']
   readonly project: string
   readonly ref: string
@@ -1180,6 +1192,7 @@ function summaryOf(input: {
 }): P1CollectionSummary {
   const last = input.propagationReports.at(-1)
   return {
+    snapshotReads: input.cache.facts.size,
     cacheHits: input.cache.cacheHits,
     project: input.project,
     ref: input.prepared.ref,
@@ -1260,26 +1273,66 @@ function summaryOf(input: {
   }
 }
 
-export function collectArchitectureP1(input: {
+function assertMainline(root: string, ref: string): void {
+  if (git(root, ['rev-parse', '--verify', 'refs/heads/main']).trim() !== ref)
+    throw new Error('refs/heads/main 与目标提交不一致')
+}
+
+function mainlineSelection(input: P1CollectionInput): ReadonlySet<string> | undefined {
+  if (input.mainlineOnly === undefined) return undefined
+  if (input.referenceOnly === true) throw new Error('--mainline-only 不能与 --reference-only 混用')
+  if (!architectureCommitSha(input.ref)) throw new Error('--mainline-only 需要 --ref 为完整 SHA')
+  const selected = new Set(input.mainlineOnly)
+  if (
+    !selected.has(input.ref) ||
+    selected.size !== input.mainlineOnly.length ||
+    !input.mainlineOnly.every(architectureCommitSha)
+  ) {
+    throw new Error('--mainline-only 需要含主线 tip 且不重复的完整 SHA 清单')
+  }
+  assertMainline(input.root, input.ref)
+  return selected
+}
+
+interface P1CollectionInput {
   readonly root: string
   readonly databasePath: string
   readonly project: string
   readonly ref: string
   readonly reuseDatabase?: string | undefined
   readonly referenceOnly?: boolean
+  readonly mainlineOnly?: readonly string[] | undefined
   readonly limit?: number
   readonly libraryRoot?: string | null
   readonly cache?: P1FactCache
   readonly log?: (line: string) => void
-}): P1CollectionSummary {
+}
+
+function prepareRun(input: P1CollectionInput, cache: P1FactCache) {
+  const selected = mainlineSelection(input)
+  cache.policyRef = selected ? input.ref : undefined
+  const policyPath = (cache.policyRef ?? 'HEAD') + ':contracts/architecture.json'
+  const policy = git(input.root, ['show', policyPath])
+  const scope = analysisScope(policy, input.project, resolve(input.root))
+  loadFacts(input.reuseDatabase ?? input.databasePath, input.project, scope, cache)
+  cache.facts.clear()
+  const prepared = prepareCollection(input.root, input.ref, input.limit ?? 90, cache)
+  if (selected && prepared.window.filter((info) => selected.has(info.sha)).length !== selected.size)
+    throw new Error('--mainline-only 包含本次窗口外的提交')
+  return {
+    selected: input.referenceOnly === true ? new Set([prepared.ref]) : selected,
+    policyPath,
+    policy,
+    prepared,
+  }
+}
+
+export function collectArchitectureP1(input: P1CollectionInput): P1CollectionSummary {
   const started = performance.now()
   const cache = input.cache ?? newP1Cache()
   const log = input.log ?? (() => undefined)
   const generatedAt = new Date().toISOString()
-  const policy = git(input.root, ['show', 'HEAD:contracts/architecture.json'])
-  const scope = analysisScope(policy, input.project, resolve(input.root))
-  loadFacts(input.reuseDatabase ?? input.databasePath, input.project, scope, cache)
-  const prepared = prepareCollection(input.root, input.ref, input.limit ?? 90, cache)
+  const { selected, policyPath, policy, prepared } = prepareRun(input, cache)
   const snapshot = snapshotFacts({
     root: input.root,
     history: prepared.history,
@@ -1344,10 +1397,9 @@ export function collectArchitectureP1(input: {
   const refFiles = endFacts.files
   const semantic = built.semantics.get(prepared.ref)
   if (!semantic) throw new Error('目标提交缺少语义快照')
-  if (git(input.root, ['show', 'HEAD:contracts/architecture.json']) !== policy)
-    throw new Error('采集时架构契约发生变化')
+  if (git(input.root, ['show', policyPath]) !== policy) throw new Error('采集时架构契约发生变化')
   persistCollection({
-    referenceOnly: input.referenceOnly ?? false,
+    selected,
     semantics: built.semantics,
     root: input.root,
     databasePath: input.databasePath,
@@ -1418,6 +1470,9 @@ if (
       ref: flag('--ref'),
       reuseDatabase: process.argv.includes('--reuse-db') ? flag('--reuse-db') : undefined,
       referenceOnly: process.argv.includes('--reference-only'),
+      mainlineOnly: process.argv.includes('--mainline-only')
+        ? flag('--mainline-only').split(',')
+        : undefined,
       limit: process.argv.includes('--limit') ? Number(flag('--limit')) : 90,
       libraryRoot: process.argv.includes('--library-root')
         ? flag('--library-root')
