@@ -412,6 +412,18 @@ it('archives successor evidence beyond the coordinator 24MB cap so plan and dev 
   }
 })
 
+it('supplies the same task test command to the coordinator and its successor without the commit flag', () => {
+  const source = readFileSync(
+    new URL('../../../scripts/ts/real-self-e2e.ts', import.meta.url),
+    'utf8',
+  )
+  expect(source.match(/engineeringFacts: SELF_ENGINEERING_FACTS,/g)).toHaveLength(2)
+  const facts = source.split('const SELF_ENGINEERING_FACTS = [')[1]?.split('\n]')[0]
+  expect(facts).toContain('["node","scripts/m1-check.mjs"]')
+  expect(facts).not.toContain('--workspace')
+  expect(facts).not.toContain('--commit')
+})
+
 it('builds the verification workspace before package test checks run there', () => {
   const source = readFileSync(
     new URL('../../../scripts/ts/real-self-e2e.ts', import.meta.url),

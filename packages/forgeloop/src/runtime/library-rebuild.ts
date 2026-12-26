@@ -564,9 +564,26 @@ export class LibraryRebuildService {
       return
     }
 
-    this.beginPublication(runId, plan, baseline, !failure || candidates.length > 0)
-    const published = this.publish(plan, errors, runId, baseline)
-    if (published.length === plan.publish.length) {
+    const { published, assignments, publishError } = this.publishReviewed({
+      runId,
+      plan,
+      baseline,
+      errors,
+      taxonomy,
+      candidates,
+      nodes,
+      taxonomyErrors,
+      failure,
+    })
+    const outcome = rebuildOutcome({
+      failure,
+      publishError,
+      indexError: taxonomyErrors[0],
+      placementError:
+        merged.size > candidates.length ? invalidCandidates.at(-1)?.reasons[0] : undefined,
+      placed: candidates.length,
+    })
+    if (taxonomyErrors.length === 0) {
       for (const id of completedBatchEvidence({
         plan,
         published,
@@ -577,14 +594,9 @@ export class LibraryRebuildService {
       }))
         completedEvidence.add(id)
     }
-    const publishedIds = new Set(published.map(({ id }) => id))
-    const assignments = mergeAssignments(
-      taxonomy.assignments,
-      candidates.filter(({ id }) => publishedIds.has(id)),
-    )
-    if (!failure) this.saveTaxonomyIfNeeded(projectPath, nodes, assignments, errors)
     const reportPath = this.writeReport({
       runId,
+      outcome,
       baseline: baselineSummary(baseline),
       plan,
       summary,
@@ -614,16 +626,12 @@ export class LibraryRebuildService {
       ).length,
     })
     this.patch(runId, {
-      status: failure ? 'failed' : 'done',
-      error: failure,
+      ...outcome,
       stage: 'done',
-      published: published.length,
-      drafts: published.length,
       conflicts: summary.conflicts,
       unresolved: summary.unresolved,
       finishedAt: this.now(),
       reportPath,
-      publishedJson: JSON.stringify(published),
     })
   }
 
@@ -646,6 +654,41 @@ export class LibraryRebuildService {
         this.deps.config.project,
         buildProposals(plan, baseline, runId, this.now().slice(0, 10)),
       )
+  }
+
+  private publishReviewed(input: {
+    runId: string
+    plan: RebuildPlan
+    baseline: LibraryBaseline
+    errors: string[]
+    taxonomy: LibraryTaxonomy
+    candidates: readonly RebuildCandidate[]
+    nodes: readonly TaxonomyNode[]
+    taxonomyErrors: string[]
+    failure: string
+  }) {
+    const { runId, plan, baseline, errors, taxonomy, candidates, nodes, taxonomyErrors, failure } =
+      input
+    this.beginPublication(runId, plan, baseline, !failure || candidates.length > 0)
+    const publishErrors: string[] = []
+    const published = this.publish(plan, publishErrors, runId, baseline)
+    errors.push(...publishErrors)
+    const publication = {
+      published: published.length,
+      drafts: published.length,
+      publishedJson: JSON.stringify(published),
+    }
+    this.patch(runId, publication)
+    const publishedIds = new Set(published.map(({ id }) => id))
+    const assignments = mergeAssignments(
+      taxonomy.assignments,
+      candidates.filter(({ id }) => publishedIds.has(id)),
+    )
+    if (!failure && taxonomyErrors.length === 0) {
+      this.saveTaxonomyIfNeeded(this.deps.config.projectPath, nodes, assignments, taxonomyErrors)
+      errors.push(...taxonomyErrors)
+    }
+    return { published, assignments, publishError: publishErrors[0] }
   }
 
   private compareBeforePublish(input: {
@@ -1081,6 +1124,7 @@ export class LibraryRebuildService {
   }
 
   private writeReport(input: {
+    outcome: ReturnType<typeof rebuildOutcome>
     runId: string
     baseline: ReturnType<typeof baselineSummary>
     plan: RebuildPlan
@@ -1110,6 +1154,7 @@ export class LibraryRebuildService {
       runId: input.runId,
       project: this.deps.config.project,
       generatedAt: this.now(),
+      outcome: input.outcome,
       baseline: input.baseline,
       totalMaterials: input.materials.materials.length,
       processedMaterials: input.completedEvidence.length,
@@ -1133,7 +1178,7 @@ export class LibraryRebuildService {
       overflow: input.plan.overflow,
       summary: input.summary,
     }
-    writeAtomic(join(dir, 'run.json'), `${JSON.stringify(detail, null, 2)}\n`)
+    writeReportPart(join(dir, 'run.json'), `${JSON.stringify(detail, null, 2)}\n`)
     const lines = [
       `# 需求库重建报告 ${input.runId}`,
       '',
@@ -1203,9 +1248,28 @@ export class LibraryRebuildService {
         : []),
       '',
     ]
-    writeAtomic(join(dir, 'report.md'), `${lines.join('\n')}\n`)
+    writeReportPart(join(dir, 'report.md'), `${lines.join('\n')}\n`)
     return dir
   }
+}
+
+function rebuildOutcome(input: {
+  failure: string
+  publishError: string | undefined
+  indexError: string | undefined
+  placementError: string | undefined
+  placed: number
+}): { status: 'failed' | 'done'; error: string } {
+  const failure = input.failure || (input.publishError ?? input.indexError ?? '')
+  const placement = input.placementError ?? ''
+  return {
+    status: failure || (placement && input.placed === 0) ? 'failed' : 'done',
+    error: failure || placement,
+  }
+}
+
+function writeReportPart(path: string, content: string): void {
+  if (!writeAtomic(path, content)) throw new RebuildError(`报告写入失败：${basename(path)}`)
 }
 
 function hostReleased(pid: number): boolean {

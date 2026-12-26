@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { metricsEvidenceZh } from '../src/client/parts/metrics-evidence-locale'
+import { createHash } from 'node:crypto'
+import { metricsEvidenceEn, metricsEvidenceZh } from '../src/client/parts/metrics-evidence-locale'
 import { workbenchZh } from '../src/client/parts/part-02'
+import { workbenchEn } from '../src/client/parts/part-03'
 import { initReactRuntime } from '../src/client/parts/runtime'
 import { TestMetricsPanel } from '../src/client/parts/test-metrics-panel'
+import {
+  computeVerificationEvidence,
+  type VerificationReportFact,
+} from '../src/domain/test-metrics.js'
 import { makeTestMetrics } from './support/test-metrics-fixture.js'
 
 type Snapshot = ReliabilityContract.ReliabilitySnapshotView
@@ -12,13 +18,16 @@ type Props = Record<string, unknown>
 
 const at = '2026-12-01T08:00:00Z'
 const commit = 'a'.repeat(40)
-const messages: Record<string, string> = { ...workbenchZh, ...metricsEvidenceZh }
-const t: Translator = (key, params) => {
-  let value = messages[key] ?? key
-  for (const [name, replacement] of Object.entries(params ?? {}))
-    value = value.replaceAll('{' + name + '}', String(replacement))
-  return value
+function translator(messages: Record<string, string>): Translator {
+  return (key, params) => {
+    let value = messages[key] ?? key
+    for (const [name, replacement] of Object.entries(params ?? {}))
+      value = value.replaceAll('{' + name + '}', String(replacement))
+    return value
+  }
 }
+
+const t = translator({ ...workbenchZh, ...metricsEvidenceZh })
 
 function gate(id: string, status: Gate['status'], label = ''): Gate {
   return {
@@ -71,7 +80,12 @@ function textOf(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : ''
 }
 
-function panel(snapshot: Partial<Snapshot>, metrics: Partial<Metrics> = {}, project = 'ForgeLoop') {
+function panel(
+  snapshot: Partial<Snapshot>,
+  metrics: Partial<Metrics> = {},
+  project = 'ForgeLoop',
+  translate = t,
+) {
   const nodes: { tag: string; props: Props; text: string }[] = []
   initReactRuntime(() => ({
     createElement(
@@ -86,7 +100,7 @@ function panel(snapshot: Partial<Snapshot>, metrics: Partial<Metrics> = {}, proj
     },
   }))
   const result = TestMetricsPanel({
-    t,
+    t: translate,
     project,
     metrics: { ...makeTestMetrics(), ...metrics },
     measurement: { source: 'snapshot', asOf: at, commit, branch: 'main' },
@@ -308,8 +322,99 @@ it('shows the trusted and total requirement counts and withholds coverage for a 
   expect(view.tone('— 有效负向对照覆盖率')).toBe('idle')
   expect(evidence).not.toContain('100%')
   expect(evidence).not.toContain('1/1')
-  expect(view.rows).toContain('已评估需求（最新尝试） 1/2')
+  expect(view.rows).toContain('有可信证据的需求数 / 全部应评估需求数 1/2')
   expect(view.rows).toContain('报告 SHA-256 未采集 · 1')
+})
+
+function verificationFact(
+  reqId: string,
+  attemptNumber: number,
+  hasDigest: boolean,
+): VerificationReportFact {
+  const identity = {
+    attemptId: `${reqId}-${String(attemptNumber)}`,
+    reqId,
+    planVersion: 1,
+    requirementVersion: 1,
+    candidateSha256: commit,
+    attemptNumber,
+    workspaceSha256: 'b'.repeat(64),
+    project: 'ForgeLoop',
+  }
+  const verificationPlan = { scenarios: [{ scenario: 'release', required: true }] }
+  const reportJson = JSON.stringify({
+    ...identity,
+    verificationPlan,
+    scenarios: [{ scenario: 'release', status: 'pass' }],
+  })
+  return {
+    ...identity,
+    reportJson,
+    reportSha256: hasDigest ? createHash('sha256').update(reportJson).digest('hex') : '',
+    verifiedAt: at,
+    preparedStartedAt: null,
+    verdict: 'pass',
+    failureKind: '',
+  }
+}
+
+describe('Verification evidence wording', () => {
+  it.each([
+    {
+      translate: t,
+      evidenceTitle: '验收场景与验证证据',
+      count: '有可信证据的需求数 / 全部应评估需求数 1/2',
+      missing: '报告 SHA-256 未采集 · 1',
+      coverageLabel: '— 必过场景通过覆盖率',
+      digest: 'SHA-256 摘要已登记且与内容一致',
+      totals: '全部应评估需求数包含窗口内有验证尝试的所有需求',
+      oldReadable: '缺少摘要的旧报告仍可查阅',
+      coverageUnavailable: '任一需求的最新尝试缺少可信证据时，窗口覆盖率显示「—」',
+      legacyCount: '旧版报告 1',
+    },
+    {
+      translate: translator({ ...workbenchEn, ...metricsEvidenceEn }),
+      evidenceTitle: 'Acceptance scenarios and verification evidence',
+      count: 'Requirements with trusted evidence / all requirements to assess 1/2',
+      missing: 'Report SHA-256 Not collected · 1',
+      coverageLabel: '— Required scenario pass coverage',
+      digest: 'the recorded SHA-256 digest matches its contents',
+      totals: 'The total includes every requirement with a verification attempt in the window',
+      oldReadable: 'Older reports without a recorded digest remain available for inspection',
+      coverageUnavailable:
+        'Coverage for the window shows “—” when any latest attempt lacks trusted evidence',
+      legacyCount: 'Legacy-format reports 1',
+    },
+  ])('explains which requirements count when a latest report has no digest (%#)', (expected) => {
+    const evidence = computeVerificationEvidence({
+      reports: [
+        verificationFact('current', 1, true),
+        verificationFact('unanchored', 1, true),
+        verificationFact('unanchored', 2, false),
+      ],
+      from: null,
+      to: new Date('2026-12-02T00:00:00Z'),
+    })
+    expect(evidence).toMatchObject({
+      evaluatedRequirements: 1,
+      requirementsToEvaluate: 2,
+      missingReportDigests: 1,
+      requiredScenarioRate: null,
+    })
+    const view = panel({}, { evidence }, 'ForgeLoop', expected.translate)
+    expect(view.section(expected.evidenceTitle)).toContain(expected.totals)
+    expect(view.rows).toContain(expected.count)
+    expect(view.rows).toContain(expected.missing)
+    expect(view.tone(expected.coverageLabel)).toBe('idle')
+    for (const copy of [expected.digest, expected.oldReadable, expected.coverageUnavailable])
+      expect(view.text).toContain(copy)
+    expect(view.text).toContain('unanchored-1')
+    const legacy = { ...evidence }
+    delete legacy.missingReportDigests
+    expect(panel({}, { evidence: legacy }, 'ForgeLoop', expected.translate).rows).toContain(
+      expected.legacyCount,
+    )
+  })
 })
 
 describe('Verification evidence and delivery', () => {

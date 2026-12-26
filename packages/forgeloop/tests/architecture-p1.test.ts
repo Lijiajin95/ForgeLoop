@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { ArchitectureP1Store } from '../src/records/architecture-p1.js'
+import { ArchitectureP1Store, decodeWindow } from '../src/records/architecture-p1.js'
 import { architectureP1View } from '../src/runtime/architecture-p1-view.js'
 import { measureFileComplexity } from '../../../scripts/ts/support/architecture-complexity.ts'
 import {
@@ -686,6 +686,14 @@ describe('architecture P1 store edge cases', () => {
   })
 })
 
+it('distinguishes a missing or plain window from a corrupt compressed envelope', () => {
+  expect(decodeWindow(undefined)).toBeUndefined()
+  expect(decodeWindow('{"samples":[]}')).toEqual({ samples: [] })
+  for (const raw of ['{"deflateV1":null}', '{"deflateV1":42}', '{"deflateV1":"broken"}']) {
+    expect(() => decodeWindow(raw)).toThrow('架构窗口记录损坏')
+  }
+})
+
 it('publishes only the exact staged reference and rolls back when the point write fails', () => {
   const staged = join(root, 'stage.sqlite')
   const stage = Database.open(staged)
@@ -701,6 +709,12 @@ it('publishes only the exact staged reference and rolls back when the point writ
     source.recordRun({ project, refCommit: COMMIT_A, generatedAt: NOW, payload: { ref: COMMIT_A } })
   }
   stage.close()
+  expect(() =>
+    store.publishStaged(staged, 'p', { commit: COMMIT_A, selected: [COMMIT_B] }, () => {
+      throw new Error('unexpected point write')
+    }),
+  ).toThrow('暂存清单缺少目标提交')
+  expect(store.snapshots('p')).toEqual([])
   expect(() => store.publishStaged(staged, 'p', COMMIT_B, () => {})).toThrow('提交')
   expect(() =>
     store.publishStaged(staged, 'p', COMMIT_A, () => {

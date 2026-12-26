@@ -1520,6 +1520,18 @@ describe('architecture P1 resilience and locale', () => {
   })
 })
 
+it.each([
+  ['observed', '起点已见', 'Present at start'],
+  ['incomparable', '不可比', 'Incomparable'],
+] as const)('labels historical risk state %s', (status, zh, en) => {
+  const view = makeView({ risks: [riskRow({ status })], riskTotal: 1 })
+  for (const language of [0, 1] as const) {
+    const row = oneByAttr(renderSection(view, { language }), 'data-p1-risk')
+    expect(row.props['data-p1-risk-status']).toBe(status)
+    expect(textOf(row)).toContain(language === 0 ? zh : en)
+  }
+})
+
 describe('architecture P1 sparse payloads', () => {
   it('handles a single series point without a baseline and missing ratios', () => {
     const view = makeView({

@@ -156,6 +156,11 @@ const AGENT_MODEL =
   ''
 
 const PROJECT = 'm1-self'
+const SELF_ENGINEERING_FACTS = [
+  '插件源码位于 packages/forgeloop/src/，行为测试位于 packages/forgeloop/tests/，使用 TypeScript 与 Vitest。',
+  '需求已指定任务测试命令。每个任务的 test_command 均使用 ["node","scripts/m1-check.mjs"]，在项目根目录运行。',
+  '按需求限定的文件范围交付。测试入口由验收环境提供，不需要增改根目录清单、依赖或测试脚本。',
+]
 const COORDINATOR_PROFILE = 'm1-self-coordinator'
 const HEADLESS_PROFILE = 'm1-self-headless'
 const TARGET_PROFILE = 'm1-self-target'
@@ -656,6 +661,7 @@ function writeCoordinatorConfig(paths: Paths): void {
     project: PROJECT,
     projectPath: paths.project,
     recordsRoot: paths.recordsRoot,
+    engineeringFacts: SELF_ENGINEERING_FACTS,
     businessContextDoc: '.cache/forgeloop/business-context.md',
     pollSeconds: 2,
     owner: OWNER,
@@ -744,6 +750,7 @@ function writeTargetConfig(paths: Paths): void {
     project: TARGET_ID,
     projectPath: paths.project,
     recordsRoot: join(paths.targetDir, 'records'),
+    engineeringFacts: SELF_ENGINEERING_FACTS,
     pollSeconds: 2,
     owner: TARGET_ID,
     autoAdvance: true,
