@@ -918,6 +918,8 @@ export const PAGE_CSS = `
 .flb-actions-menu summary,.flb-project-menu summary{cursor:pointer;font-size:11px;color:var(--dsw-alias-brand-primary);padding:2px 6px;border:.5px solid var(--dsw-alias-border-l2);border-radius:5px;list-style:none;white-space:nowrap}
 .flb-actions-menu summary::-webkit-details-marker,.flb-project-menu summary::-webkit-details-marker{display:none}
 .flb-actions-menu .flb-card-actions,.flb-project-menu .flb-card-actions{position:absolute;top:100%;right:0;z-index:5;display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 6px 18px rgba(0,0,0,.16);min-width:140px}
+.flb-project-menu .flb-card-actions{background:var(--dsw-alias-bg-layer-1,Canvas)}
+.flb-project-menu summary,.flb-project-menu .flb-project-link{color:var(--dsw-alias-brand-primary,CanvasText)}
 /* 详情与阶段活动窗口：覆盖主体，关闭后回到发起的位置。 */
 .flb-overlay{position:fixed;inset:0;z-index:300;background:rgba(0,0,0,.32);display:flex;justify-content:flex-end}
 .flb-overlay-panel{box-sizing:border-box;width:min(920px,96vw);height:100%;overflow:auto;background:var(--dsw-alias-bg-layer-1);border-left:.5px solid var(--dsw-alias-border-l2);box-shadow:-8px 0 24px rgba(0,0,0,.2);padding:14px}
