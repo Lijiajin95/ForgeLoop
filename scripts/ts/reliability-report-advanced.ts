@@ -17,7 +17,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import vitestConfig from '../../packages/forgeloop/vitest.config.ts'
+import { localCoverageGate } from './reliability-ci.ts'
 import {
   loadContract,
   REPORTS,
@@ -334,15 +334,7 @@ const mutation = runGateScript({
   reportPath: 'reports/mutation-incremental.json',
 })
 
-// ---------------------------------------------------------------- 8. 覆盖率（最近一次真实运行）
-interface CoverageFile {
-  readonly path: string
-  readonly lines: number | null
-  readonly functions: number | null
-  readonly branches: number | null
-}
-
-function coverageFallback(input: {
+function coverageResult(input: {
   reportPath: string
   status: Status
   numerator: number | null
@@ -365,66 +357,11 @@ function coverageFallback(input: {
   })
 }
 
-function pctOf(metrics: unknown, name: string): number | null {
-  if (!isRecord(metrics)) return null
-  const metric = metrics[name]
-  if (!isRecord(metric)) return null
-  const pct = metric['pct']
-  return typeof pct === 'number' ? pct : null
-}
-
-function coverageFilesOf(raw: Record<string, unknown>): CoverageFile[] {
-  const files: CoverageFile[] = []
-  for (const [key, value] of Object.entries(raw)) {
-    if (key === 'total') continue
-    const rel = relative(ROOT, key).split('\\').join('/')
-    if (!rel.startsWith('packages/forgeloop/src/')) continue
-    files.push({
-      path: rel,
-      lines: pctOf(value, 'lines'),
-      functions: pctOf(value, 'functions'),
-      branches: pctOf(value, 'branches'),
-    })
-  }
-  return files
-}
-
-function expectedThresholds(
-  configured: Record<string, unknown>,
-  defaults: { lines: number; functions: number; branches: number },
-  path: string,
-): { lines: number; functions: number; branches: number } {
-  const overrideKey = Object.keys(configured).find(
-    (key) =>
-      !['lines', 'functions', 'branches', 'statements', 'perFile'].includes(key) &&
-      path.endsWith(`/${key}`),
-  )
-  const rawOverride = overrideKey === undefined ? undefined : configured[overrideKey]
-  const override = isRecord(rawOverride) ? rawOverride : {}
-  return {
-    lines: typeof override['lines'] === 'number' ? override['lines'] : defaults.lines,
-    functions:
-      typeof override['functions'] === 'number' ? override['functions'] : defaults.functions,
-    branches: typeof override['branches'] === 'number' ? override['branches'] : defaults.branches,
-  }
-}
-
-function filePasses(file: CoverageFile, expected: ReturnType<typeof expectedThresholds>): boolean {
-  return (
-    file.lines !== null &&
-    file.functions !== null &&
-    file.branches !== null &&
-    file.lines >= expected.lines &&
-    file.functions >= expected.functions &&
-    file.branches >= expected.branches
-  )
-}
-
 function coverageSection(): Section {
   const reportPath = 'packages/forgeloop/coverage/coverage-summary.json'
   const absolute = join(ROOT, reportPath)
   if (!existsSync(absolute)) {
-    return coverageFallback({
+    return coverageResult({
       reportPath,
       status: 'NOT_APPLICABLE',
       numerator: null,
@@ -434,9 +371,10 @@ function coverageSection(): Section {
         '本次未生成 coverage-summary.json；覆盖率由 just coverage 单独门禁，未运行不记为通过。',
     })
   }
-  const ageMs = Date.now() - statSync(absolute).mtimeMs
+  const generatedAt = statSync(absolute).mtime
+  const ageMs = Date.now() - generatedAt.getTime()
   if (ageMs > 24 * 60 * 60 * 1000) {
-    return coverageFallback({
+    return coverageResult({
       reportPath,
       status: 'NOT_APPLICABLE',
       numerator: null,
@@ -447,7 +385,7 @@ function coverageSection(): Section {
   }
   const raw = readJson(absolute)
   if (raw === null) {
-    return coverageFallback({
+    return coverageResult({
       reportPath,
       status: 'ERROR',
       numerator: 0,
@@ -456,37 +394,14 @@ function coverageSection(): Section {
       detail: '覆盖率报告无法解析',
     })
   }
-  const rawThresholds: unknown = vitestConfig.test?.coverage?.thresholds
-  const configured = isRecord(rawThresholds) ? rawThresholds : {}
-  const defaults = {
-    lines: typeof configured['lines'] === 'number' ? configured['lines'] : 90,
-    functions: typeof configured['functions'] === 'number' ? configured['functions'] : 95,
-    branches: typeof configured['branches'] === 'number' ? configured['branches'] : 85,
-  }
-  const files = coverageFilesOf(raw)
-  const passing = files.filter((file) =>
-    filePasses(file, expectedThresholds(configured, defaults, file.path)),
-  )
-  const failing = files.filter((file) => !passing.includes(file))
-  const generatedAt = new Date(statSync(absolute).mtimeMs).toISOString()
-  const failingText = failing.map((file) => file.path).join('、')
-  return section({
-    id: 'coverage',
-    title: '逐文件覆盖率',
-    status: files.length > 0 && failing.length === 0 ? 'PASS' : 'FAIL',
-    numerator: passing.length,
-    denominator: files.length,
-    unit: 'source files',
-    scope: `per-file lines>=${defaults.lines} functions>=${defaults.functions} branches>=${defaults.branches}`,
-    command: 'just coverage',
-    durationMs: null,
-    detail:
-      files.length === 0
-        ? '报告中没有任何 src 文件'
-        : `覆盖报告生成于 ${generatedAt}；未达标：${failingText === '' ? '无' : failingText}`,
+  const gate = localCoverageGate(raw, ROOT)
+  return coverageResult({
+    ...gate,
     reportPath,
+    detail: '覆盖报告生成于 ' + generatedAt.toISOString() + '，' + gate.detail,
   })
 }
+
 const coverage = coverageSection()
 
 const sections = [

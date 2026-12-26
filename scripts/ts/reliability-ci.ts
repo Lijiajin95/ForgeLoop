@@ -10,9 +10,11 @@
  */
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import {
   assessCoverage,
+  COVERAGE_METRICS,
+  coverageGaps,
   coverageGatePasses,
   coveragePolicyFrom,
 } from '../../packages/forgeloop/src/domain/coverage.ts'
@@ -162,14 +164,20 @@ export function coverageScopeDigest(
 }
 
 /** istanbul 汇总 → 快照覆盖率结构；把 CI 绝对路径归一成 packages/forgeloop/...。 */
-export function coverageSummaryOf(raw: Record<string, unknown>): ReliabilityCoverage | null {
+export function coverageSummaryOf(
+  raw: Record<string, unknown>,
+  localRoot?: string,
+): ReliabilityCoverage | null {
   const total = record(raw['total'])
   if (!total) return null
   const records = new Map<string, Record<string, unknown>>()
   for (const [path, value] of Object.entries(raw)) {
     if (path === 'total') continue
-    const normalized = coveragePath(path)
-    if (normalized === null) continue
+    const normalized =
+      localRoot === undefined
+        ? coveragePath(path)
+        : relative(localRoot, resolve(localRoot, path)).replaceAll('\\', '/')
+    if (normalized === null || !normalized.startsWith('packages/forgeloop/src/')) continue
     const metrics = record(value)
     if (metrics === null || records.has(normalized)) return null
     records.set(normalized, metrics)
@@ -203,6 +211,35 @@ function coveragePasses(coverage: ReliabilityCoverage | null): boolean {
     thresholds: coverage.thresholds,
     perFile: coverage.perFile,
   })
+}
+
+export function localCoverageGate(raw: Record<string, unknown>, root: string) {
+  const coverage = coverageSummaryOf(raw, root)
+  const files = coverage?.perFile
+  if (!coverage || !files || files.total === 0) {
+    return {
+      status: 'ERROR' as const,
+      numerator: null,
+      denominator: null,
+      scope: 'just coverage',
+      detail: '覆盖率汇总无效、存在重复路径或缺少本工作树的源码记录',
+    }
+  }
+  const thresholds = coverage.thresholds
+  const totals = coverageGaps({ ...coverage, path: 'total' }, thresholds)
+  const failures = files.failures.map(
+    ({ path, gaps }) => path + ' (' + gaps.map((gap) => gap.metric).join(', ') + ')',
+  )
+  if (totals.length) failures.unshift('total (' + totals.map((gap) => gap.metric).join(', ') + ')')
+  if (files.omittedFailures) failures.push('另有 ' + files.omittedFailures + ' 个文件未达标')
+  return {
+    status: coveragePasses(coverage) ? ('PASS' as const) : ('FAIL' as const),
+    numerator: files.passed,
+    denominator: files.total,
+    scope:
+      'per-file ' + COVERAGE_METRICS.map((metric) => metric + '>=' + thresholds[metric]).join(' '),
+    detail: failures.length ? failures.join('、') : '全部达标',
+  }
 }
 
 export function mutationSummaryOf(raw: Record<string, unknown>): Record<string, unknown> | null {

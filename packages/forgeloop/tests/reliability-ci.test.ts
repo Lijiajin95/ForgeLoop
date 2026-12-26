@@ -7,6 +7,7 @@ import {
   buildCiSnapshot,
   coverageSummaryOf,
   findArtifactFile,
+  localCoverageGate,
 } from '../../../scripts/ts/reliability-ci.ts'
 import {
   arrayFieldOf,
@@ -371,5 +372,67 @@ describe('CI artifact ingestion', () => {
       flakyRate: 33.3,
       repeatConsistency: 33.3,
     })
+  })
+})
+
+describe('advanced report coverage gate', () => {
+  const good = {
+    lines: { pct: 100 },
+    statements: { pct: 90 },
+    functions: { pct: 100 },
+    branches: { pct: 100 },
+  }
+  const source = 'packages/forgeloop/src/domain/work.ts'
+  it('accepts the statement threshold and excludes files outside the workspace', () => {
+    const gate = localCoverageGate(
+      {
+        total: good,
+        [join(root, source)]: good,
+        [join(root, '..', 'other', source)]: {},
+        [join(root, 'packages/forgeloop/tests/example.ts')]: {},
+      },
+      root,
+    )
+    expect(gate).toMatchObject({ status: 'PASS', numerator: 1, denominator: 1 })
+    expect(gate.scope).toContain('statements>=90')
+  })
+
+  it.each([89, undefined])('fails on statements %s even if all other metrics pass', (pct) => {
+    const gate = localCoverageGate(
+      {
+        total: good,
+        [source]: { ...good, statements: pct === undefined ? undefined : { pct } },
+      },
+      root,
+    )
+    expect(gate).toMatchObject({ status: 'FAIL', numerator: 0, denominator: 1 })
+    expect(gate.detail).toContain(source)
+    expect(gate.detail).toContain('statements')
+  })
+
+  it('reports global gaps even when every file passes', () => {
+    const gate = localCoverageGate(
+      { total: { ...good, statements: { pct: 88 } }, [source]: good },
+      root,
+    )
+    expect(gate).toMatchObject({ status: 'FAIL', numerator: 1, denominator: 1 })
+    expect(gate.detail).toContain('statements')
+  })
+
+  it('uses stricter file targets and fails on missing or ambiguous evidence', () => {
+    const strict = localCoverageGate(
+      {
+        total: good,
+        'packages/forgeloop/src/domain/admission.ts': { ...good, lines: { pct: 99 } },
+      },
+      root,
+    )
+    expect(strict.status).toBe('FAIL')
+    expect(strict.detail).toContain('lines')
+    expect(localCoverageGate({ total: good }, root).status).toBe('ERROR')
+    expect(localCoverageGate({ [source]: good }, root).status).toBe('ERROR')
+    expect(
+      localCoverageGate({ total: good, [source]: good, [join(root, source)]: good }, root).status,
+    ).toBe('ERROR')
   })
 })
