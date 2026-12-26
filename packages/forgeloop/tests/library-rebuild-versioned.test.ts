@@ -12,6 +12,7 @@ import { createLibraryRebuild } from '../src/runtime/library-rebuild.js'
 import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
 import { publishLibraryEntry } from '../src/runtime/library-storage.js'
 import { readLibraryDocument } from '../src/runtime/library-docs.js'
+import { writeBackClarificationAnswers } from '../src/runtime/library-writeback.js'
 import { asyncResult } from './support/runtime.js'
 
 let dir = ''
@@ -249,6 +250,77 @@ describe('versioned library rebuild', () => {
     })
     return { service, candidate, config }
   }
+
+  it('preserves the complete versioned baseline across rebuild, confirmation and clarification', async () => {
+    const { service, config, candidate } = await draftFixture()
+    const now = '2026-12-26T12:00:00Z'
+    const directory = join(dir, 'docs/product/library')
+    mkdirSync(directory, { recursive: true })
+    for (let i = 0; i < 108; i++) {
+      const id = `rule.existing-${i}`
+      const header = {
+        id,
+        title: id,
+        summary: '已有结论',
+        topics: [id],
+        status: i < 63 ? 'confirmed' : 'draft',
+        source: 'user:baseline',
+        updatedAt: '2026-12-25',
+      }
+      const body = `<!-- library\n${JSON.stringify(header)}\n-->\n初版`
+      const input = {
+        body,
+        recordsRoot: config.recordsRoot,
+        repo,
+        now,
+        changedBy: 'user:baseline',
+        changeReason: '迁移',
+      }
+      expect(publishLibraryEntry(input).ok).toBe(true)
+      if (i < 6) expect(publishLibraryEntry({ ...input, body: body + '修订' }).ok).toBe(true)
+      if (i >= 98) writeFileSync(join(directory, id + '.md'), body)
+    }
+    const baseline = repo.libraryEntries()
+    const history = baseline.flatMap(({ id }) => repo.libraryStore.versions(id))
+    expect(history).toHaveLength(114)
+    function checkBaseline() {
+      const current = repo.libraryEntries().filter(({ id }) => id.startsWith('rule.existing-'))
+      expect(current).toEqual(baseline)
+      expect(current.flatMap(({ id }) => repo.libraryStore.versions(id))).toEqual(history)
+    }
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+    checkBaseline()
+    expect(service.confirm(runId, 'owner-confirm:web-decision:test').confirmed).toEqual([
+      candidate.id,
+    ])
+    checkBaseline()
+    const question = '是否保留汇总？'
+    vi.spyOn(repo, 'latestLibraryReview').mockReturnValue(
+      JSON.stringify({
+        reviewed: [],
+        used: [],
+        gaps: [
+          { question, topic: 'summary.keep', searched: [], blocking: 'scope', reason: '待明确' },
+        ],
+      }),
+    )
+    writeBackClarificationAnswers({
+      projectPath: dir,
+      repo,
+      now,
+      reqId: 'req-1',
+      questions: [{ questionId: 'q1', text: question }],
+      answer: '保留汇总',
+    })
+    expect(repo.libraryEntry('decision.req-1.q1')).toMatchObject({
+      missing: false,
+      status: 'confirmed',
+    })
+    checkBaseline()
+    expect(repo.libraryEntry(candidate.id)).toMatchObject({ missing: false, status: 'confirmed' })
+  })
 
   it('refuses to publish when the planned entry id disagrees with the header in its body', async () => {
     const { service, candidate } = await draftFixture()
