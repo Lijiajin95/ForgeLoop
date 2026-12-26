@@ -1,37 +1,38 @@
 import { spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { rmSync, writeFileSync } from 'node:fs'
+import { rmSync, writeFileSync, mkdirSync, mkdtempSync, copyFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const ROOT = resolve(import.meta.dirname, '../../..')
-const SRC = resolve(ROOT, 'packages/forgeloop/src')
 const OXLINT = join(ROOT, 'node_modules/oxlint/bin/oxlint')
 
-function lintFile(relative: string): { status: number | null; output: string } {
+function lintFile(root: string, relative: string): { status: number | null; output: string } {
   const result = spawnSync(
     process.execPath,
     [
       OXLINT,
-      `--config=${join(ROOT, '.oxlintrc.json')}`,
-      `--tsconfig=${join(ROOT, 'packages/forgeloop/tsconfig.json')}`,
+      `--config=${join(root, '.oxlintrc.json')}`,
+      `--tsconfig=${join(root, 'packages/forgeloop/tsconfig.json')}`,
       '--type-aware',
       '--deny-warnings',
       relative,
     ],
-    { cwd: ROOT, encoding: 'utf8', timeout: 60_000 },
+    { cwd: root, encoding: 'utf8', timeout: 60_000 },
   )
   return { status: result.status, output: `${result.stdout}${result.stderr}` }
 }
 
 function probe(directory: string, body: string): { status: number | null; output: string } {
-  const relative = `packages/forgeloop/src/${directory}/__assertion_probe_${randomUUID()}.ts`
-  const file = join(SRC, relative.slice('packages/forgeloop/src/'.length))
+  const root = mkdtempSync(join(ROOT, '.assertion-policy-'))
+  const relative = 'packages/forgeloop/src/' + directory + '/probe.ts'
   try {
-    writeFileSync(file, body)
-    return lintFile(relative)
+    mkdirSync(join(root, 'packages/forgeloop/src', directory), { recursive: true })
+    for (const name of ['.oxlintrc.json', 'packages/forgeloop/tsconfig.json'])
+      copyFileSync(join(ROOT, name), join(root, name))
+    writeFileSync(join(root, relative), body)
+    return lintFile(root, relative)
   } finally {
-    rmSync(file, { force: true })
+    rmSync(root, { recursive: true, force: true })
   }
 }
 
