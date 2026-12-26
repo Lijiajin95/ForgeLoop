@@ -240,8 +240,8 @@ export class Repository extends DevSessionStore {
     const requirement = this.getRequirement(input.reqId)
     if (!requirement) throw new RuleViolationError(`未找到需求 ${input.reqId}`)
     if (!input.text.trim()) throw new RuleViolationError('需求修订原文不能为空')
-    const next = this.latestVersionNumber(input.reqId) + 1
     this.db.transaction(() => {
+      const next = this.latestVersionNumber(input.reqId) + 1
       this.db.handle
         .prepare(
           `INSERT INTO requirement_versions (req_id, version, text, created_at, revised_by, source)
