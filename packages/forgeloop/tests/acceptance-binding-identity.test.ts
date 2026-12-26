@@ -288,3 +288,27 @@ describe('legacy acceptance binding', () => {
     expect(candidateAcceptanceFingerprints(repo, REQ, ARTIFACT_SHA)).toEqual([])
   })
 })
+
+it('does not bind an unrelated artifact to a historical row missing its tasks', () => {
+  submit()
+  expect(() => repo.recordTaskPlan(plan([]))).toThrow('任务包至少要有一个任务')
+  repo.recordTaskPlan(plan(['missing']))
+  const legacyDb = Database.open(join(dir, 'records.sqlite'))
+  try {
+    legacyDb.handle
+      .prepare("UPDATE requirement_task_plans SET plan=json_remove(plan,'$.tasks') WHERE req_id=?")
+      .run(REQ)
+  } finally {
+    legacyDb.close()
+  }
+  expect(repo.taskPlan(REQ, 1)?.tasks).toEqual([])
+  verification()
+  review()
+  build()
+  const legacy = expectedAcceptanceFingerprints(repo, REQ, ARTIFACT_SHA)
+  expect(legacy).toHaveLength(2)
+  expect(new Set(legacy).size).toBe(2)
+  artifact('orphan', 'orphan-candidate')
+  expect(expectedAcceptanceFingerprints(repo, REQ, ARTIFACT_SHA)).toEqual(legacy)
+  expect(candidateAcceptanceFingerprints(repo, REQ, ARTIFACT_SHA)).toEqual([])
+})

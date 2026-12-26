@@ -1465,7 +1465,9 @@ describe('AgentRunner persisted and concurrent session evidence', () => {
       existingChildren: ['child-send'],
       withoutOn: true,
       sendMessage: (childId, _content, emit) => {
-        fake.sessions.set(childId, [promptEvent('follow-up')])
+        const history: AnyRecord[] = []
+        history[1] = promptEvent('follow-up')
+        fake.sessions.set(childId, history)
         emit({ ...textEvent('first'), seq: 2 })
         emit({ ...textEvent('duplicate'), seq: 2 })
         emit({ ...turnEndEvent(), seq: 3 })
@@ -1474,6 +1476,36 @@ describe('AgentRunner persisted and concurrent session evidence', () => {
     })
     const result = await runner(fake).run(sendRequest({ timeoutMs: 2000 }))
     expect(result).toMatchObject({ status: 'completed', text: 'first' })
+  })
+
+  it('keeps a stable child identity and lineage when only agent settings are provided', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const lineage = fakeLineage()
+    const runtime = new AgentRunner({ ctx: fake.ctx, agent: config.agent, lineage })
+    const first = await runtime.run(runRequest())
+    const replay = await runtime.run(runRequest({ transcriptPath: transcriptPath('replay') }))
+    expect(first).toMatchObject({ status: 'completed', text: 'child-1' })
+    expect(replay).toMatchObject({
+      status: 'completed',
+      sessionId: first.sessionId,
+      text: 'child-1',
+    })
+    expect(lineage.sessionLink(first.sessionId)).toMatchObject({
+      parentSessionId: 'session-biz',
+      state: 'completed',
+    })
+  })
+
+  it('keeps a timed-out activation cancelled when the host later returns a result', async () => {
+    const pending = Promise.withResolvers<AnyRecord>()
+    const fake = host({ liveParent: 'session-biz', activationResult: () => pending.promise })
+    const lineage = fakeLineage()
+    const result = await runner(fake, lineage).run(runRequest({ timeoutMs: 25 }))
+    expect(result.status).toBe('timeout')
+    pending.resolve({ output: [{ type: 'text', text: 'late result' }], stopReason: 'completed' })
+    await pending.promise
+    expect(lineage.sessionLink(result.sessionId)?.state).toBe('timeout')
+    expect(result.text).not.toContain('late result')
   })
 
   it('binds the requirement version and attempt to a custom preset and continues on resume', async () => {

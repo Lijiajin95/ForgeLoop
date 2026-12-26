@@ -1188,9 +1188,7 @@ class NativeSubagentSession implements AgentSession {
       let cursor = -1
       poll = setInterval(() => {
         void readChildEvents(ctx, childId).then((items) => {
-          for (let index = 0; index < items.length; index += 1) {
-            const event = items[index]
-            if (!event) continue
+          for (const [index, event] of items.entries()) {
             const seq = typeof event['seq'] === 'number' ? event['seq'] : index
             if (seq <= cursor) continue
             cursor = seq

@@ -1356,13 +1356,12 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
   }
 
   private previousFailureEvidence(reportJson: string): string[] {
-    let report: Record<string, unknown> | undefined
+    let report: Record<string, unknown>
     try {
-      report = asRecord(parseJsonObject(reportJson))
+      report = parseJsonObject(reportJson)
     } catch {
       return []
     }
-    if (!report) return []
     const evidence: string[] = []
     const guidance =
       typeof report['failureGuidance'] === 'string' ? report['failureGuidance'].trim() : ''

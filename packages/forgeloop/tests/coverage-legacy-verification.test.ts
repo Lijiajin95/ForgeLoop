@@ -836,6 +836,8 @@ describe('legacy verification script repair', () => {
 
   it.each([
     '{',
+    'null',
+    '[]',
     JSON.stringify({ scenarios: [{}, null, { evidence: '  ' }, { evidence: 'valid stderr' }] }),
   ])(
     'preserves the prior block when the archived report has incomplete evidence (%s)',
@@ -858,7 +860,9 @@ describe('legacy verification script repair', () => {
       expect(outcome.state).toBe('block')
       expect(prompts[0]).toContain('测试命令失败：check-broken')
       expect(prompts[0]).not.toContain('上一次命令输出：undefined')
-      if (reportJson !== '{') expect(prompts[0]).toContain('上一次命令输出：valid stderr')
+      if (reportJson.includes('valid stderr'))
+        expect(prompts[0]).toContain('上一次命令输出：valid stderr')
+      else expect(prompts[0]).not.toContain('上一次命令输出：')
     },
   )
   it.each([

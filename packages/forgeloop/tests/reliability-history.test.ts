@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -10,7 +10,9 @@ import {
   snapshotHistoryPoint,
   type ReliabilitySamplePayload,
 } from '../src/domain/reliability.js'
-import { ReliabilityDashboard } from '../src/runtime/reliability.js'
+import { resolveConfig } from '../src/config.js'
+import * as workspace from '../src/runtime/workspace.js'
+import { ReliabilityDashboard, reliabilityReport } from '../src/runtime/reliability.js'
 import { asyncResult } from './support/runtime.js'
 
 const PROJECT = 'forgeloop'
@@ -432,5 +434,67 @@ describe('reliability sampling', () => {
     }
     const report = await dashboard(() => NOW, { snapshotHistoryLimit: 2 }).report('all')
     expect(report.history.snapshots.map((point) => point.commit)).toEqual(['c3', 'c2'])
+  })
+})
+
+describe('snapshot read failures and commit-distance cache', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+  it('distinguishes an unreadable path from a missing quality snapshot', async () => {
+    const file = join(dir, 'not-a-directory')
+    writeFileSync(file, 'x')
+    const instance = new ReliabilityDashboard({
+      project: PROJECT,
+      projectPath: dir,
+      repository,
+      now: () => NOW,
+      snapshotPath: join(file, 'latest.json'),
+      currentHead: () => Promise.resolve(null),
+    })
+    const { snapshot } = await instance.report('all')
+    expect(snapshot.availability).toBe('invalid')
+    expect(snapshot.error).toContain('无法读取质量快照')
+    expect(snapshot.warnings).toContain(snapshot.error)
+  })
+
+  it.each([
+    { code: 0, stdout: '4', distance: 4 },
+    { code: 1, stdout: '', distance: null },
+  ])(
+    'reuses the measured or unavailable distance only for the same commit pair (%#)',
+    async ({ code, stdout, distance }) => {
+      writeLatest(snapshotJson({ git: { head: 'a'.repeat(40), branch: 'main', dirty: false } }))
+      const git = vi.spyOn(workspace, 'git').mockResolvedValue({ code, stdout, stderr: '' })
+      let head = 'b'.repeat(40)
+      const instance = new ReliabilityDashboard({
+        project: PROJECT,
+        projectPath: dir,
+        repository,
+        now: () => NOW,
+        currentHead: () => Promise.resolve(head),
+      })
+      expect((await instance.report('all')).snapshot.behindCommits).toBe(distance)
+      git.mockResolvedValue({ code: 0, stdout: '7', stderr: '' })
+      expect((await instance.report('all')).snapshot.behindCommits).toBe(distance)
+      head = 'c'.repeat(40)
+      expect((await instance.report('all')).snapshot.behindCommits).toBe(7)
+    },
+  )
+
+  it('finds the default report when an older profile carries an empty snapshot path', async () => {
+    const config = resolveConfig(
+      { project: PROJECT, projectPath: dir, recordsRoot: join(dir, 'records') },
+      dir,
+    )
+    writeLatest(snapshotJson())
+    const report = await reliabilityReport(
+      repository,
+      { ...config, reliabilitySnapshot: '' },
+      () => NOW,
+      'all',
+    )
+    expect(report.snapshot.path).toBe(join(dir, 'reports', 'reliability', 'latest.json'))
+    expect(report.snapshot.commit).toBe('aaa111')
   })
 })
