@@ -150,6 +150,42 @@ it('does not allow a draft to become a formal mapping through review', () => {
   expect(repo.libraryStore.byId('rules.entry')?.status).toBe('draft')
 })
 
+it('rejects a cached review after the source rule is superseded', () => {
+  const { request } = prepare()
+  expect(read().candidates[0]?.status).toBe('confirmed')
+  publish('superseded')
+  expect(read().candidates[0]?.status).toBe('stale')
+  expect(() => read(request)).toThrow(/版本已变化/)
+  expect(read().confirmed).toBe(0)
+})
+
+it('isolates invalid historical citations while retaining the valid candidate', () => {
+  const { request } = prepare()
+  const data = sample(cutoff)
+  const invalid = {
+    from: { kind: 'requirement', id: 'old' },
+    to: { kind: 'file', path: file },
+    evidence: [null, 'library:unrelated@1#' + 'f'.repeat(64)],
+  }
+  repo.architectureP1.replaceSemanticMapping(project, commit, data.algorithmVersion, {
+    ...data,
+    mappings: {
+      ...data.mappings,
+      gitHistoryCandidates: [
+        null,
+        { ...invalid, to: null },
+        { ...invalid, evidence: '' },
+        invalid,
+        ...data.mappings.gitHistoryCandidates,
+      ],
+    },
+  })
+  expect(read().candidates).toMatchObject([
+    { digest: request.digest, id: 'rules.entry', action: 'pending' },
+  ])
+  expect(read(request).confirmed).toBe(1)
+})
+
 it('blocks a registered child agent even with an otherwise valid decision', () => {
   const { request } = prepare()
   repo.libraryStore.db
