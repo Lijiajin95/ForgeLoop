@@ -72,8 +72,8 @@ export function readStateSnapshot(
   repo: Repository,
   snapshotId: string,
 ): string {
-  const row = repo.stateStore.list(500).find((item) => item.snapshotId === snapshotId)
-  if (row === undefined) throw new RuleViolationError(`没有状态快照 ${snapshotId}`)
+  const row = repo.stateStore.byId(snapshotId)
+  if (row === null) throw new RuleViolationError(`没有状态快照 ${snapshotId}`)
   const path = isAbsolute(row.bodyPath) ? row.bodyPath : join(recordsRoot, row.bodyPath)
   if (!existsSync(path)) {
     throw new RuleViolationError(`状态快照正文缺失：${snapshotId}`)

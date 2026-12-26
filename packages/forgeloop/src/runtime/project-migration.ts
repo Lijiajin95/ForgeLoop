@@ -15,7 +15,11 @@ import {
 } from '../domain/migration-plan.js'
 import type { Repository } from '../records/repository.js'
 import { publishLibraryEntry, type PublishResult } from './library-storage.js'
-import { publishStateSnapshot, type PublishStateResult } from './state-storage.js'
+import {
+  publishStateSnapshot,
+  readStateSnapshot,
+  type PublishStateResult,
+} from './state-storage.js'
 
 /** 从项目根一次遍历，避免对子目录重复扫描。 */
 const SCAN_ROOTS: readonly string[] = ['.']
@@ -192,8 +196,27 @@ function migrateState(
   body: string,
   recorder: MigrationRecorder,
 ): void {
-  const id = snapshotIdOf(plan.path)
-  if (input.repo.stateStore.list(1000).some((row) => row.snapshotId === id)) {
+  const firstId = snapshotIdOf(plan.path)
+  const original = input.repo.stateStore.byId(firstId)
+  const id =
+    original && original.bodySha256 !== sha256Of(body)
+      ? firstId + '-' + sha256Of(plan.path + '\n' + body)
+      : firstId
+  if (input.repo.stateStore.byId(id)) {
+    try {
+      if (readStateSnapshot(input.recordsRoot, input.repo, id) !== body)
+        throw new Error('迁移状态快照正文不匹配')
+    } catch (error) {
+      recorder.failed += 1
+      recorder.results.push({
+        path: plan.path,
+        target: 'state',
+        id,
+        ok: false,
+        reason: errorMessage(error),
+      })
+      return
+    }
     recorder.skippedUnchanged += 1
     recorder.results.push({
       path: plan.path,
@@ -251,6 +274,18 @@ function migrateLibrary(
   const chunks = splitByHeadings(body, LIBRARY_MAX_BODY_BYTES)
   for (const [index, chunk] of chunks.entries()) {
     const id = chunks.length === 1 ? entryId : `${entryId}-${index + 1}`
+    const existing = input.repo.libraryStore.byId(id)
+    if (existing && existing.path !== plan.path) {
+      recorder.failed += 1
+      recorder.results.push({
+        path: plan.path,
+        target: 'library',
+        id,
+        ok: false,
+        reason: '条目已绑定其他来源，保留现有版本',
+      })
+      continue
+    }
     if (alreadyMigrated(input, id, withHeader(id, chunk, plan.path))) {
       recorder.skippedUnchanged += 1
       recorder.results.push({
@@ -341,11 +376,11 @@ export function migratedEntryIdOf(repo: Repository, path: string): string | null
 /** 状态快照按来源路径派生 id，已登记即视为已迁移。 */
 export function stateSnapshotMigrated(repo: Repository, path: string): boolean {
   const id = snapshotIdOf(path)
-  return repo.stateStore.list(1000).some((row) => row.snapshotId === id)
+  return repo.stateStore.byId(id) !== null
 }
 
 function entryIdOf(path: string, body: string): string {
-  const headerId = /"id"\s*:\s*"([^"]+)"/.exec(body.slice(0, 400))
+  const headerId = /^<!-- library\s+{[^}]*?"id"\s*:\s*"([^"]+)"/.exec(body.slice(0, 400))
   if (headerId?.[1] !== undefined) return headerId[1]
   const base = path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/, '')
   const prefix = path.startsWith('docs/product/library/') ? base : `doc.${base}`
@@ -394,7 +429,7 @@ function withHeader(id: string, chunk: string, sourcePath: string): string {
     id,
     title,
     status: 'draft',
-    domain: 'reference',
+    domain: sourcePath === 'CONTEXT.md' ? 'glossary' : 'reference',
     topics: id.split('.', 1),
     summary: summary === '' ? title : summary,
     source: `code:${sourcePath}`,
