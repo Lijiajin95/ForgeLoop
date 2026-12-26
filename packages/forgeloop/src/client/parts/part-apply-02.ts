@@ -277,11 +277,11 @@ export function LibraryTopicNavigation({
           'li',
           { key: topic.id },
           button(topic),
-          selectedParent === topic.id && (topic.children?.length ?? 0) > 0
+          selectedParent === topic.id && topic.children && topic.children.length > 0
             ? h(
                 'ul',
                 { className: 'flb-library-topic-list flb-library-topic-children' },
-                ...(topic.children ?? []).map((child: TopicView) =>
+                ...topic.children.map((child: TopicView) =>
                   h('li', { key: child.id }, button(child)),
                 ),
               )
@@ -393,11 +393,9 @@ function rebuildRunText(t: Translator, run: RebuildRunView): string {
 }
 
 function rebuildStatusTextOf(t: Translator, rebuild: RebuildStateView | null): string {
-  if (!rebuild) return ''
-  if (rebuild.phase === 'error') return `${t('product.rebuild.failed')}：${String(rebuild.error)}`
-  if (rebuild.phase === 'starting') return t('product.rebuild.starting')
-  if (!rebuild.run) return ''
-  return rebuildRunText(t, rebuild.run)
+  if (rebuild?.phase === 'error') return `${t('product.rebuild.failed')}：${String(rebuild.error)}`
+  if (rebuild?.phase === 'starting') return t('product.rebuild.starting')
+  return rebuild?.run ? rebuildRunText(t, rebuild.run) : ''
 }
 
 function rebuildBatchesOf(rebuild: RebuildStateView | null): RebuildBatchView[] {
@@ -483,7 +481,7 @@ function bodyBlockOf(t: Translator, entry: LibraryEntryView, state: EntryBodySta
     entry.ref !== undefined && entry.ref !== ''
       ? h('div', { className: 'flb-product-meta' }, t('product.body.ref'), '：', entry.ref)
       : null,
-    state.content !== undefined && state.content !== ''
+    state.content !== ''
       ? h(
           'a',
           {
@@ -494,11 +492,7 @@ function bodyBlockOf(t: Translator, entry: LibraryEntryView, state: EntryBodySta
           t('product.export'),
         )
       : null,
-    h(
-      'div',
-      { className: 'flb-product-body-text flb-md-body' },
-      ...renderMarkdown(state.content ?? ''),
-    ),
+    h('div', { className: 'flb-product-body-text flb-md-body' }, ...renderMarkdown(state.content)),
   )
 }
 
@@ -563,12 +557,11 @@ function useRebuildController(props: {
         setRebuild({ phase: 'error', error: messageOf(error) })
       })
   }
+  const runId = rebuild === null ? null : rebuild.runId
   const cancel = () => {
-    const runId = rebuild === null ? null : rebuild.runId
     read.libraryRebuildCancel({ runId }).catch(() => undefined)
   }
   const confirmDrafts = () => {
-    const runId = rebuild === null ? null : rebuild.runId
     setConfirm({ phase: 'loading' })
     read
       .libraryRebuildConfirm({ runId })
@@ -616,16 +609,17 @@ function RebuildBatchList(props: { t: Translator; batches: readonly RebuildBatch
   )
 }
 
-interface MigrationPlanState {
-  phase: 'idle' | 'loading' | 'done' | 'running' | 'error'
-  toLibrary?: number
-  toState?: number
-  skipped?: number
-  written?: number
-  failed?: number
-  failures?: readonly { readonly path: string; readonly reason: string }[]
-  error?: string
-}
+type MigrationPlanState =
+  | { phase: 'idle' | 'loading' | 'running' }
+  | { phase: 'error'; error: string }
+  | { phase: 'done'; toLibrary: number; toState: number; skipped: number }
+  | {
+      phase: 'done'
+      written: number
+      toState: number
+      failed: number
+      failures: readonly { readonly path: string; readonly reason: string }[]
+    }
 
 /**
  * 项目迁移面板：先看计划去向再执行；不调用模型，执行是同步的。
@@ -693,12 +687,12 @@ function MigrationControls(props: { read: Reader }) {
   const statusText = (): string => {
     if (state.phase === 'loading') return '正在统计迁移范围…'
     if (state.phase === 'running') return '正在执行迁移…'
-    if (state.phase === 'error') return `迁移失败：${String(state.error ?? '')}`
+    if (state.phase === 'error') return `迁移失败：${state.error}`
     if (state.phase === 'done') {
-      if (state.written !== undefined) {
-        return `迁移完成：需求库 ${String(state.written)} 条，状态域 ${String(state.toState ?? 0)} 份，失败 ${String(state.failed ?? 0)} 条`
+      if ('written' in state) {
+        return `迁移完成：需求库 ${String(state.written)} 条，状态域 ${String(state.toState)} 份，失败 ${String(state.failed)} 条`
       }
-      return `待迁移：需求库 ${String(state.toLibrary ?? 0)} 个，状态域 ${String(state.toState ?? 0)} 个，不迁移 ${String(state.skipped ?? 0)} 个`
+      return `待迁移：需求库 ${String(state.toLibrary)} 个，状态域 ${String(state.toState)} 个，不迁移 ${String(state.skipped)} 个`
     }
     return '项目迁移：把项目文档搬进系统，源码不迁移'
   }
@@ -707,7 +701,7 @@ function MigrationControls(props: { read: Reader }) {
     'div',
     { className: 'flb-product-rebuild' },
     h('div', { className: 'flb-product-rebuild-status' }, statusText()),
-    state.failures === undefined || state.failures.length === 0
+    !('failures' in state) || state.failures.length === 0
       ? null
       : h(
           'ul',
@@ -760,8 +754,8 @@ function ProductConfirmStatus(props: { t: Translator; state: ConfirmStateView })
     'div',
     { className: 'flb-product-rebuild-status' },
     t('product.rebuild.confirmed', {
-      count: props.state.confirmed ?? 0,
-      skipped: props.state.skipped ?? 0,
+      count: props.state.confirmed,
+      skipped: props.state.skipped,
     }),
   )
 }

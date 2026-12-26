@@ -1683,3 +1683,23 @@ describe('refresh and cleanup edge cases', () => {
     expect(stateOf('selection')).toMatchObject({ reqId: '' })
   })
 })
+
+it.each(['success', 'failure'])(
+  'ignores a late ops detail %s after leaving the selected event',
+  async (outcome) => {
+    const response = pendingPromise<Record<string, unknown>>()
+    const calls = stubFetch({ 'ops-detail': () => response.promise })
+    render(baseSeed({ view: 'ops', auto: false, opsSelectedId: 'ev-late' }))
+    runEffects()
+    const detail = stateOf('opsDetail')
+    expect(detail).toMatchObject({ phase: 'loading', eventId: 'ev-late' })
+    expect(calls.find((call) => call.endpoint === 'ops-detail')?.body).toMatchObject({
+      eventId: 'ev-late',
+    })
+    clearEffectCleanups()
+    if (outcome === 'success') response.resolve({ event: { eventId: 'ev-late' } })
+    else response.reject(new Error('stale response'))
+    await flushMicrotasks()
+    expect(stateOf('opsDetail')).toBe(detail)
+  },
+)

@@ -1144,26 +1144,20 @@ interface ProductStateView {
   data: ProductDataView | null
   error: string
 }
-interface EntryBodyState {
-  phase: string
-  content?: string
-  ref?: string
-  error?: string
-}
+type EntryBodyState =
+  | { phase: 'loading' }
+  | { phase: 'ready'; content: string; ref: string }
+  | { phase: 'error'; error: string }
 interface RebuildStateView {
   phase?: string | undefined
   runId?: string
   run?: RebuildRunView
   error?: string
 }
-interface ConfirmStateView {
-  phase?: string | undefined
-  confirmed?: number | undefined
-  skipped?: number | undefined
-  busy?: boolean | undefined
-  message?: string | undefined
-  error?: string
-}
+type ConfirmStateView =
+  | { phase: 'loading' }
+  | { phase: 'done'; confirmed: number; skipped: number }
+  | { phase: 'error'; error: string }
 
 interface SessionDataView {
   readonly requirements?: readonly ItemView[]

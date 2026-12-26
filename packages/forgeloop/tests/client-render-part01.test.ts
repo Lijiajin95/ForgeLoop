@@ -516,6 +516,29 @@ describe('client library filters', () => {
     expect(directory.roots[1]?.children).toEqual([])
   })
 
+  it('retains empty topics and counts only registered root and child domains', () => {
+    const nodes = [
+      { id: 'empty', name: '空目录' },
+      { id: 'root', name: '父目录' },
+      { id: 'leaf', parent: 'root', name: '子目录' },
+      { id: 'unused', parent: 'root', name: '没有条目的子目录' },
+    ]
+    const directory = libraryTopicDirectory(
+      [
+        libraryEntryView('e1', 'leaf'),
+        libraryEntryView('e2', 'leaf'),
+        libraryEntryView('e3', 'unknown'),
+      ],
+      nodes,
+    )
+    expect(directory.roots.map((row) => [row.id, row.count])).toEqual([
+      ['empty', 0],
+      ['root', 2],
+    ])
+    expect(directory.roots[1]?.children.map((row) => row.count)).toEqual([2, 0])
+    expect(directory.unclassified).toBe(1)
+  })
+
   it('selects all, unclassified or a topic with its children', () => {
     const nodes = [
       { id: 'product', name: '产品' },
@@ -1227,6 +1250,58 @@ describe('client verification location', () => {
       },
     })
     expect(attempt?.attemptId).toBe('attempt-v1-a1')
+  })
+
+  it('does not treat a historical attempt without a candidate as the current verification', () => {
+    const incomplete = {
+      phase: 'ready',
+      error: '',
+      data: {
+        verification: { verdict: 'pass' },
+        verificationActivity: [{ attemptNumber: 1, verdict: 'pass' }],
+      },
+    }
+    expect(referencedVerificationAttempt(incomplete)).toBeNull()
+    expect(
+      referencedVerificationAttempt({
+        phase: 'ready',
+        error: '',
+        data: { verification: { candidateSha256: 'candidate' } },
+      }),
+    ).toBeNull()
+  })
+
+  it('locates an older candidate by its attempt number when attempt IDs are unavailable', () => {
+    const node = renderTree(
+      StageActivity({
+        t: translate,
+        stage: 'verification',
+        detail: {
+          phase: 'ready',
+          error: '',
+          data: {
+            verification: { candidateSha256: 'sha-v1', verifiedAt: '2026-01-02T00:00:00Z' },
+            verificationActivity: [
+              {
+                attemptNumber: 1,
+                candidateSha256: 'sha-v1',
+                verifiedAt: '2026-01-02T00:00:00Z',
+                verdict: 'pass',
+              },
+              {
+                attemptNumber: 2,
+                candidateSha256: 'sha-v1',
+                verifiedAt: '2026-01-03T00:00:00Z',
+                verdict: 'block',
+              },
+              { attemptNumber: 1, verdict: 'block' },
+            ],
+          },
+        },
+      }),
+    )
+    const rows = directChildrenByTag(byClass(node, 'flb-stage-activity-list')[0], 'li')
+    expect(rows.map((row) => row.props['data-located'])).toEqual(['false', 'false', 'true'])
   })
 
   it('has nothing to locate when no recorded attempt matches the verdict', () => {

@@ -86,8 +86,8 @@ function opsStat(label: string, value: unknown) {
 function opsMetric(label: string, value: unknown, unit: string, tone: string) {
   return h(
     'div',
-    { className: 'flb-ops-metric', 'data-tone': tone || 'idle' },
-    h('span', { className: 'flb-ops-metric-value' }, `${String(value)}${unit || ''}`),
+    { className: 'flb-ops-metric', 'data-tone': tone },
+    h('span', { className: 'flb-ops-metric-value' }, `${String(value)}${unit}`),
     h('span', { className: 'flb-ops-metric-label' }, label),
   )
 }
@@ -633,7 +633,6 @@ function OpsEventList(props: {
 
 function OpsEventArea(props: {
   t: Translator
-  events: readonly OpsEventView[]
   visible: readonly OpsEventView[]
   selected: OpsEventView | null
   detail: OpsDetailStateView | null
@@ -642,7 +641,7 @@ function OpsEventArea(props: {
   onSelect: (eventId: string) => void
   onAction: OpsActionHandler
 }) {
-  if (props.events.length === 0) return h(OpsEmpty, { t: props.t })
+  if (!props.selected) return h(OpsEmpty, { t: props.t })
   if (props.visible.length === 0)
     return h('div', { className: 'flb-empty' }, props.t('ops.noEvents'))
   return h(
@@ -654,16 +653,14 @@ function OpsEventArea(props: {
       selected: props.selected,
       onSelect: props.onSelect,
     }),
-    props.selected
-      ? h(OpsDetailBody, {
-          t: props.t,
-          event: props.selected,
-          detail: props.detail,
-          busy: props.busy,
-          disabled: props.disabled,
-          onAction: props.onAction,
-        })
-      : h('div', { className: 'flb-empty' }, props.t('ops.empty')),
+    h(OpsDetailBody, {
+      t: props.t,
+      event: props.selected,
+      detail: props.detail,
+      busy: props.busy,
+      disabled: props.disabled,
+      onAction: props.onAction,
+    }),
   )
 }
 
@@ -695,7 +692,6 @@ export function OpsPane(props: OpsPaneProps) {
     h(OpsMonitorBar, { t, monitor: summary.monitor ?? null, alerts: summary.alerts }),
     h(OpsEventArea, {
       t,
-      events,
       visible,
       selected,
       detail,

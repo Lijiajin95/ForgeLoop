@@ -717,9 +717,9 @@ function execViewOf(data: ExecutionDataView) {
 
 function execStageText(t: Translator, stage: StageView) {
   if (stage.id === 'dev') {
+    const total = stage.total ?? 0
     return (
-      or(stage.state, '—') +
-      ((stage.total ?? 0) !== 0 ? ' · ' + t('wb.executionTotal', { count: stage.total ?? 0 }) : '')
+      or(stage.state, '—') + (total !== 0 ? ' · ' + t('wb.executionTotal', { count: total }) : '')
     )
   }
   if (stage.id === 'review') {
@@ -1010,6 +1010,7 @@ export function ExecutionProcess(props: {
   const data = state.data
   if (!data) return execMissing(t, state)
   const view = execViewOf(data)
+  const logPath = view.test.path
   const historical = isHistorical(data, attemptId)
   const copySession = historical ? undefined : view.session.dev
   return h(
@@ -1141,14 +1142,14 @@ export function ExecutionProcess(props: {
               },
               t('wb.copy') + ' · ' + t('task.review'),
             ),
-            has(view.test.path)
+            has(logPath)
               ? h(
                   'button',
                   {
                     type: 'button',
                     className: 'flb-link-button',
                     onClick: () => {
-                      wbCopy(view.test.path ?? '', t, setMessage)
+                      wbCopy(logPath, t, setMessage)
                     },
                   },
                   t('wb.copy') + ' · ' + t('task.testLog'),
@@ -1671,7 +1672,7 @@ export function DetailPane(props: DetailPaneProps) {
     ['activity', t('wb.activity')],
     ['tests', t('wb.tests')],
     ['changes', t('wb.changes')],
-  ]
+  ] as const
   return h(
     'aside',
     { className: 'flb-side', 'aria-label': t(`wb.${selectionKind}`) },
@@ -1764,7 +1765,7 @@ export function DetailPane(props: DetailPaneProps) {
             className: 'flb-side-tab',
             'aria-selected': props.tab === key,
             onClick: () => {
-              props.onTab(key ?? '')
+              props.onTab(key)
             },
           },
           label,

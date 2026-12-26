@@ -529,11 +529,10 @@ function useDefaultSelection(input: {
     })
   }, [selection.reqId, requirements.length])
   ReactRuntime.useEffect(() => {
-    if (visible.length === 0) return
-    if (visible.some((requirement: RequirementView) => requirement.reqId === selection.reqId))
-      return
     const first = visible[0]
     if (!first) return
+    if (visible.some((requirement: RequirementView) => requirement.reqId === selection.reqId))
+      return
     setSelection({
       kind: 'requirement',
       reqId: first.reqId,
@@ -1138,7 +1137,7 @@ function renderPageNav(c: BoardController) {
     reliability: t('nav.reliability'),
     ops: t('nav.ops'),
   }
-  const tabs = PAGE_VIEWS.map((key) => [key, labels[key]])
+  const tabs = PAGE_VIEWS.map((key) => [key, labels[key]] as const)
   return h(
     'div',
     { className: 'flb-pagenav' },
@@ -1155,7 +1154,7 @@ function renderPageNav(c: BoardController) {
             className: 'flb-tab',
             'aria-selected': c.filters.view === key,
             onClick: () => {
-              if (key !== undefined && key !== '') c.filters.setView(key)
+              c.filters.setView(key)
               c.navigation.setOverlay('')
             },
           },
@@ -1196,16 +1195,17 @@ function renderPageBar(c: BoardController) {
 }
 
 function renderModeBar(c: BoardController) {
+  const modes = [
+    ['requirement', t('wb.mode.requirement')],
+    ['tasks', t('wb.mode.tasks')],
+  ] as const
   return h(
     'div',
     { className: 'flb-modebar' },
     h(
       'div',
       { className: 'flb-switch', role: 'group', 'aria-label': t('wb.mode.label') },
-      [
-        ['requirement', t('wb.mode.requirement')],
-        ['tasks', t('wb.mode.tasks')],
-      ].map(([key, label]) =>
+      modes.map(([key, label]) =>
         h(
           'button',
           {
@@ -1214,7 +1214,7 @@ function renderModeBar(c: BoardController) {
             className: 'flb-switch-btn',
             'aria-pressed': c.filters.mode === key,
             onClick: () => {
-              if (key !== undefined && key !== '') c.filters.setMode(key)
+              c.filters.setMode(key)
             },
           },
           label,
@@ -1310,9 +1310,8 @@ function renderRequirementGateStatus(current: RequirementView | null) {
 }
 
 function renderRequirementFocus(current: RequirementView | null) {
-  if (!current) return null
-  if (!showsLegacyGateWarnings(current.status)) return null
-  const focus = requirementFocus(t, current)
+  const focus =
+    current && showsLegacyGateWarnings(current.status) ? requirementFocus(t, current) : null
   if (!focus) return null
   return h('span', { className: 'flb-focus', 'data-tone': focus.tone }, focus.text)
 }
@@ -1363,7 +1362,8 @@ function renderRequirementExtraActions(input: {
 function renderStageBar(c: BoardController) {
   const target = c.derived.stageBarTarget
   if (target === null) return null
-  if (stageActionsFor(target.actions ?? [], 'all').length === 0) return null
+  const actions = target.actions ?? []
+  if (stageActionsFor(actions, 'all').length === 0) return null
   return h(
     'div',
     { className: 'flb-stagebar' },
@@ -1371,7 +1371,7 @@ function renderStageBar(c: BoardController) {
     h(StageActions, {
       t,
       stage: 'all',
-      actions: target.actions ?? [],
+      actions,
       busy: c.actions.action.busy,
       requirement: target,
       tasks: [],
@@ -1523,10 +1523,10 @@ function renderBodyContent(c: BoardController) {
   if (c.derived.requirements.length === 0)
     return renderNoRequirements({ board, setQuery: c.query.setQuery, read: c.read })
   if (c.filters.mode === 'issues') return renderQueuePane(c)
-  if (c.derived.visible.length === 0)
-    return renderNoVisible({ setQuery: c.query.setQuery, setFilter: c.filters.setFilter })
+  const first = c.derived.visible[0]
+  if (!first) return renderNoVisible({ setQuery: c.query.setQuery, setFilter: c.filters.setFilter })
   if (c.filters.mode === 'tasks') return renderAllTasksPane(c)
-  return renderStageBoardPane(c)
+  return renderStageBoardPane(c, c.derived.activeRequirement || first)
 }
 
 function renderBoardLoading(input: { error: string }) {
@@ -1696,20 +1696,19 @@ function renderAllTasksPane(c: BoardController) {
   })
 }
 
-function renderStageBoardPane(c: BoardController) {
+function renderStageBoardPane(c: BoardController, stageRequirement: RequirementView) {
   const derived = c.derived
-  const stageRequirement = derived.activeRequirement || derived.visible[0] || null
   return h(StageBoard, {
     t,
     requirement: stageRequirement,
-    tasks: stageRequirement ? wbTasksOf(derived.allTasks, stageRequirement) : [],
-    issues: stageRequirement ? derived.requirementIssues(stageRequirement.reqId) : [],
+    tasks: wbTasksOf(derived.allTasks, stageRequirement),
+    issues: derived.requirementIssues(stageRequirement.reqId),
     detail: c.details.requirement,
     read: c.read,
     selectedPoint: c.navigation.selectedPoint,
     onSelectPoint: c.navigation.setSelectedPoint,
     onOpenTask: (taskId: string, nextTab: string) => {
-      if (stageRequirement) c.navigation.openTask(stageRequirement.reqId, taskId, nextTab)
+      c.navigation.openTask(stageRequirement.reqId, taskId, nextTab)
     },
     onStageActivity: c.navigation.openStageActivity,
     onOpenQueue: () => {

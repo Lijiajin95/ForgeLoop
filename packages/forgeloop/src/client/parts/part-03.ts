@@ -1852,7 +1852,7 @@ function requirementStageText(t: Translator, item: ItemView) {
 }
 function useSessionSnapshot(
   t: Translator,
-  sessionId: string | undefined,
+  sessionId: string,
   visible: boolean,
   seq: number | undefined,
 ) {
@@ -1869,11 +1869,9 @@ function useSessionSnapshot(
     const tick = async () => {
       try {
         const value = await reader.session({}, controller.signal)
-        if (!controller.signal.aborted)
-          setState({ phase: 'ready', sessionId: sessionId ?? '', data: value })
+        if (!controller.signal.aborted) setState({ phase: 'ready', sessionId, data: value })
       } catch {
-        if (!controller.signal.aborted)
-          setState({ phase: 'error', sessionId: sessionId ?? '', data: null })
+        if (!controller.signal.aborted) setState({ phase: 'error', sessionId, data: null })
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(tick, 4000)
       }
@@ -1886,9 +1884,11 @@ function useSessionSnapshot(
   }, [visible, sessionId, seq, t])
   return state
 }
-function requirementProgressMessage(t: Translator, requirements: readonly ItemView[]) {
-  const requirement = requirements[0]
-  if (!requirement) return null
+function requirementProgressMessage(
+  t: Translator,
+  requirements: readonly ItemView[],
+  requirement: ItemView,
+) {
   return conversationMessage(
     'plan-progress',
     h('strong', { className: 'flb-conversation-author' }, t('chat.backgroundUpdate')),
@@ -1925,13 +1925,14 @@ export function RequirementsTail(props: RequirementsTailProps) {
   const latestTurn =
     typeof props.useChat === 'function' ? props.useChat(selectLatestTurn) : undefined
   const visible = sessionTailVisible(sessionId, preset, props.turn, latestTurn)
-  const state = useSessionSnapshot(t, sessionId, visible, props.seq)
+  const state = useSessionSnapshot(t, sessionId ?? '', visible, props.seq)
   if (!visible || state.sessionId !== sessionId) return null
   if (state.phase === 'error') {
     return conversationMessage('receipt', conversationBody(t('chat.progressUnavailable')))
   }
   const requirements = state.data?.requirements ?? []
-  if (!requirements.length) return null
+  const first = requirements[0]
+  if (!first) return null
   const pending = pendingClarifications(requirements)
   if (pending.length) {
     return h(ConversationClarifications, {
@@ -1942,7 +1943,7 @@ export function RequirementsTail(props: RequirementsTailProps) {
       inputActions: props.inputActions,
     })
   }
-  return requirementProgressMessage(t, requirements)
+  return requirementProgressMessage(t, requirements, first)
 }
 
 export function ConversationClarifications(props: {

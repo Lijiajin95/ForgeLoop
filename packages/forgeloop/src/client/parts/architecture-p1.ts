@@ -88,12 +88,10 @@ interface ColumnSpec {
   readonly head?: boolean | undefined
 }
 
-interface RowSpec {
+type RowSpec = {
   readonly key: string
   readonly attrs?: Record<string, string> | undefined
-  readonly cells?: readonly React.ReactNode[] | undefined
-  readonly raw?: React.ReactNode | undefined
-}
+} & ({ readonly cells: readonly React.ReactNode[] } | { readonly raw: React.ReactElement })
 
 function dataTable(
   columns: readonly ColumnSpec[],
@@ -122,9 +120,9 @@ function dataTable(
           h(
             'tr',
             { key: row.key, ...(row.attrs ?? {}) },
-            row.raw !== undefined
+            'raw' in row
               ? row.raw
-              : (row.cells ?? []).map((cell, index) =>
+              : row.cells.map((cell, index) =>
                   columns[index]?.head === true
                     ? h('th', { key: index, scope: 'row' }, cell)
                     : h('td', { key: index }, cell),
@@ -216,11 +214,10 @@ function metricText(value: number | null, kind: MetricKind): string {
 }
 
 function metricDelta(current: number | null, baseline: number | null, kind: MetricKind): string {
-  if (current === null || baseline === null) return '—'
+  if (kind === 'gini' || current === null || baseline === null) return '—'
   const difference = current - baseline
   if (kind === 'ratio') return (difference > 0 ? '+' : '') + (difference * 100).toFixed(2) + ' pp'
   if (kind === 'score') return (difference > 0 ? '+' : '') + difference.toFixed(4)
-  if (kind === 'gini') return '—'
   const rounded = Math.round(difference)
   return (rounded > 0 ? '+' : '') + String(rounded)
 }

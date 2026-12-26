@@ -238,6 +238,8 @@ function RequirementCardSummary(props: {
   const t = props.t
   const requirement = props.requirement
   const progress = props.progress
+  const failureRounds = requirement.failureRounds ?? 0
+  const clarifications = requirement.clarifications ?? 0
   return [
     h('div', { className: 'flb-card-title', title: requirement.title }, requirement.title),
     h(
@@ -245,7 +247,7 @@ function RequirementCardSummary(props: {
       { className: 'flb-card-meta' },
       h('span', null, requirement.reqId),
       h('span', null, formatMoment(requirement.updatedAt)),
-      (requirement.failureRounds ?? 0) > 0
+      failureRounds > 0
         ? h(
             'span',
             null,
@@ -254,18 +256,14 @@ function RequirementCardSummary(props: {
                 ? 'requirement.failureRoundsUnlimited'
                 : 'requirement.failureRounds',
               {
-                count: requirement.failureRounds ?? 0,
+                count: failureRounds,
                 remaining: requirement.remainingRounds ?? 0,
               },
             ),
           )
         : null,
-      (requirement.clarifications ?? 0) > 0
-        ? h(
-            'span',
-            null,
-            t('requirement.clarifications', { count: requirement.clarifications ?? 0 }),
-          )
+      clarifications > 0
+        ? h('span', null, t('requirement.clarifications', { count: clarifications }))
         : null,
     ),
     progress.total > 0
@@ -1008,6 +1006,7 @@ function analysisSection(t: Translator, data: DetailDataView) {
       children: [h('div', { className: 'flb-muted', key: 'none' }, t('detail.noAnalysis'))],
     })
   }
+  const clarifications = analysis.clarifications ?? []
   return Section({
     title,
     children: [
@@ -1024,12 +1023,12 @@ function analysisSection(t: Translator, data: DetailDataView) {
       listBlock('non-goals', t('detail.nonGoals'), analysis.nonGoals),
       h('div', { className: 'flb-label', key: 'acceptance' }, t('detail.acceptance')),
       h(BulletList, { key: 'acceptance-list', items: analysis.acceptanceCriteria }),
-      (analysis.clarifications?.length ?? 0) > 0
+      clarifications.length > 0
         ? h(
             'div',
             { className: 'flb-block-warn', key: 'clarifications' },
             h('div', { className: 'flb-label' }, t('detail.clarifications')),
-            h(BulletList, { items: (analysis.clarifications ?? []).map((item) => item.text) }),
+            h(BulletList, { items: clarifications.map((item) => item.text) }),
             h('div', { className: 'flb-muted' }, t('detail.clarificationHint')),
           )
         : null,
@@ -1089,6 +1088,7 @@ function planSection(props: {
   const delivered = new Set((props.data.artifacts ?? []).map((artifact) => artifact.taskId))
   const planTasks = plan.tasks ?? []
   const solution = plan.technicalSolution
+  const risks = solution?.risks ?? []
   return Section({
     title: t('detail.plan', { plan: plan.planVersion ?? 0 }),
     children: [
@@ -1100,12 +1100,8 @@ function planSection(props: {
             h('div', { className: 'flb-text' }, solution.summary),
             h('div', { className: 'flb-label' }, t('detail.approach')),
             h(BulletList, { items: solution.approach }),
-            (solution.risks ?? []).length > 0
-              ? h('div', { className: 'flb-label' }, t('detail.risks'))
-              : null,
-            (solution.risks ?? []).length > 0
-              ? h(BulletList, { items: solution.risks ?? [] })
-              : null,
+            risks.length > 0 ? h('div', { className: 'flb-label' }, t('detail.risks')) : null,
+            risks.length > 0 ? h(BulletList, { items: risks }) : null,
           )
         : null,
       ...planTasks.map((task: TaskView) => {

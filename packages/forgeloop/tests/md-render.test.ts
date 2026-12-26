@@ -136,3 +136,8 @@ describe('Markdown 只读渲染', () => {
     expect(() => initReactRuntime(() => null)).toThrow('react 模块缺少 createElement')
   })
 })
+
+it('retains adjacent inline marks in order without introducing empty text segments', () => {
+  const rendered = renderMarkdown('**第一项**[第二项](https://example.com)**第三项**')
+  expect(flatten(rendered)).toEqual(['第一项', '第二项', '第三项'])
+})

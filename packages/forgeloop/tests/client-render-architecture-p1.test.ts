@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 
+import { ArchitectureObservations } from '../src/client/parts/architecture-observations'
 import { ArchitectureP1Section } from '../src/client/parts/architecture-p1'
 import {
   ArchitectureHistory,
@@ -1088,7 +1089,11 @@ describe('architecture P1 local complexity and responsibility', () => {
 
     const gini = oneByAttr(node, 'data-p1-metric', 'gini')
     expect(textOf(gini)).toContain('0.420')
-    expect(textOf(gini)).toContain('—')
+    expect(
+      elementsOf(gini)
+        .filter((el) => el.type === 'td')
+        .map(textOf),
+    ).toEqual(['0.420', '—', '—'])
 
     const decoupling = oneByAttr(node, 'data-p1-metric', 'decouplingScore')
     expect(textOf(decoupling)).toContain('0.7500')
@@ -1915,5 +1920,106 @@ describe('reliability pane P1 wiring', () => {
     expect(text).not.toContain('局部复杂度与职责')
     expect(text).toContain('架构演进')
     expect(byAttr(node, 'data-arch-observation')).toHaveLength(4)
+  })
+})
+
+describe('architecture evidence with partial or newer report data', () => {
+  it('keeps just the selected commit for an unfamiliar reading and formats duration units', () => {
+    const reading: ReliabilityContract.ArchitectureObservationView = {
+      key: 'latency-budget',
+      scope: 'commit',
+      population: ['有效请求', 'Eligible requests'],
+      status: 'measured',
+      state: 'measured',
+      completeness: 'complete',
+      cohort: null,
+      commit: P1_HEAD,
+      from: null,
+      to: P1_AT,
+      sources: [],
+      samples: 7,
+      exclusions: [],
+      values: [
+        {
+          label: ['响应时间', 'Response'],
+          unit: 'ms',
+          value: 82.34,
+          numerator: null,
+          denominator: 7,
+        },
+        {
+          label: ['总耗时', 'Total'],
+          unit: 'seconds',
+          value: 2.97,
+          numerator: null,
+          denominator: 7,
+        },
+      ],
+    }
+    const node = ArchitectureObservations({
+      readings: [reading, { ...reading, commit: P1_PREV, sources: ['outdated.json'], values: [] }],
+      selected: P1_HEAD,
+      language: 1,
+    })
+    const rows = byAttr(node, 'data-architecture-scope-metric', 'latency-budget')
+    expect(rows).toHaveLength(1)
+    const row = textOf(rows[0])
+    expect(row).toContain('latency-budget')
+    expect(row).toContain(P1_HEAD.slice(0, 8))
+    expect(row).toContain('82.3 ms')
+    expect(row).toContain('3.0 s')
+    expect(row).not.toContain('outdated.json')
+    expect(elementsOf(rows[0]).some((el) => el.type === 'details')).toBe(false)
+  })
+
+  it('keeps a measured risk total without inventing identity, layer order or categories', () => {
+    const node = renderSection(
+      makeView({
+        head: null,
+        generatedAt: null,
+        algorithmVersion: null,
+        layerOrder: [],
+        decoupling: { ...makeDecoupling(), layerOrder: [] },
+        riskSummary: { summary: { active: 2 } },
+      }),
+    )
+    const identity = elementsOf(node).find((el) => el.props['className'] === 'flb-arch-identity')
+    expect(identity).toBeDefined()
+    expect(textOf(identity).trim()).toBe('')
+    const decoupling = textOf(oneByAttr(node, 'data-p1-decoupling'))
+    expect(decoupling).toMatch(/层顺序（调用方 → 提供方）\s+—/u)
+    const lifecycle = oneByAttr(node, 'data-p1-risk-lifecycle')
+    expect(textOf(oneByAttr(lifecycle, 'data-p1-lifecycle-count', 'active'))).toContain('2')
+    expect(textOf(lifecycle)).not.toMatch(/按类型|按状态/u)
+    expect(byAttr(lifecycle, 'data-p1-risk-assessments')).toHaveLength(0)
+  })
+
+  it('sorts added exclusion categories after standard ones and renders only measured intersections', () => {
+    const node = renderSection(
+      makeView({
+        windows: [
+          windowView('custom-window', {
+            changeBreakdown: {
+              excluded: {
+                vendor: { changeCount: 19 },
+                test: { changeCount: 4 },
+                asset: { changeCount: 9 },
+              },
+            },
+            intersections: {
+              highFrequencyHighComplexity: [TOP_FILE],
+              highFrequencyHighPropagation: [],
+            },
+          }),
+        ],
+      }),
+    )
+    const excluded = byAttr(node, 'data-p1-excluded')
+    expect(excluded.map((el) => el.props['data-p1-excluded'])).toEqual(['test', 'asset', 'vendor'])
+    expect(textOf(excluded[1])).toContain('9')
+    const intersections = textOf(oneByAttr(node, 'data-p1-intersections'))
+    expect(intersections).toContain(TOP_FILE)
+    expect(intersections).toContain('高频 × 高复杂')
+    expect(intersections).not.toContain('高频 × 高传播')
   })
 })

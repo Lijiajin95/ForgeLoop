@@ -718,6 +718,19 @@ describe('client relations panel', () => {
     expect(onOpenTask).toHaveBeenCalledWith(requirement.reqId, 'task-0', 'relations')
   })
 
+  it('does not draw a dependency edge to a retired predecessor', () => {
+    const node = RelationsPanel({
+      t: translate,
+      requirement,
+      current: null,
+      tasks: [makeTask({ dependsOn: ['retired'] })],
+      onOpenTask: vi.fn(),
+    })
+    expect(byClass(node, 'flb-rel-edge')).toHaveLength(0)
+    expect(textOf(node)).toContain(translate('wb.noPredecessors'))
+    expect(textOf(node)).toContain(translate('wb.dependencies') + ' · 1 / 0')
+  })
+
   it('renders an empty dependency list when there are no tasks', () => {
     const node = RelationsPanel({
       t: translate,
@@ -849,6 +862,21 @@ describe('client task overview', () => {
       onOpenRequirement: vi.fn(),
     })
     expect(textOf(withoutData)).toContain(translate('wb.taskGoal'))
+  })
+
+  it('keeps the goal and an empty test command for legacy tasks without a command', () => {
+    const task: TaskView = {
+      taskId: 'task-1',
+      reqId: 'req-001',
+      planVersion: 2,
+      state: 'pending',
+      goal: '旧版需求',
+      dependsOn: [],
+      files: [],
+    }
+    const node = renderOverview(makeDetailState({ data: null }), { task })
+    expect(textOf(node)).toContain('旧版需求')
+    expect(kvValue(node, translate('task.testCommand'))).toBe('')
   })
 
   it('keeps the heartbeat quiet unless a running task is stale', () => {
@@ -1510,6 +1538,19 @@ describe('client detail pane', () => {
     const renderedActions = renderComponent(actionsNode)
     invoke(buttonByText(renderedActions, translate('action.advance')), 'onClick', domEvent())
     expect(onAction).toHaveBeenCalledWith(requirement, 'advance')
+  })
+
+  it('does not invent actions when a requirement has none advertised', () => {
+    const requirement: RequirementView = {
+      reqId: 'req-001',
+      status: 'draft',
+      version: 3,
+      planVersion: null,
+    }
+    const node = DetailPane(detailProps({ requirement }))
+    const actions = renderComponent(first(node, (element) => element.type === ActionButtons))
+    expect(byClass(actions, 'flb-card-actions')).toHaveLength(1)
+    expect(byClass(actions, 'flb-card-action')).toHaveLength(0)
   })
 
   it('renders the empty selection when no requirement is loaded', () => {

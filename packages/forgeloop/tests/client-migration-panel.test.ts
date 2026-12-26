@@ -387,3 +387,33 @@ it('列出失败条目的具体原因，而不是只给一个失败计数', asyn
   expect(text).toContain('需求库条目 id 只能是小写字母')
   expect(text).not.toContain('doc.readme')
 })
+
+it('keeps failures with only a reason and skips empty or successful migration details', async () => {
+  const mount = mountPanel({
+    read: {
+      projectMigrationPlan: () =>
+        Promise.resolve({ counts: { toLibrary: '3', toState: 1, skipped: null } }),
+      projectMigrationRun: () =>
+        Promise.resolve({
+          failed: 2,
+          results: [
+            null,
+            { reason: '权限不足' },
+            { path: 'bad.md', reason: 123 },
+            {},
+            { ok: true, reason: '已迁移' },
+          ],
+        }),
+    },
+  })
+  click(buttonWithText(treeOf(mount), '查看迁移计划'))
+  await settle()
+  expect(textOf(treeOf(mount))).toContain('需求库 0 个，状态域 1 个，不迁移 0 个')
+  click(buttonWithText(treeOf(mount), '执行迁移'))
+  await settle()
+  const failures: string[] = []
+  walk(treeOf(mount), (node) => {
+    if (node.type === 'li') failures.push(textOf(node))
+  })
+  expect(failures).toEqual(['权限不足', 'bad.md：'])
+})

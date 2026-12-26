@@ -37,7 +37,7 @@ type ReliabilityDevRow = {
   base: MetricView | null | undefined
   text: (metric: MetricView) => string
   unit: string
-  metricKey: string
+  metricKey: 'value' | 'p50Minutes'
 }
 
 export function ReliabilityPane(props: {
@@ -193,16 +193,8 @@ function reliabilityErrorBanner(props: {
   )
 }
 
-function reliabilitySnapshotFlags(snapshot: ReliabilitySnapshot) {
-  const availability = snapshot.availability
-  const missing = availability === 'missing'
-  const invalid = availability === 'invalid'
-  const stale = availability === 'stale'
-  return { missing, invalid, stale, qualityReady: !missing && !invalid }
-}
-
-function reliabilityUnavailableValue(t: Translator, invalid: boolean) {
-  return invalid ? t('reliability.value.unavailable') : t('reliability.value.notCollected')
+function reliabilityQualityReady(snapshot: ReliabilitySnapshot) {
+  return snapshot.availability !== 'missing' && snapshot.availability !== 'invalid'
 }
 
 function reliabilityMeasurementMeta(
@@ -299,14 +291,14 @@ function reliabilityHead(props: {
 function reliabilityVerdictDetail(t: Translator, verdict: ReturnType<typeof reliabilityVerdict>) {
   if (verdict.code === 'failed') {
     const parts: string[] = []
-    if ((verdict.failedGates ?? 0) > 0) {
-      parts.push(t('reliability.verdict.gatesPart', { count: verdict.failedGates ?? 0 }))
+    if (verdict.failedGates > 0) {
+      parts.push(t('reliability.verdict.gatesPart', { count: verdict.failedGates }))
     }
-    if ((verdict.failedTests ?? 0) > 0) {
-      parts.push(t('reliability.verdict.testsPart', { count: verdict.failedTests ?? 0 }))
+    if (verdict.failedTests > 0) {
+      parts.push(t('reliability.verdict.testsPart', { count: verdict.failedTests }))
     }
-    if ((verdict.lowCoverage ?? 0) > 0) {
-      parts.push(t('reliability.verdict.coveragePart', { count: verdict.lowCoverage ?? 0 }))
+    if (verdict.lowCoverage > 0) {
+      parts.push(t('reliability.verdict.coveragePart', { count: verdict.lowCoverage }))
     }
     return parts.join(t('reliability.verdict.join'))
   }
@@ -379,21 +371,6 @@ function reliabilityDevDeltaText(
   const diff = Math.round((current - previous) * 1000) / 10
   if (diff === 0) return unit === 'pp' ? '0 pp' : '0 min'
   return `${diff > 0 ? '+' : ''}${String(diff)} ${unit}`
-}
-
-function reliabilityDevMetricValue(
-  metric: MetricView | null | undefined,
-  key: string,
-): number | null | undefined {
-  if (!metric) return undefined
-  if (key === 'value') return metric.value
-  if (key === 'p50Minutes') return metric.p50Minutes
-  if (key === 'p90Minutes') return metric.p90Minutes
-  if (key === 'minutes') return metric.minutes
-  if (key === 'numerator') return metric.numerator
-  if (key === 'denominator') return metric.denominator
-  if (key === 'samples') return metric.samples
-  return undefined
 }
 
 function reliabilityDevRows(t: Translator, dev: ReliabilityDevView) {
@@ -536,8 +513,8 @@ function reliabilityDevSection(props: ReliabilitySectionProps) {
                   null,
                   reliabilityDevDeltaText(
                     t,
-                    reliabilityDevMetricValue(row.current, row.metricKey),
-                    reliabilityDevMetricValue(row.base, row.metricKey),
+                    row.current[row.metricKey],
+                    row.base?.[row.metricKey],
                     row.unit,
                   ),
                 ),
@@ -777,7 +754,7 @@ function reliabilityDeliverySection(props: ReliabilitySectionProps) {
   )
 }
 
-const reliabilityCompareGetters: Readonly<Record<string, ReliabilityCompareGetter>> = {
+const reliabilityCompareGetters = {
   'gates.rate': (point) => {
     const pass = point.gates.pass || 0
     const fail = point.gates.fail || 0
@@ -796,12 +773,7 @@ const reliabilityCompareGetters: Readonly<Record<string, ReliabilityCompareGette
   'architecture.localEdges': (point) => point.architecture?.localEdges ?? null,
   'architecture.crossLayerRatio': (point) =>
     point.architecture ? Math.round(point.architecture.crossLayerRatio * 1000) / 10 : null,
-}
-
-function reliabilityCompareValueOf(point: ReliabilityHistoryPoint, key: string) {
-  const getter = reliabilityCompareGetters[key]
-  return getter ? getter(point) : null
-}
+} satisfies Record<string, ReliabilityCompareGetter>
 
 function reliabilityCompareShow(t: Translator, value: number | null, unit: string) {
   if (value === null) return t('reliability.compare.missing')
@@ -822,7 +794,11 @@ function reliabilityCompareDelta(current: number | null, baseline: number | null
   return `${diff > 0 ? '+' : ''}${String(diff)}${suffix}`
 }
 
-function reliabilityCompareRows(t: Translator) {
+function reliabilityCompareRows(t: Translator): readonly {
+  key: keyof typeof reliabilityCompareGetters
+  label: string
+  unit: 'ratio' | 'percent' | 'count'
+}[] {
   return [
     { key: 'gates.rate', label: t('reliability.compare.gates'), unit: 'ratio' },
     { key: 'gates.fail', label: t('reliability.compare.gatesFail'), unit: 'count' },
@@ -958,8 +934,8 @@ function reliabilityCompareSection(props: {
               'tbody',
               null,
               rows.map((row) => {
-                const current = reliabilityCompareValueOf(currentPoint, row.key)
-                const baseline = reliabilityCompareValueOf(baselinePoint, row.key)
+                const current = reliabilityCompareGetters[row.key](currentPoint)
+                const baseline = reliabilityCompareGetters[row.key](baselinePoint)
                 return h(
                   'tr',
                   { key: row.key },
@@ -992,27 +968,14 @@ function reliabilityGatesSummary(t: Translator, gates: readonly ReliabilityGateV
   return { counts, denominator, text }
 }
 
-function reliabilityGateKpi(
-  t: Translator,
-  snapshot: ReliabilitySnapshot,
-  unavailableValue: string,
-) {
-  const gates = snapshot.gates
+function reliabilityGateKpi(t: Translator, gates: readonly ReliabilityGateView[]) {
   const summary = reliabilityGatesSummary(t, gates)
   const counts = summary.counts
-  const unavailable = snapshot.availability === 'missing' || snapshot.availability === 'invalid'
-  const value = unavailable
-    ? unavailableValue
-    : summary.denominator === 0
+  const value =
+    summary.denominator === 0
       ? t('reliability.value.none')
       : `${String(counts.pass)}/${String(summary.denominator)}`
-  const tone = unavailable
-    ? 'idle'
-    : counts.fail > 0
-      ? 'error'
-      : counts.pass + counts.fail + counts.skipped + counts.not_run === counts.pass
-        ? 'success'
-        : 'warn'
+  const tone = counts.fail > 0 ? 'error' : counts.pass === gates.length ? 'success' : 'warn'
   return { value, tone, note: gates.length > 0 ? summary.text : '' }
 }
 
@@ -1035,23 +998,17 @@ function reliabilityTestKpi(
 }
 
 function reliabilityCoverageKpi(coverage: ReliabilityCoverageView | null) {
+  const lines = coverage?.lines ?? 0
   const value = coverage ? reliabilityPercent(coverage.lines) : null
   const threshold = coverage ? coverage.thresholds.lines : 0
-  const tone = value === null ? 'idle' : (coverage?.lines ?? 0) >= threshold ? 'success' : 'warn'
+  const tone = value === null ? 'idle' : lines >= threshold ? 'success' : 'warn'
   return { value, threshold, tone }
 }
 
-function reliabilityMutationKpi(
-  t: Translator,
-  snapshot: ReliabilitySnapshot,
-  unavailableValue: string,
-) {
-  const mutation = snapshot.mutation
+function reliabilityMutationKpi(t: Translator, mutation: ReliabilitySnapshot['mutation']) {
   if (!mutation) {
-    const missing = snapshot.availability === 'missing'
-    const invalid = snapshot.availability === 'invalid'
     return {
-      value: missing || invalid ? unavailableValue : t('reliability.value.notRun'),
+      value: t('reliability.value.notRun'),
       tone: 'idle',
       note: t('reliability.value.notRun'),
     }
@@ -1074,13 +1031,12 @@ function reliabilityMutationKpi(
 function reliabilityKpiSection(props: ReliabilitySectionProps) {
   const t = props.t
   const snapshot = props.report.snapshot
-  const flags = reliabilitySnapshotFlags(snapshot)
-  if (!flags.qualityReady) return null
-  const unavailableValue = reliabilityUnavailableValue(t, flags.invalid)
-  const gateKpi = reliabilityGateKpi(t, snapshot, unavailableValue)
+  if (!reliabilityQualityReady(snapshot)) return null
+  const unavailableValue = t('reliability.value.notCollected')
+  const gateKpi = reliabilityGateKpi(t, snapshot.gates)
   const testKpi = reliabilityTestKpi(t, snapshot.tests, unavailableValue)
   const lineKpi = reliabilityCoverageKpi(snapshot.coverage)
-  const mutationKpi = reliabilityMutationKpi(t, snapshot, unavailableValue)
+  const mutationKpi = reliabilityMutationKpi(t, snapshot.mutation)
   return h(
     'div',
     { className: 'flb-rel-kpis' },
@@ -1163,8 +1119,8 @@ function reliabilityGatesSection(props: ReliabilitySectionProps) {
   const t = props.t
   const snapshot = props.report.snapshot
   const gates = snapshot.gates
-  const flags = reliabilitySnapshotFlags(snapshot)
-  if (!flags.qualityReady) return null
+  if (!reliabilityQualityReady(snapshot)) return null
+  const stale = snapshot.availability === 'stale'
   const summary = reliabilityGatesSummary(t, gates)
   return h(
     'section',
@@ -1174,51 +1130,34 @@ function reliabilityGatesSection(props: ReliabilitySectionProps) {
       { className: 'flb-rel-section-head' },
       h('span', { className: 'flb-rel-section-title' }, t('reliability.gates.title')),
       gates.length > 0 ? h('span', { className: 'flb-rel-section-meta' }, summary.text) : null,
-      flags.stale ? h(Chip, { tone: 'warn' }, t('reliability.gates.staleTag')) : null,
+      stale ? h(Chip, { tone: 'warn' }, t('reliability.gates.staleTag')) : null,
     ),
-    flags.missing
-      ? h(
-          'div',
-          { className: 'flb-rel-empty' },
-          t('reliability.snapshot.missing'),
-          '：',
-          t('reliability.snapshot.missingHint'),
-        )
-      : flags.invalid
-        ? h(
-            'div',
-            { className: 'flb-rel-error' },
-            t('reliability.snapshot.invalidHint'),
-            snapshot.error ? ` ${snapshot.error}` : '',
-          )
-        : gates.length === 0
-          ? h('div', { className: 'flb-rel-empty' }, t('reliability.gates.empty'))
-          : h(
-              'table',
-              { className: 'flb-rel-table' },
-              h(
-                'thead',
-                null,
-                h(
-                  'tr',
-                  null,
-                  h('th', null, t('reliability.gates.status')),
-                  h('th', null, t('reliability.gates.gate')),
-                  h('th', null, t('reliability.gates.measured')),
-                  h('th', null, t('reliability.gates.threshold')),
-                  h('th', null, t('reliability.gates.duration')),
-                  h('th', null, t('reliability.gates.at')),
-                  h('th', null, t('reliability.gates.details')),
-                ),
-              ),
-              h(
-                'tbody',
-                null,
-                gates.map((gate: ReliabilityGateView) =>
-                  reliabilityGateRow(t, gate, flags.stale, snapshot),
-                ),
-              ),
+    gates.length === 0
+      ? h('div', { className: 'flb-rel-empty' }, t('reliability.gates.empty'))
+      : h(
+          'table',
+          { className: 'flb-rel-table' },
+          h(
+            'thead',
+            null,
+            h(
+              'tr',
+              null,
+              h('th', null, t('reliability.gates.status')),
+              h('th', null, t('reliability.gates.gate')),
+              h('th', null, t('reliability.gates.measured')),
+              h('th', null, t('reliability.gates.threshold')),
+              h('th', null, t('reliability.gates.duration')),
+              h('th', null, t('reliability.gates.at')),
+              h('th', null, t('reliability.gates.details')),
             ),
+          ),
+          h(
+            'tbody',
+            null,
+            gates.map((gate: ReliabilityGateView) => reliabilityGateRow(t, gate, stale, snapshot)),
+          ),
+        ),
   )
 }
 
@@ -1485,9 +1424,7 @@ function reliabilityCoverageSection(props: ReliabilitySectionProps) {
   const coverage = snapshot.coverage
   const keyCoverage = snapshot.keyCoverage
   const budgets = snapshot.budgets
-  const flags = reliabilitySnapshotFlags(snapshot)
-  if (!flags.qualityReady) return null
-  const unavailableValue = reliabilityUnavailableValue(t, flags.invalid)
+  if (!reliabilityQualityReady(snapshot)) return null
   return h(
     'section',
     { className: 'flb-rel-section' },
@@ -1507,13 +1444,7 @@ function reliabilityCoverageSection(props: ReliabilitySectionProps) {
         : null,
     ),
     !coverage
-      ? h(
-          'div',
-          { className: 'flb-rel-empty' },
-          flags.invalid
-            ? `${unavailableValue}：${t('reliability.snapshot.missingHint')}`
-            : t('reliability.coverage.notCollected'),
-        )
+      ? h('div', { className: 'flb-rel-empty' }, t('reliability.coverage.notCollected'))
       : h(
           'div',
           null,
@@ -1739,14 +1670,14 @@ function reliabilityRuntimeSection(props: ReliabilitySectionProps) {
   const t = props.t
   const report = props.report
   const runtime = report.runtime
-  const rates = [
+  const totals = [
     runtime.verification,
     runtime.firstPassVerification,
     runtime.businessReview,
     runtime.deployment,
-  ]
-  const hasSamples = rates.some((rate) => (rate.total || 0) > 0)
-  const smallSample = rates.some((rate) => (rate.total || 0) > 0 && (rate.total || 0) < 5)
+  ].map((rate) => rate.total || 0)
+  const hasSamples = totals.some((total) => total > 0)
+  const smallSample = totals.some((total) => total > 0 && total < 5)
   const windowText = reliabilityWindowText(t, report.window)
   const deploymentFailures = Array.isArray(runtime.deploymentFailures)
     ? runtime.deploymentFailures

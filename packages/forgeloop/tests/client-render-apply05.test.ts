@@ -1045,6 +1045,15 @@ describe('board body content', () => {
     expect(stateOf('query')).toBe('')
   })
 
+  it('never prints a null search term from an older board response', () => {
+    const node = render(baseSeed({ feed: readyFeed(makeBoard({ query: null })) }))
+    const empty = oneClass(node, 'flb-empty-large')
+    expect(textOf(empty)).toContain('search.noResults(query=)')
+    expect(textOf(empty)).not.toContain('null')
+    invoke(buttonByText(empty, 'search.clear'), 'onClick')
+    expect(stateOf('query')).toBe('')
+  })
+
   it('offers the generic empty state when the board has no requirements', () => {
     const node = render(baseSeed({ feed: readyFeed(makeBoard({ requirements: [] })) }))
     const empty = oneClass(node, 'flb-empty-large')
@@ -1463,5 +1472,45 @@ describe('board overlays', () => {
     render(baseSeed({ overlay: '' }))
     runEffects()
     expect(addEventListener).not.toHaveBeenCalled()
+  })
+})
+
+describe('architecture assessment dispatch', () => {
+  it('refreshes the selected commit only after the matching evaluation succeeds', async () => {
+    const assessment = Promise.withResolvers<Record<string, unknown>>()
+    const calls = stubFetch({ 'architecture-evaluate': () => assessment.promise })
+    const node = render(baseSeed({ view: 'reliability' }))
+    const commit = 'a'.repeat(40)
+    const run = invokeArgs(oneType(node, ReliabilityPane), 'onEvaluate', commit, 'ticket-1')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.body).toMatchObject({
+      endpoint: 'architecture-evaluate',
+      sessionId: SESSION,
+      commit,
+      ticket: 'ticket-1',
+    })
+    expect(stateOf('reliabilityNonce')).toBe(0)
+    assessment.resolve({ ok: true })
+    await run
+    expect(stateOf('reliabilityNonce')).toBe(1)
+  })
+
+  it('leaves the current report in place after an evaluation error', async () => {
+    stubFetch({ 'architecture-evaluate': () => Promise.reject(new Error('assessment failed')) })
+    const node = render(baseSeed({ view: 'reliability' }))
+    await expect(
+      invokeArgs(oneType(node, ReliabilityPane), 'onEvaluate', 'b'.repeat(40)),
+    ).rejects.toThrow('assessment failed')
+    expect(stateOf('reliabilityNonce')).toBe(0)
+  })
+
+  it('keeps the overlay functional in a document-free host', () => {
+    stubFetch({})
+    const node = render(baseSeed({ overlay: 'detail', auto: false }))
+    runEffects()
+    expect(stateOf('overlay')).toBe('detail')
+    clearEffectCleanups()
+    invoke(oneClass(node, 'flb-overlay-close'), 'onClick')
+    expect(stateOf('overlay')).toBe('')
   })
 })

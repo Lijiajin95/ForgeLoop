@@ -1792,6 +1792,43 @@ describe('commit identities in architecture metrics', () => {
 })
 
 describe('per-file coverage', () => {
+  it('keeps unavailable gaps and omitted failures distinct from measured values', () => {
+    const render = (perFile: Overrides) => {
+      const snapshot = makeSnapshot({ coverage: makeCoverage({ perFile }) })
+      return oneClass(renderPane({ data: makeReport({ snapshot }) }), 'flb-rel-perfile')
+    }
+    const complete = render({ total: 3, passed: 3, failures: [], omittedFailures: 0 })
+    expect(textOf(complete)).toContain('reliability.coverage.perFilePass(passed=3,total=3)')
+    expect(matchingClass(complete, 'flb-rel-key')).toHaveLength(0)
+    const summary = render({ total: 3, passed: 2, failures: [], omittedFailures: 0 })
+    expect(textOf(summary)).toContain('reliability.coverage.perFileLegacy')
+    const incomplete = render({
+      total: 5,
+      passed: 2,
+      omittedFailures: 1,
+      failures: [
+        { path: 'src/no-data.ts', gaps: [{ metric: 'functions', actual: null, target: 95 }] },
+        { path: 'src/legacy.ts', gaps: [] },
+      ],
+    })
+    const rows = elementsOf(incomplete)
+      .filter((node) => node.type === 'tr')
+      .map(textOf)
+    expect(rows).toContain('src/no-data.ts reliability.coverage.functions — 95% —')
+    expect(rows).toContain('src/legacy.ts reliability.coverage.perFileLegacyGap')
+    expect(textOf(incomplete)).toContain('reliability.coverage.perFileOmitted(count=1)')
+  })
+
+  it('preserves real counts when some legacy delivery and rate samples omit totals', () => {
+    const delivery = makeDelivery({ groups: [makeGroup(), { accepted: null, delivered: null }] })
+    const runtime = makeRuntime({ verification: { rate: null, pass: 0 } })
+    const node = renderPane({ data: makeReport({ delivery, runtime }) })
+    expect(textOf(node)).toContain('75%（3/4）')
+    const firstRate = oneClass(node, 'flb-rel-rate')
+    expect(textOf(firstRate)).toContain('reliability.runtime.ratesNote')
+    expect(propText(firstRate, 'data-tone')).toBe('idle')
+  })
+
   it('shows the pass count and every failing metric gap', () => {
     const node = renderPane({
       data: makeReport({
@@ -1833,6 +1870,20 @@ describe('per-file coverage', () => {
 })
 
 describe('metrics test tab', () => {
+  it('opens the tests tab and returns to the delivery overview', () => {
+    const data = makeReport()
+    const overview = renderPane({ data, architectureReader: { read: vi.fn() } })
+    expect(textOf(overview)).toContain('Delivery and verification costs')
+    clickElement(buttonByText(overview, 'reliability.tab.tests'))
+    const next = renderPane({ data }, [0, 1, stateWrites[2]?.[0]])
+    expect(propText(buttonByText(next, 'reliability.tab.tests'), 'aria-selected')).toBe('true')
+    expect(textOf(next)).toContain('reliability.tests.title')
+    clickElement(buttonByText(next, 'reliability.tab.overview'))
+    const back = renderPane({ data }, [0, 1, stateWrites[2]?.[0]])
+    expect(propText(buttonByText(back, 'reliability.tab.overview'), 'aria-selected')).toBe('true')
+    expect(textOf(back)).not.toContain('reliability.tests.title')
+  })
+
   it('shows attempt-based verification metrics only after selecting the tests tab', () => {
     const overview = renderPane({ data: makeReport() })
     expect(textOf(overview)).toContain('reliability.tab.overview')
@@ -1975,5 +2026,41 @@ describe('metrics test tab', () => {
     )
     expect(textOf(tests)).toContain('reliability.tests.noSamples')
     expect(textOf(tests)).toContain('—')
+  })
+})
+
+describe('runtime sampling and historical selector boundaries', () => {
+  it.each([
+    { total: null, hasSamples: false, small: false },
+    { total: 0, hasSamples: false, small: false },
+    { total: 1, hasSamples: true, small: true },
+    { total: 4, hasSamples: true, small: true },
+    { total: 5, hasSamples: true, small: false },
+  ])('warns for positive samples smaller than five (n=$total)', ({ total, hasSamples, small }) => {
+    const absent = makeRate({ pass: 0, total: null, rate: null })
+    const runtime = makeRuntime({
+      verification: absent,
+      firstPassVerification: absent,
+      businessReview: absent,
+      deployment: makeRate({ pass: 0, total, rate: hasSamples ? 0 : null }),
+    })
+    const text = textOf(renderPane({ data: makeReport({ runtime }) }))
+    expect(text.includes('reliability.runtime.noSamples')).toBe(!hasSamples)
+    expect(text.includes('reliability.smallSample')).toBe(small)
+  })
+
+  it.each([0, 1])('keeps history visible after invalid snapshot input at selector %i', (index) => {
+    const data = makeReport({
+      history: makeHistory({ snapshots: [makePoint(), makePoint({ commit: 'b'.repeat(40) })] }),
+    })
+    const pane = renderPane({ data })
+    const selects = elementsOf(pane).filter((el) => el.type === 'select')
+    expect(textOf(pane)).toContain('reliability.compare.title')
+    changeElement(must(selects[index], 'comparison selector'), 'not-a-snapshot')
+    const selection = must(stateWrites[index]?.[0], 'changed selection')
+    const next = renderPane({ data }, index === 0 ? [selection, 1] : [0, selection])
+    expect(textOf(next)).not.toContain('reliability.compare.title')
+    expect(textOf(next)).toContain('reliability.history.snapshots')
+    expect(textOf(next)).toContain('bbbbbbbb')
   })
 })

@@ -6,6 +6,7 @@ import {
   heartbeatStale,
   scalarText,
   shortSha,
+  shortCommitId,
 } from '../src/client/parts/shared'
 
 interface ElementNode {
@@ -88,6 +89,13 @@ describe('scalarText', () => {
     expect(scalarText(['value'])).toBe('—')
     expect(scalarText(Symbol('value'))).toBe('—')
   })
+})
+
+it('uses a placeholder for a missing commit and retains a short hash as supplied', () => {
+  expect(shortCommitId(null)).toBe('—')
+  expect(shortCommitId(undefined)).toBe('—')
+  expect(shortCommitId('abc123')).toBe('abc123')
+  expect(shortCommitId('abcdef1234567890')).toBe('abcdef12')
 })
 
 describe('shortSha', () => {

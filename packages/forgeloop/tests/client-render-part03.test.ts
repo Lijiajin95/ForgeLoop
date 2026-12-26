@@ -621,6 +621,23 @@ describe('part-03 background stage update', () => {
     expect(text).toContain('chat.backgroundUpdateHint')
   })
 
+  it('shows a general progress hint without a node', () => {
+    const text = textOf(StageNodeView({ t }))
+    expect(text).toContain('chat.backgroundUpdateHint')
+    expect(text).not.toContain('node.intake.req')
+    expect(text).not.toContain('chat.backgroundStage')
+  })
+
+  it('does not print a null stage supplied by the chat event stream', () => {
+    const event = { type: 'plugin:forgeloop/stage', data: { reqId: 'req-older', stage: null } }
+    const definition = flowNodeDefinition('forgeloop-stage', event.type)
+    const data = definition.start({}, { event })
+    const text = textOf(StageNodeView({ t, node: { data } }))
+    expect(text).toContain('stage=—')
+    expect(text).toContain('req-older')
+    expect(text).not.toContain('null')
+  })
+
   it('degrades without a stage instead of pretending to be a reply', () => {
     const tree = StageNodeView({ t, node: { data: { reqId: 'req-3' } } })
     if (!isVNode(tree)) throw new Error('后台进展不是会话块')
@@ -963,6 +980,8 @@ describe('part-03 chips, stamp and time', () => {
   it('formats times and keeps unparsable input visible', () => {
     expect(formatTime('')).toBe('—')
     expect(formatTime(0)).toBe('—')
+    expect(formatTime(Number.NaN)).toBe('—')
+    expect(formatTime(1500)).toBe(new Date(1500).toLocaleTimeString())
     expect(formatTime('not-a-time')).toBe('not-a-time')
     expect(formatTime('2026-01-02T03:04:05.000Z')).not.toBe('—')
   })
@@ -1006,6 +1025,8 @@ describe('part-03 reader', () => {
     await expect(reader.libraryRebuildRun({})).resolves.toEqual(expected)
     await expect(reader.libraryRebuildCancel({})).resolves.toEqual(expected)
     await expect(reader.libraryRebuildConfirm({})).resolves.toEqual(expected)
+    await expect(reader.projectMigrationPlan({})).resolves.toEqual(expected)
+    await expect(reader.projectMigrationRun({})).resolves.toEqual(expected)
     await expect(reader.retry({})).resolves.toEqual(expected)
     expect(bodies.map((body) => body['endpoint'])).toEqual([
       'raw',
@@ -1026,6 +1047,8 @@ describe('part-03 reader', () => {
       'library-rebuild-run',
       'library-rebuild-cancel',
       'library-rebuild-confirm',
+      'project-migration-plan',
+      'project-migration-run',
       'retry',
     ])
     expect(bodies.every((body) => body['sessionId'] === 'session-1')).toBe(true)
@@ -1510,6 +1533,28 @@ describe('part-03 requirements tail', () => {
     resetRender()
     expect(RequirementsTail({ t, sessionId })).toBeNull()
   })
+
+  it.each([true, false])(
+    'ignores a session response after the conversation closes (ok=%s)',
+    async (ok) => {
+      resetRender()
+      const response = Promise.withResolvers<Response>()
+      const request: { init: FetchInit | undefined } = { init: undefined }
+      const calls = installFetch((_body, init) => {
+        request.init = init
+        return response.promise
+      })
+      RequirementsTail({ t, sessionId, useProjection, useChat, turn: 2 })
+      expect(calls.calls).toBe(1)
+      runCleanups()
+      expect(request.init?.signal?.aborted).toBe(true)
+      response.resolve(
+        ok ? jsonResponse({ requirements: [] }) : failedResponse({ message: 'closed' }),
+      )
+      await flushPromises()
+      expect(renderedSetters[0]).not.toHaveBeenCalled()
+    },
+  )
 
   it('renders nothing while the session snapshot does not match', async () => {
     resetRender()

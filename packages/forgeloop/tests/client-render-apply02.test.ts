@@ -327,6 +327,8 @@ const labels: Record<string, string> = {
   'product.rebuild.cancel': '取消重建',
   'product.rebuild.confirm': '确认草稿',
   'product.proposal.confirm': '确认此项变更',
+  'product.proposal.stale': '规则可能已失效',
+  'product.proposal.baseline': '基线 {total} 条，缺失 {missing} 条。已处理材料 {done}/{count}',
   'product.rebuild.confirming': '确认中',
   'product.rebuild.confirmed': '已确认 {count} 条，跳过 {skipped} 条',
   'product.rebuild.confirmError': '确认失败',
@@ -1458,5 +1460,112 @@ describe('client product pane', () => {
     await settle()
     expect(textOf(headerOf(pane))).toContain('取消重建')
     expect(reader.calls.filter((call) => call.method === 'libraryRebuildCancel')).toHaveLength(1)
+  })
+})
+
+describe('product history and rebuild outcomes', () => {
+  it('shows the baseline independently of proposals and leaves missing progress at zero', () => {
+    const data = {
+      ...productData(),
+      rebuild: { mergeSuggestions: [], baseline: { total: 4, missing: 0, incomplete: false } },
+    }
+    const pane = mountPane({ reader: createReader({}), data })
+    const baseline = firstByClass(pane.tree, 'flb-proposals')
+    expect(textOf(baseline)).toContain('基线 4 条，缺失 0 条。已处理材料 0/0')
+    expect(nodesByClass(baseline, 'flb-block-warn')).toHaveLength(0)
+    expect(buttonsIn(baseline)).toHaveLength(0)
+  })
+
+  it('keeps stale proposals actionable when confirmation fails on an incomplete rebuild', async () => {
+    const done = vi.fn()
+    const reader = createReader({
+      'library-rebuild-proposal-confirm': () => {
+        throw new Error('版本已变更')
+      },
+    })
+    const data = {
+      ...productData(),
+      rebuild: {
+        mergeSuggestions: [],
+        baseline: { total: 6, missing: 2, incomplete: true },
+        processedMaterials: 3,
+        totalMaterials: 7,
+      },
+      proposals: [
+        {
+          kind: 'stale',
+          runId: 'r',
+          entryId: 'rule.delivery',
+          digest: 'a'.repeat(64),
+          title: '交付规则',
+          reason: '规则已变更',
+          baseVersion: 1,
+          beforeBody: '旧版本',
+          afterBody: '新版本',
+        },
+      ],
+    }
+    const pane = mountPane({ reader, data, onRebuildDone: done })
+    expect(textOf(firstByClass(pane.tree, 'flb-block-warn'))).toBe(
+      '基线 6 条，缺失 2 条。已处理材料 3/7',
+    )
+    expect(textOf(pane.tree)).toContain('规则可能已失效')
+    click(buttonWithText(pane.tree, '确认此项变更'))
+    await settle()
+    expect(findAll(pane.tree, (node) => node.props['role'] === 'alert').map(textOf)).toContain(
+      '版本已变更',
+    )
+    expect(buttonWithText(pane.tree, '确认此项变更').props['disabled']).toBe(false)
+    expect(done).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { status: 'failed', message: '重建失败：读取中断' },
+    { status: 'cancelled', message: '重建已取消' },
+  ])(
+    'does not publish a refresh when a polled run ends as $status',
+    async ({ status, message }) => {
+      const onRebuildDone = vi.fn()
+      const reader = createReader({
+        libraryRebuildStatus: ({ index }) =>
+          index === 0
+            ? { runId: 'r-ended', status: 'running' }
+            : { runId: 'r-ended', status, error: '读取中断' },
+      })
+      const pane = mountPane({ reader, data: productData(), onRebuildDone })
+      await settle()
+      expect(textOf(headerOf(pane))).toContain(message)
+      expect(textOf(headerOf(pane))).toContain('开始重建')
+      expect(onRebuildDone).not.toHaveBeenCalled()
+      expect(
+        reader.calls.filter((c) => c.method === 'libraryRebuildStatus').map((call) => call.body),
+      ).toEqual([{}, { runId: 'r-ended' }])
+      pane.unmount()
+    },
+  )
+
+  it('handles a completed background rebuild without a refresh callback', async () => {
+    const reader = createReader({
+      libraryRebuildStatus: ({ index }) =>
+        index === 0 ? { runId: 'r', status: 'running' } : doneStatus(),
+    })
+    const pane = mountPane({ reader, data: productData(), onRebuildDone: null })
+    await settle()
+    expect(textOf(headerOf(pane))).toContain('重建完成：发布 0，冲突 0，未解决 0')
+  })
+
+  it('opens an entry whose taxonomy node has been retired', async () => {
+    const reader = createReader({ libraryEntry: () => ({ content: '文档正文' }) })
+    const data = {
+      taxonomy: { nodes: [{ id: 'retired', name: '旧主题' }] },
+      entries: [{ id: 'orphan', title: '历史资料', domain: 'retired', status: 'confirmed' }],
+    }
+    const pane = mountPane({ reader, data })
+    selectTopic(pane, '旧主题')
+    data.taxonomy.nodes = []
+    pane.rerender()
+    click(buttonWithText(cardWithText(pane, '历史资料'), '打开'))
+    await settle()
+    expect(textOf(firstByClass(pane.tree, 'flb-overlay-panel'))).toContain('未分类')
   })
 })

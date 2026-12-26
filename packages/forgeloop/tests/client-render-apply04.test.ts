@@ -748,6 +748,31 @@ describe('ops pane', () => {
     expect(textOf(oneClass(loading, 'flb-empty'))).toBe('ops.loading')
   })
 
+  it('keeps a summary with no event list in the empty state', () => {
+    const node = OpsPane(opsProps({ data: { summary: { stats: {} } } }))
+    expect(textOf(oneClass(node, 'flb-ops-empty-title'))).toBe('ops.empty')
+    expect(matchingClass(node, 'flb-ops-card')).toHaveLength(0)
+  })
+
+  it('uses the card diagnosis when the matching event has no detail payload', () => {
+    const event = opsEvent({
+      state: 'external_observation',
+      diagnosis: { proposedAction: { actionId: 'inspect' } },
+    })
+    const node = OpsPane(
+      opsProps({
+        data: { events: [event] },
+        detail: { phase: 'ready', eventId: event.eventId, data: null, error: '' },
+      }),
+    )
+    for (const section of ['flb-ops-card-head', 'flb-ops-detail-head']) {
+      const state = nthClass(oneClass(node, section), 'flb-chip', 1)
+      expect(textOf(state)).toBe('external_observation')
+      expect(propText(state, 'data-tone')).toBe('idle')
+    }
+    expect(textOf(oneClass(node, 'flb-ops-detail-pane'))).toContain('inspect {}')
+  })
+
   it('renders stats, monitor metrics, event cards and the selected diagnosis', () => {
     const fixture = opsPaneFixture()
     expect(textOf(fixture.node)).toContain('运维监控')
@@ -1082,6 +1107,59 @@ describe('stage board', () => {
     expect(textOf(rows[0])).toContain('stage.noCovers')
     expect(textOf(development)).toContain('stage.deliveredCount(delivered=0,total=1)')
     expect(progressWidth(development)).toBe('0%')
+  })
+
+  it('keeps pending tasks and an unknown candidate visible when a plan arrives before live rows', () => {
+    const node = StageBoard(
+      boardProps({
+        requirement: { reqId: 'req-1', status: 'specified', version: 1, planVersion: 1 },
+        detail: {
+          phase: 'ready',
+          reqId: 'req-1',
+          error: '',
+          data: {
+            latestPlan: {
+              planVersion: 1,
+              tasks: [
+                {
+                  reqId: 'req-1',
+                  taskId: 'new-task',
+                  planVersion: 1,
+                  state: 'pending',
+                  goal: '等待启动',
+                  dependsOn: [],
+                  files: [],
+                },
+              ],
+            },
+            verification: { verdict: 'pass', summary: '验证记录' },
+          },
+        },
+      }),
+    )
+    expect(textOf(oneClass(node, 'flb-stage-task'))).toContain('等待启动')
+    expect(textOf(oneClass(node, 'flb-stage-candidate'))).toContain(
+      'stage.verification.candidate(sha=—)',
+    )
+    expect(progressWidth(stageColumn(node, 'development'))).toBe('0%')
+  })
+
+  it('keeps an invalid negative progress total from producing a negative bar width', () => {
+    const { boardInput } = stageBoardFixture()
+    const node = StageBoard(
+      boardProps({
+        ...boardInput,
+        detail: {
+          phase: 'ready',
+          reqId: 'req-1',
+          error: '',
+          data: { progress: { total: -2, delivered: 1 } },
+        },
+      }),
+    )
+    const dev = stageColumn(node, 'development')
+    expect(progressWidth(dev)).toBe('0%')
+    expect(matchingClass(dev, 'flb-stage-task')).toHaveLength(2)
   })
 
   it('renders product points, task progress, verification evidence and their callbacks', () => {
