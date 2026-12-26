@@ -85,7 +85,8 @@
       "architecture_semantic_mappings",
       "architecture_p1_runs"
     ],
-    "library_proposals": "library_rebuild_proposals"
+    "library_proposals": "library_rebuild_proposals",
+    "library_rebuild_checkpoint": "library_rebuilds.checkpoint_json"
   },
   "model_surface": {
     "prefix": "forgeloop_"

@@ -1036,7 +1036,7 @@ describe('library rebuild confirmation and reporting', () => {
     expect(updates.length).toBeGreaterThan(0)
   })
 
-  it('keeps the run done when the report file cannot be written', async () => {
+  it('fails closed when the report file cannot be written', async () => {
     let release: (() => void) | undefined
     const pending = new Promise<void>((resolve) => {
       release = () => {
@@ -1057,7 +1057,8 @@ describe('library rebuild confirmation and reporting', () => {
     release?.()
     await env.service.whenIdle()
     const run = finishedRun(env.service, runId)
-    expect(run).toMatchObject({ status: 'done' })
+    expect(run.status).toBe('failed')
+    expect(run.error).toContain('报告')
     expect(run.reportPath).toBeTruthy()
     expect(statSync(join(run.reportPath, 'run.json')).isDirectory()).toBe(true)
   })

@@ -327,7 +327,10 @@ type RebuildController = {
   readonly statusText: string
   readonly running: boolean
   readonly batches: readonly RebuildBatchView[]
-  readonly start: () => void
+  readonly runs: readonly RebuildRunView[]
+  readonly select: (id: string) => void
+  readonly liveText: string
+  readonly start: (resumeFrom?: string) => void
   readonly cancel: () => void
   readonly confirmDrafts: () => void
 }
@@ -376,28 +379,53 @@ function rebuildProgressText(t: Translator, run: RebuildRunView): string {
   })
 }
 
-function rebuildDoneText(t: Translator, run: RebuildRunView): string {
+function rebuildDoneText(
+  t: Translator,
+  run: RebuildRunView,
+  batches: readonly RebuildBatchView[],
+): string {
+  const failed = batches.filter((item) => item.status === 'failed').length
+  const published = run.published ?? 0
+  const batchErrors =
+    failed > 0 ? t('product.rebuild.batchErrors', { failed, total: batches.length }) : ''
+  const error = run.error?.trim() ?? ''
+  if (error === '' && failed > 0 && failed === batches.length && published === 0) {
+    return [t('product.rebuild.failed'), batchErrors].join(' · ')
+  }
+  if (error !== '' || batchErrors !== '')
+    return t('product.rebuild.partial', {
+      published,
+      error: error || batchErrors,
+    })
   return t('product.rebuild.done', {
-    published: run.published ?? 0,
+    published,
     conflicts: run.conflicts ?? 0,
     unresolved: run.unresolved ?? 0,
   })
 }
 
-function rebuildRunText(t: Translator, run: RebuildRunView): string {
+function rebuildRunText(
+  t: Translator,
+  run: RebuildRunView,
+  batches: readonly RebuildBatchView[],
+): string {
   if (run.status === 'queued' || run.status === 'running') return rebuildProgressText(t, run)
-  if (run.status === 'done') return rebuildDoneText(t, run)
+  if (run.status === 'done') return rebuildDoneText(t, run, batches)
   if (run.status === 'cancelled') return t('product.rebuild.cancelled')
   const detail = run.error !== undefined && run.error !== '' ? `：${run.error}` : ''
   return `${t('product.rebuild.failed')}${detail}`
 }
 
-function rebuildStatusTextOf(t: Translator, rebuild: RebuildStateView | null): string {
+function rebuildStatusTextOf(
+  t: Translator,
+  rebuild: RebuildStateView | null,
+  batches: readonly RebuildBatchView[],
+): string {
   if (!rebuild) return ''
   if (rebuild.phase === 'error') return `${t('product.rebuild.failed')}：${String(rebuild.error)}`
   if (rebuild.phase === 'starting') return t('product.rebuild.starting')
   if (!rebuild.run) return ''
-  return rebuildRunText(t, rebuild.run)
+  return rebuildRunText(t, rebuild.run, batches)
 }
 
 function rebuildBatchesOf(rebuild: RebuildStateView | null): RebuildBatchView[] {
@@ -505,70 +533,93 @@ function bodyBlockOf(t: Translator, entry: LibraryEntryView, state: EntryBodySta
 function useRebuildController(props: {
   t: Translator
   read: Reader
+  runs: readonly RebuildRunView[]
   onRebuilt: () => void
   onConfirmed: () => void
 }): RebuildController {
   const read = props.read
-  const [rebuild, setRebuild] = ReactRuntime.useState<RebuildStateView | null>(null)
+  const [live, setLive] = ReactRuntime.useState<RebuildStateView | null>(null)
+  const [selected, setSelected] = ReactRuntime.useState('')
   const [confirm, setConfirm] = ReactRuntime.useState<ConfirmStateView | null>(null)
+  const latest = live?.run ?? props.runs[0]
+  const previous = props.runs.find((run) => run.runId === selected && run.runId !== latest?.runId)
+  const current = live ?? (latest ? { runId: latest.runId, run: latest } : null)
+  const running = isRebuildRunning(current)
+  const rebuild = previous ? { runId: previous.runId, run: previous } : current
+  const batches = rebuildBatchesOf(rebuild)
   const timer = ReactRuntime.useRef<ReturnType<typeof setInterval> | null>(null)
+  const generation = ReactRuntime.useRef(0)
   const clearTimer = () => {
     if (timer.current !== null) clearInterval(timer.current)
     timer.current = null
   }
-  const poll = (runId: string) => {
+  const poll = (runId: string, request: number) => {
     clearTimer()
+    let pending = false
     const tick = () => {
+      if (pending) return
+      pending = true
       read
         .libraryRebuildStatus({ runId })
         .then((run: RebuildRunView) => {
-          setRebuild({ runId, run })
+          if (generation.current !== request || run.runId !== runId) return
+          setLive({ runId, run })
           if (run.status === 'done' || run.status === 'failed' || run.status === 'cancelled') {
             clearTimer()
-            if (run.status === 'done') props.onRebuilt()
+            props.onRebuilt()
           }
         })
         .catch((error: unknown) => {
+          if (generation.current !== request) return
           clearTimer()
-          setRebuild({ runId, phase: 'error', error: messageOf(error) })
+          setLive({ runId, phase: 'error', error: messageOf(error) })
+        })
+        .finally(() => {
+          pending = false
         })
     }
     tick()
     timer.current = setInterval(tick, 2000)
   }
   ReactRuntime.useEffect(() => {
-    const state: { alive: boolean } = { alive: true }
+    const request = ++generation.current
     read
       .libraryRebuildStatus({})
       .then((run: RebuildRunView) => {
-        if (!state.alive) return
-        setRebuild({ runId: run.runId, run })
-        if (run.status === 'queued' || run.status === 'running') poll(run.runId)
+        if (request !== generation.current) return
+        setLive({ runId: run.runId, run })
+        if (run.status === 'queued' || run.status === 'running') poll(run.runId, request)
       })
       .catch(() => undefined)
     return () => {
-      state.alive = false
+      generation.current++
       clearTimer()
     }
   }, [])
-  const start = () => {
-    setRebuild({ phase: 'starting' })
+  const select = (id: string) => {
+    setSelected(id === latest?.runId ? '' : id)
+    setConfirm(null)
+  }
+  const start = (resumeFrom?: string) => {
+    const request = ++generation.current
+    select('')
+    setLive({ phase: 'starting' })
     read
-      .libraryRebuildRun({})
-      .then((started: RebuildRunView) => {
-        setRebuild({ runId: started.runId, run: { runId: started.runId, status: started.status } })
-        poll(started.runId)
+      .libraryRebuildRun(resumeFrom !== undefined ? { resumeFrom } : {})
+      .then(({ runId }: RebuildRunView) => {
+        if (generation.current !== request) return
+        setLive({ runId, run: { runId, status: 'queued' } })
+        poll(runId, request)
       })
       .catch((error: unknown) => {
-        setRebuild({ phase: 'error', error: messageOf(error) })
+        if (generation.current === request) setLive({ phase: 'error', error: messageOf(error) })
       })
   }
   const cancel = () => {
-    const runId = rebuild === null ? null : rebuild.runId
-    read.libraryRebuildCancel({ runId }).catch(() => undefined)
+    read.libraryRebuildCancel({ runId: current?.runId }).catch(() => undefined)
   }
   const confirmDrafts = () => {
-    const runId = rebuild === null ? null : rebuild.runId
+    const runId = rebuild?.runId
     setConfirm({ phase: 'loading' })
     read
       .libraryRebuildConfirm({ runId })
@@ -587,9 +638,12 @@ function useRebuildController(props: {
   return {
     rebuild,
     confirm,
-    statusText: rebuildStatusTextOf(props.t, rebuild),
-    running: isRebuildRunning(rebuild),
-    batches: rebuildBatchesOf(rebuild),
+    runs: latest ? [latest, ...props.runs.filter((r) => r.runId !== latest.runId)] : [],
+    select,
+    liveText: previous && running ? rebuildStatusTextOf(props.t, current, []) : '',
+    statusText: rebuildStatusTextOf(props.t, rebuild, batches),
+    running,
+    batches,
     start,
     cancel,
     confirmDrafts,
@@ -766,59 +820,135 @@ function ProductConfirmStatus(props: { t: Translator; state: ConfirmStateView })
   )
 }
 
-function ProductRebuildHeader(props: {
-  t: Translator
-  rebuild: RebuildStateView | null
-  running: boolean
-  statusText: string
-  confirmState: ConfirmStateView | null
-  batches: readonly RebuildBatchView[]
-  onStart: () => void
-  onCancel: () => void
-  onConfirm: () => void
-}) {
-  const t = props.t
+function rebuildSelector(
+  t: Translator,
+  controller: RebuildController,
+  run: RebuildRunView,
+  busy: boolean,
+) {
+  const { runs } = controller
+  return runs.length > 1
+    ? h(
+        'label',
+        { className: 'flb-library-status', style: { maxWidth: '100%' } },
+        t('product.rebuild.history'),
+        h(
+          'select',
+          {
+            value: run.runId,
+            disabled: busy,
+            style: { minWidth: 0, maxWidth: '22em' },
+            'aria-label': t('product.rebuild.history'),
+            onChange: (event: DomEvent) => controller.select(event.target.value),
+          },
+          ...runs.map((item) =>
+            h(
+              'option',
+              { key: item.runId, value: item.runId },
+              item.startedAt !== undefined && item.startedAt !== ''
+                ? new Date(item.startedAt).toLocaleString() + ' · ' + item.runId
+                : item.runId,
+            ),
+          ),
+        ),
+      )
+    : null
+}
+
+function rebuildCoverage(t: Translator, run: RebuildRunView | undefined) {
+  return run?.totalMaterials !== undefined &&
+    run.processedMaterials !== undefined &&
+    run.remainingMaterials !== undefined
+    ? h(
+        'div',
+        { className: 'flb-product-rebuild-status' },
+        t('product.rebuild.coverage', {
+          done: run.processedMaterials,
+          total: run.totalMaterials,
+          remaining: run.remainingMaterials,
+        }),
+      )
+    : null
+}
+
+function rebuildActions(t: Translator, controller: RebuildController, busy: boolean) {
+  const { rebuild, running } = controller
+  const run = rebuild?.run
+  const resumable =
+    !running && run?.resumable === true && (run.status === 'done' || run.status === 'failed')
   return h(
     'div',
-    { className: 'flb-product-head' },
+    { className: 'flb-card-actions' },
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'flb-card-action',
+        disabled: busy,
+        onClick: running ? controller.cancel : () => controller.start(),
+      },
+      running ? t('product.rebuild.cancel') : t('product.rebuild.start'),
+    ),
+    resumable
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'flb-card-action',
+            disabled: busy,
+            onClick: () => controller.start(run.runId),
+          },
+          t('product.rebuild.resume'),
+        )
+      : null,
+    !running && rebuildHasConfirmation(rebuild)
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'flb-card-action',
+            disabled: busy,
+            onClick: controller.confirmDrafts,
+          },
+          t('product.rebuild.confirm'),
+        )
+      : null,
+  )
+}
+
+function ProductRebuildHeader({ t, controller }: { t: Translator; controller: RebuildController }) {
+  const { rebuild, batches, confirm } = controller
+  const run = rebuild?.run
+  const busy = isConfirmLoading(confirm) || isRebuildStarting(rebuild)
+  return h(
+    'div',
+    { className: 'flb-product-head', style: { flexWrap: 'wrap' } },
     h(
       'div',
       { className: 'flb-product-head-text' },
       h('h2', { className: 'flb-product-title' }, t('product.title')),
       h('div', { className: 'flb-muted' }, t('product.subtitle')),
+      run ? rebuildSelector(t, controller, run, busy) : null,
     ),
     h(
       'div',
-      { className: 'flb-product-rebuild' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-card-action',
-          disabled: isRebuildStarting(props.rebuild),
-          onClick: props.running ? props.onCancel : props.onStart,
-        },
-        props.running ? t('product.rebuild.cancel') : t('product.rebuild.start'),
-      ),
-      props.statusText
-        ? h('div', { className: 'flb-product-rebuild-status' }, props.statusText)
+      { className: 'flb-product-rebuild', style: { maxWidth: '100%' } },
+      rebuildActions(t, controller, busy),
+      controller.liveText
+        ? h('div', { className: 'flb-product-rebuild-status' }, controller.liveText)
         : null,
-      rebuildHasConfirmation(props.rebuild)
+      controller.statusText
         ? h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-card-action',
-              disabled: isConfirmLoading(props.confirmState),
-              onClick: props.onConfirm,
-            },
-            t('product.rebuild.confirm'),
+            'div',
+            { className: 'flb-product-rebuild-status', role: 'status' },
+            controller.statusText,
           )
         : null,
-      props.confirmState ? h(ProductConfirmStatus, { t, state: props.confirmState }) : null,
-      props.batches.length > 0
-        ? h(RebuildBatchList, { t, batches: props.batches })
-        : props.running
+      rebuildCoverage(t, run),
+      confirm ? h(ProductConfirmStatus, { t, state: confirm }) : null,
+      batches.length > 0
+        ? h(RebuildBatchList, { t, batches })
+        : isRebuildRunning(rebuild)
           ? h(
               'div',
               { className: 'flb-product-rebuild-process' },
@@ -1238,6 +1368,7 @@ export function ProductPane(props: {
   const [openEntry, setOpenEntry] = ReactRuntime.useState('')
   const controller = useRebuildController({
     t,
+    runs: props.data?.rebuildRuns ?? [],
     read: props.read,
     onRebuilt: () => {
       setBodies({})
@@ -1250,7 +1381,9 @@ export function ProductPane(props: {
       if (typeof props.onRebuildDone === 'function') props.onRebuildDone()
     },
   })
-  const data = props.data || {}
+  const data = { ...props.data }
+  if (data.rebuild?.runId !== undefined && data.rebuild.runId !== controller.rebuild?.runId)
+    delete data.rebuild
   const entries = data.entries ?? []
   const warnings = data.warnings ?? []
   const types = libraryTypes(entries)
@@ -1307,17 +1440,7 @@ export function ProductPane(props: {
     setDomain('*')
     setType('all')
   }
-  const header = h(ProductRebuildHeader, {
-    t,
-    rebuild: controller.rebuild,
-    running: controller.running,
-    statusText: controller.statusText,
-    confirmState: controller.confirm,
-    batches: controller.batches,
-    onStart: controller.start,
-    onCancel: controller.cancel,
-    onConfirm: controller.confirmDrafts,
-  })
+  const header = h(ProductRebuildHeader, { t, controller })
   if (!props.data) {
     return h(
       'main',

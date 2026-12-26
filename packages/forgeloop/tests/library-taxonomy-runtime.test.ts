@@ -195,10 +195,12 @@ describe('rebuild taxonomy integration', () => {
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     const run = service.status(runId)
-    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run?.error).toContain('missing.domain')
     const detail = parseJsonRecord(
       readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8'),
     )
+    expect(detail).toMatchObject({ remainingMaterials: 1, completedEvidence: [] })
     const invalidCandidate = requireValue(arrayFieldOf(detail, 'invalidCandidates')[0])
     expect(arrayFieldOf(invalidCandidate, 'reasons').join('；')).toContain('分类目录')
   })

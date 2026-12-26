@@ -24,6 +24,8 @@ import { planFor, summarizePlan } from '../domain/migration-plan.js'
 import { runProjectMigration, scanMigrationFiles } from './project-migration.js'
 import { migratedEntryIdOf, stateSnapshotMigrated } from './project-migration.js'
 import { domainDescendants, loadTaxonomy } from './library-taxonomy.js'
+import type { LibraryRebuildRun } from '../records/library-rebuild-store.js'
+import { hasRebuildCheckpoint, isEvidenceList } from './library-rebuild.js'
 import { libraryRebuildOf } from './library-rebuild-registry.js'
 import { deliveryMetricsSnapshot, recordHumanIntervention } from './delivery-metrics.js'
 import { inlineClarificationSource } from './clarification-answer.js'
@@ -546,17 +548,18 @@ function handleLibrary(body: BoardBody | null, context: BoardContext): Response 
   }
   try {
     const { entries, filtered, taxonomy, warnings, stale } = libraryPage(body, context)
-    let rebuild: Record<string, unknown> | null = null
-    try {
-      const latest = context.runtime.repo.libraryRebuildStore.latestDone(context.config.project)
-      if (latest) rebuild = readRebuildReport(latest.reportPath)
-    } catch {
-      rebuild = null
-    }
+    const proposals = proposalViews(context)
+    const runs = context.runtime.repo.libraryRebuildStore.recent(context.config.project, 20)
+    const latest = runs[0]
+    const rebuild = latest ? readRebuildReport(latest) : null
+    const rebuildRuns = runs.map((run) =>
+      rebuildRunView(run, context, run === latest ? rebuild : readRebuildReport(run)),
+    )
     return boardResponse({
       ok: true,
       value: {
-        proposals: proposalViews(context),
+        proposals,
+        rebuildRuns,
         entries: filtered.slice(offset, offset + limit),
         total: filtered.length,
         offset,
@@ -587,16 +590,80 @@ function handleLibrary(body: BoardBody | null, context: BoardContext): Response 
   }
 }
 
-function readRebuildReport(reportPath: string): Record<string, unknown> | null {
+function rebuildRunView(
+  run: LibraryRebuildRun,
+  context: BoardContext,
+  report: Record<string, unknown> | null,
+) {
+  const {
+    runId,
+    status,
+    stage,
+    batches,
+    batchesDone,
+    batchLogJson,
+    materials,
+    candidates,
+    published,
+    drafts,
+    conflicts,
+    unresolved,
+    error,
+    startedAt,
+    finishedAt,
+  } = run
+  const remaining = report?.['remainingMaterials']
+  const resumable =
+    typeof remaining === 'number' &&
+    remaining > 0 &&
+    (status === 'done' || status === 'failed') &&
+    typeof report?.['processedMaterials'] === 'number'
+  return {
+    runId,
+    status,
+    stage,
+    batches,
+    batchesDone,
+    batchLogJson,
+    materials,
+    candidates,
+    published,
+    drafts,
+    conflicts,
+    unresolved,
+    error,
+    startedAt,
+    finishedAt,
+    processedMaterials: report?.['processedMaterials'],
+    totalMaterials: report?.['totalMaterials'],
+    remainingMaterials: remaining,
+    resumable:
+      resumable ||
+      (!run.reportPath &&
+        status === 'failed' &&
+        hasRebuildCheckpoint(context.runtime.repo.libraryRebuildStore, run)),
+  }
+}
+
+function readRebuildReport(run: LibraryRebuildRun): Record<string, unknown> | null {
+  const reportPath = run.reportPath
+  if (!reportPath) return null
   try {
     const raw: unknown = JSON.parse(readFileSync(join(reportPath, 'run.json'), 'utf8'))
     const record = asRecord(raw)
-    if (!record) return null
+    if (!record || record['runId'] !== run.runId || record['project'] !== run.project) return null
+    const processed = isEvidenceList(record['completedEvidence'])
+      ? record['completedEvidence'].length
+      : undefined
+    const remaining = record['remainingMaterials']
     return {
       runId: record['runId'],
       baseline: record['baseline'],
-      processedMaterials: record['processedMaterials'],
-      totalMaterials: record['totalMaterials'],
+      processedMaterials: processed,
+      totalMaterials:
+        processed !== undefined && typeof remaining === 'number'
+          ? processed + remaining
+          : undefined,
       domains: record['domains'],
       mergeSuggestions: record['mergeSuggestions'],
       unclassifiedEntries: record['unclassifiedEntries'],
@@ -654,7 +721,12 @@ function handleLibraryRebuildStatus(body: BoardBody | null, context: BoardContex
   const runId = text(body?.['runId'])
   const run = libraryRebuildOf(context.runtime).status(runId || undefined)
   return boardResponse(
-    run ? { ok: true, value: run } : boardFailure('not_found', '该项目尚未运行过需求库重建'),
+    run
+      ? {
+          ok: true,
+          value: rebuildRunView(run, context, readRebuildReport(run)),
+        }
+      : boardFailure('not_found', '该项目尚未运行过需求库重建'),
     run ? 200 : 404,
   )
 }

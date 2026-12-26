@@ -252,6 +252,22 @@ export class LibraryRebuildStore {
     return result.changes
   }
 
+  checkpoint(project: string, runId: string): string {
+    const row = this.db
+      .prepare('SELECT checkpoint_json FROM library_rebuilds WHERE project=? AND run_id=?')
+      .get(project, runId)
+    return row ? text(row, 'checkpoint_json') : ''
+  }
+
+  saveCheckpoint(project: string, runId: string, state: string): void {
+    const result = this.db
+      .prepare(
+        "UPDATE library_rebuilds SET checkpoint_json=? WHERE project=? AND run_id=? AND status='running' AND pid=?",
+      )
+      .run(state, project, runId, process.pid)
+    if (result.changes !== 1) throw new RuleViolationError('重建已停止，无法更新批次记录')
+  }
+
   recent(project: string, limit = 10): LibraryRebuildRun[] {
     return this.db
       .prepare(
