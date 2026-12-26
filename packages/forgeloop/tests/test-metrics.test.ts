@@ -314,8 +314,12 @@ function reportJson(overrides: Record<string, unknown> = {}): Record<string, unk
       ],
       changeReason: 'first plan',
     },
+    commands: [
+      { label: 'p1', exitCode: 0, aborted: false, timedOut: false },
+      { label: 'n1', exitCode: 1, aborted: false, timedOut: false },
+    ],
     scenarios: [
-      { scenario: 's1', status: 'pass' },
+      { scenario: 's1', status: 'pass', commands: ['p1', 'n1'] },
       { scenario: 's2', status: 'fail' },
       { scenario: 's3', status: 'pass' },
     ],
@@ -353,6 +357,33 @@ describe('verification evidence metrics', () => {
       planChangeReasons: 0,
       planChangesWithoutReason: 0,
     })
+  })
+
+  it('links only valid passed attempts to a timely review and withholds unexecuted controls', () => {
+    const fact = reportFact({ attemptId: 'a1', json: reportJson({ commands: [] }) })
+    const reviewed = {
+      ...fact,
+      verdict: 'pass' as const,
+      reviewedAt: '2026-12-02T00:00:00.000Z',
+      reviewVerdict: 'block' as const,
+    }
+    const evidence = computeVerificationEvidence({ reports: [reviewed], from: null, to })
+    expect(evidence.negativeCovered).toBe(0)
+    expect(evidence.reviewBlockRate).toEqual({ pass: 1, total: 1, rate: 100 })
+    expect(evidence.trace?.[0]).toMatchObject({ attemptId: 'a1', review: 'block', valid: true })
+    const invalid = computeVerificationEvidence({
+      reports: [{ ...reviewed, reportSha256: 'bad' }],
+      from: null,
+      to,
+    })
+    expect(invalid.reviewBlockRate?.total).toBe(0)
+    expect(invalid.trace?.[0]).toMatchObject({ valid: false, review: null })
+    const future = computeVerificationEvidence({
+      reports: [{ ...reviewed, reviewedAt: '2026-12-05T00:00:00Z' }],
+      from: null,
+      to,
+    })
+    expect(future.reviewBlockRate?.total).toBe(0)
   })
 
   it('flags report identity mismatch and a change outside allowed paths', () => {

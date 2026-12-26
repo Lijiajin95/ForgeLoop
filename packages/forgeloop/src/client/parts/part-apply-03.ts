@@ -89,12 +89,17 @@ export function ReliabilityPane(props: {
       ),
     ),
     tab === 'tests'
-      ? h(TestMetricsPanel, {
-          t,
-          metrics: report.testMetrics,
-          snapshot: report.snapshot,
-          measurement: report.measurement,
-        })
+      ? h(
+          ReactRuntime.Fragment,
+          null,
+          h(TestMetricsPanel, {
+            t,
+            metrics: report.testMetrics,
+            snapshot: report.snapshot,
+            measurement: report.measurement,
+          }),
+          reliabilitySnapshotsSection({ t, report }),
+        )
       : [
           h(ArchitectureHistory, {
             t,

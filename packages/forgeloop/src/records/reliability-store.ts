@@ -284,6 +284,7 @@ export class ReliabilityStore extends OpsStore {
         `SELECT a.attempt_id, a.req_id, a.plan_version, a.candidate_sha256, a.attempt_number,
                 a.requirement_version, a.workspace_sha256, a.verdict, a.failure_kind,
                 a.report_json, a.report_sha256, a.verified_at, r.project AS project,
+                b.verdict AS review_verdict, b.reviewed_at,
                 (SELECT p.started_at FROM verification_attempt_preparations AS p
                   WHERE p.req_id = a.req_id AND p.plan_version = a.plan_version
                     AND p.candidate_sha256 = a.candidate_sha256
@@ -291,6 +292,11 @@ export class ReliabilityStore extends OpsStore {
                   ORDER BY p.started_at DESC LIMIT 1) AS prepared_started_at
          FROM requirement_verification_attempts AS a
          JOIN requirements AS r ON r.req_id = a.req_id
+         LEFT JOIN requirement_business_reviews AS b
+           ON b.req_id = a.req_id AND b.plan_version = a.plan_version
+          AND b.requirement_version = a.requirement_version
+          AND b.candidate_sha256 = a.candidate_sha256
+          AND b.verification_sha256 = a.report_sha256 AND a.report_sha256 <> ''
          WHERE r.project = ?
          ORDER BY a.verified_at, a.candidate_sha256, a.attempt_number`,
       )
@@ -306,6 +312,8 @@ export class ReliabilityStore extends OpsStore {
       failureKind: text(row, 'failure_kind'),
       reportJson: text(row, 'report_json'),
       verifiedAt: text(row, 'verified_at'),
+      reviewedAt: text(row, 'reviewed_at'),
+      reviewVerdict: text(row, 'review_verdict'),
       preparedStartedAt: text(row, 'prepared_started_at') || null,
       workspaceSha256: text(row, 'workspace_sha256'),
       reportSha256: text(row, 'report_sha256'),

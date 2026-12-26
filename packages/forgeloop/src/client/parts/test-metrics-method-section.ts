@@ -35,8 +35,14 @@ const METRIC_METHODS: readonly MetricMethod[] = [
   {
     labelKey: 'reliability.tests.firstCandidate',
     purpose: 'trend',
-    formula: 'firstCandidateSuccess / requirements',
+    formula: 'firstCandidateSuccess.pass / firstCandidateSuccess.total',
     source: 'testMetrics.verification',
+  },
+  {
+    labelKey: 'reliability.trace.review',
+    purpose: 'diagnosis',
+    formula: 'blocked reviews / linked reviews of passed attempts',
+    source: 'testMetrics.evidence.reviewBlockRate',
   },
   {
     labelKey: 'reliability.evidence.requiredScenario',
@@ -59,7 +65,7 @@ const METRIC_METHODS: readonly MetricMethod[] = [
   {
     labelKey: 'reliability.fault.scenarioCoverage',
     purpose: 'diagnosis',
-    formula: 'coveredScenarios / 15',
+    formula: 'coveredScenarios / totalScenarios',
     source: 'testMetrics.faultInjection',
   },
   {

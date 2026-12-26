@@ -502,6 +502,7 @@ const UNCOVERED_KEYS = [
 ] as const
 
 export function snapshotScopeSection(props: {
+  readonly metrics: ReliabilityContract.TestMetricsView
   readonly t: Translator
   readonly snapshot: SnapshotView
 }) {
@@ -553,7 +554,14 @@ export function snapshotScopeSection(props: {
     h(
       'ul',
       null,
-      UNCOVERED_KEYS.map((key) => h('li', { key }, t(`reliability.sections.uncovered.${key}`))),
+      UNCOVERED_KEYS.filter((key) => {
+        if (key === 'deliveryArchive') return props.metrics.deliveryArchive === null
+        if (key === 'faultReal')
+          return !props.metrics.faultInjection.scenarios.some(
+            (s) => s.level !== null && s.level !== 'simulated',
+          )
+        return true
+      }).map((key) => h('li', { key }, t(`reliability.sections.uncovered.${key}`))),
     ),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.sections.methodNote')),
   )

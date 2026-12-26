@@ -972,6 +972,25 @@ declare namespace ReliabilityContract {
   }
 
   interface VerificationEvidenceMetrics {
+    readonly reviewBlockRate?: {
+      readonly pass: number
+      readonly total: number
+      readonly rate: number | null
+    }
+    readonly trace?: readonly {
+      readonly reqId: string
+      readonly attemptId: string
+      readonly candidate: string
+      readonly at: string
+      readonly verdict: string
+      readonly valid: boolean
+      readonly review: string | null
+      readonly reportSha256: string
+      readonly required: number | null
+      readonly passed: number | null
+      readonly failureKind: string
+    }[]
+
     readonly evaluatedRequirements: number
     readonly unreadableReports: number
     readonly attemptsWithReport: number

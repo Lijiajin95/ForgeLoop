@@ -1997,6 +1997,13 @@ describe('metrics test tab', () => {
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 
+  it('shows test history and hides stale coverage claims about the archive', () => {
+    const node = renderPane({ data: makeReport() }, [0, 1, 'tests'])
+    expect(textOf(node)).toContain('reliability.history.snapshots')
+    expect(textOf(node)).not.toContain('reliability.sections.uncovered.deliveryArchive')
+    expect(textOf(node)).not.toContain('reliability.sections.uncovered.faultReal')
+  })
+
   it('exposes the actual container exit and evidence without claiming a delivery', () => {
     const run = 'forgeloop-verify-12345678-1111-2222-3333-111111111111'
     const testMetrics = makeTestMetrics({

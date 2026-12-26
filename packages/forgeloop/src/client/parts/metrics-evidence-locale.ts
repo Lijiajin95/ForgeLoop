@@ -1,4 +1,14 @@
 export const metricsEvidenceZh = {
+  'reliability.trace.review': '验证通过后终审阻断率',
+  'reliability.trace.note':
+    '按窗口内已通过验证且有匹配终审的尝试统计，终审按需求、版本、候选和报告摘要关联。下列明细显示最近 50 次尝试。',
+  'reliability.trace.attempt': '验证尝试',
+  'reliability.trace.candidate': '候选 SHA-256',
+  'reliability.trace.report': '报告 SHA-256',
+  'reliability.trace.result': '终审',
+  'reliability.trace.pass': '通过',
+  'reliability.trace.block': '阻断',
+  'reliability.trace.invalid': '证据无效',
   'reliability.container.title': '自身研发容器运行记录',
   'reliability.container.scope':
     '窗口内共 {count} 次，显示最近 30 次。时间取归档记录时间，旧记录沿用文件修改时间。交付结论见下方审计台账。',
@@ -106,7 +116,7 @@ export const metricsEvidenceZh = {
   'reliability.fault.footnote':
     '结构化故障注入记录（fault_injection_runs 或 reports 归档台账）参与比率：场景覆盖率＝有记录场景数/15；检出率、分类率、恢复正确率只对有该字段的注入计票；小样本只报计数，不把未采集当 0 或 100%。',
   'reliability.fault.archiveNote':
-    '已并入 2026-12-10 CI 中断演练的 2 条 isolated-real 记录（head 07371585）；该演练早于当前 HEAD，不能当当前 HEAD 的结论；detected、classifiedCorrectly、recoveryMs 未采集。',
+    '按当前项目和所选时间窗口统计演练。各场景的测试层级和最近执行时间见上表。',
   'reliability.fault.scenario.claim-crash': '任务领取后进程崩溃',
   'reliability.fault.scenario.dev-interrupt': '研发执行中断',
   'reliability.fault.scenario.candidate-fault': '候选工作区缺陷注入',
@@ -165,12 +175,10 @@ export const metricsEvidenceZh = {
   'reliability.sections.noCoverage': '未覆盖',
   'reliability.sections.oracleGap': '已覆盖但缺有效断言（oracle gap）',
   'reliability.sections.delivery': '真实自主研发与交付验证',
-  'reliability.sections.deliveryNotCollected':
-    '未接入：M1–M4 真实运行归档尚未导入当前项目度量；此处不显示 0。',
+  'reliability.sections.deliveryNotCollected': '缺少可读取的交付审计台账。',
   'reliability.sections.scope': '测试项、测试范围及度量方法',
   'reliability.sections.scopeUncovered': '尚未覆盖 / 未采集',
-  'reliability.sections.methodNote':
-    '指标按门禁、风险预警、趋势、诊断四类用途使用；缺失显示未采集，不补 0；所有结论绑定快照测量点。',
+  'reliability.sections.methodNote': '工程质量绑定快照提交，研发、故障和交付按实时窗口统计。',
   'reliability.sections.uncovered.diffCoverage': '新增及变更代码覆盖率',
   'reliability.sections.uncovered.moduleCoverage': '高风险业务模块覆盖率',
   'reliability.sections.uncovered.moduleMutation': '高风险模块变异结果',
@@ -178,7 +186,7 @@ export const metricsEvidenceZh = {
   'reliability.sections.uncovered.regressionCoverage': '历史缺陷回归测试覆盖',
   'reliability.sections.uncovered.escapeDefects': '测试逃逸缺陷及来源',
   'reliability.sections.uncovered.faultReal': '故障注入真实记录导入',
-  'reliability.sections.uncovered.deliveryArchive': 'M1–M4 真实运行归档接入',
+  'reliability.sections.uncovered.deliveryArchive': '交付审计台账',
   'reliability.sections.uncovered.reproducibility': '证据可复现性',
   'reliability.sections.uncovered.crossEnv': '不同运行环境兼容性结果',
   'reliability.sections.deliveryPassedRuns': '合规成功 run',
@@ -208,7 +216,7 @@ export const metricsEvidenceZh = {
   'reliability.sections.deliveryTotalDuration': '全部 run 总耗时 ',
   'reliability.sections.deliveryNotes': 'run 备注与证据路径',
   'reliability.sections.deliveryFootnote':
-    '数据来源：reports/test-metrics/ledger 真实 run 审计台账（含 run-88 补充），非实时 SQLite 复算；合规成功以审计结论为准，exit 0 不等于合规成功。SQLite human_interventions 0 行不含 owner 授权，不能据此说没有人工介入。',
+    '交付结果取自项目审计台账。容器退出码用于诊断，人工授权需另核对原始记录。',
   'reliability.method.title': '计算方法与用途',
   'reliability.method.metric': '指标',
   'reliability.method.purpose': '用途',
@@ -229,6 +237,16 @@ export const metricsEvidenceZh = {
 }
 
 export const metricsEvidenceEn = {
+  'reliability.trace.review': 'Review block rate after verification',
+  'reliability.trace.note':
+    'Counts passed attempts with matching reviews in this window, linked by requirement, version, candidate and report digest. Details show the latest 50 attempts.',
+  'reliability.trace.attempt': 'Attempt',
+  'reliability.trace.candidate': 'Candidate SHA-256',
+  'reliability.trace.report': 'Report SHA-256',
+  'reliability.trace.result': 'Review',
+  'reliability.trace.pass': 'Passed',
+  'reliability.trace.block': 'Blocked',
+  'reliability.trace.invalid': 'Invalid evidence',
   'reliability.container.title': 'Self-development container runs',
   'reliability.container.scope':
     '{count} runs in this window, showing the latest 30. Older archives use the file modification time. See the audit ledger for delivery verdicts.',
@@ -336,7 +354,7 @@ export const metricsEvidenceEn = {
   'reliability.fault.footnote':
     'Structured fault-injection records (fault_injection_runs or the reports archive ledger) count toward rates: scenario coverage = recorded scenarios / 15; detection, classification and recovery correctness vote only on records carrying that field. Small samples show counts; uncollected is never zero or 100%.',
   'reliability.fault.archiveNote':
-    'Includes two isolated-real records from the 2026-12-10 CI interrupt drill (head 07371585); that drill predates the current HEAD and is not a current-HEAD conclusion. detected, classifiedCorrectly and recoveryMs are not collected.',
+    'Drills are scoped to this project and time window. See the table for execution levels and dates.',
   'reliability.fault.scenario.claim-crash': 'Crash after claiming a task',
   'reliability.fault.scenario.dev-interrupt': 'Development turn interrupted',
   'reliability.fault.scenario.candidate-fault': 'Candidate workspace fault injection',
@@ -400,12 +418,11 @@ export const metricsEvidenceEn = {
   'reliability.sections.noCoverage': 'No coverage',
   'reliability.sections.oracleGap': 'Covered but weak assertions (oracle gap)',
   'reliability.sections.delivery': 'Real autonomous R&D and delivery',
-  'reliability.sections.deliveryNotCollected':
-    'Not wired: M1–M4 real-run archives are not imported into this project’s metrics yet; no zero is shown.',
+  'reliability.sections.deliveryNotCollected': 'No readable delivery audit ledger.',
   'reliability.sections.scope': 'Test items, scope and measurement method',
   'reliability.sections.scopeUncovered': 'Not covered / not collected',
   'reliability.sections.methodNote':
-    'Each metric has one intended use: gate, warning, trend or diagnosis. Missing data stays not collected (never zero); all conclusions bind to the snapshot measurement point.',
+    'Engineering quality uses the snapshot commit. Development, fault and delivery data use the live window.',
   'reliability.sections.uncovered.diffCoverage': 'Added/changed-code coverage',
   'reliability.sections.uncovered.moduleCoverage': 'High-risk module coverage',
   'reliability.sections.uncovered.moduleMutation': 'High-risk module mutation result',
@@ -413,7 +430,7 @@ export const metricsEvidenceEn = {
   'reliability.sections.uncovered.regressionCoverage': 'Historical defect regression coverage',
   'reliability.sections.uncovered.escapeDefects': 'Escaped defects and their source',
   'reliability.sections.uncovered.faultReal': 'Real fault-injection record import',
-  'reliability.sections.uncovered.deliveryArchive': 'M1–M4 real-run archive import',
+  'reliability.sections.uncovered.deliveryArchive': 'Delivery audit ledger',
   'reliability.sections.uncovered.reproducibility': 'Evidence reproducibility',
   'reliability.sections.uncovered.crossEnv': 'Cross-environment compatibility results',
   'reliability.sections.deliveryPassedRuns': 'Compliant runs',
@@ -443,7 +460,7 @@ export const metricsEvidenceEn = {
   'reliability.sections.deliveryTotalDuration': 'All runs total duration ',
   'reliability.sections.deliveryNotes': 'Run notes and evidence paths',
   'reliability.sections.deliveryFootnote':
-    'Source: reports/test-metrics/ledger real-run audit ledger (with run-88 addendum), not a live SQLite recount; compliant-pass is the audit verdict — exit 0 alone is not compliant. Zero SQLite human_interventions rows exclude owner authorization and do not prove no human intervention.',
+    'Delivery outcomes come from the project audit ledger. Container exits are diagnostic. Verify manual authorizations separately.',
   'reliability.method.title': 'Calculation method and intended use',
   'reliability.method.metric': 'Metric',
   'reliability.method.purpose': 'Use',

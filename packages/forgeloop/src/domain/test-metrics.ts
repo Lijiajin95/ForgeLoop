@@ -69,6 +69,8 @@ export interface TestMetricsView {
 }
 
 export interface VerificationReportFact {
+  readonly reviewedAt?: string
+  readonly reviewVerdict?: string
   readonly attemptId: string
   readonly reqId: string
   readonly planVersion: number
@@ -86,6 +88,25 @@ export interface VerificationReportFact {
 }
 
 export interface VerificationEvidenceMetrics {
+  readonly reviewBlockRate?: {
+    readonly pass: number
+    readonly total: number
+    readonly rate: number | null
+  }
+  readonly trace?: readonly {
+    readonly reqId: string
+    readonly attemptId: string
+    readonly candidate: string
+    readonly at: string
+    readonly verdict: string
+    readonly valid: boolean
+    readonly review: string | null
+    readonly reportSha256: string
+    readonly required: number | null
+    readonly passed: number | null
+    readonly failureKind: string
+  }[]
+
   readonly evaluatedRequirements: number
   readonly unreadableReports: number
   readonly attemptsWithReport: number
@@ -440,14 +461,31 @@ function passedScenarioNames(results: readonly Record<string, unknown>[]): Set<s
   return names
 }
 
-function checkKinds(checks: readonly Record<string, unknown>[]): {
-  positive: boolean
-  negative: boolean
-} {
-  return {
-    positive: checks.some((check) => check['expectFailure'] !== true),
-    negative: checks.some((check) => check['expectFailure'] === true),
+function checkKinds(
+  checks: readonly Record<string, unknown>[],
+  labels: readonly string[],
+  commands: readonly Record<string, unknown>[],
+) {
+  let positive = false
+  let negative = false
+  for (const check of checks) {
+    const label = check['label']
+    if (typeof label !== 'string' || !labels.includes(label)) continue
+    const matching = commands.filter((row) => row['label'] === label)
+    const command = matching[0]
+    if (
+      matching.length !== 1 ||
+      !command ||
+      command['timedOut'] !== false ||
+      command['aborted'] !== false
+    )
+      continue
+    const code = command['exitCode']
+    if (check['expectFailure'] === true) {
+      if (typeof code === 'number' && Number.isInteger(code) && code > 0) negative = true
+    } else if (code === 0) positive = true
   }
+  return { positive, negative }
 }
 
 function allowedChange(path: string, allowed: readonly string[]): boolean {
@@ -524,7 +562,9 @@ function parseReportEvidence(json: string): ReportEvidence | null {
   if (report === undefined) return null
   const plan = asRecord(report['verificationPlan'])
   const plans = records(plan?.['scenarios'])
-  const passed = passedScenarioNames(records(report['scenarios']))
+  const results = records(report['scenarios'])
+  const commands = records(report['commands'])
+  const passed = passedScenarioNames(results)
   const acceptance = new Set(stringList(report['acceptanceItems']))
   const covered = new Set<string>()
   let required = 0
@@ -538,7 +578,12 @@ function parseReportEvidence(json: string): ReportEvidence | null {
     if (!passed.has(name)) continue
     passedCount += 1
     for (const id of stringList(scenario['acceptanceIds'])) covered.add(id)
-    const kinds = checkKinds(records(scenario['checks']))
+    const result = results.find((row) => row['scenario'] === name && row['status'] === 'pass')
+    const kinds = checkKinds(
+      records(scenario['checks']),
+      stringList(result?.['commands']),
+      commands,
+    )
     if (kinds.positive) positive += 1
     if (kinds.negative) negative += 1
   }
@@ -696,6 +741,51 @@ function planChangeCounts(
   return { withReason, withoutReason }
 }
 
+function reviewedOutcome(attempt: VerificationReportFact, to: Date) {
+  if (
+    attempt.verdict !== 'pass' ||
+    attempt.reviewedAt === undefined ||
+    attempt.reviewedAt === '' ||
+    !attempt.reportSha256
+  )
+    return null
+  if (!inWindow(attempt.reviewedAt, new Date(attempt.verifiedAt), to)) return null
+  const verdict = attempt.reviewVerdict
+  return verdict === 'block' || verdict === 'pass' ? verdict : null
+}
+
+function verificationTrace(
+  attempts: readonly VerificationReportFact[],
+  parsed: ReadonlyMap<string, ReportEvidence | null>,
+  to: Date,
+) {
+  let reviewed = 0
+  let blocked = 0
+  const trace = [...attempts]
+    .sort((a, b) => attemptOrder(b) - attemptOrder(a))
+    .map((attempt) => {
+      const evidence = parsed.get(attempt.attemptId)
+      const valid = !!evidence && evidenceAccepted(attempt, evidence)
+      const review = valid ? reviewedOutcome(attempt, to) : null
+      if (review !== null) reviewed++
+      if (review === 'block') blocked++
+      return {
+        reqId: attempt.reqId,
+        attemptId: attempt.attemptId,
+        candidate: attempt.candidateSha256,
+        at: attempt.verifiedAt,
+        verdict: attempt.verdict,
+        valid,
+        review,
+        reportSha256: attempt.reportSha256,
+        required: valid ? evidence.requiredScenarios : null,
+        passed: valid ? evidence.requiredScenariosPassed : null,
+        failureKind: attempt.failureKind,
+      }
+    })
+  return { trace: trace.slice(0, 50), reviewBlockRate: rateOf(blocked, reviewed) }
+}
+
 export function computeVerificationEvidence(input: {
   readonly reports: readonly VerificationReportFact[]
   readonly from: Date | null
@@ -714,6 +804,7 @@ export function computeVerificationEvidence(input: {
   const requiredScenarios = coverage.requiredScenarios
   return {
     ...summary,
+    ...(attempts.length > 0 ? verificationTrace(attempts, parsed, input.to) : {}),
     evaluatedRequirements: coverage.evaluatedRequirements,
     unreadableReports: coverage.unreadableReports,
     invalidLatestReports: coverage.invalidLatestReports,

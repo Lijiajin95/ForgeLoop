@@ -21,6 +21,71 @@ function rateTone(rate: { readonly rate: number | null }): string {
   return rate.rate === null ? 'idle' : 'brand'
 }
 
+function attemptsSection(t: Translator, evidence: ReliabilityContract.VerificationEvidenceMetrics) {
+  const rate = evidence.reviewBlockRate
+  if (!rate) return null
+  return h(
+    'section',
+    { className: 'flb-rel-block' },
+    h(
+      'div',
+      { className: 'flb-rel-block-title' },
+      t('reliability.trace.review'),
+      ' ',
+      ratePercent(rate),
+      ' · ',
+      mathText(rate.pass, rate.total),
+    ),
+    h('p', { className: 'flb-rel-note' }, t('reliability.trace.note')),
+    evidence.trace?.map((row) =>
+      h(
+        'details',
+        { className: 'flb-rel-key', key: row.attemptId },
+        h(
+          'summary',
+          null,
+          formatMoment(row.at),
+          ' · ',
+          row.reqId,
+          ' · ',
+          t('reliability.trace.' + (row.valid ? row.verdict : 'invalid')),
+        ),
+        h('div', { className: 'flb-rel-meta' }, t('reliability.trace.attempt'), ' ', row.attemptId),
+        h(
+          'div',
+          { className: 'flb-rel-meta' },
+          t('reliability.trace.candidate'),
+          ' ',
+          row.candidate,
+        ),
+        h(
+          'div',
+          { className: 'flb-rel-meta' },
+          t('reliability.trace.report'),
+          ' ',
+          row.reportSha256 || '—',
+        ),
+        h(
+          'div',
+          null,
+          t('reliability.evidence.requiredScenario'),
+          ' ',
+          row.passed ?? '—',
+          '/',
+          row.required ?? '—',
+          ' · ',
+          t('reliability.trace.result'),
+          ' ',
+          row.review !== null ? t('reliability.trace.' + row.review) : '—',
+        ),
+        row.failureKind
+          ? h('div', null, t('reliability.tests.failureKinds'), ' ', row.failureKind)
+          : null,
+      ),
+    ),
+  )
+}
+
 function evidenceSection(t: Translator, evidence: ReliabilityContract.VerificationEvidenceMetrics) {
   const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
   const rows: readonly (readonly [string, number | string])[] = [
@@ -69,14 +134,16 @@ function evidenceSection(t: Translator, evidence: ReliabilityContract.Verificati
         value: String(evidence.identityMismatches),
         note: t('reliability.sample', { count: evidence.attemptsWithReport }),
         tone:
-          evidence.attemptsWithReport === 0
-            ? 'idle'
-            : evidence.identityMismatches === 0
-              ? 'success'
-              : 'error',
+          evidence.invalidReports > 0
+            ? 'error'
+            : evidence.attemptsWithReport === 0
+              ? 'idle'
+              : evidence.identityMismatches === 0
+                ? 'success'
+                : 'error',
       }),
     ),
-    evidence.evaluatedRequirements === 0
+    evidence.evaluatedRequirements === 0 && evidence.invalidReports === 0
       ? h('div', { className: 'flb-rel-empty' }, t('reliability.evidence.noSample'))
       : h(
           'table',
@@ -621,11 +688,12 @@ export function TestMetricsPanel(props: {
         )
       : null,
     evidenceSection(t, view.evidence),
+    attemptsSection(t, view.evidence),
     efficiencySection(t, view.efficiency),
     faultInjectionSection(t, view.faultInjection),
     containerHistory(t, view.containerRuns),
     snapshotDeliverySection({ t, archive: view.deliveryArchive }),
-    snapshotScopeSection({ t, snapshot: props.snapshot }),
+    snapshotScopeSection({ t, snapshot: props.snapshot, metrics: view }),
     testMethodSection(t),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.tests.footnote')),
   )
