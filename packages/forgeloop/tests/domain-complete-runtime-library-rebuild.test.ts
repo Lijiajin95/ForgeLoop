@@ -1,10 +1,11 @@
-import { beforeEach, afterEach, describe, expect, it } from 'vitest'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { projectDir, resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { sha256OfText } from '../src/domain/delivery.js'
 import { LIBRARY_DOC_DIR } from '../src/domain/library.js'
+import * as planning from '../src/domain/library-rebuild.js'
 import { evidenceIdOf } from '../src/domain/library-rebuild.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
@@ -43,6 +44,7 @@ beforeEach(() => {
   repo = new Repository(db)
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   db.close()
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 })
 })
@@ -307,5 +309,77 @@ describe('protected library proposals', () => {
     expect(() => denied.confirmProposal(proposal, decision)).toThrow(readonlyReason)
     expect(denied.pendingProposals()).toEqual([proposal])
     expect(repo.libraryStore.latestVersion(id)).toBe(1)
+  })
+})
+
+describe('rebuild service and planner boundaries', () => {
+  it('reports each proposed entry past capacity and never writes it to the library', async () => {
+    const plan = planning.planRebuild
+    vi.spyOn(planning, 'planRebuild').mockImplementationOnce((input) =>
+      plan({ ...input, capacity: 0 }),
+    )
+    const current = service()
+    const result = await run(current)
+    expect(result.published).toBe(0)
+    expect(repo.libraryStore.byId(id)).toBeNull()
+    expect(current.pendingProposals()).toEqual([])
+    expect(readFileSync(join(result.reportPath, 'report.md'), 'utf8')).toContain(
+      '- rules.refund：整库容量已满，仅在报告中可见',
+    )
+    const saved: unknown = JSON.parse(readFileSync(join(result.reportPath, 'run.json'), 'utf8'))
+    expect(saved).toMatchObject({ overflow: [id], published: [] })
+  })
+
+  it('fails without creating proposals if a review points to a missing base entry', async () => {
+    original('confirmed')
+    const plan = planning.planRebuild
+    vi.spyOn(planning, 'planRebuild').mockImplementationOnce((input) => {
+      const actual = plan(input)
+      return {
+        ...actual,
+        reviews: actual.reviews.map((review) => ({ ...review, id: 'missing.rule' })),
+      }
+    })
+    const current = service()
+    const result = await current.start({
+      by: 'owner',
+      source: 'web-decision:fixture:library-rebuild',
+    })
+    await current.whenIdle()
+    expect(current.status(result.runId)?.error).toContain('无法定位提案的基线条目')
+    expect(current.pendingProposals()).toEqual([])
+    expect(repo.libraryStore.latestVersion(id)).toBe(1)
+  })
+
+  it('rejects a planner handoff with only documentation without discarding the existing confirmed entry', async () => {
+    original('confirmed')
+    const plan = planning.planRebuild
+    vi.spyOn(planning, 'planRebuild').mockImplementationOnce((input) => {
+      const actual = plan(input)
+      return {
+        ...actual,
+        reviews: actual.reviews.map((review) =>
+          review.kind === 'proposed' || review.kind === 'stale'
+            ? {
+                ...review,
+                candidate: {
+                  ...review.candidate,
+                  evidence: review.candidate.evidence.map((source) => ({
+                    ...source,
+                    kind: 'doc' as const,
+                    ref: 'policy.md',
+                  })),
+                },
+              }
+            : review,
+        ),
+      }
+    })
+    const current = service()
+    await run(current)
+    const proposal = requireValue(current.pendingProposals()[0])
+    expect(() => current.confirmProposal(proposal, decision)).toThrow('提案缺少源码证据')
+    expect(repo.libraryStore.latestVersion(id)).toBe(1)
+    expect(current.pendingProposals()).toEqual([proposal])
   })
 })

@@ -194,3 +194,19 @@ it('reports the registered business preset and releases it when the runtime clos
   await close?.()
   expect(disposed).toContain('forgeloop')
 })
+
+it('rejects malformed host configuration before registering tools when no profile exists', () => {
+  const hosted = host()
+  const entry: unknown = apply
+  if (typeof entry !== 'function') throw new Error('Missing plugin entry')
+  vi.stubEnv('FORGELOOP_CONFIG', join(root, 'missing.json'))
+  try {
+    expect(() => {
+      Reflect.apply(entry, undefined, [hosted.ctx, 'bad config'])
+    }).toThrow('ForgeLoop 配置缺失')
+    expect(registrations).toEqual([])
+    expect(hosted.registered).toEqual([])
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
