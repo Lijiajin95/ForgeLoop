@@ -121,6 +121,7 @@ interface LegacyFixture {
 }
 
 interface LegacyOptions {
+  readonly historyUnavailable?: boolean
   plan?: VerificationPlan
   /** controls 缺省为不写敏感性对照文件。 */
   controls?: 'valid' | 'malformed'
@@ -390,6 +391,10 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
     verifications: {
       beginPreparation: () => undefined,
       updatePreparation: () => undefined,
+    },
+    verificationAttempts: () => {
+      if (options.historyUnavailable === true) throw new Error('history unavailable')
+      return []
     },
     nextVerificationAttempt: () => ({ attemptNumber: 1, previousAttemptId: '' }),
     recordVerification: (value: Record<string, unknown>) => verifications.push(value),
@@ -800,6 +805,13 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(integrity?.['allowedPaths']).toEqual(['verification/'])
     // test_error 不可通过“修复实现”消除，不累计实现缺陷失败轮次。
     expect(built.failureRounds).toHaveLength(0)
+  })
+
+  it('blocks an otherwise passing attempt if verification history is unavailable', async () => {
+    const built = await makeLegacyFixture({ controls: 'valid', historyUnavailable: true })
+    const outcome = await built.verify()
+    expect(outcome.state).toBe('block')
+    expect(outcome.detail).toContain('历史验证记录无法核对')
   })
 
   it('passes with a proven sensitivity control and records pinned workspace evidence', async () => {

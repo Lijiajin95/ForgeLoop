@@ -109,14 +109,27 @@ function validateCovers(covers: readonly string[] | undefined): void {
   }
 }
 
+function validateTestCommand(argv: readonly string[]) {
+  if (argv.length === 0) throw new RuleViolationError('任务必须给出可执行的正式测试命令')
+  for (const argument of argv) requireNonEmpty(argument, 'test_command')
+  const executable = argv[0] ?? ''
+  if (
+    argv.some((part) => part.includes('\u0000')) ||
+    /[\r\n]/u.test(executable) ||
+    (/\s/u.test(executable) && !/^(?:[a-z]:[\\/]|[\\/]|\.\.?[\\/])/iu.test(executable))
+  ) {
+    throw new RuleViolationError(
+      'test_command 必须是一条命令的 argv，如 ["npm","run","test"]；不要将多条完整命令作为数组元素',
+    )
+  }
+}
+
 export function validateTask(task: PlannedTask): void {
   requireNonEmpty(task.taskId, 'task_id')
   requireNonEmpty(task.goal, 'goal')
   requireNonEmpty(task.acceptance, 'acceptance')
   validateFiles(task.files)
-  if (task.testCommand.length === 0)
-    throw new RuleViolationError('任务必须给出可执行的正式测试命令')
-  for (const argument of task.testCommand) requireNonEmpty(argument, 'test_command')
+  validateTestCommand(task.testCommand)
   if (task.dependsOn.includes(task.taskId)) {
     throw new RuleViolationError(`任务不能依赖自身: ${task.taskId}`)
   }

@@ -664,3 +664,48 @@ describe('verification check caller identity', () => {
     run.mockRestore()
   })
 })
+
+it('restricts review evidence to the live caller and releases it after an exception', async () => {
+  const controller = new AbortController()
+  const args = { req_id: 'req-1', label: 'unit', session_id: 'correct' }
+  const invoke = (sessionId: string) =>
+    requireValue(
+      toolDefinitionsOf(
+        buildScopedTools(() =>
+          Promise.resolve({ ok: true, scope: { runtime, config, sessionId } }),
+        ),
+      ).find((t) => t.name === 'forgeloop_read_verification_evidence'),
+    ).execute(args, {})
+  const context = {
+    reqId: 'req-1',
+    sessionId: 'correct',
+    signal: controller.signal,
+    records: [
+      {
+        label: 'unit',
+        argv: ['node', '--version'],
+        exitCode: 0,
+        timedOut: false,
+        aborted: false,
+        durationMs: 1,
+        output: 'observed fact',
+        logPath: 'unit.log',
+        logSha256: 'a'.repeat(64),
+      },
+    ],
+  }
+  await expect(
+    runtime.verificationTool.withReviewEvidence(context, async () => {
+      expect((await invoke('correct')).text).toContain('observed fact')
+      expect((await invoke('other')).ok).toBe(false)
+      expect((await invoke('')).ok).toBe(false)
+      expect((await runtime.verificationTool.run('req-1', 'unit')).ok).toBe(false)
+      throw new Error('review interrupted')
+    }),
+  ).rejects.toThrow('review interrupted')
+  expect((await invoke('correct')).ok).toBe(false)
+  await runtime.verificationTool.withReviewEvidence(context, async () => {
+    controller.abort()
+    expect((await invoke('correct')).ok).toBe(false)
+  })
+})

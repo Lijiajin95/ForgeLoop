@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  utimesSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -878,6 +886,7 @@ describe('verification check result reuse on the real tool path', () => {
   it('does not reuse a result after a git-ignored input file changes', async () => {
     writeFileSync(join(project, '.gitignore'), '.forgeloop/\nignored.txt\n')
     writeFileSync(join(project, 'ignored.txt'), 'A\n')
+    utimesSync(join(project, 'ignored.txt'), 1700000000, 1700000000)
     git(project, ['add', '.gitignore'])
     git(project, ['commit', '-qm', 'ignore input'])
     let spawns = 0
@@ -901,6 +910,7 @@ describe('verification check result reuse on the real tool path', () => {
     expect(first.ok).toBe(true)
     expect(spawns).toBe(1)
     writeFileSync(join(project, 'ignored.txt'), 'B\n')
+    utimesSync(join(project, 'ignored.txt'), 1700000000, 1700000000)
     const second = await registry.run(reqId, 'second')
     expect(spawns).toBe(2)
     expect(second.data?.['reusedFrom']).toBeUndefined()

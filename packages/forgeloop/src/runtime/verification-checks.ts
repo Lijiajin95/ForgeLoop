@@ -82,10 +82,7 @@ interface ActiveContext {
   readonly runs: Map<string, VerificationCheckRecord>
   readonly integrityIssues: string[]
   readonly startedAt: string
-  readonly reusable: Map<
-    string,
-    { record: VerificationCheckRecord; integrityCount: number; ignoredDigest: string }
-  >
+  readonly reusable: Map<string, { record: VerificationCheckRecord; integrityCount: number }>
   materialsSha256?: string
 }
 
@@ -189,36 +186,16 @@ function safeLabel(label: string): string {
 
 const SHELL_COMMANDS = new Set(['bash', 'sh', 'zsh', 'dash'])
 
-async function ignoredInputsDigest(workspace: string): Promise<string> {
+async function hasNoIgnoredInputs(workspace: string): Promise<boolean> {
   const listed = await git(workspace, [
     'ls-files',
     '--others',
     '--ignored',
+    '--directory',
     '--exclude-standard',
     '-z',
   ])
-  if (listed.code !== 0) {
-    throw new RuleViolationError(
-      `无法枚举被忽略的输入文件：${listed.stderr.trim() || listed.stdout.trim()}`,
-    )
-  }
-  const lines: string[] = []
-  for (const path of listed.stdout
-    .split('\0')
-    .filter((item) => item !== '')
-    .sort()) {
-    try {
-      const stat = lstatSync(join(workspace, path))
-      if (stat.isSymbolicLink()) {
-        lines.push(`${path}:link:${readlinkSync(join(workspace, path))}`)
-      } else if (stat.isFile()) {
-        lines.push(`${path}:${stat.size}:${stat.mtimeMs}`)
-      }
-    } catch {
-      lines.push(`${path}:missing`)
-    }
-  }
-  return createHash('sha256').update(lines.join('\n')).digest('hex')
+  return listed.code === 0 && listed.stdout.length === 0
 }
 
 function missingMaterialPaths(workspace: string, argv: readonly string[]): string[] {
@@ -238,13 +215,21 @@ function missingMaterialPaths(workspace: string, argv: readonly string[]): strin
 }
 
 export class VerificationCheckRegistry {
+  private readonly reviews = new Map<
+    string,
+    {
+      sessionId: string
+      signal: AbortSignal
+      runs: ReadonlyMap<string, VerificationCheckRecord>
+    }
+  >()
   private readonly contexts = new Map<string, ActiveContext>()
 
   constructor(private readonly deps: VerificationCheckRegistryDeps) {}
 
   activate(activation: VerificationCheckActivation): VerificationCheckActivationHandle {
     const existing = this.contexts.get(activation.reqId)
-    if (existing) {
+    if (existing || this.reviews.has(activation.reqId)) {
       throw new RuleViolationError(
         `需求 ${activation.reqId} 已有进行中的测试执行上下文；不能并发验证同一需求`,
       )
@@ -279,24 +264,59 @@ export class VerificationCheckRegistry {
     }
   }
 
+  async withReviewEvidence<T>(
+    {
+      reqId,
+      sessionId,
+      signal,
+      records,
+    }: {
+      reqId: string
+      sessionId: string
+      signal: AbortSignal
+      records: readonly VerificationCheckRecord[]
+    },
+    review: () => Promise<T>,
+  ): Promise<T> {
+    if (this.contexts.has(reqId) || this.reviews.has(reqId))
+      throw new RuleViolationError('该需求已有验证或终审上下文')
+    this.reviews.set(reqId, {
+      sessionId,
+      signal,
+      runs: new Map(records.map((record) => [record.label, record])),
+    })
+    try {
+      return await review()
+    } finally {
+      this.reviews.delete(reqId)
+    }
+  }
+
   readEvidence(
     reqId: string,
     input: { readonly label: string; readonly offset?: number; readonly limit?: number },
     caller?: { readonly sessionId?: string; readonly alternateSessionId?: string },
   ): VerificationCheckOutcome {
-    const context = this.contexts.get(reqId)
-    if (!context) {
-      return {
-        ok: false,
-        text: `没有正在进行的验证：${reqId}。只有测试会话可以读取当前验证尝试的证据输出。`,
-      }
-    }
-    const identity = callerIssue(context, caller)
-    if (identity !== null) return { ok: false, text: identity }
-    const record = context.runs.get(input.label)
+    const active = this.contexts.get(reqId)
+    const review = this.reviews.get(reqId)
+    const access = active?.activation ?? review
+    if (!access || access.signal.aborted) return { ok: false, text: '没有正在进行的验证或终审' }
+    if (
+      access.sessionId !== undefined &&
+      (!access.sessionId || caller?.sessionId !== access.sessionId)
+    )
+      return { ok: false, text: '测试会话不一致' }
+    const record = active ? active.runs.get(input.label) : review?.runs.get(input.label)
     if (record === undefined) {
       return { ok: false, text: `命令 ${input.label} 尚未执行，没有可读取的证据输出。` }
     }
+    return this.evidenceSlice(record, input)
+  }
+
+  private evidenceSlice(
+    record: VerificationCheckRecord,
+    input: { label: string; offset?: number; limit?: number },
+  ): VerificationCheckOutcome {
     const output = record.output
     const limit = Math.min(Math.max(Math.trunc(input.limit ?? 4000), 1), 8000)
     const offset = Math.min(Math.max(Math.trunc(input.offset ?? 0), 0), output.length)
@@ -742,16 +762,14 @@ export class VerificationCheckRegistry {
     if (check.expectFailure) return
     if (record.exitCode !== 0 || record.timedOut || record.aborted) return
     if (context.integrityIssues.length > 0) return
-    let ignoredDigest: string
     try {
-      ignoredDigest = await ignoredInputsDigest(context.activation.workspace)
+      if (!(await hasNoIgnoredInputs(context.activation.workspace))) return
     } catch {
       return
     }
     context.reusable.set(JSON.stringify(check.argv), {
       record,
       integrityCount: context.integrityIssues.length,
-      ignoredDigest,
     })
   }
 
@@ -771,13 +789,11 @@ export class VerificationCheckRegistry {
     if (entry.record.materialsSha256 !== materials) return undefined
     await this.checkIntegrity(context)
     if (context.integrityIssues.length !== entry.integrityCount) return undefined
-    let ignoredDigest: string
     try {
-      ignoredDigest = await ignoredInputsDigest(context.activation.workspace)
+      if (!(await hasNoIgnoredInputs(context.activation.workspace))) return undefined
     } catch {
       return undefined
     }
-    if (ignoredDigest !== entry.ignoredDigest) return undefined
     return entry.record
   }
 

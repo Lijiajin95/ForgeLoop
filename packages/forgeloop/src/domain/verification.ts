@@ -396,7 +396,8 @@ function expectFailureByLabel(report: Record<string, unknown>): Map<string, bool
 }
 
 function reportCommands(report: Record<string, unknown>): VerificationReportCommand[] {
-  const commands = Array.isArray(report['commands']) ? report['commands'] : []
+  const commands = report['commands']
+  if (!Array.isArray(commands)) throw new MalformedError('历史验证报告缺少命令记录')
   const parsed: VerificationReportCommand[] = []
   for (const raw of commands) {
     const command = asRecord(raw, '验证命令')
@@ -404,7 +405,13 @@ function reportCommands(report: Record<string, unknown>): VerificationReportComm
     const argv = Array.isArray(command['argv'])
       ? command['argv'].filter((item): item is string => typeof item === 'string')
       : []
-    if (label === '' || argv.length === 0) continue
+    if (
+      label === '' ||
+      argv.length === 0 ||
+      !Array.isArray(command['argv']) ||
+      argv.length !== command['argv'].length
+    )
+      throw new MalformedError('历史验证命令无效')
     parsed.push({
       label,
       argv,
@@ -421,14 +428,8 @@ export function openVerificationFailures(
 ): VerificationFailureItem[] {
   const open = new Map<string, VerificationFailureItem>()
   for (const attempt of attempts) {
-    let report: Record<string, unknown>
-    let expectFailure: Map<string, boolean>
-    try {
-      report = asRecord(parseJsonLoose(attempt.reportJson, '验证报告'), '验证报告')
-      expectFailure = expectFailureByLabel(report)
-    } catch {
-      continue
-    }
+    const report = asRecord(parseJsonLoose(attempt.reportJson, '验证报告'), '验证报告')
+    const expectFailure = expectFailureByLabel(report)
     const reason = (attempt.blocking ?? []).join('；').slice(0, 200)
     for (const command of reportCommands(report)) {
       if (expectFailure.get(command.label) === true || command.aborted) continue
@@ -467,23 +468,12 @@ export function unclosedVerificationFailures(input: {
     ),
   )
   const passedSignatures = new Set<string>()
-  const passedLabels = new Set<string>()
   for (const command of input.commands) {
     if (command.exitCode !== 0 || command.timedOut || command.aborted) continue
     if (expectFailure.get(command.label) === true) continue
     passedSignatures.add(verificationFailureSignature(command.argv))
-    passedLabels.add(command.label)
   }
-  const closures = input.plan.failureClosures ?? []
-  return open.filter((item) => {
-    if (passedSignatures.has(item.signature)) return false
-    const closure = closures.find(
-      (candidate) => verificationFailureSignature(candidate.argv) === item.signature,
-    )
-    if (closure === undefined || closure.reason.trim() === '') return true
-    const replacement = closure.replacementLabel ?? ''
-    return replacement !== '' && !passedLabels.has(replacement)
-  })
+  return open.filter((item) => !passedSignatures.has(item.signature))
 }
 
 function parseFailureClosures(raw: unknown): VerificationFailureClosure[] {
@@ -508,7 +498,7 @@ export function unclosedFailureMessage(items: readonly VerificationFailureItem[]
   const list = items
     .map((item) => `${item.label}（${item.argv.join(' ').slice(0, 120)}）`)
     .join('、')
-  return `历史失败项未闭环：${list}；请重新执行原检查（相同 argv）并在本次通过，或在测试方案 failure_closures 中声明等价替代（replacement_label 必须本轮通过）`
+  return `历史失败项未闭环：${list}；请重新执行原检查（相同 argv）并在本次通过；仅提供说明或其他命令成功不能关闭此失败`
 }
 
 export function parseRequirementVerificationPlan(raw: string): VerificationPlan {

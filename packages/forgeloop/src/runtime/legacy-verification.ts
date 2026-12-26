@@ -728,7 +728,15 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         commands: input.commands,
       })
     } catch {
-      return { verdict: 'pass', classification: input.classification, issue: null }
+      const issue = '历史验证记录无法核对，请恢复记录后再验证'
+      return {
+        verdict: 'block',
+        classification: classifyVerificationFailure({
+          blocking: [issue],
+          commandRuns: input.commands,
+        }),
+        issue,
+      }
     }
     if (open.length === 0) {
       return { verdict: 'pass', classification: input.classification, issue: null }
@@ -1735,20 +1743,29 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     if (!recordedVerification.ok) return recordedVerification.result
     const verification = recordedVerification.verification
 
-    const business = await this.runLegacyBusinessReview({
-      reqId: input.reqId,
-      requirement: input.requirement,
-      analysis: input.analysis,
-      plan: input.plan,
-      verificationPlan: verificationPlan,
-      candidate: input.candidate,
-      session: verificationSession.session,
-      dir,
-      signal: input.signal,
-      runs: recorded.runs,
-      verification,
-      attemptId: attempt.id,
-    })
+    const business = await this.deps.checks.withReviewEvidence(
+      {
+        reqId: input.reqId,
+        sessionId: verificationSession.sessionId,
+        signal: input.signal,
+        records: recorded.runs,
+      },
+      () =>
+        this.runLegacyBusinessReview({
+          reqId: input.reqId,
+          requirement: input.requirement,
+          analysis: input.analysis,
+          plan: input.plan,
+          verificationPlan: verificationPlan,
+          candidate: input.candidate,
+          session: verificationSession.session,
+          dir,
+          signal: input.signal,
+          runs: recorded.runs,
+          verification,
+          attemptId: attempt.id,
+        }),
+    )
     if (!business.ok) return business.result
     const { review, businessRun, issues } = business
     return this.recordLegacyBusinessReview({

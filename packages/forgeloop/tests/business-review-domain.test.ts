@@ -356,3 +356,20 @@ describe('business review attribution', () => {
     expect(parseBusinessReview(review()).attribution).toBeUndefined()
   })
 })
+
+it.each([
+  'unknown',
+  'environment_error',
+  'missing_evidence',
+  'unrecognized',
+  'authorization_required',
+])('cannot trigger code repair from %s', (kind) => {
+  const result = parseBusinessReview(
+    review({
+      verdict: 'block',
+      blocking: ['x'],
+      attribution: { kind, requires_code_change: true, reason: 'needs evidence' },
+    }),
+  )
+  expect(result.attribution?.requiresCodeChange).toBe(false)
+})
