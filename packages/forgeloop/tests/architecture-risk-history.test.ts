@@ -226,6 +226,34 @@ describe('P1 observed risk transitions', () => {
       activeCommits: 3,
     })
   })
+  it('keeps ambiguous first sightings and unknown historical states incomparable', () => {
+    for (const status of ['resolved', 'persisting', 'reappeared']) {
+      const history = riskHistory([point('clean', null), point('after', 'clean', sample(status))])
+      expect(history.events).toMatchObject([{ commit: 'after', state: 'incomparable' }])
+      expect(history.latest).toEqual({ new: 0, resolved: 0, reappeared: 0 })
+    }
+    const changed = riskHistory([
+      point('a', null, sample('new')),
+      point('b', 'a', sample('legacy-state')),
+    ])
+    expect(changed.instances[0]).toMatchObject({ state: 'incomparable', activeCommits: 0 })
+  })
+  it('does not compare unknown risk measures as if larger numbers were worse', () => {
+    const frame = (commit: string, parent: string | null, value: number) => ({
+      ...point(commit, parent),
+      evaluated: ['historical-advisory'],
+      samples: [
+        {
+          ...sample(parent === null ? 'new' : 'persisting', value),
+          kind: 'historical-advisory',
+          id: 'legacy-a',
+        },
+      ],
+    })
+    const history = riskHistory([frame('a', null, 300), frame('b', 'a', 900)])
+    expect(history.events).toMatchObject([{ commit: 'a', state: 'observed' }])
+    expect(history.instances[0]).toMatchObject({ state: 'persisting', activeCommits: 2 })
+  })
   it('reads only the selected first-parent line and rejects a disappearance after a file deletion', () => {
     const db = Database.open(':memory:')
     try {
@@ -238,6 +266,11 @@ describe('P1 observed risk transitions', () => {
         ['c', 'b', 'resolved'],
         ['d', 'c', 'reappeared'],
         ['side', 'a', 'new'],
+        ['clear', null, 'clean'],
+        ['first', 'clear', 'new'],
+        ['worse', 'first', 'persisting'],
+        ['better', 'worse', 'persisting'],
+        ['mixed', 'better', 'persisting'],
       ] as const) {
         const payload = {
           parent,
@@ -245,8 +278,9 @@ describe('P1 observed risk transitions', () => {
           committedAt: timestamp,
           algorithmVersion: 'v1',
           riskAlgorithm: { id: 'risks', version: '1' },
+          riskNew: status === 'new' ? 1 : 0,
           riskSummary: {
-            summary: { active: status === 'resolved' ? 0 : 1 },
+            summary: { active: status === 'resolved' || status === 'clean' ? 0 : 1 },
             assessments: [{ kind: 'god-module', evaluated: true }],
           },
         }
@@ -257,8 +291,13 @@ describe('P1 observed risk transitions', () => {
           generatedAt: timestamp,
           payload,
         })
+        if (status === 'clean') continue
         const value = {
           ...sample(status),
+          evidence: {
+            sloc: commit === 'worse' || commit === 'mixed' ? 990 : 900,
+            cyclomaticTotal: commit === 'mixed' ? 190 : 200,
+          },
           detectionObject: 'src/a.ts',
           files: ['src/a.ts'],
           thresholds: { sloc: 800 },
@@ -271,6 +310,24 @@ describe('P1 observed risk transitions', () => {
           .run(commit, value.id, value.kind, value.object, status, timestamp, JSON.stringify(value))
       }
       const view = architectureP1View(repo, 'p', 'c')
+      for (const [head, change, count] of [
+        ['worse', 'worsening', 2],
+        ['better', 'improving', 3],
+        ['mixed', 'mixed', 4],
+      ] as const) {
+        const selected = architectureP1View(repo, 'p', head)
+        expect(selected?.riskHistory?.events.at(-1)).toMatchObject({ commit: head, state: change })
+        expect(selected?.risks).toMatchObject([
+          { status: 'persisting', sustainedCommitCount: count },
+        ])
+      }
+      expect(architectureP1View(repo, 'p', 'mixed')?.series.map((item) => item.riskNew)).toEqual([
+        null,
+        1,
+        0,
+        0,
+        0,
+      ])
       expect(view).toMatchObject({
         riskHistory: {
           counts: { resolved: 0, reappeared: 0 },
