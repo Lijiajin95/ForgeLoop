@@ -1,3 +1,4 @@
+import { isRecord } from './support/runtime.ts'
 import { lookup } from 'node:dns/promises'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -184,15 +185,22 @@ interface ModelNetworkRequest {
   readonly password: string
 }
 
-async function pinnedUpstreams(hosts: readonly string[]): Promise<string> {
+export async function pinnedUpstreams(
+  hosts: readonly string[],
+  resolveHost: (host: string) => Promise<string> = async (host) =>
+    (await lookup(host, { family: 4, all: true })).map((entry) => entry.address).join('|'),
+): Promise<string> {
   const entries: string[] = []
   for (const host of hosts) {
     try {
-      const resolved = await lookup(host, { family: 4, all: true })
-      const addresses = resolved.map((entry) => entry.address)
-      if (addresses.length > 0) entries.push(`${host}=${addresses.join('|')}`)
-    } catch {
-      continue
+      const address = await resolveHost(host)
+      if (address === '' || address === '0.0.0.0') throw new Error('模型域名没有有效 IPv4 地址')
+      entries.push(`${host}=${address}`)
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
+      const reason = code === '' ? (error instanceof Error ? error.message : '未知错误') : code
+      throw new Error(`模型域名解析失败：${host}（${reason}）`)
     }
   }
   return entries.join(',')
@@ -299,19 +307,33 @@ async function modelNetwork(request: ModelNetworkRequest): Promise<ModelNetwork>
   throw new Error('测试模型代理未就绪')
 }
 
+export function preflightGateNeeded(target: VerificationTarget): boolean {
+  return VERIFICATION_TARGETS[target].model !== 'none' && target !== 'model-preflight'
+}
+
 function inside(target: VerificationTarget): number {
   requireVerificationContainer()
-  const names = process.env['FORGELOOP_VERIFICATION_KEY_NAMES']
-  if (names !== undefined && names !== '')
-    process.env['FORGELOOP_VERIFICATION_CREDENTIALS'] = writeVerificationCredentials(
-      mkdtempSync(join(tmpdir(), 'fl-keys-')),
-      names.split(','),
-      process.env,
-    )
   const scripts = VERIFICATION_TARGETS[target].scripts
   const runs: Array<{ script: string; exitCode: number }> = []
   mkdirSync(join(ROOT, 'reports'), { recursive: true })
   try {
+    if (preflightGateNeeded(target)) {
+      const gate = spawnSync(process.execPath, ['scripts/ts/verification-preflight.ts'], {
+        cwd: ROOT,
+        stdio: 'inherit',
+      })
+      const gateCode = gate.status ?? 1
+      runs.push({ script: 'verification-preflight', exitCode: gateCode })
+      if (gate.error) throw gate.error
+      if (gateCode !== 0) return gateCode
+    }
+    const names = process.env['FORGELOOP_VERIFICATION_KEY_NAMES']
+    if (names !== undefined && names !== '')
+      process.env['FORGELOOP_VERIFICATION_CREDENTIALS'] = writeVerificationCredentials(
+        mkdtempSync(join(tmpdir(), 'fl-keys-')),
+        names.split(','),
+        process.env,
+      )
     for (const script of scripts) {
       const result = spawnSync(process.execPath, [`scripts/ts/${script}.ts`], {
         cwd: ROOT,
@@ -465,16 +487,38 @@ interface VerificationEvidenceRequest {
   readonly docker: DockerCommand | undefined
   readonly usesModel: boolean
   readonly proxy: string
+  readonly modelPins?: string
+}
+
+function failedKinds(checks: readonly unknown[]): string[] {
+  const failed: string[] = []
+  for (const check of checks) {
+    if (!isRecord(check)) continue
+    if (check['ok'] !== false) continue
+    if (typeof check['kind'] === 'string') failed.push(check['kind'])
+  }
+  return failed
+}
+
+function readPreflight(report: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(report, 'model-preflight.json'), 'utf8'))
+    if (!isRecord(parsed)) return undefined
+    const checks = Array.isArray(parsed['checks']) ? parsed['checks'] : []
+    return {
+      ok: parsed['ok'] === true,
+      checked: checks.length,
+      failed: failedKinds(checks),
+    }
+  } catch {
+    return undefined
+  }
 }
 
 export function recordVerificationEvidence(request: VerificationEvidenceRequest): void {
   const { report, target, run, network, identity, exitCode, launched, docker, usesModel, proxy } =
     request
   mkdirSync(report, { recursive: true })
-  writeFileSync(
-    join(report, 'container.json'),
-    `${JSON.stringify({ target, run, network, identity, exitCode, recordedAt: new Date().toISOString() }, null, 2)}\n`,
-  )
   if (launched && docker) {
     docker.sync(['cp', `${run}:${REPORTS}/.`, report], {}, true)
     const containerLog = docker.sync(['logs', run], {}, true)
@@ -484,6 +528,26 @@ export function recordVerificationEvidence(request: VerificationEvidenceRequest)
     const proxyLog = docker.sync(['logs', proxy], {}, true)
     if (proxyLog) writeFileSync(join(report, 'model-proxy.log'), proxyLog)
   }
+  const preflight = usesModel ? readPreflight(report) : undefined
+  writeFileSync(
+    join(report, 'container.json'),
+    `${JSON.stringify(
+      {
+        target,
+        run,
+        network,
+        identity,
+        exitCode,
+        recordedAt: new Date().toISOString(),
+        ...(request.modelPins === undefined || request.modelPins === ''
+          ? {}
+          : { modelPins: request.modelPins }),
+        ...(preflight === undefined ? {} : { preflight }),
+      },
+      null,
+      2,
+    )}\n`,
+  )
   if (
     target === 'real-self-e2e' &&
     report === join(dirname(dirname(report)), 'docker-verification', run)
@@ -571,6 +635,7 @@ async function verify(target: VerificationTarget): Promise<number> {
     run,
   )
   let identity: VerificationIdentity | null = null
+  let modelPins = ''
   try {
     docker = prepareDockerClient(pending)
     if (docker.sync(['info', '--format', '{{.OSType}}']) !== 'linux') {
@@ -599,6 +664,7 @@ async function verify(target: VerificationTarget): Promise<number> {
         })
       : ''
 
+    modelPins = env['FORGELOOP_MODEL_PINNED_UPSTREAM'] ?? ''
     docker.sync(
       [
         'create',
@@ -639,6 +705,7 @@ async function verify(target: VerificationTarget): Promise<number> {
         docker,
         usesModel,
         proxy,
+        modelPins,
       })
     } finally {
       releaseVerification({

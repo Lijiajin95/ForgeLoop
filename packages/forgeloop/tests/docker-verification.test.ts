@@ -12,6 +12,8 @@ import {
 import {
   proxyAddress,
   verificationRunName,
+  pinnedUpstreams,
+  preflightGateNeeded,
   explicitDockerSocket,
   modelNetworkCreateArgs,
   modelProxyConnectArgs,
@@ -66,6 +68,33 @@ it.each([
   expect(proxyAddress(output)).toBe(address)
 })
 
+it('pins every approved model host once on the host side', async () => {
+  const asked: string[] = []
+  const pinned = await pinnedUpstreams(['a.example', 'b.example'], (host) => {
+    asked.push(host)
+    return Promise.resolve(host === 'a.example' ? '198.18.0.23' : '198.18.0.24')
+  })
+  expect(asked).toEqual(['a.example', 'b.example'])
+  expect(pinned).toBe('a.example=198.18.0.23,b.example=198.18.0.24')
+})
+
+it('refuses to start the proxy when a model host cannot be pinned', async () => {
+  await expect(
+    pinnedUpstreams(['a.example', 'b.example'], (host) =>
+      host === 'b.example'
+        ? Promise.reject(Object.assign(new Error('query failed'), { code: 'EAI_AGAIN' }))
+        : Promise.resolve('198.18.0.23'),
+    ),
+  ).rejects.toThrow('模型域名解析失败：b.example（EAI_AGAIN）')
+})
+
+it('gates every model scenario behind the network preflight', () => {
+  expect(preflightGateNeeded('real-self-e2e')).toBe(true)
+  expect(preflightGateNeeded('real-model-e2e')).toBe(true)
+  expect(preflightGateNeeded('model-preflight')).toBe(false)
+  expect(preflightGateNeeded('e2e')).toBe(false)
+})
+
 describe('verification evidence', () => {
   it('keeps the run container log next to the copied report', () => {
     const report = mkdtempSync(join(tmpdir(), 'forgeloop-report-'))
@@ -104,6 +133,7 @@ describe('Docker verification inputs', () => {
       'e2e-board',
       'm0-loop-e2e',
       'm1-seed',
+      'model-preflight',
       'real-deploy-interrupt',
       'real-model-e2e',
       'real-ops-e2e',

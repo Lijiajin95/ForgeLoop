@@ -656,6 +656,7 @@ function writeCoordinatorConfig(paths: Paths): void {
     project: PROJECT,
     projectPath: paths.project,
     recordsRoot: paths.recordsRoot,
+    businessContextDoc: '.cache/forgeloop/business-context.md',
     pollSeconds: 2,
     owner: OWNER,
     autoAdvance: true,
