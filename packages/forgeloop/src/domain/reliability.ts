@@ -313,13 +313,11 @@ export function medianSeconds(pairs: readonly { start: string; end: string }[]):
     .map((pair) => Date.parse(pair.end) - Date.parse(pair.start))
     .filter((value) => Number.isFinite(value) && value >= 0)
     .sort((left, right) => left - right)
-  if (values.length === 0) return null
   const middle = Math.floor(values.length / 2)
   const upper = values[middle]
   if (upper === undefined) return null
-  if (values.length % 2 === 1) return Math.round(upper / 1000)
   const lower = values[middle - 1]
-  if (lower === undefined) return null
+  if (lower === undefined || values.length % 2 === 1) return Math.round(upper / 1000)
   return Math.round((lower + upper) / 2 / 1000)
 }
 

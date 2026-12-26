@@ -31,14 +31,14 @@ function parseScopeBlock(
   start: number,
 ): { kind: 'ok'; files: string[] } | { kind: 'invalid'; reason: string } {
   const files: string[] = []
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = (lines[index] ?? '').trim()
+  for (const raw of lines.slice(start + 1)) {
+    const line = raw.trim()
     if (line === '') break
-    const match = /^[-*]\s+(.+)$/.exec(line)
-    if (!match) {
+    const file = /^[-*]\s+(.+)$/.exec(line)?.[1]
+    if (file === undefined) {
       return { kind: 'invalid', reason: `范围声明包含无法解析的行：${line.slice(0, 80)}` }
     }
-    const path = normalizeRepoPath(match[1] ?? '')
+    const path = normalizeRepoPath(file)
     const problem = scopePathProblem(path)
     if (problem !== null) return { kind: 'invalid', reason: problem }
     files.push(path)

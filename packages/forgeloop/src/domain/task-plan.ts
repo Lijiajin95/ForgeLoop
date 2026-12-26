@@ -110,9 +110,9 @@ function validateCovers(covers: readonly string[] | undefined): void {
 }
 
 function validateTestCommand(argv: readonly string[]) {
-  if (argv.length === 0) throw new RuleViolationError('任务必须给出可执行的正式测试命令')
+  const executable = argv[0]
+  if (executable === undefined) throw new RuleViolationError('任务必须给出可执行的正式测试命令')
   for (const argument of argv) requireNonEmpty(argument, 'test_command')
-  const executable = argv[0] ?? ''
   if (
     argv.some((part) => part.includes('\u0000')) ||
     /[\r\n]/u.test(executable) ||

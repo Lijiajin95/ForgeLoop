@@ -41,9 +41,8 @@ function testFiles(log: string): string[] {
 }
 
 function outOfScopeFiles(reason: string): string[] {
-  const match = /改动越出批准文件清单[：:]\s*([^；;]+)/.exec(reason)
-  if (!match) return []
-  return unique((match[1] ?? '').split(/[、,，]/))
+  const paths = /改动越出批准文件清单[：:]\s*([^；;]+)/.exec(reason)?.[1]
+  return paths === undefined ? [] : unique(paths.split(/[、,，]/))
 }
 
 function reviewBlocking(review: unknown): string[] {

@@ -64,7 +64,7 @@ function at(lines: readonly string[], index: number): string {
 }
 
 function cell(table: readonly (readonly number[])[], row: number, column: number): number {
-  return (table[row] ?? [])[column] ?? 0
+  return table[row]?.[column] ?? 0
 }
 
 function splitLines(text: string): string[] {
@@ -76,15 +76,11 @@ function longestCommonSubsequence(left: readonly string[], right: readonly strin
   const rows = left.length
   const cols = right.length
   const table: number[][] = []
-  for (let row = 0; row <= rows; row += 1) {
-    const line: number[] = []
-    for (let column = 0; column <= cols; column += 1) line.push(0)
-    table.push(line)
-  }
+  table[rows] = new Array<number>(cols + 1).fill(0)
   for (let i = rows - 1; i >= 0; i -= 1) {
+    const line = new Array<number>(cols + 1).fill(0)
+    table[i] = line
     for (let j = cols - 1; j >= 0; j -= 1) {
-      const line = table[i]
-      if (line === undefined) continue
       line[j] =
         at(left, i) === at(right, j)
           ? cell(table, i + 1, j + 1) + 1

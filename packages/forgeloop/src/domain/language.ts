@@ -93,13 +93,13 @@ export function unknownPackages(
   const violations: LanguageViolation[] = []
   for (const task of plan.tasks) {
     for (const file of task.files) {
-      const match = /^packages\/([^/]+)\//.exec(file)
-      if (match && !known.has(match[1] ?? '')) {
+      const name = /^packages\/([^/]+)\//.exec(file)?.[1]
+      if (name !== undefined && !known.has(name)) {
         violations.push({
           taskId: task.taskId,
           field: 'files',
           value: file,
-          reason: `包 packages/${match[1]} 不存在；只能修改已存在的包`,
+          reason: `包 packages/${name} 不存在；只能修改已存在的包`,
         })
       }
     }
