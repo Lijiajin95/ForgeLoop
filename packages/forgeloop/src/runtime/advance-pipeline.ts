@@ -779,6 +779,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
 请在同一工作区定位并修复，完成后用简短文本说明改了什么、如何验证。不要执行 git commit/push，程序会采集并固定新候选。`
     let prompt = basePrompt
     let lastRejection = ''
+    let lastFailure = ''
     for (let attempt = 1; attemptAllowed(attempt, MAX_AUTO_RETRIES); attempt += 1) {
       if (input.signal.aborted) return { ok: false, reason: '停止请求：修复未完成，现场保留' }
       const result = await input.session.send({
@@ -793,7 +794,10 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
           reason: `修复回合${result.status === 'aborted' ? '被停止' : '超时'}：${result.reason}`,
         }
       }
-      if (result.status !== 'completed') continue
+      if (result.status !== 'completed') {
+        lastFailure = result.reason
+        continue
+      }
       const status = await git(input.workspace, [
         'status',
         '--porcelain=v1',
@@ -827,7 +831,14 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       )
       return { ok: true }
     }
-    return { ok: false, reason: lastRejection === '' ? '修复回合没有产生可用改动' : lastRejection }
+    if (lastRejection !== '') return { ok: false, reason: lastRejection }
+    return {
+      ok: false,
+      reason:
+        lastFailure === ''
+          ? '修复回合没有产生可用改动'
+          : `修复回合没有产生可用改动：${lastFailure}`,
+    }
   }
 
   private continuousInputs(reqId: string):

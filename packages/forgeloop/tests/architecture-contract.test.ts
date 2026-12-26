@@ -575,7 +575,7 @@ describe('architecture boundaries', () => {
       writeFileSync(path, text.replace('node:26.', 'node:24.'))
       const result = check()
       expect(result.status, result.stderr).toBe(1)
-      expect(result.stderr).toContain('Dockerfile 基础层')
+      expect(result.stderr).toContain('base Dockerfile 基础层')
     })
 
     it('rejects two engines declarations that disagree', () => {
