@@ -26,6 +26,7 @@ interface SummaryStats {
   readonly gateSkipped: number
   readonly gateNotRun: number
   readonly gateTotal: number
+  readonly testSamples: number | null
   readonly testRate: number | null
   readonly perFileRate: number | null
   readonly mutationScore: number | null
@@ -44,9 +45,11 @@ function summaryStats(snapshot: SnapshotView): SummaryStats {
     else gateNotRun += 1
   }
   const tests = snapshot.tests
+  let testSamples: number | null = null
   let testRate: number | null = null
   if (tests !== null && tests.passed !== null && tests.failed !== null) {
-    testRate = percentOrNull(tests.passed, tests.passed + tests.failed)
+    testSamples = tests.passed + tests.failed
+    testRate = percentOrNull(tests.passed, testSamples)
   }
   const perFile = snapshot.coverage?.perFile
   const perFileRate = perFile === undefined ? null : percentOrNull(perFile.passed, perFile.total)
@@ -56,6 +59,7 @@ function summaryStats(snapshot: SnapshotView): SummaryStats {
     gateSkipped,
     gateNotRun,
     gateTotal: gatePassed + gateFailed,
+    testSamples,
     testRate,
     perFileRate,
     mutationScore: snapshot.mutation?.score ?? null,
@@ -124,9 +128,10 @@ export function snapshotSummarySection(props: {
       h(ReliabilityKpi, {
         label: t('reliability.sections.testPassRate'),
         value: rateText(stats.testRate),
-        note: snapshot.tests
-          ? t('reliability.sample', { count: snapshot.tests.total ?? 0 })
-          : t('reliability.value.notCollected'),
+        note:
+          stats.testSamples === null
+            ? t('reliability.value.notCollected')
+            : t('reliability.sample', { count: stats.testSamples }),
         tone: stats.testRate === null ? 'idle' : 'brand',
       }),
       h(ReliabilityKpi, {

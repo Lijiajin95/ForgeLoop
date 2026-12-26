@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as workspaceCommands from '../src/runtime/workspace.js'
 import { replayDelivery } from '../../../scripts/ts/architecture-delivery-replay.ts'
 import { projectDeliveryCosts } from '../src/records/architecture-delivery.js'
 import { Database } from '../src/records/db.js'
@@ -81,6 +82,40 @@ async function fixture(withContract = true) {
 function read(to = end) {
   return projectDeliveryCosts(db.handle, 'example', { from: null, to }).items[0]?.baselines
 }
+
+it('records a distinct unavailable baseline for failed policy reads and malformed evaluator output', async () => {
+  const input = await fixture()
+  const native = workspaceCommands.runCommand
+  let mode = 'policy'
+  const exit = { code: 1, stdout: '', stderr: 'failed' }
+  const stub = vi
+    .spyOn(workspaceCommands, 'runCommand')
+    .mockImplementation(async (bin, args, dir, options) => {
+      if (mode === 'policy' && args.includes('cat-file')) return exit
+      if (bin === process.execPath) {
+        if (mode === 'abort') controller.abort()
+        return mode === 'evaluator' ? exit : { code: 0, stdout: 'broken report', stderr: '' }
+      }
+      return native(bin, args, dir, options)
+    })
+  const controller = new AbortController()
+  try {
+    await captureExecutionBaseline(input)
+    mode = 'evaluator'
+    await captureExecutionBaseline({ ...input, planVersion: 2 })
+    mode = 'invalid'
+    await captureExecutionBaseline({ ...input, planVersion: 3 })
+    mode = 'abort'
+    await captureExecutionBaseline({ ...input, planVersion: 4, signal: controller.signal })
+    expect(read()?.map((row) => row.reason)).toEqual([
+      'unreadable-policy',
+      'evaluator-unavailable',
+      'baseline-collection-failed',
+    ])
+  } finally {
+    stub.mockRestore()
+  }
+})
 
 it('replays a dirty execution snapshot after both repositories are gone and matches only the exact candidate and linked tasks', async () => {
   const input = await fixture()

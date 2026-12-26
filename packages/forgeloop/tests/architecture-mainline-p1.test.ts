@@ -5,7 +5,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import * as workspace from '../src/runtime/workspace.js'
+import { syncArchitectureMainline } from '../src/runtime/architecture-collector.js'
+import { MainlineMonitor, scanPath, historyPath } from '../src/runtime/architecture-mainline.js'
+import {
+  architectureSyncStatus,
+  queueArchitectureSync,
+} from '../src/records/architecture-mainline.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
+import { recordOf } from './support/runtime.js'
 import { collectArchitectureP1 } from '../../../scripts/ts/architecture-p1.ts'
 import { ArchitectureP1Store } from '../src/records/architecture-p1.js'
 
@@ -15,8 +25,113 @@ const project = 'sample'
 let root: string
 
 afterEach(() => {
+  vi.restoreAllMocks()
   rmSync(root, { recursive: true, force: true, maxRetries: 10 })
 })
+
+it('rejects incomplete worker receipts without publishing even the first valid point', async () => {
+  const { base, complex, fix, ref } = fixture()
+  const config = { project, projectPath: root, recordsRoot: join(root, 'records') }
+  const repo = new Repository(Database.open(':memory:'))
+  const original = workspace.runCommand
+  const selected = [base, complex, fix, ref].join(',')
+  const scan = await original(
+    process.execPath,
+    [scanPath, '--mainline', ref, '--selected', selected],
+    root,
+  )
+  expect(scan.code, scan.stderr).toBe(0)
+  const raw: unknown = JSON.parse(scan.stdout)
+  if (!Array.isArray(raw)) throw new Error('Missing observations')
+  const points = raw.map((row: unknown) => recordOf(row, 'point'))
+  const last = recordOf(points[3], 'last')
+  const batches = last['observationBatches']
+  if (!Array.isArray(batches) || !batches.length) throw new Error('No observation batch')
+  let result = scan
+  let summary: unknown = {}
+  vi.spyOn(workspace, 'runCommand').mockImplementation((bin, args, cwd, options) => {
+    if (args[0] === scanPath) return Promise.resolve(result)
+    if (args[0] === historyPath)
+      return Promise.resolve({ code: 0, stdout: JSON.stringify(summary), stderr: '' })
+    return original(bin, args, cwd, options)
+  })
+  const run = () => syncArchitectureMainline(repo, config, ref, new AbortController().signal)
+  const replaced = (delta: Record<string, unknown>) =>
+    JSON.stringify([...points.slice(0, 3), { ...last, ...delta }])
+  try {
+    result = { code: 2, stdout: '', stderr: 'scan failed\nprivate details' }
+    await expect(run()).rejects.toThrow('scan failed')
+    expect(architectureSyncStatus(repo.architectureP1.db, project)?.error).toBe('scan failed')
+    for (const [stdout, reason] of [
+      ['[]', '基础读数数量'],
+      [replaced({ commit: base }), '第一父身份不符'],
+      [replaced({ policySha256: 'b'.repeat(64) }), '扫描不完整'],
+      [replaced({ libraryGraph: [] }), '缺少依赖图'],
+      [
+        replaced({ observationBatches: [{ ...recordOf(batches[0], 'batch'), commit: base }] }),
+        '观测批次提交不匹配',
+      ],
+    ] as const) {
+      result = { code: 0, stdout, stderr: '' }
+      await expect(run()).rejects.toThrow(reason)
+      expect(repo.architectureMetrics.history(project)).toEqual([])
+    }
+    result = scan
+    await expect(run()).rejects.toThrow('结果身份不匹配')
+    for (const [hits, reads] of [
+      [1, 0],
+      [2, 1],
+      [-1, 1],
+      [0, 0],
+      [0, null],
+      [null, 1],
+    ]) {
+      summary = { project, ref, cacheHits: { snapshots: hits }, snapshotReads: reads }
+      await expect(run()).rejects.toThrow('缓存读数无效')
+    }
+    summary = { project, ref, cacheHits: { snapshots: 0 }, snapshotReads: 1 }
+    git('branch', '-f', 'main', fix)
+    await expect(run()).rejects.toThrow('计划提交不符')
+    expect(repo.architectureMetrics.history(project)).toEqual([])
+  } finally {
+    repo.close()
+  }
+}, 60000)
+
+it('restores a missing ready status from intact data without invoking a background scan', async () => {
+  const { ref } = fixture()
+  const config = { project, projectPath: root, recordsRoot: join(root, 'records') }
+  const db = Database.open(join(config.recordsRoot, 'projects', project, 'records.sqlite'))
+  const repo = new Repository(db)
+  const sync = () => syncArchitectureMainline(repo, config, ref, new AbortController().signal)
+  const monitor = new MainlineMonitor(repo, config)
+  try {
+    await sync()
+    const date = repo.architectureP1.snapshot(project, ref)?.generatedAt
+    expect(date).toBeTruthy()
+    const status = {
+      head: ref,
+      updatedAt: new Date().toISOString(),
+      total: 4,
+      complete: 4,
+      state: 'queued',
+    } as const
+    expect(queueArchitectureSync(db.handle, project, status)).toBe(true)
+    await sync()
+    expect(architectureSyncStatus(db.handle, project)?.state).toBe('ready')
+    expect(queueArchitectureSync(db.handle, project, status)).toBe(true)
+    await monitor.check()
+    expect(architectureSyncStatus(db.handle, project)).toMatchObject({
+      state: 'ready',
+      complete: 4,
+    })
+    await monitor.check(Date.now() + 86400001)
+    expect(repo.architectureP1.snapshot(project, ref)?.generatedAt).toBe(date)
+  } finally {
+    await monitor.stop()
+    repo.close()
+  }
+}, 60000)
 
 function git(...args: string[]): string {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim()

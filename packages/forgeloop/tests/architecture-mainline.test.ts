@@ -8,9 +8,10 @@ import { Repository } from '../src/records/repository.js'
 import {
   architectureSyncStatus,
   claimArchitectureWrite,
+  missingMainline,
 } from '../src/records/architecture-mainline.js'
 import { syncArchitectureMainline } from '../src/runtime/architecture-collector.js'
-import { MainlineMonitor } from '../src/runtime/architecture-mainline.js'
+import { mainlineInputs, MainlineMonitor } from '../src/runtime/architecture-mainline.js'
 import { architectureP1View } from '../src/runtime/architecture-p1-view.js'
 import { evaluateArchitecture } from '../src/runtime/architecture-evaluation.js'
 import { ReliabilityDashboard } from '../src/runtime/reliability.js'
@@ -94,6 +95,14 @@ it('builds a contiguous chain, reuses complete points and repairs missing detail
   await sync(tip)
   expect(ids.map(version)).toEqual(dates)
   const db = repo.architectureP1.db
+  const inputs = await mainlineInputs(repo, config(), tip)
+  expect(missingMainline(db, project, inputs.points)).toEqual([])
+  db.prepare(
+    "UPDATE architecture_commit_points SET payload_json = json_set(payload_json, '$.commit', ?) WHERE project = ? AND commit_sha = ?",
+  ).run(first, project, second)
+  expect(missingMainline(db, project, inputs.points)).toEqual(
+    inputs.points.filter(({ sha }) => sha === second),
+  )
   db.prepare('delete from architecture_function_complexity where project=? and commit_sha=?').run(
     project,
     second,

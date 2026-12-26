@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { measureFileComplexity } from '../../../scripts/ts/support/architecture-complexity.ts'
+import { readRiskHistory } from '../src/records/architecture-risk-history.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { architectureP1View } from '../src/runtime/architecture-p1-view.js'
@@ -29,6 +31,128 @@ function point(commit: string, parent: string | null, reading?: RiskSample): Ris
     samples: reading ? [reading] : [],
   }
 }
+
+it('credits a resolved function risk only when the named implementation still has one match', () => {
+  const db = Database.open(':memory:')
+  try {
+    const repo = new Repository(db)
+    const path = 'src/delivery.ts'
+    const expected = [
+      {
+        id: 'unique',
+        name: 'deliver',
+        evidence: { file: path, functionName: 'deliver' },
+        state: 'resolved',
+      },
+      {
+        id: 'ambiguous',
+        name: 'repeat',
+        evidence: { file: path, functionName: 'repeat' },
+        state: 'incomparable',
+      },
+      {
+        id: 'deleted',
+        name: 'removed',
+        evidence: { file: path, functionName: 'removed' },
+        state: 'incomparable',
+      },
+      {
+        id: 'anonymous',
+        name: 'callback',
+        evidence: { file: path, functionName: '<anonymous@1>' },
+        state: 'incomparable',
+      },
+      { id: 'missing-evidence', name: 'blank', evidence: null, state: 'incomparable' },
+      {
+        id: 'blank-name',
+        name: 'blank',
+        evidence: { file: path, functionName: '' },
+        state: 'incomparable',
+      },
+      {
+        id: 'missing-file',
+        name: 'deliver',
+        evidence: { functionName: 'deliver' },
+        state: 'incomparable',
+      },
+      {
+        id: 'renamed',
+        name: 'original',
+        evidence: { file: path, functionName: 'deliver' },
+        state: 'incomparable',
+      },
+      {
+        id: 'missing-threshold',
+        name: 'audit',
+        evidence: { file: path, functionName: 'audit' },
+        state: 'incomparable',
+      },
+    ]
+    const after = measureFileComplexity(
+      path,
+      [
+        'export function deliver() {}',
+        'export function audit() {}',
+        'export function inbound() { function repeat() {} return repeat() }',
+        'export function outbound() { function repeat() {} return repeat() }',
+      ].join('\n'),
+    )
+    const functions = after.functions.map((value, ordinal) => ({ path, ordinal, value }))
+    expect(functions.filter(({ value }) => value.name === 'repeat')).toHaveLength(2)
+    repo.architectureP1.replaceFunctionComplexity('p', 'after', functions)
+
+    const insert = db.handle.prepare(
+      `INSERT INTO architecture_risk_instances
+        (project,commit_sha,finding_id,kind,detection_object,status,classification,observed_at,payload_json)
+       VALUES ('p',?,?,'god-function',?,?,'candidate-risk','2026-12-22T10:00:00Z',?)`,
+    )
+    const thresholds = { sloc: 100 }
+    for (const { id, name, evidence } of expected) {
+      insert.run(
+        'before',
+        id,
+        `${path}#${name}`,
+        'new',
+        JSON.stringify({ evidence: { file: path, functionName: name }, thresholds }),
+      )
+      insert.run(
+        'after',
+        id,
+        `${path}#${name}`,
+        'resolved',
+        JSON.stringify({
+          evidence,
+          thresholds: id === 'missing-threshold' ? undefined : thresholds,
+        }),
+      )
+    }
+    const method = {
+      algorithmVersion: 'v1',
+      evaluatorDigests: { policySha256: 'policy' },
+      riskSummary: { assessments: [{ kind: 'god-function', evaluated: true }] },
+    }
+    const history = readRiskHistory(db.handle, 'p', [
+      { commitSha: 'before', payload: { ...method, parent: null } },
+      { commitSha: 'after', payload: { ...method, parent: 'before' } },
+      { commitSha: 'unreadable', payload: null },
+    ])
+    expect(
+      Object.fromEntries(
+        history.events
+          .filter(({ commit }) => commit === 'after')
+          .map(({ id, state }) => [id, state]),
+      ),
+    ).toEqual(Object.fromEntries(expected.map(({ id, state }) => [id, state])))
+    expect(history.counts.resolved).toBe(1)
+    expect(
+      history.events.filter(
+        ({ commit, state }) => commit === 'unreadable' && state === 'unobserved',
+      ),
+    ).toHaveLength(expected.length)
+  } finally {
+    db.close()
+  }
+})
 
 describe('P1 observed risk transitions', () => {
   it('counts changes of state once, considers the first observed risk left-censored and restarts after recurrence', () => {

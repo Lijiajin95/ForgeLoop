@@ -186,7 +186,7 @@ describe('Quality snapshot and test scope', () => {
       },
     })
     expect(view.tone('1/2 门禁通过 通过 1 · 失败 1 · 跳过 1 · 未运行 1')).toBe('error')
-    expect(view.tone('87.5% 测试通过率 n=12')).toBe('brand')
+    expect(view.tone('87.5% 测试通过率 n=8')).toBe('brand')
     expect(view.tone('66.7% 逐文件覆盖达标 2/3')).toBe('error')
     expect(view.tone('70% 变异得分 break 80')).toBe('warn')
     expect(view.tone('3 存活')).toBe('warn')
@@ -270,12 +270,46 @@ describe('Quality snapshot and test scope', () => {
       tests: { files: 2, total: 7, passed: null, failed: 1, skipped: 0, durationMs: 200 },
     })
     expect(legacy.section('代码覆盖率')).toContain('旧快照没有该数据')
-    expect(legacy.tone('— 测试通过率 n=7')).toBe('idle')
+    expect(legacy.tone('— 测试通过率 未采集')).toBe('idle')
     const zero = panel({
       tests: { files: 1, total: 1, passed: 0, failed: 1, skipped: 0, durationMs: 20 },
     })
     expect(zero.tone('0% 测试通过率 n=1')).toBe('brand')
   })
+})
+
+it('shows the trusted and total requirement counts and withholds coverage for a partial cohort', () => {
+  const view = panel(
+    {},
+    {
+      evidence: {
+        ...makeTestMetrics().evidence,
+        evaluatedRequirements: 1,
+        requirementsToEvaluate: 2,
+        missingReportDigests: 1,
+        invalidReports: 1,
+        invalidLatestReports: 1,
+        requiredScenarios: 1,
+        requiredScenariosPassed: 1,
+        requiredScenarioRate: 100,
+        acceptanceCriteria: 1,
+        acceptanceCovered: 1,
+        acceptanceCoverage: 100,
+        positiveCovered: 1,
+        positiveCoverage: 100,
+        negativeCovered: 1,
+        negativeCoverage: 100,
+      },
+    },
+  )
+  const evidence = view.section('验收场景与验证证据')
+  expect(view.tone('— 必过场景通过覆盖率')).toBe('idle')
+  expect(view.tone('— 验收标准覆盖率')).toBe('idle')
+  expect(view.tone('— 有效负向对照覆盖率')).toBe('idle')
+  expect(evidence).not.toContain('100%')
+  expect(evidence).not.toContain('1/1')
+  expect(view.rows).toContain('已评估需求（最新尝试） 1/2')
+  expect(view.rows).toContain('报告 SHA-256 未采集 · 1')
 })
 
 describe('Verification evidence and delivery', () => {

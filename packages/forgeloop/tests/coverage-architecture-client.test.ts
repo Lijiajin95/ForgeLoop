@@ -6,6 +6,8 @@ import {
   architectureZh,
 } from '../src/client/parts/architecture-history'
 import { ArchitectureP1Section } from '../src/client/parts/architecture-p1'
+import { RiskHistoryPanel } from '../src/client/parts/architecture-risk-history'
+import { SemanticReview } from '../src/client/parts/architecture-semantic-review'
 import { createReader } from '../src/client/parts/part-03'
 import { initReactRuntime } from '../src/client/parts/runtime'
 
@@ -96,9 +98,9 @@ function mount(render: () => unknown) {
     onChange({ currentTarget: { value } })
     return refresh()
   }
-  function toggle(open: boolean) {
-    const { onToggle } = attr('data-architecture-delivery', true).props
-    if (!onToggle) throw new Error('Missing delivery toggle')
+  function toggle(open: boolean, panel = 'data-architecture-delivery') {
+    const { onToggle } = attr(panel, true).props
+    if (!onToggle) throw new Error('Missing toggle for ' + panel)
     onToggle({ currentTarget: { open } })
     return refresh()
   }
@@ -968,5 +970,316 @@ describe('Mainline measurement progress', () => {
         view.attr('data-architecture-sync', 'scan').text.includes('Snapshot cache hits 0/1 (0%)'),
       ).toBe(cacheHits === 0)
     }
+  })
+})
+
+const riskHistory: ReliabilityContract.ArchitectureRiskHistory = {
+  counts: { resolved: 1, worsening: 1, reappeared: 1, legacy: 1 },
+  latest: { new: 0, resolved: 0, reappeared: 1 },
+  instances: [
+    {
+      id: 'risk:core.ts',
+      kind: 'coupling',
+      object: 'core.ts',
+      state: 'reappeared',
+      first,
+      last: head,
+      activeCommits: 4,
+      recurrences: 1,
+      leftTruncated: true,
+      rightTruncated: true,
+    },
+    {
+      id: 'risk:missing.ts',
+      kind: 'coupling',
+      object: 'missing.ts',
+      state: 'legacy',
+      first: null,
+      last: null,
+      activeCommits: 0,
+      recurrences: 0,
+      leftTruncated: false,
+      rightTruncated: false,
+    },
+  ],
+  events: [
+    {
+      id: 'risk:core.ts',
+      object: 'core.ts',
+      kind: 'coupling',
+      commit: first,
+      state: 'legacy',
+      changes: [],
+    },
+    {
+      id: 'risk:core.ts',
+      object: 'core.ts',
+      kind: 'coupling',
+      commit: last,
+      state: 'worsening',
+      changes: [{ key: 'fanOut', before: 2, after: 5 }],
+    },
+  ],
+}
+
+describe('Risk history search and event filtering', () => {
+  it.each([zh, en])('keeps commit evidence and missing history visible (%#)', (t) => {
+    const isZh = t === zh
+    const view = mount(() => RiskHistoryPanel({ t, history: riskHistory }))
+    expect(view.text).toContain(isZh ? '消除事件 1' : 'Resolutions 1')
+    expect(view.text).toContain('legacy 1')
+    expect(view.text).toContain(isZh ? '风险历程 2 / 2' : 'Risk timelines 2 / 2')
+    expect(view.find('details', '2 / 2').props['open']).toBe(false)
+    const observed = view.attr('data-risk-history-id', 'risk:core.ts').text
+    expect(observed).toContain(isZh ? '起点或中断前历史未知' : 'earlier history unknown')
+    expect(observed).toContain(isZh ? '截至所选版本仍活跃' : 'still active at cutoff')
+    expect(observed).toContain(isZh ? '当前连续活跃提交 4' : 'Consecutive active commits 4')
+    expect(observed).toContain('legacy')
+    expect(observed).toContain('fanOut 2 → 5')
+    expect(view.find('code', 'bbbbbbbb').props['title']).toBe(last)
+    const missing = view.attr('data-risk-history-id', 'risk:missing.ts').text
+    expect(missing).toContain(
+      isZh ? '窗口内首次观测 — · 最后活跃 —' : 'First observed — · Last active —',
+    )
+    expect(missing).not.toContain(isZh ? '历史未知' : 'history unknown')
+    expect(view.find('option', 'legacy').props['value']).toBe('legacy')
+  })
+
+  it('filters by historical events, including items with no recorded events', () => {
+    const view = mount(() => RiskHistoryPanel({ t: en, history: riskHistory }))
+    const search = view.find('input')
+    const select = view.find('select')
+    expect(view.change(select, 'worsening')).toContain('Risk timelines 1 / 2')
+    expect(view.find('details', '1 / 2').props['open']).toBe(true)
+    expect(view.attr('data-risk-history-id', 'risk:core.ts').text).toContain('Recurrences 1')
+    expect(view.change(search, '  RISK:MISSING  ')).toContain('Risk timelines 0 / 2')
+    expect(view.change(select, '')).toContain('Risk timelines 1 / 2')
+    expect(view.attr('data-risk-history-id', 'risk:missing.ts').text).toContain('legacy')
+    expect(view.change(search, '')).toContain('Risk timelines 2 / 2')
+    expect(view.find('details', '2 / 2').props['open']).toBe(false)
+  })
+})
+
+const pendingReview = {
+  id: 'REQ-MAP-1',
+  version: 4,
+  path: 'src/board-route.ts',
+  target: 'src/board.ts',
+  status: 'confirmed',
+  action: '',
+  revision: 3,
+  digest: 'mapping-pending',
+  component: 'workbench',
+  capability: 'review-plan',
+  reason: '',
+  reviewedAt: null,
+}
+const reviewResponse = {
+  confirmed: 2,
+  componentsPerCapability: 1.25,
+  capabilitiesPerComponent: 2.5,
+  candidates: [
+    pendingReview,
+    { ...pendingReview, id: 'REQ-MAP-2', digest: 'mapping-draft', status: 'draft' },
+    { ...pendingReview, id: 'REQ-MAP-3', digest: 'mapping-stale', status: 'stale' },
+    {
+      ...pendingReview,
+      id: 'REQ-MAP-4',
+      digest: 'mapping-rejected',
+      action: 'reject',
+      reviewedAt: at,
+      reason: 'Conflicting evidence',
+    },
+    {
+      ...pendingReview,
+      id: 'REQ-MAP-5',
+      digest: 'mapping-confirmed',
+      action: 'confirm',
+      reviewedAt: at,
+      reason: 'Confirmed by owner',
+    },
+  ],
+}
+
+function semanticReview(zh: boolean, read: Reader['read']) {
+  const reader = withReader(read)
+  return mount(() => SemanticReview({ reader, commit: head, zh }))
+}
+
+describe('Architecture semantic review decisions', () => {
+  it.each([true, false])(
+    'renders review states and disables draft and stale confirmations (%#)',
+    async (isZh) => {
+      const read = vi.fn<Reader['read']>().mockResolvedValue(reviewResponse)
+      const ui = semanticReview(isZh, read)
+      expect(ui.text).toContain(isZh ? '审阅和修订映射' : 'Review and revise mappings')
+      expect(read).not.toHaveBeenCalled()
+      expect(ui.toggle(true, 'data-semantic-review')).toContain(
+        isZh ? '等待可复核的关系' : 'Waiting for reviewable citations',
+      )
+      const text = await ui.advance()
+      expect(read).toHaveBeenCalledExactlyOnceWith('architecture-semantic-review', {
+        commit: head,
+        action: 'list',
+      })
+      expect(text).toContain(isZh ? '已确认关系 2' : 'Confirmed mappings 2')
+      expect(text).toContain('1.25')
+      expect(text).toContain('2.50')
+      const labels = isZh
+        ? ['待复核', '草稿', '已失效', '已驳回', '已确认']
+        : ['Pending', 'Draft', 'Stale', 'Rejected', 'Confirmed']
+      expect(
+        ui.elements
+          .filter((element) => element.tag === 'option')
+          .map((element) => element.text.split(' · ')[0]),
+      ).toEqual(labels)
+      const confirm = isZh ? '确认映射' : 'Confirm mapping'
+      const reject = isZh ? '驳回映射' : 'Reject mapping'
+      const select = ui.attr('aria-label', isZh ? '选择关系' : 'Select mapping')
+      expect(ui.change(select, 'mapping-draft')).toContain(
+        isZh ? '草稿仅可驳回' : 'Only rejection is available for drafts',
+      )
+      const reason = ui.elements.filter((element) => element.tag === 'input').at(-1)
+      if (!reason) throw new Error('Missing review reason')
+      ui.change(reason, 'Require one more implementation reference')
+      expect(ui.find('button', confirm).props['disabled']).toBe(true)
+      expect(ui.find('button', reject).props['disabled']).toBe(false)
+      expect(ui.change(select, 'mapping-rejected')).toContain('Conflicting evidence')
+      expect(ui.find('button', reject).props['disabled']).toBe(true)
+      expect(ui.change(select, 'mapping-stale')).toContain(
+        isZh ? '需求版本已变化' : 'Requirement version changed',
+      )
+      expect(ui.elements.some((element) => element.tag === 'button')).toBe(false)
+      expect(read).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('submits revised fields with a reason, matching digest, revision and commit', async () => {
+    const save = Promise.withResolvers<unknown>()
+    const read = vi
+      .fn<Reader['read']>()
+      .mockResolvedValueOnce(reviewResponse)
+      .mockReturnValueOnce(save.promise)
+    const ui = semanticReview(false, read)
+    ui.toggle(true, 'data-semantic-review')
+    await ui.advance()
+    const fields = ui.elements.filter((element) => element.tag === 'input')
+    const [target, component, capability, reason] = fields
+    if (!target || !component || !capability || !reason) throw new Error('Missing editable fields')
+    ui.change(reason, '   ')
+    expect(ui.find('button', 'Confirm mapping').props['disabled']).toBe(true)
+    ui.change(reason, 'Board route reads the matching plan evidence')
+    ui.change(target, '   ')
+    expect(ui.find('button', 'Confirm mapping').props['disabled']).toBe(true)
+    ui.change(target, 'src/client/workbench.ts')
+    ui.change(component, 'client workbench')
+    ui.change(capability, 'requirement status review')
+    expect(ui.find('button', 'Confirm mapping').props['disabled']).toBe(false)
+    ui.click('Confirm mapping')
+    expect(read).toHaveBeenLastCalledWith('architecture-semantic-review', {
+      action: 'confirm',
+      commit: head,
+      target: 'src/client/workbench.ts',
+      component: 'client workbench',
+      capability: 'requirement status review',
+      reason: 'Board route reads the matching plan evidence',
+      digest: 'mapping-pending',
+      revision: 3,
+    })
+    expect(ui.find('button', 'Reject mapping').props['disabled']).toBe(true)
+    expect(ui.find('select').props['disabled']).toBe(true)
+    expect(
+      ui.elements
+        .filter((element) => element.tag === 'input')
+        .every((element) => element.props['disabled'] === true),
+    ).toBe(true)
+    save.resolve({
+      ...reviewResponse,
+      confirmed: 3,
+      candidates: [{ ...pendingReview, action: 'confirm', revision: 4 }],
+    })
+    expect(await ui.advance()).toContain('Confirmed mappings 3')
+    expect(ui.find('select').props['disabled']).toBe(false)
+    expect(ui.find('button', 'Confirm mapping').props['disabled']).toBe(true)
+  })
+
+  it('shows failed draft rejections and clears the error when the selected relation changes', async () => {
+    const read = vi
+      .fn<Reader['read']>()
+      .mockResolvedValueOnce({
+        ...reviewResponse,
+        componentsPerCapability: null,
+        capabilitiesPerComponent: null,
+      })
+      .mockRejectedValueOnce(new Error('mapping changed in another session'))
+    const ui = semanticReview(false, read)
+    ui.toggle(true, 'data-semantic-review')
+    await ui.advance()
+    expect(ui.attr('role', 'status').text).toContain(
+      'Components per capability — · Capabilities per component —',
+    )
+    ui.change(ui.find('select'), 'mapping-draft')
+    const reason = ui.elements.filter((element) => element.tag === 'input').at(-1)
+    if (!reason) throw new Error('Missing review reason')
+    ui.change(reason, 'The path is no longer in scope')
+    ui.click('Reject mapping')
+    await ui.advance()
+    expect(read).toHaveBeenLastCalledWith('architecture-semantic-review', {
+      action: 'reject',
+      commit: head,
+      target: 'src/board.ts',
+      component: 'workbench',
+      capability: 'review-plan',
+      reason: 'The path is no longer in scope',
+      digest: 'mapping-draft',
+      revision: 3,
+    })
+    expect(ui.attr('role', 'alert').text).toContain('mapping changed in another session')
+    expect(ui.find('button', 'Reject mapping').props['disabled']).toBe(false)
+    expect(ui.change(ui.find('select'), 'mapping-confirmed')).toContain('Confirmed by owner')
+    expect(ui.elements.some((element) => element.props['role'] === 'alert')).toBe(false)
+  })
+})
+
+describe('Architecture semantic review evidence availability', () => {
+  it.each([null, [], { candidates: [], confirmed: '2' }])(
+    'reports invalid review evidence (%#)',
+    async (response) => {
+      const read = vi.fn<Reader['read']>().mockResolvedValue(response)
+      const ui = semanticReview(false, read)
+      ui.toggle(true, 'data-semantic-review')
+      expect(await ui.advance()).toContain('Invalid review response')
+      expect(ui.elements.some((element) => element.tag === 'button')).toBe(false)
+    },
+  )
+
+  it('shows a waiting state when there are no candidates', async () => {
+    const read = vi.fn<Reader['read']>().mockResolvedValue({ ...reviewResponse, candidates: [] })
+    const ui = semanticReview(true, read)
+    ui.toggle(true, 'data-semantic-review')
+    expect(await ui.advance()).toContain('等待可复核的关系')
+    expect(ui.elements.some((element) => element.tag === 'select')).toBe(false)
+  })
+
+  it.each(['success', 'failure'])('ignores a late %s after closing the panel', async (outcome) => {
+    const late = Promise.withResolvers<unknown>()
+    const current = Promise.withResolvers<unknown>()
+    const read = vi
+      .fn<Reader['read']>()
+      .mockReturnValueOnce(late.promise)
+      .mockReturnValueOnce(current.promise)
+    const ui = semanticReview(false, read)
+    ui.toggle(true, 'data-semantic-review')
+    ui.toggle(false, 'data-semantic-review')
+    if (outcome === 'success') late.resolve({ ...reviewResponse, confirmed: 99 })
+    else late.reject(new Error('closed mapping request'))
+    await ui.advance()
+    expect(ui.toggle(true, 'data-semantic-review')).toContain('Waiting for reviewable citations')
+    current.resolve(reviewResponse)
+    const text = await ui.advance()
+    expect(text).toContain('Confirmed mappings 2')
+    expect(text).not.toContain('Confirmed mappings 99')
+    expect(text).not.toContain('closed mapping request')
+    expect(read).toHaveBeenCalledTimes(2)
   })
 })
