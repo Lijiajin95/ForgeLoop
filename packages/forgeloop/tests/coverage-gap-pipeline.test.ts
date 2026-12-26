@@ -1110,8 +1110,10 @@ describe('execution plan analysis outcomes', () => {
         createdAt: NOW,
       })
     }
+    const attemptsBefore = repo.analysisAttempts(fixture.reqId, 1)
     const outcome = await fixture.executionPlan.executeAnalysis(fixture.reqId, SIGNAL, 'auto')
     expect(outcome.state).toBe('failed')
+    expect(repo.analysisAttempts(fixture.reqId, 1)).toEqual(attemptsBefore)
     expect(outcome.detail).toContain('自动分析调用已用完')
     expect(fixture.calls).toHaveLength(0)
   })

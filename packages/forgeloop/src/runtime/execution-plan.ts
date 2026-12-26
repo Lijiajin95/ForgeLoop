@@ -380,13 +380,16 @@ export class ExecutionPlan {
       })
     }
     const budget = this.analysisBudget(reqId, version, mode)
-    if (budget.maxCalls === 0) return { state: 'failed', detail: budget.exhaustedDetail }
-    const previousAnalysis = this.deps.repo.latestAnalysis(reqId)
-    const openQuestions = this.deps.repo.openClarifications(reqId)
-    const historicalIds = this.historicalSpecIds(reqId)
+    const readHistory = () => ({
+      previousAnalysis: this.deps.repo.latestAnalysis(reqId),
+      openQuestions: this.deps.repo.openClarifications(reqId),
+      historicalIds: this.historicalSpecIds(reqId),
+    })
+    let history: ReturnType<typeof readHistory> | undefined
     // 每次调用仍落独立尝试与轨迹，不能覆盖第一次失败证据；轮内定向补正也计入自动额度。
     let correction: AnalysisCorrection | null = null
     for (let call = 0; call < budget.maxCalls; call += 1) {
+      history ??= readHistory()
       const { recorded, result } = await this.callAnalysis({
         reqId,
         requirement,
@@ -407,9 +410,7 @@ export class ExecutionPlan {
         reqId,
         requirement,
         version,
-        openQuestions,
-        previousAnalysis,
-        historicalIds,
+        ...history,
         libraryEntries: library.entries,
       })
       if (!prepared.ok) {
@@ -429,7 +430,7 @@ export class ExecutionPlan {
         signal,
       })
     }
-    return { state: 'failed', detail: '分析未完成' }
+    return { state: 'failed', detail: budget.exhaustedDetail }
   }
 
   private validatedDraft(input: {
