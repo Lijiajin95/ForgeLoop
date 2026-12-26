@@ -356,3 +356,44 @@ describe('business review attribution', () => {
     expect(parseBusinessReview(review()).attribution).toBeUndefined()
   })
 })
+
+describe('repair routing for inconsistent review attribution', () => {
+  it.each([
+    'missing_evidence',
+    'verification_script_error',
+    'verification_plan_error',
+    'environment_error',
+    'tool_error',
+    'requirement_ambiguity',
+    'authorization_required',
+    'unknown',
+    'unsupported',
+  ])('keeps %s blocks away from code repair', (kind) => {
+    const parsed = parseBusinessReview(
+      review({
+        verdict: 'block',
+        blocking: ['check'],
+        attribution: { kind, requires_code_change: true, reason: 'retry' },
+      }),
+    )
+    expect(parsed.attribution?.requiresCodeChange).toBe(false)
+  })
+  it.each([
+    ['', true, false],
+    ['   ', true, false],
+    ['no repair', false, false],
+    ['logic contradicts AC-1', true, true],
+  ] as const)(
+    'requires explicit evidence and intent for implementation defects (%s)',
+    (reason, requested, expected) => {
+      const parsed = parseBusinessReview(
+        review({
+          verdict: 'block',
+          blocking: ['AC-1'],
+          attribution: { kind: 'implementation_defect', requires_code_change: requested, reason },
+        }),
+      )
+      expect(parsed.attribution?.requiresCodeChange).toBe(expected)
+    },
+  )
+})

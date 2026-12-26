@@ -639,6 +639,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       businessVerdict === 'block' ? (issues.length > 0 ? issues : review.blocking) : []
     const businessReport = {
       kind: 'business-review',
+      attribution: review.attribution,
       reqId: input.reqId,
       planVersion: input.plan.planVersion,
       requirementVersion: input.plan.requirementVersion,
@@ -693,7 +694,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         blocking: [...businessBlocking],
         verification,
         failureKind: attribution?.kind ?? 'undetermined',
-        repairRecommended: attribution?.requiresCodeChange === true,
+        repairRecommended: review.verdict === 'block' && attribution?.requiresCodeChange === true,
       }
     }
     return {

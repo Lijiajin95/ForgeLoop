@@ -156,7 +156,11 @@ function parseAttribution(value: unknown): BusinessReviewAttribution | undefined
     throw new MalformedError('业务终审 attribution.requires_code_change 必须是布尔值')
   }
   const reason = typeof record['reason'] === 'string' ? record['reason'].trim() : ''
-  return { kind, requiresCodeChange: requires, reason }
+  return {
+    kind,
+    requiresCodeChange: requires && kind === 'implementation_defect' && reason.length > 0,
+    reason,
+  }
 }
 
 function matchesExitCodeEvidence(run: BusinessReviewCommandRun, evidence: string): boolean {

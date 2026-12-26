@@ -816,7 +816,7 @@ describe('legacy verification public interface facts', () => {
           summary: '阻断',
           attribution: {
             kind: 'missing_evidence',
-            requires_code_change: false,
+            requires_code_change: true,
             reason: '命令输出缺少字段实际取值',
           },
         }),
