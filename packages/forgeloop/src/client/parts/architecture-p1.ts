@@ -1062,6 +1062,46 @@ function semanticEntries(
   return keys.map((key) => ({ key, count: numberValue(record[key]) }))
 }
 
+function candidateList(t: Translator, items: readonly unknown[]) {
+  if (!items.length) return null
+  const zh = t('reliability.architecture.catalogLanguage') === 'zh'
+  return h(
+    'details',
+    { className: 'flb-arch-guide', 'data-p1-citations': true },
+    h('summary', null, zh ? '待复核的需求与文件关系' : 'Review requirement and file candidates'),
+    h(
+      'p',
+      null,
+      zh
+        ? '需求引用的提交改动了这些文件。请核对具体职责。'
+        : 'These files changed in cited commits. Check responsibility before confirmation.',
+    ),
+    h(
+      'ul',
+      null,
+      items.map((entry, index) => {
+        const item = recordOf(entry)
+        return h(
+          'li',
+          { key: index },
+          h('strong', null, textValue(recordOf(item['from'])['id'])),
+          ' · ',
+          textValue(recordOf(item['to'])['path']),
+          ...stringList(item['evidence']).map((value) =>
+            h(
+              'div',
+              { key: value, style: { overflowWrap: 'anywhere' } },
+              value.startsWith('git-history:citation:')
+                ? h('code', { title: value.slice(21) }, shortCommitId(value.slice(21)))
+                : value,
+            ),
+          ),
+        )
+      }),
+    ),
+  )
+}
+
 function semanticSection(t: Translator, view: P1View) {
   const semantic = view.semantic
   if (semantic === null)
@@ -1093,6 +1133,7 @@ function semanticSection(t: Translator, view: P1View) {
         }),
       ),
     ),
+    candidateList(t, semantic.candidates ?? []),
     h('h6', null, p1(t, 'semantic.formalReadings')),
     readings.length === 0
       ? h('p', { className: 'flb-rel-empty' }, p1(t, 'semantic.empty'))

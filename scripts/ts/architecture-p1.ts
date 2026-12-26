@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
+import { semanticLibraryInput } from '../../packages/forgeloop/lib/runtime/architecture-semantic-input.js'
 import { DatabaseSync } from 'node:sqlite'
 import { asRecord } from '../../packages/forgeloop/src/domain/json.ts'
 import {
@@ -47,12 +48,9 @@ import {
 } from '../../packages/forgeloop/src/domain/architecture-decoupling.ts'
 import {
   analyzeSemanticMapping,
-  parseSemanticMappingBlocks,
   SEMANTIC_MAPPING_ALGORITHM_VERSION,
-  type LibraryEntrySnapshot,
-  type LibraryStatus,
   type SemanticMappingAnalysis,
-} from '../../packages/forgeloop/src/domain/architecture-semantic-mapping.ts'
+} from '../../packages/forgeloop/lib/domain/architecture-semantic-mapping.js'
 
 export const P1_ALGORITHM_VERSION = 'architecture-p1-v1'
 const DAY_MS = 86_400_000
@@ -474,49 +472,8 @@ function changeHistory(history: readonly EvolutionCommit[], index: number): Chan
   return { commits, changeCount, churn }
 }
 
-function libraryStatusOf(value: unknown): LibraryStatus {
-  return value === 'confirmed' || value === 'superseded' ? value : 'draft'
-}
-
-function librarySnapshots(recordsRoot: string | null, project: string): LibraryEntrySnapshot[] {
-  if (recordsRoot === null) return []
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(project)) throw new Error('无效项目身份')
-  const database = join(recordsRoot, 'projects', project, 'records.sqlite')
-  if (!existsSync(database)) return []
-  const db = new DatabaseSync(database, { readOnly: true })
-  try {
-    const rows = db.prepare('SELECT id, status FROM library_entries ORDER BY id').all()
-    const result: LibraryEntrySnapshot[] = []
-    for (const rawRow of rows) {
-      const row = asRecord(rawRow) ?? {}
-      const id = String(row['id'])
-      const versions = db
-        .prepare(
-          'SELECT version, status, path FROM library_entry_versions WHERE id = ? ORDER BY version',
-        )
-        .all(id)
-      const mapped: LibraryEntrySnapshot['versions'][number][] = []
-      for (const rawVersion of versions) {
-        const version = asRecord(rawVersion) ?? {}
-        const bodyPath = join(recordsRoot, String(version['path']))
-        if (!existsSync(bodyPath)) continue
-        const body = readFileSync(bodyPath, 'utf8')
-        mapped.push({
-          version: Number(version['version']),
-          status: libraryStatusOf(version['status']),
-          body,
-          blocks: parseSemanticMappingBlocks(body).blocks,
-        })
-      }
-      result.push({ id, status: libraryStatusOf(row['status']), versions: mapped })
-    }
-    return result
-  } finally {
-    db.close()
-  }
-}
-
 function semanticMappingOf(input: {
+  readonly cutoff: string
   readonly project: string
   readonly history: readonly EvolutionCommit[]
   readonly files: readonly FileComplexity[]
@@ -539,7 +496,12 @@ function semanticMappingOf(input: {
     .filter((path) => /(^|\/)(tests?|__tests__)\//.test(path) || /\.test\.ts$/.test(path))
   const tests = [...new Set(testFiles)].sort().map((testPath) => ({ testPath }))
   return analyzeSemanticMapping({
-    library: librarySnapshots(input.libraryRoot, input.project),
+    ...semanticLibraryInput({
+      recordsRoot: input.libraryRoot,
+      project: input.project,
+      cutoff: input.cutoff,
+      commits,
+    }),
     commits,
     sourceReferences,
     tests,
@@ -1209,6 +1171,7 @@ export function collectArchitectureP1(input: {
   })
   const refFiles = endFacts.files
   const semantic = semanticMappingOf({
+    cutoff: prepared.last.committedAt,
     project: input.project,
     history: prepared.historyCommits,
     files: refFiles,

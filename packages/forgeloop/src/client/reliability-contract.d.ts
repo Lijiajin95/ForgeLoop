@@ -820,6 +820,7 @@ declare namespace ReliabilityContract {
   }
 
   interface ArchitectureP1SemanticView {
+    readonly candidates?: readonly unknown[]
     readonly counts: unknown
     readonly formalSummary: unknown
     readonly exploratorySummary: unknown

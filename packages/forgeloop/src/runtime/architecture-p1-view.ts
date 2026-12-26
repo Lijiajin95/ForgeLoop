@@ -122,6 +122,7 @@ export interface ArchitectureP1PropagationView {
 }
 
 export interface ArchitectureP1SemanticView {
+  readonly candidates?: readonly unknown[]
   readonly counts: unknown
   readonly formalSummary: unknown
   readonly exploratorySummary: unknown
@@ -295,6 +296,7 @@ function semanticView(raw: Record<string, unknown> | null): ArchitectureP1Semant
   const exploratory = asRecord(raw['exploratory']) ?? {}
   const taskImpact = asRecord(raw['taskImpact']) ?? {}
   return {
+    candidates: asArray(asRecord(raw['mappings'])?.['gitHistoryCandidates']),
     counts: raw['counts'],
     formalSummary: formal['summary'] ?? null,
     exploratorySummary: exploratory['summary'] ?? null,
