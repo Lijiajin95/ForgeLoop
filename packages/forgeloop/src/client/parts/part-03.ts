@@ -669,6 +669,8 @@ export const workbenchEn = {
   'reliability.compare.incomparable': 'Incomparable definition',
   'reliability.compare.incomparableHint':
     'Snapshot formats, coverage scopes or environments differ or lack comparison evidence. See the original values.',
+  'reliability.compare.coverageIncomparable':
+    'The snapshots lack a shared coverage scope. See the original coverage values in snapshot history.',
   'reliability.compare.sameSnapshot': 'Current and baseline are the same snapshot',
   'reliability.compare.needTwo': 'At least two snapshots are required for comparison',
   'reliability.compare.gates': 'Gate pass rate',

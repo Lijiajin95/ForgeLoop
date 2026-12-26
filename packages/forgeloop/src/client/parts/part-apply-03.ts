@@ -111,7 +111,6 @@ export function ReliabilityPane(props: {
             baseline: compareBaseline,
             onCurrent: setCompareCurrent,
             onBaseline: setCompareBaseline,
-            coverageOnly: true,
           }),
         )
       : [
@@ -153,20 +152,11 @@ export function ReliabilityPane(props: {
             reliabilityFailureStagesSection({ t, report }),
             reliabilityDispatchSection({ t, report }),
             reliabilityDeliverySection({ t, report }),
-            reliabilityCompareSection({
-              t,
-              report,
-              current: compareCurrent,
-              baseline: compareBaseline,
-              onCurrent: setCompareCurrent,
-              onBaseline: setCompareBaseline,
-            }),
             reliabilityKpiSection({ t, report }),
             reliabilityGatesSection({ t, report }),
             reliabilityCoverageSection({ t, report }),
             reliabilityRuntimeSection({ t, report }),
             reliabilitySamplesSection({ t, report }),
-            reliabilitySnapshotsSection({ t, report }),
             reliabilityTrendSection({ t, report }),
             reliabilityEventsSection({ t, report, onOpenRequirement: props.onOpenRequirement }),
             h('div', { className: 'flb-rel-footnote' }, t('reliability.footnote')),
@@ -774,14 +764,13 @@ const reliabilityCompareGetters = {
   'mutation.score': (point) => point.mutation?.score ?? null,
   'architecture.modules': (point) => point.architecture?.modules ?? null,
   'architecture.localEdges': (point) => point.architecture?.localEdges ?? null,
-  'architecture.crossLayerRatio': (point) =>
-    point.architecture ? Math.round(point.architecture.crossLayerRatio * 1000) / 10 : null,
+  'architecture.crossLayerRatio': (point) => point.architecture?.crossLayerRatio ?? null,
 } satisfies Record<string, ReliabilityCompareGetter>
 
 function reliabilityCompareShow(t: Translator, value: number | null, unit: string) {
   if (value === null) return t('reliability.compare.missing')
   if (unit === 'ratio' || unit === 'percent') {
-    return `${String(Math.round(value * 10) / 10)}%`
+    return `${String(Math.round(value * (unit === 'ratio' ? 1000 : 10)) / 10)}%`
   }
   return scalarText(value)
 }
@@ -865,7 +854,6 @@ function reliabilityCompareSelect(props: {
 }
 
 function reliabilityCompareSection(props: {
-  coverageOnly?: boolean
   t: Translator
   report: ReliabilityReport
   current: number
@@ -894,13 +882,13 @@ function reliabilityCompareSection(props: {
   const baselinePoint = points[baselineIndex]
   if (!currentPoint || !baselinePoint) return null
   const same = currentPoint === baselinePoint
-  const incomparable =
-    currentPoint.schemaVersion !== baselinePoint.schemaVersion ||
-    (props.coverageOnly === true &&
-      (currentPoint.comparisonKey === undefined ||
-        currentPoint.comparisonKey !== baselinePoint.comparisonKey))
+  const incomparable = currentPoint.schemaVersion !== baselinePoint.schemaVersion
+  const coverageComparable =
+    currentPoint.comparisonKey !== undefined &&
+    currentPoint.comparisonKey !== '' &&
+    currentPoint.comparisonKey === baselinePoint.comparisonKey
   const rows = reliabilityCompareRows(t).filter(
-    (row) => props.coverageOnly !== true || row.key.startsWith('coverage.'),
+    (row) => coverageComparable || !row.key.startsWith('coverage.'),
   )
   return h(
     'section',
@@ -914,6 +902,9 @@ function reliabilityCompareSection(props: {
       h('span', { className: 'flb-rel-section-meta' }, t('reliability.compare.baseline')),
       reliabilityCompareSelect({ points, value: baselineIndex, onChange: props.onBaseline }),
     ),
+    !same && !incomparable && !coverageComparable
+      ? h('p', { className: 'flb-rel-note' }, t('reliability.compare.coverageIncomparable'))
+      : null,
     same
       ? h('div', { className: 'flb-rel-empty' }, t('reliability.compare.sameSnapshot'))
       : incomparable
