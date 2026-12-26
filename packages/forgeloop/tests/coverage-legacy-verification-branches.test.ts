@@ -724,6 +724,9 @@ describe('legacy verification public interface facts', () => {
     const outcome = await verify(designWithoutChecks)
     expect(outcome.state, outcome.detail).toBe('pass')
     expect(prompts[0]).toContain('scripts/ts/dev-precheck.ts')
+    expect(prompts[0]).toContain('重新执行原检查（相同 argv）')
+    expect(prompts[0]).not.toContain('上一次已失败的命令必须改写')
+    expect(prompts[0]).not.toContain('顶层须给 "failure_closures"')
     expect(prompts[1]).toContain('验证计划缺少工程静态门禁检查')
   })
 
