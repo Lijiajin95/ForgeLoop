@@ -190,6 +190,78 @@ const delivery = {
 }
 
 describe('Delivery costs by intake window', () => {
+  it.each([en, zh])(
+    'shows the precise execution tree and never fills a missing baseline with zero (%#)',
+    async (t) => {
+      const baselines = [
+        {
+          planVersion: 2,
+          requirementVersion: 1,
+          status: 'measured',
+          measuredAt: at,
+          baselineCommit: first,
+          snapshotCommit: head,
+          baselineTree: first,
+          snapshotTree: last,
+          modules: 2,
+          edges: 1,
+          reachablePairs: 3,
+          propagationCost: 0.75,
+          taskIds: ['check1'],
+          candidateIds: [last],
+          commitShas: [head],
+          policySha256: head,
+          checkerSha256: head,
+          measurementSha256: first,
+        },
+        {
+          planVersion: 3,
+          requirementVersion: 1,
+          status: 'unavailable',
+          reason: 'missing-git-tree',
+          baselineCommit: last,
+          snapshotCommit: head,
+          propagationCost: null,
+        },
+        {
+          planVersion: 4,
+          requirementVersion: 1,
+          status: 'unavailable',
+          reason: 'baseline-not-captured',
+        },
+      ]
+      const read = vi.fn<Reader['read']>().mockResolvedValue({
+        items: [{ id: 'REQ-5', status: 'delivered', createdAt: at, baselines }],
+      })
+      const withReaderForTest = withReader(read)
+      const view = mount(() =>
+        ArchitectureDelivery({
+          reader: withReaderForTest,
+          t,
+          window: 'all',
+          revision: 'test',
+          onOpen: vi.fn(),
+        }),
+      )
+      view.toggle(true)
+      const text = await view.advance()
+      expect(text).toContain('PC 75.00%')
+      expect(text).toContain('check1')
+      expect(text).toContain(
+        t === zh ? '执行快照与基线源码不同' : 'Execution tree differs from baseline',
+      )
+      expect(text).toContain(t === zh ? '缺少 Git 源码树' : 'Git tree missing')
+      expect(text).toContain(t === zh ? '历史记录未采集基线' : 'No baseline in archive')
+      expect(text).not.toContain('PC 0.00%')
+      expect(text).not.toContain(first)
+      expect(
+        view.elements.some(
+          (e) => e.tag === 'code' && e.props['title'] === first && e.text === 'aaaaaaaa',
+        ),
+      ).toBe(true)
+    },
+  )
+
   it.each([en, zh])('loads on expansion and links reviews to their own attempt (%#)', async (t) => {
     const read = vi.fn<Reader['read']>().mockResolvedValue(delivery)
     const reader = withReader(read)
@@ -800,5 +872,101 @@ describe('Selected architecture snapshot', () => {
   it('never substitutes cached complexity data for a different selected commit', () => {
     const snapshot = detail()
     expect(ArchitectureP1Section({ t: en, view: snapshot, selected: first })).toBeNull()
+  })
+})
+
+describe('Mainline measurement progress', () => {
+  const snapshot = { head, total: 90, complete: 73, updatedAt: at }
+  it.each([zh, en])('keeps mainline progress independent of the selected commit (%#)', (t) => {
+    const isZh = t === zh
+    let architectureSync: ReliabilityContract.ArchitectureSyncView | undefined
+    const points = [point(first), point(last)]
+    const view = mount(() => ArchitectureHistory({ t, points, architectureSync }))
+    expect(view.elements.some((row) => row.props['data-architecture-sync'] !== undefined)).toBe(
+      false,
+    )
+    view.change(view.find('select'), first)
+    architectureSync = {
+      ...snapshot,
+      state: 'history',
+      elapsedMs: 12500,
+      cacheHits: 3,
+      cacheTotal: 4,
+      lastSuccessAt: at,
+    }
+    view.refresh()
+    const row = view.attr('data-architecture-sync', 'history')
+    expect(row.props['role']).toBe('status')
+    expect(row.text).toContain(isZh ? '主线 cccccccc' : 'Mainline cccccccc')
+    expect(row.text).not.toContain(head)
+    expect(view.find('code', 'cccccccc').props['title']).toBe(head)
+    expect(row.text).toContain(isZh ? '计算历史窗口' : 'Computing history')
+    expect(row.text).toContain(isZh ? '最近 90 次提交' : 'Last 90 commits')
+    expect(row.text).toContain(isZh ? '完整 73/90' : 'Complete 73/90')
+    expect(row.text).toContain(isZh ? '待补 17' : 'Pending 17')
+    expect(row.text).toContain(isZh ? '耗时 12.5 秒' : 'Elapsed 12.5 s')
+    expect(row.text).toContain(isZh ? '快照缓存命中 3/4' : 'Snapshot cache hits 3/4')
+    expect(row.text).toContain('75%')
+    expect(row.text).toContain(isZh ? '上次成功' : 'Last success')
+    expect(view.find('select').props['value']).toBe(first)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it.each([zh, en])(
+    'shows retries before any commit is measured and clears errors on recovery (%#)',
+    (t) => {
+      const isZh = t === zh
+      const nextAt = '2026-12-01T12:02:00Z'
+      let architectureSync: ReliabilityContract.ArchitectureSyncView = {
+        ...snapshot,
+        state: 'failed',
+        complete: 0,
+        cacheHits: 0,
+        cacheTotal: 0,
+        error: 'storage busy ' + head,
+        nextAt,
+        startedAt: '2026-12-01T11:58:57Z',
+      }
+      const view = mount(() => ArchitectureHistory({ t, points: [], architectureSync }))
+      const failure = view.attr('data-architecture-sync', 'failed').text
+      expect(failure).toContain(isZh ? '采集失败' : 'Collection failed')
+      expect(failure).toContain(isZh ? '下次重试' : 'Next retry')
+      expect(failure).toContain(new Date(nextAt).toLocaleString())
+      expect(failure).toContain('storage busy cccccccc')
+      expect(failure).not.toContain(head)
+      expect(failure).toContain(isZh ? '1 分 3 秒' : '1 min 3 s')
+      expect(failure).not.toContain('%')
+      for (const state of ['queued', 'scan', 'publish', 'ready'] as const) {
+        architectureSync = { ...snapshot, state, complete: state === 'ready' ? 90 : 73 }
+        view.refresh()
+        const row = view.attr('data-architecture-sync', state)
+        expect(row.text).not.toContain('storage busy')
+        expect(row.text).not.toMatch(/undefined|NaN/)
+      }
+      expect(view.attr('data-architecture-sync', 'ready').text).toContain(
+        isZh ? '待补 0' : 'Pending 0',
+      )
+    },
+  )
+
+  it('does not present missing cache counters or invalid elapsed times as measured values', () => {
+    let architectureSync: ReliabilityContract.ArchitectureSyncView = {
+      ...snapshot,
+      total: 1,
+      complete: 0,
+      state: 'scan',
+      cacheHits: 0,
+      elapsedMs: -1,
+    }
+    const view = mount(() => ArchitectureHistory({ t: en, points: [], architectureSync }))
+    const text = view.attr('data-architecture-sync', 'scan').text
+    expect(text).toContain('Last commit')
+    expect(text).not.toMatch(/Elapsed|Snapshot cache/)
+    for (const cacheHits of [-1, 2, 0]) {
+      architectureSync = { ...architectureSync, cacheHits, cacheTotal: 1 }
+      view.refresh()
+      expect(
+        view.attr('data-architecture-sync', 'scan').text.includes('Snapshot cache hits 0/1 (0%)'),
+      ).toBe(cacheHits === 0)
+    }
   })
 })

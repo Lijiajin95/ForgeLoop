@@ -1,5 +1,7 @@
+import { SemanticReview } from './architecture-semantic-review'
 import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
+import { RiskHistoryPanel } from './architecture-risk-history'
 
 type P1View = ReliabilityContract.ArchitectureP1View
 type P1SeriesPoint = ReliabilityContract.ArchitectureP1SeriesPoint
@@ -736,6 +738,9 @@ const RISK_STATUS_KEYS: Readonly<Record<string, string>> = {
 }
 
 function riskStatusLabel(t: Translator, status: string): string {
+  const zh = t('reliability.architecture.catalogLanguage') === 'zh'
+  if (status === 'observed') return zh ? '起点已见' : 'Present at start'
+  if (status === 'incomparable') return zh ? '不可比' : 'Incomparable'
   const key = RISK_STATUS_KEYS[status]
   return key === undefined ? status : t(key)
 }
@@ -1099,7 +1104,7 @@ function candidateList(t: Translator, items: readonly unknown[]) {
   )
 }
 
-function semanticSection(t: Translator, view: P1View) {
+function semanticSection(t: Translator, view: P1View, reader?: Reader) {
   const semantic = view.semantic
   if (semantic === null)
     return h(
@@ -1131,6 +1136,13 @@ function semanticSection(t: Translator, view: P1View) {
       ),
     ),
     candidateList(t, semantic.candidates ?? []),
+    reader && view.head !== null && (semantic.candidates?.length ?? 0) > 0
+      ? h(SemanticReview, {
+          reader,
+          commit: view.head,
+          zh: t('reliability.architecture.catalogLanguage') === 'zh',
+        })
+      : null,
     h('h6', null, p1(t, 'semantic.formalReadings')),
     readings.length === 0
       ? h('p', { className: 'flb-rel-empty' }, p1(t, 'semantic.empty'))
@@ -1679,6 +1691,7 @@ function propagationSection(t: Translator, view: P1View, selectedKey: string) {
 }
 
 interface RiskSummaryView {
+  readonly scoped: boolean
   readonly active: number | null
   readonly newCount: number | null
   readonly persisting: number | null
@@ -1711,18 +1724,19 @@ function riskSummaryOf(view: P1View): RiskSummaryView | null {
   if (Object.keys(raw).length === 0) return null
   const summary = recordOf(raw['summary'])
   return {
+    scoped: raw['evidenceVersion'] === 'typescript-guards-and-declared-relationships-v1',
     active: numberValue(summary['active']),
-    newCount: numberValue(summary['new']),
+    newCount: view.riskHistory?.latest.new ?? numberValue(summary['new']),
     persisting: numberValue(summary['persisting']),
-    reappeared: numberValue(summary['reappeared']),
+    reappeared: view.riskHistory?.latest.reappeared ?? numberValue(summary['reappeared']),
     resolved: numberValue(summary['resolved']),
-    newlyResolved: numberValue(summary['newlyResolved']),
+    newlyResolved: view.riskHistory?.latest.resolved ?? numberValue(summary['newlyResolved']),
     unobserved: numberValue(summary['unobserved']),
     evaluatedKinds: numberValue(summary['evaluatedKinds']),
     notEvaluatedKinds: numberValue(summary['notEvaluatedKinds']),
     totalKinds: numberValue(summary['totalKinds']),
     kinds: countEntries(raw['kinds']),
-    statuses: countEntries(raw['statuses']),
+    statuses: view.riskHistory ? [] : countEntries(raw['statuses']),
     assessments: listOf(raw['assessments']).map((item) => {
       const row = recordOf(item)
       return {
@@ -1777,7 +1791,16 @@ function riskLifecycleSection(t: Translator, view: P1View) {
             .map((entry) => riskStatusLabel(t, entry.key) + ' × ' + numberText(entry.count))
             .join(' · '),
         ),
-    summary.assessments.length === 0
+    summary.scoped
+      ? h(
+          'p',
+          { className: 'flb-arch-observed-meta' },
+          t('reliability.architecture.catalogLanguage') === 'zh'
+            ? '静态分支按命名函数内的具体异常类型、错误码和状态值统计。协调职责按路由与协调文件中的分发动作估计，增长只比较相邻观测点。重复校验仅匹配同一规则下的相同拒绝条件，职责扩散只统计已确认的能力与组件关系。命中项需复核。'
+            : 'Static checks count specific error handling and state values in named functions. Dispatch actions approximate coordinator responsibilities. Growth compares adjacent observations. Duplicate checks require identical rejection conditions for a declared rule. Spread uses confirmed capability and component links. Review each candidate.',
+        )
+      : null,
+    summary.assessments.every((item) => item.evaluated)
       ? null
       : h(
           'div',
@@ -1922,14 +1945,14 @@ function SelectedDetail(props: {
           ? '该提交缺少复杂度与风险数据，请点击「立即评估」。'
           : 'No complexity or risk data. Select Evaluate now.'),
     )
-  return h(DetailBody, { t, view: result.view })
+  return h(DetailBody, { t, view: result.view, reader })
 }
 
-function DetailBody(props: { t: Translator; view: P1View }) {
-  return renderDetail(props.t, props.view)
+function DetailBody(props: { t: Translator; view: P1View; reader: Reader }) {
+  return renderDetail(props.t, props.view, props.reader)
 }
 
-function renderDetail(t: Translator, view: P1View) {
+function renderDetail(t: Translator, view: P1View, reader?: Reader) {
   const windows = view.windows
   const propagation = view.propagation
   const [windowKey, setWindowKey] = ReactRuntime.useState('')
@@ -1963,7 +1986,7 @@ function renderDetail(t: Translator, view: P1View) {
       topFilesTable(t, view),
       riskSection(t, view),
       decouplingSection(t, view),
-      semanticSection(t, view),
+      semanticSection(t, view, reader),
     ),
     h(
       'section',
@@ -2004,6 +2027,7 @@ function renderDetail(t: Translator, view: P1View) {
       selectedWindow === undefined ? null : evolutionWindowContent(t, selectedWindow),
       propagationSection(t, view, selectedKey),
       riskLifecycleSection(t, view),
+      view.riskHistory ? h(RiskHistoryPanel, { t, history: view.riskHistory }) : null,
     ),
   )
 }

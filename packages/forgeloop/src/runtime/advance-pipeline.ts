@@ -72,6 +72,7 @@ import {
 } from '../domain/architecture-retention.js'
 import { git, runCommand } from './workspace.js'
 import type { CiGate } from './ci-gate.js'
+import { captureExecutionBaseline } from './architecture-execution-baseline.js'
 import { assessCandidateArchitecture } from './architecture-governance.js'
 import type { VerificationRecord } from '../records/repository.js'
 import {
@@ -1707,6 +1708,16 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     const { signal } = input
     const workspace = workspaceInfo.workspace
     this.deps.repo.setStatus(reqId, DEVELOPING, '研发 Agent 在同一会话与工作区实现并自验')
+    await captureExecutionBaseline({
+      repo: this.deps.repo,
+      config: this.deps.config,
+      reqId,
+      requirementVersion: plan.requirementVersion,
+      planVersion: plan.planVersion,
+      ...workspaceInfo,
+      signal,
+      now: this.deps.now,
+    })
     const restoreBlocked = await this.restoreFreshWorkspace({
       reqId,
       plan,
