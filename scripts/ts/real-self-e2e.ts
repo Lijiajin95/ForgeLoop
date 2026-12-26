@@ -175,6 +175,7 @@ const OWNER = 'm1-self-agent'
  * junction，结束后移除，避免被复制进候选构建目录。
  */
 const CHECK_SCRIPT = `#!/usr/bin/env node
+import { selfCheckTargets } from './ts/real-self-scope.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -219,7 +220,9 @@ if (!existsSync(link)) {
 let code = 0
 try {
   execFileSync(process.execPath, [tsc, '-p', 'packages/forgeloop/tsconfig.json', '--noEmit'], { cwd, stdio: 'inherit' })
-  execFileSync(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run', 'tests/coordinator-stall.test.ts', '--reporter=default'], {
+  const tests = selfCheckTargets(cwd, dirname(deps))
+  console.log('[m1-check] ' + JSON.stringify(tests))
+  execFileSync(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run', ...tests, '--reporter=default'], {
     cwd: join(cwd, 'packages', 'forgeloop'),
     stdio: 'inherit',
   })

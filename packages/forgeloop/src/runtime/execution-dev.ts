@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { bestEffortValueAsync } from './best-effort.js'
 import { join } from 'node:path'
+import { redactText } from './log.js'
 import type { ForgeLoopConfig } from '../config.js'
 import { evidenceDir, sessionsDir } from '../config.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
@@ -680,12 +681,44 @@ export class ExecutionDev {
     }
   }
 
-  private async devPrecheck(context: {
-    input: Parameters<ExecutionDev['developTaskInSession']>[0]
-    attemptDir: string
-  }): Promise<{ failure: string; retry: string } | null> {
-    const { input, attemptDir } = context
-    const argv = this.deps.config.devPrecheckCommand
+  async checkRepair(
+    input: { workspace: string; signal: AbortSignal; plan: TaskPlan },
+    changed: readonly string[],
+    attemptDir: string,
+  ) {
+    const tree = await requireGit(input.workspace, ['write-tree'])
+    const commands = new Map<string, readonly string[]>()
+    for (const task of input.plan.tasks) {
+      if (task.files.some((file) => changed.includes(file))) {
+        commands.set(JSON.stringify(task.testCommand), task.testCommand)
+      }
+    }
+    const precheck = this.deps.config.devPrecheckCommand
+    commands.set(JSON.stringify(precheck), precheck)
+    let index = 0
+    for (const argv of commands.values()) {
+      const name = argv === precheck ? 'dev-precheck.log' : 'repair-test-' + ++index + '.log'
+      const check = await this.devPrecheck(input, attemptDir, argv, name)
+      if (input.signal.aborted)
+        return { stop: true, failure: '停止请求：修复未完成，现场保留', retry: '' }
+      if (check) return { ...check, stop: false }
+    }
+    if (
+      tree !== (await requireGit(input.workspace, ['write-tree'])) ||
+      (await requireGit(input.workspace, ['diff', '--name-only'])) ||
+      (await requireGit(input.workspace, ['ls-files', '--others', '--exclude-standard']))
+    ) {
+      return { stop: true, failure: '预检期间修复内容发生变化，已保留现场，未提交', retry: '' }
+    }
+    return null
+  }
+
+  private async devPrecheck(
+    input: { workspace: string; signal: AbortSignal },
+    attemptDir: string,
+    argv: readonly string[] = this.deps.config.devPrecheckCommand,
+    logFile = 'dev-precheck.log',
+  ): Promise<{ failure: string; retry: string } | null> {
     if (argv.length === 0) return null
     const result = await this.deps.formalTest({
       ctx: this.deps.ctx,
@@ -693,7 +726,7 @@ export class ExecutionDev {
       cwd: input.workspace,
       argv,
       timeoutMs: this.deps.config.formalTestTimeoutSeconds * 1000,
-      logPath: join(attemptDir, 'dev-precheck.log'),
+      logPath: join(attemptDir, logFile),
       signal: input.signal,
     })
     if (result.exitCode === 0 && !result.aborted && !result.timedOut) return null
@@ -708,7 +741,7 @@ export class ExecutionDev {
         '',
         '',
         `${failure}。日志：${result.logPath}`,
-        result.output.slice(-4000),
+        redactText(result.output).slice(-4000),
         '这是候选形成前的确定性工程约束：请在同一工作区修复后继续。不要修改预算基线或检查脚本来绕过，也不要删减验收要求或功能。',
       ].join('\n'),
     }
@@ -794,7 +827,7 @@ export class ExecutionDev {
         retry: `\n\n研发自验未通过（退出码 ${test.exitCode}）。日志：${test.logPath}\n${test.output.slice(-4000)}\n请在同一工作区修复后继续。`,
       }
     }
-    const precheck = await this.devPrecheck({ input, attemptDir })
+    const precheck = await this.devPrecheck(input, attemptDir)
     if (precheck !== null) {
       this.deps.recordRun(input.reqId, input.plan, input.task, {
         state: TASK_RUN_FAILED,

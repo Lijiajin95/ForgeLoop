@@ -164,7 +164,12 @@ it('withdraws a staged candidate after a late stop and leaves the target intact'
 })
 const now = '2026-12-01T00:00:00.000Z'
 const runtimes: ForgeLoopRuntime[] = []
-function pipelineCase(text: string, allowCodeCommit = true, activeRoots: string[] = []) {
+function pipelineCase(
+  text: string,
+  allowCodeCommit = true,
+  activeRoots: string[] = [],
+  devPrecheckCommand: string[] = [],
+) {
   const { projectPath, candidateBaseline } = fixture()
   const runtime = new ForgeLoopRuntime({
     ctx: {},
@@ -174,6 +179,7 @@ function pipelineCase(text: string, allowCodeCommit = true, activeRoots: string[
       recordsRoot: temp(),
       agent: { timeoutSeconds: 10 },
       activeRoots,
+      devPrecheckCommand,
       autonomy: {
         allowCodeCommit,
         commitCheckCommand: [process.execPath, '-e', 'process.exit(0)'],
@@ -405,4 +411,119 @@ it('distinguishes an absent full suite from a configured command with blank sepa
   expect(() =>
     parseTaskPlanDraft(task, { ...taskContext, fullSuiteCommand: [' pnpm ', ' ', ' test '] }),
   ).toThrow(/check-source.*提交门全量命令/u)
+})
+
+it('rechecks repaired files before checkpointing and preserves feedback between attempts', async () => {
+  const { advance, input, requirement } = pipelineCase(
+    'Update source.txt',
+    true,
+    [],
+    [
+      process.execPath,
+      '-e',
+      `const body=require('node:fs').readFileSync('source.txt','utf8'); if (body==='lint') {console.error('lint rejected the repair');process.exit(1)}`,
+    ],
+  )
+  const checks = join(temp(), 'calls')
+  const targeted = [
+    process.execPath,
+    '-e',
+    `const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(checks)},'x');if(fs.readFileSync('source.txt','utf8')==='broken') {console.error('targeted check rejected the repair');process.exit(1)}`,
+  ]
+  const plan = {
+    ...input.plan,
+    tasks: input.plan.tasks.flatMap((t) => [
+      { ...t, testCommand: targeted },
+      { ...t, taskId: 't2', testCommand: targeted },
+      {
+        ...t,
+        taskId: 'other',
+        files: ['unrelated.txt'],
+        testCommand: [process.execPath, '-e', 'process.exit(1)'],
+      },
+    ]),
+  }
+  const prompts: string[] = []
+  const session: AgentSession = {
+    sessionId: 'dev',
+    close: () => Promise.resolve(),
+    send: ({ prompt, transcriptPath }) => {
+      prompts.push(prompt)
+      expect(git(input.workspace, 'rev-parse', 'HEAD').trim()).toBe(input.baselineCommit)
+      writeFileSync(
+        join(input.workspace, 'source.txt'),
+        prompts.length === 1 ? 'broken' : prompts.length === 2 ? 'lint' : 'fixed',
+      )
+      return Promise.resolve({
+        status: prompts.length <= 3 ? 'completed' : 'aborted',
+        sessionId: 'dev',
+        text: '',
+        reason: 'stop',
+        transcriptPath,
+        durationMs: 10,
+        toolCalls: [],
+      })
+    },
+  }
+  const result = await advance.repairCandidate({
+    ...input,
+    plan,
+    requirement,
+    session,
+    blocking: ['fix source'],
+    candidate: { candidateSha256: 'a'.repeat(64) },
+    signal: new AbortController().signal,
+    round: 2,
+  })
+  expect(result).toEqual({ ok: true })
+  expect(prompts).toHaveLength(3)
+  expect(prompts[1]).toContain('targeted check rejected the repair')
+  expect(prompts[2]).toContain('lint rejected the repair')
+  expect(readFileSync(checks, 'utf8')).toBe('xxx')
+  expect(git(input.workspace, 'show', 'HEAD:source.txt')).toBe('fixed')
+  expect(git(input.workspace, 'rev-list', '--count', input.baselineCommit + '..HEAD').trim()).toBe(
+    '1',
+  )
+})
+
+it('leaves a repair uncommitted when a successful engineering command changes the staged tree', async () => {
+  const { advance, input, requirement } = pipelineCase(
+    'Change source.txt',
+    true,
+    [],
+    [
+      process.execPath,
+      '-e',
+      "require('node:fs').writeFileSync('unexpected.txt','unexpected'); require('node:child_process').execFileSync('git',['add','unexpected.txt'])",
+    ],
+  )
+  const session: AgentSession = {
+    sessionId: 'dev',
+    close: () => Promise.resolve(),
+    send: ({ transcriptPath }) => {
+      writeFileSync(join(input.workspace, 'source.txt'), 'updated')
+      return Promise.resolve({
+        status: 'completed',
+        text: '',
+        sessionId: 'dev',
+        reason: '',
+        toolCalls: [],
+        durationMs: 5,
+        transcriptPath,
+      })
+    },
+  }
+  const result = await advance.repairCandidate({
+    ...input,
+    requirement,
+    session,
+    blocking: ['repair'],
+    candidate: { candidateSha256: 'a'.repeat(64) },
+    signal: new AbortController().signal,
+    round: 1,
+  })
+  expect(result.ok).toBe(false)
+  expect(result.ok ? '' : result.reason).toContain('预检期间')
+  expect(git(input.workspace, 'rev-parse', 'HEAD').trim()).toBe(input.baselineCommit)
+  expect(readFileSync(join(input.workspace, 'unexpected.txt'), 'utf8')).toBe('unexpected')
 })

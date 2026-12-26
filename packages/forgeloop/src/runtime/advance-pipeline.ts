@@ -70,7 +70,7 @@ import {
   compareTaskRetention,
   RETENTION_ALGORITHM_VERSION,
 } from '../domain/architecture-retention.js'
-import { git, runCommand } from './workspace.js'
+import { git, requireGit, runCommand } from './workspace.js'
 import type { CiGate } from './ci-gate.js'
 import { captureExecutionBaseline } from './architecture-execution-baseline.js'
 import { assessCandidateArchitecture } from './architecture-governance.js'
@@ -795,37 +795,17 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         lastFailure = result.reason
         continue
       }
-      const status = await git(input.workspace, [
-        'status',
-        '--porcelain=v1',
-        '--untracked-files=all',
-      ])
-      if (status.code !== 0 || status.stdout.trim() === '') {
-        continue
-      }
-      await runCommand('git', ['add', '-A'], input.workspace)
-      const staged = await git(input.workspace, ['diff', '--cached', '--name-only'])
-      const changed = staged.stdout
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line !== '')
-      const scopeRejection = this.repairScopeRejection(input.requirement, changed)
-      if (scopeRejection !== null) {
-        lastRejection = scopeRejection
-        prompt = `${basePrompt}
-
-上一次${scopeRejection}。
-这些文件不在允许修改的范围内（活动工程范围与需求正文的「允许修改的文件（仅限）」都是硬性约束）；
-请撤销它们的改动（例如 git checkout -- <file> 或删除新增文件），只在允许的范围内完成修复。
-若修复确实需要范围外文件，请停止并说明需要的范围变更，由所有者决定；不得自行扩大范围。`
-        await runCommand('git', ['reset', '-q'], input.workspace)
-        continue
-      }
-      await runCommand(
-        'git',
-        ['commit', '-qm', `forgeloop: repair round ${input.round}`],
-        input.workspace,
+      const check = await this.prepareRepair(
+        input,
+        join(reportDir, 'attempt-' + input.round + '-' + attempt),
       )
+      if (check) {
+        if (check.stop) return { ok: false, reason: check.failure }
+        lastRejection = check.failure
+        prompt = basePrompt + check.retry
+        continue
+      }
+      await requireGit(input.workspace, ['commit', '-qm', `forgeloop: repair round ${input.round}`])
       return { ok: true }
     }
     if (lastRejection !== '') return { ok: false, reason: lastRejection }
@@ -836,6 +816,44 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
           ? '修复回合没有产生可用改动'
           : `修复回合没有产生可用改动：${lastFailure}`,
     }
+  }
+
+  private async prepareRepair(
+    input: Parameters<AdvancePipeline['repairCandidate']>[0],
+    attemptDir: string,
+  ) {
+    const status = await git(input.workspace, ['status', '--porcelain=v1', '--untracked-files=all'])
+    if (status.code !== 0 || status.stdout.trim() === '') {
+      return { stop: false, failure: '', retry: '' }
+    }
+    await requireGit(input.workspace, ['add', '-A'])
+    const staged = await requireGit(input.workspace, ['diff', '--cached', '--name-only'])
+    const changed = staged
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+    const scopeRejection = this.repairScopeRejection(input.requirement, changed)
+    if (scopeRejection !== null) {
+      await runCommand('git', ['reset', '-q'], input.workspace)
+      return {
+        stop: false,
+        failure: scopeRejection,
+        retry: `
+
+上一次${scopeRejection}。
+这些文件不在允许修改的范围内（活动工程范围与需求正文的「允许修改的文件（仅限）」都是硬性约束）；
+请撤销它们的改动（例如 git checkout -- <file> 或删除新增文件），只在允许的范围内完成修复。
+若修复确实需要范围外文件，请停止并说明需要的范围变更，由所有者决定；不得自行扩大范围。`,
+      }
+    }
+    if (this.deps.config.devPrecheckCommand.length > 0) {
+      const checked = await this.deps.executionDev.checkRepair(input, changed, attemptDir)
+      if (checked) return checked
+    }
+    const inactive = this.inactiveReason(input.reqId)
+    if (inactive !== null || input.signal.aborted)
+      return { stop: true, failure: inactive ?? '停止请求：修复未完成，现场保留', retry: '' }
+    return null
   }
 
   private continuousInputs(reqId: string):
