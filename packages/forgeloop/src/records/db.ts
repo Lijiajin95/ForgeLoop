@@ -787,6 +787,13 @@ CREATE TABLE IF NOT EXISTS requirement_stops (
     resumed_at TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS architecture_mainline_sync (
+  project TEXT PRIMARY KEY,
+  owner TEXT NOT NULL DEFAULT '',
+  expires_ms INTEGER NOT NULL DEFAULT 0,
+  status_json TEXT CHECK (status_json IS NULL OR json_valid(status_json))
+);
+
 CREATE TABLE IF NOT EXISTS architecture_semantic_reviews (
   revision INTEGER PRIMARY KEY,
   project TEXT NOT NULL,

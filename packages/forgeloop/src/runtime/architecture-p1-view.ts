@@ -1,3 +1,4 @@
+import { architectureSyncStatus } from '../records/architecture-mainline.js'
 import type { RiskHistory } from '../domain/architecture-risk-history.js'
 import { asRecord } from '../domain/json.js'
 import { readRiskHistory } from '../records/architecture-risk-history.js'
@@ -459,13 +460,22 @@ function historySeries(rows: SnapshotRow[], history: RiskHistory | undefined) {
   })
 }
 
+function visibleSnapshots(
+  store: Repository['architectureP1'],
+  project: string,
+): readonly SnapshotRow[] {
+  const progress = architectureSyncStatus(store.db, project)
+  const synchronized = progress?.state === 'ready' || progress?.lastSuccessAt !== undefined
+  return store.snapshots(project, synchronized)
+}
+
 export function architectureP1View(
   repository: Repository,
   project: string,
   selected?: string,
 ): ArchitectureP1View | null {
   const store = repository.architectureP1
-  const snapshots: readonly SnapshotRow[] = store.snapshots(project)
+  const snapshots = visibleSnapshots(store, project)
   const latest =
     selected === undefined
       ? snapshots.at(-1)

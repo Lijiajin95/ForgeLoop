@@ -1,3 +1,11 @@
+import {
+  currentMainline,
+  architectureWriter,
+  mainlineInputs,
+  neededPoints,
+  type MainlineConfig,
+} from './architecture-mainline.js'
+import { architectureSyncStatus } from '../records/architecture-mainline.js'
 import { libraryArchitectureEvidence, observationGraph } from './architecture-library.js'
 import { observationBatchOf } from '../domain/architecture-observations.js'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -41,6 +49,18 @@ export function cancelArchitectureEvaluation(repo: Repository, commit: string, t
   return true
 }
 
+async function reusablePoint(repo: Repository, config: MainlineConfig, commit: string) {
+  const status = architectureSyncStatus(repo.architectureP1.db, config.project)
+  if (status?.state !== 'ready' || !repo.architectureMetrics.hasPoint(config.project, commit))
+    return false
+  if ((await currentMainline(config.projectPath)) !== status.head) return false
+  const target = await mainlineInputs(repo, config, status.head)
+  return (
+    target.points.some((p) => p.sha === commit) &&
+    !neededPoints(repo, config.project, target).length
+  )
+}
+
 export async function evaluateArchitecture(
   repo: Repository,
   config: Pick<ForgeLoopConfig, 'project' | 'projectPath' | 'recordsRoot'>,
@@ -49,76 +69,94 @@ export async function evaluateArchitecture(
 ): Promise<OperationResult> {
   if (!architectureCommitSha(commit)) return fail('bad_request', '需要完整的 Git 提交 SHA')
   if (underway.has(repo)) return fail('busy', '本项目正在评估架构度量')
+  const lease = architectureWriter(repo, config.project)
+  if (!lease) return fail('busy', '本项目正在评估架构度量')
   const job: EvaluationJob = { commit, ticket, controller: new AbortController(), phase: 'scan' }
   underway.set(repo, job)
-  const signal = job.controller.signal
   try {
-    const store = repo.architectureMetrics
-    if (
-      !store.hasPoint(config.project, commit) &&
-      (await headCommit(config.projectPath)) !== commit
-    ) {
-      return fail('not_found', '当前工作区的 HEAD 或架构历史中找不到所选提交')
-    }
-    const evaluation = await runCommand(
-      process.execPath,
-      [evaluatorPath, '--commit', commit],
-      config.projectPath,
-      { timeoutMs: 30_000, signal },
-    )
-    if (signal.aborted) return fail('cancelled', '架构评估已取消')
-    if (evaluation.code !== 0) {
-      return fail(
-        'evaluation_failed',
-        redactText(evaluation.stderr.trim()).slice(0, 600) || '架构评估未完成',
-      )
-    }
-    const result = parseJsonObject(evaluation.stdout)
-    const point = architectureCommitOf(result)
-    if (
-      point?.commit !== commit ||
-      point.measurementSha256 === undefined ||
-      !point.fitnessFunctions.some(({ status }) => status !== 'unavailable')
-    ) {
-      return fail('evaluation_failed', '架构评估结果缺少可核验的提交身份或读数')
-    }
-    const raw = result['observationBatches']
-    const observations = Array.isArray(raw) ? raw.map(observationBatchOf) : []
-    if (observations.some(({ commit: observed }) => observed !== commit)) {
-      return fail('evaluation_failed', '架构观察结果的提交身份不匹配')
-    }
-    const graph = observationGraph(result['libraryGraph'])
-    const isHead = (await headCommit(config.projectPath)) === commit
-    const library = libraryArchitectureEvidence(repo, config, {
-      graph,
-      commit,
-      at: new Date().toISOString(),
-      isHead,
-    })
-    job.phase = 'history'
-    return await collectP1(config, job, (path) => {
-      repo.architectureP1.publishStaged(path, config.project, commit, () =>
-        store.savePoint(
-          config.project,
-          { ...point, evidence: { ...point.evidence, 'library-mapping-review': library.review } },
-          () => {
-            repo.architectureObservations.replaceLibraryBatches(
-              config.project,
-              commit,
-              library.batches,
-            )
-            repo.architectureObservations.replaceEvaluatorBatches(
-              config.project,
-              commit,
-              observations,
-            )
-          },
-        ),
-      )
-    })
+    if (await reusablePoint(repo, config, commit))
+      return ok('已复用完整架构度量', { commit, cached: true })
+    return await evaluatePoint(repo, config, job, lease.guard)
   } finally {
     underway.delete(repo)
+    lease.release()
   }
+}
+
+async function evaluatePoint(
+  repo: Repository,
+  config: MainlineConfig,
+  job: EvaluationJob,
+  guard: () => void,
+) {
+  const {
+    commit,
+    controller: { signal },
+  } = job
+  const store = repo.architectureMetrics
+  if (
+    !store.hasPoint(config.project, commit) &&
+    (await headCommit(config.projectPath)) !== commit
+  ) {
+    return fail('not_found', '当前工作区的 HEAD 或架构历史中找不到所选提交')
+  }
+  const evaluation = await runCommand(
+    process.execPath,
+    [evaluatorPath, '--commit', commit],
+    config.projectPath,
+    { timeoutMs: 30_000, signal },
+  )
+  if (signal.aborted) return fail('cancelled', '架构评估已取消')
+  if (evaluation.code !== 0) {
+    return fail(
+      'evaluation_failed',
+      redactText(evaluation.stderr.trim()).slice(0, 600) || '架构评估未完成',
+    )
+  }
+  const result = parseJsonObject(evaluation.stdout)
+  const point = architectureCommitOf(result)
+  if (
+    point?.commit !== commit ||
+    point.measurementSha256 === undefined ||
+    !point.fitnessFunctions.some(({ status }) => status !== 'unavailable')
+  ) {
+    return fail('evaluation_failed', '架构评估结果缺少可核验的提交身份或读数')
+  }
+  const raw = result['observationBatches']
+  const observations = Array.isArray(raw) ? raw.map(observationBatchOf) : []
+  if (observations.some(({ commit: observed }) => observed !== commit)) {
+    return fail('evaluation_failed', '架构观察结果的提交身份不匹配')
+  }
+  const graph = observationGraph(result['libraryGraph'])
+  const isHead = (await headCommit(config.projectPath)) === commit
+  const library = libraryArchitectureEvidence(repo, config, {
+    graph,
+    commit,
+    at: new Date().toISOString(),
+    isHead,
+  })
+  job.phase = 'history'
+  return await collectP1(config, job, (path) => {
+    repo.architectureP1.publishStaged(path, config.project, commit, () => {
+      guard()
+      store.savePoint(
+        config.project,
+        { ...point, evidence: { ...point.evidence, 'library-mapping-review': library.review } },
+        () => {
+          repo.architectureObservations.replaceLibraryBatches(
+            config.project,
+            commit,
+            library.batches,
+          )
+          repo.architectureObservations.replaceEvaluatorBatches(
+            config.project,
+            commit,
+            observations,
+          )
+        },
+      )
+    })
+  })
 }
 
 async function collectP1(

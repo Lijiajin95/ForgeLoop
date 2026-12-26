@@ -255,7 +255,15 @@ export class ArchitectureP1Store {
     this.db = db
   }
 
-  publishStaged(path: string, project: string, commit: string, savePoint: () => void): void {
+  publishStaged(
+    path: string,
+    project: string,
+    selection: string | { commit: string; selected: readonly string[] },
+    savePoint: () => void,
+  ): void {
+    const commit = typeof selection === 'string' ? selection : selection.commit
+    const selected = typeof selection === 'string' ? [commit] : selection.selected
+    if (!selected.includes(commit)) throw new Error('暂存清单缺少目标提交')
     const tables = [
       'architecture_p1_snapshots',
       'architecture_file_complexity',
@@ -281,11 +289,12 @@ export class ArchitectureP1Store {
       try {
         for (const table of tables) {
           const key = table === 'architecture_p1_runs' ? 'ref_commit' : 'commit_sha'
-          const filter = ' WHERE project=? AND ' + key + '=?'
-          this.db.prepare('DELETE FROM main.' + table + filter).run(project, commit)
+          const keys = JSON.stringify(key === 'ref_commit' ? [commit] : selected)
+          const filter = ' WHERE project=? AND ' + key + ' IN (SELECT value FROM json_each(?))'
+          this.db.prepare('DELETE FROM main.' + table + filter).run(project, keys)
           this.db
             .prepare('INSERT INTO main.' + table + ' SELECT * FROM staged_p1.' + table + filter)
-            .run(project, commit)
+            .run(project, keys)
         }
         if (
           this.db
@@ -335,10 +344,12 @@ export class ArchitectureP1Store {
       )
   }
 
-  snapshots(project: string) {
+  snapshots(project: string, mainline = false) {
     return this.db
       .prepare(
-        `SELECT * FROM architecture_p1_snapshots WHERE project = ?
+        mainline
+          ? `SELECT s.* FROM architecture_commit_points p JOIN architecture_p1_snapshots s USING(project,commit_sha) WHERE p.project=? ORDER BY p.position`
+          : `SELECT * FROM architecture_p1_snapshots WHERE project = ?
          ORDER BY json_extract(payload_json, '$.committedAt'), commit_sha`,
       )
       .all(project)
