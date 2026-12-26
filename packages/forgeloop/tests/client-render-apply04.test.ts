@@ -684,7 +684,14 @@ function expectStageFooters(node: unknown, onStageActivity: unknown, onOpenQueue
   clickElement(buttonByText(developmentFooter, 'stage.issues(count=1)'))
   expect(onOpenQueue).toHaveBeenCalledOnce()
   const verificationFooter = oneClass(stageColumn(node, 'verification'), 'flb-stage-foot')
-  clickElement(buttonByText(verificationFooter, 'stage.execution'))
+  const verification = stageColumn(node, 'verification')
+  const history = elementsOf(verification).filter(
+    (element) =>
+      element.type === 'button' && textOf(element) === 'stage.verification.history(count=1)',
+  )
+  expect(history).toHaveLength(1)
+  expect(textOf(verification)).not.toContain('stage.execution')
+  clickElement(buttonByText(verificationFooter, 'stage.verification.history(count=1)'))
   expect(onStageActivity).toHaveBeenCalledWith('verification')
 }
 

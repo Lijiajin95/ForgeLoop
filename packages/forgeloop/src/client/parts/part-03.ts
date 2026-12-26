@@ -350,7 +350,6 @@ export const workbenchEn = {
   'queue.empty': 'Nothing needs attention right now.',
   'queue.openTask': 'View task ↗',
   'queue.openRequirement': 'View requirement ↗',
-  'queue.back.requirement': '‹ Back to requirements',
   'stage.product': 'Product',
   'stage.development': 'Development',
   'stage.verification': 'Verification',

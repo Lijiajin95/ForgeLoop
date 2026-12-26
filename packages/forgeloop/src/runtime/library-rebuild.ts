@@ -242,14 +242,14 @@ export class LibraryRebuildService {
       throw new RebuildError('续跑需要本项目已完成的重建报告')
     }
     const saved = asRecord(JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8')))
-    if (!Array.isArray(saved?.['completedEvidence'])) throw new RebuildError('重建报告没有续跑记录')
-    return new Set(
-      saved['completedEvidence'].filter((value): value is string => typeof value === 'string'),
-    )
+    return savedEvidence(saved, run)
   }
 
   status(runId?: string): LibraryRebuildRun | null {
-    if (runId !== undefined && runId !== '') return this.deps.store.get(runId)
+    if (runId !== undefined && runId !== '') {
+      const run = this.deps.store.get(runId)
+      return run?.project === this.deps.config.project ? run : null
+    }
     if (this.active) return this.deps.store.get(this.active.runId)
     return this.deps.store.latest(this.deps.config.project)
   }
@@ -518,7 +518,15 @@ export class LibraryRebuildService {
       )
     const published = this.publish(plan, errors, runId, baseline)
     if (published.length === plan.publish.length) {
-      for (const id of processedEvidence) completedEvidence.add(id)
+      for (const id of completedBatchEvidence({
+        plan,
+        published,
+        invalidCandidates,
+        conflicts,
+        processedEvidence,
+        proposalsSaved: this.deps.publishVersion !== undefined,
+      }))
+        completedEvidence.add(id)
     }
     const publishedIds = new Set(published.map(({ id }) => id))
     const assignments = mergeAssignments(
@@ -1002,6 +1010,7 @@ export class LibraryRebuildService {
   }): string {
     const dir = join(projectDir(this.deps.config), 'library-rebuild', input.runId)
     mkdirSync(dir, { recursive: true })
+    const completedIds = new Set(input.completedEvidence)
     const detail = {
       runId: input.runId,
       project: this.deps.config.project,
@@ -1021,6 +1030,9 @@ export class LibraryRebuildService {
       unclassifiedEntries: input.unclassifiedEntries,
       completedEvidence: input.completedEvidence,
       remainingMaterials: input.remainingMaterials,
+      remainingEvidence: input.materials.materials
+        .map(({ evidenceId }) => evidenceId)
+        .filter((id) => !completedIds.has(id)),
       reviews: input.plan.reviews,
       published: input.published,
       overflow: input.plan.overflow,
@@ -1099,6 +1111,51 @@ export class LibraryRebuildService {
     writeAtomic(join(dir, 'report.md'), `${lines.join('\n')}\n`)
     return dir
   }
+}
+
+function savedEvidence(
+  saved: Record<string, unknown> | undefined,
+  run: LibraryRebuildRun,
+): Set<string> {
+  const values = saved?.['completedEvidence']
+  if (!Array.isArray(values) || !values.every((id): id is string => typeof id === 'string')) {
+    throw new RebuildError('重建报告没有续跑记录，待核对')
+  }
+  if (saved?.['runId'] !== run.runId || saved['project'] !== run.project) {
+    throw new RebuildError('重建记录的运行或项目身份不一致，待核对')
+  }
+  return new Set(values)
+}
+
+function completedBatchEvidence(input: {
+  processedEvidence: readonly string[]
+  plan: RebuildPlan
+  published: readonly PublishedEntry[]
+  invalidCandidates: ReadonlyArray<{ candidate: RebuildCandidate }>
+  conflicts: readonly RebuildCandidateConflict[]
+  proposalsSaved: boolean
+}): string[] {
+  const { plan, published, invalidCandidates, conflicts, proposalsSaved } = input
+  const publishedIds = new Set(published.map(({ id }) => id))
+  const pending = new Set<string>()
+  const hold = (candidate: RebuildCandidate) => {
+    for (const evidence of candidate.evidence) pending.add(evidence.evidenceId)
+  }
+  for (const { candidate } of invalidCandidates) hold(candidate)
+  for (const review of plan.reviews) {
+    if (review.kind === 'unchanged') continue
+    if (review.kind === 'create' || review.kind === 'update') {
+      if (publishedIds.has(review.candidate.id)) continue
+    } else if (review.kind === 'proposed' || review.kind === 'stale') {
+      if (proposalsSaved) continue
+    }
+    hold(review.candidate)
+  }
+  for (const conflict of conflicts) {
+    hold(conflict.left)
+    hold(conflict.right)
+  }
+  return input.processedEvidence.filter((id) => !pending.has(id))
 }
 
 function emptyRun(input: {

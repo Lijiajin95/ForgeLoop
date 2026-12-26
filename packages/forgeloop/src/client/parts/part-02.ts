@@ -327,7 +327,6 @@ export const workbenchZh = {
   'queue.empty': '当前没有需要处理的事项。',
   'queue.openTask': '查看任务 ↗',
   'queue.openRequirement': '查看需求 ↗',
-  'queue.back.requirement': '‹ 返回需求',
   'stage.product': '产品',
   'stage.development': '研发',
   'stage.verification': '验证',

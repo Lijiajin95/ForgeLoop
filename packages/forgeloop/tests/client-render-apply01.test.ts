@@ -1932,7 +1932,6 @@ describe('client queue pane', () => {
       rows,
       phase: 'ready',
       total: 5,
-      onBack: vi.fn(),
       onRefresh: vi.fn(),
       onBlockedOnly: vi.fn(),
       onOpen: vi.fn(),
@@ -1942,7 +1941,6 @@ describe('client queue pane', () => {
   }
 
   it('renders rows, filters and pagination', () => {
-    const onBack = vi.fn()
     const onRefresh = vi.fn()
     const onBlockedOnly = vi.fn()
     const onOpen = vi.fn()
@@ -1951,7 +1949,6 @@ describe('client queue pane', () => {
       queueProps({
         blockedOnly: true,
         hasMore: true,
-        onBack,
         onRefresh,
         onBlockedOnly,
         onOpen,
@@ -1962,8 +1959,6 @@ describe('client queue pane', () => {
     expect(node.props.className).toBe('flb-queue')
     expect(textOf(node)).toContain(translate('queue.title'))
     expect(textOf(node)).toContain(translate('queue.scope', { count: 5 }))
-    invoke(buttonByText(node, translate('queue.back.requirement')), 'onClick')
-    expect(onBack).toHaveBeenCalled()
 
     const checkbox = first(node, (element) => element.type === 'input')
     expect(checkbox?.props['checked']).toBe(true)
@@ -2006,7 +2001,6 @@ describe('client queue pane', () => {
 
     const readyEmpty = QueuePane(queueProps({ rows: [], phase: 'ready', hasMore: false }))
     expect(textOf(readyEmpty)).toContain(translate('queue.empty'))
-    expect(buttonByText(readyEmpty, translate('queue.back.requirement'))).toBeDefined()
     expect(byClass(readyEmpty, 'flb-queue-more')).toHaveLength(0)
     expect(first(readyEmpty, (element) => element.type === 'input')?.props['checked']).toBe(false)
   })

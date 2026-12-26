@@ -2,15 +2,7 @@ import { h } from './runtime'
 import { STAGE_ACTION_LABEL, stageActionsFor } from './part-01'
 import { Chip, changeList, formatMoment, heartbeatStale, scalarText, shortSha } from './shared'
 export { heartbeatStale } from './shared'
-import {
-  ISSUE_TONES,
-  REQUIREMENT_TONES,
-  TASK_TONES,
-  formatTime,
-  planReviewChip,
-  statusLabel,
-  verificationChip,
-} from './part-03'
+import { ISSUE_TONES, TASK_TONES, formatTime } from './part-03'
 
 const hasText = (value: string | null | undefined): value is string =>
   value !== null && value !== undefined && value !== ''
@@ -130,12 +122,8 @@ export function StageActions(props: {
   t: Translator
   actions: readonly string[]
   busy?: string | undefined
-  open?: boolean
-  requirement: RequirementView
   stage: string
-  tasks: readonly TaskView[]
   onAction: (action: string) => void
-  onToggle: () => void
 }) {
   const t = props.t
   const actions = stageActionsFor(props.actions, props.stage)
@@ -162,180 +150,6 @@ export function StageActions(props: {
     }),
   )
 }
-function RequirementCardHead(props: {
-  t: Translator
-  requirement: RequirementView
-  open: boolean | undefined
-  progress: { readonly total: number; readonly delivered: number }
-  onToggle: (reqId: string) => void
-}) {
-  const t = props.t
-  const requirement = props.requirement
-  const open = props.open
-  const progress = props.progress
-  const tone = REQUIREMENT_TONES[requirement.status]
-  return h(
-    'button',
-    {
-      type: 'button',
-      className: 'flb-card-head flb-card-toggle',
-      'aria-expanded': open,
-      title: open === true ? t('requirement.collapse') : t('requirement.expand'),
-      onClick: () => {
-        props.onToggle(requirement.reqId)
-      },
-    },
-    h(Chip, { tone: textOr(tone, 'idle') }, statusLabel(t, requirement.status)),
-    h(
-      'span',
-      { className: 'flb-card-meta' },
-      t('requirement.version', { version: requirement.version }),
-    ),
-    requirement.planVersion === null
-      ? h('span', { className: 'flb-card-meta' }, t('requirement.noPlan'))
-      : h(
-          'span',
-          { className: 'flb-card-meta' },
-          t('requirement.plan', { plan: requirement.planVersion }),
-        ),
-    requirement.planVersion === null || !requirement.planReview
-      ? null
-      : planReviewChip(t, requirement.planReview),
-    requirement.verification
-      ? verificationChip(t, requirement.verification)
-      : progress.total > 0 && progress.delivered === progress.total
-        ? verificationChip(t, null)
-        : null,
-    requirement.stopRequested === true
-      ? h(Chip, { tone: 'warn' }, t('requirement.stopRequested'))
-      : null,
-    h('span', { className: 'flb-chevron', 'aria-hidden': 'true' }, open === true ? '▾' : '▸'),
-  )
-}
-
-function RequirementCardRunning(props: { t: Translator; task: TaskView | undefined }) {
-  const t = props.t
-  const task = props.task
-  if (!task) return null
-  const time = hasText(task.lastActivity) ? formatTime(task.lastActivity) : '—'
-  return h(
-    'div',
-    { className: 'flb-card-running' },
-    task.state === 'awaiting_input'
-      ? t('task.waitingCard', { taskId: task.taskId, goal: task.goal, time })
-      : t('task.runningTask', { taskId: task.taskId, goal: task.goal, time }),
-  )
-}
-
-function RequirementCardSummary(props: {
-  t: Translator
-  requirement: RequirementView
-  progress: { readonly total: number; readonly delivered: number }
-  ratio: number
-  runningTask: TaskView | undefined
-  failedTasks: readonly TaskView[]
-}) {
-  const t = props.t
-  const requirement = props.requirement
-  const progress = props.progress
-  const failureRounds = requirement.failureRounds ?? 0
-  const clarifications = requirement.clarifications ?? 0
-  return [
-    h('div', { className: 'flb-card-title', title: requirement.title }, requirement.title),
-    h(
-      'div',
-      { className: 'flb-card-meta' },
-      h('span', null, requirement.reqId),
-      h('span', null, formatMoment(requirement.updatedAt)),
-      failureRounds > 0
-        ? h(
-            'span',
-            null,
-            t(
-              requirement.remainingRounds === null || requirement.remainingRounds === undefined
-                ? 'requirement.failureRoundsUnlimited'
-                : 'requirement.failureRounds',
-              {
-                count: failureRounds,
-                remaining: requirement.remainingRounds ?? 0,
-              },
-            ),
-          )
-        : null,
-      clarifications > 0
-        ? h('span', null, t('requirement.clarifications', { count: clarifications }))
-        : null,
-    ),
-    progress.total > 0
-      ? h(
-          'div',
-          { className: 'flb-progress', title: t('requirement.progress', progress) },
-          h('span', { style: { width: `${String(props.ratio)}%` } }),
-        )
-      : null,
-    progress.total > 0
-      ? h(
-          'div',
-          { className: 'flb-card-meta' },
-          t('requirement.progress', progress),
-          props.failedTasks.length > 0
-            ? ` · ${t('requirement.failedTasks', { count: props.failedTasks.length })}`
-            : '',
-        )
-      : null,
-    h(RequirementCardRunning, { t, task: props.runningTask }),
-  ]
-}
-
-export function RequirementCard(props: {
-  t: Translator
-  requirement: RequirementView
-  tasks: readonly TaskView[]
-  detail?: DetailStateView | undefined
-  open?: boolean
-  onToggle: (reqId: string) => void
-  busy?: string
-  onAction: (requirement: RequirementView, endpoint: string) => void
-  actionMessage?: string
-  onOpenTask?: ((task: TaskView) => void) | undefined
-}) {
-  const t = props.t
-  const requirement = props.requirement
-  const progress = requirement.progress || { total: 0, delivered: 0 }
-  const ratio = progress.total > 0 ? Math.round((progress.delivered / progress.total) * 100) : 0
-  const runningTask = props.tasks.find(
-    (task: TaskView) => task.state === 'running' || task.state === 'awaiting_input',
-  )
-  const failedTasks = props.tasks.filter((task: TaskView) => isFailureState(task.state))
-  const actions = requirement.actions ?? []
-  return h(
-    'article',
-    { className: 'flb-card', 'data-open': props.open, key: requirement.reqId },
-    h(RequirementCardHead, {
-      t,
-      requirement,
-      open: props.open,
-      progress,
-      onToggle: props.onToggle,
-    }),
-    ...RequirementCardSummary({ t, requirement, progress, ratio, runningTask, failedTasks }),
-    actions.length > 0
-      ? h(ActionButtons, {
-          t,
-          actions,
-          busy: props.busy,
-          onAction: (endpoint: string) => {
-            props.onAction(requirement, endpoint)
-          },
-        })
-      : null,
-    hasText(props.actionMessage)
-      ? h('div', { className: 'flb-card-action-message' }, props.actionMessage)
-      : null,
-    props.open === true ? h(RequirementDetail, props) : null,
-  )
-}
-
 export function specChangeView(
   t: Translator,
   changes: SpecChangeView | null | undefined,

@@ -199,6 +199,11 @@ describe('rebuild taxonomy integration', () => {
     const detail = parseJsonRecord(
       readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8'),
     )
+    expect(detail).toMatchObject({
+      completedEvidence: [],
+      remainingMaterials: 1,
+      remainingEvidence: ['EV-67a46f1fd9b2'],
+    })
     const invalidCandidate = requireValue(arrayFieldOf(detail, 'invalidCandidates')[0])
     expect(arrayFieldOf(invalidCandidate, 'reasons').join('；')).toContain('分类目录')
   })

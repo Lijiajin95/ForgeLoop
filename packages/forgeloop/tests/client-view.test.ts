@@ -331,6 +331,7 @@ describe('client conversation view', () => {
         'wb.mode.tasks',
         'tasks.title',
         'queue.back.tasks',
+        'queue.back.requirement',
       ]) {
         expect(dicts[language][key], key).toBeUndefined()
       }
@@ -358,7 +359,6 @@ describe('client conversation view', () => {
       'queue.more',
       'queue.openTask',
       'queue.openRequirement',
-      'queue.back.requirement',
       'page.readAt',
       'page.project',
       'stage.product',
