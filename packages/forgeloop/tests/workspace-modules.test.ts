@@ -91,3 +91,13 @@ describe('dependency layout mirroring', () => {
     expect(existsSync(join(workspace, 'node_modules/root-dep'))).toBe(true)
   })
 })
+
+it('mirrors package dependencies into a fresh verification worktree', () => {
+  const source = project()
+  const worktree = temp('forgeloop-modules-worktree-')
+  execFileSync('git', ['worktree', 'add', '--detach', worktree, 'HEAD'], { cwd: source })
+  const error = linkDependencyLayout(source, worktree)
+  expect(error).toBe('')
+  expect(existsSync(join(worktree, 'node_modules/root-dep'))).toBe(true)
+  expect(existsSync(join(worktree, 'packages/app/node_modules/app-dep'))).toBe(true)
+})

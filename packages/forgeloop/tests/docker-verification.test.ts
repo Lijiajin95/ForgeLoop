@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   assertLocalDockerHost,
+  isVerificationTarget,
+  verificationContainerResourceArgs,
   verificationSettings,
   VERIFICATION_TARGETS,
 } from '../../../scripts/ts/verification-container.ts'
 import {
-  MODEL_PROXY_ADDRESS,
-  MODEL_PROXY_SUBNET,
+  proxyAddress,
+  verificationRunName,
   explicitDockerSocket,
   modelNetworkCreateArgs,
   modelProxyConnectArgs,
@@ -30,21 +32,38 @@ it('accepts an explicit local Docker socket instead of a Colima profile', () => 
   }
 })
 
-it('pins the model proxy to a static address on the isolated network', () => {
+it('names each run with an explicit prefix so operators can tell runs apart', () => {
+  expect(verificationRunName(undefined)).toBe('forgeloop-verify')
+  expect(verificationRunName('')).toBe('forgeloop-verify')
+  expect(verificationRunName('  fl-lead  ')).toBe('fl-lead')
+  for (const invalid of ['Lead', '1lead', 'fl lead', 'fl_lead']) {
+    expect(() => verificationRunName(invalid), invalid).toThrow('FORGELOOP_VERIFICATION_RUN_PREFIX')
+  }
+})
+
+it('gives every run its own isolated network instead of a shared fixed subnet', () => {
   const created = modelNetworkCreateArgs('net-1')
   expect(created.slice(0, 2)).toEqual(['network', 'create'])
   expect(created).toContain('--internal')
-  expect(created).toContain('--subnet')
-  expect(created).toContain(MODEL_PROXY_SUBNET)
+  expect(created).not.toContain('--subnet')
   expect(created.at(-1)).toBe('net-1')
   expect(modelProxyConnectArgs('net-1', 'proxy-1')).toEqual([
     'network',
     'connect',
-    '--ip',
-    MODEL_PROXY_ADDRESS,
     'net-1',
     'proxy-1',
   ])
+})
+
+it.each([
+  ['172.18.0.5\n', '172.18.0.5'],
+  ['', undefined],
+  ['0.0.0.0', undefined],
+  ['172.18.0', undefined],
+  ['172.18.0.999', undefined],
+  ['fe80::1', undefined],
+] as const)('accepts only a container IPv4 address from inspect (%s)', (output, address) => {
+  expect(proxyAddress(output)).toBe(address)
 })
 
 describe('verification evidence', () => {
@@ -98,6 +117,8 @@ describe('Docker verification inputs', () => {
     const settings = verificationSettings('real-self-e2e', {
       FORGELOOP_TEST_MODEL_PATCH: '/tmp/model.yml',
       FORGELOOP_TEST_MODEL_HOSTS: 'opencode.ai',
+      FORGELOOP_TEST_MODEL_KEY_ENV: 'FORGELOOP_TEST_STUB_API_KEY',
+      FORGELOOP_TEST_STUB_API_KEY: 'test-key',
       FORGELOOP_REAL_SELF: '1',
       FORGELOOP_REAL_SELF_KEEP: '1',
       FORGELOOP_REAL_SELF_EVIDENCE: '1',
@@ -113,6 +134,8 @@ describe('Docker verification inputs', () => {
     const settings = verificationSettings('real-self-e2e', {
       FORGELOOP_TEST_MODEL_PATCH: '/tmp/model.yml',
       FORGELOOP_TEST_MODEL_HOSTS: 'opencode.ai',
+      FORGELOOP_TEST_MODEL_KEY_ENV: 'FORGELOOP_TEST_STUB_API_KEY',
+      FORGELOOP_TEST_STUB_API_KEY: 'stub',
       FORGELOOP_REAL_SELF: '1',
       FORGELOOP_REAL_SELF_SUCCESSOR: '1',
       FORGELOOP_REAL_SELF_UPGRADE_CHECK: '1',
@@ -125,10 +148,16 @@ describe('Docker verification inputs', () => {
       DSH_HOME: '/production/dsh',
       FORGELOOP_CONFIG: '/production/config.json',
       FORGELOOP_TEST_DEEPSEEK_API_KEY: 'test-key',
+      FORGELOOP_TEST_MODEL_PATCH: '/test/provider.yml',
+      FORGELOOP_TEST_MODEL_HOSTS: 'opencode.ai',
+      FORGELOOP_TEST_MODEL_KEY_ENV: 'OPENCODE_GO_API_KEY',
+      OPENCODE_GO_API_KEY: 'opencode-test-key',
+      FORGELOOP_VERIFICATION_CREDENTIALS: '/production/.dsh/.credentials.yaml',
       HTTPS_PROXY: 'http://production-proxy',
     })
     expect(settings.modelHosts).toEqual([])
     expect(settings.env).toEqual({})
+    expect(settings.modelPatch).toBeUndefined()
   })
 
   it('injects only dedicated test credentials and explicitly supported controls', () => {
@@ -164,6 +193,87 @@ describe('Docker verification inputs', () => {
       QWEN_TOKEN_PLAN_CN_API_KEY: 'qwen-key',
       FORGELOOP_REAL_MODEL: '1',
     })
+  })
+
+  it('preserves the explicit CI opencode-go compatibility path without ambient credentials', () => {
+    const settings = verificationSettings('real-self-e2e', {
+      DSH_HOME: '/production/dsh',
+      FORGELOOP_VERIFICATION_CREDENTIALS: '/production/.dsh/.credentials.yaml',
+      OPENCODE_GO_API_KEY: 'opencode-test-key',
+      FORGELOOP_TEST_MODEL_HOSTS: 'opencode.ai',
+      FORGELOOP_TEST_MODEL_KEY_ENV: 'OPENCODE_GO_API_KEY',
+      FORGELOOP_TEST_MODEL_PATCH: '/test/provider.yml',
+      FORGELOOP_REAL_SELF_AGENT_PROVIDER: 'opencode-go',
+      FORGELOOP_REAL_SELF_AGENT_MODEL: 'deepseek-v4.1-flash',
+    })
+    expect(settings.modelHosts).toEqual(['opencode.ai'])
+    expect(settings.modelPatch).toBe('/test/provider.yml')
+    expect(settings.env).toEqual({
+      FORGELOOP_REAL_SELF: '1',
+      FORGELOOP_REAL_SELF_AGENT_PROVIDER: 'opencode-go',
+      FORGELOOP_REAL_SELF_AGENT_MODEL: 'deepseek-v4.1-flash',
+      OPENCODE_GO_API_KEY: 'opencode-test-key',
+    })
+  })
+
+  it('refuses model patch verification when no explicit test credential is provided', () => {
+    const patch = {
+      FORGELOOP_TEST_MODEL_PATCH: '/test/provider.yml',
+      FORGELOOP_TEST_MODEL_HOSTS: 'opencode.ai',
+    }
+    expect(() =>
+      verificationSettings('real-self-e2e', {
+        ...patch,
+        FORGELOOP_TEST_MODEL_KEY_ENV: 'OPENCODE_GO_API_KEY',
+      }),
+    ).toThrow('FORGELOOP_TEST_MODEL_KEY_ENV')
+    expect(() =>
+      verificationSettings('real-self-e2e', {
+        ...patch,
+        OPENCODE_GO_API_KEY: 'ambient-key-not-declared',
+      }),
+    ).toThrow('FORGELOOP_TEST_MODEL_KEY_ENV')
+    expect(() =>
+      verificationSettings('real-self-e2e', {
+        ...patch,
+        FORGELOOP_TEST_MODEL_KEY_ENV: 'OPENCODE_GO_API_KEY',
+        OPENCODE_GO_API_KEY: '   ',
+      }),
+    ).toThrow('FORGELOOP_TEST_MODEL_KEY_ENV')
+  })
+
+  it('refuses unsafe environment and host injection from the model patch controls', () => {
+    for (const [name, value] of [
+      ['NODE_OPTIONS', '--require /tmp/evil.js'],
+      ['PATH', '/tmp/evil'],
+      ['DEEPSEEK_API_KEY', 'production-key'],
+      ['FORGELOOP_VERIFICATION_CREDENTIALS', '/production/.dsh/.credentials.yaml'],
+    ] as const) {
+      expect(() =>
+        verificationSettings('real-self-e2e', {
+          FORGELOOP_TEST_MODEL_PATCH: '/test/provider.yml',
+          FORGELOOP_TEST_MODEL_HOSTS: 'opencode.ai',
+          FORGELOOP_TEST_MODEL_KEY_ENV: name,
+          [name]: value,
+        }),
+      ).toThrow('FORGELOOP_TEST_MODEL_KEY_ENV')
+    }
+    for (const host of [
+      'localhost',
+      '127.0.0.1',
+      'https://opencode.ai',
+      '*.opencode.ai',
+      'evil.example',
+    ]) {
+      expect(() =>
+        verificationSettings('real-self-e2e', {
+          FORGELOOP_TEST_MODEL_PATCH: '/test/provider.yml',
+          FORGELOOP_TEST_MODEL_HOSTS: host,
+          FORGELOOP_TEST_MODEL_KEY_ENV: 'OPENCODE_GO_API_KEY',
+          OPENCODE_GO_API_KEY: 'opencode-test-key',
+        }),
+      ).toThrow('FORGELOOP_TEST_MODEL_HOSTS')
+    }
   })
 
   it('passes the requirement-only scope through to the container', () => {
@@ -209,6 +319,21 @@ describe('Docker verification inputs', () => {
         FORGELOOP_TEST_DEEPSEEK_API_KEY: 'test-key',
       }),
     ).toThrow('FORGELOOP_REAL_MODEL_PROJECT_DIR')
+  })
+
+  it('limits only real-self-e2e containers to 4 CPUs, 6g memory and 512 pids', () => {
+    expect(verificationContainerResourceArgs('real-self-e2e')).toEqual([
+      '--cpus',
+      '4',
+      '--memory',
+      '6g',
+      '--pids-limit',
+      '512',
+    ])
+    for (const target of Object.keys(VERIFICATION_TARGETS)) {
+      if (!isVerificationTarget(target) || target === 'real-self-e2e') continue
+      expect(verificationContainerResourceArgs(target)).toEqual([])
+    }
   })
 })
 
@@ -330,3 +455,32 @@ it.each(['PATH', 'NODE_OPTIONS', 'OTHER_API_KEY', 'OPENCODE_GO_API_KEY'])(
     ).toThrow()
   },
 )
+
+it('preserves explicitly configured model endpoints for non-self scenarios', () => {
+  expect(
+    verificationSettings('real-model-e2e', {
+      FORGELOOP_TEST_MODEL_PATCH: '/test.yml',
+      FORGELOOP_TEST_MODEL_HOSTS: 'amr-link.open-design.ai',
+      FORGELOOP_TEST_MODEL_KEY_ENV: 'FORGELOOP_TEST_OTHER_API_KEY',
+      FORGELOOP_TEST_OTHER_API_KEY: 'test',
+    }).modelHosts,
+  ).toEqual(['amr-link.open-design.ai'])
+})
+
+it('allows the exact OpenDesign model host for isolated self-delivery', () => {
+  const settings = {
+    FORGELOOP_TEST_MODEL_PATCH: '/test/provider.yml',
+    FORGELOOP_TEST_MODEL_HOSTS: 'amr-link.open-design.ai',
+    FORGELOOP_TEST_MODEL_KEY_ENV: 'FORGELOOP_TEST_OPENDESIGN_GO_API_KEY',
+    FORGELOOP_TEST_OPENDESIGN_GO_API_KEY: 'test-key',
+  }
+  expect(verificationSettings('real-self-e2e', settings).modelHosts).toEqual([
+    'amr-link.open-design.ai',
+  ])
+  expect(() =>
+    verificationSettings('real-self-e2e', {
+      ...settings,
+      FORGELOOP_TEST_MODEL_HOSTS: 'amr-link.open-design.ai.invalid',
+    }),
+  ).toThrow('FORGELOOP_TEST_MODEL_HOSTS')
+})

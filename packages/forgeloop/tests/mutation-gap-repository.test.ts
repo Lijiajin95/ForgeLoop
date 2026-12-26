@@ -320,3 +320,23 @@ describe('analyses and attempts', () => {
     )
   })
 })
+
+it('keeps a delivered task delivered when a late activity heartbeat arrives', () => {
+  repository.recordTaskRun({
+    requirementId: 'req-1',
+    planVersion: 1,
+    taskId: 'watchdog',
+    state: 'delivered',
+    reason: '',
+    executedSeconds: 0,
+    updatedAt: '2026-12-17T05:00:00.000Z',
+  })
+  repository.heartbeatTaskRun({
+    requirementId: 'req-1',
+    planVersion: 1,
+    taskId: 'watchdog',
+    reason: '执行步骤 1',
+    updatedAt: '2026-12-17T05:09:30.000Z',
+  })
+  expect(repository.taskRuns('req-1', 1)).toMatchObject([{ state: 'delivered' }])
+})

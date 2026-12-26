@@ -54,7 +54,8 @@ import {
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource, writeStatusPlan } from './real-self-installer.ts'
 import { runUpgradeCheck } from './real-self-upgrade.ts'
-import { submitOutcome } from './real-self-submit.ts'
+import { observeSubmission, submissionDiagnostic, submitOutcome } from './real-self-submit.ts'
+import { recordStage } from './real-self-stages.ts'
 import { addCheckScriptActiveRoot } from './real-self-scope.ts'
 import * as taskDelivery from './real-self-task-delivery.ts'
 import {
@@ -832,12 +833,12 @@ function submitRequirement(
       maxBuffer: 64 * 1024 * 1024,
       ...(spec.spawnOptions ?? {}),
     })
-    const outcome = submitOutcome(
-      { status: result.status, stdout: result.stdout, stderr: result.stderr },
-      attempt,
-    )
+    const observed = observeSubmission(result)
+    const diagnostic = submissionDiagnostic(observed)
+    log(recordStage(join(ROOT, 'reports'), 'submission', diagnostic))
+    const outcome = submitOutcome(observed, attempt)
     if (outcome.kind === 'submitted') return outcome.reqId
-    if (outcome.kind === 'failed') throw new Error(outcome.detail)
+    if (outcome.kind === 'failed') throw new Error(`需求提交失败：${diagnostic.kind}`)
     log(`提交需求未成功（${outcome.reason}），用同一 client_key 重试第 ${attempt + 1} 次`)
   }
 }
@@ -1816,6 +1817,7 @@ async function launchRunHost(
   summary['coordinatorPort'] = port
   const coordinator = startCoordinator(paths, env, port)
   log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
+  log(recordStage(join(ROOT, 'reports'), 'tenant'))
   await attachCoordinatorTenant(coordinator, paths).catch((error: unknown) => {
     terminate(coordinator)
     throw error
@@ -2056,7 +2058,9 @@ async function main(): Promise<void> {
     tarballInfo = prepared.tarballInfo
     const host = await launchRunHost(paths, prepared.env, summary)
     coordinator = host.coordinator
+    log(recordStage(join(ROOT, 'reports'), 'submission'))
     reqId = submitRealRequirement(prepared.env, summary)
+    log(recordStage(join(ROOT, 'reports'), 'record_lookup'))
     await waitForDatabase(host.coordinator, paths.dbPath, paths.coordinatorLog)
     const submitted = readSnapshot(paths.dbPath, reqId)
     if (!submitted.requirement) {

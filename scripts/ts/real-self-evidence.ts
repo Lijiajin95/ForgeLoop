@@ -113,6 +113,8 @@ export function safeDiagnostic(reason: string): string {
       reason,
     )
   if (selfCheck?.[1] !== undefined) return selfCheck[1]
+  const stage = stageFailure(reason)
+  if (stage !== undefined) return stage
   if (reason.includes('测试 Agent 没有通过工具执行方案中的命令')) {
     const refused = /本轮工具拒绝：([^；\n]*)/u.exec(reason)?.[1] ?? ''
     const categories = refused
@@ -130,6 +132,17 @@ export function safeDiagnostic(reason: string): string {
   if (reason.includes('独立验证未通过')) return '独立验证未通过'
   if (reason.includes('业务终审未通过')) return '业务终审未通过'
   return '未分类失败'
+}
+
+function stageFailure(reason: string): string | undefined {
+  const submission =
+    /需求提交失败：(authentication|rate_limit|upstream|network|timeout|process|tool_unobserved|id_missing)$/u.exec(
+      reason,
+    )
+  if (submission?.[1] !== undefined) return `需求提交失败：${submission[1]}`
+  if (reason.includes('协调宿主没有可消费的租户：注册工作区')) return '工作区注册失败'
+  if (reason.includes('协调宿主没有可消费的租户：工作区')) return '租户建库失败'
+  return undefined
 }
 
 export function publicSelfReport(summary: Record<string, unknown>) {

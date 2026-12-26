@@ -9,10 +9,10 @@ export function selectedCredentials(names: readonly string[], env: NodeJS.Proces
         name,
       )
     )
-      throw new Error('模型补丁拒绝非测试密钥变量')
+      throw new Error('FORGELOOP_TEST_MODEL_KEY_ENV 拒绝非测试密钥变量')
     const value = env[name]?.trim()
     if (value === undefined || value === '' || /[\r\n\u0000]/u.test(value))
-      throw new Error('模型补丁缺少有效的显式测试密钥')
+      throw new Error('FORGELOOP_TEST_MODEL_KEY_ENV 缺少有效的显式测试密钥')
     refs[name] = value
   }
   return refs
