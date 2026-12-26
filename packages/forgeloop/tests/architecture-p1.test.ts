@@ -189,6 +189,30 @@ describe('architecture P1 store', () => {
 })
 
 describe('architecture P1 view', () => {
+  it('follows parent identity even with reversed timestamps and never substitutes a future snapshot', () => {
+    for (const [commit, parent, committedAt] of [
+      [COMMIT_A, null, NOW],
+      [COMMIT_B, COMMIT_A, '2026-12-01T00:00:00Z'],
+    ] as const) {
+      store.replaceSnapshot({
+        project: 'p',
+        commit,
+        algorithmVersion: 'v1',
+        generatedAt: NOW,
+        payload: { commit, parent, committedAt },
+      })
+    }
+    const previous = architectureP1View(repo, 'p', COMMIT_A)
+    expect(previous?.head).toBe(COMMIT_A)
+    expect(previous?.series.map((item) => item.commit)).toEqual([COMMIT_A])
+    expect(architectureP1View(repo, 'p', COMMIT_B)?.series.map((item) => item.commit)).toEqual([
+      COMMIT_A,
+      COMMIT_B,
+    ])
+    expect(architectureP1View(repo, 'p', 'c'.repeat(40))).toBeNull()
+    expect(architectureP1View(repo, 'other', COMMIT_A)).toBeNull()
+  })
+
   it('builds a head-centred view with series, trimmed file/function/risk rankings and windows', () => {
     const file = sampleFile(
       'packages/forgeloop/src/a.ts',

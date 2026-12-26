@@ -852,6 +852,7 @@ declare namespace ReliabilityContract {
     readonly risks: readonly ArchitectureP1RiskRow[]
     readonly riskTotal: number
     readonly windows: readonly ArchitectureP1WindowView[]
+    readonly propagationByWindow?: Readonly<Record<string, ArchitectureP1PropagationView | null>>
     readonly propagation: ArchitectureP1PropagationView | null
     readonly semantic: ArchitectureP1SemanticView | null
   }

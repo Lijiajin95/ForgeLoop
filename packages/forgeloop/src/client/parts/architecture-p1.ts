@@ -522,12 +522,10 @@ function layerDistribution(t: Translator, view: P1View) {
 }
 
 function topFilesOf(view: P1View): readonly P1FileRow[] {
-  return [...view.files]
-    .sort(
-      (left, right) =>
-        right.cyclomaticSum - left.cyclomaticSum || left.path.localeCompare(right.path),
-    )
-    .slice(0, TOP_FILE_LIMIT)
+  return [...view.files].sort(
+    (left, right) =>
+      right.cyclomaticSum - left.cyclomaticSum || left.path.localeCompare(right.path),
+  )
 }
 
 function functionsByPath(view: P1View): ReadonlyMap<string, readonly P1FunctionRow[]> {
@@ -598,17 +596,89 @@ function fileFunctions(t: Translator, path: string, functions: readonly P1Functi
   )
 }
 
+function usePage(t: Translator, total: number) {
+  const [index, change] = ReactRuntime.useState(0)
+  const pages = Math.max(1, Math.ceil(total / TOP_FILE_LIMIT))
+  const current = Math.min(index, pages - 1)
+  const zh = t('reliability.architecture.catalogLanguage') === 'zh'
+  const buttons =
+    pages === 1
+      ? null
+      : h(
+          'div',
+          { className: 'flb-card-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'flb-refresh',
+              disabled: current === 0,
+              onClick: () => change(current - 1),
+            },
+            zh ? '上一页' : 'Previous',
+          ),
+          h('span', null, current + 1 + ' / ' + pages + ' · ' + total),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'flb-refresh',
+              disabled: current + 1 === pages,
+              onClick: () => change(current + 1),
+            },
+            zh ? '下一页' : 'Next',
+          ),
+        )
+  return { start: current * TOP_FILE_LIMIT, buttons, reset: () => change(0) }
+}
+
+function useSearch(t: Translator, label: string) {
+  const [query, set] = ReactRuntime.useState('')
+  const placeholder =
+    t('reliability.architecture.catalogLanguage') === 'zh' ? '搜索' + label : 'Search'
+  return {
+    query: query.trim().toLowerCase(),
+    field: (reset: () => void) =>
+      h('input', {
+        type: 'search',
+        placeholder,
+        'aria-label': placeholder,
+        onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+          set(e.currentTarget.value)
+          reset()
+        },
+        value: query,
+      }),
+  }
+}
+
 function topFilesTable(t: Translator, view: P1View) {
-  const rows = topFilesOf(view)
+  const search = useSearch(t, '文件、架构层或函数')
+  const grouped = functionsByPath(view)
+  const matches = topFilesOf(view).filter(
+    (row) =>
+      !search.query ||
+      [row.path, row.layer, ...(grouped.get(row.path) ?? []).map((fn) => fn.name)].some((name) =>
+        (name ?? '').toLowerCase().includes(search.query),
+      ),
+  )
+  const page = usePage(t, matches.length)
+  const rows = matches.slice(page.start, page.start + TOP_FILE_LIMIT)
+  const controls = h(
+    'div',
+    { className: 'flb-arch-controls' },
+    search.field(page.reset),
+    page.buttons,
+  )
   const title = h('h5', null, p1(t, 'local.topFiles'))
   if (rows.length === 0)
     return h(
       'section',
       { 'data-p1-files': 'true' },
       title,
+      controls,
       h('p', { className: 'flb-rel-empty' }, p1(t, 'local.filesEmpty')),
     )
-  const grouped = functionsByPath(view)
   const bodyRows: RowSpec[] = rows.flatMap((row) => {
     const functions = grouped.get(row.path) ?? []
     return [
@@ -639,6 +709,7 @@ function topFilesTable(t: Translator, view: P1View) {
     'section',
     { 'data-p1-files': 'true' },
     title,
+    controls,
     h('p', { className: 'flb-rel-note' }, p1(t, 'local.topFilesNote')),
     dataTable(
       [
@@ -758,6 +829,13 @@ function riskRow(t: Translator, risk: P1RiskRow) {
 }
 
 function riskSection(t: Translator, view: P1View) {
+  const search = useSearch(t, '风险、状态或文件')
+  const matches = view.risks.filter((row) =>
+    [row.kind, row.status, row.detectionObject, row.condition].some((value) =>
+      value.toLowerCase().includes(search.query),
+    ),
+  )
+  const page = usePage(t, matches.length)
   return h(
     'section',
     { 'data-p1-risks': 'true' },
@@ -775,9 +853,10 @@ function riskSection(t: Translator, view: P1View) {
             })
         : '',
     ),
-    view.risks.length === 0
+    h('div', { className: 'flb-arch-controls' }, search.field(page.reset), page.buttons),
+    matches.length === 0
       ? h('p', { className: 'flb-rel-empty' }, p1(t, 'risk.none'))
-      : view.risks.map((risk) => riskRow(t, risk)),
+      : matches.slice(page.start, page.start + TOP_FILE_LIMIT).map((risk) => riskRow(t, risk)),
   )
 }
 
@@ -1460,7 +1539,12 @@ function missingReasons(
 }
 
 function propagationSection(t: Translator, view: P1View, selectedKey: string) {
-  const propagation = view.propagation
+  const propagation =
+    view.propagationByWindow === undefined
+      ? view.propagation?.windowKey === selectedKey || !selectedKey
+        ? view.propagation
+        : null
+      : (view.propagationByWindow[selectedKey] ?? null)
   if (propagation === null)
     return h(
       'section',
@@ -1476,15 +1560,6 @@ function propagationSection(t: Translator, view: P1View, selectedKey: string) {
     'section',
     { 'data-p1-propagation': 'true' },
     h('h5', null, p1(t, 'evolution.propagation') + ' · ' + windowLabel(t, propagation.windowKey)),
-    propagation.windowKey === selectedKey
-      ? null
-      : h(
-          'p',
-          { className: 'flb-arch-notice', 'data-p1-propagation-window-note': 'true' },
-          p1(t, 'evolution.propagationWindowNote', {
-            window: windowLabel(t, propagation.windowKey),
-          }),
-        ),
     metricGrid([
       grid('status', p1(t, 'evolution.propagationStatus'), propagation.status),
       grid(
@@ -1746,8 +1821,77 @@ function evolutionWindowContent(t: Translator, window: P1WindowView) {
   )
 }
 
-export function ArchitectureP1Section(props: { readonly t: Translator; readonly view: P1View }) {
-  const { t, view } = props
+function isSelectedView(value: unknown, sha: string): value is P1View {
+  return (
+    isRecord(value) &&
+    value['head'] === sha &&
+    ['files', 'functions', 'risks', 'windows', 'series'].every((key) => Array.isArray(value[key]))
+  )
+}
+
+export function ArchitectureP1Section(props: {
+  t: Translator
+  reader?: Reader | undefined
+  revision?: string | undefined
+  selected?: string | undefined
+  view?: P1View | undefined
+}) {
+  const { t, reader, selected, view, revision } = props
+  if (!reader || selected === undefined) {
+    if (!view || (selected !== undefined && view.head !== selected)) return null
+    return renderDetail(t, view)
+  }
+  return h(SelectedDetail, { key: selected, t, reader, selected, revision })
+}
+
+function SelectedDetail(props: {
+  t: Translator
+  reader: Reader
+  selected: string
+  revision?: string | undefined
+}) {
+  const { reader, selected, t, revision } = props
+  const [result, setResult] = ReactRuntime.useState<{
+    view?: P1View
+    error?: string
+    reader: Reader
+    selected: string
+  } | null>(null)
+  ReactRuntime.useEffect(() => {
+    const controller = new AbortController()
+    void reader
+      .read('architecture-detail', { commit: selected }, controller.signal)
+      .then((value) => {
+        if (controller.signal.aborted) return
+        if (value === null) setResult({ reader, selected })
+        else if (isSelectedView(value, selected)) setResult({ reader, selected, view: value })
+        else setResult({ reader, selected, error: 'Invalid snapshot' })
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setResult({ reader, selected, error: String(error) })
+      })
+    return () => controller.abort()
+  }, [reader, selected, revision])
+  const zh = t('reliability.architecture.catalogLanguage') === 'zh'
+  if (!result || result.reader !== reader || result.selected !== selected)
+    return h('p', { role: 'status' }, zh ? '正在读取所选提交…' : 'Loading commit…')
+  if (!result.view)
+    return h(
+      'p',
+      { className: 'flb-arch-notice' },
+      result.error ??
+        (zh
+          ? '该提交缺少复杂度与风险数据，请点击「立即评估」。'
+          : 'No complexity or risk data. Select Evaluate now.'),
+    )
+  return h(DetailBody, { t, view: result.view })
+}
+
+function DetailBody(props: { t: Translator; view: P1View }) {
+  return renderDetail(props.t, props.view)
+}
+
+function renderDetail(t: Translator, view: P1View) {
   const windows = view.windows
   const propagation = view.propagation
   const [windowKey, setWindowKey] = ReactRuntime.useState('')

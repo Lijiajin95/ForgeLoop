@@ -1181,7 +1181,7 @@ describe('architecture P1 local complexity and responsibility', () => {
     expect(byAttr(node, 'data-p1-functions', DOMAIN_FILE)).toHaveLength(0)
     expect(textOf(oneByAttr(node, 'data-p1-file', DOMAIN_FILE))).toContain('domain')
     expect(textOf(node)).toContain('该文件未出现在视图提供的函数明细中')
-    expect(textOf(node)).toContain('全局前 150 个高复杂度函数')
+    expect(textOf(node)).not.toContain('全局前 150 个高复杂度函数')
   })
 
   it('labels risk candidates as candidates and renders evidence, lifecycle and false positives', () => {
@@ -1344,10 +1344,22 @@ describe('architecture P1 evolution cost and governance', () => {
     expect(panelText).toContain('9 / 4 / 5')
     expect(textOf(oneByAttr(panel, 'data-p1-window-stat', 'selectedCommits'))).toContain('10')
     expect(textOf(oneByAttr(panel, 'data-p1-window-stat', 'effectiveCommits'))).toContain('10')
-    expect(byAttr(switched, 'data-p1-propagation-window-note')).toHaveLength(1)
-    expect(textOf(oneByAttr(switched, 'data-p1-propagation-window-note'))).toContain(
-      '最近 90 个提交',
+    expect(textOf(oneByAttr(switched, 'data-p1-propagation'))).not.toContain('最近 90 个提交')
+    const ten = makeView().propagation
+    if (!ten) throw new Error('Missing test propagation')
+    const matching = renderSection(
+      makeView({
+        propagationByWindow: {
+          'last-10-commits': {
+            ...ten,
+            windowKey: 'last-10-commits',
+            effectiveProductionCommitCount: 7,
+          },
+        },
+      }),
+      { windowKey: 'last-10-commits' },
     )
+    expect(textOf(oneByAttr(matching, 'data-p1-propagation'))).toContain('最近 10 个提交')
 
     const handler = selectChange(select)
     handler({ currentTarget: { value: 'last-30-commits' } })
@@ -1749,7 +1761,7 @@ describe('architecture P1 sparse payloads', () => {
         }),
       ],
       propagation: {
-        windowKey: 'last-90-commits',
+        windowKey: 'custom-window',
         status: 'partial',
         effectiveProductionCommitCount: null,
         weightSum: null,

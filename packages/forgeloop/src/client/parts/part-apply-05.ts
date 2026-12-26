@@ -1569,6 +1569,7 @@ function renderReliabilityPane(c: BoardController) {
   return h(ReliabilityPane, {
     t,
     data: c.reliability.state.data,
+    architectureReader: c.read,
     error: c.reliability.state.error,
     checkedAt: c.reliability.state.checkedAt,
     onEvaluate: async (commit: string) => {

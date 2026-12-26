@@ -154,6 +154,7 @@ export interface ArchitectureP1View {
   readonly risks: readonly ArchitectureP1RiskRow[]
   readonly riskTotal: number
   readonly windows: readonly ArchitectureP1WindowView[]
+  readonly propagationByWindow?: Readonly<Record<string, ArchitectureP1PropagationView | null>>
   readonly propagation: ArchitectureP1PropagationView | null
   readonly semantic: ArchitectureP1SemanticView | null
 }
@@ -355,20 +356,26 @@ function riskRow(raw: unknown): ArchitectureP1RiskRow {
   }
 }
 
-export function architectureP1View(
-  repository: Repository,
+function seriesThrough(rows: readonly SnapshotRow[], end: SnapshotRow) {
+  const bySha = new Map(rows.map((row) => [row.commitSha, row]))
+  const history: SnapshotRow[] = []
+  let cursor: SnapshotRow | undefined = end
+  if (!Object.hasOwn(asRecord(end.payload) ?? {}, 'parent'))
+    return rows.slice(0, rows.indexOf(end) + 1)
+  while (cursor && history.length < 90) {
+    history.push(cursor)
+    bySha.delete(cursor.commitSha)
+    cursor = bySha.get(stringOf(asRecord(cursor.payload)?.['parent']))
+  }
+  return history.reverse()
+}
+
+function rankingsFor(
+  store: Repository['architectureP1'],
   project: string,
-): ArchitectureP1View | null {
-  const store = repository.architectureP1
-  const snapshots: readonly SnapshotRow[] = store.snapshots(project)
-  if (snapshots.length === 0) return null
-  const latest = snapshots.at(-1)
-  if (latest === undefined) return null
-  const head = latest.commitSha
-  const payload = asRecord(latest.payload) ?? {}
-  const runs = store.runs(project)
-  const run = runs.find((item) => item.refCommit === head)
-  const runPayload = asRecord(run?.payload) ?? {}
+  head: string,
+  full: boolean,
+) {
   const files = store.files(project, head).map((raw) => fileRow(asRecord(raw) ?? {}))
   const functions: readonly ArchitectureP1FunctionRow[] = store
     .functions(project, head)
@@ -380,7 +387,7 @@ export function architectureP1View(
         left.path.localeCompare(right.path) ||
         left.startLine - right.startLine,
     )
-    .slice(0, 150)
+    .slice(0, full ? undefined : 150)
   const riskRows: readonly ArchitectureP1RiskRow[] = store
     .risks(project, head)
     .map(riskRow)
@@ -393,6 +400,32 @@ export function architectureP1View(
         left.kind.localeCompare(right.kind) ||
         left.detectionObject.localeCompare(right.detectionObject),
     )
+  return {
+    files,
+    functions,
+    risks: full ? riskSorted : riskSorted.slice(0, 80),
+    riskTotal: riskRows.length,
+  }
+}
+
+export function architectureP1View(
+  repository: Repository,
+  project: string,
+  selected?: string,
+): ArchitectureP1View | null {
+  const store = repository.architectureP1
+  const snapshots: readonly SnapshotRow[] = store.snapshots(project)
+  const latest =
+    selected === undefined
+      ? snapshots.at(-1)
+      : snapshots.findLast((row) => row.commitSha === selected)
+  if (latest === undefined) return null
+  const head = latest.commitSha
+  const payload = asRecord(latest.payload) ?? {}
+  const runs = store.runs(project)
+  const run = runs.find((item) => item.refCommit === head)
+  const runPayload = asRecord(run?.payload) ?? {}
+  const rankings = rankingsFor(store, project, head, selected !== undefined)
   const windows = store
     .evolutionWindows(project, head)
     .map((row) => windowView(asRecord(row.payload) ?? {}))
@@ -407,15 +440,18 @@ export function architectureP1View(
     layerOrder: asArray(runPayload['layerOrder']).map((item) => String(item)),
     timingsMs: runPayload['timingsMs'] ?? null,
     counts: runPayload['counts'] ?? null,
-    series: snapshots.map(seriesPoint),
+    series: seriesThrough(snapshots, latest).map(seriesPoint),
     complexity: payload['complexity'] ?? null,
     decoupling: payload['decoupling'] ?? null,
     riskSummary: payload['riskSummary'] ?? null,
-    files,
-    functions,
-    risks: riskSorted.slice(0, 80),
-    riskTotal: riskRows.length,
+    ...rankings,
     windows,
+    propagationByWindow: Object.fromEntries(
+      windows.map(({ key }) => [
+        key,
+        propagationView(asRecord(store.weightedPropagation(project, head, key)) ?? null, key),
+      ]),
+    ),
     propagation: propagationView(propagationRaw ?? null, 'last-90-commits'),
     semantic: semanticView(semanticRaw ?? null),
   }

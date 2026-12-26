@@ -45,6 +45,7 @@ export function ReliabilityPane(props: {
   error?: string
   checkedAt?: string | undefined
   onRetry: () => void
+  architectureReader?: Reader | undefined
   onEvaluate?: (commit: string) => Promise<void>
   onOpenRequirement: (reqId: string) => void
 }) {
@@ -101,6 +102,8 @@ export function ReliabilityPane(props: {
             points: report.history.architecture ?? [],
             scopedReadings: report.history.architectureObservations,
             architectureP1: report.history.architectureP1,
+            reader: props.architectureReader,
+            revision: report.revision,
             head: report.history.architectureHead,
             onEvaluate: props.onEvaluate,
             onOpenEvidence: () => {

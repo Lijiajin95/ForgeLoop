@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { errorMessage, RuleViolationError } from '../domain/errors.js'
 import { architectureCommitSha } from '../records/architecture-metrics.js'
+import { architectureP1View } from './architecture-p1-view.js'
 import { evaluateArchitecture } from './architecture-evaluation.js'
 import { parseReliabilityWindow } from '../domain/reliability.js'
 import { attentionView, BOARD_MAX_LIMIT } from './board.js'
@@ -48,6 +49,7 @@ const BOARD_ENDPOINTS = [
   'cancel',
   'reliability',
   'architecture-evaluate',
+  'architecture-detail',
   'delivery-metrics',
   'library',
   'library-entry',
@@ -190,6 +192,24 @@ function handleSession(body: BoardBody | null, context: BoardContext): Response 
   return boardResponse({ ok: true, value: runtime.sessionSummary(sessionId) })
 }
 
+function isMetricRead(endpoint: unknown): endpoint is string {
+  return endpoint === 'reliability' || endpoint === 'architecture-detail'
+}
+
+function handleMetricRead(body: BoardBody | null, endpoint: string, context: BoardContext) {
+  if (endpoint === 'architecture-detail') {
+    const commit = body?.['commit']
+    if (!architectureCommitSha(commit))
+      return boardResponse(boardFailure('bad_request', '需要完整的 Git 提交 SHA'), 400)
+    return boardResponse({
+      ok: true,
+      value: architectureP1View(context.runtime.repo, context.config.project, commit),
+    })
+  }
+
+  return handleReliability(body, context)
+}
+
 function handleRead(
   body: BoardBody | null,
   endpoint: unknown,
@@ -205,7 +225,7 @@ function handleRead(
 
   if (endpoint === 'session') return handleSession(body, context)
 
-  if (endpoint === 'reliability') return handleReliability(body, context)
+  if (isMetricRead(endpoint)) return handleMetricRead(body, endpoint, context)
 
   if (endpoint === 'library') return handleLibrary(body, context)
 
