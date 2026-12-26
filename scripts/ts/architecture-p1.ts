@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { riskSignals, type FileSignals } from './support/architecture-risk-signals.ts'
+import { riskEvidence } from './support/architecture-risk-evidence.ts'
 import {
   analysisScope,
   loadFacts,
@@ -79,6 +81,7 @@ export interface P1CommitFacts {
   readonly parent: string | null
   readonly graph: readonly GraphNode[] | null
   readonly files: readonly FileComplexity[] | null
+  readonly signals: readonly FileSignals[] | null
   readonly changes: readonly EvolutionFileChange[]
   readonly addedRanges: Readonly<Record<string, readonly { start: number; end: number }[]>>
   readonly evaluatorDigests: {
@@ -88,12 +91,13 @@ export interface P1CommitFacts {
   }
 }
 
+export type SourceFacts = { complexity: FileComplexity; signals: FileSignals }
 export interface P1FactCache {
   scope: string
   cacheHits: { snapshots: number; files: number; changes: number }
   readonly used: Set<string>
   readonly snapshots: Map<string, StoredFacts>
-  readonly sourceFacts: Map<string, FileComplexity>
+  readonly sourceFacts: Map<string, SourceFacts>
   readonly facts: Map<string, P1CommitFacts>
   readonly changes: Map<string, readonly EvolutionFileChange[]>
   readonly timings: { evaluatorMs: number; complexityMs: number; gitMs: number }
@@ -296,8 +300,16 @@ function restoreSnapshot(
   )
     return undefined
   const sources = previous.keys.map((key) => cache.sourceFacts.get(key))
-  if (!sources.every((item): item is FileComplexity => item !== undefined)) return undefined
-  const facts = { ...previous, changes, files: applyGraphComplexity(sources, previous.graph) }
+  if (!sources.every((item): item is SourceFacts => item !== undefined)) return undefined
+  const facts = {
+    ...previous,
+    changes,
+    signals: sources.map((s) => s.signals),
+    files: applyGraphComplexity(
+      sources.map((s) => s.complexity),
+      previous.graph,
+    ),
+  }
   cache.facts.set(info.sha, facts)
   cache.cacheHits.snapshots++
   cache.cacheHits.files += sources.length
@@ -321,6 +333,7 @@ function factsFor(
   if (restored) return restored
   const keys: string[] = []
   let files: readonly FileComplexity[] | null = null
+  let signals: readonly FileSignals[] | null = null
   let graph: readonly GraphNode[] | null = null
   let digests: P1CommitFacts['evaluatorDigests'] = {
     policySha256: null,
@@ -343,11 +356,18 @@ function factsFor(
       keys.push(key)
       const prior = cache.sourceFacts.get(key)
       if (prior) return prior
-      const measured = measureFileComplexity(path, source)
+      const measured = {
+        complexity: measureFileComplexity(path, source),
+        signals: riskSignals(path, source),
+      }
       cache.sourceFacts.set(key, measured)
       return measured
     })
-    files = applyGraphComplexity(raw, graph)
+    files = applyGraphComplexity(
+      raw.map((s) => s.complexity),
+      graph,
+    )
+    signals = raw.map((s) => s.signals)
     cache.timings.complexityMs += Math.round(performance.now() - start)
   } catch (error) {
     log('历史图不可用 ' + info.sha + ' ' + String(error))
@@ -358,6 +378,7 @@ function factsFor(
     parent: info.parent,
     graph,
     files,
+    signals,
     changes,
     addedRanges: addedRangesFor(root, info.sha, info.parent),
     evaluatorDigests: digests,
@@ -560,6 +581,7 @@ function commitSeriesEntry(input: {
   readonly windowIndex: number
   readonly previousDecoupling: StructuralDecouplingResult | undefined
   readonly previousRisk: ArchitectureRiskDetection | undefined
+  readonly evidence: ReturnType<typeof riskEvidence>
 }): {
   readonly entry: SeriesEntry
   readonly decoupling: StructuralDecouplingResult
@@ -580,6 +602,7 @@ function commitSeriesEntry(input: {
     churn: historyForRisk.churn.get(fact.path) ?? 0,
   }))
   const risks = detectArchitectureRisks({
+    ...input.evidence,
     observedAt: input.info.committedAt,
     commit: input.info.sha,
     files: fileFacts,
@@ -613,6 +636,7 @@ function commitSeriesEntry(input: {
 
 function riskSummaryOf(risks: ArchitectureRiskDetection) {
   return {
+    evidenceVersion: 'typescript-guards-and-declared-relationships-v1',
     status: risks.status,
     summary: risks.summary,
     kinds: countBy(risks.findings, (finding) => finding.kind),
@@ -627,6 +651,8 @@ function riskSummaryOf(risks: ArchitectureRiskDetection) {
 }
 
 function buildSeries(input: {
+  readonly project: string
+  readonly libraryRoot: string | null
   readonly root: string
   readonly history: readonly CommitInfo[]
   readonly windowStart: number
@@ -640,12 +666,15 @@ function buildSeries(input: {
 }): {
   readonly series: readonly SeriesEntry[]
   readonly riskHistory: ReadonlyMap<string, ArchitectureRiskDetection>
+  readonly semantics: ReadonlyMap<string, SemanticMappingAnalysis>
   readonly refDecoupling: StructuralDecouplingResult | null
   readonly riskSummary: Record<string, unknown>
   readonly refRisks: ArchitectureRiskDetection | undefined
 } {
   const series: SeriesEntry[] = []
   const riskHistory = new Map<string, ArchitectureRiskDetection>()
+  const semantics = new Map<string, SemanticMappingAnalysis>()
+  let previous: P1CommitFacts | undefined
   let previousDecoupling: StructuralDecouplingResult | undefined
   let previousRisk: ArchitectureRiskDetection | undefined
   let riskSummary: Record<string, unknown> = {}
@@ -654,7 +683,17 @@ function buildSeries(input: {
     const info = input.history[index]
     if (info === undefined) continue
     const facts = factsFor(input.root, info, input.cache, input.log)
+    const analysis = semanticMappingOf({
+      project: input.project,
+      libraryRoot: input.libraryRoot,
+      cutoff: info.committedAt,
+      history: input.windowCommits.slice(0, index + 1),
+      graph: facts.graph ?? [],
+      files: facts.files ?? [],
+    })
+    semantics.set(info.sha, analysis)
     const point = commitSeriesEntry({
+      evidence: riskEvidence(facts, previous, analysis.mappings),
       info,
       facts,
       layerOrder: input.layerOrder,
@@ -664,6 +703,7 @@ function buildSeries(input: {
       previousDecoupling,
       previousRisk,
     })
+    previous = facts
     previousDecoupling = point.decoupling
     previousRisk = point.risks
     riskHistory.set(info.sha, point.risks)
@@ -673,7 +713,7 @@ function buildSeries(input: {
       riskSummary = riskSummaryOf(point.risks)
     }
   }
-  return { series, riskHistory, refDecoupling, riskSummary, refRisks: previousRisk }
+  return { series, riskHistory, semantics, refDecoupling, riskSummary, refRisks: previousRisk }
 }
 
 function baselineIndexOf(
@@ -854,7 +894,6 @@ function refComplexity(input: {
 
 interface PersistInput {
   readonly referenceOnly: boolean
-  readonly libraryRoot: string | null
   readonly root: string
   readonly databasePath: string
   readonly project: string
@@ -869,6 +908,7 @@ interface PersistInput {
   readonly propagationReports: ReturnType<typeof evaluateWeightedPropagationCost>[]
   readonly series: readonly SeriesEntry[]
   readonly riskHistory: ReadonlyMap<string, ArchitectureRiskDetection>
+  readonly semantics: ReadonlyMap<string, SemanticMappingAnalysis>
   readonly refAggregate: ReturnType<typeof aggregateComplexity>
   readonly refDecoupling: StructuralDecouplingResult | null
   readonly riskSummary: Record<string, unknown>
@@ -973,14 +1013,8 @@ function writeHistoricalDetails(
       evaluateWeightedPropagationCost({ ...params, topLimit: 20 }),
     )
   }
-  const semantic = semanticMappingOf({
-    history,
-    graph,
-    project: input.project,
-    files: facts.files ?? [],
-    cutoff: info.committedAt,
-    libraryRoot: input.libraryRoot,
-  })
+  const semantic = input.semantics.get(info.sha)
+  if (!semantic) throw new Error('历史语义快照缺失 ' + info.sha)
   store.replaceSemanticMapping(
     input.project,
     info.sha,
@@ -1015,7 +1049,10 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
         committedAt: info.committedAt,
         parent: info.parent,
         algorithmVersion: P1_ALGORITHM_VERSION,
-        riskAlgorithm: ARCHITECTURE_RISK_ALGORITHM,
+        riskAlgorithm: {
+          ...ARCHITECTURE_RISK_ALGORITHM,
+          inputs: 'typescript-guards-and-declared-relationships-v1',
+        },
         riskThresholds: risk?.thresholds,
         moduleCount: facts.graph.length,
         ...point,
@@ -1282,6 +1319,8 @@ export function collectArchitectureP1(input: {
     }),
   )
   const built = buildSeries({
+    project: input.project,
+    libraryRoot: input.libraryRoot ?? null,
     root: input.root,
     history: prepared.history,
     windowStart: prepared.windowStart,
@@ -1303,19 +1342,13 @@ export function collectArchitectureP1(input: {
     log,
   })
   const refFiles = endFacts.files
-  const semantic = semanticMappingOf({
-    cutoff: prepared.last.committedAt,
-    project: input.project,
-    history: prepared.historyCommits,
-    files: refFiles,
-    graph: endFacts.graph,
-    libraryRoot: input.libraryRoot ?? null,
-  })
+  const semantic = built.semantics.get(prepared.ref)
+  if (!semantic) throw new Error('目标提交缺少语义快照')
   if (git(input.root, ['show', 'HEAD:contracts/architecture.json']) !== policy)
     throw new Error('采集时架构契约发生变化')
   persistCollection({
     referenceOnly: input.referenceOnly ?? false,
-    libraryRoot: input.libraryRoot ?? null,
+    semantics: built.semantics,
     root: input.root,
     databasePath: input.databasePath,
     project: input.project,

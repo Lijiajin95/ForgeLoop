@@ -90,3 +90,44 @@ it('recomputes impact for unchanged source and gives older commits their own bou
     rmSync(root, { recursive: true, force: true })
   }
 })
+it('binds static risk signals to the exact Git tree and preserves them across cache reloads', () => {
+  const root = mkdtempSync(join(tmpdir(), 'risk-signals-'))
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  try {
+    const src = 'packages/forgeloop/src'
+    initialHistory(root, git, src)
+    for (const name of ['disk', 'network', 'broker']) {
+      writeFileSync(
+        join(root, src, name + '.ts'),
+        'export function recover(error: unknown){ if(error instanceof StorageError) return false; return true }\n',
+      )
+    }
+    writeFileSync(
+      join(root, src, 'coordinator.ts'),
+      'export function run(error: unknown){ if(error instanceof StorageError) return false; return true }\n',
+    )
+    git('add', 'packages')
+    git('commit', '-qm', 'error handling')
+    const ref = git('rev-parse', 'HEAD')
+    const databasePath = join(root, 'metrics.sqlite')
+    const run = () => collectArchitectureP1({ root, databasePath, project: 'test', ref, limit: 3 })
+    const first = run()
+    const cold = first.refSummary.risks
+    expect(cold).toMatchObject({ kinds: { 'scattered-error-handling': 1 } })
+    const hot = run()
+    expect(hot.refSummary.risks).toEqual(cold)
+    expect(hot.cacheHits.snapshots).toBe(3)
+    const db = new DatabaseSync(databasePath, { readOnly: true })
+    try {
+      const store = new ArchitectureP1Store(db)
+      expect(store.risks('test', ref)).toMatchObject([
+        { kind: 'scattered-error-handling', evidence: { sites: 4 } },
+      ])
+    } finally {
+      db.close()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
