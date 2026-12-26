@@ -320,23 +320,29 @@ describe('client conversation view', () => {
     }
   })
 
-  it('labels the four pages and the workbench browsing modes in both locales', () => {
+  it('labels the workbench, requirement selector and queue in both locales', () => {
     const dicts = boardDictionaries()
     expect(dicts['zh']['wb.hierarchy']).toBe('工作台')
     expect(dicts['en']['wb.hierarchy']).toBe('Workbench')
-    expect(dicts['zh']['wb.mode.requirement']).toBe('按需求')
-    expect(dicts['en']['wb.mode.tasks']).toBe('By task')
+    for (const language of ['zh', 'en'] as const) {
+      for (const key of [
+        'wb.mode.label',
+        'wb.mode.requirement',
+        'wb.mode.tasks',
+        'tasks.title',
+        'queue.back.tasks',
+      ]) {
+        expect(dicts[language][key], key).toBeUndefined()
+      }
+    }
     for (const key of [
       'nav.product',
       'nav.reliability',
       'nav.ops',
-      'wb.mode.label',
-      'wb.mode.tasks',
       'wb.queue',
       'selector.label',
       'selector.count',
       'selector.detail',
-      'tasks.title',
       'queue.title',
       'queue.scope',
       'queue.priority',
@@ -352,7 +358,6 @@ describe('client conversation view', () => {
       'queue.openTask',
       'queue.openRequirement',
       'queue.back.requirement',
-      'queue.back.tasks',
       'page.readAt',
       'page.project',
       'stage.product',

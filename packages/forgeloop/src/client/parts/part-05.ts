@@ -422,7 +422,6 @@ export const BOARD_CSS = `
 .flb-main-pane,.flb-side{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);min-width:0;max-height:calc(100vh - 420px);overflow:auto}
 .flb-main-pane{padding:12px}
 .flb-side{padding:10px}
-.flb-wb-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px}
 .flb-wb-title{font-size:12px;font-weight:600}
 .flb-wb-sub{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .flb-wb-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}
@@ -838,7 +837,7 @@ export const POLISH_CSS = `
 @media (max-width:600px){.flb-tabs{flex-wrap:wrap}}
 `
 /**
- * 四页与工作台三视图的版面：页面导航、需求选择器、队列与宿主底栏隐藏。
+ * 页面与工作台的版面：页面导航、需求选择器、队列与宿主底栏隐藏。
  * 输入区按活动视图隐藏；离开天工后组件卸载，草稿与附件仍由宿主持有。
  */
 export const PAGE_CSS = `
@@ -847,10 +846,6 @@ export const PAGE_CSS = `
 .flb-pagenav{display:flex;align-items:flex-end;gap:10px;padding:0 16px;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
 .flb-pagenav .flb-tabs{width:auto;flex:1;margin-top:0}
 .flb-pagebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 16px 0}
-.flb-modebar{display:flex;align-items:center;gap:12px;width:100%}
-.flb-switch{display:inline-flex;border:.5px solid var(--dsw-alias-border-l2);border-radius:6px;padding:2px;background:var(--dsw-alias-bg-layer-1)}
-.flb-switch-btn{border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;padding:4px 12px;border-radius:4px;cursor:pointer;white-space:nowrap}
-.flb-switch-btn[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-weight:600}
 .flb-queue-link{margin-left:auto;border:0;background:transparent;color:var(--dsw-alias-brand-primary);font:inherit;font-size:12px;cursor:pointer;padding:4px 0;white-space:nowrap}
 .flb-queue-link:hover{text-decoration:underline}
 .flb-reqpick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%}
