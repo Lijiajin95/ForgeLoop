@@ -157,10 +157,10 @@ function listField(data: Record<string, unknown>, key: string): readonly string[
 function businessContextField(data: Record<string, unknown>): BusinessContextDraft {
   const raw = data['business_context']
   if (raw === undefined || raw === null) return { changed: false, document: '', reason: '' }
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
+  const record = asRecord(raw)
+  if (record === undefined) {
     throw new MalformedError('分析字段 business_context 必须是对象')
   }
-  const record = asRecord(raw) ?? {}
   if (typeof record['changed'] !== 'boolean') {
     throw new MalformedError('分析字段 business_context.changed 必须是布尔值')
   }
@@ -207,10 +207,10 @@ function clarificationUpdatesField(data: Record<string, unknown>): Clarification
   if (raw === undefined || raw === null) return []
   if (!Array.isArray(raw)) throw new MalformedError('分析字段 clarification_updates 必须是数组')
   const updates = raw.map((item, index) => {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+    const record = asRecord(item)
+    if (record === undefined) {
       throw new MalformedError(`分析字段 clarification_updates[${index}] 必须是对象`)
     }
-    const record = asRecord(item) ?? {}
     const questionId = typeof record['question_id'] === 'string' ? record['question_id'].trim() : ''
     if (!questionId) {
       throw new MalformedError(`分析字段 clarification_updates[${index}].question_id 不能为空`)
@@ -288,10 +288,10 @@ export function parseAnalysisDraft(raw: unknown): AnalysisDraft {
   if (typeof payload === 'string') {
     payload = parseJsonLoose(payload, '分析结果')
   }
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+  const data = asRecord(payload)
+  if (data === undefined) {
     throw new MalformedError('分析结果必须是 JSON 对象')
   }
-  const data = asRecord(payload) ?? {}
   const inputKind = inputKindField(data)
   const goal = typeof data['goal'] === 'string' ? data['goal'].trim() : ''
   if (!goal) throw new MalformedError('分析缺少非空目标')

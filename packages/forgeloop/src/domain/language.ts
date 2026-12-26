@@ -65,7 +65,7 @@ export function changedFilesFromDiff(diff: string): string[] {
 
 export function outsideActiveSource(
   plan: TaskPlan,
-  roots?: readonly string[],
+  roots: readonly string[] = [],
 ): LanguageViolation[] {
   const violations: LanguageViolation[] = []
   for (const task of plan.tasks) {
@@ -75,7 +75,7 @@ export function outsideActiveSource(
           taskId: task.taskId,
           field: 'files',
           value: file,
-          reason: `文件不在当前活动工程范围（${roots && roots.length > 0 ? roots.join('、') : '（未配置）'}）`,
+          reason: `文件不在当前活动工程范围（${roots.join('、')}）`,
         })
       }
     }

@@ -55,10 +55,11 @@ export interface BusinessReviewCommandRun {
 }
 
 function asRecord(value: unknown, what: string): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  const record = recordOf(value)
+  if (record === undefined) {
     throw new MalformedError(`${what}必须是 JSON 对象`)
   }
-  return recordOf(value) ?? {}
+  return record
 }
 
 function nonEmpty(value: unknown, field: string): string {
@@ -68,12 +69,10 @@ function nonEmpty(value: unknown, field: string): string {
   return value.trim()
 }
 
-function stringList(value: unknown, field: string, allowEmpty: boolean): string[] {
-  if (value === undefined && allowEmpty) return []
+function optionalStringList(value: unknown, field: string): string[] {
+  if (value === undefined) return []
   if (!Array.isArray(value)) throw new MalformedError(`${field} 必须是字符串数组`)
-  const items = value.map((item) => nonEmpty(item, field))
-  if (!allowEmpty && items.length === 0) throw new MalformedError(`${field} 不能为空`)
-  return items
+  return value.map((item) => nonEmpty(item, field))
 }
 
 function statusOf(value: unknown, field: string): BusinessReviewStatus {
@@ -95,7 +94,7 @@ function itemOf(
     ...(id ? { id } : {}),
     status: statusOf(data['status'], `${what}.status`),
     evidence: typeof data['evidence'] === 'string' ? data['evidence'].trim() : '',
-    commands: stringList(data['commands'], `${what}.commands`, true),
+    commands: optionalStringList(data['commands'], `${what}.commands`),
   }
 }
 
@@ -115,7 +114,7 @@ export function parseBusinessReview(raw: string): BusinessReview {
   if (verdict !== 'pass' && verdict !== 'block') {
     throw new MalformedError(`业务终审结论必须是 pass 或 block，实际 ${JSON.stringify(verdict)}`)
   }
-  const blocking = stringList(data['blocking'], 'blocking', true)
+  const blocking = optionalStringList(data['blocking'], 'blocking')
   if (verdict === 'pass' && blocking.length > 0) {
     throw new MalformedError('业务终审结论为 pass 时 blocking 必须为空')
   }
@@ -134,7 +133,7 @@ export function parseBusinessReview(raw: string): BusinessReview {
   return {
     verdict,
     summary: nonEmpty(data['summary'], 'summary'),
-    findings: stringList(data['findings'], 'findings', true),
+    findings: optionalStringList(data['findings'], 'findings'),
     blocking,
     scenarios,
     acceptance,

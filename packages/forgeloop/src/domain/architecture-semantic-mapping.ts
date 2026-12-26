@@ -304,7 +304,6 @@ export interface SemanticMappingAnalysis {
 }
 
 const TEST_PATH_PATTERN = /(?:^|\/)(?:tests?|__tests__|fixtures)(?:\/)|\.(?:test|spec)\.[^/]+$/i
-const MIN_CO_CHANGES = 1
 const MAX_CANDIDATES_PER_SOURCE = 20
 
 function isTestPath(path: string): boolean {
@@ -1432,7 +1431,6 @@ function coChangeCandidates(
     if (anchor === null) continue
     const fromKey = semanticRefKey(mapping.from)
     for (const [partner, shas] of coChange.get(anchor.path) ?? []) {
-      if (shas.size < MIN_CO_CHANGES) continue
       if (formalTargets.get(fromKey)?.has(partner) === true) continue
       const commits = [...shas].sort(compareText).join(',')
       addGitCandidate(

@@ -44,10 +44,11 @@ export interface VerificationReport {
 }
 
 function asRecord(value: unknown, what: string): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  const record = recordOf(value)
+  if (record === undefined) {
     throw new MalformedError(`${what}必须是 JSON 对象`)
   }
-  return recordOf(value) ?? {}
+  return record
 }
 
 function nonEmpty(value: unknown, field: string): string {
@@ -621,7 +622,6 @@ export function validateExceptionMarkers(
       if (check.expectedOutput === '') continue
       if (![...markers].some((marker) => check.expectedOutput.includes(marker))) continue
       if (TEMPDIR_TOKENS.test(check.argv.join(' '))) continue
-      if (check.argv.some((arg) => arg.startsWith('verification/'))) continue
       issues.push(`测试方案的异常断言命令必须自建临时输入（不要依赖候选仓库状态）：${check.label}`)
     }
   }
@@ -972,8 +972,13 @@ export function needsExecutionPreparation(plan: VerificationPlan): boolean {
   return plan.scenarios.every((scenario) => (scenario.checks ?? []).length === 0)
 }
 
-function lastPreparationPayload(raw: string): unknown {
-  let found: unknown
+interface PreparationPayload {
+  readonly scenarios: readonly unknown[]
+  readonly changeReason: unknown
+}
+
+function lastPreparationPayload(raw: string): PreparationPayload {
+  let found: PreparationPayload | undefined
   for (let index = raw.indexOf('{'); index >= 0; index = raw.indexOf('{', index + 1)) {
     try {
       const value: unknown = parseJsonLoose(raw.slice(index), '测试执行准备')
@@ -985,7 +990,10 @@ function lastPreparationPayload(raw: string): unknown {
           return Array.isArray(scenario['checks']) && scenario['checks'].length > 0
         })
       ) {
-        found = value
+        found = {
+          scenarios: record['scenarios'],
+          changeReason: record['change_reason'] ?? record['changeReason'],
+        }
       }
     } catch {
       continue
@@ -1010,19 +1018,15 @@ export function parseVerificationCheckPreparation(
   raw: string,
   design: VerificationPlan,
 ): VerificationPlan {
-  const data = asRecord(lastPreparationPayload(raw), '测试执行准备')
-  if (!Array.isArray(data['scenarios'])) {
-    throw new MalformedError('测试执行准备必须给出 scenarios 数组')
-  }
+  const { scenarios, changeReason: rawReason } = lastPreparationPayload(raw)
   const byScenario = new Map<string, unknown>()
-  for (const item of data['scenarios']) {
+  for (const item of scenarios) {
     const record = asRecord(item, 'scenarios[]')
     const name = nonEmpty(record['scenario'], 'scenarios[].scenario')
     const canonical = canonicalScenarioName(name, design)
     if (byScenario.has(canonical)) throw new MalformedError(`执行准备重复场景：${canonical}`)
     byScenario.set(canonical, record['checks'])
   }
-  const rawReason = data['change_reason'] ?? data['changeReason']
   const merged = {
     scenarios: design.scenarios.map((scenario) => ({
       scenario: scenario.scenario,

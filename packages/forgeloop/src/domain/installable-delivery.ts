@@ -74,8 +74,10 @@ export interface InstallableDeliveryVerdict {
   readonly availableAt: string
 }
 
-function missingMaterials(input: InstallableDeliveryMaterials): DeliveryMaterialId[] {
-  const missing: DeliveryMaterialId[] = []
+function checkMaterials(
+  input: InstallableDeliveryMaterials,
+  missing: DeliveryMaterialId[],
+): input is CompleteMaterials {
   if (!input.commit || !input.commit.commitSha.trim()) missing.push('commit')
   if (!input.package || !input.package.artifactSha256.trim()) missing.push('package')
   if (!input.instructions || !input.instructions.sha256.trim()) {
@@ -84,11 +86,7 @@ function missingMaterials(input: InstallableDeliveryMaterials): DeliveryMaterial
   if (!input.verification) missing.push('test-evidence')
   if (!input.businessReview) missing.push('business-review')
   if (!input.trial) missing.push('trial-install')
-  return missing
-}
-
-function isComplete(input: InstallableDeliveryMaterials): input is CompleteMaterials {
-  return missingMaterials(input).length === 0
+  return missing.length === 0
 }
 
 export function latestAvailableAt(times: readonly string[]): string {
@@ -123,11 +121,8 @@ function mismatchReasons(input: CompleteMaterials): string[] {
 export function evaluateInstallableDelivery(
   input: InstallableDeliveryMaterials,
 ): InstallableDeliveryVerdict {
-  const missing = missingMaterials(input)
-  if (missing.length > 0) {
-    return { status: 'incomplete', missing, mismatches: [], availableAt: '' }
-  }
-  if (!isComplete(input)) {
+  const missing: DeliveryMaterialId[] = []
+  if (!checkMaterials(input, missing)) {
     return { status: 'incomplete', missing, mismatches: [], availableAt: '' }
   }
   const mismatches = mismatchReasons(input)
