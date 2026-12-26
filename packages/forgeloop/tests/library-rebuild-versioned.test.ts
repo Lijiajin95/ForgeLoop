@@ -491,6 +491,32 @@ describe('versioned draft publication', () => {
     expect(readdirSync(join(config.recordsRoot, 'library/entries', candidate.id))).toEqual([])
   })
 
+  it('holds a stale publication marker after rollback without calling the model again', async () => {
+    const { service, candidate, config } = await draftFixture()
+    const store = repo.libraryRebuildStore
+    const update = store.update.bind(store)
+    const fault = vi.spyOn(store, 'update').mockImplementation((id, patch) => {
+      if (patch.published === 1) throw new Error('receipt fixture refused')
+      update(id, patch)
+    })
+    const { runId } = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    fault.mockRestore()
+    expect(service.status(runId)).toMatchObject({ status: 'failed', published: 0 })
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+    const marker = join(projectDir(config), 'library-rebuild', runId, 'publication-issued')
+    expect(existsSync(marker)).toBe(true)
+    const before = store.get(runId)
+    const run = vi.fn(() => Promise.reject(new Error('duplicate dispatch')))
+    const restored = createLibraryRebuild(config, repo, { run })
+    await expect(
+      restored.start({ by: 'fixture', source: 'test', resumeFrom: runId }),
+    ).rejects.toThrow(/发布.*待核对/)
+    expect(store.get(runId)).toEqual(before)
+    expect(run).not.toHaveBeenCalled()
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+  })
+
   it('refuses to publish when the planned entry id disagrees with the header in its body', async () => {
     const { service, candidate } = await draftFixture()
     const original = planning.planRebuild
