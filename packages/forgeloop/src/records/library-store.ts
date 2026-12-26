@@ -266,6 +266,40 @@ export class LibraryStore {
       .map((row: Row) => versionRow(row))
   }
 
+  publishVersion(
+    row: LibraryVersionRow,
+    entry: LibraryEntry,
+    expected?: { readonly version: number; readonly sha256: string } | null,
+    afterWrite?: () => void,
+  ): void {
+    this.db.transaction(() => {
+      const current = this.byId(row.id)
+      if (expected === null && current) throw new RuleViolationError('条目已存在，拒绝重复创建')
+      if (
+        expected &&
+        (!current ||
+          current.entryVersion !== expected.version ||
+          current.sha256 !== expected.sha256)
+      ) {
+        throw new RuleViolationError('条目版本或摘要已变化，需重新核对后再写入')
+      }
+      if (this.latestVersion(row.id) + 1 !== row.version)
+        throw new RuleViolationError('版本号已变化')
+      if (expected !== undefined && current?.status === 'confirmed' && entry.status === 'draft')
+        throw new RuleViolationError('不能将已确认条目降级为草稿')
+      this.insertVersion(row)
+      this.upsert(
+        {
+          entry: { ...entry, entryVersion: row.version, bodySha256: row.bodySha256 },
+          sha256: row.bodySha256,
+          bytes: row.bytes,
+        },
+        row.createdAt,
+      )
+      afterWrite?.()
+    })
+  }
+
   insertVersion(row: LibraryVersionRow): void {
     if (row.changeReason.trim() === '') {
       throw new RuleViolationError(`需求库条目 ${row.id} 版本 ${row.version} 必须给出变更理由`)

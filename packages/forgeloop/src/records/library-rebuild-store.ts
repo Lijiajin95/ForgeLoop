@@ -51,6 +51,45 @@ export interface LibraryRebuildRun {
   readonly publishedJson: string
 }
 
+export interface ProposalKey {
+  readonly runId: string
+  readonly entryId: string
+  readonly digest: string
+}
+
+export interface LibraryProposal extends ProposalKey {
+  readonly kind: 'proposed' | 'stale'
+  readonly baseVersion: number
+  readonly baseSha256: string
+  readonly draftBody: string
+  readonly sourceJson: string
+  readonly reason: string
+  readonly confirmedAt: string
+}
+
+function proposalRow(row: Row): LibraryProposal {
+  const kind = text(row, 'kind')
+  if (kind !== 'proposed' && kind !== 'stale') throw new RuleViolationError('无效提案类型')
+  return {
+    runId: text(row, 'run_id'),
+    entryId: text(row, 'entry_id'),
+    kind,
+    baseVersion: num(row, 'base_version'),
+    baseSha256: text(row, 'base_sha256'),
+    draftBody: text(row, 'draft_body'),
+    sourceJson: text(row, 'source_json'),
+    reason: text(row, 'reason'),
+    digest: text(row, 'digest'),
+    confirmedAt: text(row, 'confirmed_at'),
+  }
+}
+
+const currentProposal = `NOT EXISTS (
+  SELECT 1 FROM library_rebuild_proposals newer
+  JOIN library_rebuilds finished ON finished.run_id=newer.run_id AND finished.project=newer.project
+  WHERE newer.project=p.project AND newer.entry_id=p.entry_id AND newer.rowid>p.rowid AND finished.status='done'
+)`
+
 export class LibraryRebuildStore {
   constructor(readonly db: Database) {}
 
@@ -143,6 +182,65 @@ export class LibraryRebuildStore {
         .get(project),
     )
     return row ? runRow(row) : null
+  }
+
+  saveProposals(project: string, items: readonly LibraryProposal[]): void {
+    if (!items.length) return
+    this.db.transaction(() => {
+      const insert = this.db.prepare(`INSERT INTO library_rebuild_proposals
+        (project,run_id,entry_id,kind,base_version,base_sha256,draft_body,source_json,reason,digest)
+        VALUES(?,?,?,?,?,?,?,?,?,?)`)
+      for (const item of items) {
+        insert.run(
+          project,
+          item.runId,
+          item.entryId,
+          item.kind,
+          item.baseVersion,
+          item.baseSha256,
+          item.draftBody,
+          item.sourceJson,
+          item.reason,
+          item.digest,
+        )
+      }
+    })
+  }
+
+  pendingProposals(project: string): LibraryProposal[] {
+    return this.db
+      .prepare(
+        `SELECT p.* FROM library_rebuild_proposals p
+      JOIN library_rebuilds r ON r.run_id=p.run_id AND r.project=p.project
+      LEFT JOIN library_entries e ON e.id=p.entry_id
+      WHERE p.project=? AND p.confirmed_at='' AND r.status='done' AND ${currentProposal}
+      AND (e.id IS NULL OR (e.entry_version=p.base_version AND e.sha256=p.base_sha256))
+      ORDER BY r.started_at DESC,p.entry_id`,
+      )
+      .all(project)
+      .map(proposalRow)
+  }
+
+  proposal(project: string, key: ProposalKey): LibraryProposal | null {
+    const row = this.db
+      .prepare(
+        `SELECT p.* FROM library_rebuild_proposals p
+      JOIN library_rebuilds r ON r.run_id=p.run_id AND r.project=p.project
+      WHERE p.project=? AND p.run_id=? AND p.entry_id=? AND p.digest=? AND r.status='done' AND (p.confirmed_at<>'' OR ${currentProposal})`,
+      )
+      .get(project, key.runId, key.entryId, key.digest)
+    return row ? proposalRow(row) : null
+  }
+
+  recordConfirmation(project: string, key: ProposalKey, source: string, now: string): void {
+    if (!this.proposal(project, key)) throw new RuleViolationError('提案已过期')
+    const change = this.db
+      .prepare(
+        `UPDATE library_rebuild_proposals SET confirmed_at=?,confirmed_by=?
+      WHERE project=? AND run_id=? AND entry_id=? AND digest=? AND confirmed_at=''`,
+      )
+      .run(now, source, project, key.runId, key.entryId, key.digest)
+    if (change.changes !== 1) throw new RuleViolationError('提案已处理或已变化')
   }
 
   markInterrupted(project: string, pid: number, now: string): number {

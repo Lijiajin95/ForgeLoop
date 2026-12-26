@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, linkSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
@@ -11,7 +11,7 @@ import {
 } from '../domain/library.js'
 import { resolveLibraryVersion } from './library-versions.js'
 import type { Repository } from '../records/repository.js'
-import type { LibraryVersionRow } from '../records/library-store.js'
+import type { LibraryStore, LibraryVersionRow } from '../records/library-store.js'
 
 export const LIBRARY_STORAGE_DIR = 'library/entries'
 
@@ -40,7 +40,7 @@ export function libraryEntryPath(
 
 export interface PublishInput {
   readonly recordsRoot: string
-  readonly repo: Repository
+  readonly repo: { readonly libraryStore: LibraryStore }
   readonly body: string
   readonly changeReason: string
   readonly changedBy: string
@@ -51,6 +51,8 @@ export interface PublishInput {
    * 缺省时记录为空而不是指向某个占位文件。
    */
   readonly sourcePath?: string
+  readonly expected?: { readonly version: number; readonly sha256: string } | null
+  readonly afterWrite?: () => void
 }
 
 export type PublishResult =
@@ -86,14 +88,15 @@ export function publishLibraryEntry(input: PublishInput): PublishResult {
   if (existsSync(path)) {
     return { ok: false, reason: `版本文件已存在，拒绝覆盖：${path}` }
   }
-  mkdirSync(dirname(path), { recursive: true })
   const temp = `${path}.${randomUUID()}.tmp`
   try {
+    mkdirSync(dirname(path), { recursive: true })
     writeFileSync(temp, input.body, { encoding: 'utf8', flag: 'wx' })
-    renameSync(temp, path)
+    linkSync(temp, path)
   } catch (error) {
-    rmSync(temp, { force: true })
     return { ok: false, reason: `写入版本文件失败：${errorMessage(error)}` }
+  } finally {
+    rmSync(temp, { force: true })
   }
 
   const row: LibraryVersionRow = {
@@ -110,19 +113,11 @@ export function publishLibraryEntry(input: PublishInput): PublishResult {
     createdAt: input.now,
   }
   try {
-    input.repo.libraryStore.insertVersion(row)
+    input.repo.libraryStore.publishVersion(row, entry, input.expected, input.afterWrite)
   } catch (error) {
     rmSync(path, { force: true })
     return { ok: false, reason: `登记版本失败：${errorMessage(error)}` }
   }
-  input.repo.libraryStore.upsertOne(
-    {
-      entry: { ...entry, entryVersion: nextVersion, bodySha256: sha },
-      sha256: sha,
-      bytes: row.bytes,
-    },
-    input.now,
-  )
   return { ok: true, id, version: nextVersion, path }
 }
 

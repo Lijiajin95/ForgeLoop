@@ -197,6 +197,66 @@ describe('rebuild entry rendering', () => {
 })
 
 describe('rebuild planning against the existing library', () => {
+  it('proposes code-backed changes for human entries and requires positive retirement evidence', () => {
+    const source = evidence({
+      kind: 'source',
+      ref: 'src/orders.ts',
+      excerpt: 'export const cancellationDisabled = true',
+    })
+    const updated = candidate({ evidence: [source] })
+    for (const existing of [
+      snapshot({ status: 'confirmed' }),
+      snapshot({ source: 'user:manual' }),
+    ]) {
+      const result = plan({ existing: [existing], candidates: [updated] })
+      expect(result.reviews[0]?.kind).toBe('proposed')
+      expect(result.publish).toEqual([])
+    }
+    const stale = candidate({ change: 'stale', changeReason: '已关闭取消', evidence: [source] })
+    expect(
+      plan({ existing: [snapshot({ status: 'confirmed' })], candidates: [stale] }).reviews[0]?.kind,
+    ).toBe('stale')
+    expect(
+      plan({
+        existing: [snapshot()],
+        candidates: [candidate({ change: 'stale', changeReason: '没有找到' })],
+      }).reviews[0]?.kind,
+    ).not.toBe('stale')
+    expect(plan({ existing: [snapshot()], candidates: [] }).reviews).toEqual([])
+  })
+
+  it('uses code when intent differs and aligns a renamed proposal with the unique title and topic', () => {
+    const existing = snapshot({
+      status: 'confirmed',
+      title: candidate().title,
+      topics: candidate().topics,
+    })
+    const code = candidate({
+      id: 'rules.renamed',
+      behavior: '拒绝发货后取消',
+      evidence: [evidence({ kind: 'source', ref: 'orders.ts' })],
+    })
+    const result = plan({ existing: [existing], candidates: [candidate(), code] })
+    expect(result.reviews).toMatchObject([
+      { kind: 'proposed', id: ID, candidate: { behavior: '拒绝发货后取消' } },
+    ])
+    expect(result.publish).toEqual([])
+  })
+
+  it('does not infer retirement from an enabled feature', () => {
+    const result = plan({
+      existing: [snapshot({ status: 'confirmed' })],
+      candidates: [
+        candidate({
+          change: 'stale',
+          changeReason: '可能失效',
+          evidence: [evidence({ kind: 'source', excerpt: 'const disabled = false' })],
+        }),
+      ],
+    })
+    expect(result.reviews[0]?.kind).toBe('unresolved')
+  })
+
   it('creates a new draft when the id is new', () => {
     const result = plan({})
     expect(result.reviews).toEqual([{ kind: 'create', candidate: candidate() }])
@@ -264,6 +324,8 @@ describe('rebuild planning against the existing library', () => {
       capacity: 1,
     })
     expect(summarizeRebuildPlan(result)).toEqual({
+      proposed: 0,
+      stale: 0,
       unchanged: 0,
       created: 1,
       updated: 0,

@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { bestEffort } from './best-effort.js'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { mkdirSync, realpathSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
 import { projectDir, sessionsDir, type ForgeLoopConfig } from '../config.js'
+import { parseLibraryEntry, renderLibraryIndex } from '../domain/library.js'
 import { AGENT_PRODUCT } from '../domain/agents.js'
 import { errorMessage } from '../domain/errors.js'
 import {
   candidateFingerprint,
+  renderCandidateEntry,
   parseRebuildOutput,
   planRebuild,
   mergeCandidateConflicts,
@@ -26,36 +28,41 @@ import {
   type TaxonomyAssignment,
   type TaxonomyNode,
 } from '../domain/library-taxonomy.js'
-import {
-  applicableLibraryEntries,
-  loadTaxonomy,
-  renderAnalysisLibraryBatches,
-  saveTaxonomy,
-} from './library-taxonomy.js'
+import { applicableLibraryEntries, loadTaxonomy, saveTaxonomy } from './library-taxonomy.js'
 import {
   compareToLibrary,
   groupMaterialsByDomain,
   planDomainBatches,
 } from '../domain/library-coverage.js'
 import { unclassifiedEntryIds } from '../domain/library-taxonomy.js'
-import { RebuildError } from '../domain/library-rebuild.js'
+import { RebuildError, RebuildToolCallError } from '../domain/library-rebuild.js'
 import { asRecord } from '../domain/json.js'
 import {
   loadLibrary,
+  loadLibraryBaseline,
   publishLibraryDocuments,
+  type LibraryBaseline,
   type LibraryDocumentChange,
   type LoadedLibrary,
+  type LoadedLibraryEntry,
 } from './library-docs.js'
+import { publishLibraryEntry, type PublishResult } from './library-storage.js'
 import {
   collectRebuildMaterials,
+  redactSecrets,
   type RebuildMaterial,
   type RebuildMaterials,
 } from './library-extract.js'
 import { libraryRebuildPrompt } from './prompts.js'
 import type { AgentRunRequest, AgentRunResult } from './agent-runner.js'
 import { parseSourceSessionId } from './parent-session.js'
-import type { LibraryRebuildRun, LibraryRebuildStore } from '../records/library-rebuild-store.js'
-import type { LibrarySyncEntry } from '../records/library-store.js'
+import type {
+  LibraryRebuildRun,
+  LibraryRebuildStore,
+  LibraryProposal,
+  ProposalKey,
+} from '../records/library-rebuild-store.js'
+import type { LibraryStore, LibrarySyncEntry } from '../records/library-store.js'
 
 export const REBUILD_MATERIALS_PER_BATCH = 16
 export const REBUILD_MAX_BATCHES = 12
@@ -70,8 +77,23 @@ export interface LibraryRebuildDeps {
   readonly runner: LibraryRebuildRunner
   readonly now?: () => string
   readonly load?: (projectPath: string) => LoadedLibrary
+  readonly baseline?: (projectPath: string) => LibraryBaseline
+  readonly publishVersion?: (input: PublishRequest) => PublishResult
   readonly collect?: (projectPath: string) => RebuildMaterials
   readonly sync?: (entries: readonly LibrarySyncEntry[], now: string) => void
+}
+
+export interface PublishRequest {
+  readonly id: string
+  readonly body: string
+  readonly sourcePath: string
+  readonly changeReason: string
+  readonly changedBy: string
+  readonly now: string
+  readonly expectedSha?: string | undefined
+  readonly expectedVersion?: number | undefined
+  readonly triggerReq?: string
+  readonly afterWrite?: () => void
 }
 
 export interface LibraryRebuildStartResult {
@@ -89,6 +111,27 @@ export interface RebuildBatchLogEntry {
   readonly error: string
 }
 
+interface BatchResult {
+  readonly candidates: readonly RebuildCandidate[]
+  readonly nodes: readonly TaxonomyNode[]
+  readonly error: string
+  readonly rejected: readonly RejectedCandidate[]
+}
+
+function checkBatchEvidence(result: BatchResult, batch: readonly RebuildMaterial[]) {
+  const valid: RebuildCandidate[] = []
+  const invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }> = []
+  for (const candidate of result.candidates) {
+    const check = validateCandidateEvidence(candidate, batch)
+    if (check.ok) valid.push(candidate)
+    else invalid.push({ candidate, reasons: [...check.reasons] })
+  }
+  const rejection = result.rejected[0]?.reason ?? invalid[0]?.reasons[0] ?? ''
+  const error = result.error || (valid.length === 0 ? rejection : '')
+  const complete = !result.error && result.rejected.length === 0 && invalid.length === 0
+  return { valid, invalid, error, complete }
+}
+
 export interface LibraryConfirmResult {
   readonly confirmed: readonly string[]
   readonly skipped: ReadonlyArray<{ readonly id: string; readonly reason: string }>
@@ -96,6 +139,7 @@ export interface LibraryConfirmResult {
 
 export interface LibraryRebuildRepo {
   readonly libraryRebuildStore: LibraryRebuildStore
+  readonly libraryStore?: LibraryStore | undefined
   syncLibrary(entries: readonly LibrarySyncEntry[], now: string): void
 }
 
@@ -104,10 +148,36 @@ export function createLibraryRebuild(
   repo: LibraryRebuildRepo,
   runner: LibraryRebuildRunner,
 ): LibraryRebuildService {
+  const library = repo.libraryStore
   return new LibraryRebuildService({
     config,
     store: repo.libraryRebuildStore,
     runner,
+    ...(library === undefined
+      ? {}
+      : {
+          baseline: (projectPath: string) =>
+            loadLibraryBaseline({ recordsRoot: config.recordsRoot, projectPath, library }),
+          publishVersion: (input: PublishRequest) => {
+            if (parseLibraryEntry(input.body, input.sourcePath).id !== input.id)
+              return { ok: false, reason: '条目身份不一致' }
+            return publishLibraryEntry({
+              recordsRoot: config.recordsRoot,
+              repo: { libraryStore: library },
+              body: input.body,
+              ...(input.afterWrite ? { afterWrite: input.afterWrite } : {}),
+              sourcePath: input.sourcePath,
+              expected:
+                input.expectedSha !== undefined
+                  ? { version: input.expectedVersion ?? 1, sha256: input.expectedSha }
+                  : null,
+              changeReason: input.changeReason,
+              changedBy: input.changedBy,
+              now: input.now,
+              ...(input.triggerReq === undefined ? {} : { triggerReq: input.triggerReq }),
+            })
+          },
+        }),
     sync: (entries, now) => {
       repo.syncLibrary(entries, now)
     },
@@ -190,23 +260,91 @@ export class LibraryRebuildService {
     return true
   }
 
+  pendingProposals(): Array<LibraryProposal & { beforeBody: string }> {
+    const rows = this.deps.store.pendingProposals(this.deps.config.project)
+    if (rows.length === 0) return []
+    const baseline = this.baselineOf(this.deps.config.projectPath)
+    const byId = new Map(baseline.entries.map((item) => [item.entry.id, item]))
+    return rows.flatMap((row) => {
+      const item = byId.get(row.entryId)
+      if (!item || item.sha256 !== row.baseSha256 || row.digest !== proposalDigest(row)) return []
+      return [{ ...row, beforeBody: item.entry.body }]
+    })
+  }
+
+  confirmProposal(key: ProposalKey, source: string): LibraryConfirmResult {
+    if (
+      !/^owner-confirm:web-decision:[^:\s]+$/u.test(source) ||
+      source.endsWith(':unknown-session')
+    )
+      throw new RebuildError('提案确认缺少所有者会话')
+    const { project, projectPath } = this.deps.config
+    const proposal = this.deps.store.proposal(project, key)
+    if (!proposal || proposal.digest !== proposalDigest(proposal))
+      throw new RebuildError('提案不存在或内容已变化')
+    if (proposal.confirmedAt) return { confirmed: [], skipped: [] }
+    const baseline = this.baselineOf(projectPath)
+    const item = baseline.entries.find(({ entry }) => entry.id === proposal.entryId)
+    const row = baseline.metadata.find((entry) => entry.id === proposal.entryId)
+    if (
+      !item ||
+      item.sha256 !== proposal.baseSha256 ||
+      (item.entry.entryVersion ?? 1) !== proposal.baseVersion
+    )
+      throw new RebuildError('提案的基线版本或摘要已变化，请重新核对')
+    checkProposalSources(projectPath, proposal.sourceJson)
+    const now = this.now()
+    const body = headerConfirmed(proposal.draftBody, source, now.slice(0, 10))
+    if (body === undefined || !this.deps.publishVersion)
+      throw new RebuildError('提案正文或版本存储不可用')
+    const result = this.deps.publishVersion({
+      id: proposal.entryId,
+      body,
+      sourcePath: item.entry.path,
+      changeReason: `确认重建提案 ${proposal.runId}：${proposal.reason}`,
+      changedBy: source,
+      now,
+      expectedSha: row?.sha256,
+      expectedVersion: row?.entryVersion,
+      afterWrite: () => this.deps.store.recordConfirmation(project, key, source, now),
+    })
+    if (!result.ok) throw new RebuildError(result.reason)
+    return { confirmed: [proposal.entryId], skipped: [] }
+  }
+
   confirm(runId: string | undefined, source: string): LibraryConfirmResult {
     const run =
       runId !== undefined && runId !== ''
         ? this.deps.store.get(runId)
         : this.deps.store.latestDone(this.deps.config.project)
-    if (!run) throw new RebuildError('没有可确认的重建运行')
+    if (!run || run.project !== this.deps.config.project)
+      throw new RebuildError('没有可确认的重建运行')
     if (run.status !== 'done') throw new RebuildError('该重建尚未完成，不能确认草稿')
     const published = publishedEntries(run.publishedJson)
-    const loaded = (this.deps.load ?? loadLibrary)(this.deps.config.projectPath)
-    const byId = new Map(loaded.entries.map((item) => [item.entry.id, item.entry]))
+    const baseline = this.baselineOf(this.deps.config.projectPath)
+    const byId = new Map(baseline.entries.map((item) => [item.entry.id, item]))
     const planned: Array<{ id: string; change: LibraryDocumentChange }> = []
+    const confirmed: string[] = []
     const skipped: Array<{ id: string; reason: string }> = []
     const today = this.now().slice(0, 10)
     for (const item of published) {
-      const entry = byId.get(item.id)
-      if (!entry) {
+      const found = byId.get(item.id)
+      if (!found) {
         skipped.push({ id: item.id, reason: '条目不存在' })
+        continue
+      }
+      const entry = found.entry
+      if (this.deps.publishVersion) {
+        const result = this.confirmVersion({
+          found,
+          expectedSha: item.sha256,
+          source,
+          today,
+          runId: run.runId,
+          publish: this.deps.publishVersion,
+        })
+        if (result.ok) confirmed.push(item.id)
+        else if (result.reason) skipped.push({ id: item.id, reason: result.reason })
         continue
       }
       const outcome = confirmOne({
@@ -234,11 +372,59 @@ export class LibraryRebuildService {
         }
       }
     }
-    return { confirmed: planned.map(({ id }) => id), skipped }
+    return { confirmed: [...confirmed, ...planned.map(({ id }) => id)], skipped }
+  }
+
+  private confirmVersion(input: {
+    found: LoadedLibraryEntry
+    expectedSha: string
+    source: string
+    today: string
+    runId: string
+    publish: (input: PublishRequest) => PublishResult
+  }): PublishResult {
+    const { found, expectedSha, source, today, runId, publish } = input
+    const { entry, content, sha256 } = found
+    if (entry.status === 'confirmed') return { ok: false, reason: '' }
+    if (entry.status !== 'draft' || entry.source !== `library-rebuild:${runId}#${entry.id}`) {
+      return { ok: false, reason: '不是本次运行的重建草稿' }
+    }
+    if (!expectedSha || sha256 !== expectedSha)
+      return { ok: false, reason: '草稿摘要已变化，需重新核对后再确认' }
+    const updated = headerConfirmed(content, source, today)
+    if (updated === undefined) return { ok: false, reason: '无法识别条目头' }
+    return publish({
+      id: entry.id,
+      body: updated,
+      sourcePath: entry.path,
+      changeReason: '所有者确认重建草案',
+      changedBy: source,
+      now: this.now(),
+      expectedSha,
+      expectedVersion: entry.entryVersion,
+    })
   }
 
   async whenIdle(): Promise<void> {
     await this.completion
+  }
+
+  private baselineOf(projectPath: string): LibraryBaseline {
+    if (this.deps.baseline) return this.deps.baseline(projectPath)
+    const loaded = (this.deps.load ?? loadLibrary)(projectPath)
+    const entries = loaded.entries.map((item) => {
+      const sha = sha256File(join(projectPath, item.entry.path))
+      return sha === '' ? item : { ...item, sha256: sha }
+    })
+    return {
+      entries,
+      metadata: [],
+      resolved: [],
+      versions: [],
+      issues: loaded.warnings.map((reason) => ({ id: '', kind: 'project-doc-unreadable', reason })),
+      incomplete: loaded.warnings.length > 0,
+      source: entries.length === 0 ? 'empty' : 'docs',
+    }
   }
 
   private async execute(
@@ -252,10 +438,15 @@ export class LibraryRebuildService {
 
     const taxonomyErrors: string[] = []
     const taxonomy = this.readTaxonomy(projectPath, taxonomyErrors)
-    const loaded = (this.deps.load ?? loadLibrary)(projectPath)
-    const existing = snapshots(loaded, projectPath)
-    const libraryEntries = loaded.entries.map(({ entry }) => entry)
-    const materials = await (this.deps.collect ?? collectRebuildMaterials)(projectPath)
+    const baseline = this.baselineOf(projectPath)
+    const existing = snapshots(baseline)
+    const materials = await (this.deps.collect
+      ? this.deps.collect(projectPath)
+      : collectRebuildMaterials(projectPath, {
+          recordsRoot: this.deps.config.recordsRoot,
+          source: 'always',
+          sourceHints: sourceHints(baseline, taxonomy),
+        }))
     const remaining = materials.materials.filter(
       ({ evidenceId }) => !completedEvidence.has(evidenceId),
     )
@@ -273,22 +464,13 @@ export class LibraryRebuildService {
       invalid: invalidCandidates,
       nodes: proposedNodes,
       processedEvidence,
+      failure,
     } = await this.synthesize({
       runId,
       parentSessionId: sourceSessionId === 'unknown-session' ? undefined : sourceSessionId,
       projectPath,
       batches: domainPlan.batches,
-      libraryIndex: (domainId, batch) =>
-        renderAnalysisLibraryBatches(
-          applicableLibraryEntries(
-            libraryEntries,
-            taxonomy,
-            [
-              taxonomy.nodes.find((node) => node.id === domainId)?.name,
-              ...batch.map((item) => item.text),
-            ].join('\n'),
-          ),
-        ),
+      libraryIndex: (domainId, batch) => baselineContext(baseline, taxonomy, domainId, batch),
       taxonomyText: taxonomyTextOf(taxonomy),
       controller,
       errors,
@@ -301,13 +483,13 @@ export class LibraryRebuildService {
       return
     }
 
-    const nodes = mergeTaxonomyNodes(taxonomy.nodes, proposedNodes)
+    const nodes = mergeRebuildNodes(taxonomy.nodes, proposedNodes, errors)
     const candidates = this.placeCandidates(merged, nodes, invalidCandidates)
     const comparison = this.compareBeforePublish({
       candidates,
       existing,
       taxonomy,
-      entryIds: loaded.entries.map((item) => item.entry.id),
+      entryIds: existing.map((item) => item.id),
       nodes,
       materials: materials.materials,
     })
@@ -315,7 +497,7 @@ export class LibraryRebuildService {
     const plan = planRebuild({
       candidates,
       existing,
-      previous: this.previousPublished(),
+      previous: this.previousPublished(existing),
       runId,
       updatedAt: this.now().slice(0, 10),
       conflicts,
@@ -329,7 +511,12 @@ export class LibraryRebuildService {
     }
 
     this.patch(runId, { stage: 'publish' })
-    const published = this.publish(projectPath, plan, errors)
+    if (this.deps.publishVersion)
+      this.deps.store.saveProposals(
+        this.deps.config.project,
+        buildProposals(plan, baseline, runId, this.now().slice(0, 10)),
+      )
+    const published = this.publish(plan, errors, runId, baseline)
     if (published.length === plan.publish.length) {
       for (const id of processedEvidence) completedEvidence.add(id)
     }
@@ -338,9 +525,10 @@ export class LibraryRebuildService {
       taxonomy.assignments,
       candidates.filter(({ id }) => publishedIds.has(id)),
     )
-    this.saveTaxonomyIfNeeded(projectPath, nodes, assignments, errors)
+    if (!failure) this.saveTaxonomyIfNeeded(projectPath, nodes, assignments, errors)
     const reportPath = this.writeReport({
       runId,
+      baseline: baselineSummary(baseline),
       plan,
       summary,
       published,
@@ -369,7 +557,8 @@ export class LibraryRebuildService {
       ).length,
     })
     this.patch(runId, {
-      status: 'done',
+      status: failure ? 'failed' : 'done',
+      error: failure,
       stage: 'done',
       published: published.length,
       drafts: published.length,
@@ -475,6 +664,7 @@ export class LibraryRebuildService {
     invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }>
     nodes: TaxonomyNode[]
     processedEvidence: string[]
+    failure: string
   }> {
     const merged = new Map<string, RebuildCandidate>()
     const invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }> = []
@@ -495,7 +685,7 @@ export class LibraryRebuildService {
         parentSessionId: input.parentSessionId,
         projectPath: input.projectPath,
         batch,
-        domainId: plan.domainId,
+        errors: input.errors,
         index,
         total: input.batches.length,
         libraryIndex: input.libraryIndex(plan.domainId, batch),
@@ -508,29 +698,21 @@ export class LibraryRebuildService {
         const first = result.rejected[0]?.reason ?? ''
         input.errors.push(`批次 ${index + 1} 丢弃 ${result.rejected.length} 条候选：${first}`)
       }
-      nodes.push(...result.nodes)
-      const valid: RebuildCandidate[] = []
-      for (const candidate of result.candidates) {
-        const check = validateCandidateEvidence(candidate, batch)
-        if (check.ok) valid.push(candidate)
-        else invalid.push({ candidate, reasons: [...check.reasons] })
-      }
-      if (valid.length > 0) mergeCandidateConflicts(merged, valid, input.conflicts)
-      if (
-        !result.error &&
-        result.rejected.length === 0 &&
-        valid.length === result.candidates.length
-      ) {
+      const checked = checkBatchEvidence(result, batch)
+      invalid.push(...checked.invalid)
+      if (!checked.error) nodes.push(...result.nodes)
+      mergeCandidateConflicts(merged, checked.valid, input.conflicts)
+      if (checked.complete) {
         processedEvidence.push(...batch.map(({ evidenceId }) => evidenceId))
       }
       log.push({
         index: index + 1,
         domain: plan.domainId,
         materials: batch.length,
-        candidates: result.candidates.length,
-        status: result.error ? 'failed' : 'ok',
+        candidates: checked.valid.length,
+        status: checked.error ? 'failed' : 'ok',
         durationMs,
-        error: result.error,
+        error: checked.error,
       })
       this.patch(input.runId, {
         batchesDone: index + 1,
@@ -538,7 +720,12 @@ export class LibraryRebuildService {
         batchLogJson: JSON.stringify(log),
       })
     }
-    return { merged, invalid, nodes, processedEvidence }
+    const firstError = log[0]?.error ?? ''
+    const failure =
+      firstError && log.every((batch) => batch.status === 'failed')
+        ? `全部 ${log.length} 个批次失败。首个错误：${firstError}`
+        : ''
+    return { merged, invalid, nodes, processedEvidence, failure }
   }
 
   private async runBatch(input: {
@@ -546,18 +733,15 @@ export class LibraryRebuildService {
     parentSessionId: string | undefined
     projectPath: string
     batch: readonly RebuildMaterial[]
-    domainId: string
+    errors: string[]
+    attempt?: 1 | 2
     index: number
     total: number
     libraryIndex: string
     taxonomyText: string
     controller: AbortController
-  }): Promise<{
-    readonly candidates: readonly RebuildCandidate[]
-    readonly nodes: readonly TaxonomyNode[]
-    readonly error: string
-    readonly rejected: readonly RejectedCandidate[]
-  }> {
+  }): Promise<BatchResult> {
+    const attempt = input.attempt ?? 1
     const prompt = libraryRebuildPrompt({
       materials: input.batch,
       libraryIndex: input.libraryIndex,
@@ -567,7 +751,7 @@ export class LibraryRebuildService {
     })
     const transcriptPath = join(
       sessionsDir(this.deps.config),
-      `library-rebuild-${input.runId}-b${input.index + 1}.jsonl`,
+      `library-rebuild-${input.runId}-b${input.index + 1}${attempt === 2 ? '-retry' : ''}.jsonl`,
     )
     mkdirSync(dirname(transcriptPath), { recursive: true })
     const parentWorkKey = `library-rebuild:${input.runId}`
@@ -576,7 +760,11 @@ export class LibraryRebuildService {
       result = await this.deps.runner.run({
         role: AGENT_PRODUCT,
         cwd: input.projectPath,
-        prompt,
+        attempt,
+        prompt:
+          attempt === 1
+            ? prompt
+            : `上次仅返回了工具调用。本轮无法执行工具，请直接根据所附证据返回候选 JSON。\n${prompt}`,
         permission: 'workspace-write',
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
         transcriptPath,
@@ -603,7 +791,7 @@ export class LibraryRebuildService {
       }
     }
     try {
-      const parsed = parseRebuildOutput(result.text)
+      const parsed = parseRebuildOutput(result.text, input.batch)
       return {
         candidates: parsed.candidates,
         nodes: parsed.nodes,
@@ -611,6 +799,15 @@ export class LibraryRebuildService {
         rejected: parsed.rejected,
       }
     } catch (error) {
+      if (
+        error instanceof RebuildToolCallError &&
+        attempt === 1 &&
+        result.toolCalls.length === 0 &&
+        !input.controller.signal.aborted
+      ) {
+        input.errors.push(`批次 ${input.index + 1} 首次输出不可用：${error.message}，补问一次`)
+        return this.runBatch({ ...input, attempt: 2 })
+      }
       return {
         candidates: [],
         nodes: [],
@@ -647,9 +844,29 @@ export class LibraryRebuildService {
     })
   }
 
-  private previousPublished(): Map<string, PreviousPublishedEntry> {
-    const latest = this.deps.store.latestDone(this.deps.config.project)
-    if (!latest) return new Map()
+  private previousPublished(
+    existing: readonly RebuildEntrySnapshot[],
+  ): Map<string, PreviousPublishedEntry> {
+    const previous = new Map<string, PreviousPublishedEntry>()
+    const runs = new Map<string, Map<string, PreviousPublishedEntry>>()
+    for (const entry of existing) {
+      const runId = /^library-rebuild:([^#]+)#/u.exec(entry.source)?.[1]
+      if (runId === undefined) continue
+      let items = runs.get(runId)
+      if (!items) {
+        items = this.publishedForRun(runId)
+        runs.set(runId, items)
+      }
+      const item = items.get(entry.id)
+      if (item) previous.set(entry.id, item)
+    }
+    return previous
+  }
+
+  private publishedForRun(runId: string): Map<string, PreviousPublishedEntry> {
+    const latest = this.deps.store.get(runId)
+    if (!latest || latest.status !== 'done' || latest.project !== this.deps.config.project)
+      return new Map()
     let parsed: unknown
     try {
       parsed = JSON.parse(latest.publishedJson)
@@ -669,7 +886,13 @@ export class LibraryRebuildService {
     return map
   }
 
-  private publish(projectPath: string, plan: RebuildPlan, errors: string[]): PublishedEntry[] {
+  private publish(
+    plan: RebuildPlan,
+    errors: string[],
+    runId: string,
+    baseline: LibraryBaseline,
+  ): PublishedEntry[] {
+    const projectPath = this.deps.config.projectPath
     const candidates = new Map<string, RebuildCandidate>()
     for (const review of plan.reviews) {
       if (review.kind === 'create') {
@@ -677,6 +900,9 @@ export class LibraryRebuildService {
       } else if (review.kind === 'update' || review.kind === 'conflict') {
         candidates.set(review.id, review.candidate)
       }
+    }
+    if (this.deps.publishVersion) {
+      return this.publishVersions({ plan, candidates, errors, runId, baseline })
     }
     const published: PublishedEntry[] = []
     const changes: LibraryDocumentChange[] = []
@@ -712,8 +938,47 @@ export class LibraryRebuildService {
     }
   }
 
+  private publishVersions(input: {
+    plan: RebuildPlan
+    candidates: ReadonlyMap<string, RebuildCandidate>
+    errors: string[]
+    runId: string
+    baseline: LibraryBaseline
+  }): PublishedEntry[] {
+    const { plan, candidates, errors, runId, baseline } = input
+    const published: PublishedEntry[] = []
+    for (const item of plan.publish) {
+      const result = this.deps.publishVersion?.({
+        id: item.id,
+        body: item.content,
+        sourcePath: item.path,
+        changeReason: `需求库重建 ${runId}`,
+        changedBy: 'library-rebuild',
+        now: this.now(),
+        ...(item.replacesSha === ''
+          ? {}
+          : {
+              expectedSha: item.replacesSha,
+              expectedVersion: baseline.metadata.find((row) => row.id === item.id)?.entryVersion,
+            }),
+      })
+      if (!result || !result.ok) {
+        errors.push(`${item.id}：${result?.ok === false ? result.reason : '写入失败'}`)
+        continue
+      }
+      const candidate = candidates.get(item.id)
+      published.push({
+        id: item.id,
+        sha256: sha256Of(item.content),
+        fingerprint: candidate ? candidateFingerprint(candidate) : '',
+      })
+    }
+    return published
+  }
+
   private writeReport(input: {
     runId: string
+    baseline: ReturnType<typeof baselineSummary>
     plan: RebuildPlan
     summary: RebuildReviewSummary
     published: readonly PublishedEntry[]
@@ -740,6 +1005,9 @@ export class LibraryRebuildService {
       runId: input.runId,
       project: this.deps.config.project,
       generatedAt: this.now(),
+      baseline: input.baseline,
+      totalMaterials: input.materials.materials.length,
+      processedMaterials: input.completedEvidence.length,
       materials: input.materials.counts,
       skipped: input.materials.skipped,
       errors: input.errors,
@@ -765,7 +1033,16 @@ export class LibraryRebuildService {
       `- 材料：${Object.entries(input.materials.counts)
         .map(([kind, count]) => `${kind} ${count}`)
         .join('、')}`,
+      `- 基线共 ${input.baseline.total} 条，可读 ${input.baseline.readable} 条，缺失 ${input.baseline.missing} 条，来源 ${input.baseline.source}${input.baseline.incomplete ? '（不完整）' : ''}`,
+      ...input.baseline.issues.map((issue) => `- ${issue.id} ${issue.reason}`),
+      `- 已处理材料 ${input.completedEvidence.length}/${input.materials.materials.length}`,
       `- 发布：${input.published.length} 条（新建/更新，均为 draft）`,
+      `- 待确认提案 ${input.summary.proposed} 条，失效待核对 ${input.summary.stale} 条`,
+      ...input.plan.reviews.flatMap((review) =>
+        review.kind === 'proposed' || review.kind === 'stale'
+          ? [`- ${review.id} · ${review.kind} · ${review.reason}`]
+          : [],
+      ),
       `- 保留：${input.summary.unchanged}；冲突：${input.summary.conflicts}；未决：${input.summary.unresolved}；超容量：${input.summary.overflow}`,
       '',
       '## 发布条目',
@@ -869,6 +1146,36 @@ function taxonomyTextOf(taxonomy: LibraryTaxonomy): string {
   ].join('\n')
 }
 
+function mergeRebuildNodes(
+  existing: readonly TaxonomyNode[],
+  proposed: readonly TaxonomyNode[],
+  errors: string[],
+): TaxonomyNode[] {
+  const existingAliases = new Set(existing.flatMap((node) => node.aliases))
+  const available = proposed.filter((node) => {
+    if (!existingAliases.has(node.id) && !existingAliases.has(node.parent)) return true
+    errors.push(`分类索引跳过与已有别名冲突的节点：${node.id}`)
+    return false
+  })
+  const nodes = mergeTaxonomyNodes(existing, available)
+  const seen = new Set(nodes.map((node) => node.id))
+  const conflicts = new Set<string>()
+  for (const node of nodes) {
+    for (const alias of new Set(node.aliases)) {
+      if (seen.has(alias)) conflicts.add(alias)
+      seen.add(alias)
+    }
+  }
+  if (conflicts.size === 0) return nodes
+
+  const existingIds = new Set(existing.map((node) => node.id))
+  errors.push(`分类索引跳过冲突别名：${[...conflicts].join('、')}`)
+  return nodes.map((node) => {
+    if (existingIds.has(node.id)) return node
+    return { ...node, aliases: node.aliases.filter((alias) => !conflicts.has(alias)) }
+  })
+}
+
 function mergeAssignments(
   existing: readonly TaxonomyAssignment[],
   candidates: readonly RebuildCandidate[],
@@ -887,17 +1194,167 @@ function mergeAssignments(
   return [...merged.values()].sort((left, right) => left.entryId.localeCompare(right.entryId))
 }
 
-function snapshots(loaded: LoadedLibrary, projectPath: string): RebuildEntrySnapshot[] {
-  return loaded.entries.map((item) => ({
-    id: item.entry.id,
-    status: item.entry.status,
-    path: item.entry.path,
-    sha256: sha256File(join(projectPath, item.entry.path)),
-    source: item.entry.source,
-    title: item.entry.title,
-    topics: item.entry.topics,
-    summary: item.entry.summary,
-  }))
+function proposalDigest(item: Omit<LibraryProposal, 'digest'>): string {
+  return sha256Of(
+    JSON.stringify([
+      item.runId,
+      item.entryId,
+      item.kind,
+      item.baseVersion,
+      item.baseSha256,
+      item.draftBody,
+      item.reason,
+      item.sourceJson,
+    ]),
+  )
+}
+
+function buildProposals(
+  plan: RebuildPlan,
+  baseline: LibraryBaseline,
+  runId: string,
+  updatedAt: string,
+): LibraryProposal[] {
+  const proposals: LibraryProposal[] = []
+  for (const review of plan.reviews) {
+    if (review.kind !== 'proposed' && review.kind !== 'stale') continue
+    const base = baseline.entries.find((item) => item.entry.id === review.id)
+    if (!base) throw new RebuildError('无法定位提案的基线条目')
+    const sources = review.candidate.evidence.filter((item) => item.kind === 'source')
+    const proposal = {
+      runId,
+      entryId: review.id,
+      kind: review.kind,
+      baseVersion: base.entry.entryVersion ?? 1,
+      baseSha256: base.sha256,
+      draftBody: renderCandidateEntry(review.candidate, { runId, updatedAt }),
+      sourceJson: JSON.stringify(sources.map(({ ref, digest }) => ({ ref, digest }))),
+      reason: review.reason,
+      confirmedAt: '',
+    }
+    proposals.push({ ...proposal, digest: proposalDigest(proposal) })
+  }
+  return proposals
+}
+
+function checkProposalSources(projectPath: string, json: string): void {
+  const sources: unknown = JSON.parse(json)
+  if (!Array.isArray(sources) || !sources.length) throw new RebuildError('提案缺少源码证据')
+  const root = realpathSync(projectPath)
+  for (const item of sources) {
+    const source = asRecord(item)
+    if (typeof source?.['ref'] !== 'string') throw new RebuildError('提案源码路径缺失')
+    let file: string
+    try {
+      file = realpathSync(join(root, source['ref']))
+    } catch {
+      throw new RebuildError('提案源码已移除，请重新核对')
+    }
+    if (
+      !file.startsWith(root + sep) ||
+      source['digest'] !== `sha256:${sha256File(file).slice(0, 32)}`
+    )
+      throw new RebuildError('提案源码已变化，请重新核对')
+  }
+}
+
+function baselineSummary(baseline: LibraryBaseline) {
+  const ids = new Set(baseline.entries.map(({ entry }) => entry.id))
+  const missing = baseline.metadata.filter((row) => !ids.has(row.id)).length
+  return {
+    total: ids.size + missing,
+    readable: ids.size,
+    missing,
+    source: baseline.source,
+    incomplete: baseline.incomplete || missing > 0,
+    issues: baseline.issues,
+  }
+}
+
+function sourceHints(baseline: LibraryBaseline, taxonomy: LibraryTaxonomy) {
+  const paths = baseline.entries.flatMap(({ entry }) => [
+    ...new Set(Array.from(entry.body.matchAll(/[\w./-]+\.[a-z0-9]+/giu), (match) => match[0])),
+  ])
+  return {
+    paths,
+    topics: [
+      ...new Set(
+        snapshots(baseline)
+          .flatMap((row) => row.topics ?? [])
+          .flatMap((topic) => topic.split(/[._-]/u))
+          .filter((word) => word.length > 2),
+      ),
+    ],
+    categories: taxonomy.nodes.flatMap((node) => [node.name, node.id, ...node.aliases]),
+  }
+}
+
+function baselineContext(
+  baseline: LibraryBaseline,
+  taxonomy: LibraryTaxonomy,
+  domainId: string,
+  batch: readonly RebuildMaterial[],
+): string {
+  const question = [
+    taxonomy.nodes.find((node) => node.id === domainId)?.name,
+    ...batch.map((item) => item.ref + ' ' + item.text),
+  ].join('\n')
+  const relevant = applicableLibraryEntries(
+    baseline.entries.map(({ entry }) => entry),
+    taxonomy,
+    question,
+  )
+  const byId = new Map(baseline.entries.map((item) => [item.entry.id, item]))
+  const missing = baseline.metadata.filter((row) => !byId.has(row.id))
+  const sourcePaths = batch.filter((item) => item.kind === 'source').map((item) => item.ref)
+  const referenced = baseline.entries
+    .map(({ entry }) => entry)
+    .filter((entry) => sourcePaths.some((path) => entry.body.includes(path)))
+  const selected = [...new Set([...referenced, ...relevant])].slice(0, 16)
+  const bodies = selected.map((entry) => {
+    const item = byId.get(entry.id)
+    const content = (item?.entry.bodySha256 ?? '') !== '' ? entry.body : (item?.content ?? '')
+    const excerpt = redactSecrets(content).slice(0, 3000)
+    return `[${entry.id}] ${entry.status} v${entry.entryVersion ?? 1}\n${excerpt}${content.length > 3000 ? '（正文截断）' : ''}`
+  })
+  return [
+    redactSecrets(renderLibraryIndex(relevant)),
+    ...bodies,
+    ...missing.map(
+      (row) => `[${row.id}] ${row.status} 正文缺失，保留元数据：${row.title} · ${row.summary}`,
+    ),
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+function snapshots(baseline: LibraryBaseline): RebuildEntrySnapshot[] {
+  const rows = new Map<string, RebuildEntrySnapshot>()
+  for (const row of baseline.metadata)
+    rows.set(row.id, {
+      id: row.id,
+      status: row.status,
+      metadataOnly: true,
+      path: row.path,
+      sha256: row.sha256,
+      source: row.source,
+      title: row.title,
+      topics: row.topics,
+      summary: row.summary,
+    })
+  for (const item of baseline.entries)
+    rows.set(item.entry.id, {
+      id: item.entry.id,
+      status: item.entry.status,
+      body: item.entry.body,
+      path: item.entry.path,
+      sha256: item.sha256,
+      source: item.entry.source,
+      title: item.entry.title,
+      topics: item.entry.topics,
+      summary: item.entry.summary,
+    })
+  return [...rows.values()]
 }
 
 function sha256Of(text: string): string {

@@ -1,7 +1,7 @@
 import { architectureEn } from './architecture-history'
 import { ReactRuntime, h } from './runtime'
 import { BOARD_PATH, en, messageOf, zh } from './part-01'
-import { workbenchZh } from './part-02'
+import { proposalEn, workbenchZh } from './part-02'
 import { metricsEvidenceEn, metricsEvidenceZh } from './metrics-evidence-locale'
 import {
   formatMoment,
@@ -768,6 +768,7 @@ export const workbenchEn = {
   'product.body.error': 'Failed to read full text',
   'product.body.ref': 'Full text comes from the referenced document',
   'product.body.truncated': 'Text truncated',
+  ...proposalEn,
   'product.rebuild.start': 'Rebuild library',
   'product.rebuild.starting': 'Starting rebuild…',
   'product.rebuild.progress': 'Rebuilding: {stage} · batch {done}/{total} · materials {materials}',

@@ -52,6 +52,36 @@ const BODY = `<!-- library
 `
 
 describe('需求库正文存入系统目录', () => {
+  it('rejects stale version writes and rolls back both the pointer and file on failure', () => {
+    const input = {
+      recordsRoot: records,
+      repo,
+      body: BODY,
+      changeReason: '首次',
+      changedBy: 'migration',
+      now: '2026-12-04T00:00:00Z',
+    }
+    expect(publishLibraryEntry({ ...input, expected: null })).toMatchObject({
+      ok: true,
+      version: 1,
+    })
+    const second = { ...input, body: BODY.replace('正文', '第二版') }
+    expect(publishLibraryEntry({ ...second, expected: null })).toMatchObject({ ok: false })
+    expect(
+      publishLibraryEntry({ ...second, expected: { version: 2, sha256: shaOf(BODY) } }),
+    ).toMatchObject({ ok: false })
+    expect(
+      publishLibraryEntry({ ...second, expected: { version: 1, sha256: 'wrong' } }),
+    ).toMatchObject({ ok: false })
+    db.handle.exec(
+      "CREATE TRIGGER fail_pointer BEFORE UPDATE ON library_entries BEGIN SELECT RAISE(ABORT,'pointer failure'); END",
+    )
+    expect(publishLibraryEntry(second)).toMatchObject({ ok: false })
+    expect(repo.libraryStore.latestVersion('a.b')).toBe(1)
+    expect(repo.libraryStore.byId('a.b')?.bodySha256).toBe(shaOf(BODY))
+    expect(existsSync(libraryEntryPath(records, 'a.b', 2, shaOf(second.body)))).toBe(false)
+  })
+
   it('按 id 生成版本路径，落在 records 下', () => {
     const path = libraryEntryPath(records, 'a.b', 1, 'f'.repeat(64))
     expect(path.replaceAll('\\', '/')).toContain('library/entries/a.b/')

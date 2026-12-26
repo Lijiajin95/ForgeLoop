@@ -24,7 +24,15 @@ export interface RebuildMaterials {
   readonly skipped: readonly string[]
 }
 
+export interface SourceHints {
+  readonly paths: readonly string[]
+  readonly topics: readonly string[]
+  readonly categories: readonly string[]
+}
+
 export interface CollectOptions {
+  readonly source?: 'always' | 'fallback'
+  readonly sourceHints?: SourceHints
   readonly recordsRoot?: string | undefined
   readonly docFiles?: number
   readonly docBytes?: number
@@ -48,6 +56,7 @@ export const REBUILD_EXTRACT_LIMITS = {
 
 const IGNORED_DIRS = new Set([
   '.git',
+  '.stryker-tmp',
   'node_modules',
   'dist',
   'build',
@@ -350,25 +359,73 @@ async function collectGit(input: {
   return materials
 }
 
+function rankedSources(files: string[], times: Map<string, string>, hints: SourceHints): string[] {
+  const paths = new Map<string, number>()
+  for (const ref of hints.paths) paths.set(ref, (paths.get(ref) ?? 0) + 1)
+  const recent = new Map(Array.from(times.keys(), (path, index) => [path, index]))
+  const pathsFromBaseline: string[] = []
+  const topicMatches: string[] = []
+  const changed: string[] = []
+  const classified: string[] = []
+  const fallback: string[] = []
+  const matches = (path: string, terms: readonly string[]) =>
+    terms.some((term) => term.length > 1 && path.includes(term.toLowerCase()))
+  for (const path of files) {
+    const normalized = path.toLowerCase()
+    if (paths.has(path)) pathsFromBaseline.push(path)
+    else if (matches(normalized, hints.topics)) topicMatches.push(path)
+    else if (recent.has(path)) changed.push(path)
+    else if (matches(normalized, hints.categories)) classified.push(path)
+    else fallback.push(path)
+  }
+  const recency = (ref: string) => recent.get(ref) ?? Number.MAX_SAFE_INTEGER
+  const relevance = (ref: string) => (paths.get(ref) ?? 0) + Number(recent.has(ref))
+  for (const group of [pathsFromBaseline, topicMatches, changed, classified]) {
+    group.sort((a, b) => relevance(b) - relevance(a) || recency(a) - recency(b))
+  }
+  const groups = [pathsFromBaseline, topicMatches, changed, classified]
+  const selected: string[] = []
+  const rounds = Math.max(...groups.map((group) => group.length))
+  for (let i = 0; i < rounds; i++) {
+    for (const group of groups) {
+      const ref = group[i]
+      if (ref !== undefined) selected.push(ref)
+    }
+  }
+  return selected.concat(fallback)
+}
+
+function sourceExcerpt(text: string, limit: number): string {
+  return Buffer.from(redactSecrets(text))
+    .subarray(0, limit)
+    .toString('utf8')
+    .replace(/\uFFFD$/u, '')
+}
+
 function collectSource(input: {
+  hints?: SourceHints | undefined
+  recordsRoot?: string | undefined
   projectPath: string
   times: Map<string, string>
   limit: number
   bytes: number
   skipped: string[]
 }): RebuildMaterial[] {
-  const { files, exceeded } = walkFiles({
+  const { files } = walkFiles({
     root: input.projectPath,
-    limit: input.limit,
+    recordsRoot: input.recordsRoot,
+    limit: input.hints ? Number.MAX_SAFE_INTEGER : input.limit + 1,
     match: (relativePath, name) =>
       SOURCE_EXTENSIONS.has(extname(name).toLowerCase()) &&
       !TEST_FILE.test(name) &&
       !relativePath.split('/').some((segment) => TEST_DIR.test(segment)) &&
       !relativePath.startsWith('docs/'),
   })
-  if (exceeded) input.skipped.push(`源码文件超过 ${input.limit} 个，只取前 ${input.limit} 个`)
+  if (files.length > input.limit)
+    input.skipped.push(`源码文件超过 ${input.limit} 个，只取前 ${input.limit} 个`)
   const materials: RebuildMaterial[] = []
-  for (const relativePath of files) {
+  const ordered = input.hints ? rankedSources(files, input.times, input.hints) : files
+  for (const relativePath of ordered.slice(0, input.limit)) {
     const text = readText(join(input.projectPath, relativePath))
     if (text === undefined) {
       input.skipped.push(`跳过无法读取或过大的源码：${relativePath}`)
@@ -382,7 +439,7 @@ function collectSource(input: {
         locator: `L1-L${lines}`,
         time: input.times.get(relativePath) ?? '',
         digest: digestOf(text),
-        text: redactSecrets(text.slice(0, input.bytes)),
+        text: sourceExcerpt(text, input.bytes),
       }),
     )
   }
@@ -457,12 +514,14 @@ export async function collectRebuildMaterials(
     skipped,
   })
   const materials = [...documents, ...acceptance, ...commits]
-  if (documents.length + acceptance.length < 3) {
+  if (options.source === 'always' || documents.length + acceptance.length < 3) {
     const source = collectSource({
       projectPath,
+      recordsRoot: options.recordsRoot,
+      hints: options.sourceHints,
       times,
-      limit: limits.sourceFiles,
-      bytes: limits.sourceBytes,
+      limit: Math.min(limits.sourceFiles, REBUILD_EXTRACT_LIMITS.sourceFiles),
+      bytes: Math.min(limits.sourceBytes, REBUILD_EXTRACT_LIMITS.sourceBytes),
       skipped,
     })
     materials.push(...source)

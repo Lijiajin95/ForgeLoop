@@ -129,6 +129,11 @@ function setup(
       return { window: { key: window } }
     },
     libraryRebuild: {
+      pendingProposals: () => [],
+      confirmProposal: (key: unknown, source: string) => {
+        calls.push({ method: 'proposal', input: { key, source } })
+        return { confirmed: ['rules.order'], skipped: [] }
+      },
       start: (input: unknown) => {
         calls.push({ method: 'libraryRebuildStart', input })
         return { runId: 'run-1', status: {} }
@@ -361,6 +366,23 @@ describe('board route', () => {
       db.close()
       rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
     }
+  })
+
+  it('requires a scoped proposal digest and derives confirmation from the session', async () => {
+    const { fetch, calls } = setup()
+    const endpoint = 'library-rebuild-proposal-confirm'
+    const request = { runId: 'run-1', entryId: 'rules.order', digest: 'a'.repeat(64) }
+    expect((await post(fetch, { endpoint, ...request })).status).toBe(400)
+    expect((await post(fetch, { endpoint, sessionId: 's1', entryId: 'rules.order' })).status).toBe(
+      400,
+    )
+    expect(
+      (await post(fetch, { endpoint, ...request, sessionId: 's1', source: 'owner-confirm:forged' }))
+        .status,
+    ).toBe(200)
+    expect(calls).toEqual([
+      { method: 'proposal', input: { key: request, source: 'owner-confirm:web-decision:s1' } },
+    ])
   })
 
   it('starts, reads and cancels a library rebuild through the board', async () => {

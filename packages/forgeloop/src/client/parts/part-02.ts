@@ -1,5 +1,18 @@
 import { architectureZh } from './architecture-history'
+export const proposalEn = {
+  'product.export': 'Download Markdown',
+  'product.proposal.title': 'Proposed changes',
+  'product.proposal.stale': 'Potentially obsolete',
+  'product.proposal.before': 'Current version v{version}',
+  'product.proposal.after': 'Proposed version',
+  'product.proposal.confirm': 'Confirm this change',
+  'product.proposal.done': 'Confirmed',
+  'product.proposal.baseline':
+    'Baseline {total} entries, {missing} missing. Materials processed {done}/{count}',
+}
+
 export const workbenchZh = {
+  'product.export': '导出 Markdown',
   ...architectureZh,
   'nav.overview': '总览',
   'nav.requirements': '需求',
@@ -723,6 +736,13 @@ export const workbenchZh = {
   'product.body.error': '正文读取失败',
   'product.body.ref': '正文来自引用文档',
   'product.body.truncated': '正文已截断',
+  'product.proposal.title': '待确认变更',
+  'product.proposal.stale': '规则可能已失效',
+  'product.proposal.before': '当前版本 v{version}',
+  'product.proposal.after': '拟确认内容',
+  'product.proposal.confirm': '确认此项变更',
+  'product.proposal.done': '已确认',
+  'product.proposal.baseline': '基线 {total} 条，缺失 {missing} 条。已处理材料 {done}/{count}',
   'product.rebuild.start': '重建需求库',
   'product.rebuild.starting': '正在启动重建…',
   'product.rebuild.progress': '重建中：{stage} · 批次 {done}/{total} · 材料 {materials}',

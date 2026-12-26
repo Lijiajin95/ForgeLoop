@@ -594,6 +594,11 @@ export const PRODUCT_CSS = `
 .flb-library-topic-count{flex:none;font-size:10px;color:var(--dsw-alias-label-secondary)}
 .flb-library-topic-select{display:none}
 .flb-library-main{display:flex;flex-direction:column;gap:8px;min-width:0}
+.flb-proposals{display:grid;gap:8px;min-width:0}
+.flb-proposal{border-top:1px solid var(--dsw-alias-border-l1);padding:10px 0;min-width:0;overflow-wrap:anywhere}
+.flb-proposal>summary{cursor:pointer;font-weight:550}
+.flb-proposal-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;margin:10px 0}
+.flb-proposal-columns>section{min-width:0}
 .flb-library-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .flb-library-search{flex:1 1 240px;min-width:0;max-width:none}
 .flb-library-status{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary)}

@@ -326,6 +326,7 @@ const labels: Record<string, string> = {
   'product.rebuild.starting': '重建启动中',
   'product.rebuild.cancel': '取消重建',
   'product.rebuild.confirm': '确认草稿',
+  'product.proposal.confirm': '确认此项变更',
   'product.rebuild.confirming': '确认中',
   'product.rebuild.confirmed': '已确认 {count} 条，跳过 {skipped} 条',
   'product.rebuild.confirmError': '确认失败',
@@ -713,6 +714,7 @@ interface DataSpec {
   entries?: EntrySpec[]
   taxonomy?: { nodes?: TopicSpec[] }
   warnings?: string[]
+  proposals?: Array<Record<string, unknown>>
   rebuild?: { mergeSuggestions?: Array<Record<string, unknown>> }
 }
 
@@ -732,7 +734,10 @@ function readerRoute(
 }
 
 interface ReaderFake {
-  readonly reader: Record<string, (body?: Record<string, unknown>) => Promise<unknown>>
+  readonly reader: Record<
+    string,
+    (body?: Record<string, unknown>, data?: Record<string, unknown>) => Promise<unknown>
+  >
   readonly calls: ReaderCall[]
 }
 
@@ -758,6 +763,7 @@ function createReader(routes: Record<string, ReaderRoute>): ReaderFake {
       libraryRebuildStatus: (body) => invoke('libraryRebuildStatus', body),
       libraryRebuildRun: (body) => invoke('libraryRebuildRun', body),
       libraryRebuildCancel: (body) => invoke('libraryRebuildCancel', body),
+      read: (endpoint, body) => invoke(String(endpoint), body),
       libraryRebuildConfirm: (body) => invoke('libraryRebuildConfirm', body),
     },
   }
@@ -1108,6 +1114,11 @@ describe('client product pane', () => {
     expect(overlay.props['role']).toBe('dialog')
     expect(overlay.props['aria-modal']).toBe('true')
     expectOverlayBody(pane, rebuilt)
+    const download = must(
+      findAll(overlay, (node) => node.type === 'a' && node.props['download'] === 'entry-1.md')[0],
+      '缺少 Markdown 导出',
+    )
+    expect(decodeURIComponent(String(download.props['href']).split(',')[1] ?? '')).toBe('登录正文')
 
     click(buttonWithText(firstByClass(pane.tree, 'flb-overlay-panel'), '关闭'))
     expect(nodesByClass(pane.tree, 'flb-overlay')).toEqual([])
@@ -1169,6 +1180,35 @@ describe('client product pane', () => {
     expect(textOf(firstByClass(fallbackPanel, 'flb-product-body-text'))).toBe('')
     expect(textOf(fallbackPanel)).not.toContain('正文引用')
     expect(reader.calls.filter((call) => call.method === 'libraryEntry')).toHaveLength(3)
+  })
+
+  it('compares protected versions and sends only the selected proposal identity', async () => {
+    const done = vi.fn()
+    const endpoint = 'library-rebuild-proposal-confirm'
+    const reader = createReader({ [endpoint]: () => ({ confirmed: ['rules.order'], skipped: [] }) })
+    const key = { runId: 'run-1', entryId: 'rules.order', digest: 'a'.repeat(64) }
+    const data = {
+      ...productData(),
+      proposals: [
+        {
+          ...key,
+          kind: 'proposed',
+          baseVersion: 3,
+          beforeBody: '签收前允许取消',
+          afterBody: '仅发货前可取消',
+          reason: '代码判定变更',
+        },
+      ],
+    }
+    const pane = mountPane({ reader, data, onRebuildDone: done })
+    expect(textOf(pane.tree)).toContain('签收前允许取消')
+    expect(textOf(pane.tree)).toContain('仅发货前可取消')
+    click(buttonWithText(pane.tree, '确认此项变更'))
+    await settle()
+    expect(
+      reader.calls.filter((call) => call.method === endpoint).map((call) => call.body),
+    ).toEqual([key])
+    expect(done).toHaveBeenCalledTimes(1)
   })
 
   it('confirms drafts and reports confirmed and skipped counts', async () => {

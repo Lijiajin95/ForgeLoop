@@ -17,9 +17,16 @@ import {
   LibraryRebuildStore,
   type LibraryRebuildRun,
 } from '../src/records/library-rebuild-store.js'
+import { createHash } from 'node:crypto'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
-import { LibraryRebuildService } from '../src/runtime/library-rebuild.js'
-import { loadLibrary } from '../src/runtime/library-docs.js'
+import { LibraryRebuildService, type PublishRequest } from '../src/runtime/library-rebuild.js'
+import {
+  loadLibrary,
+  type LibraryBaseline,
+  type LoadedLibraryEntry,
+} from '../src/runtime/library-docs.js'
+import { parseLibraryEntry } from '../src/domain/library.js'
+import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { RebuildMaterials } from '../src/runtime/library-extract.js'
 import { requireValue } from './support/runtime.js'
 import { asyncResult } from './support/runtime.js'
@@ -135,6 +142,22 @@ class ThrowingInterruptStore extends LibraryRebuildStore {
   }
 }
 
+function emptyBaseline(): LibraryBaseline {
+  return {
+    entries: [],
+    metadata: [],
+    resolved: [],
+    versions: [],
+    issues: [],
+    incomplete: false,
+    source: 'empty',
+  }
+}
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
 function setup(
   runner: (request: AgentRunRequest) => Promise<AgentRunResult>,
   options: {
@@ -142,6 +165,13 @@ function setup(
     omitSync?: boolean
     seed?: (store: LibraryRebuildStore) => void
     collect?: (projectPath: string) => RebuildMaterials
+    baseline?: () => LibraryBaseline
+    publishVersion?: (input: PublishRequest) => {
+      readonly ok: true
+      readonly id: string
+      readonly version: number
+      readonly path: string
+    }
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'forgeloop-rebuild-run-'))
@@ -172,11 +202,189 @@ function setup(
     },
     load: loadLibrary,
     ...(options.collect ? { collect: options.collect } : {}),
+    ...(options.baseline ? { baseline: options.baseline } : {}),
+    ...(options.publishVersion ? { publishVersion: options.publishVersion } : {}),
     ...(options.omitSync === true ? {} : { sync: options.sync ?? (() => undefined) }),
     now: () => NOW,
   })
   return { dir, service, store, calls, entryPath: join(dir, 'docs/product/library') }
 }
+
+describe('library rebuild batch recovery', () => {
+  it('keeps both domains when batches propose the same alias and protects existing names', async () => {
+    const nodes = [
+      { id: 'returns', name: '退款售后', aliases: ['售后', '退款', '现有别名'] },
+      { id: 'aftersales', name: '售后服务', aliases: ['售后', '客户服务', 'returns'] },
+    ]
+    const { service, dir } = setup((request) =>
+      asyncResult(() => {
+        const first = request.prompt.includes('批次 1/2')
+        return completed(
+          JSON.stringify({
+            taxonomy_nodes: [first ? nodes[0] : nodes[1]],
+            candidates: first ? [candidateJson({ domain: 'returns', type: 'rule' })] : [],
+          }),
+        )
+      }),
+    )
+    saveTaxonomy(dir, {
+      nodes: [{ id: 'orders', name: '原有订单', scope: '', parent: '', aliases: ['现有别名'] }],
+      assignments: [],
+    })
+    for (let i = 0; i < 16; i += 1) writeFileSync(join(dir, 'docs', `test-${i}.md`), 'other')
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const taxonomy = loadTaxonomy(dir)
+    expect(taxonomy.nodes).toMatchObject([
+      { id: 'aftersales', aliases: ['客户服务'] },
+      { id: 'orders', aliases: ['现有别名'] },
+      { id: 'returns', aliases: ['退款'] },
+    ])
+    expect(taxonomy.assignments).toMatchObject([
+      { entryId: 'rules.cancel-shipped-order', domain: 'returns' },
+    ])
+    const run = requireValue(service.status(runId))
+    const report = readFileSync(join(run.reportPath, 'report.md'), 'utf8')
+    expect(report).toContain('跳过冲突别名')
+    expect(report).toContain('售后')
+    expect(report).not.toContain('分类索引写入失败')
+  })
+
+  it('does not replace an existing alias with a generated node id', async () => {
+    const { service, dir } = setup(() =>
+      asyncResult(() =>
+        completed(
+          JSON.stringify({
+            taxonomy_nodes: [
+              { id: 'purchase', name: '新订单' },
+              { id: 'payments', name: '支付' },
+            ],
+            candidates: [candidateJson({ domain: 'payments', type: 'rule' })],
+          }),
+        ),
+      ),
+    )
+    saveTaxonomy(dir, {
+      nodes: [{ id: 'orders', name: '原有订单', scope: '', parent: '', aliases: ['purchase'] }],
+      assignments: [],
+    })
+    await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(loadTaxonomy(dir).nodes).toMatchObject([
+      { id: 'orders', aliases: ['purchase'] },
+      { id: 'payments', aliases: [] },
+    ])
+  })
+
+  it('requests JSON once more when only DSML was returned and preserves both attempts', async () => {
+    const markup =
+      '<｜DSML｜ calls><｜DSML｜ invoke name="bash">pwd</｜DSML｜ invoke></｜DSML｜ calls>'
+    const responses = [markup, JSON.stringify({ candidates: [candidateJson()] })]
+    const { service, calls } = setup(() =>
+      asyncResult(() => completed(requireValue(responses.shift()))),
+    )
+    const { runId } = await service.start({
+      by: 'owner',
+      source: 'web-decision:session-board:library-rebuild',
+    })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'done', published: 1, batchesDone: 1 })
+    expect(calls).toHaveLength(2)
+    const first = requireValue(calls[0])
+    const second = requireValue(calls[1])
+    expect(second).toMatchObject({
+      parentSessionId: 'session-board',
+      workKey: first.workKey,
+      attempt: 2,
+      tools: 'none',
+    })
+    expect(second.transcriptPath).not.toBe(first.transcriptPath)
+    expect(second.prompt).toContain('EV-67a46f1fd9b2')
+    expect(second.prompt).not.toContain('pwd')
+    expect(second.prompt).not.toBe(first.prompt)
+    expect(readFileSync(join(run.reportPath, 'report.md'), 'utf8')).toContain('DSML')
+  })
+
+  it('stops after two tool-only outputs and never publishes tool arguments', async () => {
+    const payload = JSON.stringify({ candidates: [candidateJson()] })
+    const markup = `<｜DSML｜ calls><｜DSML｜ invoke name="write">${payload}</｜DSML｜ invoke></｜DSML｜ calls>`
+    const { service, calls, dir } = setup(() => asyncResult(() => completed(markup)))
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run.error).toContain('DSML')
+    expect(calls).toHaveLength(2)
+    expect(loadLibrary(dir).entries).toEqual([])
+    expect(JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      completedEvidence: [],
+      remainingMaterials: 1,
+    })
+  })
+
+  it('continues to the next batch after a failed batch and leaves failed evidence for resume', async () => {
+    const { service, dir, calls } = setup((request) =>
+      asyncResult(() =>
+        request.prompt.includes('批次 1/2') ? failed('model down') : completed('{"candidates":[]}'),
+      ),
+    )
+    for (let i = 0; i < 16; i += 1) writeFileSync(join(dir, 'docs', `test-${i}.md`), 'other')
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'done', batchesDone: 2 })
+    expect(batchLogOf(run)).toMatchObject([{ status: 'failed' }, { status: 'ok' }])
+    expect(calls).toHaveLength(2)
+    const resumed = await service.start({ by: 'owner', source: 'test', resumeFrom: runId })
+    await service.whenIdle()
+    expect(service.status(resumed.runId)).toMatchObject({
+      materials: 16,
+      batches: 1,
+      status: 'done',
+    })
+  })
+
+  it('does not replay a completed turn with actual tool calls', async () => {
+    const { service, calls } = setup(() =>
+      asyncResult(() => ({
+        ...completed('<｜DSML｜ calls>ignored</｜DSML｜ calls>'),
+        toolCalls: ['read'],
+      })),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(calls).toHaveLength(1)
+    expect(service.status(runId)).toMatchObject({ status: 'failed', published: 0 })
+  })
+
+  it('uses the separate JSON answer even when a tool argument follows it', async () => {
+    const payload = JSON.stringify({ candidates: [candidateJson()] })
+    const { service, calls } = setup(() =>
+      asyncResult(() =>
+        completed(`${payload}\n<｜DSML｜ calls>{"candidates":[]}</｜DSML｜ calls>`),
+      ),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(calls).toHaveLength(1)
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+  })
+
+  it('does not retry a cancelled tool-only response', async () => {
+    const { service, calls } = setup(() =>
+      asyncResult(() => {
+        const current = requireValue(service.status())
+        service.cancel(current.runId)
+        return completed('<｜DSML｜ calls>ignored</｜DSML｜ calls>')
+      }),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(calls).toHaveLength(1)
+    expect(service.status(runId)?.status).toBe('cancelled')
+  })
+})
 
 describe('library rebuild run', () => {
   it('resumes with the evidence that did not fit in the first twelve batches', async () => {
@@ -227,6 +435,58 @@ describe('library rebuild run', () => {
     expect(store.get(runId)?.finishedAt).toBe(NOW)
   })
 
+  it('publishes compact citations with the exact source metadata from the batch', async () => {
+    const citation = { evidence_id: 'EV-67a46f1fd9b2', excerpt: '已发货订单在签收前可以取消' }
+    const { service, entryPath } = setup(() =>
+      asyncResult(() =>
+        completed(JSON.stringify({ candidates: [candidateJson({ evidence: [citation] })] })),
+      ),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+    const body = readFileSync(join(entryPath, 'rules.cancel-shipped-order.md'), 'utf8')
+    expect(body).toContain('[EV-67a46f1fd9b2] [doc] docs/order.md · 取消规则')
+    expect(body).toContain('sha256:8968cc9af11d9faf9c5cff57239cb184')
+    expect(body).toContain('摘录：已发货订单在签收前可以取消')
+  })
+
+  it('isolates an overlong legacy ref and refuses invented or mismatched citations', async () => {
+    const citation = { evidence_id: 'EV-67a46f1fd9b2', excerpt: '已发货订单在签收前可以取消' }
+    const legacy = {
+      ...citation,
+      kind: 'doc',
+      ref: 'docs/order.md',
+      locator: '取消规则',
+      time: '',
+      digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+    }
+    const entries = [
+      { ...legacy, ref: 'a'.repeat(40) + '｜' + 'docs/order.md,'.repeat(20) },
+      { ...citation, evidence_id: 'EV-000000000000' },
+      { ...citation, excerpt: '已签收的订单也能取消' },
+      { ...legacy, locator: '其他章节' },
+      { ...legacy, digest: 'sha256:other' },
+      { ...legacy, time: '2026-11-01' },
+      { ...citation, ref: 'docs/other.md' },
+      citation,
+    ]
+    const candidates = entries.map((item, index) =>
+      candidateJson({ id: `rules.order-${index}`, evidence: [item] }),
+    )
+    const { service, dir } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates }))),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(loadLibrary(dir).entries.map(({ entry }) => entry.id)).toEqual(['rules.order-7'])
+    const report = readFileSync(join(run.reportPath, 'run.json'), 'utf8')
+    expect(report).toContain('ref 超过 300')
+    expect(report).toContain('摘录不在本轮材料中')
+    expect(JSON.parse(report)).toMatchObject({ completedEvidence: [], remainingMaterials: 1 })
+  })
+
   it('keeps valid candidates when the model emits a malformed one', async () => {
     const { service } = setup(() =>
       asyncResult(() =>
@@ -243,6 +503,71 @@ describe('library rebuild run', () => {
     const run = requireValue(service.status(runId))
     expect(run).toMatchObject({ status: 'done', candidates: 1, published: 1 })
     expect(readFileSync(join(run.reportPath, 'run.json'), 'utf8')).toContain('丢弃 1 条候选')
+  })
+
+  it('publishes drafts through the version writer when available', async () => {
+    const published: PublishRequest[] = []
+    const { service } = setup(
+      () => asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
+      {
+        baseline: emptyBaseline,
+        publishVersion: (input) => {
+          published.push(input)
+          return { ok: true, id: input.id, version: 1, path: 'version.md' }
+        },
+      },
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+
+    expect(published).toHaveLength(1)
+    expect(published[0]?.expectedSha).toBeUndefined()
+    expect(published[0]?.body).toContain('"status": "draft"')
+    expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+  })
+
+  it('confirms a published draft by writing a confirmed version', async () => {
+    let baselineEntries: LoadedLibraryEntry[] = []
+    let draftBody = ''
+    const calls: PublishRequest[] = []
+    const { service } = setup(
+      () => asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
+      {
+        baseline: () => ({
+          entries: baselineEntries,
+          metadata: [],
+          resolved: [],
+          versions: [],
+          issues: [],
+          incomplete: false,
+          source: baselineEntries.length === 0 ? 'empty' : 'store',
+        }),
+        publishVersion: (input) => {
+          calls.push(input)
+          if (calls.length === 1) draftBody = input.body
+          return { ok: true, id: input.id, version: calls.length, path: `v${calls.length}.md` }
+        },
+      },
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const path = 'docs/product/library/rules.cancel-shipped-order.md'
+    baselineEntries = [
+      {
+        entry: parseLibraryEntry(draftBody, path),
+        sha256: sha256(draftBody),
+        bytes: Buffer.byteLength(draftBody, 'utf8'),
+        content: draftBody,
+      },
+    ]
+
+    const result = service.confirm(runId, 'owner-confirm:test')
+    expect(result.confirmed).toEqual(['rules.cancel-shipped-order'])
+    expect(result.skipped).toEqual([])
+    expect(calls).toHaveLength(2)
+    expect(calls[1]?.body).toContain('"status": "confirmed"')
+    expect(calls[1]?.body).toContain('owner-confirm:test')
+    expect(calls[1]?.expectedSha).toBe(sha256(draftBody))
   })
 
   it('keeps an unchanged draft untouched on rerun', async () => {
@@ -307,7 +632,8 @@ describe('library rebuild run', () => {
     await service.whenIdle()
 
     const run = service.status()
-    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run?.error).toContain('model down')
     expect(loadLibrary(dir).entries).toEqual([])
     const report = readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')
     expect(report).toContain('model down')
@@ -367,7 +693,7 @@ describe('library rebuild run', () => {
     )
     await throwing.service.start({ by: 'owner', source: 'test' })
     await throwing.service.whenIdle()
-    expect(throwing.service.status()).toMatchObject({ status: 'done', published: 0 })
+    expect(throwing.service.status()).toMatchObject({ status: 'failed', published: 0 })
     expect(
       readFileSync(join(requireValue(throwing.service.status()).reportPath, 'run.json'), 'utf8'),
     ).toContain('调用失败')
@@ -375,7 +701,7 @@ describe('library rebuild run', () => {
     const invalid = setup(() => asyncResult(() => completed('not-json')))
     await invalid.service.start({ by: 'owner', source: 'test' })
     await invalid.service.whenIdle()
-    expect(invalid.service.status()).toMatchObject({ status: 'done', published: 0 })
+    expect(invalid.service.status()).toMatchObject({ status: 'failed', published: 0 })
     expect(
       readFileSync(join(requireValue(invalid.service.status()).reportPath, 'run.json'), 'utf8'),
     ).toContain('输出不可用')
