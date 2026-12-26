@@ -318,7 +318,6 @@ export class ForgeLoopRuntime {
       validateBuildMaterials: (input) => this.buildMaterials.validateBuildMaterials(input),
       currentAdmission: (reqId) => this.currentAdmission(reqId),
       candidateIdentity: (plan, artifacts) => this.candidateIdentity(plan, artifacts),
-      statusBoard: (limit, query) => this.statusBoard(limit, query),
     })
     this.deliveryHandoff = createDeliveryHandoff(this, () => this.now())
   }

@@ -20,7 +20,6 @@ import { runCommand } from './workspace.js'
 import { clipText, loggerFor, redactText } from './log.js'
 import type { Repository, VerificationRecord, BusinessReviewRecord } from '../records/repository.js'
 import { authorizePlan, type TaskPlan } from '../domain/task-plan.js'
-import type { StatusBoardView } from './board.js'
 import { type BuildMaterialsInput, type BuildMaterialsResult } from './build-materials.js'
 import type { OperationResult } from './operation-result.js'
 import { fail, ok } from './operation-result.js'
@@ -41,7 +40,6 @@ export interface CandidatePipelineDeps {
   validateBuildMaterials: (input: BuildMaterialsInput) => Promise<BuildMaterialsResult>
   currentAdmission: (reqId: string) => ReturnType<Repository['latestAdmission']>
   candidateIdentity: (plan: TaskPlan, artifacts: ReturnType<Repository['taskArtifacts']>) => string
-  statusBoard: (limit?: number, query?: string) => StatusBoardView
 }
 
 export class CandidatePipeline {

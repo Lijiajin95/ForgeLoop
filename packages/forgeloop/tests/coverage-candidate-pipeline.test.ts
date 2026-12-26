@@ -12,7 +12,6 @@ import type { CodeCandidateRecord, VerificationRecord } from '../src/records/row
 import { Repository } from '../src/records/repository.js'
 import { Database } from '../src/records/db.js'
 import { BuildMaterialValidator } from '../src/runtime/build-materials.js'
-import { buildStatusBoard } from '../src/runtime/board.js'
 import { asyncResult, parseJsonRecord } from './support/runtime.js'
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -36,13 +35,6 @@ function pipelineFor(runtimeConfig: ForgeLoopConfig): CandidatePipeline {
     validateBuildMaterials: (input) => materials.validateBuildMaterials(input),
     currentAdmission: (reqId) => repo.latestAdmission(reqId),
     candidateIdentity: () => 'candidate-identity',
-    statusBoard: (limit, query) =>
-      buildStatusBoard({
-        repository: repo,
-        project: runtimeConfig.project,
-        limit,
-        query,
-      }),
   })
 }
 

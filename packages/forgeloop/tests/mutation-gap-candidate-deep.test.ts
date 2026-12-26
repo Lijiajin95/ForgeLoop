@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { CandidatePipeline, type CandidatePipelineDeps } from '../src/runtime/candidate-pipeline.js'
 import type { BuildMaterialsResult } from '../src/runtime/build-materials.js'
-import { buildStatusBoard } from '../src/runtime/board.js'
 import { candidatesDir, resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { sha256OfBytes, sha256OfText } from '../src/domain/delivery.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
@@ -261,8 +260,6 @@ function makeDeps(overrides: DepsOverrides = {}): CandidatePipelineDeps {
     validateBuildMaterials: () => Promise.resolve(validate()),
     currentAdmission: overrides.currentAdmission ?? (() => null),
     candidateIdentity: overrides.candidateIdentity ?? (() => AGGREGATE_SHA),
-    statusBoard: (limit, query) =>
-      buildStatusBoard({ repository: repo, project: configValue.project, limit, query }),
     repo,
   }
 }
