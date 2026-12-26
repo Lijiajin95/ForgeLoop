@@ -202,25 +202,29 @@ interface ModuleDraft {
   readonly id: string
   readonly kind: 'layer-block' | 'unlayered-scc'
   readonly layers: readonly string[]
-  readonly files: readonly string[]
   readonly layerRank: number
 }
 
-interface ModuleAccumulator {
-  readonly internalEdges: number
-  readonly outgoingEdges: number
-  readonly incomingEdges: number
-  readonly upwardOutgoingEdges: number
-  readonly cyclicFiles: number
+interface ModuleAccount {
+  files: string[]
+  internalEdges: number
+  outgoingEdges: number
+  incomingEdges: number
+  upwardOutgoingEdges: number
+  cyclicFiles: number
+}
+
+interface FileMembership {
+  readonly moduleId: string
+  readonly account: ModuleAccount
+  readonly scc: SccRecord
 }
 
 interface EdgeAccounting {
-  readonly accumulators: ReadonlyMap<string, ModuleAccumulator>
   readonly internalEdges: number
   readonly crossModuleEdges: number
   readonly upwardEdges: number
 }
-
 interface LayerAssignments {
   readonly layerByPath: ReadonlyMap<string, string>
   readonly declaredLayerByPath: ReadonlyMap<string, string | null>
@@ -288,12 +292,12 @@ function prepareGraph(nodes: readonly StructuralDecouplingNode[]): PreparedGraph
     const targets = uniqueSorted(node.dependsOn)
     const known: string[] = []
     for (const target of targets) {
+      edges.push({ from: node.path, to: target })
       if (!byPath.has(target)) {
         unresolved.push(node.path + ' -> ' + target)
         continue
       }
       known.push(target)
-      edges.push({ from: node.path, to: target })
       if (target === node.path) selfLoops.add(node.path)
       else addNeighbor(incomingLists, target, node.path)
     }
@@ -443,12 +447,6 @@ function readSccRecords(
   })
 }
 
-function compareLayers(layerRank: ReadonlyMap<string, number>) {
-  return (left: string, right: string) =>
-    (layerRank.get(left) ?? Number.MAX_SAFE_INTEGER) -
-      (layerRank.get(right) ?? Number.MAX_SAFE_INTEGER) || compareText(left, right)
-}
-
 function fileAssignedLayers(sccs: readonly SccRecord[]): Map<string, string> {
   const map = new Map<string, string>()
   for (const scc of sccs) {
@@ -481,146 +479,116 @@ function buildLayerBlocks(
   layers: readonly string[],
   layerEdges: readonly GraphEdge[],
   layerRank: ReadonlyMap<string, number>,
-): { readonly modules: ModuleDraft[]; readonly moduleByLayer: Map<string, string> } {
-  const components = computeLayerSccs(layers, layerEdges)
-  const moduleByLayer = new Map<string, string>()
-  const modules: ModuleDraft[] = []
-  for (const component of components) {
-    const ordered = component.sort(compareLayers(layerRank))
-    const id = ordered.join('+')
-    for (const layer of ordered) moduleByLayer.set(layer, id)
-    modules.push({
-      id,
-      kind: 'layer-block',
-      layers: ordered,
-      files: [],
-      layerRank: layerRank.get(ordered[0]) ?? Number.MAX_SAFE_INTEGER,
-    })
+) {
+  const componentByLayer = new Map<string, SccMembers>()
+  for (const component of computeLayerSccs(layers, layerEdges)) {
+    for (const layer of component) componentByLayer.set(layer, component)
   }
-  return { modules, moduleByLayer }
-}
-
-function buildUnlayeredModules(sccs: readonly SccRecord[]): ModuleDraft[] {
-  return sccs
-    .filter((scc) => scc.assignedLayer === null)
-    .map((scc) => ({
-      id: 'unlayered:' + scc.files[0],
-      kind: 'unlayered-scc' as const,
-      layers: [],
-      files: [],
-      layerRank: Number.MAX_SAFE_INTEGER,
-    }))
-    .sort((left, right) => compareText(left.id, right.id))
+  const blocks = new Map<SccMembers, { layers: string[]; layerRank: number }>()
+  for (const [layer, rank] of layerRank) {
+    const component = componentByLayer.get(layer)
+    if (!component) continue
+    const block = blocks.get(component)
+    if (block) block.layers.push(layer)
+    else blocks.set(component, { layers: [layer], layerRank: rank })
+  }
+  const mergedLayers = new Map<string, string>()
+  const modules: ModuleDraft[] = []
+  for (const block of blocks.values()) {
+    const id = block.layers.join('+')
+    if (block.layers.length > 1) for (const name of block.layers) mergedLayers.set(name, id)
+    modules.push({ ...block, id, kind: 'layer-block' })
+  }
+  return { modules, mergedLayers }
 }
 
 function buildModules(
   graph: PreparedGraph,
   sccs: readonly SccRecord[],
   layerRank: ReadonlyMap<string, number>,
-): {
-  readonly modules: readonly ModuleDraft[]
-  readonly moduleByFile: ReadonlyMap<string, string>
-} {
-  const fileAssignedLayer = fileAssignedLayers(sccs)
-  const layerEdges = buildLayerEdges(graph, fileAssignedLayer)
-  const presentLayers = [...new Set(fileAssignedLayer.values())].sort(compareLayers(layerRank))
-  const { modules: layerBlocks, moduleByLayer } = buildLayerBlocks(
-    presentLayers,
-    layerEdges,
+) {
+  const assigned = fileAssignedLayers(sccs)
+  const { modules, mergedLayers } = buildLayerBlocks(
+    [...new Set(assigned.values())],
+    buildLayerEdges(graph, assigned),
     layerRank,
   )
-  const unlayered = buildUnlayeredModules(sccs)
-  const moduleByFile = new Map<string, string>()
-  for (const scc of sccs) {
-    const moduleId =
-      scc.assignedLayer === null
-        ? 'unlayered:' + scc.files[0]
-        : (moduleByLayer.get(scc.assignedLayer) ?? scc.assignedLayer)
-    for (const file of scc.files) moduleByFile.set(file, moduleId)
-  }
-  const filesByModule = Map.groupBy(graph.paths, (file) => moduleByFile.get(file))
-  const modules = [...layerBlocks, ...unlayered]
-    .map((module) => ({ ...module, files: filesByModule.get(module.id) ?? [] }))
-    .sort((left, right) => left.layerRank - right.layerRank || compareText(left.id, right.id))
-  return { modules, moduleByFile }
-}
-
-function layerRankOf(
-  path: string,
-  layerByPath: ReadonlyMap<string, string>,
-  assignedLayerByFile: ReadonlyMap<string, string | null>,
-  layerRank: ReadonlyMap<string, number>,
-): number | undefined {
-  const declared = layerByPath.get(path)
-  if (declared !== undefined) return layerRank.get(declared)
-  const assigned = assignedLayerByFile.get(path)
-  if (assigned === undefined || assigned === null) return undefined
-  return layerRank.get(assigned)
-}
-
-function accountEdges(
-  graph: PreparedGraph,
-  moduleByFile: ReadonlyMap<string, string>,
-  sccs: readonly SccRecord[],
-  context: {
-    readonly moduleIds: readonly string[]
-    readonly layerByPath: ReadonlyMap<string, string>
-    readonly assignedLayerByFile: ReadonlyMap<string, string | null>
-    readonly layerRank: ReadonlyMap<string, number>
-  },
-): EdgeAccounting {
-  const accumulators = new Map<string, ModuleAccumulator>()
-  for (const moduleId of context.moduleIds) {
-    accumulators.set(moduleId, {
+  const accounts = new Map<string, ModuleAccount>()
+  const accountFor = (id: string): ModuleAccount => {
+    const existing = accounts.get(id)
+    if (existing) return existing
+    const account = {
+      files: [],
       internalEdges: 0,
       outgoingEdges: 0,
       incomingEdges: 0,
       upwardOutgoingEdges: 0,
       cyclicFiles: 0,
-    })
+    }
+    accounts.set(id, account)
+    return account
   }
-  const bump = (moduleId: string, field: keyof ModuleAccumulator, amount: number): void => {
-    const current = accumulators.get(moduleId)
-    if (current === undefined) return
-    accumulators.set(moduleId, { ...current, [field]: current[field] + amount })
-  }
+  const membership = new Map<string, FileMembership>()
   for (const scc of sccs) {
-    if (!scc.cyclic) continue
-    for (const file of scc.files) bump(moduleByFile.get(file) ?? '', 'cyclicFiles', 1)
+    const moduleId =
+      scc.assignedLayer === null
+        ? 'unlayered:' + scc.files[0]
+        : (mergedLayers.get(scc.assignedLayer) ?? scc.assignedLayer)
+    if (scc.assignedLayer === null)
+      modules.push({
+        id: moduleId,
+        kind: 'unlayered-scc',
+        layers: [],
+        layerRank: Number.MAX_SAFE_INTEGER,
+      })
+    const account = accountFor(moduleId)
+    if (scc.cyclic) account.cyclicFiles += scc.files.length
+    for (const path of scc.files) {
+      account.files.push(path)
+      membership.set(path, { moduleId, account, scc })
+    }
+  }
+  for (const account of accounts.values()) account.files.sort(compareText)
+  modules.sort((a, b) => a.layerRank - b.layerRank || compareText(a.id, b.id))
+  return {
+    membership,
+    modules: modules.map((module) => ({ ...module, account: accountFor(module.id) })),
+  }
+}
+
+function accountEdges(
+  graph: PreparedGraph,
+  membership: ReadonlyMap<string, FileMembership>,
+  layerByPath: ReadonlyMap<string, string>,
+  layerRank: ReadonlyMap<string, number>,
+): EdgeAccounting {
+  const rankOf = (path: string, scc: SccRecord) => {
+    const layer = layerByPath.get(path) ?? scc.assignedLayer
+    return layer === null ? undefined : layerRank.get(layer)
   }
   let internalEdges = 0
   let crossModuleEdges = 0
   let upwardEdges = 0
   for (const edge of graph.edges) {
-    const fromModule = moduleByFile.get(edge.from)
-    const toModule = moduleByFile.get(edge.to)
-    if (fromModule === undefined || toModule === undefined) continue
-    const fromRank = layerRankOf(
-      edge.from,
-      context.layerByPath,
-      context.assignedLayerByFile,
-      context.layerRank,
-    )
-    const toRank = layerRankOf(
-      edge.to,
-      context.layerByPath,
-      context.assignedLayerByFile,
-      context.layerRank,
-    )
+    const from = membership.get(edge.from)
+    const to = membership.get(edge.to)
+    if (from === undefined || to === undefined) continue
+    const fromRank = rankOf(edge.from, from.scc)
+    const toRank = rankOf(edge.to, to.scc)
     if (fromRank !== undefined && toRank !== undefined && toRank < fromRank) {
-      upwardEdges += 1
-      bump(fromModule, 'upwardOutgoingEdges', 1)
+      upwardEdges++
+      from.account.upwardOutgoingEdges++
     }
-    if (fromModule === toModule) {
-      internalEdges += 1
-      bump(fromModule, 'internalEdges', 1)
+    if (from.moduleId === to.moduleId) {
+      internalEdges++
+      from.account.internalEdges++
       continue
     }
-    crossModuleEdges += 1
-    bump(fromModule, 'outgoingEdges', 1)
-    bump(toModule, 'incomingEdges', 1)
+    crossModuleEdges++
+    from.account.outgoingEdges++
+    to.account.incomingEdges++
   }
-  return { accumulators, internalEdges, crossModuleEdges, upwardEdges }
+  return { internalEdges, crossModuleEdges, upwardEdges }
 }
 
 function emptyComponents(): StructuralDecouplingComponents {
@@ -669,8 +637,7 @@ function computeScore(
 }
 
 function buildModulesOutput(
-  modules: readonly ModuleDraft[],
-  accumulators: ReadonlyMap<string, ModuleAccumulator>,
+  modules: readonly (ModuleDraft & { readonly account: ModuleAccount })[],
   context: {
     readonly measured: boolean
     readonly edgeCount: number
@@ -682,20 +649,14 @@ function buildModulesOutput(
 ): StructuralDecouplingModule[] {
   const moduleCount = modules.length
   return modules.map((module) => {
-    const accumulator = accumulators.get(module.id) ?? {
-      internalEdges: 0,
-      outgoingEdges: 0,
-      incomingEdges: 0,
-      upwardOutgoingEdges: 0,
-      cyclicFiles: 0,
-    }
+    const accumulator = module.account
     if (!context.measured || context.edgeCount === 0 || context.fileCount === 0) {
       const zero = context.measured ? 0 : null
       return {
         id: module.id,
         kind: module.kind,
         layers: module.layers,
-        files: module.files,
+        files: accumulator.files,
         internalEdges: accumulator.internalEdges,
         outgoingEdges: accumulator.outgoingEdges,
         incomingEdges: accumulator.incomingEdges,
@@ -724,7 +685,7 @@ function buildModulesOutput(
       id: module.id,
       kind: module.kind,
       layers: module.layers,
-      files: module.files,
+      files: accumulator.files,
       internalEdges: accumulator.internalEdges,
       outgoingEdges: accumulator.outgoingEdges,
       incomingEdges: accumulator.incomingEdges,
@@ -744,28 +705,23 @@ function buildModulesOutput(
 }
 
 function buildAssignments(
-  graph: PreparedGraph,
-  sccByFile: ReadonlyMap<string, SccRecord>,
-  context: {
-    readonly declaredLayerByPath: ReadonlyMap<string, string | null>
-    readonly layerRank: ReadonlyMap<string, number>
-    readonly moduleByFile: ReadonlyMap<string, string>
-  },
+  membership: ReadonlyMap<string, FileMembership>,
+  context: LayerAssignments,
 ): StructuralDecouplingFileAssignment[] {
-  return graph.paths.map((path) => {
-    const scc = sccByFile.get(path)
-    const declared = context.declaredLayerByPath.get(path) ?? null
-    return {
+  const assignments: StructuralDecouplingFileAssignment[] = []
+  for (const [path, { scc, moduleId }] of membership) {
+    assignments.push({
       path,
-      declaredLayer: declared,
-      assignedLayer: scc?.assignedLayer ?? null,
-      module: context.moduleByFile.get(path) ?? '',
-      scc: scc?.id ?? '',
-      cyclic: scc?.cyclic ?? false,
-      layerConflict: scc?.layerConflict ?? false,
-      layerRanked: declared !== null && context.layerRank.has(declared),
-    }
-  })
+      declaredLayer: context.declaredLayerByPath.get(path) ?? null,
+      assignedLayer: scc.assignedLayer,
+      module: moduleId,
+      scc: scc.id,
+      cyclic: scc.cyclic,
+      layerConflict: scc.layerConflict,
+      layerRanked: context.layerByPath.has(path),
+    })
+  }
+  return assignments.sort((left, right) => compareText(left.path, right.path))
 }
 
 function buildCounts(
@@ -779,7 +735,7 @@ function buildCounts(
 ): StructuralDecouplingCounts {
   return {
     files: graph.paths.length,
-    edges: graph.edges.length,
+    edges: state.accounting.internalEdges + state.accounting.crossModuleEdges,
     internalEdges: state.accounting.internalEdges,
     crossModuleEdges: state.accounting.crossModuleEdges,
     upwardEdges: state.accounting.upwardEdges,
@@ -964,22 +920,15 @@ export function structuralDecoupling(input: StructuralDecouplingInput): Structur
   const components = computeSccs(graph)
   const sccs = readSccRecords(graph, components, layerRank, assignments.layerByPath)
   const built = buildModules(graph, sccs, layerRank)
-  const assignedLayerByFile = new Map<string, string | null>()
-  for (const scc of sccs)
-    for (const file of scc.files) assignedLayerByFile.set(file, scc.assignedLayer)
-  const accounting = accountEdges(graph, built.moduleByFile, sccs, {
-    moduleIds: built.modules.map((module) => module.id),
-    layerByPath: assignments.layerByPath,
-    assignedLayerByFile,
-    layerRank,
-  })
+  const accounting = accountEdges(graph, built.membership, assignments.layerByPath, layerRank)
+  const edgeCount = accounting.internalEdges + accounting.crossModuleEdges
   const cyclicFiles = sccs.reduce((total, scc) => total + (scc.cyclic ? scc.files.length : 0), 0)
   const measured = status === 'measured'
   const scoreState = computeScore(
     {
       measured,
       fileCount: graph.paths.length,
-      edgeCount: graph.edges.length,
+      edgeCount,
       crossModuleEdges: accounting.crossModuleEdges,
       upwardEdges: accounting.upwardEdges,
       cyclicFiles,
@@ -989,23 +938,16 @@ export function structuralDecoupling(input: StructuralDecouplingInput): Structur
   const weightSum = parameters.boundaryWeight + parameters.upwardWeight + parameters.cyclicWeight
   const modules = buildModulesOutput(
     built.modules,
-    accounting.accumulators,
     {
       measured,
-      edgeCount: graph.edges.length,
+      edgeCount,
       fileCount: graph.paths.length,
       weightSum,
       penalty: scoreState.penalty,
     },
     parameters,
   )
-  const sccByFile = new Map<string, SccRecord>()
-  for (const scc of sccs) for (const file of scc.files) sccByFile.set(file, scc)
-  const fileAssignments = buildAssignments(graph, sccByFile, {
-    declaredLayerByPath: assignments.declaredLayerByPath,
-    layerRank,
-    moduleByFile: built.moduleByFile,
-  })
+  const fileAssignments = buildAssignments(built.membership, assignments)
   const counts = buildCounts(graph, {
     accounting,
     modules,

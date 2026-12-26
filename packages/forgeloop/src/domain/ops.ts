@@ -1,4 +1,5 @@
 import { asRecord } from './json.js'
+import { capturedValues } from './pattern-values.js'
 import { createHash } from 'node:crypto'
 import { MalformedError, RuleViolationError } from './errors.js'
 import { parseJsonLoose } from './requirement.js'
@@ -209,8 +210,7 @@ function validateActionParams(action: OpsAction): Set<string> {
 function validateActionPlaceholders(action: OpsAction, declared: Set<string>): void {
   const used = new Set<string>()
   for (const token of action.command) {
-    for (const match of token.matchAll(PLACEHOLDER)) {
-      const name = match[1] ?? ''
+    for (const name of capturedValues(token, PLACEHOLDER)) {
       if (!declared.has(name)) {
         throw new RuleViolationError(`动作 ${action.id} 的命令引用了未声明的参数 {${name}}`)
       }

@@ -1,4 +1,5 @@
 import { asRecord } from './json.js'
+import { nearestRank, medianOfSorted } from './order-statistics.js'
 import {
   observationDefinition,
   type ObservationDefinition,
@@ -203,18 +204,15 @@ function exclusionsOf(raw: unknown): readonly ObservationExclusion[] {
 }
 
 function scalarValue(kind: ObservationReading['kind'], values: readonly number[]): number | null {
-  if (values.length === 0) return null
   const sorted = [...values].sort((left, right) => left - right)
-  const total = () => sorted.reduce((sum, value) => sum + value, 0)
-  if (kind === 'sum') return total()
-  if (kind === 'mean') return total() / sorted.length
-  if (kind === 'max') return sorted.at(-1) ?? null
-  if (kind === 'p95' || kind === 'p99') {
-    return sorted[Math.ceil(sorted.length * (kind === 'p95' ? 0.95 : 0.99)) - 1] ?? null
+  if (kind === 'max') return nearestRank(sorted, 1)
+  if (kind === 'p95' || kind === 'p99') return nearestRank(sorted, kind === 'p95' ? 0.95 : 0.99)
+  if (kind === 'sum' || kind === 'mean') {
+    if (sorted.length === 0) return null
+    const total = sorted.reduce((sum, value) => sum + value, 0)
+    return kind === 'sum' ? total : total / sorted.length
   }
-  const left = sorted[Math.floor((sorted.length - 1) / 2)]
-  const right = sorted[Math.floor(sorted.length / 2)]
-  return left === undefined || right === undefined ? null : (left + right) / 2
+  return medianOfSorted(sorted)
 }
 
 function ratioValue(samples: readonly ObservationSample[], field: string, base: string) {

@@ -1,3 +1,5 @@
+import { nearestRank } from './order-statistics.js'
+
 export const DEV_METRICS_DEFINITION_VERSION = 1
 
 export type DevMetricState = 'measured' | 'no-sample' | 'not-run' | 'stale' | 'incomparable'
@@ -166,21 +168,12 @@ export function quantile(
   values: readonly number[],
   emptyState: DevMetricState = 'no-sample',
 ): QuantileValue {
-  if (values.length === 0) {
-    return { state: emptyState, samples: 0, p50Minutes: null, p90Minutes: null }
-  }
   const sorted = [...values].sort((left, right) => left - right)
-  const pick = (percent: number): number =>
-    sorted[
-      Math.min(sorted.length - 1, Math.max(0, Math.ceil((percent / 100) * sorted.length) - 1))
-    ] ??
-    sorted[0] ??
-    0
   return {
-    state: 'measured',
+    state: sorted.length === 0 ? emptyState : 'measured',
     samples: sorted.length,
-    p50Minutes: pick(50),
-    p90Minutes: pick(90),
+    p50Minutes: nearestRank(sorted, 0.5),
+    p90Minutes: nearestRank(sorted, 0.9),
   }
 }
 

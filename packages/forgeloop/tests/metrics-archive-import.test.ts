@@ -12,6 +12,7 @@ it('retains runs, repairs interrupted manifests and rejects conflicting identiti
       script,
       'packages/forgeloop/src/domain/delivery-archive.ts',
       'packages/forgeloop/src/domain/fault-injection.ts',
+      'packages/forgeloop/src/domain/order-statistics.ts',
     ]) {
       mkdirSync(dirname(join(dir, file)), { recursive: true })
       copyFileSync(resolve(import.meta.dirname, '../../..', file), join(dir, file))
@@ -48,6 +49,7 @@ it('indexes interrupted self runs once without inferring business success', () =
       script,
       'packages/forgeloop/src/domain/delivery-archive.ts',
       'packages/forgeloop/src/domain/fault-injection.ts',
+      'packages/forgeloop/src/domain/order-statistics.ts',
     ]) {
       mkdirSync(dirname(join(dir, file)), { recursive: true })
       copyFileSync(resolve(import.meta.dirname, '../../..', file), join(dir, file))

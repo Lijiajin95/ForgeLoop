@@ -1,4 +1,5 @@
 import { builtinModules } from 'node:module'
+import { capturedValues } from './pattern-values.js'
 import { createHash } from 'node:crypto'
 import { asRecord as recordOf } from './json.js'
 import { MalformedError } from './errors.js'
@@ -631,15 +632,9 @@ export function validateExceptionMarkers(
 const TEMPDIR_TOKENS = /mkdtemp|mkdtempSync|mktemp|tempfile|TemporaryDirectory|tmpdir\s*\(/i
 
 function exceptionMarkers(text: string): string[] {
-  const markers = new Set<string>()
-  for (const match of text.matchAll(/`([A-Za-z][A-Za-z0-9_-]{2,})`/g)) {
-    if (match[1] !== undefined) markers.add(match[1])
-  }
-  for (const match of text.matchAll(
-    /(?:输出|打印|提示|包含)(?:为|是|：|:)?\s*[`'"]?([A-Za-z][A-Za-z0-9_-]{2,})/g,
-  )) {
-    if (match[1] !== undefined) markers.add(match[1])
-  }
+  const markers = new Set(capturedValues(text, /`([A-Za-z][A-Za-z0-9_-]{2,})`/g))
+  const cue = /(?:输出|打印|提示|包含)(?:为|是|：|:)?\s*[`'"]?([A-Za-z][A-Za-z0-9_-]{2,})/g
+  for (const marker of capturedValues(text, cue)) markers.add(marker)
   return [...markers]
 }
 
@@ -780,9 +775,7 @@ function moduleSpecifiersOf(text: string): string[] {
     /from\s+['"]([^'"]+)['"]/g,
     /import\(\s*['"]([^'"]+)['"]\s*\)/g,
   ]) {
-    for (const match of text.matchAll(pattern)) {
-      if (match[1] !== undefined) names.add(match[1])
-    }
+    for (const name of capturedValues(text, pattern)) names.add(name)
   }
   return [...names]
 }

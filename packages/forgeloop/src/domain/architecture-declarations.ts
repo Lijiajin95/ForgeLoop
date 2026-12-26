@@ -1,3 +1,5 @@
+import { reachablePaths } from './architecture-reachability.ts'
+
 function isRecord(raw: unknown): raw is Record<string, unknown> {
   return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
 }
@@ -110,9 +112,7 @@ function influence(
   seeds: readonly string[],
   reverse: ReadonlyMap<string, readonly string[]>,
 ): number {
-  const reached = new Set(seeds)
-  for (const path of reached) for (const caller of reverse.get(path) ?? []) reached.add(caller)
-  return reached.size - seeds.length
+  return reachablePaths(seeds, reverse).size - seeds.length
 }
 
 function weightValues(raw: unknown, reverse: ReadonlyMap<string, readonly string[]>) {

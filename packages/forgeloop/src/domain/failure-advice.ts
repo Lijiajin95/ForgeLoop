@@ -1,4 +1,5 @@
 import { asRecord } from './json.js'
+import { capturedValues } from './pattern-values.js'
 import { FAILURE_IMPLEMENTATION_REVIEW, type FailureStage } from './counting.js'
 
 export interface TaskFailureAdvice {
@@ -25,24 +26,18 @@ function unique(items: readonly string[]): string[] {
 
 function contractModules(log: string): string[] {
   const modules: string[] = []
-  for (const match of log.matchAll(/\[contracts\][^\n]*modules[：:]\s*([^\n]+)/g)) {
-    const line = match[1] ?? ''
+  for (const line of capturedValues(log, /\[contracts\][^\n]*modules[：:]\s*([^\n]+)/g))
     modules.push(...line.split(/[、,，]/))
-  }
   return unique(modules)
 }
 
 function testFiles(log: string): string[] {
-  const files: string[] = []
-  for (const match of log.matchAll(/(?:FAIL|❯)\s+(tests\/[^\s:()]+\.test\.ts)/g)) {
-    files.push(match[1] ?? '')
-  }
-  return unique(files)
+  return unique([...capturedValues(log, /(?:FAIL|❯)\s+(tests\/[^\s:()]+\.test\.ts)/g)])
 }
 
 function outOfScopeFiles(reason: string): string[] {
-  const paths = /改动越出批准文件清单[：:]\s*([^；;]+)/.exec(reason)?.[1]
-  return paths === undefined ? [] : unique(paths.split(/[、,，]/))
+  const paths = [...capturedValues(reason, /改动越出批准文件清单[：:]\s*([^；;]+)/)]
+  return unique(paths.flatMap((line) => line.split(/[、,，]/)))
 }
 
 function reviewBlocking(review: unknown): string[] {

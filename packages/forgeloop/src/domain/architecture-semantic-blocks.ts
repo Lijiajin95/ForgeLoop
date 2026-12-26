@@ -1,3 +1,5 @@
+import { capturedValues } from './pattern-values.js'
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
   return Object.fromEntries(Object.entries(value))
@@ -149,11 +151,11 @@ export function parseSemanticMappingBlocks(body: string): ParsedSemanticBlocks {
   const errors: string[] = []
   const pattern = /^```forgeloop-semantic-mapping[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm
   let index = 0
-  for (const match of body.matchAll(pattern)) {
+  for (const raw of capturedValues(body, pattern)) {
     index += 1
     let parsed: unknown
     try {
-      parsed = JSON.parse(match[1] ?? '')
+      parsed = JSON.parse(raw)
     } catch {
       errors.push(`block ${index}: invalid JSON`)
       continue

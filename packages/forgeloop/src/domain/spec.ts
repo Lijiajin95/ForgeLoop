@@ -894,6 +894,11 @@ function uniqueIds(items: readonly { id: string }[], label: string): void {
   }
 }
 
+function numericSuffix(id: string): number {
+  const match = /\d+$/.exec(id)
+  return match ? Number(match[0]) : 0
+}
+
 function stableIds(
   items: readonly { id: string }[],
   previous: readonly { id: string }[],
@@ -902,10 +907,7 @@ function stableIds(
 ): void {
   const previousIds = new Set(previous.map((item) => item.id))
   const retired = new Set(historical)
-  const previousMax = previous.reduce((max, item) => {
-    const match = /\d+$/.exec(item.id)
-    return Math.max(max, match ? Number(match[0]) : 0)
-  }, 0)
+  const previousMax = previous.reduce((max, item) => Math.max(max, numericSuffix(item.id)), 0)
   for (const item of items) {
     if (retired.has(item.id) && !previousIds.has(item.id)) {
       throw new MalformedError(
@@ -913,7 +915,7 @@ function stableIds(
       )
     }
     if (previousIds.has(item.id)) continue
-    const number = Number(/\d+$/.exec(item.id)?.[0] ?? 0)
+    const number = numericSuffix(item.id)
     if (number <= previousMax) {
       throw new MalformedError(`${label} 新编号 ${item.id} 必须大于既有最大编号，不能重排历史编号`)
     }
@@ -952,6 +954,11 @@ function quoteSubstance(text: string): string {
   ).replaceAll(/[；;、,，。]/gu, '')
 }
 
+function documentPath(locator: string): string {
+  const hash = locator.indexOf('#')
+  return (hash < 0 ? locator : locator.slice(0, hash)).trim()
+}
+
 function validatePointSource(point: BusinessPoint, input: SpecValidationInput): void {
   const source = point.source.trim()
   if (point.basis === 'user_requirement') {
@@ -970,7 +977,7 @@ function validatePointSource(point: BusinessPoint, input: SpecValidationInput): 
     return
   }
   if (point.basis === 'project_convention') {
-    const relative = source.split('#')[0]?.trim() ?? ''
+    const relative = documentPath(source)
     if (!relative || input.projectDocExists?.(relative) !== true) {
       throw new MalformedError(`业务要点 ${point.id} 引用的项目约定文档不存在或不可读：${source}`)
     }
@@ -1046,7 +1053,7 @@ function validateReferenceLocator(
   reference: EvidenceReference,
   projectDocExists: ((relative: string) => boolean) | undefined,
 ): void {
-  const locator = reference.locator.split('#')[0]?.trim() ?? ''
+  const locator = documentPath(reference.locator)
   if (reference.kind === 'project_doc' && !/\.md$/iu.test(locator)) {
     throw new MalformedError(
       `查证依据 ${reference.id} 的 project_doc 必须是项目内 Markdown 文档（.md），实际 ${reference.locator}；代码文件不能作为查证依据，用户原文请改用 user_requirement，否则写成待澄清问题`,
@@ -1546,18 +1553,16 @@ export interface SpecChangeImpact {
   readonly changed: readonly string[]
 }
 
-function changeGroups(spec: AnalysisSpec): Array<[string, readonly { readonly id: string }[]]> {
-  return [
-    ['BP', spec.points],
-    ['AC', spec.acceptance],
-    ['AS', spec.assumptions],
-    ['REF', spec.references],
-    ['UI', spec.uiMap],
-    ['SMP', spec.samples],
-    ['QA', spec.quality],
-    ['DATA', spec.data],
-  ]
-}
+const changeGroups = [
+  'points',
+  'acceptance',
+  'assumptions',
+  'references',
+  'uiMap',
+  'samples',
+  'quality',
+  'data',
+] as const
 
 function asSpec(value: SpecBearingAnalysis | AnalysisSpec): AnalysisSpec {
   return 'points' in value ? value : analysisSpecOf(value)
@@ -1568,14 +1573,18 @@ export function classifySpecChange(
   latest: SpecBearingAnalysis | AnalysisSpec | null,
 ): SpecChangeImpact {
   if (!latest) return { kind: 'none', changed: [] }
-  const after = changeGroups(asSpec(latest))
+  const after = asSpec(latest)
   if (!previous) {
-    return { kind: 'invalid', changed: after.flatMap(([, items]) => items.map((item) => item.id)) }
+    return {
+      kind: 'invalid',
+      changed: changeGroups.flatMap((key) => after[key].map((item) => item.id)),
+    }
   }
-  const before = new Map(changeGroups(asSpec(previous)))
+  const before = asSpec(previous)
   const changed: string[] = []
-  for (const [prefix, items] of after) {
-    const prior = new Map((before.get(prefix) ?? []).map((item) => [item.id, JSON.stringify(item)]))
+  for (const key of changeGroups) {
+    const items = after[key]
+    const prior = new Map(before[key].map((item) => [item.id, JSON.stringify(item)] as const))
     for (const item of items) {
       if (prior.get(item.id) !== JSON.stringify(item)) changed.push(item.id)
     }
@@ -1585,13 +1594,13 @@ export function classifySpecChange(
     }
   }
   const unique = [...new Set(changed)]
-  if (JSON.stringify(asSpec(latest).scope) !== JSON.stringify(asSpec(previous).scope)) {
+  if (JSON.stringify(after.scope) !== JSON.stringify(before.scope)) {
     unique.push('scope')
   }
-  if (JSON.stringify(asSpec(latest).problem) !== JSON.stringify(asSpec(previous).problem)) {
+  if (JSON.stringify(after.problem) !== JSON.stringify(before.problem)) {
     unique.push('problem')
   }
-  if (JSON.stringify(asSpec(latest).prototype) !== JSON.stringify(asSpec(previous).prototype)) {
+  if (JSON.stringify(after.prototype) !== JSON.stringify(before.prototype)) {
     unique.push('prototype')
   }
   return { kind: unique.length > 0 ? 'invalid' : 'none', changed: unique }

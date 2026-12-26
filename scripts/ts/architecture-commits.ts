@@ -201,6 +201,14 @@ function measurementDigest(): string {
         ),
       ),
     )
+    .update(
+      readFileSync(
+        new URL(
+          '../../packages/forgeloop/src/domain/architecture-reachability.ts',
+          import.meta.url,
+        ),
+      ),
+    )
     .update(readFileSync(new URL('./support/architecture-measurements.ts', import.meta.url)))
     .update(readFileSync(new URL('./support/architecture-source-facts.ts', import.meta.url)))
     .update(

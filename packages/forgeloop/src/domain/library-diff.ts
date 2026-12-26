@@ -18,32 +18,21 @@ export interface DiffSummary {
 export function diffLines(before: string, after: string): DiffLine[] {
   const left = splitLines(before)
   const right = splitLines(after)
-  if (left.length === 0 && right.length === 0) return []
   const out: DiffLine[] = []
   const lcs = longestCommonSubsequence(left, right)
   let i = 0
   let j = 0
   for (const common of lcs) {
-    while (i < left.length && at(left, i) !== common) {
-      out.push({ kind: 'del', text: at(left, i) })
-      i += 1
-    }
-    while (j < right.length && at(right, j) !== common) {
-      out.push({ kind: 'add', text: at(right, j) })
-      j += 1
-    }
+    for (let text = left[i]; text !== undefined && text !== common; text = left[++i])
+      out.push({ kind: 'del', text })
+    for (let text = right[j]; text !== undefined && text !== common; text = right[++j])
+      out.push({ kind: 'add', text })
     out.push({ kind: 'same', text: common })
-    i += 1
-    j += 1
+    i++
+    j++
   }
-  while (i < left.length) {
-    out.push({ kind: 'del', text: at(left, i) })
-    i += 1
-  }
-  while (j < right.length) {
-    out.push({ kind: 'add', text: at(right, j) })
-    j += 1
-  }
+  for (const text of left.slice(i)) out.push({ kind: 'del', text })
+  for (const text of right.slice(j)) out.push({ kind: 'add', text })
   return out
 }
 
@@ -56,11 +45,6 @@ export function summarizeDiff(rows: readonly DiffLine[]): DiffSummary {
 export function renderLineDiff(rows: readonly DiffLine[]): string {
   const prefix = (kind: DiffKind): string => (kind === 'add' ? '+ ' : kind === 'del' ? '- ' : '  ')
   return rows.map((row) => prefix(row.kind) + row.text).join('\n')
-}
-
-/** 越界时返回空串而不是断言：调用方已保证下标在范围内。 */
-function at(lines: readonly string[], index: number): string {
-  return lines[index] ?? ''
 }
 
 function cell(table: readonly (readonly number[])[], row: number, column: number): number {
@@ -76,13 +60,12 @@ function longestCommonSubsequence(left: readonly string[], right: readonly strin
   const rows = left.length
   const cols = right.length
   const table: number[][] = []
-  table[rows] = new Array<number>(cols + 1).fill(0)
   for (let i = rows - 1; i >= 0; i -= 1) {
-    const line = new Array<number>(cols + 1).fill(0)
+    const line: number[] = []
     table[i] = line
     for (let j = cols - 1; j >= 0; j -= 1) {
       line[j] =
-        at(left, i) === at(right, j)
+        left[i] === right[j]
           ? cell(table, i + 1, j + 1) + 1
           : Math.max(cell(table, i + 1, j), cell(table, i, j + 1))
     }
@@ -91,8 +74,9 @@ function longestCommonSubsequence(left: readonly string[], right: readonly strin
   let i = 0
   let j = 0
   while (i < rows && j < cols) {
-    if (at(left, i) === at(right, j)) {
-      out.push(at(left, i))
+    const current = left[i]
+    if (current !== undefined && current === right[j]) {
+      out.push(current)
       i += 1
       j += 1
     } else if (cell(table, i + 1, j) >= cell(table, i, j + 1)) {

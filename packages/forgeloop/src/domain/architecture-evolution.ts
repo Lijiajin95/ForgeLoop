@@ -1,5 +1,7 @@
 /** Deterministic, side-effect-free evolution hotspot and frequency-weighted propagation cost metrics. */
 
+import { reachablePaths } from './architecture-reachability.js'
+
 export type EvolutionFileClass = 'production' | 'test' | 'build' | 'generated' | 'docs' | 'other'
 export type EvolutionExcludedClass = Exclude<EvolutionFileClass, 'production'>
 export type EvolutionChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed'
@@ -236,6 +238,7 @@ type PreparedChange = ChangeOrigin & {
 
 interface PreparedCommit {
   readonly index: number
+  readonly position: number
   readonly sha: string
   readonly time: number
   readonly at: string
@@ -308,6 +311,7 @@ function prepareCommits(
     const time = parseCommitTime(commit.committedAt, commit.sha)
     prepared.push({
       index,
+      position: prepared.length,
       sha: commit.sha,
       time,
       at: formatIso(time),
@@ -339,12 +343,6 @@ export interface ResolvedEvolutionWindow extends EvolutionWindowSummary {
   readonly baselineIndex: number | null
 }
 
-type WindowSelection = {
-  readonly selectedIndices: readonly number[]
-  readonly baselineIndex: number | null
-  readonly truncated: boolean
-}
-
 function validateWindow(window: EvolutionWindow): void {
   switch (window.kind) {
     case 'commits':
@@ -363,43 +361,12 @@ function validateWindow(window: EvolutionWindow): void {
   }
 }
 
-function selectCommitWindow(cutoffIndex: number, count: number): WindowSelection {
-  const startIndex = Math.max(0, cutoffIndex + 1 - count)
-  const selectedIndices: number[] = []
-  for (let index = startIndex; index <= cutoffIndex; index += 1) selectedIndices.push(index)
-  return {
-    selectedIndices,
-    baselineIndex: startIndex > 0 ? startIndex - 1 : null,
-    truncated: cutoffIndex + 1 < count,
-  }
-}
-
-function selectDayWindow(
-  prepared: readonly PreparedCommit[],
-  cutoffIndex: number,
-  days: number,
-  cutoffTime: number,
-): WindowSelection {
-  const threshold = cutoffTime - days * DAY_MS
-  const selectedIndices: number[] = []
-  for (const [index, commit] of prepared.entries()) {
-    if (index > cutoffIndex) break
-    if (commit.time >= threshold && commit.time <= cutoffTime) selectedIndices.push(index)
-  }
-  const first = selectedIndices[0]
-  return {
-    selectedIndices,
-    baselineIndex: first !== undefined && first > 0 ? first - 1 : null,
-    truncated: false,
-  }
-}
-
 function selectRangeWindow(
   prepared: readonly PreparedCommit[],
   cutoffIndex: number,
   from: string,
   to: string,
-): WindowSelection {
+): readonly PreparedCommit[] {
   let fromIndex = -1
   let toIndex = -1
   for (const [index, commit] of prepared.entries()) {
@@ -422,82 +389,46 @@ function selectRangeWindow(
   if (fromIndex > toIndex) {
     throw new EvolutionInputError('range-invalid-order', 'range.from 必须不晚于 range.to')
   }
-  const selectedIndices: number[] = []
-  for (let index = fromIndex; index <= toIndex; index += 1) selectedIndices.push(index)
-  return { selectedIndices, baselineIndex: fromIndex > 0 ? fromIndex - 1 : null, truncated: false }
-}
-
-function emptyResolvedWindow(window: EvolutionWindow, cutoff: string): ResolvedEvolutionWindow {
-  return {
-    spec: window,
-    label: evolutionWindowLabel(window),
-    cutoff,
-    cutoffAt: null,
-    selectedCommits: [],
-    selectedCommitCount: 0,
-    availableCommitCount: 0,
-    ignoredFutureCommitCount: 0,
-    baselineCommit: null,
-    windowStartAt: null,
-    windowEndAt: null,
-    truncated: window.kind === 'commits',
-    selectedIndices: [],
-    firstSelectedIndex: null,
-    lastSelectedIndex: null,
-    baselineIndex: null,
-  }
+  return prepared.slice(fromIndex, toIndex + 1)
 }
 
 function selectWindow(
   prepared: readonly PreparedCommit[],
-  cutoffIndex: number,
   window: EvolutionWindow,
-  cutoffTime: number,
-): WindowSelection {
+  cutoff: PreparedCommit,
+): readonly PreparedCommit[] {
   switch (window.kind) {
     case 'commits':
-      return selectCommitWindow(cutoffIndex, window.count)
-    case 'days':
-      return selectDayWindow(prepared, cutoffIndex, window.days, cutoffTime)
+      return prepared.slice(Math.max(0, cutoff.position + 1 - window.count), cutoff.position + 1)
     case 'range':
-      return selectRangeWindow(prepared, cutoffIndex, window.from, window.to)
+      return selectRangeWindow(prepared, cutoff.position, window.from, window.to)
+    case 'days': {
+      const threshold = cutoff.time - window.days * DAY_MS
+      const selected: PreparedCommit[] = []
+      for (const commit of prepared) {
+        if (commit.position > cutoff.position) break
+        if (commit.time >= threshold && commit.time <= cutoff.time) selected.push(commit)
+      }
+      return selected
+    }
   }
 }
 
-function buildResolvedWindow(
+function windowBoundaries(
   prepared: readonly PreparedCommit[],
-  window: EvolutionWindow,
-  cutoffIndex: number,
-  cutoffCommit: PreparedCommit,
-): ResolvedEvolutionWindow {
-  const selection = selectWindow(prepared, cutoffIndex, window, cutoffCommit.time)
-  const firstIndex = selection.selectedIndices[0] ?? null
-  const lastIndex = selection.selectedIndices.at(-1) ?? null
-  const firstCommit = firstIndex === null ? undefined : prepared[firstIndex]
-  const lastCommit = lastIndex === null ? undefined : prepared[lastIndex]
-  const baselineCommit =
-    selection.baselineIndex === null ? undefined : prepared[selection.baselineIndex]
-  const selectedCommits = selection.selectedIndices.flatMap((index) => {
-    const commit = prepared[index]
-    return commit === undefined ? [] : [commit.sha]
-  })
+  selected: readonly PreparedCommit[],
+) {
+  const first = selected[0]
+  const last = selected.at(-1)
+  const baselineIndex = first !== undefined && first.position > 0 ? first.position - 1 : null
+  const baseline = baselineIndex === null ? undefined : prepared[baselineIndex]
   return {
-    spec: window,
-    label: evolutionWindowLabel(window),
-    cutoff: cutoffCommit.sha,
-    cutoffAt: cutoffCommit.at,
-    selectedCommits,
-    selectedCommitCount: selectedCommits.length,
-    availableCommitCount: cutoffIndex + 1,
-    ignoredFutureCommitCount: prepared.length - cutoffIndex - 1,
-    baselineCommit: baselineCommit?.sha ?? null,
-    windowStartAt: firstCommit?.at ?? null,
-    windowEndAt: lastCommit?.at ?? null,
-    truncated: selection.truncated,
-    selectedIndices: selection.selectedIndices,
-    firstSelectedIndex: firstIndex,
-    lastSelectedIndex: lastIndex,
-    baselineIndex: selection.baselineIndex,
+    baselineCommit: baseline?.sha ?? null,
+    windowStartAt: first?.at ?? null,
+    windowEndAt: last?.at ?? null,
+    firstSelectedIndex: first?.position ?? null,
+    lastSelectedIndex: last?.position ?? null,
+    baselineIndex,
   }
 }
 
@@ -505,15 +436,36 @@ function resolvePreparedWindow(
   prepared: readonly PreparedCommit[],
   cutoff: string,
   window: EvolutionWindow,
-): ResolvedEvolutionWindow {
+): { resolved: ResolvedEvolutionWindow; selected: readonly PreparedCommit[] } {
   validateWindow(window)
   if (cutoff === '') throw new EvolutionInputError('invalid-cutoff', 'cutoff 不能为空')
-  if (prepared.length === 0) return emptyResolvedWindow(window, cutoff)
-  const cutoffIndex = prepared.findIndex((commit) => commit.sha === cutoff)
-  const cutoffCommit = prepared[cutoffIndex]
-  if (cutoffCommit === undefined)
+  const cutoffCommit = prepared.find((commit) => commit.sha === cutoff)
+  if (cutoffCommit === undefined && prepared.length > 0)
     throw new EvolutionInputError('cutoff-not-found', 'cutoff 不在提交序列中：' + cutoff)
-  return buildResolvedWindow(prepared, window, cutoffIndex, cutoffCommit)
+  const selected = cutoffCommit === undefined ? [] : selectWindow(prepared, window, cutoffCommit)
+  const bounds = windowBoundaries(prepared, selected)
+  const availableCommitCount = cutoffCommit === undefined ? 0 : cutoffCommit.position + 1
+  return {
+    selected,
+    resolved: {
+      spec: window,
+      label: evolutionWindowLabel(window),
+      cutoff,
+      cutoffAt: cutoffCommit?.at ?? null,
+      selectedCommits: selected.map((commit) => commit.sha),
+      selectedCommitCount: selected.length,
+      availableCommitCount,
+      ignoredFutureCommitCount: prepared.length - availableCommitCount,
+      baselineCommit: bounds.baselineCommit,
+      windowStartAt: bounds.windowStartAt,
+      windowEndAt: bounds.windowEndAt,
+      truncated: window.kind === 'commits' && selected.length < window.count,
+      selectedIndices: selected.map((commit) => commit.position),
+      firstSelectedIndex: bounds.firstSelectedIndex,
+      lastSelectedIndex: bounds.lastSelectedIndex,
+      baselineIndex: bounds.baselineIndex,
+    },
+  }
 }
 
 type SnapshotPoint<T> = { readonly commit: string; readonly index: number; readonly value: T }
@@ -570,17 +522,8 @@ function computeImpacts(
   dependencies: ReadonlyMap<string, readonly string[]>,
 ): ReadonlyMap<string, readonly string[]> {
   const result = new Map<string, readonly string[]>()
-  for (const [path, targets] of dependencies) {
-    const visited = new Set<string>()
-    const queue: string[] = [...targets]
-    for (let position = 0; position < queue.length; position += 1) {
-      const current = queue[position]
-      if (current === undefined || visited.has(current)) continue
-      visited.add(current)
-      for (const next of dependencies.get(current) ?? []) {
-        if (!visited.has(next)) queue.push(next)
-      }
-    }
+  for (const path of dependencies.keys()) {
+    const visited = reachablePaths([path], dependencies)
     visited.delete(path)
     result.set(path, [...visited].sort(compareText))
   }
@@ -973,16 +916,9 @@ function processActivityCommit(commit: PreparedCommit, state: ActivityState): vo
   }
 }
 
-function buildActivity(
-  prepared: readonly PreparedCommit[],
-  resolved: ResolvedEvolutionWindow,
-): EvolutionActivity {
+function buildActivity(selected: readonly PreparedCommit[]): EvolutionActivity {
   const state = createActivityState()
-  for (const index of resolved.selectedIndices) {
-    const commit = prepared[index]
-    if (commit === undefined) continue
-    processActivityCommit(commit, state)
-  }
+  for (const commit of selected) processActivityCommit(commit, state)
   const excluded: Record<EvolutionExcludedClass, EvolutionChangeCategory> = {
     test: toCategory(state.excluded.test),
     build: toCategory(state.excluded.build),
@@ -1603,9 +1539,9 @@ function emptyWindowReasons(
 
 export function evaluateEvolutionWindow(input: EvolutionHotspotInput): EvolutionHotspotReport {
   const prepared = prepareCommits(input.commits, input.classifyPath ?? classifyEvolutionPath)
-  const resolved = resolvePreparedWindow(prepared, input.cutoff, input.window)
+  const { resolved, selected } = resolvePreparedWindow(prepared, input.cutoff, input.window)
   const thresholds = resolveThresholds(input.thresholds)
-  const activity = buildActivity(prepared, resolved)
+  const activity = buildActivity(selected)
   const effectiveCommitCount = activity.effectiveCommitShas.length
   if (effectiveCommitCount === 0) {
     return {
@@ -1938,10 +1874,10 @@ export function evaluateWeightedPropagationCost(
   input: EvolutionPropagationInput,
 ): EvolutionPropagationReport {
   const prepared = prepareCommits(input.commits, input.classifyPath ?? classifyEvolutionPath)
-  const resolved = resolvePreparedWindow(prepared, input.cutoff, input.window)
+  const { resolved, selected } = resolvePreparedWindow(prepared, input.cutoff, input.window)
   const thresholds = resolveThresholds(input.thresholds)
   const topLimit = resolveTopLimit(input.topLimit)
-  const activity = buildActivity(prepared, resolved)
+  const activity = buildActivity(selected)
   const business = resolveBusinessCriticality(input.businessCriticality)
   const graphPoints = indexGraphSnapshots(input.graphSnapshots, prepared)
   const graphEndRaw = latestPointInRange(

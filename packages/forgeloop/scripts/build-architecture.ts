@@ -18,6 +18,11 @@ const measurementSha256 = createHash('sha256')
       new URL('../../packages/forgeloop/src/domain/architecture-declarations.ts', entry),
     ),
   )
+  .update(
+    readFileSync(
+      new URL('../../packages/forgeloop/src/domain/architecture-reachability.ts', entry),
+    ),
+  )
   .update(readFileSync(measurements))
   .update(readFileSync(new URL('./support/architecture-source-facts.ts', entry)))
   .update(readFileSync(new URL('./support/architecture-declared-observations.ts', entry)))

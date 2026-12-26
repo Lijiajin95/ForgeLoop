@@ -1,4 +1,4 @@
-import { MalformedError } from './errors.js'
+import { MalformedError, errorMessage } from './errors.js'
 import { asRecord } from './json.js'
 
 export const DEPLOYMENT_TOOL_VERSION = 'deployment-tool-v1'
@@ -103,7 +103,7 @@ export function parseDeploymentToolResult(stdout: string): DeploymentToolResult 
   try {
     parsed = JSON.parse(text)
   } catch (error) {
-    throw new MalformedError(`工具输出不是 JSON：${error instanceof Error ? error.message : ''}`)
+    throw new MalformedError(`工具输出不是 JSON：${errorMessage(error)}`)
   }
   const record = asRecord(parsed)
   if (!record) throw new MalformedError('工具输出必须是 JSON 对象')

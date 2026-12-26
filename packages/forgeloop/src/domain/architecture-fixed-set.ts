@@ -326,15 +326,10 @@ function resolveRenames(
     if (reason === null) candidates.push({ from, to })
     else ignored.push({ from, to, reason })
   }
-  const claims = new Map<string, number>()
-  for (const { to } of candidates) claims.set(to, (claims.get(to) ?? 0) + 1)
   const applied: FixedSetRename[] = []
-  for (const candidate of candidates) {
-    if ((claims.get(candidate.to) ?? 0) > 1) {
-      ignored.push({ ...candidate, reason: 'ambiguous-target' })
-    } else {
-      applied.push(candidate)
-    }
+  for (const claims of Map.groupBy(candidates, (item) => item.to).values()) {
+    if (claims.length === 1) applied.push(...claims)
+    else for (const candidate of claims) ignored.push({ ...candidate, reason: 'ambiguous-target' })
   }
   ignored.sort((left, right) => compareText(left.from, right.from))
   const baselineIdentity = new Map(applied.map(({ from, to }) => [from, to]))
@@ -398,13 +393,17 @@ function attributePairs(
   const sourceKey = role === 'added' ? 'addedSource' : 'removedSource'
   const targetKey = role === 'added' ? 'addedTarget' : 'removedTarget'
   const bridgeKey = role === 'added' ? 'addedBridge' : 'removedBridge'
-  for (const key of keys) {
-    const { from, to } = pairFromKey(key)
-    countsFor(counts, from)[sourceKey] += 1
-    countsFor(counts, to)[targetKey] += 1
-    for (const bridge of closures.get(from) ?? []) {
-      if (bridge === from || bridge === to) continue
-      if (closures.get(bridge)?.has(to) === true) countsFor(counts, bridge)[bridgeKey] += 1
+  const bySource = Map.groupBy(Array.from(keys, pairFromKey), (pair) => pair.from)
+  for (const [from, bridges] of closures) {
+    const changed = bySource.get(from)
+    if (!changed) continue
+    for (const { to } of changed) {
+      countsFor(counts, from)[sourceKey] += 1
+      countsFor(counts, to)[targetKey] += 1
+      for (const bridge of bridges) {
+        if (bridge === from || bridge === to) continue
+        if (closures.get(bridge)?.has(to) === true) countsFor(counts, bridge)[bridgeKey] += 1
+      }
     }
   }
 }
@@ -414,12 +413,14 @@ function fileContributions(
   context: ContributionContext,
 ): FixedSetFileContribution[] {
   const rows: FixedSetFileContribution[] = []
-  for (const [path, value] of counts) {
+  for (const [path, layer] of context.layer) {
+    const value = counts.get(path)
+    if (!value) continue
     const contribution = value.addedSource + value.addedTarget + value.addedBridge
     const removedContribution = value.removedSource + value.removedTarget + value.removedBridge
     rows.push({
       path,
-      layer: context.layer.get(path) ?? '',
+      layer,
       newModule: context.added.has(path),
       addedSource: value.addedSource,
       addedTarget: value.addedTarget,

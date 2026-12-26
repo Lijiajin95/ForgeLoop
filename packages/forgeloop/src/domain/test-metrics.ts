@@ -3,6 +3,7 @@ import type { DevCandidateFact, DevMetricFacts } from './dev-metrics.js'
 import type { FaultInjectionMetrics } from './fault-injection.js'
 import type { DeliveryArchive } from './delivery-archive.js'
 import { asRecord } from './json.js'
+import { durationPercentiles } from './order-statistics.js'
 import { rateOf, type ReliabilityRate } from './reliability.js'
 
 export interface TestMetricsWindow {
@@ -928,13 +929,6 @@ function latestEvidenceCoverage(
   return coverage
 }
 
-function percentile(values: readonly number[], fraction: number): number | null {
-  if (values.length === 0) return null
-  const sorted = [...values].sort((left, right) => left - right)
-  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(fraction * sorted.length) - 1))
-  return Math.round(sorted[index] ?? 0)
-}
-
 export function computeVerificationEfficiency(input: {
   readonly reports: readonly VerificationReportFact[]
   readonly from: Date | null
@@ -972,6 +966,7 @@ export function computeVerificationEfficiency(input: {
       }
     }
   }
+  const wallClock = durationPercentiles(wallClocks)
   return {
     attempts: attempts.length,
     attemptsWithCommandStats,
@@ -982,8 +977,8 @@ export function computeVerificationEfficiency(input: {
     executedDurationMs,
     reusedOriginalDurationMs,
     wallClockSamples: wallClocks.length,
-    wallClockP50Ms: percentile(wallClocks, 0.5),
-    wallClockP95Ms: percentile(wallClocks, 0.95),
+    wallClockP50Ms: wallClock.p50,
+    wallClockP95Ms: wallClock.p95,
     reuseViolations,
   }
 }

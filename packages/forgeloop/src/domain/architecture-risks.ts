@@ -10,6 +10,8 @@
  * `previousFindings`; findings match by `id` (`kind::detectionObject`). `sustainedCommitCount` counts
  * consecutive observation points in the current episode (one evaluation is normally one commit).
  */
+import { reachablePaths } from './architecture-reachability.js'
+
 export const ARCHITECTURE_RISK_ALGORITHM = {
   id: 'forgeloop-architecture-candidate-risks',
   version: '1.0.0',
@@ -644,9 +646,9 @@ const RISK_KIND_META: Readonly<Record<ArchitectureRiskKind, RiskKindMeta>> = {
   },
 }
 
-const KIND_INDEX = new Map<ArchitectureRiskKind, number>(
-  ARCHITECTURE_RISK_KINDS.map((kind, index): [ArchitectureRiskKind, number] => [kind, index]),
-)
+function kindRank(kind: ArchitectureRiskKind): number {
+  return Math.max(0, ARCHITECTURE_RISK_KINDS.indexOf(kind))
+}
 
 interface FindingSeed<K extends ArchitectureRiskKind, E> {
   readonly kind: K
@@ -697,19 +699,20 @@ interface PreparedCommit {
   readonly files: readonly string[]
 }
 
-interface CoChangePair {
-  readonly a: string
-  readonly b: string
-  readonly commits: readonly string[]
+interface FileHistory {
+  readonly path: string
+  readonly commits: PreparedCommit[]
+  readonly partners: Map<string, CoChangePair>
 }
-
+interface CoChangePair {
+  readonly left: FileHistory
+  readonly right: FileHistory
+  readonly commits: [PreparedCommit, ...PreparedCommit[]]
+}
 interface PreparedHistory {
   readonly commits: readonly PreparedCommit[]
   readonly reason: string | null
-  readonly changeCounts: ReadonlyMap<string, number>
-  readonly fileCommits: ReadonlyMap<string, readonly string[]>
-  readonly atBySha: ReadonlyMap<string, string>
-  readonly partners: ReadonlyMap<string, ReadonlyMap<string, number>>
+  readonly files: ReadonlyMap<string, FileHistory>
   readonly pairs: readonly CoChangePair[]
 }
 
@@ -846,20 +849,6 @@ function prepareGraph(input: RiskGraphInput | undefined): PreparedGraph | null {
   }
 }
 
-function addPartner(
-  partners: Map<string, Map<string, number>>,
-  from: string,
-  to: string,
-  coChanges: number,
-): void {
-  const existing = partners.get(from)
-  if (existing === undefined) {
-    partners.set(from, new Map([[to, coChanges]]))
-    return
-  }
-  existing.set(to, (existing.get(to) ?? 0) + coChanges)
-}
-
 function normalizeHistoryCommits(input: readonly RiskCommitFact[]): PreparedCommit[] {
   const seen = new Set<string>()
   const commits: PreparedCommit[] = []
@@ -878,42 +867,34 @@ function normalizeHistoryCommits(input: readonly RiskCommitFact[]): PreparedComm
   )
 }
 
-function collectFileHistory(commits: readonly PreparedCommit[]): {
-  readonly changeCounts: Map<string, number>
-  readonly fileCommits: Map<string, string[]>
-  readonly atBySha: Map<string, string>
-} {
-  const changeCounts = new Map<string, number>()
-  const fileCommits = new Map<string, string[]>()
-  const atBySha = new Map<string, string>()
+function collectFileHistory(commits: readonly PreparedCommit[]) {
+  const files = new Map<string, FileHistory>()
+  const pairs: CoChangePair[] = []
   for (const commit of commits) {
-    atBySha.set(commit.sha, commit.at)
-    for (const file of commit.files) {
-      changeCounts.set(file, (changeCounts.get(file) ?? 0) + 1)
-      const list = fileCommits.get(file)
-      if (list === undefined) fileCommits.set(file, [commit.sha])
-      else list.push(commit.sha)
-    }
-  }
-  return { changeCounts, fileCommits, atBySha }
-}
-
-function collectCoChangePairs(commits: readonly PreparedCommit[]): CoChangePair[] {
-  const pairMap = new Map<string, { a: string; b: string; commits: string[] }>()
-  for (const commit of commits) {
-    for (const left of commit.files) {
-      for (const right of commit.files) {
-        if (compareText(left, right) >= 0) continue
-        const key = left + '\u0000' + right
-        const existing = pairMap.get(key)
-        if (existing === undefined) pairMap.set(key, { a: left, b: right, commits: [commit.sha] })
-        else existing.commits.push(commit.sha)
+    const touched: FileHistory[] = []
+    for (const path of commit.files) {
+      let file = files.get(path)
+      if (file === undefined) {
+        file = { path, commits: [], partners: new Map() }
+        files.set(path, file)
       }
+      file.commits.push(commit)
+      for (const other of touched) {
+        const pair = other.partners.get(path)
+        if (pair === undefined) {
+          const created: CoChangePair = { left: other, right: file, commits: [commit] }
+          other.partners.set(path, created)
+          file.partners.set(other.path, created)
+          pairs.push(created)
+        } else pair.commits.push(commit)
+      }
+      touched.push(file)
     }
   }
-  return [...pairMap.values()].sort(
-    (left, right) => compareText(left.a, right.a) || compareText(left.b, right.b),
+  pairs.sort(
+    (a, b) => compareText(a.left.path, b.left.path) || compareText(a.right.path, b.right.path),
   )
+  return { files, pairs }
 }
 
 function prepareHistory(
@@ -922,19 +903,12 @@ function prepareHistory(
 ): PreparedHistory | null {
   if (input === undefined) return null
   const commits = normalizeHistoryCommits(input.commits)
-  const history = collectFileHistory(commits)
-  const pairs = collectCoChangePairs(commits)
-  const partners = new Map<string, Map<string, number>>()
-  for (const pair of pairs) {
-    addPartner(partners, pair.a, pair.b, pair.commits.length)
-    addPartner(partners, pair.b, pair.a, pair.commits.length)
-  }
   const complete = input.complete !== false
   let reason: string | null = null
   if (!complete) reason = '提交历史被标记为不完整'
   else if (commits.length < thresholds.minHistoryCommits)
     reason = `提交历史样本不足: ${commits.length} < ${thresholds.minHistoryCommits}`
-  return { commits, reason, ...history, partners, pairs }
+  return { commits, reason, ...collectFileHistory(commits) }
 }
 
 function resolveThresholds(
@@ -1074,16 +1048,11 @@ function historyForAssessment(context: RiskContext): PreparedHistory | string {
   return history.reason ?? history
 }
 
-function evidenceRange(
-  history: PreparedHistory | null,
-  commits: readonly string[],
-  fallback: string,
-): { readonly firstSeen: string; readonly lastSeen: string } {
-  if (history === null || commits.length === 0) return { firstSeen: fallback, lastSeen: fallback }
-  const { first: firstSha, last: lastSha } = endpointsOf(commits, '证据提交')
+function commitEvidence(commits: readonly PreparedCommit[], fallback: string) {
   return {
-    firstSeen: history.atBySha.get(firstSha) ?? fallback,
-    lastSeen: history.atBySha.get(lastSha) ?? fallback,
+    commits: commits.map((commit) => commit.sha),
+    firstSeen: commits[0]?.at ?? fallback,
+    lastSeen: commits.at(-1)?.at ?? fallback,
   }
 }
 
@@ -1224,37 +1193,33 @@ function collectGodFunctions(
   functions: readonly RiskFunctionFact[],
 ): ArchitectureRiskFinding[] {
   const sorted = [...functions].sort(compareFunctions)
-  const nameCounts = new Map<string, number>()
-  for (const fn of sorted) nameCounts.set(fn.name, (nameCounts.get(fn.name) ?? 0) + 1)
-  const seenNames = new Map<string, number>()
   const findings: ArchitectureRiskFinding[] = []
-  for (const fn of sorted) {
-    const totalWithName = nameCounts.get(fn.name) ?? 0
-    const ordinal = (seenNames.get(fn.name) ?? 0) + 1
-    seenNames.set(fn.name, ordinal)
-    const detectionObject =
-      totalWithName > 1 ? `${file.path}#${fn.name}#${ordinal}` : `${file.path}#${fn.name}`
-    if (!godFunctionQualifies(fn, context.thresholds)) continue
-    const cognitive = fn.cognitiveComplexity ?? null
-    findings.push(
-      createFinding(context, {
-        kind: 'god-function',
-        detectionObject,
-        evidence: {
-          file: file.path,
-          functionName: fn.name,
-          line: fn.line ?? null,
-          sloc: fn.sloc,
-          cyclomaticComplexity: fn.cyclomaticComplexity,
-          cognitiveComplexity: cognitive,
-          maxNestingDepth: fn.maxNestingDepth ?? null,
-        },
-        files: [file.path],
-        functions: [{ file: file.path, name: fn.name, line: fn.line ?? null }],
-        firstSeen: context.observedAt,
-        lastSeen: context.observedAt,
-      }),
-    )
+  for (const [name, group] of Map.groupBy(sorted, (fn) => fn.name)) {
+    for (const [index, fn] of group.entries()) {
+      const detectionObject =
+        group.length > 1 ? `${file.path}#${name}#${index + 1}` : `${file.path}#${name}`
+      if (!godFunctionQualifies(fn, context.thresholds)) continue
+      const cognitive = fn.cognitiveComplexity ?? null
+      findings.push(
+        createFinding(context, {
+          kind: 'god-function',
+          detectionObject,
+          evidence: {
+            file: file.path,
+            functionName: fn.name,
+            line: fn.line ?? null,
+            sloc: fn.sloc,
+            cyclomaticComplexity: fn.cyclomaticComplexity,
+            cognitiveComplexity: cognitive,
+            maxNestingDepth: fn.maxNestingDepth ?? null,
+          },
+          files: [file.path],
+          functions: [{ file: file.path, name: fn.name, line: fn.line ?? null }],
+          firstSeen: context.observedAt,
+          lastSeen: context.observedAt,
+        }),
+      )
+    }
   }
   return findings
 }
@@ -1329,16 +1294,14 @@ function detectDivergentChange(context: RiskContext): DetectionOutcome {
   if (typeof history === 'string') return notEvaluatedOutcome(kind, history)
   const t = context.thresholds
   const findings: ArchitectureRiskFinding[] = []
-  const files = [...history.changeCounts].sort(([a], [b]) => compareText(a, b))
-  for (const [file, changeCount] of files) {
-    if (changeCount < t.divergentChangeCommits) continue
-    const partnerCounts = history.partners.get(file)
-    if (partnerCounts === undefined) continue
-    const partners = [...partnerCounts.entries()]
-      .map(([partner, coChanges]) => {
-        const partnerChangeCount = history.changeCounts.get(partner) ?? 0
-        const union = changeCount + partnerChangeCount - coChanges
-        return { path: partner, coChanges, jaccard: union === 0 ? 0 : coChanges / union }
+  const files = [...history.files.values()].sort((a, b) => compareText(a.path, b.path))
+  for (const file of files) {
+    const changeCount = file.commits.length
+    if (changeCount < t.divergentChangeCommits || file.partners.size === 0) continue
+    const partners = [...file.partners]
+      .map(([path, pair]) => {
+        const { coChangeCount, jaccard } = changeCouplingMetrics(pair)
+        return { path, coChanges: coChangeCount, jaccard }
       })
       .sort((left, right) => compareText(left.path, right.path))
     const distinctPartners = partners.length
@@ -1348,50 +1311,28 @@ function detectDivergentChange(context: RiskContext): DetectionOutcome {
       maxCoChangeJaccard > t.divergentChangeMaxJaccard
     )
       continue
-    const commits = history.fileCommits.get(file) ?? []
-    const range = evidenceRange(history, commits, context.observedAt)
     findings.push(
       createFinding(context, {
         kind,
-        detectionObject: file,
+        detectionObject: file.path,
         evidence: {
           changeCount,
           distinctPartners,
           maxCoChangeJaccard,
           partners: partners.slice(0, 20),
         },
-        files: [file],
-        commits,
-        firstSeen: range.firstSeen,
-        lastSeen: range.lastSeen,
+        files: [file.path],
+        ...commitEvidence(file.commits, context.observedAt),
       }),
     )
   }
   return evaluatedOutcome(kind, findings, [])
 }
 
-function reachableFrom(graph: PreparedGraph, start: string): ReadonlySet<string> {
-  const visited = new Set<string>([start])
-  const stack = [start]
-  for (let current = stack.pop(); current !== undefined; current = stack.pop()) {
-    for (const next of graph.outgoing.get(current) ?? []) {
-      if (visited.has(next)) continue
-      visited.add(next)
-      stack.push(next)
-    }
-  }
-  return visited
-}
-
-function changeCouplingMetrics(
-  pair: CoChangePair,
-  history: PreparedHistory,
-): { readonly coChangeCount: number; readonly jaccard: number } {
+function changeCouplingMetrics(pair: CoChangePair) {
   const coChangeCount = pair.commits.length
-  const changeCountA = history.changeCounts.get(pair.a) ?? 0
-  const changeCountB = history.changeCounts.get(pair.b) ?? 0
-  const union = changeCountA + changeCountB - coChangeCount
-  return { coChangeCount, jaccard: union === 0 ? 0 : coChangeCount / union }
+  const union = pair.left.commits.length + pair.right.commits.length - coChangeCount
+  return { coChangeCount, jaccard: coChangeCount / union }
 }
 
 function detectChangeCoupling(context: RiskContext): DetectionOutcome {
@@ -1405,45 +1346,48 @@ function detectChangeCoupling(context: RiskContext): DetectionOutcome {
   const reachable = (path: string): ReadonlySet<string> => {
     const cached = reachableCache.get(path)
     if (cached !== undefined) return cached
-    const computed = reachableFrom(graph, path)
+    const computed = reachablePaths([path], graph.outgoing)
     reachableCache.set(path, computed)
     return computed
   }
   const findings: ArchitectureRiskFinding[] = []
   const exclusions: RiskExclusion[] = []
   for (const pair of history.pairs) {
-    const metrics = changeCouplingMetrics(pair, history)
+    const metrics = changeCouplingMetrics(pair)
     if (
       metrics.coChangeCount < t.changeCouplingCoChanges ||
       metrics.jaccard < t.changeCouplingJaccard
     )
       continue
-    const object = pair.a + ' <-> ' + pair.b
-    if (!graph.byPath.has(pair.a) || !graph.byPath.has(pair.b)) {
+    const a = pair.left.path
+    const b = pair.right.path
+    const object = a + ' <-> ' + b
+    if (!graph.byPath.has(a) || !graph.byPath.has(b)) {
       exclusions.push({ kind, object, reason: 'unknown-graph-node' })
       continue
     }
-    if (reachable(pair.a).has(pair.b) || reachable(pair.b).has(pair.a)) continue
-    const range = evidenceRange(history, pair.commits, context.observedAt)
+    if (reachable(a).has(b) || reachable(b).has(a)) continue
     findings.push(
       createFinding(context, {
         kind,
         detectionObject: object,
         evidence: {
-          fileA: pair.a,
-          fileB: pair.b,
+          fileA: a,
+          fileB: b,
           coChangeCount: metrics.coChangeCount,
           jaccard: metrics.jaccard,
           dependencyPath: false as const,
         },
-        files: [pair.a, pair.b],
-        commits: pair.commits,
-        firstSeen: range.firstSeen,
-        lastSeen: range.lastSeen,
+        files: [a, b],
+        ...commitEvidence(pair.commits, context.observedAt),
       }),
     )
   }
   return evaluatedOutcome(kind, findings, exclusions)
+}
+
+function degreeOf(graph: PreparedGraph, path: string) {
+  return { fanIn: graph.fanIn.get(path) ?? 0, fanOut: graph.fanOut.get(path) ?? 0 }
 }
 
 function detectUnstableDependencies(context: RiskContext): DetectionOutcome {
@@ -1454,10 +1398,8 @@ function detectUnstableDependencies(context: RiskContext): DetectionOutcome {
   const findings: ArchitectureRiskFinding[] = []
   for (const edge of graph.edges) {
     if (edge.from === edge.to) continue
-    const fromFanIn = graph.fanIn.get(edge.from) ?? 0
-    const fromFanOut = graph.fanOut.get(edge.from) ?? 0
-    const toFanIn = graph.fanIn.get(edge.to) ?? 0
-    const toFanOut = graph.fanOut.get(edge.to) ?? 0
+    const { fanIn: fromFanIn, fanOut: fromFanOut } = degreeOf(graph, edge.from)
+    const { fanIn: toFanIn, fanOut: toFanOut } = degreeOf(graph, edge.to)
     const fromDenominator = fromFanIn + fromFanOut
     const toDenominator = toFanIn + toFanOut
     const fromInstability = fromFanOut / fromDenominator
@@ -1511,7 +1453,9 @@ function assessHighChurnShared(
   if (fact === undefined) return { evaluated: false, reason: 'missing-file-fact' }
   if (fact.churn === undefined) return { evaluated: false, reason: 'missing-churn' }
   const historyCount =
-    history !== null && history.reason === null ? (history.changeCounts.get(path) ?? 0) : undefined
+    history !== null && history.reason === null
+      ? (history.files.get(path)?.commits.length ?? 0)
+      : undefined
   const changeCount = historyCount ?? fact.changeCount
   const changeCountSource: 'history' | 'file-fact' | null =
     historyCount !== undefined ? 'history' : fact.changeCount !== undefined ? 'file-fact' : null
@@ -1550,8 +1494,7 @@ function detectHighChurnSharedModules(context: RiskContext): DetectionOutcome {
     }
     considered += 1
     if (!assessment.qualifies) continue
-    const commits = history === null ? [] : (history.fileCommits.get(path) ?? [])
-    const range = evidenceRange(history, commits, context.observedAt)
+    const commits = history?.files.get(path)?.commits ?? []
     findings.push(
       createFinding(context, {
         kind,
@@ -1563,9 +1506,7 @@ function detectHighChurnSharedModules(context: RiskContext): DetectionOutcome {
           changeCountSource: assessment.changeCountSource,
         },
         files: [path],
-        commits,
-        firstSeen: range.firstSeen,
-        lastSeen: range.lastSeen,
+        ...commitEvidence(commits, context.observedAt),
       }),
     )
   }
@@ -1895,7 +1836,7 @@ const DETECTORS: Readonly<
 
 function sortFindings(findings: readonly ArchitectureRiskFinding[]): ArchitectureRiskFinding[] {
   return [...findings].sort((left, right) => {
-    const byKind = (KIND_INDEX.get(left.kind) ?? 0) - (KIND_INDEX.get(right.kind) ?? 0)
+    const byKind = kindRank(left.kind) - kindRank(right.kind)
     if (byKind !== 0) return byKind
     return compareText(left.detectionObject, right.detectionObject)
   })
@@ -1973,7 +1914,7 @@ function applyLifecycle(
 
 function sortExclusions(exclusions: readonly RiskExclusion[]): RiskExclusion[] {
   return [...exclusions].sort((left, right) => {
-    const byKind = (KIND_INDEX.get(left.kind) ?? 0) - (KIND_INDEX.get(right.kind) ?? 0)
+    const byKind = kindRank(left.kind) - kindRank(right.kind)
     if (byKind !== 0) return byKind
     const byObject = compareText(left.object, right.object)
     if (byObject !== 0) return byObject

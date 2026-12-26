@@ -49,14 +49,10 @@ function unique(items: readonly string[]): string[] {
 }
 
 function runEvidence(run: VerificationCheckRun): string {
-  const state = run.aborted
-    ? '被中止'
-    : run.timedOut
-      ? '超时'
-      : run.exitCode === null
-        ? '无退出码'
-        : `退出码 ${run.exitCode}`
-  return `${run.label}（${state}）`
+  if (run.aborted) return `${run.label}（被中止）`
+  if (run.timedOut) return `${run.label}（超时）`
+  if (run.exitCode === null) return `${run.label}: ${run.output.slice(0, 200)}`
+  return `${run.label}（退出码 ${run.exitCode}）`
 }
 
 const COMMANDS_NOT_EXECUTED = '测试 Agent 没有通过工具执行方案中的命令'
@@ -189,7 +185,7 @@ function preBusinessFailure(
     return {
       kind: 'environment_error',
       reasons: [...blocking, ...noExitCode.map((run) => `测试命令未取得退出码：${run.label}`)],
-      evidence: noExitCode.map((run) => `${run.label}: ${run.output.slice(0, 200)}`),
+      evidence: noExitCode.map(runEvidence),
       requiresCodeChange: false,
       guidance: '命令无法启动或执行器异常；恢复环境后按同一方案复验，不要求研发改代码。',
     }

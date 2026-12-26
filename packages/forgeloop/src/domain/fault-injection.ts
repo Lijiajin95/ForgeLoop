@@ -1,3 +1,5 @@
+import { durationPercentiles } from './order-statistics.ts'
+
 export const FAULT_SCENARIOS = [
   { id: 'claim-crash', title: '任务领取后进程崩溃' },
   { id: 'dev-interrupt', title: '研发执行中断' },
@@ -92,13 +94,6 @@ function rateOfTrue(
   return total === 0 ? null : Math.round((trueCount / total) * 1000) / 10
 }
 
-function percentile(values: readonly number[], fraction: number): number | null {
-  if (values.length === 0) return null
-  const sorted = [...values].sort((left, right) => left - right)
-  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(fraction * sorted.length) - 1))
-  return Math.round(sorted[index] ?? 0)
-}
-
 export function computeFaultInjectionMetrics(
   records: readonly FaultInjectionRecord[],
 ): FaultInjectionMetrics {
@@ -136,6 +131,7 @@ export function computeFaultInjectionMetrics(
   const recoveryValues = records
     .map((record) => record.recoveryMs)
     .filter((value): value is number => value !== null)
+  const recovery = durationPercentiles(recoveryValues)
   return {
     scenarios,
     totalScenarios: FAULT_SCENARIOS.length,
@@ -152,8 +148,8 @@ export function computeFaultInjectionMetrics(
     autoRecoverySuccessRate: rateOfTrue(records, (record) => record.autoRecovered),
     duplicateSideEffects: records.reduce((total, record) => total + record.duplicateSideEffects, 0),
     consistencyAnomalies: records.reduce((total, record) => total + record.consistencyAnomalies, 0),
-    recoveryP50Ms: percentile(recoveryValues, 0.5),
-    recoveryP95Ms: percentile(recoveryValues, 0.95),
+    recoveryP50Ms: recovery.p50,
+    recoveryP95Ms: recovery.p95,
     recoverySamples: recoveryValues.length,
     failed: records.filter((record) => record.failed === true).length,
     alerts: records.filter((record) => record.alert === true).length,
