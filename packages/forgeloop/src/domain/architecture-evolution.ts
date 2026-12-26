@@ -570,9 +570,9 @@ function computeImpacts(
   dependencies: ReadonlyMap<string, readonly string[]>,
 ): ReadonlyMap<string, readonly string[]> {
   const result = new Map<string, readonly string[]>()
-  for (const path of dependencies.keys()) {
+  for (const [path, targets] of dependencies) {
     const visited = new Set<string>()
-    const queue: string[] = [...(dependencies.get(path) ?? [])]
+    const queue: string[] = [...targets]
     for (let position = 0; position < queue.length; position += 1) {
       const current = queue[position]
       if (current === undefined || visited.has(current)) continue
@@ -1885,26 +1885,26 @@ function propagationAggregates(
   effectiveCommitCount: number,
   totalFrequency: number,
 ) {
-  const covered = files.every((file) => file.impactedFileCount !== null)
   const weightSum = totalFrequency / effectiveCommitCount
   const normalizedWeightSum = files.reduce((sum, file) => sum + file.normalizedWeight, 0)
-  if (!covered) {
-    return {
-      covered,
-      weightSum,
-      normalizedWeightSum,
-      totalExposure: null,
-      weightedAverageImpact: null,
-      normalizedWeightedPropagationCost: null,
+  let totalExposure = 0
+  let weightedAverageImpact = 0
+  for (const file of files) {
+    if (file.impactedFileCount === null || file.exposure === null) {
+      return {
+        covered: false,
+        weightSum,
+        normalizedWeightSum,
+        totalExposure: null,
+        weightedAverageImpact: null,
+        normalizedWeightedPropagationCost: null,
+      }
     }
+    totalExposure += file.exposure
+    weightedAverageImpact += file.normalizedWeight * file.impactedFileCount
   }
-  const totalExposure = files.reduce((sum, file) => sum + (file.exposure ?? 0), 0)
-  const weightedAverageImpact = files.reduce(
-    (sum, file) => sum + file.normalizedWeight * (file.impactedFileCount ?? 0),
-    0,
-  )
   return {
-    covered,
+    covered: true,
     weightSum,
     normalizedWeightSum,
     totalExposure,

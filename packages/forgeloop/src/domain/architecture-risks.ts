@@ -817,7 +817,7 @@ function prepareGraph(input: RiskGraphInput | undefined): PreparedGraph | null {
   const unresolved: string[] = []
   for (const node of nodes) {
     const targets = uniqueSorted(node.dependsOn)
-    outgoing.set(node.path, targets)
+    if (targets.length > 0) outgoing.set(node.path, targets)
     let externalTargets = 0
     for (const target of targets) {
       if (!byPath.has(target)) {
@@ -829,7 +829,7 @@ function prepareGraph(input: RiskGraphInput | undefined): PreparedGraph | null {
       externalTargets += 1
       fanInCounts.set(target, (fanInCounts.get(target) ?? 0) + 1)
     }
-    fanOutCounts.set(node.path, externalTargets)
+    if (externalTargets > 0) fanOutCounts.set(node.path, externalTargets)
   }
   let reason: string | null = null
   if (input.complete === false) reason = '依赖图被标记为不完整'

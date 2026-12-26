@@ -269,6 +269,12 @@ function resolveParameters(
   return parameters
 }
 
+function addNeighbor(index: Map<string, string[]>, path: string, neighbor: string): void {
+  const list = index.get(path)
+  if (list) list.push(neighbor)
+  else index.set(path, [neighbor])
+}
+
 function prepareGraph(nodes: readonly StructuralDecouplingNode[]): PreparedGraph {
   const sorted = [...nodes].sort((left, right) => compareText(left.path, right.path))
   const byPath = new Map<string, StructuralDecouplingNode>()
@@ -279,7 +285,6 @@ function prepareGraph(nodes: readonly StructuralDecouplingNode[]): PreparedGraph
   }
   const outgoing = new Map<string, readonly string[]>()
   const incomingLists = new Map<string, string[]>()
-  for (const path of byPath.keys()) incomingLists.set(path, [])
   const edges: GraphEdge[] = []
   const unresolved: string[] = []
   const selfLoops = new Set<string>()
@@ -294,12 +299,9 @@ function prepareGraph(nodes: readonly StructuralDecouplingNode[]): PreparedGraph
       known.push(target)
       edges.push({ from: node.path, to: target })
       if (target === node.path) selfLoops.add(node.path)
-      else {
-        const list = incomingLists.get(target)
-        if (list !== undefined) list.push(node.path)
-      }
+      else addNeighbor(incomingLists, target, node.path)
     }
-    outgoing.set(node.path, known)
+    if (known.length > 0) outgoing.set(node.path, known)
   }
   const incoming = new Map<string, readonly string[]>()
   for (const [path, list] of incomingLists) incoming.set(path, uniqueSorted(list))
@@ -370,26 +372,9 @@ function computeSccs(graph: PreparedGraph): string[][] {
 
 function computeLayerSccs(layers: readonly string[], layerEdges: readonly GraphEdge[]): string[][] {
   const outgoing = new Map<string, string[]>()
-  const incoming = new Map<string, string[]>()
-  for (const layer of layers) {
-    outgoing.set(layer, [])
-    incoming.set(layer, [])
-  }
-  for (const edge of layerEdges) {
-    const outList = outgoing.get(edge.from)
-    if (outList !== undefined) outList.push(edge.to)
-    const inList = incoming.get(edge.to)
-    if (inList !== undefined) inList.push(edge.from)
-  }
-  const graph: PreparedGraph = {
-    paths: layers,
-    outgoing: new Map([...outgoing].map(([key, list]) => [key, uniqueSorted(list)] as const)),
-    incoming: new Map([...incoming].map(([key, list]) => [key, uniqueSorted(list)] as const)),
-    edges: [],
-    unresolved: [],
-    selfLoops: new Set<string>(),
-  }
-  return computeSccs(graph)
+  for (const edge of layerEdges) addNeighbor(outgoing, edge.from, edge.to)
+  const nodes = layers.map((path) => ({ path, dependsOn: outgoing.get(path) ?? [] }))
+  return computeSccs(prepareGraph(nodes))
 }
 
 function declaredLayerOf(node: StructuralDecouplingNode): string | null {

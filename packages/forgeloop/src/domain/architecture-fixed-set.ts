@@ -205,7 +205,7 @@ function prepareGraph(input: FixedSetGraphInput): PreparedGraph {
     for (const target of targets) {
       if (!byPath.has(target)) issues.push('依赖目标不在模块集合中：' + node.path + ' → ' + target)
     }
-    outgoing.set(node.path, targets)
+    if (targets.length > 0) outgoing.set(node.path, targets)
   }
   return { nodes, byPath, outgoing, complete: declaredComplete && issues.length === 0, issues }
 }
@@ -336,12 +336,8 @@ function resolveRenames(
       applied.push(candidate)
     }
   }
-  ignored.sort(
-    (left, right) => compareText(left.from, right.from) || compareText(left.to, right.to),
-  )
-  const baselineIdentity = new Map<string, string>()
-  for (const { path } of baseline.nodes) baselineIdentity.set(path, path)
-  for (const { from, to } of applied) baselineIdentity.set(from, to)
+  ignored.sort((left, right) => compareText(left.from, right.from))
+  const baselineIdentity = new Map(applied.map(({ from, to }) => [from, to]))
   return { baselineIdentity, applied, ignored }
 }
 
