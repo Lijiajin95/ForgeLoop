@@ -177,6 +177,34 @@ it('does not keep polling when the database goes away during shutdown', async ()
     vi.useRealTimers()
   }
 })
+
+it('preserves accepted status when the ref lookup fails after polling stops', async () => {
+  const { root, second } = repo()
+  const storage = new Repository(Database.open(':memory:'))
+  const project = 'sample'
+  const monitor = new MainlineMonitor(storage, { project, projectPath: root, recordsRoot: root })
+  const previous = {
+    head: second,
+    state: 'ready',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    complete: 2,
+    total: 2,
+  } as const
+  const refLookup = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>()
+  vi.spyOn(workspace, 'runCommand').mockReturnValue(refLookup.promise)
+  try {
+    expect(queueArchitectureSync(storage.db.handle, project, previous)).toBe(true)
+    const checking = monitor.check()
+    const stopped = monitor.stop()
+    refLookup.resolve({ code: 2, stdout: '', stderr: 'ref unavailable' })
+    await Promise.all([checking, stopped])
+    expect(architectureSyncStatus(storage.db.handle, project)).toEqual(previous)
+  } finally {
+    await monitor.stop()
+    storage.close()
+  }
+})
+
 function repo() {
   const root = mkdtempSync(join(tmpdir(), 'mainline-base-'))
   dirs.push(root)
