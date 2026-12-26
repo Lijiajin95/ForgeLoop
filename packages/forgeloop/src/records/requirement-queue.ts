@@ -1,5 +1,6 @@
 import type { Database } from './db.js'
 import { num, text, type Row } from './rows.js'
+import { RuleViolationError } from '../domain/errors.js'
 import { QUEUE_CLAIMED, QUEUE_QUEUED } from '../domain/requirement-queue.js'
 import type {
   NewQueueEntry,
@@ -26,19 +27,37 @@ export class SqliteRequirementQueueStore implements RequirementQueueStore {
   }
 
   append(entry: NewQueueEntry): RequirementQueueEntry {
+    return this.db.transaction(() => this.insert(entry))
+  }
+
+  reschedule(entry: NewQueueEntry): RequirementQueueEntry {
     return this.db.transaction(() => {
-      const row = this.db
-        .prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM requirement_queue')
-        .get()
-      const sequence = num(row, 'next', 1)
-      this.db.handle
-        .prepare(
-          `INSERT INTO requirement_queue (req_id, project, enqueued_at, sequence, state, claimed_at)
-           VALUES (?, ?, ?, ?, ?, '')`,
+      const existing = this.find(entry.requirementId)
+      if (!existing) return this.insert(entry)
+      if (existing.project !== entry.project) {
+        throw new RuleViolationError(
+          `队列中的需求 ${entry.requirementId} 属于项目 ${existing.project}`,
         )
-        .run(entry.requirementId, entry.project, entry.enqueuedAt, sequence, QUEUE_QUEUED)
-      return { ...entry, sequence, state: QUEUE_QUEUED, claimedAt: '' }
+      }
+      this.db.handle
+        .prepare("UPDATE requirement_queue SET state = 'queued', claimed_at = '' WHERE req_id = ?")
+        .run(entry.requirementId)
+      return { ...existing, state: QUEUE_QUEUED, claimedAt: '' }
     })
+  }
+
+  private insert(entry: NewQueueEntry): RequirementQueueEntry {
+    const row = this.db
+      .prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM requirement_queue')
+      .get()
+    const sequence = num(row, 'next', 1)
+    this.db.handle
+      .prepare(
+        `INSERT INTO requirement_queue (req_id, project, enqueued_at, sequence, state, claimed_at)
+         VALUES (?, ?, ?, ?, ?, '')`,
+      )
+      .run(entry.requirementId, entry.project, entry.enqueuedAt, sequence, QUEUE_QUEUED)
+    return { ...entry, sequence, state: QUEUE_QUEUED, claimedAt: '' }
   }
 
   find(requirementId: string): RequirementQueueEntry | null {

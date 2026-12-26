@@ -26,6 +26,7 @@ export interface NewQueueEntry {
  */
 export interface RequirementQueueStore {
   append(entry: NewQueueEntry): RequirementQueueEntry
+  reschedule(entry: NewQueueEntry): RequirementQueueEntry
   find(requirementId: string): RequirementQueueEntry | null
   list(): readonly RequirementQueueEntry[]
   claimNext(claimedAt: string): RequirementQueueEntry | null
@@ -62,18 +63,34 @@ export class RequirementQueue {
   }
 
   enqueue(input: EnqueueInput): RequirementQueueEntry {
+    const identity = this.identityOf(input)
+    if (this.store.find(identity.requirementId)) {
+      throw new RuleViolationError(`需求 ${identity.requirementId} 已在队列中，不能重复入队`)
+    }
+    return this.store.append({
+      ...identity,
+      enqueuedAt: normalizeEnqueuedAt(input.enqueuedAt ?? this.now()),
+    })
+  }
+
+  rescheduleRevision(input: EnqueueInput, analyze: boolean): void {
+    const identity = this.identityOf(input)
+    if (analyze) {
+      this.store.reschedule({
+        ...identity,
+        enqueuedAt: normalizeEnqueuedAt(input.enqueuedAt ?? this.now()),
+      })
+    } else if (this.store.find(identity.requirementId)?.project === identity.project) {
+      this.store.remove(identity.requirementId)
+    }
+  }
+
+  private identityOf(input: EnqueueInput): Pick<NewQueueEntry, 'requirementId' | 'project'> {
     const requirementId = input.requirementId.trim()
     const project = input.project.trim()
     if (!requirementId) throw new RuleViolationError('入队需求的身份不能为空')
     if (!project) throw new RuleViolationError('入队需求必须绑定项目')
-    if (this.store.find(requirementId)) {
-      throw new RuleViolationError(`需求 ${requirementId} 已在队列中，不能重复入队`)
-    }
-    return this.store.append({
-      requirementId,
-      project,
-      enqueuedAt: normalizeEnqueuedAt(input.enqueuedAt ?? this.now()),
-    })
+    return { requirementId, project }
   }
 
   claimNext(): RequirementQueueEntry | null {
@@ -112,6 +129,19 @@ export class MemoryRequirementQueueStore implements RequirementQueueStore {
     }
     this.entries.set(record.requirementId, record)
     return record
+  }
+
+  reschedule(entry: NewQueueEntry): RequirementQueueEntry {
+    const existing = this.entries.get(entry.requirementId)
+    if (!existing) return this.append(entry)
+    if (existing.project !== entry.project) {
+      throw new RuleViolationError(
+        `队列中的需求 ${entry.requirementId} 属于项目 ${existing.project}`,
+      )
+    }
+    const queued: RequirementQueueEntry = { ...existing, state: QUEUE_QUEUED, claimedAt: '' }
+    this.entries.set(queued.requirementId, queued)
+    return queued
   }
 
   find(requirementId: string): RequirementQueueEntry | null {

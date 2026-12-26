@@ -131,7 +131,13 @@ export interface RuntimeOptions {
 
 import { existingPackageNames, planReviewBlocking } from './service-helpers.js'
 
-import { AnalysisQueue, analysisModeOf } from './analysis-queue.js'
+import {
+  AnalysisQueue,
+  QUEUED_ANALYSIS_SOURCE,
+  analysisModeOf,
+  queuedAnalysisSource,
+  queuedAnalysisVersionOf,
+} from './analysis-queue.js'
 
 export class ForgeLoopRuntime {
   readonly config: ForgeLoopConfig
@@ -381,8 +387,8 @@ export class ForgeLoopRuntime {
     const queued = this.requestOperation({
       reqId: requirement.reqId,
       action: 'analyze',
-      by: 'system:intake',
-      source: 'system:intake',
+      by: QUEUED_ANALYSIS_SOURCE,
+      source: queuedAnalysisSource(requirement.versions.length),
     })
     return queued.ok
   }
@@ -563,6 +569,7 @@ ${answer}`
     if (isTerminal(requirement.status)) {
       return fail('terminal', `需求 ${reqId} 已处于终态 ${requirement.status}，不能再分析`)
     }
+    if (this.repo.activeStop(reqId)) return fail('stopped', `需求 ${reqId} 已停止`)
     const outcome = await this.executionPlan.executeAnalysis(
       reqId,
       signal ?? new AbortController().signal,
@@ -1380,7 +1387,12 @@ ${answer}`
     for (const request of requests) {
       if (request.action === 'analyze') {
         const requirement = this.repo.getRequirement(request.reqId)
-        if (requirement && !isTerminal(requirement.status)) {
+        if (
+          requirement &&
+          !isTerminal(requirement.status) &&
+          !this.repo.activeStop(request.reqId) &&
+          !this.intakeAnalysisSuperseded(request, requirement)
+        ) {
           this.repo.setStatus(
             request.reqId,
             ANALYSIS_FAILED,
@@ -1772,6 +1784,12 @@ ${answer}`
       return { state: 'failed', detail: `需求已处于终态 ${requirement.status}` }
     }
     if (request.action === 'analyze') {
+      if (this.intakeAnalysisSuperseded(request, requirement)) {
+        return { state: 'failed', detail: '需求已修订，原分析请求已过期' }
+      }
+      if (this.repo.activeStop(request.reqId)) {
+        return { state: 'failed', detail: `需求 ${request.reqId} 已停止` }
+      }
       return this.executionPlan.executeAnalysis(
         request.reqId,
         signal,
@@ -1812,6 +1830,18 @@ ${answer}`
       }
     }
     return this.advancePipeline.executeContinuousAdvance(request.reqId, signal, request.requestId)
+  }
+
+  private intakeAnalysisSuperseded(
+    request: ServiceRequestRecord,
+    requirement: Requirement,
+  ): boolean {
+    const version = queuedAnalysisVersionOf(request.source)
+    if (version !== null) return version !== requirement.versions.length
+    return (
+      request.source === QUEUED_ANALYSIS_SOURCE &&
+      this.requirementQueue.pending().some((entry) => entry.requirementId === request.reqId)
+    )
   }
 
   private async reviewPlan(
