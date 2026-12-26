@@ -538,3 +538,54 @@ describe('design document unusable inputs', () => {
     runtime.close()
   })
 })
+
+it('schedules analysis by default on intake without requeueing an unchanged document', () => {
+  const root = projectRoot()
+  const path = 'docs/product/created.md'
+  writeDoc(root, path, DOC)
+  const runtime = runtimeFor(root)
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+    const { reqId } = dataOf(intake.intake(input))
+    expect(runtime.repo.requestsFor(reqId)).toMatchObject([{ action: 'analyze', state: 'pending' }])
+    expect(dataOf(intake.intake(input))).toMatchObject({
+      reqId,
+      outcome: 'duplicate',
+      requirementVersion: 1,
+    })
+    expect(runtime.repo.requestsFor(reqId)).toHaveLength(1)
+  } finally {
+    runtime.close()
+  }
+})
+
+it('schedules analysis by default when revising a previously unqueued document', () => {
+  const root = projectRoot()
+  const path = 'docs/product/queue.md'
+  writeDoc(root, path, DOC)
+  const runtime = runtimeFor(root)
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+    const created = dataOf(intake.intake({ ...input, analyze: false }))
+    expect(created.outcome).toBe('created')
+    const reqId = created.reqId
+    expect(runtime.repo.requestsFor(reqId)).toEqual([])
+    writeDoc(root, path, DOC_REVISED)
+    const changed = intake.intake(input)
+    expect(dataOf(changed)).toMatchObject({ reqId, outcome: 'revised', requirementVersion: 2 })
+    expect(changed.message).toContain('已入队')
+    expect(dataOf(intake.intake(input))).toMatchObject({
+      reqId,
+      outcome: 'duplicate',
+      requirementVersion: 2,
+    })
+    expect(runtime.repo.getRequirement(reqId)?.versions).toHaveLength(2)
+    expect(
+      runtime.repo.requestsFor(reqId).filter((request) => request.state === 'pending'),
+    ).toHaveLength(1)
+  } finally {
+    runtime.close()
+  }
+})

@@ -312,14 +312,16 @@ export class ExecutionDev {
     writeFileSync(join(input.taskDir, 'candidate.diff'), readFileSync(input.capture.diffPath))
   }
 
+  private writeSelfVerification(attemptDir: string, taskDir: string, reportJson: string): void {
+    writeFileSync(join(attemptDir, 'self-verification.json'), reportJson, 'utf8')
+    writeFileSync(join(taskDir, 'self-verification.json'), reportJson)
+  }
+
   private persistSelfVerification(input: {
     text: string
     attemptDir: string
     taskDir: string
     inputKind: 'requirement' | 'problem'
-    reqId: string
-    plan: TaskPlan
-    task: PlannedTask
   }):
     | {
         blocked: {
@@ -329,9 +331,8 @@ export class ExecutionDev {
           clarification?: { question: string; context: string }
         }
       }
-    | { blocked?: undefined; selfVerification?: SelfVerificationReport } {
+    | { blocked?: undefined; reportJson: string; selfVerification?: SelfVerificationReport } {
     const parsed = parseSelfVerificationReport(input.text)
-    const reportPath = join(input.attemptDir, 'self-verification.json')
     const reportJson = `${JSON.stringify(
       parsed ?? {
         mode: 'independent',
@@ -349,8 +350,7 @@ export class ExecutionDev {
       null,
       2,
     )}\n`
-    writeFileSync(reportPath, reportJson, 'utf8')
-    writeFileSync(join(input.taskDir, 'self-verification.json'), reportJson)
+    this.writeSelfVerification(input.attemptDir, input.taskDir, reportJson)
     if (parsed?.needsClarification) {
       return {
         blocked: {
@@ -376,7 +376,7 @@ export class ExecutionDev {
         }
       }
     }
-    return { ...(parsed === null ? {} : { selfVerification: parsed }) }
+    return { reportJson, ...(parsed === null ? {} : { selfVerification: parsed }) }
   }
 
   private async recordDeliveredTask(input: {
@@ -625,9 +625,6 @@ export class ExecutionDev {
         attemptDir,
         taskDir,
         inputKind: input.inputKind,
-        reqId: input.reqId,
-        plan: input.plan,
-        task: input.task,
       })
       if (earlySelf.blocked) {
         this.deps.recordRun(input.reqId, input.plan, input.task, {
@@ -644,7 +641,8 @@ export class ExecutionDev {
           taskDir,
           attempt,
           headBefore,
-          text: result.text,
+          reportJson: earlySelf.reportJson,
+          selfVerification: earlySelf.selfVerification,
         })
       } catch (error) {
         const reason = spawnFailureReason(error)
@@ -741,9 +739,11 @@ export class ExecutionDev {
     taskDir: string
     attempt: number
     headBefore: string
-    text: string
+    reportJson: string
+    selfVerification: SelfVerificationReport | undefined
   }): Promise<{ retry: string; failure: string } | { done: DevelopTaskResult }> {
-    const { input, attemptDir, taskDir, attempt, headBefore, text } = context
+    const { input, attemptDir, taskDir, attempt, headBefore, reportJson, selfVerification } =
+      context
     const status = await git(input.workspace, ['status', '--porcelain=v1', '--untracked-files=all'])
     if (needsNoChangeRetry(status)) {
       return {
@@ -825,23 +825,7 @@ export class ExecutionDev {
       ['commit', '-qm', `forgeloop: task ${input.task.taskId}`],
       input.workspace,
     )
-    const selfCheck = this.persistSelfVerification({
-      text,
-      attemptDir,
-      taskDir,
-      inputKind: input.inputKind,
-      reqId: input.reqId,
-      plan: input.plan,
-      task: input.task,
-    })
-    if (selfCheck.blocked) {
-      this.deps.recordRun(input.reqId, input.plan, input.task, {
-        state: TASK_RUN_BLOCKED,
-        reason: selfCheck.blocked.reason,
-      })
-      return { done: selfCheck.blocked }
-    }
-    const selfVerification = selfCheck.selfVerification
+    this.writeSelfVerification(attemptDir, taskDir, reportJson)
     await this.recordDeliveredTask({
       reqId: input.reqId,
       plan: input.plan,

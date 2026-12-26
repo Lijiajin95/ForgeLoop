@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
+import { RuleViolationError } from '../src/domain/errors.js'
+import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ExecutionPlan } from '../src/runtime/execution-plan.js'
@@ -122,7 +124,7 @@ function result(text: string, status: AgentRunResult['status'] = 'completed'): A
   }
 }
 
-function executionPlan(): ExecutionPlan {
+function executionPlan(onRun?: (prompt: string) => AgentRunResult): ExecutionPlan {
   return new ExecutionPlan({
     config,
     repo,
@@ -131,7 +133,7 @@ function executionPlan(): ExecutionPlan {
     runner: {
       run: (request: { prompt: string }) => {
         runnerCalls.push({ prompt: request.prompt })
-        return Promise.resolve(responses.shift() ?? result('{}'))
+        return Promise.resolve(onRun?.(request.prompt) ?? responses.shift() ?? result('{}'))
       },
     },
     existingPackages: () => [],
@@ -279,4 +281,82 @@ describe('execution plan failure paths', () => {
     expect(plan?.tasks).toHaveLength(2)
     expect(statuses.at(-1)?.[1]).toBe('plan_proposed')
   })
+})
+
+describe('analysis lifecycle and bounded corrections', () => {
+  const reply = structuredSpecOf({
+    goal: '实现一个改动',
+    scenarios: ['离线检索'],
+    acceptance_criteria: ['显示已保存的订单'],
+    clarifications: [],
+  })
+
+  it('records a late response as stale if the requirement disappears before the turn returns', async () => {
+    analysis = null
+    const execution = executionPlan(() => {
+      requirement = null
+      return result(reply)
+    })
+    const outcome = await execution.executeAnalysis('req-1', new AbortController().signal)
+    expect(outcome).toMatchObject({
+      state: 'failed',
+      stale: true,
+      detail: '分析结果已过期，只保留审计记录：需求已不存在',
+    })
+    expect(repo.analysisAttempts('req-1', 1)).toMatchObject([
+      { attempt: 1, outcome: 'stale', detail: '结果迟到已丢弃：需求已不存在' },
+    ])
+    expect(execution.isAnalyzing('req-1', 1)).toBe(false)
+    expect(statuses).toEqual([])
+  })
+
+  it.each(['library', 'revision'])(
+    'keeps the %s rejection and retries with a bounded correction in a single shared analysis',
+    async (fault) => {
+      analysis = null
+      if (fault === 'library') {
+        const folder = join(root, 'docs', 'product', 'library')
+        mkdirSync(folder, { recursive: true })
+        const header = {
+          id: 'scope.rule',
+          title: '检索',
+          status: 'confirmed',
+          topics: ['scope'],
+          summary: '离线检索必须可用',
+          source: 'user:test',
+          updatedAt: '2026-11-01',
+          always: true,
+        }
+        writeFileSync(
+          join(folder, 'scope.rule.md'),
+          '<!-- library\n' + JSON.stringify(header) + '\n-->\n\n# 检索\n\n必须可用\n',
+        )
+      } else {
+        vi.spyOn(repo, 'nextAnalysisVersion').mockImplementation(() => {
+          throw new RuleViolationError('分析版本冲突')
+        })
+      }
+      const execution = executionPlan((prompt) =>
+        result(withPromptRequirementSource(prompt, reply)),
+      )
+      const signal = new AbortController().signal
+      const [first, second] = await Promise.all([
+        execution.executeAnalysis('req-1', signal),
+        execution.executeAnalysis('req-1', signal),
+      ])
+      expect(first.state, first.detail).toBe('failed')
+      expect(second).toEqual(first)
+      const code = fault === 'library' ? 'library_review.invalid' : 'rule_violation'
+      const path = fault === 'library' ? 'library_review' : '（未定位到字段）'
+      expect(first.detail).toContain(code)
+      expect(runnerCalls).toHaveLength(2)
+      expect(runnerCalls[1]?.prompt).toContain('code=' + code + ' path=' + path)
+      const attempts = repo.analysisAttempts('req-1', 1)
+      expect(attempts).toMatchObject([
+        { attempt: 1, outcome: 'failed', failureKind: 'structural', failureCode: code },
+        { attempt: 2, outcome: 'failed', failureKind: 'structural', failureCode: code },
+      ])
+      expect(execution.isAnalyzing('req-1', 1)).toBe(false)
+    },
+  )
 })

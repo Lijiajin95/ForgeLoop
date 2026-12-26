@@ -456,3 +456,35 @@ describe('customer decision resolution outcomes', () => {
     expect(runtime.admissionDecision('req-plain')?.admit).toBe(true)
   })
 })
+
+it('keeps a repeated conflict tied to one decision across analysis revisions', () => {
+  const reqId = 'req-repeat'
+  submitAndAnalyze(reqId)
+  runtime.repo.recordAnalysis({
+    reqId,
+    analysisVersion: 2,
+    requirementVersion: 1,
+    goal: '目标',
+    scenarios: ['场景'],
+    acceptanceCriteria: ['验收'],
+    clarifications: [],
+    conflicts: [conflict],
+    createdAt: '2026-11-09T00:02:00.000Z',
+  })
+  const input = {
+    reqId,
+    existingReqId: conflict.existingReqId,
+    decision: 'replace' as const,
+    reason: '替换旧承诺',
+    by: OWNER,
+    source: 'web-decision:session:replace',
+  }
+  const first = runtime.resolveCommitment(input)
+  expect(first.ok).toBe(true)
+  const decisionId = stringFieldOf(first.data, 'decisionId')
+  const replay = runtime.resolveCommitment({ ...input, decisionId })
+  expect(replay).toMatchObject({ ok: true, data: { decisionId, requirementVersion: 1 } })
+  expect(runtime.repo.commitments.customerDecisions(reqId)).toMatchObject([
+    { decisionId, existingReqId: 'req-old' },
+  ])
+})

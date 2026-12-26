@@ -338,3 +338,45 @@ describe('coordinator stall detection', () => {
     }
   })
 })
+
+it('uses the default watchdog cutoff without a turn limit and closes the abandoned action once', async () => {
+  replaceTurnLimit(-1)
+  const reqId = submit('没有回合上限的任务')
+  const requestId = 'rq-default-watchdog'
+  const coordinator = makeCoordinator()
+  coordinator.start()
+  await settle(220)
+  const start = new Date(clock).toISOString()
+  runtime.repo.recordRequest({
+    requestId,
+    reqId,
+    project: 'testproj',
+    planVersion: 1,
+    action: 'advance',
+    requestedBy: 'test',
+    source: 'test',
+    now: start,
+  })
+  expect(runtime.repo.claimNextRequest('test-owner', start)?.requestId).toBe(requestId)
+  const actionId = 'act-' + requestId
+  runtime.repo.startAction({
+    actionId,
+    taskId: reqId,
+    node: 'advance',
+    role: 'coordinator',
+    detail: 'advance 请求 ' + requestId,
+    now: start,
+    pid: 1,
+  })
+  clock += 3_599_000
+  expect(await coordinator.runWatchdog()).toBe(0)
+  expect(runtime.repo.action(actionId)?.state).toBe('started')
+  clock += 2000
+  expect(await coordinator.runWatchdog()).toBe(1)
+  expect(runtime.repo.action(actionId)?.detail).toContain(
+    '停滞阈值 60 分钟（来源：默认阈值，未配置每回合上限）',
+  )
+  expect(runtime.repo.request(requestId)?.state).toBe('failed')
+  expect(await coordinator.runWatchdog()).toBe(0)
+  expect(runtime.repo.pendingRequests('testproj')).toEqual([])
+})

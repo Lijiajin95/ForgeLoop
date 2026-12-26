@@ -339,3 +339,25 @@ describe('recoverInterruptedSubagents', () => {
     expect(fixtureState.executed).toBe(0)
   })
 })
+
+it('does not replay a review already claimed by a different runtime', async () => {
+  const state = fixture({
+    links: [link({ phase: 'review' })],
+    analysis: { requirementVersion: 1 },
+    review: () => asyncResult(() => true),
+  })
+  const claims = new Set<string>()
+  const deps = {
+    ...state.deps,
+    claimRecovery: (reqId: string, phase: string) => {
+      const key = reqId + '-' + phase
+      if (claims.has(key)) return false
+      claims.add(key)
+      return true
+    },
+  }
+  expect(await recoverInterruptedSubagents(deps)).toEqual(['req-1:review:done'])
+  expect(await recoverInterruptedSubagents(deps)).toEqual([])
+  expect(state.reviewed).toBe(1)
+  expect(state.settled).toEqual([])
+})

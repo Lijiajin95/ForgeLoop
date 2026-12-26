@@ -311,3 +311,20 @@ describe('execution views fallbacks', () => {
     })
   })
 })
+
+it('counts only pending and claimed requests in task detail', () => {
+  const view = views(
+    repo({
+      requestsFor: () => [
+        { state: 'done' },
+        { state: 'failed' },
+        { state: 'pending' },
+        { state: 'claimed' },
+      ],
+    }),
+  )
+  expect(view.taskDetail('req-1', 't1')).toMatchObject({
+    ok: true,
+    data: { activeRequests: 2, waitingForInput: false },
+  })
+})
