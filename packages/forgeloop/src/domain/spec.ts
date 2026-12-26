@@ -927,9 +927,36 @@ export interface SpecValidationInput {
   readonly previous?: AnalysisSpec | null | undefined
   readonly requirementTexts?: readonly string[] | undefined
   readonly projectDocExists?: ((relative: string) => boolean) | undefined
+  readonly resolveLibraryCitation?: ((citation: LibraryCitation) => boolean) | undefined
   readonly knownRequirementIds?: readonly string[] | undefined
   readonly currentReqId?: string | undefined
   readonly historicalIds?: readonly string[] | undefined
+}
+
+export interface LibraryCitation {
+  readonly id: string
+  readonly version: number
+  readonly sha256: string
+}
+
+const LIBRARY_CITATION = /^library:([a-z0-9][a-z0-9._-]{0,63})@([1-9]\d*)#([0-9a-f]{64})$/u
+
+function parseLibraryCitation(value: string): LibraryCitation | null {
+  const match = LIBRARY_CITATION.exec(value)
+  if (!match) return null
+  const id = match[1]
+  const versionText = match[2]
+  const sha256 = match[3]
+  if (id === undefined || versionText === undefined || sha256 === undefined) return null
+  const version = Number(versionText)
+  if (!Number.isSafeInteger(version)) return null
+  return { id, version, sha256 }
+}
+
+function safeProjectDocPath(path: string): boolean {
+  if (!path || path.includes('\0')) return false
+  if (path.startsWith('/') || path.startsWith('\\') || /^[A-Za-z]:/u.test(path)) return false
+  return !path.split(/[\\/]/u).some((segment) => segment === '..')
 }
 
 function normalizeQuote(text: string): string {
@@ -952,6 +979,41 @@ function quoteSubstance(text: string): string {
   ).replaceAll(/[；;、,，。]/gu, '')
 }
 
+function validateConvention(
+  point: BusinessPoint,
+  input: SpecValidationInput,
+  source: string,
+): void {
+  if (source.startsWith('library:')) {
+    const citation = parseLibraryCitation(source)
+    if (citation === null) {
+      throw new MalformedError(
+        `业务要点 ${point.id} 引用的版本化条目格式必须是 library:<id>@<正整数>#<64位小写sha256>：${source}`,
+      )
+    }
+    if (!input.resolveLibraryCitation) {
+      throw new MalformedError(
+        `业务要点 ${point.id} 的版本化条目来源缺少可用校验器，不能仅凭字符串格式作为可读证据：${source}`,
+      )
+    }
+    if (!input.resolveLibraryCitation(citation)) {
+      throw new MalformedError(
+        `业务要点 ${point.id} 引用的版本化条目不是本项目当前有效的已确认版本或正文摘要不匹配：${source}`,
+      )
+    }
+    return
+  }
+  const relative = source.split('#')[0]?.trim() ?? ''
+  if (relative && !safeProjectDocPath(relative)) {
+    throw new MalformedError(
+      `业务要点 ${point.id} 引用的项目约定文档路径不能越出项目目录：${source}`,
+    )
+  }
+  if (!relative || input.projectDocExists?.(relative) !== true) {
+    throw new MalformedError(`业务要点 ${point.id} 引用的项目约定文档不存在或不可读：${source}`)
+  }
+}
+
 function validatePointSource(point: BusinessPoint, input: SpecValidationInput): void {
   const source = point.source.trim()
   if (point.basis === 'user_requirement') {
@@ -969,13 +1031,7 @@ function validatePointSource(point: BusinessPoint, input: SpecValidationInput): 
     }
     return
   }
-  if (point.basis === 'project_convention') {
-    const relative = source.split('#')[0]?.trim() ?? ''
-    if (!relative || input.projectDocExists?.(relative) !== true) {
-      throw new MalformedError(`业务要点 ${point.id} 引用的项目约定文档不存在或不可读：${source}`)
-    }
-    return
-  }
+  if (point.basis === 'project_convention') return validateConvention(point, input, source)
   if (!/^https?:\/\/\S+$/u.test(source)) {
     throw new MalformedError(`业务要点 ${point.id} 的外部资料必须是 http(s) 地址：${source}`)
   }
@@ -1050,6 +1106,11 @@ function validateReferenceLocator(
   if (reference.kind === 'project_doc' && !/\.md$/iu.test(locator)) {
     throw new MalformedError(
       `查证依据 ${reference.id} 的 project_doc 必须是项目内 Markdown 文档（.md），实际 ${reference.locator}；代码文件不能作为查证依据，用户原文请改用 user_requirement，否则写成待澄清问题`,
+    )
+  }
+  if (reference.kind === 'project_doc' && locator && !safeProjectDocPath(locator)) {
+    throw new MalformedError(
+      `查证依据 ${reference.id} 引用的项目文档路径不能越出项目目录：${reference.locator}`,
     )
   }
   if (reference.kind === 'project_doc' && (!locator || projectDocExists?.(locator) !== true)) {
@@ -1328,8 +1389,17 @@ function validateReferences(spec: AnalysisSpec): void {
     if (!covered.has(point.id)) {
       throw new MalformedError(`业务要点 ${point.id} 没有对应的可观察验收项`)
     }
-    if (point.basis === 'project_convention' && !/\.md(?:#|$)/.test(point.source)) {
-      throw new MalformedError(`业务要点 ${point.id} 引用项目约定时必须给出项目文档路径`)
+    if (point.basis === 'project_convention') {
+      const source = point.source.trim()
+      if (source.startsWith('library:')) {
+        if (parseLibraryCitation(source) === null) {
+          throw new MalformedError(
+            `业务要点 ${point.id} 引用的项目约定版本化条目格式必须是 library:<id>@<正整数>#<64位小写sha256>`,
+          )
+        }
+      } else if (!/\.md$/iu.test(source.split('#')[0]?.trim() ?? '')) {
+        throw new MalformedError(`业务要点 ${point.id} 引用项目约定时必须给出项目文档路径`)
+      }
     }
   }
 }
