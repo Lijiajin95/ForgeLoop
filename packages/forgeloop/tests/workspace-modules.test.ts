@@ -44,6 +44,26 @@ afterEach(() => {
 })
 
 describe('dependency layout mirroring', () => {
+  it('keeps the host package out of a dependency-free snapshot while retaining local dependencies', () => {
+    const host = temp('forgeloop-host-')
+    const source = temp('forgeloop-source-')
+    const target = temp('forgeloop-target-')
+    const packagePath = 'packages/forgeloop'
+    const localPath = 'packages/other/node_modules/local-dep'
+    mkdirSync(join(host, packagePath, 'node_modules/host-only'), { recursive: true })
+    mkdirSync(join(source, packagePath), { recursive: true })
+    mkdirSync(join(source, localPath), { recursive: true })
+    const previous = process.cwd()
+    try {
+      process.chdir(host)
+      expect(linkDependencyLayout(source, target)).toBe('')
+    } finally {
+      process.chdir(previous)
+    }
+    expect(existsSync(join(target, packagePath, 'node_modules'))).toBe(false)
+    expect(existsSync(join(target, localPath))).toBe(true)
+  })
+
   it('links the root and every package-level node_modules', () => {
     const source = project()
     const target = temp('forgeloop-modules-target-')
