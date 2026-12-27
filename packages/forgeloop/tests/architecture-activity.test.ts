@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, afterEach, expect, it } from 'vitest'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
@@ -158,4 +159,27 @@ it('does not mistake an observed start or a method change for a regression', () 
   expect(alerts('a')).toMatchObject({ comparable: false, items: [] })
   expect(alerts('b')).toMatchObject({ comparable: true, items: [] })
   expect(alerts('c')).toMatchObject({ comparable: false, items: [] })
+})
+
+it('reads a pre-upgrade archive without inventing an activity revision or migrating its schema', () => {
+  const path = join(dir, 'legacy.sqlite')
+  const legacy = new DatabaseSync(path)
+  legacy.exec(
+    "CREATE TABLE requirements(req_id TEXT PRIMARY KEY,project TEXT NOT NULL);INSERT INTO requirements VALUES('legacy','p')",
+  )
+  legacy.close()
+  const archive = Database.open(path, { readOnly: true })
+  try {
+    expect(activityRevision(archive.handle, 'p')).toBe('')
+    expect(archive.handle.prepare('SELECT req_id FROM requirements').get()?.['req_id']).toBe(
+      'legacy',
+    )
+    expect(
+      archive.handle
+        .prepare("SELECT name FROM sqlite_master WHERE name='architecture_activity_revision'")
+        .get(),
+    ).toBeUndefined()
+  } finally {
+    archive.close()
+  }
 })
