@@ -27,7 +27,11 @@ import {
   type VerificationCheckRun,
   type VerificationPlan,
 } from '../src/domain/verification.js'
-import type { TestRunRequest, TestRunResult } from '../src/runtime/formal-test.js'
+import {
+  runFormalTest,
+  type TestRunRequest,
+  type TestRunResult,
+} from '../src/runtime/formal-test.js'
 import { sha256OfText } from '../src/domain/delivery.js'
 import { resolveConfig, type RawConfig } from '../src/config.js'
 import { asyncResult } from './support/runtime.js'
@@ -471,15 +475,28 @@ describe('missing verification materials', () => {
   it('fails the command with an actionable message instead of a module resolution error', async () => {
     const plan = planWith('needs-script', { argv: ['node', 'verification/not-written.js'] })
     const built = await harness({ plan })
-    await built.registry.run(built.reqId, 'needs-script')
-    const runs = built.registry.snapshot(built.reqId, built.handle.token)?.runs ?? []
-    expect(runs[0]?.output).toContain('验证脚本未创建')
-    expect(runs[0]?.output).toContain('verification/not-written.js')
-    expect(runs[0]?.exitCode).toBe(1)
+    const outcome = await built.registry.run(built.reqId, 'needs-script')
+    expect(outcome.text).toContain('验证脚本未创建')
+    expect(outcome.text).toContain('verification/not-written.js')
+    expect(outcome.ok).toBe(false)
+    expect(built.registry.snapshot(built.reqId, built.handle.token)?.runs).toEqual([])
   })
 })
 
 describe('missing verification materials', () => {
+  it('fails closed even when the diagnostic cannot be saved', async () => {
+    const plan = planWith('missing', {
+      argv: ['node', 'verification/not-written.js'],
+      expectFailure: true,
+    })
+    const { registry, reqId, handle } = await harness({ plan, dir: join(project, 'README.md') })
+    const result = await registry.run(reqId, 'missing')
+    expect(result.ok).toBe(false)
+    expect(result.text).toContain('拒绝记录未能保存')
+    expect(result.data).toMatchObject({ executed: false, exitCode: null })
+    expect(registry.snapshot(reqId, handle.token)?.runs).toHaveLength(0)
+  })
+
   it('does not treat verification/ inside a bash -c script string as a missing material file', async () => {
     const plan = planWith('shell-filter', {
       argv: [
@@ -671,6 +688,56 @@ describe('verification result judgement', () => {
     durationMs: 1,
     output: '',
     ...over,
+  })
+
+  it('cannot satisfy a negative control with a missing script and can run it after a repair', async () => {
+    const positive = {
+      label: 'positive',
+      argv: ['node', '-e', 'console.log(1)'],
+      expectedOutput: '1',
+      expectFailure: false,
+    }
+    const negative = {
+      label: 'negative',
+      argv: ['node', 'verification/counter.mjs'],
+      expectedOutput: '',
+      expectFailure: true,
+    }
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: SCENARIO,
+          acceptanceCriterion: CRITERION,
+          method: 'check',
+          required: true,
+          checks: [positive, negative],
+        },
+      ],
+    }
+    const { registry, reqId, handle } = await harness({ plan, formalTest: runFormalTest })
+    const refusal = await registry.run(reqId, 'negative')
+    const snapshot = () => registry.snapshot(reqId, handle.token)?.runs ?? []
+    const judge = () =>
+      judgeVerificationResult({ plan, artifact, environment, finishedAt, checks: snapshot() })
+    expect(refusal.ok).toBe(false)
+    expect(refusal.text).not.toContain('命令已执行')
+    expect(refusal.data).toMatchObject({ executed: false, exitCode: null })
+    const diagnostic = readFileSync(stringFieldOf(refusal.data, 'logPath'), 'utf8')
+    expect(sha256OfText(diagnostic)).toBe(stringFieldOf(refusal.data, 'logSha256'))
+    expect(diagnostic).toContain('未执行')
+    expect(snapshot()).toHaveLength(0)
+    expect(judge().failures).toContain('缺少测试命令执行结果：negative')
+    expect(
+      registry.writeMaterial(reqId, {
+        path: 'verification/counter.mjs',
+        content: "console.error('unexpected result'); process.exit(2)",
+      }).ok,
+    ).toBe(true)
+    await registry.run(reqId, 'positive')
+    await registry.run(reqId, 'negative')
+    expect(snapshot().map((x) => x.exitCode)).toEqual([0, 2])
+    expect(judge().failures).toEqual([])
+    expect(readFileSync(stringFieldOf(refusal.data, 'logPath'), 'utf8')).toBe(diagnostic)
   })
 
   it('fails a timed-out command and an output that misses the expected evidence', () => {
@@ -1282,8 +1349,7 @@ describe('formal material boundaries', () => {
     })
     const outcome = await registry.run(reqId, 'smoke')
     expect(outcome.text).toContain('验证脚本未创建：verification/missing.js')
-    expect(registry.snapshot(reqId, handle.token)?.runs).toMatchObject([
-      { category: 'regression', exitCode: 1, logPath: '' },
-    ])
+    expect(outcome.data).toMatchObject({ category: 'regression', executed: false, exitCode: null })
+    expect(registry.snapshot(reqId, handle.token)?.runs).toEqual([])
   })
 })

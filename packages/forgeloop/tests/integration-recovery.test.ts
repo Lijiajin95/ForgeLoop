@@ -94,6 +94,14 @@ describe('candidate commit recovery', () => {
     expect(existsSync(lock)).toBe(true)
     rmSync(lock, { force: true })
 
+    const refused = await integrateCandidate({
+      ...input,
+      checkCommand: ['node', '--version'],
+      preWrite: () => ({ ok: false, detail: '需求已修订' }),
+    })
+    expect(refused).toMatchObject({ ok: false, commitSha: blocked.commitSha, detail: '需求已修订' })
+    expect(git(project, ['rev-parse', 'HEAD'])).toBe(record.baselineCommit)
+    expect(existsSync(join(project, 'docs/a.md'))).toBe(false)
     const recovered = await integrateCandidate({
       ...input,
       checkCommand: ['node', '-e', 'process.exit(0)'],
@@ -123,4 +131,21 @@ describe('candidate commit recovery', () => {
     expect(again.commitSha).toBe(first.commitSha)
     expect(git(project, ['rev-list', '--count', 'HEAD'])).toBe('2')
   })
+})
+
+it('refuses recovery of a differently scoped commit that carries the same candidate label', async () => {
+  const project = await repo()
+  const { record } = await candidate(project)
+  const input = base(project, record)
+  const branch = git(project, ['branch', '--show-current'])
+  git(project, ['switch', '-q', '-c', 'other'])
+  writeFileSync(join(project, 'unexpected.txt'), 'out-of-scope')
+  git(project, ['add', 'unexpected.txt'])
+  git(project, ['commit', '-qm', input.commitMessage])
+  git(project, ['switch', '-q', branch])
+  const outcome = await integrateCandidate({ ...input, checkCommand: ['node', '--version'] })
+  expect(outcome.ok).toBe(false)
+  expect(outcome.detail).toContain('候选差异')
+  expect(git(project, ['rev-parse', 'HEAD'])).toBe(record.baselineCommit)
+  expect(existsSync(join(project, 'unexpected.txt'))).toBe(false)
 })

@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
-import { resolveConfig } from '../src/config.js'
+import { resolveConfig, workspaceDir } from '../src/config.js'
 import { stringFieldOf } from './support/runtime.js'
 
 let dir = ''
@@ -303,6 +303,54 @@ function seedRequest(reqId: string, action: string) {
 }
 
 describe('runtime service recovery and admission boundaries', () => {
+  it('preserves the revised queue entry and its workspace when an old advance is interrupted', () => {
+    const config = { ...runtime.config, autoAdvance: true }
+    runtime.close()
+    runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    const reqId = 'revised'
+    seedTask(reqId)
+    runtime.requirementQueue.enqueue({ requirementId: reqId, project: config.project })
+    expect(runtime.intakeQueuedRequirement()).toBe(reqId)
+    seedRequest(reqId, 'advance')
+    expect(runtime.repo.claimNextRequest('old-session', runtime.now())?.reqId).toBe(reqId)
+    const path = workspaceDir(config, reqId, 1, 'query')
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'partial'), 'pending work')
+    expect(runtime.revise({ reqId, text: '新的检索目标', by: 'owner', source: 'test' }).ok).toBe(
+      true,
+    )
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+    const recovered = runtime.recoverInterrupted()
+    expect(recovered.discardedWorkspaces).toEqual([])
+    expect(readFileSync(join(path, 'partial'), 'utf8')).toBe('pending work')
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_pending')
+    expect(runtime.intakeQueuedRequirement()).toBe(reqId)
+    expect(runtime.repo.activeRequests(config.project)).toMatchObject([
+      { action: 'analyze', reqId },
+    ])
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+  })
+
+  it('requeues an in-flight requirement for its latest revision after the previous slot closes', () => {
+    const config = { ...runtime.config, autoAdvance: true }
+    runtime.close()
+    runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    seedTask('q')
+    runtime.requirementQueue.enqueue({ requirementId: 'q', project: config.project })
+    expect(runtime.intakeQueuedRequirement()).toBe('q')
+    expect(runtime.revise({ reqId: 'q', text: '修改一次', by: 'owner', source: 'test' }).ok).toBe(
+      true,
+    )
+    expect(runtime.revise({ reqId: 'q', text: '修改两次', by: 'owner', source: 'test' }).ok).toBe(
+      true,
+    )
+    expect(runtime.intakeQueuedRequirement()).toBe('q')
+    expect(runtime.repo.activeRequests(config.project)).toMatchObject([
+      { action: 'analyze', reqId: 'q' },
+    ])
+    expect(runtime.requirementQueue.pending()).toEqual([])
+  })
+
   it('retains an admitted slot and an open verification issue, then skips unready queue entries', () => {
     const config = { ...runtime.config, autoAdvance: true }
     runtime.close()

@@ -209,6 +209,7 @@ it.each(['m1-self', 'm1-self-target'])(
       join(integration, 'commit-check.log'),
       join(attempt, 'verification.json'),
       join(attempt, 'verification-3-s1-accept.log'),
+      join(attempt, 'verification-refused-' + 'd'.repeat(64) + '.log'),
       join(attempt, 'business-review.json'),
     ]
     const trace = join(attempt, 'verification-execution.jsonl')
@@ -222,10 +223,10 @@ it.each(['m1-self', 'm1-self-target'])(
         writeFileSync(join(root, trace), 'x'.repeat(38))
         writeFileSync(join(root, duplicate), '{}')
       },
-      (root) => selectEvidenceFiles(root, 40),
+      (root) => selectEvidenceFiles(root, receipts.length * 8),
     )
     expect(selection.files.slice().sort()).toEqual(receipts.slice().sort())
-    expect(selection.bytes).toBe(40)
+    expect(selection.bytes).toBe(48)
     expect(selection.skipped.slice().sort()).toEqual([trace, duplicate].sort())
   },
 )

@@ -187,7 +187,7 @@ const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'coverage']
 
 const EVIDENCE_PRIORITY: readonly RegExp[] = [
   /^projects\/[^/]+\/integrations\/[^/]+\/[a-f0-9]{16}\/commit-check\.log$/u,
-  /^projects\/[^/]+\/verifications\/[^/]+\/v\d+\/[a-f0-9]{16}\/attempt-\d+\/(?:verification\.json|business-review\.json|verification-\d+-[^/]+\.log)$/u,
+  /^projects\/[^/]+\/verifications\/[^/]+\/v\d+\/[a-f0-9]{16}\/attempt-\d+\/(?:verification\.json|business-review\.json|verification-\d+-[^/]+\.log|verification-refused-[a-f0-9]{64}\.log)$/u,
   /verification-execution[^/\\]*\.jsonl$/u,
   /verification-plan[^/\\]*\.jsonl$/u,
   /dev\.jsonl$/u,

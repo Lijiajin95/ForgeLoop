@@ -67,6 +67,8 @@ function failingGit(fault: string) {
       return fault === 'lookup'
         ? output('missing ref', 1)
         : output(fault.startsWith('recover') ? existing : '')
+    if (args[0] === 'show' && args.includes('--format=%P')) return output(sha)
+    if (args[0] === 'diff' && args[1] === sha && args[2] === existing) return output(patch)
     if (args[0] === 'show') return output('unavailable', 1)
     if (args[0] === 'merge-base') return output('', 1)
     if (args[0] === 'status' && (fault === 'recover dirty' || fault === 'lookup'))

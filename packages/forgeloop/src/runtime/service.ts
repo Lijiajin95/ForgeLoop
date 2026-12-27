@@ -615,17 +615,16 @@ ${answer}`
     this.repo.dismissPendingFor(input.reqId, '需求修订：旧请求所依据的版本已过期', this.now())
     let handoff = ''
     if (this.config.autoAdvance) {
-      const queued =
-        this.requirementQueue.pending().some((entry) => entry.requirementId === input.reqId) ||
-        this.requirementQueue.inFlight()?.requirementId === input.reqId
-      if (!queued) {
-        this.requirementQueue.enqueue({
+      const schedule = this.repo.activeStop(input.reqId) === null
+      this.requirementQueue.rescheduleRevision(
+        {
           requirementId: input.reqId,
-          project: this.config.project,
+          project: updated.project,
           enqueuedAt: this.now(),
-        })
-      }
-      handoff = '；已加入自动推进队列，等待协调器重新分析'
+        },
+        schedule,
+      )
+      if (schedule) handoff = '；已加入自动推进队列，等待协调器重新分析'
     }
     return ok(
       `已追加需求 ${input.reqId} 版本 ${updated.versions.length}；既有任务包与批准对该版本过期，需重新分析与规划${handoff}`,
@@ -1385,14 +1384,11 @@ ${answer}`
     const requests = this.repo.failClaimedOnRestart(now)
     const discarded: string[] = []
     for (const request of requests) {
+      const requirement = this.repo.getRequirement(request.reqId)
+      if (!requirement || isTerminal(requirement.status) || this.repo.activeStop(request.reqId))
+        continue
       if (request.action === 'analyze') {
-        const requirement = this.repo.getRequirement(request.reqId)
-        if (
-          requirement &&
-          !isTerminal(requirement.status) &&
-          !this.repo.activeStop(request.reqId) &&
-          !this.intakeAnalysisSuperseded(request, requirement)
-        ) {
+        if (!this.intakeAnalysisSuperseded(request, requirement)) {
           this.repo.setStatus(
             request.reqId,
             ANALYSIS_FAILED,
@@ -1409,7 +1405,8 @@ ${answer}`
         continue
       }
       const plan = this.repo.latestTaskPlan(request.reqId)
-      if (!plan) continue
+      if (!plan || (request.planVersion > 0 && request.planVersion !== plan.planVersion)) continue
+      if (requirement.versions.length !== plan.requirementVersion) continue
       for (const task of plan.tasks) {
         const dir = workspaceDir(this.config, request.reqId, plan.planVersion, task.taskId)
         if (!existsSync(dir)) continue

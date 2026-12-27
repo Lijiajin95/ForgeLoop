@@ -411,23 +411,35 @@ export class VerificationCheckRegistry {
     check: VerificationCheckPlan,
     missing: readonly string[],
   ): VerificationCheckOutcome {
-    const record: VerificationCheckRecord = {
+    const materialsSha256 =
+      context.materialsSha256 ?? verificationMaterialsDigest(context.activation.workspace)
+    const diagnostic =
+      JSON.stringify({
+        reason: '验证脚本未创建，命令未执行',
+        candidateSha256: context.activation.candidateSha256,
+        materialsSha256,
+        labelSha256: sha256OfText(check.label),
+        missingCount: missing.length,
+      }) + '\n'
+    const logSha256 = sha256OfText(diagnostic)
+    const logPath = join(context.activation.dir, 'verification-refused-' + logSha256 + '.log')
+    context.rejections.add('验证脚本未创建')
+    const text =
+      '验证脚本未创建：' + missing.join('、') + '。命令未执行，请先用测试材料工具写入后再执行该命令'
+    const data = {
       label: check.label,
-      argv: check.argv,
-      expectFailure: check.expectFailure,
-      ...(check.category ? { category: check.category } : {}),
-      materialsSha256:
-        context.materialsSha256 ?? verificationMaterialsDigest(context.activation.workspace),
-      exitCode: 1,
-      timedOut: false,
-      aborted: false,
-      durationMs: 0,
-      output: `验证脚本未创建：${missing.join('、')}；请先用测试材料工具写入后再执行该命令`,
-      logPath: '',
-      logSha256: '',
+      category: check.category,
+      materialsSha256,
+      executed: false,
+      exitCode: null,
     }
-    context.runs.set(check.label, record)
-    return this.outcome(record, context, false)
+    try {
+      mkdirSync(context.activation.dir, { recursive: true })
+      writeFileSync(logPath, diagnostic, { mode: 0o600 })
+    } catch {
+      return { ok: false, text: text + '。拒绝记录未能保存', data }
+    }
+    return { ok: false, text, data: { ...data, logPath, logSha256 } }
   }
 
   private async executePlannedCheck(
