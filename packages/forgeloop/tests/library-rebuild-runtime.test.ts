@@ -372,6 +372,136 @@ describe('targeted rebuild correction', () => {
     expect(loadLibrary(dir).entries.map((x) => x.entry.id)).toEqual(['rules.ready'])
     expect(service.status()?.error).toContain('部分完成')
   })
+
+  it('repairs a mismatched excerpt from the material text', async () => {
+    const bad = candidateJson({
+      id: 'rules.mismatch',
+      evidence: [
+        {
+          evidence_id: 'EV-67a46f1fd9b2',
+          kind: 'doc',
+          ref: 'docs/order.md',
+          locator: '取消规则',
+          time: '',
+          digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+          excerpt: '材料里不存在的摘录',
+        },
+      ],
+    })
+    const { service, calls, dir } = setup((req) =>
+      asyncResult(() =>
+        req.attempt === 2
+          ? completed(
+              JSON.stringify({
+                corrections: [
+                  {
+                    index: 0,
+                    id: 'rules.mismatch',
+                    excerpts: [{ index: 0, excerpt: '已发货订单在签收前可以取消' }],
+                  },
+                ],
+              }),
+            )
+          : completed(JSON.stringify({ candidates: [bad] })),
+      ),
+    )
+    const { runId } = await service.start(start)
+    await service.whenIdle()
+    const row = requireValue(service.status(runId))
+    expect(row).toMatchObject({ status: 'done', published: 1, error: '' })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]?.prompt).toContain('mismatch')
+    expect(calls[1]?.prompt).toContain('已发货订单在签收前可以取消')
+    expect(loadLibrary(dir).entries[0]?.entry.body).toContain('摘录：已发货订单在签收前可以取消')
+    expect(JSON.parse(readFileSync(join(row.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      remainingMaterials: 0,
+    })
+    expect(batchLogOf(row)).toMatchObject([{ corrected: 1 }])
+  })
+
+  it('drops an unsupported candidate when the material cannot support it', async () => {
+    const ready = candidateJson({ id: 'rules.ready', title: '已核对的独立规则' })
+    const bad = candidateJson({
+      id: 'rules.mismatch',
+      evidence: [
+        {
+          evidence_id: 'EV-67a46f1fd9b2',
+          kind: 'doc',
+          ref: 'docs/order.md',
+          locator: '取消规则',
+          time: '',
+          digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+          excerpt: '材料里不存在的摘录',
+        },
+      ],
+    })
+    const { service, calls, dir } = setup((req) =>
+      asyncResult(() =>
+        req.attempt === 2
+          ? completed(
+              JSON.stringify({
+                corrections: [{ index: 1, id: 'rules.mismatch', drop: true }],
+              }),
+            )
+          : completed(JSON.stringify({ candidates: [ready, bad] })),
+      ),
+    )
+    const { runId } = await service.start(start)
+    await service.whenIdle()
+    const row = requireValue(service.status(runId))
+    expect(row).toMatchObject({ status: 'done', published: 1, error: '' })
+    expect(calls).toHaveLength(2)
+    expect(loadLibrary(dir).entries.map((x) => x.entry.id)).toEqual(['rules.ready'])
+    expect(JSON.parse(readFileSync(join(row.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      remainingMaterials: 0,
+    })
+    expect(batchLogOf(row)).toMatchObject([{ corrected: 1 }])
+  })
+
+  it('still rejects a mismatch when the repaired excerpt is not in the material', async () => {
+    const ready = candidateJson({ id: 'rules.ready', title: '已核对的独立规则' })
+    const bad = candidateJson({
+      id: 'rules.mismatch',
+      evidence: [
+        {
+          evidence_id: 'EV-67a46f1fd9b2',
+          kind: 'doc',
+          ref: 'docs/order.md',
+          locator: '取消规则',
+          time: '',
+          digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+          excerpt: '材料里不存在的摘录',
+        },
+      ],
+    })
+    const { service, calls, dir } = setup((req) =>
+      asyncResult(() =>
+        req.attempt === 2
+          ? completed(
+              JSON.stringify({
+                corrections: [
+                  {
+                    index: 1,
+                    id: 'rules.mismatch',
+                    excerpts: [{ index: 0, excerpt: '另一段也不在材料里的摘录' }],
+                  },
+                ],
+              }),
+            )
+          : completed(JSON.stringify({ candidates: [ready, bad] })),
+      ),
+    )
+    const { runId } = await service.start(start)
+    await service.whenIdle()
+    const row = requireValue(service.status(runId))
+    expect(calls).toHaveLength(2)
+    expect(row).toMatchObject({ status: 'done', published: 1 })
+    expect(row.error).toContain('部分完成')
+    expect(loadLibrary(dir).entries.map((x) => x.entry.id)).toEqual(['rules.ready'])
+    expect(JSON.parse(readFileSync(join(row.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      remainingMaterials: 1,
+    })
+  })
 })
 
 describe('library rebuild batch recovery', () => {

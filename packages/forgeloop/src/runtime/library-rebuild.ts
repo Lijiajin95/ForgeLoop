@@ -160,6 +160,18 @@ function checkBatchEvidence(result: BatchResult, batch: readonly RebuildMaterial
   return { valid, invalid, error, complete }
 }
 
+function originalCandidateIndex(text: string, id: string): number | undefined {
+  const parsed: unknown = JSON.parse(text)
+  const list = asRecord(parsed)?.['candidates']
+  if (!Array.isArray(list)) return undefined
+  const matches: number[] = []
+  for (const [index, item] of list.entries()) {
+    const row = asRecord(item)
+    if (row?.['id'] === id) matches.push(index)
+  }
+  return matches.length === 1 ? matches[0] : undefined
+}
+
 export interface LibraryConfirmResult {
   readonly confirmed: readonly string[]
   readonly skipped: ReadonlyArray<{ readonly id: string; readonly reason: string }>
@@ -960,20 +972,30 @@ export class LibraryRebuildService {
       return fail(`批次 ${input.index + 1} 输出不可用：${errorMessage(error)}`)
     }
     const result = { ...parsed, error: '', reused: reply.reused }
-    if (!retry || !parsed.rejected.length) return result
-    return this.correctBatch(input, reply, result)
+    const invalid = retry ? checkBatchEvidence(result, input.batch).invalid : []
+    if (!retry || (!parsed.rejected.length && invalid.length === 0)) return result
+    return this.correctBatch(input, reply, result, invalid)
   }
 
   private async correctBatch(
     input: BatchInput,
     reply: ModelReply,
     result: BatchResult,
+    invalid: ReturnType<typeof checkBatchEvidence>['invalid'],
   ): Promise<BatchResult> {
-    const correction = prepareRebuildCorrection(reply.text, result.rejected, input.batch)
+    const extra = invalid.flatMap(({ candidate }) => {
+      const index = originalCandidateIndex(reply.text, candidate.id)
+      return index === undefined ? [] : [{ index, reason: '证据核对未通过' }]
+    })
+    const rejected = [...result.rejected, ...extra]
+    const correction = prepareRebuildCorrection(reply.text, rejected, input.batch)
     if (!correction.requests.length) return result
     const follow = await this.queryBatch(
       input,
-      rebuildCorrectionPrompt(correction.requests),
+      rebuildCorrectionPrompt({
+        requests: correction.requests,
+        materials: correction.materials,
+      }),
       2,
       reply.reused,
     )
@@ -983,11 +1005,12 @@ export class LibraryRebuildService {
     }
     try {
       const updated = correction.apply(follow.text)
+      const remaining = checkBatchEvidence({ ...updated, error: '' }, input.batch).invalid.length
       return {
         ...updated,
         error: '',
         reused: reply.reused,
-        corrected: result.rejected.length - updated.rejected.length,
+        corrected: Math.max(0, rejected.length - updated.rejected.length - remaining),
       }
     } catch (error) {
       input.errors.push(`批次 ${input.index + 1} 补正结果不可用：${errorMessage(error)}`)
