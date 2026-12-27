@@ -52,23 +52,23 @@ const HOOK: Record<string, number> = {
   productNonce: 20,
   priority: 21,
   queue: 22,
-  requirementDetail: 23,
-  taskDetail: 25,
-  ops: 27,
-  opsSelectedId: 28,
-  opsDetail: 29,
-  opsFilter: 30,
-  opsBusy: 31,
-  opsReadAt: 32,
-  windowKey: 33,
-  reliability: 34,
-  product: 36,
-  productReadAt: 37,
-  action: 38,
-  retry: 39,
+  requirementDetail: 25,
+  taskDetail: 27,
+  ops: 29,
+  opsSelectedId: 30,
+  opsDetail: 31,
+  opsFilter: 32,
+  opsBusy: 33,
+  opsReadAt: 34,
+  windowKey: 35,
+  reliability: 36,
+  product: 38,
+  productReadAt: 39,
+  action: 40,
+  retry: 41,
 }
 
-const SLOT_COUNT = 40
+const SLOT_COUNT = 42
 
 type SlotSeed = Record<string, unknown>
 

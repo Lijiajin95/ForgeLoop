@@ -6,10 +6,8 @@ import {
   verificationAnomaly,
   verificationScenarioRows,
 } from './part-01'
-import { Chip } from './shared'
-import { formatMoment, shortSha } from './shared'
+import { Chip, formatMoment, hasText, shortSha } from './shared'
 import { BulletList, Kv, Section } from './part-04'
-import { ProjectMigrationPanel } from './part-apply-02'
 import {
   OPS_MONITOR_TONE,
   OPS_SEVERITY_TONE,
@@ -46,15 +44,12 @@ type OpsPaneProps = {
   onSelect: (eventId: string) => void
 }
 
-type StageScenarioRow = ReturnType<typeof verificationScenarioRows>[number]
-
 type StageBoardProps = {
   t: Translator
   requirement: RequirementView | null
   tasks: readonly TaskView[]
   issues: readonly IssueView[]
   detail: DetailStateView
-  read?: Reader | undefined
   selectedPoint?: string
   onStageActivity: (stage: string) => void
   onSelectPoint: (pointId: string) => void
@@ -62,16 +57,10 @@ type StageBoardProps = {
   onOpenQueue: () => void
 }
 
-function opsStateLabel(t: Translator, state: string) {
-  const key = 'ops.state.' + state
-  const value = t(key)
-  return value === key ? state : value
-}
-
 function opsLabeled(t: Translator, prefix: string, value: unknown) {
   const key = `${prefix}${String(value)}`
   const text = t(key)
-  return text === key ? value : text
+  return text === key ? String(value) : text
 }
 
 function opsStat(label: string, value: unknown) {
@@ -148,8 +137,40 @@ function opsBusyDisabled(busy: { eventId?: string } | undefined) {
   return Boolean(busy && busy.eventId)
 }
 
-function opsBusyNote(busy: string | undefined) {
-  return busy !== undefined && busy !== '' ? h('div', { className: 'flb-ops-note' }, busy) : null
+function optionalTextDiv(className: string, text: string | null | undefined) {
+  return text !== undefined && text !== '' ? h('div', { className }, text) : null
+}
+
+function opsSection(title: string, ...children: React.ReactNode[]) {
+  return h(Section, { title }, ...children)
+}
+
+function opsMonitorHeadRow(
+  t: Translator,
+  tone: string,
+  title: string,
+  ...extra: React.ReactNode[]
+) {
+  return h(
+    'div',
+    { className: 'flb-ops-monitor-head' },
+    h(Chip, { tone }, t('ops.monitor')),
+    h('strong', null, title),
+    ...extra,
+  )
+}
+
+function opsStateChips(t: Translator, event: OpsEventView): React.ReactNode[] {
+  const severityTone = OPS_SEVERITY_TONE[event.severity]
+  const stateTone = OPS_STATE_TONE[event.state]
+  return [
+    h(Chip, { tone: severityTone ?? 'idle' }, t('ops.severity.' + event.severity)),
+    h(Chip, { tone: stateTone ?? 'idle' }, opsLabeled(t, 'ops.state.', event.state)),
+  ]
+}
+
+function opsMetricTone(value: number, errorAt: number, warnAt: number) {
+  return value >= errorAt ? 'error' : value >= warnAt ? 'warn' : 'success'
 }
 
 function opsDetailMetaRows(
@@ -171,45 +192,35 @@ function opsDetailMetaRows(
   ]
 }
 
-function OpsFilterToolbar(props: {
-  t: Translator
-  filter: string
-  onFilter: (filter: string) => void
-}) {
+function opsHead(t: Translator, filter: string, onFilter: (filter: string) => void) {
   return h(
     'div',
-    { className: 'flb-toolbar' },
-    ['all', 'active'].map((key: string) =>
-      h(
-        'button',
-        {
-          type: 'button',
-          key,
-          className: 'flb-filter',
-          'aria-pressed': props.filter === key,
-          onClick: () => {
-            props.onFilter(key)
+    { className: 'flb-ops-head' },
+    h('h2', { className: 'flb-hier-title' }, t('ops.title')),
+    h('div', { className: 'flb-wb-sub' }, t('ops.subtitle')),
+    h(
+      'div',
+      { className: 'flb-toolbar' },
+      ['all', 'active'].map((key: string) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            key,
+            className: 'flb-filter',
+            'aria-pressed': filter === key,
+            onClick: () => {
+              onFilter(key)
+            },
           },
-        },
-        props.t('ops.' + key),
+          t('ops.' + key),
+        ),
       ),
     ),
   )
 }
 
-function OpsHead(props: { t: Translator; filter: string; onFilter: (filter: string) => void }) {
-  return h(
-    'div',
-    { className: 'flb-ops-head' },
-    h('h2', { className: 'flb-hier-title' }, props.t('ops.title')),
-    h('div', { className: 'flb-wb-sub' }, props.t('ops.subtitle')),
-    h(OpsFilterToolbar, { t: props.t, filter: props.filter, onFilter: props.onFilter }),
-  )
-}
-
-function OpsStatsBar(props: { t: Translator; stats: Record<string, number> }) {
-  const t = props.t
-  const stats = props.stats
+function opsStatsBar(t: Translator, stats: Record<string, number>) {
   return h(
     'div',
     { className: 'flb-ops-stats' },
@@ -220,31 +231,20 @@ function OpsStatsBar(props: { t: Translator; stats: Record<string, number> }) {
   )
 }
 
-function OpsEmpty(props: { t: Translator }) {
-  return h(
-    'div',
-    { className: 'flb-ops-empty' },
-    h('div', { className: 'flb-ops-empty-title' }, props.t('ops.empty')),
-    h('div', { className: 'flb-muted' }, props.t('ops.emptyHint')),
-  )
+function opsMonitorStatus(monitor: OpsMonitorView) {
+  return monitor.status !== undefined && monitor.status !== '' ? monitor.status : 'idle'
 }
 
-function OpsMonitorHead(props: {
-  t: Translator
-  monitor: OpsMonitorView
-  status: string
-  alerts?: { webhook?: boolean } | undefined
-}) {
-  const t = props.t
-  const monitor = props.monitor
-  const statusKey = 'ops.monitor.' + props.status
-  const statusLabel = t(statusKey) === statusKey ? props.status : t(statusKey)
-  const monitorTone = OPS_MONITOR_TONE[props.status]
-  return h(
-    'div',
-    { className: 'flb-ops-monitor-head' },
-    h(Chip, { tone: monitorTone ?? 'idle' }, t('ops.monitor')),
-    h('strong', null, statusLabel),
+function opsMonitorHead(
+  t: Translator,
+  monitor: OpsMonitorView,
+  status: string,
+  alerts?: { webhook?: boolean } | undefined,
+) {
+  return opsMonitorHeadRow(
+    t,
+    OPS_MONITOR_TONE[status] ?? 'idle',
+    opsLabeled(t, 'ops.monitor.', status),
     h(
       'span',
       { className: 'flb-muted' },
@@ -256,46 +256,29 @@ function OpsMonitorHead(props: {
       'span',
       { className: 'flb-muted' },
       `${t('ops.alert')}：${
-        props.alerts && props.alerts.webhook === true ? t('ops.alert.on') : t('ops.alert.off')
+        alerts && alerts.webhook === true ? t('ops.alert.on') : t('ops.alert.off')
       }`,
     ),
   )
 }
 
-function OpsMonitorMetrics(props: {
-  t: Translator
-  host: OpsMonitorView['host']
-  issues?: number | undefined
-}) {
-  const t = props.t
-  const host = props.host || {}
+function opsMonitorMetrics(t: Translator, monitor: OpsMonitorView) {
+  const host = monitor.host || {}
   const cpu = Number(host.cpuPercent) || 0
   const memory = Number(host.memoryUsedPercent) || 0
   const load = Number(host.load1) || 0
-  const issues = props.issues ?? 0
+  const issues = monitor.issues ?? 0
   return h(
     'div',
     { className: 'flb-ops-monitor-metrics' },
-    opsMetric(
-      t('ops.monitor.cpuLabel'),
-      cpu,
-      '%',
-      cpu >= 85 ? 'error' : cpu >= 70 ? 'warn' : 'success',
-    ),
-    opsMetric(
-      t('ops.monitor.memoryLabel'),
-      memory,
-      '%',
-      memory >= 90 ? 'error' : memory >= 75 ? 'warn' : 'success',
-    ),
+    opsMetric(t('ops.monitor.cpuLabel'), cpu, '%', opsMetricTone(cpu, 85, 70)),
+    opsMetric(t('ops.monitor.memoryLabel'), memory, '%', opsMetricTone(memory, 90, 75)),
     opsMetric(t('ops.monitor.loadLabel'), load.toFixed(1), '', load >= 4 ? 'warn' : 'success'),
     opsMetric(t('ops.monitor.issuesLabel'), issues, '', issues > 0 ? 'warn' : 'idle'),
   )
 }
 
-function OpsMonitorSources(props: { t: Translator; monitor: OpsMonitorView }) {
-  const t = props.t
-  const monitor = props.monitor
+function opsMonitorSources(t: Translator, monitor: OpsMonitorView) {
   const sources = monitor.sources || {}
   return h(
     'div',
@@ -308,93 +291,67 @@ function OpsMonitorSources(props: { t: Translator; monitor: OpsMonitorView }) {
       checks: sources.checks ?? 0,
     }),
     ' · ',
-    t('ops.monitor.providers', {
-      ids: (monitor.providers || []).join(', ') || '—',
-    }),
+    t('ops.monitor.providers', { ids: (monitor.providers || []).join(', ') || '—' }),
     ' · ',
     t('ops.monitor.heartbeat', { state: opsHeartbeatState(t, monitor.heartbeat) }),
   )
 }
 
-function OpsMonitorBar(props: {
-  t: Translator
-  monitor: OpsMonitorView | null
-  alerts?: { webhook?: boolean } | undefined
-}) {
-  const t = props.t
-  const monitor = props.monitor
+function opsMonitorBar(
+  t: Translator,
+  monitor: OpsMonitorView | null,
+  alerts?: { webhook?: boolean } | undefined,
+) {
   if (!monitor) return null
   if (monitor.enabled !== true) {
     return h(
       'div',
       { className: 'flb-ops-monitor', 'data-status': 'idle' },
-      h(
-        'div',
-        { className: 'flb-ops-monitor-head' },
-        h(Chip, { tone: 'idle' }, t('ops.monitor')),
-        h('strong', null, t('ops.monitor.disabled')),
-      ),
+      opsMonitorHeadRow(t, 'idle', t('ops.monitor.disabled')),
       h('div', { className: 'flb-ops-monitor-note' }, t('ops.monitor.disabledHint')),
     )
   }
-  const status = monitor.status !== undefined && monitor.status !== '' ? monitor.status : 'idle'
+  const status = opsMonitorStatus(monitor)
   return h(
     'div',
     { className: 'flb-ops-monitor', 'data-status': status },
-    h(OpsMonitorHead, { t, monitor, status, alerts: props.alerts }),
-    h(OpsMonitorMetrics, { t, host: monitor.host, issues: monitor.issues }),
-    h(OpsMonitorSources, { t, monitor }),
-    monitor.summary !== undefined && monitor.summary !== ''
-      ? h('div', { className: 'flb-ops-monitor-summary' }, monitor.summary)
-      : null,
-    monitor.error !== undefined && monitor.error !== ''
-      ? h('div', { className: 'flb-error' }, monitor.error)
-      : null,
+    opsMonitorHead(t, monitor, status, alerts),
+    opsMonitorMetrics(t, monitor),
+    opsMonitorSources(t, monitor),
+    optionalTextDiv('flb-ops-monitor-summary', monitor.summary),
+    optionalTextDiv('flb-error', monitor.error),
   )
 }
 
-function OpsActionButton(props: {
-  event: OpsEventView
-  label: string
-  endpoint: string
-  extra: Record<string, unknown>
-  disabled: boolean
-  onAction: OpsActionHandler
-}) {
-  return h(
-    'button',
-    {
-      type: 'button',
-      className: 'flb-card-action',
-      key: props.endpoint + props.label,
-      disabled: props.disabled,
-      onClick: () => {
-        props.onAction(props.event, props.endpoint, props.extra)
-      },
-    },
-    props.label,
-  )
-}
-
-function OpsActionRow(props: {
+type OpsDetailBodyProps = {
   t: Translator
   event: OpsEventView
   detail: OpsDetailStateView | null
+  busy: string | undefined
   disabled: boolean
   onAction: OpsActionHandler
-}) {
+}
+
+function opsActionRow(props: OpsDetailBodyProps) {
   const t = props.t
   const event = props.event
   const detail = props.detail
+  const disabled = props.disabled
+  const onAction = props.onAction
   const action = (label: string, endpoint: string, extra: Record<string, unknown>) =>
-    h(OpsActionButton, {
-      event,
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'flb-card-action',
+        key: endpoint + label,
+        disabled,
+        onClick: () => {
+          onAction(event, endpoint, extra)
+        },
+      },
       label,
-      endpoint,
-      extra,
-      disabled: props.disabled,
-      onAction: props.onAction,
-    })
+    )
   const items: React.ReactNode[] = []
   if (event.state === 'awaiting_decision') {
     items.push(action(t('ops.approve'), 'ops-decide', { decision: 'approve' }))
@@ -414,121 +371,93 @@ function OpsActionRow(props: {
   return items.length === 0 ? null : h('div', { className: 'flb-ops-actions' }, items)
 }
 
-function OpsDetailHead(props: { t: Translator; event: OpsEventView }) {
-  const t = props.t
-  const event = props.event
-  const severityTone = OPS_SEVERITY_TONE[event.severity]
-  const stateTone = OPS_STATE_TONE[event.state]
+function opsDetailHead(t: Translator, event: OpsEventView) {
   return h(
     'div',
     { className: 'flb-ops-detail-head' },
-    h(Chip, { tone: severityTone ?? 'idle' }, t('ops.severity.' + event.severity)),
-    h(Chip, { tone: stateTone ?? 'idle' }, opsStateLabel(t, event.state)),
+    ...opsStateChips(t, event),
     h('strong', null, event.title),
   )
 }
 
-function OpsProposedSection(props: { t: Translator; diagnosis: OpsDiagnosisView | null }) {
-  const diagnosis = props.diagnosis
+function opsBulletSection(title: string, items: readonly string[]) {
+  if (items.length === 0) return null
+  return opsSection(title, h(BulletList, { items, empty: '—' }))
+}
+
+function opsProposedSection(t: Translator, diagnosis: OpsDiagnosisView | null) {
   if (!diagnosis) return null
   const proposed = diagnosis.proposedAction
-  return h(
-    Section,
-    { title: props.t('ops.proposed') },
+  return opsSection(
+    t('ops.proposed'),
     h(
       'div',
       null,
       proposed
         ? `${String(proposed.actionId)} ` + JSON.stringify(proposed.params || {})
-        : props.t('ops.noAction'),
+        : t('ops.noAction'),
     ),
     h('div', { className: 'flb-muted' }, diagnosis.summary ?? ''),
   )
 }
 
-function OpsFactsSection(props: { t: Translator; diagnosis: OpsDiagnosisView | null }) {
-  const facts = props.diagnosis?.facts
-  if (!facts || facts.length === 0) return null
-  return h(Section, { title: props.t('ops.facts') }, h(BulletList, { items: facts, empty: '—' }))
+function opsDiagnosisSections(t: Translator, diagnosis: OpsDiagnosisView | null) {
+  const hypotheses = (diagnosis?.hypotheses ?? []).map(
+    (item: ItemView) => `${String(item.statement)}（${String(item.confidence)}）`,
+  )
+  return [
+    opsProposedSection(t, diagnosis),
+    opsBulletSection(t('ops.facts'), diagnosis?.facts ?? []),
+    opsBulletSection(t('ops.hypotheses'), hypotheses),
+  ]
 }
 
-function OpsHypothesesSection(props: { t: Translator; diagnosis: OpsDiagnosisView | null }) {
-  const hypotheses = props.diagnosis?.hypotheses
-  if (!hypotheses || hypotheses.length === 0) return null
-  return h(
-    Section,
-    { title: props.t('ops.hypotheses') },
-    h(BulletList, {
-      items: hypotheses.map(
-        (item: ItemView) => `${String(item.statement)}（${String(item.confidence)}）`,
-      ),
-      empty: '—',
-    }),
+function opsRecordSection(title: string, empty: string, rows: React.ReactNode[]) {
+  return opsSection(title, rows.length === 0 ? h('div', { className: 'flb-muted' }, empty) : rows)
+}
+
+function opsRecord(key: string | number, children: React.ReactNode[]) {
+  return h('div', { className: 'flb-ops-obs', key }, ...children)
+}
+
+function opsAttemptsSection(t: Translator, attempts: readonly OpsAttempt[]) {
+  return opsRecordSection(
+    t('ops.attempts'),
+    t('ops.noAttempts'),
+    attempts.map((attempt: OpsAttempt) =>
+      opsRecord(attempt.actionId, [
+        h('div', null, opsAttemptText(t, attempt)),
+        h('div', { className: 'flb-ops-evidence' }, attempt.authorizationSource),
+        optionalTextDiv('flb-ops-note', attempt.detail),
+        optionalTextDiv('flb-ops-evidence', attempt.evidencePath),
+      ]),
+    ),
   )
 }
 
-function OpsAttemptsSection(props: { t: Translator; attempts: readonly OpsAttempt[] }) {
-  const t = props.t
-  const attempts = props.attempts
-  return h(
-    Section,
-    { title: t('ops.attempts') },
-    attempts.length === 0
-      ? h('div', { className: 'flb-muted' }, t('ops.noAttempts'))
-      : attempts.map((attempt: OpsAttempt) =>
-          h(
-            'div',
-            { className: 'flb-ops-obs', key: attempt.actionId },
-            h('div', null, opsAttemptText(t, attempt)),
-            h('div', { className: 'flb-ops-evidence' }, attempt.authorizationSource),
-            attempt.detail !== undefined && attempt.detail !== ''
-              ? h('div', { className: 'flb-ops-note' }, attempt.detail)
-              : null,
-            attempt.evidencePath !== undefined && attempt.evidencePath !== ''
-              ? h('div', { className: 'flb-ops-evidence' }, attempt.evidencePath)
-              : null,
-          ),
+function opsObservationsSection(t: Translator, observations: readonly ItemView[]) {
+  return opsRecordSection(
+    t('ops.observations'),
+    '—',
+    observations.map((item: ItemView) =>
+      opsRecord(String(item.seq), [
+        h(
+          'div',
+          null,
+          `${formatMoment(item.at)} · ${String(opsLabeled(t, 'ops.obs.', item.kind))}`,
         ),
+        h('div', null, String(item.summary)),
+        optionalTextDiv('flb-ops-evidence', item.evidencePath),
+      ]),
+    ),
   )
 }
 
-function OpsObservationsSection(props: { t: Translator; observations: readonly ItemView[] }) {
-  const t = props.t
-  const observations = props.observations
-  return h(
-    Section,
-    { title: t('ops.observations') },
-    observations.length === 0
-      ? h('div', { className: 'flb-muted' }, '—')
-      : observations.map((item: ItemView) =>
-          h(
-            'div',
-            { className: 'flb-ops-obs', key: String(item.seq) },
-            h(
-              'div',
-              null,
-              `${formatMoment(item.at)} · ${String(opsLabeled(t, 'ops.obs.', item.kind))}`,
-            ),
-            h('div', null, String(item.summary)),
-            item.evidencePath !== undefined && item.evidencePath !== ''
-              ? h('div', { className: 'flb-ops-evidence' }, item.evidencePath)
-              : null,
-          ),
-        ),
-  )
-}
-
-function OpsDetailBody(props: {
-  t: Translator
-  event: OpsEventView
-  detail: OpsDetailStateView | null
-  busy: string | undefined
-  disabled: boolean
-  onAction: OpsActionHandler
-}) {
+function opsDetailBody(props: OpsDetailBodyProps) {
   const t = props.t
   const event = props.event
   const detail = props.detail
+  const busy = props.busy
   if (!detail) return h('div', { className: 'flb-empty' }, t('ops.loading'))
   if (detail.error) return h('div', { className: 'flb-error' }, detail.error)
   const value = detail.data || {}
@@ -539,28 +468,25 @@ function OpsDetailBody(props: {
   return h(
     'section',
     { className: 'flb-ops-detail-pane' },
-    h(OpsDetailHead, { t, event }),
+    opsDetailHead(t, event),
     ...opsDetailMetaRows(
       t,
       event,
       resourceLabel !== undefined && resourceLabel !== '' ? resourceLabel : event.resourceLabel,
     ),
-    h(
-      Section,
-      { title: t('ops.impact') },
+    opsSection(
+      t('ops.impact'),
       h(
         'div',
         null,
         event.impact !== undefined && event.impact !== '' ? event.impact : t('ops.noImpact'),
       ),
     ),
-    h(OpsProposedSection, { t, diagnosis }),
-    h(OpsFactsSection, { t, diagnosis }),
-    h(OpsHypothesesSection, { t, diagnosis }),
-    h(OpsAttemptsSection, { t, attempts }),
-    h(OpsObservationsSection, { t, observations }),
-    h(OpsActionRow, { t, event, detail, disabled: props.disabled, onAction: props.onAction }),
-    opsBusyNote(props.busy),
+    ...opsDiagnosisSections(t, diagnosis),
+    opsAttemptsSection(t, attempts),
+    opsObservationsSection(t, observations),
+    opsActionRow(props),
+    optionalTextDiv('flb-ops-note', busy),
     event.humanInvolved === true
       ? h(
           'div',
@@ -571,16 +497,12 @@ function OpsDetailBody(props: {
   )
 }
 
-function OpsEventCard(props: {
-  t: Translator
-  event: OpsEventView
-  selected: OpsEventView | null
-  onSelect: (eventId: string) => void
-}) {
-  const t = props.t
-  const event = props.event
-  const severityTone = OPS_SEVERITY_TONE[event.severity]
-  const stateTone = OPS_STATE_TONE[event.state]
+function opsEventCard(
+  t: Translator,
+  event: OpsEventView,
+  selected: OpsEventView | null,
+  onSelect: (eventId: string) => void,
+) {
   const impactText =
     event.impact !== undefined && event.impact !== '' ? event.impact : (event.lastObservation ?? '')
   return h(
@@ -589,17 +511,12 @@ function OpsEventCard(props: {
       type: 'button',
       key: event.eventId,
       className: 'flb-ops-card',
-      'data-selected': String(props.selected && props.selected.eventId === event.eventId),
+      'data-selected': String(selected && selected.eventId === event.eventId),
       onClick: () => {
-        props.onSelect(event.eventId)
+        onSelect(event.eventId)
       },
     },
-    h(
-      'div',
-      { className: 'flb-ops-card-head' },
-      h(Chip, { tone: severityTone ?? 'idle' }, t('ops.severity.' + event.severity)),
-      h(Chip, { tone: stateTone ?? 'idle' }, opsStateLabel(t, event.state)),
-    ),
+    h('div', { className: 'flb-ops-card-head' }, ...opsStateChips(t, event)),
     h('div', { className: 'flb-ops-card-title' }, event.title),
     h('div', { className: 'flb-ops-card-impact' }, impactText),
     h(
@@ -610,71 +527,19 @@ function OpsEventCard(props: {
   )
 }
 
-function OpsEventList(props: {
-  t: Translator
-  events: readonly OpsEventView[]
-  selected: OpsEventView | null
-  onSelect: (eventId: string) => void
-}) {
-  return h(
-    'div',
-    { className: 'flb-ops-list' },
-    props.events.map((event: OpsEventView) =>
-      h(OpsEventCard, {
-        t: props.t,
-        event,
-        key: event.eventId,
-        selected: props.selected,
-        onSelect: props.onSelect,
-      }),
-    ),
-  )
-}
-
-function OpsEventArea(props: {
-  t: Translator
-  visible: readonly OpsEventView[]
-  selected: OpsEventView | null
-  detail: OpsDetailStateView | null
-  busy: string | undefined
-  disabled: boolean
-  onSelect: (eventId: string) => void
-  onAction: OpsActionHandler
-}) {
-  if (!props.selected) return h(OpsEmpty, { t: props.t })
-  if (props.visible.length === 0)
-    return h('div', { className: 'flb-empty' }, props.t('ops.noEvents'))
-  return h(
-    'div',
-    { className: 'flb-ops-grid' },
-    h(OpsEventList, {
-      t: props.t,
-      events: props.visible,
-      selected: props.selected,
-      onSelect: props.onSelect,
-    }),
-    h(OpsDetailBody, {
-      t: props.t,
-      event: props.selected,
-      detail: props.detail,
-      busy: props.busy,
-      disabled: props.disabled,
-      onAction: props.onAction,
-    }),
-  )
-}
-
 export function OpsPane(props: OpsPaneProps) {
   const t = props.t
   const data = props.data
   if (!data) {
+    const error = props.error
+    const failed = error !== undefined && error !== ''
     return h(
       'main',
       { className: 'flb-main-pane' },
       h(
         'div',
-        { className: props.error !== undefined && props.error !== '' ? 'flb-error' : 'flb-empty' },
-        props.error !== undefined && props.error !== '' ? props.error : t('ops.loading'),
+        { className: failed ? 'flb-error' : 'flb-empty' },
+        failed ? error : t('ops.loading'),
       ),
     )
   }
@@ -684,22 +549,42 @@ export function OpsPane(props: OpsPaneProps) {
   const visible = props.filter === 'active' ? opsActiveEvents(events) : events
   const selected = opsSelectedEvent(events, visible, props.selectedId)
   const detail = opsSelectedDetail(props.detail, selected)
+  let area: React.ReactNode
+  if (!selected) {
+    area = h(
+      'div',
+      { className: 'flb-ops-empty' },
+      h('div', { className: 'flb-ops-empty-title' }, t('ops.empty')),
+      h('div', { className: 'flb-muted' }, t('ops.emptyHint')),
+    )
+  } else if (visible.length === 0) {
+    area = h('div', { className: 'flb-empty' }, t('ops.noEvents'))
+  } else {
+    area = h(
+      'div',
+      { className: 'flb-ops-grid' },
+      h(
+        'div',
+        { className: 'flb-ops-list' },
+        visible.map((event: OpsEventView) => opsEventCard(t, event, selected, props.onSelect)),
+      ),
+      opsDetailBody({
+        t,
+        event: selected,
+        detail,
+        busy: opsBusyMessage(props.busy, selected),
+        disabled: opsBusyDisabled(props.busy),
+        onAction: props.onAction,
+      }),
+    )
+  }
   return h(
     'main',
     { className: 'flb-main-pane' },
-    h(OpsHead, { t, filter: props.filter, onFilter: props.onFilter }),
-    events.length > 0 ? h(OpsStatsBar, { t, stats }) : null,
-    h(OpsMonitorBar, { t, monitor: summary.monitor ?? null, alerts: summary.alerts }),
-    h(OpsEventArea, {
-      t,
-      visible,
-      selected,
-      detail,
-      busy: opsBusyMessage(props.busy, selected),
-      disabled: opsBusyDisabled(props.busy),
-      onSelect: props.onSelect,
-      onAction: props.onAction,
-    }),
+    opsHead(t, props.filter, props.onFilter),
+    events.length > 0 ? opsStatsBar(t, stats) : null,
+    opsMonitorBar(t, summary.monitor ?? null, summary.alerts),
+    area,
   )
 }
 /** 研发任务行：目标、状态、覆盖的业务要点与执行过程入口。 */
@@ -744,23 +629,13 @@ export function StageTaskRow(props: {
           task.covers.map((id: string) => h('span', { className: 'flb-chip', key: id }, id)),
         )
       : h('div', { className: 'flb-muted' }, t('stage.noCovers')),
-    run && run.failureReason !== undefined && run.failureReason !== ''
-      ? h('div', { className: 'flb-card-failure' }, run.failureReason)
-      : null,
+    optionalTextDiv('flb-card-failure', run?.failureReason),
     h(
       'div',
       { className: 'flb-stage-task-actions' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-link-button',
-          onClick: () => {
-            props.onOpenTaskActivity(task.taskId)
-          },
-        },
-        t('stage.execution'),
-      ),
+      stageLinkButton(t('stage.execution'), () => {
+        props.onOpenTaskActivity(task.taskId)
+      }),
     ),
   )
 }
@@ -793,9 +668,8 @@ function stageJump(stage: string) {
   }
 }
 
-function stageActivityCount(data: DetailDataView, stage: string) {
-  const list = stage === 'product' ? data.analysisActivity : data.verificationActivity
-  return Array.isArray(list) ? list.length : 0
+function stageLinkButton(label: string, onClick: () => void) {
+  return h('button', { type: 'button', className: 'flb-link-button', onClick }, label)
 }
 
 function stagePointRows(
@@ -850,137 +724,150 @@ function stageUnlinked(t: Translator, unlinked: readonly string[]) {
   )
 }
 
-function StageSummaryBar(props: {
-  t: Translator
-  statuses: ReturnType<typeof stageStatuses>
-  onJump: (stage: string) => void
-}) {
-  const t = props.t
-  const narrowStages: readonly (readonly [string, string, { tone: string; label: string }])[] = [
-    ['product', t('stage.product'), props.statuses.product],
-    ['development', t('stage.development'), props.statuses.development],
-    ['verification', t('stage.verification'), props.statuses.verification],
-  ]
-  return h(
-    'div',
-    { className: 'flb-narrow-stages', role: 'group', 'aria-label': t('nav.label') },
-    narrowStages.map(([stage, label, status]) =>
-      h(
-        'button',
-        {
-          type: 'button',
-          key: stage,
-          className: 'flb-narrow-stage',
-          onClick: () => {
-            props.onJump(stage)
-          },
-        },
-        h('span', { className: 'flb-narrow-stage-label' }, label),
-        h(Chip, { tone: status.tone }, status.label),
-      ),
-    ),
-  )
+function stageFooter(props: StageBoardProps, stage: keyof ReturnType<typeof stageStatuses>) {
+  const { t, issues, detail, onStageActivity } = props
+  if (stage === 'development') {
+    return issues.length === 0
+      ? null
+      : stageLinkButton(t('stage.issues', { count: issues.length }), () => props.onOpenQueue())
+  }
+  const activity =
+    stage === 'product' ? detail.data?.analysisActivity : detail.data?.verificationActivity
+  if (!Array.isArray(activity) || activity.length === 0) {
+    return h('span', { className: 'flb-muted' }, t('stage.noActivity'))
+  }
+  const label =
+    stage === 'product'
+      ? t('stage.execution')
+      : t('stage.verification.history', { count: activity.length })
+  return stageLinkButton(label, () => onStageActivity(stage))
 }
 
-function StageColumn(props: {
-  stage: string
-  title: string
-  status: { tone: string; label: string }
-  body: React.ReactNode
-  footer: React.ReactNode
-}) {
-  return h(
-    'section',
-    { className: 'flb-stagecol', 'data-stage': props.stage, key: props.stage },
-    h(
-      'header',
-      { className: 'flb-stagecol-head' },
-      h('h3', { className: 'flb-stagecol-title' }, props.title),
-      h(Chip, { tone: props.status.tone }, props.status.label),
-    ),
-    props.body,
-    h('footer', { className: 'flb-stage-foot' }, props.footer),
-  )
-}
-
-function StageActivityButton(props: {
-  t: Translator
-  stage: string
-  count: number
-  label: string
-  onStageActivity: (stage: string) => void
-}) {
-  if (props.count <= 0) return h('span', { className: 'flb-muted' }, props.t('stage.noActivity'))
-  return h(
-    'button',
-    {
-      type: 'button',
-      className: 'flb-link-button',
-      onClick: () => {
-        props.onStageActivity(props.stage)
-      },
-    },
-    props.label,
-  )
-}
-
-function StageIssuesFooter(props: { t: Translator; count: number; onOpenQueue: () => void }) {
-  if (props.count === 0) return null
-  return h(
-    'button',
-    {
-      type: 'button',
-      className: 'flb-link-button',
-      onClick: () => {
-        props.onOpenQueue()
-      },
-    },
-    props.t('stage.issues', { count: props.count }),
-  )
-}
-
-function StageProductBody(props: {
-  t: Translator
-  detail: DetailStateView
-  points: ReturnType<typeof businessPointRows>
-  selected: string
-  onSelectPoint: (pointId: string) => void
-}) {
-  const detail = props.detail
+function stageDetailGate(t: Translator, detail: DetailStateView) {
   if (detail.phase === 'idle' || detail.phase === 'loading') {
-    return h('div', { className: 'flb-muted' }, props.t('stage.loading'))
+    return h('div', { className: 'flb-muted' }, t('stage.loading'))
   }
   if (detail.phase === 'error') {
-    return h(
-      'div',
-      { className: 'flb-error-inline', role: 'alert' },
-      detail.error || props.t('wb.error'),
-    )
+    return h('div', { className: 'flb-error-inline', role: 'alert' }, detail.error || t('wb.error'))
   }
-  const points = props.points
+  return null
+}
+
+function scenarioTone(status: string | undefined) {
+  if (status === 'pass') return 'success'
+  if (status === 'fail') return 'error'
+  return 'idle'
+}
+
+function stageVerificationCandidate(t: Translator, verification: VerificationView | null) {
+  if (!verification) return h('div', { className: 'flb-muted' }, t('stage.verification.empty'))
+  return h(
+    'div',
+    { className: 'flb-stage-candidate' },
+    h(
+      'span',
+      { className: 'flb-muted' },
+      t('stage.verification.candidate', {
+        sha: shortSha(verification.candidateSha256 ?? ''),
+      }),
+    ),
+    verification.verifiedAt !== undefined && verification.verifiedAt !== ''
+      ? h('span', { className: 'flb-muted' }, formatMoment(verification.verifiedAt))
+      : null,
+  )
+}
+
+function stageVerificationAnomaly(t: Translator, anomaly: ReturnType<typeof verificationAnomaly>) {
+  if (!anomaly) return null
+  const firstBlocking = anomaly.blocking[0]
+  return h(
+    'div',
+    { className: 'flb-stage-anomaly' },
+    h('div', { className: 'flb-label' }, t('stage.verification.anomaly')),
+    h(
+      'div',
+      null,
+      firstBlocking !== undefined && firstBlocking !== ''
+        ? firstBlocking
+        : anomaly.failureKind !== ''
+          ? anomaly.failureKind
+          : t('wb.error'),
+    ),
+  )
+}
+
+function StageVerificationBody({ t, detail }: { t: Translator; detail: DetailStateView }) {
+  const [allScenarios, setAllScenarios] = ReactRuntime.useState(false)
+  const verification = detail.data?.verification ?? null
+  const scenarios = verificationScenarioRows(detail)
+  const shownScenarios = allScenarios ? scenarios : scenarios.slice(0, 5)
+  return h(
+    'div',
+    { className: 'flb-stage-list' },
+    stageVerificationCandidate(t, verification),
+    hasText(verification?.summary) ? h('p', { className: 'flb-text' }, verification.summary) : null,
+    verification?.blocking && verification.blocking.length > 0
+      ? h('div', { className: 'flb-banner', 'data-tone': 'error' }, verification.blocking[0])
+      : null,
+    stageVerificationAnomaly(t, verificationAnomaly(detail)),
+    scenarios.length > 0
+      ? h(
+          'div',
+          { className: 'flb-stage-scenarios' },
+          h('div', { className: 'flb-label' }, t('stage.verification.scenarios')),
+          ...shownScenarios.map((scenario) =>
+            h(
+              'div',
+              { className: 'flb-verify-scenario', key: scenario.name },
+              h('span', { className: 'flb-verify-name' }, scenario.name),
+              h(
+                Chip,
+                { tone: scenarioTone(scenario.status) },
+                t(`stage.scenario.${String(scenario.status)}`),
+              ),
+            ),
+          ),
+          scenarios.length > shownScenarios.length
+            ? stageLinkButton(
+                t('stage.verification.more', { count: scenarios.length - shownScenarios.length }),
+                () => {
+                  setAllScenarios(true)
+                },
+              )
+            : null,
+        )
+      : null,
+  )
+}
+
+function stageProductSection(
+  t: Translator,
+  points: ReturnType<typeof businessPointRows>,
+  selected: string,
+  onSelectPoint: (pointId: string) => void,
+) {
   return h(
     'div',
     { className: 'flb-stage-list' },
     points.rows.length === 0 && points.unlinked.length === 0
-      ? h('div', { className: 'flb-muted' }, props.t('stage.noPoints'))
+      ? h('div', { className: 'flb-muted' }, t('stage.noPoints'))
       : null,
-    ...stagePointRows(props.t, points.rows, props.selected, props.onSelectPoint),
-    stageUnlinked(props.t, points.unlinked),
+    ...stagePointRows(t, points.rows, selected, onSelectPoint),
+    stageUnlinked(t, points.unlinked),
   )
 }
 
-function StageDevBody(props: {
-  t: Translator
-  tasks: readonly StageTaskView[]
-  progress: DetailDataView['progress']
-  selected: string
-  onSelectPoint: (pointId: string) => void
-  onOpenTask: (taskId: string, view: string) => void
-}) {
+function stageDevelopmentSection(
+  props: StageBoardProps,
+  tasks: readonly StageTaskView[],
+  selected: string,
+  data: DetailDataView,
+) {
   const t = props.t
-  const tasks = props.tasks
-  if (tasks.length === 0) return h('div', { className: 'flb-muted' }, t('wb.noExecutionHint'))
-  const progress = props.progress || { total: 0, delivered: 0 }
+  if (tasks.length === 0) {
+    return h('div', { className: 'flb-muted' }, t('wb.noExecutionHint'))
+  }
+  const progress = data.progress || { total: 0, delivered: 0 }
   const deliveredCount = progress.delivered || 0
   const totalCount = progress.total || tasks.length
   return h(
@@ -997,18 +884,10 @@ function StageDevBody(props: {
           { className: 'flb-muted' },
           t('stage.deliveredCount', { delivered: deliveredCount, total: totalCount }),
         ),
-        props.selected
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'flb-link-button',
-                onClick: () => {
-                  props.onSelectPoint('')
-                },
-              },
-              t('stage.showAll'),
-            )
+        selected
+          ? stageLinkButton(t('stage.showAll'), () => {
+              props.onSelectPoint('')
+            })
           : null,
       ),
       h(
@@ -1026,7 +905,7 @@ function StageDevBody(props: {
         t,
         key: task.taskId,
         task,
-        selected: props.selected,
+        selected,
         onOpenTask: (taskId: string) => {
           props.onOpenTask(taskId, 'overview')
         },
@@ -1038,252 +917,70 @@ function StageDevBody(props: {
   )
 }
 
-function StageVerificationCandidate(props: {
-  t: Translator
-  verification: VerificationView | null
-}) {
-  const verification = props.verification
-  if (!verification) {
-    return h('div', { className: 'flb-muted' }, props.t('stage.verification.empty'))
-  }
-  return h(
-    'div',
-    { className: 'flb-stage-candidate' },
-    h(
-      'span',
-      { className: 'flb-muted' },
-      props.t('stage.verification.candidate', {
-        sha: shortSha(verification.candidateSha256 ?? ''),
-      }),
-    ),
-    verification.verifiedAt !== undefined && verification.verifiedAt !== ''
-      ? h('span', { className: 'flb-muted' }, formatMoment(verification.verifiedAt))
-      : null,
-  )
-}
-
-function StageVerificationAnomaly(props: {
-  t: Translator
-  anomaly: NonNullable<ReturnType<typeof verificationAnomaly>>
-}) {
-  return h(
-    'div',
-    { className: 'flb-stage-anomaly' },
-    h('div', { className: 'flb-label' }, props.t('stage.verification.anomaly')),
-    h(
-      'div',
-      null,
-      props.anomaly.blocking[0] !== undefined && props.anomaly.blocking[0] !== ''
-        ? props.anomaly.blocking[0]
-        : props.anomaly.failureKind !== ''
-          ? props.anomaly.failureKind
-          : props.t('wb.error'),
-    ),
-  )
-}
-
-function scenarioTone(status: string | undefined) {
-  if (status === 'pass') return 'success'
-  if (status === 'fail') return 'error'
-  return 'idle'
-}
-
-function StageScenarioList(props: {
-  t: Translator
-  scenarios: readonly StageScenarioRow[]
-  shownCount: number
-  onShowAll: () => void
-}) {
-  const t = props.t
-  const scenarios = props.scenarios
-  if (scenarios.length === 0) return null
-  const shown = scenarios.slice(0, props.shownCount)
-  return h(
-    'div',
-    { className: 'flb-stage-scenarios' },
-    h('div', { className: 'flb-label' }, t('stage.verification.scenarios')),
-    ...shown.map((scenario: StageScenarioRow) =>
-      h(
-        'div',
-        { className: 'flb-verify-scenario', key: scenario.name },
-        h('span', { className: 'flb-verify-name' }, scenario.name),
-        h(
-          Chip,
-          { tone: scenarioTone(scenario.status) },
-          t(`stage.scenario.${String(scenario.status)}`),
-        ),
-      ),
-    ),
-    scenarios.length > shown.length
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'flb-link-button',
-            onClick: () => {
-              props.onShowAll()
-            },
-          },
-          t('stage.verification.more', { count: scenarios.length - shown.length }),
-        )
-      : null,
-  )
-}
-
-function StageVerificationBody(props: {
-  t: Translator
-  detail: DetailStateView
-  verification: VerificationView | null
-  anomaly: ReturnType<typeof verificationAnomaly>
-  scenarios: readonly StageScenarioRow[]
-  historyCount: number
-  onOpenActivity: () => void
-}) {
-  const [allScenarios, setAllScenarios] = ReactRuntime.useState(false)
-  const t = props.t
-  const detail = props.detail
-  if (detail.phase === 'idle' || detail.phase === 'loading') {
-    return h('div', { className: 'flb-muted' }, t('stage.loading'))
-  }
-  if (detail.phase === 'error') {
-    return h('div', { className: 'flb-error-inline', role: 'alert' }, detail.error || t('wb.error'))
-  }
-  const verification = props.verification
-  const anomaly = props.anomaly
-  return h(
-    'div',
-    { className: 'flb-stage-list' },
-    h(StageVerificationCandidate, { t, verification }),
-    verification && verification.summary !== undefined && verification.summary !== ''
-      ? h('p', { className: 'flb-text' }, verification.summary)
-      : null,
-    verification && verification.blocking && verification.blocking.length > 0
-      ? h('div', { className: 'flb-banner', 'data-tone': 'error' }, verification.blocking[0])
-      : null,
-    anomaly ? h(StageVerificationAnomaly, { t, anomaly }) : null,
-    h(StageScenarioList, {
-      t,
-      scenarios: props.scenarios,
-      shownCount: allScenarios ? props.scenarios.length : 5,
-      onShowAll: () => {
-        setAllScenarios(true)
-      },
-    }),
-    props.historyCount > 0
-      ? h(
-          'div',
-          { className: 'flb-muted' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-link-button',
-              onClick: () => {
-                props.onOpenActivity()
-              },
-            },
-            t('stage.verification.history', { count: props.historyCount }),
-          ),
-        )
-      : null,
-  )
-}
-
-/**
- * 按需求：产品、研发、验证三列在同一屏对齐事实与阶段入口。
- * 选中业务要点时突出声明覆盖它的任务，其他行保留并提供“显示全部”。
- */
 export function StageBoard(props: StageBoardProps) {
-  const t = props.t
-  const requirement = props.requirement
-  const migration = props.read === undefined ? [] : [h(ProjectMigrationPanel, { read: props.read })]
-  if (!requirement)
-    return h(
-      'div',
-      { className: 'flb-stageboard-wrap' },
-      ...migration,
-      h('div', { className: 'flb-empty' }, t('page.empty')),
-    )
-  const detail = props.detail
+  const { t, requirement, detail, selectedPoint: selected = '' } = props
+  if (!requirement) return h('div', { className: 'flb-empty' }, t('page.empty'))
   const data = detail.data || {}
-  const analysis = data.analysis || null
-  const plan = data.latestPlan || null
-  const planTasks = plan?.tasks ?? []
+  const planTasks = data.latestPlan?.tasks ?? []
   const statuses = stageStatuses(t, requirement, props.tasks, detail)
-  const points = businessPointRows(analysis, planTasks)
-  const selected = props.selectedPoint ?? ''
-  const scenarios = verificationScenarioRows(detail)
-  const anomaly = verificationAnomaly(detail)
-  const verification = data.verification || null
-  const tasks = stageTasks(planTasks, props.tasks)
+  const gate = stageDetailGate(t, detail)
+  const bodies = {
+    product:
+      gate ??
+      stageProductSection(
+        t,
+        businessPointRows(data.analysis ?? null, planTasks),
+        selected,
+        props.onSelectPoint,
+      ),
+    development: stageDevelopmentSection(props, stageTasks(planTasks, props.tasks), selected, data),
+    verification: gate ?? h(StageVerificationBody, { t, detail }),
+  }
+  const stages = ['product', 'development', 'verification'] as const
+  const columns = stages.map((stage) => ({
+    stage,
+    title: t(`stage.${stage}`),
+    status: h(Chip, { tone: statuses[stage].tone }, statuses[stage].label),
+  }))
   return h(
     'div',
     { className: 'flb-stageboard-wrap' },
-    ...migration,
-    h(StageSummaryBar, { t, statuses, onJump: stageJump }),
+    h(
+      'div',
+      { className: 'flb-narrow-stages', role: 'group', 'aria-label': t('nav.label') },
+      columns.map(({ stage, title, status }) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            key: stage,
+            className: 'flb-narrow-stage',
+            onClick: () => {
+              stageJump(stage)
+            },
+          },
+          h('span', { className: 'flb-narrow-stage-label' }, title),
+          status,
+        ),
+      ),
+    ),
     h(
       'div',
       { className: 'flb-stageboard' },
-      h(StageColumn, {
-        stage: 'product',
-        title: t('stage.product'),
-        status: statuses.product,
-        body: h(StageProductBody, {
-          t,
-          detail,
-          points,
-          selected,
-          onSelectPoint: props.onSelectPoint,
-        }),
-        footer: h(StageActivityButton, {
-          t,
-          stage: 'product',
-          count: stageActivityCount(data, 'product'),
-          label: t('stage.execution'),
-          onStageActivity: props.onStageActivity,
-        }),
-      }),
-      h(StageColumn, {
-        stage: 'development',
-        title: t('stage.development'),
-        status: statuses.development,
-        body: h(StageDevBody, {
-          t,
-          tasks,
-          progress: data.progress,
-          selected,
-          onSelectPoint: props.onSelectPoint,
-          onOpenTask: props.onOpenTask,
-        }),
-        footer: h(StageIssuesFooter, {
-          t,
-          count: props.issues.length,
-          onOpenQueue: props.onOpenQueue,
-        }),
-      }),
-      h(StageColumn, {
-        stage: 'verification',
-        title: t('stage.verification'),
-        status: statuses.verification,
-        body: h(StageVerificationBody, {
-          t,
-          detail,
-          verification,
-          anomaly,
-          scenarios,
-          historyCount: stageActivityCount(data, 'verification'),
-          onOpenActivity: () => {
-            props.onStageActivity('verification')
-          },
-        }),
-        footer: h(StageActivityButton, {
-          t,
-          stage: 'verification',
-          count: stageActivityCount(data, 'verification'),
-          label: t('stage.execution'),
-          onStageActivity: props.onStageActivity,
-        }),
-      }),
+      columns.map(({ stage, title, status }) =>
+        h(
+          'section',
+          { className: 'flb-stagecol', 'data-stage': stage, key: stage },
+          h(
+            'header',
+            { className: 'flb-stagecol-head' },
+            h('h3', { className: 'flb-stagecol-title' }, title),
+            status,
+          ),
+          bodies[stage],
+          h('footer', { className: 'flb-stage-foot' }, stageFooter(props, stage)),
+        ),
+      ),
     ),
   )
 }

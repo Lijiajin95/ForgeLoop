@@ -1,9 +1,8 @@
 import { execIdentity, isHistorical } from './execution-identity'
 import { ReactRuntime, h } from './runtime'
 import { messageOf } from './part-01'
-import { Chip, hasText } from './shared'
+import { Chip, formatMoment, hasText } from './shared'
 import { ISSUE_TONES, REQUIREMENT_TONES, TASK_TONES, statusLabel } from './part-03'
-import { formatMoment } from './shared'
 import { ActionButtons, BulletList, Kv, RequirementDetail, heartbeatStale } from './part-04'
 
 const has = (value?: string | null): value is string => value != null && value !== ''
@@ -11,6 +10,82 @@ const has = (value?: string | null): value is string => value != null && value !
 const or = (value: string | undefined, fallback: string): string => (has(value) ? value : fallback)
 
 const hasNote = (note?: unknown) => note != null && note !== false && note !== '' && note !== 0
+
+const stateChip = (t: Translator, state: string) =>
+  h(Chip, { tone: wbStateTone(state) }, wbStateLabel(t, state))
+
+const issueSeverityChip = (t: Translator, issue: IssueView) =>
+  h(Chip, { tone: or(ISSUE_TONES[issue.severity], 'warn') }, t(`issue.severity.${issue.severity}`))
+
+const metaRow = (text: string) => h('div', { className: 'flb-card-meta' }, text)
+
+const subText = (content: React.ReactNode) => h('div', { className: 'flb-wb-sub' }, content)
+
+const subSpan = (content: React.ReactNode) => h('span', { className: 'flb-wb-sub' }, content)
+
+const labelLine = (content: React.ReactNode) => h('div', { className: 'flb-label' }, content)
+
+const taskText = (content: React.ReactNode) => h('div', { className: 'flb-task-text' }, content)
+
+const kvRow = (t: Translator, label: string, value: React.ReactNode) =>
+  h(Kv, { label: t(label) }, value)
+
+const actionsBox = (...children: React.ReactNode[]) =>
+  h('div', { className: 'flb-hier-actions' }, ...children)
+
+const cardHead = (...children: React.ReactNode[]) =>
+  h('div', { className: 'flb-hier-card-head' }, ...children)
+
+const cardMeta = (...children: React.ReactNode[]) =>
+  h('div', { className: 'flb-hier-card-meta' }, ...children)
+
+const banner = (t: Translator, key: string) =>
+  h('div', { className: 'flb-banner', 'data-tone': 'warn', style: { marginTop: '6px' } }, t(key))
+
+const actionMessage = (content: React.ReactNode, role?: 'status') =>
+  h('div', { className: 'flb-card-action-message', role }, content)
+
+const sectionBox = (
+  label: React.ReactNode,
+  style: React.CSSProperties | undefined,
+  ...children: React.ReactNode[]
+) => h('div', { className: 'flb-section', style }, labelLine(label), ...children)
+
+const artifactHashRows = (artifact: {
+  readonly candidateSha256?: unknown
+  readonly testEvidenceSha256?: unknown
+  readonly reviewSha256?: unknown
+}) => [
+  metaRow(`candidate: ${String(artifact.candidateSha256)}`),
+  metaRow(`test: ${String(artifact.testEvidenceSha256)}`),
+  metaRow(`review: ${String(artifact.reviewSha256)}`),
+]
+
+const recordedRow = (t: Translator, recordedAt: Parameters<typeof formatMoment>[0]) =>
+  metaRow(t('detail.recordedAt') + ': ' + formatMoment(recordedAt))
+
+const copyLabel = (t: Translator, key: string) => t('wb.copy') + ' · ' + t(key)
+
+const emptyBox = (...content: React.ReactNode[]) =>
+  h('div', { className: 'flb-side-empty' }, ...content)
+
+const alertBox = (content: React.ReactNode) =>
+  h('div', { className: 'flb-error-inline', role: 'alert' }, content)
+
+const button = (
+  className: string,
+  label: React.ReactNode,
+  onClick: () => void,
+  options?: { disabled?: boolean; key?: string },
+) =>
+  h(
+    'button',
+    { type: 'button', className, disabled: options?.disabled, key: options?.key, onClick },
+    label,
+  )
+
+const plainButton = (label: React.ReactNode, onClick: () => void) =>
+  h('button', { type: 'button', onClick }, label)
 
 export let t: Translator
 
@@ -68,18 +143,16 @@ export function wbCopy(text: string, t: Translator, notify: (message: string) =>
   const clipboard = nullableValue<{ readonly writeText?: (value: string) => Promise<void> }>(
     navigator.clipboard,
   )
-  if (!clipboard || typeof clipboard.writeText !== 'function') {
+  const failed = () => {
     notify(t('wb.copyFailed') + ': ' + text)
+  }
+  if (!clipboard || typeof clipboard.writeText !== 'function') {
+    failed()
     return
   }
-  clipboard.writeText(text).then(
-    () => {
-      notify(t('wb.copied'))
-    },
-    () => {
-      notify(t('wb.copyFailed') + ': ' + text)
-    },
-  )
+  clipboard.writeText(text).then(() => {
+    notify(t('wb.copied'))
+  }, failed)
 }
 
 export function TaskRow(props: {
@@ -98,50 +171,29 @@ export function TaskRow(props: {
   const failureReason = task.failureReason
   const predecessors = wbPredecessors(tasks, task)
   const successors = wbSuccessors(tasks, task)
+  const openTask = (taskId: string, view: string) => props.onOpenTask(task.reqId, taskId, view)
   return h(
     'article',
     { className: 'flb-hier-card', 'data-selected': props.selected === true ? 'true' : undefined },
-    h(
-      'div',
-      { className: 'flb-hier-card-head' },
+    cardHead(
       h('span', { className: 'flb-tree-kind' }, task.taskId),
-      h(Chip, { tone: wbStateTone(task.state) }, wbStateLabel(t, task.state)),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-hier-card-title',
-          onClick: () => {
-            props.onOpenTask(task.reqId, task.taskId, 'overview')
-          },
-        },
-        task.goal,
-      ),
+      stateChip(t, task.state),
+      button('flb-hier-card-title', task.goal, () => openTask(task.taskId, 'overview')),
     ),
-    h(
-      'div',
-      { className: 'flb-hier-card-meta' },
+    cardMeta(
       has(task.lastActivity)
         ? t('wb.lastActivity') + ': ' + formatMoment(task.lastActivity)
         : t('wb.pendingState'),
     ),
-    h(
-      'div',
-      { className: 'flb-hier-card-meta' },
+    cardMeta(
       h('span', null, t('wb.predecessors') + ':'),
       predecessors.length > 0
         ? predecessors.map((predecessor: TaskView) =>
-            h(
-              'button',
-              {
-                type: 'button',
-                key: predecessor.taskId,
-                className: 'flb-link-button',
-                onClick: () => {
-                  props.onOpenTask(task.reqId, predecessor.taskId, 'relations')
-                },
-              },
+            button(
+              'flb-link-button',
               predecessor.taskId + ' · ' + wbStateLabel(t, predecessor.state),
+              () => openTask(predecessor.taskId, 'relations'),
+              { key: predecessor.taskId },
             ),
           )
         : h('span', null, t('wb.noPredecessors')),
@@ -155,43 +207,15 @@ export function TaskRow(props: {
     ),
     has(failureReason) ? h('div', { className: 'flb-card-failure' }, failureReason) : null,
     issue
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'flb-hier-issue',
-            onClick: () => {
-              props.onOpenIssue?.(issue)
-            },
-          },
-          '⚠ ' + issue.title,
-        )
+      ? button('flb-hier-issue', '⚠ ' + issue.title, () => {
+          props.onOpenIssue?.(issue)
+        })
       : null,
     h(
       'div',
       { className: 'flb-hier-card-actions' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-card-action',
-          onClick: () => {
-            props.onOpenTask(task.reqId, task.taskId, 'activity')
-          },
-        },
-        t('wb.openExecution'),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-link-button',
-          onClick: () => {
-            props.onOpenTask(task.reqId, task.taskId, 'overview')
-          },
-        },
-        t('wb.openTask'),
-      ),
+      button('flb-card-action', t('wb.openExecution'), () => openTask(task.taskId, 'activity')),
+      button('flb-link-button', t('wb.openTask'), () => openTask(task.taskId, 'overview')),
     ),
   )
 }
@@ -207,8 +231,12 @@ export function RelationsPanel(props: {
   const requirement = props.requirement
   const tasks = props.tasks
   const current = props.current || null
-  const node = (task: TaskView, isCurrent = false) =>
-    h(
+  const node = (task: TaskView, isCurrent = false) => {
+    const predecessors = wbPredecessors(tasks, task)
+    const waiting = predecessors.filter(
+      (predecessor: TaskView) => predecessor.state !== 'delivered',
+    )
+    return h(
       'button',
       {
         type: 'button',
@@ -222,25 +250,29 @@ export function RelationsPanel(props: {
         'span',
         { className: 'flb-hier-card-head' },
         h('span', { className: 'flb-tree-kind' }, task.taskId),
-        h(Chip, { tone: wbStateTone(task.state) }, wbStateLabel(t, task.state)),
+        stateChip(t, task.state),
       ),
-      h('div', { className: 'flb-task-text' }, task.goal),
+      taskText(task.goal),
       h(
         'div',
         { className: 'flb-wb-sub' },
-        wbPredecessors(tasks, task).length === 0
+        predecessors.length === 0
           ? t('wb.noPredecessors')
-          : wbPredecessors(tasks, task).some(
-                (predecessor: TaskView) => predecessor.state !== 'delivered',
-              )
+          : waiting.length > 0
             ? t('wb.wait', {
-                tasks: wbPredecessors(tasks, task)
-                  .filter((predecessor: TaskView) => predecessor.state !== 'delivered')
-                  .map((predecessor: TaskView) => predecessor.taskId)
-                  .join('、'),
+                tasks: waiting.map((predecessor: TaskView) => predecessor.taskId).join('、'),
               })
             : t('wb.dependencyReady'),
       ),
+    )
+  }
+  const edge = (key: string, from: React.ReactNode, to: React.ReactNode) =>
+    h(
+      'div',
+      { className: 'flb-rel-edge', key },
+      from,
+      h('span', { className: 'flb-rel-arrow' }, '→'),
+      to,
     )
   if (current) {
     const before = wbPredecessors(tasks, current)
@@ -250,37 +282,17 @@ export function RelationsPanel(props: {
       { className: 'flb-relations' },
       h('div', { className: 'flb-rel-label' }, t('wb.predecessors')),
       before.length > 0
-        ? before.map((task: TaskView) =>
-            h(
-              'div',
-              { className: 'flb-rel-edge', key: task.taskId },
-              node(task),
-              h('span', { className: 'flb-rel-arrow' }, '→'),
-              node(current, true),
-            ),
-          )
-        : h('div', { className: 'flb-wb-sub' }, t('wb.noPredecessors')),
+        ? before.map((task: TaskView) => edge(task.taskId, node(task), node(current, true)))
+        : subText(t('wb.noPredecessors')),
       h('div', { className: 'flb-rel-label' }, t('wb.successors')),
       after.length > 0
-        ? after.map((task: TaskView) =>
-            h(
-              'div',
-              { className: 'flb-rel-edge', key: task.taskId },
-              node(current, true),
-              h('span', { className: 'flb-rel-arrow' }, '→'),
-              node(task),
-            ),
-          )
-        : h('div', { className: 'flb-wb-sub' }, t('wb.noSuccessors')),
+        ? after.map((task: TaskView) => edge(task.taskId, node(current, true), node(task)))
+        : subText(t('wb.noSuccessors')),
     )
   }
-  const edges = []
-  for (const task of tasks) {
-    for (const predecessorId of task.dependsOn) {
-      const predecessor = tasks.find((candidate: TaskView) => candidate.taskId === predecessorId)
-      if (predecessor) edges.push({ predecessor, task })
-    }
-  }
+  const edges = tasks.flatMap((task) =>
+    wbPredecessors(tasks, task).map((predecessor) => ({ predecessor, task })),
+  )
   return h(
     'div',
     { className: 'flb-relations' },
@@ -291,15 +303,9 @@ export function RelationsPanel(props: {
     ),
     edges.length > 0
       ? edges.map(({ predecessor, task }) =>
-          h(
-            'div',
-            { className: 'flb-rel-edge', key: predecessor.taskId + ':' + task.taskId },
-            node(predecessor),
-            h('span', { className: 'flb-rel-arrow' }, '→'),
-            node(task),
-          ),
+          edge(predecessor.taskId + ':' + task.taskId, node(predecessor), node(task)),
         )
-      : h('div', { className: 'flb-wb-sub' }, t('wb.noPredecessors')),
+      : subText(t('wb.noPredecessors')),
     tasks
       .filter(
         (task: TaskView) => task.dependsOn.length === 0 && wbSuccessors(tasks, task).length === 0,
@@ -312,6 +318,7 @@ interface TaskOverviewProps {
   t: Translator
   task: TaskView
   detail: DetailStateView
+  embedded?: boolean
   retry?: RetryView | undefined
   onOpenExecution: (task: TaskView, view: string) => void
   onRetry: (task: TaskView) => void
@@ -324,215 +331,136 @@ function taskStale(run: TaskView | null, waiting: boolean | undefined) {
   )
 }
 
-function taskGoalSection(t: Translator, task: TaskView) {
-  return h(
-    'div',
-    { className: 'flb-section', style: { marginTop: '8px' } },
-    h('div', { className: 'flb-label' }, t('wb.taskGoal')),
-    h('div', { className: 'flb-task-text' }, task.goal),
-    h(Kv, { label: t('wb.acceptance') }, or(task.acceptance, '—')),
-    h(Kv, { label: t('task.testCommand') }, (task.testCommand || []).join(' ')),
-    h(Kv, { label: t('wb.files') }, task.files.length ? task.files.join('、') : '—'),
-    h(
-      Kv,
-      { label: t('wb.dependsOn') },
+function taskGoalSection({ t, task, embedded = false }: TaskOverviewProps) {
+  return sectionBox(
+    t('wb.taskGoal'),
+    { marginTop: '8px' },
+    embedded ? null : taskText(task.goal),
+    kvRow(t, 'wb.acceptance', or(task.acceptance, '—')),
+    kvRow(t, 'task.testCommand', (task.testCommand || []).join(' ')),
+    kvRow(t, 'wb.files', task.files.length ? task.files.join('、') : '—'),
+    kvRow(
+      t,
+      'wb.dependsOn',
       task.dependsOn.length ? task.dependsOn.join('、') : t('wb.noPredecessors'),
     ),
-    task.verification != null ? h(Kv, { label: t('task.verification') }, t('common.yes')) : null,
+    task.verification != null ? kvRow(t, 'task.verification', t('common.yes')) : null,
   )
 }
 
-function taskOverviewSections(t: Translator, task: TaskView, data: DetailDataView) {
+function taskOverviewSections(t: Translator, data: DetailDataView) {
   const run = data.run || null
   const advice = data.advice || null
   return [
-    taskGoalSection(t, task),
     run
-      ? h(
-          'div',
-          { className: 'flb-section' },
-          h('div', { className: 'flb-label' }, t('task.lastActivity')),
-          h('div', { className: 'flb-task-text' }, or(run.reason, wbStateLabel(t, run.state))),
-          h('div', { className: 'flb-wb-sub' }, formatMoment(run.updatedAt)),
+      ? sectionBox(
+          t('task.lastActivity'),
+          undefined,
+          taskText(or(run.reason, wbStateLabel(t, run.state))),
+          subText(formatMoment(run.updatedAt)),
         )
       : null,
     advice
-      ? h(
-          'div',
-          { className: 'flb-section' },
-          h('div', { className: 'flb-label' }, t('task.failureReason')),
-          h('div', { className: 'flb-task-text' }, or(advice.cause, '—')),
-          h('div', { className: 'flb-label' }, t('task.failureAction')),
+      ? sectionBox(
+          t('task.failureReason'),
+          undefined,
+          taskText(or(advice.cause, '—')),
+          labelLine(t('task.failureAction')),
           h(BulletList, { items: advice.actions }),
         )
       : null,
   ]
 }
 
+function retryButton(t: Translator, retry: RetryView | undefined, onRetry: () => void) {
+  const disabled = Boolean(retry?.busy)
+  return button('flb-card-action', t(disabled ? 'task.retrying' : 'task.retry'), onRetry, {
+    disabled,
+  })
+}
+
 function TaskOverviewActions(props: TaskOverviewProps) {
-  const t = props.t
-  const task = props.task
-  const retry = props.detail.data?.retry || null
-  return h(
-    'div',
-    { className: 'flb-hier-actions' },
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'flb-card-action',
-        onClick: () => {
-          props.onOpenExecution(task, 'activity')
-        },
-      },
-      t('wb.openExecution'),
-    ),
-    retry !== null && retry.allowed === true
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'flb-card-action',
-            disabled: Boolean(props.retry && props.retry.busy),
-            onClick: () => {
-              props.onRetry(task)
-            },
-          },
-          props.retry && props.retry.busy ? t('task.retrying') : t('task.retry'),
-        )
-      : retry !== null && has(retry.reason)
+  const { t, task } = props
+  const retry = props.detail.data?.retry
+  return actionsBox(
+    button('flb-card-action', t('wb.openExecution'), () => {
+      props.onOpenExecution(task, 'activity')
+    }),
+    retry?.allowed === true
+      ? retryButton(t, props.retry, () => props.onRetry(task))
+      : has(retry?.reason)
         ? h('span', { className: 'flb-muted' }, t('task.retryNotAllowed', { reason: retry.reason }))
         : null,
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'flb-link-button',
-        onClick: () => {
-          props.onOpenRequirement(task.reqId)
-        },
-      },
-      t('wb.openRequirement'),
-    ),
+    button('flb-link-button', t('wb.openRequirement'), () => {
+      props.onOpenRequirement(task.reqId)
+    }),
   )
 }
 
 export function TaskOverview(props: TaskOverviewProps) {
-  const t = props.t
-  const task = props.task
-  const detail = props.detail
+  const { t, task, detail, embedded = false } = props
   if (detail.phase === 'loading' || detail.phase === 'idle') {
-    return h('div', { className: 'flb-side-empty' }, t('wb.loading'))
+    return emptyBox(t('wb.loading'))
   }
   if (detail.phase === 'error') {
-    return h('div', { className: 'flb-error-inline', role: 'alert' }, detail.error || t('wb.error'))
+    return alertBox(detail.error || t('wb.error'))
   }
   const data = detail.data || {}
   const run = data.run || null
   return h(
     'div',
     null,
-    h(
-      'div',
-      { className: 'flb-hier-card-head' },
-      h('span', { className: 'flb-tree-kind' }, task.taskId),
-      h(Chip, { tone: wbStateTone(task.state) }, wbStateLabel(t, task.state)),
-      taskStale(run, data.waitingForInput)
-        ? h(Chip, { tone: 'warn' }, t('task.heartbeatStale'))
-        : null,
-    ),
-    data.waitingForInput === true
-      ? h(
-          'div',
-          { className: 'flb-banner', 'data-tone': 'warn', style: { marginTop: '6px' } },
-          t('task.waitingInputBanner'),
-        )
+    embedded
+      ? null
+      : cardHead(h('span', { className: 'flb-tree-kind' }, task.taskId), stateChip(t, task.state)),
+    taskStale(run, data.waitingForInput)
+      ? h(Chip, { tone: 'warn' }, t('task.heartbeatStale'))
       : null,
-    data.requirement?.stopRequested === true
-      ? h(
-          'div',
-          { className: 'flb-banner', 'data-tone': 'warn', style: { marginTop: '6px' } },
-          t('task.stopBanner'),
-        )
-      : null,
-    ...taskOverviewSections(t, task, data),
+    data.waitingForInput === true ? banner(t, 'task.waitingInputBanner') : null,
+    data.requirement?.stopRequested === true ? banner(t, 'task.stopBanner') : null,
     h(TaskOverviewActions, props),
-    props.retry && props.retry.message
-      ? h('div', { className: 'flb-card-action-message' }, props.retry.message)
-      : null,
+    props.retry && props.retry.message ? actionMessage(props.retry.message) : null,
+    taskGoalSection(props),
+    ...taskOverviewSections(t, data),
   )
 }
 
 export function IssueOverview(props: {
   t: Translator
+  embedded?: boolean
   issue: IssueView | null | undefined
   task?: TaskView | null | undefined
   onOpenRequirement: (reqId: string) => void
   onOpenTask: (reqId: string, taskId: string, view: string) => void
 }) {
-  const t = props.t
-  const issue = props.issue
-  if (!issue) return h('div', { className: 'flb-side-empty' }, t('wb.noSelection'))
-  const task = props.task
+  const { t, issue, task, embedded = false } = props
+  if (!issue) return emptyBox(t('wb.noSelection'))
   return h(
     'div',
     null,
-    h(
-      'div',
-      { className: 'flb-hier-card-head' },
-      h(
-        Chip,
-        { tone: or(ISSUE_TONES[issue.severity], 'warn') },
-        t(`issue.severity.${issue.severity}`),
-      ),
+    cardHead(
+      embedded ? null : issueSeverityChip(t, issue),
       h(Chip, { tone: 'idle' }, t(`issue.${String(issue.kind)}`)),
-      h('span', { className: 'flb-tree-kind' }, issue.issueId),
+      embedded ? null : h('span', { className: 'flb-tree-kind' }, issue.issueId),
     ),
-    h('div', { className: 'flb-hier-title' }, issue.title),
-    h('div', { className: 'flb-task-text' }, or(issue.detail, '—')),
-    h(
-      'div',
-      { className: 'flb-section', style: { marginTop: '8px' } },
-      h('div', { className: 'flb-label' }, t('wb.related')),
+    embedded ? null : h('div', { className: 'flb-hier-title' }, issue.title),
+    taskText(or(issue.detail, '—')),
+    sectionBox(
+      t('wb.related'),
+      { marginTop: '8px' },
       task
-        ? h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-link-button',
-              onClick: () => {
-                props.onOpenTask(issue.reqId, task.taskId, 'overview')
-              },
-            },
-            t('wb.openTask') + ' ' + task.taskId,
-          )
-        : h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-link-button',
-              onClick: () => {
-                props.onOpenRequirement(issue.reqId)
-              },
-            },
-            t('wb.openRequirement') + ' ' + issue.reqId,
-          ),
+        ? button('flb-link-button', t('wb.openTask') + ' ' + task.taskId, () => {
+            props.onOpenTask(issue.reqId, task.taskId, 'overview')
+          })
+        : button('flb-link-button', t('wb.openRequirement') + ' ' + issue.reqId, () => {
+            props.onOpenRequirement(issue.reqId)
+          }),
     ),
-    task
-      ? h(
-          'div',
-          { className: 'flb-hier-actions' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-card-action',
-              onClick: () => {
-                props.onOpenTask(issue.reqId, task.taskId, 'activity')
-              },
-            },
-            t('wb.openExecution'),
-          ),
+    task && !embedded
+      ? actionsBox(
+          button('flb-card-action', t('wb.openExecution'), () => {
+            props.onOpenTask(issue.reqId, task.taskId, 'activity')
+          }),
         )
       : null,
     h('div', { className: 'flb-wb-sub', style: { marginTop: '8px' } }, t('wb.attemptNote')),
@@ -549,18 +477,16 @@ function testLogRows(t: Translator, data: DetailDataView) {
   const command = (data.task?.testCommand ? data.task.testCommand : []).join(' ')
   const startedAt = data.testStartedAt
   return [
-    has(data.testLogPath) ? h(Kv, { label: t('wb.path') }, data.testLogPath) : null,
-    h(Kv, { label: t('task.testCommand') }, command),
-    data.testLogBytes !== undefined
-      ? h(Kv, { label: t('wb.size') }, String(data.testLogBytes) + ' B')
-      : null,
+    has(data.testLogPath) ? kvRow(t, 'wb.path', data.testLogPath) : null,
+    kvRow(t, 'task.testCommand', command),
+    data.testLogBytes !== undefined ? kvRow(t, 'wb.size', String(data.testLogBytes) + ' B') : null,
     data.testExitCode !== undefined && data.testExitCode !== null
-      ? h(Kv, { label: t('wb.exitCode') }, String(data.testExitCode))
+      ? kvRow(t, 'wb.exitCode', String(data.testExitCode))
       : null,
     data.testDurationMs !== undefined && data.testDurationMs !== null
-      ? h(Kv, { label: t('wb.duration') }, String(data.testDurationMs) + ' ms')
+      ? kvRow(t, 'wb.duration', String(data.testDurationMs) + ' ms')
       : null,
-    has(startedAt) ? h(Kv, { label: t('wb.started') }, formatMoment(startedAt)) : null,
+    has(startedAt) ? kvRow(t, 'wb.started', formatMoment(startedAt)) : null,
   ]
 }
 
@@ -568,50 +494,37 @@ function testLogActions(t: Translator, data: DetailDataView, notify: (message: s
   const path = data.testLogPath
   return [
     has(path)
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'flb-copy',
-            onClick: () => {
-              wbCopy(path, t, notify)
-            },
-          },
-          t('wb.copy') + ' · ' + t('task.testLog'),
-        )
+      ? button('flb-copy', copyLabel(t, 'task.testLog'), () => wbCopy(path, t, notify))
       : null,
     has(data.testLogTail)
       ? h(
           'details',
           { className: 'flb-details', open: false },
           h('summary', null, t('task.testLog')),
-          data.testLogTruncated === true
-            ? h('div', { className: 'flb-wb-sub' }, t('task.testLogTruncated'))
-            : null,
+          data.testLogTruncated === true ? subText(t('task.testLogTruncated')) : null,
           h('pre', { className: 'flb-exec-pre' }, data.testLogTail),
         )
-      : h('div', { className: 'flb-wb-sub' }, t('task.noTestLog')),
+      : subText(t('task.noTestLog')),
   ]
 }
 
 function reviewSection(t: Translator, review: DetailDataView['review']) {
-  return h(
-    'div',
-    { className: 'flb-section', style: { marginTop: '10px' } },
-    h('div', { className: 'flb-label' }, t('task.review')),
+  return sectionBox(
+    t('task.review'),
+    { marginTop: '10px' },
     review
       ? h(
           'div',
           null,
-          h(Kv, { label: t('task.reviewVerdict') }, or(review.verdict, '—')),
-          h(Kv, { label: t('task.reviewSummary') }, or(review.summary, '—')),
-          h('div', { className: 'flb-label' }, t('task.reviewFindings')),
+          kvRow(t, 'task.reviewVerdict', or(review.verdict, '—')),
+          kvRow(t, 'task.reviewSummary', or(review.summary, '—')),
+          labelLine(t('task.reviewFindings')),
           h(BulletList, { items: review.findings || [] }),
-          h('div', { className: 'flb-label' }, t('task.reviewBlocking')),
+          labelLine(t('task.reviewBlocking')),
           h(BulletList, { items: review.blocking || [] }),
-          h('div', { className: 'flb-wb-sub' }, t('task.reviewNote')),
+          subText(t('task.reviewNote')),
         )
-      : h('div', { className: 'flb-wb-sub' }, t('task.reviewNone')),
+      : subText(t('task.reviewNone')),
   )
 }
 
@@ -620,49 +533,32 @@ function evidenceSection(
   artifact: DetailDataView['artifact'],
   evidence: DetailDataView['evidence'],
 ) {
-  return h(
-    'div',
-    { className: 'flb-section', style: { marginTop: '10px' } },
-    h('div', { className: 'flb-label' }, t('task.evidence')),
+  return sectionBox(
+    t('task.evidence'),
+    { marginTop: '10px' },
     artifact
       ? h(
           'div',
           { className: 'flb-evidence' },
-          h(
-            'div',
-            { className: 'flb-card-meta' },
-            `candidate: ${String(artifact.candidateSha256)}`,
-          ),
-          h('div', { className: 'flb-card-meta' }, `test: ${String(artifact.testEvidenceSha256)}`),
-          h('div', { className: 'flb-card-meta' }, `review: ${String(artifact.reviewSha256)}`),
-          h(
-            'div',
-            { className: 'flb-card-meta' },
-            'authorization: ' + or(artifact.authorizationSource, '—'),
-          ),
-          h('div', { className: 'flb-card-meta' }, 'baseline: ' + or(artifact.baselineCommit, '—')),
-          h(
-            'div',
-            { className: 'flb-card-meta' },
-            t('detail.recordedAt') + ': ' + formatMoment(artifact.recordedAt),
-          ),
+          ...artifactHashRows(artifact),
+          metaRow('authorization: ' + or(artifact.authorizationSource, '—')),
+          metaRow('baseline: ' + or(artifact.baselineCommit, '—')),
+          recordedRow(t, artifact.recordedAt),
         )
-      : h('div', { className: 'flb-wb-sub' }, t('task.artifactMissing')),
+      : subText(t('task.artifactMissing')),
     evidence
       ? h(
           'div',
           { className: 'flb-evidence', style: { marginTop: '6px' } },
-          h('div', { className: 'flb-card-meta' }, 'workspace: ' + or(evidence.workspacePath, '—')),
-          h('div', { className: 'flb-card-meta' }, 'candidate: ' + or(evidence.candidatePath, '—')),
-          h('div', { className: 'flb-card-meta' }, 'test log: ' + or(evidence.testLogPath, '—')),
-          h('div', { className: 'flb-card-meta' }, 'review: ' + or(evidence.reviewPath, '—')),
-          h(
-            'div',
-            { className: 'flb-card-meta' },
+          metaRow('workspace: ' + or(evidence.workspacePath, '—')),
+          metaRow('candidate: ' + or(evidence.candidatePath, '—')),
+          metaRow('test log: ' + or(evidence.testLogPath, '—')),
+          metaRow('review: ' + or(evidence.reviewPath, '—')),
+          metaRow(
             'sessions: ' + or(evidence.devSession, '—') + ' / ' + or(evidence.reviewSession, '—'),
           ),
         )
-      : h('div', { className: 'flb-wb-sub' }, t('task.evidenceMissing')),
+      : subText(t('task.evidenceMissing')),
   )
 }
 
@@ -671,24 +567,21 @@ export function TestsPanel(props: TestsPanelProps) {
   const detail = props.detail
   const [message, setMessage] = ReactRuntime.useState('')
   if (!detail || detail.phase === 'loading' || detail.phase === 'idle') {
-    return h('div', { className: 'flb-side-empty' }, t('wb.loading'))
+    return emptyBox(t('wb.loading'))
   }
   if (detail.phase === 'error') {
-    const errorText = detail.error
-    return h('div', { className: 'flb-error-inline', role: 'alert' }, or(errorText, t('wb.error')))
+    return alertBox(or(detail.error, t('wb.error')))
   }
   const data = detail.data || {}
   return h(
     'div',
     { className: 'flb-section' },
-    h(
-      'div',
-      { className: 'flb-hier-card-head' },
+    cardHead(
       h('span', { className: 'flb-label' }, t('wb.tests')),
       has(data.testLogTail) ? h(Chip, { tone: 'brand' }, t('task.testLog')) : null,
     ),
     ...testLogRows(t, data),
-    message ? h('div', { className: 'flb-card-action-message' }, message) : null,
+    message ? actionMessage(message) : null,
     ...testLogActions(t, data, setMessage),
     reviewSection(t, data.review),
     evidenceSection(t, data.artifact, data.evidence),
@@ -696,11 +589,9 @@ export function TestsPanel(props: TestsPanelProps) {
 }
 
 function execMissing(t: Translator, state: ExecutionStateView) {
-  if (state.phase === 'loading') return h('div', { className: 'flb-side-empty' }, t('wb.loading'))
-  if (state.phase === 'error') {
-    return h('div', { className: 'flb-error-inline', role: 'alert' }, state.error)
-  }
-  return h('div', { className: 'flb-side-empty' }, t('wb.noExecution'))
+  if (state.phase === 'loading') return emptyBox(t('wb.loading'))
+  if (state.phase === 'error') return alertBox(state.error)
+  return emptyBox(t('wb.noExecution'))
 }
 
 function execViewOf(data: ExecutionDataView) {
@@ -712,6 +603,16 @@ function execViewOf(data: ExecutionDataView) {
     stages: data.stages || [],
     test: data.test || {},
     session: data.session || {},
+  }
+}
+
+function executionQuery(task: TaskView, offset: number, limit: number) {
+  return {
+    reqId: task.reqId,
+    planVersion: task.planVersion,
+    taskId: task.taskId,
+    offset,
+    limit,
   }
 }
 
@@ -765,6 +666,13 @@ function execEventTitle(t: Translator, event: ActivityEvent) {
 }
 
 function execToolBody(t: Translator, tool: ActivityEvent['tool']) {
+  const detail = (label: string, text: string | undefined) =>
+    h(
+      'details',
+      null,
+      h('summary', null, label),
+      h('pre', { className: 'flb-exec-pre' }, or(text, '—')),
+    )
   return h(
     'div',
     null,
@@ -780,19 +688,9 @@ function execToolBody(t: Translator, tool: ActivityEvent['tool']) {
           ? t('wb.toolFailed')
           : t('wb.toolPending'),
     ),
-    h(
-      'details',
-      null,
-      h('summary', null, t('wb.toolInput')),
-      h('pre', { className: 'flb-exec-pre' }, or(tool.input, '—')),
-    ),
-    h(
-      'details',
-      null,
-      h('summary', null, t('wb.toolOutput')),
-      h('pre', { className: 'flb-exec-pre' }, or(tool.output, '—')),
-    ),
-    tool.outputTruncated === true ? h('div', { className: 'flb-wb-sub' }, t('wb.truncated')) : null,
+    detail(t('wb.toolInput'), tool.input),
+    detail(t('wb.toolOutput'), tool.output),
+    tool.outputTruncated === true ? subText(t('wb.truncated')) : null,
   )
 }
 
@@ -805,7 +703,7 @@ function execEventText(t: Translator, event: ActivityEvent) {
       null,
       h('summary', null, text.slice(0, 80)),
       h('pre', { className: 'flb-exec-event-text' }, text),
-      event.textTruncated === true && h('div', { className: 'flb-wb-sub' }, t('wb.truncated')),
+      event.textTruncated === true && subText(t('wb.truncated')),
     )
   }
   return h('pre', { className: 'flb-exec-event-text' }, text)
@@ -830,9 +728,7 @@ function execTimeline(
   t: Translator,
   data: ExecutionDataView,
   view: {
-    readonly attempts: readonly ExecutionAttempt[]
     readonly events: readonly ActivityEvent[]
-    readonly attemptId: string
     readonly currentAttempt: ExecutionAttempt | null
     readonly scrollRef: React.RefObject<HTMLDivElement | null>
     readonly onScroll: (scrollTop: number) => void
@@ -859,19 +755,15 @@ function execTimeline(
         view.onScroll(event.currentTarget.scrollTop)
       },
     },
-    h('div', { className: 'flb-wb-sub' }, t('wb.steps', { count: data.stepCount ?? 0 })),
+    subText(t('wb.steps', { count: data.stepCount ?? 0 })),
     view.events.map((event: ActivityEvent) => execEventItem(t, event)),
     data.truncated === true
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'flb-card-action',
-            onClick: () => {
-              view.onLoadMore()
-            },
-          },
+      ? button(
+          'flb-card-action',
           t('wb.loadMore') + ' · ' + t('wb.executionTotal', { count: data.total ?? 0 }),
+          () => {
+            view.onLoadMore()
+          },
         )
       : null,
   )
@@ -915,13 +807,7 @@ export function ExecutionProcess(props: {
           error: '',
         }))
       read
-        .execution({
-          reqId: task.reqId,
-          planVersion: task.planVersion,
-          taskId: task.taskId,
-          offset,
-          limit,
-        })
+        .execution(executionQuery(task, offset, limit))
         .then((data: ExecutionDataView) => {
           inflight.current = false
           if (replace) {
@@ -967,21 +853,16 @@ export function ExecutionProcess(props: {
 
   ReactRuntime.useEffect(() => {
     const data = state.data
-    if (!data || !data.attempts || !data.attempts[0] || paused || props.active !== true) return
-    if (attemptId && data.attempts[0].attemptId !== attemptId) return
-    if (data.attempts[0].available !== true) return
+    const attempt = data && data.attempts && data.attempts[0]
+    if (!attempt || paused || props.active !== true) return
+    if (attemptId && attempt.attemptId !== attemptId) return
+    if (attempt.available !== true) return
     const timer = setInterval(() => {
       if (inflight.current) return
       const current = dataRef.current
       if (!current) return
       read
-        .execution({
-          reqId: task.reqId,
-          planVersion: task.planVersion,
-          taskId: task.taskId,
-          offset: 0,
-          limit: Math.max(100, (current.events || []).length),
-        })
+        .execution(executionQuery(task, 0, Math.max(100, (current.events || []).length)))
         .then((next: ExecutionDataView) => {
           if ((next.total ?? 0) > (current.total ?? 0)) setIncoming(next)
           else {
@@ -1020,64 +901,34 @@ export function ExecutionProcess(props: {
       'div',
       { className: 'flb-exec-toolbar' },
       h('span', { className: 'flb-wb-title' }, t('wb.execution')),
-      historical
-        ? null
-        : h(
-            'span',
-            { className: 'flb-wb-sub' },
-            t('wb.executionTotal', { count: data.total ?? 0 }),
-          ),
+      historical ? null : subSpan(t('wb.executionTotal', { count: data.total ?? 0 })),
       h('div', { className: 'flb-wb-spacer' }),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-filter',
-          onClick: () => {
-            setPaused((value: boolean) => !value)
-          },
-        },
-        paused ? t('wb.resume') : t('wb.pause'),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-filter',
-          onClick: () => {
-            load(0, 100, true)
-          },
-        },
-        t('page.refresh'),
-      ),
+      button('flb-filter', paused ? t('wb.resume') : t('wb.pause'), () => {
+        setPaused((value: boolean) => !value)
+      }),
+      button('flb-filter', t('page.refresh'), () => {
+        load(0, 100, true)
+      }),
     ),
     incoming
       ? h(
           'div',
           { className: 'flb-exec-notice' },
           t('wb.newEvents') + ' · ' + t('wb.executionTotal', { count: incoming.total ?? 0 }),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-link-button',
-              onClick: () => {
-                setState({ phase: 'ready', data: incoming, error: '' })
-                setIncoming(null)
-                requestAnimationFrame(() => {
-                  if (scrollRef.current) scrollRef.current.scrollTop = scrollTop.current
-                })
-              },
-            },
-            t('page.refresh'),
-          ),
+          button('flb-link-button', t('page.refresh'), () => {
+            setState({ phase: 'ready', data: incoming, error: '' })
+            setIncoming(null)
+            requestAnimationFrame(() => {
+              if (scrollRef.current) scrollRef.current.scrollTop = scrollTop.current
+            })
+          }),
         )
       : null,
     execIdentity(t, data, task, attemptId),
     h(
       'div',
       { className: 'flb-exec-attempt' },
-      h('span', { className: 'flb-wb-sub' }, t('wb.attempt')),
+      subSpan(t('wb.attempt')),
       h(
         'select',
         {
@@ -1096,29 +947,17 @@ export function ExecutionProcess(props: {
         ),
       ),
       has(copySession)
-        ? h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-copy',
-              onClick: () => {
-                wbCopy(copySession, t, setMessage)
-              },
-            },
-            t('wb.copy'),
-          )
+        ? button('flb-copy', t('wb.copy'), () => wbCopy(copySession, t, setMessage))
         : null,
-      h('span', { className: 'flb-wb-sub' }, t('wb.attemptNote')),
+      subSpan(t('wb.attemptNote')),
     ),
-    message ? h('div', { className: 'flb-card-action-message' }, message) : null,
+    message ? actionMessage(message) : null,
     ...(historical
       ? []
       : [
           execStages(t, view.stages),
           execTimeline(t, data, {
-            attempts: view.attempts,
             events: view.events,
-            attemptId,
             currentAttempt: view.currentAttempt,
             scrollRef,
             onScroll: (scrollTopValue: number) => {
@@ -1128,34 +967,16 @@ export function ExecutionProcess(props: {
               load(view.events.length, 100, false)
             },
           }),
-          h(
-            'div',
-            { className: 'flb-hier-actions' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'flb-link-button',
-                onClick: () => {
-                  wbCopy(data.reviewPath ?? '', t, setMessage)
-                },
-              },
-              t('wb.copy') + ' · ' + t('task.review'),
+          actionsBox(
+            button('flb-link-button', copyLabel(t, 'task.review'), () =>
+              wbCopy(data.reviewPath ?? '', t, setMessage),
             ),
             has(logPath)
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'flb-link-button',
-                    onClick: () => {
-                      wbCopy(logPath, t, setMessage)
-                    },
-                  },
-                  t('wb.copy') + ' · ' + t('task.testLog'),
+              ? button('flb-link-button', copyLabel(t, 'task.testLog'), () =>
+                  wbCopy(logPath, t, setMessage),
                 )
               : null,
-            h('span', { className: 'flb-wb-sub' }, t('task.reviewNote')),
+            subSpan(t('task.reviewNote')),
           ),
         ]),
   )
@@ -1172,9 +993,7 @@ export function RequirementActivity(props: {
     'div',
     { className: 'flb-section' },
     props.tasks.length === 0
-      ? h(
-          'div',
-          { className: 'flb-side-empty' },
+      ? emptyBox(
           t('wb.activityEmpty'),
           has(props.requirement.blockedReason)
             ? h(
@@ -1188,25 +1007,15 @@ export function RequirementActivity(props: {
           h(
             'div',
             { className: 'flb-list-item', key: task.taskId },
-            h(
-              'div',
-              { className: 'flb-hier-card-head' },
+            cardHead(
               h('span', { className: 'flb-tree-kind' }, task.taskId),
-              h(Chip, { tone: wbStateTone(task.state) }, wbStateLabel(t, task.state)),
-              h('span', { className: 'flb-wb-sub' }, formatMoment(task.lastActivity)),
+              stateChip(t, task.state),
+              subSpan(formatMoment(task.lastActivity)),
             ),
-            h('div', { className: 'flb-task-text' }, task.goal),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'flb-link-button',
-                onClick: () => {
-                  props.onOpenTask(task.reqId, task.taskId, 'activity')
-                },
-              },
-              t('wb.openExecution'),
-            ),
+            taskText(task.goal),
+            button('flb-link-button', t('wb.openExecution'), () => {
+              props.onOpenTask(task.reqId, task.taskId, 'activity')
+            }),
           ),
         ),
   )
@@ -1235,10 +1044,10 @@ function requirementRows(t: Translator, requirement: RequirementView) {
   const approval = requirement.approval
   const candidate = requirement.candidate
   const deployment = requirement.deployment
+  const row = (label: string, value: React.ReactNode) => kvRow(t, label, value)
   return [
-    h(
-      Kv,
-      { label: t('wb.approval') },
+    row(
+      'wb.approval',
       approval === 'approved'
         ? t('wb.approved')
         : approval === 'admitted'
@@ -1247,26 +1056,19 @@ function requirementRows(t: Translator, requirement: RequirementView) {
             ? t('wb.stale')
             : t('requirement.approvalMissing'),
     ),
-    h(
-      Kv,
-      { label: t('wb.planReview') },
+    row(
+      'wb.planReview',
       requirement.planReview
         ? `${t(`detail.verdict.${requirement.planReview.verdict ?? ''}`)} · ${or(requirement.planReview.summary, '—')}`
         : t('requirement.planReviewMissing'),
     ),
-    h(
-      Kv,
-      { label: t('wb.verification') },
+    row(
+      'wb.verification',
       reviewSummary(t, requirement.verification, t('requirement.verificationMissing')),
     ),
-    h(
-      Kv,
-      { label: t('wb.businessReview') },
-      reviewSummary(t, requirement.businessReview, t('wb.missing')),
-    ),
-    h(
-      Kv,
-      { label: t('wb.candidate') },
+    row('wb.businessReview', reviewSummary(t, requirement.businessReview, t('wb.missing'))),
+    row(
+      'wb.candidate',
       candidate
         ? [
             `v${String(candidate.packageVersion)}`,
@@ -1275,9 +1077,8 @@ function requirementRows(t: Translator, requirement: RequirementView) {
           ].join(' · ')
         : t('wb.missing'),
     ),
-    h(
-      Kv,
-      { label: t('wb.deployment') },
+    row(
+      'wb.deployment',
       deployment
         ? [
             deployment.state,
@@ -1296,15 +1097,11 @@ function versionList(t: Translator, detail: DetailStateView) {
         h(
           'div',
           { className: 'flb-subsection', key: version.version },
-          h(
-            'div',
-            { className: 'flb-label' },
-            `v${String(version.version)}` + ' · ' + formatMoment(version.createdAt),
-          ),
-          h('div', { className: 'flb-task-text' }, version.text),
+          labelLine(`v${String(version.version)}` + ' · ' + formatMoment(version.createdAt)),
+          taskText(version.text),
         ),
       )
-    : h('div', { className: 'flb-wb-sub' }, t('wb.loading'))
+    : subText(t('wb.loading'))
 }
 
 function failureRoundsSection(
@@ -1314,22 +1111,17 @@ function failureRoundsSection(
 ) {
   if (!task || !taskDetail || !taskDetail.data) return null
   const rounds = taskDetail.data.failureRounds ?? []
-  return h(
-    'div',
-    { className: 'flb-section' },
-    h('div', { className: 'flb-label' }, t('wb.failureRounds')),
+  return sectionBox(
+    t('wb.failureRounds'),
+    undefined,
     rounds.length === 0
-      ? h('div', { className: 'flb-wb-sub' }, t('wb.missing'))
+      ? subText(t('wb.missing'))
       : rounds.map((round: FailureRoundView) =>
           h(
             'div',
             { className: 'flb-list-item', key: round.roundId },
-            h(
-              'div',
-              { className: 'flb-wb-sub' },
-              `${String(round.stage)} · ` + formatMoment(round.occurredAt),
-            ),
-            h('div', { className: 'flb-task-text' }, round.summary),
+            subText(`${String(round.stage)} · ` + formatMoment(round.occurredAt)),
+            taskText(round.summary),
           ),
         ),
   )
@@ -1346,13 +1138,13 @@ export function VersionPanel(props: VersionPanelProps) {
       ? h(
           'div',
           null,
-          h('div', { className: 'flb-label' }, t('wb.versionHistory')),
+          labelLine(t('wb.versionHistory')),
           versionList(t, detail),
           ...requirementRows(t, requirement),
         )
       : null,
     failureRoundsSection(t, props.task, props.taskDetail),
-    props.issue ? h('div', { className: 'flb-wb-sub' }, t('wb.attemptNote')) : null,
+    props.issue ? subText(t('wb.attemptNote')) : null,
   )
 }
 
@@ -1360,48 +1152,31 @@ export function RequirementTests(props: { t: Translator; reqDetail: DetailStateV
   const t = props.t
   const detail = props.reqDetail
   if (detail.phase !== 'ready' || !detail.data) {
-    return h('div', { className: 'flb-side-empty' }, t('wb.loading'))
+    return emptyBox(t('wb.loading'))
   }
   const data = detail.data
   const artifacts = data.artifacts ?? []
   return h(
     'div',
     { className: 'flb-section' },
-    h('div', { className: 'flb-wb-sub' }, t('wb.testsHint')),
-    h('div', { className: 'flb-label' }, t('task.evidence')),
+    subText(t('wb.testsHint')),
+    labelLine(t('task.evidence')),
     artifacts.length === 0
-      ? h('div', { className: 'flb-wb-sub' }, t('detail.noArtifacts'))
+      ? subText(t('detail.noArtifacts'))
       : artifacts.map((artifact: ArtifactView) =>
           h(
             'div',
             { className: 'flb-evidence', key: artifact.taskId },
-            h('div', { className: 'flb-label' }, artifact.taskId),
-            h(
-              'div',
-              { className: 'flb-card-meta' },
-              `candidate: ${String(artifact.candidateSha256)}`,
-            ),
-            h(
-              'div',
-              { className: 'flb-card-meta' },
-              `test: ${String(artifact.testEvidenceSha256)}`,
-            ),
-            h('div', { className: 'flb-card-meta' }, `review: ${String(artifact.reviewSha256)}`),
-            h(
-              'div',
-              { className: 'flb-card-meta' },
-              t('detail.recordedAt') + ': ' + formatMoment(artifact.recordedAt),
-            ),
+            labelLine(artifact.taskId),
+            ...artifactHashRows(artifact),
+            recordedRow(t, artifact.recordedAt),
           ),
         ),
     data.acceptanceRecord != null && has(data.acceptanceRecord.accepted_at)
-      ? h(
-          'div',
-          { className: 'flb-section', style: { marginTop: '10px' } },
-          h('div', { className: 'flb-label' }, t('detail.acceptanceRecord')),
-          h(
-            'div',
-            { className: 'flb-task-text' },
+      ? sectionBox(
+          t('detail.acceptanceRecord'),
+          { marginTop: '10px' },
+          taskText(
             t('detail.acceptedMeta', {
               by: data.acceptanceRecord.accepted_by ?? '—',
               time: formatMoment(data.acceptanceRecord.accepted_at),
@@ -1417,7 +1192,7 @@ interface DetailSelection {
   readonly kind: string
   readonly requirement: RequirementView
   readonly task: TaskView | null | undefined
-  readonly issueTask: TaskView | null | undefined
+  readonly executionTask: TaskView | null | undefined
   readonly issue: IssueView | null | undefined
 }
 
@@ -1450,74 +1225,41 @@ interface DetailPaneProps {
 
 function detailHead(props: DetailPaneProps, selection: DetailSelection) {
   const t = props.t
-  const requirement = selection.requirement
-  const task = selection.task
-  const issue = selection.issue
+  const { requirement, task, issue } = selection
   return h(
     'div',
     { className: 'flb-side-head' },
     h(
       'div',
       { className: 'flb-breadcrumb' },
-      h(
-        'button',
-        {
-          type: 'button',
-          onClick: () => {
-            props.onOpenRequirement(requirement.reqId)
-          },
-        },
-        requirement.reqId,
-      ),
+      plainButton(requirement.reqId, () => {
+        props.onOpenRequirement(requirement.reqId)
+      }),
       task ? h('span', null, '›') : null,
       task
-        ? h(
-            'button',
-            {
-              type: 'button',
-              onClick: () => {
-                props.onOpenTask(task.reqId, task.taskId, 'overview')
-              },
-            },
-            task.taskId,
-          )
+        ? plainButton(task.taskId, () => {
+            props.onOpenTask(task.reqId, task.taskId, 'overview')
+          })
         : null,
       issue ? h('span', null, '› ' + issue.issueId) : null,
     ),
-    h(
-      'div',
-      { className: 'flb-hier-actions' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'flb-side-close flb-mobile-back',
-          onClick: props.onBack,
-        },
-        t('wb.back'),
-      ),
-      h(
-        'button',
-        { type: 'button', className: 'flb-side-close', onClick: props.onToggleFull },
+    actionsBox(
+      button('flb-side-close flb-mobile-back', t('wb.back'), props.onBack),
+      button(
+        'flb-side-close',
         props.fullDetail ? t('wb.backWorkbench') : t('wb.full'),
+        props.onToggleFull,
       ),
     ),
   )
 }
 
 function detailHeading(t: Translator, selection: DetailSelection) {
-  const kind = selection.kind
-  const task = selection.task
-  const issue = selection.issue
-  const requirement = selection.requirement
+  const { kind, task, issue, requirement } = selection
   const chip = task
-    ? h(Chip, { tone: wbStateTone(task.state) }, wbStateLabel(t, task.state))
+    ? stateChip(t, task.state)
     : issue
-      ? h(
-          Chip,
-          { tone: or(ISSUE_TONES[issue.severity], 'warn') },
-          t(`issue.severity.${issue.severity}`),
-        )
+      ? issueSeverityChip(t, issue)
       : h(
           Chip,
           { tone: or(REQUIREMENT_TONES[requirement.status], 'idle') },
@@ -1527,9 +1269,7 @@ function detailHeading(t: Translator, selection: DetailSelection) {
     kind === 'requirement' ? requirement.reqId : task ? task.taskId : (issue?.issueId ?? '')
   const title = task ? task.goal : issue ? issue.title : requirement.title
   return [
-    h(
-      'div',
-      { className: 'flb-hier-card-head' },
+    cardHead(
       h('span', { className: 'flb-tree-kind' }, t(`wb.${kind}`)),
       chip,
       h('span', { className: 'flb-tree-kind' }, identity),
@@ -1550,60 +1290,56 @@ function taskOverviewDetail(
   }
 }
 
-function detailTabContent(
-  props: DetailPaneProps,
-  selection: DetailSelection,
-  executionTask: TaskView | null | undefined,
-) {
-  const t = props.t
-  const requirement = selection.requirement
-  if (props.tab === 'activity') {
-    return executionTask
-      ? null
-      : h(RequirementActivity, {
-          t,
-          requirement,
-          tasks: props.tasks,
-          onOpenTask: props.onOpenTask,
-        })
+function detailTabContent(props: DetailPaneProps, selection: DetailSelection) {
+  const { t, tab, reqDetail, taskDetail, onOpenTask, onOpenRequirement } = props
+  const { kind, task, issue, executionTask, requirement } = selection
+  const tasks = wbTasksOf(props.tasks, requirement)
+  if (tab === 'activity') {
+    return executionTask ? null : h(RequirementActivity, { t, requirement, tasks, onOpenTask })
   }
-  if (props.tab === 'overview') {
-    if (selection.kind === 'requirement') {
-      return h(RequirementDetail, { t, detail: props.reqDetail, tasks: props.tasks })
+  if (tab === 'overview') {
+    if (kind === 'requirement') {
+      return h(RequirementDetail, {
+        t,
+        detail: reqDetail,
+        tasks,
+        onOpenTask: (selected: TaskView) => onOpenTask(selected.reqId, selected.taskId, 'overview'),
+      })
     }
-    if (selection.kind === 'task') {
-      return selection.task
+    if (kind === 'task') {
+      return task
         ? h(TaskOverview, {
             t,
-            task: selection.task,
-            detail: taskOverviewDetail(props.taskDetail, selection.task.reqId),
+            task,
+            embedded: true,
+            detail: taskOverviewDetail(taskDetail, task.reqId),
             retry: props.retry,
             onRetry: props.onRetry,
             onOpenExecution: (selected: TaskView, view: string) => {
-              props.onOpenTask(selected.reqId, selected.taskId, view)
+              onOpenTask(selected.reqId, selected.taskId, view)
             },
-            onOpenRequirement: props.onOpenRequirement,
+            onOpenRequirement,
           })
         : null
     }
     return h(IssueOverview, {
       t,
-      issue: selection.issue,
-      task: selection.issueTask,
-      onOpenTask: props.onOpenTask,
-      onOpenRequirement: props.onOpenRequirement,
+      issue,
+      task: executionTask,
+      embedded: true,
+      onOpenTask,
+      onOpenRequirement,
     })
   }
-  if (props.tab === 'relations') {
-    const tasks = wbTasksOf(props.tasks, requirement)
+  if (tab === 'relations') {
     const relations = h(RelationsPanel, {
       t,
       requirement,
       tasks,
-      current: selection.task || selection.issueTask || null,
-      onOpenTask: props.onOpenTask,
+      current: executionTask ?? null,
+      onOpenTask,
     })
-    if (selection.kind !== 'requirement') return relations
+    if (kind !== 'requirement') return relations
     return [
       relations,
       ...tasks.map((task) =>
@@ -1613,166 +1349,108 @@ function detailTabContent(
           task,
           tasks,
           issue: wbIssueFor(props.issues ?? [], task),
-          onOpenTask: props.onOpenTask,
+          onOpenTask,
           onOpenIssue: props.onOpenIssue,
         }),
       ),
     ]
   }
-  if (props.tab === 'tests') {
-    return selection.task
-      ? h(TestsPanel, { t, detail: props.taskDetail })
-      : selection.issueTask
-        ? h(TestsPanel, { t, detail: props.taskDetail })
-        : h(RequirementTests, { t, reqDetail: props.reqDetail })
+  if (tab === 'tests') {
+    return executionTask
+      ? h(TestsPanel, { t, detail: taskDetail })
+      : h(RequirementTests, { t, reqDetail })
   }
-  return h(VersionPanel, {
-    t,
-    requirement,
-    reqDetail: props.reqDetail,
-    task: selection.task,
-    taskDetail: props.taskDetail,
-    issue: selection.issue,
-  })
-}
-
-function taskRetryAllowed(taskDetail: DetailPaneProps['taskDetail']) {
-  return taskDetail?.data?.retry?.allowed === true
+  return h(VersionPanel, { t, requirement, reqDetail, task, taskDetail, issue })
 }
 
 function detailBody(props: DetailPaneProps, selection: DetailSelection) {
-  const t = props.t
-  const executionTask = selection.task || selection.issueTask
+  const { executionTask: task } = selection
+  const active = props.tab === 'activity'
   return h(
     'div',
     { className: 'flb-side-body' },
     h(
       'div',
-      { className: props.tab === 'activity' ? 'flb-exec-slot' : 'flb-hidden' },
-      executionTask
+      { className: active ? 'flb-exec-slot' : 'flb-hidden' },
+      task
         ? h(ExecutionProcess, {
-            key: JSON.stringify([
-              executionTask.reqId,
-              executionTask.planVersion,
-              executionTask.taskId,
-            ]),
-            t,
+            key: JSON.stringify([task.reqId, task.planVersion, task.taskId]),
+            t: props.t,
             read: props.read,
-            task: executionTask,
-            active: props.tab === 'activity',
+            task,
+            active,
           })
         : null,
     ),
-    detailTabContent(props, selection, executionTask),
+    detailTabContent(props, selection),
+  )
+}
+
+function detailActions(props: DetailPaneProps, selection: DetailSelection) {
+  const { t, taskDetail } = props
+  const { kind, requirement, executionTask: task } = selection
+  if (kind === 'requirement') {
+    return h(
+      'div',
+      { className: 'flb-detail-actions' },
+      h(ActionButtons, {
+        t,
+        actions: requirement.actions ?? [],
+        busy: props.busy,
+        onAction: (action: string) => {
+          props.onAction(requirement, action)
+        },
+      }),
+    )
+  }
+  const execution = button('flb-card-action', t('wb.openExecution'), () => {
+    props.onOpenTask(task?.reqId ?? '', task?.taskId ?? '', 'activity')
+  })
+  if (kind === 'task') {
+    if (task && props.tab === 'overview' && taskDetail?.phase === 'ready') return null
+    return actionsBox(
+      execution,
+      taskDetail?.data?.retry?.allowed === true
+        ? retryButton(t, props.retry, () => {
+            if (task) props.onRetry(task)
+          })
+        : null,
+    )
+  }
+  return actionsBox(
+    button('flb-card-action', t('wb.openRequirement'), () => {
+      props.onOpenRequirement(selection.issue?.reqId ?? '')
+    }),
+    task ? execution : null,
   )
 }
 
 export function DetailPane(props: DetailPaneProps) {
   const t = props.t
-  const selectionKind = props.selection.kind || 'requirement'
+  const kind = props.selection.kind || 'requirement'
   const requirement = props.requirement
   if (!requirement) {
-    return h(
-      'aside',
-      { className: 'flb-side' },
-      h('div', { className: 'flb-side-empty' }, t('wb.noSelection')),
-    )
+    return h('aside', { className: 'flb-side' }, emptyBox(t('wb.noSelection')))
   }
-  const task = selectionKind === 'task' ? props.task : null
-  const issueTask = selectionKind === 'issue' ? props.task : null
-  const issue = selectionKind === 'issue' ? props.issue : null
-  const retrying = Boolean(props.retry?.busy)
-  const selection: DetailSelection = { kind: selectionKind, requirement, task, issueTask, issue }
-  const tabs = [
-    ['overview', t('wb.overview')],
-    ['relations', t('wb.relations')],
-    ['activity', t('wb.activity')],
-    ['tests', t('wb.tests')],
-    ['changes', t('wb.changes')],
-  ] as const
+  const selection: DetailSelection = {
+    kind,
+    requirement,
+    task: kind === 'task' ? props.task : null,
+    issue: kind === 'issue' ? props.issue : null,
+    executionTask: kind === 'task' || kind === 'issue' ? props.task : null,
+  }
+  const tabs = ['overview', 'relations', 'activity', 'tests', 'changes']
   return h(
     'aside',
-    { className: 'flb-side', 'aria-label': t(`wb.${selectionKind}`) },
+    { className: 'flb-side', 'aria-label': t(`wb.${kind}`) },
     detailHead(props, selection),
     ...detailHeading(t, selection),
-    props.actionMessage
-      ? h('div', { className: 'flb-card-action-message', role: 'status' }, props.actionMessage)
-      : null,
-    selectionKind === 'requirement'
-      ? h(
-          'div',
-          { className: 'flb-detail-actions' },
-          h(ActionButtons, {
-            t,
-            actions: requirement.actions ?? [],
-            busy: props.busy,
-            onAction: (action: string) => {
-              props.onAction(requirement, action)
-            },
-          }),
-        )
-      : selectionKind === 'task'
-        ? h(
-            'div',
-            { className: 'flb-hier-actions' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'flb-card-action',
-                onClick: () => {
-                  props.onOpenTask(task?.reqId ?? '', task?.taskId ?? '', 'activity')
-                },
-              },
-              t('wb.openExecution'),
-            ),
-            taskRetryAllowed(props.taskDetail)
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'flb-card-action',
-                    disabled: retrying,
-                    onClick: () => {
-                      if (task) props.onRetry(task)
-                    },
-                  },
-                  retrying ? t('task.retrying') : t('task.retry'),
-                )
-              : null,
-          )
-        : h(
-            'div',
-            { className: 'flb-hier-actions' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'flb-card-action',
-                onClick: () => {
-                  props.onOpenRequirement(issue?.reqId ?? '')
-                },
-              },
-              t('wb.openRequirement'),
-            ),
-            issueTask
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'flb-card-action',
-                    onClick: () => {
-                      props.onOpenTask(issueTask.reqId, issueTask.taskId, 'activity')
-                    },
-                  },
-                  t('wb.openExecution'),
-                )
-              : null,
-          ),
+    props.actionMessage ? actionMessage(props.actionMessage, 'status') : null,
+    detailActions(props, selection),
     h(
       'div',
       { className: 'flb-side-tabs', role: 'tablist' },
-      tabs.map(([key, label]) =>
+      tabs.map((key) =>
         h(
           'button',
           {
@@ -1785,7 +1463,7 @@ export function DetailPane(props: DetailPaneProps) {
               props.onTab(key)
             },
           },
-          label,
+          t(`wb.${key}`),
         ),
       ),
     ),
@@ -1801,7 +1479,6 @@ export function QueuePane(props: {
   total: number
   blockedOnly?: boolean
   hasMore?: boolean
-  onBack: () => void
   onRefresh: () => void
   onBlockedOnly: (value: boolean) => void
   onOpen: (row: AttentionRowView) => void
@@ -1810,17 +1487,14 @@ export function QueuePane(props: {
   const t = props.t
   const rows = props.rows
   const loading = props.phase === 'loading' || props.phase === 'refreshing'
+  const cell = (label: string, ...children: React.ReactNode[]) =>
+    h('td', { 'data-label': label }, ...children)
   return h(
     'main',
     { className: 'flb-queue' },
     h(
       'div',
       { className: 'flb-queue-head' },
-      h(
-        'button',
-        { type: 'button', className: 'flb-link-button', onClick: props.onBack },
-        t('queue.back.requirement'),
-      ),
       h('h2', { className: 'flb-queue-title' }, t('queue.title')),
       h('span', { className: 'flb-muted' }, t('queue.scope', { count: props.total })),
     ),
@@ -1840,11 +1514,7 @@ export function QueuePane(props: {
         }),
         ' ' + t('queue.blockedOnly'),
       ),
-      h(
-        'button',
-        { type: 'button', className: 'flb-link-button', onClick: props.onRefresh },
-        t('page.refresh'),
-      ),
+      button('flb-link-button', t('page.refresh'), props.onRefresh),
     ),
     has(props.error) ? h('div', { className: 'flb-error', role: 'alert' }, props.error) : null,
     rows.length === 0
@@ -1872,37 +1542,22 @@ export function QueuePane(props: {
               h(
                 'tr',
                 { key: row.key },
-                h(
-                  'td',
-                  { 'data-label': t('queue.priority') },
-                  h(Chip, { tone: row.tone }, row.priorityLabel),
-                ),
-                h(
-                  'td',
-                  { 'data-label': t('queue.reason') },
+                cell(t('queue.priority'), h(Chip, { tone: row.tone }, row.priorityLabel)),
+                cell(
+                  t('queue.reason'),
                   row.reason,
                   row.detail ? h('div', { className: 'flb-muted' }, row.detail) : null,
                 ),
-                h(
-                  'td',
-                  { 'data-label': t('queue.target') },
+                cell(
+                  t('queue.target'),
                   row.target,
                   h('div', { className: 'flb-muted' }, row.stage),
                 ),
-                h(
-                  'td',
-                  { 'data-label': t('queue.next') },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'flb-card-action',
-                      onClick: () => {
-                        props.onOpen(row)
-                      },
-                    },
-                    row.actionLabel,
-                  ),
+                cell(
+                  t('queue.next'),
+                  button('flb-card-action', row.actionLabel, () => {
+                    props.onOpen(row)
+                  }),
                 ),
               ),
             ),
@@ -1913,16 +1568,7 @@ export function QueuePane(props: {
       ? h(
           'div',
           { className: 'flb-queue-more' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'flb-card-action',
-              onClick: props.onLoadMore,
-              disabled: loading,
-            },
-            t('queue.more'),
-          ),
+          button('flb-card-action', t('queue.more'), props.onLoadMore, { disabled: loading }),
         )
       : null,
   )
@@ -1959,10 +1605,12 @@ export const GATE_TONES: Record<string, string> = {
 
 export const RELIABILITY_WINDOW_KEYS = ['7d', '30d', '90d', 'all']
 
-export function reliabilityPercent(value: unknown) {
+function finiteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
-    ? `${String(Math.round(value * 10) / 10)}%`
-    : null
+}
+
+export function reliabilityPercent(value: unknown) {
+  return finiteNumber(value) ? `${String(Math.round(value * 10) / 10)}%` : null
 }
 
 export function reliabilityUnit(
@@ -1970,7 +1618,7 @@ export function reliabilityUnit(
   gate: { readonly unit?: string | undefined },
   value: unknown,
 ) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  if (!finiteNumber(value)) return '—'
   if (gate.unit == null || gate.unit === '') return String(value)
   const key = 'reliability.unit.' + gate.unit
   const label = t(key)
@@ -1978,14 +1626,14 @@ export function reliabilityUnit(
 }
 
 export function reliabilityDuration(value: unknown) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  if (!finiteNumber(value)) return '—'
   if (value < 1000) return `${String(Math.round(value))}ms`
   if (value < 60000) return `${String(Math.round(value / 100) / 10)}s`
   return `${String(Math.round((value / 60000) * 10) / 10)}m`
 }
 
 export function reliabilitySeconds(t: Translator, value: unknown) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+  if (!finiteNumber(value) || value < 0) {
     return t('reliability.runtime.mttrMissing')
   }
   if (value < 60) return t('reliability.duration.seconds', { value: Math.round(value) })
