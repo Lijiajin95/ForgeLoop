@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, isAbsolute, join, relative as relativePath } from 'node:path'
+import { basename, isAbsolute, join, relative as relativePath, resolve, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { bestEffort } from './best-effort.js'
 import type { ForgeLoopConfig } from '../config.js'
@@ -199,19 +199,23 @@ async function hasNoIgnoredInputs(workspace: string): Promise<boolean> {
 }
 
 function missingMaterialPaths(workspace: string, argv: readonly string[]): string[] {
-  const missing: string[] = []
+  const missing = new Set<string>()
   const shell = SHELL_COMMANDS.has(basename(argv[0] ?? ''))
+  const inspect = (path: string) => {
+    const absolute = resolve(workspace, path)
+    const relative = relativePath(workspace, absolute).split(sep).join('/')
+    if (!relative.startsWith(VERIFICATION_MATERIAL_DIR)) return false
+    if (!existsSync(absolute)) missing.add(relative)
+    return true
+  }
   for (const [index, arg] of argv.entries()) {
     if (shell && argv[index - 1] === '-c') continue
-    const match = /(?:^|[\s'"=])(verification\/[^\s'"]+)/.exec(arg)
-    if (!match) continue
-    const relative = match[1] ?? ''
-    if (relative === '' || relative.includes('..')) continue
-    if (!existsSync(join(workspace, relative)) && !missing.includes(relative)) {
-      missing.push(relative)
+    if (inspect(arg)) continue
+    for (const match of arg.matchAll(/[\s'"=](?:\.\/)*verification\/[^\s'"]+/g)) {
+      inspect(match[0].slice(1))
     }
   }
-  return missing
+  return [...missing]
 }
 
 export class VerificationCheckRegistry {

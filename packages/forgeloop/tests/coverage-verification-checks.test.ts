@@ -690,7 +690,13 @@ describe('verification result judgement', () => {
     ...over,
   })
 
-  it('cannot satisfy a negative control with a missing script and can run it after a repair', async () => {
+  it.each([
+    ['verification/counter.mjs', 'verification/counter.mjs'],
+    ['./verification/counter.mjs', 'verification/counter.mjs'],
+    ['././verification//counter.mjs', 'verification/counter.mjs'],
+    ['verification/sub/../counter.mjs', 'verification/counter.mjs'],
+    ['verification/control with spaces.mjs', 'verification/control with spaces.mjs'],
+  ])('refuses the missing negative control %s until the script exists', async (script, path) => {
     const positive = {
       label: 'positive',
       argv: ['node', '-e', 'console.log(1)'],
@@ -699,7 +705,7 @@ describe('verification result judgement', () => {
     }
     const negative = {
       label: 'negative',
-      argv: ['node', 'verification/counter.mjs'],
+      argv: ['node', script],
       expectedOutput: '',
       expectFailure: true,
     }
@@ -729,7 +735,7 @@ describe('verification result judgement', () => {
     expect(judge().failures).toContain('缺少测试命令执行结果：negative')
     expect(
       registry.writeMaterial(reqId, {
-        path: 'verification/counter.mjs',
+        path,
         content: "console.error('unexpected result'); process.exit(2)",
       }).ok,
     ).toBe(true)

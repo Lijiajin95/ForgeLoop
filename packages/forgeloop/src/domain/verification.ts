@@ -1121,7 +1121,12 @@ const UNRELATED_FAILURES: readonly RegExp[] = [
 
 const GUIDANCE_LIMIT = 1200
 
-function guidanceOf(run: VerificationCheckRun): string {
+type JudgedRun = Pick<
+  VerificationCheckRun,
+  'exitCode' | 'aborted' | 'timedOut' | 'output' | 'guidance'
+>
+
+function guidanceOf(run: JudgedRun): string {
   const guidance = (run.guidance ?? '').replace(/\s+/gu, ' ').trim()
   if (guidance === '') return ''
   const text =
@@ -1138,7 +1143,7 @@ function failureOutput(output: string): string {
   return `；输出：${tail}`
 }
 
-function judgeCheck(check: VerificationCheckPlan, run: VerificationCheckRun): string | null {
+function judgeCheck(check: VerificationCheckPlan, run: JudgedRun): string | null {
   if (run.aborted) return `测试命令被中止：${check.label}${failureOutput(run.output)}`
   if (run.timedOut) return `测试命令超时：${check.label}${failureOutput(run.output)}`
   if (check.expectFailure) {
@@ -1309,9 +1314,7 @@ export function verificationTraceability(input: {
           evidence: '',
         }
       }
-      const passed = check.expectFailure
-        ? !run.timedOut && !run.aborted && run.exitCode !== null && run.exitCode !== 0
-        : !run.timedOut && !run.aborted && run.exitCode === 0
+      const passed = judgeCheck(check, run) === null
       return {
         label: check.label,
         category: check.category ?? 'acceptance',
