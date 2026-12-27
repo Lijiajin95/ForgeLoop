@@ -4,12 +4,7 @@ import { ArchitectureHistory } from '../src/client/parts/architecture-history'
 import { ArchitectureP1Section } from '../src/client/parts/architecture-p1'
 import { STAGE_ACTIONS } from '../src/client/parts/part-01'
 import { createReader } from '../src/client/parts/part-03'
-import {
-  ActionButtons,
-  BulletList,
-  RequirementDetail,
-  TaskDetailBody,
-} from '../src/client/parts/part-04'
+import { ActionButtons, BulletList, RequirementDetail } from '../src/client/parts/part-04'
 import { initReactRuntime } from '../src/client/parts/runtime'
 import { TestMetricsPanel } from '../src/client/parts/test-metrics-panel'
 import { makeTestMetrics } from './support/test-metrics-fixture.js'
@@ -158,25 +153,6 @@ describe('partial task and stage records', () => {
     links[1]?.props.onClick?.({ stopPropagation })
     expect(stopPropagation).toHaveBeenCalledTimes(2)
     expect(onOpenTask).toHaveBeenCalledExactlyOnceWith(task)
-  })
-
-  it('shows the remaining repair steps and round stage without a cause or summary', () => {
-    const view = mount(() =>
-      TaskDetailBody({
-        t,
-        task,
-        onRetry: vi.fn(),
-        onOpenRequirement: vi.fn(),
-        data: {
-          advice: { actions: ['核对候选版本'] },
-          failureRounds: [{ roundId: 'r1', taskId: 'T1', stage: 'build' }],
-        },
-      }),
-    )
-    const advice = view.nodes.find((n) => n.tag === 'section' && n.text.includes('task.solution'))
-    expect(advice?.text).toContain('核对候选版本')
-    expect(view.text).toContain('build ·')
-    expect(view.text).not.toContain('undefined')
   })
 })
 

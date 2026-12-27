@@ -84,21 +84,6 @@ describe('client heartbeat staleness', () => {
   })
 })
 
-describe('client failure state classification', () => {
-  it('marks failed, blocked and awaiting_user as failure states', () => {
-    expect(part04.isFailureState('failed')).toBe(true)
-    expect(part04.isFailureState('blocked')).toBe(true)
-    expect(part04.isFailureState('awaiting_user')).toBe(true)
-  })
-
-  it('does not treat other task states as failure states', () => {
-    expect(part04.isFailureState('running')).toBe(false)
-    expect(part04.isFailureState('delivered')).toBe(false)
-    expect(part04.isFailureState('awaiting_input')).toBe(false)
-    expect(part04.isFailureState('')).toBe(false)
-  })
-})
-
 describe('client commit message fallback', () => {
   it('keeps non-blank messages exactly as written', () => {
     expect(part04.commitMessageText('fix(client): 拆分卡片')).toBe('fix(client): 拆分卡片')
