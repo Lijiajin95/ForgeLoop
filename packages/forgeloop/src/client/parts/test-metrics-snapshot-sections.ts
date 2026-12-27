@@ -3,12 +3,48 @@ import { Chip } from './shared'
 import { GATE_TONES, ReliabilityKpi, reliabilityDuration } from './part-apply-01'
 
 type SnapshotView = ReliabilityContract.ReliabilitySnapshotView
-type TestsView = ReliabilityContract.ReliabilityTests
 type CoverageView = ReliabilityContract.ReliabilityCoverage
 type MutationView = ReliabilityContract.ReliabilityMutation
 
-function rateText(value: number | null): string {
+export const coverageMetrics = ['lines', 'statements', 'functions', 'branches'] as const
+
+export type MetricRow = readonly [key: string, value: string | number, label?: string]
+
+export function metricTable(
+  t: Translator,
+  group: string,
+  rows: readonly MetricRow[],
+  table = `${group}-table`,
+) {
+  return h(
+    'table',
+    { className: `flb-rel-table flb-test-${table}` },
+    h(
+      'tbody',
+      null,
+      rows.map(([key, value, label]) =>
+        h(
+          'tr',
+          { key },
+          h('th', { scope: 'row' }, label ?? t(`reliability.${group}.${key}`)),
+          h('td', null, String(value)),
+        ),
+      ),
+    ),
+  )
+}
+
+export function rateText(value: number | null): string {
   return value === null ? '—' : `${String(value)}%`
+}
+
+export function rateKpi(
+  label: string,
+  rate: number | null,
+  note: string | null,
+  tone = rate === null ? 'idle' : 'brand',
+) {
+  return h(ReliabilityKpi, { label, value: rateText(rate), note, tone })
 }
 
 function percentOrNull(numerator: number | null, denominator: number | null): number | null {
@@ -20,50 +56,18 @@ function valueText(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : String(value)
 }
 
-interface SummaryStats {
-  readonly gatePassed: number
-  readonly gateFailed: number
-  readonly gateSkipped: number
-  readonly gateNotRun: number
-  readonly gateTotal: number
-  readonly testSamples: number | null
-  readonly testRate: number | null
-  readonly perFileRate: number | null
-  readonly mutationScore: number | null
-  readonly mutationBreak: number | null
-}
-
-function summaryStats(snapshot: SnapshotView): SummaryStats {
-  let gatePassed = 0
-  let gateFailed = 0
-  let gateSkipped = 0
-  let gateNotRun = 0
-  for (const gate of snapshot.gates) {
-    if (gate.status === 'pass') gatePassed += 1
-    else if (gate.status === 'fail') gateFailed += 1
-    else if (gate.status === 'skipped') gateSkipped += 1
-    else gateNotRun += 1
+export function gateSummary(t: Translator, gates: readonly ReliabilityContract.ReliabilityGate[]) {
+  const counts = { pass: 0, fail: 0, skipped: 0, notRun: 0 }
+  for (const { status } of gates) {
+    if (status === 'pass' || status === 'fail' || status === 'skipped') counts[status] += 1
+    else counts.notRun += 1
   }
-  const tests = snapshot.tests
-  let testSamples: number | null = null
-  let testRate: number | null = null
-  if (tests !== null && tests.passed !== null && tests.failed !== null) {
-    testSamples = tests.passed + tests.failed
-    testRate = percentOrNull(tests.passed, testSamples)
-  }
-  const perFile = snapshot.coverage?.perFile
-  const perFileRate = perFile === undefined ? null : percentOrNull(perFile.passed, perFile.total)
+  const denominator = counts.pass + counts.fail
   return {
-    gatePassed,
-    gateFailed,
-    gateSkipped,
-    gateNotRun,
-    gateTotal: gatePassed + gateFailed,
-    testSamples,
-    testRate,
-    perFileRate,
-    mutationScore: snapshot.mutation?.score ?? null,
-    mutationBreak: snapshot.mutation?.thresholds.break ?? null,
+    pass: counts.pass,
+    fail: counts.fail,
+    ratio: denominator === 0 ? null : `${counts.pass}/${denominator}`,
+    text: t('reliability.gates.summary', counts),
   }
 }
 
@@ -84,28 +88,39 @@ function summaryRisks(t: Translator, snapshot: SnapshotView): string[] {
   return risks
 }
 
-function summaryTones(stats: SummaryStats) {
-  const gate = stats.gateFailed > 0 ? 'error' : stats.gateTotal > 0 ? 'success' : 'idle'
-  const coverage =
-    stats.perFileRate === null ? 'idle' : stats.perFileRate === 100 ? 'success' : 'error'
-  const mutation =
-    stats.mutationScore === null || stats.mutationBreak === null
-      ? 'idle'
-      : stats.mutationScore >= stats.mutationBreak
-        ? 'success'
-        : 'warn'
-  return { gate, coverage, mutation }
+function testPassCard(t: Translator, tests: SnapshotView['tests']) {
+  const passed = tests?.passed ?? null
+  const failed = tests?.failed ?? null
+  const samples = passed === null || failed === null ? null : passed + failed
+  return rateKpi(
+    t('reliability.sections.testPassRate'),
+    percentOrNull(passed, samples),
+    samples === null
+      ? t('reliability.value.notCollected')
+      : t('reliability.sample', { count: samples }),
+  )
+}
+
+function mutationScoreCard(t: Translator, mutation: MutationView | null) {
+  const score = mutation?.score ?? null
+  const threshold = mutation?.thresholds.break ?? null
+  return rateKpi(
+    t('reliability.sections.mutationScore'),
+    score,
+    mutation ? `break ${String(mutation.thresholds.break)}` : t('reliability.value.notCollected'),
+    score === null || threshold === null ? 'idle' : score >= threshold ? 'success' : 'warn',
+  )
 }
 
 export function snapshotSummarySection(props: {
   readonly t: Translator
   readonly snapshot: SnapshotView
 }) {
-  const t = props.t
-  const snapshot = props.snapshot
-  const stats = summaryStats(snapshot)
+  const { t, snapshot } = props
+  const gates = gateSummary(t, snapshot.gates)
+  const perFile = snapshot.coverage?.perFile
+  const coverage = perFile ? percentOrNull(perFile.passed, perFile.total) : null
   const risks = summaryRisks(t, snapshot)
-  const tones = summaryTones(stats)
   return h(
     'section',
     { className: 'flb-rel-block flb-test-summary' },
@@ -115,41 +130,18 @@ export function snapshotSummarySection(props: {
       { className: 'flb-rel-kpis' },
       h(ReliabilityKpi, {
         label: t('reliability.sections.gatesPassed'),
-        value:
-          stats.gateTotal === 0 ? '—' : `${String(stats.gatePassed)}/${String(stats.gateTotal)}`,
-        note: t('reliability.gates.summary', {
-          pass: stats.gatePassed,
-          fail: stats.gateFailed,
-          skipped: stats.gateSkipped,
-          notRun: stats.gateNotRun,
-        }),
-        tone: tones.gate,
+        value: gates.ratio ?? '—',
+        note: gates.text,
+        tone: gates.fail > 0 ? 'error' : gates.pass > 0 ? 'success' : 'idle',
       }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.testPassRate'),
-        value: rateText(stats.testRate),
-        note:
-          stats.testSamples === null
-            ? t('reliability.value.notCollected')
-            : t('reliability.sample', { count: stats.testSamples }),
-        tone: stats.testRate === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.perFileCoverage'),
-        value: rateText(stats.perFileRate),
-        note: snapshot.coverage?.perFile
-          ? `${String(snapshot.coverage.perFile.passed)}/${String(snapshot.coverage.perFile.total)}`
-          : t('reliability.value.notCollected'),
-        tone: tones.coverage,
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.mutationScore'),
-        value: rateText(stats.mutationScore),
-        note: snapshot.mutation
-          ? `break ${String(snapshot.mutation.thresholds.break)}`
-          : t('reliability.value.notCollected'),
-        tone: tones.mutation,
-      }),
+      testPassCard(t, snapshot.tests),
+      rateKpi(
+        t('reliability.sections.perFileCoverage'),
+        coverage,
+        perFile ? `${perFile.passed}/${perFile.total}` : t('reliability.value.notCollected'),
+        coverage === null ? 'idle' : coverage === 100 ? 'success' : 'error',
+      ),
+      mutationScoreCard(t, snapshot.mutation),
     ),
     risks.length > 0
       ? h(
@@ -166,33 +158,6 @@ export function snapshotSummarySection(props: {
   )
 }
 
-function testsTable(t: Translator, tests: TestsView) {
-  const rows: readonly (readonly [string, string])[] = [
-    ['files', valueText(tests.files)],
-    ['total', valueText(tests.total)],
-    ['passed', valueText(tests.passed)],
-    ['failed', valueText(tests.failed)],
-    ['skipped', valueText(tests.skipped)],
-    ['duration', reliabilityDuration(tests.durationMs)],
-  ]
-  return h(
-    'table',
-    { className: 'flb-rel-table flb-test-execution-table' },
-    h(
-      'tbody',
-      null,
-      rows.map(([key, value]) =>
-        h(
-          'tr',
-          { key },
-          h('th', { scope: 'row' }, t(`reliability.sections.${key}`)),
-          h('td', null, value),
-        ),
-      ),
-    ),
-  )
-}
-
 export function snapshotExecutionSection(props: {
   readonly t: Translator
   readonly snapshot: SnapshotView
@@ -204,25 +169,31 @@ export function snapshotExecutionSection(props: {
     { className: 'flb-rel-block flb-test-execution' },
     h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.execution')),
     tests
-      ? testsTable(t, tests)
+      ? metricTable(
+          t,
+          'sections',
+          [
+            ['files', valueText(tests.files)],
+            ['total', valueText(tests.total)],
+            ['passed', valueText(tests.passed)],
+            ['failed', valueText(tests.failed)],
+            ['skipped', valueText(tests.skipped)],
+            ['duration', reliabilityDuration(tests.durationMs)],
+          ],
+          'execution-table',
+        )
       : h('div', { className: 'flb-rel-empty' }, t('reliability.sections.executionNotCollected')),
   )
 }
 
 function coverageRows(t: Translator, coverage: CoverageView) {
-  const rows: readonly (readonly [string, number | null, number])[] = [
-    ['lines', coverage.lines, coverage.thresholds.lines],
-    ['statements', coverage.statements, coverage.thresholds.statements],
-    ['functions', coverage.functions, coverage.thresholds.functions],
-    ['branches', coverage.branches, coverage.thresholds.branches],
-  ]
-  return rows.map(([key, value, threshold]) =>
+  return coverageMetrics.map((key) =>
     h(
       'tr',
       { key },
       h('th', { scope: 'row' }, t(`reliability.coverage.${key}`)),
-      h('td', null, rateText(value)),
-      h('td', null, `≥${String(threshold)}%`),
+      h('td', null, rateText(coverage[key])),
+      h('td', null, `≥${String(coverage.thresholds[key])}%`),
     ),
   )
 }
@@ -297,17 +268,7 @@ export function snapshotMutationSection(props: {
           h(
             'div',
             { className: 'flb-rel-kpis' },
-            h(ReliabilityKpi, {
-              label: t('reliability.sections.mutationScore'),
-              value: rateText(mutation.score),
-              note: `break ${String(mutation.thresholds.break)}`,
-              tone:
-                mutation.score === null
-                  ? 'idle'
-                  : mutation.score >= mutation.thresholds.break
-                    ? 'success'
-                    : 'warn',
-            }),
+            mutationScoreCard(t, mutation),
             h(ReliabilityKpi, {
               label: t('reliability.sections.killed'),
               value: String(mutation.killed),
@@ -361,18 +322,14 @@ export function snapshotDeliverySection(props: {
     )
   }
   const totals = archive.totals
-  const firstAttemptRate =
-    totals.requirements === 0
-      ? null
-      : Math.round((totals.firstAttemptPass / totals.requirements) * 1000) / 10
-  const firstCandidateRate =
-    totals.requirements === 0
-      ? null
-      : Math.round((totals.firstCandidateSuccess / totals.requirements) * 1000) / 10
-  const attemptsPerRequirement =
-    totals.requirements === 0 ? '—' : (totals.attempts / totals.requirements).toFixed(2)
-  const distinctPerRequirement =
-    totals.requirements === 0 ? '—' : (totals.distinctCandidates / totals.requirements).toFixed(2)
+  const firstPassCard = (label: string, passed: number) =>
+    rateKpi(
+      t(`reliability.sections.${label}`),
+      percentOrNull(passed, totals.requirements),
+      `${passed}/${totals.requirements}`,
+    )
+  const perRequirement = (count: number) =>
+    totals.requirements === 0 ? '—' : (count / totals.requirements).toFixed(2)
   return h(
     'section',
     { className: 'flb-rel-block flb-test-delivery' },
@@ -392,18 +349,8 @@ export function snapshotDeliverySection(props: {
         note: `${t('reliability.sections.deliveryCommitted')} ${String(totals.committed)} · ${t('reliability.sections.deliveryBlocked')} ${String(totals.blocked)}`,
         tone: 'brand',
       }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.deliveryFirstAttempt'),
-        value: rateText(firstAttemptRate),
-        note: `${String(totals.firstAttemptPass)}/${String(totals.requirements)}`,
-        tone: firstAttemptRate === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.deliveryFirstCandidate'),
-        value: rateText(firstCandidateRate),
-        note: `${String(totals.firstCandidateSuccess)}/${String(totals.requirements)}`,
-        tone: firstCandidateRate === null ? 'idle' : 'brand',
-      }),
+      firstPassCard('deliveryFirstAttempt', totals.firstAttemptPass),
+      firstPassCard('deliveryFirstCandidate', totals.firstCandidateSuccess),
     ),
     h(
       'table',
@@ -463,8 +410,8 @@ export function snapshotDeliverySection(props: {
       'p',
       { className: 'flb-rel-note' },
       t('reliability.sections.deliveryDerived', {
-        attemptsPerRequirement,
-        distinctPerRequirement,
+        attemptsPerRequirement: perRequirement(totals.attempts),
+        distinctPerRequirement: perRequirement(totals.distinctCandidates),
         repeated: totals.attempts - totals.distinctCandidates,
         complete: totals.selfUpgradeComplete,
         partial: totals.selfUpgradePartial,

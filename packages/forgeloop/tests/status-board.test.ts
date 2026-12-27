@@ -1436,6 +1436,7 @@ describe('attention queue', () => {
   it('keeps distinct reasons for one requirement and carries task context', () => {
     const reqId = submit('req-multi', '多原因需求')
     repository.recordTaskPlan(plan(reqId))
+    repository.recordTaskPlan(plan(reqId, 2))
     analyze(reqId, ['待澄清问题'])
     repository.recordFailureRound(reqId, {
       roundId: 't1-a1',
@@ -1449,12 +1450,14 @@ describe('attention queue', () => {
     const failure = rows.find((item) => item.kind === 'failure_round')
     expect(failure).toMatchObject({
       taskId: 't1',
+      planVersion: 2,
       taskGoal: '写文档',
       requirementTitle: '多原因需求',
       priority: 'input',
     })
     const clarification = rows.find((item) => item.kind === 'clarification')
     expect(clarification?.taskId).toBeUndefined()
+    expect(clarification).not.toHaveProperty('planVersion')
     expect(clarification?.title).toBe('待澄清问题')
     expect(ATTENTION_DEFAULT_LIMIT).toBeGreaterThan(0)
   })

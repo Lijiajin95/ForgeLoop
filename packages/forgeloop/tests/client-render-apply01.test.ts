@@ -1481,6 +1481,41 @@ function detailProps(
 }
 
 describe('client detail pane', () => {
+  it('opens the current task from both plan and failure, leaving unmatched history read-only', () => {
+    const requirement = makeRequirement()
+    const task = makeTask()
+    const onOpenTask = vi.fn()
+    const reqDetail = makeDetailState({
+      data: {
+        latestPlan: { planVersion: 2, tasks: [task] },
+        failureRoundDetails: [
+          { roundId: 'r1', taskId: task.taskId, summary: '执行失败' },
+          { roundId: 'r2', taskId: 'old', summary: '历史失败' },
+        ],
+      },
+    })
+    const tasks = [
+      task,
+      makeTask({ taskId: 'old', planVersion: 1 }),
+      makeTask({ taskId: 'old', reqId: 'other' }),
+    ]
+    const pane = DetailPane(detailProps({ requirement, tasks, reqDetail, onOpenTask }))
+    const body = renderComponent(byType(pane, RequirementDetail)[0])
+    const links = byType(body, 'button').filter(
+      (link) => textOf(link) === translate('detail.openTask'),
+    )
+    expect(textOf(body)).toContain('历史失败')
+    expect(links).toHaveLength(3)
+    invoke(links[0], 'onClick')
+    invoke(links[1], 'onClick')
+    invoke(links[2], 'onClick')
+    expect(onOpenTask.mock.calls).toEqual([
+      [requirement.reqId, task.taskId, 'overview'],
+      [requirement.reqId, task.taskId, 'overview'],
+    ])
+    expect(links[2]?.props['disabled']).toBe(true)
+  })
+
   it('opens the current requirement task, dependency, failure issue and execution from its details', () => {
     const requirement = makeRequirement()
     const predecessor = makeTask({ taskId: 'task-0', state: 'delivered' })
@@ -1669,6 +1704,15 @@ describe('client detail pane', () => {
     expect(overview?.props['retry']).toBe(retry)
     expect(overview?.props['detail']).toMatchObject({ phase: 'ready' })
     expect(byClass(overviewNode, 'flb-hidden')).toHaveLength(1)
+    const content = renderComponent(overview)
+    const actions = renderComponent(firstComponentWithProp(content, 'onOpenExecution'))
+    const visible = [overviewNode, content, actions]
+    for (const key of ['wb.openExecution', 'task.retrying']) {
+      expect(
+        byType(visible, 'button').filter((item) => textOf(item) === translate(key)),
+      ).toHaveLength(1)
+    }
+    expect(textOf(visible).split(task.goal)).toHaveLength(2)
   })
 
   it('hides retry when it is not allowed and resolves relations for the task', () => {
@@ -1757,6 +1801,9 @@ describe('client detail pane issue selection', () => {
     const issueOverview = first(node, (element) => element.type === IssueOverview)
     expect(issueOverview?.props['issue']).toBe(issue)
     expect(issueOverview?.props['task']).toBe(task)
+    const visible = [node, renderComponent(issueOverview)]
+    expect(textOf(visible).split(issue.title)).toHaveLength(2)
+    expect(textOf(visible).split(translate('wb.openExecution'))).toHaveLength(2)
   })
 
   it('falls back to the requirement shortcut when the issue is missing', () => {

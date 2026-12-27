@@ -95,6 +95,7 @@ interface IssueView {
   readonly severity: string
   readonly kind?: string
   readonly taskId?: string
+  readonly planVersion?: number
   readonly taskGoal?: string
   readonly requirementTitle?: string
   readonly priority?: string
@@ -545,6 +546,7 @@ interface VerificationView {
   readonly verifiedAt?: string
 }
 interface DetailDataView {
+  readonly executionBaseline?: Readonly<Record<string, unknown>>
   readonly run?: TaskView | null
   readonly advice?: {
     readonly actions: readonly string[]
@@ -1234,6 +1236,7 @@ interface AttentionRowView {
   readonly actionLabel: string
   readonly reqId?: string | undefined
   readonly taskId?: string | undefined
+  readonly planVersion?: number
 }
 
 interface TrendRowView {

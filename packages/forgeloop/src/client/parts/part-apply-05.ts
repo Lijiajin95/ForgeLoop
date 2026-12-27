@@ -31,9 +31,6 @@ import { ReliabilityPane } from './part-apply-03'
 import { OpsPane, StageBoard } from './part-apply-04'
 
 type BoardSelection = SelectionStateView & { planVersion?: number }
-type SelectionPlanInput = Omit<BoardSelection, 'planVersion'> & {
-  planVersion?: number | null | undefined
-}
 
 export function BoardView(props: { sessionId: string }) {
   return h(SessionBoard, { key: props.sessionId, sessionId: props.sessionId })
@@ -66,24 +63,38 @@ function requirementSelection(reqId: string): BoardSelection {
   return { kind: 'requirement', reqId, taskId: '', issueId: '' }
 }
 
-function selectionWithPlan(selection: SelectionPlanInput): BoardSelection {
-  const { kind, reqId, taskId, issueId, planVersion } = selection
-  if (planVersion == null) return { kind, reqId, taskId, issueId }
-  return { kind, reqId, taskId, issueId, planVersion }
-}
-
 function useNonce(): [number, () => void] {
   const [value, setValue] = ReactRuntime.useState(0)
   const bump = () => setValue((current: number) => current + 1)
   return [value, bump]
 }
 
-function newAbort(): AbortController | null {
-  return typeof AbortController === 'function' ? new AbortController() : null
-}
-
-function isAborted(controller: AbortController | null): boolean {
-  return controller?.signal.aborted === true
+function useLatestRead() {
+  const pending = ReactRuntime.useRef<{ abort: () => void } | null>(null)
+  const cancel = () => pending.current?.abort()
+  return function load<T>(
+    request: (signal?: AbortSignal) => Promise<T>,
+    onValue: (value: T) => void,
+    onError: (error: unknown) => void,
+  ) {
+    cancel()
+    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    let active = true
+    pending.current = {
+      abort() {
+        active = false
+        controller?.abort()
+      },
+    }
+    request(controller?.signal)
+      .then((value) => {
+        if (active) onValue(value)
+      })
+      .catch((error: unknown) => {
+        if (active) onError(error)
+      })
+    return cancel
+  }
 }
 
 function nowIso(): string {
@@ -165,24 +176,15 @@ function useBoardController(sessionId: string) {
   const filters = useBoardFilters()
   const reliabilityPage = isReliabilityPage(filters.view)
   const board = feed.state.board
-  const navigation = useBoardNavigation(filters.setMode, board)
+  const navigation = useBoardNavigation(filters, board)
+  const { derived } = navigation
   const nonces = useBoardNonces()
-  const derived = deriveBoard(board, filters.filter, navigation.selection)
-  useDefaultSelection({
-    requirements: derived.requirements,
-    visible: derived.visible,
-    selection: navigation.selection,
-    setSelection: navigation.setSelection,
-    detailOpen: navigation.overlay === 'detail',
-    taskPlan: derived.selectedTask?.planVersion,
-  })
-  const queue = useQueueFeed({
+  const queue = useQueueFeed(
     read,
-    view: filters.view,
-    mode: filters.mode,
+    filters.view === 'hierarchy' && filters.mode === 'issues',
     auto,
-    queueNonce: nonces.queue,
-  })
+    nonces.queue,
+  )
   const requirementDetail = useRequirementDetail(read, derived.activeRequirement, nonces.detail)
   const taskDetail = useTaskDetail(read, derived.activeTask, nonces.task)
   const ops = useOpsFeed({
@@ -273,36 +275,19 @@ function useBoardFeed(read: Reader, appliedQuery: string, auto: boolean) {
     error: '',
   })
   const [readAt, setReadAt] = ReactRuntime.useState('')
-  const inflight = ReactRuntime.useRef<AbortController | null>(null)
+  const request = useLatestRead()
   const load = ReactRuntime.useCallback(() => {
-    inflight.current?.abort()
-    const controller = newAbort()
-    inflight.current = controller
-    setState((previous) => ({
-      phase: previous.board ? 'refreshing' : 'loading',
-      board: previous.board,
-      error: '',
-    }))
-    read
-      .board({ query: appliedQuery, limit: 100 }, controller ? controller.signal : undefined)
-      .then((board: BoardView) => {
-        if (isAborted(controller)) return
+    setState(({ board }) => ({ phase: board ? 'refreshing' : 'loading', board, error: '' }))
+    return request(
+      (signal) => read.board({ query: appliedQuery, limit: BOARD_LIMIT }, signal),
+      (board) => {
         setState({ phase: 'ready', board, error: '' })
         setReadAt(board.generatedAt || nowIso())
-      })
-      .catch((error: unknown) => {
-        if (isAborted(controller)) return
-        setState((previous) => ({
-          phase: 'error',
-          board: previous.board,
-          error: messageOf(error),
-        }))
-      })
-  }, [appliedQuery])
-  ReactRuntime.useEffect(() => {
-    load()
-    return () => inflight.current?.abort()
-  }, [load])
+      },
+      (error) => setState(({ board }) => ({ phase: 'error', board, error: messageOf(error) })),
+    )
+  }, [appliedQuery, read])
+  ReactRuntime.useEffect(load, [load])
   ReactRuntime.useEffect(() => {
     const timer = auto ? setInterval(load, 15000) : null
     return () => {
@@ -342,57 +327,56 @@ function useBoardNonces() {
   }
 }
 
-function useBoardNavigation(setMode: (value: string) => void, board: BoardView | null) {
+function useBoardNavigation(filters: ReturnType<typeof useBoardFilters>, board: BoardView | null) {
   const [selection, setSelection] = ReactRuntime.useState<BoardSelection>(requirementSelection(''))
   const [tab, setTab] = ReactRuntime.useState('overview')
   const [selectedPoint, setSelectedPoint] = ReactRuntime.useState('')
   const [overlay, setOverlay] = ReactRuntime.useState('')
   const [activityStage, setActivityStage] = ReactRuntime.useState('product')
   const lastFocus = ReactRuntime.useRef<HTMLElement | null>(null)
-  // 打开窗口前记住发起控件，关闭后把焦点还回去；对象消失时浏览器忽略即可。
+  const derived = deriveBoard(board, filters.filter, selection)
+  const currentId = derived.currentRequirement?.reqId
+  const defaultId = currentId ?? derived.requirements[0]?.reqId
+  const plan = derived.activeTask?.planVersion
+  ReactRuntime.useEffect(() => {
+    const target = (selection.reqId ? currentId : defaultId) ?? ''
+    if (target && target !== selection.reqId && !(overlay === 'detail' && selection.reqId)) {
+      setSelection(requirementSelection(target))
+      setSelectedPoint('')
+    } else if (selection.planVersion === undefined && plan !== undefined) {
+      setSelection({ ...selection, planVersion: plan })
+    }
+  }, [selection, currentId, defaultId, overlay, plan])
   const captureFocus = () => {
-    if (overlay) return
-    if (typeof document !== 'undefined')
+    if (!overlay && typeof document !== 'undefined')
       lastFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null
   }
-  const openRequirement = (reqId: string) => {
-    setMode('requirement')
-    setSelection(requirementSelection(reqId))
-    setSelectedPoint('')
-    setTab('overview')
-    setOverlay('')
-  }
-  const openRequirementDetail = (reqId: string) => {
-    captureFocus()
-    openRequirement(reqId)
-    setOverlay('detail')
-  }
-  const openTask = (reqId: string, taskId: string, nextTab: string) => {
-    captureFocus()
-    setMode('requirement')
-    const planVersion = board?.requirements.find((item) => item.reqId === reqId)?.planVersion
-    setSelection(selectionWithPlan({ kind: 'task', reqId, taskId, issueId: '', planVersion }))
-    if (selection.reqId !== reqId) setSelectedPoint('')
+  const select = (
+    target: SelectionStateView,
+    detail: boolean,
+    nextTab = 'overview',
+    boundPlan?: number,
+  ) => {
+    if (detail) captureFocus()
+    filters.setMode('requirement')
+    const requirement = target.kind === 'requirement'
+    const planVersion = requirement
+      ? null
+      : (boundPlan ?? board?.requirements.find((item) => item.reqId === target.reqId)?.planVersion)
+    setSelection(planVersion == null ? target : { ...target, planVersion })
+    if (requirement || selection.reqId !== target.reqId) setSelectedPoint('')
     setTab(nextTab || 'overview')
-    setOverlay('detail')
+    setOverlay(detail ? 'detail' : '')
   }
-  const openIssue = (issue: IssueView) => {
-    captureFocus()
-    setMode('requirement')
-    const planVersion = board?.requirements.find((item) => item.reqId === issue.reqId)?.planVersion
-    setSelection(
-      selectionWithPlan({
-        kind: 'issue',
-        reqId: issue.reqId,
-        taskId: issue.taskId ?? '',
-        issueId: issue.issueId,
-        planVersion,
-      }),
-    )
-    setTab('overview')
-    setOverlay('detail')
+  const openRequirement = (reqId: string) => select(requirementSelection(reqId), false)
+  const openRequirementDetail = (reqId: string) => select(requirementSelection(reqId), true)
+  const openTask = (reqId: string, taskId: string, nextTab: string, row?: AttentionRowView) => {
+    const issueId = row && row.planVersion === undefined ? row.key : ''
+    select({ kind: 'task', reqId, taskId, issueId }, true, nextTab, row?.planVersion)
   }
+  const openIssue = ({ reqId, taskId, issueId }: IssueView) =>
+    select({ kind: 'issue', reqId, taskId: taskId ?? '', issueId }, true)
   const openStageActivity = (stage: string) => {
     captureFocus()
     setActivityStage(stage)
@@ -408,7 +392,7 @@ function useBoardNavigation(setMode: (value: string) => void, board: BoardView |
   ReactRuntime.useEffect(() => {
     if (!overlay) return undefined
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOverlay('')
+      if (event.key === 'Escape') closeOverlay()
     }
     if (typeof document !== 'undefined') document.addEventListener('keydown', onKey)
     return () => {
@@ -417,7 +401,7 @@ function useBoardNavigation(setMode: (value: string) => void, board: BoardView |
   }, [overlay])
   return {
     selection,
-    setSelection,
+    derived,
     tab,
     setTab,
     selectedPoint,
@@ -434,73 +418,32 @@ function useBoardNavigation(setMode: (value: string) => void, board: BoardView |
   }
 }
 
-type DefaultSelectionInput = {
-  requirements: readonly RequirementView[]
-  visible: readonly RequirementView[]
-  selection: BoardSelection
-  setSelection: (value: BoardSelection) => void
-  detailOpen: boolean
-  taskPlan: number | undefined
-}
-
-function useDefaultSelection(input: DefaultSelectionInput): void {
-  const { requirements, visible, selection, setSelection, detailOpen, taskPlan } = input
-  // 搜索或筛选把当前需求移出可见列表时，选择器跟到第一条可见需求，
-  // 不让下拉框停在一个不在选项里的值上。
-  const visibleKey = visible.map((requirement: RequirementView) => requirement.reqId).join('|')
-  ReactRuntime.useEffect(() => {
-    if (selection.reqId) {
-      if (selection.planVersion === undefined && taskPlan !== undefined)
-        setSelection({ ...selection, planVersion: taskPlan })
-      return
-    }
-    const first = requirements[0]
-    if (!first) return
-    setSelection(requirementSelection(first.reqId))
-  }, [selection, requirements.length, taskPlan])
-  ReactRuntime.useEffect(() => {
-    if (detailOpen && selection.reqId) return
-    const first = visible[0]
-    if (!first) return
-    if (visible.some((requirement: RequirementView) => requirement.reqId === selection.reqId))
-      return
-    setSelection(requirementSelection(first.reqId))
-  }, [visibleKey, selection.reqId, detailOpen])
-}
-
 function useRequirementDetail(
   read: Reader,
   activeRequirement: RequirementView | null,
   detailNonce: number,
 ): DetailStateView {
   const [detail, setDetail] = ReactRuntime.useState<DetailStateView>(idleRequirementDetail())
-  const inflight = ReactRuntime.useRef<AbortController | null>(null)
-  const planVersion = detail.data?.latestPlan?.planVersion
+  const request = useLatestRead()
+  const { reqId, planVersion, version } = activeRequirement ?? {}
+  const detailPlan = detail.data?.latestPlan?.planVersion
+  const detailVersion = detail.data?.versions?.at(-1)?.version
   const isCurrent =
-    detail.reqId === activeRequirement?.reqId &&
-    (planVersion === undefined || planVersion === activeRequirement?.planVersion)
+    detail.reqId === reqId &&
+    (detailVersion === undefined || detailVersion === version) &&
+    (detailPlan === undefined || detailPlan === planVersion)
   ReactRuntime.useEffect(() => {
-    if (!activeRequirement) return
-    if (isCurrent && detail.phase === 'ready') return
-    inflight.current?.abort()
-    const controller = newAbort()
-    inflight.current = controller
-    const reqId = activeRequirement.reqId
+    if (reqId === undefined || (isCurrent && detail.phase === 'ready')) return
     setDetail({ phase: 'loading', reqId, data: null, error: '' })
-    read
-      .detail({ reqId }, controller ? controller.signal : undefined)
-      .then((response) => {
-        if (isAborted(controller)) return
-        const detailData = response.data
-        if (!detailData) throw new Error(t('detail.error'))
-        setDetail({ phase: 'ready', reqId, data: detailData, error: '' })
-      })
-      .catch((error: unknown) => {
-        if (isAborted(controller)) return
-        setDetail({ phase: 'error', reqId, data: null, error: messageOf(error) })
-      })
-    return () => controller?.abort()
-  }, [activeRequirement?.reqId, activeRequirement?.planVersion, detailNonce])
+    return request(
+      (signal) => read.detail({ reqId }, signal),
+      ({ data }) => {
+        if (!data) throw new Error(t('detail.error'))
+        setDetail({ ...readyPanel(data), reqId })
+      },
+      (error) => setDetail({ ...errorPanel(null, error), reqId }),
+    )
+  }, [reqId, version, planVersion, detailNonce])
   return detail.reqId === '' || isCurrent ? detail : idleRequirementDetail()
 }
 
@@ -510,81 +453,99 @@ function useTaskDetail(
   taskNonce: number,
 ): TaskDetailStateView {
   const [detail, setDetail] = ReactRuntime.useState<TaskDetailStateView>(idleTaskDetail(''))
-  const inflight = ReactRuntime.useRef<AbortController | null>(null)
+  const request = useLatestRead()
   const key = activeTask ? taskDetailKey(activeTask) : ''
   ReactRuntime.useEffect(() => {
-    const task = activeTask
-    if (!task) {
+    if (!activeTask) {
       setDetail(idleTaskDetail(''))
       return
     }
     if (detail.key === key && detail.phase === 'ready') return
-    inflight.current?.abort()
-    const controller = newAbort()
-    inflight.current = controller
+    const { reqId, taskId, planVersion } = activeTask
     setDetail({ phase: 'loading', key, data: null, error: '' })
-    read
-      .task(
-        { reqId: task.reqId, taskId: task.taskId, planVersion: task.planVersion },
-        controller ? controller.signal : undefined,
-      )
-      .then((data: DetailDataView) => {
-        if (isAborted(controller)) return
-        setDetail({ phase: 'ready', key, data, error: '' })
-      })
-      .catch((error: unknown) => {
-        if (isAborted(controller)) return
-        setDetail({ phase: 'error', key, data: null, error: messageOf(error) })
-      })
-    return () => controller?.abort()
+    return request(
+      (signal) => read.task({ reqId, taskId, planVersion }, signal),
+      (data) => setDetail({ ...readyPanel(data), key }),
+      (error) => setDetail({ ...errorPanel(null, error), key }),
+    )
   }, [key, taskNonce])
   return detail.key === key ? detail : idleTaskDetail(key)
 }
 
-type QueueFeedInput = {
-  read: Reader
-  view: string
-  mode: string
-  auto: boolean
-  queueNonce: number
-}
-
-function useQueueFeed(input: QueueFeedInput) {
-  const { read, view, mode, auto, queueNonce } = input
+function useQueueFeed(read: Reader, active: boolean, auto: boolean, queueNonce: number) {
   const [priority, setPriority] = ReactRuntime.useState('all')
   const [state, setState] = ReactRuntime.useState<QueueStateView>(idlePanel())
-  // 进入待办队列时读取服务端聚合：分页、优先程度筛选与入口计数同源。
-  ReactRuntime.useEffect(() => {
-    if (view !== 'hierarchy' || mode !== 'issues') return undefined
-    setState((previous) => loadingPanel(previous.data))
-    return pollRead({
-      request: () => read.attention({ offset: 0, limit: QUEUE_PAGE_SIZE, priority }),
-      onValue: (value) => setState(readyPanel(value)),
-      onError: (error) => setState((previous) => errorPanel(previous.data, error)),
-      auto,
-      delay: 15000,
-    })
-  }, [view, mode, priority, queueNonce, auto])
-  /** 追加下一页；翻页失败保留已读行，只显示错误。 */
-  const loadMore = () => {
-    const current = state.data
-    if (!current || current.nextOffset === null) return
-    if (state.phase === 'loading' || state.phase === 'refreshing') return
-    const offset = current.nextOffset
-    setState((previous) => ({ ...previous, phase: 'loading' }))
-    read
-      .attention({ offset, limit: QUEUE_PAGE_SIZE, priority })
-      .then((value) => {
-        setState((previous) => {
-          const items = previous.data?.items ?? []
-          return readyPanel({ ...value, offset: 0, items: [...items, ...value.items] })
-        })
-      })
-      .catch((error: unknown) => {
+  const request = useLatestRead()
+  const pages = ReactRuntime.useRef({ count: QUEUE_PAGE_SIZE, appending: false })
+  const load = (offset = 0) => {
+    pages.current.appending = offset > 0
+    const count = offset ? QUEUE_PAGE_SIZE : pages.current.count
+    const items = new Map(
+      (offset ? (state.data?.items ?? []) : []).map((item) => [item.issueId, item]),
+    )
+    return request(
+      async (signal) => {
+        const readPage = (start: number, size: number) =>
+          read.attention({ offset: start, limit: Math.min(size, BOARD_LIMIT), priority }, signal)
+        let page = await readPage(offset, count)
+        for (;;) {
+          for (const item of page.items) items.set(item.issueId, item)
+          const next = page.nextOffset
+          if (
+            offset ||
+            next == null ||
+            next <= page.offset ||
+            next >= count ||
+            signal?.aborted === true
+          )
+            break
+          page = await readPage(next, count - next)
+        }
+        return { ...page, offset: 0, items: [...items.values()] }
+      },
+      (data) => {
+        pages.current = { count: Math.max(QUEUE_PAGE_SIZE, data.items.length), appending: false }
+        setState(readyPanel(data))
+      },
+      (error) => {
+        pages.current.appending = false
         setState((previous) => errorPanel(previous.data, error))
-      })
+      },
+    )
   }
-  return { state, priority, setPriority, loadMore }
+  ReactRuntime.useEffect(() => {
+    if (!active) return
+    setState((previous) => loadingPanel(previous.data))
+    const cancel = load()
+    const timer = auto
+      ? setInterval(() => {
+          if (!pages.current.appending) load()
+        }, 15000)
+      : null
+    return () => {
+      cancel()
+      if (timer !== null) clearInterval(timer)
+    }
+  }, [active, priority, queueNonce, auto])
+  const loadMore = () => {
+    const offset = state.data?.nextOffset
+    if (
+      offset == null ||
+      pages.current.appending ||
+      state.phase === 'loading' ||
+      state.phase === 'refreshing'
+    )
+      return
+    setState((previous) => ({ ...previous, phase: 'loading' }))
+    load(offset)
+  }
+  const filter = (value: string) => {
+    if (value === priority) return
+    pages.current.count = QUEUE_PAGE_SIZE
+    setState(idlePanel())
+    setPriority(value)
+  }
+  return { state, priority, setPriority: filter, loadMore }
 }
 
 type OpsFeedInput = {
@@ -795,43 +756,53 @@ function useBoardActions(input: BoardActionsInput) {
   return { action, retry, runAction, retryTask }
 }
 
-function deriveBoard(board: BoardView | null, filter: string, selection: BoardSelection) {
-  const requirements = board ? board.requirements : []
-  const allTasks = board ? board.tasks || [] : []
-  const allIssues = board ? board.issues || [] : []
-  const visible = filterRequirements(requirements, filter, allIssues)
-  const activeRequirement = requirements.find((item) => item.reqId === selection.reqId) ?? null
-  const planVersion = activeRequirement?.planVersion
-  const findTask = (taskId?: string) =>
-    typeof taskId === 'string' &&
-    taskId !== '' &&
-    (selection.planVersion === undefined || selection.planVersion === planVersion)
-      ? (allTasks.find(
-          (task) =>
-            task.taskId === taskId &&
-            task.reqId === selection.reqId &&
-            task.planVersion === planVersion,
-        ) ?? null)
+function selectedWork(
+  selection: BoardSelection,
+  requirement: RequirementView | null,
+  tasks: readonly TaskView[],
+  issues: readonly IssueView[],
+) {
+  if (
+    !requirement ||
+    (selection.planVersion !== undefined && selection.planVersion !== requirement.planVersion)
+  )
+    return { selectedIssue: null, activeTask: null }
+  const issue = issues.find((item) => item.issueId === selection.issueId)
+  if (selection.kind === 'task' && selection.issueId && issue?.taskId !== selection.taskId)
+    return { selectedIssue: null, activeTask: null }
+  const selectedIssue = selection.kind === 'issue' ? (issue ?? null) : null
+  const taskId = selection.kind === 'task' ? selection.taskId : selectedIssue?.taskId
+  const activeTask =
+    taskId !== undefined && taskId !== ''
+      ? (tasks.find((task) => task.taskId === taskId) ?? null)
       : null
-  const selectedTask = selection.kind === 'task' ? findTask(selection.taskId) : null
-  const selectedIssue =
-    allIssues.find(
-      (issue) => issue.reqId === selection.reqId && issue.issueId === selection.issueId,
-    ) ?? null
-  const activeTask = selectedTask ?? findTask(selectedIssue?.taskId)
-  const currentRequirement = activeRequirement ?? visible[0] ?? null
-  const requirementIssues = (reqId: string) =>
-    allIssues.filter((issue: IssueView) => issue.reqId === reqId)
+  return { selectedIssue, activeTask }
+}
+
+function deriveBoard(board: BoardView | null, filter: string, selection: BoardSelection) {
+  const requirements = board?.requirements ?? []
+  const allTasks = board?.tasks ?? []
+  const allIssues = board?.issues ?? []
+  const visible = filterRequirements(requirements, filter, allIssues)
+  const matches = (item: RequirementView) => item.reqId === selection.reqId
+  const activeRequirement = requirements.find(matches) ?? null
+  const currentRequirement = visible.find(matches) ?? visible[0] ?? null
+  const rows = (requirement: RequirementView | null) => ({
+    tasks: requirement ? wbTasksOf(allTasks, requirement) : [],
+    issues: allIssues.filter((issue) => issue.reqId === requirement?.reqId),
+  })
+  const detailRequirement =
+    selection.reqId || selection.kind !== 'requirement' ? activeRequirement : currentRequirement
+  const detail = rows(detailRequirement)
   return {
     requirements,
-    allTasks,
     visible,
-    selectedTask,
-    selectedIssue,
-    activeTask,
     activeRequirement,
     currentRequirement,
-    requirementIssues,
+    detailRequirement,
+    detail,
+    stage: detailRequirement === currentRequirement ? detail : rows(currentRequirement),
+    ...selectedWork(selection, detailRequirement, detail.tasks, detail.issues),
   }
 }
 
@@ -1223,9 +1194,9 @@ function renderBodyContent(c: BoardController) {
   if (c.filters.mode === 'issues') return renderQueuePane(c)
   if (c.derived.requirements.length === 0)
     return renderNoRequirements(board.query, c.query.setQuery)
-  const first = c.derived.visible[0]
-  if (!first) return renderNoVisible(c.query.setQuery, c.filters.setFilter)
-  return renderStageBoardPane(c, c.derived.activeRequirement || first)
+  return c.derived.currentRequirement
+    ? renderStageBoardPane(c, c.derived.currentRequirement)
+    : renderNoVisible(c.query.setQuery, c.filters.setFilter)
 }
 
 function renderBoardLoading(error: string) {
@@ -1340,26 +1311,27 @@ function renderQueuePane(c: BoardController) {
     onRefresh: c.nonces.bumpQueue,
     onLoadMore: c.queue.loadMore,
     onOpen: (row: AttentionRowView) => {
-      const reqId = row.reqId
-      const taskId = row.taskId
-      if (typeof reqId !== 'string' || !reqId) return
+      const { reqId, taskId, planVersion } = row
+      if (typeof reqId !== 'string' || !reqId || !row.key) return
+      if (planVersion !== undefined && (!Number.isSafeInteger(planVersion) || planVersion < 1))
+        return
       revealRequirement(c, reqId)
-      if (typeof taskId === 'string' && taskId !== '')
-        c.navigation.openTask(reqId, taskId, 'overview')
-      else c.navigation.openRequirementDetail(reqId)
+      if (typeof taskId !== 'string' || taskId === '')
+        return c.navigation.openRequirementDetail(reqId)
+      c.navigation.openTask(reqId, taskId, 'overview', row)
     },
   })
 }
 
 function renderStageBoardPane(c: BoardController, stageRequirement: RequirementView) {
   const derived = c.derived
+  const selected = stageRequirement === derived.activeRequirement
   return h(StageBoard, {
     t,
     requirement: stageRequirement,
-    tasks: wbTasksOf(derived.allTasks, stageRequirement),
-    issues: derived.requirementIssues(stageRequirement.reqId),
-    detail: c.details.requirement,
-    selectedPoint: c.navigation.selectedPoint,
+    ...derived.stage,
+    detail: selected ? c.details.requirement : idleRequirementDetail(),
+    selectedPoint: selected ? c.navigation.selectedPoint : '',
     onSelectPoint: c.navigation.setSelectedPoint,
     onOpenTask: (taskId: string, nextTab: string) => {
       c.navigation.openTask(stageRequirement.reqId, taskId, nextTab)
@@ -1386,7 +1358,7 @@ function renderOverlay(c: BoardController) {
       'aria-modal': 'true',
       'aria-label': t(label),
       onClick: (event: DomEvent) => {
-        if (event.target === event.currentTarget) c.navigation.setOverlay('')
+        if (event.target === event.currentTarget) c.navigation.closeOverlay()
       },
     },
     h(
@@ -1410,8 +1382,10 @@ function renderOverlay(c: BoardController) {
 function renderDetailPane(c: BoardController) {
   const derived = c.derived
   const selection = c.navigation.selection
-  const requirement = selection.reqId ? derived.activeRequirement : derived.currentRequirement
-  const missingTask = selection.kind === 'task' && !derived.selectedTask
+  const requirement = derived.detailRequirement
+  const missing =
+    (selection.kind === 'task' && !derived.activeTask) ||
+    (selection.kind === 'issue' && !derived.selectedIssue)
   return h(DetailPane, {
     t,
     read: c.read,
@@ -1419,11 +1393,10 @@ function renderDetailPane(c: BoardController) {
       ...selection,
       reqId: requirement?.reqId ?? selection.reqId,
     },
-    requirement: missingTask ? null : requirement,
+    requirement: missing ? null : requirement,
     task: derived.activeTask,
     issue: derived.selectedIssue,
-    tasks: requirement ? wbTasksOf(derived.allTasks, requirement) : [],
-    issues: requirement ? derived.requirementIssues(requirement.reqId) : [],
+    ...derived.detail,
     reqDetail: c.details.requirement,
     taskDetail: c.details.task,
     tab: c.navigation.tab,

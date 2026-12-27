@@ -1,4 +1,5 @@
 import { h } from './runtime'
+import { baselineView } from './architecture-delivery'
 import { STAGE_ACTION_LABEL, stageActionsFor } from './part-01'
 import { Chip, changeList, formatMoment, heartbeatStale, scalarText, shortSha } from './shared'
 export { heartbeatStale } from './shared'
@@ -106,11 +107,6 @@ function mappedIds(item: ItemView) {
   return [...(item.pointIds || []), ...(item.acceptanceIds || [])].join('、')
 }
 
-function warningList(key: string, label: React.ReactNode, items: readonly string[]) {
-  if (items.length === 0) return null
-  return h('div', { className: 'flb-block-warn', key }, labelLine(label), h(BulletList, { items }))
-}
-
 function evidenceCard(key: string, label: React.ReactNode, ...fields: React.ReactNode[]) {
   return h('div', { className: 'flb-evidence', key }, labelLine(label), ...fields)
 }
@@ -174,15 +170,18 @@ function retryAction({
   )
 }
 
-function openTaskButton(t: Translator, open: () => void) {
+type OpenTask = ((task: TaskView) => void) | undefined
+
+function openTaskButton(t: Translator, task: TaskView | undefined, onOpenTask: OpenTask) {
   return h(
     'button',
     {
       type: 'button',
       className: 'flb-link-button',
+      disabled: !task || !onOpenTask,
       onClick: (event: DomEvent) => {
         event.stopPropagation()
-        open()
+        if (task) onOpenTask?.(task)
       },
     },
     t('detail.openTask'),
@@ -214,8 +213,8 @@ export function ActionButtons(props: {
   onAction: (action: string) => void
 }) {
   const t = props.t
-  const skip = props.skip instanceof Set ? props.skip : null
-  const actions = props.actions.filter((action: string) => skip === null || !skip.has(action))
+  const skip = new Set(props.skip)
+  const actions = props.actions.filter((action) => !skip.has(action))
   const labels: Record<string, string> = {
     advance: t('action.advance'),
     verify: t('action.verify'),
@@ -632,12 +631,24 @@ function conflictsView(t: Translator, conflicts: AnalysisView['conflicts']) {
   )
 }
 
-function openClarificationsView(t: Translator, clarifications: AnalysisView['clarifications']) {
-  if (!clarifications) return null
+function warningList(key: string, label: string, items: readonly string[], hint?: string) {
+  if (items.length === 0) return null
+  return h(
+    'div',
+    { className: 'flb-block-warn', key },
+    labelLine(label),
+    h(BulletList, { items }),
+    hasText(hint) ? mutedLine(hint) : null,
+  )
+}
+
+function openClarificationsView(t: Translator, questions: AnalysisView['clarifications']) {
+  if (!questions) return null
   return warningList(
-    'open',
-    t('detail.specOpen'),
-    clarifications.map((item) => item.text),
+    'clarifications',
+    t('detail.clarifications'),
+    questions.map(({ questionId, text }) => (questionId ? `${questionId} · ${text}` : text)),
+    t('detail.clarificationHint'),
   )
 }
 
@@ -849,45 +860,31 @@ function analysisMetaView(t: Translator, analysis: AnalysisView) {
   ]
 }
 
-function analysisSection(t: Translator, data: DetailDataView) {
-  const analysis = data.analysis || null
-  const points = analysis?.businessPoints
-  const title =
-    Array.isArray(points) && points.length > 0
-      ? t('detail.specAnalysisRecord')
-      : t('detail.analysis')
+function analysisSection(t: Translator, analysis: DetailDataView['analysis'], hasSpec: boolean) {
+  const title = t(hasSpec ? 'detail.specAnalysisRecord' : 'detail.analysis')
   if (!analysis) {
     return viewSection(title, [mutedLine(t('detail.noAnalysis'), 'none')])
   }
-  const clarifications = analysis.clarifications ?? []
   return viewSection(title, [
     kvRow(
       t('detail.analysisKind'),
       t(`kind.${textOr(analysis.inputKind, 'requirement')}`),
       'input-kind',
     ),
-    h(Kv, { key: 'goal', label: t('detail.goal') }, analysis.goal),
+    hasSpec ? null : kvRow(t('detail.goal'), analysis.goal, 'goal'),
     labelLine(t('detail.scenarios'), 'scenarios'),
     h(BulletList, { key: 'scenario-list', items: analysis.scenarios }),
     listBlock('rules', t('detail.rules'), analysis.businessRules),
     listBlock('exceptions', t('detail.exceptions'), analysis.exceptions),
-    listBlock('non-goals', t('detail.nonGoals'), analysis.nonGoals),
+    hasSpec ? null : listBlock('non-goals', t('detail.nonGoals'), analysis.nonGoals),
     labelLine(t('detail.acceptance'), 'acceptance'),
     h(BulletList, { key: 'acceptance-list', items: analysis.acceptanceCriteria }),
-    clarifications.length > 0
-      ? h(
-          'div',
-          { className: 'flb-block-warn', key: 'clarifications' },
-          labelLine(t('detail.clarifications')),
-          h(BulletList, { items: clarifications.map((item) => item.text) }),
-          mutedLine(t('detail.clarificationHint')),
-        )
-      : null,
+    hasSpec ? null : openClarificationsView(t, analysis.clarifications),
     ...analysisMetaView(t, analysis),
   ])
 }
 
-function planTaskItem(t: Translator, task: TaskView, state: string, open: () => void) {
+function planTaskItem(t: Translator, task: TaskView, state: string, link: React.ReactNode) {
   return h(
     'div',
     { className: 'flb-plan-task', key: task.taskId },
@@ -897,7 +894,7 @@ function planTaskItem(t: Translator, task: TaskView, state: string, open: () => 
       h(Chip, { tone: textOr(TASK_TONES[state], 'idle') }, t(`task.${state}`)),
       h('span', { className: 'flb-detail-code' }, task.taskId),
       task.verification != null ? h(Chip, { tone: 'idle' }, t('task.verification')) : null,
-      openTaskButton(t, open),
+      link,
     ),
     textLine(task.goal),
     metaLine(
@@ -907,19 +904,17 @@ function planTaskItem(t: Translator, task: TaskView, state: string, open: () => 
   )
 }
 
-function planSection(props: {
-  t: Translator
-  data: DetailDataView
-  tasks: readonly TaskView[]
-  onOpenTask: ((task: TaskView) => void) | undefined
-}) {
-  const t = props.t
-  const plan = props.data.latestPlan || null
+function planSection(
+  t: Translator,
+  data: DetailDataView,
+  board: ReadonlyMap<string, TaskView>,
+  onOpenTask: OpenTask,
+) {
+  const plan = data.latestPlan
   if (!plan) {
     return viewSection(t('detail.planTasks'), [mutedLine(t('detail.noPlanDetail'), 'no-plan')])
   }
-  const board = new Map(props.tasks.map((task: TaskView) => [task.taskId, task]))
-  const delivered = new Set((props.data.artifacts ?? []).map((artifact) => artifact.taskId))
+  const delivered = new Set((data.artifacts ?? []).map((artifact) => artifact.taskId))
   const planTasks = plan.tasks ?? []
   const solution = plan.technicalSolution
   const risks = solution?.risks ?? []
@@ -937,15 +932,8 @@ function planSection(props: {
       : null,
     ...planTasks.map((task: TaskView) => {
       const boardTask = board.get(task.taskId)
-      const state = boardTask
-        ? boardTask.state
-        : delivered.has(task.taskId)
-          ? 'delivered'
-          : 'pending'
-      const open = () => {
-        if (boardTask) props.onOpenTask?.(boardTask)
-      }
-      return planTaskItem(t, task, state, open)
+      const state = boardTask?.state ?? (delivered.has(task.taskId) ? 'delivered' : 'pending')
+      return planTaskItem(t, task, state, openTaskButton(t, boardTask, onOpenTask))
     }),
   ])
 }
@@ -1090,6 +1078,9 @@ function evidenceSection(t: Translator, data: DetailDataView) {
   return viewSection(t('detail.evidence'), [
     admissionEvidence(t, admission),
     commitEvidence(t, commit),
+    data.executionBaseline
+      ? baselineView(data.executionBaseline, t('reliability.architecture.catalogLanguage') === 'zh')
+      : null,
   ])
 }
 
@@ -1178,12 +1169,11 @@ function approvalSection(t: Translator, data: DetailDataView) {
 function failureRoundsSection(
   t: Translator,
   data: DetailDataView,
-  tasks: readonly TaskView[],
-  onOpenTask: ((task: TaskView) => void) | undefined,
+  board: ReadonlyMap<string, TaskView>,
+  onOpenTask: OpenTask,
 ) {
   const failures = data.failureRoundDetails ?? []
   if (failures.length === 0) return null
-  const board = new Map(tasks.map((task: TaskView) => [task.taskId, task]))
   return viewSection(
     t('detail.failures'),
     failures.map((round: FailureRoundView) =>
@@ -1194,12 +1184,7 @@ function failureRoundsSection(
           `${String(round.stage)} · ${formatMoment(round.occurredAt)}${round.taskId ? ` · ${round.taskId}` : ''}`,
         ),
         textLine(round.summary),
-        round.taskId
-          ? openTaskButton(t, () => {
-              const boardTask = board.get(round.taskId)
-              if (boardTask) onOpenTask?.(boardTask)
-            })
-          : null,
+        round.taskId ? openTaskButton(t, board.get(round.taskId), onOpenTask) : null,
       ),
     ),
   )
@@ -1248,17 +1233,18 @@ export function RequirementDetail(props: {
   }
   if (detail.phase !== 'ready' || !detail.data) return loading
   const data = detail.data
-  const tasks = props.tasks || []
+  const board = new Map(props.tasks?.map((task) => [task.taskId, task]))
+  const spec = requirementSpecSection(t, data, data.analysis ?? null)
   const sections = [
     originalSection(t, data),
-    requirementSpecSection(t, data, data.analysis || null),
-    analysisSection(t, data),
-    planSection({ t, data, tasks, onOpenTask: props.onOpenTask }),
+    spec,
+    analysisSection(t, data.analysis, Boolean(spec)),
+    planSection(t, data, board, props.onOpenTask),
     verificationSection(t, data),
     evidenceSection(t, data),
     deliverySection(t, data),
     approvalSection(t, data),
-    failureRoundsSection(t, data, tasks, props.onOpenTask),
+    failureRoundsSection(t, data, board, props.onOpenTask),
     requestsSection(t, data),
   ].filter(Boolean)
   return h('div', { className: 'flb-detail' }, ...sections)

@@ -56,23 +56,23 @@ const HOOK: Record<string, number> = {
   productNonce: 20,
   priority: 21,
   queue: 22,
-  requirementDetail: 23,
-  taskDetail: 25,
-  ops: 27,
-  opsSelectedId: 28,
-  opsDetail: 29,
-  opsFilter: 30,
-  opsBusy: 31,
-  opsReadAt: 32,
-  windowKey: 33,
-  reliability: 34,
-  product: 36,
-  productReadAt: 37,
-  action: 38,
-  retry: 39,
+  requirementDetail: 25,
+  taskDetail: 27,
+  ops: 29,
+  opsSelectedId: 30,
+  opsDetail: 31,
+  opsFilter: 32,
+  opsBusy: 33,
+  opsReadAt: 34,
+  windowKey: 35,
+  reliability: 36,
+  product: 38,
+  productReadAt: 39,
+  action: 40,
+  retry: 41,
 }
 
-const SLOT_COUNT = 40
+const SLOT_COUNT = 42
 
 type SlotSeed = Record<string, unknown>
 
@@ -665,9 +665,46 @@ describe('board feed', () => {
     expect(stateOf('appliedQuery')).toBe('运维')
     expect(calls.map((call) => call.endpoint)).toEqual(['board'])
   })
+
+  it('keeps newer search results when the host lacks AbortController', async () => {
+    vi.stubGlobal('AbortController', undefined)
+    const old = pendingPromise<Record<string, unknown>>()
+    const current = makeBoard({ query: 'new', requirements: [makeRequirement({ reqId: 'new' })] })
+    stubFetch({ board: (call) => (call.body['query'] === 'new' ? current : old.promise) })
+    render(baseSeed({ appliedQuery: 'old', auto: false }))
+    runEffects()
+    setStateOf('appliedQuery', 'new')
+    rerender()
+    runEffects()
+    await flushMicrotasks()
+    old.resolve(makeBoard({ query: 'old', requirements: [makeRequirement({ reqId: 'old' })] }))
+    await flushMicrotasks()
+    expect(oneType(rerender(), StageBoard).props['requirement']).toMatchObject({ reqId: 'new' })
+  })
 })
 
 describe('requirement detail feed', () => {
+  it('reloads the selected requirement after a revision without a new task plan', async () => {
+    const board = makeBoard({ requirements: [makeRequirement({ version: 2, planVersion: null })] })
+    const current = { reqId: 'req-1', versions: [{ version: 1 }, { version: 2 }] }
+    stubFetch({ board: () => board, detail: () => ({ data: current }) })
+    const node = render(
+      baseSeed({
+        feed: readyFeed(board),
+        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
+        requirementDetail: emptyDetail({
+          phase: 'ready',
+          reqId: 'req-1',
+          data: { reqId: 'req-1', versions: [{ version: 1 }] },
+        }),
+      }),
+    )
+    expect(oneType(node, StageBoard).props['detail']).toMatchObject({ data: null })
+    runEffects()
+    await flushMicrotasks()
+    expect(oneType(rerender(), StageBoard).props['detail']).toMatchObject({ data: current })
+  })
+
   it('hides the obsolete plan and ignores a successful detail response after selecting a different requirement', async () => {
     const previous = makeRequirement({ planVersion: 2 })
     const next = makeRequirement({ reqId: 'req-2', planVersion: 3 })
@@ -792,7 +829,7 @@ describe('requirement detail feed', () => {
       }),
     )
     runEffects()
-    abortRef(24)
+    abortRef(26)
     pending.reject(new Error('已取消'))
     await flushMicrotasks()
     expect(stateOf('requirementDetail')).toMatchObject({
@@ -855,7 +892,7 @@ describe('task detail feed', () => {
       }),
     )
     runEffects()
-    abortRef(26)
+    abortRef(28)
     pending.reject(new Error('已取消'))
     await flushMicrotasks()
     expect(stateOf('taskDetail')).toMatchObject({ phase: 'loading', error: '' })
@@ -883,6 +920,62 @@ describe('queue feed', () => {
     expect(stateOf('queue')).toEqual({ phase: 'ready', data: page, error: '' })
     const attention = calls.find((call) => call.endpoint === 'attention')
     expect(attention?.body).toMatchObject({ offset: 0, limit: 20, priority: 'all' })
+  })
+
+  it.each(['success', 'failure'])(
+    'ignores a late unfiltered page %s after switching to blocked items',
+    async (outcome) => {
+      vi.stubGlobal('AbortController', undefined)
+      const old = pendingPromise<Record<string, unknown>>()
+      const blocked = makeIssue({ issueId: 'blocked', priority: 'blocked' })
+      const first = queueData({ items: [makeIssue()], nextOffset: 20, total: 21 })
+      stubFetch({
+        board: () => board,
+        attention: (call) =>
+          call.body['priority'] === 'blocked'
+            ? queueData({ items: [blocked], total: 21 })
+            : old.promise,
+      })
+      const pane = oneType(render(queueSeed(idleState({ phase: 'ready', data: first }))), QueuePane)
+      invoke(pane, 'onLoadMore')
+      invoke(pane, 'onBlockedOnly', true)
+      rerender()
+      runEffects()
+      await flushMicrotasks()
+      if (outcome === 'success') old.resolve(queueData({ items: [makeIssue({ issueId: 'late' })] }))
+      else old.reject(new Error('old filter error'))
+      await flushMicrotasks()
+      const result = oneType(rerender(), QueuePane)
+      expect(result.props['rows']).toEqual([expect.objectContaining({ key: 'blocked' })])
+      expect(result.props['error']).toBe('')
+      expect(result.props['total']).toBe(21)
+    },
+  )
+
+  it('keeps distinct issues for the same task across overlapping pages and polling', async () => {
+    vi.useFakeTimers()
+    const items = Array.from({ length: 21 }, (_, index) =>
+      makeIssue({ issueId: `issue-${index}`, taskId: 't1' }),
+    )
+    const first = queueData({ items: items.slice(0, 20), nextOffset: 20, total: 21 })
+    stubFetch({
+      board: () => board,
+      attention: (call) => {
+        if (call.body['offset'] === 20)
+          return queueData({ items: items.slice(19), offset: 20, total: 21 })
+        if (call.body['limit'] === 20) return first
+        return queueData({ items, total: 21 })
+      },
+    })
+    render(queueSeed(idleState()))
+    runEffects()
+    await flushMicrotasks()
+    invoke(oneType(rerender(), QueuePane), 'onLoadMore')
+    await flushMicrotasks()
+    const keys = items.map((item) => ({ key: item['issueId'] }))
+    expect(oneType(rerender(), QueuePane).props['rows']).toMatchObject(keys)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(oneType(rerender(), QueuePane).props['rows']).toMatchObject(keys)
   })
 
   it('reports a failed queue read while keeping the previous rows', async () => {
@@ -1472,6 +1565,27 @@ describe('board actions', () => {
 })
 
 describe('detail inflight replacement', () => {
+  it('does not attach an old issue to a newer plan reusing both issue and task IDs', () => {
+    const board = makeBoard({
+      requirements: [makeRequirement({ planVersion: 2 })],
+      tasks: [makeTask({ planVersion: 2 })],
+      issues: [makeIssue({ taskId: 't1' })],
+    })
+    const detail = oneType(
+      render(
+        baseSeed({
+          feed: readyFeed(board),
+          overlay: 'detail',
+          selection: { kind: 'issue', reqId: 'req-1', taskId: 't1', issueId: 'i1', planVersion: 1 },
+        }),
+      ),
+      DetailPane,
+    )
+    expect(detail.props['task']).toBeNull()
+    expect(detail.props['issue']).toBeNull()
+    expect(detail.props['requirement']).toBeNull()
+  })
+
   it('remounts the workbench for a different session and cancels old task reads', async () => {
     const board = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
     const pending = pendingPromise<Record<string, unknown>>()
@@ -1801,6 +1915,33 @@ describe('refresh and cleanup edge cases', () => {
     render(baseSeed({ feed: readyFeed(makeBoard()) }))
     runEffects()
     expect(stateOf('selection')).toMatchObject({ reqId: '' })
+  })
+
+  it('clears the previous requirement point when filtering selects a different requirement', () => {
+    const active = makeRequirement({ reqId: 'active' })
+    const board = makeBoard({ requirements: [makeRequirement({ status: 'draft' }), active] })
+    stubFetch({})
+    const initial = render(
+      baseSeed({
+        feed: readyFeed(board),
+        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
+        requirementDetail: emptyDetail({
+          reqId: 'req-1',
+          phase: 'ready',
+          data: { title: '旧详情' },
+        }),
+        selectedPoint: 'BP-1',
+        filter: 'active',
+      }),
+    )
+    const firstStage = oneType(initial, StageBoard)
+    expect(firstStage.props['requirement']).toEqual(active)
+    expect(firstStage.props['detail']).toMatchObject({ data: null })
+    expect(firstStage.props['selectedPoint']).toBe('')
+    runEffects()
+    const stage = oneType(rerender(), StageBoard)
+    expect(stage.props['requirement']).toEqual(active)
+    expect(stage.props['selectedPoint']).toBe('')
   })
 })
 

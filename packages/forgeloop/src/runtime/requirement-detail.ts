@@ -1,4 +1,6 @@
 import type { Repository } from '../records/repository.js'
+import { candidateBaseline } from '../records/architecture-delivery.js'
+import { architectureCommitSha } from '../records/architecture-metrics.js'
 import type { ClarificationAnswer, ClarificationQuestion } from '../domain/analysis.js'
 import {
   classifySpecChange,
@@ -19,6 +21,7 @@ import type { AssumptionResult } from '../domain/assumption-result.js'
 import type { ChangeImpactRecord, SpecCheckRecord } from '../domain/requirement-history.js'
 
 export interface RequirementDetailExtras {
+  readonly executionBaseline?: ReturnType<typeof candidateBaseline>
   readonly analysisHistory: ReturnType<Repository['analyses']>
   readonly clarificationHistory: {
     readonly questions: readonly ClarificationQuestion[]
@@ -97,6 +100,32 @@ export interface VerificationAttemptView {
   readonly verifiedAt: string
 }
 
+function currentBaseline(
+  repo: Repository,
+  requirement: ReturnType<Repository['getRequirement']>,
+  plan: ReturnType<Repository['latestTaskPlan']>,
+) {
+  if (
+    !plan ||
+    !requirement ||
+    plan.project !== requirement.project ||
+    plan.requirementVersion !== requirement.versions.length
+  )
+    return {}
+  const candidate = repo.latestCodeCandidate(requirement.reqId, plan.planVersion)
+  if (
+    !candidate ||
+    candidate.requirementVersion !== plan.requirementVersion ||
+    !architectureCommitSha(candidate.baselineCommit) ||
+    !architectureCommitSha(candidate.snapshotCommit) ||
+    !/^[a-f0-9]{64}$/.test(candidate.candidateSha256)
+  )
+    return {}
+  return {
+    executionBaseline: candidateBaseline(repo.architectureObservations.db, plan.project, candidate),
+  }
+}
+
 export function requirementDetailExtras(
   repository: Repository,
   reqId: string,
@@ -107,7 +136,9 @@ export function requirementDetailExtras(
   const previous = analyses.length > 1 ? (analyses.at(-2) ?? null) : null
   const analysisAttempts = repository.analysisAttempts(reqId)
   const verificationAttempts = repository.verificationAttempts(reqId)
+  const plan = repository.latestTaskPlan(reqId)
   return {
+    ...currentBaseline(repository, requirement, plan),
     analysisHistory: analyses,
     clarificationHistory: {
       questions: repository.clarificationQuestions(reqId),
@@ -115,10 +146,8 @@ export function requirementDetailExtras(
     },
     specChanges: specChanges(previous, latest),
     changeImpact: classifySpecChange(previous, latest),
-    traceability: latest
-      ? specTraceability(analysisSpecOf(latest), repository.latestTaskPlan(reqId)?.tasks ?? [])
-      : [],
-    verificationTraceability: verificationTraceabilityOf(repository, reqId, latest),
+    traceability: latest ? specTraceability(analysisSpecOf(latest), plan?.tasks ?? []) : [],
+    verificationTraceability: verificationTraceabilityOf(repository, reqId, latest, plan),
     reviews: repository.reviews(reqId),
     assumptionResults: repository.assumptionResults(reqId),
     changeImpactHistory: repository.requirementHistoryStore.changeImpacts(reqId),
@@ -179,10 +208,9 @@ function verificationTraceabilityOf(
   repository: Repository,
   reqId: string,
   analysis: ReturnType<Repository['latestAnalysis']>,
+  plan: ReturnType<Repository['latestTaskPlan']>,
 ): readonly AcceptanceEvidenceRow[] {
-  if (!analysis) return []
-  const plan = repository.latestTaskPlan(reqId)
-  if (!plan) return []
+  if (!analysis || !plan) return []
   const review = repository.planReview(reqId, plan.planVersion)
   if (!review) return []
   try {

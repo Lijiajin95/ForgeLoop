@@ -958,6 +958,32 @@ describe('part-04 primitives and action surfaces', () => {
     expect(idleButton.props['title']).toBeUndefined()
   })
 
+  it('keeps stop, cancel and build in the extra menu without repeating the stage actions', () => {
+    const onAction = vi.fn()
+    const actions = ['verify', 'advance', 'stop', 'requeue', 'cancel', 'retry-analysis', 'build']
+    const stage = StageActions({ t, actions, stage: 'all', onAction })
+    const extra = ActionButtons({
+      t,
+      actions,
+      skip: ['retry-analysis', 'advance', 'requeue', 'verify'],
+      onAction,
+    })
+    expect(matchingClass(stage, 'flb-stage-action').map(textOf)).toEqual([
+      'stage.action.retryAnalysis',
+      'stage.action.advance',
+      'stage.action.requeue',
+      'stage.action.verify',
+    ])
+    expect(matchingClass(extra, 'flb-card-action').map(textOf)).toEqual([
+      'action.stop',
+      'action.cancel',
+      'action.build',
+    ])
+    clickElement(buttonByText(extra, 'action.stop'), stopEvent())
+    clickElement(buttonByText(extra, 'action.cancel'), stopEvent())
+    expect(onAction.mock.calls).toEqual([['stop'], ['cancel']])
+  })
+
   it('filters stage actions by stage and reports the callback', () => {
     const onAction = vi.fn()
     const product = StageActions({
@@ -1383,6 +1409,39 @@ describe('part-04 requirement detail', () => {
     ).toBe('detail.error')
   })
 
+  it('distinguishes measured and missing pre-development evidence from a candidate verdict', () => {
+    const executionBaseline = {
+      requirementVersion: 1,
+      planVersion: 1,
+      status: 'measured',
+      propagationCost: 0.75,
+      baselineCommit: 'a'.repeat(40),
+      snapshotCommit: 'b'.repeat(40),
+      candidateIds: ['c'.repeat(64)],
+    }
+    const render = (evidence: Record<string, unknown>, lang: string) =>
+      textOf(
+        RequirementDetail({
+          t: (key) => (key === 'reliability.architecture.catalogLanguage' ? lang : t(key)),
+          detail: { phase: 'ready', reqId: 'r', data: { executionBaseline: evidence }, error: '' },
+        }),
+      )
+    expectText(
+      render(executionBaseline, 'zh'),
+      '开发前架构',
+      'PC 75.00%',
+      'aaaaaaaa',
+      'bbbbbbbb',
+      'cccccccc',
+    )
+    const absent = render(
+      { ...executionBaseline, status: 'unavailable', reason: 'baseline-not-captured' },
+      'en',
+    )
+    expect(absent).toContain('No baseline in archive')
+    expect(absent).not.toContain('PC 75.00%')
+  })
+
   it('renders every section of a full record', () => {
     const onOpenTask = vi.fn()
     const node = RequirementDetail({
@@ -1403,6 +1462,32 @@ describe('part-04 requirement detail', () => {
     })
     expectOpenTaskOptional(withoutCallback)
   })
+
+  it.each([true, false])(
+    'shows each current goal, non-goal and question once with a spec %s',
+    (withSpec) => {
+      const analysis = analysisFixture({
+        businessPoints: withSpec ? [pointFixture({ id: 'BP-1' })] : [],
+        clarifications: [
+          { questionId: 'Q-1', text: '是否允许导出', status: 'open' },
+          { questionId: 'Q-2', text: '是否允许归档', status: 'open' },
+        ],
+      })
+      const detail = { phase: 'ready', reqId: 'req-1', data: { analysis }, error: '' }
+      const text = textOf(RequirementDetail({ t, detail }))
+      for (const value of [
+        '实现运维看板',
+        '非目标一',
+        '是否允许导出',
+        '是否允许归档',
+        'detail.clarificationHint',
+      ]) {
+        expect(text.split(value)).toHaveLength(2)
+      }
+      expect(text).toContain('Q-1')
+      expect(text).toContain('Q-2')
+    },
+  )
 
   it('keeps explicit empty states for an empty record', () => {
     const node = RequirementDetail({

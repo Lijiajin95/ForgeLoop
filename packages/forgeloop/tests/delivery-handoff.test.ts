@@ -550,6 +550,53 @@ describe('delivery handoff ops recheck recovery', () => {
     return event.eventId
   }
 
+  it.each(['event-reassigned', 'deployment-invalidated'])(
+    'keeps a stale %s recheck pending without calling the operational check',
+    async (change) => {
+      const eventId = seedEvent()
+      const { handoff, deployments, recheck } = makeHandoff(buildStub(), () =>
+        Promise.reject(new Error('稍后复核')),
+      )
+      await handoff.tick()
+      const pending = repo.deliveryStore.pendingRechecks(REQ)[0]
+      if (!pending) throw new Error('未保存待复核记录')
+      if (change === 'event-reassigned') {
+        repo.updateOpsEvent(eventId, {
+          fixRequirementId: 'another-requirement',
+          updatedAt: '2026-11-05T10:01:00.000Z',
+        })
+      } else {
+        repo.deploymentStore.updateDeploymentIntentState(
+          pending.intentId,
+          'failed',
+          '2026-11-05T10:01:00.000Z',
+        )
+      }
+      recheck.mockResolvedValue(undefined)
+      await handoff.tick()
+      expect(recheck).toHaveBeenCalledTimes(1)
+      const remaining = repo.deliveryStore.pendingRechecks(REQ)
+      expect(remaining).toMatchObject([{ eventId, intentId: pending.intentId, state: 'pending' }])
+      expect(remaining[0]?.detail).toContain('复核')
+      expect(deployments.list()).toHaveLength(1)
+    },
+  )
+
+  it('keeps a recheck open if an event changes while its external check is running', async () => {
+    const eventId = seedEvent()
+    const { handoff, recheck } = makeHandoff(buildStub(), () =>
+      asyncResult(() => {
+        repo.updateOpsEvent(eventId, {
+          fixRequirementId: 'new-requirement',
+          updatedAt: '2026-11-05T10:01:00.000Z',
+        })
+      }),
+    )
+    await handoff.tick()
+    expect(recheck).toHaveBeenCalledTimes(1)
+    expect(repo.deliveryStore.pendingRechecks(REQ)).toMatchObject([{ eventId, state: 'pending' }])
+  })
+
   it('retries a recheck that threw once without redeploying', async () => {
     seedEvent()
     let calls = 0

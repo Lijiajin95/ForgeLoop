@@ -143,6 +143,7 @@ function panel(
     text: textOf(result),
     tone,
     section,
+    details: nodes.filter((e) => e.tag === 'details').map((e) => e.text),
     rows: nodes.filter((e) => e.tag === 'tr').map((e) => e.text),
   }
 }
@@ -459,6 +460,58 @@ describe('Verification evidence wording', () => {
     expect(panel({}, { evidence: legacy }, 'ForgeLoop', expected.translate).rows).toContain(
       expected.legacyCount,
     )
+  })
+})
+
+describe('Candidate verification and delivery rates', () => {
+  it('keeps the verification window, candidate stage rates and blocked attempt evidence distinct', () => {
+    const metrics = makeTestMetrics()
+    const candidate = 'c'.repeat(64)
+    const reportSha256 = 'd'.repeat(64)
+    const view = panel(
+      {},
+      {
+        window: { key: '7d', from: '2026-11-24T08:00:00Z', to: at },
+        verification: {
+          ...metrics.verification,
+          firstCandidateVerification: { pass: 3, total: 4, rate: 75 },
+          firstCandidateReview: { pass: 0, total: 0, rate: null },
+          firstCandidateDelivery: { pass: 0, total: 3, rate: 0 },
+          finalDeliverySuccess: { pass: 2, total: 3, rate: 66.7 },
+        },
+        evidence: {
+          ...metrics.evidence,
+          reviewBlockRate: { pass: 1, total: 2, rate: 50 },
+          trace: [
+            {
+              reqId: 'FL-002',
+              attemptId: 'FL-002-v2-1',
+              candidate,
+              at,
+              verdict: 'block',
+              valid: true,
+              review: null,
+              reportSha256,
+              required: 4,
+              passed: 3,
+              failureKind: 'test_error',
+            },
+          ],
+        },
+      },
+      'ForgeLoop',
+      translator({ ...workbenchEn, ...metricsEvidenceEn }),
+    )
+    expect(view.text).toContain('Development and drills · 7d · through')
+    expect(view.tone('25% First-candidate commit rate n=4')).toBe('brand')
+    expect(view.tone('75% First-candidate verification rate n=4')).toBe('brand')
+    expect(view.tone('— First-candidate review rate n=0')).toBe('idle')
+    expect(view.tone('0% First-candidate delivery rate n=3')).toBe('brand')
+    expect(view.tone('66.7% Final delivery success rate n=3')).toBe('brand')
+    const detail = view.details.find((text) => text.includes('FL-002 · Blocked'))
+    expect(detail).toContain(`Attempt FL-002-v2-1 Candidate SHA-256 ${candidate}`)
+    expect(detail).toContain(`Report SHA-256 ${reportSha256}`)
+    expect(detail).toContain('test_error')
   })
 })
 

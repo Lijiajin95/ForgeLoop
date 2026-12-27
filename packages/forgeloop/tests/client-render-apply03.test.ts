@@ -855,10 +855,12 @@ describe('reliability pane', () => {
     ])
     expect(chipTexts(node).filter((text) => text === 'reliability.gates.staleTag')).toHaveLength(4)
     expect(textOf(node)).toContain('reliability.gates.summary')
+    expect(textOf(node)).toContain('reliability.gates.summary(pass=1,fail=0,skipped=1,notRun=1)')
     expect(textOf(node)).toContain('reliability.coverage.absent')
     expect(textOf(node)).toContain('reliability.coverage.recorded')
     expect(textOf(node)).toContain('reliability.budget.suppressions(count=2)')
     expectContainsAll(textOf(checks), [
+      'reliability.gates.summary(pass=1,fail=0,skipped=1,notRun=1)',
       'reliability.compare.title',
       '— ·',
       'reliability.history.snapshotsMeta',

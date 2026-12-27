@@ -7,18 +7,13 @@ import type { OperationResult } from './operation-result.js'
 import type { Repository } from '../records/repository.js'
 import type { Deployments } from './deployments.js'
 import type { DeploymentService } from './deployment-service.js'
-import type { DeliveryHandoffState } from '../records/delivery-store.js'
+import type { DeliveryHandoffState, DeliveryRecheckRecord } from '../records/delivery-store.js'
 import { expectedAcceptanceFingerprints } from './acceptance-binding.js'
 import { safeInstallableDelivery } from './installable-delivery.js'
 
-export interface DeliveryHandoffDeps {
-  readonly config: ForgeLoopConfig
-  readonly repo: Repository
+export interface DeliveryHandoffDeps extends Omit<DeliveryRuntime, 'buildCandidate'> {
   readonly now: () => string
   readonly buildCandidate: (reqId: string) => Promise<OperationResult>
-  readonly deployments: Deployments
-  readonly deploymentService: DeploymentService
-  readonly ops: { recheckFix(eventId: string, intentId: string): Promise<void> }
 }
 
 export interface DeliveryRuntime {
@@ -290,10 +285,13 @@ export class DeliveryHandoff {
       const target = targets.get(intent.targetId)
       if (!target || target.approval !== 'auto') continue
       const verified = await this.deps.deployments.verify(intent.intentId, 'system:coordinator')
-      if (verified.ok) result.verified += 1
-      else result.failed += 1
-      if (verified.ok) this.recordDelivery(intent.requirementId)
-      if (verified.ok) await this.ensureAndDrainRechecks(intent.requirementId, intent.intentId)
+      if (!verified.ok) {
+        result.failed += 1
+        continue
+      }
+      result.verified += 1
+      this.recordDelivery(intent.requirementId)
+      await this.ensureAndDrainRechecks(intent.requirementId, intent.intentId)
     }
   }
 
@@ -326,10 +324,27 @@ export class DeliveryHandoff {
     await this.drainRechecks()
   }
 
+  private checkRecheckBinding({ reqId, eventId, intentId }: DeliveryRecheckRecord): void {
+    const { repo, config } = this.deps
+    const event = repo.opsEvent(eventId)
+    const intent = repo.deploymentStore.deploymentIntent(intentId)
+    if (!event || event.project !== config.project || event.fixRequirementId !== reqId)
+      throw new Error('原事件与修复需求不匹配，保留待复核记录')
+    if (
+      !intent ||
+      intent.project !== config.project ||
+      intent.requirementId !== reqId ||
+      intent.state !== 'verified'
+    )
+      throw new Error('无法确认修复需求的部署已核对，保留待复核记录')
+  }
+
   private async drainRechecks(): Promise<void> {
     for (const pending of this.deps.repo.deliveryStore.allPendingRechecks()) {
       try {
+        this.checkRecheckBinding(pending)
         await this.deps.ops.recheckFix(pending.eventId, pending.intentId)
+        this.checkRecheckBinding(pending)
         this.deps.repo.deliveryStore.recordRecheckOutcome({
           ...pending,
           state: 'done',

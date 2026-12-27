@@ -6,7 +6,7 @@ import {
   verificationAnomaly,
   verificationScenarioRows,
 } from './part-01'
-import { Chip, formatMoment, shortSha } from './shared'
+import { Chip, formatMoment, hasText, shortSha } from './shared'
 import { BulletList, Kv, Section } from './part-04'
 import {
   OPS_MONITOR_TONE,
@@ -43,8 +43,6 @@ type OpsPaneProps = {
   onFilter: (filter: string) => void
   onSelect: (eventId: string) => void
 }
-
-type StageScenarioRow = ReturnType<typeof verificationScenarioRows>[number]
 
 type StageBoardProps = {
   t: Translator
@@ -670,11 +668,6 @@ function stageJump(stage: string) {
   }
 }
 
-function stageActivityCount(data: DetailDataView, stage: string) {
-  const list = stage === 'product' ? data.analysisActivity : data.verificationActivity
-  return Array.isArray(list) ? list.length : 0
-}
-
 function stageLinkButton(label: string, onClick: () => void) {
   return h('button', { type: 'button', className: 'flb-link-button', onClick }, label)
 }
@@ -731,43 +724,23 @@ function stageUnlinked(t: Translator, unlinked: readonly string[]) {
   )
 }
 
-type StageColumnProps = {
-  stage: string
-  title: string
-  status: { tone: string; label: string }
-  body: React.ReactNode
-  footer: React.ReactNode
-}
-
-function stageColumn(props: StageColumnProps) {
-  const stage = props.stage
-  return h(
-    'section',
-    { className: 'flb-stagecol', 'data-stage': stage, key: stage },
-    h(
-      'header',
-      { className: 'flb-stagecol-head' },
-      h('h3', { className: 'flb-stagecol-title' }, props.title),
-      h(Chip, { tone: props.status.tone }, props.status.label),
-    ),
-    props.body,
-    h('footer', { className: 'flb-stage-foot' }, props.footer),
-  )
-}
-
-type StageActivityButtonProps = {
-  t: Translator
-  stage: string
-  count: number
-  label: string
-  onStageActivity: (stage: string) => void
-}
-
-function stageActivityButton(props: StageActivityButtonProps) {
-  if (props.count <= 0) return h('span', { className: 'flb-muted' }, props.t('stage.noActivity'))
-  return stageLinkButton(props.label, () => {
-    props.onStageActivity(props.stage)
-  })
+function stageFooter(props: StageBoardProps, stage: keyof ReturnType<typeof stageStatuses>) {
+  const { t, issues, detail, onStageActivity } = props
+  if (stage === 'development') {
+    return issues.length === 0
+      ? null
+      : stageLinkButton(t('stage.issues', { count: issues.length }), () => props.onOpenQueue())
+  }
+  const activity =
+    stage === 'product' ? detail.data?.analysisActivity : detail.data?.verificationActivity
+  if (!Array.isArray(activity) || activity.length === 0) {
+    return h('span', { className: 'flb-muted' }, t('stage.noActivity'))
+  }
+  const label =
+    stage === 'product'
+      ? t('stage.execution')
+      : t('stage.verification.history', { count: activity.length })
+  return stageLinkButton(label, () => onStageActivity(stage))
 }
 
 function stageDetailGate(t: Translator, detail: DetailStateView) {
@@ -804,18 +777,6 @@ function stageVerificationCandidate(t: Translator, verification: VerificationVie
   )
 }
 
-function stageVerificationSummary(verification: VerificationView | null) {
-  return verification && verification.summary !== undefined && verification.summary !== ''
-    ? h('p', { className: 'flb-text' }, verification.summary)
-    : null
-}
-
-function stageVerificationBlocking(verification: VerificationView | null) {
-  return verification && verification.blocking && verification.blocking.length > 0
-    ? h('div', { className: 'flb-banner', 'data-tone': 'error' }, verification.blocking[0])
-    : null
-}
-
 function stageVerificationAnomaly(t: Translator, anomaly: ReturnType<typeof verificationAnomaly>) {
   if (!anomaly) return null
   const firstBlocking = anomaly.blocking[0]
@@ -835,34 +796,26 @@ function stageVerificationAnomaly(t: Translator, anomaly: ReturnType<typeof veri
   )
 }
 
-function StageVerificationBody(props: {
-  t: Translator
-  detail: DetailStateView
-  verification: VerificationView | null
-  anomaly: ReturnType<typeof verificationAnomaly>
-  scenarios: readonly StageScenarioRow[]
-}) {
+function StageVerificationBody({ t, detail }: { t: Translator; detail: DetailStateView }) {
   const [allScenarios, setAllScenarios] = ReactRuntime.useState(false)
-  const t = props.t
-  const gate = stageDetailGate(t, props.detail)
-  if (gate) return gate
-  const verification = props.verification
-  const anomaly = props.anomaly
-  const scenarios = props.scenarios
-  const shownScenarios = scenarios.slice(0, allScenarios ? scenarios.length : 5)
+  const verification = detail.data?.verification ?? null
+  const scenarios = verificationScenarioRows(detail)
+  const shownScenarios = allScenarios ? scenarios : scenarios.slice(0, 5)
   return h(
     'div',
     { className: 'flb-stage-list' },
     stageVerificationCandidate(t, verification),
-    stageVerificationSummary(verification),
-    stageVerificationBlocking(verification),
-    stageVerificationAnomaly(t, anomaly),
+    hasText(verification?.summary) ? h('p', { className: 'flb-text' }, verification.summary) : null,
+    verification?.blocking && verification.blocking.length > 0
+      ? h('div', { className: 'flb-banner', 'data-tone': 'error' }, verification.blocking[0])
+      : null,
+    stageVerificationAnomaly(t, verificationAnomaly(detail)),
     scenarios.length > 0
       ? h(
           'div',
           { className: 'flb-stage-scenarios' },
           h('div', { className: 'flb-label' }, t('stage.verification.scenarios')),
-          ...shownScenarios.map((scenario: StageScenarioRow) =>
+          ...shownScenarios.map((scenario) =>
             h(
               'div',
               { className: 'flb-verify-scenario', key: scenario.name },
@@ -969,37 +922,37 @@ function stageDevelopmentSection(
  * 选中业务要点时突出声明覆盖它的任务，其他行保留并提供“显示全部”。
  */
 export function StageBoard(props: StageBoardProps) {
-  const t = props.t
-  const requirement = props.requirement
+  const { t, requirement, detail, selectedPoint: selected = '' } = props
   if (!requirement) return h('div', { className: 'flb-empty' }, t('page.empty'))
-  const detail = props.detail
   const data = detail.data || {}
-  const verificationHistory = stageActivityCount(data, 'verification')
-  const analysis = data.analysis || null
-  const plan = data.latestPlan || null
-  const planTasks = plan?.tasks ?? []
+  const planTasks = data.latestPlan?.tasks ?? []
   const statuses = stageStatuses(t, requirement, props.tasks, detail)
-  const points = businessPointRows(analysis, planTasks)
-  const selected = props.selectedPoint ?? ''
-  const scenarios = verificationScenarioRows(detail)
-  const anomaly = verificationAnomaly(detail)
-  const verification = data.verification || null
-  const tasks = stageTasks(planTasks, props.tasks)
-  const detailGate = stageDetailGate(t, detail)
-  const narrowStages: readonly (readonly [string, string, { tone: string; label: string }])[] = [
-    ['product', t('stage.product'), statuses.product],
-    ['development', t('stage.development'), statuses.development],
-    ['verification', t('stage.verification'), statuses.verification],
-  ]
-  const productBody = detailGate ?? stageProductSection(t, points, selected, props.onSelectPoint)
-  const devBody = stageDevelopmentSection(props, tasks, selected, data)
+  const gate = stageDetailGate(t, detail)
+  const bodies = {
+    product:
+      gate ??
+      stageProductSection(
+        t,
+        businessPointRows(data.analysis ?? null, planTasks),
+        selected,
+        props.onSelectPoint,
+      ),
+    development: stageDevelopmentSection(props, stageTasks(planTasks, props.tasks), selected, data),
+    verification: gate ?? h(StageVerificationBody, { t, detail }),
+  }
+  const stages = ['product', 'development', 'verification'] as const
+  const columns = stages.map((stage) => ({
+    stage,
+    title: t(`stage.${stage}`),
+    status: h(Chip, { tone: statuses[stage].tone }, statuses[stage].label),
+  }))
   return h(
     'div',
     { className: 'flb-stageboard-wrap' },
     h(
       'div',
       { className: 'flb-narrow-stages', role: 'group', 'aria-label': t('nav.label') },
-      narrowStages.map(([stage, label, status]) =>
+      columns.map(({ stage, title, status }) =>
         h(
           'button',
           {
@@ -1010,58 +963,28 @@ export function StageBoard(props: StageBoardProps) {
               stageJump(stage)
             },
           },
-          h('span', { className: 'flb-narrow-stage-label' }, label),
-          h(Chip, { tone: status.tone }, status.label),
+          h('span', { className: 'flb-narrow-stage-label' }, title),
+          status,
         ),
       ),
     ),
     h(
       'div',
       { className: 'flb-stageboard' },
-      stageColumn({
-        stage: 'product',
-        title: t('stage.product'),
-        status: statuses.product,
-        body: productBody,
-        footer: stageActivityButton({
-          t,
-          stage: 'product',
-          count: stageActivityCount(data, 'product'),
-          label: t('stage.execution'),
-          onStageActivity: props.onStageActivity,
-        }),
-      }),
-      stageColumn({
-        stage: 'development',
-        title: t('stage.development'),
-        status: statuses.development,
-        body: devBody,
-        footer:
-          props.issues.length === 0
-            ? null
-            : stageLinkButton(t('stage.issues', { count: props.issues.length }), () => {
-                props.onOpenQueue()
-              }),
-      }),
-      stageColumn({
-        stage: 'verification',
-        title: t('stage.verification'),
-        status: statuses.verification,
-        body: h(StageVerificationBody, {
-          t,
-          detail,
-          verification,
-          anomaly,
-          scenarios,
-        }),
-        footer: stageActivityButton({
-          t,
-          stage: 'verification',
-          count: verificationHistory,
-          label: t('stage.verification.history', { count: verificationHistory }),
-          onStageActivity: props.onStageActivity,
-        }),
-      }),
+      columns.map(({ stage, title, status }) =>
+        h(
+          'section',
+          { className: 'flb-stagecol', 'data-stage': stage, key: stage },
+          h(
+            'header',
+            { className: 'flb-stagecol-head' },
+            h('h3', { className: 'flb-stagecol-title' }, title),
+            status,
+          ),
+          bodies[stage],
+          h('footer', { className: 'flb-stage-foot' }, stageFooter(props, stage)),
+        ),
+      ),
     ),
   )
 }

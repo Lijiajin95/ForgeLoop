@@ -449,6 +449,7 @@ export interface AttentionItemView {
   readonly reqId: string
   readonly requirementTitle: string
   readonly taskId?: string
+  readonly planVersion?: number
   readonly taskGoal: string
   readonly kind: BoardIssueKind
   readonly severity: BoardIssueSeverity
@@ -524,6 +525,7 @@ export function buildAttentionView(input: BuildAttentionInput): AttentionView {
         reqId: issue.reqId,
         requirementTitle: chunk.view.title,
         ...(taskId !== undefined && taskId !== '' ? { taskId } : {}),
+        ...(task ? { planVersion: task.planVersion } : {}),
         taskGoal: task?.goal ?? '',
         kind: issue.kind,
         severity: issue.severity,

@@ -318,6 +318,7 @@ interface TaskOverviewProps {
   t: Translator
   task: TaskView
   detail: DetailStateView
+  embedded?: boolean
   retry?: RetryView | undefined
   onOpenExecution: (task: TaskView, view: string) => void
   onRetry: (task: TaskView) => void
@@ -330,11 +331,11 @@ function taskStale(run: TaskView | null, waiting: boolean | undefined) {
   )
 }
 
-function taskGoalSection(t: Translator, task: TaskView) {
+function taskGoalSection({ t, task, embedded = false }: TaskOverviewProps) {
   return sectionBox(
     t('wb.taskGoal'),
     { marginTop: '8px' },
-    taskText(task.goal),
+    embedded ? null : taskText(task.goal),
     kvRow(t, 'wb.acceptance', or(task.acceptance, '—')),
     kvRow(t, 'task.testCommand', (task.testCommand || []).join(' ')),
     kvRow(t, 'wb.files', task.files.length ? task.files.join('、') : '—'),
@@ -347,11 +348,10 @@ function taskGoalSection(t: Translator, task: TaskView) {
   )
 }
 
-function taskOverviewSections(t: Translator, task: TaskView, data: DetailDataView) {
+function taskOverviewSections(t: Translator, data: DetailDataView) {
   const run = data.run || null
   const advice = data.advice || null
   return [
-    taskGoalSection(t, task),
     run
       ? sectionBox(
           t('task.lastActivity'),
@@ -372,25 +372,23 @@ function taskOverviewSections(t: Translator, task: TaskView, data: DetailDataVie
   ]
 }
 
+function retryButton(t: Translator, retry: RetryView | undefined, onRetry: () => void) {
+  const disabled = Boolean(retry?.busy)
+  return button('flb-card-action', t(disabled ? 'task.retrying' : 'task.retry'), onRetry, {
+    disabled,
+  })
+}
+
 function TaskOverviewActions(props: TaskOverviewProps) {
-  const t = props.t
-  const task = props.task
-  const retry = props.detail.data?.retry || null
-  const retryBusy = Boolean(props.retry && props.retry.busy)
+  const { t, task } = props
+  const retry = props.detail.data?.retry
   return actionsBox(
     button('flb-card-action', t('wb.openExecution'), () => {
       props.onOpenExecution(task, 'activity')
     }),
-    retry !== null && retry.allowed === true
-      ? button(
-          'flb-card-action',
-          retryBusy ? t('task.retrying') : t('task.retry'),
-          () => {
-            props.onRetry(task)
-          },
-          { disabled: retryBusy },
-        )
-      : retry !== null && has(retry.reason)
+    retry?.allowed === true
+      ? retryButton(t, props.retry, () => props.onRetry(task))
+      : has(retry?.reason)
         ? h('span', { className: 'flb-muted' }, t('task.retryNotAllowed', { reason: retry.reason }))
         : null,
     button('flb-link-button', t('wb.openRequirement'), () => {
@@ -400,9 +398,7 @@ function TaskOverviewActions(props: TaskOverviewProps) {
 }
 
 export function TaskOverview(props: TaskOverviewProps) {
-  const t = props.t
-  const task = props.task
-  const detail = props.detail
+  const { t, task, detail, embedded = false } = props
   if (detail.phase === 'loading' || detail.phase === 'idle') {
     return emptyBox(t('wb.loading'))
   }
@@ -414,41 +410,40 @@ export function TaskOverview(props: TaskOverviewProps) {
   return h(
     'div',
     null,
-    cardHead(
-      h('span', { className: 'flb-tree-kind' }, task.taskId),
-      stateChip(t, task.state),
-      taskStale(run, data.waitingForInput)
-        ? h(Chip, { tone: 'warn' }, t('task.heartbeatStale'))
-        : null,
-    ),
+    embedded
+      ? null
+      : cardHead(h('span', { className: 'flb-tree-kind' }, task.taskId), stateChip(t, task.state)),
+    taskStale(run, data.waitingForInput)
+      ? h(Chip, { tone: 'warn' }, t('task.heartbeatStale'))
+      : null,
     data.waitingForInput === true ? banner(t, 'task.waitingInputBanner') : null,
     data.requirement?.stopRequested === true ? banner(t, 'task.stopBanner') : null,
-    ...taskOverviewSections(t, task, data),
     h(TaskOverviewActions, props),
     props.retry && props.retry.message ? actionMessage(props.retry.message) : null,
+    taskGoalSection(props),
+    ...taskOverviewSections(t, data),
   )
 }
 
 export function IssueOverview(props: {
   t: Translator
+  embedded?: boolean
   issue: IssueView | null | undefined
   task?: TaskView | null | undefined
   onOpenRequirement: (reqId: string) => void
   onOpenTask: (reqId: string, taskId: string, view: string) => void
 }) {
-  const t = props.t
-  const issue = props.issue
+  const { t, issue, task, embedded = false } = props
   if (!issue) return emptyBox(t('wb.noSelection'))
-  const task = props.task
   return h(
     'div',
     null,
     cardHead(
-      issueSeverityChip(t, issue),
+      embedded ? null : issueSeverityChip(t, issue),
       h(Chip, { tone: 'idle' }, t(`issue.${String(issue.kind)}`)),
-      h('span', { className: 'flb-tree-kind' }, issue.issueId),
+      embedded ? null : h('span', { className: 'flb-tree-kind' }, issue.issueId),
     ),
-    h('div', { className: 'flb-hier-title' }, issue.title),
+    embedded ? null : h('div', { className: 'flb-hier-title' }, issue.title),
     taskText(or(issue.detail, '—')),
     sectionBox(
       t('wb.related'),
@@ -461,7 +456,7 @@ export function IssueOverview(props: {
             props.onOpenRequirement(issue.reqId)
           }),
     ),
-    task
+    task && !embedded
       ? actionsBox(
           button('flb-card-action', t('wb.openExecution'), () => {
             props.onOpenTask(issue.reqId, task.taskId, 'activity')
@@ -1197,7 +1192,7 @@ interface DetailSelection {
   readonly kind: string
   readonly requirement: RequirementView
   readonly task: TaskView | null | undefined
-  readonly issueTask: TaskView | null | undefined
+  readonly executionTask: TaskView | null | undefined
   readonly issue: IssueView | null | undefined
 }
 
@@ -1230,9 +1225,7 @@ interface DetailPaneProps {
 
 function detailHead(props: DetailPaneProps, selection: DetailSelection) {
   const t = props.t
-  const requirement = selection.requirement
-  const task = selection.task
-  const issue = selection.issue
+  const { requirement, task, issue } = selection
   return h(
     'div',
     { className: 'flb-side-head' },
@@ -1262,10 +1255,7 @@ function detailHead(props: DetailPaneProps, selection: DetailSelection) {
 }
 
 function detailHeading(t: Translator, selection: DetailSelection) {
-  const kind = selection.kind
-  const task = selection.task
-  const issue = selection.issue
-  const requirement = selection.requirement
+  const { kind, task, issue, requirement } = selection
   const chip = task
     ? stateChip(t, task.state)
     : issue
@@ -1300,60 +1290,56 @@ function taskOverviewDetail(
   }
 }
 
-function detailTabContent(
-  props: DetailPaneProps,
-  selection: DetailSelection,
-  executionTask: TaskView | null | undefined,
-) {
-  const t = props.t
-  const requirement = selection.requirement
-  if (props.tab === 'activity') {
-    return executionTask
-      ? null
-      : h(RequirementActivity, {
-          t,
-          requirement,
-          tasks: props.tasks,
-          onOpenTask: props.onOpenTask,
-        })
+function detailTabContent(props: DetailPaneProps, selection: DetailSelection) {
+  const { t, tab, reqDetail, taskDetail, onOpenTask, onOpenRequirement } = props
+  const { kind, task, issue, executionTask, requirement } = selection
+  const tasks = wbTasksOf(props.tasks, requirement)
+  if (tab === 'activity') {
+    return executionTask ? null : h(RequirementActivity, { t, requirement, tasks, onOpenTask })
   }
-  if (props.tab === 'overview') {
-    if (selection.kind === 'requirement') {
-      return h(RequirementDetail, { t, detail: props.reqDetail, tasks: props.tasks })
+  if (tab === 'overview') {
+    if (kind === 'requirement') {
+      return h(RequirementDetail, {
+        t,
+        detail: reqDetail,
+        tasks,
+        onOpenTask: (selected: TaskView) => onOpenTask(selected.reqId, selected.taskId, 'overview'),
+      })
     }
-    if (selection.kind === 'task') {
-      return selection.task
+    if (kind === 'task') {
+      return task
         ? h(TaskOverview, {
             t,
-            task: selection.task,
-            detail: taskOverviewDetail(props.taskDetail, selection.task.reqId),
+            task,
+            embedded: true,
+            detail: taskOverviewDetail(taskDetail, task.reqId),
             retry: props.retry,
             onRetry: props.onRetry,
             onOpenExecution: (selected: TaskView, view: string) => {
-              props.onOpenTask(selected.reqId, selected.taskId, view)
+              onOpenTask(selected.reqId, selected.taskId, view)
             },
-            onOpenRequirement: props.onOpenRequirement,
+            onOpenRequirement,
           })
         : null
     }
     return h(IssueOverview, {
       t,
-      issue: selection.issue,
-      task: selection.issueTask,
-      onOpenTask: props.onOpenTask,
-      onOpenRequirement: props.onOpenRequirement,
+      issue,
+      task: executionTask,
+      embedded: true,
+      onOpenTask,
+      onOpenRequirement,
     })
   }
-  if (props.tab === 'relations') {
-    const tasks = wbTasksOf(props.tasks, requirement)
+  if (tab === 'relations') {
     const relations = h(RelationsPanel, {
       t,
       requirement,
       tasks,
-      current: selection.task || selection.issueTask || null,
-      onOpenTask: props.onOpenTask,
+      current: executionTask ?? null,
+      onOpenTask,
     })
-    if (selection.kind !== 'requirement') return relations
+    if (kind !== 'requirement') return relations
     return [
       relations,
       ...tasks.map((task) =>
@@ -1363,91 +1349,71 @@ function detailTabContent(
           task,
           tasks,
           issue: wbIssueFor(props.issues ?? [], task),
-          onOpenTask: props.onOpenTask,
+          onOpenTask,
           onOpenIssue: props.onOpenIssue,
         }),
       ),
     ]
   }
-  if (props.tab === 'tests') {
-    return selection.task || selection.issueTask
-      ? h(TestsPanel, { t, detail: props.taskDetail })
-      : h(RequirementTests, { t, reqDetail: props.reqDetail })
+  if (tab === 'tests') {
+    return executionTask
+      ? h(TestsPanel, { t, detail: taskDetail })
+      : h(RequirementTests, { t, reqDetail })
   }
-  return h(VersionPanel, {
-    t,
-    requirement,
-    reqDetail: props.reqDetail,
-    task: selection.task,
-    taskDetail: props.taskDetail,
-    issue: selection.issue,
-  })
-}
-
-function taskRetryAllowed(taskDetail: DetailPaneProps['taskDetail']) {
-  return taskDetail?.data?.retry?.allowed === true
+  return h(VersionPanel, { t, requirement, reqDetail, task, taskDetail, issue })
 }
 
 function detailBody(props: DetailPaneProps, selection: DetailSelection) {
-  const t = props.t
-  const executionTask = selection.task || selection.issueTask
+  const { executionTask: task } = selection
+  const active = props.tab === 'activity'
   return h(
     'div',
     { className: 'flb-side-body' },
     h(
       'div',
-      { className: props.tab === 'activity' ? 'flb-exec-slot' : 'flb-hidden' },
-      executionTask
+      { className: active ? 'flb-exec-slot' : 'flb-hidden' },
+      task
         ? h(ExecutionProcess, {
-            key: JSON.stringify([
-              executionTask.reqId,
-              executionTask.planVersion,
-              executionTask.taskId,
-            ]),
-            t,
+            key: JSON.stringify([task.reqId, task.planVersion, task.taskId]),
+            t: props.t,
             read: props.read,
-            task: executionTask,
-            active: props.tab === 'activity',
+            task,
+            active,
           })
         : null,
     ),
-    detailTabContent(props, selection, executionTask),
+    detailTabContent(props, selection),
   )
 }
 
-function detailActions(props: DetailPaneProps, kind: string, selection: DetailSelection) {
-  const t = props.t
-  const retrying = Boolean(props.retry?.busy)
+function detailActions(props: DetailPaneProps, selection: DetailSelection) {
+  const { t, taskDetail } = props
+  const { kind, requirement, executionTask: task } = selection
   if (kind === 'requirement') {
     return h(
       'div',
       { className: 'flb-detail-actions' },
       h(ActionButtons, {
         t,
-        actions: selection.requirement.actions ?? [],
+        actions: requirement.actions ?? [],
         busy: props.busy,
         onAction: (action: string) => {
-          props.onAction(selection.requirement, action)
+          props.onAction(requirement, action)
         },
       }),
     )
   }
-  const task = selection.task
-  const issueTask = selection.issueTask
+  const execution = button('flb-card-action', t('wb.openExecution'), () => {
+    props.onOpenTask(task?.reqId ?? '', task?.taskId ?? '', 'activity')
+  })
   if (kind === 'task') {
+    if (task && props.tab === 'overview' && taskDetail?.phase === 'ready') return null
     return actionsBox(
-      button('flb-card-action', t('wb.openExecution'), () => {
-        props.onOpenTask(task?.reqId ?? '', task?.taskId ?? '', 'activity')
-      }),
-      taskRetryAllowed(props.taskDetail)
-        ? button(
-            'flb-card-action',
-            retrying ? t('task.retrying') : t('task.retry'),
-            () => {
-              if (task) props.onRetry(task)
-            },
-            { disabled: retrying },
-          )
+      execution,
+      taskDetail?.data?.retry?.allowed === true
+        ? retryButton(t, props.retry, () => {
+            if (task) props.onRetry(task)
+          })
         : null,
     )
   }
@@ -1455,43 +1421,36 @@ function detailActions(props: DetailPaneProps, kind: string, selection: DetailSe
     button('flb-card-action', t('wb.openRequirement'), () => {
       props.onOpenRequirement(selection.issue?.reqId ?? '')
     }),
-    issueTask
-      ? button('flb-card-action', t('wb.openExecution'), () => {
-          props.onOpenTask(issueTask.reqId, issueTask.taskId, 'activity')
-        })
-      : null,
+    task ? execution : null,
   )
 }
 
 export function DetailPane(props: DetailPaneProps) {
   const t = props.t
-  const selectionKind = props.selection.kind || 'requirement'
+  const kind = props.selection.kind || 'requirement'
   const requirement = props.requirement
   if (!requirement) {
     return h('aside', { className: 'flb-side' }, emptyBox(t('wb.noSelection')))
   }
-  const task = selectionKind === 'task' ? props.task : null
-  const issueTask = selectionKind === 'issue' ? props.task : null
-  const issue = selectionKind === 'issue' ? props.issue : null
-  const selection: DetailSelection = { kind: selectionKind, requirement, task, issueTask, issue }
-  const tabs = [
-    ['overview', t('wb.overview')],
-    ['relations', t('wb.relations')],
-    ['activity', t('wb.activity')],
-    ['tests', t('wb.tests')],
-    ['changes', t('wb.changes')],
-  ] as const
+  const selection: DetailSelection = {
+    kind,
+    requirement,
+    task: kind === 'task' ? props.task : null,
+    issue: kind === 'issue' ? props.issue : null,
+    executionTask: kind === 'task' || kind === 'issue' ? props.task : null,
+  }
+  const tabs = ['overview', 'relations', 'activity', 'tests', 'changes']
   return h(
     'aside',
-    { className: 'flb-side', 'aria-label': t(`wb.${selectionKind}`) },
+    { className: 'flb-side', 'aria-label': t(`wb.${kind}`) },
     detailHead(props, selection),
     ...detailHeading(t, selection),
     props.actionMessage ? actionMessage(props.actionMessage, 'status') : null,
-    detailActions(props, selectionKind, selection),
+    detailActions(props, selection),
     h(
       'div',
       { className: 'flb-side-tabs', role: 'tablist' },
-      tabs.map(([key, label]) =>
+      tabs.map((key) =>
         h(
           'button',
           {
@@ -1504,7 +1463,7 @@ export function DetailPane(props: DetailPaneProps) {
               props.onTab(key)
             },
           },
-          label,
+          t(`wb.${key}`),
         ),
       ),
     ),

@@ -59,23 +59,23 @@ const HOOK: Record<string, number> = {
   productNonce: 20,
   priority: 21,
   queue: 22,
-  requirementDetail: 23,
-  taskDetail: 25,
-  ops: 27,
-  opsSelectedId: 28,
-  opsDetail: 29,
-  opsFilter: 30,
-  opsBusy: 31,
-  opsReadAt: 32,
-  windowKey: 33,
-  reliability: 34,
-  product: 36,
-  productReadAt: 37,
-  action: 38,
-  retry: 39,
+  requirementDetail: 25,
+  taskDetail: 27,
+  ops: 29,
+  opsSelectedId: 30,
+  opsDetail: 31,
+  opsFilter: 32,
+  opsBusy: 33,
+  opsReadAt: 34,
+  windowKey: 35,
+  reliability: 36,
+  product: 38,
+  productReadAt: 39,
+  action: 40,
+  retry: 41,
 }
 
-const SLOT_COUNT = 40
+const SLOT_COUNT = 42
 
 type SlotSeed = Record<string, unknown>
 
@@ -1171,7 +1171,7 @@ describe('board body content', () => {
   it('wires the queue pane rows, filters and callbacks', () => {
     const queue = queueData({
       items: [
-        makeIssue({ issueId: 'i1', taskId: 't1', priority: 'blocked' }),
+        makeIssue({ issueId: 'i1', taskId: 't1', planVersion: 1, priority: 'blocked' }),
         makeIssue({ issueId: 'i2', severity: 'blocking', reqId: 'req-2' }),
       ],
       total: 5,
@@ -1189,6 +1189,7 @@ describe('board body content', () => {
     const rows = pane.props['rows']
     expect(rows).toHaveLength(2)
     if (!Array.isArray(rows)) throw new Error('missing attention rows')
+    expect(rows[0]).toMatchObject({ key: 'i1', planVersion: 1 })
     expect(propText(pane, 'total')).toBe('5')
     expect(propText(pane, 'hasMore')).toBe('true')
     expect(propText(pane, 'blockedOnly')).toBe('true')
@@ -1199,6 +1200,9 @@ describe('board body content', () => {
     expect(stateOf('priority')).toBe('all')
     invoke(pane, 'onRefresh')
     expect(stateOf('queueNonce')).toBe(1)
+    invoke(pane, 'onOpen', { key: 'i1', reqId: 'req-elsewhere', taskId: 't1', planVersion: 0 })
+    expect(stateOf('query')).toBe('')
+    expect(stateOf('mode')).toBe('issues')
     invoke(pane, 'onOpen', rows[0])
     expect(stateOf('selection')).toEqual({
       kind: 'task',
@@ -1375,6 +1379,53 @@ describe('requirement task navigation', () => {
     },
   )
 
+  it.each([
+    { name: 'replaced plan', version: 3, issueId: 'original' },
+    { name: 'unmatched legacy issue', version: undefined, issueId: 'different' },
+  ])(
+    'rejects an off-page task from a $name even when the task ID is reused',
+    async ({ version, issueId }) => {
+      vi.useFakeTimers()
+      const reqId = 'req-outside'
+      const initial = makeBoard({ requirements: [makeRequirement()] })
+      const issue = makeIssue({ issueId: 'original', reqId, taskId: 't1', planVersion: version })
+      const current = makeBoard({
+        requirements: [makeRequirement({ reqId, planVersion: 4 })],
+        tasks: [makeTask({ reqId, planVersion: 4 })],
+        issues: [makeIssue({ reqId, taskId: 't1', issueId })],
+      })
+      const calls = stubFetch({
+        board: (call) => (call.body['query'] === reqId ? current : initial),
+        task: () => ({ retry: { allowed: true } }),
+      })
+      const node = render(
+        baseSeed({
+          feed: readyFeed(initial),
+          auto: false,
+          mode: 'issues',
+          queue: idleState({ phase: 'ready', data: queueData({ items: [issue] }) }),
+        }),
+      )
+      const pane = oneType(node, QueuePane)
+      const rows = pane.props['rows']
+      if (!Array.isArray(rows)) throw new Error('missing attention rows')
+      invoke(pane, 'onOpen', rows[0])
+      rerender()
+      runEffects()
+      await vi.advanceTimersByTimeAsync(300)
+      rerender()
+      runEffects()
+      await flushMicrotasks()
+      rerender()
+      runEffects()
+      await flushMicrotasks()
+      const detail = oneType(rerender(), DetailPane)
+      expect(detail.props['task']).toBeNull()
+      expect(detail.props['taskDetail']).toMatchObject({ data: null })
+      expect(calls.some((call) => call.endpoint === 'task')).toBe(false)
+    },
+  )
+
   it('opens a later attention page task outside the current search and requirement page', async () => {
     vi.useFakeTimers()
     const initial = makeBoard({ query: 'previous search', requirements: [makeRequirement()] })
@@ -1537,6 +1588,19 @@ describe('board overlays', () => {
     expect(emptyPane.props['tasks']).toEqual([])
   })
 
+  it('does not resolve an unowned task against the first requirement', () => {
+    const node = render(
+      baseSeed({
+        feed: readyFeed(makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })),
+        overlay: 'detail',
+        selection: { kind: 'task', reqId: '', taskId: 't1', issueId: '' },
+      }),
+    )
+    const detail = oneType(node, DetailPane)
+    expect(detail.props['task']).toBeNull()
+    expect(detail.props['requirement']).toBeNull()
+  })
+
   it('labels the activity overlay from the recorded stage', () => {
     const product = render(baseSeed({ overlay: 'activity', activityStage: 'product' }))
     expect(textOf(oneClass(product, 'flb-overlay-kind'))).toBe('stage.activity.product')
@@ -1584,6 +1648,32 @@ describe('board overlays', () => {
     invoke(oneClass(reopened, 'flb-overlay-close'), 'onClick')
     expect(stateOf('overlay')).toBe('')
     expect(requestAnimationFrame).toHaveBeenCalledTimes(1)
+    expect(element.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['Escape', 'backdrop'])('restores focus after closing via %s', (method) => {
+    const element = new FakeFocusable()
+    const keydown = vi.fn()
+    vi.stubGlobal('HTMLElement', FakeFocusable)
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => callback())
+    vi.stubGlobal('document', {
+      activeElement: element,
+      addEventListener: keydown,
+      removeEventListener: vi.fn(),
+    })
+    stubFetch({})
+    const node = render(
+      baseSeed({ feed: readyFeed(makeBoard({ requirements: [makeRequirement()] })) }),
+    )
+    invoke(oneClass(node, 'flb-link-button'), 'onClick')
+    const overlay = oneClass(rerender(), 'flb-overlay')
+    runEffects()
+    if (method === 'Escape') {
+      const listener: unknown = keydown.mock.calls[0]?.[1]
+      if (!isHandler(listener)) throw new Error('missing keydown listener')
+      listener({ key: 'Escape' })
+    } else invoke(overlay, 'onClick', domEvent())
+    expect(stateOf('overlay')).toBe('')
     expect(element.focus).toHaveBeenCalledTimes(1)
   })
 

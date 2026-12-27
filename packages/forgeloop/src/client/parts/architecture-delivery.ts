@@ -90,7 +90,7 @@ function baselineLinks(raw: unknown, label: string, short: boolean) {
   )
 }
 
-function baselineView(b: Fact, zh: boolean) {
+export function baselineView(b: Fact, zh: boolean) {
   const label = (cn: string, en: string) => (zh ? cn : en)
   const pc = b['propagationCost']
   const changed =

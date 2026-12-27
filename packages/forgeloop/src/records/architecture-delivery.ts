@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import type { CodeCandidateRecord } from './rows.js'
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
@@ -238,6 +239,31 @@ function baselineReading(key: BaselineKey, row: Row | undefined) {
         : 'invalid-baseline-graph',
     ...(readings ?? { modules: null, edges: null, reachablePairs: null, propagationCost: null }),
   }
+}
+
+export function candidateBaseline(
+  db: DatabaseSync,
+  project: string,
+  candidate: CodeCandidateRecord,
+) {
+  const {
+    requirementId: reqId,
+    requirementVersion,
+    planVersion,
+    baselineCommit,
+    snapshotCommit,
+  } = candidate
+  const key = { project, reqId, requirementVersion, planVersion, baselineCommit, snapshotCommit }
+  const row = hasTable(db, 'architecture_execution_baselines')
+    ? db
+        .prepare(
+          `SELECT * FROM architecture_execution_baselines WHERE project=? AND req_id=?
+    AND requirement_version=? AND plan_version=? AND baseline_commit=? AND snapshot_commit=?
+    AND julianday(measured_at)<=julianday(?)`,
+        )
+        .get(...baselineKey(key), candidate.createdAt)
+    : undefined
+  return { ...baselineReading(key, row), candidateIds: [candidate.candidateSha256] }
 }
 
 function hasTable(db: DatabaseSync, name: string) {

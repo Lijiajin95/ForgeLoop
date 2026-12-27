@@ -108,6 +108,7 @@ export function attentionRows(
     actionLabel: t(hasText(item.taskId) ? 'queue.openTask' : 'queue.openRequirement'),
     reqId: item.reqId,
     taskId: item.taskId ?? '',
+    ...(item.planVersion === undefined ? {} : { planVersion: item.planVersion }),
   }))
 }
 export function libraryTypes(entries: readonly LibraryEntryView[]) {

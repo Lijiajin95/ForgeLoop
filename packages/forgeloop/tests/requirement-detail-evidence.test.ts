@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
+import { recordExecutionBaseline } from '../src/records/architecture-delivery.js'
 import type { AdmissionDecision } from '../src/domain/admission.js'
 
 /**
@@ -169,6 +170,144 @@ beforeEach(() => {
 afterEach(() => {
   runtime.close()
   rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+})
+
+describe('current requirement architecture evidence', () => {
+  const start = '2026-12-20T00:00:00Z'
+  const end = '2026-12-20T00:01:00Z'
+  const baselineCommit = 'b'.repeat(40)
+  const snapshotCommit = 'a'.repeat(40)
+  const candidateSha256 = 'c'.repeat(64)
+  const observation = {
+    baselineTree: '1'.repeat(40),
+    snapshotTree: '2'.repeat(40),
+    policySha256: '3'.repeat(64),
+    checkerSha256: '4'.repeat(64),
+    measurementSha256: '5'.repeat(64),
+    graph: [
+      { path: 'a', dependsOn: ['b'] },
+      { path: 'b', dependsOn: [] },
+    ],
+  }
+  function setup() {
+    const reqId = submitRequirement()
+    const key = {
+      project: 'testproj',
+      reqId,
+      requirementVersion: 1,
+      planVersion: 1,
+      baselineCommit,
+      snapshotCommit,
+    }
+    const candidate = {
+      requirementId: reqId,
+      requirementVersion: 1,
+      planVersion: 1,
+      baselineCommit,
+      snapshotCommit,
+      candidateVersion: 1,
+      candidateSha256,
+      diffPath: 'candidate.diff',
+      diffSha256: 'd'.repeat(64),
+      createdAt: end,
+    }
+    runtime.repo.recordTaskPlan({
+      taskPlanId: 'plan',
+      requirementId: reqId,
+      project: key.project,
+      requirementVersion: 1,
+      planVersion: 1,
+      createdAt: start,
+      tasks: [
+        {
+          taskId: 'task',
+          goal: 'report progress',
+          files: ['a.ts'],
+          acceptance: 'display',
+          testCommand: ['node', 'test'],
+          dependsOn: [],
+          limits: { limitSeconds: 60, maxFailureRounds: 2 },
+          authorizationSource: '',
+        },
+      ],
+    })
+    runtime.repo.recordCodeCandidate(candidate)
+    return { key, candidate, reqId }
+  }
+  it('shows the exact pre-development snapshot only and drops the old candidate on revision', () => {
+    const { reqId, key, candidate } = setup()
+    const db = runtime.repo.architectureObservations.db
+    recordExecutionBaseline(db, { ...key, snapshotCommit: 'e'.repeat(40) }, start, observation)
+    expect(detail(reqId)).toMatchObject({
+      executionBaseline: { reason: 'baseline-not-captured', propagationCost: null },
+    })
+    recordExecutionBaseline(db, key, start, observation)
+    expect(detail(reqId)).toMatchObject({
+      executionBaseline: {
+        ...key,
+        status: 'measured',
+        candidateIds: [candidateSha256],
+        modules: 2,
+        edges: 1,
+        propagationCost: 0.75,
+      },
+    })
+    runtime.repo.recordCodeCandidate({
+      ...candidate,
+      candidateVersion: 2,
+      candidateSha256: 'f'.repeat(64),
+      snapshotCommit: '7'.repeat(40),
+    })
+    expect(detail(reqId)).toMatchObject({
+      executionBaseline: { candidateIds: ['f'.repeat(64)], reason: 'baseline-not-captured' },
+    })
+    runtime.repo.appendVersion({
+      reqId,
+      text: 'changed',
+      revisedBy: 'tester',
+      source: 'test',
+      now: end,
+    })
+    expect(detail(reqId)).not.toHaveProperty('executionBaseline')
+  })
+  it('does not carry a baseline across mismatched versions or incomplete candidate identities', () => {
+    const { reqId, key, candidate } = setup()
+    const db = runtime.repo.architectureObservations.db
+    recordExecutionBaseline(db, key, start, observation)
+    const changes = [
+      { requirementVersion: 2 },
+      { baselineCommit: '' },
+      { snapshotCommit: 'HEAD' },
+      { candidateSha256: 'partial' },
+    ]
+    for (const [i, change] of changes.entries()) {
+      runtime.repo.recordCodeCandidate({ ...candidate, ...change, candidateVersion: i + 2 })
+      expect(detail(reqId)).not.toHaveProperty('executionBaseline')
+    }
+  })
+
+  it('reads a legacy project without inventing a measured baseline', () => {
+    const { reqId } = setup()
+    runtime.repo.architectureObservations.db.exec('DROP TABLE architecture_execution_baselines')
+    expect(detail(reqId)).toMatchObject({
+      executionBaseline: { status: 'unavailable', reason: 'baseline-not-captured' },
+    })
+  })
+
+  it('keeps damaged and post-candidate readings unavailable', () => {
+    const { reqId, key } = setup()
+    const db = runtime.repo.architectureObservations.db
+    recordExecutionBaseline(db, key, '2026-12-20T00:02:00Z', observation)
+    expect(detail(reqId)).toMatchObject({
+      executionBaseline: { status: 'unavailable', propagationCost: null },
+    })
+    db.exec('DELETE FROM architecture_execution_baselines')
+    recordExecutionBaseline(db, key, start, observation)
+    db.exec("UPDATE architecture_execution_baselines SET payload_json='{}'")
+    expect(detail(reqId)).toMatchObject({
+      executionBaseline: { reason: 'baseline-digest-mismatch', propagationCost: null },
+    })
+  })
 })
 
 describe('requirement detail admission and commit evidence', () => {

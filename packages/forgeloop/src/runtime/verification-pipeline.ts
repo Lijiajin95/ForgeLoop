@@ -88,6 +88,12 @@ export interface VerificationPipelineDeps {
   }>
 }
 
+interface VerificationAttempt {
+  number: number
+  previousAttemptId: string
+  dir: string
+}
+
 type ReopenInput = Parameters<NonNullable<VerificationPipelineDeps['reopenDeliveredTasks']>>[0]
 
 function remainingRoundsOf(deps: VerificationPipelineDeps, reqId: string): number {
@@ -118,11 +124,7 @@ export class VerificationPipeline {
 
   constructor(private readonly deps: VerificationPipelineDeps) {}
 
-  private attemptOf(
-    reqId: string,
-    plan: TaskPlan,
-    candidateSha256: string,
-  ): { number: number; previousAttemptId: string; dir: string } {
+  private attemptOf(reqId: string, plan: TaskPlan, candidateSha256: string): VerificationAttempt {
     const next = this.deps.repo.nextVerificationAttempt(reqId, plan.planVersion, candidateSha256)
     return {
       number: next.attemptNumber,
@@ -142,7 +144,7 @@ export class VerificationPipeline {
     candidateSha256: string
     baselineSha256: string
     blocking: readonly string[]
-    attempt: { number: number; previousAttemptId: string; dir: string }
+    attempt: VerificationAttempt
   }): string {
     const dir = input.attempt.dir
     mkdirSync(dir, { recursive: true })
@@ -216,7 +218,7 @@ export class VerificationPipeline {
     signal: AbortSignal,
   ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string } | null> {
     const reuse = this.verificationReuse(reqId, plan, candidateSha256)
-    this.verificationBudgetGuard(reqId, plan)
+    this.deps.repo.ensureBudget(reqId, planLimitSeconds(plan.tasks))
     if (reuse.action === 'review') {
       const review = await this.executeBusinessReview(
         reqId,
@@ -258,12 +260,12 @@ export class VerificationPipeline {
           }
         : null,
       current: { requirementVersion: plan.requirementVersion, candidateSha256 },
-      verificationMaterialValid: latest ? this.verificationMaterialValid(latest) : false,
+      verificationMaterialValid: latest ? this.reportMaterialValid(latest) : false,
       business: business
         ? {
             verdict: business.verdict,
             verificationSha256: business.verificationSha256,
-            materialValid: this.businessReviewMaterialValid(business),
+            materialValid: this.reportMaterialValid(business),
           }
         : null,
       maxAttempts: VerificationPipeline.MAX_SAME_CANDIDATE_ATTEMPTS,
@@ -271,32 +273,26 @@ export class VerificationPipeline {
     })
   }
 
-  private verificationBudgetGuard(
-    reqId: string,
-    plan: TaskPlan,
-  ): { state: 'failed'; detail: string } | null {
-    this.deps.repo.ensureBudget(reqId, planLimitSeconds(plan.tasks))
-    return null
-  }
-
   private async prepareVerificationWorkspace(input: {
     reqId: string
     plan: TaskPlan
     candidateSha256: string
     baselineSha256: string
-    attempt: { number: number; previousAttemptId: string; dir: string }
+    artifacts: ReturnType<Repository['taskArtifacts']>
   }): Promise<
     | {
         ok: true
         dir: string
         workspace: string
-        diffs: string[]
         baseline: string
-        snapshot: Awaited<ReturnType<typeof prepareSnapshotWorkspace>>
+        workspaceSha256: string
+        workspaceHead: string
+        attempt: VerificationAttempt
       }
     | { ok: false; outcome: { state: 'failed'; detail: string } }
   > {
-    const { reqId, plan, candidateSha256, baselineSha256, attempt } = input
+    const { reqId, plan, artifacts, candidateSha256, baselineSha256 } = input
+    const attempt = this.attemptOf(reqId, plan, candidateSha256)
     const dir = attempt.dir
     const workspace = join(dir, 'workspace')
     mkdirSync(dir, { recursive: true })
@@ -342,25 +338,6 @@ export class VerificationPipeline {
       const diff = readFileSync(evidence.candidatePath, 'utf8')
       if (diff.trim()) diffs.push(diff)
     }
-    return { ok: true, dir, workspace, diffs, baseline, snapshot }
-  }
-
-  private async finalizeVerificationWorkspace(input: {
-    reqId: string
-    plan: TaskPlan
-    dir: string
-    workspace: string
-    diffs: readonly string[]
-    candidateSha256: string
-    baseline: string
-    snapshot: Awaited<ReturnType<typeof prepareSnapshotWorkspace>>
-    artifacts: ReturnType<Repository['taskArtifacts']>
-  }): Promise<
-    | { ok: true; workspaceSha256: string; workspaceHead: string; candidateDiff: string }
-    | { ok: false; outcome: { state: 'failed'; detail: string } }
-  > {
-    const { reqId, plan, dir, workspace, diffs, candidateSha256, baseline, snapshot, artifacts } =
-      input
     await runCommand('git', ['add', '-A'], workspace)
     await runCommand('git', ['commit', '-qm', 'forgeloop: verification candidate'], workspace)
     if (this.deps.config.worktreePrepareCommand.length > 0) {
@@ -419,49 +396,41 @@ export class VerificationPipeline {
       )}\n`,
       'utf8',
     )
-    return { ok: true, workspaceSha256, workspaceHead, candidateDiff }
+    return { ok: true, dir, workspace, baseline, workspaceSha256, workspaceHead, attempt }
   }
 
-  private verificationInputs(reqId: string):
+  private deliveryInputs(
+    reqId: string,
+    action: '开始独立测试' | '做业务终审',
+  ):
     | {
         ok: true
         requirement: Requirement
         analysis: RequirementAnalysis
         plan: TaskPlan
         artifacts: ReturnType<Repository['taskArtifacts']>
-        candidateSha256: string
       }
-    | { ok: false; outcome: { state: 'failed'; detail: string } } {
+    | { ok: false; detail: string } {
     const authorized = this.deps.requireAuthorizedPlan(reqId)
-    if (!authorized.ok) {
-      return { ok: false, outcome: { state: 'failed', detail: authorized.result.message } }
-    }
+    if (!authorized.ok) return { ok: false, detail: authorized.result.message }
     const requirement = this.deps.repo.getRequirement(reqId)
-    if (!requirement) {
-      return { ok: false, outcome: { state: 'failed', detail: `未找到需求 ${reqId}` } }
-    }
+    if (!requirement) return { ok: false, detail: `未找到需求 ${reqId}` }
     const analysis = this.deps.repo.latestAnalysis(reqId)
     if (!analysis) {
       return {
         ok: false,
-        outcome: { state: 'failed', detail: `需求 ${reqId} 尚无分析结论；不能验证` },
+        detail: `需求 ${reqId} 尚无分析结论；不能${action === '开始独立测试' ? '验证' : action}`,
       }
     }
     const plan = authorized.value.plan
     if (analysis.requirementVersion !== plan.requirementVersion) {
       return {
         ok: false,
-        outcome: {
-          state: 'failed',
-          detail: `最新分析依据需求 v${analysis.requirementVersion}，任务包依据 v${plan.requirementVersion}；版本不一致，不能开始独立测试`,
-        },
+        detail: `最新分析依据需求 v${analysis.requirementVersion}，任务包依据 v${plan.requirementVersion}；版本不一致，不能${action}`,
       }
     }
     if (analysis.clarifications.length > 0) {
-      return {
-        ok: false,
-        outcome: { state: 'failed', detail: '需求仍有待澄清项；不能开始独立测试' },
-      }
+      return { ok: false, detail: `需求仍有待澄清项；不能${action}` }
     }
     const artifacts = this.deps.repo.taskArtifacts(reqId, plan.planVersion)
     const missing = plan.tasks.filter(
@@ -470,20 +439,10 @@ export class VerificationPipeline {
     if (missing.length > 0) {
       return {
         ok: false,
-        outcome: {
-          state: 'failed',
-          detail: `仍有任务未交付，不能开始独立测试：${missing.map((task) => task.taskId).join('、')}`,
-        },
+        detail: `仍有任务未交付，不能${action}：${missing.map((task) => task.taskId).join('、')}`,
       }
     }
-    return {
-      ok: true,
-      requirement,
-      analysis,
-      plan,
-      artifacts,
-      candidateSha256: this.deps.candidateIdentity(plan, artifacts),
-    }
+    return { ok: true, requirement, analysis, plan, artifacts }
   }
 
   private async completeVerification(input: {
@@ -505,7 +464,7 @@ export class VerificationPipeline {
     candidateContentSha256: string
     analysisVersion: number
     materials: ReturnType<typeof verificationMaterials>
-    attempt: { number: number; previousAttemptId: string; dir: string }
+    attempt: VerificationAttempt
     controls: readonly { label: string; patch: string; expectedFailureOutput: string }[]
     controlRuns: readonly ControlExecutionResult[]
     controlIssues: readonly string[]
@@ -804,36 +763,23 @@ export class VerificationPipeline {
     reqId: string,
     signal: AbortSignal,
   ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string }> {
-    const inputs = this.verificationInputs(reqId)
-    if (!inputs.ok) return inputs.outcome
-    const { requirement, analysis, plan, artifacts, candidateSha256 } = inputs
+    const inputs = this.deliveryInputs(reqId, '开始独立测试')
+    if (!inputs.ok) return { state: 'failed', detail: inputs.detail }
+    const { requirement, analysis, plan, artifacts } = inputs
+    const candidateSha256 = this.deps.candidateIdentity(plan, artifacts)
     const reused = await this.applyVerificationReuse(reqId, plan, candidateSha256, signal)
     if (reused) return reused
     const planReview = baselineOf(this.deps, analysis)
     const baselineSha256 = sha256OfText(JSON.stringify(planReview))
-    const attempt = this.attemptOf(reqId, plan, candidateSha256)
     const prepared = await this.prepareVerificationWorkspace({
       reqId,
       plan,
+      artifacts,
       candidateSha256,
       baselineSha256,
-      attempt,
     })
     if (!prepared.ok) return prepared.outcome
-    const { dir, workspace, diffs, baseline, snapshot } = prepared
-    const finalized = await this.finalizeVerificationWorkspace({
-      reqId,
-      plan,
-      dir,
-      workspace,
-      diffs,
-      candidateSha256,
-      baseline,
-      snapshot,
-      artifacts,
-    })
-    if (!finalized.ok) return finalized.outcome
-    const { workspaceSha256, workspaceHead } = finalized
+    const { dir, workspace, attempt, workspaceHead, workspaceSha256 } = prepared
     const agent = await this.runVerificationAgent({
       reqId,
       requirement,
@@ -957,33 +903,21 @@ export class VerificationPipeline {
     reqId: string,
     signal: AbortSignal,
   ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string }> {
-    const inputs = this.verificationInputs(reqId)
-    if (!inputs.ok) return inputs.outcome
-    const { requirement, analysis, plan, artifacts, candidateSha256 } = inputs
+    const inputs = this.deliveryInputs(reqId, '开始独立测试')
+    if (!inputs.ok) return { state: 'failed', detail: inputs.detail }
+    const { requirement, analysis, plan, artifacts } = inputs
+    const candidateSha256 = this.deps.candidateIdentity(plan, artifacts)
     const reused = await this.applyVerificationReuse(reqId, plan, candidateSha256, signal)
     if (reused) return reused
-    const attempt = this.attemptOf(reqId, plan, candidateSha256)
     const prepared = await this.prepareVerificationWorkspace({
       reqId,
       plan,
+      artifacts,
       candidateSha256,
       baselineSha256: '',
-      attempt,
     })
     if (!prepared.ok) return prepared.outcome
-    const { dir, workspace, diffs, baseline, snapshot } = prepared
-    const finalized = await this.finalizeVerificationWorkspace({
-      reqId,
-      plan,
-      dir,
-      workspace,
-      diffs,
-      candidateSha256,
-      baseline,
-      snapshot,
-      artifacts,
-    })
-    if (!finalized.ok) return finalized.outcome
+    const { dir, workspace, attempt, workspaceHead, baseline } = prepared
     const diffPath = join(dir, 'candidate-in-snapshot.diff')
     writeFileSync(diffPath, '', 'utf8')
     const candidate: CandidateFile = {
@@ -993,7 +927,7 @@ export class VerificationPipeline {
       candidateSha256,
       requirementVersion: plan.requirementVersion,
       baselineCommit: baseline,
-      snapshotCommit: finalized.workspaceHead,
+      snapshotCommit: workspaceHead,
       diffPath,
       diffSha256: sha256OfText(''),
       createdAt: this.deps.now(),
@@ -1029,10 +963,7 @@ export class VerificationPipeline {
     }
   }
 
-  private businessReviewMaterialValid(record: {
-    reportPath: string
-    reportSha256: string
-  }): boolean {
+  private reportMaterialValid(record: { reportPath: string; reportSha256: string }): boolean {
     return (
       existsSync(record.reportPath) &&
       sha256OfText(readFileSync(record.reportPath, 'utf8')) === record.reportSha256
@@ -1049,34 +980,9 @@ export class VerificationPipeline {
         candidateSha256: string
       }
     | { ok: false; detail: string } {
-    const authorized = this.deps.requireAuthorizedPlan(reqId)
-    if (!authorized.ok) return { ok: false, detail: authorized.result.message }
-    const requirement = this.deps.repo.getRequirement(reqId)
-    if (!requirement) return { ok: false, detail: `未找到需求 ${reqId}` }
-    const analysis = this.deps.repo.latestAnalysis(reqId)
-    if (!analysis) {
-      return { ok: false, detail: `需求 ${reqId} 尚无分析结论；不能做业务终审` }
-    }
-    const plan = authorized.value.plan
-    if (analysis.requirementVersion !== plan.requirementVersion) {
-      return {
-        ok: false,
-        detail: `最新分析依据需求 v${analysis.requirementVersion}，任务包依据 v${plan.requirementVersion}；版本不一致，不能做业务终审`,
-      }
-    }
-    if (analysis.clarifications.length > 0) {
-      return { ok: false, detail: '需求仍有待澄清项；不能做业务终审' }
-    }
-    const artifacts = this.deps.repo.taskArtifacts(reqId, plan.planVersion)
-    const missing = plan.tasks.filter(
-      (task) => !artifacts.some((artifact) => artifact.taskId === task.taskId),
-    )
-    if (missing.length > 0) {
-      return {
-        ok: false,
-        detail: `仍有任务未交付，不能做业务终审：${missing.map((task) => task.taskId).join('、')}`,
-      }
-    }
+    const inputs = this.deliveryInputs(reqId, '做业务终审')
+    if (!inputs.ok) return inputs
+    const { requirement, analysis, plan, artifacts } = inputs
     const verification = this.deps.repo.verification(reqId, plan.planVersion)
     if (!verification || verification.verdict !== 'pass') {
       return { ok: false, detail: '独立测试未通过；不能做业务终审' }
@@ -1088,7 +994,7 @@ export class VerificationPipeline {
         detail: '独立测试绑定的候选与当前材料不一致；需重新验证后再终审',
       }
     }
-    if (!this.verificationMaterialValid(verification)) {
+    if (!this.reportMaterialValid(verification)) {
       return { ok: false, detail: '独立测试报告文件缺失或摘要不一致；不能做业务终审' }
     }
     return { ok: true, requirement, analysis, plan, verification, candidateSha256 }
@@ -1114,7 +1020,7 @@ export class VerificationPipeline {
     }
     if (
       existing.verificationSha256 === verification.reportSha256 &&
-      this.businessReviewMaterialValid(existing)
+      this.reportMaterialValid(existing)
     ) {
       return { state: 'done', detail: '业务终审已通过；等待验收' }
     }
@@ -1268,12 +1174,5 @@ export class VerificationPipeline {
       state: 'done',
       detail: `业务终审通过（候选 ${candidateSha256.slice(0, 16)}…，${review.scenarios.length} 个业务场景）`,
     }
-  }
-
-  private verificationMaterialValid(record: VerificationRecord): boolean {
-    return (
-      existsSync(record.reportPath) &&
-      sha256OfText(readFileSync(record.reportPath, 'utf8')) === record.reportSha256
-    )
   }
 }

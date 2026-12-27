@@ -1,7 +1,6 @@
 import { ReactRuntime, h } from './runtime'
 import { reliabilityRateTone, reliabilityVerdict } from './part-01'
-import { Chip } from './shared'
-import { formatMoment, scalarText, shortCommitId } from './shared'
+import { Chip, formatMoment, scalarText, shortCommitId } from './shared'
 import { Kv } from './part-04'
 import {
   GATE_TONES,
@@ -15,12 +14,13 @@ import { ReliabilityBar, ReliabilityTrend } from './part-apply-02'
 import { ArchitectureHistory } from './architecture-history'
 import { ArchitectureDelivery } from './architecture-delivery'
 import { TestMetricsPanel } from './test-metrics-panel'
+import { coverageMetrics, gateSummary } from './test-metrics-snapshot-sections'
 
-type ReliabilitySnapshotView = ReliabilityContract.ReliabilitySnapshotView
-type ReliabilitySnapshot = ReliabilitySnapshotView
+type ReliabilitySnapshot = ReliabilityContract.ReliabilitySnapshotView
+type GateSummary = ReturnType<typeof gateSummary>
 type ReliabilityReport = ReliabilityContract.ReliabilityReportView
 type WireReliabilityReport = Omit<ReliabilityReport, 'snapshot'> & {
-  readonly snapshot?: ReliabilitySnapshotView
+  readonly snapshot?: ReliabilitySnapshot
 }
 type ReliabilityGateView = ReliabilityContract.ReliabilityGate
 type ReliabilityCoverageView = ReliabilityContract.ReliabilityCoverage
@@ -148,9 +148,7 @@ export function ReliabilityPane(props: {
             reliabilityFailureStagesSection({ t, report }),
             reliabilityDispatchSection({ t, report }),
             reliabilityDeliverySection({ t, report }),
-            reliabilityKpiSection({ t, report }),
-            reliabilityGatesSection({ t, report }),
-            reliabilityCoverageSection({ t, report }),
+            ...reliabilityQualitySections(t, report.snapshot),
             reliabilityRuntimeSection({ t, report }),
             reliabilitySamplesSection({ t, report }),
             reliabilityTrendSection({ t, report }),
@@ -182,8 +180,14 @@ function reliabilityErrorBanner(props: {
   )
 }
 
-function reliabilityQualityReady(snapshot: ReliabilitySnapshot) {
-  return snapshot.availability !== 'missing' && snapshot.availability !== 'invalid'
+function reliabilityQualitySections(t: Translator, snapshot: ReliabilitySnapshot) {
+  if (snapshot.availability === 'missing' || snapshot.availability === 'invalid') return []
+  const summary = gateSummary(t, snapshot.gates)
+  return [
+    reliabilityKpiSection(t, snapshot, summary),
+    reliabilityGatesSection(t, snapshot, summary),
+    reliabilityCoverageSection(t, snapshot),
+  ]
 }
 
 function reliabilityMeasurementMeta(
@@ -828,34 +832,11 @@ function reliabilityCompareSection(props: {
   })
 }
 
-function reliabilityGatesSummary(t: Translator, gates: readonly ReliabilityGateView[]) {
-  const counts = { pass: 0, fail: 0, skipped: 0, not_run: 0 }
-  for (const gate of gates) {
-    const key: keyof typeof counts =
-      gate.status === 'pass' || gate.status === 'fail' || gate.status === 'skipped'
-        ? gate.status
-        : 'not_run'
-    counts[key] += 1
-  }
-  const denominator = counts.pass + counts.fail
-  const text = t('reliability.gates.summary', {
-    pass: counts.pass,
-    fail: counts.fail,
-    skipped: counts.skipped,
-    notRun: counts.not_run,
-  })
-  return { counts, denominator, text }
-}
-
-function reliabilityGateKpi(t: Translator, gates: readonly ReliabilityGateView[]) {
-  const summary = reliabilityGatesSummary(t, gates)
-  const counts = summary.counts
-  const value =
-    summary.denominator === 0
-      ? t('reliability.value.none')
-      : `${String(counts.pass)}/${String(summary.denominator)}`
-  const tone = counts.fail > 0 ? 'error' : counts.pass === gates.length ? 'success' : 'warn'
-  return { value, tone, note: gates.length > 0 ? summary.text : '' }
+function reliabilityGateKpi(t: Translator, summary: GateSummary, total: number) {
+  const { pass, fail, ratio } = summary
+  const value = ratio ?? t('reliability.value.none')
+  const tone = fail > 0 ? 'error' : pass === total ? 'success' : 'warn'
+  return { value, tone, note: total > 0 ? summary.text : '' }
 }
 
 function reliabilityTestKpi(t: Translator, tests: ReliabilityTestsView | null) {
@@ -900,11 +881,9 @@ function reliabilityMutationKpi(t: Translator, mutation: ReliabilitySnapshot['mu
   }
 }
 
-function reliabilityKpiSection({ t, report }: ReliabilitySectionProps) {
-  const snapshot = report.snapshot
-  if (!reliabilityQualityReady(snapshot)) return null
+function reliabilityKpiSection(t: Translator, snapshot: ReliabilitySnapshot, summary: GateSummary) {
   const unavailableValue = t('reliability.value.notCollected')
-  const gateKpi = reliabilityGateKpi(t, snapshot.gates)
+  const gateKpi = reliabilityGateKpi(t, summary, snapshot.gates.length)
   const testKpi = reliabilityTestKpi(t, snapshot.tests)
   const lineKpi = reliabilityCoverageKpi(snapshot.coverage)
   const mutationKpi = reliabilityMutationKpi(t, snapshot.mutation)
@@ -967,12 +946,13 @@ function reliabilityGateRow(
   }
 }
 
-function reliabilityGatesSection({ t, report }: ReliabilitySectionProps) {
-  const snapshot = report.snapshot
+function reliabilityGatesSection(
+  t: Translator,
+  snapshot: ReliabilitySnapshot,
+  summary: GateSummary,
+) {
   const gates = snapshot.gates
-  if (!reliabilityQualityReady(snapshot)) return null
   const stale = snapshot.availability === 'stale'
-  const summary = reliabilityGatesSummary(t, gates)
   return reliabilitySection({
     title: t('reliability.gates.title'),
     meta: gates.length > 0 ? summary.text : undefined,
@@ -999,16 +979,12 @@ function reliabilityGatesSection({ t, report }: ReliabilitySectionProps) {
 }
 
 function reliabilityCoverageBars(t: Translator, coverage: ReliabilityCoverageView) {
-  const rows: readonly (readonly [string, number | null, number])[] = [
-    ['lines', coverage.lines, coverage.thresholds.lines],
-    ['statements', coverage.statements, coverage.thresholds.statements],
-    ['functions', coverage.functions, coverage.thresholds.functions],
-    ['branches', coverage.branches, coverage.thresholds.branches],
-  ]
   return h(
     'div',
     { className: 'flb-rel-bars' },
-    rows.map(([key, value, threshold]) => {
+    coverageMetrics.map((key) => {
+      const value = coverage[key]
+      const threshold = coverage.thresholds[key]
       const label = t(`reliability.coverage.${key}`)
       const thresholdText = t('reliability.coverage.threshold', { value: threshold })
       const percentText = value === null ? '—' : reliabilityPercent(value)
@@ -1025,7 +1001,7 @@ function reliabilityCoverageBars(t: Translator, coverage: ReliabilityCoverageVie
         h(ReliabilityBar, {
           label,
           value: value ?? null,
-          threshold: threshold,
+          threshold,
           tone: value === null ? 'brand' : value >= threshold ? 'success' : 'warn',
         }),
       )
@@ -1187,12 +1163,8 @@ function reliabilityPerFileCoverageTable(props: {
   )
 }
 
-function reliabilityCoverageSection({ t, report }: ReliabilitySectionProps) {
-  const snapshot = report.snapshot
-  const coverage = snapshot.coverage
-  const keyCoverage = snapshot.keyCoverage
-  const budgets = snapshot.budgets
-  if (!reliabilityQualityReady(snapshot)) return null
+function reliabilityCoverageSection(t: Translator, snapshot: ReliabilitySnapshot) {
+  const { coverage, keyCoverage, budgets } = snapshot
   return reliabilitySection({
     title: t('reliability.coverage.title'),
     meta: coverage
