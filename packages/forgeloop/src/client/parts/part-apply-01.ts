@@ -1148,7 +1148,11 @@ export function VersionPanel(props: VersionPanelProps) {
   )
 }
 
-export function RequirementTests(props: { t: Translator; reqDetail: DetailStateView }) {
+export function RequirementTests(props: {
+  t: Translator
+  reqDetail: DetailStateView
+  onOpenTask?: ((reqId: string, taskId: string, view: string) => void) | undefined
+}) {
   const t = props.t
   const detail = props.reqDetail
   if (detail.phase !== 'ready' || !detail.data) {
@@ -1156,6 +1160,7 @@ export function RequirementTests(props: { t: Translator; reqDetail: DetailStateV
   }
   const data = detail.data
   const artifacts = data.artifacts ?? []
+  const reqId = detail.reqId ?? data.reqId ?? ''
   return h(
     'div',
     { className: 'flb-section' },
@@ -1167,7 +1172,21 @@ export function RequirementTests(props: { t: Translator; reqDetail: DetailStateV
           h(
             'div',
             { className: 'flb-evidence', key: artifact.taskId },
-            labelLine(artifact.taskId),
+            props.onOpenTask
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'flb-link-button',
+                    title: `${t('wb.openTask')} ${artifact.taskId}`,
+                    'aria-label': `${t('wb.openTask')} ${artifact.taskId}`,
+                    onClick: () => {
+                      props.onOpenTask?.(reqId, artifact.taskId, 'tests')
+                    },
+                  },
+                  artifact.taskId,
+                )
+              : labelLine(artifact.taskId),
             ...artifactHashRows(artifact),
             recordedRow(t, artifact.recordedAt),
           ),
@@ -1358,7 +1377,7 @@ function detailTabContent(props: DetailPaneProps, selection: DetailSelection) {
   if (tab === 'tests') {
     return executionTask
       ? h(TestsPanel, { t, detail: taskDetail })
-      : h(RequirementTests, { t, reqDetail })
+      : h(RequirementTests, { t, reqDetail, onOpenTask })
   }
   return h(VersionPanel, { t, requirement, reqDetail, task, taskDetail, issue })
 }

@@ -4,7 +4,7 @@ import type { ElementType } from 'react'
 
 import { BoardView } from '../src/client/parts/part-apply-05'
 import { setT } from '../src/client/parts/part-apply-01'
-import { DetailPane, QueuePane, TaskRow } from '../src/client/parts/part-apply-01'
+import { DetailPane, QueuePane, RequirementTests, TaskRow } from '../src/client/parts/part-apply-01'
 import { ProductPane, ProjectMigrationPanel } from '../src/client/parts/part-apply-02'
 import { ReliabilityPane } from '../src/client/parts/part-apply-03'
 import { OpsPane, StageBoard } from '../src/client/parts/part-apply-04'
@@ -1890,5 +1890,31 @@ describe('architecture assessment dispatch', () => {
     clearEffectCleanups()
     invoke(oneClass(node, 'flb-overlay-close'), 'onClick')
     expect(stateOf('overlay')).toBe('')
+  })
+})
+
+describe('requirement evidence navigation', () => {
+  it('opens the artifact task tests from the requirement evidence', () => {
+    const onOpenTask = vi.fn()
+    const node = RequirementTests({
+      t: translate,
+      onOpenTask,
+      reqDetail: {
+        phase: 'ready',
+        reqId: 'req-001',
+        data: {
+          artifacts: [
+            {
+              taskId: 'task-1',
+              candidateSha256: 'cand-sha',
+              recordedAt: '2026-11-30T08:00:00.000Z',
+            },
+          ],
+        },
+        error: '',
+      },
+    })
+    invoke(buttonByText(node, 'task-1'), 'onClick')
+    expect(onOpenTask).toHaveBeenCalledWith('req-001', 'task-1', 'tests')
   })
 })
