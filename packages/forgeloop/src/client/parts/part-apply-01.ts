@@ -1,6 +1,6 @@
 import { execIdentity, isHistorical } from './execution-identity'
 import { ReactRuntime, h } from './runtime'
-import { messageOf, searchScopeText } from './part-01'
+import { messageOf } from './part-01'
 import { Chip, hasText } from './shared'
 import { ISSUE_TONES, REQUIREMENT_TONES, TASK_TONES, statusLabel } from './part-03'
 import { formatMoment } from './shared'
@@ -89,7 +89,7 @@ export function TaskRow(props: {
   issue?: IssueView | undefined
   selected?: boolean | undefined
   onOpenTask: (reqId: string, taskId: string, view: string) => void
-  onOpenIssue: (issue: IssueView) => void
+  onOpenIssue?: ((issue: IssueView) => void) | undefined
 }) {
   const t = props.t
   const task = props.task
@@ -161,7 +161,7 @@ export function TaskRow(props: {
             type: 'button',
             className: 'flb-hier-issue',
             onClick: () => {
-              props.onOpenIssue(issue)
+              props.onOpenIssue?.(issue)
             },
           },
           '⚠ ' + issue.title,
@@ -1444,6 +1444,7 @@ interface DetailPaneProps {
   active?: boolean | undefined
   read: Reader
   tasks: readonly TaskView[]
+  issues?: readonly IssueView[]
   reqDetail: DetailStateView
 }
 
@@ -1594,13 +1595,29 @@ function detailTabContent(
     })
   }
   if (props.tab === 'relations') {
-    return h(RelationsPanel, {
+    const tasks = wbTasksOf(props.tasks, requirement)
+    const relations = h(RelationsPanel, {
       t,
       requirement,
-      tasks: props.tasks,
+      tasks,
       current: selection.task || selection.issueTask || null,
       onOpenTask: props.onOpenTask,
     })
+    if (selection.kind !== 'requirement') return relations
+    return [
+      relations,
+      ...tasks.map((task) =>
+        h(TaskRow, {
+          t,
+          key: task.taskId,
+          task,
+          tasks,
+          issue: wbIssueFor(props.issues ?? [], task),
+          onOpenTask: props.onOpenTask,
+          onOpenIssue: props.onOpenIssue,
+        }),
+      ),
+    ]
   }
   if (props.tab === 'tests') {
     return selection.task
@@ -1776,66 +1793,6 @@ export function DetailPane(props: DetailPaneProps) {
   )
 }
 
-export function AllTasksPane(props: {
-  t: Translator
-  requirements: readonly RequirementView[]
-  tasks: readonly TaskView[]
-  issues: readonly IssueView[]
-  selectedTaskId?: string
-  onOpenRequirement: (reqId: string) => void
-  onOpenTask: (reqId: string, taskId: string, view: string) => void
-  onOpenIssue: (issue: IssueView) => void
-}) {
-  const t = props.t
-  return h(
-    'main',
-    { className: 'flb-main-pane' },
-    h('h2', { className: 'flb-hier-title' }, t('tasks.title')),
-    h('div', { className: 'flb-wb-sub' }, searchScopeText(t)),
-    props.requirements.length === 0
-      ? h('div', { className: 'flb-side-empty' }, t('wb.noMatch'))
-      : props.requirements.map((requirement: RequirementView) => {
-          const tasks = wbTasksOf(props.tasks, requirement)
-          return h(
-            'section',
-            { key: requirement.reqId, style: { marginTop: '10px' } },
-            h(
-              'div',
-              { className: 'flb-wb-head' },
-              h('span', { className: 'flb-tree-kind' }, requirement.reqId),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'flb-link-button',
-                  onClick: () => {
-                    props.onOpenRequirement(requirement.reqId)
-                  },
-                },
-                requirement.title,
-              ),
-            ),
-            tasks.length > 0
-              ? tasks.map((task: TaskView) =>
-                  h(TaskRow, {
-                    t,
-                    key: task.taskId,
-                    task,
-                    tasks,
-                    issue: wbIssueFor(props.issues, task),
-                    selected: props.selectedTaskId === task.taskId,
-                    onOpenTask: props.onOpenTask,
-                    onOpenIssue: props.onOpenIssue,
-                  }),
-                )
-              : h('div', { className: 'flb-wb-sub' }, t('wb.noExecutionHint')),
-          )
-        }),
-  )
-}
-
-/** 需要处理队列：全项目待办按优先程度排列，下一步只给查看入口。 */
-/** 需要处理队列：服务端聚合分页，行给出原因、影响对象与一个查看动作。 */
 export function QueuePane(props: {
   t: Translator
   rows: readonly AttentionRowView[]
@@ -1843,7 +1800,6 @@ export function QueuePane(props: {
   error?: string
   total: number
   blockedOnly?: boolean
-  from?: string
   hasMore?: boolean
   onBack: () => void
   onRefresh: () => void
@@ -1863,7 +1819,7 @@ export function QueuePane(props: {
       h(
         'button',
         { type: 'button', className: 'flb-link-button', onClick: props.onBack },
-        t(props.from === 'tasks' ? 'queue.back.tasks' : 'queue.back.requirement'),
+        t('queue.back.requirement'),
       ),
       h('h2', { className: 'flb-queue-title' }, t('queue.title')),
       h('span', { className: 'flb-muted' }, t('queue.scope', { count: props.total })),

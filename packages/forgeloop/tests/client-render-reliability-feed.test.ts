@@ -39,37 +39,36 @@ const HOOK: Record<string, number> = {
   view: 6,
   filter: 7,
   mode: 8,
-  queueFrom: 9,
-  selection: 10,
-  tab: 11,
-  selectedPoint: 12,
-  overlay: 13,
-  activityStage: 14,
-  detailNonce: 16,
-  taskNonce: 17,
-  queueNonce: 18,
-  opsNonce: 19,
-  reliabilityNonce: 20,
-  productNonce: 21,
-  priority: 22,
-  queue: 23,
-  requirementDetail: 24,
-  taskDetail: 26,
-  ops: 28,
-  opsSelectedId: 29,
-  opsDetail: 30,
-  opsFilter: 31,
-  opsBusy: 32,
-  opsReadAt: 33,
-  windowKey: 34,
-  reliability: 35,
-  product: 37,
-  productReadAt: 38,
-  action: 39,
-  retry: 40,
+  selection: 9,
+  tab: 10,
+  selectedPoint: 11,
+  overlay: 12,
+  activityStage: 13,
+  detailNonce: 15,
+  taskNonce: 16,
+  queueNonce: 17,
+  opsNonce: 18,
+  reliabilityNonce: 19,
+  productNonce: 20,
+  priority: 21,
+  queue: 22,
+  requirementDetail: 23,
+  taskDetail: 25,
+  ops: 27,
+  opsSelectedId: 28,
+  opsDetail: 29,
+  opsFilter: 30,
+  opsBusy: 31,
+  opsReadAt: 32,
+  windowKey: 33,
+  reliability: 34,
+  product: 36,
+  productReadAt: 37,
+  action: 38,
+  retry: 39,
 }
 
-const SLOT_COUNT = 41
+const SLOT_COUNT = 40
 
 type SlotSeed = Record<string, unknown>
 
@@ -238,16 +237,22 @@ async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 20; index += 1) await Promise.resolve()
 }
 
+function renderSessionBoard(): unknown {
+  const props = { sessionId: SESSION }
+  const { type: SessionBoard } = BoardView(props)
+  return SessionBoard(props)
+}
+
 function render(seed: SlotSeed = {}): unknown {
   beginMount(seed)
-  const node = BoardView({ sessionId: SESSION })
+  const node = renderSessionBoard()
   expect(hookCursor).toBe(SLOT_COUNT)
   return node
 }
 
 function rerender(): unknown {
   beginRender()
-  const node = BoardView({ sessionId: SESSION })
+  const node = renderSessionBoard()
   expect(hookCursor).toBe(SLOT_COUNT)
   return node
 }
