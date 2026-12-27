@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import {
   evaluateEvolutionWindow,
   evaluateWeightedPropagationCost,
+  evolutionActivityMissingReason,
   type EvolutionWindow,
 } from '../src/domain/architecture-evolution.js'
 import { structuralDecoupling } from '../src/domain/architecture-decoupling.js'
@@ -25,6 +26,23 @@ const windows: readonly EvolutionWindow[] = [
   { kind: 'days', days: 1 },
   { kind: 'range', from: 'start', to: 'end' },
 ]
+it.each([
+  [0, 0, 0, { code: 'empty-history', message: '窗口内没有可观察的第一父提交。' }],
+  [5, 0, 0, { code: 'empty-window', message: '窗口内没有可观察的第一父提交。' }],
+  [5, 2, 0, { code: 'no-production-changes', message: '没有生产源码变更' }],
+  [5, 2, 1, null],
+] as const)(
+  'classifies the activity summary alone for available=%i, selected=%i, effective=%i',
+  (availableCommitCount, selectedCommitCount, effective, expected) => {
+    expect(
+      evolutionActivityMissingReason(
+        { availableCommitCount, selectedCommitCount },
+        effective,
+        '没有生产源码变更',
+      ),
+    ).toEqual(expected)
+  },
+)
 it.each(windows)(
   'preserves empty history and rejects an unknown cutoff in a populated $kind window',
   (window) => {
@@ -40,7 +58,9 @@ it.each(windows)(
         baselineCommit: null,
         truncated: window.kind === 'commits',
       })
-      expect(empty.missingReasons.map((reason) => reason.code)).toEqual(['empty-history'])
+      expect(empty.missingReasons).toEqual([
+        { code: 'empty-history', message: '窗口内没有可观察的第一父提交。' },
+      ])
       expect(() => evaluate({ commits, window, cutoff: 'bad' })).toThrow('cutoff 不在提交序列中')
     }
   },
@@ -61,12 +81,29 @@ it('uses identical selected changes for time-window activity and propagation, ex
 })
 it('treats a window containing only docs as no production changes, not empty history', () => {
   const docs = commits.map((c) => ({ ...c, files: [{ ...file, path: 'docs/readme.md' }] }))
-  for (const window of windows)
-    expect(
-      evaluateEvolutionWindow({ commits: docs, window, cutoff }).missingReasons.map(
-        (row) => row.code,
-      ),
-    ).toEqual(['no-production-changes'])
+  for (const window of windows) {
+    const input = { commits: docs, window, cutoff }
+    expect(evaluateEvolutionWindow(input)).toMatchObject({
+      status: 'missing',
+      denominators: { effectiveProductionCommitCount: null },
+      missingReasons: [
+        {
+          code: 'no-production-changes',
+          message: '窗口内没有有效的生产源码变更提交；生产指标为 null，而不是 0。',
+        },
+      ],
+    })
+    expect(evaluateWeightedPropagationCost(input)).toMatchObject({
+      status: 'missing',
+      effectiveProductionCommitCount: null,
+      missingReasons: [
+        {
+          code: 'no-production-changes',
+          message: '窗口内没有有效的生产源码变更提交；加权传播指标为 null，而不是 0。',
+        },
+      ],
+    })
+  }
 })
 it('preserves known edge counts and singleton modules when some targets are missing', () => {
   const nodes = [

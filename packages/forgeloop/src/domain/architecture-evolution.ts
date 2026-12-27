@@ -1521,20 +1521,17 @@ function emptyIntersections(): EvolutionIntersections {
   return { highFrequencyHighComplexity: [], highFrequencyHighPropagation: [] }
 }
 
-function emptyWindowReasons(
-  prepared: readonly PreparedCommit[],
-  resolved: ResolvedEvolutionWindow,
+export function evolutionActivityMissingReason(
+  window: Pick<EvolutionWindowSummary, 'availableCommitCount' | 'selectedCommitCount'>,
+  effectiveProductionCommitCount: number,
   noProductionMessage: string,
-): EvolutionMissingReason[] {
-  if (resolved.selectedIndices.length === 0) {
-    return [
-      reason(
-        prepared.length === 0 ? 'empty-history' : 'empty-window',
-        '窗口内没有可观察的第一父提交。',
-      ),
-    ]
-  }
-  return [reason('no-production-changes', noProductionMessage)]
+): EvolutionMissingReason | null {
+  if (effectiveProductionCommitCount !== 0) return null
+  if (window.selectedCommitCount !== 0) return reason('no-production-changes', noProductionMessage)
+  return reason(
+    window.availableCommitCount === 0 ? 'empty-history' : 'empty-window',
+    '窗口内没有可观察的第一父提交。',
+  )
 }
 
 export function evaluateEvolutionWindow(input: EvolutionHotspotInput): EvolutionHotspotReport {
@@ -1543,15 +1540,16 @@ export function evaluateEvolutionWindow(input: EvolutionHotspotInput): Evolution
   const thresholds = resolveThresholds(input.thresholds)
   const activity = buildActivity(selected)
   const effectiveCommitCount = activity.effectiveCommitShas.length
-  if (effectiveCommitCount === 0) {
+  const missingReason = evolutionActivityMissingReason(
+    resolved,
+    effectiveCommitCount,
+    '窗口内没有有效的生产源码变更提交；生产指标为 null，而不是 0。',
+  )
+  if (missingReason !== null) {
     return {
       algorithmVersion: EVOLUTION_ALGORITHM_VERSION,
       status: 'missing',
-      missingReasons: emptyWindowReasons(
-        prepared,
-        resolved,
-        '窗口内没有有效的生产源码变更提交；生产指标为 null，而不是 0。',
-      ),
+      missingReasons: [missingReason],
       window: resolved,
       thresholds,
       snapshots: {
@@ -1887,17 +1885,18 @@ export function evaluateWeightedPropagationCost(
   )
   const graphEnd = graphEndRaw !== null && graphEndRaw.value.complete ? graphEndRaw : null
   const effectiveCommitCount = activity.effectiveCommitShas.length
-  if (effectiveCommitCount === 0) {
+  const missingReason = evolutionActivityMissingReason(
+    resolved,
+    effectiveCommitCount,
+    '窗口内没有有效的生产源码变更提交；加权传播指标为 null，而不是 0。',
+  )
+  if (missingReason !== null) {
     return propagationMissingReport({
       window: resolved,
       thresholds,
       graphEndRaw,
       business,
-      reasons: emptyWindowReasons(
-        prepared,
-        resolved,
-        '窗口内没有有效的生产源码变更提交；加权传播指标为 null，而不是 0。',
-      ),
+      reasons: [missingReason],
     })
   }
   const totalFrequency = activity.identities.reduce(
