@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
-  AllTasksPane,
   DetailPane,
   ExecutionProcess,
   GATE_TONES,
@@ -1454,6 +1453,45 @@ function detailProps(
 }
 
 describe('client detail pane', () => {
+  it('opens the current requirement task, dependency, failure issue and execution from its details', () => {
+    const requirement = makeRequirement()
+    const predecessor = makeTask({ taskId: 'task-0', state: 'delivered' })
+    const task = makeTask({ dependsOn: ['task-0'], failureReason: '正式测试失败' })
+    const successor = makeTask({ taskId: 'task-2', dependsOn: [task.taskId] })
+    const issue = makeIssue({ taskId: task.taskId, title: '待定位的失败' })
+    const onOpenTask = vi.fn()
+    const onOpenIssue = vi.fn()
+    const node = DetailPane({
+      ...detailProps({
+        requirement,
+        tab: 'relations',
+        onOpenTask,
+        onOpenIssue,
+        tasks: [
+          makeTask({ reqId: 'req-other' }),
+          makeTask({ planVersion: 1 }),
+          predecessor,
+          task,
+          successor,
+        ],
+      }),
+      ...{ issues: [issue] },
+    })
+    const rows = byType(node, TaskRow)
+    expect(rows.map((row) => row.props['task'])).toEqual([predecessor, task, successor])
+    const taskRow = renderComponent(first(node, (element) => element.props['task'] === task))
+    expect(textOf(taskRow)).toContain('正式测试失败')
+    expect(textOf(taskRow)).toContain(`${translate('wb.successors')}: task-2`)
+    invoke(buttonByText(taskRow, `task-0 · ${translate('task.delivered')}`), 'onClick')
+    expect(onOpenTask).toHaveBeenLastCalledWith(requirement.reqId, 'task-0', 'relations')
+    invoke(buttonByText(taskRow, `⚠ ${issue.title}`), 'onClick')
+    expect(onOpenIssue).toHaveBeenCalledWith(issue)
+    invoke(buttonByText(taskRow, translate('wb.openTask')), 'onClick')
+    expect(onOpenTask).toHaveBeenLastCalledWith(requirement.reqId, task.taskId, 'overview')
+    invoke(buttonByText(taskRow, translate('wb.openExecution')), 'onClick')
+    expect(onOpenTask).toHaveBeenLastCalledWith(requirement.reqId, task.taskId, 'activity')
+  })
+
   it('renders the requirement head, tabs, actions and detail body', () => {
     const requirement = makeRequirement()
     const onOpenRequirement = vi.fn()
@@ -1821,65 +1859,6 @@ describe('client detail pane issue selection', () => {
   })
 })
 
-describe('client all tasks pane', () => {
-  function allTasksProps(
-    overrides: Partial<Parameters<typeof AllTasksPane>[0]> = {},
-  ): Parameters<typeof AllTasksPane>[0] {
-    return {
-      t: translate,
-      requirements: [],
-      tasks: [],
-      issues: [],
-      onOpenRequirement: vi.fn(),
-      onOpenTask: vi.fn(),
-      onOpenIssue: vi.fn(),
-      ...overrides,
-    }
-  }
-
-  it('groups tasks by requirement plan and links requirements and rows', () => {
-    const requirement = makeRequirement()
-    const second = makeRequirement({ reqId: 'req-002', title: '第二个需求', planVersion: 1 })
-    const third = makeRequirement({ reqId: 'req-003', title: '空需求', planVersion: 1 })
-    const current = makeTask({ taskId: 'task-1', goal: '当前任务', state: 'running' })
-    const otherRequirement = makeTask({ taskId: 'task-2', reqId: 'req-999', goal: '其他需求任务' })
-    const oldPlan = makeTask({
-      taskId: 'task-3',
-      reqId: 'req-002',
-      planVersion: 1,
-      goal: '旧计划任务',
-    })
-    const issue = makeIssue({ taskId: 'task-1' })
-    const onOpenRequirement = vi.fn()
-    const node = AllTasksPane(
-      allTasksProps({
-        requirements: [requirement, second, third],
-        tasks: [current, otherRequirement, oldPlan],
-        issues: [issue],
-        selectedTaskId: 'task-1',
-        onOpenRequirement,
-      }),
-    )
-    expect(node.type).toBe('main')
-    expect(node.props.className).toBe('flb-main-pane')
-    expect(textOf(node)).toContain(translate('tasks.title'))
-    expect(textOf(node)).toContain(translate('overview.searchScope', { limit: 100 }))
-    const rows = byType(node, TaskRow)
-    expect(rows).toHaveLength(2)
-    expect(rows[0]?.props['selected']).toBe(true)
-    expect(rows[0]?.props['issue']).toBe(issue)
-    expect(rows[1]?.props['selected']).toBe(false)
-    expect(textOf(node)).toContain(translate('wb.noExecutionHint'))
-    invoke(buttonByText(node, required(requirement.title, 'title')), 'onClick')
-    expect(onOpenRequirement).toHaveBeenCalledWith('req-001')
-  })
-
-  it('renders the no-match hint when no requirement is visible', () => {
-    const node = AllTasksPane(allTasksProps())
-    expect(textOf(node)).toContain(translate('wb.noMatch'))
-  })
-})
-
 describe('client queue pane', () => {
   const rows = [
     {
@@ -1930,7 +1909,6 @@ describe('client queue pane', () => {
     const node = QueuePane(
       queueProps({
         blockedOnly: true,
-        from: 'tasks',
         hasMore: true,
         onBack,
         onRefresh,
@@ -1943,7 +1921,7 @@ describe('client queue pane', () => {
     expect(node.props.className).toBe('flb-queue')
     expect(textOf(node)).toContain(translate('queue.title'))
     expect(textOf(node)).toContain(translate('queue.scope', { count: 5 }))
-    invoke(buttonByText(node, translate('queue.back.tasks')), 'onClick')
+    invoke(buttonByText(node, translate('queue.back.requirement')), 'onClick')
     expect(onBack).toHaveBeenCalled()
 
     const checkbox = first(node, (element) => element.type === 'input')
@@ -1985,17 +1963,11 @@ describe('client queue pane', () => {
     expect(textOf(loadingEmpty)).toContain(translate('queue.loading'))
     expect(byClass(loadingEmpty, 'flb-queue-table')).toHaveLength(0)
 
-    const readyEmpty = QueuePane(queueProps({ rows: [], phase: 'ready' }))
+    const readyEmpty = QueuePane(queueProps({ rows: [], phase: 'ready', hasMore: false }))
     expect(textOf(readyEmpty)).toContain(translate('queue.empty'))
-
-    const requirementScope = QueuePane(
-      queueProps({ rows: [], phase: 'ready', from: '', hasMore: false }),
-    )
-    expect(buttonByText(requirementScope, translate('queue.back.requirement'))).toBeDefined()
-    expect(byClass(requirementScope, 'flb-queue-more')).toHaveLength(0)
-    expect(first(requirementScope, (element) => element.type === 'input')?.props['checked']).toBe(
-      false,
-    )
+    expect(buttonByText(readyEmpty, translate('queue.back.requirement'))).toBeDefined()
+    expect(byClass(readyEmpty, 'flb-queue-more')).toHaveLength(0)
+    expect(first(readyEmpty, (element) => element.type === 'input')?.props['checked']).toBe(false)
   })
 })
 

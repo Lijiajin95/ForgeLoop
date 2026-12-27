@@ -19,6 +19,8 @@ dsh --profile "$PROFILE" --dump-config
 
 项目数据库位于 `<recordsRoot>/projects/<project>/records.sqlite`。分类、项目文档和附件位于同一项目的 `documents/`。版本正文和状态快照还使用记录根下的 `library/entries/` 和 `state/`。迁移时使用文档备份工具，单独复制 SQLite 会遗漏文件。
 
+工作台按需求组织任务。用任务编号或目标搜索所属需求，在研发阶段、详情的「前后序」或待办进入任务，查看依赖、执行记录与验证证据。
+
 ## 操作边界
 
 受控提交需要在 profile 的 `autonomy.commitCheckCommand` 中配置项目检查命令。未配置时提交会被拒绝。发布和部署需要单独授权。ForgeLoop 自身的部署与运维资料可按 ID 查询 `ops.deployment` 和 `ops.ops-agent`，使用前核对条目状态及当前配置。

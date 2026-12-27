@@ -43,37 +43,36 @@ const HOOK: Record<string, number> = {
   view: 6,
   filter: 7,
   mode: 8,
-  queueFrom: 9,
-  selection: 10,
-  tab: 11,
-  selectedPoint: 12,
-  overlay: 13,
-  activityStage: 14,
-  detailNonce: 16,
-  taskNonce: 17,
-  queueNonce: 18,
-  opsNonce: 19,
-  reliabilityNonce: 20,
-  productNonce: 21,
-  priority: 22,
-  queue: 23,
-  requirementDetail: 24,
-  taskDetail: 26,
-  ops: 28,
-  opsSelectedId: 29,
-  opsDetail: 30,
-  opsFilter: 31,
-  opsBusy: 32,
-  opsReadAt: 33,
-  windowKey: 34,
-  reliability: 35,
-  product: 37,
-  productReadAt: 38,
-  action: 39,
-  retry: 40,
+  selection: 9,
+  tab: 10,
+  selectedPoint: 11,
+  overlay: 12,
+  activityStage: 13,
+  detailNonce: 15,
+  taskNonce: 16,
+  queueNonce: 17,
+  opsNonce: 18,
+  reliabilityNonce: 19,
+  productNonce: 20,
+  priority: 21,
+  queue: 22,
+  requirementDetail: 23,
+  taskDetail: 25,
+  ops: 27,
+  opsSelectedId: 28,
+  opsDetail: 29,
+  opsFilter: 30,
+  opsBusy: 31,
+  opsReadAt: 32,
+  windowKey: 33,
+  reliability: 34,
+  product: 36,
+  productReadAt: 37,
+  action: 38,
+  retry: 39,
 }
 
-const SLOT_COUNT = 41
+const SLOT_COUNT = 40
 
 type SlotSeed = Record<string, unknown>
 
@@ -255,16 +254,22 @@ async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 20; index += 1) await Promise.resolve()
 }
 
+function renderSessionBoard(): unknown {
+  const props = { sessionId: SESSION }
+  const { type: SessionBoard } = BoardView(props)
+  return SessionBoard(props)
+}
+
 function render(seed: SlotSeed = {}): unknown {
   beginMount(seed)
-  const node = BoardView({ sessionId: SESSION })
+  const node = renderSessionBoard()
   expect(hookCursor).toBe(SLOT_COUNT)
   return node
 }
 
 function rerender(): unknown {
   beginRender()
-  const node = BoardView({ sessionId: SESSION })
+  const node = renderSessionBoard()
   expect(hookCursor).toBe(SLOT_COUNT)
   return node
 }
@@ -685,6 +690,30 @@ describe('requirement detail feed', () => {
     expect(calls.some((call) => call.endpoint === 'detail')).toBe(true)
   })
 
+  it('does not show the previous requirement revision while its replacement loads', () => {
+    const board = makeBoard({ requirements: [makeRequirement({ version: 2 })] })
+    const calls = stubFetch({
+      board: () => board,
+      detail: () => ({ data: { requirement: makeRequirement({ version: 2 }) } }),
+    })
+    const node = render(
+      baseSeed({
+        feed: readyFeed(board),
+        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
+        overlay: 'detail',
+        requirementDetail: {
+          phase: 'ready',
+          reqId: 'req-1',
+          data: { requirement: makeRequirement({ version: 1 }) },
+          error: '',
+        },
+      }),
+    )
+    expect(oneType(node, DetailPane).props['reqDetail']).toMatchObject({ data: null })
+    runEffects()
+    expect(calls.filter((call) => call.endpoint === 'detail')).toHaveLength(1)
+  })
+
   it('reports a detail payload without data as an error', async () => {
     const board = makeBoard({ requirements: [makeRequirement()] })
     stubFetch({ board: () => board, detail: () => ({}) })
@@ -736,7 +765,7 @@ describe('requirement detail feed', () => {
       }),
     )
     runEffects()
-    abortRef(25)
+    abortRef(24)
     pending.reject(new Error('已取消'))
     await flushMicrotasks()
     expect(stateOf('requirementDetail')).toMatchObject({
@@ -799,7 +828,7 @@ describe('task detail feed', () => {
       }),
     )
     runEffects()
-    abortRef(27)
+    abortRef(26)
     pending.reject(new Error('已取消'))
     await flushMicrotasks()
     expect(stateOf('taskDetail')).toMatchObject({ phase: 'loading', error: '' })
@@ -1416,6 +1445,66 @@ describe('board actions', () => {
 })
 
 describe('detail inflight replacement', () => {
+  it('remounts the workbench for a different session and cancels old task reads', async () => {
+    const board = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
+    const pending = pendingPromise<Record<string, unknown>>()
+    const calls = stubFetch({ task: () => pending.promise })
+    render(
+      baseSeed({
+        auto: false,
+        feed: readyFeed(board),
+        selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
+      }),
+    )
+    runEffects()
+    const oldRead = calls.find((call) => call.endpoint === 'task')
+    expect(oldRead?.body).toMatchObject({ sessionId: SESSION, reqId: 'req-1', taskId: 't1' })
+    clearEffectCleanups()
+    expect(oldRead?.signal).toMatchObject({ aborted: true })
+    pending.resolve({ retry: { allowed: true } })
+    await flushMicrotasks()
+    expect(stateOf('taskDetail')).toMatchObject({ phase: 'loading', data: null })
+
+    const previous = BoardView({ sessionId: SESSION })
+    const next = BoardView({ sessionId: 'session-another-workspace' })
+    expect(previous).toMatchObject({ props: { key: SESSION } })
+    expect(next).toMatchObject({ props: { key: 'session-another-workspace' } })
+  })
+
+  it.each([
+    { version: 1, planVersion: 2 },
+    { version: 2, planVersion: 1 },
+  ])('leaves an obsolete task unselected after changing to %o', async (revision) => {
+    const previous = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
+    const latest = makeBoard({
+      requirements: [makeRequirement(revision)],
+      tasks: [makeTask({ planVersion: revision.planVersion, goal: 'New task with the same ID' })],
+    })
+    const late = pendingPromise<Record<string, unknown>>()
+    const calls = stubFetch({ task: () => late.promise })
+    const board = render(baseSeed({ auto: false, feed: readyFeed(previous) }))
+    invokeArgs(oneType(board, StageBoard), 'onOpenTask', 't1', 'overview')
+    rerender()
+    runEffects()
+    expect(calls.find((call) => call.endpoint === 'task')?.body).toMatchObject({
+      reqId: 'req-1',
+      planVersion: 1,
+      taskId: 't1',
+    })
+
+    setStateOf('feed', readyFeed(latest))
+    const otherPlan = oneType(rerender(), DetailPane)
+    expect(otherPlan.props['task']).toBeNull()
+    expect(otherPlan.props['taskDetail']).toMatchObject({ data: null })
+    runEffects()
+    late.resolve({ retry: { allowed: true }, testLogTail: 'old plan detail' })
+    await flushMicrotasks()
+    const detail = oneType(rerender(), DetailPane)
+    expect(detail.props['task']).toBeNull()
+    expect(detail.props['taskDetail']).toMatchObject({ data: null })
+    expect(calls.filter((call) => call.endpoint === 'task')).toHaveLength(1)
+  })
+
   it('aborts the previous requirement detail request before reading again', () => {
     const board = makeBoard({ requirements: [makeRequirement()] })
     const pending = pendingPromise<Record<string, unknown>>()
