@@ -135,3 +135,12 @@ it('shares one pinned image between offline and interruption jobs', () => {
     expect(content).toContain('just verify-image-load')
   }
 })
+
+it('prepares the local verification base after packing the unchanged release candidate', () => {
+  const candidate = read('.github/workflows/release.yml').split('  real-host:')[0] ?? ''
+  expect(candidate.match(/just verify-image-build/g)).toHaveLength(1)
+  expect(candidate).toMatch(
+    /just package[\s\S]+just verify-image-build[\s\S]+FORGELOOP_CANDIDATE_TARBALL="\$\{files\[0\]\}" just e2e/,
+  )
+  expect(candidate).not.toContain('secrets.')
+})
