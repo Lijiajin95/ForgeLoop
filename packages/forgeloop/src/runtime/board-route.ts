@@ -1044,7 +1044,7 @@ async function saveInlineAnswer(context: BoardContext, input: InlineAnswer): Pro
  */
 function enqueueFollowUp(runtime: ForgeLoopRuntime, reqId: string): void {
   try {
-    runtime.analysisQueue.enqueue(reqId)
+    runtime.analysisQueue.enqueue(reqId, 'after-analysis')
   } catch (error) {
     if (isDuplicateEnqueue(error)) return
     throw error

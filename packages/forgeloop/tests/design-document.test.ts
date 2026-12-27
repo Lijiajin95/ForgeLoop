@@ -425,6 +425,43 @@ describe('design document session intake', () => {
     runtime.close()
   })
 
+  it('keeps one queue entry and no error when a business session revises an already analyzed document', async () => {
+    const root = projectRoot()
+    const path = 'docs/product/interactive.md'
+    const runtime = runtimeFor(root)
+    try {
+      const intake = new SessionIntake({ runtime, config: runtime.config })
+      const session = new FakeSession()
+      const next = vi.fn<PreStepNext>(() => Promise.resolve({ kind: 'enter', messages: [] }))
+      const receive = async (turn: number) =>
+        intake.handlePreStep(
+          {
+            agent: { session },
+            messages: [human('interactive-' + turn, '文档：' + path)],
+            turn,
+          },
+          next,
+        )
+      writeDoc(root, path, DOC)
+      await receive(1)
+      const first = requireValue(runtime.repo.listRequirements('testproj')[0])
+      expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(first.reqId)
+      session.events.length = 0
+      writeDoc(root, path, DOC_REVISED)
+      await receive(2)
+      expect(session.events.map((event) => event.type)).toEqual([
+        'plugin:forgeloop/intake',
+        'plugin:forgeloop/analysis',
+      ])
+      expect(runtime.repo.latestAnalysis(first.reqId)?.requirementVersion).toBe(2)
+      expect(runtime.requirementQueue.inFlight()?.requirementId).toBe(first.reqId)
+      expect(runtime.requirementQueue.pending()).toEqual([])
+      expect(runtime.repo.activeRequests()).toEqual([])
+    } finally {
+      runtime.close()
+    }
+  })
+
   it('shows a clear error when the referenced document cannot be used', async () => {
     const root = projectRoot()
     const runtime = runtimeFor(root)

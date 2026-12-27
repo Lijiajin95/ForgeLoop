@@ -708,7 +708,7 @@ export class SessionIntake {
 
   private enqueueIfReady(reqId: string, analysis: RequirementAnalysis): void {
     if (analysis.clarifications.length > 0) return
-    const outcome = this.runtime.analysisQueue.enqueue(reqId)
+    const outcome = this.runtime.analysisQueue.enqueue(reqId, 'after-analysis')
     if (!outcome.ok) this.log(`[forgeloop] 需求 ${reqId} 入队失败：${outcome.message}`)
   }
 

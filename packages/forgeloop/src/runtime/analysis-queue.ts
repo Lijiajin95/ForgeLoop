@@ -64,7 +64,7 @@ export class AnalysisQueue {
     return started ? '；已入队并开始自动分析' : '；已入队，等待研发任务空闲'
   }
 
-  enqueue(reqId: string): OperationResult {
+  enqueue(reqId: string, mode: 'explicit' | 'after-analysis' = 'explicit'): OperationResult {
     const requirement = this.deps.repo.getRequirement(reqId)
     if (!requirement) return fail('not_found', `未找到需求 ${reqId}`)
     if (isTerminal(requirement.status)) {
@@ -76,6 +76,9 @@ export class AnalysisQueue {
     }
     if (analysis.clarifications.length > 0) {
       return fail('clarification_required', `需求 ${reqId} 仍有待澄清项，不能入队`)
+    }
+    if (mode === 'after-analysis' && this.deps.queue.contains(reqId, this.deps.config.project)) {
+      return ok(`需求 ${reqId} 已在队列中，保留原有位置`, { reqId, started: false })
     }
     this.deps.queue.enqueue({
       requirementId: reqId,

@@ -77,6 +77,10 @@ export class RequirementQueue {
     })
   }
 
+  contains(requirementId: string, project: string): boolean {
+    return this.store.find(requirementId)?.project === project
+  }
+
   enqueueRevision(input: EnqueueInput): void {
     if (!this.store.requeueRevision(input.requirementId, input.project)) this.enqueue(input)
   }
