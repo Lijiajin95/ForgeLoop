@@ -10,6 +10,7 @@ import {
   candidateFingerprint,
   renderCandidateEntry,
   parseRebuildOutput,
+  prepareRebuildCorrection,
   planRebuild,
   mergeCandidateConflicts,
   summarizeRebuildPlan,
@@ -53,6 +54,7 @@ import {
   type RebuildMaterial,
   type RebuildMaterials,
 } from './library-extract.js'
+import { rebuildCorrectionPrompt } from './rebuild-prompts.js'
 import { libraryRebuildPrompt } from './prompts.js'
 import type { AgentRunRequest, AgentRunResult } from './agent-runner.js'
 import { parseSourceSessionId } from './parent-session.js'
@@ -108,11 +110,35 @@ export interface RebuildBatchLogEntry {
   readonly candidates: number
   readonly status: 'ok' | 'failed'
   readonly durationMs: number
+  readonly corrected?: number
   readonly reused?: boolean
   readonly error: string
 }
 
+interface BatchInput {
+  recovery: Recovery
+  runId: string
+  parentSessionId: string | undefined
+  projectPath: string
+  batch: readonly RebuildMaterial[]
+  errors: string[]
+  attempt?: 1 | 2
+  index: number
+  total: number
+  libraryIndex: string
+  taxonomyText: string
+  controller: AbortController
+}
+
+interface ModelReply {
+  text: string
+  reused: boolean
+  toolFree: boolean
+  error: string
+}
+
 interface BatchResult {
+  readonly corrected?: number
   readonly reused?: boolean
   readonly candidates: readonly RebuildCandidate[]
   readonly nodes: readonly TaxonomyNode[]
@@ -886,6 +912,7 @@ export class LibraryRebuildService {
         domain: plan.domainId,
         materials: batch.length,
         candidates: checked.valid.length,
+        ...(result.corrected !== undefined ? { corrected: result.corrected } : {}),
         ...(result.reused === true ? { reused: true } : {}),
         status: checked.error ? 'failed' : 'ok',
         durationMs,
@@ -900,20 +927,7 @@ export class LibraryRebuildService {
     return { merged, invalid, nodes, processedEvidence, ...batchProblems(log, discarded) }
   }
 
-  private async runBatch(input: {
-    recovery: Recovery
-    runId: string
-    parentSessionId: string | undefined
-    projectPath: string
-    batch: readonly RebuildMaterial[]
-    errors: string[]
-    attempt?: 1 | 2
-    index: number
-    total: number
-    libraryIndex: string
-    taxonomyText: string
-    controller: AbortController
-  }): Promise<BatchResult> {
+  private async runBatch(input: BatchInput): Promise<BatchResult> {
     const attempt = input.attempt ?? 1
     const prompt = libraryRebuildPrompt({
       materials: input.batch,
@@ -922,6 +936,71 @@ export class LibraryRebuildService {
       batch: input.index + 1,
       batches: input.total,
     })
+    const task =
+      attempt === 1
+        ? prompt
+        : `上次仅返回了工具调用。本轮无法执行工具，请直接根据所附证据返回候选 JSON。\n${prompt}`
+    const reply = await this.queryBatch(input, task, attempt, false)
+    const fail = (error: string): BatchResult => ({
+      error,
+      candidates: [],
+      nodes: [],
+      rejected: [],
+    })
+    if (reply.error) return fail(reply.error)
+    const retry = attempt === 1 && reply.toolFree && !input.controller.signal.aborted
+    let parsed
+    try {
+      parsed = parseRebuildOutput(reply.text, input.batch)
+    } catch (error) {
+      if (error instanceof RebuildToolCallError && retry && !reply.reused) {
+        input.errors.push(`批次 ${input.index + 1} 首次输出不可用：${error.message}，补问一次`)
+        return this.runBatch({ ...input, attempt: 2 })
+      }
+      return fail(`批次 ${input.index + 1} 输出不可用：${errorMessage(error)}`)
+    }
+    const result = { ...parsed, error: '', reused: reply.reused }
+    if (!retry || !parsed.rejected.length) return result
+    return this.correctBatch(input, reply, result)
+  }
+
+  private async correctBatch(
+    input: BatchInput,
+    reply: ModelReply,
+    result: BatchResult,
+  ): Promise<BatchResult> {
+    const correction = prepareRebuildCorrection(reply.text, result.rejected, input.batch)
+    if (!correction.requests.length) return result
+    const follow = await this.queryBatch(
+      input,
+      rebuildCorrectionPrompt(correction.requests),
+      2,
+      reply.reused,
+    )
+    if (follow.error || !follow.toolFree) {
+      input.errors.push(`批次 ${input.index + 1} 补正失败：${follow.error || '补正调用了工具'}`)
+      return result
+    }
+    try {
+      const updated = correction.apply(follow.text)
+      return {
+        ...updated,
+        error: '',
+        reused: reply.reused,
+        corrected: result.rejected.length - updated.rejected.length,
+      }
+    } catch (error) {
+      input.errors.push(`批次 ${input.index + 1} 补正结果不可用：${errorMessage(error)}`)
+      return result
+    }
+  }
+
+  private async queryBatch(
+    input: BatchInput,
+    prompt: string,
+    attempt: 1 | 2,
+    cacheOnly: boolean,
+  ): Promise<ModelReply> {
     const transcriptPath = join(
       sessionsDir(this.deps.config),
       `library-rebuild-${input.runId}-b${input.index + 1}${attempt === 2 ? '-retry' : ''}.jsonl`,
@@ -935,9 +1014,10 @@ export class LibraryRebuildService {
     const cached = state.responses[key]
     if (cached !== undefined) {
       save()
-      const parsed = parseRebuildOutput(cached, input.batch)
-      return { ...parsed, error: '', reused: true }
+      return { text: cached, reused: true, toolFree: true, error: '' }
     }
+    if (cacheOnly)
+      return { text: '', reused: false, toolFree: false, error: '缺少可核验的补正回执' }
     state.pending = key
     save()
     let result: AgentRunResult
@@ -946,10 +1026,7 @@ export class LibraryRebuildService {
         role: AGENT_PRODUCT,
         cwd: input.projectPath,
         attempt,
-        prompt:
-          attempt === 1
-            ? prompt
-            : `上次仅返回了工具调用。本轮无法执行工具，请直接根据所附证据返回候选 JSON。\n${prompt}`,
+        prompt,
         permission: 'workspace-write',
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
         transcriptPath,
@@ -961,50 +1038,26 @@ export class LibraryRebuildService {
       })
     } catch (error) {
       return {
-        candidates: [],
-        nodes: [],
+        text: '',
+        reused: false,
+        toolFree: false,
         error: `批次 ${input.index + 1} 调用失败：${errorMessage(error)}`,
-        rejected: [],
       }
     }
     state.pending = ''
-    if (result.status !== 'completed') {
+    if (result.status !== 'completed')
       return {
-        candidates: [],
-        nodes: [],
+        text: '',
+        reused: false,
+        toolFree: false,
         error: `批次 ${input.index + 1} 未完成：${result.reason || result.status}`,
-        rejected: [],
       }
-    }
-    state.responses[key] = result.text
-    save()
-    try {
-      const parsed = parseRebuildOutput(result.text, input.batch)
-      return {
-        candidates: parsed.candidates,
-        nodes: parsed.nodes,
-        error: '',
-        rejected: parsed.rejected,
-      }
-    } catch (error) {
-      delete state.responses[key]
+    const toolFree = result.toolCalls.length === 0
+    if (toolFree) {
+      state.responses[key] = result.text
       save()
-      if (
-        error instanceof RebuildToolCallError &&
-        attempt === 1 &&
-        result.toolCalls.length === 0 &&
-        !input.controller.signal.aborted
-      ) {
-        input.errors.push(`批次 ${input.index + 1} 首次输出不可用：${error.message}，补问一次`)
-        return this.runBatch({ ...input, attempt: 2 })
-      }
-      return {
-        candidates: [],
-        nodes: [],
-        error: `批次 ${input.index + 1} 输出不可用：${errorMessage(error)}`,
-        rejected: [],
-      }
     }
+    return { text: result.text, reused: false, toolFree, error: '' }
   }
 
   private patch(

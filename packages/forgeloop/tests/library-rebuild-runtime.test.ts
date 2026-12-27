@@ -212,6 +212,168 @@ function setup(
   return { dir, service, config, store, calls, entryPath: join(dir, 'docs/product/library') }
 }
 
+describe('targeted rebuild correction', () => {
+  const missing = candidateJson({ id: 'rules.missing', topics: undefined })
+  const good = candidateJson({ id: 'rules.ready', title: '已核对的独立规则' })
+  const fix = { index: 1, id: 'rules.missing', topics: ['order.cancel'] }
+  const start = { by: 'operator', source: 'test' }
+
+  it('repairs the missing topic once and preserves the original rule and the good sibling', async () => {
+    const { service, calls, dir } = setup((req) =>
+      asyncResult(() =>
+        completed(
+          JSON.stringify(
+            req.attempt === 2
+              ? {
+                  corrections: [
+                    { ...fix, title: '外来变更', behavior: '不可重写的字段' },
+                    { index: 0, id: 'rules.ready', topics: ['rewritten'] },
+                  ],
+                }
+              : { candidates: [good, missing] },
+          ),
+        ),
+      ),
+    )
+    const { runId } = await service.start(start)
+    await service.whenIdle()
+    const row = requireValue(service.status(runId))
+    expect(row).toMatchObject({ status: 'done', published: 2, error: '' })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]?.tools).toBe('none')
+    expect(calls[1]?.prompt).toContain('rules.missing')
+    expect(calls[1]?.prompt).not.toContain('已核对的独立规则')
+    expect(calls[1]?.transcriptPath).not.toBe(calls[0]?.transcriptPath)
+    const entries = loadLibrary(dir).entries.map((x) => x.entry)
+    expect(entries.find((e) => e.id === 'rules.ready')?.topics).toEqual(['order.cancel'])
+    const entry = requireValue(entries.find((e) => e.id === 'rules.missing'))
+    expect(entry.topics).toEqual(['order.cancel'])
+    expect(entry.title).toBe('已发货订单的取消')
+    expect(entry.body).not.toContain('不可重写的字段')
+    expect(JSON.parse(readFileSync(join(row.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      remainingMaterials: 0,
+    })
+    expect(batchLogOf(row)).toMatchObject([{ corrected: 1 }])
+  })
+
+  it.each([
+    { corrections: [{ ...fix, id: 'rules.unknown' }] },
+    { corrections: [{ ...fix, index: 0 }] },
+    { corrections: [{ ...fix, topics: [] }] },
+    { corrections: [fix, fix] },
+    { candidates: [candidateJson({ id: 'rules.new' })] },
+    null,
+  ])('rejects invalid or ambiguous repairs without losing valid rules %#', async (reply) => {
+    const { service, calls, dir } = setup((req) =>
+      asyncResult(() =>
+        req.attempt === 2
+          ? reply
+            ? completed(JSON.stringify(reply))
+            : failed('network')
+          : completed(JSON.stringify({ candidates: [good, missing] })),
+      ),
+    )
+    const { runId } = await service.start(start)
+    await service.whenIdle()
+    const row = requireValue(service.status(runId))
+    expect(calls).toHaveLength(2)
+    expect(row).toMatchObject({ status: 'done', published: 1 })
+    expect(row.error).toContain('部分完成')
+    expect(loadLibrary(dir).entries.map((x) => x.entry.id)).toEqual(['rules.ready'])
+    expect(JSON.parse(readFileSync(join(row.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      remainingMaterials: 1,
+    })
+  })
+
+  it.each([true, false])(
+    'only takes a shorter excerpt from the original citation (%s)',
+    async (allowed) => {
+      const excerpt = '每个订单在签收前可以取消。'.repeat(35)
+      const result = allowed ? '每个订单在签收前可以取消。' : '材料里另一条不相关的真实摘录'
+      const { service, calls, dir } = setup((req) =>
+        asyncResult(() => {
+          if (req.attempt === 2)
+            return completed(
+              JSON.stringify({
+                corrections: [
+                  { index: 0, id: 'rules.long', excerpts: [{ index: 0, excerpt: result }] },
+                ],
+              }),
+            )
+          const evidence_id = req.prompt.match(/EV-[a-f0-9]{12}/u)?.[0]
+          return completed(
+            JSON.stringify({
+              candidates: [
+                candidateJson({ id: 'rules.long', evidence: [{ evidence_id, excerpt }] }),
+              ],
+            }),
+          )
+        }),
+      )
+      writeFileSync(join(dir, 'docs/order.md'), excerpt + '材料里另一条不相关的真实摘录')
+      const { runId } = await service.start(start)
+      await service.whenIdle()
+      expect(calls).toHaveLength(2)
+      expect(service.status(runId)).toMatchObject(
+        allowed ? { status: 'done', published: 1 } : { status: 'failed', published: 0 },
+      )
+      if (allowed) expect(loadLibrary(dir).entries[0]?.entry.body).toContain('摘录：' + result)
+    },
+  )
+
+  it.each(['invalid', 'tool'])('retains good rules when the correction is %s', async (fault) => {
+    const { service, calls } = setup((req) =>
+      asyncResult(() => {
+        if (req.attempt === 1) return completed(JSON.stringify({ candidates: [good, missing] }))
+        return fault === 'tool'
+          ? { ...completed(JSON.stringify({ corrections: [fix] })), toolCalls: ['read'] }
+          : completed('broken json')
+      }),
+    )
+    await service.start(start)
+    await service.whenIdle()
+    expect(calls).toHaveLength(2)
+    expect(service.status()).toMatchObject({ published: 1, status: 'done' })
+  })
+
+  it('does not start a third call after the tool-only retry', async () => {
+    const { service, calls } = setup((req) =>
+      asyncResult(() =>
+        req.attempt === 1
+          ? completed('<｜DSML｜ calls>ignored</｜DSML｜ calls>')
+          : completed(JSON.stringify({ candidates: [good, missing] })),
+      ),
+    )
+    await service.start(start)
+    await service.whenIdle()
+    expect(calls).toHaveLength(2)
+    expect(service.status()).toMatchObject({ published: 1, status: 'done' })
+  })
+
+  it('still rejects an unsupported excerpt after topics were supplied', async () => {
+    const bad = {
+      ...missing,
+      evidence: [{ evidence_id: 'EV-67a46f1fd9b2', excerpt: '原始材料中不存在的内容' }],
+    }
+    const { service, calls, dir } = setup((req) =>
+      asyncResult(() =>
+        completed(
+          JSON.stringify(
+            req.attempt === 2
+              ? { corrections: [{ ...fix, evidence: good['evidence'] }] }
+              : { candidates: [good, bad] },
+          ),
+        ),
+      ),
+    )
+    await service.start(start)
+    await service.whenIdle()
+    expect(calls).toHaveLength(2)
+    expect(loadLibrary(dir).entries.map((x) => x.entry.id)).toEqual(['rules.ready'])
+    expect(service.status()?.error).toContain('部分完成')
+  })
+})
+
 describe('library rebuild batch recovery', () => {
   it('reconciles persisted model output after a restart without requesting it twice', async () => {
     const { service, store, calls, dir } = setup(() =>
