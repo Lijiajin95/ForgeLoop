@@ -587,7 +587,7 @@ exports[`runtime empty-state payloads > keeps status, reliability, ops, requests
     "source": "current",
   },
   "project": "demo",
-  "revision": "b5a01ffced0c8f00",
+  "revision": "7dc588cb39fdb23c",
   "runtime": {
     "businessReview": {
       "pass": 0,
@@ -822,11 +822,13 @@ exports[`runtime empty-state payloads > keeps status, reliability, ops, requests
       "consistencyAnomalies": 0,
       "coveredScenarios": 0,
       "detectionRate": null,
+      "detectionSamples": 0,
       "duplicateSideEffects": 0,
       "failed": 0,
       "humanInterventions": 0,
       "records": 0,
       "recoveryCorrectRate": null,
+      "recoveryCorrectSamples": 0,
       "recoveryP50Ms": null,
       "recoveryP95Ms": null,
       "recoverySamples": 0,

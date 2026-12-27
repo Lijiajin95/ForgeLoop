@@ -12,8 +12,7 @@ export const NS = 'forgeloop-board'
 export const BOARD_PATH = '/api/forgeloop/board'
 /** 与服务端 TERMINAL_STATUSES 保持一致：committed 也是终态，不再算“进行中”。 */
 export const TERMINAL_STATUSES = new Set(['committed', 'accepted', 'rejected', 'cancelled'])
-/** 一级页面顺序：工作台（复用 hierarchy 入口）、产品、度量、运维。 */
-export const PAGE_VIEWS = ['hierarchy', 'product', 'reliability', 'ops']
+export const PAGE_VIEWS = ['hierarchy', 'reliability'] as const
 /** 页面请求的默认条数；服务端上限同为 100。 */
 export const BOARD_LIMIT = 100
 /** 待办队列每页条数；服务端另有 1..100 的校验。 */
@@ -142,10 +141,11 @@ export function libraryTopicDirectory(
   entries: readonly LibraryEntryView[],
   nodes: readonly LibraryTopicView[],
 ) {
-  const counts = new Map<string, number>(nodes.map((node: LibraryTopicView) => [node.id, 0]))
+  const domains = new Set(nodes.map((node) => node.id))
+  const counts = new Map<string, number>()
   let unclassified = 0
   for (const entry of entries) {
-    if (counts.has(entry.domain)) counts.set(entry.domain, (counts.get(entry.domain) ?? 0) + 1)
+    if (domains.has(entry.domain)) counts.set(entry.domain, (counts.get(entry.domain) ?? 0) + 1)
     else unclassified += 1
   }
   const roots = nodes
@@ -155,13 +155,13 @@ export function libraryTopicDirectory(
         .filter((child: LibraryTopicView) => child.parent === node.id)
         .map((child: LibraryTopicView) => ({
           ...child,
-          count: counts.get(child.id),
+          count: counts.get(child.id) ?? 0,
         }))
       return {
         ...node,
         children,
         count: children.reduce(
-          (count: number, child) => count + (child.count ?? 0),
+          (count: number, child) => count + child.count,
           counts.get(node.id) ?? 0,
         ),
       }
@@ -226,10 +226,10 @@ export function reliabilityVerdict(
   report: ReliabilityContract.ReliabilityReportView | null | undefined,
 ) {
   const snapshot = report?.snapshot
-  if (!snapshot) return { tone: 'idle', code: 'missing' }
+  if (!snapshot) return { tone: 'idle', code: 'missing' } as const
   const availability = snapshot.availability
-  if (availability === 'missing') return { tone: 'idle', code: 'missing' }
-  if (availability === 'invalid') return { tone: 'error', code: 'invalid' }
+  if (availability === 'missing') return { tone: 'idle', code: 'missing' } as const
+  if (availability === 'invalid') return { tone: 'error', code: 'invalid' } as const
   const gates = snapshot.gates
   const failedGates = gates.filter(
     (gate: ReliabilityContract.ReliabilityGate) => gate.status === 'fail',
@@ -243,10 +243,10 @@ export function reliabilityVerdict(
       ).length
     : 0
   if (failedGates > 0 || failedTests > 0 || lowCoverage > 0) {
-    return { tone: 'error', code: 'failed', failedGates, failedTests, lowCoverage }
+    return { tone: 'error', code: 'failed', failedGates, failedTests, lowCoverage } as const
   }
-  if (availability === 'stale') return { tone: 'warn', code: 'stale' }
-  return { tone: 'success', code: 'pass' }
+  if (availability === 'stale') return { tone: 'warn', code: 'stale' } as const
+  return { tone: 'success', code: 'pass' } as const
 }
 /**
  * 业务要点与验收的对应：按分析里的 BP 编号分组。

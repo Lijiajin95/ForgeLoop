@@ -73,11 +73,19 @@ export function domainDescendants(taxonomy: LibraryTaxonomy, id: string): Set<st
 
 const ANALYSIS_LIBRARY_BATCH = 16
 
+function searchText(value: string): string {
+  return value
+    .toLocaleLowerCase()
+    .replaceAll('历史数据对比', '历史对比')
+    .replaceAll('部署前门禁', '部署门禁')
+}
+
 function appearsIn(text: string, terms: readonly string[]): boolean {
   return terms.some((term) => {
     if (term.length < 2) return false
-    if (text.includes(term.toLocaleLowerCase())) return true
-    const pair = /^(\p{Script=Han}{2})(\p{Script=Han}{2})$/u.exec(term)
+    const normalized = searchText(term)
+    if (text.includes(normalized)) return true
+    const pair = /^(\p{Script=Han}{2})(\p{Script=Han}{2})$/u.exec(normalized)
     return pair !== null && new RegExp(`${pair[1]}\\p{Script=Han}{1,2}${pair[2]}`, 'u').test(text)
   })
 }
@@ -89,7 +97,7 @@ export function applicableLibraryEntries(
 ): LibraryEntry[] {
   const active = entries.filter((entry) => entry.status !== 'superseded')
   if (active.length <= ANALYSIS_LIBRARY_BATCH) return active
-  const text = requirementText.toLocaleLowerCase()
+  const text = searchText(requirementText)
   const scopes = new Set(
     taxonomy.nodes
       .filter((node) => appearsIn(text, [node.name, node.id, ...node.aliases]))
@@ -107,7 +115,9 @@ export function applicableLibraryEntries(
       (entry.status === 'confirmed' && !classified.has(entry.id)) ||
       relevant.has(entry.id) ||
       appearsIn(text, [entry.id, entry.title, ...entry.topics]) ||
-      (entry.title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase)),
+      (entry.title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) =>
+        text.includes(searchText(phrase)),
+      ),
   )
   return [
     ...matches.filter((entry) => entry.status === 'confirmed'),

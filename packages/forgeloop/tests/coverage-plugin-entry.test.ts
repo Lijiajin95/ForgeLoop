@@ -177,3 +177,36 @@ describe('plugin entry wiring', () => {
     }).toThrow('effect 服务')
   })
 })
+
+it('reports the registered business preset and releases it when the runtime closes', async () => {
+  const hosted = host({ inject: false })
+  const disposed: string[] = []
+  hosted.ctx['agentPresets'] = {
+    register: ({ id }: { id: string }) =>
+      Promise.resolve(() => {
+        disposed.push(id)
+        return Promise.resolve()
+      }),
+  }
+  apply(hosted.ctx, rawConfig(), FAST_MODE)
+  await vi.waitFor(() => expect(logs.join(' ')).toContain('已注册业务会话 preset forgeloop'))
+  const close = cleanups.pop()
+  await close?.()
+  expect(disposed).toContain('forgeloop')
+})
+
+it('rejects malformed host configuration before registering tools when no profile exists', () => {
+  const hosted = host()
+  const entry: unknown = apply
+  if (typeof entry !== 'function') throw new Error('Missing plugin entry')
+  vi.stubEnv('FORGELOOP_CONFIG', join(root, 'missing.json'))
+  try {
+    expect(() => {
+      Reflect.apply(entry, undefined, [hosted.ctx, 'bad config'])
+    }).toThrow('ForgeLoop 配置缺失')
+    expect(registrations).toEqual([])
+    expect(hosted.registered).toEqual([])
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})

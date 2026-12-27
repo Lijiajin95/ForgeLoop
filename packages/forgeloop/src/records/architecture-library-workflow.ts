@@ -118,7 +118,7 @@ function costSample(
   chain: TaskEvidenceChain,
   item: Record<string, unknown>,
   cutoff: string,
-): { readonly sample?: ObservationSample; readonly reason?: string } {
+): { readonly sample: ObservationSample } | { readonly reason: string } {
   const seconds = chain.runSeconds
   const rework = item['reworkMs']
   const debt = item['debtMs']
@@ -174,11 +174,8 @@ function costs(
     }
     seen.add(id)
     const outcome = costSample(chain, item, cutoff)
-    if (outcome.reason !== undefined) {
-      reasons.push(outcome.reason)
-      continue
-    }
-    if (outcome.sample !== undefined) samples.push(outcome.sample)
+    if ('reason' in outcome) reasons.push(outcome.reason)
+    else samples.push(outcome.sample)
   }
   return { samples, exclusions: countExclusions(reasons) }
 }
@@ -216,7 +213,7 @@ function releases(db: DatabaseSync, project: string, commit: string, raw: unknow
     const entry = releaseEntry(value)
     if (!entry) return []
     const { intents, requirement, required } = entry
-    const times: string[] = []
+    let last = ''
     const artifacts = new Set<string>()
     for (const intent of intents) {
       if (typeof intent !== 'string' || seen.has(intent)) return []
@@ -228,13 +225,11 @@ function releases(db: DatabaseSync, project: string, commit: string, raw: unknow
         typeof row['artifact_sha256'] !== 'string'
       )
         return []
-      times.push(row['updated_at'])
+      if (row['updated_at'] > last) last = row['updated_at']
       artifacts.add(row['artifact_sha256'])
     }
     if (required && artifacts.size < 2) return []
     for (const intent of intents) seen.add(String(intent))
-    const last = times.sort().at(-1)
-    if (last === undefined) return []
     return [
       {
         id: JSON.stringify(intents.sort()),

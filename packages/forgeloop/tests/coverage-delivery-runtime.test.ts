@@ -1,3 +1,4 @@
+import { runFormalTest } from '../src/runtime/formal-test.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig } from '../src/config.js'
 import { parseTaskPlanDraft, type TaskPlan } from '../src/domain/task-plan.js'
@@ -164,16 +165,26 @@ it('withdraws a staged candidate after a late stop and leaves the target intact'
 })
 const now = '2026-12-01T00:00:00.000Z'
 const runtimes: ForgeLoopRuntime[] = []
-function pipelineCase(text: string, allowCodeCommit = true, activeRoots: string[] = []) {
+function pipelineCase(
+  text: string,
+  allowCodeCommit = true,
+  activeRoots: string[] = [],
+  {
+    devPrecheckCommand = [],
+    formalTest = runFormalTest,
+  }: { devPrecheckCommand?: string[]; formalTest?: typeof runFormalTest } = {},
+) {
   const { projectPath, candidateBaseline } = fixture()
   const runtime = new ForgeLoopRuntime({
     ctx: {},
+    formalTest,
     config: resolveConfig({
       project: 'demo',
       projectPath,
       recordsRoot: temp(),
       agent: { timeoutSeconds: 10 },
       activeRoots,
+      devPrecheckCommand,
       autonomy: {
         allowCodeCommit,
         commitCheckCommand: [process.execPath, '-e', 'process.exit(0)'],
@@ -406,3 +417,188 @@ it('distinguishes an absent full suite from a configured command with blank sepa
     parseTaskPlanDraft(task, { ...taskContext, fullSuiteCommand: [' pnpm ', ' ', ' test '] }),
   ).toThrow(/check-source.*提交门全量命令/u)
 })
+
+it.each([true, false])(
+  'rechecks affected tasks before checkpointing (extra precheck %s)',
+  async (extra) => {
+    const { advance, input, requirement } = pipelineCase('Update source.txt', true, [], {
+      devPrecheckCommand: extra
+        ? [
+            process.execPath,
+            '-e',
+            `const body=require('node:fs').readFileSync('source.txt','utf8'); if (body==='lint') {console.error('lint rejected the repair');process.exit(1)}`,
+          ]
+        : [],
+    })
+    const checks = join(temp(), 'calls')
+    const targeted = [
+      process.execPath,
+      '-e',
+      `const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(checks)},'x');if(fs.readFileSync('source.txt','utf8')==='broken') {console.error('targeted check rejected the repair');process.exit(1)}`,
+    ]
+    const plan = {
+      ...input.plan,
+      tasks: input.plan.tasks.flatMap((t) => [
+        { ...t, testCommand: targeted },
+        { ...t, taskId: 't2', testCommand: targeted },
+        {
+          ...t,
+          taskId: 'other',
+          files: ['unrelated.txt'],
+          testCommand: [process.execPath, '-e', 'process.exit(1)'],
+        },
+      ]),
+    }
+    const prompts: string[] = []
+    const session: AgentSession = {
+      sessionId: 'dev',
+      close: () => Promise.resolve(),
+      send: ({ prompt, transcriptPath }) => {
+        prompts.push(prompt)
+        expect(git(input.workspace, 'rev-parse', 'HEAD').trim()).toBe(input.baselineCommit)
+        writeFileSync(
+          join(input.workspace, 'source.txt'),
+          prompts.length === 1 ? 'broken' : extra && prompts.length === 2 ? 'lint' : 'fixed',
+        )
+        return Promise.resolve({
+          status: prompts.length <= 3 ? 'completed' : 'aborted',
+          sessionId: 'dev',
+          text: '',
+          reason: 'stop',
+          transcriptPath,
+          durationMs: 10,
+          toolCalls: [],
+        })
+      },
+    }
+    const result = await advance.repairCandidate({
+      ...input,
+      plan,
+      requirement,
+      session,
+      blocking: ['fix source'],
+      candidate: { candidateSha256: 'a'.repeat(64) },
+      signal: new AbortController().signal,
+      round: 2,
+    })
+    expect(result).toEqual({ ok: true })
+    expect(prompts).toHaveLength(extra ? 3 : 2)
+    expect(prompts[1]).toContain('targeted check rejected the repair')
+    if (extra) expect(prompts[2]).toContain('lint rejected the repair')
+    expect(readFileSync(checks, 'utf8')).toBe(extra ? 'xxx' : 'xx')
+    expect(git(input.workspace, 'show', 'HEAD:source.txt')).toBe('fixed')
+    expect(
+      git(input.workspace, 'rev-list', '--count', input.baselineCommit + '..HEAD').trim(),
+    ).toBe('1')
+  },
+)
+
+it.each(['index', 'HEAD'])(
+  'stops the repair when an engineering command changes %s',
+  async (target) => {
+    const { advance, input, requirement } = pipelineCase('Change source.txt', true, [], {
+      devPrecheckCommand: [
+        process.execPath,
+        '-e',
+        target === 'HEAD'
+          ? "require('node:child_process').execFileSync('git',['commit','-qm','external commit'])"
+          : "require('node:fs').writeFileSync('unexpected.txt','unexpected'); require('node:child_process').execFileSync('git',['add','unexpected.txt'])",
+      ],
+    })
+    const session: AgentSession = {
+      sessionId: 'dev',
+      close: () => Promise.resolve(),
+      send: ({ transcriptPath }) => {
+        writeFileSync(join(input.workspace, 'source.txt'), 'updated')
+        return Promise.resolve({
+          status: 'completed',
+          text: '',
+          sessionId: 'dev',
+          reason: '',
+          toolCalls: [],
+          durationMs: 5,
+          transcriptPath,
+        })
+      },
+    }
+    const result = await advance.repairCandidate({
+      ...input,
+      requirement,
+      session,
+      blocking: ['repair'],
+      candidate: { candidateSha256: 'a'.repeat(64) },
+      signal: new AbortController().signal,
+      round: 1,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.ok ? '' : result.reason).toContain('预检期间')
+    if (target === 'HEAD') {
+      expect(git(input.workspace, 'log', '-1', '--format=%s').trim()).toBe('external commit')
+      expect(git(input.workspace, 'show', 'HEAD:source.txt')).toBe('updated')
+    } else {
+      expect(git(input.workspace, 'rev-parse', 'HEAD').trim()).toBe(input.baselineCommit)
+      expect(readFileSync(join(input.workspace, 'unexpected.txt'), 'utf8')).toBe('unexpected')
+    }
+  },
+)
+
+it.each(['stop', 'abort', 'after-test'])(
+  'retains repair work without committing when %s arrives during repair',
+  async (trigger) => {
+    const controller = new AbortController()
+    const { advance, input, requirement, repo } = pipelineCase('Update source.txt', true, [], {
+      devPrecheckCommand: trigger === 'after-test' ? ['node', '--version'] : [],
+      formalTest: async (request) => {
+        const result = await runFormalTest(request)
+        controller.abort()
+        return result
+      },
+    })
+    const session: AgentSession = {
+      sessionId: 'dev',
+      close: () => Promise.resolve(),
+      send: ({ transcriptPath }) => {
+        writeFileSync(join(input.workspace, 'source.txt'), 'repair\n')
+        if (trigger === 'stop') {
+          repo.recordStop({
+            requirementId: 'r1',
+            requestedBy: 'fixture',
+            reason: 'pause',
+            requestedAt: now,
+          })
+        } else if (trigger === 'abort') {
+          controller.abort()
+        }
+        return Promise.resolve({
+          status: 'completed',
+          sessionId: 'dev',
+          text: '',
+          reason: '',
+          transcriptPath,
+          durationMs: 10,
+          toolCalls: [],
+        })
+      },
+    }
+    const outcome = await advance.repairCandidate({
+      ...input,
+      requirement,
+      blocking: ['repair'],
+      session,
+      signal: controller.signal,
+      candidate: { candidateSha256: 'a'.repeat(64) },
+      round: 1,
+    })
+    expect(outcome).toEqual({
+      ok: false,
+      reason:
+        trigger === 'stop'
+          ? '需求 r1 已收到停止请求；不再产生新提交'
+          : '停止请求：修复未完成，现场保留',
+    })
+    if (trigger !== 'after-test')
+      expect(git(input.workspace, 'diff', '--cached', '--name-only')).toBe('')
+    expect(readFileSync(join(input.workspace, 'source.txt'), 'utf8')).toBe('repair\n')
+    expect(git(input.workspace, 'rev-parse', 'HEAD').trim()).toBe(input.baselineCommit)
+  },
+)

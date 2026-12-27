@@ -33,7 +33,7 @@ export class ReviewStore {
     const row = this.db
       .prepare('SELECT MAX(review_version) AS version FROM requirement_reviews WHERE req_id = ?')
       .get(reqId)
-    return num(asRecord(row) ?? {}, 'version') + 1
+    return num(row, 'version') + 1
   }
 
   record(review: RequirementReview): void {

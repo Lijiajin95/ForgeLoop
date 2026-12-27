@@ -65,7 +65,7 @@ export function changedFilesFromDiff(diff: string): string[] {
 
 export function outsideActiveSource(
   plan: TaskPlan,
-  roots?: readonly string[],
+  roots: readonly string[] = [],
 ): LanguageViolation[] {
   const violations: LanguageViolation[] = []
   for (const task of plan.tasks) {
@@ -75,7 +75,7 @@ export function outsideActiveSource(
           taskId: task.taskId,
           field: 'files',
           value: file,
-          reason: `文件不在当前活动工程范围（${roots && roots.length > 0 ? roots.join('、') : '（未配置）'}）`,
+          reason: `文件不在当前活动工程范围（${roots.join('、')}）`,
         })
       }
     }
@@ -93,13 +93,13 @@ export function unknownPackages(
   const violations: LanguageViolation[] = []
   for (const task of plan.tasks) {
     for (const file of task.files) {
-      const match = /^packages\/([^/]+)\//.exec(file)
-      if (match && !known.has(match[1] ?? '')) {
+      const name = /^packages\/([^/]+)\//.exec(file)?.[1]
+      if (name !== undefined && !known.has(name)) {
         violations.push({
           taskId: task.taskId,
           field: 'files',
           value: file,
-          reason: `包 packages/${match[1]} 不存在；只能修改已存在的包`,
+          reason: `包 packages/${name} 不存在；只能修改已存在的包`,
         })
       }
     }

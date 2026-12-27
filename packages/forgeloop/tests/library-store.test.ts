@@ -44,6 +44,63 @@ function syncEntry(value: LibraryEntry, sha256 = 'aa', bytes = 2): LibrarySyncEn
 }
 
 describe('library index store', () => {
+  it('refuses an imported draft without a provenance kind before storing it', () => {
+    const draft = entry({ provenanceKind: undefined })
+    expect(() => store.upsertOne(syncEntry(draft), 't1')).toThrow('来源无法核实')
+    expect(store.byId(draft.id)).toBeNull()
+  })
+
+  it('preserves confirmed content across stale writes and project-file refreshes', () => {
+    const version = {
+      id: 'a',
+      version: 1,
+      status: 'confirmed',
+      domain: 'rule',
+      bodySha256: 'digest',
+      bytes: 4,
+      path: 'entries/a/1.md',
+      changeReason: 'publish',
+      changedBy: 'editor',
+      triggerReq: '',
+      createdAt: 't1',
+    } as const
+    store.publishVersion(version, entry(), null)
+    const expected = { version: 1, sha256: 'digest' }
+    expect(() => store.publishVersion({ ...version, version: 3 }, entry(), expected)).toThrow(
+      '版本号已变化',
+    )
+    expect(() =>
+      store.publishVersion({ ...version, version: 2 }, entry({ status: 'draft' }), expected),
+    ).toThrow('不能将已确认条目降级')
+    for (const number of [0, -1, 1.5]) {
+      expect(() => store.insertVersion({ ...version, version: number })).toThrow(
+        '版本号必须是正整数',
+      )
+    }
+    store.syncProjectFiles(
+      [
+        syncEntry(entry({ title: 'legacy' })),
+        syncEntry(entry({ id: 'b', bodySha256: 'unpublished' })),
+      ],
+      't2',
+    )
+    expect(store.byId('a')).toMatchObject({
+      title: 'A',
+      status: 'confirmed',
+      entryVersion: 1,
+      missing: false,
+    })
+    expect(store.byId('b')).toBeNull()
+    expect(store.versions('a')).toHaveLength(1)
+    for (const always of [true, false]) {
+      store.reconcileVersioned(
+        [{ ...version, source: 'code', provenanceKind: 'code', always }],
+        't3',
+      )
+      expect(store.byId('a')?.always).toBe(always)
+    }
+  })
+
   it('round-trips entries and reads one by id', () => {
     store.sync(
       [

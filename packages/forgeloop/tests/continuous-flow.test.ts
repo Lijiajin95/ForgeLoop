@@ -1,11 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as ciGate from '../src/runtime/ci-gate.js'
+import { seedPriorTaskFailures } from './support/continuous-task-history.js'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
-import { evidenceDir, resolveConfig } from '../src/config.js'
+import { evidenceDir, resolveConfig, type RawCiConfig } from '../src/config.js'
 import type {
   AgentOpenRequest,
   AgentRunRequest,
@@ -662,6 +664,7 @@ function boundSessionId(reqId: string, requirementVersion = 1): string {
 function makeRuntime(
   runner: AgentLike,
   autonomy: {
+    ci?: RawCiConfig
     allowCodeCommit?: boolean
     commitCheckCommand?: string[]
     failureRoundsPerGrant?: number
@@ -677,6 +680,7 @@ function makeRuntime(
       owner: 'owner',
       pollSeconds: 1,
       autoAdvance: true,
+      ...(autonomy.ci ? { ci: autonomy.ci } : {}),
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
       formalTestTimeoutSeconds: 30,
       maxTaskAttempts: 2,
@@ -2011,4 +2015,109 @@ describe('legacy execution removal', () => {
     expect(outcome.state).toBe('failed')
     expect(outcome.detail).toContain('需求未准入')
   })
+})
+
+describe('continuous runtime gate evidence', { timeout: 60000 }, () => {
+  async function queuedAdvance() {
+    const reqId = reqIdOf(submitReq('dsh-session:runtime-gates:message-1'))
+    expect((await runNext(reqId, 'analyze')).state).toBe('done')
+    expect(runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())).toContain(reqId)
+    return reqId
+  }
+
+  it.each(['success', 'failure'])(
+    'waits for required checks on the same commit and honors %s',
+    async (conclusion) => {
+      const checks = vi
+        .spyOn(ciGate, 'readGithubChecks')
+        .mockResolvedValueOnce([{ name: 'quality', status: 'in_progress', conclusion: null }])
+        .mockResolvedValue([{ name: 'quality', status: 'completed', conclusion }])
+      try {
+        runtime.close()
+        runtime = makeRuntime(runner, {
+          ci: {
+            enabled: true,
+            repo: 'test/fixture',
+            requiredChecks: ['quality'],
+            timeoutSeconds: 20,
+            pollSeconds: 1,
+          },
+        })
+        const original = git(project, ['rev-parse', 'HEAD'])
+        const reqId = await queuedAdvance()
+        const outcome = await runNext(reqId, 'advance')
+        const checkpoint = git(boundWorkspace(reqId), ['rev-parse', 'HEAD'])
+        expect(checks.mock.calls.map(([repo, sha, cwd]) => ({ repo, sha, cwd }))).toEqual([
+          { repo: 'test/fixture', sha: checkpoint, cwd: project },
+          { repo: 'test/fixture', sha: checkpoint, cwd: project },
+        ])
+        if (conclusion === 'failure') {
+          expect(outcome).toEqual({ state: 'failed', detail: 'CI 检查未通过：quality' })
+          expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
+          expect(runtime.repo.latestCommit(reqId)).toBeNull()
+          expect(git(project, ['rev-parse', 'HEAD'])).toBe(original)
+        } else {
+          expect(outcome.state, outcome.detail).toBe('done')
+          expect(runtime.repo.getRequirement(reqId)?.status).toBe(COMMITTED)
+          const candidate = requireValue(runtime.repo.latestCodeCandidate(reqId, 1))
+          const handoff = await runtime.deliveryHandoff.tick()
+          expect(handoff).toMatchObject({ failed: 1, built: 0, applied: 0 })
+          const recorded = runtime.repo.deliveryStore.handoff(reqId, candidate.candidateSha256, '')
+          expect(recorded?.state).toBe('build_failed')
+          expect(recorded?.detail).toContain('未配置')
+          expect(Date.parse(requireValue(recorded).updatedAt)).toBeGreaterThan(0)
+          expect((await runtime.deliveryHandoff.tick()).failed).toBe(0)
+        }
+      } finally {
+        checks.mockRestore()
+      }
+    },
+  )
+
+  it('includes the last two failures and only the tail of the prior formal test when retrying', async () => {
+    const reqId = await queuedAdvance()
+    seedPriorTaskFailures(runtime, reqId)
+    const outcome = await runNext(reqId, 'advance')
+    expect(outcome.state, outcome.detail).toBe('done')
+    const first = requireValue(runner.devPrompts[0])
+    expect(first).toContain('上一次任务运行（failed）：未记录原因')
+    expect(first).toContain('a-failure-2 prior error 2；a-failure-3 prior error 3')
+    expect(first).not.toContain('prior error 1')
+    expect(first).toContain('specific final error')
+    expect(first).not.toContain('omit-this-prefix')
+  })
+
+  it.each(['unavailable', 'repair-timeout', 'integration'])(
+    'fails closed for architecture checkpoint %s',
+    async (phase) => {
+      const trusted = mkdtempSync(join(tmpdir(), 'forgeloop-checker-failure-'))
+      try {
+        const governance = fixtureArchitecture(trusted)
+        const corruptChecker = () =>
+          writeFileSync(governance.checkerPath, "console.log('malformed report')\n")
+        runner = fakeRunner({
+          repairTimeout: phase === 'repair-timeout',
+          ...(phase === 'integration' ? { onVerifyExecution: corruptChecker } : {}),
+        })
+        runtime.close()
+        runtime = makeRuntime(runner, { architectureGovernance: governance })
+        if (phase === 'unavailable') corruptChecker()
+        const reqId = await queuedAdvance()
+        const outcome = await runNext(reqId, 'advance')
+        expect(outcome.state, outcome.detail).toBe('failed')
+        const expected =
+          phase === 'unavailable'
+            ? '架构检查器没有生成可读报告'
+            : phase === 'repair-timeout'
+              ? '架构定向修复未完成'
+              : '提交前架构复核阻断'
+        expect(outcome.detail).toContain(expected)
+        expect(runtime.repo.latestCommit(reqId)).toBeNull()
+        expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
+        expect(existsSync(join(project, 'docs', 'a.md'))).toBe(false)
+      } finally {
+        rmSync(trusted, { recursive: true, force: true })
+      }
+    },
+  )
 })

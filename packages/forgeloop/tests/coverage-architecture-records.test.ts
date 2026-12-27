@@ -1,11 +1,24 @@
 import { createHash } from 'node:crypto'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { projectDeliveryCosts } from '../src/records/architecture-delivery.js'
+import { deflateSync } from 'node:zlib'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  architectureSyncStatus,
+  claimArchitectureWrite,
+  invalidWindowCommits,
+  libraryStamp,
+  queueArchitectureSync,
+} from '../src/records/architecture-mainline.js'
+import { appendReview, reviewHistory } from '../src/records/architecture-semantic-reviews.js'
+import {
+  projectDeliveryCosts,
+  recordExecutionBaseline,
+} from '../src/records/architecture-delivery.js'
 import { taskEvidenceChains } from '../src/records/architecture-evidence-chain.js'
 import { libraryWorkflowEvidence } from '../src/records/architecture-library-workflow.js'
 import { workflowObservationBatches } from '../src/records/architecture-workflow-observations.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import { requireValue } from './support/runtime.js'
 
 const start = '2026-12-20T00:00:00.000Z'
 const at = '2026-12-20T00:01:00.000Z'
@@ -34,6 +47,209 @@ afterEach(() => db.close())
 function hash(text: string) {
   return createHash('sha256').update(text).digest('hex')
 }
+
+describe('architecture status and provenance', () => {
+  it('reads a legacy database without sync status or semantic review tables', () => {
+    db.handle.exec(
+      'DROP TABLE architecture_mainline_sync; DROP TABLE architecture_semantic_reviews',
+    )
+    expect(architectureSyncStatus(db.handle, 'p')).toBeUndefined()
+    expect(reviewHistory(db.handle, 'p', at)).toEqual([])
+  })
+
+  it('recognizes a queued sync and ignores an incompatible stored status', () => {
+    const status = { state: 'queued', head: commit, updatedAt: at, total: 5, complete: 0 } as const
+    expect(queueArchitectureSync(db.handle, 'p', status)).toBe(true)
+    expect(architectureSyncStatus(db.handle, 'p')).toEqual(status)
+    db.prepare('UPDATE architecture_mainline_sync SET status_json = ? WHERE project = ?').run(
+      JSON.stringify({ ...status, state: 'legacy-discovering' }),
+      'p',
+    )
+    expect(architectureSyncStatus(db.handle, 'p')).toBeUndefined()
+  })
+
+  it('extends a writer lease before and after recording an active scan', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(start)
+      const lease = requireValue(claimArchitectureWrite(db.handle, 'p'))
+      vi.setSystemTime(at)
+      lease.renew()
+      vi.setSystemTime('2026-12-20T00:02:30.000Z')
+      expect(claimArchitectureWrite(db.handle, 'p')).toBeUndefined()
+      lease.guard({
+        state: 'scan',
+        head: commit,
+        total: 4,
+        complete: 2,
+        updatedAt: at,
+        startedAt: at,
+      })
+      vi.setSystemTime('2026-12-20T00:03:30.000Z')
+      lease.renew()
+      expect(architectureSyncStatus(db.handle, 'p')).toMatchObject({
+        state: 'scan',
+        head: commit,
+        complete: 2,
+        updatedAt: '2026-12-20T00:03:30.000Z',
+        elapsedMs: 150_000,
+      })
+      vi.setSystemTime('2026-12-20T00:05:00.000Z')
+      expect(claimArchitectureWrite(db.handle, 'p')).toBeUndefined()
+      lease.release()
+      expect(claimArchitectureWrite(db.handle, 'p')).toBeDefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('binds a library stamp to versions and reviews visible at each commit cutoff', () => {
+    const entry = {
+      id: 'architecture.baseline',
+      title: 'Architecture baseline',
+      status: 'draft' as const,
+      domain: 'design' as const,
+      topics: [],
+      summary: 'Project architecture baseline',
+      path: 'library/baseline.md',
+      ref: '',
+      always: false,
+      source: 'user:fixture',
+      provenanceKind: 'user',
+      updatedAt: start,
+      body: 'baseline',
+    }
+    const first = {
+      id: entry.id,
+      version: 1,
+      status: entry.status,
+      domain: 'design' as const,
+      bodySha256: hash(entry.body),
+      bytes: 8,
+      path: entry.path,
+      changeReason: 'seed project baseline',
+      changedBy: 'fixture',
+      triggerReq: '',
+      createdAt: start,
+    }
+    repo.libraryStore.publishVersion(first, entry)
+    const original = libraryStamp(db.handle, 'p')
+    repo.libraryStore.publishVersion(
+      { ...first, version: 2, bodySha256: hash('revised baseline'), createdAt: end },
+      { ...entry, body: 'revised baseline', updatedAt: end },
+    )
+    const revised = libraryStamp(db.handle, 'p')
+    expect(revised.all).not.toBe(original.all)
+    expect(revised.at(at)).toBe(original.at(at))
+    expect(revised.at(end)).not.toBe(original.at(end))
+
+    const decision = {
+      id: entry.id,
+      version: 2,
+      digest: hash('revised baseline'),
+      commit,
+      action: 'reject',
+      path: 'src/baseline.ts',
+      target: 'src/baseline.ts',
+      capability: '',
+      component: '',
+      reason: 'mapping did not match the implementation',
+      reviewedAt: end,
+    }
+    const proof = { candidate: artifact, sessionId: 'fixture' }
+    appendReview(db.handle, 'other', decision, proof)
+    expect(libraryStamp(db.handle, 'p').all).toBe(revised.all)
+
+    appendReview(db.handle, 'p', decision, proof)
+    const reviewed = libraryStamp(db.handle, 'p')
+    expect(reviewed.at(at)).toBe(revised.at(at))
+    expect(reviewed.at(end)).not.toBe(revised.at(end))
+
+    repo.libraryStore.sync([], end)
+    expect(libraryStamp(db.handle, 'p').at(at)).not.toBe(reviewed.at(at))
+  })
+})
+
+describe('window body integrity', () => {
+  const measured = 'measured'
+  const algorithmVersion = 'p1-window-fixture'
+  const days = { kind: 'days', days: 30 } as const
+
+  function body(spec: Record<string, unknown> = days) {
+    return {
+      algorithmVersion,
+      status: measured,
+      window: { cutoff: commit, spec, selectedCommits: [baseline, commit], selectedCommitCount: 2 },
+    }
+  }
+
+  function encoded(report: unknown) {
+    return { deflateV1: deflateSync(JSON.stringify(report)).toString('base64') }
+  }
+
+  function save(
+    report: unknown,
+    {
+      key = 'last-30-days',
+      project = 'p',
+      sha = commit,
+      table = 'architecture_evolution_windows',
+    }: {
+      key?: string
+      project?: string
+      sha?: string
+      table?: 'architecture_evolution_windows' | 'architecture_weighted_propagation'
+    } = {},
+  ) {
+    db.prepare(
+      `INSERT INTO ${table} (project,commit_sha,window_key,algorithm_version,status,payload_json)
+       VALUES (?,?,?,?,?,?) ON CONFLICT(project,commit_sha,window_key)
+       DO UPDATE SET payload_json=excluded.payload_json`,
+    ).run(project, sha, key, algorithmVersion, measured, JSON.stringify(report))
+  }
+
+  it('accepts plain and compressed windows for the selected project and commit', () => {
+    save(body({ kind: 'commits', count: 10 }), { key: 'last-10-commits' })
+    save(encoded(body()))
+    save(encoded(body({ kind: 'range', from: baseline, to: commit })), {
+      key: `range:${baseline}..${commit}`,
+      table: 'architecture_weighted_propagation',
+    })
+    save({ deflateV1: 'not-compressed' }, { project: 'other' })
+    save({ deflateV1: 'not-compressed' }, { sha: baseline })
+    expect([...invalidWindowCommits(db.handle, 'p', [commit])]).toEqual([])
+    expect([...invalidWindowCommits(db.handle, 'p', [baseline])]).toEqual([baseline])
+    expect([...invalidWindowCommits(db.handle, 'other', [commit])]).toEqual([commit])
+  })
+
+  it.each([
+    ['invalid encoding', { deflateV1: 'AAAA' }],
+    ['non-object body', encoded(['measured'])],
+    ['algorithm mismatch', { ...body(), algorithmVersion: 'from-another-run' }],
+    ['status mismatch', { ...body(), status: 'missing' }],
+    ['different cutoff', { ...body(), window: { ...body().window, cutoff: baseline } }],
+    ['wrong window', encoded(body({ kind: 'commits', count: 10 }))],
+    ['invalid specification', body({ kind: 'range', from: baseline, to: 'truncated' })],
+    ['missing selection', { ...body(), window: { ...body().window, selectedCommits: null } }],
+    [
+      'incorrect selection count',
+      { ...body(), window: { ...body().window, selectedCommitCount: 1 } },
+    ],
+    [
+      'invalid commit identity',
+      { ...body(), window: { ...body().window, selectedCommits: [commit, 'truncated'] } },
+    ],
+  ] as const)(
+    'isolates a corrupt commit with %s and accepts its repaired window',
+    (_label, report) => {
+      save(report)
+      save(encoded(body()), { table: 'architecture_weighted_propagation' })
+      expect([...invalidWindowCommits(db.handle, 'p', [commit])]).toEqual([commit])
+      save(encoded(body()))
+      expect([...invalidWindowCommits(db.handle, 'p', [commit])]).toEqual([])
+    },
+  )
+})
 
 function candidate() {
   db.prepare(
@@ -105,6 +321,23 @@ function review(verificationSha256: string) {
 
 describe('delivery costs', () => {
   beforeEach(candidate)
+
+  it('does not infer a review attribution from the verdict alone', () => {
+    const digest = verify({ ...identity, verdict: 'pass', commands: [{ durationMs: 0 }] })
+    review(digest)
+    const report = JSON.stringify({ ...identity, verdict: 'pass' })
+    db.prepare('UPDATE requirement_business_reviews SET report_json=?, report_sha256=?').run(
+      report,
+      hash(report),
+    )
+    expect(projectDeliveryCosts(db.handle, 'p', window).items).toMatchObject([
+      {
+        executed: 1,
+        commandMs: 0,
+        reviews: [{ kind: null, attempt: 'check', verdict: 'pass' }],
+      },
+    ])
+  })
 
   it('binds reviews to the exact attempt and reports task, commit and build costs at their cutoffs', () => {
     repo.recordTaskRun({
@@ -218,6 +451,80 @@ describe('delivery costs', () => {
   })
 })
 
+describe('execution baseline delivery evidence', () => {
+  beforeEach(candidate)
+
+  const key = { ...identity, project: 'p', baselineCommit: baseline, snapshotCommit: baseline }
+  const digests = {
+    policySha256: hash('policy'),
+    checkerSha256: hash('checker'),
+    measurementSha256: hash('measurement'),
+  }
+
+  it.each([
+    ['empty graph', { ...digests, graph: [] }],
+    [
+      'duplicate module identity',
+      {
+        ...digests,
+        graph: [
+          { path: 'src/a.ts', dependsOn: [] },
+          { path: 'src/a.ts', dependsOn: [] },
+        ],
+      },
+    ],
+    [
+      'dependency outside the graph',
+      { ...digests, graph: [{ path: 'src/a.ts', dependsOn: ['src/missing.ts'] }] },
+    ],
+    ['graph body without an object identity', []],
+  ] as const)(
+    'preserves the recorded identity without inferring propagation from %s',
+    (_label, body) => {
+      recordExecutionBaseline(db.handle, key, at, body)
+      expect(projectDeliveryCosts(db.handle, 'p', window)).toMatchObject({
+        exclusions: [],
+        items: [
+          {
+            baselines: [
+              {
+                status: 'unavailable',
+                reason: 'invalid-baseline-graph',
+                propagationCost: null,
+                baselineCommit: baseline,
+                candidateIds: [identity.candidateSha256],
+              },
+            ],
+          },
+        ],
+      })
+    },
+  )
+
+  it('reads a measured legacy delivery with no task link table', () => {
+    recordExecutionBaseline(db.handle, key, at, {
+      ...digests,
+      graph: [{ path: 'src/a.ts', dependsOn: [] }],
+    })
+    db.handle.exec('DROP TABLE requirement_task_candidate_links')
+    expect(projectDeliveryCosts(db.handle, 'p', window)).toMatchObject({
+      exclusions: [],
+      items: [
+        {
+          baselines: [
+            {
+              status: 'measured',
+              propagationCost: 1,
+              taskIds: [],
+              candidateIds: [identity.candidateSha256],
+            },
+          ],
+        },
+      ],
+    })
+  })
+})
+
 it('applies legacy defaults and preserves the recorded limits and valid file paths', () => {
   const insert = db.prepare(
     "INSERT INTO requirement_task_plans(req_id,plan_version,task_plan_id,plan,created_at) VALUES('r',?,'legacy',?,?)",
@@ -260,6 +567,47 @@ describe('architecture history', () => {
     checkerSha256: null,
     fitnessFunctions: [],
   }
+
+  it('rolls back the archived source together with a failed history replacement', () => {
+    const source = { kind: 'history', commit, raw: JSON.stringify([point]) } as const
+    db.handle.exec(
+      "CREATE TRIGGER reject_new_point BEFORE INSERT ON architecture_commit_points BEGIN SELECT RAISE(ABORT,'history unavailable'); END",
+    )
+    expect(() => repo.architectureMetrics.replaceHistory('p', [point], source)).toThrow(
+      'history unavailable',
+    )
+    const sources = db.prepare(
+      'SELECT kind,commit_sha,payload_json FROM architecture_measurement_sources WHERE project=?',
+    )
+    expect(sources.all('p')).toEqual([])
+    db.handle.exec('DROP TRIGGER reject_new_point')
+    repo.architectureMetrics.replaceHistory('p', [point], source)
+    expect(sources.all('p')).toEqual([
+      { kind: 'history', commit_sha: commit, payload_json: source.raw },
+    ])
+  })
+
+  it('does not use legacy binary payloads as parsed architecture points', () => {
+    repo.architectureMetrics.replaceHistory('p', [point])
+    db.handle.exec('UPDATE architecture_commit_points SET payload_json=CAST(payload_json AS BLOB)')
+    expect(repo.architectureMetrics.history('p')).toEqual([])
+  })
+
+  it('skips corrupt imported points both when reading and when rolling over a full window', () => {
+    const store = repo.architectureMetrics
+    const history = Array.from({ length: 90 }, (_, i) => ({
+      ...point,
+      commit: hash('sample-' + i),
+    }))
+    store.replaceHistory('p', history)
+    db.prepare(
+      "UPDATE architecture_commit_points SET payload_json='{}' WHERE position=3 AND project='p'",
+    ).run()
+    const valid = history.filter((_, index) => index !== 3)
+    expect(store.history('p')).toEqual(valid)
+    store.savePoint('p', point)
+    expect(store.history('p')).toEqual([...valid.slice(1), point])
+  })
 
   it('retains the latest 90 distinct points and preserves window evidence on reevaluation', () => {
     const store = repo.architectureMetrics
@@ -320,6 +668,7 @@ describe('architecture history', () => {
             values: [value, null, { label: ['a', 42], value: '1' }, { label: summary, value: 2 }],
           },
           invalid: { status: 'partial', source: 'git', summary: ['missing'] },
+          failed: { status: 'fail', source: 'git', summary },
           overstated: { status: 'pass', source: 'git', summary },
         },
         measurementSha256: artifact,
@@ -398,6 +747,44 @@ describe('observation windows', () => {
     ).run(at)
     expect(latency()).toMatchObject({ status: 'missing', samples: 0 })
     expect(() => store.recordBoardRequest('p', at, -1)).toThrow(/CHECK/)
+  })
+
+  it('keeps the newest measured result for each independent replacement scenario', () => {
+    const store = repo.architectureObservations
+    const trial = (cohort: string, when: string, elapsedMs: number) =>
+      store.record('p', {
+        metric: 'replacement-cost',
+        cohort,
+        source: { kind: 'scenario', ref: 'timed replacement' },
+        from: when,
+        to: when,
+        completeness: 'partial',
+        samples: [
+          {
+            id: cohort,
+            at: when,
+            values: { components: 1, contracts: 0, lines: 0, elapsedMs, attempted: 1, passed: 1 },
+          },
+        ],
+      })
+    trial('clock', start, 500)
+    trial('clock', at, 150)
+    trial('store', at, 300)
+    const results = () => store.read('p', window).filter(({ key }) => key === 'replacement-cost')
+    expect(
+      results().map((row) => [
+        row.cohort,
+        row.samples,
+        row.values.find((v) => v.label[1] === 'Median replacement time')?.value,
+      ]),
+    ).toEqual([
+      ['clock', 1, 150],
+      ['store', 1, 300],
+    ])
+    db.handle.exec(
+      "UPDATE architecture_observation_batches SET payload_json=CAST(payload_json AS BLOB) WHERE cohort='clock'",
+    )
+    expect(results().map((row) => row.cohort)).toEqual(['store'])
   })
 
   it('replaces only the chosen library commit and leaves unrelated observations intact', () => {
@@ -497,6 +884,35 @@ describe('task evidence', () => {
     recordCommit()
   })
 
+  it('preserves the exclusion count and selection time if no charged work can be attributed', () => {
+    const result = evidence({
+      taskCosts: [
+        { requirement: 'r', planVersion: 1, task: 'absent', reworkMs: 5, reason: 'retry' },
+      ],
+    })
+    expect(result.find((row) => row.metric === 'change-burden-debt')).toMatchObject({
+      from: end,
+      to: end,
+      samples: [],
+      exclusions: [{ reason: 'unknown-task', count: 1 }],
+    })
+  })
+
+  it('falls back to the artifact clock for charged work if the task clock is damaged', () => {
+    linkedTask('legacy-work', ['a.ts'], 'invalid')
+    const item = {
+      requirement: 'r',
+      planVersion: 1,
+      task: 'legacy-work',
+      reworkMs: 800,
+      reason: 'repair',
+    }
+    const batch = evidence({ taskCosts: [item] }).find((row) => row.metric === 'change-burden-debt')
+    expect(batch?.samples).toMatchObject([
+      { id: 'r/1/legacy-work', at, values: { totalMs: 10000, reworkMs: 800 } },
+    ])
+  })
+
   it('keeps incomplete, invalid and unlinked artifacts out of file impact counts', () => {
     linkedTask('good', ['a.ts', 'b.ts'])
     linkedTask('empty', [])
@@ -532,6 +948,39 @@ describe('task evidence', () => {
     )
     expect(impact?.samples.map((sample) => sample.id)).toEqual(['r/1/good', 'r/1/unmapped'])
     expect(impact?.exclusions).toContainEqual({ reason: 'task-files-unrecorded', count: 1 })
+  })
+
+  it('keeps unknown retention out of assessed results even when a change record exists', () => {
+    linkedTask('legacy', ['a.ts'])
+    repo.taskEvidence.recordTaskChangeEvidence({
+      ...task,
+      taskId: 'legacy',
+      candidateSha256: identity.candidateSha256,
+      taskDiffSha256: hash('legacy'),
+      candidateDiffSha256: hash('change'),
+      level: 'unknown',
+      state: 'unknown',
+      filesTotal: 0,
+      filesRetained: 0,
+      addedTotal: 0,
+      addedRetained: 0,
+      details: '{}',
+      algorithmVersion: '1',
+      recordedAt: at,
+    })
+    expect(taskEvidenceChains(db.handle, { ...window, project: 'p' })).toMatchObject([
+      {
+        retention: 'unknown',
+        retentionLevel: 'unknown',
+        retentionDetail: { filesTotal: 0, filesRetained: 0 },
+      },
+    ])
+    const batch = workflowObservationBatches(db.handle, 'p', window).find(
+      (item) => item.metric === 'task-retention',
+    )
+    expect(batch?.samples).toMatchObject([
+      { values: { assessed: 0, unassessed: 1, filesRetained: null } },
+    ])
   })
 
   it('keeps unassessed retention distinct from removed files and partial retention', () => {
@@ -778,4 +1227,24 @@ it('rejects links with a stale version, wrong baseline, missing candidate or mis
     { taskId: 'orphan', commitSha: null, reasons: ['invalid-task-link'] },
     { taskId: 'version', commitSha: null, reasons: ['wrong-requirement-version'] },
   ])
+})
+
+it('discards unreadable task and deployment clocks rather than counting them as work', () => {
+  candidate()
+  linkedTask('bad-clock', ['a.ts'])
+  deployment('old', 'staging')
+  db.prepare(
+    "INSERT INTO deployment_attempts(intent_id,op,state,started_at,finished_at) VALUES('old','apply','failed',?,?)",
+  ).run(start, at)
+  const read = () => workflowObservationBatches(db.handle, 'p', window)
+  expect(read().map((b) => b.metric)).toEqual(
+    expect.arrayContaining(['change-burden-debt', 'dora-outcomes', 'coordinated-release']),
+  )
+  db.handle.exec(`UPDATE requirement_task_runs SET updated_at='2461394.5';
+    UPDATE deployment_attempts SET finished_at='2461394.5';
+    UPDATE deployment_intents SET updated_at='2461394.5';`)
+  const metrics = read().map((b) => b.metric)
+  expect(metrics).not.toContain('change-burden-debt')
+  expect(metrics).not.toContain('dora-outcomes')
+  expect(metrics).not.toContain('coordinated-release')
 })

@@ -207,9 +207,6 @@ async function tickUntilIntent(
       }),
     currentAdmission: (reqId) => repo.latestAdmission(reqId),
     candidateIdentity: () => 'identity',
-    statusBoard: () => {
-      throw new Error('unused')
-    },
   })
   const deployments = new Deployments({
     config,

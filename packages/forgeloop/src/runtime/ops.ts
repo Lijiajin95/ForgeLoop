@@ -445,12 +445,12 @@ export class OpsRuntime {
   }
 
   private activeEvents(): OpsEventRecord[] {
-    const rank: Record<string, number> = { critical: 0, major: 1, minor: 2 }
+    const rank: Record<OpsEventRecord['severity'], number> = { critical: 0, major: 1, minor: 2 }
     return this.repo
       .listOpsEvents(this.config.project)
       .filter((event) => isOpsActive(event.state))
       .sort((left, right) => {
-        const severity = (rank[left.severity] ?? 3) - (rank[right.severity] ?? 3)
+        const severity = rank[left.severity] - rank[right.severity]
         return severity !== 0 ? severity : left.openedAt.localeCompare(right.openedAt)
       })
   }
@@ -593,7 +593,7 @@ export class OpsRuntime {
     if (event.state === OPS_OPEN) {
       if (diagnosedThisTick.has(event.eventId)) return false
       diagnosedThisTick.add(event.eventId)
-      if (!(await this.diagnoseEvent(event, signal))) return false
+      await this.diagnoseEvent(event, signal)
       state.diagnosed += 1
       return true
     }
@@ -639,11 +639,8 @@ export class OpsRuntime {
 
   private ensureFixRequirements(state: TickState): void {
     for (const event of this.repo.listOpsEvents(this.config.project)) {
-      if (![OPS_RECOVERED, OPS_UNRESOLVED, OPS_AWAITING_DECISION].includes(event.state)) continue
-      const diagnosis = this.readDiagnosis(event)
-      if (diagnosis?.fixRequired !== true || event.fixRequirementId !== '') continue
       try {
-        this.ensureFixRequirement(event, diagnosis)
+        this.ensureFixIfNeeded(event)
       } catch (error) {
         state.errors.push(`事件 ${event.eventId} 生成修复需求失败：${errorMessage(error)}`)
       }
@@ -771,7 +768,11 @@ export class OpsRuntime {
     })
   }
 
-  private diagnosisBlocked(event: OpsEventRecord, attempts: number, now: string): boolean {
+  private diagnosisInputs(
+    event: OpsEventRecord,
+    attempts: number,
+    now: string,
+  ): { check: OpsCheck; resource: OpsResource } | undefined {
     if (attempts >= MAX_DIAGNOSIS_ATTEMPTS) {
       this.escalateDiagnosis(
         event,
@@ -779,7 +780,7 @@ export class OpsRuntime {
         '自动诊断多次未完成，需要人工判断',
         `自动诊断连续 ${attempts} 次未完成，等待人工判断`,
       )
-      return true
+      return undefined
     }
     const check = this.check(event.checkId)
     const resource = this.resource(event.resourceId)
@@ -790,9 +791,9 @@ export class OpsRuntime {
         '登记目录已变化，无法继续自动诊断',
         '事件的检查或资源已不在登记目录中，等待人工处理',
       )
-      return true
+      return undefined
     }
-    return false
+    return { check, resource }
   }
 
   private escalateDiagnosis(
@@ -991,16 +992,15 @@ export class OpsRuntime {
     return { event, created }
   }
 
-  private async diagnoseEvent(event: OpsEventRecord, signal?: AbortSignal): Promise<boolean> {
+  private async diagnoseEvent(event: OpsEventRecord, signal?: AbortSignal): Promise<void> {
     const now = this.isoNow()
     const observations = this.repo.opsObservations(event.eventId)
     const attempts = observations.filter(
       (item) => item.kind === 'diagnosis' || item.kind === 'diagnosis_error',
     ).length
-    if (this.diagnosisBlocked(event, attempts, now)) return true
-    const check = this.check(event.checkId)
-    const resource = this.resource(event.resourceId)
-    if (!check || !resource) return true
+    const inputs = this.diagnosisInputs(event, attempts, now)
+    if (!inputs) return
+    const { check, resource } = inputs
 
     const prompt = this.diagnosisPromptFor(event, check, resource, observations)
     const transcriptPath = join(
@@ -1022,7 +1022,7 @@ export class OpsRuntime {
     })
     if (result.status !== 'completed') {
       this.recordDiagnosisError(event, `诊断未完成：${result.reason || result.status}`)
-      return true
+      return
     }
 
     let diagnosis: OpsDiagnosis
@@ -1030,7 +1030,7 @@ export class OpsRuntime {
       diagnosis = parseOpsDiagnosis(result.text)
     } catch (error) {
       this.recordDiagnosisError(event, `诊断结果畸形：${errorMessage(error)}`)
-      return true
+      return
     }
 
     const invalid = invalidActionReason(event, diagnosis, (id) => this.action(id))
@@ -1084,7 +1084,7 @@ export class OpsRuntime {
         kind: 'decision_required',
         summary: '诊断没有给出可执行动作，等待所有者决定',
       })
-      return true
+      return
     }
     if (invalid) {
       this.repo.updateOpsEvent(event.eventId, {
@@ -1098,7 +1098,7 @@ export class OpsRuntime {
         kind: 'decision_required',
         summary: invalid,
       })
-      return true
+      return
     }
 
     const authorization = authorizeOpsAction({
@@ -1133,7 +1133,6 @@ export class OpsRuntime {
         summary: `${authorization.reason}；等待所有者决定`,
       })
     }
-    return true
   }
 
   private async executeEvent(
@@ -1463,10 +1462,10 @@ export class OpsRuntime {
     return prior?.fixRequirementId ?? ''
   }
 
-  private ensureFixIfNeeded(event: OpsEventRecord, diagnosis: OpsDiagnosis | null): void {
-    if (diagnosis?.fixRequired !== true || event.fixRequirementId !== '') return
+  private ensureFixIfNeeded(event: OpsEventRecord, diagnosis?: OpsDiagnosis | null): void {
     if (![OPS_RECOVERED, OPS_UNRESOLVED, OPS_AWAITING_DECISION].includes(event.state)) return
-    this.ensureFixRequirement(event, diagnosis)
+    const evidence = diagnosis === undefined ? this.readDiagnosis(event) : diagnosis
+    if (evidence?.fixRequired === true) this.ensureFixRequirement(event, evidence)
   }
 
   private ensureFixRequirement(event: OpsEventRecord, diagnosis: OpsDiagnosis): string {

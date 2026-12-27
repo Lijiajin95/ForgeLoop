@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { CandidatePipeline, type CandidatePipelineDeps } from '../src/runtime/candidate-pipeline.js'
 import type { BuildMaterialsResult } from '../src/runtime/build-materials.js'
-import { buildStatusBoard } from '../src/runtime/board.js'
 import { candidatesDir, resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { sha256OfBytes, sha256OfText } from '../src/domain/delivery.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
@@ -261,8 +260,6 @@ function makeDeps(overrides: DepsOverrides = {}): CandidatePipelineDeps {
     validateBuildMaterials: () => Promise.resolve(validate()),
     currentAdmission: overrides.currentAdmission ?? (() => null),
     candidateIdentity: overrides.candidateIdentity ?? (() => AGGREGATE_SHA),
-    statusBoard: (limit, query) =>
-      buildStatusBoard({ repository: repo, project: configValue.project, limit, query }),
     repo,
   }
 }
@@ -652,6 +649,36 @@ describe('admitted candidate build', () => {
     })
   })
 
+  it.each([
+    {
+      stage: 'verification',
+      code: 'verification_required',
+      message: '候选没有通过的独立测试；不能构建',
+    },
+    {
+      stage: 'business',
+      code: 'business_review_required',
+      message: '候选没有通过的业务验收；不能构建',
+    },
+  ])(
+    'returns the public build rejection when $stage evidence is missing',
+    async ({ stage, code, message }) => {
+      const pipeline = pipelineWith({
+        currentAdmission: () => makeAdmission(),
+        repo: {
+          getRequirement: () => makeRequirement(),
+          taskPlans: () => [makePlan()],
+          latestCodeCandidate: () => makeCandidate(join(root, 'candidate.diff')),
+          verificationForCandidate: () =>
+            stage === 'verification' ? null : makeVerification(root),
+          businessReviewForCandidate: () => null,
+        },
+      })
+      const outcome = await pipeline.buildCandidate({ reqId: 'req-1', by: 'owner' })
+      expect(outcome).toEqual({ ok: false, code, message })
+    },
+  )
+
   it('propagates build material validation failures unchanged', async () => {
     const fixture = admittedBuildFixture('req-material', {
       validateBuildMaterials: () => ({
@@ -1010,6 +1037,17 @@ describe('acceptance guards', () => {
     }).accept({ reqId: 'req-1', by: 'owner', source: 'test' })
     expect(blocked).toMatchObject({ ok: false, code: 'business_review_blocked' })
     expect(blocked.message).toContain('review blocked')
+  })
+
+  it('rejects acceptance without a controlled commit despite matching test and review reports', () => {
+    const fixture = acceptedGuardDeps()
+    const outcome = pipelineFrom(fixture.deps, { commitForCandidate: () => null }).accept({
+      reqId: 'req-1',
+      by: 'owner',
+      source: 'test',
+    })
+    expect(outcome).toMatchObject({ ok: false, code: 'not_committed' })
+    expect(fixture.recordAcceptance).not.toHaveBeenCalled()
   })
 
   it('records the acceptance fingerprint bound to the current materials', () => {

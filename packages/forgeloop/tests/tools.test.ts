@@ -680,17 +680,23 @@ describe('verification check caller identity', () => {
   })
 })
 
+it('requires request and label before accessing verification output', async () => {
+  const name = 'forgeloop_read_verification_evidence'
+  expect((await call(name, {})).text).toContain('req_id is required')
+  expect((await call(name, { req_id: 'missing' })).text).toContain('label is required')
+})
+
 it('restricts review evidence to the live caller and releases it after an exception', async () => {
   const controller = new AbortController()
   const args = { req_id: 'req-1', label: 'unit', session_id: 'correct' }
-  const invoke = (sessionId: string) =>
+  const invoke = (sessionId: string, page?: { offset: number; limit: number }) =>
     requireValue(
       toolDefinitionsOf(
         buildScopedTools(() =>
           Promise.resolve({ ok: true, scope: { runtime, config, sessionId } }),
         ),
       ).find((t) => t.name === 'forgeloop_read_verification_evidence'),
-    ).execute(args, {})
+    ).execute({ ...args, ...page }, {})
   const context = {
     reqId: 'req-1',
     sessionId: 'correct',
@@ -712,6 +718,9 @@ it('restricts review evidence to the live caller and releases it after an except
   await expect(
     runtime.verificationTool.withReviewEvidence(context, async () => {
       expect((await invoke('correct')).text).toContain('observed fact')
+      const excerpt = await invoke('correct', { offset: 9, limit: 4 })
+      expect(excerpt.text).toContain('fact')
+      expect(excerpt.text).not.toContain('observed fact')
       expect((await invoke('other')).ok).toBe(false)
       expect((await invoke('')).ok).toBe(false)
       expect((await runtime.verificationTool.run('req-1', 'unit')).ok).toBe(false)
@@ -777,4 +786,21 @@ it('returns the immutable version of a stored entry', async () => {
     version: 'v1',
     content: body,
   })
+})
+
+it('returns verification evidence and write receipts through registered tools', async () => {
+  const result = { ok: true, text: 'recorded', data: { path: 'verification/run.mjs', bytes: 18 } }
+  vi.spyOn(runtime.verificationTool, 'writeMaterial').mockReturnValueOnce(result)
+  expect(
+    await call('forgeloop_write_verification_material', {
+      req_id: 'req-1',
+      path: 'verification/run.mjs',
+      content: 'console.log("ok")',
+    }),
+  ).toEqual(result)
+  const outcome = { ok: true, text: 'passed', data: { label: 'unit', exitCode: 0 } }
+  vi.spyOn(runtime.verificationTool, 'run').mockResolvedValueOnce(outcome)
+  expect(
+    await call('forgeloop_run_verification_check', { req_id: 'req-1', label: 'unit' }),
+  ).toEqual(outcome)
 })

@@ -133,7 +133,7 @@ export class InstallableDeliveryStore {
     const row = this.db
       .prepare('SELECT COUNT(*) AS total FROM requirement_installable_deliveries WHERE req_id = ?')
       .get(reqId)
-    return row ? num(row, 'total') : 0
+    return num(row, 'total')
   }
 
   all(project?: string): InstallableDeliveryRecord[] {

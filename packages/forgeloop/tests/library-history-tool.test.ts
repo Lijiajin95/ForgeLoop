@@ -127,3 +127,11 @@ describe('需求库历史工具', () => {
     expect(result.ok).toBe(false)
   })
 })
+
+it('returns an explicit error when a persisted version has an unknown status', async () => {
+  publish('original', 'add entry')
+  runtime.repo.db.prepare("UPDATE library_entry_versions SET status='corrupt' WHERE id='a.b'").run()
+  const response = await run({ id: 'a.b' })
+  expect(response.ok).toBe(false)
+  expect(response.text).toContain('library status 取值非法')
+})

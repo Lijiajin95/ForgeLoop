@@ -14,6 +14,7 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { runProjectMigration, scanMigrationFiles } from '../src/runtime/project-migration.js'
 import { loadLibraryFromStore } from '../src/runtime/library-storage.js'
+import { publishStateSnapshot, readStateSnapshot } from '../src/runtime/state-storage.js'
 
 let dir = ''
 let records = ''
@@ -44,6 +45,108 @@ function migrate(now = '2026-12-06T00:00:00.000Z') {
 }
 
 describe('扫描迁移文件', () => {
+  it('routes handoffs and acceptance records to versioned state without replacing earlier evidence', () => {
+    write('HANDOFF.md', 'first handoff')
+    write('docs/acceptance/ac11-evidence-status.md', 'not verified')
+    const initial = migrate()
+    expect(initial).toMatchObject({ stateWritten: 2, libraryWritten: 0, failed: 0 })
+    expect(migrate().skippedUnchanged).toBe(2)
+    write('HANDOFF.md', 'new handoff')
+    expect(migrate('2026-12-07T00:00:00.000Z')).toMatchObject({
+      stateWritten: 1,
+      skippedUnchanged: 1,
+      failed: 0,
+    })
+    expect(migrate().skippedUnchanged).toBe(2)
+    const history = repo.stateStore
+      .list()
+      .map((row) => readStateSnapshot(records, repo, row.snapshotId))
+    expect(history.sort()).toEqual(['first handoff', 'new handoff', 'not verified'])
+  })
+
+  it('reports conflicting restored snapshot contents without treating the migration as unchanged', () => {
+    write('HANDOFF.md', 'Original handoff')
+    const original = migrate().results[0]?.id
+    write('HANDOFF.md', 'Revised handoff')
+    const revised = migrate().results[0]?.id
+    if (original === undefined || revised === undefined)
+      throw new Error('missing migrated handoff identities')
+    const restoredRoot = join(records, 'restored')
+    const restoredDb = Database.open(':memory:')
+    try {
+      const restored = new Repository(restoredDb)
+      const input = {
+        repo: restored,
+        recordsRoot: restoredRoot,
+        at: '2026-12-06T00:00:00Z',
+        kind: 'migrated-document',
+        summary: 'Fixture handoff',
+      }
+      expect(
+        publishStateSnapshot({ ...input, snapshotId: original, body: 'Original handoff' }).ok,
+      ).toBe(true)
+      expect(
+        publishStateSnapshot({ ...input, snapshotId: revised, body: 'Different archived handoff' })
+          .ok,
+      ).toBe(true)
+      const before = restored.stateStore.list()
+      const result = runProjectMigration({
+        repo: restored,
+        recordsRoot: restoredRoot,
+        project: 'demo',
+        projectPath: dir,
+        now: '2026-12-07T00:00:00Z',
+      })
+      expect(result).toMatchObject({
+        failed: 1,
+        skippedUnchanged: 0,
+        stateWritten: 0,
+        libraryWritten: 0,
+        results: [
+          {
+            id: revised,
+            path: 'HANDOFF.md',
+            target: 'state',
+            ok: false,
+            reason: '迁移状态快照正文不匹配',
+          },
+        ],
+      })
+      expect(restored.stateStore.list()).toEqual(before)
+      expect(readStateSnapshot(restoredRoot, restored, revised)).toBe('Different archived handoff')
+    } finally {
+      restoredDb.close()
+    }
+  })
+
+  it('keeps taxonomy node IDs and inline examples out of entry identity', () => {
+    write(
+      'docs/product/library-index.md',
+      '<!-- library-taxonomy\n{"version":1,"nodes":[{"id":"access","name":"Access","scope":"","parent":"","aliases":[]}],"assignments":[]}\n-->\n# Index',
+    )
+    write('docs/guide.md', '# Guide\n\nExample {"id":"access"}')
+    write('CONTEXT.md', '# Glossary\n\nTerm means this.')
+    expect(migrate()).toMatchObject({
+      archiveWritten: 1,
+      libraryWritten: 2,
+      failed: 0,
+    })
+    expect(repo.libraryStore.byId('access')).toBeNull()
+    expect(repo.libraryStore.byId('doc.library-index')).toBeNull()
+    expect(repo.libraryStore.byId('doc.guide')?.path).toBe('docs/guide.md')
+    expect(repo.libraryStore.byId('context.glossary')?.domain).toBe('glossary')
+    expect(migrate().skippedUnchanged).toBe(3)
+  })
+
+  it('rejects a different source that would overwrite an unrelated document with the same basename', () => {
+    write('docs/first/design.md', '# First')
+    expect(migrate().libraryWritten).toBe(1)
+    write('docs/second/design.md', '# Second')
+    expect(migrate()).toMatchObject({ libraryWritten: 0, failed: 1, skippedUnchanged: 1 })
+    expect(repo.libraryStore.latestVersion('doc.design')).toBe(1)
+    expect(repo.libraryStore.byId('doc.design')?.path).toBe('docs/first/design.md')
+  })
+
   it('接收设计附件并跳过依赖与构建目录', () => {
     write('docs/a.md', '# A\n')
     write('node_modules/x/README.md', '# X\n')
@@ -206,21 +309,30 @@ describe('项目迁移执行', () => {
 
   it('状态快照写入失败时该条记为失败并保留其余条目继续处理', () => {
     write('docs/verification/a.md', '# A\n\n内容。\n')
+    const seeded = migrate()
+    const failedId = seeded.results[0]?.id
+    if (failedId === undefined) throw new Error('missing migrated snapshot identity')
     write('docs/verification/b.md', '# B\n\n内容。\n')
-    // 预先占用快照正文路径，令 publishStateSnapshot 因拒绝覆盖而抛错
-    mkdirSync(join(records, 'state'), { recursive: true })
-    writeFileSync(join(records, 'state', 'doc-docs-verification-a.md.md'), 'x')
-    const outcome = runProjectMigration({
-      projectPath: dir,
-      recordsRoot: records,
-      repo,
-      now: '2026-12-06T00:00:00.000Z',
-    })
-    expect(outcome.stateWritten).toBe(1)
-    expect(outcome.failed).toBe(1)
-    const failedEntry = outcome.results.find((row) => !row.ok)
-    expect(failedEntry?.target).toBe('state')
-    expect(failedEntry?.reason).not.toBe('')
+    const freshDb = Database.open(':memory:')
+    try {
+      const freshRepo = new Repository(freshDb)
+      const outcome = runProjectMigration({
+        projectPath: dir,
+        recordsRoot: records,
+        project: 'demo',
+        repo: freshRepo,
+        now: '2026-12-06T01:00:00.000Z',
+      })
+      expect(outcome.stateWritten).toBe(1)
+      expect(outcome.failed).toBe(1)
+      const failedEntry = outcome.results.find((row) => !row.ok)
+      expect(failedEntry?.target).toBe('state')
+      expect(failedEntry?.id).toBe(failedId)
+      expect(failedEntry?.reason).not.toBe('')
+      expect(freshRepo.stateStore.list()).toHaveLength(1)
+    } finally {
+      freshDb.close()
+    }
   })
 
   it('计划为不迁移的文件即便在磁盘上也不进入结果', () => {

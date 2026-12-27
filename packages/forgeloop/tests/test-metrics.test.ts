@@ -340,9 +340,12 @@ describe('verification evidence metrics', () => {
     })
     expect(evidence).toMatchObject({
       evaluatedRequirements: 1,
+      requirementsToEvaluate: 1,
       unreadableReports: 0,
       attemptsWithReport: 1,
       identityMismatches: 0,
+      missingReportDigests: 0,
+      legacyReports: 1,
       requiredScenarios: 2,
       requiredScenariosPassed: 1,
       requiredScenarioRate: 50,
@@ -485,8 +488,12 @@ describe('verification evidence metrics', () => {
     expect(evidence.requiredScenarios).toBe(0)
     expect(evidence.requiredScenarioRate).toBeNull()
   })
+})
 
-  it('counts blank reports as missing and keeps legacy reports without anchors distinguishable', () => {
+describe('verification evidence completeness', () => {
+  const to = new Date('2026-12-04T00:00:00.000Z')
+
+  it('counts blank reports and withholds coverage from reports without a stored digest', () => {
     const missing = computeVerificationEvidence({
       reports: [reportFact({ attemptId: 'a1', json: '' })],
       from: null,
@@ -497,20 +504,57 @@ describe('verification evidence metrics', () => {
     expect(missing.invalidReports).toBe(1)
     expect(missing.evaluatedRequirements).toBe(0)
 
+    const report = reportFact({
+      attemptId: 'a1',
+      json: reportJson({ attemptId: 'a1' }),
+      reportSha256: '',
+    })
     const legacy = computeVerificationEvidence({
-      reports: [reportFact({ attemptId: 'a1', json: reportJson(), reportSha256: '' })],
+      reports: [report],
       from: null,
       to,
     })
-    expect(legacy.validReports).toBe(1)
-    expect(legacy.legacyReports).toBe(1)
-    expect(legacy.evaluatedRequirements).toBe(1)
-    expect(legacy.requiredScenarioRate).toBe(50)
+    expect(legacy).toMatchObject({
+      missingReports: 0,
+      missingReportDigests: 1,
+      reportHashMismatches: 0,
+      identityIncomplete: 0,
+      legacyReports: 1,
+      validReports: 0,
+      invalidReports: 1,
+      invalidLatestReports: 1,
+      evaluatedRequirements: 0,
+      requirementsToEvaluate: 1,
+      requiredScenarioRate: null,
+      trace: [{ attemptId: 'a1', valid: false, required: null, passed: null }],
+    })
+    const recovered = computeVerificationEvidence({
+      reports: [
+        report,
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: reportJson({ attemptId: 'a2', attemptNumber: 2 }),
+          verifiedAt: '2026-12-02T00:00:00.000Z',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(recovered).toMatchObject({
+      validReports: 1,
+      invalidReports: 1,
+      invalidLatestReports: 0,
+      evaluatedRequirements: 1,
+      requirementsToEvaluate: 1,
+      requiredScenarioRate: 50,
+    })
   })
 
   it('counts a plan change with and without a change reason', () => {
     const first = reportJson()
     const changed = reportJson({
+      attemptNumber: 2,
       verificationPlan: {
         scenarios: [
           {
@@ -556,7 +600,7 @@ describe('verification evidence metrics', () => {
         reportFact({
           attemptId: 'a2',
           attemptNumber: 2,
-          json: reportJson({ verificationPlan: changedPlan }),
+          json: reportJson({ attemptNumber: 2, verificationPlan: changedPlan }),
           verifiedAt: '2026-12-02T00:00:00.000Z',
         }),
       ],
@@ -565,6 +609,22 @@ describe('verification evidence metrics', () => {
     })
     expect(withReason.planChangeReasons).toBe(1)
     expect(withReason.planChangesWithoutReason).toBe(0)
+
+    const unanchored = computeVerificationEvidence({
+      reports: [
+        reportFact({ attemptId: 'a1', json: first }),
+        reportFact({
+          attemptId: 'a2',
+          attemptNumber: 2,
+          json: reportJson({ attemptNumber: 2, verificationPlan: changedPlan }),
+          reportSha256: '',
+        }),
+      ],
+      from: null,
+      to,
+    })
+    expect(unanchored.planChangeReasons).toBe(0)
+    expect(unanchored.planChangesWithoutReason).toBe(0)
   })
 
   it('uses the latest attempt per requirement and reports unreadable latest reports', () => {
@@ -591,30 +651,53 @@ describe('verification evidence metrics', () => {
     expect(evidence.attemptsWithReport).toBe(2)
     expect(evidence.unreadableReports).toBe(1)
     expect(evidence.acceptanceCriteria).toBe(1)
+    expect(evidence).toMatchObject({
+      requirementsToEvaluate: 2,
+      invalidLatestReports: 1,
+      requiredScenarios: 2,
+      requiredScenariosPassed: 1,
+      requiredScenarioRate: null,
+      acceptanceCovered: 1,
+      acceptanceCoverage: null,
+      positiveCoverage: null,
+      negativeCoverage: null,
+    })
   })
 })
 
 describe('verification efficiency metrics', () => {
   const to = new Date('2026-12-04T00:00:00.000Z')
 
-  it('rejects command statistics with an invalid report digest', () => {
-    const json = reportJson({
-      commandExecution: {
-        records: 1,
-        executed: 1,
-        reused: 0,
-        executedDurationMs: 100,
-        reusedOriginalDurationMs: 0,
-      },
-    })
-    const reports = [reportFact({ attemptId: 'a1', json, reportSha256: 'invalid' })]
-    expect(computeVerificationEfficiency({ reports, from: null, to })).toMatchObject({
-      attempts: 1,
-      attemptsWithCommandStats: 0,
-      commandsExecuted: 0,
-      executedDurationMs: 0,
-    })
-  })
+  it.each(['invalid', '', '   '])(
+    'rejects command statistics with a missing or invalid report digest (%j)',
+    (reportSha256) => {
+      const json = reportJson({
+        commandExecution: {
+          records: 1,
+          executed: 1,
+          reused: 0,
+          executedDurationMs: 100,
+          reusedOriginalDurationMs: 0,
+        },
+      })
+      const reports = [
+        reportFact({
+          attemptId: 'a1',
+          json,
+          reportSha256,
+          preparedStartedAt: '2026-11-30T23:59:59Z',
+        }),
+      ]
+      expect(computeVerificationEfficiency({ reports, from: null, to })).toMatchObject({
+        attempts: 1,
+        attemptsWithCommandStats: 0,
+        commandsExecuted: 0,
+        executedDurationMs: 0,
+        wallClockSamples: 1,
+        wallClockP50Ms: 1000,
+      })
+    },
+  )
 
   it('sums command records, executions, reuse and wall-clock durations independently', () => {
     const json = reportJson({

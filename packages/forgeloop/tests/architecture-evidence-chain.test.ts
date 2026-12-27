@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { withArchitectureMetrics } from '../src/records/architecture-metrics.js'
+import { taskEvidenceChains } from '../src/records/architecture-evidence-chain.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { workflowObservationBatches } from '../src/records/architecture-workflow-observations.js'
@@ -329,6 +332,85 @@ describe('architecture task evidence chain', () => {
   })
 })
 
+it('keeps attempts and unknown retention scoped to each task candidate under one final commit', () => {
+  requirement('shared')
+  plan('shared', 1, ['t1', 't2'])
+  const firstDiff = SHA('shared-one')
+  const secondDiff = SHA('shared-two')
+  const firstId = '1'.repeat(64)
+  const secondId = '2'.repeat(64)
+  artifact('shared', 't1', firstDiff, { files: ['src/one.ts'] })
+  artifact('shared', 't2', secondDiff, { files: ['src/two.ts'] })
+  candidate('shared', 1, firstId, firstDiff)
+  candidate('shared', 2, secondId, secondDiff)
+  commit('shared', firstId, ['src/one.ts', 'src/two.ts'])
+  commit('shared', secondId, ['src/one.ts', 'src/two.ts'])
+  const attempts = [
+    { id: 'shared-a1', candidate: firstId, verdict: 'pass', at: '2026-12-21T09:40:00.000Z' },
+    { id: 'shared-a2', candidate: secondId, verdict: 'block', at: '2026-12-21T09:50:00.000Z' },
+  ]
+  for (const item of attempts) {
+    db.handle
+      .prepare(
+        `INSERT INTO requirement_verification_attempts
+            (attempt_id, req_id, plan_version, candidate_sha256, attempt_number, previous_attempt_id,
+             requirement_version, workspace_sha256, verdict, failure_kind, blocking_json, reason,
+             report_json, report_path, report_sha256, evidence_dir, session_id, verified_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        item.id,
+        'shared',
+        1,
+        item.candidate,
+        1,
+        '',
+        1,
+        '',
+        item.verdict,
+        '',
+        '[]',
+        '',
+        '{}',
+        '',
+        '',
+        '',
+        '',
+        item.at,
+      )
+  }
+  const unknownRetention = {
+    acceptanceVerdict: null,
+    retention: 'unknown',
+    retentionLevel: 'unknown',
+    retentionDetail: null,
+    delivered: false,
+    deployed: false,
+  }
+  expect(taskEvidenceChains(db.handle, { project: 'p', from: null, to: NOW })).toMatchObject([
+    {
+      id: 'shared/1/t1',
+      commitSha: COMMIT,
+      linkedCandidateSha256: firstId,
+      evidenceCandidateSha256: firstId,
+      linkRelation: 'direct',
+      verificationAttempts: 1,
+      verificationVerdict: 'pass',
+      ...unknownRetention,
+    },
+    {
+      id: 'shared/1/t2',
+      commitSha: COMMIT,
+      linkedCandidateSha256: secondId,
+      evidenceCandidateSha256: secondId,
+      linkRelation: 'direct',
+      verificationAttempts: 1,
+      verificationVerdict: 'block',
+      ...unknownRetention,
+    },
+  ])
+})
+
 describe('architecture task evidence chain exclusions', () => {
   it('excludes cross-project, wrong-version, wrong-baseline and post-cutoff evidence and dedupes attempts', () => {
     requirement('other', 'other')
@@ -557,4 +639,217 @@ describe('architecture task evidence chain exclusions', () => {
       },
     ])
   })
+})
+
+describe('evidence integrity at time boundaries', () => {
+  const scope = { project: 'p', from: null, to: NOW }
+  it('refuses a malformed cutoff and ignores tasks with no in-window observation', () => {
+    expect(() => taskEvidenceChains(db.handle, { ...scope, to: 'invalid' })).toThrow(
+      '缺少有效的截止时间',
+    )
+    requirement('late')
+    plan('late', 1, ['task'])
+    artifact('late', 'task', SHA('change'), { at: '2026-12-22T00:00:00Z' })
+    expect(taskEvidenceChains(db.handle, scope)).toEqual([])
+    run('late', 'task', 20)
+    const results = taskEvidenceChains(db.handle, scope)
+    expect(results[0]?.reasons).toContain('post-cutoff-artifact')
+    expect(results[0]?.commitSha).toBeNull()
+  })
+  it.each(['{', '{}', '{"tasks":[null,{}]}'])(
+    'rejects malformed plan evidence without attributing a commit: %s',
+    (raw) => {
+      requirement('bad')
+      plan('bad', 1, ['t'])
+      run('bad', 't', 5)
+      artifact('bad', 't', SHA('change'))
+      db.prepare('UPDATE requirement_task_plans SET plan=?').run(raw)
+      expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+        { requirementId: 'bad', commitSha: null },
+      ])
+    },
+  )
+  it('persists and reopens architecture evidence and skips invalid historical payloads', () => {
+    const path = join(root, 'nested', 'measurements.sqlite')
+    withArchitectureMetrics(path, (store) => {
+      store.replaceHistory('p', [{ commit: COMMIT, committedAt: NOW }], {
+        kind: 'history',
+        commit: COMMIT,
+        raw: '{}',
+      })
+    })
+    expect(withArchitectureMetrics(path, (store) => store.history('p'))).toMatchObject([
+      { commit: COMMIT },
+    ])
+    const handle = new DatabaseSync(path)
+    try {
+      handle.prepare("UPDATE architecture_commit_points SET payload_json='{}'").run()
+    } finally {
+      handle.close()
+    }
+    expect(withArchitectureMetrics(path, (store) => store.history('p'))).toEqual([])
+  })
+})
+
+describe('resolution of candidate repairs', () => {
+  const scope = { project: 'p', from: null, to: NOW }
+  const req = 'repair'
+  const original = SHA('original'),
+    replacement = SHA('replacement'),
+    diff = SHA('patch')
+
+  function prepare() {
+    requirement(req)
+    plan(req, 1, ['edit'])
+    artifact(req, 'edit', diff, { files: ['src/a.ts'] })
+    candidate(req, 1, original, diff)
+    candidate(req, 2, replacement, SHA('repair'))
+    repo.taskEvidence.recordCandidateLineage({
+      requirementId: req,
+      planVersion: 1,
+      predecessorCandidateSha256: original,
+      successorCandidateSha256: replacement,
+      relation: 'repair',
+      requirementVersion: 1,
+      baselineCommit: BASELINE,
+      source: 'verification:issue-1',
+      createdAt: '2026-12-21T09:50:00.000Z',
+    })
+  }
+
+  it.each([
+    ['stale version', 'UPDATE requirement_candidate_lineage SET requirement_version=2'],
+    ['mismatched baseline', "UPDATE requirement_candidate_lineage SET baseline_commit='other'"],
+    ['absent successor', 'DELETE FROM requirement_code_candidates WHERE candidate_version=2'],
+    [
+      'different successor version',
+      'UPDATE requirement_code_candidates SET requirement_version=2 WHERE candidate_version=2',
+    ],
+  ])('does not attribute a final commit through a repair with %s', (_, change) => {
+    prepare()
+    commit(req, replacement, ['src/final.ts'])
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: COMMIT, linkedCandidateSha256: replacement },
+    ])
+    db.handle.exec(change)
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      {
+        commitSha: null,
+        linkedCandidateSha256: null,
+        evidenceCandidateSha256: original,
+        reasons: ['missing-candidate-lineage'],
+      },
+    ])
+  })
+
+  it('rejects ambiguous final commits and omits damaged commit timestamps', () => {
+    prepare()
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      {
+        evidenceCandidateSha256: null,
+        commitSha: null,
+        reasons: ['no-final-commit'],
+      },
+    ])
+    commit(req, original, ['src/a.ts'], { commitSha: 'd'.repeat(40) })
+    commit(req, replacement, ['src/b.ts'])
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: null, reasons: ['ambiguous-final-commit'] },
+    ])
+    db.prepare(
+      "UPDATE requirement_commits SET committed_at='invalid' WHERE candidate_sha256=?",
+    ).run(original)
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: COMMIT, commitFiles: ['src/b.ts'] },
+    ])
+  })
+
+  it('keeps an invalid file list out of the file count even if the final commit is known', () => {
+    prepare()
+    commit(req, replacement, ['src/b.ts'])
+    db.handle.exec(`UPDATE requirement_commits SET files_json='["good",42]';
+      UPDATE requirement_task_artifacts SET diff_files_json='{' `)
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: COMMIT, commitFiles: [], files: [] },
+    ])
+  })
+
+  it('rejects an explicit integration link whose destination has a conflicting baseline', () => {
+    requirement(req)
+    plan(req, 1, ['edit'])
+    artifact(req, 'edit', diff)
+    candidate(req, 1, replacement, SHA('integrated'))
+    repo.taskEvidence.recordTaskCandidateLink({
+      requirementId: req,
+      planVersion: 1,
+      taskId: 'edit',
+      taskDiffSha256: diff,
+      candidateSha256: replacement,
+      relation: 'integration',
+      requirementVersion: 1,
+      baselineCommit: BASELINE,
+      createdAt: NOW,
+    })
+    commit(req, replacement, ['integrated.ts'])
+    db.prepare('UPDATE requirement_code_candidates SET baseline_commit=?').run('d'.repeat(40))
+    expect(taskEvidenceChains(db.handle, scope)).toMatchObject([
+      { commitSha: null, reasons: ['baseline-mismatch'] },
+    ])
+  })
+})
+
+it('does not treat a corrupt plan or task linkage from a different patch as commit evidence', () => {
+  requirement('invalid-link')
+  plan('invalid-link', 1, ['t'])
+  artifact('invalid-link', 't', SHA('current'))
+  candidate('invalid-link', 1, SHA('candidate'), SHA('other'))
+  commit('invalid-link', SHA('candidate'), ['src/a.ts'])
+  repo.taskEvidence.recordTaskCandidateLink({
+    requirementId: 'invalid-link',
+    planVersion: 1,
+    taskId: 't',
+    taskDiffSha256: SHA('other'),
+    candidateSha256: SHA('candidate'),
+    relation: 'integration',
+    requirementVersion: 1,
+    baselineCommit: BASELINE,
+    createdAt: NOW,
+  })
+  db.handle.exec('UPDATE requirement_task_plans SET plan=CAST(plan AS BLOB)')
+  expect(taskEvidenceChains(db.handle, { project: 'p', from: null, to: NOW })).toMatchObject([
+    { commitSha: null, reasons: ['no-linked-candidate'] },
+  ])
+})
+
+it('rejects impact samples when different archived task identities collapse to one display path', () => {
+  const fixture = [
+    ['r', 'nested/1/edit'],
+    ['r/1/nested', 'edit'],
+  ] as const
+  for (const [req, taskId] of fixture) {
+    requirement(req)
+    plan(req, 1, [taskId])
+    const diff = SHA('change ' + req)
+    const source = SHA('candidate ' + req)
+    artifact(req, taskId, diff, { files: ['src/entry.ts'] })
+    candidate(req, 1, source, diff)
+    commit(req, source, ['src/entry.ts'])
+  }
+  const chains = taskEvidenceChains(db.handle, {
+    project: 'p',
+    from: null,
+    to: NOW,
+    commit: COMMIT,
+  })
+  expect(chains.map((chain) => chain.id)).toEqual(['r/1/nested/1/edit', 'r/1/nested/1/edit'])
+  const batches = libraryWorkflowEvidence(
+    db.handle,
+    { project: 'p', commit: COMMIT, at: NOW },
+    {
+      definitions: [{ ref: 'test', block: { commit: COMMIT } }],
+      components: [{ id: 'core', files: ['src/entry.ts'] }],
+      componentRef: 'test',
+    },
+  )
+  expect(batches.find((row) => row.metric === 'task-impact')).toBeUndefined()
 })

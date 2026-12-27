@@ -96,36 +96,6 @@ function boardProps(overrides: Partial<BoardProps>): BoardProps {
   }
 }
 
-function unusedRead(): Promise<never> {
-  return Promise.reject(new Error('unexpected reader call'))
-}
-
-function stageReader(): Reader {
-  return {
-    read: unusedRead,
-    detail: unusedRead,
-    execution: unusedRead,
-    task: unusedRead,
-    session: unusedRead,
-    board: unusedRead,
-    queue: unusedRead,
-    attention: unusedRead,
-    ops: unusedRead,
-    opsDetail: unusedRead,
-    reliability: unusedRead,
-    product: unusedRead,
-    library: unusedRead,
-    libraryEntry: unusedRead,
-    libraryRebuildStatus: unusedRead,
-    libraryRebuildRun: unusedRead,
-    libraryRebuildCancel: unusedRead,
-    libraryRebuildConfirm: unusedRead,
-    projectMigrationPlan: () => Promise.resolve({}),
-    projectMigrationRun: () => Promise.resolve({}),
-    retry: unusedRead,
-  }
-}
-
 function opsEvent(overrides: Partial<OpsEventView>): OpsEventView {
   return {
     eventId: 'ops-1',
@@ -714,7 +684,14 @@ function expectStageFooters(node: unknown, onStageActivity: unknown, onOpenQueue
   clickElement(buttonByText(developmentFooter, 'stage.issues(count=1)'))
   expect(onOpenQueue).toHaveBeenCalledOnce()
   const verificationFooter = oneClass(stageColumn(node, 'verification'), 'flb-stage-foot')
-  clickElement(buttonByText(verificationFooter, 'stage.execution'))
+  const verification = stageColumn(node, 'verification')
+  const history = elementsOf(verification).filter(
+    (element) =>
+      element.type === 'button' && textOf(element) === 'stage.verification.history(count=1)',
+  )
+  expect(history).toHaveLength(1)
+  expect(textOf(verification)).not.toContain('stage.execution')
+  clickElement(buttonByText(verificationFooter, 'stage.verification.history(count=1)'))
   expect(onStageActivity).toHaveBeenCalledWith('verification')
 }
 
@@ -746,6 +723,31 @@ describe('ops pane', () => {
 
     const loading = OpsPane(opsProps({ data: null }))
     expect(textOf(oneClass(loading, 'flb-empty'))).toBe('ops.loading')
+  })
+
+  it('keeps a summary with no event list in the empty state', () => {
+    const node = OpsPane(opsProps({ data: { summary: { stats: {} } } }))
+    expect(textOf(oneClass(node, 'flb-ops-empty-title'))).toBe('ops.empty')
+    expect(matchingClass(node, 'flb-ops-card')).toHaveLength(0)
+  })
+
+  it('uses the card diagnosis when the matching event has no detail payload', () => {
+    const event = opsEvent({
+      state: 'external_observation',
+      diagnosis: { proposedAction: { actionId: 'inspect' } },
+    })
+    const node = OpsPane(
+      opsProps({
+        data: { events: [event] },
+        detail: { phase: 'ready', eventId: event.eventId, data: null, error: '' },
+      }),
+    )
+    for (const section of ['flb-ops-card-head', 'flb-ops-detail-head']) {
+      const state = nthClass(oneClass(node, section), 'flb-chip', 1)
+      expect(textOf(state)).toBe('external_observation')
+      expect(propText(state, 'data-tone')).toBe('idle')
+    }
+    expect(textOf(oneClass(node, 'flb-ops-detail-pane'))).toContain('inspect {}')
   })
 
   it('renders stats, monitor metrics, event cards and the selected diagnosis', () => {
@@ -1084,6 +1086,59 @@ describe('stage board', () => {
     expect(progressWidth(development)).toBe('0%')
   })
 
+  it('keeps pending tasks and an unknown candidate visible when a plan arrives before live rows', () => {
+    const node = StageBoard(
+      boardProps({
+        requirement: { reqId: 'req-1', status: 'specified', version: 1, planVersion: 1 },
+        detail: {
+          phase: 'ready',
+          reqId: 'req-1',
+          error: '',
+          data: {
+            latestPlan: {
+              planVersion: 1,
+              tasks: [
+                {
+                  reqId: 'req-1',
+                  taskId: 'new-task',
+                  planVersion: 1,
+                  state: 'pending',
+                  goal: '等待启动',
+                  dependsOn: [],
+                  files: [],
+                },
+              ],
+            },
+            verification: { verdict: 'pass', summary: '验证记录' },
+          },
+        },
+      }),
+    )
+    expect(textOf(oneClass(node, 'flb-stage-task'))).toContain('等待启动')
+    expect(textOf(oneClass(node, 'flb-stage-candidate'))).toContain(
+      'stage.verification.candidate(sha=—)',
+    )
+    expect(progressWidth(stageColumn(node, 'development'))).toBe('0%')
+  })
+
+  it('keeps an invalid negative progress total from producing a negative bar width', () => {
+    const { boardInput } = stageBoardFixture()
+    const node = StageBoard(
+      boardProps({
+        ...boardInput,
+        detail: {
+          phase: 'ready',
+          reqId: 'req-1',
+          error: '',
+          data: { progress: { total: -2, delivered: 1 } },
+        },
+      }),
+    )
+    const dev = stageColumn(node, 'development')
+    expect(progressWidth(dev)).toBe('0%')
+    expect(matchingClass(dev, 'flb-stage-task')).toHaveLength(2)
+  })
+
   it('renders product points, task progress, verification evidence and their callbacks', () => {
     const fixture = stageBoardFixture()
     const node = fixture.node
@@ -1220,32 +1275,6 @@ describe('stage task row', () => {
     expect(onOpenTask).toHaveBeenCalledWith('t-9')
     clickElement(buttonByText(node, 'stage.execution'))
     expect(onOpenTaskActivity).toHaveBeenCalledWith('t-9')
-  })
-
-  it('mounts the project migration panel on the workbench board', async () => {
-    const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02')
-    const node = StageBoard(
-      boardProps({
-        requirement: {
-          reqId: 'req-1',
-          title: '需求',
-          status: 'plan_proposed',
-          version: 1,
-          planVersion: null,
-        },
-        read: stageReader(),
-      }),
-    )
-    const mounted = elementsOf(node).filter((element) => element.type === ProjectMigrationPanel)
-    expect(mounted).toHaveLength(1)
-  })
-
-  it('keeps the project migration panel reachable when the project has no requirement yet', async () => {
-    const { ProjectMigrationPanel } = await import('../src/client/parts/part-apply-02')
-    const node = StageBoard(boardProps({ requirement: null, read: stageReader() }))
-    const mounted = elementsOf(node).filter((element) => element.type === ProjectMigrationPanel)
-    expect(mounted).toHaveLength(1)
-    expect(textOf(node)).toContain('page.empty')
   })
 
   it('keeps a failed run and its failure reason on the task row', () => {

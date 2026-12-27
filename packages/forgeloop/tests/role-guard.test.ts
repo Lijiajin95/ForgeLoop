@@ -120,3 +120,13 @@ describe('role guard preset', () => {
     }).toThrow('tools.restrict')
   })
 })
+
+it.each([{}, { schemas: () => null }, { getAll: () => ({ unavailable: true }) }])(
+  'does not manufacture a deny list from an absent or invalid tool catalogue',
+  (source) => {
+    const restrictions: unknown[] = []
+    const tools = { ...source, restrict: (value: unknown) => restrictions.push(value) }
+    applyGuard({ tools }, { roleGuard: { allow: [] } })
+    expect(restrictions).toEqual([])
+  },
+)

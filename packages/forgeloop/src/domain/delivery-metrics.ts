@@ -142,7 +142,7 @@ export function interventionMinutes(entries: readonly MetricsIntervention[]): {
         end = Math.max(end, interval.end)
       }
     }
-    if (Number.isFinite(cursor)) totalMs += end - cursor
+    totalMs += end - cursor
   }
   return {
     minutes: unknown ? null : Math.round((totalMs / 60_000) * 10) / 10,

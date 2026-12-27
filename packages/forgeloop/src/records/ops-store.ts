@@ -180,7 +180,7 @@ export class OpsStore {
       const row = this.db.handle
         .prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM ops_observations WHERE event_id = ?')
         .get(input.eventId)
-      const next = (row ? num(row, 'seq') : 0) + 1
+      const next = num(row, 'seq') + 1
       this.db.handle
         .prepare(
           `INSERT INTO ops_observations (event_id, seq, at, kind, summary, detail_json, evidence_path)

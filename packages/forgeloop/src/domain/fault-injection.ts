@@ -59,6 +59,8 @@ export interface FaultInjectionMetrics {
   readonly scenarioCoverageRate: number | null
   readonly records: number
   readonly byLevel: Readonly<Record<string, number>>
+  readonly detectionSamples: number
+  readonly recoveryCorrectSamples: number
   readonly detectionRate: number | null
   readonly classificationAccuracy: number | null
   readonly recoveryCorrectRate: number | null
@@ -80,7 +82,7 @@ function levelOf(value: string): FaultInjectionLevel | null {
 function rateOfTrue(
   records: readonly FaultInjectionRecord[],
   pick: (record: FaultInjectionRecord) => boolean | null,
-): number | null {
+) {
   let trueCount = 0
   let total = 0
   for (const record of records) {
@@ -89,7 +91,7 @@ function rateOfTrue(
     total += 1
     if (value) trueCount += 1
   }
-  return total === 0 ? null : Math.round((trueCount / total) * 1000) / 10
+  return { samples: total, rate: total === 0 ? null : Math.round((trueCount / total) * 1000) / 10 }
 }
 
 function percentile(values: readonly number[], fraction: number): number | null {
@@ -131,6 +133,8 @@ export function computeFaultInjectionMetrics(
       lastAt: record.at > current.lastAt ? record.at : current.lastAt,
     })
   }
+  const detection = rateOfTrue(records, (record) => record.detected)
+  const recovery = rateOfTrue(records, (record) => record.recoveryCorrect)
   const scenarios = [...byScenario.values()]
   const coveredScenarios = scenarios.filter((scenario) => scenario.runs > 0).length
   const recoveryValues = records
@@ -146,10 +150,12 @@ export function computeFaultInjectionMetrics(
         : Math.round((coveredScenarios / FAULT_SCENARIOS.length) * 1000) / 10,
     records: records.length,
     byLevel,
-    detectionRate: rateOfTrue(records, (record) => record.detected),
-    classificationAccuracy: rateOfTrue(records, (record) => record.classifiedCorrectly),
-    recoveryCorrectRate: rateOfTrue(records, (record) => record.recoveryCorrect),
-    autoRecoverySuccessRate: rateOfTrue(records, (record) => record.autoRecovered),
+    detectionRate: detection.rate,
+    detectionSamples: detection.samples,
+    classificationAccuracy: rateOfTrue(records, (record) => record.classifiedCorrectly).rate,
+    recoveryCorrectRate: recovery.rate,
+    recoveryCorrectSamples: recovery.samples,
+    autoRecoverySuccessRate: rateOfTrue(records, (record) => record.autoRecovered).rate,
     duplicateSideEffects: records.reduce((total, record) => total + record.duplicateSideEffects, 0),
     consistencyAnomalies: records.reduce((total, record) => total + record.consistencyAnomalies, 0),
     recoveryP50Ms: percentile(recoveryValues, 0.5),

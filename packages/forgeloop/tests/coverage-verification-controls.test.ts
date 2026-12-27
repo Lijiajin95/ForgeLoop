@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as workspaceApi from '../src/runtime/workspace.js'
+import * as sharedModules from '../src/runtime/service-helpers.js'
 import {
   existsSync,
   lstatSync,
@@ -284,17 +286,19 @@ describe('control names and dependency links', () => {
     expect(outcome.issues).toEqual([])
   })
 
-  it('keeps the copied node_modules when the link target already exists', async () => {
+  it('isolates Git metadata and links dependencies even with a dot suffix', async () => {
     const { root, ws } = await workspace()
     mkdirSync(join(ws, 'node_modules', 'kept'), { recursive: true })
     writeFileSync(join(ws, 'node_modules', 'kept', 'index.js'), 'module.exports = 2\n', 'utf8')
-    // 以 “workspace/.” 传入时复制路径规范化会保留 node_modules，使符号链接目标已存在。
+    writeFileSync(join(ws, '.git', 'source-only'), 'private metadata')
     const outcome = await execute({ root, ws: `${ws}/.` })
     expect(outcome.issues).toEqual([])
     const controlDir = requireValue(outcome.results[0]).controlDir
     const modules = join(controlDir, 'node_modules')
-    expect(lstatSync(modules).isSymbolicLink()).toBe(false)
-    expect(lstatSync(modules).isDirectory()).toBe(true)
+    expect(existsSync(join(controlDir, '.git', 'source-only'))).toBe(false)
+    expect(existsSync(join(ws, '.git', 'source-only'))).toBe(true)
+    expect(lstatSync(modules).isSymbolicLink()).toBe(true)
+    expect(realpathSync(modules)).toBe(realpathSync(join(ws, 'node_modules')))
     expect(existsSync(join(modules, 'kept', 'index.js'))).toBe(true)
     expect(outcome.results[0]).toMatchObject({ applied: true, exitCode: 1 })
   })
@@ -443,4 +447,61 @@ describe('failing before the patch can run', () => {
       logSha256: '',
     })
   })
+})
+
+describe('sensitivity control error evidence', () => {
+  it('records a dependency link denial without treating the copy as a tested control', async () => {
+    const { root, ws } = await workspace()
+    mkdirSync(join(ws, 'node_modules'))
+    const link = vi
+      .spyOn(sharedModules, 'linkSharedModules')
+      .mockReturnValueOnce('无法链接共享依赖：权限不足')
+    try {
+      const result = await execute({ root, ws })
+      expect(result.issues).toEqual(['无法链接共享依赖：权限不足'])
+      expect(result.results).toMatchObject([
+        { applied: false, exitCode: null, output: '敏感性对照未执行' },
+      ])
+      expect(git(ws, ['diff', '--', 'business.txt'])).toBe('')
+    } finally {
+      link.mockRestore()
+    }
+  })
+
+  it.each(['candidate-changed', 'check-no-stderr', 'apply-stdout', 'empty-status'])(
+    'keeps control evidence invalid after %s',
+    async (kind) => {
+      const { root, ws } = await workspace()
+      const actual = workspaceApi.runCommand
+      const command = vi
+        .spyOn(workspaceApi, 'runCommand')
+        .mockImplementation(async (name, args, cwd, options) => {
+          if (args[0] === 'apply' && args.includes('--check') && kind === 'check-no-stderr')
+            return { code: 7, stdout: '', stderr: '' }
+          if (args[0] === 'apply' && !args.includes('--check') && kind === 'apply-stdout')
+            return { code: 1, stdout: 'checkout read only', stderr: '' }
+          if (args[0] === 'status' && kind === 'empty-status')
+            return { code: 0, stdout: '', stderr: '' }
+          const result = await actual(name, args, cwd, options)
+          if (args[0] === 'apply' && !args.includes('--check') && kind === 'candidate-changed')
+            writeFileSync(join(ws, 'business.txt'), 'concurrent modification\n')
+          return result
+        })
+      try {
+        const result = await execute({ root, ws })
+        const reasons: Record<string, string> = {
+          'candidate-changed': '敏感性对照改动了原候选：business.txt',
+          'check-no-stderr': '敏感性对照补丁无法应用：退出码 7',
+          'apply-stdout': '敏感性对照补丁应用失败：checkout read only',
+          'empty-status': '敏感性对照补丁没有改变任何业务文件',
+        }
+        expect(result.issues).toEqual([reasons[kind]])
+        expect(result.results).toMatchObject([
+          { exitCode: null, changedFiles: [], output: '敏感性对照未执行' },
+        ])
+      } finally {
+        command.mockRestore()
+      }
+    },
+  )
 })

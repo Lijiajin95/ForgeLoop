@@ -27,10 +27,10 @@ export class StateStore {
       .run(row.snapshotId, row.at, row.kind, row.summary, row.bodyPath, row.bodySha256)
   }
 
-  byId(id: string): StateSnapshotRow | null {
+  byId(snapshotId: string): StateSnapshotRow | null {
     const row = this.db
       .prepare('SELECT * FROM system_state_snapshots WHERE snapshot_id = ?')
-      .get(id)
+      .get(snapshotId)
     return row === undefined ? null : rowOf(row)
   }
 

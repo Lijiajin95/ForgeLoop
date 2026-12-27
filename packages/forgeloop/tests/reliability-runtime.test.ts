@@ -666,4 +666,152 @@ describe('reliability metric trust', () => {
     expect(all.testMetrics.faultInjection.records).toBe(2)
     expect(all.testMetrics.deliveryArchive?.totals.runs).toBe(2)
   })
+
+  it('rejects the entire container ledger when any exit or evidence field is invalid', async () => {
+    const folder = join(dir, 'reports', 'test-metrics', 'ledger')
+    mkdirSync(folder, { recursive: true })
+    const path = join(folder, 'container-runs.json')
+    const instance = dashboard({ snapshot: snapshot() })
+    const run = {
+      run: 'forgeloop-verify-12345678-1111-2222-3333-111111111111',
+      recordedAt: '2026-11-02T09:30:00.000Z',
+      exitCode: 143,
+      sourceSha256: 'a'.repeat(64),
+      evidenceSha256: 'b'.repeat(64),
+    }
+    const next = {
+      ...run,
+      run: run.run.replace('12345678', '87654321'),
+      exitCode: 0,
+      recordedAt: '2026-11-03T09:30:00.000Z',
+    }
+    const ledger = (runs: unknown[]) => JSON.stringify({ schemaVersion: 1, runs })
+    for (const invalid of [
+      '{',
+      'null',
+      '{"schemaVersion":9,"runs":[]}',
+      '{"schemaVersion":1,"runs":{}}',
+      ledger([run, null]),
+      ledger([run, run]),
+      ...[
+        { run: 123 },
+        { run: 'invalid' },
+        { recordedAt: 0 },
+        { recordedAt: 'bad' },
+        { exitCode: '0' },
+        { exitCode: 0.5 },
+        { evidenceSha256: 0 },
+        { evidenceSha256: 'abc' },
+        { sourceSha256: false },
+        { sourceSha256: 'bad' },
+      ].map((fields) => ledger([run, { ...next, ...fields }])),
+    ]) {
+      writeFileSync(path, invalid)
+      expect((await instance.report('7d')).testMetrics.containerRuns, invalid).toBeNull()
+    }
+    writeFileSync(path, ledger([run, next]))
+    expect((await instance.report('7d')).testMetrics.containerRuns).toEqual([next, run])
+  })
+
+  it('keeps unreadable container files and invalid fault archives out of successful measurements', async () => {
+    const folder = join(dir, 'reports', 'test-metrics', 'ledger')
+    mkdirSync(join(folder, 'container-runs.json'), { recursive: true })
+    writeFileSync(join(folder, 'fault-injection-ledger.json'), '{"records":false}')
+    const instance = dashboard({ snapshot: snapshot() })
+    const base = await instance.report('30d')
+    expect(base.testMetrics.containerRuns).toBeNull()
+    expect(base.testMetrics.faultInjection.records).toBe(0)
+    repository.db
+      .prepare(
+        `INSERT INTO fault_injection_runs (run_id,project,scenario_id,level,at)
+       VALUES ('future', ?, 'claim-crash', 'simulated', '2026-11-04T00:00:00.000Z')`,
+      )
+      .run(PROJECT)
+    const next = await instance.report('30d')
+    expect(next.revision).toBe(base.revision)
+    expect(next.testMetrics.faultInjection.records).toBe(0)
+  })
+
+  it('sorts readable snapshots by time and leaves coverage and commit distance unknown if unavailable', async () => {
+    const dirPath = join(dir, 'reports', 'reliability', 'history')
+    mkdirSync(dirPath, { recursive: true })
+    writeFileSync(join(dirPath, 'large.json'), ' '.repeat(256 * 1024) + JSON.stringify(snapshot()))
+    writeFileSync(join(dirPath, 'invalid.json'), '{')
+    writeFileSync(
+      join(dirPath, 'a.json'),
+      JSON.stringify(snapshot({ generatedAt: '2026-11-02T09:00:00.000Z' })),
+    )
+    writeFileSync(join(dirPath, 'b.json'), JSON.stringify(snapshot()))
+    const report = await dashboard({ snapshot: snapshot({ coverage: null }), head: null }).report(
+      'all',
+    )
+    expect(report.snapshot).toMatchObject({
+      commit: 'abc123',
+      keyCoverage: null,
+      behindCommits: null,
+    })
+    expect(report.history.snapshots.map((row) => row.generatedAt)).toEqual([
+      '2026-11-03T09:00:00.000Z',
+      '2026-11-02T09:00:00.000Z',
+    ])
+  })
+
+  it('counts resumed work in the corresponding dispatch period and excludes malformed failure dates', async () => {
+    for (const resumedAt of [
+      '2026-10-02T00:00:00.000Z',
+      '2026-10-24T00:00:00.000Z',
+      '2026-11-01T00:00:00.000Z',
+    ]) {
+      const requirementId = 'req-' + resumedAt.slice(0, 10)
+      ensureRequirement(requirementId)
+      repository.recordStop({
+        requirementId,
+        requestedBy: 'owner',
+        reason: 'pause',
+        requestedAt: '2026-10-01T12:00:00.000Z',
+      })
+      repository.resumeStop({ requirementId, resumedBy: 'owner', reason: 'resume', resumedAt })
+    }
+    repository.recordFailureRound('req-2026-10-02', {
+      roundId: 'broken',
+      stage: 'formal_test',
+      summary: '测试失败',
+      occurredAt: 'invalid',
+    })
+    const instance = dashboard({ snapshot: snapshot() })
+    const week = await instance.report('7d')
+    expect(week.dispatch).toContainEqual({ key: 'stops.resumed', current: 1, previous: 1 })
+    expect(week.failureStages).toEqual([])
+    expect((await instance.report('all')).dispatch).toContainEqual({
+      key: 'stops.resumed',
+      current: 3,
+      previous: 0,
+    })
+  })
+
+  it('only lists incidents still open at the measurement time and falls back to their IDs', async () => {
+    for (const eventId of ['closed', 'open', 'future']) {
+      const openedAt =
+        eventId === 'future' ? '2026-11-04T00:00:00.000Z' : '2026-11-01T00:00:00.000Z'
+      repository.createOpsEvent({
+        eventId,
+        project: PROJECT,
+        resourceId: 'web',
+        checkId: 'health',
+        signature: 'web/' + eventId,
+        severity: 'major',
+        state: 'open',
+        title: '',
+        openedAt,
+        updatedAt: openedAt,
+      })
+    }
+    repository.updateOpsEvent('closed', {
+      state: 'closed',
+      closedAt: '2026-11-02T00:00:00.000Z',
+      updatedAt: '2026-11-02T00:00:00.000Z',
+    })
+    const report = await dashboard({ snapshot: snapshot() }).report('all')
+    expect(report.runtime.recentEvents).toMatchObject([{ kind: 'ops', title: '运维事件 open' }])
+  })
 })

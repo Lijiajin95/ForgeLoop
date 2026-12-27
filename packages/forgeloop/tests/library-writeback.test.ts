@@ -207,6 +207,38 @@ describe('answer write-back', () => {
     ])
   })
 
+  it('rolls back a decision that cannot preserve an existing indexed entry', () => {
+    writeAnswerDecision({
+      recordsRoot,
+      repo,
+      reqId: 'req-1',
+      now: '2026-11-14T00:00:00.000Z',
+      ...answer,
+      topic: 'existing',
+    })
+    const baseline = repo.libraryStore.list()
+    db.handle.exec(
+      "CREATE TRIGGER reject_decision BEFORE INSERT ON library_entries BEGIN SELECT RAISE(ABORT,'decision blocked'); END",
+    )
+    const warning = writeBackClarificationAnswers({
+      recordsRoot,
+      repo: {
+        latestLibraryReview: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
+        libraryStore: repo.libraryStore,
+      },
+      now: '2026-11-14T00:00:00.000Z',
+      reqId: 'req-2',
+      questions: [{ questionId: 'Q1-1', text: answer.question }],
+      answer: answer.answer,
+    })
+    expect(warning).toContain('登记版本失败：decision blocked')
+    expect(repo.libraryStore.list()).toEqual(baseline)
+    expect(repo.libraryStore.versions('decision.req-2.q1-1')).toEqual([])
+    expect(loadLibraryFromStore(recordsRoot, repo).entries.map((item) => item.entry.id)).toEqual([
+      'decision.req-1.q1-1',
+    ])
+  })
+
   it('rejects storage paths redirected to the checkout', () => {
     symlinkSync(root, join(recordsRoot, 'library'), 'junction')
     expect(() =>

@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createBoardFetch } from '../src/runtime/board-route.js'
+import * as architecture from '../src/runtime/architecture-evaluation.js'
+import { createBoardFetch, createScopedBoardFetch } from '../src/runtime/board-route.js'
 import type { Coordinator } from '../src/runtime/coordinator.js'
 import type { ForgeLoopRuntime } from '../src/runtime/service.js'
 import type { ForgeLoopConfig } from '../src/config.js'
@@ -657,4 +658,416 @@ it('keeps route responses and error envelopes stable', async () => {
   )
   expect(await post(fetch, { endpoint: 'detail' })).toMatchSnapshot('missing-req')
   expect(await post(fetch, { endpoint: 'board', limit: 0 })).toMatchSnapshot('bad-limit')
+})
+
+describe('board metric read and evaluation outcomes', () => {
+  const commit = 'f'.repeat(40)
+
+  it('checks the selected window and commit before reading the project data', async () => {
+    const db = Database.open(':memory:')
+    try {
+      const { fetch } = setup({ repo: new Repository(db) }, { project: 'testproj' })
+      const endpoint = 'architecture-delivery'
+      expect(await post(fetch, { endpoint, window: 'today' })).toMatchObject({
+        status: 400,
+        body: { error: { code: 'bad_request' } },
+      })
+      for (const window of ['all', '7d']) {
+        const response = await post(fetch, { endpoint, window })
+        expect(response).toMatchObject({
+          status: 200,
+          body: {
+            value: {
+              items: [],
+              exclusions: [],
+            },
+          },
+        })
+        expect(response.body.value).toHaveProperty(
+          'range.from',
+          window === 'all' ? null : expect.any(String),
+        )
+      }
+      expect(
+        await post(fetch, { endpoint: 'architecture-detail', commit: 'short-id' }),
+      ).toMatchObject({
+        status: 400,
+        body: { error: { code: 'bad_request' } },
+      })
+      expect(await post(fetch, { endpoint: 'architecture-detail', commit })).toMatchObject({
+        status: 200,
+        body: { value: null },
+      })
+      expect(await post(fetch, { endpoint: 'delivery-metrics' })).toMatchObject({
+        status: 200,
+        body: { value: { groups: [] } },
+      })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('rejects malformed evaluations and scopes progress and cancellation to a live ticket', async () => {
+    const { fetch } = setup()
+    const endpoint = 'architecture-evaluate'
+    for (const body of [
+      { commit: 'short-id' },
+      { commit, action: 'delete' },
+      { commit, ticket: 't'.repeat(101) },
+    ]) {
+      expect(await post(fetch, { endpoint, ...body })).toMatchObject({
+        status: 400,
+        body: { error: { code: 'bad_request' } },
+      })
+    }
+    const ticket = 'not-running'
+    expect(await post(fetch, { endpoint, commit, ticket, action: 'progress' })).toMatchObject({
+      status: 200,
+      body: { value: null },
+    })
+    expect(await post(fetch, { endpoint, commit, ticket, action: 'cancel' })).toMatchObject({
+      status: 200,
+      body: { value: false },
+    })
+    expect(await post(fetch, { endpoint, commit, action: 'compare', base: commit })).toMatchObject({
+      status: 422,
+      body: { error: { code: 'bad_request' } },
+    })
+  })
+
+  it('preserves evaluator failure categories and verified result payloads', async () => {
+    const { fetch } = setup()
+    const endpoint = 'architecture-evaluate'
+    const evaluate = vi.spyOn(architecture, 'evaluateArchitecture')
+    const compare = vi.spyOn(architecture, 'compareSelectedArchitecture')
+    try {
+      for (const [code, status] of [
+        ['busy', 409],
+        ['not_found', 404],
+        ['evaluation_failed', 422],
+      ] as const) {
+        evaluate.mockResolvedValueOnce({ ok: false, code, message: 'scan unavailable' })
+        expect(await post(fetch, { endpoint, commit })).toMatchObject({
+          status,
+          body: { error: { code, message: 'scan unavailable' } },
+        })
+      }
+      evaluate.mockResolvedValueOnce({ ok: true, code: 'ok', message: 'done', data: { commit } })
+      expect(await post(fetch, { endpoint, commit })).toMatchObject({
+        status: 200,
+        body: { value: { commit } },
+      })
+      const base = 'e'.repeat(40)
+      compare.mockResolvedValueOnce({
+        ok: true,
+        code: 'ok',
+        message: 'done',
+        data: { base, target: commit, common: 7 },
+      })
+      expect(await post(fetch, { endpoint, commit, base, action: 'compare' })).toMatchObject({
+        status: 200,
+        body: { value: { base, target: commit, common: 7 } },
+      })
+    } finally {
+      evaluate.mockRestore()
+      compare.mockRestore()
+    }
+  })
+})
+
+describe('board failure and retry receipts', () => {
+  it('preserves the operation failure and uses the endpoint status', async () => {
+    const denied = () => ({ ok: false, code: 'blocked', message: 'operation is blocked' })
+    const { fetch } = setup({
+      taskExecution: denied,
+      requestOperation: denied,
+      retryTask: denied,
+      buildCandidate: denied,
+      requeue: denied,
+      cancel: denied,
+      stop: denied,
+      analysisQueue: { retry: denied },
+    })
+    for (const endpoint of [
+      'execution',
+      'advance',
+      'verify',
+      'retry',
+      'retry-analysis',
+      'requeue',
+      'build',
+      'cancel',
+      'stop',
+    ]) {
+      const reply = await post(fetch, {
+        endpoint,
+        reqId: 'r1',
+        planVersion: 1,
+        taskId: 't1',
+        sessionId: 's1',
+        version: '1.0.0',
+      })
+      expect(reply, endpoint).toMatchObject({
+        status: endpoint === 'execution' ? 404 : 409,
+        body: { error: { code: 'blocked', message: 'operation is blocked' } },
+      })
+    }
+    expect(
+      await post(fetch, { endpoint: 'resolve-commitment', reqId: 'r1', decision: 'unknown' }),
+    ).toMatchObject({
+      status: 400,
+      body: { error: { code: 'bad_request' } },
+    })
+  })
+
+  it('rejects malformed clarification versions before execution', async () => {
+    const { fetch } = setup()
+    const request = {
+      endpoint: 'answer-clarification',
+      reqId: 'r1',
+      sessionId: 's1',
+      questionId: 'Q1-1',
+      answer: 'A',
+    }
+    for (const requirementVersion of [0, 1.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+      expect(await post(fetch, { ...request, requirementVersion })).toMatchObject({
+        status: 400,
+        body: { error: { code: 'bad_request' } },
+      })
+    }
+  })
+
+  it('reports saved answers even if analysis fails and rejects unrecorded answers', async () => {
+    const request = {
+      endpoint: 'answer-clarification',
+      reqId: 'r1',
+      sessionId: 's1',
+      questionId: 'Q1-1',
+      answer: 'A',
+      requirementVersion: 1,
+    }
+    let saved = false
+    const repo = {
+      getRequirement: () => ({ project: 'testproj', source: 'dsh-session:s1:submit' }),
+      clarificationAnswers: () =>
+        saved ? [{ ...request, source: 'web-clarification:s1', answeredVersion: 2 }] : [],
+    }
+    const pendingClarifications = () => [
+      { reqId: 'r1', requirementVersion: 1, questionIds: ['Q1-1'] },
+    ]
+    const call = (answerClarifications: () => unknown) =>
+      post(
+        setup({ repo, pendingClarifications, answerClarifications }, { project: 'testproj' }).fetch,
+        request,
+      )
+    expect(await call(() => ({ ok: false, code: 'blocked', message: 'not saved' }))).toMatchObject({
+      status: 409,
+      body: { error: { code: 'blocked', message: 'not saved' } },
+    })
+    expect(
+      await call(() => {
+        throw new Error('write failed')
+      }),
+    ).toMatchObject({
+      status: 500,
+      body: { error: { code: 'internal', message: '看板读取失败：write failed' } },
+    })
+    expect(
+      await call(() => {
+        saved = true
+        throw new Error('analysis failed')
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { value: { answeredVersion: 2, analysisFailed: true } },
+    })
+  })
+
+  it('returns conflict when a previously listed proposal is no longer current', async () => {
+    const { fetch } = setup({
+      libraryRebuild: {
+        confirmProposal: () => {
+          throw new Error('proposal changed')
+        },
+      },
+    })
+    expect(
+      await post(fetch, {
+        endpoint: 'library-rebuild-proposal-confirm',
+        sessionId: 's1',
+        runId: 'run',
+        entryId: 'a',
+        digest: 'a'.repeat(64),
+      }),
+    ).toMatchObject({
+      status: 409,
+      body: { error: { code: 'conflict', message: 'proposal changed' } },
+    })
+  })
+})
+
+describe('board library reporting', () => {
+  it('returns sanitized rebuild evidence, suppresses damaged reports and filters current entries', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'board-evidence-'))
+    const db = Database.open(':memory:')
+    try {
+      const repo = new Repository(db)
+      const entry =
+        '<!-- library\n' +
+        JSON.stringify({
+          id: 'example',
+          title: 'Example',
+          status: 'confirmed',
+          topics: ['review'],
+          summary: 'Example summary',
+          source: 'user:example',
+          updatedAt: '2026-12-01',
+        }) +
+        '\n-->\n\nBody\n'
+      mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
+      writeFileSync(join(dir, 'docs/product/library/example.md'), entry)
+      const insert = db.prepare(
+        'INSERT INTO library_rebuilds(run_id,project,status,stage,started_at,report_path) VALUES(?,?,?,?,?,?)',
+      )
+      insert.run('run', 'testproj', 'done', 'done', '1', dir)
+      const libraryRebuild = {
+        pendingProposals: () => [
+          {
+            runId: 'run',
+            entryId: 'example',
+            kind: 'update',
+            draftBody: entry,
+            beforeBody: 'Old body',
+            baseVersion: 1,
+            digest: 'abc',
+            reason: 'clarified',
+          },
+        ],
+      }
+      const { fetch } = setup({ repo, libraryRebuild }, { projectPath: dir, project: 'testproj' })
+      const query = (params: Record<string, unknown>) =>
+        post(fetch, { endpoint: 'library', ...params })
+      writeFileSync(
+        join(dir, 'run.json'),
+        JSON.stringify({
+          runId: 'run',
+          project: 'testproj',
+          errors: ['issue', false],
+          invalidCandidates: [{ sensitive: true }],
+          internal: 'not part of the view',
+        }),
+      )
+      const result = await query({ status: 'current', topic: 'review', type: 'all' })
+      expect(result).toMatchObject({
+        status: 200,
+        body: {
+          value: {
+            total: 1,
+            proposals: [
+              {
+                entryId: 'example',
+                title: 'Example',
+                beforeBody: 'Old body',
+                afterBody: 'Body\n',
+              },
+            ],
+          },
+        },
+      })
+      expect(result.body.value).toHaveProperty('rebuild', {
+        runId: 'run',
+        errors: ['issue'],
+        invalidCandidates: 1,
+      })
+      expect((await query({ status: 'draft' })).body.value.total).toBe(0)
+      expect((await query({ status: 'all', type: 'unrelated' })).body.value.total).toBe(0)
+      expect((await query({ topic: 'other' })).body.value.total).toBe(0)
+      expect((await query({ topic: 'all', type: 'all' })).body.value.total).toBe(1)
+      insert.run('later', 'testproj', 'failed', 'done', '2', '')
+      expect((await query({})).body.value).toHaveProperty('rebuild', null)
+      db.prepare(
+        "UPDATE library_rebuilds SET status='done', report_path=? WHERE run_id='later'",
+      ).run(dir)
+      expect((await query({})).body.value).toHaveProperty('rebuild', null)
+      db.prepare("DELETE FROM library_rebuilds WHERE run_id='later'").run()
+      db.prepare("UPDATE library_rebuilds SET status='running' WHERE run_id='run'").run()
+      expect((await query({})).body.value).toHaveProperty('rebuild', null)
+      db.prepare("UPDATE library_rebuilds SET status='done' WHERE run_id='run'").run()
+      writeFileSync(join(dir, 'run.json'), '{"runId":"run","project":"testproj"}')
+      expect((await query({})).body.value).toHaveProperty('rebuild', {
+        runId: 'run',
+        errors: [],
+        invalidCandidates: 0,
+      })
+      for (const data of ['null', '{}', '{unreadable']) {
+        writeFileSync(join(dir, 'run.json'), data)
+        expect((await query({})).body.value).toHaveProperty('rebuild', null)
+      }
+      expect(await query({ limit: 0 })).toMatchObject({
+        status: 400,
+        body: { error: { code: 'bad_request' } },
+      })
+      expect(await query({ offset: -1 })).toMatchObject({
+        status: 400,
+        body: { error: { code: 'bad_request' } },
+      })
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+it('requires a workspace-bound board session to review a semantic relationship', async () => {
+  const response = await post(setup().fetch, {
+    endpoint: 'architecture-semantic-review',
+    sessionId: 'model',
+    action: 'confirm',
+  })
+  expect(response.status).toBe(403)
+})
+
+it('lists only the bound semantic snapshot and reports a conflicting stale review', async () => {
+  const recordsRoot = mkdtempSync(join(tmpdir(), 'fl-board-semantic-'))
+  const project = 'demo'
+  const repo = new Repository(
+    Database.open(join(recordsRoot, 'projects', project, 'records.sqlite')),
+  )
+  try {
+    const fetch = createScopedBoardFetch((id) =>
+      asyncResult(() =>
+        id === 'bound'
+          ? {
+              runtime: runtimeStub({ repo }),
+              config: configStub({ project, recordsRoot }),
+              coordinator: coordinatorStub({}),
+            }
+          : undefined,
+      ),
+    )
+    const commit = 'c'.repeat(40)
+    const request = {
+      endpoint: 'architecture-semantic-review',
+      action: 'list',
+      commit,
+      sessionId: 'bound',
+    }
+    repo.architectureP1.replaceSemanticMapping(project, commit, 'sample', {
+      productionFiles: [],
+      mappings: { gitHistoryCandidates: [] },
+    })
+    expect(await post(fetch, request)).toMatchObject({
+      status: 200,
+      body: { ok: true, value: { confirmed: 0, candidates: [] } },
+    })
+    expect((await post(fetch, { ...request, sessionId: 'other' })).status).toBe(403)
+    expect(await post(fetch, { ...request, action: 'confirm', digest: 'missing' })).toMatchObject({
+      status: 409,
+      body: { ok: false },
+    })
+    expect((await post(fetch, request)).body.value).toMatchObject({ confirmed: 0, candidates: [] })
+  } finally {
+    repo.close()
+    rmSync(recordsRoot, { recursive: true, force: true })
+  }
 })

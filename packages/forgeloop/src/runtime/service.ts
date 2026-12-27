@@ -12,7 +12,11 @@ import { ProgressTracker } from '../domain/progress.js'
 import { writeBackClarificationAnswers } from './library-writeback.js'
 import { withProgressTracking } from './agent-progress.js'
 import { RuleViolationError, errorMessage } from '../domain/errors.js'
-import { type Requirement, type RequirementAnalysis } from '../domain/requirement.js'
+import {
+  latestVersion as latestRequirementVersion,
+  type Requirement,
+  type RequirementAnalysis,
+} from '../domain/requirement.js'
 import {
   resolveRequirementAuthorization,
   type RequirementAuthorizationView,
@@ -127,7 +131,13 @@ export interface RuntimeOptions {
 
 import { existingPackageNames, planReviewBlocking } from './service-helpers.js'
 
-import { AnalysisQueue, analysisModeOf } from './analysis-queue.js'
+import {
+  AnalysisQueue,
+  QUEUED_ANALYSIS_SOURCE,
+  analysisModeOf,
+  queuedAnalysisSource,
+  queuedAnalysisVersionOf,
+} from './analysis-queue.js'
 
 export class ForgeLoopRuntime {
   readonly config: ForgeLoopConfig
@@ -314,7 +324,6 @@ export class ForgeLoopRuntime {
       validateBuildMaterials: (input) => this.buildMaterials.validateBuildMaterials(input),
       currentAdmission: (reqId) => this.currentAdmission(reqId),
       candidateIdentity: (plan, artifacts) => this.candidateIdentity(plan, artifacts),
-      statusBoard: (limit, query) => this.statusBoard(limit, query),
     })
     this.deliveryHandoff = createDeliveryHandoff(this, () => this.now())
   }
@@ -378,8 +387,8 @@ export class ForgeLoopRuntime {
     const queued = this.requestOperation({
       reqId: requirement.reqId,
       action: 'analyze',
-      by: 'system:intake',
-      source: 'system:intake',
+      by: QUEUED_ANALYSIS_SOURCE,
+      source: queuedAnalysisSource(requirement.versions.length),
     })
     return queued.ok
   }
@@ -461,15 +470,7 @@ export class ForgeLoopRuntime {
     if (!context.ok)
       return { ok: false, code: context.code, message: context.message, reqId: input.reqId }
     const { requirement, questions } = context
-    const latest = requirement.versions[requirement.versions.length - 1]
-    if (!latest) {
-      return {
-        ok: false,
-        code: 'not_found',
-        message: `需求 ${input.reqId} 没有可修订版本`,
-        reqId: input.reqId,
-      }
-    }
+    const latest = latestRequirementVersion(requirement)
     const questionIds = questions
       .map((question) => `${question.questionId}（分析 v${question.analysisVersion}）`)
       .join('、')
@@ -569,6 +570,7 @@ ${answer}`
     if (isTerminal(requirement.status)) {
       return fail('terminal', `需求 ${reqId} 已处于终态 ${requirement.status}，不能再分析`)
     }
+    if (this.repo.activeStop(reqId)) return fail('stopped', `需求 ${reqId} 已停止`)
     const outcome = await this.executionPlan.executeAnalysis(
       reqId,
       signal ?? new AbortController().signal,
@@ -614,17 +616,16 @@ ${answer}`
     this.repo.dismissPendingFor(input.reqId, '需求修订：旧请求所依据的版本已过期', this.now())
     let handoff = ''
     if (this.config.autoAdvance) {
-      const queued =
-        this.requirementQueue.pending().some((entry) => entry.requirementId === input.reqId) ||
-        this.requirementQueue.inFlight()?.requirementId === input.reqId
-      if (!queued) {
-        this.requirementQueue.enqueue({
+      const schedule = this.repo.activeStop(input.reqId) === null
+      this.requirementQueue.rescheduleRevision(
+        {
           requirementId: input.reqId,
-          project: this.config.project,
+          project: updated.project,
           enqueuedAt: this.now(),
-        })
-      }
-      handoff = '；已加入自动推进队列，等待协调器重新分析'
+        },
+        schedule,
+      )
+      if (schedule) handoff = '；已加入自动推进队列，等待协调器重新分析'
     }
     return ok(
       `已追加需求 ${input.reqId} 版本 ${updated.versions.length}；既有任务包与批准对该版本过期，需重新分析与规划${handoff}`,
@@ -1132,7 +1133,7 @@ ${answer}`
       status: requirement.status,
       blockedReason: requirement.blockedReason,
       requirementVersion: requirement.versions.length,
-      versionCreatedAt: requirement.versions[requirement.versions.length - 1]?.createdAt ?? '',
+      versionCreatedAt: latestRequirementVersion(requirement).createdAt,
       terminal: isTerminal(requirement.status),
       activeStop: this.repo.activeStop(requirement.reqId) !== null,
       inFlight: requests.some((request) => ['pending', 'claimed'].includes(request.state)),
@@ -1384,9 +1385,11 @@ ${answer}`
     const requests = this.repo.failClaimedOnRestart(now)
     const discarded: string[] = []
     for (const request of requests) {
+      const requirement = this.repo.getRequirement(request.reqId)
+      if (!requirement || isTerminal(requirement.status) || this.repo.activeStop(request.reqId))
+        continue
       if (request.action === 'analyze') {
-        const requirement = this.repo.getRequirement(request.reqId)
-        if (requirement && !isTerminal(requirement.status)) {
+        if (!this.intakeAnalysisSuperseded(request, requirement)) {
           this.repo.setStatus(
             request.reqId,
             ANALYSIS_FAILED,
@@ -1403,7 +1406,8 @@ ${answer}`
         continue
       }
       const plan = this.repo.latestTaskPlan(request.reqId)
-      if (!plan) continue
+      if (!plan || (request.planVersion > 0 && request.planVersion !== plan.planVersion)) continue
+      if (requirement.versions.length !== plan.requirementVersion) continue
       for (const task of plan.tasks) {
         const dir = workspaceDir(this.config, request.reqId, plan.planVersion, task.taskId)
         if (!existsSync(dir)) continue
@@ -1598,7 +1602,7 @@ ${answer}`
           reqId: requirement.reqId,
           status: requirement.status,
           versions: requirement.versions.length,
-          title: requirement.versions[requirement.versions.length - 1]?.text.slice(0, 60) ?? '',
+          title: latestRequirementVersion(requirement).text.slice(0, 60),
         })),
       })
     }
@@ -1778,6 +1782,12 @@ ${answer}`
       return { state: 'failed', detail: `需求已处于终态 ${requirement.status}` }
     }
     if (request.action === 'analyze') {
+      if (this.intakeAnalysisSuperseded(request, requirement)) {
+        return { state: 'failed', detail: '需求已修订，原分析请求已过期' }
+      }
+      if (this.repo.activeStop(request.reqId)) {
+        return { state: 'failed', detail: `需求 ${request.reqId} 已停止` }
+      }
       return this.executionPlan.executeAnalysis(
         request.reqId,
         signal,
@@ -1809,9 +1819,7 @@ ${answer}`
           request.requestId,
         )
       }
-      return verification.state === 'done'
-        ? { state: 'done' as const, detail: verification.detail }
-        : { state: verification.state, detail: verification.detail }
+      return { state: verification.state, detail: verification.detail }
     }
     if (!this.currentAdmission(request.reqId)) {
       return {
@@ -1820,6 +1828,18 @@ ${answer}`
       }
     }
     return this.advancePipeline.executeContinuousAdvance(request.reqId, signal, request.requestId)
+  }
+
+  private intakeAnalysisSuperseded(
+    request: ServiceRequestRecord,
+    requirement: Requirement,
+  ): boolean {
+    const version = queuedAnalysisVersionOf(request.source)
+    if (version !== null) return version !== requirement.versions.length
+    return (
+      request.source === QUEUED_ANALYSIS_SOURCE &&
+      this.requirementQueue.pending().some((entry) => entry.requirementId === request.reqId)
+    )
   }
 
   private async reviewPlan(

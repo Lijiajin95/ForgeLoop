@@ -120,7 +120,7 @@ function blocks(body: string) {
   )) {
     const block = asRecord(JSON.parse(match[1] ?? ''))
     if (!block || typeof block['commit'] !== 'string') throw new Error('度量声明缺少提交')
-    results.push(block)
+    results.push({ block, declaredCommit: block['commit'] })
   }
   return results
 }
@@ -182,17 +182,12 @@ function renamedFiles(workspace: string, from: string, to: string): Map<string, 
 
 function staleMappingDetail(input: {
   readonly entryRef: string
-  readonly block: Record<string, unknown>
+  readonly declaredCommit: string
   readonly commit: string
-  readonly nodes: ReadonlySet<string>
-  readonly workspace: string
-  readonly renames: Map<string, string>
-}): Detail | null {
-  const { entryRef, block, commit, nodes, renames } = input
-  const declaredCommit = block['commit']
-  if (typeof declaredCommit !== 'string') return null
-  const missing = mappingFiles(block).filter((file) => !nodes.has(file))
-  if (missing.length === 0) return null
+  readonly missing: readonly string[]
+  readonly renames: ReadonlyMap<string, string>
+}): Detail {
+  const { entryRef, declaredCommit, commit, missing, renames } = input
   const renamed = missing.flatMap((file) => {
     const target = renames.get(file)
     return target === undefined ? [] : [file + ' → ' + target]
@@ -231,8 +226,8 @@ function declarationBlocks(input: {
   const identity = entry.ref + ' · SHA256 ' + entry.sha
   const definitions: Definition[] = []
   const details: Detail[] = []
-  for (const block of blocks(entry.body)) {
-    if (block['commit'] === commit) {
+  for (const { block, declaredCommit } of blocks(entry.body)) {
+    if (declaredCommit === commit) {
       if (entry.confirmed) definitions.push({ id: entry.id, ref: identity, block })
       else
         details.push({
@@ -241,24 +236,23 @@ function declarationBlocks(input: {
         })
       continue
     }
-    const declaredCommit = block['commit']
-    if (typeof declaredCommit !== 'string') continue
-    if (!mappingFiles(block).some((file) => !nodes.has(file))) continue
+    const missing = mappingFiles(block).filter((file) => !nodes.has(file))
+    if (missing.length === 0) continue
     const key = declaredCommit + '..' + commit
     let renamed = renames.get(key)
     if (renamed === undefined) {
       renamed = renamedFiles(workspace, declaredCommit, commit)
       renames.set(key, renamed)
     }
-    const stale = staleMappingDetail({
-      entryRef: entry.ref,
-      block,
-      commit,
-      nodes,
-      workspace,
-      renames: renamed,
-    })
-    if (stale) details.push(stale)
+    details.push(
+      staleMappingDetail({
+        entryRef: entry.ref,
+        declaredCommit,
+        commit,
+        missing,
+        renames: renamed,
+      }),
+    )
   }
   return { definitions, details }
 }
@@ -358,6 +352,7 @@ function componentProblems(
   raw: unknown,
   confirmed: ReadonlyMap<string, string>,
   known: ReadonlySet<string>,
+  refs: Set<string>,
 ): string[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     return ['缺少 components 声明 / components declaration required']
@@ -371,7 +366,7 @@ function componentProblems(
       problems.add('组件声明必须是对象 / component must be an object')
       continue
     }
-    for (const problem of componentProblemsOf({ component, confirmed, known, ids, claimed }))
+    for (const problem of componentProblemsOf({ component, confirmed, known, ids, claimed, refs }))
       problems.add(problem)
   }
   return [...problems]
@@ -383,6 +378,7 @@ function componentProblemsOf(input: {
   readonly known: ReadonlySet<string>
   readonly ids: Set<string>
   readonly claimed: Set<string>
+  readonly refs: Set<string>
 }): string[] {
   const { component, confirmed, known, ids, claimed } = input
   const problems: string[] = []
@@ -399,7 +395,7 @@ function componentProblemsOf(input: {
     for (const ref of capabilities) {
       if (!confirmed.has(ref)) {
         problems.push('能力引用未确认或版本不存在：' + ref + ' / unconfirmed capability reference')
-      }
+      } else input.refs.add(ref)
     }
   }
   const files = stringList(component['files'], false)
@@ -444,17 +440,11 @@ function validWeights(input: unknown, known: ReadonlySet<string>) {
   )
 }
 function capabilityDetails(
-  input: unknown,
+  refs: readonly string[],
   confirmed: ReadonlyMap<string, string>,
   effective: ReadonlySet<string>,
 ): Detail[] {
-  const refs = new Set<string>()
-  for (const component of Array.isArray(input) ? input : []) {
-    const capabilities = asRecord(component)?.['capabilities']
-    if (Array.isArray(capabilities))
-      for (const cap of capabilities) if (typeof cap === 'string') refs.add(cap)
-  }
-  return [...refs].map((cap) => ({
+  return refs.map((cap) => ({
     label: [cap, cap],
     value:
       'SHA256 ' +
@@ -462,24 +452,20 @@ function capabilityDetails(
       (effective.has(cap) ? '' : ' · historical confirmed version'),
   }))
 }
-function declaredProblems(
+function validateDeclaration(
   key: string,
   input: unknown,
   confirmed: ReadonlyMap<string, string>,
   known: ReadonlySet<string>,
-): string[] {
-  if (key === 'components') return componentProblems(input, confirmed, known)
-  if (key === 'weights')
-    return validWeights(input, known) ? [] : ['声明不符合口径 / declaration is invalid']
-  return []
-}
-
-function collectMappedCapabilities(input: unknown, mapped: Set<string>): void {
-  for (const component of Array.isArray(input) ? input : []) {
-    const capabilities = asRecord(component)?.['capabilities']
-    if (Array.isArray(capabilities))
-      for (const cap of capabilities) if (typeof cap === 'string') mapped.add(cap)
-  }
+) {
+  const refs = new Set<string>()
+  if (key === 'components')
+    return { problems: componentProblems(input, confirmed, known, refs), refs }
+  const problems =
+    key === 'weights' && !validWeights(input, known)
+      ? ['声明不符合口径 / declaration is invalid']
+      : []
+  return { problems, refs }
 }
 
 function declaredResult(input: {
@@ -510,7 +496,7 @@ function collectDefinitions(ctx: ReturnType<typeof readDeclarations>, snapshot: 
   } as const
   let components: unknown
   let componentRef = ''
-  const mappedCapabilities = new Set<string>()
+  let mappedCapabilities: string[] = []
   let confirmedMappings = 0
   const effectiveRefs = new Set(
     ctx.bindings.filter((binding) => binding.confirmed).map((binding) => binding.ref),
@@ -527,7 +513,7 @@ function collectDefinitions(ctx: ReturnType<typeof readDeclarations>, snapshot: 
       continue
     }
     const input = entry.block[key]
-    const problems = declaredProblems(key, input, ctx.confirmed, known)
+    const { problems, refs } = validateDeclaration(key, input, ctx.confirmed, known)
     if (problems.length > 0) {
       ctx.details.push({
         label: [entry.ref + ' · 映射无效', entry.ref + ' · ineligible mapping'],
@@ -554,8 +540,8 @@ function collectDefinitions(ctx: ReturnType<typeof readDeclarations>, snapshot: 
       components = input
       componentRef = entry.ref
       confirmedMappings += 1
-      collectMappedCapabilities(input, mappedCapabilities)
-      ctx.details.push(...capabilityDetails(input, ctx.confirmed, effectiveRefs))
+      mappedCapabilities = [...refs]
+      ctx.details.push(...capabilityDetails(mappedCapabilities, ctx.confirmed, effectiveRefs))
     }
     ctx.details.push({ label: [metric, metric], value: entry.ref + ' · ' + JSON.stringify(input) })
     batches.push({
@@ -573,7 +559,7 @@ function collectDefinitions(ctx: ReturnType<typeof readDeclarations>, snapshot: 
     batches,
     components,
     componentRef,
-    mappedCapabilities: [...mappedCapabilities].sort(),
+    mappedCapabilities: mappedCapabilities.sort(),
     confirmedMappings,
   }
 }

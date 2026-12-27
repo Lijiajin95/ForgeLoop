@@ -2,7 +2,13 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from '../records/db.js'
 import { LibraryStore } from '../records/library-store.js'
-import { resolveLibraryVersion } from './library-versions.js'
+import {
+  reviewHistory,
+  reviewKey,
+  reviewedMappings,
+  type SemanticReview,
+} from '../records/architecture-semantic-reviews.js'
+import { libraryVersionAt } from './library-versions.js'
 import type {
   CommitEvidence,
   GitCitation,
@@ -14,6 +20,7 @@ interface LibraryInput {
   readonly project: string
   readonly cutoff: string
   readonly commits: readonly CommitEvidence[]
+  readonly productionFiles?: readonly string[]
 }
 
 function citationPaths(text: string, files: readonly string[]) {
@@ -61,30 +68,46 @@ export function semanticLibraryInput(input: LibraryInput) {
     const store = new LibraryStore(db)
     const commits = new Map(input.commits.map((commit) => [commit.sha, commit.files]))
     for (const row of store.list()) {
-      if (row.missing || row.status === 'superseded') continue
-      const resolution = resolveLibraryVersion({ recordsRoot, library: store, row })
-      if (!resolution.ok) {
-        diagnostics.push(row.id + ' · ' + resolution.issues.map((issue) => issue.kind).join(', '))
+      if (row.missing) continue
+      const value = libraryVersionAt({ recordsRoot, library: store, row, cutoff })
+      if (value === 'superseded') continue
+      if (typeof value === 'string') {
+        diagnostics.push(row.id + ' · ' + value)
         continue
       }
-      const value = resolution.value
-      if (!(Date.parse(value.version.createdAt) <= cutoff)) {
-        diagnostics.push(row.id + ' · version-outside-window')
-        continue
-      }
-      const confirmed =
-        value.confirmed && (row.confirmedAt === '' || Date.parse(row.confirmedAt) <= cutoff)
-      const status = confirmed ? 'confirmed' : 'draft'
-      const version = value.currentVersion
-      library.push({ id: row.id, status, versions: [{ version, status, body: value.entry.body }] })
+      const status = value.confirmed ? 'confirmed' : 'draft'
+      const version = value.version
+      library.push({ id: row.id, status, versions: [{ version, status, body: value.body }] })
       citations.push(
         ...verifiedCitations(
-          { id: row.id, version, body: value.entry.body, digest: value.sha256 },
+          { id: row.id, version, body: value.body, digest: value.digest },
           commits,
         ),
       )
     }
-    return result
+    const decisions = new Map<string, SemanticReview>()
+    for (const review of reviewHistory(db.handle, project, input.cutoff)) {
+      if (commits.has(review.commit)) decisions.set(reviewKey(review), review)
+    }
+    const production = new Set(input.productionFiles)
+    const active = new Map<string, SemanticReview>()
+    const remaining = citations.filter((citation) => {
+      const key = reviewKey(citation)
+      const decision = decisions.get(key)
+      if (!decision) return true
+      if (decision.action === 'confirm' && !production.has(decision.target)) {
+        diagnostics.push(decision.id + ' · reviewed-file-missing · ' + decision.target)
+        return true
+      }
+      active.set(key, decision)
+      return false
+    })
+    return {
+      library,
+      citations: remaining,
+      diagnostics,
+      mappings: [...active.values()].flatMap(reviewedMappings),
+    }
   } finally {
     db.close()
   }

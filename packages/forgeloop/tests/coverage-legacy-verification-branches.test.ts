@@ -641,6 +641,61 @@ describe('legacy verification commands and controls', () => {
 })
 
 describe('legacy verification public interface facts', () => {
+  it('blocks an already executable plan that omits the configured precheck before sending a turn', async () => {
+    devPrecheckCommand = ['node', 'scripts/ts/dev-precheck.ts']
+    verification = buildVerification()
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(designWithChecks)
+    expect(outcome.state).toBe('block')
+    expect(outcome.detail).toContain('缺少工程静态门禁')
+    expect(prompts).toEqual([])
+    expect(recorded).toMatchObject([{ verdict: 'block' }])
+    expect(businessReviews).toEqual([])
+  })
+
+  it('rejects a successful receipt with the precheck label but different arguments', async () => {
+    devPrecheckCommand = check.argv
+    verification = buildVerification()
+    snapshot = {
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00Z',
+      runs: [runRecord({ argv: ['node', '-e', 'void 0'] })],
+    }
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(designWithChecks)
+    expect(outcome.state).toBe('block')
+    expect(outcome.detail).toContain('命令与验证计划不一致：check-1')
+    expect(recorded).toMatchObject([{ verdict: 'block' }])
+    expect(businessReviews).toEqual([])
+  })
+
+  it('preserves positive static receipts for an existing plan', async () => {
+    devPrecheckCommand = check.argv
+    verification = buildVerification()
+    state.controls = JSON.stringify({
+      controls: [
+        {
+          label: 'check-1',
+          patch: 'verification/controls/fault.patch',
+          expected_failure_output: 'marker-missing',
+        },
+      ],
+    })
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(designWithChecks)
+    expect(outcome.state, outcome.detail).toBe('pass')
+    expect(businessReviews).toMatchObject([{ verdict: 'pass' }])
+  })
+
   it('prepares commands from package scripts and a bin map, then passes business review', async () => {
     state.packageJson = JSON.stringify({
       name: 'demo',
@@ -863,5 +918,111 @@ describe('legacy verification public interface facts', () => {
     expect(outcome.state).toBe('block')
     expect(outcome.failureKind).toBe('implementation_defect')
     expect(outcome.repairRecommended).toBe(true)
+  })
+})
+
+describe('legacy attempt recovery and canonical evidence', () => {
+  it('keeps original timing only where available and does not count reused checks as new runs', async () => {
+    snapshot = {
+      runs: [
+        runRecord({ durationMs: 8 }),
+        runRecord({ label: 'second', reusedFrom: 'check-1', durationMs: 0, originalDurationMs: 8 }),
+        runRecord({ label: 'third', reusedFrom: 'check-1', durationMs: 0 }),
+      ],
+      startedAt: '2026-11-03T10:00:00Z',
+      integrityIssues: [],
+    }
+    responses = [{ status: 'aborted', text: '', reason: 'stopped' }]
+    const outcome = await verify()
+    expect(outcome.state).toBe('block')
+    const data = parseJsonRecord(requireValue(outcome.verification).reportJson)
+    expect(data['commandExecution']).toEqual({
+      records: 3,
+      executed: 1,
+      reused: 2,
+      executedDurationMs: 8,
+      reusedOriginalDurationMs: 8,
+    })
+    expect(arrayFieldOf(data, 'commands')[1]).toMatchObject({
+      label: 'second',
+      reusedFrom: 'check-1',
+      originalDurationMs: 8,
+    })
+    expect(arrayFieldOf(data, 'commands')[2]).not.toHaveProperty('originalDurationMs')
+    expect(businessReviews).toEqual([])
+  })
+
+  it('bounds the visible agent conclusion when no planned command was executed', async () => {
+    snapshot = { runs: [], startedAt: '2026-11-03T10:00:00Z', integrityIssues: [] }
+    responses = [
+      { status: 'completed', text: '长'.repeat(240) + '末尾未核验声明' },
+      { status: 'completed', text: '' },
+    ]
+    const result = await verify()
+    expect(result.state).toBe('block')
+    expect(result.detail).toContain(
+      '本轮没有调用任何工具；测试 Agent 结论：' + '长'.repeat(240) + '…',
+    )
+    expect(result.detail).not.toContain('末尾未核验声明')
+  })
+
+  it.each(['retry', 'controls'])(
+    'does not invent runs if the validation context disappears before a %s failure',
+    async (stage) => {
+      snapshot = null
+      state.controls = stage === 'controls' ? 'bad json' : null
+      responses = [
+        { status: 'completed', text: '' },
+        { status: stage === 'retry' ? 'aborted' : 'completed', text: '', reason: 'disconnected' },
+      ]
+      const result = await verify()
+      expect(result.state).toBe('block')
+      expect(result.detail).toContain(
+        stage === 'retry' ? '补充执行未完成：disconnected' : '验证敏感性对照材料畸形',
+      )
+      const evidence = parseJsonRecord(requireValue(result.verification).reportJson)
+      expect(evidence['commands']).toEqual([])
+      expect(evidence['commandExecution']).toMatchObject({ records: 0, executed: 0, reused: 0 })
+    },
+  )
+
+  it('keeps only executable package metadata when discovering public interfaces', async () => {
+    state.packageJson = JSON.stringify({
+      name: 'demo',
+      scripts: { check: 'node verify.js', bad: false },
+      bin: { app: 'cli.js', missing: 42 },
+    })
+    responses = [{ status: 'aborted', text: '', reason: 'stopped' }]
+    const result = await verify(designWithoutChecks)
+    expect(result.state).toBe('block')
+    expect(prompts[0]).toContain('script check: node verify.js')
+    expect(prompts[0]).toContain('bin app: cli.js')
+    expect(prompts[0]).not.toContain('script bad:')
+    expect(prompts[0]).not.toContain('bin missing:')
+  })
+
+  it('does not duplicate a candidate mutation reported by both the command and the final Git check', async () => {
+    const issue = '测试命令修改了固定候选：src/target.ts'
+    state.statusOutput = ' M src/target.ts\0'
+    snapshot = { runs: [runRecord()], startedAt: '2026-11-03T10:00:00Z', integrityIssues: [issue] }
+    const result = await verify()
+    expect(result.state).toBe('block')
+    expect(result.blocking.filter((reason) => reason === issue)).toEqual([issue])
+    expect(businessReviews).toHaveLength(0)
+  })
+
+  it('reports only removals when a later attempt drops a named check without a reason', async () => {
+    const first: VerificationPlan = {
+      scenarios: designWithChecks.scenarios.map((row) => ({
+        ...row,
+        checks: [check, { ...check, label: 'extra' }],
+      })),
+    }
+    await verify(first)
+    const result = await verify(designWithChecks)
+    expect(result.state).toBe('block')
+    expect(result.detail).toContain('移除检查：extra；变更检查：无')
+    expect(result.detail).toContain('未提供 change_reason')
+    expect(result.verification).toBeNull()
   })
 })

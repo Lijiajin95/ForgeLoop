@@ -10,7 +10,7 @@ import { presetForRole } from '../domain/agents.js'
 import { sha256OfText } from '../domain/delivery.js'
 import { resolveSubagentSelection, type SubagentSelection } from '../domain/subagent-models.js'
 import type { SessionLineageStore, SessionLinkState } from '../records/session-lineage-store.js'
-import { createPluginLogger, type PluginLogger } from './log.js'
+import { createPluginLogger, clipText, type PluginLogger } from './log.js'
 import { ParentSessions, type ResolvedParent } from './parent-session.js'
 
 type AnyRecord = Record<string, unknown>
@@ -223,18 +223,6 @@ function toolCallsOf(events: readonly AnyRecord[]): string[] {
   return names
 }
 
-const DEBUG_TEXT_LIMIT = 8_000
-
-function clipDebug(value: unknown): string {
-  let text: string
-  try {
-    text = typeof value === 'string' ? value : JSON.stringify(value)
-  } catch {
-    text = String(value)
-  }
-  return text.length > DEBUG_TEXT_LIMIT ? `${text.slice(0, DEBUG_TEXT_LIMIT)}…[truncated]` : text
-}
-
 function closedSessionResult(sessionId: string, transcriptPath: string): AgentRunResult {
   return {
     status: 'error',
@@ -261,7 +249,8 @@ export class AgentRunner {
     this.agent = options.agent
     this.config = options.config
     this.lineage = options.lineage
-    this.toolLimit = options.agent.maxToolCallsPerTurn ?? -1
+    const limit = options.agent.maxToolCallsPerTurn
+    this.toolLimit = typeof limit === 'number' ? limit : -1
     this.parents = new ParentSessions({
       ctx: options.ctx,
       project: options.config?.project ?? '',
@@ -441,7 +430,7 @@ export class AgentRunner {
     }
   }
 
-  private turnOptions(turn: AgentTurnRequest): {
+  private turnOptions(turn: AgentRunRequest): {
     prompt: string
     timeoutMs?: number
     idleTimeoutMs?: number
@@ -457,7 +446,7 @@ export class AgentRunner {
       transcriptPath: turn.transcriptPath,
       ...(turn.signal ? { signal: turn.signal } : {}),
       ...(turn.onActivity ? { onActivity: turn.onActivity } : {}),
-      ...(hasText(turn.key) ? { key: turn.key } : {}),
+      ...(hasText(turn.dispatchKey) ? { key: turn.dispatchKey } : {}),
     }
   }
 
@@ -558,11 +547,7 @@ export class AgentRunner {
     }
     const session = this.runSession(request, childId)
     const started = Date.now()
-    const turn = this.turnOptions(request)
-    const result = await session.send({
-      ...turn,
-      ...(hasText(request.dispatchKey) ? { key: request.dispatchKey } : {}),
-    })
+    const result = await session.send(this.turnOptions(request))
     this.logTurn({ request, result, started })
     return result
   }
@@ -584,8 +569,8 @@ export class AgentRunner {
       reason: input.result.reason,
       durationMs: input.result.durationMs,
       toolCalls: input.result.toolCalls,
-      prompt: clipDebug(input.request.prompt),
-      output: clipDebug(input.result.text),
+      prompt: clipText(input.request.prompt),
+      output: clipText(input.result.text),
     })
   }
 }
@@ -690,8 +675,7 @@ class NativeSubagentSession implements AgentSession {
   }
 
   private toolLimitOf(): number {
-    const limit = this.options.runner['toolLimit']
-    return typeof limit === 'number' ? limit : -1
+    return this.options.runner['toolLimit']
   }
 
   private budgetReason(events: readonly AnyRecord[]): string {
@@ -962,9 +946,6 @@ class NativeSubagentSession implements AgentSession {
       } catch (error) {
         wait.cancel()
         const message = errorMessage(error)
-        if (!this.options.allowCreate && /already exists|DUPLICATE_CHILD/u.test(message)) {
-          throw new Error(`子会话 ${this.sessionId} 已存在但不可续发：${message}`, { cause: error })
-        }
         throw new Error(`启动原生子 Agent 失败：${message}`, { cause: error })
       }
       const record = asRecord(activation)
@@ -1188,9 +1169,7 @@ class NativeSubagentSession implements AgentSession {
       let cursor = -1
       poll = setInterval(() => {
         void readChildEvents(ctx, childId).then((items) => {
-          for (let index = 0; index < items.length; index += 1) {
-            const event = items[index]
-            if (!event) continue
+          for (const [index, event] of items.entries()) {
             const seq = typeof event['seq'] === 'number' ? event['seq'] : index
             if (seq <= cursor) continue
             cursor = seq
@@ -1273,7 +1252,6 @@ class NativeSubagentSession implements AgentSession {
     }
     const armIdle = (): void => {
       if (idleMs <= 0) return
-      if (idle) clearTimeout(idle)
       idle = setTimeout(() => {
         void disposeActivation(activation)
         finish('timeout')

@@ -20,7 +20,6 @@ import { runCommand } from './workspace.js'
 import { clipText, loggerFor, redactText } from './log.js'
 import type { Repository, VerificationRecord, BusinessReviewRecord } from '../records/repository.js'
 import { authorizePlan, type TaskPlan } from '../domain/task-plan.js'
-import type { StatusBoardView } from './board.js'
 import { type BuildMaterialsInput, type BuildMaterialsResult } from './build-materials.js'
 import type { OperationResult } from './operation-result.js'
 import { fail, ok } from './operation-result.js'
@@ -41,7 +40,6 @@ export interface CandidatePipelineDeps {
   validateBuildMaterials: (input: BuildMaterialsInput) => Promise<BuildMaterialsResult>
   currentAdmission: (reqId: string) => ReturnType<Repository['latestAdmission']>
   candidateIdentity: (plan: TaskPlan, artifacts: ReturnType<Repository['taskArtifacts']>) => string
-  statusBoard: (limit?: number, query?: string) => StatusBoardView
 }
 
 export class CandidatePipeline {
@@ -109,27 +107,45 @@ export class CandidatePipeline {
   }
 
   buildReadiness(delivery: AdmittedDelivery, version: string | undefined): OperationResult | null {
+    return this.buildInputs(delivery, version).failure
+  }
+
+  private buildInputs(
+    delivery: AdmittedDelivery,
+    version: string | undefined,
+  ):
+    | { failure: OperationResult }
+    | {
+        failure: null
+        candidate: CodeCandidateRecord
+        verification: VerificationRecord
+        review: BusinessReviewRecord
+      } {
     const { candidate, verification, review } = delivery
     if (!candidate || !verification || verification.verdict !== 'pass') {
-      return fail('verification_required', '候选没有通过的独立测试；不能构建')
+      return { failure: fail('verification_required', '候选没有通过的独立测试；不能构建') }
     }
     if (!review || review.verdict !== 'pass') {
-      return fail('business_review_required', '候选没有通过的业务验收；不能构建')
+      return { failure: fail('business_review_required', '候选没有通过的业务验收；不能构建') }
     }
     const configured =
       this.deps.config.candidateBuildCommand.length > 0 &&
       this.deps.config.candidatePackageCommand.length > 0 &&
       Boolean(this.deps.config.candidateArtifactPath)
     if (!configured) {
-      return fail(
-        'candidate_not_configured',
-        '未配置 candidateBuildCommand / candidatePackageCommand / candidateArtifactPath',
-      )
+      return {
+        failure: fail(
+          'candidate_not_configured',
+          '未配置 candidateBuildCommand / candidatePackageCommand / candidateArtifactPath',
+        ),
+      }
     }
     if (version !== undefined && !/^\d+\.\d+\.\d+$/.test(version)) {
-      return fail('version_invalid', `候选版本必须是 x.y.z，实际 ${JSON.stringify(version)}`)
+      return {
+        failure: fail('version_invalid', `候选版本必须是 x.y.z，实际 ${JSON.stringify(version)}`),
+      }
     }
-    return null
+    return { failure: null, candidate, verification, review }
   }
 
   private async buildAdmittedCandidate(input: {
@@ -139,13 +155,10 @@ export class CandidatePipeline {
   }): Promise<OperationResult> {
     const delivery = this.admittedDelivery(input.reqId)
     if (!delivery) return fail('candidate_missing', `需求 ${input.reqId} 没有可构建的新链路候选`)
-    const { plan, candidate, verification, review, commit } = delivery
-    const notReady = this.buildReadiness(delivery, input.version)
-    if (notReady) return notReady
-    if (!candidate || !verification) {
-      return fail('verification_required', '候选没有通过的独立测试；不能构建')
-    }
-    if (!review) return fail('business_review_required', '候选没有通过的业务验收；不能构建')
+    const { plan, commit } = delivery
+    const checked = this.buildInputs(delivery, input.version)
+    if (checked.failure !== null) return checked.failure
+    const { candidate, verification, review } = checked
     const materials = await this.deps.validateBuildMaterials({
       reqId: input.reqId,
       plan,

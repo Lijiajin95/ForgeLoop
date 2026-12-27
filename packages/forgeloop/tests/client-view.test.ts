@@ -229,13 +229,13 @@ describe('client conversation view', () => {
   })
 
   it('registers the four top-level pages in the fixed order', () => {
-    expect(registered.exports.__views).toEqual(['hierarchy', 'product', 'reliability', 'ops'])
+    expect(registered.exports.__views).toEqual(['hierarchy', 'reliability'])
   })
 
   it('ships product labels in both locales', () => {
     const dicts = boardDictionaries()
-    expect(dicts['zh']['nav.product']).toBe('产品')
-    expect(dicts['en']['nav.product']).toBe('Product')
+    expect(dicts['zh']['nav.product']).toBe('需求库')
+    expect(dicts['en']['nav.product']).toBe('Requirement library')
     for (const key of [
       'product.title',
       'product.subtitle',
@@ -290,8 +290,8 @@ describe('client conversation view', () => {
   it('ships reliability labels in both locales', () => {
     const dicts = boardDictionaries()
     expect(dicts).toBeDefined()
-    expect(dicts['zh']['nav.reliability']).toBe('度量')
-    expect(dicts['en']['nav.reliability']).toBe('Metrics')
+    expect(dicts['zh']['nav.reliability']).toBe('架构')
+    expect(dicts['en']['nav.reliability']).toBe('Architecture')
     const keys = [
       'reliability.title',
       'reliability.window.all',
@@ -320,23 +320,31 @@ describe('client conversation view', () => {
     }
   })
 
-  it('labels the four pages and the workbench browsing modes in both locales', () => {
+  it('labels the workbench, requirement selector and queue in both locales', () => {
     const dicts = boardDictionaries()
     expect(dicts['zh']['wb.hierarchy']).toBe('工作台')
     expect(dicts['en']['wb.hierarchy']).toBe('Workbench')
-    expect(dicts['zh']['wb.mode.requirement']).toBe('按需求')
-    expect(dicts['en']['wb.mode.tasks']).toBe('By task')
+    for (const language of ['zh', 'en'] as const) {
+      for (const key of [
+        'wb.mode.label',
+        'wb.mode.requirement',
+        'wb.mode.tasks',
+        'tasks.title',
+        'queue.back.tasks',
+        'queue.back.requirement',
+      ]) {
+        expect(dicts[language][key], key).toBeUndefined()
+      }
+    }
     for (const key of [
       'nav.product',
       'nav.reliability',
       'nav.ops',
-      'wb.mode.label',
-      'wb.mode.tasks',
+      'nav.projectMaterials',
+      'nav.checks',
       'wb.queue',
       'selector.label',
-      'selector.count',
       'selector.detail',
-      'tasks.title',
       'queue.title',
       'queue.scope',
       'queue.priority',
@@ -351,8 +359,6 @@ describe('client conversation view', () => {
       'queue.more',
       'queue.openTask',
       'queue.openRequirement',
-      'queue.back.requirement',
-      'queue.back.tasks',
       'page.readAt',
       'page.project',
       'stage.product',

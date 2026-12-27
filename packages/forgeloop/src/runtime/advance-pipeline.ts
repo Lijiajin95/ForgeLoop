@@ -16,7 +16,7 @@ import {
   type SelfVerificationReport,
 } from '../domain/self-verification.js'
 import type { PlannedTask, TaskPlan } from '../domain/task-plan.js'
-import { executionOrder, planLimitSeconds } from '../domain/task-plan.js'
+import { executionOrder, findTask, planLimitSeconds } from '../domain/task-plan.js'
 import {
   AWAITING_DEV_SESSION,
   CANCELLED,
@@ -70,8 +70,9 @@ import {
   compareTaskRetention,
   RETENTION_ALGORITHM_VERSION,
 } from '../domain/architecture-retention.js'
-import { git, runCommand } from './workspace.js'
+import { git, requireGit, runCommand } from './workspace.js'
 import type { CiGate } from './ci-gate.js'
+import { captureExecutionBaseline } from './architecture-execution-baseline.js'
 import { assessCandidateArchitecture } from './architecture-governance.js'
 import type { VerificationRecord } from '../records/repository.js'
 import {
@@ -99,8 +100,8 @@ function commitCheckExcerpt(output: string): string {
     .map((line) => line.replace(/\s+$/, ''))
     .filter((line) => line.trim() !== '')
   const signals: string[] = []
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = (lines[index] ?? '').trim()
+  for (const [index, rawLine] of lines.entries()) {
+    const line = rawLine.trim()
     if (!COMMIT_CHECK_SIGNAL.test(line)) continue
     const next = (lines[index + 1] ?? '').trim()
     const locator = /^(?:,-|-)\[.+\]$/u.test(next) ? next.replace(/^(?:,-|-)\[|\]$/gu, '') : ''
@@ -112,11 +113,7 @@ function commitCheckExcerpt(output: string): string {
       .filter((line) => /^Found \d+ warnings? and \d+ errors?/u.test(line))
     return [...summary, ...signals].join('\n').slice(0, COMMIT_CHECK_EXCERPT_LIMIT)
   }
-  const trimmed = text.trim()
-  if (trimmed === '') return ''
-  return trimmed.length <= COMMIT_CHECK_EXCERPT_LIMIT
-    ? trimmed
-    : trimmed.slice(-COMMIT_CHECK_EXCERPT_LIMIT)
+  return text.trim().slice(-COMMIT_CHECK_EXCERPT_LIMIT)
 }
 
 function commandEvidence(raw: unknown): IssueCommandEvidence | null {
@@ -755,8 +752,9 @@ export class AdvancePipeline {
     round: number
     source?: 'architecture'
   }): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const inactive = this.inactiveReason(input.reqId)
-    if (inactive !== null) return { ok: false, reason: inactive }
+    const stopReason = () =>
+      this.inactiveReason(input.reqId) ??
+      (input.signal.aborted ? '停止请求：修复未完成，现场保留' : null)
     const reportDir = join(
       verificationDir(
         this.deps.config,
@@ -766,7 +764,6 @@ export class AdvancePipeline {
       ),
       'repair',
     )
-    mkdirSync(reportDir, { recursive: true })
     const basePrompt = `你是 ForgeLoop 的研发 Agent。${input.source === 'architecture' ? '确定性架构检查' : '测试 Agent'}在候选 ${input.candidate.candidateSha256.slice(0, 16)}… 上发现缺陷。
 当前工作区就是候选的工作现场，已有成果必须保留；只修复下面列出的缺陷，不要重做全部任务，不要修改需求或验收标准，不要改版本号。
 
@@ -780,7 +777,9 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     let lastRejection = ''
     let lastFailure = ''
     for (let attempt = 1; attemptAllowed(attempt, MAX_AUTO_RETRIES); attempt += 1) {
-      if (input.signal.aborted) return { ok: false, reason: '停止请求：修复未完成，现场保留' }
+      const stopped = stopReason()
+      if (stopped !== null) return { ok: false, reason: stopped }
+      mkdirSync(reportDir, { recursive: true })
       const result = await input.session.send({
         prompt,
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
@@ -797,37 +796,22 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         lastFailure = result.reason
         continue
       }
-      const status = await git(input.workspace, [
-        'status',
-        '--porcelain=v1',
-        '--untracked-files=all',
-      ])
-      if (status.code !== 0 || status.stdout.trim() === '') {
-        continue
-      }
-      await runCommand('git', ['add', '-A'], input.workspace)
-      const staged = await git(input.workspace, ['diff', '--cached', '--name-only'])
-      const changed = staged.stdout
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line !== '')
-      const scopeRejection = this.repairScopeRejection(input.requirement, changed)
-      if (scopeRejection !== null) {
-        lastRejection = scopeRejection
-        prompt = `${basePrompt}
-
-上一次${scopeRejection}。
-这些文件不在允许修改的范围内（活动工程范围与需求正文的「允许修改的文件（仅限）」都是硬性约束）；
-请撤销它们的改动（例如 git checkout -- <file> 或删除新增文件），只在允许的范围内完成修复。
-若修复确实需要范围外文件，请停止并说明需要的范围变更，由所有者决定；不得自行扩大范围。`
-        await runCommand('git', ['reset', '-q'], input.workspace)
-        continue
-      }
-      await runCommand(
-        'git',
-        ['commit', '-qm', `forgeloop: repair round ${input.round}`],
-        input.workspace,
+      const afterTurn = stopReason()
+      if (afterTurn !== null) return { ok: false, reason: afterTurn }
+      const check = await this.prepareRepair(
+        input,
+        join(reportDir, 'attempt-' + input.round + '-' + attempt),
+        stopReason,
       )
+      const afterCheck = stopReason()
+      if (afterCheck !== null) return { ok: false, reason: afterCheck }
+      if (check) {
+        if (check.stop) return { ok: false, reason: check.failure }
+        lastRejection = check.failure
+        prompt = basePrompt + check.retry
+        continue
+      }
+      await requireGit(input.workspace, ['commit', '-qm', `forgeloop: repair round ${input.round}`])
       return { ok: true }
     }
     if (lastRejection !== '') return { ok: false, reason: lastRejection }
@@ -838,6 +822,38 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
           ? '修复回合没有产生可用改动'
           : `修复回合没有产生可用改动：${lastFailure}`,
     }
+  }
+
+  private async prepareRepair(
+    input: Parameters<AdvancePipeline['repairCandidate']>[0],
+    attemptDir: string,
+    stopReason: () => string | null,
+  ) {
+    const status = await git(input.workspace, ['status', '--porcelain=v1', '--untracked-files=all'])
+    if (status.code !== 0 || status.stdout.trim() === '') {
+      return { stop: false, failure: '', retry: '' }
+    }
+    await requireGit(input.workspace, ['add', '-A'])
+    const staged = await requireGit(input.workspace, ['diff', '--cached', '--name-only'])
+    const changed = staged
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+    const scopeRejection = this.repairScopeRejection(input.requirement, changed)
+    if (scopeRejection !== null) {
+      await runCommand('git', ['reset', '-q'], input.workspace)
+      return {
+        stop: false,
+        failure: scopeRejection,
+        retry: `
+
+上一次${scopeRejection}。
+这些文件不在允许修改的范围内（活动工程范围与需求正文的「允许修改的文件（仅限）」都是硬性约束）；
+请撤销它们的改动（例如 git checkout -- <file> 或删除新增文件），只在允许的范围内完成修复。
+若修复确实需要范围外文件，请停止并说明需要的范围变更，由所有者决定；不得自行扩大范围。`,
+      }
+    }
+    return this.deps.executionDev.checkRepair(input, changed, attemptDir, stopReason)
   }
 
   private continuousInputs(reqId: string):
@@ -925,8 +941,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       input
     const reports: Array<{ taskId: string; report: SelfVerificationReport | null }> = []
     for (const taskId of executionOrder(plan)) {
-      const task = plan.tasks.find((candidate) => candidate.taskId === taskId)
-      if (!task) continue
+      const task = findTask(plan, taskId)
       if (this.deps.repo.taskArtifact(reqId, plan.planVersion, taskId)) {
         reports.push({ taskId, report: this.readSelfVerification(reqId, plan, taskId) })
         continue
@@ -1711,6 +1726,16 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     const { signal } = input
     const workspace = workspaceInfo.workspace
     this.deps.repo.setStatus(reqId, DEVELOPING, '研发 Agent 在同一会话与工作区实现并自验')
+    await captureExecutionBaseline({
+      repo: this.deps.repo,
+      config: this.deps.config,
+      reqId,
+      requirementVersion: plan.requirementVersion,
+      planVersion: plan.planVersion,
+      ...workspaceInfo,
+      signal,
+      now: this.deps.now,
+    })
     const restoreBlocked = await this.restoreFreshWorkspace({
       reqId,
       plan,

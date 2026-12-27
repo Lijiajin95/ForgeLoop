@@ -38,6 +38,7 @@ beforeEach(() => {
 afterEach(() => {
   process.argv = argv
   process.exitCode = exit
+  vi.doUnmock('node:fs')
   vi.restoreAllMocks()
   vi.resetAllMocks()
   rmSync(root, { recursive: true, force: true })
@@ -52,6 +53,60 @@ function args(...params: string[]) {
   process.exitCode = 0
   process.argv = ['node', 'cli', ...params]
 }
+
+it.each([
+  [],
+  ['../escape', 'root', sha],
+  ['example'],
+  ['example', '', sha],
+  ['example', 'root', 'HEAD'],
+])('rejects invalid sync arguments without starting a collector: %s', async (...values) => {
+  args(...values)
+  await import('../src/cli/architecture-sync.js')
+  await vi.waitFor(() => expect(process.exitCode).toBe(1))
+  expect(errors.join(' ')).toContain('需要项目、记录根和完整主线提交')
+})
+
+it('cancels an active sync on termination and reports the worker failure', async () => {
+  const previous = new Set(process.listeners('SIGTERM'))
+  const started: string[] = []
+  vi.doMock('../src/runtime/architecture-collector.js', () => ({
+    syncArchitectureMainline: async (
+      repo: Repository,
+      config: { project: string },
+      head: string,
+      signal: AbortSignal,
+    ) => {
+      started.push(config.project, head)
+      expect(repo.architectureMetrics.history(config.project)).toEqual([])
+      await new Promise<void>((resolve) =>
+        signal.addEventListener('abort', () => resolve(), { once: true }),
+      )
+      throw new Error('sync cancelled')
+    },
+  }))
+  try {
+    args('example', root, sha)
+    await import('../src/cli/architecture-sync.js')
+    expect(started).toEqual(['example', sha])
+    const onStop = process.listeners('SIGTERM').find((f) => !previous.has(f))
+    if (!onStop) throw new Error('Sync did not register shutdown')
+    onStop('SIGTERM')
+    await vi.waitFor(() => expect(process.exitCode).toBe(1))
+    expect(errors).toEqual(['sync cancelled'])
+    const db = new DatabaseSync(database, { readOnly: true })
+    try {
+      expect(db.prepare('PRAGMA quick_check').get()).toMatchObject({ quick_check: 'ok' })
+    } finally {
+      db.close()
+    }
+  } finally {
+    for (const listener of process.listeners('SIGTERM')) {
+      if (!previous.has(listener)) process.removeListener('SIGTERM', listener)
+    }
+    vi.doUnmock('../src/runtime/architecture-collector.js')
+  }
+})
 async function observe(...source: string[]) {
   args('--db', database, '--project', 'example', ...source)
   await import('../src/cli/architecture-observe.js')
@@ -240,4 +295,34 @@ it('reads the review for the selected commit after evaluation and propagates a l
   await import('../src/cli/architecture-library.js')
   await vi.waitFor(() => expect(errors).toContain('evaluation unavailable'))
   expect(process.exitCode).toBe(1)
+})
+
+it('rejects an oversized stdin artefact before opening the database', async () => {
+  vi.doMock('node:fs', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs')>()
+    return {
+      ...fs,
+      readFileSync: (...args: Parameters<typeof fs.readFileSync>) =>
+        args[0] === 0 ? Buffer.alloc(16 * 1024 * 1024 + 1) : fs.readFileSync(...args),
+    }
+  })
+  expect(await observe('--artifact', '-')).toBe(2)
+  expect(errors).toEqual(['证据文件过大'])
+  expect(output).toEqual([])
+})
+
+it('reports text rejections from external data sources without fabricating observations', async () => {
+  git.mockImplementationOnce(() => {
+    throw 'git unavailable'
+  })
+  expect(await observe('--ci-jobs', file(ci))).toBe(2)
+  expect(errors).toContain('git unavailable')
+  mkdirSync(join(root, 'projects', 'example'), { recursive: true })
+  new DatabaseSync(database).close()
+  evaluate.mockRejectedValueOnce('evaluation interrupted')
+  args(...libraryArgs())
+  await import('../src/cli/architecture-library.js')
+  await vi.waitFor(() => expect(errors).toContain('evaluation interrupted'))
+  expect(process.exitCode).toBe(1)
+  expect(output).toEqual([])
 })

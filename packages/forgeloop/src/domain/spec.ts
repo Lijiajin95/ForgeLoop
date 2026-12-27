@@ -920,7 +920,7 @@ function stableIds(
   }
 }
 
-interface LibraryCitation {
+interface LibraryEntryCitation {
   readonly id: string
   readonly version: number
   readonly body: string
@@ -934,10 +934,37 @@ export interface SpecValidationInput {
   readonly previous?: AnalysisSpec | null | undefined
   readonly requirementTexts?: readonly string[] | undefined
   readonly projectDocExists?: ((relative: string) => boolean) | undefined
-  readonly lookupLibraryEntry?: ((id: string) => LibraryCitation | undefined) | undefined
+  readonly lookupLibraryEntry?: ((id: string) => LibraryEntryCitation | undefined) | undefined
+  readonly resolveLibraryCitation?: ((citation: LibraryCitation) => boolean) | undefined
   readonly knownRequirementIds?: readonly string[] | undefined
   readonly currentReqId?: string | undefined
   readonly historicalIds?: readonly string[] | undefined
+}
+
+export interface LibraryCitation {
+  readonly id: string
+  readonly version: number
+  readonly sha256: string
+}
+
+const LIBRARY_CITATION = /^library:([a-z0-9][a-z0-9._-]{0,63})@([1-9]\d*)#([0-9a-f]{64})$/u
+
+function parseLibraryCitation(value: string): LibraryCitation | null {
+  const match = LIBRARY_CITATION.exec(value)
+  if (!match) return null
+  const id = match[1]
+  const versionText = match[2]
+  const sha256 = match[3]
+  if (id === undefined || versionText === undefined || sha256 === undefined) return null
+  const version = Number(versionText)
+  if (!Number.isSafeInteger(version)) return null
+  return { id, version, sha256 }
+}
+
+function safeProjectDocPath(path: string): boolean {
+  if (!path || path.includes('\0')) return false
+  if (path.startsWith('/') || path.startsWith('\\') || /^[A-Za-z]:/u.test(path)) return false
+  return !path.split(/[\\/]/u).some((segment) => segment === '..')
 }
 
 function normalizeQuote(text: string): string {
@@ -960,25 +987,61 @@ function quoteSubstance(text: string): string {
   ).replaceAll(/[；;、,，。]/gu, '')
 }
 
-function validateConvention(point: BusinessPoint, input: SpecValidationInput): void {
-  const source = point.source.trim()
+function validateVersionedCitation(
+  input: SpecValidationInput,
+  citation: LibraryCitation,
+  label: string,
+  source: string,
+): void {
+  if (!input.resolveLibraryCitation) {
+    throw new MalformedError(
+      `${label} 的版本化条目来源缺少可用校验器，不能仅凭字符串格式作为可读证据：${source}`,
+    )
+  }
+  if (!input.resolveLibraryCitation(citation)) {
+    throw new MalformedError(
+      `${label} 引用的版本化条目不是本项目当前有效的已确认版本或正文摘要不匹配：${source}`,
+    )
+  }
+}
+
+function validateConvention(
+  point: BusinessPoint,
+  input: SpecValidationInput,
+  source: string,
+): void {
   if (source.startsWith('library:')) {
+    const versioned = source.includes('@') || source.includes('#')
+    if (versioned) {
+      const citation = parseLibraryCitation(source)
+      if (!citation)
+        throw new MalformedError(
+          `业务要点 ${point.id} 引用的版本化条目格式必须是 library:<id>@<正整数>#<64位小写sha256>：${source}`,
+        )
+      validateVersionedCitation(input, citation, `业务要点 ${point.id}`, source)
+    }
     const linked = input.spec.references?.some(
       (reference) =>
         reference.kind === 'library_entry' &&
-        source === `library:${reference.locator}` &&
+        source === (versioned ? reference.locator.trim() : `library:${reference.locator}`) &&
         reference.pointIds.includes(point.id),
     )
-    if (linked !== true)
+    if (linked !== true) {
       throw new MalformedError(`业务要点 ${point.id} 缺少对应的 library_entry 查证依据：${source}`)
+    }
     return
   }
-  if (!/\.md(?:#|$)/.test(source)) {
+  const relative = source.split('#')[0]?.trim() ?? ''
+  if (!/\.md$/iu.test(relative)) {
     throw new MalformedError(
       `业务要点 ${point.id} 引用项目约定时必须给出项目文档路径或 library:<id>`,
     )
   }
-  const relative = source.split('#')[0]?.trim() ?? ''
+  if (!safeProjectDocPath(relative)) {
+    throw new MalformedError(
+      `业务要点 ${point.id} 引用的项目约定文档路径不能越出项目目录：${source}`,
+    )
+  }
   if (!relative || input.projectDocExists?.(relative) !== true) {
     throw new MalformedError(`业务要点 ${point.id} 引用的项目约定文档不存在或不可读：${source}`)
   }
@@ -1001,10 +1064,7 @@ function validatePointSource(point: BusinessPoint, input: SpecValidationInput): 
     }
     return
   }
-  if (point.basis === 'project_convention') {
-    validateConvention(point, input)
-    return
-  }
+  if (point.basis === 'project_convention') return validateConvention(point, input, source)
   if (!/^https?:\/\/\S+$/u.test(source)) {
     throw new MalformedError(`业务要点 ${point.id} 的外部资料必须是 http(s) 地址：${source}`)
   }
@@ -1071,18 +1131,34 @@ function requireMappedIds(
   }
 }
 
-function validateLibraryCitation(reference: EvidenceReference, input: SpecValidationInput): void {
-  const entry = input.lookupLibraryEntry?.(reference.locator)
-  if (entry?.confirmed !== true || entry.id !== reference.locator) {
-    throw new MalformedError(
-      `查证依据 ${reference.id} 的需求库条目未确认或不可读：${reference.locator}`,
-    )
+function validateLibraryEntryReference(
+  reference: EvidenceReference,
+  input: SpecValidationInput,
+): void {
+  const locator = reference.locator.trim()
+  let id = locator
+  let expectedVersion: number | undefined
+  if (locator.startsWith('library:')) {
+    const citation = parseLibraryCitation(locator)
+    if (!citation)
+      throw new MalformedError(
+        `查证依据 ${reference.id} 引用的版本化条目格式必须是 library:<id>@<正整数>#<64位小写sha256>：${locator}`,
+      )
+    validateVersionedCitation(input, citation, `查证依据 ${reference.id}`, locator)
+    id = citation.id
+    expectedVersion = citation.version
   }
-  if (
-    !Number.isSafeInteger(entry.version) ||
-    entry.version < 1 ||
-    reference.version !== `v${entry.version}`
-  ) {
+  const entry = input.lookupLibraryEntry?.(id)
+  if (entry?.confirmed !== true || entry.id !== id) {
+    throw new MalformedError(`查证依据 ${reference.id} 的需求库条目未确认或不可读：${locator}`)
+  }
+  const legacyVersion = reference.version === `v${entry.version}`
+  const matches =
+    expectedVersion === undefined
+      ? legacyVersion
+      : expectedVersion === entry.version &&
+        (legacyVersion || reference.version === String(entry.version))
+  if (!Number.isSafeInteger(entry.version) || entry.version < 1 || !matches) {
     throw new MalformedError(
       `查证依据 ${reference.id} 的条目版本不匹配：${entry.id} 当前为 v${entry.version}`,
     )
@@ -1095,13 +1171,18 @@ function validateLibraryCitation(reference: EvidenceReference, input: SpecValida
 
 function validateReferenceLocator(reference: EvidenceReference, input: SpecValidationInput): void {
   if (reference.kind === 'library_entry') {
-    validateLibraryCitation(reference, input)
+    validateLibraryEntryReference(reference, input)
     return
   }
   const locator = reference.locator.split('#')[0]?.trim() ?? ''
   if (reference.kind === 'project_doc' && !/\.md$/iu.test(locator)) {
     throw new MalformedError(
       `查证依据 ${reference.id} 的 project_doc 必须是项目内 Markdown 文档（.md），实际 ${reference.locator}；代码文件不能作为查证依据，用户原文请改用 user_requirement，否则写成待澄清问题`,
+    )
+  }
+  if (reference.kind === 'project_doc' && locator && !safeProjectDocPath(locator)) {
+    throw new MalformedError(
+      `查证依据 ${reference.id} 引用的项目文档路径不能越出项目目录：${reference.locator}`,
     )
   }
   if (
@@ -1704,8 +1785,9 @@ export function planCoverageIssues(
   analysis: SpecBearingAnalysis,
   plan: TaskPlan,
 ): PlanCoverageIssue[] {
-  if (!hasStructuredSpec(analysis)) return []
-  const points = new Set((analysis.businessPoints ?? []).map((point) => point.id))
+  const businessPoints = analysis.businessPoints ?? []
+  if (businessPoints.length === 0) return []
+  const points = new Set(businessPoints.map((point) => point.id))
   const issues: PlanCoverageIssue[] = []
   for (const task of plan.tasks) {
     for (const pointId of task.covers ?? []) {

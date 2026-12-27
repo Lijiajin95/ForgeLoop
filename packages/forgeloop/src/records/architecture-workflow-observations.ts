@@ -37,8 +37,7 @@ function batchSource(source: string | ObservationBatch['source']): ObservationBa
 
 function batch(input: BatchInput): ObservationBatch | undefined {
   const exclusions = input.exclusions ?? []
-  if (input.samples.length === 0 && exclusions.length === 0) return undefined
-  const range = batchRange(input.samples, input.window)
+  const range = batchRange(input.samples, exclusions.length > 0 ? input.window : undefined)
   if (range === undefined) return undefined
   return {
     metric: input.metric,
@@ -71,7 +70,8 @@ function retentionBatch(
       reasons.push(...chain.reasons)
       continue
     }
-    const assessed = chain.retention !== 'unknown'
+    const detail = chain.retentionDetail
+    const assessed = detail !== null && chain.retention !== 'unknown'
     samples.push({
       id: chain.id,
       at: chain.at,
@@ -83,8 +83,8 @@ function retentionBatch(
           ? Number(chain.retention === 'overwritten' || chain.retention === 'removed')
           : null,
         unassessed: assessed ? 0 : 1,
-        filesTotal: assessed ? (chain.retentionDetail?.filesTotal ?? 0) : null,
-        filesRetained: assessed ? (chain.retentionDetail?.filesRetained ?? 0) : null,
+        filesTotal: assessed ? detail.filesTotal : null,
+        filesRetained: assessed ? detail.filesRetained : null,
       },
     })
   }
@@ -197,15 +197,16 @@ function applyBatches(db: DatabaseSync, project: string, window: ObservationWind
     })
     targets.set(target, samples)
   }
-  return [...targets].flatMap(([target, samples]) => {
-    const anchored = batch({
-      metric: 'dora-outcomes',
-      cohort: '部署 apply 尝试 / ' + target,
-      source: 'SQLite / deployment_attempts + deployment_intents',
-      samples,
-    })
-    return anchored === undefined ? [] : [anchored]
-  })
+  return [...targets]
+    .map(([target, samples]) =>
+      batch({
+        metric: 'dora-outcomes',
+        cohort: '部署 apply 尝试 / ' + target,
+        source: 'SQLite / deployment_attempts + deployment_intents',
+        samples,
+      }),
+    )
+    .filter((item) => item !== undefined)
 }
 
 function effortBatch(db: DatabaseSync, project: string, window: ObservationWindow) {

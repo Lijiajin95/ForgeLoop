@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as workspaceApi from '../src/runtime/workspace.js'
 import {
+  symlinkSync,
   utimesSync,
   existsSync,
   mkdirSync,
@@ -12,6 +14,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import {
+  checkGuidance,
+  verificationMaterialsDigest,
   VerificationCheckRegistry,
   type VerificationCheckActivation,
 } from '../src/runtime/verification-checks.js'
@@ -23,7 +27,11 @@ import {
   type VerificationCheckRun,
   type VerificationPlan,
 } from '../src/domain/verification.js'
-import type { TestRunRequest, TestRunResult } from '../src/runtime/formal-test.js'
+import {
+  runFormalTest,
+  type TestRunRequest,
+  type TestRunResult,
+} from '../src/runtime/formal-test.js'
 import { sha256OfText } from '../src/domain/delivery.js'
 import { resolveConfig, type RawConfig } from '../src/config.js'
 import { asyncResult } from './support/runtime.js'
@@ -467,15 +475,28 @@ describe('missing verification materials', () => {
   it('fails the command with an actionable message instead of a module resolution error', async () => {
     const plan = planWith('needs-script', { argv: ['node', 'verification/not-written.js'] })
     const built = await harness({ plan })
-    await built.registry.run(built.reqId, 'needs-script')
-    const runs = built.registry.snapshot(built.reqId, built.handle.token)?.runs ?? []
-    expect(runs[0]?.output).toContain('验证脚本未创建')
-    expect(runs[0]?.output).toContain('verification/not-written.js')
-    expect(runs[0]?.exitCode).toBe(1)
+    const outcome = await built.registry.run(built.reqId, 'needs-script')
+    expect(outcome.text).toContain('验证脚本未创建')
+    expect(outcome.text).toContain('verification/not-written.js')
+    expect(outcome.ok).toBe(false)
+    expect(built.registry.snapshot(built.reqId, built.handle.token)?.runs).toEqual([])
   })
 })
 
 describe('missing verification materials', () => {
+  it('fails closed even when the diagnostic cannot be saved', async () => {
+    const plan = planWith('missing', {
+      argv: ['node', 'verification/not-written.js'],
+      expectFailure: true,
+    })
+    const { registry, reqId, handle } = await harness({ plan, dir: join(project, 'README.md') })
+    const result = await registry.run(reqId, 'missing')
+    expect(result.ok).toBe(false)
+    expect(result.text).toContain('拒绝记录未能保存')
+    expect(result.data).toMatchObject({ executed: false, exitCode: null })
+    expect(registry.snapshot(reqId, handle.token)?.runs).toHaveLength(0)
+  })
+
   it('does not treat verification/ inside a bash -c script string as a missing material file', async () => {
     const plan = planWith('shell-filter', {
       argv: [
@@ -669,6 +690,62 @@ describe('verification result judgement', () => {
     ...over,
   })
 
+  it.each([
+    ['verification/counter.mjs', 'verification/counter.mjs'],
+    ['./verification/counter.mjs', 'verification/counter.mjs'],
+    ['././verification//counter.mjs', 'verification/counter.mjs'],
+    ['verification/sub/../counter.mjs', 'verification/counter.mjs'],
+    ['verification/control with spaces.mjs', 'verification/control with spaces.mjs'],
+  ])('refuses the missing negative control %s until the script exists', async (script, path) => {
+    const positive = {
+      label: 'positive',
+      argv: ['node', '-e', 'console.log(1)'],
+      expectedOutput: '1',
+      expectFailure: false,
+    }
+    const negative = {
+      label: 'negative',
+      argv: ['node', script],
+      expectedOutput: '',
+      expectFailure: true,
+    }
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: SCENARIO,
+          acceptanceCriterion: CRITERION,
+          method: 'check',
+          required: true,
+          checks: [positive, negative],
+        },
+      ],
+    }
+    const { registry, reqId, handle } = await harness({ plan, formalTest: runFormalTest })
+    const refusal = await registry.run(reqId, 'negative')
+    const snapshot = () => registry.snapshot(reqId, handle.token)?.runs ?? []
+    const judge = () =>
+      judgeVerificationResult({ plan, artifact, environment, finishedAt, checks: snapshot() })
+    expect(refusal.ok).toBe(false)
+    expect(refusal.text).not.toContain('命令已执行')
+    expect(refusal.data).toMatchObject({ executed: false, exitCode: null })
+    const diagnostic = readFileSync(stringFieldOf(refusal.data, 'logPath'), 'utf8')
+    expect(sha256OfText(diagnostic)).toBe(stringFieldOf(refusal.data, 'logSha256'))
+    expect(diagnostic).toContain('未执行')
+    expect(snapshot()).toHaveLength(0)
+    expect(judge().failures).toContain('缺少测试命令执行结果：negative')
+    expect(
+      registry.writeMaterial(reqId, {
+        path,
+        content: "console.error('unexpected result'); process.exit(2)",
+      }).ok,
+    ).toBe(true)
+    await registry.run(reqId, 'positive')
+    await registry.run(reqId, 'negative')
+    expect(snapshot().map((x) => x.exitCode)).toEqual([0, 2])
+    expect(judge().failures).toEqual([])
+    expect(readFileSync(stringFieldOf(refusal.data, 'logPath'), 'utf8')).toBe(diagnostic)
+  })
+
   it('fails a timed-out command and an output that misses the expected evidence', () => {
     const result = judgeVerificationResult({
       plan,
@@ -727,28 +804,141 @@ describe('verification result judgement', () => {
   })
 })
 
-describe('verification check result reuse on the real tool path', () => {
-  function reusePlan(
-    checks: readonly { label: string; argv: readonly string[]; expectFailure?: boolean }[],
-  ): VerificationPlan {
-    return {
-      scenarios: [
-        {
-          scenario: '相同命令的多个场景断言',
-          acceptanceCriterion: '同一只读命令输出被多个场景引用',
-          method: '运行同一命令',
-          required: true,
-          checks: checks.map((check) => ({
-            label: check.label,
-            argv: check.argv,
-            expectedOutput: '',
-            expectFailure: check.expectFailure ?? false,
-          })),
-        },
-      ],
-    }
+function reusePlan(
+  checks: readonly { label: string; argv: readonly string[]; expectFailure?: boolean }[],
+): VerificationPlan {
+  return {
+    scenarios: [
+      {
+        scenario: '相同命令的多个场景断言',
+        acceptanceCriterion: '同一只读命令输出被多个场景引用',
+        method: '运行同一命令',
+        required: true,
+        checks: checks.map((check) => ({
+          label: check.label,
+          argv: check.argv,
+          expectedOutput: '',
+          expectFailure: check.expectFailure ?? false,
+        })),
+      },
+    ],
   }
+}
 
+describe('verification check input changes', () => {
+  it.each(['registration', 'reuse'])(
+    'reruns identical checks when ignored inputs could not be listed during %s',
+    async (stage) => {
+      let count = 0
+      const argv = ['node', '--version']
+      const { registry, reqId } = await harness({
+        plan: reusePlan([
+          { label: 'a', argv },
+          { label: 'b', argv },
+        ]),
+        formalTest: (request) => testResult(request, { output: 'run-' + ++count }),
+      })
+      const list = vi.spyOn(workspaceApi, 'git')
+      try {
+        if (stage === 'registration') list.mockRejectedValueOnce(new Error('index unavailable'))
+        expect((await registry.run(reqId, 'a')).text).toContain('run-1')
+        if (stage === 'reuse') list.mockRejectedValueOnce(new Error('index unavailable'))
+        const second = await registry.run(reqId, 'b')
+        expect(second.data?.['reusedFrom']).toBeUndefined()
+        expect(second.text).toContain('run-2')
+      } finally {
+        list.mockRestore()
+      }
+    },
+  )
+
+  it('rechecks when an ignored input appears after a successful run', async () => {
+    writeFileSync(join(project, '.gitignore'), 'ignored.txt\n.forgeloop/\n')
+    git(project, ['add', '.gitignore'])
+    git(project, ['commit', '-qm', 'declare optional input'])
+    const argv = ['node', '-e', "console.log(require('node:fs').existsSync('ignored.txt'))"]
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'before', argv },
+        { label: 'after', argv },
+      ]),
+      formalTest: (request) =>
+        testResult(request, {
+          output: execFileSync(process.execPath, argv.slice(1), { cwd: project, encoding: 'utf8' }),
+        }),
+    })
+    expect((await registry.run(reqId, 'before')).text).toContain('false')
+    writeFileSync(join(project, 'ignored.txt'), 'input')
+    const after = await registry.run(reqId, 'after')
+    expect(after.text).toContain('true')
+    expect(after.data?.['reusedFrom']).toBeUndefined()
+  })
+
+  it('does not cache a command as evidence for materials written while it was running', async () => {
+    let count = 0
+    const argv = ['node', '--version']
+    let published = false
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'a', argv },
+        { label: 'b', argv },
+      ]),
+      formalTest: (request): TestRunResult => {
+        count += 1
+        if (count === 1)
+          published = registry.writeMaterial(REQ_ID, {
+            path: 'verification/data.json',
+            content: '{"input":1}',
+          }).ok
+        return testResult(request, { output: 'observation-' + count })
+      },
+    })
+    expect((await registry.run(reqId, 'a')).text).toContain('observation-1')
+    expect(published).toBe(true)
+    const after = await registry.run(reqId, 'b')
+    expect(after.data?.['reusedFrom']).toBeUndefined()
+    expect(after.text).toContain('observation-2')
+  })
+
+  it('does not launch the command if the stop signal arrives while reading candidate HEAD', async () => {
+    const controller = new AbortController()
+    const started = vi.fn((request: TestRunRequest) => testResult(request))
+    const { registry, reqId } = await harness({ signal: controller.signal, formalTest: started })
+    const actual = workspaceApi.requireGit
+    const head = vi.spyOn(workspaceApi, 'requireGit').mockImplementationOnce(async (cwd, args) => {
+      const value = await actual(cwd, args)
+      controller.abort()
+      return value
+    })
+    try {
+      const stopped = await registry.run(reqId, 'smoke')
+      expect(started).not.toHaveBeenCalled()
+      expect(stopped.data).toMatchObject({ aborted: true, exitCode: null })
+    } finally {
+      head.mockRestore()
+    }
+  })
+})
+
+describe('verification check result reuse on the real tool path', () => {
+  it('rechecks nested verification inputs changed outside the material writer', async () => {
+    let runs = 0
+    const argv = ['node', '-e', 'process.exit(0)']
+    const { registry, reqId } = await harness({
+      plan: reusePlan([
+        { label: 'a', argv },
+        { label: 'b', argv },
+      ]),
+      formalTest: (request) => testResult(request, { output: 'run-' + String(++runs) }),
+    })
+    const path = 'verification/group/input.txt'
+    expect(registry.writeMaterial(reqId, { path, content: 'v1' }).ok).toBe(true)
+    expect((await registry.run(reqId, 'a')).text).toContain('run-1')
+    writeFileSync(join(project, path), 'v2')
+    const rerun = await registry.run(reqId, 'b')
+    expect(rerun.data?.['reusedFrom']).toBeUndefined()
+    expect(rerun.text).toContain('run-2')
+  })
   it('reuses a successful check result for identical argv in the same attempt', async () => {
     let spawns = 0
     const { registry, reqId, handle } = await harness({
@@ -984,5 +1174,188 @@ describe('verification evidence reading boundaries', () => {
     const foreign = registry.readEvidence(reqId, { label: 'smoke' }, { sessionId: 'other' })
     expect(foreign.ok).toBe(false)
     expect(foreign.text).toContain('测试会话不一致')
+  })
+})
+
+describe('verification material integrity and evidence boundaries', () => {
+  it('rejects control and material writes from a different or expired session', async () => {
+    const { registry, reqId, handle } = await harness({ sessionId: 'scope-a' })
+    const caller = { sessionId: 'scope-b' }
+    const patch = {
+      label: 'smoke',
+      patch: VALID_PATCH,
+      expectedFailureOutput: 'target rule broken',
+    }
+    const material = { path: 'verification/verify.js', content: 'test' }
+    expect(registry.writeMaterial(reqId, material, caller)).toMatchObject({
+      ok: false,
+      text: '测试会话不一致：当前上下文属于 scope-a，调用来自 scope-b',
+    })
+    expect(await registry.writeControl(reqId, patch, caller)).toMatchObject({
+      ok: false,
+      text: '测试会话不一致：当前上下文属于 scope-a，调用来自 scope-b',
+    })
+    const result = await registry.executeControls(reqId, handle.token, {
+      commands: [],
+      controls: [],
+      caller,
+    })
+    expect(result).toEqual({ results: [], issues: [expect.stringContaining('测试会话不一致')] })
+    handle.release()
+    handle.release()
+    expect(await registry.writeControl(reqId, patch)).toMatchObject({
+      ok: false,
+      text: '没有正在进行的验证：req-check-cov。只有测试会话可以为已登记命令写入敏感性对照。',
+    })
+    expect(registry.writeMaterial(reqId, material)).toMatchObject({
+      ok: false,
+      text: '没有正在进行的验证：req-check-cov。只有测试会话可以写入测试材料。',
+    })
+    expect(existsSync(join(project, 'verification'))).toBe(false)
+  })
+
+  it('blocks controls changed or removed after registration and detects later material changes', async () => {
+    const { registry, reqId, handle } = await harness()
+    const commands = [{ label: 'smoke', argv: ['node', 'verification/smoke.js'] }]
+    const patch = 'verification/controls/smoke.patch'
+    const control = {
+      label: 'smoke',
+      patch,
+      expectedFailureOutput: 'target rule broken',
+      patchSha256: sha256OfText(VALID_PATCH.trimEnd()),
+    }
+    const run = () =>
+      registry.executeControls(reqId, handle.token, { commands, controls: [control] })
+    expect(await run()).toEqual({ results: [], issues: ['敏感性对照补丁在登记后发生变化：smoke'] })
+    mkdirSync(join(project, 'verification/controls'), { recursive: true })
+    writeFileSync(join(project, patch), 'modified')
+    expect(await run()).toEqual({ results: [], issues: ['敏感性对照补丁在登记后发生变化：smoke'] })
+    writeFileSync(join(project, patch), VALID_PATCH)
+    const script = join(project, 'verification/smoke.js')
+    writeFileSync(script, 'v1')
+    expect((await registry.run(reqId, 'smoke')).data?.['exitCode']).toBe(0)
+    writeFileSync(script, 'v2')
+    expect(await run()).toEqual({
+      results: [],
+      issues: ['测试材料在正向执行后发生变化；正向与对照必须使用同一版材料'],
+    })
+  })
+
+  it('does not write verification material through a redirected directory', async () => {
+    const { registry, reqId } = await harness()
+    const outside = outerDir()
+    mkdirSync(join(project, 'verification'))
+    symlinkSync(outside, join(project, 'verification', 'linked'), 'junction')
+    const result = registry.writeMaterial(reqId, {
+      path: 'verification/linked/check.js',
+      content: 'must stay local',
+    })
+    expect(result).toMatchObject({
+      ok: false,
+      text: '写入测试材料失败：测试材料路径不能经过符号链接：verification/linked/check.js',
+    })
+    expect(existsSync(join(outside, 'check.js'))).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'binds the symbolic link target to the digest without overwriting that target',
+    async () => {
+      const { registry, reqId } = await harness()
+      const original = join(project, 'README.md')
+      const alias = join(project, 'verification', 'readme-link')
+      mkdirSync(join(project, 'verification'))
+      symlinkSync(original, alias, 'file')
+      const digest = verificationMaterialsDigest(project)
+      expect(
+        registry.writeMaterial(reqId, { path: 'verification/readme-link', content: 'incorrect' }),
+      ).toMatchObject({
+        ok: false,
+        text: '写入测试材料失败：测试材料文件不能是符号链接：verification/readme-link',
+      })
+      expect(readFileSync(original, 'utf8')).toBe('fixture\n')
+      rmSync(alias)
+      symlinkSync(join(project, '.gitignore'), alias, 'file')
+      expect(verificationMaterialsDigest(project)).not.toBe(digest)
+    },
+  )
+
+  it('expires a review context after exceptions and does not leak its evidence', async () => {
+    const { registry, reqId, handle } = await harness({
+      formalTest: (request) =>
+        testResult(request, { exitCode: null, output: 'partial verification' }),
+    })
+    await registry.run(reqId, 'smoke')
+    const records = registry.snapshot(reqId, handle.token)?.runs
+    if (!records) throw new Error('missing initial check')
+    const signal = new AbortController()
+    const review = { reqId, sessionId: 'review', signal: signal.signal, records }
+    const evidence = () => registry.readEvidence(reqId, { label: 'smoke' }, { sessionId: 'review' })
+    const enter = () => registry.withReviewEvidence(review, () => Promise.resolve('accepted'))
+    await expect(enter()).rejects.toThrow('已有验证或终审上下文')
+    handle.release()
+    await expect(
+      registry.withReviewEvidence(review, async () => {
+        await expect(enter()).rejects.toThrow('已有验证或终审上下文')
+        expect(evidence()).toMatchObject({
+          ok: true,
+          data: { offset: 0, limit: 4000, exitCode: null },
+        })
+        expect(evidence().text).toContain('exitCode null')
+        signal.abort()
+        expect(evidence().ok).toBe(false)
+        throw new Error('review interrupted')
+      }),
+    ).rejects.toThrow('review interrupted')
+    expect(evidence().ok).toBe(false)
+    await expect(enter()).resolves.toBe('accepted')
+  })
+
+  it('reports missing, bounded and workspace-relative repair scripts', () => {
+    const outside = join(outerDir(), 'sensitive.mjs')
+    writeFileSync(outside, 'foreign')
+    const source = 'begin-' + 'x'.repeat(4200) + '-end'
+    writeFileSync(join(project, 'local.js'), source)
+    expect(checkGuidance(['node'], project, 1)).toBe('')
+    expect(checkGuidance(['node', '--eval'], project, 1)).toBe('')
+    expect(checkGuidance(['node', outside], project, 1)).toBe('')
+    expect(checkGuidance(['node', 'missing.mjs'], project, 1)).toBe('')
+    expect(checkGuidance(['node', 'local.ts'], project, 1)).toBe('')
+    expect(checkGuidance(['node', '--eval', '  throw new Error()  '], project, 1)).toBe(
+      'throw new Error()',
+    )
+    expect(checkGuidance(['node', 'local.js'], project, 1)).toMatch(/^begin-x+…x+-end$/)
+    expect(checkGuidance(['node', join(project, 'local.js')], project, 1)).toHaveLength(2201)
+  })
+})
+
+describe('formal material boundaries', () => {
+  it('rejects a directory-only path and controls containing traversal-like labels', async () => {
+    const { registry, reqId } = await harness({ plan: planWith('check..duplicate') })
+    const written = registry.writeMaterial(reqId, { path: 'verification/', content: 'data' })
+    expect(written.ok).toBe(false)
+    expect(written.text).toContain('测试材料路径越出 verification/')
+    const control = await registry.writeControl(reqId, {
+      label: 'check..duplicate',
+      patch: VALID_PATCH,
+      expectedFailureOutput: 'target rule broken',
+    })
+    expect(control.ok).toBe(false)
+    expect(control.text).toContain('测试材料路径必须位于 verification/ 下')
+    expect(existsSync(join(project, 'verification', 'controls', 'check..duplicate.patch'))).toBe(
+      false,
+    )
+  })
+
+  it('reports only the missing verification script and preserves the check category', async () => {
+    const { registry, reqId, handle } = await harness({
+      plan: planWith('smoke', {
+        argv: ['node', 'verification/../README.md', 'verification/missing.js'],
+        category: 'regression',
+      }),
+    })
+    const outcome = await registry.run(reqId, 'smoke')
+    expect(outcome.text).toContain('验证脚本未创建：verification/missing.js')
+    expect(outcome.data).toMatchObject({ category: 'regression', executed: false, exitCode: null })
+    expect(registry.snapshot(reqId, handle.token)?.runs).toEqual([])
   })
 })

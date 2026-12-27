@@ -1,5 +1,7 @@
+import { SemanticReview } from './architecture-semantic-review'
 import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
+import { RiskHistoryPanel } from './architecture-risk-history'
 
 type P1View = ReliabilityContract.ArchitectureP1View
 type P1SeriesPoint = ReliabilityContract.ArchitectureP1SeriesPoint
@@ -88,12 +90,23 @@ interface ColumnSpec {
   readonly head?: boolean | undefined
 }
 
-interface RowSpec {
+type TableCell<Row> = readonly [string, (row: Row, t: Translator) => React.ReactNode]
+
+function tableColumns<Row>(
+  t: Translator,
+  specs: readonly TableCell<Row>[],
+  headIndexes: readonly number[] = [0],
+): readonly ColumnSpec[] {
+  return specs.map(([key], index) => ({
+    label: p1(t, key),
+    head: headIndexes.includes(index),
+  }))
+}
+
+type RowSpec = {
   readonly key: string
   readonly attrs?: Record<string, string> | undefined
-  readonly cells?: readonly React.ReactNode[] | undefined
-  readonly raw?: React.ReactNode | undefined
-}
+} & ({ readonly cells: readonly React.ReactNode[] } | { readonly raw: React.ReactElement })
 
 function dataTable(
   columns: readonly ColumnSpec[],
@@ -122,9 +135,9 @@ function dataTable(
           h(
             'tr',
             { key: row.key, ...(row.attrs ?? {}) },
-            row.raw !== undefined
+            'raw' in row
               ? row.raw
-              : (row.cells ?? []).map((cell, index) =>
+              : row.cells.map((cell, index) =>
                   columns[index]?.head === true
                     ? h('th', { key: index, scope: 'row' }, cell)
                     : h('td', { key: index }, cell),
@@ -164,6 +177,15 @@ function metricGrid(items: readonly GridItem[]) {
         h('dd', null, item.value),
       ),
     ),
+  )
+}
+
+function empty(t: Translator, attr: string, titleKey: string, emptyKey: string) {
+  return h(
+    'section',
+    { ['data-p1-' + attr]: 'true' },
+    h('h5', null, p1(t, titleKey)),
+    h('p', { className: 'flb-rel-empty' }, p1(t, emptyKey)),
   )
 }
 
@@ -216,11 +238,10 @@ function metricText(value: number | null, kind: MetricKind): string {
 }
 
 function metricDelta(current: number | null, baseline: number | null, kind: MetricKind): string {
-  if (current === null || baseline === null) return '—'
+  if (kind === 'gini' || current === null || baseline === null) return '—'
   const difference = current - baseline
   if (kind === 'ratio') return (difference > 0 ? '+' : '') + (difference * 100).toFixed(2) + ' pp'
   if (kind === 'score') return (difference > 0 ? '+' : '') + difference.toFixed(4)
-  if (kind === 'gini') return '—'
   const rounded = Math.round(difference)
   return (rounded > 0 ? '+' : '') + String(rounded)
 }
@@ -348,7 +369,7 @@ function localMetrics(view: P1View): readonly LocalMetric[] {
 function localComparison(t: Translator, view: P1View) {
   const series = view.series
   const current = series.at(-1)
-  const baseline = series.length > 1 ? series[series.length - 2] : undefined
+  const baseline = previousPoint(series)
   return h(
     'div',
     { 'data-p1-comparison': 'true' },
@@ -385,6 +406,16 @@ function localComparison(t: Translator, view: P1View) {
   )
 }
 
+const SERIES_COLUMNS: readonly TableCell<P1SeriesPoint>[] = [
+  ['local.trendCommit', (point) => commitCode(point.commit)],
+  ['local.trendTime', (point) => formatMoment(point.committedAt)],
+  ['local.trendCc', (point) => String(point.cyclomaticSum)],
+  ['local.trendHigh', (point) => String(point.highComplexityCount)],
+  ['local.trendDecoupling', (point) => fixedText(point.decouplingScore, 4)],
+  ['local.trendActive', (point) => numberText(point.riskActive)],
+  ['local.trendNew', (point) => numberText(point.riskNew)],
+]
+
 function seriesTrend(t: Translator, view: P1View) {
   if (view.series.length === 0)
     return h('p', { className: 'flb-rel-empty' }, p1(t, 'local.trendEmpty'))
@@ -397,27 +428,11 @@ function seriesTrend(t: Translator, view: P1View) {
       p1(t, 'local.trend') + ' · ' + p1(t, 'local.trendCount', { count: view.series.length }),
     ),
     dataTable(
-      [
-        { label: p1(t, 'local.trendCommit'), head: true },
-        { label: p1(t, 'local.trendTime') },
-        { label: p1(t, 'local.trendCc') },
-        { label: p1(t, 'local.trendHigh') },
-        { label: p1(t, 'local.trendDecoupling') },
-        { label: p1(t, 'local.trendActive') },
-        { label: p1(t, 'local.trendNew') },
-      ],
+      tableColumns(t, SERIES_COLUMNS),
       [...view.series].reverse().map((point: P1SeriesPoint) => ({
         key: point.commit,
         attrs: { 'data-p1-series-commit': point.commit },
-        cells: [
-          commitCode(point.commit),
-          formatMoment(point.committedAt),
-          String(point.cyclomaticSum),
-          String(point.highComplexityCount),
-          fixedText(point.decouplingScore, 4),
-          numberText(point.riskActive),
-          numberText(point.riskNew),
-        ],
+        cells: SERIES_COLUMNS.map(([, cell]) => cell(point, t)),
       })),
     ),
   )
@@ -472,50 +487,34 @@ function layerRows(view: P1View): readonly LayerRow[] {
   )
 }
 
+const LAYER_COLUMNS: readonly TableCell<LayerRow>[] = [
+  ['local.layer', (row) => row.layer],
+  ['local.files', (row) => numberText(row.fileCount)],
+  ['local.layerFunctions', (row) => numberText(row.functionCount)],
+  ['local.slocShort', (row) => numberText(row.sloc)],
+  ['local.ccSumCol', (row) => numberText(row.cyclomaticSum)],
+  ['local.ccMaxCol', (row) => numberText(row.cyclomaticMax)],
+  ['local.highCountCol', (row) => numberText(row.highCount)],
+  ['local.highRatio', (row) => percentText(row.highRatio)],
+  ['local.cognitiveSumShort', (row) => numberText(row.cognitiveSum)],
+  ['local.maxNestingShort', (row) => numberText(row.maxNestingDepth)],
+  ['local.hugeFunctions', (row) => numberText(row.hugeCount) + ' / ' + percentText(row.hugeRatio)],
+]
+
 function layerDistribution(t: Translator, view: P1View) {
   const rows = layerRows(view)
   const title = h('h5', null, p1(t, 'local.layers'))
-  if (rows.length === 0)
-    return h(
-      'section',
-      { 'data-p1-layers': 'true' },
-      title,
-      h('p', { className: 'flb-rel-empty' }, p1(t, 'local.layersEmpty')),
-    )
+  if (rows.length === 0) return empty(t, 'layers', 'local.layers', 'local.layersEmpty')
   return h(
     'section',
     { 'data-p1-layers': 'true' },
     title,
     dataTable(
-      [
-        { label: p1(t, 'local.layer'), head: true },
-        { label: p1(t, 'local.files') },
-        { label: p1(t, 'local.layerFunctions') },
-        { label: p1(t, 'local.slocShort') },
-        { label: p1(t, 'local.ccSumCol') },
-        { label: p1(t, 'local.ccMaxCol') },
-        { label: p1(t, 'local.highCountCol') },
-        { label: p1(t, 'local.highRatio') },
-        { label: p1(t, 'local.cognitiveSumShort') },
-        { label: p1(t, 'local.maxNestingShort') },
-        { label: p1(t, 'local.hugeFunctions') },
-      ],
+      tableColumns(t, LAYER_COLUMNS),
       rows.map((row) => ({
         key: row.layer,
         attrs: { 'data-p1-layer': row.layer },
-        cells: [
-          row.layer,
-          numberText(row.fileCount),
-          numberText(row.functionCount),
-          numberText(row.sloc),
-          numberText(row.cyclomaticSum),
-          numberText(row.cyclomaticMax),
-          numberText(row.highCount),
-          percentText(row.highRatio),
-          numberText(row.cognitiveSum),
-          numberText(row.maxNestingDepth),
-          numberText(row.hugeCount) + ' / ' + percentText(row.hugeRatio),
-        ],
+        cells: LAYER_COLUMNS.map(([, cell]) => cell(row, t)),
       })),
     ),
   )
@@ -545,41 +544,29 @@ function functionsByPath(view: P1View): ReadonlyMap<string, readonly P1FunctionR
   return grouped
 }
 
+const FUNCTION_COLUMNS: readonly TableCell<P1FunctionRow>[] = [
+  ['local.functionName', (fn) => fn.name],
+  ['local.functionKind', (fn) => fn.kind],
+  ['local.functionLine', (fn) => String(fn.startLine)],
+  ['local.functionSloc', (fn) => String(fn.sloc)],
+  ['local.functionCc', (fn) => String(fn.cyclomatic)],
+  ['local.functionCognitive', (fn) => String(fn.cognitive)],
+  ['local.functionNesting', (fn) => String(fn.maxNesting)],
+  ['local.functionParams', (fn) => String(fn.parameterCount)],
+  ['local.functionBranches', (fn) => String(fn.conditionalBranches)],
+  ['local.functionReturns', (fn) => String(fn.returnPaths)],
+  ['local.functionTryCatch', (fn) => String(fn.tryCatch)],
+  ['local.functionCalls', (fn) => String(fn.directCalls)],
+  ['local.functionMutations', (fn) => String(fn.stateMutations)],
+]
+
 function functionTable(t: Translator, path: string, functions: readonly P1FunctionRow[]) {
   return dataTable(
-    [
-      { label: p1(t, 'local.functionName'), head: true },
-      { label: p1(t, 'local.functionKind') },
-      { label: p1(t, 'local.functionLine') },
-      { label: p1(t, 'local.functionSloc') },
-      { label: p1(t, 'local.functionCc') },
-      { label: p1(t, 'local.functionCognitive') },
-      { label: p1(t, 'local.functionNesting') },
-      { label: p1(t, 'local.functionParams') },
-      { label: p1(t, 'local.functionBranches') },
-      { label: p1(t, 'local.functionReturns') },
-      { label: p1(t, 'local.functionTryCatch') },
-      { label: p1(t, 'local.functionCalls') },
-      { label: p1(t, 'local.functionMutations') },
-    ],
+    tableColumns(t, FUNCTION_COLUMNS),
     functions.map((fn) => ({
       key: fn.path + ':' + String(fn.ordinal),
       attrs: { 'data-p1-function': fn.name, 'data-p1-function-line': String(fn.startLine) },
-      cells: [
-        fn.name,
-        fn.kind,
-        String(fn.startLine),
-        String(fn.sloc),
-        String(fn.cyclomatic),
-        String(fn.cognitive),
-        String(fn.maxNesting),
-        String(fn.parameterCount),
-        String(fn.conditionalBranches),
-        String(fn.returnPaths),
-        String(fn.tryCatch),
-        String(fn.directCalls),
-        String(fn.stateMutations),
-      ],
+      cells: FUNCTION_COLUMNS.map(([, cell]) => cell(fn, t)),
     })),
     { 'data-p1-function-table': path },
   )
@@ -652,6 +639,20 @@ function useSearch(t: Translator, label: string) {
   }
 }
 
+const TOP_FILE_COLUMNS: readonly TableCell<P1FileRow>[] = [
+  ['local.file', (row) => row.path],
+  ['local.layerCol', (row) => row.layer ?? '—'],
+  ['local.slocShort', (row) => String(row.sloc)],
+  ['local.fileFunctions', (row) => String(row.functionCount)],
+  ['local.ccSumCol', (row) => String(row.cyclomaticSum)],
+  ['local.ccMaxCol', (row) => numberText(row.cyclomaticMax)],
+  ['local.cognitiveCol', (row) => String(row.cognitiveSum)],
+  ['local.highCountCol', (row) => String(row.highComplexityCount)],
+  ['local.fanIn', (row) => numberText(row.fanIn)],
+  ['local.fanOut', (row) => numberText(row.fanOut)],
+  ['local.transitiveImpact', (row) => numberText(row.transitiveImpactedFiles)],
+]
+
 function topFilesTable(t: Translator, view: P1View) {
   const search = useSearch(t, '文件、架构层或函数')
   const grouped = functionsByPath(view)
@@ -685,19 +686,7 @@ function topFilesTable(t: Translator, view: P1View) {
       {
         key: row.path,
         attrs: { 'data-p1-file': row.path },
-        cells: [
-          row.path,
-          row.layer ?? '—',
-          String(row.sloc),
-          String(row.functionCount),
-          String(row.cyclomaticSum),
-          numberText(row.cyclomaticMax),
-          String(row.cognitiveSum),
-          String(row.highComplexityCount),
-          numberText(row.fanIn),
-          numberText(row.fanOut),
-          numberText(row.transitiveImpactedFiles),
-        ],
+        cells: TOP_FILE_COLUMNS.map(([, cell]) => cell(row, t)),
       },
       {
         key: row.path + ':functions',
@@ -711,22 +700,7 @@ function topFilesTable(t: Translator, view: P1View) {
     title,
     controls,
     h('p', { className: 'flb-rel-note' }, p1(t, 'local.topFilesNote')),
-    dataTable(
-      [
-        { label: p1(t, 'local.file'), head: true },
-        { label: p1(t, 'local.layerCol') },
-        { label: p1(t, 'local.slocShort') },
-        { label: p1(t, 'local.fileFunctions') },
-        { label: p1(t, 'local.ccSumCol') },
-        { label: p1(t, 'local.ccMaxCol') },
-        { label: p1(t, 'local.cognitiveCol') },
-        { label: p1(t, 'local.highCountCol') },
-        { label: p1(t, 'local.fanIn') },
-        { label: p1(t, 'local.fanOut') },
-        { label: p1(t, 'local.transitiveImpact') },
-      ],
-      bodyRows,
-    ),
+    dataTable(tableColumns(t, TOP_FILE_COLUMNS), bodyRows),
     h('p', { className: 'flb-rel-note' }, p1(t, 'local.functionsScope')),
   )
 }
@@ -739,6 +713,9 @@ const RISK_STATUS_KEYS: Readonly<Record<string, string>> = {
 }
 
 function riskStatusLabel(t: Translator, status: string): string {
+  const zh = t('reliability.architecture.catalogLanguage') === 'zh'
+  if (status === 'observed') return zh ? '起点已见' : 'Present at start'
+  if (status === 'incomparable') return zh ? '不可比' : 'Incomparable'
   const key = RISK_STATUS_KEYS[status]
   return key === undefined ? status : t(key)
 }
@@ -929,6 +906,19 @@ function decouplingStatusLabel(t: Translator, status: string): string {
   return key === undefined ? status : t(key)
 }
 
+const DECOUPLING_MODULE_COLUMNS: readonly TableCell<DecouplingModuleRow>[] = [
+  ['decoupling.module', (module) => module.id],
+  ['decoupling.moduleKind', (module) => module.kind],
+  [
+    'decoupling.moduleLayers',
+    (module) => (module.layers.length === 0 ? '—' : module.layers.join(' → ')),
+  ],
+  ['decoupling.moduleFiles', (module) => numberText(module.fileCount)],
+  ['decoupling.scoreContribution', (module) => fixedText(module.scoreContribution, 4)],
+  ['decoupling.penaltyContribution', (module) => fixedText(module.penaltyContribution, 4)],
+  ['decoupling.penaltyShare', (module) => percentText(module.penaltyShare)],
+]
+
 function decouplingSection(t: Translator, view: P1View) {
   const summary = decouplingSummary(view)
   return h(
@@ -963,27 +953,11 @@ function decouplingSection(t: Translator, view: P1View) {
     summary.modules.length === 0
       ? h('p', { className: 'flb-rel-empty' }, p1(t, 'decoupling.modulesEmpty'))
       : dataTable(
-          [
-            { label: p1(t, 'decoupling.module'), head: true },
-            { label: p1(t, 'decoupling.moduleKind') },
-            { label: p1(t, 'decoupling.moduleLayers') },
-            { label: p1(t, 'decoupling.moduleFiles') },
-            { label: p1(t, 'decoupling.scoreContribution') },
-            { label: p1(t, 'decoupling.penaltyContribution') },
-            { label: p1(t, 'decoupling.penaltyShare') },
-          ],
+          tableColumns(t, DECOUPLING_MODULE_COLUMNS),
           summary.modules.map((module) => ({
             key: module.id,
             attrs: { 'data-p1-decoupling-module': module.id },
-            cells: [
-              module.id,
-              module.kind,
-              module.layers.length === 0 ? '—' : module.layers.join(' → '),
-              numberText(module.fileCount),
-              fixedText(module.scoreContribution, 4),
-              fixedText(module.penaltyContribution, 4),
-              percentText(module.penaltyShare),
-            ],
+            cells: DECOUPLING_MODULE_COLUMNS.map(([, cell]) => cell(module, t)),
           })),
         ),
   )
@@ -1102,15 +1076,9 @@ function candidateList(t: Translator, items: readonly unknown[]) {
   )
 }
 
-function semanticSection(t: Translator, view: P1View) {
+function semanticSection(t: Translator, view: P1View, reader?: Reader) {
   const semantic = view.semantic
-  if (semantic === null)
-    return h(
-      'section',
-      { 'data-p1-semantic': 'true' },
-      h('h5', null, p1(t, 'semantic.title')),
-      h('p', { className: 'flb-rel-empty' }, p1(t, 'semantic.empty')),
-    )
+  if (semantic === null) return empty(t, 'semantic', 'semantic.title', 'semantic.empty')
   const counts = semanticEntries(semantic.counts, SEMANTIC_COUNT_KEYS)
   const formalCount = counts.find((entry) => entry.key === 'formal')?.count ?? null
   const readings = semanticReadings(semantic.formalSummary)
@@ -1134,6 +1102,13 @@ function semanticSection(t: Translator, view: P1View) {
       ),
     ),
     candidateList(t, semantic.candidates ?? []),
+    reader && view.head !== null && (semantic.candidates?.length ?? 0) > 0
+      ? h(SemanticReview, {
+          reader,
+          commit: view.head,
+          zh: t('reliability.architecture.catalogLanguage') === 'zh',
+        })
+      : null,
     h('h6', null, p1(t, 'semantic.formalReadings')),
     readings.length === 0
       ? h('p', { className: 'flb-rel-empty' }, p1(t, 'semantic.empty'))
@@ -1150,9 +1125,7 @@ function semanticSection(t: Translator, view: P1View) {
             cells: [
               p1(t, 'semantic.formalReading.' + reading.key),
               compactNumber(reading.value),
-              (reading.numerator === null ? '—' : String(reading.numerator)) +
-                ' / ' +
-                (reading.denominator === null ? '—' : String(reading.denominator)),
+              numberText(reading.numerator) + ' / ' + numberText(reading.denominator),
               reading.reason ?? reading.state ?? '—',
             ],
           })),
@@ -1402,94 +1375,74 @@ function hotspotFlags(t: Translator, row: HotspotRow) {
   return visible.map(([, key, tone]) => h(Chip, { key, tone }, p1(t, 'evolution.flag.' + key)))
 }
 
+const HOTSPOT_COLUMNS: readonly TableCell<HotspotRow>[] = [
+  ['evolution.hotspotRank', (row) => String(row.rank)],
+  ['evolution.hotspotPath', (row) => row.path],
+  ['evolution.modificationFrequency', (row) => numberText(row.modificationFrequency)],
+  ['evolution.codeChurn', (row) => numberText(row.codeChurn)],
+  ['evolution.complexityGrowth', (row) => numberText(row.complexityGrowth)],
+  ['evolution.transitiveImpactGrowth', (row) => numberText(row.transitiveImpactGrowth)],
+  ['evolution.coChangeCount', (row) => numberText(row.coChangeCount)],
+  ['evolution.flags', (row, t) => hotspotFlags(t, row)],
+]
+
 function hotspotTable(t: Translator, window: P1WindowView) {
   const rows = window.topFiles.map(hotspotOf)
   const title = h('h5', null, p1(t, 'evolution.hotspots'))
   if (rows.length === 0)
-    return h(
-      'section',
-      { 'data-p1-hotspots': 'true' },
-      title,
-      h('p', { className: 'flb-rel-empty' }, p1(t, 'evolution.hotspotsEmpty')),
-    )
+    return empty(t, 'hotspots', 'evolution.hotspots', 'evolution.hotspotsEmpty')
   return h(
     'section',
     { 'data-p1-hotspots': 'true' },
     title,
     h('p', { className: 'flb-rel-note' }, p1(t, 'evolution.nullNote')),
     dataTable(
-      [
-        { label: p1(t, 'evolution.hotspotRank') },
-        { label: p1(t, 'evolution.hotspotPath'), head: true },
-        { label: p1(t, 'evolution.modificationFrequency') },
-        { label: p1(t, 'evolution.codeChurn') },
-        { label: p1(t, 'evolution.complexityGrowth') },
-        { label: p1(t, 'evolution.transitiveImpactGrowth') },
-        { label: p1(t, 'evolution.coChangeCount') },
-        { label: p1(t, 'evolution.flags') },
-      ],
+      tableColumns(t, HOTSPOT_COLUMNS, [1]),
       rows.map((row) => ({
         key: row.path,
         attrs: { 'data-p1-hotspot': row.path },
-        cells: [
-          String(row.rank),
-          row.path,
-          numberText(row.modificationFrequency),
-          numberText(row.codeChurn),
-          numberText(row.complexityGrowth),
-          numberText(row.transitiveImpactGrowth),
-          numberText(row.coChangeCount),
-          hotspotFlags(t, row),
-        ],
+        cells: HOTSPOT_COLUMNS.map(([, cell]) => cell(row, t)),
       })),
     ),
   )
 }
 
+const CO_CHANGE_COLUMNS: readonly TableCell<CoChangeRow>[] = [
+  ['evolution.coChangeLeft', (row) => row.left],
+  ['evolution.coChangeRight', (row) => row.right],
+  ['evolution.coChangeCount', (row) => numberText(row.coChangeCount)],
+  ['evolution.conditionalLeft', (row) => percentText(row.leftGivenRight)],
+  ['evolution.conditionalRight', (row) => percentText(row.rightGivenLeft)],
+  ['evolution.jaccard', (row) => percentText(row.jaccard)],
+  ['evolution.support', (row) => percentText(row.support)],
+  [
+    'evolution.crossComponent',
+    (row, t) =>
+      row.crossComponent === null
+        ? p1(t, 'evolution.crossComponentUnknown')
+        : t(
+            row.crossComponent
+              ? 'reliability.architecture.p1.evolution.crossComponentYes'
+              : 'reliability.architecture.p1.evolution.crossComponentNo',
+          ),
+  ],
+]
+
 function coChangeTable(t: Translator, window: P1WindowView) {
   const rows = window.coChanges.map(coChangeOf)
   const title = h('h5', null, p1(t, 'evolution.coChanges'))
   if (rows.length === 0)
-    return h(
-      'section',
-      { 'data-p1-cochanges': 'true' },
-      title,
-      h('p', { className: 'flb-rel-empty' }, p1(t, 'evolution.coChangesEmpty')),
-    )
+    return empty(t, 'cochanges', 'evolution.coChanges', 'evolution.coChangesEmpty')
   return h(
     'section',
     { 'data-p1-cochanges': 'true' },
     title,
     dataTable(
-      [
-        { label: p1(t, 'evolution.coChangeLeft'), head: true },
-        { label: p1(t, 'evolution.coChangeRight'), head: true },
-        { label: p1(t, 'evolution.coChangeCount') },
-        { label: p1(t, 'evolution.conditionalLeft') },
-        { label: p1(t, 'evolution.conditionalRight') },
-        { label: p1(t, 'evolution.jaccard') },
-        { label: p1(t, 'evolution.support') },
-        { label: p1(t, 'evolution.crossComponent') },
-      ],
+      tableColumns(t, CO_CHANGE_COLUMNS, [0, 1]),
       rows.map((row, index) => ({
         key: row.left + ':' + row.right + ':' + String(index),
         attrs: { 'data-p1-cochange': row.left + '|' + row.right },
-        cells: [
-          row.left,
-          row.right,
-          numberText(row.coChangeCount),
-          percentText(row.leftGivenRight),
-          percentText(row.rightGivenLeft),
-          percentText(row.jaccard),
-          percentText(row.support),
-          row.crossComponent === null
-            ? p1(t, 'evolution.crossComponentUnknown')
-            : t(
-                row.crossComponent
-                  ? 'reliability.architecture.p1.evolution.crossComponentYes'
-                  : 'reliability.architecture.p1.evolution.crossComponentNo',
-              ),
-        ],
+        cells: CO_CHANGE_COLUMNS.map(([, cell]) => cell(row, t)),
       })),
     ),
   )
@@ -1533,29 +1486,24 @@ function exposureFlags(t: Translator, row: ExposureRow) {
   return visible.map(([, key, tone], index) => h(Chip, { key: index, tone }, p1(t, key)))
 }
 
+const EXPOSURE_COLUMNS: readonly TableCell<ExposureRow>[] = [
+  ['evolution.exposurePath', (row) => row.path],
+  ['evolution.modificationFrequency', (row) => numberText(row.modificationFrequency)],
+  ['evolution.weight', (row) => fixedText(row.weight, 4)],
+  ['evolution.impacted', (row) => numberText(row.impactedFileCount)],
+  ['evolution.exposure', (row) => fixedText(row.exposure, 2)],
+  ['evolution.flags', (row, t) => exposureFlags(t, row)],
+]
+
 function exposureTable(t: Translator, rows: readonly ExposureRow[]) {
   if (rows.length === 0)
     return h('p', { className: 'flb-rel-empty' }, p1(t, 'evolution.topExposureEmpty'))
   return dataTable(
-    [
-      { label: p1(t, 'evolution.exposurePath'), head: true },
-      { label: p1(t, 'evolution.modificationFrequency') },
-      { label: p1(t, 'evolution.weight') },
-      { label: p1(t, 'evolution.impacted') },
-      { label: p1(t, 'evolution.exposure') },
-      { label: p1(t, 'evolution.flags') },
-    ],
+    tableColumns(t, EXPOSURE_COLUMNS),
     rows.map((row) => ({
       key: row.path,
       attrs: { 'data-p1-exposure': row.path },
-      cells: [
-        row.path,
-        numberText(row.modificationFrequency),
-        fixedText(row.weight, 4),
-        numberText(row.impactedFileCount),
-        fixedText(row.exposure, 2),
-        exposureFlags(t, row),
-      ],
+      cells: EXPOSURE_COLUMNS.map(([, cell]) => cell(row, t)),
     })),
   )
 }
@@ -1587,12 +1535,7 @@ function propagationSection(t: Translator, view: P1View, selectedKey: string) {
         : null
       : (view.propagationByWindow[selectedKey] ?? null)
   if (propagation === null)
-    return h(
-      'section',
-      { 'data-p1-propagation': 'true' },
-      h('h5', null, p1(t, 'evolution.propagation')),
-      h('p', { className: 'flb-rel-empty' }, p1(t, 'evolution.propagationEmpty')),
-    )
+    return empty(t, 'propagation', 'evolution.propagation', 'evolution.propagationEmpty')
   const graph = recordOf(propagation.graph)
   const complete = triState(graph['complete'])
   const topExposure = propagation.topExposure.map(exposureOf)
@@ -1682,6 +1625,7 @@ function propagationSection(t: Translator, view: P1View, selectedKey: string) {
 }
 
 interface RiskSummaryView {
+  readonly scoped: boolean
   readonly active: number | null
   readonly newCount: number | null
   readonly persisting: number | null
@@ -1714,18 +1658,19 @@ function riskSummaryOf(view: P1View): RiskSummaryView | null {
   if (Object.keys(raw).length === 0) return null
   const summary = recordOf(raw['summary'])
   return {
+    scoped: raw['evidenceVersion'] === 'typescript-guards-and-declared-relationships-v1',
     active: numberValue(summary['active']),
-    newCount: numberValue(summary['new']),
+    newCount: view.riskHistory?.latest.new ?? numberValue(summary['new']),
     persisting: numberValue(summary['persisting']),
-    reappeared: numberValue(summary['reappeared']),
+    reappeared: view.riskHistory?.latest.reappeared ?? numberValue(summary['reappeared']),
     resolved: numberValue(summary['resolved']),
-    newlyResolved: numberValue(summary['newlyResolved']),
+    newlyResolved: view.riskHistory?.latest.resolved ?? numberValue(summary['newlyResolved']),
     unobserved: numberValue(summary['unobserved']),
     evaluatedKinds: numberValue(summary['evaluatedKinds']),
     notEvaluatedKinds: numberValue(summary['notEvaluatedKinds']),
     totalKinds: numberValue(summary['totalKinds']),
     kinds: countEntries(raw['kinds']),
-    statuses: countEntries(raw['statuses']),
+    statuses: view.riskHistory ? [] : countEntries(raw['statuses']),
     assessments: listOf(raw['assessments']).map((item) => {
       const row = recordOf(item)
       return {
@@ -1740,12 +1685,7 @@ function riskSummaryOf(view: P1View): RiskSummaryView | null {
 function riskLifecycleSection(t: Translator, view: P1View) {
   const summary = riskSummaryOf(view)
   if (summary === null)
-    return h(
-      'section',
-      { 'data-p1-risk-lifecycle': 'true' },
-      h('h5', null, p1(t, 'evolution.riskLifecycle')),
-      h('p', { className: 'flb-rel-empty' }, p1(t, 'evolution.lifecycleEmpty')),
-    )
+    return empty(t, 'risk-lifecycle', 'evolution.riskLifecycle', 'evolution.lifecycleEmpty')
   const pairs: readonly (readonly [string, number | null])[] = [
     ['active', summary.active],
     ['new', summary.newCount],
@@ -1780,7 +1720,16 @@ function riskLifecycleSection(t: Translator, view: P1View) {
             .map((entry) => riskStatusLabel(t, entry.key) + ' × ' + numberText(entry.count))
             .join(' · '),
         ),
-    summary.assessments.length === 0
+    summary.scoped
+      ? h(
+          'p',
+          { className: 'flb-arch-observed-meta' },
+          t('reliability.architecture.catalogLanguage') === 'zh'
+            ? '静态分支按命名函数内的具体异常类型、错误码和状态值统计。协调职责按路由与协调文件中的分发动作估计，增长只比较相邻观测点。重复校验仅匹配同一规则下的相同拒绝条件，职责扩散只统计已确认的能力与组件关系。命中项需复核。'
+            : 'Static checks count specific error handling and state values in named functions. Dispatch actions approximate coordinator responsibilities. Growth compares adjacent observations. Duplicate checks require identical rejection conditions for a declared rule. Spread uses confirmed capability and component links. Review each candidate.',
+        )
+      : null,
+    summary.assessments.every((item) => item.evaluated)
       ? null
       : h(
           'div',
@@ -1925,14 +1874,14 @@ function SelectedDetail(props: {
           ? '该提交缺少复杂度与风险数据，请点击「立即评估」。'
           : 'No complexity or risk data. Select Evaluate now.'),
     )
-  return h(DetailBody, { t, view: result.view })
+  return h(DetailBody, { t, view: result.view, reader })
 }
 
-function DetailBody(props: { t: Translator; view: P1View }) {
-  return renderDetail(props.t, props.view)
+function DetailBody(props: { t: Translator; view: P1View; reader: Reader }) {
+  return renderDetail(props.t, props.view, props.reader)
 }
 
-function renderDetail(t: Translator, view: P1View) {
+function renderDetail(t: Translator, view: P1View, reader?: Reader) {
   const windows = view.windows
   const propagation = view.propagation
   const [windowKey, setWindowKey] = ReactRuntime.useState('')
@@ -1966,7 +1915,7 @@ function renderDetail(t: Translator, view: P1View) {
       topFilesTable(t, view),
       riskSection(t, view),
       decouplingSection(t, view),
-      semanticSection(t, view),
+      semanticSection(t, view, reader),
     ),
     h(
       'section',
@@ -2007,6 +1956,7 @@ function renderDetail(t: Translator, view: P1View) {
       selectedWindow === undefined ? null : evolutionWindowContent(t, selectedWindow),
       propagationSection(t, view, selectedKey),
       riskLifecycleSection(t, view),
+      view.riskHistory ? h(RiskHistoryPanel, { t, history: view.riskHistory }) : null,
     ),
   )
 }

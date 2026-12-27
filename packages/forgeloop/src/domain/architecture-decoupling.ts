@@ -188,9 +188,11 @@ interface PreparedGraph {
   readonly selfLoops: ReadonlySet<string>
 }
 
+type SccMembers = [string, ...string[]]
+
 interface SccRecord {
   readonly id: string
-  readonly files: readonly string[]
+  readonly files: Readonly<SccMembers>
   readonly cyclic: boolean
   readonly assignedLayer: string | null
   readonly layerConflict: boolean
@@ -241,12 +243,6 @@ function uniqueSorted(values: readonly string[]): string[] {
   return [...new Set(values)].sort(compareText)
 }
 
-function firstOf<T>(values: readonly T[], label: string): T {
-  const value = values[0]
-  if (value === undefined) throw new Error('缺少' + label)
-  return value
-}
-
 function resolveParameters(
   overrides: Partial<StructuralDecouplingParameters> | undefined,
 ): StructuralDecouplingParameters {
@@ -269,6 +265,12 @@ function resolveParameters(
   return parameters
 }
 
+function addNeighbor(index: Map<string, string[]>, path: string, neighbor: string): void {
+  const list = index.get(path)
+  if (list) list.push(neighbor)
+  else index.set(path, [neighbor])
+}
+
 function prepareGraph(nodes: readonly StructuralDecouplingNode[]): PreparedGraph {
   const sorted = [...nodes].sort((left, right) => compareText(left.path, right.path))
   const byPath = new Map<string, StructuralDecouplingNode>()
@@ -279,7 +281,6 @@ function prepareGraph(nodes: readonly StructuralDecouplingNode[]): PreparedGraph
   }
   const outgoing = new Map<string, readonly string[]>()
   const incomingLists = new Map<string, string[]>()
-  for (const path of byPath.keys()) incomingLists.set(path, [])
   const edges: GraphEdge[] = []
   const unresolved: string[] = []
   const selfLoops = new Set<string>()
@@ -294,12 +295,9 @@ function prepareGraph(nodes: readonly StructuralDecouplingNode[]): PreparedGraph
       known.push(target)
       edges.push({ from: node.path, to: target })
       if (target === node.path) selfLoops.add(node.path)
-      else {
-        const list = incomingLists.get(target)
-        if (list !== undefined) list.push(node.path)
-      }
+      else addNeighbor(incomingLists, target, node.path)
     }
-    outgoing.set(node.path, known)
+    if (known.length > 0) outgoing.set(node.path, known)
   }
   const incoming = new Map<string, readonly string[]>()
   for (const [path, list] of incomingLists) incoming.set(path, uniqueSorted(list))
@@ -320,9 +318,7 @@ function finishOrderOf(graph: PreparedGraph): string[] {
     if (visited.has(start)) continue
     visited.add(start)
     const stack: { node: string; index: number }[] = [{ node: start, index: 0 }]
-    while (stack.length > 0) {
-      const frame = stack[stack.length - 1]
-      if (frame === undefined) break
+    for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
       const neighbours = graph.outgoing.get(frame.node) ?? []
       const next = neighbours[frame.index]
       if (next === undefined) {
@@ -339,17 +335,15 @@ function finishOrderOf(graph: PreparedGraph): string[] {
   return finishOrder
 }
 
-function collectScc(graph: PreparedGraph, start: string, assigned: Set<string>): string[] {
-  const component: string[] = []
+function collectScc(graph: PreparedGraph, start: string, assigned: Set<string>): SccMembers {
+  const component: SccMembers = [start]
   const stack = [start]
   assigned.add(start)
-  while (stack.length > 0) {
-    const current = stack.pop()
-    if (current === undefined) continue
-    component.push(current)
+  for (let current = stack.pop(); current !== undefined; current = stack.pop()) {
     for (const previous of graph.incoming.get(current) ?? []) {
       if (assigned.has(previous)) continue
       assigned.add(previous)
+      component.push(previous)
       stack.push(previous)
     }
   }
@@ -357,43 +351,27 @@ function collectScc(graph: PreparedGraph, start: string, assigned: Set<string>):
   return component
 }
 
-function computeSccs(graph: PreparedGraph): string[][] {
+function computeSccs(graph: PreparedGraph): SccMembers[] {
   const finishOrder = finishOrderOf(graph)
   const assigned = new Set<string>()
-  const components: string[][] = []
+  const components: SccMembers[] = []
   for (let index = finishOrder.length - 1; index >= 0; index -= 1) {
     const start = finishOrder[index]
     if (start === undefined || assigned.has(start)) continue
     components.push(collectScc(graph, start, assigned))
   }
-  components.sort((left, right) =>
-    compareText(firstOf(left, '强连通分量'), firstOf(right, '强连通分量')),
-  )
+  components.sort((left, right) => compareText(left[0], right[0]))
   return components
 }
 
-function computeLayerSccs(layers: readonly string[], layerEdges: readonly GraphEdge[]): string[][] {
+function computeLayerSccs(
+  layers: readonly string[],
+  layerEdges: readonly GraphEdge[],
+): SccMembers[] {
   const outgoing = new Map<string, string[]>()
-  const incoming = new Map<string, string[]>()
-  for (const layer of layers) {
-    outgoing.set(layer, [])
-    incoming.set(layer, [])
-  }
-  for (const edge of layerEdges) {
-    const outList = outgoing.get(edge.from)
-    if (outList !== undefined) outList.push(edge.to)
-    const inList = incoming.get(edge.to)
-    if (inList !== undefined) inList.push(edge.from)
-  }
-  const graph: PreparedGraph = {
-    paths: layers,
-    outgoing: new Map([...outgoing].map(([key, list]) => [key, uniqueSorted(list)] as const)),
-    incoming: new Map([...incoming].map(([key, list]) => [key, uniqueSorted(list)] as const)),
-    edges: [],
-    unresolved: [],
-    selfLoops: new Set<string>(),
-  }
-  return computeSccs(graph)
+  for (const edge of layerEdges) addNeighbor(outgoing, edge.from, edge.to)
+  const nodes = layers.map((path) => ({ path, dependsOn: outgoing.get(path) ?? [] }))
+  return computeSccs(prepareGraph(nodes))
 }
 
 function declaredLayerOf(node: StructuralDecouplingNode): string | null {
@@ -434,7 +412,7 @@ function collectLayerAssignments(
 
 function readSccRecords(
   graph: PreparedGraph,
-  components: readonly string[][],
+  components: readonly SccMembers[],
   layerRank: ReadonlyMap<string, number>,
   layerByPath: ReadonlyMap<string, string>,
 ): readonly SccRecord[] {
@@ -465,12 +443,10 @@ function readSccRecords(
   })
 }
 
-function sortLayers(layers: readonly string[], layerRank: ReadonlyMap<string, number>): string[] {
-  return [...layers].sort(
-    (left, right) =>
-      (layerRank.get(left) ?? Number.MAX_SAFE_INTEGER) -
-        (layerRank.get(right) ?? Number.MAX_SAFE_INTEGER) || compareText(left, right),
-  )
+function compareLayers(layerRank: ReadonlyMap<string, number>) {
+  return (left: string, right: string) =>
+    (layerRank.get(left) ?? Number.MAX_SAFE_INTEGER) -
+      (layerRank.get(right) ?? Number.MAX_SAFE_INTEGER) || compareText(left, right)
 }
 
 function fileAssignedLayers(sccs: readonly SccRecord[]): Map<string, string> {
@@ -510,7 +486,7 @@ function buildLayerBlocks(
   const moduleByLayer = new Map<string, string>()
   const modules: ModuleDraft[] = []
   for (const component of components) {
-    const ordered = sortLayers(component, layerRank)
+    const ordered = component.sort(compareLayers(layerRank))
     const id = ordered.join('+')
     for (const layer of ordered) moduleByLayer.set(layer, id)
     modules.push({
@@ -518,7 +494,7 @@ function buildLayerBlocks(
       kind: 'layer-block',
       layers: ordered,
       files: [],
-      layerRank: layerRank.get(firstOf(ordered, '图层')) ?? Number.MAX_SAFE_INTEGER,
+      layerRank: layerRank.get(ordered[0]) ?? Number.MAX_SAFE_INTEGER,
     })
   }
   return { modules, moduleByLayer }
@@ -528,7 +504,7 @@ function buildUnlayeredModules(sccs: readonly SccRecord[]): ModuleDraft[] {
   return sccs
     .filter((scc) => scc.assignedLayer === null)
     .map((scc) => ({
-      id: 'unlayered:' + firstOf(scc.files, '未分层文件'),
+      id: 'unlayered:' + scc.files[0],
       kind: 'unlayered-scc' as const,
       layers: [],
       files: [],
@@ -547,7 +523,7 @@ function buildModules(
 } {
   const fileAssignedLayer = fileAssignedLayers(sccs)
   const layerEdges = buildLayerEdges(graph, fileAssignedLayer)
-  const presentLayers = sortLayers([...new Set(fileAssignedLayer.values())], layerRank)
+  const presentLayers = [...new Set(fileAssignedLayer.values())].sort(compareLayers(layerRank))
   const { modules: layerBlocks, moduleByLayer } = buildLayerBlocks(
     presentLayers,
     layerEdges,
@@ -558,18 +534,11 @@ function buildModules(
   for (const scc of sccs) {
     const moduleId =
       scc.assignedLayer === null
-        ? 'unlayered:' + firstOf(scc.files, '未分层文件')
+        ? 'unlayered:' + scc.files[0]
         : (moduleByLayer.get(scc.assignedLayer) ?? scc.assignedLayer)
     for (const file of scc.files) moduleByFile.set(file, moduleId)
   }
-  const filesByModule = new Map<string, string[]>()
-  for (const file of graph.paths) {
-    const moduleId = moduleByFile.get(file)
-    if (moduleId === undefined) continue
-    const list = filesByModule.get(moduleId)
-    if (list === undefined) filesByModule.set(moduleId, [file])
-    else list.push(file)
-  }
+  const filesByModule = Map.groupBy(graph.paths, (file) => moduleByFile.get(file))
   const modules = [...layerBlocks, ...unlayered]
     .map((module) => ({ ...module, files: filesByModule.get(module.id) ?? [] }))
     .sort((left, right) => left.layerRank - right.layerRank || compareText(left.id, right.id))
@@ -680,7 +649,7 @@ function computeScore(
   const weightSum = parameters.boundaryWeight + parameters.upwardWeight + parameters.cyclicWeight
   const boundaryCrossingShare = state.edgeCount === 0 ? 0 : state.crossModuleEdges / state.edgeCount
   const upwardLayerShare = state.edgeCount === 0 ? 0 : state.upwardEdges / state.edgeCount
-  const cyclicFileShare = state.fileCount === 0 ? 0 : state.cyclicFiles / state.fileCount
+  const cyclicFileShare = state.cyclicFiles / state.fileCount
   const boundaryPenalty = (parameters.boundaryWeight * boundaryCrossingShare) / weightSum
   const upwardPenalty = (parameters.upwardWeight * upwardLayerShare) / weightSum
   const cyclicPenalty = (parameters.cyclicWeight * cyclicFileShare) / weightSum

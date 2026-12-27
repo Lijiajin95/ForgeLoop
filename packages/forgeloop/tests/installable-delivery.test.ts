@@ -305,6 +305,15 @@ describe('installable delivery record', () => {
       availableAt: '2026-11-16T10:10:00.000Z',
       recordedAt: '2026-11-16T10:10:00.000Z',
     })
+    expect(runtime.repo.reliabilityDeliveryFacts('testproj')).toEqual([
+      {
+        reqId,
+        requirementVersion: 1,
+        candidateSha256: CANDIDATE,
+        availableAt: '2026-11-16T10:10:00.000Z',
+      },
+    ])
+    expect(runtime.repo.reliabilityDeliveryFacts('other')).toEqual([])
     expect(existsSync(record?.instructionsPath ?? '')).toBe(true)
     const instructions = readFileSync(record?.instructionsPath ?? '', 'utf8')
     expect(instructions).toContain(PACKAGE)

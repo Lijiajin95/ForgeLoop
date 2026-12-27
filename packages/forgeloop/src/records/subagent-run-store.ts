@@ -1,6 +1,5 @@
 import type { Database } from './db.js'
-import { num, text } from './rows.js'
-import { asRecord } from '../domain/json.js'
+import { num, text, type Row } from './rows.js'
 import type {
   SubagentPhase,
   SubagentRun,
@@ -27,8 +26,7 @@ function statusOf(value: string): SubagentRunStatus {
   }
 }
 
-function runFromRow(row: unknown): SubagentRun {
-  const value = asRecord(row) ?? {}
+function runFromRow(value: Row): SubagentRun {
   return {
     runId: text(value, 'run_id'),
     reqId: text(value, 'req_id'),

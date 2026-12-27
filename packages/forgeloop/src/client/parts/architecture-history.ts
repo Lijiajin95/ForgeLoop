@@ -4,7 +4,12 @@ import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
 import { ArchitectureObservations } from './architecture-observations'
 import { ArchitectureP1Section } from './architecture-p1'
-import { architectureMetricGroups } from './architecture-metrics-catalog'
+import { mainlineStatus } from './architecture-sync'
+import {
+  architectureMetric,
+  architectureMetricGroups,
+  architectureMetricDefinitions,
+} from './architecture-metrics-catalog'
 
 type Point = ReliabilityContract.ArchitectureCommitPoint
 type StructuralMetric = keyof NonNullable<Point['metrics']>
@@ -33,7 +38,6 @@ type Series = {
   readonly unit?: 'ratio' | 'decimal' | undefined
 }
 
-const definitions = architectureMetricGroups.flatMap(({ metrics }) => metrics)
 const observations = ['boundary', 'propagation', 'diffusion', 'capabilities'] as const
 type Observation = (typeof observations)[number]
 const capabilityRows = [
@@ -91,15 +95,6 @@ function display(unit: Series['unit'], value: number | null): string {
   if (value === null) return '—'
   if (unit === 'ratio') return (100 * value).toFixed(2) + '%'
   return unit === 'decimal' ? value.toFixed(2) : String(value)
-}
-
-function metricOf(language: 0 | 1, key: string): Series {
-  const extra = definitions.find((item) => item.key === key)
-  return {
-    key,
-    label: extra?.label[language] ?? key,
-    unit: extra?.unit,
-  }
 }
 
 function sameMethod(before: Point, after: Point): boolean {
@@ -602,7 +597,7 @@ function catalogReading(
   t: Translator,
   language: 0 | 1,
   point: Point | undefined,
-  definition: (typeof definitions)[number],
+  definition: (typeof architectureMetricDefinitions)[number],
 ) {
   const value = reading(point, definition.key)
   if (value !== null) return display(definition.unit, value)
@@ -966,7 +961,7 @@ function capabilityDetails(props: {
           h(
             'div',
             null,
-            metricOf(language, metric).label,
+            architectureMetric(language, metric).label,
             check ? h('p', { className: 'flb-rel-note' }, check.summary[language]) : null,
           ),
           check
@@ -1019,7 +1014,7 @@ function observationDetails(props: {
   onOpenEvidence: (() => void) | undefined
 }) {
   const { t, language, selected, baseline } = props
-  const metrics = (keys: readonly string[]) => keys.map((key) => metricOf(language, key))
+  const metrics = (keys: readonly string[]) => keys.map((key) => architectureMetric(language, key))
   if (props.observation === 'capabilities') {
     return capabilityDetails(props)
   }
@@ -1068,7 +1063,7 @@ function trendMetrics(language: 0 | 1, points: readonly Point[], observation: Ob
   const keys = new Set([
     ...structural,
     ...fitness.map(({ key }) => key),
-    ...definitions
+    ...architectureMetricDefinitions
       .filter(({ key }) => points.some((point) => point.observations?.[key] != null))
       .map(({ key }) => key),
   ])
@@ -1078,7 +1073,7 @@ function trendMetrics(language: 0 | 1, points: readonly Point[], observation: Ob
       if (observation === 'diffusion') return changeMetrics.has(key)
       return observation === 'propagation' && !boundaryMetrics.has(key) && !changeMetrics.has(key)
     })
-    .map((key) => metricOf(language, key))
+    .map((key) => architectureMetric(language, key))
 }
 
 function observationTrend(props: {
@@ -1165,6 +1160,7 @@ export function ArchitectureHistory(props: {
   reader?: Reader | undefined
   revision?: string | undefined
   architectureP1?: ReliabilityContract.ArchitectureP1View | undefined
+  architectureSync?: ReliabilityContract.ArchitectureSyncView | undefined
   head?: string | undefined
   onEvaluate?: ((commit: string, ticket?: string) => Promise<void>) | undefined
   onOpenEvidence?: () => void
@@ -1222,6 +1218,7 @@ export function ArchitectureHistory(props: {
           onEvaluate: props.onEvaluate,
         })
       : null,
+    props.architectureSync ? mainlineStatus(props.architectureSync, language === 0) : null,
     observationPicker({
       t,
       active: observation,

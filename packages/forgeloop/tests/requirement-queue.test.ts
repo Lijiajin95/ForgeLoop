@@ -29,6 +29,38 @@ function drain(queue: RequirementQueue): string[] {
   return claimed
 }
 
+it.each(['memory', 'sqlite'])(
+  'retains the original queue position and project on %s revisions',
+  (kind) => {
+    const db = kind === 'sqlite' ? Database.open(':memory:') : undefined
+    try {
+      const queue = new RequirementQueue(
+        db ? new SqliteRequirementQueueStore(db) : new MemoryRequirementQueueStore(),
+        FIXED_NOW,
+      )
+      const entry = { requirementId: 'earlier', project: 'alpha' }
+      queue.rescheduleRevision(entry, true)
+      const follower = enqueue(queue, 'later', FIXED_NOW().toISOString(), 'beta')
+      const before = queue.pending()
+      expect(before).toMatchObject([{ ...entry, state: 'queued', claimedAt: '' }, follower])
+      expect(queue.claimNext()).toMatchObject({ ...entry, state: 'claimed' })
+      const wrong = { ...entry, project: 'beta' }
+      expect(() => queue.rescheduleRevision(wrong, true)).toThrow(/属于项目 alpha/)
+      queue.rescheduleRevision(wrong, false)
+      expect(queue.inFlight()).toMatchObject({ ...entry, state: 'claimed' })
+      queue.rescheduleRevision({ ...entry, enqueuedAt: '2026-11-28T00:00:00Z' }, true)
+      expect(queue.inFlight()).toBeNull()
+      expect(queue.pending()).toEqual(before)
+      expect(() => queue.complete('earlier')).toThrow(/尚未领取/)
+      expect(() => queue.enqueue(entry)).toThrow(/重复入队/)
+      queue.rescheduleRevision(entry, false)
+      expect(drain(queue)).toEqual(['later'])
+    } finally {
+      db?.close()
+    }
+  },
+)
+
 describe('requirement queue (memory)', () => {
   it('accepts an enqueue immediately while another requirement is still in development', () => {
     const queue = new RequirementQueue(new MemoryRequirementQueueStore(), FIXED_NOW)

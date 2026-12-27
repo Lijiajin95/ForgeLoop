@@ -39,9 +39,9 @@ function escapeControlCharsInStrings(text: string): string {
         output += char
         continue
       }
-      const code = char.codePointAt(0) ?? 0
+      const code = char.charCodeAt(0)
       if (code < 0x20) {
-        output += controlEscape(char)
+        output += controlEscape(char, code)
         continue
       }
       output += char
@@ -53,13 +53,13 @@ function escapeControlCharsInStrings(text: string): string {
   return output
 }
 
-function controlEscape(char: string): string {
+function controlEscape(char: string, code: number): string {
   if (char === '\n') return '\\n'
   if (char === '\r') return '\\r'
   if (char === '\t') return '\\t'
   if (char === '\b') return '\\b'
   if (char === '\f') return '\\f'
-  return `\\u${(char.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`
+  return `\\u${code.toString(16).padStart(4, '0')}`
 }
 
 export function parseJsonArray(text: string): unknown[] {

@@ -20,6 +20,10 @@ just package
 - [开发约定 · Development rules](AGENTS.md)
 - [贡献、云端验证与分发约定 · Contributing and distribution](CONTRIBUTING.md)
 
+在 DSH Web 的「天工」中，用「需求」搜索需求或任务，用「架构」检查架构演进与测试结果。「项目资料」菜单提供需求库、工程检查和项目维护入口。
+
+In the DSH Web workbench, search for requirements and tasks under **Requirements**. Open **Architecture** to compare revisions and review tests. Use **Project resources** for the requirement library, engineering checks and project maintenance.
+
 ## 项目资料 · Project records
 
 在对应的 DSH 工作区打开 ForgeLoop 需求库。产品范围见 `product.goals` 和 `product.requirements`，架构见 `architecture.layers`，领域语言见 `context.glossary`。历史资料保留原日期和来源，使用前核对状态和适用版本。

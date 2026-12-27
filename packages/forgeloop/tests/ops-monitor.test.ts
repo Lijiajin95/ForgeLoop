@@ -179,7 +179,7 @@ async function listen(): Promise<void> {
       request.on('end', () => {
         if (request.url === '/heartbeat') heartbeats.push(request.url)
         else received.push(parseJsonRecord(raw))
-        response.writeHead(204)
+        response.writeHead(request.url === '/hook/unavailable' ? 503 : 204)
         response.end()
       })
       return
@@ -730,5 +730,85 @@ describe('ops monitor decisions and reporting', () => {
     )
     await aborted.ops.tick(AbortSignal.abort())
     expect(heartbeats).toEqual([])
+  })
+})
+
+describe('monitor persistence and alert delivery', () => {
+  it('does not infer heartbeat success from corrupt metadata', () => {
+    repository.setMeta('ops_heartbeat_last', '{')
+    const { ops } = makeOps(
+      opsRaw({
+        monitor: {
+          enabled: true,
+          intervalSeconds: 60,
+          heartbeat: { url: heartbeatUrl, method: 'POST', timeoutSeconds: 2 },
+        },
+      }),
+      runnerOf(() => monitorText([])),
+    )
+    expect(ops.summary().monitor.heartbeat).toEqual({
+      configured: true,
+      at: '',
+      ok: false,
+      ageSeconds: null,
+      stale: false,
+    })
+  })
+
+  it('records an event write failure as a failed scan and waits until the next interval', async () => {
+    repository.db
+      .prepare(
+        `CREATE TEMP TRIGGER fail_event BEFORE INSERT ON ops_events
+      BEGIN SELECT RAISE(FAIL,'event store unavailable'); END`,
+      )
+      .run()
+    const runner = runnerOf(() => monitorText([monitorIssue({ decision_required: true })]))
+    const { ops } = makeOps(opsRaw(), runner)
+    const failed = await ops.tick()
+    expect(failed.monitored).toBe(true)
+    expect(failed.errors.join(' ')).toContain('主动监控异常：event store unavailable')
+    expect(ops.summary().monitor).toMatchObject({ status: 'error', issues: 0 })
+    expect(ops.summary().monitor.error).toContain('event store unavailable')
+    expect(ops.list()).toEqual([])
+    repository.db.prepare('DROP TRIGGER fail_event').run()
+    expect((await ops.tick()).monitored).toBe(false)
+    clock = new Date(clock.getTime() + 61000)
+    expect(await ops.tick()).toMatchObject({ monitored: true, opened: 1, issues: 1, errors: [] })
+  })
+
+  it('keeps incident evidence and reports a rejected alert webhook', async () => {
+    const { ops } = makeOps(
+      opsRaw({ alerts: { webhook: webhookUrl + '/unavailable', timeoutSeconds: 2 } }),
+      runnerOf(() => monitorText([monitorIssue({ decision_required: true })])),
+    )
+    const outcome = await ops.tick(new AbortController().signal)
+    expect(outcome).toMatchObject({ monitored: true, opened: 1, alerted: 0 })
+    expect(outcome.errors.join(' ')).toContain('HTTP 503')
+    const event = requireValue(ops.list()[0])
+    expect(event.state).toBe(OPS_AWAITING_DECISION)
+    expect(
+      ops.detail(event.eventId)?.observations.find((row) => row.kind === 'alert_error')?.summary,
+    ).toContain('HTTP 503')
+    expect(received).toHaveLength(1)
+  })
+
+  it('fills missing impact and escalates a previously minor incident without opening a duplicate', async () => {
+    let report = monitorText([monitorIssue({ severity: 'minor', decision_required: true })])
+    const { ops } = makeOps(
+      opsRaw(),
+      runnerOf(() => report),
+    )
+    await ops.tick()
+    const event = requireValue(ops.list()[0])
+    repository.updateOpsEvent(event.eventId, { impact: '' })
+    report = monitorText([
+      monitorIssue({ severity: 'major', impact: '多个调用失败', decision_required: true }),
+    ])
+    clock = new Date(clock.getTime() + 61000)
+    const next = await ops.tick()
+    expect(next).toMatchObject({ merged: 1, opened: 0 })
+    expect(ops.list()).toMatchObject([
+      { eventId: event.eventId, severity: 'major', impact: '多个调用失败' },
+    ])
   })
 })

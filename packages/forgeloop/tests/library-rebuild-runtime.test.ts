@@ -212,6 +212,25 @@ function setup(
   return { dir, service, config, store, calls, entryPath: join(dir, 'docs/product/library') }
 }
 
+it('refuses another run’s report and keeps other project runs out of the status view', async () => {
+  const { service, store, dir, calls } = setup(() =>
+    asyncResult(() => completed('{"candidates":[]}')),
+  )
+  store.save(doneRun({ runId: 'lrb-other-project', project: 'other' }))
+  const reportPath = join(dir, 'completed')
+  mkdirSync(reportPath)
+  writeFileSync(
+    join(reportPath, 'run.json'),
+    JSON.stringify({ runId: 'lrb-first', project: 'p', completedEvidence: [] }),
+  )
+  store.save(doneRun({ runId: 'lrb-second', reportPath }))
+  expect(service.status('lrb-other-project')).toBeNull()
+  await expect(
+    service.start({ by: 'owner', source: 'test', resumeFrom: 'lrb-second' }),
+  ).rejects.toThrow('重建报告与本项目运行不匹配')
+  expect(calls).toHaveLength(0)
+})
+
 describe('library rebuild batch recovery', () => {
   it('reconciles persisted model output after a restart without requesting it twice', async () => {
     const { service, store, calls, dir } = setup(() =>
@@ -934,6 +953,7 @@ describe('library rebuild publication safeguards', () => {
     await service.whenIdle()
     const run = service.status()
     expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run?.error).toContain('index down')
     expect(readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')).toContain(
       'index down',
     )
@@ -997,7 +1017,9 @@ describe('library rebuild publication safeguards', () => {
     await service.whenIdle()
     expect(service.status()).toMatchObject({ status: 'done', published: 1 })
   })
+})
 
+describe('rebuild report integrity', () => {
   it('merges duplicate candidates from the same batch', async () => {
     const { dir, service } = setup(() =>
       asyncResult(() =>
@@ -1055,10 +1077,31 @@ describe('library rebuild publication safeguards', () => {
 
     const run = service.status()
     expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run?.error).toContain('发布失败')
     expect(readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')).toContain(
       '发布失败',
     )
     expect(loadLibrary(dir).entries).toEqual([])
+  })
+
+  it('reports an unwritable final report and retains the committed publication receipt', async () => {
+    const { service, dir } = setup((request) =>
+      asyncResult(() => {
+        const runId = request.parentWorkKey?.replace('library-rebuild:', '')
+        if (runId === undefined) throw new Error('缺少运行身份')
+        mkdirSync(join(dir, 'records/projects/p/library-rebuild', runId, 'report.md'), {
+          recursive: true,
+        })
+        return completed(JSON.stringify({ candidates: [candidateJson()] }))
+      }),
+    )
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'failed', published: 1 })
+    expect(run.error).toContain('report.md')
+    expect(JSON.parse(run.publishedJson)).toMatchObject([{ id: 'rules.cancel-shipped-order' }])
+    expect(loadLibrary(dir).entries).toHaveLength(1)
   })
 
   it('publishes when the optional index sync is not configured', async () => {
@@ -1199,7 +1242,8 @@ describe('library rebuild recovery', () => {
     await service.whenIdle()
 
     const run = service.status(second.runId)
-    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run?.error).toContain('跳过更新')
     expect(readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')).toContain(
       '跳过更新',
     )

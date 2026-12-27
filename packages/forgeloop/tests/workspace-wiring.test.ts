@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply, waitForWorkspaceMode } from '../src/index.js'
 import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
 import { UNBOUND_WORKSPACE_MESSAGE, installSessionSurface } from '../src/session/index.js'
@@ -192,6 +192,23 @@ afterEach(async () => {
 })
 
 describe('plugin wiring with DSH workspaces', () => {
+  it.each([{ origin: 'subagent' }, { parentSession: 'human-session' }])(
+    'refuses child submissions even in a bound workspace with header %j',
+    async (header) => {
+      const hosted = host({ workspaces: [workspace('a')] })
+      apply(hosted.ctx, rawConfig())
+      const submit = requireValue(
+        hosted.tools.find((tool) => tool.name === 'forgeloop_submit_requirement'),
+      )
+      const session = { id: 'child-session', header: { ...header, cwd: workspace('a').path } }
+      const result = toolStatus(
+        await submit.execute({ text: '创建新需求' }, { agent: { session } }),
+      )
+      expect(result.ok).toBe(false)
+      expect(result.text).toContain('子 Agent 会话不能提交新需求')
+    },
+  )
+
   it('preloads registered workspaces into isolated record directories', async () => {
     const hosted = host({ workspaces: [workspace('a'), workspace('b')] })
     apply(hosted.ctx, rawConfig())
@@ -486,26 +503,24 @@ describe('host mode detection', () => {
   })
 
   it('switches to the web budget when web services appear after the first poll', async () => {
-    let registry: Record<string, unknown> | undefined
-    let web = false
-    setTimeout(() => {
+    vi.useFakeTimers()
+    try {
+      let web = false
+      let registry: Record<string, unknown> | undefined
+      const pending = waitForWorkspaceMode(
+        () => registry,
+        () => web,
+        { pollMs: 5, plainTimeoutMs: 40, webTimeoutMs: 400 },
+      )
+      await vi.advanceTimersByTimeAsync(20)
       web = true
-    }, 20)
-    setTimeout(() => {
+      await vi.advanceTimersByTimeAsync(80)
       registry = {}
-    }, 100)
-
-    const mode = await waitForWorkspaceMode(
-      () => registry,
-      () => web,
-      {
-        pollMs: 5,
-        plainTimeoutMs: 40,
-        webTimeoutMs: 400,
-      },
-    )
-
-    expect(mode).toBe('workspace')
+      await vi.advanceTimersByTimeAsync(5)
+      await expect(pending).resolves.toBe('workspace')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('falls back to single mode only for a non-web host', async () => {
@@ -742,4 +757,92 @@ describe('business session intake with workspaces', () => {
 
     await surface.dispose()
   })
+})
+
+it('reads a persisted session without a live registry and binds a workspace whose title is missing', async () => {
+  const project = workspace('untitled')
+  const hosted = host()
+  const query = { readSession: () => Promise.resolve({ session: { cwd: project.path } }) }
+  const untitled = { id: project.id, path: project.path }
+  const registry = { list: () => [untitled], resolveByPath: () => untitled }
+  hosted.ctx['get'] = (name: string): unknown => {
+    if (name === 'workspaceRegistry') return registry
+    return name === 'sessionQuery' ? query : undefined
+  }
+  apply(hosted.ctx, rawConfig())
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'persisted',
+  })
+  expect(board.status).toBe(200)
+  expect(boardProject(board.payload)).toBe('ws-untitled')
+})
+
+it('rejects a tool request when the workspace registry disappears after discovery', async () => {
+  const hosted = host()
+  let registry: Record<string, unknown> | undefined = { list: () => [] }
+  hosted.ctx['get'] = (name: string) => {
+    if (name !== 'workspaceRegistry') return undefined
+    const found = registry
+    registry = undefined
+    return found
+  }
+  apply(hosted.ctx, rawConfig())
+  const status = requireValue(hosted.tools.find((item) => item.name === 'forgeloop_status'))
+  await expect(status.execute({}, {})).rejects.toThrow('工作区服务在判定后消失')
+  expect(existsSync(projectDir(resolveConfig(rawConfig(), dir)))).toBe(false)
+})
+
+it('serves the single-project business session through the same intake and records no workspace tenant', async () => {
+  const hosted = host()
+  let listener: ((payload: unknown, next: () => Promise<unknown>) => Promise<unknown>) | undefined
+  hosted.ctx['on'] = (_name: string, handler: typeof listener) => {
+    listener = handler
+    return () => undefined
+  }
+  apply(hosted.ctx, rawConfig(), { modeWait: { plainTimeoutMs: 0 } })
+  const events: string[] = []
+  const session = {
+    id: 'single-session',
+    header: { agentPreset: 'forgeloop', cwd: join(dir, 'legacy-project') },
+    append: (name: string) => events.push(name),
+  }
+  const decision = await requireValue(listener)(
+    {
+      agent: { session, ctx: {} },
+      messages: [
+        { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '进度如何？' }] },
+      ],
+      turn: 1,
+    },
+    () => Promise.resolve({ kind: 'enter', messages: [] }),
+  )
+  expect(decision).toEqual({ kind: 'reject' })
+  expect(events).toContain('plugin:forgeloop/dialogue')
+})
+
+it('stops waiting for startup recovery after fifteen empty tenant polls', async () => {
+  try {
+    const hosted = host({ workspaces: [] })
+    let started = false
+    hosted.ctx['inject'] = (deps: string[], register: (scope: unknown) => void) => {
+      if (!deps.includes('agents')) return
+      register({
+        effect: (install: () => Cleanup) => {
+          vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+          cleanups.push(install())
+          started = true
+        },
+      })
+    }
+    apply(hosted.ctx, rawConfig())
+    await waitFor(() => started)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(28000)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
 })

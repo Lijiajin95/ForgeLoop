@@ -6,7 +6,6 @@ import {
   BulletList,
   IssueCard,
   Kv,
-  RequirementCard,
   RequirementDetail,
   Section,
   StageActions,
@@ -76,8 +75,7 @@ afterEach(() => {
 type DetailState = NonNullable<Parameters<typeof RequirementDetail>[0]['detail']>
 type DetailData = NonNullable<DetailState['data']>
 type Task = Parameters<typeof TaskMeta>[0]['task']
-type Requirement = Parameters<typeof RequirementCard>[0]['requirement']
-type CardProps = Parameters<typeof RequirementCard>[0]
+type Requirement = RequirementView
 type PanelProps = Parameters<typeof TaskDetailPanel>[0]
 type BodyProps = Parameters<typeof TaskDetailBody>[0]
 type Analysis = NonNullable<DetailData['analysis']>
@@ -338,10 +336,6 @@ function stopEvent(): { stopPropagation: () => void } {
 
 function chipTones(node: unknown): string[] {
   return matchingClass(node, 'flb-chip').map((chip) => propText(chip, 'data-tone'))
-}
-
-function chipTexts(node: unknown): string[] {
-  return matchingClass(node, 'flb-chip').map((chip) => textOf(chip))
 }
 
 function overflowWidth(node: unknown): string {
@@ -855,17 +849,6 @@ function taskDetailRich(): DetailData {
   }
 }
 
-function cardProps(overrides: Partial<CardProps>): CardProps {
-  return {
-    t,
-    requirement: requirementView({}),
-    tasks: [],
-    onToggle: () => undefined,
-    onAction: () => undefined,
-    ...overrides,
-  }
-}
-
 function panelProps(overrides: Partial<PanelProps>): PanelProps {
   return {
     t,
@@ -977,16 +960,12 @@ describe('part-04 primitives and action surfaces', () => {
 
   it('filters stage actions by stage and reports the callback', () => {
     const onAction = vi.fn()
-    const requirement = requirementView({})
     const product = StageActions({
       t,
       actions: ['retry-analysis'],
       stage: 'product',
-      requirement,
-      tasks: [],
       busy: 'retry-analysis',
       onAction,
-      onToggle: () => undefined,
     })
     const productButton = oneClass(product, 'flb-stage-action')
     expect(propText(productButton, 'data-action')).toBe('retry-analysis')
@@ -997,10 +976,7 @@ describe('part-04 primitives and action surfaces', () => {
       t,
       actions: ['advance', 'requeue'],
       stage: 'development',
-      requirement,
-      tasks: [],
       onAction,
-      onToggle: () => undefined,
     })
     const buttons = matchingClass(development, 'flb-stage-action')
     expect(buttons.map((button) => textOf(button))).toEqual([
@@ -1015,177 +991,9 @@ describe('part-04 primitives and action surfaces', () => {
       t,
       actions: [],
       stage: 'product',
-      requirement,
-      tasks: [],
       onAction,
-      onToggle: () => undefined,
     })
     expect(empty).toBeNull()
-  })
-})
-
-describe('part-04 requirement card', () => {
-  it('renders plan, review, verification, progress and stop markers on the head', () => {
-    const onToggle = vi.fn()
-    const onAction = vi.fn()
-    const node = RequirementCard(
-      cardProps({
-        requirement: requirementView({
-          reqId: 'req-1',
-          title: '运维看板',
-          status: 'developing',
-          version: 2,
-          planVersion: 3,
-          planReview: { verdict: 'pass', summary: '通过' },
-          verification: { verdict: 'pass', fresh: true },
-          stopRequested: true,
-          clarifications: 2,
-          failureRounds: 2,
-          remainingRounds: 1,
-          progress: { total: 2, delivered: 1, failed: 1 },
-          actions: ['advance', 'retry-analysis'],
-        }),
-        tasks: [
-          taskView({
-            taskId: 't1',
-            state: 'running',
-            goal: '执行中',
-            lastActivity: '2026-12-01T00:00:00Z',
-          }),
-          taskView({ taskId: 't2', state: 'failed', goal: '失败任务' }),
-        ],
-        open: false,
-        actionMessage: '已提交',
-        onToggle,
-        onAction,
-      }),
-    )
-    const text = textOf(node)
-    expect(text).toContain('运维看板')
-    expect(text).toContain('req-1')
-    expect(text).toContain('requirement.version(version=2)')
-    expect(text).toContain('requirement.plan(plan=3)')
-    expect(text).toContain('requirement.failureRounds(count=2,remaining=1)')
-    expect(text).toContain('requirement.clarifications(count=2)')
-    expect(text).toContain('requirement.progress(total=2,delivered=1,failed=1)')
-    expect(text).toContain('requirement.failedTasks(count=1)')
-    expect(text).toContain('task.runningTask(taskId=t1,goal=执行中,time=')
-    expect(text).toContain('已提交')
-    expect(chipTones(node)).toEqual(['brand', 'success', 'success', 'warn'])
-    expect(chipTexts(node)).toEqual([
-      'developing',
-      'requirement.planReviewPassed',
-      'requirement.verificationPassed',
-      'requirement.stopRequested',
-    ])
-    expect(overflowWidth(node)).toBe('50%')
-    expect(text).toContain('▸')
-
-    clickElement(oneClass(node, 'flb-card-head flb-card-toggle'))
-    expect(onToggle).toHaveBeenCalledWith('req-1')
-
-    const actions = matchingClass(node, 'flb-card-action')
-    const actionTexts = actions.map((button) => textOf(button))
-    expect(actionTexts).toEqual(['action.advance', 'action.retryAnalysis'])
-    const event = stopEvent()
-    clickElement(at(actions, 0), event)
-    expect(event.stopPropagation).toHaveBeenCalledOnce()
-    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ reqId: 'req-1' }), 'advance')
-  })
-
-  it('falls back to no plan, unlimited rounds and the busy label', () => {
-    const onToggle = vi.fn()
-    const node = RequirementCard(
-      cardProps({
-        requirement: requirementView({
-          reqId: 'req-2',
-          status: 'unknown',
-          version: 1,
-          planVersion: null,
-          failureRounds: 1,
-          remainingRounds: null,
-          actions: ['approve'],
-        }),
-        tasks: [taskView({ taskId: 't9', state: 'running' })],
-        busy: 'approve',
-        onToggle,
-      }),
-    )
-    const text = textOf(node)
-    expect(text).toContain('requirement.noPlan')
-    expect(text).toContain('unknown')
-    expect(text).toContain('requirement.failureRoundsUnlimited(count=1,remaining=0)')
-    expect(text).toContain('task.runningTask(taskId=t9,goal=实现告警,time=—)')
-    expect(text).toContain('▸')
-    expect(chipTones(node)).toEqual(['idle'])
-    expect(matchingClass(node, 'flb-progress')).toHaveLength(0)
-    const action = oneClass(node, 'flb-card-action')
-    expect(textOf(action)).toBe('action.busy')
-    expect(action.props['disabled']).toBe('approve')
-    clickElement(oneClass(node, 'flb-card-head flb-card-toggle'))
-    expect(onToggle).toHaveBeenCalledWith('req-2')
-  })
-
-  it('shows the waiting card, the missing verification chip and the loading detail', () => {
-    const node = RequirementCard(
-      cardProps({
-        requirement: requirementView({
-          reqId: 'req-3',
-          status: 'verifying',
-          version: 4,
-          planVersion: 2,
-          progress: { total: 2, delivered: 2 },
-          actions: [],
-        }),
-        tasks: [
-          taskView({
-            taskId: 't9',
-            state: 'awaiting_input',
-            goal: '等待答复',
-            lastActivity: new Date().toISOString(),
-          }),
-        ],
-        open: true,
-        detail: { phase: 'ready', reqId: 'req-3', data: null, error: '' },
-      }),
-    )
-    const text = textOf(node)
-    expect(text).toContain('task.waitingCard(taskId=t9,goal=等待答复,time=')
-    expect(text).toContain('▾')
-    expect(chipTones(node)).toEqual(['warn', 'warn'])
-    expect(chipTexts(node)).toEqual(['verifying', 'requirement.verificationMissing'])
-    expect(text).toContain('detail.loading')
-    expect(matchingClass(node, 'flb-card-action')).toHaveLength(0)
-    expect(propText(oneClass(node, 'flb-card'), 'data-open')).toBe('true')
-  })
-
-  it('renders a card without a running task or declared actions', () => {
-    const node = RequirementCard(
-      cardProps({
-        requirement: requirementView({
-          reqId: 'req-4',
-          status: 'blocked',
-          version: 1,
-          planVersion: 1,
-          planReview: { verdict: 'fail' },
-          verification: { verdict: 'fail' },
-          failureRounds: 1,
-        }),
-        tasks: [taskView({ taskId: 't7', state: 'failed' })],
-      }),
-    )
-    const text = textOf(node)
-    expect(text).toContain('requirement.failureRoundsUnlimited(count=1,remaining=0)')
-    expect(text).not.toContain('task.runningTask')
-    expect(matchingClass(node, 'flb-card-action')).toHaveLength(0)
-    expect(matchingClass(node, 'flb-card-running')).toHaveLength(0)
-    expect(matchingClass(node, 'flb-progress')).toHaveLength(0)
-    expect(chipTones(node)).toEqual(['error', 'error', 'error'])
-    expect(chipTexts(node)).toEqual([
-      'blocked',
-      'requirement.planReviewBlocked',
-      'requirement.verificationBlocked',
-    ])
   })
 })
 

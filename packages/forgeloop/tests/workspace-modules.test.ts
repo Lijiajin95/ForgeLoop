@@ -53,7 +53,7 @@ describe('dependency layout mirroring', () => {
     mkdirSync(join(host, packagePath, 'node_modules/host-only'), { recursive: true })
     mkdirSync(join(source, packagePath), { recursive: true })
     mkdirSync(join(source, localPath), { recursive: true })
-    const helper = new URL('../src/runtime/workspace-modules.ts', import.meta.url)
+    const helper = new URL('../lib/runtime/workspace-modules.js', import.meta.url)
     const result = execFileSync(
       process.execPath,
       [

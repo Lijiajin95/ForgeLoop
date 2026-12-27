@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CandidatePipeline, type AdmittedDelivery } from '../src/runtime/candidate-pipeline.js'
 import type { BuildMaterialsInput, BuildMaterialsResult } from '../src/runtime/build-materials.js'
-import { buildStatusBoard } from '../src/runtime/board.js'
 import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
@@ -84,8 +83,6 @@ function pipeline(options: PipelineOptions = {}): CandidatePipeline {
       ),
     currentAdmission: options.currentAdmission ?? (() => admissionRecord()),
     candidateIdentity: () => 'identity',
-    statusBoard: (limit, query) =>
-      buildStatusBoard({ repository: repo, project: config.project, limit, query }),
   })
 }
 

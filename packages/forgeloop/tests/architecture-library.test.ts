@@ -241,3 +241,56 @@ it('counts classified verified releases and excludes an unverified target from t
       .find((row) => row.label[1] === 'Coordinated release rate' && row.value !== null),
   ).toMatchObject({ value: 0.5, denominator: 2 })
 })
+
+it('reports stale mappings once and ignores old declarations without components or missing files', () => {
+  const old = '2'.repeat(40)
+  publish('design.weights', 'confirmed', { commit: old, weights: { 'src/a.ts': 1 } })
+  publish('design.present', 'confirmed', { ...bindings, commit: old })
+  publish('design.missing', 'confirmed', {
+    commit: old,
+    components: [{ id: 'removed', files: ['src/deleted.ts'] }],
+  })
+  publish('design.bad', 'confirmed', { commit: 1, components: [] })
+  const result = collect()
+  const stale = result.review.values?.filter((item) => item.label[1].includes('stale mapping'))
+  expect(stale).toHaveLength(1)
+  expect(stale?.[0]?.label[0]).toContain('design.missing@1')
+  expect(stale?.[0]?.value).toContain('当前提交 11111111 缺少文件：src/deleted.ts')
+  expect(result.review.values?.some((item) => item.value === '度量声明缺少提交')).toBe(true)
+  expect(result.batches).toEqual([])
+})
+
+it('does not publish capability bindings when any component is invalid', () => {
+  publish('product.delivery', 'confirmed')
+  publish('design.invalid', 'confirmed', {
+    commit: sha,
+    components: [
+      bindings.components[0],
+      { id: 'bad', files: ['src/b.ts'], publicFiles: [], capabilities: ['missing@1'] },
+    ],
+  })
+  const result = collect()
+  expect(result.batches).toHaveLength(0)
+  expect(result.review.summary[0]).toContain('已映射业务能力 0 项')
+  expect(result.review.values?.some((item) => item.value.includes('missing@1'))).toBe(true)
+  expect(result.review.values?.some((item) => item.label[0] === 'product.delivery@1')).toBe(false)
+})
+
+it('reports shared verified capabilities once and keeps the declaration order', () => {
+  publish('product.delivery', 'confirmed')
+  publish('product.account', 'confirmed')
+  publish('design.verified', 'confirmed', {
+    ...bindings,
+    components: bindings.components.map((item) => ({
+      ...item,
+      capabilities: ['product.delivery@1', 'product.account@1'],
+    })),
+  })
+  const result = collect()
+  expect(result.review.summary[0]).toContain('已映射业务能力 2 项')
+  expect(
+    result.review.values
+      ?.map((item) => item.label[0])
+      .filter((item) => item.startsWith('product.')),
+  ).toEqual(['product.delivery@1', 'product.account@1'])
+})

@@ -289,3 +289,25 @@ describe('task execution malformed and fallback fields', () => {
     expect(page.events.map((event) => event.id)).toEqual(['tool-result:a', 'tool-result:z'])
   })
 })
+
+it('skips non-record lines and suppresses empty user content around a partially recorded tool', () => {
+  const source = [
+    null,
+    [],
+    42,
+    { time: 1000 },
+    { type: 'user/message', data: { content: [] } },
+    { type: 'tool/call', data: { callId: 'pending', name: 'build' } },
+  ]
+    .map(line)
+    .join('')
+  const page = parseTaskExecution(source)
+  expect(page.total).toBe(1)
+  expect(page.events[0]).toMatchObject({
+    id: 'tool:pending',
+    seq: 0,
+    at: '',
+    tool: { input: '""', status: 'pending' },
+  })
+  expect(page.startedAt).toBe('1970-01-01T00:00:01.000Z')
+})

@@ -688,7 +688,6 @@ interface PreparedGraph {
   readonly fanOut: ReadonlyMap<string, number>
   readonly outgoing: ReadonlyMap<string, readonly string[]>
   readonly edges: readonly RiskGraphEdge[]
-  readonly complete: boolean
   readonly reason: string | null
 }
 
@@ -706,7 +705,6 @@ interface CoChangePair {
 
 interface PreparedHistory {
   readonly commits: readonly PreparedCommit[]
-  readonly evaluable: boolean
   readonly reason: string | null
   readonly changeCounts: ReadonlyMap<string, number>
   readonly fileCommits: ReadonlyMap<string, readonly string[]>
@@ -744,16 +742,11 @@ function uniqueInOrder(values: readonly string[]): string[] {
   return [...new Set(values)]
 }
 
-function firstOf<T>(values: readonly T[], label: string): T {
-  const value = values[0]
-  if (value === undefined) throw new Error('缺少' + label)
-  return value
-}
-
-function lastOf<T>(values: readonly T[], label: string): T {
-  const value = values[values.length - 1]
-  if (value === undefined) throw new Error('缺少' + label)
-  return value
+function endpointsOf<T>(values: readonly T[], label: string): { first: T; last: T } {
+  const first = values[0]
+  const last = values.at(-1)
+  if (first === undefined || last === undefined) throw new Error('缺少' + label)
+  return { first, last }
 }
 
 function latestText(left: string, right: string): string {
@@ -824,7 +817,7 @@ function prepareGraph(input: RiskGraphInput | undefined): PreparedGraph | null {
   const unresolved: string[] = []
   for (const node of nodes) {
     const targets = uniqueSorted(node.dependsOn)
-    outgoing.set(node.path, targets)
+    if (targets.length > 0) outgoing.set(node.path, targets)
     let externalTargets = 0
     for (const target of targets) {
       if (!byPath.has(target)) {
@@ -836,7 +829,7 @@ function prepareGraph(input: RiskGraphInput | undefined): PreparedGraph | null {
       externalTargets += 1
       fanInCounts.set(target, (fanInCounts.get(target) ?? 0) + 1)
     }
-    fanOutCounts.set(node.path, externalTargets)
+    if (externalTargets > 0) fanOutCounts.set(node.path, externalTargets)
   }
   let reason: string | null = null
   if (input.complete === false) reason = '依赖图被标记为不完整'
@@ -849,7 +842,6 @@ function prepareGraph(input: RiskGraphInput | undefined): PreparedGraph | null {
     fanOut: fanOutCounts,
     outgoing,
     edges,
-    complete: reason === null,
     reason,
   }
 }
@@ -938,12 +930,11 @@ function prepareHistory(
     addPartner(partners, pair.b, pair.a, pair.commits.length)
   }
   const complete = input.complete !== false
-  const evaluable = complete && commits.length >= thresholds.minHistoryCommits
   let reason: string | null = null
   if (!complete) reason = '提交历史被标记为不完整'
   else if (commits.length < thresholds.minHistoryCommits)
     reason = `提交历史样本不足: ${commits.length} < ${thresholds.minHistoryCommits}`
-  return { commits, evaluable, reason, ...history, partners, pairs }
+  return { commits, reason, ...history, partners, pairs }
 }
 
 function resolveThresholds(
@@ -1068,20 +1059,19 @@ function notEvaluatedOutcome(
   return { kind, evaluated: false, reason, findings: [], exclusions }
 }
 
-function graphUnavailable(context: RiskContext): string | null {
+function graphForAssessment(context: RiskContext): PreparedGraph | string {
   const graph = context.graph
   if (graph === null) return '缺少依赖图'
-  if (!graph.complete) return graph.reason ?? '依赖图不完整'
+  if (graph.reason !== null) return graph.reason
   if (graph.nodes.length < context.thresholds.minGraphNodes)
     return `依赖图节点不足: ${graph.nodes.length} < ${context.thresholds.minGraphNodes}`
-  return null
+  return graph
 }
 
-function historyUnavailable(context: RiskContext): string | null {
+function historyForAssessment(context: RiskContext): PreparedHistory | string {
   const history = context.history
   if (history === null) return '缺少提交历史'
-  if (!history.evaluable) return history.reason ?? '提交历史不可用'
-  return null
+  return history.reason ?? history
 }
 
 function evidenceRange(
@@ -1090,8 +1080,7 @@ function evidenceRange(
   fallback: string,
 ): { readonly firstSeen: string; readonly lastSeen: string } {
   if (history === null || commits.length === 0) return { firstSeen: fallback, lastSeen: fallback }
-  const firstSha = firstOf(commits, '证据提交')
-  const lastSha = lastOf(commits, '证据提交')
+  const { first: firstSha, last: lastSha } = endpointsOf(commits, '证据提交')
   return {
     firstSeen: history.atBySha.get(firstSha) ?? fallback,
     lastSeen: history.atBySha.get(lastSha) ?? fallback,
@@ -1191,10 +1180,8 @@ function detectGodModules(context: RiskContext): DetectionOutcome {
 
 function detectHubLikeDependencies(context: RiskContext): DetectionOutcome {
   const kind = 'hub-like-dependency'
-  const unavailable = graphUnavailable(context)
-  const graph = context.graph
-  if (unavailable !== null || graph === null)
-    return notEvaluatedOutcome(kind, unavailable ?? '缺少依赖图')
+  const graph = graphForAssessment(context)
+  if (typeof graph === 'string') return notEvaluatedOutcome(kind, graph)
   const t = context.thresholds
   const nodeCount = graph.nodes.length
   const findings: ArchitectureRiskFinding[] = []
@@ -1231,9 +1218,11 @@ function godFunctionQualifies(
   )
 }
 
-function collectGodFunctions(context: RiskContext, file: RiskFileFact): ArchitectureRiskFinding[] {
-  const functions = file.functions
-  if (functions === undefined) return []
+function collectGodFunctions(
+  context: RiskContext,
+  file: RiskFileFact,
+  functions: readonly RiskFunctionFact[],
+): ArchitectureRiskFinding[] {
   const sorted = [...functions].sort(compareFunctions)
   const nameCounts = new Map<string, number>()
   for (const fn of sorted) nameCounts.set(fn.name, (nameCounts.get(fn.name) ?? 0) + 1)
@@ -1283,7 +1272,7 @@ function detectGodFunctions(context: RiskContext): DetectionOutcome {
       continue
     }
     evaluatedFiles += 1
-    findings.push(...collectGodFunctions(context, file))
+    findings.push(...collectGodFunctions(context, file, file.functions))
   }
   if (evaluatedFiles === 0) return notEvaluatedOutcome(kind, '没有提供函数级事实', exclusions)
   return evaluatedOutcome(kind, findings, exclusions)
@@ -1291,10 +1280,8 @@ function detectGodFunctions(context: RiskContext): DetectionOutcome {
 
 function detectShotgunSurgery(context: RiskContext): DetectionOutcome {
   const kind = 'shotgun-surgery'
-  const unavailable = historyUnavailable(context)
-  const history = context.history
-  if (unavailable !== null || history === null)
-    return notEvaluatedOutcome(kind, unavailable ?? '缺少提交历史')
+  const history = historyForAssessment(context)
+  if (typeof history === 'string') return notEvaluatedOutcome(kind, history)
   const historyFiles = uniqueSorted(history.commits.flatMap((commit) => commit.files))
   if (!historyFiles.some((path) => context.layerByPath.has(path)))
     return notEvaluatedOutcome(kind, '提交历史中的文件缺少图层归属，无法判断跨层修改')
@@ -1319,8 +1306,7 @@ function detectShotgunSurgery(context: RiskContext): DetectionOutcome {
     })
   }
   if (qualifying.length === 0) return evaluatedOutcome(kind, [], [])
-  const first = firstOf(qualifying, '霰弹式修改提交')
-  const last = lastOf(qualifying, '霰弹式修改提交')
+  const { first, last } = endpointsOf(qualifying, '霰弹式修改提交')
   const commits = qualifying.map((commit) => commit.sha)
   const files = uniqueSorted(qualifying.flatMap((commit) => commit.files))
   const findings = [
@@ -1339,15 +1325,12 @@ function detectShotgunSurgery(context: RiskContext): DetectionOutcome {
 
 function detectDivergentChange(context: RiskContext): DetectionOutcome {
   const kind = 'divergent-change'
-  const unavailable = historyUnavailable(context)
-  const history = context.history
-  if (unavailable !== null || history === null)
-    return notEvaluatedOutcome(kind, unavailable ?? '缺少提交历史')
+  const history = historyForAssessment(context)
+  if (typeof history === 'string') return notEvaluatedOutcome(kind, history)
   const t = context.thresholds
   const findings: ArchitectureRiskFinding[] = []
-  const files = [...history.changeCounts.keys()].sort(compareText)
-  for (const file of files) {
-    const changeCount = history.changeCounts.get(file) ?? 0
+  const files = [...history.changeCounts].sort(([a], [b]) => compareText(a, b))
+  for (const [file, changeCount] of files) {
     if (changeCount < t.divergentChangeCommits) continue
     const partnerCounts = history.partners.get(file)
     if (partnerCounts === undefined) continue
@@ -1390,9 +1373,7 @@ function detectDivergentChange(context: RiskContext): DetectionOutcome {
 function reachableFrom(graph: PreparedGraph, start: string): ReadonlySet<string> {
   const visited = new Set<string>([start])
   const stack = [start]
-  while (stack.length > 0) {
-    const current = stack.pop()
-    if (current === undefined) continue
+  for (let current = stack.pop(); current !== undefined; current = stack.pop()) {
     for (const next of graph.outgoing.get(current) ?? []) {
       if (visited.has(next)) continue
       visited.add(next)
@@ -1415,14 +1396,10 @@ function changeCouplingMetrics(
 
 function detectChangeCoupling(context: RiskContext): DetectionOutcome {
   const kind = 'change-coupling'
-  const unavailable = historyUnavailable(context)
-  const history = context.history
-  if (unavailable !== null || history === null)
-    return notEvaluatedOutcome(kind, unavailable ?? '缺少提交历史')
-  const graphIssue = graphUnavailable(context)
-  const graph = context.graph
-  if (graphIssue !== null || graph === null)
-    return notEvaluatedOutcome(kind, graphIssue ?? '缺少依赖图')
+  const history = historyForAssessment(context)
+  if (typeof history === 'string') return notEvaluatedOutcome(kind, history)
+  const graph = graphForAssessment(context)
+  if (typeof graph === 'string') return notEvaluatedOutcome(kind, graph)
   const t = context.thresholds
   const reachableCache = new Map<string, ReadonlySet<string>>()
   const reachable = (path: string): ReadonlySet<string> => {
@@ -1471,10 +1448,8 @@ function detectChangeCoupling(context: RiskContext): DetectionOutcome {
 
 function detectUnstableDependencies(context: RiskContext): DetectionOutcome {
   const kind = 'unstable-dependency'
-  const unavailable = graphUnavailable(context)
-  const graph = context.graph
-  if (unavailable !== null || graph === null)
-    return notEvaluatedOutcome(kind, unavailable ?? '缺少依赖图')
+  const graph = graphForAssessment(context)
+  if (typeof graph === 'string') return notEvaluatedOutcome(kind, graph)
   const t = context.thresholds
   const findings: ArchitectureRiskFinding[] = []
   for (const edge of graph.edges) {
@@ -1485,7 +1460,6 @@ function detectUnstableDependencies(context: RiskContext): DetectionOutcome {
     const toFanOut = graph.fanOut.get(edge.to) ?? 0
     const fromDenominator = fromFanIn + fromFanOut
     const toDenominator = toFanIn + toFanOut
-    if (fromDenominator === 0 || toDenominator === 0) continue
     const fromInstability = fromFanOut / fromDenominator
     const toInstability = toFanOut / toDenominator
     if (
@@ -1531,14 +1505,13 @@ function assessHighChurnShared(
   context: RiskContext,
   path: string,
   fact: RiskFileFact | undefined,
-  history: PreparedHistory | null,
+  graph: PreparedGraph,
 ): HighChurnAssessment {
-  const graph = context.graph
-  if (graph === null) return { evaluated: false, reason: 'missing-graph' }
+  const history = context.history
   if (fact === undefined) return { evaluated: false, reason: 'missing-file-fact' }
   if (fact.churn === undefined) return { evaluated: false, reason: 'missing-churn' }
   const historyCount =
-    history !== null && history.evaluable ? (history.changeCounts.get(path) ?? 0) : undefined
+    history !== null && history.reason === null ? (history.changeCounts.get(path) ?? 0) : undefined
   const changeCount = historyCount ?? fact.changeCount
   const changeCountSource: 'history' | 'file-fact' | null =
     historyCount !== undefined ? 'history' : fact.changeCount !== undefined ? 'file-fact' : null
@@ -1561,10 +1534,8 @@ function assessHighChurnShared(
 
 function detectHighChurnSharedModules(context: RiskContext): DetectionOutcome {
   const kind = 'high-churn-shared-module'
-  const unavailable = graphUnavailable(context)
-  const graph = context.graph
-  if (unavailable !== null || graph === null)
-    return notEvaluatedOutcome(kind, unavailable ?? '缺少依赖图')
+  const graph = graphForAssessment(context)
+  if (typeof graph === 'string') return notEvaluatedOutcome(kind, graph)
   const history = context.history
   const findings: ArchitectureRiskFinding[] = []
   const exclusions: RiskExclusion[] = []
@@ -1572,7 +1543,7 @@ function detectHighChurnSharedModules(context: RiskContext): DetectionOutcome {
   for (const node of graph.nodes) {
     const path = node.path
     const fact = context.fileByPath.get(path)
-    const assessment = assessHighChurnShared(context, path, fact, history)
+    const assessment = assessHighChurnShared(context, path, fact, graph)
     if (!assessment.evaluated) {
       exclusions.push({ kind, object: path, reason: assessment.reason })
       continue
@@ -1720,8 +1691,7 @@ function stateMachineGrows(
   thresholds: ArchitectureRiskThresholds,
 ): boolean {
   if (!isNonDecreasing(observations.map((observation) => observation.branchCount))) return false
-  const first = firstOf(observations, '状态机观测')
-  const last = lastOf(observations, '状态机观测')
+  const { first, last } = endpointsOf(observations, '状态机观测')
   return (
     last.branchCount - first.branchCount >= thresholds.stateMachineGrowthDelta &&
     last.branchCount >= thresholds.stateMachineMinBranches
@@ -1754,8 +1724,7 @@ function detectGrowingStateMachines(context: RiskContext): DetectionOutcome {
     }
     considered += 1
     if (!stateMachineGrows(observations, t)) continue
-    const first = firstOf(observations, '状态机观测')
-    const last = lastOf(observations, '状态机观测')
+    const { first, last } = endpointsOf(observations, '状态机观测')
     const commits = uniqueInOrder(
       observations.flatMap((observation) =>
         observation.commit === null ? [] : [observation.commit],
@@ -1829,8 +1798,7 @@ function detectCoordinatorAbsorption(context: RiskContext): DetectionOutcome {
       continue
     }
     considered += 1
-    const first = firstOf(observations, '协调器观测')
-    const last = lastOf(observations, '协调器观测')
+    const { first, last } = endpointsOf(observations, '协调器观测')
     const nonDecreasing = isNonDecreasing(
       observations.map((observation) => observation.responsibilityCount),
     )

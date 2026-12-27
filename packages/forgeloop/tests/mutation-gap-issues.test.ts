@@ -273,6 +273,13 @@ describe('issue store', () => {
       )
       expect(() => store.get('bad-evidence')).toThrow('证据不是可解析 JSON')
       db.prepare(
+        "UPDATE requirement_issues SET evidence_json='null' WHERE issue_id='bad-evidence'",
+      ).run()
+      expect(store.get('bad-evidence')).toMatchObject({
+        attempt: 1,
+        evidence: { blocking: [], summary: '', commands: [] },
+      })
+      db.prepare(
         `INSERT INTO requirement_issues
           (issue_id, req_id, project, attempt, stage, status, summary, evidence_json,
            verification_sha256, candidate_sha256, created_at, updated_at, resolved_at)

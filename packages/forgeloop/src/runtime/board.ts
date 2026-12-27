@@ -1,5 +1,4 @@
 import { parseJsonObject } from '../domain/json.js'
-import { bestEffortValue } from './best-effort.js'
 import type { Repository } from '../records/repository.js'
 import type { Requirement } from '../domain/requirement.js'
 import { authorizePlan, type TaskPlan } from '../domain/task-plan.js'
@@ -835,17 +834,17 @@ function buildRequirementIssues(context: IssueContext): BoardIssueView[] {
 }
 
 function clarificationIssues(context: IssueContext): BoardIssueView[] {
-  const { requirement, latestAnalysis, terminal } = context
-  if (terminal) return []
-  const updatedAt = updatedAtOf(requirement)
+  const { requirement, latestAnalysis } = context
+  const analysisVersion = latestAnalysis?.analysisVersion ?? 1
+  const createdAt = latestAnalysis?.createdAt ?? updatedAtOf(requirement)
   return (latestAnalysis?.clarifications ?? []).map((clarification, index) => ({
-    issueId: `clarification:${requirement.reqId}:v${latestAnalysis?.analysisVersion ?? 1}:${index}`,
+    issueId: `clarification:${requirement.reqId}:v${analysisVersion}:${index}`,
     reqId: requirement.reqId,
     kind: ISSUE_CLARIFICATION,
     severity: 'blocking',
     title: clarification,
-    detail: `分析 v${latestAnalysis?.analysisVersion ?? 1} 有待澄清项；回答前不进入实现`,
-    createdAt: latestAnalysis?.createdAt ?? updatedAt,
+    detail: `分析 v${analysisVersion} 有待澄清项；回答前不进入实现`,
+    createdAt,
   }))
 }
 
@@ -902,26 +901,26 @@ function failureIssue(context: IssueContext): BoardIssueView[] {
 
 function requestIssues(context: IssueContext): BoardIssueView[] {
   const { requirement, requests } = context
-  const grouped = new Map<string, { request: (typeof requests)[number]; count: number }>()
+  const grouped = new Map<
+    string,
+    { request: (typeof requests)[number]; detail: string; count: number }
+  >()
   for (const request of requests) {
     if (request.state !== REQUEST_FAILED) continue
     const detail = request.detail || '请求执行失败，等待重新排队或人工处理'
     const key = `${request.action}\n${detail}`
     const existing = grouped.get(key)
-    grouped.set(key, { request, count: (existing?.count ?? 0) + 1 })
+    grouped.set(key, { request, detail, count: (existing?.count ?? 0) + 1 })
   }
-  return [...grouped.values()].map(({ request, count }) => {
-    const detail = request.detail || '请求执行失败，等待重新排队或人工处理'
-    return {
-      issueId: `request:${request.requestId}`,
-      reqId: requirement.reqId,
-      kind: ISSUE_REQUEST,
-      severity: 'attention',
-      title: `${requestActionLabel(request.action)}请求失败${count > 1 ? `（重复 ${count} 次）` : ''}`,
-      detail: count > 1 ? `${detail}；同类失败 ${count} 次，最近一次 ${request.createdAt}` : detail,
-      createdAt: request.createdAt,
-    }
-  })
+  return [...grouped.values()].map(({ request, detail, count }) => ({
+    issueId: `request:${request.requestId}`,
+    reqId: requirement.reqId,
+    kind: ISSUE_REQUEST,
+    severity: 'attention',
+    title: `${requestActionLabel(request.action)}请求失败${count > 1 ? `（重复 ${count} 次）` : ''}`,
+    detail: count > 1 ? `${detail}；同类失败 ${count} 次，最近一次 ${request.createdAt}` : detail,
+    createdAt: request.createdAt,
+  }))
 }
 
 function approvalIssues(context: IssueContext): BoardIssueView[] {
@@ -950,7 +949,7 @@ function approvalIssues(context: IssueContext): BoardIssueView[] {
         kind: ISSUE_APPROVAL,
         severity: 'attention',
         title: `任务包 v${plan.planVersion} 待批准`,
-        detail: execution.reason || '任务包尚未获得授权',
+        detail: execution.reason,
         createdAt: plan.createdAt,
       },
     ]
@@ -999,26 +998,28 @@ function buildTaskViews(context: {
     pending: 0,
   }
   const tasks: BoardTaskView[] = []
+  const planVersion = plan?.planVersion ?? 0
   for (const task of plan?.tasks ?? []) {
     const run = runByTask.get(task.taskId)
     const state = boardTaskState({ delivered: delivered.has(task.taskId), run })
     progress[state === BOARD_TASK_DELIVERED ? 'delivered' : progressKey(state)] += 1
+    const reason = run?.reason ?? ''
     const failureAdvice = taskAdvice({
       state,
-      run,
+      reason,
       files: task.files,
       remainingRounds,
       failureStage: latestFailureStage(plan, failureRounds, task.taskId),
     })
     tasks.push({
       reqId: requirement.reqId,
-      planVersion: plan?.planVersion ?? 0,
+      planVersion,
       taskId: task.taskId,
       goal: task.goal,
       state,
       dependsOn: task.dependsOn,
       lastActivity: run?.updatedAt ?? '',
-      failureReason: failureAdvice ? (run?.reason ?? '') : '',
+      failureReason: failureAdvice ? reason : '',
       failureAdvice,
     })
   }
@@ -1027,7 +1028,7 @@ function buildTaskViews(context: {
 
 function taskAdvice(input: {
   state: BoardTaskState
-  run: ReturnType<Repository['taskRuns']>[number] | undefined
+  reason: string
   files: readonly string[]
   remainingRounds: number
   failureStage: FailureStage | undefined
@@ -1037,7 +1038,7 @@ function taskAdvice(input: {
   if (!needsAdvice) return null
   return buildTaskFailureAdvice({
     state: input.state,
-    reason: input.run?.reason ?? '',
+    reason: input.reason,
     files: input.files,
     remainingRounds: input.remainingRounds,
     failureStage: input.failureStage,
@@ -1125,28 +1126,17 @@ function canVerify(context: ActionContext): boolean {
 }
 
 function buildReleaseActions(context: ActionContext): BoardRequirementAction[] {
-  return [...committedActions(context), ...acceptedActions(context)]
-}
-
-function committedActions(context: ActionContext): BoardRequirementAction[] {
-  const { requirement, candidateView, verificationView } = context
-  if (requirement.status !== 'committed') return []
-  const actions: BoardRequirementAction[] = []
-  if (candidateView === null && verificationView?.verdict === 'pass') actions.push('build')
-  return actions
-}
-
-function acceptedActions(context: ActionContext): BoardRequirementAction[] {
   const { requirement, candidateView, verificationFresh, verificationView } = context
-  if (requirement.status !== 'accepted') return []
-  const actions: BoardRequirementAction[] = []
+  if (candidateView !== null) return []
+  if (requirement.status === 'committed' && verificationView?.verdict === 'pass') {
+    return ['build']
+  }
   const verified = verificationFresh && verificationView?.verdict === 'pass'
   const reviewed =
     verified &&
     context.businessReviewView?.fresh === true &&
     context.businessReviewView.verdict === 'pass'
-  if (reviewed && candidateView === null) actions.push('build')
-  return actions
+  return requirement.status === 'accepted' && reviewed ? ['build'] : []
 }
 
 function candidateSha256Of(
@@ -1262,7 +1252,7 @@ function buildBusinessReviewView(
   verificationRecord: ReturnType<Repository['verification']>,
 ): BoardBusinessReviewView | null {
   if (!record) return null
-  const parsed = bestEffortValue(() => parseJsonObject(record.reportJson), {})
+  const parsed = parseReport(record, parseJsonObject) ?? {}
   const summary = typeof parsed['summary'] === 'string' ? parsed['summary'] : ''
   const blocking: string[] = Array.isArray(parsed['blocking']) ? parsed['blocking'].map(String) : []
   return {
@@ -1276,6 +1266,18 @@ function buildBusinessReviewView(
     blocking,
     candidateSha256: record.candidateSha256,
     reviewedAt: record.reviewedAt,
+  }
+}
+
+function parseReport<T>(
+  record: { readonly reportJson: string } | null,
+  parse: (raw: string) => T,
+): T | null {
+  if (!record) return null
+  try {
+    return parse(record.reportJson)
+  } catch {
+    return null
   }
 }
 
@@ -1313,50 +1315,11 @@ function buildDeploymentView(
   }
 }
 
-function remainingRoundsOf(
-  reqId: string,
-  grants: number,
-  used: number,
-  resolve?: (reqId: string) => number,
-): number {
-  if (resolve) return resolve(reqId)
-  return Math.max(0, grants * MAX_ROUNDS_PER_GRANT - used)
-}
-
 function collectRequirementFacts(
   repository: Repository,
   requirement: Requirement,
   remainingFailureRounds?: (reqId: string) => number,
-): {
-  terminal: boolean
-  latestAnalysis: ReturnType<Repository['latestAnalysis']>
-  plan: ReturnType<Repository['latestTaskPlan']>
-  approvalRecord: ReturnType<Repository['planApproval']>
-  authorization: ReturnType<typeof authorizePlan> | null
-  execution: RequirementAuthorizationView
-  artifacts: ReturnType<Repository['taskArtifacts']>
-  runs: ReturnType<Repository['taskRuns']>
-  delivered: Set<string>
-  runByTask: Map<string, ReturnType<Repository['taskRuns']>[number]>
-  rounds: ReturnType<Repository['failureRounds']>
-  grants: number
-  remainingRounds: number
-  requests: ReturnType<Repository['requestsFor']>
-  activeRequest: boolean
-  stopRequested: boolean
-  reviewRecord: ReturnType<Repository['planReview']>
-  reviewReport: PlanReview | null
-  verificationRecord: ReturnType<Repository['verification']>
-  verificationReport: VerificationReport | null
-  currentCandidateSha256: string
-  verificationFresh: boolean
-  planValid: boolean
-  planReviewView: BoardPlanReviewView | null
-  verificationView: BoardVerificationView | null
-  businessReviewView: BoardBusinessReviewView | null
-  candidateView: BoardCandidateView | null
-  deploymentView: BoardDeploymentView | null
-} {
+) {
   const terminal = isTerminal(requirement.status)
   const latestAnalysis = repository.latestAnalysis(requirement.reqId)
   const plan = repository.latestTaskPlan(requirement.reqId)
@@ -1378,26 +1341,16 @@ function collectRequirementFacts(
   const runByTask = new Map(runs.map((run) => [run.taskId, run]))
   const rounds = repository.failureRounds(requirement.reqId)
   const grants = repository.grantCount(requirement.reqId)
-  const remainingRounds = remainingRoundsOf(
-    requirement.reqId,
-    grants,
-    rounds.length,
-    remainingFailureRounds,
-  )
+  const remainingRounds = remainingFailureRounds
+    ? remainingFailureRounds(requirement.reqId)
+    : Math.max(0, grants * MAX_ROUNDS_PER_GRANT - rounds.length)
   const requests = repository.requestsFor(requirement.reqId)
   const activeRequest = requests.some(
     (request) => request.state === 'pending' || request.state === 'claimed',
   )
   const stopRequested = repository.activeStop(requirement.reqId) !== null
   const reviewRecord = plan ? repository.planReview(requirement.reqId, plan.planVersion) : null
-  const reviewReport: PlanReview | null = (() => {
-    if (!reviewRecord) return null
-    try {
-      return parsePlanReview(reviewRecord.reportJson)
-    } catch {
-      return null
-    }
-  })()
+  const reviewReport = parseReport(reviewRecord, parsePlanReview)
   const verificationRecord = plan
     ? commitRecord
       ? repository.verificationForCandidate(
@@ -1407,14 +1360,7 @@ function collectRequirementFacts(
         )
       : repository.verification(requirement.reqId, plan.planVersion)
     : null
-  const verificationReport: VerificationReport | null = (() => {
-    if (!verificationRecord) return null
-    try {
-      return parseVerificationReport(verificationRecord.reportJson)
-    } catch {
-      return null
-    }
-  })()
+  const verificationReport = parseReport(verificationRecord, parseVerificationReport)
   const commitCandidateSha256 = commitRecord?.candidateSha256
   const currentCandidateSha256 =
     commitCandidateSha256 !== undefined && commitCandidateSha256 !== ''
@@ -1438,12 +1384,11 @@ function collectRequirementFacts(
       verificationFresh,
       currentCandidateSha256,
     })
+
   return {
     terminal,
     latestAnalysis,
     plan,
-    approvalRecord,
-    artifacts,
     authorization,
     execution,
     runs,
@@ -1455,12 +1400,7 @@ function collectRequirementFacts(
     requests,
     activeRequest,
     stopRequested,
-    currentCandidateSha256,
     verificationFresh,
-    reviewRecord,
-    reviewReport,
-    verificationRecord,
-    verificationReport,
     planValid,
     planReviewView,
     verificationView,
@@ -1498,14 +1438,13 @@ function buildRequirementChunk(
     candidateView,
     deploymentView,
   } = collectRequirementFacts(repository, requirement, remainingFailureRounds)
-
   const { tasks: requirementTasks, progress } = buildTaskViews({
     requirement,
     plan,
     runByTask,
     delivered,
     remainingRounds,
-    failureRounds: repository.failureRounds(requirement.reqId),
+    failureRounds: rounds,
   })
 
   const retry = retryDecision({

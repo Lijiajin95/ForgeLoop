@@ -132,6 +132,6 @@ export function splitByHeadings(
     }
     current.push(line)
   }
-  if (current.length > 0) chunks.push(current.join('\n'))
+  chunks.push(current.join('\n'))
   return chunks
 }

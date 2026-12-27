@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -407,5 +407,68 @@ describe('installable delivery recorder branches', () => {
     expect(result).toMatchObject({ ok: false, code: 'delivery_error' })
     expect(result.message).toContain('记录库不可读')
     runtime.close()
+  })
+})
+
+describe('installable delivery storage faults', () => {
+  it('rejects an unknown requirement before recording a delivery', () => {
+    const runtime = runtimeWith(projectRoot())
+    try {
+      expect(recordInstallableDelivery(deps(runtime), 'missing')).toEqual({
+        ok: false,
+        code: 'not_found',
+        message: '未找到需求 missing',
+      })
+      expect(runtime.repo.installableDeliveryStore.all()).toEqual([])
+    } finally {
+      runtime.close()
+    }
+  })
+
+  it('rejects a review returned by the store for a different candidate despite passing trial evidence', () => {
+    const runtime = runtimeWith(projectRoot())
+    try {
+      const reqId = submitRequirement(runtime)
+      const other = sha256OfText('unrelated-candidate')
+      seed(runtime, reqId, { bindings: { reviewCandidate: other } })
+      const stale = requireValue(runtime.repo.businessReviewForCandidate(reqId, 1, other))
+      const lookup = vi.spyOn(runtime.repo, 'businessReviewForCandidate').mockReturnValueOnce(stale)
+      try {
+        const result = recordInstallableDelivery(deps(runtime), reqId)
+        expect(result).toMatchObject({ ok: false, code: 'delivery_mismatch' })
+        expect(result.message).toContain('业务验收结论不是该候选的验收')
+        expect(runtime.repo.installableDeliveryStore.countFor(reqId)).toBe(0)
+      } finally {
+        lookup.mockRestore()
+      }
+    } finally {
+      runtime.close()
+    }
+  })
+
+  it('keeps the same delivery identity when the first read after recording misses the saved result', () => {
+    const runtime = runtimeWith(projectRoot())
+    try {
+      const reqId = submitRequirement(runtime)
+      seed(runtime, reqId)
+      const store = runtime.repo.installableDeliveryStore
+      const lookup = vi.spyOn(store, 'latest').mockReturnValueOnce(null)
+      try {
+        const initial = recordInstallableDelivery(deps(runtime), reqId)
+        const repeat = recordInstallableDelivery(deps(runtime), reqId)
+        expect(initial.ok, initial.message).toBe(true)
+        expect(initial.data).toMatchObject({
+          deliveryId: reqId + '-d1',
+          deliveryVersion: 1,
+          artifactSha256: PACKAGE,
+        })
+        expect(repeat.data).toEqual(initial.data)
+        expect(store.countFor(reqId)).toBe(1)
+      } finally {
+        lookup.mockRestore()
+      }
+    } finally {
+      runtime.close()
+    }
   })
 })

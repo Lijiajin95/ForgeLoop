@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { AdvancePipeline, type AdvancePipelineDeps } from '../src/runtime/advance-pipeline.js'
@@ -316,6 +316,7 @@ beforeEach(() => {
   artifact = null
   approval = { planVersion: 1, approvedBy: 'owner', approvedAt: NOW, source: 'test' }
   remainingRounds = 3
+  plan = planOf()
   authorizedPlanResult = {
     ok: true,
     value: { plan, authorizationSource: 'system-admission:adm-1' },
@@ -323,7 +324,6 @@ beforeEach(() => {
   verifyResults = []
   commitResult = { ok: true, commitSha: 'a'.repeat(40) }
   finishThrows = false
-  plan = planOf()
 })
 
 afterEach(() => {
@@ -796,4 +796,193 @@ describe('advance pipeline repair boundaries', () => {
     expect(pipeline['issueCommands']('null')).toEqual([])
     expect(pipeline['issueCommands']('{"commands":{}}')).toEqual([])
   })
+})
+
+describe('candidate authorization and repair boundaries', () => {
+  beforeEach(() => {
+    writeFileSync(join(root, '.git', 'info', 'exclude'), '.forgeloop/\n')
+  })
+  const request = () => ({
+    reqId: 'req-1',
+    plan,
+    candidate: candidate(),
+    requirementTitle: '检查候选',
+  })
+  it('keeps the project unchanged when the requirement is withdrawn or unauthorized', async () => {
+    const pipeline = makePipeline()
+    expect(await pipeline.commitCandidate(request())).toEqual({
+      ok: false,
+      detail: '系统授权不允许代码提交；等待所有者授权',
+    })
+    requirement = { ...requirementOf(), status: 'cancelled' }
+    expect(await pipeline.commitCandidate(request())).toEqual({
+      ok: false,
+      detail: '需求 req-1 已取消；不再产生新请求、修复或提交',
+    })
+    expect(
+      await pipeline.repairCandidate({
+        reqId: 'req-1',
+        requirement,
+        plan,
+        workspace: root,
+        session: fakeSession('repair'),
+        blocking: ['withdrawn'],
+        candidate: candidate(),
+        signal: new AbortController().signal,
+        round: 1,
+      }),
+    ).toEqual({ ok: false, reason: '需求 req-1 已取消；不再产生新请求、修复或提交' })
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' })).toBe('')
+  })
+
+  it('rejects a candidate outside the active project before integration', async () => {
+    config = {
+      ...config,
+      activeRoots: ['src/'],
+      autonomy: { ...config.autonomy, allowCodeCommit: true },
+    }
+    const pipeline = makePipeline()
+    const input = request()
+    writeFileSync(
+      input.candidate.diffPath,
+      'diff --git a/outside.ts b/outside.ts\n--- a/outside.ts\n+++ b/outside.ts\n@@ -1 +1 @@\n-before\n+after\n',
+    )
+    expect(await pipeline.commitCandidate(input)).toEqual({
+      ok: false,
+      detail: '候选越过活动工程范围：outside.ts',
+    })
+    expect(
+      execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
+    ).toBe('1')
+  })
+
+  it('keeps out-of-scope repair work unstaged after every rejected round', async () => {
+    const pipeline = makePipeline()
+    const req = requirementOf()
+    const scoped = {
+      ...req,
+      versions: req.versions.map((item) => ({
+        ...item,
+        text: '允许修改的文件（仅限）：\n- docs/a.md',
+      })),
+    }
+    const session = fakeSession('repair')
+    const send = session.send.bind(session)
+    session.send = (turn) => {
+      mkdirSync(join(root, 'docs'), { recursive: true })
+      writeFileSync(join(root, 'docs/b.md'), 'preserve')
+      return send(turn)
+    }
+    const result = await pipeline.repairCandidate({
+      reqId: 'req-1',
+      requirement: scoped,
+      plan,
+      workspace: root,
+      session,
+      blocking: ['repair evidence'],
+      candidate: candidate(),
+      signal: new AbortController().signal,
+      round: 1,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.ok ? '' : result.reason).toContain('docs/b.md')
+    expect(readFileSync(join(root, 'docs/b.md'), 'utf8')).toBe('preserve')
+    expect(
+      execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: root, encoding: 'utf8' }),
+    ).toBe('')
+    expect(
+      execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
+    ).toBe('1')
+  })
+})
+
+it('marks retention unknown for a task diff that cannot be read from disk', async () => {
+  writeFileSync(join(root, '.git', 'info', 'exclude'), '.forgeloop/\n')
+  const pipeline = makePipeline()
+  const repo = runtimes.at(-1)?.repo
+  if (!repo) throw new Error('runtime repository missing')
+  const baseline = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: root,
+    encoding: 'utf8',
+  }).trim()
+  artifact = { taskId: 'a', candidateSha256: 'a'.repeat(64) }
+  repo.recordEvidence({
+    requirementId: 'req-1',
+    planVersion: 1,
+    taskId: 'a',
+    baselineCommit: baseline,
+    workspacePath: root,
+    candidatePath: root,
+    testLogPath: 'test.log',
+    reviewPath: 'review.json',
+    devSession: 'session-1',
+    reviewSession: 'review-1',
+    recordedAt: NOW,
+  })
+  writeFileSync(join(root, 'document.md'), 'new content')
+  const finalized = await pipeline.finalizeCandidate({
+    reqId: 'req-1',
+    plan: { ...plan, tasks: plan.tasks.slice(0, 1) },
+    workspace: root,
+    baselineCommit: baseline,
+    snapshotCommit: baseline,
+  })
+  const records = repo.taskEvidence.taskChangeEvidence('req-1', 1, 'a')
+  expect(records).toMatchObject([
+    {
+      candidateSha256: finalized.candidateSha256,
+      state: 'unknown',
+      level: 'unknown',
+      filesRetained: 0,
+    },
+  ])
+  expect(readFileSync(finalized.diffPath, 'utf8')).toContain('new content')
+})
+
+it('rejects the commit when the requirement disappears after the initial activity check', async () => {
+  config = {
+    ...config,
+    autonomy: {
+      ...config.autonomy,
+      allowCodeCommit: true,
+      commitCheckCommand: [process.execPath, '-e', 'process.exit(0)'],
+    },
+  }
+  writeFileSync(join(root, '.git', 'info', 'exclude'), '.forgeloop/\n')
+  const pipeline = makePipeline()
+  const runtime = runtimes.at(-1)
+  if (!runtime) throw new Error('missing runtime')
+  const workspace = join(root, '.forgeloop', 'work')
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  const baseline = git(root, 'rev-parse', 'HEAD')
+  git(root, 'clone', '-q', root, workspace)
+  git(workspace, 'config', 'user.name', 'Test')
+  git(workspace, 'config', 'user.email', 'test@example.invalid')
+  writeFileSync(join(workspace, 'change.md'), 'new evidence\n')
+  const built = await pipeline.finalizeCandidate({
+    reqId: 'req-1',
+    plan,
+    workspace,
+    baselineCommit: baseline,
+    snapshotCommit: baseline,
+  })
+  const lookup = vi
+    .spyOn(runtime.repo, 'getRequirement')
+    .mockReturnValueOnce(requirementOf())
+    .mockReturnValue(null)
+  try {
+    const result = await pipeline.commitCandidate({
+      reqId: 'req-1',
+      plan,
+      candidate: built,
+      requirementTitle: '检查候选',
+    })
+    expect(result).toEqual({ ok: false, detail: '需求已不存在；旧候选不能提交' })
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(baseline)
+    expect(git(root, 'status', '--porcelain')).toBe('')
+    expect(runtime.repo.latestCommit('req-1')).toBeNull()
+  } finally {
+    lookup.mockRestore()
+  }
 })

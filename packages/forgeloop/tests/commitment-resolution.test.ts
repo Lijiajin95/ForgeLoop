@@ -88,6 +88,15 @@ describe('commitment resolution evidence', () => {
     expect(resolutionCovers(resolution({ reason: '  ' }), check())).toMatchObject({ ok: false })
   })
 
+  it('rejects an unknown decision in an otherwise matching historical record', () => {
+    const record = resolution()
+    Reflect.set(record, 'decision', 'obsolete')
+    expect(resolutionCovers(record, check())).toEqual({
+      ok: false,
+      reason: '解除方式不明确：obsolete',
+    })
+  })
+
   it('requires a recorded customer decision instead of a trusted-looking source', () => {
     expect(rejectionReason(resolutionCovers(resolution({ decisionId: '' }), check()))).toContain(
       '没有引用已记录的客户决定',

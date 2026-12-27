@@ -69,10 +69,10 @@ function parseKey(value: unknown, what: string): string {
 }
 
 function parseIssue(value: unknown, index: number): MonitorIssue {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  const data = asRecord(value)
+  if (data === undefined) {
     throw new MalformedError(`主动监控报告的问题[${index}]必须是对象`)
   }
-  const data = asRecord(value) ?? {}
   const diagnosis = parseOpsDiagnosisFields(data)
   if (diagnosis.impact.length > MONITOR_MAX_IMPACT) {
     throw new MalformedError(`主动监控报告的问题[${index}]影响超过 ${MONITOR_MAX_IMPACT} 字符上限`)
@@ -100,10 +100,10 @@ function parseIssue(value: unknown, index: number): MonitorIssue {
 
 export function parseMonitorReport(text: string): MonitorReport {
   const payload = parseJsonLoose(text, '主动监控报告')
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+  const data = asRecord(payload)
+  if (data === undefined) {
     throw new MalformedError('主动监控报告必须是 JSON 对象')
   }
-  const data = asRecord(payload) ?? {}
   const status = parseStatus(data['status'])
   const summary = boundedText(data['summary'], '主动监控报告的摘要', MONITOR_MAX_SUMMARY)
   if (!Array.isArray(data['issues'])) throw new MalformedError('主动监控报告的 issues 必须是数组')

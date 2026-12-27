@@ -60,7 +60,6 @@ function isDiscussion(clause: string): boolean {
 function isHandover(clause: string): boolean {
   if (NEGATED_ACTION.test(clause)) return false
   if (HANDOVER_EXPLICIT.test(clause)) return true
-  if (isQuery(clause)) return false
   if (DEFECT_REPORT.test(clause)) return true
   if (HANDOVER_TARGET.test(clause) && HANDOVER_TARGET_ACTION.test(clause)) return true
   if (HANDOVER_VERB_LEAD.test(clause)) return true

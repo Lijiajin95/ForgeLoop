@@ -3,7 +3,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { sha256OfText } from '../domain/delivery.js'
 import { changedPathsFromDiff } from '../domain/self-verification.js'
-import { RuleViolationError } from '../domain/errors.js'
+import { RuleViolationError, errorMessage } from '../domain/errors.js'
 import { redactText } from './log.js'
 import { git, requireGit, runCommand } from './workspace.js'
 import { linkDependencyLayout } from './workspace-modules.js'
@@ -147,10 +147,6 @@ export function classifyCommitLockError(error: unknown): CommitLockFailure {
   return 'path'
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 async function gitCommonDir(
   projectPath: string,
 ): Promise<{ ok: true; dir: string } | IntegrationResult> {
@@ -179,9 +175,9 @@ export function acquireCommitLock(lockPath: string): IntegrationResult | null {
       return failure('另一个 ForgeLoop 提交正在进行；保留双方现场，等待锁释放')
     }
     if (kind === 'permission') {
-      return failure(`提交锁目录不可写（权限错误）：${errorText(error)}`)
+      return failure(`提交锁目录不可写（权限错误）：${errorMessage(error)}`)
     }
-    return failure(`提交锁路径不可用：${errorText(error)}`)
+    return failure(`提交锁路径不可用：${errorMessage(error)}`)
   }
 }
 
@@ -462,6 +458,8 @@ async function fastForwardTarget(
       detail: `提交 ${result.commitSha.slice(0, 12)} 已创建，但目标工作树或 HEAD 已变化；未归并，保留现场`,
     }
   }
+  const binding = input.preWrite?.()
+  if (binding && !binding.ok) return { ...result, ok: false, detail: binding.detail }
   const merge = await runCommand(
     'git',
     ['merge', '--ff-only', result.commitSha],
@@ -526,6 +524,21 @@ async function recoverExistingCommit(
   checkPath: string,
   checkSha256: string,
 ): Promise<IntegrationResult> {
+  const parent = await git(input.projectPath, ['show', '-s', '--format=%P', existing])
+  const diff = await git(input.projectPath, ['diff', input.candidateBaseline, existing, '--binary'])
+  if (
+    parent.code !== 0 ||
+    parent.stdout.trim() !== input.candidateBaseline ||
+    diff.code !== 0 ||
+    sha256OfText(diff.stdout) !== input.expectedDiffSha256
+  ) {
+    return failure('已有提交的基线或候选差异与当前获准材料不符，保留现场，不自动归并', {
+      commitSha: existing,
+      checkPassed: true,
+      checkLogPath: checkPath,
+      checkSha256,
+    })
+  }
   const files = await commitFiles(input.projectPath, existing)
   const dropRef = async (): Promise<void> => {
     await runCommand(

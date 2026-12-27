@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { Repository } from '../records/repository.js'
-import { publishStateSnapshot, type PublishStateResult } from './state-storage.js'
+import { publishStateSnapshot } from './state-storage.js'
 
 /** 运维事实的一类来源：宿主自己写下的日志、以及系统登记的外部告警与运维记录。 */
 export interface OpsFactsInput {
@@ -53,7 +53,7 @@ export function captureOpsFacts(input: OpsFactsInput): OpsFactsResult {
     summary: summarize(log, external),
     body,
   })
-  if (!published.ok) return wrapFailure(published)
+  if (!published.ok) return published
   return {
     ok: true,
     snapshotId: input.snapshotId,
@@ -126,9 +126,4 @@ function summarize(log: LogFacts, external: readonly ExternalFact[]): string {
     `外部告警 ${external.length}`,
   ]
   return `运维事实：${parts.join('，')}`.slice(0, 200)
-}
-
-function wrapFailure(result: PublishStateResult): OpsFactsResult {
-  if (result.ok) return { ok: true, snapshotId: '', errorLines: 0, alerts: 0 }
-  return { ok: false, reason: result.reason }
 }

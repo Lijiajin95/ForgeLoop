@@ -65,6 +65,26 @@ describe('library rebuild store', () => {
     db.close()
   })
 
+  it('claims an unchanged failed run once and never claims published effects', () => {
+    const { db, store } = open()
+    try {
+      const stopped = run({ status: 'failed', error: 'interrupted' })
+      store.save(stopped)
+      expect(() => store.claimRecovery({ ...stopped, project: 'another' }, 77)).toThrow()
+      expect(() => store.claimRecovery({ ...stopped, batchLogJson: '[{}]' }, 77)).toThrow()
+      expect(store.get(stopped.runId)).toEqual(stopped)
+      store.claimRecovery(stopped, 77)
+      expect(() => store.claimRecovery(stopped, 88)).toThrow()
+      expect(store.get(stopped.runId)).toMatchObject({ status: 'queued', pid: 77 })
+      const written = run({ status: 'failed', published: 1, publishedJson: '[{"id":"draft"}]' })
+      store.save(written)
+      expect(() => store.claimRecovery(written, 99)).toThrow()
+      expect(store.get(written.runId)).toEqual(written)
+    } finally {
+      db.close()
+    }
+  })
+
   it('rejects corrupted status or stage instead of defaulting', () => {
     const { db, store } = open()
     store.save(run())

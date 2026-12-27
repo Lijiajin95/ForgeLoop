@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { zstdCompressSync } from 'node:zlib'
+import * as logging from '../src/runtime/log.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveConfig, type AgentConfig } from '../src/config.js'
@@ -13,7 +15,10 @@ import {
 } from '../src/domain/agents.js'
 import {
   AgentRunner,
+  completedTurnText,
+  readPersistedChildEvents,
   restrictToolNames,
+  type AgentOpenRequest,
   type AgentRunRequest,
 } from '../src/runtime/agent-runner.js'
 import { ParentSessionError } from '../src/runtime/parent-session.js'
@@ -1398,5 +1403,194 @@ describe('AgentRunner host surface variants', () => {
       runRequest({ workKey: 'no-lineage', transcriptPath: transcriptPath('no-lineage') }),
     )
     expect(result.status).toBe('completed')
+  })
+})
+
+describe('AgentRunner persisted and concurrent session evidence', () => {
+  it('ignores invalid child paths, unrelated workspaces and corrupt session streams', () => {
+    vi.stubEnv('DSH_HOME', root)
+    try {
+      const sessions = join(root, 'sessions')
+      const directory = join(sessions, 'existing', 'child-1')
+      mkdirSync(directory, { recursive: true })
+      writeFileSync(join(sessions, 'note'), 'not a workspace')
+      const path = join(directory, 'session.v4.jsonl.zstd')
+      writeFileSync(path, 'not compressed')
+      expect(readPersistedChildEvents('child-1')).toEqual([])
+      expect(readPersistedChildEvents('other-child')).toEqual([])
+      const stream =
+        JSON.stringify(textEvent('重启前的结果')) + '\n\nnull\n' + JSON.stringify(turnEndEvent())
+      writeFileSync(path, zstdCompressSync(stream))
+      expect(readPersistedChildEvents('../existing/child-1')).toEqual([])
+      expect(completedTurnText(readPersistedChildEvents('child-1'))).toBe('重启前的结果')
+      writeFileSync(path, zstdCompressSync(stream + '\n{'))
+      expect(readPersistedChildEvents('child-1')).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('requires a completed turn with usable assistant content for recovery', () => {
+    const missing = { type: 'assistant/message', data: { message: { content: 'invalid' } } }
+    expect(completedTurnText([missing, turnEndEvent()])).toBeUndefined()
+    expect(completedTurnText([textEvent('   '), turnEndEvent()])).toBeUndefined()
+    expect(completedTurnText([textEvent('draft'), { type: 'turn/end', data: {} }])).toBeUndefined()
+    expect(completedTurnText([textEvent('answer'), missing, turnEndEvent()])).toBe('answer')
+  })
+
+  it('discards events from other children and unnamed tools while observing a follow-up', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      sendMessage: (_id, _content, emit) => {
+        fake.emit('other-child', textEvent('unrelated'))
+        fake.emit('other-child', turnEndEvent())
+        emit({ type: 'tool/call', data: {} })
+        emit(toolCallEvent('read'))
+        emit(textEvent('matching result'))
+        emit(turnEndEvent())
+      },
+    })
+    const result = await runner(fake).run(sendRequest({ idleTimeoutMs: 1000 }))
+    expect(result).toMatchObject({
+      status: 'completed',
+      text: 'matching result',
+      toolCalls: ['read'],
+    })
+  })
+
+  it('ignores duplicate sequence numbers and still accepts unnumbered history when polling', async () => {
+    const fake = host({
+      liveParent: 'session-biz',
+      existingChildren: ['child-send'],
+      withoutOn: true,
+      sendMessage: (childId, _content, emit) => {
+        const history: AnyRecord[] = []
+        history[1] = promptEvent('follow-up')
+        fake.sessions.set(childId, history)
+        emit({ ...textEvent('first'), seq: 2 })
+        emit({ ...textEvent('duplicate'), seq: 2 })
+        emit({ ...turnEndEvent(), seq: 3 })
+        emit({ ...turnEndEvent(), seq: 4 })
+      },
+    })
+    const result = await runner(fake).run(sendRequest({ timeoutMs: 2000 }))
+    expect(result).toMatchObject({ status: 'completed', text: 'first' })
+  })
+
+  it('keeps a stable child identity and lineage when only agent settings are provided', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const lineage = fakeLineage()
+    const runtime = new AgentRunner({ ctx: fake.ctx, agent: config.agent, lineage })
+    const first = await runtime.run(runRequest())
+    const replay = await runtime.run(runRequest({ transcriptPath: transcriptPath('replay') }))
+    expect(first).toMatchObject({ status: 'completed', text: 'child-1' })
+    expect(replay).toMatchObject({
+      status: 'completed',
+      sessionId: first.sessionId,
+      text: 'child-1',
+    })
+    expect(lineage.sessionLink(first.sessionId)).toMatchObject({
+      parentSessionId: 'session-biz',
+      state: 'completed',
+    })
+  })
+
+  it('keeps a timed-out activation cancelled when the host later returns a result', async () => {
+    const pending = Promise.withResolvers<AnyRecord>()
+    const fake = host({ liveParent: 'session-biz', activationResult: () => pending.promise })
+    const lineage = fakeLineage()
+    const result = await runner(fake, lineage).run(runRequest({ timeoutMs: 25 }))
+    expect(result.status).toBe('timeout')
+    pending.resolve({ output: [{ type: 'text', text: 'late result' }], stopReason: 'completed' })
+    await pending.promise
+    expect(lineage.sessionLink(result.sessionId)?.state).toBe('timeout')
+    expect(result.text).not.toContain('late result')
+  })
+
+  it('binds the requirement version and attempt to a custom preset and continues on resume', async () => {
+    const fake = host({ liveParent: 'session-biz' })
+    const lineage = fakeLineage()
+    const r = runner(fake, lineage)
+    const request: AgentOpenRequest = {
+      role: AGENT_VERIFY,
+      cwd: root,
+      permission: 'workspace-write',
+      parentSessionId: 'session-biz',
+      reqId: 'req-1',
+      requirementVersion: 3,
+      attempt: 2,
+      phase: 'verification',
+      candidateSha256: 'd'.repeat(64),
+      presetId: 'verify-readonly',
+    }
+    const opened = await r.open(request)
+    const result = await opened.send({ prompt: 'verify', transcriptPath: transcriptPath('verify') })
+    expect(result.status).toBe('completed')
+    expect(fake.starts[0]?.['agentPreset']).toBe('verify-readonly')
+    expect(lineage.sessionLink(opened.sessionId)).toMatchObject({
+      reqId: 'req-1',
+      attempt: 2,
+      requirementVersion: 3,
+      state: 'completed',
+      workKey: '',
+    })
+    const resumed = await r.resume({ ...request, sessionId: opened.sessionId })
+    const follow = await resumed.send({
+      prompt: 'confirm',
+      transcriptPath: transcriptPath('confirm'),
+    })
+    expect(follow).toMatchObject({
+      status: 'completed',
+      sessionId: opened.sessionId,
+      text: 'followup-1',
+    })
+    expect(lineage.sessionLink(opened.sessionId)).toMatchObject({
+      reqId: 'req-1',
+      attempt: 2,
+      requirementVersion: 3,
+      state: 'completed',
+    })
+  })
+
+  it('honors parent model selection and clips debug output without shortening the answer', async () => {
+    config = { ...config, logging: { ...config.logging, level: 'debug' } }
+    const lines: string[] = []
+    const logger = logging.createPluginLogger(config, {
+      destination: {
+        write: (line: string) => {
+          lines.push(line)
+        },
+      },
+    })
+    const factory = vi.spyOn(logging, 'createPluginLogger').mockReturnValue(logger)
+    try {
+      const output = 'x'.repeat(8100) + 'suffix'
+      const fake = host({
+        liveParent: 'session-biz',
+        activationResult: () =>
+          Promise.resolve({ output: [{ type: 'text', text: output }], stopReason: 'completed' }),
+      })
+      fake.parents.set('session-biz', {
+        ...fakeAgent('session-biz'),
+        model: { current: () => ({ provider: 'parent', model: 'inherited' }) },
+      })
+      const result = await runner(fake).run(
+        runRequest({
+          presetId: 'analysis-readonly',
+          dispatchKey: 'analysis-1',
+          attempt: undefined,
+          candidateSha256: 'a'.repeat(64),
+        }),
+      )
+      expect(result.text).toBe(output)
+      expect(fake.starts[0]).not.toHaveProperty('agentOptions')
+      expect(fake.starts[0]?.['agentPreset']).toBe('analysis-readonly')
+      expect(lines.join('')).toContain('agent.turn')
+      expect(lines.join('')).toContain('…[truncated]')
+      expect(lines.join('')).not.toContain('suffix')
+    } finally {
+      factory.mockRestore()
+    }
   })
 })

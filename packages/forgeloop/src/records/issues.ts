@@ -22,8 +22,7 @@ function text(row: Row, key: string): string {
 }
 
 function num(row: Row, key: string): number {
-  const value = row[key]
-  return typeof value === 'number' ? value : Number(value)
+  return Number(row[key])
 }
 
 function stringList(value: unknown): string[] {

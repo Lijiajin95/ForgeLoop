@@ -304,7 +304,6 @@ export interface SemanticMappingAnalysis {
 }
 
 const TEST_PATH_PATTERN = /(?:^|\/)(?:tests?|__tests__|fixtures)(?:\/)|\.(?:test|spec)\.[^/]+$/i
-const MIN_CO_CHANGES = 1
 const MAX_CANDIDATES_PER_SOURCE = 20
 
 function isTestPath(path: string): boolean {
@@ -381,7 +380,7 @@ interface DeclaredMapping {
   readonly to: SemanticRef
   readonly category: 'confirmed-formal' | 'rule-declared'
   readonly requirementIds: readonly string[]
-  readonly declaredIn: LibraryVersionRef | null
+  readonly declaredIn: LibraryVersionRef
   readonly evidence: readonly MappingEvidence[]
 }
 
@@ -587,7 +586,7 @@ function effectiveVersionOf(
 
 function resolveEntry(entry: LibraryEntrySnapshot): ResolvedEntry {
   const versions = [...entry.versions].sort((left, right) => left.version - right.version)
-  const latest = versions.length > 0 ? (versions[versions.length - 1] ?? null) : null
+  const latest = versions.at(-1) ?? null
   const effective = effectiveVersionOf(entry, versions, latest)
   const draft = latest !== null && latest !== effective && latest.status === 'draft' ? latest : null
   const confirmed = effective === null ? { blocks: [], errors: [] } : blocksOfVersion(effective)
@@ -635,48 +634,46 @@ function buildConfirmationLookup(entries: readonly ResolvedEntry[]): Confirmatio
   return { entryIds, states }
 }
 
+type DeclarationStatus =
+  | { readonly confirmed: true; readonly ref: LibraryVersionRef }
+  | {
+      readonly confirmed: false
+      readonly ref: LibraryVersionRef | null
+      readonly reason: UnconfirmedReason
+    }
+
 function confirmationOf(
   lookup: ConfirmationLookup,
   ref: LibraryVersionRef | undefined,
-): { confirmed: boolean; reason: UnconfirmedReason | null } {
-  if (ref === undefined) return { confirmed: false, reason: 'no-declaration-version' }
-  const key = ref.entryId + '@' + ref.version
-  if (lookup.states.has(key)) {
-    const reason = lookup.states.get(key) ?? null
-    return reason === null ? { confirmed: true, reason: null } : { confirmed: false, reason }
-  }
+): DeclarationStatus {
+  if (ref === undefined) return { confirmed: false, ref: null, reason: 'no-declaration-version' }
+  const reason = lookup.states.get(ref.entryId + '@' + ref.version)
+  if (reason === null) return { confirmed: true, ref }
   return {
     confirmed: false,
-    reason: lookup.entryIds.has(ref.entryId) ? 'unknown-version' : 'unknown-entry',
+    ref,
+    reason: reason ?? (lookup.entryIds.has(ref.entryId) ? 'unknown-version' : 'unknown-entry'),
   }
 }
 
-interface SeedContext {
-  readonly accumulator: EntityAccumulator
-  readonly requirementIds: readonly string[]
-  readonly ref: LibraryVersionRef | null
-  readonly confirmed: boolean
-  readonly reason: UnconfirmedReason | null
-}
-
-function pushSeeds(context: SeedContext, seeds: readonly MappingSeed[]): void {
-  const evidence = libraryEvidence(context.ref)
+function pushSeeds(
+  accumulator: EntityAccumulator,
+  state: DeclarationStatus,
+  seeds: readonly MappingSeed[],
+): void {
+  const evidence = libraryEvidence(state.ref)
+  const requirementIds = state.ref === null ? [] : [state.ref.entryId]
   for (const seed of seeds) {
-    if (context.confirmed) {
-      context.accumulator.confirmed.push({
-        ...seed,
-        requirementIds: context.requirementIds,
-        declaredIn: context.ref,
-        evidence,
-      })
+    if (state.confirmed) {
+      accumulator.confirmed.push({ ...seed, requirementIds, declaredIn: state.ref, evidence })
       continue
     }
-    context.accumulator.unconfirmed.push({
+    accumulator.unconfirmed.push({
       ...seed,
       declaredCategory: seed.category,
-      reason: context.reason ?? 'no-declaration-version',
-      requirementIds: context.requirementIds,
-      declaredIn: context.ref,
+      reason: state.reason,
+      requirementIds,
+      declaredIn: state.ref,
       evidence,
     })
   }
@@ -688,19 +685,9 @@ function addExplicitComponents(
   lookup: ConfirmationLookup,
 ): void {
   for (const declaration of declarations) {
-    const ref = declaration.declaredIn ?? null
     const state = confirmationOf(lookup, declaration.declaredIn)
     if (state.confirmed) recordComponent(accumulator, declaration)
-    pushSeeds(
-      {
-        accumulator,
-        requirementIds: ref === null ? [] : [ref.entryId],
-        ref,
-        confirmed: state.confirmed,
-        reason: state.reason,
-      },
-      componentSeeds(declaration.id, declaration),
-    )
+    pushSeeds(accumulator, state, componentSeeds(declaration.id, declaration))
   }
 }
 
@@ -710,8 +697,8 @@ function addExplicitMappings(
   lookup: ConfirmationLookup,
 ): void {
   for (const declaration of declarations) {
-    const ref = declaration.declaredIn ?? null
     const state = confirmationOf(lookup, declaration.declaredIn)
+    const ref = state.ref
     const requirementIds =
       declaration.requirementIds !== undefined
         ? [...declaration.requirementIds]
@@ -728,7 +715,7 @@ function addExplicitMappings(
         to: declaration.to,
         category: declaration.basis,
         requirementIds,
-        declaredIn: ref,
+        declaredIn: state.ref,
         evidence,
       })
       continue
@@ -737,7 +724,7 @@ function addExplicitMappings(
       from: declaration.from,
       to: declaration.to,
       declaredCategory: declaration.basis,
-      reason: state.reason ?? 'no-declaration-version',
+      reason: state.reason,
       requirementIds,
       declaredIn: ref,
       evidence,
@@ -818,7 +805,6 @@ function dedupeConfirmed(mappings: readonly DeclaredMapping[]): DeclaredMapping[
       ...existing,
       requirementIds: uniqueSorted([...existing.requirementIds, ...mapping.requirementIds]),
       evidence: uniqueSorted([...existing.evidence, ...mapping.evidence]),
-      declaredIn: existing.declaredIn ?? mapping.declaredIn,
     })
   }
   return [...merged.values()].sort(
@@ -828,16 +814,13 @@ function dedupeConfirmed(mappings: readonly DeclaredMapping[]): DeclaredMapping[
   )
 }
 
-interface TargetCheck {
-  readonly state: 'active' | 'stale'
-  readonly reason: StaleReason | null
-  readonly suggestedPath: string | null
-}
+type TargetCheck =
+  | { readonly state: 'active' }
+  | { readonly state: 'stale'; readonly reason: StaleReason; readonly suggestedPath: string | null }
 
 function checkTarget(ref: SemanticRef, context: ProductionContext): TargetCheck {
   const path = targetPathOf(ref)
-  if (path === null) return { state: 'active', reason: null, suggestedPath: null }
-  if (context.productionSet.has(path)) return { state: 'active', reason: null, suggestedPath: null }
+  if (path === null || context.productionSet.has(path)) return { state: 'active' }
   if (isTestPath(path)) {
     return { state: 'stale', reason: 'non-production-target', suggestedPath: null }
   }
@@ -870,7 +853,7 @@ function classifyConfirmedMappings(
       from: mapping.from,
       to: mapping.to,
       declaredCategory: mapping.category,
-      reason: check.reason ?? 'file-missing',
+      reason: check.reason,
       suggestedPath: check.suggestedPath,
       requirementIds: mapping.requirementIds,
       declaredIn: mapping.declaredIn,
@@ -1394,13 +1377,9 @@ function coChangeIndex(
   for (const commit of commits) {
     if (commit.sha === '') continue
     const files = uniqueSorted(commit.files.filter((file) => production.has(file)))
-    for (let left = 0; left < files.length; left += 1) {
-      for (let right = left + 1; right < files.length; right += 1) {
-        const first = files[left]
-        const second = files[right]
-        if (first === undefined || second === undefined) continue
-        addCoChange(index, first, second, commit.sha)
-        addCoChange(index, second, first, commit.sha)
+    for (const first of files) {
+      for (const second of files) {
+        if (first !== second) addCoChange(index, first, second, commit.sha)
       }
     }
   }
@@ -1432,7 +1411,6 @@ function coChangeCandidates(
     if (anchor === null) continue
     const fromKey = semanticRefKey(mapping.from)
     for (const [partner, shas] of coChange.get(anchor.path) ?? []) {
-      if (shas.size < MIN_CO_CHANGES) continue
       if (formalTargets.get(fromKey)?.has(partner) === true) continue
       const commits = [...shas].sort(compareText).join(',')
       addGitCandidate(
@@ -1663,14 +1641,13 @@ export function compareTaskImpact(tasks: readonly TaskChangeEvidence[]): TaskImp
   const deviations = [...tasks]
     .map((task) => taskDeviation(task))
     .sort((left, right) => compareText(left.taskId, right.taskId))
-  const measuredTasks = deviations.filter((task) => task.state === 'measured')
-  const deviationsOnly = measuredTasks.flatMap((task) =>
+  const deviationsOnly = deviations.flatMap((task) =>
     task.deviation === null ? [] : [task.deviation],
   )
   return {
     tasks: deviations,
-    measuredTaskCount: measuredTasks.length,
-    missingTaskCount: deviations.length - measuredTasks.length,
+    measuredTaskCount: deviationsOnly.length,
+    missingTaskCount: deviations.length - deviationsOnly.length,
     meanDeviation: meanReading(deviationsOnly),
   }
 }
@@ -1687,15 +1664,13 @@ function selectRequirements(
 ): RequirementSelection {
   const byId = new Map(entries.map((entry) => [entry.id, entry]))
   if (input.requirementIds !== undefined) {
-    const ids: string[] = []
+    const selected: ResolvedEntry[] = []
     for (const id of uniqueSorted(input.requirementIds)) {
-      if (byId.has(id)) {
-        ids.push(id)
-        continue
-      }
-      diagnostics.push('unknown-requirement:' + id)
+      const entry = byId.get(id)
+      if (entry === undefined) diagnostics.push('unknown-requirement:' + id)
+      else selected.push(entry)
     }
-    return { ids, entries: ids.flatMap((id) => byId.get(id) ?? []) }
+    return { ids: selected.map((entry) => entry.id), entries: selected }
   }
   const selected = entries.filter((entry) => entry.status !== 'superseded')
   return { ids: selected.map((entry) => entry.id), entries: selected }

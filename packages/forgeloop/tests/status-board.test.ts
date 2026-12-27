@@ -13,6 +13,7 @@ import {
   BOARD_TASK_AWAITING_INPUT,
   BOARD_TASK_DELIVERED,
   BOARD_TASK_PENDING,
+  attentionView,
   buildAttentionView,
   buildProjectFacts,
   buildStatusBoard,
@@ -1457,4 +1458,164 @@ describe('attention queue', () => {
     expect(clarification?.title).toBe('待澄清问题')
     expect(ATTENTION_DEFAULT_LIMIT).toBeGreaterThan(0)
   })
+})
+
+describe('board projections with partial and historical records', () => {
+  it('labels each failed request and preserves the fallback detail for older records', () => {
+    const reqId = submit('req-labels')
+    for (const action of ['plan', 'verify', 'advance', 'sync']) {
+      const requestId = 'request-' + action
+      repository.recordRequest({
+        requestId,
+        reqId,
+        project: PROJECT,
+        planVersion: 1,
+        action,
+        requestedBy: 'owner',
+        source: 'test',
+        now: NOW,
+      })
+      repository.resolveRequest(requestId, 'failed', '', NOW)
+    }
+    const issues = board().issues.filter((item) => item.kind === 'request')
+    expect(issues.map((item) => item.title).sort()).toEqual(
+      ['规划请求失败', '独立测试请求失败', '推进请求失败', 'sync请求失败'].sort(),
+    )
+    for (const issue of issues) expect(issue.detail).toBe('请求执行失败，等待重新排队或人工处理')
+  })
+
+  it('applies live quotas and requirement filters without changing the attention queue total', () => {
+    const active = submit('req-active')
+    const exhausted = submit('req-exhausted')
+    for (const reqId of [active, exhausted]) {
+      repository.recordFailureRound(reqId, {
+        roundId: 'retry-1',
+        stage: 'formal_test',
+        summary: '命令失败',
+        occurredAt: NOW,
+      })
+    }
+    repository.setStatus(exhausted, 'blocked', '')
+    const source = {
+      repo: repository,
+      config: { project: PROJECT },
+      remainingFailureRounds: (reqId: string) => (reqId === active ? 3 : 0),
+    }
+    const view = attentionView(source, { priority: 'input', reqId: active })
+    expect(view).toMatchObject({
+      total: 3,
+      filtered: 1,
+      items: [{ reqId: active, priority: 'input', kind: 'failure_round' }],
+    })
+    expect(view.items[0]?.detail).toContain('额度剩余 3')
+    const blocked = attentionView(source, { priority: 'blocked', reqId: exhausted })
+    expect(blocked.items.map((item) => item.title)).toContain('需求已阻塞，未记录原因')
+    expect(blocked.items.find((item) => item.kind === 'failure_round')?.detail).toContain(
+      '已用尽自动处理额度',
+    )
+    expect(attentionView(source, { reqId: exhausted, priority: 'input' })).toMatchObject({
+      total: 3,
+      filtered: 0,
+      items: [],
+    })
+  })
+
+  it('keeps blocked and waiting task counts separate and binds a round to the longest task prefix', () => {
+    const reqId = submit('req-nested-tasks')
+    const current = plan(reqId)
+    repository.recordTaskPlan({
+      ...current,
+      tasks: [
+        requireValue(current.tasks[0]),
+        { ...requireValue(current.tasks[1]), taskId: 't1-check' },
+      ],
+    })
+    for (const [taskId, state] of [
+      ['t1', 'blocked'],
+      ['t1-check', 'awaiting_user'],
+    ] as const) {
+      repository.recordTaskRun({
+        requirementId: reqId,
+        planVersion: 1,
+        taskId,
+        state,
+        reason: '需要输入',
+        executedSeconds: 2,
+        updatedAt: NOW,
+      })
+    }
+    repository.recordFailureRound(reqId, {
+      roundId: 't1-check-retry-1',
+      stage: 'formal_test',
+      summary: '独立测试失败',
+      occurredAt: NOW,
+    })
+    const view = board()
+    expect(view.requirements[0]?.progress).toMatchObject({
+      blocked: 1,
+      awaitingUser: 1,
+      awaitingInput: 0,
+    })
+    expect(view.issues.find((item) => item.kind === 'failure_round')?.taskId).toBe('t1-check')
+  })
+
+  it('uses bounded defaults for non-finite limits and returns no related history for punctuation', () => {
+    for (let n = 0; n < 11; n++) submit('req-limit-' + n)
+    const facts = buildProjectFacts({
+      repository,
+      project: PROJECT,
+      now: NOW,
+      limit: Number.NaN,
+      taskLimit: Number.POSITIVE_INFINITY,
+      currentText: ' !!! ',
+    })
+    expect(facts).toMatchObject({ total: 11, listed: 10, notListed: 1, relatedHistory: [] })
+  })
+
+  it('preserves stored verdicts when plan and business review details cannot be parsed', () => {
+    const reqId = submit('req-bad-report')
+    repository.recordTaskPlan(plan(reqId))
+    seedPlanReview(reqId, 1, 'block')
+    database
+      .prepare('UPDATE requirement_plan_reviews SET report_json=? WHERE req_id=?')
+      .run('{', reqId)
+    deliver(reqId, 't1')
+    deliver(reqId, 't2')
+    const candidateSha256 = seedVerification(reqId)
+    const verified = requireValue(repository.verification(reqId, 1))
+    repository.recordBusinessReview({
+      requirementId: reqId,
+      planVersion: 1,
+      requirementVersion: 1,
+      candidateSha256,
+      verificationSha256: verified.reportSha256,
+      verdict: 'block',
+      reportJson: '{"summary":null,"blocking":false}',
+      reportPath: join(dir, 'review.json'),
+      reportSha256: 'sha',
+      sessionId: 'session-business',
+      reviewedAt: NOW,
+    })
+    const view = requireValue(board().requirements[0])
+    expect(view.planReview).toMatchObject({ verdict: 'block', summary: '', blocking: [] })
+    expect(view.businessReview).toMatchObject({ verdict: 'block', summary: '', blocking: [] })
+  })
+
+  it.each(['t1', 't2'])(
+    'never reuses a verification after the artifact for %s was replaced by an unrelated task',
+    (taskId) => {
+      const reqId = submit('req-stale-artifacts')
+      repository.recordTaskPlan(plan(reqId))
+      deliver(reqId, 't1')
+      deliver(reqId, 't2')
+      seedVerification(reqId)
+      expect(board().requirements[0]?.verification?.fresh).toBe(true)
+      database
+        .prepare('UPDATE requirement_task_artifacts SET task_id=? WHERE req_id=? AND task_id=?')
+        .run('obsolete', reqId, taskId)
+      const view = requireValue(board().requirements[0])
+      expect(view.verification?.fresh).toBe(false)
+      expect(view.progress.delivered).toBe(1)
+    },
+  )
 })

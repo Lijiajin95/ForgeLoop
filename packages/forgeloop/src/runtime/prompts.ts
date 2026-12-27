@@ -104,11 +104,9 @@ export function clarificationContext(input: {
   return lines.join('\n')
 }
 
-export function analysisSpecContext(analysis: RequirementAnalysis | null): string {
-  if (!analysis || (analysis.businessPoints?.length ?? 0) === 0) {
-    return '（尚无结构化业务要点；首次分析请从 BP-1、AC-1 开始编号）'
-  }
-  const points = (analysis.businessPoints ?? [])
+function structuredSpecText(analysis: RequirementAnalysis | null) {
+  if (!analysis?.businessPoints || !hasStructuredSpec(analysis)) return null
+  const points = analysis.businessPoints
     .map((point) => {
       const exceptions =
         point.exceptions.status === 'assessed'
@@ -132,8 +130,15 @@ export function analysisSpecContext(analysis: RequirementAnalysis | null): strin
         `- ${item.id}｜${item.basis}｜${item.statement}｜影响 ${item.impact}｜${item.needsConfirmation ? '待确认' : '作为工作假设'}`,
     )
     .join('\n')
+  return { points, acceptance, assumptions }
+}
+
+export function analysisSpecContext(analysis: RequirementAnalysis | null): string {
+  const spec = structuredSpecText(analysis)
+  if (!spec) return '（尚无结构化业务要点；首次分析请从 BP-1、AC-1 开始编号）'
+  const { points, acceptance, assumptions } = spec
   return `业务要点：
-${points || '（无）'}
+${points}
 验收项：
 ${acceptance || '（无）'}
 假设：
@@ -683,7 +688,6 @@ ${actions}
 const DEFAULT_ENGINEERING_FACTS: readonly string[] = [
   '插件活动源码在 packages/forgeloop/src/（入口 src/index.ts，运行时 src/runtime/service.ts，工具 src/tools.ts，记录 src/records/，领域 src/domain/）',
   '行为测试在 packages/forgeloop/tests/（vitest）',
-  '正式检查命令：["npm","run","check","--workspace","forgeloop-dsh"]',
   '仓库根目录另有 contracts/、justfile 与根 package.json。项目文档由 ForgeLoop 管理，不要在仓库新增文档副本',
   '不存在 packages/dsh 或 packages/forgeloop-dsh；不要新建并行插件包',
 ]
@@ -752,31 +756,9 @@ ${inputKindOf(analysis) === 'problem' ? '- 这是问题输入：任务按“复�
 }
 
 function businessPointsContext(analysis: RequirementAnalysis): string {
-  if (!hasStructuredSpec(analysis)) return ''
-  const points = (analysis.businessPoints ?? [])
-    .map((point) => {
-      const exceptions =
-        point.exceptions.status === 'assessed'
-          ? point.exceptions.items.join('；') || '（已评估，无额外项目）'
-          : `${point.exceptions.status}：${point.exceptions.reason}`
-      return `- ${point.id}｜依据 ${point.basis}｜${point.source}
-  用户/角色：${point.actor}；触发：${point.trigger}；预期行为：${point.behavior}
-  规则：${point.rules.join('；') || '（无）'}
-  异常与边界：${exceptions}`
-    })
-    .join('\n')
-  const acceptance = (analysis.acceptanceItems ?? [])
-    .map(
-      (item) =>
-        `- ${item.id}｜覆盖 ${item.pointIds.join('、')}｜给定 ${item.given}；当 ${item.when}；则 ${item.then}`,
-    )
-    .join('\n')
-  const assumptions = (analysis.assumptions ?? [])
-    .map(
-      (item) =>
-        `- ${item.id}｜${item.basis}｜${item.statement}｜影响 ${item.impact}｜${item.needsConfirmation ? '待确认' : '作为工作假设'}`,
-    )
-    .join('\n')
+  const spec = structuredSpecText(analysis)
+  if (!spec) return ''
+  const { points, acceptance, assumptions } = spec
   return `\n\n结构化业务要点（研发输入以此为准，必须逐条覆盖）：
 ${points}
 可观察验收：
@@ -1118,11 +1100,8 @@ function stringList(value: unknown, field: string): string[] {
 }
 
 export function parseReviewVerdict(raw: string): ReviewVerdict {
-  const parsed = parseJsonLoose(raw, '审查结果')
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new MalformedError('审查结果必须是 JSON 对象')
-  }
-  const data = asRecord(parsed) ?? {}
+  const data = asRecord(parseJsonLoose(raw, '审查结果'))
+  if (!data) throw new MalformedError('审查结果必须是 JSON 对象')
   const verdict = data['verdict']
   if (verdict !== 'pass' && verdict !== 'block') {
     throw new MalformedError(`审查结论必须是 pass 或 block，实际 ${JSON.stringify(verdict)}`)

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { bestEffortValueAsync } from './best-effort.js'
 import { join } from 'node:path'
+import { redactText } from './log.js'
 import type { ForgeLoopConfig } from '../config.js'
 import { evidenceDir, sessionsDir } from '../config.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
@@ -143,31 +144,29 @@ export class ExecutionDev {
     baselineCommit: string,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     for (const taskId of executionOrder(plan)) {
-      const task = plan.tasks.find((candidate) => candidate.taskId === taskId)
-      if (!task) continue
-      const artifact = this.deps.repo.taskArtifact(reqId, plan.planVersion, task.taskId)
+      const artifact = this.deps.repo.taskArtifact(reqId, plan.planVersion, taskId)
       if (!artifact) continue
       if (artifact.baselineCommit !== baselineCommit) {
         return {
           ok: false,
-          reason: `任务 ${task.taskId} 的交付基线 ${artifact.baselineCommit.slice(0, 12)} 与当前现场 ${baselineCommit.slice(0, 12)} 不一致；不能自动拼接`,
+          reason: `任务 ${taskId} 的交付基线 ${artifact.baselineCommit.slice(0, 12)} 与当前现场 ${baselineCommit.slice(0, 12)} 不一致；不能自动拼接`,
         }
       }
-      const evidence = this.deps.repo.evidence(reqId, plan.planVersion, task.taskId)
+      const evidence = this.deps.repo.evidence(reqId, plan.planVersion, taskId)
       if (!evidence || !existsSync(evidence.candidatePath)) {
-        return { ok: false, reason: `任务 ${task.taskId} 缺交付证据，不能恢复现场` }
+        return { ok: false, reason: `任务 ${taskId} 缺交付证据，不能恢复现场` }
       }
       const applied = await this.deps.applyDiffFile(
         workspace,
         evidence.candidatePath,
-        task.taskId,
-        task.taskId,
+        taskId,
+        taskId,
       )
       if (!applied.ok) {
-        return { ok: false, reason: `恢复任务 ${task.taskId} 的 diff 失败：${applied.detail}` }
+        return { ok: false, reason: `恢复任务 ${taskId} 的 diff 失败：${applied.detail}` }
       }
       await runCommand('git', ['add', '-A'], workspace)
-      await runCommand('git', ['commit', '-qm', `forgeloop: restore ${task.taskId}`], workspace)
+      await runCommand('git', ['commit', '-qm', `forgeloop: restore ${taskId}`], workspace)
     }
     return { ok: true }
   }
@@ -312,14 +311,16 @@ export class ExecutionDev {
     writeFileSync(join(input.taskDir, 'candidate.diff'), readFileSync(input.capture.diffPath))
   }
 
+  private writeSelfVerification(attemptDir: string, taskDir: string, reportJson: string): void {
+    writeFileSync(join(attemptDir, 'self-verification.json'), reportJson, 'utf8')
+    writeFileSync(join(taskDir, 'self-verification.json'), reportJson)
+  }
+
   private persistSelfVerification(input: {
     text: string
     attemptDir: string
     taskDir: string
     inputKind: 'requirement' | 'problem'
-    reqId: string
-    plan: TaskPlan
-    task: PlannedTask
   }):
     | {
         blocked: {
@@ -329,9 +330,8 @@ export class ExecutionDev {
           clarification?: { question: string; context: string }
         }
       }
-    | { blocked?: undefined; selfVerification?: SelfVerificationReport } {
+    | { blocked?: undefined; reportJson: string; selfVerification?: SelfVerificationReport } {
     const parsed = parseSelfVerificationReport(input.text)
-    const reportPath = join(input.attemptDir, 'self-verification.json')
     const reportJson = `${JSON.stringify(
       parsed ?? {
         mode: 'independent',
@@ -349,8 +349,7 @@ export class ExecutionDev {
       null,
       2,
     )}\n`
-    writeFileSync(reportPath, reportJson, 'utf8')
-    writeFileSync(join(input.taskDir, 'self-verification.json'), reportJson)
+    this.writeSelfVerification(input.attemptDir, input.taskDir, reportJson)
     if (parsed?.needsClarification) {
       return {
         blocked: {
@@ -376,7 +375,7 @@ export class ExecutionDev {
         }
       }
     }
-    return { ...(parsed === null ? {} : { selfVerification: parsed }) }
+    return { reportJson, ...(parsed === null ? {} : { selfVerification: parsed }) }
   }
 
   private async recordDeliveredTask(input: {
@@ -625,9 +624,6 @@ export class ExecutionDev {
         attemptDir,
         taskDir,
         inputKind: input.inputKind,
-        reqId: input.reqId,
-        plan: input.plan,
-        task: input.task,
       })
       if (earlySelf.blocked) {
         this.deps.recordRun(input.reqId, input.plan, input.task, {
@@ -644,7 +640,8 @@ export class ExecutionDev {
           taskDir,
           attempt,
           headBefore,
-          text: result.text,
+          reportJson: earlySelf.reportJson,
+          selfVerification: earlySelf.selfVerification,
         })
       } catch (error) {
         const reason = spawnFailureReason(error)
@@ -684,12 +681,47 @@ export class ExecutionDev {
     }
   }
 
-  private async devPrecheck(context: {
-    input: Parameters<ExecutionDev['developTaskInSession']>[0]
-    attemptDir: string
-  }): Promise<{ failure: string; retry: string } | null> {
-    const { input, attemptDir } = context
-    const argv = this.deps.config.devPrecheckCommand
+  async checkRepair(
+    input: { workspace: string; signal: AbortSignal; plan: TaskPlan },
+    changed: readonly string[],
+    attemptDir: string,
+    stopReason: () => string | null,
+  ) {
+    const head = await requireGit(input.workspace, ['rev-parse', 'HEAD'])
+    const tree = await requireGit(input.workspace, ['write-tree'])
+    const commands = new Map<string, readonly string[]>()
+    for (const task of input.plan.tasks) {
+      if (task.files.some((file) => changed.includes(file))) {
+        commands.set(JSON.stringify(task.testCommand), task.testCommand)
+      }
+    }
+    const precheck = this.deps.config.devPrecheckCommand
+    if (precheck.length > 0) commands.set(JSON.stringify(precheck), precheck)
+    let index = 0
+    for (const argv of commands.values()) {
+      const stopped = stopReason()
+      if (stopped !== null) return { stop: true, failure: stopped, retry: '' }
+      const name = argv === precheck ? 'dev-precheck.log' : 'repair-test-' + ++index + '.log'
+      const check = await this.devPrecheck(input, attemptDir, argv, name)
+      if (check) return { ...check, stop: false }
+    }
+    if (
+      head !== (await requireGit(input.workspace, ['rev-parse', 'HEAD'])) ||
+      tree !== (await requireGit(input.workspace, ['write-tree'])) ||
+      (await requireGit(input.workspace, ['diff', '--name-only'])) ||
+      (await requireGit(input.workspace, ['ls-files', '--others', '--exclude-standard']))
+    ) {
+      return { stop: true, failure: '预检期间修复内容发生变化，已保留现场，未提交', retry: '' }
+    }
+    return null
+  }
+
+  private async devPrecheck(
+    input: { workspace: string; signal: AbortSignal },
+    attemptDir: string,
+    argv: readonly string[] = this.deps.config.devPrecheckCommand,
+    logFile = 'dev-precheck.log',
+  ): Promise<{ failure: string; retry: string } | null> {
     if (argv.length === 0) return null
     const result = await this.deps.formalTest({
       ctx: this.deps.ctx,
@@ -697,7 +729,7 @@ export class ExecutionDev {
       cwd: input.workspace,
       argv,
       timeoutMs: this.deps.config.formalTestTimeoutSeconds * 1000,
-      logPath: join(attemptDir, 'dev-precheck.log'),
+      logPath: join(attemptDir, logFile),
       signal: input.signal,
     })
     if (result.exitCode === 0 && !result.aborted && !result.timedOut) return null
@@ -712,7 +744,7 @@ export class ExecutionDev {
         '',
         '',
         `${failure}。日志：${result.logPath}`,
-        result.output.slice(-4000),
+        redactText(result.output).slice(-4000),
         '这是候选形成前的确定性工程约束：请在同一工作区修复后继续。不要修改预算基线或检查脚本来绕过，也不要删减验收要求或功能。',
       ].join('\n'),
     }
@@ -741,9 +773,11 @@ export class ExecutionDev {
     taskDir: string
     attempt: number
     headBefore: string
-    text: string
+    reportJson: string
+    selfVerification: SelfVerificationReport | undefined
   }): Promise<{ retry: string; failure: string } | { done: DevelopTaskResult }> {
-    const { input, attemptDir, taskDir, attempt, headBefore, text } = context
+    const { input, attemptDir, taskDir, attempt, headBefore, reportJson, selfVerification } =
+      context
     const status = await git(input.workspace, ['status', '--porcelain=v1', '--untracked-files=all'])
     if (needsNoChangeRetry(status)) {
       return {
@@ -796,7 +830,7 @@ export class ExecutionDev {
         retry: `\n\n研发自验未通过（退出码 ${test.exitCode}）。日志：${test.logPath}\n${test.output.slice(-4000)}\n请在同一工作区修复后继续。`,
       }
     }
-    const precheck = await this.devPrecheck({ input, attemptDir })
+    const precheck = await this.devPrecheck(input, attemptDir)
     if (precheck !== null) {
       this.deps.recordRun(input.reqId, input.plan, input.task, {
         state: TASK_RUN_FAILED,
@@ -825,23 +859,7 @@ export class ExecutionDev {
       ['commit', '-qm', `forgeloop: task ${input.task.taskId}`],
       input.workspace,
     )
-    const selfCheck = this.persistSelfVerification({
-      text,
-      attemptDir,
-      taskDir,
-      inputKind: input.inputKind,
-      reqId: input.reqId,
-      plan: input.plan,
-      task: input.task,
-    })
-    if (selfCheck.blocked) {
-      this.deps.recordRun(input.reqId, input.plan, input.task, {
-        state: TASK_RUN_BLOCKED,
-        reason: selfCheck.blocked.reason,
-      })
-      return { done: selfCheck.blocked }
-    }
-    const selfVerification = selfCheck.selfVerification
+    this.writeSelfVerification(attemptDir, taskDir, reportJson)
     await this.recordDeliveredTask({
       reqId: input.reqId,
       plan: input.plan,

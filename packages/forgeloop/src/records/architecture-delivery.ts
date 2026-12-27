@@ -65,15 +65,16 @@ function attemptFacts(attempts: Row[]) {
     digest: row['report_sha256'],
     commands: commandCost(report(row)),
   }))
-  const complete = facts.length > 0 && facts.every((f) => f.commands !== null)
+  const commands = facts.map((fact) => fact.commands).filter((item) => item !== null)
+  const complete = commands.length > 0 && commands.length === facts.length
   return {
     verification: facts,
     attempts: facts.length,
     firstVerification: facts[0]?.verdict ?? null,
     blockedAttempts: facts.filter((a) => a.verdict === 'block').length,
-    executed: complete ? facts.reduce((n, a) => n + (a.commands?.executed ?? 0), 0) : null,
-    reused: complete ? facts.reduce((n, a) => n + (a.commands?.reused ?? 0), 0) : null,
-    commandMs: complete ? facts.reduce((n, a) => n + (a.commands?.ms ?? 0), 0) : null,
+    executed: complete ? commands.reduce((n, item) => n + item.executed, 0) : null,
+    reused: complete ? commands.reduce((n, item) => n + item.reused, 0) : null,
+    commandMs: complete ? commands.reduce((n, item) => n + item.ms, 0) : null,
   }
 }
 
@@ -112,6 +113,200 @@ function committedFiles(commits: Row[]) {
   return [...paths].sort()
 }
 
+interface BaselineKey {
+  readonly project: string
+  readonly reqId: string
+  readonly requirementVersion: number
+  readonly planVersion: number
+  readonly baselineCommit: string
+  readonly snapshotCommit: string
+}
+
+function baselineKey(key: BaselineKey) {
+  return [
+    key.project,
+    key.reqId,
+    key.requirementVersion,
+    key.planVersion,
+    key.baselineCommit,
+    key.snapshotCommit,
+  ]
+}
+
+function baselineDigest(key: BaselineKey, at: string, payload: string) {
+  return createHash('sha256')
+    .update(JSON.stringify([...baselineKey(key), at, payload]))
+    .digest('hex')
+}
+
+export function hasExecutionBaseline(db: DatabaseSync, key: BaselineKey) {
+  return (
+    db
+      .prepare(
+        `SELECT 1 FROM architecture_execution_baselines WHERE project=? AND req_id=?
+ AND requirement_version=? AND plan_version=? AND baseline_commit=? AND snapshot_commit=?`,
+      )
+      .get(...baselineKey(key)) !== undefined
+  )
+}
+
+export function recordExecutionBaseline(
+  db: DatabaseSync,
+  key: BaselineKey,
+  at: string,
+  measurement: object,
+) {
+  const payload = JSON.stringify(measurement)
+  db.prepare(
+    `INSERT INTO architecture_execution_baselines
+ (project,req_id,requirement_version,plan_version,baseline_commit,snapshot_commit,measured_at,payload_json,digest)
+ SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM requirements WHERE project=? AND req_id=?)
+ ON CONFLICT DO NOTHING`,
+  ).run(...baselineKey(key), at, payload, baselineDigest(key, at, payload), key.project, key.reqId)
+}
+
+function graphMetrics(raw: unknown) {
+  if (!Array.isArray(raw) || !raw.length) return null
+  const graph = new Map<string, string[]>()
+  let edges = 0
+  for (const item of raw) {
+    const node = asRecord(item)
+    const path = node?.['path']
+    const targets = node?.['dependsOn']
+    if (
+      typeof path !== 'string' ||
+      graph.has(path) ||
+      !Array.isArray(targets) ||
+      !targets.every((v: unknown): v is string => typeof v === 'string')
+    )
+      return null
+    graph.set(path, targets)
+    edges += targets.length
+  }
+  let reachablePairs = 0
+  for (const path of graph.keys()) {
+    const seen = new Set([path])
+    for (const reached of seen) {
+      const targets = graph.get(reached)
+      if (!targets) return null
+      for (const target of targets) seen.add(target)
+    }
+    reachablePairs += seen.size
+  }
+  return {
+    modules: graph.size,
+    edges,
+    reachablePairs,
+    propagationCost: reachablePairs / graph.size ** 2,
+  }
+}
+
+function hex(raw: unknown) {
+  return typeof raw === 'string' && /^[a-f0-9]{64}$/.test(raw) ? raw : null
+}
+
+function baselineData(key: BaselineKey, row: Row | undefined): Record<string, unknown> {
+  if (!row) return { reason: 'baseline-not-captured' }
+  const payload = String(row['payload_json'])
+  if (baselineDigest(key, String(row['measured_at']), payload) !== row['digest'])
+    return { reason: 'baseline-digest-mismatch' }
+  return asRecord(JSON.parse(payload)) ?? { reason: 'invalid-baseline-graph' }
+}
+
+function baselineReading(key: BaselineKey, row: Row | undefined) {
+  const data = baselineData(key, row)
+  const policySha256 = hex(data['policySha256'])
+  const checkerSha256 = hex(data['checkerSha256'])
+  const measurementSha256 = hex(data['measurementSha256'])
+  const readings =
+    policySha256 !== null && checkerSha256 !== null && measurementSha256 !== null
+      ? graphMetrics(data['graph'])
+      : null
+  return {
+    ...key,
+    measuredAt: row ? String(row['measured_at']) : null,
+    policySha256,
+    checkerSha256,
+    measurementSha256,
+    baselineTree: typeof data['baselineTree'] === 'string' ? data['baselineTree'] : null,
+    snapshotTree: typeof data['snapshotTree'] === 'string' ? data['snapshotTree'] : null,
+    status: readings ? 'measured' : 'unavailable',
+    reason: readings
+      ? null
+      : typeof data['reason'] === 'string'
+        ? data['reason']
+        : 'invalid-baseline-graph',
+    ...(readings ?? { modules: null, edges: null, reachablePairs: null, propagationCost: null }),
+  }
+}
+
+function hasTable(db: DatabaseSync, name: string) {
+  return (
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name) !== undefined
+  )
+}
+
+function baselineOf(req: Row, row: Row): BaselineKey {
+  return {
+    project: String(req['project']),
+    reqId: String(req['req_id']),
+    requirementVersion: Number(row['requirement_version']),
+    planVersion: Number(row['plan_version']),
+    baselineCommit: String(row['baseline_commit']),
+    snapshotCommit: String(row['snapshot_commit']),
+  }
+}
+
+function executionBaselines(
+  db: DatabaseSync,
+  req: Row,
+  input: { records: Row[]; commits: Row[]; to: string | undefined },
+) {
+  const { records, commits, to } = input
+  const measured = hasTable(db, 'architecture_execution_baselines')
+    ? db
+        .prepare(
+          `SELECT * FROM architecture_execution_baselines WHERE project=? AND req_id=? AND (? IS NULL OR julianday(measured_at)<=julianday(?)) ORDER BY measured_at,plan_version`,
+        )
+        .all(String(req['project']), String(req['req_id']), to ?? null, to ?? null)
+    : []
+  const links = hasTable(db, 'requirement_task_candidate_links')
+    ? db
+        .prepare(
+          `SELECT * FROM requirement_task_candidate_links WHERE req_id=? AND (? IS NULL OR julianday(created_at)<=julianday(?)) ORDER BY task_id`,
+        )
+        .all(String(req['req_id']), to ?? null, to ?? null)
+    : []
+  const keys = new Map<string, { key: BaselineKey; row?: Row; candidates: Set<string> }>()
+  for (const row of measured) {
+    const key = baselineOf(req, row)
+    keys.set(JSON.stringify(baselineKey(key)), { key, row, candidates: new Set() })
+  }
+  for (const row of records) {
+    const key = baselineOf(req, row)
+    const id = JSON.stringify(baselineKey(key))
+    const item = keys.get(id) ?? { key, candidates: new Set<string>() }
+    item.candidates.add(String(row['candidate_sha256']))
+    keys.set(id, item)
+  }
+  return [...keys.values()].map(({ key, row, candidates }) => {
+    const matches = (item: Row) =>
+      item['plan_version'] === key.planVersion && candidates.has(String(item['candidate_sha256']))
+    const tasks = links.filter(
+      (item) =>
+        matches(item) &&
+        item['requirement_version'] === key.requirementVersion &&
+        item['baseline_commit'] === key.baselineCommit,
+    )
+    return {
+      ...baselineReading(key, row),
+      candidateIds: [...candidates],
+      taskIds: [...new Set(tasks.map((t) => String(t['task_id'])))],
+      commitShas: commits.filter(matches).map((c) => String(c['commit_sha'])),
+    }
+  })
+}
+
 function measureRequirement(db: DatabaseSync, req: Row, to?: string) {
   const id = String(req['req_id'])
   const select = (table: string, stamp: string, secondary = '') => {
@@ -143,6 +338,7 @@ function measureRequirement(db: DatabaseSync, req: Row, to?: string) {
     project: String(req['project']),
     status: String(req['status']),
     createdAt: req['created_at'],
+    baselines: executionBaselines(db, req, { records, commits, to }),
     tasks: tasks.map((t) => ({
       task: t['task_id'],
       plan: t['plan_version'],

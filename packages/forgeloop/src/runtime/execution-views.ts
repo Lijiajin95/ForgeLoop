@@ -411,7 +411,6 @@ export function verificationHistoryOf(
 
 function sessionDeploymentOf(repository: Repository, reqId: string): SessionDeploymentView | null {
   const intents = repository.deploymentStore.deploymentIntentsForRequirement(reqId, 50)
-  if (intents.length === 0) return null
   const verified = intents.filter((intent) => intent.state === 'verified')
   const pending = intents.filter((intent) => DEPLOYMENT_PENDING_STATES.has(intent.state))
   const latest = verified[0] ?? intents[0]

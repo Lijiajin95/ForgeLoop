@@ -31,14 +31,14 @@ function parseScopeBlock(
   start: number,
 ): { kind: 'ok'; files: string[] } | { kind: 'invalid'; reason: string } {
   const files: string[] = []
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = (lines[index] ?? '').trim()
+  for (const raw of lines.slice(start + 1)) {
+    const line = raw.trim()
     if (line === '') break
-    const match = /^[-*]\s+(.+)$/.exec(line)
-    if (!match) {
+    const file = /^[-*]\s+(.+)$/.exec(line)?.[1]
+    if (file === undefined) {
       return { kind: 'invalid', reason: `范围声明包含无法解析的行：${line.slice(0, 80)}` }
     }
-    const path = normalizeRepoPath(match[1] ?? '')
+    const path = normalizeRepoPath(file)
     const problem = scopePathProblem(path)
     if (problem !== null) return { kind: 'invalid', reason: problem }
     files.push(path)
@@ -58,8 +58,8 @@ function sameFiles(left: readonly string[], right: readonly string[]): boolean {
 export function requirementFileScope(text: string): RequirementFileScope {
   const lines = text.split('\n')
   const starts: number[] = []
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = (lines[index] ?? '').trim()
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim()
     if (SCOPE_HEADER_PATTERN.test(line)) {
       starts.push(index)
     } else if (
@@ -69,14 +69,14 @@ export function requirementFileScope(text: string): RequirementFileScope {
       return { kind: 'invalid', reason: `范围声明标题格式损坏：${line.slice(0, 80)}` }
     }
   }
-  if (starts.length === 0) return { kind: 'undeclared' }
   const blocks: string[][] = []
   for (const start of starts) {
     const block = parseScopeBlock(lines, start)
     if (block.kind === 'invalid') return block
     blocks.push(block.files)
   }
-  const first = blocks[0] ?? []
+  const first = blocks[0]
+  if (first === undefined) return { kind: 'undeclared' }
   if (blocks.some((files) => !sameFiles(files, first))) {
     return { kind: 'invalid', reason: '存在多个互相冲突的范围声明' }
   }

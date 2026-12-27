@@ -1,3 +1,4 @@
+import { deflateSync, inflateSync } from 'node:zlib'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
   EvolutionHotspotFile,
@@ -64,6 +65,14 @@ export interface P1FunctionComplexity {
 }
 
 export const ARCHITECTURE_P1_SCHEMA = `
+CREATE TABLE IF NOT EXISTS architecture_p1_cache (
+    project TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    checksum TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    PRIMARY KEY(project,scope,cache_key)
+);
 CREATE TABLE IF NOT EXISTS architecture_p1_snapshots (
     project TEXT NOT NULL,
     commit_sha TEXT NOT NULL,
@@ -216,14 +225,45 @@ function parsed(value: unknown): unknown {
   return typeof value === 'string' ? JSON.parse(value) : undefined
 }
 
+const maxExpandedBytes = 32 * 1024 * 1024
+
+function encodeWindow(value: object): string {
+  const payload = JSON.stringify(value)
+  if (payload.length < 2048 || Buffer.byteLength(payload) > maxExpandedBytes) return payload
+  const compressed = deflateSync(payload, { level: 1 }).toString('base64')
+  return compressed.length < payload.length ? JSON.stringify({ deflateV1: compressed }) : payload
+}
+
+export function decodeWindow(value: unknown): unknown {
+  const raw = parsed(value)
+  if (raw === null || typeof raw !== 'object' || !('deflateV1' in raw)) return raw
+  try {
+    if (typeof raw.deflateV1 !== 'string') throw new Error('invalid encoding')
+    const json = inflateSync(Buffer.from(raw.deflateV1, 'base64'), {
+      maxOutputLength: maxExpandedBytes,
+    })
+    return JSON.parse(json.toString('utf8'))
+  } catch {
+    throw new Error('架构窗口记录损坏，请重新采集所选提交')
+  }
+}
+
 export class ArchitectureP1Store {
-  private readonly db: DatabaseSync
+  readonly db: DatabaseSync
 
   constructor(db: DatabaseSync) {
     this.db = db
   }
 
-  publishStaged(path: string, project: string, commit: string, savePoint: () => void): void {
+  publishStaged(
+    path: string,
+    project: string,
+    selection: string | { commit: string; selected: readonly string[] },
+    savePoint: () => void,
+  ): void {
+    const commit = typeof selection === 'string' ? selection : selection.commit
+    const selected = typeof selection === 'string' ? [commit] : selection.selected
+    if (!selected.includes(commit)) throw new Error('暂存清单缺少目标提交')
     const tables = [
       'architecture_p1_snapshots',
       'architecture_file_complexity',
@@ -249,11 +289,24 @@ export class ArchitectureP1Store {
       try {
         for (const table of tables) {
           const key = table === 'architecture_p1_runs' ? 'ref_commit' : 'commit_sha'
-          const filter = ' WHERE project=? AND ' + key + '=?'
-          this.db.prepare('DELETE FROM main.' + table + filter).run(project, commit)
+          const keys = JSON.stringify(key === 'ref_commit' ? [commit] : selected)
+          const filter = ' WHERE project=? AND ' + key + ' IN (SELECT value FROM json_each(?))'
+          this.db.prepare('DELETE FROM main.' + table + filter).run(project, keys)
           this.db
             .prepare('INSERT INTO main.' + table + ' SELECT * FROM staged_p1.' + table + filter)
-            .run(project, commit)
+            .run(project, keys)
+        }
+        if (
+          this.db
+            .prepare('SELECT 1 FROM staged_p1.architecture_p1_cache WHERE project=?')
+            .get(project)
+        ) {
+          this.db.prepare('DELETE FROM main.architecture_p1_cache WHERE project=?').run(project)
+          this.db
+            .prepare(
+              'INSERT INTO main.architecture_p1_cache SELECT * FROM staged_p1.architecture_p1_cache WHERE project=?',
+            )
+            .run(project)
         }
         savePoint()
         this.db.exec('COMMIT')
@@ -291,10 +344,12 @@ export class ArchitectureP1Store {
       )
   }
 
-  snapshots(project: string) {
+  snapshots(project: string, mainline = false) {
     return this.db
       .prepare(
-        `SELECT * FROM architecture_p1_snapshots WHERE project = ?
+        mainline
+          ? `SELECT s.* FROM architecture_commit_points p JOIN architecture_p1_snapshots s USING(project,commit_sha) WHERE p.project=? ORDER BY p.position`
+          : `SELECT * FROM architecture_p1_snapshots WHERE project = ?
          ORDER BY json_extract(payload_json, '$.committedAt'), commit_sha`,
       )
       .all(project)
@@ -516,7 +571,7 @@ export class ArchitectureP1Store {
           windowKey,
           report.algorithmVersion,
           report.status,
-          JSON.stringify({
+          encodeWindow({
             ...report,
             files: report.files.slice(0, 50),
             coChanges: report.coChanges.slice(0, 50),
@@ -539,7 +594,7 @@ export class ArchitectureP1Store {
         windowKey: String(row['window_key']),
         algorithmVersion: String(row['algorithm_version']),
         status: String(row['status']),
-        payload: parsed(row['payload_json']),
+        payload: decodeWindow(row['payload_json']),
       }))
   }
 
@@ -550,7 +605,7 @@ export class ArchitectureP1Store {
          WHERE project = ? AND commit_sha = ? AND window_key = ? ORDER BY rank`,
       )
       .all(project, commit, windowKey)
-      .map((row) => parsed(row['payload_json']))
+      .map((row) => decodeWindow(row['payload_json']))
   }
 
   replaceWeightedPropagation(
@@ -569,14 +624,7 @@ export class ArchitectureP1Store {
            status = excluded.status,
            payload_json = excluded.payload_json`,
       )
-      .run(
-        project,
-        commit,
-        windowKey,
-        report.algorithmVersion,
-        report.status,
-        JSON.stringify(report),
-      )
+      .run(project, commit, windowKey, report.algorithmVersion, report.status, encodeWindow(report))
   }
 
   weightedPropagation(project: string, commit: string, windowKey: string) {
@@ -585,7 +633,7 @@ export class ArchitectureP1Store {
         'SELECT * FROM architecture_weighted_propagation WHERE project = ? AND commit_sha = ? AND window_key = ?',
       )
       .get(project, commit, windowKey)
-    return row === undefined ? null : parsed(row['payload_json'])
+    return row === undefined ? null : decodeWindow(row['payload_json'])
   }
 
   replaceRisks(project: string, commit: string, detection: ArchitectureRiskDetection): void {
@@ -724,6 +772,6 @@ function hotspotValues(
     file.coChangeCount,
     file.crossComponentCoChangeRatio,
     file.highFrequencyDurationDays,
-    JSON.stringify(file),
+    encodeWindow(file),
   ]
 }

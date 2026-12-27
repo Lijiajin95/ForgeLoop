@@ -28,11 +28,11 @@ function git(cwd: string, args: readonly string[]): string {
   }
 }
 
-function listFiles(root: string, relative = ''): string[] {
+function listFiles(root: string, relative: string): string[] {
   const entries = readdirSync(join(root, relative), { withFileTypes: true })
   const files: string[] = []
   for (const entry of entries) {
-    const path = relative ? `${relative}/${entry.name}` : entry.name
+    const path = `${relative}/${entry.name}`
     if (entry.isDirectory()) files.push(...listFiles(root, path))
     else files.push(path)
   }

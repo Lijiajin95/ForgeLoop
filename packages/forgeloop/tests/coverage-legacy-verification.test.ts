@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { LegacyVerification } from '../src/runtime/legacy-verification.js'
 import { resolveConfig } from '../src/config.js'
@@ -199,7 +199,7 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     now: () => '2026-11-03T10:00:00.000Z',
     charge: () => undefined,
     openAgent: () => {
-      throw new Error('not used')
+      throw new Error('verifier unavailable')
     },
     checks,
   })
@@ -832,5 +832,160 @@ describe('legacy verification script repair', () => {
     expect(second.state).toBe('block')
     expect(recorded[1]?.verdict).toBe('block')
     expect(recorded[1]?.failureKind).toBe('test_error')
+  })
+
+  it.each([
+    '{',
+    'null',
+    '[]',
+    JSON.stringify({ scenarios: [{}, null, { evidence: '  ' }, { evidence: 'valid stderr' }] }),
+  ])(
+    'preserves the prior block when the archived report has incomplete evidence (%s)',
+    async (reportJson) => {
+      snapshot = scripts
+      const send: AgentSession['send'] = (turn) =>
+        Promise.resolve(
+          completed(
+            turn.prompt.includes('只做执行准备') ? preparation('broken') : executionSummary,
+          ),
+        )
+      expect((await verify(repairDesign, send)).state).toBe('block')
+      const first = requireValue(recorded[0])
+      recorded[0] = { ...first, reportJson }
+      const prompts: string[] = []
+      const outcome = await verify(repairDesign, (turn) => {
+        prompts.push(turn.prompt)
+        return send(turn)
+      })
+      expect(outcome.state).toBe('block')
+      expect(prompts[0]).toContain('测试命令失败：check-broken')
+      expect(prompts[0]).not.toContain('上一次命令输出：undefined')
+      if (reportJson.includes('valid stderr'))
+        expect(prompts[0]).toContain('上一次命令输出：valid stderr')
+      else expect(prompts[0]).not.toContain('上一次命令输出：')
+    },
+  )
+  it.each([
+    ['malformed', 'timeout', '业务验收补充未取得结论'],
+    ['unsupported', 'timeout', '业务验收补充未取得结论'],
+    ['unsupported', 'malformed', '业务验收材料畸形'],
+  ])(
+    'keeps a %s business review blocked if the correction is %s',
+    async (initial, repair, reason) => {
+      snapshot = scripts
+      const prompts: string[] = []
+      const outcome = await verify(repairDesign, (turn) => {
+        if (turn.prompt.includes('只做执行准备'))
+          return Promise.resolve(completed(preparation('fixed', false)))
+        if (turn.prompt.includes('必须使用工具'))
+          return Promise.resolve(completed(executionSummary))
+        prompts.push(turn.prompt)
+        if (prompts.length === 1)
+          return Promise.resolve(
+            completed(
+              initial === 'malformed'
+                ? '{'
+                : repairedBusinessReview.replaceAll('check-ok', 'absent-check'),
+            ),
+          )
+        if (repair === 'timeout')
+          return Promise.resolve({ ...completed(''), status: 'timeout', reason: 'host timeout' })
+        return Promise.resolve(completed('{'))
+      })
+      expect(prompts).toHaveLength(2)
+      expect(prompts[1]).toContain(
+        initial === 'malformed' ? '上一次输出不是可解析的 JSON' : '上一次终审未通过校验',
+      )
+      expect(outcome.state).toBe('block')
+      expect(outcome.detail).toContain(reason)
+      const result = requireValue(outcome.verification)
+      expect(result.verdict).toBe('pass')
+      const path = join(dirname(result.reportPath), 'business-review-error.json')
+      expect(parseJsonRecord(readFileSync(path, 'utf8'), '业务验收错误')).toMatchObject({
+        kind: 'business-review-error',
+        candidateSha256: result.candidateSha256,
+        verificationSha256: result.reportSha256,
+        attemptId: result.attemptId,
+        detail: outcome.detail,
+      })
+      expect(failureRounds).toHaveLength(1)
+    },
+  )
+})
+
+describe('legacy verification attempt boundaries', () => {
+  it('blocks without recording a candidate result if the independent verifier cannot open', async () => {
+    const result = await verification.openVerification({
+      reqId: 'req-1',
+      requirement: requirementRecord(),
+      analysis: analysisRecord(),
+      signal: new AbortController().signal,
+      plan: {
+        taskPlanId: 'plan-1',
+        requirementId: 'req-1',
+        project: 'demo',
+        planVersion: 1,
+        requirementVersion: 1,
+        tasks: [],
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    })
+    expect(result).toMatchObject({
+      ok: false,
+      result: {
+        state: 'block',
+        verification: null,
+        detail: '测试方案未取得可用结果：verifier unavailable',
+      },
+    })
+    expect(recorded).toHaveLength(0)
+  })
+
+  it.each(['missing', 'malformed'])(
+    'blocks a same-candidate retry when an executed plan is %s',
+    async (kind) => {
+      sendStatus = 'aborted'
+      const first = requireValue((await verify()).verification)
+      const dir = dirname(first.reportPath)
+      writeFileSync(join(dir, 'verification-execution.jsonl'), '{}\n')
+      const file = join(dir, 'verification-plan.json')
+      if (kind === 'missing') rmSync(file)
+      else writeFileSync(file, '{')
+      const retried = await verify()
+      expect(retried).toMatchObject({
+        state: 'block',
+        failureKind: 'test_error',
+        verification: null,
+      })
+      expect(retried.detail).toContain(
+        kind === 'missing' ? '上一轮验证计划缺失' : '上一轮验证计划无法解析',
+      )
+      expect(recorded).toHaveLength(1)
+    },
+  )
+
+  it('allows another attempt after a preparation failed before executing a plan', async () => {
+    state.addCode = 1
+    expect((await verify()).state).toBe('block')
+    state.addCode = 0
+    sendStatus = 'aborted'
+    const retried = await verify()
+    expect(retried.verification?.attemptNumber).toBe(2)
+    expect(retried.detail).toContain('verification stopped')
+  })
+
+  it('blocks a justified plan change if it removes required scenarios, business points and acceptance criteria', async () => {
+    const base = requireValue(plan.scenarios[0])
+    const previous: VerificationPlan = {
+      scenarios: [{ ...base, scenario: '保留原始记录', pointIds: ['P1'], acceptanceIds: ['AC1'] }],
+    }
+    sendStatus = 'aborted'
+    expect((await verify(previous)).verification?.attemptNumber).toBe(1)
+    const retried = await verify({ ...plan, changeReason: '移除冗余检查' })
+    expect(retried).toMatchObject({ state: 'block', failureKind: 'test_error', verification: null })
+    expect(retried.detail).toContain('必需场景：保留原始记录')
+    expect(retried.detail).toContain('业务点：P1')
+    expect(retried.detail).toContain('验收项：AC1')
+    expect(recorded).toHaveLength(1)
   })
 })

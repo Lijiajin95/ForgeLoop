@@ -798,18 +798,25 @@ describe('library rebuild gaps', () => {
           ),
       })
     const env = setup()
-    mkdirSync(join(projectDir(env.config), 'documents/docs/product/library-index.md'), {
-      recursive: true,
-    })
+    const indexPath = join(projectDir(env.config), 'documents/docs/product/library-index.md')
+    mkdirSync(indexPath, { recursive: true })
     const { runId } = await env.service.start({ by: 'owner', source: 'test' })
     await env.service.whenIdle()
-    const report = readRunReport(finishedRun(env.service, runId))
+    const run = finishedRun(env.service, runId)
+    const report = readRunReport(run)
+    expect(run.status).toBe('failed')
+    expect(run.error).toContain('分类索引读取失败')
     expect(report.errors.join('\n')).toContain('分类索引读取失败')
+    expect(report.errors.join('\n')).not.toContain('分类索引写入失败')
+    expect(statSync(indexPath).isDirectory()).toBe(true)
     const blocked = setup()
     writeFileSync(join(projectDir(blocked.config), 'documents'), 'blocked')
     const started = await blocked.service.start({ by: 'owner', source: 'test' })
     await blocked.service.whenIdle()
-    const failed = readRunReport(finishedRun(blocked.service, started.runId))
+    const failedRun = finishedRun(blocked.service, started.runId)
+    const failed = readRunReport(failedRun)
+    expect(failedRun.status).toBe('failed')
+    expect(failedRun.error).toContain('分类索引写入失败')
     expect(failed.errors.join('\n')).toContain('分类索引写入失败')
   })
 
@@ -919,7 +926,8 @@ describe('library rebuild gaps', () => {
     rmSync(file)
     await env.service.whenIdle()
     const run = finishedRun(env.service, second.runId)
-    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run.error).toContain('跳过更新')
     expect(readFileSync(join(run.reportPath, 'run.json'), 'utf8')).toContain('跳过更新')
   })
 
@@ -1045,7 +1053,7 @@ describe('library rebuild confirmation and reporting', () => {
     expect(updates.length).toBeGreaterThan(0)
   })
 
-  it('fails closed when the report file cannot be written', async () => {
+  it('marks the run failed when the report file cannot be written', async () => {
     let release: (() => void) | undefined
     const pending = new Promise<void>((resolve) => {
       release = () => {
@@ -1066,10 +1074,11 @@ describe('library rebuild confirmation and reporting', () => {
     release?.()
     await env.service.whenIdle()
     const run = finishedRun(env.service, runId)
-    expect(run.status).toBe('failed')
-    expect(run.error).toContain('报告')
-    expect(run.reportPath).toBeTruthy()
-    expect(statSync(join(run.reportPath, 'run.json')).isDirectory()).toBe(true)
+    expect(run).toMatchObject({ status: 'failed', reportPath: '' })
+    expect(run.error).toContain('报告写入失败：run.json')
+    expect(
+      statSync(join(projectDir(env.config), 'library-rebuild', runId, 'run.json')).isDirectory(),
+    ).toBe(true)
   })
 })
 

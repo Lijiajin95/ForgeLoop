@@ -6,6 +6,8 @@ import type { ProjectFacts, ProjectRequirementFact } from '../src/runtime/board.
 import type { MonitorSnapshot } from '../src/runtime/monitor.js'
 import {
   analysisPrompt,
+  analysisSpecContext,
+  clarificationContext,
   businessReviewPrompt,
   devPlanningPrompt,
   devPrompt,
@@ -402,6 +404,27 @@ describe('prompt snapshots', () => {
 })
 
 describe('remaining prompt snapshots', () => {
+  it.each(['测试命令：node scripts/m1-check.mjs', 'Acceptance test: node scripts/m1-check.mjs'])(
+    'keeps the requested command without injecting a different workspace for %s',
+    (text) => {
+      const req = requirement(1)
+      const source = { ...req, versions: req.versions.map((v) => ({ ...v, text })) }
+      const prompt = devPlanningPrompt(source, analysis, { engineeringFacts: [] })
+      expect(prompt).toContain(text)
+      expect(prompt).toContain('packages/forgeloop/tests/')
+      expect(prompt).not.toContain('--workspace')
+      expect(prompt).not.toContain('--commit')
+      const custom = 'test_command = ["node","checks/smoke.mjs"]'
+      const configured = devPlanningPrompt(req, analysis, {
+        tools: 'read',
+        engineeringFacts: [custom],
+      })
+      expect(configured).toContain(custom)
+      expect(configured).not.toContain('--workspace')
+      expect(configured).not.toContain('scripts/m1-check.mjs')
+    },
+  )
+
   const analysis: RequirementAnalysis = {
     analysisVersion: 1,
     requirementVersion: 1,
@@ -462,6 +485,77 @@ describe('remaining prompt snapshots', () => {
       },
     ],
   }
+
+  it('distinguishes missing acceptance and incomplete evidence references from a completed validation', () => {
+    const sparse: RequirementAnalysis = {
+      analysisVersion: 1,
+      requirementVersion: 1,
+      goal: '导出',
+      scenarios: [],
+      acceptanceCriteria: [],
+      clarifications: [],
+      createdAt: '2026-01-01T00:00:00Z',
+      businessPoints: [
+        {
+          id: 'BP-1',
+          basis: 'user_requirement',
+          source: '需求原文',
+          actor: '成员',
+          trigger: '点击',
+          behavior: '导出文档',
+          rules: [],
+          exceptions: { status: 'assessed', items: [], reason: '' },
+        },
+      ],
+    }
+    expect(analysisSpecContext(sparse)).toBe(
+      [
+        '业务要点：',
+        '- BP-1｜依据 user_requirement｜需求原文',
+        '  用户/角色：成员；触发：点击；预期行为：导出文档',
+        '  规则：（无）',
+        '  异常与边界：（已评估，无额外项目）',
+        '验收项：',
+        '（无）',
+        '假设：',
+        '（无）',
+      ].join('\n'),
+    )
+    const empty = { ...sparse, businessPoints: [] }
+    expect(analysisSpecContext(empty)).toBe(
+      '（尚无结构化业务要点；首次分析请从 BP-1、AC-1 开始编号）',
+    )
+    expect(devPlanningPrompt(requirement(1), empty)).not.toContain(
+      '结构化业务要点（研发输入以此为准，必须逐条覆盖）',
+    )
+    const planning = devPlanningPrompt(requirement(1), sparse)
+    expect(planning).toContain('可观察验收：\n（无）\n假设（不是已确认业务规则）：\n（无）')
+    expect(planning).toContain('业务场景：\n  - （无）')
+    expect(devPlanningPrompt(requirement(1), { ...sparse, inputKind: 'problem' })).toContain(
+      '未给出复现要点，由研发复现定位',
+    )
+    const review = businessReviewPrompt({
+      requirement: requirement(1),
+      analysis: sparse,
+      plan,
+      candidateSha256: 'a'.repeat(64),
+      commands: [
+        {
+          label: 'check',
+          argv: ['pnpm', 'test'],
+          exitCode: null,
+          logPath: 'logs/check',
+          logTail: '',
+        },
+      ],
+    })
+    expect(review).toContain('可观察验收：\n（无）')
+    expect(review).toContain(
+      '证据引用: label=check log=logs/check log_sha256= candidate_sha256= attempt_id=\n',
+    )
+    expect(review).toContain('（没有额外业务规则）')
+    expect(review).toContain('（没有额外异常或边界）')
+  })
 
   it('keeps planning, review, dev, orchestration and execution prompts stable', () => {
     expect(devPlanningPrompt(requirement(1), analysis, { tools: 'read' })).toMatchSnapshot(
@@ -553,4 +647,43 @@ describe('remaining prompt snapshots', () => {
       }),
     ).toMatchSnapshot('business-review')
   })
+})
+
+it('does not turn a plan without an approval into a current approval', () => {
+  const rendered = projectFactsContext(
+    facts({ requirements: [fact({ planVersion: 2, approval: 'none' })] }),
+  )
+  expect(rendered).toContain('任务包 v2（无批准记录）')
+  expect(rendered).not.toContain('任务包 v2（已批准）')
+})
+
+it('preserves unknown source and missing resolution metadata from an older clarification', () => {
+  const common = { reqId: 'req', questionId: 'Q1', analysisVersion: 2 }
+  const text = clarificationContext({
+    questions: [
+      {
+        ...common,
+        text: '范围？',
+        status: 'resolved',
+        questionIndex: 0,
+        resolution: '',
+        resolvedAnalysisVersion: null,
+        resolvedRequirementVersion: null,
+        createdAt: '2026-01-02',
+      },
+    ],
+    answers: [
+      {
+        ...common,
+        requirementVersion: 1,
+        answeredVersion: 2,
+        answerSeq: 1,
+        answer: '仅本项目',
+        source: '',
+        answeredAt: '2026-01-03',
+      },
+    ],
+  })
+  expect(text).toContain('所有者回答 1（需求 v2，来源 未知）：仅本项目')
+  expect(text).toContain('处理结果：已解决（分析 v?）→ （未记录结论）')
 })

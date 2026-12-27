@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { resolveConfig, recordsPath } from '../src/config.js'
+import { resolveConfig, recordsPath, devWorkspaceDir, reviewDir } from '../src/config.js'
 
 describe('project storage across Desktop and Web hosts', () => {
   const projectPath = join(tmpdir(), 'forgeloop-host-project')
@@ -36,4 +36,15 @@ describe('project storage across Desktop and Web hosts', () => {
 
     expect(config.recordsRoot).toBe(recordsRoot)
   })
+})
+
+it('isolates development and plan-specific review paths within the selected project', () => {
+  const config = resolveConfig(
+    { project: 'tenant', recordsRoot: join(tmpdir(), 'records'), reliabilitySnapshot: '   ' },
+    tmpdir(),
+  )
+  const root = join(tmpdir(), 'records', 'projects', 'tenant')
+  expect(devWorkspaceDir(config, 'req-1')).toBe(join(root, 'workspaces', 'req-1', 'dev'))
+  expect(reviewDir(config, 'req-1', 3, 't2')).toBe(join(root, 'reviews', 'req-1', 'v3', 't2'))
+  expect(config.reliabilitySnapshot).toBe('reports/reliability/latest.json')
 })

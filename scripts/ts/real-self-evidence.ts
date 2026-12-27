@@ -186,6 +186,8 @@ export function publicSelfReport(summary: Record<string, unknown>) {
 const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'coverage'])
 
 const EVIDENCE_PRIORITY: readonly RegExp[] = [
+  /^projects\/[^/]+\/integrations\/[^/]+\/[a-f0-9]{16}\/commit-check\.log$/u,
+  /^projects\/[^/]+\/verifications\/[^/]+\/v\d+\/[a-f0-9]{16}\/attempt-\d+\/(?:verification\.json|business-review\.json|verification-\d+-[^/]+\.log|verification-refused-[a-f0-9]{64}\.log)$/u,
   /verification-execution[^/\\]*\.jsonl$/u,
   /verification-plan[^/\\]*\.jsonl$/u,
   /dev\.jsonl$/u,
@@ -219,20 +221,17 @@ function listEvidenceFiles(root: string, current: string, out: string[]): void {
   }
 }
 
-/**
- * 从失败现场里挑出可核对的最小证据集合：先取验证与研发轨迹，再取记录库；
- * 超过单文件或总量上限的文件记入 skipped，不静默截断内容。
- */
 export function selectEvidenceFiles(
   root: string,
   limitBytes = EVIDENCE_ARCHIVE_LIMIT_BYTES,
 ): EvidenceArchiveSelection {
   const found: string[] = []
   listEvidenceFiles(root, root, found)
-  const stable = found.filter((file) => !/(^|\/)host\.lock(\/|$)/u.test(file))
+  const stable = found.filter((file) => !/(^|[/\\])host\.lock([/\\]|$)/u.test(file))
   const ranked = stable
     .map((file) => {
-      const rank = EVIDENCE_PRIORITY.findIndex((pattern) => pattern.test(file))
+      const portable = file.replaceAll('\\', '/')
+      const rank = EVIDENCE_PRIORITY.findIndex((pattern) => pattern.test(portable))
       return { file, rank: rank < 0 ? EVIDENCE_PRIORITY.length : rank }
     })
     .sort((left, right) => left.rank - right.rank || left.file.localeCompare(right.file))

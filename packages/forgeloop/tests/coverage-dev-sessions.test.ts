@@ -386,3 +386,72 @@ describe('dev session registry edge paths', () => {
     expect(result.summary).toContain('无任务')
   })
 })
+
+describe('session recovery identity', () => {
+  it('binds a fresh native child when the suggested session is missing and persists its parent through release', async () => {
+    const reqId = submit()
+    registry = buildRegistry((request) =>
+      Promise.resolve({ ...session(requiredSessionId(request)), parentSessionId: 'parent-fresh' }),
+    )
+    const acquired = await acquire(reqId, { selectedSessionId: 'session-unavailable' })
+    if (!acquired.ok) throw new Error(acquired.detail)
+    expect(acquired.sessionId).not.toBe('session-unavailable')
+    expect(repo.devSession(acquired.sessionId)?.parentSessionId).toBe('parent-fresh')
+    expect(repo.requirementDevSession(reqId, 1)?.sessionId).toBe(acquired.sessionId)
+    await registry.finish({
+      reqId,
+      requirementVersion: 1,
+      sessionId: acquired.sessionId,
+      session: acquired.session,
+      requirement: requirementWith(reqId, []),
+      plan: null,
+      outcome: '完成',
+    })
+    expect(repo.devSession(acquired.sessionId)).toMatchObject({
+      parentSessionId: 'parent-fresh',
+      state: 'idle',
+      leaseRequestId: '',
+    })
+    expect(repo.latestDevSessionSummary(acquired.sessionId)?.reqId).toBe(reqId)
+  })
+
+  it('stores the resumed parent identity and reuses the live child on a repeated lease', async () => {
+    const reqId = submit()
+    const sessionId = 'session-resume'
+    repo.upsertDevSession({
+      sessionId,
+      project: 'demo',
+      workspace: join(root, 'workspace'),
+      now: NOW,
+      sessionKind: 'native',
+    })
+    repo.updateDevSession(sessionId, { parentSessionId: 'parent-recorded', updatedAt: NOW })
+    bind(reqId, 1, sessionId)
+    status = { exists: true, clean: true }
+    const resume = vi.fn(() =>
+      Promise.resolve({ ...session(sessionId), parentSessionId: 'parent-resumed' }),
+    )
+    registry = new DevSessionRegistry({
+      config,
+      repo,
+      now: () => NOW,
+      openAgent: () => {
+        throw new Error('cannot replace bound child')
+      },
+      resumeAgent: resume,
+      executionDev: new StubExecutionDev(),
+    })
+    const first = await acquire(reqId)
+    if (!first.ok) throw new Error(first.detail)
+    expect(repo.devSession(sessionId)?.parentSessionId).toBe('parent-resumed')
+    expect(resume).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId, parentSessionId: 'parent-recorded' }),
+    )
+    registry.release({ sessionId })
+    const second = await acquire(reqId)
+    if (!second.ok) throw new Error(second.detail)
+    expect(second.session).toBe(first.session)
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(repo.requirementDevSession(reqId, 1)?.sessionId).toBe(sessionId)
+  })
+})

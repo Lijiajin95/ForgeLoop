@@ -537,3 +537,14 @@ describe('build material workspace validation', () => {
     })
   })
 })
+
+it('rejects a non-string candidate identity even when the verification digest matches', async () => {
+  const text = verificationReport({ candidateSha256: 123 })
+  write(verification.reportPath, text)
+  verification = { ...verification, reportSha256: sha256OfText(text) }
+  await expectRejection(
+    validator.validateBuildMaterials(input()),
+    'verification_invalid',
+    '身份不一致',
+  )
+})

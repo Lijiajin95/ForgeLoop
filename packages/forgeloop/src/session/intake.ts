@@ -177,14 +177,14 @@ function questionIdsOf(bracket: string | undefined, repeated: string | undefined
 
 export function parseIntakeDirective(text: string): IntakeDirective {
   const answer = ANSWER_TARGET_PREFIX.exec(text)
-  if (answer) {
+  if (answer?.[1] !== undefined) {
     const remainder = text.slice(answer[0].length).trim()
     if (remainder.split(/\r?\n/).some((line) => ANSWER_TARGET_PREFIX.test(line))) {
-      return { kind: 'invalid_answer', reqId: answer[1] ?? '' }
+      return { kind: 'invalid_answer', reqId: answer[1] }
     }
     return {
       kind: 'answer',
-      reqId: answer[1] ?? '',
+      reqId: answer[1],
       questionIds: questionIdsOf(answer[2], answer[3]),
       text: remainder,
     }
@@ -328,13 +328,13 @@ export class SessionIntake {
       return
     }
     const only = pending[0]
-    if (only && intent.shape !== 'handover')
-      return this.answerOpenQuestion({ ...input, only, intent })
-    if (intent.write) {
+    if (intent.shape === 'handover' || (!only && intent.write)) {
       await this.submitOne({ ...input, text: handoverTextOf(intent, text) })
       return
     }
-    this.appendDialogue(session, { ...input, pendingReqId: only?.reqId }, intent, text)
+    const dialogue = { ...intent, shape: intent.shape }
+    if (only) return this.answerOpenQuestion({ ...input, only, intent: dialogue })
+    this.appendDialogue(session, input, dialogue, text)
   }
 
   private async answerOpenQuestion(input: {
@@ -346,7 +346,7 @@ export class SessionIntake {
     at: string
     text: string
     only: { reqId: string; questionIds: readonly string[]; questions: readonly string[] }
-    intent: DialogueIntent
+    intent: DialogueIntent & { shape: DialogueEventData['shape'] }
   }): Promise<void> {
     const statements = dialogueParts(input.text).filter((part) => part.kind === 'statement')
     const answerText = statements.map((part) => part.text).join('，')
@@ -752,7 +752,7 @@ export class SessionIntake {
       at: string
       pendingReqId?: string | undefined
     },
-    intent: DialogueIntent,
+    intent: DialogueIntent & { shape: DialogueEventData['shape'] },
     text: string,
   ): void {
     const requirements = this.sessionRequirements(target.sessionId)
@@ -765,7 +765,7 @@ export class SessionIntake {
       sessionId: target.sessionId,
       messageId: target.messageId,
       turn: target.turn,
-      shape: intent.shape === 'handover' ? 'statement' : intent.shape,
+      shape: intent.shape,
       text,
       answer: this.dialogueAnswer({ intent, text, requirements, viewed }),
       ...this.dialogueEvidence(viewed, text),
@@ -783,7 +783,7 @@ export class SessionIntake {
     const { intent, text, requirements, viewed } = input
     if (intent.shape === 'discussion') {
       const scope = text.trim()
-      const head = scope === '' ? '本轮按讨论处理' : `本轮按讨论处理，讨论的范围是「${scope}」`
+      const head = `本轮按讨论处理，讨论的范围是「${scope}」`
       return `${head}，没有建立需求。需要正式交办时说“请把……改成……”或“按刚才确认的范围做”。`
     }
     if (intent.shape !== 'query') return intent.reason
@@ -831,10 +831,8 @@ export class SessionIntake {
       const explicit = requirements.find((item) => item['reqId'] === match[0])
       return explicit === undefined ? undefined : this.dialogueViewOf(explicit)
     }
-    if (requirements.length === 1) {
-      const only = requirements[0]
-      return only === undefined ? undefined : this.dialogueViewOf(only)
-    }
+    const only = requirements.length === 1 ? requirements[0] : undefined
+    if (only) return this.dialogueViewOf(only)
     const awaiting =
       pendingReqId === undefined
         ? undefined

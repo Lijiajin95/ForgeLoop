@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 
+import { ArchitectureObservations } from '../src/client/parts/architecture-observations'
 import { ArchitectureP1Section } from '../src/client/parts/architecture-p1'
 import {
   ArchitectureHistory,
@@ -438,14 +439,6 @@ function makeView(
         commit: P1_PREV,
         committedAt: '2026-12-22T03:20:39.000Z',
         functionCount: 90,
-        sloc: 900,
-        cyclomaticSum: 480,
-        cognitiveSum: 280,
-        highComplexityCount: 6,
-        maxNestingDepth: 4,
-        decouplingScore: 0.7,
-        riskActive: 3,
-        riskNew: 1,
       }),
       seriesPoint({
         commit: P1_HEAD,
@@ -967,6 +960,21 @@ function makeWindows() {
 }
 
 function makePropagation() {
+  const highestExposure = {
+    rank: 1,
+    path: TOP_FILE,
+    modificationFrequency: 11,
+    weight: 0.21153846153846154,
+    normalizedWeight: 0.088,
+    impactedFileCount: 113,
+    exposure: 23.903846153846153,
+    highFrequency: true,
+    highImpact: true,
+    highFrequencyHighImpact: true,
+    commitShas: [P1_HEAD],
+    impactedFiles: [],
+    businessCriticality: null,
+  }
   return {
     windowKey: 'last-90-commits',
     status: 'measured',
@@ -979,21 +987,7 @@ function makePropagation() {
     graph: { snapshotCommit: P1_HEAD, complete: true, moduleCount: 238, uncoveredFileCount: 0 },
     missingReasons: [],
     topExposure: [
-      {
-        rank: 1,
-        path: TOP_FILE,
-        modificationFrequency: 11,
-        weight: 0.21153846153846154,
-        normalizedWeight: 0.088,
-        impactedFileCount: 113,
-        exposure: 23.903846153846153,
-        highFrequency: true,
-        highImpact: true,
-        highFrequencyHighImpact: true,
-        commitShas: [P1_HEAD],
-        impactedFiles: [],
-        businessCriticality: null,
-      },
+      highestExposure,
       {
         rank: 2,
         path: REPO_FILE,
@@ -1010,23 +1004,7 @@ function makePropagation() {
         businessCriticality: null,
       },
     ],
-    topHighFrequencyHighImpact: [
-      {
-        rank: 1,
-        path: TOP_FILE,
-        modificationFrequency: 11,
-        weight: 0.21153846153846154,
-        normalizedWeight: 0.088,
-        impactedFileCount: 113,
-        exposure: 23.903846153846153,
-        highFrequency: true,
-        highImpact: true,
-        highFrequencyHighImpact: true,
-        commitShas: [P1_HEAD],
-        impactedFiles: [],
-        businessCriticality: null,
-      },
-    ],
+    topHighFrequencyHighImpact: [highestExposure],
   }
 }
 
@@ -1088,7 +1066,11 @@ describe('architecture P1 local complexity and responsibility', () => {
 
     const gini = oneByAttr(node, 'data-p1-metric', 'gini')
     expect(textOf(gini)).toContain('0.420')
-    expect(textOf(gini)).toContain('—')
+    expect(
+      elementsOf(gini)
+        .filter((el) => el.type === 'td')
+        .map(textOf),
+    ).toEqual(['0.420', '—', '—'])
 
     const decoupling = oneByAttr(node, 'data-p1-metric', 'decouplingScore')
     expect(textOf(decoupling)).toContain('0.7500')
@@ -1450,6 +1432,24 @@ describe('architecture P1 evolution cost and governance', () => {
     expect(byAttr(node, 'data-p1-propagation-window-note')).toHaveLength(0)
   })
 
+  it('explains source scope and hides the missing-evidence list when all checks ran', () => {
+    const node = renderSection(
+      makeView({
+        riskSummary: {
+          ...makeRiskSummary(),
+          evidenceVersion: 'typescript-guards-and-declared-relationships-v1',
+          assessments: [
+            { kind: 'growing-state-machine', evaluated: true, active: 0, reason: null },
+          ],
+        },
+      }),
+    )
+    const section = oneByAttr(node, 'data-p1-risk-lifecycle')
+    expect(byAttr(section, 'data-p1-risk-assessments')).toHaveLength(0)
+    expect(textOf(section)).toContain('静态分支')
+    expect(textOf(section)).toContain('已确认')
+  })
+
   it('renders risk lifecycle counts and not-evaluated reasons', () => {
     const node = renderSection(makeView())
     const section = oneByAttr(node, 'data-p1-risk-lifecycle')
@@ -1518,6 +1518,18 @@ describe('architecture P1 resilience and locale', () => {
     )
     expect(text).toContain('Last 10 commits')
   })
+})
+
+it.each([
+  ['observed', '起点已见', 'Present at start'],
+  ['incomparable', '不可比', 'Incomparable'],
+] as const)('labels historical risk state %s', (status, zh, en) => {
+  const view = makeView({ risks: [riskRow({ status })], riskTotal: 1 })
+  for (const language of [0, 1] as const) {
+    const row = oneByAttr(renderSection(view, { language }), 'data-p1-risk')
+    expect(row.props['data-p1-risk-status']).toBe(status)
+    expect(textOf(row)).toContain(language === 0 ? zh : en)
+  }
 })
 
 describe('architecture P1 sparse payloads', () => {
@@ -1916,4 +1928,157 @@ describe('reliability pane P1 wiring', () => {
     expect(text).toContain('架构演进')
     expect(byAttr(node, 'data-arch-observation')).toHaveLength(4)
   })
+})
+
+describe('architecture evidence with partial or newer report data', () => {
+  it('keeps just the selected commit for an unfamiliar reading and formats duration units', () => {
+    const reading: ReliabilityContract.ArchitectureObservationView = {
+      key: 'latency-budget',
+      scope: 'commit',
+      population: ['有效请求', 'Eligible requests'],
+      status: 'measured',
+      state: 'measured',
+      completeness: 'complete',
+      cohort: null,
+      commit: P1_HEAD,
+      from: null,
+      to: P1_AT,
+      sources: [],
+      samples: 7,
+      exclusions: [],
+      values: [
+        {
+          label: ['响应时间', 'Response'],
+          unit: 'ms',
+          value: 82.34,
+          numerator: null,
+          denominator: 7,
+        },
+        {
+          label: ['总耗时', 'Total'],
+          unit: 'seconds',
+          value: 2.97,
+          numerator: null,
+          denominator: 7,
+        },
+      ],
+    }
+    const node = ArchitectureObservations({
+      readings: [reading, { ...reading, commit: P1_PREV, sources: ['outdated.json'], values: [] }],
+      selected: P1_HEAD,
+      language: 1,
+    })
+    const rows = byAttr(node, 'data-architecture-scope-metric', 'latency-budget')
+    expect(rows).toHaveLength(1)
+    const row = textOf(rows[0])
+    expect(row).toContain('latency-budget')
+    expect(row).toContain(P1_HEAD.slice(0, 8))
+    expect(row).toContain('82.3 ms')
+    expect(row).toContain('3.0 s')
+    expect(row).not.toContain('outdated.json')
+    expect(elementsOf(rows[0]).some((el) => el.type === 'details')).toBe(false)
+  })
+
+  it('keeps a measured risk total without inventing identity, layer order or categories', () => {
+    const node = renderSection(
+      makeView({
+        head: null,
+        generatedAt: null,
+        algorithmVersion: null,
+        layerOrder: [],
+        decoupling: { ...makeDecoupling(), layerOrder: [] },
+        riskSummary: { summary: { active: 2 } },
+      }),
+    )
+    const identity = elementsOf(node).find((el) => el.props['className'] === 'flb-arch-identity')
+    expect(identity).toBeDefined()
+    expect(textOf(identity).trim()).toBe('')
+    const decoupling = textOf(oneByAttr(node, 'data-p1-decoupling'))
+    expect(decoupling).toMatch(/层顺序（调用方 → 提供方）\s+—/u)
+    const lifecycle = oneByAttr(node, 'data-p1-risk-lifecycle')
+    expect(textOf(oneByAttr(lifecycle, 'data-p1-lifecycle-count', 'active'))).toContain('2')
+    expect(textOf(lifecycle)).not.toMatch(/按类型|按状态/u)
+    expect(byAttr(lifecycle, 'data-p1-risk-assessments')).toHaveLength(0)
+  })
+
+  it('sorts added exclusion categories after standard ones and renders only measured intersections', () => {
+    const node = renderSection(
+      makeView({
+        windows: [
+          windowView('custom-window', {
+            changeBreakdown: {
+              excluded: {
+                vendor: { changeCount: 19 },
+                test: { changeCount: 4 },
+                asset: { changeCount: 9 },
+              },
+            },
+            intersections: {
+              highFrequencyHighComplexity: [TOP_FILE],
+              highFrequencyHighPropagation: [],
+            },
+          }),
+        ],
+      }),
+    )
+    const excluded = byAttr(node, 'data-p1-excluded')
+    expect(excluded.map((el) => el.props['data-p1-excluded'])).toEqual(['test', 'asset', 'vendor'])
+    expect(textOf(excluded[1])).toContain('9')
+    const intersections = textOf(oneByAttr(node, 'data-p1-intersections'))
+    expect(intersections).toContain(TOP_FILE)
+    expect(intersections).toContain('高频 × 高复杂')
+    expect(intersections).not.toContain('高频 × 高传播')
+  })
+})
+
+it('displays resolution events separately from inactive observations and anchors the evidence on the selected history', () => {
+  const node = renderSection(
+    makeView({
+      riskHistory: {
+        counts: {
+          observed: 1,
+          resolved: 1,
+          reappeared: 1,
+          new: 0,
+          mixed: 0,
+          improving: 0,
+          worsening: 0,
+          unobserved: 0,
+          incomparable: 0,
+        },
+        latest: { new: 0, resolved: 0, reappeared: 1 },
+        events: [
+          {
+            id: 'risk-a',
+            kind: 'god-module',
+            object: TOP_FILE,
+            state: 'resolved',
+            commit: P1_PREV,
+            changes: [],
+          },
+        ],
+        instances: [
+          {
+            id: 'risk-a',
+            kind: 'god-module',
+            object: TOP_FILE,
+            first: P1_OLD,
+            last: P1_HEAD,
+            leftTruncated: true,
+            rightTruncated: true,
+            state: 'reappeared',
+            activeCommits: 1,
+            recurrences: 1,
+          },
+        ],
+      },
+    }),
+  )
+  const panel = oneByAttr(node, 'data-p1-risk-history')
+  expect(textOf(panel)).toContain('消除事件 1')
+  expect(textOf(panel)).toContain('窗口起点')
+  expect(textOf(panel)).toContain('复发 1')
+  expect(textOf(panel)).toContain('615d8013')
+  expect(elementsOf(panel).some((element) => element.props['title'] === P1_PREV)).toBe(true)
+  expect(textOf(oneByAttr(node, 'data-p1-lifecycle-count', 'newlyResolved'))).toContain('0')
 })

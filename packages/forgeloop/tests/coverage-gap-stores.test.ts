@@ -638,6 +638,11 @@ describe('reliability store projections', () => {
 
   it('projects verification scenarios and degrades broken reports', () => {
     const store = seed()
+    expect(store.reliabilityReviewFacts('proj')).toMatchObject([
+      { candidateSha256: 'sha-1', verdict: 'pass' },
+      { candidateSha256: 'sha-2', verdict: 'block' },
+    ])
+    expect(store.reliabilityReviewFacts('other')).toEqual([])
     const reports = store.scenarioReports('proj')
     expect(reports.map((report) => report.at)).toEqual([
       '2026-12-01T00:00:00.000Z',

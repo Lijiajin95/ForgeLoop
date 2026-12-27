@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -14,6 +14,7 @@ import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import {
   OpsRuntime,
+  opsEvidenceRoot,
   runOpsCommand,
   type OpsEventDetail,
   type OpsEventView,
@@ -630,5 +631,198 @@ describe('ops command and recovery boundaries', () => {
     expect(huge.stdout.endsWith('…（输出已截断）')).toBe(true)
     expect(huge.stdout.length).toBeLessThan(300 * 1024)
     expect(huge.stdout.startsWith('xxxx')).toBe(true)
+  })
+})
+
+describe('ops evidence and restart recovery', () => {
+  function skipScheduledChecks() {
+    repository.setMeta('ops_check_at:web-health', clock.toISOString())
+    repository.setMeta('ops_check_at:db-health', clock.toISOString())
+  }
+
+  it('rechecks successful attempts on restart without replaying actions or crediting unknown outcomes', async () => {
+    skipScheduledChecks()
+    const runner = runnerOf(() => diagnosisText())
+    const { ops, config } = makeOps(raw(), runner)
+    for (const eventId of ['succeeded', 'unrecognized', 'removed']) {
+      seedEvent({ eventId, state: OPS_RECOVERING, diagnosisJson: diagnosisText() })
+      repository.recordOpsActionAttempt({
+        actionId: 'opa-' + eventId,
+        eventId,
+        actionDefId: eventId === 'removed' ? 'missing-action' : 'restart-web',
+        state: eventId === 'unrecognized' ? 'unknown' : 'succeeded',
+        authorizationSource: 'ops-action:auto:restart-web',
+        startedAt: clock.toISOString(),
+      })
+    }
+    const outcome = await ops.tick()
+    expect(outcome).toMatchObject({
+      checked: 0,
+      executed: 0,
+      recovered: 1,
+      unresolved: 1,
+      errors: [],
+    })
+    expect(eventById(ops, 'succeeded').state).toBe(OPS_RECOVERED)
+    expect(eventById(ops, 'unrecognized').state).toBe(OPS_RECOVERING)
+    expect(eventById(ops, 'removed').state).toBe(OPS_UNRESOLVED)
+    expect(repository.opsActionAttempts('succeeded')).toHaveLength(1)
+    const path = join(opsEvidenceRoot(config), 'succeeded', 'recovery-1.log')
+    expect(repository.opsObservations('succeeded')).toMatchObject([
+      { kind: 'recovery', evidencePath: path },
+    ])
+    expect(readFileSync(path, 'utf8')).toContain('exit_code: 0')
+    expect(runner.prompts).toEqual([])
+  })
+
+  it('retains an interrupted action and prior observation even when evidence cannot be read', async () => {
+    skipScheduledChecks()
+    const runner = runnerOf((request) => ({ ...result(request, '', 'timeout'), reason: '' }))
+    const { ops } = makeOps(raw(), runner)
+    const eventId = seedEvent({ state: OPS_RECOVERING })
+    repository.appendOpsObservation({
+      eventId,
+      at: clock.toISOString(),
+      kind: 'check',
+      summary: 'Web 无法访问',
+    })
+    repository.recordOpsActionAttempt({
+      eventId,
+      actionId: 'paused',
+      actionDefId: 'restart-web',
+      state: 'interrupted',
+      authorizationSource: 'ops-action:auto:restart-web',
+      startedAt: clock.toISOString(),
+      evidencePath: dir,
+      paramsJson: '[]',
+    })
+    await ops.tick()
+    await ops.tick()
+    expect(eventById(ops, eventId).state).toBe(OPS_UNRESOLVED)
+    expect(repository.opsActionAttempts(eventId)).toHaveLength(1)
+    expect(runner.prompts).toHaveLength(1)
+    expect(runner.prompts[0]).toContain('Web 无法访问')
+    const observations = repository.opsObservations(eventId)
+    expect(observations.map((item) => item.kind)).toEqual([
+      'check',
+      'interruption',
+      'interruption_error',
+    ])
+    expect(observations.at(-1)?.summary).toContain('未完成：timeout')
+    expect(observations[1]?.detailJson).toContain('"params":{}')
+  })
+
+  it('deduplicates permanent fix checks by deployment intent despite malformed prior evidence', async () => {
+    const { ops } = makeOps(
+      raw(),
+      runnerOf(() => diagnosisText()),
+    )
+    const eventId = seedEvent({ state: OPS_UNRESOLVED, diagnosisJson: diagnosisText() })
+    await ops.recheckFix('missing', 'deploy-1')
+    await ops.recheckFix(eventId, 'deploy-1')
+    expect(repository.opsObservations(eventId)).toEqual([])
+    repository.appendOpsObservation({
+      eventId,
+      at: clock.toISOString(),
+      kind: 'check',
+      summary: '  ',
+      detailJson: '{}',
+    })
+    const reqId = reqIdOf(ops.requestFix({ eventId, by: 'owner', source: 'test' }))
+    expect(requiredRequirement(reqId).versions[0]?.text).toContain('失败输出（截断）：未记录')
+    repository.appendOpsObservation({
+      eventId,
+      at: clock.toISOString(),
+      kind: 'fix_check',
+      summary: '损坏记录',
+      detailJson: '{',
+    })
+    writeFileSync(join(dir, 'down'), '1')
+    await ops.recheckFix(eventId, 'deploy-1')
+    expect(eventById(ops, eventId).state).toBe(OPS_UNRESOLVED)
+    rmSync(join(dir, 'down'))
+    await ops.recheckFix(eventId, 'deploy-1')
+    expect(eventById(ops, eventId).state).toBe(OPS_UNRESOLVED)
+    await ops.recheckFix(eventId, 'deploy-2')
+    expect(eventById(ops, eventId).state).toBe(OPS_CLOSED)
+    const checks = repository.opsObservations(eventId).filter((item) => item.kind === 'fix_check')
+    expect(checks).toHaveLength(3)
+    expect(checks[1]?.summary).toContain('deploy-1 后原检查失败')
+    expect(checks[2]?.summary).toContain('deploy-2 后原检查通过')
+  })
+
+  it('reports failed check and monitor persistence independently and retries only unrecorded scans', async () => {
+    const source = raw()
+    const { ops } = makeOps(
+      { ...source, ops: { ...source.ops, monitor: { enabled: true, intervalSeconds: 60 } } },
+      runnerOf(() => JSON.stringify({ summary: '正常', issues: [] })),
+    )
+    repository.db
+      .prepare(
+        `CREATE TEMP TRIGGER fail_scan BEFORE INSERT ON runtime_meta
+      WHEN NEW.key IN ('ops_check_at:web-health','ops_monitor_at')
+      BEGIN SELECT RAISE(FAIL,'scan storage unavailable'); END`,
+      )
+      .run()
+    const failed = await ops.tick()
+    expect(failed.checked).toBe(2)
+    expect(failed.errors).toEqual([
+      expect.stringContaining('检查 web-health 失败：scan storage unavailable'),
+      expect.stringContaining('主动监控失败：scan storage unavailable'),
+    ])
+    expect(repository.getMeta('ops_check_at:db-health')).toBe(clock.toISOString())
+    repository.db.prepare('DROP TRIGGER fail_scan').run()
+    const retry = await ops.tick()
+    expect(retry).toMatchObject({ checked: 1, monitored: true })
+    expect(repository.getMeta('ops_check_at:web-health')).toBe(clock.toISOString())
+    expect(repository.getMeta('ops_monitor_at')).toBe(clock.toISOString())
+  })
+
+  it('keeps interruption and permanent repair pending when records cannot be persisted', async () => {
+    skipScheduledChecks()
+    const runner = runnerOf((request) => result(request, '', 'timeout'))
+    const { ops } = makeOps(raw(), runner)
+    const eventId = seedEvent({
+      state: OPS_UNRESOLVED,
+      diagnosisJson: diagnosisText({ fixRequired: true }),
+    })
+    repository.recordOpsActionAttempt({
+      eventId,
+      actionId: 'paused',
+      actionDefId: 'restart-web',
+      state: 'interrupted',
+      authorizationSource: 'ops-action:auto:restart-web',
+      startedAt: clock.toISOString(),
+      paramsJson: '',
+    })
+    repository.db
+      .prepare(
+        `CREATE TEMP TRIGGER fail_interruption BEFORE INSERT ON ops_observations
+      WHEN NEW.kind='interruption' BEGIN SELECT RAISE(FAIL,'no observation space'); END`,
+      )
+      .run()
+    repository.db
+      .prepare(
+        `CREATE TEMP TRIGGER fail_fix BEFORE INSERT ON requirements
+      BEGIN SELECT RAISE(FAIL,'no requirement space'); END`,
+      )
+      .run()
+    const outcome = await ops.tick()
+    expect(outcome.errors).toEqual([
+      expect.stringContaining('中断根因上报失败：no observation space'),
+      expect.stringContaining('生成修复需求失败：no requirement space'),
+    ])
+    expect(eventById(ops, eventId).fixRequirementId).toBe('')
+    expect(runner.prompts).toEqual([])
+    repository.db.prepare('DROP TRIGGER fail_interruption').run()
+    repository.db.prepare('DROP TRIGGER fail_fix').run()
+    expect((await ops.tick()).errors).toEqual([])
+    const recovered = eventById(ops, eventId)
+    expect(recovered.state).toBe(OPS_UNRESOLVED)
+    expect(requiredRequirement(recovered.fixRequirementId).versions[0]?.text).toContain(
+      'restart-web（interrupted）',
+    )
+    expect(repository.opsActionAttempts(eventId)).toHaveLength(1)
+    expect(ops.stats().fixRequirements).toBe(1)
   })
 })

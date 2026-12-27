@@ -584,6 +584,17 @@ describe('client execution process', () => {
     expect(buttonByText(resumed, translate('wb.resume'))).toBeDefined()
   })
 
+  it('shows the blocking reason only for a blocked requirement with a reason', () => {
+    function render(status: string, blockedReason: string) {
+      const data = makeExecutionData({ requirement: { version: 4, status, blockedReason } })
+      beginMount([{ phase: 'ready', data, error: '' }, 'a1', false, null, ''])
+      return ExecutionProcess(executionProps(stubRead()))
+    }
+    expect(kvValue(render('blocked', '等待外部依赖'), translate('wb.blocked'))).toBe('等待外部依赖')
+    expect(textOf(render('blocked', ''))).not.toContain(translate('wb.blocked'))
+    expect(textOf(render('developing', '等待外部依赖'))).not.toContain('等待外部依赖')
+  })
+
   it('renders the empty stage texts and missing identity fallbacks', () => {
     const data = makeExecutionData({
       attempts: undefined,
@@ -848,6 +859,26 @@ describe('client execution polling', () => {
     expect(textOf(unknownTotal)).toContain(
       translate('wb.newEvents') + ' · ' + translate('wb.executionTotal', { count: 0 }),
     )
+  })
+
+  it('applies incoming activity even if the timeline is unmounted before the animation frame', () => {
+    const incoming = makeExecutionData({ total: 8 })
+    beginMount([
+      { phase: 'ready', data: makeExecutionData({ total: 2 }), error: '' },
+      'a1',
+      false,
+      incoming,
+      '',
+    ])
+    const node = ExecutionProcess(executionProps(stubRead()))
+    const notice = oneClass(node, 'flb-exec-notice')
+    const frames: Array<() => void> = []
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => frames.push(run))
+    invoke(buttonByText(notice, translate('page.refresh')), 'onClick')
+    expect(frames).toHaveLength(1)
+    for (const run of frames) run()
+    expect(stateValue(0)).toMatchObject({ phase: 'ready', data: incoming })
+    expect(stateValue(3)).toBeNull()
   })
 
   it('copies the session, review path and test log path', async () => {

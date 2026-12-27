@@ -222,14 +222,16 @@ function emptyOperationCounts(): Record<EvolutionChangeKind, number> {
   return { add: 0, delete: 0, modify: 0, rename: 0, move: 0 }
 }
 
-interface PreparedChange {
+type ChangeOrigin =
+  | { readonly kind: 'rename' | 'move'; readonly oldPath: string }
+  | { readonly kind: 'add' | 'delete' | 'modify'; readonly oldPath: null }
+
+type PreparedChange = ChangeOrigin & {
   readonly path: string
-  readonly oldPath: string | null
   readonly added: number | null
   readonly removed: number | null
   readonly fileClass: EvolutionFileClass
   readonly formattingOnly: boolean
-  readonly kind: EvolutionChangeKind
 }
 
 interface PreparedCommit {
@@ -240,26 +242,33 @@ interface PreparedCommit {
   readonly changes: readonly PreparedChange[]
 }
 
-function changeKindOf(
-  status: EvolutionChangeStatus,
-  path: string,
-  oldPath: string | null,
-): EvolutionChangeKind {
-  switch (status) {
+function changeOrigin(change: EvolutionFileChange, sha: string): ChangeOrigin {
+  switch (change.status) {
     case 'added':
-      return 'add'
+      return { kind: 'add', oldPath: null }
     case 'deleted':
-      return 'delete'
+      return { kind: 'delete', oldPath: null }
     case 'modified':
-      return 'modify'
-    case 'renamed':
-      if (oldPath === null) {
+      return { kind: 'modify', oldPath: null }
+    case 'renamed': {
+      const oldPath = change.oldPath ?? null
+      if (oldPath === null || oldPath === '') {
         throw new EvolutionInputError(
           'rename-old-path-missing',
-          '重命名变更必须提供 oldPath：' + path,
+          '重命名变更必须提供 oldPath：' + sha + ' ' + change.path,
         )
       }
-      return directoryOf(oldPath) === directoryOf(path) ? 'rename' : 'move'
+      if (oldPath === change.path) {
+        throw new EvolutionInputError(
+          'rename-old-path-equal',
+          '重命名变更的 oldPath 不能等于 path：' + sha + ' ' + change.path,
+        )
+      }
+      return {
+        kind: directoryOf(oldPath) === directoryOf(change.path) ? 'rename' : 'move',
+        oldPath,
+      }
+    }
   }
 }
 
@@ -272,29 +281,13 @@ function prepareChange(
     throw new EvolutionInputError('invalid-path', '变更文件路径不能为空：' + sha)
   const added = requireLineCount(change.added, 'added', sha)
   const removed = requireLineCount(change.removed, 'removed', sha)
-  const oldPath = change.oldPath ?? null
-  if (change.status === 'renamed') {
-    if (oldPath === null || oldPath === '') {
-      throw new EvolutionInputError(
-        'rename-old-path-missing',
-        '重命名变更必须提供 oldPath：' + sha + ' ' + change.path,
-      )
-    }
-    if (oldPath === change.path) {
-      throw new EvolutionInputError(
-        'rename-old-path-equal',
-        '重命名变更的 oldPath 不能等于 path：' + sha + ' ' + change.path,
-      )
-    }
-  }
   return {
+    ...changeOrigin(change, sha),
     path: change.path,
-    oldPath: change.status === 'renamed' ? oldPath : null,
     added,
     removed,
     fileClass: change.fileClass ?? classifyPath(change.path),
     formattingOnly: change.formattingOnly === true,
-    kind: changeKindOf(change.status, change.path, oldPath),
   }
 }
 
@@ -385,16 +378,12 @@ function selectDayWindow(
   prepared: readonly PreparedCommit[],
   cutoffIndex: number,
   days: number,
+  cutoffTime: number,
 ): WindowSelection {
-  const cutoffCommit = prepared[cutoffIndex]
-  if (cutoffCommit === undefined)
-    throw new EvolutionInputError('cutoff-not-found', '无法定位观察截止提交')
-  const cutoffTime = cutoffCommit.time
   const threshold = cutoffTime - days * DAY_MS
   const selectedIndices: number[] = []
-  for (let index = 0; index <= cutoffIndex; index += 1) {
-    const commit = prepared[index]
-    if (commit === undefined) continue
+  for (const [index, commit] of prepared.entries()) {
+    if (index > cutoffIndex) break
     if (commit.time >= threshold && commit.time <= cutoffTime) selectedIndices.push(index)
   }
   const first = selectedIndices[0]
@@ -413,9 +402,8 @@ function selectRangeWindow(
 ): WindowSelection {
   let fromIndex = -1
   let toIndex = -1
-  for (let index = 0; index <= cutoffIndex; index += 1) {
-    const commit = prepared[index]
-    if (commit === undefined) continue
+  for (const [index, commit] of prepared.entries()) {
+    if (index > cutoffIndex) break
     if (commit.sha === from) fromIndex = index
     if (commit.sha === to) toIndex = index
   }
@@ -464,34 +452,25 @@ function selectWindow(
   prepared: readonly PreparedCommit[],
   cutoffIndex: number,
   window: EvolutionWindow,
+  cutoffTime: number,
 ): WindowSelection {
   switch (window.kind) {
     case 'commits':
       return selectCommitWindow(cutoffIndex, window.count)
     case 'days':
-      return selectDayWindow(prepared, cutoffIndex, window.days)
+      return selectDayWindow(prepared, cutoffIndex, window.days, cutoffTime)
     case 'range':
       return selectRangeWindow(prepared, cutoffIndex, window.from, window.to)
   }
-}
-
-function findCommitIndex(prepared: readonly PreparedCommit[], sha: string): number {
-  for (let index = 0; index < prepared.length; index += 1) {
-    const commit = prepared[index]
-    if (commit !== undefined && commit.sha === sha) return index
-  }
-  return -1
 }
 
 function buildResolvedWindow(
   prepared: readonly PreparedCommit[],
   window: EvolutionWindow,
   cutoffIndex: number,
-  selection: WindowSelection,
+  cutoffCommit: PreparedCommit,
 ): ResolvedEvolutionWindow {
-  const cutoffCommit = prepared[cutoffIndex]
-  if (cutoffCommit === undefined)
-    throw new EvolutionInputError('cutoff-not-found', '无法定位观察截止提交')
+  const selection = selectWindow(prepared, cutoffIndex, window, cutoffCommit.time)
   const firstIndex = selection.selectedIndices[0] ?? null
   const lastIndex = selection.selectedIndices.at(-1) ?? null
   const firstCommit = firstIndex === null ? undefined : prepared[firstIndex]
@@ -530,15 +509,11 @@ function resolvePreparedWindow(
   validateWindow(window)
   if (cutoff === '') throw new EvolutionInputError('invalid-cutoff', 'cutoff 不能为空')
   if (prepared.length === 0) return emptyResolvedWindow(window, cutoff)
-  const cutoffIndex = findCommitIndex(prepared, cutoff)
-  if (cutoffIndex < 0)
+  const cutoffIndex = prepared.findIndex((commit) => commit.sha === cutoff)
+  const cutoffCommit = prepared[cutoffIndex]
+  if (cutoffCommit === undefined)
     throw new EvolutionInputError('cutoff-not-found', 'cutoff 不在提交序列中：' + cutoff)
-  return buildResolvedWindow(
-    prepared,
-    window,
-    cutoffIndex,
-    selectWindow(prepared, cutoffIndex, window),
-  )
+  return buildResolvedWindow(prepared, window, cutoffIndex, cutoffCommit)
 }
 
 type SnapshotPoint<T> = { readonly commit: string; readonly index: number; readonly value: T }
@@ -595,9 +570,9 @@ function computeImpacts(
   dependencies: ReadonlyMap<string, readonly string[]>,
 ): ReadonlyMap<string, readonly string[]> {
   const result = new Map<string, readonly string[]>()
-  for (const path of dependencies.keys()) {
+  for (const [path, targets] of dependencies) {
     const visited = new Set<string>()
-    const queue: string[] = [...(dependencies.get(path) ?? [])]
+    const queue: string[] = [...targets]
     for (let position = 0; position < queue.length; position += 1) {
       const current = queue[position]
       if (current === undefined || visited.has(current)) continue
@@ -742,6 +717,7 @@ interface IdentityState {
   readonly firstKind: EvolutionChangeKind
   lastKind: EvolutionChangeKind
   readonly aliases: EvolutionRenameAlias[]
+  readonly co: CoChangeMetrics
   readonly traces: EvolutionFileChangeTrace[]
   readonly commitShas: Set<string>
   readonly commitIndices: Set<number>
@@ -787,7 +763,7 @@ interface EvolutionActivity {
   readonly effectiveCommitShas: readonly string[]
   readonly effectiveCommitIndices: readonly number[]
   readonly identities: readonly IdentityState[]
-  readonly commitIdentityIds: ReadonlyMap<string, readonly number[]>
+  readonly commitIdentities: ReadonlyMap<string, readonly IdentityState[]>
   readonly breakdown: EvolutionChangeBreakdown
   readonly formattingByPath: ReadonlyMap<string, FormattingAccumulator>
 }
@@ -859,6 +835,7 @@ function createIdentity(
       change.kind === 'rename' || change.kind === 'move'
         ? [{ from: startPath, to: change.path, commit: commit.sha }]
         : [],
+    co: { coChangeCount: 0, sameComponentCoChangeCount: 0, crossComponentCoChangeCount: 0 },
     traces: [],
     commitShas: new Set<string>(),
     commitIndices: new Set<number>(),
@@ -879,12 +856,6 @@ function resolveIdentity(
   const existing = state.byPath.get(change.path)
   if (change.kind === 'rename' || change.kind === 'move') {
     const oldPath = change.oldPath
-    if (oldPath === null) {
-      throw new EvolutionInputError(
-        'rename-old-path-missing',
-        '重命名变更必须提供 oldPath：' + commit.sha,
-      )
-    }
     const source = state.byPath.get(oldPath)
     if (existing !== undefined) {
       existing.aliases.push({ from: oldPath, to: change.path, commit: commit.sha })
@@ -942,7 +913,7 @@ interface ActivityState {
   readonly byPath: Map<string, IdentityState>
   readonly effectiveCommitShas: string[]
   readonly effectiveCommitIndices: number[]
-  readonly commitIdentityIds: Map<string, readonly number[]>
+  readonly commitIdentities: Map<string, readonly IdentityState[]>
   readonly formattingByPath: Map<string, FormattingAccumulator>
   readonly production: CategoryAccumulator
   readonly formattingOnly: CategoryAccumulator
@@ -956,7 +927,7 @@ function createActivityState(): ActivityState {
     byPath: new Map<string, IdentityState>(),
     effectiveCommitShas: [],
     effectiveCommitIndices: [],
-    commitIdentityIds: new Map<string, readonly number[]>(),
+    commitIdentities: new Map<string, readonly IdentityState[]>(),
     formattingByPath: new Map<string, FormattingAccumulator>(),
     production: emptyCategory(),
     formattingOnly: emptyCategory(),
@@ -978,7 +949,7 @@ function createActivityState(): ActivityState {
 }
 
 function processActivityCommit(commit: PreparedCommit, state: ActivityState): void {
-  const touched = new Set<number>()
+  const touched = new Set<IdentityState>()
   for (const change of commit.changes) {
     if (change.fileClass !== 'production') {
       addCategoryChange(state.excluded[change.fileClass], commit, change)
@@ -993,12 +964,12 @@ function processActivityCommit(commit: PreparedCommit, state: ActivityState): vo
     addCategoryChange(state.operations[change.kind], commit, change)
     const identity = resolveIdentity(change, commit, state)
     applyIdentityChange(identity, change, commit)
-    touched.add(identity.id)
+    touched.add(identity)
   }
   if (touched.size > 0) {
     state.effectiveCommitShas.push(commit.sha)
     state.effectiveCommitIndices.push(commit.index)
-    state.commitIdentityIds.set(commit.sha, [...touched])
+    state.commitIdentities.set(commit.sha, [...touched])
   }
 }
 
@@ -1030,7 +1001,7 @@ function buildActivity(
     effectiveCommitShas: state.effectiveCommitShas,
     effectiveCommitIndices: state.effectiveCommitIndices,
     identities: state.identities,
-    commitIdentityIds: state.commitIdentityIds,
+    commitIdentities: state.commitIdentities,
     breakdown: {
       production: toCategory(state.production),
       formattingOnly: toCategory(state.formattingOnly),
@@ -1214,11 +1185,8 @@ export interface EvolutionHotspotFile {
 
 interface CoChangeMetrics {
   coChangeCount: number
-  coChangeCommitCount: number
-  coChangePartnerCount: number
   sameComponentCoChangeCount: number
   crossComponentCoChangeCount: number
-  unknownComponentCoChangeCount: number
 }
 
 export interface EvolutionCoChangePair {
@@ -1247,147 +1215,95 @@ interface HotspotBuildContext {
 }
 
 interface PairAccumulator {
-  readonly leftId: number
-  readonly rightId: number
-  count: number
+  readonly left: IdentityState
+  readonly right: IdentityState
   readonly commits: Set<string>
 }
 
 function buildPairAccumulators(
-  commitIdentityIds: ReadonlyMap<string, readonly number[]>,
+  commitIdentities: ReadonlyMap<string, readonly IdentityState[]>,
 ): readonly PairAccumulator[] {
   const pairs = new Map<string, PairAccumulator>()
-  for (const [sha, ids] of commitIdentityIds) {
-    if (ids.length < 2) continue
-    for (let left = 0; left < ids.length; left += 1) {
-      for (let right = left + 1; right < ids.length; right += 1) {
-        const first = ids[left]
-        const second = ids[right]
-        if (first === undefined || second === undefined) continue
-        const leftId = Math.min(first, second)
-        const rightId = Math.max(first, second)
-        const key = leftId + ':' + rightId
-        const current = pairs.get(key) ?? { leftId, rightId, count: 0, commits: new Set<string>() }
-        current.count += 1
-        current.commits.add(sha)
-        pairs.set(key, current)
+  for (const [sha, identities] of commitIdentities) {
+    if (identities.length < 2) continue
+    const earlier: IdentityState[] = []
+    for (const file of identities) {
+      for (const other of earlier) {
+        const left = file.id < other.id ? file : other
+        const right = file.id < other.id ? other : file
+        const key = left.id + ':' + right.id
+        const pair = pairs.get(key) ?? { left, right, commits: new Set<string>() }
+        pair.commits.add(sha)
+        pairs.set(key, pair)
       }
+      earlier.push(file)
     }
   }
   return [...pairs.values()]
 }
 
 function addCoMetrics(
-  metricsById: ReadonlyMap<number, CoChangeMetrics>,
-  id: number,
+  metrics: CoChangeMetrics,
   count: number,
   crossComponent: boolean | null,
 ): void {
-  const metrics = metricsById.get(id)
-  if (metrics === undefined) return
   metrics.coChangeCount += count
-  metrics.coChangePartnerCount += 1
-  if (crossComponent === null) metrics.unknownComponentCoChangeCount += count
-  else if (crossComponent) metrics.crossComponentCoChangeCount += count
+  if (crossComponent === null) return
+  if (crossComponent) metrics.crossComponentCoChangeCount += count
   else metrics.sameComponentCoChangeCount += count
 }
 
-interface CoChangePairContext {
-  readonly pathById: ReadonlyMap<number, string>
-  readonly frequencyById: ReadonlyMap<number, number>
-  readonly componentById: ReadonlyMap<number, string | null>
-  readonly effectiveCommitCount: number
-}
-
-function buildCoChangePair(accumulator: PairAccumulator, context: CoChangePairContext) {
-  const pathA = context.pathById.get(accumulator.leftId)
-  const pathB = context.pathById.get(accumulator.rightId)
-  if (pathA === undefined || pathB === undefined) return null
-  const leftFirst = compareText(pathA, pathB) <= 0
-  const left = leftFirst ? pathA : pathB
-  const right = leftFirst ? pathB : pathA
-  const leftId = leftFirst ? accumulator.leftId : accumulator.rightId
-  const rightId = leftFirst ? accumulator.rightId : accumulator.leftId
-  const leftCount = context.frequencyById.get(leftId) ?? 0
-  const rightCount = context.frequencyById.get(rightId) ?? 0
-  const co = accumulator.count
-  const leftComponent = context.componentById.get(leftId) ?? null
-  const rightComponent = context.componentById.get(rightId) ?? null
+function buildCoChangePair(
+  accumulator: PairAccumulator,
+  effectiveCommitCount: number,
+  componentById: ReadonlyMap<number, string | null>,
+): EvolutionCoChangePair {
+  const leftFirst = compareText(accumulator.left.currentPath, accumulator.right.currentPath) <= 0
+  const left = leftFirst ? accumulator.left : accumulator.right
+  const right = leftFirst ? accumulator.right : accumulator.left
+  const leftCount = left.commitShas.size
+  const rightCount = right.commitShas.size
+  const co = accumulator.commits.size
+  const leftComponent = componentById.get(left.id) ?? null
+  const rightComponent = componentById.get(right.id) ?? null
   const crossComponent =
     leftComponent !== null && rightComponent !== null ? leftComponent !== rightComponent : null
   return {
-    leftId,
-    rightId,
-    pair: {
-      left,
-      right,
-      coChangeCount: co,
-      leftCommitCount: leftCount,
-      rightCommitCount: rightCount,
-      conditionalProbabilityLeftGivenRight: co / rightCount,
-      conditionalProbabilityRightGivenLeft: co / leftCount,
-      jaccard: co / (leftCount + rightCount - co),
-      support: co / context.effectiveCommitCount,
-      leftComponent,
-      rightComponent,
-      crossComponent,
-      commitShas: [...accumulator.commits],
-    },
+    left: left.currentPath,
+    right: right.currentPath,
+    coChangeCount: co,
+    leftCommitCount: leftCount,
+    rightCommitCount: rightCount,
+    conditionalProbabilityLeftGivenRight: co / rightCount,
+    conditionalProbabilityRightGivenLeft: co / leftCount,
+    jaccard: co / (leftCount + rightCount - co),
+    support: co / effectiveCommitCount,
+    leftComponent,
+    rightComponent,
+    crossComponent,
+    commitShas: [...accumulator.commits],
   }
 }
 
 function buildCoChangeData(
-  identities: readonly IdentityState[],
-  commitIdentityIds: ReadonlyMap<string, readonly number[]>,
+  commitIdentities: ReadonlyMap<string, readonly IdentityState[]>,
   effectiveCommitCount: number,
   componentById: ReadonlyMap<number, string | null>,
 ) {
-  const frequencyById = new Map<number, number>()
-  const pathById = new Map<number, string>()
-  const metricsById = new Map<number, CoChangeMetrics>()
-  for (const identity of identities) {
-    frequencyById.set(identity.id, identity.commitShas.size)
-    pathById.set(identity.id, identity.currentPath)
-    metricsById.set(identity.id, {
-      coChangeCount: 0,
-      coChangeCommitCount: 0,
-      coChangePartnerCount: 0,
-      sameComponentCoChangeCount: 0,
-      crossComponentCoChangeCount: 0,
-      unknownComponentCoChangeCount: 0,
-    })
-  }
-  let commitsWithCoChange = 0
-  for (const ids of commitIdentityIds.values()) {
-    if (ids.length < 2) continue
-    commitsWithCoChange += 1
-    for (const id of ids) {
-      const metrics = metricsById.get(id)
-      if (metrics !== undefined) metrics.coChangeCommitCount += 1
-    }
-  }
-  const context: CoChangePairContext = {
-    pathById,
-    frequencyById,
-    componentById,
-    effectiveCommitCount,
-  }
   const pairs: EvolutionCoChangePair[] = []
-  for (const accumulator of buildPairAccumulators(commitIdentityIds)) {
-    const built = buildCoChangePair(accumulator, context)
-    if (built === null) continue
-    pairs.push(built.pair)
-    addCoMetrics(metricsById, built.leftId, built.pair.coChangeCount, built.pair.crossComponent)
-    addCoMetrics(metricsById, built.rightId, built.pair.coChangeCount, built.pair.crossComponent)
+  for (const accumulator of buildPairAccumulators(commitIdentities)) {
+    const pair = buildCoChangePair(accumulator, effectiveCommitCount, componentById)
+    pairs.push(pair)
+    addCoMetrics(accumulator.left.co, pair.coChangeCount, pair.crossComponent)
+    addCoMetrics(accumulator.right.co, pair.coChangeCount, pair.crossComponent)
   }
-  pairs.sort(
+  return pairs.sort(
     (left, right) =>
       right.coChangeCount - left.coChangeCount ||
       right.jaccard - left.jaccard ||
       compareText(left.left, right.left) ||
       compareText(left.right, right.right),
   )
-  return { pairs, metricsById, commitsWithCoChange }
 }
 
 function deriveBoundarySizes(
@@ -1543,8 +1459,7 @@ function buildHotspotFile(
     addedInWindow: identity.firstKind === 'add',
     deletedAtEnd: identity.lastKind === 'delete',
     modificationFrequency: frequency,
-    modificationFrequencyShare:
-      context.effectiveCommitCount > 0 ? frequency / context.effectiveCommitCount : 0,
+    modificationFrequencyShare: frequency / context.effectiveCommitCount,
     linesAdded: size.linesAdded,
     linesRemoved: size.linesRemoved,
     codeChurn: size.codeChurn,
@@ -1742,33 +1657,15 @@ export function evaluateEvolutionWindow(input: EvolutionHotspotInput): Evolution
       componentForIdentity(identity, input.layerMap, snapshots.graphStart, snapshots.graphEnd),
     )
   }
-  const coChange = buildCoChangeData(
-    activity.identities,
-    activity.commitIdentityIds,
-    effectiveCommitCount,
-    componentById,
-  )
+  const pairs = buildCoChangeData(activity.commitIdentities, effectiveCommitCount, componentById)
   const files = activity.identities
-    .map((identity) =>
-      buildHotspotFile(
-        identity,
-        context,
-        coChange.metricsById.get(identity.id) ?? {
-          coChangeCount: 0,
-          coChangeCommitCount: 0,
-          coChangePartnerCount: 0,
-          sameComponentCoChangeCount: 0,
-          crossComponentCoChangeCount: 0,
-          unknownComponentCoChangeCount: 0,
-        },
-      ),
-    )
+    .map((identity) => buildHotspotFile(identity, context, identity.co))
     .sort(compareHotspotFiles)
     .map((file, index) => ({ ...file, rank: index + 1 }))
   return {
     algorithmVersion: EVOLUTION_ALGORITHM_VERSION,
     status: 'measured',
-    missingReasons: hotspotMissingReasons(files, snapshots, coChange.pairs),
+    missingReasons: hotspotMissingReasons(files, snapshots, pairs),
     window: resolved,
     thresholds,
     snapshots: {
@@ -1785,7 +1682,7 @@ export function evaluateEvolutionWindow(input: EvolutionHotspotInput): Evolution
     },
     changeBreakdown: activity.breakdown,
     files,
-    coChanges: coChange.pairs,
+    coChanges: pairs,
     intersections: buildIntersections(files),
   }
 }
@@ -1946,7 +1843,7 @@ function buildPropagationFile(
 ): EvolutionPropagationFile {
   const frequency = identity.commitShas.size
   const weight = frequency / context.effectiveCommitCount
-  const normalizedWeight = context.totalFrequency > 0 ? frequency / context.totalFrequency : 0
+  const normalizedWeight = frequency / context.totalFrequency
   let impactedFiles: readonly string[] = []
   let impactedFileCount: number | null = null
   if (context.graphEnd !== null) {
@@ -1988,26 +1885,26 @@ function propagationAggregates(
   effectiveCommitCount: number,
   totalFrequency: number,
 ) {
-  const covered = files.every((file) => file.impactedFileCount !== null)
   const weightSum = totalFrequency / effectiveCommitCount
   const normalizedWeightSum = files.reduce((sum, file) => sum + file.normalizedWeight, 0)
-  if (!covered) {
-    return {
-      covered,
-      weightSum,
-      normalizedWeightSum,
-      totalExposure: null,
-      weightedAverageImpact: null,
-      normalizedWeightedPropagationCost: null,
+  let totalExposure = 0
+  let weightedAverageImpact = 0
+  for (const file of files) {
+    if (file.impactedFileCount === null || file.exposure === null) {
+      return {
+        covered: false,
+        weightSum,
+        normalizedWeightSum,
+        totalExposure: null,
+        weightedAverageImpact: null,
+        normalizedWeightedPropagationCost: null,
+      }
     }
+    totalExposure += file.exposure
+    weightedAverageImpact += file.normalizedWeight * file.impactedFileCount
   }
-  const totalExposure = files.reduce((sum, file) => sum + (file.exposure ?? 0), 0)
-  const weightedAverageImpact = files.reduce(
-    (sum, file) => sum + file.normalizedWeight * (file.impactedFileCount ?? 0),
-    0,
-  )
   return {
-    covered,
+    covered: true,
     weightSum,
     normalizedWeightSum,
     totalExposure,

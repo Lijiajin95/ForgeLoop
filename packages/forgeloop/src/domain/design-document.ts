@@ -17,9 +17,8 @@ export const UNTITLED_DOCUMENT = '未命名设计文档'
 const DOCUMENT_DIRECTIVE = /^\s*(?:设计文档|文档)\s*[：:]\s*([\s\S]*)$/i
 
 export function documentDirectiveOf(text: string): { path: string } | null {
-  const match = DOCUMENT_DIRECTIVE.exec(text)
-  if (!match) return null
-  return { path: (match[1] ?? '').trim() }
+  const path = DOCUMENT_DIRECTIVE.exec(text)?.[1]
+  return path === undefined ? null : { path: path.trim() }
 }
 
 function titleOf(text: string): string {

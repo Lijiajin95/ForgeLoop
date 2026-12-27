@@ -83,6 +83,13 @@ export async function registerForgeLoopPreset(
   }
 }
 
+const PRODUCT_PRESET = {
+  id: FORGELOOP_PRODUCT_PRESET,
+  name: 'ForgeLoop 产品分析',
+  description: '产品分析与独立评审：只暴露只读业务工具',
+  allow: PRODUCT_TOOL_ALLOWLIST,
+}
+
 /** 各原生子角色的 preset：只组合一个工具守卫，不创建第二份 ForgeLoop 运行时。 */
 const SUBAGENT_PRESETS: ReadonlyArray<{
   readonly id: string
@@ -90,12 +97,7 @@ const SUBAGENT_PRESETS: ReadonlyArray<{
   readonly description: string
   readonly allow: readonly string[]
 }> = [
-  {
-    id: FORGELOOP_PRODUCT_PRESET,
-    name: 'ForgeLoop 产品分析',
-    description: '产品分析与独立评审：只暴露只读业务工具',
-    allow: PRODUCT_TOOL_ALLOWLIST,
-  },
+  PRODUCT_PRESET,
   {
     id: FORGELOOP_REVIEW_PRESET,
     name: 'ForgeLoop 独立评审',
@@ -176,8 +178,7 @@ export async function registerForgeLoopProductPreset(
   if (!registry) {
     return { ok: false, reason: '宿主没有 agentPresets 服务；ForgeLoop 产品分析 preset 未注册' }
   }
-  const preset = SUBAGENT_PRESETS.find((item) => item.id === FORGELOOP_PRODUCT_PRESET)
-  if (!preset) return { ok: false, reason: 'ForgeLoop 产品分析 preset 定义缺失' }
+  const preset = PRODUCT_PRESET
   try {
     const dispose = await registry.register({
       id: preset.id,

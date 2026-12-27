@@ -226,7 +226,7 @@ export class Repository extends DevSessionStore {
     const row = this.db
       .prepare('SELECT MAX(version) AS version FROM requirement_versions WHERE req_id = ?')
       .get(reqId)
-    return row ? num(row, 'version') : 0
+    return num(row, 'version')
   }
 
   appendVersion(input: {
@@ -240,8 +240,8 @@ export class Repository extends DevSessionStore {
     const requirement = this.getRequirement(input.reqId)
     if (!requirement) throw new RuleViolationError(`未找到需求 ${input.reqId}`)
     if (!input.text.trim()) throw new RuleViolationError('需求修订原文不能为空')
-    const next = this.latestVersionNumber(input.reqId) + 1
     this.db.transaction(() => {
+      const next = this.latestVersionNumber(input.reqId) + 1
       this.db.handle
         .prepare(
           `INSERT INTO requirement_versions (req_id, version, text, created_at, revised_by, source)
@@ -293,12 +293,10 @@ export class Repository extends DevSessionStore {
   }
 
   listRequirements(project?: string): Requirement[] {
-    const rows =
-      project !== undefined && project !== ''
-        ? this.db.handle
-            .prepare('SELECT req_id FROM requirements WHERE project = ? ORDER BY created_at DESC')
-            .all(project)
-        : this.db.prepare('SELECT req_id FROM requirements ORDER BY created_at DESC').all()
+    const filter = projectClause(project, 'WHERE')
+    const rows = this.db
+      .prepare(`SELECT req_id FROM requirements${filter.clause} ORDER BY created_at DESC`)
+      .all(...filter.params)
     return rows
       .map((row) => this.getRequirement(text(row, 'req_id')))
       .filter((requirement): requirement is Requirement => requirement !== null)
@@ -525,7 +523,7 @@ export class Repository extends DevSessionStore {
     const row = this.db
       .prepare('SELECT MAX(plan_version) AS version FROM requirement_task_plans WHERE req_id = ?')
       .get(reqId)
-    return (row ? num(row, 'version') : 0) + 1
+    return num(row, 'version') + 1
   }
 
   recordTaskPlan(plan: TaskPlan): void {
@@ -597,14 +595,7 @@ export class Repository extends DevSessionStore {
     const row = this.db
       .prepare('SELECT * FROM requirement_plan_approvals WHERE req_id = ? AND plan_version = ?')
       .get(reqId, planVersion)
-    if (!row) return null
-    return {
-      requirementId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      approvedBy: text(row, 'approved_by'),
-      source: text(row, 'source'),
-      approvedAt: text(row, 'approved_at'),
-    }
+    return row ? planApprovalFromRow(row) : null
   }
 
   latestPlanApproval(reqId: string): TaskPlanApproval | null {
@@ -613,14 +604,7 @@ export class Repository extends DevSessionStore {
         'SELECT * FROM requirement_plan_approvals WHERE req_id = ? ORDER BY plan_version DESC LIMIT 1',
       )
       .get(reqId)
-    if (!row) return null
-    return {
-      requirementId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      approvedBy: text(row, 'approved_by'),
-      source: text(row, 'source'),
-      approvedAt: text(row, 'approved_at'),
-    }
+    return row ? planApprovalFromRow(row) : null
   }
 
   recordAdmission(input: {
@@ -1237,13 +1221,13 @@ export class Repository extends DevSessionStore {
     const row = this.db
       .prepare('SELECT COUNT(*) AS count FROM requirement_dev_clarifications WHERE req_id = ?')
       .get(reqId)
-    return row ? num(row, 'count') : 0
+    return num(row, 'count')
   }
   grantCount(reqId: string): number {
     const row = this.db
       .prepare('SELECT COUNT(*) AS count FROM requirement_grants WHERE req_id = ?')
       .get(reqId)
-    return 1 + (row ? num(row, 'count') : 0)
+    return 1 + num(row, 'count')
   }
 
   appendGrant(reqId: string, grantedBy: string, now: string): number {
@@ -1323,7 +1307,7 @@ export class Repository extends DevSessionStore {
            FROM requirement_budget_extensions WHERE req_id = ?`,
         )
         .get(input.reqId)
-      const seq = row ? num(row, 'next_seq') : 1
+      const seq = num(row, 'next_seq', 1)
       this.db
         .prepare(
           `INSERT INTO requirement_budget_extensions
@@ -1415,49 +1399,33 @@ export class Repository extends DevSessionStore {
   }
 
   pendingRequests(project?: string): ServiceRequestRecord[] {
-    const rows =
-      project !== undefined && project !== ''
-        ? this.db.handle
-            .prepare(
-              "SELECT * FROM service_requests WHERE state = 'pending' AND project = ? ORDER BY created_at",
-            )
-            .all(project)
-        : this.db.handle
-            .prepare("SELECT * FROM service_requests WHERE state = 'pending' ORDER BY created_at")
-            .all()
+    const filter = projectClause(project, 'AND')
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM service_requests WHERE state = 'pending'${filter.clause} ORDER BY created_at`,
+      )
+      .all(...filter.params)
     return rows.map(requestFromRow)
   }
 
   activeRequests(project?: string): ServiceRequestRecord[] {
-    const rows =
-      project !== undefined && project !== ''
-        ? this.db.handle
-            .prepare(
-              "SELECT * FROM service_requests WHERE state IN ('pending', 'claimed') AND project = ? ORDER BY created_at",
-            )
-            .all(project)
-        : this.db.handle
-            .prepare(
-              "SELECT * FROM service_requests WHERE state IN ('pending', 'claimed') ORDER BY created_at",
-            )
-            .all()
+    const filter = projectClause(project, 'AND')
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM service_requests WHERE state IN ('pending', 'claimed')${filter.clause} ORDER BY created_at`,
+      )
+      .all(...filter.params)
     return rows.map(requestFromRow)
   }
 
   claimNextRequest(owner: string, now: string, project?: string): ServiceRequestRecord | null {
     return this.db.transaction(() => {
-      const candidate =
-        project !== undefined && project !== ''
-          ? this.db.handle
-              .prepare(
-                "SELECT request_id FROM service_requests WHERE state = 'pending' AND project = ? ORDER BY created_at LIMIT 1",
-              )
-              .get(project)
-          : this.db.handle
-              .prepare(
-                "SELECT request_id FROM service_requests WHERE state = 'pending' ORDER BY created_at LIMIT 1",
-              )
-              .get()
+      const filter = projectClause(project, 'AND')
+      const candidate = this.db
+        .prepare(
+          `SELECT request_id FROM service_requests WHERE state = 'pending'${filter.clause} ORDER BY created_at LIMIT 1`,
+        )
+        .get(...filter.params)
       if (!candidate) return null
       const requestId = text(candidate, 'request_id')
       const result = this.db.handle
@@ -1610,16 +1578,7 @@ export class Repository extends DevSessionStore {
     return result.changes
   }
 
-  recordCandidate(candidate: {
-    reqId: string
-    planVersion: number
-    sha256: string
-    tarball: string
-    files: readonly string[]
-    gitHead: string
-    builtAt: string
-    evidenceDir: string
-  }): void {
+  recordCandidate(candidate: CandidateInput): void {
     this.db
       .prepare(
         `INSERT INTO requirement_candidates
@@ -1641,54 +1600,17 @@ export class Repository extends DevSessionStore {
       )
   }
 
-  latestCandidateBuild(reqId: string): {
-    reqId: string
-    planVersion: number
-    candidateSha256: string
-    verificationSha256: string
-    packageVersion: string
-    artifactSha256: string
-    tarball: string
-    files: string[]
-    gitHead: string
-    builtAt: string
-    evidenceDir: string
-  } | null {
+  latestCandidateBuild(reqId: string): CandidateBuildRecord | null {
     const row = this.db
       .prepare(
         `SELECT * FROM requirement_candidate_builds
          WHERE req_id = ? ORDER BY built_at DESC LIMIT 1`,
       )
       .get(reqId)
-    if (!row) return null
-    return {
-      reqId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      candidateSha256: text(row, 'candidate_sha256'),
-      verificationSha256: text(row, 'verification_sha256'),
-      packageVersion: text(row, 'package_version'),
-      artifactSha256: text(row, 'artifact_sha256'),
-      tarball: text(row, 'tarball'),
-      files: parseStringList(text(row, 'files_json')),
-      gitHead: text(row, 'git_head'),
-      builtAt: text(row, 'built_at'),
-      evidenceDir: text(row, 'evidence_dir'),
-    }
+    return row ? candidateBuildFromRow(row) : null
   }
 
-  candidate(
-    reqId: string,
-    planVersion: number,
-  ): {
-    reqId: string
-    planVersion: number
-    sha256: string
-    tarball: string
-    files: string[]
-    gitHead: string
-    builtAt: string
-    evidenceDir: string
-  } | null {
+  candidate(reqId: string, planVersion: number): CandidateRecord | null {
     const row = this.db
       .prepare('SELECT * FROM requirement_candidates WHERE req_id = ? AND plan_version = ?')
       .get(reqId, planVersion)
@@ -1705,19 +1627,7 @@ export class Repository extends DevSessionStore {
     }
   }
 
-  recordCandidateBuild(build: {
-    reqId: string
-    planVersion: number
-    candidateSha256: string
-    verificationSha256: string
-    packageVersion: string
-    artifactSha256: string
-    tarball: string
-    files: readonly string[]
-    gitHead: string
-    builtAt: string
-    evidenceDir: string
-  }): void {
+  recordCandidateBuild(build: CandidateBuildInput): void {
     this.db
       .prepare(
         `INSERT INTO requirement_candidate_builds
@@ -1746,59 +1656,17 @@ export class Repository extends DevSessionStore {
       )
   }
 
-  candidateBuild(
-    reqId: string,
-    planVersion: number,
-  ): {
-    reqId: string
-    planVersion: number
-    candidateSha256: string
-    verificationSha256: string
-    packageVersion: string
-    artifactSha256: string
-    tarball: string
-    files: string[]
-    gitHead: string
-    builtAt: string
-    evidenceDir: string
-  } | null {
+  candidateBuild(reqId: string, planVersion: number): CandidateBuildRecord | null {
     const row = this.db
       .prepare(
         `SELECT * FROM requirement_candidate_builds
          WHERE req_id = ? AND plan_version = ? ORDER BY built_at DESC LIMIT 1`,
       )
       .get(reqId, planVersion)
-    if (!row) return null
-    return {
-      reqId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      candidateSha256: text(row, 'candidate_sha256'),
-      verificationSha256: text(row, 'verification_sha256'),
-      packageVersion: text(row, 'package_version'),
-      artifactSha256: text(row, 'artifact_sha256'),
-      tarball: text(row, 'tarball'),
-      files: parseStringList(text(row, 'files_json')),
-      gitHead: text(row, 'git_head'),
-      builtAt: text(row, 'built_at'),
-      evidenceDir: text(row, 'evidence_dir'),
-    }
+    return row ? candidateBuildFromRow(row) : null
   }
 
-  recordDeployment(deployment: {
-    reqId: string
-    planVersion: number
-    candidateSha256: string
-    packageVersion: string
-    targetProfile: string
-    artifactSha256: string
-    runtimeVersion: string
-    state: string
-    checks: readonly unknown[]
-    evidenceDir: string
-    recordedBy: string
-    source: string
-    recordedAt: string
-  }): void {
+  recordDeployment(deployment: DeploymentInput): void {
     this.db
       .prepare(
         `INSERT INTO requirement_deployments
@@ -1830,24 +1698,7 @@ export class Repository extends DevSessionStore {
       )
   }
 
-  deployment(
-    reqId: string,
-    planVersion: number,
-  ): {
-    reqId: string
-    planVersion: number
-    candidateSha256: string
-    packageVersion: string
-    targetProfile: string
-    artifactSha256: string
-    runtimeVersion: string
-    state: string
-    checks: unknown[]
-    evidenceDir: string
-    recordedBy: string
-    source: string
-    recordedAt: string
-  } | null {
+  deployment(reqId: string, planVersion: number): DeploymentRecord | null {
     const row = this.db
       .prepare(
         `SELECT * FROM requirement_deployments
@@ -1892,6 +1743,87 @@ export class Repository extends DevSessionStore {
     const row = this.db.prepare('SELECT value FROM runtime_meta WHERE key = ?').get(key)
     return row ? text(row, 'value') : null
   }
+}
+
+type CandidateRecord = {
+  reqId: string
+  planVersion: number
+  sha256: string
+  tarball: string
+  files: string[]
+  gitHead: string
+  builtAt: string
+  evidenceDir: string
+}
+
+type CandidateInput = Omit<CandidateRecord, 'files'> & { files: readonly string[] }
+
+type CandidateBuildRecord = {
+  reqId: string
+  planVersion: number
+  candidateSha256: string
+  verificationSha256: string
+  packageVersion: string
+  artifactSha256: string
+  tarball: string
+  files: string[]
+  gitHead: string
+  builtAt: string
+  evidenceDir: string
+}
+
+type CandidateBuildInput = Omit<CandidateBuildRecord, 'files'> & { files: readonly string[] }
+
+type DeploymentRecord = {
+  reqId: string
+  planVersion: number
+  candidateSha256: string
+  packageVersion: string
+  targetProfile: string
+  artifactSha256: string
+  runtimeVersion: string
+  state: string
+  checks: unknown[]
+  evidenceDir: string
+  recordedBy: string
+  source: string
+  recordedAt: string
+}
+
+type DeploymentInput = Omit<DeploymentRecord, 'checks'> & { checks: readonly unknown[] }
+
+function candidateBuildFromRow(row: Row): CandidateBuildRecord {
+  return {
+    reqId: text(row, 'req_id'),
+    planVersion: num(row, 'plan_version'),
+    candidateSha256: text(row, 'candidate_sha256'),
+    verificationSha256: text(row, 'verification_sha256'),
+    packageVersion: text(row, 'package_version'),
+    artifactSha256: text(row, 'artifact_sha256'),
+    tarball: text(row, 'tarball'),
+    files: parseStringList(text(row, 'files_json')),
+    gitHead: text(row, 'git_head'),
+    builtAt: text(row, 'built_at'),
+    evidenceDir: text(row, 'evidence_dir'),
+  }
+}
+
+function planApprovalFromRow(row: Row): TaskPlanApproval {
+  return {
+    requirementId: text(row, 'req_id'),
+    planVersion: num(row, 'plan_version'),
+    approvedBy: text(row, 'approved_by'),
+    source: text(row, 'source'),
+    approvedAt: text(row, 'approved_at'),
+  }
+}
+
+function projectClause(
+  project: string | undefined,
+  connector: 'WHERE' | 'AND',
+): { clause: string; params: string[] } {
+  if (project === undefined || project === '') return { clause: '', params: [] }
+  return { clause: ` ${connector} project = ?`, params: [project] }
 }
 
 function requestFromRow(row: Row): ServiceRequestRecord {

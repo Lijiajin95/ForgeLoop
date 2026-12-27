@@ -188,10 +188,9 @@ async function gitPathTimes(projectPath: string, limit: number): Promise<Map<str
   ])
   if (result.code !== 0) return times
   for (const chunk of result.stdout.split('\x01').slice(1)) {
-    const lines = chunk.split(/\r?\n/).map((line) => line.trim())
-    const time = lines[0] ?? ''
-    if (!time) continue
-    for (const path of lines.slice(1)) {
+    const [time, ...paths] = chunk.split(/\r?\n/).map((line) => line.trim())
+    if (time === undefined || time === '') continue
+    for (const path of paths) {
       if (path && !times.has(path)) times.set(path, time)
     }
   }
@@ -290,8 +289,8 @@ function collectAcceptance(input: {
       continue
     }
     const lines = text.split(/\r?\n/)
-    for (let index = 0; index < lines.length; index += 1) {
-      const match = TEST_TITLE.exec(lines[index] ?? '')
+    for (const [index, line] of lines.entries()) {
+      const match = TEST_TITLE.exec(line)
       if (!match) continue
       if (materials.length >= input.limitTitles) {
         input.skipped.push(`验收用例超过 ${input.limitTitles} 条，只取前 ${input.limitTitles} 条`)
