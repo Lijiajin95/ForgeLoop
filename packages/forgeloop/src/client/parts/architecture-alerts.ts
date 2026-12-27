@@ -55,7 +55,7 @@ export function commitAlerts(alerts: Alerts, head: string | null, zh: boolean) {
     states.new[lang] + ' ' + alerts.added,
     states.worsening[lang] + ' ' + alerts.worsened,
     states.reappeared[lang] + ' ' + alerts.reappeared,
-    (zh ? '消除 ' : 'Resolved ') + alerts.resolved,
+    (zh ? '退出 ' : 'Exited ') + alerts.resolved,
     (zh ? '不可比 ' : 'Incomparable ') + alerts.incomparable,
   ].join(' · ')
   const hasAlerts = alerts.items.length > 0

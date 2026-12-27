@@ -551,6 +551,8 @@ function semanticMappingOf(input: {
 }
 
 interface SeriesEntry {
+  readonly productionChanged: boolean
+  readonly expiredCommit: string | null
   readonly commit: string
   readonly committedAt: string
   readonly fileCount: number
@@ -633,6 +635,11 @@ function commitSeriesEntry(input: {
     entry: {
       commit: input.info.sha,
       committedAt: input.info.committedAt,
+      productionChanged:
+        input.windowCommits[input.windowIndex]?.files.some(
+          (file) => file.fileClass === 'production',
+        ) ?? false,
+      expiredCommit: input.windowCommits[input.windowIndex - 90]?.sha ?? null,
       ...complexityTotals(files),
       decouplingScore: decoupling.score,
       riskActive: risks.status === 'insufficient-samples' && active === 0 ? null : active,
@@ -1174,6 +1181,27 @@ export interface P1CollectionSummary {
   }
 }
 
+function growthSummary(aggregate: ReturnType<typeof aggregateComplexity>) {
+  const growth = aggregate.growth
+  return growth === null
+    ? null
+    : {
+        added: growth.added,
+        removed: growth.removed,
+        net: growth.net,
+        growthRate: growth.growthRate,
+      }
+}
+
+function propagationSummary(last: ReturnType<typeof evaluateWeightedPropagationCost> | undefined) {
+  return {
+    status: last?.status ?? 'missing',
+    totalExposure: last?.totalExposure ?? null,
+    normalizedWeightedPropagationCost: last?.normalizedWeightedPropagationCost ?? null,
+    normalizedDependentExposure: last?.normalizedDependentExposure ?? null,
+  }
+}
+
 function summaryOf(input: {
   readonly project: string
   readonly generatedAt: string
@@ -1238,14 +1266,7 @@ function summaryOf(input: {
         highComplexity: input.refAggregate.highComplexity,
         hugeFunctions: input.refAggregate.hugeFunctions,
         concentration: input.refAggregate.concentration,
-        growth: input.refAggregate.growth
-          ? {
-              added: input.refAggregate.growth.added,
-              removed: input.refAggregate.growth.removed,
-              net: input.refAggregate.growth.net,
-              growthRate: input.refAggregate.growth.growthRate,
-            }
-          : null,
+        growth: growthSummary(input.refAggregate),
       },
       decoupling: {
         score: input.refDecoupling?.score ?? null,
@@ -1259,11 +1280,7 @@ function summaryOf(input: {
         effectiveProductionCommitCount: report.denominators.effectiveProductionCommitCount,
         missingReasons: report.missingReasons.map((reason) => reason.code),
       })),
-      weightedPropagation: {
-        status: last?.status ?? 'missing',
-        totalExposure: last?.totalExposure ?? null,
-        normalizedWeightedPropagationCost: last?.normalizedWeightedPropagationCost ?? null,
-      },
+      weightedPropagation: propagationSummary(last),
       semanticMapping: {
         formalMappings: input.semantic.counts.confirmedFormal,
         candidateMappings: input.semantic.counts.candidates,

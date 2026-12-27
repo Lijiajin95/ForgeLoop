@@ -31,6 +31,47 @@ function point(commit: string, parent: string | null, reading?: RiskSample): Ris
 }
 
 describe('P1 observed risk transitions', () => {
+  it('separates rolling exits from source changes and leaves historical gaps unclassified', () => {
+    const kind = 'high-churn-shared-module'
+    const start = {
+      ...point('a', null),
+      evaluated: [kind],
+      samples: [{ ...sample('new'), kind, commits: ['old'] }],
+    }
+    const end = {
+      ...point('b', 'a'),
+      evaluated: [kind],
+      samples: [{ ...sample('resolved'), kind }],
+    }
+    const rolling = { ...end, productionChanged: false, expiredCommit: 'old' }
+    expect(riskHistory([start, rolling]).events.at(-1)).toMatchObject({
+      state: 'resolved',
+      reason: 'window-roll',
+    })
+    expect(
+      riskHistory([start, { ...rolling, productionChanged: true }]).events.at(-1),
+    ).toMatchObject({ reason: 'mixed-inputs' })
+    expect(
+      riskHistory([start, { ...end, productionChanged: true, expiredCommit: undefined }]).events.at(
+        -1,
+      ),
+    ).toMatchObject({ reason: 'source-change' })
+    expect(
+      riskHistory([start, { ...rolling, expiredCommit: 'unrelated' }]).events.at(-1),
+    ).toMatchObject({ reason: 'unknown' })
+    expect(riskHistory([start, end]).events.at(-1)).toMatchObject({ reason: 'unknown' })
+    expect(riskHistory([start, { ...rolling, method: 'v2' }]).events.at(-1)).toMatchObject({
+      state: 'incomparable',
+      reason: 'method-change',
+    })
+    expect(
+      riskHistory([
+        start,
+        { ...rolling, samples: [{ ...sample('resolved'), kind, identified: false }] },
+      ]).events.at(-1),
+    ).toMatchObject({ state: 'incomparable', reason: 'identity-gap' })
+  })
+
   it('counts changes of state once, considers the first observed risk left-censored and restarts after recurrence', () => {
     const history = riskHistory([
       point('a', null, sample('new')),

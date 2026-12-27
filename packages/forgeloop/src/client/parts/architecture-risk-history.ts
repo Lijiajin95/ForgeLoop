@@ -10,10 +10,22 @@ const labels: Readonly<Record<string, readonly [string, string]>> = {
   worsening: ['指标升高', 'Increased'],
   improving: ['指标降低', 'Decreased'],
   mixed: ['指标变化方向不一', 'Mixed changes'],
-  resolved: ['消除事件', 'Resolutions'],
+  resolved: ['退出事件', 'Exits'],
   reappeared: ['复发', 'Recurrences'],
   incomparable: ['不可比', 'Incomparable'],
   unobserved: ['未观测', 'Unobserved'],
+}
+
+const reasons: Readonly<Record<string, readonly [string, string]>> = {
+  'window-roll': [
+    '观察窗口滚动，生产源码未变',
+    'Observation window rolled without production edits',
+  ],
+  'mixed-inputs': ['生产源码和历史窗口同时变化', 'Both production code and window changed'],
+  'source-change': ['本次有生产源码变更', 'Production code changed'],
+  'method-change': ['算法或阈值变化', 'Method or thresholds changed'],
+  'identity-gap': ['文件或函数身份无法核实', 'File or function identity unavailable'],
+  unknown: ['缺少归因证据', 'No attribution evidence'],
 }
 
 function commit(sha: string | null) {
@@ -70,6 +82,7 @@ function historyRow(item: Instance, events: History['events'], lang: 0 | 1) {
           commit(event.commit),
           ' · ',
           labels[event.state]?.[lang] ?? event.state,
+          event.reason !== undefined ? ' · ' + (reasons[event.reason]?.[lang] ?? event.reason) : '',
           ...event.changes.map((change) =>
             h(
               'span',
@@ -114,8 +127,8 @@ export function RiskHistoryPanel(props: { t: Translator; history: History }) {
       'p',
       { className: 'flb-rel-note' },
       lang === 0
-        ? '按第一父提交比较。窗口起点已有的风险单列。消除只计可核实的活跃到解除转换，指标升降仅描述观测值。'
-        : 'Compared along first-parent history. Risks present at the start are counted separately. Only verified active-to-resolved transitions count as resolutions. Trends refer to measured values.',
+        ? '按第一父提交比较。窗口起点已有的风险单列。退出表示该风险不再命中规则。窗口滚动也会导致退出，修复成功需另行复验。'
+        : 'Compared along first-parent history. Risks present at the start are counted separately. An exit means a rule no longer matches. Rolling windows can cause exits. Repairs require separate verification.',
     ),
     h(
       'p',

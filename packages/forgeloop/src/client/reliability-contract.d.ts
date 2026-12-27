@@ -815,6 +815,8 @@ declare namespace ReliabilityContract {
     readonly totalExposure: number | null
     readonly weightedAverageImpact: number | null
     readonly normalizedWeightedPropagationCost: number | null
+    readonly normalizedDependentExposure?: number | null
+    readonly topDependents?: readonly unknown[]
     readonly graph: unknown
     readonly missingReasons: readonly string[]
     readonly topExposure: readonly unknown[]
@@ -863,6 +865,7 @@ declare namespace ReliabilityContract {
       readonly kind: string
       readonly commit: string
       readonly state: string
+      readonly reason?: string | undefined
       readonly changes: readonly {
         readonly key: string
         readonly before: number

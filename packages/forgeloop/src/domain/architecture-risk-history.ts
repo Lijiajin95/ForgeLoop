@@ -1,4 +1,5 @@
 export interface RiskSample {
+  readonly commits?: readonly string[] | undefined
   readonly id: string
   readonly object: string
   readonly kind: string
@@ -9,6 +10,8 @@ export interface RiskSample {
 }
 
 export interface RiskFrame {
+  readonly productionChanged?: boolean | undefined
+  readonly expiredCommit?: string | undefined
   readonly commit: string
   readonly parent: string | null
   readonly method: string | null
@@ -29,6 +32,7 @@ type State =
   | 'incomparable'
 type Change = { key: string; before: number; after: number }
 type Event = {
+  reason?: string | undefined
   id: string
   object: string
   kind: string
@@ -174,6 +178,48 @@ function classify(
   return { state, changes: [] }
 }
 
+const rollingKinds = new Set([
+  'high-churn-shared-module',
+  'divergent-change',
+  'change-coupling',
+  'shotgun-surgery',
+])
+
+function incomparableReason(
+  row: RiskSample,
+  prior: RiskSample | undefined,
+  current: RiskFrame,
+  previous: RiskFrame | undefined,
+) {
+  if (
+    previous?.method !== current.method ||
+    (prior !== undefined && prior.thresholds !== row.thresholds)
+  )
+    return 'method-change'
+  if (!row.identified || prior?.identified === false) return 'identity-gap'
+  return undefined
+}
+
+function windowExit(row: RiskSample, prior: RiskSample | undefined, current: RiskFrame) {
+  if (!rollingKinds.has(row.kind) || current.expiredCommit === undefined) return undefined
+  if (prior?.commits?.includes(current.expiredCommit) !== true) return undefined
+  return current.productionChanged === true ? 'mixed-inputs' : 'window-roll'
+}
+
+function exitReason(
+  state: State,
+  row: RiskSample,
+  prior: RiskSample | undefined,
+  { current, previous }: { current: RiskFrame; previous: RiskFrame | undefined },
+) {
+  if (state === 'incomparable') return incomparableReason(row, prior, current, previous)
+  if (state !== 'resolved') return undefined
+  if (current.productionChanged === undefined) return 'unknown'
+  return (
+    windowExit(row, prior, current) ?? (current.productionChanged ? 'source-change' : 'unknown')
+  )
+}
+
 function eventChanged(state: State, instance: Instance) {
   if (state === 'persisting') return false
   if (state === 'resolved' || state === 'incomparable' || state === 'unobserved')
@@ -216,6 +262,7 @@ export function riskHistory(frames: readonly RiskFrame[]): RiskHistory {
           object: row.object,
           state,
           changes,
+          reason: exitReason(state, row, prior.get(id), { current, previous }),
           commit: current.commit,
         })
       }

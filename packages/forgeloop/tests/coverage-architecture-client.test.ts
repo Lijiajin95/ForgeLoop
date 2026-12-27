@@ -747,6 +747,10 @@ function detail(): ReliabilityContract.ArchitectureP1View {
         totalExposure: 5,
         weightedAverageImpact: 5,
         normalizedWeightedPropagationCost: 0.125,
+        normalizedDependentExposure: 0.375,
+        topDependents: [
+          { path: 'src/core.ts', modificationFrequency: 3, dependentCount: 15, exposure: 45 },
+        ],
         graph: { complete: true, snapshotCommit: last },
         missingReasons: [],
         topExposure: [],
@@ -827,6 +831,8 @@ describe('Selected architecture snapshot', () => {
       )
       expect(citations.text).toContain('REQ-7 · src/1.ts aaaaaaaa mapping.md')
       expect(view.find('code', 'aaaaaaaa').props['title']).toBe(first)
+      expect(view.attr('data-p1-propagation', 'true').text).toContain('0.3750')
+      expect(view.attr('data-p1-dependent', 'src/core.ts').text).toContain('15')
       expect(view.attr('data-p1-propagation', 'true').text).toContain('0.1250')
       view.change(view.attr('data-p1-window', 'true'), 'last-30-days')
       expect(view.attr('data-p1-propagation', 'true').text).not.toContain('0.1250')
@@ -1007,8 +1013,8 @@ describe('Risk deltas for the selected commit', () => {
       expect(panel).toContain(cn ? '第一父提交' : 'first parent')
       expect(panel).toContain(
         cn
-          ? '新增 1 · 加剧 1 · 复发 1 · 消除 2 · 不可比 4'
-          : 'New 1 · Worsened 1 · Reappeared 1 · Resolved 2 · Incomparable 4',
+          ? '新增 1 · 加剧 1 · 复发 1 · 退出 2 · 不可比 4'
+          : 'New 1 · Worsened 1 · Reappeared 1 · Exited 2 · Incomparable 4',
       )
       expect(panel).toContain('bbbbbbbb')
       expect(panel).not.toContain(last)

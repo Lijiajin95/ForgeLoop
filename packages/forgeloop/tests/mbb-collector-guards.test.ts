@@ -539,3 +539,35 @@ it.each([
     expect(canClaim()).toBe(true)
   },
 )
+
+it.each([
+  [70000, 'history probe'],
+  [121000, '架构评估写入权已失效'],
+] as const)(
+  'protects the lease across synchronous evidence work of %i ms per commit',
+  async (delay, message) => {
+    const points = [
+      { sha: first, parent: null, at: atFirst, key: 'key-first' },
+      { ...tipPoint, parent: first },
+    ]
+    useTarget(points)
+    useCommands(
+      () => ok(points.map((point) => scanPoint(point))),
+      () => fail('history probe'),
+    )
+    let now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const library = vi.spyOn(repo.libraryStore, 'list').mockImplementation(() => {
+      now += delay
+      return []
+    })
+    try {
+      await expect(sync()).rejects.toThrow(message)
+      expect(repo.architectureMetrics.history(project)).toHaveLength(0)
+      expect(canClaim()).toBe(true)
+    } finally {
+      clock.mockRestore()
+      library.mockRestore()
+    }
+  },
+)

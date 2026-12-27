@@ -175,7 +175,10 @@ async function runBatch(
   )
   if (!Array.isArray(raw) || raw.length !== job.gaps.length)
     throw new Error('基础读数数量与主线缺口不符')
-  const readings = raw.map((point: unknown, index) => reading(job, point, index))
+  const readings = raw.map((point: unknown, index) => {
+    progress(initial)
+    return reading(job, point, index)
+  })
   progress({ ...initial, state: 'history' })
   const reuse = repo.architectureP1.db.location()
   const summary = parseJsonObject(

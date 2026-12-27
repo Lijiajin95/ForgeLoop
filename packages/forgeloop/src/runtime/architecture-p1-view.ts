@@ -119,6 +119,8 @@ export interface ArchitectureP1PropagationView {
   readonly totalExposure: number | null
   readonly weightedAverageImpact: number | null
   readonly normalizedWeightedPropagationCost: number | null
+  readonly normalizedDependentExposure?: number | null
+  readonly topDependents?: readonly unknown[]
   readonly graph: unknown
   readonly missingReasons: readonly string[]
   readonly topExposure: readonly unknown[]
@@ -288,6 +290,8 @@ function propagationView(
     totalExposure: numberOrNull(raw['totalExposure']),
     weightedAverageImpact: numberOrNull(raw['weightedAverageImpact']),
     normalizedWeightedPropagationCost: numberOrNull(raw['normalizedWeightedPropagationCost']),
+    normalizedDependentExposure: numberOrNull(raw['normalizedDependentExposure']),
+    topDependents: asArray(raw['topDependents']).slice(0, 20),
     graph: raw['graph'],
     missingReasons: missing.filter((code) => code !== ''),
     topExposure: asArray(raw['topExposure']).slice(0, 20),

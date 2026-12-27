@@ -1223,7 +1223,7 @@ describe('architecture P1 local complexity and responsibility', () => {
     expect(firstText).toContain('生成代码或数据表导致规模虚高')
     expect(firstText).not.toContain('已确认')
     expect(textOf(rows[1] ?? first)).toContain('持续')
-    expect(textOf(rows[2] ?? first)).toContain('已消除')
+    expect(textOf(rows[2] ?? first)).toContain('已退出')
     expect(textOf(rows[3] ?? first)).toContain('重现')
     const godFunction = rows[1] ?? first
     expect(textOf(godFunction)).toContain('advanceRequirement')
@@ -1481,16 +1481,16 @@ describe('architecture P1 evolution cost and governance', () => {
     expect(count('active')).toContain('活跃')
     expect(count('active')).toContain('3')
     expect(count('new')).toContain('1')
-    expect(count('resolved')).toContain('已消除')
+    expect(count('resolved')).toContain('已退出')
     expect(count('resolved')).toContain('1')
-    expect(count('newlyResolved')).toContain('本次消除')
+    expect(count('newlyResolved')).toContain('本次退出')
     expect(count('evaluatedKinds')).toContain('8')
     expect(count('notEvaluatedKinds')).toContain('5')
     expect(count('totalKinds')).toContain('13')
     const text = textOf(section)
     expect(text).toContain('god-module × 1')
     expect(text).toContain('新增 × 1')
-    expect(text).toContain('已消除 × 1')
+    expect(text).toContain('已退出 × 1')
     const notEvaluated = oneByAttr(section, 'data-p1-risk-assessment', 'scattered-error-handling')
     expect(textOf(notEvaluated)).toContain('未提供错误处理证据')
   })
@@ -2049,7 +2049,9 @@ it('displays resolution events separately from inactive observations and anchors
       riskHistory: {
         counts: { observed: 1, resolved: 1, reappeared: 1 },
         latest: { new: 0, resolved: 0, reappeared: 1 },
-        events: [{ ...risk, state: 'resolved', commit: P1_PREV, changes: [] }],
+        events: [
+          { ...risk, state: 'resolved', reason: 'window-roll', commit: P1_PREV, changes: [] },
+        ],
         instances: [
           {
             ...risk,
@@ -2066,7 +2068,8 @@ it('displays resolution events separately from inactive observations and anchors
     }),
   )
   const panel = oneByAttr(node, 'data-p1-risk-history')
-  expect(textOf(panel)).toContain('消除事件 1')
+  expect(textOf(panel)).toContain('退出事件 1')
+  expect(textOf(panel)).toContain('观察窗口滚动')
   expect(textOf(panel)).toContain('窗口起点')
   expect(textOf(panel)).toContain('复发 1')
   expect(textOf(panel)).toContain('615d8013')

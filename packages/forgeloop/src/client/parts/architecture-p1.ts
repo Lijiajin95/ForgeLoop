@@ -1605,6 +1605,7 @@ function propagationSection(t: Translator, view: P1View, selectedKey: string) {
     )
   const graph = recordOf(propagation.graph)
   const complete = triState(graph['complete'])
+  const consumers = (propagation.topDependents ?? []).map(recordOf)
   const topExposure = propagation.topExposure.map(exposureOf)
   const topHigh = propagation.topHighFrequencyHighImpact.map(exposureOf)
   return h(
@@ -1640,6 +1641,11 @@ function propagationSection(t: Translator, view: P1View, selectedKey: string) {
         fixedText(propagation.normalizedWeightedPropagationCost, 4),
       ),
       grid(
+        'consumerCost',
+        p1(t, 'evolution.consumerCost'),
+        fixedText(propagation.normalizedDependentExposure ?? null, 4),
+      ),
+      grid(
         'graph',
         p1(t, 'evolution.propagationGraph'),
         h(
@@ -1666,6 +1672,32 @@ function propagationSection(t: Translator, view: P1View, selectedKey: string) {
       'evolution.propagationMissing',
       'data-p1-propagation-missing',
     ),
+    h('p', { className: 'flb-rel-note' }, p1(t, 'evolution.directionNote')),
+    consumers.length
+      ? h(
+          'details',
+          { className: 'flb-arch-guide' },
+          h('summary', null, p1(t, 'evolution.consumerRanking')),
+          dataTable(
+            [
+              { label: p1(t, 'evolution.exposurePath'), head: true },
+              { label: p1(t, 'evolution.modificationFrequency') },
+              { label: p1(t, 'evolution.consumers') },
+              { label: p1(t, 'evolution.exposure') },
+            ],
+            consumers.map((row) => ({
+              key: textValue(row['path']),
+              attrs: { 'data-p1-dependent': textValue(row['path']) },
+              cells: [
+                textValue(row['path']),
+                numberText(numberValue(row['modificationFrequency'])),
+                numberText(numberValue(row['dependentCount'])),
+                fixedText(numberValue(row['exposure']), 2),
+              ],
+            })),
+          ),
+        )
+      : null,
     h('h6', null, p1(t, 'evolution.topExposure')),
     exposureTable(t, topExposure),
     h('h6', null, p1(t, 'evolution.topHighFrequencyHighImpact')),

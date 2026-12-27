@@ -47,6 +47,10 @@ function frameOf(snapshot: Snapshot, samples: RiskSample[]): RiskFrame {
     }
   }
   return {
+    productionChanged:
+      typeof payload['productionChanged'] === 'boolean' ? payload['productionChanged'] : undefined,
+    expiredCommit:
+      typeof payload['expiredCommit'] === 'string' ? payload['expiredCommit'] : undefined,
     commit: snapshot.commitSha,
     parent: typeof parent === 'string' ? parent : null,
     method: method(payload),
@@ -82,6 +86,7 @@ export function readRiskHistory(db: DatabaseSync, project: string, history: read
       `SELECT commit_sha,finding_id,kind,detection_object,status,
     json_extract(payload_json,'$.thresholds') AS limits,
     json_extract(payload_json,'$.evidence') AS evidence,
+    json_extract(payload_json,'$.commits') AS commits,
     json_extract(payload_json,'$.files') AS files
     FROM architecture_risk_instances
     WHERE project=? AND commit_sha IN (SELECT value FROM json_each(?))
@@ -100,6 +105,7 @@ export function readRiskHistory(db: DatabaseSync, project: string, history: read
     const values = samples.get(commit) ?? []
     const evidence = observationObject(row['evidence'])
     const files = observationPaths(row['files'])
+    const commits = observationPaths(row['commits'])
     const kind = String(row['kind'])
     const status = String(row['status'])
     const object = String(row['detection_object'])
@@ -125,6 +131,9 @@ export function readRiskHistory(db: DatabaseSync, project: string, history: read
       kind,
       object,
       status,
+      commits: Array.isArray(commits)
+        ? commits.filter((sha: unknown): sha is string => typeof sha === 'string')
+        : undefined,
       thresholds: typeof row['limits'] === 'string' ? row['limits'] : '',
       evidence,
       identified,
