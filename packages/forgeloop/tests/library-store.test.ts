@@ -101,6 +101,50 @@ describe('library index store', () => {
     }
   })
 
+  it('restores a missing published entry without replacing its version with a scanned draft', () => {
+    const version = {
+      id: 'a',
+      version: 1,
+      status: 'confirmed',
+      domain: 'rule',
+      bodySha256: 'published-digest',
+      bytes: 6,
+      path: 'entries/a/1.md',
+      changeReason: 'publish',
+      changedBy: 'editor',
+      triggerReq: '',
+      createdAt: 't1',
+    } as const
+    store.publishVersion(version, entry({ title: 'Published' }), null)
+    store.sync([], 't2')
+    expect(store.byId('a')?.missing).toBe(true)
+
+    store.sync(
+      [
+        syncEntry(entry({ title: 'Old draft', status: 'draft' }), 'stale-digest', 91),
+        syncEntry(entry({ id: 'b', title: 'New source' }), 'new-digest', 10),
+      ],
+      't3',
+    )
+    expect(store.byId('a')).toMatchObject({
+      title: 'Published',
+      status: 'confirmed',
+      entryVersion: 1,
+      sha256: 'published-digest',
+      bodySha256: 'published-digest',
+      bytes: 6,
+      missing: false,
+      syncedAt: 't3',
+    })
+    expect(store.versions('a')).toEqual([version])
+    expect(store.byId('b')).toMatchObject({
+      title: 'New source',
+      sha256: 'new-digest',
+      missing: false,
+      syncedAt: 't3',
+    })
+  })
+
   it('round-trips entries and reads one by id', () => {
     store.sync(
       [
